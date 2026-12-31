@@ -247,6 +247,8 @@ make_store(
 	memset(&store, 0, sizeof(store));
 	store.users = users;
 	store.key = key;
+	store.listener = -1;
+	store.channel = -1;
 	for (i = 0; i < AC_CONNECTIONS_MAX; i++)
 		store.connections[i].descriptor = -1;
 	return &store;

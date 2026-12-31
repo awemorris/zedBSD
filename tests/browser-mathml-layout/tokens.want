@@ -1,0 +1,17 @@
+TT digit | math -72 h72 | mn -72 h72 | text -107 h136
+TT digits | math -73 h73 | mn -73 h73 | text -107 h136
+TT x | math -54 h54 | mi -54 h54 | text -107 h136
+TT g | math -55 h79 | mi -55 h79 | text -107 h136
+TT words | math -55 h79 | mtext -55 h79 | text -107 h136
+TT sin | math -74 h75 | mtext -74 h75 | text -107 h136
+TT no text | math 0 h0 | mi 0 h0 | text
+TT no ink | math 0 h0 | mtext 0 h0 | text -107 h136
+TT two lines | math -107 h272 | mtext -107 h272 | br -107 h136 | text -107 h136 29 h136
+TT line height | math -54 h54 | mi -54 h54 | text -107 h136
+TT padding | math -59 h64 | mi -59 h64 | text -107 h136
+TT row | math -72 h96 | mrow -72 h96 | mi -54 h54 | mn -72 h72 | mi -55 h79 | text -107 h136 -107 h136 -107 h136
+TT sup | math -106 h106 | msup -106 h106 | mi -54 h54 | mn -106 h52 | text -107 h136 -130 h97
+TT sub | math -54 h81 | msub -54 h81 | mi -54 h54 | mn -25 h52 | text -107 h136 -49 h97
+TT sub and sup | math -106 h132 | msubsup -106 h132 | mi -54 h54 | mn -25 h52 | mn -106 h52 | text -107 h136 -49 h97 -130 h97
+TT fraction | math -85 h118 | mfrac -85 h118 | mn -85 h51 | mn -19 h52 | text -110 h97 -43 h97
+TT display style | math -116 h180 | mstyle -116 h180 | mfrac -116 h180 | mn -116 h72 | mn -9 h73 | text -151 h136 -43 h136

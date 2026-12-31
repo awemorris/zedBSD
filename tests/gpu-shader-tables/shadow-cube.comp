@@ -1,0 +1,16 @@
+#version 450
+// A comparison on a cube.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+#extension GL_EXT_texture_shadow_lod : enable
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) buffer O { vec4 o[]; } o;
+layout(set = 0, binding = 1) uniform samplerCubeShadow s;
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	vec2 t = (vec2(p) + 0.5) / 64.0;
+	uint x = gl_GlobalInvocationID.y * 64u + gl_GlobalInvocationID.x;
+	vec4 r = vec4(0.0);
+	r = vec4(textureLod(s, vec4(t, 1.0, 0.5), 0.0));
+	o.o[x] = r;
+}

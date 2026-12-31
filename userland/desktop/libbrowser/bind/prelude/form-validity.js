@@ -24,7 +24,7 @@
     function local(el) { return el.localName; }
     function attr(el, name) { return el.getAttribute(name); }
     function nonNegative(v) {
-      var m = v === null ? null : /^[ \t\n\f\r]*\+?([0-9]+)/.exec(v);
+      var m = v === null ? null : /^[ \t\n\f\r]*(?:\+?|-(?=0+(?:[^0-9]|$)))([0-9]+)/.exec(v);
       return m === null ? -1 : Number(m[1]);
     }
     function daysIn(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
@@ -78,7 +78,8 @@
     function pattern(source) {
       var re = MAP_GET(PATTERNS, source);
       if (re === undefined) {
-        try { re = new RegExp('^(?:' + source + ')$', 'v'); } catch (e) { re = null; }
+        // A pattern that is no expression by itself is passed over, also when it would be one inside the group.
+        try { new RegExp(source, 'v'); re = new RegExp('^(?:' + source + ')$', 'v'); } catch (e) { re = null; }
         MAP_SET(PATTERNS, source, re);
       }
       return re;
@@ -145,18 +146,18 @@
       }
       f.customError = customOf(el) !== '';
       if (name === 'select') {
-        f.valueMissing = mutable(el) && selectMissing(el);
+        f.valueMissing = selectMissing(el);
         return f;
       }
       if (name !== 'input' && name !== 'textarea') return f;
       v = el.value;
       if (name === 'input' && type === 'email') v = v.replace(/[\n\r]/g, '').replace(/^[ \t\n\f\r]+|[ \t\n\f\r]+$/g, '');
       // A radio button is missing when any button of its group is required and none is checked.
-      if (type === 'radio') f.valueMissing = mutable(el) && radioGroupMissing(el);
-      else if (el.hasAttribute('required') && mutable(el)) {
-        if (name === 'textarea') f.valueMissing = v === '';
-        else if (type === 'checkbox') f.valueMissing = !el.checked;
-        else if (REQUIRED_TYPES.test(type)) f.valueMissing = v === '';
+      if (type === 'radio') f.valueMissing = radioGroupMissing(el);
+      else if (el.hasAttribute('required')) {
+        if (type === 'checkbox') f.valueMissing = !el.checked;
+        else if (type === 'file') f.valueMissing = v === '';
+        else if (name === 'textarea' || REQUIRED_TYPES.test(type)) f.valueMissing = v === '' && mutable(el);
       }
       if (name === 'textarea' || TEXT_TYPES.test(type)) {
         if (v !== '' && native.controlUserEdited(el)) {

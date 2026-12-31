@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<style>
+body { margin: 0; height: 5000px }
+#t { position: absolute; top: 2000px; width: 10px; height: 10px }
+#box { width: 200px; height: 100px; overflow: auto; scroll-behavior: smooth }
+#in { height: 1000px }
+#u { display: block; box-sizing: border-box; height: 20px; margin: 500px 0 0 }
+.s { scroll-behavior: smooth }
+</style>
+<div id=box><div id=in></div><button id=u>u</button></div>
+<a id=t name=t href="#">t</a>
+<script>
+const say = (...a) => console.log('TT ' + a.join(' '));
+const root = document.documentElement;
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let ends = 0, moves = 0;
+document.addEventListener('scrollend', () => ends++);
+document.addEventListener('scroll', () => moves++);
+box.addEventListener('scrollend', () => ends++);
+box.addEventListener('scroll', () => moves++);
+
+/* Does a thing from the top, and says whether it had moved at once, where it is at the end and that it moved in steps. */
+const run = async (name, what, get, back) => {
+	back();
+	await wait(100);
+	ends = moves = 0;
+	const from = get();
+	what();
+	const now = get();
+	await wait(1500);
+	say(name, now === from ? 'later' : 'at once', get(), moves > 2 ? 'steps' : 'one', ends);
+};
+const page = [() => Math.round(scrollY), () => scrollTo({ top: 0, behavior: 'instant' })];
+const inside = [() => Math.round(box.scrollTop), () => box.scrollTo({ top: 0, behavior: 'instant' })];
+
+addEventListener('load', async () => {
+	say('supports', CSS.supports('scroll-behavior', 'smooth'), CSS.supports('scroll-behavior', 'instant'), getComputedStyle(box).scrollBehavior, getComputedStyle(root).scrollBehavior);
+	await run('window smooth', () => scrollTo({ top: 1000, behavior: 'smooth' }), ...page);
+	await run('window auto', () => scrollTo(0, 1000), ...page);
+	await run('intoview smooth', () => t.scrollIntoView({ behavior: 'smooth' }), ...page);
+	document.body.className = 's';
+	await run('body has it: window', () => scrollTo(0, 1000), ...page);
+	document.body.className = '';
+	root.className = 's';
+	await run('root: window', () => scrollTo(0, 1000), ...page);
+	await run('root: by', () => scrollBy(0, 1000), ...page);
+	await run('root: instant', () => scrollTo({ top: 1000, behavior: 'instant' }), ...page);
+	await run('root: scrollTop', () => root.scrollTop = 1000, ...page);
+	await run('root: intoview', () => t.scrollIntoView(), ...page);
+	await run('root: hash', () => location.hash = 't', ...page);
+	history.replaceState(null, '', '#');
+	await run('root: link', () => { t.href = '#t'; t.click(); }, ...page);
+	t.blur();
+	await run('root: focus', () => t.focus(), ...page);
+	t.blur();
+	await run('root: past end', () => scrollTo(0, 1e6), ...page);
+	await run('two', () => { scrollTo(0, 2000); scrollTo(0, 500); }, ...page);
+	await run('stopped', () => { scrollTo(0, 2000); scrollTo({ top: 300, behavior: 'instant' }); }, () => Math.round(scrollY), page[1]);
+	root.className = '';
+	await run('box: scrollTop', () => box.scrollTop = 300, ...inside);
+	await run('box: to', () => box.scrollTo(0, 300), ...inside);
+	await run('box: by', () => box.scrollBy(0, 300), ...inside);
+	await run('box: instant', () => box.scrollTo({ top: 300, behavior: 'instant' }), ...inside);
+	await run('box: intoview', () => u.scrollIntoView(), ...inside);
+	await run('box: focus', () => u.focus(), ...inside);
+	say('done');
+});
+</script>

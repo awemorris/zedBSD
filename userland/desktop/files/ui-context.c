@@ -19,6 +19,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -35,10 +36,12 @@
 #define CONTEXT_ACTION_ID	1000U
 
 static void context_items(struct fm_app *app, const struct fm_menu_state *state, struct fm_context *context);
+static const struct fm_entry *context_picture(struct fm_app *app);
 static void context_trash(const struct fm_menu_state *state, struct fm_context *context);
 static void context_empty(const struct fm_menu_state *state, struct fm_context *context);
 static void context_desktop(const struct fm_menu_state *state, struct fm_context *context);
 static void context_place(struct fm_app *app, struct fm_context *context);
+static void context_server(struct fm_app *app, unsigned action);
 static void context_drop(struct fm_context *context);
 static void context_add(struct fm_context *context, unsigned parent, unsigned kind, const char *label, unsigned action, int enabled);
 static void context_submenu(struct fm_context *context, unsigned id, const char *label, int enabled);
@@ -114,6 +117,7 @@ fm_ui_context_action(
 	unsigned action)
 {
 	const struct fm_tab *tab;
+	const struct fm_entry *picture;
 	struct fm_location location;
 	int item;
 
@@ -179,6 +183,12 @@ fm_ui_context_action(
 		return 1;
 	}
 
+	/* What the pressed server's row asks for. */
+	if (action == FM_ACTION_SERVER_CONNECT || action == FM_ACTION_SERVER_DISCONNECT || action == FM_ACTION_SERVER_SETTINGS) {
+		context_server(app, action);
+		return 1;
+	}
+
 	/* The choice of a drop dropped with "ask": the operation, then the drop is carried out; or none, and the drop is given up. */
 	if (action == FM_ACTION_DROP_MOVE || action == FM_ACTION_DROP_COPY || action == FM_ACTION_DROP_LINK) {
 		app->drop_operation = FM_TASK_MOVE;
@@ -241,6 +251,14 @@ fm_ui_context_action(
 		return 1;
 	}
 
+	/* The selected picture as the wallpaper, set by Settings. */
+	if (action == FM_ACTION_SET_WALLPAPER) {
+		picture = context_picture(app);
+		if (picture != NULL)
+			fm_desktop_set_wallpaper(picture->path);
+		return 1;
+	}
+
 	/* Not a context menu's own. */
 	return 0;
 }
@@ -254,6 +272,7 @@ context_items(
 {
 	const struct fm_tab *tab;
 	const struct fm_entry *entry;
+	const struct fm_entry *picture;
 	size_t idx;
 	unsigned mark;
 	int single;
@@ -264,6 +283,9 @@ context_items(
 	int has_failed;
 	int all_freeable;
 	int selected_items;
+	int served_items;
+	int writable_items;
+	int side;
 
 	/* One item selected, and whether it is a folder. */
 	single = 0;
@@ -273,6 +295,8 @@ context_items(
 
 	/* Opening: the default way, and a folder in a new tab (not on the desktop, which has no tabs). */
 	context_add(context, 0U, FM_ROW_ITEM, "Open", FM_ACTION_OPEN, 1);
+	if (state->extractable != 0)
+		context_add(context, 0U, FM_ROW_ITEM, kl_tr("Extract"), FM_ACTION_EXTRACT, 1);
 	if (single != 0 &&
 	    folder != 0 &&
 	    app->desktop == 0) {
@@ -297,11 +321,20 @@ context_items(
 	context_add(context, CONTEXT_ALWAYS_WITH, FM_ROW_LINE, "", 0U, 1);
 	context_add(context, CONTEXT_ALWAYS_WITH, FM_ROW_ITEM, "Use System Default", FM_ACTION_USE_SYSTEM_DEFAULT, state->user_default);
 
+	/* A picture alone selected can be the wallpaper. */
+	picture = NULL;
+	if (single != 0)
+		picture = context_picture(app);
+	if (picture != NULL)
+		context_add(context, 0U, FM_ROW_ITEM, "Set as Wallpaper", FM_ACTION_SET_WALLPAPER, 1);
+
 	/* Cloud sync actions when inspecting items inside a cloud storage folder. */
 	has_away = 0;
 	has_failed = 0;
 	all_freeable = 1;
 	selected_items = 0;
+	served_items = 0;
+	writable_items = 0;
 	tab = fm_ui_tab(app);
 	if (tab != NULL) {
 		for (idx = 0U; idx < tab->listing.count; idx++) {
@@ -309,6 +342,11 @@ context_items(
 			if (entry->selected == 0)
 				continue;
 			selected_items++;
+			side = fm_mounts_server(entry->path);
+			if (side != FM_SIDE_ELSEWHERE)
+				served_items++;
+			if (side == FM_SIDE_WRITABLE)
+				writable_items++;
 			if (fm_cloud_inside(app, entry->path) == 0) {
 				all_freeable = 0;
 				continue;
@@ -352,7 +390,15 @@ context_items(
 		context_add(context, 0U, FM_ROW_ITEM, "Show in Files", FM_ACTION_SHOW_IN_FILES, 1);
 	else
 		context_add(context, 0U, FM_ROW_ITEM, "Get Info", FM_ACTION_GET_INFO, 1);
-	context_add(context, 0U, FM_ROW_ITEM, "Move to Trash", FM_ACTION_TRASH, 1);
+
+	/*
+	 * A server has no trash: a selection all of its items is deleted for good,
+	 * which a read-only item and a mount itself refuse.
+	 */
+	if (selected_items > 0 && served_items == selected_items)
+		context_add(context, 0U, FM_ROW_ITEM, "Delete Immediately", FM_ACTION_DELETE_NOW, writable_items == selected_items);
+	else
+		context_add(context, 0U, FM_ROW_ITEM, "Move to Trash", FM_ACTION_TRASH, 1);
 }
 
 /* Works out the rows for selected items in the trash. */
@@ -446,19 +492,66 @@ context_place(
 {
 	const struct fm_place *place;
 	int removable;
+	int shown;
+	int off;
 
 	/* The place pressed; none left means no rows. */
 	if (app->context_place < 0 || app->context_place >= app->places.count)
 		return;
 	place = &app->places.items[app->context_place];
 
-	/* In a new tab; a favorite folder can leave the sidebar. */
-	context_add(context, 0U, FM_ROW_ITEM, "Open in New Tab", FM_ACTION_PLACE_NEW_TAB, app->tab_count < FM_TABS);
+	/* In a new tab, once there is a folder to show; a cloud folder shows its sync, a favorite folder can leave the sidebar. */
+	shown = 1;
+	if (place->server != 0 && place->missing != 0)
+		shown = 0;
+	context_add(context, 0U, FM_ROW_ITEM, "Open in New Tab", FM_ACTION_PLACE_NEW_TAB, app->tab_count < FM_TABS && shown != 0);
+
+	/* A server connects or disconnects, and its settings are Remote Files'. */
+	if (place->server > 0 && place->server <= app->places.server_count) {
+		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
+		off = strcmp(app->places.servers[place->server - 1].phase, "off");
+		if (off == 0) {
+			context_add(context, 0U, FM_ROW_ITEM, kl_tr("Connect"), FM_ACTION_SERVER_CONNECT, 1);
+		} else {
+			context_add(context, 0U, FM_ROW_ITEM, kl_tr("Disconnect"), FM_ACTION_SERVER_DISCONNECT, 1);
+		}
+
+		context_add(context, 0U, FM_ROW_ITEM, kl_tr("Server Settings..."), FM_ACTION_SERVER_SETTINGS, 1);
+	}
+	if (place->cloud != 0) {
+		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
+		context_add(context, 0U, FM_ROW_ITEM, kl_tr("Sync Details..."), FM_ACTION_CLOUD_DETAILS, 1);
+	}
 	removable = fm_place_is_favorite_folder(place);
 	if (removable != 0) {
 		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
 		context_add(context, 0U, FM_ROW_ITEM, "Remove from Sidebar", FM_ACTION_PLACE_REMOVE, 1);
 	}
+}
+
+/* Passes a server row's menu choice to the daemon's part, for the row pressed. */
+static void
+context_server(
+	struct fm_app *app,
+	unsigned action)
+{
+	unsigned act;
+	int server;
+
+	/* The row still there and a server's, and the part that answers it. */
+	if (app->server_act == NULL || app->context_place < 0 || app->context_place >= app->places.count)
+		return;
+	server = app->places.items[app->context_place].server;
+	if (server == 0)
+		return;
+
+	/* What the row asks. */
+	act = FM_SERVER_SETTINGS;
+	if (action == FM_ACTION_SERVER_CONNECT)
+		act = FM_SERVER_CONNECT;
+	if (action == FM_ACTION_SERVER_DISCONNECT)
+		act = FM_SERVER_DISCONNECT;
+	app->server_act(app, server - 1, act);
 }
 
 /* The rows of a drop's choice ("ask"): move, copy or link here, or cancel. */
@@ -542,9 +635,10 @@ context_folder(
 }
 
 /*
- * Adds the Move To submenu: the sidebar's favorite folders and
- * mounted volumes, each a row that moves the selection there.  The folder
- * shown is left out, and so is a place the selection is in already.
+ * Adds the Move To submenu: the sidebar's favorite folders, mounted
+ * volumes and writable servers, each a row that moves the selection
+ * there.  The folder shown is left out, and so is a place the selection is
+ * in already.
  */
 static void
 context_move_to(
@@ -582,18 +676,29 @@ context_destination(
 	const struct fm_place *item;
 	const char *shown;
 	int differs;
+	int writable;
 
 	/* A place that is not there takes nothing. */
 	item = &app->places.items[place];
 	if (item->missing != 0)
 		return 0;
 
-	/* A favorite folder (Home among them), or a mounted volume of the locations. */
+	/*
+	 * A favorite folder (Home among them), a mounted volume of the
+	 * locations, or a server that takes changes: one that is read only, or
+	 * of which nothing is known, would only refuse the move.
+	 */
 	if (item->section == FM_SECTION_FAVORITES) {
 		if (item->location.kind != FM_LOCATION_FOLDER)
 			return 0;
 	} else if (item->section == FM_SECTION_LOCATIONS) {
 		if (item->location.kind != FM_LOCATION_FOLDER || item->icon != KL_ICON_VOLUME)
+			return 0;
+	} else if (item->section == FM_SECTION_SERVERS) {
+		if (item->server <= 0 || item->server > app->places.server_count)
+			return 0;
+		writable = app->places.servers[item->server - 1].writable;
+		if (writable == 0)
 			return 0;
 	} else {
 		return 0;
@@ -646,6 +751,53 @@ context_move(
 	if (error != 0)
 		fm_ui_message(app, "The items could not be moved");
 	fm_paths_free(paths, count);
+}
+
+/*
+ * Gives the selected item when it alone is selected and can be a wallpaper:
+ * a PNG or a JPEG file on this computer, outside the cloud folders.  NULL
+ * otherwise.
+ */
+static const struct fm_entry *
+context_picture(
+	struct fm_app *app)
+{
+	const struct fm_tab *tab;
+	const struct fm_entry *entry;
+	const struct fm_entry *selected;
+	size_t index;
+	unsigned count;
+	int inside;
+	int png;
+	int jpeg;
+
+	/* The one item selected. */
+	tab = fm_ui_tab(app);
+	if (tab == NULL)
+		return NULL;
+	selected = NULL;
+	count = 0U;
+	for (index = 0U; index < tab->listing.count; index++) {
+		entry = &tab->listing.entries[index];
+		if (entry->selected == 0)
+			continue;
+		selected = entry;
+		count++;
+	}
+	if (count != 1U || selected->folder != 0 || selected->mime == NULL || selected->path == NULL)
+		return NULL;
+
+	/* A PNG or a JPEG, not of a cloud drive. */
+	png = strcmp(selected->mime->type, "image/png");
+	jpeg = strcmp(selected->mime->type, "image/jpeg");
+	if (png != 0 && jpeg != 0)
+		return NULL;
+	inside = fm_cloud_inside(app, selected->path);
+	if (inside != 0)
+		return NULL;
+
+	/* Succeeded: it. */
+	return selected;
 }
 
 /* Tells whether a cloud entry is a local, non-pending regular non-link file that can free space. */

@@ -151,9 +151,9 @@ ph_draft_count(
 /*
  * Writes a contact's unsent photos and videos, with the message's words as
  * their caption, as one MMS's MIME body into a private file already removed
- * from its folder (ws197-p010).  *descriptor is the caller's to close.
- * Returns 0, ENOENT without attachments, EFBIG when they pass an MMS's
- * bound, or an errno value of reading them or of the file.
+ * from its folder.  *descriptor is the caller's to close.  Returns 0, ENOENT
+ * without attachments, EFBIG when they pass an MMS's bound, or an errno value
+ * of reading them or of the file.
  */
 int
 ph_draft_mime(

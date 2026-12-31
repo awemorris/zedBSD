@@ -6,7 +6,7 @@
  */
 
 /*
- * The PDF of a Notes document (plan/ws079/design-pdf.md sections 1 to 3).
+ * The PDF of a Notes document.
  *
  * A notebook Notes made is written whole with libpdf's writer: each stroke's
  * outline, the polygon pdf_outline_stroke() makes and the screen fills too,
@@ -31,20 +31,19 @@
  * strokes, except the pages of a notebook Notes saved that no other program
  * changed, whose strokes stay editable and are written anew in place.
  *
- * ws175-p007: a page of the base with edits of its objects is written with
- * libpdf's editor (its content changed, the strokes over it), and the
- * images inserted on a page of Notes' own are drawn under its strokes
- * (plan/ws175/phase001/design.md section 6.4 and [N2]).  Opening checks
- * that every edit's object is on the base's page and reads every image
+ * A page of the base with edits of its objects is written with libpdf's
+ * editor (its content changed, the strokes over it), and the images inserted
+ * on a page of Notes' own are drawn under its strokes.  Opening
+ * checks that every edit's object is on the base's page and reads every image
  * back from the file; when one is not, the file is opened as it is shown
- * (NOTES_OPENED_REBASED, design.md [H3], [N1]).
+ * (NOTES_OPENED_REBASED).
  *
- * ws216-p003: each stroke is written as its shapes (shape.c), each one fill:
- * the watercolour's multiplied over what is under it, the pencil's as a
- * plain fill of the grain's least opacity under a fill of the grain (a
- * tiling pattern of the page, plan/ws216/phase001/phase.md section 5.2).
- * A notebook with the drawing tools (edit data 3.0) has its pages'
- * content compressed with Flate; one without them is written as before.
+ * Each stroke is written as its shapes (shape.c), each one fill: the
+ * watercolour's multiplied over what is under it, the pencil's as a plain
+ * fill of the grain's least opacity under a fill of the grain (a tiling
+ * pattern of the page).  A notebook with the drawing tools (edit data 3.0)
+ * has its pages' content compressed with Flate; one without them is written
+ * as before.
  */
 
 #include "notes.h"
@@ -69,9 +68,8 @@
 #define SAVE_READ_CHUNK		65536U
 
 /*
- * What the strokes of one save share in the writer (ws216-p003): the
- * pencil's grain, added to the document once, when the first pencil
- * stroke is written.
+ * What the strokes of one save share in the writer: the pencil's grain, added
+ * to the document once, when the first pencil stroke is written.
  */
 struct save_paint {
 	int has_grain;
@@ -166,15 +164,14 @@ notes_save_pdf(
 }
 
 /*
- * Writes a clean copy of a saved notebook (File > Save Clean Copy,
- * ws175-p009, plan/ws175/phase001/design.md D1): the PDF at from, as it
- * reads, written whole at path without its earlier revisions, without the
- * resources its pages no longer use (a deleted image's bytes go) and
- * without Notes' edit data, so the copy opens as another program's PDF
+ * Writes a clean copy of a saved notebook (File > Save Clean Copy): the PDF
+ * at from, as it reads, written whole at path without its earlier revisions,
+ * without the resources its pages no longer use (a deleted image's bytes go)
+ * and without Notes' edit data, so the copy opens as another program's PDF
  * with the edits part of its pages.  The copy is written under a temporary
  * name, put on the disk and renamed, as a save is; from stays as it is.
- * Tells the copy's size, its objects and the resources it left out.
- * Returns 0, or an errno value (an old file at path is then unchanged).
+ * Tells the copy's size, its objects and the resources it left out.  Returns
+ * 0, or an errno value (an old file at path is then unchanged).
  */
 int
 notes_save_clean_copy(
@@ -238,13 +235,12 @@ notes_save_clean_copy(
  * Opens a PDF into an empty document, and tells what it found (one of
  * NOTES_OPENED_*).
  *
- * A notebook Notes saved is rebuilt from its edit data.  Another
- * program's PDF becomes the document's base (design-pdf.md section 3):
- * each of its pages is drawn under the strokes, and the saves add to it.
- * Returns 0, EACCES for an encrypted PDF and EPERM for a signed one (Notes
- * does not write on them), the reader's errno value for a file it cannot
- * read (PDF_EFORMAT for a damaged one, ENOTSUP for one it does not read
- * yet), or ENOMEM.
+ * A notebook Notes saved is rebuilt from its edit data.  Another program's
+ * PDF becomes the document's base: each of its pages is drawn under the
+ * strokes, and the saves add to it.  Returns 0, EACCES for an encrypted PDF
+ * and EPERM for a signed one (Notes does not write on them), the reader's
+ * errno value for a file it cannot read (PDF_EFORMAT for a damaged one,
+ * ENOTSUP for one it does not read yet), or ENOMEM.
  */
 int
 notes_open_pdf(
@@ -561,8 +557,8 @@ save_update(
 		}
 
 		/*
-		 * A page of the base: edited (its content changed, ws175-p007), or
-		 * drawn over; replaced when its content was Notes' own.
+		 * A page of the base: edited (its content changed), or drawn
+		 * over; replaced when its content was Notes' own.
 		 */
 		if (page->origin == NOTES_ORIGIN_OVER && page->edit_count > 0U) {
 			error = notes_page_editor(document, index, &editor);
@@ -576,7 +572,7 @@ save_update(
 			error = pdf_writer_begin_page(writer, page->width, page->height);
 		}
 
-		/* The images inserted on a page of Notes' own, under its strokes (design.md [N2]). */
+		/* The images inserted on a page of Notes' own, under its strokes. */
 		if (error == 0 && page->origin != NOTES_ORIGIN_OVER && page->edit_count > 0U) {
 			error = notes_page_editor(document, index, &editor);
 			if (error == 0)
@@ -622,8 +618,8 @@ save_update(
 }
 
 /*
- * Writes one page of a notebook written whole: the images inserted on it
- * (ws175-p007), then each stroke's outline filled in its colour.
+ * Writes one page of a notebook written whole: the images inserted on it,
+ * then each stroke's outline filled in its colour.
  */
 static int
 save_page(
@@ -1087,14 +1083,14 @@ open_base(
 }
 
 /*
- * Makes a document whose base is a PDF as it stands: each page of the file
- * a page of the base, drawn under the strokes -- except that a page of a
- * notebook Notes saved (the decoded edit data) that no other program
- * changed keeps its strokes, editable, to be written anew in place, when
- * every image inserted on it reads back from the file (design.md [N1]).
- * The pages of saved that stay are taken from it.  With rebase, every page
- * is background (a notebook whose edits did not match).  changed counts
- * the notebook's pages that became background.
+ * Makes a document whose base is a PDF as it stands: each page of the file a
+ * page of the base, drawn under the strokes -- except that a page of a
+ * notebook Notes saved (the decoded edit data) that no other program changed
+ * keeps its strokes, editable, to be written anew in place, when every image
+ * inserted on it reads back from the file.  The pages of saved that stay are
+ * taken from it.  With rebase, every page is background (a notebook whose
+ * edits did not match).  changed counts the notebook's pages that became
+ * background.
  */
 static int
 open_as_base(
@@ -1201,10 +1197,9 @@ open_as_base(
 }
 
 /*
- * Checks a notebook's edits against its file (design.md [H3]): every
- * object an edit names is on its page of the base, and every image reads
- * back from the file's page that uses it.  Returns 0, ESTALE when one does
- * not, or ENOMEM.
+ * Checks a notebook's edits against its file: every object an edit names is
+ * on its page of the base, and every image reads back from the file's page
+ * that uses it.  Returns 0, ESTALE when one does not, or ENOMEM.
  */
 static int
 open_edits(

@@ -4,7 +4,7 @@ music \- music player of the desktop
 .SH SYNOPSIS
 \fBmusic\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fIfile\fR]
 .SH DESCRIPTION
-\fBmusic\fR plays the songs of the library, which are the \fB.m4a\fR and \fB.mp4\fR files under the \fBMusic\fR folder of the home directory, found when it starts, with their tags and cover pictures. A \fIfile\fR named on the command line (as \fBfiles\fR does for Open With) is played at once. The view shows the library, the song playing and its controls; a song played to its end goes on to the next. The File menu has Quit Music (\fBCtrl+Q\fR), and the Playback menu has Play or Pause, Next and Previous. If the sound service restarts, the lost stream is opened again for up to 10 seconds. What happens is logged to standard error as \fBMUSIC\fR lines, which are for tests.
+\fBmusic\fR plays the songs of the library, which are the \fB.m4a\fR, \fB.mp4\fR, \fB.mp3\fR, \fB.wav\fR and \fB.flac\fR files under the \fBMusic\fR folder of the home directory, found when it starts, with their tags and cover pictures (of an \fB.mp3\fR file the ID3v2 tag at its start, or else the ID3v1 tag at its end; of a \fB.flac\fR file its Vorbis comments and pictures; a \fB.wav\fR file has none read: it is named by its file's name). A \fIfile\fR named on the command line (as \fBfiles\fR does for Open With) is played at once. Songs' files dragged from another window (\fBfiles\fR) and dropped on the window are added to the library without being copied into \fBMusic\fR, and the first one plays with the others after it in the order dropped (at most 256 files; folders are not taken). The view shows the library, the song playing and its controls; a song is played with the songs shown around it (an album, a search's results), and at its end goes on to the next of them; showing another album or changing the search does not change what plays. At the end of the list playing stops, unless Repeat All starts it again; Repeat One plays the song again (\fBNext\fR still goes on). Shuffle mixes the list, the song playing first and each other once; turned off, the list goes on in its own order. The bar has a shuffle button and a repeat button (off, all, one). \fBCtrl+F\fR goes to the search field, and \fBEsc\fR in it, or a click on an album or All Songs, ends the search. The File menu has Quit Music (\fBCtrl+Q\fR), and the Playback menu has Play or Pause, Next, Previous, Shuffle, Repeat Off, Repeat All and Repeat One. The right button opens a context menu: of a song (it is chosen first), Play, Show in Files and Show Album; of an album or All Songs (it is shown), Play; of the bar, the Playback menu's items. \fBSpace\fR plays or pauses, \fBLeft\fR and \fBRight\fR go 10 seconds back and forward in the song, \fBUp\fR and \fBDown\fR choose a song of the list and \fBEnter\fR plays it. Shuffle and repeat are kept as \fBmusic.shuffle\fR and \fBmusic.repeat\fR in \fB~/.config/keiland/music.conf\fR. If the sound service restarts, the lost stream is opened again for up to 10 seconds. What happens is logged to standard error as \fBMUSIC\fR lines, which are for tests.
 .PP
 The divider between the albums column and the song list can be dragged horizontally with the pointer or a finger to resize the column, and double\-clicked or double\-tapped to return it to the default width. Pressing \fBTab\fR moves keyboard focus to the divider, where \fBLeft\fR and \fBRight\fR adjust the width (\fBShift\fR for larger steps), \fBHome\fR and \fBEnd\fR jump to the narrowest and widest bounds, \fBEnter\fR or \fBSpace\fR restores the default width, and \fBEsc\fR leaves focus. The chosen width is saved as \fBmusic.pane.albums\fR in \fB~/.config/keiland/music.conf\fR.
 .SH OPTIONS
@@ -18,6 +18,13 @@ Close the window after this many seconds, at most 86400. It is for tests.
 .TP
 HOME
 The folder of the library is \fBMusic\fR in it (\fB/tmp\fR if \fBHOME\fR is not set).
+.SH FILES
+.TP
+~/Music
+The songs.
+.TP
+~/.config/keiland/music.conf
+Shuffle, repeat and the width of the albums column.
 .SH EXIT STATUS
 .TP
 0

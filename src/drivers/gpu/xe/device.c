@@ -271,8 +271,9 @@ drv_xe_device_schedule_start(
 		kern_logf("xe: device 8086:%04x registered; held for root's start (sysctl hw.gpu.start=1)\n",
 		    (unsigned)device->product);
 	} else {
-		kern_logf("xe: device 8086:%04x registered; the start waits for kernel readiness\n",
-		    (unsigned)device->product);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: device 8086:%04x registered; the start waits for kernel readiness\n",
+				(unsigned)device->product);
 	}
 
 	/* Starts the device now when readiness came first. */
@@ -1229,19 +1230,21 @@ xe_start_report(
 		compression_name = "enabled by the firmware (unused)";
 	}
 
-	kern_logf("xe: device 8086:%04x (%s): display IP %s %u.%02u\n",
-	    (unsigned)device->product,
-	    device->family_info->name,
-	    display_name,
-	    device->display_version.version_x100 / 100U,
-	    device->display_version.version_x100 % 100U);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: device 8086:%04x (%s): display IP %s %u.%02u\n",
+			(unsigned)device->product,
+			device->family_info->name,
+			display_name,
+			device->display_version.version_x100 / 100U,
+			device->display_version.version_x100 % 100U);
 
 	/* The memory the GPU reaches and whether the firmware enabled flat compression. */
-	kern_logf("xe: device 8086:%04x: %u-bit DMA, %llu MiB stolen for the driver, flat compression %s\n",
-	    (unsigned)device->product,
-	    device->memory.dma_bits,
-	    (unsigned long long)(device->memory.stolen_bytes / (1024U * 1024U)),
-	    compression_name);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: device 8086:%04x: %u-bit DMA, %llu MiB stolen for the driver, flat compression %s\n",
+			(unsigned)device->product,
+			device->memory.dma_bits,
+			(unsigned long long)(device->memory.stolen_bytes / (1024U * 1024U)),
+			compression_name);
 
 	/* Names each present GT's IP, its engines and, under xe.debug=gt, its DSS and steering. */
 	for (index = 0U; index < XE_GT_COUNT; index++) {
@@ -1252,49 +1255,54 @@ xe_start_report(
 
 		/* The IP's name and version, and the engines left after the fuses. */
 		if (gt->graphics != NULL) {
-			kern_logf("xe: %s GT: %s %u.%02u rev %u, engines 0x%08x\n",
-			    gt->name,
-			    gt->graphics->name,
-			    gt->version.version_x100 / 100U,
-			    gt->version.version_x100 % 100U,
-			    gt->version.revision,
-			    (unsigned)gt->engine_mask);
+			kern_logf_debug(KERN_LOG_CLASS_XE,
+					"xe: %s GT: %s %u.%02u rev %u, engines 0x%08x\n",
+					gt->name,
+					gt->graphics->name,
+					gt->version.version_x100 / 100U,
+					gt->version.version_x100 % 100U,
+					gt->version.revision,
+					(unsigned)gt->engine_mask);
 		} else {
-			kern_logf("xe: %s GT: %s %u.%02u rev %u, engines 0x%08x\n",
-			    gt->name,
-			    gt->media->name,
-			    gt->version.version_x100 / 100U,
-			    gt->version.version_x100 % 100U,
-			    gt->version.revision,
-			    (unsigned)gt->engine_mask);
+			kern_logf_debug(KERN_LOG_CLASS_XE,
+					"xe: %s GT: %s %u.%02u rev %u, engines 0x%08x\n",
+					gt->name,
+					gt->media->name,
+					gt->version.version_x100 / 100U,
+					gt->version.version_x100 % 100U,
+					gt->version.revision,
+					(unsigned)gt->engine_mask);
 		}
 
 		/* The detail asked for with xe.debug=gt. */
 		if (device->debug_gt != 0U) {
-			kern_logf("xe: %s GT: geometry DSS %08x %08x %08x, compute DSS %08x %08x %08x\n",
-			    gt->name,
-			    (unsigned)gt->geometry_dss[0],
-			    (unsigned)gt->geometry_dss[1],
-			    (unsigned)gt->geometry_dss[2],
-			    (unsigned)gt->compute_dss[0],
-			    (unsigned)gt->compute_dss[1],
-			    (unsigned)gt->compute_dss[2]);
-			kern_logf("xe: %s GT: steering dss %u/%u node %u/%u media-slice %u/%u l3-bank %u/%u\n",
-			    gt->name,
-			    gt->steering[XE_STEERING_DSS].group,
-			    gt->steering[XE_STEERING_DSS].instance,
-			    gt->steering[XE_STEERING_NODE].group,
-			    gt->steering[XE_STEERING_NODE].instance,
-			    gt->steering[XE_STEERING_MEDIA_SLICE].group,
-			    gt->steering[XE_STEERING_MEDIA_SLICE].instance,
-			    gt->steering[XE_STEERING_L3_BANK].group,
-			    gt->steering[XE_STEERING_L3_BANK].instance);
+			kern_logf_debug(KERN_LOG_CLASS_XE,
+					"xe: %s GT: geometry DSS %08x %08x %08x, compute DSS %08x %08x %08x\n",
+					gt->name,
+					(unsigned)gt->geometry_dss[0],
+					(unsigned)gt->geometry_dss[1],
+					(unsigned)gt->geometry_dss[2],
+					(unsigned)gt->compute_dss[0],
+					(unsigned)gt->compute_dss[1],
+					(unsigned)gt->compute_dss[2]);
+			kern_logf_debug(KERN_LOG_CLASS_XE,
+					"xe: %s GT: steering dss %u/%u node %u/%u media-slice %u/%u l3-bank %u/%u\n",
+					gt->name,
+					gt->steering[XE_STEERING_DSS].group,
+					gt->steering[XE_STEERING_DSS].instance,
+					gt->steering[XE_STEERING_NODE].group,
+					gt->steering[XE_STEERING_NODE].instance,
+					gt->steering[XE_STEERING_MEDIA_SLICE].group,
+					gt->steering[XE_STEERING_MEDIA_SLICE].instance,
+					gt->steering[XE_STEERING_L3_BANK].group,
+					gt->steering[XE_STEERING_L3_BANK].instance);
 
 			/* Only a GT with a graphics IP has compute engines to place. */
 			if (gt->graphics != NULL) {
-				kern_logf("xe: %s GT: compute engines %s\n",
-				    gt->name,
-				    gt->graphics->ccs_fixed != 0U ? "fixed by the IP" : "from the fuse");
+				kern_logf_debug(KERN_LOG_CLASS_XE,
+						"xe: %s GT: compute engines %s\n",
+						gt->name,
+						gt->graphics->ccs_fixed != 0U ? "fixed by the IP" : "from the fuse");
 			}
 		}
 	}

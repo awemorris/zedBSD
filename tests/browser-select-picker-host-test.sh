@@ -1,7 +1,9 @@
 #!/bin/sh
 # Verifies the picker of a closed <select> shown as a menu list: Enter, Space,
 # Alt+Arrow and a press open it; a press and a drag, a release, a tap and the
-# wheel choose and scroll in it, and take nothing to the page; while open the page hears no key, the keys and type-ahead
+# wheel choose and scroll in it, and take nothing to the page; a long list is
+# also scrolled by the pixel by the program's scroll gesture of a finger (in a
+# frame of another origin too); while open the page hears no key, the keys and type-ahead
 # move the highlight, Enter and Tab choose it (input, change, click), Alt+Arrow
 # chooses without a click, Escape keeps what the keys chose; a press closes it;
 # scrolling the select out of view, a blur and taking the select out close it;
@@ -297,7 +299,7 @@ steps() {
 	[ "$mode" = "threads" ] && flag="--threads"
 	cat > "$work/$label.expected"
 	timeout 120 "$browser" $flag --run --width=800 --height=600 --settle-ms=800 --steps="$list" "$work/$file" > "$work/$mode-$label.out" 2>&1
-	grep -E '^(pointerdown|mousedown|focus|pointerup|mouseup|click|contextmenu|lostpointercapture|input|change|keydown|wheel|frame|show|button|ZRUN)' "$work/$mode-$label.out" > "$work/$mode-$label.got"
+	grep -E '^(pointerdown|mousedown|focus|pointerup|mouseup|click|contextmenu|lostpointercapture|input|change|keydown|wheel|scrolled|frame|show|button|ZRUN)' "$work/$mode-$label.out" > "$work/$mode-$label.got"
 	if cmp -s "$work/$label.expected" "$work/$mode-$label.got"; then
 		echo "[$mode] PASS $label"
 	else
@@ -417,6 +419,67 @@ frame click b=-1
 EOF
 done
 
+# A list longer than it shows, scrolled by the program's gesture.  Its rows are
+# 17 px from y 29 and 20 of its 60 show: the last row's middle is at 360, and
+# 3.5 rows are 59.5 px.  The list is then between rows (the fourth row's lower
+# half at the top), so a tap at 59, the second row's place, chooses the sixth
+# option.
+cat > "$work/finger.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; height: 3000px; }</style>
+<select id="s"></select>
+<script>
+var s = document.getElementById('s');
+for (var i = 1; i <= 60; i++) { var o = document.createElement('option'); o.textContent = 'Opt' + i; s.appendChild(o); }
+['input', 'change'].forEach(function (type) {
+	s.addEventListener(type, function () { console.log(type + ' idx=' + s.selectedIndex); });
+});
+addEventListener('scroll', function () { console.log('scrolled ' + scrollY); });
+</script>
+HTML
+cat > "$work/short.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; height: 3000px; }</style>
+<select id="s"><option>One</option><option>Two</option><option>Three</option><option>Four</option><option>Five</option></select>
+HTML
+
+# tap_at Y: a finger's tap on the list at that y.
+tap_at() {
+	printf 'touch:1,30,%s,down;touch:1,30,%s,up;tap:1,30,%s' "$1" "$1" "$1"
+}
+
+# finger MODE NAME ANSWERS INDEX STEPS: the gestures' answers, then a tap on the
+# open list that chooses the row INDEX.
+finger() {
+	printf '%s\nZRUN touch-action 1 actions=0xc\ninput idx=%s\nchange idx=%s\n' "$3" "$4" "$4" > "$work/$2.answers"
+	steps "$1" "$2" finger.html "$5" < "$work/$2.answers"
+}
+
+# The answers of a gesture that begins at the top, and of one at the end.
+kept='ZRUN scroll-target 2 kind=inner
+ZRUN scroll-place 2 kind=inner y=0 high=680'
+again='ZRUN scroll-target 3 kind=inner
+ZRUN scroll-place 3 kind=inner y=680 high=680'
+for mode in single threads; do
+	steps "$mode" finger-answer finger.html "click:30,20;touch:1,30,105,down" <<'LINES'
+ZRUN touch-action 1 actions=0xc
+LINES
+	steps "$mode" finger-gesture finger.html "click:30,20;gesture:30,105,40" <<'LINES'
+ZRUN scroll-target 2 kind=inner
+LINES
+	finger "$mode" finger-half-row "$kept" 5 "click:30,20;gesture:30,105,10,59.5;$(tap_at 59)"
+	finger "$mode" finger-end "$kept" 59 "click:30,20;gesture:30,105,10,65000;$(tap_at 360)"
+	finger "$mode" finger-past-end "$kept
+$again" 59 "click:30,20;gesture:30,105,10,65000;gesture:30,105,10,50;$(tap_at 360)"
+	finger "$mode" finger-back-to-top "$kept
+$again" 1 "click:30,20;gesture:30,105,10,65000;gesture:30,105,-10,-65000;$(tap_at 54)"
+	finger "$mode" finger-then-key "$kept" 1 "click:30,20;gesture:30,105,10,59.5;key:ArrowDown;$(tap_at 37)"
+	finger "$mode" finger-then-wheel-down "$kept" 5 "click:30,20;gesture:30,105,10,59.5;wheel:30,105,17;$(tap_at 59)"
+	finger "$mode" finger-then-wheel-up "$kept" 3 "click:30,20;gesture:30,105,10,59.5;wheel:30,105,-17;$(tap_at 37)"
+	steps "$mode" finger-short short.html "click:30,20;touch:1,30,60,down;touch:1,30,60,up;gesture:30,60,40" <<'LINES'
+ZRUN touch-action 1 actions=0x0
+ZRUN scroll-target 4 kind=held
+LINES
+done
+
 # A tap opens the picker and chooses nothing.
 timeout 120 "$browser" --run --width=800 --height=600 --settle-ms=800 --steps="touch:3,30,20,down;touch:3,30,20,up;tap:3,30,20;key:Enter" "$work/pointer.html" > "$work/tap-opens.out" 2>&1
 if grep -q '^input' "$work/tap-opens.out" || ! grep -q '^click b=-1 corner=true' "$work/tap-opens.out"; then
@@ -533,6 +596,18 @@ s.addEventListener('click', function (e) { console.log('frame click b=' + e.butt
 document.addEventListener('keydown', function (e) { console.log('frame keydown [' + e.key + ']'); });
 </script>
 HTML
+cat > "$work/away-long.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><body style="margin: 0">
+<select id="s"></select>
+<script>
+var s = document.getElementById('s');
+for (var i = 1; i <= 60; i++) { var o = document.createElement('option'); o.textContent = 'Opt' + i; s.appendChild(o); }
+['input', 'change'].forEach(function (type) {
+	s.addEventListener(type, function () { console.log('frame ' + type + ' idx=' + s.selectedIndex); });
+});
+s.addEventListener('click', function (e) { console.log('frame click b=' + e.button); });
+</script>
+HTML
 /usr/bin/python3 -I - "$browser" "$work" <<'PY' || failed=1
 import http.server, subprocess, sys, threading
 
@@ -581,6 +656,23 @@ for label, steps, want in cases:
         print('FAIL ' + label)
         print(' got ', got)
         print(' want', want)
+# A long list in the frame, which shows 10 of its 60 rows: the last row's middle is at 180.
+with open(work + '/outer-long.html', 'w') as out:
+    out.write('<!DOCTYPE html><body style="margin:0"><iframe src="http://127.0.0.1:%d/away-long.html" style="width:300px;height:200px;border:0"></iframe>' % frame)
+result = subprocess.run([browser, '--run', '--threads', '--width=800', '--height=600', '--settle-ms=800',
+    '--steps=click:30,10;gesture:30,61,10,65000;touch:1,30,180,down;touch:1,30,180,up;tap:1,30,180',
+    'http://127.0.0.1:%d/outer-long.html' % page], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
+text = result.stdout.decode('utf-8', 'replace')
+got = [line[line.index('frame '):].strip() for line in text.splitlines() if 'frame ' in line]
+want = opened + chosen(59)
+if got == want:
+    print('PASS away-long')
+else:
+    failed = True
+    print('FAIL away-long')
+    print(' got ', got)
+    print(' want', want)
+
 sys.exit(1 if failed else 0)
 PY
 
@@ -621,6 +713,7 @@ done
 draw_steps long opened "click:30,20"
 draw_steps long wheeled "click:30,20;wheel:30,200,120"
 draw_steps long nudged "click:30,20;$nudges"
+draw_steps long between "click:30,20;gesture:30,105,1,8.5"
 draw fixed "Space"
 draw moved "Space"
 /usr/bin/python3 -I - "$work" <<'PY' || failed=1
@@ -675,6 +768,13 @@ for name in ('wheeled', 'nudged'):
     image = load(name)
     expect(name + '-scrolled', box(image, ACTIVE) is None and box(image, THUMB) is not None, box(image, ACTIVE))
 
+# Half a row up (8.5 px of a 17 px row): only the bottom of the highlighted first
+# row shows, at the top of the list.
+whole = box(load('opened'), ACTIVE)
+half = box(load('between'), ACTIVE)
+expect('between-clipped', whole is not None and half is not None and half[1] == whole[1] and
+    0 < half[3] - half[1] < whole[3] - whole[1] - 4, 'whole=%s half=%s' % (whole, half))
+
 # A fixed select's picker stays with it as the page scrolls; another moves with its select.
 still = box(load('fixed'), ACTIVE)
 moved = box(load('moved'), ACTIVE)
@@ -688,14 +788,20 @@ expect('up-highlight', active is not None, active)
 if active:
     expect('up-above', active[3] < 550, active)
 
-# Groups: a highlighted row indented in its group, a grey disabled label above it.
+# Groups: a highlighted row indented in its group, a grey disabled label above it:
+# two rows above, with the group's label between.  The exact grey is looked for in
+# that row only, since a smoothed edge of black letters elsewhere can be the same.
 image = load('groups')
 active = box(image, ACTIVE)
 grey = box(image, GREY)
 expect('groups-highlight', active is not None, active)
 expect('groups-disabled-grey', grey is not None, grey)
-if active and grey:
-    expect('groups-order', grey[3] < active[1], 'grey=%s active=%s' % (grey, active))
+if active:
+    width, height, at = image
+    row = active[3] - active[1] + 1
+    band = [(x, y) for y in range(active[1] - 2 * row, active[1] - row) for x in range(width)
+        if at(x, y) == GREY]
+    expect('groups-order', len(band) > 0, 'grey-in-row=%d active=%s' % (len(band), active))
 
 sys.exit(1 if failed else 0)
 PY

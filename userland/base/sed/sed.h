@@ -106,9 +106,17 @@ struct sed_command {
 	/* {: the index of the matching }; b, t: the index of the label. */
 	size_t jump;
 
-	/* s: the substitution; y: the map of every byte; w, W: the file. */
+	/*
+	 * s: the substitution; y: the map of every byte, or, when a character
+	 * of its strings has several bytes, the two strings, whose characters
+	 * pair up; w, W: the file.
+	 */
 	struct sed_substitute substitute;
 	unsigned char *map;
+	char *map_source;
+	char *map_target;
+	size_t map_source_length;
+	size_t map_target_length;
 	struct sed_output *output;
 
 	/* R: the file a line is read from. */

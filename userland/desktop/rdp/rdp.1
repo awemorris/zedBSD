@@ -12,9 +12,40 @@ Without \fB\-\-password\-stdin\fR the window first asks for the password (and fo
 .PP
 The server's certificate is checked before the name and password are sent. A certificate that no authority vouches for is shown with its SHA\-256 fingerprint and remembered when the user agrees; a certificate other than the remembered one is warned about. When the session cannot start or ends, the window says why.
 .PP
-Connections use Network Level Authentication (CredSSP with NTLMv2; Kerberos is not supported) when the server offers it, and fall back to TLS after verifying the server's certificate when the server has NLA disabled. This version does not connect to an older zedBSD \fBrdpd\fR(8); update both together. The server must send its screen as H.264 video.
+Connections use Network Level Authentication (CredSSP with NTLMv2; Kerberos is not supported) when the server offers it, and fall back to TLS after verifying the server's certificate when the server has NLA disabled. This version does not connect to an older zedBSD \fBrdpd\fR(8); update both together.
+.PP
+\fBrdp\fR connects to the Remote Desktop of Windows and to zedBSD's \fBrdpd\fR(8). It needs a server that sends its screen through the graphics pipeline; a server that only sends the old bitmap updates cannot be used. Not available are Kerberos, an RD Session Host that requires a license, connections through a Connection Broker, sound recording, file sharing and more than one monitor.
 .SH SAVED CONNECTIONS
 The window titled Remote Desktop lists the saved connections on the left and shows the fields of the chosen one, or of a new one, on the right. Ctrl+N starts a new connection. Connect opens a window for the connection the fields describe; up to 8 can be open at once, and each remains when the list is closed. A password typed there is passed to that window and erased; when it is left empty, the window asks for it. Passwords are never saved. Save Changes and Delete write the file of connections, changing only the one shown. A file that cannot be read, or that holds more than 32 connections, is not changed; connections can still be made.
+.SH FULL SCREEN
+The View menu's Full Screen (F11) makes a connection window fill the screen, and the other computer's screen takes the screen's size. F11 or Super+Down, or a swipe up from the bottom edge of the screen, takes it back to a window, as does Full Screen chosen again. None of these waits for the other computer, so they work when it does not answer.
+.PP
+The desktop keeps the Windows key, Alt+Tab, Alt+Space and Ctrl+Alt+Del for itself. These keys send them to the other computer instead, in a window as in full screen:
+.TP
+\fBAlt+Home\fR
+The Windows key (Start).
+.TP
+\fBAlt+PageUp\fR
+Alt+Tab. It goes on while PageUp is held.
+.TP
+\fBAlt+PageDown\fR
+Alt+Shift+Tab. It goes on while PageDown is held.
+.TP
+\fBAlt+Delete\fR
+Alt+Space, the menu of the window in front.
+.TP
+\fBCtrl+Alt+End\fR
+Ctrl+Alt+Del.
+.PP
+Alt here is the left Alt; the right Alt (AltGr on many keyboards) does not count.
+.PP
+In full screen a press in a corner of the screen, in a square of 28 pixels, is the desktop's (App Home at the top left, Notes at the top right, the on\-screen keyboard at the bottom corners) and does not reach the other computer.
+.SH CLIPBOARD
+Text copied on this computer can be pasted on the other one, and text copied there can be pasted here, in the connections made by \fBrdp\fR; nothing needs to be set up. Only text is carried, at most 4 MiB of it; files and pictures are not. The server must offer a clipboard; without one everything else works as before.
+.PP
+The other computer is told that there is text to paste, and reads it only when it pastes. Text copied there is put into this computer's clipboard only while the connection's window has the keyboard. Text copied there at any other time is dropped, and this computer's clipboard stays as it was.
+.SH SOUND
+The sound the other computer plays is heard on this computer, in the connections made by \fBrdp\fR, at this computer's volume; nothing needs to be set up. It is carried only over a dynamic channel: with a computer that does not open that channel there is no sound, and the connection goes on as before. There is also no sound when this computer has no sound device. Sound is not recorded on this computer for the other one.
 .SH OPTIONS
 .TP
 \fB\-\-width=\fR\fIw\fR
@@ -28,6 +59,10 @@ The domain of the user.
 .TP
 \fB\-\-password\-stdin\fR
 Read the password from the first line of standard input (at most 127 bytes).
+.SH ENVIRONMENT
+.TP
+\fBKEILAND_RDP_LOG\fR
+When it is 1, the progress of each connection is written to standard error: its stages, numbers of the protocol and the graphics, and the number of the reason it ended. No host, name, password or picture is written.
 .SH EXIT STATUS
 .TP
 0

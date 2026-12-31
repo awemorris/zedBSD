@@ -21,8 +21,11 @@ IMAGEVIEW_SOURCES := \
 	userland/desktop/files/trash.c \
 	userland/desktop/files/task.c \
 	userland/desktop/files/apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/files/mounts.c \
 	userland/desktop/artwork/mark.c \
-	userland/desktop/picture/picture.c
+	userland/desktop/picture/picture.c \
+	userland/desktop/picture/png-write.c \
+	userland/desktop/drop-path/drop-path.c
 
 $(eval $(call USERLAND_PACKAGE,imageview,imageview - Image Viewer,x86_64,y,basic,$(IMAGEVIEW_SOURCES),y,desktop,desktop/imageview,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libz desktop/libpng desktop/libjpeg desktop/libgif,0755,program,,,usr/bin))

@@ -237,15 +237,29 @@ wb_storage_hash(
 	const void *bytes,
 	size_t length)
 {
-	const unsigned char *data;
 	uint64_t hash;
+
+	/* The hash of bytes is the hash of nothing gone on with them. */
+	hash = wb_storage_hash_more(RECORDS_FNV_BASIS, bytes, length);
+
+	/* Succeeded: the hash of all the bytes. */
+	return hash;
+}
+
+/*
+ * Goes on with a 64-bit FNV-1a hash over more bytes.
+ */
+uint64_t
+wb_storage_hash_more(
+	uint64_t hash,
+	const void *bytes,
+	size_t length)
+{
+	const unsigned char *data;
 	size_t index;
 
-	/* Starts from the offset basis, which is the hash of nothing. */
-	data = (const unsigned char *)bytes;
-	hash = RECORDS_FNV_BASIS;
-
 	/* Mixes each byte in: XOR it into the hash, then multiply by the prime. */
+	data = (const unsigned char *)bytes;
 	for (index = 0;
 	     index < length;
 	     index++) {
@@ -253,7 +267,7 @@ wb_storage_hash(
 		hash *= RECORDS_FNV_PRIME;
 	}
 
-	/* Succeeded: the hash of all the bytes. */
+	/* Succeeded: the hash of what was hashed before and these bytes. */
 	return hash;
 }
 

@@ -569,6 +569,7 @@ bind_frame_install(
 		host.child_document_size = parent->host.child_document_size;
 		host.child_containers_sync = parent->host.child_containers_sync;
 		host.zero_refresh = parent->host.zero_refresh;
+		host.media_font_unit = parent->host.media_font_unit;
 		host.child_scroll_to = parent->host.child_scroll_to;
 		host.snap_place = parent->host.snap_place;
 		host.scroll_rest = parent->host.scroll_rest;
@@ -585,6 +586,10 @@ bind_frame_install(
 		host.authenticator = parent->host.authenticator;
 		host.clipboard = parent->host.clipboard;
 		host.window_opener = parent->host.window_opener;
+		host.before_unload = parent->host.before_unload;
+		host.download = parent->host.download;
+		host.saves_files = parent->host.saves_files;
+		host.pdf_viewer = parent->host.pdf_viewer;
 		host.program_fullscreen = parent->host.program_fullscreen;
 		host.import_module = parent->host.import_module;
 		host.link_sheet = parent->host.link_sheet;
@@ -598,6 +603,7 @@ bind_frame_install(
 		host.animation_time = parent->host.animation_time;
 		host.animation_elapsed = parent->host.animation_elapsed;
 		host.css_animations = parent->host.css_animations;
+		host.view_transition_pseudo_name = parent->host.view_transition_pseudo_name;
 		host.css_animation_sync = parent->host.css_animation_sync;
 		host.css_animation_control = parent->host.css_animation_control;
 		host.css_transition_endpoints = parent->host.css_transition_endpoints;
@@ -619,6 +625,7 @@ bind_frame_install(
 		host.image = parent->host.image;
 		host.image_current = parent->host.image_current;
 		host.element_bitmap = parent->host.element_bitmap;
+		host.element_vector_draw = parent->host.element_vector_draw;
 
 		/* Its media are played by the page that shows it. */
 		host.media = parent->host.media;

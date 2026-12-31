@@ -1,0 +1,5 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><style>body{margin:0}.g{display:grid;width:200px;height:200px;grid-template-columns:repeat(auto-fit,25px);grid-template-rows:repeat(auto-fit,25px);align-content:space-evenly;justify-content:space-evenly}</style><body><script>
+for(const j of ['start','center','end','space-between','space-around','space-evenly','stretch']){const g=document.createElement('div');g.className='g';g.style.placeContent=j;g.innerHTML='<div style="grid-row:2;grid-column:3"></div><div style="grid-row:3;grid-column:4"></div>';document.body.append(g);
+const o=g.getBoundingClientRect();console.log('TT '+j+' '+[...g.children].map(e=>{const r=e.getBoundingClientRect();return (r.x-o.x)+','+(r.y-o.y)+' '+r.width+'x'+r.height}).join(' ')+' | '+getComputedStyle(g).gridTemplateRows+' '+getComputedStyle(g).height)}
+</script>

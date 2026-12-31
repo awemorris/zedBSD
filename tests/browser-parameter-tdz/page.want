@@ -1,0 +1,30 @@
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'a' before initialization
+ReferenceError: Cannot access 'a' before initialization
+ReferenceError: Cannot access 'y' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'c' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+ReferenceError: Cannot access 'b' before initialization
+1
+2
+1
+4
+3
+8
+7
+2
+1,2
+a,b,made,body
+a,b,body,after
+ReferenceError: Cannot access 'b' before initialization

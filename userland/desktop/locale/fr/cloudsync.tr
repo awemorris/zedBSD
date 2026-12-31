@@ -1,0 +1,11 @@
+# The cloud storage daemon's texts in French (domain cloudsync).
+# userland/desktop/cloudsync/run.c
+msg	{1} Recovered Files	Fichiers récupérés de {1}
+# userland/desktop/cloudsync/run.c: the files moved to this computer
+msg	Files Moved from {1}	Fichiers déplacés de {1}
+msg	Unnamed File {1}	Fichier sans nom {1}
+# userland/desktop/cloudsync/run.c: the folder of files kept when an account goes
+msg	{1} Not Synced {2}	{1} non synchronisé {2}
+# userland/desktop/cloudsync/run.c: the names of copies
+msg	Conflict	Conflit
+msg	Restored	Restauré

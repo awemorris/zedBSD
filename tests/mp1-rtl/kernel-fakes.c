@@ -230,6 +230,16 @@ kern_device_unmap(void *mapped, size_t size)
 	return 0;
 }
 
+/* A line's name is only for listing, so there is nothing to record. */
+void
+kern_irq_name(int irq, kern_irq_handler_t handler, void *argument, const char *name)
+{
+	(void)irq;
+	(void)handler;
+	(void)argument;
+	(void)name;
+}
+
 int
 kern_irq_register(int irq, kern_irq_handler_t handler, void *argument)
 {

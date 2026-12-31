@@ -287,7 +287,7 @@ kwl_plain_shell_tick(
 	int logged;
 	unsigned before;
 
-	/* The network watch's news, Bluetooth's menu answers, the power strategy and audiod's reports. */
+	/* The network watch's news, Bluetooth's menu answers, the power strategy, audiod's reports and the recording marks. */
 	before = server->dirty;
 	server->dirty = 0U;
 	kwl_network_tick(server);
@@ -296,6 +296,7 @@ kwl_plain_shell_tick(
 	kwl_cloud_bar_tick(server);
 	kwl_power_menu_tick(server);
 	kwl_volume_tick(server);
+	kwl_recording_bar_tick(server, kwl_milliseconds());
 
 	/* The daemons' connections, each with its thread, are open from the first tick on: the register is told once more. */
 	if (!server->threads_told) {

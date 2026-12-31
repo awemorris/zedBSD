@@ -29,6 +29,8 @@ ACCOUNTD_SOURCES := \
 	userland/desktop/accountd/vault.c \
 	userland/desktop/accountd/key.c \
 	userland/desktop/accountd/protocol.c \
+	userland/desktop/libonline/tls.c \
+	userland/desktop/libonline/http.c \
 	userland/base/libpasskey/crypto-openssl.c \
 	userland/desktop/mediastorage/json.c
 

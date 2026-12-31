@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and runs tests/boot-panic-parameters-host-test.c, then checks the
-# test with mutations of src/kern/boot.c.
+# test with mutations of src/kern/boot.c and include/kern/boot-parameters.def.
 #
 #   sh tests/boot-panic-parameters-host-test.sh [WORKDIR]
 #
@@ -46,6 +46,23 @@ fi
 
 survived=0
 
+# run_mutation ID BOOT_C: builds the test with the mutated files and runs it.
+run_mutation() {
+	if ! build "$2" "$ROOT/src/kern/panic.c" \
+	    "$ROOT/tests/boot-panic-parameters-host-test.c" "$WORK/$1" \
+	    >"$WORK/$1/build.log" 2>&1; then
+		echo "$1: DID NOT BUILD"
+		survived=$((survived + 1))
+		return
+	fi
+	if timeout 60 "$WORK/$1/test" >"$WORK/$1/run.log" 2>&1; then
+		echo "$1: SURVIVED"
+		survived=$((survived + 1))
+	else
+		echo "$1: KILLED ($(grep -m1 -E '^FAIL|ERROR' "$WORK/$1/run.log"))"
+	fi
+}
+
 # mutate ID PERL-EXPRESSION: applies the expression to a copy of boot.c and runs the test.
 mutate() {
 	id=$1
@@ -62,19 +79,34 @@ mutate() {
 		survived=$((survived + 1))
 		return
 	fi
-	if ! build "$WORK/$id/boot.c" "$ROOT/src/kern/panic.c" \
-	    "$ROOT/tests/boot-panic-parameters-host-test.c" "$WORK/$id" \
-	    >"$WORK/$id/build.log" 2>&1; then
-		echo "$id: DID NOT BUILD"
+	run_mutation "$id" "$WORK/$id/boot.c"
+}
+
+# mutate_table ID PERL-EXPRESSION: applies the expression to a copy of the
+# parameter table and runs the test with boot.c built against that copy.
+mutate_table() {
+	id=$1
+	expr=$2
+	if ! mkdir "$WORK/$id" || ! mkdir -p "$WORK/$id/include/kern"; then
+		echo "$id: WORK DIRECTORY NOT NEW"
 		survived=$((survived + 1))
 		return
 	fi
-	if timeout 60 "$WORK/$id/test" >"$WORK/$id/run.log" 2>&1; then
-		echo "$id: SURVIVED"
+	cp "$ROOT/include/kern/boot.h" "$ROOT/include/kern/boot-parameters.def" \
+	    "$WORK/$id/include/kern/"
+	perl -0pi -e "$expr" "$WORK/$id/include/kern/boot-parameters.def"
+	if cmp -s "$ROOT/include/kern/boot-parameters.def" \
+	    "$WORK/$id/include/kern/boot-parameters.def"; then
+		echo "$id: NOT APPLIED"
 		survived=$((survived + 1))
-	else
-		echo "$id: KILLED ($(grep -m1 -E '^FAIL|ERROR' "$WORK/$id/run.log"))"
+		return
 	fi
+
+	# The copies come first on the include path, so they are the ones read.
+	saved_flags=$FLAGS
+	FLAGS="-I$WORK/$id/include $FLAGS"
+	run_mutation "$id" "$ROOT/src/kern/boot.c"
+	FLAGS=$saved_flags
 }
 
 # M1: the value of a panic parameter is not checked.
@@ -88,11 +120,11 @@ mutate M4 's/else\n\t\t\t\tpanic_parameter = KERN_PANIC_PARAMETER_TEST;/else\n\t
 # M5: panic.test= is not checked.
 mutate M5 's/\|\|\n\t\t    key == KERN_BOOT_PARAMETER_PANIC_TEST\) \{\n\t\t\tif \(key == KERN_BOOT_PARAMETER_PANIC_ACTION\)/) {\n\t\t\tif (key == KERN_BOOT_PARAMETER_PANIC_ACTION)/'
 # M6: the name panic.action is not known.
-mutate M6 's/PARAMETER_NAME\("panic.action"\)/PARAMETER_NAME("panic.actions")/'
+mutate_table M6 's/KERN_BOOT_PARAMETER\(PANIC_ACTION, "panic.action"\)/KERN_BOOT_PARAMETER(PANIC_ACTION, "panic.actions")/'
 # M7: the name panic.wait is not known.
-mutate M7 's/PARAMETER_NAME\("panic.wait"\)/PARAMETER_NAME("panic.waits")/'
+mutate_table M7 's/KERN_BOOT_PARAMETER\(PANIC_WAIT, "panic.wait"\)/KERN_BOOT_PARAMETER(PANIC_WAIT, "panic.waits")/'
 # M8: the name panic.test is not known.
-mutate M8 's/PARAMETER_NAME\("panic.test"\)/PARAMETER_NAME("panic.tests")/'
+mutate_table M8 's/KERN_BOOT_PARAMETER\(PANIC_TEST, "panic.test"\)/KERN_BOOT_PARAMETER(PANIC_TEST, "panic.tests")/'
 # M9: a bad value is reported as EEXIST.
 mutate M9 's/(kern_panic_value_check\(panic_parameter[^\n]*\n\t\t\t\terror = parse_error\(parameters, )EINVAL/$1EEXIST/'
 

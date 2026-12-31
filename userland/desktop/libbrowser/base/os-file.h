@@ -143,6 +143,19 @@ int wb_os_file_write(const char *path, const void *bytes, size_t length);
 int wb_os_file_replace(const char *path, const void *bytes, size_t length);
 
 /*
+ * Gives a file another name in the same directory, replacing the file that
+ * holds that name.
+ *
+ * from, to: not NULL, not empty.  Both are in the same directory.
+ * Returns 0, EINVAL, ENOENT (from is missing), EACCES, EISDIR (to is a
+ * directory), EBUSY, ENOSPC, EILSEQ, ENAMETOOLONG, ENOMEM, EIO.  A failure
+ * leaves both names as they were.  POSIX: rename.  Windows: MoveFileExW
+ * with MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, retried as
+ * wb_os_file_replace retries its move.
+ */
+int wb_os_file_move(const char *from, const char *to);
+
+/*
  * Flushes a directory to the disk, so a file renamed into it, or a directory
  * made in it, is still there after a power loss (wb_os_file_replace flushes
  * the file's bytes, not the directory's entry).

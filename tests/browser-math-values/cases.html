@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!-- Where such a function stands in a style sheet: fallbacks, shorthands, font sizes, animations, and what is refused. -->
+<style>
+:root{font-size:16px}
+#a{font-size:20px;width:400px;height:50px;position:relative}
+#w1{width:10px;width:calc(1em / foo)}
+#w2{width:10px;width:abs(1em, 2px)}
+#w3{width:10px;width:calc(1em / 0px * 1px)}
+#w4{margin:calc(1em / 1px * 1px) 2px}
+#w5{--r:calc(1em / 1px);width:calc(var(--r) * 3px)}
+#w6{font-size:calc(1em / 1px * 2px)}
+#w6 span{display:inline-block;width:calc(1em / 1px * 1px)}
+#w7{font-size:2em;width:calc(1em / 1rem * 10px)}
+#w8{zoom:2;width:calc(1em / 1px * 1px)}
+#w9{width:calc(100vw / 1vw * 1px)}
+#w10{line-height:calc(24px / 1em)}
+#w11{line-height:calc(1em / 1px)}
+#w12{width:min(100px, 5em, 300px, 1in, 90px)}
+#w13{width:max(1px,2px,3px,4px,5px,6px,7px)}
+#w14{width:hypot(3px,4px,12px,84px)}
+#w15{width:hypot(30px,120px,0px,10%)}
+#w16{opacity:min(0.9,0.8,0.7,0.6)}
+#w17{width:calc(100px * pow(1em / 10px, 2))}
+#w18{border-left:calc(1em / 10px * 1px) solid red}
+#w19{font-size:clamp(1rem, 1rem + 1em / 1px * 0.1px, 3rem)}
+#w20{width:clamp(1px, min(1em,2em,3em,4em), 5em, 6em)}
+#w21{rotate:atan2(1em, 1em)}
+#w22{width:calc(1ch / 1ch * 7px)}
+#w23{width:calc(1px * tan(atan2(1em, 1em)))}
+#w24{width:hypot()}
+#w25{width:abs()}
+#w26{width:abs(1em / 2)}
+#w27{--n:progress(5px, 0px, 10px);opacity:var(--n)}
+#w28{width:calc(1em * 2em)}
+#w29{width:calc(1 / 1em * 1px)}
+#w30{animation:k 1s paused -0.5s linear}
+@keyframes k{from{width:0}to{width:calc(1em / 1px * 2px)}}
+#w31{width:max(10%, 5px, 50px, 3em, 1rem)}
+#w32{width:calc(sign(10%) * 5px)}
+#w33{grid-template-columns:calc(1em / 1px * 1px) 1fr;display:grid}
+#w34{background-size:calc(1em / 1px * 1px) 10px}
+#w35{width:calc(abs(10% - 90px) * -1 + 100px)}
+#w36{width:hypot(10%, 30px, 0px, 120px)}
+</style>
+<div id=a></div>
+<script>
+const a=document.getElementById('a');
+const P={w4:'margin',w6:'font-size',w10:'line-height',w11:'line-height',w16:'opacity',w18:'border-left-width',w19:'font-size',w21:'rotate',w27:'opacity',w33:'grid-template-columns',w34:'background-size'};
+for(let i=1;i<37;i++){const d=document.createElement('div');d.id='w'+i;d.innerHTML='<span></span>';a.appendChild(d);
+ console.log('TT w'+i+' '+getComputedStyle(d)[P['w'+i]||'width'])}
+console.log('TT w6 span '+getComputedStyle(document.querySelector('#w6 span')).width);
+for(const v of ['calc(1em / 1px * 1px)','calc(1em / 1px)','calc(1em / foo)','abs(1em)','hypot(1em,2%)','min(1em,2em,3em,4em)','clamp(1em,2em,3em,4em)','progress(1em,2em,3em)','calc(1px * progress(1em,2em,3em))','calc(1px * progress(1em,2,3em))','calc(1em / 1deg * 1px)','calc(1px * sqrt(1em))','abs(1)','hypot(1,2)'])
+ console.log('TT supports '+v+' '+CSS.supports('width',v)+' '+CSS.supports('opacity',v));
+const s=document.createElement('div');a.appendChild(s);
+s.style.width='calc(1em / 1px * 3px)';console.log('TT set '+getComputedStyle(s).width);
+s.style.fontSize='30px';console.log('TT font '+getComputedStyle(s).width);
+s.style.width='calc(1em / bad)';console.log('TT bad '+getComputedStyle(s).width);
+a.style.fontSize='40px';console.log('TT up '+getComputedStyle(document.getElementById('w5')).width+' '+getComputedStyle(document.getElementById('w4')).marginTop);
+document.documentElement.style.fontSize='32px';console.log('TT root '+getComputedStyle(document.getElementById('w7')).width);
+for(const v of ['sign()','sign(,)','sign(1 + )','sign(1, 2)','sign(1px + 1)','sign(1em / )','calc(sign(1em - 1px) * 100)','calc(1em / 1px * 100)','abs(1, 2)'])
+ console.log('TT weight '+v+' '+CSS.supports('font-weight',v));
+for(const v of ['pow(NaN, 0)','pow(1, NaN)','hypot(infinity, NaN)','calc(2 + clamp(-1, 1 / sign(sign(0em)), 1))','calc(2 + clamp(-1, 1 / sign(sign(-0em)), 1))','calc(3 * progress(5, 0, 10))','min(5,4,3,2,1)','max(1,2,3,4,5)','hypot(1,1,1,1)']){
+ s.style.cssText='';s.style.flexGrow=v;console.log('TT number '+v+' '+getComputedStyle(s).flexGrow)}
+</script>

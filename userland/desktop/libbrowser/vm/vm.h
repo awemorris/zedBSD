@@ -209,6 +209,8 @@ struct vm_agent {
  * caches) checks for them by this flag.
  */
 #define VM_OBJECT_LAZY_SLOTS 0x80U
+/* The object is an error though its kind is another (a DOMException, whose kind is a platform object's): Error.isError says so. */
+#define VM_OBJECT_ERROR_DATA 0x100U
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
 #define VM_HINT_NUMBER 1
@@ -274,6 +276,9 @@ enum vm_intrinsic {
 	VM_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
 	VM_INTRINSIC_EVAL_ERROR_PROTOTYPE,
 	VM_INTRINSIC_URI_ERROR_PROTOTYPE,
+	VM_INTRINSIC_WASM_COMPILE_ERROR_PROTOTYPE,
+	VM_INTRINSIC_WASM_LINK_ERROR_PROTOTYPE,
+	VM_INTRINSIC_WASM_RUNTIME_ERROR_PROTOTYPE,
 	VM_INTRINSIC_BOOLEAN_PROTOTYPE,
 	VM_INTRINSIC_NUMBER_PROTOTYPE,
 	VM_INTRINSIC_STRING_PROTOTYPE,
@@ -339,6 +344,14 @@ enum vm_intrinsic {
 	/* What the built-ins written in the language made at their first use (NULL until then). */
 	VM_INTRINSIC_ITERATOR_PART,
 	VM_INTRINSIC_RESOURCE_PART,
+	/* The prototypes of WebAssembly's objects (NULL until the realm's WebAssembly object is made). */
+	VM_INTRINSIC_WASM_MODULE_PROTOTYPE,
+	VM_INTRINSIC_WASM_INSTANCE_PROTOTYPE,
+	VM_INTRINSIC_WASM_MEMORY_PROTOTYPE,
+	VM_INTRINSIC_WASM_TABLE_PROTOTYPE,
+	VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE,
+	/* The host's function that reads the bytes of a response for WebAssembly: source, done, failed (NULL: the realm has no responses). */
+	VM_INTRINSIC_WASM_SOURCE,
 	VM_INTRINSICS
 };
 
@@ -374,7 +387,11 @@ enum vm_error_kind {
 	VM_ERROR_REFERENCE,
 	VM_ERROR_SYNTAX,
 	VM_ERROR_EVAL,
-	VM_ERROR_URI
+	VM_ERROR_URI,
+	/* The errors of WebAssembly, installed with its object (js/builtin_error.c). */
+	VM_ERROR_WASM_COMPILE,
+	VM_ERROR_WASM_LINK,
+	VM_ERROR_WASM_RUNTIME
 };
 
 /*
@@ -406,7 +423,8 @@ enum vm_object_kind {
 	VM_KIND_WEAK_MAP,
 	VM_KIND_WEAK_SET,
 	VM_KIND_PROXY,
-	VM_KIND_ASYNC_GENERATOR
+	VM_KIND_ASYNC_GENERATOR,
+	VM_KIND_RAW_JSON
 };
 
 /*
@@ -1113,15 +1131,20 @@ struct vm_stack_trace {
  * compiler's): the calling code is strict, it is scoped (its names may
  * be its function's scope objects'), it is an arrow function (its this
  * is passed in a register), a function that is not an arrow function is
- * around the call (the code may write new.target), and the call is in a
+ * around the call (the code may write new.target), the call is in a
  * class's field initializer or static block (its new.target is undefined
- * and it cannot use arguments; set along with the one before).
+ * and it cannot use arguments; set along with the one before), the call
+ * is where super's properties are allowed (so is the code), and the call
+ * is where super() is allowed (in a derived class's constructor or an arrow
+ * function inside it: so is the code, whose this super() binds).
  */
 #define VM_EVAL_RECORD_STRICT	0x1U
 #define VM_EVAL_RECORD_SCOPED	0x2U
 #define VM_EVAL_RECORD_ARROW	0x4U
 #define VM_EVAL_RECORD_NEW_TARGET	0x8U
 #define VM_EVAL_RECORD_FIELD	0x10U
+#define VM_EVAL_RECORD_SUPER	0x20U
+#define VM_EVAL_RECORD_SUPER_CALL	0x40U
 
 /*
  * Runs the source of a direct eval (the compiler's, which the realm's eval
@@ -1160,6 +1183,14 @@ typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
  */
 typedef int (*vm_lazy_make)(struct vm_realm *realm, uint32_t number, vm_value *value);
 
+/*
+ * Makes the prototype an intrinsic of a realm names, when it belongs to a
+ * part the realm makes at its first read: 0, also when it makes none, or an
+ * errno value, VM_THROWN or VM_TERMINATED.  It runs no script of a page; it
+ * may allocate, so it may collect.
+ */
+typedef int (*vm_intrinsic_make)(struct vm_realm *realm, unsigned which);
+
 /* A value made later being made now (its lazy value's number), on the C stack of the read, with the one it is nested in. */
 struct vm_lazy_frame {
 	const struct vm_lazy_frame *outer;
@@ -1176,6 +1207,13 @@ struct vm_lazy_frame {
  * failure to ask.  It may run script.
  */
 typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source, unsigned how);
+
+/*
+ * Asks the host whether bytes may be compiled as a WebAssembly module: 0 allows it, VM_THROWN means the host threw the
+ * CompileError that refuses it, and any other value is a failure to ask.  who heads the message ("WebAssembly.compile()").
+ * It runs no script, but it may collect.
+ */
+typedef int (*vm_compile_wasm)(struct vm_realm *realm, const char *who);
 
 /*
  * Asks the host whether a value that is not a string stands for code (eval, the Function constructor and a timer's
@@ -1287,8 +1325,12 @@ struct vm_realm {
 	vm_lazy_compile lazy_compile;
 	/* What makes the values properties hold until they are read (NULL: none, or no more: such a data property reads as undefined, such an accessor has no getter and no setter). */
 	vm_lazy_make lazy_make;
+	/* What makes an intrinsic of such a part, for an object another realm's constructor gives its prototype (NULL: none). */
+	vm_intrinsic_make intrinsic_make;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
+	/* The host's check of a WebAssembly module made from bytes (NULL: any may be made). */
+	vm_compile_wasm compile_wasm;
 	/* The host's reading of a value that is not a string but stands for code (NULL: none does). */
 	vm_code_like code_like;
 	/* The host's clock that Date reads (NULL: the system's clock). */
@@ -1304,6 +1346,15 @@ struct vm_realm {
 	vm_value regexp_cache[VM_REGEXP_CACHE];
 	uint32_t regexp_cache_hash[VM_REGEXP_CACHE];
 	uint32_t regexp_cache_next;
+	/*
+	 * The last match, which RegExp's legacy static properties read (RegExp.$1, leftContext and the others): the string
+	 * matched in and RegExp.input's value (both undefined before the first match), and the offsets of the whole match
+	 * and of the first nine captures and of the last capture, each a start and an end (both 0 when there is none).
+	 */
+	vm_value regexp_last_string;
+	vm_value regexp_last_input;
+	uint32_t regexp_last_pairs[10][2];
+	uint32_t regexp_last_paren[2];
 	/* The function an import() call calls (undefined until the host sets it), which only the host's code can reach. */
 	vm_value import_loader;
 	struct vm_symbol *symbols[VM_SYMBOLS];
@@ -1750,6 +1801,7 @@ uint32_t vm_running_base(const struct vm_realm *realm);
 void vm_script_source_set_origin(struct vm_heap *heap, struct vm_script_source *source, struct vm_string *name, vm_value origin, uint32_t line, uint32_t column);
 struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
 vm_value vm_incumbent_source(const struct vm_heap *heap);
+vm_value vm_calling_source(const struct vm_heap *heap);
 struct vm_function *vm_incumbent_frame_position(const struct vm_heap *heap, uint32_t *line, uint32_t *column);
 
 /*
@@ -1848,7 +1900,7 @@ int vm_throw_range_error(struct vm_realm *realm, const char *message);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);
 int vm_throw_not_defined(struct vm_realm *realm, vm_value key);
 int vm_throw_uninitialized(struct vm_realm *realm, vm_value key);
-int vm_throw_redeclared(struct vm_realm *realm, vm_value key);
+int vm_throw_redeclared(struct vm_realm *realm, vm_value key, int kind);
 int vm_throw_define_refused(struct vm_realm *realm, struct vm_object *object, vm_value key);
 int vm_throw_string_length(struct vm_realm *realm);
 int vm_string_room(struct vm_realm *realm, size_t length, size_t extra);
@@ -1881,6 +1933,20 @@ int vm_prevent_extensions(struct vm_realm *realm, struct vm_object *object, int 
 /* Array identity unwraps native Proxy targets and rejects revoked records. */
 int vm_is_array(struct vm_realm *realm, vm_value value, int *is_array);
 
+/*
+ * What VM_OP_DEFINE_GLOBAL_LEXICAL does with a name: a let or const of a
+ * script is declared, or a name is only checked, which a script does with
+ * all its names before it declares any (a name refused leaves none of them).
+ */
+enum vm_global_declaration {
+	VM_GLOBAL_DECLARE_LET,
+	VM_GLOBAL_DECLARE_CONST,
+	VM_GLOBAL_CHECK_LEXICAL,
+	VM_GLOBAL_CHECK_VAR,
+	VM_GLOBAL_CHECK_FUNCTION,
+	VM_GLOBAL_CHECK_EVAL_FUNCTION
+};
+
 int vm_has_property(struct vm_realm *realm, struct vm_object *object, vm_value key, int *found);
 int vm_in(struct vm_realm *realm, vm_value key, vm_value object, vm_value *result);
 int vm_instanceof(struct vm_realm *realm, vm_value value, vm_value constructor, vm_value *result);
@@ -1891,7 +1957,7 @@ int vm_put_global(struct vm_realm *realm, vm_value key, vm_value value, int stri
 int vm_define_global_var(struct vm_realm *realm, vm_value key);
 int vm_define_global_function(struct vm_realm *realm, vm_value key, vm_value function);
 int vm_delete_global(struct vm_realm *realm, vm_value key, vm_value *result);
-int vm_define_global_lexical(struct vm_realm *realm, vm_value key, int is_const);
+int vm_define_global_lexical(struct vm_realm *realm, vm_value key, uint32_t mode);
 
 /* Classes (class.c). */
 int vm_class_setup(struct vm_realm *realm, vm_value constructor, vm_value parent, vm_value *prototype);

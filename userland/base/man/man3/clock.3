@@ -27,7 +27,7 @@ if it cannot be obtained.
 The result does not fit in a
 .BR clock_t .
 .PP
-If the system call that reads the times fails,
+If the system calls that read the time fail,
 .B \-1
 is returned and
 .I errno
@@ -35,8 +35,13 @@ is not set by the function itself.
 .SH STANDARDS
 C99, POSIX.1-2008.
 .SH NOTES
-The kernel counts processor time in units of 1/100 second, so the value is a
-multiple of 10000.
+The value comes from the clock
+.B CLOCK_PROCESS_CPUTIME_ID
+of
+.BR clock_gettime (2),
+to the microsecond.
+On a machine without a monotonic counter the kernel counts processor time in
+units of 1/100 second, so the value is a multiple of 10000.
 .SH SEE ALSO
 .BR times (2),
 .BR getrusage (2),

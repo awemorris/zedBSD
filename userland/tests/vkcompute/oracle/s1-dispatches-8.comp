@@ -1,0 +1,25 @@
+#version 450
+// Stage 1: eight storage buffers in two sets and three dispatches, each writing its own range named by push constants.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(push_constant, std430) uniform Push { uint base; uint mul; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { uint b0[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B1 { uint b1[]; };
+layout(std430, set = 0, binding = 2) readonly buffer B2 { uint b2[]; };
+layout(std430, set = 0, binding = 3) readonly buffer B3 { uint b3[]; };
+layout(std430, set = 1, binding = 0) readonly buffer B4 { uint b4[]; };
+layout(std430, set = 1, binding = 1) readonly buffer B5 { uint b5[]; };
+layout(std430, set = 1, binding = 2) readonly buffer B6 { uint b6[]; };
+layout(std430, set = 1, binding = 3) writeonly buffer Out { uint o[]; };
+void main()
+{
+	uint i = gl_GlobalInvocationID.x;
+	uint v = b0[i];
+	v = v * 31u + b1[i];
+	v = v * 31u + b2[i];
+	v = v * 31u + b3[i];
+	v = v * 31u + b4[i];
+	v = v * 31u + b5[i];
+	v = v * 31u + b6[i];
+	o[pc.base + i] = v * pc.mul + pc.base;
+}

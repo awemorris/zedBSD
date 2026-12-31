@@ -26,7 +26,7 @@ else
 	OUT=$(cd "$1" && pwd -P)
 	CC=${CC:-cc}
 
-	# crypto-openssl.c and https.c include <crypto/*.h> and <ssl/*.h>; on the host they are OpenSSL's own.
+	# crypto-openssl.c and libonline include <crypto/*.h> and <ssl/*.h>; on the host they are OpenSSL's own.
 	mkdir -p "$OUT/shim/crypto" "$OUT/shim/ssl"
 	for header in core_names crypto err evp hmac kdf params rand x509; do
 		printf '#include <openssl/%s.h>\n' "$header" > "$OUT/shim/crypto/$header.h"
@@ -37,7 +37,7 @@ else
 	KEILAND="$ROOT/userland/desktop/libkeiland"
 	FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 	INCLUDES="-I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim -idirafter $ROOT/include/libc"
-	OAUTH="$A/refresh.c $A/keep.c $A/https.c $A/provider.c $A/provider-table.c $A/oauth.c $A/authorize.c $A/identity.c $A/loopback.c $A/signin.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
+	OAUTH="$A/refresh.c $A/keep.c $A/https.c $ROOT/userland/desktop/libonline/tls.c $ROOT/userland/desktop/libonline/http.c $A/provider.c $A/provider-table.c $A/oauth.c $A/authorize.c $A/identity.c $A/loopback.c $A/signin.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
 	# The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$OUT/store.o" ||
@@ -45,7 +45,7 @@ else
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/worker.c" $OAUTH \
 		"$A/records.c" "$A/vault.c" "$A/key.c" "$A/protocol.c" "$ROOT/userland/base/libpasskey/crypto-openssl.c" \
-		-o "$OUT/accountd" -lssl -lcrypto ||
+		-o "$OUT/accountd" -lssl -lcrypto -pthread ||
 		{ echo "accountd-separate: FAIL (build)"; exit 1; }
 	# pipe2, thread names and SO_PEERCRED need _GNU_SOURCE on the host.
 	# shellcheck disable=SC2086

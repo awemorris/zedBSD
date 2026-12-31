@@ -37,6 +37,11 @@
  * functions (call.c) that answer with the code to go on in, so that most go
  * there without asking jit_bl_enter.
  *
+ * A unit of WebAssembly's (vm/raw.h) is compiled by the same compiler, with
+ * templates of its own and the interpreter's own code for every instruction
+ * they do not write (baseline-raw.c).  It records no type feedback and has no
+ * versions.
+ *
  * On a machine with no macro assembler the compiler refuses every unit and
  * the interpreter runs every frame.
  */
@@ -47,6 +52,7 @@
 #include "vm/jit/typed.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
+#include "vm/raw.h"
 #include "base/base.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
@@ -70,6 +76,9 @@
 
 /* The shortages of memory in a row past which a unit's wait for the next compile no longer doubles. */
 #define JIT_BL_SHORTAGE_MAX		10U
+
+/* The times a task's limit may put a unit of WebAssembly's off before it is compiled all the same. */
+#define JIT_BL_RAW_WAITS		3U
 
 /* The bits of the double 1.0. */
 #define JIT_BL_ONE_BITS			0x3FF0000000000000ULL
@@ -111,6 +120,7 @@ union jit_bl_function {
 	vm_jit_typed_function typed;
 	int (VM_JIT_ABI *property)(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t operands);
 	const void *(VM_JIT_ABI *move)(struct interpreter *run, uint64_t *out, const uint32_t *op);
+	int (VM_JIT_ABI *raw)(struct interpreter *run);
 };
 
 /* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
@@ -146,6 +156,8 @@ static void jit_bl_natural_island(struct vm_jit_bl *bl);
 static vm_masm_label jit_bl_cold(struct vm_jit_bl *bl, uint32_t pc, uint32_t kind);
 static int jit_bl_compile_timed(struct vm_heap *heap, struct vm_code *code, unsigned char **bytes, size_t *size, struct vm_jit_baseline **baseline);
 static int jit_bl_install(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry);
+static int jit_bl_raw_waits(struct vm_heap *heap, struct vm_jit_code *state);
+static void jit_bl_raw_placed(struct vm_heap *heap, const struct vm_code *code, size_t size);
 static void jit_bl_unplaced(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry, int error);
 static int32_t jit_bl_shortage(struct vm_jit_code *state, int32_t retry);
 static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state);
@@ -380,10 +392,10 @@ vm_jit_run(
 		jit->counts.dirty = 1;
 		return 0;
 	case JIT_BL_AT_STEP:
-		/* The instruction the code only leaves to the step goes there at once, with its operands recorded. */
-		if (jit->mode == VM_JIT_MODE_OPT)
+		/* The instruction the code only leaves to the step goes there at once, with its operands recorded (none of WebAssembly's). */
+		if (jit->mode == VM_JIT_MODE_OPT && (run->code->flags & VM_CODE_WASM) == 0U)
 			vm_jit_feedback_note(run);
-		if (jit->config.step_hist != 0U)
+		if (jit->config.step_hist != 0U && (run->code->flags & VM_CODE_WASM) == 0U)
 			vm_jit_observe_step(heap, run->code->words[run->pc]);
 		jit->counts.steps++;
 		jit->counts.dirty = 1;
@@ -401,10 +413,10 @@ vm_jit_run(
 	jit_bl_entered(run, jit, &target);
 	reported = target.enter(run, &run->realm->stack[run->base + FRAME_HEADER], target.consts, target.code);
 	if (reported == INTERPRETER_STEP) {
-		/* The instruction left to the step records its operands, which the step is about to work on. */
-		if (jit->mode == VM_JIT_MODE_OPT)
+		/* The instruction left to the step records its operands, which the step is about to work on (none of WebAssembly's). */
+		if (jit->mode == VM_JIT_MODE_OPT && (run->code->flags & VM_CODE_WASM) == 0U)
 			vm_jit_feedback_note(run);
-		if (jit->config.step_hist != 0U)
+		if (jit->config.step_hist != 0U && (run->code->flags & VM_CODE_WASM) == 0U)
 			vm_jit_observe_step(heap, run->code->words[run->pc]);
 		jit->counts.steps++;
 	}
@@ -942,12 +954,27 @@ vm_jit_bl_refused(
 	const struct vm_heap *heap,
 	const struct vm_code *code)
 {
+	uint32_t opcode;
+	uint32_t pc;
 	int supported;
 
 	/* The macro assembler writes for no machine. */
 	supported = vm_masm_supported();
 	if (!supported)
 		return ENOTSUP;
+
+	/* A unit of WebAssembly's has rules of its own: its words are no JavaScript opcodes. */
+	if ((code->flags & VM_CODE_WASM) != 0U) {
+		if (heap->jit.wasm == 0U)
+			return ENOTSUP;
+		if ((code->flags & VM_CODE_LAZY) != 0U)
+			return ENOTSUP;
+		if (code->word_count == 0U)
+			return ENOTSUP;
+		if (code->word_count > VM_JIT_RAW_MAX_WORDS)
+			return E2BIG;
+		return 0;
+	}
 
 	/* Raw numbers in the frame have no templates, and a stub has no instructions. */
 	if ((code->flags & (VM_CODE_RAW | VM_CODE_LAZY)) != 0U)
@@ -964,6 +991,15 @@ vm_jit_bl_refused(
 	/* Every register and constant is within an instruction's displacement. */
 	if (code->register_count > (uint32_t)(INT32_MAX / 8) || code->constant_count > (uint32_t)(INT32_MAX / 8))
 		return E2BIG;
+
+	/* A super(...) that binds the this of a constructor around an arrow function is left to the interpreter. */
+	for (pc = 0; pc < code->word_count; pc += 1U + vm_opcodes[opcode].operand_count) {
+		opcode = code->words[pc];
+		if (opcode >= VM_OPCODE_COUNT)
+			return ENOTSUP;
+		if (opcode == VM_OP_SUPER_CALL || opcode == VM_OP_CHECK_UNBOUND || opcode == VM_OP_BIND_THIS)
+			return ENOTSUP;
+	}
 
 	/* It may be compiled. */
 	return 0;
@@ -992,6 +1028,14 @@ vm_jit_bl_begin(
 	bl->code = code;
 	bl->words = code->words;
 	bl->word_count = code->word_count;
+	if ((code->flags & VM_CODE_WASM) != 0U) {
+		bl->raw = 1;
+
+		/* The templates take the addresses that never change from the instance the unit is compiled for. */
+		bl->instance = heap->jit.raw_instance;
+		if (bl->instance == NULL)
+			return ENOTSUP;
+	}
 	bl->stress = heap->jit.config.stress_exit;
 	bl->stress_seed = heap->jit.config.stress_seed;
 	bl->island_reach = heap->jit.config.island_reach;
@@ -999,7 +1043,9 @@ vm_jit_bl_begin(
 		bl->island_reach = vm_masm_island_reach();
 
 	/* The type feedback is recorded only in mode 2, into the table the unit was given (NULL when it has none). */
-	if (heap->jit.mode == VM_JIT_MODE_OPT && code->jit != NULL)
+	if (heap->jit.mode == VM_JIT_MODE_OPT &&
+	    code->jit != NULL &&
+	    !bl->raw)
 		bl->feedback = code->jit->feedback;
 
 	/* Where the code will be decides the form of its calls. */
@@ -1023,9 +1069,12 @@ vm_jit_bl_begin(
 	/* A call branches to go from anywhere in the unit, so it is made before the far labels (a large unit on riscv64 needs the long way). */
 	bl->go = vm_masm_label_new(&bl->masm);
 	vm_masm_far_labels(&bl->masm);
-	error = jit_bl_targets(bl);
-	if (error != 0)
-		return error;
+	/* A unit of WebAssembly's was checked whole when it was made (vm_raw_check). */
+	if (!bl->raw) {
+		error = jit_bl_targets(bl);
+		if (error != 0)
+			return error;
+	}
 
 	/* The exits. */
 	bl->exit = vm_masm_label_new(&bl->masm);
@@ -1049,6 +1098,26 @@ vm_jit_bl_release(
 	free(bl->loops);
 }
 
+/* The length in words of the instruction at a head, of either kind of unit (the heads were checked). */
+uint32_t
+vm_jit_bl_length(
+	const struct vm_jit_bl *bl,
+	uint32_t pc)
+{
+	uint32_t length;
+
+	/* WebAssembly's lengths are its own; the head was found by the same function. */
+	if (bl->raw) {
+		length = 1;
+		(void)vm_raw_length(bl->code, pc, &length);
+		return length;
+	}
+
+	/* Succeeded: the opcode and its operands. */
+	length = 1U + vm_opcodes[bl->words[pc]].operand_count;
+	return length;
+}
+
 /* Makes a label at every instruction's head: 0, ENOMEM, or ENOTSUP for words that are no instructions (the unit was checked when it was made). */
 static int
 jit_bl_heads(
@@ -1056,6 +1125,7 @@ jit_bl_heads(
 {
 	uint32_t count;
 	uint32_t pc;
+	int error;
 
 	/* No word is a head yet. */
 	for (pc = 0; pc < bl->word_count; pc++)
@@ -1064,14 +1134,21 @@ jit_bl_heads(
 	/* Instruction after instruction. */
 	pc = 0;
 	while (pc < bl->word_count) {
-		/* An opcode the compiler does not know. */
-		if (bl->words[pc] >= VM_OPCODE_COUNT)
-			return ENOTSUP;
+		if (bl->raw) {
+			/* An instruction that is none, or cut short. */
+			error = vm_raw_length(bl->code, pc, &count);
+			if (error != 0)
+				return ENOTSUP;
+		} else {
+			/* An opcode the compiler does not know. */
+			if (bl->words[pc] >= VM_OPCODE_COUNT)
+				return ENOTSUP;
 
-		/* An instruction cut short. */
-		count = 1U + vm_opcodes[bl->words[pc]].operand_count;
-		if (count > bl->word_count - pc)
-			return ENOTSUP;
+			/* An instruction cut short. */
+			count = 1U + vm_opcodes[bl->words[pc]].operand_count;
+			if (count > bl->word_count - pc)
+				return ENOTSUP;
+		}
 
 		/* Its label. */
 		bl->heads[pc] = vm_masm_label_new(&bl->masm);
@@ -1246,6 +1323,12 @@ vm_jit_bl_callee(
 		break;
 	case VM_JIT_C_LEAVE:
 		function.leave = vm_jit_leave;
+		break;
+	case VM_JIT_C_RAW_NEXT:
+		function.raw = vm_jit_raw_next;
+		break;
+	case VM_JIT_C_RAW_GO:
+		function.raw = vm_jit_raw_go;
 		break;
 	default:
 		/* A typed operation's function, by its node's op. */
@@ -1423,7 +1506,7 @@ jit_bl_emit(
 		transfer = jit_bl_instruction(bl, pc);
 		if (transfer)
 			jit_bl_natural_island(bl);
-		pc += 1U + vm_opcodes[bl->words[pc]].operand_count;
+		pc += vm_jit_bl_length(bl, pc);
 	}
 
 	/* No unit runs off its end; one that did would end its run with an error. */
@@ -1536,8 +1619,12 @@ jit_bl_instruction(
 	/* Its template, but where the stress wants an exit. */
 	result = VM_JIT_BL_STEP;
 	stressed = jit_bl_stressed(bl, pc);
-	if (!stressed)
-		result = vm_jit_bl_template(bl, pc, &bl->words[pc]);
+	if (!stressed) {
+		if (bl->raw)
+			result = vm_jit_raw_template(bl, pc, &bl->words[pc]);
+		else
+			result = vm_jit_bl_template(bl, pc, &bl->words[pc]);
+	}
 
 	/* What was not written is the step's when the stress chose it. */
 	leaves = 0;
@@ -1551,7 +1638,10 @@ jit_bl_instruction(
 		vm_masm_jump(&bl->masm, bl->exit_step);
 		marks = VM_JIT_PC_STEP;
 	} else if (result == VM_JIT_BL_STEP) {
-		vm_jit_bl_step(bl, pc);
+		if (bl->raw)
+			vm_jit_raw_step(bl, pc);
+		else
+			vm_jit_bl_step(bl, pc);
 	}
 
 	/* A template larger than the islands reckon with is wrong. */
@@ -1563,8 +1653,14 @@ jit_bl_instruction(
 	bl->pcmap[pc] = ((uint32_t)start << VM_JIT_PC_SHIFT) | marks;
 
 	/* What goes elsewhere: the step's instructions, a jump and an instruction whose function never goes on. */
-	ends = jit_bl_ends(bl->words[pc]);
-	if (leaves || ends || bl->words[pc] == VM_OP_JUMP)
+	if (bl->raw) {
+		ends = vm_jit_raw_ends(bl->words[pc] & 0xFFFFU);
+	} else {
+		ends = jit_bl_ends(bl->words[pc]);
+		if (bl->words[pc] == VM_OP_JUMP)
+			ends = 1;
+	}
+	if (leaves || ends)
 		return 1;
 	return 0;
 }
@@ -1835,8 +1931,11 @@ vm_jit_bl_flush_slows(
 		start = vm_masm_offset(&bl->masm);
 
 		/* The function of the instruction runs it, and the code goes on at the next one. */
-		vm_jit_bl_step(bl, slow.pc);
-		next = slow.pc + 1U + vm_opcodes[bl->words[slow.pc]].operand_count;
+		if (bl->raw)
+			vm_jit_raw_step(bl, slow.pc);
+		else
+			vm_jit_bl_step(bl, slow.pc);
+		next = slow.pc + vm_jit_bl_length(bl, slow.pc);
 		if (next < bl->word_count) {
 			vm_masm_jump(&bl->masm, bl->heads[next]);
 		} else {
@@ -1948,6 +2047,7 @@ jit_bl_install(
 	size_t size;
 	uint32_t number;
 	int may;
+	int waits;
 	int error;
 
 	/* The region takes no code now: later, or never when the compilers are off. */
@@ -1967,8 +2067,20 @@ jit_bl_install(
 		return 0;
 	}
 
+	/* A unit of WebAssembly's may be made to wait, for what one task compiles and for the share of the region. */
+	waits = 0;
+	if ((code->flags & VM_CODE_WASM) != 0U)
+		waits = jit_bl_raw_waits(heap, state);
+	if (waits) {
+		code->jit_budget = retry;
+		jit->counts.bl_retry++;
+		return 0;
+	}
+
 	/* The unit's type feedback, made the first time it is compiled to record it; without the memory for it the code records nothing. */
-	if (jit->mode == VM_JIT_MODE_OPT && state->feedback == NULL)
+	if (jit->mode == VM_JIT_MODE_OPT &&
+	    state->feedback == NULL &&
+	    (code->flags & VM_CODE_WASM) == 0U)
 		state->feedback = vm_jit_feedback_new(code);
 
 	/* The machine code: no memory for it now is tried again later and later, any other error is the unit's. */
@@ -2024,11 +2136,83 @@ jit_bl_install(
 
 	/* One more unit with machine code. */
 	jit->counts.baseline++;
+	if ((code->flags & VM_CODE_WASM) != 0U)
+		jit_bl_raw_placed(heap, code, size);
 	jit->counts.bl_words += code->word_count;
 	jit->counts.bl_bytes += size;
 	jit->counts.call_near += calls.site_count;
 	jit->counts.call_far += baseline->far_calls;
 	return 1;
+}
+
+/*
+ * Says whether a unit of WebAssembly's is not to be compiled now: 1 when the
+ * code of such units already takes their share of the region, or when the
+ * words the running task compiled of them are past its limit and the unit
+ * has not waited so often that it is compiled all the same.  The region is
+ * reserved when this is asked.
+ *
+ * The limit counts words and reads no clock, so that the same calls wait at
+ * the same places.
+ */
+static int
+jit_bl_raw_waits(
+	struct vm_heap *heap,
+	struct vm_jit_code *state)
+{
+	struct vm_jit_heap *jit;
+	size_t share;
+	uint32_t task;
+
+	/* The bytes counted are of the region's generation: a flush starts them over. */
+	jit = &heap->jit;
+	if (jit->raw_generation != jit->region.generation) {
+		jit->raw_bytes = 0;
+		jit->raw_generation = jit->region.generation;
+	}
+
+	/* WebAssembly's code has its share of the region; the rest stays for JavaScript's. */
+	share = jit->region.reserved / 100U * (size_t)jit->config.wasm_share;
+	if (jit->raw_bytes >= share)
+		return 1;
+
+	/* No limit on the words: when every unit is to be compiled, when asked for none, and outside a task. */
+	if (jit->config.eager != 0U || jit->config.wasm_task_words == 0U)
+		return 0;
+	task = vm_heap_task_current(heap);
+	if (task == 0U)
+		return 0;
+
+	/* A new task counts from nothing. */
+	if (task != jit->raw_task) {
+		jit->raw_task = task;
+		jit->raw_task_words = 0;
+	}
+
+	/* Only what the task compiled before counts, so a large unit that comes first is compiled. */
+	if (jit->raw_task_words < jit->config.wasm_task_words)
+		return 0;
+
+	/* A unit put off often enough is compiled, so that a task that runs long does not stay slow. */
+	if (state->raw_waits >= JIT_BL_RAW_WAITS)
+		return 0;
+	state->raw_waits++;
+
+	/* The unit waits. */
+	return 1;
+}
+
+/* Counts the machine code placed for a unit of WebAssembly's, and ends its waiting. */
+static void
+jit_bl_raw_placed(
+	struct vm_heap *heap,
+	const struct vm_code *code,
+	size_t size)
+{
+	/* The generation was made the region's when the unit was asked about. */
+	heap->jit.raw_bytes += size;
+	heap->jit.raw_task_words += code->word_count;
+	code->jit->raw_waits = 0;
 }
 
 /* Says when a unit whose code got no place in the region is compiled again, by the error that said so. */
@@ -2138,8 +2322,8 @@ jit_bl_installed(
 		return VM_JIT_HOT_GO_ON;
 	}
 
-	/* In mode 2 the unit's versions go on from here; in mode 1 the unit is as high as it goes. */
-	if (jit->mode == VM_JIT_MODE_OPT)
+	/* In mode 2 the unit's versions go on from here (none of WebAssembly's); else the unit is as high as it goes. */
+	if (jit->mode == VM_JIT_MODE_OPT && (code->flags & VM_CODE_WASM) == 0U)
 		vm_jit_opt_hot(heap, code, state, why, pc);
 	else
 		code->jit_budget = INT32_MAX;

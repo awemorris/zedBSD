@@ -292,6 +292,10 @@ list_each(
   `js_module_graph_run_covered`. The names without `_covered` give no word, and
   neither does anything else that may run a script (`vm_property_get`,
   `vm_value_to_string`): under them nothing is let go of.
+- `js_module_graph_run_covered` has ended the evaluation when it returns only if
+  no module awaits at its top level. Otherwise it puts the promise of the end in
+  its last argument, a slot the caller pinned, and the caller adds its reaction
+  to that promise before the microtasks run.
 - What is called, its `this` and the arguments are in slots that stay whatever
   the script does: a registered variable, or a slot or an argument the function
   was itself given; not a field of a cell, of a body or of a realm.

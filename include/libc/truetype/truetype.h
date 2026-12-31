@@ -137,6 +137,24 @@ int truetype_set_pixel_size(struct truetype_face *face, unsigned pixels);
  * Returns zero, or an errno value.
  */
 int truetype_set_bold(struct truetype_face *face, int bold);
+
+/*
+ * Slants every later glyph the face measures or draws in pixels: a point
+ * moves right by slant times its height over the baseline (the tangent of
+ * the angle; 0 for upright glyphs, as a face opens).  A family that comes
+ * without an italic takes its oblique from here.  The advance, and what is
+ * given in design units, stay as they are.
+ * Returns zero, or EINVAL for a missing face or a slant beyond one.
+ */
+int truetype_set_slant(struct truetype_face *face, float slant);
+
+/*
+ * Moves every later glyph the face measures or draws in pixels right by
+ * shift pixels (0 to below 1; 0 as a face opens), after it is widened and
+ * slanted.  The advance, and what is given in design units, stay as they are.
+ * Returns zero, or EINVAL for a missing face or a shift outside the range.
+ */
+int truetype_set_shift(struct truetype_face *face, float shift);
 /*
  * Opens a face's companions, the files a desktop installs
  * beside its font: bold_path holds the face's own glyphs, in the same
@@ -390,6 +408,15 @@ int truetype_find_axis(const struct truetype_face *face, uint32_t tag,
  * CFF outlines, ENOMEM or EINVAL.
  */
 int truetype_set_axis(struct truetype_face *face, uint32_t tag, float value);
+
+/*
+ * The normalized value (-1 to 1, 2.14 fixed point) of the axis at a place of
+ * the fvar table, at the instance the face is at (what the conditions of a
+ * font's feature variations are compared with).  Returns zero, ENOENT when
+ * the face has no axis there, or EINVAL.
+ */
+int truetype_axis_coordinate(const struct truetype_face *face, unsigned index,
+			     int *coordinate);
 
 #ifdef __cplusplus
 }

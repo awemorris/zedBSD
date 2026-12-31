@@ -154,6 +154,9 @@ int wb_storage_sink_error(const struct browser_storage_sink *sink);
  */
 uint64_t wb_storage_hash(const void *bytes, size_t length);
 
+/* Goes on with a wb_storage_hash: the hash of what was hashed before and these bytes after it. */
+uint64_t wb_storage_hash_more(uint64_t hash, const void *bytes, size_t length);
+
 /*
  * Appends a cookie's original key: its domain, path and name, each as a
  * 32-bit little-endian length followed by its bytes (so a cookie with an

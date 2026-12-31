@@ -6,12 +6,11 @@
  */
 
 /*
- * The parts of Settings that speak to the compositor (WS131 p019: through
- * libkeiland's application and window): the window and its input
- * (window.c), the frames shown (present.c), the menus (menu.c), the
- * titlebar (titlebar.c) and the glass (glass.c), each as a table or a call
- * of libkeiland's.  The host tests build the rest of the program without
- * them.
+ * The parts of Settings that speak to the compositor (through libkeiland's
+ * application and window): the window and its input (window.c), the frames
+ * shown (present.c), the menus (menu.c), the titlebar (titlebar.c) and the
+ * glass (glass.c), each as a table or a call of libkeiland's.  The host tests
+ * build the rest of the program without them.
  */
 
 #ifndef SETTINGS_WINDOW_H

@@ -1,0 +1,11 @@
+# The cloud storage daemon's texts in Japanese (domain cloudsync).
+# userland/desktop/cloudsync/run.c
+msg	{1} Recovered Files	{1} から戻したファイル
+# userland/desktop/cloudsync/run.c: the files moved to this computer
+msg	Files Moved from {1}	{1} から移したファイル
+msg	Unnamed File {1}	名前のないファイル {1}
+# userland/desktop/cloudsync/run.c: the folder of files kept when an account goes
+msg	{1} Not Synced {2}	{1} 未同期 {2}
+# userland/desktop/cloudsync/run.c: the names of copies
+msg	Conflict	競合
+msg	Restored	復元

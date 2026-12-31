@@ -19,8 +19,13 @@
  * (kl_ui_text): a commit goes in place of the selection (its newlines
  * kept), the bytes around the caret are deleted, and the text being
  * composed shows at the caret on a tinted ground, the segment being
- * converted on a deeper one, until it is committed (artwork/compose.h).  The area
- * scrolls down just enough to keep the caret in sight.
+ * converted on a deeper one, until it is committed (artwork/compose.h).
+ *
+ * A text taller than the area scrolls with a finger, a touch pad or the
+ * wheel (the scroll is kept in kl_ui), showing its bar while it moves.  A
+ * change of the text, the caret, the composed text or the area's size brings
+ * the caret's line back into sight, just enough; otherwise the area stays
+ * where it was scrolled to, or where the program wrote its scroll.
  *
  * In kana input (KL_VERSION 132) the caret with nothing selected or composed
  * is a block over the next character of its line, one full-width character at
@@ -41,6 +46,7 @@
 
 #include <truetype/truetype.h>
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -78,6 +84,7 @@ static size_t area_next(const char *text, size_t length, size_t at);
 static void area_insert(struct kl_text_area *area, const char *text, size_t length);
 static void area_delete_around(struct kl_text_area *area, size_t before, size_t after);
 static void area_lay_out(struct area_layout *layout, const struct kl_style *style, const char *text, size_t length, int width);
+static int area_height(const struct area_layout *layout);
 static size_t area_line_of(const struct area_layout *layout, size_t offset);
 static int area_x_of(const struct area_layout *layout, const struct kl_style *style, size_t line, size_t offset);
 static size_t area_at_x(const struct area_layout *layout, const struct kl_style *style, size_t line, int x);
@@ -139,6 +146,7 @@ kl_text_area(
 	static struct area_layout layout;
 	const struct kl_theme *theme;
 	const struct ka_compose_colors *colors;
+	struct keiui_area_scroll *slot;
 	const char *preedit;
 	struct ka_compose_range range;
 	struct keiui_input input;
@@ -172,9 +180,44 @@ kl_text_area(
 	int focused;
 	int holding;
 	int owned;
+	int followed;
+	int overflows;
+	int total;
+	int show;
+	uint64_t now_us;
 
 	double lx;
 	double ly;
+	double place;
+
+	/* The width the lines wrap at. */
+	width = rect->width - 2 * AREA_SIDE;
+	if (width < 1)
+		width = 1;
+
+	/*
+	 * The area's scroll, and the content's height it was last drawn with
+	 * (laid out afresh when the text, the widget or the width changed).
+	 * followed: the scroll held the area's place in the frame on the screen.
+	 */
+	slot = keiui_ui_area_scroll(ui, id, area);
+	followed = 0;
+	total = 0;
+	if (slot != NULL) {
+		if (slot->height > 0 && slot->content > slot->height)
+			followed = 1;
+		total = slot->content;
+		if (slot->length != area->length || slot->width != width) {
+			area_lay_out(&layout, style, area->text, area->length, width);
+			total = area_height(&layout);
+		}
+	}
+
+	/* A taller text takes the wheel and fingers: its region stands under the widget's record, which takes the taps. */
+	if (slot != NULL && total > rect->height) {
+		kl_scroll_set_size(&slot->scroll, 0.0, (double)total, (double)rect->width, (double)rect->height);
+		kl_ui_scroll_region(ui, id, rect, &slot->scroll);
+	}
 
 	/* The record: it takes the keyboard and touch long-presses. */
 	theme = style->theme;
@@ -183,10 +226,7 @@ kl_text_area(
 	if ((state & KL_HIT_FOCUSED) != 0U)
 		focused = 1;
 
-	/* The width the lines wrap at, and where the first line stands (scrolled). */
-	width = rect->width - 2 * AREA_SIDE;
-	if (width < 1)
-		width = 1;
+	/* Where the first line stands (scrolled, as drawn in the frame on the screen, which a click is read against). */
 	top = rect->y + AREA_TOP - area->scroll;
 
 	/* A click or a tap puts the caret at the point (twice: the whole text selected; a finger's: the fingers' selection, ws190-p002). */
@@ -255,9 +295,50 @@ kl_text_area(
 	/* Lays out the text with preedit composition for measurement. */
 	area_lay_out(&layout, style, text, area->length + preedit_length, width);
 
-	/* A segment being converted is kept in sight: its end's line first, then its start's (the caret's, below), which wins. */
-	if (!holding && preedit != NULL && range.focused) {
+	/* The content's height as shown, and the scroll's ends with it (the input may have changed it). */
+	total = area_height(&layout);
+	overflows = 0;
+	if (slot != NULL && total > rect->height) {
+		overflows = 1;
+		kl_scroll_set_size(&slot->scroll, 0.0, (double)total, (double)rect->width, (double)rect->height);
+	}
+
+	/*
+	 * Where the fingers and the wheel moved the scroll is the area's place,
+	 * unless a handle or the program moved the area since it was drawn: the
+	 * scroll then follows it.
+	 */
+	now_us = keiui_ui_now(ui);
+	if (overflows) {
+		if (!holding && followed && area->scroll == slot->written)
+			area->scroll = (int)floor(slot->scroll.y + 0.5);
+		else
+			kl_scroll_move_to(&slot->scroll, 0.0, (double)area->scroll, 0, now_us);
+	}
+
+	/* The end of the segment being converted, else the caret's place. */
+	focus_end = caret_offset;
+	if (preedit != NULL && range.focused)
 		focus_end = area->caret + range.end;
+
+	/*
+	 * The caret is brought into sight when the text, the caret, the composed
+	 * text or the area's size changed (always for a text that fits or without
+	 * a scroll); otherwise the area stays where it was scrolled to.
+	 */
+	show = 1;
+	if (overflows &&
+	    (changes & KL_FIELD_CHANGED) == 0U &&
+	    slot->length == area->length &&
+	    slot->caret == caret_offset &&
+	    slot->focus_end == focus_end &&
+	    slot->preedit_length == preedit_length &&
+	    slot->width == width &&
+	    slot->height == rect->height)
+		show = 0;
+
+	/* A segment being converted is kept in sight: its end's line first, then its start's (the caret's, below), which wins. */
+	if (show && !holding && preedit != NULL && range.focused) {
 		focus_line = area_line_of(&layout, focus_end);
 
 		/* One that ends at a line's start ends on the line before. */
@@ -271,12 +352,29 @@ kl_text_area(
 
 	/* The area scrolls down or up just enough to keep the caret's line inside (a finger dragging a handle scrolls it itself). */
 	caret_line = area_line_of(&layout, caret_offset);
-	if (!holding && (int)caret_line * AREA_LINE + AREA_LINE + 2 * AREA_TOP - area->scroll > rect->height)
-		area->scroll = (int)caret_line * AREA_LINE + AREA_LINE + 2 * AREA_TOP - rect->height;
-	if (!holding && (int)caret_line * AREA_LINE < area->scroll)
-		area->scroll = (int)caret_line * AREA_LINE;
-	if (area->scroll < 0)
-		area->scroll = 0;
+	if (show && !holding) {
+		if ((int)caret_line * AREA_LINE + AREA_LINE + 2 * AREA_TOP - area->scroll > rect->height)
+			area->scroll = (int)caret_line * AREA_LINE + AREA_LINE + 2 * AREA_TOP - rect->height;
+		if ((int)caret_line * AREA_LINE < area->scroll)
+			area->scroll = (int)caret_line * AREA_LINE;
+	}
+
+	/* Not scrolled above the top, but while the band is stretched there; the caret brought into sight ends a glide or a flight. */
+	if (show) {
+		if (area->scroll < 0)
+			area->scroll = 0;
+
+		/* The scroll goes there at once when it stands elsewhere or still moves by itself. */
+		if (overflows) {
+			place = floor(slot->scroll.y + 0.5);
+			if (place != (double)area->scroll ||
+			    slot->scroll.gliding ||
+			    (slot->scroll.touched && slot->scroll.released))
+				kl_scroll_move_to(&slot->scroll, 0.0, (double)area->scroll, 0, now_us);
+		}
+	}
+
+	/* The first line's place. */
 	top = rect->y + AREA_TOP - area->scroll;
 
 	/* The ground: white, with the accent's edge while it has the keyboard. */
@@ -379,6 +477,10 @@ kl_text_area(
 		bar = colors->ink;
 	if (caret_shown && cell == 0)
 		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)y + 2.0f, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)(y + AREA_LINE) - 2.0f, 1.5f, bar);
+
+	/* The scroll bar over the text, while the content moves. */
+	if (overflows)
+		(void)kl_scroll_draw_bars(&slot->scroll, style->canvas, &inside, theme, now_us);
 	kl_canvas_clip_pop(style->canvas);
 
 	/* With the keyboard it takes an input method's text at its caret (kl_ui_text_wanted). */
@@ -395,6 +497,18 @@ kl_text_area(
 	/* The fingers' selection's copy of the area and its lines, drawn in this frame (no text is composed in it then). */
 	if (preedit == NULL)
 		area_select_drawn(ui, style, id, rect, area, &layout);
+
+	/* What the area was drawn as, to tell what changes by the next frame. */
+	if (slot != NULL) {
+		slot->written = area->scroll;
+		slot->length = area->length;
+		slot->caret = caret_offset;
+		slot->focus_end = focus_end;
+		slot->preedit_length = preedit_length;
+		slot->width = width;
+		slot->height = rect->height;
+		slot->content = total;
+	}
 
 	/* Reports what happened. */
 	return changes;
@@ -995,6 +1109,18 @@ area_lay_out(
 			at++;
 		start = at;
 	}
+}
+
+/* Reports the content's height in pixels: the lines and the margins above and below them. */
+static int
+area_height(
+	const struct area_layout *layout)
+{
+	int height;
+
+	/* The lines and both margins. */
+	height = (int)layout->count * AREA_LINE + 2 * AREA_TOP;
+	return height;
 }
 
 /* Reports the line an offset is on (an offset at a wrapped line's end is on the next line's start). */

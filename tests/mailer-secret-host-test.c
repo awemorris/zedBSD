@@ -2861,6 +2861,30 @@ static void main_add_saved(const char *folder, const char *name, const char *add
 static unsigned main_erases_of(const char *label);
 static int main_notice_is(const struct ml_window *mailer, const char *words);
 
+/*
+ * Stub window title: the test shows none.
+ */
+void
+kl_window_set_title(
+	struct kl_window *window,
+	const char *title)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(title);
+}
+
+/*
+ * Stub language: no desktop tells one, so Mail is in English.
+ */
+const char *
+kl_app_language(
+	const struct kl_app *app)
+{
+	UNUSED_PARAMETER(app);
+
+	return "en";
+}
+
 /* Minimal libkeiland stubs needed to link and drive userland/desktop/mailer/main.c. */
 int
 kl_launch(
@@ -3047,6 +3071,16 @@ kl_window_set_menu(
 	UNUSED_PARAMETER(window);
 	UNUSED_PARAMETER(entries);
 	UNUSED_PARAMETER(count);
+	return 0;
+}
+
+int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(cursor);
 	return 0;
 }
 
@@ -3647,6 +3681,170 @@ ml_view_notice(
 }
 
 void
+ml_view_place(
+	struct ml_view *view,
+	const char *id,
+	const char *stream)
+{
+	(void)snprintf(view->online, sizeof(view->online), "%s", id);
+	(void)snprintf(view->stream, sizeof(view->stream), "%s", stream);
+}
+
+/* Nothing is written as a draft here: the writing of an account by hand only closes. */
+int
+ml_view_writing_leave(
+	struct ml_view *view)
+{
+	view->composing = 0;
+	return 0;
+}
+
+int
+ml_view_writing_due(
+	struct ml_view *view,
+	uint64_t now_us,
+	int now)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(now_us);
+	UNUSED_PARAMETER(now);
+	return 0;
+}
+
+void
+ml_view_writing_send_state(
+	struct ml_view *view,
+	const struct ml_feed_news *news,
+	uint64_t now_us)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(news);
+	UNUSED_PARAMETER(now_us);
+}
+
+void
+ml_view_write_draft(
+	struct ml_view *view,
+	const char *id,
+	struct mb_draft *draft,
+	struct ml_attachment *files)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(draft);
+	UNUSED_PARAMETER(files);
+}
+
+int
+ml_view_writing_restore(
+	struct ml_view *view,
+	struct ml_kept *kept,
+	uint64_t now_us)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(kept);
+	UNUSED_PARAMETER(now_us);
+	return 0;
+}
+
+void
+ml_view_writing_failed(
+	struct ml_view *view,
+	uint64_t now_us)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(now_us);
+}
+
+void
+ml_view_writing_sent(
+	struct ml_view *view)
+{
+	UNUSED_PARAMETER(view);
+}
+
+void
+ml_view_writing_unsent(
+	struct ml_view *view,
+	uint64_t now_us,
+	unsigned long serial,
+	int stored,
+	int local)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(now_us);
+	UNUSED_PARAMETER(serial);
+	UNUSED_PARAMETER(stored);
+	UNUSED_PARAMETER(local);
+}
+
+struct ml_kept *
+ml_view_take_kept(
+	struct ml_view *view)
+{
+	UNUSED_PARAMETER(view);
+	return NULL;
+}
+
+void
+ml_view_return_kept(
+	struct ml_view *view,
+	struct ml_kept *kept)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(kept);
+}
+
+void
+ml_kept_free(
+	struct ml_kept *kept)
+{
+	UNUSED_PARAMETER(kept);
+}
+
+void
+mb_draft_clear(
+	struct mb_draft *draft)
+{
+	UNUSED_PARAMETER(draft);
+}
+
+int
+ml_view_services_shown(
+	const struct ml_view *view)
+{
+	UNUSED_PARAMETER(view);
+	return 0;
+}
+
+int
+ml_offers_open(
+	struct kl_app *app,
+	struct ml_offers_link **link)
+{
+	UNUSED_PARAMETER(app);
+	*link = NULL;
+	return EIO;
+}
+
+int
+ml_offers_take(
+	struct ml_offers_link *link,
+	struct ml_offers *offers)
+{
+	UNUSED_PARAMETER(link);
+	UNUSED_PARAMETER(offers);
+	return 0;
+}
+
+void
+ml_offers_close(
+	struct ml_offers_link *link)
+{
+	UNUSED_PARAMETER(link);
+}
+
+void
 ml_view_ask(
 	struct ml_view *view,
 	unsigned question,
@@ -3822,6 +4020,14 @@ pn_wait(
 	UNUSED_PARAMETER(panes);
 	UNUSED_PARAMETER(now_us);
 	return -1;
+}
+
+unsigned
+pn_cursor(
+	const struct pn_panes *panes)
+{
+	UNUSED_PARAMETER(panes);
+	return KL_CURSOR_ARROW;
 }
 
 unsigned
@@ -4835,7 +5041,11 @@ scenario_main_status_failed(
 	ml_store_release();
 }
 
-/* The menu's Add Online Account opens Settings on the accounts' page; Add Account beside it stays the view's form. */
+/*
+ * The menu has Add Account alone, which is the view's (its page offers the
+ * services).  The window's action for the online accounts, which the status
+ * line asks, opens Settings on their page.
+ */
 static void
 scenario_main_online_account(void)
 {
@@ -4849,7 +5059,7 @@ scenario_main_online_account(void)
 	mailer.app = &mock_app_handle;
 	mailer.window = &mock_window_handle;
 
-	/* Both entries are in the menu, under the same head. */
+	/* One entry adds an account. */
 	online = NULL;
 	manual = NULL;
 	for (index = 0U; index < sizeof(ml_menu) / sizeof(ml_menu[0]); index++) {
@@ -4858,20 +5068,19 @@ scenario_main_online_account(void)
 		if (strcmp(ml_menu[index].label, "Add Account") == 0)
 			manual = &ml_menu[index];
 	}
-	test_check(online != NULL && manual != NULL, "online: both entries are in the menu");
-	if (online == NULL || manual == NULL)
+	test_check(online == NULL && manual != NULL, "online: the menu has Add Account alone");
+	if (manual == NULL)
 		return;
-	test_check(online->parent == manual->parent, "online: the entries are side by side");
 
-	/* The online one launches Settings from this window, and the view hears nothing. */
-	ml_action(&mailer, online->action);
+	/* The online accounts' action launches Settings from this window, and the view hears nothing. */
+	ml_action(&mailer, ML_ACTION_ONLINE_ACCOUNT);
 	test_check(mock_launch_calls == 1U && strcmp(mock_launched, "/usr/bin/settings cloud") == 0, "online: Settings opens on the accounts' page");
 	test_check(mock_launch_from == &mock_window_handle, "online: the launch is from the window");
 	test_check(mock_view_action == 0U && mailer.view.notice[0] == '\0', "online: the view hears nothing");
 
 	/* A launch that fails is told. */
 	mock_launch_error = ENOENT;
-	ml_action(&mailer, online->action);
+	ml_action(&mailer, ML_ACTION_ONLINE_ACCOUNT);
 	test_check(main_notice_is(&mailer, "Settings could not be opened."), "online: a failure is told");
 
 	/* The other one goes to the view as before. */

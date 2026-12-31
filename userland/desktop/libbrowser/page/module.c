@@ -30,8 +30,9 @@ struct page_inline_module {
 	/* The script element of an external root, which hears load or error, and its integrity attribute (NULL when it has none). */
 	struct dom_element *element;
 	char *integrity;
-	/* Whether an external root is fetched with credentials (crossorigin="use-credentials"). */
+	/* Whether an external root, and all a root imports, is fetched with credentials (crossorigin="use-credentials"), and by which referrer policy (a NET_REFERRER_*; 0: the document's). */
 	int credentials;
+	int referrer_policy;
 	/* Inserted by a script: it runs as a task of its own, not after the parse. */
 	int dynamic;
 	/* A policy's nonce or 'strict-dynamic' let the root in: the modules it imports are let in too. */
@@ -85,6 +86,9 @@ struct page_module_ahead {
 	int json;
 	/* A policy's nonce or 'strict-dynamic' let in the root it came from. */
 	int trusted;
+	/* What the root it came from says of its fetch, as in struct page_inline_module. */
+	int credentials;
+	int referrer_policy;
 	/* The module its text made, which the graph takes instead of making it again. */
 	struct js_module *parsed;
 	/* The entries of what it imports, in the order the graph loads them (struct page_module_ahead *: NULL for one the graph has or fetches itself, &module_ahead_failure where the graph fails). */
@@ -133,6 +137,11 @@ static int module_json_mime(const struct wb_buffer *type);
 static int module_add(struct page_modules *m, struct dom_element *script, int dynamic, char **copy, const struct wb_units *given);
 static int module_csp_check(struct page_modules *m, struct dom_element *script, const char *url, const struct wb_units *text, int *root_trusted);
 static int module_graph_ensure(struct page_modules *m);
+static void module_hold(void *context, int begin);
+static int module_report_later(struct page_modules *m, vm_value evaluation);
+static int module_report_rejection(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int module_import_wait(struct page_modules *m, vm_value evaluation, vm_value namespace_object, vm_value promise);
+static int module_import_namespace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
 static int module_fetch_response(struct page_modules *m, const char *url, const char *rules, struct net_response *response);
 static int module_hop_rules(struct page_modules *m, const char *url, int trusted, struct wb_buffer *out);
@@ -147,7 +156,7 @@ static int module_left_readable(struct page_modules *m, const char *origin, cons
 static int module_response_at(const char *url, const struct net_response *response, int *same);
 static int module_url_same(const char *final_url, const char *url, int *same);
 static int module_integrity_ok(const struct page_modules *m, const char *url, const unsigned char *bytes, size_t length);
-static int module_root_credentials(const struct page_modules *m, const char *url);
+static int module_root_options(const struct page_modules *m, const char *url, const struct page_module_ahead *from, int *referrer_policy);
 static int module_request_origin(struct page_modules *m, const char *url, struct wb_buffer *origin, int *own);
 static int module_resolve_url(struct page_modules *m, const char *base, const char *href, struct wb_buffer *url, const char **why);
 static const char *module_base_of(const struct page_modules *m, const char *url);
@@ -162,13 +171,14 @@ static void module_imports_check(struct page_modules *m);
 static struct page_module_ahead *module_ahead_find(const struct page_modules *m, const char *url);
 static void module_ahead_clear(struct page_modules *m);
 static void module_ahead_leave(struct page_modules *m);
+static int module_ahead_refused(struct page_modules *m, struct bind_window *window, const char *url, int *refused);
 static int module_ahead_root(struct page_modules *m, const struct page_inline_module *entry);
 static int module_ahead_run(struct page_modules *m);
 static int module_ahead_usable(struct page_modules *m, struct page_module_ahead *a, const unsigned char **bytes, size_t *length);
 static int module_ahead_wait(struct page_modules *m, struct page_module_ahead *const *roots, size_t count);
 static int module_ahead_wait_roots(struct page_modules *m, size_t end);
 static int module_ahead_scan(struct page_modules *m, struct page_module_ahead *a, struct page_module_ahead **first);
-static int module_ahead_start(struct page_modules *m, const char *url, int json, int trusted, int root, struct page_module_ahead **made);
+static int module_ahead_start(struct page_modules *m, const char *url, int json, int trusted, int root, const struct page_module_ahead *from, struct page_module_ahead **made);
 static int module_read_prefetched(struct page_modules *m, const char *url, const struct page_prefetched *ahead, const char *origin, int credentials, int own, struct net_response *response);
 static int module_ahead_take(struct page_modules *m, const char *url, int own, const char *origin, int credentials, struct net_response *response);
 static struct vm_string *module_url_string(struct vm_heap *heap, const char *url);
@@ -513,6 +523,7 @@ module_csp_check(
 	const struct wb_units *text,
 	int *root_trusted)
 {
+	struct bind_csp_request request;
 	struct bind_window *window;
 	struct wb_buffer from_path;
 	const char *named;
@@ -538,8 +549,16 @@ module_csp_check(
 	}
 	allowed = 1;
 	trusted = 0;
-	if (status == 0)
+
+	/* A worker's own static import is asked of worker-src (its maker's policies are in force then); another of script-src. */
+	if (status == 0 && m->loading_worker) {
+		memset(&request, 0, sizeof(request));
+		request.kind = BIND_CSP_WORKER;
+		request.url = named;
+		status = bind_csp_check(window, &request, &allowed, NULL);
+	} else if (status == 0) {
 		status = bind_csp_check_script(window, script, named, text != NULL ? text->data : NULL, text != NULL ? text->length : 0, 0, &allowed, &trusted);
+	}
 	wb_buffer_release(&from_path);
 	if (status != 0)
 		return status;
@@ -591,15 +610,29 @@ module_add(
 	}
 	entry->dynamic = dynamic;
 	entry->async = dom_attribute_ascii(script, "async") != NULL;
+	entry->referrer_policy = bind_element_referrer_policy(script);
 	wb_units_init(&entry->source);
 	wb_buffer_init(&url);
 	status = 0;
+
+	/* What an inline root says of credentials holds for its imports too. */
+	for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
+		if (script->attributes[integrity].ns != DOM_NS_NONE ||
+		    !vm_string_equal_ascii(script->attributes[integrity].name, "crossorigin"))
+			continue;
+		wb_buffer_init(&href);
+		status = vm_string_to_utf8(script->attributes[integrity].value, &href);
+		if (status == 0)
+			entry->credentials = module_ascii_equal(wb_buffer_string(&href), "use-credentials");
+		wb_buffer_release(&href);
+	}
 
 	/* An external root is the resolved src (an SVG script's href), which the graph fetches when it runs. */
 	source = dom_script_source(script);
 	if (source != NULL) {
 		wb_buffer_init(&href);
-		status = vm_string_to_utf8(source, &href);
+		if (status == 0)
+			status = vm_string_to_utf8(source, &href);
 		blank = status == 0 && page_url_blank(wb_buffer_string(&href));
 		if (status == 0 && !blank)
 			status = page_resolve_location(base, wb_buffer_string(&href), &url);
@@ -643,16 +676,6 @@ module_add(
 			}
 			wb_buffer_release(&href);
 		}
-		for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
-			if (script->attributes[integrity].ns != DOM_NS_NONE ||
-			    !vm_string_equal_ascii(script->attributes[integrity].name, "crossorigin"))
-				continue;
-			wb_buffer_init(&href);
-			status = vm_string_to_utf8(script->attributes[integrity].value, &href);
-			if (status == 0)
-				entry->credentials = module_ascii_equal(wb_buffer_string(&href), "use-credentials");
-			wb_buffer_release(&href);
-		}
 		if (status == 0 && copy != NULL) {
 			*copy = strdup(entry->url);
 			if (*copy == NULL)
@@ -682,13 +705,17 @@ module_add(
 		}
 
 		/* A src that does not resolve is no module to run. */
-		if (status == EINVAL || status == ENOENT || status == EACCES)
+		if (status == EINVAL || status == ENOENT || status == EACCES) {
+			if (!dynamic)
+				page_render_block_done(m->page, script);
 			return 0;
+		}
 		return status;
 	}
 	/* The inline source: the text given, or else the children's. */
 	if (given != NULL) {
-		status = wb_units_append(&entry->source, given->data, given->length);
+		if (status == 0)
+			status = wb_units_append(&entry->source, given->data, given->length);
 	} else {
 		for (child = script->node.first_child; child != NULL && status == 0; child = child->next) {
 			if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
@@ -706,6 +733,8 @@ module_add(
 		wb_buffer_release(&base_text);
 		wb_units_release(&entry->source);
 		free(entry);
+		if (!dynamic)
+			page_render_block_done(m->page, script);
 		return 0;
 	}
 
@@ -843,6 +872,9 @@ modules_run(
 			continue;
 		entry->ran = 1;
 		status = module_run_root(m, entry->url, entry->external ? entry->element : NULL);
+
+		/* It ran or failed: the rendering waits for it no more. */
+		page_render_block_done(m->page, entry->element);
 		if (status != 0)
 			break;
 	}
@@ -952,7 +984,10 @@ page_module_run(
  * Content-Type; credentials is a BIND_CREDENTIALS_* for what it imports).
  * *loaded says whether it and all it imports came and linked: when not,
  * nothing ran, and the console was told why.  An exception of a script is
- * reported as any other.
+ * reported as any other.  headers (NULL: none) are the header lines of the
+ * script's response, whose policies the script runs under once its imports are
+ * loaded.  A script that awaits at its top level, or imports one that does, is
+ * left running: its failure is reported when it comes.
  *
  * Returns 0, ENOMEM or VM_TERMINATED.
  */
@@ -964,6 +999,7 @@ page_run_worker_module(
 	size_t length,
 	const char *mime,
 	int credentials,
+	const char *headers,
 	int *loaded)
 {
 	struct page_modules *m;
@@ -975,6 +1011,8 @@ page_run_worker_module(
 	struct wb_buffer type;
 	struct wb_buffer name;
 	struct wb_buffer refusal;
+	vm_value evaluation;
+	size_t mark;
 	int javascript;
 	int linked;
 	int checked;
@@ -1023,9 +1061,13 @@ page_run_worker_module(
 		return status;
 	}
 
-	/* What the root imports is fetched together first; the graph is not released while a script runs. */
+	/*
+	 * What the root imports is fetched together first; the graph is not released while a script runs.  While it loads,
+	 * the window is under its maker's policies, which judge the imports by worker-src.
+	 */
 	m->busy++;
 	m->ahead_users++;
+	m->loading_worker = 1;
 	status = module_ahead_root(m, entry);
 	if (status == 0) {
 		ahead = module_ahead_find(m, wb_buffer_string(&name));
@@ -1036,9 +1078,22 @@ page_run_worker_module(
 	memset(&syntax, 0, sizeof(syntax));
 	window->ignore_writes++;
 	page->ignore_writes++;
+
+	/* The graph is loaded and linked, then the policies of the worker's own response replace the maker's. */
+	if (status == 0)
+		status = js_module_graph_load(m->graph, wb_buffer_string(&name), &syntax);
+	m->loading_worker = 0;
+	if (status == 0 && headers != NULL) {
+		bind_csp_release(window);
+		status = page_policy_install_worker(window, headers, strlen(headers), url);
+	}
+
+	/* What it evaluates is under them; the promise of an evaluation that waits stays pinned until it has a reaction. */
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &evaluation);
 	if (status == 0) {
 		cover = vm_cover_task_begin(page->heap);
-		status = js_module_graph_run_covered(cover, m->graph, wb_buffer_string(&name), &syntax);
+		status = js_module_graph_run_covered(cover, m->graph, wb_buffer_string(&name), &syntax, &evaluation);
 		vm_cover_task_end(page->heap, cover);
 	}
 	module_ahead_leave(m);
@@ -1060,8 +1115,13 @@ page_run_worker_module(
 		status = 0;
 	}
 
+	/* A failure of an evaluation that waits is reported when it comes; the reaction is there before the microtasks run. */
+	if (status == 0 && evaluation != VM_VALUE_UNDEFINED)
+		status = module_report_later(m, evaluation);
+	vm_pin_leave(page->heap, mark);
+
 	/* The microtasks the script left. */
-	if (*loaded) {
+	if (*loaded && status == 0) {
 		cover = vm_cover_task_begin(page->heap);
 		checked = bind_checkpoint_covered(cover, window);
 		vm_cover_task_end(page->heap, cover);
@@ -1101,7 +1161,79 @@ module_graph_ensure(
 	status = js_module_graph_set_meta(m->graph, module_meta);
 	if (status != 0)
 		return status;
+	status = js_module_graph_set_hold(m->graph, module_hold);
+	if (status != 0)
+		return status;
 	return js_module_graph_set_take(m->graph, module_take);
+}
+
+/* Keeps a window's graph, as a run of its own does, while the graph goes on after an awaited module ends. */
+static void
+module_hold(
+	void *context,
+	int begin)
+{
+	struct page_modules *m;
+
+	/* The graph is not released while the count is not zero, even when a script removes its own frame. */
+	m = context;
+	if (begin) {
+		m->busy++;
+	} else {
+		m->busy--;
+	}
+}
+
+/* Reports the failure of an evaluation that waits, when it comes. */
+static int
+module_report_later(
+	struct page_modules *m,
+	vm_value evaluation)
+{
+	struct vm_function *function;
+	struct vm_realm *realm;
+	vm_value rejected;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	realm = modules_realm(m);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &evaluation);
+	vm_pin_local(realm->heap, &rejected);
+
+	/* A reaction to the rejection alone: a fulfilled evaluation has nothing to tell. */
+	status = js_builtin_function(realm, "", 1, module_report_rejection, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	rejected = vm_value_cell(function);
+	status = vm_promise_then(realm, evaluation, VM_VALUE_UNDEFINED, rejected, VM_VALUE_UNDEFINED, VM_VALUE_EMPTY, VM_VALUE_EMPTY);
+
+	/* Succeeded or not, the slots are given back. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* The reaction that reports an evaluation's failure to its window, as a failure of the script at the call is. */
+static int
+module_report_rejection(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* A window that is gone hears nothing. */
+	window = bind_window_of(realm);
+	if (window != NULL && !window->detached)
+		bind_report_exception_at(window, js_argument(args, count, 0), 1U, 1U);
+
+	/* Succeeded: the failure is told. */
+	return 0;
 }
 
 /*
@@ -1294,6 +1426,7 @@ module_run_root(
 	struct vm_cover cover;
 	vm_value kept_realm;
 	vm_value kept_target;
+	vm_value evaluation;
 	const char *event_type;
 	size_t index;
 	size_t mark;
@@ -1354,6 +1487,7 @@ module_run_root(
 	mark = vm_pin_enter(m->page->heap);
 	vm_pin_local(m->page->heap, &kept_realm);
 	vm_pin_local(m->page->heap, &kept_target);
+	vm_pin_local(m->page->heap, &evaluation);
 	if (window->realm->managed)
 		vm_keep(&kept_realm, window->realm);
 	target = element != NULL ? element : (found != NULL ? found->element : NULL);
@@ -1364,7 +1498,7 @@ module_run_root(
 			status = ENOENT;
 		} else {
 			cover = vm_cover_task_begin(m->page->heap);
-			status = js_module_graph_run_covered(cover, m->graph, url, &syntax);
+			status = js_module_graph_run_covered(cover, m->graph, url, &syntax, &evaluation);
 			vm_cover_task_end(m->page->heap, cover);
 		}
 	}
@@ -1379,6 +1513,13 @@ module_run_root(
 		event_type = parsed_or_ran ? "load" : "error";
 	else
 		event_type = parsed_or_ran ? NULL : "error";
+
+	/*
+	 * A root that waits has run for its element (a script's load does not wait for an await); its failure is
+	 * reported when it comes, and the reaction is there before the microtasks run.
+	 */
+	if (status == 0 && evaluation != VM_VALUE_UNDEFINED)
+		status = module_report_later(m, evaluation);
 
 	/* The microtasks run before the script's element hears of it. */
 	if (status != ENOMEM) {
@@ -1416,7 +1557,8 @@ module_run_root(
  * Starts the load of a module for import(), through the calling window's
  * graph, and gives a promise of its namespace.  The module and what it
  * imports are fetched side by side; a task of its own runs it once they all
- * came, and settles the promise (a worker runs it at the call).  The
+ * came, and settles the promise (a worker runs it at the call, or in a task of
+ * its own when the call is made while the graph evaluates a module).  The
  * specifier is resolved against the base URL now, and source_flags are those
  * of the script that called import().  Throws when the specifier names no
  * module or the window is gone.
@@ -1438,6 +1580,7 @@ page_import_module(
 	vm_value kept;
 	size_t index;
 	size_t mark;
+	int evaluating;
 	int status;
 
 	page = context;
@@ -1505,7 +1648,7 @@ page_import_module(
 
 	/* What the module imports is fetched ahead too, a JSON module as any other. */
 	m->ahead_users++;
-	status = module_ahead_start(m, import->key, json, import->trusted, 0, &import->ahead);
+	status = module_ahead_start(m, import->key, json, import->trusted, 0, NULL, &import->ahead);
 	if (status == 0 && modules_window(m)->worker)
 		status = module_ahead_wait(m, &import->ahead, 1);
 
@@ -1524,6 +1667,21 @@ page_import_module(
 	/* A window takes what already came; the promise is read again from the pinned slot, as what ran since may have moved it. */
 	if (!modules_window(m)->worker) {
 		(void)module_ahead_run(m);
+		*promise = import->promise;
+		return 0;
+	}
+
+	/* An evaluation cannot run inside another one: a worker that calls import() while a module runs has a task run it. */
+	evaluating = js_module_graph_evaluating(m->graph);
+	if (evaluating) {
+		import->ready = 1;
+		status = bind_timer_start(modules_realm(m), m->import_task, 0.0, BIND_TIMER_OWN);
+		if (status != 0) {
+			module_import_detach(m, index);
+			module_ahead_leave(m);
+			import_free(m, import);
+			return status;
+		}
 		*promise = import->promise;
 		return 0;
 	}
@@ -1644,6 +1802,7 @@ module_import_run(
 	struct vm_heap *heap;
 	vm_value kept_realm;
 	vm_value namespace_object;
+	vm_value evaluation;
 	vm_value reason;
 	size_t rest;
 	size_t mark;
@@ -1659,6 +1818,7 @@ module_import_run(
 	m->busy++;
 	mark = vm_pin_enter(heap);
 	vm_pin_local(heap, &namespace_object);
+	vm_pin_local(heap, &evaluation);
 	vm_pin_local(heap, &reason);
 	vm_pin_local(heap, &kept_realm);
 	if (realm->managed)
@@ -1672,7 +1832,7 @@ module_import_run(
 	} else {
 		saved = m->loading_trusted;
 		m->loading_trusted = import->trusted;
-		status = js_module_graph_import(m->graph, import->key, import->json, &syntax, &namespace_object);
+		status = js_module_graph_import(m->graph, import->key, import->json, &syntax, &namespace_object, &evaluation);
 		m->loading_trusted = saved;
 		if (status != 0 && status != VM_THROWN && status != ENOMEM && status != VM_TERMINATED) {
 			for (rest = 0; rest < m->imports.count; rest++) {
@@ -1685,9 +1845,11 @@ module_import_run(
 		}
 	}
 
-	/* The namespace resolves the promise; a failure rejects it with what was thrown. */
-	if (status == 0)
+	/* The namespace resolves the promise, once the evaluation has ended when it waits; a failure rejects it with what was thrown. */
+	if (status == 0 && evaluation == VM_VALUE_UNDEFINED)
 		status = vm_promise_resolve(realm, import->promise, namespace_object);
+	else if (status == 0)
+		status = module_import_wait(m, evaluation, namespace_object, import->promise);
 	else if (status != VM_THROWN && status != ENOMEM && status != VM_TERMINATED)
 		status = module_import_error(m, status, &syntax, import->key);
 	if (status == VM_THROWN) {
@@ -1705,6 +1867,65 @@ module_import_run(
 	/* The graph may go with its frame from here on. */
 	m->busy--;
 	return status;
+}
+
+/*
+ * Settles the promise of an import() when the evaluation it waits for does:
+ * with the module's namespace when that is fulfilled, and with its reason
+ * when it is rejected.
+ */
+static int
+module_import_wait(
+	struct page_modules *m,
+	vm_value evaluation,
+	vm_value namespace_object,
+	vm_value promise)
+{
+	struct vm_function *function;
+	struct vm_realm *realm;
+	vm_value fulfilled;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	realm = modules_realm(m);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &evaluation);
+	vm_pin_argument(realm->heap, &namespace_object);
+	vm_pin_argument(realm->heap, &promise);
+	vm_pin_local(realm->heap, &fulfilled);
+
+	/* The function that gives the namespace, which it holds. */
+	status = js_builtin_function(realm, "", 1, module_import_namespace, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	function->data = namespace_object;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, namespace_object);
+	fulfilled = vm_value_cell(function);
+
+	/* The promise follows the evaluation: what the function gives, or the reason it was rejected with. */
+	status = vm_promise_then(realm, evaluation, fulfilled, VM_VALUE_UNDEFINED, promise, VM_VALUE_EMPTY, VM_VALUE_EMPTY);
+
+	/* Succeeded or not, the slots are given back. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* The reaction of an import()'s evaluation that was fulfilled: the namespace it holds. */
+static int
+module_import_namespace(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Succeeded: the namespace. */
+	*result = js_builtin_callee(realm)->data;
+	return 0;
 }
 
 /* The task of a window's ready import(): runs the first of them, the microtasks running after it as after any timer. */
@@ -2029,7 +2250,7 @@ module_fetch_checked(
 	/* A redirect the policies do not allow is told of, and refused as their refusal of its URL is. */
 	refused = 0;
 	judged = 0;
-	if ((status == 0 || status == EPERM) && (root || !m->loading_trusted) && net_loader_takes(url) && response->url.length != 0)
+	if ((status == 0 || status == EPERM) && !m->loading_worker && (root || !m->loading_trusted) && net_loader_takes(url) && response->url.length != 0)
 		judged = bind_csp_script_redirected(modules_window(m), element, wb_buffer_string(&rules), url, wb_buffer_string(&response->url), &refused);
 	wb_buffer_release(&rules);
 	if (judged != 0) {
@@ -2096,23 +2317,44 @@ module_integrity_ok(
 	return matches;
 }
 
-/* Tells whether a root that names a URL asked for it with credentials (crossorigin="use-credentials"). */
+/*
+ * Tells what a module's fetch takes from the root that led to it: whether it is made with credentials
+ * (crossorigin="use-credentials"), and its referrer policy (a NET_REFERRER_*, or 0 for the document's) in *referrer_policy
+ * unless that is NULL.  from is the entry that imports it, or NULL for a root or a module already in the table.
+ */
 static int
-module_root_credentials(
+module_root_options(
 	const struct page_modules *m,
-	const char *url)
+	const char *url,
+	const struct page_module_ahead *from,
+	int *referrer_policy)
 {
 	const struct page_inline_module *entry;
 	size_t index;
+
+	/* An import is fetched as the module that imports it. */
+	if (referrer_policy != NULL)
+		*referrer_policy = 0;
+	if (from == NULL)
+		from = module_ahead_find(m, url);
+	if (from != NULL) {
+		if (referrer_policy != NULL)
+			*referrer_policy = from->referrer_policy;
+		return from->credentials;
+	}
 
 	/* A worker whose script asked for them sends them with every import. */
 	if (m->import_credentials == BIND_CREDENTIALS_INCLUDE)
 		return 1;
 
+	/* A root asks for itself. */
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
-		if (entry->external && entry->credentials && strcmp(entry->url, url) == 0)
-			return 1;
+		if (entry->external && strcmp(entry->url, url) == 0) {
+			if (referrer_policy != NULL)
+				*referrer_policy = entry->referrer_policy;
+			return entry->credentials;
+		}
 	}
 	return 0;
 }
@@ -2143,7 +2385,12 @@ module_hop_rules(
 	/* What a script let in by a nonce or 'strict-dynamic' imports is not looked at by its host. */
 	if (trusted)
 		return 0;
-	status = bind_csp_script_rules(modules_window(m), NULL, out);
+
+	/* The redirects of a worker's static import are held to worker-src, another's to script-src. */
+	if (m->loading_worker)
+		status = bind_csp_hop_rules(modules_window(m), BIND_CSP_WORKER, out);
+	else
+		status = bind_csp_script_rules(modules_window(m), NULL, out);
 	return status;
 }
 
@@ -2291,7 +2538,7 @@ module_fetch_json(
 	return status;
 }
 
-/* Recognizes a JSON MIME type: application/json, text/json, or any type that ends in +json. */
+/* Recognizes a JSON MIME type: application/json, text/json, or any type that ends in +json; both its parts have to be tokens. */
 static int
 module_json_mime(
 	const struct wb_buffer *type)
@@ -2300,6 +2547,7 @@ module_json_mime(
 	size_t start;
 	size_t end;
 	size_t index;
+	size_t slash;
 	unsigned char unit;
 	char lower[64];
 
@@ -2315,13 +2563,26 @@ module_json_mime(
 		end--;
 	if (end - start >= sizeof(lower))
 		return 0;
+
+	/* Lowers it; a byte that no token holds, or a second slash, makes it no type. */
+	slash = 0;
 	for (index = 0; index < end - start; index++) {
 		unit = bytes[start + index];
 		if (unit >= 'A' && unit <= 'Z')
 			unit = (unsigned char)(unit + 0x20U);
+		if (unit == '/' && slash == 0 && index != 0)
+			slash = index;
+		else if ((unit < 'a' || unit > 'z') && (unit < '0' || unit > '9') && (unit == '\0' || strchr("!#$%&'*+-.^_`|~", unit) == NULL))
+			return 0;
 		lower[index] = (char)unit;
 	}
 	lower[end - start] = '\0';
+
+	/* Without a type and a subtype it is none. */
+	if (slash == 0 || slash + 1U == end - start)
+		return 0;
+
+	/* The two names of JSON, or its suffix. */
 	if (strcmp(lower, "application/json") == 0 || strcmp(lower, "text/json") == 0)
 		return 1;
 	if (end - start > 5U && strcmp(lower + (end - start) - 5U, "+json") == 0)
@@ -2351,6 +2612,7 @@ module_fetch_response(
 	struct wb_buffer header;
 	struct net_send send;
 	int credentials;
+	int referrer_policy;
 	int own;
 	int status;
 
@@ -2367,7 +2629,7 @@ module_fetch_response(
 	}
 
 	/* The credentials its root asked for; what the page fetched for the graph ahead of it, then what the view fetched ahead, as this request. */
-	credentials = module_root_credentials(m, url);
+	credentials = module_root_options(m, url, NULL, &referrer_policy);
 	status = module_ahead_take(m, url, own, wb_buffer_string(&origin), credentials, response);
 	if (status == ENOENT && strncmp(url, "data:", 5U) != 0)
 		status = module_fetch_ahead(m, url, wb_buffer_string(&origin), credentials, own, response);
@@ -2391,6 +2653,8 @@ module_fetch_response(
 	memset(&send, 0, sizeof(send));
 	send.keep_kind = 1;
 	status = page_referrer_send(page, m->window, &source, &send);
+	if (referrer_policy != 0)
+		send.referrer_policy = referrer_policy;
 	if (status == 0)
 		status = module_send_fill(m, url, wb_buffer_string(&origin), credentials, &header, &send);
 	if (rules != NULL && rules[0] != '\0') {
@@ -2680,7 +2944,7 @@ module_redirect_check(
 	}
 
 	/* The page's own, judged by where it ended. */
-	credentials = module_root_credentials(m, url);
+	credentials = module_root_options(m, url, NULL, NULL);
 	readable = module_left_readable(m, wb_buffer_string(&origin), wb_buffer_string(&response->url), response->origin_tainted, json,
 	    (const char *)response->headers.data, response->headers.length, credentials);
 	if (!readable)
@@ -3082,11 +3346,9 @@ module_ahead_request(
 	struct wb_buffer header;
 	struct wb_buffer rules;
 	struct net_send send;
-	int credentials;
 	int own;
 	int status;
 
-	credentials = module_root_credentials(m, a->url);
 	wb_buffer_init(&origin);
 	wb_buffer_init(&referrer);
 	wb_buffer_init(&header);
@@ -3095,9 +3357,11 @@ module_ahead_request(
 	if (status == 0) {
 		memset(&send, 0, sizeof(send));
 		status = page_referrer_send(m->page, m->window, &referrer, &send);
+		if (a->referrer_policy != 0)
+			send.referrer_policy = a->referrer_policy;
 	}
 	if (status == 0)
-		status = module_send_fill(m, a->url, wb_buffer_string(&origin), credentials, &header, &send);
+		status = module_send_fill(m, a->url, wb_buffer_string(&origin), a->credentials, &header, &send);
 
 	/* A JSON module's redirects are no script's. */
 	if (status == 0 && !a->json)
@@ -3225,7 +3489,7 @@ module_ahead_parse(
 		if (status == 0 && (module_resolve_url(m, base, wb_buffer_string(&spec), &url, &why) != 0 || url.length == 0))
 			child = &module_ahead_failure;
 		else if (status == 0)
-			status = module_ahead_start(m, wb_buffer_string(&url), json, a->trusted, 0, &child);
+			status = module_ahead_start(m, wb_buffer_string(&url), json, a->trusted, 0, a, &child);
 		wb_buffer_release(&spec);
 		wb_buffer_release(&url);
 		if (status == 0)
@@ -3294,9 +3558,42 @@ module_ahead_run(
 }
 
 /*
+ * Tells whether a module that no nonce or 'strict-dynamic' let in is left to the graph: a policy of the window refuses
+ * its URL, or the window is a worker's (whose static imports are asked of another directive).  Nothing is told of a
+ * refusal here: the graph judges the URL again when it loads it, and tells then.  Returns 0, or ENOMEM.
+ */
+static int
+module_ahead_refused(
+	struct page_modules *m,
+	struct bind_window *window,
+	const char *url,
+	int *refused)
+{
+	struct bind_csp_request request;
+	int allowed;
+	int status;
+
+	*refused = 1;
+	if (window->worker || m->loading_worker)
+		return 0;
+
+	/* The question the graph asks of an import, quietly. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_SCRIPT_ELEM;
+	request.url = url;
+	request.quiet = 1;
+	allowed = 0;
+	status = bind_csp_check(window, &request, &allowed, NULL);
+	if (status != 0)
+		return status;
+	*refused = !allowed;
+	return 0;
+}
+
+/*
  * Puts a module into the table and starts its fetch, unless the graph or the table has it (*made is the table's entry,
- * NULL for none), the page cannot fetch it through its loader, a policy that has not let its root in could refuse it, or
- * it is a JSON module and the window has a policy (each is judged, and reported, once, when the graph loads it).  What the
+ * NULL for none; from is the entry that imports it, NULL for none), the page cannot fetch it through its loader, a policy that has not let its root in refuses it, or it
+ * is a JSON module and the window has a policy (each is judged, and reported, once, when the graph loads it).  What the
  * view fetched ahead is read where it is, and a preload of the view on its way is waited for by the page's own graph (not
  * a frame's).  A root whose fetch by the view has not come while the page's document is parsed is left until it comes (or
  * the end of the parse); one the view does not fetch is fetched at once.  A request that cannot be made leaves the module
@@ -3309,6 +3606,7 @@ module_ahead_start(
 	int json,
 	int trusted,
 	int root,
+	const struct page_module_ahead *from,
 	struct page_module_ahead **made)
 {
 	const struct page_prefetched *view;
@@ -3317,8 +3615,10 @@ module_ahead_start(
 	struct bind_window *window;
 	struct wb_buffer origin;
 	int credentials;
+	int referrer_policy;
 	int cors;
 	int own;
+	int refused;
 	int status;
 
 	if (made != NULL)
@@ -3336,9 +3636,14 @@ module_ahead_start(
 	if (!module_ahead_ready(m) || !net_loader_takes(url))
 		return 0;
 	window = modules_window(m);
-	if (window != NULL && window->csp_count != 0 && (json || (!trusted && !root)))
+	if (window != NULL && window->csp_count != 0 && json)
 		return 0;
-	credentials = module_root_credentials(m, url);
+	if (window != NULL && window->csp_count != 0 && !trusted && !root) {
+		status = module_ahead_refused(m, window, url, &refused);
+		if (status != 0 || refused)
+			return status;
+	}
+	credentials = module_root_options(m, url, from, &referrer_policy);
 	cors = credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
 	wb_buffer_init(&origin);
 	status = module_request_origin(m, url, &origin, &own);
@@ -3358,6 +3663,8 @@ module_ahead_start(
 	}
 	a->json = json;
 	a->trusted = trusted;
+	a->credentials = credentials;
+	a->referrer_policy = referrer_policy;
 	if (view == NULL) {
 		preload = page_preload_take(m->page, url, NET_FETCH_SCRIPT, cors, wb_buffer_string(&origin), m == &m->page->modules);
 		if (preload != NULL && preload->pending) {
@@ -3390,7 +3697,7 @@ module_ahead_root(
 	int status;
 
 	if (entry->external)
-		return module_ahead_start(m, entry->url, 0, entry->trusted, entry->dynamic || m != &m->page->modules ? 1 : 2, NULL);
+		return module_ahead_start(m, entry->url, 0, entry->trusted, entry->dynamic || m != &m->page->modules ? 1 : 2, NULL, NULL);
 	if (!module_ahead_ready(m) || module_ahead_find(m, entry->url) != NULL || js_module_graph_has(m->graph, entry->url, 0))
 		return 0;
 	status = module_ahead_new(m, entry->url, &a);
@@ -3398,6 +3705,8 @@ module_ahead_root(
 		return status;
 	a->inline_root = 1;
 	a->trusted = entry->trusted;
+	a->credentials = entry->credentials || m->import_credentials == BIND_CREDENTIALS_INCLUDE;
+	a->referrer_policy = entry->referrer_policy;
 	a->state = AHEAD_DONE;
 	return module_ahead_parse(m, a, entry->url, entry->source.data, entry->source.length);
 }
@@ -3428,7 +3737,7 @@ module_ahead_usable(
 	int usable;
 
 	usable = 0;
-	credentials = module_root_credentials(m, a->url);
+	credentials = a->credentials;
 	wb_buffer_init(&origin);
 	status = module_request_origin(m, a->url, &origin, &own);
 	if (status != 0)

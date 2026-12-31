@@ -1,0 +1,62 @@
+#!/bin/sh
+#
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+# SPDX-License-Identifier: Zlib
+#
+# Builds and runs the host test of the SMB client against recorded bytes,
+# with the tree's libcrypto and libntlm, under ASan and UBSan.
+#
+#   sh tests/smb-replay-host-test.sh
+#
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=$root/build/tmp/smb-replay
+mkdir -p "$out/include" "$out/obj" "$out/run"
+TMPDIR=$out
+export TMPDIR
+PYTHONUTF8=1
+PYTHONDONTWRITEBYTECODE=1
+export PYTHONUTF8 PYTHONDONTWRITEBYTECODE
+cc=${HOST_CC:-cc}
+ln -sfn "$root/include/libc/crypto" "$out/include/crypto"
+
+# The source lists of libcrypto, libntlm and libsmbclient, as their users read them.
+list() {
+	awk -v name="$2" '$1 == name && $2 == ":=" { take = 1 }
+		take { print; if ($0 !~ /\\$/) exit }' "$root/$1" | grep -o 'userland/[^ \\]*\.c'
+}
+crypto="$(list userland/base/libcrypto/sources.mk LIBCRYPTO_SOURCES)
+$(list userland/base/libcrypto/sources.mk LIBCRYPTO_POSIX_SOURCES)"
+ntlm="$(list userland/base/libntlm/sources.mk LIBNTLM_SOURCES)"
+smbclient="$(list userland/base/libsmbclient/sources.mk LIBSMBCLIENT_SOURCES)"
+
+objects=""
+for file in $crypto; do
+	o=$out/obj/crypto-$(basename "$file" .c).o
+	timeout 300 "$cc" -std=gnu11 -O1 -g -w -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-I"$out/include" -I"$root/userland/base/libcrypto" -c "$root/$file" -o "$o"
+	objects="$objects $o"
+done
+for file in $ntlm $smbclient; do
+	o=$out/obj/$(basename "$file" .c).o
+	timeout 300 "$cc" -std=c11 -O1 -g -Wall -Wextra -Werror \
+		-fsanitize=address,undefined -fno-sanitize-recover=all \
+		-I"$out/include" -I"$root" -c "$root/$file" -o "$o"
+	objects="$objects $o"
+done
+
+# shellcheck disable=SC2086
+timeout 300 "$cc" -std=c11 -O1 -g -Wall -Wextra -Werror -D_GNU_SOURCE \
+	-fsanitize=address,undefined -fno-sanitize-recover=all \
+	-I"$out/include" -I"$root" -o "$out/smb-replay-host-test" \
+	"$root/tests/smb-replay-host-test.c" $objects -lpthread
+
+status=0
+timeout 170 "$out/smb-replay-host-test" "$root/tests/smb-server-fake.py" "$out/run" || status=$?
+if [ $status -ne 0 ]; then
+	echo "smb-replay: FAIL"
+	exit 1
+fi
+echo "smb-replay: PASS"

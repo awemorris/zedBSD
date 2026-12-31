@@ -1,8 +1,11 @@
 #!/bin/sh
-# Checks on the Linux host that an @font-face rule with nothing to fetch (src
-# of local() alone, or an empty url()) is a face of document.fonts that fails
-# to load, while the page's text is drawn by the next family; an src the rule
-# does not take still gives no face.
+# Checks on the Linux host the @font-face local() sources: a full name or a
+# PostScript name of one of the bundled fonts (any ASCII case) gives that font,
+# with no request for a url() after it, and also under a font-src that refuses
+# everything; a name no bundled font has is passed by for the next source, and
+# a rule with nothing to fetch (such a local() alone, or an empty url()) is a
+# face of document.fonts that fails to load, while the page's text is drawn by
+# the next family; an src the rule does not take still gives no face.
 #   --run --async and --run --threads
 # Last line: browser-font-face-local-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-font-face-local-host-test.sh [WORK_DIR]
@@ -105,7 +108,41 @@ LISTED = "<style>" + "".join([
 ]) + "</style>"
 
 # Each case: (extra_head, body, script_js, expected_lines, expected_requests)
+# The bundled fonts by their names: each span's width is its face's (400 is G's, the next family).
+NAMED = "<style>" + "".join([
+    face("Full", 'local("Noto Sans Regular")'),
+    face("Post", 'local(NotoSans-Regular)'),
+    face("Case", 'local("NOTO sans regular")'),
+    face("Words", 'local(JetBrains Mono Regular)'),
+    face("Family", 'local("Noto Sans")'),
+    face("Generic", 'local("sans-serif")'),
+    face("Next", 'local("No Such"), url(now.ttf?n1)'),
+    face("First", 'local("Noto Sans Regular"), url(now.ttf?n2)'),
+    face("Many", 'local(a), local(b), local(c), url(x.woff2) format("woff3"), local(NotoSans-Regular), url(now.ttf?n3)'),
+]) + "</style>"
+
+SPANS = ("full", "post", "case", "words", "family", "generic", "next", "first", "many")
+
 PAGES = {
+    "named": (NAMED,
+              "".join('<br><span id="%s" style="font-family:%s,G">aaaaaaaaaa</span>' % (i, i.capitalize()) for i in SPANS),
+              later("await document.fonts.ready; await wait(200); "
+                    "L(%s.map(W).join(' ')); L(A());"
+                    "L(await P(document.fonts.load('20px Family')));" % list(SPANS)),
+              ["561 561 561 600 400 400 950 561 561",
+               "[G:loaded,Full:loaded,Post:loaded,Case:loaded,Words:loaded,Family:unloaded,Generic:unloaded,Next:loaded,First:loaded,Many:loaded]",
+               "rej NetworkError true", "END"],
+              {"/now.ttf?n1": 1, "/now.ttf?n2": 0, "/now.ttf?n3": 0}),
+    "script": ("", "",
+               later("L(await P(new FontFace('Z', \"local('Noto Sans Regular')\").load()));"
+                     "L(await P(new FontFace('Y', \"local('No Such')\").load()));"
+                     "var v = new FontFace('V', \"local('No Such'), url(now.ttf?s1)\"); L(await P(v.load()));"),
+               ["ok Z", "rej NetworkError true", "ok V", "END"], {"/now.ttf?s1": 1}),
+    "policy": ('<meta http-equiv="Content-Security-Policy" content="font-src \'none\'">' +
+               "<style>" + face("Full", 'local("Noto Sans Regular")') + "</style>",
+               '<br><span id="full" style="font-family:Full,serif">aaaaaaaaaa</span>',
+               later("await document.fonts.ready; await wait(200); L(W('full'));"),
+               ["561", "END"], {"/base.ttf": 0}),
     "listed": (LISTED, "", later("L(A()); await wait(200); L(A());"),
                ["[G:loaded,L1:unloaded,L2:unloaded,E1:unloaded,E2:unloaded,Two:unloaded,Two:unloaded]"] * 2 + ["END"], {}),
     "used": ("<style>" + face("Six", 'local("x"), url(now.ttf?c6)') +

@@ -41,6 +41,7 @@ struct vm_masm_site;
 struct vm_jit_feedback;
 struct vm_jit_versions;
 struct vm_jit_ir_dead;
+struct vm_raw_instance;
 
 /* The modes of BROWSER_JIT. */
 #define VM_JIT_MODE_OFF		0U	/* the interpreter only */
@@ -154,6 +155,9 @@ struct vm_jit_config {
 	uint32_t verify_ir;		/* BROWSER_JIT_VERIFY_IR */
 	uint32_t opt_assume;		/* BROWSER_JIT_OPT_ASSUME: VM_JIT_IR_ASSUME_* for an instruction with no record */
 	uint32_t ir_only;		/* BROWSER_JIT_IR_ONLY: 1 the intermediate code alone, 2 dead registers written over */
+	uint32_t wasm;			/* BROWSER_JIT_WASM */
+	uint32_t wasm_task_words;	/* BROWSER_JIT_WASM_TASK_WORDS, words of WebAssembly's units one task compiles (0 no limit) */
+	uint32_t wasm_share;		/* BROWSER_JIT_WASM_SHARE, percent of the region WebAssembly's code may take */
 	uint32_t measure;		/* BROWSER_JIT_MEASURE */
 	uint32_t seal_bytes;		/* BROWSER_JIT_SEAL_BYTES */
 	uint32_t seal_ms;		/* BROWSER_JIT_SEAL_MS */
@@ -189,6 +193,7 @@ struct vm_jit_code {
 	uint32_t flags;			/* VM_JIT_BASELINE_FAILED and the like */
 	uint32_t generation;		/* the region's generation its machine code is of; 0 for none */
 	uint32_t shortages;		/* its baseline compiles in a row that had no memory */
+	uint32_t raw_waits;		/* the times in a row a task's limit put its compile off (WebAssembly's units) */
 	size_t code_bytes;		/* its machine code's bytes in the region not yet counted dead */
 	struct vm_jit_measure *measure;	/* the measurement's counts (NULL unless BROWSER_JIT_MEASURE) */
 	struct vm_jit_baseline *baseline;	/* the baseline compiler's */
@@ -307,12 +312,18 @@ struct vm_jit_heap {
 	vm_jit_function op_call;	/* CALL's and RETURN's own functions (vm_jit_op), for the short functions' cold ways */
 	vm_jit_function op_return;
 	uint32_t mode;			/* the mode in effect: config.mode, 0 when unsupported, measuring or disabled */
+	uint32_t wasm;			/* whether WebAssembly's units count and are compiled (the mode in effect, config.wasm, no ir_only) */
+	const struct vm_raw_instance *raw_instance;	/* the instance of the unit being compiled; NULL outside vm_jit_raw_hot */
 	int32_t call_weight;		/* what a function's entry takes from a budget (= config.loop_weight) */
 	int32_t initial_budget;		/* a new code unit's budget */
 	struct vm_jit_code *codes;	/* every code state of the heap's units, the newest first */
 	uint32_t unsealed_misses;	/* the dispatcher's misses of unsealed code since the last seal (config.seal_misses) */
 	uint32_t clock_task;		/* the agent's task clock_ns was read in (0: none, read again each time) */
 	uint64_t clock_ns;		/* the monotonic time the heap's ticks last read (0: the system has no clock) */
+	uint32_t raw_task;		/* the agent's task raw_task_words counts in (0: none yet) */
+	uint32_t raw_task_words;	/* the words of WebAssembly's units compiled in that task */
+	uint32_t raw_generation;	/* the region's generation raw_bytes counts in (0: none yet) */
+	size_t raw_bytes;		/* the machine code of WebAssembly's units placed in that generation */
 	uint32_t stress_count;		/* the dispatcher's entries under BROWSER_JIT_STRESS_EXIT, from its seed on */
 	uint32_t number;		/* the heap's number in the process, from 0 in the order they are made */
 	uint64_t *step_hist;		/* the exits to the step by opcode, VM_OPCODE_COUNT of them (malloc'd; NULL until the first with config.step_hist) */
@@ -374,6 +385,8 @@ void vm_jit_code_init(struct vm_heap *heap, struct vm_code *code);
 void vm_jit_code_free(struct vm_heap *heap, struct vm_code *code);
 struct vm_jit_code *vm_jit_code_get(struct vm_heap *heap, struct vm_code *code);
 int vm_jit_hot(struct vm_realm *realm, struct vm_code *code, unsigned why, uint32_t pc);
+/* The budget of a unit of WebAssembly's ran out, with the run in a frame of it: vm_jit_hot, and what it returns (jit.c). */
+int vm_jit_raw_hot(struct interpreter *run, unsigned why, uint32_t pc);
 void vm_jit_measure_segment(struct vm_heap *heap, struct vm_code *code, uint64_t count);
 void vm_jit_flush_stats(struct vm_heap *heap);
 void vm_jit_observe_release(struct vm_heap *heap);

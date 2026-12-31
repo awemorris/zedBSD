@@ -50,12 +50,17 @@ Settings and the compositor) link only `LIBONLINE_CORE_SOURCES`.
   byte.  Only `GET` follows `301`/`302`/`303`/`307`/`308` redirects (at most 5
   hops, `https://` only, preserving `Range` and `If-Range`).  If any redirect
   leaves the host allowlist, `Authorization` is stripped permanently and never
-  re-attached even if a later redirect returns to an allowed host.
+  re-attached even if a later redirect returns to an allowed host.  A request
+  with `stay` set follows none: the redirect is its answer, also for `GET`
+  (`accountd` asks this, so a token is never carried to another server).
 - **Framing, limits and `sent`**: incoming responses skip up to 8 non-`101`
   `1xx` interim blocks, cap headers at 64 KiB and 100 lines, reject `Content-Length`
   combined with `Transfer-Encoding` or conflicting `Content-Length` values, and
   treat mid-body disconnects or close-delimited responses lacking TLS
-  `close_notify` as `EPROTO`.  `reply->sent` is set immediately before the
+  `close_notify` as `EPROTO`.  Such a body also sets `reply->cut`, so a caller
+  can tell a lost connection from a malformed answer.  Two `Content-Length`
+  headers that say the same length are accepted unless the request sets
+  `one_length`.  `reply->sent` is set immediately before the
   first `SSL_write` and preserved (along with `reply->status` when already
   parsed) on every error return so callers can distinguish unsent failures from
   ambiguous writes.  All request, credential, header and response working
@@ -352,8 +357,19 @@ header (`L` or `X`, 10-digit decimal generation, and `\n`).
 Local mutations (`queue.h`, `queue.c`, `queue-run.c`) live under `q/<seq>`
 (20-digit zero-padded sequence) with monotonic sequence numbers tracked in
 `n/last`, outcome deduplication in `u/<uuid>` (retained for 30 days after all
-older queued changes finish), created-object ID mappings in `a/<new-UUID>`,
-and kind-owned multi-step send checkpoints in `k/send/<uuid>`.
+older queued changes finish; `ol_queue_record` reads what became of a change),
+created-object ID mappings in
+`a/<temporary name>`, and kind-owned multi-step send checkpoints in
+`k/send/<uuid>`.
+
+- **Temporary names**: an object the service has not made yet is named
+  `new-...` (Mail, Files: `new-<uuid>`) or `i/<stream>/new-<uuid>` (Calendar:
+  a 16-character stream and a UUID in lower case, nothing after it); any other
+  name, such as a CalDAV `new-party.ics` under a stream, is the service's
+  (`ol_object_is_new`).  When the change that makes the object is done, its
+  key is written under `a/`, and later changes, discarding, and what an
+  application reads (`ol_pending_read`) follow it
+  (`ol_queue_resolve_object`).
 
 - **Application spool (`incoming/`)**: applications write optional `.data`
   then `.json` atomically (`temp -> fsync -> rename -> dir fsync`, strictly
@@ -505,6 +521,9 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
   `76` within 3 seconds).  Clean exit `0` occurs only when `known == 1`, no
   accountd target, `extra` account, or account directory exists, and
   `kind->background` is not `1` for 60 seconds.
+- **A kind's commands**: an operation from `256` up that `urgent` passes on runs
+  `kind->command` on a second thread of the account, one at a time in order, so a
+  round waiting for the service does not hold it; that thread ends before the last `end`.
 - **Account lifecycle and adoption**: keeps `<kind>/held` on disk whenever at
   least one account directory exists.  While `known == 0`, `extra` accounts
   sync normally and existing accountd directories remain readable on the
@@ -522,7 +541,9 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
   tables reset all streams and clear `ol_db_damage_done` only after `begin`
   returns `0`, `n/begin` preserves `ol_worker_damaged` across missing-`n/last`
   restarts, `OLDB0002` (`ENOTSUP`) leaves files untouched with `broken`/`newer`,
-  and runtime `EIO` triggers `end` -> reopen -> `begin`.
+  and runtime `EIO` triggers `end` -> reopen -> `begin`.  A kind says why its
+  `begin` or `round` is about to fail with `ol_worker_reason` (a word of
+  `words.c`), which the status then carries with `broken` until the next `begin`.
 - **Pause persistence and isolation**: `PAUSE`/`RESUME` persist atomically
   via `control.json` (`temp -> fsync -> rename`), stopping automatic `round`
   and `ol_queue_run` while still collecting `incoming/` via `TAKE` and
@@ -531,7 +552,8 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
 - **Compositor supervision and status (`online-daemons.c`, `online-bar.c`,
   `online-zedbsd.c`)**: inside an unlocked/active user session, the compositor
   watches account lists from `accountd` and manages `mailsync`,
-  `calendarsync`, and `cloudsync` lifecycles (restarting after idle exit `0`
+  `calendarsync`, `cloudsync` and `remotefilesd` (held only: no account starts
+  it) lifecycles (restarting after idle exit `0`
   or lock contention `75` in 60 seconds, backing off crash loops from 2
   seconds to 10 minutes after four failures in 60 seconds, and avoiding tight
   respawns for missing executables). When at least one readable Storage
@@ -588,9 +610,10 @@ sequence split between `keep.[ch]` (CORE), `leave.[ch]` (NET) and `daemon.[ch]`:
   deletions and restores interrupted `purge-<id>/` directories before
   reconciliation and adoption run.
 
-## Settings' Cloud page
+## Settings' Online Accounts page
 
-Settings follows the daemons with `ol_watch` while its Cloud page is open
+Settings follows the daemons with `ol_watch` while its Online Accounts page (the
+Cloud page in the code and below) is open
 (`userland/desktop/settings/cloud.c`), only those whose program is installed.
 Under an account's switches, each use turned on has one line, the first of
 these that holds (`se_cloud_sync_line`): none for an account that waits for a

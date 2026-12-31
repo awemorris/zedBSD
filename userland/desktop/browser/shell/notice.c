@@ -50,7 +50,6 @@
 
 static void notice_draw(struct shell_notice *notice, struct kl_text *text, struct shell_render *render);
 static void notice_origin(struct browser_view *view, char *origin, size_t size);
-static void notice_shorten(struct kl_text *text, const char *origin, int width, char *out, size_t size);
 
 /*
  * Says what the card does now: page is whether the window is fullscreen for
@@ -196,6 +195,53 @@ shell_notice_close(
 	memset(notice, 0, sizeof(*notice));
 }
 
+/*
+ * Writes a string as it fits a width (units) at a font size: whole, or with
+ * its middle left out and an ellipsis there, cut at characters.  A width too
+ * narrow for anything leaves the ellipsis alone.
+ */
+void
+shell_text_shorten(
+	struct kl_text *text,
+	const char *string,
+	unsigned pixels,
+	int width,
+	char *out,
+	size_t size)
+{
+	size_t length;
+	size_t head;
+	size_t tail;
+	size_t keep;
+	int wide;
+
+	/* The whole, where it fits. */
+	(void)snprintf(out, size, "%s", string);
+	length = strlen(out);
+	if (length == 0U)
+		return;
+	wide = kl_text_width(text, out, length, pixels, 0);
+	if (wide <= width)
+		return;
+
+	/* Fewer and fewer bytes from the two ends, each end cut at the start of a character. */
+	for (keep = length - 1U; keep > 0U; keep--) {
+		head = keep / 2U;
+		tail = keep - head;
+		while (head > 0U && ((unsigned char)string[head] & 0xc0U) == 0x80U)
+			head--;
+		while (tail > 0U && ((unsigned char)string[length - tail] & 0xc0U) == 0x80U)
+			tail--;
+		(void)snprintf(out, size, "%.*s\xe2\x80\xa6%s", (int)head, string, string + length - tail);
+		wide = kl_text_width(text, out, strlen(out), pixels, 0);
+		if (wide <= width)
+			return;
+	}
+
+	/* Too narrow for any of it. */
+	(void)snprintf(out, size, "%s", "\xe2\x80\xa6");
+}
+
 /* Draws the card for the window's width and hands it to the drawing thread, at the window's top. */
 static void
 notice_draw(
@@ -236,7 +282,7 @@ notice_draw(
 		return;
 
 	/* The origin, its middle left out where it does not fit. */
-	notice_shorten(text, notice->origin, room, origin, sizeof(origin));
+	shell_text_shorten(text, notice->origin, NOTICE_ORIGIN_PX, room, origin, sizeof(origin));
 	origin_width = 0;
 	if (origin[0] != '\0')
 		origin_width = kl_text_width(text, origin, strlen(origin), NOTICE_ORIGIN_PX, 0);
@@ -354,48 +400,3 @@ notice_origin(
 	}
 }
 
-/*
- * Writes the origin as it fits a width (units): whole, or with its middle
- * left out and an ellipsis there, cut at characters.  A width too narrow for
- * anything leaves the ellipsis alone.
- */
-static void
-notice_shorten(
-	struct kl_text *text,
-	const char *origin,
-	int width,
-	char *out,
-	size_t size)
-{
-	size_t length;
-	size_t head;
-	size_t tail;
-	size_t keep;
-	int wide;
-
-	/* The whole, where it fits. */
-	(void)snprintf(out, size, "%s", origin);
-	length = strlen(out);
-	if (length == 0U)
-		return;
-	wide = kl_text_width(text, out, length, NOTICE_ORIGIN_PX, 0);
-	if (wide <= width)
-		return;
-
-	/* Fewer and fewer bytes from the two ends, each end cut at the start of a character. */
-	for (keep = length - 1U; keep > 0U; keep--) {
-		head = keep / 2U;
-		tail = keep - head;
-		while (head > 0U && ((unsigned char)origin[head] & 0xc0U) == 0x80U)
-			head--;
-		while (tail > 0U && ((unsigned char)origin[length - tail] & 0xc0U) == 0x80U)
-			tail--;
-		(void)snprintf(out, size, "%.*s\xe2\x80\xa6%s", (int)head, origin, origin + length - tail);
-		wide = kl_text_width(text, out, strlen(out), NOTICE_ORIGIN_PX, 0);
-		if (wide <= width)
-			return;
-	}
-
-	/* Too narrow for any of it. */
-	(void)snprintf(out, size, "%s", "\xe2\x80\xa6");
-}

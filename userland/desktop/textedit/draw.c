@@ -6,13 +6,12 @@
  */
 
 /*
- * The frame of Text Editor, drawn on the CPU (plan/ws092/design.md
- * section 4): the card, the line numbers, the rows of text with the
- * selection, the places found and the cursor, the scroll bar, the status
- * chip and the message, and over them a dialog.
+ * The frame of Text Editor, drawn on the CPU: the card, the line numbers, the
+ * rows of text with the selection, the places found and the cursor, the
+ * scroll bar, the status chip and the message, and over them a dialog.
  *
- * Only the rows in view are drawn.  The window is glass when the compositor has
- * glass: the frame is then clear around the card, whose white lets the
+ * Only the rows in view are drawn.  The window is glass when the compositor
+ * has glass: the frame is then clear around the card, whose white lets the
  * frosted desktop show a little.
  */
 
@@ -149,8 +148,10 @@ draw_rows(
 	/* Only the text area is drawn in (the rows scroll under its edges). */
 	te_canvas_clip(canvas, text->x, text->y, text->width, text->height);
 
-	/* From the first row in view until below the area. */
-	first = (size_t)(app->scroll_y / (double)app->row_height);
+	/* From the first row in view until below the area; the first of all while the text is pulled down past its top. */
+	first = 0U;
+	if (app->scroll_y > 0.0)
+		first = (size_t)(app->scroll_y / (double)app->row_height);
 	for (row = first; row < app->layout.total; row++) {
 		top = text->y + (int)((double)row * (double)app->row_height - app->scroll_y);
 		if (top >= text->y + text->height)
@@ -474,8 +475,10 @@ draw_numbers(
 	te_canvas_clip(canvas, 0, text->y, text->x, text->height);
 	cursor_line = te_buffer_line_of(&app->buffer, app->cursor);
 
-	/* Each row in view that starts a line. */
-	first = (size_t)(app->scroll_y / (double)app->row_height);
+	/* Each row in view that starts a line, from the first of all while the text is pulled down past its top. */
+	first = 0U;
+	if (app->scroll_y > 0.0)
+		first = (size_t)(app->scroll_y / (double)app->row_height);
 	for (row = first; row < app->layout.total; row++) {
 		top = text->y + (int)((double)row * (double)app->row_height - app->scroll_y);
 		if (top >= text->y + text->height)
@@ -633,10 +636,9 @@ draw_block(
 }
 
 /*
- * Draws where a drag of text from another window would go (ws189-p003):
- * the drop's caret, as every application draws it (libkeiland's
- * kl_drop_caret: the accent KL_DROP_CARET wide with a soft glow, not
- * blinking).
+ * Draws where a drag of text from another window would go: the drop's caret,
+ * as every application draws it (libkeiland's kl_drop_caret: the accent
+ * KL_DROP_CARET wide with a soft glow, not blinking).
  */
 static void
 draw_drop(
@@ -712,7 +714,10 @@ draw_status(
 	struct te_canvas *canvas)
 {
 	struct te_rect card;
-	char status[96];
+	char status[256];
+	char line_number[24];
+	char column_number[24];
+	char count_number[24];
 	size_t line;
 	size_t line_start;
 	size_t column;
@@ -720,7 +725,7 @@ draw_status(
 	size_t selected;
 	unsigned pixels;
 	int width;
-	int length;
+	size_t length;
 	int x;
 	int y;
 
@@ -732,12 +737,20 @@ draw_status(
 		position = te_buffer_next_char(&app->buffer, position);
 
 	/* The words, with the selection's length and CR LF when there are. */
-	length = snprintf(status, sizeof(status), "Ln %lu, Col %lu", (unsigned long)(line + 1U), (unsigned long)column);
+	snprintf(line_number, sizeof(line_number), "%lu", (unsigned long)(line + 1U));
+	snprintf(column_number, sizeof(column_number), "%lu", (unsigned long)column);
+	(void)kl_tr_format(status, sizeof(status), kl_tr("Ln {1}, Col {2}"), line_number, column_number, (const char *)NULL);
+	length = strlen(status);
 	selected = draw_count(app);
-	if (selected > 0U && length > 0 && (size_t)length < sizeof(status))
-		length += snprintf(status + length, sizeof(status) - (size_t)length, "  (%lu selected)", (unsigned long)selected);
-	if (app->file.crlf && length > 0 && (size_t)length < sizeof(status))
-		(void)snprintf(status + length, sizeof(status) - (size_t)length, "  CRLF");
+	if (selected > 0U) {
+		snprintf(count_number, sizeof(count_number), "%lu", (unsigned long)selected);
+		(void)kl_tr_format(status + length, sizeof(status) - length, kl_tr("  ({1} selected)"), count_number, (const char *)NULL);
+		length = strlen(status);
+	}
+
+	/* CR LF line ends are said too (a name, not a word). */
+	if (app->file.crlf)
+		(void)snprintf(status + length, sizeof(status) - length, "  CRLF");
 
 	/* The chip at the bottom right of the card. */
 	te_app_card(app, &card);

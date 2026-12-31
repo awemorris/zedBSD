@@ -6,16 +6,15 @@
  */
 
 /*
- * The connections to the printers (plan/ws145/design.md §5.3): a host's
- * addresses tried in their order, each connection given 10 seconds, then
- * blocking sends and receives that may stand still for a minute; a
- * document is sent from its spool file a piece at a time, a job asked to
- * stop stopping between two pieces.
+ * The connections to the printers: a host's addresses tried in their order,
+ * each connection given 10 seconds, then blocking sends and receives that may
+ * stand still for a minute; a document is sent from its spool file a piece at
+ * a time, a job asked to stop stopping between two pieces.
  *
  * A host's name is looked up by a helper thread, at most four at once, and
  * given ten seconds: a resolver that does not answer is left to its thread,
- * which frees what it found when it ends (ws177-p022).  An address written
- * as numbers is taken as it is.
+ * which frees what it found when it ends.  An address written as numbers is
+ * taken as it is.
  */
 
 #include "printd.h"
@@ -211,9 +210,9 @@ pd_send_file(
 
 /*
  * Sends a job's spooled file as the chunks of an HTTP/1.1 body
- * (Transfer-Encoding: chunked, BUG-271): each piece after its length in
- * hexadecimal, then the last chunk of length 0 that ends the body.  Returns
- * 0, ECANCELED when the job was asked to stop, or an errno value.
+ * (Transfer-Encoding: chunked): each piece after its length in hexadecimal,
+ * then the last chunk of length 0 that ends the body.  Returns 0, ECANCELED
+ * when the job was asked to stop, or an errno value.
  */
 int
 pd_send_file_chunked(

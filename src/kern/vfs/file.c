@@ -230,6 +230,7 @@ static int file_io_setid_prepare(struct file_io *io, size_t length);
 static int file_io_delayed_allocatable(struct file_io *io);
 static ssize_t file_io_delayed_allocate(struct file_io *io, off_t offset, size_t length);
 static void file_io_allocation_undo(struct file_io *io, off_t old_size);
+static int file_io_allocation_short(struct file_io *io, off_t *old_size, off_t end);
 static void file_io_resources_release(struct file_io *io);
 extern int vm_object_sync_inode(struct inode *) __attribute__((weak));
 extern int vm_object_inode_io_wait(struct inode *inode) __attribute__((weak));
@@ -1034,9 +1035,8 @@ file_open_lookup_or_create(
 	else
 		namei_flags = 0;
 
-	/* An open that can change nothing only looks the path up. */
-	if (!file_access_writable(flags) &&
-	    (flags & (O_CREAT | O_TRUNC | O_APPEND)) == 0) {
+	/* An open that makes no name only looks the path up. */
+	if ((flags & O_CREAT) == 0) {
 		error = namei_path_flags_at(context, path, namei_flags, found);
 		if (error != 0)
 			return error;
@@ -1070,7 +1070,7 @@ file_open_lookup_or_create(
 	/* The checks and the creation are one namespace transaction. */
 	mount_vfs_transaction_enter(parent.p_mount);
 
-	/* Creates the file unless the name is taken or the flags forbid it. */
+	/* Creates the file unless the name is taken. */
 	error = file_open_create_locked(&parent, &last, cred, flags, mode,
 	    found);
 
@@ -1133,10 +1133,6 @@ file_open_create_locked(
 	/* Any other failure of that lookup fails the open. */
 	if (error != ENOENT && error != EOPNOTSUPP)
 		return error;
-
-	/* Without O_CREAT the name stays missing. */
-	if ((flags & O_CREAT) == 0)
-		return ENOENT;
 
 	/* The regular file a creation makes cannot take O_DIRECT; nothing is created. */
 	if ((flags & O_DIRECT) != 0)
@@ -2262,6 +2258,7 @@ file_io_transfer(
 	uint64_t credit_bytes;
 	int allocate;
 	int allocated_blocks;
+	int cut;
 	off_t allocation_base;
 	ssize_t allocated;
 	ssize_t result;
@@ -2832,6 +2829,14 @@ resize_retry:
 			vm_object_content_abort(&content);
 	}
 
+	/*
+	 * A write that stopped before the end it had allocated leaves the file
+	 * at what was written, or at its old end.
+	 */
+	cut = 0;
+	if (allocated_blocks && result > 0 && (size_t)result < length)
+		cut = file_io_allocation_short(io, &allocation_base, write_start + result);
+
 	if (resize.active) {
 		if (result > 0) {
 			actual_end = write_start + result;
@@ -2844,8 +2849,8 @@ resize_retry:
 		}
 	}
 
-	/* Cuts a write that allocated and then failed back to the file's old end. */
-	if (result <= 0 && allocated_blocks)
+	/* Cuts back a write that allocated and then failed or stopped short. */
+	if (allocated_blocks && (result <= 0 || cut))
 		file_io_allocation_undo(io, allocation_base);
 
 	if (length != 0 && file_io_is_write(io->kind) &&
@@ -4827,6 +4832,36 @@ file_io_allocation_undo(
 		if (inode->i_size > old_size)
 			inode->i_size = old_size;
 	}
+}
+
+/*
+ * Ends a file, in memory, at the end of a write that stopped short of what it
+ * had allocated, or at its old end when that is farther.
+ *
+ * Returns 1, with that end in old_size, when the file is now shorter and its
+ * blocks are to be cut back; 0 when the file has the right end already.
+ */
+static int
+file_io_allocation_short(
+	struct file_io *io,
+	off_t *old_size,
+	off_t end)
+{
+	struct inode *inode;
+
+	/* What was there before the write stays. */
+	if (end > *old_size)
+		*old_size = end;
+
+	/* A file that does not go past it is as it should be. */
+	inode = io->content_inode;
+	if (inode->i_size <= *old_size)
+		return 0;
+
+	inode->i_size = *old_size;
+
+	/* Succeeded: the caller cuts the blocks once its transactions end. */
+	return 1;
 }
 
 /*

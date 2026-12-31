@@ -20,6 +20,7 @@ extern "C" {
 #endif
 
 struct wl_display;
+struct kl_window;
 
 /*
  * The desktop's system for applications: the network, the sound, the power
@@ -110,6 +111,7 @@ struct wl_display;
 #define KL_SYSTEM_HAS_PHONE_SYNC	0x100000U	/* kl_system_phone_listen, _link, _watch_link, _link_set, _sync, _page_end, _send_text, _mark_read, kl_system_take_phone_item (KL_VERSION 79) */
 #define KL_SYSTEM_HAS_PHONE_CONTACTS	0x200000U	/* kl_system_phone_sync of KL_PHONE_CONTACTS and KL_PHONE_CALLS, kl_phone_link's contacts and record (KL_VERSION 80) */
 #define KL_SYSTEM_HAS_PHONE_HF		0x800000U	/* kl_system_phone_calls, _hf and _control, the paired phone's calls (KL_VERSION 87) */
+#define KL_SYSTEM_HAS_SIGN_IN		0x1000000U	/* kl_system_account_pin_state and _change (KL_VERSION 142) */
 
 /* What a kl_system_dispatch found changed. */
 #define KL_SYSTEM_CHANGED_NETWORK	0x1U	/* the network's state */
@@ -515,9 +517,9 @@ int kl_system_take_mail_event(struct kl_system *system, struct kl_mail_event *ev
  * KL_VERSION 65: whether the user lets this reader hear the arrivals now,
  * told after its listen is taken and whenever the setting changes (each a
  * KL_SYSTEM_CHANGED_MAIL): 1 allowed, 0 not, -1 not told yet.  Since then
- * only the mail program (its windows' app_id "mailer") is heard by
- * kl_system_mail_arrived; another program's is refused (EINVAL as the
- * request's result).
+ * only the mail program is heard by kl_system_mail_arrived: the mail daemon
+ * the compositor started, or a program whose windows have the app_id
+ * "mailer"; another program's is refused (EINVAL as the request's result).
  */
 int kl_system_mail_allowed(const struct kl_system *system);
 
@@ -985,9 +987,10 @@ int kl_system_displays_set_rotation(struct kl_system *system, const char *key, u
  * running, the trial, the way back running), the time left to keep it (ms,
  * counted down from when it was told), and why its mode cannot be chosen
  * now (KL_DISPLAY_RESOLUTION_WHY_*: it offers one mode, another display is
- * shown beside it, a game is shown, it is not the display the desktop is
- * on; 0 when it can); it returns 0, ENODEV for a key not in the snapshot,
- * or ENOTSUP from a compositor before them.
+ * shown beside it, a game is shown, it has no desktop of its own now: it
+ * is neither the display the desktop is on nor one of the extended mode's
+ * others, which change on their own; 0 when it can); it returns 0, ENODEV
+ * for a key not in the snapshot, or ENOTSUP from a compositor before them.
  *
  * kl_system_displays_set_resolution shows one of the modes offered at once
  * (refresh_mhz 0: the refresh shown now, else the fastest of that size) as
@@ -1017,7 +1020,7 @@ int kl_system_displays_set_rotation(struct kl_system *system, const char *key, u
 #define KL_DISPLAY_RESOLUTION_WHY_FIXED		0x1U	/* the display offers one mode */
 #define KL_DISPLAY_RESOLUTION_WHY_ALONE		0x2U	/* another display is shown beside it */
 #define KL_DISPLAY_RESOLUTION_WHY_GAME		0x4U	/* a game is shown */
-#define KL_DISPLAY_RESOLUTION_WHY_ANCHOR	0x8U	/* it is not the display the desktop is on */
+#define KL_DISPLAY_RESOLUTION_WHY_ANCHOR	0x8U	/* it has no desktop of its own now */
 struct kl_display_mode {
 	uint32_t width;
 	uint32_t height;
@@ -1410,7 +1413,7 @@ int kl_system_account_set_password(struct kl_system *system, const char *current
  * Asks for an administrator's change of the people's accounts (KL_VERSION 31;
  * docs/architecture/security.md): password is the caller's own, operation the
  * request's lines after it, each ended by a line end
- * ("add\nNAME\nDISPLAY\nPASSWORD\nadmin|user\n", "remove\nNAME\n
+ * ("add\nNAME\nDISPLAY\nPASSWORD\nPIN\nadmin|user\n", "remove\nNAME\n
  * keep-home|remove-home\n", "reset-password\nNAME\nPASSWORD\n",
  * "group-add\nNAME\nwheel|network\n", "group-remove\n..."), answered by a
  * result (kl_system_take_result): 0, EPERM when the caller is not an
@@ -1545,6 +1548,40 @@ int kl_system_account_set_key_options(struct kl_system *system, const char *pass
 #define KL_SYSTEM_METHODS_ALL		0x7U
 int kl_system_account_methods(const struct kl_system *system, unsigned *methods);
 int kl_system_account_set_methods(struct kl_system *system, const char *password, unsigned methods, uint32_t *request);
+
+/* What kl_system_account_change changes (KL_VERSION 142). */
+#define KL_ACCOUNT_CHANGE_SET_PIN		1U	/* a PIN, new or in place of the one there */
+#define KL_ACCOUNT_CHANGE_SET_SECURE_PIN	2U	/* a Secure PIN, kept by the security chip */
+#define KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN	3U	/* the same, in place of one another chip made */
+
+/* The PIN of the desktop's user, as kl_system_account_pin_state tells it. */
+#define KL_ACCOUNT_PIN_NONE	0U
+#define KL_ACCOUNT_PIN_SET	1U
+#define KL_ACCOUNT_PIN_SECURE	2U
+#define KL_ACCOUNT_PIN_AGAIN	3U	/* a Secure PIN whose chip was reset or replaced */
+
+/*
+ * Copies the state of the user's PIN (KL_ACCOUNT_PIN_*), whether the
+ * computer can hold a Secure PIN (1), and whether the user has a password
+ * (1), as the desktop last told them (KL_VERSION 142;
+ * KL_SYSTEM_CHANGED_ENROLLED says they changed).  Returns 0, EAGAIN before
+ * the desktop told them, ENOTSUP without KL_SYSTEM_HAS_SIGN_IN, or EINVAL.
+ */
+int kl_system_account_pin_state(const struct kl_system *system, unsigned *state, int *secure, int *password);
+
+/*
+ * Asks for a change (KL_ACCOUNT_CHANGE_*) of the PIN the desktop's user
+ * signs in with (KL_VERSION 142).  The system decides whether the person has
+ * to confirm who they are, and asks for everything secret in a dialog of its
+ * own: no program is given a secret, nor gives one here.  window is the one
+ * the person used; it has the keyboard.  Answered by a result
+ * (kl_system_take_result): 0 when it was changed; ECANCELED when the person
+ * did not go on; EPERM for a refusal, its word through
+ * kl_system_account_refusal; EBUSY while another change or a dialog is under
+ * way, or the screen is locked; EINVAL; ENOTSUP; EIO when it failed.
+ * Returns 0 when asked, ENOTSUP without KL_SYSTEM_HAS_SIGN_IN, or EINVAL.
+ */
+int kl_system_account_change(struct kl_system *system, struct kl_window *window, uint32_t what, uint32_t *request);
 
 /*
  * Copies the word of a refused kl_system_account_administer request

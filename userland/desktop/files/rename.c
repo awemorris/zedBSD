@@ -200,8 +200,12 @@ fm_rename_take(
 		commit = 1;
 	else if ((flags & KL_FIELD_CANCELLED) != 0U)
 		commit = 0;
-	else
+	else {
+		/* The field is as wide as its name: a changed one is drawn once more. */
+		if ((flags & KL_FIELD_CHANGED) != 0U)
+			app->dirty = 1;
 		return;
+	}
 
 	/* The change ends, on the desktop or in the window. */
 	if (app->desktop) {

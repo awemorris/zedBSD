@@ -11,7 +11,10 @@
  * the candidates written from outside it and the context kept after a
  * partial commit carry it, the clauses a reading is split into and the order
  * of its candidates when a particle's costs depend on the word before it,
- * and that order against an everyday word of the supplement dictionary.
+ * and that order against an everyday word of the supplement dictionary,
+ * conjugated or not, a helping verb after a て form, the honorific words
+ * made of お or ご, the dictionary's nouns after other words, and the words
+ * listed for the forms of する alone (サ変).
  * The words and their
  * numbers are those of tests/ime-across-model.txt; the runner builds it as
  * written (v2.model) and without its particle and across lines (v1.model)
@@ -68,6 +71,32 @@
 #define WORD_WEAR_LOAD		"\xe7\x9d\x80\xe3\x82\x8b\xe8\x8d\xb7"
 #define WORD_WEAR_NI		"\xe7\x9d\x80\xe3\x82\x8b\xe3\x81\xab"
 #define WORD_CUT_NI		"\xe5\x88\x87\xe3\x82\x8b\xe3\x81\xab"
+
+#define WORD_CAT_WO		"\xe7\x8c\xab\xe3\x82\x92"
+#define WORD_ROOT		"\xe6\xa0\xb9\xe5\xad\x90"
+#define KANA_INU_WO		"\xe3\x81\x84\xe3\x81\xac\xe3\x82\x92"
+#define WORD_GO		"\xe8\xa1\x8c\xe3\x81\x93\xe3\x81\x86"
+#define WORD_MOVE		"\xe7\xa7\xbb\xe8\xa1\x8c"
+#define WORD_INCENSE		"\xe5\xbe\xa1\xe9\xa6\x99"
+#define WORD_ROLE		"\xe5\xbd\xb9"
+#define WORD_GREET		"\xe8\xbf\x8e\xe3\x81\x88"
+#define WORD_WINDOW_WO		"窓を"
+#define WORD_DESK_WO		"机を"
+#define WORD_ISU_WO		"以素を"
+#define WORD_RIVERSIDE_WO	"河辺を"
+#define WORD_YAMATO		"大和"
+#define WORD_PROCESS		"\xe5\x8a\xa0\xe5\xb7\xa5"
+#define WORD_HEAR		"\xe8\x81\x9e\xe3\x81\x93\xe3\x81\x86"
+#define WORD_EATING		"\xe9\xa3\x9f\xe3\x81\xb9\xe3\x81\xa6"
+#define WORD_READING		"\xe8\xaa\xad\xe3\x82\x93\xe3\x81\xa7"
+#define WORD_FIRST		"\xe5\x88\x9d\xe3\x82\x81\xe3\x81\xa6"
+#define WORD_AT_HOME		"\xe5\xae\xb6\xe3\x81\xa7"
+#define KANA_MIYOU		"\xe3\x81\xbf\xe3\x82\x88\xe3\x81\x86"
+#define WORD_SEE		"\xe8\xa6\x8b\xe3\x82\x88\xe3\x81\x86"
+#define SPLIT_AME		"\xe9\x9b\xa8"
+#define SPLIT_AMEKAZE		"\xe9\x9b\xa8\xe9\xa2\xa8"
+#define SPLIT_AME_KAZE		"\xe9\x9b\xa8\x7c\xe9\xa2\xa8"
+#define SPLIT_MARKED		"\xe9\x9b\xa8\xe9\xa2\xa8\x7c\xe3\x80\x81\x7c\xe7\xa7\x8b\x7c\xe7\xa9\xba"
 
 /* The most candidates a case of their order looks at. */
 #define ORDER_MAX		4U
@@ -129,7 +158,10 @@ static const struct split_case split_cases[] = {
 	  { { 0U, 2U, 19U, 19U } }, 1U },
 	{ "P8 after no noun", { 0x304dU, 0x308bU }, 2U, true, 17U, 0U,
 	  { { 0U, 2U, 19U, 19U } }, 1U,
-	  { { 0U, 2U, 19U, 19U } }, 1U }
+	  { { 0U, 2U, 19U, 19U } }, 1U },
+	{ "P9 the third noun of a reading", { 0x306fU, 0x3057U, 0x3092U, 0x3082U, 0x3064U }, 5U, false, 0U, 0U,
+	  { { 0U, 3U, 101U, 17U }, { 3U, 5U, 104U, 104U } }, 2U,
+	  { { 0U, 3U, 103U, 17U }, { 3U, 5U, 104U, 104U } }, 2U }
 };
 
 /*
@@ -180,25 +212,151 @@ static const struct order_case order_cases[] = {
 };
 
 /*
- * Letters converted with the supplement dictionary: the first clause, and the
+ * Letters converted with the supplement dictionary: the first clause and the
  * first two writings of the second, for each version of the table.
  */
 struct everyday_case {
 	const char *what;
 	const char *letters;
-	const char *left;
+	const char *left[2];
 	const char *plain[2];
 	const char *across[2];
 };
 
-/* The cases of the everyday words. */
+/*
+ * The cases of the everyday words.  In D7 no dictionary has 猫, so the
+ * table's word keeps its place only by costing more than 2048 less than
+ * 根子 with 猫を in front of 切る (根子's cost and the bigram 猫 を); alone
+ * (neko) the two are within 2048 and the dictionary's 根子 holds.
+ */
 static const struct everyday_case everyday_cases[] = {
-	{ "D1 wear shoes", "kutuwokiru", WORD_SHOE_WO, { WORD_CUT, WORD_WEAR }, { WORD_WEAR, WORD_CUT } },
-	{ "D2 a shorter dictionary word", "kutuwosiru", WORD_SHOE_WO, { WORD_SOUP, WORD_KNOW }, { WORD_KNOW, WORD_SOUP } },
-	{ "D3 a word written in kana", "kutuwoaru", WORD_SHOE_WO, { WORD_ARU, WORD_BE }, { WORD_ARU, WORD_BE } },
-	{ "D4 costs as usual", "kutuwokakeru", WORD_SHOE_WO, { WORD_RUN, WORD_HANG }, { WORD_RUN, WORD_HANG } },
-	{ "D5 the same start", "kutuwokiruni", WORD_SHOE_WO, { WORD_WEAR_LOAD, WORD_CUT_NI }, { WORD_WEAR_LOAD, WORD_WEAR_NI } },
-	{ "D6 no cost across", "fukuwokiru", WORD_LUCK_WO, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } }
+	{ "D1 wear shoes", "kutuwokiru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_CUT, WORD_WEAR }, { WORD_WEAR, WORD_CUT } },
+	{ "D2 a shorter dictionary word", "kutuwosiru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_SOUP, WORD_KNOW }, { WORD_KNOW, WORD_SOUP } },
+	{ "D3 a word written in kana", "kutuwoaru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_ARU, WORD_BE }, { WORD_ARU, WORD_BE } },
+	{ "D4 costs as usual", "kutuwokakeru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_RUN, WORD_HANG }, { WORD_RUN, WORD_HANG } },
+	{ "D5 the same start", "kutuwokiruni", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_WEAR_LOAD, WORD_CUT_NI }, { WORD_WEAR_LOAD, WORD_WEAR_NI } },
+	{ "D6 the word after decides", "fukuwokiru", { WORD_LUCK_WO, WORD_CLOTHES_WO }, { WORD_CUT, WORD_WEAR }, { WORD_WEAR, WORD_CUT } },
+	{ "D7 cheaper with a word after", "nekowokiru", { WORD_CAT_WO, WORD_CAT_WO }, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } },
+	{ "D8 written in kana", "inuwokiru", { KANA_INU_WO, KANA_INU_WO }, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } },
+	{ "D9 the word after decides the noun", "hasiwomotu", { "橋を", "箸を" }, { "持つ", "もつ" }, { "持つ", "もつ" } },
+	{ "D10 another particle", "hasimomotu", { "橋も", "橋も" }, { "持つ", "もつ" }, { "持つ", "もつ" } }
+};
+
+/*
+ * Letters converted with the supplement dictionary into two clauses: the
+ * writing each of them takes.  A NULL first clause is not looked at.
+ */
+struct two_clause_case {
+	const char *what;
+	const char *letters;
+	const char *left;
+	const char *expected;
+};
+
+/*
+ * The cases of the conjugated words: the table writes another word of the
+ * reading more cheaply than the dictionary's conjugated one, by the costs in
+ * the model.  The table lists twelve candidates, the reading itself among
+ * them: twelve nouns fill its list for E5, and ten leave it room for E6.
+ */
+static const struct two_clause_case conjugated_cases[] = {
+	{ "E1 conjugated against a noun", "kutuwoikou", WORD_SHOE_WO, WORD_GO },
+	{ "E2 conjugated against a much cheaper noun", "kutuwookou", WORD_SHOE_WO, WORD_INCENSE },
+	{ "E3 one kana may end a noun", "kutuwoyaku", WORD_SHOE_WO, WORD_ROLE },
+	{ "E4 a verb against a verb", "kutuwomukae", WORD_SHOE_WO, WORD_GREET },
+	{ "E5 missing from a full list", "kutuwokakou", WORD_SHOE_WO, WORD_PROCESS },
+	{ "E6 missing from a list with room", "kutuwokikou", WORD_SHOE_WO, WORD_HEAR }
+};
+
+/* The cases of a helping verb after a て form (みよう), and of the same verb after other words. */
+static const struct two_clause_case helper_cases[] = {
+	{ "T1 after a te form", "tabetemiyou", WORD_EATING, KANA_MIYOU },
+	{ "T2 after a voiced te form", "yondemiyou", WORD_READING, KANA_MIYOU },
+	{ "T3 after the particle de", "iedemiyou", WORD_AT_HOME, WORD_SEE },
+	{ "T4 after a word that only ends so", "hajimetemiyou", WORD_FIRST, WORD_SEE }
+};
+
+/*
+ * The cases of the dictionary's nouns after other words: the table writes
+ * another word of the reading more cheaply.  A writing missing from a full
+ * list is kept when the dictionary's writing ends with no kana and the
+ * table's does; against a word no dictionary has, over as many kana of the
+ * reading, the dictionary's noun holds as a word alone does.
+ */
+static const struct two_clause_case noun_cases[] = {
+	{ "N1 missing from a full list", "kutuwomadowo", WORD_SHOE_WO, WORD_WINDOW_WO },
+	{ "N2 a word no dictionary has, a little cheaper", "kutuwotukuewo", WORD_SHOE_WO, WORD_DESK_WO },
+	{ "N3 a word no dictionary has, much cheaper", "kutuwoisuwo", WORD_SHOE_WO, WORD_ISU_WO },
+	{ "N4 a word the system dictionary has", "kutuwokabewo", WORD_SHOE_WO, WORD_RIVERSIDE_WO },
+	{ "N5 another count of kana", "kutuwoyamato", WORD_SHOE_WO, WORD_YAMATO }
+};
+
+/*
+ * Letters converted with the supplement dictionary into any clauses: the
+ * clauses as one string parted by "|" (NULL when not looked at), a part
+ * that must appear in it and a part that must not (NULL for none).
+ */
+struct written_case {
+	const char *what;
+	const char *letters;
+	const char *expected;
+	const char *has;
+	const char *lacks;
+};
+
+/*
+ * The cases of the honorific words: a verb's continuative or a noun after
+ * お or ご, what may follow it, and the noun headwords, the counters and
+ * the short forms that keep the dictionary's words instead.
+ */
+static const struct written_case honorific_cases[] = {
+	{ "H1 a godan verb after お", "okikikudasai", "お聞きください", NULL, NULL },
+	{ "H2 a causative before ください", "okikasekudasai", "お聞かせください", NULL, NULL },
+	{ "H3 an ichidan verb after お", "okimesimasu", "お決めします", NULL, NULL },
+	{ "H4 a noun of three kana after ご", "goyoyakukudasai", "ご予約ください", NULL, NULL },
+	{ "H5 a noun with いただく", "gokakuninnitadakemasuka", "ご確認いただけますか", NULL, NULL },
+	{ "H6 a noun of two kana after ご", "goinkudasai", NULL, NULL, "ご員" },
+	{ "H7 a counter after ご", "gojikankudasai", NULL, NULL, "ご時間" },
+	{ "H8 a number after ご", "gojuuninaru", NULL, NULL, "ご十" },
+	{ "H9 五十 is not pushed out by ご自由", "gojuuni", "五十に", NULL, NULL },
+	{ "H10 ご自由 is another reading", "gojiyuuni", "ご自由に", NULL, NULL },
+	{ "H11 a noun headword of another writing", "otonaninaru", NULL, "大人", "お隣" },
+	{ "H12 the same before ください", "otonakudasai", NULL, "大人", "お隣" },
+	{ "H13 a noun headword before を", "ohanasiwo", "お話を", NULL, NULL },
+	{ "H14 the same before ください", "ohanasikudasai", "お話しください", NULL, NULL },
+	{ "H15 the same before します", "ohanasisimasu", "お話しします", NULL, NULL },
+	{ "H16 no short form after お", "ookina", NULL, NULL, "お置き" },
+	{ "H17 a verb that stands alone", "ookuri", "お送り", NULL, NULL },
+	{ "H18 お取り before ください", "otorikudasai", "お取りください", NULL, NULL },
+	{ "H19 お受け before します", "oukesimasu", "お受けします", NULL, NULL },
+	{ "H20 お払い before ください", "oharaikudasai", "お払いください", NULL, NULL },
+	{ "H21 王家 alone", "oukeni", "王家に", NULL, NULL },
+	{ "H22 the honorific against a much cheaper word", "kutuwookakikudasai", "靴を|お書きください", NULL, NULL }
+};
+
+/*
+ * The cases of a phrase of the dictionary, a particle between two words: it
+ * holds against the same words the table writes much more cheaply (2816 here).
+ */
+static const struct written_case phrase_cases[] = {
+	{ "Q1 a phrase alone", "isuwokiru", "椅子を着る", NULL, NULL },
+	{ "Q2 a phrase conjugated", "isuwokita", "椅子を着た", NULL, NULL }
+};
+
+/*
+ * The cases of a word listed for the forms of する alone (てんきs /転記;サ変/):
+ * it is written before those forms and nowhere else, and only under a
+ * headword that ends with s.
+ */
+static const struct written_case suru_cases[] = {
+	{ "S1 before する", "tenkisuru", "転記する", NULL, NULL },
+	{ "S2 before した", "tenkisita", "転記した", NULL, NULL },
+	{ "S3 before します", "tenkisimasu", "転記します", NULL, NULL },
+	{ "S4 before される", "tenkisareru", "転記される", NULL, NULL },
+	{ "S5 the reading alone", "tenki", NULL, NULL, "転記" },
+	{ "S6 before を", "tenkiwo", NULL, NULL, "転記" },
+	{ "S7 before さる", "tenkisaru", NULL, NULL, "転記" },
+	{ "S8 a headword letter other than s", "asobisuru", NULL, NULL, "遊" }
 };
 
 /* Whether the engine's cases open the supplement dictionary of the working directory. */
@@ -233,6 +391,13 @@ static void case_everyday(bool across);
 static void case_everyday_alone(const char *user_name, const char *letters, const char *expected);
 static void case_everyday_chosen(void);
 static void case_everyday_kept(void);
+static void case_two_clauses(const struct two_clause_case *cases, size_t count, const char *group);
+static void case_helper_chosen(void);
+static void case_split(const char *user_name, const char *letters, const char *expected);
+static void case_split_chosen(void);
+static void case_written(const struct written_case *cases, size_t count, const char *group);
+static void case_honorific_long(const char *head, const char *repeated, size_t count, const char *tail);
+static void join_clauses(const struct ja_core *core, char *out, size_t size);
 static bool open_core(struct ja_core *core, const char *user_name, bool learning);
 static bool convert_typed(struct ja_core *core, const char *letters);
 static bool choose(struct ja_core *core, const char *written);
@@ -334,10 +499,45 @@ main(
 	test_supplemented = true;
 	test_table = "v1.model";
 	case_everyday(false);
+	case_two_clauses(conjugated_cases, sizeof(conjugated_cases) / sizeof(conjugated_cases[0]), "conjugated-v1");
 	test_table = "v2.model";
 	case_everyday(true);
+	case_two_clauses(conjugated_cases, sizeof(conjugated_cases) / sizeof(conjugated_cases[0]), "conjugated-v2");
+
+	/* The dictionary's nouns after other words, against both tables. */
+	test_table = "v1.model";
+	case_two_clauses(noun_cases, sizeof(noun_cases) / sizeof(noun_cases[0]), "nouns-v1");
+	test_table = "v2.model";
+	case_two_clauses(noun_cases, sizeof(noun_cases) / sizeof(noun_cases[0]), "nouns-v2");
+
+	/* A helping verb, with the table that lists the particle で. */
+	case_two_clauses(helper_cases, sizeof(helper_cases) / sizeof(helper_cases[0]), "helper");
+	case_helper_chosen();
+
+	/*
+	 * A range of everyday words against one word of the table: taken apart
+	 * unless the table's one word is much cheaper (2000 against 1008 here),
+	 * each range between marks on its own, and as the user last split it.
+	 */
+	case_split("user-split-cheap", "amekaze", SPLIT_AMEKAZE);
+	case_split("user-split-near", "akisora", "\xe7\xa7\x8b|\xe7\xa9\xba");
+	case_split("user-split-marked", "amekaze,akisora", SPLIT_MARKED);
+	case_split_chosen();
+
+	/* The honorific words, and readings as long as the engine takes them. */
+	case_written(honorific_cases, sizeof(honorific_cases) / sizeof(honorific_cases[0]), "honorific");
+	case_written(phrase_cases, sizeof(phrase_cases) / sizeof(phrase_cases[0]), "phrase");
+	case_written(suru_cases, sizeof(suru_cases) / sizeof(suru_cases[0]), "suru");
+	case_honorific_long("", "a", JA_UNITS_MAX - 1U, "o");
+	case_honorific_long("o", "a", JA_HEADWORD_MAX, "kudasai");
+	case_honorific_long("go", "a", JA_HEADWORD_MAX, "kudasai");
+	case_honorific_long("", "a", JA_UNITS_MAX - 3U, "okime");
+
+	/* The same verb at the start of a sentence is written in its own letters. */
+	case_everyday_alone("user-miyou", "miyou", WORD_SEE);
 	case_everyday_alone("user-kiru", "kiru", WORD_CUT);
 	case_everyday_alone("user-siru", "siru", WORD_SOUP);
+	case_everyday_alone("user-neko", "neko", WORD_ROOT);
 	case_everyday_chosen();
 	case_everyday_kept();
 
@@ -806,7 +1006,7 @@ case_everyday(
 		/* The clauses as expected. */
 		if (same) {
 			segment = &core.segments[0];
-			differs = strcmp(segment->candidates[segment->selected], one->left);
+			differs = strcmp(segment->candidates[segment->selected], one->left[across]);
 			if (differs != 0)
 				same = false;
 			segment = &core.segments[1];
@@ -824,6 +1024,287 @@ case_everyday(
 			fprintf(stderr, "%s with across costs: %d\n", one->what, (int)across);
 		check(same, one->what);
 		ja_core_close(&core);
+	}
+}
+
+/* The writings of the two clauses, for every case of a group. */
+static void
+case_two_clauses(
+	const struct two_clause_case *cases,
+	size_t count,
+	const char *group)
+{
+	static struct ja_core core;
+	const struct two_clause_case *one;
+	const struct ja_segment *segment;
+	char user_name[64];
+	size_t index;
+	bool ready;
+	bool same;
+	int differs;
+
+	/* Each case with a user dictionary of its own. */
+	for (index = 0; index < count; index++) {
+		one = &cases[index];
+
+		(void)snprintf(user_name, sizeof(user_name), "user-%s-%zu", group, index);
+		ready = open_core(&core, user_name, true);
+		check(ready, one->what);
+		if (!ready)
+			continue;
+		ready = convert_typed(&core, one->letters);
+		same = ready && core.segment_count == 2U;
+
+		/* The clauses as expected. */
+		if (same) {
+			segment = &core.segments[0];
+			differs = strcmp(segment->candidates[segment->selected], one->left);
+			if (differs != 0)
+				same = false;
+			segment = &core.segments[1];
+			differs = strcmp(segment->candidates[segment->selected], one->expected);
+			if (differs != 0)
+				same = false;
+			if (!same)
+				fprintf(stderr, "  %s | %s\n", core.segments[0].candidates[core.segments[0].selected],
+					segment->candidates[segment->selected]);
+		}
+
+		if (!same)
+			fprintf(stderr, "%s in %s\n", one->what, group);
+		check(same, one->what);
+		ja_core_close(&core);
+	}
+}
+
+/* A writing of the verb the user chose after a te form comes first the next time. */
+static void
+case_helper_chosen(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	const struct ja_segment *segment;
+	bool ready;
+	int differs;
+
+	/* Chooses the writing in its own letters and commits. */
+	ready = open_core(&core, "user-helper-chosen", true);
+	check(ready, "helper chosen: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "tabetemiyou");
+	ready = ready && core.segment_count == 2U;
+	if (ready) {
+		ja_core_move_focus(&core, 1);
+		ready = choose(&core, WORD_SEE);
+	}
+
+	check(ready, "helper chosen: choose the writing");
+	if (ready) {
+		ime_output_clear(&out);
+		ja_core_commit(&core, &out);
+
+		/* The same letters again. */
+		ready = convert_typed(&core, "tabetemiyou");
+		check(ready && core.segment_count == 2U, "helper chosen: converted again");
+		if (ready && core.segment_count == 2U) {
+			segment = &core.segments[1];
+			differs = strcmp(segment->candidates[segment->selected], WORD_SEE);
+			check(differs == 0, "helper chosen: the chosen writing is first");
+		}
+	}
+
+	ja_core_close(&core);
+}
+
+/* The clauses the letters split into, with their chosen writings. */
+static void
+case_split(
+	const char *user_name,
+	const char *letters,
+	const char *expected)
+{
+	static struct ja_core core;
+	char joined[TEST_PATH_MAX];
+	bool ready;
+	int differs;
+
+	ready = open_core(&core, user_name, true);
+	check(ready, "split: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, letters);
+	check(ready, "split: convert");
+	if (ready) {
+		join_clauses(&core, joined, sizeof(joined));
+		differs = strcmp(joined, expected);
+		if (differs != 0)
+			fprintf(stderr, "%s: %s\n", letters, joined);
+		check(differs == 0, "split: the clauses");
+	}
+
+	ja_core_close(&core);
+}
+
+/* A split the user made is taken the next time, however cheap the table's one word is. */
+static void
+case_split_chosen(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	char joined[TEST_PATH_MAX];
+	bool ready;
+	int differs;
+
+	/* Shortens the first clause to its first word, converts it and commits. */
+	ready = open_core(&core, "user-split-chosen", true);
+	check(ready, "split chosen: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "amekaze");
+	check(ready && core.segment_count == 1U, "split chosen: one clause");
+	if (ready) {
+		ja_core_resize_focus(&core, -1);
+		ja_core_resize_focus(&core, -1);
+
+		/* Converts the shortened clause (the space bar) and turns back to the first word's writing. */
+		ja_core_next_candidate(&core, 1);
+		(void)choose(&core, SPLIT_AME);
+		join_clauses(&core, joined, sizeof(joined));
+		differs = strcmp(joined, SPLIT_AME_KAZE);
+		check(differs == 0, "split chosen: taken apart");
+		ime_output_clear(&out);
+		ja_core_commit(&core, &out);
+
+		/* The same letters again. */
+		ready = convert_typed(&core, "amekaze");
+		check(ready, "split chosen: converted again");
+		if (ready) {
+			join_clauses(&core, joined, sizeof(joined));
+			differs = strcmp(joined, SPLIT_AME_KAZE);
+			if (differs != 0)
+				fprintf(stderr, "split chosen: %s\n", joined);
+			check(differs == 0, "split chosen: the split is kept");
+		}
+	}
+
+	ja_core_close(&core);
+}
+
+/* Each written case, with a user dictionary of its own. */
+static void
+case_written(
+	const struct written_case *cases,
+	size_t count,
+	const char *group)
+{
+	static struct ja_core core;
+	const struct written_case *one;
+	char user_name[64];
+	char joined[TEST_PATH_MAX];
+	const char *found;
+	size_t index;
+	bool ready;
+	bool same;
+	int differs;
+
+	for (index = 0; index < count; index++) {
+		one = &cases[index];
+
+		(void)snprintf(user_name, sizeof(user_name), "user-%s-%zu", group, index);
+		ready = open_core(&core, user_name, true);
+		check(ready, one->what);
+		if (!ready)
+			continue;
+		ready = convert_typed(&core, one->letters);
+		check(ready, one->what);
+		if (!ready) {
+			ja_core_close(&core);
+			continue;
+		}
+		join_clauses(&core, joined, sizeof(joined));
+
+		/* The whole writing, a part it has and a part it lacks, as the case names them. */
+		same = true;
+		if (one->expected != NULL) {
+			differs = strcmp(joined, one->expected);
+			if (differs != 0)
+				same = false;
+		}
+		if (one->has != NULL) {
+			found = strstr(joined, one->has);
+			if (found == NULL)
+				same = false;
+		}
+		if (one->lacks != NULL) {
+			found = strstr(joined, one->lacks);
+			if (found != NULL)
+				same = false;
+		}
+
+		if (!same)
+			fprintf(stderr, "%s: %s: %s\n", one->what, one->letters, joined);
+		check(same, one->what);
+		ja_core_close(&core);
+	}
+}
+
+/*
+ * A reading of the head, a letter repeated and the tail converts: the
+ * honorific words are looked for up to the ends of the reading and of the
+ * longest headword.
+ */
+static void
+case_honorific_long(
+	const char *head,
+	const char *repeated,
+	size_t count,
+	const char *tail)
+{
+	static struct ja_core core;
+	char letters[JA_UNITS_MAX + 64U];
+	size_t length;
+	size_t index;
+	bool ready;
+
+	length = 0;
+	letters[0] = '\0';
+	length += (size_t)snprintf(letters + length, sizeof(letters) - length, "%s", head);
+	for (index = 0; index < count && length < sizeof(letters); index++)
+		length += (size_t)snprintf(letters + length, sizeof(letters) - length, "%s", repeated);
+	(void)snprintf(letters + length, sizeof(letters) - length, "%s", tail);
+
+	ready = open_core(&core, "user-honorific-long", true);
+	check(ready, "honorific long: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, letters);
+	check(ready, "honorific long: converted");
+	ja_core_close(&core);
+}
+
+/* Writes the chosen writings of the clauses with a bar between them; out has room for them. */
+static void
+join_clauses(
+	const struct ja_core *core,
+	char *out,
+	size_t size)
+{
+	const struct ja_segment *segment;
+	size_t length;
+	size_t index;
+	int written;
+
+	/* One clause after another, while they fit. */
+	length = 0;
+	out[0] = '\0';
+	for (index = 0; index < core->segment_count; index++) {
+		segment = &core->segments[index];
+		written = snprintf(out + length, size - length, "%s%s", index == 0U ? "" : "|",
+				   segment->candidates[segment->selected]);
+		if (written < 0 || (size_t)written >= size - length)
+			return;
+		length += (size_t)written;
 	}
 }
 

@@ -56,6 +56,8 @@ static void test_two(const char *base);
 static void test_links(const char *base);
 static void test_types(const char *base);
 static void test_home(const char *base);
+static void test_looked(const char *base);
+static void test_rename(const char *base);
 
 /*
  * Runs every case in its own directory and reports the failures.
@@ -78,6 +80,8 @@ main(
 	test_two(argv[1]);
 	test_links(argv[1]);
 	test_types(argv[1]);
+	test_looked(argv[1]);
+	test_rename(argv[1]);
 	test_home(argv[1]);
 
 	if (failures != 0) {
@@ -294,6 +298,52 @@ test_unknown(
 	cal_choices_close(choices);
 }
 
+/* Whether the folders were seen once is kept beside what else the file says. */
+static void
+test_looked(
+	const char *base)
+{
+	struct cal_choices *choices;
+	char path[1024];
+	char text[TEXT_ROOM];
+
+	/* Nothing yet: not seen; kept once, seen, also when read again. */
+	make_path(path, sizeof(path), base, "looked", "calendar.json");
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 0);
+	CHECK(cal_choices_set_looked(choices) == 0);
+	CHECK(cal_choices_looked(choices) == 1);
+	cal_choices_close(choices);
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 1);
+	cal_choices_close(choices);
+
+	/* What this version does not know stays. */
+	make_path(path, sizeof(path), base, "looked-unknown", "calendar.json");
+	write_text(path, "{\"v\":1,\"calendars\":{},\"other\":7,\"looked\":0}");
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 0);
+	CHECK(cal_choices_set_looked(choices) == 0);
+	cal_choices_close(choices);
+	(void)read_text(path, text, sizeof(text));
+	CHECK(strstr(text, "\"other\"") != NULL && strstr(text, "\"looked\"") != NULL);
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 1);
+	cal_choices_close(choices);
+
+	/* A file that cannot be read, or of a later version, counts as seen. */
+	make_path(path, sizeof(path), base, "looked-broken", "calendar.json");
+	write_text(path, "{\"v\":1,");
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 1);
+	cal_choices_close(choices);
+	make_path(path, sizeof(path), base, "looked-newer", "calendar.json");
+	write_text(path, "{\"v\":2}");
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 1);
+	cal_choices_close(choices);
+}
+
 /* A broken file is copied before it is replaced; a newer one is not written. */
 static void
 test_unreadable(
@@ -485,4 +535,65 @@ test_home(
 	(void)snprintf(path, sizeof(path), "%s/.config/keiland/calendar.json", home);
 	result = stat(path, &status);
 	CHECK(result == 0);
+}
+
+/* A renamed calendar takes its choices, unknown ones too, and the first. */
+static void
+test_rename(
+	const char *base)
+{
+	struct cal_choices *choices;
+	char path[1024];
+	char text[TEXT_ROOM];
+	uint32_t color;
+
+	make_path(path, sizeof(path), base, "rename", "calendar.json");
+	write_text(path, "{\"v\":1,\"first\":\"local/Old\",\"calendars\":{\"local/Old\":{\"hidden\":1,\"color\":\"#102030\",\"quiet\":1,\"later\":5},\"local/New\":{\"hidden\":0,\"stale\":9},\"local/Other\":{\"quiet\":1}}}");
+	choices = open_choices(path);
+	CHECK(cal_choices_rename(choices, "local/Old", "local/New") == 0);
+	CHECK(cal_choices_shown(choices, "local/New", 1) == 0);
+	color = 0U;
+	CHECK(cal_choices_color(choices, "local/New", &color) == 1 && color == 0x102030U);
+	CHECK(cal_choices_quiet(choices, "local/New") == 1);
+	CHECK(cal_choices_shown(choices, "local/Old", 1) == 1);
+	CHECK(cal_choices_quiet(choices, "local/Other") == 1);
+	CHECK(cal_choices_first(choices) != NULL && strcmp(cal_choices_first(choices), "local/New") == 0);
+	cal_choices_close(choices);
+	(void)read_text(path, text, sizeof(text));
+	CHECK(strstr(text, "\"later\"") != NULL);
+	CHECK(strstr(text, "local/Old") == NULL);
+	CHECK(strstr(text, "\"stale\"") == NULL);
+	CHECK(count_of(text, "local/New") == 2);
+
+	/* One without choices leaves none under the new name. */
+	make_path(path, sizeof(path), base, "rename-none", "calendar.json");
+	write_text(path, "{\"v\":1,\"first\":\"local/Kept\",\"calendars\":{\"local/New\":{\"hidden\":1}}}");
+	choices = open_choices(path);
+	CHECK(cal_choices_rename(choices, "local/Old", "local/New") == 0);
+	CHECK(cal_choices_shown(choices, "local/New", 1) == 1);
+	CHECK(cal_choices_first(choices) != NULL && strcmp(cal_choices_first(choices), "local/Kept") == 0);
+	cal_choices_close(choices);
+
+	/* A removed calendar's entry goes, and "first" when it was that one. */
+	make_path(path, sizeof(path), base, "forget", "calendar.json");
+	write_text(path, "{\"v\":1,\"first\":\"local/Gone\",\"calendars\":{\"local/Gone\":{\"hidden\":1,\"color\":\"#102030\",\"quiet\":1},\"local/Other\":{\"quiet\":1}}}");
+	choices = open_choices(path);
+	CHECK(cal_choices_forget(choices, "local/Gone") == 0);
+	color = 0U;
+	CHECK(cal_choices_color(choices, "local/Gone", &color) == 0);
+	CHECK(cal_choices_shown(choices, "local/Gone", 1) == 1);
+	CHECK(cal_choices_quiet(choices, "local/Gone") == 0);
+	CHECK(cal_choices_first(choices) == NULL);
+	CHECK(cal_choices_quiet(choices, "local/Other") == 1);
+	cal_choices_close(choices);
+	(void)read_text(path, text, sizeof(text));
+	CHECK(strstr(text, "local/Gone") == NULL);
+	CHECK(strstr(text, "\"first\"") == NULL);
+
+	/* Another "first" stays. */
+	write_text(path, "{\"v\":1,\"first\":\"local/Kept\",\"calendars\":{}}");
+	choices = open_choices(path);
+	CHECK(cal_choices_forget(choices, "local/Gone") == 0);
+	CHECK(cal_choices_first(choices) != NULL && strcmp(cal_choices_first(choices), "local/Kept") == 0);
+	cal_choices_close(choices);
 }

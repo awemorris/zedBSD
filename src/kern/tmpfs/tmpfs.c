@@ -2341,6 +2341,7 @@ tmpfs_mount_impl(
 	root->i_linkcount = 2;
 	root->i_mode = S_IFDIR | 01777U;
 	root->i_flags = INODE_ROOT;
+	inode_touch(root, INODE_ATTR_ATIME | INODE_ATTR_MTIME | INODE_ATTR_CTIME);
 	mountp->m_data = state;
 	mountp->m_root = root;
 

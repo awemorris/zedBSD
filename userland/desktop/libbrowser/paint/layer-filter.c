@@ -157,22 +157,33 @@ layer_filter_is_color(
  * (a blur or a drop shadow): the ones drawn into a picture of their own.  The
  * color functions after them are applied as the picture is composed, so a
  * picture does not depend on them (a url, which draws nothing, counts with
- * whichever it is next to).
+ * whichever it is next to).  The composition applies LAYER_FUNCTIONS of them
+ * at most, and the ones before those lead too.
  */
 int
 layer_filter_lead(
 	const struct css_filter *filters,
 	int count)
 {
+	int colors;
 	int end;
 
 	/* Back from the end past the color functions and the urls without a program. */
 	end = count;
 	if (end > CSS_FILTERS)
 		end = CSS_FILTERS;
-	while (end > 0 && (layer_filter_is_color(&filters[end - 1]) ||
-	    (filters[end - 1].kind == CSS_FILTER_URL && filters[end - 1].program == NULL)))
+	colors = 0;
+	while (end > 0) {
+		if (layer_filter_is_color(&filters[end - 1])) {
+			/* As many color functions as the composition applies. */
+			if (colors >= LAYER_FUNCTIONS)
+				break;
+			colors++;
+		} else if (filters[end - 1].kind != CSS_FILTER_URL || filters[end - 1].program != NULL) {
+			break;
+		}
 		end--;
+	}
 
 	/* Succeeded: how many lead. */
 	return end;

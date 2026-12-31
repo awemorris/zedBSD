@@ -1,0 +1,104 @@
+# Text Editor's texts in es (domain textedit).
+# The menus (menu.c's tables) and their recent files' line.
+msg	File	Archivo
+msg	New	Nuevo
+msg	Open...	Abrir...
+msg	Open Recent	Abrir recientes
+msg	Save	Guardar
+msg	Save As...	Guardar como...
+msg	Close	Cerrar
+msg	Quit Text Editor	Salir de Editor de texto
+msg	Edit	Editar
+msg	Undo	Deshacer
+msg	Redo	Rehacer
+msg	Cut	Cortar
+msg	Copy	Copiar
+msg	Paste	Pegar
+msg	Select All	Seleccionar todo
+msg	Find...	Buscar...
+msg	Find Next	Buscar siguiente
+msg	Find Previous	Buscar anterior
+msg	Replace...	Reemplazar...
+msg	View	Ver
+msg	Line Numbers	Números de línea
+msg	Word Wrap	Ajuste de línea
+msg	Bigger Text	Texto más grande
+msg	Smaller Text	Texto más pequeño
+msg	Actual Size	Tamaño real
+msg	Help	Ayuda
+msg	About Text Editor	Acerca de Editor de texto
+msg	No Recent Files	No hay archivos recientes
+# The window's title and a new document's name (main.c, app.c).
+msg	Text Editor	Editor de texto
+msg	{1} — Text Editor	{1} — Editor de texto
+msg	Untitled	Sin título
+msg	Untitled.txt	Sin título.txt
+# The chooser's filters (main.c's table).
+msg	Text Files	Archivos de texto
+msg	All Files	Todos los archivos
+# The Find and Replace panels (main.c).
+msg	Replace	Reemplazar
+msg	Undo takes back a whole Replace All.	Deshacer revierte un «Reemplazar todo» entero.
+msg	Find	Buscar
+msg	Replace with	Reemplazar por
+msg	Replace All	Reemplazar todo
+msg	Done	Hecho
+msg	The place found is selected as you type.	El lugar encontrado se selecciona mientras escribe.
+msg	Next	Siguiente
+msg	Previous	Anterior
+# The dialogs (app.c te_app_dialog_words).
+msg	Don't Save	No guardar
+msg	Cancel	Cancelar
+msg	Overwrite	Sobrescribir
+msg	OK	Aceptar
+msg	Save changes to "{1}"?	¿Guardar los cambios en «{1}»?
+msg	Your changes will be lost if you don't save them.	Los cambios se perderán si no los guarda.
+msg	"{1}" changed on disk.	«{1}» ha cambiado en el disco.
+msg	Overwrite it with the text here?	¿Sobrescribirlo con el texto de aquí?
+msg	"{1}" is read-only.	«{1}» es de solo lectura.
+msg	It can't be saved in place. Save the text with another name or in another folder.	No se puede guardar aquí. Guarde el texto con otro nombre o en otra carpeta.
+msg	A simple editor of plain text for {1}.	Un editor sencillo de texto sin formato para {1}.
+# The messages at the bottom of the frame (app.c, edit.c).
+msg	New file	Archivo nuevo
+msg	Can't open "{1}": {2}	No se puede abrir «{1}»: {2}
+msg	Can't save "{1}": {2}	No se puede guardar «{1}»: {2}
+msg	Can't show the files of "{1}": {2}	No se pueden mostrar los archivos de «{1}»: {2}
+msg	Opened as {1}. Saving writes some bytes another way; the characters stay.	Abierto como {1}. Al guardar, algunos bytes se escriben de otra forma; los caracteres no cambian.
+msg	Opened as {1}	Abierto como {1}
+msg	Some bytes aren't valid UTF-8; they are kept as they are.	Algunos bytes no son UTF-8 válido; se conservan tal cual.
+msg	That file is read-only. Save with another name.	Ese archivo es de solo lectura. Guárdelo con otro nombre.
+msg	Only a file can be opened here.	Aquí solo se puede abrir un archivo.
+msg	The file's name is too long to open.	El nombre del archivo es demasiado largo para abrirlo.
+msg	Not enough memory to open this file.	No hay memoria suficiente para abrir este archivo.
+msg	Saved as UTF-8: some characters don't exist in {1}.	Guardado como UTF-8: algunos caracteres no existen en {1}.
+msg	Saved	Guardado
+msg	"{1}" is no longer there.	«{1}» ya no está ahí.
+msg	Type the text to find.	Escriba el texto que busca.
+msg	No matches for "{1}"	No hay coincidencias de «{1}»
+plural	Replaced {1} place	Replaced {1} places	{1} coincidencia reemplazada	{1} coincidencias reemplazadas
+msg	No file chooser is available.	No hay selector de archivos disponible.
+msg	"{1}" is too large to edit.	«{1}» es demasiado grande para editarlo.
+msg	"{1}" isn't a plain text file.	«{1}» no es un archivo de texto sin formato.
+msg	"{1}" is a folder.	«{1}» es una carpeta.
+msg	Not enough memory to copy.	No hay memoria suficiente para copiar.
+msg	Not enough memory to paste.	No hay memoria suficiente para pegar.
+msg	Not enough memory to undo.	No hay memoria suficiente para deshacer.
+msg	Not enough memory to redo.	No hay memoria suficiente para rehacer.
+msg	Search wrapped	La búsqueda ha vuelto al principio
+msg	Not enough memory to replace.	No hay memoria suficiente para reemplazar.
+msg	Not enough memory: some places were not replaced.	Memoria insuficiente: algunas coincidencias no se reemplazaron.
+msg	Not enough memory: this change can't be undone.	Memoria insuficiente: este cambio no se puede deshacer.
+msg	Not enough memory.	No hay memoria suficiente.
+# The line and column at the bottom right (draw.c).
+msg	Ln {1}, Col {2}	Lín. {1}, col. {2}
+msg	  ({1} selected)	  ({1} seleccionados)
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	No existe el archivo o el directorio
+msg	Permission denied	Permiso denegado
+msg	No space left on device	No queda espacio en el dispositivo
+msg	Read-only file system	Sistema de archivos de solo lectura
+msg	Input/output error	Error de entrada/salida
+msg	File exists	El archivo ya existe
+msg	Is a directory	Es un directorio
+msg	Operation not permitted	Operación no permitida
+msg	Cannot allocate memory	No se puede reservar memoria

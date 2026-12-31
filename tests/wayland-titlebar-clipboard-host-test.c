@@ -205,6 +205,18 @@ size_t __sanitizer_get_allocated_size(const volatile void *memory);
 
 /* The fake rest of the compositor. */
 
+/* The Remote Desktop channel is not part of this test. */
+void
+kwl_rdp_clip_changed(
+	struct kwl_server *server,
+	const char *text,
+	size_t length)
+{
+	(void)server;
+	(void)text;
+	(void)length;
+}
+
 void
 kwl_seat_key(
 	struct kwl_server *server,

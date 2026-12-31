@@ -6,14 +6,13 @@
  */
 
 /*
- * The image files Notes puts on a page (ws175-p008, plan/ws175/phase001/
- * design.md section 5.1): a JPEG or a PNG read into an image of the
- * notebook (edit.c), kept as compressed as it came.
+ * The image files Notes puts on a page: a JPEG or a PNG read into an image of
+ * the notebook (edit.c), kept as compressed as it came.
  *
  * A JPEG of one or three components keeps its bytes; its size and
  * components come from its frame header and its EXIF orientation from its
  * APP1 block (picture.c, the orientation turns the placement, not the
- * pixels).  A CMYK (or YCCK) JPEG is refused [M15].  A PNG of 8-bit Gray
+ * pixels).  A CMYK (or YCCK) JPEG is refused.  A PNG of 8-bit Gray
  * or RGB without alpha, palette, transparency or interlace keeps its bytes
  * (libpdf takes its rows as they are); any other PNG is decoded by
  * libpng into RGBA, which the image keeps compressed.  An image
@@ -32,7 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The longest side of an image handed to another program as a picture, and the largest PNG handed over as it is (ws189-p003). */
+/* The longest side of an image handed to another program as a picture, and the largest PNG handed over as it is. */
 #define PICTURE_DRAG_SIDE	2048
 #define PICTURE_DRAG_BYTES	((size_t)64 * 1024 * 1024)
 
@@ -84,9 +83,9 @@ notes_picture_load(
 }
 
 /*
- * Reads an image from bytes in memory (a picture dropped on the page,
- * ws189-p003) into a new image of the document, as notes_picture_load
- * does a file's.  Returns as notes_picture_load does.
+ * Reads an image from bytes in memory (a picture dropped on the page) into a
+ * new image of the document, as notes_picture_load does a file's.  Returns as
+ * notes_picture_load does.
  */
 int
 notes_picture_load_bytes(
@@ -120,11 +119,11 @@ notes_picture_load_bytes(
 }
 
 /*
- * Makes the PNG of an image for a drag out of the window (ws189-p003): a
- * PNG file as it is (when not too large), a PNG's rows wrapped, a JPEG or
- * RGBA decoded, turned upright and shrunk to PICTURE_DRAG_SIDE.  Returns 0
- * with the PNG (the caller frees it), ENOENT for an image whose bytes are
- * not known, or an errno value.
+ * Makes the PNG of an image for a drag out of the window: a PNG file as it is
+ * (when not too large), a PNG's rows wrapped, a JPEG or RGBA decoded, turned
+ * upright and shrunk to PICTURE_DRAG_SIDE.  Returns 0 with the PNG (the
+ * caller frees it), ENOENT for an image whose bytes are not known, or an
+ * errno value.
  */
 int
 notes_picture_png(

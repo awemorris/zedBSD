@@ -17,7 +17,8 @@ SHADERS = [("quad.vert", "kwl_quad_vert"), ("quad.frag", "kwl_quad_frag"),
            ("panel-batch.vert", "kwl_batch_vert"), ("panel-batch.frag", "kwl_batch_frag"),
            ("panel-text.vert", "kwl_text_vert"), ("panel-text.frag", "kwl_text_frag"),
            ("turn.vert", "kwl_turn_vert"),
-           ("quad-nv12.vert", "kwl_quad_nv12_vert"), ("quad-nv12.frag", "kwl_quad_nv12_frag")]
+           ("quad-nv12.vert", "kwl_quad_nv12_vert"), ("quad-nv12.frag", "kwl_quad_nv12_frag"),
+           ("nv12-out.vert", "kwl_nv12_out_vert"), ("nv12-out.frag", "kwl_nv12_out_frag")]
 
 # The insides that have a variant of their own (glass, image, solid, dark
 # glass, shadow, flat glass read from its map, and two pictures cross-faded),

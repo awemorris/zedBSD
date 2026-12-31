@@ -832,6 +832,10 @@ global_run_eval(
 			how |= JS_PARSE_NEW_TARGET;
 		if ((flags & VM_EVAL_RECORD_FIELD) != 0U)
 			how |= JS_PARSE_NO_ARGUMENTS;
+		if ((flags & VM_EVAL_RECORD_SUPER) != 0U)
+			how |= JS_PARSE_SUPER;
+		if ((flags & VM_EVAL_RECORD_SUPER_CALL) != 0U)
+			how |= JS_PARSE_SUPER_CALL;
 	}
 
 	/* The tree, then the code (the tree's names point into the characters, which are kept until then). */

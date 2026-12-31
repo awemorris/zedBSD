@@ -10,8 +10,8 @@
  * reader (mp4.c) and the push parser of fragmented MP4 (fragments.c)
  * share: a box's header and its children inside a buffer, a track's media
  * header and first sample entry (the codec, the picture's size or the
- * sound's format, and the codec's configuration), a track's ID, a track
- * extends box's defaults, and the fields of a track fragment's header,
+ * sound's format, and the codec's configuration), a track's ID and turn, a
+ * track extends box's defaults, and the fields of a track fragment's header,
  * decode time and runs.
  *
  * Every function reads only within the bytes it is given, whatever they
@@ -185,16 +185,17 @@ int mf_mp4_media_header(const struct mf_box *mdia, uint32_t *timescale, struct m
  * (stsd) into a track whose kind is already known: the codec's name (the
  * entry's type, mf_set_codec_name) and codec (MEDIA_CODEC_*; an esds can
  * refine it), then for a video track the picture's size, the pixel aspect
- * (pasp), the colour (colr nclx or nclc) and the codec's configuration
- * (avcC, hvcC, av1C, vpcC kept whole, or an esds's decoder-specific
- * information), and for a sound track the channels and rate (sound sample
- * entry versions 0, 1 and 2) and the configuration (an esds's
- * decoder-specific information, or dOps kept whole).  The configuration
- * is copied into the track (mf_keep_private): the caller frees
+ * (pasp), the colour (colr nclx or nclc, else a vpcC's) and the codec's
+ * configuration (avcC, hvcC, av1C, vpcC kept whole, or an esds's
+ * decoder-specific information), and for a sound track the channels and rate
+ * (sound sample entry versions 0, 1 and 2) and the configuration (an esds's
+ * decoder-specific information, or a dOps as an OpusHead).  The
+ * configuration is copied into the track (mf_keep_private): the caller frees
  * info->private_data.
  *
  * An encrypted entry ("encv", "enca") is read like any other: its codec
- * stays MEDIA_CODEC_UNKNOWN, which the caller refuses.
+ * stays MEDIA_CODEC_UNKNOWN, which the caller refuses.  An Opus track whose
+ * dOps no OpusHead can be made of has MEDIA_CODEC_UNKNOWN too.
  *
  * Returns 0 (also when there is no description or the entry is too short:
  * the track then has only what was found), ENOMEM, or EINVAL for a
@@ -203,7 +204,9 @@ int mf_mp4_media_header(const struct mf_box *mdia, uint32_t *timescale, struct m
  * Spec: ISO/IEC 14496-12:2015, 8.5.2 (stsd), 12.1.3 (VisualSampleEntry),
  * 12.2.3 (AudioSampleEntry), 12.1.4 (pasp), 12.1.5 (colr); ISO/IEC
  * 14496-15 (avcC, hvcC); ISO/IEC 14496-14 and 14496-1 7.2.6 (esds and its
- * descriptors).
+ * descriptors); Encapsulation of Opus in ISO Base Media File Format, 4.3.2
+ * (dOps) and RFC 7845, 5.1 (OpusHead); VP Codec ISO Media File Format
+ * Binding (vpcC).
  * Untrusted input: reads only within the box; a descriptor whose length
  * runs past it ends the reading.
  */
@@ -217,6 +220,17 @@ int mf_mp4_sample_entry(const struct mf_box *stbl, struct media_track *info);
  * Spec: ISO/IEC 14496-12:2015, 8.3.2.
  */
 int mf_mp4_track_id(const struct mf_box *trak, uint32_t *id);
+
+/*
+ * Reads how a track's picture is turned from its header's matrix (tkhd,
+ * versions 0 and 1): 0 to 3 quarter turns clockwise.  Only the matrices of
+ * exactly these turns count, whatever their translation; any other matrix, a
+ * missing header, one too short or of another version gives 0.
+ *
+ * Spec: ISO/IEC 14496-12:2015, 8.3.2 (tkhd), 6.2.2 (the matrix).
+ * Untrusted input: reads only within the box.
+ */
+unsigned mf_mp4_track_turn(const struct mf_box *trak);
 
 /*
  * Reads a track's edit list (its edts and elst; ISO/IEC 14496-12:2015

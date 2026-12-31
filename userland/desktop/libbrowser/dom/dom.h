@@ -56,6 +56,18 @@ struct img_bitmap;
 /* A custom element whose definition has a static formAssociated of true: a control of its form, listed, labelable and able to be disabled. */
 #define DOM_NODE_FORM_CUSTOM 0x2000000U
 
+/* A custom element whose definition's static disabledFeatures holds "shadow": no declarative shadow root is attached to it. */
+#define DOM_NODE_CUSTOM_NO_SHADOW 0x4000000U
+
+/*
+ * The node has a custom element registry of its own, which its registry field holds (NULL there is the null registry).
+ * Without it an element or a shadow root has the registry of its document: its window's global one, or null.
+ */
+#define DOM_NODE_REGISTRY_OWN 0x8000000U
+
+/* The node was given the null registry and keeps it, wherever it moves. */
+#define DOM_NODE_REGISTRY_KEEP 0x10000000U
+
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 
@@ -439,7 +451,7 @@ struct dom_attr {
 struct dom_control {
 	struct wb_units value;
 	int dirty;
-	/* Range constraint changes can establish the current value without setting the dirty flag. */
+	/* A change of the type or of a range's limits can establish the current value without setting the dirty flag. */
 	int value_initialized;
 	/* The user edited the value since change was last told of (or not needed), and the value it had before the first such edit. */
 	int edited;
@@ -541,7 +553,12 @@ struct dom_past_names {
  * that cannot be moved, or to one of another kind), the zoom of the document the key's value was under (css_style.zoom_base;
  * the key of a length changes with it, which is no change of the value), and what the key was taken of (0: the style the layout gave;
  * 1: the style without the element's @keyframes animations, which cover the value; 2: a value such an animation gave).
+ *
+ * property is the number the prelude knows it by; for a ::before's or ::after's transition the pseudo-element
+ * (CSS_PSEUDO_ELEMENT_*) stands above DOM_TRANSITION_PSEUDO_SHIFT, and key holds the serial of the motion's run
+ * the pass before saw (0 when none ran).
  */
+#define DOM_TRANSITION_PSEUDO_SHIFT	16
 struct dom_transition_record {
 	int32_t property;
 	uint32_t pass;
@@ -615,8 +632,12 @@ struct dom_element {
 	struct vm_string *inline_style_source;
 	/* CSSOM's updating flag prevents its own attribute commit from reparsing rounded output. */
 	int inline_style_updating;
+	/* The pass of the animation events that last told the animations of the element while it was of display: contents. */
+	uint32_t animation_contents_pass;
 	/* The binding's cache of the inline declarations (an array of its own layout), or NULL. */
 	struct vm_object *inline_style_cache;
+	/* The custom element registry of an element whose node flags hold DOM_NODE_REGISTRY_OWN (NULL: the null registry). */
+	struct vm_object *registry;
 	/* Inline CSS state is traced opaquely; only binding state finalizes its C source model. */
 	struct vm_cell *style_sheet;
 	/* Cached stylesheet request decision for a <link> element (owned by the page layer; NULL until judged). */
@@ -663,6 +684,9 @@ struct dom_element {
 	 * clears it.  :user-valid and :user-invalid read it.
 	 */
 	int user_validity;
+	/* The page shows the element's picker (a select's list, an input's calendar), which :open reads; picker_told while that alone changes. */
+	int picker_open;
+	int picker_told;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
 	/* A form being reset fires no other reset event and resets nothing more until the reset ends. */
@@ -685,6 +709,14 @@ struct dom_element {
 	 * document, which a policy that comes later leaves it; 0 for none, and once the element goes to another document.
 	 */
 	uint32_t image_ungoverned;
+	/* The picture an <img> showed last (compared with the page's pictures before it is read) and its density: it stays while a new source is on its way. */
+	const void *image_shown;
+	float image_shown_density;
+	/*
+	 * A form's number once the parser gave it a control that is not its descendant, and that number in the control (0:
+	 * none).  The form is looked for in the control's tree by it, so that neither keeps the other alive.
+	 */
+	uint32_t parser_form;
 	/* An <img> with loading=lazy that came into view once (or was told to load): it no longer waits for it. */
 	int image_lazy_released;
 	/* The document generation just after the element was last made to choose its picture again by a change around it (a picture's source or its own going in), so that one change does it once. */
@@ -709,6 +741,8 @@ struct dom_element {
 	/* The source attribute as the last scan saw it, and where a script in the child navigated it (until the attribute changes). */
 	struct vm_string *child_attribute;
 	struct vm_string *child_navigation;
+	/* Set when the documents that navigation leaves heard beforeunload already: the scan that starts it asks them no more. */
+	int child_unload_asked;
 	/*
 	 * An <object>'s data attribute as a fetch of it was first judged, and how many policies its window had then: the
 	 * ones its picture is asked of (page/images.c).  NULL before, and once it leaves its document.
@@ -788,6 +822,8 @@ struct dom_element {
 	int frame_remote_loading;
 	/* The number windows of other agents name the iframe's browsing context by while it is the view's agent's (0: none given yet); never given again. */
 	uint64_t frame_number;
+	/* The place of the element's frame among the frames of its document, which stand in the order they came (0: none given yet, or the element left). */
+	uint64_t frame_order;
 	/* The target name of the iframe's browsing context (its window.name), and whether it has been taken from the name attribute yet. */
 	struct vm_string *frame_name;
 	int frame_named;
@@ -800,8 +836,19 @@ struct dom_element {
 	/* How far a scroll container's content is scrolled, in CSS pixels (the document's is the page's). */
 	double scroll_x;
 	double scroll_y;
+	/*
+	 * A marquee's motion (DOM_MARQUEE_*), and its time in the page's milliseconds: when it began while it runs, how long
+	 * it had run while it is stopped.
+	 */
+	int marquee_state;
+	double marquee_time;
 	/* Whether a popover is showing (in the top layer). */
 	int popover_open;
+	/*
+	 * The element that showed this popover: a popovertarget or commandfor button, or the source of showPopover and
+	 * togglePopover.  NULL while it is not shown, or when none did.  Tab's order puts the popover after it.
+	 */
+	struct dom_element *popover_invoker;
 	/* The place the element took last in the top layer (a larger number is above), kept while a transition holds it there after it left. */
 	int top_place;
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
@@ -814,9 +861,16 @@ struct dom_element {
 	int fullscreen;
 	/* Whether the content of the element is shown while its content-visibility is auto (DOM_AUTO_*: what the page judged last). */
 	uint8_t auto_state;
-	/* Which of the element's last remembered sizes are known (bit 0 the width, bit 1 the height), and them: of the content box, in the element's own CSS pixels. */
+	/* What the last contentvisibilityautostatechange event of the element told (DOM_AUTO_*). */
+	uint8_t auto_told;
+	/*
+	 * Which of the element's last remembered sizes are known (bit 0 the inline size, bit 1 the block size), and them: of the
+	 * content box, in the element's own CSS pixels.  auto_left is the document's remember_count as the element left the
+	 * document, plus 1 (0 while it did not): an update after that forgets them.
+	 */
 	uint8_t auto_sized;
 	float auto_size[2];
+	uint32_t auto_left;
 	/* What a custom element definition made of the element (DOM_CUSTOM_*); :defined reads it. */
 	int custom_state;
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
@@ -876,6 +930,8 @@ struct dom_shadow_root {
 	int slot_manual;
 	/* The binding's SameObject styleSheets list. */
 	struct vm_object *style_sheets;
+	/* The custom element registry of a shadow root whose node flags hold DOM_NODE_REGISTRY_OWN (NULL: the null registry). */
+	struct vm_object *registry;
 	/* The constructed sheets the root adopted (NULL: none). */
 	struct dom_adopted *adopted;
 	/*
@@ -988,6 +1044,18 @@ enum dom_custom_parse {
 	DOM_CUSTOM_PARSE_CONNECT
 };
 
+/*
+ * What a scroller held in place at the end of a layout: the scroller (the container's element, or the document for a
+ * frame's viewport), the element held (only compared, never read: it may be gone), its top in the content in layout units,
+ * and what of the styles would make a move the page's own.
+ */
+struct dom_scroll_anchor {
+	const struct dom_node *scroller;
+	const struct dom_node *node;
+	int32_t top;
+	uint64_t path;
+};
+
 struct dom_document {
 	struct dom_node node;
 	/* A child browsing context stays alive while any node reaches its Document. */
@@ -997,6 +1065,11 @@ struct dom_document {
 	/* How far a frame's document is scrolled, in its CSS pixels (the page's own document scrolls with the page). */
 	double scroll_x;
 	double scroll_y;
+	/* The anchors of the scrolled containers of the last layout, and of a frame's viewport (malloc; layout/scroll-anchor.c). */
+	struct dom_scroll_anchor *scroll_anchors;
+	size_t scroll_anchor_count;
+	/* Whether the page's next layout leaves its scroll as it is: an element went into or out of the flow since the last one. */
+	int scroll_anchor_off;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
 	/*
 	 * Whether a modal dialog or a fullscreen element took a place in the top layer of this document since a look
@@ -1009,6 +1082,8 @@ struct dom_document {
 	struct dom_element *modal;
 	uint32_t modal_generation;
 	int modal_known;
+	/* Whether a popover shown by an element may be in this document (0: none is looked for); a look that finds none clears it. */
+	int popover_invoked;
 	/*
 	 * Told of a node inserted into one of the document's trees, with what is below it, once its links are complete
 	 * (the page's; NULL: nobody).  It may not allocate, collect, run a script or change a tree.
@@ -1040,6 +1115,12 @@ struct dom_document {
 	struct vm_object *applets_collection;
 	/* The current native inline stylesheet query retains its SameObject wrapper. */
 	struct vm_object *style_sheets;
+	/*
+	 * The custom element registry of the document, and whether it is its window's global one, which the elements and the
+	 * shadow roots without a registry of their own have (none have one when it is not the global one).
+	 */
+	struct vm_object *registry;
+	int registry_global;
 	/* The constructed sheets the document adopted (NULL: none). */
 	struct dom_adopted *adopted;
 	/* Initial FontFaceSet.ready and its SameObject wrapper survive GC with this Document. */
@@ -1053,6 +1134,8 @@ struct dom_document {
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* A frame's blank document a navigation brought in place of another: it is not the frame's initial one. */
+	int blank_navigated;
 	/* The XML declaration's: the encoding it names (NULL: none) and standalone, and whether a script set the version of an HTML document. */
 	struct vm_string *xml_encoding;
 	int xml_standalone;
@@ -1089,6 +1172,14 @@ struct dom_document {
 	uint32_t shape_generation;
 	uint32_t listed_generation;
 	/*
+	 * Grows when an element of the document that loads a resource of its own (img, input, object, embed, iframe,
+	 * video, audio, source, track, SVG image or use) may have gone in or out or moved, or the whole document changed:
+	 * the page's lists of them hold while it stays.
+	 */
+	uint32_t loader_generation;
+	/* The last number the parser gave a form of the document (0: it gave none). */
+	uint32_t parser_forms;
+	/*
 	 * While keep_removed is set (dom_keep_removed), the subtrees taken out of the document's trees that a layout
 	 * made before may hold (taken out of the document, or out of a subtree kept), oldest first: the document keeps
 	 * them alive, as a layout keeps no node alive, and how many nodes and character units they hold.  kept_lost is the serial at which
@@ -1116,6 +1207,8 @@ struct dom_document {
 	uint32_t images_generation;
 	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
 	int svg_foreign_seen;
+	/* Set, and never cleared, once a marquee was made in the document or came into it: without it the page looks for none to move. */
+	int marquee_seen;
 	/*
 	 * What a document that shows a PDF file holds for it (pdf/pdf-view.c; the DOM knows nothing of that module):
 	 * its state and the function that lets it go (NULL: the document shows none).  pdf_release is called when the
@@ -1203,6 +1296,8 @@ struct dom_document {
 	size_t embedder_capacity;
 	uint32_t embedders_generation;
 	int embedders_valid;
+	/* The last place given to a frame of the document (frame_order). */
+	uint64_t frame_orders;
 	/* The elements by their id, as of ids_generation (lookup.c). */
 	struct dom_id_slot *ids;
 	size_t id_capacity;
@@ -1244,6 +1339,8 @@ struct dom_document {
 	uint32_t style_imports_generation;
 	/* Whether the page judges which elements with content-visibility auto are near the viewport (else the content of all is shown). */
 	uint8_t auto_judged;
+	/* How many rendering updates kept the last remembered sizes of the document's elements. */
+	uint32_t remember_count;
 	/* The summary of the changes recorded since the style and layout last read them (change.c). */
 	uint32_t change_sheets;
 	/* A shadow tree's set of sheets may have changed: an engine compares the roots' stamps with those it kept. */
@@ -1308,12 +1405,24 @@ struct dom_document {
 	 */
 	int (*custom_parsed)(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct dom_element **element);
 	/*
+	 * Told of each node the page's parser puts into the tree (removed 0) or takes out of it (removed 1), with the siblings
+	 * the node had there, so that the mutation observers get their records; NULL in a document without a window.
+	 */
+	int (*children_parsed)(struct dom_document *document, struct dom_node *parent, struct dom_node *node, int removed, struct dom_node *previous, struct dom_node *next);
+	/*
 	 * Asks the content security policy of a document whether an element's style attribute may give it declarations:
 	 * *admitted is 0 when it is refused.  NULL says the document is under no policy, which is the only flag there is.
 	 * The binding installs it once its window holds a policy.  It may make VM cells and queues what it tells of a
 	 * violation, but runs no script.
 	 */
 	int (*style_admitted)(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+	/*
+	 * input_type_before holds the type an input had while its type attribute is being changed.  color_sanitize writes a
+	 * color field's value in its form, by CSS; the binding installs it for a document with a window (NULL: a color stays
+	 * as it is).
+	 */
+	int input_type_before;
+	int (*color_sanitize)(struct wb_units *units);
 	/* Nonzero once the document's window holds a Content-Security-Policy that governs style elements. */
 	int style_elem_governed;
 	/* Nonzero once the document's window requires trusted values: its parsers keep the text of the scripts they leave unstarted. */
@@ -1480,6 +1589,11 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 /* A node's count of children with bits that went past what it holds: the children are all looked at. */
 #define DOM_CHANGED_UNCOUNTED		0xFFFFU
 
+/* A marquee's motion (struct dom_element marquee_state): it begins with the next frame, runs, or was stopped by a script. */
+#define DOM_MARQUEE_WAITING	0
+#define DOM_MARQUEE_RUNNING	1
+#define DOM_MARQUEE_STOPPED	2
+
 /* How many changes a document records before it stops telling them apart and asks for a full style and layout. */
 #define DOM_CHANGE_LIMIT		10000U
 
@@ -1560,6 +1674,8 @@ void dom_changes_watch_style(struct dom_element *element, const struct vm_string
 void dom_changes_watch_take(struct dom_document *document, struct dom_change_watch *out);
 /* Tells whether every change recorded for the layout is inside an element of the document's tree, or of its children alone (change.c). */
 int dom_changes_within(const struct dom_element *element, int (*boxless)(void *context, const struct dom_node *node), void *context);
+/* Tells whether every change recorded for the layout is inside elements that make no box and had none, as the caller tells of each (change.c). */
+int dom_changes_boxless(const struct dom_document *document, int (*boxless)(void *context, const struct dom_node *node), void *context);
 /* Marks a node (an element a :has() is asked of) for a new style: bits are DOM_CHANGED_STYLE_BITS. */
 void dom_changes_mark_style(struct dom_node *node, unsigned bits);
 int dom_change_needs_sheets(const struct dom_document *document);
@@ -1678,6 +1794,10 @@ int dom_is_host_including_inclusive_ancestor(const struct dom_node *ancestor, co
 int dom_form_listed(const struct dom_element *element);
 int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
+/* Makes a form the owner of a control the parser put elsewhere (form.c). */
+void dom_form_parser_owns(struct dom_element *form, struct dom_element *control);
+/* Ends what the parser said of the controls under root whose form is not under it too. */
+void dom_form_parser_leaves(struct dom_node *root);
 struct dom_element *dom_form_reported_owner(const struct dom_element *element);
 struct dom_element *dom_label_control(const struct dom_element *label);
 int dom_form_labelable(const struct dom_element *element);
@@ -1908,6 +2028,10 @@ size_t dom_textarea_text_length(const struct dom_element *element);
 
 /* Native input text prepares owned storage before changing dirty value state. */
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);
+/* Finishes a change of an input's type (old_type: the DOM_INPUT_* it was): its value, its checkedness and its selection follow the new one. */
+int dom_input_type_changed(struct dom_element *element, int old_type);
+/* Whether the selection API serves the type (text, search, url, tel and password). */
+int dom_input_type_selects(int type);
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_input_range_before_attribute(struct dom_element *element, const struct vm_string *name);
 void dom_input_range_after_attribute(struct dom_element *element, const struct vm_string *name);
@@ -1984,6 +2108,12 @@ void dom_element_set_custom_state(struct dom_element *element, int state);
 int dom_element_has_custom_state(const struct dom_element *element, const struct vm_string *name);
 void dom_custom_count(struct dom_element *element, struct dom_document *document, int add);
 int dom_custom_waiting(const struct dom_document *document, struct vm_string *name);
+
+/* The custom element registries of nodes (registry.c). */
+int dom_registry_wanted(void);
+struct vm_object *dom_registry_of(const struct dom_node *node);
+void dom_registry_set(struct dom_node *node, struct vm_object *registry, int keep);
+void dom_registry_adopt(struct dom_node *node);
 
 /* The write barrier after a cell pointer (or NULL) was stored in a node: the node's heap remembers the node. */
 static __inline void

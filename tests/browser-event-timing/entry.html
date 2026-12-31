@@ -1,0 +1,35 @@
+<!doctype html><meta charset=utf-8><style>*{margin:0}body>*{position:absolute;left:20px;width:100px;height:40px;box-sizing:border-box}</style>
+<button id=b style="top:20px">b</button><input id=i style="top:140px">
+<script>
+var P=performance,b=document.getElementById('b'),t0=0,out=(...x)=>console.log('TT '+x.join(' ')),busy=n=>{const e=P.now()+n;while(P.now()<e);};
+b.addEventListener('pointerdown',()=>{t0=P.now();busy(120)});b.addEventListener('mouseup',()=>busy(40));i.addEventListener('keydown',()=>busy(30));i.addEventListener('keypress',()=>busy(130));
+var seen={},obs=[];
+var watch=(k,o)=>{seen[k]=[];const p=new PerformanceObserver(l=>{for(const e of l.getEntries())seen[k].push(e)});obs.push(p);p.observe(o)};
+watch('plain',{type:'event'});watch('d16',{type:'event',durationThreshold:16});watch('d0',{type:'event',durationThreshold:0});watch('dneg',{type:'event',durationThreshold:-9});watch('d400',{type:'event',durationThreshold:400});watch('dstr',{type:'event',durationThreshold:'16'});watch('list',{entryTypes:['event','first-input'],durationThreshold:16});watch('first',{type:'first-input'});
+watch('two',{type:'mark'});obs[obs.length-1].observe({type:'first-input'});
+watch('gone',{type:'event',durationThreshold:16});obs[obs.length-1].disconnect();
+watch('again',{type:'event',durationThreshold:16});obs[obs.length-1].observe({type:'event',durationThreshold:104});
+var names=['pointerdown','pointerup','mouseup','click','keydown','keypress','keyup'];
+var show=k=>out(k,seen[k].filter(e=>names.includes(e.name)&&!(e.name!='keydown'&&e.name!='keypress'&&e.target!==b)&&(e.name!='pointerup'&&e.name!='click'&&e.name!='keyup')).map(e=>e.entryType[0]+':'+e.name).join(' '));
+var tr=(n,f)=>{let r;try{r=f()}catch(e){r=e.name}out(n,r)};
+i.addEventListener('keyup',()=>setTimeout(()=>{
+ for(const k in seen)show(k);
+ watch('buf',{type:'event',buffered:true});watch('buf16',{type:'event',buffered:true,durationThreshold:16});watch('bufl',{entryTypes:['event','first-input'],buffered:true});watch('buff',{type:'first-input',buffered:true});
+ setTimeout(()=>{for(const k of['buf','buf16','bufl','buff'])show(k);
+  const e=seen.d16.find(e=>e.name=='pointerdown'),f=seen.first[0],E=PerformanceEventTiming.prototype;
+  out('types',PerformanceObserver.supportedEntryTypes.filter(x=>/event|first-input/.test(x)));
+  out('type',e.entryType,f.entryType,e.name,f.name,e===f,e instanceof PerformanceEventTiming,e instanceof PerformanceEntry,f instanceof PerformanceEventTiming,Object.prototype.toString.call(e));
+  out('time',e.duration%8==0,e.duration>=120,e.startTime<=t0,e.processingStart<=t0,e.processingStart>=e.startTime,e.processingEnd>=t0+120,e.processingEnd<t0+200,e.duration+4>=e.processingEnd-e.startTime);
+  out('same',['startTime','duration','processingStart','processingEnd','cancelable','target','interactionId'].map(k=>e[k]===f[k]));
+  out('json',Object.keys(e.toJSON()).filter(k=>!['id','navigationId','paintTime','presentationTime','targetSelector'].includes(k)),typeof e.toJSON().interactionId);out('json2',f.toJSON().entryType,JSON.stringify(e)==JSON.stringify(e.toJSON()),Object.keys(e).length);
+  out('proto',Object.getOwnPropertyNames(E).filter(k=>k!='targetSelector').sort());
+  for(const k of['processingStart','target','interactionId']){const d=Object.getOwnPropertyDescriptor(E,k);out('desc',k,typeof d.get,d.get.name,d.set,d.enumerable,d.configurable)}
+  tr('brand',()=>Object.getOwnPropertyDescriptor(E,'target').get.call(P));tr('brand2',()=>Object.getOwnPropertyDescriptor(E,'interactionId').get.call(new PerformanceMark('x')));tr('new',()=>new PerformanceEventTiming);tr('toJSON on mark',()=>E.toJSON.call(new PerformanceMark('x')));
+  out('lists',P.getEntriesByType('event').length,P.getEntriesByName('pointerdown','event').length,P.getEntriesByType('first-input').length,P.getEntriesByName('pointerdown').length,P.getEntries().filter(e=>e.entryType=='event').length,P.getEntries().filter(e=>e.entryType=='first-input').length,P.getEntriesByType('first-input')[0]===f);
+  for(const[k,v]of Object.entries({nan:NaN,inf:Infinity,word:'x',nul:null,undef:undefined,obj:{}}))tr('threshold '+k,()=>new PerformanceObserver(()=>{}).observe({type:'event',durationThreshold:v}));
+  tr('threshold list',()=>new PerformanceObserver(()=>{}).observe({entryTypes:['event'],durationThreshold:'x'}));tr('threshold mark',()=>new PerformanceObserver(()=>{}).observe({type:'mark',durationThreshold:'x'}));
+  {const g=[];tr('order',()=>{new PerformanceObserver(()=>{}).observe({get type(){g.push('type');return'event'},get buffered(){g.push('buffered')},get durationThreshold(){g.push('durationThreshold')},get entryTypes(){g.push('entryTypes')}});return g})}
+  out('target',e.target===b,f.target===b);b.remove();out('removed',e.target,f.target);document.body.append(b);out('back',e.target===b);
+  {const f2=document.createElement('iframe');document.body.append(f2);f2.contentDocument.body.append(b);out('adopted',e.target===b);}
+ },500)},700));
+</script>

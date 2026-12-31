@@ -6,8 +6,8 @@
  */
 
 /*
- * The document of Text Editor: its UTF-8 bytes in a gap buffer, and a
- * table of where each line starts (plan/ws092/design.md section 5).
+ * The document of Text Editor: its UTF-8 bytes in a gap buffer, and a table
+ * of where each line starts.
  *
  * An edit moves the gap to where it happens, so typing in one place moves
  * no bytes.  The table of line starts is kept up to date by each edit:

@@ -23,7 +23,8 @@
 // decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML
 // declaration, when the label names none) as [text, encodingNumber], integrityMatches(metadata, buffer) tells whether bytes
 // match integrity metadata, and
-// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).
+// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed),
+// and setWasmSource(function) keeps the function(source, done, failed) that reads a response for WebAssembly's streaming forms.
 // The native send drops the forbidden request-headers of Fetch from a script's lines and adds the Referer (the host adds the Origin).
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
@@ -31,6 +32,7 @@
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   var BRAND_PLATFORM = native.shared.brandPlatform;
+  var pairIterators = native.shared.pairIterators, pairsForEach = native.shared.pairsForEach;
   var REGISTRY = native.shared.registry;
   var CLONE_HELPERS = native.shared.clone;
   var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now, NET_DATE = Date;
@@ -81,6 +83,12 @@
   var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
   var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
       EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
+  // Dispatches an event the browser fires (it is trusted) of a type; one a page's own constructor made instead, or a target or
+  // event of another kind, goes as a script's.
+  function fireOwn(target, ev, type) {
+    try { return native.fire(target, ev, type); } catch (e) { }
+    return EVENT_TARGET_DISPATCH(target, ev);
+  }
   // The built-ins a request is checked with, taken before any script of the page runs.  String's replace and split look
   // RegExp's members up as the page has them even when taken here, so the checks go through a string by its indexes.
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, SAFE_DOM_EXCEPTION = g.DOMException, REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);
@@ -128,7 +136,7 @@
       });
     });
   }
-  var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',
+  var STATUS_TEXT = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 301: 'Moved Permanently',
     302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request',
     401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 408: 'Request Timeout', 409: 'Conflict',
     410: 'Gone', 413: 'Payload Too Large', 429: 'Too Many Requests', 500: 'Internal Server Error', 501: 'Not Implemented',
@@ -325,6 +333,8 @@
     if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
     headersPush(self, n, v);
   }
+  function headerPairs(headers) { return headers._sorted(); }
+  var headerIterator = pairIterators('Headers', headerPairs);
   class Headers {
     constructor(init = undefined) {
       BRAND_PLATFORM(this, 'Headers');
@@ -361,10 +371,10 @@
       this._index.set(n, p);
     }
     _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
-    forEach(fn, thisArg = undefined) { var self = this; this._sorted().forEach(function (p) { REFLECT_APPLY(fn, thisArg, [p[1], p[0], self]); }); }
-    entries() { return this._sorted()[Symbol.iterator](); }
-    keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }
-    values() { return this._sorted().map(function (p) { return p[1]; })[Symbol.iterator](); }
+    forEach(fn, thisArg = undefined) { pairsForEach('Headers', this, headerPairs, fn, thisArg); }
+    entries() { return headerIterator(this, -1); }
+    keys() { return headerIterator(this, 0); }
+    values() { return headerIterator(this, 1); }
   }
   def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);
   tag(Headers, 'Headers');
@@ -564,8 +574,11 @@
     var p = PARENT_ELEMENT(o);
     return HAS_ATTRIBUTE(o, 'disabled') || (p !== null && isHTML(p, 'optgroup') && HAS_ATTRIBUTE(p, 'disabled'));
   }
-  // An entry, added at the end of a list without the methods of Array.prototype.
-  function add(list, name, value) { list[list.length] = [name, value]; }
+  // A USVString: the value's string, its lone surrogates made U+FFFD.
+  var WELL_FORMED = UNCURRY(String.prototype.toWellFormed);
+  function usv(x) { return WELL_FORMED(`${x}`); }
+  // An entry, added at the end of a list without the methods of Array.prototype: its name and a text value are USVStrings.
+  function add(list, name, value) { list[list.length] = [usv(name), typeof value === 'string' ? usv(value) : value]; }
   // Where each image button was last clicked, [x, y] from its padding edge (none: at the origin).
   var imagePlaces = new WeakMap();
   native.shared.imageClicked = function (image, x, y) { WEAK_MAP_SET(imagePlaces, image, [x, y]); };
@@ -695,6 +708,8 @@
     var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
     return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };
   };
+  function formPairs(form) { return form._entries; }
+  var formIterator = pairIterators('FormData', formPairs);
   class FormData {
     constructor() {
       var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;
@@ -718,15 +733,15 @@
     }
     _make(name, value, filename) {
       if (value instanceof Blob) {
-        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : String(filename), { type: value.type });
-        return [String(name), value];
+        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : usv(filename), { type: value.type });
+        return [usv(name), value];
       }
-      return [String(name), String(value)];
+      return [usv(name), usv(value)];
     }
     append(name, value, filename = undefined) { this._entries.push(this._make(name, value, filename)); }
-    delete(name) { name = String(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
-    get(name) { var i; name = String(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
-    getAll(name) { name = String(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
+    delete(name) { name = usv(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
+    get(name) { var i; name = usv(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
+    getAll(name) { name = usv(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
     has(name) { return this.get(name) !== null; }
     set(name, value, filename = undefined) {
       var made = this._make(name, value, filename), i, out = [], done = false;
@@ -737,10 +752,10 @@
       if (!done) out.push(made);
       this._entries = out;
     }
-    forEach(fn, thisArg = undefined) { var self = this; this._entries.slice().forEach(function (e) { REFLECT_APPLY(fn, thisArg, [e[1], e[0], self]); }); }
-    entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }
-    keys() { return this._entries.map(function (e) { return e[0]; })[Symbol.iterator](); }
-    values() { return this._entries.map(function (e) { return e[1]; })[Symbol.iterator](); }
+    forEach(fn, thisArg = undefined) { pairsForEach('FormData', this, formPairs, fn, thisArg); }
+    entries() { return formIterator(this, -1); }
+    keys() { return formIterator(this, 0); }
+    values() { return formIterator(this, 1); }
   }
   def(FormData.prototype, Symbol.iterator, FormData.prototype.entries);
   tag(FormData, 'FormData');
@@ -850,6 +865,7 @@
   }
   // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.
   function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }
+  // The members that read a body, put on C's prototype; returns the function that takes the body of an object of C's.
   function bodyMixin(C) {
     var P = C.prototype;
     // The byte stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
@@ -940,13 +956,17 @@
         return fd;
       });
     });
+    return consume;
   }
 
   // ---- Response
+  // The Response objects made here (a brand the page cannot give another object).
+  var RESPONSES = new SAFE_WEAK_SET();
   class Response {
     constructor(body = undefined, init) {
       var b, stream = null, status, statusText, headers;
       BRAND_PLATFORM(this, 'Response');
+      WEAK_SET_ADD(RESPONSES, this);
       if (STREAMS && STREAMS.is(body)) {
         if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR("Failed to construct 'Response': Response body object should not be disturbed or locked");
         stream = body;
@@ -981,13 +1001,14 @@
     get ok() { return this._status >= 200 && this._status < 300; }
     get statusText() { return this._statusText; }
     get headers() { return this._headers; }
-    get url() { return this._url; }
+    get url() { return shownURL(this._url); }
     get redirected() { return this._redirected; }
     get type() { return this._type; }
     clone() {
       var r, branches;
       if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed))) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
+      // The status is put in afterwards: one from the network may be outside what the constructor takes.
+      r = new Response(null, { __proto__: null, status: 200, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
       r._headers._guard = this._headers._guard;
       r._abort = this._abort;
@@ -1019,10 +1040,30 @@
       return r;
     }
   }
-  bodyMixin(Response);
+  var consumeResponse = bodyMixin(Response);
+  var HEADERS_GET = UNCURRY(Headers.prototype.get);
   tag(Response, 'Response');
   def(g, 'Response', Response);
   def(g, 'Headers', Headers);
+
+  // The bytes of the response a script gives to WebAssembly.compileStreaming or instantiateStreaming: done(bytes, or null for no
+  // body) or failed(reason) is called once.  The response is read through its own fields, whatever a page put over its members.
+  native.setWasmSource(function (source, done, failed) {
+    var WHERE = "Failed to execute 'compile' on 'WebAssembly': ";
+    var bytes = PROMISE_THEN(PROMISE_RESOLVE(source), function (response) {
+      var type;
+      if (response === null || typeof response !== 'object' || !WEAK_SET_HAS(RESPONSES, response))
+        throw new SAFE_TYPE_ERROR(WHERE + 'An argument must be provided, which must be a Response or Promise<Response> object');
+      if (response._status < 200 || response._status > 299) throw new SAFE_TYPE_ERROR(WHERE + 'HTTP status code is not ok');
+      type = HEADERS_GET(response._headers, 'content-type');
+      if (type === null || lower(trimHTTP(type)) !== 'application/wasm')
+        throw new SAFE_TYPE_ERROR(WHERE + "Incorrect response MIME type. Expected 'application/wasm'.");
+      if (response._used || (response._stream && (response._stream.locked || response._stream._disturbed)))
+        throw new SAFE_TYPE_ERROR(WHERE + 'Cannot compile WebAssembly.Module from an already read Response');
+      return PROMISE_THEN(consumeResponse(response), function (src) { return typeof src === 'string' ? utf8Encode(src) : src; });
+    });
+    PROMISE_THEN(bytes, done, failed);
+  });
 
   // ---- Request
   var METHODS = { __proto__: null, DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
@@ -1226,18 +1267,32 @@
   // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.
   // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.
   // keepalive (optional) lets the request go on when the page goes.  eventSource (optional) marks an EventSource's request.
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource) {
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource, track) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob, !!eventSource);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob, !!eventSource, false, !!track);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
   }
+  // A response's URL as a script sees it: without its fragment.
+  function shownURL(url) {
+    var at = STRING_INDEX_OF(url, '#');
+    return at < 0 ? url : STRING_SLICE(url, 0, at);
+  }
   function networkError() { return new TypeError('Failed to fetch'); }
+  // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked of its URL
+  // first, and of its redirects by the page), whose text is given; null for anything but a response that may be read and succeeded.
+  native.shared.trackFetch = function (url, mode, credentials, done) {
+    var blob = REGEXP_TEST(/^blob:/i, url) ? native.objectUrlRecord(url) : null;
+    startRequest('GET', url, '', null, function (error, status, finalUrl, lines, buffer, type) {
+      if (error !== 0 || type === 2 || type === 3 || (status !== 0 && (status < 200 || status > 299))) done(null);
+      else done(native.decode(buffer));
+    }, credentials, mode, 'about:client', '', 'follow', 'default', undefined, undefined, false, false, blob, false, true);
+  };
   // The bytes of the bodies of the requests kept alive (fetch's and sendBeacon's) that are still on their way, and the most
   // they may hold together.
   var KEEPALIVE_LIMIT = 65536, keptGoing = 0;
@@ -1264,7 +1319,8 @@
       function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || request._method === 'HEAD'); }
       // The Response of a status, final URL, header lines and type (not opaque), with no body yet.
       function makeResponse(status, finalUrl, lines, type) {
-        var r = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });
+        // The status is put in below: a server may send one outside what the constructor takes, 600 and more.
+        var r = new Response(null, { __proto__: null, status: 200, headers: new Headers() });
         r._status = status;
         r._statusText = STATUS_TEXT[status] || '';
         r._headers = parseHeaderLines(lines);
@@ -1928,12 +1984,12 @@
     var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?
       new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded }) :
       new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });
-    EVENT_TARGET_DISPATCH(target, ev);
+    fireOwn(target, ev, type);
   }
   // An event of the upload object of an XMLHttpRequest: the events of its start and end tell the body's length even when it
   // is 0 (total), and those of a failure (no total) tell of nothing.
   function fireUpload(xhr, type, loaded, total) {
-    EVENT_TARGET_DISPATCH(xhr._upload, new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total || 0, lengthComputable: total !== undefined }));
+    fireOwn(xhr._upload, new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total || 0, lengthComputable: total !== undefined }), type);
   }
   // The length of a request's body as it is sent: a string goes as UTF-8 (an unpaired surrogate as U+FFFD).
   function sentLength(src) {
@@ -2061,7 +2117,7 @@
     get readyState() { return this._state; }
     get status() { return this._status; }
     get statusText() { return this._statusText; }
-    get responseURL() { return this._responseUrl; }
+    get responseURL() { return shownURL(this._responseUrl); }
     get upload() { return this._upload; }
     get withCredentials() { return this._withCredentials; }
     set withCredentials(v) { this._withCredentials = !!v; }
@@ -2070,6 +2126,8 @@
     get responseType() { return this._responseType; }
     set responseType(v) {
       if (this._state >= 3) throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': responseType is fixed once the request is LOADING or DONE.", 'InvalidStateError');
+      if (this._state !== 0 && !this._async && native.scopeBase() === null)
+        throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': a synchronous request made from a document has no response type of its own.", 'InvalidAccessError');
       var type = String(v);
       // A worker makes no documents, so it keeps the type it had.
       if (type === 'document' && native.scopeBase() !== null) return;
@@ -2159,6 +2217,8 @@
       if (!REGEXP_TEST(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, m)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' is not a valid HTTP method.", 'SyntaxError');
       if (REGEXP_TEST(/^(connect|trace|track)$/i, m)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' HTTP method is unsupported.", 'SecurityError');
       if (METHODS[STRING_UPPER(m)]) m = STRING_UPPER(m);
+      if (async !== undefined && !async && this._responseType !== '' && native.scopeBase() === null)
+        throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': a synchronous request made from a document cannot have a response type set.", 'InvalidAccessError');
       this._abortQuiet();
       this._method = m;
       this._url = absoluteURL(SAFE_STRING(url), apiBase());

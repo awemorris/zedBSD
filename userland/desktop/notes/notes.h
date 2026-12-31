@@ -6,21 +6,18 @@
  */
 
 /*
- * The parts of Notes, the handwritten notebook (plan/ws079/design-input-notes.md
- * section 5, plan/ws079/design-pdf.md).
+ * The parts of Notes, the handwritten notebook.
  *
- * document.c keeps the pages and their strokes, and the undo history;
- * edit.c the edits of the PDF's objects and the images (ws175);
- * encode.c turns a document into the edit data (ZNOT) the saved PDF carries
- * and back; journal.c keeps an append-only log of every change since the
- * last save, so that a crash loses nothing; save.c writes the PDF with
- * libpdf; shape.c makes the shapes of the drawing tools' strokes and the
- * pencil's grain (ws216-p003); geometry.c turns strokes into the triangles
- * the renderer draws;
- * render.c draws them with Vulkan; ui.c draws the toolbar; window.c holds
- * the Wayland window and turns the seat's input into Notes' own input
- * events; menu.c gives the compositor the window's menus; main.c ties them
- * together.
+ * document.c keeps the pages and their strokes, and the undo history; edit.c
+ * the edits of the PDF's objects and the images; encode.c turns a document
+ * into the edit data (ZNOT) the saved PDF carries and back; journal.c keeps
+ * an append-only log of every change since the last save, so that a crash
+ * loses nothing; save.c writes the PDF with libpdf; shape.c makes the shapes
+ * of the drawing tools' strokes and the pencil's grain; geometry.c turns
+ * strokes into the triangles the renderer draws; render.c draws them with
+ * Vulkan; ui.c draws the toolbar; window.c holds the Wayland window and turns
+ * the seat's input into Notes' own input events; menu.c gives the compositor
+ * the window's menus; main.c ties them together.
  *
  * The model, the edit data, the journal and the PDF writer depend on the C
  * library and libpdf only (the host tests build them), and the window
@@ -35,15 +32,14 @@
 
 #include <pdf.h>
 
-/* The page's default size, A4 portrait in points (design-input-notes.md D4). */
+/* The page's default size, A4 portrait in points. */
 #define NOTES_PAGE_WIDTH	595.276f
 #define NOTES_PAGE_HEIGHT	841.890f
 
 /*
- * The kinds of tool a stroke is drawn with (the edit data's tool type).
- * ws216-p003: the brush, the pencil, the watercolour and the fill
- * (plan/ws216/phase001/phase.md section 3), whose strokes the edit data
- * keeps from version 3.0.
+ * The kinds of tool a stroke is drawn with (the edit data's tool type).  The
+ * brush, the pencil, the watercolour and the fill, whose strokes the edit
+ * data keeps from version 3.0.
  */
 #define NOTES_TOOL_PEN		0U
 #define NOTES_TOOL_HIGHLIGHTER	1U
@@ -53,12 +49,12 @@
 #define NOTES_TOOL_FILL		5U
 
 /*
- * The version of the drawing tools' constants (ws216-p003): the numbers that
- * turn a stroke's baked factors and steps into its shapes (the pencil's
- * opacities and grain, the watercolour's opacities, libpdf's style).  A
- * stroke of the brush, the pencil, the watercolour or the fill carries it;
- * the pen and the highlighter have 0.  A document or a journal with another
- * version is not read, so that Notes never draws it differently.
+ * The version of the drawing tools' constants: the numbers that turn a
+ * stroke's baked factors and steps into its shapes (the pencil's opacities
+ * and grain, the watercolour's opacities, libpdf's style).  A stroke of the
+ * brush, the pencil, the watercolour or the fill carries it; the pen and the
+ * highlighter have 0.  A document or a journal with another version is not
+ * read, so that Notes never draws it differently.
  */
 #define NOTES_TOOL_CONSTANTS	1U
 
@@ -86,8 +82,8 @@
 
 /*
  * The mean of the grain's tile (its texels' sum 8263680 over 65536 texels,
- * 126.09375 of 255; ws216-p004): a device that cannot draw through the
- * grain draws the pencil flat at the opacity this mean gives.
+ * 126.09375 of 255): a device that cannot draw through the grain draws the
+ * pencil flat at the opacity this mean gives.
  */
 #define NOTES_GRAIN_MEAN	0.494485294f
 
@@ -120,13 +116,13 @@
 #define NOTES_OPENED_CHANGED	3U
 
 /*
- * ws175-p007: a notebook whose edits of the PDF's objects no longer match
- * the file (design.md [H3]): the file is opened as it is shown, all its
- * pages the background (the edits and strokes kept in it as drawn).
+ * A notebook whose edits of the PDF's objects no longer match the file: the
+ * file is opened as it is shown, all its pages the background (the edits and
+ * strokes kept in it as drawn).
  */
 #define NOTES_OPENED_REBASED	4U
 
-/* What an eraser operation removes (struct notes_document's erase_mode, ws216-p005). */
+/* What an eraser operation removes (struct notes_document's erase_mode). */
 #define NOTES_ERASE_UNDECIDED	0U
 #define NOTES_ERASE_LINES	1U
 #define NOTES_ERASE_FILLS	2U
@@ -135,9 +131,9 @@
 #define NOTES_FILL_WIDTH	1.0f
 
 /*
- * How far a channel (of 255) may stray from the fill's seed colour before
- * the pixel is a border (ws216-p005); a stroke's shape on white paper is
- * seen (the fill goes above it) by the same measure.
+ * How far a channel (of 255) may stray from the fill's seed colour before the
+ * pixel is a border; a stroke's shape on white paper is seen (the fill goes
+ * above it) by the same measure.
  */
 #define NOTES_FILL_THRESHOLD	26
 
@@ -153,7 +149,7 @@
 /* How long after the last change the document is saved on its own, in milliseconds. */
 #define NOTES_AUTOSAVE_IDLE_MS	5000U
 
-/* The name and media type of the edit data attached to the PDF (design-pdf.md section 2). */
+/* The name and media type of the edit data attached to the PDF. */
 #define NOTES_ATTACHMENT_NAME	"zedbsd-notes.bin"
 #define NOTES_ATTACHMENT_TYPE	"application/x-zedbsd-notes"
 
@@ -190,8 +186,8 @@ struct notes_point {
 };
 
 /*
- * One shape of a stroke's ink (ws216-p003): a polygon filled once with the
- * nonzero rule, the same on the screen and in the PDF.
+ * One shape of a stroke's ink: a polygon filled once with the nonzero rule,
+ * the same on the screen and in the PDF.
  *
  * A pen's stroke has one shape, a pencil's one for each range of one
  * darkness, a watercolour's three (its core and two edges).  The polygon
@@ -223,13 +219,13 @@ struct notes_shape {
  * from the samples by libpdf's pdf_outline_stroke() and kept until the
  * samples change.
  *
- * ws216-p003: a stroke of the brush, the pencil or the watercolour is baked
- * when it is put on a page: the width factors of each sample (one column,
- * three for the watercolour, NOTES_FACTOR_UNITS standing for
- * NOTES_FACTOR_MAX) and the pencil's darkness steps are kept, so that its
- * shapes depend on the samples, the baked values and the tool's constants
- * only, whatever the formulas become.  A fill's samples are the corners
- * of its contours.  shapes is what both the screen and the PDF fill.
+ * A stroke of the brush, the pencil or the watercolour is baked when it is
+ * put on a page: the width factors of each sample (one column, three for the
+ * watercolour, NOTES_FACTOR_UNITS standing for NOTES_FACTOR_MAX) and the
+ * pencil's darkness steps are kept, so that its shapes depend on the samples,
+ * the baked values and the tool's constants only, whatever the formulas
+ * become.  A fill's samples are the corners of its contours.  shapes is what
+ * both the screen and the PDF fill.
  */
 struct notes_stroke {
 	/* The stroke's number, unique in its document and never reused. */
@@ -278,11 +274,10 @@ struct notes_stroke {
 };
 
 /*
- * The forms of an image Notes keeps (ws175-p007, plan/ws175/phase001/
- * design.md section 6.1 and [N3]), each as compressed as it came: a
- * JPEG's bytes; a PNG file whose rows a PDF takes as they are; such rows
- * as they were read back from a PDF (a zlib stream of the filtered rows);
- * RGBA pixels compressed into a zlib stream.
+ * The forms of an image Notes keeps, each as compressed as it
+ * came: a JPEG's bytes; a PNG file whose rows a PDF takes as they are; such
+ * rows as they were read back from a PDF (a zlib stream of the filtered
+ * rows); RGBA pixels compressed into a zlib stream.
  */
 #define NOTES_IMAGE_JPEG	1U
 #define NOTES_IMAGE_PNG		2U
@@ -311,10 +306,10 @@ struct notes_image {
 };
 
 /*
- * What an edit does: the page's object deleted, placed by a map of the
- * page's shown space, given an image in its place; or an image inserted
- * over the page's objects.  ws175-p004: a line of text given new words
- * (TEXT); 0x20 and up are kept for p005.
+ * What an edit does: the page's object deleted, placed by a map of the page's
+ * shown space, given an image in its place; or an image inserted over the
+ * page's objects.  A line of text given new words (TEXT); 0x20 and up are
+ * kept for the inserted objects' edits.
  */
 #define NOTES_EDIT_DELETED	0x01U
 #define NOTES_EDIT_PLACED	0x02U
@@ -324,22 +319,21 @@ struct notes_image {
 #define NOTES_EDIT_KNOWN	0x1fU
 
 /*
- * One edit of a page (ws175-p007, design.md section 6.1): the state of one
- * of the page's own objects, named by its key, or of an object inserted on
- * the page, named by its number.
+ * One edit of a page: the state of one of the page's own objects, named by
+ * its key, or of an object inserted on the page, named by its number.
  *
  * transform is, for a placed object, the map of the page's shown space
- * (points, the top left the origin, y downward) from where the object was
- * to where it is; for an inserted one, the map of the image's unit square
- * onto the shown space (its top left where (0, 1) goes).  Its first four
- * numbers are kept on a 1/65536 grid and its last two on the edit data's
- * 1/64 point, so that saving and reading back gives the same edit.  image
- * holds a reference.  A line's new words (TEXT, ws175-p004) are text, UTF-8
- * the edit owns, written in font (enum pdf_edit_font; 0 the line's own).
- * ws175-p005: an inserted text (INSERTED and TEXT) also has its size in
- * points, its colour (0xRRGGBBAA) and the width its lines wrap at (0: not
- * wrapped); its transform maps its box's space (points, the top left the
- * origin, y downward) onto the page's shown space.
+ * (points, the top left the origin, y downward) from where the object was to
+ * where it is; for an inserted one, the map of the image's unit square onto
+ * the shown space (its top left where (0, 1) goes).  Its first four numbers
+ * are kept on a 1/65536 grid and its last two on the edit data's 1/64 point,
+ * so that saving and reading back gives the same edit.  image holds a
+ * reference.  A line's new words (TEXT) are text, UTF-8 the edit owns,
+ * written in font (enum pdf_edit_font; 0 the line's own).  An inserted text
+ * (INSERTED and TEXT) also has its size in points, its colour (0xRRGGBBAA)
+ * and the width its lines wrap at (0: not wrapped); its transform maps its
+ * box's space (points, the top left the origin, y downward) onto the page's
+ * shown space.
  */
 struct notes_edit {
 	struct pdf_edit_key key;
@@ -357,20 +351,20 @@ struct notes_edit {
 /*
  * One page: its size, its background and its strokes, bottom first.
  *
- * content_hash is the SHA-256 of the page's content stream as the PDF
- * last saved or opened it (all zero: not known).  The edit data records
- * it, and opening a PDF compares it with the page in the file to learn
- * whether another program changed the page (design-pdf.md section 3).
+ * content_hash is the SHA-256 of the page's content stream as the PDF last
+ * saved or opened it (all zero: not known).  The edit data records it, and
+ * opening a PDF compares it with the page in the file to learn whether
+ * another program changed the page.
  *
  * origin (NOTES_ORIGIN_*) says whether the page is one of the PDF Notes
  * writes on, and source which page of that PDF (the document's base) it
  * is.  A page Notes made has origin NOTES_ORIGIN_NEW and no source.
  *
- * edits (ws175-p007) are the states of the page's own objects and the
- * objects inserted on it, the inserted ones in the order they are drawn.
- * editor is the libpdf editor of the page with the edits applied, made
- * when it is asked for and made again after a change (editor_stale): a
- * cache, which the edits can always rebuild.
+ * edits are the states of the page's own objects and the objects inserted on
+ * it, the inserted ones in the order they are drawn.  editor is the libpdf
+ * editor of the page with the edits applied, made when it is asked for and
+ * made again after a change (editor_stale): a cache, which the edits can
+ * always rebuild.
  */
 struct notes_page {
 	float width;
@@ -395,6 +389,7 @@ struct notes_page {
 #define NOTES_UNDO_ADD_PAGE		3U
 #define NOTES_UNDO_ERASE_PARTS		4U
 #define NOTES_UNDO_EDIT_OBJECT		5U
+#define NOTES_UNDO_REMOVE_PAGE		6U
 
 /*
  * One change the undo history can take back.
@@ -403,20 +398,22 @@ struct notes_page {
  * strokes are kept with the places they were removed from, in the order
  * they were removed.  owned says whether the entry holds the strokes (or
  * the page) now: the strokes of a removal while it stands, the stroke of an
- * addition or the page of a page's addition while they are taken back.
+ * addition or the page of a page's addition while they are taken back, and
+ * the page of a page's removal while it stands.
  *
  * An eraser drag that cuts strokes (NOTES_UNDO_ERASE_PARTS) is kept as the
  * primitive changes it made, in order: each stroke taken off a page and
  * each piece put in its place, with the place and, in inserted, which of
  * the two it was.  Taking it back undoes them in the opposite order.  While
  * it stands (owned) the entry holds the strokes it took off; while it is
- * taken back it holds the pieces it had put in.
+ * taken back it holds the pieces it had put in.  A change that moves,
+ * deletes or pastes several strokes at once has the same form.
  *
- * An edit of an object (NOTES_UNDO_EDIT_OBJECT, ws175-p007) keeps the
- * object's state before and after it (NULL: none, an object as the page
- * has it, or an inserted object not there) and, in place, where the
- * state stands among the page's edits (the drawing order of the inserted
- * ones).  The entry always holds both, copies of the page's.
+ * An edit of an object (NOTES_UNDO_EDIT_OBJECT) keeps the object's state
+ * before and after it (NULL: none, an object as the page has it, or an
+ * inserted object not there) and, in place, where the state stands among the
+ * page's edits (the drawing order of the inserted ones).  The entry always
+ * holds both, copies of the page's.
  */
 struct notes_undo {
 	unsigned kind;
@@ -453,7 +450,7 @@ struct notes_document {
 	uint32_t next_id;
 	uint64_t time_base;
 
-	/* The PDF's permanent identifier once the document has been saved (design-pdf.md section 1). */
+	/* The PDF's permanent identifier once the document has been saved. */
 	unsigned char pdf_id[16];
 	int has_pdf_id;
 
@@ -482,15 +479,16 @@ struct notes_document {
 
 	/*
 	 * The eraser drag: 0 when none is under way, 1 while one has removed
-	 * nothing yet, 2 once its removals gather in the last entry of the history.
+	 * nothing yet, 2 once its removals gather in the last entry of the
+	 * history.
 	 */
 	int erasing;
 
 	/*
-	 * What the eraser's operation removes (ws216-p005, the user's choice for
-	 * D7 (c)): undecided (NOTES_ERASE_UNDECIDED) until it first meets
-	 * something, then lines or fills (document.c erase_decide()).  An
-	 * eraser drag keeps it until it ends.
+	 * What the eraser's operation removes:
+	 * undecided (NOTES_ERASE_UNDECIDED) until it first meets something,
+	 * then lines or fills (document.c erase_decide()).  An eraser drag
+	 * keeps it until it ends.
 	 */
 	unsigned erase_mode;
 
@@ -499,16 +497,17 @@ struct notes_document {
 
 	/*
 	 * Counts the changes other than a stroke put on top of a page: a
-	 * stroke inserted below others or removed, a page inserted or removed.
-	 * It only ever grows.  The screen keeps the finished strokes of a page
-	 * in a picture and adds the strokes put on top to it; a new count tells
-	 * it that the picture must be drawn again from the start.
+	 * stroke inserted below others or removed, a page inserted or
+	 * removed.  It only ever grows.  The screen keeps the finished
+	 * strokes of a page in a picture and adds the strokes put on top to
+	 * it; a new count tells it that the picture must be drawn again from
+	 * the start.
 	 */
 	uint64_t reshaped;
 
 	/*
-	 * Counts the changes of the pages' edits (ws175-p008): the screen draws
-	 * a page's background again when it grew.  It only ever grows.
+	 * Counts the changes of the pages' edits: the screen draws a page's
+	 * background again when it grew.  It only ever grows.
 	 */
 	uint64_t edit_serial;
 
@@ -519,8 +518,8 @@ struct notes_document {
 /*
  * One input event, from a pointer or a pen, in the surface's pixels.
  *
- * The pointer gives a fixed pressure; the tablet protocol (ws079-p003)
- * gives the pen's pressure and tilt through the same event.
+ * The pointer gives a fixed pressure; the tablet protocol gives the pen's
+ * pressure and tilt through the same event.
  */
 struct notes_input {
 	unsigned kind;
@@ -534,21 +533,20 @@ struct notes_input {
 };
 
 /*
- * Draws rows of a page for the fill (ws216-p005): the rows from top, of a
- * number, at notes_fill_scale() (the page's width at that scale, at most
- * 4096 pixels, a row), 4 bytes a pixel, as the page is seen.
- * Returns 0, ENOMEM when the device refused memory for so many rows, or
- * another errno value.
+ * Draws rows of a page for the fill: the rows from top, of a number, at
+ * notes_fill_scale() (the page's width at that scale, at most 4096 pixels, a
+ * row), 4 bytes a pixel, as the page is seen.  Returns 0, ENOMEM when the
+ * device refused memory for so many rows, or another errno value.
  */
 typedef int notes_fill_band(void *context, uint32_t top, uint32_t height, unsigned char *pixels);
 
 /*
- * The area the fill tool paints (fill.c, ws216-p005): its corners in page
- * points, the first contour its outside and the others its holes (turning
- * the other way), and what the fill measured: the scale and the page's
- * pixels, the bands drawn and their last height, how often the tolerance
- * was doubled, and the area's pixels.  On E2BIG, point_count tells the
- * corners there were and points is NULL.
+ * The area the fill tool paints (fill.c): its corners in page points, the
+ * first contour its outside and the others its holes (turning the other way),
+ * and what the fill measured: the scale and the page's pixels, the bands
+ * drawn and their last height, how often the tolerance was doubled, and the
+ * area's pixels.  On E2BIG, point_count tells the corners there were and
+ * points is NULL.
  */
 struct notes_fill_region {
 	struct pdf_point *points;
@@ -577,6 +575,7 @@ int notes_document_init(struct notes_document *document, uint64_t time_base);
 void notes_document_free(struct notes_document *document);
 struct notes_stroke *notes_stroke_create(uint32_t id, unsigned tool, uint32_t color, float width, uint64_t start_ms);
 void notes_stroke_free(struct notes_stroke *stroke);
+struct notes_stroke *notes_stroke_copy(const struct notes_stroke *stroke, uint32_t id, float dx, float dy);
 int notes_stroke_append(struct notes_stroke *stroke, const struct notes_point *point);
 int notes_stroke_outline(struct notes_stroke *stroke);
 float notes_quantize(float value);
@@ -591,6 +590,11 @@ int notes_document_add_stroke_at(struct notes_document *document, size_t page, s
 int notes_document_seen_at(const struct notes_document *document, size_t page, float x, float y, size_t *index);
 int notes_stroke_contains(struct notes_stroke *stroke, float x, float y, int seen_only);
 int notes_document_add_page(struct notes_document *document, size_t index);
+int notes_document_delete_page(struct notes_document *document, size_t index);
+int notes_document_restore_page(struct notes_document *document, size_t index, struct notes_page *page);
+int notes_document_move_strokes(struct notes_document *document, size_t page, uint32_t *ids, size_t count, float dx, float dy);
+int notes_document_remove_strokes(struct notes_document *document, size_t page, const uint32_t *ids, size_t count);
+int notes_document_add_strokes(struct notes_document *document, size_t page, struct notes_stroke **strokes, size_t count, size_t *added);
 void notes_document_erase_begin(struct notes_document *document);
 int notes_document_erase_at(struct notes_document *document, size_t page, float x, float y, float radius, size_t *removed);
 int notes_document_erase_parts_at(struct notes_document *document, size_t page, float x, float y, float radius, size_t *cut);
@@ -599,7 +603,7 @@ int notes_document_undo(struct notes_document *document, size_t *page);
 int notes_document_redo(struct notes_document *document, size_t *page);
 size_t notes_document_stroke_total(const struct notes_document *document);
 
-/* The drawing tools' shapes and the pencil's grain (shape.c, ws216-p003). */
+/* The drawing tools' shapes and the pencil's grain (shape.c). */
 unsigned notes_tool_constants(unsigned tool);
 unsigned notes_tool_columns(unsigned tool);
 int notes_stroke_bake(struct notes_stroke *stroke);
@@ -610,18 +614,18 @@ void notes_shape_drop(struct notes_stroke *stroke);
 void notes_grain_tile(unsigned char *tile);
 void notes_grain_level(const unsigned char *finer, size_t finer_side, unsigned char *coarser);
 
-/* The area the fill tool paints (fill.c, ws216-p005). */
+/* The area the fill tool paints (fill.c). */
 double notes_fill_scale(float page_width, float page_height);
 uint32_t notes_fill_width(float page_width, float page_height);
 int notes_fill_find(float page_width, float page_height, float x, float y, int under, notes_fill_band *band, void *context, struct notes_fill_region *region);
 void notes_fill_region_free(struct notes_fill_region *region);
 
-/* The images and the edits of the PDF's objects (edit.c, ws175-p007). */
+/* The images and the edits of the PDF's objects (edit.c). */
 struct notes_image *notes_image_create(struct notes_document *document, unsigned kind, const void *data, size_t size, size_t width, size_t height, int components, int orientation);
 void notes_image_release(struct notes_image *image);
 int notes_image_source(const struct notes_image *image, struct pdf_image_source *source, void **owned);
 
-/* An image from bytes in memory, and an image as a PNG for a drag (picture-file.c, ws189-p003). */
+/* An image from bytes in memory, and an image as a PNG for a drag (picture-file.c). */
 int notes_picture_load_bytes(struct notes_document *document, const unsigned char *data, size_t size, struct notes_image **image);
 int notes_picture_png(const struct notes_image *image, unsigned char **png, size_t *size);
 int notes_image_set_bytes(struct notes_image *image, const struct pdf_image_source *source);
@@ -672,6 +676,7 @@ const char *notes_journal_document_path(const struct notes_journal *journal);
 int notes_journal_add_stroke(struct notes_journal *journal, const struct notes_document *document, size_t page, size_t place, const struct notes_stroke *stroke);
 int notes_journal_remove_stroke(struct notes_journal *journal, const struct notes_document *document, size_t page, uint32_t id);
 int notes_journal_add_page(struct notes_journal *journal, const struct notes_document *document, size_t index);
+int notes_journal_rewrite(struct notes_journal *journal, const struct notes_document *document);
 int notes_journal_remove_page(struct notes_journal *journal, const struct notes_document *document, size_t index);
 int notes_journal_discard(struct notes_journal *journal);
 int notes_journal_put_edit(struct notes_journal *journal, const struct notes_document *document, size_t page, size_t place, const struct notes_edit *edit);

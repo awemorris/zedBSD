@@ -50,7 +50,7 @@
           continue;
         }
         ev = new MESSAGE_EVENT('message', { __proto__: null, data: item.data, ports: item.ports });
-        EVENT_TARGET_DISPATCH(port, ev);
+        fireOwn(port, ev, 'message');
       }
       portFlush(port);
     }, 0);
@@ -198,7 +198,67 @@
     start() { portStart(this); }
     close() { shut(this); }
   }
+  // ---- The picture of a transferred OffscreenCanvas with a placeholder: it goes back over a port its message carried.
+  // The canvas element's end of the pair takes each picture and answers at its page's next frame; the OffscreenCanvas's
+  // end sends the next only after that answer, so that pictures do not pile up and the last one always comes.
+  var CANVAS_PORTS = new SAFE_WEAK_MAP();
+  var PORT_SEND = UNCURRY(MessagePort.prototype.postMessage);
+  // The canvas element's end: a picture is put on the canvas, and the answer follows the page's next frame.
+  function canvasShows(port, canvas) {
+    stateOf(port).sink = {
+      message: function (data) {
+        try { native.canvasPut(canvas, data[2], data[0], data[1], data[3]); } catch (e) { /* the canvas keeps its picture */ }
+        REQUEST_ANIMATION_FRAME(function () { try { PORT_SEND(port, 1); } catch (e) { /* the other end is gone */ } });
+      },
+      failed: function () {},
+      note: function () {}
+    };
+    portStart(port);
+  }
+  // The port an OffscreenCanvas's picture comes back over, to go with its transfer; null for one with no placeholder.
+  function carryCanvas(offscreen) {
+    var kind = native.canvasPlaced(offscreen), entry = WEAK_MAP_GET(CANVAS_PORTS, offscreen), a, b;
+    if (kind === 0) return null;
+    if (entry !== undefined) return entry.port;
+    if (kind !== 1) return null;
+    a = new MessagePort(KEY); b = new MessagePort(KEY);
+    stateOf(a).peer = b; stateOf(b).peer = a;
+    canvasShows(a, native.canvasElement(offscreen));
+    // Kept until the transfer goes through, so that a message that fails leaves the pair for the next.
+    WEAK_MAP_SET(CANVAS_PORTS, offscreen, { port: b, busy: false, again: false });
+    return b;
+  }
+  // An OffscreenCanvas that arrived with its port sends its pictures over it.
+  function adoptCanvas(offscreen, port) {
+    var entry = { port: port, busy: false, again: false };
+    native.canvasAway(offscreen);
+    stateOf(port).sink = {
+      message: function () {
+        entry.busy = false;
+        if (entry.again) { entry.again = false; native.canvasNote(offscreen); }
+      },
+      failed: function () {},
+      note: function () {}
+    };
+    portStart(port);
+    WEAK_MAP_SET(CANVAS_PORTS, offscreen, entry);
+  }
+  // A rendering update's delivery: false when the last picture is not taken yet, so that the browser keeps this one.
+  native.setCanvasHook(function (offscreen) {
+    var entry = WEAK_MAP_GET(CANVAS_PORTS, offscreen), picture;
+    if (entry === undefined) return true;
+    if (entry.busy) { entry.again = true; return false; }
+    picture = native.canvasPicture(offscreen);
+    if (picture === null) return true;
+    try {
+      PORT_SEND(entry.port, picture, picture[2] === null ? [] : [picture[2]]);
+      entry.busy = true;
+    } catch (e) { /* the canvas element is gone */ }
+    return true;
+  });
   native.portHooks({
+    carryCanvas: carryCanvas,
+    adoptCanvas: adoptCanvas,
     kind: function (x) {
       if (!isPort(x)) return 0;
       return stateOf(x).neutered ? 2 : 1;

@@ -34,5 +34,8 @@ void kwl_notify_log_tick(struct kwl_server *server);
 void kwl_notify_log_draw(struct kwl_server *server, struct kwl_list *command);
 int kwl_notify_log_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_notify_log_showing(void);
+void kwl_notify_log_arrived(struct kwl_server *server);
+void kwl_notify_log_show(struct kwl_server *server);
+size_t kwl_notify_log_length(void);
 
 #endif

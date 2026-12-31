@@ -18,6 +18,9 @@ bind/surface.inc is made from two files of bind/ and one it only reads:
                        interface's objects are)
   internal.h           read for the BIND_ names that the R and X rows may use
 
+An M row's script:<group> names the group that implements the member, which may differ from the group of the
+interface's constructor.  An interface no script constructs has the group its members use, when they use one.
+
 Both .tsv files start with a comment that gives the form of their rows.  The output is committed; the
 build does not run this script.  The rules the inputs must keep, each of which this script checks:
 
@@ -33,6 +36,8 @@ build does not run this script.  The rules the inputs must keep, each of which t
      no stub member; one that reads a global's prototype is eager.
   8. The parent of an eager interface that the table holds is eager, and the parents never form a loop.
   9. An interface that can be made with new, a namespace and an interface of existing objects has no stub.
+     An M row's array (the realm's Array.prototype method of the name) is only for the operations entries, keys,
+     values, forEach and @@iterator of an interface whose prototype has a length attribute (a value iterable).
  10. A member named @@iterator or @@asyncIterator or @@unscopables is a symbol-keyed member (@@toStringTag
      is not written: every interface has it).
  11. A local name of an SVG element (a T row) names an interface of the table whose objects exist ("wrap")
@@ -70,8 +75,13 @@ EVENT_SLOTS = 4
 
 # The types bind/surface-event.c converts and gives a default for; an Element or another interface only when nullable.
 EVENT_TYPES = ("SURFACE_IDL_BOOLEAN", "SURFACE_IDL_DOMSTRING", "SURFACE_IDL_USVSTRING", "SURFACE_IDL_UNSIGNED_SHORT",
-               "SURFACE_IDL_TASK_PRIORITY", "SURFACE_IDL_ANY", "SURFACE_IDL_PROMISE")
+               "SURFACE_IDL_TASK_PRIORITY", "SURFACE_IDL_ANY", "SURFACE_IDL_PROMISE", "SURFACE_IDL_AUDIO_BUFFER",
+               "SURFACE_IDL_DOUBLE")
 EVENT_NULLABLE_TYPES = ("SURFACE_IDL_ELEMENT", "SURFACE_IDL_OTHER")
+
+# The double attributes of events whose member of the init is a required one: bind/surface-event.c refuses an init
+# without a double and gives no default for one, so a double of an event is taken only when it is listed here.
+EVENT_REQUIRED_DOUBLES = (("AudioProcessingEvent", "playbackTime"),)
 
 # The bounds of the number of an interface and of a member in the data of a function: the upper and the lower half of an int32.
 INTERFACE_LIMIT = 0x8000
@@ -80,6 +90,9 @@ MEMBER_LIMIT = 0x10000
 # The well-known symbols a member may be keyed by, as the C enumerators name them.
 SYMBOLS = {"iterator": "SURFACE_SYMBOL_ITERATOR", "asyncIterator": "SURFACE_SYMBOL_ASYNC_ITERATOR",
            "unscopables": "SURFACE_SYMBOL_UNSCOPABLES"}
+
+# The operations of a value iterable that are Array.prototype's own (the behavior array).
+ARRAY_OPERATIONS = ("entries", "keys", "values", "forEach", "@@iterator")
 
 # The observed member kinds, as the C enumerators name them: the prototype's (P rows) and the interface object's (S rows).
 PROTOTYPE_KINDS = {"attr": "SURFACE_ATTRIBUTE", "attr-rw": "SURFACE_ATTRIBUTE_WRITABLE", "op": "SURFACE_OPERATION",
@@ -107,6 +120,7 @@ IDL_TYPES = {
     "unrestricted double": "SURFACE_IDL_UNRESTRICTED_DOUBLE", "DOMString": "SURFACE_IDL_DOMSTRING", "USVString": "SURFACE_IDL_USVSTRING",
     "ByteString": "SURFACE_IDL_BYTESTRING", "EventHandlerNonNull": "SURFACE_IDL_EVENT_HANDLER", "any": "SURFACE_IDL_ANY",
     "Element": "SURFACE_IDL_ELEMENT", "TaskPriority": "SURFACE_IDL_TASK_PRIORITY", "Promise<any>": "SURFACE_IDL_PROMISE",
+    "AudioBuffer": "SURFACE_IDL_AUDIO_BUFFER",
 }
 
 # The read-only attributes that have a setter (the attributes with [PutForwards]): the setter assigns the value to the attribute of the
@@ -264,7 +278,7 @@ def read_expose(path):
 
 def parse_behavior(where, text, writable):
     """Returns (behavior, getter, setter, group) of the text of an M row's last field; behavior 'absent' leaves the member out."""
-    if text in ("stub", "absent"):
+    if text in ("stub", "absent", "array"):
         return text, None, None, None
     if text.startswith("script:"):
         group = text[7:]
@@ -280,7 +294,7 @@ def parse_behavior(where, text, writable):
         if len(names) == 1 and writable:
             fail(where, "a writable attribute needs a getter and a setter")
         return "native", names[0], names[1] if len(names) == 2 else None, None
-    fail(where, "the behavior is %r (stub, native:<getter>[,<setter>], script:<group> or absent)" % text)
+    fail(where, "the behavior is %r (stub, array, native:<getter>[,<setter>], script:<group> or absent)" % text)
 
 
 def idl_type(where, text):
@@ -526,6 +540,12 @@ def build(bind_dir):
                 if behavior != "constant":
                     fail(where_member, "a constant has no behavior to give (use absent to leave it out)")
                 behavior_enum = "SURFACE_NATIVE"
+            elif behavior == "array":
+                if static or kind != "op" or member not in ARRAY_OPERATIONS:
+                    fail(where_member, "array is for the operations %s" % ", ".join(ARRAY_OPERATIONS))
+                if not any(mem[0] == "length" and mem[1] != "op" for mem in iface["proto"]):
+                    fail(where_member, "array is for an interface with a length attribute (a value iterable)")
+                behavior_enum = "SURFACE_ARRAY"
             elif behavior == "stub":
                 if static:
                     fail(where_member, "a static member is not a stub (rule 3)")
@@ -545,9 +565,6 @@ def build(bind_dir):
                     natives.add(setter)
             else:
                 behavior_enum = "SURFACE_SCRIPT"
-                if entry["group"] is not None and entry["group"] != group:
-                    fail(where_member, "the interface has two script groups, %s and %s" % (entry["group"], group))
-                entry["group"] = group
             if is_constant:
                 length = 0
                 constant = c_double(where_member, value)
@@ -558,8 +575,14 @@ def build(bind_dir):
             if forward is not None:
                 kind_enum = "SURFACE_ATTRIBUTE_FORWARD"
             idl, nullable = idl_type(where_member, idl_type_text)
-            entry["members"].append((member, kind_enum, behavior_enum, symbol, idl, nullable, length, constant,
+            entry["members"].append((member, kind_enum, behavior_enum, symbol, idl, nullable,
+                                     group if behavior_enum == "SURFACE_SCRIPT" else None, length, constant,
                                      c_string(forward) if forward is not None else "NULL", getter or "NULL", setter or "NULL"))
+
+        # An interface no script constructs has the group its members use, when they use only one.
+        member_groups = {m[6] for m in entry["members"] if m[6] is not None}
+        if entry["group"] is None and len(member_groups) == 1:
+            entry["group"] = member_groups.pop()
 
     # A loop of parents, and an eager interface whose parent is made later.
     for entry in out_interfaces:
@@ -594,6 +617,8 @@ def build(bind_dir):
             idl, nullable = member[4], member[5]
             if idl not in EVENT_TYPES and not (idl in EVENT_NULLABLE_TYPES and nullable):
                 fail("surface-expose.tsv", "%s.%s has a type an event does not handle (rule 12)" % (entry["name"], member[0]))
+            if idl == "SURFACE_IDL_DOUBLE" and (entry["name"], member[0]) not in EVENT_REQUIRED_DOUBLES:
+                fail("surface-expose.tsv", "%s.%s is a double that is not listed as required (rule 12)" % (entry["name"], member[0]))
 
     # The numbers a function keeps (rule 13).
     if len(out_interfaces) > INTERFACE_LIMIT or any(len(entry["members"]) > MEMBER_LIMIT for entry in out_interfaces):
@@ -615,7 +640,8 @@ def build(bind_dir):
         tags.append((local, number_of[iface]))
 
     # The scripts of the groups: a group's source does not name the global object (the page may have changed it).
-    group_names = sorted({e["group"] for e in out_interfaces if e["group"] is not None})
+    group_names = sorted({e["group"] for e in out_interfaces if e["group"] is not None} |
+                         {m[6] for e in out_interfaces for m in e["members"] if m[6] is not None})
     for group in group_names:
         source = os.path.join(bind_dir, "surface-js", group + ".js")
         try:
@@ -677,14 +703,15 @@ def write_inc(interfaces, globals_, number_of, globals_used, group_names, native
     out.append("#define SURFACE_MEMBER_COUNT %d\n" % total)
     out.append("static const struct surface_member surface_members[] = {\n")
     if total == 0:
-        out.append("\t{ NULL, SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL }\n")
+        out.append("\t{ NULL, SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, NULL, NULL }\n")
     for entry in interfaces:
         if not entry["members"]:
             continue
         out.append("\t/* %s */\n" % entry["name"])
-        for member, kind, behavior, symbol, idl, nullable, length, constant, forward, getter, setter in entry["members"]:
-            out.append("\t{ %s, %s, %s, %s, %s, %d, %d, %s, %s, %s, %s },\n" % (c_string(member), kind, behavior, symbol, idl, nullable, length,
-                                                                                constant, forward, getter, setter))
+        for member, kind, behavior, symbol, idl, nullable, group, length, constant, forward, getter, setter in entry["members"]:
+            number = group_names.index(group) + 1 if group is not None else 0
+            out.append("\t{ %s, %s, %s, %s, %s, %d, %d, %d, %s, %s, %s, %s },\n" % (c_string(member), kind, behavior, symbol, idl, nullable,
+                                                                                    number, length, constant, forward, getter, setter))
     out.append("};\n")
 
     # The interfaces, by surface number.

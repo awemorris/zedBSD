@@ -1299,10 +1299,15 @@ install_messages(
 		if (error != 0)
 			return error;
 
-		/* Binds the handler and lets the line through; no message is enabled. */
+		/* Binds the handler; no message is enabled. */
 		error = kern_irq_register(irq, message_interrupt, message);
 		if (error != 0)
 			return error;
+
+		/* Names the line for lsirq. */
+		kern_irq_name(irq, message_interrupt, message, "pcie-msi");
+
+		/* Lets the line through. */
 		kern_irq_unmask(irq);
 	}
 

@@ -78,6 +78,14 @@
  */
 #define FRONT_TICKS_MAX		60U
 
+/*
+ * How long the page's tasks have the script thread to themselves in a round, before the frame that is owed or due: half
+ * as long as the last round took without them (which laid the page out and drew it), within these bounds, in
+ * microseconds.
+ */
+#define FRONT_TURN_MIN_US	4000
+#define FRONT_TURN_MAX_US	25000
+
 /* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
 #define FRONT_IDLE_COLLECT_MS	30
 
@@ -124,7 +132,12 @@ enum front_kind {
 	FRONT_DRAG_LEAVE,
 	FRONT_DRAG_DROP,
 	FRONT_DRAG_END,
-	FRONT_FILES
+	FRONT_FILES,
+	FRONT_RESUBMIT,
+	FRONT_FIND,
+	FRONT_FIND_END,
+	FRONT_FIND_NEXT,
+	FRONT_FIND_SELECT
 };
 
 /* What a notification tells the program. */
@@ -146,7 +159,12 @@ enum front_note_kind {
 	FRONT_NOTE_DRAG_ANSWER,
 	FRONT_NOTE_FILES,
 	FRONT_NOTE_CONTEXT_MENU,
-	FRONT_NOTE_DRAG_START
+	FRONT_NOTE_DRAG_START,
+	FRONT_NOTE_RESUBMIT,
+	FRONT_NOTE_ZOOM,
+	FRONT_NOTE_LIBRARY_ASK,
+	FRONT_NOTE_FIND,
+	FRONT_NOTE_FIND_ASK
 };
 
 /*
@@ -242,6 +260,10 @@ struct front_note {
 	struct browser_clipboard_request *clipboard;
 	struct browser_open_request *open;
 	float caret[4];
+	/* The number of a resubmit question (0: the one asked before no longer holds). */
+	uint64_t id;
+	/* What the search in the page has found. */
+	struct browser_find find;
 };
 
 /*
@@ -372,6 +394,9 @@ struct view_front {
 	int64_t tick_us;
 	int64_t chance_us;
 	unsigned ticks;
+	/* What the last round took without the turn of the page's tasks, and how long that turn is in this one so far (the script thread's). */
+	int64_t round_us;
+	int64_t turn_us;
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
 	int64_t drawn_place_us;
@@ -436,11 +461,17 @@ static void front_authenticate(void *context, struct browser_view *view, const s
 static void front_choose_file(void *context, struct browser_view *view, const struct browser_file_request *request);
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int front_fullscreen(void *context, struct browser_view *view, int on);
+static int front_resubmit(void *context, struct browser_view *view, uint64_t id);
+static int front_resubmit_push(struct browser_view *view, uint64_t id, int number);
 static void front_focus_left(void *context, struct browser_view *view, int backward);
 static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
 static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
-static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits);
+static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
+static void front_zoom(void *context, struct browser_view *view, int step);
+static void front_library_ask(void *context, struct browser_view *view, int what);
+static void front_find_told(void *context, struct browser_view *view, const struct browser_find *found);
+static void front_find_ask(void *context, struct browser_view *view, int step);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -512,6 +543,16 @@ view_front_create(
 		front->inner.choose_file = front_choose_file;
 	if (front->program.context_menu != NULL)
 		front->inner.context_menu = front_context_menu;
+	if (front->program.resubmit != NULL)
+		front->inner.resubmit = front_resubmit;
+	if (front->program.zoom != NULL)
+		front->inner.zoom = front_zoom;
+	if (front->program.library_ask != NULL)
+		front->inner.library_ask = front_library_ask;
+	if (front->program.find_told != NULL)
+		front->inner.find_told = front_find_told;
+	if (front->program.find_ask != NULL)
+		front->inner.find_ask = front_find_ask;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -747,6 +788,7 @@ view_front_go(
 	struct front_item item;
 	int possible;
 	int within;
+	int moves;
 	int error;
 
 	/* A step outside the history the program sees does nothing. */
@@ -761,11 +803,17 @@ view_front_go(
 
 	/*
 	 * A step among the page's own entries leaves the page and what it does;
-	 * one that leaves the document, or a reload, stops its work first.
+	 * one that leaves the document, or a reload, stops its work first.  A
+	 * reload that only asks whether to send a POST again leaves it working.
 	 */
 	shown = view_front_snapshot(view);
-	within = view_reach_within(&shown->reach, steps);
-	if (!within)
+	moves = steps;
+	if (steps == -1)
+		moves = shown->reach.back;
+	else if (steps == 1)
+		moves = shown->reach.forward;
+	within = view_reach_within(&shown->reach, moves);
+	if (!within && (steps != 0 || !shown->resubmits))
 		front_navigation(view_front_of(view));
 	error = front_push(view, &item);
 	if (error != 0)
@@ -839,6 +887,58 @@ view_front_fullscreen(
 	item.kind = FRONT_FULLSCREEN;
 	item.number = state;
 	(void)front_push(view, &item);
+}
+
+/* Queues the answer to a resubmit question, for the script thread. */
+int
+view_front_resubmit_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int again)
+{
+	const struct view_snapshot *shown;
+	int number;
+	int error;
+
+	/* A POST sent again is a navigation, which stops the page's work first as a reload does. */
+	number = 0;
+	shown = view_front_snapshot(view);
+	if (again) {
+		number = 1;
+		if (shown->resubmits)
+			front_navigation(view_front_of(view));
+	}
+
+	/* The entry. */
+	error = front_resubmit_push(view, id, number);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
+}
+
+/* Queues an answer about a resubmit question: 1 to send again, 0 not to, -1 when the program could not ask. */
+static int
+front_resubmit_push(
+	struct browser_view *view,
+	uint64_t id,
+	int number)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry: the question's number and the answer. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_RESUBMIT;
+	item.sequence = id;
+	item.number = number;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
 }
 
 /* Queues a color scheme. */
@@ -1401,6 +1501,90 @@ view_front_focus_field(
 		return error;
 
 	/* Succeeded: the focus is queued. */
+	return 0;
+}
+
+/* Queues the words of a search in the page (browser_view_find); find_told answers. */
+int
+view_front_find(
+	struct browser_view *view,
+	const char *text,
+	unsigned flags)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy of the words. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND;
+	item.number = (int)flags;
+	item.text = front_copy(text);
+	if (item.text == NULL)
+		return ENOMEM;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the search is queued. */
+	return 0;
+}
+
+/* Queues the end of the search in the page. */
+int
+view_front_find_end(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_END;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the end is queued. */
+	return 0;
+}
+
+/* Queues a move to the next place found, or the one before. */
+int
+view_front_find_next(
+	struct browser_view *view,
+	int backward)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_NEXT;
+	item.number = backward;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the move is queued. */
+	return 0;
+}
+
+/* Queues the end of the search with the place marked selected. */
+int
+view_front_find_select(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_SELECT;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is queued. */
 	return 0;
 }
 
@@ -2230,6 +2414,47 @@ view_front_yield_wanted(
 }
 
 /*
+ * Tells, on the script thread, whether the page's tasks that are due go on
+ * running in the round (1), elapsed microseconds after their turn began:
+ * without it a page whose frames each take longer than a present's time
+ * would run one task between two of them.  An iframe's thread that is waited
+ * for ends the turn, and so does an entry in the mailbox once the turn had
+ * its least time.
+ */
+int
+view_front_turn_left(
+	const struct browser_view *view,
+	int64_t elapsed)
+{
+	struct view_front *front;
+	int64_t limit;
+	int ending;
+	int asked;
+
+	/* A view of the caller's thread runs a round for each call. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return 0;
+	front->turn_us = elapsed;
+
+	/* What waits for the thread. */
+	wb_mutex_lock(&front->lock);
+	asked = front->items.count != 0;
+	ending = front->ending;
+	wb_mutex_unlock(&front->lock);
+	if (ending || view_frames_top_waiting(front->frames))
+		return 0;
+
+	/* Half as long as the last round's own work, within the bounds; the least when something was asked for. */
+	limit = asked ? 0 : front->round_us / 2;
+	if (limit < FRONT_TURN_MIN_US)
+		limit = FRONT_TURN_MIN_US;
+	if (limit > FRONT_TURN_MAX_US)
+		limit = FRONT_TURN_MAX_US;
+	return elapsed < limit;
+}
+
+/*
  * Reports how many works the view's pages lent to its style thread and how
  * long they waited for them in all, in nanoseconds (0 and 0 for a view of
  * the caller's thread); any thread may ask.
@@ -2535,6 +2760,7 @@ front_loop(
 	int64_t waited;
 	int64_t opportunity_us;
 	int64_t idle_us;
+	int64_t round_started;
 	double chain_base;
 	double chain_held;
 	int opportunity;
@@ -2586,6 +2812,10 @@ front_loop(
 		ending = front->ending;
 
 		wb_mutex_unlock(&front->lock);
+
+		/* The round's own work is timed without the turn its tasks have. */
+		round_started = wb_stats_now_us();
+		front->turn_us = 0;
 
 		/* How long the thread had nothing to do. */
 		if (front->watch != NULL)
@@ -2728,6 +2958,7 @@ front_loop(
 		changed = view_rendering_checkpoint(front->view);
 		if (changed)
 			front_publish(front);
+		front->round_us = wb_stats_now_us() - round_started - front->turn_us;
 
 		/* Settles any published page lost during this round's processing before the thread may sleep. */
 		view_opener_settle(front->view);
@@ -3065,6 +3296,18 @@ front_execute(
 	case FRONT_TEXT_MODE:
 		error = browser_view_text_mode(view, (unsigned)item->number);
 		break;
+	case FRONT_FIND:
+		error = browser_view_find(view, item->text, (unsigned)item->number);
+		break;
+	case FRONT_FIND_END:
+		error = browser_view_find_end(view);
+		break;
+	case FRONT_FIND_NEXT:
+		error = browser_view_find_next(view, item->number);
+		break;
+	case FRONT_FIND_SELECT:
+		error = browser_view_find_select(view);
+		break;
 	case FRONT_FOCUS_FIELD:
 		/* The focus, and the answer with the field's caret. */
 		note.kind = FRONT_NOTE_FIELD;
@@ -3113,6 +3356,13 @@ front_execute(
 		error = browser_view_files_answer(view, item->sequence, item->paths, item->path_count);
 		if (error == ENOMEM)
 			(void)browser_view_files_answer(view, item->sequence, NULL, 0);
+		break;
+	case FRONT_RESUBMIT:
+		/* The program's answer about sending a POST again (a question over by now takes nothing). */
+		if (item->number < 0)
+			view_resubmit_refuse(view, item->sequence);
+		else
+			error = browser_view_resubmit_answer(view, item->sequence, item->number);
 		break;
 	case FRONT_CLIPBOARD:
 		/* The program's answer about the clipboard (a request given up by now takes nothing). */
@@ -4450,6 +4700,8 @@ front_snapshot_same(
 	/* The numbers. */
 	if (left->history_index != right->history_index || left->history_count != right->history_count)
 		return 0;
+	if (left->visits != right->visits)
+		return 0;
 	order = memcmp(&left->reach, &right->reach, sizeof(left->reach));
 	if (order != 0)
 		return 0;
@@ -4761,6 +5013,30 @@ front_choose_file(
 		(void)browser_view_files_answer(view, request->id, NULL, 0);
 }
 
+/* A reload would send a POST again, or a question of it is over (on the script thread): the program is asked on its thread. */
+static int
+front_resubmit(
+	void *context,
+	struct browser_view *view,
+	uint64_t id)
+{
+	struct front_note note;
+	int error;
+
+	UNUSED_PARAMETER(view);
+
+	/* Queued in order, so that a question's withdrawal follows it. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_RESUBMIT;
+	note.id = id;
+	error = front_note(context, &note);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: browser_view_process tells it. */
+	return 0;
+}
+
 /* Copies a request for a new window, with its strings and body, in one block (freed with free). */
 static struct browser_open_request *
 front_open_copy(
@@ -4816,6 +5092,7 @@ front_open_copy(
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
 	copy->popup = request->popup;
+	copy->background = request->background;
 	copy->width = request->width;
 	copy->height = request->height;
 	return copy;
@@ -4981,7 +5258,8 @@ front_context_menu(
 	struct browser_view *view,
 	float x,
 	float y,
-	unsigned edits)
+	unsigned edits,
+	const char *link)
 {
 	struct front_note note;
 
@@ -4994,7 +5272,83 @@ front_context_menu(
 	note.caret[0] = x;
 	note.caret[1] = y;
 
+	/* The link there, copied (a lack of memory shows the menu without it). */
+	if (link != NULL)
+		note.text = front_copy(link);
+
 	/* A lack of memory shows no menu. */
+	(void)front_note(context, &note);
+}
+
+/* The page asked larger or smaller (on the script thread): the program is told on its thread, each step in its order. */
+static void
+front_zoom(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the page stays as large as it was). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_ZOOM;
+	note.state = step;
+	(void)front_note(context, &note);
+}
+
+/* The person asked for the history or bookmarks (on the script thread): the program is told on its thread. */
+static void
+front_library_ask(
+	void *context,
+	struct browser_view *view,
+	int what)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the key then asks for nothing). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_LIBRARY_ASK;
+	note.state = what;
+	(void)front_note(context, &note);
+}
+
+/* A key asked for the search (on the script thread): the program is asked on its thread, each in its order. */
+static void
+front_find_ask(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The note: how far to go. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FIND_ASK;
+	note.state = step;
+	(void)front_note(context, &note);
+}
+
+/* The search in the page found something (on the script thread): the program is told on its thread, each in its order. */
+static void
+front_find_told(
+	void *context,
+	struct browser_view *view,
+	const struct browser_find *found)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the next report tells the program). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FIND;
+	note.find = *found;
 	(void)front_note(context, &note);
 }
 
@@ -5197,6 +5551,15 @@ front_tell(
 		if (error != 0 && note->state != 0)
 			view_front_fullscreen(view, (int)BROWSER_FULLSCREEN_REFUSED);
 		break;
+	case FRONT_NOTE_RESUBMIT:
+		if (calls->resubmit == NULL)
+			break;
+
+		/* A program that cannot ask is answered for, so that the console says why nothing is sent. */
+		error = calls->resubmit(calls->context, view, note->id);
+		if (error != 0 && note->id != 0)
+			(void)front_resubmit_push(view, note->id, -1);
+		break;
 	case FRONT_NOTE_CLIPBOARD:
 		if (calls->clipboard == NULL)
 			break;
@@ -5233,7 +5596,23 @@ front_tell(
 		break;
 	case FRONT_NOTE_CONTEXT_MENU:
 		if (calls->context_menu != NULL)
-			calls->context_menu(calls->context, view, note->caret[0], note->caret[1], (unsigned)note->state);
+			calls->context_menu(calls->context, view, note->caret[0], note->caret[1], (unsigned)note->state, note->text);
+		break;
+	case FRONT_NOTE_ZOOM:
+		if (calls->zoom != NULL)
+			calls->zoom(calls->context, view, note->state);
+		break;
+	case FRONT_NOTE_LIBRARY_ASK:
+		if (calls->library_ask != NULL)
+			calls->library_ask(calls->context, view, note->state);
+		break;
+	case FRONT_NOTE_FIND:
+		if (calls->find_told != NULL)
+			calls->find_told(calls->context, view, &note->find);
+		break;
+	case FRONT_NOTE_FIND_ASK:
+		if (calls->find_ask != NULL)
+			calls->find_ask(calls->context, view, note->state);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

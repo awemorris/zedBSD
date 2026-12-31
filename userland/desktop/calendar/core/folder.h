@@ -35,6 +35,7 @@ struct ce_file {
 };
 
 int ce_folder_read(const char *folder, int (*each)(void *context, struct ce_file *file), void *context, unsigned *skipped);
+int ce_file_bytes(const char *path, char **bytes, size_t *length);	/* the bytes of a file, NUL after them, the caller's */
 int ce_file_read(const char *path, struct ce_ics **ics);
 int ce_file_write(const char *path, const struct ce_ics *ics);
 int ce_file_save(const char *path, const void *bytes, size_t length);

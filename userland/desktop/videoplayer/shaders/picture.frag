@@ -1,4 +1,4 @@
-// zedBSD Video Player: a decoded YCbCr 4:2:0 picture drawn in RGB (ws236-p011).
+// zedBSD Video Player: a decoded YCbCr 4:2:0 picture drawn in RGB.
 // Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 #version 450
 

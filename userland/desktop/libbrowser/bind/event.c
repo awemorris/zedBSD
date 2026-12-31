@@ -21,6 +21,7 @@
  */
 
 #include "bind/internal.h"
+#include "bind/surface.h"
 #include "base/os-time.h"
 
 #include <errno.h>
@@ -44,6 +45,10 @@
 #define EVENT_INVOKE_CAPTURE	0x1U
 #define EVENT_INVOKE_BUBBLE	0x2U
 
+/* The DOM's numbers of a mouse's Back and Forward buttons. */
+#define EVENT_BUTTON_BACK	3
+#define EVENT_BUTTON_FORWARD	4
+
 /*
  * An event type, and the legacy type whose listeners its trusted event runs
  * on a target that has none of its own.
@@ -60,7 +65,10 @@ static void listeners_finalize_native(struct vm_heap *heap, struct vm_native *na
 #else
 static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
-static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
+static void event_window_mark(struct bind_window *window, int activates, int touches);
+static void event_window_press(struct bind_window *window, int button);
+static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int counted, int *canceled);
+static int event_plain_input(const struct bind_event *event);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
 static int event_popover_activate(struct dom_element *invoker);
@@ -395,10 +403,12 @@ static int event_error_this(struct vm_realm *realm, vm_value receiver, struct bi
 static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int event_take_ui_init(struct vm_realm *realm, vm_value init, struct bind_event *event);
+static int event_stops_at_disabled(const struct bind_event *event);
 static int event_build_path(struct bind_window *window, vm_value target, const struct bind_event *event, struct vm_object *path, int *empty);
 static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
 static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
 static int event_path_closed(const struct bind_event *event, uint32_t index);
+static int event_form_stops(const struct bind_event *event, vm_value current);
 static int event_invoke(struct vm_cover cover, struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
 static int event_legacy_type(struct bind_window *window, vm_value current, const struct bind_event *event, struct vm_string **type);
 static int event_call_listener(struct vm_cover cover, struct bind_window *window, vm_value callback, struct vm_realm *incumbent, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
@@ -598,6 +608,22 @@ bind_event_create(
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
+/* Hides a shown popover whose popover attribute says another kind now, or is gone. */
+int
+bind_popover_changed(
+	struct dom_element *element)
+{
+	int status;
+
+	/* The prelude knows the kind it was shown as. */
+	status = event_button_call(element, VM_VALUE_FALSE, VM_VALUE_UNDEFINED);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the popover is hidden, or stays. */
+	return 0;
+}
+
 /*
  * Finds the button a click at a target activates for its popover: the
  * nearest HTML button or input in the path of the event (the target alone
@@ -706,8 +732,9 @@ event_image_clicked(
 
 /*
  * Calls the prelude's function that submits forms with no form, a clicked
- * button and two values (null: the button's popover; else the place an image
- * button was clicked at).  The caller keeps the button alive.
+ * button and two values (null: the button's popover; false: button is a
+ * popover whose attribute changed; else the place an image button was clicked
+ * at).  The caller keeps the button alive.
  */
 static int
 event_button_call(
@@ -795,12 +822,18 @@ bind_dispatch_covered(
 	void *unit;
 	double client_x;
 	double client_y;
+	int counted;
+	int plain;
 	int status;
 
-	/* performance.eventCounts counts what the browser fires. */
+	/* performance.eventCounts counts what the browser fires (an input only when it is an InputEvent). */
 	event = bind_event_of(event_value);
-	if (event != NULL && event->trusted)
-		bind_performance_count_event(window, event->type);
+	counted = -1;
+	if (event != NULL && event->trusted) {
+		plain = event_plain_input(event);
+		if (!plain)
+			counted = bind_performance_count_event(window, event->type);
+	}
 
 	/* The button a click activates, chosen before the listeners run and kept through them, and where the click is. */
 	heap = window->realm->heap;
@@ -817,7 +850,7 @@ bind_dispatch_covered(
 
 	/* The dispatch is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = event_dispatch_run(cover, window, target, event_value, canceled);
+	status = event_dispatch_run(cover, window, target, event_value, counted, canceled);
 	if (status == 0 && invoker != NULL && !*canceled && invoker->tag == DOM_TAG_INPUT && dom_input_type(invoker) == DOM_INPUT_IMAGE)
 		status = event_image_clicked(invoker, client_x, client_y);
 	if (status == 0 && invoker != NULL && !*canceled)
@@ -832,6 +865,35 @@ bind_dispatch_covered(
 
 	/* Succeeded: the event is dispatched. */
 	return 0;
+}
+
+/*
+ * Tells whether an event is an input that is not an InputEvent (a checkbox's, a range's, a select's or a file
+ * chooser's): Event Timing and performance.eventCounts measure only the InputEvents of that name, as Chromium does.
+ */
+static int
+event_plain_input(
+	const struct bind_event *event)
+{
+	const struct surface_interface *interface;
+	int named;
+	int differs;
+
+	/* Another type is not one. */
+	named = vm_string_equal_ascii(event->type, "input");
+	if (!named)
+		return 0;
+
+	/* An event of no interface of the surface table is a plain Event (or one of the engine's own), not an InputEvent. */
+	if (event->surface_interface == 0U)
+		return 1;
+	interface = bind_surface_entry(event->surface_interface - 1U);
+	if (interface == NULL)
+		return 1;
+	differs = strcmp(interface->name, "InputEvent");
+
+	/* Succeeded: whether its interface is another one. */
+	return differs != 0;
 }
 
 /* Tells whether the item of a path is a target of the event: the first, or one whose target differs from the one below it (a host). */
@@ -854,9 +916,15 @@ event_dispatch_run(
 	struct bind_window *window,
 	vm_value target,
 	vm_value event_value,
+	int counted,
 	int *canceled)
 {
 	struct bind_event *event;
+	double processing_start;
+	uint64_t interaction;
+	uint64_t released_interaction;
+	uint32_t held;
+	uint32_t released;
 	vm_value path;
 	vm_value targets;
 	vm_value relateds;
@@ -871,6 +939,7 @@ event_dispatch_run(
 	unsigned root_index;
 	int at_target;
 	int empty;
+	int stopped;
 	struct vm_object *made;
 	size_t mark;
 	int status;
@@ -955,6 +1024,20 @@ event_dispatch_run(
 		vm_heap_barrier(window->realm->heap, &event->cell, vm_object_of(path));
 	}
 
+	/*
+	 * Event Timing: the interaction of a counted event is decided before its listeners run (which may decide a held
+	 * pointerdown's), then when they start.
+	 */
+	processing_start = 0.0;
+	interaction = 0U;
+	held = 0U;
+	if (status == 0 && counted >= 0) {
+		interaction = bind_interaction_event(window, counted, event, &held, &released, &released_interaction);
+		if (released != 0U)
+			bind_performance_event_released(window, released, released_interaction);
+		processing_start = bind_window_current_time(window);
+	}
+
 	/* The capture phase, from the top down; the target and a host are at their target. */
 	index = 0;
 	if (status == 0 && !empty)
@@ -979,6 +1062,13 @@ event_dispatch_run(
 		event->related = vm_object_elements(vm_object_now(vm_object_of(relateds)))[index];
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
+
+		/* A form lets no submit or reset of what is inside it through: neither its own listeners nor those above hear it. */
+		stopped = 0;
+		if (!at_target)
+			stopped = event_form_stops(event, vm_object_elements(vm_object_now(vm_object_of(path)))[index]);
+		if (stopped)
+			event->stop = 1;
 		status = event_invoke(cover, window, vm_object_elements(vm_object_now(vm_object_of(path)))[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
 	}
 
@@ -1017,6 +1107,10 @@ event_dispatch_run(
 		}
 	}
 
+	/* A counted event waits for the next rendering update to become an entry. */
+	if (status == 0 && counted >= 0)
+		bind_performance_event_dispatched(window, counted, event, processing_start, interaction, held);
+
 	/* Every path/event root is removed after dispatch state is reset, including failures. */
 	for (root_index = 0; root_index < 6U; root_index++)
 		vm_heap_remove_root(window->realm->heap, &roots[root_index]);
@@ -1026,6 +1120,39 @@ event_dispatch_run(
 	/* Succeeded: whether it was canceled is reported. */
 	*canceled = event->canceled;
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Tells whether the window has a listener or a handler of an event type. */
+int
+bind_window_listens(
+	struct bind_window *window,
+	const char *type)
+{
+	struct bind_listeners *listeners;
+	const struct bind_listener *listener;
+	vm_value global;
+	size_t index;
+	int same;
+	int status;
+
+	/* The window's listeners, when it has any. */
+	global = vm_value_cell(window->realm->global);
+	status = bind_listeners_of(window, global, 0, &listeners);
+	if (status != 0 || listeners == NULL)
+		return 0;
+
+	/* A handler set to null is kept inactive and does not count. */
+	for (index = 0; index < listeners->count; index++) {
+		listener = &listeners->items[index];
+		if (listener->inactive)
+			continue;
+		same = vm_string_equal_ascii(listener->type, type);
+		if (same)
+			return 1;
+	}
+
+	/* Succeeded: nothing would hear the event. */
+	return 0;
 }
 
 /*
@@ -1548,7 +1675,7 @@ bind_event_skip(
 		return 0;
 
 	/* It counts as fired. */
-	bind_performance_count_event(window, name);
+	(void)bind_performance_count_event(window, name);
 	return 1;
 }
 
@@ -1703,21 +1830,87 @@ void
 bind_window_activate(
 	struct bind_window *window)
 {
+	/* The activation, and the history's touch with it. */
+	event_window_mark(window, 1, 1);
+}
+
+/* Records the activation alone: a press that does not count as the user touching the document. */
+void
+bind_window_activate_untouched(
+	struct bind_window *window)
+{
+	/* The activation only. */
+	event_window_mark(window, 1, 0);
+}
+
+/*
+ * Records that the user touched a window's document: it and each ancestor of this agent have now been touched.
+ */
+void
+bind_window_history_touch(
+	struct bind_window *window)
+{
+	/* The touch only. */
+	event_window_mark(window, 0, 1);
+}
+
+/* Tells whether the user touched the window's document or a frame in it. */
+int
+bind_window_history_touched(
+	const struct bind_window *window)
+{
+	/* What bind_window_history_touch recorded. */
+	return window->history_touched;
+}
+
+/* Tells whether a mouse button's press is the user touching the document: the Back and Forward buttons are not. */
+int
+bind_button_touches_history(
+	int button)
+{
+	/* The program's history takes those two itself. */
+	return button != EVENT_BUTTON_BACK && button != EVENT_BUTTON_FORWARD;
+}
+
+/* Records a mouse button's press on a window: an activation, and the history's touch but for the history's own buttons. */
+static void
+event_window_press(
+	struct bind_window *window,
+	int button)
+{
+	int touches;
+
+	/* The history's own buttons leave the document untouched. */
+	touches = bind_button_touches_history(button);
+	event_window_mark(window, 1, touches);
+}
+
+/* Marks a window, then each ancestor of it this agent holds, with a user's activation (activates) and with the history's touch (touches). */
+static void
+event_window_mark(
+	struct bind_window *window,
+	int activates,
+	int touches)
+{
 	struct bind_window *parent;
 	uint64_t now;
 	int depth;
 
 	/* The window, then its ancestors as far as this agent holds them. */
 	now = wb_os_monotonic_ns();
-	window->activated = 1;
-	window->activation_ns = now;
-	for (depth = 0; depth < 64 && window->parent_global != NULL; depth++) {
+	for (depth = 0; depth <= 64; depth++) {
+		if (activates) {
+			window->activated = 1;
+			window->activation_ns = now;
+		}
+		if (touches)
+			window->history_touched = 1;
+		if (window->parent_global == NULL)
+			break;
 		if (bind_window_of_global(window->realm, vm_value_cell(window->parent_global), &parent) != 0)
 			break;
 		if (parent == NULL || parent == window)
 			break;
-		parent->activated = 1;
-		parent->activation_ns = now;
 		window = parent;
 	}
 }
@@ -1785,7 +1978,7 @@ bind_fire_mouse_event_covered(
 
 	/* A press is the user's activation. */
 	if (strcmp(type, "mousedown") == 0)
-		bind_window_activate(window);
+		event_window_press(window, mouse->button);
 
 	/* A MouseEvent at the pointer's place. */
 	status = event_fire_covered(cover, window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, mouse, VM_VALUE_NULL, canceled);
@@ -1849,7 +2042,7 @@ bind_fire_mouse_event_ex_covered(
 
 	/* A press is the user's activation. */
 	if (strcmp(type, "mousedown") == 0)
-		bind_window_activate(window);
+		event_window_press(window, mouse->button);
 
 	/* A MouseEvent at the pointer's place. */
 	status = event_fire_covered(cover, window, target, BIND_MOUSE_EVENT, type, flags, mouse, related_value, canceled);
@@ -5852,12 +6045,26 @@ event_message_ports(
 	return 0;
 }
 
+/* Tells whether an event is one of the user's mouse that a disabled form control does not hear, nor what is around it. */
+static int
+event_stops_at_disabled(
+	const struct bind_event *event)
+{
+	/* Only a trusted mouse event of these types ends below a disabled control. */
+	if (!event->trusted || (event->interface != BIND_MOUSE_EVENT && event->interface != BIND_POINTER_EVENT))
+		return 0;
+	return vm_string_equal_ascii(event->type, "mousedown") ||
+	    vm_string_equal_ascii(event->type, "mouseup") ||
+	    vm_string_equal_ascii(event->type, "click") ||
+	    vm_string_equal_ascii(event->type, "dblclick");
+}
+
 /*
  * Builds an event's path: the target, its ancestors (the slot of a node assigned to one, the host of a
  * shadow root for an event that is composed), and the window above a document (not for load).  An event
  * whose relatedTarget is the same as the target seen from the target's tree has no path to run
  * (*empty is set); a path stops below the node that is the relatedTarget seen from where it crosses
- * out of a shadow tree.
+ * out of a shadow tree, and the user's press, release or click stops below a disabled form control.
  */
 static int
 event_build_path(
@@ -5875,6 +6082,7 @@ event_build_path(
 	struct dom_node *parent;
 	uint32_t length;
 	int is_load;
+	int stops;
 	vm_value path_value;
 	size_t mark;
 	int status;
@@ -5903,8 +6111,13 @@ event_build_path(
 		return vm_pin_return(window->realm->heap, mark, 0);
 	}
 
-	/* The ancestors, nearest first. */
+	/* A submit's button ends the path as the source of the other events does: the submit stays in the button's tree. */
 	source = bind_surface_event_source(event);
+	if (source == NULL)
+		source = bind_node_of(event->submitter);
+
+	/* The ancestors, nearest first. */
+	stops = event_stops_at_disabled(event);
 	node = origin;
 	current = origin;
 	length = 1;
@@ -5917,6 +6130,13 @@ event_build_path(
 				break;
 			current = parent;
 		}
+
+		/* A disabled form control and what is around it do not hear the user's press, release or click (a fieldset does). */
+		if (stops &&
+		    parent->type == DOM_ELEMENT &&
+		    ((const struct dom_element *)parent)->tag != DOM_TAG_FIELDSET &&
+		    dom_element_disabled((const struct dom_element *)parent))
+			break;
 		status = bind_array_push_node(window, vm_object_of(path_value), parent);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
@@ -6188,6 +6408,40 @@ event_legacy_type(
 	if (!own && older)
 		*type = legacy;
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Tells whether a target the event bubbles to is a form that ends its way up: a submit or a reset, whoever made
+ * it, belongs to the form it was sent to and not to one around that form, as other browsers have it.
+ */
+static int
+event_form_stops(
+	const struct bind_event *event,
+	vm_value current)
+{
+	const struct dom_node *node;
+	int is_form;
+	int is_submit;
+	int is_reset;
+
+	/* Only an HTML form does. */
+	node = bind_node_of(current);
+	if (node == NULL)
+		return 0;
+	is_form = dom_element_is(node, DOM_NS_HTML, DOM_TAG_FORM);
+	if (!is_form)
+		return 0;
+
+	/* And only to the two events of a form. */
+	is_submit = vm_string_equal_ascii(event->type, "submit");
+	if (is_submit)
+		return 1;
+	is_reset = vm_string_equal_ascii(event->type, "reset");
+	if (is_reset)
+		return 1;
+
+	/* Any other event goes on. */
+	return 0;
 }
 
 /* Runs the listeners of one target of the path, of the kinds a phase invokes (handlers are of the bubble kind). */

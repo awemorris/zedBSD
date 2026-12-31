@@ -1,0 +1,25 @@
+#version 450
+// Stage 3: atomicAdd on eight storage buffers at once, each with its own value.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) buffer B0 { uint b0[]; };
+layout(std430, set = 0, binding = 1) buffer B1 { uint b1[]; };
+layout(std430, set = 0, binding = 2) buffer B2 { uint b2[]; };
+layout(std430, set = 0, binding = 3) buffer B3 { uint b3[]; };
+layout(std430, set = 0, binding = 4) buffer B4 { uint b4[]; };
+layout(std430, set = 0, binding = 5) buffer B5 { uint b5[]; };
+layout(std430, set = 0, binding = 6) buffer B6 { uint b6[]; };
+layout(std430, set = 0, binding = 7) buffer B7 { uint b7[]; };
+void main()
+{
+	uint i = gl_GlobalInvocationID.x;
+	uint w = i % 4u;
+	atomicAdd(b0[w], 1u * (i + 1u));
+	atomicAdd(b1[w], 2u * (i + 1u));
+	atomicAdd(b2[w], 3u * (i + 1u));
+	atomicAdd(b3[w], 4u * (i + 1u));
+	atomicAdd(b4[w], 5u * (i + 1u));
+	atomicAdd(b5[w], 6u * (i + 1u));
+	atomicAdd(b6[w], 7u * (i + 1u));
+	atomicAdd(b7[w], 8u * (i + 1u));
+}

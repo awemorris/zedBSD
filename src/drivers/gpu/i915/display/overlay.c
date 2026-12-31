@@ -1445,12 +1445,12 @@ i915_overlay_log(
 
 	/* A hidden picture says little. */
 	if (!request->shown) {
-		kern_logf("i915: resident display: overlay %s: hidden (update %u)\n", what, overlay->updates);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: overlay %s: hidden (update %u)\n", what, overlay->updates);
 		return;
 	}
 
 	/* Succeeded: the picture and the plan. */
-	kern_logf("i915: resident display: overlay %s: %ux%u %s pitch %u src %ux%u+%u+%u dst %ux%u+%u+%u %s | cdclk need %u kHz, %u MB/s, ranges %u..%u %u..%u %u..%u (update %u, evictions %u)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: overlay %s: %ux%u %s pitch %u src %ux%u+%u+%u dst %ux%u+%u+%u %s | cdclk need %u kHz, %u MB/s, ranges %u..%u %u..%u %u..%u (update %u, evictions %u)\n",
 	    what,
 	    request->width,
 	    request->height,

@@ -32,6 +32,7 @@
 #include "js/builtin.h"
 
 #include <errno.h>
+#include <float.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,7 +88,9 @@ static int surface_group_add_native(struct vm_realm *realm, struct vm_object *ho
 static int surface_group_native_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_exception(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_tokens(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int surface_group_native_internals(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_lower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int surface_group_native_append(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_tokens_array(struct vm_realm *realm, const struct wb_units *source, const struct css_token *tokens, size_t count, vm_value *result);
 static int surface_group_token_fields(struct vm_realm *realm, const struct wb_units *source, const struct css_token *token, struct vm_object *array, uint32_t first);
@@ -101,7 +104,9 @@ static const struct bind_group_native surface_group_common[] = {
 	{ "domException", 2, surface_group_native_exception },
 	{ "tokens", 1, surface_group_native_tokens },
 	{ "lower", 1, surface_group_native_lower },
+	{ "append", 2, surface_group_native_append },
 	{ "brand", 2, surface_group_native_brand },
+	{ "internals", 1, surface_group_native_internals },
 	{ NULL, 0, NULL }
 };
 
@@ -119,6 +124,7 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 	{ "RangeError", JS_PRIMORDIAL_RANGE_ERROR },
 	{ "symbolIterator", JS_PRIMORDIAL_SYMBOL_ITERATOR },
 	{ "symbolToStringTag", JS_PRIMORDIAL_SYMBOL_TO_STRING_TAG },
+	{ "iteratorPrototype", JS_PRIMORDIAL_ITERATOR_PROTOTYPE },
 	{ "Proxy", JS_PRIMORDIAL_PROXY },
 	{ "reflectGet", JS_PRIMORDIAL_REFLECT_GET },
 	{ "reflectSet", JS_PRIMORDIAL_REFLECT_SET },
@@ -136,7 +142,13 @@ static const struct surface_group_natives surface_group_lists[] = {
 	{ "locks", bind_lock_group_natives },
 	{ "scheduler", bind_scheduler_group_natives },
 	{ "streams-bytes", bind_streams_group_natives },
-	{ "trusted-types", bind_trusted_natives }
+	{ "trusted-types", bind_trusted_natives },
+	{ "typed-om", bind_typed_om_natives },
+	{ "typed-om-map", bind_typed_om_map_natives },
+	{ "typed-om-reify", bind_typed_om_reify_natives },
+	{ "typed-om-style", bind_typed_om_style_natives },
+	{ "url-pattern", bind_url_pattern_natives },
+	{ "web-audio", bind_web_audio_natives }
 };
 
 /*
@@ -686,9 +698,9 @@ surface_group_forward(
 	vm_pin_local(realm->heap, &function);
 	vm_pin_argument(realm->heap, &this_value);
 
-	/* The group and the member's function in it. */
+	/* The group that implements the member, which need not be the constructor's, and the member's function in it. */
 	group = NULL;
-	error = bind_surface_group(window, entry->group, &group);
+	error = bind_surface_group(window, member->group, &group);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	function = VM_VALUE_UNDEFINED;
@@ -1270,6 +1282,12 @@ surface_group_token_fields(
 	name_length = 0;
 	if (kind == SURFACE_TOKEN_NUMBER || kind == SURFACE_TOKEN_PERCENTAGE || kind == SURFACE_TOKEN_DIMENSION)
 		number = token->number;
+
+	/* A number past a float's largest reads as it, as in the other browsers. */
+	if (number > (double)FLT_MAX)
+		number = (double)FLT_MAX;
+	if (number < -(double)FLT_MAX)
+		number = -(double)FLT_MAX;
 	if (kind == SURFACE_TOKEN_IDENT || kind == SURFACE_TOKEN_FUNCTION || kind == SURFACE_TOKEN_DIMENSION) {
 		name = token->text;
 		name_length = token->length;
@@ -1360,6 +1378,63 @@ surface_group_string(
 	return 0;
 }
 
+/*
+ * internals(name): the functions another group keeps for the groups built on
+ * it, evaluating that group when the window has not yet.
+ */
+static int
+surface_group_native_internals(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object *object;
+	const struct vm_string *string;
+	const char *name;
+	vm_value given;
+	unsigned group;
+	int status;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The name, a string the script writes. */
+	given = js_argument(args, count, 0);
+	if (!vm_value_is_string(given))
+		return EINVAL;
+	string = (const struct vm_string *)vm_value_as_cell(given);
+
+	/* A window that has let its table go has no groups. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The group of the name. */
+	for (group = 1U; (name = bind_surface_group_name(group)) != NULL; group++) {
+		if (vm_string_equal_ascii(string, name))
+			break;
+	}
+	if (name == NULL)
+		return EINVAL;
+	object = NULL;
+	error = bind_surface_group(window, group, &object);
+	if (error != 0)
+		return error;
+
+	/* What it keeps for the others. */
+	error = surface_group_own(realm, object, "internals", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the group's functions. */
+	return 0;
+}
+
 /* lower(text): a string with its ASCII letters in lower case. */
 static int
 surface_group_native_lower(
@@ -1400,6 +1475,41 @@ surface_group_native_lower(
 		return error;
 
 	/* Succeeded: the string. */
+	return 0;
+}
+
+/* append(list, value): value as an own property at the end of the array list, past any setter a page put on Array.prototype. */
+static int
+surface_group_native_append(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *list;
+	vm_value given;
+	vm_value value;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The list, an array of the script's own. */
+	given = js_argument(args, count, 0);
+	if (!vm_value_is_object(given))
+		return EINVAL;
+	list = vm_object_of(given);
+	if ((list->flags & VM_OBJECT_ARRAY) == 0U)
+		return EINVAL;
+
+	/* The value at the end: a list holds far fewer elements than an int32 counts. */
+	value = js_argument(args, count, 1);
+	error = vm_object_define(realm->heap, list, vm_value_int32((int32_t)list->length), value, VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing is given back. */
+	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
 

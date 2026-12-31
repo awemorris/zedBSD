@@ -376,6 +376,8 @@ nsc_obtain_plane(
 	if (src_len == raw_size) {
 		*plane_out = src;
 		*owned_out = NULL;
+
+		/* Succeeded: the input is the plane. */
 		return RDP_OK;
 	}
 

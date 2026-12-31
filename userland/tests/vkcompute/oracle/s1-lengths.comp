@@ -1,0 +1,30 @@
+#version 450
+// Stage 1: eight storage buffers of different lengths; each length() is written into its own buffer and into the last one.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) buffer B0 { uint b0[]; };
+layout(std430, set = 0, binding = 1) buffer B1 { uint b1[]; };
+layout(std430, set = 0, binding = 2) buffer B2 { uint b2[]; };
+layout(std430, set = 0, binding = 3) buffer B3 { uint b3[]; };
+layout(std430, set = 0, binding = 4) buffer B4 { uint b4[]; };
+layout(std430, set = 0, binding = 5) buffer B5 { uint b5[]; };
+layout(std430, set = 0, binding = 6) buffer B6 { uint b6[]; };
+layout(std430, set = 0, binding = 7) buffer Out { uint o[]; };
+void main()
+{
+	b0[0] = uint(b0.length());
+	b1[0] = uint(b1.length());
+	b2[0] = uint(b2.length());
+	b3[0] = uint(b3.length());
+	b4[0] = uint(b4.length());
+	b5[0] = uint(b5.length());
+	b6[0] = uint(b6.length());
+	o[0] = uint(b0.length());
+	o[1] = uint(b1.length());
+	o[2] = uint(b2.length());
+	o[3] = uint(b3.length());
+	o[4] = uint(b4.length());
+	o[5] = uint(b5.length());
+	o[6] = uint(b6.length());
+	o[7] = uint(o.length());
+}

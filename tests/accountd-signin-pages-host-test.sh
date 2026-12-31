@@ -97,11 +97,11 @@ PORT=$(wait_port "$RUN/oauth.port")
 A="$ROOT/userland/desktop/accountd"
 FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
-WORKER="$A/signin.c $A/records.c $A/vault.c $A/key.c $A/worker.c $A/loopback.c $A/authorize.c $A/identity.c $A/apple.c $A/oauth.c $A/https.c $A/provider.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c $ROOT/userland/desktop/mediastorage/json.c"
+WORKER="$A/signin.c $A/records.c $A/vault.c $A/key.c $A/worker.c $A/loopback.c $A/authorize.c $A/identity.c $A/apple.c $A/oauth.c $A/https.c $ROOT/userland/desktop/libonline/tls.c $ROOT/userland/desktop/libonline/http.c $A/provider.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c $ROOT/userland/desktop/mediastorage/json.c"
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "-DAC_TEST_PORT=${PORT}U" "-DAC_TEST_CA=\"$C/ca.pem\"" \
 	"$ROOT/tests/accountd-signin-host-test.c" "$ROOT/tests/accountd-test-table.c" $WORKER \
-	-o "$RUN/accountd-signin-host-test" -lssl -lcrypto
+	-o "$RUN/accountd-signin-host-test" -lssl -lcrypto -pthread
 
 # Runs the browser program in the place of tests/accountd-browser.py: succeeds when it ends well and wrote PAGES_EXPECT.
 cat > "$RUN/browser.py" <<'PY'

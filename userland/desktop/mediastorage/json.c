@@ -73,7 +73,6 @@ mj_read(
 	FILE *input,
 	struct mj_value **value)
 {
-	struct mj_cursor cursor;
 	char *bytes;
 	char *grown;
 	size_t length;
@@ -117,19 +116,48 @@ mj_read(
 	count = (size_t)ferror(input);
 	if (count != 0U && error == 0)
 		error = EIO;
-	if (error == 0) {
-		cursor.at = bytes;
-		cursor.end = bytes + length;
-		cursor.error = 0;
-		*value = json_value(&cursor, 0U);
-		json_space(&cursor);
-		error = cursor.error;
-		if (error == 0 && cursor.at != cursor.end)
-			error = EINVAL;
-	}
+	if (error == 0)
+		error = mj_read_bytes(bytes, length, value);
+
+	/* The document itself is not kept. */
+	free(bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller owns a complete JSON tree. */
+	return 0;
+}
+
+/*
+ * Reads a complete bounded JSON document that is in memory.  No copy of it is
+ * made besides the values of the tree, so a caller that wipes the document and
+ * the tree leaves nothing of it behind.
+ */
+int
+mj_read_bytes(
+	const void *bytes,
+	size_t length,
+	struct mj_value **value)
+{
+	struct mj_cursor cursor;
+	int error;
+
+	/* Nothing is read yet. */
+	*value = NULL;
+	if (length > MJ_BYTES_MAX)
+		return EFBIG;
+
+	/* One value and nothing after it but whitespace. */
+	cursor.at = bytes;
+	cursor.end = cursor.at + length;
+	cursor.error = 0;
+	*value = json_value(&cursor, 0U);
+	json_space(&cursor);
+	error = cursor.error;
+	if (error == 0 && cursor.at != cursor.end)
+		error = EINVAL;
 
 	/* A failed parse must not leave a partially usable document. */
-	free(bytes);
 	if (error != 0) {
 		mj_free(*value);
 		*value = NULL;

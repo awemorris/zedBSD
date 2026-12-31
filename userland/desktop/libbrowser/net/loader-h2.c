@@ -429,6 +429,29 @@ loader_h2_attach(
 }
 
 /*
+ * Reads a held stream on: the credit of what came while it was held goes back, and the link sends it at the next round.
+ * A request on no link, or on a dead one, is left as it is.
+ */
+void
+loader_h2_unpause(
+	struct net_request *request)
+{
+	struct loader_link *link;
+
+	/* A request on no live link. */
+	link = request->link;
+	if (link == NULL || link->dead)
+		return;
+
+	/* The credit, for the link to announce. */
+	if (request->owed != 0) {
+		h2_session_consume(link->session, request->stream, request->owed);
+		request->owed = 0;
+	}
+	link->resume = 1;
+}
+
+/*
  * Takes a request off its link without finishing it: its stream cancelled
  * first when cancel is 1 (the session lets go of its body and returns its
  * credit; no call names it again), off the link's done list, its bytes no
@@ -1259,7 +1282,7 @@ loader_link_settle(
 	/* The credit of the content each open stream took. */
 	loader = link->loader;
 	for (request = loader->requests; request != NULL && !link->dead; request = request->next) {
-		if (request->link != link || request->done_queued || request->owed == 0)
+		if (request->link != link || request->done_queued || request->held || request->owed == 0)
 			continue;
 		h2_session_consume(link->session, request->stream, request->owed);
 		request->owed = 0;
@@ -1624,9 +1647,9 @@ loader_link_priority(
 	if (request->speculative && *urgency < 2U)
 		*urgency = 2;
 
-	/* An image that waits in the background goes after the other images. */
-	if (request->background && request->kind == NET_FETCH_IMAGE)
-		*urgency = 5;
+	/* An image that waits behind the other images goes after them. */
+	if (request->kind == NET_FETCH_IMAGE)
+		*urgency += (unsigned)request->background;
 }
 
 /*

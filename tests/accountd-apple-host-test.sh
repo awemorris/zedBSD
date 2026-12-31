@@ -140,7 +140,7 @@ CLOSED_PORT=$("$PYTHON" -I -c "import socket; s=socket.socket(); s.bind(('127.0.
 A="$ROOT/userland/desktop/accountd"
 FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
-COMMON="$A/https.c $A/provider.c $A/oauth.c $A/authorize.c $A/identity.c $A/loopback.c $A/signin.c $A/apple.c $A/records.c $A/key.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c $ROOT/userland/desktop/mediastorage/json.c"
+COMMON="$A/https.c $ROOT/userland/desktop/libonline/tls.c $ROOT/userland/desktop/libonline/http.c $A/provider.c $A/oauth.c $A/authorize.c $A/identity.c $A/loopback.c $A/signin.c $A/apple.c $A/records.c $A/key.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c $ROOT/userland/desktop/mediastorage/json.c"
 
 # Compile store.c (SO_PEERCRED needs _GNU_SOURCE on host) and test-table.c pinned to the stub ports and CA.
 # shellcheck disable=SC2086
@@ -152,10 +152,10 @@ COMMON="$A/https.c $A/provider.c $A/oauth.c $A/authorize.c $A/identity.c $A/loop
 # Build test-table-linked accountd and the Apple host test binary.
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/keep.c" "$A/worker.c" \
-	"$RUN/test-table.o" "$A/vault.c" $COMMON -o "$RUN/accountd-test" -lssl -lcrypto
+	"$RUN/test-table.o" "$A/vault.c" $COMMON -o "$RUN/accountd-test" -lssl -lcrypto -pthread
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-apple-host-test.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/keep.c" \
-	"$A/privsep.c" "$A/worker.c" "$RUN/test-table.o" "$A/vault.c" $COMMON -o "$RUN/accountd-apple-host-test" -lssl -lcrypto
+	"$A/privsep.c" "$A/worker.c" "$RUN/test-table.o" "$A/vault.c" $COMMON -o "$RUN/accountd-apple-host-test" -lssl -lcrypto -pthread
 
 failed=0
 scenario() {

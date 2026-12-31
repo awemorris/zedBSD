@@ -1009,6 +1009,10 @@ fragments_track(
 	/* The track ID the fragments name the track by (a track without one is named by none). */
 	mf_mp4_track_id(trak, &track->id);
 
+	/* How a picture is turned to be shown. */
+	if (track->info.kind == MEDIA_TRACK_VIDEO)
+		track->info.turn = mf_mp4_track_turn(trak);
+
 	/* The edit list's shift in microseconds (0 without a list); the caller subtracts it from the frames' times. */
 	track->shift_us = 0;
 	found = mf_mp4_edit_shift(trak, movie_timescale, track->timescale, &shift, &end_us);

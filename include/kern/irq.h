@@ -126,6 +126,13 @@ int kern_irq_describe(int irq, kern_irq_handler_t handler, void *argument,
 		      const char *name);
 
 /*
+ * Names the driver of a numbered interrupt it has just registered, for
+ * lsirq.  A registration that is not there is left alone, so a driver need
+ * not check anything.
+ */
+void kern_irq_name(int irq, kern_irq_handler_t handler, void *argument, const char *name);
+
+/*
  * A host bridge's own message interrupt source, owned by the caller from
  * kern_irq_source_add() until after kern_irq_source_remove().  Removal only
  * unlinks the entry under the table lock, so the caller must ensure no more

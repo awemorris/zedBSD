@@ -145,16 +145,17 @@ drv_xe_guc_image_init(
 	}
 
 	image->ready = 1U;
-	kern_logf("xe: GuC %s: release %u.%u.%u, interface %u.%u.%u, %u bytes of code, %u-byte key\n",
-	    family->guc_file,
-	    image->info.major,
-	    image->info.minor,
-	    image->info.patch,
-	    image->info.interface_major,
-	    image->info.interface_minor,
-	    image->info.interface_patch,
-	    (unsigned)image->info.code_bytes,
-	    (unsigned)image->info.rsa_bytes);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: GuC %s: release %u.%u.%u, interface %u.%u.%u, %u bytes of code, %u-byte key\n",
+			family->guc_file,
+			image->info.major,
+			image->info.minor,
+			image->info.patch,
+			image->info.interface_major,
+			image->info.interface_minor,
+			image->info.interface_patch,
+			(unsigned)image->info.code_bytes,
+			(unsigned)image->info.rsa_bytes);
 
 	/* Succeeded: both GTs can load the image. */
 	return 0;
@@ -649,10 +650,11 @@ xe_guc_wopcm(
 				kern_logf("xe: %s GT: HuC: the locked WOPCM split has no room for it; the video engines run without it\n", gt->name);
 		}
 
-		kern_logf("xe: %s GT: WOPCM already locked: GuC at 0x%x, %u KiB\n",
-		    gt->name,
-		    (unsigned)guc->wopcm_base,
-		    (unsigned)(guc->wopcm_bytes / 1024U));
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: %s GT: WOPCM already locked: GuC at 0x%x, %u KiB\n",
+				gt->name,
+				(unsigned)guc->wopcm_base,
+				(unsigned)(guc->wopcm_bytes / 1024U));
 		return 0;
 	}
 
@@ -689,11 +691,12 @@ xe_guc_wopcm(
 	}
 	gt->huc.room = huc_bytes != 0U ? 1U : 0U;
 
-	kern_logf("xe: %s GT: WOPCM split: GuC at 0x%x, %u KiB%s\n",
-	    gt->name,
-	    (unsigned)guc->wopcm_base,
-	    (unsigned)(guc->wopcm_bytes / 1024U),
-	    huc_bytes != 0U ? ", the HuC below it" : "");
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: %s GT: WOPCM split: GuC at 0x%x, %u KiB%s\n",
+			gt->name,
+			(unsigned)guc->wopcm_base,
+			(unsigned)(guc->wopcm_bytes / 1024U),
+			huc_bytes != 0U ? ", the HuC below it" : "");
 
 	/* Succeeded: the split is locked. */
 	return 0;
@@ -927,9 +930,10 @@ xe_guc_check_transport(
 
 	/* A refusal came back through the transport, so the transport works. */
 	if (error == ENXIO) {
-		kern_logf("xe: %s GT: command transport on: the GuC answered (with a refusal); %llu interrupts\n",
-		    gt->name,
-		    (unsigned long long)ct->interrupts);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: %s GT: command transport on: the GuC answered (with a refusal); %llu interrupts\n",
+				gt->name,
+				(unsigned long long)ct->interrupts);
 		return 0;
 	}
 
@@ -942,10 +946,11 @@ xe_guc_check_transport(
 		return error;
 	}
 
-	kern_logf("xe: %s GT: command transport on: hardware configuration of %u bytes; %llu interrupts\n",
-	    gt->name,
-	    (unsigned)size,
-	    (unsigned long long)ct->interrupts);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: %s GT: command transport on: hardware configuration of %u bytes; %llu interrupts\n",
+			gt->name,
+			(unsigned)size,
+			(unsigned long long)ct->interrupts);
 
 	/* Succeeded: the GuC answered through the transport. */
 	return 0;
@@ -1087,10 +1092,11 @@ xe_guc_load(
 	if (error != 0)
 		return error;
 
-	kern_logf("xe: %s GT: GuC %s load ready (status 0x%08x)\n",
-	    gt->name,
-	    minimal ? "minimal" : "full",
-	    (unsigned)gt->guc.status);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: %s GT: GuC %s load ready (status 0x%08x)\n",
+			gt->name,
+			minimal ? "minimal" : "full",
+			(unsigned)gt->guc.status);
 
 	/* Succeeded: the GuC runs. */
 	return 0;
@@ -1323,7 +1329,7 @@ xe_guc_read_hwconfig(
 		return error;
 
 	guc->hwconfig_bytes = size;
-	kern_logf("xe: %s GT: the GuC's hardware configuration table is %u bytes\n", gt->name, (unsigned)size);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: %s GT: the GuC's hardware configuration table is %u bytes\n", gt->name, (unsigned)size);
 
 	/* Succeeded: the table is in the object. */
 	return 0;

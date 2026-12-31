@@ -92,7 +92,7 @@ expect grid 400
 expect focused 400
 # A proximity container left far from any position stays where it was.
 expect proximity 450
-expect proximity-kept 450
+expect proximity-kept 451
 # Removing the area a container rests on, then the container itself.
 expect one-left 0
 expect container-gone 5

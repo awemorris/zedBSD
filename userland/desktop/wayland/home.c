@@ -56,6 +56,7 @@
 #include "touchpad.h"
 #include "activation.h"
 #include "ime.h"
+#include "notify.h"
 #include "language.h"
 #include "home-grid.h"
 
@@ -164,6 +165,7 @@
 #define HOME_ICON		KWL_HOME_ICON
 #define HOME_ICON_RADIUS	18.0f
 #define HOME_LABEL		49
+#define HOME_LABEL_WIDTH	(HOME_CELL_WIDTH - 2)
 
 /* Where an icon without a place is put: far off the output, to the left and up, where nothing draws or hits it. */
 #define HOME_NO_PLACE		100000
@@ -219,6 +221,9 @@
 #define HOME_KEY_RIGHT		106U
 #define HOME_KEY_UP		103U
 #define HOME_KEY_DOWN		108U
+
+/* How many ways the search finds an application, the best 1 (home_rank). */
+#define HOME_RANKS		5U
 
 /* How many evdev codes the character table covers (up to the space bar). */
 #define HOME_KEYS		58U
@@ -289,9 +294,9 @@ static unsigned home_pages = 1U;
 /*
  * Whether the touch pad's gesture Home follows closes it (two fingers
  * swiped down on Home, DOWN2, ws181-p012) rather than opens it (two fingers
- * up from the pad's bottom edge on the desktop or Wiseview, the 2026-10-13
- * user's instruction): set at the gesture's beginning in kwl_home_pad, read
- * by its later phases; the event loop's thread only.
+ * up from the pad's bottom edge on the desktop): set at the gesture's
+ * beginning in kwl_home_pad, read by its later phases; the event loop's
+ * thread only.
  */
 static unsigned home_pad_closing;
 
@@ -343,6 +348,7 @@ static void home_draw_letter(struct kwl_server *server, struct kwl_list *command
 static void home_stage(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height, const float (*under)[4], unsigned under_count);
 static void home_stage_shapes(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height);
 static void home_stage_picture(struct kwl_server *server, struct kwl_list *command);
+static void home_tell_missing(struct kwl_server *server, const char *name);
 static void home_draw_tile(struct kwl_server *server, struct kwl_list *command, float left, float top, float size, const float *color);
 static void home_parse_line(struct home_list *list, char *line);
 static uint32_t home_hex(const char *text);
@@ -355,8 +361,8 @@ static void home_settled_log(struct kwl_server *server, int opened);
 static void home_draw_clock(struct kwl_server *server, struct kwl_list *command, float opacity);
 static void home_clock_texts(char *time_text, size_t time_size, char *date_text, size_t date_size);
 static uint64_t home_hash(uint64_t hash, const void *bytes, size_t length);
-static int home_matches(const struct home_app *app, const char *query);
-static int home_contains(const char *text, const char *query);
+static unsigned home_rank(const struct home_app *app, const char *query);
+static unsigned home_contains(const char *text, const char *query);
 static int home_icon_at(struct kwl_server *server, int32_t x, int32_t y);
 static void home_draw_icon(struct kwl_server *server, struct kwl_list *command, unsigned slot, float opacity, float rise);
 static float home_content(struct kwl_server *server, unsigned order, float progress, float *rise);
@@ -489,49 +495,6 @@ kwl_home_edge_press(
 
 	/* Succeeded: the press is Home's. */
 	return 1;
-}
-
-/*
- * Closes Home at once, without its animation (WS181: the swipe down from
- * the top edge goes from Home straight to Wiseview); the search is
- * forgotten.
- */
-void
-kwl_home_close_now(
-	struct kwl_server *server,
-	const char *via)
-{
-	float progress;
-
-	/* Closed already: nothing to do. */
-	progress = kwl_home_progress(server);
-	if (progress <= 0.0f && server->home_to <= 0.0f)
-		return;
-
-	/* No press of Home's goes on. */
-	server->home_press = 0;
-	server->home_press_moved = 0;
-	server->home_dragging = 0;
-	server->home_page_press = 0;
-	server->home_page_dragging = 0;
-	server->home_page_closing = 0;
-	server->home_page_offset = 0;
-	server->home_rise_press = 0;
-	server->home_rise_dragging = 0;
-
-	/* Settled closed now, without the search. */
-	server->home_query_length = 0U;
-	server->home_query[0] = '\0';
-	server->home_preedit[0] = '\0';
-	server->home = 0.0f;
-	server->home_from = 0.0f;
-	server->home_to = 0.0f;
-	server->home_moving = 0;
-	server->dirty = 1;
-	printf("KWL HOME close via=%s at_ms=%llu\n", via, (unsigned long long)kwl_milliseconds());
-
-	/* The input method serves the applications' text input again (ws090-p022). */
-	kwl_ime_field_changed(server);
 }
 
 /*
@@ -2073,18 +2036,21 @@ home_layout(
 	float position;
 	int32_t x;
 	int32_t y;
-	int found;
+	unsigned found;
+	unsigned rank;
 	int placed;
 
-	/* The applications the search finds (all, without one). */
+	/* The applications the search finds (all, without one), the best found first and otherwise in the list's order. */
 	home_shown_count = 0U;
-	for (index = 0U; index < home_app_count; index++) {
-		/* The plain look has nowhere to show what the "@" commands open. */
-		if (!server->glass && home_apps[index].command[0] == '@')
-			continue;
-		found = home_matches(&home_apps[index], server->home_query);
-		if (found)
-			home_shown[home_shown_count++] = index;
+	for (rank = 1U; rank <= HOME_RANKS; rank++) {
+		for (index = 0U; index < home_app_count; index++) {
+			/* The plain look has nowhere to show what the "@" commands open. */
+			if (!server->glass && home_apps[index].command[0] == '@')
+				continue;
+			found = home_rank(&home_apps[index], server->home_query);
+			if (found == rank)
+				home_shown[home_shown_count++] = index;
+		}
 	}
 
 	/* The grid of the output, and a search's one page of it. */
@@ -2129,62 +2095,99 @@ home_layout(
 	}
 }
 
-/* Tells whether an application is found by the search (an empty search finds all). */
-static int
-home_matches(
+/*
+ * Tells how well the search finds an application: 1 by a name's start (the
+ * name in the desktop's language or the list's), 2 by the start of a word
+ * of a name, 3 by the start of a keyword or of the program's name, 4 inside
+ * a name and HOME_RANKS inside another of them; 0 when it is not found.  An
+ * empty search finds everything alike.
+ */
+static unsigned
+home_rank(
 	const struct home_app *app,
 	const char *query)
 {
-	int found;
+	const char *program;
+	unsigned name;
+	unsigned other;
+	unsigned place;
 
 	/* Nothing typed finds everything. */
 	if (query[0] == '\0')
-		return 1;
+		return 1U;
 
-	/* The name, then the command, then the keywords. */
-	found = home_contains(app->name, query);
-	if (found)
-		return 1;
-	found = home_contains(app->command, query);
-	if (found)
-		return 1;
-	found = home_contains(app->keywords, query);
-	if (found)
-		return 1;
+	/* The names: the one under the icon, and the list's own (English). */
+	name = home_contains(kl_tr(app->name), query);
+	place = home_contains(app->name, query);
+	if (name == 0U || (place != 0U && place < name))
+		name = place;
+	if (name == 1U || name == 2U)
+		return name;
+
+	/* The keywords, and the command from its last directory's end (what is before it is in every command). */
+	other = home_contains(app->keywords, query);
+	program = strrchr(app->command, '/');
+	program = program != NULL ? program + 1 : app->command;
+	place = home_contains(program, query);
+	if (other == 0U || (place != 0U && place < other))
+		other = place;
+	if (other == 1U || other == 2U)
+		return 3U;
+
+	/* Inside a word of a name, then of the others. */
+	if (name != 0U)
+		return 4U;
+	if (other != 0U)
+		return HOME_RANKS;
 
 	/* Not found. */
-	return 0;
+	return 0U;
 }
 
-/* Tells whether a text contains the query, ignoring the case of letters. */
-static int
+/*
+ * Tells where a text has the query, ignoring the case of letters: 1 at its
+ * start, 2 at a word's, 3 elsewhere, the best of them; 0 nowhere.
+ */
+static unsigned
 home_contains(
 	const char *text,
 	const char *query)
 {
 	size_t start;
 	size_t index;
+	unsigned best;
 	char a;
 	char b;
 
 	/* Tries the query at each place of the text. */
+	best = 0U;
 	for (start = 0U; text[start] != '\0'; start++) {
 		for (index = 0U; query[index] != '\0'; index++) {
 			a = text[start + index];
 			b = query[index];
 			if (a >= 'A' && a <= 'Z')
 				a = (char)(a - 'A' + 'a');
+			if (b >= 'A' && b <= 'Z')
+				b = (char)(b - 'A' + 'a');
 			if (a != b)
 				break;
 		}
 
-		/* Every character of the query matched here. */
-		if (query[index] == '\0')
-			return 1;
+		/* Only where every character of the query matched. */
+		if (query[index] != '\0')
+			continue;
+
+		/* At the start nothing is better; a word's start is better than its inside. */
+		if (start == 0U)
+			return 1U;
+		if (text[start - 1U] == ' ')
+			best = 2U;
+		else if (best == 0U)
+			best = 3U;
 	}
 
-	/* No place matches. */
-	return 0;
+	/* The best place, or none. */
+	return best;
 }
 
 /* Returns the application whose icon (or label) is under a point, or -1. */
@@ -2221,6 +2224,7 @@ home_draw_icon(
 {
 	const struct home_app *app;
 	struct kwl_object *running;
+	enum glass_size label_size;
 	const char *label;
 	struct glass_shape shape;
 	float color[4];
@@ -2305,10 +2309,19 @@ home_draw_icon(
 	color[2] = 1.0f;
 	color[3] = HOME_NAME_ALPHA * opacity;
 	label = kl_tr(app->name);
-	width = glass_text_width(server, SIZE_TITLE, label);
-	if (width > HOME_CELL_WIDTH - 8)
-		width = HOME_CELL_WIDTH - 8;
-	glass_draw_text(server, command, SIZE_TITLE, x + (HOME_ICON - width) / 2, y + HOME_ICON + HOME_LABEL, label, HOME_CELL_WIDTH - 8, color);
+
+	/* A name wider than its cell is written smaller, before it is cut. */
+	label_size = SIZE_TITLE;
+	width = glass_text_width(server, label_size, label);
+	if (width > HOME_LABEL_WIDTH) {
+		label_size = SIZE_BAR;
+		width = glass_text_width(server, label_size, label);
+	}
+
+	/* Even so it keeps to the cell. */
+	if (width > HOME_LABEL_WIDTH)
+		width = HOME_LABEL_WIDTH;
+	glass_draw_text(server, command, label_size, x + (HOME_ICON - width) / 2, y + HOME_ICON + HOME_LABEL, label, HOME_LABEL_WIDTH, color);
 
 	/* An application that runs already has a short line under its name, as the bar's current application (BUG-232). */
 	running = home_running_window(server, home_shown[slot]);
@@ -2993,10 +3006,29 @@ kwl_home_open_app(
 		return 0;
 	}
 
-	/* Not in the list (an image without it). */
+	/* Not in the list (an image without it): the user is told, as nothing opens. */
 	*running = 0;
 	printf("KWL HOME open name=%s via=%s error=%d\n", name, via, ENOENT);
+	home_tell_missing(server, name);
 	return ENOENT;
+}
+
+/* Tells with a notification that the application the clock opens is not installed, once while the last such one is not over. */
+static void
+home_tell_missing(
+	struct kwl_server *server,
+	const char *name)
+{
+	static uint32_t told;
+	const struct kwl_notification *last;
+
+	/* One still waiting or on the screen says it already. */
+	last = kwl_notify_find(kwl_notify_model(), told);
+	if (told != 0U && last != NULL && last->where != KWL_NOTIFY_LOGGED)
+		return;
+
+	/* Which application, and that it is not here. */
+	told = kwl_notify_system_post(server, kl_tr(name), kl_tr("This app is not installed."), 0U, NULL);
 }
 
 /*

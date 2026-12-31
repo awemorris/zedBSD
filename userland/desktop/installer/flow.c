@@ -9,15 +9,20 @@
  * The wizard's flow: which screen follows which, what each screen needs
  * before Next is offered (and the one line that says why not), the
  * dialogs that confirm what cannot be undone, and the requests to the
- * helper with what their answers change.  S4's changes are written when
- * their buttons are pressed; everything else is written after S8, by one
- * install request.  The helper's lines arrive here (inst_flow_line) with
- * the request they answer.
+ * helper with what their answers change.  S4 only marks partitions for
+ * deletion and chooses a free space: nothing is written before S8, whose
+ * one install request writes it all.  The helper's lines arrive here
+ * (inst_flow_line) with the request they answer.
+ *
+ * When the computer has a security chip and the disk stays in it, S7b
+ * chooses a Secure PIN: the running system's passkey makes its line, and
+ * S7c may then go without a password, S7d showing a recovery code.
  */
 
 #include "installer.h"
 
 #include "include/kern/os-name.h"
+#include "userland/base/passkey/passkey.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -26,10 +31,11 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The longest login name, display name, password and hostname (admin/plan.h). */
+/* The longest login name, display name, password, PIN and hostname (admin/plan.h). */
 #define FLOW_USER_MAX		32U
 #define FLOW_FULLNAME_MAX	64U
 #define FLOW_PASSWORD_MAX	256U
+#define FLOW_PIN_MAX		6U
 #define FLOW_HOSTNAME_MAX	63U
 
 /* The uid of the image's default user, whom the installation's user replaces. */
@@ -37,8 +43,8 @@
 
 /* The words of the screens, for the log and the tests. */
 static const char *const flow_screen_words[INST_SCREENS] = {
-	"s1-welcome", "s1a-release", "s2-disk", "s3-handling", "s4-edit", "s5-root", "s6-swap", "s7-items", "s7a-user",
-	"s8-confirm", "s9-progress", "s10-failed", "s11-done"
+	"s1-welcome", "s1a-release", "s2-disk", "s3-handling", "s4-free", "s7-items", "s7a-user", "s7b-pin", "s7c-password",
+	"s7d-code", "s8-confirm", "s9-progress", "s10-failed", "s11-done"
 };
 
 static void flow_probe(struct inst_app *app);
@@ -50,34 +56,43 @@ static void flow_download_ended(struct inst_app *app);
 static const char *flow_download_reason(int error);
 static void flow_probe_line(struct inst_app *app, char *line);
 static void flow_probe_read(struct inst_app *app);
-static void flow_edit_line(struct inst_app *app, char *line);
 static void flow_install_line(struct inst_app *app, char *line);
 static void flow_failed(struct inst_app *app, const char *step, int error, const char *text);
 static const struct inst_disk *flow_disk(const struct inst_app *app);
-static uint64_t flow_root_bytes(const struct inst_app *app);
+static uint64_t flow_root_bytes(struct inst_app *app);
 static int flow_disk_text(const struct inst_app *app, const struct inst_disk *disk, char *text, size_t size);
 static void flow_tuple_text(const struct inst_tuple *tuple, char *text, size_t size);
 static int flow_field(char *text, size_t size, size_t *used, const char *word, const char *value);
 static int flow_append(char *text, size_t size, size_t *used, const char *format, ...);
-static void flow_send_edit(struct inst_app *app, const char *request, const char *what);
 static void flow_install(struct inst_app *app);
+static int flow_free_layout(struct inst_app *app, const struct inst_disk *disk, char *request, size_t *used);
 static void flow_record_write(struct inst_app *app, const char *what);
+static void flow_record_free(struct inst_app *app);
+static void flow_room_default(struct inst_app *app);
+static int flow_largest_room(const struct inst_app *app, const struct inst_disk *disk, uint64_t least, struct inst_room *room);
+static void flow_size_set(struct inst_app *app, uint64_t bytes);
+static void flow_size_tenths(uint64_t tenths, char *text, size_t size);
 static void flow_forget_choices(struct inst_app *app);
+static void flow_forget_gone(struct inst_app *app, const struct inst_disk *disk);
 static void flow_forget_passwords(struct inst_app *app);
+static void flow_forget_pin(struct inst_app *app);
+static void flow_pin_start(struct inst_app *app, enum inst_pin_note note);
+static void flow_secure_decide(struct inst_app *app);
+static void flow_secure_make(struct inst_app *app);
+static void flow_secure_line(struct inst_app *app, const char *line);
+static void flow_secure_failed(struct inst_app *app, const char *word);
+static void flow_code_show(struct inst_app *app);
+static int flow_password_refusal(const struct inst_app *app, const char **reason);
 static int flow_name_valid(const char *name);
 static int flow_text_valid(const char *text, size_t most, int colon);
 static int flow_hostname_valid(const char *name);
 static int flow_system_user(const struct inst_app *app, const char *name);
 
 /*
- * The edit's write being answered, described for S10's list (the
- * request's own words).  It is set when a write is sent and kept until
- * the write's answer ends; one write is in flight at a time.
+ * The reason that names the smallest size of a free space: inst_free_size
+ * writes it, and it holds until the next call.
  */
-static char flow_pending_write[INST_MESSAGE_MAX];
-
-/* Whether the write being answered changed the table already (its STATE table line came). */
-static int flow_pending_wrote;
+static char flow_least_reason[INST_MESSAGE_MAX];
 
 /*
  * Starts the wizard: the system's name, the fields' first values and the
@@ -102,8 +117,7 @@ inst_flow_start(
 	kl_field_set_limit(&app->hostname, FLOW_HOSTNAME_MAX);
 	app->password.secret = 1;
 	app->password_again.secret = 1;
-	app->root_password.secret = 1;
-	app->root_password_again.secret = 1;
+	flow_forget_pin(app);
 
 	/* The first screen, and the disks asked for. */
 	inst_show(app, INST_S1);
@@ -122,9 +136,6 @@ inst_flow_line(
 	case INST_JOB_PROBE:
 		flow_probe_line(app, line);
 		break;
-	case INST_JOB_EDIT:
-		flow_edit_line(app, line);
-		break;
 	case INST_JOB_INSTALL:
 		flow_install_line(app, line);
 		break;
@@ -133,6 +144,9 @@ inst_flow_line(
 		break;
 	case INST_JOB_DOWNLOAD:
 		flow_download_line(app, line);
+		break;
+	case INST_JOB_SECURE_PIN:
+		flow_secure_line(app, line);
 		break;
 	default:
 		break;
@@ -144,8 +158,8 @@ inst_flow_line(
 
 /*
  * Takes the end of a request (status 0 when it ended by its own line,
- * else the helper's end): a probe that never ended failed, an edit asks
- * for the disks again, an installation that never ended failed.
+ * else the helper's end): a probe that never ended failed, and an
+ * installation that never ended failed.
  */
 void
 inst_flow_ended(
@@ -182,19 +196,16 @@ inst_flow_ended(
 		return;
 	}
 
-	/* The download: its catalog read, or its failure. */
-	if (job == INST_JOB_DOWNLOAD) {
-		flow_download_ended(app);
+	/* passkey ended without an answer while S7b still waits for one. */
+	if (job == INST_JOB_SECURE_PIN) {
+		if (app->screen == INST_S7B && app->pin_note == INST_PIN_MAKING)
+			flow_secure_failed(app, "internal");
 		return;
 	}
 
-	/* An edit: what it wrote is listed, and the disk is read again. */
-	if (job == INST_JOB_EDIT) {
-		if (flow_pending_wrote || status != 0)
-			flow_record_write(app, flow_pending_write);
-		flow_pending_write[0] = '\0';
-		flow_pending_wrote = 0;
-		flow_probe(app);
+	/* The download: its catalog read, or its failure. */
+	if (job == INST_JOB_DOWNLOAD) {
+		flow_download_ended(app);
 		return;
 	}
 
@@ -212,12 +223,13 @@ inst_next_refusal(
 	struct inst_app *app)
 {
 	const struct inst_disk *disk;
-	const struct inst_part *part;
 	const char *reason;
 	uint64_t needed;
 	uint64_t bytes;
+	unsigned removed;
 	int refused;
 	int firmware;
+	int sized;
 
 	/* The helper's answer comes first. */
 	disk = flow_disk(app);
@@ -256,48 +268,19 @@ inst_next_refusal(
 			return kl_tr("The disk is gone.");
 		if (app->whole < 0)
 			return kl_tr("Choose how to use the disk.");
-		if (app->whole == 0) {
-			reason = inst_chosen_refusal(app, disk);
-			if (reason != NULL)
-				return kl_tr(reason);
-		}
 
-		/* The way of using the disk can go on. */
+		/* The way chosen must be open on this disk. */
+		if (app->whole == 1)
+			reason = inst_whole_refusal(app, disk);
+		else
+			reason = inst_free_refusal(app, disk);
+		if (reason != NULL)
+			return kl_tr(reason);
 		return NULL;
 	case INST_S4:
-		refused = inst_helper_busy(app);
-		if (refused)
-			return kl_tr("Writing to the disk...");
-		if (app->reload_failed)
-			return kl_tr("The new partitions can be used only after a restart.");
-		if (disk == NULL)
-			return kl_tr("The disk is gone.");
-		part = inst_disk_esp(app, disk);
-		if (part == NULL)
-			return kl_tr("The disk needs an EFI system partition: create a partition and one is made.");
-		return NULL;
-	case INST_S5:
-		if (!app->has_root || disk == NULL)
-			return kl_tr("Choose the partition for the system.");
-		part = inst_part_find(&app->probe, &app->root);
-		if (part == NULL)
-			return kl_tr("Choose the partition for the system.");
-		needed = inst_root_needed(app, 1);
-		bytes = inst_part_bytes(disk, part);
-		if (bytes < needed)
-			return kl_tr("The partition is too small for the system.");
-		return NULL;
-	case INST_S6:
-		if (app->has_swap && disk != NULL) {
-			part = inst_part_find(&app->probe, &app->swap);
-			if (part == NULL)
-				return kl_tr("Choose a swap partition, or none.");
-			bytes = inst_part_bytes(disk, part);
-			if (bytes < INST_SWAP_MIN_BYTES)
-				return kl_tr("A swap partition must be 64 MiB or larger.");
-		}
-
-		/* The swap partition is fine, or none is asked for. */
+		sized = inst_free_size(app, &bytes, &reason);
+		if (!sized)
+			return reason;
 		return NULL;
 	case INST_S7:
 		needed = inst_root_needed(app, 0);
@@ -313,9 +296,30 @@ inst_next_refusal(
 		if (refused)
 			return reason;
 		return NULL;
+	case INST_S7B:
+		/* The keys end a typing of the PIN; Next stays faded, with no words. */
+		return "";
+	case INST_S7C:
+		refused = flow_password_refusal(app, &reason);
+		if (refused)
+			return reason;
+		return NULL;
+	case INST_S7D:
+		/* The code is there to be written down; "I Wrote It Down" goes on. */
+		return NULL;
 	case INST_S8:
 		if (app->whole == 1 && !app->erase_agreed)
 			return kl_tr("Agree that everything on the disk is erased.");
+
+		/* A free space: its size still holds, and each partition deleted was agreed. */
+		if (app->whole == 0) {
+			sized = inst_free_size(app, &bytes, &reason);
+			if (!sized)
+				return reason;
+			removed = inst_removed_on(app, disk);
+			if (removed > 0U && !app->erase_agreed)
+				return kl_tr("Agree that the partitions listed are deleted.");
+		}
 		refused = inst_helper_busy(app);
 		if (refused)
 			return kl_tr("Waiting for the installer's helper...");
@@ -371,34 +375,30 @@ inst_next(
 			break;
 		}
 
-		/* The partitions are edited on S4, with a notice the first time. */
+		/* S4 opens with a free space chosen, when one is large enough. */
 		inst_show(app, INST_S4);
-		if (!app->edit_notice_shown) {
-			app->edit_notice_shown = 1;
-			app->dialog = INST_DIALOG_EDIT_NOTICE;
-		}
-
+		flow_room_default(app);
 		break;
 	case INST_S4:
-		inst_show(app, INST_S5);
-		break;
-	case INST_S5:
-		inst_show(app, INST_S6);
-		break;
-	case INST_S6:
-		/* No swap partition is confirmed (a swap file is made instead). */
-		if (!app->has_swap && !app->swap_none) {
-			app->dialog = INST_DIALOG_NO_SWAP;
-			break;
-		}
-
-		/* The swap is settled: goes on to the packages. */
 		inst_show(app, INST_S7);
 		break;
 	case INST_S7:
 		inst_show(app, INST_S7A);
 		break;
 	case INST_S7A:
+		flow_secure_decide(app);
+		flow_pin_start(app, INST_PIN_QUIET);
+		inst_show(app, INST_S7B);
+		break;
+	case INST_S7C:
+		/* Without a password the recovery code comes first. */
+		if (app->no_password) {
+			flow_code_show(app);
+			break;
+		}
+		inst_show(app, INST_S8);
+		break;
+	case INST_S7D:
 		inst_show(app, INST_S8);
 		break;
 	case INST_S8:
@@ -433,23 +433,40 @@ inst_back(
 	case INST_S4:
 		inst_show(app, INST_S3);
 		break;
-	case INST_S5:
-		inst_show(app, INST_S4);
-		break;
-	case INST_S6:
-		inst_show(app, INST_S5);
-		break;
 	case INST_S7:
 		if (app->whole == 1)
 			inst_show(app, INST_S3);
 		else
-			inst_show(app, INST_S6);
+			inst_show(app, INST_S4);
 		break;
 	case INST_S7A:
 		inst_show(app, INST_S7);
 		break;
-	case INST_S8:
+	case INST_S7B:
+		/* Not while the security chip works on the line. */
+		if (app->pin_note == INST_PIN_MAKING)
+			break;
+
+		/* From the second typing to the first; from the first to the user. */
+		if (app->pin_second) {
+			flow_pin_start(app, INST_PIN_QUIET);
+			app->dirty = 1;
+			break;
+		}
 		inst_show(app, INST_S7A);
+		break;
+	case INST_S7C:
+		flow_pin_start(app, INST_PIN_QUIET);
+		inst_show(app, INST_S7B);
+		break;
+	case INST_S7D:
+		inst_show(app, INST_S7C);
+		break;
+	case INST_S8:
+		if (app->no_password)
+			inst_show(app, INST_S7D);
+		else
+			inst_show(app, INST_S7C);
 		break;
 	default:
 		break;
@@ -502,14 +519,13 @@ inst_dialog_answer(
 {
 	enum inst_dialog dialog;
 	int item;
-	int same;
 
 	/* The dialog goes either way. */
 	dialog = app->dialog;
 	app->dialog = INST_DIALOG_NONE;
 	app->dirty = 1;
 	inst_log("DIALOG answer=%d dialog=%d", answer, (int)dialog);
-	if (answer != 0 && dialog != INST_DIALOG_EDIT_NOTICE)
+	if (answer != 0)
 		return;
 
 	/* What the main button does. */
@@ -521,23 +537,7 @@ inst_dialog_answer(
 		inst_show(app, INST_S10);
 		break;
 	case INST_DIALOG_DELETE:
-		inst_edit_delete(app);
-		break;
-	case INST_DIALOG_ERASE_ROOT:
-		app->root = app->pending;
-		app->has_root = 1;
-		same = inst_tuple_same(&app->swap, &app->root);
-		if (app->has_swap && same)
-			app->has_swap = 0;
-		break;
-	case INST_DIALOG_ERASE_SWAP:
-		app->swap = app->pending;
-		app->has_swap = 1;
-		app->swap_none = 0;
-		break;
-	case INST_DIALOG_NO_SWAP:
-		app->swap_none = 1;
-		inst_show(app, INST_S7);
+		inst_part_mark(app, 1);
 		break;
 	case INST_DIALOG_DROP_DESKTOP:
 	case INST_DIALOG_DROP_FIRMWARE:
@@ -561,21 +561,172 @@ inst_dialog_answer(
 	}
 }
 
-/* Deletes the partition selected on S4 (after its dialog). */
+/*
+ * Gives the size of the installation into the free space chosen, in whole
+ * MiB: returns 1 with it, or 0 with why it cannot be, in S4's order of the
+ * reasons.  S4, S7, S8 and the request all take the size from here.
+ */
+int
+inst_free_size(
+	struct inst_app *app,
+	uint64_t *bytes,
+	const char **reason)
+{
+	const struct inst_disk *disk;
+	struct inst_room room;
+	const char *refusal;
+	char least_text[32];
+	uint64_t room_bytes;
+	uint64_t least;
+	uint64_t size;
+	unsigned removed;
+	unsigned kept;
+	int chosen;
+	int error;
+
+	/* The disk. */
+	*bytes = 0;
+	*reason = NULL;
+	disk = flow_disk(app);
+	if (disk == NULL) {
+		*reason = kl_tr("The disk is gone.");
+		return 0;
+	}
+
+	/* The table still allows a free space: a list read again may have found it damaged, with no partition left to see. */
+	refusal = inst_free_refusal(app, disk);
+	if (refusal != NULL) {
+		*reason = kl_tr(refusal);
+		return 0;
+	}
+
+	/* The entries that stay leave room for the three new ones. */
+	removed = inst_removed_on(app, disk);
+	kept = 0U;
+	if (disk->entries > removed)
+		kept = disk->entries - removed;
+	if (kept + INST_NEW_PARTS > INST_ENTRIES_MAX) {
+		*reason = kl_tr("The disk's partition table has no room for three more partitions. Delete a partition.");
+		return 0;
+	}
+
+	/* A free space chosen. */
+	chosen = inst_room_chosen(app, disk, &room);
+	if (!chosen) {
+		*reason = kl_tr("Choose a free space.");
+		return 0;
+	}
+
+	/* The size typed. */
+	error = inst_size_parse(app->room_size.text, &size);
+	if (error != 0) {
+		*reason = kl_tr("Enter a size, such as 100 GiB.");
+		return 0;
+	}
+
+	/* It must fit in the free space. */
+	room_bytes = room.sectors * disk->sector_bytes;
+	if (size > room_bytes) {
+		*reason = kl_tr("The size does not fit in the free space chosen.");
+		return 0;
+	}
+
+	/* It must hold the three partitions; the smallest is told in whole GiB, rounded up. */
+	least = inst_free_least_bytes(app);
+	if (size < least) {
+		(void)snprintf(least_text, sizeof(least_text), "%llu GiB", (unsigned long long)((least + INST_GIB - 1U) / INST_GIB));
+		(void)kl_tr_format(flow_least_reason, sizeof(flow_least_reason), kl_tr("At least {1} is needed. Choose a larger size, or delete a partition."),
+				   least_text, (const char *)NULL);
+		*reason = flow_least_reason;
+		return 0;
+	}
+
+	/* Succeeded: the size may be installed. */
+	*bytes = size;
+	return 1;
+}
+
+/* Chooses a free space on S4, its whole size asked; a partition selected is no longer. */
 void
-inst_edit_delete(
-	struct inst_app *app)
+inst_room_choose(
+	struct inst_app *app,
+	const struct inst_room *room)
+{
+	const struct inst_disk *disk;
+
+	/* The disk the free space is on. */
+	disk = flow_disk(app);
+	if (disk == NULL)
+		return;
+
+	/* The one thing selected is now this free space. */
+	app->room_start = room->start;
+	app->has_room = 1;
+	app->has_selected = 0;
+	flow_size_set(app, room->sectors * disk->sector_bytes);
+	app->dirty = 1;
+	inst_log("ROOM chosen start=%llu sectors=%llu", (unsigned long long)room->start, (unsigned long long)room->sectors);
+}
+
+/*
+ * Puts the size of the free space chosen in the field: all of it, or half
+ * of it in whole MiB (not less than the smallest installation).
+ */
+void
+inst_room_use(
+	struct inst_app *app,
+	int half)
+{
+	const struct inst_disk *disk;
+	struct inst_room room;
+	uint64_t bytes;
+	uint64_t least;
+	int chosen;
+
+	/* The free space chosen. */
+	disk = flow_disk(app);
+	if (disk == NULL)
+		return;
+	chosen = inst_room_chosen(app, disk, &room);
+	if (!chosen)
+		return;
+
+	/* Half of it, but not below the smallest size. */
+	bytes = room.sectors * disk->sector_bytes;
+	if (half) {
+		bytes = bytes / 2U / INST_MIB * INST_MIB;
+		least = inst_free_least_bytes(app);
+		if (bytes < least)
+			bytes = least;
+	}
+
+	/* The field holds it from now. */
+	flow_size_set(app, bytes);
+	app->dirty = 1;
+	inst_log("ROOM size half=%d bytes=%llu", half, (unsigned long long)bytes);
+}
+
+/*
+ * Marks the partition selected for deletion, or takes its mark off; no
+ * disk is written.  The free space is chosen again: where the partition
+ * marked was, or where the chosen one began, or else the largest.
+ */
+void
+inst_part_mark(
+	struct inst_app *app,
+	int removed)
 {
 	const struct inst_disk *disk;
 	const struct inst_part *part;
-	char request[INST_REQUEST_MAX];
-	char what[INST_MESSAGE_MAX];
-	char tuple[160];
-	char size[32];
-	size_t used;
-	int error;
+	struct inst_room room[INST_ROOMS_MAX];
+	unsigned count;
+	unsigned index;
+	unsigned found;
+	unsigned i;
+	int marked;
+	int same;
 
-	/* The disk and the partition, still as the screen showed them. */
+	/* The partition selected, still on the disk. */
 	disk = flow_disk(app);
 	if (disk == NULL || !app->has_selected)
 		return;
@@ -583,169 +734,94 @@ inst_edit_delete(
 	if (part == NULL)
 		return;
 
-	/* The request: the disk, and the partition by its tuple. */
-	used = 0;
-	error = flow_append(request, sizeof(request), &used, "edit delete ");
-	if (error == 0)
-		error = flow_disk_text(app, disk, request + used, sizeof(request) - used);
-	used = strlen(request);
-	flow_tuple_text(&app->selected, tuple, sizeof(tuple));
-	if (error == 0)
-		error = flow_append(request, sizeof(request), &used, " part %s\n", tuple);
-	if (error != 0)
-		return;
+	/* The mark put or taken off. */
+	marked = inst_part_removed(app, part);
+	if (removed && !marked) {
+		if (app->removed_count >= INST_REMOVED_MAX)
+			return;
+		app->removed[app->removed_count] = app->selected;
+		app->removed_count++;
+	} else if (!removed && marked) {
+		for (i = 0; i < app->removed_count; i++) {
+			same = inst_tuple_same(&app->removed[i], &app->selected);
+			if (same)
+				break;
+		}
 
-	/* What S10 lists of it, and the write. */
-	inst_bytes_text(inst_part_bytes(disk, part), size, sizeof(size));
-	(void)snprintf(what, sizeof(what), "%s %u (%s, %s)", kl_tr("Deleted partition"), part->slot, size, inst_type_name(part->type));
-	app->has_selected = 0;
-	flow_send_edit(app, request, what);
+		/* The last mark fills the place left. */
+		app->removed_count--;
+		app->removed[i] = app->removed[app->removed_count];
+	} else {
+		return;
+	}
+
+	/* What is deleted changed, so the agreement to it is asked again. */
+	app->erase_agreed = 0;
+	app->dirty = 1;
+	inst_log("PART mark slot=%u removed=%d", part->slot, removed);
+
+	/* The free space where the partition marked was, or where the chosen one began. */
+	count = inst_rooms(app, disk, room, INST_ROOMS_MAX);
+	found = count;
+	for (i = 0; i < count && found == count; i++) {
+		if (removed) {
+			if (part->start < room[i].start + room[i].sectors && room[i].start < part->start + part->sectors)
+				found = i;
+		} else if (app->room_start >= room[i].start && app->room_start - room[i].start < room[i].sectors) {
+			found = i;
+		}
+	}
+
+	/* A disk with no free space has nothing to choose. */
+	if (count == 0U) {
+		app->has_room = 0;
+		return;
+	}
+
+	/* Else the largest one. */
+	index = found;
+	if (found == count) {
+		index = 0U;
+		for (i = 1; i < count; i++) {
+			if (room[i].sectors > room[index].sectors)
+				index = i;
+		}
+	}
+	inst_room_choose(app, &room[index]);
 }
 
-/* Creates a partition of the size asked on S4 (and an ESP before it when the disk has none). */
+/* Chooses a disk on S2; another one forgets what was chosen for the one before. */
 void
-inst_edit_create(
-	struct inst_app *app)
-{
-	const struct inst_disk *disk;
-	char request[INST_REQUEST_MAX];
-	char what[INST_MESSAGE_MAX];
-	char size[32];
-	uint64_t esp_start;
-	uint64_t start;
-	uint64_t sectors;
-	uint64_t bytes;
-	unsigned long long esp_sectors;
-	size_t used;
-	int with_esp;
-	int error;
-	int is_esp;
-	unsigned i;
-
-	/* The disk and the size. */
-	disk = flow_disk(app);
-	if (disk == NULL)
-		return;
-	error = inst_size_parse(app->create_size.text, &bytes);
-	if (error != 0) {
-		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s", kl_tr("Type a size such as 20 GiB or 512 MiB."));
-		app->edit_failed = 1;
-		app->dirty = 1;
-
-		/* Says in the log why nothing was made. */
-		inst_log("EDIT refused reason=size");
-		return;
-	}
-
-	/* An ESP comes first when the disk has none. */
-	with_esp = 1;
-	for (i = 0; i < disk->part_count; i++) {
-		is_esp = inst_part_esp(&app->probe.part[disk->first_part + i]);
-		if (is_esp)
-			with_esp = 0;
-	}
-
-	/* The place: the first free room it fits in. */
-	error = inst_place(disk, &app->probe, bytes, with_esp, &esp_start, &start, &sectors);
-	if (error != 0 || disk->entries + 1U + (unsigned)with_esp > 16U) {
-		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s", kl_tr("There is no room for a partition of that size."));
-		app->edit_failed = 1;
-		app->dirty = 1;
-
-		/* Says in the log why nothing was made. */
-		inst_log("EDIT refused reason=room");
-		return;
-	}
-
-	/* The request. */
-	used = 0;
-	if (with_esp)
-		error = flow_append(request, sizeof(request), &used, "edit create-with-esp ");
-	else
-		error = flow_append(request, sizeof(request), &used, "edit create ");
-	if (error == 0)
-		error = flow_disk_text(app, disk, request + used, sizeof(request) - used);
-	used = strlen(request);
-	if (error == 0 && with_esp) {
-		esp_sectors = (unsigned long long)(INST_ESP_BYTES / disk->sector_bytes);
-		error = flow_append(request, sizeof(request), &used, " esp %llu %llu", (unsigned long long)esp_start, esp_sectors);
-	}
-
-	/* The new partition's place and size. */
-	if (error == 0)
-		error = flow_append(request, sizeof(request), &used, " new %llu %llu\n", (unsigned long long)start, (unsigned long long)sectors);
-
-	/* A request that did not fit is not sent. */
-	if (error != 0)
-		return;
-
-	/* What S10 lists of it, and the write. */
-	inst_bytes_text(sectors * disk->sector_bytes, size, sizeof(size));
-	if (with_esp)
-		(void)snprintf(what, sizeof(what), "%s (%s) %s", kl_tr("Created a partition"), size, kl_tr("and an EFI system partition of 512 MiB"));
-	else
-		(void)snprintf(what, sizeof(what), "%s (%s)", kl_tr("Created a partition"), size);
-	flow_send_edit(app, request, what);
-}
-
-/* Chooses the root partition on S5: at once for an unassigned one, after a dialog for another. */
-void
-inst_choose_root(
+inst_disk_choose(
 	struct inst_app *app,
-	const struct inst_part *part)
+	uint32_t registration)
 {
-	int unassigned;
-	int same;
-
-	/* A partition made here holds nothing. */
-	unassigned = inst_part_unassigned(part);
-	if (unassigned) {
-		inst_tuple_of(part, &app->root);
-		app->has_root = 1;
-		same = inst_tuple_same(&app->swap, &app->root);
-		if (app->has_swap && same)
-			app->has_swap = 0;
-		app->dirty = 1;
+	/* The same disk keeps its choices. */
+	if (app->disk == registration)
 		return;
-	}
 
-	/* Another's contents are erased: asked first. */
-	inst_tuple_of(part, &app->pending);
-	app->dialog_part = (long)(part - app->probe.part);
-	app->dialog = INST_DIALOG_ERASE_ROOT;
+	/* Another disk starts without them. */
+	flow_forget_choices(app);
+	app->disk = registration;
 	app->dirty = 1;
 }
 
-/* Chooses the swap partition on S6 (NULL for none): as the root is chosen. */
+/*
+ * Chooses S3's way of using the disk.  What was agreed to on S8 was of the
+ * other way; S4's marks stay.
+ */
 void
-inst_choose_swap(
+inst_way_choose(
 	struct inst_app *app,
-	const struct inst_part *part)
+	int whole)
 {
-	int unassigned;
-
-	/* None: a swap file on the root. */
-	if (part == NULL) {
-		app->has_swap = 0;
-		app->swap_none = 1;
-		app->dirty = 1;
+	/* The same way keeps what was agreed. */
+	if (app->whole == whole)
 		return;
-	}
 
-	/* A partition made here holds nothing. */
-	unassigned = inst_part_unassigned(part);
-	if (unassigned) {
-		inst_tuple_of(part, &app->swap);
-		app->has_swap = 1;
-		app->swap_none = 0;
-		app->dirty = 1;
-		return;
-	}
-
-	/* Another's contents are erased: asked first. */
-	inst_tuple_of(part, &app->pending);
-	app->dialog_part = (long)(part - app->probe.part);
-	app->dialog = INST_DIALOG_ERASE_SWAP;
+	/* Another way. */
+	app->erase_agreed = 0;
+	app->whole = whole;
 	app->dirty = 1;
 }
 
@@ -818,13 +894,12 @@ inst_start_over(
 	/* The choices of the screens and of the last attempt. */
 	app->disk = 0;
 	app->whole = -1;
+	app->secure = 0;
 	flow_forget_choices(app);
-	app->create_size_disk = 0;
-	app->edit_message[0] = '\0';
-	app->edit_failed = 0;
 	app->write_count = 0;
 	app->state_count = 0;
 	app->canceled = 0;
+	app->disk_unchanged = 0;
 	app->fail_step[0] = '\0';
 	app->fail_text[0] = '\0';
 	app->stop_asked = 0;
@@ -926,7 +1001,6 @@ inst_user_refusal(
 	const struct inst_app *app,
 	const char **reason)
 {
-	int same;
 	int valid;
 
 	/* The login name. */
@@ -950,6 +1024,98 @@ inst_user_refusal(
 		return 1;
 	}
 
+	/* The hostname. */
+	valid = flow_hostname_valid(app->hostname.text);
+	if (!valid) {
+		*reason = kl_tr("The computer's name takes small letters, digits and -, up to 63.");
+		return 1;
+	}
+
+	/* The answers may be installed. */
+	*reason = NULL;
+	return 0;
+}
+
+/*
+ * Takes a typing of the PIN on S7b.  The first must be four to six digits
+ * and is then typed again; the second must match it, and the password's page
+ * follows -- for a Secure PIN once passkey has made its line.  A typing that
+ * is refused starts again from the first.
+ */
+void
+inst_pin_submit(
+	struct inst_app *app)
+{
+	int valid;
+	int same;
+
+	/* Nothing is taken while the security chip works. */
+	if (app->pin_note == INST_PIN_MAKING)
+		return;
+
+	/* The first typing: its shape, then the second one asked for. */
+	app->dirty = 1;
+	if (!app->pin_second) {
+		valid = passkey_is_pin(app->pin.text);
+		if (!valid) {
+			flow_pin_start(app, INST_PIN_SHAPE);
+			return;
+		}
+		app->pin_second = 1;
+		app->pin_note = INST_PIN_AGAIN;
+		app->pin_focus = 1;
+		return;
+	}
+
+	/* The second typing: the same digits, or both are chosen again. */
+	same = strcmp(app->pin.text, app->pin_again.text);
+	if (same != 0) {
+		flow_pin_start(app, INST_PIN_DIFFER);
+		return;
+	}
+
+	/* A Secure PIN is first made into its line. */
+	if (app->secure) {
+		flow_secure_make(app);
+		return;
+	}
+	app->pin_note = INST_PIN_QUIET;
+	inst_show(app, INST_S7C);
+}
+
+/* Takes "Use a PIN Instead" on a Secure PIN's page: a PIN without the chip, typed from the first. */
+void
+inst_pin_plain(
+	struct inst_app *app)
+{
+	/* Only a Secure PIN's page that does not wait for the chip has it. */
+	if (app->screen != INST_S7B || app->pin_note == INST_PIN_MAKING)
+		return;
+
+	/* No Secure PIN, so a password too; the typings start again. */
+	app->secure = 0;
+	app->no_password = 0;
+	app->pin_word[0] = '\0';
+	flow_pin_start(app, INST_PIN_QUIET);
+	app->dirty = 1;
+	inst_log("PIN plain");
+}
+
+/* Reports whether the password typed twice on S7c is refused (1, with the reason) or may be installed (0). */
+static int
+flow_password_refusal(
+	const struct inst_app *app,
+	const char **reason)
+{
+	int same;
+	int valid;
+
+	/* A Secure PIN without a password asks for none. */
+	if (app->no_password) {
+		*reason = NULL;
+		return 0;
+	}
+
 	/* The user's password, set and typed twice alike. */
 	valid = flow_text_valid(app->password.text, FLOW_PASSWORD_MAX, 1);
 	if (app->password.length == 0U || !valid) {
@@ -964,28 +1130,7 @@ inst_user_refusal(
 		return 1;
 	}
 
-	/* Root's password, set and typed twice alike. */
-	valid = flow_text_valid(app->root_password.text, FLOW_PASSWORD_MAX, 1);
-	if (app->root_password.length == 0U || !valid) {
-		*reason = kl_tr("Type a password for root.");
-		return 1;
-	}
-
-	/* The two entries of root's password. */
-	same = strcmp(app->root_password.text, app->root_password_again.text);
-	if (same != 0) {
-		*reason = kl_tr("Root's two passwords differ.");
-		return 1;
-	}
-
-	/* The hostname. */
-	valid = flow_hostname_valid(app->hostname.text);
-	if (!valid) {
-		*reason = kl_tr("The computer's name takes small letters, digits and -, up to 63.");
-		return 1;
-	}
-
-	/* The answers may be installed. */
+	/* The password may be installed. */
 	*reason = NULL;
 	return 0;
 }
@@ -1264,14 +1409,21 @@ flow_probe_line(
 
 /*
  * Makes a probe's list the one shown, and drops the choices it no longer
- * has: a disk that went, a root or swap partition no longer there.
+ * has: a disk that went, a partition marked or selected, a free space.
  */
 static void
 flow_probe_read(
 	struct inst_app *app)
 {
 	const struct inst_disk *disk;
-	const struct inst_part *part;
+	int was_damaged;
+	int damaged;
+
+	/* Whether the disk chosen was already one whose table cannot be read. */
+	was_damaged = 0;
+	disk = inst_disk_find(&app->probe, app->disk);
+	if (disk != NULL)
+		was_damaged = inst_disk_damaged(disk);
 
 	/* The list. */
 	app->probe = app->incoming;
@@ -1281,94 +1433,23 @@ flow_probe_read(
 	if (app->probe.system_name[0] != '\0')
 		(void)snprintf(app->os_name, sizeof(app->os_name), "%s", app->probe.system_name);
 
-	/* A disk that went, and the partitions that went with it or alone. */
+	/* A disk that went takes the choices made for it; else what went with a partition goes. */
 	disk = inst_disk_find(&app->probe, app->disk);
-	if (disk == NULL)
+	if (disk == NULL) {
 		app->disk = 0;
-	if (app->has_root) {
-		part = inst_part_find(&app->probe, &app->root);
-		if (part == NULL)
-			app->has_root = 0;
-	}
+		flow_forget_choices(app);
+	} else {
+		flow_forget_gone(app, disk);
 
-	/* The swap partition. */
-	if (app->has_swap) {
-		part = inst_part_find(&app->probe, &app->swap);
-		if (part == NULL)
-			app->has_swap = 0;
-	}
-
-	/* The partition selected on S4. */
-	if (app->has_selected) {
-		part = inst_part_find(&app->probe, &app->selected);
-		if (part == NULL)
-			app->has_selected = 0;
+		/* What was agreed to was said before the warning of an unread table. */
+		damaged = inst_disk_damaged(disk);
+		if (damaged && !was_damaged)
+			app->erase_agreed = 0;
 	}
 
 	/* The new list is logged. */
 	inst_log("PROBE read disks=%u parts=%u uefi=%d memory=%llu", app->probe.disk_count, app->probe.part_count, app->probe.uefi,
 		 (unsigned long long)app->probe.memory);
-}
-
-/* Takes a line of an edit's answer. */
-static void
-flow_edit_line(
-	struct inst_app *app,
-	char *line)
-{
-	char *text;
-	int error;
-	int same;
-
-	/* The table written, which S10 lists. */
-	inst_log("EDIT %s", line);
-	same = strncmp(line, "STATE table ", 12U);
-	if (same == 0) {
-		flow_pending_wrote = 1;
-		return;
-	}
-
-	/* A reload of the table that failed. */
-	same = strcmp(line, "STATE reload-failed");
-	if (same == 0) {
-		app->reload_failed = 1;
-		return;
-	}
-
-	/* An ESP left behind. */
-	same = strcmp(line, "STATE created-not-deleted");
-	if (same == 0) {
-		flow_record_write(app, kl_tr("A new EFI system partition and partition could not be removed after the failure."));
-		return;
-	}
-
-	/* Done: the choices of S5 to S8 go (a slot may now name another partition). */
-	same = strcmp(line, "DONE");
-	if (same == 0) {
-		app->edit_message[0] = '\0';
-		app->edit_failed = 0;
-		flow_forget_choices(app);
-		return;
-	}
-
-	/* A failure, said under the buttons. */
-	same = strncmp(line, "FAIL ", 5U);
-	if (same == 0) {
-		text = strchr(line + 5, ' ');
-		error = 0;
-		if (text != NULL)
-			error = (int)strtol(text + 1, &text, 10);
-		if (text == NULL)
-			text = line + 5;
-		while (*text == ' ')
-			text++;
-
-		/* The message says whether the table was already written. */
-		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s: %s (%d)", kl_tr("The disk was not changed"), text, error);
-		if (flow_pending_wrote)
-			(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s: %s (%d)", kl_tr("The change failed after the table was written"), text, error);
-		app->edit_failed = 1;
-	}
 }
 
 /* Takes a line of the installation's answer: its steps, bytes, units, states and end. */
@@ -1413,7 +1494,7 @@ flow_install_line(
 		return;
 	}
 
-	/* What the disk holds: the loader's place, the swap, and the rest for S10. */
+	/* What the disk holds: the loader's place, the boot entry, and the rest for S10. */
 	inst_log("INSTALL %s", line);
 	matched = sscanf(line, "STATE loader %255s", app->loader_path);
 	if (matched == 1)
@@ -1421,9 +1502,19 @@ flow_install_line(
 	matched = sscanf(line, "STATE boot-entry %7s", app->boot_entry);
 	if (matched == 1)
 		return;
-	matched = sscanf(line, "STATE swap %15s", app->swap_kind);
-	if (matched == 1)
+
+	/* The helper's word that nothing was written, not listed; an earlier attempt that may have written overrules it. */
+	same = strcmp(line, "STATE disk unchanged");
+	if (same == 0) {
+		if (!app->may_have_written)
+			app->disk_unchanged = 1;
 		return;
+	}
+
+	/* The writes of a free range, listed once the table is written. */
+	same = strncmp(line, "STATE table written", 19U);
+	if (same == 0 && app->whole == 0)
+		flow_record_free(app);
 	same = strncmp(line, "STATE ", 6U);
 	if (same == 0) {
 		if (app->state_count < INST_STATES_MAX) {
@@ -1474,6 +1565,9 @@ flow_failed(
 	int error,
 	const char *text)
 {
+	int same_check;
+	int same_start;
+
 	/* What failed, and whether it was the cancellation. */
 	app->ended_us = kl_clock_us();
 	app->canceled = 0;
@@ -1485,6 +1579,12 @@ flow_failed(
 	app->fail_errno = error;
 	(void)snprintf(app->fail_text, sizeof(app->fail_text), "%s", text);
 	inst_log("INSTALL failed step=%s errno=%d", step, error);
+
+	/* A failure past the check without the helper's word may have written the disk. */
+	same_check = strcmp(step, "check");
+	same_start = strcmp(step, "start");
+	if (!app->disk_unchanged && same_check != 0 && same_start != 0)
+		app->may_have_written = 1;
 	inst_show(app, INST_S10);
 }
 
@@ -1501,40 +1601,37 @@ flow_disk(
 	return inst_disk_find(&app->probe, app->disk);
 }
 
-/* Gives the room of the root: the partition chosen, or the whole disk's after the ESP and the swap. */
+/* Gives the room of the root: what the ESP and the swap partition leave of the whole disk, or of the size asked of a free space. */
 static uint64_t
 flow_root_bytes(
-	const struct inst_app *app)
+	struct inst_app *app)
 {
 	const struct inst_disk *disk;
-	const struct inst_part *part;
+	const char *reason;
 	uint64_t bytes;
 	uint64_t taken;
+	int sized;
 
 	/* The disk. */
 	disk = flow_disk(app);
 	if (disk == NULL)
 		return 0;
+	taken = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk);
 
-	/* The whole disk's root: what the ESP, the swap and the tables' MiB leave. */
+	/* The whole disk: the tables' MiB come off too. */
 	if (app->whole == 1) {
 		bytes = inst_disk_bytes(disk);
-		taken = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk) + 2U * INST_MIB;
-		if (bytes <= taken)
+		taken += 2U * INST_MIB;
+	} else {
+		sized = inst_free_size(app, &bytes, &reason);
+		if (!sized)
 			return 0;
-		return bytes - taken;
 	}
 
-	/* The partition chosen. */
-	if (!app->has_root)
+	/* Nothing left, or the root's room. */
+	if (bytes <= taken)
 		return 0;
-	part = inst_part_find(&app->probe, &app->root);
-	if (part == NULL)
-		return 0;
-
-	/* The partition's room. */
-	bytes = inst_part_bytes(disk, part);
-	return bytes;
+	return bytes - taken;
 }
 
 /* Writes a request's disk: "disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST"; returns 0 or ENOSPC. */
@@ -1625,42 +1722,13 @@ flow_append(
 	return 0;
 }
 
-/* Sends an edit to the session, remembering what it is for S10. */
-static void
-flow_send_edit(
-	struct inst_app *app,
-	const char *request,
-	const char *what)
-{
-	int error;
-
-	/* The request. */
-	(void)snprintf(flow_pending_write, sizeof(flow_pending_write), "%s", what);
-	flow_pending_wrote = 0;
-	app->edit_message[0] = '\0';
-	app->edit_failed = 0;
-	inst_log("EDIT request %s", what);
-	error = inst_helper_request(app, app->disk, INST_JOB_EDIT, request);
-	if (error != 0) {
-		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s (%s)", kl_tr("The disk was not changed"), strerror(error));
-		app->edit_failed = 1;
-		flow_pending_write[0] = '\0';
-	}
-
-	/* The screen is drawn again for the message or the busy state. */
-	app->dirty = 1;
-}
-
 /* Sends the installation (after S8's dialog) and shows S9. */
 static void
 flow_install(
 	struct inst_app *app)
 {
 	const struct inst_disk *disk;
-	const struct inst_part *esp;
-	struct inst_tuple esp_tuple;
 	char *request;
-	char tuple[160];
 	size_t used;
 	unsigned count;
 	unsigned i;
@@ -1685,25 +1753,7 @@ flow_install(
 		swap_bytes = inst_whole_swap_bytes(app, disk);
 		error = flow_append(request, INST_REQUEST_MAX, &used, " whole %llu %llu", (unsigned long long)INST_ESP_BYTES, (unsigned long long)swap_bytes);
 	} else if (error == 0) {
-		esp = inst_disk_esp(app, disk);
-		error = EINVAL;
-		if (esp != NULL) {
-			inst_tuple_of(esp, &esp_tuple);
-			flow_tuple_text(&esp_tuple, tuple, sizeof(tuple));
-			error = flow_append(request, INST_REQUEST_MAX, &used, " chosen esp %s", tuple);
-		}
-
-		/* The root partition. */
-		flow_tuple_text(&app->root, tuple, sizeof(tuple));
-		if (error == 0)
-			error = flow_append(request, INST_REQUEST_MAX, &used, " root %s", tuple);
-
-		/* The swap partition, or none. */
-		flow_tuple_text(&app->swap, tuple, sizeof(tuple));
-		if (error == 0 && app->has_swap)
-			error = flow_append(request, INST_REQUEST_MAX, &used, " swap %s", tuple);
-		else if (error == 0)
-			error = flow_append(request, INST_REQUEST_MAX, &used, " swap none");
+		error = flow_free_layout(app, disk, request, &used);
 	}
 
 	/* The units: every one the choice installs. */
@@ -1721,15 +1771,23 @@ flow_install(
 			error = flow_append(request, INST_REQUEST_MAX, &used, " %s", app->catalog.unit[i].name);
 	}
 
-	/* The user, the passwords, the automatic login and the hostname. */
+	/* The user, the password, the PIN, the automatic login and the hostname. */
 	if (error == 0)
 		error = flow_field(request, INST_REQUEST_MAX, &used, "user", app->user.text);
 	if (error == 0)
 		error = flow_field(request, INST_REQUEST_MAX, &used, "fullname", app->fullname.text);
-	if (error == 0)
+
+	/* An account without a password has the recovery code in its place. */
+	if (error == 0 && app->no_password)
+		error = flow_field(request, INST_REQUEST_MAX, &used, "recovery", app->recovery);
+	else if (error == 0)
 		error = flow_field(request, INST_REQUEST_MAX, &used, "password", app->password.text);
-	if (error == 0)
-		error = flow_field(request, INST_REQUEST_MAX, &used, "root-password", app->root_password.text);
+
+	/* A Secure PIN goes as its line; its digits are not sent. */
+	if (error == 0 && app->secure)
+		error = flow_field(request, INST_REQUEST_MAX, &used, "secure-pin", app->secure_pin);
+	else if (error == 0)
+		error = flow_field(request, INST_REQUEST_MAX, &used, "pin", app->pin.text);
 	if (error == 0) {
 		if (app->autologin)
 			error = flow_append(request, INST_REQUEST_MAX, &used, " autologin yes");
@@ -1747,7 +1805,7 @@ flow_install(
 	if (error == 0)
 		error = flow_append(request, INST_REQUEST_MAX, &used, "\n");
 
-	/* The progress, and the request (the passwords forgotten once sent). */
+	/* The progress, and the request (the account's secrets forgotten once sent). */
 	(void)snprintf(app->installed_user, sizeof(app->installed_user), "%s", app->user.text);
 	app->step = 0;
 	app->steps = 11;
@@ -1757,17 +1815,17 @@ flow_install(
 	app->unit_name[0] = '\0';
 	app->stop_asked = 0;
 	app->state_count = 0;
+	app->disk_unchanged = 0;
 	app->loader_path[0] = '\0';
 	app->boot_entry[0] = '\0';
-	app->swap_kind[0] = '\0';
 	app->started_us = kl_clock_us();
 	if (error == 0) {
 		inst_log("INSTALL request units=%u whole=%d", count, app->whole);
 		error = inst_helper_request(app, disk->registration, INST_JOB_INSTALL, request);
 	}
 
-	/* The request held the passwords: wipes it, and the fields. */
-	memset(request, 0, INST_REQUEST_MAX);
+	/* The request held the account's secrets: wipes it, and the fields. */
+	passkey_wipe(request, INST_REQUEST_MAX);
 	free(request);
 	flow_forget_passwords(app);
 	if (error != 0) {
@@ -1777,6 +1835,219 @@ flow_install(
 
 	/* The installation runs: shows its progress. */
 	inst_show(app, INST_S9);
+}
+
+/*
+ * Appends the layout of an installation into a free space: "free START
+ * COUNT ESP-BYTES SWAP-BYTES delete N TUPLE...", the range in sectors.
+ * Returns 0, EINVAL when no size may be installed, or ENOSPC.
+ */
+static int
+flow_free_layout(
+	struct inst_app *app,
+	const struct inst_disk *disk,
+	char *request,
+	size_t *used)
+{
+	const struct inst_part *part;
+	const char *reason;
+	struct inst_tuple tuple;
+	struct inst_room room;
+	char tuple_text[160];
+	uint64_t swap_bytes;
+	uint64_t bytes;
+	unsigned removed;
+	unsigned i;
+	int marked;
+	int chosen;
+	int sized;
+	int error;
+
+	/* The size asked and the free space it is made in. */
+	sized = inst_free_size(app, &bytes, &reason);
+	if (!sized)
+		return EINVAL;
+	chosen = inst_room_chosen(app, disk, &room);
+	if (!chosen)
+		return EINVAL;
+
+	/* The range, the two sizes, and how many are deleted. */
+	swap_bytes = inst_whole_swap_bytes(app, disk);
+	removed = inst_removed_on(app, disk);
+	error = flow_append(request, INST_REQUEST_MAX, used, " free %llu %llu %llu %llu delete %u", (unsigned long long)room.start,
+			    (unsigned long long)(bytes / disk->sector_bytes), (unsigned long long)INST_ESP_BYTES, (unsigned long long)swap_bytes,
+			    removed);
+
+	/* Each partition deleted, by its tuple. */
+	for (i = 0; i < disk->part_count && error == 0; i++) {
+		part = &app->probe.part[disk->first_part + i];
+		marked = inst_part_removed(app, part);
+		if (!marked)
+			continue;
+		inst_tuple_of(part, &tuple);
+		flow_tuple_text(&tuple, tuple_text, sizeof(tuple_text));
+		error = flow_append(request, INST_REQUEST_MAX, used, " %s", tuple_text);
+	}
+
+	/* Why the layout did not fit, or 0. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the layout is written. */
+	return 0;
+}
+
+/* Lists what the table's write did to a free space, for S10: each partition deleted, and the three made. */
+static void
+flow_record_free(
+	struct inst_app *app)
+{
+	const struct inst_disk *disk;
+	const struct inst_part *part;
+	char line[256];
+	char what[384];
+	unsigned i;
+	int marked;
+
+	/* The disk as the screen showed it. */
+	disk = flow_disk(app);
+	if (disk == NULL)
+		return;
+
+	/* Each partition deleted. */
+	for (i = 0; i < disk->part_count; i++) {
+		part = &app->probe.part[disk->first_part + i];
+		marked = inst_part_removed(app, part);
+		if (!marked)
+			continue;
+		inst_part_line(disk, part, line, sizeof(line));
+		(void)snprintf(what, sizeof(what), "%s %s", kl_tr("Deleted:"), line);
+		flow_record_write(app, what);
+	}
+
+	/* The three partitions, which the next run may delete. */
+	flow_record_write(app, kl_tr("Three partitions were made in the free space."));
+}
+
+/* Chooses on entry to S4 the free space chosen before, or else the largest that holds an installation. */
+static void
+flow_room_default(
+	struct inst_app *app)
+{
+	const struct inst_disk *disk;
+	struct inst_room room;
+	uint64_t least;
+	int chosen;
+	int found;
+
+	/* The disk. */
+	disk = flow_disk(app);
+	if (disk == NULL)
+		return;
+
+	/* The choice made before stays, with what was typed. */
+	chosen = inst_room_chosen(app, disk, &room);
+	if (chosen)
+		return;
+
+	/* The largest that is enough; with none, nothing is chosen. */
+	app->has_room = 0;
+	least = inst_free_least_bytes(app);
+	found = flow_largest_room(app, disk, least, &room);
+	if (found)
+		inst_room_choose(app, &room);
+}
+
+/* Gives the largest free space of at least `least` bytes (the first of equals); returns 1 with it, 0 when none. */
+static int
+flow_largest_room(
+	const struct inst_app *app,
+	const struct inst_disk *disk,
+	uint64_t least,
+	struct inst_room *room)
+{
+	struct inst_room all[INST_ROOMS_MAX];
+	uint64_t largest;
+	uint64_t bytes;
+	unsigned count;
+	unsigned i;
+
+	/* Each free space that is enough, the largest kept. */
+	count = inst_rooms(app, disk, all, INST_ROOMS_MAX);
+	largest = 0U;
+	for (i = 0; i < count; i++) {
+		bytes = all[i].sectors * disk->sector_bytes;
+		if (bytes < least || bytes <= largest)
+			continue;
+		largest = bytes;
+		*room = all[i];
+	}
+
+	/* None is enough. */
+	if (largest == 0U)
+		return 0;
+
+	/* Succeeded: the largest is given. */
+	return 1;
+}
+
+/*
+ * Puts a size in the field: whole GiB, else GiB with a tenth cut down, so
+ * that what is read back is not past the free space.  When the cut would
+ * make a size that holds an installation read back too small, the tenth
+ * above is written while the free space has it, else the size in MiB.
+ */
+static void
+flow_size_set(
+	struct inst_app *app,
+	uint64_t bytes)
+{
+	const struct inst_disk *disk;
+	struct inst_room room;
+	char text[32];
+	uint64_t tenths;
+	uint64_t read_back;
+	uint64_t least;
+	int chosen;
+	int error;
+
+	/* Whole GiB say it exactly. */
+	if (bytes % INST_GIB == 0U) {
+		(void)snprintf(text, sizeof(text), "%llu GiB", (unsigned long long)(bytes / INST_GIB));
+		kl_field_set(&app->room_size, text);
+		return;
+	}
+
+	/* GiB with a tenth, cut down, and what that reads back as. */
+	tenths = bytes * 10U / INST_GIB;
+	flow_size_tenths(tenths, text, sizeof(text));
+	error = inst_size_parse(text, &read_back);
+	least = inst_free_least_bytes(app);
+	if (error != 0 || (bytes >= least && read_back < least)) {
+		/* The tenth above, when the free space chosen holds it. */
+		disk = flow_disk(app);
+		chosen = 0;
+		if (disk != NULL)
+			chosen = inst_room_chosen(app, disk, &room);
+		flow_size_tenths(tenths + 1U, text, sizeof(text));
+		error = inst_size_parse(text, &read_back);
+		if (error != 0 || !chosen || read_back > room.sectors * disk->sector_bytes)
+			(void)snprintf(text, sizeof(text), "%llu MiB", (unsigned long long)(bytes / INST_MIB));
+	}
+
+	/* The field holds it. */
+	kl_field_set(&app->room_size, text);
+}
+
+/* Writes a number of tenths of a GiB, such as "135.7 GiB". */
+static void
+flow_size_tenths(
+	uint64_t tenths,
+	char *text,
+	size_t size)
+{
+	/* The whole part and the tenth. */
+	(void)snprintf(text, size, "%llu.%llu GiB", (unsigned long long)(tenths / 10U), (unsigned long long)(tenths % 10U));
 }
 
 /* Lists a change written to the disk for S10. */
@@ -1792,20 +2063,63 @@ flow_record_write(
 	app->write_count++;
 }
 
-/* Forgets the choices of S5 to S8 (after a write of S4, or to start over). */
+/* Forgets what was chosen on S4 and agreed to on S8 (another disk, or to start over). */
 static void
 flow_forget_choices(
 	struct inst_app *app)
 {
-	/* The root, the swap, the confirmations. */
-	app->has_root = 0;
-	app->has_swap = 0;
-	app->swap_none = 0;
-	app->erase_agreed = 0;
+	/* The marks, the free space and its size, the selection, the agreement. */
+	app->removed_count = 0U;
+	app->room_start = 0U;
+	app->has_room = 0;
 	app->has_selected = 0;
+	app->erase_agreed = 0;
+	kl_field_set(&app->room_size, "");
 }
 
-/* Forgets the passwords typed (after the installation was sent). */
+/* Forgets the marks, the selection and the free space a new list of the disks no longer has. */
+static void
+flow_forget_gone(
+	struct inst_app *app,
+	const struct inst_disk *disk)
+{
+	const struct inst_part *part;
+	struct inst_room room;
+	unsigned kept;
+	unsigned i;
+	int chosen;
+
+	/* The marks whose partition is still there. */
+	kept = 0U;
+	for (i = 0; i < app->removed_count; i++) {
+		part = inst_part_find(&app->probe, &app->removed[i]);
+		if (part == NULL)
+			continue;
+		app->removed[kept] = app->removed[i];
+		kept++;
+	}
+
+	/* A mark gone changes what is deleted, so the agreement goes. */
+	if (kept != app->removed_count)
+		app->erase_agreed = 0;
+	app->removed_count = kept;
+
+	/* The partition selected. */
+	if (app->has_selected) {
+		part = inst_part_find(&app->probe, &app->selected);
+		if (part == NULL)
+			app->has_selected = 0;
+	}
+
+	/* The free space chosen. */
+	if (app->has_room) {
+		chosen = inst_room_chosen(app, disk, &room);
+		if (!chosen)
+			app->has_room = 0;
+	}
+}
+
+/* Forgets the password, the PIN, the Secure PIN's line and the recovery code (after the installation was sent). */
 static void
 flow_forget_passwords(
 	struct inst_app *app)
@@ -1813,12 +2127,194 @@ flow_forget_passwords(
 	/* Each field's text, wiped. */
 	memset(&app->password, 0, sizeof(app->password));
 	memset(&app->password_again, 0, sizeof(app->password_again));
-	memset(&app->root_password, 0, sizeof(app->root_password));
-	memset(&app->root_password_again, 0, sizeof(app->root_password_again));
 	app->password.secret = 1;
 	app->password_again.secret = 1;
-	app->root_password.secret = 1;
-	app->root_password_again.secret = 1;
+	flow_forget_pin(app);
+}
+
+/*
+ * Wipes the two typings of the PIN, and with them what was made of the PIN
+ * before (a Secure PIN's line, the recovery code).  The fields show dots and
+ * are plain, so that neither an input method nor the keyboard on the screen
+ * comes up.
+ */
+static void
+flow_forget_pin(
+	struct inst_app *app)
+{
+	/* The line and the code go with the PIN. */
+	passkey_wipe(app->secure_pin, sizeof(app->secure_pin));
+	passkey_wipe(app->recovery, sizeof(app->recovery));
+
+	/* Each field's text, wiped. */
+	memset(&app->pin, 0, sizeof(app->pin));
+	memset(&app->pin_again, 0, sizeof(app->pin_again));
+	app->pin.secret = 1;
+	app->pin_again.secret = 1;
+	app->pin.plain = 1;
+	app->pin_again.plain = 1;
+	kl_field_set_limit(&app->pin, FLOW_PIN_MAX);
+	kl_field_set_limit(&app->pin_again, FLOW_PIN_MAX);
+}
+
+/* Starts S7b from the first typing, both fields empty, saying what the note says. */
+static void
+flow_pin_start(
+	struct inst_app *app,
+	enum inst_pin_note note)
+{
+	/* The typings are forgotten, and the field is given the keyboard. */
+	flow_forget_pin(app);
+	app->pin_second = 0;
+	app->pin_note = note;
+	app->pin_focus = 1;
+}
+
+/*
+ * Decides on S7a's Next whether the PIN is a Secure PIN: when the running
+ * system has a security chip and the disk chosen stays in this computer.
+ */
+static void
+flow_secure_decide(
+	struct inst_app *app)
+{
+	const struct inst_disk *disk;
+	int status;
+	int secure;
+	int same;
+
+	/* The chip's node, and a disk that is not a removable one. */
+	secure = 0;
+	disk = flow_disk(app);
+	status = access(INST_SECURITY_NODE, F_OK);
+	if (status == 0 && disk != NULL) {
+		same = strcmp(disk->kind, "removable");
+		if (same != 0)
+			secure = 1;
+	}
+
+	/* A Secure PIN starts without a password; a choice made while it stays one is kept. */
+	if (secure && !app->secure)
+		app->no_password = 1;
+	if (!secure)
+		app->no_password = 0;
+
+	/* A refusal of an earlier try is not told again. */
+	app->secure = secure;
+	app->pin_word[0] = '\0';
+	inst_log("PIN secure=%d", secure);
+}
+
+/*
+ * Asks the running system's passkey for the line of a Secure PIN of the
+ * user, and wipes the digits: from then on the line stands for them.
+ */
+static void
+flow_secure_make(
+	struct inst_app *app)
+{
+	char request[128];
+	int written;
+	int error;
+
+	/* "make-line", the account's name and uid, and the PIN, a line each. */
+	written = snprintf(request, sizeof(request), "make-line\n%s\n%ld\n%s\n", app->user.text, FLOW_DEFAULT_UID, app->pin.text);
+	error = EINVAL;
+	if (written > 0 && (size_t)written < sizeof(request))
+		error = inst_helper_passkey(app, request);
+	passkey_wipe(request, sizeof(request));
+	flow_forget_pin(app);
+
+	/* passkey that could not be asked. */
+	if (error == EBUSY) {
+		flow_secure_failed(app, "busy");
+		return;
+	} else if (error != 0) {
+		flow_secure_failed(app, "internal");
+		return;
+	}
+
+	/* The page waits for the answer. */
+	app->pin_note = INST_PIN_MAKING;
+}
+
+/* Takes passkey's line: "ok line=LINE", or "fail WORD". */
+static void
+flow_secure_line(
+	struct inst_app *app,
+	const char *line)
+{
+	enum inst_dialog dialog;
+	size_t length;
+	int same;
+
+	/* An answer that comes after the page was left is thrown away. */
+	if (app->screen != INST_S7B || app->pin_note != INST_PIN_MAKING)
+		return;
+
+	/* The line, kept for the installation; a dialog open over the page stays. */
+	same = strncmp(line, "ok line=", 8U);
+	if (same == 0) {
+		line += 8;
+		length = strlen(line);
+		if (length == 0U || length >= sizeof(app->secure_pin)) {
+			flow_secure_failed(app, "internal");
+			return;
+		}
+		memcpy(app->secure_pin, line, length + 1U);
+		app->pin_note = INST_PIN_QUIET;
+		dialog = app->dialog;
+		inst_show(app, INST_S7C);
+		app->dialog = dialog;
+		return;
+	}
+
+	/* A refusal, with its word. */
+	same = strncmp(line, "fail ", 5U);
+	if (same == 0)
+		flow_secure_failed(app, line + 5);
+}
+
+/* Turns S7b into a PIN's page that says why there is no Secure PIN. */
+static void
+flow_secure_failed(
+	struct inst_app *app,
+	const char *word)
+{
+	/* The word, and no Secure PIN: the account takes a password too. */
+	(void)snprintf(app->pin_word, sizeof(app->pin_word), "%s", word);
+	app->secure = 0;
+	app->no_password = 0;
+
+	/* The digits are typed again. */
+	flow_pin_start(app, INST_PIN_CHIP);
+	app->dirty = 1;
+	inst_log("PIN secure failed word=%s", app->pin_word);
+}
+
+/*
+ * Shows S7d with the recovery code, making one when none was made for this
+ * PIN.  When none can be made, S7c stays and asks for a password instead.
+ */
+static void
+flow_code_show(
+	struct inst_app *app)
+{
+	int error;
+
+	/* The code already made is shown again. */
+	if (app->recovery[0] == '\0') {
+		error = passkey_recovery_make(app->recovery);
+		if (error != 0) {
+			inst_log("RECOVERY make errno=%d", error);
+			app->no_password = 0;
+			app->dirty = 1;
+			return;
+		}
+	}
+
+	/* The page of the code. */
+	inst_show(app, INST_S7D);
 }
 
 /* Reports whether a login name follows account-admin's rule (not root). */

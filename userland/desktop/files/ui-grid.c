@@ -15,6 +15,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include <keiland/keiland.h>
 
@@ -36,6 +37,10 @@
 #define GRID_TEXT_NAME		13U
 #define GRID_TEXT_DETAIL	11U
 
+/* libkeiland's field of a changed name: its text's size, and its two sides with room for the caret. */
+#define GRID_TEXT_FIELD		14U
+#define GRID_FIELD_SIDES	28
+
 /* The panel's corner radius. */
 #define GRID_RADIUS		16.0f
 
@@ -44,15 +49,18 @@
 
 static void grid_panel(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
 static void grid_title(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
+static void grid_show_cursor(struct fm_app *app);
 static void grid_items(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
+static void grid_field(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner, const struct kl_rect *slot);
 static void grid_cell(struct fm_app *app, struct kl_canvas *canvas, struct fm_entry *entry, int index, const struct kl_rect *slot);
 static void grid_message(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner, const char *message, const char *hint);
 static void grid_band(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
 static void grid_status(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
-static void grid_trash_buttons(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
-static void grid_scope_chips(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
-static void grid_button(struct fm_app *app, struct kl_canvas *canvas, int right, int y, const char *label, int index, int enabled);
+static int grid_trash_buttons(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
+static int grid_scope_chips(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
+static int grid_button(struct fm_app *app, struct kl_canvas *canvas, int right, int y, const char *label, int index, int enabled);
 static void grid_thumbnail(struct kl_canvas *canvas, const struct kl_image *thumb, float x, float y, float size);
+static int grid_unanswered(const struct fm_tab *tab);
 
 /*
  * Draws the content panel for the place the tab shows.
@@ -65,7 +73,9 @@ fm_grid_draw(
 {
 	struct kl_rect inner;
 	struct fm_tab *tab;
-	char message[128];
+	char message[512];
+	uint64_t waited;
+	int unanswered;
 
 	/* The panel. */
 	grid_panel(app, canvas, area);
@@ -97,9 +107,23 @@ fm_grid_draw(
 	app->layout.content_height = 0;
 	app->layout.items = inner;
 
-	/* A folder that could not be read says so. */
+	/* A folder none of whose names came yet shows nothing for a moment, then says that it is loading, and later that it still waits. */
+	if (tab->listed == 0 && tab->named == 0 && tab->reading != NULL) {
+		waited = fm_ui_waited(app);
+		if (waited >= FM_WAITING_MS) {
+			grid_message(app, canvas, &inner, kl_tr("Loading\xe2\x80\xa6"), kl_tr("Still waiting for an answer."));
+		} else if (waited >= FM_LOADING_MS) {
+			grid_message(app, canvas, &inner, kl_tr("Loading\xe2\x80\xa6"), NULL);
+		}
+		return;
+	}
+
+	/* A folder that could not be read says so, and a mount whose server does not answer says that. */
 	if (tab->listing.error != 0) {
 		snprintf(message, sizeof(message), "%s", kl_tr("This folder can't be opened."));
+		unanswered = grid_unanswered(tab);
+		if (unanswered != 0)
+			snprintf(message, sizeof(message), "%s", kl_tr("The server doesn't answer."));
 		grid_message(app, canvas, &inner, message, NULL);
 		return;
 	}
@@ -121,6 +145,7 @@ fm_grid_draw(
 	/* The items, as a list or a grid, and the rubber band over them. */
 	kl_canvas_clip_push(canvas, &inner);
 	if (app->view == FM_VIEW_LIST) {
+		grid_show_cursor(app);
 		fm_list_draw(app, canvas, &inner);
 	} else {
 		grid_items(app, canvas, &inner);
@@ -224,9 +249,11 @@ fm_grid_entry_icon(
 		return;
 	}
 
-	/* A picture with a path shows its thumbnail, once it is made (it is asked for until then). */
+	/* A picture with a path shows its thumbnail, once it is made (it is asked for until then); none is asked before its time of change is known. */
 	thumb = NULL;
-	kind = fm_thumb_kind(entry);
+	kind = 0;
+	if (entry->known != 0)
+		kind = fm_thumb_kind(entry);
 	if (kind != 0)
 		thumb = fm_thumb_get(app, entry->path, entry->modified);
 	if (thumb != NULL) {
@@ -272,10 +299,13 @@ grid_title(
 	const struct fm_location *location;
 	const char *name;
 	char title[FM_PATH_MAX + 8];
-	char count[64];
+	char count[160];
+	char items[64];
 	int baseline;
 	int width;
 	int left;
+	int right;
+	int room;
 
 	/* The place's name, large (a search says what it looks for). */
 	tab = fm_ui_tab(app);
@@ -290,29 +320,78 @@ grid_title(
 	baseline = area->y + 38;
 	left = area->x + 24;
 
-	/* The name itself. */
-	width = kl_text_draw_fit(app->text, canvas, left, baseline, name, GRID_TEXT_TITLE, 1, area->width / 2, FM_COLOR_TEXT);
-	width += left - (area->x + 24);
+	/* What is at the right of the title ends the room it has. */
+	right = area->x + area->width - 20;
 
 	/* In the trash: Put Back (for a selection) and Empty Trash at the right. */
 	if (location->kind == FM_LOCATION_TRASH)
-		grid_trash_buttons(app, canvas, area);
+		right = grid_trash_buttons(app, canvas, area);
 
 	/* In the recent files: Clear Recents at the right. */
 	if (location->kind == FM_LOCATION_RECENTS)
-		grid_button(app, canvas, area->x + area->width - 20, area->y + 18, "Clear Recents", FM_BUTTON_CLEAR_RECENTS, tab->listing.count != 0U);
+		right = grid_button(app, canvas, right, area->y + 18, "Clear Recents", FM_BUTTON_CLEAR_RECENTS, tab->listing.count != 0U);
 
 	/* A search: where it looks, as three chips at the right. */
 	if (location->kind == FM_LOCATION_SEARCH)
-		grid_scope_chips(app, canvas, area);
+		right = grid_scope_chips(app, canvas, area);
 
-	/* How many items, after it, quietly (a search still walking says so). */
+	/* The name itself, in half the area at most and clear of what is at the right. */
+	room = right - 12 - left;
+	if (room > area->width / 2)
+		room = area->width / 2;
+	left += kl_text_draw_fit(app->text, canvas, left, baseline, name, GRID_TEXT_TITLE, 1, room, FM_COLOR_TEXT) + 12;
+
+	/* How many items, after it, quietly, where there is room (a search still walking and a folder still being asked say so); none for a folder with no names yet. */
 	if (tab->listing.error != 0)
 		return;
+	if (tab->listed == 0 && tab->named == 0 && tab->reading != NULL)
+		return;
 	fm_dir_items_text((long)tab->listing.count, count, sizeof(count));
-	if (location->kind == FM_LOCATION_SEARCH && app->search.active != 0)
-		snprintf(count + strlen(count), sizeof(count) - strlen(count), ", searching\u2026");
-	(void)kl_text_draw(app->text, canvas, area->x + 24 + width + 12, baseline, count, strlen(count), GRID_TEXT_COUNT, 0, FM_COLOR_TEXT_SECONDARY);
+	if (tab->named != 0) {
+		snprintf(items, sizeof(items), "%s", count);
+		(void)kl_tr_format(count, sizeof(count), kl_tr("{1}, loading\xe2\x80\xa6"), items, (const char *)NULL);
+	}
+	if (location->kind == FM_LOCATION_SEARCH && app->search.active != 0) {
+		snprintf(items, sizeof(items), "%s", count);
+		(void)kl_tr_format(count, sizeof(count), kl_tr("{1}, searching\xe2\x80\xa6"), items, (const char *)NULL);
+	}
+	width = kl_text_width(app->text, count, strlen(count), GRID_TEXT_COUNT, 0);
+	if (left + width + 12 <= right)
+		(void)kl_text_draw(app->text, canvas, left, baseline, count, strlen(count), GRID_TEXT_COUNT, 0, FM_COLOR_TEXT_SECONDARY);
+}
+
+/* Scrolls the item with the cursor into sight, once, when it was selected by a path (the items' place is laid out by now). */
+static void
+grid_show_cursor(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	struct kl_rect item;
+	int top;
+	int bottom;
+
+	/* Only when asked for. */
+	if (app->show_cursor == 0)
+		return;
+	app->show_cursor = 0;
+
+	/* An item that is still there. */
+	tab = fm_ui_tab(app);
+	if (tab->cursor < 0 || (size_t)tab->cursor >= tab->listing.count)
+		return;
+
+	/* Above the top: up to it; below the bottom: down to it; one in sight moves nothing. */
+	fm_view_item_rect(app, tab->cursor, &item);
+	top = app->layout.items.y;
+	if (app->view == FM_VIEW_LIST)
+		top += FM_LIST_HEADER;
+	bottom = app->layout.items.y + app->layout.items.height;
+	if (item.y < top)
+		tab->scroll -= top - item.y;
+	else if (item.y + item.height > bottom)
+		tab->scroll += item.y + item.height - bottom;
+	if (tab->scroll < 0)
+		tab->scroll = 0;
 }
 
 /* Draws the rows of cells that are in sight with libkeiland's grid, and records each cell. */
@@ -326,6 +405,7 @@ grid_items(
 	struct kl_rect cell;
 	struct fm_tab *tab;
 	size_t index;
+	int match;
 
 	/* As many columns as fit, the grid centred. */
 	tab = fm_ui_tab(app);
@@ -337,6 +417,7 @@ grid_items(
 	app->layout.cell_width = GRID_CELL_WIDTH;
 	app->layout.cell_height = GRID_CELL_HEIGHT;
 	app->layout.content_height = grid.content_height + GRID_TITLE_HEIGHT + 8;
+	grid_show_cursor(app);
 
 	/* Each cell whose row is in sight. */
 	for (index = 0; index < tab->listing.count; index++) {
@@ -345,6 +426,52 @@ grid_items(
 			continue;
 		grid_cell(app, canvas, &tab->listing.entries[index], (int)index, &cell);
 	}
+
+	/* The name being changed, over the cells beside it. */
+	if (app->focus == FM_FOCUS_RENAME) {
+		for (index = 0; index < tab->listing.count; index++) {
+			match = strcmp(tab->listing.entries[index].path, app->rename_path);
+			if (match == 0)
+				break;
+		}
+
+		/* The cell in sight that has it. */
+		if (index < tab->listing.count) {
+			kl_grid_cell(&grid, index, tab->scroll, &cell);
+			if (cell.y + GRID_CELL_HEIGHT >= inner->y && cell.y <= inner->y + inner->height)
+				grid_field(app, canvas, inner, &cell);
+		}
+	}
+}
+
+/* Draws the field of the name being changed under an item's icon: as wide as the name, from one cell to two. */
+static void
+grid_field(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	const struct kl_rect *inner,
+	const struct kl_rect *slot)
+{
+	struct kl_rect field;
+
+	/* As wide as the name with the field's sides and the caret. */
+	field.width = kl_text_width(app->text, app->rename.text, app->rename.length, GRID_TEXT_FIELD, 0) + GRID_FIELD_SIDES;
+	if (field.width < GRID_CELL_WIDTH - 4)
+		field.width = GRID_CELL_WIDTH - 4;
+	if (field.width > 2 * GRID_CELL_WIDTH)
+		field.width = 2 * GRID_CELL_WIDTH;
+
+	/* Centred under the icon, inside the panel. */
+	field.x = slot->x + (GRID_CELL_WIDTH - field.width) / 2;
+	if (field.x + field.width > inner->x + inner->width)
+		field.x = inner->x + inner->width - field.width;
+	if (field.x < inner->x)
+		field.x = inner->x;
+	field.y = slot->y + GRID_ICON + 16;
+	field.height = 24;
+
+	/* The field, white with the accent edge. */
+	fm_rename_draw(app, canvas, &field);
 }
 
 /* Draws one cell: libkeiland's ground and name, the icon and the detail line. */
@@ -358,7 +485,6 @@ grid_cell(
 {
 	struct kl_style style;
 	struct kl_rect cell;
-	struct kl_rect field;
 	struct kl_rect icon;
 	const char *name;
 	char detail[64];
@@ -374,7 +500,7 @@ grid_cell(
 	cell.width = GRID_CELL_WIDTH - 8;
 	cell.height = GRID_CELL_HEIGHT - 4;
 
-	/* The name being changed is a field, drawn after the ground. */
+	/* The name being changed is a field, drawn after the cells. */
 	renaming = 0;
 	if (app->focus == FM_FOCUS_RENAME) {
 		match = strcmp(entry->path, app->rename_path);
@@ -403,20 +529,18 @@ grid_cell(
 		kl_canvas_round(canvas, (float)icon.x, (float)icon.y, (float)GRID_ICON, (float)GRID_ICON, 8.0f, FM_COLOR_TILE);
 	fm_cloud_draw_entry_badge(app, canvas, entry, (float)icon.x, (float)icon.y, (float)GRID_ICON);
 
-	/* The field, white with the accent edge, where the name was. */
+	/* The field is where the name and the detail were (grid_field, after every cell). */
 	if (renaming != 0) {
-		field.x = slot->x + 2;
-		field.y = slot->y + GRID_ICON + 16;
-		field.width = GRID_CELL_WIDTH - 4;
-		field.height = 24;
-		fm_rename_draw(app, canvas, &field);
-		baseline = slot->y + GRID_ICON + 32;
+		fm_ui_hit(app, &cell, FM_HIT_ITEM, index);
+		return;
 	}
 
-	/* The detail: a folder's item count, a cloud web link's label, or a file's size. */
-	if (entry->folder != 0) {
-		if (entry->child_count < 0)
-			entry->child_count = fm_dir_count(entry->path, app->show_hidden);
+	/* The detail: a folder's item count, a cloud web link's label, or a file's size; nothing for an item still being asked about. */
+	if (entry->known == 0) {
+		detail[0] = '\0';
+	} else if (entry->folder != 0) {
+		if (entry->child_count == FM_COUNT_UNKNOWN)
+			fm_count_want(app, entry);
 		fm_dir_items_text(entry->child_count, detail, sizeof(detail));
 	} else if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK &&
 		   fm_cloud_inside(app, entry->path) != 0) {
@@ -517,8 +641,9 @@ grid_status(
 	struct fm_tab *tab;
 	uint64_t bytes;
 	size_t count;
-	char text[256];
+	char text[512];
 	char size[32];
+	char number[24];
 
 	/* A message while it lasts. */
 	tab = fm_ui_tab(app);
@@ -530,17 +655,24 @@ grid_status(
 	if (text[0] == '\0' && app->task_count > 0)
 		fm_task_text(app->tasks[0], text, sizeof(text));
 
+	/* Or one whose names are still being looked at. */
+	if (text[0] == '\0' && app->task_count == 0 && app->collision_look != NULL)
+		fm_task_text(app->collision_task, text, sizeof(text));
+	if (text[0] == '\0')
+		(void)fm_extract_text(app, text, sizeof(text));
+
 	/* Otherwise two or more selected items: how many and how large. */
 	if (text[0] == '\0') {
 		count = fm_select_count(tab, &bytes);
 		if (count < 2U)
 			return;
-		snprintf(text, sizeof(text), "%lu items selected", (unsigned long)count);
+		snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+		(void)kl_tr_format(text, sizeof(text), kl_tr("{1} items selected"), number, (const char *)NULL);
 
 		/* The size, when files (not only folders) are among them. */
 		if (bytes != 0U) {
 			fm_dir_size_text(bytes, size, sizeof(size));
-			snprintf(text, sizeof(text), "%lu items selected \xe2\x80\x94 %s", (unsigned long)count, size);
+			snprintf(text + strlen(text), sizeof(text) - strlen(text), " \xe2\x80\x94 %s", size);
 		}
 	}
 
@@ -549,8 +681,8 @@ grid_status(
 	kl_chip(&style, area->x + area->width / 2, area->y + area->height - 16, text);
 }
 
-/* Draws the trash's buttons at the right of the title: Put Back (with a selection) and Empty Trash. */
-static void
+/* Draws the trash's buttons at the right of the title: Put Back (with a selection) and Empty Trash; returns their left end. */
+static int
 grid_trash_buttons(
 	struct fm_app *app,
 	struct kl_canvas *canvas,
@@ -565,12 +697,12 @@ grid_trash_buttons(
 	tab = fm_ui_tab(app);
 	selected = fm_select_count(tab, &bytes);
 	right = area->x + area->width - 20;
-	grid_button(app, canvas, right, area->y + 18, "Empty Trash", FM_BUTTON_EMPTY_TRASH, tab->listing.count != 0U);
-	grid_button(app, canvas, right - 120, area->y + 18, "Put Back", FM_BUTTON_PUT_BACK, selected != 0U);
+	right = grid_button(app, canvas, right, area->y + 18, "Empty Trash", FM_BUTTON_EMPTY_TRASH, tab->listing.count != 0U);
+	return grid_button(app, canvas, right - 8, area->y + 18, "Put Back", FM_BUTTON_PUT_BACK, selected != 0U);
 }
 
-/* Draws a small pill button ending at a right edge; a disabled one is pale and not clickable. */
-static void
+/* Draws a small pill button ending at a right edge; a disabled one is pale and not clickable.  Returns its left end. */
+static int
 grid_button(
 	struct fm_app *app,
 	struct kl_canvas *canvas,
@@ -583,7 +715,8 @@ grid_button(
 	struct kl_rect rect;
 	unsigned flags;
 
-	/* libkeiland's button ending at the right edge; a disabled one is faded and not clickable. */
+	/* libkeiland's button, its label in the display language, ending at the right edge; a disabled one is faded and not clickable. */
+	label = kl_tr(label);
 	rect.width = fm_button_width(app, label);
 	rect.x = right - rect.width;
 	rect.y = y;
@@ -592,16 +725,18 @@ grid_button(
 	if (enabled == 0)
 		flags = KL_BUTTON_DISABLED;
 	fm_button(app, canvas, &rect, label, index, flags);
+	return rect.x;
 }
 
-/* Draws the search's scope as three chips at the right of the title: This Folder, Home, Computer. */
-static void
+/* Draws the search's scope as three chips at the right of the title: This Folder, Home, Computer; returns their left end. */
+static int
 grid_scope_chips(
 	struct fm_app *app,
 	struct kl_canvas *canvas,
 	const struct kl_rect *area)
 {
-	static const char *const labels[] = { "This Folder", "Home", "Computer" };
+	static const char *const words[] = { "This Folder", "Home", "Computer" };
+	const char *labels[3];
 	struct kl_rect chip;
 	kl_color ground;
 	kl_color ink;
@@ -609,7 +744,9 @@ grid_scope_chips(
 	int right;
 	int index;
 
-	/* The chips' widths, laid out from the right edge. */
+	/* The chips' labels in the display language, and their widths, laid out from the right edge. */
+	for (index = 0; index < 3; index++)
+		labels[index] = kl_tr(words[index]);
 	right = area->x + area->width - 20;
 	for (index = 2; index >= 0; index--) {
 		widths[index] = kl_text_width(app->text, labels[index], strlen(labels[index]), 12U, 1) + 24;
@@ -637,6 +774,9 @@ grid_scope_chips(
 		fm_ui_hit(app, &chip, FM_HIT_SCOPE, index);
 		chip.x += chip.width + 6;
 	}
+
+	/* Where the first begins. */
+	return right + 6;
 }
 
 /* Draws a thumbnail fitted in an icon's square: a large one in a white frame with a shadow, a small one bare. */
@@ -672,4 +812,24 @@ grid_thumbnail(
 
 	/* The picture. */
 	kl_canvas_image(canvas, thumb, left, top, (float)width, (float)height, 3.0f, 1.0f);
+}
+
+/* Tells whether the shown folder failed because its server did not answer: such an error, under a mount. */
+static int
+grid_unanswered(
+	const struct fm_tab *tab)
+{
+	char mount[FM_PATH_MAX];
+	int unanswered;
+
+	/* The computer's own disk has no server to answer. */
+	unanswered = fm_dir_unanswered(tab->listing.error);
+	if (unanswered == 0)
+		return 0;
+	fm_mounts_of(tab->history[tab->history_index].location.path, mount, sizeof(mount));
+	if (mount[0] == '\0')
+		return 0;
+
+	/* A mount whose server did not answer. */
+	return 1;
 }

@@ -4,6 +4,7 @@
 # counter-set, list-item, the value, start and reversed attributes), quotes, display: contents, style containment and
 # ::marker content, and a script changes it at random and lays it out after each change.  The browser compares every
 # layout that took boxes with one made whole (BROWSER_LAYOUT_CACHE=verify): there is no difference, and boxes are taken.
+# A page of 600 numbered rows: a change to one row's text takes the other rows.
 # Last line: browser-layout-reuse-counters-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-layout-reuse-counters-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -43,29 +44,55 @@ onload=function(){document.body.offsetHeight;for(var i=0;i<60;i++){var a=documen
 </script>
 HTML
 
-# Runs one page: the script ends, no layout differs from one made whole, and boxes were taken.
-check() {
-	sed "s/SEED/$1/" "$work/page.in" > "$work/p$1.html"
-	(cd "$work" && BROWSER_LAYOUT_CACHE=verify BROWSER_LAYOUT_CACHE_STATS=1 timeout 100 "$browser" --run --settle-ms=50 "$work/p$1.html" >"$work/p$1.log" 2>&1)
-	mismatches=$(grep -o ' mismatches=[0-9]*' "$work/p$1.log" | tail -1)
-	taken=$(grep -o 'graft_boxes=[0-9]*' "$work/p$1.log" | tail -1)
+# 600 rows numbered by a counter their ::before reads.  Ten changes of one row's text each: the 599 other rows show the
+# number they showed, so at least 5000 boxes are taken.  Then changes that move numbers (a row put first, a row that
+# counts two, a counter started around the list), which a layout made whole must agree with.
+cat > "$work/rows.html" <<'HTML'
+<!DOCTYPE html><meta charset=utf-8><style>
+body{margin:4px;width:700px}li{counter-increment:q}li::before{content:counter(q) ". "}
+.two{counter-increment:q 2}.start{counter-reset:q 100}
+</style><body><div id=around><ul id=list></ul></div><script>
+var h='';for(var i=0;i<600;i++)h+='<li>row '+i+'</li>';list.innerHTML=h;
+onload=function(){document.body.offsetHeight;
+ for(var i=0;i<10;i++){list.children[100+i*40].firstChild.nodeValue='changed '+i;document.body.offsetHeight}
+ var e=document.createElement("li");e.textContent="first";list.insertBefore(e,list.firstChild);document.body.offsetHeight;
+ list.children[300].className="two";document.body.offsetHeight;
+ around.className="start";document.body.offsetHeight;
+ list.children[500].firstChild.nodeValue='last';document.body.offsetHeight;
+ console.log("FZ done "+document.body.offsetHeight)};
+</script>
+HTML
+
+# Runs one page (name, file, fewest boxes to take): the script ends, no layout differs from one made whole, and at least
+# that many boxes were taken.
+run() {
+	(cd "$work" && BROWSER_LAYOUT_CACHE=verify BROWSER_LAYOUT_CACHE_STATS=1 timeout 300 "$browser" --run --settle-ms=50 "$2" >"$2.log" 2>&1)
+	mismatches=$(grep -o ' mismatches=[0-9]*' "$2.log" | tail -1)
+	taken=$(grep -o 'graft_boxes=[0-9]*' "$2.log" | tail -1)
 	taken=${taken#*=}
 	bad=
-	grep -q 'FZ done' "$work/p$1.log" || bad="$bad run"
+	grep -q 'FZ done' "$2.log" || bad="$bad run"
 	[ "$mismatches" = ' mismatches=0' ] || bad="$bad mismatch"
-	[ "${taken:-0}" -ge 1 ] || bad="$bad taken"
+	[ "${taken:-0}" -ge "$3" ] || bad="$bad taken"
 	if [ -z "$bad" ]; then
-		echo "ok: seed $1 (boxes taken $taken)"
+		echo "ok: $1 (boxes taken $taken)"
 	else
-		echo "FAIL: seed $1 (boxes taken ${taken:-0}:$bad)"
+		echo "FAIL: $1 (boxes taken ${taken:-0}:$bad)"
 		failures=$((failures + 1))
 	fi
+}
+
+# Runs one page of random changes made from a seed.
+check() {
+	sed "s/SEED/$1/" "$work/page.in" > "$work/p$1.html"
+	run "seed $1" "$work/p$1.html" 1
 }
 check 7919
 check 15838
 check 23757
 check 31676
 check 39595
+run rows "$work/rows.html" 5000
 
 if [ "$failures" -eq 0 ]; then
 	echo "$name: PASS"

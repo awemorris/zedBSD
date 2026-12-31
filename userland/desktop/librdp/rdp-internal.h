@@ -17,6 +17,7 @@
 #include "credssp-wire.h"
 #include "credssp-client.h"
 
+/* Marks a value that is deliberately not used. */
 #define UNUSED_PARAMETER(x)	((void)(x))
 
 /* Maximum buffered frame or PDU size (16 MiB). */
@@ -32,10 +33,17 @@
 #define RDP_VC_CHUNK_SIZE	1600U
 
 /* Static virtual channel flags. */
-#define RDP_CHANNEL_FLAG_FIRST	0x00000001U
-#define RDP_CHANNEL_FLAG_LAST	0x00000002U
+#define RDP_CHANNEL_FLAG_FIRST		0x00000001U
+#define RDP_CHANNEL_FLAG_LAST		0x00000002U
+#define RDP_CHANNEL_FLAG_SHOW_PROTOCOL	0x00000010U
 
-/* MCS static channel IDs assigned by the server. */
+/* The static channels a client asks for, in the order they are named. */
+#define RDP_VC_DRDYNVC		0x00000001U
+#define RDP_VC_CLIPRDR		0x00000002U
+
+/* The most static channel IDs kept from the server's answer. */
+#define RDP_STATIC_CHANNELS	4U
+
 /* Keyboard layout identifiers that the connection describes. */
 #define RDP_KEYBOARD_US		0x00000409U
 #define RDP_KEYBOARD_JAPANESE	0x00000411U
@@ -43,7 +51,7 @@
 /* The Display Control capabilities PDU, after which a layout may be sent. */
 #define RDP_DISP_PDU_CAPS	0x00000005U
 
-/* The smallest and the largest side of a monitor in a layout (MS-RDPEDISP). */
+/* The smallest side of a monitor in a layout (MS-RDPEDISP). */
 #define RDP_DISP_MIN_SIDE	200U
 
 /* The share channel assumed when the server names none. */
@@ -65,6 +73,7 @@
 /* The CreationStatus that turns a dynamic channel down. */
 #define RDP_DYNVC_CREATE_REFUSED	0x80004005U
 
+/* MCS static channel IDs assigned by the server. */
 #define RDP_MCS_USER_BASE	1001U
 #define RDP_MCS_IO_CHANNEL	1003U
 #define RDP_MCS_DRDYNVC_CHANNEL	1004U
@@ -72,6 +81,7 @@
 /* Dynamic virtual channel names. */
 #define RDP_DYNVC_NAME_GFX	"Microsoft::Windows::RDS::Graphics"
 #define RDP_DYNVC_NAME_DISP	"Microsoft::Windows::RDS::DisplayControl"
+#define RDP_DYNVC_NAME_AUDIO	"AUDIO_PLAYBACK_DVC"
 
 /* Fast-path input event types (3-bit code). */
 #define RDP_FP_INPUT_SCANCODE	0U
@@ -186,8 +196,12 @@ struct rdp_mcs_connect_info {
 	uint16_t io_channel;
 	uint16_t drdynvc_channel;
 	int has_drdynvc;
+	uint16_t cliprdr_channel;	/* The ID the server gives the clipboard's channel. */
+	int has_cliprdr;
 	int has_client_requested_protocols;
 	uint32_t client_requested_protocols;
+	uint16_t static_ids[RDP_STATIC_CHANNELS];	/* The server's channel IDs, in the order asked. */
+	unsigned static_count;
 };
 
 /*
@@ -243,6 +257,8 @@ struct rdp_dynvc_msg {
 struct rdp_vc_reasm {
 	struct rdp_buf buf;
 	int active;
+	size_t limit;	/* The most bytes kept of one message; 0 sets no limit of its own. */
+	int cut;	/* The message was longer than the limit, and its end was dropped. */
 };
 
 /*
@@ -268,6 +284,7 @@ enum rdp_client_state {
 	RDP_CLI_WAIT_ATTACH_CONFIRM,
 	RDP_CLI_WAIT_JOIN_IO,
 	RDP_CLI_WAIT_JOIN_USER,
+	RDP_CLI_WAIT_JOIN_CLIP,
 	RDP_CLI_WAIT_JOIN_DYNVC,
 	RDP_CLI_WAIT_LICENSE,
 	RDP_CLI_WAIT_DEMAND_ACTIVE,
@@ -375,7 +392,7 @@ int rdp_x224_decode(const uint8_t *tpdu, size_t tpdu_len,
 
 /* MCS T.125 and GCC codec (mcs.c). */
 int rdp_mcs_encode_connect_initial(struct rdp_buf *out, uint32_t width,
-				   uint32_t height, int want_drdynvc,
+				   uint32_t height, uint32_t channels,
 				   uint32_t selected_protocol,
 				   uint32_t keyboard_layout);
 void rdp_mcs_keyboard(uint32_t configured, uint32_t *layout, uint32_t *type,
@@ -448,6 +465,11 @@ void rdp_vc_reasm_reset(struct rdp_vc_reasm *reasm);
 int rdp_vc_send_chunked(int (*send_mcs)(void *ctx, const uint8_t *chunk,
 					size_t chunk_len),
 			void *ctx, const uint8_t *msg, size_t msg_len);
+/* The same, with flags that every chunk carries beside FIRST and LAST. */
+int rdp_vc_send_flagged(int (*send_mcs)(void *ctx, const uint8_t *chunk,
+					size_t chunk_len),
+			void *ctx, const uint8_t *msg, size_t msg_len,
+			uint32_t flags);
 int rdp_dynvc_encode_caps(struct rdp_buf *out, uint16_t version);
 int rdp_dynvc_encode_caps_response(struct rdp_buf *out, uint16_t version);
 int rdp_dynvc_encode_create_req(struct rdp_buf *out, uint32_t channel_id,

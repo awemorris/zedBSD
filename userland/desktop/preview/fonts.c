@@ -6,13 +6,12 @@
  */
 
 /*
- * The substitute fonts keiland-preview carries in itself (ws177-p010,
- * plan/ws168/preview-sandbox-design.md section 4.3): the program opens no file, so
- * the desktop's Mahora (sans, bold and mono; Mahora-LICENSE.txt, installed
- * with the desktop's fonts) is put in the program by the assembler's
- * .incbin and given to libpdf in memory, which then draws the fonts a PDF
- * does not embed.  Mahora covers ASCII; a character it lacks is not drawn
- * (the desktop's fallback faces are files the program cannot open).
+ * The substitute fonts keiland-preview carries in itself: the program opens
+ * no file, so the desktop's Mahora (sans, bold and mono; Mahora-LICENSE.txt,
+ * installed with the desktop's fonts) is put in the program by the
+ * assembler's .incbin and given to libpdf in memory, which then draws the
+ * fonts a PDF does not embed.  Mahora covers ASCII; a character it lacks is
+ * not drawn (the desktop's fallback faces are files the program cannot open).
  *
  * The paths are the repository's, as the builds compile from its top
  * (zedBSD's make, the Linux build, the host tests); a change of a font

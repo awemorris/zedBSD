@@ -78,6 +78,7 @@
  */
 static uint64_t change_sheets_stamps;
 
+static void change_textarea_selection(struct dom_node *node, enum dom_change_kind kind);
 static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static void change_record(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static void change_record_sheets(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, struct dom_node *anchor, int connected);
@@ -104,6 +105,8 @@ static int change_is_sheet(const struct dom_node *node);
 static int change_is_html_style(const struct dom_node *node);
 static unsigned change_has_sheet(const struct dom_node *node, unsigned depth);
 static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
+static int change_has_loader(const struct dom_node *node, unsigned depth);
+static int change_loads(const struct dom_element *element);
 static int change_svg_named(const struct dom_node *node);
 static int change_has_svg_id(const struct dom_node *node, const struct dom_node *parent, unsigned depth);
 static int change_in_svg(const struct dom_node *node);
@@ -350,6 +353,42 @@ change_note(
 	change_watch_count(node, kind, attribute, marked);
 }
 
+/*
+ * Keeps the selection of a textarea whose value is still its text within it,
+ * after a change of its children or their characters.  Allocates nothing.
+ */
+static void
+change_textarea_selection(
+	struct dom_node *node,
+	enum dom_change_kind kind)
+{
+	struct dom_element *element;
+	struct dom_control *control;
+	struct dom_node *changed;
+	int textarea;
+	size_t length;
+
+	/* The element whose text changed. */
+	changed = NULL;
+	if (kind == DOM_CHANGE_CHILDREN)
+		changed = node;
+	else if (kind == DOM_CHANGE_TEXT)
+		changed = node->parent;
+	if (changed == NULL)
+		return;
+	textarea = dom_element_is(changed, DOM_NS_HTML, DOM_TAG_TEXTAREA);
+	if (!textarea)
+		return;
+
+	/* A clean value with a selection past its new end comes back to the end, and stays there when the text grows again. */
+	element = (struct dom_element *)changed;
+	control = element->control;
+	if (control == NULL || control->dirty || (control->caret == 0 && control->anchor == 0))
+		return;
+	length = dom_textarea_text_length(element);
+	dom_control_clamp(control, length);
+}
+
 /* Records a change (dom_note_change); ns is the attribute's namespace, or -1 when it is not known. */
 static void
 change_record(
@@ -370,6 +409,9 @@ change_record(
 	unsigned affected;
 	int connected;
 	int boxless;
+
+	/* A textarea that nobody wrote in takes its selection along as its text gets shorter. */
+	change_textarea_selection(node, kind);
 
 	/* Whether a control is valid, or a custom element is defined, is a state as any other to the selectors, but no box is made of it. */
 	boxless = kind == DOM_CHANGE_VALIDITY || kind == DOM_CHANGE_DEFINED;
@@ -402,6 +444,7 @@ change_record(
 		document->embed_generation++;
 		document->named_generation++;
 		document->base_generation++;
+		document->loader_generation++;
 		document->url_epoch++;
 		document->change_count++;
 		document->change_full_style = 1;
@@ -516,6 +559,10 @@ change_record(
 		}
 	}
 
+	/* The elements that load a resource, which the page keeps lists of: a subtree with one going in or out (a child not known may have one). */
+	if (kind == DOM_CHANGE_CHILDREN && (child == NULL || change_has_loader(child, 0U)))
+		document->loader_generation++;
+
 	/* A link in the document whose rel, href or media changed names its sheet anew, no more as the parser's: no script waits for that sheet. */
 	if (kind == DOM_CHANGE_ATTRIBUTE && attribute != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_LINK) &&
 	    (change_name_is(attribute, "rel") || change_name_is(attribute, "href") || change_name_is(attribute, "media")))
@@ -618,14 +665,14 @@ change_record(
 	if (anchor != node && (document->change_scope == NULL || change_moves_shadow(node, kind, child, attribute))) {
 		/*
 		 * A style engine finds what the slots below the tree's own host move, so that host's subtree alone is styled
-		 * again.  The outermost host is laid out again.
+		 * again.  It and the outermost host are laid out again.
 		 */
 		styled = anchor;
 		if (document->change_scope != NULL)
 			styled = &dom_shadow_of(dom_tree_root(node))->host->node;
 
 		/* The styles and the layout that are computed again. */
-		change_mark(styled, DOM_CHANGED_STYLE_SUBTREE);
+		change_mark(styled, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT);
 		change_mark(anchor, DOM_CHANGED_LAYOUT);
 		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL)
 			change_clear_subtree(child);
@@ -1089,8 +1136,8 @@ done:
  * of its box, for the box to take the new values without a new layout.  An
  * inline svg and the elements drawn in its picture mark the svg, whose box
  * draws the picture again.  One whose box the mark cannot tell of is marked
- * for a new layout instead: one inside a shadow tree (any change there is
- * one of its host's), and any other SVG element or one under an SVG element.
+ * for a new layout instead: one inside a shadow tree (with its host, as any
+ * change there is one of the host's), and any other SVG element or one under an SVG element.
  */
 void
 dom_changes_mark_paint(
@@ -1117,6 +1164,8 @@ dom_changes_mark_paint(
 	/* One the paint bit cannot tell of. */
 	if (anchor != node || node->type != DOM_ELEMENT || ((const struct dom_element *)node)->ns != DOM_NS_HTML || change_in_svg(node)) {
 		change_mark(anchor, DOM_CHANGED_LAYOUT);
+		if (anchor != node)
+			change_mark(node, DOM_CHANGED_LAYOUT);
 		return;
 	}
 
@@ -1172,6 +1221,53 @@ dom_changes_within(
 	return child == &element->node.document->node;
 }
 
+/*
+ * Tells whether every change recorded for the layout is inside elements that
+ * make no box, before or now: a head whose style and script elements came and
+ * went.  The caller tells of an element whether it makes none now; one whose
+ * own box may have changed (it came, or its style came out different) may have
+ * had one.
+ */
+int
+dom_changes_boxless(
+	const struct dom_document *document,
+	int (*boxless)(void *context, const struct dom_node *node),
+	void *context)
+{
+	const struct dom_node *node;
+	int none;
+
+	/* A change of everything. */
+	if (document->change_full_layout != 0U)
+		return 0;
+
+	/* Each node with a layout bit on it or below it, down to the elements without boxes. */
+	node = &document->node;
+	for (;;) {
+		none = 1;
+		if ((node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U && (node->change & DOM_CHANGED_BOX) == 0U)
+			none = boxless(context, node);
+		else if ((node->change & DOM_CHANGED_BOX) != 0U)
+			return 0;
+		if (!none) {
+			/* A change of the box, or in the element's shadow tree. */
+			if ((node->change & DOM_CHANGED_LAYOUT) != 0U || change_shadow(node, CHANGE_LAYOUT_KIND) != NULL)
+				return 0;
+			if (node->first_child != NULL) {
+				node = node->first_child;
+				continue;
+			}
+		}
+
+		/* The next node after its subtree. */
+		while (node->next == NULL && node->parent != NULL)
+			node = node->parent;
+		if (node->parent == NULL)
+			return 1;
+		node = node->next;
+	}
+}
+
 /* Marks an element whose kept style is stale or missing (and the host of a shadow tree it is in: the walk goes through the whole of a host's tree). */
 void
 dom_changes_mark_restyle(
@@ -1207,7 +1303,7 @@ dom_changes_mark_restyle_children(
 		change_mark_restyle(node, DOM_CHANGED_RESTYLE_BELOW);
 }
 
-/* Marks a node for a new layout of its box; one inside a shadow tree marks its host, as any change in it does. */
+/* Marks a node for a new layout of its box; one inside a shadow tree marks its host too, as any change in it does. */
 void
 dom_changes_mark_layout(
 	struct dom_node *node)
@@ -1216,8 +1312,11 @@ dom_changes_mark_layout(
 	int connected;
 
 	anchor = change_anchor(node, &connected);
-	if (connected)
-		change_mark(anchor, DOM_CHANGED_LAYOUT);
+	if (!connected)
+		return;
+	change_mark(anchor, DOM_CHANGED_LAYOUT);
+	if (anchor != node)
+		change_mark(node, DOM_CHANGED_LAYOUT);
 }
 
 /* Tells whether a node is an HTML element a document may answer to by a name (an img, form, embed, iframe or object). */
@@ -1888,6 +1987,63 @@ change_has_tag(
 	return 0;
 }
 
+/* Tells whether a subtree (and the shadow trees in it) has an element that loads a resource of its own; too deep a tree says yes. */
+static int
+change_has_loader(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	int loads;
+
+	/* The node itself. */
+	element = NULL;
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		loads = change_loads(element);
+		if (loads)
+			return 1;
+	}
+	if (depth >= CHANGE_SCAN_DEPTH)
+		return 1;
+
+	/* Its shadow tree. */
+	if (element != NULL && element->shadow_root != NULL && change_has_loader(element->shadow_root, depth + 1U))
+		return 1;
+
+	/* Its children. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (change_has_loader(child, depth + 1U))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether an element loads a resource of its own: the elements the page's image list and media walk look for, and the
+ * <source> and <track> children a media element or a picture chooses from.
+ */
+static int
+change_loads(
+	const struct dom_element *element)
+{
+	int use;
+
+	/* The elements of HTML. */
+	if (element->ns == DOM_NS_HTML) {
+		return element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_OBJECT ||
+		    element->tag == DOM_TAG_EMBED || element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_VIDEO ||
+		    element->tag == DOM_TAG_AUDIO || element->tag == DOM_TAG_SOURCE || element->tag == DOM_TAG_TRACK;
+	}
+
+	/* An SVG image or use. */
+	if (element->ns != DOM_NS_SVG)
+		return 0;
+	use = vm_string_equal_ascii(element->local_name, "use");
+	return element->tag == DOM_TAG_IMAGE || use;
+}
+
 /* Tells whether a node is, or is under, an SVG element with an id (going up through SVG elements only); too deep a tree says yes. */
 static int
 change_svg_named(
@@ -2207,7 +2363,10 @@ change_count_step(
 		(*count)--;
 }
 
-/* Clears top-layer state (popover, modal dialog, fullscreen) and scroll offsets for a subtree removed from its document, including shadow trees. */
+/*
+ * Clears top-layer state (popover, modal dialog, fullscreen) and scroll offsets for a subtree removed from its document,
+ * including shadow trees, and marks when the elements with a remembered size left it.
+ */
 static void
 change_leave_top_layer(
 	struct dom_node *root,
@@ -2222,10 +2381,13 @@ change_leave_top_layer(
 		if (node->type == DOM_ELEMENT) {
 			element = (struct dom_element *)node;
 			element->popover_open = 0;
+			element->popover_invoker = NULL;
 			element->dialog_modal = 0;
 			element->fullscreen = 0;
 			element->scroll_x = 0.0;
 			element->scroll_y = 0.0;
+			if (element->auto_sized != 0U)
+				element->auto_left = node->document->remember_count + 1U;
 			if (element->control != NULL)
 				element->control->scroll_x = 0;
 			if (element->shadow_root != NULL && depth < 64U)

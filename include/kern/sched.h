@@ -14,6 +14,7 @@
 
 #include <kern/clock.h>
 #include <kern/cpu.h>
+#include <kern/cpu-time.h>
 #include <kern/sched-hint.h>
 #include <kern/sched-priority.h>
 #include <kern/types.h>
@@ -70,6 +71,12 @@ struct sched {
 	unsigned queue_kind;
 	/* The scheduler tick at which the thread last joined a run queue. */
 	uint64_t queued_tick;
+
+	/*
+	 * The CPU time of the thread, counted at every switch in and out of
+	 * a CPU.  An idle thread is never counted.
+	 */
+	struct cpu_time cpu_time;
 
 	/*
 	 * The latency diagnostic (kern.perf=1).  When a wakeup or

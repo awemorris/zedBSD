@@ -6,10 +6,11 @@
  */
 
 /*
- * Cloud storage integration for Files: tracks mounted cloud folders,
- * per-folder sync marks (moving and failed), and away state from lstat
- * blocks via libonline's ol_watch client, and draws the sidebar cloud
- * icon and item state badges.
+ * Cloud storage integration for Files: tracks mounted cloud folders and
+ * their accounts' state, per-folder sync marks (moving and failed), and
+ * away state from lstat blocks via libonline's ol_watch client, and draws
+ * the sidebar cloud icon and item state badges.  Its begin, tick and end also
+ * drive the servers of Remote Files (servers.c), with or without a cloud.
  */
 
 #include "files.h"
@@ -105,6 +106,8 @@ struct fm_cloud {
 	int mounts_dirty;
 	struct cloud_op_req *op_reqs;
 	struct cloud_trash_batch *trash_reqs;
+	/* The last status received, which only fm_cloud_tick writes. */
+	struct ol_status status;
 };
 
 /*
@@ -119,6 +122,10 @@ struct cloud_pen {
 	kl_color color;
 };
 
+/* The account's phases and errors that mean its folder could not be synced. */
+static const char *const cloud_failed_phases[] = { "sign_in", "denied", "full", "broken" };
+static const char *const cloud_failed_errors[] = { "denied", "full", "damaged", "mount", "crowded" };
+
 static void cloud_notify(void *context);
 static int64_t cloud_now_ms(void);
 static void cloud_clear_marks(struct fm_cloud *cloud);
@@ -130,6 +137,8 @@ static void cloud_send_mounts(struct fm_cloud *cloud);
 static void cloud_send_marks(struct fm_cloud *cloud, int64_t now_ms);
 static void cloud_send_front(struct fm_cloud *cloud, int64_t now_ms);
 static void cloud_handle_answer(struct fm_app *app, struct fm_cloud *cloud, uint32_t request, const char *json);
+static void cloud_account_state(const struct ol_status_account *entry, unsigned *mark, int *quiet);
+static int cloud_apply_status(const struct fm_cloud *cloud, struct fm_cloud_place *places, size_t count);
 static void cloud_parse_mounts(struct fm_app *app, struct fm_cloud *cloud, const char *json);
 static void cloud_parse_marks(struct fm_app *app, struct fm_cloud *cloud, const char *json);
 static void cloud_parse_download(struct fm_app *app, struct fm_cloud *cloud, const char *path, const char *json);
@@ -172,6 +181,9 @@ fm_cloud_begin(
 
 	/* Releases any prior watcher before creating a fresh one. */
 	fm_cloud_end(app);
+
+	/* The servers of Remote Files are watched with or without the cloud. */
+	fm_servers_begin(app);
 
 	/* Allocates the per-window cloud state. */
 	cloud = calloc(1, sizeof(*cloud));
@@ -324,8 +336,15 @@ fm_cloud_tick(
 	int slot;
 	int in_cloud;
 
+	/* Nothing to poll without the window. */
+	if (app == NULL)
+		return;
+
+	/* The servers have their own watch. */
+	fm_servers_tick(app);
+
 	/* Nothing to poll when no watcher was opened. */
-	if (app == NULL || app->cloud == NULL || app->cloud->watch == NULL)
+	if (app->cloud == NULL || app->cloud->watch == NULL)
 		return;
 	cloud = app->cloud;
 	now_ms = cloud_now_ms();
@@ -342,6 +361,7 @@ fm_cloud_tick(
 			cloud->mounts_req = 0U;
 			cloud->last_front_ms = 0;
 			cloud->status_version = status.version;
+			memset(&cloud->status, 0, sizeof(cloud->status));
 			cloud_drain_trash_fallback(app, cloud);
 			if (cloud->op_reqs != NULL) {
 				cloud_free_op_reqs(cloud);
@@ -354,6 +374,16 @@ fm_cloud_tick(
 			}
 		} else if (was_running == 0 || status.version != cloud->status_version) {
 			cloud->status_version = status.version;
+
+			/* Marks the sidebar's cloud rows from the accounts' state before the mounts answer. */
+			cloud->status = status;
+			changed = cloud_apply_status(cloud, cloud->mounts, cloud->mount_count);
+			if (changed != 0 && app->places.cloud_count != 0) {
+				fm_places_set_cloud(&app->places, cloud->mounts, cloud->mount_count);
+				fm_places_init(&app->places, app->home);
+				app->dirty = 1;
+			}
+
 			cloud_send_mounts(cloud);
 			if (cloud->marks_folder[0] != '\0')
 				cloud->marks_pending = 1;
@@ -459,8 +489,15 @@ fm_cloud_end(
 {
 	struct fm_cloud *cloud;
 
-	/* Nothing to release when cloud state was never initialized. */
-	if (app == NULL || app->cloud == NULL)
+	/* Nothing to release without the window. */
+	if (app == NULL)
+		return;
+
+	/* The servers' watch ends with it. */
+	fm_servers_end(app);
+
+	/* Nothing more to release when cloud state was never initialized. */
+	if (app->cloud == NULL)
 		return;
 	cloud = app->cloud;
 
@@ -1248,6 +1285,102 @@ cloud_handle_answer(
 	}
 }
 
+/*
+ * Tells how an account's sidebar row looks: failed, quiet (offline or turned
+ * off), or syncing, in that order; a NULL entry has neither.
+ */
+static void
+cloud_account_state(
+	const struct ol_status_account *entry,
+	unsigned *mark,
+	int *quiet)
+{
+	size_t index;
+	int match;
+
+	/* An account the daemon does not report has nothing to show. */
+	*mark = FM_CLOUD_NONE;
+	*quiet = 0;
+	if (entry == NULL)
+		return;
+
+	/* A change that could not be saved, or a phase or error that stops the sync, is a failure. */
+	if (entry->blocked > 0U) {
+		*mark = FM_CLOUD_FAILED;
+		return;
+	}
+	for (index = 0U; index < sizeof(cloud_failed_phases) / sizeof(cloud_failed_phases[0]); index++) {
+		match = strcmp(entry->phase, cloud_failed_phases[index]);
+		if (match == 0) {
+			*mark = FM_CLOUD_FAILED;
+			return;
+		}
+	}
+	for (index = 0U; index < sizeof(cloud_failed_errors) / sizeof(cloud_failed_errors[0]); index++) {
+		match = strcmp(entry->error, cloud_failed_errors[index]);
+		if (match == 0) {
+			*mark = FM_CLOUD_FAILED;
+			return;
+		}
+	}
+
+	/* An offline or turned off account is shown quiet, without a mark. */
+	match = strcmp(entry->phase, "offline");
+	if (match != 0)
+		match = strcmp(entry->error, "offline");
+	if (match != 0)
+		match = strcmp(entry->phase, "paused");
+	if (match == 0 || entry->paused != 0) {
+		*quiet = 1;
+		return;
+	}
+
+	/* A sync with something to send or to fetch is moving; a periodic check with neither is not. */
+	match = strcmp(entry->phase, "syncing");
+	if (match == 0 && (entry->pending > 0U || entry->total > 0))
+		*mark = FM_CLOUD_MOVING;
+}
+
+/*
+ * Gives each place its account's mark and quietness from the last status.
+ * Returns 1 when any place changed, else 0.
+ */
+static int
+cloud_apply_status(
+	const struct fm_cloud *cloud,
+	struct fm_cloud_place *places,
+	size_t count)
+{
+	const struct ol_status_account *entry;
+	size_t index;
+	size_t account;
+	unsigned mark;
+	int quiet;
+	int match;
+	int changed;
+
+	/* Each place takes the state of the account it belongs to. */
+	changed = 0;
+	for (index = 0U; index < count; index++) {
+		entry = NULL;
+		for (account = 0U; account < cloud->status.count; account++) {
+			match = strcmp(cloud->status.accounts[account].id, places[index].account);
+			if (match == 0) {
+				entry = &cloud->status.accounts[account];
+				break;
+			}
+		}
+		cloud_account_state(entry, &mark, &quiet);
+		if (places[index].mark != mark || places[index].quiet != quiet)
+			changed = 1;
+		places[index].mark = mark;
+		places[index].quiet = quiet;
+	}
+
+	/* Succeeded: the places show the accounts' state. */
+	return changed;
+}
+
 /* Parses a MOUNTS reply and refreshes sidebar places. */
 static void
 cloud_parse_mounts(
@@ -1260,6 +1393,7 @@ cloud_parse_mounts(
 	struct mj_value *root;
 	struct mj_value *arr;
 	struct mj_value *item;
+	const char *account;
 	const char *service;
 	const char *path;
 	int64_t err;
@@ -1291,17 +1425,24 @@ cloud_parse_mounts(
 	for (item = arr->child; item != NULL && count < FM_CLOUD_PLACES; item = item->next) {
 		if (item->type != MJ_OBJECT)
 			continue;
+		account = ol_json_text(item, "account");
 		service = ol_json_text(item, "service");
 		path = ol_json_text(item, "path");
 		if (path == NULL || path[0] == '\0')
 			continue;
+		if (account == NULL)
+			account = "";
 		if (service == NULL)
 			service = "";
+		snprintf(parsed[count].account, sizeof(parsed[count].account), "%s", account);
 		snprintf(parsed[count].service, sizeof(parsed[count].service), "%s", service);
 		snprintf(parsed[count].path, sizeof(parsed[count].path), "%s", path);
 		count++;
 	}
 	mj_free(root);
+
+	/* The marks come first, so a mounts answer does not erase them. */
+	(void)cloud_apply_status(cloud, parsed, count);
 
 	/* Publishes the updated mounts to the sidebar only when the list changed. */
 	same = 0;
@@ -1452,7 +1593,7 @@ cloud_parse_free(
 		else if (message != NULL && message[0] != '\0')
 			shown = message;
 		else
-			shown = strerror((int)err);
+			shown = kl_tr(strerror((int)err));
 		fm_ui_message(app, shown);
 	} else {
 		cloud_reload_active(app);
@@ -1480,7 +1621,7 @@ cloud_parse_trash(
 	int64_t top_err;
 	int saw_eperm;
 	int other_err;
-	char message[160];
+	char message[512];
 
 	/* Reloads the folder whenever a service trash batch settles. */
 	if (json == NULL) {
@@ -1562,7 +1703,7 @@ cloud_parse_trash(
 	if (saw_eperm != 0)
 		fm_ui_message(app, kl_tr("Please delete this item from the cloud website."));
 	else if (other_err != 0 && done_count == 0U && fallback_count == 0U)
-		fm_ui_message(app, strerror(other_err));
+		fm_ui_message(app, kl_tr(strerror(other_err)));
 	app->dirty = 1;
 }
 

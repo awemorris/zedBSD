@@ -46,8 +46,9 @@
 #define FILES_EVERY_MS		1000U
 #define FILES_WAIT_MS		10000U
 
-/* The most bytes of a name, a place, and the detail's lines. */
+/* The most bytes of a name, a place, a folder's path, and the detail's lines. */
 #define FILES_NAME_BYTES	256U
+#define FILES_FOLDER_BYTES	1024U
 #define FILES_DETAIL_BYTES	1024U
 
 static int files_shown(const struct se_app *app);
@@ -56,6 +57,7 @@ static void files_start(struct se_app *app, uint64_t now);
 static int files_ask(struct se_app *app, const char *after);
 static void files_page(struct se_app *app, struct mj_value *root);
 static int files_row(struct mj_value *entry, struct se_cloud_file *row);
+static char *files_folder(struct mj_value *entry);
 static char *files_text(struct mj_value *entry, const char *name, size_t most);
 static void files_detail(struct mj_value *entry, struct se_cloud_file *row);
 static unsigned files_can(struct mj_value *entry);
@@ -563,7 +565,8 @@ files_row(
 	row->name = files_text(entry, "name", FILES_NAME_BYTES);
 	row->place = files_text(entry, "place", FILES_NAME_BYTES);
 	row->behind = files_text(entry, "behind", FILES_NAME_BYTES);
-	if (row->name == NULL || row->place == NULL || row->behind == NULL) {
+	row->folder = files_folder(entry);
+	if (row->name == NULL || row->place == NULL || row->behind == NULL || row->folder == NULL) {
 		files_release(row, 1U);
 		return ENOMEM;
 	}
@@ -612,10 +615,28 @@ files_row(
 	if (number != 0)
 		row->trying = 1U;
 	row->can = files_can(entry);
+	if (row->folder[0] != '\0')
+		row->can |= SE_CLOUD_CAN_OPEN;
 	files_detail(entry, row);
 
 	/* A row to show. */
 	return 0;
+}
+
+/* Copies the path of the row's folder; "" when none is told, or one that is not a whole path; NULL without memory. */
+static char *
+files_folder(
+	struct mj_value *entry)
+{
+	const char *said;
+	char *copy;
+
+	/* A path is never cut: a part of it names another folder. */
+	said = ol_json_text(entry, "folder");
+	if (said == NULL || said[0] != '/' || strlen(said) >= FILES_FOLDER_BYTES)
+		said = "";
+	copy = strdup(said);
+	return copy;
 }
 
 /* Copies a member's text, cut at a character at most bytes less one; "" for none, NULL without memory. */
@@ -838,10 +859,12 @@ files_release(
 	for (index = 0U; index < count; index++) {
 		free(rows[index].name);
 		free(rows[index].place);
+		free(rows[index].folder);
 		free(rows[index].behind);
 		free(rows[index].detail);
 		rows[index].name = NULL;
 		rows[index].place = NULL;
+		rows[index].folder = NULL;
 		rows[index].behind = NULL;
 		rows[index].detail = NULL;
 	}

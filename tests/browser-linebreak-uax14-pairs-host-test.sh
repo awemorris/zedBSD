@@ -120,7 +120,7 @@ LN zh_dbl 3
 LN vert_op 2
 LN vert_cl 2
 LN keep_op 2
-LN break_all_op 3
+LN break_all_op 2
 LN break_all_bar 2
 LN cjk_bar 1
 LN hb_num 1

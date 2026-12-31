@@ -17,7 +17,10 @@
  * chooses it, and a press anywhere else closes the menu.  The keys move the
  * selection (up, down, left, right), choose (Enter, Space) and close (Esc,
  * F10).  F10 opens the focused window's first menu from the keyboard, and
- * the focused window's shortcuts choose their items directly.
+ * the focused window's shortcuts choose their items directly.  An arrow
+ * without a modifier that is a shortcut chooses its item again while held,
+ * after the keyboards' delay and at their rate, since the window never
+ * hears the key and cannot repeat it.
  *
  * Hits are tested against the places the top-level items were last drawn
  * at, so that what the pointer is over is what the user sees.  A popup's
@@ -29,6 +32,7 @@
 #include "desktop.h"
 #include "menu.h"
 #include "popup.h"
+#include "threads.h"
 #include "titlebar.h"
 
 #include <keiland/keiland.h>
@@ -177,6 +181,11 @@ struct shell_logged {
  * its window is NULL when there is none): where it was pressed and by what,
  * and the item.  Its release where it was pressed opens the item's popup;
  * a press that goes far enough moves the window instead (shell.c).
+ *
+ * repeat_key is an arrow held whose shortcut chooses its item again (0 for
+ * none), repeat_keysym its symbol, repeat_surface the window that had the
+ * keyboard when it went down, and repeat_next when its next choice is due
+ * (kwl_milliseconds' clock).
  */
 struct shell_menu {
 	struct kwl_object *surface;
@@ -187,6 +196,10 @@ struct shell_menu {
 	struct shell_popup popups[SHELL_DEPTH];
 	unsigned pressing;
 	uint32_t eaten_key;
+	uint32_t repeat_key;
+	uint32_t repeat_keysym;
+	struct kwl_object *repeat_surface;
+	uint64_t repeat_next;
 	unsigned hit_count;
 	struct shell_hit hits[SHELL_HITS];
 	struct shell_logged logged[SHELL_LOGGED];
@@ -205,6 +218,9 @@ struct shell_menu {
  * drawn yet".
  */
 static struct shell_menu shell_menu;
+
+/* When a held shortcut's next choice is due (armed by shell_repeat_start). */
+static struct kwl_timer shell_repeat_timer;
 
 /*
  * The model of a window without a menu whose "..." holds only hidden
@@ -270,6 +286,10 @@ static uint32_t shell_mix(uint32_t checksum, uint32_t value);
 static void shell_log_popup(struct kwl_server *server, const struct kwl_menu_model *model, unsigned level);
 static int shell_keysym(uint32_t key, uint32_t seat_modifiers, uint32_t *keysym, uint32_t *modifiers);
 static const struct kwl_menu_item *shell_shortcut_item(const struct kwl_menu_model *model, uint32_t keysym, uint32_t modifiers);
+static unsigned shell_shortcut_repeats(uint32_t keysym, uint32_t modifiers);
+static void shell_repeat_start(struct kwl_server *server, uint32_t key, uint32_t keysym);
+static void shell_repeat_stop(void);
+static void shell_repeat_fired(void *context, struct kwl_timer *timer);
 static void shell_shortcut_text(const struct kwl_menu_item *item, char *text, size_t size);
 static void shell_key_name(uint32_t keysym, char *text, size_t size);
 static void shell_draw_popup(struct kwl_server *server, struct kwl_list *command, const struct kwl_menu_model *model, unsigned level);
@@ -295,7 +315,8 @@ kwl_menu_frame(
 
 /*
  * Tells how wide a window's title may be drawn when its menu shares the
- * room after it: two fifths of the room with a menu, all of it without.
+ * room after it: two fifths of the room with a menu, or what the menu
+ * leaves when that is more; all of it without a menu.
  */
 int32_t
 kwl_menu_title_limit(
@@ -303,13 +324,12 @@ kwl_menu_title_limit(
 	struct kwl_object *surface,
 	int32_t available)
 {
-	const struct kwl_menu_item *tops[1];
+	const struct kwl_menu_item *tops[SHELL_ROWS];
 	const struct kwl_menu_model *model;
 	struct kwl_object *place;
 	unsigned count;
-
-	/* The server is the one this file's state belongs to. */
-	(void)server;
+	unsigned index;
+	int32_t limit;
 
 	/* A window without a menu keeps the whole room for its title. */
 	model = kwl_menu_of_surface(surface, &place);
@@ -317,12 +337,21 @@ kwl_menu_title_limit(
 		return available;
 
 	/* A menu with no visible top-level item takes no room either. */
-	count = kwl_menu_children(model, KWL_MENU_ROOT, tops, 1U);
+	count = kwl_menu_children(model, KWL_MENU_ROOT, tops, SHELL_ROWS);
 	if (count == 0U)
 		return available;
 
-	/* Succeeded: the title's share. */
-	return available * 2 / 5;
+	/* What is left beside the whole menu (laid out by kwl_menu_draw_bar). */
+	limit = available - TITLE_GAP;
+	for (index = 0; index < count; index++) {
+		if (tops[index]->type != KWL_MENU_SEPARATOR)
+			limit -= glass_text_width(server, SIZE_BAR, tops[index]->label) + 2 * ITEM_PADDING + ITEM_GAP;
+	}
+
+	/* Succeeded: that, or the title's share when the menu needs more than the rest. */
+	if (limit < available * 2 / 5)
+		limit = available * 2 / 5;
+	return limit;
 }
 
 /*
@@ -848,15 +877,35 @@ kwl_menu_key(
 
 	/* The item is chosen and the key's press and release go no further; the title bar's field keeps a clipboard one and carries it out. */
 	shell_menu.eaten_key = key;
+	shell_repeat_stop();
 	kept = shell_field_keeps(server, server->focus, item);
-	if (kept)
+	if (kept) {
 		shell_field_choice(server, item);
-	else
+	} else {
 		kwl_menu_send_activated(place, item, "shortcut");
+
+		/* An arrow held chooses it again (the client never hears the key, so it cannot repeat it). */
+		if (shell_shortcut_repeats(keysym, modifiers))
+			shell_repeat_start(server, key, keysym);
+	}
 	server->dirty = 1;
 
 	/* Succeeded: the key was the menus'. */
 	return 1;
+}
+
+/*
+ * Ends the repeat of a held shortcut when its key is released, told before
+ * anything takes the release (seat.c).  A key that does not repeat does
+ * nothing.
+ */
+void
+kwl_menu_key_released(
+	uint32_t key)
+{
+	/* Only the key that repeats. */
+	if (key != 0U && key == shell_menu.repeat_key)
+		shell_repeat_stop();
 }
 
 /*
@@ -998,6 +1047,10 @@ kwl_menu_forget(
 		shell_menu.hits[kept] = shell_menu.hits[index];
 		kept++;
 	}
+
+	/* A shortcut held on the window that goes repeats no more. */
+	if (shell_menu.repeat_surface == object)
+		shell_repeat_stop();
 
 	/* The table keeps the others, and the window's logged layout is forgotten. */
 	shell_menu.hit_count = kept;
@@ -2429,6 +2482,146 @@ shell_shortcut_item(
 
 	/* No usable item has the shortcut. */
 	return NULL;
+}
+
+/*
+ * Tells whether a shortcut held chooses its item again: only an arrow
+ * without a modifier, as what it does (moving, seeking) is meant to be done
+ * again; closing, pausing or the whole screen are not.
+ */
+static unsigned
+shell_shortcut_repeats(
+	uint32_t keysym,
+	uint32_t modifiers)
+{
+	/* A modifier makes it another shortcut, done once. */
+	if (modifiers != 0U)
+		return 0;
+
+	/* Left, Up, Right and Down. */
+	if (keysym == 0xff51U || keysym == 0xff52U || keysym == 0xff53U || keysym == 0xff54U)
+		return 1;
+
+	/* Any other key is done once. */
+	return 0;
+}
+
+/*
+ * Starts the repeat of a shortcut's key that is held: its item is chosen
+ * again after the keyboards' delay (shell_repeat_fired).
+ */
+static void
+shell_repeat_start(
+	struct kwl_server *server,
+	uint32_t key,
+	uint32_t keysym)
+{
+	uint64_t now;
+
+	/* No repeat at all (rate 0) repeats nothing. */
+	if (server->repeat_rate <= 0)
+		return;
+
+	/* The clock the loop's ticks are on; without it nothing repeats. */
+	now = kwl_milliseconds();
+	if (now == UINT64_MAX)
+		return;
+
+	/* The key repeats from the delay on (a negative delay is none). */
+	shell_menu.repeat_key = key;
+	shell_menu.repeat_keysym = keysym;
+	shell_menu.repeat_surface = server->focus;
+	shell_menu.repeat_next = now;
+	if (server->repeat_delay_ms > 0)
+		shell_menu.repeat_next += (uint64_t)server->repeat_delay_ms;
+
+	/* The first choice again comes on its timer. */
+	if (shell_repeat_timer.fire == NULL)
+		kwl_timer_init(&shell_repeat_timer, "menu-repeat", shell_repeat_fired);
+	kwl_timer_set(server, &shell_repeat_timer, shell_menu.repeat_next);
+}
+
+/* Ends the repeat of a held shortcut (an armed timer then finds nothing to do). */
+static void
+shell_repeat_stop(void)
+{
+	/* Nothing repeats. */
+	shell_menu.repeat_key = 0U;
+	shell_menu.repeat_keysym = 0U;
+	shell_menu.repeat_surface = NULL;
+}
+
+/*
+ * Chooses the held shortcut's item again when it is due, and arms the timer
+ * for the next one.  What changed since the press (the window with the
+ * keyboard, a screen or a menu taking the keys, a modifier, the settings or
+ * the item) ends the repeat.
+ */
+static void
+shell_repeat_fired(
+	void *context,
+	struct kwl_timer *timer)
+{
+	const struct kwl_menu_model *model;
+	const struct kwl_menu_item *item;
+	struct kwl_server *server;
+	struct kwl_object *place;
+	uint64_t interval;
+	uint64_t now;
+
+	/* Only this part's own timer comes here. */
+	(void)timer;
+
+	/* Nothing is held (the hold ended after the timer was armed). */
+	server = context;
+	if (shell_menu.repeat_key == 0U)
+		return;
+
+	/* The keys went elsewhere, a modifier was pressed, or repeat was turned off. */
+	if (shell_menu.repeat_surface != server->focus ||
+	    server->locked ||
+	    server->greeter ||
+	    server->home > 0.0f ||
+	    shell_menu.surface != NULL ||
+	    server->repeat_rate <= 0 ||
+	    (server->modifiers & (SEAT_SHIFT | SEAT_CTRL | SEAT_ALT | SEAT_META)) != 0U) {
+		shell_repeat_stop();
+		return;
+	}
+
+	/* Not due yet (a hold started again after the timer was armed): the timer comes back then. */
+	now = kwl_milliseconds();
+	if (now < shell_menu.repeat_next) {
+		kwl_timer_set(server, &shell_repeat_timer, shell_menu.repeat_next);
+		return;
+	}
+
+	/* The item the key is the shortcut of now; the window's model is made again by its updates, so none is kept. */
+	model = kwl_menu_of_surface(server->focus, &place);
+	if (model == NULL) {
+		shell_repeat_stop();
+		return;
+	}
+
+	/* An item gone, disabled, hidden or given another shortcut ends the repeat. */
+	item = shell_shortcut_item(model, shell_menu.repeat_keysym, 0U);
+	if (item == NULL) {
+		shell_repeat_stop();
+		return;
+	}
+
+	/* The next one an interval after this one was due, from now when the loop fell a whole interval behind. */
+	interval = 1000U / (uint64_t)server->repeat_rate;
+	if (interval == 0U)
+		interval = 1U;
+	shell_menu.repeat_next += interval;
+	if (shell_menu.repeat_next <= now)
+		shell_menu.repeat_next = now + interval;
+
+	/* Chosen again. */
+	kwl_menu_send_activated(place, item, "repeat");
+	server->dirty = 1;
+	kwl_timer_set(server, &shell_repeat_timer, shell_menu.repeat_next);
 }
 
 /* Writes an item's shortcut as it is shown ("Ctrl+Shift+C"), or an empty string for none. */

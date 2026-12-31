@@ -52,6 +52,7 @@
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
 #include "vm/jit/feedback.h"
+#include "vm/raw.h"
 #include "base/stats.h"
 
 #include <assert.h>
@@ -133,6 +134,7 @@ static PORTABLE_ALWAYS_INLINE int interpreter_suspend(struct interpreter *run, c
 static int interpreter_run(struct interpreter *run);
 static int interpreter_loop(struct interpreter *run);
 static int interpreter_loop_tail(struct interpreter *run, int *status);
+static __inline uint32_t interpreter_call_words(const struct vm_code *code);
 static PORTABLE_NOINLINE void interpreter_tally(struct interpreter *run, struct interpreter_tally *tally);
 static void interpreter_tally_end(struct interpreter *run, struct interpreter_tally *tally);
 static int interpreter_truth(vm_value value);
@@ -178,8 +180,8 @@ static PORTABLE_ALWAYS_INLINE int interpreter_spread_body(struct interpreter *ru
 static int interpreter_spread(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_class_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
 static int interpreter_class(struct interpreter *run, const uint32_t *words, vm_value *registers);
-static int interpreter_super_construct(struct interpreter *run, const vm_value *args, unsigned count);
-static int interpreter_super_construct_array(struct interpreter *run, const vm_value *array);
+static int interpreter_super_construct(struct interpreter *run, const vm_value *constructor, const vm_value *new_target, const vm_value *bound, const vm_value *args, unsigned count);
+static int interpreter_super_construct_array(struct interpreter *run, const vm_value *constructor, const vm_value *new_target, const vm_value *bound, const vm_value *array);
 static int interpreter_args_rest(struct interpreter *run, vm_value arguments, uint32_t first);
 static int interpreter_map_arguments(struct vm_realm *realm, const vm_value *arguments, const vm_value *env, const vm_value *slots, uint32_t count);
 static void interpreter_arguments_map_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -321,6 +323,116 @@ vm_interpret_construct(
 }
 
 /*
+ * Calls a function whose code is WebAssembly's from C, of a shape, with raw
+ * numbers and references for its arguments and results (vm/raw.h).  A stub is
+ * compiled first; the arguments are copied to the frame before anything more
+ * that may collect.
+ */
+int
+vm_raw_call(
+	struct vm_realm *realm,
+	vm_value function,
+	uint64_t shape,
+	struct vm_raw_values arguments,
+	struct vm_raw_values results)
+{
+	struct interpreter run;
+	const struct vm_raw_instance *instance;
+	const struct vm_cell *cell;
+	const struct vm_code *code;
+	size_t mark;
+	vm_value data;
+	uint32_t parameters;
+	uint32_t references;
+	int is_cell;
+	int status;
+
+	/* Only a function of WebAssembly's. */
+	is_cell = vm_value_is_cell(function);
+	if (!is_cell)
+		return EINVAL;
+	cell = vm_value_as_cell(function);
+	if (cell->type != &vm_function_type)
+		return EINVAL;
+	code = vm_function_fixed_part(function)->code;
+	if (code == NULL || (code->flags & VM_CODE_WASM) == 0U)
+		return EINVAL;
+
+	/* The arguments the shape takes are there. */
+	parameters = (uint32_t)shape & 0xFFFFU;
+	references = (uint32_t)(shape >> 32) & 0xFFFFU;
+	if ((parameters != 0U && arguments.numbers == NULL) || (references != 0U && arguments.references == NULL))
+		return EINVAL;
+
+	/* A thread a heap is lent to runs no script (counted, to be found). */
+	vm_borrower_entry();
+
+	/* The run, which keeps the function until the frame has it. */
+	memset(&run, 0, sizeof(run));
+	mark = vm_pin_enter(realm->heap);
+	interpreter_pin_run(realm->heap, &run);
+	run.realm = realm;
+	run.result = VM_VALUE_UNDEFINED;
+	run.slots[0] = function;
+	run.raw_results = results;
+
+	/* Too many entries from C is a stack overflow, and nor may the C stack be nearly used up. */
+	if (interpreter_depth_full(realm))
+		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+	else
+		status = vm_stack_check(realm);
+
+	/* A stub is compiled by its first call, by the host of its instance; the function may move meanwhile. */
+	if (status == 0) {
+		code = vm_function_fixed_part(run.slots[0])->code;
+		if ((code->flags & VM_CODE_LAZY) != 0U) {
+			data = vm_function_of(run.slots[0])->data;
+			instance = (const struct vm_raw_instance *)(const void *)vm_value_as_cell(data);
+			status = instance->host->ready(realm, &run.slots[0]);
+		}
+	}
+
+	/* The function takes and gives what the caller says. */
+	if (status == 0) {
+		code = vm_function_fixed_part(run.slots[0])->code;
+		if (code->raw_shape != shape)
+			status = EINVAL;
+	}
+
+	/* The entry frame; a collection at its entry finds the arguments in it. */
+	if (status == 0) {
+		run.entry = realm->stack_top;
+		status = vm_raw_push(&run, run.slots[0], 0U, 0U, arguments.numbers, arguments.references);
+		if (status != 0)
+			realm->stack_top = run.entry;
+	}
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	run.slots[0] = VM_VALUE_UNDEFINED;
+
+	/* Runs it, one more entry from C while it runs; the exit does the code region's waiting work. */
+	realm->depth++;
+	realm->heap->script_depth++;
+	wb_stats_js_enter();
+	status = interpreter_run(&run);
+	wb_stats_js_leave();
+	vm_global_ic_flush(realm->heap);
+	realm->heap->script_depth--;
+	if (vm_jit_tick_due(&realm->heap->jit))
+		vm_jit_tick(realm->heap);
+	vm_jit_flush_stats(realm->heap);
+	realm->depth--;
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the results are written. */
+	return 0;
+}
+
+/*
  * Starts the run of a generator or an async function from C: its frame
  * with the arguments, run until it returns or suspends (generator keeps
  * the frame then, and *suspended says so).  Stores the value returned,
@@ -429,8 +541,11 @@ vm_interpreter_trace_stack(
 		vm_heap_visit_value(heap, &frame[FRAME_THIS]);
 		vm_heap_visit_value(heap, &frame[FRAME_NEW_TARGET]);
 
-		/* The registers: values, or raw words for code with raw numbers (and under the check of the barrier). */
-		if (raw) {
+		/* The registers: values, or raw words for code with raw numbers (and under the check of the barrier).  WebAssembly's have values in those past their number registers only. */
+		if ((function->code->flags & VM_CODE_WASM) != 0U) {
+			for (index = FRAME_HEADER + function->code->raw_numbers; index < size; index++)
+				vm_heap_visit_value(heap, &frame[index]);
+		} else if (raw) {
 			for (index = FRAME_HEADER; index < size; index++)
 				vm_heap_mark_word(heap, (uintptr_t)frame[index]);
 		} else if (heap->verify != VM_GC_VERIFY_OFF) {
@@ -681,14 +796,15 @@ vm_running_frame(
 
 /*
  * Finds the innermost frame of a page's script on the stack of any realm of the heap: the first one, from the innermost
- * run out, whose code is not the browser's own (VM_CODE_BROWSER).  For the incumbent realm (for_realm), a frame of code
- * that is no script's (VM_SOURCE_NO_SCRIPT) is gone past as well; for the source, it is the one found.  Returns its
- * function and the realm of its run, or NULL when no such frame is on the stack since the callback that is running began.
+ * run out to floor (NULL: every run), whose code is not the browser's own (VM_CODE_BROWSER).  For the incumbent realm
+ * (for_realm), a frame of code that is no script's (VM_SOURCE_NO_SCRIPT) is gone past as well; for the source, it is
+ * the one found.  Returns its function and the realm of its run, or NULL when no such frame is on the stack above floor.
  * When position is not NULL, it gets the instruction that frame stands at (the call that waits, for an outer frame).
  */
 static struct vm_function *
 interpreter_incumbent_frame(
 	const struct vm_heap *heap,
+	const struct interpreter *floor,
 	int for_realm,
 	struct vm_realm **frame_realm,
 	uint32_t *position)
@@ -701,7 +817,7 @@ interpreter_incumbent_frame(
 	uint32_t pc;
 
 	/* The runs from the innermost out, each from its running frame to its entry frame. */
-	for (run = heap->running; run != NULL && run != heap->incumbent_floor; run = run->heap_outer) {
+	for (run = heap->running; run != NULL && run != floor; run = run->heap_outer) {
 		base = run->base;
 		pc = run->pc;
 		for (;;) {
@@ -718,8 +834,9 @@ interpreter_incumbent_frame(
 			caller = (uint32_t)run->realm->stack[base + FRAME_CALLER];
 			if (caller == 0U)
 				break;
-			pc = (uint32_t)run->realm->stack[base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+			pc = (uint32_t)run->realm->stack[base + FRAME_RETURN];
 			base = caller - 1U;
+			pc -= interpreter_call_words(interpreter_function(run->realm, base)->code);
 		}
 	}
 
@@ -741,7 +858,7 @@ vm_incumbent_realm(
 	struct vm_realm *frame_realm;
 
 	/* The page's frame, if any. */
-	function = interpreter_incumbent_frame(heap, 1, &frame_realm, NULL);
+	function = interpreter_incumbent_frame(heap, heap->incumbent_floor, 1, &frame_realm, NULL);
 	if (function != NULL)
 		return function->realm != NULL ? function->realm : frame_realm;
 
@@ -762,11 +879,32 @@ vm_incumbent_source(
 	struct vm_realm *frame_realm;
 
 	/* The page's frame, if any. */
-	function = interpreter_incumbent_frame(heap, 0, &frame_realm, NULL);
+	function = interpreter_incumbent_frame(heap, heap->incumbent_floor, 0, &frame_realm, NULL);
 	if (function != NULL)
 		return function->source;
 
 	/* No page's script runs since the callback began. */
+	return VM_VALUE_UNDEFINED;
+}
+
+/*
+ * Tells the source metadata of the innermost frame of a page's script on the whole stack of the heap, past the
+ * callback that is running as well: the script whose call led here (which removed a frame, say, and so runs the
+ * listeners of another window).  Undefined when no page's script is on the stack.
+ */
+vm_value
+vm_calling_source(
+	const struct vm_heap *heap)
+{
+	struct vm_function *function;
+	struct vm_realm *frame_realm;
+
+	/* The innermost page's frame, whatever callback it called into. */
+	function = interpreter_incumbent_frame(heap, NULL, 0, &frame_realm, NULL);
+	if (function != NULL)
+		return function->source;
+
+	/* No page's script is on the stack. */
 	return VM_VALUE_UNDEFINED;
 }
 
@@ -790,7 +928,7 @@ vm_incumbent_frame_position(
 	*line = 0;
 	*column = 0;
 	pc = 0;
-	function = interpreter_incumbent_frame(heap, 1, &frame_realm, &pc);
+	function = interpreter_incumbent_frame(heap, heap->incumbent_floor, 1, &frame_realm, &pc);
 	if (function == NULL)
 		return NULL;
 
@@ -1401,6 +1539,17 @@ interpreter_loop(
 	/* Frame after frame: the running frame read into the locals, then its instructions. */
 	for (;;) {
 		code = run->code;
+
+		/* WebAssembly's frames run in a loop of their own until the run's entry frame returned or something failed. */
+		if ((code->flags & VM_CODE_WASM) != 0U) {
+			status = vm_raw_run(run);
+			if (interpreter_loop_tail(run, &status) != 0) {
+				if (measured)
+					interpreter_tally_end(run, &tally);
+				return status;
+			}
+			continue;
+		}
 		words = code->words;
 		constants = code->constants;
 		registers = &realm->stack[run->base + FRAME_HEADER];
@@ -1924,6 +2073,19 @@ interpreter_loop_tail(
 	/* Anything else ends the run and drops its frames. */
 	run->realm->stack_top = run->entry;
 	return 1;
+}
+
+/* How far a frame's return pc is past the call instruction of its caller's code. */
+static __inline uint32_t
+interpreter_call_words(
+	const struct vm_code *code)
+{
+	/* WebAssembly's frames keep the start of the calling instruction, whose lengths differ. */
+	if ((code->flags & VM_CODE_WASM) != 0U)
+		return 0;
+
+	/* A call or construct instruction. */
+	return INTERPRETER_CALL_WORDS;
 }
 
 /*
@@ -2850,6 +3012,9 @@ interpreter_step_js(
 	case VM_OP_SET_HOME:
 	case VM_OP_SUPER_CONSTRUCT:
 	case VM_OP_SUPER_CONSTRUCT_ARRAY:
+	case VM_OP_SUPER_CALL:
+	case VM_OP_CHECK_UNBOUND:
+	case VM_OP_BIND_THIS:
 	case VM_OP_NEW_PRIVATE_NAME:
 	case VM_OP_PRIVATE_GET:
 	case VM_OP_PRIVATE_SET:
@@ -3680,7 +3845,7 @@ interpreter_scope_body(
 		status = interpreter_throw_error(realm, words[1], run->code->constants[words[2]]);
 		return status;
 	case VM_OP_DEFINE_GLOBAL_LEXICAL:
-		status = vm_define_global_lexical(realm, run->code->constants[words[1]], words[2] != 0U);
+		status = vm_define_global_lexical(realm, run->code->constants[words[1]], words[2]);
 		return status;
 	case VM_OP_INIT_GLOBAL_LEXICAL:
 		status = vm_init_global_lexical(realm, run->code->constants[words[1]], registers[words[2]]);
@@ -4594,7 +4759,7 @@ interpreter_unwind(
 
 		/* Without one, the frame is popped; the entry frame's end leaves the run. */
 		caller = (uint32_t)realm->stack[run->base + FRAME_CALLER];
-		throw_pc = (uint32_t)realm->stack[run->base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+		throw_pc = (uint32_t)realm->stack[run->base + FRAME_RETURN];
 		realm->stack_top = run->base;
 		if (caller == 0U)
 			return VM_THROWN;
@@ -4603,6 +4768,7 @@ interpreter_unwind(
 		run->base = caller - 1U;
 		function = vm_function_fixed_part(realm->stack[run->base + FRAME_FUNCTION]);
 		run->code = function->code;
+		throw_pc -= interpreter_call_words(run->code);
 	}
 }
 
@@ -4771,6 +4937,7 @@ interpreter_class_body(
 	struct vm_function *function;
 	struct vm_symbol *symbol;
 	const struct vm_script_source *script;
+	vm_value *header;
 	vm_value value;
 	int strict;
 	int status;
@@ -4831,17 +4998,39 @@ interpreter_class_body(
 		}
 		return 0;
 	case VM_OP_SUPER_CONSTRUCT:
+	case VM_OP_SUPER_CONSTRUCT_ARRAY:
+		/* The running constructor's own super(...): its function, new.target and this are its frame's. */
+		header = &realm->stack[run->base];
+
 		/* The C stack is cleared around it as around new (interpreter_construct_apart). */
 		interpreter_settle_stack(realm->heap);
-		status = interpreter_super_construct(run, &registers[words[2]], words[3]);
+		if (opcode == VM_OP_SUPER_CONSTRUCT)
+			status = interpreter_super_construct(run, &header[FRAME_FUNCTION], &header[FRAME_NEW_TARGET], &header[FRAME_THIS], &registers[words[2]], words[3]);
+		else
+			status = interpreter_super_construct_array(run, &header[FRAME_FUNCTION], &header[FRAME_NEW_TARGET], &header[FRAME_THIS], &registers[words[2]]);
+		interpreter_settle_stack(realm->heap);
+
+		/* The object made is this, and super()'s value. */
+		if (status == 0)
+			header[FRAME_THIS] = run->slots[0];
+		break;
+	case VM_OP_SUPER_CALL:
+		/* The same construction for the constructor around an arrow function, whose own values the registers hold; CHECK_UNBOUND follows. */
+		interpreter_settle_stack(realm->heap);
+		status = interpreter_super_construct_array(run, &registers[words[2]], &registers[words[3]], NULL, &registers[words[4]]);
 		interpreter_settle_stack(realm->heap);
 		break;
-	case VM_OP_SUPER_CONSTRUCT_ARRAY:
-		/* The same, with the arguments in an array. */
-		interpreter_settle_stack(realm->heap);
-		status = interpreter_super_construct_array(run, &registers[words[2]]);
-		interpreter_settle_stack(realm->heap);
-		break;
+	case VM_OP_CHECK_UNBOUND:
+		/* this is bound once: here after the parent's construction, which may have bound it. */
+		if (registers[words[1]] != VM_VALUE_EMPTY) {
+			status = vm_throw_reference_error(realm, "super() was called again in a constructor that had called it");
+			return status;
+		}
+		return 0;
+	case VM_OP_BIND_THIS:
+		/* The constructor's frame takes the this its arrow functions may have bound. */
+		realm->stack[run->base + FRAME_THIS] = registers[words[1]];
+		return 0;
 	case VM_OP_NEW_PRIVATE_NAME:
 		/* A symbol marked as a private name, described by the constant. */
 		symbol = vm_symbol_create(realm->heap, run->code->constants[words[2]]);
@@ -4894,15 +5083,20 @@ interpreter_class(
 }
 
 /*
- * Runs super(...) in a derived class's constructor: the parent (the
- * constructor's own prototype) constructs with the frame's new.target, and
- * the object it makes becomes this, which may be bound only once.  The
- * object is left in the run's slot 0, which a failure may leave written.
- * The arguments are where the collector knows them.
+ * Runs super(...) for a derived class's constructor: the parent (the
+ * constructor's own prototype) constructs with the constructor's new.target.
+ * The object it makes is left in the run's slot 0, which a failure may leave
+ * written; the caller binds it to this.  this is bound once: when bound is
+ * not NULL, what it holds after the construction must be the empty value,
+ * else a ReferenceError (with NULL the caller checks).  The values are where
+ * the collector knows them.
  */
 static int
 interpreter_super_construct(
 	struct interpreter *run,
+	const vm_value *constructor,
+	const vm_value *new_target,
+	const vm_value *bound,
 	const vm_value *args,
 	unsigned count)
 {
@@ -4913,7 +5107,7 @@ interpreter_super_construct(
 
 	/* The parent, which must construct. */
 	realm = run->realm;
-	function = interpreter_function(realm, run->base);
+	function = vm_function_of(*constructor);
 	run->slots[0] = VM_VALUE_NULL;
 	if (function->object.link.prototype != VM_VALUE_NULL)
 		run->slots[0] = vm_value_cell(vm_object_prototype(&function->object));
@@ -4923,19 +5117,18 @@ interpreter_super_construct(
 		return status;
 	}
 
-	/* The construction, with this constructor's new.target; the object takes the parent's place. */
-	status = vm_function_construct_engine(realm, &run->slots[0], args, count, &realm->stack[run->base + FRAME_NEW_TARGET], &run->slots[0]);
+	/* The construction, with the constructor's new.target; the object takes the parent's place. */
+	status = vm_function_construct_engine(realm, &run->slots[0], args, count, new_target, &run->slots[0]);
 	if (status != 0)
 		return status;
 
 	/* this is bound once. */
-	if (realm->stack[run->base + FRAME_THIS] != VM_VALUE_EMPTY) {
+	if (bound != NULL && *bound != VM_VALUE_EMPTY) {
 		status = vm_throw_reference_error(realm, "super() was called again in a constructor that had called it");
 		return status;
 	}
 
-	/* Succeeded: this is bound now, and super() is this. */
-	realm->stack[run->base + FRAME_THIS] = run->slots[0];
+	/* Succeeded: the object is in slot 0, to be this. */
 	return 0;
 }
 
@@ -4947,6 +5140,9 @@ interpreter_super_construct(
 static int
 interpreter_super_construct_array(
 	struct interpreter *run,
+	const vm_value *constructor,
+	const vm_value *new_target,
+	const vm_value *bound,
 	const vm_value *array)
 {
 	struct vm_heap *heap;
@@ -4983,7 +5179,7 @@ interpreter_super_construct_array(
 	}
 
 	/* The construction, whose object is left in the same slot. */
-	status = interpreter_super_construct(run, args, count);
+	status = interpreter_super_construct(run, constructor, new_target, bound, args, count);
 
 cleanup:
 	/* The collector forgets the list before its memory is freed. */
@@ -5320,8 +5516,9 @@ interpreter_walk(
 		/* The caller in the same run: it stands at the call that is waiting. */
 		caller = (uint32_t)realm->stack[base + FRAME_CALLER];
 		if (caller != 0U) {
-			pc = (uint32_t)realm->stack[base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+			pc = (uint32_t)realm->stack[base + FRAME_RETURN];
 			base = caller - 1U;
+			pc -= interpreter_call_words(interpreter_function(realm, base)->code);
 			continue;
 		}
 
@@ -5447,10 +5644,11 @@ interpreter_note_stack(
 		caller = (uint32_t)realm->stack[base + FRAME_CALLER];
 		if (caller == 0U)
 			break;
-		pc = (uint32_t)realm->stack[base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+		pc = (uint32_t)realm->stack[base + FRAME_RETURN];
 		base = caller - 1U;
 		function = interpreter_function(realm, base);
 		code = function->code;
+		pc -= interpreter_call_words(code);
 	}
 	if (getenv("BROWSER_STACK_ALL") != NULL)
 		fprintf(stderr, "throw: %s\n", realm->throw_stack);
@@ -6150,6 +6348,9 @@ INTERPRETER_OP1(load_import_loader, VM_OP_LOAD_IMPORT_LOADER, class)
 INTERPRETER_OP2(load_super_base, VM_OP_LOAD_SUPER_BASE, class)
 INTERPRETER_OP2(set_home, VM_OP_SET_HOME, class)
 INTERPRETER_OP2(super_construct_array, VM_OP_SUPER_CONSTRUCT_ARRAY, class)
+INTERPRETER_OP1(check_unbound, VM_OP_CHECK_UNBOUND, class)
+INTERPRETER_OP1(bind_this, VM_OP_BIND_THIS, class)
+INTERPRETER_OP4(super_call, VM_OP_SUPER_CALL, class)
 INTERPRETER_OP2(new_private_name, VM_OP_NEW_PRIVATE_NAME, class)
 INTERPRETER_OP3(class_setup, VM_OP_CLASS_SETUP, class)
 INTERPRETER_OP3(super_construct, VM_OP_SUPER_CONSTRUCT, class)
@@ -6542,6 +6743,9 @@ static const struct interpreter_op interpreter_ops[VM_OPCODE_COUNT] = {
 	[VM_OP_LOAD_SUPER_BASE] = { 2U, { .f2 = interpreter_op_load_super_base } },
 	[VM_OP_SET_HOME] = { 2U, { .f2 = interpreter_op_set_home } },
 	[VM_OP_SUPER_CONSTRUCT_ARRAY] = { 2U, { .f2 = interpreter_op_super_construct_array } },
+	[VM_OP_SUPER_CALL] = { 4U, { .f4 = interpreter_op_super_call } },
+	[VM_OP_CHECK_UNBOUND] = { 1U, { .f1 = interpreter_op_check_unbound } },
+	[VM_OP_BIND_THIS] = { 1U, { .f1 = interpreter_op_bind_this } },
 	[VM_OP_NEW_PRIVATE_NAME] = { 2U, { .f2 = interpreter_op_new_private_name } },
 	[VM_OP_CLASS_SETUP] = { 3U, { .f3 = interpreter_op_class_setup } },
 	[VM_OP_SUPER_CONSTRUCT] = { 3U, { .f3 = interpreter_op_super_construct } },

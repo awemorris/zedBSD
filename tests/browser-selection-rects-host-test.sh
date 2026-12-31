@@ -45,7 +45,8 @@ CASES = {
     'unseen': '<div>  <b>  </b>  lead <span style="display:none">none</span><b>  </b> and trail  <b>  </b> </div>',
 }
 
-# Puts a span around each text, selects all of it and tells the rectangles of the spans.
+# Puts a span around each text, selects all of it and tells the rectangles of the spans (of the text itself where it has a
+# ::first-letter, whose own box is no part of the span's).
 SCRIPT = '''
 var walk = document.createTreeWalker(document.body, 4), texts = [], node, span, out = [], i, k, r;
 while ((node = walk.nextNode())) if (!/^(STYLE|SCRIPT)$/.test(node.parentNode.nodeName)) texts.push(node);
@@ -56,6 +57,11 @@ for (i = 0; i < texts.length; i++) {
 	texts[i] = span;
 }
 getSelection().selectAllChildren(document.body);
+for (i = 0; i < texts.length; i++) if (texts[i].closest('.l,.f')) {
+	node = document.createRange();
+	node.selectNodeContents(texts[i].firstChild);
+	texts[i] = node;
+}
 for (i = 0; i < texts.length; i++) for (r = texts[i].getClientRects(), k = 0; k < r.length; k++)
 	if (r[k].width > 0) out.push([r[k].left.toFixed(2), r[k].top.toFixed(2), r[k].width.toFixed(2), r[k].height.toFixed(2)].join(' '));
 console.log('RECTS ' + out.join('|'));
@@ -71,11 +77,6 @@ def run(path, *args):
 def numbers(rects):
     return sorted([float(v) for v in r] for r in rects if float(r[2]) > 0)
 
-# The rectangle around two: a line's highlight goes over a first letter and the text after it, which a span lists apart.
-def around(a, b):
-    left, top = min(a[0], b[0]), min(a[1], b[1])
-    return [left, top, max(a[0] + a[2], b[0] + b[2]) - left, max(a[1] + a[3], b[1] + b[3]) - top]
-
 # Whether the rectangles are the same but for the rounding of a sixty-fourth of a pixel.
 def same(a, b):
     return len(a) == len(b) and all(abs(x - y) < 0.02 for p, q in zip(a, b) for x, y in zip(p, q))
@@ -87,9 +88,6 @@ for case, body in CASES.items():
     told = re.search(r'RECTS (.*)', run(path, '--run', '--settle-ms=50'))
     want = numbers(r.split() for r in told.group(1).split('|')) if told else []
     got = numbers(re.findall(r'^rect (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) #59338fff', run(path, '--dump=paint'), re.M))
-    if case == 'letter':
-        beside = [r for r in want if r[0] > 0]
-        want = sorted([around(want[0], r) for r in beside] + [r for r in want[1:] if r not in beside])
     ok = len(want) > 0 and same(got, want)
     print(('ok: ' if ok else 'FAIL: ') + case + (' %d' % len(got) if ok else ''))
     if not ok:

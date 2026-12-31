@@ -47,7 +47,17 @@ TEST_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-trun
 UI_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -I$OUT/inc -I. -I$K -I$L -I$U/libtruetype"
 TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
 
-compile ml "$STRICT" "$U/mailer/account.c" "$U/mailer/view.c" "$U/mailer/store.c" "$U/panes/panes.c" "$U/panes/panes-keep.c"
+compile ml "$STRICT" "$U/mailer/account.c" "$U/mailer/view.c" "$U/mailer/services.c" "$U/mailer/store.c" "$U/mailer/shown.c" "$U/mailer/outbox.c" "$U/libonline/words.c" "$U/panes/panes.c" "$U/panes/panes-keep.c" "$U/mailer/writing.c"
+# What writing.c takes to read the receivers of a message to send.
+compile ml "$STRICT" "$U/mailer/mime.c" "$U/mailer/jis.c" "$U/mailer/code.c"
+# What writing.c takes from the drafts' part, and what that takes.
+compile ol "$TEST_FLAGS -include tests/accountd-peer-host.h -idirafter include/libc" \
+	"$U/mailsync/draft.c" "$U/mailsync/waiting.c" "$U/mailsync/mailbox.c" \
+	"$U/libonline/db.c" "$U/libonline/json.c" "$U/libonline/sync-core.c" \
+	"$U/libonline/queue.c" "$U/libonline/pending.c" "$U/libonline/stall.c" \
+	"$U/libonline/detail.c" src/libc/openbsd-sha2.c
+compile ms "$TEST_FLAGS -idirafter include/libc" "$U/mediastorage/json.c"
+compile absent "$STRICT" tests/mailer-feed-absent.c
 compile test "$TEST_FLAGS" tests/mailer-panes-host-test.c
 compile ui "$UI_FLAGS" \
 	"$K/canvas.c" "$K/drop-look.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \
@@ -55,14 +65,14 @@ compile ui "$UI_FLAGS" \
 	"$K/text-bar.c" "$K/text-select.c" "$K/ui.c" "$K/widgets.c" \
 	"$K/field.c" "$K/text-area.c" "$K/list.c" "$K/cards.c"
 compile kl "$UI_FLAGS" \
-	"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/translate.c" \
+	"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/scroll-pad.c" "$L/translate.c" \
 	"$L/settings-cache.c" "$L/settings-app.c" "$U/settings-keys/settings-keys.c" \
 	"$U/picture/color-glyph.c" \
 	userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
 	"$U/libpng/read.c"
 compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
 
-timeout 120 "$CC" $SAN -o "$OUT/mailer-panes-host-test" $OBJECTS -lm || exit 2
+timeout 120 "$CC" $SAN -o "$OUT/mailer-panes-host-test" $OBJECTS -pthread -lm || exit 2
 
 home_dir=$(mktemp -d "$OUT/home.XXXXXX") || exit 2
 F=$U/fonts

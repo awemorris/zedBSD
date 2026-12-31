@@ -480,6 +480,54 @@ cleanup:
 	return 0;
 }
 
+/* Makes an empty XML Document of the window's realm (new Document()), a subclass's when new.target is one. */
+int
+bind_document_construct(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object *prototype;
+	vm_value implementation;
+	vm_value names[2];
+	vm_value made;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	window = bind_window_of(realm);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &implementation);
+	vm_pin_local(realm->heap, &made);
+
+	/* The Document createDocument makes without a namespace or a root. */
+	status = implementation_of_document(realm, window->document, &implementation);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	names[0] = VM_VALUE_NULL;
+	names[1] = VM_VALUE_NULL;
+	status = implementation_document(realm, implementation, names, 2, &made);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* It is a plain Document, not an XMLDocument. */
+	status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_DOCUMENT], &prototype);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	vm_object_put_prototype(realm->heap, vm_object_now(vm_object_of(made)), prototype);
+
+	/* Succeeded: the Document is made. */
+	*result = made;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
 /* Appends a new HTML element of a name to a parent node, reporting it (NULL when the heap is exhausted). */
 static struct dom_element *
 implementation_html_child(
@@ -982,6 +1030,7 @@ implementation_parse(
 		if (status != 0)
 			goto cleanup;
 		html_parser_set_shadow_roots(parser, unsafe);
+		html_parser_set_detached(parser);
 		status = html_parser_feed(parser, units.data, units.length);
 		if (status == 0)
 			status = html_parser_finish(parser);
@@ -1272,6 +1321,14 @@ bind_implementation_natives(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	status = js_builtin_value(realm, vm_object_of(natives_value), "trustedInnerText", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The native innerText asks whether the content of an element is skipped with. */
+	status = js_builtin_function(realm, "skipsContent", 1, bind_skips_content, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "skipsContent", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

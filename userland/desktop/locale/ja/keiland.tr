@@ -1,0 +1,77 @@
+# libkeiland's own widgets' texts in ja (domain keiland, shared by every program).
+# The file chooser's titles, sidebar and columns (libkeiland/ui/chooser-model.c, chooser-view.c).
+msg	Open	開く
+msg	Save As	別名で保存
+msg	Places	場所
+msg	Recent	最近使った項目
+msg	Home	ホーム
+msg	Computer	コンピュータ
+msg	Desktop	デスクトップ
+msg	Documents	書類
+msg	Downloads	ダウンロード
+msg	Pictures	ピクチャ
+msg	Music	ミュージック
+msg	Movies	ムービー
+msg	Media Library	メディアライブラリ
+msg	Name	名前
+msg	Modified	変更日
+msg	Size	サイズ
+msg	%lld bytes	%lld バイト
+# Why the list is empty.
+msg	Loading…	読み込み中…
+msg	The media library is unavailable	メディアライブラリを利用できません
+msg	Can't open this folder: %s	このフォルダを開けません: %s
+msg	No recent files	最近使ったファイルはありません
+msg	This folder is empty	このフォルダは空です
+# The buttons, the new folder's field and the question before a file is replaced.
+msg	Cancel	キャンセル
+msg	Save	保存
+msg	Select Folder	フォルダを選択
+msg	Open (%u+)	開く (%u+)
+msg	Open (%zu)	開く (%zu)
+msg	New Folder	新規フォルダ
+msg	Name of the new folder	新しいフォルダの名前
+msg	Replace	置き換える
+msg	Replace "%s"?	「%s」を置き換えますか？
+msg	A file with that name already exists in "%s". Replacing it overwrites its contents.	「%s」には同じ名前のファイルがすでにあります。置き換えると内容が上書きされます。
+# Why the chooser refused (chooser-model.c model_message).
+msg	There is no folder "%s".	フォルダ「%s」はありません。
+msg	There is no file "%s".	ファイル「%s」はありません。
+msg	There is no folder for "%s".	「%s」を置くフォルダがありません。
+msg	A name can't contain "/".	名前に「/」は使えません。
+msg	"%s" can't be used as a name.	「%s」は名前に使えません。
+msg	The folder can't be made: %s	フォルダを作れません: %s
+msg	"%s" already exists.	「%s」はすでに存在します。
+msg	Choose a folder to save in.	保存先のフォルダを選んでください。
+msg	"%s" isn't a file.	「%s」はファイルではありません。
+msg	You can't save in "%s".	「%s」には保存できません。
+msg	There is not enough memory.	メモリが足りません。
+# The system's reasons (strerror), which the chooser shows after its refusals.
+msg	No such file or directory	そのようなファイルやディレクトリはありません
+msg	Permission denied	許可がありません
+msg	Not a directory	ディレクトリではありません
+msg	File name too long	ファイル名が長すぎます
+msg	Too many levels of symbolic links	シンボリックリンクの階層が多すぎます
+msg	Too many open files	開いているファイルが多すぎます
+msg	No space left on device	デバイスの空き容量がありません
+msg	Read-only file system	読み取り専用のファイルシステムです
+msg	Input/output error	入出力エラーです
+msg	Operation not permitted	この操作は許可されていません
+msg	Cannot allocate memory	メモリを確保できません
+# The media picker (picker-model.c, picker-view.c).
+msg	Photos & Videos	写真とビデオ
+msg	You can choose up to %zu items.	選べるのは%zu項目までです。
+msg	Not enough memory to choose these items.	これらの項目を選ぶためのメモリが足りません。
+msg	%zu selected, up to %zu	%zu項目を選択中（%zu項目まで）
+msg	Choose up to %zu	%zu項目まで選択
+msg	Choose one	1項目を選択
+msg	Try again later.	あとでもう一度お試しください。
+msg	No photos or videos	写真やビデオはありません
+msg	Import them into the library with Photos.	写真アプリでライブラリに読み込んでください。
+msg	Add	追加
+msg	Add (%zu)	追加 (%zu)
+# The bar over a selection of text (text-bar.c).
+msg	Cut	カット
+msg	Copy	コピー
+msg	Paste	ペースト
+msg	Select All	すべてを選択

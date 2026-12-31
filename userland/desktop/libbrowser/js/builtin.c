@@ -16,6 +16,7 @@
  */
 
 #include "js/builtin.h"
+#include "wasm/api.h"
 
 #include <errno.h>
 #include <math.h>
@@ -263,6 +264,11 @@ js_builtin_lazy_make(
 	case JS_BUILTIN_LAZY_ITERATOR:
 		error = js_builtin_iterator_make(realm, value);
 		break;
+#if VM_HEAP_NEW
+	case JS_BUILTIN_LAZY_WEBASSEMBLY:
+		error = wasm_api_make(realm, value);
+		break;
+#endif
 	case JS_BUILTIN_LAZY_SUPPRESSED_ERROR:
 	case JS_BUILTIN_LAZY_DISPOSABLE_STACK:
 	case JS_BUILTIN_LAZY_ASYNC_DISPOSABLE_STACK:
@@ -414,6 +420,9 @@ builtin_install_all(
 	struct vm_realm *realm)
 {
 	int error;
+#if VM_HEAP_NEW
+	int wanted;
+#endif
 
 	/* Installs Error constructors before later failures need native exception objects. */
 	error = js_builtin_install_error(realm);
@@ -544,6 +553,19 @@ builtin_install_all(
 	error = js_builtin_install_resource(realm);
 	if (error != 0)
 		return error;
+
+#if VM_HEAP_NEW
+	/* Installs the name WebAssembly, made at its first read, when the environment asks for it. */
+	wanted = wasm_api_wanted();
+	if (wanted) {
+		error = js_builtin_value(realm, realm->global, "WebAssembly", vm_value_lazy(JS_BUILTIN_LAZY_WEBASSEMBLY), JS_BUILTIN_METHOD);
+		if (error != 0)
+			return error;
+
+		/* Another realm's constructor that needs a prototype of it has the object made as a read would. */
+		realm->intrinsic_make = wasm_api_intrinsic;
+	}
+#endif
 
 	/* Succeeded: the realm has its built-ins. */
 	return 0;
@@ -781,15 +803,45 @@ js_builtin_constructor(
 	struct vm_object *prototype,
 	struct vm_function **function)
 {
+	int error;
+
+	/* The same, on the global object. */
+	error = js_builtin_constructor_on(realm, realm->global, name, length, native, construct, prototype, function);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller receives the installed constructor. */
+	return 0;
+}
+
+/*
+ * Installs a built-in constructor as js_builtin_constructor does, but on
+ * holder, which may be an object of the built-ins other than the global one
+ * (a namespace).
+ */
+int
+js_builtin_constructor_on(
+	struct vm_realm *realm,
+	struct vm_object *holder,
+	const char *name,
+	unsigned length,
+	vm_native native,
+	vm_native construct,
+	struct vm_object *prototype,
+	struct vm_function **function)
+{
 	vm_value made;
 	struct vm_function *made_function;
 	vm_value prototype_value;
+	vm_value holder_value;
 	size_t mark;
 	int error;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &made);
+	holder_value = vm_value_cell(holder);
+	vm_pin_argument(realm->heap, &holder_value);
 	prototype_value = vm_value_cell(prototype);
 	vm_pin_argument(realm->heap, &prototype_value);
 
@@ -809,8 +861,8 @@ js_builtin_constructor(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
-	/* The global. */
-	error = js_builtin_value(realm, realm->global, name, made, JS_BUILTIN_METHOD);
+	/* The holder's. */
+	error = js_builtin_value(realm, vm_object_of(holder_value), name, made, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 

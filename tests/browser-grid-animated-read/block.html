@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+@keyframes wide { from { width: 10px; grid-template-columns: 10px; } to { width: 20px; grid-template-columns: 20px; } }
+#a { height: 5px; animation: wide 10s -5s linear paused; }
+</style>
+<div id="a"></div>
+<script>
+/* The tracks of an element that is not a grid container: the read does not lay the page out without its animations. */
+const style = getComputedStyle(a);
+console.log('TT tracks ' + style.gridTemplateColumns);
+console.log('TT width ' + a.getBoundingClientRect().width + ' ' + style.width);
+</script>

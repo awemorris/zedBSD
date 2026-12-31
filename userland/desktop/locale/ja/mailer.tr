@@ -1,0 +1,330 @@
+# Mail's texts in Japanese (domain mailer).
+# The menu (main.c ml_menu_set).
+msg	File	ファイル
+msg	New Message	新規メール
+msg	Get Mail	メールを受信
+msg	Add Account	アカウントを追加
+msg	Edit Account	アカウントを編集
+msg	Quit Mail	メールを終了
+msg	Message	メッセージ
+msg	Send	送信
+msg	Reply	返信
+msg	Reply All	全員に返信
+msg	Forward	転送
+msg	Archive	アーカイブ
+msg	Delete	削除
+# The window, its title and its buttons (main.c, view.c).
+msg	Mail	メール
+msg	Cancel	キャンセル
+msg	Save	保存
+msg	Back	戻る
+msg	Close	閉じる
+msg	Copy	コピー
+msg	OK	OK
+msg	Try Again	やり直す
+msg	Details	詳細
+msg	Search mail	メールを検索
+msg	No messages	メールはありません
+msg	No message selected	メールが選ばれていません
+msg	Other Folders	ほかのフォルダ
+msg	{1} · {2}, {3} unread	{1} · {2}、未読 {3} 件
+plural	{1} messages	{1} messages	{1} 件
+msg	{1} · {2} to send	{1} · 送信待ち {2} 件
+msg	To: {1}	宛先: {1}
+msg	To: {1} · {2}	宛先: {1} · {2}
+msg	(No recipient)	（宛先なし）
+msg	(No subject)	（件名なし）
+msg	Getting the message...	メールを受信しています...
+msg	Sign-in code found in this message	サインインのコードが届いています
+msg	Allow Browser to fill it in under Add Account.	「アカウントを追加」で、ブラウザによる入力を許可できます。
+msg	Browser can fill it in for you.	ブラウザが代わりに入力できます。
+msg	This account can only be read for now.	このアカウントは、今は読むことだけができます。
+# The folders (shown.c, store.c; translated where they are drawn).
+msg	Inbox	受信トレイ
+msg	Sent	送信済み
+msg	Drafts	下書き
+ctx	folder	Archive	アーカイブ
+msg	Trash	ゴミ箱
+msg	Junk	迷惑メール
+msg	Outbox	送信トレイ
+# The dates (store.c).
+ctx	message date	{1}, {2} {3} {4} at {5}	{4}年{3}{2}日 {1} {5}
+ctx	short date	{1} {2} {3}	{3}{2}日 ({1})
+ctx	short date with year	{1} {2} {3}	{3}年{2}{1}日
+msg	Yesterday	昨日
+ctx	weekday	Sunday	日曜日
+ctx	weekday	Monday	月曜日
+ctx	weekday	Tuesday	火曜日
+ctx	weekday	Wednesday	水曜日
+ctx	weekday	Thursday	木曜日
+ctx	weekday	Friday	金曜日
+ctx	weekday	Saturday	土曜日
+ctx	weekday	Sun	日
+ctx	weekday	Mon	月
+ctx	weekday	Tue	火
+ctx	weekday	Wed	水
+ctx	weekday	Thu	木
+ctx	weekday	Fri	金
+ctx	weekday	Sat	土
+ctx	month	January	1月
+ctx	month	February	2月
+ctx	month	March	3月
+ctx	month	April	4月
+ctx	month	May	5月
+ctx	month	June	6月
+ctx	month	July	7月
+ctx	month	August	8月
+ctx	month	September	9月
+ctx	month	October	10月
+ctx	month	November	11月
+ctx	month	December	12月
+ctx	month	Jan	1月
+ctx	month	Feb	2月
+ctx	month	Mar	3月
+ctx	month	Apr	4月
+ctx	month	Jun	6月
+ctx	month	Jul	7月
+ctx	month	Aug	8月
+ctx	month	Sep	9月
+ctx	month	Oct	10月
+ctx	month	Nov	11月
+ctx	month	Dec	12月
+# Writing a message (view.c, writing.c).
+msg	To	宛先
+msg	Cc	Cc
+msg	Subject	件名
+msg	Write your message here.	ここに本文を書きます。
+msg	Attach...	添付...
+msg	Delete Draft	下書きを削除
+msg	Saved in Drafts	下書きに保存しました
+msg	Delete this draft?	この下書きを削除しますか？
+msg	It cannot be brought back.	元に戻せません。
+msg	On {1}, {2} wrote:	{1}、{2} さんは書きました:
+msg	Attach Files	ファイルを添付
+msg	The file chooser could not be shown.	ファイルを選ぶ画面を表示できませんでした。
+msg	The file could not be read.	ファイルを読めませんでした。
+msg	The file is too large to send.	ファイルが大きすぎて送信できません。
+msg	No more files fit in this message.	このメールには、これ以上添付できません。
+msg	A message can go to at most 50 people.	宛先は 50 人までです。
+msg	Write whom the message is to.	宛先を入力してください。
+msg	"{1}" is not an address.	「{1}」はアドレスではありません。
+msg	Add an account to send mail.	メールを送信するには、アカウントを追加してください。
+msg	The message could not be written.	メールを作れませんでした。
+msg	The draft could not be saved.	下書きを保存できませんでした。
+msg	The draft could not be saved: the disk is full.	ディスクに空きがないため、下書きを保存できませんでした。
+msg	The draft could not be opened.	下書きを開けませんでした。
+msg	The account was removed. The draft was saved on this computer.	アカウントは削除されています。下書きはこのコンピュータに保存しました。
+# Sending (main.c, shown.c, outbox.c, view.c).
+msg	Sending...	送信しています...
+msg	Message sent.	送信しました。
+msg	The message is being sent.	メールを送信しています。
+msg	The message will be sent when the network is back.	ネットワークに接続したら送信します。
+msg	The message could not be sent.	メールを送信できませんでした。
+msg	The message could not be sent: the disk is full.	ディスクに空きがないため、メールを送信できませんでした。
+msg	An earlier version of this message is already waiting to be sent. Discard it in Outbox to send this one.	このメールの前の版が送信待ちです。こちらを送信するには、「送信トレイ」で前の版を破棄してください。
+msg	An earlier version of this message was already sent. Send again to send this one too.	このメールの前の版は送信済みです。こちらも送信するには、もう一度送信してください。
+msg	That could not be asked.	要求を伝えられませんでした。
+msg	The message could not be sent again.	メールを再送信できませんでした。
+msg	The message could not be discarded.	メールを破棄できませんでした。
+msg	The message is being sent now.	今、このメールを送信しています。
+msg	Mail is not being updated right now.	メールは今、更新されていません。
+msg	The message was moved to Drafts.	メールを「下書き」に移動しました。
+msg	The message could not be moved to Drafts.	メールを「下書き」に移動できませんでした。
+msg	The message had been sent.	このメールはすでに送信されていました。
+msg	Move to Drafts	下書きに移動
+msg	Moving to Drafts...	下書きに移動しています...
+msg	It had been sent.	送信されていました。
+msg	Not found in Sent yet. Checked at {1}.	「送信済み」にはまだ見つかりません。{1} に確認しました。
+msg	Could not check now.	今は確認できませんでした。
+msg	Checking whether it was sent...	送信されたか確認しています...
+msg	Waiting to be sent	送信待ち
+msg	The message is too large for this service.	このサービスで送るには、メールが大きすぎます。
+msg	Check it in Drafts.	「下書き」で確認してください。
+msg	Take out attachments in Drafts.	「下書き」で添付を減らしてください。
+msg	It is not known whether this was sent.	送信できたか分かりません。
+msg	If it is sent again, it may arrive twice.	もう一度送信すると、2 通届くことがあります。
+msg	It is not known whether this was sent. If it is sent again, it may arrive twice.	送信できたか分かりません。もう一度送信すると、2 通届くことがあります。
+msg	The account came back.	アカウントが戻りました。
+msg	Send this message?	このメールを送信しますか？
+msg	Checking...	確認しています...
+msg	Check Sent Mail	送信済みを確認
+msg	Send Again	もう一度送信
+msg	Send Again...	もう一度送信...
+msg	Discard This Message...	このメールを破棄...
+msg	It may arrive twice.	2 通届くことがあります。
+msg	Send Again Although It May Arrive Twice	2 通届くかもしれないがもう一度送信
+msg	Discard this message?	このメールを破棄しますか？
+msg	Discard	破棄
+msg	It will not be sent, and it is not kept anywhere.	送信されず、どこにも残りません。
+msg	It may have arrived already. It will not be sent, and it is not kept anywhere.	もう届いているかもしれません。送信されず、どこにも残りません。
+# Moving and deleting (view.c, main.c).
+msg	This account cannot delete messages for good.	このアカウントでは、メールを完全に削除できません。
+msg	Delete this message for good?	このメールを完全に削除しますか？
+msg	Sent messages and drafts cannot be archived.	送信済みのメールと下書きはアーカイブできません。
+msg	This account has no Archive folder.	このアカウントには「アーカイブ」のフォルダがありません。
+msg	This account has no Trash folder.	このアカウントには「ゴミ箱」のフォルダがありません。
+msg	The message is deleted for good.	メールを完全に削除しました。
+msg	The change could not be saved.	変更を保存できませんでした。
+msg	The change could not be saved: the disk is full.	ディスクに空きがないため、変更を保存できませんでした。
+msg	This account is being removed.	このアカウントは削除しています。
+plural	{1} change could not be made	{1} changes could not be made	{1} 件の変更ができませんでした
+plural	{1} message could not be sent	{1} messages could not be sent	{1} 件を送信できませんでした
+msg	The mail is shown as the server has it.	サーバーにあるとおりに表示しています。
+# The status line and the notification (main.c).
+msg	Getting mail...	メールを受信しています...
+msg	Getting mail: {1} of {2}	受信中: {1} / {2}
+msg	Offline	オフライン
+msg	Updated {1}	{1} に更新
+msg	Mail cannot reach the servers.	サーバーに接続できません。
+msg	Mail cannot reach the servers ({1}).	サーバーに接続できません（{1}）。
+msg	New mail from {1}	{1} さんからメール
+msg	{1}: the saved password could not be read. Mail will try again.	{1}: 保存したパスワードを読めませんでした。もう一度試します。
+msg	{1} and {2} more: the saved passwords could not be read. Mail will try again.	{1} ほか {2} 件: 保存したパスワードを読めませんでした。もう一度試します。
+msg	{1}: no saved password. Enter it in Edit Account.	{1}: パスワードが保存されていません。「アカウントを編集」で入力してください。
+msg	{1} and {2} more: no saved passwords. Enter them in Edit Account.	{1} ほか {2} 件: パスワードが保存されていません。「アカウントを編集」で入力してください。
+# Adding and editing an account (view.c, services.c, main.c).
+msg	Add an Account	アカウントを追加
+msg	Choose the mail you use.	お使いのメールを選んでください。
+msg	The others sign in under Online Accounts in Settings. The account then appears here.	ほかは「設定」の「外部アカウント」でサインインすると、ここに表示されます。
+msg	Finish signing in in Settings. The account appears here by itself.	「設定」でサインインを終えてください。アカウントは自動的にここに表示されます。
+msg	{1} is signed in. Turn on Mail in Settings.	{1} はサインイン済みです。「設定」でメールをオンにしてください。
+msg	Work or school account	会社や学校のアカウント
+msg	Personal Microsoft account	個人の Microsoft アカウント
+msg	Other (IMAP)	その他（IMAP）
+msg	Enter the servers' names and a password	サーバーの名前とパスワードを入力
+msg	Settings could not be opened.	「設定」を開けませんでした。
+msg	Your name	お名前
+msg	Email	メールアドレス
+msg	Password	パスワード
+msg	IMAP server	IMAP サーバー
+msg	SMTP server	SMTP サーバー
+msg	Sign In	サインイン
+msg	Sign-in codes	サインインのコード
+msg	Let Browser fill in sign-in codes from the mail that comes in.	届いたメールのサインインのコードを、ブラウザが入力できるようにします。
+msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.	IMAP で受信し、SMTP で送信します。Gmail では、アプリ パスワードを使ってください。
+msg	For this address, go back and choose Outlook.com.	このアドレスでは、前の画面に戻って Outlook.com を選んでください。
+msg	For this address, go back and choose Google.	このアドレスでは、前の画面に戻って Google を選んでください。
+msg	For this address, go back and choose Apple Account.	このアドレスでは、前の画面に戻って Apple Account を選んでください。
+msg	Write the email address and its password.	メールアドレスとパスワードを入力してください。
+msg	A server is not written right.	サーバーの書き方が正しくありません。
+msg	Signing in...	サインインしています...
+msg	Checking the account...	アカウントを確認しています...
+msg	The account is changed.	アカウントを変更しました。
+msg	Remove Account	アカウントを削除
+msg	Remove this account?	このアカウントを削除しますか？
+msg	Mail forgets the account and its password on this computer. Its messages stay on the server.	このコンピュータから、アカウントとパスワードを消します。メールはサーバーに残ります。
+msg	Remove	削除
+msg	The account is removed.	アカウントを削除しました。
+msg	The account could not be removed. ({1})	アカウントを削除できませんでした。（{1}）
+msg	The account is removed, but its saved password could not be erased.	アカウントを削除しましたが、保存したパスワードを消せませんでした。
+msg	The password could not be saved. Mail will ask for it again after it is closed.	パスワードを保存できませんでした。次に開いた時に、もう一度入力が必要です。
+msg	The change could not be saved. Mail will go back to the settings before it when it is opened again.	変更を保存できませんでした。次に開いた時は、変更の前の設定に戻ります。
+# The certificate (main.c).
+msg	Trust	信頼
+msg	Trust the certificate of {1}?	{1} の証明書を信頼しますか？
+msg	Mail cannot verify it: {1} Trust it only for a server you know, such as your own. SHA-256 {2}	証明書を確かめられません: {1} 自分のサーバーなど、知っているサーバーの時だけ信頼してください。SHA-256 {2}
+msg	Send the message again.	メールをもう一度送信してください。
+msg	The certificate is trusted. Send the message again.	証明書を信頼しました。メールをもう一度送信してください。
+# What failed with a server by hand (sync.c gives the numbers, main.c the words).
+msg	The saved passwords could not be read. Mail will try again.	保存したパスワードを読めませんでした。もう一度試します。
+msg	The account has no saved password. Enter it in Edit Account.	パスワードが保存されていません。「アカウントを編集」で入力してください。
+msg	Lost the connection to {1}: {2}.	{1} との接続が切れました: {2}
+msg	Cannot add {1}: {2}.	{1} を追加できません: {2}
+msg	Cannot sign in to {1}: {2}.	{1} にサインインできません: {2}
+msg	Cannot mark the message read on {1}: {2}.	{1} でメールを開封済みにできません: {2}
+msg	Cannot move the message on {1}: {2}.	{1} でメールを移動できません: {2}
+msg	Cannot delete the message on {1}: {2}.	{1} でメールを削除できません: {2}
+msg	Cannot read the folders on {1}: {2}.	{1} のフォルダを読めません: {2}
+msg	Cannot send through {1}: {2}.	{1} から送信できません: {2}
+msg	Cannot get mail from {1}: {2}.	{1} からメールを受信できません: {2}
+msg	Cannot get a large message from {1}: {2}.	{1} から大きなメールを受信できません: {2}
+msg	its certificate is not trusted ({1})	証明書を信頼できません（{1}）
+msg	Mail has as many accounts as it can keep	アカウントの数が上限です
+msg	the receivers are not written right	宛先の書き方が正しくありません
+msg	the server does not offer TLS, so the password is not sent	サーバーが TLS に対応していないため、パスワードを送りませんでした
+msg	the server's name was not found	サーバーが見つかりません
+msg	the server did not answer in time	サーバーから時間内に応答がありません
+msg	the server refused the connection	サーバーが接続を拒否しました
+msg	the network cannot reach the server	ネットワークからサーバーに届きません
+msg	the server closed the connection	サーバーが接続を閉じました
+msg	TLS cannot be set up	TLS を準備できません
+msg	the TLS connection could not be made ({1})	TLS の接続を確立できません（{1}）
+msg	the server turned the connection away ({1})	サーバーが接続を受け付けませんでした（{1}）
+msg	the server ended the session ({1})	サーバーがセッションを終了しました（{1}）
+msg	the server refused the user name or the password	サーバーがユーザー名かパスワードを拒否しました
+msg	it failed ({1})	失敗しました（{1}）
+# A file's kind and size (store.c).
+msg	File, {1} MB	ファイル、{1} MB
+msg	File, {1} KB	ファイル、{1} KB
+# Why a file could not be written (strerror).
+msg	No such file or directory	ファイルまたはフォルダが見つかりません
+msg	Permission denied	アクセスが拒否されました
+msg	No space left on device	ディスクの空き容量が足りません
+msg	Read-only file system	書き込みのできないファイルシステムです
+msg	Input/output error	ディスクの読み書きに失敗しました（入出力エラー）
+msg	File exists	同じ名前の項目があります
+msg	Is a directory	フォルダです
+msg	Operation not permitted	許可されていない操作です
+msg	Cannot allocate memory	メモリが足りません
+# Why the service refused, and what to do next (libonline/words.c).
+msg	The service gave an unexpected reply.	サービスから想定外の応答がありました。
+msg	Check the details and try again.	詳細を確認して、もう一度試してください。
+msg	This name cannot be used at the service.	この名前はサービスで使えません。
+msg	Rename it.	名前を変えてください。
+msg	The folder path and name are too long.	フォルダのパスと名前が長すぎます。
+msg	Shorten the name or move it to a higher folder.	名前を短くするか、上のフォルダに移してください。
+msg	This is larger than the service allows.	サービスで許される大きさを超えています。
+msg	Split it or move it to a local folder.	分割するか、ローカルフォルダに移してください。
+msg	Changes cannot be saved in this location.	この場所には変更を保存できません。
+msg	Move it to another folder.	別のフォルダに移してください。
+msg	The destination folder was deleted at the service.	移動先のフォルダがサービスで削除されました。
+msg	The file on this computer cannot be read.	このコンピュータのファイルを読めません。
+msg	Check the original file.	元のファイルを確認してください。
+msg	This was also changed elsewhere.	ほかの場所でも変更されました。
+msg	Choose which version to keep.	残す版を選んでください。
+msg	An earlier change this depends on was discarded.	前提となる以前の変更が破棄されました。
+msg	Try again or discard this change.	もう一度試すか、この変更を破棄してください。
+msg	This change was made while the account was removed.	この変更はアカウントが削除されている間に行われました。
+msg	Choose whether to send or discard it.	送るか破棄するかを選んでください。
+msg	It is not known whether it was sent.	送れたかどうか分かりません。
+msg	Check the service. Sending again may send it twice.	サービスを確認してください。もう一度送ると二重になることがあります。
+msg	The saved record is damaged.	保存した記録が壊れています。
+msg	Check the contents and save again.	内容を確認して、もう一度保存してください。
+msg	The address was refused.	アドレスが拒否されました。
+msg	Check the address.	アドレスを確認してください。
+msg	This occurrence cannot cross a neighboring one.	この回は前後の回をまたげません。
+msg	Choose another date or time.	別の日付か時刻を選んでください。
+msg	This repeat rule cannot be used at the service.	この繰り返しの決まりはサービスで使えません。
+msg	Change how it repeats.	繰り返し方を変えてください。
+msg	You are not invited to this event.	この予定に招待されていません。
+msg	Check with the organizer.	主催者に確認してください。
+msg	The service will not share this file.	サービスがこのファイルを渡しません。
+msg	Check it at the service.	サービスで確認してください。
+msg	No progress for 5 minutes.	5 分間進んでいません。
+msg	Sync will try again automatically. You can also start over.	同期は自動でもう一度試します。最初からやり直すこともできます。
+msg	Failed repeatedly.	何度も失敗しました。
+msg	This item is still in use.	この項目はまだ使われています。
+msg	Close the application using it to sync.	同期するには、使っているアプリを閉じてください。
+msg	Another person has this open.	ほかの人が開いています。
+msg	Sync will continue automatically once it is closed.	閉じられると同期は自動で続きます。
+msg	This computer is out of storage.	このコンピュータの空きがありません。
+msg	Free up some space on this computer.	このコンピュータの空きを増やしてください。
+msg	The service is out of storage.	サービスの容量がいっぱいです
+msg	Free up some space.	空きを増やしてください。
+msg	You need to sign in again.	もう一度サインインする必要があります。
+msg	Sign in.	サインインしてください。
+msg	This cannot be used with this account.	このアカウントでは使えません
+msg	Check with your administrator.	管理者に確認してください。
+msg	Offline.	オフラインです。
+msg	Sync will continue when connected.	接続すると同期が続きます。
+msg	This record was created by a newer version and cannot sync here.	新しい版で作られた記録のため、この版では同期できません。
+msg	Update the system to continue. Nothing was erased.	システムを更新すると続きます（何も消えていません）。
+msg	A folder cannot be created in this location.	この場所にフォルダを作れません。
+msg	Check Settings.	「設定」で確かめてください。
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud がフォルダではなくリンクかファイルのため、クラウドのファイルを表示できません。
+msg	Rename it or move it to another folder.	名前を変えるか、別のフォルダに移動してください。
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	~/Cloud フォルダを作成または変更できないため、クラウドのファイルを表示できません。
+msg	Check the permissions of the home folder and of ~/Cloud.	ホームフォルダと ~/Cloud のアクセス権を確認してください。
+msg	There are too many files, so only some are shown.	ファイルが多すぎて、一部だけを見せています。
+msg	The service is having trouble.	サービスで問題が起きています。
+msg	Sync will try again automatically.	同期は自動でもう一度試します。

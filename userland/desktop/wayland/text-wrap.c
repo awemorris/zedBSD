@@ -13,6 +13,8 @@
 
 #include "text-wrap.h"
 
+#include "userland/desktop/line-start.h"
+
 #include <string.h>
 
 /*
@@ -83,9 +85,13 @@ kwl_text_wrap(
 			end = next;
 		}
 
-		/* Cut inside the text: at its last space when there is one. */
-		if (end < total && space > at)
+		/* Cut inside the text: at its last space unless that leaves almost nothing of a Japanese line, else where a line may start. */
+		if (end < total && space > at &&
+		    ((space - at) * 2U >= end - at || (unsigned char)text[end] < DESKTOP_LINE_WIDE)) {
 			end = space;
+		} else if (end < total) {
+			end = at + desktop_line_start_back(text + at, end - at);
+		}
 
 		/* A character wider than the line still takes a line of its own. */
 		if (end == at) {

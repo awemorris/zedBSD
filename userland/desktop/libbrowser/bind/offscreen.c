@@ -7,10 +7,12 @@
 
 /*
  * The OffscreenCanvas interface (HTML Standard, "The OffscreenCanvas
- * interface"): a canvas that is no element, with its size, the 2D context
- * it gives, transferToImageBitmap, and the values its constructor and its
- * setters take.  Its picture and its context's drawing are the canvas
- * element's (canvas.c);
+ * interface"): a canvas that is no element, with its size, the context it
+ * gives (the 2D one, a bitmaprenderer, or WebGL on a window),
+ * transferToImageBitmap, and the values its constructor and its setters take.
+ * Its picture and its 2D context's drawing are the canvas element's
+ * (canvas.c), its bitmaprenderer canvas-renderer.c's, its WebGL context
+ * webgl.c's;
  * convertToBlob and the event handler attributes are the prelude's
  * (prelude/canvas.js).
  *
@@ -20,6 +22,8 @@
  */
 
 #include "bind/canvas-offscreen.h"
+#include "bind/canvas-renderer.h"
+#include "bind/webgl.h"
 #include "js/builtin.h"
 
 #include <errno.h>
@@ -39,7 +43,9 @@ static int offscreen_width_set(struct vm_realm *realm, vm_value this_value, cons
 static int offscreen_height_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int offscreen_height_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int offscreen_get_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int offscreen_context_options(struct vm_realm *realm, vm_value options, int *alpha, int *frequently);
+static void offscreen_context_again(const struct canvas_offscreen *offscreen, enum canvas_offscreen_mode asked, vm_value *result);
+static int offscreen_webgl_context(struct vm_realm *realm, struct canvas_offscreen *offscreen, vm_value options, vm_value *result);
+static int offscreen_context_options(struct vm_realm *realm, vm_value options, int renderer, int *alpha, int *frequently);
 static int offscreen_transfer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int offscreen_make(struct vm_realm *realm, struct vm_object *prototype, uint64_t width, uint64_t height, vm_value *result);
 
@@ -88,7 +94,8 @@ bind_canvas_offscreen_of(
 
 /*
  * Makes a new OffscreenCanvas of the size of another (a transfer of one that
- * has no context).  Returns 0, or ENOMEM.
+ * has no context), which draws to the other's placeholder.  Returns 0, or
+ * ENOMEM.
  */
 int
 bind_canvas_offscreen_clone(
@@ -96,12 +103,20 @@ bind_canvas_offscreen_clone(
 	const struct canvas_offscreen *offscreen,
 	vm_value *result)
 {
+	struct canvas_offscreen *made;
 	int status;
 
 	/* One of the same size. */
 	status = bind_canvas_offscreen_make(realm, offscreen->width, offscreen->height, result);
 	if (status != 0)
 		return status;
+
+	/* The placeholder goes with it. */
+	if (offscreen->placeholder != NULL) {
+		made = bind_canvas_offscreen_of(*result);
+		made->placeholder = offscreen->placeholder;
+		vm_heap_barrier(realm->heap, &made->cell, offscreen->placeholder);
+	}
 
 	/* Succeeded: the new canvas. */
 	return 0;
@@ -137,6 +152,8 @@ bind_canvas_offscreen_detach(
 	offscreen->detached = 1;
 	offscreen->width = 0;
 	offscreen->height = 0;
+	offscreen->placeholder = NULL;
+	offscreen->away = 0;
 }
 
 /* Marks the object of an OffscreenCanvas and the context it has. */
@@ -151,6 +168,10 @@ offscreen_trace(
 	offscreen = (struct canvas_offscreen *)cell;
 	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->object);
 	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->context);
+
+	/* The placeholder it draws to, and the next of its window's list to deliver. */
+	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->placeholder);
+	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->noted_next);
 }
 
 /* Finds the OffscreenCanvas a method's this value stands for, throwing a TypeError otherwise. */
@@ -291,6 +312,11 @@ offscreen_make(
 	offscreen->width = width;
 	offscreen->height = height;
 	offscreen->detached = 0;
+	offscreen->placeholder = NULL;
+	offscreen->away = 0;
+	offscreen->noted = 0;
+	offscreen->fresh = 0;
+	offscreen->noted_next = NULL;
 	vm_heap_barrier(realm->heap, &offscreen->cell, object);
 
 	/* The listeners keep it. */
@@ -410,8 +436,9 @@ offscreen_height_set(
 }
 
 /*
- * Gives the canvas's context (getContext): the 2D context, made the first
- * time and the same object after, or null for a kind of context this
+ * Gives the canvas's context (getContext): the 2D context, the
+ * bitmaprenderer or, on a window that shows WebGL, a WebGL context, made the
+ * first time and the same object after; null for a kind of context this
  * engine does not have.
  */
 static int
@@ -424,10 +451,14 @@ offscreen_get_context(
 {
 	static const char *const kinds[] = { "2d", "bitmaprenderer", "webgl", "webgl2", "webgpu", NULL };
 	struct canvas_offscreen *offscreen;
+	struct bind_window *window;
+	enum canvas_offscreen_mode asked;
 	struct vm_string *kind;
 	struct vm_object *object;
 	int alpha;
 	int frequently;
+	int renderer;
+	int webgl;
 	int known;
 	int same;
 	int index;
@@ -462,26 +493,48 @@ offscreen_get_context(
 		return status;
 	}
 
-	/* Only the 2D context exists; any other kind is not available. */
+	/* WebGL 1 is given on a window that shows it; a worker's thread has no context of it. */
 	*result = VM_VALUE_NULL;
-	same = vm_string_equal_ascii(kind, "2d");
-	if (!same)
-		return 0;
+	window = bind_window_of(realm);
+	webgl = vm_string_equal_ascii(kind, "webgl");
+	if (webgl)
+		webgl = bind_webgl_shown();
+	if (window->worker)
+		webgl = 0;
 
-	/* A canvas that has its context gives it again. */
+	/* The 2D context, the bitmaprenderer and that WebGL exist; any other kind is not available. */
+	renderer = vm_string_equal_ascii(kind, "bitmaprenderer");
+	same = vm_string_equal_ascii(kind, "2d");
+	if (!same && !renderer && !webgl)
+		return 0;
+	asked = CANVAS_OFFSCREEN_2D;
+	if (renderer)
+		asked = CANVAS_OFFSCREEN_RENDERER;
+	if (webgl)
+		asked = CANVAS_OFFSCREEN_WEBGL;
+
+	/* A canvas that has its context gives it again, for its own kind only. */
 	if (offscreen->context != NULL) {
-		*result = vm_value_cell(offscreen->context);
+		offscreen_context_again(offscreen, asked, result);
+		return 0;
+	}
+
+	/* A WebGL context reads its own attributes, and is null when it cannot be made. */
+	if (webgl) {
+		status = offscreen_webgl_context(realm, offscreen, js_argument(args, count, 1), result);
+		if (status != 0)
+			return status;
 		return 0;
 	}
 
 	/* What the script chose. */
-	status = offscreen_context_options(realm, js_argument(args, count, 1), &alpha, &frequently);
+	status = offscreen_context_options(realm, js_argument(args, count, 1), renderer, &alpha, &frequently);
 	if (status != 0)
 		return status;
 
 	/* Reading the options ran script, which may have made the context or transferred the canvas. */
 	if (offscreen->context != NULL) {
-		*result = vm_value_cell(offscreen->context);
+		offscreen_context_again(offscreen, asked, result);
 		return 0;
 	}
 	if (offscreen->detached) {
@@ -489,8 +542,11 @@ offscreen_get_context(
 		return status;
 	}
 
-	/* The context. */
-	status = bind_canvas_offscreen_context(realm, offscreen, alpha, frequently, &object);
+	/* The context of the kind asked for. */
+	if (renderer)
+		status = bind_canvas_renderer_make(realm, NULL, offscreen, alpha, &object);
+	else
+		status = bind_canvas_offscreen_context(realm, offscreen, alpha, frequently, &object);
 	if (status != 0)
 		return status;
 
@@ -500,8 +556,10 @@ offscreen_get_context(
 }
 
 /*
- * Gives the canvas's picture as an ImageBitmap (transferToImageBitmap); the
- * context goes on with a cleared one, and keeps its state, path and clip.
+ * Gives the canvas's picture as an ImageBitmap (transferToImageBitmap); a 2D
+ * context goes on with a cleared one, and keeps its state, path and clip, a
+ * bitmaprenderer is left without a picture, and a WebGL context's drawing
+ * buffer goes back to its first values.
  */
 static int
 offscreen_transfer(
@@ -512,6 +570,7 @@ offscreen_transfer(
 	vm_value *result)
 {
 	struct canvas_offscreen *offscreen;
+	struct canvas_renderer *renderer;
 	struct img_bitmap taken;
 	int origin_clean;
 	int status;
@@ -538,13 +597,33 @@ offscreen_transfer(
 	}
 
 	/* The picture off the context; a size too large for pixels has none. */
-	status = bind_canvas_offscreen_take(realm->heap, offscreen, &taken, &origin_clean);
+	if (offscreen->mode == CANVAS_OFFSCREEN_RENDERER) {
+		renderer = bind_canvas_renderer_of(offscreen->context);
+		status = bind_canvas_renderer_take(realm->heap, renderer, &taken, &origin_clean);
+
+		/* A bitmaprenderer without a picture gives a transparent one of the canvas's size. */
+		if (status == ENOENT) {
+			origin_clean = 1;
+			status = EINVAL;
+			if (offscreen->width <= (uint64_t)IMG_PIXELS_MAX && offscreen->height <= (uint64_t)IMG_PIXELS_MAX)
+				status = img_bitmap_create(&taken, (int)offscreen->width, (int)offscreen->height);
+		}
+	} else if (offscreen->mode == CANVAS_OFFSCREEN_WEBGL) {
+		/* A WebGL context's picture is its drawing buffer, which holds nothing of another origin. */
+		origin_clean = 1;
+		status = bind_webgl_offscreen_taken(realm, offscreen, &taken);
+	} else {
+		status = bind_canvas_offscreen_take(realm->heap, offscreen, &taken, &origin_clean);
+	}
 	if (status == ENOMEM)
 		return status;
 	if (status != 0) {
 		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': The canvas is too large.");
 		return status;
 	}
+
+	/* A placeholder keeps the picture it shows until the canvas is drawn on again. */
+	offscreen->fresh = 0;
 
 	/* Succeeded: the ImageBitmap of it. */
 	status = bind_image_bitmap_make(realm, &taken, origin_clean, result);
@@ -553,16 +632,68 @@ offscreen_transfer(
 	return 0;
 }
 
+/* Gives the canvas's context again when it is of the kind asked for; *result keeps null otherwise. */
+static void
+offscreen_context_again(
+	const struct canvas_offscreen *offscreen,
+	enum canvas_offscreen_mode asked,
+	vm_value *result)
+{
+	/* Succeeded: the context, when it is of that kind. */
+	if (offscreen->mode == asked)
+		*result = vm_value_cell(offscreen->context);
+}
+
+/*
+ * Gives the canvas its WebGL context, which reads the attributes: *result
+ * keeps null when none can be made.  A script that ran meanwhile may have made
+ * a context or transferred the canvas.  0, ENOMEM or VM_THROWN.
+ */
+static int
+offscreen_webgl_context(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen,
+	vm_value options,
+	vm_value *result)
+{
+	struct vm_object *object;
+	int status;
+
+	/* The context of the canvas. */
+	status = bind_webgl_offscreen_make(realm, offscreen, options, &object);
+	if (status != 0)
+		return status;
+	if (object != NULL) {
+		*result = vm_value_cell(object);
+		return 0;
+	}
+
+	/* None was made: a context a script made meanwhile is given for its own kind. */
+	if (offscreen->context != NULL) {
+		offscreen_context_again(offscreen, CANVAS_OFFSCREEN_WEBGL, result);
+		return 0;
+	}
+	if (offscreen->detached) {
+		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'getContext' on 'OffscreenCanvas': The OffscreenCanvas was transferred.");
+		return status;
+	}
+
+	/* Succeeded: null, the context cannot be had. */
+	return 0;
+}
+
 /*
  * Reads the CanvasRenderingContext2DSettings of getContext, its members in
  * the order of their names: alpha, colorSpace, desynchronized and
  * willReadFrequently.  A colorSpace of the enumeration is kept as sRGB, and
- * desynchronized is a hint this engine does not follow.
+ * desynchronized is a hint this engine does not follow.  A bitmaprenderer's
+ * settings have alpha alone.
  */
 static int
 offscreen_context_options(
 	struct vm_realm *realm,
 	vm_value options,
+	int renderer,
 	int *alpha,
 	int *frequently)
 {
@@ -594,6 +725,8 @@ offscreen_context_options(
 		return vm_pin_return(realm->heap, mark, status);
 	if (present)
 		*alpha = vm_to_boolean(option);
+	if (renderer)
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The color space, which has to be one of the enumeration's. */
 	status = bind_get_option(realm, options, "colorSpace", &present, &option);

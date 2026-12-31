@@ -1,0 +1,44 @@
+TT made: OffscreenCanvas 20x10
+TT again: InvalidStateError
+TT getContext: InvalidStateError
+TT getContext unknown: InvalidStateError
+TT width set: InvalidStateError
+TT height set: InvalidStateError
+TT kept: 20x10 box 20x10 attr 20x10
+TT after a context: InvalidStateError
+TT unknown first: null
+TT then: OffscreenCanvas
+TT default: 300x150
+TT empty: 0,0,0,0
+TT same task: 0,0,0,0
+TT microtask: 0,0,0,0
+TT later: 255,0,0,255
+TT attribute: 40x10 box 40x10 attr 40x10 255,0,0,255 0,0,0,0 offscreen 20
+TT attribute later: 40x10 box 40x10 attr 40x10 255,0,0,255 0,0,0,0
+TT drawn after it: 20x10 box 20x10 attr 20x10 0,0,255,255 0,0,0,0
+TT resized: 20x10 box 20x10 attr 20x10 0,0,255,255
+TT resized later: 30x10 box 30x10 attr 30x10 0,0,0,0
+TT resized drawn: 30x10 box 30x10 attr 30x10 0,255,0,255 0,255,0,255
+TT taken: 30x10
+TT after the taking: 0,255,0,255
+TT drawn again: 255,0,0,255
+TT url: true
+TT bitmap: 30x10 255,0,0,255
+TT blob: image/png
+TT clone: 30x10 box 0x0 attr 30x10 0,0,0,0
+TT clone context: CanvasRenderingContext2D
+TT not in the document: 255,0,0,255
+TT put in: 255,0,0,255
+TT not displayed: 0,0,255,255
+TT displayed: 0,0,255,255
+TT zero: 0x10
+TT zero url: data:,
+TT renderer: 6x6 box 6x6 attr 6x6 255,0,0,255 0,0,0,0
+TT size without a context: 6x6 box 6x6 attr 6x6
+TT transferred: 0x0
+TT transferred context: InvalidStateError
+TT arrived: 6x6
+TT drawn from there: 255,0,0,255
+TT transfer with a context: InvalidStateError
+TT commit: undefined
+TT done: 1

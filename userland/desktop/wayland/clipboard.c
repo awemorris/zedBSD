@@ -44,6 +44,7 @@
  */
 
 #include "data.h"
+#include "rdp-headless.h"
 #include "titlebar.h"
 
 #include "userland/desktop/typed-log.h"
@@ -847,6 +848,8 @@ clipboard_reader_end(
 
 	/* The history's read: a whole text (an empty one is not kept) joins the history and is the selection's. */
 	if (error == 0 && length > 0U) {
+		/* A Remote Desktop session's client hears of it too. */
+		kwl_rdp_clip_changed(server, text, length);
 		clipboard_add(text, length);
 		clipboard_held = 1U;
 	} else {
@@ -896,6 +899,9 @@ clipboard_offer(
 
 	/* It is the selection. */
 	kwl_data_select_offered(server);
+
+	/* A Remote Desktop session's client hears of it too. */
+	kwl_rdp_clip_changed(server, copy, length);
 }
 
 /*

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<script>
+onerror = function (message) {
+	console.log('TT error ' + String(message).replace(/^Uncaught /, ''));
+	return true;
+};
+function has(list) {
+	console.log('TT ' + list.split(' ').map(function (n) { return n + ':' + (n in window); }).join(' '));
+}
+function evaluated(text) {
+	try {
+		(0, eval)(text);
+		console.log('TT ran ' + text);
+	} catch (e) {
+		console.log('TT ' + text + ' -> ' + e.name + ': ' + e.message);
+	}
+}
+</script>
+<!-- a name refused leaves no name of its script declared -->
+<script>let undefined; function f1() {} var v1</script>
+<script>has('f1 v1')</script>
+<!-- a var and a function against an earlier script's let -->
+<script>let x2</script>
+<script>var x2; function f2() {}</script>
+<script>has('f2')</script>
+<script>let x3</script>
+<script>function x3() {}</script>
+<script>let x4</script>
+<script>var v4; { function x4() {} }</script>
+<script>has('v4')</script>
+<!-- a function over a property that cannot be redefined -->
+<script>function undefined() {} var v5</script>
+<script>has('v5')</script>
+<script>function top() {} var v6</script>
+<script>has('v6')</script>
+<!-- an indirect eval against a let -->
+<script>let x7</script>
+<script>evaluated('var x7'); evaluated('var v7; function x7() {}'); has('v7')</script>
+<script>evaluated('function a8() {} function NaN() {}'); has('a8')</script>
+<script>evaluated('function a9() {} var undefined; let undefined'); has('a9')</script>
+<!-- what is allowed all the same -->
+<script>var ok1; function ok2() {} let ok3; const ok4 = 4</script>
+<script>var ok1; function ok2() {} var NaN; var top; function name() {}</script>
+<script>var x10 = 1</script>
+<script>function x10() {} console.log('TT x10 ' + typeof x10)</script>
+<script>let ok5; { let ok5 = 1 } { function ok6() {} } console.log('TT allowed ' + typeof ok2 + ' ' + typeof ok3 + ' ' + ok4 + ' ' + typeof name + ' ' + typeof ok6)</script>
+<script>evaluated('var x2bis; function f11() {}'); has('x2bis f11')</script>
+<script>console.log('TT end')</script>

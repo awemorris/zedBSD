@@ -7,7 +7,7 @@
   // before any script of the page ran.  The engine reads them when it next needs them: every change tells it so
   // (native.highlightsChanged), and it then calls snapshot(), which hands them over one by one.
   (function () {
-    if (typeof g.Range !== 'function' || typeof g.StaticRange !== 'function' || !g.CSS || typeof native.highlightsChanged !== 'function') return;
+    if (typeof g.Range !== 'function' || typeof g.StaticRange !== 'function' || typeof native.highlightsChanged !== 'function') return;
     var SET_VALUES = UNCURRY(Set.prototype.values), SET_ENTRIES = UNCURRY(Set.prototype.entries), SET_CLEAR = UNCURRY(Set.prototype.clear);
     var MAP_CLEAR = UNCURRY(Map.prototype.clear), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), MAP_ENTRIES = UNCURRY(Map.prototype.entries),
         MAP_KEYS = UNCURRY(Map.prototype.keys), MAP_VALUES = UNCURRY(Map.prototype.values),
@@ -208,5 +208,5 @@
       }
       return registry;
     } }, 'highlights').get;
-    OBJECT_DEFINE_PROPERTY(g.CSS, 'highlights', { __proto__: null, get: highlights, set: undefined, enumerable: true, configurable: true });
+    native.keepCss('highlights', highlights);
   })();

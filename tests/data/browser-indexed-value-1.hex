@@ -24,16 +24,16 @@ aa 05 02 64 31 64 04 00 00 00 00 00 00 00 80 05
 05 02 67 69 05 02 71 78 51 05 03 62 61 64 05 0a
 41 62 6f 72 74 45 72 72 6f 72 05 02 65 72 45 05
 09 54 79 70 65 45 72 72 6f 72 05 04 62 6f 6f 6d
-05 02 61 62 58 05 04 01 02 03 04 05 02 74 61 56
+05 02 61 62 58 07 04 01 02 03 04 05 02 74 61 56
 05 0a 49 6e 74 31 36 41 72 72 61 79 72 8b 82 81
-05 02 64 76 57 58 05 02 05 06 80 82 05 02 6d 70
+05 02 64 76 57 58 07 02 05 06 80 82 05 02 6d 70
 4d 81 73 6b 64 87 05 02 73 65 54 81 72 81 05 02
 67 6d 47 05 07 44 4f 4d 52 65 63 74 84 81 82 83
 84 05 02 62 62 4c 05 0a 74 65 78 74 2f 70 6c 61
-69 6e 05 02 78 79 05 02 66 6c 46 05 05 66 2e 74
+69 6e 07 02 78 79 05 02 66 6c 46 05 05 66 2e 74
 78 74 04 00 00 00 00 00 e1 b0 40 05 0a 74 65 78
-74 2f 70 6c 61 69 6e 05 03 61 62 63 05 02 69 6d
-49 81 81 05 04 73 72 67 62 05 04 0a 14 1e ff
+74 2f 70 6c 61 69 6e 07 03 61 62 63 05 02 69 6d
+49 81 81 05 04 73 72 67 62 07 04 0a 14 1e ff
 #
 # A second value: the twelve views and the data view, the seven geometries,
 # the seven error names, -0, NaN, strings with a two-byte length, two-byte
@@ -45,7 +45,7 @@ aa 05 02 64 31 64 04 00 00 00 00 00 00 00 80 05
 # views: array of 13
 05 05 76 69 65 77 73 61 8d
 # view Int8Array
-56 05 09 49 6e 74 38 41 72 72 61 79 58 05 10 00
+56 05 09 49 6e 74 38 41 72 72 61 79 58 07 10 00
 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 81
 81
 # view Uint8Array
@@ -226,3 +226,39 @@ ff
 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62
 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62
 62 62 62 62
+#
+# A third value: the letters and the bytes item added after the first two
+# samples.  A resizable buffer (Z) that may grow to 8 bytes, a view of it by
+# reference, an Error with a cause (C), one that is its own cause, a FileList
+# (Y) that names one File twice, and buffers of one and of no bytes (07).
+@later-kinds
+01
+# root object, 7 properties
+6f 87
+# z: resizable buffer, at most 8, bytes 01 02
+7a 5a 88 07 02 01 02
+# v: Uint8Array of z (reference 1), offset 1, length 1
+76 56 05 0a 55 69 6e 74 38 41 72 72 61 79 72 81 81 81
+# c: Error "why" with the cause 5
+63 43 05 05 45 72 72 6f 72 05 03 77 68 79 64 85
+# s: TypeError "self" that is its own cause (reference 4)
+73 43 05 09 54 79 70 65 45 72 72 6f 72 05 04 73 65 6c 66 72 84
+# f: FileList of 2: the File "a", 7, "t/x", bytes 68 69; then it again (6)
+66 59 82 46 61 87 05 03 74 2f 78 07 02 68 69 72 86
+# x: fixed buffer of one byte
+78 58 07 01 09
+# e: fixed buffer of no bytes
+65 58 07 00
+#
+# A fourth value: an Array with named properties (A), the value of
+#     var a = [1, , []]; a[2].k = 'v'; a.id = 7; a.ref = a[2];
+# An A is its length, that many elements, how many names (one or more) and the
+# pairs of name and value.
+@array-properties
+01
+# A of length 3: 1, a hole, ...
+41 83 64 81 68
+# ... and an A of length 0 (object 1) with one name, k: 'v'
+41 80 81 6b 73 76
+# two names: id: 7, ref: a reference to object 1
+82 05 02 69 64 64 87 05 03 72 65 66 72 81

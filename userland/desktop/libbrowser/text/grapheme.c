@@ -112,6 +112,10 @@ text_cluster_add(
 	unsigned kept;
 	int joins;
 
+	/* A printable ASCII character after another starts a cluster of its own, whose state is the same: most text is this. */
+	if (code_point >= 0x20U && code_point <= 0x7eU && cluster->property == TEXT_GCB_OTHER && cluster->flags == CLUSTER_OPEN)
+		return 0;
+
 	/* The property of the character that came and of the one before. */
 	next = grapheme_property(code_point);
 	a = cluster->property & TEXT_GCB_MASK;

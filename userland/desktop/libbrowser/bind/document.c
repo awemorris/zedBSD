@@ -14,6 +14,7 @@
 #include "bind/internal.h"
 #include "html/html.h"
 #include "net/net.h"
+#include "userland/desktop/website/psl.h"
 #include "xml/xml.h"
 
 #include <errno.h>
@@ -33,7 +34,7 @@ static int document_close(struct vm_realm *realm, vm_value this_value, const vm_
 static void document_erase_listeners(struct bind_window *window);
 static int document_stream_open(struct bind_window *window);
 static void document_load_drop(struct bind_window *window);
-static int document_stream_finish(struct bind_window *window);
+static int document_stream_finish(struct vm_cover cover, struct bind_window *window);
 static int document_stream_closable(const struct bind_window *window);
 static int document_stream_pointless(const struct bind_window *window);
 static int document_stream_script(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
@@ -100,7 +101,9 @@ static int document_cookie_set(struct vm_realm *realm, vm_value this_value, cons
 static int document_cookie_store(struct dom_document *document, const struct wb_buffer *text, int *opaque);
 static int document_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_domain(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_domain_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_location(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_location_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_referrer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_hidden(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_visibility_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -146,8 +149,8 @@ static const struct bind_attribute document_attributes[] = {
 	{ "cookie", document_cookie_get, document_cookie_set },
 	{ "URL", document_url, NULL },
 	{ "documentURI", document_url, NULL },
-	{ "domain", document_domain, NULL },
-	{ "location", document_location, NULL },
+	{ "domain", document_domain, document_domain_set },
+	{ "location", document_location, document_location_set },
 	{ "referrer", document_referrer, NULL },
 	{ "hidden", document_hidden, NULL },
 	{ "visibilityState", document_visibility_state, NULL },
@@ -464,7 +467,7 @@ cleanup:
  * The Document interface.
  */
 const struct bind_interface bind_document_interface = {
-	"Document", BIND_NODE, 0, NULL, document_attributes, document_operations, NULL
+	"Document", BIND_NODE, 0, bind_document_construct, document_attributes, document_operations, NULL
 };
 
 /*
@@ -1021,7 +1024,7 @@ document_write_text(
 		if (window->document_parser_depth == 0) {
 			closable = document_stream_closable(window);
 			if (status == 0 && closable)
-				status = document_stream_finish(window);
+				status = document_stream_finish(VM_COVER_NONE, window);
 			if (status != 0) {
 				html_parser_destroy(window->document_parser);
 				window->document_parser = NULL;
@@ -1440,11 +1443,15 @@ document_close(
 	struct dom_document *document;
 	struct bind_window *window;
 	struct vm_cell *owner;
+	struct vm_cover cover;
 	int closable;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* The end of the input runs events, after which nothing here uses a cell that is in no root. */
+	cover = vm_cover_native(realm, document_close);
 
 	/* XML closing is invalid even when there is no associated stream. */
 	*result = VM_VALUE_UNDEFINED;
@@ -1477,7 +1484,7 @@ document_close(
 	status = vm_heap_add_root(realm->heap, &owner);
 	if (status != 0)
 		return status;
-	status = document_stream_finish(window);
+	status = document_stream_finish(cover, window);
 	vm_heap_remove_root(realm->heap, &owner);
 	if (status != 0)
 		return status;
@@ -1650,6 +1657,7 @@ document_load_drop(
 		dom_embedder_source_take(element, source);
 		element->child_source = source;
 		element->child_navigation = NULL;
+		element->child_unload_asked = 0;
 		free(element->child_post);
 		element->child_post = NULL;
 	}
@@ -1669,9 +1677,13 @@ document_load_drop(
 	return;
 }
 
-/* Runs EOF under active-parser ownership and releases storage only after return. */
+/*
+ * Runs EOF under active-parser ownership and releases storage only after
+ * return.  cover is the close's (vm/gc.h), for the events of the page's end.
+ */
 static int
 document_stream_finish(
+	struct vm_cover cover,
 	struct bind_window *window)
 {
 	struct dom_element *element;
@@ -1694,7 +1706,7 @@ document_stream_finish(
 
 	/* A primary Page's document runs the end of its parse (its readiness moves with it). */
 	if (status == 0 && !window->owned && !window->parser_aborted && window->host.document_stream_end != NULL)
-		return window->host.document_stream_end(window->host.context);
+		return window->host.document_stream_end(cover, window->host.context);
 	window->ready_state = "complete";
 	if (status != 0)
 		return status;
@@ -1804,7 +1816,7 @@ bind_stream_script_end(
 	if (window->document_parser_depth == 0) {
 		closable = document_stream_closable(window);
 		if (status == 0 && closable)
-			status = document_stream_finish(window);
+			status = document_stream_finish(VM_COVER_NONE, window);
 		if (status != 0) {
 			html_parser_destroy(window->document_parser);
 			window->document_parser = NULL;
@@ -1826,7 +1838,15 @@ document_stream_script(
 	uint32_t line,
 	uint32_t column)
 {
+	int present;
 	int error;
+
+	/* The microtasks of what the parser put in run first; a callback may take the script out. */
+	error = bind_script_checkpoint(cover, context, script, &present);
+	if (error != 0)
+		return error;
+	if (!present)
+		return 0;
 
 	/* The actual Window owns the parser and its insertion point. */
 	error = bind_run_inline_script_at_covered(cover, context, script, line, column);
@@ -2152,7 +2172,6 @@ document_title_set(
 	struct dom_element *head;
 	struct dom_element *created;
 	struct dom_node *title;
-	struct dom_node *text;
 	struct vm_string *string;
 	struct vm_string *name;
 	struct vm_cell *string_root;
@@ -2205,30 +2224,24 @@ document_title_set(
 			return ENOMEM;
 		}
 
-		/* The head now owns the new title before text replacement begins. */
+		/* The head owns the new title before text replacement begins; mutation observers hear of it. */
 		title = &created->node;
-		dom_append_child(&head->node, title);
+		status = bind_insert(realm, &head->node, title, NULL);
+		if (status != 0) {
+			vm_heap_remove_root(realm->heap, &string_root);
+			return status;
+		}
 	}
 
-	/* Its children go, and one text node holds the title. */
-	while (title->first_child != NULL)
-		dom_remove(title->first_child);
+	/* One text node takes the place of its children, as one change. */
 	wb_units_init(&units);
-	status = vm_string_append_units(string, &units);
+	status = vm_string_append_units((struct vm_string *)string_root, &units);
 	vm_heap_remove_root(realm->heap, &string_root);
-	text = NULL;
-	if (status == 0 && units.length != 0) {
-		text = dom_text_create(document, units.data, units.length);
-		if (text == NULL)
-			status = ENOMEM;
-	}
-
-	/* The characters are in the node now; the node goes into the title. */
+	if (status == 0)
+		status = bind_replace_all_text(realm, title, units.data, units.length);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
-	if (text != NULL)
-		dom_append_child(title, text);
 
 	/* Succeeded: the title is set. */
 	return 0;
@@ -2948,7 +2961,72 @@ document_domain(
 	return 0;
 }
 
-/* Reports the window's Location object (location). */
+/*
+ * Takes a domain a page gives its document: the host of its origin or a registrable suffix of it.  Nothing changes with it, as in
+ * a page Chromium keys by its origin: windows of two hosts of a site stay apart.  Any other name throws a SecurityError.
+ */
+static int
+document_domain_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct bind_window *window;
+	struct vm_string *value;
+	struct wb_buffer text;
+	struct net_url own;
+	struct net_url given;
+	int allowed;
+	int status;
+
+	/* The document and the name. */
+	*result = VM_VALUE_UNDEFINED;
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &value);
+	if (status != 0)
+		return status;
+
+	/* The name as the host of a URL; one with more than a host in it is none. */
+	wb_buffer_init(&text);
+	memset(&own, 0, sizeof(own));
+	memset(&given, 0, sizeof(given));
+	allowed = 0;
+	status = wb_buffer_append_string(&text, "http://");
+	if (status == 0)
+		status = vm_string_to_utf8(value, &text);
+	if (status != 0)
+		goto done;
+	if (strpbrk(wb_buffer_string(&text) + strlen("http://"), ":/\\?#@") != NULL)
+		goto done;
+	if (net_url_parse(wb_buffer_string(&text), text.length, NULL, &given) != 0 || given.host == NULL)
+		goto done;
+
+	/* The host of the origin of the document's window: a document without one, and an origin that is no web one, have none. */
+	window = document->view;
+	if (window == NULL || window->origin.kind != BIND_ORIGIN_TUPLE)
+		goto done;
+	if (net_url_parse(window->origin.text, strlen(window->origin.text), NULL, &own) != 0 || own.host == NULL || own.host[0] == '\0')
+		goto done;
+
+	/* The host itself (an IP address has no other), or a suffix of it no other site shares. */
+	allowed = strcmp(given.host, own.host) == 0;
+	if (!allowed && (own.host[strlen(own.host) - 1U] < '0' || own.host[strlen(own.host) - 1U] > '9'))
+		allowed = net_psl_registrable_suffix(given.host, own.host);
+done:
+	net_url_release(&given);
+	net_url_release(&own);
+	wb_buffer_release(&text);
+	if (status == 0 && !allowed)
+		status = bind_throw_dom(realm, "SecurityError", "Failed to set the 'domain' property on 'Document': the domain is not a suffix of the document's host.");
+	return status;
+}
+
+/* Reports the Location object of the document's window (location). */
 static int
 document_location(
 	struct vm_realm *realm,
@@ -2969,16 +3047,58 @@ document_location(
 	if (status != 0)
 		return status;
 
-	/* A window made without its environment has no location. */
-	window = bind_window_of(realm);
-	if (window->location == NULL) {
-		*result = VM_VALUE_NULL;
-		return 0;
+	/* A document that no window shows has no location, nor has a window made without its environment. */
+	window = document->view;
+	*result = VM_VALUE_NULL;
+	if (window != NULL && !window->detached && window->location != NULL)
+		*result = vm_value_cell(window->location);
+
+	/* Succeeded: the window's location, or null. */
+	return 0;
+}
+
+/* Sets the location of the document's window: its href, which navigates the window. */
+static int
+document_location_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct bind_window *window;
+	vm_value location;
+	vm_value value;
+	vm_key key;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &location);
+	vm_pin_local(realm->heap, &value);
+	value = js_argument(args, count, 0);
+
+	/* The document, and the key before the location is read. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	key = vm_key_from_ascii(realm->heap, "href");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+
+	/* A document that no window shows has nothing to navigate. */
+	window = document->view;
+	if (window != NULL && !window->detached && window->location != NULL)
+		location = vm_value_cell(window->location);
+	if (location == VM_VALUE_UNDEFINED) {
+		status = vm_throw_type_error(realm, "Failed to set the 'location' property on 'HTMLDocument': The attribute value is not an object");
+		return status;
 	}
 
-	/* Succeeded: the window's location. */
-	*result = vm_value_cell(window->location);
-	return 0;
+	/* The location's href takes the value. */
+	status = vm_property_put(realm, &location, key, &value);
+	return status;
 }
 
 /* Reports the URL the document's request was sent from (the empty string when there is none). */
@@ -3550,20 +3670,55 @@ document_import_node(
 	vm_value *result)
 {
 	struct dom_document *document;
-	struct dom_node *node;
-	struct dom_node *clone;
-	struct vm_cell *clone_root;
+	struct clone_registry registry;
 	int deep;
 	int status;
 
-	/* The document and the node, which is neither a document nor a shadow root. */
+	/* The document and the node. */
 	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
 	status = document_require(realm, "importNode", 1U, count);
 	if (status != 0)
 		return status;
-	status = bind_argument_node(realm, js_argument(args, count, 0), &node);
+	deep = vm_to_boolean(js_argument(args, count, 1));
+
+	/* The nodes with the null custom element registry get the document's. */
+	registry.fallback = VM_VALUE_NULL;
+	if (document->registry != NULL)
+		registry.fallback = vm_value_cell(document->registry);
+	registry.given = 1;
+
+	/* Copies the node into the document. */
+	status = bind_document_import(realm, document, js_argument(args, count, 0), deep, &registry, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the copy is detached and belongs to this document. */
+	return 0;
+}
+
+/*
+ * Copies node, which is neither a document nor a shadow root, into document,
+ * with its descendants when deep, giving result the copy's object; registry
+ * is what its nodes with the null custom element registry get.
+ */
+int
+bind_document_import(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	vm_value node_value,
+	int deep,
+	const struct clone_registry *registry,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_node *clone;
+	struct vm_cell *clone_root;
+	int status;
+
+	/* The node, which is neither a document nor a shadow root. */
+	status = bind_argument_node(realm, node_value, &node);
 	if (status != 0)
 		return status;
 	if (node->type == DOM_DOCUMENT || dom_shadow_of(node) != NULL) {
@@ -3577,10 +3732,9 @@ document_import_node(
 		status = bind_throw_dom(realm, "NotSupportedError", "The node belongs to another window.");
 		return status;
 	}
-	deep = vm_to_boolean(js_argument(args, count, 1));
 
 	/* The copy is complete and rooted before it changes documents. */
-	status = bind_clone_node(realm, document, node, deep, &clone);
+	status = bind_clone_node(realm, document, node, deep, registry, &clone);
 	if (status != 0)
 		return status;
 	clone_root = &clone->cell;
@@ -3600,7 +3754,7 @@ document_import_node(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the copy is detached and belongs to this document. */
+	/* Succeeded: the copy is in result. */
 	return 0;
 }
 

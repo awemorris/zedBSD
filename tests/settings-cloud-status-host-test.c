@@ -586,6 +586,14 @@ test_lines(void)
 	e = entry_of("broken", today, 0U, 0U, "");
 	LINE(e, SE_CLOUD_LINE_BAD, "It cannot be saved on this computer. Check the free space.");
 
+	/* The folder of the clouds, by the reason. */
+	e = entry_of("broken", today, 0U, 0U, "cloud_folder");
+	LINE(e, SE_CLOUD_LINE_BAD, "~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown. Rename it or move it to another folder.");
+	e = entry_of("broken", today, 0U, 0U, "cloud_access");
+	LINE(e, SE_CLOUD_LINE_BAD, "The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown. Check the permissions of the home folder and of ~/Cloud.");
+	e = entry_of("broken", today, 0U, 0U, "disk");
+	LINE(e, SE_CLOUD_LINE_BAD, "This computer is out of storage. Free up some space on this computer.");
+
 	/* The cloud's folder. */
 	e = entry_of("idle", today, 0U, 0U, "mount");
 	PART_LINE(e, 2U, SE_CLOUD_LINE_BAD, "A folder cannot be created in this location. Check Settings.");

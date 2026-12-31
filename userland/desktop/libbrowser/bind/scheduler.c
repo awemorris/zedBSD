@@ -30,7 +30,6 @@
 #include <string.h>
 
 static int scheduler_native_set_support(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int scheduler_native_support(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_native_enqueue(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_native_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_native_reprioritise(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -45,7 +44,7 @@ static void scheduler_sink(struct bind_window *window, size_t index, const struc
 
 /* The natives of the group "scheduler". */
 const struct bind_group_native bind_scheduler_group_natives[] = {
-	{ "support", 0, scheduler_native_support },
+	{ "support", 0, bind_scheduler_native_support },
 	{ "enqueue", 3, scheduler_native_enqueue },
 	{ "active", 0, scheduler_native_active },
 	{ "reprioritise", 2, scheduler_native_reprioritise },
@@ -254,6 +253,32 @@ bind_scheduler_drop(
 	window->tasks.count = 0;
 }
 
+/*
+ * Gives the built-ins the prelude's scheduler.js gave the window: support()
+ * of a script group's host.
+ */
+int
+bind_scheduler_native_support(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* What schedulerSupport was given. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (window->scheduler_support != NULL)
+		*result = vm_value_cell(window->scheduler_support);
+	return 0;
+}
+
 /* The getter of window.scheduler: what the script group "scheduler" makes once for the window. */
 static int
 scheduler_get(
@@ -309,29 +334,6 @@ scheduler_native_set_support(
 	/* Kept for the window's group; the window's trace marks it. */
 	window = bind_window_of(realm);
 	window->scheduler_support = vm_value_as_cell(args[0]);
-	return 0;
-}
-
-/* support(): the built-ins the prelude gave. */
-static int
-scheduler_native_support(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_window *window;
-
-	UNUSED_PARAMETER(this_value);
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-
-	/* What schedulerSupport was given. */
-	window = bind_window_of(realm);
-	*result = VM_VALUE_UNDEFINED;
-	if (window->scheduler_support != NULL)
-		*result = vm_value_cell(window->scheduler_support);
 	return 0;
 }
 

@@ -15,12 +15,12 @@
     var fontsLoad = native.fontsLoad, fontsDeclare = native.fontsDeclare, fontsDrop = native.fontsDrop,
         fontsState = native.fontsState, fontsWatch = native.fontsWatch,
         fontsList = native.fontsList, fontsDescribe = native.fontsDescribe, fontsMatching = native.fontsMatching;
-    var BASE_URI = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'baseURI').get), BTOA = g.btoa;
+    var BASE_URI = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'baseURI').get);
     var FROM_CHAR_CODE = String.fromCharCode, CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt), TRIM = UNCURRY(String.prototype.trim);
     var FROM_CODE_POINT = String.fromCodePoint, TO_UPPER_CASE = UNCURRY(String.prototype.toUpperCase);
     var NUMBER_TO_STRING = UNCURRY(Number.prototype.toString), PARSE_INT = parseInt, PARSE_FLOAT = parseFloat;
     var SAFE_U8 = Uint8Array, IS_VIEW = ArrayBuffer.isView, BUFFER_LENGTH = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(ArrayBuffer.prototype, 'byteLength').get);
-    var TYPED = REFLECT_GET_PROTOTYPE_OF(Uint8Array.prototype), SUBARRAY = UNCURRY(TYPED.subarray);
+    var TYPED = REFLECT_GET_PROTOTYPE_OF(Uint8Array.prototype);
     var SET_VALUES = UNCURRY(Set.prototype.values), SET_ENTRIES = UNCURRY(Set.prototype.entries);
     var MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
     var MAP_SIZE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(Map.prototype, 'size').get);
@@ -180,9 +180,9 @@
       return out;
     }
     // A source list (url() and local(), each with format() and tech()) as the src of an @font-face rule with its URLs resolved
-    // against base; local() is left out (no local font is read).  null when the text is not a source list.
+    // against base; local() is kept as written.  null when the text is not a source list.
     var STRING = '"(?:[^"\\\\\\n\\r\\f]|\\\\[^\\n\\r\\f])*"|\'(?:[^\'\\\\\\n\\r\\f]|\\\\[^\\n\\r\\f])*\'';
-    var ITEM = '\\s*(?:url\\(\\s*(' + STRING + '|(?:[^\\s"\'()\\\\]|\\\\[^\\n\\r\\f])*)\\s*\\)|local\\(\\s*(?:' + STRING + '|[^()"\'\\\\;{}]+)\\))' +
+    var ITEM = '\\s*(?:url\\(\\s*(' + STRING + '|(?:[^\\s"\'()\\\\]|\\\\[^\\n\\r\\f])*)\\s*\\)|(local\\(\\s*(?:' + STRING + '|[^()"\'\\\\;{}]+)\\)))' +
       '((?:\\s*(?:format|tech)\\(\\s*(?:' + STRING + '|[\\w-]+(?:\\s*,\\s*[\\w-]+)*)\\s*\\))*)\\s*(,|$)';
     var SOURCE = new RegExp(ITEM, 'iy');
     function sourceList(text, base) {
@@ -197,10 +197,12 @@
             parsed = parseURL(url, base);
             if (parsed) url = parsed[0];
           }
-          out += (out === '' ? '' : ',') + 'url(' + cssString(url) + ')' + m[2];
+          out += (out === '' ? '' : ',') + 'url(' + cssString(url) + ')' + m[3];
+        } else {
+          out += (out === '' ? '' : ',') + m[2] + m[3];
         }
         at = item.lastIndex;
-        if (m[3] !== ',') return out;
+        if (m[4] !== ',') return out;
       }
     }
     // The bytes of an ArrayBuffer or a view of one (of any window), or null for another value.
@@ -223,10 +225,17 @@
       tag = FROM_CHAR_CODE(bytes[0], bytes[1], bytes[2], bytes[3]);
       return tag === 'wOFF' || tag === 'wOF2' || tag === 'OTTO' || tag === 'true' || tag === '\u0000\u0001\u0000\u0000';
     }
-    function base64(bytes) {
-      var i, text = '';
-      for (i = 0; i < bytes.length; i += 0x8000) text += REFLECT_APPLY(FROM_CHAR_CODE, null, SUBARRAY(bytes, i, i + 0x8000));
-      return REFLECT_APPLY(BTOA, g, [text]);
+    // Declares a face for a document.  One made from bytes gives them, and the number of its first declaration there: the
+    // declarations of one FontFace share the file.
+    function declare(s, doc, text, quiet) {
+      var id;
+      if (!s.buffer) return fontsDeclare(doc, text, quiet);
+      id = fontsDeclare(doc, text, quiet, s.bytes, s.fileDoc === doc ? s.file : 0);
+      if (s.fileDoc !== doc && id !== 0) {
+        s.fileDoc = doc;
+        s.file = id;
+      }
+      return id;
     }
     // The state of a FontFace of any window of the tree, or null for another value.
     function faceState(v) {
@@ -332,8 +341,8 @@
         return true;
       }
       try {
-        // A text with no face to fetch (only local() sources, or formats this browser does not read) declares none.
-        id = fontsDeclare(targetDoc, cssText(s, family, 'swap'), true);
+        // A text with no face to fetch (local() names no bundled font has, or formats this browser does not read) declares none.
+        id = declare(s, targetDoc, cssText(s, family, 'swap'), true);
         state = id === 0 ? 3 : fontsLoad(targetDoc, font, text, 1);
       } catch (e) { fail(s, e); return; }
       if (settled(state)) return;
@@ -391,7 +400,7 @@
         if (descriptors !== undefined && descriptors !== null && typeof descriptors !== 'object' && typeof descriptors !== 'function')
           throw contextTypeError("Failed to construct 'FontFace': ", "The provided value is not of type 'FontFaceDescriptors'.");
         s = { __proto__: null, face: this, doc: scopeDocument(), status: 'unloaded', family: '' + family, shown: '', values: { __proto__: null }, src: '',
-          buffer: false, loaded: null, resolve: null, reject: null, sets: [], pending: false, observed: false, watching: false, watchDoc: null, css: 0, home: null };
+          buffer: false, bytes: null, file: 0, fileDoc: null, loaded: null, resolve: null, reject: null, sets: [], pending: false, observed: false, watching: false, watchDoc: null, css: 0, home: null };
         s.shown = familyName(s.family);
         for (i = 0; i < NAMES.length; i++) {
           name = NAMES[i];
@@ -412,7 +421,9 @@
           else if (error === null) error = "The source provided ('" + value + "') could not be parsed as a value list.";
         } else {
           s.buffer = true;
-          s.src = 'url("data:font/sfnt;base64,' + base64(bytes) + '")';
+          // The face's own copy: the caller may change or transfer its buffer.  The rule names no file, the bytes go beside it.
+          s.bytes = new SAFE_U8(bytes);
+          s.src = 'url("about:font")';
         }
         s.loaded = new SAFE_PROMISE(function (resolve, reject) { s.resolve = resolve; s.reject = reject; });
         // A face that fails is reported by its status; its promise is not an unhandled rejection.
@@ -617,7 +628,7 @@
       loading = s.pending || (s.css !== 0 && s.status === 'loading');
       // A face that failed has no source to declare; it is still a member.  One loaded or failed already is no news of the set's.
       record = { __proto__: null, doc: st.doc, id: 0, begin: st.begin, end: st.end, watch: watch, told: s.status !== 'unloaded' && !loading, counted: false };
-      if (s.status !== 'error') record.id = fontsDeclare(st.doc, cssText(s, s.family, s.values.display), false);
+      if (s.status !== 'error') record.id = declare(s, st.doc, cssText(s, s.family, s.values.display), false);
       WEAK_MAP_SET(st.records, face, record);
       s.sets[s.sets.length] = record;
       SET_ADD(st.members, face);

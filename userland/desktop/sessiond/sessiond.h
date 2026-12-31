@@ -15,6 +15,7 @@
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
+#include <stdint.h>
 #include <sys/types.h>
 #include <time.h>
 
@@ -94,6 +95,16 @@ struct sessiond {
 	time_t greeter_started;
 
 	/*
+	 * A greeter that has given the display back after a sign in and is still
+	 * ending: its process (0 for none), when sessiond stopped holding it, and
+	 * what has been sent to it (0 nothing, 1 SIGTERM, 2 SIGKILL).  The
+	 * session's loop reaps it, so that its end does not hold the session up.
+	 */
+	pid_t greeter_left_pid;
+	long long greeter_left_ms;
+	int greeter_left_told;
+
+	/*
 	 * Set by main while the automatic login's session runs at boot, with
 	 * no greeter behind it: a session that has not taken the
 	 * display within SESSIOND_GREETER_START_SECONDS hangs in its start and
@@ -145,9 +156,13 @@ int sessiond_greeter_last_ready(void);
 enum sessiond_greeter_end sessiond_greeter_run(struct sessiond *daemon, struct sessiond_account *account);
 void sessiond_greeter_finish(struct sessiond *daemon);
 void sessiond_greeter_release(struct sessiond *daemon);
+void sessiond_greeter_leave(struct sessiond *daemon);
+void sessiond_greeter_left_tick(struct sessiond *daemon);
+void sessiond_greeter_left_finish(struct sessiond *daemon);
 int sessiond_greeter_prepare(struct sessiond *daemon);
 void sessiond_greeter_go(struct sessiond *daemon);
 int sessiond_read_line(int descriptor, char *line, size_t size, int timeout_ms);
+int sessiond_read_line_serving(int descriptor, char *line, size_t size, int timeout_ms);
 
 /* A session's request line with the descriptors that came with it, and their closing (admin.c). */
 int sessiond_read_request(int descriptor, char *line, size_t size, int timeout_ms, struct sessiond_fds *fds, int *cut);
@@ -155,8 +170,10 @@ void sessiond_fds_close(struct sessiond_fds *fds);
 
 long long sessiond_milliseconds(void);
 int sessiond_session_run(struct sessiond *daemon, struct sessiond_account *account);
+void sessiond_session_left(void);
 void sessiond_seat_give(uid_t uid, gid_t gid, int keys);
 void sessiond_seat_restore(void);
+void sessiond_seat_keep_closed(void);
 
 /* The system's events of the seat's devices: a device that comes is given at once (seat.c). */
 void sessiond_seat_events_open(void);
@@ -165,14 +182,22 @@ int sessiond_seat_events_collect(void);
 
 /* The compositors' seat sockets: the input devices opened for the one that holds the seat (seat.c). */
 int sessiond_seat_socket(int *own, int *child);
-void sessiond_seat_hold(int own);
+void sessiond_seat_hold(int own, int alone);
+void sessiond_seat_wait(int waiting);
 nfds_t sessiond_seat_poll_fill(struct pollfd *entries, nfds_t room);
 void sessiond_seat_poll_done(const struct pollfd *entries, nfds_t count);
 
 void sessiond_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
-/* Leaves the mark init waits for once a desktop has taken the display (KERN_INIT_DESKTOP_SHOWN). */
+/*
+ * The display has been taken: leaves the mark init waits for, once a boot
+ * (KERN_INIT_DESKTOP_SHOWN), and the login mark (KERN_LOGIN_SHOWN).
+ */
 void sessiond_desktop_shown(void);
+
+/* The mark that the login screen or a desktop is on the display (KERN_LOGIN_SHOWN, login-mark.c). */
+void sessiond_login_shown(void);
+void sessiond_login_gone(const struct sessiond *daemon);
 
 /* Ending the machine: the login screen's and a session's POWER (power.c); nonzero once init was asked. */
 struct sessiond_power_way;

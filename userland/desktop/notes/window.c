@@ -6,27 +6,29 @@
  */
 
 /*
- * The Wayland window of Notes: a window of libkeiland's application
- * (WS131 p018, kl_app; ws090-p011 before), whose surface Notes draws on
- * with its own Vulkan (KL_PRESENT_NONE), and the queue of input events the
- * main loop draws from.
+ * The Wayland window of Notes: a window of libkeiland's application (kl_app),
+ * whose surface Notes draws on with its own Vulkan (KL_PRESENT_NONE), and the
+ * queue of input events the main loop draws from.
  *
- * The pointer's left button draws: its press, the motions while it is
- * held, and its release become NOTES_INPUT_DOWN, _MOTION and _UP events
- * from NOTES_SOURCE_POINTER with a fixed pressure, at the compositor's
- * time.  Every motion is kept, not only the last of a frame, because each
- * one is a sample of the stroke.  A pen tablet's tools come as the
- * window's KL_WINDOW_TABLET_* inputs (libkeiland's tablet protocol, taken
- * with kl_window_accept_tablet) and feed the same queue (tablet.c) with
- * the pen's own pressure and tilt; a pen without the tablet protocol
- * arrives as the pointer.  Keys are queued as pressed (Notes turns the
- * window's repeat off).  The menus' choices come as KL_WINDOW_ACTION
- * inputs (menu.c).  ws081-p013: the touch screen's events queue for
- * touch.c.  The compositor decorates the window (its title bar, ws114-p008).
+ * The pointer's left button draws: its press, the motions while it is held,
+ * and its release become NOTES_INPUT_DOWN, _MOTION and _UP events from
+ * NOTES_SOURCE_POINTER with a fixed pressure, at the compositor's time.
+ * Every motion is kept, not only the last of a frame, because each one is a
+ * sample of the stroke.  A pen tablet's tools come as the window's
+ * KL_WINDOW_TABLET_* inputs (libkeiland's tablet protocol, taken with
+ * kl_window_accept_tablet) and feed the same queue (tablet.c) with the pen's
+ * own pressure and tilt; a pen without the tablet protocol arrives as the
+ * pointer.  A press of the right button asks for a context menu at its place
+ * (main.c opens it).  A wheel's and a touch pad's scrolling queue for the
+ * page's zoom and scroll (touch.c).  Keys are queued as pressed (Notes turns
+ * the window's repeat off).
+ * The menus' choices come as KL_WINDOW_ACTION inputs (menu.c).  The touch
+ * screen's events queue for touch.c.  The compositor decorates the window
+ * (its title bar).
  *
- * ws175-p008: while the text box is open (notes_window_box), the pointer's
- * inputs, the keys -- held keys repeating -- and an input method's text
- * also queue as they came for the box (box.c), and the keys reach only it.
+ * While the text box is open (notes_window_box), the pointer's inputs, the
+ * keys -- held keys repeating -- and an input method's text also queue as
+ * they came for the box (box.c), and the keys reach only it.
  */
 
 #include "app.h"
@@ -39,13 +41,14 @@
 /* The evdev code of the left button. */
 #define WINDOW_BUTTON_LEFT	0x110U
 
-/* The evdev codes of S and W, the keys of Ctrl+S and Ctrl+W (ws177-p012). */
+/* The evdev codes of S and W, the keys of Ctrl+S and Ctrl+W. */
 #define WINDOW_KEY_S		31U
 #define WINDOW_KEY_W		17U
 
 static void window_take(struct notes_window *window);
 static void window_event(struct notes_window *window, const struct kl_window_event *event);
 static void window_button(struct notes_window *window, const struct kl_window_event *event);
+static void window_axis(struct notes_window *window, const struct kl_window_event *event);
 static void window_key(struct notes_window *window, const struct kl_window_event *event);
 static void window_pointer_event(struct notes_window *window, unsigned kind, const struct kl_window_event *event);
 static void window_touch_push(struct notes_window *window, unsigned type, const struct kl_window_event *event);
@@ -80,9 +83,14 @@ notes_window_open(
 	if (window->app == NULL)
 		return -1;
 
+	/* Notes' words in the desktop's language, before anything is named. */
+	error = kl_tr_open("notes", kl_app_language(window->app));
+	if (error != 0)
+		printf("NOTES LANGUAGE error=%d\n", error);
+
 	/* Its window: the title, the size and the full screen asked for. */
 	memset(&options, 0, sizeof(options));
-	options.title = "Notes";
+	options.title = kl_tr("Notes");
 	options.width = width;
 	options.height = height;
 	options.present = KL_PRESENT_NONE;
@@ -105,7 +113,7 @@ notes_window_open(
 		fflush(stdout);
 	}
 
-	/* Pictures dragged from other windows are taken (ws189-p003). */
+	/* Pictures dragged from other windows are taken. */
 	error = kl_window_accept_drops(window->kui, KL_DROP_IMAGE);
 	if (error != 0) {
 		printf("NOTES DND none errno=%d\n", error);
@@ -220,8 +228,8 @@ notes_window_set_fullscreen(
 }
 
 /*
- * Opens the window's input to the text box, or closes it (ws175-p008):
- * while it is open a held key repeats and the box's inputs queue for it.
+ * Opens the window's input to the text box, or closes it: while it is open a
+ * held key repeats and the box's inputs queue for it.
  */
 void
 notes_window_box(
@@ -243,7 +251,7 @@ notes_window_box(
 		kl_window_text_input(window->kui, 0);
 }
 
-/* Tells the window where the text box is, for the fingers that go down on it (ws177-p012). */
+/* Tells the window where the text box is, for the fingers that go down on it. */
 void
 notes_window_box_rect(
 	struct notes_window *window,
@@ -286,6 +294,10 @@ window_take(
 			break;
 		if (event.kind == KL_APP_WINDOW && event.window == window->kui)
 			window_event(window, &event.input);
+		if (event.kind == KL_APP_LANGUAGE) {
+			memcpy(window->language, event.language, sizeof(window->language));
+			window->language_changed = 1;
+		}
 	}
 
 	/* Whether the compositor made the window fullscreen. */
@@ -306,8 +318,8 @@ window_event(
 
 	/*
 	 * The text box's inputs while it is open: the keys and the text are
-	 * only its own (ws175-p008), but Ctrl+S and Ctrl+W, which save and
-	 * close (they arrive only when no System Menu runs them, ws177-p012).
+	 * only its own, but Ctrl+S and Ctrl+W, which save and close (they
+	 * arrive only when no System Menu runs them).
 	 */
 	if (window->box_open) {
 		shortcut = window_box_shortcut(event);
@@ -335,7 +347,7 @@ window_event(
 		case KL_WINDOW_TOUCH_MOTION:
 		case KL_WINDOW_TOUCH_UP:
 		case KL_WINDOW_TOUCH_CANCEL:
-			/* A finger on the box is the box's alone (ws177-p012). */
+			/* A finger on the box is the box's alone. */
 			owned = window_box_touch(window, event);
 			if (owned)
 				return;
@@ -356,6 +368,10 @@ window_event(
 		break;
 	case KL_WINDOW_BUTTON:
 		window_button(window, event);
+		break;
+	case KL_WINDOW_AXIS:
+	case KL_WINDOW_AXIS_STOP:
+		window_axis(window, event);
 		break;
 	case KL_WINDOW_KEY:
 		window_key(window, event);
@@ -384,6 +400,11 @@ window_event(
 		/* A menu's item, for the main loop (menu.c). */
 		notes_menu_chosen(window, event);
 		break;
+	case KL_WINDOW_FOCUS:
+		/* The keyboard came: the main loop looks at the recent files again. */
+		if (event->pressed)
+			window->focus_came = 1;
+		break;
 	case KL_WINDOW_RESIZE:
 		/* The size the compositor gave, drawn at from the next frame. */
 		kl_window_size(window->kui, &window->width, &window->height);
@@ -395,7 +416,7 @@ window_event(
 		break;
 	case KL_WINDOW_DROP_ENTER:
 	case KL_WINDOW_DROP_MOTION:
-		/* A picture's drag over the window, and where; the main loop answers for the place (ws189-p003). */
+		/* A picture's drag over the window, and where; the main loop answers for the place. */
 		window->drop_over = 1;
 		window->drop_x = event->x;
 		window->drop_y = event->y;
@@ -422,12 +443,25 @@ window_event(
 	}
 }
 
-/* The left button starts and ends a contact. */
+/* The left button starts and ends a contact; a press of the right one asks for a context menu. */
 static void
 window_button(
 	struct notes_window *window,
 	const struct kl_window_event *event)
 {
+	/*
+	 * The right button asks for a context menu at its press, but not while
+	 * the left one draws.  Its release is the menu's and may not come.
+	 */
+	if (event->code == KL_BUTTON_RIGHT) {
+		if (event->pressed && !window->pointer_down) {
+			window->context_asked = 1;
+			window->context_x = (float)event->x;
+			window->context_y = (float)event->y;
+		}
+		return;
+	}
+
 	/* Only the left button draws. */
 	if (event->code != WINDOW_BUTTON_LEFT)
 		return;
@@ -440,6 +474,24 @@ window_button(
 		window->pointer_down = 0;
 		window_pointer_event(window, NOTES_INPUT_UP, event);
 	}
+}
+
+/* Queues a wheel's or a touch pad's input for the main loop; a full queue drops it, but a stop takes the last place. */
+static void
+window_axis(
+	struct notes_window *window,
+	const struct kl_window_event *event)
+{
+	/* Room for it. */
+	if (window->axis_count < NOTES_AXES) {
+		window->axes[window->axis_count] = *event;
+		window->axis_count++;
+		return;
+	}
+
+	/* The fingers' lift is kept, so that a page they held is let go. */
+	if (event->kind == KL_WINDOW_AXIS_STOP)
+		window->axes[NOTES_AXES - 1U] = *event;
 }
 
 /* Queues a pressed key with the modifiers held; releases and a held key's repeats do nothing. */

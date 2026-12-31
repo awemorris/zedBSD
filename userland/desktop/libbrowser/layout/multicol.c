@@ -114,6 +114,8 @@ struct multicol_segment {
 	layout_unit flow_top;
 	layout_unit target_top;
 	layout_unit height;
+	/* The margin below the last block of the run. */
+	layout_unit tail;
 };
 
 /* What is cut into columns at a time: the leaves and floats of a segment, and the number of leaves before them. */
@@ -1251,12 +1253,15 @@ layout_multicol_cut(
 	struct multicol_float *floats;
 	struct multicol_float *placed;
 	struct layout_box *child;
+	struct layout_box *follower;
 	layout_unit definite;
 	layout_unit limit;
 	layout_unit cursor;
-	layout_unit flow_bottom;
 	layout_unit original_y;
 	layout_unit original_outer;
+	layout_unit lead;
+	layout_unit below;
+	layout_unit share;
 	layout_unit pitch;
 	layout_unit saved_x;
 	layout_unit saved_y;
@@ -1303,8 +1308,10 @@ layout_multicol_cut(
 				segment.float_first = flow.floats.count;
 				segment.float_count = 0;
 				segment.flow_top = child->y + multicol_outer(child);
+				segment.tail = 0;
 				continue;
 			}
+			segment.tail = layout_margin_value(child->collapsed_bottom);
 			error = multicol_collect_child(child, 0, (int)segments.count, &flow, segment.first, 0);
 			segment.count = flow.leaves.count - segment.first;
 			segment.float_count = flow.floats.count - segment.float_first;
@@ -1325,7 +1332,9 @@ layout_multicol_cut(
 	}
 
 	/* Each run is cut, then what spans the columns after it is laid out across them. */
+	box->multicol_used = 0;
 	cursor = 0;
+	below = 0;
 	spanned = 0;
 	for (index = 0; index < segments.count; index++) {
 		made = wb_vector_at(&segments, index);
@@ -1341,6 +1350,15 @@ layout_multicol_cut(
 		error = multicol_pack(&run, limit, &pieces, &used, &made->height, NULL);
 		if (error != 0)
 			goto done;
+		if (box->multicol_used < used)
+			box->multicol_used = used;
+
+		/* Balanced columns are no shorter than their share of the flow with the margin that ends it. */
+		if (balance && definite < 0 && made->count > 0) {
+			share = (list[made->first + made->count - 1U].bottom + made->tail - made->flow_top) / columns;
+			if (made->height < share)
+				made->height = share;
+		}
 		for (at = 0; at < made->count; at++) {
 			struct multicol_leaf *leaf = &list[made->first + at];
 
@@ -1365,7 +1383,6 @@ layout_multicol_cut(
 			}
 		}
 		cursor += made->height;
-		flow_bottom = made->count > 0 ? list[made->first + made->count - 1U].bottom : made->flow_top;
 
 		/* The spanning box that ends the run (the next run starts after it). */
 		if (index + 1U < segments.count) {
@@ -1377,6 +1394,15 @@ layout_multicol_cut(
 					continue;
 				original_y = child->y;
 				original_outer = multicol_outer(child);
+
+				/* The margin below it that the flow took beyond the margin of what follows, which the next run keeps. */
+				for (follower = child->next; follower != NULL && !multicol_in_flow(follower); follower = follower->next)
+					continue;
+				lead = 0;
+				if (follower != NULL)
+					lead = follower->y - layout_margin_value(follower->collapsed_top) - (original_y + original_outer);
+				if (lead < 0)
+					lead = 0;
 				saved_x = tree->origin_x;
 				saved_y = tree->origin_y;
 				tree->origin_y += cursor;
@@ -1386,9 +1412,14 @@ layout_multicol_cut(
 				if (error != 0)
 					goto done;
 				child->x = child->margin[CSS_LEFT];
-				child->y = cursor + (original_y > flow_bottom ? original_y - flow_bottom : 0);
-				cursor = child->y + multicol_outer(child);
-				((struct multicol_segment *)wb_vector_at(&segments, index + 1U))->flow_top = original_y + original_outer;
+
+				/* Its margins stand clear of the columns, and meet those of a box across all the columns right before it. */
+				if (made->count == 0 && made->float_count == 0 && index > 0)
+					cursor -= below < child->margin[CSS_TOP] ? below : child->margin[CSS_TOP];
+				child->y = cursor + child->margin[CSS_TOP];
+				below = child->margin[CSS_BOTTOM];
+				cursor = child->y + multicol_outer(child) + below;
+				((struct multicol_segment *)wb_vector_at(&segments, index + 1U))->flow_top = original_y + original_outer + lead;
 				break;
 			}
 			spanned++;

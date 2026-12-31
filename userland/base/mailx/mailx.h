@@ -185,6 +185,9 @@ int mx_address_local(const char *address, char login[MX_LOGIN_MAX + 1]);
 /* Writes a time in the form of the From line of a mailbox. */
 void mx_date_ctime(time_t when, char text[32]);
 
+/* Turns the date of a From line into the local time, to be shown; gives 0, or -1 when it is no date. */
+int mx_date_local(const char *text, char shown[17]);
+
 /* Writes a time in the form of a Date header field. */
 void mx_date_rfc5322(time_t when, char text[48]);
 

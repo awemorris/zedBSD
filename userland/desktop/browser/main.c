@@ -20,21 +20,21 @@
  *   browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] FILE
  *   browser --version | --help
  *
- * Without a headless mode it opens a compositor window on URL, or on the
- * home page (MAIN_HOME_PAGE, https://www.google.com/); --no-gpu draws the
- * window with the CPU (as it does when Vulkan cannot show the window), and
+ * Without a headless mode it opens a compositor window on URL, or on the home
+ * page (MAIN_HOME_PAGE, https://www.google.com/); --no-gpu draws the window
+ * with the CPU (as it does when Vulkan cannot show the window), and
  * --no-video-layer keeps a video in the page's frame where it could be shown
- * under the window.  The headless
- * modes (added with the engine, one per phase) draw or dump a page, or run
- * a script, without a window; the tests use them on the host and in the
- * guest.  The modes that load a page do it through a view (<browser/browser.h>),
- * as the window does: the page's scripts run, its timers run on a virtual
- * clock up to --settle-ms past its load (5000 by default, browser_view_settle), and the page is
- * drawn with the CPU (browser_view_draw_pixels), with the GPU into an
- * offscreen image read back (browser_offscreen, --render-gpu), or dumped
- * (browser_view_dump).  --run writes the page's console to standard
- * output (the other modes write it to standard error).  Every mode reports
- * failure with a non-zero exit status and one line on standard error.
+ * under the window.  The headless modes (added with the engine, one per
+ * phase) draw or dump a page, or run a script, without a window; the tests
+ * use them on the host and in the guest.  The modes that load a page do it
+ * through a view (<browser/browser.h>), as the window does: the page's
+ * scripts run, its timers run on a virtual clock up to --settle-ms past its
+ * load (5000 by default, browser_view_settle), and the page is drawn with the
+ * CPU (browser_view_draw_pixels), with the GPU into an offscreen image read
+ * back (browser_offscreen, --render-gpu), or dumped (browser_view_dump).
+ * --run writes the page's console to standard output (the other modes write
+ * it to standard error).  Every mode reports failure with a non-zero exit
+ * status and one line on standard error.
  *
  * --async fetches the page and its images without blocking, through the
  * view's loader, and waits for them; without it they are read at once.
@@ -48,6 +48,12 @@
  * (a location set, a reload, a form's submit) as the window does, each
  * page settled in turn; without it the first page is the one used.
  *
+ * --downloads=DIR (the modes that load a page) saves into DIR the responses
+ * the page brings that are files to save, waits for them (30 s at the most)
+ * once the page is done with, and writes one line for each to standard
+ * output: DOWNLOAD state=done|failed|canceled bytes=N error=TEXT name=NAME
+ * (error is "-" for one that did not fail).
+ *
  * --threads runs the page on the view's own threads (BROWSER_THREADING_OWN),
  * as the window does, instead of in the program's calls, and fetches as
  * the window does (as with --async): the settle runs
@@ -56,12 +62,17 @@
  * frame and tells of its present, when the page's animation frames run),
  * and the picture is drawn from the committed frame.
  *
- * Since ws074-p057 the engine is libbrowser.so and the program uses it
- * through <browser/browser.h> only: the headless modes through a view, the
- * script modes (--js, --dump=ast, --dump=code, --dump=code-full) through the library's
- * script tools, and the window through shell/.
- * --ca-file (in any mode that loads a page) trusts the CA certificates of
- * a PEM file besides the system's roots for https (the tests' own CA).
+ * --gpu-first (the modes that load a page) gives the view a GPU, an
+ * offscreen image of the engine's own, before the page loads, as a window
+ * that opened before the page did: its scripts may then ask for a context
+ * that draws with the GPU, and --render-gpu draws into that image.
+ *
+ * The engine is libbrowser.so and the program uses it through
+ * <browser/browser.h> only: the headless modes through a view, the script
+ * modes (--js, --dump=ast, --dump=code, --dump=code-full) through the
+ * library's script tools, and the window through shell/.  --ca-file (in any
+ * mode that loads a page) trusts the CA certificates of a PEM file besides
+ * the system's roots for https (the tests' own CA).
  *
  * --rescale=S (--run) shows the page in S device pixels for a CSS pixel
  * once it settled, as a window moved to an output of another scale is:
@@ -82,21 +93,25 @@
  * the order given, after the --click, with the page settling after each.
  *
  * --key=K[,K...] (--run) presses and lets go of each key in turn at the
- * focused element (after the --click), the page settling after each: a
- * name of main_key_names (a modifier key named there comes without its bit, as the
- * seat tells the modifiers after the key), Space, or one printable character, after any of
- * shift+, ctrl+, alt+ and meta+, and hold+ for a key held down, which repeats
- * MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.  A word press@X:Y
- * in the list presses and lets go of the mouse's button at that place of the
- * view instead, so that presses and keys can follow one another.
+ * focused element (after the --click), the page settling after each: a name
+ * of main_key_names (a modifier key named there comes without its bit, as the
+ * seat tells the modifiers after the key), Space, or one printable character,
+ * after any of shift+, ctrl+, alt+ and meta+, and hold+ for a key held down,
+ * which repeats MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.  A
+ * word press@X:Y in the list presses and lets go of the mouse's button at
+ * that place of the view instead, so that presses and keys can follow one
+ * another.
  *
  * --steps=S[;S...] (--run) carries out each step in turn, after the --key,
  * the page settling after each: click:X,Y; down:X,Y[,B] and up:X,Y[,B] (B is
- * l, m, r, b or f, the left button unless named); move:X,Y; wheel:X,Y,DY;
- * gesture:X,Y,DY (a scroll gesture that begins and ends there, its answer
- * written as "ZRUN scroll-target N kind=page|inner|held"); touch:C,X,Y,K (the
- * finger C, K is down, move, up or cancel; a down's answer is written as
- * "ZRUN touch-action C actions=0x.."); tap:C,X,Y; and key:K (a word of --key).
+ * l, m, r, b or f, the left button unless named); move:X,Y; wheel:X,Y,DY[,DX]
+ * (DX turns across); gesture:X,Y,DY[,BY] (a scroll gesture that begins and ends
+ * there, its answer written as "ZRUN scroll-target N kind=page|inner|held";
+ * with BY, the gesture's scroller is then moved BY pixels down and the answer
+ * written again as "ZRUN scroll-place N kind=... y=... high=...");
+ * touch:C,X,Y,K (the finger C, K is down, move, up or cancel; a down's answer
+ * is written as "ZRUN touch-action C actions=0x.."); tap:C,X,Y; and key:K (a
+ * word of --key).
  *
  * --output=OUT.ppm (--run) draws the view as it is after the input, with the
  * CPU, and writes it as a PPM file.
@@ -127,7 +142,7 @@
 /* The largest window size accepted on the command line, in pixels. */
 #define MAIN_MAX_SIZE		16384UL
 
-/* The page the window opens on when none is named (ws074-p228, 2026-10-14 user). */
+/* The page the window opens on when none is named. */
 #define MAIN_HOME_PAGE		"https://www.google.com/"
 
 /* The search for words typed into the location: the URL the encoded words are appended to. */
@@ -151,6 +166,10 @@
 
 /* How many times a --key held down (hold+) repeats, a gesture's step apart. */
 #define MAIN_KEY_REPEATS	12U
+
+/* The longest --downloads waits for the downloads under way, and the time between two looks, in milliseconds. */
+#define MAIN_DOWNLOAD_WAIT_MS	30000U
+#define MAIN_DOWNLOAD_POLL_MS	50U
 
 /* What one of them is. */
 #define MAIN_GESTURE_WHEEL	0
@@ -194,6 +213,7 @@ struct main_options {
 	double settle_budget;
 	int async;
 	int threads;
+	int gpu_first;
 	int stats;
 	unsigned follow;
 	unsigned frames;
@@ -212,6 +232,7 @@ struct main_options {
 	const char *gestures[MAIN_GESTURES];
 	int gesture_kind[MAIN_GESTURES];
 	unsigned gesture_count;
+	const char *downloads;
 };
 
 /* The keys --key knows by name, whose DOM key and code are the name and which type nothing. */
@@ -237,6 +258,9 @@ static const char *const main_key_names[] = {
  * last told it is fullscreen (Escape then leaves it); scale is the view's
  * device pixels in a CSS pixel.
  *
+ * With --gpu-first: the offscreen image and device the view was given before
+ * the page loaded (offscreen, NULL without it).
+ *
  * With --stats: the view's counters as last read (stats, NULL without
  * --stats or when there was no memory for it), the engine's clock when the
  * view was made (stats_start_us, which the STATS line's time counts from),
@@ -246,6 +270,7 @@ struct main_page {
 	const struct main_options *options;
 	struct browser_instance *instance;
 	struct browser_view *view;
+	struct browser_offscreen *offscreen;
 	int failed;
 	int output_failed;
 	unsigned started;
@@ -265,6 +290,13 @@ struct main_page {
 	int64_t stats_start_us;
 	int64_t stats_nav;
 	int stats_written[STATS_MARKS];
+};
+
+/*
+ * What a look at the downloads found: how many are still under way.
+ */
+struct main_downloads {
+	unsigned going;
 };
 
 /*
@@ -305,12 +337,16 @@ static int main_step(struct main_page *page, const char *step, uint32_t number);
 static int main_step_numbers(const char **at, double *values, unsigned wanted);
 static int main_gesture(struct main_page *page, const char *text, int kind, uint32_t number);
 static void main_pause(struct main_page *page);
+static int main_gpu_first(struct main_page *page);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
 static int main_settle_once(struct main_page *page, unsigned flags);
 static int main_fullscreen(void *context, struct browser_view *view, int on);
 static int main_fullscreen_answer(struct main_page *page);
 static void main_close(struct main_page *page);
+static void main_downloads_report(struct main_page *page);
+static void main_downloads_count(void *context, const struct browser_download *download);
+static void main_downloads_print(void *context, const struct browser_download *download);
 static void main_stats_start(struct main_page *page);
 static void main_stats_marks(struct main_page *page);
 static void main_stats_final(struct main_page *page);
@@ -324,7 +360,7 @@ static int main_draw_gpu_frame(struct browser_view *view, const struct browser_g
 static void main_loaded(void *context, struct browser_view *view, enum browser_load_state state, const char *url, int error, const char *reason);
 static void main_console_out(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static void main_console_err(void *context, struct browser_view *view, int level, const char *text, size_t length);
-static int main_draw_gpu(struct browser_view *view, int threads, unsigned frames, uint32_t *pixels, unsigned width, unsigned height);
+static int main_draw_gpu(struct browser_view *view, struct browser_offscreen *given, int threads, unsigned frames, uint32_t *pixels, unsigned width, unsigned height);
 static int main_parse_frames(const char *text, unsigned *frames);
 static int main_write_ppm(const char *path, const uint32_t *pixels, unsigned width, unsigned height);
 static int main_parse_size(const char *text, unsigned *size);
@@ -512,7 +548,7 @@ main_render(
 
 	/* Draws the page with the GPU renderer (which says why it failed), or with the CPU renderer. */
 	if (options->mode == MAIN_MODE_RENDER_GPU) {
-		error = main_draw_gpu(page.view, options->threads, options->frames, pixels, width, height);
+		error = main_draw_gpu(page.view, page.offscreen, options->threads, options->frames, pixels, width, height);
 	} else {
 		error = browser_view_draw_pixels(page.view, pixels, width, height, (size_t)width * sizeof(uint32_t));
 		if (error != 0)
@@ -580,9 +616,11 @@ main_write_view(
 }
 
 /*
- * Shows a settled page at the scale --rescale gave: the view's size in device pixels changes with the scale, so that its size
- * in CSS pixels stays, and the page settles again for as long once more (its timers run on to twice the budget past the time it
- * was first settled at).  Reports 0, or 1 after saying why it failed.
+ * Shows a settled page at the scale --rescale gave: the view's size in device
+ * pixels changes with the scale, so that its size in CSS pixels stays, and
+ * the page settles again for as long once more (its timers run on to twice
+ * the budget past the time it was first settled at).  Reports 0, or 1 after
+ * saying why it failed.
  */
 static int
 main_rescale(
@@ -903,6 +941,7 @@ main_step(
 	int button;
 	int kind;
 	int answered;
+	int moved_by;
 
 	/* A key is a word of --key. */
 	at = strchr(step, ':');
@@ -941,13 +980,34 @@ main_step(
 			return 0;
 		(void)browser_view_pointer_button(page->view, (float)values[0], (float)values[1], button, step[0] == 'd', 0U);
 	} else if (strncmp(step, "wheel:", 6U) == 0) {
-		if (!main_step_numbers(&at, values, 3U) || *at != '\0')
+		if (!main_step_numbers(&at, values, 3U))
+			goto bad;
+
+		/* The distance across follows the one down when it is named. */
+		values[3] = 0.0;
+		if (*at == ',') {
+			at++;
+			if (!main_step_numbers(&at, values + 3, 1U))
+				goto bad;
+		}
+		if (*at != '\0')
 			goto bad;
 		if (page == NULL)
 			return 0;
-		(void)browser_view_wheel(page->view, (float)values[0], (float)values[1], 0.0f, (float)values[2], 0U);
+		(void)browser_view_wheel(page->view, (float)values[0], (float)values[1], (float)values[3], (float)values[2], 0U);
 	} else if (strncmp(step, "gesture:", 8U) == 0) {
-		if (!main_step_numbers(&at, values, 3U) || *at != '\0')
+		if (!main_step_numbers(&at, values, 3U))
+			goto bad;
+
+		/* The distance the scroller is moved by follows when it is named. */
+		moved_by = 0;
+		if (*at == ',') {
+			at++;
+			if (!main_step_numbers(&at, values + 3, 1U))
+				goto bad;
+			moved_by = 1;
+		}
+		if (*at != '\0')
 			goto bad;
 		if (page == NULL)
 			return 0;
@@ -960,6 +1020,19 @@ main_step(
 		else
 			printf("ZRUN scroll-target %u kind=none\n", (unsigned)number);
 		fflush(stdout);
+		if (moved_by) {
+			(void)browser_view_scroll_by(page->view, number, 0.0f, (float)values[3]);
+			if (main_settle(page, 0U) != 0)
+				return 1;
+			answered = browser_view_scroll_target(page->view, number, &target);
+			if (answered && target.kind >= 0 && target.kind < 3) {
+				printf("ZRUN scroll-place %u kind=%s y=%g high=%g\n", (unsigned)number, targets[target.kind], target.y,
+				    target.high_y);
+			} else {
+				printf("ZRUN scroll-place %u kind=none\n", (unsigned)number);
+			}
+			fflush(stdout);
+		}
 		(void)browser_view_scroll_end(page->view, number);
 	} else if (strncmp(step, "tap:", 4U) == 0) {
 		if (!main_step_numbers(&at, values, 3U) || *at != '\0' || values[0] < 1.0)
@@ -1031,9 +1104,10 @@ main_step_numbers(
 }
 
 /*
- * Carries out a --wheel, --drag or --fling (MAIN_GESTURE_*; a gesture's number: number) of X,Y[,VY],DY[,DY...]
- * and lets the page settle, or with page NULL only checks it.  Reports 0, EINVAL for a list it cannot read (after saying so), or
- * 1 when a settle failed.
+ * Carries out a --wheel, --drag or --fling (MAIN_GESTURE_*; a gesture's
+ * number: number) of X,Y[,VY],DY[,DY...] and lets the page settle, or with
+ * page NULL only checks it.  Reports 0, EINVAL for a list it cannot read
+ * (after saying so), or 1 when a settle failed.
  */
 static int
 main_gesture(
@@ -1137,6 +1211,40 @@ main_pause(
 }
 
 /*
+ * Gives the view an offscreen image and its device of the engine's own, at
+ * the viewport's size, before its page loads.  Reports 0, or the error after
+ * saying why.
+ */
+static int
+main_gpu_first(
+	struct main_page *page)
+{
+	struct browser_gpu_failure failure;
+	struct browser_target target;
+	struct browser_gpu gpu;
+	const struct main_options *options;
+	int error;
+
+	/* The offscreen image and its device; a Vulkan call that failed is named. */
+	options = page->options;
+	error = browser_offscreen_create(options->shell.width, options->shell.height, &page->offscreen, &failure);
+	if (error == EIO) {
+		fprintf(stderr, "browser: cannot draw on the GPU: %s failed (%d)\n", failure.operation, (int)failure.result);
+		return error;
+	} else if (error != 0) {
+		fprintf(stderr, "browser: cannot draw on the GPU: %s\n", wb_os_error_text(error));
+		return error;
+	}
+
+	/* The view draws with that device from here. */
+	browser_offscreen_target(page->offscreen, &gpu, &target);
+	browser_view_set_gpu(page->view, &gpu);
+
+	/* Succeeded: the view has its GPU. */
+	return 0;
+}
+
+/*
  * Makes the view of a headless mode and loads the page the command line
  * names into it, then lets it settle: its timers run on the virtual clock
  * (with --threads, on its own clock in the view's threads) and, with
@@ -1194,12 +1302,12 @@ main_open(
 		view_options.fetch = BROWSER_FETCH_BACKGROUND;
 
 	/*
-	 * With --threads, a view of its own threads, as the window's: it fetches
-	 * as the window does, every http and https page without blocking (as
-	 * with --async; its iframes' threads fetch through the loader, which a
-	 * view that reads every page at once has not), its scripts' navigations
-	 * are let through by the link callback and its frames are drawn by the
-	 * stand-in for the window's drawing.
+	 * With --threads, a view of its own threads, as the window's: it
+	 * fetches as the window does, every http and https page without
+	 * blocking (as with --async; its iframes' threads fetch through the
+	 * loader, which a view that reads every page at once has not), its
+	 * scripts' navigations are let through by the link callback and its
+	 * frames are drawn by the stand-in for the window's drawing.
 	 */
 	if (options->threads) {
 		view_options.fetch = BROWSER_FETCH_BACKGROUND;
@@ -1220,6 +1328,7 @@ main_open(
 	/* An instance of the page's own, destroyed after the view, so that requests kept alive as the page closes are waited for. */
 	memset(&instance_options, 0, sizeof(instance_options));
 	instance_options.version = BROWSER_API_VERSION;
+	instance_options.download_folder = options->downloads;
 	error = browser_instance_create(&instance_options, &page->instance);
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot make a view: %s\n", wb_os_error_text(error));
@@ -1257,6 +1366,15 @@ main_open(
 	/* The counters of the view, when asked for. */
 	if (options->stats)
 		main_stats_start(page);
+
+	/* With --gpu-first the view has its GPU before the page loads, as a window has. */
+	if (options->gpu_first) {
+		error = main_gpu_first(page);
+		if (error != 0) {
+			main_close(page);
+			return 1;
+		}
+	}
 
 	/* The stand-in for the window's drawing, while the page settles. */
 	if (options->threads) {
@@ -1352,9 +1470,10 @@ main_settle(
 }
 
 /*
- * Settles the page shown once, answering the full screen it asked for meanwhile and settling it again after each
- * answer (a bounded number of times, as it may ask again from its events).  Reports 0 or the settle's or the
- * answer's error.
+ * Settles the page shown once, answering the full screen it asked for
+ * meanwhile and settling it again after each answer (a bounded number of
+ * times, as it may ask again from its events).  Reports 0 or the settle's or
+ * the answer's error.
  */
 static int
 main_settle_once(
@@ -1404,8 +1523,10 @@ main_fullscreen(
 }
 
 /*
- * Answers the page's request as a window that grants at once does: with --screen the view takes the screen's size for
- * the full screen and its own size back on leaving, then it is told the state.  Reports 0 or the resize's error.
+ * Answers the page's request as a window that grants at once does: with
+ * --screen the view takes the screen's size for the full screen and its own
+ * size back on leaving, then it is told the state.  Reports 0 or the resize's
+ * error.
  */
 static int
 main_fullscreen_answer(
@@ -1458,10 +1579,22 @@ main_close(
 	/* The drawing first, which draws from the view. */
 	main_drawer_stop(page);
 
+	/* The view lets go of the GPU --gpu-first gave it before its image and device end. */
+	if (page->offscreen != NULL) {
+		if (page->view != NULL)
+			browser_view_set_gpu(page->view, NULL);
+		browser_offscreen_destroy(page->offscreen);
+		page->offscreen = NULL;
+	}
+
 	/* The view, after which nothing wakes the drawing. */
 	if (page->view != NULL)
 		browser_view_destroy(page->view);
 	page->view = NULL;
+
+	/* The downloads asked for, waited for and told before the instance, which would cancel them, goes. */
+	if (page->instance != NULL && page->options->downloads != NULL)
+		main_downloads_report(page);
 
 	/* Its instance, which gives the requests kept alive a second to end. */
 	if (page->instance != NULL)
@@ -1479,6 +1612,97 @@ main_close(
 		page->table->mutex_destroy(page->table->context, page->lock);
 	page->cond = NULL;
 	page->lock = NULL;
+}
+
+/* Waits for the downloads under way, then writes a line for each. */
+static void
+main_downloads_report(
+	struct main_page *page)
+{
+	struct main_downloads seen;
+	void *lock;
+	void *cond;
+	uint64_t begin;
+	uint64_t now;
+	uint64_t passed;
+	int error;
+
+	/* A lock and a condition of the program's, to wait on between two looks. */
+	lock = NULL;
+	cond = NULL;
+	error = page->table->mutex_create(page->table->context, &lock);
+	if (error == 0)
+		error = page->table->cond_create(page->table->context, &cond);
+
+	/* Looks until none is under way, or the wait has been long enough. */
+	begin = kl_clock_us();
+	passed = 0;
+	while (error == 0 && passed < MAIN_DOWNLOAD_WAIT_MS) {
+		seen.going = 0;
+		(void)browser_downloads_read(page->instance, main_downloads_count, &seen);
+		if (seen.going == 0)
+			break;
+		page->table->mutex_lock(page->table->context, lock);
+
+		(void)page->table->cond_wait_for(page->table->context, cond, lock, MAIN_DOWNLOAD_POLL_MS);
+
+		page->table->mutex_unlock(page->table->context, lock);
+		now = kl_clock_us();
+		passed = (now - begin) / 1000U;
+	}
+
+	/* A line for each, as they stand. */
+	(void)browser_downloads_read(page->instance, main_downloads_print, NULL);
+	fflush(stdout);
+
+	/* The wait's lock and condition. */
+	if (cond != NULL)
+		page->table->cond_destroy(page->table->context, cond);
+	if (lock != NULL)
+		page->table->mutex_destroy(page->table->context, lock);
+}
+
+/* Counts a download still under way. */
+static void
+main_downloads_count(
+	void *context,
+	const struct browser_download *download)
+{
+	struct main_downloads *seen;
+
+	/* Only those under way are waited for. */
+	seen = context;
+	if (download->state == BROWSER_DOWNLOAD_GOING)
+		seen->going++;
+}
+
+/* Writes the line of one download. */
+static void
+main_downloads_print(
+	void *context,
+	const struct browser_download *download)
+{
+	const char *state;
+	const char *error;
+
+	UNUSED_PARAMETER(context);
+
+	/* Its state in a word. */
+	state = "going";
+	if (download->state == BROWSER_DOWNLOAD_DONE)
+		state = "done";
+	else if (download->state == BROWSER_DOWNLOAD_FAILED)
+		state = "failed";
+	else if (download->state == BROWSER_DOWNLOAD_CANCELED)
+		state = "canceled";
+
+	/* Why it failed, when it did. */
+	error = "-";
+	if (download->state == BROWSER_DOWNLOAD_FAILED)
+		error = wb_os_error_text(download->error);
+
+	/* The line; the URL is not told. */
+	printf("DOWNLOAD state=%s bytes=%llu error=%s name=%s\n", state, (unsigned long long)download->received, error, download->name);
 }
 
 /* Makes the place the counters are read into (they are large) and notes the engine's clock, which the STATS line counts from. */
@@ -1795,14 +2019,15 @@ main_console_err(
 
 /*
  * Draws the view with the GPU renderer into an offscreen image (a device
- * of the engine's own) and reads it back into pixels (width by height,
- * packed rows); says why on standard error when it cannot.  A view of its
- * own threads (threads) draws its latest committed frame, as the window's
- * drawing thread does.
+ * of the engine's own: given, which --gpu-first made and keeps, or one made
+ * here) and reads it back into pixels (width by height, packed rows); says
+ * why on standard error when it cannot.  A view of its own threads (threads)
+ * draws its latest committed frame, as the window's drawing thread does.
  */
 static int
 main_draw_gpu(
 	struct browser_view *view,
+	struct browser_offscreen *given,
 	int threads,
 	unsigned frames,
 	uint32_t *pixels,
@@ -1816,8 +2041,11 @@ main_draw_gpu(
 	unsigned frame;
 	int error;
 
-	/* The offscreen image and its device; a Vulkan call that failed is named. */
-	error = browser_offscreen_create(width, height, &offscreen, &failure);
+	/* The offscreen image and its device, unless given; a Vulkan call that failed is named. */
+	offscreen = given;
+	error = 0;
+	if (offscreen == NULL)
+		error = browser_offscreen_create(width, height, &offscreen, &failure);
 	if (error == EIO) {
 		fprintf(stderr, "browser: cannot draw on the GPU: %s failed (%d)\n", failure.operation, (int)failure.result);
 		return error;
@@ -1826,10 +2054,10 @@ main_draw_gpu(
 		return error;
 	}
 
-	/* The view draws into it with its device, and waits for the drawing. */
+	/* The view draws into it with its device (which a given one has already), and waits for the drawing. */
 	browser_offscreen_target(offscreen, &gpu, &target);
-	browser_view_set_gpu(view, &gpu);
-	error = 0;
+	if (given == NULL)
+		browser_view_set_gpu(view, &gpu);
 	for (frame = 0; error == 0 && frame < frames; frame++) {
 		/* The groups the page turns are turned a further ten degrees in each frame after the first (the page is the same, so what the first drew of them is kept). */
 		browser_view_turn_groups(view, 10.0f * (float)frame);
@@ -1854,9 +2082,11 @@ main_draw_gpu(
 			fprintf(stderr, "browser: cannot read the GPU's picture: %s failed (%d)\n", failure.operation, (int)failure.result);
 	}
 
-	/* The view lets the device go before the offscreen image and its device end. */
-	browser_view_set_gpu(view, NULL);
-	browser_offscreen_destroy(offscreen);
+	/* The view lets the device go before the offscreen image and its device end; a given one is closed with the page. */
+	if (given == NULL) {
+		browser_view_set_gpu(view, NULL);
+		browser_offscreen_destroy(offscreen);
+	}
 	if (error != 0)
 		return error;
 
@@ -2129,6 +2359,13 @@ main_parse(
 			continue;
 		}
 
+		/* The headless modes give the view its GPU before the page loads. */
+		differs = strcmp(argv[index], "--gpu-first");
+		if (differs == 0) {
+			options->gpu_first = 1;
+			continue;
+		}
+
 		/* The headless modes fetch the page and its images with the asynchronous loader. */
 		differs = strcmp(argv[index], "--async");
 		if (differs == 0) {
@@ -2153,6 +2390,13 @@ main_parse(
 
 			/* Keeps the number of links to follow. */
 			options->follow = (unsigned)(value[0] - '0');
+			continue;
+		}
+
+		/* The folder the page's files are saved into. */
+		value = main_value(argv[index], "--downloads=");
+		if (value != NULL) {
+			options->downloads = value;
 			continue;
 		}
 
@@ -2645,5 +2889,6 @@ main_usage(
 		"       browser --js [--strict] [--lazy-all] FILE.js\n"
 		"       browser --dump=code|code-full [--strict] [--lazy-all] FILE.js\n"
 		"       browser --version | --help\n"
-		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads] [--stats]\n");
+		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads] [--stats]\n"
+		"                            [--downloads=DIR] [--gpu-first]\n");
 }

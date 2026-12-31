@@ -7,14 +7,24 @@
 
 /*
  * Launching and watching the per-kind online synchronization daemons
- * (mailsync, calendarsync, cloudsync).
+ * (mailsync, calendarsync, cloudsync) and the daemon of Remote Files
+ * (remotefilesd).
+ *
+ * A daemon whose words the compositor has to believe (mailsync, for the
+ * arrivals of mail) is started on a connection the compositor made, and
+ * known by that connection's number; the others connect to the socket like
+ * any program.  A daemon that loses its connection and does not end by
+ * itself is stopped.
  *
  * Runs only in a normal user session (never on the login screen or under
  * --testing).  Each kind is wanted while at least one account enables its
  * use (once the account list is readable), its background settings key is
  * 1, or its local held marker exists under ~/.local/share/keiland/<kind>.
+ * remotefilesd has no account: only its held marker starts it.
  * While the account list is unreadable, background keys and held markers
- * still start daemons, and no running daemon is stopped.
+ * still start daemons, and no running daemon is stopped.  A held marker is
+ * a file that no event tells of, so while a kind is not running a timer
+ * has it looked for again every few seconds.
  */
 
 #include "kwl.h"
@@ -31,15 +41,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 /* Number of managed online daemon kinds. */
-#define ONLINE_DAEMONS_MAX	3U
+#define ONLINE_DAEMONS_MAX	4U
 
 /* Grace period after SIGTERM before sending SIGKILL, in milliseconds. */
 #define ONLINE_STOP_KILL_MS	10000ULL
+
+/* How long a daemon whose connection went may take to end by itself. */
+#define ONLINE_LOST_MS		10000ULL
 
 /* Restart delays in milliseconds for exit 0/75, failures, and burst backoff. */
 #define ONLINE_WAIT_IDLE_MS	60000ULL
@@ -47,6 +61,9 @@
 #define ONLINE_WAIT_BURST_MS	600000ULL
 #define ONLINE_BURST_WINDOW_MS	60000ULL
 #define ONLINE_BURST_LIMIT	4U
+
+/* How long a held marker or a key may go unseen while a kind is not running. */
+#define ONLINE_LOOK_MS		4000ULL
 
 /* Runtime state tracked for one managed daemon kind. */
 struct online_daemon_state {
@@ -61,18 +78,25 @@ struct online_daemon_state {
 	uint64_t fail_at[ONLINE_BURST_LIMIT];
 	unsigned fail_pos;
 	unsigned fail_n;
+	/* The number of the connection lent to it (0: none), and when it was first seen gone (0: not). */
+	unsigned long long client;
+	uint64_t lost_ms;
 };
 
 /*
  * Default table of managed sync daemons.
  *
  * The fourth field names the settings key that keeps the daemon running
- * without an account; mail and calendar add theirs with their keys.
+ * without an account: the calendar's is on while an alarm of this computer's
+ * events is to come; mail adds its own with its key.  The fifth is set for
+ * the daemon started on a lent connection.  Use 0 is a daemon no account
+ * starts.
  */
 static const struct kwl_online_daemon_spec online_default_specs[ONLINE_DAEMONS_MAX] = {
-	{ KL_ONLINE_USE_MAIL, "mail", KEILAND_LIBEXECDIR "/mailsync", NULL },
-	{ KL_ONLINE_USE_CALENDAR, "calendar", KEILAND_LIBEXECDIR "/calendarsync", NULL },
-	{ KL_ONLINE_USE_STORAGE, "cloud", KEILAND_LIBEXECDIR "/cloudsync", NULL }
+	{ KL_ONLINE_USE_MAIL, "mail", KEILAND_LIBEXECDIR "/mailsync", NULL, 1U },
+	{ KL_ONLINE_USE_CALENDAR, "calendar", KEILAND_LIBEXECDIR "/calendarsync", "calendar.background", 0U },
+	{ KL_ONLINE_USE_STORAGE, "cloud", KEILAND_LIBEXECDIR "/cloudsync", NULL, 0U },
+	{ 0U, "remote", KEILAND_LIBEXECDIR "/remotefilesd", NULL, 0U }
 };
 
 /*
@@ -97,6 +121,10 @@ static void online_daemons_ensure_init(void);
 static int online_daemon_wanted(struct kwl_server *server, const struct kwl_online_daemon_spec *spec);
 static int online_daemon_held(const char *kind);
 static void online_daemon_step(struct kwl_server *server, struct online_daemon_state *daemon, uint64_t now);
+static void online_daemon_running(struct kwl_server *server, struct online_daemon_state *daemon, int wanted, uint64_t now);
+static void online_daemon_stop(struct online_daemon_state *daemon, uint64_t now);
+static int online_daemon_connected(const struct kwl_server *server, unsigned long long number);
+static void online_daemon_start_lent(struct kwl_server *server, struct online_daemon_state *daemon);
 static void online_daemon_started(struct kwl_server *server, pid_t pid, int error, void *context);
 static uint64_t online_daemon_fail_delay(struct online_daemon_state *daemon, uint64_t now);
 static void online_daemons_arm_timer(struct kwl_server *server, uint64_t now);
@@ -192,6 +220,33 @@ kwl_online_daemons_has_use(
 	}
 
 	/* No matching account enabled. */
+	return 0;
+}
+
+/*
+ * Tells whether a connection is the one lent to the running daemon of this
+ * use: not one of an earlier start, not one of a daemon being stopped.
+ */
+int
+kwl_online_daemon_client(
+	const struct kwl_client *client,
+	unsigned use)
+{
+	const struct online_daemon_state *daemon;
+	size_t index;
+
+	/* The daemon of this use, running and not being stopped, with this number. */
+	for (index = 0U; index < online_daemons_state.spec_count; index++) {
+		daemon = &online_daemons_state.daemons[index];
+		if ((daemon->spec->use & use) == 0U)
+			continue;
+		if (daemon->pid <= 0 || daemon->stopping != 0U)
+			continue;
+		if (daemon->client != 0ULL && daemon->client == (unsigned long long)client->number)
+			return 1;
+	}
+
+	/* Not a daemon's connection. */
 	return 0;
 }
 
@@ -308,10 +363,15 @@ kwl_online_daemons_child_ended(
 	if (daemon == NULL)
 		return 0;
 
+	/* One stopped because its connection went restarts after the usual wait, like one that ended by itself. */
 	was_stopping = daemon->stopping;
+	if (daemon->lost_ms != 0U)
+		was_stopping = 0U;
 	daemon->pid = 0;
 	daemon->stopping = 0U;
 	daemon->sigkill_sent = 0U;
+	daemon->client = 0ULL;
+	daemon->lost_ms = 0U;
 	printf("KWL ONLINE ended kind=%s status=%d\n", daemon->spec->kind, status);
 	now = kwl_milliseconds();
 
@@ -454,19 +514,9 @@ online_daemon_step(
 
 	wanted = online_daemon_wanted(server, daemon->spec);
 
-	/* Stops a running daemon only when the account list is readable and it is no longer wanted. */
+	/* A running daemon is only watched. */
 	if (daemon->pid > 0) {
-		if (wanted == 0 && online_daemons_state.accounts_known != 0U) {
-			if (daemon->stopping == 0U) {
-				daemon->stopping = 1U;
-				daemon->stop_sent_ms = now;
-				daemon->sigkill_sent = 0U;
-				(void)kill(daemon->pid, SIGTERM);
-			} else if (daemon->sigkill_sent == 0U && now - daemon->stop_sent_ms >= ONLINE_STOP_KILL_MS) {
-				daemon->sigkill_sent = 1U;
-				(void)kill(daemon->pid, SIGKILL);
-			}
-		}
+		online_daemon_running(server, daemon, wanted, now);
 		return;
 	}
 
@@ -483,19 +533,146 @@ online_daemon_step(
 	if (now < daemon->wait_until)
 		return;
 
+	/* A new start: nothing of the last one is kept. */
+	daemon->stopping = 0U;
+	daemon->sigkill_sent = 0U;
+	daemon->client = 0ULL;
+	daemon->lost_ms = 0U;
+
+	/* One on a lent connection is started as a program, the others as a command. */
+	if (daemon->spec->lent != 0U) {
+		daemon->starting = 1U;
+		online_daemon_start_lent(server, daemon);
+		return;
+	}
+
 	/* Spawns the daemon executable through kwl_spawn. */
 	written = snprintf(command, sizeof(command), "exec %s", daemon->spec->program);
 	if (written < 0 || (size_t)written >= sizeof(command))
 		return;
 	daemon->starting = 1U;
-	daemon->stopping = 0U;
-	daemon->sigkill_sent = 0U;
 	error = kwl_spawn(server, command, online_daemon_started, daemon);
 	if (error != 0)
 		online_daemon_started(server, 0, error, daemon);
 }
 
-/* Completes an asynchronous kwl_spawn for an online sync daemon. */
+/*
+ * Looks after a running daemon: presses on a stop asked for, stops one no
+ * longer wanted, and stops one whose lent connection went and which does
+ * not end by itself.
+ */
+static void
+online_daemon_running(
+	struct kwl_server *server,
+	struct online_daemon_state *daemon,
+	int wanted,
+	uint64_t now)
+{
+	int connected;
+
+	/* A stop asked for is pressed on until the program ends. */
+	if (daemon->stopping != 0U) {
+		if (daemon->sigkill_sent == 0U && now - daemon->stop_sent_ms >= ONLINE_STOP_KILL_MS) {
+			daemon->sigkill_sent = 1U;
+			(void)kill(daemon->pid, SIGKILL);
+		}
+		return;
+	}
+
+	/* Stops a running daemon only when the account list is readable and it is no longer wanted. */
+	if (wanted == 0 && online_daemons_state.accounts_known != 0U) {
+		online_daemon_stop(daemon, now);
+		return;
+	}
+
+	/* A daemon without a lent connection has nothing more to watch. */
+	if (daemon->client == 0ULL)
+		return;
+	connected = online_daemon_connected(server, daemon->client);
+	if (connected != 0)
+		return;
+
+	/* The connection went: the daemon is given a while to end by itself, then stopped. */
+	if (daemon->lost_ms == 0U) {
+		daemon->lost_ms = now;
+		printf("KWL ONLINE lost kind=%s\n", daemon->spec->kind);
+		return;
+	}
+	if (now - daemon->lost_ms >= ONLINE_LOST_MS)
+		online_daemon_stop(daemon, now);
+}
+
+/* Asks a running daemon to end; it is killed if it does not in time. */
+static void
+online_daemon_stop(
+	struct online_daemon_state *daemon,
+	uint64_t now)
+{
+	/* SIGTERM now, and the time for SIGKILL from here. */
+	daemon->stopping = 1U;
+	daemon->stop_sent_ms = now;
+	daemon->sigkill_sent = 0U;
+	(void)kill(daemon->pid, SIGTERM);
+}
+
+/* Tells whether the connection of this number is still there. */
+static int
+online_daemon_connected(
+	const struct kwl_server *server,
+	unsigned long long number)
+{
+	const struct kwl_client *client;
+
+	/* Each connection; a number is never used again. */
+	for (client = server->clients; client != NULL; client = client->next) {
+		if ((unsigned long long)client->number == number)
+			return 1;
+	}
+
+	/* Gone. */
+	return 0;
+}
+
+/*
+ * Starts a daemon on a connection the compositor makes: one end of a socket
+ * pair becomes its client here, the other the program's.  Every failure is
+ * heard as a failed start; the compositor's end of a failed one ends by
+ * itself when the other end closes.
+ */
+static void
+online_daemon_start_lent(
+	struct kwl_server *server,
+	struct online_daemon_state *daemon)
+{
+	struct kwl_client *client;
+	int pair[2];
+	int error;
+
+	/* The pair: the compositor keeps one end, the program gets the other. */
+	error = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair);
+	if (error != 0) {
+		online_daemon_started(server, 0, errno, daemon);
+		return;
+	}
+
+	/* The compositor's end is a connection first, known by its number. */
+	client = kwl_client_lend(server, pair[0]);
+	if (client == NULL) {
+		error = errno;
+		(void)close(pair[1]);
+		online_daemon_started(server, 0, error, daemon);
+		return;
+	}
+	daemon->client = (unsigned long long)client->number;
+	printf("KWL CLIENT client=%llu online=%s\n", daemon->client, daemon->spec->kind);
+
+	/* The program on the other end (the start closes it here, also when it fails). */
+	error = kwl_spawn_connected(server, daemon->spec->program, "--session", pair[1], online_daemon_started, daemon);
+	if (error != 0)
+		online_daemon_started(server, 0, error, daemon);
+}
+
+/* Completes an asynchronous start of an online sync daemon. */
 static void
 online_daemon_started(
 	struct kwl_server *server,
@@ -516,6 +693,7 @@ online_daemon_started(
 	/* Treats spawn failures with the crash backoff without permanently giving up. */
 	if (error != 0 || pid <= 0) {
 		daemon->pid = 0;
+		daemon->client = 0ULL;
 		wait_ms = online_daemon_fail_delay(daemon, now);
 		daemon->wait_until = now + wait_ms;
 		printf("KWL ONLINE wait kind=%s ms=%llu\n", daemon->spec->kind, (unsigned long long)wait_ms);
@@ -555,7 +733,7 @@ online_daemon_fail_delay(
 	return wait_ms;
 }
 
-/* Arms the wake timer for the earliest pending restart or SIGKILL deadline. */
+/* Arms the wake timer for the earliest restart, SIGKILL deadline or look for a held marker. */
 static void
 online_daemons_arm_timer(
 	struct kwl_server *server,
@@ -565,6 +743,7 @@ online_daemons_arm_timer(
 	uint64_t earliest;
 	uint64_t due;
 	size_t index;
+	int wanted;
 
 	if (server == NULL)
 		return;
@@ -576,9 +755,20 @@ online_daemons_arm_timer(
 			due = daemon->stop_sent_ms + ONLINE_STOP_KILL_MS;
 			if (due < earliest)
 				earliest = due;
-		} else if (daemon->pid == 0 && daemon->starting == 0U && daemon->missing_logged == 0U && daemon->wait_until > now) {
-			if (online_daemon_wanted(server, daemon->spec) != 0 && daemon->wait_until < earliest)
-				earliest = daemon->wait_until;
+		} else if (daemon->pid > 0 && daemon->stopping == 0U && daemon->lost_ms != 0U) {
+			due = daemon->lost_ms + ONLINE_LOST_MS;
+			if (due < earliest)
+				earliest = due;
+		} else if (daemon->pid == 0 && daemon->starting == 0U && daemon->missing_logged == 0U) {
+			/* A wanted kind in backoff starts when its wait ends; any other is looked at again soon. */
+			due = now + ONLINE_LOOK_MS;
+			if (daemon->wait_until > now) {
+				wanted = online_daemon_wanted(server, daemon->spec);
+				if (wanted != 0)
+					due = daemon->wait_until;
+			}
+			if (due < earliest)
+				earliest = due;
 		}
 	}
 

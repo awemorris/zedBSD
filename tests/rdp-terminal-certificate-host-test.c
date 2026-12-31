@@ -164,6 +164,8 @@ main(
 		fprintf(stderr, "usage: %s CERTDIR OUTDIR LEAF_FP SELF_FP OTHER_FP\n", argv[0]);
 		return 2;
 	}
+
+	/* A write to a closed connection must not end the test. */
 	signal(SIGPIPE, SIG_IGN);
 	test_cert_dir = argv[1];
 	test_out_dir = argv[2];
@@ -196,6 +198,7 @@ __wrap_rdp_tls_context_new(void)
 {
 	SSL_CTX *ctx;
 	char ca_path[1024];
+	int use_ca;
 	int loaded;
 
 	/* Builds the real client context first. */
@@ -204,7 +207,8 @@ __wrap_rdp_tls_context_new(void)
 		return NULL;
 
 	/* Optionally adds the test CA certificate to the context's store. */
-	if (atomic_load(&test_use_ca) != 0) {
+	use_ca = atomic_load(&test_use_ca);
+	if (use_ca != 0) {
 		(void)snprintf(ca_path, sizeof(ca_path), "%s/ca.pem", test_cert_dir);
 		loaded = SSL_CTX_load_verify_locations(ctx, ca_path, NULL);
 		if (loaded != 1) {
@@ -346,6 +350,8 @@ dummy_dec_decode(
 	/* Reports the requested dimensions unchanged. */
 	if (out_w != NULL)
 		*out_w = width;
+
+	/* And the height. */
 	if (out_h != NULL)
 		*out_h = height;
 
@@ -433,6 +439,7 @@ server_start(
 		(void)snprintf(path, sizeof(path), "%s/%s.key", test_cert_dir, cert_name);
 		assert(SSL_CTX_use_PrivateKey_file(srv->ctx, path, SSL_FILETYPE_PEM) == 1);
 	}
+
 	assert(pthread_create(&srv->thread, NULL, server_main, srv) == 0);
 }
 
@@ -446,12 +453,20 @@ server_stop(
 	assert(pthread_join(srv->thread, NULL) == 0);
 	if (srv->listen_fd >= 0)
 		close(srv->listen_fd);
+
+	/* Frees what the server made. */
 	if (srv->ssl != NULL)
 		SSL_free(srv->ssl);
+
+	/* The server context. */
 	if (srv->ctx != NULL)
 		SSL_CTX_free(srv->ctx);
+
+	/* The RDP server. */
 	if (srv->rdp != NULL)
 		rdp_server_destroy(srv->rdp);
+
+	/* The connection. */
 	if (srv->fd >= 0)
 		close(srv->fd);
 }
@@ -468,6 +483,9 @@ server_main(
 	int ready;
 	int got;
 	int need_tls;
+	int accepted;
+	int pending;
+	int stopped;
 	int error;
 
 	/* Waits for one incoming client connection or stop signal. */
@@ -478,28 +496,46 @@ server_main(
 		ready = poll(&pfd, 1, 20);
 		if (ready > 0)
 			break;
-		if (atomic_load(&srv->stop) != 0)
+
+		/* Gives up when the test stops the server first. */
+		stopped = atomic_load(&srv->stop);
+		if (stopped != 0)
 			return NULL;
 	}
+
+	/* Takes the one connection. */
 	srv->fd = accept(srv->listen_fd, NULL, NULL);
 	if (srv->fd < 0)
 		return NULL;
+
+	/* The client is here. */
 	atomic_store(&srv->accepted, 1);
 
 	/* Handles non-TLS or broken server modes. */
 	if (srv->mode != SRV_SESSION) {
 		pfd.fd = srv->fd;
 		pfd.events = POLLIN;
-		while (atomic_load(&srv->stop) == 0) {
+		stopped = atomic_load(&srv->stop);
+		while (stopped == 0) {
 			ready = poll(&pfd, 1, 20);
 			if (ready > 0)
 				break;
+
+			/* Looks again for the test's stop. */
+			stopped = atomic_load(&srv->stop);
 		}
-		if (atomic_load(&srv->stop) != 0)
+
+		/* A stopped server answers nothing. */
+		stopped = atomic_load(&srv->stop);
+		if (stopped != 0)
 			return NULL;
+
+		/* Reads the connection request and answers as the mode says. */
 		got = (int)recv(srv->fd, buf, sizeof(buf), 0);
 		if (got <= 0)
 			return NULL;
+
+		/* Answers as the mode says. */
 		if (srv->mode == SRV_FAILURE)
 			server_confirm(srv, 0x03U, srv->code, 1);
 		else if (srv->mode == SRV_NO_NEG)
@@ -514,6 +550,8 @@ server_main(
 			if (got > 0)
 				(void)send(srv->fd, "HTTP/1.1 400 Bad Request\r\n\r\n", 28U, MSG_NOSIGNAL);
 		}
+
+		/* Reads until the client goes. */
 		server_drain(srv);
 		return NULL;
 	}
@@ -527,23 +565,41 @@ server_main(
 	assert(srv->rdp != NULL);
 	pfd.fd = srv->fd;
 	pfd.events = POLLIN;
-	while (atomic_load(&srv->stop) == 0) {
+	for (;;) {
+		/* Stops when the test asks. */
+		stopped = atomic_load(&srv->stop);
+		if (stopped != 0)
+			break;
+
+		/* Starts TLS when the protocol calls for it. */
 		need_tls = rdp_server_needs_tls(srv->rdp);
 		if (need_tls != 0 && srv->tls == 0) {
 			srv->ssl = SSL_new(srv->ctx);
 			assert(srv->ssl != NULL);
 			assert(SSL_set_fd(srv->ssl, srv->fd) == 1);
-			if (SSL_accept(srv->ssl) != 1)
+			accepted = SSL_accept(srv->ssl);
+			if (accepted != 1)
 				return NULL;
+
+			/* TLS is up. */
 			srv->tls = 1;
 			atomic_store(&srv->tls_handshake_ok, 1);
 			assert(rdp_server_tls_established(srv->rdp) == RDP_OK);
 		}
-		if (srv->tls == 0 || SSL_pending(srv->ssl) == 0) {
+
+		/* Says whether TLS already holds bytes. */
+		pending = 0;
+		if (srv->tls != 0)
+			pending = SSL_pending(srv->ssl);
+
+		/* Waits for bytes unless TLS already holds some. */
+		if (pending == 0) {
 			ready = poll(&pfd, 1, 20);
 			if (ready <= 0)
 				continue;
 		}
+
+		/* Reads what came. */
 		if (srv->tls != 0) {
 			got = SSL_read(srv->ssl, buf, (int)sizeof(buf));
 			if (got > 0)
@@ -551,8 +607,12 @@ server_main(
 		} else {
 			got = (int)recv(srv->fd, buf, sizeof(buf), 0);
 		}
+
+		/* The client has gone. */
 		if (got <= 0)
 			return NULL;
+
+		/* Gives it to librdp. */
 		error = rdp_server_feed(srv->rdp, buf, (size_t)got);
 		if (error != RDP_OK)
 			break;
@@ -561,6 +621,8 @@ server_main(
 	/* Closes the server side cleanly. */
 	if (srv->ssl != NULL)
 		(void)SSL_shutdown(srv->ssl);
+
+	/* No more to send. */
 	(void)shutdown(srv->fd, SHUT_WR);
 	server_drain(srv);
 	return NULL;
@@ -596,6 +658,8 @@ server_confirm(
 		pkt[17] = (uint8_t)((value >> 16) & 0xFFU);
 		pkt[18] = (uint8_t)((value >> 24) & 0xFFU);
 	}
+
+	/* Sends it. */
 	(void)send(srv->fd, pkt, len, MSG_NOSIGNAL);
 }
 
@@ -618,8 +682,12 @@ server_send(
 			n = (ssize_t)SSL_write(srv->ssl, data + off, (int)(len - off));
 		else
 			n = send(srv->fd, data + off, len - off, MSG_NOSIGNAL);
+
+		/* Stops on a failed write. */
 		if (n <= 0)
 			return -1;
+
+		/* On to what is left. */
 		off += (size_t)n;
 	}
 
@@ -675,15 +743,24 @@ server_drain(
 	struct pollfd pfd;
 	unsigned char buf[1024];
 	int ready;
+	int stopped;
 	ssize_t got;
 
 	/* Waits briefly for peer EOF without hanging if the test stops. */
 	pfd.fd = srv->fd;
 	pfd.events = POLLIN;
-	while (atomic_load(&srv->stop) == 0) {
+	for (;;) {
+		/* Stops when the test asks. */
+		stopped = atomic_load(&srv->stop);
+		if (stopped != 0)
+			break;
+
+		/* Waits for more bytes. */
 		ready = poll(&pfd, 1, 20);
 		if (ready <= 0)
 			continue;
+
+		/* Reads and counts what came. */
 		if (srv->tls != 0) {
 			got = (ssize_t)SSL_read(srv->ssl, buf, (int)sizeof(buf));
 			if (got > 0)
@@ -691,6 +768,8 @@ server_drain(
 		} else {
 			got = recv(srv->fd, buf, sizeof(buf), 0);
 		}
+
+		/* The client has gone. */
 		if (got <= 0)
 			break;
 	}
@@ -722,6 +801,7 @@ wait_tab_done_or_connected(
 	int timeout_ms)
 {
 	uint64_t deadline;
+	uint64_t now;
 	struct timespec ts;
 	int ended;
 	int conn;
@@ -735,16 +815,25 @@ wait_tab_done_or_connected(
 		conn = atomic_load(&srv->connected);
 		if (ended != 0)
 			return 1;
+
+		/* Connected is enough for a caller that asked so. */
 		if (wait_connected != 0 && conn != 0)
 			return 1;
-		if (kl_clock_us() >= deadline)
+
+		/* Gives up at the deadline. */
+		now = kl_clock_us();
+		if (now >= deadline)
 			return 0;
+
+		/* The wake-up time 20 ms from now. */
 		(void)clock_gettime(CLOCK_REALTIME, &ts);
 		ts.tv_nsec += 20000000L;
 		if (ts.tv_nsec >= 1000000000L) {
 			ts.tv_sec += 1;
 			ts.tv_nsec -= 1000000000L;
 		}
+
+		/* Sleeps until a post or 20 ms pass. */
 		pthread_mutex_lock(&post_mu);
 		(void)pthread_cond_timedwait(&post_cv, &post_mu, &ts);
 		pthread_mutex_unlock(&post_mu);
@@ -773,6 +862,8 @@ fake_io_say(
 	len = strlen(text);
 	if (fio->output_len + len >= sizeof(fio->output))
 		len = sizeof(fio->output) - 1U - fio->output_len;
+
+	/* Keeps the text. */
 	memcpy(fio->output + fio->output_len, text, len);
 	fio->output_len += len;
 	fio->output[fio->output_len] = '\0';
@@ -786,6 +877,7 @@ fake_io_status(
 {
 	struct fake_io *fio;
 
+	/* Keeps the question and finds the scripted answer. */
 	fio = (struct fake_io *)user;
 	if (text == NULL)
 		fio->last_status[0] = '\0';
@@ -813,11 +905,17 @@ fake_io_ask(
 	fio->ask_calls++;
 	if (idx < 16U)
 		(void)snprintf(fio->prompts[idx], sizeof(fio->prompts[idx]), "%s", prompt);
+
+	/* No answer left is a cancel. */
 	if (idx >= fio->answer_count)
 		return ECANCELED;
+
+	/* The scripted error, if any. */
 	err = fio->answer_errors[idx];
 	if (err != 0)
 		return err;
+
+	/* The answer, or an empty one. */
 	if (fio->answers[idx] != NULL)
 		(void)snprintf(answer, size, "%s", fio->answers[idx]);
 	else
@@ -854,6 +952,7 @@ write_text_file(
 {
 	int rc;
 
+	/* Writes it the way the program does. */
 	rc = mikuterm_file_replace(path, text, strlen(text));
 	assert(rc == 0);
 }
@@ -868,12 +967,15 @@ read_text_file(
 	size_t size;
 	int rc;
 
+	/* Reads it the way the program does. */
 	text = NULL;
 	size = 0U;
 	rc = mikuterm_file_read(path, MIKUTERM_HOSTS_MAX, &text, &size);
 	assert(rc == 0);
 	if (size_out != NULL)
 		*size_out = size;
+
+	/* The text read. */
 	return text;
 }
 
@@ -952,6 +1054,7 @@ test_probe_errors(void)
 	int closed_fd;
 	int rc;
 
+	/* Probes without the test CA. */
 	atomic_store(&test_use_ca, 0);
 
 	/* Server asking for NLA (HYBRID_REQUIRED_BY_SERVER = 0x05) -> EOPNOTSUPP. */
@@ -1152,11 +1255,14 @@ test_prompt_and_known_hosts(void)
 	char *big;
 	size_t saved_size;
 	int rc;
+	uid_t uid;
 
+	/* A fingerprint shown in groups, and a wrong one. */
 	thread_rdp_format_fingerprint(test_self_fp, grouped_self, sizeof(grouped_self));
 	memcpy(wrong_fp, test_self_fp, sizeof(wrong_fp));
 	wrong_fp[0] = (wrong_fp[0] == 'a') ? 'b' : 'a';
 
+	/* The scripted user. */
 	io.say = fake_io_say;
 	io.status = fake_io_status;
 	io.ask = fake_io_ask;
@@ -1369,7 +1475,8 @@ test_prompt_and_known_hosts(void)
 	check_cond(atomic_load(&srv.accepted) == 0, "oversized known_hosts did not connect");
 
 	/* 7. Unwritable rdp/ directory after accepting UNKNOWN -> warns and still connects once. */
-	if (geteuid() != 0) {
+	uid = geteuid();
+	if (uid != 0) {
 		setup_fresh_folder(folder, sizeof(folder));
 		assert(mikuterm_path(rdp_dir, sizeof(rdp_dir), "rdp") == 0);
 		assert(mkdir(folder, 0700) == 0 || errno == EEXIST);
@@ -1401,6 +1508,7 @@ test_prompt_and_known_hosts(void)
 			  "The computer asks for network level authentication, which is not supported yet.") != NULL,
 		   "prompt NLA exact message shown");
 
+	/* A server without negotiation. */
 	fake_io_init(&fio);
 	server_start(&srv, SRV_NO_NEG, NULL, 0U);
 	make_entry(&entry, "127.0.0.1", srv.port);

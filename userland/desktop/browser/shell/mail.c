@@ -6,32 +6,30 @@
  */
 
 /*
- * The sign-in codes of mail (WS169 p005, plan/ws169/phase001/phase.md
- * section 4): the browser listens to the compositor's arrivals of mail
- * (kl_system_mail_listen under the name "browser"; the compositor tells
- * them only while the user allows it, the desktop's mail.codes.browser).
- * A message with a sign-in code is offered as a control at the front of
- * the titlebar ("Code 482913") and as a notification ("Sign-in code from
- * ..."); a click of either types the code into the page's focused field,
- * as the keyboard would.  An offer lasts two minutes, and a newer code
- * replaces it.
+ * The sign-in codes of mail: the browser listens to the compositor's arrivals
+ * of mail (kl_system_mail_listen under the name "browser"; the compositor
+ * tells them only while the user allows it, the desktop's
+ * mail.codes.browser).  A message with a sign-in code is offered as a control
+ * at the front of the titlebar ("Code 482913") and as a notification
+ * ("Sign-in code from ..."); a click of either types the code into the page's
+ * focused field, as the keyboard would.  An offer lasts two minutes, and a
+ * newer code replaces it.
  *
- * ws177-p014: a page whose focus is in no field that takes text (the
- * click went outside the field, or the page has none) is not typed into,
- * so that its own keys (its shortcuts) do not fire; neither is one whose
- * focus takes several lines (a textarea, an editing host).  ws177-p018: the
- * code then goes into the page's field for one-time codes
- * (autocomplete="one-time-code", browser_view_focus_field), and only a
- * page without one gets nothing: the code goes to the clipboard instead,
- * and a notification says to paste it.  The view runs the page on threads
- * of its own, so the field is asked for and the code typed when the
- * view's answer comes (its field callback, shell_mail_field).  A code with
- * letters is typed with the letters' DOM names ("KeyK", Shift for a
- * capital).  Each browser window hears the arrival and offers the code,
- * and the notification names the window's page, so the user chooses the
- * window by clicking its control or its notification.  The main loop
- * wakes when an offer runs out (shell_mail_timeout), so that the offer is
- * taken back on time.
+ * A page whose focus is in no field that takes text (the click went outside
+ * the field, or the page has none) is not typed into, so that its own keys
+ * (its shortcuts) do not fire; neither is one whose focus takes several lines
+ * (a textarea, an editing host).  The code then goes into the page's field
+ * for one-time codes (autocomplete="one-time-code",
+ * browser_view_focus_field), and only a page without one gets nothing: the
+ * code goes to the clipboard instead, and a notification says to paste it.
+ * The view runs the page on threads of its own, so the field is asked for and
+ * the code typed when the view's answer comes (its field callback,
+ * shell_mail_field).  A code with letters is typed with the letters' DOM
+ * names ("KeyK", Shift for a capital).  Each browser window hears the arrival
+ * and offers the code, and the notification names the window's page, so the
+ * user chooses the window by clicking its control or its notification.  The
+ * main loop wakes when an offer runs out (shell_mail_timeout), so that the
+ * offer is taken back on time.
  *
  * The page's drawing and engine are not touched: the code goes in through
  * browser_view_key.  The code is never written to the log; its length is
@@ -316,9 +314,9 @@ shell_mail_fill(
 
 /*
  * Carries out the view's answer about the page's field for one-time codes
- * (the field callback, or the request's own failure): the code typed into
- * the field that took the focus, or, without one, put on the clipboard
- * (keys would be the page's shortcuts, ws177-p014).
+ * (the field callback, or the request's own failure): the code typed into the
+ * field that took the focus, or, without one, put on the clipboard (keys
+ * would be the page's shortcuts).
  */
 void
 shell_mail_field(

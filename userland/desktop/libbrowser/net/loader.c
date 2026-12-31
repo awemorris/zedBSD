@@ -149,6 +149,7 @@ static int loader_handshake(struct net_request *request);
 static int loader_send(struct net_request *request);
 static int loader_receive(struct net_request *request);
 static int loader_frame(struct net_request *request);
+static int loader_finish_streamed(struct net_request *request, int ended);
 static void loader_close(struct net_request *request);
 static void loader_watch(const struct net_request *request, int error);
 static void loader_retire(struct net_request *request);
@@ -483,6 +484,7 @@ loader_start(
 	made->kind = kind;
 	made->done = done;
 	made->on_progress = progress;
+	made->teller = progress;
 	made->context = context;
 	made->cache_write = 1;
 	made->cache_read = 1;
@@ -521,8 +523,9 @@ loader_start(
 		made->frame = send->frame;
 		made->scripted = send->scripted;
 		made->worker = send->worker;
+		made->track = send->track;
 		made->speculative = send->speculative != 0;
-		made->background = send->background != 0 && kind == NET_FETCH_IMAGE;
+		made->background = kind == NET_FETCH_IMAGE ? send->background : 0;
 		if (send->body != NULL && send->body_length > 0) {
 			made->body = malloc(send->body_length);
 			if (made->body != NULL) {
@@ -727,6 +730,36 @@ net_request_urge(
 }
 
 /*
+ * Has an image wait for its place as far behind the other images as asked
+ * (0 to NET_BACKGROUND_LAST); one that has its place already goes on, and
+ * the server of its HTTP/2 stream is told.
+ */
+void
+net_request_background(
+	struct net_request *request,
+	int background)
+{
+	struct net_loader *loader;
+
+	/* Nothing to place: none, one called back already, one cancelled, or no image. */
+	if (request == NULL || request->delivered || request->dropped || request->kind != NET_FETCH_IMAGE)
+		return;
+
+	/* The network thread is asked to place it. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	request->asked_background = background;
+	request->asked_place = 1;
+	loader->urge_asked = 1;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to take it before a place is next given. */
+	loader_poke(loader);
+}
+
+/*
  * Has a request end with ETIMEDOUT if it has not ended by a time of
  * wb_os_monotonic_ns, whatever it is doing then; its callback is called as
  * at any end.  From its client's thread, or one that cannot run beside it,
@@ -815,6 +848,69 @@ net_request_move(
 	loader_move(request, client);
 
 	wb_mutex_unlock(&loader->lock);
+}
+
+/*
+ * Gives a live request to another client of its loader, with other callbacks.
+ *
+ * What waits for the dispatch moves with it, and its callbacks run from the
+ * new client's dispatch from now on; the new client's thread dispatches once
+ * after it was told of the request, as it may have news already.  From the
+ * thread of the client it is of (also from its own progress callback).
+ * Returns 0; EINVAL for a request or a new callback that is not told of
+ * progress, one waited for, or a client of another loader; EALREADY when it
+ * has ended, and stays where it is.
+ */
+int
+net_request_give(
+	struct net_request *request,
+	struct net_loader_client *client,
+	net_request_done done,
+	net_request_progress progress,
+	void *context,
+	int stream)
+{
+	struct net_loader *loader;
+
+	/* Only one that hands its response over in parts, to a callback that reads it. */
+	if (request == NULL || client == NULL || progress == NULL)
+		return EINVAL;
+	if (request->on_progress == NULL || request->waited || client->loader != request->loader)
+		return EINVAL;
+
+	/* One called back, cancelled or ended stays. */
+	if (request->delivered || request->dropped)
+		return EALREADY;
+
+	/* The lists and the callbacks change under the lock the network thread hands requests over under. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	if (request->finished) {
+		wb_mutex_unlock(&loader->lock);
+		return EALREADY;
+	}
+
+	request->done = done;
+	request->teller = progress;
+	request->context = context;
+	if (stream)
+		request->streaming = 1;
+	loader_move(request, client);
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* Succeeded: the request is the new client's. */
+	return 0;
+}
+
+/* The loader a request is of. */
+struct net_loader *
+net_request_loader(
+	struct net_request *request)
+{
+	/* Its loader, fixed when it was made. */
+	return request->loader;
 }
 
 /* Tells how a request ended: 0, or an errno value (EPROTO for TLS, whose reason net_request_reason gives). */
@@ -1893,20 +1989,22 @@ loader_intake(
 	for (request = taken; request != NULL; request = request->queue_next) {
 		request->cancelled = request->asked_cancel;
 		request->expiry = request->asked_expiry;
-		if (request->asked_urge) {
+		if (request->asked_urge)
 			request->speculative = 0;
-			request->background = 0;
-		}
+		if (request->asked_place)
+			request->background = request->asked_background;
+		request->asked_place = 0;
 	}
 
-	/* The running requests whose urge was asked wait as the others do. */
+	/* The running requests whose urge was asked wait as the others do, and an image waits as far behind the others as was asked. */
 	urged = loader->urge_asked;
 	if (loader->urge_asked) {
 		for (request = loader->requests; request != NULL; request = request->next) {
-			if (request->asked_urge) {
+			if (request->asked_urge)
 				request->speculative = 0;
-				request->background = 0;
-			}
+			if (request->asked_place)
+				request->background = request->asked_background;
+			request->asked_place = 0;
 		}
 		loader->urge_asked = 0;
 	}
@@ -1927,6 +2025,21 @@ loader_intake(
 
 		/* Marks the asks as seen. */
 		loader->cancel_asked = 0;
+	}
+
+	/* A held request whose client took what waited for it is read on, with its time out anew. */
+	if (loader->resume_asked) {
+		for (request = loader->requests; request != NULL; request = request->next) {
+			if (!request->held || request->paused)
+				continue;
+			request->held = 0;
+			request->deadline = loader_clock() + LOADER_TIMEOUT;
+			if (request->state == LOADER_EXCHANGING)
+				loader_h2_unpause(request);
+			else
+				request->resume = 1;
+		}
+		loader->resume_asked = 0;
 	}
 
 	/* News a client left on a WebSocket is handed over again at this round. */
@@ -2043,9 +2156,9 @@ loader_tick(
 		loader_expire(request);
 	}
 
-	/* The requests that made no progress in time. */
+	/* The requests that made no progress in time (a held one waits for its client, not for the server). */
 	for (request = loader->requests; request != NULL; request = request->next) {
-		if (request->cancelled || request->state == LOADER_ENDED || request->state == LOADER_WAITING)
+		if (request->cancelled || request->held || request->state == LOADER_ENDED || request->state == LOADER_WAITING)
 			continue;
 
 		/* A stream of an HTTP/2 connection has its time out moved by its progress. */
@@ -2235,7 +2348,7 @@ loader_gather(
 	/* Each connection that waits for its socket, as many as there is room for. */
 	cut = 0;
 	for (request = loader->requests; request != NULL; request = request->next) {
-		if (request->cancelled || request->socket == WB_OS_SOCKET_NONE || request->wants == 0)
+		if (request->cancelled || request->held || request->socket == WB_OS_SOCKET_NONE || request->wants == 0)
 			continue;
 		if (count == loader->items_capacity) {
 			cut = 1;
@@ -2288,7 +2401,7 @@ loader_timeout(
 				earliest = until;
 			continue;
 		}
-		if (request->cancelled || request->state == LOADER_ENDED || request->state == LOADER_WAITING)
+		if (request->cancelled || request->held || request->state == LOADER_ENDED || request->state == LOADER_WAITING)
 			continue;
 		if (request->state == LOADER_READY || request->resume)
 			return 0;
@@ -2449,11 +2562,11 @@ loader_begin(
 	if (leader != NULL) {
 		request->awaits = leader;
 		request->follow_since = now;
-		if ((leader->speculative && !request->speculative) || (leader->background && !request->background)) {
+		if ((leader->speculative && !request->speculative) || leader->background > request->background) {
 			if (!request->speculative)
 				leader->speculative = 0;
-			if (!request->background)
-				leader->background = 0;
+			if (leader->background > request->background)
+				leader->background = request->background;
 			if (leader->link != NULL)
 				loader_h2_reprioritize(leader);
 		}
@@ -3010,6 +3123,12 @@ loader_connect(
 		if (status == 0 || status == EINPROGRESS) {
 			request->wants = WB_OS_POLL_WRITABLE;
 
+			/*
+			 * What this round's wait found is not of this socket: its
+			 * number may be that of a connection closed in the round.
+			 */
+			request->step_round = request->loader->round;
+
 			/* An address that has a successor may stay silent for a step; the last one, and all together, for the connect's own deadline. */
 			request->deadline = request->connect_deadline;
 			if (request->address_index + 1U < request->address_count) {
@@ -3330,6 +3449,10 @@ loader_receive(
 			return error;
 	}
 
+	/* A request whose client has too much to take waits until it takes it. */
+	if (request->held)
+		return EAGAIN;
+
 	/* A step that read its share gives way; the rest is read at the next round. */
 	if (request->step_bytes >= LOADER_STEP_BYTES)
 		return LOADER_YIELD;
@@ -3401,6 +3524,7 @@ loader_finish(
 	int ended;
 	int refused;
 	int hop_policy;
+	int streaming;
 	int error;
 
 	/* Whether it came whole, was cut short, or cannot be believed (a stream of HTTP/2 has no framing here, and ends with its own error). */
@@ -3423,6 +3547,7 @@ loader_finish(
 	request->response.max_age = -1;
 	request->response.no_store = 0;
 	request->response.no_cache = 0;
+	request->response.cut = 0;
 	wb_buffer_init(&location);
 
 	/* When the engine records, the response's bytes are written before they are parsed (the parse clears them). */
@@ -3441,6 +3566,17 @@ loader_finish(
 		wb_buffer_release(&url_text);
 		wb_buffer_release(&location);
 		return EPROTO;
+	}
+
+	/* A streamed response whose head was handed over ends with the rest of its bytes. */
+	wb_mutex_lock(&request->loader->lock);
+	streaming = request->streaming;
+	wb_mutex_unlock(&request->loader->lock);
+	if (streaming && request->decode.head) {
+		wb_buffer_release(&url_text);
+		wb_buffer_release(&location);
+		error = loader_finish_streamed(request, ended);
+		return error;
 	}
 
 	/* The response, parsed from its bytes (its cookies kept, unless they were as its header lines came). */
@@ -3545,6 +3681,7 @@ loader_finish(
 
 		/* A body that is not whole is not kept, and only a document or media is of use without its end. */
 		if (ended == NET_HTTP_ENDED_SHORT) {
+			request->response.cut = 1;
 			if (request->kind != NET_FETCH_DOCUMENT && request->kind != NET_FETCH_MEDIA)
 				error = ECONNABORTED;
 			loader_end(request, error);
@@ -3564,6 +3701,13 @@ loader_finish(
 	if (request->redirects == LOADER_REDIRECTS) {
 		wb_buffer_release(&location);
 		return ELOOP;
+	}
+
+	/* A redirect that its Cross-Origin-Resource-Policy keeps from the document that asks is not followed. */
+	refused = net_http_resource_refused(request->kind, request->mode, request->cookie_initiator, &request->url, &request->response.headers);
+	if (refused) {
+		wb_buffer_release(&location);
+		return EACCES;
 	}
 
 	/* A CORS fetch must pass a CORS check on every cross-origin redirect response before following it. */
@@ -3608,6 +3752,13 @@ loader_finish(
 		if (error != 0)
 			return error;
 		return EPERM;
+	}
+
+	/* The fragment of this URL goes on when the next has none. */
+	error = net_http_redirect_fragment(&request->url, &next);
+	if (error != 0) {
+		net_url_release(&next);
+		return error;
 	}
 
 	/* A 303, or a 301 or 302 of a POST, is asked again with GET and no body; the others keep their method. */
@@ -3702,6 +3853,63 @@ loader_finish(
 
 	/* Succeeded: the lookup of the next host waits (the step loop stops here). */
 	return EAGAIN;
+}
+
+/*
+ * Ends a streamed request whose head was handed over: the rest of its body is handed over, and the response the end
+ * gives has the head's status, URL and header lines, and no body.  A body cut short fails with ECONNABORTED, one that
+ * cannot be decoded with EILSEQ.  It is not kept in the cache.
+ */
+static int
+loader_finish_streamed(
+	struct net_request *request,
+	int ended)
+{
+	struct net_http_head head;
+	struct loader_decode *decode;
+	size_t body_start;
+	int no_store;
+	int error;
+
+	/* Where the body begins (a stream of HTTP/2 has no framing of its own). */
+	decode = &request->decode;
+	body_start = decode->body_start;
+	if (request->framing.walked)
+		body_start = request->framing.body_start;
+
+	/* The head again, from the header lines the raw bytes keep. */
+	memset(&head, 0, sizeof(head));
+	error = net_http_parse_head(&request->url, request->raw.data, body_start, &head, &request->response.headers);
+	if (error != 0)
+		return error;
+	request->response.status = head.status;
+	error = net_http_header_facts((const char *)request->response.headers.data, request->response.headers.length, &request->response.content_type, &no_store);
+	if (error != 0)
+		return error;
+	wb_buffer_clear(&request->response.url);
+	error = net_url_serialize(&request->url, 0, &request->response.url);
+	if (error != 0)
+		return error;
+
+	/* The rest of the body, and the raw bytes are of no more use. */
+	error = loader_progress(request, body_start);
+	if (error != 0)
+		return error;
+	wb_buffer_release(&request->raw);
+	wb_stats_add(WB_STAT_NET_BODY_BYTES, (int64_t)decode->handed);
+	loader_cache_invalidate(request);
+
+	/* Whether it came whole, and could be decoded. */
+	error = 0;
+	if (decode->off) {
+		error = EILSEQ;
+	} else if (ended == NET_HTTP_ENDED_SHORT || (decode->coding == NET_HTTP_CODING_GZIP && !decode->z_end)) {
+		error = ECONNABORTED;
+	}
+
+	/* Ended. */
+	loader_end(request, error);
+	return 0;
 }
 
 /*
@@ -3829,12 +4037,20 @@ loader_end(
 	int error)
 {
 	const char *kept;
+	int refused;
 	int opening;
 	int unreached;
 
 	/* Ended once. */
 	if (request->state == LOADER_ENDED || request->cancelled)
 		return;
+
+	/* A response its Cross-Origin-Resource-Policy keeps from the document that asks is a failure to it (one of the cache too). */
+	refused = 0;
+	if (error == 0)
+		refused = net_http_resource_refused(request->kind, request->mode, request->cookie_initiator, &request->url, &request->response.headers);
+	if (refused)
+		error = EACCES;
 
 	/*
 	 * Whether the request failed before its connection was made, and whether it was opening an HTTP/2 connection that
@@ -4559,8 +4775,8 @@ loader_connections(
  * Tells what a request is worth in the order of those that wait for a
  * place (the lower goes first): 0 for a document, a style sheet, a script
  * or what a script fetches, 1 for what is fetched ahead and may not be used
- * (net_send's speculative, until it is urged), 2 for an image, 3 for an
- * image sent in the background (net_send's background, until it is urged).
+ * (net_send's speculative, until it is urged), and from 2 up for an image,
+ * one more for each step it is behind the others (net_send's background).
  */
 static int
 loader_priority(
@@ -4568,7 +4784,7 @@ loader_priority(
 {
 	/* An image waits for what the page is made of and what its scripts fetch, and for what may be used. */
 	if (request->kind == NET_FETCH_IMAGE)
-		return request->background ? 3 : 2;
+		return 2 + request->background;
 
 	/* What may not be used waits for what is. */
 	if (request->speculative)
@@ -5780,6 +5996,7 @@ loader_request_text(
 	send.frame = request->frame;
 	send.scripted = request->scripted;
 	send.worker = request->worker;
+	send.track = request->track;
 	send.body = NULL;
 	if (request->has_body) {
 		send.body = (const unsigned char *)"";
@@ -6222,7 +6439,7 @@ loader_client_dispatch(
 		unit = NULL;
 		if (begin != NULL)
 			unit = begin(context);
-		request->on_progress(request->context, request);
+		request->teller(request->context, request);
 		if (end != NULL)
 			end(context, unit);
 	}

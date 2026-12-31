@@ -25,7 +25,7 @@ if [ "$PER" -lt 1 ]; then
 	PER=1
 fi
 
-# Header shims mapping <crypto/*.h> and <ssl/*.h> to host OpenSSL for https.c.
+# Header shims mapping <crypto/*.h> and <ssl/*.h> to host OpenSSL for the HTTPS client.
 mkdir -p "$OUT/shim/crypto" "$OUT/shim/ssl"
 for header in core_names crypto err evp hmac kdf params rand x509; do
 	printf '#include <openssl/%s.h>\n' "$header" > "$OUT/shim/crypto/$header.h"
@@ -37,7 +37,7 @@ INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
 
 # shellcheck disable=SC2086
 "$CC" $FLAGS -DTARGET_HTTPS $INCLUDES "$ROOT/tests/accountd-reply-host-test.c" \
-	-o "$OUT/reply-https" -lssl -lcrypto
+	-o "$OUT/reply-https" -lssl -lcrypto -pthread
 # shellcheck disable=SC2086
 "$CC" $FLAGS -DTARGET_OAUTH $INCLUDES "$ROOT/tests/accountd-reply-host-test.c" \
 	"$ROOT/userland/desktop/mediastorage/json.c" \

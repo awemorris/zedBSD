@@ -49,6 +49,9 @@
 #define ALARM_BEFORE_MAX	(28 * 1440)
 #define ALARM_AFTER_MAX		1440
 
+/* How far ahead the next alarm is looked for once none is near. */
+#define ALARM_FAR		(3660 * (int64_t)ALARM_DAY)
+
 /* The longest file read, and the longest path of it with its name. */
 #define ALARM_FILE_MAX		32768U
 #define ALARM_PATH_MAX		(CE_PATH_MAX + 32U)
@@ -367,7 +370,7 @@ ce_rings(
 
 /*
  * Reports the moment of the first alarm of a group after until, or
- * INT64_MAX when there is none within 40 days.
+ * INT64_MAX when there is none within ten years.
  */
 int64_t
 ce_ring_next(
@@ -381,6 +384,11 @@ ce_ring_next(
 
 	first.when = INT64_MAX;
 	(void)ce_rings(group, until, until + ALARM_REACH, shown, standard, standard_count, alarm_first_take, &first);
+	if (first.when != INT64_MAX)
+		return first.when;
+
+	/* Nothing near: one further on is still to come (the program that rings it stays). */
+	(void)ce_rings(group, until + ALARM_REACH, until + ALARM_FAR, shown, standard, standard_count, alarm_first_take, &first);
 
 	return first.when;
 }

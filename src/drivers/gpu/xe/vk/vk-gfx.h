@@ -52,11 +52,10 @@ struct i915_wire_writer;
  * The binding numbers one descriptor set holds (0 .. MAX_BINDINGS - 1:
  * libGLESv2 numbers its uniform blocks from 32, its capture buffer 48,
  * its storage buffers from 56 and its eight image units' storage images
- * from 64), how many bindings one layout lists, and how many of them may
- * be dynamic uniform buffers.
+ * from 64), and how many bindings one layout lists: any of those numbers.
  */
 #define XE_GFX_MAX_BINDINGS		72U
-#define XE_GFX_MAX_LAYOUT_BINDINGS	32U
+#define XE_GFX_MAX_LAYOUT_BINDINGS	XE_GFX_MAX_BINDINGS
 
 /*
  * How many descriptors (array elements of every binding) one set holds at
@@ -65,7 +64,9 @@ struct i915_wire_writer;
  * needs them.
  */
 #define XE_GFX_MAX_SET_DESCRIPTORS	1024U
-#define XE_GFX_MAX_DYNAMIC_BUFFERS	8U
+
+/* How many dynamic buffers, uniform and storage, one layout holds: the eight and the four the device reports. */
+#define XE_GFX_MAX_DYNAMIC_BUFFERS	12U
 
 /* How many attachments one render pass and one framebuffer hold, and how many of them one subpass draws colour into. */
 #define XE_GFX_MAX_ATTACHMENTS	8U

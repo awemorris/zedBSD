@@ -26,6 +26,11 @@ function thrown(fn) {
 }
 var getOwn = Object.getOwnPropertyDescriptor;
 
+// The names shown by an environment variable that does not show them now are not on the global object.
+SURFACE_HIDDEN.forEach(function (name) {
+  check('hidden-' + name, !(name in window) && !window.hasOwnProperty(name) && getOwn(window, name) === undefined, name);
+});
+
 // Whether the names of a window that the observed table has are in the observed order, and the names the table
 // does not have come after them (the indexes of the frames come first, as ECMAScript orders keys).
 function orderProblem(win) {
@@ -50,6 +55,9 @@ function orderProblem(win) {
   var lazyCount = SURFACE_LAZY.filter(function (entry) { return present[entry.name] === true; }).length;
   if (lazyCount !== SURFACE_LAZY.length)
     return 'only ' + lazyCount + ' of ' + SURFACE_LAZY.length + ' interfaces are there';
+  var missing = SURFACE_NAMESPACES.filter(function (entry) { return present[entry.name] !== true; });
+  if (missing.length !== 0)
+    return 'the namespaces are not all there';
   return '';
 }
 

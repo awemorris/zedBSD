@@ -6,6 +6,10 @@ installer \- install zedBSD on a disk
 .SH DESCRIPTION
 \fBinstaller\fR is the graphical installer: one window in which the person chooses a disk, a release of the system and the settings, and the installer writes it. It writes disks, so it runs as root: the desktop starts it through \fBklsudo\fR (the action \fBinstaller\fR, whose dialog the person answers), and an installer started as another user starts itself that way. The disks are read and written, and the system is downloaded, by the helper \fBinstaller\-helper\fR, which the installer starts as its child.
 .PP
+The disk is used in one of two ways. \fBUse the whole disk\fR erases every partition and makes an EFI system partition of 512 MiB, a swap partition of 16 GiB and the system's partition in the rest. \fBUse free space on the disk\fR (a disk with a GPT partition table) keeps the partitions there are and makes the same three in a free space, in the size the person chooses; a partition can be marked for deletion to make room. The swap partition is always 16 GiB. Nothing is written until \fBInstall\fR is pressed.
+.PP
+A disk whose partition table cannot be read is shown as \fBdamaged\fR. It may look empty, yet another system or data may still be on it: only the whole disk can be used, the installer warns in red, and the agreement says that what is still on the disk is erased. A table with a damaged copy can be looked at and repaired in a terminal with \fBdiskpart repair\fR (see \fBdiskpart\fR(8)); the installer repairs nothing itself.
+.PP
 On the page of what to install the installer also offers the default packages (\fBChromium\fR unless \fB/etc/installer\-helper.conf\fR says otherwise, see \fBinstaller\-helper\fR(8)) as one item that can be switched off. They are downloaded and installed with \fBsysinst\fR after the system is copied, and if that fails the installation stops and says so.
 .PP
 The text of the window is in the language of the desktop. The installer writes a log to its standard error (\fBINSTALLER READY\fR, each screen shown), which is the log of the session.

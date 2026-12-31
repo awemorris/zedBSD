@@ -49,7 +49,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O2 -g -Wall -Wextra -Werror -I$ROOT -I$ROOT/a
 	"$CLOUD/hash.c" \
 	"$CLOUD/names.c" \
 	"$CLOUD/digest.c" \
-	"$CLOUD/fetch.c" "$CLOUD/mount-read.c" \
+	"$CLOUD/fetch.c" "$CLOUD/mount-read.c" "$CLOUD/mount-write.c" "$CLOUD/numbers.c" \
 	"$ONLINE/db.c" \
 	"$ONLINE/json.c" \
 	"$ONLINE/words.c" \

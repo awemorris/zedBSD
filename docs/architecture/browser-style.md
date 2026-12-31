@@ -243,11 +243,18 @@ resolving URLs or allocating.
   When the same rule returns, it reuses the loaded entry without fetching
   again. A settled failed or expired unlisted entry is reset
   (`text_reset_face`) and tried anew on return without allocating a new slot.
+- **`local()` sources**: the name is looked up among the full names and
+  PostScript names (the `name` table, ignoring ASCII case) of the bundled
+  fonts only, those of `text_default_path` (`text/local.c`, read once for the
+  process); the host's fonts are not consulted. A family name or a generic
+  such as `sans-serif` names no face. A source no font has is dropped when the
+  face is declared, so it takes none of the fetches; one found comes at once,
+  with no request, cache or `font-src` check, and a `url()` after it is not
+  asked for.
 - **Faces with nothing to fetch**: A rule whose `src` names only `local()`
-  sources (no system font is looked up by name) or an empty `url()` is in the
-  list and in `document.fonts`, but is not declared to the text system, so
-  text naming it is drawn by the next family; loading it fails with a
-  `NetworkError`.
+  sources no bundled font has, or an empty `url()`, is in the list and in
+  `document.fonts`, but is not declared to the text system, so text naming it
+  is drawn by the next family; loading it fails with a `NetworkError`.
 - **Invalidation**: Faces entering or leaving the active list (`0` to nonzero
   or back) queue a family-wide change (coalesced per family) so every box
   naming that family is laid out again, including characters outside the
@@ -325,3 +332,21 @@ where the picture puts it: only the elements from the svg down to it are styled
 and transformed, and its bounding box is mapped into the svg's box
 (`page_svg_element_place`).  Its computed width, height and transform are taken
 against the same viewport.
+
+## Container queries
+
+A rule under `@container` is judged only after its selector matched. The size
+features are asked of the box the last layout gave the container, and an
+element whose containers' sizes, fonts or zooms changed is styled again after
+the layout. `style()` compares with the container's computed value: the query's
+value is computed as if it were declared on the container (its references,
+the CSS-wide keywords, and for a registered property its syntax, its lengths
+in the container's font and containers, and its colors in the container's
+color scheme), and `style(--x)` asks whether the value differs from the
+initial one. The `style()` of an `if()` is judged the same way for the element
+itself, before its font is known.  A `style()` condition is made into a tree
+when the rule is read (`not`, `and`, `or` and parentheses over queries), so a
+query that cannot be read leaves the whole condition unknown.  A range query
+(`style(10px < --gap <= 2em)`) compares the numbers its sides compute to on the
+container, of one type on both sides of each comparison; `attr()` in a
+container condition reads the container's attribute.

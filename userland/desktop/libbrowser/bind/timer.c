@@ -25,6 +25,8 @@
  */
 
 #include "bind/internal.h"
+#include "bind/canvas-placeholder.h"
+#include "bind/webgl.h"
 #include "base/stats.h"
 
 #include <assert.h>
@@ -88,6 +90,7 @@ static int timer_run(struct vm_cover cover, struct bind_window *window, const st
 static int timer_run_due(struct vm_cover cover, struct bind_window *window);
 static struct bind_window *timer_frame_root(struct bind_window *window);
 static void timer_frame_set(struct bind_window *window, struct bind_timer *timer);
+static int timer_hook(struct vm_cover cover, struct bind_window *window, struct vm_cell *function, vm_value argument, const char *what);
 static int timer_run_frame(struct vm_cover cover, struct bind_window *window, uint64_t limit, const struct bind_timer *first);
 static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
 static int timer_compare_sequence(const void *left, const void *right);
@@ -439,7 +442,7 @@ bind_run_timers_covered(
 	}
 
 	/* A change of the viewport comes first: the resize event and the media query lists' change events. */
-	status = bind_viewport_steps(window);
+	status = bind_viewport_steps(cover, window);
 	if (status != 0) {
 		if (owner != NULL)
 			vm_heap_remove_root(window->realm->heap, &owner);
@@ -1307,6 +1310,75 @@ bind_rendering_request(
 	return 0;
 }
 
+/* Holds the document's pagereveal until its view shows it (bind_window_reveal_show). */
+void
+bind_window_reveal_hold(
+	struct bind_window *window)
+{
+	window->reveal_held = 1;
+}
+
+/*
+ * The view shows the page (or a frame's document has loaded): the pagereveal
+ * that is due fires at the next rendering update, which is asked for when
+ * something would hear it; else it has passed.
+ */
+void
+bind_window_reveal_show(
+	struct bind_window *window)
+{
+	int listens;
+
+	window->reveal_held = 0;
+	if (!window->reveal_due || window->hidden)
+		return;
+
+	/* Nothing hears it: a listener added later gets none. */
+	listens = bind_window_listens(window, "pagereveal");
+	if (!listens) {
+		window->reveal_due = 0;
+		return;
+	}
+	(void)bind_rendering_request(window);
+}
+
+/* The document becomes visible: a pagereveal that waited for that gets its rendering update. */
+void
+bind_window_reveal_request(
+	struct bind_window *window)
+{
+	int listens;
+
+	if (!window->reveal_due || window->reveal_held || window->hidden)
+		return;
+	listens = bind_window_listens(window, "pagereveal");
+	if (listens)
+		(void)bind_rendering_request(window);
+}
+
+/* The page comes back out of the back/forward cache: its pagereveal is due again. */
+void
+bind_window_reveal_arm(
+	struct bind_window *window)
+{
+	window->reveal_due = 1;
+}
+
+/*
+ * Nonzero broken: a shown view transition cannot go on, and the next rendering
+ * update has the script side skip it.  0: the transition has ended, so that
+ * what was due for it does not skip the one after it.
+ */
+void
+bind_window_view_transition_break(
+	struct bind_window *window,
+	int broken)
+{
+	window->transition_break_due = broken;
+	if (broken)
+		(void)bind_rendering_request(window);
+}
+
 /*
  * Asks for a rendering update for a scroll: as bind_rendering_request does, but when no update has run since the
  * last present the update is due at once instead of with the next present, so that what the scroll brought into
@@ -1947,6 +2019,7 @@ timer_run_frame(
 	int internal;
 	int eligible;
 	int stopped;
+	struct vm_cell *ending;
 	int kept_any;
 	int moving;
 	int waiting;
@@ -1954,6 +2027,7 @@ timer_run_frame(
 	int status;
 	size_t mark;
 	int rest;
+	int listens;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
@@ -1998,7 +2072,25 @@ timer_run_frame(
 			window->scroll_motion_wanted = 1;
 	}
 	steps_from = window->next_sequence;
-	steps_to = steps_from;
+
+	/* The reveal step: the document's first rendering update fires pagereveal, before the scroll steps and the callbacks. */
+	if (window->reveal_due && !window->reveal_held && !window->hidden) {
+		window->reveal_due = 0;
+		listens = bind_window_listens(window, "pagereveal");
+		if (listens && window->page_hook != NULL) {
+			unit = bind_unit_begin(window, 0);
+			status = timer_hook(cover, window, window->page_hook, vm_value_int32(1), "pagereveal");
+			bind_unit_end(unit);
+			if (status != 0) {
+				if (!window->detached)
+					(void)timer_frame_keep(window, first);
+				return vm_pin_return(window->realm->heap, mark, status);
+			}
+			if (window->detached)
+				return vm_pin_return(window->realm->heap, mark, 0);
+		}
+	}
+	steps_to = window->next_sequence;
 	if (window->scroll_pending.count != 0) {
 		unit = bind_unit_begin(window, 0);
 		status = bind_scroll_steps(window);
@@ -2080,9 +2172,30 @@ timer_run_frame(
 			window->now = frame_now;
 	}
 
+	/* The videos' new pictures, before the animation frame callbacks; a unit of work of its own. */
+	status = 0;
+	if (window->video_frames && window->video_frame_hook != NULL && !window->detached) {
+		window->video_frames = 0;
+		unit = bind_unit_begin(window, 0);
+		status = timer_hook(cover, window, window->video_frame_hook, vm_value_number(window->now), "a video frame callback");
+		bind_unit_end(unit);
+	}
+
+	/* Out of memory or a task asked to end leaves the animation frame callbacks to the next update. */
+	if (status != 0) {
+		kept_any = 0;
+		for (index = 0; index < window->frame_callbacks.count; index++)
+			kept_any |= timer_frame_keep(window, wb_vector_at(&window->frame_callbacks, index));
+		window->rendering_active = 0;
+		if (!kept_any)
+			(void)bind_rendering_request(window);
+		wb_vector_clear(&window->frame_callbacks);
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
+
 	/* Each callback runs as a task of its own; a cancelled one is empty. */
 	stopped = 0;
-	for (index = 0; index < window->frame_callbacks.count; index++) {
+	for (index = 0; index < window->frame_callbacks.count && !window->detached; index++) {
 		queued = wb_vector_at(&window->frame_callbacks, index);
 		if (queued->callback == VM_VALUE_EMPTY)
 			continue;
@@ -2096,6 +2209,20 @@ timer_run_frame(
 			stopped = 1;
 			break;
 		}
+	}
+
+	/* The pictures OffscreenCanvases drew go to their placeholders; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->canvas_noted != NULL) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_canvas_placeholders_deliver(window);
+		bind_unit_end(unit);
+	}
+
+	/* So do the pictures of the WebGL contexts that drew; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->webgl_noted) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_webgl_deliver(window);
+		bind_unit_end(unit);
 	}
 
 	/* The page's rendering is updated after the callbacks, so that what they changed is laid out once; a unit of work of its own. */
@@ -2118,6 +2245,27 @@ timer_run_frame(
 		status = bind_environment_rendering_covered(cover, window);
 		bind_unit_end(unit);
 	}
+
+	/* A view transition that cannot go on (the update split a box it shows) is skipped; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->transition_break_due && window->page_hook != NULL) {
+		window->transition_break_due = 0;
+		unit = bind_unit_begin(window, 0);
+		status = timer_hook(cover, window, window->page_hook, vm_value_int32(2), "a view transition");
+		bind_unit_end(unit);
+	}
+
+	/* A view transition that waits for the end of an update captures what this one shows; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->rendering_end != NULL) {
+		unit = bind_unit_begin(window, 0);
+		ending = window->rendering_end;
+		window->rendering_end = NULL;
+		status = timer_hook(cover, window, ending, vm_value_number(window->now), "a view transition");
+		bind_unit_end(unit);
+	}
+
+	/* The update is shown: the events that waited for it become their entries. */
+	if (status == 0 && !window->detached)
+		bind_performance_event_presented(window);
 	window->rendering_active = 0;
 
 	/* A callback that stopped the update leaves the callbacks after it, and the observers, to the next update. */
@@ -2135,6 +2283,44 @@ timer_run_frame(
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the rendering update is done. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Calls a function of the prelude that waits for a rendering update with one
+ * argument (the videos with a new picture call their requestVideoFrameCallback
+ * callbacks and a view transition captures the old state with the update's
+ * time, pagereveal fires with its operation), then runs the microtasks it
+ * queued.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+static int
+timer_hook(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct vm_cell *function,
+	vm_value argument,
+	const char *what)
+{
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* Keeps in a slot what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The call; an exception of the hook is reported like a callback's. */
+	status = vm_call(window->realm, vm_value_cell(function), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	status = bind_callback_status(window, status, what);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* The microtasks the callbacks queued. */
+	status = bind_checkpoint_covered(cover, window);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: the function and what it queued have run. */
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -2184,7 +2370,7 @@ timer_find_due(
 	return 1;
 }
 
-/* Tells whether a timer is an animation frame that waits for a present still. */
+/* Tells whether a timer is an animation frame that waits still: for a present, or for the rendering of its window to go on. */
 static int
 timer_waits_frame(
 	const struct bind_window *window,
@@ -2192,6 +2378,18 @@ timer_waits_frame(
 {
 	uint64_t presented;
 	int counted;
+	int blocked;
+
+	/* A window whose rendering waits has no animation frame. */
+	if (timer->animation && window->frames_suppressed)
+		return 1;
+
+	/* Nor has one whose document's render-blocking elements are still waited for. */
+	if (timer->animation && window->host.render_blocked != NULL) {
+		blocked = window->host.render_blocked(window->host.context);
+		if (blocked)
+			return 1;
+	}
 
 	/* Only an animation frame of presented frames waits. */
 	if (timer->frame == 0U || window->host.frame_count == NULL)

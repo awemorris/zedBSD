@@ -17,11 +17,13 @@
  * the binary PPM it wrote.
  *
  * Thumbnails are made when an item is drawn and not yet kept: the drawing
- * asks, up to FM_THUMB_MAKERS children are started, and the
- * main loop looks at them each round until they end (the window keeps
- * answering meanwhile); a child writes the thumbnail's record in the
- * cache (thumb-cache.c) beside its place, renamed into it when it
- * succeeded.  A file that could not be made into a thumbnail leaves a
+ * asks, and up to FM_THUMB_MAKERS are under way.  Nothing here waits for a
+ * file system on the window's thread: a job (work.h) looks at the file, reads
+ * its record from the cache when it has one, and else opens it; a child is
+ * then started with the open file, and the main loop looks at it each round
+ * until it ends (the window keeps answering meanwhile).  A child writes the
+ * thumbnail's record in the cache (thumb-cache.c) beside its place, renamed
+ * into it when it succeeded.  A file that could not be made into a thumbnail leaves a
  * failure's record instead, and is not tried again until it changes.
  * The last FM_THUMBS thumbnails are kept, the least recently drawn going
  * first; a file changed since it was read is read again.
@@ -32,6 +34,8 @@
  */
 
 #include "files.h"
+#include "mounts.h"
+#include "work.h"
 
 #include "../preview/client.h"
 
@@ -48,16 +52,48 @@
 #define THUMB_HERO_HEIGHT	1200
 
 /*
- * A thumbnail being made: whether its child runs, its job, the slot it
- * goes in, the record's place in the cache and the file the child writes
- * beside it.
+ * What the job that looked at a thumbnail's file found: the record in the
+ * cache, a failure kept there, a cloud file whose content is not here, the
+ * file opened for a child to make the thumbnail of, or nothing to make it of.
+ */
+enum thumb_found {
+	THUMB_FOUND_NOTHING,
+	THUMB_FOUND_PICTURE,
+	THUMB_FOUND_FAILURE,
+	THUMB_FOUND_AWAY,
+	THUMB_FOUND_INPUT
+};
+
+/*
+ * A thumbnail being made: the job looking at its file (NULL once taken), or
+ * else whether its child runs, that child's job, the slot it goes in, the
+ * file as the job saw it and the file the child writes beside its record.
  */
 struct thumb_making {
+	struct fm_work *looking;
 	int running;
 	struct preview_job job;
 	struct fm_thumb *thumb;
-	char record[FM_PATH_MAX];
+	struct fm_thumb_file file;
 	char temporary[FM_PATH_MAX + 32];
+};
+
+/*
+ * The job's record: the file, whether it lies in a cloud folder (asked on
+ * the window's thread), and what was found: the file as it is, the kept
+ * thumbnail, or the opened file with the time a child of it may take.
+ * descriptor is -1 once nobody has it to close; error is why nothing was
+ * found.
+ */
+struct thumb_look {
+	char path[FM_PATH_MAX];
+	int inside;
+	enum thumb_found found;
+	int error;
+	struct fm_thumb_file file;
+	struct kl_image image;
+	int descriptor;
+	uint64_t limit_ms;
 };
 
 /*
@@ -70,20 +106,25 @@ struct thumb_picture_job {
 };
 
 /*
- * The thumbnails being made, one child each; a maker is free when it does
- * not run.  Only the main loop starts and follows them.
+ * The thumbnails being made, one job or child each; a maker is free when it
+ * has neither.  Only the main loop starts and follows them.
  */
 static struct thumb_making thumb_makers[FM_THUMB_MAKERS];
 
 /* The pictures being made without waiting, by FM_PICTURE_*; the main loop's alone. */
 static struct thumb_picture_job thumb_pictures[FM_PICTURES];
 
-static int thumb_start(struct thumb_making *making, struct fm_thumb *thumb);
+static int thumb_start(struct thumb_making *making, struct thumb_look *look);
 static int thumb_follow(struct thumb_making *making);
+static int thumb_take_look(struct thumb_making *making);
+static void thumb_look_run(struct fm_work *work, void *record);
+static int thumb_look_open(struct thumb_look *look);
+static void thumb_look_release(void *record);
 static int thumb_picture(const char *path, int width, int height, struct kl_image *image);
 static struct fm_thumb *thumb_find(struct fm_app *app, const char *path, time_t modified);
 static struct fm_thumb *thumb_slot(struct fm_app *app);
 static int thumb_take_wanted(struct fm_app *app, struct thumb_making *making);
+static void thumb_log_none(const char *path, int error);
 static int thumb_failure_kept(int status, int error);
 
 /*
@@ -171,7 +212,7 @@ fm_thumb_get(
 
 /*
  * Follows the thumbnails being made, and starts those asked for while a
- * maker is free (each taken from the cache when it is there).
+ * maker is free (each looked at by a job first).
  *
  * Returns nonzero when one was made, so that the window is drawn again.
  */
@@ -184,13 +225,16 @@ fm_thumb_tick(
 	int made;
 	int ended;
 
-	/* Follows each child running. */
+	/* Takes each job that finished, and follows each child running. */
 	made = 0;
 	for (index = 0U; index < FM_THUMB_MAKERS; index++) {
 		making = &thumb_makers[index];
-		if (!making->running)
-			continue;
-		ended = thumb_follow(making);
+		ended = 0;
+		if (making->looking != NULL) {
+			ended = thumb_take_look(making);
+		} else if (making->running) {
+			ended = thumb_follow(making);
+		}
 		if (ended)
 			made = 1;
 	}
@@ -203,10 +247,10 @@ fm_thumb_tick(
 
 		/* A maker at work. */
 		making = &thumb_makers[index];
-		if (making->running)
+		if (making->running || making->looking != NULL)
 			continue;
 
-		/* The file taken: made at once from the cache, or a child started. */
+		/* The file taken: a job looks at it. */
 		ended = thumb_take_wanted(app, making);
 		if (ended)
 			made = 1;
@@ -217,8 +261,8 @@ fm_thumb_tick(
 }
 
 /*
- * Tells whether a thumbnail is being made (the main loop then looks at it
- * again soon).
+ * Tells whether a thumbnail's child runs (the main loop then looks at it
+ * again soon; a job looking at a file wakes the loop when it ends).
  */
 int
 fm_thumb_busy(void)
@@ -237,17 +281,17 @@ fm_thumb_busy(void)
 
 /*
  * Tells whether a maker is free to take a thumbnail asked for (the main
- * loop then gives it one at once; with none free it waits for a child to
- * end).
+ * loop then gives it one at once; with none free it waits for a job or a
+ * child to end).
  */
 int
 fm_thumb_maker_free(void)
 {
 	unsigned index;
 
-	/* Looks for a maker without a child. */
+	/* Looks for a maker without a job and without a child. */
 	for (index = 0U; index < FM_THUMB_MAKERS; index++) {
-		if (!thumb_makers[index].running)
+		if (!thumb_makers[index].running && thumb_makers[index].looking == NULL)
 			return 1;
 	}
 
@@ -267,9 +311,11 @@ fm_thumb_release(
 	unsigned index;
 	int slot;
 
-	/* Ends each child running, and removes what it wrote. */
+	/* Gives up each job, ends each child running, and removes what it wrote. */
 	for (index = 0U; index < FM_THUMB_MAKERS; index++) {
 		making = &thumb_makers[index];
+		fm_work_drop(making->looking);
+		making->looking = NULL;
 		if (!making->running)
 			continue;
 		making->job.limit_ms = 0U;
@@ -442,9 +488,9 @@ fm_image_fit(
 
 /*
  * Takes the first file asked for into the slot least recently drawn and
- * into a free maker: from the cache when the cache has it (or a failure
- * kept for it), else by a child.  Returns nonzero when the slot is done
- * now (a thumbnail, or none), zero while its child works.
+ * into a free maker, and has a job look at it.  Returns nonzero when the
+ * slot is done now (a file no job can be started for has no thumbnail),
+ * zero while the job works.
  */
 static int
 thumb_take_wanted(
@@ -452,9 +498,8 @@ thumb_take_wanted(
 	struct thumb_making *making)
 {
 	struct fm_thumb *thumb;
-	int away;
-	int error;
-	int ended;
+	struct thumb_look *look;
+	char mount[FM_PATH_MAX];
 
 	/* Empties the slot of the thumbnail it held; it is now the first file asked for's. */
 	thumb = thumb_slot(app);
@@ -471,70 +516,129 @@ thumb_take_wanted(
 	memmove(&app->thumb_wanted_modified[0], &app->thumb_wanted_modified[1], sizeof(app->thumb_wanted_modified) - sizeof(app->thumb_wanted_modified[0]));
 	app->thumb_wanted[FM_THUMB_MAKERS - 1][0] = '\0';
 
-	/* Reads the thumbnail kept on disk for the file as it is now. */
-	error = fm_thumb_cache_read(thumb->path, &thumb->image);
-	if (error == 0) {
+	/* What the job looks at: the file, and whether it lies in a cloud folder (the window's to tell). */
+	look = calloc(1, sizeof(*look));
+	if (look == NULL) {
+		thumb->failed = 1;
+		thumb_log_none(thumb->path, ENOMEM);
+		return 1;
+	}
+	(void)snprintf(look->path, sizeof(look->path), "%s", thumb->path);
+	look->inside = fm_cloud_inside(app, thumb->path);
+	look->descriptor = -1;
+
+	/* The job, on the mount that holds the file; one not started lets the record go. */
+	fm_mounts_of(thumb->path, mount, sizeof(mount));
+	making->looking = fm_work_start(app->work, mount, 0, thumb_look_run, thumb_look_release, look);
+	if (making->looking == NULL) {
+		thumb->failed = 1;
+		thumb_log_none(thumb->path, ENOMEM);
+		return 1;
+	}
+
+	/* The slot is kept from reuse while it is made. */
+	making->thumb = thumb;
+	thumb->pending = 1;
+
+	/* Succeeded: the job looks at the file. */
+	return 0;
+}
+
+/*
+ * Takes a maker's job if it finished: the thumbnail kept, the failure kept,
+ * nothing, or a child started for the file it opened.  Returns nonzero when
+ * the slot is done now.
+ */
+static int
+thumb_take_look(
+	struct thumb_making *making)
+{
+	struct fm_thumb *thumb;
+	struct thumb_look *look;
+	int done;
+	int ended;
+	int error;
+
+	/* A job still looking. */
+	done = fm_work_wait(making->looking, 0U);
+	if (done == 0)
+		return 0;
+
+	/* What it found, into the slot. */
+	look = fm_work_record(making->looking);
+	thumb = making->thumb;
+	thumb->pending = 0;
+	ended = 1;
+
+	/* Each outcome. */
+	switch (look->found) {
+	case THUMB_FOUND_PICTURE:
+		/* The pixels change hands: the record keeps an empty picture. */
+		thumb->image = look->image;
+		memset(&look->image, 0, sizeof(look->image));
 		fm_log("THUMB path=%s error=0 width=%d height=%d cached=1", thumb->path, thumb->image.width, thumb->image.height);
-		return 1;
-	}
-
-	/* A failure kept for the file as it is now: not tried again. */
-	if (error == EINVAL) {
+		break;
+	case THUMB_FOUND_FAILURE:
+		/* A failure kept for the file as it is: not tried again. */
 		thumb->failed = 1;
-		fm_log("THUMB path=%s error=%d width=0 height=0 cached=1 failed=1", thumb->path, error);
-		return 1;
-	}
-
-	/* Away cloud files never spawn keiland-preview to download or open bytes. */
-	away = fm_cloud_path_away(app, thumb->path);
-	if (away != 0) {
+		fm_log("THUMB path=%s error=%d width=0 height=0 cached=1 failed=1", thumb->path, EINVAL);
+		break;
+	case THUMB_FOUND_AWAY:
+		/* Away cloud files never spawn keiland-preview to download or open bytes. */
 		thumb->failed = 1;
-		return 1;
-	}
-
-	/* Starts a child to make it (made at once in this process on FreeBSD: followed now). */
-	error = thumb_start(making, thumb);
-	if (error == 0) {
+		break;
+	case THUMB_FOUND_INPUT:
+		/* A child makes it (made at once in this process on FreeBSD: followed now). */
+		error = thumb_start(making, look);
+		if (error != 0) {
+			thumb->failed = 1;
+			thumb_log_none(thumb->path, error);
+			break;
+		}
 		ended = thumb_follow(making);
-
-		/* Succeeded: the child runs, or was done at once. */
-		return ended;
+		break;
+	default:
+		thumb->failed = 1;
+		thumb_log_none(thumb->path, look->error);
+		break;
 	}
 
-	/* A file whose child cannot be started has no thumbnail. */
-	thumb->failed = 1;
-	fm_log("THUMB path=%s error=%d width=0 height=0 cached=0", thumb->path, error);
+	/* The job goes, with what nothing took from it. */
+	fm_work_drop(making->looking);
+	making->looking = NULL;
 
-	/* Succeeded: the slot is done, without a thumbnail. */
-	return 1;
+	/* Reports whether the slot is done. */
+	return ended;
 }
 
 /*
  * Starts the child that writes a slot's thumbnail as its record in the
- * cache (the file beside the record, renamed when it succeeds).  Returns
- * 0, or an errno value.
+ * cache (the file beside the record, renamed when it succeeds), of the file
+ * the job opened, which the child takes over.  Returns 0, or an errno value.
  */
 static int
 thumb_start(
 	struct thumb_making *making,
-	struct fm_thumb *thumb)
+	struct thumb_look *look)
 {
 	struct preview_request request;
+	int input;
 	int error;
 
 	/* The record's place and the stamp the cache reads (the file's time and size). */
+	making->file = look->file;
 	memset(&request, 0, sizeof(request));
 	request.width = FM_THUMB_SIDE;
 	request.height = FM_THUMB_SIDE;
-	error = fm_thumb_cache_target(thumb->path, making->record, sizeof(making->record), request.stamp, sizeof(request.stamp));
-	if (error != 0)
-		return error;
+	(void)snprintf(request.stamp, sizeof(request.stamp), "%s", making->file.stamp);
 
 	/* The file the child writes, new, named for this process and this maker. */
-	(void)snprintf(making->temporary, sizeof(making->temporary), "%s.%ld.%d", making->record, (long)getpid(), (int)(making - thumb_makers));
+	(void)snprintf(making->temporary, sizeof(making->temporary), "%s.%ld.%d", making->file.record, (long)getpid(), (int)(making - thumb_makers));
 
-	/* The child, writing that file. */
-	error = preview_start(thumb->path, making->temporary, &request, &making->job);
+	/* The child, writing that file; the opened file is its from here. */
+	input = look->descriptor;
+	look->descriptor = -1;
+	error = preview_start_open(input, making->temporary, &request, look->limit_ms, &making->job);
 	if (error != 0) {
 		(void)unlink(making->temporary);
 		return error;
@@ -542,11 +646,10 @@ thumb_start(
 
 	/* Followed from now on; the slot is kept from reuse while it is made. */
 	making->running = 1;
-	making->thumb = thumb;
-	thumb->pending = 1;
+	making->thumb->pending = 1;
 
 	/* The log line the tests read: the child's start (two run at once). */
-	fm_log("THUMB start path=%s", thumb->path);
+	fm_log("THUMB start path=%s", making->thumb->path);
 
 	/* Succeeded: the child makes it. */
 	return 0;
@@ -579,9 +682,9 @@ thumb_follow(
 	status = making->job.status;
 	error = preview_status_error(status);
 	if (status == PREVIEW_OK) {
-		error = rename(making->temporary, making->record);
+		error = rename(making->temporary, making->file.record);
 		if (error == 0)
-			error = fm_thumb_cache_read(thumb->path, &thumb->image);
+			error = fm_thumb_cache_load(&making->file, &thumb->image);
 		if (error == 0)
 			(void)fm_thumb_cache_trim(FM_THUMB_RECORDS_MAX, FM_THUMB_RECORDS_KEEP);
 	}
@@ -595,12 +698,126 @@ thumb_follow(
 	/* A file to blame for the failure is remembered as one on disk. */
 	kept = thumb_failure_kept(status, error);
 	if (kept)
-		(void)fm_thumb_cache_fail(thumb->path);
+		(void)fm_thumb_cache_failed(&making->file);
 
 	/* The log line the tests wait for. */
 	fm_log("THUMB path=%s error=%d width=%d height=%d cached=0 status=%d child=%d", thumb->path, error, thumb->image.width, thumb->image.height, status,
 	    making->job.apart);
 	return 1;
+}
+
+/*
+ * Looks at a thumbnail's file away from the window's thread: what the cache
+ * has for it as it is now, or else the file opened for a child.
+ */
+static void
+thumb_look_run(
+	struct fm_work *work,
+	void *record)
+{
+	struct thumb_look *look;
+	struct stat status;
+	int regular;
+	int dropped;
+	int error;
+
+	/* The file as it is now; one that cannot be asked has no thumbnail. */
+	look = record;
+	error = fm_thumb_cache_file(look->path, &look->file);
+	if (error != 0) {
+		look->found = THUMB_FOUND_NOTHING;
+		look->error = error;
+		return;
+	}
+
+	/* The thumbnail, or the failure, kept for it. */
+	error = fm_thumb_cache_load(&look->file, &look->image);
+	if (error == 0) {
+		look->found = THUMB_FOUND_PICTURE;
+		return;
+	}
+	if (error == EINVAL) {
+		look->found = THUMB_FOUND_FAILURE;
+		return;
+	}
+
+	/* A cloud file with no content here is not opened (the same test as fm_cloud_path_away). */
+	if (look->inside != 0) {
+		error = lstat(look->path, &status);
+		regular = error == 0 && S_ISREG(status.st_mode);
+		if (regular && status.st_size > 0 && status.st_blocks == 0) {
+			look->found = THUMB_FOUND_AWAY;
+			return;
+		}
+	}
+
+	/* A job given up opens nothing. */
+	dropped = fm_work_dropped(work);
+	if (dropped != 0)
+		return;
+
+	/* The file opened for the child. */
+	error = thumb_look_open(look);
+	if (error != 0) {
+		look->found = THUMB_FOUND_NOTHING;
+		look->error = error;
+		return;
+	}
+	look->found = THUMB_FOUND_INPUT;
+}
+
+/* Opens a job's file for a child (a regular file only, without waiting) and tells how long the child may take; 0 or an errno value. */
+static int
+thumb_look_open(
+	struct thumb_look *look)
+{
+	struct stat status;
+	int regular;
+	int error;
+	int fd;
+
+	/* A FIFO or a device would block or reach a driver. */
+	fd = open(look->path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		return errno;
+	error = fstat(fd, &status);
+	regular = error == 0 && S_ISREG(status.st_mode);
+	if (!regular) {
+		(void)close(fd);
+		return EINVAL;
+	}
+
+	/* The record has it from here, with the child's time (read from the file). */
+	look->descriptor = fd;
+	look->limit_ms = preview_limit_ms(fd);
+
+	/* Succeeded: opened. */
+	return 0;
+}
+
+/* Lets a job's record go, with the opened file and the picture nobody took. */
+static void
+thumb_look_release(
+	void *record)
+{
+	struct thumb_look *look;
+
+	/* The file, the picture and the record. */
+	look = record;
+	if (look->descriptor >= 0)
+		(void)close(look->descriptor);
+	kl_image_release(&look->image);
+	free(look);
+}
+
+/* Says in the log that a file got no thumbnail, and why. */
+static void
+thumb_log_none(
+	const char *path,
+	int error)
+{
+	/* The line the tests read. */
+	fm_log("THUMB path=%s error=%d width=0 height=0 cached=0", path, error);
 }
 
 /*

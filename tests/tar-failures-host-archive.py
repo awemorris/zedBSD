@@ -47,6 +47,8 @@ def write(name, *members):
 
 
 after = member("after", body=b"after\n")
+# A link out of the destination, then members under it: a new file and one that is there.
+write("behind.tar", member("d", b"2", "../behind"), member("d/new", body=b"new\n"), member("d/old", body=b"new\n"), after)
 write("through.tar", member("d", b"2", "../outside"), member("got", b"1", "d/s"), after)
 write("last.tar", member("last", b"2", "../outside/s"), member("hard", b"1", "last"), after)
 write("missing.tar", member("old", b"1", "nothing"), after)

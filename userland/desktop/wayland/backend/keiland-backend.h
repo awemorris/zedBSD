@@ -34,6 +34,7 @@
 struct pollfd;
 struct kl_backend_input_caps;
 struct kl_backend_admin_answer;
+struct kl_backend_change_answer;
 
 /*
  * The revision of this interface.  The backend is a static library built
@@ -77,6 +78,7 @@ struct kl_backend_host {
 	void (*lid_changed)(void *data, unsigned open);
 	void (*keys_changed)(void *data);
 	void (*session_admin)(void *data, struct kl_backend_admin_answer *answer);
+	void (*session_change)(void *data, const struct kl_backend_change_answer *answer);
 	void (*extend_prepared)(void *data, int error, const char *user, const char *password, unsigned port);
 	void (*extend_attach)(void *data, int rdp_fd, uint32_t width, uint32_t height);
 };
@@ -549,6 +551,8 @@ struct kl_backend_audio_state {
 	uint32_t output_id;	/* active media output endpoint id, 0 if none */
 	uint32_t input_id;	/* active media input endpoint id, 0 if none */
 	uint32_t format;	/* active hardware sample encoding (AUDIOD_FORMAT_*) */
+	unsigned captures;	/* the microphone's streams running, whoever made them; 0 where the service does not tell */
+	unsigned monitors;	/* the streams recording what is played; 0 where the service does not tell */
 };
 
 /* What kl_backend_audio_update found changed. */
@@ -558,6 +562,7 @@ struct kl_backend_audio_state {
 #define KL_BACKEND_AUDIO_CHANGED_ROUTE		8U	/* the active media route changed */
 #define KL_BACKEND_AUDIO_CHANGED_FORMATS	16U	/* the supported format list changed */
 #define KL_BACKEND_AUDIO_CHANGED_FORMAT		32U	/* the active hardware format changed */
+#define KL_BACKEND_AUDIO_CHANGED_RECORDING	64U	/* one of the two counts of the running recordings changed */
 
 /*
  * Starts following the volume.  Returns NULL only without memory.
@@ -2337,6 +2342,7 @@ int kl_backend_account_administer(const char *password, const char *operation, c
 #define KL_BACKEND_SESSION_KEYOWNER	12U	/* kl_backend_session_key_owner */
 #define KL_BACKEND_SESSION_RDP_SERVICE	13U	/* rdpd service status/on/off */
 #define KL_BACKEND_SESSION_RDP_USER	14U	/* rdp user registration status/add */
+#define KL_BACKEND_SESSION_LOCK		15U	/* not an answer: the session is to lock at once */
 
 /*
  * The ways to log in or unlock (docs/architecture/security.md
@@ -2345,6 +2351,13 @@ int kl_backend_account_administer(const char *password, const char *operation, c
 #define KL_BACKEND_STYLE_PASSWORD	0x1U
 #define KL_BACKEND_STYLE_PIN		0x2U
 #define KL_BACKEND_STYLE_KEY		0x4U
+#define KL_BACKEND_STYLE_RECOVERY	0x8U	/* the recovery code of an account without a password: to sign in, to unlock and to confirm */
+#define KL_BACKEND_STYLE_SECURE_PIN	0x10U	/* with KL_BACKEND_STYLE_PIN: the PIN the account has is its Secure PIN */
+
+/* What *pin of kl_backend_session_enrolled_get is. */
+#define KL_BACKEND_PIN_NONE		0U
+#define KL_BACKEND_PIN_SET		1U	/* a PIN */
+#define KL_BACKEND_PIN_SECURE		2U	/* a Secure PIN, kept by the security chip */
 
 /* The longest reason word of a refusal, with its end. */
 #define KL_BACKEND_SESSION_REASON	24U
@@ -2390,8 +2403,10 @@ int kl_backend_session_logout(struct kl_backend *backend);
 /*
  * Tells the manager that the session's lock screen shows (locked 1) or has
  * gone (0), so that a session started again after a crash starts locked
- * when it was.  Returns 0, ENOTSUP without a session manager, or the error
- * of telling it.
+ * when it was.  On the login screen, locked 1 says that the person who has
+ * signed in asks for the session that is starting to be locked (the session
+ * then hears KL_BACKEND_SESSION_LOCK); locked 0 there is ENOTSUP.  Returns
+ * 0, ENOTSUP without a session manager, or the error of telling it.
  */
 int kl_backend_session_lock_state(struct kl_backend *backend, unsigned locked);
 
@@ -2434,11 +2449,15 @@ int kl_backend_session_set_pin(struct kl_backend *backend, const char *password,
 /*
  * Asks the manager what the session user has enrolled; the answer is
  * session_answer(KL_BACKEND_SESSION_ENROLLED, 0), and
- * kl_backend_session_enrolled_get then gives whether a PIN is set and how
- * many security keys are registered (0 and 0 until an answer came).
+ * kl_backend_session_enrolled_get then gives the PIN there is
+ * (KL_BACKEND_PIN_*) and how many security keys are registered
+ * (KL_BACKEND_PIN_NONE and 0 until an answer came).
  */
 int kl_backend_session_enrolled(struct kl_backend *backend);
 void kl_backend_session_enrolled_get(const struct kl_backend *backend, unsigned *pin, unsigned *keys);
+
+/* Tells whether the machine has a security chip that may keep a Secure PIN: 1 or 0. */
+int kl_backend_session_chip(const struct kl_backend *backend);
 
 /*
  * The session user's key options as the last ENROLLED told them: whether
@@ -2683,6 +2702,82 @@ int kl_backend_session_admin_ask(struct kl_backend *backend, uint32_t id, uint64
 int kl_backend_session_admin_allow(struct kl_backend *backend, uint32_t id, int connection);
 int kl_backend_session_admin_cancel(struct kl_backend *backend, uint32_t id);
 int kl_backend_session_admin_forget(struct kl_backend *backend, uint64_t client);
+
+/*
+ * A change of the PIN the session's user signs in with, kept by the session
+ * manager from the asking to its end (sessiond's CHANGE; the lines are in
+ * userland/desktop/sessiond/confirm-rules.h).  The manager alone decides
+ * whether the person has to confirm who they are, checks what they give and
+ * makes the change; the compositor shows the manager's questions and passes
+ * on what the person typed.
+ *
+ * kl_backend_session_change asks for what (KL_BACKEND_CHANGE_*), saying who
+ * it comes from (KL_BACKEND_ORIGIN_*).  Each of the manager's words is one
+ * session_change: ASK (who is there has to be confirmed), AGAIN (what was
+ * given is wrong), NEED (the new secrets are asked for), DONE or FAILED (the
+ * change is over).  kl_backend_session_confirm answers an ASK or an AGAIN
+ * with secret in style (one KL_BACKEND_STYLE_* bit), and
+ * kl_backend_session_give a NEED with the new PIN, and with the new password
+ * where the account was asked for (NULL otherwise); both name the change by
+ * the id of the question.  kl_backend_session_change_cancel says that the
+ * person does not go on; the end still comes (FAILED, ECANCELED), or DONE
+ * when the change was made already.  No secret is kept once it is sent.
+ *
+ * One change is under way at a time.  It does not wait for the session's
+ * other requests (the lock screen's included), nor they for it, and it may
+ * wait for the person as long as they take, so nothing here runs out: the
+ * manager gives it up.  When the manager goes, a change under way ends with
+ * FAILED and EPIPE.  Each function returns 0 when the line was sent, EINVAL
+ * (a secret that is no line of its own, an unknown value), EBUSY for a
+ * change while one is under way, ENOENT for an answer to a question not
+ * under way, ENOTSUP (the login screen, no session manager, or another
+ * operating system), or the error of sending.
+ *
+ * session_change may call these functions.
+ */
+
+/* What a change changes: the PIN; the Secure PIN, kept by the security chip; that again, knowing that the chip is not the one of before. */
+#define KL_BACKEND_CHANGE_PIN			1U
+#define KL_BACKEND_CHANGE_SECURE_PIN		2U
+#define KL_BACKEND_CHANGE_SECURE_PIN_CHANGED	3U
+
+/* Who a change comes from: the person just used the desktop's settings; nobody pressed anything for a while; another program. */
+#define KL_BACKEND_ORIGIN_PERSON		0U
+#define KL_BACKEND_ORIGIN_STALE			1U
+#define KL_BACKEND_ORIGIN_OTHER_PROGRAM		2U
+
+/* What a session_change says. */
+#define KL_BACKEND_CHANGE_ASK			1U
+#define KL_BACKEND_CHANGE_AGAIN			2U
+#define KL_BACKEND_CHANGE_NEED			3U
+#define KL_BACKEND_CHANGE_DONE			4U
+#define KL_BACKEND_CHANGE_FAILED		5U
+
+/*
+ * One word of the manager's about the change under way (session_change).
+ *
+ * kind is what it says and id the question's (ASK, AGAIN and NEED).  An ASK
+ * and an AGAIN have styles, the ways to confirm (KL_BACKEND_STYLE_* bits),
+ * and first, the one to show first; an AGAIN and a FAILED the manager's
+ * word for why in reason, which is "" otherwise and good until the callback
+ * returns.  account is 1 for a NEED of a new password too.  A FAILED has
+ * error: ECANCELED (the person, the lock or the time ended it), EACCES
+ * (refused), EBUSY (another is under way), EPIPE or EIO.
+ */
+struct kl_backend_change_answer {
+	unsigned kind;
+	uint32_t id;
+	unsigned styles;
+	unsigned first;
+	unsigned account;
+	const char *reason;
+	int error;
+};
+
+int kl_backend_session_change(struct kl_backend *backend, unsigned origin, unsigned what);
+int kl_backend_session_confirm(struct kl_backend *backend, uint32_t id, unsigned style, const char *secret);
+int kl_backend_session_give(struct kl_backend *backend, uint32_t id, const char *pin, const char *password);
+int kl_backend_session_change_cancel(struct kl_backend *backend);
 
 
 /*

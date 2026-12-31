@@ -98,6 +98,9 @@ enum form_edit {
 	FORM_EDIT_FINISH,
 	FORM_EDIT_UP,
 	FORM_EDIT_DOWN,
+	/* The moves of a textarea's caret by the lines it shows. */
+	FORM_EDIT_PAGE_UP,
+	FORM_EDIT_PAGE_DOWN,
 	FORM_EDIT_NEWLINE
 };
 
@@ -176,6 +179,8 @@ static const struct form_key form_keys[] = {
 	{ "ArrowRight", FORM_EDIT_RIGHT },
 	{ "ArrowUp", FORM_EDIT_UP },
 	{ "ArrowDown", FORM_EDIT_DOWN },
+	{ "PageUp", FORM_EDIT_PAGE_UP },
+	{ "PageDown", FORM_EDIT_PAGE_DOWN },
 	{ "Home", FORM_EDIT_HOME },
 	{ "End", FORM_EDIT_END },
 	{ "Enter", FORM_EDIT_NEWLINE },
@@ -193,7 +198,10 @@ static const char *const form_widget_types[] = {
 
 static struct dom_element *form_editable(struct page *page);
 static int form_row_hidden(struct page *page, const struct dom_element *element);
-static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, long rows, unsigned modifiers, int *handled);
+static int form_move_page(struct page *page, struct dom_element *element, int edit, int extend);
+static int form_typing(const char *text);
+static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, const char *text, long rows, unsigned modifiers, int *handled);
+static int form_list_bar_at(struct page *page, struct dom_element *select, int point_x, int point_y, const struct layout_box **out_box, struct layout_list_bar *bar, layout_unit *out_x, layout_unit *out_y);
 static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
 static int form_number(const struct dom_element *element);
@@ -287,7 +295,7 @@ static int form_range_ready(struct page *page, const struct dom_element *element
 static int form_range_upright(struct page *page, const struct dom_element *element, int x, int y);
 static int form_range_point(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int pressed);
 static int form_range_value(struct dom_element *element, struct wb_units *units, double *value);
-static int form_range_set(struct page *page, struct dom_element *element, double value, int *changed);
+static int form_range_set(struct page *page, struct dom_element *element, double value, int pending, int *changed);
 static int form_range_snap(struct dom_element *element, const struct layout_box *box, const struct layout_range *range_box, double along, double *ratio);
 
 /*
@@ -366,6 +374,53 @@ page_control_select_all(
 
 	/* Succeeded: all is selected. */
 	return 0;
+}
+
+/*
+ * Selects all the options of the list box with the focus: from the first to the last that a person can choose, as a
+ * move with Shift does, telling input and change.  One that is not multiple keeps its selection.  *handled says that a
+ * list box has the focus, so nothing else is to be selected.
+ */
+int
+page_list_select_all(
+	struct page *page,
+	int *handled)
+{
+	struct dom_element *select;
+	struct dom_element *first;
+	struct dom_element *last;
+	int changed;
+
+	/* Only a select shown as rows (a closed one has no selection of its own to extend). */
+	*handled = 0;
+	select = page_focused_element(page);
+	if (select == NULL || !dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows(select) == 0)
+		return 0;
+	*handled = 1;
+
+	/* A single one holds one option, and a disabled one cannot be changed. */
+	if (dom_attribute_ascii(select, "multiple") == NULL || bind_element_disabled(select))
+		return 0;
+
+	/* The ends of the range. */
+	first = page_select_step(page, select, NULL, PAGE_SELECT_FIRST);
+	last = page_select_step(page, select, NULL, PAGE_SELECT_LAST);
+	if (first == NULL || last == NULL)
+		return 0;
+
+	/* All between them, which the next keys start from. */
+	dom_select_remember(select);
+	changed = dom_select_choose(select, last, first, DOM_SELECT_RANGE);
+	page->list_anchor = first;
+	page->list_end = last;
+	if (!changed)
+		return 0;
+
+	/* The change is told here: a release of the button tells only what comes after it. */
+	dom_select_remember(select);
+
+	/* Reports how telling the change ended. */
+	return page_select_changed(page, select);
 }
 
 /*
@@ -1223,6 +1278,7 @@ page_edit_key(
 	int letter;
 	int redo;
 	int edit;
+	int kind;
 	int error;
 
 	/* Undo and redo are the window's, whatever has the focus. */
@@ -1287,6 +1343,11 @@ page_edit_key(
 		else if (strcmp(key, "ArrowDown") == 0)
 			edit = FORM_EDIT_DOWN;
 	}
+
+	/* Page Up and Down are a textarea's own; in a field they scroll the page. */
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_TEXTAREA && (edit == FORM_EDIT_PAGE_UP || edit == FORM_EDIT_PAGE_DOWN))
+		edit = FORM_EDIT_NONE;
 	if (!typing && edit == FORM_EDIT_NONE)
 		return 0;
 
@@ -2407,14 +2468,17 @@ page_edit_commit(
 	if (error != 0)
 		return error;
 
-	/* The same value is no change. */
-	if (same)
-		return 0;
-
-	/* The commit is the user's interaction with the control (:user-valid, :user-invalid), which the change listeners see.  A slider's is not one (Chromium). */
+	/*
+	 * The commit is the user's interaction with the control (:user-valid, :user-invalid), also of edits that came back to the
+	 * value before them; the change listeners see it.  A slider's is not one (Chromium).
+	 */
 	kind = dom_control_kind(element);
 	if (kind != DOM_CONTROL_RANGE)
 		dom_control_set_user_validity(element, 1);
+
+	/* The same value is no change. */
+	if (same)
+		return 0;
 
 	/* change, which bubbles and cannot be canceled. */
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
@@ -2643,6 +2707,15 @@ form_edit_key(
 		if ((modifiers & BIND_MOD_SHIFT) != 0U)
 			extend = 1;
 		error = form_move(page, element, edit, extend);
+		return error;
+	}
+
+	/* Page Up and Down, which move the caret and the text by the same lines. */
+	if (edit == FORM_EDIT_PAGE_UP || edit == FORM_EDIT_PAGE_DOWN) {
+		extend = 0;
+		if ((modifiers & BIND_MOD_SHIFT) != 0U)
+			extend = 1;
+		error = form_move_page(page, element, edit == FORM_EDIT_PAGE_DOWN ? FORM_EDIT_DOWN : FORM_EDIT_UP, extend);
 		return error;
 	}
 
@@ -4964,6 +5037,67 @@ form_move(
 	return 0;
 }
 
+/*
+ * Moves a textarea's caret up or down by the lines that fill seven eighths of what it shows (at least one), and its text
+ * by as much, so that the caret stays where it is on the screen.
+ */
+static int
+form_move_page(
+	struct page *page,
+	struct dom_element *element,
+	int edit,
+	int extend)
+{
+	struct page_scroll_state state;
+	const struct layout_box *box;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
+	layout_unit line;
+	layout_unit ascent;
+	double goal;
+	int moves;
+	int rows;
+	int placed;
+	int error;
+
+	/* The textarea's box; one that is not shown keeps its caret. */
+	placed = page_layout_current(page);
+	if (placed)
+		placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->style == NULL)
+		return 0;
+
+	/* The lines a page is, and where its text goes with them. */
+	error = layout_control_line(tree, box->style, &line, &ascent);
+	if (error != 0)
+		return error;
+	rows = 1;
+	if (line > 0)
+		rows = (int)((box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]) / 8 * 7 / line);
+	if (rows < 1)
+		rows = 1;
+	goal = (double)layout_to_px(line) * rows;
+	if (edit == FORM_EDIT_UP)
+		goal = -goal;
+	(void)page_user_scroll_range(tree, element, &state);
+	goal += state.y;
+
+	/* The caret goes a line at a time, and keeps its column. */
+	for (moves = 0; moves < rows; moves++) {
+		error = form_move(page, element, edit, extend);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text follows, from where the caret's moves have scrolled it. */
+	(void)page_scroll_move(page, &element->node, 0.0, goal - element->scroll_y * state.zoom, NULL);
+	return 0;
+}
+
 /* Gives the arrow along a line that does in a control what a key asks: the other one in a line set from the right. */
 static int
 form_turned(
@@ -6739,6 +6873,10 @@ form_paint_selection(
 	int found;
 	int error;
 
+	/* A ::selection rule's colors are drawn with the field's text. */
+	if (tree->selection_control == element)
+		return 0;
+
 	/* The control's box, without which nothing is drawn. */
 	control = element->control;
 	box = layout_box_of(tree, &element->node);
@@ -7115,7 +7253,7 @@ page_hit_list_box(
 	struct dom_node *found;
 	layout_unit left;
 	layout_unit top;
-	layout_unit bar;
+	struct layout_list_bar bar;
 	size_t cursor;
 	int nested;
 
@@ -7131,10 +7269,10 @@ page_hit_list_box(
 		return node;
 	if (!layout_point_into(box, &x, &y))
 		return node;
-	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * box->style->zoom_eff);
-	x -= left;
+	layout_list_bar(box, 0, &bar);
+	x -= left + bar.rows_x;
 	y -= top;
-	if (x < 0 || x >= box->width - bar || y < 0 || y >= box->height)
+	if (x < 0 || x >= box->width - bar.width || y < 0 || y >= box->height)
 		return node;
 	y += layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
 
@@ -7143,7 +7281,7 @@ page_hit_list_box(
 	cursor = 0;
 	for (row = dom_select_row_next(node, NULL, &nested); row != NULL; row = dom_select_row_next(node, row, &nested)) {
 		entry = layout_list_row_match(box->list_rows, row, &cursor);
-		if (entry == NULL || y < entry->y || y >= entry->y + entry->height || x < entry->x || x >= box->width - bar - entry->inset)
+		if (entry == NULL || y < entry->y || y >= entry->y + entry->height || x < entry->x || x >= box->width - bar.width - entry->inset)
 			continue;
 		if (!entry->group)
 			return row;
@@ -7381,6 +7519,164 @@ page_list_box_release(
 	if (select == NULL || canceled || !dom_is_connected(&select->node) || !dom_select_changed_since(select))
 		return 0;
 	return page_select_changed(page, select);
+}
+
+/*
+ * What the main button's press does on the scroll bar of a list box, after the focus moved (the default action of
+ * mousedown): an arrow moves the list by a row, the track by as much as the box shows toward the press, and the thumb
+ * is taken, to be moved by the drag (page_list_bar_drag).  Nothing is chosen.
+ */
+void
+page_list_bar_press(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_node *node;
+	struct dom_element *select;
+	struct layout_list_bar bar;
+	const struct layout_box *box;
+	layout_unit x;
+	layout_unit y;
+	double step;
+	int placed;
+
+	page->bar_pressed = NULL;
+
+	/* The list box under the point (its bar is the select's own: no row is there). */
+	(void)page_layout_current(page);
+	node = page_input_element_at(page, pointer->x, pointer->y, 1);
+	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_SELECT))
+		return;
+	select = (struct dom_element *)node;
+	placed = form_list_bar_at(page, select, pointer->x, pointer->y, &box, &bar, &x, &y);
+	if (!placed || x < bar.x || x >= bar.x + bar.width || y < 0 || y >= bar.height)
+		return;
+
+	/* The arrows, then the thumb, then the track on either side of it (a box with no room for a thumb has only arrows). */
+	if (y < bar.button) {
+		step = -(double)layout_to_px(box->list_rows->item);
+	} else if (y >= bar.height - bar.button) {
+		step = (double)layout_to_px(box->list_rows->item);
+	} else if (bar.thumb <= 0) {
+		return;
+	} else if (y >= bar.thumb_at && y < bar.thumb_at + bar.thumb) {
+		page->bar_pressed = select;
+		page->bar_offset = y - bar.thumb_at;
+		return;
+	} else if (y < bar.thumb_at) {
+		step = -(double)layout_to_px(bar.height);
+	} else {
+		step = (double)layout_to_px(bar.height);
+	}
+	(void)page_scroll_move(page, &select->node, 0.0, step, NULL);
+}
+
+/*
+ * The mouse moves with the main button held on a list box's thumb: the list scrolls so that the thumb stays under the
+ * pointer, wherever the pointer is.
+ */
+void
+page_list_bar_drag(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_element *select;
+	struct page_scroll_state state;
+	struct layout_list_bar bar;
+	const struct layout_box *box;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
+	layout_unit x;
+	layout_unit y;
+	layout_unit place;
+	layout_unit room;
+	double target;
+	int placed;
+	int ranged;
+
+	select = page->bar_pressed;
+	if (select == NULL || (pointer->buttons & 1U) == 0U)
+		return;
+
+	/* A script may have taken the list out, made it a menu, disabled it or taken its bar away. */
+	(void)page_layout_current(page);
+	placed = form_list_bar_at(page, select, pointer->x, pointer->y, &box, &bar, &x, &y);
+	if (!placed || bar.thumb <= 0) {
+		page->bar_pressed = NULL;
+		return;
+	}
+	if (!page_frame_tree_at(page, select->node.document, (layout_unit)pointer->x * LAYOUT_UNIT, (layout_unit)pointer->y * LAYOUT_UNIT, &tree, &left, &top))
+		return;
+	ranged = page_user_scroll_range(tree, select, &state);
+	room = bar.track - bar.thumb;
+	if (!ranged || room <= 0)
+		return;
+
+	/* The place of the thumb on its track, and the scroll that puts it there. */
+	place = y - page->bar_offset - bar.track_at;
+	if (place < 0)
+		place = 0;
+	if (place > room)
+		place = room;
+	target = state.low_y + (double)place / (double)room * (state.high_y - state.low_y);
+	(void)page_scroll_move(page, &select->node, 0.0, target - state.y, NULL);
+}
+
+/* The main button's release lets go of a list box's thumb. */
+void
+page_list_bar_release(
+	struct page *page)
+{
+	page->bar_pressed = NULL;
+}
+
+/*
+ * Finds the scroll bar of a list box that can be used and where a point of the page is from the bar's top (x from the
+ * content box's left, as the bar's own places are).  Returns 0 for one that is not a list box, is disabled, has no box
+ * or no bar.
+ */
+static int
+form_list_bar_at(
+	struct page *page,
+	struct dom_element *select,
+	int point_x,
+	int point_y,
+	const struct layout_box **out_box,
+	struct layout_list_bar *bar,
+	layout_unit *out_x,
+	layout_unit *out_y)
+{
+	const struct layout_box *box;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
+	layout_unit content_x;
+	layout_unit content_y;
+	layout_unit x;
+	layout_unit y;
+
+	if (!dom_is_connected(&select->node) || dom_select_list_rows(select) == 0 || dom_element_disabled(select))
+		return 0;
+	x = (layout_unit)point_x * LAYOUT_UNIT;
+	y = (layout_unit)point_y * LAYOUT_UNIT;
+	if (!page_frame_tree_at(page, select->node.document, x, y, &tree, &left, &top))
+		return 0;
+	box = layout_box_of(tree, &select->node);
+	if (box == NULL || box->control != DOM_CONTROL_SELECT || box->list_rows == NULL ||
+	    !page_box_content_origin(tree, box, &select->node, &content_x, &content_y))
+		return 0;
+	x = (layout_unit)point_x * LAYOUT_UNIT - left;
+	y = (layout_unit)point_y * LAYOUT_UNIT - top;
+	if (!layout_point_into(box, &x, &y))
+		return 0;
+	layout_list_bar(box, layout_from_px((float)(select->scroll_y * box->style->zoom_eff)), bar);
+	if (bar->width <= 0)
+		return 0;
+	*out_box = box;
+	*out_x = x - content_x;
+	*out_y = y - content_y - bar->top;
+	return 1;
 }
 
 /*
@@ -7727,7 +8023,6 @@ page_range_key(
 	int *handled)
 {
 	struct dom_element *element;
-	struct wb_units before;
 	int canceled;
 	int disabled;
 	int changed;
@@ -7767,12 +8062,8 @@ page_range_key(
 	error = form_range_step(page, element, move, &changed);
 
 	/* Then change, which a key does not wait for, even when input reverted the value or changed the element. */
-	if (error == 0 && changed) {
-		wb_units_init(&before);
-		dom_control_take_edit(element, &before);
-		wb_units_release(&before);
+	if (error == 0 && changed)
 		error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
-	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
@@ -8073,6 +8364,24 @@ page_select_typeahead(
 	return NULL;
 }
 
+/* Tells whether the text of a key begins with a character that shows (not a control). */
+static int
+form_typing(
+	const char *text)
+{
+	uint32_t code_point;
+	size_t used;
+
+	if (text == NULL || text[0] == '\0')
+		return 0;
+	used = wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point);
+	if (used == 0U || code_point < 0x20U || code_point == 0x7fU)
+		return 0;
+
+	/* It shows. */
+	return 1;
+}
+
 /*
  * The default action of a key at a closed select (a drop-down menu): the arrows, Page Up and Down, Home and End move
  * the selection, and a typed character takes it to the option whose label begins with the text typed; each change the
@@ -8091,7 +8400,6 @@ page_select_key(
 	struct dom_element *select;
 	struct dom_element *chosen;
 	struct dom_element *target;
-	uint32_t code_point;
 	long rows;
 	int how;
 	int typing;
@@ -8105,7 +8413,7 @@ page_select_key(
 	/* A list box has keys of its own. */
 	rows = dom_select_list_rows(select);
 	if (rows != 0) {
-		error = form_list_box_key(page, select, key, rows, modifiers, handled);
+		error = form_list_box_key(page, select, key, text, rows, modifiers, handled);
 		return error;
 	}
 
@@ -8145,11 +8453,10 @@ page_select_key(
 			return page_picker_open(page, select);
 		}
 		typing = 1;
-	} else if (text != NULL && text[0] != '\0' &&
-	    wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point) != 0U && code_point >= 0x20U && code_point != 0x7fU) {
-		typing = 1;
 	} else {
-		return 0;
+		typing = form_typing(text);
+		if (!typing)
+			return 0;
 	}
 
 	/* A key with a name moves the selection without Shift (a typed character may have it); with Shift it is consumed so it does not scroll the page. */
@@ -8209,14 +8516,16 @@ form_row_hidden(
 /*
  * The default action of a key at a list box (a select shown as rows): the arrows move the selection by an option, Page
  * Up and Down by the rows shown less one, Home and End take it to the first and last; in a multiple one, Shift selects
- * from the anchor to there.  An arrow past an end, and a key with Ctrl, Alt or Meta, is left to the page.  A selection
- * that changed fires input and change.
+ * from the anchor to there.  A typed character takes the selection to the option whose label begins with the text
+ * typed.  An arrow past an end, and a key with Ctrl, Alt or Meta, is left to the page.  A selection that changed fires
+ * input and change.
  */
 static int
 form_list_box_key(
 	struct page *page,
 	struct dom_element *select,
 	const char *key,
+	const char *text,
 	long rows,
 	unsigned modifiers,
 	int *handled)
@@ -8227,6 +8536,8 @@ form_list_box_key(
 	struct dom_node *owner;
 	int multiple;
 	int changed;
+	int typing;
+	int going;
 	int held;
 	int how;
 
@@ -8265,7 +8576,19 @@ form_list_box_key(
 			target = page_select_skip(page, select, current, PAGE_SELECT_PREVIOUS, rows - 1);
 		if (target == NULL)
 			target = current;
+	} else {
+		/* A character is typed; Space is one of the text while some is being typed, and does nothing otherwise. */
+		typing = form_typing(text);
+		if (typing) {
+			*handled = 1;
+			going = page->select_typed_length != 0U && page->now - page->select_typed_at <= 1000.0;
+			if (strcmp(key, " ") != 0 || going)
+				target = page_select_typeahead(page, select, current, text);
+			if (target == NULL || target == current)
+				return 0;
+		}
 	}
+
 	/* A key that goes nowhere, and any other key, is not the list box's. */
 	if (target == NULL)
 		return 0;
@@ -8446,8 +8769,8 @@ form_range_step(
 	if (value > range.maximum)
 		value = range.maximum;
 
-	/* The value, rounded to a step, and input. */
-	error = form_range_set(page, element, value, changed);
+	/* The value, rounded to a step, and input; the key fires change itself. */
+	error = form_range_set(page, element, value, 0, changed);
 	if (error != 0)
 		return error;
 
@@ -8655,7 +8978,7 @@ form_range_point(
 	error = dom_input_range(element, &range);
 	if (error != 0)
 		return error;
-	error = form_range_set(page, element, range.minimum * (1.0 - ratio) + range.maximum * ratio, &changed);
+	error = form_range_set(page, element, range.minimum * (1.0 - ratio) + range.maximum * ratio, 1, &changed);
 	if (error != 0)
 		return error;
 
@@ -8725,18 +9048,22 @@ form_range_value(
 
 /*
  * Gives a slider a number (rounded to a step, as a script's value is) and, when that is another value, paints it
- * again and fires input; *changed says whether it was.  The caller keeps the element a root: input runs listeners.
+ * again and fires input; *changed says whether it was.  pending keeps the value from before for the commit that
+ * fires change later (a drag's); without it the caller fires change itself, and a focus that leaves during input
+ * (a listener that takes the slider out) commits nothing.  The caller keeps the element a root: input runs listeners.
  */
 static int
 form_range_set(
 	struct page *page,
 	struct dom_element *element,
 	double value,
+	int pending,
 	int *changed)
 {
 	struct wb_buffer text;
 	struct wb_units next;
 	struct wb_units current;
+	struct wb_units before;
 	double held;
 	size_t index;
 	uint16_t unit;
@@ -8782,6 +9109,13 @@ form_range_set(
 		return error;
 	if (same)
 		return 0;
+
+	/* An edit nobody commits later ends before the listeners of input run. */
+	if (!pending) {
+		wb_units_init(&before);
+		(void)dom_control_take_edit(element, &before);
+		wb_units_release(&before);
+	}
 
 	/* The slider is painted again, and input bubbles and is composed. */
 	*changed = 1;

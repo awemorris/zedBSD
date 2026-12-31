@@ -1,0 +1,15 @@
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<body>
+<div style="font:bold italic 30px monospace;text-align:right;color:red;line-height:50px;white-space:pre;letter-spacing:3px;word-spacing:4px"><table id=t><tr><td id=td>x</table></div>
+<input id=i1 style="width:100px"><input id=i2 type=checkbox style="width:30px;padding:4px"><input type=image id=i3 style="padding:4px;width:30px"><textarea id=ta style="width:100px;height:50px"></textarea><select id=se style="width:100px"></select><input type=search id=i4 style="width:100px"><button id=bt style="width:100px"></button>
+<form id=f>a</form><img align=left id=il><img align=right id=ir>
+<ul id=u style="background:red"><li>a</ul><table id=t2><td id=t2d>&nbsp;<ul id=u2><li>x</ul></table>
+<p id=p>a<p>
+<hr id=hr><h1 id=h1>a</h1><section><h1 id=h1s>a</h1></section>
+<a href=x id=ab>x</a><div style="height:3000px;width:2000px"></div>
+<script>onload=()=>{const cs=(id,...ps)=>console.log('TT '+id+' '+ps.map(p=>getComputedStyle(document.getElementById(id))[p]).join(' | '));
+cs('t','fontSize','fontWeight','fontStyle','color','textAlign','lineHeight','whiteSpace','fontFamily','letterSpacing','wordSpacing','boxSizing','textIndent','fontVariant');
+cs('td','fontSize','textAlign','color');for(const i of ['i1','i2','i3','i4','ta','se','bt'])cs(i,'boxSizing');for(const i of ['f','il','ir','u','u2','p','hr'])cs(i,'marginTop','marginRight','marginBottom','marginLeft');
+console.log('TT done')}</script>

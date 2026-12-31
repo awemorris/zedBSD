@@ -125,6 +125,9 @@ struct html_parser {
 	struct dom_element *head;
 	struct dom_element *form;
 
+	/* Whether the document has no browsing context (DOMParser's), where the form element pointer gives no control its form. */
+	int detached;
+
 	/* Whether a template with shadowrootmode becomes a shadow root. */
 	int shadow_roots;
 
@@ -167,6 +170,9 @@ struct html_parser {
 	/* What updates a style element's block when it is closed (NULL: nothing). */
 	html_style_hook style_hook;
 	void *style_context;
+	/* What is told of each element the parser closes (NULL: nothing). */
+	html_close_hook close_hook;
+	void *close_context;
 	/* Where the text of the last script start tag began (1-based line and column), and how far the input's lines were counted for it. */
 	uint32_t script_line;
 	uint32_t script_column;
@@ -203,6 +209,7 @@ void tb_process(struct html_parser *p, const struct tb_token *token);
 void tb_script_started(struct html_parser *p);
 void tb_script_ended(struct html_parser *p, struct dom_element *script);
 void tb_image_inserted(struct html_parser *p, struct dom_element *image);
+void tb_form_owns(struct html_parser *p, struct dom_element *element);
 void tb_meta_inserted(struct html_parser *p, struct dom_element *meta);
 void tb_style_opened(struct html_parser *p, struct dom_element *element);
 void tb_process_in_mode(struct html_parser *p, int mode, const struct tb_token *token);
@@ -232,6 +239,8 @@ struct dom_element *tb_create_element_for_tag(struct html_parser *p, int tag);
 struct dom_element *tb_insert_element(struct html_parser *p, const struct tb_token *token, int ns);
 struct dom_element *tb_insert_html_tag(struct html_parser *p, int tag);
 void tb_insert_node(struct html_parser *p, struct dom_node *node, struct dom_element *override, int stays_open);
+void tb_append(struct html_parser *p, struct dom_node *parent, struct dom_node *node);
+void tb_detach(struct html_parser *p, struct dom_node *node);
 void tb_insert_characters(struct html_parser *p, const uint16_t *text, size_t length);
 void tb_insert_comment(struct html_parser *p, const struct tb_token *token, struct dom_node *parent);
 void tb_add_missing_attributes(struct html_parser *p, struct dom_element *element, const struct tb_token *token);

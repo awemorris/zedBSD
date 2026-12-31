@@ -291,12 +291,6 @@ kl_edit_destroy(struct kl_edit *edit)
 	(void)edit;
 }
 
-const char *
-kl_tr_language(void)
-{
-	return "ja";
-}
-
 unsigned
 kl_appearance_get(const struct kl_appearance *appearance)
 {
@@ -887,6 +881,9 @@ main(void)
 	if (kl_text_open(&font, "userland/desktop/fonts/mahora/Mahora-Regular.ttf", "userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf") != 0)
 		return 2;
 	if (kl_canvas_init(&canvas, pixels, CANVAS_WIDTH, CANVAS_WIDTH, CANVAS_HEIGHT) != 0)
+		return 2;
+	/* The language is Japanese (text.c picks its fonts by it, the words come from the catalogs). */
+	if (kl_tr_open_directory("userland/desktop/locale", "none", "ja") != 0)
 		return 2;
 	style.canvas = &canvas;
 	style.text = &font;

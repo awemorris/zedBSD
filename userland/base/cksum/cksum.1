@@ -6,7 +6,7 @@ cksum \- write file checksums and sizes
 .SH DESCRIPTION
 For each \fIfile\fR, or standard input if none is given or the name is \fB\-\fR, write a checksum, the number of bytes and the file name. By default the checksum is the POSIX CRC: the 32\-bit cyclic redundancy check with the polynomial 0x04C11DB7 of the bytes followed by their count, in as few bytes as it takes, least significant first, and complemented. Standard input read without an operand has no name.
 .PP
-With \fB\-a sha256\fR, write the SHA\-256 digest in hexadecimal, two spaces and the name; a backslash is put before the digest, and the name is escaped, when the name holds a newline or a backslash.
+With \fB\-a sha256\fR, write the SHA\-256 digest in hexadecimal, two spaces and the name; a backslash is put before the digest, and the name is escaped, when the name holds a newline, a carriage return or a backslash.
 .PP
 Started by the name \fBsha256sum\fR, the program takes \fB\-a sha256\fR as its default and does not take \fB\-a\fR; see \fBsha256sum\fR(1).
 .SH OPTIONS

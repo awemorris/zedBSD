@@ -47,6 +47,7 @@ static int pending_copy(struct ol_change *copy, const struct ol_change *change);
 static int pending_append(struct pending_list *list, struct ol_change *change);
 static int pending_read_queue(struct ol_db *db, const char *directory, struct pending_list *list);
 static int pending_add_spooled(struct ol_db *db, struct pending_list *list, struct pending_list *spooled);
+static int pending_resolve(struct ol_db *db, struct pending_list *list);
 static void pending_list_clear(struct pending_list *list);
 static int pending_name_skipped(const char *name);
 static int pending_read_card(const char *kind_directory, const char *name, struct ol_card *card);
@@ -107,6 +108,13 @@ ol_pending_read(
 	/* Puts the incoming changes the daemon has not taken after those it has. */
 	error = pending_add_spooled(db, &list, &spooled);
 	pending_list_clear(&spooled);
+	if (error != 0) {
+		pending_list_clear(&list);
+		return error;
+	}
+
+	/* Tells a change of a new object by the key the object has now. */
+	error = pending_resolve(db, &list);
 	if (error != 0) {
 		pending_list_clear(&list);
 		return error;
@@ -481,6 +489,35 @@ pending_add_spooled(
 	}
 
 	/* Succeeded: the list holds each waiting change once. */
+	return 0;
+}
+
+/* Replaces each temporary name whose object was made with the object's key. */
+static int
+pending_resolve(
+	struct ol_db *db,
+	struct pending_list *list)
+{
+	struct ol_change *change;
+	char *now;
+	size_t i;
+	int is_new;
+
+	for (i = 0U; i < list->count; i++) {
+		change = &list->changes[i];
+		is_new = ol_object_is_new(change->object);
+		if (is_new == 0)
+			continue;
+
+		/* The name itself is given back when the object is not made yet. */
+		now = ol_queue_resolve_object(db, change->object);
+		if (now == NULL)
+			return ENOMEM;
+		free(change->object);
+		change->object = now;
+	}
+
+	/* Succeeded: every change names its object as it is now. */
 	return 0;
 }
 

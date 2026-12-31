@@ -55,6 +55,7 @@ static const char *const probe_keys[] = {
 	"mouse.natural",
 	"touchpad.speed",
 	"touchpad.acceleration",
+	"touchpad.scroll-speed",
 	"touchpad.natural",
 	"keyboard.repeat.rate",
 	"keyboard.repeat.delay",

@@ -15,9 +15,10 @@
  * requests as the engine reads, the engine reading through the block
  * cache), and a server that ignores ranges is fetched whole; a data: URL is
  * decoded (and an http source without a loader fetched) at once, and the
- * engine reads those bytes from memory.  Each engine's sound is a source of
- * the process's mixer, its volume the source's gain.  Each engine's wake
- * wakes the page's thread (page_wake: the loader's own client, or the
+ * engine reads those bytes from memory.  With a crossorigin attribute the
+ * requests are CORS ones, and only answers the document may read are played.
+ * Each engine's sound is a source of the process's mixer, its volume the
+ * source's gain.  Each engine's wake wakes the page's thread (page_wake: the loader's own client, or the
  * frame's own thread), which then follows the engines (page_media_process,
  * from the view or the frame's round): the element's state is moved on,
  * when an engine opened the video's size lays the page out again, and when
@@ -126,6 +127,9 @@ struct media_audio_layout {
 
 /* The longest validator kept (a longer one is not sent). */
 #define MEDIA_VALIDATOR_MAX	200U
+
+/* The longest Origin line a request of a media with the crossorigin attribute adds, with its NUL. */
+#define MEDIA_CORS_LINE_MAX	(BIND_ORIGIN_TEXT_MAX + 16U)
 
 /* How long a video stays where a layer could show it (or where one could not) before the page asks for a layer (or gives it up), in microseconds. */
 #define MEDIA_LAYER_HOLD_US	1000000
@@ -257,6 +261,7 @@ static void media_range_answer(struct page_media *media, struct media_fetch *fet
 static int media_walk(struct page *page, struct dom_node *node, int depth, int *frames);
 static void media_resume_known(struct page *page);
 static int media_add(struct page *page, struct dom_element *element, struct page_media **added);
+static void media_tracks_note(struct page_media *media);
 static void media_start(struct page_media *media, const unsigned char *bytes, size_t length);
 static void media_start_bytes(struct page_media *media);
 static int media_given_wanted(const struct page_media *media);
@@ -264,6 +269,8 @@ static void media_given(struct page_media *media);
 static int media_open_engine(struct page_media *media, const char *path, const struct media_source *source);
 static int media_wants_play(struct page_media *media);
 static void media_sound_close(struct page_media *media);
+static void media_tap_attach(struct page_media *media);
+static void media_tap_follow(const struct page_media *media);
 static size_t media_sink_write(void *context, const int16_t *frames, size_t count);
 static uint64_t media_sink_heard(void *context);
 static void media_sink_flush(void *context);
@@ -292,6 +299,9 @@ static int media_equal_nocase(const char *text, size_t length, const char *lower
 static int media_digits(const char *text, size_t count, int64_t *value);
 static int media_read_at(void *context, uint64_t offset, void *data, size_t size);
 static int media_follow(struct page_media *media, unsigned before);
+static uint64_t media_frame_count(const struct page_media *media, double *time);
+static void media_frames_want(struct page_media *media, int wanted);
+static void media_frame_note(struct page_media *media);
 static void media_source_add(struct page_media *media);
 static void media_source_remove(struct page_media *media);
 static void media_source_sync(struct page_media *media);
@@ -300,6 +310,7 @@ static int media_present(struct page_media *media);
 static int media_follow_take(struct page_media *media);
 static void media_picture_let_go(struct page_media *media);
 static int media_sounds(const struct page_media *media);
+static int media_cue_wait(const struct page_media *media);
 static int media_take_gpu(struct page_media *media, struct media_frame *frame);
 static int media_take_cpu(struct page_media *media, struct media_frame *frame);
 static int media_picture_done(struct page_media *media);
@@ -316,6 +327,7 @@ static void media_sized_layout(struct page_media *media);
 static void media_layer_refuse(struct page_media *media);
 static void media_log_line(void *context, const char *line);
 static int media_overlay_moved(struct page_media *media);
+static int media_captions_same(const struct layout_caption *first, const struct layout_caption *second, size_t count);
 static int media_overlay_played(const struct page_media *media, int width, int bar);
 static int media_is_audio(const struct dom_element *element);
 static int media_audio_usable(const struct page_media *media);
@@ -332,6 +344,8 @@ static int media_origin_clean(const struct page_media *media);
 static const struct bind_origin *media_document_origin(const struct page_media *media);
 static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
 static const struct img_bitmap *media_still_board(struct page_media *media);
+static int media_cors_send(const struct page_media *media, struct net_send *send, char *lines, size_t size);
+static int media_cors_refused(const struct page_media *media, const struct net_response *response, int error);
 static void media_note_origin(struct page_media *media, const struct net_response *response);
 static int media_policy_hops(const struct page_media *media, struct net_send *send, struct wb_buffer *rules);
 static int media_policy_answered(struct page_media *media, const struct net_request *request, int error);
@@ -743,7 +757,11 @@ media_free(
 	/* The heap counts nothing of it any more. */
 	bind_external_tell(page->heap, &media->told, 0);
 
-	/* The picture and the record. */
+	/* The hold on the tap, whose node may live on without a source. */
+	webaudio_tap_release(media->tap);
+
+	/* The captions, the picture and the record. */
+	free(media->captions);
 	img_bitmap_release(&media->bitmap);
 	wb_stats_add(WB_STAT_MEDIA_ELEMENTS, -1);
 	free(media);
@@ -933,13 +951,16 @@ int
 page_load_media(
 	struct page *page)
 {
-	uint32_t shape;
+	uint32_t loaders;
 	int frames;
 	int error;
 
-	/* No element went in or out since a walk that met no iframe, object or embed: none is new, and the empty ones are the table's. */
-	shape = page->document->shape_generation;
-	if (page->media_walked && page->media_walked_shape == shape) {
+	/*
+	 * No element that loads a resource went in or out since a walk that met no iframe, object or embed: none is new, and the
+	 * empty ones are the table's.
+	 */
+	loaders = page->document->loader_generation;
+	if (page->media_walked && page->media_walked_loaders == loaders) {
 		media_resume_known(page);
 		return 0;
 	}
@@ -951,11 +972,53 @@ page_load_media(
 	if (error != 0)
 		return error;
 
-	/* The walk holds for the next layout too, unless the document of an iframe, object or embed may hold media or starting them changed the tree. */
-	if (!frames && shape == page->document->shape_generation) {
-		page->media_walked_shape = shape;
+	/*
+	 * The walk holds for the next layout too, unless the document of an iframe, object or embed may hold media or starting
+	 * them changed which elements load a resource.
+	 */
+	if (!frames && loaders == page->document->loader_generation) {
+		page->media_walked_loaders = loaders;
 		page->media_walked = 1;
 	}
+	return 0;
+}
+
+/*
+ * Starts the media of a <video> or an <audio> that a script put a <source>
+ * into, or put under another node, also outside the document's tree, which
+ * no layout looks at.  One that has a resource or is choosing one is left as
+ * it is.  Returns 0 or ENOMEM.
+ */
+int
+page_media_inserted(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct page_media *media;
+	struct dom_element *element;
+	int error;
+
+	/* The media element a <source> went into, or the one inserted. */
+	element = NULL;
+	if (node->parent != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SOURCE))
+		element = (struct dom_element *)node->parent;
+	else if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_VIDEO) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_AUDIO))
+		element = (struct dom_element *)node;
+	if (element == NULL)
+		return 0;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO) && !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_AUDIO))
+		return 0;
+
+	/* Its entry, made when the page has not met it. */
+	media = media_find(page, element);
+	if (media == NULL) {
+		error = media_add(page, element, &media);
+		if (error != 0)
+			return error;
+	}
+
+	/* A resource is chosen at the stable state when there is one to choose. */
+	media_element_resume(media);
 	return 0;
 }
 
@@ -1305,6 +1368,7 @@ page_media_timeout(
 	int timeout;
 	int drawn;
 	int held;
+	int cue;
 
 	/* A choice of a resource is made on the next round; a playing video's next picture comes at a frame's time; other playing media, their time's updates. */
 	timeout = -1;
@@ -1332,7 +1396,8 @@ page_media_timeout(
 			timeout = (timeout < 0 || timeout > MEDIA_SEEK_POLL_MS) ? MEDIA_SEEK_POLL_MS : timeout;
 		if (media->engine == NULL || media->status.state != MEDIA_PLAYING)
 			continue;
-		if (media->status.has_video && !media->presenting && !page->background) {
+		/* The presenter takes its pictures without the page: a script that waits for them has it look at a frame's time too. */
+		if (media->status.has_video && (!media->presenting || media->frames_wanted) && !page->background) {
 			timeout = 10;
 		} else if (page->background && media->status.has_video && media->let_go_wait > 0) {
 			if (timeout < 0 || timeout > media->let_go_wait)
@@ -1340,15 +1405,42 @@ page_media_timeout(
 		} else if (timeout < 0) {
 			timeout = MEDIA_IDLE_POLL_MS;
 		}
+
+		/* A text track cue starts or ends at a time: the round comes no later than that. */
+		cue = media_cue_wait(media);
+		if (cue > 0 && (timeout < 0 || timeout > cue))
+			timeout = cue;
 	}
 
 	/* The wait. */
 	return timeout;
 }
 
+/* How long until a playing media reaches its script's next cue time (ms, at least 1), or 0 for no time to wake at. */
+static int
+media_cue_wait(
+	const struct page_media *media)
+{
+	double wait;
+
+	/* No time asked for, or a playback that does not go toward it. */
+	if (isnan(media->cue_at) || !(media->playback_rate > 0.0))
+		return 0;
+
+	/* The media time left, as time of the clock; a time far off is left to the other waits. */
+	wait = ceil((media->cue_at - media->current_time) / media->playback_rate * 1000.0);
+	if (wait >= (double)MEDIA_IDLE_POLL_MS)
+		return MEDIA_IDLE_POLL_MS;
+	if (wait < 1.0)
+		return 1;
+
+	/* Succeeded: the milliseconds. */
+	return (int)wait;
+}
+
 /*
- * Tells whether a media of the page plays a sound that is heard now, or one
- * did within MEDIA_SOUNDED_HOLD_US (a page that was never heard has no such
+ * Tells whether a media of the page or a Web Audio context of it plays a sound
+ * that is heard now, or one did within MEDIA_SOUNDED_HOLD_US (a page that was never heard has no such
  * time).  A page that is not seen keeps its timers on time then.
  */
 int
@@ -1371,6 +1463,13 @@ page_media_sounding(
 			page->media_sounded_us = now;
 			return 1;
 		}
+	}
+
+	/* A Web Audio context that sounds is heard too. */
+	sounds = bind_web_audio_sounding(context);
+	if (sounds) {
+		page->media_sounded_us = now;
+		return 1;
 	}
 
 	/* None now: one a short while ago counts still. */
@@ -1676,6 +1775,10 @@ media_round(
 	if (drawn)
 		page->media_picture_generation++;
 
+	/* A new picture a script waits to be told of (requestVideoFrameCallback). */
+	if (media->frames_wanted)
+		media_frame_note(media);
+
 	/* When the page was last heard, for its timers while it is not seen. */
 	sounds = media_sounds(media);
 	if (sounds)
@@ -1866,8 +1969,9 @@ page_media_click(
 /*
  * Handles keyboard shortcuts for a focused <audio controls> or <video controls>
  * element: Space toggles playback and ArrowLeft/ArrowRight seek backward or
- * forward by MEDIA_AUDIO_KEY_SEEK_S seconds.  Keys held with Ctrl, Alt or Meta
- * are ignored.  Sets *handled to 1 when the media element consumes the key.
+ * forward by MEDIA_AUDIO_KEY_SEEK_S seconds.  A key held down repeats the seek,
+ * not the toggle.  Keys held with Ctrl, Alt or Meta are ignored.  Sets *handled
+ * to 1 when the media element consumes the key.
  */
 int
 page_media_key(
@@ -1926,6 +2030,10 @@ page_media_key(
 	media = media_find(page, element);
 	usable = media_audio_usable(media);
 	if (!usable)
+		return 0;
+
+	/* A Space held down toggled at its first press: its repeats do nothing more. */
+	if (is_space && page->key_repeated)
 		return 0;
 
 	/* Toggles play/pause on Space, or seeks on Left/Right when duration is finite. */
@@ -2029,6 +2137,14 @@ page_media_host(
 			media->preserves_pitch = value != 0.0;
 			break;
 
+		case BIND_MEDIA_CUE_AT:
+			media->cue_at = value;
+			break;
+
+		case BIND_MEDIA_FRAMES:
+			media_frames_want(media, value != 0.0);
+			break;
+
 		default:
 			break;
 		}
@@ -2050,6 +2166,44 @@ page_media_host(
 		return error;
 
 	/* Succeeded: the request is carried out and the state is filled. */
+	return 0;
+}
+
+/*
+ * The window's call for an element's sound going into Web Audio
+ * (bind_host.media_tap): from now on the tap has it, over every engine the
+ * element opens.  An element is tapped once.
+ *
+ * Returns 0, EBUSY (it has a tap), ENOMEM, or EINVAL (not a media element).
+ */
+int
+page_media_tap_host(
+	void *context,
+	struct dom_element *element,
+	struct webaudio_tap *tap)
+{
+	struct page_media *media;
+	struct page *page;
+	int error;
+
+	/* The element's media, made if it has none. */
+	page = page_of_document(context, element->node.document);
+	media = media_find(page, element);
+	if (media == NULL) {
+		error = media_add(page, element, &media);
+		if (error != 0)
+			return error;
+	}
+
+	/* One tap for an element, for as long as it lives. */
+	if (media->tap != NULL)
+		return EBUSY;
+	media->tap = webaudio_tap_keep(tap);
+
+	/* The sound it has now goes there at once. */
+	media_tap_attach(media);
+
+	/* Succeeded: the element's sound goes to the tap. */
 	return 0;
 }
 
@@ -2143,7 +2297,9 @@ media_walk(
 					return error;
 			} else {
 				media_element_resume(known);
+				added = known;
 			}
+			media_tracks_note(added);
 		}
 
 		/* The document of an iframe, object or embed of this agent has its media played by this page too (one of another agent plays its own). */
@@ -2169,6 +2325,43 @@ media_walk(
 
 	/* Succeeded: the subtree's media are started. */
 	return 0;
+}
+
+/*
+ * Tells a media element's script side when it has other <track> children than
+ * it was last told of, for it to take their text tracks and load them.
+ */
+static void
+media_tracks_note(
+	struct page_media *media)
+{
+	const struct dom_element *element;
+	struct bind_window *window;
+	struct dom_node *child;
+	unsigned count;
+	int error;
+
+	/* How many <track> children it has now. */
+	count = 0;
+	for (child = media->element->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TRACK)
+			count++;
+	}
+	if (count == media->tracks)
+		return;
+
+	/* The script side looks at its tracks in a task of its own. */
+	window = media_window(media);
+	if (window == NULL)
+		return;
+	media->tracks = count;
+	error = bind_media_notify(window, media->element, BIND_MEDIA_NOTIFY_ADDED, NULL, NULL);
+	(void)error;
+
+	/* Succeeded: the script side knows. */
 }
 
 /*
@@ -2276,6 +2469,7 @@ media_fetch_start(
 	struct wb_buffer final;
 	struct wb_buffer rules;
 	struct page *page;
+	char lines[MEDIA_CORS_LINE_MAX];
 	int remote;
 	int own;
 	int given;
@@ -2287,6 +2481,9 @@ media_fetch_start(
 	media->location = strdup(location);
 	if (media->location == NULL)
 		return ENOMEM;
+
+	/* How the crossorigin attribute asks, which every request of this fetching follows. */
+	media->cors = page_cors_mode(media->element);
 
 	/* The window's media-src is asked, except about the media the page's document was made around. */
 	given = 0;
@@ -2332,7 +2529,10 @@ media_fetch_start(
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&final);
 		wb_buffer_init(&rules);
+		lines[0] = '\0';
 		error = page_referrer_send(page, media_window(media), &final, &send);
+		if (error == 0)
+			error = media_cors_send(media, &send, lines, sizeof(lines));
 		if (error == 0)
 			error = media_policy_hops(media, &send, &rules);
 		if (error == 0)
@@ -2350,10 +2550,17 @@ media_fetch_start(
 	 */
 	net_response_init(&response);
 	net_http_set_kind(NET_FETCH_MEDIA);
-	if (remote)
+	if (remote && media->cors != PAGE_CORS_NONE) {
+		memset(&send, 0, sizeof(send));
+		lines[0] = '\0';
+		error = media_cors_send(media, &send, lines, sizeof(lines));
+		if (error == 0)
+			error = net_http_fetch_send(page_cookies(page), media->location, &send, &response);
+	} else if (remote) {
 		error = page_fetch_response(page_cookies(page), page->base, media->location, &response);
-	else
+	} else {
 		error = page_fetch(page_cookies(page), page->base, media->location, &response.body, NULL);
+	}
 	net_http_set_kind(NET_FETCH_DOCUMENT);
 
 	/* Without the loader a redirect is followed before the policies can be asked: where it came to is judged after. */
@@ -2364,6 +2571,14 @@ media_fetch_start(
 			net_response_release(&response);
 			return 0;
 		}
+	}
+
+	/* An answer the crossorigin attribute does not let the document read is not played. */
+	refused = media_cors_refused(media, &response, error);
+	if (refused) {
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		net_response_release(&response);
+		return 0;
 	}
 	if (error == 0) {
 		media_note_origin(media, &response);
@@ -2463,7 +2678,9 @@ media_engine_stop(
 		media_engine_status(media->engine, &last);
 		media->quality_decoded += last.decoded;
 		media->quality_dropped += last.dropped;
+		media->frames_before += last.picture;
 	}
+	media->status.picture = 0U;
 	media->status.decoded = 0U;
 	media->status.dropped = 0U;
 
@@ -2510,6 +2727,7 @@ media_fetch_clear(
 	media->local = 0;
 	media->answered = 0;
 	media->foreign = 0;
+	media->cors = PAGE_CORS_NONE;
 	media->policy_told = 0;
 	media->preload = 0U;
 	media->range_started = 0;
@@ -2519,6 +2737,9 @@ media_fetch_clear(
 	/* The engine's state as of a new engine. */
 	memset(&media->status, 0, sizeof(media->status));
 	media->engine_rate = 1.0;
+
+	/* Nothing is known of where the next one comes from. */
+	media_tap_follow(media);
 }
 
 /*
@@ -2558,6 +2779,9 @@ media_sound_open(
 
 	/* The element's volume. */
 	media_sound_gain(media);
+
+	/* A tapped element's sound goes to its tap from the start. */
+	media_tap_attach(media);
 	return 0;
 }
 
@@ -2701,6 +2925,56 @@ media_start(
 	media_start_bytes(media);
 }
 
+/*
+ * Plays the Blob or File an object URL (blob:...) names, for the element's window.  Its bytes are copied out of the
+ * script's side once, here, and are the element's own from then on: the URL may be revoked while they are played.  A
+ * URL that names no Blob the window may read, and an empty one, fail the element.
+ */
+void
+media_blob_start(
+	struct page_media *media,
+	const char *location)
+{
+	struct wb_buffer bytes;
+	struct wb_buffer final;
+	struct wb_buffer type;
+	struct bind_window *window;
+	unsigned char *fitted;
+	int status;
+	int error;
+
+	/* The Blob, read as the window's scripts would read it (its type is not asked: the bytes tell what they are). */
+	wb_buffer_init(&bytes);
+	wb_buffer_init(&final);
+	wb_buffer_init(&type);
+	window = media_window(media);
+	error = ENOENT;
+	if (window != NULL)
+		error = page_script_fetch_blob(media->page, window, location, &bytes, &final, &type, &status);
+	wb_buffer_release(&type);
+	wb_buffer_release(&final);
+	if (error != 0 || bytes.length == 0U) {
+		wb_buffer_release(&bytes);
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
+	/* The bytes move to the element, without the room the buffer grew beyond them. */
+	media->bytes = bytes.data;
+	media->length = bytes.length;
+	wb_buffer_init(&bytes);
+	fitted = realloc(media->bytes, media->length);
+	if (fitted != NULL)
+		media->bytes = fitted;
+
+	/* Only the window's own origin reads the Blob, so a canvas may read the pictures back. */
+	media->answered = 1;
+
+	/* The engine reads them; nothing is fetched. */
+	media_start_bytes(media);
+	media_element_network(media, MEDIA_NET_DONE);
+}
+
 /* Opens an element's engine over the bytes it holds.  A failure fails the element. */
 static void
 media_start_bytes(
@@ -2800,9 +3074,43 @@ static void
 media_sound_close(
 	struct page_media *media)
 {
+	/* The tap's node reads it no more, before it goes. */
+	if (media->tap != NULL)
+		webaudio_tap_source(media->tap, NULL);
+
 	/* The mixer stops reading the source and frees it. */
 	wb_audio_source_close(media->sound);
 	media->sound = NULL;
+}
+
+/* Gives an element's sound source to its tap, if it has both: the mixer reads it no more. */
+static void
+media_tap_attach(
+	struct page_media *media)
+{
+	/* An element that is not tapped, or has no source now, is left as it is. */
+	if (media->tap == NULL || media->sound == NULL)
+		return;
+
+	/* Whether it may be heard is told before any of it can be read. */
+	media_tap_follow(media);
+	wb_audio_source_divert(media->sound, 1);
+	webaudio_tap_source(media->tap, media->sound);
+}
+
+/* Tells an element's tap whether a script may hear the sound: the rule of a canvas that draws the pictures. */
+static void
+media_tap_follow(
+	const struct page_media *media)
+{
+	int clean;
+
+	/* An element that is not tapped has nobody to tell. */
+	if (media->tap == NULL)
+		return;
+
+	clean = media_origin_clean(media);
+	webaudio_tap_clean(media->tap, clean);
 }
 
 /* The sink's write: frames to the source's ring. */
@@ -2969,6 +3277,63 @@ media_policy_refused(
 }
 
 /*
+ * Gives a request of a media element asked with a crossorigin attribute its
+ * CORS mode, its cookies (an anonymous one sends them only while it stays in
+ * the document's origin) and its Origin line, appended to the header lines in
+ * lines (empty, or the request's own), as a request of an image with the
+ * attribute has them.  A request without the attribute, or not over HTTP, is
+ * left as it is.  Returns 0, or ENOBUFS when lines cannot hold the line.
+ */
+static int
+media_cors_send(
+	const struct page_media *media,
+	struct net_send *send,
+	char *lines,
+	size_t size)
+{
+	const struct bind_origin *origin;
+	size_t used;
+	int remote;
+	int own;
+	int opaque;
+	int count;
+
+	/* Only a request over HTTP of a media with the attribute. */
+	remote = net_loader_takes(media->location);
+	if (media->cors == PAGE_CORS_NONE || !remote)
+		return 0;
+
+	/* The mode, and the cookies the attribute allows. */
+	origin = media_document_origin(media);
+	send->mode = NET_MODE_CORS;
+	send->credentials = NET_CREDENTIALS_INCLUDE;
+	if (media->cors == PAGE_CORS_ANONYMOUS) {
+		send->credentials = NET_CREDENTIALS_OMIT;
+		own = bind_origin_owns_url(origin, media->location);
+		if (own)
+			send->credentials = NET_CREDENTIALS_SAME_ORIGIN;
+	}
+
+	/* The server is told which origin asks: a tuple one, or "null" for one made opaque. */
+	if (origin == &media->page->origin)
+		opaque = page_origin_sandboxed(media->page);
+	else
+		opaque = origin->kind == BIND_ORIGIN_OPAQUE;
+	if (origin->kind != BIND_ORIGIN_TUPLE && !opaque)
+		return 0;
+	used = strlen(lines);
+	count = snprintf(lines + used, size - used, "Origin: %s\r\n", origin->text);
+	if (count < 0 || (size_t)count >= size - used) {
+		lines[used] = '\0';
+		return ENOBUFS;
+	}
+	send->headers = lines;
+
+	/* Succeeded: the request asks as the attribute says. */
+	return 0;
+}
+
+/*
  * Gives a request of a media the rules its redirects are asked against
  * before they are followed; rules holds the text until the request is sent.
  * 0 or ENOMEM.
@@ -3034,15 +3399,85 @@ media_policy_answered(
 }
 
 /*
+ * Judges an answer of a media element asked with a crossorigin attribute,
+ * before its body goes anywhere: an answer of the document's own origin is
+ * taken, and another origin's only when its headers let the document's origin
+ * read it (with credentials for use-credentials; "null" once a redirect made
+ * the request's origin opaque).  error is the request's: a redirect the loader
+ * would not follow (EACCES) is a refusal, and any other failure is left to be
+ * handled as one.  Returns 1 when the answer is refused.  A media without the
+ * attribute refuses nothing: another origin's answer makes it foreign instead
+ * (media_note_origin_url).
+ */
+static int
+media_cors_refused(
+	const struct page_media *media,
+	const struct net_response *response,
+	int error)
+{
+	const struct bind_origin *origin;
+	const char *url;
+	const char *requester;
+	int credentials;
+	int own;
+	int allowed;
+
+	/* Without the attribute nothing is refused. */
+	if (media->cors == PAGE_CORS_NONE)
+		return 0;
+
+	/* A redirect without leave, and any other failure. */
+	if (error == EACCES)
+		return 1;
+	if (error != 0)
+		return 0;
+
+	/* An answer of the document's own origin is read as it is. */
+	origin = media_document_origin(media);
+	url = media->location;
+	if (response->url.length != 0U)
+		url = wb_buffer_string(&response->url);
+	own = bind_origin_owns_response(origin, url, response->origin_changes);
+	if (own)
+		return 0;
+
+	/* Another's only with its leave. */
+	requester = origin->text;
+	if (response->origin_tainted)
+		requester = "null";
+	credentials = media->cors == PAGE_CORS_CREDENTIALS;
+	allowed = page_cors_allows_origin(requester, (const char *)response->headers.data, response->headers.length, credentials);
+	if (!allowed)
+		return 1;
+
+	/* Succeeded: the document may read the answer. */
+	return 0;
+}
+
+/*
  * Notes the origin a response of the media came from (the final URL, after
  * the redirects): the media is of the page's origin only while every answer
- * so far was.  What a canvas needs to know of a video it draws.
+ * so far was, or was one the crossorigin attribute let the document read.
+ * What a canvas needs to know of a video it draws.
  */
 static void
 media_note_origin(
 	struct page_media *media,
 	const struct net_response *response)
 {
+	int refused;
+
+	/* An answer the attribute lets the document read does not make the media foreign. */
+	if (media->cors != PAGE_CORS_NONE) {
+		refused = media_cors_refused(media, response, 0);
+		if (!refused) {
+			media->answered = 1;
+			media_tap_follow(media);
+			return;
+		}
+	}
+
+	/* Any other counts by its origin. */
 	media_note_origin_url(media, response->url.length != 0U ? wb_buffer_string(&response->url) : NULL, response->origin_changes);
 }
 
@@ -3061,6 +3496,9 @@ media_note_origin_url(
 	media->answered = 1;
 	if (url == NULL || !bind_origin_owns_response(media_document_origin(media), url, origin_changes))
 		media->foreign = 1;
+
+	/* A script may hear a sound only as it may read the pictures. */
+	media_tap_follow(media);
 }
 
 /* The loader's callback for a media: its answer is taken while the element is kept. */
@@ -3099,6 +3537,13 @@ media_arrived_answer(
 	error = net_request_error(request);
 	response = net_request_response(request);
 	refused = media_policy_answered(media, request, error);
+	if (refused) {
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
+	/* Nor is one the crossorigin attribute does not let the document read. */
+	refused = media_cors_refused(media, response, error);
 	if (refused) {
 		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 		return;
@@ -3281,7 +3726,7 @@ media_range_send(
 	struct wb_buffer referrer;
 	struct wb_buffer rules;
 	struct net_send send;
-	char headers[MEDIA_RANGE_HEADERS_MAX];
+	char headers[MEDIA_RANGE_HEADERS_MAX + MEDIA_CORS_LINE_MAX];
 	int slot;
 	int error;
 
@@ -3291,7 +3736,7 @@ media_range_send(
 		return EBUSY;
 
 	/* The header lines of the range. */
-	error = media_range_request_headers(first, last, media->validator, headers, sizeof(headers));
+	error = media_range_request_headers(first, last, media->validator, headers, MEDIA_RANGE_HEADERS_MAX);
 	if (error != 0)
 		return error;
 
@@ -3310,6 +3755,8 @@ media_range_send(
 	wb_buffer_init(&referrer);
 	wb_buffer_init(&rules);
 	error = page_referrer_send(media->page, media_window(media), &referrer, &send);
+	if (error == 0)
+		error = media_cors_send(media, &send, headers, sizeof(headers));
 	if (error == 0)
 		error = media_policy_hops(media, &send, &rules);
 	if (error == 0)
@@ -3376,6 +3823,17 @@ media_range_answer(
 	if (refused) {
 		media_range_give_up(media);
 		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
+	/*
+	 * Every block is judged against the crossorigin attribute before it reaches the cache the engine reads: one the
+	 * document may not read ends the media (before the metadata as an unsupported source, after it as a network error).
+	 */
+	refused = media_cors_refused(media, response, error);
+	if (refused) {
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
 		return;
 	}
 	if (error == 0)
@@ -4129,6 +4587,10 @@ media_poster_end(
 		return;
 	media->poster_done = 1;
 	media_poster_changed(media);
+
+	/* The captions held since before it are drawn from now. */
+	if (media->caption_count != 0)
+		media->page->media_generation++;
 }
 
 /* Lays the box of a video with a poster out again, for it to take the picture shown now. */
@@ -4630,6 +5092,10 @@ media_route_update(
 	if (media->route == PAGE_MEDIA_BITMAP || media->route == PAGE_MEDIA_TAKE_CPU) {
 		if (caps != VIEW_VIDEO_CAPS_NV12_BELOW || !media->layer_eligible || media->layer_refused || media->gpu_denied)
 			return;
+
+		/* A turned video is drawn into the window: a layer would show the samples as they are stored. */
+		if (media->status.turn != 0U)
+			return;
 		if (media->status.state != MEDIA_PLAYING || !media->status.has_video)
 			return;
 		if (now - media->eligible_since_us < MEDIA_LAYER_HOLD_US)
@@ -4774,6 +5240,90 @@ media_state_fill(
 	}
 	state->decoded = media->quality_decoded + media->status.decoded;
 	state->dropped = media->quality_dropped + media->status.dropped;
+
+	/* The picture requestVideoFrameCallback was last told of. */
+	state->presented = media->frame_told;
+	state->picture_time = media->frame_time;
+	state->picture_seen = media->frame_seen;
+}
+
+/* The pictures a media's engines took since the load, and the latest one's time in the media (0 without an engine). */
+static uint64_t
+media_frame_count(
+	const struct page_media *media,
+	double *time)
+{
+	struct media_status latest;
+
+	/* Without an engine, what the closed ones took. */
+	*time = 0.0;
+	if (media->engine == NULL)
+		return media->frames_before;
+
+	/* The engine's count now: a picture taken after the round's status is counted too. */
+	media_engine_status(media->engine, &latest);
+	*time = latest.picture_time;
+
+	/* Succeeded: the pictures since the load. */
+	return media->frames_before + latest.picture;
+}
+
+/*
+ * A script waits to be told of the video's new pictures, or none does any
+ * more (BIND_MEDIA_FRAMES).  The picture shown when it begins to wait is not
+ * a new one.
+ */
+static void
+media_frames_want(
+	struct page_media *media,
+	int wanted)
+{
+	double time;
+
+	/* The count is noted when the waiting begins. */
+	if (!wanted) {
+		media->frames_wanted = 0;
+		return;
+	}
+	if (media->frames_wanted)
+		return;
+	media->frames_wanted = 1;
+	media->frame_told = media_frame_count(media, &time);
+}
+
+/*
+ * Has the next rendering update call the video frame callbacks when the video
+ * has a picture that was not told of, once the seek under way (if any) is done.
+ */
+static void
+media_frame_note(
+	struct page_media *media)
+{
+	struct bind_window *window;
+	uint64_t count;
+	double time;
+	double seen;
+	int error;
+
+	/* A seek under way has its picture told when it is done. */
+	if (media->seeking)
+		return;
+
+	/* A picture of this engine that was not told of. */
+	count = media_frame_count(media, &time);
+	if (count == media->frames_before || count == media->frame_told)
+		return;
+
+	/* The script's side is told at the update; without memory, the next round tries again. */
+	window = media_window(media);
+	if (window == NULL)
+		return;
+	error = bind_video_frame_seen(window, &seen);
+	if (error != 0)
+		return;
+	media->frame_told = count;
+	media->frame_time = time;
+	media->frame_seen = seen;
 }
 
 /* The height of the controls' bar for a video of a height (pixels of the video). */
@@ -4874,6 +5424,142 @@ page_media_overlay(
 	count = media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, track_width, 4, MEDIA_BAR_TRACK);
 	return media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, media_overlay_played(media, width, bar), 4,
 	    MEDIA_BAR_PLAYED);
+}
+
+/*
+ * Gives the cues a <video>'s captions show, and the height its controls take
+ * at the bottom of its picture.  Nothing shows before the video played or was
+ * sought.  Called while the list is made (the page's thread waits for it).
+ * Returns the count of cues.
+ */
+size_t
+page_media_captions(
+	void *context,
+	const struct dom_element *element,
+	const struct layout_caption **captions,
+	int *reserved)
+{
+	const struct page_media *media;
+	const struct vm_string *controls;
+
+	/* Only a video that played or was sought shows its captions. */
+	*captions = NULL;
+	*reserved = 0;
+	media = media_find(context, element);
+	if (media == NULL || !media->poster_done || media->caption_count == 0)
+		return 0;
+
+	/* The controls' bar is drawn over the picture, which captions stay above. */
+	controls = dom_attribute_ascii(element, "controls");
+	if (controls != NULL && media->bitmap.height > 0)
+		*reserved = media_bar_height(media->bitmap.height);
+
+	/* Succeeded: the cues as the script last gave them. */
+	*captions = media->captions;
+	return media->caption_count;
+}
+
+/* Tells whether two lists of captions show the same. */
+static int
+media_captions_same(
+	const struct layout_caption *first,
+	const struct layout_caption *second,
+	size_t count)
+{
+	size_t index;
+	size_t bytes;
+	int differ;
+
+	/* Every cue's words and place. */
+	for (index = 0; index < count; index++) {
+		if (first[index].length != second[index].length ||
+		    first[index].line_auto != second[index].line_auto ||
+		    first[index].line != second[index].line ||
+		    first[index].snap != second[index].snap ||
+		    first[index].position_auto != second[index].position_auto ||
+		    first[index].position != second[index].position ||
+		    first[index].size != second[index].size ||
+		    first[index].align != second[index].align)
+			return 0;
+		bytes = first[index].length * sizeof(uint16_t);
+		differ = bytes == 0 ? 0 : memcmp(first[index].units, second[index].units, bytes);
+		if (differ != 0)
+			return 0;
+	}
+
+	/* Succeeded: the same captions. */
+	return 1;
+}
+
+/*
+ * Takes the cues a video shows now in place of those it showed before (the
+ * page's thread, which alone reads them while the list is made).  An element
+ * without media has none.
+ */
+int
+page_media_captions_host(
+	void *context,
+	struct dom_element *element,
+	const struct bind_caption *captions,
+	size_t count)
+{
+	struct page_media *media;
+	struct page *page;
+	struct layout_caption *made;
+	uint16_t *words;
+	size_t units;
+	size_t index;
+	int same;
+
+	/* The element's media. */
+	page = page_of_document(context, element->node.document);
+	media = media_find(page, element);
+	if (media == NULL)
+		return 0;
+
+	/* One block holds the cues and their words. */
+	made = NULL;
+	if (count != 0) {
+		units = 0;
+		for (index = 0; index < count; index++)
+			units += captions[index].length;
+		made = malloc(count * sizeof(*made) + units * sizeof(uint16_t));
+		if (made == NULL)
+			return ENOMEM;
+		words = (uint16_t *)(made + count);
+		for (index = 0; index < count; index++) {
+			made[index].units = words;
+			made[index].length = captions[index].length;
+			made[index].line = captions[index].line;
+			made[index].line_auto = captions[index].line_auto;
+			made[index].snap = captions[index].snap;
+			made[index].position = captions[index].position;
+			made[index].position_auto = captions[index].position_auto;
+			made[index].size = captions[index].size;
+			made[index].align = captions[index].align;
+			if (captions[index].length != 0)
+				memcpy(words, captions[index].units, captions[index].length * sizeof(uint16_t));
+			words += captions[index].length;
+		}
+	}
+
+	/* The same captions change nothing. */
+	if (count == media->caption_count) {
+		same = media_captions_same(made, media->captions, count);
+		if (same) {
+			free(made);
+			return 0;
+		}
+	}
+
+	/* The new ones are drawn when the list is made again. */
+	free(media->captions);
+	media->captions = made;
+	media->caption_count = count;
+	page->media_generation++;
+
+	/* Succeeded: the captions are kept. */
+	return 0;
 }
 
 /* Tells whether an element is an HTML <audio> element. */

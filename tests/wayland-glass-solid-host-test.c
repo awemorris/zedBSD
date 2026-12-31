@@ -19,7 +19,9 @@
  * refused, no backdrop, and the windows' opacity fixed.
  *
  * S3 checks the dark appearance's ground: which glass takes the system bar's
- * black, and what that black is at the opacities the glass is asked with.
+ * black, and what that black is at the opacities the glass is asked with; and
+ * that a warning's words read there (WCAG 2: 4.5 to 1) on the brightest grey
+ * the dark glass is drawn.
  *
  * The expected values are worked out from the rules written in settings.c
  * and glass.c and the design, not from the output.
@@ -36,6 +38,7 @@
 #include "userland/desktop/wayland/glass.c"
 #include "userland/desktop/wayland/backdrop.c"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -51,6 +54,8 @@ static void check_float(float got, float want, const char *name);
 static void case_choice(void);
 static void case_shapes(void);
 static void case_dark_ground(void);
+static void case_dark_text(void);
+static float text_contrast(const float *color, float grey);
 static void case_ground(void);
 static void case_refusals(void);
 static void case_opacity(void);
@@ -80,6 +85,7 @@ main(void)
 	case_choice();
 	case_shapes();
 	case_dark_ground();
+	case_dark_text();
 	case_ground();
 	case_refusals();
 	case_opacity();
@@ -500,6 +506,58 @@ case_dark_ground(void)
 	check_float(color[1], 0.11776f, "S3 opaque glass green");
 	check_float(color[2], 0.1544f, "S3 opaque glass blue");
 	check_float(color[3], 1.0f, "S3 opaque glass is opaque");
+}
+
+/*
+ * The words of a saturated colour in the dark appearance: the warning's deep
+ * red is lightened until it reads and stays red, a light accent and the greys
+ * are left alone.
+ */
+static void
+case_dark_text(void)
+{
+	static const float warning[4] = { 0.72f, 0.12f, 0.10f, 1.0f };
+	static const float accent[4] = { 0.51f, 0.71f, 1.0f, 1.0f };
+	static const float soft[4] = { 0.66f, 0.62f, 0.54f, 0.6f };
+	float color[4];
+
+	/* The warning does not read as the light appearance draws it. */
+	glass_dark_color(warning, color);
+	check(text_contrast(color, 0.15f) < 4.5f, "the deep red is dark on the dark glass");
+
+	/* It reads as text, from black up to the brightest dark glass, and is still red. */
+	glass_dark_text_color(color);
+	check(text_contrast(color, 0.0f) >= 4.5f, "the warning reads on black");
+	check(text_contrast(color, 0.2f) >= 4.5f, "the warning reads on the brightest dark glass");
+	check(color[0] > color[1] + 0.2f && color[0] > color[2] + 0.2f, "the warning is still red");
+	check_float(color[3], 1.0f, "the warning's opacity");
+
+	/* An accent's light text colour is as it was. */
+	memcpy(color, accent, sizeof(color));
+	glass_dark_text_color(color);
+	check(memcmp(color, accent, sizeof(color)) == 0, "a light accent is left as it is");
+
+	/* A grey is as it was, however dark. */
+	memcpy(color, soft, sizeof(color));
+	glass_dark_text_color(color);
+	check(memcmp(color, soft, sizeof(color)) == 0, "a grey is left as it is");
+}
+
+/*
+ * Gives the contrast (WCAG 2) of a colour with a darker grey.
+ */
+static float
+text_contrast(
+	const float *color,
+	float grey)
+{
+	float luminance;
+	float ground;
+
+	/* The luminances, with the exponent of 2.2 for the curve. */
+	luminance = 0.2126f * powf(color[0], 2.2f) + 0.7152f * powf(color[1], 2.2f) + 0.0722f * powf(color[2], 2.2f);
+	ground = powf(grey, 2.2f);
+	return (luminance + 0.05f) / (ground + 0.05f);
 }
 
 /*

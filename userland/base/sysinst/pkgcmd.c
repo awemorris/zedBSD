@@ -34,6 +34,7 @@
  */
 
 #include "pkg.h"
+#include "report.h"
 #include "sysinst.h"
 
 #include <errno.h>
@@ -166,6 +167,7 @@ pkgcmd_run(
 		if (difference == 0) {
 			memset(&prune, 0, sizeof(prune));
 			prune.root = su_prune_root();
+			prune.quiet = !report_is_machine();
 			(void)su_prune_obsolete(&prune);
 		}
 	}

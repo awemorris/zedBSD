@@ -34,8 +34,8 @@
 
 /*
  * How often the machine's monitor samples while About is open, in
- * milliseconds (ws089-p013): quickly until the first memory has come, so
- * that the row shows at once (q830), then every two seconds.
+ * milliseconds: quickly until the first memory has come, so that the row
+ * shows at once, then every two seconds.
  */
 #define ABOUT_MONITOR_FIRST_MS	250U
 #define ABOUT_MONITOR_MS	2000U
@@ -108,7 +108,7 @@ se_about_draw(
 	count = about_add(rows, count, kl_tr("Memory"), memory);
 	y = about_card(app, canvas, x, y + ABOUT_CARD_GAP, width, kl_tr("This computer"), rows, count);
 
-	/* The memory follows the machine's monitor from now (ws089-p013). */
+	/* The memory follows the machine's monitor from now. */
 	if (app->monitor == NULL && app->system != NULL) {
 		app->monitor = kl_system_monitor_open(app->system, ABOUT_MONITOR_FIRST_MS);
 		se_log("ABOUT monitor open=%d", app->monitor != NULL);
@@ -137,19 +137,21 @@ se_about_draw(
 
 /*
  * Carries out a press of the About page's control: "Show Welcome again"
- * starts the Welcome in the window, "Licenses" opens the
- * licenses, and the licenses' own controls are theirs.
+ * starts the Welcome in the window, "Licenses" opens the licenses, and
+ * the licenses' own controls are theirs.
  */
 void
 se_about_press(
 	struct se_app *app,
 	int index)
 {
-	/* The licenses' button, and the controls of the view. */
+	/* The licenses' button. */
 	if (index == SE_LICENSES_OPEN) {
 		se_licenses_open(app);
 		return;
 	}
+
+	/* A control of the view while it is shown. */
 	if (app->licenses.view != SE_LICENSES_ABOUT) {
 		se_licenses_press(app, index);
 		return;
@@ -268,6 +270,7 @@ about_uptime(
 	char *text,
 	size_t size)
 {
+	char part[3][24];
 	unsigned long minutes;
 	unsigned long hours;
 	unsigned long days;
@@ -280,18 +283,21 @@ about_uptime(
 	hours %= 24UL;
 
 	/* The largest units that matter. */
+	(void)snprintf(part[0], sizeof(part[0]), "%lu", days);
+	(void)snprintf(part[1], sizeof(part[1]), "%lu", hours);
+	(void)snprintf(part[2], sizeof(part[2]), "%lu", minutes);
 	if (days > 0UL) {
-		(void)snprintf(text, size, "%lu d %lu h %lu min", days, hours, minutes);
+		(void)kl_tr_format(text, size, kl_tr("{1} d {2} h {3} min"), part[0], part[1], part[2], (const char *)NULL);
 	} else if (hours > 0UL) {
-		(void)snprintf(text, size, "%lu h %lu min", hours, minutes);
+		(void)kl_tr_format(text, size, kl_tr("{1} h {2} min"), part[1], part[2], (const char *)NULL);
 	} else {
-		(void)snprintf(text, size, "%lu min", minutes);
+		(void)kl_tr_format(text, size, kl_tr("{1} min"), part[2], (const char *)NULL);
 	}
 }
 
 /*
- * Takes the newest frame of the machine's monitor (ws089-p013): the memory
- * About shows, drawn again when it changed (logged the first time).
+ * Takes the newest frame of the machine's monitor: the memory About shows,
+ * drawn again when it changed (logged the first time).
  */
 void
 se_about_follow(
@@ -332,17 +338,20 @@ about_memory(
 	char *text,
 	size_t size)
 {
+	char whole[32];
+	char left[32];
 	double gib;
 	double free_gib;
 
 	/* In GB (binary), the total whole when it is large. */
 	gib = (double)total / (1024.0 * 1024.0 * 1024.0);
 	free_gib = (double)free_bytes / (1024.0 * 1024.0 * 1024.0);
-	if (gib >= 10.0) {
-		(void)snprintf(text, size, "%.0f GB (%.1f GB free)", gib, free_gib);
-		return;
-	}
+	if (gib >= 10.0)
+		(void)snprintf(whole, sizeof(whole), "%.0f", gib);
+	else
+		(void)snprintf(whole, sizeof(whole), "%.1f", gib);
+	(void)snprintf(left, sizeof(left), "%.1f", free_gib);
 
-	/* Smaller, with a tenth. */
-	(void)snprintf(text, size, "%.1f GB (%.1f GB free)", gib, free_gib);
+	/* The whole, and what is free of it. */
+	(void)kl_tr_format(text, size, kl_tr("{1} GB ({2} GB free)"), whole, left, (const char *)NULL);
 }

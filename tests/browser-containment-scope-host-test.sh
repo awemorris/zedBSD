@@ -115,29 +115,36 @@ body { margin: 0; width: 120px; height: 120px; direction: rtl; contain: layout; 
 </style>
 <body><p>text</p>
 <script>
+/* The flow the root is laid out with: the side its body stands at, and whether the root fills the window's width. */
+function flow() {
+	return document.body.getBoundingClientRect().left > 0 ? 'rtl' : 'ltr';
+}
+function mode() {
+	return document.documentElement.getBoundingClientRect().width < innerWidth ? 'vertical-rl' : 'horizontal-tb';
+}
 document.body.offsetHeight;
-console.log('CASE dir-init-laid', getComputedStyle(document.documentElement).direction);
+console.log('CASE dir-init-laid', flow());
 document.body.style.contain = 'none';
-console.log('CASE dir-none-dirty', getComputedStyle(document.documentElement).direction);
+console.log('CASE dir-none-dirty', flow());
 document.body.offsetHeight;
-console.log('CASE dir-none-laid', getComputedStyle(document.documentElement).direction);
+console.log('CASE dir-none-laid', flow());
 document.body.style.contain = 'style';
-console.log('CASE dir-style-dirty', getComputedStyle(document.documentElement).direction);
+console.log('CASE dir-style-dirty', flow());
 document.body.offsetHeight;
-console.log('CASE dir-style-laid', getComputedStyle(document.documentElement).direction);
+console.log('CASE dir-style-laid', flow());
 document.body.style.contain = 'none';
 document.documentElement.style.contain = 'paint';
-console.log('CASE dir-html-dirty', getComputedStyle(document.documentElement).direction);
+console.log('CASE dir-html-dirty', flow());
 document.body.offsetHeight;
-console.log('CASE dir-html-laid', getComputedStyle(document.documentElement).direction);
+console.log('CASE dir-html-laid', flow());
 document.documentElement.style.contain = 'none';
 document.body.style.writingMode = 'vertical-rl';
-console.log('CASE wm-prop', getComputedStyle(document.documentElement).writingMode);
+console.log('CASE wm-prop', mode());
 document.body.style.containerType = 'inline-size';
-console.log('CASE wm-ct-stop', getComputedStyle(document.documentElement).writingMode);
+console.log('CASE wm-ct-stop', mode());
 document.body.style.containerType = 'normal';
 document.body.style.contentVisibility = 'auto';
-console.log('CASE wm-cv-stop', getComputedStyle(document.documentElement).writingMode);
+console.log('CASE wm-cv-stop', mode());
 </script></body>
 HTML
 

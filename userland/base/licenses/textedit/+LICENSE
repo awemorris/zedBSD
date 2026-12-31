@@ -1,0 +1,5 @@
+# The tables compiled into Text Editor.
+name=WHATWG Encoding Standard tables
+license=BSD-3-Clause
+www=https://encoding.spec.whatwg.org/
+files=WHATWG-encoding

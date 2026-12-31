@@ -1,0 +1,330 @@
+# Mail's texts in German (domain mailer).
+# The menu (main.c ml_menu_set).
+msg	File	Datei
+msg	New Message	Neue Nachricht
+msg	Get Mail	Mail abrufen
+msg	Add Account	Konto hinzufügen
+msg	Edit Account	Konto bearbeiten
+msg	Quit Mail	Mail beenden
+msg	Message	Nachricht
+msg	Send	Senden
+msg	Reply	Antworten
+msg	Reply All	Allen antworten
+msg	Forward	Weiterleiten
+msg	Archive	Archivieren
+msg	Delete	Löschen
+# The window, its title and its buttons (main.c, view.c).
+msg	Mail	Mail
+msg	Cancel	Abbrechen
+msg	Save	Speichern
+msg	Back	Zurück
+msg	Close	Schließen
+msg	Copy	Kopieren
+msg	OK	OK
+msg	Try Again	Erneut versuchen
+msg	Details	Details
+msg	Search mail	Mail durchsuchen
+msg	No messages	Keine Nachrichten
+msg	No message selected	Keine Nachricht ausgewählt
+msg	Other Folders	Weitere Ordner
+msg	{1} · {2}, {3} unread	{1} · {2}, {3} ungelesen
+plural	{1} messages	{1} messages	{1} Nachricht	{1} Nachrichten
+msg	{1} · {2} to send	{1} · {2} zu senden
+msg	To: {1}	An: {1}
+msg	To: {1} · {2}	An: {1} · {2}
+msg	(No recipient)	(Kein Empfänger)
+msg	(No subject)	(Kein Betreff)
+msg	Getting the message...	Nachricht wird geladen...
+msg	Sign-in code found in this message	Anmeldecode in dieser Nachricht gefunden
+msg	Allow Browser to fill it in under Add Account.	Erlauben Sie dem Browser unter „Konto hinzufügen“, ihn einzutragen.
+msg	Browser can fill it in for you.	Der Browser kann ihn für Sie eintragen.
+msg	This account can only be read for now.	Dieses Konto kann derzeit nur gelesen werden.
+# The folders (shown.c, store.c; translated where they are drawn).
+msg	Inbox	Posteingang
+msg	Sent	Gesendet
+msg	Drafts	Entwürfe
+ctx	folder	Archive	Archiv
+msg	Trash	Papierkorb
+msg	Junk	Werbung
+msg	Outbox	Postausgang
+# The dates (store.c).
+ctx	message date	{1}, {2} {3} {4} at {5}	{1}, {2}. {3} {4} um {5}
+ctx	short date	{1} {2} {3}	{1}, {2}. {3}
+ctx	short date with year	{1} {2} {3}	{1}. {2} {3}
+msg	Yesterday	Gestern
+ctx	weekday	Sunday	Sonntag
+ctx	weekday	Monday	Montag
+ctx	weekday	Tuesday	Dienstag
+ctx	weekday	Wednesday	Mittwoch
+ctx	weekday	Thursday	Donnerstag
+ctx	weekday	Friday	Freitag
+ctx	weekday	Saturday	Samstag
+ctx	weekday	Sun	So
+ctx	weekday	Mon	Mo
+ctx	weekday	Tue	Di
+ctx	weekday	Wed	Mi
+ctx	weekday	Thu	Do
+ctx	weekday	Fri	Fr
+ctx	weekday	Sat	Sa
+ctx	month	January	Januar
+ctx	month	February	Februar
+ctx	month	March	März
+ctx	month	April	April
+ctx	month	May	Mai
+ctx	month	June	Juni
+ctx	month	July	Juli
+ctx	month	August	August
+ctx	month	September	September
+ctx	month	October	Oktober
+ctx	month	November	November
+ctx	month	December	Dezember
+ctx	month	Jan	Jan
+ctx	month	Feb	Feb
+ctx	month	Mar	Mär
+ctx	month	Apr	Apr
+ctx	month	Jun	Jun
+ctx	month	Jul	Jul
+ctx	month	Aug	Aug
+ctx	month	Sep	Sep
+ctx	month	Oct	Okt
+ctx	month	Nov	Nov
+ctx	month	Dec	Dez
+# Writing a message (view.c, writing.c).
+msg	To	An
+msg	Cc	Cc
+msg	Subject	Betreff
+msg	Write your message here.	Schreiben Sie hier Ihre Nachricht.
+msg	Attach...	Anhängen...
+msg	Delete Draft	Entwurf löschen
+msg	Saved in Drafts	In Entwürfe gesichert
+msg	Delete this draft?	Diesen Entwurf löschen?
+msg	It cannot be brought back.	Dies kann nicht rückgängig gemacht werden.
+msg	On {1}, {2} wrote:	Am {1} schrieb {2}:
+msg	Attach Files	Dateien anhängen
+msg	The file chooser could not be shown.	Die Dateiauswahl konnte nicht angezeigt werden.
+msg	The file could not be read.	Die Datei konnte nicht gelesen werden.
+msg	The file is too large to send.	Die Datei ist zu groß zum Senden.
+msg	No more files fit in this message.	An diese Nachricht passen keine weiteren Dateien.
+msg	A message can go to at most 50 people.	Eine Nachricht kann an höchstens 50 Personen gehen.
+msg	Write whom the message is to.	Geben Sie einen Empfänger ein.
+msg	"{1}" is not an address.	„{1}“ ist keine Adresse.
+msg	Add an account to send mail.	Fügen Sie ein Konto hinzu, um Mail zu senden.
+msg	The message could not be written.	Die Nachricht konnte nicht erstellt werden.
+msg	The draft could not be saved.	Der Entwurf konnte nicht gesichert werden.
+msg	The draft could not be saved: the disk is full.	Der Entwurf konnte nicht gesichert werden: Der Datenträger ist voll.
+msg	The draft could not be opened.	Der Entwurf konnte nicht geöffnet werden.
+msg	The account was removed. The draft was saved on this computer.	Das Konto wurde entfernt. Der Entwurf wurde auf diesem Computer gesichert.
+# Sending (main.c, shown.c, outbox.c, view.c).
+msg	Sending...	Wird gesendet...
+msg	Message sent.	Nachricht gesendet.
+msg	The message is being sent.	Die Nachricht wird gesendet.
+msg	The message will be sent when the network is back.	Die Nachricht wird gesendet, sobald das Netzwerk wieder da ist.
+msg	The message could not be sent.	Die Nachricht konnte nicht gesendet werden.
+msg	The message could not be sent: the disk is full.	Die Nachricht konnte nicht gesendet werden: Der Datenträger ist voll.
+msg	An earlier version of this message is already waiting to be sent. Discard it in Outbox to send this one.	Eine frühere Fassung dieser Nachricht wartet bereits auf den Versand. Verwerfen Sie sie im Postausgang, um diese zu senden.
+msg	An earlier version of this message was already sent. Send again to send this one too.	Eine frühere Fassung dieser Nachricht wurde bereits gesendet. Senden Sie erneut, um auch diese zu senden.
+msg	That could not be asked.	Die Anforderung konnte nicht übermittelt werden.
+msg	The message could not be sent again.	Die Nachricht konnte nicht erneut gesendet werden.
+msg	The message could not be discarded.	Die Nachricht konnte nicht verworfen werden.
+msg	The message is being sent now.	Die Nachricht wird gerade gesendet.
+msg	Mail is not being updated right now.	Mail wird derzeit nicht aktualisiert.
+msg	The message was moved to Drafts.	Die Nachricht wurde in „Entwürfe“ verschoben.
+msg	The message could not be moved to Drafts.	Die Nachricht konnte nicht in „Entwürfe“ verschoben werden.
+msg	The message had been sent.	Die Nachricht war bereits gesendet worden.
+msg	Move to Drafts	In Entwürfe verschieben
+msg	Moving to Drafts...	Wird in Entwürfe verschoben...
+msg	It had been sent.	Sie war gesendet worden.
+msg	Not found in Sent yet. Checked at {1}.	Noch nicht unter „Gesendet“ gefunden. Geprüft um {1}.
+msg	Could not check now.	Die Prüfung ist derzeit nicht möglich.
+msg	Checking whether it was sent...	Es wird geprüft, ob sie gesendet wurde...
+msg	Waiting to be sent	Wartet auf den Versand
+msg	The message is too large for this service.	Die Nachricht ist zu groß für diesen Dienst.
+msg	Check it in Drafts.	Prüfen Sie sie unter „Entwürfe“.
+msg	Take out attachments in Drafts.	Entfernen Sie Anhänge unter „Entwürfe“.
+msg	It is not known whether this was sent.	Es ist nicht bekannt, ob diese Nachricht gesendet wurde.
+msg	If it is sent again, it may arrive twice.	Bei erneutem Senden kommt sie eventuell doppelt an.
+msg	It is not known whether this was sent. If it is sent again, it may arrive twice.	Es ist nicht bekannt, ob diese Nachricht gesendet wurde. Bei erneutem Senden kommt sie eventuell doppelt an.
+msg	The account came back.	Das Konto ist wieder da.
+msg	Send this message?	Diese Nachricht senden?
+msg	Checking...	Wird geprüft...
+msg	Check Sent Mail	Gesendete prüfen
+msg	Send Again	Erneut senden
+msg	Send Again...	Erneut senden...
+msg	Discard This Message...	Nachricht verwerfen...
+msg	It may arrive twice.	Sie kommt eventuell doppelt an.
+msg	Send Again Although It May Arrive Twice	Trotz möglicher Doppelung senden
+msg	Discard this message?	Diese Nachricht verwerfen?
+msg	Discard	Verwerfen
+msg	It will not be sent, and it is not kept anywhere.	Sie wird nicht gesendet und nirgends aufbewahrt.
+msg	It may have arrived already. It will not be sent, and it is not kept anywhere.	Sie ist eventuell schon angekommen. Sie wird nicht gesendet und nirgends aufbewahrt.
+# Moving and deleting (view.c, main.c).
+msg	This account cannot delete messages for good.	Dieses Konto kann Nachrichten nicht endgültig löschen.
+msg	Delete this message for good?	Diese Nachricht endgültig löschen?
+msg	Sent messages and drafts cannot be archived.	Gesendete Nachrichten und Entwürfe können nicht archiviert werden.
+msg	This account has no Archive folder.	Dieses Konto hat keinen Ordner „Archiv“.
+msg	This account has no Trash folder.	Dieses Konto hat keinen Ordner „Papierkorb“.
+msg	The message is deleted for good.	Die Nachricht wurde endgültig gelöscht.
+msg	The change could not be saved.	Die Änderung konnte nicht gesichert werden.
+msg	The change could not be saved: the disk is full.	Die Änderung konnte nicht gesichert werden: Der Datenträger ist voll.
+msg	This account is being removed.	Dieses Konto wird gerade entfernt.
+plural	{1} change could not be made	{1} changes could not be made	{1} Änderung war nicht möglich	{1} Änderungen waren nicht möglich
+plural	{1} message could not be sent	{1} messages could not be sent	{1} Nachricht nicht gesendet	{1} Nachrichten nicht gesendet
+msg	The mail is shown as the server has it.	Die Mail wird so angezeigt, wie sie auf dem Server ist.
+# The status line and the notification (main.c).
+msg	Getting mail...	Mail wird abgerufen...
+msg	Getting mail: {1} of {2}	Mail wird abgerufen: {1} von {2}
+msg	Offline	Offline
+msg	Updated {1}	Aktualisiert um {1}
+msg	Mail cannot reach the servers.	Mail kann die Server nicht erreichen.
+msg	Mail cannot reach the servers ({1}).	Mail kann die Server nicht erreichen ({1}).
+msg	New mail from {1}	Neue Mail von {1}
+msg	{1}: the saved password could not be read. Mail will try again.	{1}: Das gesicherte Passwort konnte nicht gelesen werden. Mail versucht es erneut.
+msg	{1} and {2} more: the saved passwords could not be read. Mail will try again.	{1} und {2} weitere: Die gesicherten Passwörter konnten nicht gelesen werden. Mail versucht es erneut.
+msg	{1}: no saved password. Enter it in Edit Account.	{1}: kein Passwort gesichert. Geben Sie es unter „Konto bearbeiten“ ein.
+msg	{1} and {2} more: no saved passwords. Enter them in Edit Account.	{1} und {2} weitere: keine Passwörter gesichert. Geben Sie sie unter „Konto bearbeiten“ ein.
+# Adding and editing an account (view.c, services.c, main.c).
+msg	Add an Account	Konto hinzufügen
+msg	Choose the mail you use.	Wählen Sie Ihren Maildienst.
+msg	The others sign in under Online Accounts in Settings. The account then appears here.	Bei den anderen melden Sie sich in den Einstellungen unter „Online-Accounts“ an. Das Konto erscheint dann hier.
+msg	Finish signing in in Settings. The account appears here by itself.	Schließen Sie die Anmeldung in den Einstellungen ab. Das Konto erscheint hier von selbst.
+msg	{1} is signed in. Turn on Mail in Settings.	{1} ist angemeldet. Aktivieren Sie Mail in den Einstellungen.
+msg	Work or school account	Geschäfts- oder Schulkonto
+msg	Personal Microsoft account	Persönliches Microsoft-Konto
+msg	Other (IMAP)	Andere (IMAP)
+msg	Enter the servers' names and a password	Servernamen und Passwort eingeben
+msg	Settings could not be opened.	Die Einstellungen konnten nicht geöffnet werden.
+msg	Your name	Ihr Name
+msg	Email	E-Mail
+msg	Password	Passwort
+msg	IMAP server	IMAP-Server
+msg	SMTP server	SMTP-Server
+msg	Sign In	Anmelden
+msg	Sign-in codes	Anmeldecodes
+msg	Let Browser fill in sign-in codes from the mail that comes in.	Der Browser darf Anmeldecodes aus eingehenden Mails eintragen.
+msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.	Mail liest über IMAP und sendet über SMTP. Verwenden Sie für Gmail ein App-Passwort.
+msg	For this address, go back and choose Outlook.com.	Gehen Sie für diese Adresse zurück und wählen Sie Outlook.com.
+msg	For this address, go back and choose Google.	Gehen Sie für diese Adresse zurück und wählen Sie Google.
+msg	For this address, go back and choose Apple Account.	Gehen Sie für diese Adresse zurück und wählen Sie Apple Account.
+msg	Write the email address and its password.	Geben Sie die E-Mail-Adresse und das Passwort ein.
+msg	A server is not written right.	Ein Server ist nicht richtig angegeben.
+msg	Signing in...	Anmeldung läuft...
+msg	Checking the account...	Konto wird geprüft...
+msg	The account is changed.	Das Konto wurde geändert.
+msg	Remove Account	Konto entfernen
+msg	Remove this account?	Dieses Konto entfernen?
+msg	Mail forgets the account and its password on this computer. Its messages stay on the server.	Konto und Passwort werden von diesem Computer entfernt. Die Nachrichten bleiben auf dem Server.
+msg	Remove	Entfernen
+msg	The account is removed.	Das Konto wurde entfernt.
+msg	The account could not be removed. ({1})	Das Konto konnte nicht entfernt werden. ({1})
+msg	The account is removed, but its saved password could not be erased.	Das Konto wurde entfernt, aber das gesicherte Passwort konnte nicht gelöscht werden.
+msg	The password could not be saved. Mail will ask for it again after it is closed.	Das Passwort konnte nicht gesichert werden. Mail fragt nach dem Schließen erneut danach.
+msg	The change could not be saved. Mail will go back to the settings before it when it is opened again.	Die Änderung konnte nicht gesichert werden. Beim nächsten Öffnen gelten wieder die vorherigen Einstellungen.
+# The certificate (main.c).
+msg	Trust	Vertrauen
+msg	Trust the certificate of {1}?	Dem Zertifikat von {1} vertrauen?
+msg	Mail cannot verify it: {1} Trust it only for a server you know, such as your own. SHA-256 {2}	Mail kann es nicht prüfen: {1} Vertrauen Sie ihm nur bei einem Server, den Sie kennen, etwa Ihrem eigenen. SHA-256 {2}
+msg	Send the message again.	Senden Sie die Nachricht erneut.
+msg	The certificate is trusted. Send the message again.	Dem Zertifikat wird vertraut. Senden Sie die Nachricht erneut.
+# What failed with a server by hand (sync.c gives the numbers, main.c the words).
+msg	The saved passwords could not be read. Mail will try again.	Die gesicherten Passwörter konnten nicht gelesen werden. Mail versucht es erneut.
+msg	The account has no saved password. Enter it in Edit Account.	Für das Konto ist kein Passwort gesichert. Geben Sie es unter „Konto bearbeiten“ ein.
+msg	Lost the connection to {1}: {2}.	Verbindung zu {1} verloren: {2}.
+msg	Cannot add {1}: {2}.	{1} kann nicht hinzugefügt werden: {2}.
+msg	Cannot sign in to {1}: {2}.	Anmeldung bei {1} nicht möglich: {2}.
+msg	Cannot mark the message read on {1}: {2}.	Die Nachricht kann auf {1} nicht als gelesen markiert werden: {2}.
+msg	Cannot move the message on {1}: {2}.	Die Nachricht kann auf {1} nicht bewegt werden: {2}.
+msg	Cannot delete the message on {1}: {2}.	Die Nachricht kann auf {1} nicht gelöscht werden: {2}.
+msg	Cannot read the folders on {1}: {2}.	Die Ordner auf {1} können nicht gelesen werden: {2}.
+msg	Cannot send through {1}: {2}.	Senden über {1} nicht möglich: {2}.
+msg	Cannot get mail from {1}: {2}.	Mail von {1} kann nicht abgerufen werden: {2}.
+msg	Cannot get a large message from {1}: {2}.	Eine große Nachricht von {1} kann nicht geladen werden: {2}.
+msg	its certificate is not trusted ({1})	Dem Zertifikat wird nicht vertraut ({1})
+msg	Mail has as many accounts as it can keep	Mail hat die größte Anzahl von Konten erreicht
+msg	the receivers are not written right	Die Empfänger sind nicht richtig angegeben
+msg	the server does not offer TLS, so the password is not sent	Der Server bietet kein TLS an, daher wird das Passwort nicht gesendet
+msg	the server's name was not found	Der Servername wurde nicht gefunden
+msg	the server did not answer in time	Der Server hat nicht rechtzeitig geantwortet
+msg	the server refused the connection	Der Server hat die Verbindung abgelehnt
+msg	the network cannot reach the server	Das Netzwerk erreicht den Server nicht
+msg	the server closed the connection	Der Server hat die Verbindung geschlossen
+msg	TLS cannot be set up	TLS kann nicht eingerichtet werden
+msg	the TLS connection could not be made ({1})	Die TLS-Verbindung konnte nicht hergestellt werden ({1})
+msg	the server turned the connection away ({1})	Der Server hat die Verbindung abgewiesen ({1})
+msg	the server ended the session ({1})	Der Server hat die Sitzung beendet ({1})
+msg	the server refused the user name or the password	Der Server hat den Benutzernamen oder das Passwort abgelehnt
+msg	it failed ({1})	Es ist fehlgeschlagen ({1})
+# A file's kind and size (store.c).
+msg	File, {1} MB	Datei, {1} MB
+msg	File, {1} KB	Datei, {1} KB
+# Why a file could not be written (strerror).
+msg	No such file or directory	Datei oder Ordner nicht gefunden
+msg	Permission denied	Zugriff verweigert
+msg	No space left on device	Kein Speicherplatz mehr auf dem Datenträger
+msg	Read-only file system	Schreibgeschütztes Dateisystem
+msg	Input/output error	Eingabe-/Ausgabefehler
+msg	File exists	Die Datei ist bereits vorhanden
+msg	Is a directory	Ist ein Ordner
+msg	Operation not permitted	Vorgang nicht zulässig
+msg	Cannot allocate memory	Nicht genügend Arbeitsspeicher
+# Why the service refused, and what to do next (libonline/words.c).
+msg	The service gave an unexpected reply.	Der Dienst hat unerwartet geantwortet.
+msg	Check the details and try again.	Prüfen Sie die Details und versuchen Sie es erneut.
+msg	This name cannot be used at the service.	Dieser Name ist beim Dienst nicht zulässig.
+msg	Rename it.	Benennen Sie es um.
+msg	The folder path and name are too long.	Ordnerpfad und Name sind zu lang.
+msg	Shorten the name or move it to a higher folder.	Kürzen Sie den Namen oder verschieben Sie es in einen höheren Ordner.
+msg	This is larger than the service allows.	Dies ist größer, als der Dienst erlaubt.
+msg	Split it or move it to a local folder.	Teilen Sie es oder verschieben Sie es in einen lokalen Ordner.
+msg	Changes cannot be saved in this location.	An diesem Ort können keine Änderungen gespeichert werden.
+msg	Move it to another folder.	Verschieben Sie es in einen anderen Ordner.
+msg	The destination folder was deleted at the service.	Der Zielordner wurde beim Dienst gelöscht.
+msg	The file on this computer cannot be read.	Die Datei auf diesem Computer kann nicht gelesen werden.
+msg	Check the original file.	Prüfen Sie die Originaldatei.
+msg	This was also changed elsewhere.	Dies wurde auch an anderer Stelle geändert.
+msg	Choose which version to keep.	Wählen Sie, welche Version behalten werden soll.
+msg	An earlier change this depends on was discarded.	Eine frühere Änderung, von der dies abhängt, wurde verworfen.
+msg	Try again or discard this change.	Versuchen Sie es erneut oder verwerfen Sie diese Änderung.
+msg	This change was made while the account was removed.	Diese Änderung wurde vorgenommen, während das Konto entfernt war.
+msg	Choose whether to send or discard it.	Wählen Sie, ob Sie sie senden oder verwerfen.
+msg	It is not known whether it was sent.	Es ist nicht bekannt, ob es gesendet wurde.
+msg	Check the service. Sending again may send it twice.	Prüfen Sie den Dienst. Erneutes Senden kann es doppelt senden.
+msg	The saved record is damaged.	Der gespeicherte Eintrag ist beschädigt.
+msg	Check the contents and save again.	Prüfen Sie den Inhalt und speichern Sie erneut.
+msg	The address was refused.	Die Adresse wurde abgelehnt.
+msg	Check the address.	Prüfen Sie die Adresse.
+msg	This occurrence cannot cross a neighboring one.	Dieser Termin darf einen benachbarten nicht überschneiden.
+msg	Choose another date or time.	Wählen Sie ein anderes Datum oder eine andere Uhrzeit.
+msg	This repeat rule cannot be used at the service.	Diese Wiederholungsregel ist beim Dienst nicht möglich.
+msg	Change how it repeats.	Ändern Sie die Wiederholung.
+msg	You are not invited to this event.	Sie sind zu diesem Termin nicht eingeladen.
+msg	Check with the organizer.	Wenden Sie sich an den Organisator.
+msg	The service will not share this file.	Der Dienst gibt diese Datei nicht frei.
+msg	Check it at the service.	Prüfen Sie sie beim Dienst.
+msg	No progress for 5 minutes.	Seit 5 Minuten kein Fortschritt.
+msg	Sync will try again automatically. You can also start over.	Die Synchronisierung versucht es automatisch erneut. Sie können auch neu beginnen.
+msg	Failed repeatedly.	Wiederholt fehlgeschlagen.
+msg	This item is still in use.	Dieses Element wird noch verwendet.
+msg	Close the application using it to sync.	Schließen Sie zum Synchronisieren die Anwendung, die es verwendet.
+msg	Another person has this open.	Eine andere Person hat dies geöffnet.
+msg	Sync will continue automatically once it is closed.	Die Synchronisierung wird nach dem Schließen automatisch fortgesetzt.
+msg	This computer is out of storage.	Der Speicher dieses Computers ist voll.
+msg	Free up some space on this computer.	Schaffen Sie Platz auf diesem Computer.
+msg	The service is out of storage.	Der Speicher beim Dienst ist voll
+msg	Free up some space.	Schaffen Sie Platz.
+msg	You need to sign in again.	Sie müssen sich erneut anmelden.
+msg	Sign in.	Melden Sie sich an.
+msg	This cannot be used with this account.	Mit diesem Account nicht verwendbar
+msg	Check with your administrator.	Wenden Sie sich an Ihren Administrator.
+msg	Offline.	Offline.
+msg	Sync will continue when connected.	Die Synchronisierung wird bei Verbindung fortgesetzt.
+msg	This record was created by a newer version and cannot sync here.	Dieser Datensatz stammt von einer neueren Version und kann hier nicht synchronisiert werden.
+msg	Update the system to continue. Nothing was erased.	Aktualisieren Sie das System, um fortzufahren. Nichts wurde gelöscht.
+msg	A folder cannot be created in this location.	An diesem Ort kann kein Ordner angelegt werden.
+msg	Check Settings.	Prüfen Sie die Einstellungen.
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud ist ein Link oder eine Datei und kein Ordner, daher können die Cloud-Dateien nicht angezeigt werden.
+msg	Rename it or move it to another folder.	Benennen Sie es um oder verschieben Sie es in einen anderen Ordner.
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	Der Ordner ~/Cloud kann nicht angelegt oder geändert werden, daher können die Cloud-Dateien nicht angezeigt werden.
+msg	Check the permissions of the home folder and of ~/Cloud.	Prüfen Sie die Rechte des persönlichen Ordners und von ~/Cloud.
+msg	There are too many files, so only some are shown.	Es gibt zu viele Dateien, daher werden nur einige angezeigt.
+msg	The service is having trouble.	Der Dienst hat Probleme.
+msg	Sync will try again automatically.	Die Synchronisierung versucht es automatisch erneut.

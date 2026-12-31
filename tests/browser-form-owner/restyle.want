@@ -1,0 +1,7 @@
+TT invalid: true rgb(255, 0, 0) rgb(0, 0, 255) rgb(0, 0, 0)
+TT valued: false rgb(0, 0, 0)
+TT emptied: true rgb(255, 0, 0)
+TT input removed: false rgb(0, 0, 0)
+TT button removed: rgb(0, 0, 255)
+TT DOMParser: null 0
+TT parseHTMLUnsafe: null 0

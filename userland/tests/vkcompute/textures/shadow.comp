@@ -1,0 +1,25 @@
+#version 450
+// A depth compare (LESS) of a depth image cleared to 0.5 at references 0.25, 0.5 and 0.75, sampled and gathered.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) writeonly buffer Out { uint o[]; };
+layout(set = 0, binding = 1) uniform sampler2DShadow tex;
+uint pack(vec4 v)
+{
+	uvec4 u = uvec4(v * 255.0 + 0.5);
+	return u.r | (u.g << 8) | (u.b << 16) | (u.a << 24);
+}
+void main()
+{
+	uint i = gl_GlobalInvocationID.x;
+	if (i >= 1536u)
+		return;
+	uint n = i / 6u;
+	uint k = i % 6u;
+	vec2 uv = (vec2(float(n % 16u), float(n / 16u)) + 0.5) / 16.0;
+	float reference = 0.25 * float(k % 3u + 1u);
+	if (k < 3u)
+		o[i] = uint(textureLod(tex, vec3(uv, reference), 0.0) * 255.0 + 0.5);
+	else
+		o[i] = pack(textureGather(tex, uv, reference));
+}

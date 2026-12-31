@@ -33,8 +33,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The floats of the gradient's fragment shader's words, which follow the vertex shader's 16 bytes. */
+/*
+ * The floats of the gradient's and of the sampled picture's fragment shaders'
+ * words, which follow the vertex shader's 16 bytes; their layout takes the
+ * more.
+ */
 #define CANVAS_FILL_WORDS	16U
+#define CANVAS_TEXTURE_WORDS	20U
 
 /* The shader's kinds of gradient (canvas-gradient.frag). */
 #define CANVAS_FILL_LINEAR	0.0f
@@ -97,6 +102,9 @@ static int canvas_pool_supported(const struct paint_gpu *gpu, struct paint_canva
 static int canvas_store_fits(VkPhysicalDevice physical, VkFormat format, uint32_t width, uint32_t height);
 static VkResult canvas_pass_make(struct paint_gpu *gpu, VkAttachmentLoadOp load, VkImageLayout initial, VkRenderPass *pass);
 static VkResult canvas_pipelines_make(struct paint_gpu *gpu, struct paint_canvases *canvases);
+static VkResult canvas_pipeline_make(struct paint_gpu *gpu, struct paint_canvases *canvases, int index);
+static void canvas_pipeline_blend(int index, VkPipelineColorBlendAttachmentState *attachment);
+static int canvas_pipeline_picture(int pipeline);
 static void canvas_refuse(const struct canvas_frame *frame);
 static int canvas_find(struct paint_gpu *gpu, uint64_t lineage, size_t *index);
 static int canvas_oldest(const struct paint_gpu *gpu, uint64_t before, size_t *index);
@@ -114,12 +122,13 @@ static void canvas_quad_color(int pipeline, const struct canvas_quad *quad, floa
 static int canvas_mask_place(struct paint_canvases *canvases, const struct canvas_mask *mask, struct canvas_place *place);
 static int canvas_picture_place(struct paint_gpu *gpu, struct paint_canvases *canvases, const struct img_bitmap *picture, uint32_t *x, uint32_t *y);
 static int canvas_placed_stage(struct paint_gpu *gpu, struct paint_canvases *canvases, struct paint_canvas_job *job, const struct canvas_run *run);
-static int canvas_resident_place(struct paint_gpu *gpu, struct paint_canvases *canvases, const struct canvas_run *run, uint32_t *x, uint32_t *y);
+static int canvas_resident_place(struct paint_gpu *gpu, struct paint_canvases *canvases, const struct img_bitmap *picture, const int part[4], uint32_t *x, uint32_t *y);
 static int canvas_axis_spans(double low, double high, int first, int last, struct canvas_span *spans);
 static int canvas_instance_add(struct paint_canvases *canvases, struct paint_canvas_job *job, int pipeline, const struct canvas_fill *fill, uint32_t row, const struct paint_canvas_instance *instance);
 static int canvas_pictures_ready(struct paint_gpu *gpu, struct paint_canvases *canvases);
 static int canvas_ramp_place(struct paint_gpu *gpu, struct paint_canvases *canvases, const struct canvas_ramp *ramp, uint32_t *row);
 static void canvas_fill_words(const struct canvas_fill *fill, uint32_t row, float *words);
+static void canvas_texture_words(const struct canvas_fill *fill, uint32_t row, float *words);
 static void canvas_shelf_reset(struct paint_canvas_shelf *shelf);
 static int canvas_shelf_take(struct paint_canvas_shelf *shelf, uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
 static size_t canvas_glyphs_hash(uint64_t serial, size_t capacity);
@@ -968,39 +977,18 @@ canvas_pass_make(
 	return VK_SUCCESS;
 }
 
-/*
- * Makes the six pipelines: the mask's (over), the mask's that clears, the
- * picture's, the flat one without blending, the gradient's (over) and the
- * placed picture's (over).
- */
+/* Makes the canvas's pipeline layouts and the pipelines every canvas draws by. */
 static VkResult
 canvas_pipelines_make(
 	struct paint_gpu *gpu,
 	struct paint_canvases *canvases)
 {
-	static const VkDynamicState dynamic[] = {
-		VK_DYNAMIC_STATE_VIEWPORT,
-		VK_DYNAMIC_STATE_SCISSOR
-	};
-	VkShaderModule modules[8];
 	VkPushConstantRange push;
 	VkPushConstantRange gradient_push[2];
 	VkDescriptorSetLayout gradient_sets[2];
 	VkPipelineLayoutCreateInfo layout;
-	VkPipelineShaderStageCreateInfo stages[2];
-	VkVertexInputBindingDescription bindings[2];
-	VkVertexInputAttributeDescription attributes[5];
-	VkPipelineVertexInputStateCreateInfo input;
-	VkPipelineInputAssemblyStateCreateInfo assembly;
-	VkPipelineViewportStateCreateInfo viewport;
-	VkPipelineRasterizationStateCreateInfo raster;
-	VkPipelineMultisampleStateCreateInfo multisample;
-	VkPipelineColorBlendAttachmentState attachment;
-	VkPipelineColorBlendStateCreateInfo blend;
-	VkPipelineDynamicStateCreateInfo dynamic_state;
-	VkGraphicsPipelineCreateInfo pipeline;
-	uint32_t index;
 	VkResult error;
+	int index;
 
 	/* The layout: one set (the renderer's, a sampled image) and the vertex shader's 16 bytes. */
 	memset(&push, 0, sizeof(push));
@@ -1017,14 +1005,17 @@ canvas_pipelines_make(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The gradient's layout: the masks' and the pictures' sets, and the fragment shader's words after those 16 bytes. */
+	/*
+	 * The gradient's layout, the sampled picture's too: the masks' and the pictures' (or the placed pictures') sets, and
+	 * the fragment shader's words after those 16 bytes.
+	 */
 	gradient_sets[0] = gpu->set_layout;
 	gradient_sets[1] = gpu->set_layout;
 	gradient_push[0] = push;
 	memset(&gradient_push[1], 0, sizeof(gradient_push[1]));
 	gradient_push[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 	gradient_push[1].offset = 4U * (uint32_t)sizeof(float);
-	gradient_push[1].size = CANVAS_FILL_WORDS * (uint32_t)sizeof(float);
+	gradient_push[1].size = CANVAS_TEXTURE_WORDS * (uint32_t)sizeof(float);
 	layout.setLayoutCount = 2U;
 	layout.pSetLayouts = gradient_sets;
 	layout.pushConstantRangeCount = 2U;
@@ -1033,6 +1024,50 @@ canvas_pipelines_make(
 	error = vkCreatePipelineLayout(gpu->device, &layout, NULL, &canvases->gradient_layout);
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* The pipelines every canvas may draw by; a mode's picture's are made when first drawn. */
+	for (index = 0; index < CANVAS_PIPELINE_ATOP; index++) {
+		error = canvas_pipeline_make(gpu, canvases, index);
+		if (error != VK_SUCCESS)
+			return error;
+	}
+
+	/* Succeeded: the pipelines. */
+	return VK_SUCCESS;
+}
+
+/* Makes one of the canvas's pipelines from its two shaders. */
+static VkResult
+canvas_pipeline_make(
+	struct paint_gpu *gpu,
+	struct paint_canvases *canvases,
+	int index)
+{
+	static const VkDynamicState dynamic[] = {
+		VK_DYNAMIC_STATE_VIEWPORT,
+		VK_DYNAMIC_STATE_SCISSOR
+	};
+	const uint32_t *vertex_code;
+	const uint32_t *fragment_code;
+	size_t vertex_size;
+	size_t fragment_size;
+	VkShaderModule modules[2];
+	VkPipelineShaderStageCreateInfo stages[2];
+	VkVertexInputBindingDescription bindings[2];
+	VkVertexInputAttributeDescription attributes[5];
+	VkPipelineVertexInputStateCreateInfo input;
+	VkPipelineInputAssemblyStateCreateInfo assembly;
+	VkPipelineViewportStateCreateInfo viewport;
+	VkPipelineRasterizationStateCreateInfo raster;
+	VkPipelineMultisampleStateCreateInfo multisample;
+	VkPipelineColorBlendAttachmentState attachment;
+	VkPipelineColorBlendStateCreateInfo blend;
+	VkPipelineDynamicStateCreateInfo dynamic_state;
+	VkGraphicsPipelineCreateInfo pipeline;
+	uint32_t location;
+	uint32_t at;
+	VkResult error;
+	int picture;
 
 	/* Two bindings: a vertex's corner and an instance's quad. */
 	memset(bindings, 0, sizeof(bindings));
@@ -1046,11 +1081,11 @@ canvas_pipelines_make(
 	/* The corner at location 0, and the rectangle, texel, color and part at 1 to 4. */
 	memset(attributes, 0, sizeof(attributes));
 	attributes[0].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-	for (index = 1U; index < 5U; index++) {
-		attributes[index].location = index;
-		attributes[index].binding = 1U;
-		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-		attributes[index].offset = (index - 1U) * 4U * (uint32_t)sizeof(float);
+	for (location = 1U; location < 5U; location++) {
+		attributes[location].location = location;
+		attributes[location].binding = 1U;
+		attributes[location].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+		attributes[location].offset = (location - 1U) * 4U * (uint32_t)sizeof(float);
 	}
 	memset(&input, 0, sizeof(input));
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -1085,25 +1120,42 @@ canvas_pipelines_make(
 	dynamic_state.dynamicStateCount = 2U;
 	dynamic_state.pDynamicStates = dynamic;
 
-	/* The shader modules: the vertex one, the three fragment ones, and the gradient's and the placed picture's pairs. */
-	memset(modules, 0, sizeof(modules));
-	error = paint_gpu_module(gpu, paint_canvas_vert, sizeof(paint_canvas_vert), &modules[0]);
-	if (error == VK_SUCCESS)
-		error = paint_gpu_module(gpu, paint_canvas_mask_frag, sizeof(paint_canvas_mask_frag), &modules[1]);
-	if (error == VK_SUCCESS)
-		error = paint_gpu_module(gpu, paint_canvas_picture_frag, sizeof(paint_canvas_picture_frag), &modules[2]);
-	if (error == VK_SUCCESS)
-		error = paint_gpu_module(gpu, paint_flat_frag, sizeof(paint_flat_frag), &modules[3]);
-	if (error == VK_SUCCESS)
-		error = paint_gpu_module(gpu, paint_canvas_gradient_vert, sizeof(paint_canvas_gradient_vert), &modules[4]);
-	if (error == VK_SUCCESS)
-		error = paint_gpu_module(gpu, paint_canvas_gradient_frag, sizeof(paint_canvas_gradient_frag), &modules[5]);
-	if (error == VK_SUCCESS)
-		error = paint_gpu_module(gpu, paint_canvas_image_vert, sizeof(paint_canvas_image_vert), &modules[6]);
-	if (error == VK_SUCCESS)
-		error = paint_gpu_module(gpu, paint_canvas_image_frag, sizeof(paint_canvas_image_frag), &modules[7]);
+	/* The pipeline's shaders: the mask's, unless its kind has its own. */
+	vertex_code = paint_canvas_vert;
+	vertex_size = sizeof(paint_canvas_vert);
+	fragment_code = paint_canvas_mask_frag;
+	fragment_size = sizeof(paint_canvas_mask_frag);
+	picture = canvas_pipeline_picture(index);
+	if (picture) {
+		fragment_code = paint_canvas_picture_frag;
+		fragment_size = sizeof(paint_canvas_picture_frag);
+	} else if (index == CANVAS_PIPELINE_FLAT) {
+		fragment_code = paint_flat_frag;
+		fragment_size = sizeof(paint_flat_frag);
+	} else if (index == CANVAS_PIPELINE_GRADIENT) {
+		vertex_code = paint_canvas_gradient_vert;
+		vertex_size = sizeof(paint_canvas_gradient_vert);
+		fragment_code = paint_canvas_gradient_frag;
+		fragment_size = sizeof(paint_canvas_gradient_frag);
+	} else if (index == CANVAS_PIPELINE_TEXTURE) {
+		vertex_code = paint_canvas_gradient_vert;
+		vertex_size = sizeof(paint_canvas_gradient_vert);
+		fragment_code = paint_canvas_texture_frag;
+		fragment_size = sizeof(paint_canvas_texture_frag);
+	} else if (index == CANVAS_PIPELINE_IMAGE) {
+		vertex_code = paint_canvas_image_vert;
+		vertex_size = sizeof(paint_canvas_image_vert);
+		fragment_code = paint_canvas_image_frag;
+		fragment_size = sizeof(paint_canvas_image_frag);
+	}
 
-	/* The stages, the fragment one set for each pipeline below. */
+	/* The two modules. */
+	memset(modules, 0, sizeof(modules));
+	error = paint_gpu_module(gpu, vertex_code, vertex_size, &modules[0]);
+	if (error == VK_SUCCESS)
+		error = paint_gpu_module(gpu, fragment_code, fragment_size, &modules[1]);
+
+	/* The stages, and the pipeline over them. */
 	memset(stages, 0, sizeof(stages));
 	stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 	stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -1111,6 +1163,7 @@ canvas_pipelines_make(
 	stages[0].pName = "main";
 	stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 	stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+	stages[1].module = modules[1];
 	stages[1].pName = "main";
 	memset(&pipeline, 0, sizeof(pipeline));
 	pipeline.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -1124,55 +1177,91 @@ canvas_pipelines_make(
 	pipeline.pColorBlendState = &blend;
 	pipeline.pDynamicState = &dynamic_state;
 	pipeline.renderPass = canvases->pass_clear;
-
-	/* Each pipeline: the mask, picture, gradient and placed picture ones over, the clear one takes away, the flat one writes. */
-	for (index = 0; error == VK_SUCCESS && index < CANVAS_PIPELINES; index++) {
-		memset(&attachment, 0, sizeof(attachment));
-		attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-		    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-		attachment.blendEnable = VK_TRUE;
-		attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-		attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-		attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-		attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-		attachment.colorBlendOp = VK_BLEND_OP_ADD;
-		attachment.alphaBlendOp = VK_BLEND_OP_ADD;
-		stages[0].module = modules[0];
-		stages[1].module = modules[1];
-		pipeline.layout = canvases->layout;
-		if (index == CANVAS_PIPELINE_GRADIENT) {
-			stages[0].module = modules[4];
-			stages[1].module = modules[5];
-			pipeline.layout = canvases->gradient_layout;
-		} else if (index == CANVAS_PIPELINE_IMAGE) {
-			stages[0].module = modules[6];
-			stages[1].module = modules[7];
-		} else if (index == CANVAS_PIPELINE_CLEAR) {
-			attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
-			attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-		} else if (index == CANVAS_PIPELINE_PICTURE) {
-			stages[1].module = modules[2];
-		} else if (index == CANVAS_PIPELINE_FLAT) {
-			attachment.blendEnable = VK_FALSE;
-			stages[1].module = modules[3];
-		}
+	pipeline.layout = canvases->layout;
+	if (index == CANVAS_PIPELINE_GRADIENT || index == CANVAS_PIPELINE_TEXTURE)
+		pipeline.layout = canvases->gradient_layout;
+	canvas_pipeline_blend(index, &attachment);
+	if (error == VK_SUCCESS) {
 		gpu->operation = "vkCreateGraphicsPipelines";
 		error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &canvases->pipelines[index]);
 		if (error != VK_SUCCESS)
 			canvases->pipelines[index] = VK_NULL_HANDLE;
 	}
 
-	/* The modules are not needed once the pipelines are made. */
-	for (index = 0; index < 8U; index++) {
-		if (modules[index] != VK_NULL_HANDLE)
-			vkDestroyShaderModule(gpu->device, modules[index], NULL);
+	/* The modules are not needed once the pipeline is made. */
+	for (at = 0; at < 2U; at++) {
+		if (modules[at] != VK_NULL_HANDLE)
+			vkDestroyShaderModule(gpu->device, modules[at], NULL);
 	}
 	if (error != VK_SUCCESS)
 		return error;
-	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, CANVAS_PIPELINES);
+	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 
-	/* Succeeded: the pipelines. */
+	/* Succeeded: the pipeline. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Gives a pipeline's blend: over (premultiplied), the clear taking away, the
+ * flat one writing, and a mode's picture by the factors of its mode, the same
+ * for the color and the alpha.
+ */
+static void
+canvas_pipeline_blend(
+	int index,
+	VkPipelineColorBlendAttachmentState *attachment)
+{
+	VkBlendFactor source;
+	VkBlendFactor destination;
+
+	/* Over, unless the pipeline's kind says otherwise. */
+	source = VK_BLEND_FACTOR_ONE;
+	destination = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	switch (index) {
+	case CANVAS_PIPELINE_CLEAR:
+		source = VK_BLEND_FACTOR_ZERO;
+		break;
+	case CANVAS_PIPELINE_ATOP:
+		source = VK_BLEND_FACTOR_DST_ALPHA;
+		break;
+	case CANVAS_PIPELINE_UNDER:
+		source = VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+		destination = VK_BLEND_FACTOR_ONE;
+		break;
+	case CANVAS_PIPELINE_OUT:
+		source = VK_BLEND_FACTOR_ZERO;
+		break;
+	case CANVAS_PIPELINE_LIGHTER:
+		destination = VK_BLEND_FACTOR_ONE;
+		break;
+	case CANVAS_PIPELINE_XOR:
+		source = VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+		break;
+	default:
+		break;
+	}
+
+	/* The flat one writes without blending. */
+	memset(attachment, 0, sizeof(*attachment));
+	attachment->colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+	    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+	attachment->blendEnable = VK_TRUE;
+	if (index == CANVAS_PIPELINE_FLAT)
+		attachment->blendEnable = VK_FALSE;
+	attachment->srcColorBlendFactor = source;
+	attachment->srcAlphaBlendFactor = source;
+	attachment->dstColorBlendFactor = destination;
+	attachment->dstAlphaBlendFactor = destination;
+	attachment->colorBlendOp = VK_BLEND_OP_ADD;
+	attachment->alphaBlendOp = VK_BLEND_OP_ADD;
+}
+
+/* Tells whether a pipeline draws a picture's texels: over, or by a mode. */
+static int
+canvas_pipeline_picture(
+	int pipeline)
+{
+	return pipeline == CANVAS_PIPELINE_PICTURE || pipeline >= CANVAS_PIPELINE_ATOP;
 }
 
 /* Refuses a canvas's frame: the canvas is drawn by the CPU, and keeps to its pixels. */
@@ -1634,11 +1723,15 @@ canvas_run_stage(
 	uint32_t sheet_x;
 	uint32_t sheet_y;
 	uint32_t ramp_row;
+	uint32_t part_x;
+	uint32_t part_y;
 	size_t index;
 	int pipeline;
 	int state;
 	int added;
 	int placed;
+	int picture;
+	VkResult error;
 
 	/* A placed picture's parts are sampled from their place, split where its edges cover pixels in part. */
 	if (run->placed) {
@@ -1657,10 +1750,18 @@ canvas_run_stage(
 
 	/* A gradient's ramp goes into its row once. */
 	ramp_row = 0U;
-	if (run->fill != NULL) {
+	if (run->fill != NULL && run->fill->ramp != NULL) {
 		placed = canvas_ramp_place(gpu, canvases, run->fill->ramp, &ramp_row);
 		if (!placed)
 			return CANVAS_REFUSED;
+	}
+
+	/* A sampled picture's part goes into the placed pictures' place once; its draws carry where (16 bits each). */
+	if (run->fill != NULL && run->fill->ramp == NULL) {
+		state = canvas_resident_place(gpu, canvases, &run->fill->picture, run->fill->sampling.part, &part_x, &part_y);
+		if (state != CANVAS_STAGED)
+			return state;
+		ramp_row = part_x + part_y * 65536U;
 	}
 
 	/* An instance for each quad. */
@@ -1669,6 +1770,11 @@ canvas_run_stage(
 	for (index = 0; index < run->count; index++) {
 		quad = &quads[index];
 		pipeline = canvas_quad_pipeline(run, quad);
+		if (canvases->pipelines[pipeline] == VK_NULL_HANDLE) {
+			error = canvas_pipeline_make(gpu, canvases, pipeline);
+			if (error != VK_SUCCESS)
+				return CANVAS_REFUSED;
+		}
 		memset(&instance, 0, sizeof(instance));
 		instance.rect[0] = (float)quad->left;
 		instance.rect[1] = (float)quad->top;
@@ -1677,7 +1783,8 @@ canvas_run_stage(
 		canvas_quad_color(pipeline, quad, instance.color);
 
 		/* The texels: of the picture, of the mask, or the one texel of 1 at the glyphs' first place. */
-		if (pipeline == CANVAS_PIPELINE_PICTURE) {
+		picture = canvas_pipeline_picture(pipeline);
+		if (picture) {
 			instance.texel[0] = (float)((int)sheet_x + quad->left - run->picture_x);
 			instance.texel[1] = (float)((int)sheet_y + quad->top - run->picture_y);
 			instance.texel[2] = 1.0f;
@@ -1710,11 +1817,27 @@ canvas_quad_pipeline(
 {
 	int64_t area;
 
-	/* A gradient's run, a picture's, or a clearing one. */
-	if (run->fill != NULL)
+	/* A gradient's run, a sampled picture's, a picture's (over or by its mode), or a clearing one. */
+	if (run->fill != NULL && run->fill->ramp != NULL)
 		return CANVAS_PIPELINE_GRADIENT;
-	if (run->picture.hold != NULL)
-		return CANVAS_PIPELINE_PICTURE;
+	if (run->fill != NULL)
+		return CANVAS_PIPELINE_TEXTURE;
+	if (run->picture.hold != NULL) {
+		switch (run->kind) {
+		case CANVAS_RUN_ATOP:
+			return CANVAS_PIPELINE_ATOP;
+		case CANVAS_RUN_UNDER:
+			return CANVAS_PIPELINE_UNDER;
+		case CANVAS_RUN_OUT:
+			return CANVAS_PIPELINE_OUT;
+		case CANVAS_RUN_LIGHTER:
+			return CANVAS_PIPELINE_LIGHTER;
+		case CANVAS_RUN_XOR:
+			return CANVAS_PIPELINE_XOR;
+		default:
+			return CANVAS_PIPELINE_PICTURE;
+		}
+	}
 	if (run->kind == CANVAS_RUN_CLEAR)
 		return CANVAS_PIPELINE_CLEAR;
 
@@ -1728,8 +1851,8 @@ canvas_quad_pipeline(
 /*
  * The color of a quad's instance: premultiplied by the alpha the CPU would
  * paint it with (the coverage rounded into it as canvas_paint_pixel does), the
- * coverage alone for a clear, a picture and a gradient, and as it is for a
- * flat one.
+ * coverage alone for a clear, a picture, a gradient and a sampled picture, and
+ * as it is for a flat one.
  */
 static void
 canvas_quad_color(
@@ -1740,9 +1863,14 @@ canvas_quad_color(
 	unsigned alpha;
 	unsigned scaled;
 	float part;
+	int picture;
 
-	/* A clear takes away by its coverage, a picture's texels and a gradient's are scaled by it. */
-	if (pipeline == CANVAS_PIPELINE_CLEAR || pipeline == CANVAS_PIPELINE_PICTURE || pipeline == CANVAS_PIPELINE_GRADIENT) {
+	/* A clear takes away by its coverage, a picture's texels, a gradient's and a sampled picture's are scaled by it. */
+	picture = canvas_pipeline_picture(pipeline);
+	if (picture ||
+	    pipeline == CANVAS_PIPELINE_CLEAR ||
+	    pipeline == CANVAS_PIPELINE_GRADIENT ||
+	    pipeline == CANVAS_PIPELINE_TEXTURE) {
 		color[0] = 0.0f;
 		color[1] = 0.0f;
 		color[2] = 0.0f;
@@ -1876,7 +2004,7 @@ canvas_placed_stage(
 	int added;
 
 	/* The picture's part. */
-	state = canvas_resident_place(gpu, canvases, run, &x, &y);
+	state = canvas_resident_place(gpu, canvases, &run->picture, run->placement.source, &x, &y);
 	if (state != CANVAS_STAGED)
 		return state;
 
@@ -1929,18 +2057,19 @@ canvas_placed_stage(
 }
 
 /*
- * Gives where the part of a placed picture's run is in the placed pictures'
- * place: found by its key, or copied there premultiplied.
+ * Gives where a part (left, top, right, bottom) of a picture a run samples is
+ * in the placed pictures' place: found by its key, or copied there
+ * premultiplied.
  */
 static int
 canvas_resident_place(
 	struct paint_gpu *gpu,
 	struct paint_canvases *canvases,
-	const struct canvas_run *run,
+	const struct img_bitmap *picture,
+	const int part[4],
 	uint32_t *x,
 	uint32_t *y)
 {
-	const struct img_bitmap *picture;
 	const struct canvas_key_slot *slot;
 	struct paint_canvas_store *store;
 	struct canvas_key key;
@@ -1952,12 +2081,11 @@ canvas_resident_place(
 	int error;
 
 	/* A part placed before stays where it is. */
-	picture = &run->picture;
 	memset(&key, 0, sizeof(key));
 	key.serial = picture->serial;
 	key.width = picture->width;
 	key.height = picture->height;
-	memcpy(key.part, run->placement.source, sizeof(key.part));
+	memcpy(key.part, part, sizeof(key.part));
 	slot = canvas_keys_find(&canvases->resident_keys, &key);
 	if (slot != NULL) {
 		*x = slot->x;
@@ -2223,6 +2351,71 @@ canvas_fill_words(
 	words[8] = (float)(((double)matrix->a * dx + (double)matrix->b * dy) / length_squared);
 	words[9] = (float)(((double)matrix->c * dx + (double)matrix->d * dy) / length_squared);
 	words[10] = (float)((((double)matrix->e - (double)gradient->start.x) * dx + ((double)matrix->f - (double)gradient->start.y) * dy) / length_squared);
+}
+
+/*
+ * The sampled picture fragment shader's words for a fill whose part is at the
+ * place row holds, x in its low 16 bits and y above (canvas-texture.frag): the
+ * matrix from the pixel's centre into the part, the global alpha and whether
+ * it is smoothed, where the part is and its size, which directions repeat and
+ * the place's size.
+ */
+static void
+canvas_texture_words(
+	const struct canvas_fill *fill,
+	uint32_t row,
+	float *words)
+{
+	const struct canvas_sampling *sampling;
+	const struct vec_matrix *matrix;
+	double left;
+	double top;
+
+	/* The matrix into the part's pixels. */
+	sampling = &fill->sampling;
+	matrix = &sampling->inverse;
+	words[0] = matrix->a;
+	words[1] = matrix->c;
+	words[2] = matrix->e - (float)sampling->part[0];
+	words[3] = (float)fill->alpha;
+	words[4] = matrix->b;
+	words[5] = matrix->d;
+	words[6] = matrix->f - (float)sampling->part[1];
+	words[7] = sampling->smooth ? 1.0f : 0.0f;
+
+	/* The part's place and size. */
+	words[8] = (float)(row & 0xffffU);
+	words[9] = (float)(row >> 16);
+	words[10] = (float)(sampling->part[2] - sampling->part[0]);
+	words[11] = (float)(sampling->part[3] - sampling->part[1]);
+
+	/* The directions that repeat, and the place's texels; a pattern's points are not kept on a rectangle. */
+	words[12] = sampling->repeat_x ? 1.0f : 0.0f;
+	words[13] = sampling->repeat_y ? 1.0f : 0.0f;
+	words[14] = 1.0f / (float)PAINT_GPU_CANVAS_RESIDENT_SIDE;
+	words[15] = 1.0f / (float)PAINT_GPU_CANVAS_RESIDENT_SIDE;
+	words[16] = -1.0e9f;
+	words[17] = -1.0e9f;
+	words[18] = 1.0e9f;
+	words[19] = 1.0e9f;
+	if (!sampling->held)
+		return;
+
+	/* A picture drawn in a rectangle: the matrix goes on into the picture, its edge pixels held, the points kept on the rectangle. */
+	left = sampling->sx - (double)sampling->part[0];
+	top = sampling->sy - (double)sampling->part[1];
+	words[0] = (float)((double)matrix->a / sampling->scale_x);
+	words[1] = (float)((double)matrix->c / sampling->scale_x);
+	words[2] = (float)(((double)matrix->e - sampling->dx) / sampling->scale_x + left);
+	words[4] = (float)((double)matrix->b / sampling->scale_y);
+	words[5] = (float)((double)matrix->d / sampling->scale_y);
+	words[6] = (float)(((double)matrix->f - sampling->dy) / sampling->scale_y + top);
+	words[12] = -1.0f;
+	words[13] = -1.0f;
+	words[16] = (float)((sampling->limits[0] - sampling->dx) / sampling->scale_x + left);
+	words[17] = (float)((sampling->limits[1] - sampling->dy) / sampling->scale_y + top);
+	words[18] = (float)((sampling->limits[2] - sampling->dx) / sampling->scale_x + left);
+	words[19] = (float)((sampling->limits[3] - sampling->dy) / sampling->scale_y + top);
 }
 
 /* Adds an instance to a job, in its last draw when that draws the same way; 0 without memory. */
@@ -2771,8 +2964,11 @@ canvas_job_record(
 	VkDescriptorSet bound;
 	uint32_t ground;
 	float size[4];
-	float words[CANVAS_FILL_WORDS];
+	float words[CANVAS_TEXTURE_WORDS];
+	VkDescriptorSet second;
+	uint32_t length;
 	size_t index;
+	int picture;
 
 	/* The ground premultiplied as the pictures' texels are. */
 	texture = wb_vector_at(&gpu->textures->table, job->texture);
@@ -2819,7 +3015,8 @@ canvas_job_record(
 		draw = wb_vector_at(&canvases->draws, job->draw_first + index);
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, canvases->pipelines[draw->pipeline]);
 		store = &canvases->masks;
-		if (draw->pipeline == CANVAS_PIPELINE_PICTURE)
+		picture = canvas_pipeline_picture(draw->pipeline);
+		if (picture)
 			store = &canvases->pictures;
 		if (draw->pipeline == CANVAS_PIPELINE_IMAGE)
 			store = &canvases->residents;
@@ -2829,14 +3026,25 @@ canvas_job_record(
 		size[2] = 1.0f / (float)store->width;
 		size[3] = 1.0f / (float)store->height;
 
-		/* A gradient's reads the masks and the ramps, by a layout of its own, whose words the others' do not keep. */
-		if (draw->pipeline == CANVAS_PIPELINE_GRADIENT) {
+		/*
+		 * A gradient's reads the masks and the ramps, a sampled picture's the masks and the placed pictures, by a layout
+		 * of their own, whose words the others' do not keep.
+		 */
+		if (draw->pipeline == CANVAS_PIPELINE_GRADIENT || draw->pipeline == CANVAS_PIPELINE_TEXTURE) {
+			if (draw->pipeline == CANVAS_PIPELINE_GRADIENT) {
+				second = canvases->pictures.set;
+				length = CANVAS_FILL_WORDS * (uint32_t)sizeof(float);
+				canvas_fill_words(draw->fill, draw->row, words);
+			} else {
+				second = canvases->residents.set;
+				length = CANVAS_TEXTURE_WORDS * (uint32_t)sizeof(float);
+				canvas_texture_words(draw->fill, draw->row, words);
+			}
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, canvases->gradient_layout, 0U, 1U, &set, 0U, NULL);
-			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, canvases->gradient_layout, 1U, 1U, &canvases->pictures.set, 0U, NULL);
+			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, canvases->gradient_layout, 1U, 1U, &second, 0U, NULL);
 			bound = VK_NULL_HANDLE;
-			canvas_fill_words(draw->fill, draw->row, words);
 			vkCmdPushConstants(commands, canvases->gradient_layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(size), size);
-			vkCmdPushConstants(commands, canvases->gradient_layout, VK_SHADER_STAGE_FRAGMENT_BIT, (uint32_t)sizeof(size), sizeof(words), words);
+			vkCmdPushConstants(commands, canvases->gradient_layout, VK_SHADER_STAGE_FRAGMENT_BIT, (uint32_t)sizeof(size), length, words);
 			vkCmdDraw(commands, CANVAS_CORNERS, (uint32_t)draw->count, 0U, (uint32_t)draw->first);
 			continue;
 		}

@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- HTMLMediaElement, HTMLVideoElement, TimeRanges, MediaError, TextTrackList and Audio().
+  // ---- HTMLMediaElement, HTMLVideoElement, TimeRanges, MediaError and Audio().  The text tracks are text-track.js's.
   // The element's state is the host's (the page's media): mediaState reads it, mediaCall asks for a play, a seek, a load, a rate, the volume;
   // the host's news (events to queue, play() promises to settle) comes to one hook, which only queues work behind a timer of this window.
   var MEDIA_STATE = 0, MEDIA_PLAY = 1, MEDIA_PAUSE = 2, MEDIA_SEEK = 3, MEDIA_LOAD = 4, MEDIA_RATE = 5, MEDIA_DEFAULT_RATE = 6;
-  var MEDIA_VOLUME = 7, MEDIA_MUTED = 8, MEDIA_PRESERVES_PITCH = 9;
+  var MEDIA_VOLUME = 7, MEDIA_MUTED = 8, MEDIA_PRESERVES_PITCH = 9, MEDIA_CUE_AT = 10, MEDIA_FRAMES = 11;
   var MEDIA_BUFFERED = 0, MEDIA_SEEKABLE = 1, MEDIA_PLAYED = 2;
   var mediaPost = function (fn) { SET_TIMEOUT(fn, 0); };
   var mediaEvent = g.Event;
@@ -22,7 +22,6 @@
   var mediaDetach = null;
   var mediaRangesToken = {};
   var mediaErrorToken = {};
-  var mediaTracksToken = {};
   var mediaQualityToken = {};
   var mediaCapabilitiesToken = {};
   var mediaStart = Date.now();
@@ -34,6 +33,9 @@
     var list, object;
     try {
       if (what === 1) {
+        // The cues are looked at first, so that their events come before what the page's listeners do at this one.
+        cueMediaEvent(element, text);
+        syncTracksSoon(element);
         list = function () { EVENT_TARGET_DISPATCH(element, new mediaEvent(text)); };
         if (mediaHeld !== null) mediaHeld.push(list);
         else mediaPost(list);
@@ -61,9 +63,72 @@
         if (mediaDetach) mediaDetach(element);
         return 0;
       }
+      if (what === 5) {
+        marchCues(element, true);
+        return 0;
+      }
+      if (what === 6) {
+        syncTracksSoon(element);
+        return 0;
+      }
     } catch (e) {
     }
     return 0;
+  });
+  // requestVideoFrameCallback: each video's callbacks and the picture they were last called for.  A video that waits for one is held
+  // until its callbacks ran or were cancelled.
+  var videoFrames = new SAFE_WEAK_MAP(), videoFramesWaiting = new SAFE_SET();
+  var VIDEO_REPORT = g.reportError,
+      VIDEO_LOCAL_NAME = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'localName').get);
+  // The video a member is called on (a TypeError for anything else).
+  function videoReceiver(value) {
+    var video = false;
+    try { video = VIDEO_LOCAL_NAME(value) === 'video' && native.mediaState(value) !== undefined; } catch (e) { }
+    if (!video) throw new TypeError('Illegal invocation');
+    return value;
+  }
+  function videoFramesOf(element) {
+    var frames = WEAK_MAP_GET(videoFrames, element);
+    if (frames === undefined) {
+      frames = { __proto__: null, list: nodeArray(), running: null, next: 1, presented: 0, seen: 0 };
+      WEAK_MAP_SET(videoFrames, element, frames);
+    }
+    return frames;
+  }
+  // A video whose callbacks are all gone waits no more.
+  function videoFramesSettle(element, frames) {
+    if (frames.list.length !== 0 || !SET_HAS(videoFramesWaiting, element)) return;
+    SET_DELETE(videoFramesWaiting, element);
+    native.mediaCall(element, MEDIA_FRAMES, 0);
+  }
+  // Calls the callbacks a video waits with when the host saw a picture it was not called for; those asked for from inside wait for
+  // the next one.  The state: 14 width, 15 height, 18 the picture's number, 19 its media time, 20 when it was seen.
+  function videoFramesRun(element, now) {
+    var frames = WEAK_MAP_GET(videoFrames, element), state = native.mediaState(element), running, i, metadata;
+    if (state[18] === 0 || (state[18] === frames.presented && state[20] === frames.seen)) return;
+    frames.presented = state[18];
+    frames.seen = state[20];
+    running = frames.list;
+    frames.list = nodeArray();
+    frames.running = running;
+    for (i = 0; i < running.length; i++) {
+      if (running[i].callback === null) continue;
+      metadata = { presentationTime: state[20], expectedDisplayTime: now, width: state[14], height: state[15], mediaTime: state[19],
+        presentedFrames: state[18], processingDuration: 0 };
+      try {
+        // As an IDL callback given no this value: undefined.
+        REFLECT_APPLY(running[i].callback, undefined, [now, metadata]);
+      } catch (e) {
+        REFLECT_APPLY(VIDEO_REPORT, g, [e]);
+      }
+    }
+    frames.running = null;
+    videoFramesSettle(element, frames);
+  }
+  native.setVideoFrameHook(function (now) {
+    var elements = nodeArray(), i;
+    SET_FOR_EACH(videoFramesWaiting, function (element) { elements[elements.length] = element; });
+    for (i = 0; i < elements.length; i++) videoFramesRun(elements[i], now);
   });
   function mediaAccessor(P, name, get, set) {
     OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true });
@@ -118,20 +183,6 @@
   });
   tag(MediaError, 'MediaError');
   def(g, 'MediaError', MediaError);
-  class TextTrackList extends EventTarget {
-    constructor(token = undefined) {
-      if (token !== mediaTracksToken) throw new TypeError('Illegal constructor');
-      super();
-      this.onchange = null;
-      this.onaddtrack = null;
-      this.onremovetrack = null;
-    }
-    get length() { return 0; }
-    getTrackById(id) { return null; }
-  }
-  tag(TextTrackList, 'TextTrackList');
-  OBJECT_DEFINE_PROPERTY(TextTrackList.prototype, Symbol.iterator, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });
-  def(g, 'TextTrackList', TextTrackList);
   // The counts of a video's pictures since its load (the host's: decoded and dropped, over every engine of the load).
   function VideoPlaybackQuality(token = undefined, time, total, dropped) {
     if (token !== mediaQualityToken) throw new TypeError('Illegal constructor');
@@ -153,8 +204,9 @@
       function () { var o = mediaSrcObjects.get(this); return o === undefined ? null : o; },
       function (value) {
         if (value === undefined) value = null;
-        if (value !== null && typeof value !== 'object' && typeof value !== 'function') {
-          throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type 'MediaStream or MediaSource or Blob'.");
+        // A Blob is not one: a page that tries it takes an object URL of the Blob when this throws.
+        if (value !== null && !(g.MediaSource && value instanceof g.MediaSource)) {
+          throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or MediaStream)'.");
         }
         if (value === null) mediaSrcObjects.delete(this); else mediaSrcObjects.set(this, value);
         native.mediaCall(this, MEDIA_LOAD, value === null ? 0 : 1);
@@ -223,11 +275,6 @@
       mediaErrors.set(this, current);
       return current.object;
     });
-    mediaAccessor(P, 'textTracks', function () {
-      var list = mediaTextTracks.get(this);
-      if (!list) { list = new TextTrackList(mediaTracksToken); mediaTextTracks.set(this, list); }
-      return list;
-    });
     mediaMethod(P, 'load', function load() { native.mediaCall(this, MEDIA_LOAD, -1); });
     mediaMethod(P, 'pause', function pause() { native.mediaCall(this, MEDIA_PAUSE, 0); });
     mediaMethod(P, 'fastSeek', function fastSeek(time) { native.mediaCall(this, MEDIA_SEEK, mediaDouble(time, 'HTMLMediaElement', 'fastSeek')); });
@@ -253,6 +300,37 @@
     mediaMethod(V, 'getVideoPlaybackQuality', function getVideoPlaybackQuality() {
       var state = mediaState(this);
       return new VideoPlaybackQuality(mediaQualityToken, PERFORMANCE_NOW ? PERFORMANCE_NOW() : Date.now() - mediaStart, state[16], state[17]);
+    });
+    mediaMethod(V, 'requestVideoFrameCallback', function requestVideoFrameCallback(callback) {
+      var element = videoReceiver(this), frames, state, handle;
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': 1 argument required, but only 0 present.");
+      if (typeof callback !== 'function') throw new TypeError("Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': parameter 1 is not of type 'Function'.");
+      frames = videoFramesOf(element);
+      // The picture shown when it begins to wait is not a new one.
+      if (!SET_HAS(videoFramesWaiting, element)) {
+        native.mediaCall(element, MEDIA_FRAMES, 1);
+        state = native.mediaState(element);
+        frames.presented = state[18];
+        frames.seen = state[20];
+        SET_ADD(videoFramesWaiting, element);
+      }
+      handle = frames.next++;
+      frames.list[frames.list.length] = { __proto__: null, handle: handle, callback: callback };
+      return handle;
+    });
+    mediaMethod(V, 'cancelVideoFrameCallback', function cancelVideoFrameCallback(handle) {
+      var element = videoReceiver(this), frames, i;
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'cancelVideoFrameCallback' on 'HTMLVideoElement': 1 argument required, but only 0 present.");
+      handle = handle >>> 0;
+      frames = WEAK_MAP_GET(videoFrames, element);
+      if (frames === undefined) return;
+      for (i = frames.list.length - 1; i >= 0; i--) if (frames.list[i].handle === handle) ARRAY_SPLICE(frames.list, i, 1);
+      // Also one taken to be called and not called yet.
+      if (frames.running !== null) {
+        for (i = 0; i < frames.running.length; i++) if (frames.running[i].handle === handle) frames.running[i].callback = null;
+      } else {
+        videoFramesSettle(element, frames);
+      }
     });
     mediaAccessor(V, 'poster', function () { return mediaResolve(this, 'poster'); }, function (value) { this.setAttribute('poster', String(value)); });
     mediaReflectBool(V, 'playsInline', 'playsinline');

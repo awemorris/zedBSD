@@ -20,6 +20,7 @@
  * take as packages, are answered here from these records.
  */
 
+#include "report.h"
 #include "sysinst.h"
 #include "../../desktop/installer/admin/index.h"
 #include "../../desktop/installer/admin/payload.h"
@@ -32,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <syslog.h>
@@ -49,7 +51,6 @@
 #define BASE_STAGE_TREE_REL	"var/db/sysinst/work/stage/tree"
 #define BASE_STAGE_KERNEL_REL	"var/db/sysinst/work/stage/vmunix"
 #define BASE_STAGE_LOADER_REL	"var/db/sysinst/work/stage/BOOTX64.EFI"
-#define BASE_STAGE_LOGO_REL	"var/db/sysinst/work/stage/logo.ppm"
 #define BASE_JOURNAL_REL	"var/db/sysinst/work/journal"
 
 /*
@@ -67,6 +68,10 @@
 #define BASE_LOADER_NEW			"BOOTX64.NEW"
 #define BASE_LOADER_MARK		"\\ZEDBSD.CFG"
 #define BASE_LOADER_BYTES_MAX		(1024U * 1024U)
+
+/* The copy of the loader that an upgrade replaced, and the name it is written under first. */
+#define BASE_LOADER_OLD			"BOOTX64.OLD"
+#define BASE_LOADER_OLD_NEW		"BOOTX64.TMP"
 
 /* The longest path of a file in the helper's directory. */
 #define BASE_PATH_MAX		512U
@@ -155,8 +160,11 @@ static void base_fill_version(const struct release_asset *release, struct su_ver
 static void base_kernel_digest_hex(int root_fd, char digest[65]);
 static int base_part_is_current(int root_fd, const char *part, const struct release_asset *target, int named, struct su_base_state *state);
 static int base_select(const struct su_upgrade *request, const struct release_config *config, const char *text, size_t length, int root_fd, struct base_job *job);
+static int base_shares_tarball(const struct base_job *jobs, int i);
+static void base_plan_parts(const struct base_job *jobs);
 static int base_plan(const struct base_job *jobs, int packages);
 static void base_tarball_path(const char *name, const char *suffix, char *path, size_t size);
+static void base_download_progress(void *context, uint64_t done, uint64_t total);
 static int base_prepare(int root_fd, const struct release_config *config, struct base_job *jobs, struct base_stage *stage, int *downloaded);
 static void base_release(int root_fd, struct base_job *jobs, struct base_stage *stage, int downloaded);
 static int base_root_sync(int root_fd);
@@ -166,8 +174,9 @@ static int base_place_kernel(int root_fd, const struct base_job *job);
 static int base_replace_file(int directory_fd, const char *name, const char *temporary, int root_fd, const char *stage_rel, const uint8_t digest[32]);
 static int base_has_loader_mark(int directory_fd, const char *name);
 static void base_loader_note(const char *reason);
+static int base_file_clusters(int directory_fd, const char *name, uint64_t cluster, uint64_t *clusters);
+static int base_keep_loader(int directory_fd, int root_fd, const uint8_t digest[32], const char **reason);
 static int base_place_efi_loader(int root_fd);
-static int base_place_logo(int root_fd);
 static int base_place_loader(int root_fd);
 static void base_swap_records(int root_fd);
 static int base_hand_over(int lock_fd, int packages, int failed);
@@ -578,8 +587,8 @@ su_base_choose(
  * done by the new sysinst that the upgrade brought, started from here; if it
  * cannot be, this one does it.
  *
- * Reports its steps on the standard output (STEP, BYTES, PLAN, WARN and DONE
- * lines) and the reason of a failure on the standard error.  Returns 0; 1 when
+ * Reports its steps through report.c (sentences for a person, or the lines that
+ * other programs read) and the reason of a failure on the standard error.  Returns 0; 1 when
  * the upgrade failed before the system was changed (or only the packages
  * could not be upgraded); 3 when the kernel or the root file system was put
  * in place and a later step failed.
@@ -653,8 +662,7 @@ su_base_upgrade(
 	}
 
 	/* Asks for the releases, which are kept for "list". */
-	printf("STEP update\n");
-	fflush(stdout);
+	report_step(REPORT_STEP_UPDATE);
 	error = payload_settings(&config);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: %s cannot be read: %s\n", RELEASE_CONFIG, strerror(error));
@@ -685,6 +693,7 @@ su_base_upgrade(
 	free(text);
 	if (status != 0) {
 		close(root_fd);
+		report_unchanged();
 		return 1;
 	}
 
@@ -695,12 +704,19 @@ su_base_upgrade(
 		return status;
 	}
 
+	/* A person is shown what will change before it is fetched; a program is not (the lines of the plan are -n's). */
+	if (wanted > 0 && !report_is_machine()) {
+		base_plan_parts(jobs);
+		report_plan_end(0);
+	}
+
 	/* Fetches, reads and stages what is to be put in place; the system is not changed by it. */
 	if (wanted > 0) {
 		status = base_prepare(root_fd, &config, jobs, &stage, &downloaded);
 		if (status != 0) {
 			base_release(root_fd, jobs, &stage, downloaded);
 			close(root_fd);
+			report_unchanged();
 			return 1;
 		}
 	}
@@ -723,11 +739,11 @@ su_base_upgrade(
 	}
 	if (jobs[BASE_JOB_KERNEL].wanted && failed) {
 		/* A disk that has just failed is not given a new kernel. */
-		printf("WARN the kernel was not upgraded\n");
+		report_warning("the kernel was not upgraded");
 	} else if (jobs[BASE_JOB_KERNEL].wanted) {
 		status = base_place_kernel(root_fd, &jobs[BASE_JOB_KERNEL]);
 		if (status == SU_EXIT_PARTIAL) {
-			printf("WARN the loader and the logo were not updated\n");
+			report_warning("the loader was not updated");
 			placed_kernel = 1;
 			failed = 1;
 		} else if (status != 0) {
@@ -735,7 +751,7 @@ su_base_upgrade(
 		} else {
 			placed_kernel = 1;
 
-			/* The loader and the logo that come with the kernel; a failure ends the upgrade in part. */
+			/* The loader that comes with the kernel; a failure ends the upgrade in part. */
 			status = base_place_loader(root_fd);
 			if (status != 0)
 				failed = 1;
@@ -780,17 +796,18 @@ su_base_after(
 	unsigned changed;
 	unsigned defaulted;
 	unsigned upgraded;
+	enum report_ending ending;
 	int packages_failed;
 	int root_fd;
 	int status;
 
 	/* Removes the old copies of the files that moved, using the lists that came with the release. */
 	if (prune) {
-		printf("STEP pruning\n");
-		fflush(stdout);
+		report_step(REPORT_STEP_PRUNING);
 		memset(&options, 0, sizeof(options));
 		options.root = su_prune_root();
 		options.force = 1;
+		options.quiet = !report_is_machine();
 		(void)su_prune_moved(&options);
 		sync();
 	}
@@ -799,14 +816,14 @@ su_base_after(
 	changed = 0;
 	packages_failed = 0;
 	if (prune || packages) {
-		printf("STEP defaults\n");
-		fflush(stdout);
+		report_step(REPORT_STEP_DEFAULTS);
 		status = su_defaults_run(0, &defaulted);
 		changed += defaulted;
 		if (status != 0)
 			packages_failed = 1;
 		memset(&options, 0, sizeof(options));
 		options.root = su_prune_root();
+		options.quiet = !report_is_machine();
 		(void)su_prune_obsolete(&options);
 	}
 
@@ -814,35 +831,35 @@ su_base_after(
 	root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
 	if (root_fd < 0) {
 		fprintf(stderr, "sysinst: %s: %s\n", su_root(), strerror(errno));
-		printf("WARN the directories the system needs were not all made\n");
+		report_warning("the directories the system needs were not all made");
 	} else {
 		if (su_required_dirs_make(root_fd) != 0)
-			printf("WARN the directories the system needs were not all made\n");
+			report_warning("the directories the system needs were not all made");
 		close(root_fd);
 	}
 
 	/* Upgrades the packages; a failure is told, and the upgrade goes on to its end. */
 	if (packages) {
-		printf("STEP packages\n");
-		fflush(stdout);
+		report_step(REPORT_STEP_PACKAGES);
 		status = pkgcmd_upgrade_all(0, &upgraded);
 		changed += upgraded;
 		if (status != 0) {
-			printf("WARN the packages were not all upgraded\n");
+			report_warning("the packages were not all upgraded");
 			packages_failed = 1;
 		}
 	}
 
 	/* Tells how it ended. */
 	if (placed) {
-		printf("Upgrade complete. Please reboot to run the new kernel.\n");
-		printf("DONE reboot-required\n");
+		ending = REPORT_ENDING_RESTART;
+		if (failed || packages_failed)
+			ending = REPORT_ENDING_RESTART_PARTIAL;
+		report_ending(ending);
 	} else if (!failed && !packages_failed && changed > 0U) {
-		printf("DONE upgraded\n");
+		report_ending(REPORT_ENDING_UPGRADED);
 	} else if (!failed && !packages_failed) {
-		printf("DONE up-to-date\n");
+		report_ending(REPORT_ENDING_CURRENT);
 	}
-	fflush(stdout);
 
 	/* A step that failed after the system was changed is "done in part"; before, a failure. */
 	if (failed || packages_failed) {
@@ -1643,11 +1660,11 @@ base_stage_boot_file(
 }
 
 /*
- * Copies the kernel, and the loader and the logo when the tarball has them, out
- * of a tarball to the stage, and checks each copy against the index's size and
+ * Copies the kernel, and the loader when the tarball has one, out of a
+ * tarball to the stage, and checks each copy against the index's size and
  * SHA-256.  The loader is the boot file that goes to the ESP (its place begins
- * with "esp:"); the logo is /boot/logo.ppm.  Returns 0 or an errno value; the
- * system's files are not touched.
+ * with "esp:").  Returns 0 or an errno value; the system's files are not
+ * touched.
  */
 static int
 base_stage_kernel(
@@ -1673,14 +1690,6 @@ base_stage_kernel(
 	record = base_find_boot(&loaded->index, "esp:", 1);
 	if (record != NULL) {
 		error = base_stage_boot_file(root_fd, tarball, loaded, record, BASE_STAGE_LOADER_REL, "loader");
-		if (error != 0)
-			return error;
-	}
-
-	/* The logo, when the tarball has one. */
-	record = base_find_boot(&loaded->index, "/boot/logo.ppm", 0);
-	if (record != NULL) {
-		error = base_stage_boot_file(root_fd, tarball, loaded, record, BASE_STAGE_LOGO_REL, "logo");
 		if (error != 0)
 			return error;
 	}
@@ -1832,7 +1841,7 @@ base_select(
 			named = 1;
 		current = base_part_is_current(root_fd, job->part, &job->target.asset, named, &job->state);
 		if (current && !request->force) {
-			printf("%s is at %s\n", job->part, job->state.version.tag);
+			report_part_current(job->part, job->state.version.tag);
 			return 0;
 		}
 
@@ -1842,8 +1851,10 @@ base_select(
 	}
 
 	/* A machine that no release has the base system for keeps the one it has, unless a part was asked for. */
-	if (error == ENOENT && offered == 0U && request->part == NULL)
+	if (error == ENOENT && offered == 0U && request->part == NULL) {
+		report_part_absent(job->part);
 		return 0;
+	}
 
 	/* Says why none fits. */
 	if (error == EINVAL) {
@@ -1865,7 +1876,60 @@ base_select(
 }
 
 /*
- * Tells what an upgrade would do and changes nothing: a PLAN line for each
+ * Tells whether the part of a job is served by the other part's download: the
+ * root file system when both parts are wanted and are of one release that has
+ * only the tarball of the whole system.
+ */
+static int
+base_shares_tarball(
+	const struct base_job *jobs,
+	int i)
+{
+	int difference;
+
+	/* Only the root file system comes after the kernel. */
+	if (i != BASE_JOB_ROOTFS)
+		return 0;
+	if (!jobs[BASE_JOB_KERNEL].wanted)
+		return 0;
+	if (!jobs[BASE_JOB_KERNEL].target.legacy || !jobs[i].target.legacy)
+		return 0;
+
+	/* The same release. */
+	difference = strcmp(jobs[BASE_JOB_KERNEL].target.asset.tag, jobs[i].target.asset.tag);
+	if (difference != 0)
+		return 0;
+
+	/* The one tarball serves both. */
+	return 1;
+}
+
+/* Writes the line of the plan for each part that would be upgraded. */
+static void
+base_plan_parts(
+	const struct base_job *jobs)
+{
+	const char *old;
+	int i;
+
+	/* The parts. */
+	for (i = 0;
+	     i < BASE_JOB_COUNT;
+	     i++) {
+		if (!jobs[i].wanted)
+			continue;
+
+		/* A part whose release is not recorded has none to tell. */
+		old = "unknown";
+		if (jobs[i].state.known)
+			old = jobs[i].state.version.tag;
+		report_plan_part(jobs[i].part, old, jobs[i].target.asset.tag, jobs[i].target.asset.name, jobs[i].target.asset.size,
+				 base_shares_tarball(jobs, i));
+	}
+}
+
+/*
+ * Tells what an upgrade would do and changes nothing: a line of the plan for each
  * part that would be upgraded (with the release's tag and the asset it would
  * be taken from) and one for each package that would be updated.  Returns 0,
  * or 1 when the packages cannot be listed.
@@ -1877,34 +1941,26 @@ base_plan(
 {
 	unsigned changed;
 	int status;
-	int i;
 
 	/* The parts. */
-	for (i = 0;
-	     i < BASE_JOB_COUNT;
-	     i++) {
-		if (jobs[i].wanted)
-			printf("PLAN %s %s %s\n", jobs[i].part, jobs[i].target.asset.tag, jobs[i].target.asset.name);
-	}
+	base_plan_parts(jobs);
 
 	/* The default packages the system lacks, and the packages. */
 	if (packages || jobs[BASE_JOB_ROOTFS].wanted) {
 		status = su_defaults_run(1, &changed);
 		if (status != 0) {
-			printf("WARN the default packages could not be listed\n");
-			fflush(stdout);
+			report_warning("the default packages could not be listed");
 			return 1;
 		}
 	}
 	if (packages) {
 		status = pkgcmd_upgrade_all(1, &changed);
 		if (status != 0) {
-			printf("WARN the packages could not be listed\n");
-			fflush(stdout);
+			report_warning("the packages could not be listed");
 			return 1;
 		}
 	}
-	fflush(stdout);
+	report_plan_end(1);
 
 	/* Succeeded: the plan is told. */
 	return 0;
@@ -1925,6 +1981,19 @@ base_tarball_path(
 	snprintf(path, size, "%s/%s%s", PAYLOAD_DIRECTORY, name, suffix);
 }
 
+/* Tells the progress of a part's download to a person. */
+static void
+base_download_progress(
+	void *context,
+	uint64_t done,
+	uint64_t total)
+{
+	/* The download was begun with its whole size, and there is nothing to keep. */
+	(void)context;
+	(void)total;
+	report_progress(done);
+}
+
 /*
  * Fetches the tarball of each part that is to be upgraded, reads them, and
  * stages the parts: the root file system's units are unpacked into the stage,
@@ -1942,7 +2011,8 @@ base_prepare(
 {
 	char partial[BASE_PATH_MAX];
 	const char *name;
-	int difference;
+	const char *reason;
+	FILE *sink;
 	int error;
 	int i;
 
@@ -1954,14 +2024,11 @@ base_prepare(
 			continue;
 
 		/* The tarball of the whole system serves both parts when they are of one release. */
-		if (i == BASE_JOB_ROOTFS && jobs[BASE_JOB_KERNEL].wanted && jobs[BASE_JOB_KERNEL].target.legacy && jobs[i].target.legacy) {
-			difference = strcmp(jobs[BASE_JOB_KERNEL].target.asset.tag, jobs[i].target.asset.tag);
-			if (difference == 0) {
-				jobs[i].shared = 1;
-				memcpy(jobs[i].tarball, jobs[BASE_JOB_KERNEL].tarball, sizeof(jobs[i].tarball));
-				jobs[i].loaded = jobs[BASE_JOB_KERNEL].loaded;
-				continue;
-			}
+		if (base_shares_tarball(jobs, i)) {
+			jobs[i].shared = 1;
+			memcpy(jobs[i].tarball, jobs[BASE_JOB_KERNEL].tarball, sizeof(jobs[i].tarball));
+			jobs[i].loaded = jobs[BASE_JOB_KERNEL].loaded;
+			continue;
 		}
 
 		/* The tarball is the part's own, or the whole system's. */
@@ -1970,12 +2037,30 @@ base_prepare(
 			name = "system";
 		base_tarball_path(name, ".part", partial, sizeof(partial));
 		base_tarball_path(name, ".tar", jobs[i].tarball, sizeof(jobs[i].tarball));
-		printf("STEP download %s %s\n", jobs[i].part, jobs[i].target.asset.tag);
-		fflush(stdout);
+		report_download(jobs[i].part, jobs[i].target.asset.tag, jobs[i].target.asset.size);
 		*downloaded = 1;
-		error = payload_fetch_asset(stdout, -1, config, &jobs[i].target.asset, partial, jobs[i].tarball);
+
+		/* The download's BYTES and FAIL lines are a program's; a person is not given them. */
+		if (report_is_machine()) {
+			error = payload_fetch_asset(stdout, -1, config, &jobs[i].target.asset, partial, jobs[i].tarball, NULL, NULL);
+		} else {
+			sink = fopen("/dev/null", "w");
+			if (sink == NULL) {
+				fprintf(stderr, "sysinst: /dev/null: %s\n", strerror(errno));
+				return 1;
+			}
+			error = payload_fetch_asset(sink, -1, config, &jobs[i].target.asset, partial, jobs[i].tarball, base_download_progress, NULL);
+			fclose(sink);
+		}
+
+		/* The line of the download is ended before anything else is written. */
+		report_progress_end(error == 0);
 		if (error != 0) {
-			fprintf(stderr, "sysinst: download failed: %s\n", strerror(error));
+			/* A person is told in words of a file that is not the release's. */
+			reason = strerror(error);
+			if (!report_is_machine() && error == EBADMSG)
+				reason = "the download does not match the release's SHA-256";
+			fprintf(stderr, "sysinst: download failed: %s\n", reason);
 			syslog(LOG_ERR, "sysinst: download failed: %s", strerror(error));
 			return 1;
 		}
@@ -1996,8 +2081,7 @@ base_prepare(
 	}
 
 	/* Stages the root file system: a tarball with no unit has none. */
-	printf("STEP staging\n");
-	fflush(stdout);
+	report_step(REPORT_STEP_STAGING);
 	if (jobs[BASE_JOB_ROOTFS].wanted) {
 		if (jobs[BASE_JOB_ROOTFS].loaded->index.unit_count == 0U) {
 			fprintf(stderr, "sysinst: the tarball has no root file system\n");
@@ -2057,7 +2141,6 @@ base_release(
 	/* The staged kernel, and the staged tree unless an unfinished switch needs it. */
 	(void)unlinkat(root_fd, BASE_STAGE_KERNEL_REL, 0);
 	(void)unlinkat(root_fd, BASE_STAGE_LOADER_REL, 0);
-	(void)unlinkat(root_fd, BASE_STAGE_LOGO_REL, 0);
 	journal = faccessat(root_fd, BASE_JOURNAL_REL, F_OK, 0);
 	if (journal != 0)
 		base_clear_stage_tree(root_fd);
@@ -2143,8 +2226,7 @@ base_place_rootfs(
 	su_base_keep_kernel_record(root_fd);
 
 	/* Puts the units in their places. */
-	printf("STEP applying\n");
-	fflush(stdout);
+	report_step(REPORT_STEP_APPLYING);
 	error = base_apply_rootfs(root_fd, stage);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: apply failed: %s\n", strerror(error));
@@ -2194,8 +2276,7 @@ base_place_kernel(
 	int error;
 
 	/* What is known of the kernel that is there, and whether it ever started. */
-	printf("STEP kernel\n");
-	fflush(stdout);
+	report_step(REPORT_STEP_KERNEL);
 	su_base_read(root_fd, "kernel", &before);
 	keep_previous = su_kernel_unbooted(root_fd);
 
@@ -2249,10 +2330,11 @@ base_place_kernel(
 }
 
 /*
- * Copies a staged file into a directory under the name it is to have: written
- * beside it as a temporary name, flushed, read back and checked against the
- * digest, and then renamed over the old file, so that a failure leaves the old
- * file as it was.  Returns 0 or an errno value; the temporary name is not left.
+ * Copies a file (from root_fd at stage_rel: a staged one, or the loader for
+ * its copy) into a directory under the name it is to have: written beside it
+ * as a temporary name, flushed, read back and checked against the digest, and
+ * then renamed over the old file, so that a failure leaves the old file as it
+ * was.  Returns 0 or an errno value; the temporary name is not left.
  */
 static int
 base_replace_file(
@@ -2407,15 +2489,226 @@ base_has_loader_mark(
 
 /*
  * Tells why the loader was not put in place, and that the upgrade goes on: a
- * line the output carries as a note.
+ * note in the output.
  */
 static void
 base_loader_note(
 	const char *reason)
 {
-	printf("NOTE loader-not-updated: %s\n", reason);
-	fflush(stdout);
+	report_loader_kept(reason);
 	syslog(LOG_NOTICE, "sysinst: the loader was not updated: %s", reason);
+}
+
+/*
+ * The clusters a file of a directory takes, not following a link.  Returns 0;
+ * ENOENT when there is no such file, with no clusters; or another errno value.
+ */
+static int
+base_file_clusters(
+	int directory_fd,
+	const char *name,
+	uint64_t cluster,
+	uint64_t *clusters)
+{
+	struct stat status;
+
+	/* A file that is not there takes none. */
+	*clusters = 0;
+	if (fstatat(directory_fd, name, &status, AT_SYMLINK_NOFOLLOW) != 0)
+		return errno;
+
+	/* Its size, rounded up to whole clusters. */
+	*clusters = ((uint64_t)status.st_size + cluster - 1U) / cluster;
+
+	/* Succeeded: the clusters are counted. */
+	return 0;
+}
+
+/*
+ * Keeps the loader in the ESP as BOOTX64.OLD before it is replaced, so that a
+ * machine the new one does not start can be given the old one back.
+ *
+ * The copy is written under another name, flushed, checked and renamed, so
+ * that a cut leaves no part of a copy as BOOTX64.OLD.  A BOOTX64.OLD that is
+ * not empty and does not hold zedBSD's mark is not zedBSD's and is never
+ * touched.  When the ESP has room neither for both nor for the new loader
+ * alone, the copy from before is removed if that makes room, and only when
+ * both it and the loader hold the mark, so that the last good loader is never
+ * removed.  digest is the loader's SHA-256.  Returns 1 when BOOTX64.OLD is
+ * the loader, else 0 and in *reason why; the loader is replaced either way.
+ */
+static int
+base_keep_loader(
+	int directory_fd,
+	int root_fd,
+	const uint8_t digest[32],
+	const char **reason)
+{
+	static const char no_room[] = "not enough room in the ESP";
+	static const char foreign_full[] = "not enough room in the ESP, and BOOTX64.OLD is not zedBSD's";
+	struct statvfs volume;
+	uint8_t older_digest[32];
+	uint64_t cluster;
+	uint64_t current;
+	uint64_t wanted;
+	uint64_t older;
+	uint64_t left;
+	uint64_t free_clusters;
+	uint64_t room;
+	int older_present;
+	int older_marked;
+	int foreign;
+	int marked;
+	int new_fits;
+	int copy_fits;
+	int difference;
+	int made;
+	int fd;
+	int error;
+
+	/* Clears away a copy that a cut left unfinished. */
+	(void)unlinkat(directory_fd, BASE_LOADER_OLD_NEW, 0);
+
+	/* Asks for the free room of the ESP, which is counted in its clusters. */
+	error = fstatvfs(directory_fd, &volume);
+	if (error != 0) {
+		*reason = strerror(errno);
+		return 0;
+	}
+	cluster = 1U;
+	if (volume.f_frsize != 0)
+		cluster = (uint64_t)volume.f_frsize;
+
+	/* Counts the loader and the new one. */
+	error = base_file_clusters(directory_fd, BASE_LOADER_NAME, cluster, &current);
+	if (error == 0)
+		error = base_file_clusters(root_fd, BASE_STAGE_LOADER_REL, cluster, &wanted);
+	if (error != 0) {
+		*reason = strerror(error);
+		return 0;
+	}
+
+	/* Counts the copy from before, which may not be there. */
+	older_present = 1;
+	error = base_file_clusters(directory_fd, BASE_LOADER_OLD, cluster, &older);
+	if (error == ENOENT) {
+		older_present = 0;
+	} else if (error != 0) {
+		*reason = strerror(error);
+		return 0;
+	}
+
+	/* Counts a new file left over, which may not be there. */
+	error = base_file_clusters(directory_fd, BASE_LOADER_NEW, cluster, &left);
+	if (error != 0 && error != ENOENT) {
+		*reason = strerror(error);
+		return 0;
+	}
+
+	/* Asks whose the loader and the copy are; one that cannot be read is not zedBSD's. */
+	marked = base_has_loader_mark(directory_fd, BASE_LOADER_NAME);
+	older_marked = 0;
+	if (older_present)
+		older_marked = base_has_loader_mark(directory_fd, BASE_LOADER_OLD);
+
+	/* A copy with something in it and no mark is another's. */
+	foreign = 0;
+	if (older != 0 && !older_marked)
+		foreign = 1;
+
+	/*
+	 * The write of the new loader empties a new file left over, so its
+	 * clusters are free for that write, but not yet for the copy.
+	 */
+	free_clusters = (uint64_t)volume.f_bfree;
+	room = free_clusters + left;
+	new_fits = 0;
+	if (room >= wanted)
+		new_fits = 1;
+	copy_fits = 0;
+	if (free_clusters >= current && room + older >= current + wanted)
+		copy_fits = 1;
+
+	/* With no room for the new loader, only zedBSD's copy of a whole loader is given up, and only when that is enough. */
+	if (!copy_fits && !new_fits) {
+		*reason = no_room;
+		if (foreign)
+			*reason = foreign_full;
+		if (!marked || !older_marked || room + older < wanted)
+			return 0;
+
+		/* Removes the copy and writes the directory out, so that its clusters are free. */
+		error = unlinkat(directory_fd, BASE_LOADER_OLD, 0);
+		if (error != 0) {
+			*reason = strerror(errno);
+			return 0;
+		}
+		(void)fsync(directory_fd);
+
+		/* Reports that the loader is not kept, for lack of room. */
+		return 0;
+	}
+
+	/* The copy from before may be the loader already. */
+	if (older_present) {
+		error = su_records_sha256_file(directory_fd, BASE_LOADER_OLD, older_digest);
+		if (error == 0) {
+			difference = memcmp(older_digest, digest, sizeof(older_digest));
+			if (difference == 0)
+				return 1;
+		}
+	}
+
+	/* A loader that is not whole is not copied over a good copy. */
+	if (!marked) {
+		*reason = "the loader is not a whole one";
+		return 0;
+	}
+
+	/* Another's file is not written over. */
+	if (foreign) {
+		*reason = "BOOTX64.OLD is not zedBSD's";
+		if (!new_fits)
+			*reason = foreign_full;
+		return 0;
+	}
+
+	/* The copy has to fit beside the one from before. */
+	if (!copy_fits) {
+		*reason = no_room;
+		return 0;
+	}
+
+	/* Makes an empty file first when there is no copy, so that the rename of the new one replaces a file. */
+	made = 0;
+	if (!older_present) {
+		fd = openat(directory_fd, BASE_LOADER_OLD, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+		if (fd < 0) {
+			*reason = strerror(errno);
+			return 0;
+		}
+		close(fd);
+		made = 1;
+	}
+
+	/* Writes the copy beside, checks it and renames it over. */
+	error = base_replace_file(directory_fd, BASE_LOADER_OLD, BASE_LOADER_OLD_NEW, directory_fd, BASE_LOADER_NAME, digest);
+	if (error != 0) {
+		*reason = strerror(error);
+
+		/* The empty file made for the copy does not stay. */
+		if (made) {
+			error = base_file_clusters(directory_fd, BASE_LOADER_OLD, cluster, &older);
+			if (error == 0 && older == 0)
+				(void)unlinkat(directory_fd, BASE_LOADER_OLD, 0);
+		}
+
+		/* Reports that there is no copy of this loader. */
+		return 0;
+	}
+
+	/* Succeeded: BOOTX64.OLD is the loader that was there. */
+	return 1;
 }
 
 /*
@@ -2425,7 +2718,8 @@ base_loader_note(
  * EFI/ZEDBSD/BOOTX64.EFI when another system's loader is at the first.  The
  * second is replaced if it is there; the first only when it holds the mark of
  * zedBSD's loader, so that another system's is never touched.  A loader is
- * never made new, and one that already is the staged one is left alone.
+ * never made new, and one that already is the staged one is left alone.  The
+ * one replaced is kept as BOOTX64.OLD when it can be (base_keep_loader()).
  * Returns 0 (also when nothing was to be done, with a note) or an errno value.
  */
 static int
@@ -2436,6 +2730,8 @@ base_place_efi_loader(
 	uint8_t current[32];
 	char path[BASE_PATH_MAX];
 	const char *directory;
+	const char *reason;
+	int kept;
 	int esp_fd;
 	int directory_fd;
 	int difference;
@@ -2503,7 +2799,7 @@ base_place_efi_loader(
 		close(directory_fd);
 	}
 
-	/* Writes the new loader beside the old one and renames it over. */
+	/* Opens the directory of the loader. */
 	directory_fd = openat(esp_fd, directory, O_RDONLY | O_DIRECTORY);
 	close(esp_fd);
 	if (directory_fd < 0) {
@@ -2512,73 +2808,37 @@ base_place_efi_loader(
 		syslog(LOG_ERR, "sysinst: /boot/efi/%s: %s", directory, strerror(error));
 		return error;
 	}
+
+	/* Keeps the loader being replaced; the upgrade goes on without the copy. */
+	kept = base_keep_loader(directory_fd, root_fd, current, &reason);
+	if (!kept) {
+		report_loader_not_kept(reason);
+		syslog(LOG_NOTICE, "sysinst: the previous boot loader was not kept: %s", reason);
+	}
+
+	/* Puts the new loader in place. */
 	error = base_replace_file(directory_fd, BASE_LOADER_NAME, BASE_LOADER_NEW, root_fd, BASE_STAGE_LOADER_REL, wanted);
 	close(directory_fd);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: the loader cannot be put in /boot/efi/%s: %s\n", path, strerror(error));
 		syslog(LOG_ERR, "sysinst: the loader cannot be put in /boot/efi/%s: %s", path, strerror(error));
+
+		/* A full ESP is one the user can do something about. */
+		if (error == ENOSPC)
+			fprintf(stderr, "Free some space in /boot/efi and run the upgrade again.\n");
 		return error;
 	}
 
 	/* Succeeded: the loader is the release's. */
-	printf("NOTE loader-updated: %s\n", path);
-	fflush(stdout);
+	report_loader_updated(path);
 	return 0;
 }
 
 /*
- * Puts the staged logo in /boot/logo.ppm, unless the one there is the same.
- * Returns 0 or an errno value.
- */
-static int
-base_place_logo(
-	int root_fd)
-{
-	uint8_t wanted[32];
-	uint8_t current[32];
-	int boot_fd;
-	int difference;
-	int error;
-
-	/* The staged logo's digest, and the logo that is there. */
-	error = su_records_sha256_file(root_fd, BASE_STAGE_LOGO_REL, wanted);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: the staged logo: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: the staged logo: %s", strerror(error));
-		return error;
-	}
-	error = su_records_sha256_file(root_fd, "boot/logo.ppm", current);
-	if (error == 0) {
-		difference = memcmp(current, wanted, sizeof(current));
-		if (difference == 0)
-			return 0;
-	}
-
-	/* Writes the new logo beside the old one and renames it over. */
-	boot_fd = openat(root_fd, "boot", O_RDONLY | O_DIRECTORY);
-	if (boot_fd < 0) {
-		error = errno;
-		fprintf(stderr, "sysinst: /boot: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: /boot: %s", strerror(error));
-		return error;
-	}
-	error = base_replace_file(boot_fd, "logo.ppm", "logo.ppm.new", root_fd, BASE_STAGE_LOGO_REL, wanted);
-	close(boot_fd);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: the logo cannot be put in /boot: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: the logo cannot be put in /boot: %s", strerror(error));
-		return error;
-	}
-
-	/* Succeeded: the logo is the release's. */
-	return 0;
-}
-
-/*
- * Puts the staged loader in the ESP and the staged logo in /boot, after the
- * kernel was put in place.  The tarball of a platform with no loader stages
- * neither, and then this does nothing and prints nothing.  A loader or a logo
- * that cannot be put in place is told on both outputs and fails the step: the
+ * Puts the staged loader in the ESP, after the kernel was put in place.  The
+ * tarball of a platform with no loader stages none, and then this does nothing
+ * and prints nothing.  A loader
+ * that cannot be put in place is told as an error and as a warning, and fails the step: the
  * kernel is already in place, so the upgrade ends in part (exit status 3).
  * Reports its step.  Returns 0 or 1.
  */
@@ -2586,27 +2846,21 @@ static int
 base_place_loader(
 	int root_fd)
 {
-	int staged_loader;
-	int staged_logo;
+	int staged;
 	int failed;
 	int error;
 
 	/* What the stage holds. */
-	staged_loader = (faccessat(root_fd, BASE_STAGE_LOADER_REL, F_OK, 0) == 0);
-	staged_logo = (faccessat(root_fd, BASE_STAGE_LOGO_REL, F_OK, 0) == 0);
-	if (!staged_loader && !staged_logo)
+	staged = (faccessat(root_fd, BASE_STAGE_LOADER_REL, F_OK, 0) == 0);
+	if (!staged)
 		return 0;
-	printf("STEP loader\n");
-	fflush(stdout);
+	report_step(REPORT_STEP_LOADER);
 
-	/* Puts each in its place; a failure of one does not stop the other. */
+	/* Puts it in its place. */
 	failed = 0;
-	if (staged_loader && base_place_efi_loader(root_fd) != 0)
-		failed = 1;
-	if (staged_logo && base_place_logo(root_fd) != 0)
+	if (base_place_efi_loader(root_fd) != 0)
 		failed = 1;
 	(void)unlinkat(root_fd, BASE_STAGE_LOADER_REL, 0);
-	(void)unlinkat(root_fd, BASE_STAGE_LOGO_REL, 0);
 
 	/* What was put in place is written out. */
 	error = base_write_out(root_fd);
@@ -2614,12 +2868,10 @@ base_place_loader(
 		failed = 1;
 
 	/* A failure is told where the packages' failures are. */
-	if (failed) {
-		printf("WARN the loader or the logo was not updated\n");
-		fflush(stdout);
-	}
+	if (failed)
+		report_warning("the loader was not updated");
 
-	/* Reports whether both were put in place. */
+	/* Reports whether it was put in place. */
 	return failed;
 }
 
@@ -2704,6 +2956,12 @@ base_hand_over(
 		/* The lock is held through the start: its descriptor stays open and is named. */
 		(void)fcntl(lock_fd, F_SETFD, 0);
 		(void)setenv("SYSINST_LOCK_FD", lock_text, 1);
+
+		/* The new program writes in the form this one does; without a word it writes the lines for a program. */
+		if (report_is_machine())
+			(void)unsetenv(REPORT_ENVIRONMENT);
+		else
+			(void)setenv(REPORT_ENVIRONMENT, REPORT_ENVIRONMENT_PERSON, 1);
 		execv(SYSINST_PROGRAM, argument);
 		_exit(127);
 	}

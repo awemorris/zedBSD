@@ -214,7 +214,12 @@ drv_i915_gt_reset_engine(
 	error = i915_reset_engine_locked(mmio, gt, engine, fast_us, &domains, &passes);
 	spin_unlock_irqrestore(uncore_lock, irq);
 
-	kern_logf("i915: engine_reset %s domains=0x%x passes=%u rc=%d\n", engine->name, domains, passes, error);
+	/* A failure is for everyone; a success only for a reader of the diagnostics. */
+	if (error != 0) {
+		kern_logf("i915: engine_reset %s domains=0x%x passes=%u rc=%d\n", engine->name, domains, passes, error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: engine_reset %s domains=0x%x passes=%u rc=%d\n", engine->name, domains, passes, error);
+	}
 
 	if (engine_domain >= 0)
 		(void)drv_i915_forcewake_put(mmio, engine_domain);
@@ -270,7 +275,12 @@ i915_reset_gt_once(
 		kern_logf("i915: gt_reset attempt=%u passes=%u time-base fault rc=%d\n", attempt, passes, settle_error);
 		return settle_error;
 	}
-	kern_logf("i915: gt_reset attempt=%u passes=%u rc=%d\n", attempt, passes, pulse_error);
+	/* A failure is for everyone; a success only for a reader of the diagnostics. */
+	if (pulse_error != 0) {
+		kern_logf("i915: gt_reset attempt=%u passes=%u rc=%d\n", attempt, passes, pulse_error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: gt_reset attempt=%u passes=%u rc=%d\n", attempt, passes, pulse_error);
+	}
 	return pulse_error;
 }
 

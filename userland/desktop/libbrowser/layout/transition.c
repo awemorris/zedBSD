@@ -20,11 +20,41 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int transition_collect(const struct layout_box *box, struct layout_transition *transition, int old_state, layout_unit viewport_width, layout_unit viewport_height, int depth);
+static int transition_collect(const struct layout_tree *tree, const struct layout_box *box, struct layout_transition *transition, int old_state, int depth);
 static struct layout_transition_name *transition_add(struct layout_transition *transition, struct vm_string *name);
 static void transition_rect(const struct layout_box *box, struct layout_rect *rect);
 static float transition_ease(float progress, const struct vm_string *timing);
 static void transition_sort(const struct layout_tree *tree, struct layout_transition *transition);
+
+/* Tells whether a box may be captured by a name of its own: a block, a replaced box or an inline one of an element or of a pseudo-element. */
+int
+layout_transition_named(
+	const struct layout_box *box)
+{
+	/* A box of a pseudo-element has no node, for a name to be made from. */
+	if (box->style->view_transition_name == NULL)
+		return 0;
+	if (box->node == NULL && (box->pseudo == CSS_PSEUDO_ELEMENT_NONE || vm_string_equal_ascii(box->style->view_transition_name, "match-element")))
+		return 0;
+	return box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE;
+}
+
+/* Tells whether the shown tree has the page's own new picture, so that the page is not painted under it. */
+int
+layout_transition_covers(
+	const struct layout_transition *transition)
+{
+	size_t index;
+
+	/* The root's new state is one of the names. */
+	for (index = 0; index < transition->count; index++) {
+		if (transition->names[index].has_new && transition->names[index].new_is_root)
+			return 1;
+	}
+
+	/* None: the page is live. */
+	return 0;
+}
 
 /*
  * The name a box has in a transition: its view-transition-name, or for match-element a name made from its
@@ -80,8 +110,7 @@ layout_transition_box(
 
 	if (depth > LAYOUT_DEPTH_MAX || box->vt_tree)
 		return NULL;
-	if (box->node != NULL && box->parent != NULL && box->style->view_transition_name != NULL &&
-	    (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE) &&
+	if (box->parent != NULL && layout_transition_named(box) &&
 	    vm_string_equal(layout_transition_name_of(transition, box), name))
 		return box;
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -262,17 +291,36 @@ layout_transition_box_rect(
 	return 1;
 }
 
+/* A named box's border box in the viewport the tree was laid out at (the groups of the transition are in it, and stay with it); 0 when it has none. */
+int
+layout_transition_view_rect(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_rect *rect)
+{
+	int found;
+
+	/* Where it is in the document. */
+	found = layout_transition_box_rect(box, rect);
+	if (!found)
+		return 0;
+
+	/* Found: from the corner the page is scrolled to. */
+	rect->x -= tree->scroll_x;
+	rect->y -= tree->scroll_y;
+	return 1;
+}
+
 /*
  * Finds the boxes with a view-transition-name below a box, in tree order, and records each in the transition:
  * the old state makes entries, the new one marks them.  A name two boxes share makes the transition fail.
  */
 static int
 transition_collect(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	struct layout_transition *transition,
 	int old_state,
-	layout_unit viewport_width,
-	layout_unit viewport_height,
 	int depth)
 {
 	const struct layout_box *child;
@@ -285,17 +333,16 @@ transition_collect(
 		return 0;
 	if (box->vt_tree)
 		return 0;
-	if ((box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE) && box->node != NULL &&
-	    box->style->view_transition_name != NULL && box->style->display != CSS_DISPLAY_NONE && !box->fragmented &&
-	    layout_transition_box_rect(box, &rect)) {
+	if (layout_transition_named(box) && box->style->display != CSS_DISPLAY_NONE && !box->fragmented &&
+	    layout_transition_view_rect(tree, box, &rect)) {
 		name = layout_transition_name_of(transition, box);
 		entry = layout_transition_find(transition, name);
 		if (box->parent == NULL) {
 			/* The root is the whole viewport. */
 			rect.x = 0;
 			rect.y = 0;
-			rect.width = viewport_width;
-			rect.height = viewport_height;
+			rect.width = tree->viewport_width;
+			rect.height = tree->viewport_height;
 		}
 		if (old_state) {
 			if (entry != NULL && entry->has_old)
@@ -316,12 +363,13 @@ transition_collect(
 					return ENOMEM;
 			}
 			entry->has_new = 1;
+			entry->new_is_root = box->parent == NULL;
 			entry->new_rect = rect;
 			entry->classes = box->style->view_transition_class;
 		}
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		error = transition_collect(child, transition, old_state, viewport_width, viewport_height, depth + 1);
+		error = transition_collect(tree, child, transition, old_state, depth + 1);
 		if (error != 0)
 			return error;
 	}
@@ -348,10 +396,18 @@ layout_transition_measure(
 		for (index = 0; index < transition->count; index++)
 			transition->names[index].has_new = 0;
 	}
-	error = transition_collect(tree->root, transition, old_state, tree->viewport_width, tree->viewport_height, 0);
+	error = transition_collect(tree, tree->root, transition, old_state, 0);
 	if (error != 0)
 		return error;
 	transition_sort(tree, transition);
+
+	/* The names of the tree to be shown are numbered in its order, which their animations are listed in. */
+	if (!old_state && transition->serials != NULL) {
+		for (index = 0; index < transition->count; index++) {
+			*transition->serials = *transition->serials % CSS_PSEUDO_SERIAL_MAX + 1U;
+			transition->names[index].serial = *transition->serials;
+		}
+	}
 	return 0;
 }
 
@@ -434,28 +490,17 @@ transition_ease(
 	float progress,
 	const struct vm_string *timing)
 {
-	char text[96];
-	size_t index;
-	size_t length;
-
-	if (timing == NULL)
-		return css_timing_ease(progress, "ease");
-	length = timing->length < sizeof(text) - 1U ? timing->length : sizeof(text) - 1U;
-	for (index = 0; index < length; index++)
-		text[index] = (char)vm_string_at(timing, index);
-	text[length] = '\0';
-	return css_timing_ease(progress, text);
+	return css_timing_apply(css_timing_item(timing, 0), progress);
 }
 
-/* The seconds the animations of a name's pseudo-element (0 group, 1 pair, 2 old, 3 new) have run. */
+/* The seconds the pseudo-elements that have no clock of an animation have moved for (none for a paused one of a style that is known). */
 float
 layout_transition_elapsed(
 	const struct layout_transition *transition,
-	const struct layout_transition_name *name,
-	int kind)
+	const struct css_style *style)
 {
-	if (name != NULL && kind >= 0 && kind < 4 && name->elapsed_set[kind] != 0)
-		return name->elapsed[kind];
+	if (style != NULL && style->animation_paused)
+		return 0.0f;
 	return transition->elapsed;
 }
 

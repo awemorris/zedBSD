@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>div { width: 200px; height: 60px; overflow: auto } p { height: 300px; margin: 0 }</style>
+<body>
+<div id="box"><p></p><input id="in" value="hello"><textarea id="ta">0123456789</textarea><p></p></div>
+<script src="lib.js"></script>
+<script>
+var box = document.getElementById('box'), i = document.getElementById('in'), t = document.getElementById('ta');
+i.select(); T('input select', [box.scrollTop, document.activeElement.id, i.selectionStart, i.selectionEnd].join());
+t.select(); T('textarea select', [box.scrollTop, document.activeElement.id, t.selectionStart, t.selectionEnd].join());
+// The text below a textarea that nobody wrote in.
+t.setSelectionRange(3, 8); t.firstChild.data = '01234'; T('shorter text', t.selectionStart + ',' + t.selectionEnd);
+t.firstChild.data = '0123456789'; T('longer again', t.selectionStart + ',' + t.selectionEnd);
+t.textContent = ''; t.append('abc'); T('no children for a time', t.selectionStart + ',' + t.selectionEnd);
+t.value = 'a\r\nb'; t.setSelectionRange(1, 2); t.value = 'a\nb'; T('the same text', t.selectionStart + ',' + t.selectionEnd);
+// The clone starts with nothing selected.
+i.setSelectionRange(1, 4); var c = i.cloneNode(); T('clone', c.selectionStart + ',' + c.selectionEnd);
+t.setSelectionRange(1, 3); c = t.cloneNode(true); T('clone of textarea', c.value + ' ' + c.selectionStart + ',' + c.selectionEnd);
+</script>

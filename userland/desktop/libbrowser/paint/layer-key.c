@@ -27,7 +27,8 @@ static uint64_t key_word(uint64_t hash, uint32_t word);
 static uint64_t key_float(uint64_t hash, float value);
 static uint64_t key_filters(uint64_t hash, const struct css_filter *filters, int count);
 static uint64_t key_program(uint64_t hash, const struct svg_filter_program *program);
-static uint64_t key_program_place(uint64_t hash, const struct paint_item *group, const struct layer_key_input *input, int fade);
+static uint64_t key_program_place(uint64_t hash, const struct paint_item *group, const struct layer_key_input *input);
+static uint64_t key_fade(uint64_t hash, const struct paint_item *group);
 static uint64_t key_radius(uint64_t hash, const struct paint_item *item);
 static uint64_t key_item(uint64_t hash, const struct paint_item *item, const struct layer_key_input *input, int *text);
 
@@ -53,17 +54,34 @@ layer_key(
 	const struct paint_item *item;
 	uint64_t hash;
 	size_t index;
+	size_t depth;
+	float tall;
 	int count;
+	int away;
 
 	/* The key starts empty, and no text is seen yet. */
 	hash = KEY_START;
 	*text = 0;
+	depth = 0;
+	tall = (float)input->height / input->scale;
 
-	/* The items the group holds, in drawing order. */
+	/*
+	 * The items the group holds, in drawing order, but those that draw only above or below the GPU's picture (not those of a
+	 * group inside, which may turn them into it, nor of the CPU's, whose filters read past it).
+	 */
 	for (index = start + 1U;
 	     index < end && index < list->items.count;
 	     index++) {
 		item = wb_vector_at(&list->items, index);
+		if (depth == 0 && !input->baked_fade) {
+			away = layer_item_away(item, input->scroll_y, tall);
+			if (away)
+				continue;
+		}
+		if (item->kind == PAINT_GROUP)
+			depth++;
+		else if (item->kind == PAINT_GROUP_END && depth > 0)
+			depth--;
 		hash = key_item(hash, item, input, text);
 	}
 
@@ -73,7 +91,9 @@ layer_key(
 	if (!input->turned)
 		count = layer_filter_lead(group->filters, count);
 	hash = key_filters(hash, group->filters, count);
-	hash = key_program_place(hash, group, input, input->baked_fade);
+	hash = key_program_place(hash, group, input);
+	if (input->baked_fade)
+		hash = key_fade(hash, group);
 
 	/* How the picture is drawn: its scale and size. */
 	hash = key_float(hash, input->scale);
@@ -82,6 +102,38 @@ layer_key(
 
 	/* Succeeded: the key of the group's picture. */
 	return hash;
+}
+
+/*
+ * Tells whether an item draws only above or below a picture tall pixels high,
+ * whose top is top in the item's coordinates.  Only a rectangle, an image and a
+ * line of text are told; anything else is said to reach it.
+ */
+int
+layer_item_away(
+	const struct paint_item *item,
+	layout_unit top,
+	float tall)
+{
+	float above;
+	float below;
+	float reach;
+
+	/* A rectangle or an image, with a pixel for its rounding. */
+	above = layout_to_px(item->y - top);
+	if (item->kind == PAINT_RECT || item->kind == PAINT_IMAGE) {
+		below = above + layout_to_px(item->height);
+		return below < -1.0f || above > tall + 1.0f;
+	}
+
+	/* A line of text: twice its size above its baseline and once below, and an outline's half. */
+	if (item->kind != PAINT_TEXT || item->vertical)
+		return 0;
+	reach = item->font.size;
+	if (item->reach > reach)
+		reach = item->reach;
+	reach += (float)item->font.stroke / 512.0f + 1.0f;
+	return above + reach < 0.0f || above - 2.0f * reach > tall;
 }
 
 /* Mixes one 32-bit word into a hash, a byte at a time. */
@@ -174,15 +226,13 @@ key_program(
 /*
  * Mixes where the programs of a group's filters measure from, from the
  * picture's top left (so that two boxes whose pictures hold the same items, or
- * none, are told apart), and, when the picture has the opacity of their pixels
- * drawn into it (fade), that opacity, into a hash.
+ * none, are told apart) into a hash.
  */
 static uint64_t
 key_program_place(
 	uint64_t hash,
 	const struct paint_item *group,
-	const struct layer_key_input *input,
-	int fade)
+	const struct layer_key_input *input)
 {
 	uint32_t origin_x;
 	uint32_t origin_y;
@@ -202,10 +252,23 @@ key_program_place(
 	origin_y = (uint32_t)input->origin_y * (uint32_t)LAYOUT_UNIT;
 	hash = key_word(hash, (uint32_t)group->x + (uint32_t)group->filter_x - origin_x);
 	hash = key_word(hash, (uint32_t)group->y + (uint32_t)group->filter_y - (uint32_t)input->scroll_y - origin_y);
-	if (fade)
-		hash = key_float(hash, group->filter_fade);
 
 	/* Succeeded: the hash with the place in it. */
+	return hash;
+}
+
+/* Mixes the opacity a group's picture is drawn with into a hash. */
+static uint64_t
+key_fade(
+	uint64_t hash,
+	const struct paint_item *group)
+{
+	/* A group that is not faded is told from one of any opacity. */
+	hash = key_word(hash, (uint32_t)group->faded);
+	if (group->faded)
+		hash = key_float(hash, group->fade);
+
+	/* Succeeded: the hash with the opacity in it. */
 	return hash;
 }
 
@@ -222,7 +285,8 @@ key_radius(
 	if (!item->rounded)
 		return hash;
 
-	/* The horizontal and vertical radius of each corner. */
+	/* A ring's width, and the horizontal and vertical radius of each corner. */
+	hash = key_word(hash, (uint32_t)item->ring);
 	for (corner = 0; corner < 4; corner++) {
 		hash = key_word(hash, (uint32_t)item->radius[corner][0]);
 		hash = key_word(hash, (uint32_t)item->radius[corner][1]);
@@ -282,6 +346,11 @@ key_item(
 		hash = key_float(hash, item->font.size);
 		hash = key_word(hash, (uint32_t)item->font.pixels);
 		hash = key_word(hash, (uint32_t)item->font.bold);
+		hash = key_word(hash, (uint32_t)item->font.slant);
+		hash = key_word(hash, item->font.ink);
+		hash = key_word(hash, (uint32_t)item->font.palette);
+		hash = key_word(hash, (uint32_t)item->font.font_adjust_metric);
+		hash = key_float(hash, item->font.font_adjust);
 		hash = key_word(hash, (uint32_t)item->font.japanese);
 		hash = key_word(hash, item->font.stroke);
 		hash = key_word(hash, (uint32_t)item->colored);
@@ -358,7 +427,8 @@ key_item(
 	/* A nested group: its filters, and the map that turns what it holds (about a point inside the picture). */
 	if (item->kind == PAINT_GROUP) {
 		hash = key_filters(hash, item->filters, item->filter_count);
-		hash = key_program_place(hash, item, input, 1);
+		hash = key_program_place(hash, item, input);
+		hash = key_fade(hash, item);
 		hash = key_word(hash, (uint32_t)item->transformed);
 		hash = key_word(hash, (uint32_t)item->masked);
 		hash = key_word(hash, (uint32_t)item->blend | (uint32_t)item->isolate << 8);
@@ -366,6 +436,10 @@ key_item(
 		hash = key_float(hash, item->map[1]);
 		hash = key_float(hash, item->map[2]);
 		hash = key_float(hash, item->map[3]);
+		hash = key_float(hash, item->map[4]);
+		hash = key_float(hash, item->map[5]);
+		hash = key_float(hash, item->map[6]);
+		hash = key_float(hash, item->map[7]);
 		hash = key_word(hash, (uint32_t)item->map_x - origin_x);
 		hash = key_word(hash, (uint32_t)item->map_y - scroll_y - origin_y);
 		return hash;

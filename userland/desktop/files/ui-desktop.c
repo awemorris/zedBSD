@@ -41,6 +41,7 @@
 #define DESKTOP_ICON		64
 #define DESKTOP_ICON_TOP	4
 #define DESKTOP_TEXT		13U
+#define DESKTOP_TEXT_FIELD	14U
 #define DESKTOP_TEXT_BASELINE	(DESKTOP_ICON + 24)
 
 /* A two-line name's first baseline and the distance between its lines (both lines in the 104-pixel cell). */
@@ -446,7 +447,7 @@ desktop_over_band(
 	/* A message while it lasts, or an operation's progress. */
 	if (app->message[0] != '\0' && app->now < app->message_until)
 		return 1;
-	if (app->task_count > 0)
+	if (app->task_count > 0 || app->collision_look != NULL || app->extract.process != NULL)
 		return 1;
 
 	/* Nothing over the items. */
@@ -894,8 +895,8 @@ desktop_layout(
 	for (index = 0; index < tab->listing.count; index++)
 		names[index] = tab->listing.entries[index].name;
 
-	/* An unreadable directory must retain the user's saved places. */
-	if (tab->listing.error == 0)
+	/* A directory unreadable, or not listed yet, must retain the user's saved places. */
+	if (tab->listing.error == 0 && tab->listed != 0)
 		fm_desktop_layout_prune(desk, names, tab->listing.count);
 
 	/* The places known: the saved ones, then those shown. */
@@ -1154,7 +1155,7 @@ desktop_field(
 	int width;
 
 	/* As wide as the name and a little room, at least the cell and at most two cells. */
-	width = kl_text_width(app->text, app->rename.text, app->rename.length, DESKTOP_TEXT, 0) + 32;
+	width = kl_text_width(app->text, app->rename.text, app->rename.length, DESKTOP_TEXT_FIELD, 0) + 28;
 	if (width < cell->width - 4)
 		width = cell->width - 4;
 	if (width > 2 * cell->width)
@@ -1182,14 +1183,18 @@ desktop_message(
 	struct kl_canvas *canvas)
 {
 	struct kl_style style;
-	char text[256];
+	char text[512];
 
 	/* A message while it lasts, or the first operation's progress. */
 	text[0] = '\0';
 	if (app->message[0] != '\0' && app->now < app->message_until)
-		snprintf(text, sizeof(text), "%s", app->message);
+		snprintf(text, sizeof(text), "%s", kl_tr(app->message));
 	if (text[0] == '\0' && app->task_count > 0)
 		fm_task_text(app->tasks[0], text, sizeof(text));
+	if (text[0] == '\0' && app->task_count == 0 && app->collision_look != NULL)
+		fm_task_text(app->collision_task, text, sizeof(text));
+	if (text[0] == '\0')
+		(void)fm_extract_text(app, text, sizeof(text));
 
 	/* Nothing to say. */
 	if (text[0] == '\0')
@@ -1593,7 +1598,7 @@ desktop_open(
 
 	/* A file opens with its default way. */
 	if (entry->folder == 0) {
-		fm_open_entry(app, index, 0);
+		fm_open_entry(app, index, -1);
 		return;
 	}
 

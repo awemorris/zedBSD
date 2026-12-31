@@ -6,7 +6,7 @@
  */
 
 /*
- * The pictures of the photos (ws157-p003, ws157-p015): a photo's file is
+ * The pictures of the photos: a photo's file is
  * decoded and made a size by keiland-preview in its sandbox
  * (preview/client.h; zedBSD's sandbox_spawn), never in Photos' or Phone's
  * own process -- a square thumbnail cut from its middle (cover), or the

@@ -27,13 +27,23 @@
  * failed write has reached the volume and when it has not.  After a rename
  * that fails, a volume that still takes writes has the old name with all of its
  * file, and the new name as it was.  A volume that stopped taking writes shows
- * the file under one of the names, or under both, and refuses to remove one.
+ * the file under one of the names, or under both, and refuses to remove one;
+ * the old name may be left as an empty file when the new one has the file.
  *
  * A target put back only in the cached sector is written out later, also when
  * a create and an unlink fail in between.  So is the dot-dot record of a moved
  * directory, and the move is taken back.  When that record still cannot be
  * written while a replaced name has to be put back, the volume stops and
  * reports the loss once.
+ *
+ * The power is also cut in the middle of renames, truncates and removals: after
+ * every flush of the disk, with every choice of the writes that came since, as
+ * a cache may write them in any order.  A file that is replaced is then whole,
+ * as the old one or as the new one, and no cluster belongs to two names.  That
+ * holds too when the new one is written just before the rename, with no sync in
+ * between.  What
+ * a rename moves is never lost where nothing is replaced; there two names can
+ * still be left on one chain.  With -v the counts of each case are printed.
  *
  * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-truncate-host-test: ok".
@@ -121,6 +131,22 @@ static int count_reads;
 static uint64_t failing_sector;
 static unsigned failing_sector_writes;
 
+/* One sector the disk was given, or a flush of the disk. */
+struct disk_event {
+	uint64_t sector;
+	int flush;
+	uint8_t bytes[512];
+};
+
+/* What the disk was asked to do while it is recorded. */
+#define EVENTS_MAX 4096U
+static struct disk_event events[EVENTS_MAX];
+static unsigned event_count;
+static int recording;
+
+/* Whether the counts of the power cuts are printed. */
+static int verbose;
+
 /* What is tested now, and how many checks did not hold. */
 static const char *width;
 static unsigned failures;
@@ -177,6 +203,25 @@ step_fails(void)
 	return 1;
 }
 
+/* Keeps what the disk is asked to do: one sector, or a flush for NULL. */
+static void
+record_event(uint64_t sector, const uint8_t *bytes)
+{
+	struct disk_event *event;
+
+	if (!recording)
+		return;
+	if (event_count == EVENTS_MAX) {
+		printf("FAIL %s: no room for an event\n", width);
+		exit(1);
+	}
+	event = &events[event_count++];
+	event->sector = sector;
+	event->flush = bytes == NULL;
+	if (bytes != NULL)
+		memcpy(event->bytes, bytes, 512U);
+}
+
 uint64_t
 clock_ticks(void)
 {
@@ -207,6 +252,7 @@ disk_sync_counted(struct disk *disk, struct disk_tries *tries)
 	(void)tries;
 	if (step_fails())
 		return EIO;
+	record_event(0, NULL);
 	return 0;
 }
 
@@ -215,6 +261,7 @@ int
 disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
     void *data, int write, int direct, const struct io_context *context)
 {
+	uint32_t i;
 	int fails;
 
 	(void)direct;
@@ -228,6 +275,8 @@ disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
 		return 0;
 	}
 	fails = step_fails();
+	for (i = 0; i < count; i++)
+		record_event(sector + i, (const uint8_t *)data + i * 512U);
 
 	/* A write over the chosen sector fails as many times as asked. */
 	if (failing_sector_writes != 0 && sector <= failing_sector && failing_sector - sector < count) {
@@ -473,6 +522,22 @@ find(struct mount *mount, const char *name)
 	return inode;
 }
 
+/* Opens a file by its inode. */
+static struct file *
+open_inode(struct inode *inode)
+{
+	struct file *file;
+
+	file = calloc(1, sizeof(*file));
+	if (file == NULL)
+		must("a file's memory", ENOMEM);
+	file->f_inode = inode;
+	file->f_ops = inode->i_fop;
+	file->f_flags.value = O_RDWR;
+	must("open", file->f_ops->open(file));
+	return file;
+}
+
 /* Opens a file of the root, making it first when asked. */
 static struct file *
 open_file(const char *name, int make)
@@ -480,7 +545,6 @@ open_file(const char *name, int make)
 	struct inode_creation_request request;
 	struct componentname wanted;
 	struct inode *inode;
-	struct file *file;
 
 	if (make) {
 		memset(&request, 0, sizeof(request));
@@ -492,15 +556,7 @@ open_file(const char *name, int make)
 	} else {
 		inode = find(mounted, name);
 	}
-
-	file = calloc(1, sizeof(*file));
-	if (file == NULL)
-		must("a file's memory", ENOMEM);
-	file->f_inode = inode;
-	file->f_ops = inode->i_fop;
-	file->f_flags.value = O_RDWR;
-	must("open", file->f_ops->open(file));
-	return file;
+	return open_inode(inode);
 }
 
 /* Closes a file. */
@@ -962,6 +1018,7 @@ test_failing_disk(const struct layout *layout)
 enum rename_kind {
 	RENAME_NEW,
 	RENAME_OVER,
+	RENAME_OVER_FAR,
 	RENAME_DIRECTORY,
 };
 
@@ -1033,12 +1090,15 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 	struct file *file;
 	uint8_t *kept;
 	const char *held_name;
+	char filler[16];
 	size_t kept_length;
 	size_t unit;
 	unsigned before;
 	unsigned first;
 	unsigned second;
 	unsigned refused;
+	unsigned i;
+	int over;
 	int done;
 	int error;
 	int stopped;
@@ -1047,7 +1107,14 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 
 	/* Keeps the volume's tables and first clusters, which each run starts from. */
 	prepare(layout, "old.bin", unit + 1U);
-	if (kind == RENAME_OVER) {
+	over = kind == RENAME_OVER || kind == RENAME_OVER_FAR;
+
+	/* A sector full of other names keeps the two apart. */
+	for (i = 0; kind == RENAME_OVER_FAR && i < 16U; i++) {
+		(void)snprintf(filler, sizeof(filler), "f%u.bin", i);
+		close_file(open_file(filler, 1));
+	}
+	if (over) {
 		file = open_file("new.bin", 1);
 		write_pattern(file, 2U * unit + 1U);
 		close_file(file);
@@ -1109,7 +1176,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 					check_number("failing rename: stopped by one failure", (uint64_t)stopped, 0);
 
 				/* The new name is gone, or is the file it was. */
-				if (kind == RENAME_OVER && !stopped)
+				if (over && !stopped)
 					check_number("failing rename: target", stored_size("new.bin"), 2U * unit + 1U);
 				error = 0;
 				if (kind != RENAME_DIRECTORY)
@@ -1120,7 +1187,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 						check_number("failing rename: unlink is refused", error != 0, 1);
 				} else if (kind == RENAME_NEW) {
 					check_number("failing rename: no new name", (uint64_t)error, ENOENT);
-				} else if (kind == RENAME_OVER) {
+				} else if (over) {
 					check_number("failing rename: unlink of the target", (uint64_t)error, 0);
 				} else {
 					check_number("failing rename: dot-dot", moved_directories(image, kept_length), 0);
@@ -1129,7 +1196,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 				if (!stopped)
 					check_number("failing rename: second sync", (uint64_t)error, 0);
 				held_name = from.cn_nameptr;
-				if (stopped && !stored_name(held_name))
+				if (stopped && (!stored_name(held_name) || (over && stored_size(held_name) == 0)))
 					held_name = kind == RENAME_DIRECTORY ? "sub" : to.cn_nameptr;
 				check_stored("failing rename: file", kind == RENAME_DIRECTORY ? "old.bin" : held_name, unit + 1U, unit + 1U);
 				(void)stored_size(held_name);
@@ -1158,6 +1225,7 @@ test_failing_rename(const struct layout *layout)
 	for (lands = 0; lands < 2; lands++) {
 		failing_rename(layout, RENAME_NEW, lands);
 		failing_rename(layout, RENAME_OVER, lands);
+		failing_rename(layout, RENAME_OVER_FAR, lands);
 		failing_rename(layout, RENAME_DIRECTORY, lands);
 	}
 
@@ -1188,17 +1256,18 @@ put_target_back_later(const struct layout *layout)
 	must("sync", fat_filesystem_type.sync(mounted));
 
 	/*
-	 * The steps are the target's write, a flush, the old name's removal,
-	 * its undoing and a flush, and the write that puts the target back.
+	 * The steps are a flush, the target's write, which also empties the old
+	 * name, a flush, the old name's removal, its undoing and a flush, and the
+	 * writes that put the old name's file and the target back.
 	 */
 	from = component("old.bin");
 	to = component("new.bin");
 	root = mounted->m_root;
-	fail_steps(3, 1, 0);
-	fail_later = 6;
+	fail_steps(4, 1, 0);
+	fail_later = 8;
 	error = root->i_op->rename(root, &from, root, &to, 0);
 	check_number("put back later: rename", (uint64_t)error, EIO);
-	check_number("put back later: steps", steps, 6);
+	check_number("put back later: steps", steps, 8);
 	check_number("put back later: injected", injected, 2);
 	fail_steps(0, 0, 0);
 }
@@ -1445,8 +1514,429 @@ test_rename_dotdot_stops(const struct layout *layout)
 	inode_release(sub);
 }
 
+/* A change the power is cut in. */
+enum cut_change {
+	CUT_RENAME,
+	CUT_UNLINK,
+	CUT_TRUNCATE,
+};
+
+/*
+ * One case of a power cut.  The layout of the root is given by a letter for
+ * each name in the order they are made: o the name that is changed, n the one
+ * it replaces, f a file that only takes room.
+ */
+struct cut_case {
+	const char *label;
+	enum cut_change change;
+	const char *order;
+	const char *from;
+	const char *to;
+
+	/* The name to change or the name to give is in the directory sub. */
+	int from_below;
+	int to_below;
+
+	/* The name that is changed is a directory with a file in it. */
+	int directory;
+
+	/* Only a volume with long names can hold the name. */
+	int long_names;
+
+	/* The moved file may be lost, or left under two names. */
+	int may_lose;
+	int may_share;
+
+	/* The moved file is written just before the rename and not synced. */
+	int unsynced;
+};
+
+/* What the volume held after each cut of one case. */
+struct cut_counts {
+	unsigned cuts;
+	unsigned shared;
+	unsigned freed;
+	unsigned target_old;
+	unsigned target_new;
+	unsigned target_bad;
+	unsigned lost;
+	unsigned damaged;
+};
+
+/* The name of the file in a directory that is moved. */
+#define INNER "kept.bin"
+
+/* The cases, with 16 records in each sector of a directory. */
+static const struct cut_case cut_cases[] = {
+	{ "over a file, one sector", CUT_RENAME, "on", "old.bin", "new.bin", 0, 0, 0, 0, 0, 0, 0 },
+	{ "over a file, two sectors", CUT_RENAME, "offfffffffffffffffn", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
+	{ "over a file, long name in two sectors, short with target", CUT_RENAME, "fffffffon", "a longer name for old.bin", "new.bin", 0, 0, 0, 1, 0, 0, 0 },
+	{ "over a file, long name in two sectors, long with target", CUT_RENAME, "nffffffo", "a longer name for old.bin", "new.bin", 0, 0, 0, 1, 1, 0, 0 },
+	{ "over a file from another directory", CUT_RENAME, "on", "old.bin", "new.bin", 1, 0, 0, 0, 1, 0, 0 },
+	{ "over a file, one sector, not synced", CUT_RENAME, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 1 },
+	{ "over a file, two sectors, not synced", CUT_RENAME, "offfffffffffffffffn", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 1 },
+	{ "over a file, long name in two sectors, short with target, not synced", CUT_RENAME, "fffffffon", "a longer name for old.bin", "new.bin", 0, 0, 0, 1, 1, 0, 1 },
+	{ "over a file from another directory, not synced", CUT_RENAME, "on", "old.bin", "new.bin", 1, 0, 0, 0, 1, 0, 1 },
+	{ "over an empty directory, one sector", CUT_RENAME, "on", "old", "new", 0, 0, 1, 0, 0, 0, 0 },
+	{ "over an empty directory in another one", CUT_RENAME, "on", "old", "new", 0, 1, 1, 0, 0, 1, 0 },
+	{ "to a new name", CUT_RENAME, "o", "old.bin", "new.bin", 0, 0, 0, 0, 0, 1, 0 },
+	{ "to a new name in another directory", CUT_RENAME, "o", "old.bin", "new.bin", 0, 1, 0, 0, 0, 1, 0 },
+	{ "a directory to another one", CUT_RENAME, "o", "old", "new", 0, 1, 1, 0, 0, 1, 0 },
+	{ "unlink", CUT_UNLINK, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
+	{ "truncate to nothing", CUT_TRUNCATE, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
+};
+
+/* Finds a name in a directory of the mount in use; NULL when it is not there. */
+static struct inode *
+find_in(struct inode *directory, const char *name)
+{
+	struct componentname wanted;
+	struct inode *inode;
+
+	wanted = component(name);
+	inode = NULL;
+	if (directory->i_op->lookup(directory, &wanted, &inode) != 0)
+		return NULL;
+	return inode;
+}
+
+/* Makes a directory, or a file of a length that holds the pattern. */
+static struct inode *
+make_in(struct inode *parent, const char *name, int directory, size_t length)
+{
+	struct inode_creation_request request;
+	struct componentname wanted;
+	struct inode *inode;
+	struct file *file;
+
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = directory ? INODE_DIR : INODE_REG;
+	request.mode = 0755;
+	wanted = component(name);
+	inode = NULL;
+	if (directory) {
+		must("mkdir", parent->i_op->mkdir(parent, &wanted, &request, &inode));
+		return inode;
+	}
+	must("create", parent->i_op->create(parent, &wanted, &request, &inode));
+	if (length != 0) {
+		file = open_inode(inode);
+		write_pattern(file, length);
+		must("close", file->f_ops->close(file));
+		free(file);
+	}
+	return inode;
+}
+
+/* Tells whether an inode is a file of a length that holds the pattern. */
+static int
+whole(struct inode *inode, size_t length)
+{
+	static uint8_t bytes[8192];
+	struct file *file;
+	size_t i;
+	ssize_t count;
+
+	if (inode == NULL || inode->i_type != INODE_REG || size_of(inode) != length || length > sizeof(bytes))
+		return 0;
+	file = open_inode(inode);
+	count = 0;
+	if (length != 0)
+		count = file->f_ops->pread(file, bytes, length, 0);
+	must("close", file->f_ops->close(file));
+	free(file);
+	if (count != (ssize_t)length)
+		return 0;
+	for (i = 0; i < length; i++) {
+		if (bytes[i] != pattern(i))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Walks a directory of the volume's bytes and marks the clusters of all it
+ * holds, by one copy of the table.  Counts the chains that meet another one
+ * and those that go through a free cluster.  Cluster 0 is FAT16's root.
+ */
+static void
+walk_directory(const struct layout *layout, unsigned copy, uint32_t directory, uint8_t *owned, unsigned *shared, unsigned *freed)
+{
+	const uint8_t *records;
+	uint32_t cluster;
+	uint32_t data;
+	uint32_t first;
+	uint32_t link;
+	size_t length;
+	size_t at;
+
+	data = layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U;
+	while (directory < end_marker(layout)) {
+		records = image + ((size_t)data + (directory - 2U) * layout->sectors_per_cluster) * 512U;
+		length = cluster_size(layout);
+		if (directory == 0) {
+			records = image + ((size_t)data * 512U - layout->root_entries * 32U);
+			length = layout->root_entries * 32U;
+		}
+		for (at = 0; at < length && records[at] != 0; at += 32U) {
+			if (records[at] == 0xe5 || records[at] == '.' || (records[at + 11] & 0x08U) != 0)
+				continue;
+			first = (uint32_t)records[at + 26] | ((uint32_t)records[at + 27] << 8);
+			if (layout->fat32)
+				first |= ((uint32_t)records[at + 20] << 16) | ((uint32_t)records[at + 21] << 24);
+			if (first == 0)
+				continue;
+			for (cluster = first; cluster < end_marker(layout); cluster = link) {
+				link = table_entry(layout, copy, cluster);
+				if (link == 0)
+					(*freed)++;
+				if (owned[cluster])
+					(*shared)++;
+				if (link == 0 || owned[cluster])
+					break;
+				owned[cluster] = 1;
+			}
+			if (cluster >= end_marker(layout) && (records[at + 11] & 0x10U) != 0)
+				walk_directory(layout, copy, first, owned, shared, freed);
+		}
+		if (directory == 0)
+			break;
+		directory = table_entry(layout, copy, directory);
+		if (directory == 0) {
+			(*freed)++;
+			break;
+		}
+	}
+}
+
+/* Finds the directory one end of a case is in. */
+static struct inode *
+cut_directory(int below)
+{
+	if (below)
+		return find(mounted, "sub");
+	return mounted->m_root;
+}
+
+/* Tells whether a name holds what the case moves. */
+static int
+holds_moved(const struct cut_case *cut, struct inode *inode, size_t length)
+{
+	if (!cut->directory)
+		return whole(inode, length);
+	return inode != NULL && inode->i_type == INODE_DIR && whole(find_in(inode, INNER), length);
+}
+
+/* Looks at the volume a cut left, and at what the next use makes of it. */
+static void
+check_cut(const struct layout *layout, const struct cut_case *cut, struct cut_counts *counts)
+{
+	static uint8_t other[8192];
+	struct io_context context;
+	struct inode *old;
+	struct inode *new;
+	struct file *file;
+	uint8_t *owned;
+	size_t moved;
+	size_t replaced;
+	unsigned shared;
+	unsigned freed;
+	unsigned copy;
+	int moved_there;
+	int target_old;
+
+	moved = cluster_size(layout) + 1U;
+	replaced = 2U * cluster_size(layout) + 1U;
+	counts->cuts++;
+	shared = 0;
+	freed = 0;
+	for (copy = 0; copy < 2; copy++) {
+		owned = calloc(cluster_total(layout) + 2U, 1U);
+		if (owned == NULL)
+			must("the owners' memory", ENOMEM);
+		walk_directory(layout, copy, layout->fat32 ? 2U : 0U, owned, &shared, &freed);
+		free(owned);
+	}
+	counts->shared += shared != 0;
+	counts->freed += freed != 0;
+
+	mounted = mount_volume();
+	old = find_in(cut_directory(cut->from_below), cut->from);
+	new = find_in(cut_directory(cut->to_below), cut->to);
+	moved_there = holds_moved(cut, new, moved);
+	if (cut->directory)
+		target_old = !moved_there && new != NULL && new->i_type == INODE_DIR && find_in(new, INNER) == NULL;
+	else
+		target_old = whole(new, replaced);
+	counts->target_new += moved_there;
+	counts->target_old += target_old;
+	if (strchr(cut->order, 'n') != NULL || new != NULL)
+		counts->target_bad += !moved_there && !target_old;
+	counts->lost += !moved_there && !holds_moved(cut, old, moved);
+
+	/* The old name is written anew, as the next replacement does. */
+	if (cut->change == CUT_RENAME && !cut->directory && old != NULL && (moved_there || target_old)) {
+		memset(other, 0x5a, sizeof(other));
+		memset(&context, 0, sizeof(context));
+		file = open_inode(old);
+		must("truncate the old name", truncate_file(file, 0));
+		if (file->f_ops->pwrite_internal(file, other, 3U * cluster_size(layout), 0, 0, NULL, &context) != (ssize_t)(3U * cluster_size(layout)))
+			must("write the old name", EIO);
+		must("close", file->f_ops->close(file));
+		free(file);
+		must("sync", fat_filesystem_type.sync(mounted));
+		remount_volume();
+		new = find_in(cut_directory(cut->to_below), cut->to);
+		counts->damaged += !whole(new, moved_there ? moved : replaced);
+	}
+	unmount_volume(mounted);
+	mounted = NULL;
+}
+
+/* Makes the volume of a case, records the change, and cuts it everywhere. */
+static void
+cut_power(const struct layout *layout, const struct cut_case *cut)
+{
+	struct componentname from;
+	struct componentname to;
+	struct cut_counts counts;
+	struct inode *below;
+	struct inode *source;
+	struct inode *target;
+	struct file *file;
+	const char *at;
+	uint8_t *durable;
+	char name[16];
+	size_t kept_length;
+	size_t unit;
+	unsigned before;
+	unsigned start;
+	unsigned end;
+	unsigned choice;
+	unsigned i;
+
+	/* Makes the names in the order of the case. */
+	unit = cluster_size(layout);
+	format(layout);
+	mounted = mount_volume();
+	for (at = cut->order; *at != '\0'; at++) {
+		if (*at == 'f') {
+			(void)snprintf(name, sizeof(name), "f%u.bin", (unsigned)(at - cut->order));
+			(void)make_in(mounted->m_root, name, 0, 0);
+		} else if (*at == 'o' && !cut->from_below) {
+			source = make_in(mounted->m_root, cut->from, cut->directory, cut->unsynced ? 0U : unit + 1U);
+			if (cut->directory)
+				(void)make_in(source, INNER, 0, unit + 1U);
+		} else if (*at == 'n' && !cut->to_below) {
+			(void)make_in(mounted->m_root, cut->to, cut->directory, 2U * unit + 1U);
+		}
+	}
+	below = make_in(mounted->m_root, "sub", 1, 0);
+	if (cut->from_below)
+		(void)make_in(below, cut->from, cut->directory, cut->unsynced ? 0U : unit + 1U);
+	if (cut->to_below && strchr(cut->order, 'n') != NULL)
+		(void)make_in(below, cut->to, cut->directory, 2U * unit + 1U);
+	must("sync", fat_filesystem_type.sync(mounted));
+	remount_volume();
+
+	/* Keeps the volume's tables and first clusters. */
+	kept_length = (size_t)(layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U) * 512U + 64U * unit;
+	durable = malloc(kept_length);
+	if (durable == NULL)
+		must("the volume's copy", ENOMEM);
+	memcpy(durable, image, kept_length);
+
+	/* Makes the change, and gives back the chain that lost its name. */
+	from = component(cut->from);
+	to = component(cut->to);
+	source = find_in(cut_directory(cut->from_below), cut->from);
+	target = find_in(cut_directory(cut->to_below), cut->to);
+	event_count = 0;
+	recording = 1;
+	if (cut->unsynced) {
+		file = open_inode(source);
+		write_pattern(file, unit + 1U);
+		must("close", file->f_ops->close(file));
+		free(file);
+	}
+	if (cut->change == CUT_RENAME) {
+		must("rename", mounted->m_root->i_op->rename(cut_directory(cut->from_below), &from, cut_directory(cut->to_below), &to, 0));
+		if (target != NULL)
+			target->i_op->reclaim(target);
+	} else if (cut->change == CUT_UNLINK) {
+		must("unlink", mounted->m_root->i_op->unlink(mounted->m_root, &from));
+		source->i_op->reclaim(source);
+	} else {
+		file = open_inode(source);
+		must("truncate", truncate_file(file, 0));
+		must("close", file->f_ops->close(file));
+		free(file);
+	}
+	must("sync", fat_filesystem_type.sync(mounted));
+	recording = 0;
+	unmount_volume(mounted);
+	mounted = NULL;
+
+	/* Any of the writes since the last flush may be on the volume. */
+	memset(&counts, 0, sizeof(counts));
+	for (start = 0; start < event_count; start = end + 1U) {
+		for (end = start; end < event_count && !events[end].flush; end++) {
+			if ((events[end].sector + 1U) * 512U > kept_length)
+				must("keep the written sector", ENOSPC);
+		}
+		if (end - start > 10U)
+			must("choose among the writes", E2BIG);
+		for (choice = start == 0 ? 0U : 1U; choice < 1U << (end - start); choice++) {
+			memcpy(image, durable, kept_length);
+			for (i = start; i < end; i++) {
+				if ((choice & (1U << (i - start))) != 0)
+					memcpy(image + events[i].sector * 512U, events[i].bytes, 512U);
+			}
+			check_cut(layout, cut, &counts);
+		}
+		for (i = start; i < end; i++)
+			memcpy(durable + events[i].sector * 512U, events[i].bytes, 512U);
+	}
+	free(durable);
+
+	if (verbose) {
+		printf("%s %s: %u cuts, shared %u, freed in use %u, target old %u new %u bad %u, moved file lost %u, damaged by the next use %u\n",
+		    width, cut->label, counts.cuts, counts.shared, counts.freed, counts.target_old, counts.target_new, counts.target_bad, counts.lost, counts.damaged);
+	}
+	before = failures;
+	check_number("power cut: freed in use", counts.freed, 0);
+	check_number("power cut: target", counts.target_bad, 0);
+	if (!cut->may_share) {
+		check_number("power cut: shared chains", counts.shared, 0);
+		check_number("power cut: damaged later", counts.damaged, 0);
+	}
+	if (!cut->may_lose)
+		check_number("power cut: moved file lost", counts.lost, 0);
+	if (failures != before)
+		printf("  %s\n", cut->label);
+}
+
+/* Cuts the power in every case the width can hold. */
+static void
+test_power_cuts(const struct layout *layout)
+{
+	size_t n;
+
+	unmount_volume(mounted);
+	mounted = NULL;
+	for (n = 0; n < sizeof(cut_cases) / sizeof(cut_cases[0]); n++) {
+		if (!cut_cases[n].long_names || layout->fat32)
+			cut_power(layout, &cut_cases[n]);
+	}
+
+	/* The caller takes a mount down. */
+	format(layout);
+	mounted = mount_volume();
+}
+
 int
-main(void)
+main(int argc, char **argv)
 {
 	static void (*const cases[])(const struct layout *) = {
 		test_shrink,
@@ -1458,9 +1948,12 @@ main(void)
 		test_rename_put_back_then_changes,
 		test_rename_dotdot_later,
 		test_rename_dotdot_stops,
+		test_power_cuts,
 	};
 	size_t i;
 	size_t n;
+
+	verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
 
 	/* Runs every case on a new volume of each width. */
 	for (i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++) {

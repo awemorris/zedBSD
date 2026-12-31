@@ -51,9 +51,9 @@
 /* The bytes kept of messages not read whole yet. */
 #define AUDIO_PENDING (AUDIOD_MESSAGE_MAX * 8U)
 
-/* The subscription's mask: volume, endpoints, and routes. */
+/* The subscription's mask: volume, endpoints, routes, and the running recordings (an audiod before version 3 ignores that bit). */
 #define AUDIO_SUBSCRIBE_MASK \
-	(AUDIOD_SUBSCRIBE_VOLUME | AUDIOD_SUBSCRIBE_ENDPOINTS | AUDIOD_SUBSCRIBE_ROUTES)
+	(AUDIOD_SUBSCRIBE_VOLUME | AUDIOD_SUBSCRIBE_ENDPOINTS | AUDIOD_SUBSCRIBE_ROUTES | AUDIOD_SUBSCRIBE_RECORDING)
 
 /* What a request handed to the thread asks. */
 #define AUDIO_OP_VOLUME		1U
@@ -726,6 +726,13 @@ audio_drop(
 	audio->pending_used = 0U;
 	audio->retry_ms = audio_milliseconds() + AUDIO_RETRY_MS;
 
+	/* A service that is gone records nothing: the counts are not kept from before it went. */
+	if (audio->state.captures != 0U || audio->state.monitors != 0U) {
+		audio->state.captures = 0U;
+		audio->state.monitors = 0U;
+		audio->changed |= KL_BACKEND_AUDIO_CHANGED_RECORDING;
+	}
+
 	/* No longer reachable: said once. */
 	if (audio->state.reachable) {
 		audio->state.reachable = 0U;
@@ -839,6 +846,7 @@ audio_message(
 	struct audiod_endpoint_removed ep_removed;
 	struct audiod_route_info route_info;
 	struct audiod_format_info fmt_info;
+	struct audiod_recording_info recording;
 	struct audiod_header header;
 	struct audiod_header list_req;
 	struct kl_backend_audio_endpoint endpoint;
@@ -903,6 +911,15 @@ audio_message(
 
 		/* Notifies the subscriber that its visible volume state changed. */
 		audio->changed |= KL_BACKEND_AUDIO_CHANGED_VOLUME;
+		return;
+	}
+
+	/* RECORDING_INFO: how many microphone and monitor streams run now. */
+	if (header.type == AUDIOD_RECORDING_INFO && length >= sizeof(recording)) {
+		memcpy(&recording, bytes, sizeof(recording));
+		audio->state.captures = recording.captures;
+		audio->state.monitors = recording.monitors;
+		audio->changed |= KL_BACKEND_AUDIO_CHANGED_RECORDING;
 		return;
 	}
 

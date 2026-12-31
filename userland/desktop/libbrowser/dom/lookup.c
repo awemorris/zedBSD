@@ -778,6 +778,15 @@ dom_lookup_inserted(
 	struct vm_string *id;
 	int current;
 
+	/* The iframes that came in stand after the frames the document has. */
+	for (walk = child; walk != NULL; walk = dom_shadow_following(walk, child)) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->frame_order == 0)
+			element->frame_order = ++document->frame_orders;
+	}
+
 	/* The lists may change. */
 	current = document->ids_valid && document->ids_generation == document->tree_generation;
 	document->tree_generation++;
@@ -974,6 +983,9 @@ dom_lookup_release(
 	struct dom_document *document)
 {
 	/* The lists were made with malloc. */
+	free(document->scroll_anchors);
+	document->scroll_anchors = NULL;
+	document->scroll_anchor_count = 0;
 	free(document->embedders);
 	document->embedders = NULL;
 	document->embedder_count = 0;

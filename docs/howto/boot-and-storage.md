@@ -36,22 +36,26 @@ chosen configuration filesystem. On amd64 UEFI the path may instead carry the
 `rootpart:` prefix, which names an absolute path on the UFS root partition
 that `rootpart=PARTUUID=` selects (`kernel=rootpart:/boot/vmunix`); `logo=`
 takes the same prefix. The BIOS loaders do not read UFS and stop on such a
-path. Remaining lines become kernel parameters. Missing configuration, invalid
-kernel or over-limit records stop visibly; a missing file does not select a
-hidden direct-kernel fallback. UEFI LoadOptions does not replace the
-configuration file. See the exact
+path. Remaining lines become kernel parameters. A missing configuration, an
+invalid kernel or an over-limit record is shown, and no other kernel is started
+by itself: a BIOS loader stops, and the amd64 UEFI loader uses the settings
+before the current ones (`zedbsd.bak`) when `zedbsd.cfg` cannot be used, or,
+when no settings on the boot volume can be used, the copy of them that a zedBSD
+partition keeps. Otherwise it shows a
+[failure screen](#when-the-system-does-not-start). UEFI
+LoadOptions does not replace the configuration file. See the exact
 [parameter contract](../specs/kernel-boot-parameters.md).
 
 UEFI may execute the loader from an ESP while reading configuration and kernel
 from another FAT partition; the amd64 UEFI image does so, with only the loader
-on the ESP and `zedbsd.cfg`, the logo and a copy of the kernel (`vmunix`) on a
+on the ESP and `zedbsd.cfg` and a copy of the kernel (`vmunix`) on a
 FAT32 partition of the Basic Data type labelled `BOOT`. Its `zedbsd.cfg` starts
 the kernel in `/boot/vmunix` of the image's UFS root
 (`kernel=rootpart:/boot/vmunix`, with `rootpart=PARTUUID=` naming the root), so
 a kernel `sysinst` installs on the stick is the one started; changing the line to
 `kernel=vmunix` starts the FAT's copy, which the stick keeps as it was written.
 The bios and hybrid images start the FAT's `vmunix`. A system the installer
-installed has the loader and `zedbsd.cfg` on its ESP and the kernel and logo in
+installed has the loader and `zedbsd.cfg` on its ESP and the kernel in
 `/boot` of its UFS root. The FAT the configuration came from is
 `boot0` and is shown at `/boot/boot0`; the ESP the firmware started the loader
 from is shown at `/boot/efi` (the same mount twice when one partition is both).
@@ -65,14 +69,175 @@ sysctl kern.boot.config_matches
 
 The [provenance reference](../specs/kernel-boot-parameters.md) explains PARTUUID,
 `unavailable` and ambiguity. `boot0` is a kernel boot-filesystem selection;
-it is not proof of which ESP firmware used. Multiple configurations on one disk
-boot by discovery order: the loader uses the first `zedbsd.cfg` it finds, which
-is why the installer does not add a second zedBSD to a disk that has one.
+it is not proof of which ESP firmware used. The UEFI loader looks for
+`zedbsd.cfg` first on the partition it was loaded from, then on the disk's
+other FAT volumes in the firmware's order, and uses the first it finds (only
+when no volume has one does it look for `zedbsd.bak`). A
+system the installer installed has its own on its own ESP, so two of them on one
+disk each start their own, chosen in the firmware's boot menu. A medium whose
+loader and configuration are on different partitions, such as a written disk
+image, can find the configuration of a system installed beside it first when
+the firmware lists that ESP earlier.
+
+## The first screen and the menu
+
+This section and the next four describe the amd64 UEFI loader. The BIOS and
+riscv64 loaders have no first screen, menu, boot keys or saved settings.
+
+Before it reads the kernel, the loader shows a white screen with the machine,
+what it is about to start and `Return: command line    Any other key: menu`,
+with a row of dots that grows while it waits. Press **Return** for the command
+line, another key for the boot menu, or nothing to start the system. The wait
+is 1 second; `menu.wait=N` in `zedbsd.cfg` sets 0 to 30 seconds. With
+`menu.wait=0` there is no first screen: tap a key other than Return while the
+loader starts, just after the machine is turned on.
+
+The menu has **Start zedBSD**, **Choose what to start** (kernel, system image,
+data image and options), **Recovery**, **Command line** (the `ok` prompt;
+`help` lists its words), **Start another system**, **Firmware settings**,
+**Restart** and **Turn off**. Nothing on the disk changes unless you save. A
+menu that is not touched for 60 seconds starts the system. Escape moves between
+the main screen and the command line.
+
+Three keys change one start without the menu. Turn the machine on, hold the
+key and tap Space:
+
+| Held | This start |
+| --- | --- |
+| Ctrl | shows the kernel's messages, and keeps the report of a panic on the screen |
+| Shift | logs in on the console |
+| Alt | starts the kernel before (`.old` added to the name in `kernel=`) |
+
+## Changing the settings for one start and for good
+
+For **one start**, open **Choose what to start**, change what you want and take
+**Start once**. At the `ok` prompt, `boot` takes the same changes:
+
+```text
+boot login=console kmsg=console
+```
+
+For **good**, make the changes, take **Save and start** and confirm it. At the
+prompt, use `setenv NAME VALUE` and then `save`. The loader writes `zedtry.cfg`
+on the boot volume and starts it once:
+
+- when that start reaches the login, the service `boot_confirm` makes it
+  `zedbsd.cfg` and keeps the file of before as `zedbsd.bak`;
+- when it does not (it stops, or you switch the machine off), the next start
+  uses the settings from before and says so.
+
+Reaching the login means that the login screen or a desktop has been on the
+display for five seconds or, on a console start, that somebody logged in on the
+console. A login over the network does not count: on a machine you reach only
+that way, log in after the start and run `bootconfirm -y` as root to keep the
+new settings, or `bootconfirm -n` to drop them. See
+[`bootconfirm(8)`](../../userland/base/bootconfirm/bootconfirm.8).
+
+You can also edit `/boot/boot0/zedbsd.cfg` as root: one `name=value` on each
+line, with no blanks and no comments. Copy it to `zedbsd.bak` first; the loader
+uses that file when `zedbsd.cfg` cannot be used. A `zedbsd.bad` there is a
+`zedbsd.cfg` that could not be used and was replaced. `/boot/zedbsd.cfg` on the
+root partition is a copy that `boot_confirm` keeps; editing it normally has no
+effect, as the loader reads the files on the boot volume. Only when none of
+them can be used does the loader start the copy, when exactly one zedBSD
+partition of the disk holds one that names it as the root (`rootpart=PARTUUID=`),
+and the screen says so.
+
+## When the system does not start
+
+Work down this list:
+
+1. Switch the machine off and on. Saved settings that did not reach the login
+   are not used again: the next start uses the ones before.
+2. After a kernel replacement or upgrade, hold **Alt** to start the kernel
+   before (`/boot/vmunix.old`). When that works, put it back as
+   [the kernel](#replacing-the-kernel-of-an-installed-system).
+3. Open the menu and change one start: another kernel, **Show kernel
+   messages** or **Text login, no desktop** under **Options**, or **Start with
+   the settings before**. Holding **Ctrl** shows the kernel's messages up to
+   the stop.
+4. Start the [recovery system](#recovery).
+
+When the loader itself cannot start the system (no usable settings and no
+usable copy of them, a missing kernel or root partition, a `video=` mode the
+screen does not have), it shows **zedBSD could not be started** with the reason
+and offers, where they exist, **Start the kernel before** and **Start with the
+settings before**, and always **Choose what to start**, **Recovery**, **Command
+line** and **Restart**. It waits there. When the start was the one-time
+`zedonce.cfg`, it restarts with the usual settings after 60 seconds unless a
+key is pressed.
+
+For a shell in place of init for one start, type `boot init=/bin/sh` at the
+`ok` prompt. It asks for no password.
+
+## Recovery
+
+**Recovery** in the menu starts a system image from the boot volume (on an
+installed system, the EFI partition) with a text console and a root shell that
+asks for no password. The installed system is not used and stays as it is. It
+works only when the files are already there, and neither the built images nor
+the installer put them there. The loader looks at the top of the boot volume
+for:
+
+| File | What it is |
+| --- | --- |
+| `rootfs-VERSION.img` | a UFS image of a zedBSD root tree |
+| `vmunix-VERSION` | the kernel of the same version |
+| `data.img` | the data image that keeps what the recovery system writes |
+
+The two `VERSION` parts must be the same (`rootfs.img` with `vmunix` also
+counts, and `data-recovery.img` is taken before `data.img`). Prepare them on
+the build host after an image build. The image build's root file system is
+`build/x86_64/x86_64-native-root-SIZEm.ufs`, where `SIZE` is `ROOT_MIB`, and
+its kernel is `build/x86_64/vmunix`; copy them under the names above. The three
+files must fit on the boot volume: build with a small `ROOT_MIB`. The boot
+volume is the EFI partition, 512 MiB, on an installed system, and the `BOOT`
+partition, 256 MiB (`BOOT_MIB`), on a built image, which is too small for a
+large root tree.
+
+```sh
+cp build/x86_64/x86_64-native-root-SIZEm.ufs rootfs-VERSION.img
+cp build/x86_64/vmunix vmunix-VERSION
+```
+
+The data image holds the overlay's journal, so make it with the tool, not with
+`mkfs` alone:
+
+```sh
+python3 mk/tools/make-data-image.py --backend build/x86_64/zedimage-host \
+    --size-mib 64 --output data.img
+```
+
+Then, on the running system, copy the three files as root:
+
+```sh
+cp rootfs-VERSION.img vmunix-VERSION data.img /boot/boot0/
+sync
+```
+
+Choose **Recovery** and the system image in the menu. The loader does not start
+it by itself when the installed system fails.
+
+The recovery shell is the first program and no init runs, so `reboot` and
+`shutdown` do not work there. To leave it, run `sync`, then switch the machine
+off and on. The next start is the usual one. What was written in the recovery
+system stays in the data image for the next recovery start.
+
+## Starting another system
+
+**Start another system** in the menu lists what the firmware knows how to
+start. The machine restarts and starts the one you choose, this time only; the
+boot order is not changed. The row is there only when the firmware has another
+entry. **Firmware settings** restarts into the firmware's setup, where the
+order itself can be changed. An installed zedBSD on another disk or EFI
+partition is also chosen in the firmware's own boot menu.
 
 ## File-backed overlay root
 
-The generated configuration supplies the lower root image, writable data image
-and swap file, for example these lines in addition to its `kernel=` directive:
+The images the x86_64 build makes have a native UFS root (below). An overlay
+root is a configuration you set up by placing the image files yourself: it
+names a lower root image, a writable data image and a swap file, for example
+with these lines in addition to the `kernel=` directive:
 
 ```text
 overlay-root=rootfs.img
@@ -113,10 +278,10 @@ does not populate a bootable root. The supported filesystem is the single
 64-bit `ufs` implementation, with no selectable UFS1 alternative.
 
 The [installer](#install-zedbsd-with-the-installer) populates this native root,
-selects it by a GPT PARTUUID it generates, and keeps the kernel in its `/boot`.
-Swap is either a swap partition, selected by `swap0=PARTUUID=`, or a
-`/swapfile` on the UFS root with an `/etc/fstab` entry that normal startup
-activates after mounting root.
+selects it by a GPT PARTUUID it generates, and keeps the kernel in its `/boot`;
+its swap is a swap partition, selected by `swap0=PARTUUID=`. A system set up by
+hand may instead use a `/swapfile` on the UFS root with an `/etc/fstab` entry
+that normal startup activates after mounting root.
 
 ### Sizing swap
 
@@ -148,10 +313,8 @@ As a guide, take swap of at least
     (processes x main stack + threads x 1 MiB + anonymous working set) - RAM
 
 For example 400 processes with the default 8 MiB stack charge 3.2 GiB for the
-main stacks alone. The whole-disk install makes a 16 GiB swap partition, which
-is enough for such a machine. The `/swapfile` the installer makes without a
-swap partition is at most 2 GiB - 4 KiB; on a machine that runs many processes
-choose a swap partition instead.
+main stacks alone. The installer makes a 16 GiB swap partition, which is enough
+for such a machine.
 
 When the commit limit is reached, `exec`, `fork` and `mmap` fail with `ENOMEM`;
 processes that are already running are not killed because of it. Read the
@@ -163,18 +326,23 @@ left of the limit once that swap is gone.
 
 The loader reads the kernel from the UFS root without replaying the journal,
 so the new kernel must be written to its final place on the disk before the
-next boot. Copy it under a new name, flush it, rename it over the old one and
-synchronize:
+next boot. Keep the old kernel as `/boot/vmunix.old`, copy the new one under
+another name, flush it, rename it over the old one and synchronize:
 
 ```sh
+cp /boot/vmunix /boot/vmunix.old
 cp vmunix.new /boot/vmunix.tmp
 sync
 mv /boot/vmunix.tmp /boot/vmunix
 sync
 ```
 
-Keep the old kernel under another name (for example `/boot/vmunix.old`) until
-the new one has booted, and keep a recovery medium.
+If the new kernel does not start, hold **Alt** at start to run the old one once,
+or choose it in **Choose what to start**, **Kernel**, which lists the `vmunix`
+files of the boot volume and of the zedBSD partitions' `/boot`. Keep a recovery
+medium too. A kernel kept under its own name, such as `/boot/vmunix-1.2`, can
+be made the usual one with **Save and start**; `sysinst upgrade` still writes
+`/boot/vmunix`, which is then not the kernel that starts.
 
 ## Mount paths
 
@@ -255,31 +423,36 @@ downloads, the screens and the helper `installer-helper` exactly.
    and disks too small are shown greyed with the reason. **Reload** reads the
    disks again after plugging one in. Names such as `nvme0n1` and `sda` are
    not persistent: check the kind and size.
-6. **Partitions**: choose one:
+6. **How to use the disk**: choose one:
    - **Use the whole disk** erases every partition, which the screen lists.
      The installer makes a 512 MiB ESP, a swap partition of 16 GiB
      (whatever the memory size, because the kernel does not overcommit
      memory) and a UFS root
      on the rest.
-   - **Choose partitions** keeps the existing partitions. It is offered only on
-     a GPT disk that `diskpart` can edit, with fewer than 16 used entries, no
-     `zedbsd.cfg` on any of its FAT filesystems (another zedBSD), and either no
-     ESP or an ESP with enough free space and no file the installer would
-     overwrite. A FAT that cannot be read counts as one with `zedbsd.cfg`.
-7. With **Choose partitions**:
-   - **Edit**: **Delete** and **Create** write the partition table **at once,
-     when pressed**; **Cancel** later does not undo them. Delete asks first.
-     Create asks only for a size and puts the partition, aligned to 1 MiB, in
-     the first free space that holds it, with the type `zedBSD-unassigned`.
-     When the disk has no ESP, Create first makes a 512 MiB ESP in the same
-     free space. A partition of the target disk that is mounted (for example
-     by Files) is unmounted first; if it cannot be, nothing is written.
-   - **Root**: choose the partition for the UFS root; it must be large enough
-     for what you install. Choosing a partition that is not unassigned asks
-     first, showing its type and label, because its contents are erased.
-   - **Swap**: choose a swap partition, or none. With none, the installer makes
-     `/swapfile` on the root (the memory's size, at most 2 GiB − 4 KiB) after
-     asking.
+   - **Use free space on the disk** keeps the partitions there are (another
+     system included) and makes the same three partitions in a free space. It
+     is offered on a disk with a GPT that `diskpart` can edit.
+   A disk whose partition table cannot be read is shown as **damaged**, with no
+   partitions, although another system or data may still be on it. Only the
+   whole disk can be used; the screen warns in red, and on **Confirm** you agree
+   to erase the disk and anything still on it. Before that, `diskpart repair
+   DISK` in a terminal shows whether the table can be repaired from one of its
+   two copies.
+7. With **Use free space on the disk**, the **Free space** screen lists the
+   partitions and the free spaces in the disk's order:
+   - Select a free space and give the size: **Use all**, **Use half**, or type
+     it (such as `100 GiB`). The ESP takes 512 MiB, the swap partition 16 GiB
+     and the root the rest, so a space is shown as **Too small** unless it
+     holds those two and the base system with 1 GiB to spare.
+   - To make room, select a partition and press **Delete partition** (it asks
+     first); its room joins the free space beside it. **Keep partition** takes
+     the mark back. A partition of the target disk that is mounted (for example
+     by Files) is unmounted before the write.
+   - The disk's table holds at most 16 partitions, the three new ones included.
+   - Another zedBSD on the disk stays; start it from the firmware's boot menu.
+
+   Nothing is written here, and nothing is written at all before you press
+   **Install** on **Confirm**.
 8. **Install**: choose what to install. Base System is required. Keiland
    Desktop and Firmware are on; leaving either out asks first (without the
    desktop the system has only the console login; without firmware some Wi-Fi
@@ -292,22 +465,21 @@ downloads, the screens and the helper `installer-helper` exactly.
    password, automatic login (on by default, off without the desktop) and the
    hostname (default `zedbsd`). The user is an administrator (groups `wheel`
    and `network`).
-10. **Confirm**: check the disk, the partition table before and after, which
-   partitions are formatted, what is installed and where the loader goes. With
-   the whole disk, tick that its data may be erased. **Install** asks once
-   more and starts writing.
+10. **Confirm**: check the disk, the partitions made and, in red, those erased
+    or deleted, how many stay, where the loader goes, what is installed and the
+    user. To use the whole disk, agree that it is erased; when partitions are
+    to be deleted, agree to delete them. **Install** asks once more and starts
+    writing.
 11. **Progress**: do not turn the PC off or restart it. **Cancel** stops at the
     end of the current step (or between files while unpacking).
 12. **Finished**: it says how to start the installed system. Remove the USB
-    drive and restart. The installer adds a `zedBSD` boot entry first in the
-    boot order, so the restart starts zedBSD; the entries of other systems stay
-    and can be chosen in the firmware's boot menu, and the firmware's settings
-    or `efiboot order` can restore the order. When the disk already had
-    `\EFI\BOOT\BOOTX64.EFI`, it was kept and the loader is
-    `\EFI\ZEDBSD\BOOTX64.EFI`, which the entry points at. If the entry could
-    not be added, or something else starts, choose the installed disk (or that
-    loader) in the firmware's boot menu. Until the USB drive is removed the
-    firmware may start from it again.
+    drive and restart. The loader is `\EFI\BOOT\BOOTX64.EFI` on the new ESP.
+    The installer adds a `zedBSD` boot entry first in the boot order, so the
+    restart starts zedBSD; the entries of other systems stay and can be chosen
+    in the firmware's boot menu, and the firmware's settings or `efiboot order`
+    can restore the order. If the entry could not be added, or something else
+    starts, choose the installed disk (or that loader) in the firmware's boot
+    menu. Until the USB drive is removed the firmware may start from it again.
 
 The installed system starts from its own disk alone. It logs in to the desktop
 automatically when that was chosen, and otherwise shows `login:`; log in with
@@ -320,21 +492,19 @@ cat /boot/boot0/zedbsd.cfg /etc/fstab
 ```
 
 `/` is the UFS root and the configuration partition is the target disk's ESP.
-The configuration names the root (and a swap partition) by PARTUUID; with a
-swap file, `/etc/fstab` has its `/swapfile` line instead. When the swap file
-could not be used, the last screen said the system has no swap. OpenSSH, when installed,
-refuses root logins.
+The configuration names the root and the swap partition by PARTUUID. OpenSSH,
+when installed, refuses root logins.
 
 ### Cancel, failure and starting over
 
+Nothing is written to the disk until **Install** is pressed on **Confirm**.
 Every screen's **Cancel**, after a question, and any failure lead to the failure
-screen. It names the step and the reason and lists what was written to the
-target disk: the partitions created or deleted on the edit screen, a changed
-table, formatted partitions. When nothing was written it says so. The
-`zedbsd.cfg` is written last, so a target whose installation did not finish
-does not boot. Nothing is rolled back. **Start over** reads the disks again: a
-whole-disk installation remakes the table, and partitions made on the edit
-screen stay `zedBSD-unassigned` and can be chosen as root or swap.
+screen. It names the step and the reason and says what the disk holds now: not
+changed, or the table written and partitions formatted. The `zedbsd.cfg` is
+written last, so a target whose installation did not finish does not boot.
+Nothing is rolled back, and deleted partitions are gone. **Start over** reads
+the disks again; the partitions an unfinished installation made can be deleted
+on the **Free space** screen, or the whole disk used.
 
 When the table was written but the kernel could not reload it (a partition of
 the target disk was in use), the new partitions cannot be used until a
@@ -347,7 +517,8 @@ The installer's work is done by base tools you can also use as root:
 [`mkfs` and `mkswap`](../specs/block-and-storage.md) for FAT32, native UFS
 and swap partitions, and [`efiboot`](../specs/installer.md#6-efiboot) for
 UEFI boot entries. Each destructive command asks for the exact phrase that names
-the device and its registration.
+the device and its registration. The installer only makes new partitions; to use
+an existing partition as a root or swap area, prepare it with these tools.
 
 ## Kernel image placement (amd64 UEFI)
 
@@ -374,25 +545,31 @@ loads at the linked address and ignores this setting.
 
 ## Failure diagnosis
 
+[When the system does not start](#when-the-system-does-not-start) has the steps
+for the amd64 UEFI loader. The causes:
+
 - No loader under SeaBIOS: check whether the image is UEFI-only.
-- A graphical boot (logo, quiet kernel messages) that stops before the login:
+- A graphical boot (quiet kernel messages) that stops before the login:
   on amd64 UEFI, power on and hold Ctrl and Shift while tapping Space until
-  kernel messages scroll.  That one boot shows the kernel's messages on the
+  kernel messages scroll. That one boot shows the kernel's messages on the
   console and logs in on the console, so the last message before the stop
-  stays on the screen.  Ctrl alone keeps the graphical login, Shift alone keeps
-  the logo.  `zedbsd.cfg` is not changed.  See
+  stays on the screen. Ctrl alone keeps the graphical login, Shift alone keeps
+  the logo, and Alt starts the kernel before. `zedbsd.cfg` is not changed. See
   [kernel boot parameters](../specs/kernel-boot-parameters.md#8-boot-keys-amd64-uefi), section 8.
-- Configuration/kernel error before the kernel banner: inspect the selected
-  FAT file, exact path, required directive and firmware path.
-- `loader: kernel UFS <reason>` before the kernel banner: the UEFI loader could not
-  read a `rootpart:` path. `duplicate PARTUUID` means another attached disk
+- Configuration or kernel error before the kernel banner: inspect the selected
+  FAT file, exact path, required directive and firmware path. The UEFI loader's
+  failure screen names the cause.
+- `loader: kernel UFS <reason>` before the kernel banner: the UEFI loader could
+  not read a `rootpart:` path. `duplicate PARTUUID` means another attached disk
   has a partition with the root's PARTUUID (for example a copy of the
   installed disk): detach it. Other reasons name a missing root partition, an
-  unreadable UFS volume or a missing `/boot/vmunix`; start from a recovery
-  medium and inspect the installed root.
+  unreadable UFS volume or a missing `/boot/vmunix`; hold Alt or take
+  **Start the kernel before**, or start the recovery system and inspect the
+  installed root.
 - Root-selection failure: check the complete parameter record, unique selectors,
   both overlay files and absence of conflicting `rootpart`.
-- Init failure: check the target executable and ABI; `init=/bin/sh` is an
-  explicit rescue selection, not an automatic fallback.
+- Init failure: check the target executable and ABI. `boot init=/bin/sh` at the
+  `ok` prompt, or the recovery system, gives a shell; neither is taken
+  automatically.
 - A boot-device or storage error: retain the console log and test a disposable
   copy with the matching controller. Do not repair by formatting the live root.

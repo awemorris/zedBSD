@@ -6,20 +6,22 @@
  */
 
 /*
- * The Ogg reader (ws177-p029): Opus (.opus, .ogg), Vorbis (.ogg) and
- * Theora (.ogv) streams of one Ogg physical stream.  The streams are the
- * ones whose first page (BOS) opens the file; their header packets (2 for
- * Opus, 3 for Vorbis and Theora) are read at the start and kept as the
- * track's private data (OpusHead; Vorbis's and Theora's three headers in
- * Xiph lacing, as Matroska's CodecPrivate holds them).  Then the pages are
- * read in the file's order, each checked by its CRC, and each packet that
- * ends on a page is handed out.
+ * The Ogg reader: Opus (.opus, .ogg), Vorbis (.ogg) and Theora (.ogv) streams
+ * of one Ogg physical stream.  The streams are the ones whose first page
+ * (BOS) opens the file; their header packets (2 for Opus, 3 for Vorbis and
+ * Theora) are read at the start and kept as the track's private data
+ * (OpusHead; Vorbis's and Theora's three headers in Xiph lacing, as
+ * Matroska's CodecPrivate holds them).  Then the pages are read in the file's
+ * order, each checked by its CRC, and each packet that ends on a page is
+ * handed out.
  *
  * A packet's time comes from the granule positions: the first packets of
  * a stream (and the first after a seek or a lost page) are timed back from
  * the end their page's granule position gives, the rest go on by each
  * packet's length (an Opus packet's from its TOC byte, a Vorbis packet's
- * from its mode's block size, one frame of Theora).  Opus's pre-skip is
+ * from its mode's block size, one frame of Theora).  An Opus page that ends
+ * past that count has a hole before its end (a packet whose length cannot be
+ * told, or one left out), and the times go on past it.  Opus's pre-skip is
  * taken off its times; a Theora granule position is the key frame's number
  * shifted and the frames since it.
  *
@@ -48,6 +50,12 @@
 #define OGG_OPUS		1U
 #define OGG_VORBIS		2U
 #define OGG_THEORA		3U
+
+/* The most samples at 48 kHz an Opus packet holds (120 milliseconds). */
+#define OGG_OPUS_PACKET_SAMPLES	5760U
+
+/* The samples at 48 kHz an Opus decoder reads before the time a seek wants: 80 milliseconds (RFC 7845 4.6). */
+#define OGG_OPUS_PREROLL_SAMPLES	3840
 
 /* The largest packet put together (one larger is left out). */
 #define OGG_PACKET_MAX		(16U * 1024U * 1024U)
@@ -188,8 +196,8 @@ static int keep_private(struct media_file *file, struct ogg_stream *stream);
 static int take_page(struct media_file *file, struct ogg_state *state, int headers);
 static int finish_packet(struct media_file *file, struct ogg_state *state, unsigned index, int headers);
 static void time_packets(struct ogg_state *state, unsigned index, unsigned first);
+static int64_t bridge_hole(const struct ogg_state *state, const struct ogg_stream *stream, int64_t start, int64_t total, int64_t *lengths, unsigned first);
 static int64_t packet_length(struct ogg_stream *stream, const unsigned char *data, size_t size);
-static int64_t opus_samples(const unsigned char *data, size_t size);
 static int64_t vorbis_samples(struct ogg_stream *stream, const unsigned char *data, size_t size);
 static int64_t granule_end(const struct ogg_stream *stream, int64_t granule);
 static int64_t granule_us(const struct ogg_stream *stream, int64_t start);
@@ -230,6 +238,59 @@ mf_ogg_detect(
 
 	/* An Ogg file. */
 	return 1;
+}
+
+/*
+ * Tells an Opus packet's samples at 48 kHz from its first bytes, or 0 for a
+ * packet that says none or more than 120 milliseconds.  The TOC byte names
+ * the frame's length by the configuration and the number of frames by the
+ * code (RFC 6716, section 3.1).
+ */
+int64_t
+mf_opus_samples(
+	const unsigned char *data,
+	size_t size)
+{
+	static const unsigned silk[4] = { 480U, 960U, 1920U, 2880U };
+	static const unsigned hybrid[2] = { 480U, 960U };
+	static const unsigned celt[4] = { 120U, 240U, 480U, 960U };
+	unsigned config;
+	unsigned frame;
+	unsigned frames;
+
+	/* An empty packet has none. */
+	if (size == 0)
+		return 0;
+
+	/* The frame's length by the configuration: SILK, hybrid, CELT. */
+	config = data[0] >> 3;
+	if (config < 12U)
+		frame = silk[config & 3U];
+	else if (config < 16U)
+		frame = hybrid[config & 1U];
+	else
+		frame = celt[config & 3U];
+
+	/* The frames: one, two, or the count in the next byte (none without it). */
+	frames = 1U;
+	if ((data[0] & 3U) == 1U || (data[0] & 3U) == 2U)
+		frames = 2U;
+
+	/* The third code says the count in the next byte. */
+	if ((data[0] & 3U) == 3U) {
+		if (size < 2U)
+			return 0;
+
+		/* The count is its low six bits. */
+		frames = data[1] & 0x3fU;
+	}
+
+	/* Refuses a packet of more than 120 milliseconds. */
+	if (frame * frames > OGG_OPUS_PACKET_SAMPLES)
+		return 0;
+
+	/* The samples. */
+	return (int64_t)frame * frames;
 }
 
 /*
@@ -368,8 +429,14 @@ ogg_seek(
 		target += 1;
 	} else {
 		target = time_us / 1000000 * (int64_t)lead->rate + time_us % 1000000 * (int64_t)lead->rate / 1000000;
-		if (lead->kind == OGG_OPUS)
+
+		/* An Opus decoder starts that much earlier, and the sound before the time is dropped after it. */
+		if (lead->kind == OGG_OPUS) {
 			target += lead->preskip;
+			target -= OGG_OPUS_PREROLL_SAMPLES;
+			if (target < 0)
+				target = 0;
+		}
 	}
 
 	/* The last page of the lead that ends at or before the time; none: the start. */
@@ -1426,8 +1493,8 @@ finish_packet(
 /*
  * Times the packets a page ended (from first in the queue): each one's
  * length in its stream's units, and its start going on from the packet
- * before; when that is not known, back from the end the page's granule
- * position gives.
+ * before, past a hole the page tells of; when that is not known, back from
+ * the end the page's granule position gives.
  */
 static void
 time_packets(
@@ -1458,7 +1525,7 @@ time_packets(
 	/* The start of the first: going on, else back from the page's end, else unknown (0). */
 	start = 0;
 	if (stream->next_granule != OGG_NO_GRANULE)
-		start = stream->next_granule;
+		start = bridge_hole(state, stream, stream->next_granule, total, lengths, first);
 	else if (state->page_granule != OGG_NO_GRANULE)
 		start = granule_end(stream, state->page_granule) - total;
 
@@ -1473,6 +1540,48 @@ time_packets(
 		stream->next_granule = start;
 }
 
+/*
+ * Finds the hole in an Opus stream that a page's granule position tells of:
+ * the samples between the end of the page's packets (total samples from
+ * start) and the granule position, when that is later.  They are given to
+ * the page's first packet whose length could not be told, else they come
+ * before the page's packets.  An earlier granule position is the trimming
+ * of the stream's end and moves nothing.  Returns where the page's first
+ * packet starts.
+ */
+static int64_t
+bridge_hole(
+	const struct ogg_state *state,
+	const struct ogg_stream *stream,
+	int64_t start,
+	int64_t total,
+	int64_t *lengths,
+	unsigned first)
+{
+	int64_t missing;
+	unsigned i;
+
+	/* Only Opus's packets tell their whole length by themselves. */
+	if (stream->kind != OGG_OPUS || state->page_granule == OGG_NO_GRANULE)
+		return start;
+
+	/* The packets reach the page's end, or past it. */
+	if (state->page_granule <= start + total)
+		return start;
+	missing = state->page_granule - (start + total);
+
+	/* The packet whose length could not be told takes the hole's place. */
+	for (i = first; i < state->queue_count; i++) {
+		if (lengths[i] == 0) {
+			lengths[i] = missing;
+			return start;
+		}
+	}
+
+	/* The hole comes before the page's packets. */
+	return start + missing;
+}
+
 /* Tells a packet's length in its stream's units: samples, or one frame of Theora. */
 static int64_t
 packet_length(
@@ -1485,52 +1594,12 @@ packet_length(
 	/* By the stream's kind. */
 	length = 1;
 	if (stream->kind == OGG_OPUS)
-		length = opus_samples(data, size);
+		length = mf_opus_samples(data, size);
 	else if (stream->kind == OGG_VORBIS)
 		length = vorbis_samples(stream, data, size);
 
 	/* The length. */
 	return length;
-}
-
-/*
- * Tells an Opus packet's samples (48 kHz) from its TOC byte: the frame's
- * length by the configuration, times the frames the code says.
- */
-static int64_t
-opus_samples(
-	const unsigned char *data,
-	size_t size)
-{
-	static const unsigned silk[4] = { 480U, 960U, 1920U, 2880U };
-	static const unsigned hybrid[2] = { 480U, 960U };
-	static const unsigned celt[4] = { 120U, 240U, 480U, 960U };
-	unsigned config;
-	unsigned frame;
-	unsigned frames;
-
-	/* An empty packet has none. */
-	if (size == 0)
-		return 0;
-
-	/* The frame's length by the configuration: SILK, hybrid, CELT. */
-	config = data[0] >> 3;
-	if (config < 12U)
-		frame = silk[config & 3U];
-	else if (config < 16U)
-		frame = hybrid[config & 1U];
-	else
-		frame = celt[config & 3U];
-
-	/* The frames: one, two, or the count in the next byte. */
-	frames = 1U;
-	if ((data[0] & 3U) == 1U || (data[0] & 3U) == 2U)
-		frames = 2U;
-	if ((data[0] & 3U) == 3U && size >= 2U)
-		frames = data[1] & 0x3fU;
-
-	/* The samples. */
-	return (int64_t)frame * frames;
 }
 
 /*
@@ -1693,6 +1762,10 @@ find_length(
 			info->duration_us = length;
 		if (length > file->duration_us)
 			file->duration_us = length;
+
+		/* Opus's last granule position is where its sound ends: the rest of the last packet is dropped (RFC 7845 4.4). */
+		if (stream->kind == OGG_OPUS && length > info->end_us)
+			info->end_us = length;
 	}
 }
 

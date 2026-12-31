@@ -523,7 +523,7 @@ test_format(void)
 	"kmsg: step: console drew 3 records, 30 bytes in 3000 us; " \
 	"waited 5000 us; debug port 5000 us; " \
 	"kept off the console 2 records, 10 bytes " \
-	"(i915 1, xe 1, nvrtx 0, amdrdna 0, boot 0, hal 0); " \
+	"(i915 1, xe 1, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); " \
 	"0 records not timed\n"
 
 /* Case 9: the report, with the counts worked out by hand. */
@@ -561,7 +561,7 @@ test_report(void)
 	    "kmsg: -: console drew 3 records, 30 bytes in 3000 us; "
 	    "waited 6000 us; debug port 6000 us; "
 	    "kept off the console 3 records, %zu bytes "
-	    "(i915 1, xe 1, nvrtx 0, amdrdna 0, boot 1, hal 0); "
+	    "(i915 1, xe 1, nvrtx 0, amdrdna 0, boot 1, hal 0, ucsi 0); "
 	    "0 records not timed\n",
 	    10U + strlen(FIRST_REPORT));
 	CHECK(last_line_is(second));
@@ -586,7 +586,7 @@ test_nested(void)
 	CHECK(last_line_is("kmsg: nested: console drew 1 records, 6 bytes in 7000 us; "
 	    "waited 1000 us; debug port 1000 us; "
 	    "kept off the console 0 records, 0 bytes "
-	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0); "
+	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); "
 	    "1 records not timed\n"));
 }
 
@@ -601,7 +601,7 @@ test_no_console(void)
 	CHECK(last_line_is("kmsg: none: console drew 0 records, 0 bytes in 0 us; "
 	    "waited 1000 us; debug port 1000 us; "
 	    "kept off the console 0 records, 0 bytes "
-	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0); "
+	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); "
 	    "0 records not timed\n"));
 }
 
@@ -654,7 +654,7 @@ test_counter_fails(void)
 	CHECK(last_line_is("kmsg: blind: console drew 1 records, 6 bytes in 0 us; "
 	    "waited 0 us; debug port 0 us; "
 	    "kept off the console 0 records, 0 bytes "
-	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0); "
+	    "(i915 0, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); "
 	    "1 records not timed\n"));
 }
 

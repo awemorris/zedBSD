@@ -32,11 +32,11 @@
 #define KEIUI_CHOOSER_EXTENSIONS_MAX	256
 
 /* The most places in the sidebar, and the most recent files shown. */
-#define KEIUI_CHOOSER_PLACES_MAX	8
+#define KEIUI_CHOOSER_PLACES_MAX	10
 #define KEIUI_CHOOSER_RECENT_MAX	64
 
 /* The longest message shown, with its NUL. */
-#define KEIUI_CHOOSER_MESSAGE_MAX	192
+#define KEIUI_CHOOSER_MESSAGE_MAX	512
 
 /* The window's size unless the compositor says otherwise, and the smallest it may be. */
 #define KEIUI_CHOOSER_WIDTH		760
@@ -55,6 +55,8 @@
 #define KEIUI_CHOOSER_ID_CANCEL		8U
 #define KEIUI_CHOOSER_ID_ACCEPT		9U
 #define KEIUI_CHOOSER_ID_CONFIRM	10U
+#define KEIUI_CHOOSER_ID_NEW_FOLDER	11U
+#define KEIUI_CHOOSER_ID_NEW_NAME	12U
 
 /* The index a list gives itself among its records (list.c's). */
 #define KEIUI_CHOOSER_LIST_SELF		0xffffffffU
@@ -136,6 +138,10 @@ struct keiui_chooser {
 	struct kl_field path;
 	int typing_path;
 
+	/* The name of a folder to make (Save and Folder) while its field shows. */
+	struct kl_field new_name;
+	int naming_folder;
+
 	/* The widget that takes the keyboard in the next frame (0: none asked). */
 	uint32_t want_focus;
 
@@ -173,6 +179,10 @@ void keiui_chooser_accept(struct keiui_chooser *chooser);
 void keiui_chooser_accept_path(struct keiui_chooser *chooser);
 void keiui_chooser_open_path(struct keiui_chooser *chooser);
 void keiui_chooser_close_path(struct keiui_chooser *chooser);
+int keiui_chooser_can_make_folder(const struct keiui_chooser *chooser);
+void keiui_chooser_open_new(struct keiui_chooser *chooser);
+void keiui_chooser_close_new(struct keiui_chooser *chooser);
+void keiui_chooser_make_folder(struct keiui_chooser *chooser);
 void keiui_chooser_next_filter(struct keiui_chooser *chooser);
 void keiui_chooser_toggle_hidden(struct keiui_chooser *chooser);
 void keiui_chooser_type_select(struct keiui_chooser *chooser, uint32_t character);

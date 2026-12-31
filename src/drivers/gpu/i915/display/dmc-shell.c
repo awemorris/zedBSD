@@ -146,7 +146,7 @@ drv_i915_dmc_resume(
 	}
 
 	/* Succeeded: the DMC runs its program again. */
-	kern_logf("i915: dmc: program loaded again after the resume\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: dmc: program loaded again after the resume\n");
 	return 0;
 }
 
@@ -358,7 +358,7 @@ i915_dmc_shell_work(
 	dev->main_payload_present = drv_i915_xd_dmc_has_main(&xd->dmc);
 	i915_dmc_shell_copy(dev);
 	if (dev->main_payload_present)
-		kern_logf("i915: dmc worker: proceeding to load\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: dmc worker: proceeding to load\n");
 
 	/*
 	 * Loads the programs.  A complete load gives the loader's reference

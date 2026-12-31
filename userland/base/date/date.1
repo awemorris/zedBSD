@@ -8,7 +8,7 @@ date \- write or set the date and time
 .SH DESCRIPTION
 Without an operand, write the current date and time in the default format \fB%a %b %e %H:%M:%S %Z %Y\fR. With an operand beginning with \fB+\fR, write it in that format, whose conversions are those of \fBstrftime\fR; as extensions the format also takes \fB%N\fR (nanoseconds), \fB%s\fR (seconds since the epoch) and \fB%:z\fR (the offset with a colon). The \fBE\fR and \fBO\fR modifiers are accepted and change nothing in the POSIX locale.
 .PP
-With an operand of digits, set the system clock to that local time: month, day, hour, minute, and optionally the century and year (a two\-digit year of 69 to 99 is in the 1900s). Only a privileged user may set the clock.
+With an operand of digits, set the system clock to that local time: month, day, hour, minute, and optionally the century and year (a two\-digit year of 69 to 99 is in the 1900s). Only a privileged user may set the clock. On a PC the machine's own clock is set too, so the time is kept over a restart.
 .SH OPTIONS
 .TP
 \fB\-u\fR

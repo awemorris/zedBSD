@@ -1,7 +1,8 @@
 #!/bin/sh
 #
 # Builds and runs mikuterm's RDP host unit test (rdp/hosts, mikuterm.conf,
-# rdp_tab view drawing/input/resize, h264sw decoder ops, and launch screen).
+# rdp_tab view drawing/input/resize, h264sw decoder ops and colour, and launch
+# screen).
 #
 #   sh tests/mikuterm-rdp-host-test.sh OUTDIR
 #
@@ -26,15 +27,21 @@ list() {
 h264_sources=""
 for file in $(list userland/desktop/libmedia/sources.mk LIBMEDIA_SOURCES); do
 	case "$file" in
-	*/h264sw-backend.c|*/h264sw-enc.c|*/h264sw-gpu.c|*/h264sw-gpu-vulkan.c)
+	*/h264sw-backend.c|*/h264sw-gpu.c|*/h264sw-gpu-vulkan.c)
 		continue
 		;;
-	*/h264sw-*.c|*/vcodec-bitreader.c|*/vcodec-nal.c|*/vcodec-cabac.c|*/bits.c)
+	*/h264sw-*.c|*/h264enc-*.c|*/vcodec-bitreader.c|*/vcodec-nal.c|*/vcodec-cabac.c|*/bits.c)
 		h264_sources="$h264_sources $file"
 		;;
 	esac
 done
-h264_sources="$h264_sources userland/desktop/libmedia/media-os-posix.c"
+
+# The software encoder behind libmedia's encoder boundary, which makes the
+# picture the colour test decodes.
+h264_sources="$h264_sources userland/desktop/libmedia/media-os-posix.c userland/desktop/libmedia/encoder.c"
+for name in ps vui rps scaling; do
+	h264_sources="$h264_sources userland/desktop/libmedia/h265/h265sw-$name.c"
+done
 
 objects=""
 for file in $h264_sources; do
@@ -51,6 +58,7 @@ apps/terminal/common/rdp-hosts.c
 apps/terminal/common/rdp-tab.c
 apps/terminal/common/rdp-h264sw.c
 apps/terminal/linux/folder.c
+userland/desktop/wayland/remote-encoder.c
 userland/desktop/libkeiland/platform/socket-posix.c
 userland/desktop/libkeiland/platform/thread-posix.c
 tests/mikuterm-rdp-host-test.c"

@@ -1,0 +1,151 @@
+# Notes's texts in zh (domain notes).
+# The menus (menu.c's tables) and their recent notebooks' line.
+msg	File	文件
+msg	New Note	新建笔记
+msg	New Page	新建页面
+msg	Open...	打开...
+msg	Open Recent	打开最近使用
+msg	Save	保存
+msg	Save As...	另存为...
+msg	Save Clean Copy...	存储干净副本...
+msg	Open Clean Copy	打开干净副本
+msg	Close	关闭
+msg	Edit	编辑
+msg	Undo	撤销
+msg	Redo	重做
+msg	Cut	剪切
+msg	Copy	复制
+msg	Paste	粘贴
+msg	Select All	全选
+msg	Edit Text	编辑文字
+msg	Insert Image...	插入图像...
+msg	Replace Image...	替换图像...
+msg	Delete	删除
+msg	Reset	重置
+msg	Page	页面
+msg	Previous Page	上一页
+msg	Next Page	下一页
+msg	Delete Page	删除页面
+msg	Tool	工具
+msg	Pen	笔
+msg	Marker	马克笔
+msg	Brush	毛笔
+msg	Pencil	铅笔
+msg	Watercolor	水彩
+msg	Fill	填充
+msg	Eraser	橡皮擦
+msg	Select	选择
+msg	Text	文本
+msg	View	视图
+msg	Full Screen	全屏
+msg	Zoom In	放大
+msg	Zoom Out	缩小
+msg	Whole Page	整页
+msg	No Recent Notes	没有最近使用的笔记
+# The toolbar's words (ui.c), short to fit the card.
+ctx	toolbar	Pen	笔
+ctx	toolbar	Brush	毛笔
+ctx	toolbar	Pencil	铅笔
+ctx	toolbar	Water	水彩
+ctx	toolbar	Marker	马克笔
+ctx	toolbar	Fill	填充
+ctx	toolbar	Eraser	橡皮擦
+ctx	toolbar	Part Eraser	局部擦除
+ctx	toolbar	Select	选择
+ctx	toolbar	Text	文本
+ctx	toolbar	Finger	手指
+ctx	toolbar	Undo	撤销
+ctx	toolbar	Redo	重做
+ctx	toolbar	+ Page	+ 页面
+ctx	toolbar	Save	保存
+ctx	toolbar	Edit	编辑
+ctx	toolbar	Delete	删除
+ctx	toolbar	Reset	重置
+ctx	toolbar	Image	图像
+ctx	toolbar	Replace	替换
+ctx	toolbar	Font	字体
+ctx	toolbar	Sans	无衬线
+ctx	toolbar	Mono	等宽
+ctx	toolbar	Japanese	日文
+ctx	toolbar	Original	原字体
+# The text box's hints (box.c).
+msg	Type here	在此输入
+msg	Type the line	输入一行
+# The window's title and the application's name.
+msg	Notes	笔记
+msg	{1} — Notes	{1} — 笔记
+# A fill that was refused (fill-page.c).
+msg	The area is too complex to fill	区域太复杂，无法填充
+msg	Fill inside the page	请在页面内填充
+msg	The area is too small to fill	区域太小，无法填充
+msg	Already filled	已经填充
+msg	Could not fill the area	无法填充该区域
+# How the notebook started (main.c).
+plural	Recovered {1} strokes	Recovered {1} strokes	已恢复 {1} 笔画
+msg	Writing on the PDF; it stays as it was under your ink	正在 PDF 上书写；墨迹下方的内容保持不变
+msg	Pages changed by another program are now background	其他程序修改过的页面现在作为背景
+msg	The edits no longer match this PDF; it opened as it looks	编辑内容与此 PDF 不再匹配；已按外观打开
+msg	The PDF is encrypted; Notes cannot write on it. Started a new note	PDF 已加密，笔记无法在上面书写。已新建笔记
+msg	The PDF is signed; Notes does not write on it. Started a new note	PDF 已签名，笔记不会在上面书写。已新建笔记
+msg	The PDF uses features Notes cannot read yet. Started a new note	PDF 使用了笔记尚无法读取的功能。已新建笔记
+msg	Cannot open the PDF; started a new note	无法打开 PDF，已新建笔记
+# The statuses (main.c), translated where they are shown.
+msg	Could not add a page	无法添加页面
+msg	One finger writes, two fingers scroll	单指书写，双指滚动
+msg	Fingers scroll and zoom	手指用于滚动和缩放
+msg	Could not keep the stroke	无法保留笔画
+msg	Tap to fill	点按以填充
+msg	Filling...	正在填充...
+msg	Could not save: {1}	无法保存：{1}
+msg	Saved	已保存
+msg	The file chooser could not be shown	无法显示文件选择器
+msg	That notebook is open	该笔记已打开
+msg	Opened	已打开
+msg	Could not start a new note	无法新建笔记
+msg	Could not delete the page	无法删除页面
+msg	Page deleted. Undo brings it back	页面已删除。撤销可恢复
+msg	Choose another file for the clean copy	请为干净副本选择其他文件
+msg	Could not save the clean copy	无法存储干净副本
+msg	Clean copy saved. This notebook keeps removed items in its history	已存储干净副本。本笔记的历史记录保留已删除的内容
+msg	Saved a clean copy. File > Open Clean Copy opens it	已存储干净副本。可用“文件 > 打开干净副本”打开
+msg	The objects of this page cannot be edited	无法编辑此页面的对象
+msg	This page cannot be edited: part of it cannot be read	无法编辑此页面：部分内容无法读取
+msg	Clipped: what moves out of the clip stays hidden	已裁剪：移出裁剪区域的部分将隐藏
+msg	Could not move the object	无法移动对象
+msg	Could not delete the object	无法删除对象
+msg	Could not reset the object	无法重置对象
+msg	This image cannot be put in a PDF (JPEG or PNG; not CMYK)	无法将此图像放入 PDF（仅限 JPEG 或 PNG，不支持 CMYK）
+msg	The image is too large	图像太大
+msg	Could not read the image	无法读取图像
+msg	Could not put the image on this page	无法将图像放到此页面
+msg	Could not move the strokes	无法移动笔画
+msg	Could not delete the strokes	无法删除笔画
+msg	Could not copy the strokes	无法复制笔画
+msg	Could not paste the strokes	无法粘贴笔画
+msg	The words of this line cannot be changed (they can be moved or deleted)	无法更改此行文字（可以移动或删除）
+msg	The text box cannot be shown: its font is missing	无法显示文本框：缺少字体
+msg	The text box cannot be drawn	无法绘制文本框
+msg	Could not delete the words	无法删除文字
+msg	Could not keep the words	无法保留文字
+msg	The line's font lacks some of these characters; it now uses Sans	该行字体缺少部分字符，现已改用 Sans
+msg	No font for these words is installed	没有安装可显示这些文字的字体
+msg	No font has some of these characters; change them to keep the words	没有字体包含其中部分字符；修改后即可保留文字
+msg	These words cannot be written on this page	无法在此页面写入这些文字
+# The file chooser's titles and filters (main.c).
+msg	Save As	另存为
+msg	Save Clean Copy	存储干净副本
+msg	Insert Image	插入图像
+msg	Replace Image	替换图像
+msg	PDF documents	PDF 文档
+msg	All files	所有文件
+msg	Images	图像
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	没有该文件或目录
+msg	Permission denied	权限不足
+msg	No space left on device	设备上没有剩余空间
+msg	Read-only file system	只读文件系统
+msg	Input/output error	输入/输出错误
+msg	File exists	文件已存在
+msg	Is a directory	是一个目录
+msg	Operation not permitted	不允许的操作
+msg	Cannot allocate memory	无法分配内存

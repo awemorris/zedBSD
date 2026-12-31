@@ -6,12 +6,13 @@
  */
 
 /*
- * The PIN's keypad of the login screen and the lock screen (lock-keypad.c):
- * drawn just under the field while it takes a PIN, so a machine without a
- * keyboard (a tablet) can type one.  The digits 3 by 4, and for a security
- * key's PIN "ABC" turns it into the letters (with Shift), from which two
+ * The keypad of the login screen and the lock screen (lock-keypad.c): drawn
+ * just under the field while it takes a PIN, and the password without a
+ * keyboard (greeter.c), so a tablet can type them.  The digits 3 by 4, and
+ * for a security key's PIN "ABC" turns it into the letters (with Shift),
+ * where the password's starts, from which two
  * faces of symbols are reached, so every printable ASCII character can be
- * typed; the Software Security Key's PIN has the digits alone.  A physical
+ * typed; the account's PIN has the digits alone.  A physical
  * keyboard types as well.
  *
  * It knows nothing of the server or the fonts: the caller hands it the

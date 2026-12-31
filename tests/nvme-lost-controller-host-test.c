@@ -1489,6 +1489,15 @@ disk_alloc_nvme_name(
 }
 
 void
+disk_set_identity(
+	struct disk *disk,
+	const struct disk_identity *identity)
+{
+	(void)disk;
+	(void)identity;
+}
+
+void
 disk_set_stats_kind(
 	struct disk *disk,
 	uint32_t kind)

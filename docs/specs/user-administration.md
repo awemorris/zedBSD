@@ -88,6 +88,10 @@ it, use one of these:
   machine starts a root shell with the root file system mounted. Empty the field
   in `/etc/shadow`, take `init=/bin/sh` out again, run `sync`, and switch the
   power off and on. `reboot` needs `init`, which does not run there.
+- On a PC with the amd64 UEFI loader, type `boot init=/bin/sh` at the `ok`
+  prompt of the boot menu's command line instead: the same shell for one start,
+  with no line to take out afterwards
+  ([boot and storage](../howto/boot-and-storage.md#the-first-screen-and-the-menu)).
 
 `shadow(5)` has the commands.
 

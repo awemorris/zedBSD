@@ -341,6 +341,7 @@ img_bitmap_drop_pixels(
 	bitmap->pixels = NULL;
 	bitmap->hold = NULL;
 	bitmap->drawn = NULL;
+	bitmap->shared = NULL;
 }
 
 /*

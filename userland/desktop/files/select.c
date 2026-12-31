@@ -122,28 +122,40 @@ fm_select_all(
 
 /*
  * Counts the selected items and adds up their sizes (folders count as
- * nothing), and returns the count.
+ * nothing), and returns the count.  The total is 0 while a selected file's
+ * size is not known yet, so that no part of it is shown.
  */
 size_t
 fm_select_count(
 	struct fm_tab *tab,
 	uint64_t *bytes)
 {
+	const struct fm_entry *entry;
 	size_t index;
 	size_t count;
+	int unknown;
 
 	/* Each selected entry. */
 	count = 0;
+	unknown = 0;
 	*bytes = 0;
 	for (index = 0; index < tab->listing.count; index++) {
 		if (tab->listing.entries[index].selected == 0)
 			continue;
 
-		/* It counts, and a file's size adds up. */
+		/* It counts, and a file's size adds up; one not known yet spoils the total. */
 		count++;
-		if (tab->listing.entries[index].folder == 0)
-			*bytes += tab->listing.entries[index].size;
+		entry = &tab->listing.entries[index];
+		if (entry->folder == 0) {
+			*bytes += entry->size;
+			if (entry->known == 0)
+				unknown = 1;
+		}
 	}
+
+	/* No total while a part of it is missing. */
+	if (unknown != 0)
+		*bytes = 0;
 
 	/* Reports how many are selected. */
 	return count;

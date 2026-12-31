@@ -1,0 +1,6 @@
+type=daemon
+command=/sbin/bootconfirm
+after=syslogd
+restart=no
+required=NO
+late=yes

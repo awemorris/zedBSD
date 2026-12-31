@@ -296,7 +296,7 @@ se_resolution_reason(
 	if ((why & KL_DISPLAY_RESOLUTION_WHY_FIXED) != 0U)
 		return SE_RESOLUTION_REASON_FIXED;
 
-	/* The desktop is shown on another display. */
+	/* The display has no desktop of its own now. */
 	if ((why & KL_DISPLAY_RESOLUTION_WHY_ANCHOR) != 0U)
 		return SE_RESOLUTION_REASON_ANCHOR;
 

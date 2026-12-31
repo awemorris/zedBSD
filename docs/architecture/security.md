@@ -46,8 +46,8 @@ held by the account daemon; see [Online accounts](online-accounts.md).
 
 An administrator can do the following from Settings > Users:
 
-- add a user, with a name, a display name, a password and an administrator
-  switch; the new user is also put in the `video` group, whose members may
+- add a user, with a name, a display name, a password, a PIN and an
+  administrator switch; the new user is also put in the `video` group, whose members may
   open the GPU and so start the desktop from a console login (`useradd`
   puts only the groups it is given);
 - remove a user, keeping the home directory by default;
@@ -116,7 +116,7 @@ A caller that is not root (Settings) gives its password first:
 
 | Operation | Arguments |
 | --- | --- |
-| `add` | name, display name, new password, `admin` or `user` |
+| `add` | name, display name, new password, new PIN, `admin` or `user` |
 | `remove` | name, `keep-home` or `remove-home` |
 | `reset-password` | name, new password |
 | `group-add` | name, group (`wheel` or `network`) |
@@ -168,7 +168,8 @@ log, because anyone can set it.
 The answer is one line on standard output, `ok` or `error <reason>`, and the
 exit status is 0 or 1. The reasons are fixed words, such as
 `not-administrator`, `bad-password`, `no-such-user`, `name-taken`,
-`bad-name`, `weak-password`, `last-administrator`, `self`, `root`, `busy`,
+`bad-name`, `weak-password`, `bad-pin` (a PIN that is not four to six
+digits), `last-administrator`, `self`, `root`, `busy`,
 `home-exists`, `failed`, `bad-request`, `bad-value` (a key's value outside
 its rules), `id-taken`, `no-password` (an unlock with no password behind
 the lock) and `home-failed` (the account was made but its home could not
@@ -202,6 +203,8 @@ language.
    - A display name may not contain `:` or a control character.
    - A new password from Settings follows the shared password rules (at
      least 8 printable characters).
+   - A new user's PIN from Settings is four to six decimal digits
+     (`bad-pin`).
    - root's keys follow the rules under [Request format](#request-format).
 4. **The last administrator.** The tool makes the new texts of all three
    files in memory first. If the files had at least one administrator who
@@ -214,8 +217,8 @@ language.
    - is in `wheel` (as the primary group or by name);
    - has a shell that logs in (no shell, or one that is not a `nologin` or
      `false`);
-   - has a shadow line whose hash is not empty and does not start with `!`
-     or `*`;
+   - has a shadow line whose hash is not empty and not locked (`*passkey`
+     counts: [Locked accounts](#what-each-operation-changes));
    - has an account that has not expired (the shadow's expiry field is
      empty, 0, negative, or a later day; anything that is not a number is
      expired).
@@ -234,8 +237,9 @@ Only after every check passes does the tool change anything.
   the same name and number (always, even when another primary group is
   chosen), writes the `/etc/passwd`, `/etc/group` and `/etc/shadow` lines,
   and adds the user to the groups asked for. Settings writes the password's
-  hash (SHA-512 crypt). `useradd` writes `!`, a locked password, and the
-  password is set later with `passwd NAME`. The home is always
+  hash (SHA-512 crypt), and the hash of the PIN the administrator typed into
+  `/etc/passkey`. `useradd` writes `!`, a locked password, and the
+  password is set later with `passwd NAME`; its account has no PIN. The home is always
   `/home/<name>`. Unless `home none` is given, the tool creates it with mode
   0700, owned by the new user and their primary group, and copies the
   skeleton files from `/etc/skel` into it: only the regular files directly
@@ -282,16 +286,24 @@ Only after every check passes does the tool change anything.
   primary group in `/etc/passwd`, and edits the member lists in
   `/etc/group`. `password lock` puts a `!` in front of the hash. `password
   unlock` takes it off, but is refused (`no-password`) when nothing that
-  can be typed is behind it: an empty hash would let anyone log in with an
-  empty password.
+  can be typed is behind it (`*passkey` is the one exception, and comes back
+  as it was): an empty hash would let anyone log in with an empty
+  password.
 - **root's `passwd NAME`** is not part of this tool. It replaces the whole
   hash field, so it also unlocks a locked password. It does not remove the
   user's PIN and security keys. To revoke those as well, use Settings'
   password reset.
-- **Locked accounts and automatic login:** `sessiond` does not log in the
-  account named by `/etc/keiland/autologin` when its shadow line is
-  missing, its password is locked (`!` or `*` in front of the hash), or the
-  account has expired. It shows the login screen instead.
+- **Locked accounts and automatic login:** a password field that begins with
+  `!` or `*` is a locked account, except a field that is exactly
+  `*passkey`: that account has no password and signs in with a PIN or a
+  security key, and is neither locked nor without a password in the empty
+  sense. `account_password_kind()` (`userland/base/common/account.c`) is the
+  one place that reads the field so, for `passkey` and its helpers,
+  `account-admin` and `sessiond`; the other parts of this document mean this
+  when they say locked. `login`, `su`, `sshd` and `rdpd` still refuse a
+  `*passkey` account. `sessiond` does not log in the account named by
+  `/etc/keiland/autologin` when its shadow line is missing, its password is
+  locked, or the account has expired. It shows the login screen instead.
 - **Expired accounts:** from the day in the shadow line's expiry field on, an
   account is refused by `login`, `su`, `sudo`, `passwd`, `account-admin`,
   `passkey` and `sshd` (with a password or a key), root's too. The password
@@ -348,19 +360,23 @@ The graphical login screen and the lock screen accept three kinds of
 credential, called styles:
 
 - **password**: the account's password, as everywhere else;
-- **pin**: a PIN of four to six digits; a person's new account has the PIN
-  0000, which the user changes on Settings' Security Keys page;
+- **pin**: a PIN of four to six digits, for an account that has one, kept as a
+  hash ([The PIN](#the-pin)) or checked by the machine's security chip
+  ([The Secure PIN](#the-secure-pin));
 - **fido2**: a FIDO2 security key the user registers on the same page,
   touched (or tapped on an NFC reader) and unlocked with the key's own PIN,
   unless the account chose otherwise.
 
 The PIN and the security key are conveniences for the person at the machine.
 `login` on the console, `su`, `passwd` and SSH do not take them now, and
-always take the password; [`sudo`](#sudo) takes the password, and a security
-key of the account in its place only when it is given `--passkey`. They are
-offered only for the people's
+always take the password; [`sudo`](#sudo) takes the password, and the PIN or
+a security key of the account in its place only when it is given `--passkey`,
+or when the account has no password.
+They are offered only for the people's
 accounts (user ID 1000 and up), never for root or a system account, and only
-while the account's password is neither locked nor expired.
+while the account is neither locked nor expired (an account without a
+password, `*passkey`, is not locked:
+[Locked accounts](#what-each-operation-changes)).
 
 ### The parts
 
@@ -370,7 +386,7 @@ greeter / lock screen (no privilege)
         v
 sessiond (root, resident)  -- chooses the style, counts failures, delays
         |                                  sudo --passkey (set-user-ID root)
-        |  request on stdin, answer on stdout      |  "enrolled", "auth-fido2"
+        |  request on stdin, answer on stdout      |  "enrolled", "auth", "auth-fido2"
         v                                          v
 /usr/sbin/passkey (root, short-lived)  -- password and PIN; /etc/passkey
         |  the same request format
@@ -379,6 +395,9 @@ sessiond (root, resident)  -- chooses the style, counts failures, delays
         |  the device descriptors only
         v
 device helper (_passkey, chroot /var/empty)  -- talks CTAP to the security key
+
+/usr/sbin/passkey also starts /usr/libexec/passkey-tpm for a Secure PIN
+([The Secure PIN](#the-secure-pin)).
 ```
 
 - **sessiond** never checks a credential itself. For each attempt it starts
@@ -392,8 +411,8 @@ device helper (_passkey, chroot /var/empty)  -- talks CTAP to the security key
 - **`/usr/sbin/passkey`** is a base program, mode 0500, owned by root and not
   set-user-ID. It refuses to run unless its real user ID is 0. It reads one
   bounded request (4 KiB), does that one thing and exits. Nothing comes from
-  its command line or its environment. It checks passwords and PINs with
-  the C library's `crypt()` alone, so a password login never depends on
+  its command line or its environment. It checks passwords and hashed PINs
+  with the C library's `crypt()` alone, so a password login never depends on
   anything outside the base system.
 - **`/usr/libexec/passkey-fido2`** is passkey's companion for the security
   key style, started by passkey with the same request. It is the only part
@@ -423,12 +442,16 @@ NUL or another control character. Anything else is answered `bad-request`.
 
 | Operation | Fields after the account name |
 | --- | --- |
-| `auth` | the style; the password, the PIN, or the key's PIN |
+| `auth` | the style (`password`, `pin`, `fido2` or `recovery`); the password, the PIN, the key's PIN, or [the recovery code](#the-recovery-code) |
 | `auth-fido2` | `login`, `unlock` or `sudo`; the key's PIN (empty when the account asks none) |
-| `styles` | none: the styles the account has enrolled and may use now |
-| `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1 fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
-| `enroll-pin` | the current password; the new PIN |
-| `remove-pin` | the current password |
+| `styles` | none: the styles the account has enrolled and may use now, with `secure-pin=1` before `styles=` when the PIN is a Secure PIN |
+| `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1|3` (none, a hashed PIN, a Secure PIN) `fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
+| `enroll-pin` | the current password; the new PIN. `tpm` and `recovery` lines go with the old PIN |
+| `set-pin` | the new PIN; the new password, or empty to leave it as it is (no current password: sessiond has confirmed the person; an account without a password, `*passkey`, must be given one). `tpm` and `recovery` lines go with the old PIN |
+| `remove-pin` | the current password. The `pin` and `tpm` lines go |
+| `enroll-tpm` | the new PIN; `same`, or `changed` when the user was told that the chip is another one (no password: the caller has confirmed the person) |
+| `make-line` | a user ID; a PIN: answers the line of a Secure PIN without reading or changing any file, for an installer |
+| `chip-state` | none: what the security chip is and can do for the account |
 | `enroll-fido2` | the current password; a label; the key's PIN |
 | `remove-fido2` | the current password; the credential's ID, or its reference |
 | `set-options` | the current password; `key-pin` 0 or 1; `key-touch` 0 or 1 |
@@ -441,27 +464,37 @@ NUL or another control character. Anything else is answered `bad-request`.
 
 The answer is zero or more `status touch` lines (the user should touch or tap
 the key), then `ok uid=<user ID>` (with `id=<credential ID>` after
-`enroll-fido2`) or `fail <reason>`. A key's reference is the 64-bit FNV-1a
+`enroll-fido2`), `ok line=<line>` after `make-line`, the chip's fields after
+`chip-state` ([passkey-tpm(8)](../../userland/base/passkey-tpm/passkey-tpm.8)),
+or `fail <reason>`. A key's reference is the 64-bit FNV-1a
 hash of its credential ID's base64url text in 16 hexadecimal digits: a short
 name for one of an account's few keys, not a secret. sessiond compares the
 user ID with the account it asked about. The reasons are fixed words:
 `bad-secret`, `no-such-user`, `not-enrolled`, `locked-account`, `style-off`,
 `no-key`, `many-keys`, `timeout`, `canceled`, `device`, `cloned`,
-`bad-request`, `busy` and `internal`; for a key also `bad-key-pin`,
+`bad-request`, `busy` and `internal`; for a Secure PIN also `chip-gone`,
+`chip-changed`, `chip-locked`, `chip-owned`, `chip-unfit`, `chip-none` and
+`changed-meanwhile`; for a key also `bad-key-pin`,
 `key-locked`, `key-replug`, `no-pin`, `pin-required`, `pin-policy`, `pin-set`
 and `not-allowed`, and for `key-owner` `none` and `many-owners`. `pin-off` is
-sessiond's own answer while it has turned the PIN off. The exit status is 0
-for `ok`, 1 for `fail` and 2 for an internal error. sessiond tells a passkey
-that ends without an answer as `internal` (it logs how it ended), and refuses
-at once with `internal`, without counting an attempt, when `/usr/sbin/passkey`
-is not there; `timeout` is only an attempt sessiond stopped. Every image with
-sessiond has passkey, because the sessiond package requires it.
+passkey's answer while the account's PIN is off after wrong PINs in a row
+([Failure counts and delays](#failure-counts-and-delays)); sessiond gives it
+too, without starting passkey, while its own count has turned the PIN off. For
+an account without a password the PIN is only off for a wait, and sessiond
+tells the screens `pin-wait`. The
+exit status is 0 for `ok`, 1 for `fail` and 2 for an internal error. sessiond
+tells a passkey that ends without an answer as `internal` (it logs how it
+ended), and refuses at once with `internal`, without counting an attempt, when
+`/usr/sbin/passkey` is not there; `timeout` is only an attempt sessiond
+stopped. Every image with sessiond has passkey, because the sessiond package
+requires it.
 
 passkey-fido2 waits 30 seconds for the user to touch a key. sessiond gives
 passkey 10 seconds for a password, a PIN, `key-info` or `key-owner`, 35
 seconds for any other work with a key and 75 for a reset, then sends the
 process group `SIGTERM`, and `SIGKILL` 2 seconds later (`sudo --passkey`
-does the same with 10 seconds for `enrolled` and 35 for the key). passkey
+does the same with 10 seconds for `enrolled` and the account's PIN, and 35 for
+the key). passkey
 holds its signals while it rewrites `/etc/passkey`. The greeter and the lock
 screen can stop a security key attempt with `CANCEL`; the key's request is
 then cancelled, and the screen is told `timeout`.
@@ -473,7 +506,8 @@ unknown names share one count) and style in memory. Only the wrong PINs in a
 row are also kept in a file, `/var/db/sessiond/pin-tries` (root's alone, mode
 0600 in a directory of mode 0700, one line `UID TRIES` for each account with
 some), written before passkey is started; the other counts are never written,
-so that an attempt leaves as little trace as it can. An attempt is counted before passkey is started and the count is
+so that an attempt leaves as little trace as it can. A Secure PIN that the chip
+did not judge gives its count back ([The Secure PIN](#the-secure-pin)). An attempt is counted before passkey is started and the count is
 cleared only by a success, so a crash or a timeout in the middle of an
 attempt counts as a failure. After a failure the answer waits: 2 seconds,
 doubling after every three failures in a row, up to 16 seconds, for every
@@ -485,10 +519,49 @@ keyboard logs in and unlocks with the PIN on the screen's keypad, so a rule
 that asked for the password first after a restart would lock it out. After
 five wrong PINs in a row the PIN is turned off until the account logs in or
 unlocks with its password or a security key, or proves its password to set
-or remove its PIN or a key. Because the wrong PINs are kept in their file, a
+or remove its PIN or a key, to change its sign-in settings or to reset a key. Because the wrong PINs are kept in their file, a
 restart, which anyone at the login screen can cause, gives no new PIN
 attempts. A security key counts its own wrong PINs and locks
 itself after eight.
+
+An account without a password (`*passkey`) has none to turn its PIN on again
+with, so its PIN waits instead of staying off. After five wrong PINs passkey
+answers `pin-off` without looking at a PIN until 300 seconds have passed since
+the last one it looked at; then it looks at one. A right one clears the count,
+a wrong one leaves it at five and starts another wait. Tries made during the
+wait do not make it longer, and a try after the wait that the chip did not
+judge also leaves the count at five and waits again. The time of the last look
+is in `/var/db/passkey/UID.wait` (root's alone, mode 0600: the monotonic
+clock's seconds and a line end), written before the PIN is looked at, so that
+a try cut short gives no free one. A time that is missing, cannot be read or
+is ahead of the clock (from before a restart) starts a whole wait then, so a
+restart brings no try sooner than 300 seconds after it; a time that cannot be
+written gives no try. sessiond does not turn such an account's PIN off at
+five: it asks passkey, tells its `pin-off` as `pin-wait` at once without
+counting the try, and `STYLES` still offers the PIN.
+
+passkey counts the wrong PINs too, so that the limit of five holds for every
+root program that sends it a PIN, not only sessiond. Its count is one file for
+each account, `/var/db/passkey/UID` (root's alone, mode 0600 in a directory of
+mode 0700), a digit and a line end. passkey counts a try and flushes it to the
+disk before it looks at the PIN, and holds the file's lock until the check is
+done: a try cut short counts as wrong, and tries made at once get no more than
+five between them. At five every PIN is answered `pin-off`, the hash not being
+computed (an account without a password gets one look after each wait, as
+above). A Secure PIN's try is counted the same way; when the chip did not
+judge the PIN (`chip-gone`, `chip-changed`, `chip-locked`, `chip-owned`,
+`device` or `busy`), passkey gives the try back. passkey's count starts again
+after a right PIN, an `auth` with the password, a security key or the recovery
+code, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`, `enroll-tpm`,
+`enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
+that ends well. A count that cannot be read, written or made sense of also
+answers `pin-off`; the password and the keys still sign in, and they repair a
+damaged file. For an account without a password, a count that makes no sense
+is read as five, and the next look after a wait repairs it.
+
+sessiond keeps its own count beside passkey's, and the same events start both
+again, with one difference: sessiond's starts again as soon as a key reset's
+password has proved right, passkey's only when the reset ends well.
 
 ### /etc/passkey
 
@@ -502,36 +575,265 @@ like `/etc/shadow`.
 ```text
 # zedBSD passkey 1
 <name>:<uid>:pin:<SHA-512 crypt hash>
+<name>:<uid>:tpm:1:o:<parent key's digest>:<public part>:<private part>:<date>
+<name>:<uid>:recovery:<SHA-512 crypt hash>
 <name>:<uid>:fido2:<credential ID>:<COSE public key>:<signature count>:<relying party>:<label>:<date>
 ```
 
 A line counts only while both its name and its user ID match the account in
 `/etc/passwd`. The credential ID and the key are base64url. An account has at
-most one PIN and five security keys; a label has at most 32 characters, none
+most one PIN, one Secure PIN ([its line](#the-secure-pin)), one recovery code
+and five security keys; a label has at most 32 characters, none
 of them a control character or `:`. A line of a kind passkey does not know is
 kept as it is when the file is rewritten; a file whose first line names a
-later version is only read. A malformed line is ignored and logged once.
+later version is only read. A malformed line is ignored and logged once. The
+file is at most 65535 bytes: a change that would make it larger fails and
+leaves it as it was.
 
 When an account is removed, its lines go first, before its `/etc/shadow`,
 `/etc/passwd` and `/etc/group` entries; adding an account removes any line
-left for its name and, for a person's account, adds the PIN 0000. Resetting a user's password through account
-administration removes the user's PIN and security keys too, since a reset
-often follows a lost or misused account.
+left for its name, and Settings' addition writes the PIN the administrator
+typed. Resetting a user's password through account
+administration removes the user's PIN, Secure PIN and security keys too, since a
+reset often follows a lost or misused account.
 
 ### The PIN
 
 A PIN is four to six decimal digits, hashed like a password (SHA-512 crypt).
-Setting, changing or removing it requires the account's current password. An
-account whose password is locked cannot have a PIN.
+Setting or changing it from the desktop is confirmed by `sessiond`
+([Changing the PIN from the desktop](#changing-the-pin-from-the-desktop));
+`enroll-pin` and `remove-pin` require the account's current password. A
+locked account cannot have a PIN (`*passkey` is not locked:
+[Locked accounts](#what-each-operation-changes)).
 
-A person's account is given the PIN 0000 when it is made (Settings' or
-root's account administration, and the default user of an image), so that a
-tablet without a keyboard can log in before anyone has set a PIN; the user
-changes it in Settings. This is weaker than a PIN the user chose: anyone who
-knows the default can log in to an account whose PIN was never changed.
+The people of an installed system choose their PIN during the installation.
+Settings' Add User gives the new account the PIN the administrator typed. An
+account that `useradd` makes has no PIN; its user sets one in Settings. Only
+the default user of an installation image has the PIN 0000, so that a tablet
+without a keyboard can log in to it; anyone who knows that default can log in
+to an account whose PIN was never changed.
 Four digits give ten thousand combinations and six a million: the
 protection is the file's permissions, the limit of five attempts and the
 file of wrong attempts that a restart does not clear, not the hash.
+
+### The recovery code
+
+An account without a password (`*passkey`) may have a recovery code, so that
+its person still gets in when the PIN or the key can no longer be checked. It
+is 20 characters of the digits and the capital letters without I, L, O and U,
+100 random bits, and the account's `recovery` line keeps only its SHA-512
+crypt hash. [`recovery.c`](../../userland/base/passkey/recovery.c) makes a
+code, reads one as it was typed (spaces and hyphens left out, small letters as
+large ones, O as 0, I and L as 1) and makes the line.
+
+`auth NAME recovery CODE` answers `ok` for a right code of such an account,
+and starts the count of wrong PINs again. The line stays: the code is not used
+up, so a person who signed in with it and lost power before choosing a new PIN
+still has it. A `set-pin` or `enroll-pin`, the removal of the account and a
+password reset take the line away, and it signs in nobody once the account has a password.
+The account's sign-in methods do not turn it off. Wrong codes are not counted
+and passkey does not delay them: 100 bits cannot be guessed (the screens wait
+as after any wrong secret), and a count would let anybody shut the account's
+last way in. `styles` and `enrolled` do not tell of it.
+
+`sessiond` takes the code from the login and lock screens (`AUTH name
+recovery` and `UNLOCK recovery`, then the code's line), and lists `recovery`
+first in the `STYLES` of an account without a password, never beside
+`password`. A wrong code is delayed as any wrong secret. The screens offer it
+in the password's place, as `Recovery code`, and send what is typed as it is.
+No program makes a code yet.
+
+The console `login` asks an account without a password for its PIN or its
+recovery code (`Secure PIN or recovery code:`): four to six digits are checked
+as the PIN, anything else as the code. `passwd` asks the same of the account's
+own user in place of the current password, and writes the new one; the account
+then has a password, so the code signs in nobody any more, while its PIN or
+Secure PIN stays. Both do it in
+[`passkey-check.c`](../../userland/base/login/passkey-check.c), which runs
+`passkey` with nothing of the caller's and ends it when it does not answer in
+15 seconds. `su` and SSH do not ask for either.
+
+### The Secure PIN
+
+A Secure PIN is the same four to six digits, checked by a key in the machine's
+security chip (a TPM 2.0) instead of a hash in a file. `/etc/passkey` then
+holds nothing the digits could be found from: the key's stored form opens only
+in the chip that made it, and that chip counts the wrong tries.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| `/usr/libexec/passkey-tpm` | [`userland/base/passkey-tpm`](../../userland/base/passkey-tpm) | Started by `passkey` with the same request, like `passkey-fido2`. Its root side makes a challenge and checks the signature with the account's public key; its helper runs as `_passkey` in an empty root, holds the open node, and speaks to the chip. |
+| `libsecurity` | [`userland/base/libsecurity`](../../userland/base/libsecurity) | Source files that `passkey-tpm` compiles in: the chip's messages, the two keys, the protected session. |
+| `/dev/securityN` | [The security chip's node](#the-security-chips-node) | Carries the messages between the helper and the chip. |
+
+**The keys.** Nothing is stored in the chip. For each use it makes the same
+parent key again from its owner's seed, loads the account's signing key under
+it, signs the challenge, and forgets both. The signing key opens with a value
+made from the account's user ID and the PIN. The chip's owner is not taken and
+none of its settings is changed, so another system installed beside zedBSD
+keeps its own use of the chip.
+
+**The proof.** An attempt succeeds only when the signature of a challenge made
+for that attempt verifies under the public key of the account's line. No
+answer "right" of the chip or of the helper counts. The value made from the
+PIN never travels in the clear: it is encrypted once, when the key is made, and
+afterwards only goes into the computation that authorizes the signature.
+
+**The record.** The line replaces the account's `pin` line in one rewrite, and
+the other way round:
+
+```text
+<name>:<uid>:tpm:1:o:<parent key's digest>:<public part>:<private part>:<date>
+```
+
+`1` is the version of the key's form and `o` the way the parent key is made.
+The three parts are base64url. When an account has both lines, which only
+going back to an older zedBSD and forward again can cause, the `pin` line
+counts, since it is the later one.
+
+**Another chip.** The digest of the parent key is compared before anything made
+from the PIN is sent. A chip that was cleared or replaced gives another digest
+and ends the attempt with `chip-changed`; an enrolment then goes on only after
+the user was told and chose to. The comparison is always made the way the
+line's letter names.
+
+**The chip's count.** The chip counts wrong tries for all systems of the
+machine together, and refuses everybody at its limit until time passes with
+the power on. zedBSD stops earlier: it keeps a reserve of a third of the limit,
+eight at most, and answers `chip-locked` without trying. It never resets the
+count and never changes the limit. A chip whose settings would allow all
+numbers of four digits to be tried within a week, that never forgets a try, or
+that would stop before the account's own five wrong tries, is refused at the
+enrolment (`chip-unfit`).
+
+**Which failures count.** A wrong PIN, and any attempt whose answer was lost
+after the signature was asked for (`internal`), because dropping answers must
+not give free tries. passkey does not count the ones where the chip did not
+judge: `chip-gone`, `chip-changed`, `chip-locked`, `chip-owned`, `device` and
+`busy`; it gives the try back. The boundary is the request for the
+signature: a failure before it costs no try, and once it was asked for, an
+outcome that nobody knows costs one. The password always remains a way in; it
+never opens the chip.
+
+sessiond gives back the count it took for such a try, in memory and in
+`pin-tries`, tells it without a delay, and marks the account, so that the person
+is not held at the PIN's field. The screens hear `chip-gone` for each of the
+four words about the chip, and `device` and `busy` as they are; syslog keeps
+passkey's own word, not as a failure in a row. A wrong PIN and `internal` count
+and are delayed as ever.
+
+| passkey's word | The PIN afterwards |
+| --- | --- |
+| `busy` | offered as before |
+| `chip-locked`, `device` | away for 10 minutes |
+| `chip-gone`, `chip-changed`, `chip-owned` | away until a new one is set |
+
+While it is away, `STYLES` leaves the PIN out (`password` alone when there is
+nothing else), and an `AUTH`, an `UNLOCK` and a confirmation with it are
+answered `chip-gone` without starting passkey and without counting. A
+confirmation drops the PIN from its ways at once, leaving the password, or the
+recovery code of an account without one. A new PIN set from the desktop,
+`ENROLL pin` and `REMOVE pin` that end well take the mark away, and so does a
+restart of sessiond, since the mark is kept in memory only. Each account has
+its own.
+
+| Against | What the Secure PIN does |
+| --- | --- |
+| A stolen disk | The PIN cannot be searched for without the chip. The disk itself is not encrypted, so its contents are not protected. An earlier hash of the same digits may remain in free blocks: choosing new digits avoids it. |
+| A stolen machine | The screen allows five wrong tries (then, for an account without a password, one every five minutes), and the chip's count slows down another system started on it. Where the chip's lockout authorization is empty, that other system can reset the count. |
+| Somebody on the chip's wires | Can make an attempt fail, and cannot make one succeed or read the PIN. One who was there at the first enrolment is not noticed. |
+| A user's program | Cannot open the node, read the lines, or use up the chip's count. |
+| root | Nothing. |
+
+The key is not bound to the measurements of the start (PCRs): the loader makes
+none, and an update of the firmware would turn every Secure PIN off.
+
+### Changing the PIN from the desktop
+
+Settings asks for a change of the PIN and hears how it ended. It handles no
+secret: who the person is, and the new PIN, are asked for by the compositor in
+a card over everything it draws, and `sessiond` decides and does the rest.
+
+```text
+Settings              compositor                    sessiond             passkey
+  | change (what) ------>|                              |                    |
+  |                      | CHANGE origin what --------->| styles ----------->|
+  |                      |<- ASK id styles (if needed) -|                    |
+  |                      | CONFIRM id style, secret --->| auth ------------->|
+  |                      |<- AGAIN id reason styles ----| (wrong)            |
+  |                      |<- NEED id pin|account -------| (right)            |
+  |                      | GIVE id pin|account, new --->| set-pin ---------->|
+  |                      |                              | or enroll-tpm ---->|
+  |<------ result -------|<- CHANGE OK / FAIL reason ---|                    |
+```
+
+| Part | Where |
+| --- | --- |
+| The application's calls | `kl_system_account_change` and `kl_system_account_pin_state` in [`<keiland/keiland_system.h>`](../../include/libc/keiland/keiland_system.h) (`KL_SYSTEM_HAS_SIGN_IN`) |
+| Settings' PIN card | [`page-users-pin.c`](../../userland/desktop/settings/page-users-pin.c), on the Sign-in page: with a chip that can hold a Secure PIN, or with one already set, a row each for the Secure PIN and the PIN; a desktop without the change offers none |
+| The card | [`confirm-form.h`](../../userland/desktop/wayland/confirm-form.h) (what each step takes), [`confirm-ask.h`](../../userland/desktop/wayland/confirm-ask.h) (the input and the drawing) |
+| The change under way | [`sessiond/confirm.h`](../../userland/desktop/sessiond/confirm.h); the lines and the rules in [`confirm-rules.h`](../../userland/desktop/sessiond/confirm-rules.h) |
+
+**What Settings and the screens are told.** Settings hears the state of the
+PIN (none, a PIN, or a Secure PIN) and whether the computer can hold a Secure
+PIN, which is whether `/dev/security0` is there.
+The login screen, the lock screen and the card name a Secure PIN by its own
+name. When the chip does not judge it (`chip-gone`, `device`) they say that the
+Secure PIN cannot be used now, with what is left to sign in with (the password,
+the recovery code on the card, or another way), and take it out of the ways
+offered; `busy` asks to try again. The words are in
+[`pin-words.h`](../../userland/desktop/wayland/pin-words.h).
+
+**Who decides.** `sessiond` keeps the change from the asking to its end and
+alone decides whether the person has to confirm who they are. Neither the
+application nor the compositor has a word for "confirmed": the compositor
+passes on what was typed and passkey judges it.
+
+**When nothing is asked.** A change within five minutes of the person typing
+a secret to sign in or to unlock the screen asks only for the new PIN. An
+automatic login, a security key alone and a swipe do not start the five
+minutes, and the lock, a sleep and the end of the session end them. A change
+that another program than Settings asks for, or that comes when nobody has
+pressed anything for ten seconds, is always confirmed.
+
+**The new PIN.** `NEED id pin` asks for it alone, and `NEED id account` for
+it with a new password, of an account that has none. A Secure PIN is asked for
+alone whatever the account.
+
+| What the change is | What passkey is asked | It may take |
+| --- | --- | --- |
+| `pin` | `set-pin`, with the new password where the account has none | 10 seconds |
+| `secure-pin` | `enroll-tpm`, with `same` | 40 seconds, for a slow chip |
+| `secure-pin-changed` | `enroll-tpm`, with `changed`: the person was told that the chip is not the one of before | 40 seconds |
+
+A Secure PIN that was not made is told with passkey's own word
+(`CHANGE FAIL chip-unfit`, for one), without a delay; it changes no count and
+no mark.
+
+**What confirms.** The PIN or the Secure PIN, or the password; the recovery
+code for an account without a password. A wrong one counts and waits as a
+wrong one of the lock screen does, and a Secure PIN the chip did not judge does
+not ([The Secure PIN](#the-secure-pin)). A security key does not
+confirm a change of the PIN yet.
+
+**Not implemented yet.** No program makes a recovery code yet, so an account
+that has no password and whose PIN is unset, or waits for its next try, cannot
+confirm a change.
+
+**The end.** The person's Cancel, a minute without a touch, the lock, a sleep,
+the power button, the program's window closing or five minutes in all end the
+change, and `sessiond` erases what it holds. The card cannot be cancelled
+while the new PIN is being set, and the minute does not run while a secret is
+checked or the PIN is set. passkey writes the PIN in one rewrite of its file,
+so a change that was stopped leaves the old PIN or the new one. An account
+given its first password with the PIN has the password written first, and
+keeps it if writing the PIN then fails. A change that was made is told in a
+notification and in syslog.
+
+What it does not protect against: someone who knows the PIN, or sits down
+within the five minutes, can change it (the notification tells the owner); a
+full-screen program can draw a card that looks the same; and a program of the
+same user can read the compositor's memory.
 
 ### The security key
 
@@ -585,8 +887,8 @@ The key's attestation statement is not checked, so the make of the key is
 not part of the trust: what registration protects against is a credential
 the user did not create on a key they hold, not a counterfeit key.
 
-**How a key signs in.** An account with a key chooses on Settings' Security
-Keys page how it signs in (a line of /etc/passkey,
+**How a key signs in.** An account with a key chooses on Settings' Sign-in
+page how it signs in (a line of /etc/passkey,
 `name:uid:options:methods=...:key-pin=0|1:key-touch=0|1`, which WS200's
 Sign-in Methods shares; none, several or one that does not read are the
 defaults): the key's PIN and a touch (the default), a touch alone, or
@@ -625,8 +927,10 @@ turned off with `style-off` before it looks at the secret (passkey-fido2 does
 the same for a key, and leaves such an account out of a key's owners). The
 console, `su`, `passwd` and SSH do not ask passkey and always take the
 password; `sudo` asks it only with `--passkey`, and takes the password
-whenever the key does not sign the caller in. That is how a user who turned
-the password off and lost the key gets back in. `enrolled` tells the methods as bits after `key-touch=`
+whenever neither the PIN nor the key signs the caller in. For an account without
+a password `sudo` asks it without the option too, and has no password to fall
+back on. That is how a user
+who turned the password off and lost the key gets back in. `enrolled` tells the methods as bits after `key-touch=`
 (`methods=N`: 1 the password, 2 the PIN, 4 a key).
 
 **The key's owner.** When a key is plugged in or held to a reader while the
@@ -650,7 +954,7 @@ screen's card closed a key that comes or goes does nothing, and a sleep
 closes the card and cancels the key's attempt under way, so a key left
 plugged in never unlocks the screen without the swipe.
 
-**The key's own operations.** Settings' Security Keys page also asks what
+**The key's own operations.** Settings' Sign-in page also asks what
 key is there, sets or changes the key's PIN, and resets the key, through
 sessiond's `KEYINFO`, `KEYPIN set|change` and `KEYRESET` (a session's only;
 the greeter cannot ask them) and passkey's `key-info`, `key-set-pin`,
@@ -719,7 +1023,9 @@ user.
 - **The identity.** The caller's own account is read from the shadow file
   before anything is asked: an expired entry refuses the caller, a locked or
   missing one too unless a `NOPASSWD:` rule asks for no password, and a file
-  that cannot be read refuses. root is not asked. The target's groups are
+  that cannot be read refuses. A password field of exactly `*passkey` is not a
+  lock: that account has no password and is asked for its PIN or a security key
+  instead ([below](#the-pin-and-the-security-key)). root is not asked. The target's groups are
   built from `/etc/group`; the groups only the caller's session holds are not
   passed on.
 - **The environment** is built from nothing: the terminal's and the locale's
@@ -760,8 +1066,9 @@ outcomes:
   such as a link to none or a socket, or any line): no rule of the file holds,
   not even its good lines, so that a refusing line cannot vanish while others
   stay. Only a member of `wheel` may run `/usr/sbin/visudo` with no argument,
-  as root, after that member's own password, with nothing remembered: without
-  it a system whose root password is locked could not be repaired.
+  as root, after that member's own password (or PIN or security key, for a
+  member without a password), with nothing remembered: without it a system whose
+  root password is locked could not be repaired.
 - **Unreadable** (no memory, no descriptor, an I/O error): everyone but root is
   refused, the repair too. Were it taken for a wrong file, a caller could open
   the repair by starving `sudo` of resources.
@@ -780,8 +1087,8 @@ only to a caller allowed any command (`ALL`). Without the file, someone not of
 
 ### The memory of an authentication
 
-For five minutes (or `timestamp_timeout`) after the password, or the security
-key of `--passkey`, `sudo` does not
+For five minutes (or `timestamp_timeout`) after the password, or the PIN or
+security key that stood for it, `sudo` does not
 ask again from the same session on the same controlling terminal; without a
 controlling terminal, from the same parent process; with `!tty_tickets`, from
 anywhere as that user. The terminal, the session and the parent are taken from
@@ -826,26 +1133,42 @@ without a terminal, any program of the same parent process; with
 A rule that allows a command someone else can rewrite lets that person become
 root.
 
-### The security key
+### The PIN and the security key
 
-`sudo --passkey` knows the caller by a security key registered for the account
-in place of the password (`userland/base/sudo/passkey.c`). It is used only
-where a password would be asked: not for root, not under `NOPASSWD:`, not while
-a memory stands, and not with `-n`, which fails first. It is a usage error with
-`-S` (the PIN is read from the controlling terminal alone, so a password line
-can never reach a key, nor a PIN the password check), with `-K` and with `-k`
-alone. A locked or expired account is refused as without it.
+`sudo --passkey` knows the caller by the account's PIN or a security key
+registered for the account in place of the password
+(`userland/base/sudo/passkey.c`), the PIN first. An account without a password
+(`*passkey`) is known this way with or without the option, and is never asked
+for a password. It is used only where a password would be asked: not for root,
+not under `NOPASSWD:`, not while a memory stands, and not with `-n`, which
+fails first. `--passkey` is a usage error with `-S`, with `-K` and with `-k`
+alone. `-S` reads a PIN only for a caller without a password, whose line never
+goes to a password check; for a caller with a password the PINs are read from
+the controlling terminal alone, so a password line can never reach a key. A
+locked or expired account is refused as without it.
 
-The order, each step falling back to the password when it cannot go on:
+The order, each step going on to the next way when it cannot go on, the
+password last. An account without a password has no last way: `sudo` logs `not
+authenticated`, says `authentication failed` and runs nothing.
 
 1. the caller's user ID is 1000 or more and `/usr/sbin/passkey` can be run;
-2. there is a controlling terminal, and `sudo` is in its foreground;
-3. `enrolled` answers for the caller, with a security key registered and the
-   security key among the account's sign-in methods;
-4. the key's PIN is asked at that terminal, unless the account's `key-pin` is
-   0 (the choice is made in one place, `passkey_pin_needed`); an empty PIN
-   asks for the password;
-5. `auth-fido2 NAME sudo PIN` asks the key. It always takes a touch. A USB
+2. there is a controlling terminal, and `sudo` is in its foreground (`-S`
+   needs none);
+3. `enrolled` answers for the caller, with a PIN set or a security key
+   registered, among the account's sign-in methods (with `-S`, a PIN);
+4. with such a PIN, it is asked at that terminal, three tries, and checked by
+   `auth NAME pin PIN`. An empty one goes on to the key, or to the password
+   without one; with neither it counts as a try. One that is not four to six
+   digits is not sent to `passkey` but counts as a try. With `-S` the PIN is one
+   line of standard input, read and tried once, and no key is asked after it. A wrong one (`bad-secret`) is asked again; `pin-off`
+   ([Failure counts and delays](#failure-counts-and-delays)) and any other
+   answer go on at once. `sudo` waits no delay between tries: `passkey` counts
+   the wrong PINs and turns the PIN off;
+5. with such a key, the key's PIN is asked at that terminal, unless the
+   account's `key-pin` is 0 (the choice is made in one place,
+   `passkey_pin_needed`); an empty PIN asks for the password, or gives up for
+   an account without one;
+6. `auth-fido2 NAME sudo PIN` asks the key. It always takes a touch. A USB
    key of the account is used at once. Otherwise the touch is asked for, and
    only an NFC card or key that arrives after a reader was empty for 800 ms or
    more is powered and asked: one lying there from before is not
@@ -855,11 +1178,11 @@ The order, each step falling back to the password when it cannot go on:
 
 The caller is signed in only when the whole answer is `ok uid=` with the
 caller's user ID, nothing follows it and passkey ends with status 0. The
-memory is then written as after a password, and the log says
+memory is then written as after a password, and the log says `METHOD=pin` or
 `METHOD=security-key`. Anything else says why in one line, logs passkey's word
-as `passkey: WORD`, and asks for the password; a PIN prompt that is given up
-ends `sudo`, as the password's prompt does. A wrong PIN is not asked again (the
-key counts its own wrong PINs).
+as `passkey: WORD`, and goes on; a PIN prompt that is given up ends `sudo`, as
+the password's prompt does. A wrong key PIN is not asked again (the key counts
+its own wrong PINs).
 
 passkey is run in a session of its own, root in every ID, in `/`, with the
 descriptors 0 to 2 alone (2 on `/dev/null`), default signals and an empty
@@ -869,9 +1192,9 @@ terminal's echo is off and Enter gives the key up; `SIGINT`, `SIGQUIT`,
 `SIGHUP` and `SIGTERM` end passkey, put the terminal back and then end `sudo`,
 and `SIGTSTP` is held off.
 
-The keys are those of the machine `sudo` runs on, whatever the session: over
-SSH the key that lights is that machine's, not one at the side of the person
-who logged in. What it does not protect against:
+The PIN and the keys are those of the machine `sudo` runs on, whatever the
+session: over SSH the key that lights is that machine's, not one at the side of
+the person who logged in. What it does not protect against:
 
 - A key that waits does not say why. A `sudo --passkey` that another program
   started (left in the background with a terminal of its own, or in a session
@@ -957,9 +1280,54 @@ and pixels, the pixels copied out of the shared file, and it does not use a
 page size outside the protocol's range. The reader checks every request and
 ends on one that is not as the protocol says.
 
+The browser also asks the reader for a page's links and text. It takes the
+boxes, the pages and the URIs (printable ASCII only, one after another) after
+checking each one against the protocol's ranges. A reader that fails at these
+is ended and the document is not asked for them again, and its pages go on
+being drawn; it writes neither a URI nor a character of the document to a log.
+
 The boundary keeps a PDF that takes over the reader away from the user's files,
 cookies and network. It does not judge how that PDF itself looks, and it does
 not keep it from using processor time and memory up to the limits.
+
+## The security chip's node
+
+`CONFIG_DRIVER_TPM` (x86_64 by default) finds the TPM 2.0 the firmware
+describes and publishes its node. A chip with the FIFO interface or the
+command and response buffer interface is attached. A chip that is started
+through a firmware method is attached too; no such machine has been tried.
+
+A TPM 2.0 is one character device, `/dev/securityN`, owned by root with mode
+0600 ([`<uapi/security.h>`](../../include/uapi/security.h)). The node carries
+whole commands and responses as bytes. What they mean is the user program's
+affair; the kernel holds only what a program cannot be trusted to do for
+itself:
+
+- **One user at a time.** A program claims the chip and gives it back, at the
+  latest with its last close. The claim is asked of the effective user ID too,
+  so that a changed mode of the node opens nothing. A claim begins and ends
+  with every key and session unloaded, and no program finds another's.
+- **A short list of commands.** Seven commands pass, and only with the handles
+  a client of the chip needs: the owner to make a key under, no entity to bind a
+  session to, loaded keys and sessions for the rest. The chip's ownership, its
+  counts, its stored values and its measurements cannot be changed through the
+  node. This keeps a program to its purpose. It is not a wall against root.
+- **A limit in time.** Each command has one. A command that passes it, or whose
+  process is killed, is cancelled at the chip and its response dropped. A chip
+  that does not stop either is marked stuck, and the next claim tries to free
+  it.
+- **The generation.** When the chip loses its keys and sessions (after some
+  sleeps, or when it was freed), a number grows, and a command with the old
+  number answers `ESTALE` instead of reaching a chip that forgot its context.
+- **Sleep and shutdown.** See
+  [Power management](power-management.md#the-security-chip).
+
+| Part | Where |
+| --- | --- |
+| The class: node, claim, copies, times, state, the order at sleep and shutdown | [`include/drivers/generic/security.h`](../../include/drivers/generic/security.h), `src/drivers/generic/security.c` |
+| The TPM 2.0: the list of commands, the wait, the kernel's own commands | `src/drivers/tpm/tpm2.h`, `tpm2.c` |
+| Its two register interfaces, FIFO and command and response buffer | `src/drivers/tpm/tpm-tis.c`, `tpm-crb.c` |
+| Finding it in the ACPI tables: the `TPM2` table, the device `MSFT0101` with its `_STA` and `_CRS`, then the attachment | `src/drivers/tpm/tpm-acpi.c`, called by `src/kern/platform/pcat.c` once the namespace is loaded |
 
 ## Shared account core
 

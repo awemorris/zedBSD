@@ -169,7 +169,7 @@ i915_resource_create(
 	object->slot = session->next_slot;
 	session->next_slot++;
 	session->resources++;
-	kern_logf("i915: resource session=%u slot=%u bytes=%llu phys=0x%llx va=0x%llx handle=%llu\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resource session=%u slot=%u bytes=%llu phys=0x%llx va=0x%llx handle=%llu\n",
 	    session->identifier,
 	    object->slot,
 	    (unsigned long long)object->bytes,

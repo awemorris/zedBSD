@@ -24,6 +24,11 @@
  * look.  Running out of pipes, DPLLs or buffer space is not a failure: the
  * claim is refused and the others go on.
  *
+ * An output with a list of modes (xd9-outputs.c) is lit in the list's
+ * default; a presentation of another listed mode darkens it, makes new
+ * buffers and lights it again in that mode, and the end of the lease
+ * returns it to the default.
+ *
  * XXX: one device.
  */
 
@@ -38,6 +43,7 @@
 #include "xd-hpd.h"
 #include "xd-io.h"
 #include "xd-platform.h"
+#include "output-modes.h"
 #include "present.h"
 #include "run-log.h"
 #include "scanout.h"
@@ -174,6 +180,10 @@ static int i915_xd9_node_make_buffers(struct i915_xd9_node *node, struct i915_xd
 static void i915_xd9_node_free_buffers(struct i915_xd9_node *node, struct i915_xd9_screen *screen);
 static int i915_xd9_node_light(struct i915_xd9_node *node, unsigned index, uint32_t surf);
 static void i915_xd9_node_darken(struct i915_xd9_node *node, unsigned index);
+static void i915_xd9_node_describe_list(const struct gpu_mode_list *list, struct gpu_display_info *request);
+static int i915_xd9_node_listed_mode(const struct gpu_mode_list *list, struct gpu_display_mode *request);
+static int i915_xd9_node_retime(struct i915_xd9_node *node, unsigned index, const struct gpu_display_present *request);
+static int i915_xd9_node_show_mode(struct i915_xd9_node *node, unsigned index, const struct i915_display_mode *mode);
 static unsigned i915_xd9_node_lit(const struct i915_xd9_node *node);
 static void i915_xd9_node_end(struct i915_xd9_node *node, unsigned index);
 static int i915_xd9_node_map(struct i915_xd9_node *node, struct i915_xd9_screen *screen, struct i915_ppgtt *vm);
@@ -285,7 +295,7 @@ drv_i915_xd9_node_start(
 
 	/* Succeeded: the external displays are offered. */
 	ports[count] = '\0';
-	kern_logf("i915: xd9-node: external displays on ports %s (connected 0x%x), panel on pipe %c, CD clock %u kHz, latencies %u/%u/%u/%u/%u/%u/%u/%u us\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-node: external displays on ports %s (connected 0x%x), panel on pipe %c, CD clock %u kHz, latencies %u/%u/%u/%u/%u/%u/%u/%u us\n",
 	    ports,
 	    node->outputs.connected,
 	    'A' + (int)panel.pipe,
@@ -484,9 +494,10 @@ drv_i915_xd9_node_sequence(void)
 
 /*
  * Describes the index-th external display with a sink: connected, FIFO
- * presentation of shared frames, one plane, the mode chosen from its EDID;
- * LIMITED when no pipe is left to light it.  Returns 0, or EINVAL for an
- * index past them.
+ * presentation of shared frames, one plane, the mode it is in, and when it
+ * has a list of modes the list's default and largest sizes (a present then
+ * changes the mode); LIMITED when no pipe is left to light it.  Returns 0,
+ * or EINVAL for an index past them.
  */
 int
 drv_i915_xd9_node_query(
@@ -541,7 +552,7 @@ drv_i915_xd9_node_query(
 		if (!output->lit && lit + 1U >= I915_XD9_PIPES)
 			request->flags |= GPU_DISPLAY_LIMITED;
 
-		/* One plane, the two packed formats, the one mode. */
+		/* One plane, the two packed formats, the mode it is in. */
 		request->plane_count = 1U;
 		request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 		request->max_frame_bytes = I915_XD9_NODE_MAX_FRAME_BYTES;
@@ -552,6 +563,8 @@ drv_i915_xd9_node_query(
 		request->max_width = output->mode.hdisplay;
 		request->max_height = output->mode.vdisplay;
 		request->refresh_millihz = drv_i915_xd9_ext_refresh(output);
+		if (output->modes.count != 0U)
+			i915_xd9_node_describe_list(&output->modes, request);
 		request->physical_width_mm = output->mode.width_mm;
 		request->physical_height_mm = output->mode.height_mm;
 
@@ -588,8 +601,9 @@ drv_i915_xd9_node_query(
 }
 
 /*
- * Enumerates or checks a mode of an external display: the one mode chosen
- * from its EDID, and any smaller extent at its refresh.
+ * Enumerates or checks a mode of an external display: its listed modes, or
+ * without a list the one mode chosen from its EDID and any smaller extent
+ * at its refresh.
  */
 int
 drv_i915_xd9_node_mode(
@@ -626,6 +640,9 @@ drv_i915_xd9_node_mode(
 	} else if (request->generation != output->generation) {
 		/* Another attachment's. */
 		error = ESTALE;
+	} else if (output->modes.count != 0U) {
+		/* The listed modes. */
+		error = i915_xd9_node_listed_mode(&output->modes, request);
 	} else if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
 		/* The one mode. */
 		request->count = 1U;
@@ -738,7 +755,7 @@ drv_i915_xd9_node_claim(
 		return error;
 
 	/* Succeeded: the session holds the display. */
-	kern_logf("i915: xd9-node: lease %llu of port %c claimed\n", (unsigned long long)request->lease, 'A' + (int)output->ddi);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-node: lease %llu of port %c claimed\n", (unsigned long long)request->lease, 'A' + (int)output->ddi);
 	return 0;
 }
 
@@ -776,12 +793,14 @@ drv_i915_xd9_node_release(
 }
 
 /*
- * Shows a frame on an external display: the flip armed before latches,
- * the GPU draws the frame into the buffer the plane does not show, and the
+ * Shows a frame on an external display: the output is lit again first when
+ * the frame is of another listed mode, the flip armed before latches, the
+ * GPU draws the frame into the buffer the plane does not show, and the
  * plane is pointed at it.  Returns 0 with the presented sequence, EINVAL
- * for another's lease or a frame the GPU cannot address, ESTALE for
- * another attachment, ENXIO when the sink went, ETIMEDOUT when the flip
- * before did not latch, or the mapping's or the copy's error.
+ * for another's lease, a mode that is not listed or a frame the GPU cannot
+ * address, ESTALE for another attachment, ENXIO when the output is dark,
+ * EIO when the new mode did not light, ETIMEDOUT when the flip before did
+ * not latch, or the mapping's or the copy's error.
  */
 int
 drv_i915_xd9_node_present(
@@ -821,6 +840,10 @@ drv_i915_xd9_node_present(
 		error = ENXIO;
 	if (error == 0 && (owner->vk == NULL || storage->va == 0U || request->width == 0U || request->height == 0U))
 		error = EINVAL;
+
+	/* A frame of another listed mode: the output lit again in it. */
+	if (error == 0)
+		error = i915_xd9_node_retime(node, index, request);
 
 	/* The buffers in the session's space, and the flip before latched. */
 	if (error == 0)
@@ -1364,7 +1387,7 @@ i915_xd9_node_light(
 /*
  * Ends an external display's use: the output dark (the panel's lease
  * mutex held while the watermarks move), the buffers unmapped and given
- * back, the lease free.
+ * back, the lease free, and the mode back to the list's default.
  */
 static void
 i915_xd9_node_end(
@@ -1372,9 +1395,11 @@ i915_xd9_node_end(
 	unsigned index)
 {
 	struct i915_xd9_screen *screen;
+	struct i915_xd9_ext *output;
 
 	/* The display the index names. */
 	screen = &node->screen[index];
+	output = &node->outputs.output[index];
 
 	/* The output dark. */
 	i915_xd9_node_darken(node, index);
@@ -1387,6 +1412,10 @@ i915_xd9_node_end(
 	screen->armed = 0U;
 	screen->sequence = 0U;
 	screen->slept = 0;
+
+	/* A mode a presentation chose does not outlive its lease. */
+	if (output->modes.count != 0U)
+		drv_i915_output_mode_from_timing(&output->modes.modes[0], &output->mode);
 }
 
 /* Darkens an output, with the panel's lease mutex held while the watermarks move. */
@@ -1429,6 +1458,188 @@ i915_xd9_node_lit(
 
 	/* Succeeded: the count. */
 	return count;
+}
+
+/*
+ * Fills the description of a list of modes: the default is preferred, the
+ * maxima are the widest and highest of the list, and a present changes the
+ * mode.
+ */
+static void
+i915_xd9_node_describe_list(
+	const struct gpu_mode_list *list,
+	struct gpu_display_info *request)
+{
+	uint32_t index;
+
+	/* The default. */
+	request->preferred_width = list->modes[0].h_active;
+	request->preferred_height = list->modes[0].v_active;
+
+	/* The widest and highest sizes. */
+	request->max_width = 0U;
+	request->max_height = 0U;
+	for (index = 0U; index < list->count; index++) {
+		if (list->modes[index].h_active > request->max_width)
+			request->max_width = list->modes[index].h_active;
+		if (list->modes[index].v_active > request->max_height)
+			request->max_height = list->modes[index].v_active;
+	}
+
+	/* Succeeded: a present changes the mode. */
+	request->flags |= GPU_DISPLAY_ATOMIC_MODE_PRESENT;
+}
+
+/*
+ * Enumerates or checks a mode of an output's list.  Returns 0, or EINVAL
+ * for an index past the list or a size and rate that are not listed.
+ */
+static int
+i915_xd9_node_listed_mode(
+	const struct gpu_mode_list *list,
+	struct gpu_display_mode *request)
+{
+	const struct gpu_display_timing *timing;
+	uint32_t index;
+	int error;
+
+	/* Enumeration: the listed modes, the default first. */
+	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
+		request->count = list->count;
+		if (request->index == GPU_DISPLAY_COUNT_ONLY)
+			return 0;
+		if (request->index >= list->count)
+			return EINVAL;
+
+		/* The mode of the index. */
+		timing = &list->modes[request->index];
+		request->width = timing->h_active;
+		request->height = timing->v_active;
+		request->refresh_millihz = timing->refresh_mhz;
+		return 0;
+	}
+
+	/* Validation: a listed size at a listed rate (0 takes the first of the size). */
+	error = gpu_modes_find(list, request->width, request->height, request->refresh_millihz, &index);
+	if (error != 0)
+		return EINVAL;
+	request->refresh_millihz = list->modes[index].refresh_mhz;
+
+	/* Succeeded: the mode is listed. */
+	return 0;
+}
+
+/*
+ * Gives a lit output the mode a present asks for.  The output keeps its
+ * mode when the frame has its size and rate (or names no rate), or when it
+ * has no list of modes (the frame is then cut to its size).  Otherwise the
+ * listed mode of the size and rate lights the output on new buffers; the
+ * mode before comes back when it does not light.  The lease and the
+ * presented sequence go on.  The caller holds the node's mutex.  Returns 0,
+ * EINVAL for a mode that is not listed (nothing changes), or EIO when the
+ * new mode did not light (the output is dark when the old one did not
+ * come back either).
+ */
+static int
+i915_xd9_node_retime(
+	struct i915_xd9_node *node,
+	unsigned index,
+	const struct gpu_display_present *request)
+{
+	struct i915_xd9_ext *output;
+	struct i915_xd9_screen *screen;
+	struct i915_display_mode previous;
+	struct i915_display_mode mode;
+	uint32_t refresh;
+	uint32_t listed;
+	int same;
+	int error;
+
+	output = &node->outputs.output[index];
+	screen = &node->screen[index];
+
+	/* The present mode's size and rate keep the output as it is. */
+	if (request->width == output->mode.hdisplay && request->height == output->mode.vdisplay) {
+		if (request->refresh_millihz == 0U)
+			return 0;
+		refresh = drv_i915_xd9_ext_refresh(output);
+		same = gpu_display_timing_same_rate(refresh, request->refresh_millihz);
+		if (same)
+			return 0;
+	}
+
+	/* An output without a list keeps its one mode. */
+	if (output->modes.count == 0U)
+		return 0;
+
+	/* The listed mode, before anything is stopped. */
+	error = gpu_modes_find(&output->modes, request->width, request->height, request->refresh_millihz, &listed);
+	if (error != 0)
+		return EINVAL;
+	previous = output->mode;
+	mode = output->mode;
+	drv_i915_output_mode_from_timing(&output->modes.modes[listed], &mode);
+
+	/* The output dark, then its buffers unmapped and given back; the pipe's frame counter starts again. */
+	i915_xd9_node_darken(node, index);
+	screen->armed = 0U;
+	screen->refresh_frame_valid = 0;
+	i915_xd9_node_unmap(node, screen);
+	i915_xd9_node_free_buffers(node, screen);
+
+	/* The new mode on buffers of its size. */
+	error = i915_xd9_node_show_mode(node, index, &mode);
+	if (error == 0)
+		return 0;
+	kern_logf("i915: xd9-node: port %c could not show %ux%u: %d; the mode before comes back\n",
+	    'A' + (int)output->ddi,
+	    (unsigned)mode.hdisplay,
+	    (unsigned)mode.vdisplay,
+	    error);
+
+	/* The mode before again. */
+	error = i915_xd9_node_show_mode(node, index, &previous);
+	if (error != 0)
+		kern_logf("i915: xd9-node: port %c could not be lit again in %ux%u: %d; it stays dark\n",
+		    'A' + (int)output->ddi,
+		    (unsigned)previous.hdisplay,
+		    (unsigned)previous.vdisplay,
+		    error);
+
+	/* The presentation failed either way. */
+	return EIO;
+}
+
+/*
+ * Lights a dark output in a mode on new buffers of its size.  Returns 0, or
+ * the buffers' or the mode set's error (nothing is left made or lit).
+ */
+static int
+i915_xd9_node_show_mode(
+	struct i915_xd9_node *node,
+	unsigned index,
+	const struct i915_display_mode *mode)
+{
+	struct i915_xd9_ext *output;
+	struct i915_xd9_screen *screen;
+	int error;
+
+	/* The mode the output is planned in. */
+	output = &node->outputs.output[index];
+	screen = &node->screen[index];
+	output->mode = *mode;
+
+	/* Its buffers, black, then the output on the first. */
+	error = i915_xd9_node_make_buffers(node, screen, &output->mode);
+	if (error == 0)
+		error = i915_xd9_node_light(node, index, (uint32_t)screen->buffer[0].surf);
+	if (error != 0) {
+		i915_xd9_node_free_buffers(node, screen);
+		return error;
+	}
+
+	/* Succeeded: the output shows the mode. */
+	return 0;
 }
 
 /*
@@ -1655,11 +1866,13 @@ drv_i915_xd9_node_refresh(
 	unsigned index;
 	int connected;
 	int lit;
+	int error;
 
 	UNUSED_PARAMETER(device);
 
 	node = &i915_xd9_node_state;
-	if (!i915_xd9_node_index(request->display_id, &index))
+	error = i915_xd9_node_index(request->display_id, &index);
+	if (error != 0)
 		return ENOENT;
 
 	now = clock_ticks();
@@ -1718,7 +1931,8 @@ drv_i915_xd9_node_edid(
 	UNUSED_PARAMETER(device);
 
 	node = &i915_xd9_node_state;
-	if (!i915_xd9_node_index(request->display_id, &index))
+	error = i915_xd9_node_index(request->display_id, &index);
+	if (error != 0)
 		return ENOENT;
 
 	mutex_lock(&node->mutex);

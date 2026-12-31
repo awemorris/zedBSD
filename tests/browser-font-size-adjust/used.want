@@ -1,0 +1,44 @@
+TT one none: 290 100 100
+TT one 0.5: 290 100 100
+TT one 1: 580 200 200
+TT one 0.25: 145 50 100
+TT one 0: 0 0 100
+TT one cap-height 0.7: 290 100 100
+TT one cap-height 1.4: 580 200 200
+TT one ch-width 0.8: 290 100 100
+TT one ch-width 0.4: 145 50 100
+TT one ic-width 1: 290 100 100
+TT one ic-width 2: 580 200 200
+TT one from-font: 290 100 100
+TT one cap-height from-font: 290 100 100
+TT two faces none: 200 100 100
+TT two faces A none: 100 100 100
+TT two faces 0.5: 300 100 200
+TT two faces A 0.5: 100 100 100
+TT two faces from-font: 300 100 200
+TT two faces A from-font: 100 100 100
+TT two faces cap-height 0.7: 300 100 200
+TT two faces A cap-height 0.7: 100 100 100
+TT two faces ch-width 0.5: 162.5 63 100
+TT two faces A ch-width 0.5: 62.5 63 100
+TT no table 0.4: 210 100 100
+TT no table 0.8: 420 200 200
+TT no table cap-height 0.8: 210 100 100
+TT no table cap-height 0.4: 105 50 100
+TT size-adjust none: 50 50 100
+TT size-adjust 0.5: 100 100 100
+TT size-adjust 1: 200 200 200
+TT overrides none: 100 150 150
+TT overrides 0.5: 100 150 150
+TT overrides 1: 200 300 300
+TT units none: 160 50 | 100 70
+TT units 0.5: 160 50 | 100 70
+TT units 1: 320 100 | 200 140
+TT em of a child: 100 100 100
+TT line-height 1: 200 200 130
+TT spacing: 420 200 200
+TT large: 1000 1000 1000
+TT larger: 4000 4000 4000
+TT change: 200 100 50
+TT canvas: 100
+TT done: 1

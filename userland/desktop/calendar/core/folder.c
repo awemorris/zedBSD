@@ -23,7 +23,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int ce_bytes_read(const char *path, char **bytes, size_t *length);
 static int ce_folder_sync(const char *path);
 
 /*
@@ -109,7 +108,7 @@ ce_file_read(
 	if (path == NULL || ics == NULL)
 		return EINVAL;
 	*ics = NULL;
-	error = ce_bytes_read(path, &bytes, &length);
+	error = ce_file_bytes(path, &bytes, &length);
 	if (error != 0)
 		return error;
 	error = ce_ics_read(bytes, length, ics);
@@ -118,6 +117,71 @@ ce_file_read(
 		return error;
 
 	/* Succeeded: the file is read. */
+	return 0;
+}
+
+/*
+ * Reads the bytes of a regular file of a size that is read, with a NUL after
+ * them; they are the caller's to free.
+ */
+int
+ce_file_bytes(
+	const char *path,
+	char **bytes,
+	size_t *length)
+{
+	struct stat found;
+	char *text;
+	ssize_t got;
+	size_t done;
+	size_t size;
+	int error;
+	int fd;
+
+	/* A pipe or a device put here must not hold the reader up. */
+	fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+		return errno;
+	if (fstat(fd, &found) != 0) {
+		error = errno;
+		(void)close(fd);
+		return error;
+	}
+	if (!S_ISREG(found.st_mode)) {
+		(void)close(fd);
+		return ENOTSUP;
+	}
+	if ((uint64_t)found.st_size > CE_ICS_MAX) {
+		(void)close(fd);
+		return EMSGSIZE;
+	}
+
+	size = (size_t)found.st_size;
+	text = malloc(size + 1);
+	if (text == NULL) {
+		(void)close(fd);
+		return ENOMEM;
+	}
+	error = 0;
+	for (done = 0; done < size; done += (size_t)got) {
+		got = read(fd, text + done, size - done);
+		if (got < 0) {
+			error = errno;
+			break;
+		}
+		if (got == 0)
+			break;
+	}
+	(void)close(fd);
+	if (error != 0) {
+		free(text);
+		return error;
+	}
+	text[done] = '\0';
+
+	/* Succeeded: the bytes are the caller's. */
+	*bytes = text;
+	*length = done;
 	return 0;
 }
 
@@ -233,7 +297,7 @@ ce_file_keep(
 		return EINVAL;
 	if (lstat(to, &found) == 0)
 		return 0;
-	error = ce_bytes_read(from, &bytes, &length);
+	error = ce_file_bytes(from, &bytes, &length);
 	if (error == ENOENT)
 		return 0;
 	if (error != 0)
@@ -244,68 +308,6 @@ ce_file_keep(
 		return error;
 
 	/* Succeeded: the copy is kept. */
-	return 0;
-}
-
-/* Reads the bytes of a regular file of a size that is read. */
-static int
-ce_bytes_read(
-	const char *path,
-	char **bytes,
-	size_t *length)
-{
-	struct stat found;
-	char *text;
-	ssize_t got;
-	size_t done;
-	size_t size;
-	int error;
-	int fd;
-
-	/* A pipe or a device put here must not hold the reader up. */
-	fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-	if (fd < 0)
-		return errno;
-	if (fstat(fd, &found) != 0) {
-		error = errno;
-		(void)close(fd);
-		return error;
-	}
-	if (!S_ISREG(found.st_mode)) {
-		(void)close(fd);
-		return ENOTSUP;
-	}
-	if ((uint64_t)found.st_size > CE_ICS_MAX) {
-		(void)close(fd);
-		return EMSGSIZE;
-	}
-
-	size = (size_t)found.st_size;
-	text = malloc(size + 1);
-	if (text == NULL) {
-		(void)close(fd);
-		return ENOMEM;
-	}
-	error = 0;
-	for (done = 0; done < size; done += (size_t)got) {
-		got = read(fd, text + done, size - done);
-		if (got < 0) {
-			error = errno;
-			break;
-		}
-		if (got == 0)
-			break;
-	}
-	(void)close(fd);
-	if (error != 0) {
-		free(text);
-		return error;
-	}
-	text[done] = '\0';
-
-	/* Succeeded: the bytes are the caller's. */
-	*bytes = text;
-	*length = done;
 	return 0;
 }
 

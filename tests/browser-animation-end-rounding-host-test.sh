@@ -27,6 +27,7 @@ esac
 [ -d "$root/$build/obj" ] || { echo "browser-animation-end-rounding-host-test: FAIL (build)"; exit 1; }
 . "$root/tests/browser-host-heap.sh"
 heap_flags=$(browser_host_heap_flags "$root/$build") || { echo "browser-animation-end-rounding-host-test: FAIL (heap)"; exit 1; }
+# WebGL's objects are left out: they need EGL.  bind/webgl-none.c answers what the others ask of them.
 objs=$(find "$root/$build/obj/userland/desktop/libbrowser" \
 	"$root/$build/obj/userland/desktop/libmedia" \
 	"$root/$build/obj/userland/desktop/libwebp" \
@@ -35,15 +36,18 @@ objs=$(find "$root/$build/obj/userland/desktop/libbrowser" \
 	"$root/$build/obj/userland/desktop/mediafile" \
 	"$root/$build/obj/userland/desktop/picture" \
 	"$root/$build/obj/userland/desktop/website" \
+	"$root/$build/obj/userland/desktop/libglesv2/glsl/module.o" \
+	"$root/$build/obj/userland/desktop/libglesv2/glsl/arena.o" \
 	"$root/$build/obj/userland/base" \
 	"$root/$build/obj/userland/desktop/pdfhelper/protocol.o" \
-	-name '*.o' 2>/dev/null | sort -u)
+	-name '*.o' ! -path '*/webgl/*' ! -path '*/bind/webgl*.o' 2>/dev/null | sort -u)
 "$cc" -std=gnu17 -O2 -g $extra_flags $heap_flags -D_GNU_SOURCE \
 	-I"$root" -I"$root/apps/keiland/include" -I"$root/$build/include" \
 	-I"$root/userland/desktop/libbrowser" -I"$root/userland/desktop/browser" \
 	-I"$root/userland/desktop/libmedia" \
 	"$root/tests/browser-animation-end-rounding-host-test.c" \
 	"$root/userland/tests/browser-threads/threads-posix.c" \
+	"$root/userland/desktop/libbrowser/bind/webgl-none.c" \
 	$objs \
 	-L"$root/$build/lib" -Wl,-rpath,"$root/$build/lib" \
 	-l:libkeiland-compat.a -l:libkeiland.so -l:libtruetype.so -l:libjpeg.so -l:libpng.so -l:libz.so -l:libgif.so -l:libvulkan.so.1 -lm -ldl -lpthread \

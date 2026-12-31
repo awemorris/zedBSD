@@ -31,16 +31,16 @@
  * one costs two seconds); the target (no root or system account; for
  * Settings, not oneself for a removal or a wheel removal; not a user
  * with a running process for a removal, unless root forces it); the
- * values (a new name, display name, password, shell, user ID and
+ * values (a new name, display name, password, PIN, shell, user ID and
  * groups by the rules).  Then the three files' new texts are made in
  * memory, and a change that would leave no administrator who can log
  * in, where there was one, is refused.  Only then are the files
  * changed, under the lock of the account files: the record of the
  * last user ID given, /etc/passkey's lines of the name (its PIN and
  * security keys, at an addition, so that none left over is taken, a
- * person's account then given the first PIN, 0000; at a removal, so
- * that a new account of the same name never finds them; at a
- * password's reset), at a removal accountd's files of the user's ID
+ * person's account that Settings adds then given the PIN it typed; at
+ * a removal, so that a new account of the same name never finds them;
+ * at a password's reset), at a removal accountd's files of the user's ID
  * (online accounts and saved secrets), then each account file that
  * changed, replaced
  * atomically (group, passwd, shadow for an addition, the reverse
@@ -140,6 +140,9 @@
 #define ADMIN_FILE_MAX		(256U * 1024U)
 #define ADMIN_OUTPUT_MAX	(ADMIN_FILE_MAX + 1024U)
 
+/* The longest /etc/passkey that passkey reads again; a line is not added to make a longer one. */
+#define ADMIN_PASSKEY_MAX	65535U
+
 /* The pause after a wrong password (seconds), the deepest home removed, and the most processes looked at. */
 #define ADMIN_WRONG_PAUSE	2U
 #define ADMIN_TREE_DEPTH	64
@@ -148,13 +151,6 @@
 /* The longest path built, and a line of an account file. */
 #define ADMIN_PATH_MAX		512U
 #define ADMIN_LINE_MAX		(ACCOUNT_HASH_MAX + 512U)
-
-/*
- * The PIN a person's new account is given, which the person changes in
- * Settings: a machine without a keyboard (a tablet) can type it on the
- * login screen's keypad.
- */
-#define ADMIN_FIRST_PIN		"0000"
 
 /* The largest small file read whole: the record of the last user ID, and the automatic login's. */
 #define ADMIN_SMALL_MAX		128U
@@ -247,7 +243,7 @@ static void admin_highest_in_directory(const char *path, int by_name, long *high
 static int admin_last_id_raise(long id);
 static int admin_passkey_forget(const char *name, int *changed);
 static int admin_online_forget(long uid);
-static int admin_passkey_first(const char *name, long uid);
+static int admin_passkey_first(const char *name, long uid, const char *pin);
 static int admin_passkey_lines(const char *name, const char *added, int *changed);
 static int admin_passkey_edit(const char *name, const char *added, char *text, char *output, int *changed);
 static int admin_busy(const char *name, long uid);
@@ -546,12 +542,6 @@ admin_apply(
 		return reason;
 	}
 
-	/* Nor does the system's time zone. */
-	if (request->operation == ADMIN_SYSTEM_TIMEZONE) {
-		reason = admin_system_timezone(request);
-		return reason;
-	}
-
 	/* Nothing to do after the lock yet. */
 	memset(&after, 0, sizeof(after));
 	after.uid = -1;
@@ -563,6 +553,17 @@ admin_apply(
 		message = strerror(error);
 		syslog(LOG_ERR, "the account files could not be locked: %s", message);
 		return ADMIN_FAILED;
+	}
+
+	/*
+	 * The system's time zone changes no account file but is under the lock
+	 * too: the file it writes beside /etc/timezone is named as the accounts'
+	 * new files are, which a change of the accounts sweeps away.
+	 */
+	if (request->operation == ADMIN_SYSTEM_TIMEZONE) {
+		reason = admin_system_timezone(request);
+		account_files_unlock();
+		return reason;
 	}
 
 	/* The three files. */
@@ -796,7 +797,7 @@ admin_add(
 	if (!valid)
 		return ADMIN_BAD_NAME;
 
-	/* Settings' display name and password by the rules. */
+	/* Settings' display name, password and PIN by the rules. */
 	if (!request->by_root) {
 		/* The display name. */
 		valid = admin_display_valid(request->display);
@@ -807,6 +808,11 @@ admin_add(
 		rule = account_password_check(request->fresh, NULL, 0);
 		if (rule != ACCOUNT_PASSWORD_OK)
 			return ADMIN_WEAK_PASSWORD;
+
+		/* The PIN: four to six digits. */
+		valid = passkey_is_pin(request->pin);
+		if (!valid)
+			return ADMIN_BAD_PIN;
 	}
 
 	/* Root's shell, a program that is there. */
@@ -887,10 +893,10 @@ admin_add(
 
 	/*
 	 * No PIN or security key left for the name is taken, and a
-	 * person's account gets the first PIN, 0000, so that it can
-	 * log in on a machine without a keyboard (a tablet).
+	 * person's account that Settings adds gets the PIN typed for it
+	 * (root's form has none).
 	 */
-	error = admin_passkey_first(request->name, id);
+	error = admin_passkey_first(request->name, id, request->pin);
 	if (error != 0)
 		return ADMIN_FAILED;
 
@@ -1921,14 +1927,15 @@ admin_online_forget(
 /*
  * Gives a new account its lines in /etc/passkey: none of the name's left
  * over, and for a person's account (a user ID from ADMIN_ID_FIRST to
- * ADMIN_ID_LAST) the first PIN, ADMIN_FIRST_PIN, hashed like a password.
+ * ADMIN_ID_LAST) with a PIN given, that PIN, hashed like a password.
  * Under the lock of the account files the caller holds.  Returns 0, or an
  * errno value, said in the log.
  */
 static int
 admin_passkey_first(
 	const char *name,
-	long uid)
+	long uid,
+	const char *pin)
 {
 	char hash[ACCOUNT_HASH_MAX];
 	char line[ADMIN_LINE_MAX];
@@ -1936,12 +1943,14 @@ admin_passkey_first(
 	int changed;
 	int error;
 
-	/* A system account gets no PIN: only what was left over goes. */
-	if (uid < ADMIN_ID_FIRST || uid > ADMIN_ID_LAST)
-		return admin_passkey_forget(name, &changed);
+	/* No PIN given, or a system account: only what was left over goes. */
+	if (pin == NULL || uid < ADMIN_ID_FIRST || uid > ADMIN_ID_LAST) {
+		error = admin_passkey_forget(name, &changed);
+		return error;
+	}
 
 	/* The PIN's line. */
-	error = account_password_hash(ADMIN_FIRST_PIN, hash, sizeof(hash));
+	error = account_password_hash(pin, hash, sizeof(hash));
 	if (error == 0) {
 		(void)snprintf(line, sizeof(line), "%s:%ld:pin:%s", name, uid, hash);
 		error = admin_passkey_lines(name, line, &changed);
@@ -1952,11 +1961,11 @@ admin_passkey_first(
 	/* A failure is said. */
 	if (error != 0) {
 		message = strerror(error);
-		syslog(LOG_ERR, "the first PIN of %s could not be set: %s", name, message);
+		syslog(LOG_ERR, "the PIN of %s could not be set: %s", name, message);
 		return error;
 	}
 
-	/* Succeeded: the account has its first PIN. */
+	/* Succeeded: the account has its PIN. */
 	return 0;
 }
 
@@ -2045,6 +2054,10 @@ admin_passkey_edit(
 	error = passkey_record_replace(text, length, name, NULL, added, output, ADMIN_OUTPUT_MAX, &written);
 	if (error != 0)
 		return error;
+
+	/* A line added may not make a file that passkey cannot read. */
+	if (added != NULL && written > ADMIN_PASSKEY_MAX)
+		return EFBIG;
 
 	/* Written only when it changed. */
 	differs = 1;
@@ -2699,8 +2712,8 @@ admin_system_language(
 /*
  * Sets the system's time zone: the one line of ADMIN_TIMEZONE_FILE,
  * replaced atomically, readable by everyone.  The name was checked when
- * the request was read.  Returns ADMIN_OK or ADMIN_FAILED (said in the
- * log).
+ * the request was read, and the caller holds the lock of the account
+ * files.  Returns ADMIN_OK or ADMIN_FAILED (said in the log).
  */
 static int
 admin_system_timezone(

@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><style>@font-face{font-family:J;src:url(jp.ttf)}@font-face{font-family:T;src:url(tc.ttf)}@font-face{font-family:N;src:url(none.ttf)}body{margin:0;font:20px J}#v{writing-mode:vertical-rl;height:900px;position:absolute;left:0;top:0}</style><div id=h></div><div id=v></div><script>
+function w(host,s,css){var e=document.createElement('span');e.style.cssText='white-space:pre;'+(css||'');e.innerHTML=s;host.append(e);var v=host.id=='v',b=e.getBoundingClientRect(),x=v?b.height:b.width;e.remove();return +x.toFixed(2)}
+function m(html,css){var e=document.createElement('div');e.style.cssText=css||'';e.innerHTML=html;h.append(e);var o=[],r=document.createRange(),t=document.createTreeWalker(e,4),n,y=null;while(n=t.nextNode())for(var i=0;i<n.length;i++){r.setStart(n,i);r.setEnd(n,i+1);var q=r.getClientRects(),b=q[q.length-1];if(!b)continue;if(y!==null&&b.top-y>12)o.push('/');y=b.top;o.push(+b.width.toFixed(2))}e.remove();return o.join(' ')}
+Promise.all(['J','T','N'].map(f=>document.fonts.load('20px '+f,'あ'))).then(()=>{console.log('TT begin');
+console.log('TT supports '+['normal','space-all','space-first','trim-start','trim-both','trim-all','auto','none','normal space-all'].map(x=>x+' '+CSS.supports('text-spacing-trim',x)).join(', '));
+for(const x of ['normal','space-all','TRIM-START','trim-both','inherit','initial']){h.style.textSpacingTrim='';h.style.textSpacingTrim=x;console.log('TT set '+x+' -> '+h.style.textSpacingTrim+' / '+getComputedStyle(h).textSpacingTrim)}
+h.style.textSpacingTrim='space-all';h.innerHTML='<p>x';console.log('TT inherits '+getComputedStyle(h.firstChild).textSpacingTrim+' '+('text-spacing-trim' in h.style)+' '+[...getComputedStyle(h)].includes('text-spacing-trim'));
+h.style.font='16px J';console.log('TT after font '+h.style.textSpacingTrim+' | '+h.style.cssText.includes('text-spacing-trim'));h.style.cssText='';h.innerHTML='';
+console.log('TT end')});
+</script>

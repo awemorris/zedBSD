@@ -33,11 +33,11 @@ L=$U/libkeiland
 C=$U/calendar
 timeout 600 $CC -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	-I"$WORK/inc" -I. -I$K -I$U/libtruetype \
-	tests/calendar-editor-host-test.c $C/view.c $C/editor.c $C/store.c $C/model.c $C/core/event.c $C/core/event-ics.c $C/core/folder.c $C/core/alarm.c $C/core/ical.c $C/core/recur.c $C/core/zone.c $C/core/zone-data.c $C/core/windows-zones.c $C/date.c $C/event-text.c $C/labels.c $C/scene.c $C/render3d.c \
+	tests/calendar-editor-host-test.c $C/view.c $C/side.c $C/editor.c $C/ask.c $C/sheet.c $C/copy-page.c $C/meeting.c $C/meeting-draw.c $C/wish.c $C/undo.c $C/store.c $C/model.c $C/core/event.c $C/core/event-ics.c $C/core/folder.c $C/core/copy.c $C/core/alarm.c $C/core/ical.c $C/core/recur.c $C/core/zone.c $C/core/zone-data.c $C/core/windows-zones.c $C/date.c $C/event-text.c $C/labels.c $C/icons.c \
 	$U/panes/panes.c \
 	$K/canvas.c $K/text.c $K/icons.c $K/icons-line.c $K/theme.c $K/input.c $K/scroll.c $K/scroll-bar.c \
 	$K/text-touch.c $K/text-bar.c $K/text-select.c $K/widgets.c $K/field.c $K/text-area.c $K/list.c $K/cards.c \
-	$L/gesture.c $L/motion.c $L/scroll.c \
+	$L/gesture.c $L/motion.c $L/scroll.c $L/scroll-pad.c \
 	$U/libtruetype/*.c $U/picture/color-glyph.c \
 	$L/translate.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
 	$U/libpng/read.c -pthread -lm -o "$WORK/calendar-editor-host-test" || exit 2

@@ -5,6 +5,12 @@ monitor \- system monitor of the desktop
 \fBmonitor\fR [\fB\-\-source=auto\fR | \fBsystem\fR | \fBsim\fR | \fBreplay:\fR\fIfile\fR] [\fB\-\-seed=\fR\fIn\fR] [\fB\-\-period\-ms=\fR\fIn\fR] [\fB\-\-fps=\fR\fIn\fR] [\fB\-\-size=\fR\fIw\fR\fBx\fR\fIh\fR] [\fB\-\-cpus=\fR\fIn\fR] [\fB\-\-gpus=\fR\fIn\fR] [\fB\-\-calm\fR] [\fB\-\-clock=fixed:\fR\fIms\fR] [\fB\-\-range=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-token=\fR\fIname\fR]
 .SH DESCRIPTION
 \fBmonitor\fR shows the CPU, GPU, memory, network and disks of the machine as plates in layers, with the state of the system graded at the center, in a window of the desktop drawn with Vulkan. The samples are taken by the compositor and given to the program through \fBlibkeiland\fR. A value the system does not give (the frequency of the CPU, the use and the temperature of a virtual GPU, and so on) is shown as 0, not as a stand\-in, and the rules never grade the system by such a field. A frame is drawn only after the compositor has shown the last, so a hidden window costs nothing. The log on standard output (\fBZMON\fR lines) is what the tests read.
+.PP
+The card of the CPU, when brought forward, lists under its graph up to eight processes that use the CPU, the busiest first: the name, the process ID and the share of one CPU, read once a second while the card is shown. A process of the user who runs \fBmonitor\fR has an \fBEnd\fR button: it asks once more (\fBEnd?\fR) and then sends \fBSIGTERM\fR; if the process is still there after five seconds, \fBForce\fR, asked the same way, sends \fBSIGKILL\fR. The first process, \fBmonitor\fR itself, \fBwayland\fR and \fBsessiond\fR have no button. What was ended, or could not be, is written in Events. The list is absent with a simulation, a recording or a stopped clock, and on a system whose processes cannot be read (FreeBSD).
+.PP
+A window too small to read all the plates in shows the summaries, the state and the events alone, larger; a click or tap on one brings it forward as a card, as in a large window.
+.PP
+\fBTab\fR and \fBShift+Tab\fR go from plate to plate, \fBEnter\fR or \fBSpace\fR brings the plate forward as a card and puts it back, \fBP\fR pins the card, \fBLeft\fR and \fBRight\fR choose a shorter and a longer time range, and \fBEsc\fR shows all the plates again.
 .SH OPTIONS
 .TP
 \fB\-\-source=\fR\fIsource\fR

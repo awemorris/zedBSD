@@ -54,6 +54,7 @@ measure(
 	float minimum_x, minimum_y, maximum_x, maximum_y;
 	float across;
 	float upright;
+	unsigned point;
 	int left, top, right, bottom, error;
 
 	outline->point_count = 0;
@@ -81,6 +82,16 @@ measure(
 		if (error != 0)
 			return error;
 		metrics->advance += (int)(across + 0.5f);
+	}
+
+	/* A slanted glyph leans after it is widened, so that its strokes keep their width. */
+	if (face->slant != 0.0f)
+		truetype_outline_slant(outline, face->slant);
+
+	/* A glyph placed a part of a pixel further on is drawn moved by it, its box found round where it then lies. */
+	if (face->shift != 0.0f) {
+		for (point = 0; point < outline->point_count; point++)
+			outline->points[point].x += face->shift;
 	}
 
 	/* Handles a glyph with no outline, which is what a space is. */

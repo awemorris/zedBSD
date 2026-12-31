@@ -7,11 +7,11 @@
 
 /*
  * The parts of Text Editor that speak to the compositor through libkeiland's
- * window (the window, its presenter, the clipboard and the primary
- * selection, WS090) and libkeiland's extensions: the editor's queue of
- * inputs (queue.c), the menus (shown in the titlebar's menu bar) and the
- * context menu (menu.c), and the glass (glass.c).  The host tests build
- * the rest of the program without them.
+ * window (the window, its presenter, the clipboard and the primary selection)
+ * and libkeiland's extensions: the editor's queue of inputs (queue.c), the
+ * menus (shown in the titlebar's menu bar) and the context menu (menu.c), and
+ * the glass (glass.c).  The host tests build the rest of the program without
+ * them.
  */
 
 #ifndef TEXTEDIT_WINDOW_H
@@ -62,10 +62,10 @@ struct te_state {
 #define TE_ACTION_RECENT_NONE	99U
 
 /*
- * The window's menus as given to libkeiland (menu.c, WS131 p016): the
- * window, whether the menu was given (not without the compositor's System
- * Menu), the state the actions last showed and whether it was sent, and
- * File > Open Recent's items (ws128-p003).
+ * The window's menus as given to libkeiland (menu.c): the window, whether the
+ * menu was given (not without the compositor's System Menu), the state the
+ * actions last showed and whether it was sent, and File > Open Recent's
+ * items.
  */
 struct te_menu {
 	struct te_window *window;
@@ -97,6 +97,7 @@ int te_menu_open(struct te_menu *menu, struct te_window *window, const struct te
 void te_menu_refresh(struct te_menu *menu, const struct te_state *state);
 void te_menu_popup(struct te_menu *menu, int x, int y);
 void te_menu_recent(struct te_menu *menu, const struct te_app *app);
+void te_menu_language(struct te_menu *menu);
 void te_menu_close(struct te_menu *menu);
 
 /* The glass (glass.c). */

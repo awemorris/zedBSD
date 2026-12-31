@@ -42,6 +42,7 @@
 #define ORD_NODE_MAX		256U
 #define ORD_ENTRY_MAX		512U
 #define USERFS_CAP		(MOUNT_MAX / 4U)
+#define USERFS_USER_CAP		12U
 
 struct ord_node {
 	ino_t ino;
@@ -1075,8 +1076,8 @@ test_limits_and_gone_reaping(void)
 		CHECK(ord_add_node(g_env.work_dir.p_inode->i_ino, name, INODE_DIR, 0500U, 1000U, 1000U) != NULL);
 	}
 
-	/* Non-root user mounts 4 userfs filesystems; 5th hits EDQUOT. */
-	for (i = 0U; i < 4U; i++) {
+	/* Non-root user mounts 12 userfs filesystems; 13th hits EDQUOT. */
+	for (i = 0U; i < USERFS_USER_CAP; i++) {
 		kern_strcpy(path, "/work/l");
 		path[7] = (char)('a' + (int)i);
 		path[8] = '\0';
@@ -1086,32 +1087,32 @@ test_limits_and_gone_reaping(void)
 		CHECK_EQ(do_mount_ioctl(devfs[i], &req), 0);
 		close_fd(&g_env.owner_proc, 3, dirf);
 	}
-	CHECK_EQ(open_dir_fd(&g_env.owner_proc, "/work/le", 3, &dirf), 0);
-	devfs[4] = open_dev_userfs();
-	make_mount_req(&req, 3, 0U, "fifth");
-	CHECK_EQ(do_mount_ioctl(devfs[4], &req), EDQUOT);
+	CHECK_EQ(open_dir_fd(&g_env.owner_proc, "/work/lm", 3, &dirf), 0);
+	devfs[USERFS_USER_CAP] = open_dev_userfs();
+	make_mount_req(&req, 3, 0U, "thirteenth");
+	CHECK_EQ(do_mount_ioctl(devfs[USERFS_USER_CAP], &req), EDQUOT);
 	close_fd(&g_env.owner_proc, 3, dirf);
-	close_dev_userfs(devfs[4]);
+	close_dev_userfs(devfs[USERFS_USER_CAP]);
 
 	/* Close devfs[0] while open(O_DIRECTORY) holds it -> stays GONE; then drop hold_f and let next MOUNT reap it cleanly without lock trap. */
 	hold_f = NULL;
 	CHECK_EQ(file_openat_cred(&g_env.ctx, &g_env.owner_cred, "/work/la", O_RDONLY | O_DIRECTORY, 0, &hold_f), 0);
 	close_dev_userfs(devfs[0]);
 	devfs[0] = NULL;
-	CHECK_EQ(mount_count(), base_mounts + 4U);
+	CHECK_EQ(mount_count(), base_mounts + USERFS_USER_CAP);
 	(void)file_close(hold_f);
 
-	/* Now /work/la is idle and GONE: mounting /work/le reaps /work/la first and succeeds (0). */
-	CHECK_EQ(open_dir_fd(&g_env.owner_proc, "/work/le", 3, &dirf), 0);
-	devfs[4] = open_dev_userfs();
+	/* Now /work/la is idle and GONE: mounting /work/lm reaps /work/la first and succeeds (0). */
+	CHECK_EQ(open_dir_fd(&g_env.owner_proc, "/work/lm", 3, &dirf), 0);
+	devfs[USERFS_USER_CAP] = open_dev_userfs();
 	make_mount_req(&req, 3, 0U, "reaped_ok");
-	CHECK_EQ(do_mount_ioctl(devfs[4], &req), 0);
+	CHECK_EQ(do_mount_ioctl(devfs[USERFS_USER_CAP], &req), 0);
 	close_fd(&g_env.owner_proc, 3, dirf);
-	CHECK_EQ(mount_count(), base_mounts + 4U);
+	CHECK_EQ(mount_count(), base_mounts + USERFS_USER_CAP);
 
 	/* Root is not counted for per-user EDQUOT and fills up to USERFS_CAP, then hits ENOSPC. */
 	set_caller(&g_env.root_proc, &g_env.root_cred);
-	for (i = 4U; i < USERFS_CAP; i++) {
+	for (i = USERFS_USER_CAP; i < USERFS_CAP; i++) {
 		kern_strcpy(path, "/work/l");
 		path[7] = (char)('a' + (int)(i + 1U));
 		path[8] = '\0';

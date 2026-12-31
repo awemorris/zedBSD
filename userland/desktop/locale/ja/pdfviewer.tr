@@ -1,0 +1,95 @@
+# PDF Viewer's texts in ja (domain pdfviewer).
+# The menus and the context menu (menu.c's tables) and the titlebar's controls (titlebar.c).
+msg	File	ファイル
+msg	Open...	開く...
+msg	Annotate in Notes	ノートに書き込む
+msg	Print	印刷
+msg	Close	閉じる
+msg	Quit PDF Viewer	PDF ビューアを終了
+msg	Edit	編集
+msg	Copy	コピー
+msg	Select All	すべてを選択
+msg	Find...	検索...
+msg	Find Next	次を検索
+msg	Find Previous	前を検索
+msg	View	表示
+msg	Page Thumbnails	ページのサムネール
+msg	Contents	目次
+msg	Continuous Scroll	連続スクロール
+msg	Single Page	1 ページ表示
+msg	Fit Width	幅に合わせる
+msg	Fit Page	ページ全体を表示
+msg	Zoom In	拡大
+msg	Zoom Out	縮小
+msg	Reset Zoom	拡大率を戻す
+msg	Rotate Right	右に回転
+msg	Rotate Left	左に回転
+msg	Go	移動
+msg	Previous Page	前のページ
+msg	Next Page	次のページ
+msg	First Page	最初のページ
+msg	Last Page	最後のページ
+msg	Go to Page...	ページへ移動...
+msg	No document	書類なし
+msg	Find	検索
+msg	Page {1} of {2}	{1} / {2} ページ
+# The find field and the question before a print (bar.c), the sidebar's switch (contents.c).
+msg	Cancel	キャンセル
+msg	Page	ページ
+msg	Pages	ページ
+msg	Not a page	ページではありません
+msg	of {1}	/ {1}
+# The empty window, the notice and the password card (draw.c).
+msg	No document is open	開いている書類はありません
+msg	Open a PDF with Ctrl+O, or from Files	Ctrl+O か、ファイルから PDF を開いてください
+msg	Open…	開く…
+msg	Some content could not be shown	一部の内容を表示できませんでした
+msg	This document is protected	この書類は保護されています
+msg	Enter the password to open {1}.	{1} を開くにはパスワードを入力してください。
+msg	The password is not correct.	パスワードが違います。
+msg	Open	開く
+# Find's answers (find.c).
+msg	Not found (some text could not be read)	見つかりません（読めない文字がありました）
+msg	Not found	見つかりません
+msg	Match on page {1}	{1} ページ目で一致
+msg	Match {1} of {2}	一致 {1} / {2}
+plural	Copied the first {1} pages	Copied the first {1} pages	最初の {1} ページをコピーしました
+plural	{1} characters could not be read	{1} characters could not be read	{1} 文字を読めませんでした
+# The window's title, the application's name and the chooser's filters (main.c).
+msg	PDF Viewer	PDF ビューア
+msg	{1} — PDF Viewer	{1} — PDF ビューア
+msg	PDF Documents	PDF 書類
+msg	All Files	すべてのファイル
+# The messages (main.c).
+msg	The file chooser could not be shown.	ファイルを選ぶ画面を表示できませんでした。
+msg	Notes is not installed on this system.	このシステムにはノートがインストールされていません。
+msg	Notes could not be started.	ノートを起動できませんでした。
+msg	This desktop cannot print.	このデスクトップは印刷できません。
+msg	No printer is set up. Add one in Settings.	プリンタが設定されていません。設定で追加してください。
+msg	The document could not be printed.	書類を印刷できませんでした。
+msg	Print "{1}"?	「{1}」を印刷しますか？
+plural	{1} page will be sent to {2}.	{1} pages will be sent to {2}.	{1} ページを {2} に送ります。
+msg	Sending to the printer...	プリンタに送っています...
+msg	No printer took it. Add a printer in Settings.	受け付けるプリンタがありません。設定でプリンタを追加してください。
+msg	Printed.	印刷しました。
+msg	The printing was cancelled.	印刷はキャンセルされました。
+msg	The printer could not print the document.	プリンタは書類を印刷できませんでした。
+# A document that cannot be opened, and why (view.c).
+msg	Cannot open {1}: {2}.	{1} を開けません: {2}
+msg	it uses PDF features this version does not read yet	このバージョンがまだ読めない PDF の機能を使っています。
+msg	the file is damaged or is not a PDF	ファイルが壊れているか、PDF ではありません。
+msg	there is no such file	そのファイルはありません。
+msg	permission denied	許可がありません。
+msg	not enough memory	メモリが足りません。
+msg	the file is too large	ファイルが大きすぎます。
+msg	the document has no pages	書類にページがありません。
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	そのようなファイルやディレクトリはありません
+msg	Permission denied	許可がありません
+msg	No space left on device	デバイスの空き容量がありません
+msg	Read-only file system	読み取り専用のファイルシステムです
+msg	Input/output error	入出力エラーです
+msg	File exists	ファイルが既に存在します
+msg	Is a directory	ディレクトリです
+msg	Operation not permitted	この操作は許可されていません
+msg	Cannot allocate memory	メモリを確保できません

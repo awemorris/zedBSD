@@ -80,7 +80,6 @@ These are not gaps against POSIX conformance (the options are optional and the m
 | Process scheduling | PS | seven `sched_*` functions, `SCHED_FIFO` and `SCHED_RR` in the scheduler; four `posix_spawnattr_*` scheduling functions | M | L |
 | Thread execution scheduling | TPS | `pthread_*` policy, scope and inherit functions, real-time policies per thread (needs `PS`) | M | L |
 | Process memory locking | ML | `mlockall`, `munlockall` (the range form is present) | L | M |
-| CPU-time clocks | CPT, TCT | `clock_getcpuclockid`, `pthread_getcpuclockid`, the two clock ids | L | M |
 | Mutex priority inheritance and protection, robust forms | MC1, TPI, TPP, RPI, RPP | priority inheritance in the kernel's futex layer, ceiling functions | L | XL |
 | Prioritized I/O | PIO | priorities for asynchronous I/O requests | L | L |
 | Typed memory | TYM | three functions and a kernel memory-pool model | L | XL |

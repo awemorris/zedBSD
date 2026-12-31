@@ -190,6 +190,12 @@ main(void)
 	test_mmap_lseek_getdents_ftruncate();
 	test_e2_estale_retries();
 
+	/* A program mounts no type whose arguments are the kernel's objects. */
+	CHECK(mount_type_internal("overlay") == 1);
+	CHECK(mount_type_internal("userfs") == 1);
+	CHECK(mount_type_internal("ufs") == 0);
+	CHECK(mount_type_internal("fat") == 0);
+
 	/* Verifies the minimum check threshold before reporting pass. */
 	CHECK(test_checks >= 200U);
 	printf("checks: %u\n", test_checks);
@@ -689,6 +695,41 @@ copyout(
 	size_t length)
 {
 	memcpy((void *)user_address, kernel_address, length);
+	return 0;
+}
+
+/* No file here is a socket, so the read of one is never reached. */
+int
+socket_file_takes_user_reads(
+	struct file *file)
+{
+	(void)file;
+	return 0;
+}
+
+int
+user_range_check(
+	uintptr_t address,
+	size_t size,
+	uint32_t prot)
+{
+	(void)address;
+	(void)size;
+	(void)prot;
+	CHECK(0);
+	return 0;
+}
+
+ssize_t
+socket_file_read_user(
+	struct file *file,
+	uintptr_t address,
+	size_t length)
+{
+	(void)file;
+	(void)address;
+	(void)length;
+	CHECK(0);
 	return 0;
 }
 

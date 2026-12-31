@@ -56,7 +56,8 @@ those an install on the target makes.
 
 ## Commands
 
-`sysinst [-r ROOT] [-c CONF] COMMAND ...` (`-r` and `-c` precede the command).
+`sysinst [-m] [-r ROOT] [-c CONF] COMMAND ...` (`-m`, `-r` and `-c` precede the
+command).
 
 | Command | `-r`/`-c` | Who, lock | Exit |
 | --- | --- | --- | --- |
@@ -79,15 +80,28 @@ those an install on the target makes.
   found nothing, `list -u` could not fetch), 2 wrong command line, 3 the
   kernel or root file system was replaced but a later step failed, 4 another
   sysinst holds `/run/sysinst.lock`.
-- No command asks a question and the output does not depend on a terminal.
+- No command asks a question. What is printed has one of two forms, chosen by
+  `-m` before the command: sentences for a person (the default), and, with `-m`,
+  the lines that other programs read (Settings' Updates page gives `-m`). The
+  words of those lines never change, only lines are added, and no sentence for a
+  person begins with `STEP`, `BYTES`, `PLAN`, `WARN`, `NOTE`, `DONE` or `FAIL`,
+  so that a program that forgets `-m` does not take one for the other; the list
+  of the lines is in `sysinst(8)` (OUTPUT FOR PROGRAMS). The lines about the
+  progress and the end of a command (the upgrade, the package commands, `list`,
+  `update` and `clean`) are written in one place, `report.c`. On a terminal the
+  line of a download (of the base system or of a package) is written over again
+  as the bytes come; elsewhere a download is told by one line.
 - `kernel` and `rootfs` are reserved names: no package has one, a repository
   INDEX line that has one is warned of and ignored, and `info` and `verify`
   answer for them from the base records (`verify rootfs` fails: it has no
   file list).
-- `list` prints tab separated `NAME VERSION AVAILABLE COMMENT`: the kernel
-  and root file system first, then the packages. AVAILABLE is `-` (newest),
-  the newer version, or `?` (not known: nothing cached, or only nightly builds
-  offered, or a package the INDEX lacks). A nightly build published after the
+- `list` prints `NAME VERSION AVAILABLE COMMENT`: the kernel and root file
+  system first, then the packages. Anywhere but a person's terminal, and with
+  `-m`, a line is the four fields with a tab between (older readers, the
+  Updates page and scripts read it); on a terminal it is a table with a head and
+  a line about the updates. AVAILABLE is `-` (newest, `up to date` in the
+  table), the newer version, or `?` (not known: nothing cached, or only nightly builds
+  offered, or a package the INDEX lacks; `not known` in the table). A nightly build published after the
   newest release counts as the newest.
 
 ## The base upgrade
@@ -98,29 +112,38 @@ those an install on the target makes.
   sysinst still reads it, `zedbsd-system-ARCH.tar` with both. A part is taken
   from its own archive; a release with none is taken from the system archive,
   which has the part's files among the rest. The loader (`BOOTX64.EFI`) is in
-  the kernel archive as an `esp:` record, and the logo as `/boot/logo.ppm`;
-  `upgrade kernel` places both (see below).
+  the kernel archive as an `esp:` record; `upgrade kernel` places it (see
+  below).
 - `upgrade kernel` and `upgrade rootfs` each fetch the archive, check its
   size and SHA-256, read its index, stage the part (the unpacked units, or the
   kernel copied beside `/boot`, each checked against the index), and only then
   put it in place: the units by the journaled switch, the kernel by a rename
   that keeps the previous one as `vmunix.old`. A failure before that leaves
-  the system as it was. What was fetched is removed at the end, together with
+  the system as it was. The kernel goes to `/boot/vmunix`; when `zedbsd.cfg`
+  names another file, such as a kernel kept under its own version's name, the
+  upgraded kernel is not the one that starts. What was fetched is removed at the end, together with
   what an older sysinst left in the helper's directory.
 - After the kernel is in place (also when it already was the release's, as
-  with `-f`), the loader and the logo of the same archive are placed, each
-  staged and checked like the kernel. The logo goes to `/boot/logo.ppm`. The
-  loader goes to the ESP that the kernel publishes at `/boot/efi`: to
+  with `-f`), the loader of the same archive is placed, staged and checked
+  like the kernel. A `/boot/logo.ppm` that an earlier release put there, and a
+  `logo=` line of `zedbsd.cfg`, are left as they are. The loader goes to the
+  ESP that the kernel publishes at `/boot/efi`: to
   `EFI/ZEDBSD/BOOTX64.EFI` if that file is there, else to
   `EFI/BOOT/BOOTX64.EFI`, but only when that file holds the UTF-16LE text
   `\ZEDBSD.CFG` (the mark of zedBSD's loader), so another system's loader is
   never replaced; sysinst never makes a loader that is not there. A file that
   is the release's already is not written. A new file is written beside the old
-  one as `BOOTX64.NEW`, flushed, read back and renamed over it. No ESP at
+  one as `BOOTX64.NEW`, flushed, read back and renamed over it. Before that, the
+  loader being replaced is kept as `BOOTX64.OLD` (written as `BOOTX64.TMP`,
+  checked and renamed) so that it can be given back from other media; a
+  `BOOTX64.OLD` without the mark is never touched, the one from before is
+  removed only when the new loader does not fit without that and both hold the
+  mark, and when no copy is kept the loader is replaced all the same, with the
+  line `NOTE loader-not-kept: REASON` under `-m`. No ESP at
   `/boot/efi`, no loader in it, or one that is not zedBSD's is a
-  `NOTE loader-not-updated: REASON` line, not a failure; a write that fails is
-  a `WARN` and exit status 3, the kernel being in place already. Because the
-  kernel is placed by the sysinst that is running (the new one is brought by
+  note (with `-m` the line `NOTE loader-not-updated: REASON`), not a failure; a
+  write that fails is a warning and exit status 3, the kernel being in place
+  already. Because the kernel is placed by the sysinst that is running (the new one is brought by
   the root file system), the first upgrade to a release that has this does not
   place the loader; the next that replaces the kernel, or `upgrade -f kernel`,
   does.
@@ -159,12 +182,15 @@ those an install on the target makes.
   place, the rest (the removal of what the release moved, then the packages)
   runs in the sysinst the upgrade brought: the old process starts
   `sysinst __after-rootfs` with the lock's descriptor in `SYSINST_LOCK_FD`
-  (the lock stays held), waits, and takes its exit status; a program that
-  answers 2 (it does not know the command) or cannot be started is replaced by
+  (the lock stays held), waits, and takes its exit status. The form of the
+  output is handed on in the environment (`SYSINST_OUTPUT=person`); without
+  that word the new process writes the lines for a program, because the one
+  that started it may be an older sysinst whose output a program reads. A
+  program that answers 2 (it does not know the command) or cannot be started is replaced by
   the old process doing the same steps. A step that fails after the kernel or
-  the root file system was put in place ends the upgrade with `DONE
-  reboot-required` and exit status 3; only the packages failing, with nothing
-  put in place, is exit status 1 and no `DONE`.
+  the root file system was put in place ends the upgrade with the ending that
+  says to restart (`DONE reboot-required` with `-m`) and exit status 3; only the
+  packages failing, with nothing put in place, is exit status 1 and no ending.
 - The base ABI the packages are checked against, for the running system, is the
   file `/usr/share/zedbsd/abi-version` alone (the kernel's `kern.abiversion` is
   not used, because the kernel can be newer than the C library): after an
@@ -179,19 +205,20 @@ those an install on the target makes.
   system replaces). Packages come from the repository, not from the release, so
   an upgrade of the root file system by itself would leave the system without a
   default package that the image gained, or that it was made without.
-- `STEP defaults` runs after the root file system was put in place (in the new
-  sysinst) and in the upgrade with no operand, also when the base system is
-  at the release. A listed package that is installed is recorded in
+- The default packages step (`STEP defaults` with `-m`) runs after the root
+  file system was put in place (in the new sysinst) and in the upgrade with no
+  operand, also when the base system is at the release. A listed package that is installed is recorded in
   `/var/db/sysinst/image-packages.done`; one that is neither installed nor
   recorded is installed from the repository's newest version with what it
   needs; one that is recorded but not installed was taken off by the person and
   stays off. The installer writes the record for all the image's packages when
   it installs, so a system that was installed by it never puts one back.
 - A package that cannot be installed (no network, not in the INDEX) is named in
-  a `WARN default packages not installed: ... (run sysinst install ...)` line,
-  and the step is a failure: exit status 3 when the kernel or the root file
-  system was put in place, else 1. The next upgrade tries again, and `list`
-  shows the package as missing. `-n` lists them as `PLAN default NAME`.
+  a warning (with `-m` the line `WARN default packages not installed: ... (run
+  sysinst install ...)`), and the step is a failure: exit status 3 when the
+  kernel or the root file system was put in place, else 1. The next upgrade tries again, and `list`
+  shows the package as missing. `-n` lists them in the plan (`PLAN default NAME`
+  with `-m`).
 - The default packages are installed by the repository's newest versions, not
   from files in the release, so that a package has one source.
 
@@ -265,6 +292,11 @@ not promised as a stable ABI across releases.
 | Request | Number | Consumer | Authority |
 | --- | --- | --- | --- |
 | `KERN_SYSTEM_GET_INTERRUPT` | 26 | `lsirq` | Any user |
+| `KERN_SYSTEM_GET_MQUEUE` | 30 | `lsipc -Q` | Any user |
+
+A driver that registers its interrupt line with `kern_irq_register()` directly
+names it with `kern_irq_name()`, so that `lsirq` can show which driver serves the
+line; a line nobody named is listed as `-`.
 
 - `KERN_SYSTEM_GET_PROCESS_FILE` and `KERN_SYSTEM_GET_PROCESS_LOCK` expose a
   process's open descriptors, working/root directories, file-backed mappings,
@@ -289,6 +321,10 @@ ABI:
   a mode-0600 block device node fails with `EACCES`. Readable by all users;
   identity fields (`UUID`, `LABEL`, `FSTYPE`, `PARTUUID`, `PARTLABEL`) come only
   from the kernel's cache without triggering disk I/O.
+  The same query gives `VENDOR`, `MODEL`, `SERIAL` and `PTTYPE`: the NVMe, AHCI
+  and USB mass storage drivers name each disk before publishing it (Identify
+  Controller, ATA IDENTIFY, or SCSI INQUIRY with the USB serial number string),
+  and the partition table readers record the table's kind on the disk.
 - `lscpu(1)` and `lsmem(1)` read `hw.fdt` via `sysctl(2)` on platforms that pass
   a flattened device tree at boot. Readable by all users; `/chosen/rng-seed`
   and `/chosen/kaslr-seed` are zeroed before leaving the kernel.

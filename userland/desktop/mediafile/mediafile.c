@@ -6,9 +6,10 @@
  */
 
 /*
- * The media file reader's common part (WS122 p003): it opens the file,
- * tells its format from the first bytes, hands the work to that format's
- * reader (mp4.c, mkv.c, ts.c, ogg.c, avi.c) and gives the helpers both use.
+ * The media file reader's common part: it opens the file, passes over the ID3v2
+ * tags an MP3 file may start with, tells its format from the first bytes, hands
+ * the work to that format's reader (mp4.c, mkv.c, ts.c, ogg.c, avi.c, wav.c,
+ * mp3.c, flac.c) and gives the helpers both use.
  */
 
 #include "mediafile-private.h"
@@ -20,12 +21,19 @@
 /* The first bytes of a file read to tell its format: three transport packets of 192 bytes. */
 #define MF_HEAD_SIZE		(3U * 192U + 8U)
 
+/* The header of an ID3v2 tag (and its footer, when the flags say there is one). */
+#define MF_ID3_HEADER		10U
+
+/* The most ID3v2 tags passed over at a file's start. */
+#define MF_ID3_MAX		8U
+
 static const struct mf_format *format_of(const unsigned char *head, size_t length);
+static int mediafile_skip_tags(struct media_file *opened);
 static int mediafile_start(struct media_file *opened);
 
 /*
- * Opens a media file and reads its tracks.  Returns 0 with *file set, or
- * an errno value: EINVAL for a file of no format this reader knows, or one that
+ * Opens a media file and reads its tracks.  Returns 0 with *file set, or an
+ * errno value: EINVAL for a file of no format this reader knows, or one that
  * is damaged.
  */
 int
@@ -70,9 +78,9 @@ media_file_open(
 }
 
 /*
- * Opens a file whose bytes come from a source (ws121-p002) and reads its
- * header and index through it.  Returns 0 or an errno value as media_file_open
- * does, or the source's (ECANCELED, EIO).
+ * Opens a file whose bytes come from a source and reads its header and index
+ * through it.  Returns 0 or an errno value as media_file_open does, or the
+ * source's (ECANCELED, EIO).
  */
 int
 media_file_open_source(
@@ -155,7 +163,7 @@ media_file_format_name(
 
 /*
  * Counts the packets every track has left out so far (outside the file, or
- * lost in a damaged stream; ws177-p027).
+ * lost in a damaged stream).
  */
 uint64_t
 media_file_dropped(
@@ -421,9 +429,10 @@ mf_be64(
 }
 
 /*
- * Tells a file's format from its first bytes: Matroska's EBML header, an
- * MP4 box whose type is one an MP4 starts with, an AVI file's RIFF header,
- * an Ogg page that begins a stream, or a transport stream's packets.  NULL for none of them.
+ * Tells a file's format from its first bytes: Matroska's EBML header, an MP4
+ * box whose type is one an MP4 starts with, an AVI or WAVE file's RIFF
+ * header, FLAC's marker, an Ogg page that begins a stream, a transport
+ * stream's packets, or an MPEG audio Layer III frame.  NULL for none of them.
  */
 static const struct mf_format *
 format_of(
@@ -434,6 +443,8 @@ format_of(
 	int ogg;
 	int avi;
 	int wav;
+	int flac;
+	int mp3;
 	int compared;
 
 	/* Too short for either header. */
@@ -459,7 +470,7 @@ format_of(
 	if (compared == 0)
 		return &mf_mp4_format;
 
-	/* An AVI file: RIFF and 'AVI ' (ws177-p030). */
+	/* An AVI file: RIFF and 'AVI '. */
 	avi = mf_avi_detect(head, length);
 	if (avi)
 		return &mf_avi_format;
@@ -469,15 +480,25 @@ format_of(
 	if (wav)
 		return &mf_wav_format;
 
-	/* An Ogg file: its first page begins a stream (ws177-p029). */
+	/* A FLAC file: the "fLaC" marker. */
+	flac = mf_flac_detect(head, length);
+	if (flac)
+		return &mf_flac_format;
+
+	/* An Ogg file: its first page begins a stream. */
 	ogg = mf_ogg_detect(head, length);
 	if (ogg)
 		return &mf_ogg_format;
 
-	/* A transport stream: packets of 188 or 192 bytes, each with its sync byte (ws177-p028). */
+	/* A transport stream: packets of 188 or 192 bytes, each with its sync byte. */
 	transport = mf_ts_detect(head, length);
 	if (transport)
 		return &mf_ts_format;
+
+	/* An MP3 file without an ID3v2 tag starts with a frame's header. */
+	mp3 = mf_mp3_detect(head, length);
+	if (mp3)
+		return &mf_mp3_format;
 
 	/* Neither format. */
 	return NULL;
@@ -489,23 +510,81 @@ mediafile_start(
 	struct media_file *opened)
 {
 	unsigned char head[MF_HEAD_SIZE];
+	uint64_t rest;
 	size_t length;
 	int error;
 
-	/* The first bytes tell the format (a short file has fewer). */
-	length = sizeof(head);
-	if (opened->size < length)
-		length = (size_t)opened->size;
-	error = mf_read_at(opened, 0, head, length);
+	/* The ID3 tags before the stream are passed over; what follows them is FLAC or else MP3. */
+	error = mediafile_skip_tags(opened);
 	if (error != 0)
 		return error;
 
+	/* The first bytes of the stream tell the format (a short file has fewer). */
+	length = sizeof(head);
+	rest = opened->size - opened->begin;
+	if (rest < length)
+		length = (size_t)rest;
+	if (length != 0U) {
+		error = mf_read_at(opened, opened->begin, head, length);
+		if (error != 0)
+			return error;
+	}
+
 	/* Refuses a format this reader does not know. */
 	opened->format = format_of(head, length);
+	if (opened->begin != 0U && opened->format != &mf_flac_format)
+		opened->format = &mf_mp3_format;
 	if (opened->format == NULL)
 		return EINVAL;
 
 	/* The format's header and index. */
 	error = opened->format->open(opened);
 	return error;
+}
+
+/*
+ * Sets where the stream begins: after the ID3v2 tags at the file's start (the
+ * "ID3" identifier, a version, flags and a size of four bytes of seven bits,
+ * as id3.org's ID3v2.4.0 says).  Returns 0, EINVAL for a size that is not one
+ * or runs past the file, or a read's error.
+ */
+static int
+mediafile_skip_tags(
+	struct media_file *opened)
+{
+	unsigned char header[MF_ID3_HEADER];
+	uint64_t total;
+	unsigned count;
+	int compared;
+	int error;
+
+	/* Each tag that follows the one before. */
+	for (count = 0U; count < MF_ID3_MAX; count++) {
+		if (opened->size - opened->begin < MF_ID3_HEADER)
+			break;
+		error = mf_read_at(opened, opened->begin, header, sizeof(header));
+		if (error != 0)
+			return error;
+
+		/* Not a tag: the stream. */
+		compared = memcmp(header, "ID3", 3);
+		if (compared != 0 || header[3] == 0xffU || header[4] == 0xffU)
+			break;
+
+		/* The size has no set high bits. */
+		if (((header[6] | header[7] | header[8] | header[9]) & 0x80U) != 0U)
+			return EINVAL;
+		total = MF_ID3_HEADER + (((uint64_t)header[6] << 21) | ((uint64_t)header[7] << 14) |
+					 ((uint64_t)header[8] << 7) | header[9]);
+		if ((header[5] & 0x10U) != 0U)
+			total += MF_ID3_HEADER;
+
+		/* A tag larger than what is left is damage. */
+		if (total > opened->size - opened->begin)
+			return EINVAL;
+		opened->begin += total;
+	}
+
+	/* Succeeded: the stream begins there. */
+	return 0;
 }

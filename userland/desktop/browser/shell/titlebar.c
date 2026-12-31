@@ -6,15 +6,15 @@
  */
 
 /*
- * The window's titlebar in the compositor (WS070's CONTROLS presentation): back,
+ * The window's titlebar in the compositor: back,
  * forward, reload, and the location of the page: a box with its URL, which
  * the compositor turns into a field when it is pressed (KL_BREADCRUMB_BOXED;
  * the parts of its path with an older compositor).
  *
- * The compositor draws the controls and edits the field; this file declares them
- * on the window (libkeiland's controls, WS131 p025; the compositor's titlebar
- * object in transactions before) with the browser's state, and queues what
- * the window hears from them (a control's KL_WINDOW_ACTION, the field's
+ * The compositor draws the controls and edits the field; this file declares
+ * them on the window (libkeiland's controls; the compositor's titlebar object
+ * in transactions before) with the browser's state, and queues what the
+ * window hears from them (a control's KL_WINDOW_ACTION, the field's
  * KL_WINDOW_CONTROL_DONE) for the main loop.  A compositor without the
  * titlebar leaves the window with the compositor's plain titlebar and the
  * keyboard's shortcuts.
@@ -24,8 +24,9 @@
  * place; Enter, Esc, a history button, a reload or another location shown
  * drops it.  It may be secret and goes into no line.
  *
- * WS169 p005: while a sign-in code that came by mail is offered, a fifth
- * control at the front, "Code 482913", types it into the page.
+ * While a sign-in code that came by mail is offered, a control at the front,
+ * "Code 482913", types it into the page.  Once a file was downloaded, the
+ * control "Downloads" at the end shows the folder of the downloads.
  */
 
 #include "shell/internal.h"
@@ -56,9 +57,14 @@ static const struct kl_control_entry titlebar_controls[] = {
 	{ SHELL_CONTROL_LOCATION, KL_CONTROL_BREADCRUMB, KL_PRIORITY_NORMAL, 0U, "Location", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_LOCATION }
 };
 
-/* The control of a sign-in code offered, put before the others while it is (its label is the code's). */
-#define TITLEBAR_CONTROLS_MAX	5U
+/* The most controls: the browser's own, the sign-in code's before them and Downloads after them. */
+#define TITLEBAR_CONTROLS_MAX	6U
 
+/* The control of the downloads, put after the others once there is one. */
+static const struct kl_control_entry titlebar_downloads =
+	{ SHELL_CONTROL_DOWNLOADS, KL_CONTROL_GENERIC, KL_PRIORITY_NORMAL, 0U, "Downloads", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_DOWNLOADS };
+
+static int titlebar_declare(struct shell_titlebar *titlebar);
 static void titlebar_queue(struct shell_titlebar *titlebar, int kind, uint32_t id, uint32_t detail, const char *text);
 static int titlebar_state(struct shell_titlebar *titlebar, int can_back, int can_forward, const char *path, const char *typed);
 static int titlebar_location(const char *path, char **url);
@@ -195,40 +201,68 @@ shell_titlebar_offer_code(
 	struct shell_titlebar *titlebar,
 	const char *label)
 {
-	struct kl_control_entry entries[TITLEBAR_CONTROLS_MAX];
-	size_t count;
-	size_t index;
+	char held[sizeof(titlebar->code_label)];
+	int offered;
 	int error;
 
 	/* Without a titlebar there is nowhere to offer it. */
 	if (titlebar->kui == NULL)
 		return ENOTSUP;
 
-	/* The code's control first, while there is one. */
-	count = 0;
+	/* What is offered now, kept in case the declaring fails. */
+	offered = titlebar->code;
+	memcpy(held, titlebar->code_label, sizeof(held));
+	titlebar->code = 0;
 	if (label != NULL) {
-		memset(&entries[count], 0, sizeof(entries[count]));
-		entries[count].id = SHELL_CONTROL_CODE;
-		entries[count].role = KL_CONTROL_GENERIC;
-		entries[count].priority = KL_PRIORITY_PRIMARY;
-		entries[count].label = label;
-		entries[count].action = SHELL_TITLEBAR_ACTION + SHELL_CONTROL_CODE;
-		count++;
-	}
-
-	/* The browser's own controls. */
-	for (index = 0; index < sizeof(titlebar_controls) / sizeof(titlebar_controls[0]); index++) {
-		entries[count] = titlebar_controls[index];
-		count++;
+		(void)snprintf(titlebar->code_label, sizeof(titlebar->code_label), "%s", label);
+		titlebar->code = 1;
 	}
 
 	/* Declared again. */
-	error = kl_window_set_controls(titlebar->kui, entries, count);
-	if (error != 0)
+	error = titlebar_declare(titlebar);
+	if (error != 0) {
+		titlebar->code = offered;
+		memcpy(titlebar->code_label, held, sizeof(held));
 		return error;
+	}
 
 	/* The line the tests read (not the code). */
 	printf("ZBROWSER TITLEBAR code=%d\n", label != NULL);
+	fflush(stdout);
+	return 0;
+}
+
+/*
+ * Puts the Downloads control at the end of the titlebar; nothing changes
+ * when it is there.  The controls are declared again, so the caller shows
+ * the browser's state after.
+ *
+ * Returns 0, or an errno value (ENOTSUP without a titlebar).
+ */
+int
+shell_titlebar_offer_downloads(
+	struct shell_titlebar *titlebar)
+{
+	int error;
+
+	/* Without a titlebar there is nowhere to put it. */
+	if (titlebar->kui == NULL)
+		return ENOTSUP;
+
+	/* Once is enough. */
+	if (titlebar->downloads)
+		return 0;
+
+	/* Declared again with it. */
+	titlebar->downloads = 1;
+	error = titlebar_declare(titlebar);
+	if (error != 0) {
+		titlebar->downloads = 0;
+		return error;
+	}
+
+	/* The line the tests read. */
+	printf("ZBROWSER TITLEBAR downloads=1\n");
 	fflush(stdout);
 	return 0;
 }
@@ -516,6 +550,49 @@ shell_titlebar_close(
 	memset(titlebar, 0, sizeof(*titlebar));
 }
 
+/* Declares the controls the titlebar has now; returns 0 or an errno value. */
+static int
+titlebar_declare(
+	struct shell_titlebar *titlebar)
+{
+	struct kl_control_entry entries[TITLEBAR_CONTROLS_MAX];
+	size_t count;
+	size_t index;
+	int error;
+
+	/* The code's control first, while there is one. */
+	count = 0;
+	if (titlebar->code) {
+		memset(&entries[count], 0, sizeof(entries[count]));
+		entries[count].id = SHELL_CONTROL_CODE;
+		entries[count].role = KL_CONTROL_GENERIC;
+		entries[count].priority = KL_PRIORITY_PRIMARY;
+		entries[count].label = titlebar->code_label;
+		entries[count].action = SHELL_TITLEBAR_ACTION + SHELL_CONTROL_CODE;
+		count++;
+	}
+
+	/* The browser's own controls. */
+	for (index = 0; index < sizeof(titlebar_controls) / sizeof(titlebar_controls[0]); index++) {
+		entries[count] = titlebar_controls[index];
+		count++;
+	}
+
+	/* The downloads' last, once there is one. */
+	if (titlebar->downloads) {
+		entries[count] = titlebar_downloads;
+		count++;
+	}
+
+	/* Declared. */
+	error = kl_window_set_controls(titlebar->kui, entries, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the controls are these. */
+	return 0;
+}
+
 /* Puts an event at the end of the queue; a full queue drops it. */
 static void
 titlebar_queue(
@@ -646,9 +723,9 @@ titlebar_state(
 		return error;
 
 	/*
-	 * The location is always a box with the URL, which a press edits, as a
-	 * browser's address field (ws074-p229, the user's decision of
-	 * 2026-10-14); an older compositor (ENOTSUP) shows the parts.
+	 * The location is always a box with the URL, which a press edits, as
+	 * a browser's address field; an older
+	 * compositor (ENOTSUP) shows the parts.
 	 */
 	error = kl_window_set_control_value(titlebar->kui, SHELL_CONTROL_LOCATION, titlebar_box_value(titlebar));
 	if (error != 0 && error != ENOTSUP)

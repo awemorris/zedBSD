@@ -12,7 +12,7 @@
 
 #include "rdp-decoder.h"
 
-#include "userland/desktop/libmedia/vcodec-nal.h"
+#include "userland/desktop/libmedia/video/vcodec-nal.h"
 
 #include <android/log.h>
 #include <media/NdkMediaCodec.h>
@@ -61,6 +61,7 @@ struct rdp_mediacodec_ctx {
 	int32_t crop_right;
 	int32_t crop_bottom;
 	int has_crop;
+	struct rdp_colour colour;
 	int64_t pts_us;
 };
 
@@ -71,7 +72,6 @@ static int mediacodec_activate_fallback(struct rdp_mediacodec_ctx *m);
 static int mediacodec_configure_start(struct rdp_mediacodec_ctx *m, int32_t width, int32_t height);
 static void mediacodec_read_output_format(struct rdp_mediacodec_ctx *m, AMediaFormat *fmt);
 static int mediacodec_has_vcl_nal(const uint8_t *data, size_t len);
-static uint8_t clamp_u8(int32_t v);
 static int64_t mediacodec_now_us(void);
 static void mediacodec_yuv_to_argb(const struct rdp_mediacodec_ctx *m, const uint8_t *buf, size_t buf_size, uint32_t *out_pixels, uint32_t out_w, uint32_t out_h);
 
@@ -95,6 +95,9 @@ mediacodec_create(
 	m = (struct rdp_mediacodec_ctx *)calloc(1U, sizeof(*m));
 	if (m == NULL)
 		return ENOMEM;
+
+	/* Until the decoder names a colour, the stream is BT.601 in limited range. */
+	rdp_colour_choose(6U, 0, &m->colour);
 
 	m->codec = AMediaCodec_createDecoderByType("video/avc");
 	if (m->codec == NULL) {
@@ -395,6 +398,10 @@ mediacodec_read_output_format(
 	int32_t top;
 	int32_t right;
 	int32_t bottom;
+	int32_t standard;
+	int32_t range;
+	unsigned matrix;
+	int full_range;
 
 	if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &v) && v > 0)
 		m->out_width = v;
@@ -416,6 +423,20 @@ mediacodec_read_output_format(
 			v = m->cfg_color_format;
 		m->out_color_format = v;
 	}
+
+	/*
+	 * The colour the decoder read from the stream, by the names older API
+	 * levels have no constants for: range 1 is full and 2 limited, standard 1
+	 * is BT.709, 2 and 4 are BT.601.  What is not named is BT.601 in limited
+	 * range, as the streams without marks are.
+	 */
+	matrix = 6U;
+	full_range = 0;
+	if (AMediaFormat_getInt32(fmt, "color-range", &range) && range == 1)
+		full_range = 1;
+	if (AMediaFormat_getInt32(fmt, "color-standard", &standard) && standard == 1)
+		matrix = 1U;
+	rdp_colour_choose(matrix, full_range, &m->colour);
 
 	m->has_crop = 0;
 	if (AMediaFormat_getRect(fmt, "crop", &left, &top, &right, &bottom) ||
@@ -451,18 +472,6 @@ mediacodec_has_vcl_nal(
 			return 1;
 	}
 	return 0;
-}
-
-/* Clamps an integer sample to [0, 255]. */
-static uint8_t
-clamp_u8(
-	int32_t v)
-{
-	if (v < 0)
-		return 0U;
-	if (v > 255)
-		return 255U;
-	return (uint8_t)v;
 }
 
 /* Returns monotonic clock time in microseconds. */
@@ -501,15 +510,9 @@ mediacodec_yuv_to_argb(
 	uint32_t oy;
 	uint32_t sx;
 	uint32_t sy;
-	int32_t y_val;
-	int32_t u_val;
-	int32_t v_val;
-	int32_t c;
-	int32_t d;
-	int32_t e;
-	uint8_t r;
-	uint8_t g;
-	uint8_t b;
+	uint8_t y_val;
+	uint8_t u_val;
+	uint8_t v_val;
 
 	stride = m->out_stride > 0 ? (uint32_t)m->out_stride : (uint32_t)m->out_width;
 	slice_h = m->out_slice_height > 0 ? (uint32_t)m->out_slice_height : (uint32_t)m->out_height;
@@ -558,26 +561,16 @@ mediacodec_yuv_to_argb(
 		sy = crop_y + (oy * src_h) / out_h;
 		for (ox = 0U; ox < out_w; ox++) {
 			sx = crop_x + (ox * src_w) / out_w;
-			y_val = (int32_t)y_plane[(size_t)sy * stride + sx];
+			y_val = y_plane[(size_t)sy * stride + sx];
 			if (is_planar != 0) {
-				u_val = (int32_t)u_plane[(size_t)(sy / 2U) * uv_stride + (sx / 2U)];
-				v_val = (int32_t)v_plane[(size_t)(sy / 2U) * uv_stride + (sx / 2U)];
+				u_val = u_plane[(size_t)(sy / 2U) * uv_stride + (sx / 2U)];
+				v_val = v_plane[(size_t)(sy / 2U) * uv_stride + (sx / 2U)];
 			} else {
 				size_t uv_off = (size_t)(sy / 2U) * uv_stride + (sx & ~1U);
-				u_val = (int32_t)u_plane[uv_off];
-				v_val = (int32_t)u_plane[uv_off + 1U];
+				u_val = u_plane[uv_off];
+				v_val = u_plane[uv_off + 1U];
 			}
-			c = y_val - 16;
-			d = u_val - 128;
-			e = v_val - 128;
-			r = clamp_u8((298 * c + 409 * e + 128) >> 8);
-			g = clamp_u8((298 * c - 100 * d - 208 * e + 128) >> 8);
-			b = clamp_u8((298 * c + 516 * d + 128) >> 8);
-			out_pixels[oy * out_w + ox] =
-				0xFF000000U |
-				((uint32_t)r << 16) |
-				((uint32_t)g << 8) |
-				(uint32_t)b;
+			out_pixels[oy * out_w + ox] = rdp_colour_pixel(&m->colour, y_val, u_val, v_val);
 		}
 	}
 }

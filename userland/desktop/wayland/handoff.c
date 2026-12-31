@@ -252,6 +252,12 @@ handoff_answer_route(
 		return;
 	}
 
+	/* A lock asked for on the login screen: this session starts with its lock screen. */
+	if (request == KL_BACKEND_SESSION_LOCK) {
+		(void)kwl_lock(server, "key");
+		return;
+	}
+
 	/* A security key's touch: a key's addition's, or the login or lock screen's (ws172-p003). */
 	if (request == KL_BACKEND_SESSION_TOUCH) {
 		taken = kwl_system_key_touch(server);

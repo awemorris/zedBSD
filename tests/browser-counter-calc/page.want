@@ -1,0 +1,10 @@
+TT a calc(1 + 1) true a 2
+TT a calc(2.5) true a 3
+TT a calc(-2.5) b true a -2 b 0
+TT a max(3, 4) b min(1, 2) true a 4 b 1
+TT a calc(1px) false none
+TT a calc(1) 2 false none
+TT calc(1) false none
+TT a 1.5 false none
+TT a calc(1e30) true a 2147483647
+TT width 36

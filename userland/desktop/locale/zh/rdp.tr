@@ -155,6 +155,10 @@ msg	Your password has not been sent.	尚未发送您的密码。
 msg	The remembered certificates could not be read or written: {1}	无法读取或写入已记住的证书：{1}
 # userland/desktop/rdp/session-view.c:561
 msg	Code: {1}	代码：{1}
+# userland/desktop/rdp/session-window.c:616
+msg	View	视图
+# userland/desktop/rdp/session-window.c:623
+msg	Full Screen	全屏
 
 # Not asked for by the source any more (kept for a text that comes back):
 # msg	{1} asks for Network Level Authentication, which this version does not support yet.	{1} 要求网络级身份验证 (NLA)，此版本尚不支持。

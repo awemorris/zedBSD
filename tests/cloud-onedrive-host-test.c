@@ -1781,7 +1781,7 @@ wr_count_named(const char *part)
 	return count;
 }
 
-#define WR_CONFLICT_MARK	"\xe7\xab\xb6\xe5\x90\x88"
+#define WR_CONFLICT_MARK	"Conflict"
 
 /* Finds a live item holding exactly bytes; id and name are filled when found. */
 static int

@@ -29,18 +29,18 @@ if [ -n "$sanitize" ]; then
 	# The leaks of the libraries the engine links are not what this test is about.
 	export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
 fi
-# The objects libbrowser.so is linked from, as the Makefile's own link command names them.
+# The objects libbrowser.so is linked from, as the Makefile's own link command names them, less WebGL's, which need EGL and which none of the others calls.
 objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
     MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
-    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$')
+    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-[a-z]+)?\.o$')
 [ -n "$objects" ] || { echo "FAIL (the engine's objects were not found)"; exit 1; }
 . ./tests/browser-host-heap.sh
 heap_flags=$(browser_host_heap_flags "$build") || { echo "FAIL (heap)"; exit 1; }
 # The object list is split into words on purpose.
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $extra $heap_flags \
     -I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
-    tests/browser-observer-weak-host-test.c userland/tests/browser-threads/threads-posix.c $objects \
-    -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
+    tests/browser-observer-weak-host-test.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c $objects \
+    -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -lzed-egl -lzed-gles -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
     -Wl,-rpath-link,"$build/lib" -lm -ldl -lpthread -o "$out/test" 2>"$out/link.log" ||
 	{ echo "FAIL (build, see $out/link.log)"; exit 1; }
 timeout 600 "$out/test" "$out"

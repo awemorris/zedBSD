@@ -11,14 +11,25 @@
  * trash, new folder, rename, undo and redo.
  *
  * The keyboard, the menus and the buttons all call these.  The ones that
- * take time start a task (task.c), which the main loop moves on a slice at
- * a time (fm_actions_tick); when it finishes, its outcome is recorded for
+ * take time start a task (task.c), which runs on the thread of the
+ * operations (task-run.c), or without one a slice at a time in the main
+ * loop (fm_actions_tick); when it finishes, its outcome is recorded for
  * undo, the folder is read again and what the task made is selected.
+ *
+ * A copy or a move first has its names looked at: whether the destination
+ * already has one, and, after each answer about such a name, what to ask
+ * next.  A look runs on the thread of the operations too, so that a folder
+ * that does not answer holds no window; without the thread it runs where it
+ * is asked for.
  */
 
 #include "files.h"
+#include "mounts.h"
+#include "work.h"
 
 #include "userland/desktop/typed-log.h"
+
+#include <keiland/keiland.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -33,29 +44,74 @@
 /* How often a running task's progress is drawn, in milliseconds. */
 #define ACTIONS_PROGRESS_MS	150U
 
+/* How long one wait for a look's end lasts before the next, when the window closes, in milliseconds. */
+#define ACTIONS_RELEASE_WAIT_MS	1000U
+
+/* How long a task or a look just started is waited for, so that a quick one shows its outcome in the same frame, in milliseconds. */
+#define ACTIONS_START_WAIT_MS	20U
+
 /* The name a new folder gets. */
 #define ACTIONS_NEW_FOLDER	"untitled folder"
 
+/* How many bytes the status pill's line of a failure takes in English. */
+#define ACTIONS_ENGLISH_MESSAGE	160U
+
+/* The answer of a look when no question was answered yet: the first look at a task's names. */
+#define ACTIONS_LOOK_NONE	0xffffffffU
+
+/*
+ * One look at the names a held task would take: the answer given first
+ * (ACTIONS_LOOK_NONE at the start), then what to ask next.  The job's own
+ * until it is done.
+ */
+struct actions_look {
+	struct fm_task *task;
+	unsigned answer;
+	size_t index;
+	int all;
+	int forever;		/* in: on the second card; out: the second card is wanted */
+	size_t next;		/* out: the source to ask about, or the count for none */
+	int merge;
+	int doubled;
+	size_t left;
+	int error;		/* out: the first merge that failed, and its folder */
+	char error_path[FM_PATH_MAX];
+};
+
 static int actions_start(struct fm_app *app, unsigned kind, char *const *sources, size_t count, const char *destination, int undoing);
 static void actions_queue(struct fm_app *app, struct fm_task *task);
+static int actions_cut_pending(const struct fm_app *app);
 static int actions_collision_target(const struct fm_task *task, size_t index, char *target, size_t size);
 static size_t actions_collision_next(const struct fm_task *task, size_t from);
 static void actions_collision_ask(struct fm_app *app);
-static void actions_collision_merge(struct fm_app *app, struct fm_task *task);
 static unsigned actions_collision_default(const struct fm_app *app);
-static void actions_collision_go_on(struct fm_app *app, struct fm_task *task, size_t next);
+static int actions_make(struct fm_app *app, unsigned kind, char *const *sources, size_t count, const char *destination, int undoing, struct fm_task **made);
+static void actions_send(struct fm_app *app, struct fm_task *task);
+static void actions_look_next(struct fm_app *app);
+static void actions_look_start(struct fm_app *app, const struct actions_look *asked);
+static void actions_look_job(struct fm_work *work, void *record);
+static void actions_look_take(struct fm_app *app);
+static void actions_look_apply(struct fm_app *app, const struct actions_look *look);
+static void actions_look_run(struct actions_look *look);
+static void actions_look_answer(struct actions_look *look);
+static void actions_look_merge(struct actions_look *look);
 static struct fm_task *actions_redo_pairs(struct fm_app *app, unsigned kind, char *const *from, char *const *to, size_t count);
+static void actions_failed_words(unsigned kind, char *text, size_t size);
+static size_t actions_message_limit(const struct fm_app *app);
 static void actions_finish(struct fm_app *app, struct fm_task *task);
 static void actions_record(struct fm_app *app, struct fm_task *task);
 static void actions_record_folders(struct fm_app *app, const struct fm_task *task, size_t owner, int all_failed);
 static void actions_drop_empty_folder(const char *path);
 static void actions_select_after(struct fm_app *app, char *const *paths, size_t count);
 static void actions_ask(struct fm_app *app, unsigned dialog, char **paths, size_t count);
+static void actions_ask_server(struct fm_app *app, char *const *paths, size_t count);
+static int actions_server_refusal(char *const *paths, size_t count, size_t *refused);
 static void actions_clear_recents_now(struct fm_app *app);
 static void actions_undo_item(struct fm_app *app, struct fm_undo_item *item, int redo);
 static void actions_undo_replaced(struct fm_app *app, const struct fm_undo_item *item, int redo, const char *trash);
 static int actions_undo_possible(const struct fm_undo_item *item, int redo);
 static void actions_parent(const char *path, char *parent, size_t size);
+static void actions_mount_message(const struct fm_task *task, const char *name, char *out, size_t size);
 static void actions_format_path_message(char *out, size_t out_size, const char *prefix, const char *path, const char *suffix);
 static void actions_error(struct fm_app *app, const char *what, int error, const char *path);
 
@@ -68,8 +124,8 @@ fm_action_copy(
 	struct fm_app *app,
 	int cut)
 {
-	const char *verb;
-	char message[64];
+	const char *pattern;
+	char message[512];
 	char items[32];
 	char **paths;
 	unsigned mode;
@@ -85,10 +141,10 @@ fm_action_copy(
 
 	/* On the clipboard, to be copied or moved. */
 	mode = FM_CLIP_COPY;
-	verb = "Copied";
+	pattern = kl_tr("Copied {1}");
 	if (cut != 0) {
 		mode = FM_CLIP_CUT;
-		verb = "Cut";
+		pattern = kl_tr("Cut {1}");
 	}
 
 	/* The paths go on the clipboard. */
@@ -104,7 +160,7 @@ fm_action_copy(
 
 	/* Said in the status pill and the log. */
 	fm_dir_items_text((long)count, items, sizeof(items));
-	snprintf(message, sizeof(message), "%s %s", verb, items);
+	(void)kl_tr_format(message, sizeof(message), pattern, items, (const char *)NULL);
 	fm_ui_message(app, message);
 	fm_log("CLIPBOARD mode=%u items=%lu", mode, (unsigned long)count);
 	fm_paths_free(paths, count);
@@ -119,9 +175,11 @@ fm_action_paste(
 	struct fm_app *app)
 {
 	const char *folder;
+	struct fm_task *task;
 	char **paths;
 	unsigned mode;
 	size_t count;
+	int pending;
 	int error;
 
 	/* Only into a folder. */
@@ -140,17 +198,27 @@ fm_action_paste(
 	/*
 	 * A cut moves (once): the clipboard is emptied when the move is
 	 * queued, which waits for the answers when names are taken (Esc on
-	 * that question keeps the clipboard).  A copy copies.
+	 * that question keeps the clipboard).  Until then the same cut is not
+	 * pasted again: it would move the same items twice.  A copy copies.
 	 */
 	if (mode == FM_CLIP_CUT) {
-		error = actions_start(app, FM_TASK_MOVE, paths, count, folder, 0);
-		if (error == 0 && app->collision_task != NULL) {
-			app->collision_cut = 1;
-		} else if (error == 0) {
-			fm_clip_clear();
+		pending = actions_cut_pending(app);
+		if (pending != 0) {
+			fm_paths_free(paths, count);
+			fm_ui_message(app, "These items are already being moved");
+			return;
+		}
+
+		/* The task keeps the clipboard's paths, to know its cut by. */
+		error = actions_make(app, FM_TASK_MOVE, paths, count, folder, 0, &task);
+		if (error == 0) {
+			task->cut_paths = paths;
+			task->cut_count = count;
+			actions_send(app, task);
+			return;
 		}
 	} else {
-		error = actions_start(app, FM_TASK_COPY, paths, count, folder, 0);
+		(void)actions_start(app, FM_TASK_COPY, paths, count, folder, 0);
 	}
 
 	/* The clipboard's paths are not needed any more. */
@@ -191,14 +259,8 @@ fm_action_trash(
 	struct fm_app *app)
 {
 	struct fm_tab *tab;
-	char trash[FM_PATH_MAX];
 	char **paths;
-	char **local_paths;
-	char **cloud_paths;
-	size_t local_count;
-	size_t cloud_count;
 	size_t count;
-	size_t index;
 	int error;
 
 	/* In the trash, removing is for good and is asked about. */
@@ -215,56 +277,94 @@ fm_action_trash(
 		return;
 	}
 
-	/* Splits cloud items (sent to the service trash) from local items (sent to the home/volume trash). */
-	if (app->cloud_inside != NULL && app->cloud_trash != NULL) {
-		local_paths = calloc(count, sizeof(local_paths[0]));
-		cloud_paths = calloc(count, sizeof(cloud_paths[0]));
-		if (local_paths == NULL || cloud_paths == NULL) {
-			free(local_paths);
-			free(cloud_paths);
-			fm_paths_free(paths, count);
-			fm_ui_message(app, "Out of memory");
-			return;
-		}
-		local_count = 0U;
-		cloud_count = 0U;
-		for (index = 0U; index < count; index++) {
-			if (app->cloud_inside(app, paths[index]) != 0) {
-				cloud_paths[cloud_count] = paths[index];
-				cloud_count++;
-			} else {
-				local_paths[local_count] = paths[index];
-				local_count++;
-			}
-		}
+	/* Each item its own way. */
+	fm_action_trash_paths(app, paths, count);
+	fm_paths_free(paths, count);
+}
 
-		if (local_count > 0U) {
-			error = fm_trash_path(trash, sizeof(trash));
-			if (error != 0)
-				actions_error(app, "There is no trash", error, "");
-			else
-				(void)actions_start(app, FM_TASK_TRASH, local_paths, local_count, trash, 0);
-		}
-		if (cloud_count > 0U)
-			(void)app->cloud_trash(app, cloud_paths, cloud_count);
+/*
+ * Throws items away, each by where it is: a cloud item to its service's
+ * trash, an item of a mounted server of Remote Files (which has no trash)
+ * only after the question whether to delete it for good, and the others to a
+ * trash of this computer.  The caller keeps the paths.
+ */
+void
+fm_action_trash_paths(
+	struct fm_app *app,
+	char *const *paths,
+	size_t count)
+{
+	char trash[FM_PATH_MAX];
+	char **local_paths;
+	char **cloud_paths;
+	char **server_paths;
+	size_t local_count;
+	size_t cloud_count;
+	size_t server_count;
+	size_t index;
+	int cloud;
+	int side;
+	int error;
 
+	/* Nothing to throw away. */
+	if (paths == NULL || count == 0U)
+		return;
+
+	/* One table for each way. */
+	local_paths = calloc(count, sizeof(local_paths[0]));
+	cloud_paths = calloc(count, sizeof(cloud_paths[0]));
+	server_paths = calloc(count, sizeof(server_paths[0]));
+	if (local_paths == NULL || cloud_paths == NULL || server_paths == NULL) {
 		free(local_paths);
 		free(cloud_paths);
-		fm_paths_free(paths, count);
+		free(server_paths);
+		fm_ui_message(app, "Out of memory");
 		return;
 	}
 
-	/* The trash. */
-	error = fm_trash_path(trash, sizeof(trash));
-	if (error != 0) {
-		actions_error(app, "There is no trash", error, "");
-		fm_paths_free(paths, count);
-		return;
+	/* The cloud's own answer first, then the servers'; anything else is this computer's. */
+	local_count = 0U;
+	cloud_count = 0U;
+	server_count = 0U;
+	for (index = 0U; index < count; index++) {
+		cloud = 0;
+		if (app->cloud_inside != NULL && app->cloud_trash != NULL)
+			cloud = app->cloud_inside(app, paths[index]);
+		if (cloud != 0) {
+			cloud_paths[cloud_count] = paths[index];
+			cloud_count++;
+			continue;
+		}
+		side = fm_mounts_server(paths[index]);
+		if (side != FM_SIDE_ELSEWHERE) {
+			server_paths[server_count] = paths[index];
+			server_count++;
+			continue;
+		}
+		local_paths[local_count] = paths[index];
+		local_count++;
 	}
 
-	/* A trash task. */
-	(void)actions_start(app, FM_TASK_TRASH, paths, count, trash, 0);
-	fm_paths_free(paths, count);
+	/* This computer's trash. */
+	if (local_count > 0U) {
+		error = fm_trash_path(trash, sizeof(trash));
+		if (error != 0)
+			actions_error(app, "There is no trash", error, "");
+		else
+			(void)actions_start(app, FM_TASK_TRASH, local_paths, local_count, trash, 0);
+	}
+
+	/* The service's trash. */
+	if (cloud_count > 0U)
+		(void)app->cloud_trash(app, cloud_paths, cloud_count);
+
+	/* The question about the servers' items. */
+	if (server_count > 0U)
+		actions_ask_server(app, server_paths, server_count);
+
+	free(local_paths);
+	free(cloud_paths);
+	free(server_paths);
 }
 
 /*
@@ -296,7 +396,9 @@ fm_action_trash_fallback(
 }
 
 /*
- * Asks whether to delete the selected items for good (Shift+Delete).
+ * Asks whether to delete the selected items for good (Shift+Delete).  A
+ * server's read-only item and a server's mount itself are refused without the
+ * question.
  */
 void
 fm_action_delete(
@@ -304,11 +406,26 @@ fm_action_delete(
 {
 	char **paths;
 	size_t count;
+	size_t index;
+	int side;
 	int error;
 
 	/* The selection, handed to the question. */
 	error = fm_selected_paths(app, &paths, &count);
 	if (error != 0 || count == 0) {
+		fm_paths_free(paths, count);
+		return;
+	}
+
+	/* A server's item that cannot go is told of, and nothing is asked. */
+	for (index = 0U; index < count; index++) {
+		side = fm_mounts_server(paths[index]);
+		if (side != FM_SIDE_READ_ONLY && side != FM_SIDE_MOUNT)
+			continue;
+		error = EBUSY;
+		if (side == FM_SIDE_READ_ONLY)
+			error = EROFS;
+		actions_error(app, "Couldn't delete", error, paths[index]);
 		fm_paths_free(paths, count);
 		return;
 	}
@@ -381,6 +498,8 @@ fm_action_confirm(
 	int confirmed)
 {
 	unsigned dialog;
+	size_t refused;
+	int error;
 
 	/* A question about a taken name: Enter merges two folders or keeps both, Esc stops the operation. */
 	if (app->dialog == FM_DIALOG_COLLISION) {
@@ -413,6 +532,15 @@ fm_action_confirm(
 	app->dialog = FM_DIALOG_NONE;
 	app->dirty = 1;
 	fm_log("DIALOG answer=%d", confirmed);
+
+	/* The servers are asked again: one gone or read-only since the question loses nothing. */
+	if (confirmed != 0 && dialog == FM_DIALOG_DELETE_SERVER) {
+		error = actions_server_refusal(app->dialog_paths, app->dialog_count, &refused);
+		if (error != 0) {
+			actions_error(app, "Couldn't delete", error, app->dialog_paths[refused]);
+			confirmed = 0;
+		}
+	}
 
 	/* Confirmed: a delete task over the paths (each trashed item's record goes once its contents are gone). */
 	if (confirmed != 0 && dialog != FM_DIALOG_NONE)
@@ -500,7 +628,46 @@ fm_action_new_folder(
 	fm_log("NEWFOLDER path=%s", path);
 	actions_select_after(app, paths, 1);
 	fm_ui_reload(app, fm_ui_tab(app));
-	fm_action_rename_begin(app);
+
+	/* The name is changed at once only where the new folder is listed already: a slow folder's old items are not it. */
+	if (fm_ui_tab(app)->reading == NULL)
+		fm_action_rename_begin(app);
+}
+
+/*
+ * Keeps the folder an archive was extracted into for undo (to the trash),
+ * reads the folder shown again, and selects the new folder when it is
+ * shown there.
+ */
+void
+fm_action_extracted(
+	struct fm_app *app,
+	const char *folder)
+{
+	const char *current;
+	char parent[FM_PATH_MAX];
+	char path[FM_PATH_MAX];
+	char *paths[1];
+	int error;
+	int differs;
+
+	/* The path, kept in a buffer of its own for the tables. */
+	error = fm_path_copy(path, sizeof(path), folder);
+	if (error != 0)
+		return;
+	paths[0] = path;
+	fm_undo_push(&app->undo, FM_UNDO_EXTRACT, 1, paths, paths);
+	fm_log("EXTRACT folder=%s", path);
+
+	/* Selected where it is shown; a user who went elsewhere stays there. */
+	current = fm_current_folder(app);
+	error = fm_path_parent(path, parent, sizeof(parent));
+	if (current != NULL && error == 0) {
+		differs = strcmp(current, parent);
+		if (differs == 0)
+			actions_select_after(app, paths, 1);
+	}
+	fm_ui_reload(app, fm_ui_tab(app));
 }
 
 /*
@@ -610,7 +777,7 @@ fm_action_rename_end(
 	}
 	taken = lstat(target, &status);
 	if (taken == 0) {
-		fm_ui_message_typed(app, "An item named \"", app->rename.text, "\" already exists");
+		fm_ui_message_typed(app, kl_tr("An item named \"{1}\" already exists"), app->rename.text);
 		return;
 	}
 
@@ -659,9 +826,11 @@ fm_action_undo(
 		return;
 	}
 
-	/* Carried out, and kept on the other history. */
+	/* Carried out, and kept on the other history; an extraction cannot be done again and is not kept. */
 	actions_undo_item(app, &item, redo);
-	if (redo != 0)
+	if (item.kind == FM_UNDO_EXTRACT)
+		fm_undo_item_free(&item);
+	else if (redo != 0)
 		fm_undo_push_item(&app->undo, &item);
 	else
 		fm_undo_push_redo(&app->undo, &item);
@@ -680,8 +849,11 @@ fm_action_cancel_task(
 	if (index < 0 || index >= app->task_count)
 		return;
 
-	/* It stops; the next tick finishes it. */
-	fm_task_cancel(app->tasks[index]);
+	/* It stops, once the call it is in returns; a tick then finishes it. */
+	fm_task_stop(app->tasks[index]);
+
+	/* One still waiting for its names to be looked at is stopped, and is not looked at any more. */
+	app->tasks[index]->unlooked = 0;
 	fm_log("TASK cancel id=%u", app->tasks[index]->id);
 	app->dirty = 1;
 }
@@ -695,16 +867,47 @@ fm_actions_tick(
 	struct fm_app *app)
 {
 	struct fm_task *task;
+	int done;
 	int more;
 	int index;
+	int error;
 
-	/* No task, nothing to do. */
-	if (app->task_count == 0)
-		return 0;
+	/* A look at names that ended is taken, unless another question is open. */
+	if (app->collision_look != NULL && app->dialog == FM_DIALOG_NONE) {
+		done = fm_work_wait(app->collision_look, 0U);
+		if (done != 0)
+			actions_look_take(app);
+	}
 
-	/* The oldest task runs (tasks run one after another, as a queue). */
-	task = app->tasks[0];
-	more = fm_task_step(task, ACTIONS_BUDGET_MS);
+	/* The oldest task whose names wait to be looked at has its turn once no task is held. */
+	if (app->collision_task == NULL)
+		actions_look_next(app);
+
+	/* The oldest task looked at runs (tasks run one after another, as a queue); those still waiting are passed. */
+	for (index = 0; index < app->task_count; index++) {
+		if (app->tasks[index]->unlooked == 0)
+			break;
+	}
+
+	/* No task that can run, nothing more to do. */
+	if (index == app->task_count)
+		return app->task_count;
+
+	/* It moves to the front, where the window shows how far it is. */
+	task = app->tasks[index];
+	for (; index > 0; index--)
+		app->tasks[index] = app->tasks[index - 1];
+	app->tasks[0] = task;
+
+	/* A task not started yet goes to the thread of the operations; without the thread it runs here. */
+	if (app->operations != NULL && task->work == NULL && task->state == FM_TASK_PLANNING) {
+		error = fm_task_begin(task, app->operations);
+		if (error == 0)
+			(void)fm_work_wait(task->work, ACTIONS_START_WAIT_MS);
+	}
+
+	/* Its job's end is taken, or without a job a slice of it is done. */
+	more = fm_task_go_on(task, ACTIONS_BUDGET_MS);
 
 	/* A finished one is finished off and leaves the queue. */
 	if (more == 0) {
@@ -734,16 +937,32 @@ void
 fm_actions_release(
 	struct fm_app *app)
 {
+	int done;
 	int index;
 
-	/* The tasks, stopped first so that what they were replacing goes back, and the one held for a question. */
+	/*
+	 * Every task is told to stop first, so that what they were replacing
+	 * goes back; then each is waited for and let go, and the one held for a
+	 * question.
+	 */
+	for (index = 0; index < app->task_count; index++)
+		fm_task_stop(app->tasks[index]);
 	for (index = 0; index < app->task_count; index++) {
-		fm_task_cancel(app->tasks[index]);
+		fm_task_wait(app->tasks[index]);
 		fm_task_free(app->tasks[index]);
 	}
 
 	/* The queue is empty. */
 	app->task_count = 0;
+
+	/* A look at names is waited for, as it reads the held task; then that task goes. */
+	if (app->collision_look != NULL) {
+		do {
+			done = fm_work_wait(app->collision_look, ACTIONS_RELEASE_WAIT_MS);
+		} while (done == 0);
+		fm_work_drop(app->collision_look);
+		app->collision_look = NULL;
+	}
 	fm_task_free(app->collision_task);
 	app->collision_task = NULL;
 
@@ -826,16 +1045,45 @@ actions_start(
 	int undoing)
 {
 	struct fm_task *task;
-	size_t first;
+	int error;
 
-	/* The queue has room for a few tasks. */
-	if (app->task_count == FM_TASKS) {
+	/* The task, when one may be taken now. */
+	error = actions_make(app, kind, sources, count, destination, undoing, &task);
+	if (error != 0)
+		return error;
+
+	/* Its names are looked at, or it is queued at once. */
+	actions_send(app, task);
+
+	/* Succeeded: the task runs in the main loop, or waits for its names. */
+	return 0;
+}
+
+/* Makes the task of an operation, when one may be taken now; nonzero, said in the status pill, when not. */
+static int
+actions_make(
+	struct fm_app *app,
+	unsigned kind,
+	char *const *sources,
+	size_t count,
+	const char *destination,
+	int undoing,
+	struct fm_task **made)
+{
+	struct fm_task *task;
+	int held;
+
+	/* The queue has room for a few tasks, the one held for its names among them. */
+	held = 0;
+	if (app->collision_task != NULL)
+		held = 1;
+	if (app->task_count + held >= FM_TASKS) {
 		fm_ui_message(app, "Too many operations at once; wait for one to finish");
 		return EBUSY;
 	}
 
-	/* One question about taken names at a time. */
-	if (app->collision_task != NULL) {
+	/* One question about taken names at a time; while the names are only looked at, another operation is taken. */
+	if (app->collision_task != NULL && app->collision_look == NULL) {
 		fm_ui_message(app, "Answer the question first");
 		return EBUSY;
 	}
@@ -855,27 +1103,57 @@ actions_start(
 	/* How it is recorded when it ends. */
 	task->undoing = undoing;
 
-	/*
-	 * A copy or a move the user asked for, onto names the destination
-	 * already has, waits for the user's answers (an undo or a redo does
-	 * not ask: it keeps both).
-	 */
-	first = count;
-	if (undoing == 0)
-		first = actions_collision_next(task, 0U);
-	if (first < count) {
-		app->collision_task = task;
-		app->collision_index = first;
-		app->collision_all = 0;
-		actions_collision_ask(app);
-		return 0;
+	/* Succeeded: the caller sends it on. */
+	*made = task;
+	return 0;
+}
+
+/*
+ * Sends a task on its way: a copy or a move the user asked for has its names
+ * looked at first, and waits for the user's answers about the ones its
+ * destination already has (an undo or a redo does not ask: it keeps both);
+ * any other task is queued.
+ */
+static void
+actions_send(
+	struct fm_app *app,
+	struct fm_task *task)
+{
+	struct actions_look asked;
+	int waiting;
+	int index;
+
+	/* Nothing to ask about. */
+	if (task->undoing != 0 || (task->kind != FM_TASK_COPY && task->kind != FM_TASK_MOVE)) {
+		actions_queue(app, task);
+		return;
 	}
 
-	/* Queued behind the others. */
-	actions_queue(app, task);
+	/* A task held for its names, or one made earlier still waiting, goes first. */
+	waiting = 0;
+	if (app->collision_task != NULL)
+		waiting = 1;
+	for (index = 0; index < app->task_count; index++) {
+		if (app->tasks[index]->unlooked != 0)
+			waiting = 1;
+	}
 
-	/* Succeeded: the task runs in the main loop. */
-	return 0;
+	/* This one waits in the queue for its turn to be looked at. */
+	if (waiting != 0) {
+		task->unlooked = 1;
+		app->tasks[app->task_count] = task;
+		app->task_count++;
+		app->dirty = 1;
+		return;
+	}
+
+	/* It is held, and its names are looked at. */
+	app->collision_task = task;
+	app->collision_all = 0;
+	memset(&asked, 0, sizeof(asked));
+	asked.task = task;
+	asked.answer = ACTIONS_LOOK_NONE;
+	actions_look_start(app, &asked);
 }
 
 /* Puts a task behind the others, to run in the main loop. */
@@ -885,6 +1163,7 @@ actions_queue(
 	struct fm_task *task)
 {
 	const char *destination;
+	int same;
 
 	/* Behind the others. */
 	app->tasks[app->task_count] = task;
@@ -896,6 +1175,48 @@ actions_queue(
 	if (destination[0] == '\0')
 		destination = "-";
 	fm_log("TASK start id=%u kind=%s items=%lu destination=%s", task->id, fm_task_verb(task->kind), (unsigned long)task->source_count, destination);
+
+	/* A cut's paste is under way now, so the clipboard is emptied, unless something else was put on it meanwhile. */
+	if (task->cut_paths != NULL) {
+		same = fm_clip_is_cut(task->cut_paths, task->cut_count);
+		if (same != 0)
+			fm_clip_clear();
+	}
+}
+
+/*
+ * Tells whether a move of the cut now on the clipboard is still on its way
+ * to the queue: held for its names (a look or a card) or waiting its turn
+ * to be looked at.
+ */
+static int
+actions_cut_pending(
+	const struct fm_app *app)
+{
+	const struct fm_task *task;
+	int same;
+	int index;
+
+	/* The one held for its names. */
+	task = app->collision_task;
+	if (task != NULL && task->cut_paths != NULL) {
+		same = fm_clip_is_cut(task->cut_paths, task->cut_count);
+		if (same != 0)
+			return 1;
+	}
+
+	/* One waiting for its turn to be looked at. */
+	for (index = 0; index < app->task_count; index++) {
+		task = app->tasks[index];
+		if (task->unlooked == 0 || task->cut_paths == NULL)
+			continue;
+		same = fm_clip_is_cut(task->cut_paths, task->cut_count);
+		if (same != 0)
+			return 1;
+	}
+
+	/* No move of this cut is on its way. */
+	return 0;
 }
 
 /* Finds the next source, from an index on, whose name the destination has; the source count when none. */
@@ -918,7 +1239,7 @@ actions_collision_next(
 	return task->source_count;
 }
 
-/* Asks about the held task's source at collision_index. */
+/* Logs the question shown about the held task's source at collision_index. */
 static void
 actions_collision_ask(
 	struct fm_app *app)
@@ -927,11 +1248,6 @@ actions_collision_ask(
 	size_t left;
 	int merge;
 
-	/* The question, over the window. */
-	app->dialog = FM_DIALOG_COLLISION;
-	app->collision_forever = 0;
-	app->dirty = 1;
-
 	/* The log line the tests wait for: which name, and how many conflicts are left with it. */
 	name = strrchr(app->collision_task->sources[app->collision_index], '/');
 	if (name == NULL)
@@ -939,8 +1255,22 @@ actions_collision_ask(
 	else
 		name++;
 	left = fm_action_collision_left(app);
-	merge = fm_task_can_merge(app->collision_task, app->collision_index);
+	merge = app->collision_merge;
 	fm_log("DIALOG collision index=%lu name=%s left=%lu merge=%d", (unsigned long)app->collision_index, name, (unsigned long)left, merge);
+}
+
+/* Writes what a task of a kind could not do, in the display language, up to the name that follows it. */
+static void
+actions_failed_words(
+	unsigned kind,
+	char *text,
+	size_t size)
+{
+	char english[32];
+
+	/* The English of the kind's verb is the key of the words. */
+	snprintf(english, sizeof(english), "Couldn't %s", fm_task_verb(kind));
+	snprintf(text, size, "%s ", kl_tr(english));
 }
 
 /* Finishes a task: its outcome recorded for undo, said when it failed, and the folder read again with what it made selected. */
@@ -953,11 +1283,12 @@ actions_finish(
 	const char *reason;
 	const char *name;
 	const char *stays;
-	char prefix[96];
-	char suffix[160];
-	char message[160];
-	char stranded_prefix[64];
-	char told[256];
+	char prefix[512];
+	char suffix[512];
+	char message[512];
+	char stranded_prefix[512];
+	char count[16];
+	char told[1024];
 	size_t message_limit;
 
 	/* The log line the tests wait for. */
@@ -969,10 +1300,12 @@ actions_finish(
 	/* Prepares any stranded-trash prefix first so the failure reason still fits in the status pill. */
 	stranded_prefix[0] = '\0';
 	if (task->stranded != 0U) {
-		if (task->stranded == 1U)
-			snprintf(stranded_prefix, sizeof(stranded_prefix), "The replaced item is in the Trash. ");
-		else
-			snprintf(stranded_prefix, sizeof(stranded_prefix), "%u replaced items are in the Trash. ", task->stranded);
+		if (task->stranded == 1U) {
+			snprintf(stranded_prefix, sizeof(stranded_prefix), "%s", kl_tr("The replaced item is in the Trash."));
+		} else {
+			snprintf(count, sizeof(count), "%u", task->stranded);
+			(void)kl_tr_format(stranded_prefix, sizeof(stranded_prefix), kl_tr("{1} replaced items are in the Trash."), count, (const char *)NULL);
+		}
 	}
 
 	/*
@@ -983,11 +1316,13 @@ actions_finish(
 	message[0] = '\0';
 	if (task->error != 0) {
 		if (task->error_cloud_link != 0 && task->error == EPERM) {
-			snprintf(message, sizeof(message), "Cloud documents cannot be moved. Open them from the cloud website.");
+			snprintf(message, sizeof(message), "%s", kl_tr("Cloud documents cannot be moved. Open them from the cloud website."));
 		} else {
-			reason = strerror(task->error);
+			reason = kl_tr(strerror(task->error));
 			if (task->error_changed != 0)
-				reason = "it changed while being copied";
+				reason = kl_tr("it changed while being copied");
+			else if (task->error_mount != 0)
+				reason = kl_tr("it is on another disk");
 			name = strrchr(task->error_path, '/');
 			if (name == NULL)
 				name = task->error_path;
@@ -997,23 +1332,26 @@ actions_finish(
 			/* Only a move leaves something behind. */
 			stays = "";
 			if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
-				stays = ". What was not moved is still in its old place";
+				stays = kl_tr(". What was not moved is still in its old place");
 
-			/* Leaves room for any stranded prefix inside the 160-byte status pill. */
-			message_limit = sizeof(app->message);
+			/* Leaves room for any stranded prefix inside the status pill's line. */
+			message_limit = actions_message_limit(app);
 			if (stranded_prefix[0] != '\0' && strlen(stranded_prefix) + 8U < message_limit)
 				message_limit -= strlen(stranded_prefix);
 
-			/* The words for one failure or several. */
+			/* The words for what is on another disk alone, for one failure or for several. */
 			snprintf(suffix, sizeof(suffix), ": %s%s", reason, stays);
-			if (task->error_count > 1U) {
-				snprintf(prefix, sizeof(prefix), "Couldn't finish: %u problems, first ", task->error_count);
+			if (task->mount_count == task->error_count) {
+				actions_mount_message(task, name, message, message_limit);
+			} else if (task->error_count > 1U) {
+				snprintf(count, sizeof(count), "%u", task->error_count);
+				(void)kl_tr_format(prefix, sizeof(prefix), kl_tr("Couldn't finish: {1} problems, first {2}"), count, "", (const char *)NULL);
 				actions_format_path_message(message, message_limit, prefix, name, suffix);
 			} else if (task->error_changed != 0) {
-				snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+				actions_failed_words(task->kind, prefix, sizeof(prefix));
 				actions_format_path_message(message, message_limit, prefix, name, suffix);
 			} else {
-				snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+				actions_failed_words(task->kind, prefix, sizeof(prefix));
 				actions_format_path_message(message, message_limit, prefix, task->error_path, suffix);
 			}
 		}
@@ -1021,10 +1359,12 @@ actions_finish(
 
 	/* A replaced item left in the trash is told first; then the failure. */
 	if (stranded_prefix[0] != '\0') {
-		snprintf(told, sizeof(told), "%s%s", stranded_prefix, message);
+		snprintf(told, sizeof(told), "%s %s", stranded_prefix, message);
 		fm_ui_message(app, told);
 	} else if (message[0] != '\0') {
 		fm_ui_message(app, message);
+	} else if (task->kind == FM_TASK_TRASH && task->state != FM_TASK_CANCELLED && task->step_count == 0U) {
+		fm_ui_message(app, "Already in the Trash");
 	}
 
 	/* The outcome for undo, unless this was an undo itself. */
@@ -1042,7 +1382,6 @@ actions_record(
 	struct fm_app *app,
 	struct fm_task *task)
 {
-	char trash[FM_PATH_MAX];
 	char **from;
 	char **to;
 	char **replaced;
@@ -1106,9 +1445,9 @@ actions_record(
 		if (task->results[index] == NULL)
 			continue;
 
-		/* A copy onto a disk with no usable trash cannot be undone by moving the copy to the Trash. */
+		/* A copy onto a disk with no usable trash (or not known to have one) cannot be undone by moving the copy to the Trash. */
 		if ((task->kind == FM_TASK_COPY || task->kind == FM_TASK_DUPLICATE) &&
-		    fm_trash_for(task->results[index], trash, sizeof(trash)) != 0)
+		    (task->trashless == NULL || task->trashless[index] != 0U))
 			continue;
 
 		/* An item already where it was asked to go changed nothing. */
@@ -1165,6 +1504,10 @@ actions_record_folders(
 	folder_count = 0U;
 	for (index = 0U; index < task->step_count && folder_count < FM_UNDO_FOLDERS_MAX; index++) {
 		if (task->steps[index].kind != FM_STEP_MKDIR || task->steps[index].done == 0)
+			continue;
+
+		/* A folder made under a temporary name went to another name in a swap. */
+		if (task->steps[index].staged != 0)
 			continue;
 		if (task->steps[index].target == NULL)
 			continue;
@@ -1233,6 +1576,82 @@ actions_ask(
 	app->dialog_count = count;
 	app->dirty = 1;
 	fm_log("DIALOG ask=%u items=%lu", dialog, (unsigned long)count);
+}
+
+/*
+ * Asks whether to delete servers' items for good, when each of them can be;
+ * the question takes copies of the paths.
+ */
+static void
+actions_ask_server(
+	struct fm_app *app,
+	char *const *paths,
+	size_t count)
+{
+	char **copies;
+	size_t index;
+	size_t refused;
+	int error;
+
+	/* Nothing is asked about what cannot be deleted. */
+	error = actions_server_refusal(paths, count, &refused);
+	if (error != 0) {
+		actions_error(app, "Couldn't delete", error, paths[refused]);
+		return;
+	}
+
+	/* The paths the question keeps. */
+	copies = calloc(count, sizeof(copies[0]));
+	if (copies == NULL) {
+		fm_ui_message(app, "Out of memory");
+		return;
+	}
+	for (index = 0U; index < count; index++) {
+		copies[index] = strdup(paths[index]);
+		if (copies[index] == NULL) {
+			fm_paths_free(copies, count);
+			fm_ui_message(app, "Out of memory");
+			return;
+		}
+	}
+
+	/* The question, which takes the copies over. */
+	actions_ask(app, FM_DIALOG_DELETE_SERVER, copies, count);
+}
+
+/*
+ * Tells why servers' items cannot be deleted: 0 when every path is in a
+ * server's mount that takes changes, else the reason of the first that is
+ * not, whose index is given.
+ */
+static int
+actions_server_refusal(
+	char *const *paths,
+	size_t count,
+	size_t *refused)
+{
+	size_t index;
+	int side;
+	int error;
+
+	/* Each path as the servers are now. */
+	for (index = 0U; index < count; index++) {
+		side = fm_mounts_server(paths[index]);
+		error = 0;
+		if (side == FM_SIDE_ELSEWHERE)
+			error = EIO;
+		else if (side == FM_SIDE_MOUNT)
+			error = EBUSY;
+		else if (side == FM_SIDE_READ_ONLY)
+			error = EROFS;
+		if (error != 0) {
+			*refused = index;
+			return error;
+		}
+	}
+
+	/* Succeeded: every item can be deleted. */
+	return 0;
 }
 
 /* Carries out the undoing (or redoing) of a change. */
@@ -1385,6 +1804,10 @@ actions_undo_item(
 		if (status != 0)
 			(void)actions_start(app, FM_TASK_TRASH, item->to, 1, trash, 1);
 		break;
+	case FM_UNDO_EXTRACT:
+		/* What was extracted goes to the trash; the archive is left as it was. */
+		(void)actions_start(app, FM_TASK_TRASH, item->to, 1, trash, 1);
+		break;
 	default:
 		break;
 	}
@@ -1495,6 +1918,69 @@ actions_parent(
 	(void)fm_path_parent(path, parent, size);
 }
 
+/*
+ * Gives how many bytes the status pill's line of a failure may take: the
+ * English line's 160, or the whole line under a translation, whose words
+ * take more bytes for the same length on the screen.
+ */
+static size_t
+actions_message_limit(
+	const struct fm_app *app)
+{
+	const char *cancel;
+	int translated;
+
+	/* A catalog in force gives its own word for Cancel. */
+	cancel = kl_tr("Cancel");
+	translated = strcmp(cancel, "Cancel");
+	if (translated != 0)
+		return sizeof(app->message);
+
+	/* Succeeded: the English line. */
+	return ACTIONS_ENGLISH_MESSAGE;
+}
+
+/*
+ * Writes which items an operation left because they are on another disk
+ * than the folder they are in: the first by its name (shortened in the
+ * middle when the line is full), and how many more there are.
+ */
+static void
+actions_mount_message(
+	const struct fm_task *task,
+	const char *name,
+	char *out,
+	size_t size)
+{
+	const char *pattern;
+	char shown[512];
+	char count[16];
+	size_t used;
+	int moved;
+
+	/* What was to be moved or trashed is where it was; anything else was to be deleted. */
+	moved = 0;
+	if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
+		moved = 1;
+
+	/* The words for one item or several. */
+	if (task->mount_count == 1U && moved != 0)
+		pattern = kl_tr("\"{1}\" is on another disk and is still in its old place.");
+	else if (task->mount_count == 1U)
+		pattern = kl_tr("\"{1}\" is on another disk and was not deleted.");
+	else if (moved != 0)
+		pattern = kl_tr("\"{1}\" and {2} more are on other disks and are still in their old places.");
+	else
+		pattern = kl_tr("\"{1}\" and {2} more are on other disks and were not deleted.");
+
+	/* The name takes the room the words leave. */
+	snprintf(count, sizeof(count), "%u", task->mount_count - 1U);
+	(void)kl_tr_format(out, size, pattern, "", count, (const char *)NULL);
+	used = strlen(out);
+	actions_format_path_message(shown, size - used, "", name, "");
+	(void)kl_tr_format(out, size, pattern, shown, count, (const char *)NULL);
+}
+
 /* Formats prefix + path + suffix into out, middle-truncating path with a UTF-8 ellipsis when needed. */
 static void
 actions_format_path_message(
@@ -1557,17 +2043,17 @@ actions_error(
 	int error,
 	const char *path)
 {
-	char prefix[160];
-	char suffix[160];
-	char message[160];
+	char prefix[512];
+	char suffix[512];
+	char message[512];
 
 	/* One line: what, the path when there is one, and the reason. */
 	if (path[0] != '\0') {
-		snprintf(prefix, sizeof(prefix), "%s: ", what);
-		snprintf(suffix, sizeof(suffix), ": %s", strerror(error));
-		actions_format_path_message(message, sizeof(app->message), prefix, path, suffix);
+		snprintf(prefix, sizeof(prefix), "%s: ", kl_tr(what));
+		snprintf(suffix, sizeof(suffix), ": %s", kl_tr(strerror(error)));
+		actions_format_path_message(message, actions_message_limit(app), prefix, path, suffix);
 	} else {
-		snprintf(message, sizeof(message), "%s: %s", what, strerror(error));
+		snprintf(message, sizeof(message), "%s: %s", kl_tr(what), kl_tr(strerror(error)));
 	}
 	fm_ui_message(app, message);
 }
@@ -1601,13 +2087,224 @@ fm_action_transfer(
  * Answers the question about a taken name (FM_COLLISION_*): for the source
  * asked about, or with "apply to all" for it and every later source whose
  * name is taken.  A merge puts the folder's contents in its place, asked
- * about in turn.  The next such source is asked about; when
- * none is left the operation starts.
+ * about in turn.  The card closes at once; the next such source is asked
+ * about once it is found, and when none is left the operation starts.
  */
 void
 fm_action_collision(
 	struct fm_app *app,
 	unsigned answer)
+{
+	struct actions_look asked;
+
+	/* No question about names. */
+	if (app->collision_task == NULL || app->dialog != FM_DIALOG_COLLISION)
+		return;
+
+	/* The answer, and what the card showed, for the look. */
+	memset(&asked, 0, sizeof(asked));
+	asked.task = app->collision_task;
+	asked.answer = answer;
+	asked.index = app->collision_index;
+	asked.all = app->collision_all;
+	asked.forever = app->collision_forever;
+	actions_look_start(app, &asked);
+}
+
+/* Takes the oldest task waiting for its names out of the queue, holds it and looks at them. */
+static void
+actions_look_next(
+	struct fm_app *app)
+{
+	struct actions_look asked;
+	struct fm_task *task;
+	int index;
+
+	/* The oldest one waiting. */
+	for (index = 0; index < app->task_count; index++) {
+		if (app->tasks[index]->unlooked != 0)
+			break;
+	}
+
+	/* None is waiting. */
+	if (index == app->task_count)
+		return;
+
+	/* It leaves the queue, the ones behind it moving up. */
+	task = app->tasks[index];
+	for (; index + 1 < app->task_count; index++)
+		app->tasks[index] = app->tasks[index + 1];
+	app->task_count--;
+
+	/* It is held, and its names are looked at. */
+	task->unlooked = 0;
+	app->collision_task = task;
+	app->collision_all = 0;
+	memset(&asked, 0, sizeof(asked));
+	asked.task = task;
+	asked.answer = ACTIONS_LOOK_NONE;
+	actions_look_start(app, &asked);
+}
+
+/*
+ * Starts a look at the held task's names: on the thread of the operations,
+ * taken at once when it ends soon; without that thread (or without memory
+ * for the job) here, before this returns.  The card, if it is up, closes.
+ */
+static void
+actions_look_start(
+	struct fm_app *app,
+	const struct actions_look *asked)
+{
+	struct actions_look here;
+	struct actions_look *record;
+	struct fm_work *work;
+	int done;
+
+	/* The card of the answer closes while the names are looked at. */
+	if (app->dialog == FM_DIALOG_COLLISION)
+		app->dialog = FM_DIALOG_NONE;
+	app->dirty = 1;
+
+	/* A copy of what is asked, the job's own. */
+	record = NULL;
+	if (app->operations != NULL)
+		record = malloc(sizeof(*record));
+
+	/* The job; one that cannot start has already let its record go. */
+	if (record != NULL) {
+		*record = *asked;
+		work = fm_work_start(app->operations, "", 0, actions_look_job, free, record);
+		if (work != NULL) {
+			app->collision_look = work;
+
+			/* A quick one is taken now, unless another question is open. */
+			done = fm_work_wait(work, ACTIONS_START_WAIT_MS);
+			if (done != 0 && app->dialog == FM_DIALOG_NONE)
+				actions_look_take(app);
+			return;
+		}
+	}
+
+	/* Looked at here. */
+	here = *asked;
+	actions_look_run(&here);
+	actions_look_apply(app, &here);
+}
+
+/* The job of a look: its record is the look. */
+static void
+actions_look_job(
+	struct fm_work *work,
+	void *record)
+{
+	/* Nothing is told until the end, so the job is not needed. */
+	(void)work;
+
+	actions_look_run(record);
+}
+
+/* Takes the look that ended, and lets its job go. */
+static void
+actions_look_take(
+	struct fm_app *app)
+{
+	struct actions_look look;
+	const struct actions_look *record;
+
+	/* The job's record, the window's now that the job ended; copied, as dropping the job lets it go. */
+	record = fm_work_record(app->collision_look);
+	look = *record;
+	fm_work_drop(app->collision_look);
+	app->collision_look = NULL;
+
+	/* What it found. */
+	actions_look_apply(app, &look);
+}
+
+/*
+ * Takes what a look found: asks about the next taken name, or, when none is
+ * left, ends the question and starts the operation.  A merge that failed is
+ * told.
+ */
+static void
+actions_look_apply(
+	struct fm_app *app,
+	const struct actions_look *look)
+{
+	struct fm_task *task;
+
+	/* A folder that could not be merged was skipped. */
+	task = look->task;
+	if (look->error != 0)
+		actions_error(app, "Couldn't merge", look->error, look->error_path);
+
+	/* Another source to ask about, or the same one on its second card. */
+	app->dirty = 1;
+	if (look->next < task->source_count) {
+		app->collision_index = look->next;
+		app->collision_forever = look->forever;
+		app->collision_merge = look->merge;
+		app->collision_doubled = look->doubled;
+		app->collision_left = look->left;
+		app->dialog = FM_DIALOG_COLLISION;
+
+		/* The second card keeps "apply to all", and its look logged it; a new question starts without. */
+		if (look->forever == 0) {
+			app->collision_all = 0;
+			actions_collision_ask(app);
+		}
+		return;
+	}
+
+	/* Every answer is in: the question is over and the operation starts. */
+	app->collision_task = NULL;
+	app->collision_forever = 0;
+	actions_queue(app, task);
+}
+
+/*
+ * Looks at the held task's names, for the answer given first: finds what to
+ * ask next, and what the card about it shows.  It may ask a file system that
+ * does not answer; it does not touch the window.
+ */
+static void
+actions_look_run(
+	struct actions_look *look)
+{
+	struct fm_task *task;
+	size_t index;
+	int collides;
+
+	/* The first look only finds the first taken name; a later one acts on the answer first. */
+	task = look->task;
+	look->error = 0;
+	if (look->answer == ACTIONS_LOOK_NONE) {
+		look->forever = 0;
+		look->next = actions_collision_next(task, 0U);
+	} else {
+		actions_look_answer(look);
+	}
+
+	/* Nothing left to ask. */
+	if (look->next >= task->source_count)
+		return;
+
+	/* What the card shows about it: whether it may merge, whether an earlier item takes its place, and how many are left. */
+	look->merge = fm_task_can_merge(task, look->next);
+	look->doubled = fm_task_doubled(task, look->next);
+	look->left = 0U;
+	for (index = look->next; index < task->source_count; index++) {
+		collides = fm_task_collides(task, index);
+		if (collides != 0)
+			look->left++;
+	}
+}
+
+/* Acts on an answer about the source asked about, and finds the next one to ask about. */
+static void
+actions_look_answer(
+	struct actions_look *look)
 {
 	struct fm_task *task;
 	struct stat first_status;
@@ -1615,8 +2312,10 @@ fm_action_collision(
 	char target[FM_PATH_MAX];
 	char trash[FM_PATH_MAX];
 	const char *word;
+	unsigned answer;
 	size_t index;
 	size_t next;
+	int second;
 	int collides;
 	int can_merge;
 	int doubled;
@@ -1624,13 +2323,14 @@ fm_action_collision(
 	int same_dev;
 	int error;
 
-	/* No question about names. */
-	task = app->collision_task;
-	if (task == NULL || app->dialog != FM_DIALOG_COLLISION)
-		return;
+	/* Whether the answer came from the permanent-delete card; the next card is not that one unless found so below. */
+	task = look->task;
+	answer = look->answer;
+	second = look->forever;
+	look->forever = 0;
 
 	/* On the permanent-delete confirmation screen, Replace means Delete and Replace, and Merge is absent. */
-	if (app->collision_forever != 0) {
+	if (second != 0) {
 		if (answer == FM_COLLISION_REPLACE)
 			answer = FM_COLLISION_REPLACE_FOREVER;
 		else if (answer == FM_COLLISION_MERGE)
@@ -1638,7 +2338,7 @@ fm_action_collision(
 	} else {
 		/* A merge of what is not two folders keeps both instead (only a folder's question offers it). */
 		if (answer == FM_COLLISION_MERGE) {
-			can_merge = fm_task_can_merge(task, app->collision_index);
+			can_merge = fm_task_can_merge(task, look->index);
 			if (can_merge == 0)
 				answer = FM_COLLISION_KEEP_BOTH;
 		}
@@ -1649,20 +2349,20 @@ fm_action_collision(
 
 		/* What an earlier item of the operation puts there cannot be replaced (only keep both or skip are offered). */
 		if (answer == FM_COLLISION_REPLACE) {
-			doubled = fm_task_doubled(task, app->collision_index);
+			doubled = fm_task_doubled(task, look->index);
 			if (doubled != 0)
 				answer = FM_COLLISION_KEEP_BOTH;
 		}
 
 		/* Checks whether the replaced item has a Trash; without one, switches to the permanent-delete confirmation. */
 		if (answer == FM_COLLISION_REPLACE) {
-			error = actions_collision_target(task, app->collision_index, target, sizeof(target));
+			error = actions_collision_target(task, look->index, target, sizeof(target));
 			if (error == 0)
 				error = fm_trash_for(target, trash, sizeof(trash));
 			if (error != 0) {
-				app->collision_forever = 1;
-				app->dirty = 1;
-				fm_log("DIALOG collision forever index=%lu", (unsigned long)app->collision_index);
+				look->forever = 1;
+				look->next = look->index;
+				fm_log("DIALOG collision forever index=%lu", (unsigned long)look->index);
 				return;
 			}
 		}
@@ -1678,11 +2378,11 @@ fm_action_collision(
 		word = "skip";
 	else if (answer == FM_COLLISION_MERGE)
 		word = "merge";
-	fm_log("COLLISION answer=%s index=%lu all=%d", word, (unsigned long)app->collision_index, app->collision_all);
+	fm_log("COLLISION answer=%s index=%lu all=%d", word, (unsigned long)look->index, look->all);
 
 	/* A merge has its own course: the folder's contents are asked about next. */
 	if (answer == FM_COLLISION_MERGE) {
-		actions_collision_merge(app, task);
+		actions_look_merge(look);
 		return;
 	}
 
@@ -1692,10 +2392,10 @@ fm_action_collision(
 	 */
 	has_first_dev = 0;
 	if (answer == FM_COLLISION_REPLACE_FOREVER) {
-		error = actions_collision_target(task, app->collision_index, target, sizeof(target));
+		error = actions_collision_target(task, look->index, target, sizeof(target));
 		if (error == 0 && lstat(target, &first_status) == 0)
 			has_first_dev = 1;
-		else if (stat(fm_task_folder(task, app->collision_index), &first_status) == 0)
+		else if (stat(fm_task_folder(task, look->index), &first_status) == 0)
 			has_first_dev = 1;
 	}
 
@@ -1704,9 +2404,9 @@ fm_action_collision(
 	 * name is taken.  Replace stops at one that an earlier item takes the
 	 * place of: that one is asked about by itself.
 	 */
-	task->collisions[app->collision_index] = (unsigned char)answer;
-	next = actions_collision_next(task, app->collision_index + 1U);
-	if (app->collision_all != 0) {
+	task->collisions[look->index] = (unsigned char)answer;
+	next = actions_collision_next(task, look->index + 1U);
+	if (look->all != 0) {
 		for (index = next; index < task->source_count; index++) {
 			collides = fm_task_collides(task, index);
 			if (collides == 0)
@@ -1762,7 +2462,7 @@ fm_action_collision(
 	}
 
 	/* The next question, or the operation. */
-	actions_collision_go_on(app, task, next);
+	look->next = next;
 }
 
 /* Formats the destination path of a colliding source in its target folder. */
@@ -1798,18 +2498,17 @@ fm_action_collision_cancel(
 {
 	const char *clipboard;
 
-	/* No question about names. */
-	if (app->collision_task == NULL)
+	/* No question about names (while they are looked at, no card asks). */
+	if (app->collision_task == NULL || app->collision_look != NULL)
 		return;
 
 	/* The task goes, never started; a cut stays on the clipboard to be pasted again. */
 	clipboard = "-";
-	if (app->collision_cut != 0)
+	if (app->collision_task->cut_paths != NULL)
 		clipboard = "kept";
 	fm_log("COLLISION cancel index=%lu clipboard=%s", (unsigned long)app->collision_index, clipboard);
 	fm_task_free(app->collision_task);
 	app->collision_task = NULL;
-	app->collision_cut = 0;
 	app->collision_forever = 0;
 	app->dialog = FM_DIALOG_NONE;
 	app->dirty = 1;
@@ -1823,7 +2522,7 @@ fm_action_collision_all(
 	struct fm_app *app)
 {
 	/* No question about names. */
-	if (app->collision_task == NULL)
+	if (app->collision_task == NULL || app->collision_look != NULL)
 		return;
 
 	/* The other way round. */
@@ -1833,31 +2532,20 @@ fm_action_collision_all(
 }
 
 /*
- * Counts the sources of the held operation, from the one asked about on,
- * whose names the destination has (the one asked about included).
+ * Reports how many sources of the held operation, from the one asked about
+ * on, had names the destination has when the question was found (the one
+ * asked about included).
  */
 size_t
 fm_action_collision_left(
 	const struct fm_app *app)
 {
-	size_t index;
-	size_t count;
-	int collides;
-
 	/* No question about names. */
 	if (app->collision_task == NULL)
 		return 0U;
 
-	/* Each source from the one asked about on. */
-	count = 0U;
-	for (index = app->collision_index; index < app->collision_task->source_count; index++) {
-		collides = fm_task_collides(app->collision_task, index);
-		if (collides != 0)
-			count++;
-	}
-
-	/* Succeeded: how many. */
-	return count;
+	/* Succeeded: what the look counted. */
+	return app->collision_left;
 }
 
 /*
@@ -1921,13 +2609,13 @@ fm_action_remove_favorite(
  * about from there on.  With "apply to all", every later folder whose name
  * a folder has merges too, and then the first name that is not two
  * folders' is asked about.  A folder that cannot be merged is skipped, and
- * the user told.
+ * the first such is told.
  */
 static void
-actions_collision_merge(
-	struct fm_app *app,
-	struct fm_task *task)
+actions_look_merge(
+	struct actions_look *look)
 {
+	struct fm_task *task;
 	size_t index;
 	size_t added;
 	size_t next;
@@ -1937,11 +2625,13 @@ actions_collision_merge(
 	int error;
 
 	/* The folder asked about. */
-	index = app->collision_index;
+	task = look->task;
+	index = look->index;
 	error = fm_task_merge(task, index, &added);
 	fm_log("COLLISION merge index=%lu items=%lu error=%d", (unsigned long)index, (unsigned long)added, error);
 	if (error != 0) {
-		actions_error(app, "Couldn't merge", error, task->sources[index]);
+		look->error = error;
+		snprintf(look->error_path, sizeof(look->error_path), "%s", task->sources[index]);
 		task->collisions[index] = FM_COLLISION_SKIP;
 		index++;
 	}
@@ -1956,7 +2646,7 @@ actions_collision_merge(
 	 */
 	other = 0;
 	first_other = task->source_count;
-	while (app->collision_all != 0 && next < task->source_count) {
+	while (look->all != 0 && next < task->source_count) {
 		/* A name that is not two folders' waits for its question. */
 		can_merge = fm_task_can_merge(task, next);
 		if (can_merge == 0) {
@@ -1974,7 +2664,10 @@ actions_collision_merge(
 		error = fm_task_merge(task, next, &added);
 		fm_log("COLLISION merge index=%lu items=%lu error=%d all=1", (unsigned long)next, (unsigned long)added, error);
 		if (error != 0) {
-			actions_error(app, "Couldn't merge", error, task->sources[next]);
+			if (look->error == 0) {
+				look->error = error;
+				snprintf(look->error_path, sizeof(look->error_path), "%s", task->sources[next]);
+			}
 			task->collisions[next] = FM_COLLISION_SKIP;
 			next++;
 		}
@@ -1988,40 +2681,7 @@ actions_collision_merge(
 		next = first_other;
 
 	/* The next question, or the operation. */
-	actions_collision_go_on(app, task, next);
-}
-
-/*
- * Asks about the next taken name of the held operation, or, when none is
- * left, ends the question and starts the operation.
- */
-static void
-actions_collision_go_on(
-	struct fm_app *app,
-	struct fm_task *task,
-	size_t next)
-{
-	/* Another source to ask about. */
-	if (next < task->source_count) {
-		app->collision_index = next;
-		app->collision_all = 0;
-		app->collision_forever = 0;
-		actions_collision_ask(app);
-		return;
-	}
-
-	/* Every answer is in: the question is over and the operation starts. */
-	app->dialog = FM_DIALOG_NONE;
-	app->collision_task = NULL;
-	app->collision_forever = 0;
-	app->dirty = 1;
-	actions_queue(app, task);
-
-	/* A cut's paste is under way now, so the clipboard is emptied. */
-	if (app->collision_cut != 0) {
-		fm_clip_clear();
-		app->collision_cut = 0;
-	}
+	look->next = next;
 }
 
 /* Gives the answer Enter chooses for the name asked about: keep both on permanent delete, merge for two folders, else keep both. */
@@ -2029,15 +2689,12 @@ static unsigned
 actions_collision_default(
 	const struct fm_app *app)
 {
-	int can_merge;
-
 	/* On the permanent-delete confirmation screen, Keep Both is the safe default. */
 	if (app->collision_forever != 0)
 		return FM_COLLISION_KEEP_BOTH;
 
 	/* Two folders merge. */
-	can_merge = fm_task_can_merge(app->collision_task, app->collision_index);
-	if (can_merge != 0)
+	if (app->collision_merge != 0)
 		return FM_COLLISION_MERGE;
 
 	/* Anything else keeps both. */

@@ -48,7 +48,7 @@ static int logical_vertical(int mode);
 static layout_unit logical_containing_extent(const struct layout_tree *tree, const struct layout_box *box, int own);
 static int logical_fits_content(const struct layout_box *box, int room_definite);
 static int logical_grid_orthogonal(const struct layout_box *box);
-static int logical_subgrid_kept(const struct layout_box *box);
+static int logical_grid_container(const struct layout_box *box);
 static void logical_keep_widths(struct layout_box *box, const struct layout_kept_width *most, const struct layout_kept_narrow *least, int asked);
 static int logical_lay(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int outer);
 static int logical_keep_style(struct layout_tree *tree, struct layout_box *box);
@@ -143,7 +143,6 @@ layout_logical_wanted(
 {
 	int display;
 	int mode;
-	int kept;
 
 	/* A box of the domain being laid out uses the domain's coordinates (a turned item has its own again). */
 	if (box->physical_style != NULL)
@@ -153,13 +152,6 @@ layout_logical_wanted(
 	mode = logical_mode_of(box->style);
 	if (mode == tree->logical_mode)
 		return 0;
-
-	/* A vertical subgrid with horizontal items places them in physical coordinates. */
-	if (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) {
-		kept = logical_subgrid_kept(box);
-		if (kept)
-			return 0;
-	}
 
 	/*
 	 * The items of a horizontal flex or grid container keep the container's
@@ -201,40 +193,17 @@ logical_grid_orthogonal(
 	return 1;
 }
 
-/*
- * Tells whether a box is a subgrid that keeps placing its items in physical
- * coordinates: a subgrid of a grid with a horizontal item in its flow.
- */
+/* Tells whether a box is a grid container (NULL is none). */
 static int
-logical_subgrid_kept(
+logical_grid_container(
 	const struct layout_box *box)
 {
-	const struct layout_box *child;
-	int display;
-
-	/* Only a grid inside a grid. */
-	display = box->style->display;
-	if (display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
-		return 0;
-	if (box->parent == NULL)
-		return 0;
-	display = box->parent->style->display;
-	if (display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
+	/* A box's display says what lays its children out. */
+	if (box == NULL)
 		return 0;
 
-	/* Only one that subgrids an axis. */
-	if (box->style->column_subgrid == NULL && box->style->row_subgrid == NULL)
-		return 0;
-
-	/* A grid places its absolute children by its logical lines, so only its items count. */
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    child->style->position != CSS_POSITION_ABSOLUTE)
-			return 1;
-	}
-
-	/* The subgrid has no horizontal item. */
-	return 0;
+	/* Succeeded: the answer. */
+	return box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
 }
 
 /*
@@ -370,6 +339,9 @@ logical_lay(
 			available = logical_containing_extent(tree, box, own);
 		} else if (tree->containing_height_definite) {
 			available = tree->containing_height;
+		} else if (box->grid_orthogonal && box->grid_room < 0 && logical_grid_container(box->parent)) {
+			/* The lines of a grid item run down a row not yet sized, which is as tall as they are: none is broken. */
+			available = LAYOUT_ROOM_UNBOUNDED;
 		} else if (logical_vertical(own)) {
 			available = tree->viewport_height;
 		} else {
@@ -759,6 +731,7 @@ logical_sizes_swap(
 	struct css_style *style)
 {
 	struct css_length length;
+	uint8_t remembered;
 	int keyword;
 
 	/* The sizes: the inline size is the height, the block size the width. */
@@ -776,6 +749,14 @@ logical_sizes_swap(
 	keyword = style->overflow_x;
 	style->overflow_x = style->overflow_y;
 	style->overflow_y = keyword;
+
+	/* The sizes that stand for the content's under size containment, each with its auto. */
+	length = style->contain_intrinsic[0];
+	style->contain_intrinsic[0] = style->contain_intrinsic[1];
+	style->contain_intrinsic[1] = length;
+	remembered = style->contain_intrinsic_auto[0];
+	style->contain_intrinsic_auto[0] = style->contain_intrinsic_auto[1];
+	style->contain_intrinsic_auto[1] = remembered;
 }
 
 /* Turns a physical style into the logical one of a vertical writing mode. */

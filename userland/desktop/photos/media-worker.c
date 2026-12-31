@@ -11,6 +11,7 @@
 #include <keiland/keiland_thread.h>
 #include <wayland-client.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -31,6 +32,9 @@ struct media_worker {
 	/* A duplicate Wayland descriptor permits close to interrupt a blocked request. */
 	int cancel;
 	struct ph_media_result result;
+	/* The identities of a deletion's job (allocated; the thread takes them with the job). */
+	char (*ids)[PH_ID_SIZE];
+	size_t id_count;
 };
 
 /* The Photos process owns one worker; its mutex protects jobs, cancellation and FD handoff. */
@@ -46,7 +50,9 @@ static struct media_worker worker = {KL_MUTEX_INIT,
 				     0,
 				     0,
 				     -1,
-				     {-1, 0, 0, 0, 0}};
+				     {-1, 0, 0, 0, 0},
+				     NULL,
+				     0U};
 
 /* Whether the worker's condition was made (0) or why it was not; set once by media_init. */
 static struct kl_once media_once = KL_ONCE_INIT;
@@ -55,8 +61,8 @@ static int media_wake_error;
 static void media_init(void);
 static int media_ready(void);
 static void media_main(void *unused);
-static void media_run(const char *path, int notice, int removing, struct ph_media_result *result);
-static int media_queue(const char *path, int notice, int removing);
+static void media_run(const char *path, const char (*ids)[PH_ID_SIZE], size_t id_count, int notice, int removing, struct ph_media_result *result);
+static int media_queue(const char *path, char (*ids)[PH_ID_SIZE], size_t id_count, int notice, int removing);
 
 /* Makes the worker's condition, once for the program. */
 static void
@@ -142,6 +148,9 @@ ph_media_worker_stop(
 	if (worker.result.descriptor >= 0)
 		close(worker.result.descriptor);
 	worker.result.descriptor = -1;
+	free(worker.ids);
+	worker.ids = NULL;
+	worker.id_count = 0U;
 	worker.running = 0;
 	worker.busy = 0;
 	worker.ready = 0;
@@ -159,7 +168,7 @@ ph_media_worker_queue(
 	int error;
 
 	/* Import and refresh retain the existing one-slot worker ownership. */
-	error = media_queue(path, notice, 0);
+	error = media_queue(path, NULL, 0U, notice, 0);
 	if (error != 0)
 		return error;
 
@@ -168,20 +177,36 @@ ph_media_worker_queue(
 }
 
 /*
- * Enqueues deletion by identity without blocking the application's thread.
+ * Enqueues deletion by identities, in one request, without blocking the
+ * application's thread.
  */
 int
 ph_media_worker_remove(
-	const char *id)
+	const char (*ids)[PH_ID_SIZE],
+	size_t count)
 {
+	char (*copy)[PH_ID_SIZE];
+	size_t index;
 	int error;
 
-	/* Copies the selected stable identity, never its mutable array index. */
-	if (id == NULL || id[0] == '\0')
+	/* Copies the selected stable identities, never their mutable array indices. */
+	if (ids == NULL || count == 0U || count > KL_SYSTEM_MEDIA_IDS_MAX)
 		return EINVAL;
-	error = media_queue(id, 1, 1);
-	if (error != 0)
+	for (index = 0; index < count; index++) {
+		if (ids[index][0] == '\0')
+			return EINVAL;
+	}
+
+	copy = malloc(count * sizeof(copy[0]));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, ids, count * sizeof(copy[0]));
+
+	error = media_queue(NULL, copy, count, 1, 1);
+	if (error != 0) {
+		free(copy);
 		return error;
+	}
 
 	/* Succeeded: only the private compositor client performs deletion. */
 	return 0;
@@ -235,10 +260,12 @@ ph_media_worker_busy(
 	return busy;
 }
 
-/* Copies one import, refresh or deletion job into the idle worker slot. */
+/* Puts one import, refresh or deletion job into the idle worker slot; on success the slot owns ids. */
 static int
 media_queue(
 	const char *path,
+	char (*ids)[PH_ID_SIZE],
+	size_t id_count,
 	int notice,
 	int removing)
 {
@@ -269,6 +296,8 @@ media_queue(
 	worker.path[0] = '\0';
 	if (path != NULL)
 		memcpy(worker.path, path, length + 1U);
+	worker.ids = ids;
+	worker.id_count = id_count;
 	worker.notice = notice;
 	worker.removing = removing;
 	worker.queued = 1;
@@ -288,6 +317,8 @@ media_main(
 	void *unused)
 {
 	char path[sizeof(worker.path)];
+	char (*ids)[PH_ID_SIZE];
+	size_t id_count;
 	struct ph_media_result result;
 	int notice;
 	int removing;
@@ -309,6 +340,10 @@ media_main(
 
 		/* Private copies permit IO without holding the job lock. */
 		memcpy(path, worker.path, sizeof(path));
+		ids = worker.ids;
+		id_count = worker.id_count;
+		worker.ids = NULL;
+		worker.id_count = 0U;
 		notice = worker.notice;
 		removing = worker.removing;
 		worker.queued = 0;
@@ -316,7 +351,8 @@ media_main(
 		kl_mutex_unlock(&worker.lock);
 
 		/* Runs the job without the lock. */
-		media_run(path, notice, removing, &result);
+		media_run(path, (const char (*)[PH_ID_SIZE])ids, id_count, notice, removing, &result);
+		free(ids);
 
 		/* Publishes a complete descriptor and status as one result. */
 		kl_mutex_lock(&worker.lock);
@@ -334,13 +370,16 @@ media_main(
 static void
 media_run(
 	const char *path,
+	const char (*ids)[PH_ID_SIZE],
+	size_t id_count,
 	int notice,
 	int removing,
 	struct ph_media_result *result)
 {
 	struct wl_display *display;
 	struct kl_system *system;
-	const char *paths[1];
+	const char *paths[KL_SYSTEM_MEDIA_IDS_MAX];
+	size_t index;
 	int cancel;
 	int stopped;
 	int error;
@@ -385,9 +424,10 @@ media_run(
 			result->error = ENOTSUP;
 	} else {
 		if (result->removed) {
-			/* The CLI resolves this identity in its latest locked database. */
-			paths[0] = path;
-			result->error = kl_system_media_remove_ids(system, paths, 1U, &result->descriptor);
+			/* The CLI resolves these identities in its latest locked database, all in one request. */
+			for (index = 0; index < id_count && index < KL_SYSTEM_MEDIA_IDS_MAX; index++)
+				paths[index] = ids[index];
+			result->error = kl_system_media_remove_ids(system, paths, index, &result->descriptor);
 		} else if (result->imported) {
 			paths[0] = path;
 			result->error = kl_system_media_add_paths(

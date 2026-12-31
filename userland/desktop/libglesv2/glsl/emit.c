@@ -27,10 +27,32 @@
 
 /* The most components a flattened value has (a 4x4 matrix), and the most elements an aggregate has. */
 #define EMIT_MAX_SCALARS	16U
-#define EMIT_MAX_PARTS		64U
+
+/* GLSL.std.450's Trunc: the whole part toward zero. */
+#define EMIT_TRUNC		3U
 
 /* GLSL.std.450's FrexpStruct: a value's significand and exponent as a struct of two members. */
 #define EMIT_FREXP_STRUCT	52U
+
+/* GLSL.std.450's UMin. */
+#define EMIT_UMIN		38U
+
+/* The most samplers computed subscripts choose among: a stage has no more. */
+#define EMIT_SAMPLER_CHOICES	16U
+
+/* The room a count of loop rounds starts its stack of nodes with. */
+#define EMIT_FIRST_COUNTED	64U
+
+/*
+ * The nodes of a function still to be counted for its loops' rounds, and
+ * how often each runs in one run of the function.
+ */
+struct emit_counting {
+	const struct glsl_node **nodes;
+	uint64_t *times;
+	unsigned count;
+	unsigned capacity;
+};
 
 static unsigned emit_type_slot(struct emit_state *state, const struct glsl_type *type);
 static uint32_t emit_layout_type(struct emit_state *state, const struct glsl_type *type);
@@ -45,8 +67,9 @@ static uint32_t emit_constant_part(struct emit_state *state, const struct glsl_t
 static uint32_t emit_zero(struct emit_state *state, const struct glsl_type *type);
 static uint32_t emit_variable(struct emit_state *state, const struct glsl_type *type);
 static void emit_globals(struct emit_state *state);
+static void emit_initializers(struct emit_state *state);
 static void emit_block(struct emit_state *state);
-static void emit_sampler(struct emit_state *state, struct glsl_symbol *symbol);
+static uint32_t emit_sampler(struct emit_state *state, unsigned uniform);
 static void emit_image(struct emit_state *state, struct glsl_symbol *symbol);
 static uint32_t emit_storage_image_type(struct emit_state *state, const struct glsl_type *type);
 static struct emit_value emit_image_call(struct emit_state *state, struct glsl_node *node);
@@ -67,9 +90,15 @@ static void emit_selection_merge(struct emit_state *state, uint32_t merge);
 static void emit_loop_merge(struct emit_state *state, uint32_t merge, uint32_t continue_label);
 static void emit_statements(struct emit_state *state, struct glsl_node *first);
 static void emit_statement(struct emit_state *state, struct glsl_node *node);
+static void emit_statement_node(struct emit_state *state, struct glsl_node *node);
+static struct emit_value emit_expression_node(struct emit_state *state, struct glsl_node *node);
+static void emit_enter(struct emit_state *state);
 static void emit_declaration(struct emit_state *state, struct glsl_node *node);
 static void emit_if(struct emit_state *state, struct glsl_node *node);
 static void emit_loop(struct emit_state *state, struct glsl_node *node);
+static uint32_t emit_round(struct emit_state *state);
+static uint64_t emit_loop_rounds(struct glsl_arena *arena, struct glsl_function *function);
+static void emit_count_push(struct glsl_arena *arena, struct emit_counting *counting, const struct glsl_node *node, uint64_t times);
 static void emit_switch(struct emit_state *state, struct glsl_node *node);
 static uint32_t emit_case_condition(struct emit_state *state, struct glsl_node *label, uint32_t selector, uint32_t fallen, uint32_t matched_any);
 static void emit_return(struct emit_state *state, struct glsl_node *node);
@@ -84,12 +113,24 @@ static uint32_t emit_capture_number(struct emit_state *state, const struct glsl_
 static void emit_capture_set(struct emit_state *state, uint32_t variable, uint32_t value);
 static void emit_push_target(struct emit_state *state, unsigned kind, uint32_t merge, uint32_t continue_label);
 static void emit_pop_target(struct emit_state *state);
+static void emit_continue(struct emit_state *state);
+static void emit_continued_check(struct emit_state *state, uint32_t continued);
 static void emit_returned_check(struct emit_state *state);
 static int emit_path(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
+static int emit_path_member(struct emit_state *state, const struct glsl_node *node, struct emit_path *path);
+static void emit_path_leaf(struct emit_state *state, struct emit_path *path);
+static void emit_path_offsets(struct emit_state *state, struct emit_path *path, const struct glsl_type *subscript, uint32_t index, unsigned length, unsigned stride);
+static void emit_offset_path(struct emit_state *state, const struct emit_path *path, unsigned chosen, struct emit_path *element);
+static int emit_holds_samplers(const struct glsl_type *type);
+static void emit_path_component(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
+static unsigned emit_sampler_count(struct emit_state *state, const struct glsl_node *node);
+static void emit_write_path(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
 static uint32_t emit_chain(struct emit_state *state, const struct emit_path *path);
 static struct emit_value emit_load(struct emit_state *state, const struct emit_path *path);
 static struct emit_value emit_load_block(struct emit_state *state, const struct emit_path *path);
 static void emit_store(struct emit_state *state, const struct emit_path *path, struct emit_value value);
+static void emit_store_picked(struct emit_state *state, const struct emit_path *path, struct emit_value value);
+static struct emit_value emit_element(struct emit_state *state, struct emit_value object, uint32_t index, const struct glsl_type *type);
 static struct emit_value emit_swizzle(struct emit_state *state, struct emit_value value, const unsigned *swizzle, unsigned count);
 static struct emit_value emit_selection(struct emit_state *state, struct glsl_node *node);
 static struct emit_value emit_unary(struct emit_state *state, struct glsl_node *node);
@@ -105,7 +146,13 @@ static struct emit_value emit_assign(struct emit_state *state, struct glsl_node 
 static unsigned emit_assign_operator(unsigned op);
 static struct emit_value emit_ternary(struct emit_state *state, struct glsl_node *node);
 static int emit_is_cheap(const struct glsl_node *node);
+static void emit_chain_below(struct emit_state *state, struct glsl_node *node);
+static int emit_chained(struct emit_state *state, const struct glsl_node *node);
+static int emit_is_path(struct emit_state *state, const struct glsl_node *node);
+static int emit_swizzled_path(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
+static uint32_t emit_inside(struct emit_state *state, struct emit_value index, const struct glsl_type *object, const struct glsl_node *node);
 static struct emit_value emit_call(struct emit_state *state, struct glsl_node *node);
+static struct emit_value emit_sampler_choice(struct emit_state *state, struct glsl_node *node, const struct emit_path *path);
 static struct emit_value emit_constructor(struct emit_state *state, struct glsl_node *node);
 static unsigned emit_scalars(struct emit_state *state, struct emit_value value, uint32_t *ids, unsigned capacity);
 static struct emit_value emit_matrix_resize(struct emit_state *state, struct emit_value value, const struct glsl_type *type);
@@ -145,17 +192,21 @@ glsl_emit(
 {
 	struct emit_state *state;
 	struct glsl_module *module;
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t operands[4U + GLSL_MAX_OPERANDS];
+	uint32_t *entry_operands;
 	uint32_t void_type;
 	uint32_t function_type;
 	uint32_t main_id;
 	uint32_t *code;
+	uint64_t rounds;
 	unsigned index;
 
 	/* The state and the module. */
 	state = glsl_alloc(arena, sizeof(*state));
 	module = glsl_alloc(arena, sizeof(*module));
 	glsl_module_init(module, arena);
+	if (shader->webgl != 0U)
+		module->limited = 1;
 	state->shader = shader;
 	state->module = module;
 	state->uniforms = uniforms;
@@ -163,6 +214,9 @@ glsl_emit(
 	state->members = glsl_alloc(arena, (uniform_count + 1U) * sizeof(*state->members));
 	for (index = 0U; index < uniform_count; index++)
 		state->members[index] = -1;
+
+	/* The variables of the structs' samplers, made where each is first used. */
+	state->leaves = glsl_alloc(arena, (uniform_count + 1U) * sizeof(*state->leaves));
 
 	/*
 	 * The outputs a vertex shader captures (transform feedback); a
@@ -187,6 +241,21 @@ glsl_emit(
 	glsl_words_add(module, &module->body, SPV_OP_FUNCTION, operands, 4U);
 	emit_label(state, glsl_module_id(module));
 
+	/*
+	 * A web page's shader whose loops may run more than GLSL_WEBGL_LOOP_MOST
+	 * rounds counts them, from none.
+	 */
+	shader->loop_counter = 0U;
+	rounds = 0U;
+	if (shader->webgl != 0U)
+		rounds = emit_loop_rounds(arena, shader->main);
+	if (rounds > GLSL_WEBGL_LOOP_MOST) {
+		shader->loop_counter = emit_variable(state, glsl_type_scalar(GLSL_BASE_UINT));
+		operands[0] = shader->loop_counter;
+		operands[1] = glsl_module_constant(module, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_UINT)), 0U);
+		glsl_words_add(module, &module->body, SPV_OP_STORE, operands, 2U);
+	}
+
 	/* The globals the code uses (with the buffer captured outputs go into), then main's body. */
 	emit_globals(state);
 	if (state->capture_count != 0U || state->capture_geometry)
@@ -206,23 +275,25 @@ glsl_emit(
 	/* The function ends. */
 	glsl_words_add(module, &module->body, SPV_OP_FUNCTION_END, NULL, 0U);
 
-	/* The entry point with its interface. */
-	operands[0] = SPV_MODEL_VERTEX;
+	/* The entry point with its interface, however long the interface is. */
+	entry_operands = glsl_alloc(arena, (4U + (size_t)state->interface_count) * sizeof(*entry_operands));
+	entry_operands[0] = SPV_MODEL_VERTEX;
 	if (shader->stage == GLSL_STAGE_FRAGMENT)
-		operands[0] = SPV_MODEL_FRAGMENT;
+		entry_operands[0] = SPV_MODEL_FRAGMENT;
 	if (shader->stage == GLSL_STAGE_GEOMETRY)
-		operands[0] = SPV_MODEL_GEOMETRY;
+		entry_operands[0] = SPV_MODEL_GEOMETRY;
 	if (shader->stage == GLSL_STAGE_COMPUTE)
-		operands[0] = SPV_MODEL_GL_COMPUTE;
+		entry_operands[0] = SPV_MODEL_GL_COMPUTE;
 	if (shader->stage == GLSL_STAGE_TESS_CONTROL)
-		operands[0] = SPV_MODEL_TESS_CONTROL;
+		entry_operands[0] = SPV_MODEL_TESS_CONTROL;
 	if (shader->stage == GLSL_STAGE_TESS_EVALUATION)
-		operands[0] = SPV_MODEL_TESS_EVALUATION;
-	operands[1] = main_id;
-	operands[2] = 0x6e69616dU;
-	operands[3] = 0U;
-	memcpy(operands + 4, state->interface, state->interface_count * sizeof(uint32_t));
-	glsl_words_add(module, &module->entry_points, SPV_OP_ENTRY_POINT, operands, 4U + state->interface_count);
+		entry_operands[0] = SPV_MODEL_TESS_EVALUATION;
+	entry_operands[1] = main_id;
+	entry_operands[2] = 0x6e69616dU;
+	entry_operands[3] = 0U;
+	if (state->interface_count != 0U)
+		memcpy(entry_operands + 4, state->interface, state->interface_count * sizeof(uint32_t));
+	glsl_words_add(module, &module->entry_points, SPV_OP_ENTRY_POINT, entry_operands, 4U + state->interface_count);
 
 	/* A geometry shader's capability, primitives, most vertices and one invocation. */
 	if (shader->stage == GLSL_STAGE_GEOMETRY)
@@ -266,17 +337,20 @@ glsl_emit_type(
 	struct emit_state *state,
 	const struct glsl_type *type)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	uint32_t id;
 	unsigned slot;
 	unsigned index;
+	unsigned members;
+	int has_data;
 
 	/* A type given an id before. */
 	slot = emit_type_slot(state, type);
 	if (state->type_ids[slot] != 0U)
 		return state->type_ids[slot];
 
-	/* The kinds of types. */
+	/* The kinds of types, a struct with any number of members. */
+	operands = glsl_alloc(state->module->arena, ((size_t)type->field_count + 3U) * sizeof(*operands));
 	operands[0] = 0U;
 	switch (type->kind) {
 	case GLSL_KIND_VOID:
@@ -336,10 +410,22 @@ glsl_emit_type(
 		id = glsl_module_declare(state->module, SPV_OP_TYPE_ARRAY, operands, 3U, 0);
 		break;
 	default:
-		/* A struct: its members' types (a struct of its own, as two GLSL structs are two types). */
-		for (index = 0U; index < type->field_count && index + 1U < GLSL_MAX_OPERANDS; index++)
-			operands[index + 1U] = glsl_emit_type(state, type->fields[index].type);
-		id = glsl_module_declare(state->module, SPV_OP_TYPE_STRUCT, operands, type->field_count + 1U, 1);
+		/*
+		 * A struct: the types of its members that have data (a struct of its
+		 * own, as two GLSL structs are two types); its samplers are variables
+		 * of their own.
+		 */
+		members = 0U;
+		for (index = 0U; index < type->field_count; index++) {
+			has_data = glsl_type_has_data(type->fields[index].type);
+			if (!has_data)
+				continue;
+			operands[members + 1U] = glsl_emit_type(state, type->fields[index].type);
+			members++;
+		}
+
+		/* The type of the members kept. */
+		id = glsl_module_declare(state->module, SPV_OP_TYPE_STRUCT, operands, members + 1U, 1);
 		break;
 	}
 
@@ -478,16 +564,15 @@ glsl_emit_op(
 	const uint32_t *operands,
 	unsigned count)
 {
-	uint32_t words[GLSL_MAX_OPERANDS];
+	uint32_t *words;
 	uint32_t id;
 	int contractible;
 
 	/* The result type, the result id, the operands. */
+	words = glsl_alloc(state->module->arena, ((size_t)count + 2U) * sizeof(*words));
 	id = glsl_module_id(state->module);
 	words[0] = result_type;
 	words[1] = id;
-	if (count > GLSL_MAX_OPERANDS - 2U)
-		count = GLSL_MAX_OPERANDS - 2U;
 	memcpy(words + 2, operands, count * sizeof(uint32_t));
 	glsl_words_add(state->module, &state->module->body, opcode, words, count + 2U);
 
@@ -540,70 +625,14 @@ glsl_emit_expression(
 	struct emit_state *state,
 	struct glsl_node *node)
 {
-	struct emit_path path;
 	struct emit_value value;
-	int status;
 
-	/* A constant needs no code. */
-	if (node->constant != NULL) {
-		value = emit_value_of(emit_constant(state, node->constant), node->type);
-		return value;
-	}
+	/* One level deeper while its code is emitted. */
+	emit_enter(state);
+	value = emit_expression_node(state, node);
+	state->depth--;
 
-	/* The kinds of expressions. */
-	switch (node->kind) {
-	case GLSL_N_IDENTIFIER:
-	case GLSL_N_FIELD:
-	case GLSL_N_INDEX:
-		/* A variable, or a part of one, is read through its path; a part of another value is taken from it. */
-		status = emit_path(state, node, &path);
-		if (status == 0) {
-			value = emit_load(state, &path);
-			return value;
-		}
-
-		/* A part of a computed value. */
-		value = emit_selection(state, node);
-		return value;
-	case GLSL_N_CONVERT:
-		value = glsl_emit_expression(state, node->child[0]);
-		value = glsl_emit_convert(state, value, node->type);
-		return value;
-	case GLSL_N_UNARY:
-		value = emit_unary(state, node);
-		return value;
-	case GLSL_N_PREINC:
-	case GLSL_N_PREDEC:
-	case GLSL_N_POSTINC:
-	case GLSL_N_POSTDEC:
-		value = emit_increment(state, node);
-		return value;
-	case GLSL_N_BINARY:
-		value = emit_binary(state, node);
-		return value;
-	case GLSL_N_ASSIGN:
-		value = emit_assign(state, node);
-		return value;
-	case GLSL_N_TERNARY:
-		value = emit_ternary(state, node);
-		return value;
-	case GLSL_N_COMMA:
-		(void)glsl_emit_expression(state, node->child[0]);
-		value = glsl_emit_expression(state, node->child[1]);
-		return value;
-	case GLSL_N_CALL:
-		value = emit_call(state, node);
-		return value;
-	case GLSL_N_LENGTH:
-		/* The length of a run-time array (ws101-p008): the others are constants. */
-		value = emit_array_length(state, node);
-		return value;
-	default:
-		break;
-	}
-
-	/* Nothing else is an expression the checker lets through. */
-	value = emit_value_of(emit_zero(state, node->type), node->type);
+	/* Succeeded: the value. */
 	return value;
 }
 
@@ -874,7 +903,7 @@ emit_layout_type(
 	struct emit_state *state,
 	const struct glsl_type *type)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	const struct glsl_type *field;
 	uint32_t stride;
 	uint32_t id;
@@ -882,6 +911,8 @@ emit_layout_type(
 	unsigned slot;
 	unsigned index;
 	unsigned alignment;
+	unsigned members;
+	int has_data;
 
 	/* Scalars, vectors and matrices are the local types, but bools are uints. */
 	if (type->kind == GLSL_KIND_SCALAR || type->kind == GLSL_KIND_VECTOR || type->kind == GLSL_KIND_MATRIX) {
@@ -897,6 +928,7 @@ emit_layout_type(
 		return state->layout_ids[slot];
 
 	/* An array: its element's layout, its length, its stride. */
+	operands = glsl_alloc(state->module->arena, ((size_t)type->field_count + 3U) * sizeof(*operands));
 	operands[0] = 0U;
 	if (type->kind == GLSL_KIND_ARRAY) {
 		operands[1] = emit_layout_type(state, type->element);
@@ -909,25 +941,42 @@ emit_layout_type(
 		return id;
 	}
 
-	/* A struct: its members' layouts (an array of row-major matrices has a stride of its own). */
-	for (index = 0U; index < type->field_count && index + 1U < GLSL_MAX_OPERANDS; index++) {
+	/* A struct: the layouts of its members with data (an array of row-major matrices has a stride of its own). */
+	members = 0U;
+	for (index = 0U; index < type->field_count; index++) {
 		field = type->fields[index].type;
+		has_data = glsl_type_has_data(field);
+		if (!has_data)
+			continue;
 		if (type->fields[index].row_major && field->kind == GLSL_KIND_ARRAY && field->element->kind == GLSL_KIND_MATRIX) {
-			operands[index + 1U] = emit_layout_row_major_array(state, field);
+			operands[members + 1U] = emit_layout_row_major_array(state, field);
 		} else {
-			operands[index + 1U] = emit_layout_type(state, field);
+			operands[members + 1U] = emit_layout_type(state, field);
 		}
+
+		/* The next member of the type. */
+		members++;
 	}
 
 	/* The struct, a type of its own. */
-	id = glsl_module_declare(state->module, SPV_OP_TYPE_STRUCT, operands, type->field_count + 1U, 1);
+	id = glsl_module_declare(state->module, SPV_OP_TYPE_STRUCT, operands, members + 1U, 1);
 
-	/* Each member's offset, name and matrix layout. */
+	/*
+	 * Each member's offset, name and matrix layout.  The offsets count every
+	 * field, as the link's do.
+	 */
 	offset = 0U;
+	members = 0U;
 	for (index = 0U; index < type->field_count; index++) {
 		alignment = glsl_std140_member_alignment(type->fields[index].type, type->fields[index].row_major);
 		offset = (offset + alignment - 1U) & ~(alignment - 1U);
-		emit_layout_members(state, id, index, type->fields[index].type, offset, type->fields[index].name, type->fields[index].row_major);
+		has_data = glsl_type_has_data(type->fields[index].type);
+		if (has_data) {
+			emit_layout_members(state, id, members, type->fields[index].type, offset, type->fields[index].name, type->fields[index].row_major);
+			members++;
+		}
+
+		/* The next field's place. */
 		offset += glsl_std140_member_size(type->fields[index].type, type->fields[index].row_major);
 	}
 
@@ -1069,7 +1118,7 @@ emit_constant_part(
 	const union glsl_scalar *values,
 	unsigned *at)
 {
-	uint32_t parts[EMIT_MAX_PARTS];
+	uint32_t *parts;
 	uint32_t type_id;
 	uint32_t id;
 	uint64_t wide;
@@ -1104,9 +1153,8 @@ emit_constant_part(
 		count = type->field_count;
 	}
 
-	/* At most the parts the table holds. */
-	if (count > EMIT_MAX_PARTS)
-		count = EMIT_MAX_PARTS;
+	/* Each part. */
+	parts = glsl_alloc(state->module->arena, count * sizeof(*parts));
 	for (index = 0U; index < count; index++) {
 		if (type->kind == GLSL_KIND_STRUCT) {
 			parts[index] = emit_constant_part(state, type->fields[index].type, values, at);
@@ -1177,8 +1225,10 @@ emit_globals(
 		/* Where it lives. */
 		switch (symbol->where) {
 		case GLSL_VAR_UNIFORM:
-			if (state->uniforms[symbol->uniform].sampler != 0U)
-				emit_sampler(state, symbol);
+			if (state->uniforms[symbol->uniform].sampler != 0U) {
+				symbol->id = emit_sampler(state, symbol->uniform);
+				symbol->id_storage = SPV_STORAGE_UNIFORM_CONSTANT;
+			}
 			break;
 		case GLSL_VAR_INPUT:
 		case GLSL_VAR_OUTPUT:
@@ -1218,6 +1268,35 @@ emit_globals(
 
 	/* gl_FragCoord and gl_PointCoord in GL's directions (ws068-p004). */
 	emit_directions(state);
+
+	/* The globals that start from other globals or uniforms, computed now. */
+	emit_initializers(state);
+}
+
+/*
+ * Stores, in declaration order, the values of the used globals whose
+ * initializers are not constant (a web page's 1.00 shader): main's first
+ * statements, after every global, uniform and sampler is declared.
+ */
+static void
+emit_initializers(
+	struct emit_state *state)
+{
+	struct glsl_symbol *symbol;
+	struct emit_value value;
+	uint32_t operands[2];
+
+	/* Each such global the code uses. */
+	for (symbol = state->shader->globals; symbol != NULL; symbol = symbol->next_global) {
+		if (!symbol->used || symbol->where != GLSL_VAR_GLOBAL || symbol->initializer == NULL)
+			continue;
+
+		/* The expression's value stored in the global's variable. */
+		value = glsl_emit_expression(state, symbol->initializer);
+		operands[0] = symbol->id;
+		operands[1] = value.id;
+		glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+	}
 }
 
 /* Loads the hidden uniform gl_ZedFragment (a, b, c, d) from the default block. */
@@ -1340,19 +1419,24 @@ emit_block(
 	struct emit_state *state)
 {
 	struct glsl_symbol *symbol;
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	uint32_t structure;
 	uint32_t value;
 	unsigned count;
 	unsigned index;
+	int has_data;
 
 	/* The uniforms this stage uses, in the link's order, as members. */
+	operands = glsl_alloc(state->module->arena, ((size_t)state->uniform_count + 3U) * sizeof(*operands));
 	count = 0U;
 	for (index = 0U; index < state->uniform_count; index++) {
 		for (symbol = state->shader->globals; symbol != NULL; symbol = symbol->next_global) {
 			if (!symbol->used || symbol->where != GLSL_VAR_UNIFORM || symbol->uniform != index)
 				continue;
-			if (state->uniforms[index].sampler != 0U || count + 1U >= GLSL_MAX_OPERANDS)
+			if (state->uniforms[index].sampler != 0U)
+				continue;
+			has_data = glsl_type_has_data(symbol->type);
+			if (!has_data)
 				continue;
 			state->members[index] = (int)count;
 			operands[count + 1U] = emit_layout_type(state, symbol->type);
@@ -1391,29 +1475,34 @@ emit_block(
 	glsl_module_name(state->module, state->block, "gl_DefaultUniformBlock");
 }
 
-/* Declares a sampler uniform: set 0 at the link's binding, named. */
-static void
+/* Declares a sampler uniform's variable: set 0 at the link's binding, named.  Returns its id. */
+static uint32_t
 emit_sampler(
 	struct emit_state *state,
-	struct glsl_symbol *symbol)
+	unsigned uniform)
 {
+	const struct glsl_link_uniform *sampler;
 	uint32_t operands[3];
 	uint32_t value;
+	uint32_t id;
 
 	/* The UniformConstant variable. */
-	symbol->id = glsl_module_id(state->module);
-	symbol->id_storage = SPV_STORAGE_UNIFORM_CONSTANT;
-	operands[0] = glsl_emit_pointer(state, SPV_STORAGE_UNIFORM_CONSTANT, glsl_emit_type(state, symbol->type));
-	operands[1] = symbol->id;
+	sampler = &state->uniforms[uniform];
+	id = glsl_module_id(state->module);
+	operands[0] = glsl_emit_pointer(state, SPV_STORAGE_UNIFORM_CONSTANT, glsl_emit_type(state, sampler->type));
+	operands[1] = id;
 	operands[2] = SPV_STORAGE_UNIFORM_CONSTANT;
 	glsl_words_add(state->module, &state->module->globals, SPV_OP_VARIABLE, operands, 3U);
 
 	/* Set 0, its binding, its name. */
 	value = 0U;
-	glsl_module_decorate(state->module, symbol->id, SPV_DECORATION_DESCRIPTOR_SET, &value, 1U);
-	value = state->uniforms[symbol->uniform].binding;
-	glsl_module_decorate(state->module, symbol->id, SPV_DECORATION_BINDING, &value, 1U);
-	glsl_module_name(state->module, symbol->id, symbol->name);
+	glsl_module_decorate(state->module, id, SPV_DECORATION_DESCRIPTOR_SET, &value, 1U);
+	value = sampler->binding;
+	glsl_module_decorate(state->module, id, SPV_DECORATION_BINDING, &value, 1U);
+	glsl_module_name(state->module, id, sampler->name);
+
+	/* Succeeded: the variable. */
+	return id;
 }
 
 /*
@@ -1517,6 +1606,8 @@ emit_interface(
 	struct glsl_symbol *symbol)
 {
 	uint32_t operands[3];
+	uint32_t *grown;
+	unsigned capacity;
 	unsigned storage;
 
 	/* The variable. */
@@ -1532,10 +1623,22 @@ emit_interface(
 
 	/* Its decorations, and its place in the entry point's interface. */
 	emit_interface_decorations(state, symbol, symbol->id);
-	if (state->interface_count < 64U) {
-		state->interface[state->interface_count] = symbol->id;
-		state->interface_count++;
+
+	/* A full list doubles (the old one stays in the arena unused). */
+	if (state->interface_count == state->interface_capacity) {
+		capacity = state->interface_capacity * 2U;
+		if (capacity < EMIT_FIRST_INTERFACE)
+			capacity = EMIT_FIRST_INTERFACE;
+		grown = glsl_alloc(state->module->arena, capacity * sizeof(*grown));
+		if (state->interface_count != 0U)
+			memcpy(grown, state->interface, state->interface_count * sizeof(*grown));
+		state->interface = grown;
+		state->interface_capacity = capacity;
 	}
+
+	/* Its place. */
+	state->interface[state->interface_count] = symbol->id;
+	state->interface_count++;
 }
 
 /* Decorates an input or output: its built-in, or its location, name and interpolation. */
@@ -1546,6 +1649,7 @@ emit_interface_decorations(
 	uint32_t variable)
 {
 	uint32_t value;
+	unsigned invariant;
 
 	/* The built-ins (gl_FragColor and gl_FragData are colour output 0). */
 	value = 0xffffffffU;
@@ -1643,10 +1747,15 @@ emit_interface_decorations(
 	if (symbol->builtin == GLSL_BUILTIN_SAMPLE_ID || symbol->builtin == GLSL_BUILTIN_SAMPLE_MASK_IN)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_FLAT, NULL, 0U);
 
+	/* A web page's fragment shader may call an input invariant, which the link compares and the module need not say. */
+	invariant = symbol->invariant;
+	if (state->shader->webgl != 0U && symbol->where == GLSL_VAR_INPUT)
+		invariant = 0U;
+
 	/* A built-in has no location, only its built-in and invariance (the levels are one per patch). */
 	if (value != 0xffffffffU) {
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_BUILT_IN, &value, 1U);
-		if (symbol->invariant)
+		if (invariant)
 			glsl_module_decorate(state->module, variable, SPV_DECORATION_INVARIANT, NULL, 0U);
 		if (symbol->builtin == GLSL_BUILTIN_TESS_LEVEL_OUTER || symbol->builtin == GLSL_BUILTIN_TESS_LEVEL_INNER)
 			glsl_module_decorate(state->module, variable, SPV_DECORATION_PATCH, NULL, 0U);
@@ -1693,7 +1802,7 @@ emit_interface_decorations(
 	/* Centroid and invariance. */
 	if (symbol->centroid)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_CENTROID, NULL, 0U);
-	if (symbol->invariant)
+	if (invariant)
 		glsl_module_decorate(state->module, variable, SPV_DECORATION_INVARIANT, NULL, 0U);
 }
 
@@ -1944,9 +2053,115 @@ emit_statements(
 	}
 }
 
-/* Emits a statement. */
+/* Emits an expression of each kind and returns its value. */
+static struct emit_value
+emit_expression_node(
+	struct emit_state *state,
+	struct glsl_node *node)
+{
+	struct emit_path path;
+	struct emit_value value;
+	int status;
+
+	/* The value of a chain's node emitted before the node above it (emit_chain_below). */
+	if (state->prepared_node == node) {
+		state->prepared_node = NULL;
+		return state->prepared_value;
+	}
+
+	/* A web page's long chain is emitted from its deepest node up. */
+	if (state->shader->webgl != 0U)
+		emit_chain_below(state, node);
+
+	/* A constant needs no code. */
+	if (node->constant != NULL) {
+		value = emit_value_of(emit_constant(state, node->constant), node->type);
+		return value;
+	}
+
+	/* The kinds of expressions. */
+	switch (node->kind) {
+	case GLSL_N_IDENTIFIER:
+	case GLSL_N_FIELD:
+	case GLSL_N_INDEX:
+		/* A variable, or a part of one, is read through its path; a part of another value is taken from it. */
+		status = emit_path(state, node, &path);
+		if (status == 0) {
+			value = emit_load(state, &path);
+			return value;
+		}
+
+		/* A part of a computed value. */
+		value = emit_selection(state, node);
+		return value;
+	case GLSL_N_CONVERT:
+		value = glsl_emit_expression(state, node->child[0]);
+		value = glsl_emit_convert(state, value, node->type);
+		return value;
+	case GLSL_N_UNARY:
+		value = emit_unary(state, node);
+		return value;
+	case GLSL_N_PREINC:
+	case GLSL_N_PREDEC:
+	case GLSL_N_POSTINC:
+	case GLSL_N_POSTDEC:
+		value = emit_increment(state, node);
+		return value;
+	case GLSL_N_BINARY:
+		value = emit_binary(state, node);
+		return value;
+	case GLSL_N_ASSIGN:
+		value = emit_assign(state, node);
+		return value;
+	case GLSL_N_TERNARY:
+		value = emit_ternary(state, node);
+		return value;
+	case GLSL_N_COMMA:
+		(void)glsl_emit_expression(state, node->child[0]);
+		value = glsl_emit_expression(state, node->child[1]);
+		return value;
+	case GLSL_N_CALL:
+		value = emit_call(state, node);
+		return value;
+	case GLSL_N_LENGTH:
+		/* The length of a run-time array: the others are constants. */
+		value = emit_array_length(state, node);
+		return value;
+	default:
+		break;
+	}
+
+	/* Nothing else is an expression the checker lets through. */
+	value = emit_value_of(emit_zero(state, node->type), node->type);
+	return value;
+}
+
+/* Refuses a web page's shader whose expressions and statements nest too deep once inlined: they are emitted by calls. */
+static void
+emit_enter(
+	struct emit_state *state)
+{
+	/* One level more. */
+	state->depth++;
+	if (state->shader->webgl != 0U && state->depth > GLSL_WEBGL_EMIT_DEPTH)
+		glsl_give_up(state->module->arena, "the shader nests too deeply once its functions are inlined");
+}
+
+/* Emits a statement, one level deeper. */
 static void
 emit_statement(
+	struct emit_state *state,
+	struct glsl_node *node)
+{
+	/* The level while its code is emitted. */
+	emit_enter(state);
+	emit_statement_node(state, node);
+	state->depth--;
+}
+
+/* Emits a statement of each kind. */
+static void
+emit_statement_node(
 	struct emit_state *state,
 	struct glsl_node *node)
 {
@@ -1979,8 +2194,7 @@ emit_statement(
 		emit_branch(state, state->targets[state->target_count - 1U].merge);
 		break;
 	case GLSL_N_CONTINUE:
-		/* The innermost loop's continue block (the checker allows no switch in between). */
-		emit_branch(state, state->targets[state->target_count - 1U].continue_label);
+		emit_continue(state);
 		break;
 	case GLSL_N_DISCARD:
 		glsl_words_add(state->module, &state->module->body, SPV_OP_KILL, NULL, 0U);
@@ -2026,68 +2240,110 @@ emit_declaration(
 	}
 }
 
-/* Emits if and else as a structured selection (a constant condition emits only its branch). */
+/*
+ * Emits if and else as structured selections (a constant condition emits
+ * only its branch), an else-if chain link by link in one loop.
+ */
 static void
 emit_if(
 	struct emit_state *state,
 	struct glsl_node *node)
 {
 	struct emit_value condition;
+	struct emit_branch_end *ends;
+	struct glsl_node *link;
+	struct glsl_node *taken;
 	uint32_t then_label;
 	uint32_t else_label;
 	uint32_t merge;
-	int then_ended;
+	unsigned links;
+	unsigned count;
 	int else_ended;
 
-	/* A constant condition picks its branch now. */
-	if (node->child[0]->constant != NULL) {
-		if (node->child[0]->constant->values[0].u != 0U) {
-			emit_statement(state, node->child[1]);
-		} else if (node->child[2] != NULL) {
-			emit_statement(state, node->child[2]);
+	/* The links of the else-if chain, each of which keeps its merge until the chain is done. */
+	links = 1U;
+	for (link = node; link->child[2] != NULL && link->child[2]->kind == GLSL_N_IF; link = link->child[2])
+		links++;
+	ends = glsl_alloc(state->module->arena, links * sizeof(*ends));
+
+	/* Each link in turn, its else branch the next one. */
+	count = 0U;
+	link = node;
+	for (;;) {
+		/* A constant condition picks its branch now. */
+		if (link->child[0]->constant != NULL) {
+			taken = link->child[2];
+			if (link->child[0]->constant->values[0].u != 0U)
+				taken = link->child[1];
+
+			/* The branch not taken emits nothing. */
+			if (taken == NULL)
+				break;
+			if (taken == link->child[2] && taken->kind == GLSL_N_IF) {
+				link = taken;
+				continue;
+			}
+
+			emit_statement(state, taken);
+			break;
 		}
 
-		/* The branch not taken emits nothing. */
-		return;
-	}
+		/* The condition and the labels. */
+		condition = glsl_emit_expression(state, link->child[0]);
+		then_label = glsl_module_id(state->module);
+		merge = glsl_module_id(state->module);
+		else_label = merge;
+		if (link->child[2] != NULL)
+			else_label = glsl_module_id(state->module);
+		emit_selection_merge(state, merge);
+		emit_conditional(state, condition.id, then_label, else_label);
 
-	/* The condition and the labels. */
-	condition = glsl_emit_expression(state, node->child[0]);
-	then_label = glsl_module_id(state->module);
-	merge = glsl_module_id(state->module);
-	else_label = merge;
-	if (node->child[2] != NULL)
-		else_label = glsl_module_id(state->module);
-	emit_selection_merge(state, merge);
-	emit_conditional(state, condition.id, then_label, else_label);
-
-	/* The then branch. */
-	emit_label(state, then_label);
-	emit_statement(state, node->child[1]);
-	then_ended = state->terminated;
-	emit_branch(state, merge);
-
-	/* The else branch. */
-	else_ended = 0;
-	if (node->child[2] != NULL) {
-		emit_label(state, else_label);
-		emit_statement(state, node->child[2]);
-		else_ended = state->terminated;
+		/* The then branch. */
+		emit_label(state, then_label);
+		emit_statement(state, link->child[1]);
+		ends[count].merge = merge;
+		ends[count].then_ended = state->terminated;
+		ends[count].has_else = link->child[2] != NULL;
+		count++;
 		emit_branch(state, merge);
+
+		/* The else branch: the next link, or the chain's last statement. */
+		if (link->child[2] == NULL)
+			break;
+		emit_label(state, else_label);
+		if (link->child[2]->kind != GLSL_N_IF) {
+			emit_statement(state, link->child[2]);
+			break;
+		}
+
+		link = link->child[2];
 	}
 
-	/* The merge block, which nothing reaches when both branches left the construct. */
-	emit_label(state, merge);
-	if (then_ended && else_ended) {
-		glsl_words_add(state->module, &state->module->body, SPV_OP_UNREACHABLE, &merge, 0U);
-		state->terminated = 1;
+	/* Each link closed from the last: its else branch ends, then its merge block. */
+	while (count > 0U) {
+		count--;
+		merge = ends[count].merge;
+		else_ended = 0;
+		if (ends[count].has_else) {
+			else_ended = state->terminated;
+			emit_branch(state, merge);
+		}
+
+		/* The merge block, which nothing reaches when both branches left the construct. */
+		emit_label(state, merge);
+		if (ends[count].then_ended && else_ended) {
+			glsl_words_add(state->module, &state->module->body, SPV_OP_UNREACHABLE, &merge, 0U);
+			state->terminated = 1;
+		}
 	}
 }
 
 /*
  * Emits for, while and do-while as a structured loop: a header, a block
  * that tests the condition, the body, the continue block (the increment,
- * or do-while's condition) and the merge block.
+ * or do-while's condition) and the merge block.  In a shader that counts
+ * its rounds, the block before the body (do-while's too) also counts one
+ * and leaves the loop past the limit.
  */
 static void
 emit_loop(
@@ -2102,6 +2358,8 @@ emit_loop(
 	uint32_t body_label;
 	uint32_t continue_label;
 	uint32_t merge;
+	uint32_t within;
+	uint32_t operands[2];
 
 	/* A for loop's init comes first. */
 	condition_node = NULL;
@@ -2128,14 +2386,28 @@ emit_loop(
 	emit_label(state, header);
 	emit_loop_merge(state, merge, continue_label);
 
-	/* The condition of for and while, tested before the body; do-while goes to the body first. */
-	if (node->kind == GLSL_N_DO) {
+	/*
+	 * The condition of for and while, tested before the body; do-while goes
+	 * to the body first.  A counted round comes after the condition, whose
+	 * side effects happen as they would.
+	 */
+	if (node->kind == GLSL_N_DO && state->shader->loop_counter == 0U) {
 		emit_branch(state, body_label);
 	} else {
 		emit_branch(state, check);
 		emit_label(state, check);
-		if (condition_node != NULL) {
+		condition.id = 0U;
+		if (condition_node != NULL)
 			condition = glsl_emit_expression(state, condition_node);
+		if (state->shader->loop_counter != 0U) {
+			within = emit_round(state);
+			if (condition.id != 0U) {
+				operands[0] = condition.id;
+				operands[1] = within;
+				within = glsl_emit_op(state, SPV_OP_LOGICAL_AND, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+			}
+			emit_conditional(state, within, body_label, merge);
+		} else if (condition.id != 0U) {
 			emit_conditional(state, condition.id, body_label, merge);
 		} else {
 			emit_branch(state, body_label);
@@ -2165,10 +2437,148 @@ emit_loop(
 	emit_returned_check(state);
 }
 
+/* Counts one round of the shader's loops; returns whether they are still within GLSL_WEBGL_LOOP_MOST. */
+static uint32_t
+emit_round(
+	struct emit_state *state)
+{
+	uint32_t operands[2];
+	uint32_t type;
+	uint32_t count;
+	uint32_t within;
+
+	/* One more than the count so far. */
+	type = glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_UINT));
+	count = glsl_emit_op(state, SPV_OP_LOAD, type, &state->shader->loop_counter, 1U);
+	operands[0] = count;
+	operands[1] = glsl_module_constant(state->module, type, 1U);
+	count = glsl_emit_op(state, SPV_OP_I_ADD, type, operands, 2U);
+	operands[0] = state->shader->loop_counter;
+	operands[1] = count;
+	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+
+	/* Compared with the most there may be. */
+	operands[0] = count;
+	operands[1] = glsl_module_constant(state->module, type, GLSL_WEBGL_LOOP_MOST);
+	within = glsl_emit_op(state, SPV_OP_U_LESS_THAN_EQUAL, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+
+	/* Succeeded: whether the round may run. */
+	return within;
+}
+
+/*
+ * Returns the rounds of every loop one run of a function makes, the
+ * functions it calls followed: each loop's rounds times those around it.
+ * It stops above GLSL_WEBGL_LOOP_MOST.  Expressions may be long chains, so
+ * the walk keeps its own stack; it goes down by calls only into a function
+ * called, whose depth a web page's shader bounds.
+ */
+static uint64_t
+emit_loop_rounds(
+	struct glsl_arena *arena,
+	struct glsl_function *function)
+{
+	struct emit_counting counting;
+	const struct glsl_node *node;
+	const struct glsl_node *child;
+	uint64_t total;
+	uint64_t times;
+	uint64_t inner[4];
+	uint64_t rounds;
+	unsigned index;
+
+	/* A function called again is counted once. */
+	if (function->rounds_counted)
+		return function->rounds;
+
+	/* The body, run once. */
+	memset(&counting, 0, sizeof(counting));
+	emit_count_push(arena, &counting, function->body, 1U);
+	total = 0U;
+	while (counting.count > 0U && total <= GLSL_WEBGL_LOOP_MOST) {
+		counting.count--;
+		node = counting.nodes[counting.count];
+		times = counting.times[counting.count];
+
+		/* A node's children run as often as it does, but for a loop's. */
+		for (index = 0U; index < 4U; index++)
+			inner[index] = times;
+
+		/* A loop adds its rounds; its condition runs once more than its body. */
+		if (node->kind == GLSL_N_FOR || node->kind == GLSL_N_WHILE || node->kind == GLSL_N_DO) {
+			rounds = times * (uint64_t)node->rounds;
+			if (rounds > GLSL_WEBGL_LOOP_MOST)
+				rounds = GLSL_WEBGL_LOOP_MOST + 1U;
+			total += rounds;
+			for (index = 0U; index < 4U; index++)
+				inner[index] = rounds;
+			if (node->kind == GLSL_N_FOR) {
+				inner[0] = times;
+				inner[1] = rounds + times;
+			} else if (node->kind == GLSL_N_WHILE) {
+				inner[0] = rounds + times;
+			}
+		} else if (node->kind == GLSL_N_CALL && node->function != NULL && (node->flags & GLSL_NODE_CONSTRUCTOR) == 0U) {
+			/* A call adds the callee's, as often as it is made. */
+			total += times * emit_loop_rounds(arena, node->function);
+		}
+
+		/* The nodes under it, with the lists they head. */
+		for (index = 0U; index < 4U; index++) {
+			for (child = node->child[index]; child != NULL; child = child->next)
+				emit_count_push(arena, &counting, child, inner[index]);
+		}
+	}
+
+	/* The count, kept for the next call of the function. */
+	if (total > GLSL_WEBGL_LOOP_MOST)
+		total = GLSL_WEBGL_LOOP_MOST + 1U;
+	function->rounds = total;
+	function->rounds_counted = 1U;
+
+	/* Succeeded: the rounds. */
+	return total;
+}
+
+/* Puts a node, and how often it runs, on a count's stack, which grows when it is full. */
+static void
+emit_count_push(
+	struct glsl_arena *arena,
+	struct emit_counting *counting,
+	const struct glsl_node *node,
+	uint64_t times)
+{
+	const struct glsl_node **nodes;
+	uint64_t *grown;
+	unsigned capacity;
+
+	/* A larger stack in the arena; the arena does not return on failure. */
+	if (counting->count == counting->capacity) {
+		capacity = counting->capacity * 2U;
+		if (capacity < EMIT_FIRST_COUNTED)
+			capacity = EMIT_FIRST_COUNTED;
+		nodes = glsl_alloc(arena, (size_t)capacity * sizeof(*nodes));
+		grown = glsl_alloc(arena, (size_t)capacity * sizeof(*grown));
+		if (counting->count != 0U) {
+			memcpy(nodes, counting->nodes, (size_t)counting->count * sizeof(*nodes));
+			memcpy(grown, counting->times, (size_t)counting->count * sizeof(*grown));
+		}
+		counting->nodes = nodes;
+		counting->times = grown;
+		counting->capacity = capacity;
+	}
+
+	/* The node on top. */
+	counting->nodes[counting->count] = node;
+	counting->times[counting->count] = times;
+	counting->count++;
+}
+
 /*
  * Emits a switch as a loop that runs once: each group of labels guards
  * its statements with "fallen through or matched", and break leaves the
- * loop (no OpSwitch, which i915's compiler lacks).
+ * loop (no OpSwitch, which i915's compiler lacks).  A continue inside it
+ * leaves it too, with a flag set that is tested after it.
  */
 static void
 emit_switch(
@@ -2185,6 +2595,7 @@ emit_switch(
 	uint32_t continue_label;
 	uint32_t merge;
 	uint32_t fallen;
+	uint32_t continued;
 	uint32_t matched_any;
 	uint32_t condition;
 	uint32_t run;
@@ -2198,6 +2609,14 @@ emit_switch(
 	operands[0] = fallen;
 	operands[1] = glsl_module_bool(state->module, glsl_emit_type(state, bool_type), 0);
 	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+
+	/* The flag that a continue left the switch, cleared each time the switch runs. */
+	continued = 0U;
+	if ((node->flags & GLSL_NODE_CONTINUED) != 0U) {
+		continued = emit_variable(state, bool_type);
+		operands[0] = continued;
+		glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+	}
 
 	/* Whether any case label matches (the default runs otherwise). */
 	matched_any = glsl_module_bool(state->module, glsl_emit_type(state, bool_type), 0);
@@ -2222,7 +2641,7 @@ emit_switch(
 	emit_loop_merge(state, merge, continue_label);
 	emit_branch(state, body_label);
 	emit_label(state, body_label);
-	emit_push_target(state, EMIT_TARGET_SWITCH, merge, continue_label);
+	emit_push_target(state, EMIT_TARGET_SWITCH, merge, continued);
 
 	/* Each group: its labels, then its statements up to the next label. */
 	statement = node->child[1]->child[0];
@@ -2266,9 +2685,10 @@ emit_switch(
 	emit_label(state, continue_label);
 	emit_branch(state, header);
 
-	/* The merge block; an inlined function that returned inside the switch goes on out. */
+	/* The merge block; an inlined function that returned inside the switch goes on out, and so does a continue. */
 	emit_label(state, merge);
 	emit_returned_check(state);
+	emit_continued_check(state, continued);
 }
 
 /* Returns the condition one label adds: the selector equals the case, or (default) nothing matched; or fallen through. */
@@ -2873,7 +3293,11 @@ emit_capture_value(
 	(*offset)++;
 }
 
-/* Pushes a break target (a loop, a switch, or an inlined function's once-loop). */
+/*
+ * Pushes a break target (a loop, a switch, or an inlined function's
+ * once-loop).  For a switch, continue_label is the flag a continue inside
+ * it sets instead of a block (0 without one).
+ */
 static void
 emit_push_target(
 	struct emit_state *state,
@@ -2882,20 +3306,28 @@ emit_push_target(
 	uint32_t continue_label)
 {
 	struct emit_target *target;
+	struct emit_target *grown;
+	unsigned capacity;
 
-	/* The target on top (the checker limits the nesting to 64). */
-	if (state->target_count == 64U)
-		return;
+	/* A full stack doubles: inlined functions nest deeper than one function's statements. */
+	if (state->target_count == state->target_capacity) {
+		capacity = state->target_capacity * 2U;
+		if (capacity < EMIT_FIRST_TARGETS)
+			capacity = EMIT_FIRST_TARGETS;
+		grown = glsl_alloc(state->module->arena, capacity * sizeof(*grown));
+		if (state->target_count != 0U)
+			memcpy(grown, state->targets, state->target_count * sizeof(*grown));
+		state->targets = grown;
+		state->target_capacity = capacity;
+	}
+
+	/* The target on top. */
 	target = &state->targets[state->target_count];
 	state->target_count++;
 	target->kind = kind;
 	target->merge = merge;
 	target->continue_label = continue_label;
 	target->frame = state->frame;
-
-	/* A continue inside a switch goes to the loop around it (never used: the checker refuses it). */
-	if (kind == EMIT_TARGET_SWITCH && state->target_count > 1U)
-		target->continue_label = state->targets[state->target_count - 2U].continue_label;
 }
 
 /* Pops the innermost break target. */
@@ -2906,6 +3338,53 @@ emit_pop_target(
 	/* The one below becomes the innermost. */
 	if (state->target_count > 0U)
 		state->target_count--;
+}
+
+/* Emits a continue: to the innermost loop's continue block, or out of the switch it is in with that switch's flag set. */
+static void
+emit_continue(
+	struct emit_state *state)
+{
+	struct emit_target *target;
+	uint32_t operands[2];
+
+	/* A loop's continue block is reached directly. */
+	target = &state->targets[state->target_count - 1U];
+	if (target->kind != EMIT_TARGET_SWITCH) {
+		emit_branch(state, target->continue_label);
+		return;
+	}
+
+	/* A switch is left first; what follows it goes on to the loop. */
+	operands[0] = target->continue_label;
+	operands[1] = glsl_module_bool(state->module, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), 1);
+	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+	emit_branch(state, target->merge);
+}
+
+/* After a switch: when a continue left it (its flag, 0 without one, is set), continues the loop around it. */
+static void
+emit_continued_check(
+	struct emit_state *state,
+	uint32_t continued)
+{
+	uint32_t condition;
+	uint32_t leave;
+	uint32_t stay;
+
+	/* Only for a switch with a continue inside it. */
+	if (continued == 0U)
+		return;
+
+	/* if (continued) continue. */
+	condition = glsl_emit_op(state, SPV_OP_LOAD, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), &continued, 1U);
+	leave = glsl_module_id(state->module);
+	stay = glsl_module_id(state->module);
+	emit_selection_merge(state, stay);
+	emit_conditional(state, condition, leave, stay);
+	emit_label(state, leave);
+	emit_continue(state);
+	emit_label(state, stay);
 }
 
 /*
@@ -2943,9 +3422,183 @@ emit_returned_check(
 }
 
 /*
+ * Emits the nodes under a node that evaluate their first operand first --
+ * a sum, a comma, a row of selections of a computed value -- from the
+ * deepest up, each value taken by the node above, so that a chain as long
+ * as a web page may write takes no deeper calls.
+ */
+static void
+emit_chain_below(
+	struct emit_state *state,
+	struct glsl_node *node)
+{
+	struct glsl_node **chain;
+	struct glsl_node *child;
+	struct emit_value value;
+	unsigned count;
+	unsigned index;
+	int chained;
+
+	/* Only a node that evaluates its first operand first has a chain below. */
+	chained = emit_chained(state, node);
+	if (!chained)
+		return;
+
+	/* The chain's length, up to a node already emitted. */
+	count = 0U;
+	for (child = node->child[0]; child != state->prepared_node; child = child->child[0]) {
+		chained = emit_chained(state, child);
+		if (!chained)
+			break;
+		count++;
+	}
+
+	/* Nothing to prepare. */
+	if (count == 0U)
+		return;
+
+	/* The chain's nodes, from the top. */
+	chain = glsl_alloc(state->module->arena, count * sizeof(*chain));
+	child = node->child[0];
+	for (index = 0U; index < count; index++) {
+		chain[index] = child;
+		child = child->child[0];
+	}
+
+	/* Each emitted from the bottom, its value left for the node above. */
+	for (index = count; index > 0U; index--) {
+		value = glsl_emit_expression(state, chain[index - 1U]);
+		state->prepared_node = chain[index - 1U];
+		state->prepared_value = value;
+	}
+}
+
+/*
+ * Reports whether emitting a node starts by emitting its first operand: the
+ * operators, and a selection or a subscript of a computed value.
+ */
+static int
+emit_chained(
+	struct emit_state *state,
+	const struct glsl_node *node)
+{
+	int path;
+
+	/* A constant emits no operand. */
+	if (node->constant != NULL)
+		return 0;
+
+	/* The kinds that build on their first operand. */
+	switch (node->kind) {
+	case GLSL_N_BINARY:
+	case GLSL_N_COMMA:
+	case GLSL_N_CONVERT:
+		return 1;
+	case GLSL_N_FIELD:
+	case GLSL_N_INDEX:
+		/* A path is read from memory, not from its operand's value. */
+		path = emit_is_path(state, node);
+		return !path;
+	default:
+		break;
+	}
+
+	/* Anything else is emitted by its own call. */
+	return 0;
+}
+
+/*
+ * Reports whether emit_path reaches a node's memory: a variable, at most 16
+ * members and elements of it, then swizzles and a subscript of the last
+ * swizzle.  Nothing is emitted.
+ */
+static int
+emit_is_path(
+	struct emit_state *state,
+	const struct glsl_node *node)
+{
+	const struct glsl_symbol *symbol;
+	unsigned steps;
+
+	/* A component of a swizzle (v.zyx[i]) is picked from it: the swizzle is judged. */
+	if (node->kind == GLSL_N_INDEX &&
+	    node->child[0]->kind == GLSL_N_FIELD &&
+	    (node->child[0]->flags & GLSL_NODE_SWIZZLE) != 0U)
+		node = node->child[0];
+
+	/* The swizzles at the end. */
+	while (node->kind == GLSL_N_FIELD && (node->flags & GLSL_NODE_SWIZZLE) != 0U)
+		node = node->child[0];
+
+	/* The members and elements; a swizzle under one is not a path. */
+	steps = 0U;
+	while (node->kind == GLSL_N_FIELD || node->kind == GLSL_N_INDEX) {
+		if (node->kind == GLSL_N_FIELD && (node->flags & GLSL_NODE_SWIZZLE) != 0U)
+			return 0;
+		steps++;
+		node = node->child[0];
+	}
+
+	/* The variable. */
+	if (node->kind != GLSL_N_IDENTIFIER)
+		return 0;
+	symbol = node->symbol;
+	if (symbol == NULL || symbol->where == GLSL_VAR_CONST)
+		return 0;
+
+	/* A member of a block without an instance name takes one step of its own. */
+	if (symbol->where == GLSL_VAR_BUFFER_MEMBER || symbol->where == GLSL_VAR_BLOCK_MEMBER)
+		steps++;
+	if (symbol->where == GLSL_VAR_UNIFORM && state->uniforms[symbol->uniform].sampler == 0U)
+		steps++;
+
+	/* The most an access chain of a path holds. */
+	if (steps > 16U)
+		return 0;
+
+	/* Succeeded: a path. */
+	return 1;
+}
+
+/*
+ * The path of a swizzle of a swizzle (v.zyx.x): the object's path, with the
+ * components the swizzles pick in turn.
+ */
+static int
+emit_swizzled_path(
+	struct emit_state *state,
+	struct glsl_node *node,
+	struct emit_path *path)
+{
+	struct glsl_node *inner;
+	unsigned components[4];
+	unsigned index;
+	int status;
+
+	/* Each swizzle below picks from the one under it. */
+	memcpy(components, node->swizzle, sizeof(components));
+	for (inner = node->child[0]; inner->kind == GLSL_N_FIELD && (inner->flags & GLSL_NODE_SWIZZLE) != 0U; inner = inner->child[0]) {
+		for (index = 0U; index < node->swizzle_count; index++)
+			components[index] = inner->swizzle[components[index]];
+	}
+
+	/* The object's own path. */
+	status = emit_path(state, inner, path);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the object's path, swizzled once. */
+	memcpy(path->swizzle, components, sizeof(path->swizzle));
+	path->swizzle_count = node->swizzle_count;
+	path->vector = path->type;
+	path->type = node->type;
+	return 0;
+}
+
+/*
  * Builds the path of an expression that names a variable or a part of
- * one: the variable, an access chain and a swizzle.  Returns -1 for any
- * other expression (a value computed, or a constant).
+ * one: the variable, an access chain, a swizzle and a component of it.
+ * Returns -1 for any other expression (a value computed, or a constant).
  */
 static int
 emit_path(
@@ -2956,6 +3609,31 @@ emit_path(
 	struct glsl_symbol *symbol;
 	struct emit_value index;
 	int status;
+	int is_path;
+	int swizzled;
+	int extends;
+	int computed;
+	unsigned leaves;
+	unsigned units;
+	uint32_t inside;
+
+	/*
+	 * A path is known before anything of it is evaluated, so that no
+	 * subscript runs twice, and swizzles of swizzles are joined into one.
+	 */
+	if (node->kind == GLSL_N_FIELD || node->kind == GLSL_N_INDEX) {
+		is_path = emit_is_path(state, node);
+		if (!is_path)
+			return -1;
+		swizzled = node->kind == GLSL_N_FIELD &&
+			   (node->flags & GLSL_NODE_SWIZZLE) != 0U &&
+			   node->child[0]->kind == GLSL_N_FIELD &&
+			   (node->child[0]->flags & GLSL_NODE_SWIZZLE) != 0U;
+		if (swizzled) {
+			status = emit_swizzled_path(state, node, path);
+			return status;
+		}
+	}
 
 	/* A variable. */
 	if (node->kind == GLSL_N_IDENTIFIER) {
@@ -3006,14 +3684,55 @@ emit_path(
 			path->base = state->block;
 			path->storage = SPV_STORAGE_UNIFORM;
 			path->block = EMIT_LAYOUT_STD140;
+			path->leaf = state->uniforms[symbol->uniform].first_leaf;
+
+			/* A struct of samplers only is no member of the block: the path has no chain into it. */
+			if (state->members[symbol->uniform] < 0)
+				return 0;
+
+			/* The chain to its member of the block. */
 			path->indices[0] = glsl_emit_int(state, state->members[symbol->uniform]);
 			path->index_count = 1U;
 			return 0;
 		}
 
-		/* Anything else is its own variable. */
+		/*
+		 * A sampler parameter given by computed subscripts of arrays of
+		 * structs: the offsets they can name, and its element of a member
+		 * array when it has one.
+		 */
+		units = glsl_type_sampler_units(symbol->type);
+		if (symbol->offset_count != 0U && units != 0U) {
+			path->storage = SPV_STORAGE_UNIFORM_CONSTANT;
+			path->leaf = symbol->leaf;
+			path->offsets = symbol->offsets;
+			path->offset_count = symbol->offset_count;
+			path->offset_choice = symbol->offset_choice;
+			if (symbol->sampler_index != 0U) {
+				path->indices[0] = symbol->sampler_index;
+				path->index_count = 1U;
+				path->samplers = symbol->sampler_count;
+			}
+			return 0;
+		}
+
+		/* A sampler parameter given an element of an array at a computed subscript: that element of the array. */
+		if (symbol->sampler_count != 0U) {
+			path->base = symbol->id;
+			path->storage = symbol->id_storage;
+			path->indices[0] = symbol->sampler_index;
+			path->index_count = 1U;
+			path->samplers = symbol->sampler_count;
+			return 0;
+		}
+
+		/* Anything else is its own variable (a struct parameter may hold samplers too). */
 		path->base = symbol->id;
 		path->storage = symbol->id_storage;
+		path->leaf = symbol->leaf;
+		path->offsets = symbol->offsets;
+		path->offset_count = symbol->offset_count;
+		path->offset_choice = symbol->offset_choice;
 		return 0;
 	}
 
@@ -3032,31 +3751,389 @@ emit_path(
 			return 0;
 		}
 
-		/* A struct member extends the chain. */
-		if (path->index_count == 16U)
-			return -1;
-		path->indices[path->index_count] = glsl_emit_int(state, (int32_t)node->field);
-		path->index_count++;
-		path->type = node->type;
-		return 0;
+		/* A struct member extends the chain, or names a sampler of the struct. */
+		status = emit_path_member(state, node, path);
+		return status;
 	}
 
-	/* An element of a path. */
+	/* An element of a path, or a component of its swizzle. */
 	if (node->kind == GLSL_N_INDEX) {
 		status = emit_path(state, node->child[0], path);
-		if (status != 0 || path->swizzle_count != 0U || path->index_count == 16U)
+		if (status != 0 || path->picked != 0U)
 			return -1;
 
-		/* The index, constant or computed. */
+		/* A component of the swizzle ends the path. */
+		if (path->swizzle_count != 0U) {
+			emit_path_component(state, node, path);
+			return 0;
+		}
+
+		/*
+		 * An element of a member array of samplers whose struct computed
+		 * subscripts chose: the chain is the subscript alone.
+		 */
+		units = glsl_type_sampler_units(node->child[0]->type);
+		if (path->offset_count != 0U && units != 0U) {
+			index = glsl_emit_expression(state, node->child[1]);
+			path->indices[0] = emit_inside(state, index, node->child[0]->type, node->child[1]);
+			path->index_count = 1U;
+			path->samplers = emit_sampler_count(state, node);
+			path->type = node->type;
+			return 0;
+		}
+
+		/* The chain goes one level further, unless the element of an array of structs has no data. */
+		extends = 1;
+		if (path->leaf != 0U)
+			extends = glsl_type_has_data(node->type);
+		if (extends && path->index_count == EMIT_PATH_LEVELS)
+			return -1;
+
+		/* The index, constant or computed, evaluated once. */
 		index = glsl_emit_expression(state, node->child[1]);
-		path->indices[path->index_count] = index.id;
-		path->index_count++;
+
+		/* A computed one of an array of structs with samplers chooses among their samplers. */
+		computed = path->leaf != 0U && node->child[1]->constant == NULL;
+
+		/* A web page's computed one brought inside. */
+		inside = 0U;
+		if (extends || computed)
+			inside = emit_inside(state, index, node->child[0]->type, node->child[1]);
+
+		/* In an array of structs with samplers, an element's samplers follow those of the ones before it. */
+		if (path->leaf != 0U) {
+			leaves = glsl_type_leaves(node->type);
+			if (computed) {
+				emit_path_offsets(state, path, index.type, inside, node->child[0]->type->length, leaves);
+			} else {
+				path->leaf += (unsigned)node->child[1]->constant->values[0].i * leaves;
+			}
+		}
+
+		/* The index in the chain. */
+		if (extends) {
+			path->indices[path->index_count] = inside;
+			path->index_count++;
+		}
+
+		/* A sampler the language cannot index at run time is looked up element by element. */
+		path->samplers = emit_sampler_count(state, node);
 		path->type = node->type;
 		return 0;
 	}
 
 	/* Not a path. */
 	return -1;
+}
+
+/*
+ * Extends a path by a struct's member.  A member holding samplers moves the
+ * path's first sampler past those of the members before it, and a sampler
+ * (or an array of them) becomes the path of its own variable.  Returns -1
+ * when the chain has no room.
+ */
+static int
+emit_path_member(
+	struct emit_state *state,
+	const struct glsl_node *node,
+	struct emit_path *path)
+{
+	const struct glsl_type *type;
+	unsigned index;
+	unsigned member;
+	unsigned leaves;
+	int contains;
+	int has_data;
+	int sampler;
+
+	/* The samplers of the members before this one. */
+	type = path->type;
+	if (path->leaf != 0U) {
+		for (index = 0U; index < node->field; index++) {
+			leaves = glsl_type_leaves(type->fields[index].type);
+			path->leaf += leaves;
+		}
+	}
+
+	/* A member without samplers leads to none. */
+	contains = glsl_type_contains_sampler(node->type);
+	if (!contains) {
+		path->leaf = 0U;
+		path->offsets = NULL;
+		path->offset_count = 0U;
+		path->offset_choice = 0U;
+	}
+
+	/* The chain to the data, by the member's number among those the struct keeps. */
+	has_data = glsl_type_has_data(node->type);
+	if (has_data) {
+		if (path->index_count == EMIT_PATH_LEVELS)
+			return -1;
+
+		/* One level further. */
+		member = glsl_type_member(type, node->field);
+		path->indices[path->index_count] = glsl_emit_int(state, (int32_t)member);
+		path->index_count++;
+	}
+
+	/* The member reached. */
+	path->type = node->type;
+
+	/* Whether the member is a sampler or an array of them. */
+	sampler = 0;
+	if (node->type->kind == GLSL_KIND_SAMPLER) {
+		sampler = 1;
+	} else if (node->type->kind == GLSL_KIND_ARRAY && node->type->element->kind == GLSL_KIND_SAMPLER) {
+		sampler = 1;
+	}
+
+	/*
+	 * A struct's sampler is its own variable; one computed subscripts chose
+	 * stays a choice among variables, with no chain of its own yet.
+	 */
+	if (sampler && path->leaf != 0U) {
+		if (path->offset_count == 0U) {
+			emit_path_leaf(state, path);
+		} else {
+			path->base = 0U;
+			path->index_count = 0U;
+			path->storage = SPV_STORAGE_UNIFORM_CONSTANT;
+			path->block = 0;
+		}
+	}
+
+	/* Succeeded: the member's path. */
+	return 0;
+}
+
+/*
+ * Turns a path at a struct's sampler into the path of the variable of its
+ * uniform, declaring the variable where the stage first uses it.
+ */
+static void
+emit_path_leaf(
+	struct emit_state *state,
+	struct emit_path *path)
+{
+	uint32_t variable;
+
+	/* The uniform's variable, declared once. */
+	variable = state->leaves[path->leaf];
+	if (variable == 0U) {
+		variable = emit_sampler(state, path->leaf);
+		state->leaves[path->leaf] = variable;
+	}
+
+	/* The path is now the variable's. */
+	path->base = variable;
+	path->storage = SPV_STORAGE_UNIFORM_CONSTANT;
+	path->block = 0;
+	path->index_count = 0U;
+	path->leaf = 0U;
+}
+
+/*
+ * Makes a path's sampler one that a computed subscript of an array of
+ * structs chooses: each sampler it could name before, at each of the
+ * array's elements (stride samplers apart), and the number of the one it
+ * names, a uint.  A desktop subscript outside the array names none.
+ */
+static void
+emit_path_offsets(
+	struct emit_state *state,
+	struct emit_path *path,
+	const struct glsl_type *subscript,
+	uint32_t index,
+	unsigned length,
+	unsigned stride)
+{
+	unsigned *offsets;
+	uint32_t operands[3];
+	uint32_t type;
+	uint32_t unsigned_index;
+	uint32_t number;
+	uint32_t below;
+	unsigned old;
+	unsigned count;
+	unsigned outer;
+	unsigned element;
+	unsigned before;
+
+	/* No choice yet is one choice, of no offset. */
+	old = path->offset_count;
+	if (old == 0U)
+		old = 1U;
+
+	/* A stage has no more samplers than this (the link refuses them first). */
+	if (length > EMIT_SAMPLER_CHOICES / old)
+		glsl_give_up(state->module->arena, "more than 16 samplers");
+	count = old * length;
+
+	/* Each earlier offset at each element of this array. */
+	offsets = glsl_alloc(state->module->arena, count * sizeof(*offsets));
+	for (outer = 0U; outer < old; outer++) {
+		/* The offset an earlier subscript reached (none at the first). */
+		before = 0U;
+		if (path->offset_count != 0U)
+			before = path->offsets[outer];
+		for (element = 0U; element < length; element++)
+			offsets[outer * length + element] = before + element * stride;
+	}
+
+	/* The subscript as a uint (a negative one becomes larger than the array). */
+	type = glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_UINT));
+	unsigned_index = index;
+	if (state->shader->webgl == 0U && subscript->base == GLSL_BASE_INT)
+		unsigned_index = glsl_emit_op(state, SPV_OP_BITCAST, type, &index, 1U);
+
+	/* The number among the new offsets, after the earlier choice. */
+	number = unsigned_index;
+	if (path->offset_count != 0U) {
+		operands[0] = path->offset_choice;
+		operands[1] = emit_uint(state, length);
+		operands[0] = glsl_emit_op(state, SPV_OP_I_MUL, type, operands, 2U);
+		operands[1] = unsigned_index;
+		number = glsl_emit_op(state, SPV_OP_I_ADD, type, operands, 2U);
+	}
+
+	/* A desktop subscript outside the array gives a number no offset has (a web page's is brought inside already). */
+	if (state->shader->webgl == 0U) {
+		operands[0] = unsigned_index;
+		operands[1] = emit_uint(state, length);
+		below = glsl_emit_op(state, SPV_OP_U_LESS_THAN, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+		operands[0] = below;
+		operands[1] = number;
+		operands[2] = emit_uint(state, count);
+		number = glsl_emit_op(state, SPV_OP_SELECT, type, operands, 3U);
+	}
+
+	/* The path's choice. */
+	path->offsets = offsets;
+	path->offset_count = count;
+	path->offset_choice = number;
+}
+
+/*
+ * Gives one of the samplers a path's computed subscripts can name as a path
+ * of its variable, with the path's subscript of a member array.
+ */
+static void
+emit_offset_path(
+	struct emit_state *state,
+	const struct emit_path *path,
+	unsigned chosen,
+	struct emit_path *element)
+{
+	/* The sampler's variable. */
+	*element = *path;
+	element->leaf += path->offsets[chosen];
+	element->offset_count = 0U;
+	emit_path_leaf(state, element);
+
+	/* The chain and the type it had. */
+	memcpy(element->indices, path->indices, sizeof(element->indices));
+	element->index_count = path->index_count;
+	element->samplers = path->samplers;
+	element->type = path->type;
+}
+
+/* Reports whether a type is a struct, or an array of structs, that holds samplers. */
+static int
+emit_holds_samplers(
+	const struct glsl_type *type)
+{
+	const struct glsl_type *element;
+	int contains;
+
+	/* An array is judged by its elements. */
+	element = type;
+	if (element->kind == GLSL_KIND_ARRAY)
+		element = element->element;
+	if (element->kind != GLSL_KIND_STRUCT)
+		return 0;
+
+	/* Succeeded: whether a member holds a sampler. */
+	contains = glsl_type_contains_sampler(element);
+	return contains;
+}
+
+/*
+ * Adds a subscript of a path's swizzle (v.zyx[i]): a constant one leaves a
+ * swizzle of that one component, a computed one is picked from the swizzle
+ * when the path is read or written.
+ */
+static void
+emit_path_component(
+	struct emit_state *state,
+	struct glsl_node *node,
+	struct emit_path *path)
+{
+	struct emit_value index;
+	uint32_t component;
+
+	/* A constant one, which the checker held inside the swizzle. */
+	path->type = node->type;
+	if (node->child[1]->constant != NULL) {
+		component = node->child[1]->constant->values[0].u;
+		path->swizzle[0] = path->swizzle[component];
+		path->swizzle_count = 1U;
+		return;
+	}
+
+	/* A computed one, evaluated once (a web page's brought inside). */
+	index = glsl_emit_expression(state, node->child[1]);
+	path->picked = emit_inside(state, index, node->child[0]->type, node->child[1]);
+}
+
+/*
+ * Returns how many samplers an array has when a subscript of it is computed
+ * and the language's version does not let a shader index it so (0 otherwise).
+ */
+static unsigned
+emit_sampler_count(
+	struct emit_state *state,
+	const struct glsl_node *node)
+{
+	const struct glsl_type *array;
+	unsigned mask;
+
+	/* A constant subscript indexes the array as it is. */
+	if (node->child[1]->constant != NULL)
+		return 0U;
+
+	/* An array of samplers (not of images): a uniform, a parameter given one, or a struct's member. */
+	array = node->child[0]->type;
+	if (array->kind != GLSL_KIND_ARRAY)
+		return 0U;
+	if (array->element->kind != GLSL_KIND_SAMPLER || array->element->image)
+		return 0U;
+
+	/* GLSL 4.00 and GL_ARB_gpu_shader5 index it at run time. */
+	mask = glsl_version_mask(state->shader);
+	if ((mask & GLSL_IN_SHADER5) != 0U)
+		return 0U;
+
+	/* Succeeded: the array's length. */
+	return array->length;
+}
+
+/*
+ * Builds the path of a place to be written.  The checker lets only a place
+ * of memory be written, so one with no path (more levels than a chain has)
+ * gives the link up: the write would otherwise be lost.
+ */
+static void
+emit_write_path(
+	struct emit_state *state,
+	struct glsl_node *node,
+	struct emit_path *path)
+{
+	int status;
+
+	/* The path. */
+	status = emit_path(state, node, path);
+	if (status != 0)
+		glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);
 }
 
 /* Returns a pointer to where a path's chain leads (the variable itself when there is no chain). */
@@ -3100,11 +4177,20 @@ emit_load(
 	struct emit_path whole;
 	struct emit_value value;
 	uint32_t pointer;
+	int has_data;
+
+	/* A struct of samplers only has no value to load (as in a statement that is just its name). */
+	if (path->leaf != 0U) {
+		has_data = glsl_type_has_data(path->type);
+		if (!has_data)
+			return emit_value_of(0U, path->type);
+	}
 
 	/* The path without its swizzle reaches the vector the swizzle picks from. */
 	whole = *path;
 	if (path->swizzle_count != 0U) {
 		whole.swizzle_count = 0U;
+		whole.picked = 0U;
 		whole.type = path->vector;
 	}
 
@@ -3119,6 +4205,10 @@ emit_load(
 	/* The swizzle's components of it. */
 	if (path->swizzle_count != 0U)
 		value = emit_swizzle(state, value, path->swizzle, path->swizzle_count);
+
+	/* The component picked from them at run time. */
+	if (path->picked != 0U)
+		value = emit_element(state, value, path->picked, path->type);
 
 	/* Succeeded: the value. */
 	return value;
@@ -3138,11 +4228,13 @@ emit_load_block(
 	const struct glsl_type *stored;
 	struct emit_path part;
 	struct emit_value value;
-	uint32_t parts[EMIT_MAX_PARTS];
+	uint32_t *parts;
 	uint32_t operands[2];
 	uint32_t pointer;
 	unsigned count;
 	unsigned index;
+	unsigned member;
+	int has_data;
 
 	/* A leaf: loaded, a bool from its uint (a storage block's matrix is read column by column, ws101-p008). */
 	type = path->type;
@@ -3164,19 +4256,26 @@ emit_load_block(
 		return value;
 	}
 
-	/* An aggregate: each part read on its own. */
+	/* An aggregate: each part read on its own (of a struct, the members with data). */
 	count = type->length;
 	if (type->kind == GLSL_KIND_STRUCT)
 		count = type->field_count;
 	if (type->kind == GLSL_KIND_MATRIX)
 		count = type->columns;
-	if (count > EMIT_MAX_PARTS)
-		count = EMIT_MAX_PARTS;
+	parts = glsl_alloc(state->module->arena, count * sizeof(*parts));
+	member = 0U;
 	for (index = 0U; index < count; index++) {
+		has_data = 1;
+		if (type->kind == GLSL_KIND_STRUCT)
+			has_data = glsl_type_has_data(type->fields[index].type);
+		if (!has_data)
+			continue;
+
+		/* The part's path, by its number among the parts kept. */
 		part = *path;
-		if (part.index_count == 16U)
-			break;
-		part.indices[part.index_count] = glsl_emit_int(state, (int32_t)index);
+		if (part.index_count == EMIT_PATH_LEVELS)
+			glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);
+		part.indices[part.index_count] = glsl_emit_int(state, (int32_t)member);
 		part.index_count++;
 		if (type->kind == GLSL_KIND_STRUCT) {
 			part.type = type->fields[index].type;
@@ -3188,11 +4287,12 @@ emit_load_block(
 
 		/* The part read. */
 		value = emit_load_block(state, &part);
-		parts[index] = value.id;
+		parts[member] = value.id;
+		member++;
 	}
 
-	/* The aggregate in the local type. */
-	value = emit_value_of(glsl_emit_op(state, SPV_OP_COMPOSITE_CONSTRUCT, glsl_emit_type(state, type), parts, count), type);
+	/* The aggregate in the local type, of the parts read. */
+	value = emit_value_of(glsl_emit_op(state, SPV_OP_COMPOSITE_CONSTRUCT, glsl_emit_type(state, type), parts, member), type);
 	return value;
 }
 
@@ -3210,6 +4310,12 @@ emit_store(
 	const struct glsl_type *vector;
 	unsigned component;
 	unsigned index;
+
+	/* A component of a swizzle picked at run time. */
+	if (path->picked != 0U) {
+		emit_store_picked(state, path, value);
+		return;
+	}
 
 	/* A storage block's memory takes its own layout (ws101-p008). */
 	if (path->block == EMIT_LAYOUT_STD430 && path->swizzle_count == 0U) {
@@ -3232,7 +4338,9 @@ emit_store(
 	whole.type = path->vector;
 
 	/* One component: a chain to it. */
-	if (path->swizzle_count == 1U && whole.index_count < 16U) {
+	if (path->swizzle_count == 1U) {
+		if (whole.index_count == EMIT_PATH_LEVELS)
+			glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);
 		whole.indices[whole.index_count] = glsl_emit_int(state, (int32_t)path->swizzle[0]);
 		whole.index_count++;
 		whole.type = path->type;
@@ -3272,6 +4380,48 @@ emit_store(
 	operands[0] = pointer;
 	operands[1] = old.id;
 	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+}
+
+/*
+ * Writes one component of a swizzle picked at run time: the swizzle read
+ * into a variable, the component written there, and the swizzle written
+ * back (no insert, which the drivers lack).
+ */
+static void
+emit_store_picked(
+	struct emit_state *state,
+	const struct emit_path *path,
+	struct emit_value value)
+{
+	struct emit_path swizzled;
+	struct emit_value read;
+	uint32_t operands[2];
+	uint32_t temporary;
+	uint32_t pointer;
+
+	/* The swizzle without the component. */
+	swizzled = *path;
+	swizzled.picked = 0U;
+	swizzled.type = glsl_type_vector(path->vector->base, path->swizzle_count);
+
+	/* Its components in a variable. */
+	read = emit_load(state, &swizzled);
+	temporary = emit_variable(state, read.type);
+	operands[0] = temporary;
+	operands[1] = read.id;
+	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+
+	/* The value into the component. */
+	operands[0] = temporary;
+	operands[1] = path->picked;
+	pointer = glsl_emit_op(state, SPV_OP_ACCESS_CHAIN, glsl_emit_pointer(state, SPV_STORAGE_FUNCTION, glsl_emit_type(state, path->type)), operands, 2U);
+	operands[0] = pointer;
+	operands[1] = value.id;
+	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+
+	/* The components written back through the swizzle. */
+	read = emit_value_of(glsl_emit_op(state, SPV_OP_LOAD, glsl_emit_type(state, swizzled.type), &temporary, 1U), swizzled.type);
+	emit_store(state, &swizzled, read);
 }
 
 /* Takes the components a swizzle names from a vector value. */
@@ -3317,9 +4467,6 @@ emit_selection(
 	struct emit_value object;
 	struct emit_value index;
 	struct emit_value result;
-	uint32_t operands[3];
-	uint32_t temporary;
-	uint32_t pointer;
 
 	/* The object's value. */
 	object = glsl_emit_expression(state, node->child[0]);
@@ -3342,24 +4489,42 @@ emit_selection(
 		return result;
 	}
 
-	/* A vector's component at a computed index. */
+	/* The index at run time, a web page's brought inside the value. */
 	index = glsl_emit_expression(state, node->child[1]);
-	if (object.type->kind == GLSL_KIND_VECTOR) {
-		operands[0] = object.id;
-		operands[1] = index.id;
-		result = emit_value_of(glsl_emit_op(state, SPV_OP_VECTOR_EXTRACT_DYNAMIC, glsl_emit_type(state, node->type), operands, 2U), node->type);
-		return result;
-	}
+	index.id = emit_inside(state, index, node->child[0]->type, node->child[1]);
 
-	/* An array's element or a matrix's column at a computed index: through a temporary variable. */
+	/* Succeeded: an array's element, a matrix's column or a vector's component at a computed index. */
+	result = emit_element(state, object, index.id, node->type);
+	return result;
+}
+
+/*
+ * Reads an element of a value at a computed index (an array's element, a
+ * matrix's column or a vector's component) through a variable of the value.
+ */
+static struct emit_value
+emit_element(
+	struct emit_state *state,
+	struct emit_value object,
+	uint32_t index,
+	const struct glsl_type *type)
+{
+	struct emit_value result;
+	uint32_t operands[2];
+	uint32_t temporary;
+	uint32_t pointer;
+
+	/* The value in a variable. */
 	temporary = emit_variable(state, object.type);
 	operands[0] = temporary;
 	operands[1] = object.id;
 	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+
+	/* The element read through a chain at the index. */
 	operands[0] = temporary;
-	operands[1] = index.id;
-	pointer = glsl_emit_op(state, SPV_OP_ACCESS_CHAIN, glsl_emit_pointer(state, SPV_STORAGE_FUNCTION, glsl_emit_type(state, node->type)), operands, 2U);
-	result = emit_value_of(glsl_emit_op(state, SPV_OP_LOAD, glsl_emit_type(state, node->type), &pointer, 1U), node->type);
+	operands[1] = index;
+	pointer = glsl_emit_op(state, SPV_OP_ACCESS_CHAIN, glsl_emit_pointer(state, SPV_STORAGE_FUNCTION, glsl_emit_type(state, type)), operands, 2U);
+	result = emit_value_of(glsl_emit_op(state, SPV_OP_LOAD, glsl_emit_type(state, type), &pointer, 1U), type);
 
 	/* Succeeded: the element. */
 	return result;
@@ -3424,12 +4589,9 @@ emit_increment(
 	struct glsl_constant *constant;
 	unsigned op;
 	unsigned index;
-	int status;
 
 	/* The variable's path and value. */
-	status = emit_path(state, node->child[0], &path);
-	if (status != 0)
-		return emit_value_of(emit_zero(state, node->type), node->type);
+	emit_write_path(state, node->child[0], &path);
 	old = emit_load(state, &path);
 
 	/* One of the same type. */
@@ -3460,6 +4622,60 @@ emit_increment(
 
 	/* Succeeded: the new value. */
 	return changed;
+}
+
+/*
+ * Brings a computed subscript inside what it indexes, for a web page's
+ * shader (any other is returned as it is): the lesser, unsigned, of it and
+ * the last element, which a negative one becomes too.
+ */
+static uint32_t
+emit_inside(
+	struct emit_state *state,
+	struct emit_value index,
+	const struct glsl_type *object,
+	const struct glsl_node *node)
+{
+	uint32_t operands[4];
+	uint32_t type;
+	uint32_t unsigned_index;
+	uint32_t last;
+	uint32_t inside;
+	unsigned length;
+
+	/* A constant one was checked against the object by the checker. */
+	if (state->shader->webgl == 0U || node->constant != NULL)
+		return index.id;
+
+	/* What the subscript indexes. */
+	length = 0U;
+	if (object->kind == GLSL_KIND_ARRAY)
+		length = object->length;
+	if (object->kind == GLSL_KIND_MATRIX)
+		length = object->columns;
+	if (object->kind == GLSL_KIND_VECTOR)
+		length = object->components;
+
+	/* A web page's shader has no array without a length (the link fails, rather than leave the index unbounded). */
+	if (length == 0U)
+		glsl_give_up(state->module->arena, "an array of no known length is indexed");
+
+	/* The index as unsigned: a negative one becomes larger than the last element. */
+	type = glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_UINT));
+	unsigned_index = index.id;
+	if (index.type->base == GLSL_BASE_INT)
+		unsigned_index = glsl_emit_op(state, SPV_OP_BITCAST, type, &index.id, 1U);
+	last = emit_uint(state, length - 1U);
+
+	/* UMin of the two. */
+	operands[0] = state->module->std450;
+	operands[1] = EMIT_UMIN;
+	operands[2] = unsigned_index;
+	operands[3] = last;
+	inside = glsl_emit_op(state, SPV_OP_EXT_INST, type, operands, 4U);
+
+	/* Succeeded: the index inside. */
+	return inside;
 }
 
 /* Emits a binary operator. */
@@ -3858,14 +5074,9 @@ emit_assign(
 	struct emit_path path;
 	struct emit_value old;
 	struct emit_value value;
-	int status;
 
 	/* Where to write. */
-	status = emit_path(state, node->child[0], &path);
-	if (status != 0) {
-		value = glsl_emit_expression(state, node->child[1]);
-		return value;
-	}
+	emit_write_path(state, node->child[0], &path);
 
 	/* The value: the right side, or the operator on the old value and the right side. */
 	if (node->op == GLSL_P_ASSIGN) {
@@ -3990,36 +5201,42 @@ emit_is_cheap(
 	const struct glsl_node *argument;
 	int cheap;
 
-	/* Constants and variables. */
-	if (node->constant != NULL || node->kind == GLSL_N_IDENTIFIER)
-		return 1;
+	/* Down the first operands, which may be a long chain, in a loop. */
+	for (;;) {
+		/* Constants and variables. */
+		if (node->constant != NULL || node->kind == GLSL_N_IDENTIFIER)
+			return 1;
 
-	/* Side effects are never thrown away. */
-	if ((node->flags & GLSL_NODE_SIDE_EFFECTS) != 0U)
-		return 0;
-
-	/* Selections, and subscripts at constant indices, of cheap objects. */
-	if (node->kind == GLSL_N_FIELD || node->kind == GLSL_N_CONVERT || node->kind == GLSL_N_UNARY) {
-		cheap = emit_is_cheap(node->child[0]);
-		return cheap;
-	}
-
-	/* A subscript at a constant index of a cheap object. */
-	if (node->kind == GLSL_N_INDEX) {
-		if (node->child[1]->constant == NULL)
+		/* Side effects are never thrown away. */
+		if ((node->flags & GLSL_NODE_SIDE_EFFECTS) != 0U)
 			return 0;
-		cheap = emit_is_cheap(node->child[0]);
-		return cheap;
-	}
 
-	/* Arithmetic of cheap operands (no division: an integer division by zero is not safe). */
-	if (node->kind == GLSL_N_BINARY) {
-		if (node->op == GLSL_P_SLASH || node->op == GLSL_P_PERCENT)
-			return 0;
-		cheap = emit_is_cheap(node->child[0]);
-		if (cheap)
+		/* Selections of cheap objects. */
+		if (node->kind == GLSL_N_FIELD || node->kind == GLSL_N_CONVERT || node->kind == GLSL_N_UNARY) {
+			node = node->child[0];
+			continue;
+		}
+
+		/* A subscript at a constant index of a cheap object. */
+		if (node->kind == GLSL_N_INDEX) {
+			if (node->child[1]->constant == NULL)
+				return 0;
+			node = node->child[0];
+			continue;
+		}
+
+		/* Arithmetic of cheap operands (no division: an integer division by zero is not safe). */
+		if (node->kind == GLSL_N_BINARY) {
+			if (node->op == GLSL_P_SLASH || node->op == GLSL_P_PERCENT)
+				return 0;
 			cheap = emit_is_cheap(node->child[1]);
-		return cheap;
+			if (!cheap)
+				return 0;
+			node = node->child[0];
+			continue;
+		}
+
+		break;
 	}
 
 	/* Constructors of cheap arguments. */
@@ -4047,7 +5264,9 @@ emit_call(
 	struct emit_value arguments[8];
 	struct emit_value result;
 	struct glsl_node *argument;
+	struct emit_path path;
 	unsigned count;
+	int status;
 
 	/* A constructor. */
 	if ((node->flags & GLSL_NODE_CONSTRUCTOR) != 0U) {
@@ -4093,7 +5312,11 @@ emit_call(
 		return result;
 	}
 
-	/* A built-in that writes out arguments (frexp, uaddCarry, usubBorrow, umulExtended, imulExtended). */
+	/* A built-in that writes out arguments (modf, frexp, uaddCarry, usubBorrow, umulExtended, imulExtended). */
+	if (node->builtin != NULL && node->builtin->operation == GLSL_BI_SPECIAL && node->builtin->number == GLSL_SPECIAL_MODF) {
+		result = emit_out_call(state, node);
+		return result;
+	}
 	if (node->builtin != NULL &&
 	    node->builtin->operation == GLSL_BI_SPECIAL &&
 	    node->builtin->number >= GLSL_SPECIAL_FREXP &&
@@ -4119,9 +5342,27 @@ emit_call(
 		return result;
 	}
 
-	/* A built-in: its arguments in order, then its instructions. */
+	/*
+	 * A sampler's path is taken first: one of an array at a computed
+	 * subscript is looked up element by element, any other is read as the
+	 * first argument.
+	 */
 	count = 0U;
-	for (argument = node->child[1]; argument != NULL && count < 8U; argument = argument->next) {
+	argument = node->child[1];
+	if (argument != NULL && argument->type->kind == GLSL_KIND_SAMPLER && !argument->type->image) {
+		status = emit_path(state, argument, &path);
+		if (status == 0 && (path.samplers != 0U || path.offset_count != 0U)) {
+			result = emit_sampler_choice(state, node, &path);
+			return result;
+		} else if (status == 0) {
+			arguments[0] = emit_load(state, &path);
+			count = 1U;
+			argument = argument->next;
+		}
+	}
+
+	/* A built-in: its arguments in order, then its instructions. */
+	for (; argument != NULL && count < 8U; argument = argument->next) {
 		arguments[count] = glsl_emit_expression(state, argument);
 		count++;
 	}
@@ -4130,6 +5371,114 @@ emit_call(
 	result = glsl_emit_builtin(state, node, arguments, count);
 
 	/* Succeeded: the built-in's value. */
+	return result;
+}
+
+/*
+ * Emits a lookup of a sampler a computed subscript names, an array's element
+ * or a struct's of an array of them, without indexing by it, which a Vulkan
+ * device need not do: each sampler it can name in a selection of its own with
+ * the built-in on it, the value kept in a variable (zero when none is the one
+ * named).  The other arguments are evaluated once, before the selections.
+ */
+static struct emit_value
+emit_sampler_choice(
+	struct emit_state *state,
+	struct glsl_node *node,
+	const struct emit_path *path)
+{
+	struct emit_value arguments[8];
+	struct emit_value result;
+	struct emit_path element;
+	struct glsl_node *argument;
+	uint32_t operands[2];
+	uint32_t variable;
+	uint32_t condition;
+	uint32_t same;
+	uint32_t taken;
+	uint32_t merge;
+	unsigned count;
+	unsigned chosen;
+	unsigned chosen_count;
+	unsigned index;
+	unsigned index_count;
+
+	/* The arguments after the sampler. */
+	count = 1U;
+	for (argument = node->child[1]->next; argument != NULL && count < 8U; argument = argument->next) {
+		arguments[count] = glsl_emit_expression(state, argument);
+		count++;
+	}
+
+	/* The variable of the value, zero first. */
+	variable = emit_variable(state, node->type);
+	operands[0] = variable;
+	operands[1] = emit_zero(state, node->type);
+	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+
+	/* The structs' samplers that computed subscripts can name, and the elements of an array of samplers. */
+	chosen_count = path->offset_count;
+	if (chosen_count == 0U)
+		chosen_count = 1U;
+	index_count = path->samplers;
+	if (index_count == 0U)
+		index_count = 1U;
+
+	/* Each sampler: looked up when the subscripts name it. */
+	for (chosen = 0U; chosen < chosen_count; chosen++) {
+		for (index = 0U; index < index_count; index++) {
+			/* Whether the structs' subscripts name it. */
+			condition = 0U;
+			if (path->offset_count != 0U) {
+				operands[0] = path->offset_choice;
+				operands[1] = emit_uint(state, chosen);
+				condition = glsl_emit_op(state, SPV_OP_I_EQUAL, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+			}
+
+			/* And the array's subscript. */
+			if (path->samplers != 0U) {
+				operands[0] = path->indices[path->index_count - 1U];
+				operands[1] = emit_uint(state, index);
+				same = glsl_emit_op(state, SPV_OP_I_EQUAL, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+
+				/* Both name it when both choose. */
+				if (condition == 0U) {
+					condition = same;
+				} else {
+					operands[0] = condition;
+					operands[1] = same;
+					condition = glsl_emit_op(state, SPV_OP_LOGICAL_AND, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), operands, 2U);
+				}
+			}
+
+			/* The selection for it. */
+			taken = glsl_module_id(state->module);
+			merge = glsl_module_id(state->module);
+			emit_selection_merge(state, merge);
+			emit_conditional(state, condition, taken, merge);
+			emit_label(state, taken);
+
+			/* The sampler at constant subscripts, and the built-in on it. */
+			if (path->offset_count != 0U) {
+				emit_offset_path(state, path, chosen, &element);
+			} else {
+				element = *path;
+			}
+			element.samplers = 0U;
+			if (path->samplers != 0U)
+				element.indices[element.index_count - 1U] = glsl_emit_int(state, (int32_t)index);
+			arguments[0] = emit_load(state, &element);
+			result = glsl_emit_builtin(state, node, arguments, count);
+			operands[0] = variable;
+			operands[1] = result.id;
+			glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+			emit_branch(state, merge);
+			emit_label(state, merge);
+		}
+	}
+
+	/* Succeeded: the value of the element named. */
+	result = emit_value_of(glsl_emit_op(state, SPV_OP_LOAD, glsl_emit_type(state, node->type), &variable, 1U), node->type);
 	return result;
 }
 
@@ -4144,7 +5493,7 @@ emit_constructor(
 	struct glsl_node *argument;
 	struct emit_value value;
 	struct emit_value result;
-	uint32_t parts[EMIT_MAX_PARTS];
+	uint32_t *parts;
 	uint32_t scalars[EMIT_MAX_SCALARS * 4U];
 	uint32_t columns[4];
 	uint32_t zero;
@@ -4154,11 +5503,12 @@ emit_constructor(
 	unsigned column;
 	unsigned row;
 
-	/* Structs and arrays: the arguments as they are. */
+	/* Structs and arrays: the arguments as they are (a vector's or a column's parts are at most 4). */
 	type = node->type;
+	parts = glsl_alloc(state->module->arena, ((size_t)type->length + type->field_count + 4U) * sizeof(*parts));
 	if (type->kind == GLSL_KIND_STRUCT || type->kind == GLSL_KIND_ARRAY) {
 		count = 0U;
-		for (argument = node->child[1]; argument != NULL && count < EMIT_MAX_PARTS; argument = argument->next) {
+		for (argument = node->child[1]; argument != NULL; argument = argument->next) {
 			value = glsl_emit_expression(state, argument);
 			parts[count] = value.id;
 			count++;
@@ -4316,8 +5666,8 @@ emit_matrix_resize(
 
 /*
  * Inlines a call of a user function: the arguments evaluated, the
- * parameters as variables (copied in; a sampler parameter is the
- * sampler itself), the body (inside a loop that runs once when it
+ * parameters as variables (copied in; a sampler parameter, or an array
+ * of them, is the sampler itself), the body (inside a loop that runs once when it
  * returns early), the out parameters copied back, and the result read.
  */
 static struct emit_value
@@ -4329,9 +5679,9 @@ emit_inline(
 	struct glsl_symbol *parameter;
 	struct glsl_node *argument;
 	struct emit_frame *frame;
-	struct emit_path paths[32];
-	struct emit_value values[32];
-	struct glsl_node *argument_nodes[32];
+	struct emit_path *paths;
+	struct emit_value *values;
+	struct glsl_node **argument_nodes;
 	struct emit_value result;
 	uint32_t operands[2];
 	uint32_t header;
@@ -4340,28 +5690,44 @@ emit_inline(
 	uint32_t merge;
 	unsigned index;
 	unsigned count;
+	unsigned units;
 	int status;
+	int holds;
+	int has_data;
+
+	/* A place for each argument, from the arena: inlined calls nest, and the stack is a thread's. */
+	function = node->function;
+	paths = glsl_alloc(state->module->arena, function->parameter_count * sizeof(*paths));
+	values = glsl_alloc(state->module->arena, function->parameter_count * sizeof(*values));
+	argument_nodes = glsl_alloc(state->module->arena, function->parameter_count * sizeof(*argument_nodes));
 
 	/* The arguments, left to right: values of in parameters, paths of out ones (inout read too). */
-	function = node->function;
 	count = 0U;
 	for (argument = node->child[1]; argument != NULL && count < 32U; argument = argument->next) {
 		parameter = function->parameters[count];
 		argument_nodes[count] = argument;
 		values[count].id = 0U;
 		values[count].type = parameter->type;
-		if (parameter->type->kind == GLSL_KIND_SAMPLER) {
-			/* A sampler is passed as the sampler variable itself. */
+		units = glsl_type_sampler_units(parameter->type);
+		holds = emit_holds_samplers(parameter->type);
+		if (units != 0U || parameter->type->kind == GLSL_KIND_SAMPLER) {
+			/* A sampler, or an array of them, is passed as the variable itself; only a path too deep has none. */
 			status = emit_path(state, argument, &paths[count]);
 			if (status != 0)
-				paths[count].base = 0U;
+				glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);
+		} else if (holds) {
+			/* A struct with samplers: its data is copied, its samplers stay the argument's uniforms. */
+			status = emit_path(state, argument, &paths[count]);
+			if (status != 0)
+				glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);
+			has_data = glsl_type_has_data(parameter->type);
+			if (has_data)
+				values[count] = emit_load(state, &paths[count]);
 		} else if (parameter->storage == GLSL_STORAGE_IN) {
 			values[count] = glsl_emit_expression(state, argument);
 		} else {
-			status = emit_path(state, argument, &paths[count]);
-			if (status != 0)
-				memset(&paths[count], 0, sizeof(paths[count]));
-			if (status == 0 && parameter->storage == GLSL_STORAGE_INOUT)
+			emit_write_path(state, argument, &paths[count]);
+			if (parameter->storage == GLSL_STORAGE_INOUT)
 				values[count] = emit_load(state, &paths[count]);
 		}
 
@@ -4372,11 +5738,33 @@ emit_inline(
 	/* The parameters: variables holding their first values (an out one starts as zero). */
 	for (index = 0U; index < count; index++) {
 		parameter = function->parameters[index];
-		if (parameter->type->kind == GLSL_KIND_SAMPLER) {
-			/* The variable, or the element of an array of them the argument names. */
+		units = glsl_type_sampler_units(parameter->type);
+		if (units != 0U || parameter->type->kind == GLSL_KIND_SAMPLER) {
+			/*
+			 * The variable, or the element of an array of them the
+			 * argument names; one at a computed subscript goes with
+			 * the array and the subscript, and is chosen at the lookup.
+			 */
 			parameter->id = paths[index].base;
-			if (paths[index].base != 0U)
+			parameter->sampler_index = 0U;
+			parameter->sampler_count = 0U;
+			parameter->leaf = paths[index].leaf;
+			parameter->offsets = paths[index].offsets;
+			parameter->offset_count = paths[index].offset_count;
+			parameter->offset_choice = paths[index].offset_choice;
+			if (paths[index].offset_count != 0U) {
+				/* One chosen by computed subscripts of structs: its subscript of a member array goes with it. */
+				parameter->id = 0U;
+				if (paths[index].index_count != 0U) {
+					parameter->sampler_index = paths[index].indices[0];
+					parameter->sampler_count = paths[index].samplers;
+				}
+			} else if (paths[index].base != 0U && paths[index].samplers != 0U) {
+				parameter->sampler_index = paths[index].indices[paths[index].index_count - 1U];
+				parameter->sampler_count = paths[index].samplers;
+			} else if (paths[index].base != 0U) {
 				parameter->id = emit_chain(state, &paths[index]);
+			}
 			parameter->id_storage = SPV_STORAGE_UNIFORM_CONSTANT;
 
 			/* An image parameter is the image uniform passed: its type of its format, its symbol, its unit. */
@@ -4386,6 +5774,20 @@ emit_inline(
 				parameter->image_unit = emit_image_unit(argument_nodes[index]);
 			}
 			continue;
+		}
+
+		/* A struct with samplers names the argument's; one of samplers only has no variable. */
+		holds = emit_holds_samplers(parameter->type);
+		if (holds) {
+			parameter->leaf = paths[index].leaf;
+			parameter->offsets = paths[index].offsets;
+			parameter->offset_count = paths[index].offset_count;
+			parameter->offset_choice = paths[index].offset_choice;
+			has_data = glsl_type_has_data(parameter->type);
+			if (!has_data) {
+				parameter->id = 0U;
+				continue;
+			}
 		}
 
 		/* Any other parameter is a variable of its own. */
@@ -4597,7 +5999,7 @@ emit_layout430_type(
 	struct emit_state *state,
 	const struct glsl_type *type)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	const struct glsl_type *field;
 	const struct glsl_type *element;
 	uint32_t stride;
@@ -4621,6 +6023,7 @@ emit_layout430_type(
 		return state->layout430_ids[slot];
 
 	/* An array: its element's layout, its length (none for a run-time array), its stride. */
+	operands = glsl_alloc(state->module->arena, ((size_t)type->field_count + 3U) * sizeof(*operands));
 	operands[0] = 0U;
 	if (type->kind == GLSL_KIND_ARRAY) {
 		operands[1] = emit_layout430_type(state, type->element);
@@ -4638,7 +6041,7 @@ emit_layout430_type(
 	}
 
 	/* A struct: its members' layouts, a type of its own. */
-	for (index = 0U; index < type->field_count && index + 1U < GLSL_MAX_OPERANDS; index++)
+	for (index = 0U; index < type->field_count; index++)
 		operands[index + 1U] = emit_layout430_type(state, type->fields[index].type);
 	id = glsl_module_declare(state->module, SPV_OP_TYPE_STRUCT, operands, type->field_count + 1U, 1);
 
@@ -4775,10 +6178,10 @@ emit_store_block(
 		count = type->field_count;
 	if (type->kind == GLSL_KIND_MATRIX)
 		count = type->columns;
-	for (index = 0U; index < count && index < EMIT_MAX_PARTS; index++) {
+	for (index = 0U; index < count; index++) {
 		part = *path;
-		if (part.index_count == 16U)
-			return;
+		if (part.index_count == EMIT_PATH_LEVELS)
+			glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);
 		part.indices[part.index_count] = glsl_emit_int(state, (int32_t)index);
 		part.index_count++;
 		if (type->kind == GLSL_KIND_STRUCT) {
@@ -4866,7 +6269,6 @@ emit_compute_call(
 	uint32_t scope;
 	unsigned special;
 	unsigned count;
-	int status;
 	int is_signed;
 
 	/* The barriers: scope and semantics. */
@@ -4915,10 +6317,12 @@ emit_compute_call(
 
 	/* An atomic: the pointer to its word, then the values after it. */
 	argument = node->child[1];
-	status = emit_path(state, argument, &path);
-	if (status != 0 || path.swizzle_count > 1U)
-		return emit_value_of(emit_zero(state, node->type), node->type);
+	emit_write_path(state, argument, &path);
+	if (path.picked != 0U)
+		glsl_give_up(state->module->arena, "an atomic cannot take a component of a swizzle picked by a computed subscript");
 	if (path.swizzle_count == 1U) {
+		if (path.index_count == EMIT_PATH_LEVELS)
+			glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);
 		path.indices[path.index_count] = glsl_emit_int(state, (int32_t)path.swizzle[0]);
 		path.index_count++;
 		path.swizzle_count = 0U;
@@ -5373,7 +6777,6 @@ emit_out_call(
 	unsigned index;
 	int written[4];
 	int writes;
-	int status;
 
 	/* The arguments left to right: the values of the ones read, the places of the ones written. */
 	count = 0U;
@@ -5382,9 +6785,8 @@ emit_out_call(
 		written[count] = 0;
 		values[count] = emit_value_of(0U, argument->type);
 		if (writes) {
-			status = emit_path(state, argument, &paths[count]);
-			if (status == 0)
-				written[count] = 1;
+			emit_write_path(state, argument, &paths[count]);
+			written[count] = 1;
 		} else {
 			values[count] = glsl_emit_expression(state, argument);
 		}
@@ -5393,8 +6795,23 @@ emit_out_call(
 		count++;
 	}
 
-	/* The instruction and its struct: frexp's of the value's type and an int of its size, the others' of two of the integers. */
+	/* modf: the whole part toward zero into the out argument; what is left is the value. */
 	special = node->builtin->number;
+	if (special == GLSL_SPECIAL_MODF) {
+		part.type = values[0].type;
+		operands[0] = state->module->std450;
+		operands[1] = EMIT_TRUNC;
+		operands[2] = values[0].id;
+		part.id = glsl_emit_op(state, SPV_OP_EXT_INST, glsl_emit_type(state, part.type), operands, 3U);
+		operands[0] = values[0].id;
+		operands[1] = part.id;
+		values[0].id = glsl_emit_op(state, SPV_OP_F_SUB, glsl_emit_type(state, part.type), operands, 2U);
+		if (written[1])
+			emit_store(state, &paths[1], part);
+		return values[0];
+	}
+
+	/* The instruction and its struct: frexp's of the value's type and an int of its size, the others' of two of the integers. */
 	member = values[0].type;
 	if (special == GLSL_SPECIAL_FREXP) {
 		member = glsl_type_with_base(values[0].type, GLSL_BASE_INT);
@@ -5681,9 +7098,11 @@ emit_interpolate(
 	/* The interpolated value of the whole vector. */
 	value = emit_value_of(glsl_emit_op(state, SPV_OP_EXT_INST, glsl_emit_type(state, whole.type), operands, count), whole.type);
 
-	/* Succeeded: the components a swizzle picks, or the value. */
+	/* Succeeded: the components a swizzle picks (and the one picked of them), or the value. */
 	if (path.swizzle_count != 0U)
 		value = emit_swizzle(state, value, path.swizzle, path.swizzle_count);
+	if (path.picked != 0U)
+		value = emit_element(state, value, path.picked, path.type);
 	return value;
 }
 

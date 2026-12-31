@@ -1,0 +1,76 @@
+# Image Viewer's texts in fr (domain imageview).
+# The menus (menu.c's tables) and the context menu.
+msg	File	Fichier
+msg	Open...	Ouvrir...
+msg	Open With	Ouvrir avec
+msg	Set as Wallpaper	Utiliser comme fond d’écran
+msg	Move to Trash	Placer dans la corbeille
+msg	Close	Fermer
+msg	Quit Image Viewer	Quitter Visionneur d'images
+msg	Edit	Modifier
+msg	Undo Move to Trash	Annuler la mise à la corbeille
+msg	Copy	Copier
+msg	View	Présentation
+msg	Fit to Window	Ajuster à la fenêtre
+msg	Actual Size	Taille réelle
+msg	Zoom In	Zoom avant
+msg	Zoom Out	Zoom arrière
+msg	Rotate Right	Pivoter à droite
+msg	Rotate Left	Pivoter à gauche
+msg	Play Animation	Lire l'animation
+msg	Full Screen	Plein écran
+msg	Slideshow	Diaporama
+msg	Go	Aller
+msg	Previous Image	Image précédente
+msg	Next Image	Image suivante
+msg	First Image	Première image
+msg	Last Image	Dernière image
+msg	Help	Aide
+msg	About Image Viewer	À propos de Visionneur d'images
+# Open With's application names (Image Viewer itself among them).
+msg	Image Viewer	Visionneur d'images
+# The titlebar's controls (titlebar.c).
+msg	No image	Aucune image
+msg	Fit	Ajuster
+msg	Rotate	Pivoter
+# The file chooser's filters, and the window's title (main.c).
+msg	Images	Images
+msg	All Files	Tous les fichiers
+msg	{1} — Image Viewer	{1} — Visionneur d'images
+# The messages (main.c, view.c), translated where they are shown.
+msg	The file chooser could not be shown.	Impossible d'afficher le sélecteur de fichiers.
+msg	Moved to the Trash	Placé dans la corbeille
+msg	The image could not be moved to the Trash.	Impossible de placer l'image dans la corbeille.
+msg	Already in the Trash	Déjà dans la corbeille
+msg	The application could not be started.	Impossible de lancer l'application.
+msg	There is another file with that name.	Un autre fichier porte ce nom.
+msg	The image is no longer in the Trash.	L'image n'est plus dans la corbeille.
+msg	The image could not be put back.	Impossible de remettre l'image en place.
+msg	Put back	Remise en place
+msg	The image could not be copied.	Impossible de copier l'image.
+msg	Copied	Copiée
+msg	Cannot read that folder.	Impossible de lire ce dossier.
+msg	There are no images in that folder.	Ce dossier ne contient aucune image.
+msg	There is not enough memory to open that.	Mémoire insuffisante pour ouvrir ceci.
+msg	Slideshow stopped	Diaporama arrêté
+msg	There are no images for a slideshow.	Aucune image pour un diaporama.
+msg	Slideshow — Esc stops	Diaporama — Échap pour arrêter
+msg	Paused	En pause
+msg	Playing	Lecture en cours
+msg	Last image	Dernière image
+msg	First image	Première image
+msg	Image Viewer — zedBSD	Visionneur d'images — zedBSD
+# The empty window and the card of an image that cannot be shown (draw.c).
+msg	Open an image	Ouvrez une image
+msg	PNG, JPEG and GIF images	Images PNG, JPEG et GIF
+msg	Open…	Ouvrir…
+msg	Can't show this image	Impossible d'afficher cette image
+# Why an image cannot be shown (image.c), translated where it is drawn.
+msg	The file cannot be read	Impossible de lire le fichier
+msg	This is not a PNG, JPEG or GIF image	Ce n'est pas une image PNG, JPEG ou GIF
+msg	There is not enough memory for this image	Mémoire insuffisante pour cette image
+msg	Interlaced PNG images are not supported	Les images PNG entrelacées ne sont pas prises en charge
+msg	The PNG image is damaged	L'image PNG est endommagée
+msg	The image is too large	L'image est trop grande
+msg	The JPEG image is damaged or of a kind not supported	L'image JPEG est endommagée ou d'un type non pris en charge
+msg	The GIF image is damaged	L'image GIF est endommagée

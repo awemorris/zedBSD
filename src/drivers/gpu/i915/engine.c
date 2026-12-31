@@ -299,7 +299,7 @@ drv_i915_engine_dump(
 	mi_mode = drv_i915_read32(mmio, I915_GT_RING_MI_MODE(base));
 	esr = drv_i915_read32(mmio, I915_GT_RING_ESR(base));
 	eir = drv_i915_read32(mmio, I915_GT_RING_EIR(base));
-	kern_logf("i915: %s dump(%s): HEAD=%08x TAIL=%08x START=%08x CTL=%08x "
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: %s dump(%s): HEAD=%08x TAIL=%08x START=%08x CTL=%08x "
 	    "ACTHD=%08x:%08x IPEHR=%08x INSTDONE=%08x MI_MODE=%08x ESR=%08x EIR=%08x\n",
 	    ge->info->name,
 	    why,
@@ -339,7 +339,7 @@ drv_i915_engine_dump(
 	status_hi = drv_i915_read32(mmio, I915_GT_RING_EXECLIST_STATUS_HI(base));
 	status_lo = drv_i915_read32(mmio, I915_GT_RING_EXECLIST_STATUS_LO(base));
 	csb_ptr = drv_i915_read32(mmio, I915_GT_RING_CONTEXT_STATUS_PTR(base));
-	kern_logf("i915: %s dump(%s): EXECLIST_STATUS=%08x:%08x CSB_PTR=%08x "
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: %s dump(%s): EXECLIST_STATUS=%08x:%08x CSB_PTR=%08x "
 	    "hwsp: csb_write=%u preempt=%u seqno=%u | sw: csb_head=%u submits=%u "
 	    "promotes=%u completes=%u errors=%u late=%u mmio=%u last=%08x:%08x\n",
 	    ge->info->name,
@@ -362,7 +362,7 @@ drv_i915_engine_dump(
 
 	/* Reports every CSB entry, upper dword first. */
 	for (index = 0U; index < ge->csb_size; index++) {
-		kern_logf("i915: %s dump(%s): csb[%u]=%08x:%08x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: %s dump(%s): csb[%u]=%08x:%08x\n",
 		    ge->info->name,
 		    why,
 		    index,

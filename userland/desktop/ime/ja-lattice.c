@@ -25,8 +25,9 @@
  * reading.  A word the table does not know has 1 to 8 kana and is written in
  * katakana when its reading looks katakana, else as read.
  *
- * A particle listed by the table also keeps, at most LATTICE_SECONDS at a
- * position, a second way to it whose word before is another one.  Following
+ * A particle listed by the table also keeps other ways to it whose words
+ * before differ, at most LATTICE_SECONDS at a position: the cheapest of them,
+ * and each other one the table has costs across the particle for.  Following
  * a particle costs what the table keeps for the word before it and the
  * particle, when that is lower than what following the particle alone costs.
  *
@@ -65,7 +66,7 @@
 #define LATTICE_LEFT		40U
 #define LATTICE_KINDS		8U
 
-/* The most second ways to a particle kept at a position, after the other words. */
+/* The most other ways to particles kept at a position, after the other words; also the most of one particle. */
 #define LATTICE_SECONDS		8U
 #define LATTICE_KEPT		(LATTICE_LEFT + LATTICE_KINDS + LATTICE_SECONDS)
 
@@ -101,7 +102,11 @@
 /* The positions ahead of a start position that words can end at, plus one. */
 #define LATTICE_RING		(LATTICE_WORD_UNITS_MAX + 1U)
 
-/* The candidates of a clause, the longest queue of partial ways, and the most entries taken off it. */
+/*
+ * The candidates of a clause, the longest queue of partial ways, and the most
+ * entries taken off it.  CONVERT_LISTED_MAX of ja-convert.c must keep the
+ * same value as LATTICE_CANDIDATES.
+ */
 #define LATTICE_CANDIDATES	12U
 #define LATTICE_QUEUE		512U
 #define LATTICE_POPS		4096U
@@ -308,6 +313,7 @@ static uint32_t lattice_before_lexeme(const struct ja_lattice *lattice, const st
 static bool lattice_across(const struct ja_lattice *lattice, uint32_t row, uint32_t right, uint32_t *cost);
 static int32_t lattice_step(const struct ja_lattice *lattice, uint16_t left, const struct lattice_entry *right);
 static int32_t lattice_step_right(const struct ja_lattice *lattice, uint16_t index, uint16_t link, uint32_t right, bool across);
+static void lattice_mark_right(const struct ja_lattice *lattice, uint16_t link, uint32_t right, struct ja_candidate_words *words);
 static void lattice_second(struct ja_lattice *lattice, size_t position, const struct lattice_word *word);
 static void lattice_keep_second(struct ja_lattice *lattice, const struct lattice_entry *entry);
 static void lattice_offer(struct lattice_word *word, int32_t cost, uint16_t left);
@@ -1855,8 +1861,47 @@ lattice_step_right(
 }
 
 /*
- * Keeps a second way to a listed particle whose word before is another one
- * than on the way it took; the word still has its cost without its reading.
+ * Tells the word before a particle by the word after the range: when the
+ * range is one word and a listed particle, and the costs across the particle
+ * make that word cheaper, the candidate is decided up to the particle (箸を
+ * before 持つ).
+ */
+static void
+lattice_mark_right(
+	const struct ja_lattice *lattice,
+	uint16_t link,
+	uint32_t right,
+	struct ja_candidate_words *words)
+{
+	uint16_t last;
+	int32_t plain;
+	int32_t own;
+
+	/* The word after the range must be known. */
+	if (right == 0U || right == UINT32_MAX)
+		return;
+
+	/* The range is two words. */
+	last = lattice->links[link].next;
+	if (last == LATTICE_NONE || lattice->links[last].next != LATTICE_NONE)
+		return;
+
+	/* The first word is not attached, and the second one comes after it. */
+	if (words->content_bytes != words->last_start)
+		return;
+
+	/* The step to the word after the range, as it is and across the particle. */
+	plain = lattice_step_right(lattice, lattice->links[last].entry, LATTICE_NONE, right, false);
+	own = lattice_step_right(lattice, lattice->links[last].entry, LATTICE_NONE, right, true);
+	if (own < plain)
+		words->across_bytes = words->content_bytes;
+}
+
+/*
+ * Keeps other ways to a listed particle whose words before differ from the
+ * one on the way it took: the cheapest of them, and each other one the table
+ * has costs across the particle for, up to LATTICE_SECONDS.  The word still
+ * has its cost without its reading.
  */
 static void
 lattice_second(
@@ -1866,12 +1911,15 @@ lattice_second(
 {
 	const struct lattice_entry *left;
 	struct lattice_entry second;
+	uint32_t used[LATTICE_SECONDS + 1U];
+	uint32_t key;
+	size_t used_count;
 	uint16_t index;
 	uint16_t best;
-	uint32_t taken;
-	int32_t cost;
 	int32_t cheapest;
+	int32_t cost;
 	size_t i;
+	size_t j;
 	bool particle;
 
 	/* Only a particle whose costs across the table lists. */
@@ -1882,30 +1930,54 @@ lattice_second(
 	if (!particle)
 		return;
 
-	/* The cheapest word before with another number than the one the word took. */
-	taken = lattice->entries[word->entry.back].lexeme;
-	best = LATTICE_NONE;
-	cheapest = 0;
-	for (i = 0; i < lattice->entry_count[position]; i++) {
-		index = (uint16_t)(position * LATTICE_KEPT + i);
-		left = &lattice->entries[index];
-		if (left->lexeme == taken)
-			continue;
+	/* The word before on the way the particle took is not kept again. */
+	used[0] = lattice->entries[word->entry.back].lexeme;
+	used_count = 1;
 
-		cost = left->cost + lattice_step(lattice, index, &word->entry);
-		if (best == LATTICE_NONE || cost < cheapest) {
-			best = index;
-			cheapest = cost;
+	/* Every other word before, the cheapest first. */
+	while (used_count <= LATTICE_SECONDS) {
+		best = LATTICE_NONE;
+		cheapest = 0;
+		for (i = 0; i < lattice->entry_count[position]; i++) {
+			index = (uint16_t)(position * LATTICE_KEPT + i);
+			left = &lattice->entries[index];
+
+			/* A word before is kept once. */
+			for (j = 0; j < used_count; j++) {
+				if (used[j] == left->lexeme)
+					break;
+			}
+			if (j < used_count)
+				continue;
+
+			/* After the first other word, only one that the costs across tell apart. */
+			if (used_count > 1U) {
+				/* A zero key means the table has no costs across the particle for the word. */
+				key = ja_model_across_key(lattice->model, left->lexeme, word->entry.lexeme);
+				if (key == 0U)
+					continue;
+			}
+
+			/* Keeps the cheapest of the words left. */
+			cost = left->cost + lattice_step(lattice, index, &word->entry);
+			if (best == LATTICE_NONE || cost < cheapest) {
+				best = index;
+				cheapest = cost;
+			}
 		}
+
+		/* Stops when no other word before is left. */
+		if (best == LATTICE_NONE)
+			break;
+
+		/* Keeps the way through this word, and does not take the word again. */
+		used[used_count] = lattice->entries[best].lexeme;
+		used_count++;
+		second = word->entry;
+		second.back = best;
+		second.cost = cheapest + (int32_t)second.reading_cost - word->discount;
+		lattice_keep_second(lattice, &second);
 	}
-
-	if (best == LATTICE_NONE)
-		return;
-
-	second = word->entry;
-	second.back = best;
-	second.cost = cheapest + (int32_t)second.reading_cost - word->discount;
-	lattice_keep_second(lattice, &second);
 }
 
 /*
@@ -2827,9 +2899,13 @@ lattice_search(
 			if (!fits)
 				continue;
 
+			/* A noun the word after the range decides is marked as such. */
+			lattice_mark_right(lattice, item.link, right, &words);
+
 			first = false;
 			if (segment->candidate_count == 0U)
 				first = true;
+			words.cost = item.cost;
 			lattice_list(segment, text, &words);
 
 			/* The first text's other form is kept for the second place. */

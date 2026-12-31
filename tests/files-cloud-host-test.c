@@ -78,6 +78,8 @@ struct fake_server {
 	char socket_path[FM_PATH_MAX];
 	char mounts_json[2048];
 	char marks_json[4096];
+	char status_json[1024];
+	int status_pending;
 	int drop_marks;
 	int download_fail;
 	int notify_pending;
@@ -163,6 +165,8 @@ static void server_stop(void);
 static void pump_cloud(struct fm_app *app, unsigned max_ms);
 static void draw_frame(struct fm_app *app, struct kl_canvas *canvas, uint32_t *pixels);
 static int find_entry_index(const struct fm_app *app, const char *name);
+static int away_slot_failed(const struct fm_app *app, const char *name);
+static int find_place(const struct fm_app *app, const char *label);
 static int find_hit(const struct fm_app *app, unsigned kind, int index, struct kl_rect *rect);
 static void test_cloud_lifecycle_and_protocol(struct kl_text *text, const char *work_dir);
 static void test_away_is_never_read(struct kl_text *text, const char *work_dir);
@@ -173,6 +177,10 @@ static void test_trash_keeps_what_is_only_here(struct kl_text *text, const char 
 static void test_moved_out_link(struct kl_text *text, const char *work_dir);
 static void test_url_links_and_30_cases(struct kl_text *text, const char *work_dir);
 static void test_context_menu_combinations(struct kl_text *text, const char *work_dir);
+static void send_status(const char *first, const char *second);
+static void wait_status(const char *first);
+static void check_group_row(const char *name, const char *label, unsigned mark, int quiet);
+static void test_cloud_group(struct kl_text *text, const char *work_dir);
 
 /* Intercepts open() calls inside the watched cloud folder. */
 int
@@ -671,21 +679,24 @@ server_thread(
 	const char *path_arg;
 	size_t nfds;
 	int64_t now_ms;
-	char status_json[128];
+	char status_json[1024];
 	int timeout_ms;
 	int stop_now;
 	int rc;
 
 	(void)arg;
-	snprintf(status_json, sizeof(status_json), "{\"kind\":\"cloud\",\"accounts\":[]}");
 
 	for (;;) {
 		char n_acct[33];
 		uint64_t n_seq;
 		int do_notify;
+		int do_status;
 
 		(void)pthread_mutex_lock(&test_server.lock);
 		stop_now = test_server.stop;
+		snprintf(status_json, sizeof(status_json), "%s", test_server.status_json);
+		do_status = test_server.status_pending;
+		test_server.status_pending = 0;
 		do_notify = test_server.notify_pending;
 		if (do_notify != 0) {
 			snprintf(n_acct, sizeof(n_acct), "%s", test_server.notify_account);
@@ -697,6 +708,8 @@ server_thread(
 			break;
 		if (do_notify != 0)
 			ol_control_server_notify_store(test_server.server, n_acct, n_seq);
+		if (do_status != 0)
+			ol_control_server_notify_status(test_server.server);
 
 		now_ms = test_now_ms();
 		nfds = ol_control_server_fill_poll(test_server.server, fds, 32U);
@@ -862,6 +875,8 @@ server_start(
 	test_server.free_err = 0;
 	test_server.last_download_path[0] = '\0';
 	test_server.last_free_path[0] = '\0';
+	snprintf(test_server.status_json, sizeof(test_server.status_json), "{\"kind\":\"cloud\",\"accounts\":[]}");
+	test_server.status_pending = 0;
 	snprintf(test_server.mounts_json, sizeof(test_server.mounts_json), "%s", mounts_json);
 	snprintf(test_server.marks_json, sizeof(test_server.marks_json), "%s", marks_json);
 
@@ -947,6 +962,38 @@ find_entry_index(
 	return -1;
 }
 
+/* Tells whether the thumbnail slot of a file was looked at and left without a picture. */
+static int
+away_slot_failed(
+	const struct fm_app *app,
+	const char *name)
+{
+	const struct fm_thumb *thumb;
+	int slot;
+
+	for (slot = 0; slot < FM_THUMBS; slot++) {
+		thumb = &app->thumbs[slot];
+		if (strstr(thumb->path, name) != NULL)
+			return thumb->failed != 0 && thumb->pending == 0;
+	}
+	return 0;
+}
+
+/* Finds a sidebar place by its label, or -1. */
+static int
+find_place(
+	const struct fm_app *app,
+	const char *label)
+{
+	int index;
+
+	for (index = 0; index < app->places.count; index++) {
+		if (strcmp(app->places.items[index].label, label) == 0)
+			return index;
+	}
+	return -1;
+}
+
 /* Finds a recorded hit rectangle from the last frame. */
 static int
 find_hit(
@@ -988,12 +1035,15 @@ test_cloud_lifecycle_and_protocol(
 	int idx;
 	int loc_head_cloud;
 	int found_dup;
+	int cloud_in_locations;
+	int last_cloud;
+	int first_location;
 	unsigned i;
 	uint64_t deadline;
 
 	snprintf(home_dir, sizeof(home_dir), "%s/1", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
-	snprintf(gdrive, sizeof(gdrive), "%s/Google Drive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
+	snprintf(gdrive, sizeof(gdrive), "%s/Cloud/Google Drive", home_dir);
 	snprintf(docs, sizeof(docs), "%s/Docs", onedrive);
 	(void)mkdir_p(docs);
 	(void)mkdir_p(gdrive);
@@ -1057,21 +1107,30 @@ test_cloud_lifecycle_and_protocol(
 	check("t1_inside_docs", fm_cloud_inside(&test_app, p_away) == 1);
 	check("t1_outside_home", fm_cloud_inside(&test_app, home_dir) == 0);
 
-	/* Checks sidebar Locations head ordering and duplicate mount suppression. */
+	/* Checks the sidebar's cloud group, its place before Locations, and duplicate mount suppression. */
 	loc_head_cloud = 0;
 	found_dup = 0;
+	cloud_in_locations = 0;
+	last_cloud = -1;
+	first_location = -1;
 	for (i = 0U; (int)i < test_app.places.count; i++) {
-		if (test_app.places.items[i].section == FM_SECTION_LOCATIONS) {
-			if (test_app.places.items[i].cloud != 0 && test_app.places.items[i].device == 0) {
-				if (loc_head_cloud == 0)
-					check("t1_sidebar_cloud0_name", strcmp(test_app.places.items[i].label, "OneDrive") == 0);
-				loc_head_cloud++;
-			} else if (strcmp(test_app.places.items[i].location.path, onedrive) == 0) {
+		if (test_app.places.items[i].cloud != 0 && test_app.places.items[i].device == 0) {
+			if (loc_head_cloud == 0)
+				check("t1_sidebar_cloud0_name", strcmp(test_app.places.items[i].label, "OneDrive") == 0);
+			loc_head_cloud++;
+			last_cloud = (int)i;
+			if (test_app.places.items[i].section == FM_SECTION_LOCATIONS)
+				cloud_in_locations++;
+		} else {
+			if (test_app.places.items[i].section == FM_SECTION_LOCATIONS && first_location < 0)
+				first_location = (int)i;
+			if (strcmp(test_app.places.items[i].location.path, onedrive) == 0)
 				found_dup++;
-			}
 		}
 	}
 	check("t1_sidebar_head_clouds", loc_head_cloud == 2);
+	check("t1_sidebar_cloud_own_group", cloud_in_locations == 0);
+	check("t1_sidebar_cloud_before_locations", last_cloud >= 0 && last_cloud < first_location);
 	check("t1_sidebar_no_dup_mount", found_dup == 0);
 
 	/* Navigates into cloud folder and verifies MARKS + FRONT + mark priority. */
@@ -1112,11 +1171,11 @@ test_cloud_lifecycle_and_protocol(
 	pump_cloud(&test_app, 1400U);
 	check("t1_marks_updated", fm_cloud_mark(&test_app, &test_app.tabs[0]->listing.entries[find_entry_index(&test_app, "failed.pptx")]) == FM_CLOUD_MOVING);
 	check("t1_marks_away_both", fm_cloud_mark(&test_app, &test_app.tabs[0]->listing.entries[find_entry_index(&test_app, "both.txt")]) == FM_CLOUD_AWAY);
+	/* Checked whenever there are calls enough to compare, and counted either way so that the count does not vary with timing. */
 	(void)pthread_mutex_lock(&test_server.lock);
-	if (test_server.marks_calls >= 3U) {
-		check("t1_marks_rate_limit",
-		      (test_server.marks_times[test_server.marks_calls - 1U] - test_server.marks_times[test_server.marks_calls - 2U]) >= 900);
-	}
+	check("t1_marks_rate_limit",
+	      test_server.marks_calls < 3U ||
+	      (test_server.marks_times[test_server.marks_calls - 1U] - test_server.marks_times[test_server.marks_calls - 2U]) >= 900);
 	(void)pthread_mutex_unlock(&test_server.lock);
 
 	/* Preview "Download Now" button sends op 262 and handles errors. */
@@ -1256,7 +1315,7 @@ test_away_is_never_read(
 	int error;
 
 	snprintf(home_dir, sizeof(home_dir), "%s/2", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(media, sizeof(media), "%s/Media", onedrive);
 	(void)mkdir_p(media);
 
@@ -1299,7 +1358,7 @@ test_away_is_never_read(
 	}
 	check("t2_cloud_ready", fm_cloud_inside(&test_app, cached_jpg) == 1);
 
-	/* Starts counting any open/openat/preview_start on files inside media. */
+	/* Starts counting any open/openat on files inside media (the thumbnails' jobs open their files). */
 	open_watch_reset(media);
 
 	memset(&loc, 0, sizeof(loc));
@@ -1357,6 +1416,9 @@ test_away_is_never_read(
 	}
 	draw_frame(&test_app, &test_canvas, test_pixels);
 
+	/* The jobs that look at the thumbnails' files end, and one of them saw an away file and opened nothing. */
+	pump_cloud(&test_app, 100U);
+	check("t2_away_looked_at", away_slot_failed(&test_app, "brochure.pdf"));
 	check("away_is_never_read_open_zero", open_watch_get() == 0U);
 	open_watch_reset(NULL);
 
@@ -1385,7 +1447,7 @@ test_priority_and_non_away(
 	uint64_t deadline;
 
 	snprintf(home_dir, sizeof(home_dir), "%s/3", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
 	snprintf(p_subdir, sizeof(p_subdir), "%s/Folder", onedrive);
 	(void)mkdir_p(p_subdir);
@@ -1451,7 +1513,7 @@ test_drawing_and_pixel_identity(
 	uint64_t deadline;
 
 	snprintf(home_dir, sizeof(home_dir), "%s/4", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	(void)mkdir_p(onedrive);
 	snprintf(p_away, sizeof(p_away), "%s/away.jpg", onedrive);
 	snprintf(p_sync, sizeof(p_sync), "%s/sync.txt", onedrive);
@@ -1553,6 +1615,11 @@ int kl_recent_list(struct kl_recent_item *it, size_t c, size_t *n) { UNUSED_PARA
 int kl_recent_add(const char *p, const char *a) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(a); return 0; }
 int kl_recent_keep(int *k) { if (k != NULL) *k = 1; return 0; }
 int kl_recent_clear(void) { return 0; }
+int kl_process_start(struct kl_app *a, const struct kl_process_options *o, struct kl_process **p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(o); *p = NULL; return ENOENT; }
+int kl_process_read_line(struct kl_process *p, unsigned s, char *l, size_t z) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(s); UNUSED_PARAMETER(l); UNUSED_PARAMETER(z); return 0; }
+unsigned kl_process_exit(const struct kl_process *p, int *c) { UNUSED_PARAMETER(p); if (c != NULL) *c = 0; return KL_PROCESS_EXITED; }
+int kl_process_kill(struct kl_process *p, unsigned h) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(h); return 0; }
+void kl_process_close(struct kl_process *p) { UNUSED_PARAMETER(p); }
 unsigned kl_appearance_get(const struct kl_appearance *a) { UNUSED_PARAMETER(a); return KL_APPEARANCE_LIGHT; }
 int
 kl_launch(
@@ -1577,7 +1644,8 @@ kl_launch(
 uint64_t kl_clock_us(void) { return (uint64_t)test_now_ms() * 1000ULL; }
 int kl_app_post(struct kl_app *a, uint32_t c, void *d) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(c); UNUSED_PARAMETER(d); return 0; }
 
-int preview_start(const char *input, const char *output, const struct preview_request *request, struct preview_job *job) { UNUSED_PARAMETER(output); UNUSED_PARAMETER(request); UNUSED_PARAMETER(job); open_watch_record(input); return ENOENT; }
+int preview_start_open(int input, const char *output, const struct preview_request *request, uint64_t limit_ms, struct preview_job *job) { UNUSED_PARAMETER(output); UNUSED_PARAMETER(request); UNUSED_PARAMETER(limit_ms); UNUSED_PARAMETER(job); (void)close(input); return ENOENT; }
+uint64_t preview_limit_ms(int input) { UNUSED_PARAMETER(input); return PREVIEW_LIMIT_MS; }
 int preview_poll(struct preview_job *job) { UNUSED_PARAMETER(job); return 1; }
 int preview_wait(struct preview_job *job) { UNUSED_PARAMETER(job); return 0; }
 int preview_picture(const char *input, const struct preview_request *request, struct preview_picture *picture) { UNUSED_PARAMETER(request); UNUSED_PARAMETER(picture); open_watch_record(input); return ENOENT; }
@@ -1681,7 +1749,7 @@ test_trash_goes_to_the_service(
 	snprintf(home_dir, sizeof(home_dir), "%s/5", work_dir);
 	snprintf(xdg_data, sizeof(xdg_data), "%s/5d", work_dir);
 	snprintf(xdg_run, sizeof(xdg_run), "%s/5r", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
 	(void)root_dir;
 	check("t5_mkdir", mkdir_p(onedrive) == 0 && mkdir_p(local_dir) == 0 &&
@@ -1857,7 +1925,7 @@ test_trash_keeps_what_is_only_here(
 	snprintf(home_dir, sizeof(home_dir), "%s/6", work_dir);
 	snprintf(xdg_data, sizeof(xdg_data), "%s/6d", work_dir);
 	snprintf(xdg_run, sizeof(xdg_run), "%s/6r", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(folder, sizeof(folder), "%s/OnlyHere", onedrive);
 	snprintf(keep_file, sizeof(keep_file), "%s/notes.txt", folder);
 	snprintf(away_file, sizeof(away_file), "%s/remote.bin", folder);
@@ -1987,7 +2055,7 @@ test_moved_out_link(
 	snprintf(xdg_data, sizeof(xdg_data), "%s/7d", work_dir);
 	snprintf(xdg_run, sizeof(xdg_run), "%s/7r", work_dir);
 	(void)root_dir;
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(local_dst, sizeof(local_dst), "%s/LocalDst", home_dir);
 	snprintf(src_url, sizeof(src_url), "%s/note.url", onedrive);
 	snprintf(dst_url, sizeof(dst_url), "%s/note.url", local_dst);
@@ -2119,7 +2187,7 @@ test_url_links_and_30_cases(
 	char huge_doc[65600];
 	char out[8192];
 	char mounts_json[2048];
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	const struct fm_mime *mime;
 	size_t idx;
 	int err;
@@ -2151,7 +2219,7 @@ test_url_links_and_30_cases(
 
 	/* Launch test and UI rendering ("Open in cloud" + paper-with-arrow icon). */
 	snprintf(home_dir, sizeof(home_dir), "%s/8", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	(void)root_dir;
 	check("t8_mkdir", mkdir_p(onedrive) == 0);
 	setenv("HOME", home_dir, 1);
@@ -2219,7 +2287,7 @@ test_context_menu_combinations(
 
 	snprintf(home_dir, sizeof(home_dir), "%s/9", work_dir);
 	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	(void)root_dir;
 	snprintf(p_local, sizeof(p_local), "%s/outside.txt", local_dir);
 	snprintf(p_local_a, sizeof(p_local_a), "%s/a.txt", onedrive);
@@ -2379,6 +2447,188 @@ test_context_menu_combinations(
 	check("t9_mix_away_failed_dl", ctx_has_label(&ctx, "Download Now") != 0);
 	check("t9_mix_away_failed_det", ctx_has_label(&ctx, "Sync Details...") != 0);
 
+	/* 8) A cloud row of the sidebar offers Sync Details; any other row does not. */
+	test_app.context_where = FM_CONTEXT_PLACE;
+	test_app.context_place = find_place(&test_app, "OneDrive");
+	fm_ui_context(&test_app, &ctx);
+	check("t9_place_has_details", test_app.context_place >= 0 && ctx_has_label(&ctx, "Sync Details...") != 0);
+	test_app.context_place = find_place(&test_app, "Computer");
+	fm_ui_context(&test_app, &ctx);
+	check("t9_other_place_no_details", test_app.context_place >= 0 && ctx_has_label(&ctx, "Sync Details...") == 0);
+
+	server_stop();
+	fm_app_release(&test_app);
+}
+
+/*
+ * Sends the daemon's status: the first account as given, the second one
+ * always full (so a row that takes another account's state shows).
+ */
+static void
+send_status(
+	const char *first,
+	const char *second)
+{
+	(void)pthread_mutex_lock(&test_server.lock);
+	snprintf(test_server.status_json, sizeof(test_server.status_json),
+		 "{\"kind\":\"cloud\",\"accounts\":[{\"id\":\"a1\",%s},{\"id\":\"a2\",%s}]}", first, second);
+	test_server.status_pending = 1;
+	(void)pthread_mutex_unlock(&test_server.lock);
+}
+
+/*
+ * Sends a status with the first account as given and waits until Files has
+ * taken it and the mounts it asked again after it.
+ */
+static void
+wait_status(
+	const char *first)
+{
+	uint64_t deadline;
+	unsigned before;
+	unsigned after;
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	before = test_server.mounts_calls;
+	(void)pthread_mutex_unlock(&test_server.lock);
+
+	send_status(first, "\"phase\":\"full\"");
+	deadline = (uint64_t)test_now_ms() + 3000U;
+	for (;;) {
+		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+		(void)pthread_mutex_lock(&test_server.lock);
+		after = test_server.mounts_calls;
+		(void)pthread_mutex_unlock(&test_server.lock);
+		if (after > before || (uint64_t)test_now_ms() > deadline)
+			break;
+		sleep_ms(10U);
+	}
+	pump_cloud(&test_app, 200U);
+}
+
+/* Checks the sidebar row named label: its mark and whether it is quiet. */
+static void
+check_group_row(
+	const char *name,
+	const char *label,
+	unsigned mark,
+	int quiet)
+{
+	const struct fm_place *place;
+	int index;
+
+	index = find_place(&test_app, label);
+	if (index < 0) {
+		check(name, 0);
+		return;
+	}
+	place = &test_app.places.items[index];
+	check(name, place->mark == mark && place->quiet == quiet);
+}
+
+/*
+ * Test 10: the sidebar's Cloud rows follow the daemon's account state (mark
+ * and quiet), each row its own account's, and draw the mark.
+ */
+static void
+test_cloud_group(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	static const struct {
+		const char *name;
+		const char *account;
+		unsigned mark;
+		int quiet;
+	} cases[] = {
+		{ "t10_idle", "\"phase\":\"idle\"", FM_CLOUD_NONE, 0 },
+		{ "t10_sending", "\"phase\":\"syncing\",\"pending\":3", FM_CLOUD_MOVING, 0 },
+		{ "t10_long", "\"phase\":\"syncing\",\"pending\":0,\"total\":100", FM_CLOUD_MOVING, 0 },
+		{ "t10_polling", "\"phase\":\"syncing\",\"pending\":0", FM_CLOUD_NONE, 0 },
+		{ "t10_sign_in", "\"phase\":\"sign_in\"", FM_CLOUD_FAILED, 0 },
+		{ "t10_crowded", "\"phase\":\"waiting\",\"error\":\"crowded\"", FM_CLOUD_FAILED, 0 },
+		{ "t10_blocked", "\"phase\":\"idle\",\"blocked\":1,\"paused\":1", FM_CLOUD_FAILED, 0 },
+		{ "t10_offline", "\"phase\":\"offline\"", FM_CLOUD_NONE, 1 },
+		{ "t10_paused", "\"phase\":\"paused\",\"paused\":1,\"pending\":2", FM_CLOUD_NONE, 1 }
+	};
+	char home_dir[FM_PATH_MAX];
+	char local_dir[FM_PATH_MAX];
+	char onedrive[FM_PATH_MAX];
+	char gdrive[FM_PATH_MAX];
+	char mounts_json[2048];
+	struct kl_rect row;
+	uint32_t *moving;
+	uint32_t *idle;
+	uint64_t deadline;
+	size_t index;
+	int place;
+	int differs;
+	int y;
+
+	snprintf(home_dir, sizeof(home_dir), "%s/10", work_dir);
+	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
+	snprintf(gdrive, sizeof(gdrive), "%s/Cloud/Google Drive", home_dir);
+	check("t10_mkdir", mkdir_p(local_dir) == 0 && mkdir_p(onedrive) == 0 && mkdir_p(gdrive) == 0);
+	setenv("HOME", home_dir, 1);
+
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"onedrive\",\"path\":\"%s\"},{\"account\":\"a2\",\"service\":\"gdrive\",\"path\":\"%s\"}]}",
+		 onedrive, gdrive);
+	check("t10_srv_start", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t10_app", fm_app_init(&test_app, text, local_dir) == 0);
+	deadline = (uint64_t)test_now_ms() + 3000U;
+	while ((uint64_t)test_now_ms() < deadline) {
+		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+		if (find_place(&test_app, "Google Drive") >= 0)
+			break;
+		sleep_ms(10U);
+	}
+
+	/* Each state of the first account, the second account staying its own. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		wait_status(cases[index].account);
+		check_group_row(cases[index].name, "OneDrive", cases[index].mark, cases[index].quiet);
+		check_group_row("t10_other_account", "Google Drive", FM_CLOUD_FAILED, 0);
+	}
+
+	/* The mark is drawn at the right of the row, and only when there is one. */
+	moving = malloc((size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * sizeof(*moving));
+	idle = malloc((size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * sizeof(*idle));
+	if (moving != NULL && idle != NULL) {
+		wait_status("\"phase\":\"syncing\",\"pending\":3");
+		draw_frame(&test_app, &test_canvas, test_pixels);
+		memcpy(moving, test_pixels, (size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * sizeof(*moving));
+		wait_status("\"phase\":\"idle\"");
+		draw_frame(&test_app, &test_canvas, test_pixels);
+		memcpy(idle, test_pixels, (size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * sizeof(*idle));
+		place = find_place(&test_app, "OneDrive");
+		differs = 0;
+		if (place >= 0 && find_hit(&test_app, FM_HIT_PLACE, place, &row) != 0) {
+			for (y = row.y; y < row.y + row.height; y++) {
+				if (memcmp(moving + y * TEST_WIDTH + row.x + row.width - 24, idle + y * TEST_WIDTH + row.x + row.width - 24, 16U * sizeof(*moving)) != 0)
+					differs = 1;
+			}
+		}
+		check("t10_mark_drawn", differs != 0);
+	} else {
+		check("t10_mark_drawn", 0);
+	}
+	free(moving);
+	free(idle);
+
+	/* The same status again, and another status with the same mark, rebuild nothing. */
+	wait_status("\"phase\":\"syncing\",\"pending\":3");
+	test_app.dirty = 0;
+	send_status("\"phase\":\"syncing\",\"pending\":3", "\"phase\":\"full\"");
+	pump_cloud(&test_app, 500U);
+	check("t10_same_status_quiet", test_app.dirty == 0);
+	wait_status("\"phase\":\"syncing\",\"pending\":5");
+	test_app.dirty = 0;
+	wait_status("\"phase\":\"syncing\",\"pending\":6");
+	check("t10_same_state_quiet", test_app.dirty == 0);
+	check_group_row("t10_same_state_mark", "OneDrive", FM_CLOUD_MOVING, 0);
+
 	server_stop();
 	fm_app_release(&test_app);
 }
@@ -2425,6 +2675,7 @@ main(
 	test_moved_out_link(&text, argv[3]);
 	test_url_links_and_30_cases(&text, argv[3]);
 	test_context_menu_combinations(&text, argv[3]);
+	test_cloud_group(&text, argv[3]);
 
 	kl_text_close(&text);
 	kl_canvas_release(&test_canvas);

@@ -222,7 +222,8 @@ wav_read(
 
 /*
  * Moves to the packet the time is in (the last packet for a time past the
- * end, which then ends the reading).
+ * end, which then ends the reading).  The time's whole seconds and the rest
+ * are turned into frames apart, so that no time overflows.
  */
 static int
 wav_seek(
@@ -231,12 +232,22 @@ wav_seek(
 {
 	struct wav_state *state;
 	uint64_t frame;
+	uint64_t whole;
+	uint64_t rest;
+	uint32_t rate;
 
-	/* The frame of the time, at the start of its packet. */
+	/* The frame of the time, the end for a time past it. */
 	state = file->state;
-	frame = (uint64_t)time_us * file->tracks[0].sample_rate / 1000000U;
+	rate = file->tracks[0].sample_rate;
+	whole = (uint64_t)time_us / 1000000U;
+	rest = (uint64_t)time_us % 1000000U;
+	frame = state->frames;
+	if (whole <= state->frames / rate)
+		frame = whole * rate + rest * rate / 1000000U;
 	if (frame > state->frames)
 		frame = state->frames;
+
+	/* At the start of its packet. */
 	state->next = frame - frame % WAV_PACKET_FRAMES;
 	return 0;
 }

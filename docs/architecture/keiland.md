@@ -106,7 +106,7 @@ extensions, for example:
 | Extension | What it carries |
 | --- | --- |
 | `kl_titlebar_manager_v1` | The window's titlebar presentation: menu, controls (navigation, breadcrumb, search, view selector) or tabs |
-| `xdg_menu_manager_v1` | The application's menus as a tree of items, drawn by the compositor in the titlebar or the system bar |
+| `xdg_menu_manager_v1` | The application's menus as a tree of items, drawn by the compositor in the titlebar or the system bar. The compositor takes a shortcut's keys and chooses its item; an arrow without a modifier that is held chooses it again after the keyboard's delay, at its repeat rate |
 | `kl_glass_manager_v1` | Which parts of a surface stand on the desktop's frosted glass, and whether the glass blurs what is under it |
 | `kl_desktop_manager_v1` | The desktop surface (the icons of `~/Desktop`) between the wallpaper and the windows |
 | `kl_edit_manager_v1` | Editing operations (copy, paste, select all) that the system UI can ask a window to perform |
@@ -244,7 +244,13 @@ glass bar across its width. The rule is in one place (`glass_ground_dark` in
 application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
 draws over the glass is a faint white, never a black. The white edge the
 compositor draws round glass is about a third as strong on dark glass as on
-light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line.
+light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line. The
+solid look, whose light glass has no edge, draws that edge over its dark grounds
+as a line (`glass_solid_rim`).
+In the dark appearance the edge of a window's panels, and of a body without
+panels, is drawn over the application's image (`kwl_panels_rims` in
+`userland/desktop/wayland/panels.c`): an application may fill a panel with its
+own opaque ground, and a dark window over another could not be told from it.
 
 A field and a lit button in a title bar (`kwl_titlebar_ground`) are the bar's
 black without the scene behind it, so they lie a little deeper than the title
@@ -301,10 +307,11 @@ glass belongs to the glass, and does not move.
 
 [libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
-Vulkan. Its API is public and stable. `KL_VERSION` (126 at the time of
-writing, in `<keiland/keiland_version.h>`) increases when calls are added, and
-`kl_version()` reports the version of the library actually loaded, so a program can detect an older
-library.
+Vulkan. Its API is public and stable. `KL_VERSION`, in
+`<keiland/keiland_version.h>`, is 140 now. It goes up by one with each change
+that adds to the API, and the comment above it says what each version added.
+`kl_version()` reports the version of the library actually loaded, so a
+program can detect an older library.
 
 The API covers the UI and also settings of the whole system. Its families
 include:
@@ -335,6 +342,88 @@ know which:
 How a system call is carried out differs per operating system (for example
 how Wi-Fi is controlled on zedBSD, Linux and FreeBSD). That difference stays
 below libkeiland; the call's meaning does not change.
+
+### Scrolling: a finger on the screen and on a touch pad
+
+Every program's scrolling comes to libkeiland's scroller (`kl_scroller_*`, and
+`kl_scroll_*` over it), which keeps the position and does what happens after
+the fingers lift: the inertia, the pull past an end and the return. The
+compositor sends the moves of a touch pad's two fingers as Wayland axis events
+with the source `finger`, and any acceleration of those moves is the
+compositor's work, done before libkeiland sees them, because only the
+compositor knows the pad's millimetres. The inertia is the program's side's,
+because only it knows the ends of its content and the times of its frames; a
+compositor that made a momentum of its own would double the one of a program
+that has its own, and could not rebound at an end. A program that takes the
+window's fingers as its pointer itself also hands their throw to the scroller
+(`kl_scroller_press`, `_drag`, `_release`), so that a swipe glides as
+everywhere else.
+
+The two kinds of finger move differently:
+
+| | A finger on the screen | A touch pad's two fingers |
+| --- | --- | --- |
+| Speed at the lift | The caller's (the gesture's) | The mean of the last 40 ms of moves; none when the fingers rested 40 ms |
+| Throw | From 100 px/s, at most 20000 px/s | From 14 px/s, at most 20000 px/s, started up to 20 ms back, at the last move |
+| Slowing | 0.998 of the speed kept each millisecond, ending at 10 px/s | The momentum below |
+| A throw that catches a glide (within 400 ms and 30 degrees) | Adds `min(c, 0.000816 c^1.967)` of the caught speed `c` | Adds all of `c` |
+| Rubber band `L c d / (c d + L)` | `c` = 0.55 | `c` = 0.26 |
+| Past an end | `(d0 + (v0 + 10 d0) t) e^(-10 t)` of the distance that shows; a glide hands on at most 5000 px/s | `(d0 + 0.31 v0 t) e^(-12.5 t)` of the distance that shows |
+
+Both inertias are worked out in steps of 1/60 s, a line between the steps, so
+the same time gives the same place however the frames fall.
+
+The touch pad's momentum (`scroll-pad.c`) works on the speed of the fingers
+on the pad, not on the screen's: the speed thrown is turned back into the
+fingers' through the gain curve, the fingers' speed keeps 0.975 of itself
+every 8 ms (less below 15.9 mm/s, and it ends at 1.9 mm/s), and each step of
+1/60 s keeps what its parts of 8 ms keep, its way on the screen the gain of the
+speed at their middle. So it falls fastest where it is fast
+and ends short, as on macOS. The gain curve and the decay come from Apple's
+published scroll acceleration tables and published source; the rebound's
+values are those of Chromium's macOS overscroll. The position is a function of
+the time alone, so frames may come unevenly. A move of no distance
+(`kl_scroller_axis` with 0, 0) presses the scroller too, so it stops content
+that glides. An inner scroller of a page that snaps to its rest is left where
+the fingers held it, without the momentum made up at the lift.
+
+A finger that rests on the screen trembles by a pixel or so, and the content
+must not. `kl_scroller_drag` therefore moves the content behind the finger on
+a slack string of one logical pixel on each axis (`SCROLL_STILL` in
+`scroll.c`): within it the content stays, beyond it the content goes exactly as
+the finger does. Nothing jumps as a move starts, the content is never more than
+that pixel behind at any speed, and a turn back is followed after two pixels.
+A filter over time is not used: it only makes the trembling smaller, lags
+behind a slow finger by more, and needs the frames' times. The gesture's points
+and the speed at the lift are left as the screen reported them, so writing,
+sliders and the dragging of files do not change. A touch pad's moves are
+followed whole.
+
+Positions are logical pixels unless a program says how much of its positions
+one logical pixel is (`kl_scroller_set_scale`, `kl_scroll_set_scale`,
+`KL_VERSION` 140): every speed and distance above is then measured with it.
+
+### Text under a finger
+
+A view of editable text (`kl_ui_text_region` with its `kl_text_touch`, which
+Text Editor's body uses) and the fields and text areas of `kl_ui` follow the
+same rules. A selection's handles are records of the frame (`UI_KIND_HANDLE`)
+in both, so a finger finds them the same way. A mouse and a touch pad are not
+changed by any of this.
+
+| # | What the finger does | What happens |
+| --- | --- | --- |
+| 1 | Drags over the text | The content follows it and flies on after the lift, stretching past an end and returning. The caret, the selection, its handles and the bar stay (they move with the text) |
+| 2 | Touches content that is flying | Only stops it, whether it lifts or stays 500 ms; a drag then scrolls. Every long press of `kl_ui` does the same |
+| 3 | Is held 500 ms on text | The word is selected, with a handle at each end and the bar |
+| 4 | Goes on to drag after that | The selection's end follows as if its handle were held; the lift shows the handles and the bar. Fields do the same |
+| 5 | Drags a handle | That end moves; near the top or bottom edge the content scrolls by itself |
+| 6 | Touches around a handle | A knob that shows is held from within 22 units of its centre (at the window's scale), within the area where handles show (the text and a knob's width beside and below it); of two knobs, the nearer; a hidden knob is not held |
+| 7 | Taps or holds a handle | Nothing |
+| 8 | Taps inside the selection | The bar is hidden or shown. A tap outside puts the caret, a double tap selects a word |
+
+A long press on empty space keeps its meaning (the context menu in Text
+Editor, the bar with Paste in a field), and a drag after it scrolls.
 
 ### The text of a field
 
@@ -1273,6 +1362,17 @@ only, so a mark of U+08D3 to U+08FF, a left-to-right or right-to-left mark or a
 soft hyphen between two letters parts them; mark positions are approximate (GPOS
 is not read); there is no Nastaliq face.
 
+## libbrowser: where glyphs stand
+
+The layout places each glyph of a line in 1/64 pixels. A horizontal run's
+glyph is drawn on the nearest quarter of a pixel, as Chromium on Linux does:
+its outline is moved right by the quarter (`truetype_set_shift`) and its
+picture is cached apart for each of the four quarters (`text_glyph_at` in
+`text/font.c`; the CPU and GPU painters both take it). The baseline, a
+vertical run, a colour glyph and canvas and SVG text stand on whole pixels.
+`BROWSER_TEXT_PHASE=0` puts every glyph on the nearest whole pixel instead
+(`TEXT_PHASE_DEFAULT` in `text/text.h`).
+
 ## libbrowser: line breaks in Thai and Lao
 
 Thai and Lao write no spaces between words. The browser holds no dictionary:
@@ -1301,6 +1401,87 @@ mark is drawn at half the text's font size past the ascent, or under the
 descent, of the text's font, and the line moves down as it does for an
 annotation. A vertical line is not moved for its marks.
 
+## libbrowser: MathML
+
+A MathML formula is laid out by `userland/desktop/libbrowser/layout/math.c`
+(MathML Core). `display: math` is not a display of its own: it is `block` or
+`inline-block` with a flag (`CSS_DISPLAY_MATH`), so code that does not know
+MathML treats the box as a block. `math.c` places the children of rows,
+fractions, scripts, roots, spaces and matrix cells (`mtd`) by their
+baselines; a token element of one line is as tall as its text's ink. The
+lengths come from the MATH table of the element's font (`text_font_math`);
+a font without one gets stand-ins made of its x-height and underline
+thickness, as the comment at the top of `math.c` says. `font-family: math`,
+which the user agent's sheet gives `math`, is the system's Noto Sans Math
+(`text_select_math`), whose table also sizes scripts for `font-size: math`;
+`mi` writes a single letter in mathematical italic (`text-transform:
+math-auto`). The display list paints the bar or line in the text color after the box's own
+background and border (`list_math` in `paint/list.c`), at least one pixel
+thick, and the root's sign as a polygon filled by runs of pixels.
+
+In a row an operator has room before and after it
+(`layout/math-operator.c`): the `lspace` and `rspace` of the operator
+dictionary of MathML Core for its text and form (`layout/math-operators.inc`),
+which the form and the attributes of its `mo` change. A box that carries an
+operator (a script of one, a row whose only child that is not space-like is
+one) is an operator too, and the room goes around it in the row outside.
+
+A stretchy operator of one character is as tall as the rest of its row: the
+row lays its parts out as they are, gives the operator's `mo` their reach
+above and below the baseline, and lays it out again. The glyph is the first of
+the font's size variants that is tall enough, else an assembly of the parts
+(MATH table's MathVariants, `text_math_stretch`); large operators of display
+style and root signs are chosen the same way. The text keeps its place
+without showing, and the box paints the glyph (`list_math_glyph`).
+
+The things under and over a base (`munder`, `mover`, `munderover`) and the
+scripts around one (`mmultiscripts`) are placed by `layout/math-scripts.c`.
+The gaps and shifts of limits come from one of three groups of the MATH
+table's constants: a large operator's (upper and lower limit), a horizontal
+stretchy operator's (stretch stack), or else a bar's (overbar and underbar),
+where `accent` puts the thing over at the accent height and `accentunder`
+leaves no room under.  A movable limit of compact style is placed as a
+script instead.
+
+An `mo` of one character that stretches horizontally is made as wide as the
+widest of the parts that do not stretch, and an operator at the base of an
+outer such element is stretched by that one.  Its glyph is the size variant
+nearest the target, else an assembly from left to right; a font without one
+for `^`, `~`, a macron or a low line is given the combining mark of the same
+shape.  The box is as wide as what is drawn.
+
+A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
+`scriptlevel` are presentational hints (`color`, `background-color`,
+`font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
+length, a percentage or a math function and none of `font-size`'s keywords.
+
+An `mpadded` is a row whose width, height and depth, and whose content's
+place (`lspace`, `voffset`), its attributes override.  In a box wider than its
+content a row keeps the content at its start, the `math` element in the
+middle.  A right-to-left element is laid out as above and then turned round:
+its children and lines go to the other side, a stretched or large bracket is
+drawn by its mirror image (`text_mirrored`) and a root's sign as its polygon
+turned.
+
+## libbrowser: content that is skipped, and size containment
+
+`content-visibility` lets a box skip its content, and size containment gives it the size of `contain-intrinsic-size` in
+place of its content's. The page remembers the size of the content box, as inline and block sizes, at each rendering update
+for every box with `content-visibility: auto` or an `auto` in `contain-intrinsic-size` whose content is laid out, and a box
+whose content is skipped has that size again. It is forgotten when a box is made without `auto` on the axis, and when the
+element has been out of the document for a rendering update.
+
+Under size containment a replaced element takes `contain-intrinsic-size`, or nothing, in place of its picture's size and
+ratio (a canvas with both size attributes keeps their ratio), and a form control takes it in place of the size its
+content gives it.
+
+An element with `content-visibility: auto` hears `contentvisibilityautostatechange` after a rendering update judged it
+otherwise than its last event told (the first judgement included), each in a task of its own.
+
+Skipped content is not painted, so `innerText` leaves it out, and a `ResizeObserver` reports an element in it only once it is
+shown. A selection that reaches into an element with `content-visibility: auto` has the page show it in the same task, so
+that its text is selected and copied.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read
@@ -1315,16 +1496,31 @@ element that would ask for it again.
 
 ## libbrowser: PDF documents
 
-A PDF is shown in a viewer only in a build with `WB_PDF_ENTRY=1`; the default
-is 0. The same viewer serves a PDF opened as a page and one in an `iframe`,
-`object` or `embed` (`page/page.h`, `pdf/pdf-view.c`). The viewer's document
-is fixed markup, with nothing of the PDF, its name or its title in it, and it
-has an origin of its own, so the page around it cannot read what it shows.
+A PDF is shown in a viewer where its reader, `keiland-pdf`, can be started
+(`page_pdf_available`); elsewhere, such as on a system that cannot narrow a
+process's rights, it is a file the browser cannot show, and
+`navigator.pdfViewerEnabled` is false. The same viewer serves a PDF opened as
+a page and one in an `iframe`, `object` or `embed` (`page/page.h`,
+`pdf/pdf-view.c`). The viewer's document is fixed markup, with nothing of the
+PDF, its name or its title in it, and it has an origin of its own, so the page
+around it cannot read what it shows.
 
 Each document has one client, one thread and one reader process, `keiland-pdf`
 (`pdf/pdf-client.h`; see [The PDF reader's process](security.md#the-pdf-readers-process)).
 The page's thread never waits for the reader: it puts requests on a list and
 takes answers off one.
+
+The viewer asks the links of the pages on the screen and keeps those of up to
+32 pages. A click or a tap on one moves to its page and height, or follows an
+`http` or `https` URL (the frame's only, for a viewer in a frame) with no
+referrer; other schemes and a mouse moved from where it was pressed do nothing.
+
+Text is selected by the viewer in its own characters, not in the page's
+`Selection` (`pdf/pdf-text.c`): a press and drag, double and triple clicks,
+Shift, a finger's long press and Control with A; the characters of a page are
+asked of the reader only when a selection reaches it. A copy puts plain text,
+a newline between lines and pages, on the clipboard once its pages are read,
+and is given up past 4 MiB with a note.
 
 A reader is started only for a document that shows. The browser keeps the
 document's bytes in its own memory and sends them down a pipe each time a
@@ -1429,7 +1625,10 @@ a new entry), for an `<object>` or an `<embed>` always, and for a `replace()`.
 - A picture's bytes go from that load to the page's picture table, so they are
   not fetched twice.
 - Only a picture follows the response's `Cross-Origin-Resource-Policy`
-  (`page/frame-policy.c`); a document does not.
+  (`net_http_resource_allows`); a document does not. A no-cors request of a
+  picture, a script, a style sheet or a script's `fetch` follows it in the
+  network layer (`net_http_resource_refused`): each redirect's response and the
+  final one, from the cache too, make it a network error.
 - The type is decided as for an iframe (`page_document_choose`); only a picture
   is left to the page's picture table. Data of a type that is not shown is
   `error` for an object, which shows its fallback content; an `<embed>` with a
@@ -1478,7 +1677,7 @@ side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
 
-With `BROWSER_CANVAS_FILLS=on` (off otherwise), a record keeps a gradient's
+Unless `BROWSER_CANVAS_FILLS=off`, a record keeps a gradient's
 fill as what it paints from: a run of quads with the gradient's geometry, the
 global alpha and the ramp of its stops (2048 premultiplied colors, made once
 for a gradient and shared by equal ones). The CPU colors such a run pixel by
@@ -1488,16 +1687,26 @@ bottom of the pictures' place, one row per ramp a frame draws, and finds each
 pixel's place on the gradient as `paint/vector/vec-gradient.c` does. A
 gradient the shader's single precision would paint otherwise (numbers over a
 million, or a radial one whose point of radius 0 falls on a pixel's centre)
-is drawn apart. Where a linear or conic gradient of opaque colors fills the
-whole canvas, the canvas is first filled with black, which starts a record
-there; the gradient covers it.
+is drawn apart. Where a linear or conic gradient of opaque colors, or an opaque
+pattern repeating both ways, fills the whole canvas, the canvas is first filled
+with black, which starts a record there; the fill covers it.
+
+A pattern is recorded the same way: its fill holds the picture's pixels and how
+a canvas pixel maps into them, with the directions that repeat, the smoothing
+and the global alpha, and `createPattern` holds the source's pixels in place of
+a copy, so that patterns made of one picture share it. The CPU samples such a
+run as drawing directly does; the GPU keeps the picture in the place `drawImage`
+keeps its parts, and `canvas-texture.frag` reads the four nearest texels, wraps
+and blends them. A picture too large for that place, or larger than the canvas,
+and numbers beyond 65536 at the canvas's corners (where single precision would
+read other texels) are drawn apart.
 
 With the same setting, `drawImage` of a picture that keeps its pixels by a hold
 (an image, a video's frame, an ImageBitmap or a canvas) is recorded as a run
 that holds those pixels and the placement: the part of the picture read, the
 rectangle drawn into and the map between them. Nothing draws into pixels
 another holds, so they stay as they were. This applies where the transform only
-moves, the clip is a box of pixels, the compositing draws on the canvas
+moves and stretches, the clip is a box of pixels, the compositing draws on the canvas
 itself, the downscale needs no area averaging, and the part is at most 2048 on
 a side, 4 MiB and the canvas's own bytes. The CPU samples such a run as
 drawing directly does. The GPU keeps each part, told apart by the picture's
@@ -1510,6 +1719,56 @@ frame staged again once; a canvas that still does not fit is drawn by the CPU.
 A record holds at most 1024 different parts, 8 MiB of them and 64 MiB of the
 pictures they are of. A part counts nothing against what a frame sends, as the
 GPU keeps it.
+
+A picture drawn turned, skewed or mirrored, or in a clip of another shape, is
+recorded as a fill of its pixels, as a pattern is: the map from a canvas pixel
+into the user's space, the rectangle the point is kept on and the map from
+there into the picture, whose part's edge pixels stand for what lies beyond.
+The CPU samples it as drawing directly does, and `canvas-texture.frag` as it
+samples a pattern, so the picture's pixels stay where the GPU keeps them from
+frame to frame. A downscale that needs area averaging is still drawn into
+pixels.
+
+A drawing under a `globalCompositeOperation` other than source-over, or with a
+shadow or a `filter`, is made into a picture of its own
+(`canvas/canvas-mode.c`). Where the mode changes pixels only where the shape
+is (source-over with a shadow or a filter, source-atop, destination-over,
+destination-out, lighter and xor), a record that keeps fills takes the picture
+as a run of that mode, with the clip's coverage in its alpha: the CPU lays it
+by the mode's formula, the GPU by a fixed blend (pipelines made when first
+drawn). Under a clip that covers pixels in part, the shadow and the shape are
+two runs rather than one, and lighter, whose sum saturates, is drawn into
+pixels; so are destination-out and xor on an opaque canvas, whose alpha must
+stay 1, and the other modes. With a shadow or a filter the picture's window is wider than the
+canvas: it reaches what the filter spreads, or casts a shadow, onto the pixels
+the clip leaves. The filter runs the functions the page's own `filter` runs
+(`paint/blend.h`) over the picture with its paint's alpha, before the global
+alpha. The shadow is the filtered picture's alpha blurred and moved, in the
+shadow's color (`canvas/canvas-shadow.c`), laid by the same mode before the
+drawing itself.
+
+A canvas with a `bitmaprenderer` context (`bind/canvas-renderer.c`) holds the
+picture of the last ImageBitmap given to it without copying its pixels, and the
+page shows that picture stretched over the size the canvas's width and height
+give. drawImage and createPattern take the picture at its own size, while the
+canvas read whole (createImageBitmap, toDataURL, toBlob, convertToBlob) is the
+attributes' size.
+
+A canvas whose drawing went to an OffscreenCanvas
+(`transferControlToOffscreen`, `bind/canvas-placeholder.c`) holds no pixels of
+its own: drawing on the OffscreenCanvas only notes it in its window. The next
+rendering update, after the animation frame callbacks, holds the picture's
+pixels once more, gives them to the canvas element and writes its width and
+height attributes to the picture's size, and the canvas keeps that picture
+until another comes.
+
+An OffscreenCanvas transferred to another agent carries a hidden message port
+with it (`bind/prelude/messaging.js`), over which the update sends each
+picture to the canvas element's agent. That end puts the picture on the canvas
+and answers at its next frame, and the OffscreenCanvas's end sends the next
+only after the answer, so pictures never pile up and the last one always
+comes. Where ports cannot cross, a message of one heap hands the placeholder
+over to the OffscreenCanvas it makes.
 
 ## libbrowser: drawing the page on the GPU
 
@@ -1570,8 +1829,8 @@ many small ones does not make many times the draws.
 
 ### Groups
 
-A group that filters, turns, blends or isolates what it holds is drawn into a
-picture of its own and composed (`paint/layer.c`). The Raspberry Pi cannot do
+A group that filters, turns, fades, blends or isolates what it holds is drawn into
+a picture of its own and composed (`paint/layer.c`). The Raspberry Pi cannot do
 the parts below. For each, the CPU renderer draws a group and the result is
 shown as an image, so only speed is lost:
 
@@ -1594,6 +1853,26 @@ the filter or the blend, and the pictures around them are not kept: the next
 frame draws them again.  A group with no filter that has no picture is drawn as
 its items are, not turned and not blended; inside a picture, when room in the
 frame was lacking, the pictures around it are not kept either.
+
+An element's `opacity` below 1 fades the element and all it holds as one picture,
+so that what one part covers does not show through it. The painting
+(`paint/list.c`) makes a group of it and decides at the group's end how it is
+faded. When the group does nothing else and no item covers a part of another (a
+line of text, an icon, tiles side by side), each item is faded by itself, which
+looks the same and takes no picture. Otherwise the group's item carries the
+opacity (`faded`, `fade`) and its picture is composed with it. The test compares
+the items' rectangles by pairs, up to 64 of them; a group of more takes a
+picture. The opacity is not in the key of the group's own picture, so an
+animation of the opacity alone draws the picture once and composes it again each
+frame. A fade that no picture can be had for is drawn as its items, each faded,
+by the GPU: it looks a little different and costs nothing more. The CPU renderer
+draws a group that only fades straight onto the page and mixes the page's earlier
+pixels back in.
+
+Two cases are not one picture: an inline box that is not a layer of its own
+fades item by item, and a box inside a transformed, filtered or clipped box that
+holds a positioned child fades in two parts, as the painting order puts that
+child in a group of its own.
 
 The CPU runs only so much of the `url()` filters' programs in a frame, counted
 as pixels times the weight of the program's steps (`paint/software.c`). Which
@@ -1623,6 +1902,29 @@ no compiler. The second compiles them with the Raspberry Pi's shader compiler
 only the refusals above. The third draws the items by the short ways, the
 pieces and the composition on the host's Vulkan (lavapipe) and compares the
 pixels with those of the reference shaders it keeps.
+
+## libbrowser: find in a page
+
+`browser_view_find` searches the page shown, its shadow trees and the frames of its own agent in three steps.
+It gathers the text once from the layout boxes (`page/find.c`), parted by a unit of 0 at each block, line break, control and picture, with the annotations of a ruby after the text around them; the copy stays readable when the layout goes, and the collector keeps its documents (and its nodes, once a tree changed) alive.
+It folds the text into keys (`page/find-text.c`, `find-fold-table.c`): letters of either case and width, accents and both kana are one, white space runs are one space, and what cannot be seen is left out.
+It matches the words' keys with a Knuth-Morris-Pratt table, a few milliseconds a round, and tells `find_told` the count.
+A changed page is read again after a rest of at least 250 ms (20 times what the last reading took), and the old count stands until the new one is done; a page shown anew is searched for the same words.
+PDF documents, frames of other agents, text fields' values and skipped content are not searched.
+The places are painted through the highlight table (`page/highlight.c`, over the custom highlights and a `::selection` rule), pale yellow, and the one marked orange, in black; scripts see neither.
+A selection over a place (one a script or the person makes while the search goes on) is highlighted around it: the place keeps its own color (`page/editing.c`).
+The first place from what is shown is marked (after a change of words, the first from the place marked) and brought into view, centered when out of view; a changed page keeps the mark on the same text without scrolling.
+`browser_view_find_next` moves the mark round the ends; `browser_view_find_select` ends the search and selects the marked place.
+
+## libbrowser: Back and Forward
+
+The program's Back and Forward (`browser_view_go` by one step, the buttons,
+Alt with an arrow and a mouse's two side buttons) stop at each history entry of
+a document only once the user has pressed a mouse button or a key in it or in a
+frame of it, or lifted a finger; an untouched document is left as a whole, and a
+page that a script sent on to a new step without such a touch is passed over, so
+that a redirect or entries a page added by itself do not catch the user.
+`history.back()` and `history.go()` pass over nothing.
 
 ## The Browser App's tabs and the views behind
 
@@ -1671,6 +1973,48 @@ a popup (or when that window is gone), a window of its own at the size asked
 of the program opens in a new tab of the window it is handed to, or in a window
 of its own when that window holds its 32 tabs or is closing.
 
+## The Browser App's library
+
+The Browser App records the pages visited and shows them in a window of its
+own, the Library (Ctrl+H or Go, History).  The key is one of the page's first:
+the view tells its program (`library_ask`) only when the page did not take it.
+
+The history is the file `library/history` of the application's data directory
+([shell/history.h](../../userland/desktop/browser/shell/history.h)): a header
+with a version, a generation and the time of the last pruning, then one line
+for each visit and each later title of it, with tabs between the fields.
+Appending adds lines; pruning (visits older than 90 days, and those beyond
+50000) and erasing write the file anew with the next generation and rename it
+over the old one.  A file of another version is left as it is.  The files of
+the folder are read and written under a `flock` of its own lock file, so that
+two instances of the program do not spoil each other; the folder is 0700 and
+the files 0600.  A system without files of this kind (Windows) answers
+`ENOTSUP` and keeps no history.
+
+A thread of its own ([shell/library.c](../../userland/desktop/browser/shell/library.c))
+does everything that waits for the disk, in the order asked, so that the
+window never waits.  Visits are written without an answer; a load answers with
+a list and wakes the program's loop, which takes it between two rounds.
+
+The Library's window is not a page: it is a `kl_ui` window of the same
+application and loop
+([shell/library-window.c](../../userland/desktop/browser/shell/library-window.c),
+drawn by [shell/library-view.c](../../userland/desktop/browser/shell/library-view.c)),
+so that no page can read the history, and it shows no page's content other than
+titles and addresses as plain text.  There is at most one; it lives only while
+a browser window does, and opens pages in the browser window that asked for it
+last.  It is read again when asked for again and when it gets the keyboard more
+than a second after its last reading; closing it frees what was read.
+
+The bar that looks for words in the page
+([shell/find.c](../../userland/desktop/browser/shell/find.c)) is one for a
+window, with its words kept per tab. One part has the keyboard at a time: the
+page, the location's field or the bar, and the page hears of it through
+`browser_view_focus`. The input and the view's `find_ask` and `find_told`
+callbacks only remember what was asked; the round of the window's loop draws
+the bar over the frames and calls the view's find functions once for what
+happened since the last one.
+
 ## libbrowser: dedicated workers
 
 A dedicated worker (`userland/desktop/libbrowser/view/worker.c`) is a thread
@@ -1679,7 +2023,8 @@ its own. It and its owner (a window of the page's thread, of an iframe's thread
 or of another worker) talk over a hidden pair of message ports of the view's
 registry (`view/ports.c`); the owner's end stays with the `Worker` object, the
 other is at home in the worker's window. Workers are made only by a view of its
-own threads, and the `Worker` interface is shown only with `BROWSER_WORKER=1`.
+own threads, and the `Worker` interface is shown unless `BROWSER_WORKER=0`
+hides it.
 
 Two locks guard them: the frames' registry lock (the list, each worker's state,
 the registry) and each worker's own (its inbox and what other threads ask of
@@ -1694,6 +2039,29 @@ thread. Its `close()` ends it the same way once the task is done.
 A view has at most 64 workers at once. A worker's heap has a limit of its own
 (512 MiB). `BROWSER_WORKER_LOG=1` says on standard error when each worker
 starts and ends.
+
+The workers of a page that is put away for Back and Forward are put away with
+it when all of them rest (their scripts have run, and they wait for no request,
+no script and no stream of events) and there are at most 16: they stand still,
+with their timers, their clocks and the messages sent to them, until the page
+is shown again, and they do not count among the 64. A page whose workers are
+busy, or more than that, is not put away: it unloads, its workers end with it
+and it is loaded again when gone back to. The workers are put away before the
+page hears `pagehide`, so what its handlers send them waits for the page to be
+shown; a worker those handlers make is put away only if it is at rest by the
+time they return, and otherwise the page is not kept.
+
+A Content-Security-Policy governs a worker as Chromium's does. Its making is
+asked of the owner's `worker-src`, or else `child-src`, `script-src` and
+`default-src` (a list with `'strict-dynamic'` lets any be made); a refused one
+ends with an `error` event, and the owner is told of a violation of
+`worker-src`. A `blob:` or `data:` script runs under its maker's policies, a
+script from a server only under those of its response's headers (with its
+`Referrer-Policy`). Inside it, `importScripts` and `import()` are judged by the
+worker's `script-src` (`'strict-dynamic'` trusts them), `eval` as in a page,
+`fetch` by `connect-src` and a nested worker by the worker's `worker-src`.
+A module worker's static imports are judged by its maker's `worker-src`, and
+the worker's own policies come in once they are loaded, before it evaluates.
 
 The root script of a module worker (`type: 'module'`) is fetched by its owner,
 as a classic one's is, and what it imports by the worker's own thread, through
@@ -1713,7 +2081,7 @@ of the bytes and the type in one table under the frames' lock
 there (`url_get`), and a URL goes when it is revoked or its window goes. The
 table holds at most an eighth of memory (between 256 MiB and 4 GiB); beyond
 that a URL works only in the window that made it, and the console says so. A
-page without workers (or without `BROWSER_WORKER=1`) copies nothing.
+page without workers (or with `BROWSER_WORKER=0`) copies nothing.
 
 ## Terminal: the grid of characters
 
@@ -1739,6 +2107,32 @@ times as wide as the base's cells is not drawn. Such slots take at most a
 quarter of the atlas; after that the base is shown alone. The table of drawn
 characters is looked up before any font, and the entries that only share
 another slot are limited to the same number, so the table keeps empty places.
+
+A program that draws the whole window takes the alternate screen (`?1049`,
+`?47`, `?1047`, as on xterm). The main screen's cells, cursor, saved place,
+pending wrap and colours are set aside while it has it, and come back when it
+leaves (`?47` and `?1047` bring back the cells and the saved place only). The
+alternate screen starts empty each time and its rows never go to the
+scrollback. A change of the window's size treats the main screen set aside as
+if it were shown, so its rows go to the scrollback and come back the same way.
+
+Each row, on the screen and in the scrollback, carries a mark saying whether it
+goes on in the next one: the text ran past its right edge (`FULL`), or a wide
+character did not fit in its last cell, which is then no text (`SHORT`). A line
+break, an erase reaching the right edge, or the next row's text being erased or
+moved away ends the mark. When the window's width changes, the rows that go on
+are joined and laid out again in the new width, the trailing blanks left out
+(their colour fills the rest of the last row), and the cursor, the view and the
+selection stay on their characters; a copy joins them into one line. The
+scrollback keeps its lines at the grid's width, so it holds 240,000 cells, at
+most 8000 lines, and narrowing the window loses no text to the lines' padding.
+
+The alternate screen is not laid out again, only cut or widened. Nor is the
+long line under the cursor while a shell's line editor is at work (bracketed
+paste on, main screen): the editor counts on the number of rows it wrote, and
+moves up that many to write the line again; laying them out first would leave
+the old head of the line on the screen, or erase the output above it. That line
+is cut or widened row by row for the shell to redraw, the others are laid out.
 
 ## Touch input, on-screen keyboard and input method
 
@@ -1816,7 +2210,8 @@ field.
 ## Panes whose widths the user chooses
 
 Mail (`folders`, `messages`), Calendar (`calendars`, right-hand `panel`), Music
-(`albums`), Photos (`lists`), Phone (`contacts`), and Files (`places`, pointer
+(`albums`), Photos (`lists`), Phone (`contacts`), Calculator (right-hand
+`history`), Remote Files (`servers`), and Files (`places`, pointer
 and touch only) let the user resize their side panes by dragging the gaps
 between cards, double-clicking or double-tapping a gap to return to the
 default, or moving a focused gap with the keyboard.
@@ -1847,6 +2242,9 @@ default, or moving a focused gap with the keyboard.
   press. Double-click and double-tap (within 400 ms, moving less than 4 units)
   reset to default; Escape and touch cancel restore the pre-drag width; focus
   loss or a competing overlay finishes at the current width (`pn_let_go`).
+  The pointer takes the left and right arrows over a band and keeps them while
+  the mouse drags, and the plain arrow otherwise: each application passes what
+  `pn_cursor` reports to `kl_window_set_cursor` once a round of its loop.
   Each visible gap registers a zero-width-clipped quiet button in `kl_ui` to
   join Tab order and draws a 2-unit `accent` focus ring around the bar; Left
   and Right move the seam by 8 units (40 with Shift, widening a right-hand pane
@@ -1873,6 +2271,73 @@ default, or moving a focused gap with the keyboard.
   glass gap width and card corner radius in a `struct pn_look` table and builds
   its `KL_GLASS_CARD` panels with `pn_glass`, so a future unified layout with
   zero gaps only changes the look table and `pn_glass`.
+
+### The bottom and top edges
+
+A swipe up from the bottom 20 pixels of the desktop opens App Home. The strip
+is a finger's: a touch that starts there is the swipe's, also over a window.
+The mouse has the launcher for App Home, so its press in the strip goes to the
+window under it (the frame that resizes it, or the body), and starts the swipe
+only where no window is. Over a fullscreen window the same strip takes the
+window back to a window, for a finger and the mouse alike. A press there waits
+until it tells what it is: moved up first, it is the swipe, and the window
+hears nothing of it, also when the swipe is given up; let go without moving, or
+moved across or down first, it is the window's, which hears the press at the
+point where it was made and then the rest (`unfullscreen_give`, `shell.c`). The
+other buttons are the window's at once.
+
+A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
+two fingers' on a touch pad, where two fingers up from the bottom edge open App
+Home.
+
+**On a touch pad these two swipes are slow ones.** A scroll often begins at the
+bottom or the top edge and goes the same way as the swipe, so only its speed
+tells them apart. The first 4 mm of the two fingers are held back, and decide:
+at most 60 mm/s is the swipe, faster is a scroll, which then gets the held-back
+travel too, with the time it took. The decision holds until the fingers lift. The speed is the one over the
+last 30 ms before the decision, not the mean of the 4 mm: fingers start from
+rest, often after lying on the pad a while, so the mean of a quick scroll is
+slow. The left and the right edges' swipes, three fingers and the touch screen
+have no such limit (`touchpad.c`).
+
+- On App Home two quick fingers down from the top edge close it following them,
+  as two fingers down from anywhere else on the pad do; up from the bottom edge
+  they turn its pages, as anywhere else.
+- On Wiseview quick fingers down choose the current tile, as slow ones do; up
+  from the bottom edge they do nothing, where slow ones close it.
+- With `--log-frames` the compositor writes a `KWL PAD edge=` line for each
+  such decision: the edge, `swipe` or `scroll`, the speed (micrometres a
+  second), the travel and the time it was held back.
+
+**App Home and Wiseview do not lead to each other by a swipe.** While App Home
+covers the desktop, the swipe down from the top edge does not open Wiseview,
+and while Wiseview does, the swipe up from the bottom edge does not open App
+Home. A screen covers the desktop while it opens, is open and closes.
+
+- On a touch pad the swipe closes the screen it begins on, with that screen's
+  usual fade and from wherever it is on its way. It does not follow the
+  fingers, and the rest of the swipe does nothing. A screen that is already
+  closing goes on as it is, and one that a finger or a button holds stays.
+- On a touch screen, and for the mouse, the swipe does nothing: the screen
+  shown neither closes nor moves.
+- One function says what covers the desktop (`kwl_glass_covers`, `shell.c`) and
+  one says which edge is dead then (`kwl_edge_swipe_dead`, `edge.c`). The touch
+  pad, the touch screen and the mouse all ask them; no input path has a
+  condition of its own.
+- A dead swipe is the shell's until the fingers or the button lift, also when
+  the screen that covered the desktop goes meanwhile. No window hears any part
+  of it, and a second finger reaches no window under App Home or Wiseview.
+- The dead strip is 64 pixels deep, as far in as a group of fingers from the
+  edge may land. On App Home it is the output's whole width, for a finger. A
+  tap there acts when it lifts (App Home's bar and launcher at the top;
+  Wiseview closes, at the bottom), and a drag across the top turns App Home's
+  pages.
+- The swipes that close a screen stay: down on App Home from below the top
+  edge, and down from the top edge on Wiseview, which chooses the current tile
+  on a touch pad. A swipe down on App Home that begins while it is closing does
+  not bring it back.
+- Keys and buttons are not swipes and are not held back. The Windows key opens
+  App Home also from Wiseview.
 
 ## Titlebar and system bar
 
@@ -1908,8 +2373,24 @@ the same compositor and reached by applications such as Settings through
 libkeiland. While a user session is active, the compositor also supervises the
 per-kind online synchronization daemons (`mailsync`, `calendarsync`,
 `cloudsync`) when enabled by accounts, background settings, or held local state,
-and surfaces Cloud Storage sync progress, pauses, and error alerts in the
+and the daemon of Remote Files (`remotefilesd`), which only its held local state
+starts.
+`mailsync` is started on a connection the compositor makes itself
+(`WAYLAND_SOCKET`), so its news of new mail (`kl_system_mail_arrived`) is
+believed by that connection and not by an `app_id` it could claim; a daemon that
+loses the connection and does not end within 10 seconds is stopped. The
+compositor also surfaces Cloud Storage sync progress, pauses, and error alerts in the
 system bar and status panel when a storage account and `cloudsync` exist.
+
+While any program records, the bar's status says so: an orange microphone while a
+microphone's stream runs, a red dot while the sound being played is recorded,
+each kept one second after the last such stream stopped, and a row of the status
+panel says the same in words. The counts come from audiod, which tells no
+identity, so the mark does not say who records. The mark is a notice only: it
+stops nothing and grants nothing. Where the sound service does not count its
+recordings (the Linux and FreeBSD ports, an older audiod) there is no mark, and
+there is none where there is no bar (the lock and login screens, a full-screen
+window).
 
 **Cloud Storage popup.** The cloud icon, and the Cloud Storage row of the
 status panel, open the popup (`cloud-bar.c`), the second level of the cloud
@@ -1934,6 +2415,24 @@ asks first, says what is lost, and is never done by Enter.
   counted on a row that opens the list in Settings.
 - The log names no file, address, folder or reason.
 
+## Moving windows with the keyboard
+
+The window keys act on the window in front of the desktop shown, and do what the buttons of its title bar do.
+
+| Keys | What happens |
+| --- | --- |
+| Shift+Alt+Up | Maximize; once more, back to the place and size it had |
+| Shift+Alt+Down | Minimize to the bar |
+| Shift+Alt+Delete | Ask the window with the keyboard to close |
+| Alt+F4 | The same |
+| Super+Left, Super+Right | Put the window in the left or right half of the screen, where the arrangement's side by side has its two windows |
+
+Up and Down act on a sheet's parent; a dialog with a parent stays where it is. Close acts on the window that has the keyboard, so a sheet or a dialog closes alone. A fullscreen window stays fullscreen at Shift+Alt+Up (F11 and Super+Down leave it), and Shift+Alt+Down puts it away, still fullscreen when it comes back. These keys never reach the application, whether a window moved or not. Where the right Alt is AltGr (US International, French, Spanish and German layouts), only the left Alt counts. They work while the text field of a title bar has the keyboard, also with an input method on.
+
+A window in a half remembers where it was and how large before its first half: Shift+Alt+Up twice, or dragging its title, gives that back. From one half Super with the other arrow goes straight to the other; the same arrow again goes on to the display beside, to its far half, when there is one. A window whose smallest size is wider than half the screen reaches past the middle, one with a largest size keeps to the outer edge, and a window of a fixed size or larger than the whole work area stays where it is. Arranging, resizing by the frame or carrying a window to another display ends the half; full screen and back keeps it, and a change of the screen's size places it in the new half.
+
+Dragging a window by its title to the left or right side of the screen (within 8 pixels, below the bar) shows a pale frame where it would go, and letting go there puts it in that half; Shift+Alt+Up twice brings back the place and size from before the drag. Only the outer sides count: where another display continues, the window goes over to it. The bar still maximizes, and a window that can be in no half is simply put down.
+
 ## Screenshots
 
 **Shift+Super+S** takes a picture of the whole screen. The compositor does it
@@ -1954,13 +2453,13 @@ copy cannot replace it; only the log says so, and the file in `~/Pictures` is
 not affected.
 
 A notification tells how it went. "Screenshot saved" gives the file's name,
-with its number if it has one. "Screenshot not saved" gives the reason, for
+with its number if it has one; a click on it opens the picture in Image Viewer. "Screenshot not saved" gives the reason, for
 example that the disk is full. Only the file in `~/Pictures` counts as saved: when it could not be written
 but the copy in `/tmp` was, the notification still says "Screenshot not
 saved", and adds where the copy is. The notification is posted after the
 picture was taken, so it is not in the picture it speaks of. Like every
 notification, it does not cover a full-screen window; it is then only in the
-log of notifications, which **Super+N** opens.
+log of notifications, which **Super+N** opens, and the Notifications row of the panel under the status pill.
 
 There is no screenshot in these cases:
 
@@ -1976,11 +2475,166 @@ With several displays, the picture is of the display the system bar is on. A
 display that mirrors it shows the same picture; a display that extends the
 desktop is not in the screenshot.
 
+## Screen recording
+
+**Shift+Super+R**, or the *Screen Recording* row of the panel under the status
+pill, opens a panel that asks what to record: the screen, one window or an
+area, the system's sound (on at first), the microphone (off at first) and, for a picture
+whose longer side is over 1920, its full resolution. *Start* counts three
+seconds and records. The same key, the bar's recording mark or the status
+panel's *Stop Recording* ends it. Recording needs a hardware H.264 encoder; a
+machine without one says that recording is not available.
+
+For an *Area* the display that has the bar is darkened except the rectangle
+(first the middle 60% of each side, then the last one of the session). Eight
+marks resize it, a drag inside moves it, a drag outside draws a new one, and
+the arrows move it by two pixels, by ten with Shift; its sides are even and
+at least 128 pixels, and the size the file will have is written under it.
+Nothing under the darkened display hears the pointer, a finger or the pen. The
+area stays darkened for the count; while it is recorded, a red frame two
+pixels outside it, on the sides away from the display's edges, shows what is
+taken, and is not in the file. The range is remembered (`recording.range`: 0
+the screen, 1 an area, 2 a window).
+
+For a *Window* App Home and Wiseview are closed, the displays are dimmed but
+the window under the pointer, which is framed in the accent, and a press (or a
+touch) chooses it; on a sheet or a popup it chooses the window they belong to.
+The panel names the window chosen, and *Start* waits for one whose picture is
+at least 128 pixels a side. The count shows at the window's middle and nothing
+is dimmed or framed while it is recorded.
+
+### A window's picture
+
+Only the window is recorded: its body with its sub-surfaces (no title bar,
+shadow or rounded corners), its sheets (and the sheets hung under them) and
+popups where they lie within it, and the cursor while the window has the
+pointer. It is drawn again into an image of its own before the frame's pass
+and copied from there into the grab, so that other windows, notifications, the
+bar and the recording mark are never in the file; where the window is
+translucent, the ground is one plain colour (light `#F2F3F5`, dark
+`#1E1F22`), and the parts are drawn as opaque as the window's body whatever
+the windows' opacity setting is. The size is the window's size in units times
+its display's scale, rounded down to even pixels, at most the GPU's largest
+image and 16384 a side, and stays for the whole file: a window of another
+size, even by a pixel, ends the recording, as does a window that closes. A
+window that is covered, minimized, on another desktop or under App Home is
+recorded on and its client is told its frames were shown. Other applications'
+notifications show as usual while a window is recorded.
+
+The pointer's place can tell what is typed with it, as the keys of a dialog's
+keypad or of the on-screen keyboard, which are not in the window's picture. So
+the cursor is left out while a system dialog, App Home, Wiseview, the
+application switcher, an open menu or panel, the pairing's window or the power
+dialog shows, while the pointer is on the on-screen keyboard, and while a
+secret is typed or the pointer was last placed during one (the places the log
+keeps quiet about). A drag's icon is taken only when the recorded window's own
+application drags; another application's drag shows as the plain arrow.
+
+A new picture of a window is taken only when the picture would change: a
+commit, a place or a size of the window's parts, or what it shows of the
+pointer. The frames drawn for anything else (a dialog being typed into,
+another window) add no picture, whose time would tell when a key was pressed;
+the last picture is still written again once a second.
+
+The panel's cover and frame while a window is chosen, and the window's count,
+are drawn on every display, so that a window on any of them can be chosen.
+
+The file is `~/Videos/recording-YYYYMMDD-HHMMSS.mp4` (`-2` to `-999` for a
+taken name), mode 0600: H.264 pictures (BT.709, limited range), at most 30 a
+second and shrunk to a longer side of 1920 unless the full resolution was
+chosen, and one AAC track of the sound chosen. While nothing changes, the
+last picture is written again once a second. It is written as an MP4 in
+fragments of two seconds, synced every ten seconds, and made into an ordinary
+MP4 at the end, so that a file whose writer died still plays up to its last
+whole fragment.
+
+### What ends a recording
+
+| When | What happens | The notification adds |
+| --- | --- | --- |
+| The lock (by key, by time or by the lid) | stops when the lock is decided | The screen was locked. |
+| A sleep | stops when the sleep begins; the sleep does not wait, and a file not yet ended is ended after the wake | The computer went to sleep. |
+| A lock or a sleep during the count | the count is given up | nothing is said |
+| Log out, power off, the session's end | the recorder is told to stop and is not waited for; one the session's cleanup kills leaves the fragmented file, which plays | nothing is said |
+| The display gone, or of another size or angle | stops | The display changed. |
+| A recorded window of another size | stops | The window changed its size. |
+| A recorded window closed, or its client gone | stops | The window was closed. |
+| The chosen window closed while its start waits for the display | nothing is recorded | Recording not started: The window was closed. |
+| The GPU lost | stops | The graphics device was reset. |
+| Under 1 GB free on the file's disk | warns once a recording, and goes on | |
+| Under 300 MB free | stops | The disk is almost full. |
+| Under 300 MB free at the start | no file is made | The disk is almost full. |
+| The file cannot be written (the largest size of the file system, a full disk, an error) | cut to its last whole fragment | the reason |
+| The file moved or renamed while recorded | written to its end | The file was moved or renamed while it was recorded. |
+| The file removed while recorded | written to its end, and gone | The file was deleted while it was recorded. |
+
+The first reason stays: a sleep that locks the session is told as a sleep, and
+a person's stop that came first as the person's. A click on the notification
+of a file kept under its name opens it in Video Player. The lock screen shows
+none of it; the notification waits in the log. While pictures of the screen or
+an area are taken, other applications' notifications go to the log without
+showing, but urgent ones.
+
+### While the picture stands still
+
+In these cases the sound goes on and the last picture stays, so that nothing
+typed shows in the file:
+
+- the lock screen and the login screen;
+- the administrator's password dialog and the security key's dialog, and the
+  rest of a PIN's typing after one;
+- a password field, or the network's passphrase field, typed into while the
+  on-screen keyboard shows, whose lit keys would tell what is typed.
+
+A window's picture holds no dialog of the desktop, so only the lock and login
+screens, and a password field of the recorded window typed into while the
+on-screen keyboard shows, make it stand still.
+
+A password typed on a keyboard of keys shows only as dots in the field, and is
+recorded as any picture.
+
+### The processes
+
+The compositor starts `/usr/libexec/keiland-recorder` for each recording with
+one end of a `SOCK_STREAM` socket pair (`RECORD_SOCKET`), so that the encoder
+and the disk never hold up the desktop. Both are of one build and speak the
+messages of `userland/desktop/recorder/record-wire.h`:
+
+| From | Message | Says |
+| --- | --- | --- |
+| compositor | `START` | the desktop's size, the longer side's limit, the rate, the sound, the GPU's identity |
+| compositor | `PICTURE` | a slot holds a picture, and its time |
+| compositor | `STOP` | the end, and its time |
+| recorder | `SLOT`, `READY` | the slots (each with its descriptor) and the size recorded |
+| recorder | `FREE` | a slot is the compositor's again |
+| recorder | `STATUS` | once a second: the file's bytes and length, and the disk's free bytes |
+| recorder | `DONE` | the end: an errno value, what is missing or moved, and the file's path |
+
+The compositor copies a drawn frame into one of two images of its own (*grabs*)
+in the frame's commands. A thread of its own turns a grab into NV12 on the
+GPU, with its own command buffer and fence, straight into one of the
+recorder's *slots*: memory of the encoder's device, or shared memory for a
+software encoder. A slot is the compositor's from `READY` or `FREE` until it
+sends it in `PICTURE`, and the recorder's from then until `FREE`.
+
+Nothing that draws waits for the recording: with no grab or slot free a picture
+is dropped (the change is taken by a later frame), the socket does not block,
+and a recorder that lets sixteen messages wait is ended. Only a lost GPU and
+the session's end wait, for the one conversion on the way. A recorder that does
+not answer `START` with `READY` in ten seconds, or `STOP` with `DONE` in sixty
+(counted again after a wake), is killed; its file stays as written. A
+compositor that dies closes the socket, and the recorder ends the file, as it
+does on `SIGTERM`. See `keiland-recorder(8)`.
+
 ## Remote Desktop
 
 `/usr/bin/rdp` ([userland/desktop/rdp](../../userland/desktop/rdp/)) is the desktop's Remote Desktop Protocol client, on `librdp`. It is one process with two kinds of window: the window of the saved connections (`hosts-window.c`, presented with Vulkan like other applications) and up to eight connection windows (`session-window.c`, presented from shared memory: the remote picture, or libkeiland's widgets drawn on cards). `rdp [user@]host` opens a connection window only. The program ends with its last window.
 
 Each connection has a worker thread (`rdp-client.c`) for the name lookup, TCP, TLS, the protocol and H.264 decoding. It talks to the windows with posts only: frames, and last of all the end with its first cause. Closing a window cancels the session, which wakes every wait (only the name lookup cannot be interrupted); the window's record stays until the end has arrived, and only then is the thread joined, so no post can name a freed session. After the last window has gone the program waits up to three seconds for the ends and exits. The interface never waits for the network, and the worker never waits for the user: a question ends the session with its reason, the window shows it as a card, and the answer starts a new session.
+
+The screen of a connection the user chose arrives on the graphics channel. `librdp` puts the message's pieces together, expands it, applies its commands to the surfaces and the bitmap cache, decodes the bitmap codecs (uncompressed, ClearCodec, RemoteFX, Planar), and composes the mapped surfaces into one output that it hands to the app at the end of each frame. H.264 is the only codec the app decodes: the GPU's decoder is in `libmedia`, and `librdp` is also built into the terminal on other systems, so `librdp` asks the app to decode each surface's picture. The output and each surface are at most 8192 pixels a side, one message of the channel at most 16 MiB, and at most four H.264 decoders are open at once (the one used longest ago gives way). A server that does not agree to the graphics capabilities within 20 seconds ends the session.
+
+A client that gives no `on_gfx_frame` (the terminal's RDP tab and DisplaySync TV) is not given a composed screen: it receives the H.264 stream of the whole desktop directly through `on_avc_frame`, decodes it, and acknowledges its frames itself.
 
 The server's certificate is judged after the TLS handshake and before the user's name and password are sent (`librdp/rdp-tls.c`):
 
@@ -2033,10 +2687,11 @@ behaves like the desktop. sessiond starts it like this:
    | Request | Answer |
    | --- | --- |
    | `READY` | `GO` once nothing else holds the display |
-   | `STYLES name` | `STYLES password[ pin][ fido2]`: the ways the account can log in now |
-   | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
+   | `STYLES name` | `STYLES password[ pin\|secure-pin][ fido2]`: the ways the account can log in now; an account without a password is told `STYLES recovery[ pin\|secure-pin][ fido2]`, its recovery code first and never the password. A Secure PIN is told as `secure-pin` (its request is still `AUTH name pin`), and the PIN is left out while it may not be tried |
+   | `AUTH name style`, then the secret on the next line (for `recovery`, the code) | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
    | `KEYOWNER` | `KEYOWNER user=NAME key-pin=0\|1 key-touch=0\|1 card=0\|1`: whose the security key there is, and what its sign-in asks; or `KEYOWNER reason`, passkey's own word. At most one a second |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
+   | `LOCKED` | none. Said once, after `OK` only, when the person asks for a lock while the session is starting (Super+L, the lid, a sleep): sessiond has the session start locked |
    | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends; `ERROR` when init could not be asked |
 
    For `POWER poweroff` and `POWER reboot` sessiond starts no program: it asks
@@ -2068,10 +2723,16 @@ from passkey's own ([the request](security.md#the-request)):
 | `bad-secret` | `bad-secret`, `no-such-user`, `not-enrolled`, `bad-key-pin`, `pin-policy`, and any word not in this table |
 | `locked` | `locked-account`, `key-locked`, `key-replug` |
 | `device` | `device`, `no-pin`, `not-allowed`, `pin-set` |
+| `chip-gone` | `chip-gone`, `chip-changed`, `chip-locked`, `chip-owned`; or none, when sessiond keeps the PIN away and does not ask passkey |
 | `timeout` | `timeout`, `canceled`; or none, when sessiond stopped passkey |
-| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request` | the same word |
+| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request`, and an enrolment's `chip-none`, `chip-unfit`, `changed-meanwhile` | the same word |
 | `internal` | `internal`; or none, when passkey ended by itself or is not there |
-| `pin-off` | none: sessiond has turned the PIN off and does not ask passkey |
+| `pin-off` | `pin-off`; or none, when sessiond has turned the PIN off and does not ask passkey |
+| `pin-wait` | `pin-off`, of an account without a password: its PIN waits for its next try; told at once and not counted |
+
+A Secure PIN that the chip did not judge (`chip-gone`, `device` or `busy`) is
+not counted and is told without a delay
+([The Secure PIN](security.md#the-secure-pin)).
 
 The session's other requests about the PIN and the keys (below) are told
 passkey's own word.
@@ -2090,7 +2751,8 @@ passkey uses the same routine as the console `login`
 
 1. Look the account up in `/etc/passwd`, then its hash in `/etc/shadow`
    (readable only by root).
-2. A hash starting with `!` or `*` is a locked account and takes no password.
+2. A hash starting with `!` or `*` is a locked account and takes no password
+   (`*passkey`, an account without a password, takes none either).
    An empty hash takes only an empty password.
 3. Otherwise hash the password with `crypt()` and the stored salt (SHA-512
    crypt), and compare.
@@ -2098,7 +2760,9 @@ passkey uses the same routine as the console `login`
 
 After a wrong password, PIN or key the answer waits: 2 seconds, doubling after
 every three failures in a row, up to 16 seconds. Five wrong PINs in a row turn
-the PIN off until the next password or security key login. Every success and
+the PIN off until the next password or security key login; the PIN of an
+account without a password waits instead
+([Failure counts and delays](security.md#failure-counts-and-delays)). Every success and
 failure is logged to syslog, and no secret is ever written anywhere.
 
 ### Starting the session
@@ -2107,26 +2771,30 @@ After `OK`, sessiond starts the user's session as that user: another
 compositor with a control socket pair as descriptor 3. The greeter keeps the
 screen ("Starting session") until the new compositor says `READY`; then
 sessiond has the greeter give the display back and end. The text console is
-never shown in between.
+never shown in between. sessiond goes on opening the input devices the two
+compositors ask for while it waits for these, and does not wait for the
+greeter's process to end.
 
 The session compositor uses its control socket for its requests. Those about
 signing in, and two others:
 
 | Request | Meaning |
 | --- | --- |
-| `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN or security key, as at login. The user is the session's, not a name the compositor sends. |
-| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES`. |
+| `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN, security key or recovery code, as at login. The user is the session's, not a name the compositor sends. |
+| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES` (`secure-pin` for a Secure PIN, unlocked with `UNLOCK pin`). |
 | `KEYOWNER` | As the greeter's, for the session user's keys only. |
 | `CANCEL` | Stop a security key attempt under way. |
-| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Security Keys pages). |
+| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Sign-in pages). |
 | `ENROLL pin` / `ENROLL fido2 label`, then the current password and the new PIN or the key's PIN on the next lines | Set the PIN or register a security key for the session user. |
 | `REMOVE pin` / `REMOVE fido2 id`, then the current password on the next line | Remove the PIN or a security key of the session user. |
 | `SETOPTIONS key-pin key-touch` (each 0 or 1), then the current password on the next line | Choose whether a sign-in with a key asks the key's PIN, and an unlock its touch. |
 | `SETMETHODS methods` (`password,pin,fido2` or part of it), then the current password on the next line | Choose the sign-in methods of the login and lock screens. |
+| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin\|account`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)). |
 | `KEYINFO` | What key is there: `KEYINFO count=N`, and for one key its name, whether it has a PIN, the tries left and the PIN's fewest characters. |
 | `KEYPIN set`, then the new PIN on the next line / `KEYPIN change`, then the key's PIN and the new one | Set or change the key's own PIN. |
 | `KEYRESET`, then the current password on the next line | Reset the key: `REPLUG` while it is to be plugged in again, `TOUCH`, then `OK removed=N`. |
 | `LOGOUT` | End the session and hand the display to a new greeter. |
+| `LOCK` (sent by sessiond, before `GO`) | The session is to lock at once: the person asked for it on the login screen, or the session that crashed was locked. |
 | `SERVICE name on\|off\|status` | A system service the Sharing page controls (sshd only; root or wheel). |
 
 The socket pairs are created by sessiond when it starts each process. No
@@ -2137,9 +2805,106 @@ socket that another process could connect to exists.
 The lock screen is drawn by the user's own compositor, which runs as the user.
 It sends what the user typed to sessiond with `UNLOCK`, so the compositor
 never sees a password hash, a PIN hash or a key's stored public key. Settings'
-Security Keys page sets the PIN and registers security keys through the
-compositor's system extension, which passes the request to sessiond on the same
-control socket.
+Sign-in page changes the PIN and registers security keys through the
+compositor's system extension, which passes the requests to sessiond on the
+same control socket; for the PIN, Settings sends no secret
+([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)).
+
+The desktop's on-screen keyboard does not open on the login screen and the lock
+screen; they have a keypad of their own under the field (`lock-keypad.c`). It
+always shows for a PIN. For the password, which starts on the letters and
+reaches every printable ASCII character, it shows by itself only where the seat
+has a touch screen and no keyboard. With a keyboard, a finger on the field
+brings it and the next key typed takes it away.
+
+## Files reading folders
+
+Files never reads a folder on the thread that draws its window: a slow disk or
+a mount that stops answering would freeze every tab. Each reading, and the check
+made every two seconds for changes from outside, is a job on a small pool of
+threads (`userland/desktop/files/work.c`, `read.c`); jobs waiting on one mount
+are limited so that it cannot take every thread. A job works only on its own
+copy of the path and builds its own listing, which the window thread takes once
+the job ends; a job that is no longer wanted, because the tab went elsewhere or
+closed, is dropped and its result freed. Opening a folder waits up to 100 ms, so
+a folder that answers appears at once; the window stays usable meanwhile, and a
+folder found to be slow is not waited for again when it is read once more.
+
+A slower folder shows its names, in the names' order, as soon as the job has
+read them, with "loading..." after the count; the sizes, times and owners fill
+in as the job asks each item, and the chosen sort is applied once, when all are
+there. An item without its figures yet shows none, asks for no thumbnail and is
+not read for a preview; opening such a file selects it and opens it once the
+folder is listed, since what opens it depends on its kind. Until the names come,
+the window shows "Loading..." after 300 ms and, after ten seconds, that it is
+still waiting. A mount whose server does not answer is told apart from a folder
+that cannot be opened. A folder already shown keeps its old items until the new
+reading is complete, and the desktop never shows a reading part way.
+
+A copy, a move, a removal or a move to the Trash is planned and carried out on
+one more thread, in a pool of its own, so that a long operation takes none of
+the readings' threads (`task-run.c`). One operation runs at a time, in the order
+asked. While its thread works, only that thread touches the operation; the
+window draws the progress the thread copies out under the pool's lock, and a
+press of the cancel button asks it to stop, which it does once the file system
+call it is in returns. Closing the window stops every operation and waits, so
+that an item being replaced is put back before the program ends. What undo needs
+to know from the file system (whether a copy has a Trash to be moved to) is asked
+by that thread too.
+
+## What a drop does in Files
+
+A drop without a key held moves the items within a file system and copies them
+to another one. A move chosen from the drop's menu ("Move Here") always moves,
+across file systems by a copy and then the removal of what was copied. With
+nothing chosen the drop is `FM_TASK_DROP`. The window decides as far as the
+names of the mounts tell (`fm_mounts_same`, asked of the first item): different
+mounts, one of them a server's, make a copy. Otherwise the task's plan first
+compares the file system of every item with that of the folder it goes into,
+through a link too, and turns into a copy of all of them when any differs, or
+cannot be looked at for another reason than being gone. The log and the Undo
+history name what the operation became.
+
+Replacing an item for good (a disk with no Trash, confirmed by the user), for a
+drop as for a paste or "Move To", keeps the new content at the source or at the
+name at every step (`task.c`):
+
+1. The new item is copied to a hidden name beside the old one, each file synced.
+2. The folders of the copy, and the folder holding it, are synced.
+3. The old item is renamed to a second hidden name.
+4. The copy is renamed to the item's name; on a failure or a cancel before this,
+   the old item is put back.
+5. The folder is synced.
+6. The old item is deleted.
+7. A move only: the source, unchanged since its copy began, is removed.
+
+A cancel once the new item has the name (from step 5 on) still finishes step 6,
+so no old item stays under a hidden name; it removes no source. The thread of
+the operation does this, and the window does not wait for it.
+
+A step that fails stops the ones after it. A move within one file system needs
+no copy: the source is renamed to the name at step 4 and is never under a hidden
+name. A copy that never takes the name is removed, only what the task itself
+made, so what another program put into its folder stays.
+
+## What a deletion does at a mount in Files
+
+No removal of `task.c` enters what is mounted in a folder (a server, a cloud
+folder, a disk). An item whose `st_dev` differs from that of the folder it is in
+is a mount: a deletion, the emptying of the Trash and the deletion of a replaced
+folder do not walk into it, tell it as `EBUSY`, and keep it and the folders above
+it. A move that has to copy copies what is in the mount too, but removes nothing
+there and tells the mount the same way. A move does not merge a mount into a
+folder of its name. This holds for a mount chosen itself as well; what is inside
+a mount, chosen by itself, is removed as anywhere else, and a link to a mount is
+only unlinked. A bind mount of the same file system has the same `st_dev` and is
+not told apart.
+
+The task also counts these failures apart from other `EBUSY` ones (`mount_count`,
+`error_mount`), so that the message says which item is on another disk and that
+it was not deleted or is still in its old place, with how many more there are.
+When other things failed too, the message is the general one, with this reason
+when the first failure was a mount.
 
 ## Files and cloud storage badges
 
@@ -2148,16 +2913,70 @@ through `libonline`'s `ol_watch` (`userland/desktop/files/cloud.c`). When the
 daemon is not running, Files shows no cloud entries and draws identically to a
 build without cloud integration.
 
-When `cloudsync` is active, mounted cloud folders are placed at the head of
-Locations in the sidebar (omitted from the system mounts list so they are not
-duplicated) and `MARKS` and `FRONT` updates are exchanged while a cloud folder
-is open (`MARKS` rate-limited to once per second, `FRONT` every 45 seconds).
+When `cloudsync` is active, mounted cloud folders are listed in the sidebar's
+Cloud group, between Devices and Locations, in the daemon's order (omitted from
+the system mounts list so they are not duplicated); with no mounted folder the
+group and its title are not shown. A row shows its account's state from the
+daemon's status: the syncing mark while there is something to send or fetch,
+the failed mark when the account needs attention, and quiet text when it is
+offline or turned off. The row's context menu offers Sync Details..., which
+opens the Cloud page of Settings. `MARKS` and `FRONT` updates are exchanged
+while a cloud folder is open (`MARKS` rate-limited to once per second, `FRONT`
+every 45 seconds).
 Per-item badges follow priority `FAILED > MOVING > AWAY`, where `AWAY` is
 computed from `lstat` metadata alone (`S_ISREG`, `st_size > 0`, `st_blocks == 0`).
 Thumbnails, content sniffing, Quick Look previews, and Get Info skip opening
 `AWAY` files and rely on filename extensions (showing previously cached
 thumbnails when size and modification time match); the preview pane displays a
 **Download Now** button for `AWAY` files.
+
+## Files and servers
+
+Files follows Remote Files' daemon (`remote`) through a second `ol_watch`
+(`userland/desktop/files/servers.c`), apart from the cloud's so that neither
+holds the other back; `cloud.c`'s begin, tick and end drive both. While the
+daemon runs and has registrations, the sidebar has a Servers group after Cloud
+and before Locations, one row a registration in the daemon's order, under the
+name the user gave it; a mounted server is not listed again under Locations.
+Without a registration or without the daemon the group and its title are not
+shown. A row is quiet while the server is not mounted, and then takes no drop.
+Its right end shows the failed mark for a failed connection, a question or
+blocked changes, else the syncing mark while connecting or while changes wait
+to be sent; a mounted server that is offline is quiet with no mark.
+
+The daemon's list of mounts (`MOUNTS`) is put into the table of mounts
+(`mounts.c`) before the sidebar is filled, so a mounted server counts as
+served by another machine from that moment, before the desktop's next answer
+lists it, and no place, favorite or row asks its file system anything.
+`fm_mounts_server` judges, by the text of the path alone, whether a path is in
+a server's mount and whether that mount takes changes (only when the daemon
+says `writable`); a path it cannot judge, one with `.` or `..`, one inside a
+deeper mount, or any path before the desktop's first answer, is not a
+server's.
+
+A row asks through `app->server_act`, which only `servers.c` sets. Pressing a
+server that is not mounted sends `CONNECT` when it is off, and opens its folder
+once it is mounted only while the same tab still shows the same place; a
+failure, a question or an offline one starts `remotefiles`, whose window
+answers them. A mounted server has an eject button and `Disconnect` in its
+menu. `DISCONNECT` asks (`how: "ask"`), so a server with files open stays
+connected and Files says so. A server with changes not on the server yet
+(`pending` or `blocked` in the status, or `pending` in the answer) is not
+disconnected: `remotefiles` is started, where the user decides what becomes of
+them.
+
+A server has no trash, so `fm_action_trash_paths` (the Delete key, the menus
+and a drop on the Trash) splits the items: a cloud's go to the service's
+trash, a mounted server's are asked about and deleted for good
+(`FM_DIALOG_DELETE_SERVER`, then an ordinary delete task), the rest go to a
+trash of this computer. A server's item is deleted only when the daemon said
+`writable` for its mount and only for an item inside it, and the answer is
+taken again when the question is answered, so a server gone or turned read
+only while it was asked loses nothing; a read-only one and the mount itself
+are refused without a question. Anything that cannot be judged is not a
+server's and goes to a trash, never to deletion; `fm_mounts_served`, which
+takes the doubt the other way, is not used for this. The delete task itself
+never goes into a mount (see "What a deletion does at a mount in Files").
 
 ## Related documents
 

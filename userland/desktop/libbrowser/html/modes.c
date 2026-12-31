@@ -16,6 +16,7 @@
 #include <string.h>
 
 static void modes_doctype(struct html_parser *p, const struct tb_token *token);
+static int modes_srcdoc(const struct html_parser *p);
 static int modes_quirks(const struct html_token *doctype);
 static int modes_limited_quirks(const struct html_token *doctype);
 static int modes_prefix(const struct wb_units *units, const char *prefix);
@@ -106,6 +107,7 @@ tb_mode_initial(
 	const struct tb_token *token)
 {
 	int whitespace;
+	int embedded;
 
 	/* Whitespace is ignored. */
 	whitespace = modes_is_whitespace(token);
@@ -125,9 +127,12 @@ tb_mode_initial(
 		return;
 	}
 
-	/* Anything else: no DOCTYPE, so quirks mode. */
-	tb_error(p);
-	p->document->quirks = DOM_QUIRKS;
+	/* Anything else: no DOCTYPE, so quirks mode, but for the document of an iframe's srcdoc. */
+	embedded = modes_srcdoc(p);
+	if (!embedded) {
+		tb_error(p);
+		p->document->quirks = DOM_QUIRKS;
+	}
 	p->mode = TB_BEFORE_HTML;
 	tb_process(p, token);
 }
@@ -167,7 +172,7 @@ tb_mode_before_html(
 		html = tb_create_element(p, token, DOM_NS_HTML);
 		if (html == NULL)
 			return;
-		dom_append_child(&p->document->node, &html->node);
+		tb_append(p, &p->document->node, &html->node);
 		tb_push(p, html);
 		p->mode = TB_BEFORE_HEAD;
 		return;
@@ -187,7 +192,7 @@ tb_mode_before_html(
 	html = tb_create_element_for_tag(p, DOM_TAG_HTML);
 	if (html == NULL)
 		return;
-	dom_append_child(&p->document->node, &html->node);
+	tb_append(p, &p->document->node, &html->node);
 	tb_push(p, html);
 	p->mode = TB_BEFORE_HEAD;
 	tb_process(p, token);
@@ -469,6 +474,10 @@ modes_declarative_host(
 	/* The host must be able to have a shadow tree, and must not have one. */
 	host = tb_adjusted_current(p);
 	if (host == NULL || !dom_can_attach_shadow(host))
+		return NULL;
+
+	/* Nor may its definition disable shadow roots. */
+	if ((host->node.flags & DOM_NODE_CUSTOM_NO_SHADOW) != 0U)
 		return NULL;
 	return host;
 }
@@ -1767,6 +1776,7 @@ modes_doctype(
 	unsigned registered;
 	int html_name;
 	int legacy;
+	int embedded;
 	int quirks;
 	int limited;
 	int error;
@@ -1832,7 +1842,7 @@ modes_doctype(
 	}
 
 	/* Appends it to the document. */
-	dom_append_child(&p->document->node, doctype);
+	tb_append(p, &p->document->node, doctype);
 
 cleanup:
 	/* A connected node now traces the identifiers; failures leave no node. */
@@ -1847,6 +1857,11 @@ cleanup:
 		return;
 	}
 
+	/* The document of an iframe's srcdoc has no quirks whatever its DOCTYPE. */
+	embedded = modes_srcdoc(p);
+	if (embedded)
+		return;
+
 	/* Picks the document's mode. */
 	quirks = modes_quirks(raw);
 	limited = modes_limited_quirks(raw);
@@ -1855,6 +1870,20 @@ cleanup:
 	} else if (limited) {
 		p->document->quirks = DOM_LIMITED_QUIRKS;
 	}
+}
+
+/* Tells whether the document being parsed is the one of an iframe's srcdoc attribute. */
+static int
+modes_srcdoc(
+	const struct html_parser *p)
+{
+	const struct vm_string *url;
+
+	/* A document made with no address is not. */
+	url = p->document->resource_url;
+	if (url == NULL)
+		return 0;
+	return vm_string_equal_ascii(url, "about:srcdoc");
 }
 
 /* Tells whether a DOCTYPE token puts the document in quirks mode. */

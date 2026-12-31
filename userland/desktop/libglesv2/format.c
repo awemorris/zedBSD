@@ -22,6 +22,7 @@
  */
 
 #include "gles.h"
+#include "../portable.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -309,10 +310,12 @@ gles_image_unmade(
 	VkFormat format,
 	const char *what)
 {
+	int reported;
+
 	/* Only the first is told. */
-	if (format_unmade_reported)
+	reported = portable_atomic_exchange(&format_unmade_reported, 1, PORTABLE_RELAXED);
+	if (reported)
 		return;
-	format_unmade_reported = 1;
 
 	/* Succeeded: the report. */
 	fprintf(stderr, "libGLESv2: the device makes no image of Vulkan format %d for %s; the call fails\n", (int)format, what);

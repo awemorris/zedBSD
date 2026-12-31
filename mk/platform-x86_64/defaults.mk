@@ -72,6 +72,7 @@ CONFIG_DRIVER_DELL_SMM_BOOST      := n
 CONFIG_DRIVER_CAMERA              := y
 CONFIG_DRIVER_ACPI                := y
 CONFIG_DRIVER_ACPI_SDHCI          := y
+CONFIG_DRIVER_TPM                 := y
 CONFIG_DRIVER_I2C                 := y
 CONFIG_DRIVER_GPIO                := y
 CONFIG_DRIVER_PCI_LPSS_I2C        := y
@@ -94,6 +95,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	bc \
 	blkid \
 	bluetoothd \
+	bootconfirm \
 	bootlog \
 	bt \
 	cal \
@@ -215,6 +217,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	objcopy \
 	od \
 	passkey-fido2 \
+	passkey-tpm \
 	passkey \
 	passwd \
 	paste \
@@ -284,6 +287,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	unget \
 	uniq \
 	unlink \
+	unzip \
 	useradd \
 	userdel \
 	usermod \
@@ -304,7 +308,10 @@ CONFIG_USERLAND_PROGRAMS          += \
 	zcat \
 	accountd \
 	browser \
+	calculator \
 	calendar \
+	calendarsync \
+	cloudsync \
 	dispsink \
 	files \
 	imageview \
@@ -333,6 +340,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	libwayland \
 	libwoff \
 	mailer \
+	mailsync \
 	mediastorage \
 	monitor \
 	music \
@@ -344,6 +352,9 @@ CONFIG_USERLAND_PROGRAMS          += \
 	preview \
 	printd \
 	rdp \
+	recorder \
+	remotefiles \
+	remotefilesd \
 	sessiond \
 	settings \
 	terminal \

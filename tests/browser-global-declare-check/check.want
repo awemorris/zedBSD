@@ -1,0 +1,23 @@
+TT error SyntaxError: Identifier 'undefined' has already been declared
+TT f1:false v1:false
+TT error SyntaxError: Identifier 'x2' has already been declared
+TT f2:false
+TT error SyntaxError: Identifier 'x3' has already been declared
+TT error SyntaxError: Identifier 'x4' has already been declared
+TT v4:false
+TT error SyntaxError: Identifier 'undefined' has already been declared
+TT v5:false
+TT error SyntaxError: Identifier 'top' has already been declared
+TT v6:false
+TT var x7 -> SyntaxError: Identifier 'x7' has already been declared
+TT var v7; function x7() {} -> SyntaxError: Identifier 'x7' has already been declared
+TT v7:false
+TT function a8() {} function NaN() {} -> TypeError: Identifier 'NaN' has already been declared
+TT a8:false
+TT function a9() {} var undefined; let undefined -> SyntaxError: Identifier 'undefined' has already been declared
+TT a9:false
+TT x10 function
+TT allowed function undefined 4 function function
+TT ran var x2bis; function f11() {}
+TT x2bis:true f11:true
+TT end

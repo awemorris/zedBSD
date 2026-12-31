@@ -15,6 +15,8 @@
 
 #include "userland/desktop/librdp/rdp-internal.h"
 
+#include "librdp-ntlm-fixed-data.h"
+
 #include <crypto/crypto.h>
 #include <crypto/evp.h>
 #include <crypto/rand.h>
@@ -34,6 +36,14 @@ struct srv_test_ctx {
 	char pwd[128];
 };
 
+/* The account a lookup expects, with the shared server test state. */
+struct dyn_lookup_ctx {
+	struct srv_test_ctx base;
+	char expected_user[128];
+	char expected_domain[128];
+	int check_domain;
+};
+
 /* Count of failed assertions recorded across all test groups. */
 static unsigned failures;
 
@@ -45,6 +55,14 @@ static uint8_t watch_secrets[6][32];
 static size_t watch_secret_lens[6];
 static size_t watch_secret_count;
 
+/*
+ * Fixed values RAND_bytes hands out in turn, the draws counted so far, and the
+ * draw that fails.  All are zero outside the fixed-byte tests.
+ */
+static const uint8_t *wrap_rand_bytes[2];
+static int wrap_rand_calls;
+static int wrap_rand_fail_at;
+
 void __real_free(void *ptr);
 void __wrap_free(void *ptr);
 int __real_RAND_bytes(unsigned char *buf, int num);
@@ -55,6 +73,7 @@ static void check_cond(const char *label, int cond);
 static int mem_contains(const uint8_t *hay, size_t hay_len, const uint8_t *needle, size_t needle_len);
 static void watch_reset(void);
 static void watch_add(const void *data, size_t len);
+static const uint8_t *opaque_ptr(uint8_t *p);
 static int scan_stack_for_secrets(void);
 static int srv_capture_send(void *ctx, const struct rdp_buf *buf);
 static int srv_test_lookup(void *ctx, const char *domain, const char *user, uint8_t out_hash[16]);
@@ -75,10 +94,19 @@ static void test_stage4_upper_utf16(void);
 static void test_stage4_av_pairs(void);
 static void test_stage4_server_nonce_and_wipe(void);
 static void test_server_mic_and_key_exch(void);
+static int dummy_srv_send(void *user, const uint8_t *data, size_t len);
 static void test_server_wipe_and_rand_fail(void);
 static void test_channel_binding(void);
+static int dyn_test_lookup(void *ctx, const char *domain, const char *user, uint8_t out_hash[16]);
+static void build_custom_challenge(uint32_t flags, const uint8_t srv_chal[8], const uint8_t *av_bytes, size_t av_len, struct rdp_buf *out);
 static void test_nla_client_roundtrip(void);
+static uint32_t fuzz_next(uint32_t *state);
 static void test_nla_client_fuzz(void);
+static int fixed_authenticate(const uint8_t *challenge_msg, size_t challenge_len, const char *password, const char *server_name, const uint8_t binding[16], struct rdp_buf *out, uint8_t key[16]);
+static void test_fixed_authenticate(void);
+static int is_fixed_message(const struct rdp_buf *out);
+static void test_fixed_rand_failures(void);
+static void test_fixed_certificates(void);
 
 /*
  * Runs all NTLM and CredSSP wire unit tests.
@@ -113,11 +141,18 @@ main(void)
 	test_nla_client_roundtrip();
 	test_nla_client_fuzz();
 
+	/* Pins the client's NLA bytes against values computed apart from the library. */
+	test_fixed_authenticate();
+	test_fixed_rand_failures();
+	test_fixed_certificates();
+
 	/* Reports the failure count or success. */
 	if (failures != 0U) {
 		printf("librdp-ntlm: FAIL (%u)\n", failures);
 		return 1;
 	}
+
+	/* Says that everything passed. */
 	printf("librdp-ntlm-host-test: all tests passed\n");
 
 	/* Succeeded: every vector and roundtrip matched. */
@@ -148,7 +183,7 @@ check_cond(
 	const char *label,
 	int cond)
 {
-	/* Logs the failing check name and increments the global counter. */
+	/* Reports and counts a check that did not hold. */
 	if (cond == 0) {
 		fprintf(stderr, "librdp-ntlm: FAIL: %s\n", label);
 		failures++;
@@ -164,13 +199,21 @@ mem_contains(
 	size_t needle_len)
 {
 	size_t i;
+	int diff;
 
+	/* Rejects a needle that cannot fit. */
 	if (needle_len == 0U || hay_len < needle_len)
 		return 0;
+
+	/* Looks for the needle at every position. */
 	for (i = 0U; i <= hay_len - needle_len; i++) {
-		if (memcmp(hay + i, needle, needle_len) == 0)
+		/* Compares the window that starts here. */
+		diff = memcmp(hay + i, needle, needle_len);
+		if (diff == 0)
 			return 1;
 	}
+
+	/* The needle is nowhere in the bytes. */
 	return 0;
 }
 
@@ -193,6 +236,8 @@ watch_add(
 {
 	if (watch_secret_count >= 6U || len == 0U || len > sizeof(watch_secrets[0]))
 		return;
+
+	/* Keeps a copy of the secret. */
 	memcpy(watch_secrets[watch_secret_count], data, len);
 	watch_secret_lens[watch_secret_count] = len;
 	watch_secret_count++;
@@ -205,27 +250,52 @@ __wrap_free(
 {
 	size_t usable;
 	size_t i;
+	int held;
 
+	/* Searches the block for each watched secret while watching is on. */
 	if (ptr != NULL && wrap_free_watch != 0) {
 		usable = malloc_usable_size(ptr);
 		for (i = 0U; i < watch_secret_count; i++) {
-			if (mem_contains((const uint8_t *)ptr, usable,
-					 watch_secrets[i], watch_secret_lens[i]) != 0)
+			/* Counts a secret still in the block. */
+			held = mem_contains((const uint8_t *)ptr, usable,
+					    watch_secrets[i], watch_secret_lens[i]);
+			if (held != 0)
 				wrap_free_leaks++;
 		}
 	}
+
+	/* Frees the block. */
 	__real_free(ptr);
 }
 
-/* Wraps RAND_bytes() so tests can inject CSPRNG failures cleanly. */
+/* Wraps RAND_bytes() so tests can fail a draw or hand out fixed values. */
 int
 __wrap_RAND_bytes(
 	unsigned char *buf,
 	int num)
 {
+	int draw;
+	int drawn;
+
+	/* Fails every draw while a test asks for it. */
 	if (wrap_rand_fail != 0)
 		return 0;
-	return __real_RAND_bytes(buf, num);
+
+	/* Counts the draw and fails the one a test named. */
+	wrap_rand_calls++;
+	if (wrap_rand_calls == wrap_rand_fail_at)
+		return 0;
+
+	/* Hands out the fixed value of one of the first two draws when it is set. */
+	draw = wrap_rand_calls - 1;
+	if (draw < 2 && wrap_rand_bytes[draw] != NULL) {
+		memcpy(buf, wrap_rand_bytes[draw], (size_t)num);
+		return 1;
+	}
+
+	/* Draws from the real source. */
+	drawn = __real_RAND_bytes(buf, num);
+	return drawn;
 }
 
 /* Returns p unchanged; non-const parameter avoids uninitialized warnings on raw stack probes. */
@@ -245,16 +315,21 @@ scan_stack_for_secrets(void)
 	const uint8_t *raw;
 	size_t i;
 	int found;
+	int held;
 
 	/* Reads the overlapping stack frame left by the immediately preceding call. */
 	get_ptr = opaque_ptr;
 	raw = get_ptr(probe);
 	found = 0;
 	for (i = 0U; i < watch_secret_count; i++) {
-		if (mem_contains(raw, sizeof(probe),
-				 watch_secrets[i], watch_secret_lens[i]) != 0)
+		/* Counts a secret still on the stack. */
+		held = mem_contains(raw, sizeof(probe),
+				    watch_secrets[i], watch_secret_lens[i]);
+		if (held != 0)
 			found++;
 	}
+
+	/* Reports how many secrets were found. */
 	return found;
 }
 
@@ -318,11 +393,13 @@ test_md5_rfc1321(void)
 	rdp_md5(NULL, 0U, digest);
 	check_bytes("MD5 empty", digest, exp_empty, 16U);
 
+	/* One part. */
 	parts[0].data = (const uint8_t *)"a";
 	parts[0].len = 1U;
 	rdp_md5(parts, 1U, digest);
 	check_bytes("MD5 a", digest, exp_a, 16U);
 
+	/* The same text split into two parts. */
 	parts[0].data = (const uint8_t *)"a";
 	parts[0].len = 1U;
 	parts[1].data = (const uint8_t *)"bc";
@@ -330,6 +407,7 @@ test_md5_rfc1321(void)
 	rdp_md5(parts, 2U, digest);
 	check_bytes("MD5 abc split", digest, exp_abc, 16U);
 
+	/* Three parts. */
 	parts[0].data = (const uint8_t *)"message";
 	parts[0].len = 7U;
 	parts[1].data = (const uint8_t *)" ";
@@ -556,6 +634,8 @@ test_ms_nlmp_4_2_4(void)
 	check_cond("NLMP server seal ok", error == RDP_OK && sealed.len == sizeof(exp_s_sealed));
 	if (error == RDP_OK && sealed.len == sizeof(exp_s_sealed))
 		check_bytes("NLMP server sealed seq 0", sealed.data, exp_s_sealed, sizeof(exp_s_sealed));
+
+	/* Unseals it on the other side and compares the plaintext. */
 	error = rdp_ntlm_unseal_message(&rx, sealed.data, sealed.len, &unsealed);
 	check_cond("NLMP server unseal ok", error == RDP_OK && unsealed.len == sizeof(plain_u16));
 	if (error == RDP_OK && unsealed.len == sizeof(plain_u16))
@@ -613,6 +693,7 @@ test_spnego_and_binding(void)
 	uint8_t expected[32];
 	uint8_t concat[38 + 32 + 12];
 	unsigned int dlen;
+	const EVP_MD *md;
 	int error;
 
 	/* Checks raw NTLMSSP passthrough and SPNEGO challenge wrap/unwrap roundtrip. */
@@ -632,7 +713,8 @@ test_spnego_and_binding(void)
 	memcpy(concat + sizeof(cs_magic), nonce, sizeof(nonce));
 	memcpy(concat + sizeof(cs_magic) + sizeof(nonce), pubkey, sizeof(pubkey));
 	dlen = 0U;
-	check_cond("EVP_Digest cs", EVP_Digest(concat, sizeof(concat), expected, &dlen, EVP_sha256(), NULL) == 1 && dlen == 32U);
+	md = EVP_sha256();
+	check_cond("EVP_Digest cs", EVP_Digest(concat, sizeof(concat), expected, &dlen, md, NULL) == 1 && dlen == 32U);
 	error = rdp_credssp_binding(0, nonce, pubkey, sizeof(pubkey), got);
 	check_cond("rdp_credssp_binding cs ok", error == RDP_OK);
 	check_bytes("rdp_credssp_binding cs hash", got, expected, 32U);
@@ -641,7 +723,7 @@ test_spnego_and_binding(void)
 	/* Verifies server-to-client binding hash includes the NUL terminator of magic. */
 	memcpy(concat, sc_magic, sizeof(sc_magic));
 	dlen = 0U;
-	check_cond("EVP_Digest sc", EVP_Digest(concat, sizeof(concat), expected, &dlen, EVP_sha256(), NULL) == 1 && dlen == 32U);
+	check_cond("EVP_Digest sc", EVP_Digest(concat, sizeof(concat), expected, &dlen, md, NULL) == 1 && dlen == 32U);
 	error = rdp_credssp_binding(1, nonce, pubkey, sizeof(pubkey), got);
 	check_cond("rdp_credssp_binding sc ok", error == RDP_OK);
 	check_bytes("rdp_credssp_binding sc hash", got, expected, 32U);
@@ -688,21 +770,30 @@ test_ts_request_combinations(void)
 			in.nego_token = nego;
 			in.nego_token_len = sizeof(nego);
 		}
+
+		/* Adds the authInfo for bit 1. */
 		if ((mask & 2U) != 0U) {
 			in.auth_info = auth;
 			in.auth_info_len = sizeof(auth);
 		}
+
+		/* Adds the pubKeyAuth for bit 2. */
 		if ((mask & 4U) != 0U) {
 			in.pub_key_auth = pka;
 			in.pub_key_auth_len = sizeof(pka);
 		}
+
+		/* Adds the errorCode for bit 3. */
 		if ((mask & 8U) != 0U) {
 			in.error_code = 0xC000006DU;
 			in.has_error_code = 1;
 		}
+
+		/* Adds the clientNonce for bit 4. */
 		if ((mask & 16U) != 0U)
 			in.client_nonce = nonce;
 
+		/* Encodes and decodes the request. */
 		rdp_buf_clear(&buf);
 		error = rdp_ts_request_encode(&in, &buf);
 		check_cond("TSRequest encode", error == RDP_OK);
@@ -710,29 +801,38 @@ test_ts_request_combinations(void)
 		check_cond("TSRequest decode", error == RDP_OK);
 		check_cond("TSRequest version", out.version == RDP_CREDSSP_VERSION);
 
+		/* The nego token comes back exactly when it was sent. */
 		if ((mask & 1U) != 0U) {
 			check_cond("TSRequest nego present", out.nego_token != NULL && out.nego_token_len == sizeof(nego) &&
 				   memcmp(out.nego_token, nego, sizeof(nego)) == 0);
 		} else {
 			check_cond("TSRequest nego absent", out.nego_token == NULL && out.nego_token_len == 0U);
 		}
+
+		/* The same for authInfo. */
 		if ((mask & 2U) != 0U) {
 			check_cond("TSRequest authInfo present", out.auth_info != NULL && out.auth_info_len == sizeof(auth) &&
 				   memcmp(out.auth_info, auth, sizeof(auth)) == 0);
 		} else {
 			check_cond("TSRequest authInfo absent", out.auth_info == NULL && out.auth_info_len == 0U);
 		}
+
+		/* The same for pubKeyAuth. */
 		if ((mask & 4U) != 0U) {
 			check_cond("TSRequest pubKeyAuth present", out.pub_key_auth != NULL && out.pub_key_auth_len == sizeof(pka) &&
 				   memcmp(out.pub_key_auth, pka, sizeof(pka)) == 0);
 		} else {
 			check_cond("TSRequest pubKeyAuth absent", out.pub_key_auth == NULL && out.pub_key_auth_len == 0U);
 		}
+
+		/* The same for errorCode. */
 		if ((mask & 8U) != 0U) {
 			check_cond("TSRequest errorCode present", out.has_error_code == 1 && out.error_code == 0xC000006DU);
 		} else {
 			check_cond("TSRequest errorCode absent", out.has_error_code == 0 && out.error_code == 0U);
 		}
+
+		/* The same for clientNonce. */
 		if ((mask & 16U) != 0U) {
 			check_cond("TSRequest clientNonce present", out.client_nonce != NULL &&
 				   memcmp(out.client_nonce, nonce, 32U) == 0);
@@ -740,6 +840,8 @@ test_ts_request_combinations(void)
 			check_cond("TSRequest clientNonce absent", out.client_nonce == NULL);
 		}
 	}
+
+	/* Releases the buffer. */
 	rdp_buf_free(&buf);
 
 	/* Verifies signed 4-byte NTSTATUS errorCode decodes identically and short clientNonce fails. */
@@ -817,11 +919,14 @@ test_pdu_len_boundaries(void)
 	check_cond("pdu_len alloc", big != NULL);
 	if (big == NULL)
 		return;
+
+	/* A short-form length of 127. */
 	big[0] = 0x30U;
 	big[1] = 0x7FU;
 	check_cond("pdu_len 127 short incomplete", rdp_credssp_pdu_len(big, 128U, &pdu_len) == 0);
 	check_cond("pdu_len 127 short complete", rdp_credssp_pdu_len(big, 129U, &pdu_len) == 1 && pdu_len == 129U);
 
+	/* A one-byte long-form length of 128. */
 	big[0] = 0x30U;
 	big[1] = 0x81U;
 	big[2] = 0x80U;
@@ -829,6 +934,7 @@ test_pdu_len_boundaries(void)
 	check_cond("pdu_len 1-byte long body incomplete", rdp_credssp_pdu_len(big, 130U, &pdu_len) == 0);
 	check_cond("pdu_len 1-byte long complete", rdp_credssp_pdu_len(big, 131U, &pdu_len) == 1 && pdu_len == 131U);
 
+	/* A two-byte length at the 64 KiB ceiling. */
 	big[0] = 0x30U;
 	big[1] = 0x82U;
 	big[2] = 0xFFU;
@@ -883,7 +989,7 @@ test_stage4_upper_utf16(void)
 		{ 0x017AU, 0x0179U },	/* second even range start */
 		{ 0x017EU, 0x017DU },	/* second even range end */
 		{ 0x03B1U, 0x0391U },	/* Greek alpha -> Alpha */
-		{ 0x03C2U, 0x03C2U },	/* Greek final sigma unchanged */
+		{ 0x03C2U, 0x03A3U },	/* Greek final sigma -> Sigma */
 		{ 0x03C3U, 0x03A3U },	/* Greek sigma -> Sigma */
 		{ 0x03C9U, 0x03A9U },	/* Greek omega -> Omega */
 		{ 0x03ACU, 0x0386U },	/* Greek alpha with tonos -> Alpha with tonos */
@@ -933,6 +1039,8 @@ test_stage4_av_pairs(void)
 		(void)rdp_buf_append_u16_le(&av, RDP_NTLM_AV_NB_COMPUTER);
 		(void)rdp_buf_append_u16_le(&av, 0U);
 	}
+
+	/* Ends the list. */
 	(void)rdp_buf_append_u16_le(&av, RDP_NTLM_AV_EOL);
 	(void)rdp_buf_append_u16_le(&av, 0U);
 	consumed = 0U;
@@ -945,6 +1053,8 @@ test_stage4_av_pairs(void)
 		(void)rdp_buf_append_u16_le(&av, RDP_NTLM_AV_NB_COMPUTER);
 		(void)rdp_buf_append_u16_le(&av, 0U);
 	}
+
+	/* Ends the list. */
 	(void)rdp_buf_append_u16_le(&av, RDP_NTLM_AV_EOL);
 	(void)rdp_buf_append_u16_le(&av, 0U);
 	error = rdp_ntlm_validate_av_pairs(av.data, av.len, &consumed);
@@ -977,6 +1087,7 @@ srv_capture_send(
 	struct srv_test_ctx *t;
 	int error;
 
+	/* Replaces what was captured before with this PDU. */
 	t = (struct srv_test_ctx *)ctx;
 	rdp_buf_clear(&t->last_tx);
 	error = rdp_buf_append(&t->last_tx, buf->data, buf->len);
@@ -992,11 +1103,16 @@ srv_test_lookup(
 	uint8_t out_hash[16])
 {
 	struct srv_test_ctx *t;
+	int diff;
 
+	/* Knows only the test account, in any domain. */
 	UNUSED_PARAMETER(domain);
 	t = (struct srv_test_ctx *)ctx;
-	if (strcmp(user, "tester") != 0)
+	diff = strcmp(user, "tester");
+	if (diff != 0)
 		return -1;
+
+	/* Answers with the account's hash. */
 	memcpy(out_hash, t->nt_hash, 16U);
 	return 0;
 }
@@ -1011,6 +1127,7 @@ srv_test_auth(
 {
 	struct srv_test_ctx *t;
 
+	/* Copies what the server delivered. */
 	t = (struct srv_test_ctx *)ctx;
 	t->auth_called = 1;
 	snprintf(t->dom, sizeof(t->dom), "%s", domain);
@@ -1027,11 +1144,14 @@ all_zero(
 	const uint8_t *p;
 	size_t i;
 
+	/* Looks at every byte. */
 	p = (const uint8_t *)buf;
 	for (i = 0U; i < len; i++) {
 		if (p[i] != 0U)
 			return 0;
 	}
+
+	/* Every byte is zero. */
 	return 1;
 }
 
@@ -1055,6 +1175,7 @@ build_test_authenticate_ex(
 	static const uint8_t domain_u16[8] = { 'T', 0U, 'E', 0U, 'S', 0U, 'T', 0U };
 	static const uint8_t user_u16[12] = { 't', 0U, 'e', 0U, 's', 0U, 't', 0U, 'e', 0U, 'r', 0U };
 	static const uint8_t zeros16[16] = { 0U };
+	static const uint8_t ver[8] = { 10U, 0U, 0U, 0U, 0U, 0U, 0U, 15U };
 	struct rdp_buf blob;
 	uint8_t nt_hash[16];
 	uint8_t ntowf[16];
@@ -1089,6 +1210,8 @@ build_test_authenticate_ex(
 		(void)rdp_buf_append_u16_le(&blob, 4U);
 		(void)rdp_buf_append_u32_le(&blob, 0x00000002U);
 	}
+
+	/* Ends the list and adds the trailing reserved bytes. */
 	(void)rdp_buf_append_u16_le(&blob, RDP_NTLM_AV_EOL);
 	(void)rdp_buf_append_u16_le(&blob, 0U);
 	(void)rdp_buf_append_zeros(&blob, 4U);
@@ -1104,6 +1227,8 @@ build_test_authenticate_ex(
 	rdp_hmac_md5(ntowf, 16U, parts, 2U, proof);
 	if (bad_proof != 0)
 		proof[0] ^= 0x01U;
+
+	/* The session base key is the HMAC of the proof. */
 	parts[0].data = proof;
 	parts[0].len = 16U;
 	rdp_hmac_md5(ntowf, 16U, parts, 1U, base_key);
@@ -1128,6 +1253,8 @@ build_test_authenticate_ex(
 	flags = 0xA2088235U;
 	if (key_exch != 0)
 		flags |= RDP_NTLM_FLAG_KEY_EXCH;
+
+	/* Writes the signature and the message type. */
 	rdp_buf_clear(out);
 	(void)rdp_buf_append(out, "NTLMSSP\0", 8U);
 	(void)rdp_buf_append_u32_le(out, RDP_NTLM_MSG_AUTHENTICATE);
@@ -1159,10 +1286,10 @@ build_test_authenticate_ex(
 	(void)rdp_buf_append_u32_le(out, flags);
 	if (with_mic != 0) {
 		/* Version (8 bytes) and placeholder MIC (16 zero bytes at offset 72). */
-		static const uint8_t ver[8] = { 10U, 0U, 0U, 0U, 0U, 0U, 0U, 15U };
 		(void)rdp_buf_append(out, ver, sizeof(ver));
 		(void)rdp_buf_append(out, zeros16, sizeof(zeros16));
 	}
+
 	/* Payloads. */
 	(void)rdp_buf_append(out, domain_u16, sizeof(domain_u16));
 	(void)rdp_buf_append(out, user_u16, sizeof(user_u16));
@@ -1182,9 +1309,12 @@ build_test_authenticate_ex(
 		rdp_hmac_md5(mic_key, 16U, parts, 3U, mic);
 		if (corrupt_mic != 0)
 			mic[15] ^= 0x01U;
+
+		/* Places the MIC at its offset. */
 		memcpy(out->data + 72U, mic, 16U);
 	}
 
+	/* Wipes the secrets. */
 	OPENSSL_cleanse(nt_hash, sizeof(nt_hash));
 	OPENSSL_cleanse(ntowf, sizeof(ntowf));
 	OPENSSL_cleanse(proof, sizeof(proof));
@@ -1251,6 +1381,7 @@ test_stage4_server_nonce_and_wipe(void)
 	uint8_t srv_chal2[8];
 	int error;
 
+	/* Starts the buffers and the account. */
 	rdp_buf_init(&ctx.last_tx);
 	rdp_buf_init(&pdu);
 	rdp_buf_init(&auth_msg);
@@ -1275,6 +1406,7 @@ test_stage4_server_nonce_and_wipe(void)
 	check_cond("case1 v6 step1 without nonce accepted", error == RDP_OK && st == RDP_SRV_WAIT_CREDSSP_AUTH);
 	memcpy(srv_chal1, cs.server_challenge, 8U);
 
+	/* Answers the challenge and binds to the public key. */
 	build_test_authenticate(cs.server_challenge, "correct-pw", exported_key, &auth_msg);
 	rdp_ntlm_seal_init(&cli_tx, exported_key, RDP_NTLM_CLIENT_TO_SERVER);
 	check_cond("case1 binding", rdp_credssp_binding(0, nonce, fake_pk, sizeof(fake_pk), binding) == RDP_OK);
@@ -1301,8 +1433,11 @@ test_stage4_server_nonce_and_wipe(void)
 	check_cond("case1 expected sc binding", rdp_credssp_binding(1, nonce, fake_pk, sizeof(fake_pk), exp_sc_binding) == RDP_OK);
 	if (error == RDP_OK && pka_plain.len == 32U)
 		check_bytes("case1 server pubKeyAuth binding", pka_plain.data, exp_sc_binding, 32U);
+
+	/* Releases the receive state. */
 	rdp_ntlm_seal_wipe(&cli_rx);
 
+	/* Sends the credentials in a sealed authInfo. */
 	rdp_buf_clear(&creds_der);
 	check_cond("case1 encode creds", rdp_ts_credentials_encode("TEST", "tester", "correct-pw", &creds_der) == RDP_OK);
 	check_cond("case1 seal creds", rdp_ntlm_seal_message(&cli_tx, creds_der.data, creds_der.len, &auth_sealed) == RDP_OK);
@@ -1338,6 +1473,7 @@ test_stage4_server_nonce_and_wipe(void)
 	memcpy(srv_chal2, cs.server_challenge, 8U);
 	check_cond("server challenges differ", memcmp(srv_chal1, srv_chal2, 8U) != 0);
 
+	/* Answers without a nonce, sealing the raw public key. */
 	build_test_authenticate(cs.server_challenge, "correct-pw", exported_key, &auth_msg);
 	rdp_ntlm_seal_init(&cli_tx, exported_key, RDP_NTLM_CLIENT_TO_SERVER);
 	check_cond("case2 seal raw pk", rdp_ntlm_seal_message(&cli_tx, fake_pk, sizeof(fake_pk), &pka_sealed) == RDP_OK);
@@ -1394,6 +1530,8 @@ test_stage4_server_nonce_and_wipe(void)
 	check_cond("case3 v4 server pubKeyAuth unsealed", error == RDP_OK && pka_plain.len == sizeof(exp_v4_pk));
 	if (error == RDP_OK && pka_plain.len == sizeof(exp_v4_pk))
 		check_bytes("case3 v4 server pubKeyAuth pk+1", pka_plain.data, exp_v4_pk, sizeof(exp_v4_pk));
+
+	/* Releases the receive state and the server state. */
 	rdp_ntlm_seal_wipe(&cli_rx);
 	rdp_credssp_wipe(&cs);
 
@@ -1526,6 +1664,7 @@ test_stage4_server_nonce_and_wipe(void)
 		   all_zero(&cs.seal_tx, sizeof(cs.seal_tx)) &&
 		   cs.version == 6U);
 
+	/* Wipes the seal state and the buffers. */
 	rdp_ntlm_seal_wipe(&cli_tx);
 	rdp_buf_wipe(&ctx.last_tx);
 	rdp_buf_wipe(&pdu);
@@ -1593,6 +1732,7 @@ test_server_mic_and_key_exch(void)
 	struct rdp_ntlm_part parts[1];
 	int error;
 
+	/* Starts the buffers and the account. */
 	rdp_buf_init(&ctx.last_tx);
 	rdp_buf_init(&pdu);
 	rdp_buf_init(&auth_msg);
@@ -1649,6 +1789,8 @@ test_server_mic_and_key_exch(void)
 	check_cond("nokx binding sc", rdp_credssp_binding(1, nonce, fake_pk, sizeof(fake_pk), exp_sc) == RDP_OK);
 	if (error == RDP_OK && pka_plain.len == 32U)
 		check_bytes("nokx server pubKeyAuth hash", pka_plain.data, exp_sc, 32U);
+
+	/* Sends the credentials in a sealed authInfo. */
 	rdp_buf_clear(&creds_der);
 	check_cond("nokx encode creds", rdp_ts_credentials_encode("TEST", "tester", "correct-pw", &creds_der) == RDP_OK);
 	check_cond("nokx seal creds", rdp_ntlm_seal_message(&cli_tx, creds_der.data, creds_der.len, &auth_sealed) == RDP_OK);
@@ -1803,6 +1945,7 @@ test_server_mic_and_key_exch(void)
 	rdp_ntlm_seal_wipe(&cli_tx);
 	rdp_credssp_wipe(&cs);
 
+	/* Wipes the keys and releases the buffers. */
 	OPENSSL_cleanse(ntowf, sizeof(ntowf));
 	OPENSSL_cleanse(base_key, sizeof(base_key));
 	rdp_buf_wipe(&ctx.last_tx);
@@ -1823,10 +1966,17 @@ dummy_srv_send(
 	size_t len)
 {
 	struct srv_test_ctx *t;
+	int error;
 
+	/* Replaces what was captured before with this PDU. */
 	t = (struct srv_test_ctx *)user;
 	rdp_buf_clear(&t->last_tx);
-	return rdp_buf_append(&t->last_tx, data, len) == RDP_OK ? 0 : -1;
+	error = rdp_buf_append(&t->last_tx, data, len);
+	if (error != RDP_OK)
+		return -1;
+
+	/* Succeeded: the PDU is captured. */
+	return 0;
 }
 
 /* Exercises heap/stack secret wiping across 4 server paths and RAND_bytes failure injection. */
@@ -1895,9 +2045,13 @@ test_server_wipe_and_rand_fail(void)
 	struct rdp_callbacks scb;
 	struct rdp_server_config scfg;
 	struct rdp_server *srv;
+	const uint8_t *pk_ptr;
+	size_t pk_len;
+	struct rdp_ts_request chal_rsp;
 	int mode;
 	int error;
 
+	/* Starts the buffers, the account and the stack scanner. */
 	stack_scan_fn = scan_stack_for_secrets;
 	rdp_buf_init(&ctx.last_tx);
 	rdp_buf_init(&pdu);
@@ -1942,6 +2096,7 @@ test_server_wipe_and_rand_fail(void)
 					       srv_test_lookup, srv_test_auth, &ctx, srv_capture_send, &ctx);
 		check_cond("wipe step1 ok", error == RDP_OK);
 
+		/* Answers the challenge with the password this mode uses. */
 		build_test_authenticate(cs.server_challenge,
 					mode == 1 ? "wrong-pw" : "correct-pw",
 					exported_key, &auth_msg);
@@ -1949,6 +2104,8 @@ test_server_wipe_and_rand_fail(void)
 		check_cond("wipe binding", rdp_credssp_binding(0, nonce, fake_pk, sizeof(fake_pk), binding) == RDP_OK);
 		if (mode == 2)
 			binding[0] ^= 0xFFU;
+
+		/* Seals the binding and builds the AUTHENTICATE request. */
 		check_cond("wipe seal pka", rdp_ntlm_seal_message(&cli_tx, binding, sizeof(binding), &pka_sealed) == RDP_OK);
 		memset(&req, 0, sizeof(req));
 		req.version = 6U;
@@ -1960,6 +2117,7 @@ test_server_wipe_and_rand_fail(void)
 		rdp_buf_clear(&pdu);
 		check_cond("wipe encode auth", rdp_ts_request_encode(&req, &pdu) == RDP_OK);
 
+		/* Watches the secrets while the server handles the request. */
 		watch_reset();
 		watch_add(pw_u16, sizeof(pw_u16));
 		watch_add(ctx.nt_hash, sizeof(ctx.nt_hash));
@@ -1985,6 +2143,8 @@ test_server_wipe_and_rand_fail(void)
 				(void)rdp_buf_append(&creds_der, pw_u16, sizeof(pw_u16));
 				check_cond("wipe seal bad creds", rdp_ntlm_seal_message(&cli_tx, creds_der.data, creds_der.len, &auth_sealed) == RDP_OK);
 			}
+
+			/* Sends the sealed authInfo and watches again. */
 			memset(&req, 0, sizeof(req));
 			req.version = 6U;
 			req.auth_info = auth_sealed.data;
@@ -1997,6 +2157,8 @@ test_server_wipe_and_rand_fail(void)
 			wrap_free_watch = 0;
 			check_cond("wipe step4 result", mode == 0 ? error == RDP_OK : error == RDP_ERR_PROTO);
 		}
+
+		/* No freed block may still hold a watched secret. */
 		check_cond("wipe freed heap clean across 4 paths", wrap_free_leaks == 0U);
 		rdp_ntlm_seal_wipe(&cli_tx);
 		rdp_credssp_wipe(&cs);
@@ -2015,10 +2177,7 @@ test_server_wipe_and_rand_fail(void)
 	srv = rdp_server_create(&scb, &ctx, &scfg);
 	check_cond("srv_destroy create", srv != NULL);
 	if (srv != NULL) {
-		const uint8_t *pk_ptr;
-		size_t pk_len;
-		struct rdp_ts_request chal_rsp;
-
+		/* Takes the public key of the certificate and walks the server through CredSSP. */
 		check_cond("srv_destroy extract pk", rdp_credssp_extract_pubkey(mini_cert, sizeof(mini_cert), &pk_ptr, &pk_len) == RDP_OK);
 		rdp_buf_clear(&x224);
 		check_cond("srv_destroy x224 cr", rdp_x224_encode_cr(&x224, RDP_NEG_PROTO_SSL | RDP_NEG_PROTO_HYBRID) == RDP_OK);
@@ -2066,6 +2225,7 @@ test_server_wipe_and_rand_fail(void)
 		}
 	}
 
+	/* Wipes the keys and releases the buffers. */
 	watch_reset();
 	OPENSSL_cleanse(ntowf, sizeof(ntowf));
 	rdp_buf_wipe(&ctx.last_tx);
@@ -2132,6 +2292,8 @@ test_channel_binding(void)
 	uint8_t digest[64];
 	uint8_t len_le[4];
 	unsigned int dlen;
+	const EVP_MD *md;
+	const EVP_MD *md_512;
 	struct rdp_ntlm_part parts[4];
 	int ok;
 
@@ -2140,8 +2302,9 @@ test_channel_binding(void)
 	check_cond("channel_binding rsa-sha256 ok", ok == 1);
 	check_bytes("channel_binding rsa-sha256 value", got, exp_rsa_sha256, 16U);
 	dlen = 0U;
+	md = EVP_sha256();
 	check_cond("channel_binding evp sha256",
-		   EVP_Digest(cert_rsa_sha256, sizeof(cert_rsa_sha256), digest, &dlen, EVP_sha256(), NULL) == 1 && dlen == 32U);
+		   EVP_Digest(cert_rsa_sha256, sizeof(cert_rsa_sha256), digest, &dlen, md, NULL) == 1 && dlen == 32U);
 	len_le[0] = (uint8_t)(21U + 32U);
 	len_le[1] = 0U;
 	len_le[2] = 0U;
@@ -2172,8 +2335,9 @@ test_channel_binding(void)
 	check_cond("channel_binding rsa-sha512 ok", ok == 1);
 	check_bytes("channel_binding rsa-sha512 value", got, exp_rsa_sha512, 16U);
 	dlen = 0U;
+	md_512 = EVP_sha512();
 	check_cond("channel_binding evp sha512",
-		   EVP_Digest(cert_rsa_sha512, sizeof(cert_rsa_sha512), digest, &dlen, EVP_sha512(), NULL) == 1 && dlen == 64U);
+		   EVP_Digest(cert_rsa_sha512, sizeof(cert_rsa_sha512), digest, &dlen, md_512, NULL) == 1 && dlen == 64U);
 	len_le[0] = (uint8_t)(21U + 64U);
 	parts[3].len = 64U;
 	rdp_md5(parts, 4U, built);
@@ -2188,14 +2352,7 @@ test_channel_binding(void)
 	check_cond("channel_binding NULL returns 0", ok == 0);
 }
 
-/* Lookup callback matching arbitrary test account stored in srv_test_ctx. */
-struct dyn_lookup_ctx {
-	struct srv_test_ctx base;
-	char expected_user[128];
-	char expected_domain[128];
-	int check_domain;
-};
-
+/* Answers the server with the hash of whatever account the test expects. */
 static int
 dyn_test_lookup(
 	void *ctx,
@@ -2204,12 +2361,22 @@ dyn_test_lookup(
 	uint8_t out_hash[16])
 {
 	struct dyn_lookup_ctx *d;
+	int diff;
 
+	/* Accepts only the expected user. */
 	d = (struct dyn_lookup_ctx *)ctx;
-	if (strcmp(user, d->expected_user) != 0)
+	diff = strcmp(user, d->expected_user);
+	if (diff != 0)
 		return -1;
-	if (d->check_domain != 0 && strcmp(domain, d->expected_domain) != 0)
-		return -1;
+
+	/* The domain is compared only when the test asks for it. */
+	if (d->check_domain != 0) {
+		diff = strcmp(domain, d->expected_domain);
+		if (diff != 0)
+			return -1;
+	}
+
+	/* Answers with the account's hash. */
 	memcpy(out_hash, d->base.nt_hash, 16U);
 	return 0;
 }
@@ -2227,6 +2394,7 @@ build_custom_challenge(
 	static const uint8_t ver[8] = { 10U, 0U, 0U, 0U, 0U, 0U, 0U, 15U };
 	uint32_t tinfo_off;
 
+	/* Writes the CHALLENGE with the target name and the AV pairs after the header. */
 	tinfo_off = 56U + (uint32_t)sizeof(tname);
 	rdp_buf_clear(out);
 	(void)rdp_buf_append(out, "NTLMSSP\0", 8U);
@@ -2302,6 +2470,10 @@ test_nla_client_roundtrip(void)
 		{ "unicode greek user", "", "\xce\xb3\xce\xb9\xcf\x8e\xcf\x81\xce\xb3\xce\xbf\xcf\x82", "",
 		  "\xce\xb3\xce\xb9\xcf\x8e\xcf\x81\xce\xb3\xce\xbf\xcf\x82", "Secret-PW-5", 1 }
 	};
+	static const uint8_t extra_nego[4] = { 0xA1U, 0x02U, 0x05U, 0x00U };
+	static const uint8_t u_u16[10] = { 'a', 0U, 'l', 0U, 'i', 0U, 'c', 0U, 'e', 0U };
+	static const uint8_t d_u16[8] = { 'C', 0U, 'O', 0U, 'R', 0U, 'P', 0U };
+	static const uint32_t err_codes[3] = { 0xC000006DU, 0xC0000071U, 0xC0000234U };
 	int (*volatile stack_scan_fn)(void);
 	struct rdp_nla_client *nla;
 	struct rdp_credssp cs;
@@ -2317,8 +2489,35 @@ test_nla_client_roundtrip(void)
 	enum rdp_nla_step step;
 	struct rdp_failure fail;
 	size_t i;
+	uint8_t pw_u16[32];
+	size_t pw_len;
+	size_t k;
+	uint32_t bad_flags;
+	uint32_t bad_ver;
+	const uint8_t *lm_ptr;
+	const uint8_t *nt_ptr;
+	size_t lm_len;
+	size_t nt_len;
+	size_t av_off;
+	uint16_t aid;
+	uint16_t alen;
+	int saw_flags;
+	int saw_cb;
+	int saw_target;
+	uint8_t wrong_hash[32];
+	struct rdp_buf bad_sealed;
+	struct rdp_ntlm_seal srv_tx_at0;
+	const uint8_t *nt_resp;
+	const uint8_t *sess_raw;
+	size_t sess_len;
+	uint8_t ntowf_k[16];
+	uint8_t base_k[16];
+	uint8_t exp_k[16];
+	struct rdp_ntlm_part parts[1];
+	struct rdp_rc4 rc4;
 	int error;
 
+	/* Starts the buffers and the stack scanner. */
 	stack_scan_fn = scan_stack_for_secrets;
 	rdp_buf_init(&cli_out);
 	rdp_buf_init(&srv_pdu);
@@ -2329,10 +2528,7 @@ test_nla_client_roundtrip(void)
 
 	/* 1. Full in-memory client <-> server roundtrip across user splitting, Unicode, and channel binding. */
 	for (i = 0U; i < sizeof(user_cases) / sizeof(user_cases[0]); i++) {
-		uint8_t pw_u16[32];
-		size_t pw_len;
-		size_t k;
-
+		/* Starts a server that expects this account. */
 		memset(&cs, 0, sizeof(cs));
 		st = RDP_SRV_WAIT_CREDSSP_NEG;
 		dctx.base.auth_called = 0;
@@ -2341,16 +2537,20 @@ test_nla_client_roundtrip(void)
 		snprintf(dctx.expected_user, sizeof(dctx.expected_user), "%s", user_cases[i].exp_usr);
 		rdp_ntlm_nt_hash(user_cases[i].pw, dctx.base.nt_hash);
 
+		/* Builds the password as UTF-16LE. */
 		pw_len = strlen(user_cases[i].pw);
 		for (k = 0U; k < pw_len; k++) {
 			pw_u16[k * 2U] = (uint8_t)user_cases[i].pw[k];
 			pw_u16[k * 2U + 1U] = 0U;
 		}
+
+		/* Watches the password in both forms and the NT hash. */
 		watch_reset();
 		watch_add(user_cases[i].pw, pw_len);
 		watch_add(pw_u16, pw_len * 2U);
 		watch_add(dctx.base.nt_hash, 16U);
 
+		/* The client sends NEGOTIATE. */
 		wrap_free_watch = 1;
 		nla = rdp_nla_client_new(user_cases[i].in_dom, user_cases[i].in_usr,
 					 user_cases[i].pw, "desk.example",
@@ -2361,12 +2561,14 @@ test_nla_client_roundtrip(void)
 		check_cond("nla_rt start ok", error == RDP_OK);
 		wrap_free_watch = 0;
 
+		/* The server answers with its CHALLENGE. */
 		error = rdp_credssp_handle_pdu(&cs, &st, cli_out.data, cli_out.len,
 					       fake_pk, sizeof(fake_pk),
 					       dyn_test_lookup, srv_test_auth, &dctx,
 					       srv_capture_send, &dctx.base);
 		check_cond("nla_rt srv step1 ok", error == RDP_OK && st == RDP_SRV_WAIT_CREDSSP_AUTH);
 
+		/* The client answers with AUTHENTICATE and pubKeyAuth. */
 		wrap_free_watch = 1;
 		error = rdp_nla_client_feed(nla, dctx.base.last_tx.data, dctx.base.last_tx.len,
 					    &cli_out, &step, &fail);
@@ -2383,7 +2585,6 @@ test_nla_client_roundtrip(void)
 
 		/* Also injects an extra negoToken on step 2 for case 0 to confirm client ignores it. */
 		if (i == 0U) {
-			static const uint8_t extra_nego[4] = { 0xA1U, 0x02U, 0x05U, 0x00U };
 			check_cond("nla_rt decode srv pka", rdp_ts_request_decode(dctx.base.last_tx.data, dctx.base.last_tx.len, &ts) == RDP_OK);
 			mod = ts;
 			mod.nego_token = extra_nego;
@@ -2399,8 +2600,11 @@ test_nla_client_roundtrip(void)
 						    &cli_out, &step, &fail);
 			wrap_free_watch = 0;
 		}
+
+		/* The client accepts the server's key and sends the credentials. */
 		check_cond("nla_rt cli step3 ok", error == RDP_OK && step == RDP_NLA_DONE && fail.kind == RDP_FAIL_NONE);
 
+		/* The server takes the credentials. */
 		error = rdp_credssp_handle_pdu(&cs, &st, cli_out.data, cli_out.len,
 					       fake_pk, sizeof(fake_pk),
 					       dyn_test_lookup, srv_test_auth, &dctx,
@@ -2411,12 +2615,15 @@ test_nla_client_roundtrip(void)
 			   strcmp(dctx.base.usr, user_cases[i].exp_usr) == 0 &&
 			   strcmp(dctx.base.pwd, user_cases[i].pw) == 0);
 
+		/* Frees the client while watching for leaked secrets. */
 		wrap_free_watch = 1;
 		rdp_nla_client_free(nla);
 		wrap_free_watch = 0;
 		check_cond("nla_rt cli no leaked secrets", wrap_free_leaks == 0U);
 		rdp_credssp_wipe(&cs);
 	}
+
+	/* Stops watching. */
 	watch_reset();
 
 	/* 2. Dropping each of the 8 required CHALLENGE flags one by one must fail with RDP_FAIL_PROTOCOL. */
@@ -2430,7 +2637,8 @@ test_nla_client_roundtrip(void)
 	(void)rdp_buf_append_u16_le(&av_buf, RDP_NTLM_AV_EOL);
 	(void)rdp_buf_append_u16_le(&av_buf, 0U);
 	for (i = 0U; i < 8U; i++) {
-		uint32_t bad_flags = RDP_NTLM_REQUIRED_CHAL_FLAGS & (~req_flags[i]);
+		/* Offers every required flag but this one. */
+		bad_flags = RDP_NTLM_REQUIRED_CHAL_FLAGS & (~req_flags[i]);
 		nla = rdp_nla_client_new("CORP", "alice", "pw", "host", fake_pk, sizeof(fake_pk), NULL);
 		check_cond("dropflag start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
 		build_custom_challenge(bad_flags, srv_chal_fixed, av_buf.data, av_buf.len, &chal_buf);
@@ -2502,6 +2710,8 @@ test_nla_client_roundtrip(void)
 			(void)rdp_buf_append_u16_le(&av_buf, RDP_NTLM_AV_EOL);
 			(void)rdp_buf_append_u16_le(&av_buf, 0U);
 		}
+
+		/* Feeds a client the CHALLENGE with these pairs. */
 		nla = rdp_nla_client_new("CORP", "alice", "pw", "host", fake_pk, sizeof(fake_pk), NULL);
 		check_cond("badav start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
 		build_custom_challenge(RDP_NTLM_REQUIRED_CHAL_FLAGS, srv_chal_fixed, av_buf.data, av_buf.len, &chal_buf);
@@ -2518,15 +2728,7 @@ test_nla_client_roundtrip(void)
 
 	/* 4. Timestamp present vs absent (LM shape, MIC zero vs nonzero, and stripping server AV 6/9/10). */
 	for (i = 0U; i < 2U; i++) {
-		const uint8_t *lm_ptr;
-		const uint8_t *nt_ptr;
-		size_t lm_len;
-		size_t nt_len;
-		size_t av_off;
-		int saw_flags;
-		int saw_cb;
-		int saw_target;
-
+		/* Builds a TargetInfo carrying pairs the client must replace. */
 		rdp_buf_clear(&av_buf);
 		(void)rdp_buf_append_u16_le(&av_buf, RDP_NTLM_AV_NB_DOMAIN);
 		(void)rdp_buf_append_u16_le(&av_buf, 4U);
@@ -2549,9 +2751,12 @@ test_nla_client_roundtrip(void)
 			(void)rdp_buf_append_u16_le(&av_buf, 8U);
 			(void)rdp_buf_append(&av_buf, "\x01\x02\x03\x04\x05\x06\x07\x08", 8U);
 		}
+
+		/* Ends the list. */
 		(void)rdp_buf_append_u16_le(&av_buf, RDP_NTLM_AV_EOL);
 		(void)rdp_buf_append_u16_le(&av_buf, 0U);
 
+		/* Runs the client over this CHALLENGE. */
 		nla = rdp_nla_client_new("CORP", "alice", "Password", "myhost", fake_pk, sizeof(fake_pk), test_cb);
 		check_cond("ts_case start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
 		build_custom_challenge(RDP_NTLM_REQUIRED_CHAL_FLAGS, srv_chal_fixed, av_buf.data, av_buf.len, &chal_buf);
@@ -2574,17 +2779,21 @@ test_nla_client_roundtrip(void)
 			check_cond("ts absent: LM is nonzero LMv2", !all_zero(lm_ptr, 24U));
 			check_cond("ts absent: MIC is 16 zeros", all_zero(ts.nego_token + 72U, 16U));
 		}
+
 		/* Checks AV pairs inside client NT blob: 6 present only when ts==1, 10 equals test_cb, 9 equals TERMSRV/myhost. */
 		saw_flags = 0;
 		saw_cb = 0;
 		saw_target = 0;
 		av_off = 44U;
 		while (nt_len - av_off >= 4U) {
-			uint16_t aid = (uint16_t)nt_ptr[av_off] | ((uint16_t)nt_ptr[av_off + 1U] << 8);
-			uint16_t alen = (uint16_t)nt_ptr[av_off + 2U] | ((uint16_t)nt_ptr[av_off + 3U] << 8);
+			/* Reads the pair's id and length. */
+			aid = (uint16_t)nt_ptr[av_off] | ((uint16_t)nt_ptr[av_off + 1U] << 8);
+			alen = (uint16_t)nt_ptr[av_off + 2U] | ((uint16_t)nt_ptr[av_off + 3U] << 8);
 			av_off += 4U;
 			if (aid == RDP_NTLM_AV_EOL)
 				break;
+
+			/* Counts the pairs under test. */
 			if (aid == RDP_NTLM_AV_FLAGS) {
 				saw_flags++;
 				check_cond("ts_case av6 is 0x02", alen == 4U && nt_ptr[av_off] == 2U && nt_ptr[av_off + 1U] == 0U);
@@ -2595,8 +2804,12 @@ test_nla_client_roundtrip(void)
 				saw_target++;
 				check_cond("ts_case av9 length TERMSRV/myhost", alen == 28U);
 			}
+
+			/* Steps to the next pair. */
 			av_off += alen;
 		}
+
+		/* Each pair appears the expected number of times. */
 		check_cond("ts_case av6 count", saw_flags == (i == 1U ? 1 : 0));
 		check_cond("ts_case av10 count", saw_cb == 1);
 		check_cond("ts_case av9 count", saw_target == 1);
@@ -2605,7 +2818,8 @@ test_nla_client_roundtrip(void)
 
 	/* 5. CredSSP server versions 2 and 4 must fail with RDP_FAIL_CREDSSP_VERSION. */
 	for (i = 0U; i < 2U; i++) {
-		uint32_t bad_ver = (i == 0U) ? 2U : 4U;
+		/* Sends a CHALLENGE under one of the two old versions. */
+		bad_ver = (i == 0U) ? 2U : 4U;
 		nla = rdp_nla_client_new("CORP", "alice", "pw", "host", fake_pk, sizeof(fake_pk), NULL);
 		check_cond("oldver start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
 		memset(&mod, 0, sizeof(mod));
@@ -2643,109 +2857,89 @@ test_nla_client_roundtrip(void)
 	rdp_credssp_wipe(&cs);
 
 	/* 6b. Exact 1-bit hash mismatch with VALID MAC (proves CRYPTO_memcmp check). */
-	{
-		uint8_t wrong_hash[32];
-		struct rdp_buf bad_sealed;
-		struct rdp_ntlm_seal srv_tx_at0;
-		const uint8_t *nt_resp;
-		const uint8_t *sess_raw;
-		size_t nt_len;
-		size_t sess_len;
-		uint8_t ntowf_k[16];
-		uint8_t base_k[16];
-		uint8_t exp_k[16];
-		struct rdp_ntlm_part parts[1];
-		struct rdp_rc4 rc4;
-		static const uint8_t u_u16[10] = { 'a', 0U, 'l', 0U, 'i', 0U, 'c', 0U, 'e', 0U };
-		static const uint8_t d_u16[8] = { 'C', 0U, 'O', 0U, 'R', 0U, 'P', 0U };
-
-		rdp_buf_init(&bad_sealed);
-		memset(&cs, 0, sizeof(cs));
-		st = RDP_SRV_WAIT_CREDSSP_NEG;
-		nla = rdp_nla_client_new("CORP", "alice", "Password", "host", fake_pk, sizeof(fake_pk), NULL);
-		check_cond("pka_1bit start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
-		check_cond("pka_1bit srv1", rdp_credssp_handle_pdu(&cs, &st, cli_out.data, cli_out.len, fake_pk, sizeof(fake_pk),
-								   dyn_test_lookup, srv_test_auth, &dctx, srv_capture_send, &dctx.base) == RDP_OK);
-		check_cond("pka_1bit cli2", rdp_nla_client_feed(nla, dctx.base.last_tx.data, dctx.base.last_tx.len, &cli_out, &step, &fail) == RDP_OK);
-		check_cond("pka_1bit dec cli2", rdp_ts_request_decode(cli_out.data, cli_out.len, &ts) == RDP_OK &&
-			   ts.nego_token != NULL && ts.client_nonce != NULL);
-		check_cond("pka_1bit read nt", rdp_ntlm_read_secbuf(ts.nego_token, ts.nego_token_len, 20U, &nt_resp, &nt_len) == RDP_OK && nt_len >= 16U);
-		check_cond("pka_1bit read sess", rdp_ntlm_read_secbuf(ts.nego_token, ts.nego_token_len, 52U, &sess_raw, &sess_len) == RDP_OK && sess_len == 16U);
-		rdp_ntlm_ntowf_v2(dctx.base.nt_hash, u_u16, sizeof(u_u16), d_u16, sizeof(d_u16), ntowf_k);
-		parts[0].data = nt_resp;
-		parts[0].len = 16U;
-		rdp_hmac_md5(ntowf_k, 16U, parts, 1U, base_k);
-		rdp_rc4_init(&rc4, base_k, 16U);
-		rdp_rc4_crypt(&rc4, sess_raw, exp_k, 16U);
-		rdp_rc4_wipe(&rc4);
-		rdp_ntlm_seal_init(&srv_tx_at0, exp_k, RDP_NTLM_SERVER_TO_CLIENT);
-		check_cond("pka_1bit binding", rdp_credssp_binding(1, ts.client_nonce, fake_pk, sizeof(fake_pk), wrong_hash) == RDP_OK);
-		wrong_hash[31] ^= 0x01U;
-		check_cond("pka_1bit seal", rdp_ntlm_seal_message(&srv_tx_at0, wrong_hash, sizeof(wrong_hash), &bad_sealed) == RDP_OK);
-		memset(&mod, 0, sizeof(mod));
-		mod.version = 6U;
-		mod.pub_key_auth = bad_sealed.data;
-		mod.pub_key_auth_len = bad_sealed.len;
-		rdp_buf_clear(&srv_pdu);
-		check_cond("pka_1bit enc", rdp_ts_request_encode(&mod, &srv_pdu) == RDP_OK);
-		error = rdp_nla_client_feed(nla, srv_pdu.data, srv_pdu.len, &cli_out, &step, &fail);
-		check_cond("pka_1bit valid MAC wrong hash rejected RDP_FAIL_SERVER_KEY",
-			   error == RDP_ERR_AUTH && fail.kind == RDP_FAIL_SERVER_KEY && cli_out.len == 0U);
-		rdp_ntlm_seal_wipe(&srv_tx_at0);
-		rdp_buf_wipe(&bad_sealed);
-		OPENSSL_cleanse(ntowf_k, sizeof(ntowf_k));
-		OPENSSL_cleanse(base_k, sizeof(base_k));
-		OPENSSL_cleanse(exp_k, sizeof(exp_k));
-		rdp_nla_client_free(nla);
-		rdp_credssp_wipe(&cs);
-	}
+	rdp_buf_init(&bad_sealed);
+	memset(&cs, 0, sizeof(cs));
+	st = RDP_SRV_WAIT_CREDSSP_NEG;
+	nla = rdp_nla_client_new("CORP", "alice", "Password", "host", fake_pk, sizeof(fake_pk), NULL);
+	check_cond("pka_1bit start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
+	check_cond("pka_1bit srv1", rdp_credssp_handle_pdu(&cs, &st, cli_out.data, cli_out.len, fake_pk, sizeof(fake_pk),
+							   dyn_test_lookup, srv_test_auth, &dctx, srv_capture_send, &dctx.base) == RDP_OK);
+	check_cond("pka_1bit cli2", rdp_nla_client_feed(nla, dctx.base.last_tx.data, dctx.base.last_tx.len, &cli_out, &step, &fail) == RDP_OK);
+	check_cond("pka_1bit dec cli2", rdp_ts_request_decode(cli_out.data, cli_out.len, &ts) == RDP_OK &&
+		   ts.nego_token != NULL && ts.client_nonce != NULL);
+	check_cond("pka_1bit read nt", rdp_ntlm_read_secbuf(ts.nego_token, ts.nego_token_len, 20U, &nt_resp, &nt_len) == RDP_OK && nt_len >= 16U);
+	check_cond("pka_1bit read sess", rdp_ntlm_read_secbuf(ts.nego_token, ts.nego_token_len, 52U, &sess_raw, &sess_len) == RDP_OK && sess_len == 16U);
+	rdp_ntlm_ntowf_v2(dctx.base.nt_hash, u_u16, sizeof(u_u16), d_u16, sizeof(d_u16), ntowf_k);
+	parts[0].data = nt_resp;
+	parts[0].len = 16U;
+	rdp_hmac_md5(ntowf_k, 16U, parts, 1U, base_k);
+	rdp_rc4_init(&rc4, base_k, 16U);
+	rdp_rc4_crypt(&rc4, sess_raw, exp_k, 16U);
+	rdp_rc4_wipe(&rc4);
+	rdp_ntlm_seal_init(&srv_tx_at0, exp_k, RDP_NTLM_SERVER_TO_CLIENT);
+	check_cond("pka_1bit binding", rdp_credssp_binding(1, ts.client_nonce, fake_pk, sizeof(fake_pk), wrong_hash) == RDP_OK);
+	wrong_hash[31] ^= 0x01U;
+	check_cond("pka_1bit seal", rdp_ntlm_seal_message(&srv_tx_at0, wrong_hash, sizeof(wrong_hash), &bad_sealed) == RDP_OK);
+	memset(&mod, 0, sizeof(mod));
+	mod.version = 6U;
+	mod.pub_key_auth = bad_sealed.data;
+	mod.pub_key_auth_len = bad_sealed.len;
+	rdp_buf_clear(&srv_pdu);
+	check_cond("pka_1bit enc", rdp_ts_request_encode(&mod, &srv_pdu) == RDP_OK);
+	error = rdp_nla_client_feed(nla, srv_pdu.data, srv_pdu.len, &cli_out, &step, &fail);
+	check_cond("pka_1bit valid MAC wrong hash rejected RDP_FAIL_SERVER_KEY",
+		   error == RDP_ERR_AUTH && fail.kind == RDP_FAIL_SERVER_KEY && cli_out.len == 0U);
+	rdp_ntlm_seal_wipe(&srv_tx_at0);
+	rdp_buf_wipe(&bad_sealed);
+	OPENSSL_cleanse(ntowf_k, sizeof(ntowf_k));
+	OPENSSL_cleanse(base_k, sizeof(base_k));
+	OPENSSL_cleanse(exp_k, sizeof(exp_k));
+	rdp_nla_client_free(nla);
+	rdp_credssp_wipe(&cs);
 
 	/* 7. Server errorCode at stage 1 (CHALLENGE), stage 2 (pubKeyAuth), and stage 3 (post-authInfo decode). */
-	{
-		static const uint32_t err_codes[3] = { 0xC000006DU, 0xC0000071U, 0xC0000234U };
 
-		/* Stage 1 errorCode. */
-		nla = rdp_nla_client_new("CORP", "alice", "Password", "host", fake_pk, sizeof(fake_pk), NULL);
-		check_cond("err1 start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
-		memset(&mod, 0, sizeof(mod));
-		mod.version = 6U;
-		mod.error_code = err_codes[0];
-		mod.has_error_code = 1;
-		rdp_buf_clear(&srv_pdu);
-		check_cond("err1 enc", rdp_ts_request_encode(&mod, &srv_pdu) == RDP_OK);
-		error = rdp_nla_client_feed(nla, srv_pdu.data, srv_pdu.len, &cli_out, &step, &fail);
-		check_cond("err1 sign_in code", error == RDP_ERR_AUTH && fail.kind == RDP_FAIL_SIGN_IN && fail.code == err_codes[0]);
-		rdp_nla_client_free(nla);
+	/* Stage 1 errorCode. */
+	nla = rdp_nla_client_new("CORP", "alice", "Password", "host", fake_pk, sizeof(fake_pk), NULL);
+	check_cond("err1 start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
+	memset(&mod, 0, sizeof(mod));
+	mod.version = 6U;
+	mod.error_code = err_codes[0];
+	mod.has_error_code = 1;
+	rdp_buf_clear(&srv_pdu);
+	check_cond("err1 enc", rdp_ts_request_encode(&mod, &srv_pdu) == RDP_OK);
+	error = rdp_nla_client_feed(nla, srv_pdu.data, srv_pdu.len, &cli_out, &step, &fail);
+	check_cond("err1 sign_in code", error == RDP_ERR_AUTH && fail.kind == RDP_FAIL_SIGN_IN && fail.code == err_codes[0]);
+	rdp_nla_client_free(nla);
 
-		/* Stage 2 errorCode (after CHALLENGE). */
-		memset(&cs, 0, sizeof(cs));
-		st = RDP_SRV_WAIT_CREDSSP_NEG;
-		nla = rdp_nla_client_new("CORP", "alice", "Password", "host", fake_pk, sizeof(fake_pk), NULL);
-		check_cond("err2 start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
-		check_cond("err2 srv1", rdp_credssp_handle_pdu(&cs, &st, cli_out.data, cli_out.len, fake_pk, sizeof(fake_pk),
-							       dyn_test_lookup, srv_test_auth, &dctx, srv_capture_send, &dctx.base) == RDP_OK);
-		check_cond("err2 cli2", rdp_nla_client_feed(nla, dctx.base.last_tx.data, dctx.base.last_tx.len, &cli_out, &step, &fail) == RDP_OK);
-		memset(&mod, 0, sizeof(mod));
-		mod.version = 6U;
-		mod.error_code = err_codes[1];
-		mod.has_error_code = 1;
-		rdp_buf_clear(&srv_pdu);
-		check_cond("err2 enc", rdp_ts_request_encode(&mod, &srv_pdu) == RDP_OK);
-		error = rdp_nla_client_feed(nla, srv_pdu.data, srv_pdu.len, &cli_out, &step, &fail);
-		check_cond("err2 sign_in code", error == RDP_ERR_AUTH && fail.kind == RDP_FAIL_SIGN_IN && fail.code == err_codes[1]);
-		rdp_nla_client_free(nla);
-		rdp_credssp_wipe(&cs);
+	/* Stage 2 errorCode (after CHALLENGE). */
+	memset(&cs, 0, sizeof(cs));
+	st = RDP_SRV_WAIT_CREDSSP_NEG;
+	nla = rdp_nla_client_new("CORP", "alice", "Password", "host", fake_pk, sizeof(fake_pk), NULL);
+	check_cond("err2 start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
+	check_cond("err2 srv1", rdp_credssp_handle_pdu(&cs, &st, cli_out.data, cli_out.len, fake_pk, sizeof(fake_pk),
+						       dyn_test_lookup, srv_test_auth, &dctx, srv_capture_send, &dctx.base) == RDP_OK);
+	check_cond("err2 cli2", rdp_nla_client_feed(nla, dctx.base.last_tx.data, dctx.base.last_tx.len, &cli_out, &step, &fail) == RDP_OK);
+	memset(&mod, 0, sizeof(mod));
+	mod.version = 6U;
+	mod.error_code = err_codes[1];
+	mod.has_error_code = 1;
+	rdp_buf_clear(&srv_pdu);
+	check_cond("err2 enc", rdp_ts_request_encode(&mod, &srv_pdu) == RDP_OK);
+	error = rdp_nla_client_feed(nla, srv_pdu.data, srv_pdu.len, &cli_out, &step, &fail);
+	check_cond("err2 sign_in code", error == RDP_ERR_AUTH && fail.kind == RDP_FAIL_SIGN_IN && fail.code == err_codes[1]);
+	rdp_nla_client_free(nla);
+	rdp_credssp_wipe(&cs);
 
-		/* Stage 3 (post-authInfo) errorCode TSRequest decodes cleanly. */
-		memset(&mod, 0, sizeof(mod));
-		mod.version = 6U;
-		mod.error_code = err_codes[2];
-		mod.has_error_code = 1;
-		rdp_buf_clear(&srv_pdu);
-		check_cond("err3 enc", rdp_ts_request_encode(&mod, &srv_pdu) == RDP_OK);
-		check_cond("err3 dec", rdp_ts_request_decode(srv_pdu.data, srv_pdu.len, &ts) == RDP_OK &&
-			   ts.has_error_code == 1 && ts.error_code == err_codes[2]);
-	}
+	/* Stage 3 (post-authInfo) errorCode TSRequest decodes cleanly. */
+	memset(&mod, 0, sizeof(mod));
+	mod.version = 6U;
+	mod.error_code = err_codes[2];
+	mod.has_error_code = 1;
+	rdp_buf_clear(&srv_pdu);
+	check_cond("err3 enc", rdp_ts_request_encode(&mod, &srv_pdu) == RDP_OK);
+	check_cond("err3 dec", rdp_ts_request_decode(srv_pdu.data, srv_pdu.len, &ts) == RDP_OK &&
+		   ts.has_error_code == 1 && ts.error_code == err_codes[2]);
 
 	/* 8. SPNEGO-wrapped CHALLENGE: client unwraps and computes MIC over raw CHALLENGE; server accepts. */
 	memset(&cs, 0, sizeof(cs));
@@ -2816,6 +3010,7 @@ test_nla_client_roundtrip(void)
 	rdp_nla_client_free(nla);
 	rdp_credssp_wipe(&cs);
 
+	/* Wipes the buffers. */
 	rdp_buf_wipe(&cli_out);
 	rdp_buf_wipe(&srv_pdu);
 	rdp_buf_wipe(&chal_buf);
@@ -2831,6 +3026,7 @@ fuzz_next(
 {
 	uint32_t x;
 
+	/* One xorshift32 step. */
 	x = *state;
 	x ^= x << 13;
 	x ^= x >> 17;
@@ -2870,6 +3066,8 @@ test_nla_client_fuzz(void)
 	unsigned flips;
 	unsigned f;
 	size_t pos;
+	size_t pw_len;
+	int error;
 
 	/* Captures one valid server CHALLENGE, one valid server pubKeyAuth, and one errorCode TSRequest. */
 	rdp_buf_init(&cli_out);
@@ -2884,6 +3082,7 @@ test_nla_client_fuzz(void)
 	snprintf(dctx.expected_user, sizeof(dctx.expected_user), "alice");
 	rdp_ntlm_nt_hash(fuzz_pw, dctx.base.nt_hash);
 
+	/* Runs the two handshake steps and saves the server's two replies. */
 	nla = rdp_nla_client_new("CORP", "alice", fuzz_pw, "host", fake_pk, sizeof(fake_pk), NULL);
 	check_cond("fuzz init start", rdp_nla_client_start(nla, &cli_out) == RDP_OK);
 	check_cond("fuzz init srv1", rdp_credssp_handle_pdu(&cs, &st, cli_out.data, cli_out.len, fake_pk, sizeof(fake_pk),
@@ -2896,6 +3095,7 @@ test_nla_client_fuzz(void)
 	rdp_nla_client_free(nla);
 	rdp_credssp_wipe(&cs);
 
+	/* Builds a TSRequest that carries an errorCode. */
 	memset(&req, 0, sizeof(req));
 	req.version = 6U;
 	req.error_code = 0xC000006DU;
@@ -2904,10 +3104,12 @@ test_nla_client_fuzz(void)
 
 	/* Watches freed blocks across all 20,000 mutated feeds for any unwiped secret. */
 	watch_reset();
-	watch_add(fuzz_pw, strlen(fuzz_pw));
+	pw_len = strlen(fuzz_pw);
+	watch_add(fuzz_pw, pw_len);
 	watch_add(fuzz_pw_u16, sizeof(fuzz_pw_u16));
 	watch_add(dctx.base.nt_hash, 16U);
 
+	/* Feeds a fresh client one mutated message per iteration. */
 	rng = 0x5A17C3D1U;
 	wrap_free_watch = 1;
 	for (iter = 0U; iter < 20000U; iter++) {
@@ -2920,19 +3122,24 @@ test_nla_client_fuzz(void)
 		else
 			(void)rdp_buf_append(&mut, msg_err.data, msg_err.len);
 
+		/* Flips a few bytes of the message. */
 		flips = 1U + (fuzz_next(&rng) % 4U);
 		for (f = 0U; f < flips; f++) {
 			pos = (size_t)(fuzz_next(&rng) % (uint32_t)mut.len);
 			mut.data[pos] ^= (uint8_t)(1U + (fuzz_next(&rng) % 255U));
 		}
 
+		/* Feeds the mutated message at the stage that expects it. */
 		nla = rdp_nla_client_new("CORP", "alice", fuzz_pw, "host", fake_pk, sizeof(fake_pk), NULL);
 		if (nla != NULL) {
-			if (rdp_nla_client_start(nla, &cli_out) == RDP_OK) {
+			/* Only a started client is fed. */
+			error = rdp_nla_client_start(nla, &cli_out);
+			if (error == RDP_OK) {
 				if (which == 1U) {
 					/* Advance cleanly to WAIT_PUBKEY before feeding mutated pubKeyAuth. */
-					if (rdp_nla_client_feed(nla, msg_chal.data, msg_chal.len,
-								&cli_out, &step, &fail) == RDP_OK) {
+					error = rdp_nla_client_feed(nla, msg_chal.data, msg_chal.len,
+								    &cli_out, &step, &fail);
+					if (error == RDP_OK) {
 						(void)rdp_nla_client_feed(nla, mut.data, mut.len,
 									  &cli_out, &step, &fail);
 					}
@@ -2941,17 +3148,225 @@ test_nla_client_fuzz(void)
 								  &cli_out, &step, &fail);
 				}
 			}
+
+			/* Releases the client. */
 			rdp_nla_client_free(nla);
 		}
 	}
+
+	/* No freed block held a secret. */
 	wrap_free_watch = 0;
 	check_cond("fuzz 20000 iterations zero leaked secrets", wrap_free_leaks == 0U);
 	watch_reset();
 
+	/* Releases the buffers. */
 	rdp_buf_wipe(&cli_out);
 	rdp_buf_wipe(&msg_chal);
 	rdp_buf_wipe(&msg_pka);
 	rdp_buf_wipe(&msg_err);
 	rdp_buf_wipe(&mut);
 	rdp_buf_wipe(&dctx.base.last_tx);
+}
+
+/* Encodes one AUTHENTICATE of the fixed account with the fixed random values. */
+static int
+fixed_authenticate(
+	const uint8_t *challenge_msg,
+	size_t challenge_len,
+	const char *password,
+	const char *server_name,
+	const uint8_t binding[16],
+	struct rdp_buf *out,
+	uint8_t key[16])
+{
+	struct rdp_ntlm_challenge chal;
+	int error;
+
+	/* Reads the fixed CHALLENGE the server sent. */
+	error = rdp_ntlm_decode_challenge(challenge_msg, challenge_len, &chal);
+	if (error != RDP_OK)
+		return error;
+
+	/* Encodes with the client challenge and then the session key fixed. */
+	wrap_rand_bytes[0] = nla_fixed_client_challenge;
+	wrap_rand_bytes[1] = nla_fixed_exported_key;
+	wrap_rand_calls = 0;
+	error = rdp_ntlm_encode_authenticate(&chal, NLA_FIXED_DOMAIN, NLA_FIXED_USER, password, server_name,
+					     binding, nla_fixed_negotiate, sizeof(nla_fixed_negotiate),
+					     challenge_msg, challenge_len, out, key);
+
+	/* Gives the later tests the real random source back. */
+	wrap_rand_bytes[0] = NULL;
+	wrap_rand_bytes[1] = NULL;
+	wrap_rand_calls = 0;
+
+	/* Reports what the encoder said. */
+	return error;
+}
+
+/* Compares AUTHENTICATE messages of the fixed account with bytes computed apart (MS-NLMP 3.3.2). */
+static void
+test_fixed_authenticate(void)
+{
+	struct rdp_buf out;
+	uint8_t other_binding[16];
+	uint8_t key[16];
+	uint32_t lm_offset;
+	uint16_t lm_len;
+	int inside;
+	int same;
+	int error;
+
+	/* Starts with an empty message and a zero key. */
+	rdp_buf_init(&out);
+	memset(key, 0, sizeof(key));
+
+	/* A CHALLENGE with a Timestamp gives the whole fixed message and the fixed key. */
+	error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+				   NLA_FIXED_PASSWORD, NLA_FIXED_SERVER, nla_fixed_binding, &out, key);
+	check_cond("fixed authenticate encodes", error == RDP_OK);
+	check_cond("fixed authenticate length", out.len == sizeof(nla_fixed_authenticate_time));
+	if (out.len == sizeof(nla_fixed_authenticate_time)) {
+		check_bytes("fixed authenticate message", out.data, nla_fixed_authenticate_time,
+			    sizeof(nla_fixed_authenticate_time));
+	}
+
+	/* The exported key is the one the fixed random value gave. */
+	check_bytes("fixed authenticate exported key", key, nla_fixed_exported_key, sizeof(key));
+
+	/* Another server name changes those bytes. */
+	error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+				   NLA_FIXED_PASSWORD, "PC-8.example", nla_fixed_binding, &out, key);
+	check_cond("fixed authenticate with another server encodes", error == RDP_OK);
+	same = is_fixed_message(&out);
+	check_cond("fixed authenticate with another server differs", same == 0);
+
+	/* Another channel binding changes those bytes. */
+	memcpy(other_binding, nla_fixed_binding, sizeof(other_binding));
+	other_binding[15] ^= 0x01U;
+	error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+				   NLA_FIXED_PASSWORD, NLA_FIXED_SERVER, other_binding, &out, key);
+	check_cond("fixed authenticate with another binding encodes", error == RDP_OK);
+	same = is_fixed_message(&out);
+	check_cond("fixed authenticate with another binding differs", same == 0);
+
+	/* Another password changes those bytes. */
+	error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+				   "another password", NLA_FIXED_SERVER, nla_fixed_binding, &out, key);
+	check_cond("fixed authenticate with another password encodes", error == RDP_OK);
+	same = is_fixed_message(&out);
+	check_cond("fixed authenticate with another password differs", same == 0);
+
+	/* Without a Timestamp only the LM response is compared, as the message carries the clock. */
+	error = fixed_authenticate(nla_fixed_challenge_no_time, sizeof(nla_fixed_challenge_no_time),
+				   NLA_FIXED_PASSWORD, NLA_FIXED_SERVER, nla_fixed_binding, &out, key);
+	check_cond("fixed lm encodes", error == RDP_OK);
+
+	/* Reads the LmChallengeResponseFields at offset 12 of the header. */
+	lm_len = 0U;
+	lm_offset = 0U;
+	if (out.len >= 20U) {
+		lm_len = (uint16_t)(out.data[12] | (out.data[13] << 8));
+		lm_offset = (uint32_t)out.data[16] | ((uint32_t)out.data[17] << 8) |
+			    ((uint32_t)out.data[18] << 16) | ((uint32_t)out.data[19] << 24);
+	}
+
+	/* The response the header names is 24 bytes and lies inside the message. */
+	inside = 0;
+	if (lm_len == sizeof(nla_fixed_lm_no_time) && out.len >= sizeof(nla_fixed_lm_no_time)) {
+		if (lm_offset <= out.len - sizeof(nla_fixed_lm_no_time))
+			inside = 1;
+	}
+
+	/* The response must lie inside the message and match. */
+	check_cond("fixed lm response present", inside == 1);
+	if (inside == 1) {
+		check_bytes("fixed lm response", out.data + lm_offset, nla_fixed_lm_no_time,
+			    sizeof(nla_fixed_lm_no_time));
+	}
+
+	/* Releases the message. */
+	rdp_buf_free(&out);
+}
+
+/* Returns 1 when the message is the whole fixed AUTHENTICATE. */
+static int
+is_fixed_message(
+	const struct rdp_buf *out)
+{
+	int diff;
+
+	/* A message of another length is another message. */
+	if (out->len != sizeof(nla_fixed_authenticate_time))
+		return 0;
+
+	/* Compares every byte. */
+	diff = memcmp(out->data, nla_fixed_authenticate_time, sizeof(nla_fixed_authenticate_time));
+	if (diff != 0)
+		return 0;
+
+	/* Succeeded: the message is the fixed one. */
+	return 1;
+}
+
+/* A failed draw of either random value gives an error, an empty buffer and no key. */
+static void
+test_fixed_rand_failures(void)
+{
+	static const uint8_t zero_key[16];
+	struct rdp_buf out;
+	char label[64];
+	uint8_t key[16];
+	int draw;
+	int error;
+
+	/* Starts with an empty buffer. */
+	rdp_buf_init(&out);
+
+	/* Fails the client challenge first and then the session key. */
+	for (draw = 1; draw <= 2; draw++) {
+		/* Starts from a zero key and a buffer that still holds old bytes. */
+		memset(key, 0, sizeof(key));
+		rdp_buf_clear(&out);
+		error = rdp_buf_append(&out, "stale", 5U);
+		check_cond("fixed rand failure buffer ready", error == RDP_OK);
+
+		/* Encodes with the named draw failing. */
+		wrap_rand_fail_at = draw;
+		error = fixed_authenticate(nla_fixed_challenge_time, sizeof(nla_fixed_challenge_time),
+					   NLA_FIXED_PASSWORD, NLA_FIXED_SERVER, nla_fixed_binding, &out, key);
+		wrap_rand_fail_at = 0;
+
+		/* The caller is told, gets no bytes and no key. */
+		snprintf(label, sizeof(label), "fixed rand failure of draw %d is an error", draw);
+		check_cond(label, error != RDP_OK);
+		snprintf(label, sizeof(label), "fixed rand failure of draw %d leaves no bytes", draw);
+		check_cond(label, out.len == 0U);
+		snprintf(label, sizeof(label), "fixed rand failure of draw %d leaves no key", draw);
+		check_bytes(label, key, zero_key, sizeof(key));
+	}
+
+	/* Releases the buffer. */
+	rdp_buf_free(&out);
+}
+
+/* Channel bindings of certificates around the padding edge of SHA-384 (RFC 5929 4.1, FIPS 180-4). */
+static void
+test_fixed_certificates(void)
+{
+	const struct nla_fixed_certificate *certificate;
+	char label[64];
+	uint8_t binding[16];
+	size_t i;
+	int ok;
+
+	/* Checks each fixed certificate against its binding computed apart. */
+	for (i = 0U; i < sizeof(nla_fixed_certificates) / sizeof(nla_fixed_certificates[0]); i++) {
+		certificate = &nla_fixed_certificates[i];
+		memset(binding, 0, sizeof(binding));
+		ok = rdp_credssp_channel_binding(certificate->der, certificate->len, binding);
+		snprintf(label, sizeof(label), "fixed channel binding of a %zu byte certificate", certificate->len);
+		check_cond(label, ok == 1);
+		check_bytes(label, binding, certificate->binding, sizeof(binding));
+	}
 }

@@ -22,6 +22,9 @@
  *   POWER suspend          sleeps it (sleep.c): SLEPT woke=…,
  *                          NOSLEEP …, ERROR busy or ERROR when it is done
  *   POWER cancel           stops a sleep before the kernel is asked; no answer
+ *   LOCKED                 after OK: the person asks for the session to start
+ *                          locked (Super+L, the lid); no answer
+ *                          (sessiond_greeter_release)
  *   ADMIN ...              refused: the login screen runs no admin action
  *                          (admin.c)
  *
@@ -33,7 +36,8 @@
  * session starts; once the session is ready to take the display sessiond
  * shuts its side of the socket down, the greeter gives the display back,
  * says RELEASED and ends, so the text console never shows
- * between the two.  At a Log Out a greeter is started while the session
+ * between the two.  sessiond does not wait for that end: the session's
+ * loop reaps the greeter (sessiond_greeter_left_tick).  At a Log Out a greeter is started while the session
  * still shows; its READY is answered only once the session has given the
  * display back (session.c).
  *
@@ -68,6 +72,9 @@
 
 /* How long a greeter may take to end after a login before it is killed. */
 #define GREETER_END_SECONDS	10
+
+/* How long after it was left to end such a greeter is sent SIGKILL (milliseconds; SIGTERM at GREETER_END_SECONDS). */
+#define GREETER_LEFT_KILL_MS	((GREETER_END_SECONDS + 3) * 1000LL)
 
 /* How long a greeter may take to say READY, and to give the display back (milliseconds). */
 #define GREETER_READY_MS	30000
@@ -162,9 +169,15 @@ sessiond_greeter_run(
 	/* Its requests, until it logs a user in or goes. */
 	closed = 0;
 	while (!closed) {
-		/* sessiond is being stopped: the greeter (and an attempt under way) goes first. */
+		/*
+		 * sessiond is being stopped: the greeter (and an attempt under
+		 * way) goes, and the devices go back to root first, since a
+		 * greeter slow to end could outlast init's grace; it is no
+		 * user's process.
+		 */
 		if (sessiond_stopping) {
 			sessiond_exchange_stop(&greeter.exchange);
+			sessiond_seat_restore();
 			greeter_kill(&greeter);
 			return SESSIOND_GREETER_STOP;
 		}
@@ -274,6 +287,10 @@ sessiond_greeter_run(
 		return SESSIOND_GREETER_LOGIN;
 	}
 
+	/* Without a login this greeter is off the display. */
+	if (!greeter.logged_in)
+		sessiond_login_gone(NULL);
+
 	/* The greeter ends: after a login it ends itself, otherwise it has already. */
 	end = greeter_wait(&greeter);
 	sessiond_sleep_forget(greeter.socket);
@@ -287,13 +304,17 @@ sessiond_greeter_run(
 /*
  * Ends the greeter left on the screen after a login: its socket is closed,
  * which it takes as the sign to end; one that does not end in time is
- * ended.  Nothing happens when no greeter was left.
+ * ended.  One that was left to end by itself before is waited for too.
+ * Nothing happens when no greeter was left.
  */
 void
 sessiond_greeter_finish(
 	struct sessiond *daemon)
 {
 	struct greeter greeter;
+
+	/* A greeter still ending after a sign in goes first. */
+	sessiond_greeter_left_finish(daemon);
 
 	/* Only a greeter left on the screen. */
 	if (daemon->greeter_pid <= 0)
@@ -317,7 +338,9 @@ sessiond_greeter_finish(
  * Has the greeter left on the screen give the display back ahead of its
  * end: sessiond's side of the socket is shut down, which the greeter takes
  * as the sign to go, and its RELEASED (or its end) is waited for, at most
- * GREETER_RELEASE_MS.  The process is reaped by sessiond_greeter_finish.
+ * GREETER_RELEASE_MS; the compositors' requests for the input devices are
+ * answered meanwhile.  The process is reaped later (sessiond_greeter_leave
+ * or sessiond_greeter_finish).
  */
 void
 sessiond_greeter_release(
@@ -336,9 +359,18 @@ sessiond_greeter_release(
 	(void)shutdown(daemon->greeter_socket, SHUT_WR);
 	released = 0;
 	while (!released) {
-		got = sessiond_read_line(daemon->greeter_socket, line, sizeof(line), GREETER_RELEASE_MS);
+		got = sessiond_read_line_serving(daemon->greeter_socket, line, sizeof(line), GREETER_RELEASE_MS);
 		if (got <= 0)
 			break;
+
+		/* The person asked for the session to start locked, on the screen that is going. */
+		match = strcmp(line, "LOCKED");
+		if (match == 0) {
+			daemon->session_locked = 1;
+			sessiond_log("SESSIOND HANDOFF greeter lock");
+		}
+
+		/* The display is free. */
 		match = strcmp(line, "RELEASED");
 		if (match == 0)
 			released = 1;
@@ -346,6 +378,122 @@ sessiond_greeter_release(
 
 	/* Succeeded: the display is free (or the greeter has gone, or was given its time). */
 	sessiond_log("SESSIOND HANDOFF greeter released=%d at_ms=%lld", released, sessiond_milliseconds());
+}
+
+/*
+ * Lets go of the greeter left on the screen once it has given the display
+ * back: its socket is closed, which it takes as the sign to end, and its
+ * end is not waited for (sessiond_greeter_left_tick reaps it).  Nothing
+ * happens when no greeter was left.
+ */
+void
+sessiond_greeter_leave(
+	struct sessiond *daemon)
+{
+	/* Only a greeter left on the screen. */
+	if (daemon->greeter_pid <= 0)
+		return;
+
+	/* One left before goes first: there is room for one. */
+	sessiond_greeter_left_finish(daemon);
+
+	/* The socket closes, and nothing waits for its end. */
+	sessiond_sleep_forget(daemon->greeter_socket);
+	(void)close(daemon->greeter_socket);
+
+	/* Succeeded: the process is kept to be reaped. */
+	daemon->greeter_left_pid = daemon->greeter_pid;
+	daemon->greeter_left_ms = sessiond_milliseconds();
+	daemon->greeter_left_told = 0;
+	daemon->greeter_pid = 0;
+	daemon->greeter_socket = -1;
+}
+
+/*
+ * One look at the greeter left to end: reaps it when it has ended, and
+ * ends it when it takes too long (SIGTERM once, then SIGKILL once).  A
+ * signal is sent only when this same look found the process still there,
+ * so its process ID cannot have gone to another.  Never waits.
+ */
+void
+sessiond_greeter_left_tick(
+	struct sessiond *daemon)
+{
+	long long left_ms;
+	pid_t waited;
+	int status;
+	int gone;
+
+	/* Only a greeter left to end. */
+	if (daemon->greeter_left_pid <= 0)
+		return;
+
+	/* Whether it has ended. */
+	status = 0;
+	waited = waitpid(daemon->greeter_left_pid, &status, WNOHANG);
+
+	/* Reaped, or gone some other way (with no status). */
+	gone = 0;
+	if (waited == daemon->greeter_left_pid) {
+		gone = 1;
+	} else if (waited < 0 && errno != EINTR) {
+		gone = 1;
+		status = 0;
+	}
+
+	/* A greeter that has gone is forgotten, and nothing is ever sent to it again. */
+	if (gone) {
+		sessiond_log("SESSIOND GREETER end pid=%ld status=%d", (long)daemon->greeter_left_pid, status);
+		daemon->greeter_left_pid = 0;
+		daemon->greeter_left_told = 0;
+		return;
+	}
+
+	/* An interrupted look says nothing: the next one looks again. */
+	if (waited < 0)
+		return;
+
+	/* Still there: asked to go once after its time. */
+	left_ms = sessiond_milliseconds() - daemon->greeter_left_ms;
+	if (daemon->greeter_left_told == 0 && left_ms >= GREETER_END_SECONDS * 1000LL) {
+		sessiond_log("SESSIOND GREETER slow pid=%ld waited_ms=%lld", (long)daemon->greeter_left_pid, left_ms);
+		(void)kill(daemon->greeter_left_pid, SIGTERM);
+		daemon->greeter_left_told = 1;
+		return;
+	}
+
+	/* And made to go once after that. */
+	if (daemon->greeter_left_told == 1 && left_ms >= GREETER_LEFT_KILL_MS) {
+		(void)kill(daemon->greeter_left_pid, SIGKILL);
+		daemon->greeter_left_told = 2;
+	}
+}
+
+/*
+ * Waits for the greeter left to end, ending one that does not go in time:
+ * used when the session has ended and when sessiond stops.  Nothing happens
+ * when none was left.
+ */
+void
+sessiond_greeter_left_finish(
+	struct sessiond *daemon)
+{
+	struct greeter greeter;
+
+	/* Only a greeter left to end. */
+	if (daemon->greeter_left_pid <= 0)
+		return;
+
+	/* Waited for as a greeter that logged a user in. */
+	memset(&greeter, 0, sizeof(greeter));
+	greeter.pid = daemon->greeter_left_pid;
+	greeter.socket = -1;
+	greeter.logged_in = 1;
+	(void)greeter_wait(&greeter);
+
+	/* Succeeded: no greeter is ending. */
+	daemon->greeter_left_pid = 0;
+	daemon->greeter_left_told = 0;
 }
 
 /*
@@ -489,7 +637,7 @@ greeter_start(
 	(void)close(pair[1]);
 	if (seat_child >= 0) {
 		(void)close(seat_child);
-		sessiond_seat_hold(seat_own);
+		sessiond_seat_hold(seat_own, 1);
 	}
 	greeter->socket = pair[0];
 	(void)fcntl(greeter->socket, F_SETFD, FD_CLOEXEC);
@@ -853,6 +1001,10 @@ greeter_kill(
 	for (tries = 0; tries < 60; tries++) {
 		waited = waitpid(greeter->pid, &status, WNOHANG);
 		if (waited == greeter->pid)
+			return;
+
+		/* A greeter gone some other way has nothing to be ended, and its process ID may be another's. */
+		if (waited < 0 && errno != EINTR)
 			return;
 		usleep(50000);
 	}

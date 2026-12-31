@@ -56,7 +56,7 @@ struct object_room {
 	uint32_t elements;
 };
 
-/* How far past the elements in use a new index may go and still be kept densely. */
+/* How far past the elements in use a new index may go and still be kept densely (object_index_is_near). */
 #define OBJECT_SPARSE_GAP	1024U
 
 /* The largest index kept as an int32 key. */
@@ -116,6 +116,7 @@ static int object_new(struct vm_heap *heap, struct vm_object *prototype, uint32_
 static size_t object_bytes(uint32_t slot_base, uint32_t slots, uint32_t elements);
 static uint32_t object_slot_capacity(const struct vm_object *object);
 static uint32_t object_more_room(uint32_t held, uint32_t wanted);
+static int object_index_is_near(const struct vm_object *object, uint32_t index);
 static int object_grow_slots(struct vm_heap *heap, const vm_value *owner, uint32_t count);
 static int object_grow_elements(struct vm_heap *heap, const vm_value *owner, uint32_t index);
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
@@ -986,6 +987,35 @@ object_more_room(
 	return room;
 }
 
+/*
+ * Tells whether an index is kept in an object's elements: it has a place
+ * there, or is a little past those in use.  The room counts no more than
+ * those in use do, for it grows to twice what was needed: with indices that
+ * double, as the bits of an enumeration's flags do, each would be near the
+ * room that the one before it had made.
+ */
+static int
+object_index_is_near(
+	const struct vm_object *object,
+	uint32_t index)
+{
+	uint32_t used;
+
+	/* It has a place. */
+	if (index < object->element_capacity)
+		return 1;
+
+	/* An array's length may be far past its elements. */
+	used = object->length;
+	if (used > object->element_capacity)
+		used = object->element_capacity;
+
+	/* It has none; one is made for it when it is near. */
+	if ((uint64_t)index <= (uint64_t)used + OBJECT_SPARSE_GAP)
+		return 1;
+	return 0;
+}
+
 /* Reports the size of an object's cell. */
 static size_t
 object_bytes(
@@ -1651,9 +1681,8 @@ vm_property_put_own(
 	dense = 0;
 	if (is_index &&
 	    !named &&
-	    attributes == VM_PROPERTY_DEFAULT &&
-	    (uint64_t)index <= (uint64_t)owner->element_capacity + OBJECT_SPARSE_GAP)
-		dense = 1;
+	    attributes == VM_PROPERTY_DEFAULT)
+		dense = object_index_is_near(owner, index);
 	if (dense) {
 		/* A new property of an object that takes none is refused. */
 		if ((owner->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U &&
@@ -2176,6 +2205,7 @@ vm_array_move_dense(
 	size_t mark;
 	int has_index;
 	int length_writable;
+	int near;
 	int error;
 
 	/* Nothing to move, or no move to make. */
@@ -2224,9 +2254,10 @@ vm_array_move_dense(
 			return 0;
 
 		/* The first definition must land in dense storage, as the generic move would place it. */
-		if (top - 1U > (uint64_t)array->element_capacity + OBJECT_SPARSE_GAP)
-			return 0;
 		if (top > 0xFFFFFFFEU)
+			return 0;
+		near = object_index_is_near(array, (uint32_t)(top - 1U));
+		if (!near)
 			return 0;
 
 		/* No prototype may supply the new indices, whether by a setter, a read-only value or a trap. */

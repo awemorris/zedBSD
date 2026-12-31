@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The transform components of CSS Typed OM, CSSTransformValue and CSSPositionValue: their
+  construction and assignment checks, their texts and their matrices.  The expected values are those
+  of the specification, worked out by hand, and the messages are those of the other browsers.  The
+  first value the page makes is a matrix component.  Prints SURFACE PASS name / SURFACE FAIL name why,
+  and SURFACE DONE at the end.
+-->
+<html><body>
+<iframe id="first" srcdoc="<p>first</p>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why === undefined ? '' : why)); }
+}
+// Checks that run gives expected (compared as JSON).
+function is(name, run, expected) {
+  var got;
+  try { got = run(); } catch (e) { check(name, false, 'threw ' + e); return; }
+  check(name, JSON.stringify(got) === JSON.stringify(expected), JSON.stringify(got) + ' is not ' + JSON.stringify(expected));
+}
+// Checks that run throws an error of the kind type, with the message.
+function throws(name, run, type, message) {
+  try { run(); } catch (e) {
+    check(name, e instanceof type && (message === undefined || e.message === message), e.name + ': ' + e.message);
+    return;
+  }
+  check(name, false, 'did not throw');
+}
+
+// The first use of a typed value on this page is a matrix component, which makes the values' group, the
+// matrices' and then the transforms'.
+is('first-use', function () {
+  var c = new CSSMatrixComponent(new DOMMatrix());
+  return [String(c), c.is2D, c instanceof CSSTransformComponent, Object.prototype.toString.call(c)];
+}, ['matrix(1, 0, 0, 1, 0, 0)', true, true, '[object CSSMatrixComponent]']);
+
+var F = document.getElementById('first').contentWindow;
+var U = function (v, unit) { return new CSSUnitValue(v, unit); };
+var px = function (v) { return U(v, 'px'); };
+var pc = function (v) { return U(v, 'percent'); };
+var deg = function (v) { return U(v, 'deg'); };
+var T = function (list) { return new CSSTransformValue(list); };
+var M = function (values) { return new CSSMatrixComponent(new DOMMatrix(values)); };
+var C = function (name) { return "Failed to construct '" + name + "': "; };
+var W = function (member, name) { return "Failed to set the '" + member + "' property on '" + name + "': "; };
+var INDEX = function (i) { return "Failed to set an indexed property [" + i + "] on 'CSSTransformValue': "; };
+var NOT = function (n) { return 'parameter ' + n + " is not of type 'CSSNumericValue'."; };
+var CONVERT = "Failed to convert value to 'CSSNumericValue'.";
+var FINITE = 'The provided double value is non-finite.';
+var ONLY = function (wanted, given) {
+  return wanted + ' argument' + (wanted === 1 ? '' : 's') + ' required, but only ' + given + ' present.';
+};
+
+// Translations.
+is('translate', function () {
+  var t = new CSSTranslate(px(1), px(2));
+  return [String(t), t.toString(), t.is2D, String(t.z), t instanceof CSSTransformComponent, t instanceof CSSStyleValue];
+}, ['translate(1px, 2px)', 'translate(1px, 2px)', true, '0px', true, false]);
+is('translate-3d', function () {
+  var t = new CSSTranslate(px(1), pc(2), px(3));
+  return [String(t), t.is2D];
+}, ['translate3d(1px, 2%, 3px)', false]);
+is('translate-identity', function () {
+  var x = px(1), t = new CSSTranslate(x, x);
+  t.y = px(5);
+  return [t.x === x, t.y.value, String(t)];
+}, [true, 5, 'translate(1px, 5px)']);
+is('translate-is2d', function () {
+  var t = new CSSTranslate(px(1), px(2), px(3)), u = new CSSTranslate(px(1), px(2)), out;
+  t.is2D = 1;
+  u.is2D = false;
+  out = [String(t), t.is2D, String(t.z), String(u)];
+  u.z = px(9);
+  out.push(String(u));
+  return out;
+}, ['translate(1px, 2px)', true, '3px', 'translate3d(1px, 2px, 0px)', 'translate3d(1px, 2px, 9px)']);
+is('translate-math', function () { return String(new CSSTranslate(pc(1), U(2, 'em').add(px(3)))); },
+  'translate(1%, calc(2em + 3px))');
+throws('translate-count', function () { new CSSTranslate(px(1)); }, TypeError, C('CSSTranslate') + ONLY(2, 1));
+throws('translate-kind', function () { new CSSTranslate(deg(1), 2); }, TypeError, C('CSSTranslate') + NOT(2));
+throws('translate-unit', function () { new CSSTranslate(px(1), deg(2)); }, TypeError,
+  C('CSSTranslate') + 'Must pass length or percentage to X and Y of CSSTranslate');
+throws('translate-number', function () { new CSSTranslate(U(0, 'number'), px(2)); }, TypeError,
+  C('CSSTranslate') + 'Must pass length or percentage to X and Y of CSSTranslate');
+throws('translate-unit-z', function () { new CSSTranslate(px(1), px(2), pc(3)); }, TypeError,
+  C('CSSTranslate') + 'Must pass length or percentage to X, Y and Z of CSSTranslate');
+throws('translate-null-z', function () { new CSSTranslate(px(1), px(2), null); }, TypeError, C('CSSTranslate') + NOT(3));
+throws('translate-set-x', function () { new CSSTranslate(px(1), px(2)).x = deg(1); }, TypeError,
+  W('x', 'CSSTranslate') + 'Must pass length or percentage to X of CSSTranslate');
+throws('translate-set-y', function () { new CSSTranslate(px(1), px(2)).y = deg(1); }, TypeError,
+  W('y', 'CSSTranslate') + 'Must pass length or percent to Y of CSSTranslate');
+throws('translate-set-z', function () { new CSSTranslate(px(1), px(2)).z = pc(1); }, TypeError,
+  W('z', 'CSSTranslate') + 'Must pass length to Z of CSSTranslate');
+throws('translate-set-kind', function () { new CSSTranslate(px(1), px(2)).x = 5; }, TypeError,
+  W('x', 'CSSTranslate') + CONVERT);
+
+// Rotations.
+is('rotate', function () {
+  var r = new CSSRotate(deg(90));
+  return [String(r), r.is2D, String(r.x), String(r.y), String(r.z)];
+}, ['rotate(90deg)', true, '0', '0', '1']);
+is('rotate-3d', function () {
+  var r = new CSSRotate(1, 2, 3, deg(4), 5);
+  return [String(r), r.is2D, r.x.unit];
+}, ['rotate3d(1, 2, 3, 4deg)', false, 'number']);
+is('rotate-set', function () {
+  var r = new CSSRotate(deg(1)), out;
+  r.x = 5;
+  out = [String(r), r.is2D, String(r.x)];
+  r.is2D = 0;
+  out.push(String(r));
+  return out;
+}, ['rotate(1deg)', true, '5', 'rotate3d(5, 0, 1, 1deg)']);
+throws('rotate-none', function () { new CSSRotate(); }, TypeError, C('CSSRotate') + ONLY(1, 0));
+throws('rotate-two', function () { new CSSRotate(1, 2); }, TypeError, C('CSSRotate') + 'Overload resolution failed.');
+throws('rotate-three', function () { new CSSRotate(1, 2, 3); }, TypeError, C('CSSRotate') + 'Overload resolution failed.');
+throws('rotate-number', function () { new CSSRotate(3); }, TypeError, C('CSSRotate') + NOT(1));
+throws('rotate-angle', function () { new CSSRotate(px(3)); }, TypeError, C('CSSRotate') + 'Must pass an angle to CSSRotate');
+throws('rotate-finite-first', function () { new CSSRotate(px(1), 'a', 3, deg(4)); }, TypeError, C('CSSRotate') + FINITE);
+throws('rotate-kind-fourth', function () { new CSSRotate(1, 2, 3, 4); }, TypeError, C('CSSRotate') + NOT(4));
+throws('rotate-axis', function () { new CSSRotate(px(1), 2, 3, deg(4)); }, TypeError,
+  C('CSSRotate') + 'Must specify an number unit');
+throws('rotate-fourth', function () { new CSSRotate(1, 2, 3, px(4)); }, TypeError,
+  C('CSSRotate') + 'Must pass an angle to CSSRotate');
+throws('rotate-set-x', function () { new CSSRotate(deg(1)).x = px(1); }, TypeError,
+  W('x', 'CSSRotate') + 'Must specify a number unit');
+throws('rotate-set-x-finite', function () { new CSSRotate(deg(1)).x = 'a'; }, TypeError, W('x', 'CSSRotate') + FINITE);
+throws('rotate-set-angle', function () { new CSSRotate(deg(1)).angle = px(1); }, TypeError,
+  W('angle', 'CSSRotate') + 'Must pass an angle to CSSRotate');
+throws('rotate-set-angle-kind', function () { new CSSRotate(deg(1)).angle = 3; }, TypeError,
+  W('angle', 'CSSRotate') + CONVERT);
+
+// Scales.
+is('scale', function () {
+  var s = new CSSScale(2, 3);
+  return [String(s), s.is2D, String(s.x), String(s.z)];
+}, ['scale(2, 3)', true, '2', '1']);
+is('scale-3d', function () {
+  var s = new CSSScale(1, 2, 3), out = [String(s), s.is2D];
+  s.is2D = true;
+  out.push(String(s));
+  return out;
+}, ['scale3d(1, 2, 3)', false, 'scale(1, 2)']);
+is('scale-set-z', function () { var s = new CSSScale(1, 2); s.z = 4; return [String(s), s.is2D, String(s.z)]; },
+  ['scale(1, 2)', true, '4']);
+throws('scale-count', function () { new CSSScale(1); }, TypeError, C('CSSScale') + ONLY(2, 1));
+throws('scale-unit', function () { new CSSScale(px(1), 2); }, TypeError, C('CSSScale') + 'Must specify an number unit');
+throws('scale-unit-z', function () { new CSSScale(1, 2, px(1)); }, TypeError,
+  C('CSSScale') + 'Must specify a number for X, Y and Z');
+throws('scale-finite', function () { new CSSScale(1, 'x'); }, TypeError, C('CSSScale') + FINITE);
+throws('scale-set', function () { new CSSScale(1, 2).x = px(1); }, TypeError, W('x', 'CSSScale') + 'Must specify a number unit');
+throws('scale-set-finite', function () { new CSSScale(1, 2).y = 'b'; }, TypeError, W('y', 'CSSScale') + FINITE);
+
+// Skews.
+is('skew', function () {
+  var k = new CSSSkew(deg(1), deg(2)), z = new CSSSkew(deg(1), U(0, 'rad'));
+  var m = new CSSSkew(deg(1), new CSSMathSum(deg(0)));
+  k.is2D = false;
+  return [String(k), String(z), String(m), k.is2D];
+}, ['skew(1deg, 2deg)', 'skew(1deg)', 'skew(1deg, calc(0deg))', true]);
+is('skew-one-axis', function () {
+  var x = new CSSSkewX(deg(3)), y = new CSSSkewY(deg(4));
+  x.is2D = false;
+  y.is2D = false;
+  return [String(x), String(y), x.is2D, y.is2D, String(x.ax), String(y.ay)];
+}, ['skewX(3deg)', 'skewY(4deg)', true, true, '3deg', '4deg']);
+throws('skew-count', function () { new CSSSkew(deg(1)); }, TypeError, C('CSSSkew') + ONLY(2, 1));
+throws('skew-kind', function () { new CSSSkew(deg(1), 2); }, TypeError, C('CSSSkew') + NOT(2));
+throws('skew-unit', function () { new CSSSkew(px(1), deg(1)); }, TypeError, C('CSSSkew') + 'CSSSkew does not support non-angles');
+throws('skew-x-unit', function () { new CSSSkewX(px(1)); }, TypeError, C('CSSSkewX') + 'CSSSkewX does not support non-angles');
+throws('skew-y-unit', function () { new CSSSkewY(px(1)); }, TypeError, C('CSSSkewY') + 'CSSSkewY does not support non-angles');
+throws('skew-set', function () { new CSSSkew(deg(1), deg(1)).ay = px(1); }, TypeError,
+  W('ay', 'CSSSkew') + 'Must specify an angle unit');
+throws('skew-x-set', function () { new CSSSkewX(deg(1)).ax = px(1); }, TypeError,
+  W('ax', 'CSSSkewX') + 'Must specify an angle unit');
+throws('skew-y-set', function () { new CSSSkewY(deg(1)).ay = 1; }, TypeError, W('ay', 'CSSSkewY') + CONVERT);
+
+// Perspective.
+is('perspective', function () {
+  var p = new CSSPerspective(px(1)), negative = new CSSPerspective(px(-1)), math = new CSSPerspective(new CSSMathNegate(px(1)));
+  p.is2D = true;
+  return [String(p), p.is2D, String(negative), String(math)];
+}, ['perspective(1px)', false, 'perspective(calc(-1px))', 'perspective(calc(-1px))']);
+is('perspective-none', function () {
+  var p = new CSSPerspective('none'), q = new CSSPerspective('NONE'), k = new CSSPerspective(new CSSKeywordValue('none'));
+  var s = new CSSPerspective(px(1)), out;
+  out = [String(p), p.length instanceof CSSKeywordValue, p.length.value, String(q), String(k)];
+  s.length = 'none';
+  out.push(String(s));
+  return out;
+}, ['perspective(none)', true, 'none', 'perspective(none)', 'perspective(none)', 'perspective(none)']);
+throws('perspective-count', function () { new CSSPerspective(); }, TypeError, C('CSSPerspective') + ONLY(1, 0));
+throws('perspective-number', function () { new CSSPerspective(3); }, TypeError,
+  C('CSSPerspective') + 'Must pass length or none to CSSPerspective');
+throws('perspective-percent', function () { new CSSPerspective(pc(1)); }, TypeError,
+  C('CSSPerspective') + 'Must pass length or none to CSSPerspective');
+throws('perspective-keyword', function () { new CSSPerspective(new CSSKeywordValue('auto')); }, TypeError,
+  C('CSSPerspective') + 'Must pass length or none to CSSPerspective');
+throws('perspective-null', function () { new CSSPerspective(null); }, TypeError,
+  C('CSSPerspective') + 'Must pass length or none to CSSPerspective');
+throws('perspective-set', function () { new CSSPerspective(px(1)).length = 'zz'; }, TypeError,
+  W('length', 'CSSPerspective') + 'Must pass length or none to CSSPerspective');
+
+// Matrix components.
+is('matrix', function () {
+  var c = M([1, 2, 3, 4, 5, 6]), d = c.matrix;
+  d.a = 9;
+  return [c.matrix === d, String(c), c.toMatrix() === c.matrix];
+}, [true, 'matrix(9, 2, 3, 4, 5, 6)', false]);
+is('matrix-copy', function () {
+  var m = new DOMMatrix(), c = new CSSMatrixComponent(m);
+  var r = new CSSMatrixComponent(new DOMMatrixReadOnly([1, 2, 3, 4, 5, 6]));
+  return [c.matrix === m, Object.prototype.toString.call(r.matrix), String(r)];
+}, [false, '[object DOMMatrix]', 'matrix(1, 2, 3, 4, 5, 6)']);
+is('matrix-set', function () {
+  var c = M([1, 2, 3, 4, 5, 6]), m = new DOMMatrix([2, 0, 0, 2, 0, 0]);
+  c.matrix = m;
+  return [c.matrix === m, String(c)];
+}, [true, 'matrix(2, 0, 0, 2, 0, 0)']);
+is('matrix-is2d', function () {
+  var c = M([1, 2, 3, 4, 5, 6]), out;
+  c.is2D = false;
+  out = [String(c), String(c.toMatrix())];
+  var deep = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1];
+  var t = new CSSMatrixComponent(new DOMMatrix(deep));
+  var f = new CSSMatrixComponent(new DOMMatrix(deep), { is2D: true });
+  out.push(String(t), String(f), f.matrix.is2D, String(f.toMatrix()));
+  return out;
+}, ['matrix3d(1, 2, 0, 0, 3, 4, 0, 0, 0, 0, 1, 0, 5, 6, 0, 1)', 'matrix(1, 2, 3, 4, 5, 6)',
+  'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 5, 1)', 'matrix(1, 0, 0, 1, 0, 0)', false,
+  'matrix(1, 0, 0, 1, 0, 0)']);
+is('matrix-options', function () {
+  var m = new DOMMatrix();
+  return [new CSSMatrixComponent(m, { is2D: false }).is2D, new CSSMatrixComponent(m, { is2D: undefined }).is2D,
+    new CSSMatrixComponent(m, null).is2D, new CSSMatrixComponent(m, function () {}).is2D];
+}, [false, true, true, true]);
+is('matrix-numbers', function () { return [String(M([1 / 3, 0, 0, 1, 1234567.8, 0])), String(M([NaN, 0, 0, 1, Infinity, 0]))]; },
+  ['matrix(0.333333, 0, 0, 1, 1.23457e+06, 0)', 'matrix(NaN, 0, 0, 1, infinity, 0)']);
+throws('matrix-count', function () { new CSSMatrixComponent(); }, TypeError, C('CSSMatrixComponent') + ONLY(1, 0));
+throws('matrix-kind', function () { new CSSMatrixComponent(3); }, TypeError,
+  C('CSSMatrixComponent') + "parameter 1 is not of type 'DOMMatrixReadOnly'.");
+throws('matrix-options-kind', function () { new CSSMatrixComponent(new DOMMatrix(), 3); }, TypeError,
+  C('CSSMatrixComponent') + "The provided value is not of type 'CSSMatrixComponentOptions'.");
+throws('matrix-set-kind', function () { M([1, 0, 0, 1, 0, 0]).matrix = 3; }, TypeError,
+  W('matrix', 'CSSMatrixComponent') + "Failed to convert value to 'DOMMatrix'.");
+throws('matrix-set-read-only', function () { M([1, 0, 0, 1, 0, 0]).matrix = new DOMMatrixReadOnly(); }, TypeError,
+  W('matrix', 'CSSMatrixComponent') + "Failed to convert value to 'DOMMatrix'.");
+
+// The matrices of the components.
+var near = function (a, b) { return Math.abs(a - b) < 1e-9; };
+is('to-matrix', function () {
+  return [new CSSRotate(deg(90)).toMatrix().toString(),
+    new CSSRotate(0, 0, 1, deg(90)).toMatrix().toString(),
+    new CSSRotate(0, 0, 0, deg(90)).toMatrix().toString(),
+    new CSSScale(2, 3).toMatrix().toString(),
+    new CSSTranslate(px(1), px(2)).toMatrix().toString(),
+    new CSSTranslate(U(1, 'in').add(px(1)), px(2)).toMatrix().toString(),
+    new CSSScale(new CSSMathSum(1, 2), 3, 4).toMatrix().toString(),
+    new CSSTranslate(U(1, 'in'), px(2), px(3)).toMatrix().toString()];
+}, ['matrix(0, 1, -1, 0, 0, 0)', 'matrix(0, 1, -1, 0, 0, 0)', 'matrix(1, 0, 0, 1, 0, 0)', 'matrix(2, 0, 0, 3, 0, 0)',
+  'matrix(1, 0, 0, 1, 1, 2)', 'matrix(1, 0, 0, 1, 97, 2)', 'matrix3d(3, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 0, 0, 1)',
+  'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 96, 2, 3, 1)']);
+is('to-matrix-2d', function () {
+  var t = new CSSTranslate(px(1), px(2), px(3)), u = new CSSTranslate(px(1), px(2)), r = new CSSRotate(1, 2, 3, deg(90));
+  var s = new CSSScale(1, 2, 3), out;
+  out = [t.toMatrix().is2D];
+  t.is2D = true;
+  u.is2D = false;
+  r.is2D = true;
+  s.is2D = true;
+  out.push(t.toMatrix().toString(), u.toMatrix().is2D, r.toMatrix().toString(), s.toMatrix().toString());
+  return out;
+}, [false, 'matrix(1, 0, 0, 1, 1, 2)', true, 'matrix(0, 1, -1, 0, 0, 0)', 'matrix(1, 0, 0, 2, 0, 0)']);
+is('to-matrix-angles', function () {
+  var x = new CSSSkew(deg(45), deg(0)).toMatrix(), y = new CSSSkewY(deg(45)).toMatrix(), a = new CSSSkewX(deg(45)).toMatrix();
+  var turned = new CSSRotate(1, 0, 0, U(0.25, 'turn')).toMatrix();
+  return [near(x.c, 1) && x.b === 0, near(y.b, 1) && y.c === 0, near(a.c, 1), near(turned.m23, 1) && near(turned.m32, -1),
+    turned.is2D];
+}, [true, true, true, true, false]);
+is('to-matrix-perspective', function () {
+  return [new CSSPerspective(px(100)).toMatrix().toString(), new CSSPerspective('none').toMatrix().toString(),
+    new CSSPerspective(px(100)).toMatrix().is2D];
+}, ['matrix(1, 0, 0, 1, 0, 0)', 'matrix(1, 0, 0, 1, 0, 0)', true]);
+var MATRIX = function (name) {
+  return "Failed to execute 'toMatrix' on '" + name + "': Cannot create matrix if units are not compatible with px";
+};
+throws('to-matrix-relative', function () { new CSSTranslate(U(1, 'em'), px(2)).toMatrix(); }, TypeError,
+  MATRIX('CSSTransformComponent'));
+throws('to-matrix-percent', function () { new CSSTranslate(pc(1), px(2)).toMatrix(); }, TypeError,
+  MATRIX('CSSTransformComponent'));
+throws('to-matrix-perspective-relative', function () { new CSSPerspective(U(1, 'em')).toMatrix(); }, TypeError,
+  MATRIX('CSSTransformComponent'));
+throws('to-matrix-list-relative', function () { T([new CSSTranslate(U(1, 'em'), px(1))]).toMatrix(); }, TypeError,
+  MATRIX('CSSTransformValue'));
+
+// Lists of components.
+is('transform', function () {
+  var list = [new CSSTranslate(px(1), px(2)), new CSSRotate(deg(90))], v = T(list);
+  return [String(v), v.length, v[0] === list[0], v.is2D, v instanceof CSSStyleValue, Object.prototype.toString.call(v),
+    v.toMatrix().toString()];
+}, ['translate(1px, 2px) rotate(90deg)', 2, true, true, true, '[object CSSTransformValue]', 'matrix(0, 1, -1, 0, 1, 2)']);
+is('transform-order', function () { return T([new CSSScale(2, 3), new CSSTranslate(px(1), px(1))]).toMatrix().toString(); },
+  'matrix(2, 0, 0, 3, 2, 3)');
+is('transform-3d', function () {
+  var v = T([new CSSTranslate(px(1), px(2)), new CSSScale(1, 2, 3)]);
+  var flat = T([new CSSScale(1, 2), new CSSScale(1, 2, 1)]);
+  return [v.is2D, v.toMatrix().is2D, flat.is2D, flat.toMatrix().is2D, T([new CSSPerspective(px(100)), new CSSScale(1, 2)]).toMatrix().is2D];
+}, [false, false, false, true, true]);
+is('transform-changes-shown', function () { var v = T([new CSSScale(1, 2)]); v[0].x = 7; return String(v); }, 'scale(7, 2)');
+is('transform-indexes', function () {
+  var v = T([new CSSScale(1, 2)]), out;
+  v[0] = new CSSScale(3, 4);
+  v[1] = new CSSScale(5, 6);
+  out = [String(v), v.length, Object.keys(v), Object.getOwnPropertyNames(v), 1 in v, 2 in v, delete v[0]];
+  var seen = [];
+  v.forEach(function (value, index) { seen.push(index, String(value)); });
+  out.push(seen, v[Symbol.iterator] === Array.prototype[Symbol.iterator]);
+  return out;
+}, ['scale(3, 4) scale(5, 6)', 2, ['0', '1'], ['0', '1'], true, false, false, [0, 'scale(3, 4)', 1, 'scale(5, 6)'], true]);
+is('transform-own', function () {
+  var v = T([new CSSScale(1, 2)]), child = Object.create(v);
+  child[0] = 5;
+  return [String(v), Object.keys(child)];
+}, ['scale(1, 2)', ['0']]);
+throws('transform-none', function () { new CSSTransformValue(); }, TypeError, C('CSSTransformValue') + ONLY(1, 0));
+throws('transform-empty', function () { T([]); }, TypeError,
+  C('CSSTransformValue') + 'CSSTransformValue must have at least one component');
+throws('transform-number', function () { T([3]); }, TypeError,
+  C('CSSTransformValue') + "Failed to convert value to 'CSSTransformComponent'.");
+throws('transform-value', function () { T([new CSSScale(1, 2), px(1)]); }, TypeError,
+  C('CSSTransformValue') + "Failed to convert value to 'CSSTransformComponent'.");
+throws('transform-string', function () { T('ab'); }, TypeError,
+  C('CSSTransformValue') + 'The provided value cannot be converted to a sequence.');
+throws('transform-object', function () { T({}); }, TypeError,
+  C('CSSTransformValue') + 'The object must have a callable @@iterator property.');
+throws('transform-index-kind', function () { T([new CSSScale(1, 2)])[0] = 3; }, TypeError,
+  INDEX(0) + "parameter 2 is not of type 'CSSTransformComponent'.");
+throws('transform-index-outside', function () { T([new CSSScale(1, 2)])[2] = new CSSScale(3, 4); }, RangeError,
+  INDEX(2) + 'The index provided (2) is outside the range [0, 1].');
+throws('transform-index-accessor', function () {
+  Object.defineProperty(T([new CSSScale(1, 2)]), '0', { get: function () { return 1; } });
+}, TypeError, INDEX(0) + 'Accessor properties are not allowed.');
+
+// Positions.
+is('position', function () {
+  var x = px(1), p = new CSSPositionValue(x, pc(2)), out;
+  out = [String(p), p.x === x, p instanceof CSSStyleValue, Object.prototype.toString.call(p)];
+  p.x = U(1, 'em');
+  out.push(String(p));
+  return out;
+}, ['1px 2%', true, true, '[object CSSPositionValue]', '1em 2%']);
+is('position-math', function () { return String(new CSSPositionValue(px(-1), px(3).add(U(1, 'em')))); }, '-1px calc(1em + 3px)');
+// The terms and factors of a calculation in a position or a transform are in order: numbers, percentages, dimensions by
+// their canonical unit's name, then the rest.  The value itself keeps its own.
+is('calculation-order', function () {
+  var em = function (value) { return U(value, 'em'); };
+  var least = new CSSMathMin(px(1).add(em(1)), pc(2)), wide = new CSSMathSum(U(1, 'vw'), U(2, 'rem'), U(1, 'in'), em(1), pc(3));
+  return [px(1).add(pc(1)), px(1).sub(em(1)), wide, new CSSMathNegate(px(1).add(em(1))),
+    new CSSMathSum(px(1), new CSSMathSum(em(1), pc(1))), new CSSMathSum(px(1), new CSSMathNegate(px(2).add(em(1)))),
+    least, new CSSMathSum(least, px(1)), new CSSMathNegate(least), new CSSMathSum(new CSSMathNegate(least), least),
+    px(1).add(em(1)).mul(2), new CSSMathProduct(new CSSMathProduct(px(1), 2), 3),
+    new CSSMathProduct(new CSSMathInvert(em(2)), em(1), px(1))].map(function (value) {
+    return String(new CSSPositionValue(value, px(1))).slice(0, -4);
+  });
+}, ['calc(1% + 1px)', 'calc(-1em + 1px)', 'calc(3% + 1em + 96px + 2rem + 1vw)', 'calc(-1em - 1px)',
+  'calc(1% + 1em + 1px)', 'calc(-1em + 1px - 2px)',
+  'min(1em + 1px, 2%)', 'calc(1px + min(1em + 1px, 2%))', 'calc(-1 * min(1em + 1px, 2%))',
+  'calc((-1 * min(1em + 1px, 2%)) + min(1em + 1px, 2%))',
+  'calc(2 * (1em + 1px))', 'calc(2 * 3 * 1px)', 'calc(1em * 1px / 2em)']);
+is('calculation-order-kept', function () {
+  var sum = px(1).add(U(1, 'em')), t = new CSSTranslate(sum, px(1)), list = [], i;
+  for (i = 0; i < 20000; i++) list.push(i < 10000 ? px(1) : U(1, 'em'));
+  return [String(t), String(t.x), String(new CSSRotate(new CSSMathSum(deg(1), U(1, 'turn')))),
+    String(CSSStyleValue.parse('transform', 'translate(calc(1px + 1em), 0)')),
+    String(CSSStyleValue.parse('object-position', 'calc(1px + 1%) 3px')),
+    String(new CSSTranslate(new CSSMathSum(...list), px(1))).slice(0, 21)];
+}, ['translate(calc(1em + 1px), 1px)', 'calc(1px + 1em)', 'rotate(calc(1deg + 360deg))',
+  'translate(calc(1em + 1px), 0px)', 'calc(1% + 1px) 3px', 'translate(calc(1em + ']);
+throws('position-count', function () { new CSSPositionValue(px(1)); }, TypeError, C('CSSPositionValue') + ONLY(2, 1));
+throws('position-kind', function () { new CSSPositionValue(px(1), 3); }, TypeError, C('CSSPositionValue') + NOT(2));
+throws('position-x', function () { new CSSPositionValue(deg(1), px(1)); }, TypeError,
+  C('CSSPositionValue') + 'Must pass length or percentage to x in CSSPositionValue');
+throws('position-y', function () { new CSSPositionValue(px(1), deg(2)); }, TypeError,
+  C('CSSPositionValue') + 'Must pass length or percentage to y in CSSPositionValue');
+throws('position-number', function () { new CSSPositionValue(U(0, 'number'), px(1)); }, TypeError,
+  C('CSSPositionValue') + 'Must pass length or percentage to x in CSSPositionValue');
+throws('position-set-x', function () { new CSSPositionValue(px(1), px(1)).x = 3; }, TypeError,
+  W('x', 'CSSPositionValue') + CONVERT);
+throws('position-set-y', function () { new CSSPositionValue(px(1), px(1)).y = U(1, 's'); }, TypeError,
+  W('y', 'CSSPositionValue') + 'Must pass length or percentage to y in CSSPositionValue');
+
+// The interfaces and their receivers.
+throws('component-illegal', function () { new CSSTransformComponent(); }, TypeError, 'Illegal constructor');
+is('component-members', function () {
+  return ['is2D', 'toMatrix', 'toString'].map(function (name) {
+    return Object.prototype.hasOwnProperty.call(CSSTransformComponent.prototype, name) &&
+      !Object.prototype.hasOwnProperty.call(CSSTranslate.prototype, name);
+  });
+}, [true, true, true]);
+throws('receiver-style-to-string', function () { CSSStyleValue.prototype.toString.call(new CSSScale(1, 2)); }, TypeError,
+  'Illegal invocation');
+throws('receiver-component-to-string', function () { CSSTransformComponent.prototype.toString.call(px(1)); }, TypeError,
+  'Illegal invocation');
+throws('receiver-component-matrix', function () { CSSTransformComponent.prototype.toMatrix.call(px(1)); }, TypeError,
+  'Illegal invocation');
+throws('receiver-list-matrix', function () { CSSTransformValue.prototype.toMatrix.call({}); }, TypeError,
+  'Illegal invocation');
+throws('receiver-other-kind', function () {
+  Object.getOwnPropertyDescriptor(CSSScale.prototype, 'x').get.call(new CSSTranslate(px(1), px(2)));
+}, TypeError, 'Illegal invocation');
+is('derived', function () {
+  class Mine extends CSSTranslate {}
+  var t = new Mine(px(1), px(2));
+  return [t instanceof Mine, t instanceof CSSTranslate, String(t)];
+}, [true, true, 'translate(1px, 2px)']);
+
+// The values of another frame.
+is('iframe-component', function () {
+  var v = T([new F.CSSScale(1, 2)]);
+  return [String(v), v[0] instanceof F.CSSScale, v.toMatrix().toString()];
+}, ['scale(1, 2)', true, 'matrix(1, 0, 0, 2, 0, 0)']);
+is('iframe-matrix', function () {
+  var m = new F.DOMMatrix([1, 0, 0, 1, 7, 8]), c = new CSSMatrixComponent(m), out = [String(c)];
+  c.matrix = m;
+  out.push(c.matrix === m, String(c));
+  return out;
+}, ['matrix(1, 0, 0, 1, 7, 8)', true, 'matrix(1, 0, 0, 1, 7, 8)']);
+
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

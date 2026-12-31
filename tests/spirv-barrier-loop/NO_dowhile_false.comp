@@ -1,0 +1,32 @@
+#version 450
+// A barrier in a do-while that runs once, left by a break of an invocation's own.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+
+void sync()
+{
+	memoryBarrierShared();
+	barrier();
+}
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+	s[l] = l;
+	uint x = 0u;
+	for (uint a = 0u; a < 3u; a++)
+	{
+		do
+		{
+			sync();
+			s[l] += 1u;
+			if (l > 3u)
+				break;
+			x += 2u;
+		} while (false);
+	}
+	sync();
+	o[l] = s[l] + x;
+}

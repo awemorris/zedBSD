@@ -198,6 +198,13 @@ kl_settings_take_result(struct kl_settings *settings, uint32_t *request, int *er
 	return settings_cache_take_result(&settings->cache, request, error);
 }
 
+/* --- The file chooser, which the host renderer does not have --- */
+
+HOST_WEAK struct wl_display *kl_app_display(const struct kl_app *app) { (void)app; return NULL; }
+HOST_WEAK struct xdg_toplevel *kl_window_toplevel(const struct kl_window *window) { (void)window; return NULL; }
+HOST_WEAK struct kl_file_chooser *kl_file_chooser_open(struct wl_display *display, struct xdg_toplevel *parent, const struct kl_file_chooser_options *options, const struct kl_file_chooser_listener *listener, void *data) { (void)display; (void)parent; (void)options; (void)listener; (void)data; errno = ENOTSUP; return NULL; }
+HOST_WEAK void kl_file_chooser_destroy(struct kl_file_chooser *chooser) { (void)chooser; }
+
 /* --- In-process wallpaper preview --- */
 
 int
@@ -347,6 +354,7 @@ HOST_WEAK int kl_system_dispatch(struct kl_system *system, unsigned *changed) { 
 HOST_WEAK int kl_system_take_result(struct kl_system *system, uint32_t *request, int *error) { (void)system; (void)request; (void)error; return 0; }
 
 HOST_WEAK int kl_system_account_add_key(struct kl_system *s, const char *p, const char *l, const char *pin, uint32_t *r) { (void)s; (void)p; (void)l; (void)pin; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_change(struct kl_system *s, struct kl_window *w, uint32_t what, uint32_t *r) { (void)s; (void)w; (void)what; (void)r; return ENOTSUP; }
 HOST_WEAK int kl_system_account_administer(struct kl_system *s, const char *p, const char *op, uint32_t *r) { (void)s; (void)p; (void)op; (void)r; return ENOTSUP; }
 HOST_WEAK int kl_system_account_enrolled(const struct kl_system *s, unsigned *pin, unsigned *keys) { (void)s; if (pin) *pin = 0; if (keys) *keys = 0; return 0; }
 HOST_WEAK int kl_system_account_key_cancel(struct kl_system *s) { (void)s; return 0; }
@@ -359,6 +367,7 @@ HOST_WEAK unsigned kl_system_account_key_removed(const struct kl_system *s) { (v
 HOST_WEAK int kl_system_account_key_reset(struct kl_system *s, const char *p, uint32_t *r) { (void)s; (void)p; (void)r; return ENOTSUP; }
 HOST_WEAK size_t kl_system_account_keys(const struct kl_system *s, struct kl_system_key *k, size_t cap) { (void)s; (void)k; (void)cap; return 0U; }
 HOST_WEAK int kl_system_account_methods(const struct kl_system *s, unsigned *m) { (void)s; if (m) *m = 0U; return 0; }
+HOST_WEAK int kl_system_account_pin_state(const struct kl_system *s, unsigned *state, int *secure, int *password) { (void)s; if (state) *state = 0U; if (secure) *secure = 0; if (password) *password = 0; return ENOTSUP; }
 HOST_WEAK int kl_system_account_refusal(const struct kl_system *s, uint32_t r, char *reason, size_t sz) { (void)s; (void)r; if (reason && sz > 0) reason[0] = '\0'; return ENOENT; }
 HOST_WEAK int kl_system_account_remove_key(struct kl_system *s, const char *p, const char *ref, uint32_t *r) { (void)s; (void)p; (void)ref; (void)r; return ENOTSUP; }
 HOST_WEAK int kl_system_account_replugged(struct kl_system *s, uint32_t *r) { (void)s; (void)r; return ENOTSUP; }
@@ -684,6 +693,14 @@ kl_launch(struct kl_app *app, const struct kl_launch_options *options)
 	snprintf(host_cloud_program, sizeof(host_cloud_program), "%s %s", options->argv[0], page);
 	printf("CLOUD-FAKE launch %s %s\n", options->argv[0], page);
 	return 0;
+}
+
+/* The title of the window, which is not drawn here. */
+HOST_WEAK void
+kl_window_set_title(struct kl_window *window, const char *title)
+{
+	(void)window;
+	(void)title;
 }
 
 HOST_WEAK void

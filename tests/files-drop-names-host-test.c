@@ -54,13 +54,15 @@ kl_tr(
 }
 
 int
-kl_window_start_drag(
+kl_window_start_drag_icon(
 	struct kl_window *window,
 	const struct kl_drag_data *data,
 	size_t count,
 	uint32_t actions,
-	uint32_t serial)
+	uint32_t serial,
+	const struct kl_drag_icon *icon)
 {
+	(void)icon;
 	(void)window;
 	(void)data;
 	(void)count;

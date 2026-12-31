@@ -945,7 +945,7 @@ i915_bootfb_claim(
 
 	mutex_unlock(&rd->mutex);
 
-	kern_logf("i915: bootfb: lease %llu claimed; the text console is suspended\n", (unsigned long long)request->lease);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: bootfb: lease %llu claimed; the text console is suspended\n", (unsigned long long)request->lease);
 
 	/* Succeeded: the session holds the display. */
 	return 0;
@@ -1646,7 +1646,7 @@ i915_bootfb_time(
 
 	/* The first frame tells how long one full copy takes. */
 	if (bootfb->frames == 1U) {
-		kern_logf("i915: bootfb: frame 1 %ux%u gpu_copy_us=%llu cpu_copy_us=%llu\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: bootfb: frame 1 %ux%u gpu_copy_us=%llu cpu_copy_us=%llu\n",
 		    width,
 		    height,
 		    (unsigned long long)(gpu_ns / I915_BOOTFB_NS_PER_US),
@@ -1664,7 +1664,7 @@ i915_bootfb_time(
 		return;
 
 	/* The period's means, and a new period. */
-	kern_logf("i915: bootfb: %llu frames shown, the last %u at gpu_copy_us=%llu cpu_copy_us=%llu each\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: bootfb: %llu frames shown, the last %u at gpu_copy_us=%llu cpu_copy_us=%llu each\n",
 	    (unsigned long long)bootfb->frames,
 	    bootfb->timed,
 	    (unsigned long long)(bootfb->gpu_ns / bootfb->timed / I915_BOOTFB_NS_PER_US),
@@ -1845,7 +1845,7 @@ i915_bootfb_end_lease(
 	/* The display shows no frame of a lease any more. */
 	rd->active = 0;
 
-	kern_logf("i915: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer; the text console comes back once no lease is left\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer; the text console comes back once no lease is left\n",
 	    (unsigned long long)rd->lease,
 	    (unsigned long long)rd->sequence,
 	    (unsigned long long)i915_bootfb_display.frames);

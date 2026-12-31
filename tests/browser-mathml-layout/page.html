@@ -1,0 +1,48 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: N; src: url(../../userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf); }
+body { margin: 0; font: 40px N; width: 700px; }
+math { font-family: N; }
+</style>
+<p id="p">Roots <span class="mwe-math-element"><math xmlns="http://www.w3.org/1998/Math/MathML" alttext="{\displaystyle x}">
+  <semantics>
+    <mrow class="MJX-TeXAtom-ORD">
+      <mstyle displaystyle="true" scriptlevel="0">
+        <mi mathvariant="normal">x</mi>
+        <mrow class="MJX-TeXAtom-ORD">
+          <mfrac>
+            <mrow id="up"><mn>1</mn><mrow><msup id="sup"><mn>7</mn><mrow><mn id="two">2</mn></mrow></msup></mrow></mrow>
+            <mrow id="down"><mn id="four">4</mn><mn>5</mn></mrow>
+          </mfrac>
+        </mrow>
+      </mstyle>
+    </mrow>
+    <annotation id="tex" encoding="application/x-tex">{\displaystyle x={\frac {17^{2}}{45}}}</annotation>
+  </semantics>
+</math></span> end.</p>
+<script>
+document.fonts.load('40px N').then(() => {
+  const q = (s) => document.querySelector(s), r = (s) => q(s).getBoundingClientRect(), f = (x) => Math.round(x);
+  const up = r('#up'), down = r('#down'), frac = r('mfrac'), two = r('#two'), four = r('#four'), math = r('math');
+  console.log('TT the numerator is over the denominator ' + (up.bottom < down.top) + ' and in its middle ' + (Math.abs((up.left + up.right) - (down.left + down.right)) < 2));
+  console.log('TT the exponent is higher ' + (two.bottom < r('#sup').bottom - 5) + ' and smaller ' + getComputedStyle(q('#two')).fontSize);
+  console.log('TT the formula is as wide as its content ' + (math.width < 200) + ', and the line as tall as it needs ' + (r('#p').height >= math.height));
+  console.log('TT the annotation ' + f(r('#tex').width) + 'x' + f(r('#tex').height) + ' ' + getComputedStyle(q('#tex')).display);
+  const at = (x, y) => { const e = document.elementFromPoint(x, y); return e.localName + (e.id ? '#' + e.id : ''); };
+  const mid = (b) => [(b.left + b.right) / 2, (b.top + b.bottom) / 2];
+  console.log('TT hit ' + at(...mid(two)) + ' ' + at(...mid(four)) + ' ' + at((frac.left + frac.right) / 2, (up.bottom + down.top) / 2));
+  const c = document.caretPositionFromPoint(four.left + 1, (four.top + four.bottom) / 2);
+  console.log('TT caret ' + c.offsetNode.parentNode.id + ' ' + c.offset);
+  const s = getSelection();
+  s.selectAllChildren(q('#down'));
+  console.log('TT the text of the denominator ' + s.toString().replace(/\s/g, ''));
+  s.selectAllChildren(q('#four'));
+  const g = s.getRangeAt(0).getBoundingClientRect();
+  console.log('TT the selected text is in its line ' + (g.top <= four.top && g.bottom >= four.bottom));
+  q('#two').firstChild.data = '222';
+  console.log('TT a longer exponent makes the formula wider ' + (r('math').width > math.width + 20) + ' and no lower ' + f(r('math').height - math.height));
+  q('#down').remove();
+  console.log('TT a fraction of one child is a row ' + (Math.abs(r('mfrac').height - r('#up').height) < 1));
+});
+</script>

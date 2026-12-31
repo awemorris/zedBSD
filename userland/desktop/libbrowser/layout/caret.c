@@ -38,6 +38,9 @@ struct caret_best {
 };
 
 static const struct layout_box *caret_box(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node);
+static const struct layout_box *caret_letter_rest(const struct layout_box *box);
+static size_t caret_block_rects(const struct layout_tree *tree, const struct layout_box *block, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max, size_t first_line, size_t end_line);
+static void caret_stand_up(const struct layout_box *block, struct layout_rect *rect);
 static size_t caret_index(const struct dom_node *node);
 static size_t caret_text_length(const struct dom_node *node);
 static const struct layout_box *caret_block_of(const struct layout_box *box);
@@ -78,6 +81,31 @@ caret_box(
 	if (find != NULL && find->lookup != NULL)
 		return find->lookup(find->context, node);
 	return layout_box_of(tree, node);
+}
+
+/*
+ * Finds the text box of the rest of a text whose first letter floats, from the letter's box: the letter is in lines of
+ * its own.  NULL for any other box.
+ */
+static const struct layout_box *
+caret_letter_rest(
+	const struct layout_box *box)
+{
+	const struct layout_box *next;
+
+	/* Only a first letter in a box that floats. */
+	if (!box->first_letter || box->parent == NULL || box->parent->floating == CSS_FLOAT_NONE)
+		return NULL;
+
+	/* The rest comes after that box, maybe in an anonymous block. */
+	next = box->parent->next;
+	while (next != NULL && next->kind == LAYOUT_ANONYMOUS_BLOCK)
+		next = next->first_child;
+	if (next == NULL || next->kind != LAYOUT_TEXT || next->node != box->node)
+		return NULL;
+
+	/* Succeeded: the rest of the same text. */
+	return next;
 }
 
 /* Counts the siblings before a node: its index among its parent's children. */
@@ -317,6 +345,7 @@ layout_fragment_shape(
 	}
 	joins = layout_shape_joins(layout_letter_spacing(fragment->box->style), layout_stands_upright(fragment->box));
 	text_shape_begin(walk, system, &fragment->font, text, length, base, base + fragment->length, joins);
+	walk->beside = fragment->beside;
 	return base;
 }
 
@@ -373,7 +402,7 @@ caret_advance(
 				pen += layout_glyph_advance(tree->text, fragment->box, &fragment->font, 0x20U, &glyph) * 8;
 			continue;
 		}
-		if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0)
+		if (text_shaped_glyph(&walk, &shaped, &glyph) == 0)
 			pen += layout_glyph_advance(tree->text, fragment->box, &fragment->font, shaped.code_point, &glyph);
 		if (layout_word_separator(shaped.code_point))
 			pen += word;
@@ -492,6 +521,7 @@ caret_text_rect(
 	struct layout_rect *rect)
 {
 	const struct layout_box *text_box;
+	const struct layout_box *rest;
 	const struct layout_box *block;
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
@@ -506,6 +536,11 @@ caret_text_rect(
 	text_box = caret_box(tree, find, node);
 	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
 		return 0;
+
+	/* Past a floating first letter, the place is in the lines of the rest. */
+	rest = caret_letter_rest(text_box);
+	if (rest != NULL && offset > text_box->text_source + text_box->text_length)
+		text_box = rest;
 	block = caret_block_of(text_box);
 	if (block == NULL || block->vertical_inline)
 		return 0;
@@ -837,7 +872,39 @@ layout_text_rects_in(
 	size_t end_line)
 {
 	const struct layout_box *text_box;
-	const struct layout_box *block;
+	const struct layout_box *rest;
+	size_t count;
+
+	/* The text's lines. */
+	if (tree->root == NULL || node->type != DOM_TEXT || start >= end)
+		return 0;
+	text_box = caret_box(tree, find, node);
+	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
+		return 0;
+	count = caret_block_rects(tree, caret_block_of(text_box), node, start, end, rects, max, first_line, end_line);
+
+	/* A first letter that floats is in lines of its own: those of the rest follow. */
+	rest = caret_letter_rest(text_box);
+	if (rest != NULL)
+		count += caret_block_rects(tree, caret_block_of(rest), node, start, end, rects + count, max - count, first_line, end_line);
+
+	/* Succeeded: the rectangles of the lines. */
+	return count;
+}
+
+/* Lists the rectangles of a part of a text node's data on the lines of one block (none for NULL), as layout_text_rects_in does. */
+static size_t
+caret_block_rects(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct dom_node *node,
+	size_t start,
+	size_t end,
+	struct layout_rect *rects,
+	size_t max,
+	size_t first_line,
+	size_t end_line)
+{
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
 	struct layout_rect piece;
@@ -854,16 +921,12 @@ layout_text_rects_in(
 	size_t item;
 	int found;
 
+	/* The block whose lines hold the text. */
 	count = 0;
-	if (tree->root == NULL || node->type != DOM_TEXT || start >= end)
-		return 0;
-	text_box = caret_box(tree, find, node);
-	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
-		return 0;
-	block = caret_block_of(text_box);
-	if (block == NULL || block->vertical_inline)
+	if (block == NULL)
 		return 0;
 
+	/* Each line of the range. */
 	for (index = first_line; index < block->line_count && index < end_line && count < max; index++) {
 		line = &block->lines[index];
 		found = 0;
@@ -910,6 +973,10 @@ layout_text_rects_in(
 			caret_fragment_rect(block, line, fragment, from + pushed - pulled - fragment->hang, &piece);
 			piece.width = to - from;
 
+			/* A vertical line is measured lying down, across its band from the left: its ascent is toward the right, but in sideways-lr. */
+			if (block->vertical_inline == 1)
+				piece.y += line->height - 2 * (line->baseline + fragment->shift) + fragment->ascent - fragment->descent;
+
 			/* The union with the line's other parts. */
 			if (!found) {
 				line_rect = piece;
@@ -930,11 +997,35 @@ layout_text_rects_in(
 			line_rect.height = bottom - line_rect.y;
 		}
 		if (found) {
+			if (block->vertical_inline)
+				caret_stand_up(block, &line_rect);
 			rects[count] = line_rect;
 			count++;
 		}
 	}
 	return count;
+}
+
+/* Turns a rectangle of a vertical block's line, measured lying down from the content box's corner, to where it is drawn: down the line's band, or up it (sideways-lr). */
+static void
+caret_stand_up(
+	const struct layout_box *block,
+	struct layout_rect *rect)
+{
+	layout_unit left;
+	layout_unit top;
+	layout_unit along;
+	layout_unit length;
+
+	caret_origin(block, &left, &top);
+	along = rect->x - left;
+	length = rect->width;
+	if (block->vertical_inline == 2)
+		along = block->height - along - length;
+	rect->x = left + rect->y - top;
+	rect->y = top + along;
+	rect->width = rect->height;
+	rect->height = length;
 }
 
 /*
@@ -1326,7 +1417,7 @@ caret_pick_text(
 					advance = fragment->width;
 				else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 					advance += layout_glyph_advance(tree->text, fragment->box, &fragment->font, 0x20U, &glyph) * 8;
-			} else if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0) {
+			} else if (text_shaped_glyph(&walk, &shaped, &glyph) == 0) {
 				advance += layout_glyph_advance(tree->text, fragment->box, &fragment->font, shaped.code_point, &glyph);
 			}
 			if (layout_word_separator(shaped.code_point))

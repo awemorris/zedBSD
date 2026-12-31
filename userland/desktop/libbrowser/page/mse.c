@@ -9,10 +9,10 @@
  * The stores of Media Source Extensions (page/mse.h): a MediaSource's,
  * its SourceBuffers' track buffers, and the feed a media engine reads.
  *
- * An append gives its bytes to the push parser of fragmented MP4 (outside
- * the source's lock), collects the coded frames the parser calls back with
- * and then, under the lock, runs the coded frame processing of the segments
- * mode over them.  A track buffer is an array of frames in decode order.
+ * An append gives its bytes to the push parser of the buffer's container,
+ * fragmented MP4 or WebM (outside the source's lock), collects the coded
+ * frames the parser calls back with and then, under the lock, runs the
+ * coded frame processing of the segments mode over them.  A track buffer is an array of frames in decode order.
  * A frame is one allocation (its head and its bytes) that the feed hands
  * to the engine as a hold: a frame removed while it is held is freed at
  * its release.
@@ -30,6 +30,7 @@
 #include "page/mse.h"
 #include "userland/desktop/mediafile/fragments.h"
 #include "userland/desktop/mediafile/mediafile.h"
+#include "userland/desktop/mediafile/webm-stream.h"
 
 #include <errno.h>
 #include <math.h>
@@ -57,6 +58,9 @@
 /* The largest time kept in microseconds (an offset or a window beyond it is clamped), far below overflow. */
 #define MSE_US_LIMIT		(INT64_MAX / 4)
 
+/* How much an Opus decoder needs before the time it starts at to have converged (RFC 7845 4.6: 80 ms). */
+#define MSE_OPUS_PREROLL_US	((int64_t)80000)
+
 /* The frames' array of a track buffer first has room for this many. */
 #define MSE_FRAMES_FIRST	256U
 
@@ -71,6 +75,7 @@ struct mse_frame {
 	uint64_t serial;		/* order of insertion in its buffer, from 1 */
 	uint64_t generation;		/* the feed's generation of its init (the table's entry) */
 	unsigned kind;			/* MSE_KIND_*: taken when it was parsed */
+	int32_t delay_us;		/* its init's codec delay (at most 10 s), taken off the times the feed hands over */
 	int64_t shift_us;		/* its init's edit list shift, taken when it was parsed */
 	int64_t dts;			/* microseconds, after the shift and the offset */
 	int64_t pts;
@@ -78,6 +83,7 @@ struct mse_frame {
 	int key;
 	unsigned refs;			/* holds the feed gave out */
 	int removed;			/* out of its track buffer; freed at the last release */
+	int32_t preroll_us;		/* how much before a time the reading has to start (Opus), else 0 */
 	size_t size;
 	unsigned char bytes[];
 };
@@ -132,7 +138,8 @@ struct mse_generation {
  */
 struct mse_buffer {
 	struct mse_source *source;
-	struct media_fragments *parser;
+	struct media_fragments *mp4;	/* the parser of its container: one of mp4 and webm is not NULL */
+	struct media_webm_stream *webm;
 	size_t quota;
 	size_t bytes;
 	struct mse_track tracks[2];	/* [0] video, [1] audio */
@@ -151,6 +158,8 @@ struct mse_buffer {
 	unsigned first_audio_count;
 	unsigned slot[2];		/* each kind's index among the init's tracks */
 	int64_t shift_us[2];		/* of the latest init */
+	int64_t delay_us[2];		/* of the latest init */
+	int64_t preroll_us[2];		/* of the latest init's codecs */
 	uint64_t current_generation;	/* the feed's generation of the latest init */
 	uint64_t next_serial;
 };
@@ -196,6 +205,11 @@ struct mse_span {
 };
 
 static int64_t mse_us(double seconds);
+static int mse_parser_create(unsigned container, struct media_fragments **mp4, struct media_webm_stream **webm);
+static int mse_parser_append(struct mse_buffer *buffer, const unsigned char *bytes, size_t length, const struct media_fragments_callbacks *callbacks);
+static int mse_parser_in_segment(const struct mse_buffer *buffer);
+static void mse_parser_reset(struct mse_buffer *buffer);
+static void mse_parser_destroy(struct mse_buffer *buffer);
 static unsigned mse_kind_of(unsigned media_kind);
 static int mse_fits(const struct mse_buffer *buffer, size_t incoming);
 static int64_t mse_track_slack(const struct mse_track *track);
@@ -224,6 +238,7 @@ static int mse_feed_read(void *context, unsigned kind, struct media_packet *pack
 static void mse_feed_release(void *context, void *hold);
 static int mse_feed_seek(void *context, int64_t time_us, int64_t *start_us);
 static size_t mse_find_frame(const struct mse_track *track, int64_t time, int after);
+static size_t mse_preroll_start(const struct mse_track *track, size_t at, int64_t time);
 static int mse_compare_span(const void *a, const void *b);
 
 /*
@@ -327,8 +342,8 @@ mse_buffer_add(
 	if (made == NULL)
 		return ENOMEM;
 
-	/* Makes the parser of its byte stream. */
-	error = media_fragments_create(&made->parser);
+	/* Makes the parser of its byte stream: a buffer starts with fragmented MP4. */
+	error = mse_parser_create(MSE_CONTAINER_MP4, &made->mp4, &made->webm);
 	if (error != 0) {
 		free(made);
 		return error;
@@ -402,7 +417,7 @@ mse_buffer_remove(
 	wb_mutex_unlock(&source->lock);
 
 	/* Frees what it owns; nothing else reaches it now. */
-	media_fragments_destroy(buffer->parser);
+	mse_parser_destroy(buffer);
 	for (kind = 0; kind < MSE_KINDS; kind++) {
 		mse_track_free(buffer, &buffer->tracks[kind]);
 		wb_ranges_release(&buffer->tracks[kind].ranges);
@@ -539,7 +554,7 @@ mse_buffer_append(
 	callbacks.context = &parse;
 	callbacks.init = mse_parse_init;
 	callbacks.frame = mse_parse_frame;
-	parse_error = media_fragments_append(buffer->parser, bytes, length, &callbacks);
+	parse_error = mse_parser_append(buffer, bytes, length, &callbacks);
 
 	/* Runs the coded frame processing over the frames that were parsed, whatever the parse reported. */
 	process_error = 0;
@@ -568,7 +583,9 @@ mse_buffer_append(
 	/* Reports what the append did. */
 	if (any)
 		append->flags |= MSE_APPEND_FRAMES;
-	in_segment = media_fragments_in_segment(buffer->parser);
+
+	/* And whether the parser is within a media segment after it. */
+	in_segment = mse_parser_in_segment(buffer);
 	if (in_segment != 0)
 		append->flags |= MSE_APPEND_IN_SEGMENT;
 
@@ -608,7 +625,7 @@ mse_buffer_reset(
 	wb_mutex_unlock(&source->lock);
 
 	/* The parser. */
-	media_fragments_reset(buffer->parser);
+	mse_parser_reset(buffer);
 }
 
 /*
@@ -710,6 +727,57 @@ mse_buffer_change_type(
 
 	/* A media segment before the next initialization segment is the append error. */
 	buffer->pending_init = 1;
+}
+
+/*
+ * Chooses the container of the bytes appended from now on.
+ *
+ * A change makes the new parser before the old one goes, so that a failure
+ * leaves the buffer as it was; the frames stored stay, and the next segment
+ * has to be an initialization segment of the new container.
+ */
+int
+mse_buffer_set_container(
+	struct mse_buffer *buffer,
+	unsigned container)
+{
+	struct media_fragments *mp4;
+	struct media_webm_stream *webm;
+	unsigned current;
+	int error;
+
+	/* Refuses a missing buffer. */
+	if (buffer == NULL)
+		return EINVAL;
+
+	/* And a container there is none of. */
+	if (container != MSE_CONTAINER_MP4 && container != MSE_CONTAINER_WEBM)
+		return EINVAL;
+
+	/* The parser that serves now says the container. */
+	current = MSE_CONTAINER_MP4;
+	if (buffer->webm != NULL)
+		current = MSE_CONTAINER_WEBM;
+
+	/* The same container changes nothing. */
+	if (container == current)
+		return 0;
+
+	/* Makes the parser of the new container. */
+	error = mse_parser_create(container, &mp4, &webm);
+	if (error != 0)
+		return error;
+
+	/* Takes it in place of the old one. */
+	mse_parser_destroy(buffer);
+	buffer->mp4 = mp4;
+	buffer->webm = webm;
+
+	/* The track buffers forget their state between frames, and an initialization segment comes first. */
+	mse_buffer_change_type(buffer);
+
+	/* Succeeded: the bytes are read as the new container. */
+	return 0;
 }
 
 /*
@@ -1127,6 +1195,109 @@ mse_us(
 
 	/* The nearest microsecond. */
 	return (int64_t)llround(seconds * 1000000.0);
+}
+
+/*
+ * Makes the parser of a container (MSE_CONTAINER_*): one of *mp4 and *webm
+ * is it, the other NULL.  Returns 0, or ENOMEM (both NULL).
+ */
+static int
+mse_parser_create(
+	unsigned container,
+	struct media_fragments **mp4,
+	struct media_webm_stream **webm)
+{
+	int error;
+
+	/* None before it is made. */
+	*mp4 = NULL;
+	*webm = NULL;
+
+	/* The parser of the container asked. */
+	if (container == MSE_CONTAINER_WEBM)
+		error = media_webm_stream_create(webm);
+	else
+		error = media_fragments_create(mp4);
+
+	/* Reports a parser that could not be made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the parser is made. */
+	return 0;
+}
+
+/*
+ * Appends bytes to a buffer's parser.
+ */
+static int
+mse_parser_append(
+	struct mse_buffer *buffer,
+	const unsigned char *bytes,
+	size_t length,
+	const struct media_fragments_callbacks *callbacks)
+{
+	int error;
+
+	/* The parser of the buffer's container. */
+	if (buffer->webm != NULL)
+		error = media_webm_stream_append(buffer->webm, bytes, length, callbacks);
+	else
+		error = media_fragments_append(buffer->mp4, bytes, length, callbacks);
+
+	/* Reports what the parser refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bytes are parsed. */
+	return 0;
+}
+
+/*
+ * Tells whether a buffer's parser is within a media segment.
+ */
+static int
+mse_parser_in_segment(
+	const struct mse_buffer *buffer)
+{
+	int within;
+
+	/* The parser of the buffer's container. */
+	if (buffer->webm != NULL)
+		within = media_webm_stream_in_segment(buffer->webm);
+	else
+		within = media_fragments_in_segment(buffer->mp4);
+
+	/* Whether it is. */
+	return within;
+}
+
+/*
+ * Resets a buffer's parser.
+ */
+static void
+mse_parser_reset(
+	struct mse_buffer *buffer)
+{
+	/* The parser of the buffer's container. */
+	if (buffer->webm != NULL)
+		media_webm_stream_reset(buffer->webm);
+	else
+		media_fragments_reset(buffer->mp4);
+}
+
+/*
+ * Frees a buffer's parser.
+ */
+static void
+mse_parser_destroy(
+	struct mse_buffer *buffer)
+{
+	/* Either of the two, the one not made being nothing to destroy. */
+	media_webm_stream_destroy(buffer->webm);
+	media_fragments_destroy(buffer->mp4);
+	buffer->webm = NULL;
+	buffer->mp4 = NULL;
 }
 
 /*
@@ -1771,7 +1942,7 @@ mse_parse_init(
 			return EINVAL;
 	}
 
-	/* Only H.264 pictures and AAC sound are served. */
+	/* The codecs served are the container's: H.264 and AAC in fragmented MP4, Opus sound alone in WebM. */
 	chosen[MSE_KIND_VIDEO] = NULL;
 	chosen[MSE_KIND_AUDIO] = NULL;
 	for (kind = 0; kind < MSE_KINDS; kind++) {
@@ -1780,10 +1951,23 @@ mse_parse_init(
 			continue;
 		chosen[kind] = &init->tracks[slot[kind]].info;
 	}
-	if (has[MSE_KIND_VIDEO] && chosen[MSE_KIND_VIDEO]->codec != MEDIA_CODEC_H264)
-		return ENOTSUP;
-	if (has[MSE_KIND_AUDIO] && chosen[MSE_KIND_AUDIO]->codec != MEDIA_CODEC_AAC)
-		return ENOTSUP;
+
+	/* The codecs the parser's container takes: WebM has no pictures here. */
+	if (buffer->webm != NULL) {
+		if (has[MSE_KIND_VIDEO])
+			return ENOTSUP;
+
+		/* The sound has to be Opus. */
+		if (has[MSE_KIND_AUDIO] && chosen[MSE_KIND_AUDIO]->codec != MEDIA_CODEC_OPUS)
+			return ENOTSUP;
+	} else {
+		if (has[MSE_KIND_VIDEO] && chosen[MSE_KIND_VIDEO]->codec != MEDIA_CODEC_H264)
+			return ENOTSUP;
+
+		/* The sound has to be AAC. */
+		if (has[MSE_KIND_AUDIO] && chosen[MSE_KIND_AUDIO]->codec != MEDIA_CODEC_AAC)
+			return ENOTSUP;
+	}
 
 	/* The length the segment says (a movie of no length is of unknown length). */
 	if (init->duration_us == 0)
@@ -1806,12 +1990,21 @@ mse_parse_init(
 
 	wb_mutex_unlock(&source->lock);
 
-	/* The parse side's state: the generation the next frames carry and the shift each kind's frames get. */
+	/* The parse side's state: the generation the next frames carry and the times each kind's frames get. */
 	buffer->current_generation = generation;
 	for (kind = 0; kind < MSE_KINDS; kind++) {
 		buffer->slot[kind] = slot[kind];
-		if (has[kind])
-			buffer->shift_us[kind] = init->tracks[slot[kind]].shift_us;
+		if (!has[kind])
+			continue;
+
+		/* The times its frames get. */
+		buffer->shift_us[kind] = init->tracks[slot[kind]].shift_us;
+		buffer->delay_us[kind] = init->tracks[slot[kind]].delay_us;
+		buffer->preroll_us[kind] = 0;
+
+		/* Opus needs a run-up after a jump. */
+		if (chosen[kind]->codec == MEDIA_CODEC_OPUS)
+			buffer->preroll_us[kind] = MSE_OPUS_PREROLL_US;
 	}
 
 	/* The first segment fixes the kinds the buffer has. */
@@ -1842,8 +2035,8 @@ mse_parse_init(
 }
 
 /*
- * The parser's callback for a coded frame: copies it with the shift and
- * the generation of the initialization segment it follows, and keeps it
+ * The parser's callback for a coded frame: copies it with the times'
+ * corrections and the generation of the initialization segment it follows, and keeps it
  * for the coded frame processing.  A track other than the first of each
  * kind is dropped.
  */
@@ -1893,6 +2086,8 @@ mse_parse_frame(
 	memset(copy, 0, sizeof(*copy));
 	copy->kind = kind;
 	copy->shift_us = buffer->shift_us[kind];
+	copy->delay_us = (int32_t)buffer->delay_us[kind];
+	copy->preroll_us = (int32_t)buffer->preroll_us[kind];
 	copy->generation = buffer->current_generation;
 	copy->dts = frame->dts_us;
 	copy->pts = frame->pts_us;
@@ -1957,6 +2152,8 @@ mse_tracks_equal(
 	if (a->colour_matrix != b->colour_matrix || a->colour_present != b->colour_present)
 		return 0;
 	if (a->full_range != b->full_range || a->decode_order_times != b->decode_order_times)
+		return 0;
+	if (a->turn != b->turn)
 		return 0;
 
 	/* The tracks are the same. */
@@ -2511,10 +2708,10 @@ mse_feed_read(
 		return error;
 	}
 
-	/* Gives the frame, holding it for the engine, and remembers it as the last one read. */
+	/* Gives the frame, holding it for the engine, and remembers it as the last one read (by the container's time). */
 	frame = track->frames[candidate];
-	packet->pts_us = frame->pts;
-	packet->dts_us = frame->dts;
+	packet->pts_us = frame->pts - frame->delay_us;
+	packet->dts_us = frame->dts - frame->delay_us;
 	packet->keyframe = frame->key;
 	packet->data = frame->bytes;
 	packet->size = frame->size;
@@ -2605,10 +2802,60 @@ mse_find_frame(
 }
 
 /*
+ * Moves back from the frame at, found for a time, to where a decoder that
+ * needs a run-up before the time (the frame's preroll_us) can start: while
+ * the frame begins later than the run-up before the time, the frame before
+ * it is taken when it joins it (no gap beyond the slack) and has the same
+ * generation.  Returns the index of the frame to start at (at itself for a
+ * frame that needs none).
+ */
+static size_t
+mse_preroll_start(
+	const struct mse_track *track,
+	size_t at,
+	int64_t time)
+{
+	const struct mse_frame *frame;
+	const struct mse_frame *before;
+	int64_t preroll;
+	int64_t slack;
+	int64_t gap;
+
+	/* A frame that needs no run-up is where to start. */
+	preroll = track->frames[at]->preroll_us;
+	if (preroll <= 0)
+		return at;
+
+	/* Back over the frames that join, until one starts early enough. */
+	slack = mse_track_slack(track);
+	while (at > 0U) {
+		frame = track->frames[at];
+		if (frame->pts <= time - preroll)
+			break;
+
+		/* The frame before has to join without a gap. */
+		before = track->frames[at - 1U];
+		gap = frame->pts - (before->pts + before->duration);
+		if (gap > slack)
+			break;
+
+		/* A frame of another generation is not joined. */
+		if (before->generation != frame->generation)
+			break;
+
+		/* Takes the frame before. */
+		at--;
+	}
+
+	/* The frame to start at. */
+	return at;
+}
+
+/*
  * The feed's seek call: moves the reading of each kind to the time asked
  * (the video to the key frame at or before it, the sound to the frame
- * that holds it) and gives the video's key frame's time.  Both kinds are
- * checked before either moves.
+ * that holds it, or for Opus to the run-up before it) and gives the video's
+ * key frame's time.  Both kinds are checked before either moves.
  */
 static int
 mse_feed_seek(
@@ -2713,7 +2960,7 @@ mse_feed_seek(
 		start = track->frames[at]->pts;
 	}
 
-	/* The sound's frame that holds its time (not the video's key frame's time). */
+	/* The sound's frame that holds its time (not the video's key frame's time), from a run-up before it where it needs one. */
 	index[MSE_KIND_AUDIO] = 0;
 	buffer = source->feed_buffers[MSE_KIND_AUDIO];
 	if (buffer != NULL) {
@@ -2723,6 +2970,9 @@ mse_feed_seek(
 			wb_mutex_unlock(&source->lock);
 			return EAGAIN;
 		}
+
+		/* Back to where the sound's decoder can start. */
+		at = mse_preroll_start(track, at, target[MSE_KIND_AUDIO]);
 		index[MSE_KIND_AUDIO] = at;
 		if (source->feed_buffers[MSE_KIND_VIDEO] == NULL)
 			start = track->frames[at]->pts;

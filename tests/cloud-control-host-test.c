@@ -1,0 +1,978 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the windows ask of the cloudsync daemon over its control socket, with
+ * the daemon, the fake kernel, accountd-fake and the fake OneDrive of
+ * tests/cloud-daemon-driver.c: the rows and their pages, the marks of a
+ * folder, the service's trash, downloading, freeing and trying again.
+ *
+ * tests/cloud-control-host-test.sh starts it.
+ */
+
+#include "userland/desktop/libonline/control.h"
+#include "userland/desktop/libonline/json.h"
+#include "userland/desktop/mediastorage/json.h"
+
+#include "tests/cloud-daemon-driver.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define OP_FILES	(OL_OP_KIND_BASE + 0U)
+#define OP_MARKS	(OL_OP_KIND_BASE + 1U)
+#define OP_TRASH	(OL_OP_KIND_BASE + 3U)
+#define OP_DOWNLOAD	(OL_OP_KIND_BASE + 6U)
+#define OP_FREE		(OL_OP_KIND_BASE + 7U)
+#define OP_AGAIN	(OL_OP_KIND_BASE + 8U)
+
+#define ACCOUNT_LINE	ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n"
+#define OP_LIMIT_MS	200
+
+/* A daemon mounted over a seeded OneDrive, and the watch on it. */
+struct stage {
+	struct place place;
+	struct child child;
+	struct ol_watch *watch;
+	pid_t accountd;
+};
+
+static int wanted(const char *only, const char *name);
+static void begin(struct stage *stage);
+static void finish(struct stage *stage);
+static void plan(const char *rules);
+static struct mj_value *files(struct stage *stage, const char *section, const char *after);
+static struct mj_value *wait_files(struct stage *stage, const char *section, int count);
+static int row_count(struct mj_value *answer);
+static struct mj_value *row_at(struct mj_value *answer, int index);
+static struct mj_value *row_named(struct mj_value *answer, const char *name);
+static const char *text_of(struct mj_value *row, const char *key);
+static int64_t number_of(struct mj_value *row, const char *key);
+static int can_retry(struct mj_value *row);
+static int path_op(struct stage *stage, unsigned op, const char *name, struct mj_value **answer);
+static int trash(struct stage *stage, const char *names[], int count, char *done, size_t room, int *errors);
+static int again(struct stage *stage, const char *key);
+static int list_has(struct mj_value *answer, const char *list, const char *name);
+static int data_holds(const char *name);
+static void write_file(struct stage *stage, const char *name, const char *text);
+static int wait_row_gone(struct stage *stage, const char *section, const char *name);
+static void test_rows(void);
+static void test_pages(void);
+static void test_marks(void);
+static void test_trash(void);
+static void test_again(void);
+static void check_progress(struct stage *stage);
+static void test_quick(void);
+static void test_ending(void);
+
+/* Runs the daemon when told so, else the whole test. */
+int
+main(
+	int argc,
+	char **argv)
+{
+	const char *only;
+	int differs;
+
+	differs = argc == 2 ? strcmp(argv[1], "--daemon") : 1;
+	if (differs == 0) {
+		daemon_script();
+		return cloudsync_main(1, argv);
+	}
+	if (argc != 8) {
+		fprintf(stderr, "usage: %s ACCT_FAKE HOMES CA GRAPH_PORT GRAPH_CTRL GOOGLE_PORT GOOGLE_CTRL\n", argv[0]);
+		return 2;
+	}
+	self_path = argv[0];
+	fake_acct_path = argv[1];
+	homes_path = argv[2];
+	ca_path = argv[3];
+	graph_port = (unsigned)atoi(argv[4]);
+	graph_ctrl = (unsigned)atoi(argv[5]);
+	google_port = (unsigned)atoi(argv[6]);
+	google_ctrl = (unsigned)atoi(argv[7]);
+	(void)signal(SIGPIPE, SIG_IGN);
+	(void)setvbuf(stdout, NULL, _IOLBF, 0);
+
+	/* One scenario alone when CLOUD_RUN_ONLY names it. */
+	only = getenv("CLOUD_RUN_ONLY");
+	if (wanted(only, "rows"))
+		test_rows();
+	if (wanted(only, "pages"))
+		test_pages();
+	if (wanted(only, "marks"))
+		test_marks();
+	if (wanted(only, "trash"))
+		test_trash();
+	if (wanted(only, "again"))
+		test_again();
+	if (wanted(only, "quick"))
+		test_quick();
+	if (wanted(only, "ending"))
+		test_ending();
+
+	if (failures != 0) {
+		printf("cloud-control-test: FAIL (%d)\n", failures);
+		return 1;
+	}
+	printf("cloud-control-test: PASS\n");
+	return 0;
+}
+
+/* 1 when a scenario is to run: all of them, or the one named. */
+static int
+wanted(
+	const char *only,
+	const char *name)
+{
+	return only == NULL || only[0] == '\0' || strcmp(only, name) == 0;
+}
+
+/* A daemon with one OneDrive account, mounted. */
+static void
+begin(
+	struct stage *stage)
+{
+	seed_graph();
+	make_place(&stage->place, "OneDrive", ACCOUNT_LINE);
+	stage->accountd = start_accountd(&stage->place);
+	start_daemon(&stage->child, &stage->place, NULL);
+	stage->watch = open_watch(&stage->place);
+	wait_mounted(&stage->child, stage->place.mount);
+	expect_cat(&stage->child, stage->place.mount, "zq-a.txt", "alpha");
+}
+
+/* Ends the daemon and accountd of a stage. */
+static void
+finish(
+	struct stage *stage)
+{
+	ol_watch_close(stage->watch);
+	stop_daemon(&stage->child);
+	(void)kill(stage->accountd, SIGTERM);
+	(void)waitpid(stage->accountd, NULL, 0);
+	plan("");
+}
+
+/* Sets the fake OneDrive's rules: a list of rule objects, or "" for none. */
+static void
+plan(
+	const char *rules)
+{
+	char body[4096];
+
+	(void)snprintf(body, sizeof(body), "{\"rules\":[%s]}", rules);
+	ctrl_post(graph_ctrl, "/plan", body);
+}
+
+/* The FILES answer of a section, after a key or from the top; the caller frees it. */
+static struct mj_value *
+files(
+	struct stage *stage,
+	const char *section,
+	const char *after)
+{
+	struct mj_value *root;
+	char request[256];
+	char *answer;
+	int error;
+
+	(void)snprintf(request, sizeof(request), "{\"section\":\"%s\",\"after\":\"%s\"}", section, after != NULL ? after : "");
+	answer = NULL;
+	error = control(stage->watch, OP_FILES, request, &answer);
+	CHECK(error == 0);
+	root = NULL;
+	if (answer != NULL)
+		(void)ol_json_parse(answer, strlen(answer), &root);
+	free(answer);
+	return root;
+}
+
+/* FILES once the section holds count rows, or the last one after 100 s (a failing download takes some). */
+static struct mj_value *
+wait_files(
+	struct stage *stage,
+	const char *section,
+	int count)
+{
+	struct mj_value *answer;
+	int64_t deadline;
+	int64_t total;
+
+	deadline = mono_ms() + 100000;
+	for (;;) {
+		answer = files(stage, section, NULL);
+		total = number_of(answer, "total");
+		if (total == count || mono_ms() >= deadline)
+			break;
+		mj_free(answer);
+		sleep_ms(100);
+	}
+	if (total != count)
+		printf("%s rows: %lld, wanted %d\n", section, (long long)total, count);
+	CHECK(total == count);
+	return answer;
+}
+
+/* How many rows an answer holds. */
+static int
+row_count(
+	struct mj_value *answer)
+{
+	struct mj_value *list;
+	struct mj_value *row;
+	int count;
+
+	list = ol_json_array(answer, "files");
+	count = 0;
+	for (row = list != NULL ? list->child : NULL; row != NULL; row = row->next)
+		count++;
+	return count;
+}
+
+/* A row by its place in the answer. */
+static struct mj_value *
+row_at(
+	struct mj_value *answer,
+	int index)
+{
+	struct mj_value *list;
+	struct mj_value *row;
+
+	list = ol_json_array(answer, "files");
+	for (row = list != NULL ? list->child : NULL; row != NULL && index > 0; row = row->next)
+		index--;
+	return row;
+}
+
+/* The row of a name, or NULL. */
+static struct mj_value *
+row_named(
+	struct mj_value *answer,
+	const char *name)
+{
+	struct mj_value *list;
+	struct mj_value *row;
+	const char *found;
+	int differs;
+
+	list = ol_json_array(answer, "files");
+	for (row = list != NULL ? list->child : NULL; row != NULL; row = row->next) {
+		found = text_of(row, "name");
+		differs = strcmp(found, name);
+		if (differs == 0)
+			return row;
+	}
+	return NULL;
+}
+
+/* A row's text, "" when it has none. */
+static const char *
+text_of(
+	struct mj_value *row,
+	const char *key)
+{
+	const char *text;
+
+	text = row != NULL ? ol_json_text(row, key) : NULL;
+	return text != NULL ? text : "";
+}
+
+/* A row's number, -1 when it has none. */
+static int64_t
+number_of(
+	struct mj_value *row,
+	const char *key)
+{
+	int64_t number;
+
+	number = -1;
+	if (row != NULL)
+		(void)ol_json_integer(row, key, &number);
+	return number;
+}
+
+/* 1 when the row may be tried again. */
+static int
+can_retry(
+	struct mj_value *row)
+{
+	struct mj_value *can;
+
+	can = row != NULL ? ol_json_array(row, "can") : NULL;
+	if (can == NULL || can->child == NULL || can->child->text == NULL)
+		return 0;
+	return strcmp(can->child->text, "retry") == 0;
+}
+
+/* One operation on a path under the mount ("" the top); its error. */
+static int
+path_op(
+	struct stage *stage,
+	unsigned op,
+	const char *name,
+	struct mj_value **answer)
+{
+	char request[600];
+	char *text;
+	int error;
+
+	(void)snprintf(request, sizeof(request), "{\"path\":\"%s%s%s\"}", stage->place.mount, name[0] != '\0' ? "/" : "", name);
+	text = NULL;
+	error = control(stage->watch, op, request, &text);
+	if (answer != NULL) {
+		*answer = NULL;
+		if (text != NULL)
+			(void)ol_json_parse(text, strlen(text), answer);
+	}
+	free(text);
+	return error;
+}
+
+/*
+ * TRASH of paths: a name under the mount, "" the top, or a whole path.  done
+ * gets the names taken, comma separated; errors one per name, 0 when taken.
+ */
+static int
+trash(
+	struct stage *stage,
+	const char *names[],
+	int count,
+	char *done,
+	size_t room,
+	int *errors)
+{
+	char request[4096];
+	char path[600];
+	struct mj_value *root;
+	struct mj_value *list;
+	struct mj_value *item;
+	const char *found;
+	char *text;
+	size_t used;
+	int error;
+	int i;
+
+	used = (size_t)snprintf(request, sizeof(request), "{\"paths\":[");
+	for (i = 0; i < count; i++) {
+		if (names[i][0] == '/')
+			(void)snprintf(path, sizeof(path), "%s", names[i]);
+		else
+			(void)snprintf(path, sizeof(path), "%s%s%s", stage->place.mount, names[i][0] != '\0' ? "/" : "", names[i]);
+		used += (size_t)snprintf(request + used, sizeof(request) - used, "%s\"%s\"", i != 0 ? "," : "", path);
+	}
+	(void)snprintf(request + used, sizeof(request) - used, "]}");
+	text = NULL;
+	error = control(stage->watch, OP_TRASH, request, &text);
+	root = NULL;
+	if (text != NULL)
+		(void)ol_json_parse(text, strlen(text), &root);
+	free(text);
+
+	/* Which went, and why the others did not. */
+	used = 0U;
+	done[0] = '\0';
+	for (i = 0; i < count; i++)
+		errors[i] = 0;
+	list = root != NULL ? ol_json_array(root, "done") : NULL;
+	for (item = list != NULL ? list->child : NULL; item != NULL; item = item->next) {
+		found = strrchr(item->text != NULL ? item->text : "", '/');
+		used += (size_t)snprintf(done + used, room - used, "%s%s", used != 0U ? "," : "", found != NULL ? found + 1 : "");
+	}
+	list = root != NULL ? ol_json_array(root, "refused") : NULL;
+	for (item = list != NULL ? list->child : NULL; item != NULL; item = item->next) {
+		found = text_of(item, "path");
+		for (i = 0; i < count; i++) {
+			if (names[i][0] == '/')
+				(void)snprintf(path, sizeof(path), "%s", names[i]);
+			else
+				(void)snprintf(path, sizeof(path), "%s%s%s", stage->place.mount, names[i][0] != '\0' ? "/" : "", names[i]);
+			if (strcmp(path, found) == 0)
+				errors[i] = (int)number_of(item, "error");
+		}
+	}
+	mj_free(root);
+	return error;
+}
+
+/* AGAIN of one row, or of every row with NULL. */
+static int
+again(
+	struct stage *stage,
+	const char *key)
+{
+	char request[256];
+
+	if (key != NULL)
+		(void)snprintf(request, sizeof(request), "{\"account\":\"" ID_A "\",\"key\":\"%s\"}", key);
+	else
+		(void)snprintf(request, sizeof(request), "{\"account\":\"" ID_A "\"}");
+	return control(stage->watch, OP_AGAIN, request, NULL);
+}
+
+/* 1 when a list of names in a MARKS answer holds one. */
+static int
+list_has(
+	struct mj_value *answer,
+	const char *list,
+	const char *name)
+{
+	struct mj_value *array;
+	struct mj_value *item;
+
+	array = answer != NULL ? ol_json_array(answer, list) : NULL;
+	for (item = array != NULL ? array->child : NULL; item != NULL; item = item->next) {
+		if (item->text != NULL && strcmp(item->text, name) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* 1 when the service still has a thing of the name, in its trash or not. */
+static int
+data_holds(
+	const char *name)
+{
+	struct mj_value *root;
+	struct mj_value *items;
+	struct mj_value *item;
+	const char *found;
+	char *text;
+	int holds;
+
+	text = ctrl_http(graph_ctrl, "GET", "/data", NULL);
+	root = NULL;
+	if (text != NULL)
+		(void)ol_json_parse(text, strlen(text), &root);
+	free(text);
+	items = root != NULL ? ol_json_object(root, "items") : NULL;
+	holds = 0;
+	for (item = items != NULL ? items->child : NULL; item != NULL; item = item->next) {
+		found = ol_json_text(item, "name");
+		if (found != NULL && strcmp(found, name) == 0)
+			holds = 1;
+	}
+	mj_free(root);
+	return holds;
+}
+
+/* A program writes a file under the mount and closes it. */
+static void
+write_file(
+	struct stage *stage,
+	const char *name,
+	const char *text)
+{
+	CHECK(command(&stage->child, NULL, 0U, "write\t%s\t%s\t%s", stage->place.mount, name, text) == 0);
+}
+
+/* 1 once a section has no row of the name, within 40 s. */
+static int
+wait_row_gone(
+	struct stage *stage,
+	const char *section,
+	const char *name)
+{
+	struct mj_value *answer;
+	struct mj_value *row;
+	int64_t deadline;
+
+	deadline = mono_ms() + 40000;
+	for (;;) {
+		answer = files(stage, section, NULL);
+		row = row_named(answer, name);
+		mj_free(answer);
+		if (row == NULL)
+			return 1;
+		if (mono_ms() >= deadline)
+			return 0;
+		sleep_ms(100);
+	}
+}
+
+/*
+ * A name the service refuses, no permission, a full service and a download
+ * that fails three times each show as a row with its key, word and what may
+ * be done.
+ */
+static void
+test_rows(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *row;
+
+	printf("== test_rows\n");
+	begin(&stage);
+	plan("{\"method\":\"POST\",\"path\":\"zq-denied\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}},"
+	     "{\"method\":\"POST\",\"path\":\"zq-full\",\"count\":null,\"do\":{\"status\":507,\"reason\":\"quotaLimitReached\"}},"
+	     "{\"method\":\"GET\",\"path\":\"^/dl/F2$\",\"count\":null,\"do\":{\"status\":500}}");
+
+	write_file(&stage, "zq-denied.txt", "one");
+	mj_free(wait_files(&stage, "failed", 1));
+	write_file(&stage, "zq-bad:name.txt", "two");
+	mj_free(wait_files(&stage, "failed", 2));
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-b.txt", NULL) == 0);
+	mj_free(wait_files(&stage, "failed", 3));
+	write_file(&stage, "zq-full.txt", "three");
+	answer = wait_files(&stage, "failed", 4);
+	CHECK(row_count(answer) == 4);
+
+	row = row_named(answer, "zq-denied.txt");
+	CHECK(strncmp(text_of(row, "key"), "q:", 2U) == 0);
+	CHECK(strcmp(text_of(row, "word"), "read_only") == 0);
+	CHECK(can_retry(row));
+	CHECK(number_of(row, "up") == 1 && number_of(row, "size") == 3);
+	CHECK(strcmp(text_of(row, "account"), ID_A) == 0);
+	CHECK(strcmp(text_of(row, "folder"), stage.place.mount) == 0);
+	row = row_named(answer, "zq-bad:name.txt");
+	CHECK(strncmp(text_of(row, "key"), "q:", 2U) == 0);
+	CHECK(strcmp(text_of(row, "word"), "name") == 0);
+	CHECK(can_retry(row));
+	row = row_named(answer, "zq-full.txt");
+	CHECK(strncmp(text_of(row, "key"), "q:", 2U) == 0);
+	CHECK(strcmp(text_of(row, "word"), "full") == 0);
+	CHECK(can_retry(row));
+	row = row_named(answer, "zq-b.txt");
+	CHECK(strncmp(text_of(row, "key"), "f:", 2U) == 0);
+	CHECK(strcmp(text_of(row, "word"), "failing") == 0);
+	CHECK(can_retry(row));
+	CHECK(number_of(row, "old") > 0);
+
+	/* Changes first, newest first, then the download. */
+	CHECK(strcmp(text_of(row_at(answer, 0), "name"), "zq-full.txt") == 0);
+	CHECK(strcmp(text_of(row_at(answer, 3), "name"), "zq-b.txt") == 0);
+	mj_free(answer);
+	finish(&stage);
+}
+
+/*
+ * A page of 32, its last row and the next one going before the next page: no
+ * row twice and none missed.  50 files in a folder that cannot be made are one
+ * row.
+ */
+static void
+test_pages(void)
+{
+	struct stage stage;
+	struct mj_value *first;
+	struct mj_value *second;
+	struct mj_value *row;
+	char name[64];
+	char after[64];
+	char last[64];
+	char next[64];
+	int seen[41];
+	int number;
+	int i;
+
+	printf("== test_pages\n");
+	begin(&stage);
+	plan("{\"method\":\"POST\",\"path\":\"zq-p\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}");
+	for (i = 1; i <= 40; i++) {
+		(void)snprintf(name, sizeof(name), "zq-p%02d.txt", i);
+		write_file(&stage, name, "page");
+	}
+	first = wait_files(&stage, "failed", 40);
+	CHECK(row_count(first) == 32);
+	CHECK(number_of(first, "more") == 1);
+	memset(seen, 0, sizeof(seen));
+	for (i = 0; i < 32; i++) {
+		number = 0;
+		(void)sscanf(text_of(row_at(first, i), "name"), "zq-p%d", &number);
+		CHECK(number >= 1 && number <= 40 && seen[number] == 0);
+		if (number >= 1 && number <= 40)
+			seen[number] = 1;
+	}
+
+	/* The 32nd row and the one after it go: the rows are newest first. */
+	row = row_at(first, 31);
+	(void)snprintf(after, sizeof(after), "%s", text_of(row, "key"));
+	(void)snprintf(last, sizeof(last), "%s", text_of(row, "name"));
+	number = 0;
+	(void)sscanf(last, "zq-p%d", &number);
+	(void)snprintf(next, sizeof(next), "zq-p%02d.txt", number - 1);
+	CHECK(command(&stage.child, NULL, 0U, "rm\t%s\t%s", stage.place.mount, last) == 0);
+	CHECK(command(&stage.child, NULL, 0U, "rm\t%s\t%s", stage.place.mount, next) == 0);
+	mj_free(wait_files(&stage, "failed", 38));
+	second = files(&stage, "failed", after);
+	CHECK(row_count(second) == 7);
+	CHECK(number_of(second, "more") == 0);
+	for (i = 0; i < row_count(second); i++) {
+		number = 0;
+		(void)sscanf(text_of(row_at(second, i), "name"), "zq-p%d", &number);
+		CHECK(number >= 1 && number <= 40 && seen[number] == 0);
+		if (number >= 1 && number <= 40)
+			seen[number] = 1;
+	}
+	number = 0;
+	for (i = 1; i <= 40; i++)
+		number += seen[i];
+	CHECK(number == 39);
+	mj_free(first);
+	mj_free(second);
+	finish(&stage);
+
+	/* A folder that cannot be made stands for what is inside it. */
+	begin(&stage);
+	plan("{\"method\":\"POST\",\"path\":\"/children$\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}");
+	CHECK(command(&stage.child, NULL, 0U, "mkdir\t%s\tzq-folder", stage.place.mount) == 0);
+	mj_free(wait_files(&stage, "failed", 1));
+	for (i = 1; i <= 50; i++) {
+		(void)snprintf(name, sizeof(name), "zq-folder/zq-in%02d.txt", i);
+		write_file(&stage, name, "in");
+	}
+	sleep_ms(6000);
+	first = wait_files(&stage, "failed", 1);
+	row = row_at(first, 0);
+	CHECK(strcmp(text_of(row, "name"), "zq-folder") == 0);
+	CHECK(number_of(row, "count") == 50);
+	CHECK(number_of(row, "dir") == 1);
+	mj_free(first);
+	first = files(&stage, "moving", NULL);
+	CHECK(row_count(first) == 0);
+	mj_free(first);
+	finish(&stage);
+}
+
+/*
+ * MARKS names a folder's children that are on their way or failed, and a
+ * folder with a failed thing inside; another folder's things are not named.
+ */
+static void
+test_marks(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+
+	printf("== test_marks\n");
+	begin(&stage);
+	plan("{\"method\":\"POST\",\"path\":\"zq-m-fail\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}},"
+	     "{\"method\":\"POST\",\"path\":\"zq-m-wait\",\"count\":null,\"do\":{\"delay_ms\":15000}}");
+	CHECK(command(&stage.child, NULL, 0U, "mkdir\t%s\tzq-box", stage.place.mount) == 0);
+	write_file(&stage, "zq-box/zq-m-fail2.txt", "inner");
+	write_file(&stage, "zq-m-fail1.txt", "outer");
+	mj_free(wait_files(&stage, "failed", 2));
+	write_file(&stage, "zq-m-wait.txt", "slow");
+
+	CHECK(path_op(&stage, OP_MARKS, "", &answer) == 0);
+	CHECK(list_has(answer, "failed", "zq-m-fail1.txt"));
+	CHECK(list_has(answer, "failed", "zq-box"));
+	CHECK(list_has(answer, "moving", "zq-m-wait.txt"));
+	CHECK(!list_has(answer, "moving", "zq-box"));
+	CHECK(!list_has(answer, "failed", "zq-sub") && !list_has(answer, "moving", "zq-sub"));
+	CHECK(!list_has(answer, "failed", "zq-a.txt") && !list_has(answer, "moving", "zq-a.txt"));
+	mj_free(answer);
+	CHECK(path_op(&stage, OP_MARKS, "zq-box", &answer) == 0);
+	CHECK(list_has(answer, "failed", "zq-m-fail2.txt"));
+	CHECK(!list_has(answer, "failed", "zq-m-fail1.txt"));
+	mj_free(answer);
+	CHECK(path_op(&stage, OP_MARKS, "zq-sub", &answer) == 0);
+	CHECK(!list_has(answer, "failed", "zq-m-fail1.txt") && !list_has(answer, "moving", "zq-m-wait.txt"));
+	mj_free(answer);
+	CHECK(path_op(&stage, OP_MARKS, "zq-none", NULL) == ENOENT);
+	finish(&stage);
+}
+
+/*
+ * TRASH moves a file and a folder to the service's trash and refuses the top,
+ * a path outside, a shortcut, a folder with something only here and a file a
+ * program writes.
+ */
+static void
+test_trash(void)
+{
+	static const char *names[] = { "zq-a.txt", "zq-sub", "", "/zq-outside", "zq-link.url" };
+	static const char *waiting[] = { "zq-p" };
+	static const char *written_file[] = { "zq-b.txt" };
+	struct stage stage;
+	char done[256];
+	int errors[5];
+
+	printf("== test_trash\n");
+	begin(&stage);
+	ctrl_post(graph_ctrl, "/change", "{\"op\":\"remote_item\",\"id\":\"S1\",\"parent\":\"R1\",\"name\":\"zq-link\","
+		  "\"remoteItem\":{\"id\":\"X1\",\"name\":\"zq-link\",\"folder\":{\"childCount\":0},\"parentReference\":{\"driveId\":\"other\"}}}");
+	mj_free(wait_files(&stage, "failed", 0));
+	CHECK(command(&stage.child, NULL, 0U, "wait\t%s", stage.place.mount) == 0);
+	CHECK(control(stage.watch, OL_OP_SYNC, "{}", NULL) == 0);
+	sleep_ms(3000);
+	expect_cat(&stage.child, stage.place.mount, "zq-sub/zq-c.txt", "charlie");
+
+	CHECK(trash(&stage, names, 5, done, sizeof(done), errors) == 0);
+	CHECK(strcmp(done, "zq-a.txt,zq-sub") == 0);
+	CHECK(errors[2] == EINVAL);
+	CHECK(errors[3] == EINVAL);
+	CHECK(errors[4] == EPERM);
+	CHECK(wait_server_gone(graph_ctrl, 0, "zq-a.txt", 20000) == 1);
+	CHECK(wait_server_gone(graph_ctrl, 0, "zq-sub", 20000) == 1);
+	CHECK(data_holds("zq-a.txt") && data_holds("zq-sub"));
+
+	/* A folder with a file not at the service yet. */
+	CHECK(command(&stage.child, NULL, 0U, "mkdir\t%s\tzq-p", stage.place.mount) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-p", 0, 20000) == 1);
+	cut_service(graph_ctrl, 1);
+	write_file(&stage, "zq-p/zq-new.txt", "only here");
+	CHECK(trash(&stage, waiting, 1, done, sizeof(done), errors) == 0);
+	CHECK(errors[0] == ENOTEMPTY);
+
+	/* A folder whose children cannot be listed is not taken for one with nothing only here. */
+	CHECK(command(&stage.child, NULL, 0U, "fail-list\t%s\t1", stage.place.mount) == 0);
+	CHECK(trash(&stage, waiting, 1, done, sizeof(done), errors) == 0);
+	CHECK(errors[0] == ENOMEM);
+	CHECK(done[0] == '\0');
+	CHECK(command(&stage.child, NULL, 0U, "fail-list\t%s\t0", stage.place.mount) == 0);
+	cut_service(graph_ctrl, 0);
+
+	/* The file waiting goes once the service is back; then the rest is read. */
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-new.txt", 9, 90000) == 1);
+
+	/* A file a program writes. */
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	CHECK(command(&stage.child, NULL, 0U, "hold\t%s\tzq-b.txt\twrite", stage.place.mount) == 0);
+	CHECK(trash(&stage, written_file, 1, done, sizeof(done), errors) == 0);
+	CHECK(errors[0] == EBUSY);
+	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
+	finish(&stage);
+}
+
+/*
+ * AGAIN of a change, a download and a write each mends it; DOWNLOAD brings a
+ * folder's files, FREE lets them go and refuses an open one.
+ */
+static void
+test_again(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *count;
+	char payload[600];
+	char key[64];
+
+	printf("== test_again\n");
+	begin(&stage);
+
+	/* A change refused, then allowed. */
+	plan("{\"method\":\"POST\",\"path\":\"zq-r\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}");
+	write_file(&stage, "zq-r1.txt", "again");
+	write_file(&stage, "zq-r2.txt", "again");
+	write_file(&stage, "zq-r3.txt", "again");
+	answer = wait_files(&stage, "failed", 3);
+	(void)snprintf(key, sizeof(key), "%s", text_of(row_named(answer, "zq-r1.txt"), "key"));
+	mj_free(answer);
+	plan("");
+	CHECK(again(&stage, key) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-r1.txt", 5, 30000) == 1);
+	CHECK(wait_row_gone(&stage, "failed", "zq-r1.txt"));
+	CHECK(again(&stage, "q:999999") == ENOENT);
+
+	/* Every row that can. */
+	CHECK(again(&stage, NULL) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-r2.txt", 5, 30000) == 1);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-r3.txt", 5, 30000) == 1);
+	answer = wait_files(&stage, "failed", 0);
+	mj_free(answer);
+	answer = files(&stage, "recent", NULL);
+	CHECK(row_named(answer, "zq-r1.txt") != NULL);
+	mj_free(answer);
+
+	/* A download that failed, then comes. */
+	plan("{\"method\":\"GET\",\"path\":\"^/dl/F2$\",\"count\":null,\"do\":{\"status\":500}}");
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-b.txt", NULL) == 0);
+	answer = wait_files(&stage, "failed", 1);
+	(void)snprintf(key, sizeof(key), "%s", text_of(row_at(answer, 0), "key"));
+	CHECK(key[0] == 'f');
+	mj_free(answer);
+	plan("");
+	CHECK(again(&stage, key) == 0);
+	mj_free(wait_files(&stage, "failed", 0));
+
+	/* A folder downloaded is read with the service away; freed, its copies are gone. */
+	CHECK(path_op(&stage, OP_DOWNLOAD, "zq-sub", NULL) == 0);
+	sleep_ms(2000);
+	cut_service(graph_ctrl, 1);
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	expect_cat(&stage.child, stage.place.mount, "zq-sub/zq-c.txt", "charlie");
+	cut_service(graph_ctrl, 0);
+	CHECK(path_op(&stage, OP_FREE, "zq-sub", &count) == 0);
+	CHECK(number_of(count, "count") == 1);
+	mj_free(count);
+	CHECK(path_op(&stage, OP_FREE, "zq-sub", &count) == 0);
+	CHECK(number_of(count, "count") == 0);
+	mj_free(count);
+	expect_cat(&stage.child, stage.place.mount, "zq-sub/zq-c.txt", "charlie");
+
+	/* An open file is not freed. */
+	CHECK(command(&stage.child, NULL, 0U, "hold\t%s\tzq-b.txt", stage.place.mount) == 0);
+	CHECK(path_op(&stage, OP_FREE, "zq-b.txt", NULL) == EBUSY);
+	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
+	sleep_ms(1000);
+	CHECK(path_op(&stage, OP_FREE, "zq-b.txt", &count) == 0);
+	CHECK(number_of(count, "count") == 1);
+	mj_free(count);
+
+	/* A write that cannot be finished for want of permission, then can. */
+	(void)snprintf(payload, sizeof(payload), "%s/.local/share/keiland/cloud/" ID_A "/payload", stage.place.home);
+	CHECK(chmod(payload, 0500) == 0);
+	write_file(&stage, "zq-w.txt", "kept");
+	answer = wait_files(&stage, "failed", 1);
+	(void)snprintf(key, sizeof(key), "%s", text_of(row_at(answer, 0), "key"));
+	CHECK(key[0] == 'w');
+	CHECK(strcmp(text_of(row_at(answer, 0), "name"), "zq-w.txt") == 0);
+	CHECK(strcmp(text_of(row_at(answer, 0), "word"), "source") == 0);
+	CHECK(can_retry(row_at(answer, 0)));
+	mj_free(answer);
+	CHECK(chmod(payload, 0700) == 0);
+	CHECK(again(&stage, key) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-w.txt", 4, 30000) == 1);
+	CHECK(wait_row_gone(&stage, "failed", "zq-w.txt"));
+	finish(&stage);
+}
+
+/* A row of an upload under way says how much of it the service has, and it grows. */
+static void
+check_progress(
+	struct stage *stage)
+{
+	struct mj_value *answer;
+	struct mj_value *row;
+	int64_t first;
+	int64_t done;
+	int64_t deadline;
+
+	deadline = mono_ms() + 60000;
+	first = -1;
+	done = 0;
+	while (mono_ms() < deadline) {
+		answer = files(stage, "moving", NULL);
+		row = row_count(answer) > 0 ? row_at(answer, 0) : NULL;
+		done = 0;
+		if (row != NULL) {
+			CHECK(number_of(row, "total") == 100 * 1024 * 1024);
+			done = number_of(row, "done");
+			CHECK(done >= 0 && done <= number_of(row, "total"));
+		}
+		mj_free(answer);
+		if (first < 0 && done > 0)
+			first = done;
+		if (first >= 0 && done > first)
+			break;
+		sleep_ms(200);
+	}
+	CHECK(first > 0 && done > first);
+}
+
+/* During an upload of 100 MB every operation is answered within 200 ms. */
+static void
+test_quick(void)
+{
+	static const char *gone[] = { "zq-a.txt" };
+	struct stage stage;
+	struct mj_value *answer;
+	char done[256];
+	int errors[1];
+	int64_t start;
+	int64_t worst;
+	int64_t taken;
+	int round;
+	int step;
+
+	printf("== test_quick\n");
+	begin(&stage);
+	plan("{\"method\":\"PUT\",\"path\":\"^/up/\",\"count\":null,\"do\":{\"delay_ms\":1000}}");
+	CHECK(command(&stage.child, NULL, 0U, "fill\t%s\tzq-big.bin\t100", stage.place.mount) == 0);
+	sleep_ms(2000);
+	check_progress(&stage);
+	worst = 0;
+	for (round = 0; round < 3; round++) {
+		for (step = 0; step < 6; step++) {
+			start = mono_ms();
+			if (step == 0)
+				mj_free(files(&stage, "moving", NULL));
+			else if (step == 1)
+				(void)path_op(&stage, OP_MARKS, "", NULL);
+			else if (step == 2)
+				(void)path_op(&stage, OP_DOWNLOAD, "zq-b.txt", NULL);
+			else if (step == 3)
+				(void)path_op(&stage, OP_FREE, "zq-b.txt", NULL);
+			else if (step == 4)
+				(void)again(&stage, NULL);
+			else
+				(void)trash(&stage, gone, 1, done, sizeof(done), errors);
+			taken = mono_ms() - start;
+			if (taken > worst)
+				worst = taken;
+		}
+		sleep_ms(500);
+	}
+	printf("slowest operation: %lld ms\n", (long long)worst);
+	CHECK(worst < OP_LIMIT_MS);
+	answer = files(&stage, "moving", NULL);
+	CHECK(row_named(answer, "zq-big.bin") != NULL);
+	mj_free(answer);
+	plan("");
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-big.bin", 100 * 1024 * 1024, 60000) == 1);
+	finish(&stage);
+}
+
+/*
+ * Operations while the account goes and comes back, and while the daemon ends:
+ * a thousand and more, and nothing breaks.
+ */
+static void
+test_ending(void)
+{
+	struct stage stage;
+	struct stat status;
+	char request[600];
+	char account[600];
+	int64_t deadline;
+	int sent;
+	int round;
+	int i;
+
+	printf("== test_ending\n");
+	begin(&stage);
+	(void)snprintf(account, sizeof(account), "%s/.local/share/keiland/cloud/" ID_A, stage.place.home);
+	(void)snprintf(request, sizeof(request), "{\"path\":\"%s\"}", stage.place.mount);
+	sent = 0;
+	for (round = 0; round < 4; round++) {
+		/* Gone while the operations come in. */
+		write_text(stage.place.accounts, "");
+		(void)kill(stage.accountd, SIGHUP);
+		for (i = 0; i < 150; i++) {
+			CHECK(control(stage.watch, OP_MARKS, request, NULL) >= 0);
+			CHECK(control(stage.watch, OP_FILES, "{\"section\":\"failed\"}", NULL) == 0);
+			sent += 2;
+		}
+		deadline = mono_ms() + 10000;
+		while (stat(account, &status) == 0 && mono_ms() < deadline)
+			sleep_ms(50);
+
+		/* And back. */
+		write_text(stage.place.accounts, ACCOUNT_LINE);
+		(void)kill(stage.accountd, SIGHUP);
+		wait_mounted(&stage.child, stage.place.mount);
+	}
+	CHECK(sent >= 1000);
+
+	/* Ended while asked. */
+	for (i = 0; i < 100; i++) {
+		if (i == 50)
+			(void)kill(stage.child.pid, SIGTERM);
+		(void)ol_watch_send(stage.watch, 0U, OP_FILES, "{\"section\":\"failed\"}", NULL);
+	}
+	finish(&stage);
+}

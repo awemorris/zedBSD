@@ -40,12 +40,12 @@ PIECE_MAX = 16000
 # The order matters: the files are joined as they are listed.
 PARTS = [
     "head", "abort", "url", "ecma", "language", "intl", "messaging", "worker", "worker-scope", "media-query", "history", "window-misc", "visual-viewport", "hyperlink",
-    "form-reflection", "form-validity", "script-element", "probes", "lcp", "event-timing", "custom-elements", "element-internals", "aria-reflection", "events", "cookie-store", "geometry-misc",
+    "form-reflection", "form-validity", "script-element", "probes", "lcp", "custom-elements", "element-internals", "aria-reflection", "events", "cookie-store", "geometry-misc", "scroll-promise",
     "cssom", "focus", "iterables", "view-transitions", "import", "animation", "fonts", "range-rects",
     "caret", "selection", "dom-parser", "html-unsafe", "iframe", "image-decode", "storage-access", "frames", "close-watcher", "popover", "document-misc", "xpath", "inner-text", "selection-html", "selection-modify",
     "selection-pointer",
     "editing", "editing-blocks", "editing-undo", "editing-format", "editing-paste", "highlight", "canvas", "image-bitmap",
-    "dialog", "fullscreen", "clipboard", "streams", "media", "mse", "webauthn", "locks", "scheduler", "tail",
+    "dialog", "fullscreen", "clipboard", "streams", "media", "web-vtt", "text-track", "mse", "webauthn", "locks", "scheduler", "tail",
 ]
 
 LIBBROWSER = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))

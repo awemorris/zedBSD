@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<style>
+body { margin: 0; height: 30000px; width: 3000px }
+#t { position: absolute; top: 2000px; width: 10px; height: 10px }
+#box { position: absolute; top: 1500px; width: 200px; height: 100px; overflow: auto }
+#in { height: 1000px }
+#u { height: 20px; margin: 0 }
+</style>
+<div id=t></div>
+<div id=box><div id=in></div><p id=u>u</p></div>
+<input id=near style="position: absolute; left: 0; top: 200px">
+<input id=far style="position: absolute; left: 0; top: 2500px">
+<script>
+const say = (...a) => console.log('TT ' + a.join(' '));
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let ends = 0, places = [], ended = 0;
+document.addEventListener('scrollend', () => { ends++; ended = performance.now(); });
+document.addEventListener('scroll', () => places.push(scrollY));
+const top0 = async () => {
+	scrollTo({ top: 0, left: 0, behavior: 'instant' });
+	box.scrollTo({ top: 0, behavior: 'instant' });
+	await wait(100);
+	ends = 0;
+	places = [];
+};
+const smooth = top => scrollTo({ top, behavior: 'smooth' });
+
+addEventListener('load', async () => {
+	let from, mid;
+	await top0();
+	from = performance.now();
+	smooth(1000);
+	say('starts later', scrollY === 0);
+	await wait(250);
+	mid = scrollY;
+	say('on its way', mid > 600 && mid < 1000);
+	await wait(900);
+	say('there', scrollY, ends, places.length > 10, places.every((y, i) => i === 0 || y >= places[i - 1]), places.every(y => y === Math.round(y)));
+	say('time by the distance', ended - from > 430 && ended - from < 650);
+
+	await top0();
+	from = performance.now();
+	smooth(20000);
+	await wait(2500);
+	say('no longer than a second and a half', scrollY, ends, ended - from > 1300 && ended - from < 1700);
+
+	await top0();
+	scrollTo({ top: 300, left: 400, behavior: 'smooth' });
+	await wait(900);
+	say('both axes', scrollX, scrollY, ends);
+
+	await top0();
+	t.scrollIntoView({ behavior: 'smooth' });
+	say('into view later', scrollY === 0);
+	await wait(1200);
+	say('into view', scrollY, ends);
+
+	await top0();
+	smooth(2000);
+	smooth(500);
+	await wait(1200);
+	say('the last wins', scrollY, ends);
+
+	await top0();
+	smooth(2000);
+	await wait(200);
+	mid = scrollY;
+	smooth(0);
+	await wait(1200);
+	say('turned back', mid > 0, scrollY, ends);
+
+	await top0();
+	scrollBy({ top: 500, behavior: 'smooth' });
+	scrollBy({ top: 500, behavior: 'smooth' });
+	await wait(1200);
+	say('by twice at once', scrollY, ends);
+
+	await top0();
+	smooth(3000);
+	await wait(150);
+	scrollTo(0, 100);
+	mid = scrollY;
+	await wait(1200);
+	say('stopped by one at once', mid, scrollY, ends);
+
+	await top0();
+	smooth(1e9);
+	await wait(2500);
+	say('the end', scrollY === document.documentElement.scrollHeight - innerHeight, ends);
+
+	await top0();
+	smooth(20000);
+	await wait(300);
+	document.body.style.height = '3000px';
+	await wait(2500);
+	say('a document that shrank', scrollY === document.documentElement.scrollHeight - innerHeight, ends);
+	document.body.style.height = '30000px';
+
+	await top0();
+	u.scrollIntoView({ behavior: 'smooth' });
+	await wait(200);
+	say('both move together', box.scrollTop > 0 && box.scrollTop < 920, scrollY > 0 && scrollY < 1580);
+	await wait(1500);
+	say('both are there', box.scrollTop, scrollY, ends);
+
+	await top0();
+	const seen = [];
+	smooth(300);
+	for (let i = 0; i < 20; i++) {
+		await new Promise(r => requestAnimationFrame(r));
+		seen.push(places.length === 0 ? scrollY === 0 : places[places.length - 1] === scrollY);
+	}
+	say('the event comes before the frame', seen.every(x => x));
+
+	await top0();
+	await smooth(700);
+	say('the promise', scrollY);
+
+	await top0();
+	smooth(3000);
+	await wait(50);
+	near.focus();
+	await wait(1200);
+	say('a focus in view goes on', scrollY, ends);
+	near.blur();
+
+	await top0();
+	smooth(20000);
+	await wait(50);
+	far.focus();
+	mid = scrollY;
+	await wait(2500);
+	say('a focus out of view takes it', mid > 1000 && mid < 3000, scrollY === mid, ends);
+	far.blur();
+	say('done');
+});
+</script>

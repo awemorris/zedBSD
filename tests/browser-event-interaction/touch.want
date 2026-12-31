@@ -1,0 +1,27 @@
+TT begin
+TT E pointerover id=0 c=1 t=d
+TT E pointerdown id=0 c=1 t=d
+TT E gotpointercapture id=0 c=0 t=d
+TT E pointercancel id=0 c=0 t=d
+TT E lostpointercapture id=0 c=0 t=d
+TT E pointerout id=0 c=1 t=d
+TT E pointerover id=0 c=1 t=d
+TT E pointerdown id=1 c=1 t=d
+TT F pointerdown id=1 c=1 t=d
+TT E gotpointercapture id=0 c=0 t=d
+TT E pointerup id=1 c=1 t=d
+TT E lostpointercapture id=0 c=0 t=d
+TT E pointerout id=0 c=1 t=d
+TT E mouseover id=0 c=1 t=d
+TT E mousedown id=0 c=1 t=d
+TT E mouseup id=0 c=1 t=d
+TT E click id=1 c=1 t=d
+TT E pointerover id=0 c=1 t=d
+TT E pointerdown id=0 c=1 t=d
+TT E gotpointercapture id=0 c=0 t=d
+TT E pointercancel id=0 c=0 t=d
+TT E lostpointercapture id=0 c=0 t=d
+TT E pointerout id=0 c=1 t=d
+TT E keydown id=2 c=1 t=body
+TT E keyup id=2 c=1 t=body
+TT interactions 2 first pointerdown

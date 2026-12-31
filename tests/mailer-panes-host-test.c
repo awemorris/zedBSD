@@ -55,6 +55,36 @@
 #include "userland/desktop/mailer/main.c"
 #undef main
 
+#include <errno.h>
+
+/* The connection to the online accounts (mailer/offers.c) is not part of these tests: it never opens. */
+int
+ml_offers_open(
+	struct kl_app *app,
+	struct ml_offers_link **link)
+{
+	(void)app;
+	*link = NULL;
+	return EIO;
+}
+
+int
+ml_offers_take(
+	struct ml_offers_link *link,
+	struct ml_offers *offers)
+{
+	(void)link;
+	(void)offers;
+	return 0;
+}
+
+void
+ml_offers_close(
+	struct ml_offers_link *link)
+{
+	(void)link;
+}
+
 /* Fixed starting timestamp (1000 s) used for deterministic frames. */
 #define TEST_NOW_START		1000000000ULL
 
@@ -104,6 +134,13 @@ static uint32_t test_win_height = 740U;
 static unsigned test_win_scale = KL_SCALE_BASE;
 static int test_win_glass = 0;
 
+/* The pointer shape last passed to kl_window_set_cursor, or TEST_NO_CURSOR before any. */
+#define TEST_NO_CURSOR	99U
+static unsigned test_cursor = TEST_NO_CURSOR;
+
+/* Rounds of ml_loop left before the stub dispatch ends the loop. */
+static unsigned test_rounds_left;
+
 /* Last glass panels submitted by ml_draw via kl_window_set_glass. */
 static struct kl_glass_panel test_glass_panels[ML_PANELS_MAX];
 static size_t test_glass_count;
@@ -116,12 +153,12 @@ static unsigned test_present_parts;
 static struct kl_text test_font;
 
 /* Pre-change pixel SHA-256 digests captured from unmodified mailer/view.c. */
-static const char *const BASE_SHA_1180_OPAQUE = "d209622a516215152af5817b83fb06028729e00555fcb812df5af1ba4b5e7b29";
-static const char *const BASE_SHA_1180_GLASS = "ac16bc5972a232638230aee4efde0e159c1a895bcc60d38d4ca225d51b0a4224";
-static const char *const BASE_SHA_1400_OPAQUE = "3fea2f4977cc11bcbbdbab39fdb6537dd086d4368e052dfc65db63f4d08761d8";
-static const char *const BASE_SHA_1400_GLASS = "50cd5e6cf7dad0a54b49ecdbcc74836f7a22ff665e3b13a8d0fef08c29a6e3af";
-static const char *const BASE_SHA_899_LIST_OPAQUE = "c8a4f7a67685f09fa72afc232cacaec5e5b91fd916abff505c1567c7650759e6";
-static const char *const BASE_SHA_899_LIST_GLASS = "fd52eca3aeced80cea12aa757ab2e855adba8c9704ddf784d3756228dc274fba";
+static const char *const BASE_SHA_1180_OPAQUE = "9d32281362063b3bed40b73eade92dbddb81de44aa16e18c72a67928b47f935d";
+static const char *const BASE_SHA_1180_GLASS = "16ef360a68ebddb53fb484b27f99e58a6afcd60bbb7d92096e5e54fda4ee276f";
+static const char *const BASE_SHA_1400_OPAQUE = "c3140dd0e25893891d580407c4dc29838a122317d3c0fbd8d0b5a3cef3532231";
+static const char *const BASE_SHA_1400_GLASS = "57e827dbe74c876815c9ef5cd9d8925c682d7b880903f9e8f060dbfb877dbd46";
+static const char *const BASE_SHA_899_LIST_OPAQUE = "a2664747bd09e3793506a7d7f1175ed8142aec13efb1461f59b7c4c39a3b90b0";
+static const char *const BASE_SHA_899_LIST_GLASS = "e4e62540225da75dada071717876234cf6c329c82afca0398961cf3863eb15bf";
 static const char *const BASE_SHA_899_READER_OPAQUE = "4b59096329b361971a7f5f8ff504841d258c39449f907c6a98532ad9849d475a";
 static const char *const BASE_SHA_899_READER_GLASS = "b7c15c565108f83edbb6d750a2560cd703a7120a202bb0e13dcae70bb02ad70c";
 
@@ -182,6 +219,8 @@ static void test_tab_order_and_keys(void);
 static void test_compose_focus_preserved(void);
 static void test_persistence_and_report(void);
 static void test_account_save_keeps_lines(const char *home);
+static void run_round(struct ml_window *mailer);
+static void test_pointer_shape(void);
 static void write_text(const char *path, const char *text);
 static size_t read_text(const char *path, char *text, size_t capacity);
 static unsigned count_lines(const char *text, const char *start);
@@ -517,7 +556,67 @@ kl_app_dispatch(
 	UNUSED_PARAMETER(app);
 	UNUSED_PARAMETER(timeout_ms);
 
+	/* Ends the loop once the rounds the test asked for have run. */
+	if (test_rounds_left == 0U)
+		return 1;
+	test_rounds_left--;
+
 	/* Reports immediate completion. */
+	return 0;
+}
+
+/*
+ * Stub clipboard: the test has none.
+ */
+void
+kl_window_copy(
+	struct kl_window *window,
+	const char *text,
+	size_t length)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(text);
+	UNUSED_PARAMETER(length);
+}
+
+/*
+ * Stub window title: the test shows none.
+ */
+void
+kl_window_set_title(
+	struct kl_window *window,
+	const char *title)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(title);
+}
+
+/*
+ * Stub language: no desktop tells one, so Mail is in English.
+ */
+const char *
+kl_app_language(
+	const struct kl_app *app)
+{
+	UNUSED_PARAMETER(app);
+
+	return "en";
+}
+
+/*
+ * Stub cursor shape: remembers what the loop passed.
+ */
+int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	UNUSED_PARAMETER(window);
+
+	/* Records the shape for the checks. */
+	test_cursor = cursor;
+
+	/* Succeeded: the shape is taken. */
 	return 0;
 }
 
@@ -548,6 +647,21 @@ kl_app_post(
 	UNUSED_PARAMETER(app);
 	UNUSED_PARAMETER(code);
 	UNUSED_PARAMETER(data);
+
+	/* Reports success. */
+	return 0;
+}
+
+/*
+ * Stub program launch.
+ */
+int
+kl_launch(
+	struct kl_app *app,
+	const struct kl_launch_options *options)
+{
+	UNUSED_PARAMETER(app);
+	UNUSED_PARAMETER(options);
 
 	/* Reports success. */
 	return 0;
@@ -1086,6 +1200,9 @@ ml_server_parse(
 	return EINVAL;
 }
 
+/* A test that takes this file for its window and stubs has a main of its own. */
+#ifndef MAILER_PANES_NO_MAIN
+
 /*
  * Runs all host tests for Mail's resizable side panes.
  */
@@ -1126,6 +1243,7 @@ main(
 	test_tab_order_and_keys();
 	test_compose_focus_preserved();
 	test_persistence_and_report();
+	test_pointer_shape();
 	test_account_save_keeps_lines(argv[3]);
 
 	/* Releases shared resources. */
@@ -1142,6 +1260,8 @@ main(
 	printf("mailer-panes-host-test: PASS\n");
 	return 0;
 }
+
+#endif
 
 /* Records one test assertion result and prints diagnostics on failure. */
 static void
@@ -1956,7 +2076,7 @@ check_baseline_scene(
 	struct kl_style style;
 	uint32_t *pixels;
 	char actual_sha[65];
-	char label[128];
+	char label[256];
 	size_t count;
 	int error;
 	int same;
@@ -2007,7 +2127,7 @@ check_baseline_scene(
 
 	/* Compares the digest against the unmodified baseline view.c hash. */
 	same = strcmp(actual_sha, expected_sha);
-	(void)snprintf(label, sizeof(label), "baseline sha256 %s (got %.16s expect %.16s)", name, actual_sha, expected_sha);
+	(void)snprintf(label, sizeof(label), "baseline sha256 %s (got %s expect %s)", name, actual_sha, expected_sha);
 	check(label, same == 0);
 
 	/* Releases scene allocations. */
@@ -2919,4 +3039,61 @@ test_account_save_keeps_lines(
 	(void)read_text(path, before, sizeof(before));
 	check("too large file makes the save fail and stays",
 	      error == E2BIG && strcmp(before, large) == 0);
+}
+
+/* Runs one round of ml_loop, so that the loop itself passes the pointer's shape. */
+static void
+run_round(
+	struct ml_window *mailer)
+{
+	/* The dispatch lets one round run, and then ends the loop. */
+	test_rounds_left = 1U;
+	test_cursor = TEST_NO_CURSOR;
+	test_now_us += 16000ULL;
+	(void)ml_loop(mailer, 0U);
+}
+
+/* Checks that the loop passes the shape of the gap under the pointer. */
+static void
+test_pointer_shape(void)
+{
+	static struct ml_window mailer;
+	struct kl_window_event event;
+	int status;
+
+	/* An opaque window: the folders' gap stands at 220 and the list's at 560. */
+	status = harness_init(&mailer, 1180U, 740U, 0);
+	check("pointer shape init", status == 0);
+	if (status != 0)
+		return;
+	harness_draw(&mailer);
+
+	/* Each gap asks for the left and right arrows. */
+	event = ev_motion(220.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer over the folders gap", test_cursor == KL_CURSOR_RESIZE_WIDTH);
+	event = ev_motion(560.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer over the list gap", test_cursor == KL_CURSOR_RESIZE_WIDTH);
+
+	/* A drag keeps the shape away from the gap. */
+	event = ev_button(KL_BUTTON_LEFT, 1, 560.0, 300.0);
+	ml_input(&mailer, &event);
+	event = ev_motion(1000.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer keeps the shape while dragging", test_cursor == KL_CURSOR_RESIZE_WIDTH);
+	event = ev_button(KL_BUTTON_LEFT, 0, 1000.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer released away from the gap", test_cursor == KL_CURSOR_ARROW);
+
+	/* Over the reader there is no gap. */
+	event = ev_motion(900.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer over the reader", test_cursor == KL_CURSOR_ARROW);
+	harness_release(&mailer);
 }

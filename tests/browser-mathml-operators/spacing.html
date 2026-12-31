@@ -1,0 +1,43 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: N; src: url(../../userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf); }
+body { margin: 0; font: 180px N; }
+math { font-family: N; }
+</style>
+<body><div id="d"></div><script>
+// The empty room before and after each part of a row: the form of an operator, its attributes, and the elements that carry an operator's spaces.
+const n = '<mn>1</mn>', o = '<mo>+</mo>', S = (h) => n + h + n;
+function t(name, html, attribute) {
+  d.innerHTML = '<math ' + (attribute || '') + '>' + html + '</math>';
+  const math = d.firstChild, out = [];
+  const walk = (e, path) => {
+    const own = e.getBoundingClientRect(), all = [...e.children].filter((c) => getComputedStyle(c).display != 'none');
+    if (/^(m?math|mrow|mstyle|mpadded|mphantom|merror|semantics|maction)$/.test(e.localName) && all.length) {
+      let at = own.x; const g = [];
+      for (const c of all) { const r = c.getBoundingClientRect(); g.push(Math.round(r.x - at)); at = r.right; }
+      g.push(Math.round(own.right - at));
+      out.push(e.localName + ' ' + g.join(' '));
+    }
+    all.forEach((c) => walk(c));
+  };
+  walk(math);
+  console.log('TT ' + name + ' | ' + out.join(' | '));
+}
+document.fonts.load('180px N').then(() => {
+  t('infix', S(o)); t('prefix', o + n); t('postfix', n + o); t('alone', o); t('alone in a row', S('<mrow>' + o + '</mrow>')); t('two', o + o); t('postfix !', n + '<mo>!</mo>');
+  t('unknown', S('<mo>foo</mo>')); t('unknown first', '<mo>foo</mo>' + n); t('empty', S('<mo></mo>')); t('comment', S('<mo><!--a-->+</mo>')); t('element in it', S('<mo><b>+</b></mo>'));
+  t('bars', '<mo>|</mo>' + n + '<mo>|</mo>'); t('bar', S('<mo>|</mo>')); t('minus', S('<mo>\u2212</mo>')); t('hyphen', S('<mo>-</mo>')); t('hyphen first', '<mo>-</mo>' + n); t('comma', S('<mo>,</mo>'));
+  t('times', S('<mo>&#x2062;</mo>')); t('apply', S('<mo>&#x2061;</mo>'));
+  for (const a of ['form="prefix"', 'form="PREFIX"', 'form="x"', 'lspace="50px" rspace="20px"', 'lspace="0.1em" rspace="0"', 'lspace="50%" rspace="200%"', 'lspace="-20px" rspace="-5px"', 'lspace="abc" rspace="5"', 'lspace="0em" rspace="0em"'])
+    t(a, S('<mo ' + a + '>+</mo>'));
+  t('in scripts', S('<msup>' + n + '<mrow>' + S(o) + '</mrow></msup>')); t('minus in a script', S('<msup>' + n + '<mrow><mo>-</mo>' + n + '</mrow></msup>'));
+  t('a script on =', S('<msup><mo>=</mo>' + n + '</msup>')); t('a script on = twice', S('<msub><mrow><msup><mo>=</mo>' + n + '</msup></mrow>' + n + '</msub>')); t('a script that is one', S('<msup>' + n + o + '</msup>'));
+  t('a denominator', S('<mfrac>' + n + o + '</mfrac>'));
+  for (const e of ['mrow', 'mstyle', 'mpadded', 'mphantom', 'merror']) t('in ' + e, S('<' + e + '>' + o + '</' + e + '>'));
+  t('in two rows', S('<mrow><mrow>' + o + '</mrow></mrow>')); t('with a space', S('<mrow><mspace width="10px"></mspace>' + o + '</mrow>')); t('with text', S('<mrow><mtext>a</mtext>' + o + '</mrow>'));
+  t('with a number', S('<mrow>' + n + o + '</mrow>')); t('a sign in a row', S('<mrow>' + o + n + '</mrow>')); t('at the end', n + '<mrow>' + o + '</mrow>'); t('a bad script', S('<msup>' + o + '</msup>'));
+  t('margins', S('<mo style="margin: 0 5px">+</mo>')); t('block', S(o), 'display="block" style="width: 800px"'); t('a larger operator', S('<mo style="font-size: 360px">+</mo>'));
+  t('equation', '<mi>x</mi><mo>=</mo><mfrac>' + n + n + '</mfrac><mo>\u2212</mo>' + n + '<mo>,</mo>' + n + '<mo>\u2264</mo><mo>(</mo>' + S(o) + '<mo>)</mo><mo>!</mo>');
+});
+</script>

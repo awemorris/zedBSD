@@ -60,7 +60,7 @@ drv_i915_xd_diag_firmware_left(
 
 	/* A device without a description has no pipes, ports or wells to name. */
 	if (platform == NULL) {
-		kern_logf("i915: display: firmware left: no description, nothing read\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: firmware left: no description, nothing read\n");
 		return;
 	}
 
@@ -69,7 +69,7 @@ drv_i915_xd_diag_firmware_left(
 		/* A pipe whose wells are off is only named. */
 		powered = i915_xd_diag_pipe_powered(io, platform, index);
 		if (!powered) {
-			kern_logf("i915: display: firmware left pipe %c: power off, not read\n", (char)('A' + index));
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: firmware left pipe %c: power off, not read\n", (char)('A' + index));
 			continue;
 		}
 
@@ -77,7 +77,7 @@ drv_i915_xd_diag_firmware_left(
 		trans_conf = drv_i915_xd_io_read(io, I915_XD_TRANS_CONF(index));
 		ddi_function = drv_i915_xd_io_read(io, I915_XD_TRANS_DDI_FUNC_CTL(index));
 		plane_ctl = drv_i915_xd_io_read(io, I915_XD_PLANE_CTL(index));
-		kern_logf("i915: display: firmware left pipe %c: TRANS_CONF=0x%08x TRANS_DDI_FUNC_CTL=0x%08x PLANE_CTL=0x%08x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: firmware left pipe %c: TRANS_CONF=0x%08x TRANS_DDI_FUNC_CTL=0x%08x PLANE_CTL=0x%08x\n",
 		    (char)('A' + index),
 		    trans_conf,
 		    ddi_function,
@@ -88,7 +88,7 @@ drv_i915_xd_diag_firmware_left(
 	for (index = 0U; index < platform->nports; index++) {
 		port = &platform->ports[index];
 		value = drv_i915_xd_io_read(io, I915_XD_DDI_BUF_CTL(port->ddi));
-		kern_logf("i915: display: firmware left DDI %c: DDI_BUF_CTL=0x%08x\n", (char)('A' + port->ddi), value);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: firmware left DDI %c: DDI_BUF_CTL=0x%08x\n", (char)('A' + port->ddi), value);
 	}
 
 	/* Reads and names the enable of every PLL that has one. */
@@ -101,7 +101,7 @@ drv_i915_xd_diag_firmware_left(
 
 		/* Logs the PLL's enable word. */
 		value = drv_i915_xd_io_read(io, pll->enable);
-		kern_logf("i915: display: firmware left PLL %u (0x%05x): ENABLE=0x%08x\n", index, pll->enable, value);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: firmware left PLL %u (0x%05x): ENABLE=0x%08x\n", index, pll->enable, value);
 	}
 
 	/* Counts and names the wells that are on. */
@@ -110,12 +110,12 @@ drv_i915_xd_diag_firmware_left(
 		powered = drv_i915_xd_power_well_powered(io, platform, index);
 		if (powered) {
 			wells_on++;
-			kern_logf("i915: display: firmware left well %s on\n", platform->wells[index].name);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: firmware left well %s on\n", platform->wells[index].name);
 		}
 	}
 
 	/* Names the well totals. */
-	kern_logf("i915: display: firmware left wells: total=%u on=%u\n", platform->nwells, wells_on);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: firmware left wells: total=%u on=%u\n", platform->nwells, wells_on);
 }
 
 /*
@@ -172,11 +172,21 @@ drv_i915_xd_diag_stop_scanout(
 
 		/* Names what the pipe reads after the wait. */
 		plane_ctl = drv_i915_xd_io_read(io, I915_XD_PLANE_CTL(pipe));
-		kern_logf("i915: stop: pipe %c after the wait (%d): TRANS_CONF=0x%08x PLANE_CTL=0x%08x\n",
-		    (char)('A' + pipe),
-		    waited,
-		    state,
-		    plane_ctl);
+		/* Names what the pipe reads after the wait: a pipe that did not stop is for everyone. */
+		if (waited != 0) {
+			kern_logf("i915: stop: pipe %c after the wait (%d): TRANS_CONF=0x%08x PLANE_CTL=0x%08x\n",
+			    (char)('A' + pipe),
+			    waited,
+			    state,
+			    plane_ctl);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: pipe %c after the wait (%d): TRANS_CONF=0x%08x PLANE_CTL=0x%08x\n",
+			    (char)('A' + pipe),
+			    waited,
+			    state,
+			    plane_ctl);
+		}
+
 		stopped++;
 	}
 

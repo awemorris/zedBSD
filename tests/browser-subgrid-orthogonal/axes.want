@@ -1,0 +1,54 @@
+TT both vertical-lr;direction:ltr 300x150 0,0 120x150 | 0,0 20x30 | 20,30 40x50 | 60,80 60x70
+TT both rtl vertical-lr;direction:ltr 300x150 180,0 120x150 | 180,0 60x30 | 240,30 40x50 | 280,80 20x70
+TT edges vertical-lr;direction:ltr 300x150 4,1 114x146 | 16,7 4x23 | 20,30 40x50 | 60,80 50x57
+TT gap vertical-lr;direction:ltr 300x158 0,0 136x158 | 0,0 19x31 | 29,33 38x52 | 77,87 59x71
+TT rows vertical-lr;direction:ltr 300x150 0,0 120x150 | 0,0 20x10 | 20,10 40x15 | 60,25 60x5
+TT columns vertical-lr;direction:ltr 300x150 0,0 120x150 | 0,0 10x30 | 10,30 15x50 | 25,80 5x70
+TT part vertical-lr;direction:ltr 300x150 20,30 100x120 | 20,30 40x50 | 60,80 60x70
+TT both vertical-lr;direction:rtl 300x150 0,0 120x150 | 0,80 20x70 | 20,30 40x50 | 60,0 60x30
+TT both rtl vertical-lr;direction:rtl 300x150 180,0 120x150 | 180,80 60x70 | 240,30 40x50 | 280,0 20x30
+TT edges vertical-lr;direction:rtl 300x150 4,1 114x146 | 16,80 4x57 | 20,30 40x50 | 60,7 50x23
+TT gap vertical-lr;direction:rtl 300x158 0,0 136x158 | 0,87 19x71 | 29,33 38x52 | 77,0 59x31
+TT rows vertical-lr;direction:rtl 300x150 0,0 120x150 | 0,140 20x10 | 20,125 40x15 | 60,120 60x5
+TT columns vertical-lr;direction:rtl 300x150 0,0 120x150 | 0,80 10x70 | 10,30 15x50 | 25,0 5x30
+TT part vertical-lr;direction:rtl 300x150 20,30 100x120 | 20,80 40x70 | 60,30 60x50
+TT both vertical-rl;direction:ltr 300x150 0,0 120x150 | 60,0 60x30 | 20,30 40x50 | 0,80 20x70
+TT both rtl vertical-rl;direction:ltr 300x150 180,0 120x150 | 280,0 20x30 | 240,30 40x50 | 180,80 60x70
+TT edges vertical-rl;direction:ltr 300x150 4,1 114x146 | 60,7 50x23 | 20,30 40x50 | 16,80 4x57
+TT gap vertical-rl;direction:ltr 300x158 0,0 136x158 | 77,0 59x31 | 29,33 38x52 | 0,87 19x71
+TT rows vertical-rl;direction:ltr 300x150 0,0 120x150 | 60,0 60x10 | 20,10 40x15 | 0,25 20x5
+TT columns vertical-rl;direction:ltr 300x150 0,0 120x150 | 110,0 10x30 | 95,30 15x50 | 90,80 5x70
+TT part vertical-rl;direction:ltr 300x150 20,30 100x120 | 60,30 60x50 | 20,80 40x70
+TT both vertical-rl;direction:rtl 300x150 0,0 120x150 | 60,80 60x70 | 20,30 40x50 | 0,0 20x30
+TT both rtl vertical-rl;direction:rtl 300x150 180,0 120x150 | 280,80 20x70 | 240,30 40x50 | 180,0 60x30
+TT edges vertical-rl;direction:rtl 300x150 4,1 114x146 | 60,80 50x57 | 20,30 40x50 | 16,7 4x23
+TT gap vertical-rl;direction:rtl 300x158 0,0 136x158 | 77,87 59x71 | 29,33 38x52 | 0,0 19x31
+TT rows vertical-rl;direction:rtl 300x150 0,0 120x150 | 60,140 60x10 | 20,125 40x15 | 0,120 20x5
+TT columns vertical-rl;direction:rtl 300x150 0,0 120x150 | 110,80 10x70 | 95,30 15x50 | 90,0 5x30
+TT part vertical-rl;direction:rtl 300x150 20,30 100x120 | 60,80 60x70 | 20,30 40x50
+TT both sideways-lr;direction:ltr 300x150 0,0 120x150 | 0,80 20x70 | 20,30 40x50 | 60,0 60x30
+TT both rtl sideways-lr;direction:ltr 300x150 180,0 120x150 | 180,80 60x70 | 240,30 40x50 | 280,0 20x30
+TT edges sideways-lr;direction:ltr 300x150 4,1 114x146 | 16,80 4x57 | 20,30 40x50 | 60,7 50x23
+TT gap sideways-lr;direction:ltr 300x158 0,0 136x158 | 0,87 19x71 | 29,33 38x52 | 77,0 59x31
+TT rows sideways-lr;direction:ltr 300x150 0,0 120x150 | 0,140 20x10 | 20,125 40x15 | 60,120 60x5
+TT columns sideways-lr;direction:ltr 300x150 0,0 120x150 | 0,80 10x70 | 10,30 15x50 | 25,0 5x30
+TT part sideways-lr;direction:ltr 300x150 20,30 100x120 | 20,80 40x70 | 60,30 60x50
+TT both sideways-rl;direction:ltr 300x150 0,0 120x150 | 60,0 60x30 | 20,30 40x50 | 0,80 20x70
+TT both rtl sideways-rl;direction:ltr 300x150 180,0 120x150 | 280,0 20x30 | 240,30 40x50 | 180,80 60x70
+TT edges sideways-rl;direction:ltr 300x150 4,1 114x146 | 60,7 50x23 | 20,30 40x50 | 16,80 4x57
+TT gap sideways-rl;direction:ltr 300x158 0,0 136x158 | 77,0 59x31 | 29,33 38x52 | 0,87 19x71
+TT rows sideways-rl;direction:ltr 300x150 0,0 120x150 | 60,0 60x10 | 20,10 40x15 | 0,25 20x5
+TT columns sideways-rl;direction:ltr 300x150 0,0 120x150 | 110,0 10x30 | 95,30 15x50 | 90,80 5x70
+TT part sideways-rl;direction:ltr 300x150 20,30 100x120 | 60,30 60x50 | 20,80 40x70
+TT turned vertical-lr;direction:ltr 300x120 0,0 150x120 | 0,0 30x20 | 30,20 50x40 | 80,60 70x60
+TT turned rtl vertical-lr;direction:ltr 300x120 0,0 150x120 | 80,1 68x19 | 30,20 50x40 | 4,60 26x57
+TT turned vertical-lr;direction:rtl 300x120 0,0 150x120 | 0,0 30x60 | 30,60 50x40 | 80,100 70x20
+TT turned rtl vertical-lr;direction:rtl 300x120 0,0 150x120 | 80,1 68x59 | 30,60 50x40 | 4,100 26x17
+TT turned vertical-rl;direction:ltr 300x120 150,0 150x120 | 150,0 70x20 | 220,20 50x40 | 270,60 30x60
+TT turned rtl vertical-rl;direction:ltr 300x120 150,0 150x120 | 270,1 28x19 | 220,20 50x40 | 154,60 66x57
+TT turned vertical-rl;direction:rtl 300x120 150,0 150x120 | 150,0 70x60 | 220,60 50x40 | 270,100 30x20
+TT turned rtl vertical-rl;direction:rtl 300x120 150,0 150x120 | 270,1 28x59 | 220,60 50x40 | 154,100 66x17
+TT turned sideways-lr;direction:ltr 300x120 0,0 150x120 | 0,0 30x60 | 30,60 50x40 | 80,100 70x20
+TT turned rtl sideways-lr;direction:ltr 300x120 0,0 150x120 | 80,1 68x59 | 30,60 50x40 | 4,100 26x17
+TT names 300x150 0,0 120x150 | 20,80 40x70 | 60,0 60x30 | 0,30 20x50
+TT areas 300x150 0,0 120x150 | 20,0 100x30 | 0,0 20x80 | 20,30 100x50

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+.g { display: grid; grid-auto-columns: 7px; width: 1000px; justify-content: start; }
+i { min-width: 0; }
+.t { transition: grid-template-columns 4s linear -1s; }
+.u { transition: grid-template-columns 4s linear -3s; }
+.s { transition: grid-template-columns 10000000s linear -2500000s; }
+/* A long delay: the value before the change is held. */
+.d { transition: grid-template-columns 10s linear 10000000s; }
+#g1, #n1 { grid-template-columns: 1fr 1fr 1fr; }
+/* Widths whose shares of the space are whole pixels. */
+#g1 { width: 700px; }
+#g2 { width: 765px; }
+#g2, #n2, #s2, #d1 { grid-template-columns: 1fr repeat(2, 2fr auto 30px) 1fr; }
+#g3, #n3, #g4 { grid-template-columns: [a] 10px [b] 10px; }
+#f1, #f2 { grid-template-columns: repeat(auto-fill, 100px); transition-behavior: allow-discrete; }
+#f3 { grid-template-columns: repeat(2, 10px); }
+#m1 { grid-template-columns: minmax(10px, 1fr); }
+#p1 { grid-template-columns: repeat(1, 10%); }
+</style>
+<div class="g t" id="g1"><i></i></div>
+<div class="t" id="n1"></div>
+<div class="g t" id="g2"><i></i></div>
+<div class="t" id="n2"></div>
+<div class="g t" id="g3"><i></i></div>
+<div class="t" id="n3"></div>
+<div class="g u" id="g4"><i></i></div>
+<div class="t" id="f1"></div>
+<div class="u" id="f2"></div>
+<div class="t" id="f3"></div>
+<div class="t" id="m1"></div>
+<div class="t" id="p1"></div>
+<div class="s" id="s2"></div>
+<div class="d" id="d1"></div>
+<div id="many"></div>
+<script>
+/* Transitions of track lists, none of them read before: the values are those of the style engine's transitions. */
+const set = (node, value) => { node.style.gridTemplateColumns = value; };
+const read = node => getComputedStyle(node).gridTemplateColumns;
+/* The styles before the changes, without reading a track list. */
+document.body.offsetWidth;
+set(g1, '2fr auto 2fr');
+set(n1, '2fr auto 2fr');
+set(g2, '2fr repeat(2, 3fr 30px 40px) 2fr');
+set(n2, '2fr repeat(2, 3fr 30px 40px) 2fr');
+set(g3, '[c] 20px [d] 20px');
+set(n3, '[c] 20px [d] 20px');
+set(g4, '[c] 20px [d] 20px');
+set(f1, 'repeat(auto-fill, 200px)');
+set(f2, 'repeat(auto-fill, 200px)');
+set(f3, '20px 20px');
+set(m1, 'minmax(20px, auto)');
+set(p1, 'repeat(1, 20px)');
+set(s2, '2fr repeat(2, 3fr 30px 40px) 2fr');
+set(d1, '2fr repeat(2, 3fr 30px 40px) 2fr');
+for (const node of [g1, n1, g2, n2, g3, n3, g4, f1, f2, f3, m1, p1])
+	console.log('TT ' + node.id + ' ' + read(node));
+console.log('TT again ' + read(n2) + ' / ' + read(n2) + ' / ' + read(g2) + ' / ' + read(g2));
+console.log('TT s2 ' + read(s2));
+console.log('TT d1 ' + read(d1));
+/* Rounds of lists of their own, shown and then gone, so that the shared values are swept while s2 is in its transition. */
+const round = turn => {
+	for (let n = 0; n < 1500; n++) {
+		const box = document.createElement('div');
+		box.style.gridTemplateColumns = (turn * 1500 + n) + 'px repeat(2, ' + n + 'px)';
+		many.appendChild(box);
+	}
+	getComputedStyle(many.lastChild).gridTemplateColumns;
+	setTimeout(() => {
+		many.textContent = '';
+		console.log('TT swept ' + read(s2) + ' / ' + read(d1));
+		if (turn < 3)
+			setTimeout(() => round(turn + 1), 30);
+	}, 30);
+};
+round(0);
+</script>

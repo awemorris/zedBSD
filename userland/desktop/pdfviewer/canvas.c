@@ -84,10 +84,10 @@ pv_canvas_blend(
 }
 
 /*
- * Blends a colour over a convex quadrilateral given by its corners in
- * order (ws177-p042: a character's corners as they lie, turned or not):
- * each pixel whose centre lies within it.  One thinner than a pixel either
- * way is blended as the box around it, so that it still shows.
+ * Blends a colour over a convex quadrilateral given by its corners in order
+ * (a character's corners as they lie, turned or not): each pixel whose centre
+ * lies within it.  One thinner than a pixel either way is blended as the box
+ * around it, so that it still shows.
  */
 void
 pv_canvas_blend_quad(
@@ -271,8 +271,8 @@ pv_canvas_copy(
 /*
  * Copies opaque pixels (source_width words a row) stretched or shrunk to a
  * width and a height with their top left at a place: each pixel takes the
- * source pixel under its centre (ws081-p012, a page while two fingers
- * zoom, until it is drawn again at the new scale).
+ * source pixel under its centre (a page while two fingers zoom, until it is
+ * drawn again at the new scale).
  */
 void
 pv_canvas_stretch(
@@ -318,8 +318,8 @@ pv_canvas_stretch(
 	/*
 	 * The source column under the first pixel's centre, (2c + 1) * source
 	 * width / (2 * width), and what is left over of that division; each
-	 * next pixel adds 2 * source width to it, so the columns follow without
-	 * a division a pixel (BUG-259: a frame while the window is resized
+	 * next pixel adds 2 * source width to it, so the columns follow
+	 * without a division a pixel (a frame while the window is resized
 	 * stretches every page).
 	 */
 	span = 2L * (long)width;

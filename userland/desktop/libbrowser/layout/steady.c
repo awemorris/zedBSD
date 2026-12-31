@@ -137,7 +137,7 @@ steady_style(
 		/* An inline that floats or is out of the flow is a block of an auto width there: left to the layout. */
 		return NULL;
 	}
-	if (style->ruby != 0 || style->writing_mode != CSS_WRITING_HORIZONTAL_TB || style->aspect_ratio > 0.0f)
+	if (style->math || style->ruby != 0 || style->writing_mode != CSS_WRITING_HORIZONTAL_TB || style->aspect_ratio > 0.0f)
 		return NULL;
 	if (style->position_area >= 0 || style->position_try != NULL || box->anchored)
 		return NULL;

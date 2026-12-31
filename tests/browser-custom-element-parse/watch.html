@@ -1,0 +1,8 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>watch</title><script src="lib.js"></script><script>
+var seen = [], times = 0;
+function told(list) { times++; list.forEach(function (r) { seen.push(named(r.target) + ' +' + Array.from(r.addedNodes, named).join() + ' -' + Array.from(r.removedNodes, named).join() + ' after ' + named(r.previousSibling) + ' before ' + named(r.nextSibling)); }); }
+var ob = new MutationObserver(told); ob.observe(document, { childList: true, subtree: true });
+function show(n) { seen.forEach(function (l, i) { out(n + ' ' + i, l); }); if (!seen.length) out(n, 'nothing'); seen = []; }
+</script><script id="s2">show('second script');</script></head><body><div id="a">one<i id="i">two</i>three<!--c--></div><script id="s3">show('body'); out('not one by one', times < 40);</script><table id="t">x<tr id="r"><td>y</table><script id="s4">show('foster');</script><b id="b">1<p id="p">2</b>3</p><script id="s5">show('formatting');</script><template id="m"><u>q</u></template><script id="s6">show('template');
+var direct = []; new MutationObserver(function (l) { l.forEach(function (r) { direct.push(r.addedNodes.length); }); }).observe(document.body, { childList: true });
+document.write('<u id="w">w</u>'); out('in the write', ob.takeRecords().length > 0); </script><hr><script id="s7">show('rest'); out('not subtree', direct.length > 0); Promise.resolve().then(function () { show('own microtask'); });</script><em id="e"></em><script id="s8">show('last'); out('end', '');</script></body></html>

@@ -1,0 +1,32 @@
+<!DOCTYPE html><body><script>
+const T=(n,v)=>console.log('TT '+n+': '+v),E=(n,f)=>{try{const v=f();T(n,v&&typeof v==='object'?v.constructor.name:v)}catch(e){T(n,e.name)}};
+const el=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;document.body.append(c);return c};
+const px=(s,x=1,y=1)=>{const c=document.createElement('canvas');c.width=c.height=80;const g=c.getContext('2d');g.drawImage(s,0,0);return [...g.getImageData(x,y,1,1).data].join(',')};
+const size=c=>c.width+'x'+c.height,wait=m=>new Promise(r=>setTimeout(r,m));
+const src=`let o,g,held=[];const ask={
+ make:(d)=>{o=d.canvas;g=o.getContext('2d');return o.width+'x'+o.height+' '+(o instanceof OffscreenCanvas)},
+ fill:(d)=>{g.fillStyle=d.color;g.fillRect(0,0,500,500);return 1},
+ size:(d)=>{o.width=d.width;return o.width},
+ frame:async(d)=>{await new Promise(r=>requestAnimationFrame(r));g.fillStyle=d.color;g.fillRect(0,0,500,500);return 1},
+ many:async(d)=>{for(let i=0;i<30;i++){await new Promise(r=>requestAnimationFrame(r));g.fillStyle=i%2?'red':'blue';g.fillRect(0,0,500,500)}g.fillStyle='lime';g.fillRect(0,0,500,500);return 1},
+ take:()=>{const b=o.transferToImageBitmap();return b.width+'x'+b.height},
+ busy:(d)=>{g.fillStyle=d.color;g.fillRect(0,0,500,500);const t=performance.now();while(performance.now()-t<400);return 1},
+ bitmap:(d)=>{const c=d.canvas,r=c.getContext('bitmaprenderer'),t=new OffscreenCanvas(7,7),x=t.getContext('2d');x.fillStyle='red';x.fillRect(0,0,7,7);r.transferFromImageBitmap(t.transferToImageBitmap());return 1},
+ inner:(d)=>new Promise(done=>{const w=new Worker(URL.createObjectURL(new Blob(['onmessage=e=>{const g=e.data.getContext("2d");g.fillStyle="red";g.fillRect(0,0,99,99);postMessage(1)}'])));w.onmessage=()=>done(1);w.postMessage(d.canvas,[d.canvas]);held.push(w)})};
+onmessage=async e=>postMessage(await ask[e.data.what](e.data));`;
+onload=async()=>{
+const w=new Worker(URL.createObjectURL(new Blob([src]))),ask=(what,d={},t=[])=>new Promise(r=>{w.onmessage=e=>r(e.data);w.postMessage({what,...d},t)});
+const c=el(20,10),o=c.transferControlToOffscreen();T('made',await ask('make',{canvas:o},[o]));T('left',o.width+'x'+o.height);E('left context',()=>o.getContext('2d'));T('empty',px(c));
+await ask('fill',{color:'red'});await wait(150);T('drawn',px(c)+' '+size(c));
+await ask('size',{width:30});await wait(150);T('resized',size(c));
+await ask('frame',{color:'blue'});await wait(150);T('from a frame',px(c)+' '+px(c,25,5));
+await ask('many');await wait(200);T('the last of many',px(c));
+T('taken',await ask('take'));await wait(150);T('after the taking',px(c));
+const b=ask('busy',{color:'red'});await wait(150);T('while it is busy',px(c));await b;await wait(150);T('when it is done',px(c));
+E('width set',()=>{c.width=3});
+const r=el(9,9),ro=r.transferControlToOffscreen();await ask('bitmap',{canvas:ro},[ro]);await wait(150);T('renderer',size(r)+' '+px(r));
+const h=el(9,9);h.style.display='none';const ho=h.transferControlToOffscreen();await ask('inner',{canvas:ho},[ho]);await wait(200);T('a worker of the worker',px(h));
+const l=document.createElement('canvas');l.width=l.height=6;const lo=l.transferControlToOffscreen();await ask('make',{canvas:lo},[lo]);await ask('fill',{color:'red'});await wait(150);T('not in the document',px(l));
+w.terminate();await wait(150);T('ended',px(l)+' '+px(c));
+const d=el(9,9),dn=d.transferControlToOffscreen();const lost=new Worker(URL.createObjectURL(new Blob(['close()'])));lost.postMessage(dn,[dn]);await wait(150);T('lost',px(d)+' '+size(d));
+T('done',1)}</script>

@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:16px/20px monospace}textarea,.b{position:absolute;box-sizing:border-box;margin:0;width:150px;height:60px}.b{overflow:auto;resize:both;border:1px solid}</style>
+<textarea id=a style="left:10px;top:10px">x</textarea><textarea id=b style="left:210px;top:10px;resize:none">x</textarea>
+<div class=b id=c style="left:10px;top:110px">x</div><div class=b id=d style="left:210px;top:110px;resize:horizontal">x<br>x<br>x<br>x<br>x</div>
+<textarea id=e style="left:410px;top:10px;min-width:120px;max-width:200px;min-height:50px" >x<br>x</textarea><textarea id=f style="left:410px;top:110px;resize:inline" disabled>x</textarea>
+<div class=b id=g style="left:610px;top:10px;overflow:visible">x</div><div class=b id=h style="left:610px;top:110px;box-sizing:content-box;padding:5px;resize:vertical">x</div>
+<textarea id=i style="left:10px;top:210px;direction:rtl">x</textarea>
+<script>const all=[...document.querySelectorAll('[id]')];
+new ResizeObserver(l=>l.forEach(e=>console.log('TT ro '+e.target.id))).observe(a);
+for(const t of ['mousedown','mousemove','mouseup','click','input','pointerup'])addEventListener(t,e=>console.log('TT ev '+t+' '+e.target.id));
+window.dump=n=>console.log('TT '+n+' '+all.map(e=>e.id+':'+e.offsetWidth+'x'+e.offsetHeight+'['+(e.style.width+','+e.style.height)+']').join(' '));dump(0);console.log('TT cs '+all.map(e=>getComputedStyle(e).resize).join())
+let count=0;addEventListener('pointerup',()=>dump(++count));
+document.addEventListener('pointerup',()=>console.log('TT focus '+document.activeElement.tagName),true)</script>

@@ -1,0 +1,151 @@
+# Notes's texts in de (domain notes).
+# The menus (menu.c's tables) and their recent notebooks' line.
+msg	File	Datei
+msg	New Note	Neue Notiz
+msg	New Page	Neue Seite
+msg	Open...	Öffnen...
+msg	Open Recent	Zuletzt benutzt
+msg	Save	Speichern
+msg	Save As...	Speichern unter...
+msg	Save Clean Copy...	Bereinigte Kopie speichern...
+msg	Open Clean Copy	Bereinigte Kopie öffnen
+msg	Close	Schließen
+msg	Edit	Bearbeiten
+msg	Undo	Rückgängig
+msg	Redo	Wiederholen
+msg	Cut	Ausschneiden
+msg	Copy	Kopieren
+msg	Paste	Einfügen
+msg	Select All	Alles auswählen
+msg	Edit Text	Text bearbeiten
+msg	Insert Image...	Bild einfügen...
+msg	Replace Image...	Bild ersetzen...
+msg	Delete	Löschen
+msg	Reset	Zurücksetzen
+msg	Page	Seite
+msg	Previous Page	Vorherige Seite
+msg	Next Page	Nächste Seite
+msg	Delete Page	Seite löschen
+msg	Tool	Werkzeug
+msg	Pen	Stift
+msg	Marker	Marker
+msg	Brush	Pinsel
+msg	Pencil	Bleistift
+msg	Watercolor	Aquarell
+msg	Fill	Füllen
+msg	Eraser	Radierer
+msg	Select	Auswählen
+msg	Text	Text
+msg	View	Darstellung
+msg	Full Screen	Vollbild
+msg	Zoom In	Vergrößern
+msg	Zoom Out	Verkleinern
+msg	Whole Page	Ganze Seite
+msg	No Recent Notes	Keine zuletzt benutzten Notizen
+# The toolbar's words (ui.c), short to fit the card.
+ctx	toolbar	Pen	Stift
+ctx	toolbar	Brush	Pinsel
+ctx	toolbar	Pencil	Blei
+ctx	toolbar	Water	Aquarell
+ctx	toolbar	Marker	Marker
+ctx	toolbar	Fill	Füllen
+ctx	toolbar	Eraser	Radierer
+ctx	toolbar	Part Eraser	Teilradierer
+ctx	toolbar	Select	Auswahl
+ctx	toolbar	Text	Text
+ctx	toolbar	Finger	Finger
+ctx	toolbar	Undo	Zurück
+ctx	toolbar	Redo	Vor
+ctx	toolbar	+ Page	+ Seite
+ctx	toolbar	Save	Sichern
+ctx	toolbar	Edit	Ändern
+ctx	toolbar	Delete	Löschen
+ctx	toolbar	Reset	Reset
+ctx	toolbar	Image	Bild
+ctx	toolbar	Replace	Ersetzen
+ctx	toolbar	Font	Schrift
+ctx	toolbar	Sans	Sans
+ctx	toolbar	Mono	Mono
+ctx	toolbar	Japanese	Japanisch
+ctx	toolbar	Original	Original
+# The text box's hints (box.c).
+msg	Type here	Hier eingeben
+msg	Type the line	Zeile eingeben
+# The window's title and the application's name.
+msg	Notes	Notizen
+msg	{1} — Notes	{1} — Notizen
+# A fill that was refused (fill-page.c).
+msg	The area is too complex to fill	Der Bereich ist zu komplex zum Füllen
+msg	Fill inside the page	Innerhalb der Seite füllen
+msg	The area is too small to fill	Der Bereich ist zu klein zum Füllen
+msg	Already filled	Bereits gefüllt
+msg	Could not fill the area	Der Bereich konnte nicht gefüllt werden
+# How the notebook started (main.c).
+plural	Recovered {1} strokes	Recovered {1} strokes	{1} Strich wiederhergestellt	{1} Striche wiederhergestellt
+msg	Writing on the PDF; it stays as it was under your ink	Sie schreiben auf dem PDF; unter Ihrer Tinte bleibt es unverändert
+msg	Pages changed by another program are now background	Von einem anderen Programm geänderte Seiten sind jetzt Hintergrund
+msg	The edits no longer match this PDF; it opened as it looks	Die Änderungen passen nicht mehr zu diesem PDF; es wurde wie dargestellt geöffnet
+msg	The PDF is encrypted; Notes cannot write on it. Started a new note	Das PDF ist verschlüsselt; Notizen kann nicht darauf schreiben. Neue Notiz begonnen
+msg	The PDF is signed; Notes does not write on it. Started a new note	Das PDF ist signiert; Notizen schreibt nicht darauf. Neue Notiz begonnen
+msg	The PDF uses features Notes cannot read yet. Started a new note	Das PDF nutzt Funktionen, die Notizen noch nicht lesen kann. Neue Notiz begonnen
+msg	Cannot open the PDF; started a new note	PDF kann nicht geöffnet werden; neue Notiz begonnen
+# The statuses (main.c), translated where they are shown.
+msg	Could not add a page	Seite konnte nicht hinzugefügt werden
+msg	One finger writes, two fingers scroll	Ein Finger schreibt, zwei Finger scrollen
+msg	Fingers scroll and zoom	Finger scrollen und zoomen
+msg	Could not keep the stroke	Der Strich konnte nicht behalten werden
+msg	Tap to fill	Zum Füllen tippen
+msg	Filling...	Füllen...
+msg	Could not save: {1}	Speichern fehlgeschlagen: {1}
+msg	Saved	Gespeichert
+msg	The file chooser could not be shown	Die Dateiauswahl konnte nicht angezeigt werden
+msg	That notebook is open	Diese Notiz ist bereits geöffnet
+msg	Opened	Geöffnet
+msg	Could not start a new note	Neue Notiz konnte nicht begonnen werden
+msg	Could not delete the page	Seite konnte nicht gelöscht werden
+msg	Page deleted. Undo brings it back	Seite gelöscht. Rückgängig stellt sie wieder her
+msg	Choose another file for the clean copy	Wählen Sie eine andere Datei für die bereinigte Kopie
+msg	Could not save the clean copy	Die bereinigte Kopie konnte nicht gespeichert werden
+msg	Clean copy saved. This notebook keeps removed items in its history	Bereinigte Kopie gespeichert. Diese Notiz behält Entferntes im Verlauf
+msg	Saved a clean copy. File > Open Clean Copy opens it	Bereinigte Kopie gespeichert. Datei > Bereinigte Kopie öffnen öffnet sie
+msg	The objects of this page cannot be edited	Die Objekte dieser Seite können nicht bearbeitet werden
+msg	This page cannot be edited: part of it cannot be read	Diese Seite kann nicht bearbeitet werden: Ein Teil ist nicht lesbar
+msg	Clipped: what moves out of the clip stays hidden	Beschnitten: Was den Ausschnitt verlässt, bleibt verborgen
+msg	Could not move the object	Das Objekt konnte nicht verschoben werden
+msg	Could not delete the object	Das Objekt konnte nicht gelöscht werden
+msg	Could not reset the object	Das Objekt konnte nicht zurückgesetzt werden
+msg	This image cannot be put in a PDF (JPEG or PNG; not CMYK)	Dieses Bild kann nicht in ein PDF eingefügt werden (JPEG oder PNG, kein CMYK)
+msg	The image is too large	Das Bild ist zu groß
+msg	Could not read the image	Das Bild konnte nicht gelesen werden
+msg	Could not put the image on this page	Das Bild konnte nicht auf diese Seite gesetzt werden
+msg	Could not move the strokes	Die Striche konnten nicht verschoben werden
+msg	Could not delete the strokes	Die Striche konnten nicht gelöscht werden
+msg	Could not copy the strokes	Die Striche konnten nicht kopiert werden
+msg	Could not paste the strokes	Die Striche konnten nicht eingefügt werden
+msg	The words of this line cannot be changed (they can be moved or deleted)	Die Wörter dieser Zeile können nicht geändert werden (Verschieben und Löschen ist möglich)
+msg	The text box cannot be shown: its font is missing	Das Textfeld kann nicht angezeigt werden: Die Schrift fehlt
+msg	The text box cannot be drawn	Das Textfeld kann nicht gezeichnet werden
+msg	Could not delete the words	Die Wörter konnten nicht gelöscht werden
+msg	Could not keep the words	Die Wörter konnten nicht behalten werden
+msg	The line's font lacks some of these characters; it now uses Sans	Der Schrift der Zeile fehlen Zeichen; jetzt wird Sans verwendet
+msg	No font for these words is installed	Für diese Wörter ist keine Schrift installiert
+msg	No font has some of these characters; change them to keep the words	Keine Schrift enthält einige dieser Zeichen; ändern Sie sie, um die Wörter zu behalten
+msg	These words cannot be written on this page	Diese Wörter können nicht auf diese Seite geschrieben werden
+# The file chooser's titles and filters (main.c).
+msg	Save As	Speichern unter
+msg	Save Clean Copy	Bereinigte Kopie speichern
+msg	Insert Image	Bild einfügen
+msg	Replace Image	Bild ersetzen
+msg	PDF documents	PDF-Dokumente
+msg	All files	Alle Dateien
+msg	Images	Bilder
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	Datei oder Verzeichnis nicht gefunden
+msg	Permission denied	Keine Berechtigung
+msg	No space left on device	Kein Speicherplatz mehr auf dem Gerät
+msg	Read-only file system	Dateisystem ist schreibgeschützt
+msg	Input/output error	Ein-/Ausgabefehler
+msg	File exists	Datei existiert bereits
+msg	Is a directory	Ist ein Verzeichnis
+msg	Operation not permitted	Vorgang nicht erlaubt
+msg	Cannot allocate memory	Speicher kann nicht zugewiesen werden

@@ -49,6 +49,7 @@ struct change_name {
 	unsigned bits;
 };
 
+static int change_create(const char *stream, const struct ce_event *event, const char *rule, const struct ce_group *series, const char *from, struct ce_changes *changes);
 static int change_target_check(const struct ce_target *target, unsigned reach);
 static int change_stream_valid(const char *stream);
 static int change_series(const struct ce_group *group);
@@ -75,6 +76,8 @@ static int change_edit_series(const struct ce_target *target, const struct ce_gr
 static int change_edit_split(const struct ce_target *target, const char *name, const struct ce_group *kept, const struct ce_group *made, const struct ce_edit *edit, int tell, const char *uuid, struct ce_changes *changes);
 static int change_split_create(const struct ce_target *target, const char *name, const struct ce_group *made, const char *uuid, struct ce_changes *changes);
 static int change_delete_patch(const struct ce_event *master, int tell, struct mj_value **patch);
+static int change_again_patch(const struct ol_change *refused, const struct ce_group *now, int tell, struct mj_value **patch);
+static int change_was_now(const struct change_side *side, struct mj_value *patch);
 
 /* The fields of a change.  The rules move with the start as well as with the rule. */
 static const struct change_name change_names[CHANGE_FIELDS] = {
@@ -100,13 +103,31 @@ ce_change_create(
 	const char *from,
 	struct ce_changes *changes)
 {
-	struct change_side side;
-	struct mj_value *patch;
-	struct mj_value *value;
-	char object[CHANGE_OBJECT_ROOM];
-	char uuid[CHANGE_UUID_ROOM];
-	int valid;
-	int order;
+	int error;
+
+	/* The event alone, with no days of a series. */
+	error = change_create(stream, event, rule, NULL, from, changes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: one change waits to create the event. */
+	return 0;
+}
+
+/*
+ * Makes the change that creates a whole series anew in a calendar.
+ *
+ * The master and the first rule are made as a new event is, with the added and
+ * removed days of the series.  The turns changed on their own are left out.
+ */
+int
+ce_change_create_series(
+	const char *stream,
+	const struct ce_group *group,
+	const char *from,
+	struct ce_changes *changes)
+{
+	const char *rule;
 	int error;
 
 	/* Empties the output before anything else. */
@@ -114,62 +135,19 @@ ce_change_create(
 		return EINVAL;
 	memset(changes, 0, sizeof(*changes));
 
-	/* Refuses a missing or odd argument. */
-	if (stream == NULL || event == NULL)
+	/* Refuses a series that is missing its master. */
+	if (group == NULL || group->master == NULL)
 		return EINVAL;
-	valid = change_stream_valid(stream);
-	if (valid == 0 || stream[CHANGE_STREAM] != '\0')
-		return EINVAL;
-	if (from != NULL) {
-		order = strcmp(from, "copy");
-		if (order != 0)
-			return EINVAL;
-	}
 
-	/* The new object is named after the change. */
-	error = change_uuid(uuid);
-	if (error != 0)
-		return error;
-	snprintf(object, sizeof(object), "i/%s/new-%s", stream, uuid);
-
-	/* The event's six values, with the one rule it was given. */
-	side.event = event;
-	side.rules = &rule;
-	side.rule_count = 0;
-	if (rule != NULL && rule[0] != '\0')
-		side.rule_count = 1;
-	error = change_event_value(&side, &value);
+	/* Only the first rule is kept. */
+	rule = NULL;
+	if (group->rule_count != 0)
+		rule = group->rule_text[0];
+	error = change_create(stream, group->master, rule, group, from, changes);
 	if (error != 0)
 		return error;
 
-	/* The patch says which calendar it goes into. */
-	error = change_patch_new(&patch);
-	if (error != 0) {
-		mj_free(value);
-		return error;
-	}
-	error = ol_json_set_text(patch, "stream", stream);
-	if (error != 0) {
-		mj_free(value);
-		mj_free(patch);
-		return error;
-	}
-	error = change_attach(patch, "event", value);
-	if (error == 0 && from != NULL)
-		error = ol_json_set_text(patch, "from", from);
-	if (error != 0) {
-		mj_free(patch);
-		return error;
-	}
-
-	/* Stores it; the store takes the patch. */
-	error = change_put(changes, uuid, object, CE_OP_CREATE, patch, NULL, NULL);
-	if (error != 0) {
-		ce_changes_clear(changes);
-		return error;
-	}
-
-	/* Succeeded: one change waits to create the event. */
+	/* Succeeded: one change waits to create the series. */
 	return 0;
 }
 
@@ -460,6 +438,57 @@ ce_change_answer(
 	return 0;
 }
 
+/*
+ * Makes a refused change again, against the event as the service has it now:
+ * the same patch with what is there now as its was, the etag as its base and
+ * a uuid of its own.  It waits for what the refused one waited for.
+ */
+int
+ce_change_again(
+	const struct ol_change *refused,
+	const struct ce_group *now,
+	const char *etag,
+	int tell,
+	struct ce_changes *changes)
+{
+	struct mj_value *patch;
+	char uuid[CHANGE_UUID_ROOM];
+	int error;
+
+	/* Empties the output before anything else. */
+	if (changes == NULL)
+		return EINVAL;
+	memset(changes, 0, sizeof(*changes));
+	if (refused == NULL || refused->patch == NULL || refused->object == NULL || now == NULL || now->master == NULL)
+		return EINVAL;
+
+	/* Only a change or removal is made against what is there. */
+	if (refused->op != CE_OP_CHANGE && refused->op != CE_OP_CHANGE_ONE && refused->op != CE_OP_DELETE && refused->op != CE_OP_DELETE_ONE)
+		return ENOTSUP;
+
+	/* The patch against now. */
+	patch = NULL;
+	error = change_again_patch(refused, now, tell, &patch);
+	if (error != 0)
+		return error;
+
+	/* Stores it; the store takes the patch. */
+	error = change_uuid(uuid);
+	if (error != 0) {
+		mj_free(patch);
+		return error;
+	}
+	error = change_put(changes, uuid, refused->object, refused->op, patch, etag, NULL);
+	if (error != 0) {
+		ce_changes_clear(changes);
+		return error;
+	}
+	memcpy(changes->change[0].after, refused->after, sizeof(changes->change[0].after));
+
+	/* Succeeded: the change waits to be sent. */
+	return 0;
+}
+
 /* Releases what the changes hold and leaves none. */
 void
 ce_changes_clear(
@@ -476,6 +505,98 @@ ce_changes_clear(
 		ol_change_clear(&changes->change[at]);
 	changes->count = 0;
 	changes->lost = 0;
+}
+
+/* Makes the creation of an event, with the days of its series when one is given. */
+static int
+change_create(
+	const char *stream,
+	const struct ce_event *event,
+	const char *rule,
+	const struct ce_group *series,
+	const char *from,
+	struct ce_changes *changes)
+{
+	struct change_side side;
+	struct mj_value *patch;
+	struct mj_value *value;
+	char object[CHANGE_OBJECT_ROOM];
+	char uuid[CHANGE_UUID_ROOM];
+	int valid;
+	int order;
+	int error;
+
+	/* Empties the output before anything else. */
+	if (changes == NULL)
+		return EINVAL;
+	memset(changes, 0, sizeof(*changes));
+
+	/* Refuses a missing or odd argument. */
+	if (stream == NULL || event == NULL)
+		return EINVAL;
+	valid = change_stream_valid(stream);
+	if (valid == 0 || stream[CHANGE_STREAM] != '\0')
+		return EINVAL;
+	if (from != NULL) {
+		order = strcmp(from, "copy");
+		if (order != 0)
+			return EINVAL;
+	}
+
+	/* The new object is named after the change. */
+	error = change_uuid(uuid);
+	if (error != 0)
+		return error;
+	snprintf(object, sizeof(object), "i/%s/new-%s", stream, uuid);
+
+	/* The event's six values, with the one rule it was given. */
+	side.event = event;
+	side.rules = &rule;
+	side.rule_count = 0;
+	if (rule != NULL && rule[0] != '\0')
+		side.rule_count = 1;
+	error = change_event_value(&side, &value);
+	if (error != 0)
+		return error;
+
+	/* A series with a rule keeps its added and removed days. */
+	if (series != NULL && side.rule_count != 0) {
+		error = change_days_value(series, value);
+		if (error != 0) {
+			mj_free(value);
+			return error;
+		}
+	}
+
+	/* The patch says which calendar it goes into. */
+	error = change_patch_new(&patch);
+	if (error != 0) {
+		mj_free(value);
+		return error;
+	}
+	error = ol_json_set_text(patch, "stream", stream);
+	if (error != 0) {
+		mj_free(value);
+		mj_free(patch);
+		return error;
+	}
+	error = change_attach(patch, "event", value);
+	if (error == 0 && from != NULL)
+		error = ol_json_set_text(patch, "from", from);
+	if (error != 0) {
+		mj_free(patch);
+		return error;
+	}
+
+	/* Stores it; the store takes the patch. */
+	error = change_put(changes, uuid, object, CE_OP_CREATE, patch, NULL, NULL);
+	if (error != 0) {
+		ce_changes_clear(changes);
+		return error;
+	}
+
+	/* Succeeded: one change waits to create the event. */
+	return 0;
 }
 
 /* Refuses a target that cannot be named, or a reach that is none of the three. */
@@ -1473,5 +1594,125 @@ change_delete_patch(
 	*patch = object;
 
 	/* Succeeded: the caller owns the patch. */
+	return 0;
+}
+
+/*
+ * The patch of a refused change against the event as it is now; ENOENT when
+ * the one turn it is of is no more.
+ */
+static int
+change_again_patch(
+	const struct ol_change *refused,
+	const struct ce_group *now,
+	int tell,
+	struct mj_value **patch)
+{
+	struct change_side side;
+	struct ce_group *turn;
+	struct ce_edit probe;
+	struct mj_value *copy;
+	const char *original;
+	char *text;
+	size_t length;
+	int series;
+	int one;
+	int error;
+
+	/* A removal of the whole event says what is there now. */
+	if (refused->op == CE_OP_DELETE) {
+		error = change_delete_patch(now->master, tell, patch);
+		return error;
+	}
+
+	/* A copy of the patch: the refused one is left as it was. */
+	text = NULL;
+	length = 0;
+	error = ol_json_write(refused->patch, &text, &length);
+	if (error != 0)
+		return error;
+	copy = NULL;
+	error = ol_json_parse(text, length, &copy);
+	free(text);
+	if (error != 0)
+		return error;
+
+	/* The turn it is of, where it is of one. */
+	turn = NULL;
+	one = refused->op == CE_OP_CHANGE_ONE || refused->op == CE_OP_DELETE_ONE;
+	change_series_side(now, &side);
+	if (one) {
+		original = ol_json_text(copy, "original");
+		series = change_series(now);
+		if (original == NULL) {
+			error = EINVAL;
+		} else if (series == 0) {
+			error = ENOENT;
+		} else {
+			probe.event = now->master;
+			probe.fields = 0;
+			probe.rule = NULL;
+			error = change_turn_before(now, original, &probe, &turn);
+		}
+		if (error == 0)
+			side.event = change_named(turn, original);
+	}
+
+	/* What is there now is what the change was made from. */
+	if (error == 0 && refused->op != CE_OP_DELETE_ONE)
+		error = change_was_now(&side, copy);
+	ce_group_free(turn);
+	if (error == 0)
+		error = ol_json_set_integer(copy, "tell", tell != 0);
+	if (error != 0) {
+		mj_free(copy);
+		return error;
+	}
+	*patch = copy;
+
+	/* Succeeded: the caller owns the patch. */
+	return 0;
+}
+
+/* Makes a change's was hold what the side has now for each field the change sets. */
+static int
+change_was_now(
+	const struct change_side *side,
+	struct mj_value *patch)
+{
+	struct mj_value *set;
+	struct mj_value *was;
+	struct mj_value *fresh;
+	struct mj_value *field;
+	struct mj_value *value;
+	int error;
+
+	set = mj_get(patch, "set");
+	was = mj_get(patch, "was");
+	if (set == NULL || was == NULL)
+		return EINVAL;
+
+	fresh = mj_new(MJ_OBJECT);
+	if (fresh == NULL)
+		return ENOMEM;
+	for (field = set->child; field != NULL; field = field->next) {
+		error = change_field(side, field->key, &value);
+		if (error == 0)
+			error = change_attach(fresh, field->key, value);
+		if (error != 0) {
+			mj_free(fresh);
+			return error;
+		}
+	}
+
+	/* The new members take the old ones' place, keeping the order of the patch. */
+	mj_free(was->child);
+	was->child = fresh->child;
+	was->tail = fresh->tail;
+	fresh->child = NULL;
+	fresh->tail = NULL;
+	mj_free(fresh);
+
+	/* Succeeded: was says what is there. */
 	return 0;
 }

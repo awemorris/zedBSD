@@ -1,0 +1,103 @@
+TT img [] 60x30
+TT img [contain: size] 0x0
+TT img [contain: inline-size] 0x30
+TT img [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] 100x30
+TT img [contain: size; contain-intrinsic-width: 100px] 100x0
+TT img [contain: size; contain-intrinsic-height: 70px] 0x70
+TT img [contain: size; width: 80px] 80x0
+TT img [contain: size; height: 80px] 0x80
+TT img [contain: size; contain-intrinsic-size: 100px 70px; width: 80px] 80x70
+TT img [contain: size; aspect-ratio: 2; width: 80px] 80x40
+TT img [contain: size; aspect-ratio: auto 2; height: 40px] 80x40
+TT img [contain: size; contain-intrinsic-size: 100px 70px; writing-mode: vertical-lr] 100x70
+TT img [contain: inline-size; writing-mode: vertical-lr] 60x0
+TT img [contain: size; contain-intrinsic-size: 100px 70px; max-width: 50%; width: 50%] 250x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px; display: block] 100x70
+TT img [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT canvas [] 40x20
+TT canvas [contain: size] 0x0
+TT canvas [contain: inline-size] 0x0
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] 100x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] 100x50
+TT canvas [contain: size; contain-intrinsic-width: 100px] 100x50
+TT canvas [contain: size; contain-intrinsic-height: 70px] 0x0
+TT canvas [contain: size; width: 80px] 80x40
+TT canvas [contain: size; height: 80px] 160x80
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px; width: 80px] 80x40
+TT canvas [contain: size; aspect-ratio: 2; width: 80px] 80x40
+TT canvas [contain: size; aspect-ratio: auto 2; height: 40px] 80x40
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px; writing-mode: vertical-lr] 140x70
+TT canvas [contain: inline-size; writing-mode: vertical-lr] 0x0
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px; max-width: 50%; width: 50%] 250x125
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px; display: block] 100x50
+TT canvas [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x50
+TT svg [] 500x125
+TT svg [contain: size] 0x0
+TT svg [contain: inline-size] 0x150
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] 100x150
+TT svg [contain: size; contain-intrinsic-width: 100px] 100x0
+TT svg [contain: size; contain-intrinsic-height: 70px] 0x70
+TT svg [contain: size; width: 80px] 80x0
+TT svg [contain: size; height: 80px] 0x80
+TT svg [contain: size; contain-intrinsic-size: 100px 70px; width: 80px] 80x70
+TT svg [contain: size; aspect-ratio: 2; width: 80px] 80x40
+TT svg [contain: size; aspect-ratio: auto 2; height: 40px] 80x40
+TT svg [contain: size; contain-intrinsic-size: 100px 70px; writing-mode: vertical-lr] 100x70
+TT svg [contain: inline-size; writing-mode: vertical-lr] 300x0
+TT svg [contain: size; contain-intrinsic-size: 100px 70px; max-width: 50%; width: 50%] 250x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px; display: block] 100x70
+TT svg [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT svg sized [] 50x25
+TT svg sized [contain: size] 50x25
+TT svg sized [contain: inline-size] 50x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] 50x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] 50x25
+TT svg sized [contain: size; contain-intrinsic-width: 100px] 50x25
+TT svg sized [contain: size; contain-intrinsic-height: 70px] 50x25
+TT svg sized [contain: size; width: 80px] 80x25
+TT svg sized [contain: size; height: 80px] 50x80
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px; width: 80px] 80x25
+TT svg sized [contain: size; aspect-ratio: 2; width: 80px] 80x25
+TT svg sized [contain: size; aspect-ratio: auto 2; height: 40px] 50x40
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px; writing-mode: vertical-lr] 50x25
+TT svg sized [contain: inline-size; writing-mode: vertical-lr] 50x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px; max-width: 50%; width: 50%] 250x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px; display: block] 50x25
+TT svg sized [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 50x25
+TT iframe [] 300x150
+TT iframe [contain: size] 0x0
+TT iframe [contain: inline-size] 0x150
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] 100x150
+TT iframe [contain: size; contain-intrinsic-width: 100px] 100x0
+TT iframe [contain: size; contain-intrinsic-height: 70px] 0x70
+TT iframe [contain: size; width: 80px] 80x0
+TT iframe [contain: size; height: 80px] 0x80
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px; width: 80px] 80x70
+TT iframe [contain: size; aspect-ratio: 2; width: 80px] 80x40
+TT iframe [contain: size; aspect-ratio: auto 2; height: 40px] 80x40
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px; writing-mode: vertical-lr] 100x70
+TT iframe [contain: inline-size; writing-mode: vertical-lr] 300x0
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px; max-width: 50%; width: 50%] 250x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px; display: block] 100x70
+TT iframe [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT video [] 300x150
+TT video [contain: size] 0x0
+TT video [contain: inline-size] 0x150
+TT video [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] 100x150
+TT video [contain: size; contain-intrinsic-width: 100px] 100x0
+TT video [contain: size; contain-intrinsic-height: 70px] 0x70
+TT video [contain: size; width: 80px] 80x0
+TT video [contain: size; height: 80px] 0x80
+TT video [contain: size; contain-intrinsic-size: 100px 70px; width: 80px] 80x70
+TT video [contain: size; aspect-ratio: 2; width: 80px] 80x40
+TT video [contain: size; aspect-ratio: auto 2; height: 40px] 80x40
+TT video [contain: size; contain-intrinsic-size: 100px 70px; writing-mode: vertical-lr] 100x70
+TT video [contain: inline-size; writing-mode: vertical-lr] 300x0
+TT video [contain: size; contain-intrinsic-size: 100px 70px; max-width: 50%; width: 50%] 250x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px; display: block] 100x70
+TT video [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT end

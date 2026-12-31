@@ -1,0 +1,30 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><style>
+body{margin:0;font-size:0;line-height:0}
+.g{display:grid;width:300px;grid-template:30px 50px 70px/20px 40px 60px;justify-content:start;align-content:start}
+.s{display:grid;grid-area:1/1/4/4}
+i{display:block;min-width:0;min-height:0}
+</style><body><script>
+/* Tells where the items (and the subgrid itself) are in the grid. */
+function t(name,style,sub,kids){const d=document.createElement('div');d.className='g';d.style.cssText=style;d.innerHTML='<div class="s" style="'+sub+'">'+kids+'</div>';document.body.append(d);const o=d.getBoundingClientRect();
+console.log('TT '+name+' '+o.width+'x'+o.height+' '+[...d.querySelectorAll('.s,i')].map(c=>{const r=c.getBoundingClientRect();return (r.x-o.x)+','+(r.y-o.y)+' '+r.width+'x'+r.height}).join(' | '))}
+const modes=['vertical-lr;direction:ltr','vertical-lr;direction:rtl','vertical-rl;direction:ltr','vertical-rl;direction:rtl','sideways-lr;direction:ltr','sideways-rl;direction:ltr'];
+const three='<i style="grid-area:1/1"></i><i style="grid-area:2/2"></i><i style="grid-area:3/3"></i>';
+for(const m of modes){
+ const w='writing-mode:'+m+';';
+ t('both '+m,'',w+'grid:subgrid/subgrid',three);
+ t('both rtl '+m,'direction:rtl',w+'grid:subgrid/subgrid',three);
+ t('edges '+m,'',w+'grid:subgrid/subgrid;margin:1px 2px 3px 4px;padding:5px 6px 7px 8px;border:solid;border-width:1px 2px 3px 4px',three);
+ t('gap '+m,'gap:4px 8px',w+'grid:subgrid/subgrid;gap:10px 2px',three);
+ t('rows '+m,'',w+'grid:subgrid/10px 15px 5px',three);
+ t('columns '+m,'',w+'grid:10px 15px 5px/subgrid',three);
+ t('part '+m,'',w+'grid:subgrid/subgrid;grid-area:2/2/4/4','<i style="grid-area:1/1"></i><i style="grid-area:2/2"></i>');
+}
+for(const m of modes.slice(0,5)){
+ const w='writing-mode:'+m+';';
+ t('turned '+m,w,'writing-mode:horizontal-tb;direction:ltr;grid:subgrid/subgrid',three);
+ t('turned rtl '+m,w,'writing-mode:horizontal-tb;direction:rtl;grid:subgrid/subgrid;padding:1px 2px 3px 4px',three);
+}
+t('names','grid-template:[a] 30px [b] 50px [c] 70px [d]/[p] 20px [q] 40px [r] 60px [s]','writing-mode:vertical-lr;grid:subgrid/subgrid [x] [y]','<i style="grid-area:q/c"></i><i style="grid-area:r/x"></i><i style="grid-area:p/y"></i>');
+t('areas','grid-template:"a a b" 30px "c c b" 50px ". . ." 70px/20px 40px 60px','writing-mode:vertical-rl;grid:subgrid/subgrid','<i style="grid-area:a"></i><i style="grid-area:b"></i><i style="grid-area:c"></i>');
+</script>

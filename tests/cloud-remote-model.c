@@ -1612,8 +1612,11 @@ model_change(
 		return;
 	}
 
-	(void)snprintf(it->parent, sizeof(it->parent), "%s", dst_parent);
-	(void)snprintf(it->name, sizeof(it->name), "%s", dst_name);
+	/* A part the edit leaves alone is the item's own, not copied onto itself. */
+	if (dst_parent != it->parent)
+		(void)snprintf(it->parent, sizeof(it->parent), "%s", dst_parent);
+	if (dst_name != it->name)
+		(void)snprintf(it->name, sizeof(it->name), "%s", dst_name);
 	if (edit->modified >= 0)
 		it->modified = edit->modified;
 	(void)snprintf(it->etag, sizeof(it->etag), "e%llu", (unsigned long long)m->next_ver++);

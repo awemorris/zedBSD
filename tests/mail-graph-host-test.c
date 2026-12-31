@@ -7,7 +7,7 @@
 
 /*
  * Host test of Mail's Microsoft Graph adapter (mailsync/graph.c,
- * graph-read.c, graph-fetch.c) with libonline, accountd-fake and
+ * graph-read.c, graph-fetch.c, graph-write.c) with libonline, accountd-fake and
  * tests/online-fake/{server.py,graph_mail.py}.  The folders and messages of a
  * made mailbox are copied into an account's table, and the table is compared
  * with what the service holds.
@@ -174,6 +174,21 @@ static unsigned search_call(struct mail_env *env, const char *text, int64_t seri
 static size_t found_count(struct ol_db *db, const char *serial);
 static void test_bodies(void);
 static void test_search(void);
+static unsigned write_read(struct mail_env *env, const char *folder_id, const char *id, int read, char *word, size_t room);
+static unsigned write_move(struct mail_env *env, const char *folder_id, const char *id, const char *to_id, char **new_id);
+static unsigned write_remove(struct mail_env *env, const char *folder_id, const char *id);
+static unsigned write_where(struct mail_env *env, const char *folder_id, const char *id, char now[MB_STREAM_ROOM]);
+static const char *server_folder(struct mj_value *data, const char *id);
+static int server_read(struct mj_value *data, const char *id);
+static int deleted_from(struct mj_value *data, const char *id, const char *folder);
+static void check_write(struct mj_value *data, size_t at, const char *method, const char *path, const char *key, const char *value);
+static void check_folder_of(const char *id, const char *folder);
+static void writes_open(struct mail_env *env, const char *name, const char *data);
+static void test_writes(void);
+static void test_write_refusals(void);
+static void test_write_fallback(void);
+static void test_write_answers(void);
+static void test_write_names(void);
 
 /* Runs the cases against the fake service. */
 int
@@ -237,6 +252,11 @@ main(
 	test_old_look_fails();
 	test_bodies();
 	test_search();
+	test_writes();
+	test_write_refusals();
+	test_write_fallback();
+	test_write_answers();
+	test_write_names();
 
 	ol_accounts_close(g_accounts);
 	printf("mail-graph: all tests passed\n");
@@ -2383,5 +2403,518 @@ test_search(void)
 	error = ol_db_get(env.db, expected, &value, &length);
 	CHECK(error == 0);
 	free(value);
+	env_close(&env);
+}
+
+/* Three folders, one of them the trash, and three messages. */
+#define WRITE_FOLDERS \
+	"{\"id\":\"F-IN\",\"name\":\"Inbox\",\"well_known\":\"inbox\",\"parent\":null,\"unread\":2}," \
+	"{\"id\":\"F-AR\",\"name\":\"Archive\",\"well_known\":\"archive\",\"parent\":null,\"unread\":0}," \
+	"{\"id\":\"F-TR\",\"name\":\"Deleted Items\",\"well_known\":\"deleteditems\",\"parent\":null,\"unread\":0}"
+
+#define WRITE_MAILBOX(settings) \
+	"{" settings "\"folders\":[" WRITE_FOLDERS "],\"messages\":[" \
+	"{\"id\":\"M1\",\"folder\":\"F-IN\",\"subject\":\"one\",\"date\":1700000000}," \
+	"{\"id\":\"M2\",\"folder\":\"F-IN\",\"subject\":\"two\",\"date\":1700000001}," \
+	"{\"id\":\"M3\",\"folder\":\"F-TR\",\"subject\":\"three\",\"date\":1700000002}]}"
+
+/* Opens an account on a mailbox and copies its folders. */
+static void
+writes_open(
+	struct mail_env *env,
+	const char *name,
+	const char *data)
+{
+	load_example(env, name, data);
+	control_call("POST", "/reset", "{}", NULL);
+}
+
+/* Marks a message and gives how it ended, with its word. */
+static unsigned
+write_read(
+	struct mail_env *env,
+	const char *folder_id,
+	const char *id,
+	int read,
+	char *word,
+	size_t room)
+{
+	struct ol_outcome outcome;
+	char stream[MB_STREAM_ROOM];
+	unsigned kind;
+	int error;
+
+	error = mb_stream(folder_id, stream);
+	CHECK(error == 0);
+	memset(&outcome, 0, sizeof(outcome));
+	env->remote->read(&env->line, stream, id, read, &outcome);
+	kind = outcome.kind;
+	if (word != NULL)
+		(void)snprintf(word, room, "%s", outcome.word);
+	ol_outcome_clear(&outcome);
+	return kind;
+}
+
+/* Moves a message into a folder of the table. */
+static unsigned
+write_move(
+	struct mail_env *env,
+	const char *folder_id,
+	const char *id,
+	const char *to_id,
+	char **new_id)
+{
+	const struct mb_folder *to;
+	struct mb_folder *folders;
+	struct mb_folder gone;
+	struct ol_outcome outcome;
+	char stream[MB_STREAM_ROOM];
+	size_t count;
+	unsigned kind;
+	int error;
+
+	error = mb_stream(folder_id, stream);
+	CHECK(error == 0);
+	folders = NULL;
+	count = 0U;
+	error = mb_folders_read(env->db, &folders, &count);
+	CHECK(error == 0);
+	to = find_folder(folders, count, to_id);
+	if (to == NULL) {
+		memset(&gone, 0, sizeof(gone));
+		gone.id = (char *)to_id;
+		to = &gone;
+	}
+	memset(&outcome, 0, sizeof(outcome));
+	*new_id = NULL;
+	env->remote->move(&env->line, stream, id, to, new_id, &outcome);
+	kind = outcome.kind;
+	ol_outcome_clear(&outcome);
+	mb_folders_free(folders, count);
+	return kind;
+}
+
+/* Removes a message for good. */
+static unsigned
+write_remove(
+	struct mail_env *env,
+	const char *folder_id,
+	const char *id)
+{
+	struct ol_outcome outcome;
+	char stream[MB_STREAM_ROOM];
+	unsigned kind;
+	int error;
+
+	error = mb_stream(folder_id, stream);
+	CHECK(error == 0);
+	memset(&outcome, 0, sizeof(outcome));
+	env->remote->remove(&env->line, stream, id, &outcome);
+	kind = outcome.kind;
+	ol_outcome_clear(&outcome);
+	return kind;
+}
+
+/* Asks which folder a message is in. */
+static unsigned
+write_where(
+	struct mail_env *env,
+	const char *folder_id,
+	const char *id,
+	char now[MB_STREAM_ROOM])
+{
+	struct ol_outcome outcome;
+	char stream[MB_STREAM_ROOM];
+	unsigned kind;
+	int error;
+
+	error = mb_stream(folder_id, stream);
+	CHECK(error == 0);
+	memset(&outcome, 0, sizeof(outcome));
+	env->remote->where(&env->line, stream, id, now, &outcome);
+	kind = outcome.kind;
+	ol_outcome_clear(&outcome);
+	return kind;
+}
+
+/* The folder the service has a message in; NULL: not there. */
+static const char *
+server_folder(
+	struct mj_value *data,
+	const char *id)
+{
+	struct mj_value *element;
+	const char *text;
+	int compare;
+
+	for (element = ol_json_array(data, "messages")->child; element != NULL; element = element->next) {
+		text = ol_json_text(element, "id");
+		compare = strcmp(text, id);
+		if (compare == 0)
+			return ol_json_text(element, "folder");
+	}
+	return NULL;
+}
+
+/* Whether the service has a message as read. */
+static int
+server_read(
+	struct mj_value *data,
+	const char *id)
+{
+	struct mj_value *element;
+	const char *text;
+	int compare;
+	int read;
+	int error;
+
+	for (element = ol_json_array(data, "messages")->child; element != NULL; element = element->next) {
+		text = ol_json_text(element, "id");
+		compare = strcmp(text, id);
+		if (compare != 0)
+			continue;
+		read = 0;
+		error = ol_json_boolean(element, "read", &read);
+		CHECK(error == 0);
+		return read;
+	}
+	CHECK(0);
+	return 0;
+}
+
+/* Whether the service removed a message that was in folder. */
+static int
+deleted_from(
+	struct mj_value *data,
+	const char *id,
+	const char *folder)
+{
+	struct mj_value *element;
+	const char *text;
+	int compare;
+
+	for (element = ol_json_array(data, "deleted")->child; element != NULL; element = element->next) {
+		text = ol_json_text(element, "id");
+		compare = strcmp(text, id);
+		if (compare != 0)
+			continue;
+		text = ol_json_text(element, "folder");
+		compare = strcmp(text, folder);
+		return compare == 0;
+	}
+	return 0;
+}
+
+/*
+ * The at-th write the service got, with the immutable ids asked for: no body
+ * when key is NULL, else a JSON object whose key is value (true or false as
+ * words).
+ */
+static void
+check_write(
+	struct mj_value *data,
+	size_t at,
+	const char *method,
+	const char *path,
+	const char *key,
+	const char *value)
+{
+	struct mj_value *element;
+	struct mj_value *said;
+	const char *text;
+	size_t i;
+	int immutable;
+	int truth;
+	int compare;
+	int error;
+
+	element = ol_json_array(data, "writes")->child;
+	for (i = 0U; i < at && element != NULL; i++)
+		element = element->next;
+	CHECK(element != NULL);
+	text = ol_json_text(element, "method");
+	compare = strcmp(text, method);
+	CHECK(compare == 0);
+	text = ol_json_text(element, "path");
+	compare = strcmp(text, path);
+	CHECK(compare == 0);
+	text = ol_json_text(element, "body");
+	if (key == NULL) {
+		CHECK(text[0] == '\0');
+	} else {
+		said = NULL;
+		error = ol_json_parse(text, strlen(text), &said);
+		CHECK(error == 0);
+		compare = strcmp(value, "true");
+		if (compare == 0 || strcmp(value, "false") == 0) {
+			truth = -1;
+			error = ol_json_boolean(said, key, &truth);
+			CHECK(error == 0 && truth == (compare == 0));
+		} else {
+			text = ol_json_text(said, key);
+			CHECK(text != NULL && strcmp(text, value) == 0);
+		}
+		mj_free(said);
+		text = ol_json_text(element, "type");
+		compare = strcmp(text, "application/json");
+		CHECK(compare == 0);
+	}
+	immutable = 0;
+	error = ol_json_boolean(element, "immutable", &immutable);
+	CHECK(error == 0 && immutable == 1);
+}
+
+/* The service has the message in folder. */
+static void
+check_folder_of(
+	const char *id,
+	const char *folder)
+{
+	struct mj_value *data;
+	const char *now;
+	int compare;
+
+	data = control_get("/data");
+	now = server_folder(data, id);
+	CHECK(now != NULL);
+	compare = strcmp(now, folder);
+	CHECK(compare == 0);
+	mj_free(data);
+}
+
+/* Each change is one request of the documented form. */
+static void
+test_writes(void)
+{
+	struct mail_env env;
+	struct mj_value *data;
+	char now[MB_STREAM_ROOM];
+	char expected[MB_STREAM_ROOM];
+	char *new_id;
+	const char *folder;
+	unsigned kind;
+	int read;
+	int compare;
+	int error;
+
+	writes_open(&env, "writes", WRITE_MAILBOX(""));
+	kind = write_read(&env, "F-IN", "M1", 1, NULL, 0U);
+	CHECK(kind == OL_DONE);
+	kind = write_move(&env, "F-IN", "M2", "F-AR", &new_id);
+	CHECK(kind == OL_DONE);
+	CHECK(new_id == NULL);
+	kind = write_remove(&env, "F-TR", "M3");
+	CHECK(kind == OL_DONE);
+	kind = write_where(&env, "F-IN", "M2", now);
+	CHECK(kind == OL_DONE);
+	error = mb_stream("F-AR", expected);
+	CHECK(error == 0);
+	compare = strcmp(now, expected);
+	CHECK(compare == 0);
+
+	data = control_get("/data");
+	read = server_read(data, "M1");
+	CHECK(read == 1);
+	folder = server_folder(data, "M2");
+	compare = strcmp(folder, "F-AR");
+	CHECK(compare == 0);
+	folder = server_folder(data, "M3");
+	CHECK(folder == NULL);
+	read = deleted_from(data, "M3", "F-TR");
+	CHECK(read == 1);
+	check_write(data, 0U, "PATCH", "/v1.0/me/messages/M1", "isRead", "true");
+	check_write(data, 1U, "POST", "/v1.0/me/messages/M2/move", "destinationId", "F-AR");
+	check_write(data, 2U, "POST", "/v1.0/me/messages/M3/permanentDelete", NULL, NULL);
+	mj_free(data);
+
+	/* Unread again. */
+	kind = write_read(&env, "F-IN", "M1", 0, NULL, 0U);
+	CHECK(kind == OL_DONE);
+	data = control_get("/data");
+	read = server_read(data, "M1");
+	CHECK(read == 0);
+	check_write(data, 3U, "PATCH", "/v1.0/me/messages/M1", "isRead", "false");
+	mj_free(data);
+	env_close(&env);
+}
+
+/* A missing message is missing; other refusals keep their class. */
+static void
+test_write_refusals(void)
+{
+	struct mail_env env;
+	struct mj_value *data;
+	char now[MB_STREAM_ROOM];
+	char word[65];
+	char *new_id;
+	const char *folder;
+	int64_t asked;
+	unsigned kind;
+	int compare;
+
+	writes_open(&env, "refusals", WRITE_MAILBOX(""));
+	kind = write_read(&env, "F-IN", "GONE", 1, NULL, 0U);
+	CHECK(kind == OL_MISSING);
+	kind = write_move(&env, "F-IN", "GONE", "F-AR", &new_id);
+	CHECK(kind == OL_MISSING);
+	kind = write_remove(&env, "F-TR", "GONE");
+	CHECK(kind == OL_MISSING);
+	kind = write_where(&env, "F-IN", "GONE", now);
+	CHECK(kind == OL_MISSING);
+	CHECK(now[0] == '\0');
+	kind = write_move(&env, "F-IN", "M1", "F-NONE", &new_id);
+	CHECK(kind == OL_MISSING);
+	CHECK(new_id == NULL);
+
+	control_call("POST", "/reset", "{}", NULL);
+	control_call("POST", "/plan",
+		     "[{\"when\":{\"method\":\"PATCH\",\"path\":\"/M1$\"},\"do\":{\"status\":409,\"reason\":\"ErrorIrresolvableConflict\"}},"
+		     "{\"when\":{\"method\":\"POST\",\"path\":\"/M3/permanentDelete$\"},\"do\":{\"status\":400,\"reason\":\"ErrorInvalidRequest\"}}]",
+		     NULL);
+	kind = write_read(&env, "F-IN", "M1", 1, word, sizeof(word));
+	CHECK(kind == OL_CONFLICT);
+	compare = strcmp(word, "refused");
+	CHECK(compare == 0);
+	kind = write_remove(&env, "F-TR", "M3");
+	CHECK(kind == OL_REFUSED);
+	asked = requests("DELETE /v1.0/me/messages/M3");
+	CHECK(asked == 0);
+	control_call("POST", "/plan", "[]", NULL);
+	data = control_get("/data");
+	folder = server_folder(data, "M3");
+	CHECK(folder != NULL);
+	mj_free(data);
+	env_close(&env);
+}
+
+/* An account without permanentDelete is deleted the plain way. */
+static void
+test_write_fallback(void)
+{
+	static const char *const plans[] = {
+		NULL,
+		"[{\"when\":{\"method\":\"POST\",\"path\":\"/permanentDelete$\"},\"do\":{\"status\":405,\"reason\":\"ErrorInvalidRequest\"}}]",
+		"[{\"when\":{\"method\":\"POST\",\"path\":\"/permanentDelete$\"},\"do\":{\"status\":501,\"reason\":\"notImplemented\"}}]"
+	};
+	struct mail_env env;
+	struct mj_value *data;
+	char name[32];
+	int64_t asked;
+	unsigned kind;
+	int found;
+	size_t at;
+
+	for (at = 0U; at < sizeof(plans) / sizeof(plans[0]); at++) {
+		(void)snprintf(name, sizeof(name), "fallback%zu", at);
+		if (plans[at] == NULL) {
+			writes_open(&env, name, WRITE_MAILBOX("\"no_permanent\":true,"));
+		} else {
+			writes_open(&env, name, WRITE_MAILBOX(""));
+			control_call("POST", "/plan", plans[at], NULL);
+		}
+		kind = write_remove(&env, "F-TR", "M3");
+		CHECK(kind == OL_DONE);
+		asked = requests("DELETE /v1.0/me/messages/M3");
+		CHECK(asked == 1);
+		data = control_get("/data");
+		found = deleted_from(data, "M3", "F-TR");
+		CHECK(found == 1);
+		mj_free(data);
+		env_close(&env);
+	}
+}
+
+/*
+ * Large answers, a new id, and a cut answer: after a cut move the message is
+ * still found by its id, in the folder it went to.
+ */
+static void
+test_write_answers(void)
+{
+	struct mail_env env;
+	char now[MB_STREAM_ROOM];
+	char expected[MB_STREAM_ROOM];
+	char *new_id;
+	unsigned kind;
+	int compare;
+	int error;
+
+	/* Twenty megabytes of message in the answers. */
+	writes_open(&env, "fat", WRITE_MAILBOX("\"fat_body\":20971520,"));
+	kind = write_read(&env, "F-IN", "M1", 1, NULL, 0U);
+	CHECK(kind == OL_DONE);
+	kind = write_move(&env, "F-IN", "M2", "F-AR", &new_id);
+	CHECK(kind == OL_DONE);
+	CHECK(new_id == NULL);
+	env_close(&env);
+
+	/* A move that gives another id says it. */
+	writes_open(&env, "newids", WRITE_MAILBOX("\"new_ids\":true,"));
+	kind = write_move(&env, "F-IN", "M2", "F-AR", &new_id);
+	CHECK(kind == OL_DONE);
+	CHECK(new_id != NULL);
+	compare = strcmp(new_id, "M2x");
+	CHECK(compare == 0);
+	free(new_id);
+	env_close(&env);
+
+	/* The answer cut after the service did it: not known, and found again. */
+	writes_open(&env, "cut", WRITE_MAILBOX(""));
+	control_call("POST", "/plan",
+		     "[{\"when\":{\"method\":\"POST\",\"path\":\"/move$\"},\"do\":{\"cut_after\":true}},"
+		     "{\"when\":{\"method\":\"PATCH\"},\"do\":{\"cut_after\":true}}]", NULL);
+	kind = write_move(&env, "F-IN", "M2", "F-AR", &new_id);
+	CHECK(kind == OL_UNKNOWN);
+	CHECK(new_id == NULL);
+	kind = write_read(&env, "F-IN", "M1", 1, NULL, 0U);
+	CHECK(kind == OL_UNKNOWN);
+	control_call("POST", "/plan", "[]", NULL);
+	kind = write_where(&env, "F-IN", "M2", now);
+	CHECK(kind == OL_DONE);
+	error = mb_stream("F-AR", expected);
+	CHECK(error == 0);
+	compare = strcmp(now, expected);
+	CHECK(compare == 0);
+	check_folder_of("M2", "F-AR");
+	env_close(&env);
+}
+
+/* Folder ids and message ids with signs that a URL and JSON must carry. */
+static void
+test_write_names(void)
+{
+	struct mail_env env;
+	struct mj_value *data;
+	char now[MB_STREAM_ROOM];
+	char expected[MB_STREAM_ROOM];
+	char *new_id;
+	unsigned kind;
+	int read;
+	int compare;
+	int error;
+
+	writes_open(&env, "names",
+		    "{\"folders\":[" WRITE_FOLDERS ","
+		    "{\"id\":\"F-\\\"q/+\xe6\x9d\xb1\",\"name\":\"Odd\",\"well_known\":null,\"parent\":null,\"unread\":0}],"
+		    "\"messages\":[{\"id\":\"a/b+c=\",\"folder\":\"F-IN\",\"subject\":\"odd\",\"date\":1700000000},"
+		    "{\"id\":\"a\",\"folder\":\"F-IN\",\"subject\":\"other\",\"date\":1700000000}]}");
+	kind = write_read(&env, "F-IN", "a/b+c=", 1, NULL, 0U);
+	CHECK(kind == OL_DONE);
+	kind = write_move(&env, "F-IN", "a/b+c=", "F-\"q/+\xe6\x9d\xb1", &new_id);
+	CHECK(kind == OL_DONE);
+	CHECK(new_id == NULL);
+	data = control_get("/data");
+	read = server_read(data, "a/b+c=");
+	CHECK(read == 1);
+	read = server_read(data, "a");
+	CHECK(read == 0);
+	mj_free(data);
+	check_folder_of("a/b+c=", "F-\"q/+\xe6\x9d\xb1");
+	kind = write_where(&env, "F-IN", "a/b+c=", now);
+	CHECK(kind == OL_DONE);
+	error = mb_stream("F-\"q/+\xe6\x9d\xb1", expected);
+	CHECK(error == 0);
+	compare = strcmp(now, expected);
+	CHECK(compare == 0);
 	env_close(&env);
 }

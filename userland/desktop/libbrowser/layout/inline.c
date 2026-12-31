@@ -60,6 +60,10 @@
 #define INLINE_BALANCE_LINES		6U
 #define INLINE_BALANCE_PARAGRAPHS	8U
 
+/* The white space that hangs (struct inline_piece hangs): preserved spaces, or ideographic spaces, which a narrowest width still counts. */
+#define INLINE_HANGS_SPACE		1
+#define INLINE_HANGS_IDEOGRAPHIC	2
+
 /* How the words kept of blocks are used (BROWSER_LAYOUT_CUTS: off, or verify to cut again and compare). */
 enum inline_cuts_mode {
 	INLINE_CUTS_ON,
@@ -94,7 +98,7 @@ struct inline_piece {
 	size_t source;
 	size_t source_length;
 	size_t unit;
-	/* Preserved white space of a pre-wrap line that hangs past the line's end rather than moving to the next line. */
+	/* White space that hangs past the line's end rather than moving to the next line (INLINE_HANGS_*), or 0. */
 	int hangs;
 	/* A preserved tab, as wide as the line makes it to reach the next tab stop. */
 	int tab;
@@ -113,6 +117,8 @@ struct inline_piece {
 	layout_unit ruby_width;
 	layout_unit ruby_over;
 	int ruby_wider;
+	/* What stands beside the piece's text in other boxes' text, and whether it heads a line (struct text_beside). */
+	struct text_beside beside;
 };
 
 /*
@@ -266,6 +272,8 @@ struct inline_cutter {
 	/* Whether the word so far is all white space, and whether it is a preserved tab. */
 	int word_blank;
 	int word_tab;
+	/* Whether the word so far is all ideographic spaces, in a box whose lines wrap and let them hang. */
+	int word_ideographic;
 	/*
 	 * Whether the block's lines are put in the bidirectional order: a word is then cut where its characters change
 	 * class (word_class: that of the word's last character), so each piece has one, and a paired bracket is a piece
@@ -274,6 +282,8 @@ struct inline_cutter {
 	int bidi;
 	/* Whether an inline box of the block isolates its content (inline_isolates). */
 	int isolates;
+	/* Whether a line of the block may be justified: a word is then cut wherever it may grow (text_justifies_beside). */
+	int justifies;
 	int word_class;
 	uint32_t previous;
 	struct text_cluster cluster;
@@ -290,6 +300,12 @@ struct inline_cutter {
 	struct text_font font;
 	/* How many ruby annotations' bases the content being cut is in: lines do not break there. */
 	int column;
+	/* The kind of mark the last text box ended with, its face and the piece holding it, while nothing has come between. */
+	enum text_mark last_mark;
+	int last_face;
+	size_t last_piece;
+	/* The kind of mark (enum text_mark) before the first character of the text box being cut. */
+	uint8_t word_before;
 	int error;
 };
 
@@ -386,12 +402,14 @@ struct inline_decoration_list {
  * the last strong class before it in its paragraph (base at the paragraph's
  * start) and the first class that is not neutral from it to the paragraph's
  * end (NEUTRAL when none); each array has one entry more than the pieces.
- * base is the paragraphs' direction: RIGHT in a right-to-left block, else LEFT.
+ * base is the paragraphs' direction: RIGHT in a right-to-left block, else LEFT.  Where each paragraph takes its own
+ * (unicode-bidi: plaintext), bases holds it for each piece and for the end; else it is NULL.
  */
 struct inline_bidi_context {
 	const unsigned char *before;
 	const unsigned char *after;
 	int base;
+	const unsigned char *bases;
 	/* Whether some inline box isolates its content, so the pieces are not all at the paragraph's level. */
 	int isolates;
 };
@@ -434,6 +452,13 @@ static int inline_decoration_add(struct inline_decoration_list *decorations, con
 static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count, const struct inline_align_node *nodes, size_t node_count);
 static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
+static int inline_add_combined(struct inline_cutter *cutter, struct layout_box *box);
+static uint8_t inline_mark_join(struct inline_cutter *cutter, const struct layout_box *box);
+static void inline_mark_leave(struct inline_cutter *cutter, const struct layout_box *box);
+static int inline_mark_advance(struct layout_tree *tree, const struct inline_piece *piece, int last, layout_unit *advance);
+static int inline_line_head(struct layout_tree *tree, struct inline_piece *pieces, size_t start, size_t count, int wrapped, struct inline_undo *undo);
+static int inline_line_tail(struct layout_tree *tree, struct inline_piece *pieces, size_t index, size_t count, layout_unit room, struct inline_undo *undo, size_t *tailed);
+static int inline_line_untail(struct layout_tree *tree, struct inline_piece *pieces, size_t *tailed);
 static int inline_arabic_letter(uint32_t code_point);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *box);
@@ -465,12 +490,17 @@ static int inline_fragment_et(const struct layout_fragment *fragment);
 static int inline_bidi_class(uint32_t code_point);
 static const struct layout_box *inline_isolate_of(const struct layout_box *box, int edge, int *depth);
 static int inline_isolates(const struct layout_box *box);
+static int inline_overrides(const struct layout_box *box);
 static const struct layout_box *inline_isolate_at(const struct layout_box *inner, int depth, int want);
 static int inline_level_of(int class, int e);
 static int inline_neutral_level(const unsigned char *kind, const unsigned char *depth, size_t from, size_t to, size_t index, size_t next, int d, int e, int sos, int eos);
 static void inline_resolve(const struct layout_line *line, unsigned char *kind, const unsigned char *depth, const struct layout_box *const *inner, unsigned char *level, unsigned char *cut, size_t count, size_t from, size_t to, int d, int e, int sos, int eos, const struct layout_box *owner);
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
-static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, int isolates, unsigned char *before, unsigned char *after);
+static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, const unsigned char *bases, int isolates, unsigned char *before, unsigned char *after);
+static int inline_plaintext(const struct layout_box *box);
+static void inline_paragraph_bases(const struct inline_piece *pieces, size_t count, unsigned char *bases);
+static int inline_first_strong(const uint16_t *text, size_t length);
+static int inline_line_rtl(const struct layout_box *box, const struct inline_bidi_context *bidi, size_t bidi_start);
 static int inline_holds_right(const struct layout_box *block);
 static int inline_cut_class(const uint16_t *text, size_t length, size_t offset, size_t used, uint32_t code_point, int before);
 static int inline_class_step(const uint16_t *text, size_t length, size_t offset, size_t used, uint32_t code_point, int before, int *after_arabic);
@@ -485,6 +515,9 @@ static int inline_walked_met(struct inline_walked *walked, const struct layout_b
 static int inline_quirky(const struct layout_box *box);
 static int inline_lone_covered(const struct layout_line *line, size_t count, const struct layout_box *base);
 static const struct layout_box *inline_unseen_box(const struct inline_unseen *unseen, size_t index, int *kind);
+static int inline_central(const struct layout_box *box);
+static int inline_central_items(const struct inline_cutter *cutter, const struct layout_box *box, layout_unit *baseline);
+static layout_unit inline_central_shift(const struct layout_tree *tree, const struct layout_box *parent, const struct layout_box *box);
 static void inline_box_strut(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, const struct layout_box *inner, struct inline_reach *strut);
 static layout_unit inline_shift(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
 static layout_unit inline_half_x_height(const struct layout_tree *tree, const struct css_style *style);
@@ -495,7 +528,9 @@ static void inline_align_mark(struct inline_reach *into, int *held, const struct
 static int inline_at_edge(const struct css_style *style);
 static size_t inline_align_gone_by(const struct inline_align_node *list, size_t index);
 static void inline_align_fit(struct inline_reach *reach, int *held, layout_unit tallest, int align);
-static void inline_place_atomics(const struct layout_line *line);
+static int inline_mirrored(const struct layout_box *box);
+static layout_unit inline_line_baseline(const struct layout_box *box, const struct layout_line *line);
+static void inline_place_atomics(const struct layout_box *box, const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
 static layout_unit inline_margin_height(const struct layout_box *box);
 static void inline_flush_word(struct inline_cutter *cutter);
@@ -505,9 +540,13 @@ static void inline_piece_units(struct inline_cutter *cutter, const struct layout
 static void inline_piece_extend(struct inline_cutter *cutter, const struct layout_box *box, size_t source, size_t length);
 static void inline_note_web_face(struct inline_cutter *cutter, int face);
 static layout_unit inline_advance(struct inline_cutter *cutter, uint32_t code_point);
+static layout_unit inline_shaped_advance(struct inline_cutter *cutter, struct text_shape_walk *shape, const struct text_shaped *shaped);
+static layout_unit inline_space_advance(struct inline_cutter *cutter, const struct layout_box *box, size_t offset);
+static layout_unit inline_glyph_advance(struct inline_cutter *cutter, uint32_t code_point, const struct text_glyph *glyph);
 static int inline_wrap_before(struct inline_cutter *cutter, struct layout_box *box, uint32_t first, int atomic, int continues);
 static void inline_mark_wrap(struct inline_cutter *cutter, int wrap);
 static const struct layout_box *inline_common_ancestor(const struct layout_box *block, const struct layout_box *a, const struct layout_box *b);
+static int inline_run_stops(const struct inline_piece *pieces, size_t index, size_t count);
 static void inline_run_tabs(struct layout_tree *tree, const struct layout_box *box, struct inline_piece *pieces, size_t index, size_t count, layout_unit line_left, layout_unit line_width, layout_unit x);
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_run_end(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
@@ -545,6 +584,7 @@ static int inline_split_point(struct layout_tree *tree, const struct inline_piec
 static void inline_line_height(const struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
 static layout_unit inline_tab_interval(const struct css_style *style, layout_unit space);
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
+static int inline_pieces_alike(const struct inline_piece *one, const struct inline_piece *other);
 static void inline_piece_extent(struct layout_tree *tree, const struct inline_piece *piece, layout_unit *above, layout_unit *below);
 static void inline_raise_extent(struct layout_tree *tree, const struct inline_piece *piece, int face, layout_unit *above, layout_unit *below);
 static int inline_vertical_absolute_grid(const struct layout_box *box);
@@ -633,6 +673,7 @@ layout_inline(
 	    (box->style->direction == CSS_DIRECTION_RTL && box->out_of_flow &&
 	    inline_vertical_absolute_grid(box))) &&
 	    (box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_LEFT) &&
+	    box->style->text_align_last == CSS_TEXT_ALIGN_AUTO &&
 	    inline_vertical_simple(box, 0, box->style->writing_mode, box->style->direction);
 
 	/* Takes the words kept of the block's last layout, or cuts its content into them. */
@@ -1241,8 +1282,8 @@ inline_vertical_simple(
 	    box->marker_length != 0)
 		return 0;
 
-	/* Upright orientation and non-Latin shaping need a different glyph path. */
-	if (box->style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
+	/* Upright orientation, combined text and non-Latin shaping need a different glyph path. */
+	if (box->style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT || box->style->text_combine == CSS_TEXT_COMBINE_ALL)
 		return 0;
 	if (box->kind == LAYOUT_TEXT) {
 		for (index = 0; index < box->text_length; index++) {
@@ -1815,6 +1856,9 @@ inline_cut(
 	cutter->after_space = 1;
 	cutter->open_edge = SIZE_MAX;
 	cutter->bidi = inline_reorders(box) || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && inline_holds_right(box));
+	cutter->justifies =
+	    css_text_align_line(box->style, 0) == CSS_TEXT_ALIGN_JUSTIFY ||
+	    css_text_align_line(box->style, 1) == CSS_TEXT_ALIGN_JUSTIFY;
 	wb_vector_init(&cutter->pieces, sizeof(struct inline_piece));
 	wb_vector_init(&cutter->lone, sizeof(struct inline_lone));
 	wb_vector_init(&cutter->floats, sizeof(struct inline_lone));
@@ -1903,6 +1947,7 @@ inline_collect(
 		inline_add_lone(cutter, box, 1, 0);
 		cutter->after_space = 1;
 		cutter->previous = 0;
+		cutter->last_mark = TEXT_MARK_NONE;
 		cutter->previous_box = NULL;
 		cutter->space_box = NULL;
 		cutter->soft_break = 0;
@@ -1917,6 +1962,7 @@ inline_collect(
 		inline_add_lone(cutter, box, 0, 1);
 		cutter->soft_break = 1;
 		cutter->previous = 0;
+		cutter->last_mark = TEXT_MARK_NONE;
 		cutter->open_edge = SIZE_MAX;
 		/* A break opportunity given by the element ends the cluster. */
 		memset(&cutter->cluster, 0, sizeof(cutter->cluster));
@@ -2014,6 +2060,7 @@ inline_ruby_space(
 	cutter->open_edge = SIZE_MAX;
 	cutter->after_space = 1;
 	cutter->previous = 0x20U;
+	cutter->last_mark = TEXT_MARK_NONE;
 	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 }
 
@@ -2119,6 +2166,7 @@ inline_ruby_slot(
 		inline_mark_wrap(cutter, wrap);
 		cutter->previous_atomic = 1;
 		cutter->previous = 0;
+		cutter->last_mark = TEXT_MARK_NONE;
 		cutter->after_space = 0;
 		memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 	}
@@ -2567,6 +2615,7 @@ inline_cut_text(
 {
 	struct text_font font;
 	uint32_t code_point;
+	uint32_t marked;
 	size_t offset;
 	size_t used;
 	size_t source;
@@ -2583,16 +2632,41 @@ inline_cut_text(
 	layout_unit space_width;
 	struct text_shape_walk shape;
 	struct text_shaped shaped;
+	const struct css_style *physical;
 	size_t ligature_end;
 	int more;
 	int inside;
 	int tab;
 	int apart;
+	int ideographic;
 	int class;
 	int break_flags;
+	int combined;
+
+	/* Text combined upright is one piece of the line, unless it is only white space. */
+	combined = layout_combines(box);
+	if (combined) {
+		combined = inline_add_combined(cutter, box);
+		if (combined)
+			return;
+	}
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
+	physical = cutter->block->physical_style;
+	if (physical != NULL && physical->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		/* A vertical line takes the alternates its style asks for, along the line for the characters that stand. */
+		layout_font_features(box->style, &font);
+		if (physical->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS) {
+			font.line = TEXT_LINE_MIXED;
+			if (box->style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
+				font.line = TEXT_LINE_UPRIGHT;
+
+			/* Its turned characters alone are kerned. */
+			if (font.no_kern == TEXT_KERN_ALL)
+				font.no_kern = TEXT_KERN_TURNED;
+		}
+	}
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
 	preserve = css_white_space_preserves(box->style->white_space);
@@ -2615,10 +2689,16 @@ inline_cut_text(
 	cutter->box = box;
 	cutter->font = font;
 
+	/* A mark the box before ended with may adjoin the first character here. */
+	cutter->word_before = inline_mark_join(cutter, box);
+	if (cutter->error != 0)
+		return;
+
 	/* Walks the code points (none is inside a ligature yet), and the glyphs of the text beside them. */
 	offset = 0;
 	ligature_end = 0;
 	text_shape_begin(&shape, cutter->tree->text, &cutter->font, box->text, box->text_length, 0, box->text_length, layout_shape_joins(letter, layout_stands_upright(box)));
+	shape.beside.before = cutter->word_before;
 	while (offset < box->text_length && cutter->error == 0) {
 		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
 		space = text_is_space(code_point);
@@ -2638,6 +2718,7 @@ inline_cut_text(
 			inline_piece_units(cutter, box, offset, used);
 			cutter->after_space = 1;
 			cutter->previous = 0;
+			cutter->last_mark = TEXT_MARK_NONE;
 			memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 			cutter->previous_box = NULL;
 			cutter->space_box = NULL;
@@ -2652,7 +2733,7 @@ inline_cut_text(
 		if (space && !preserve) {
 			inline_flush_word(cutter);
 			if (!cutter->after_space) {
-				space_width = layout_pen_advance(0, inline_advance(cutter, 0x20U));
+				space_width = layout_pen_advance(0, inline_space_advance(cutter, box, offset + used));
 				space_width = layout_pen_advance(space_width, letter);
 				space_width = layout_pen_advance(space_width, word);
 				inline_add_piece(cutter, inline_space, 1, space_width, 1, 0);
@@ -2665,6 +2746,7 @@ inline_cut_text(
 			}
 			cutter->after_space = 1;
 			cutter->previous = 0x20U;
+			cutter->last_mark = TEXT_MARK_NONE;
 			memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 			offset += used;
 			continue;
@@ -2674,28 +2756,39 @@ inline_cut_text(
 		before = cutter->cluster;
 		joins = text_cluster_add(&cutter->cluster, code_point);
 		continues = joins && !text_is_space(cutter->previous);
+		marked = text_break_next(code_point, box->text + offset + used, box->text_length - offset - used);
 		if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-			opportunity = text_break_keep_all(cutter->previous, code_point, break_flags);
+			opportunity = text_break_keep_all(cutter->previous, marked, break_flags);
 		else
-			opportunity = text_break_between(cutter->previous, code_point, break_flags);
+			opportunity = text_break_between(cutter->previous, marked, break_flags);
 		inside = offset < ligature_end;
 		if (continues || inside)
 			opportunity = 0;
 		if (cutter->word != NULL && opportunity && wrap_lines)
 			inline_flush_word(cutter);
 
-		/* In a ruby's base or annotation each character that may be set apart from the one before it is a word of its own. */
-		if (cutter->word != NULL && !continues && !inside && (cutter->column != 0 || cutter->block->ruby_text)) {
+		/* Ideographic spaces hang where the lines wrap, unless each of them is kept on a line (break-spaces). */
+		ideographic = code_point == 0x3000U && wrap_lines && box->style->white_space != CSS_WHITE_SPACE_BREAK_SPACES;
+
+		/* In a justified block, and a ruby's base or annotation, each character that may be set apart from the one before it is a word of its own. */
+		if (cutter->word != NULL && !continues && !inside && (cutter->justifies || cutter->column != 0 || cutter->block->ruby_text)) {
 			apart = text_justifies_beside(cutter->previous);
 			if (!apart)
 				apart = text_justifies_beside(code_point);
-			if (apart)
+			if (apart && !(ideographic && cutter->word_ideographic)) {
+				/* No line breaks here, so an ideographic space before it does not hang. */
+				cutter->word_ideographic = 0;
 				inline_flush_word(cutter);
+			}
 		}
 
 		/* A preserved tab is a piece of its own, and so is the white space after a word of a pre-wrap line, which hangs. */
 		tab = code_point == 0x09U;
 		if (cutter->word != NULL && (tab || (space && !cutter->word_blank && box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)))
+			inline_flush_word(cutter);
+
+		/* So are ideographic spaces that hang. */
+		if (cutter->word != NULL && ideographic && !cutter->word_ideographic)
 			inline_flush_word(cutter);
 
 		/* Where lines are reordered, a change of class inside the word ends it, and a paired bracket is a word of its own. */
@@ -2710,7 +2803,7 @@ inline_cut_text(
 
 		/* The character joins the word; a preserved tab is as wide as several spaces until the line places it. */
 		if (cutter->word == NULL) {
-			cutter->word_wrap = inline_wrap_before(cutter, box, code_point, 0, continues);
+			cutter->word_wrap = inline_wrap_before(cutter, box, marked, 0, continues);
 			if (continues)
 				cutter->word_cluster = before;
 			else
@@ -2722,12 +2815,15 @@ inline_cut_text(
 			cutter->word_script_faces = 0;
 			memset(cutter->word_web_faces, 0, sizeof(cutter->word_web_faces));
 			cutter->word_blank = 1;
+			cutter->word_ideographic = ideographic;
 		}
 
 		/* The character's advance widens the word. */
 		cutter->word_length += used;
 		if (!space)
 			cutter->word_blank = 0;
+		if (!ideographic)
+			cutter->word_ideographic = 0;
 		if (tab) {
 			cutter->word_width = layout_pen_advance(cutter->word_width, inline_tab_interval(box->style, inline_advance(cutter, 0x20U)));
 		} else if (inside) {
@@ -2737,14 +2833,14 @@ inline_cut_text(
 			more = text_shape_next(&shape, &shaped);
 			while (more > 0 && shaped.offset < offset)
 				more = text_shape_next(&shape, &shaped);
-			cutter->word_width = layout_pen_advance(cutter->word_width, inline_advance(cutter, shaped.code_point));
+			cutter->word_width = layout_pen_advance(cutter->word_width, inline_shaped_advance(cutter, &shape, &shaped));
 			ligature_end = offset + shaped.units;
 
 			/* The glyphs drawn for the same characters (a sign after its consonant) widen the word too. */
 			while (more > 0 && shaped.tail) {
 				more = text_shape_next(&shape, &shaped);
 				if (more > 0)
-					cutter->word_width = layout_pen_advance(cutter->word_width, inline_advance(cutter, shaped.code_point));
+					cutter->word_width = layout_pen_advance(cutter->word_width, inline_shaped_advance(cutter, &shape, &shaped));
 			}
 		}
 
@@ -2767,6 +2863,388 @@ inline_cut_text(
 			inline_flush_word(cutter);
 		}
 	}
+
+	/* A mark at the end of the text may adjoin the box after. */
+	if (cutter->error == 0)
+		inline_mark_leave(cutter, box);
+}
+
+/*
+ * Adds the text of a box combined upright (text-combine-upright: all): its characters but the white space at its ends
+ * make one piece as long as one em along the line, set side by side across it.  Returns 0 when there is nothing but
+ * white space, leaving the box to be cut as any other; 1 when the box is done (or an error is recorded).
+ * https://drafts.csswg.org/css-writing-modes-4/#text-combine-upright
+ */
+static int
+inline_add_combined(
+	struct inline_cutter *cutter,
+	struct layout_box *box)
+{
+	struct inline_piece *piece;
+	struct text_font font;
+	size_t first;
+	size_t last;
+	int wrap;
+	int space;
+
+	/* The text between the white space at its ends. */
+	first = 0;
+	last = box->text_length;
+	while (first < last) {
+		space = text_is_space(box->text[first]);
+		if (!space)
+			break;
+		first++;
+	}
+	while (last > first) {
+		space = text_is_space(box->text[last - 1U]);
+		if (!space)
+			break;
+		last--;
+	}
+	if (first == last)
+		return 0;
+
+	/* The word before it ends; its characters take the forms of a horizontal line. */
+	inline_flush_word(cutter);
+	layout_font_of(cutter->tree, box->style, &font);
+	layout_font_features(box->style, &font);
+	cutter->box = box;
+	cutter->font = font;
+
+	/* One piece of one em, which the lines may break around as around a replaced box. */
+	wrap = inline_wrap_before(cutter, box, 0, 1, 0);
+	inline_add_piece(cutter, box->text + first, last - first, layout_from_px(box->style->font_size), 0, 0);
+	if (cutter->error != 0)
+		return 1;
+	inline_piece_units(cutter, box, first, last - first);
+	piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
+	piece->unit = first;
+	inline_mark_wrap(cutter, wrap);
+	cutter->previous_atomic = 1;
+
+	/* What follows is not after a space, and starts a new word. */
+	cutter->after_space = 0;
+	cutter->previous = 0;
+	cutter->last_mark = TEXT_MARK_NONE;
+	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
+
+	/* Succeeded: the box's text is in the line. */
+	return 1;
+}
+
+/*
+ * Looks at the first character of a text box after one that ended in a mark: a closing mark before it closes up when it
+ * is a closing or middle mark or a closing quotation mark, and an opening mark here closes up after it.  Both must be
+ * drawn by one face.  Returns the kind of mark before the box's first character (enum text_mark), TEXT_MARK_NONE when
+ * nothing adjoins it.
+ */
+static uint8_t
+inline_mark_join(
+	struct inline_cutter *cutter,
+	const struct layout_box *box)
+{
+	struct inline_piece *piece;
+	uint32_t first;
+	enum text_mark kind;
+	enum text_mark last;
+	layout_unit before;
+	layout_unit after;
+	int face;
+	int error;
+
+	/* Only after a mark, and only for a box with text (an empty one leaves the mark where it is). */
+	last = cutter->last_mark;
+	if (last == TEXT_MARK_NONE || box->text_length == 0)
+		return TEXT_MARK_NONE;
+	cutter->last_mark = TEXT_MARK_NONE;
+	(void)wb_utf16_decode(box->text, box->text_length, &first);
+	kind = text_mark_of(cutter->tree->text, &cutter->font, first, &face);
+	if (kind == TEXT_MARK_NONE || face != cutter->last_face || cutter->last_piece >= cutter->pieces.count)
+		return TEXT_MARK_NONE;
+
+	/* A closing mark before it closes up, and its piece is as much narrower. */
+	if (last == TEXT_MARK_CLOSE && (kind == TEXT_MARK_CLOSE || kind == TEXT_MARK_MIDDLE || kind == TEXT_MARK_QUOTE_CLOSE)) {
+		piece = wb_vector_at(&cutter->pieces, cutter->last_piece);
+		error = inline_mark_advance(cutter->tree, piece, 1, &before);
+		if (error == 0) {
+			piece->beside.after = (uint8_t)kind;
+			error = inline_mark_advance(cutter->tree, piece, 1, &after);
+		}
+		if (error != 0) {
+			cutter->error = error;
+			return TEXT_MARK_NONE;
+		}
+		piece->width = inline_pen_add(piece->width, inline_pen_sub(after, before));
+	}
+
+	/* Succeeded: what the first character follows. */
+	return (uint8_t)last;
+}
+
+/* Keeps the kind of mark a text box ends with, its face and the piece that holds it, for the box after. */
+static void
+inline_mark_leave(
+	struct inline_cutter *cutter,
+	const struct layout_box *box)
+{
+	uint32_t last;
+	enum text_mark kind;
+	size_t at;
+	int face;
+
+	/* Only a word the text ends in can end in a mark. */
+	if (cutter->word == NULL || box->text_length == 0)
+		return;
+	at = box->text_length - 1U;
+	if (box->text[at] >= 0xdc00U && box->text[at] <= 0xdfffU && at > 0U)
+		at--;
+	(void)wb_utf16_decode(box->text + at, box->text_length - at, &last);
+	kind = text_mark_of(cutter->tree->text, &cutter->font, last, &face);
+	cutter->last_mark = TEXT_MARK_NONE;
+	if (kind == TEXT_MARK_NONE)
+		return;
+
+	/* The word ends here, so that its piece is known. */
+	inline_flush_word(cutter);
+	if (cutter->error != 0)
+		return;
+	cutter->last_mark = kind;
+	cutter->last_face = face;
+	cutter->last_piece = cutter->pieces.count - 1U;
+}
+
+/*
+ * Reports the advance of the first glyph of a piece's text, or with last the advance of its last one, as the walk over
+ * the box's text gives it with what stands beside the piece.
+ */
+static int
+inline_mark_advance(
+	struct layout_tree *tree,
+	const struct inline_piece *piece,
+	int last,
+	layout_unit *advance)
+{
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
+	struct text_glyph glyph;
+	const uint16_t *text;
+	size_t length;
+	size_t base;
+	layout_unit letter;
+	int more;
+	int error;
+
+	/* The glyphs are walked over the box's whole text where the piece is a part of it, else over the piece's own. */
+	*advance = 0;
+	text = piece->text;
+	length = piece->length;
+	base = 0;
+	if (piece->unit != SIZE_MAX) {
+		text = piece->box->text;
+		length = piece->box->text_length;
+		base = piece->unit;
+	}
+	letter = layout_letter_spacing(piece->box->style);
+	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, layout_shape_joins(letter, layout_stands_upright(piece->box)));
+	shape.beside = piece->beside;
+
+	/* The first glyph, or each up to the last. */
+	for (more = text_shape_next(&shape, &shaped);
+	     more > 0;
+	     more = text_shape_next(&shape, &shaped)) {
+		error = text_shaped_glyph(&shape, &shaped, &glyph);
+		if (error != 0)
+			return error;
+		*advance = layout_glyph_advance(tree->text, piece->box, &piece->font, shaped.code_point, &glyph);
+		if (!last)
+			break;
+	}
+
+	/* Succeeded: its advance. */
+	return 0;
+}
+
+/*
+ * Gives the first character of a line, when it is an opening mark, the width the head of a line gives it, by its
+ * text-spacing-trim: full (nothing is before it on the line), or half with trim-start and, on a line the one before
+ * wrapped into, with space-first.  The piece is noted before it is changed, for the words to be kept.
+ */
+static int
+inline_line_head(
+	struct layout_tree *tree,
+	struct inline_piece *pieces,
+	size_t start,
+	size_t count,
+	int wrapped,
+	struct inline_undo *undo)
+{
+	struct inline_piece *piece;
+	uint32_t first;
+	enum text_mark kind;
+	size_t at;
+	layout_unit before;
+	layout_unit after;
+	uint8_t head;
+	int trim;
+	int face;
+	int error;
+
+	/* The first piece past the sides of the boxes the line starts in. */
+	for (at = start; at < count && pieces[at].edge != 0; at++)
+		continue;
+	if (at >= count)
+		return 0;
+	piece = &pieces[at];
+	if (piece->text == NULL || piece->length == 0 || piece->space || piece->beside.head != 0U || !piece->font.trims)
+		return 0;
+
+	/* Only an opening mark takes its half-width form after another. */
+	(void)wb_utf16_decode(piece->text, piece->length, &first);
+	kind = text_mark_of(tree->text, &piece->font, first, &face);
+	if (kind != TEXT_MARK_OPEN)
+		return 0;
+
+	/* Whole, or half where the property trims the start of this line. */
+	trim = piece->box->style->text_spacing_trim;
+	head = TEXT_HEAD_WHOLE;
+	if (trim == CSS_TEXT_SPACING_TRIM_TRIM_START)
+		head = TEXT_HEAD_HALF;
+	if (trim == CSS_TEXT_SPACING_TRIM_SPACE_FIRST && wrapped)
+		head = TEXT_HEAD_HALF;
+
+	/* As wide as at the head of the line. */
+	error = inline_mark_advance(tree, piece, 0, &before);
+	if (error != 0)
+		return error;
+	if (undo != NULL)
+		inline_undo_note(undo, at, piece);
+	piece->beside.head = head;
+	error = inline_mark_advance(tree, piece, 0, &after);
+	if (error != 0)
+		return error;
+	piece->width = inline_pen_add(piece->width, inline_pen_sub(after, before));
+
+	/* Succeeded: the line starts with it at that width. */
+	return 0;
+}
+
+/*
+ * Gives the closing bracket or quotation mark that ends the unbreakable run at index its half-width form where that
+ * alone lets the run fit in a room narrower than it.  An ideographic comma or full stop keeps its width there, and so
+ * does a mark with a space or a forced break after it; else the line must be able to break after the run, or the content
+ * end with it.  The piece changed is noted, for the words to be kept, and its number is given in *tailed.
+ */
+static int
+inline_line_tail(
+	struct layout_tree *tree,
+	struct inline_piece *pieces,
+	size_t index,
+	size_t count,
+	layout_unit room,
+	struct inline_undo *undo,
+	size_t *tailed)
+{
+	struct inline_piece trial;
+	struct inline_piece *piece;
+	uint32_t last;
+	enum text_mark kind;
+	size_t end;
+	size_t at;
+	size_t next;
+	size_t unit;
+	layout_unit width;
+	layout_unit before;
+	layout_unit after;
+	layout_unit narrower;
+	int breaks;
+	int face;
+	int error;
+
+	/* A run that fits keeps the width of its marks. */
+	width = inline_run_width(pieces, index, count, LAYOUT_PEN_MAX);
+	if (width <= room)
+		return 0;
+
+	/* The last text of the run, past the sides of the boxes it ends. */
+	end = inline_run_end(pieces, index, count, LAYOUT_PEN_MAX);
+	for (at = end; at > index && pieces[at].edge != 0; at--)
+		continue;
+	piece = &pieces[at];
+	if (piece->edge != 0 || piece->text == NULL || piece->length == 0 || piece->space || !piece->font.trims)
+		return 0;
+
+	/* It ends in a closing mark, not the comma or full stop that closes a clause. */
+	unit = piece->length - 1U;
+	if (piece->text[unit] >= 0xdc00U && piece->text[unit] <= 0xdfffU && unit > 0U)
+		unit--;
+	(void)wb_utf16_decode(piece->text + unit, piece->length - unit, &last);
+	kind = text_mark_of(tree->text, &piece->font, last, &face);
+	if (kind != TEXT_MARK_CLOSE || last == 0x3001U || last == 0x3002U || last == 0xff0cU || last == 0xff0eU)
+		return 0;
+
+	/* The content ends with the run, or goes on past it where the line may break. */
+	breaks = 0;
+	for (next = end + 1U; next < count && pieces[next].edge != 0; next++) {
+		if (pieces[next].wrap_before)
+			breaks = 1;
+	}
+	if (next < count) {
+		if (pieces[next].space || pieces[next].hangs || pieces[next].forced_break || pieces[next].tab)
+			return 0;
+		if (!breaks && !pieces[next].wrap_before)
+			return 0;
+	}
+
+	/* How much narrower the mark is at the end of the line. */
+	trial = *piece;
+	error = inline_mark_advance(tree, &trial, 1, &before);
+	if (error != 0)
+		return error;
+	trial.beside.tail = 1U;
+	error = inline_mark_advance(tree, &trial, 1, &after);
+	if (error != 0)
+		return error;
+	narrower = inline_pen_sub(before, after);
+	if (narrower <= 0 || inline_pen_sub(width, narrower) > room)
+		return 0;
+
+	/* The run fits with it. */
+	if (undo != NULL)
+		inline_undo_note(undo, at, piece);
+	piece->beside.tail = 1U;
+	piece->width = inline_pen_sub(piece->width, narrower);
+	*tailed = at;
+
+	/* Succeeded: the mark ends the line half wide. */
+	return 0;
+}
+
+/* Gives the mark inline_line_tail narrowed its width back, for its line to be made again. */
+static int
+inline_line_untail(
+	struct layout_tree *tree,
+	struct inline_piece *pieces,
+	size_t *tailed)
+{
+	struct inline_piece *piece;
+	layout_unit before;
+	layout_unit after;
+	int error;
+
+	piece = &pieces[*tailed];
+	*tailed = SIZE_MAX;
+	error = inline_mark_advance(tree, piece, 1, &before);
+	if (error != 0)
+		return error;
+	piece->beside.tail = 0U;
+	error = inline_mark_advance(tree, piece, 1, &after);
+	if (error != 0)
+		return error;
+	piece->width = inline_pen_add(piece->width, inline_pen_sub(after, before));
+
+	/* Succeeded: it is as wide as inside a line. */
+	return 0;
 }
 
 /*
@@ -2782,9 +3260,15 @@ inline_add_replaced(
 	struct inline_piece *piece;
 	layout_unit width;
 	int wrap;
+	int error;
 
 	/* Its margins, borders, paddings and size. */
 	layout_box_model(box, cutter->width);
+	error = layout_control_fit(cutter->tree, box, cutter->width, cutter->width);
+	if (error != 0) {
+		cutter->error = error;
+		return;
+	}
 	layout_replaced_size(box, cutter->width, cutter->width, cutter->tree->containing_height, cutter->tree->containing_height_definite);
 	width = inline_pen_clamp((int64_t)box->margin[CSS_LEFT] + (int64_t)box->border[CSS_LEFT] +
 	    (int64_t)box->padding[CSS_LEFT] + (int64_t)box->width +
@@ -2805,7 +3289,22 @@ inline_add_replaced(
 	/* What follows is not after a space, and starts a new word. */
 	cutter->after_space = 0;
 	cutter->previous = 0;
+	cutter->last_mark = TEXT_MARK_NONE;
 	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
+}
+
+/* Tells whether a box is an HTML button's. */
+static int
+inline_is_button(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* Only an element's box can be one. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON;
 }
 
 /*
@@ -2828,6 +3327,7 @@ inline_add_atomic(
 	int clips;
 	int scrolls;
 	int first;
+	int centered;
 	int error;
 	int wrap;
 
@@ -2852,6 +3352,10 @@ inline_add_atomic(
 	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
 		scrolls = 1;
 
+	/* What a button cuts off does not make it a scroll container: it stands on its label. */
+	if (inline_is_button(box))
+		scrolls = 0;
+
 	/* An inline flex, grid, or table container stands on its first baseline, even when it is a scroll container. */
 	first = box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID ||
 	    box->style->display == CSS_DISPLAY_INLINE_TABLE;
@@ -2860,7 +3364,10 @@ inline_add_atomic(
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
 	if (!clips) {
-		if (first && scrolls) {
+		centered = inline_central_items(cutter, box, &baseline);
+		if (centered) {
+			found = 1;
+		} else if (first && scrolls) {
 			/* One that scrolls stands no lower than its border box reaches. */
 			found = inline_border_baseline(box, &baseline, 0, 0);
 			if (found)
@@ -2896,6 +3403,7 @@ inline_add_atomic(
 	/* What follows is not after a space, and starts a new word. */
 	cutter->after_space = 0;
 	cutter->previous = 0;
+	cutter->last_mark = TEXT_MARK_NONE;
 	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 }
 
@@ -2966,6 +3474,7 @@ inline_last_baseline(
 	layout_unit inner;
 	int contained;
 	int found;
+	int math;
 	int any;
 
 	/* Stops at the depth the layout stops at. */
@@ -2988,6 +3497,13 @@ inline_last_baseline(
 
 	/* What a block that kept its layout holds is where the final pass of that tree put it. */
 	placed = placed || box->reuse_skipped;
+
+	/* A formula's baseline is the one math.c found. */
+	math = layout_math_wanted(box);
+	if (math) {
+		*baseline = box->math_baseline;
+		return 1;
+	}
 
 	/* A form control drawn as a replaced box: its text's (a textarea gives a block around it none, as a box that scrolls). */
 	if (box->replaced && box->control != DOM_CONTROL_NONE) {
@@ -3027,13 +3543,13 @@ inline_last_baseline(
 		line = &box->lines[box->line_count - 1U];
 		if (box->clamp_line != 0)
 			line = &box->lines[box->clamp_line - 1];
-		*baseline = line->y + line->baseline;
+		*baseline = line->y + inline_line_baseline(box, line);
 		if (layout_multicol_wanted(box)) {
 			size_t at;
 
 			for (at = 0; at < box->line_count; at++) {
-				if (box->lines[at].y + box->lines[at].baseline > *baseline)
-					*baseline = box->lines[at].y + box->lines[at].baseline;
+				if (box->lines[at].y + inline_line_baseline(box, &box->lines[at]) > *baseline)
+					*baseline = box->lines[at].y + inline_line_baseline(box, &box->lines[at]);
 			}
 		}
 		return 1;
@@ -3114,6 +3630,12 @@ inline_replaced_extent(
 	/* A control's text baseline is its margin, border and padding above its content, and its text's baseline in it. */
 	*above = box->margin[CSS_TOP] + box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
 	*below = height - *above;
+
+	/* In a vertical-lr line that distance is from the left edge, which is under the glyphs. */
+	if (box->control == DOM_CONTROL_NONE && inline_mirrored(box)) {
+		*below = *above;
+		*above = height - *below;
+	}
 }
 
 /*
@@ -3171,7 +3693,15 @@ inline_flush_word(
 		piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
 		piece->unit = unit;
 		piece->cluster = cutter->word_cluster;
+		piece->beside.before = cutter->word_before;
 		piece->hangs = cutter->word_blank && cutter->box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP;
+		if (cutter->word_ideographic) {
+			piece->hangs = INLINE_HANGS_IDEOGRAPHIC;
+
+			/* After a preserved space, they are part of the white space it begins. */
+			if (cutter->pieces.count > 1U && (piece - 1)->hangs == INLINE_HANGS_SPACE)
+				piece->hangs = INLINE_HANGS_SPACE;
+		}
 		piece->tab = cutter->word_tab;
 
 		/* A soft hyphen at the word's end is where the word may be cut, with a hyphen shown. */
@@ -3187,6 +3717,7 @@ inline_flush_word(
 	cutter->word_script_faces = 0;
 	memset(cutter->word_web_faces, 0, sizeof(cutter->word_web_faces));
 	cutter->word_tab = 0;
+	cutter->word_ideographic = 0;
 }
 
 /* Adds a piece of the current box and font. */
@@ -3312,23 +3843,93 @@ inline_advance(
 		return 0;
 	}
 
+	/* Reports its advance. */
+	return inline_glyph_advance(cutter, code_point, &glyph);
+}
+
+/* Measures the advance of a glyph of a walk over the current box's text, with its kerning. */
+static layout_unit
+inline_shaped_advance(
+	struct inline_cutter *cutter,
+	struct text_shape_walk *shape,
+	const struct text_shaped *shaped)
+{
+	struct text_glyph glyph;
+	int error;
+
+	/* Asks the text system for the glyph. */
+	error = text_shaped_glyph(shape, shaped, &glyph);
+	if (error != 0) {
+		cutter->error = error;
+		return 0;
+	}
+
+	/* Reports its advance. */
+	return inline_glyph_advance(cutter, shaped->code_point, &glyph);
+}
+
+/* Measures a collapsed space of the current box, with its kerning before the character that follows its run, which goes on at offset. */
+static layout_unit
+inline_space_advance(
+	struct inline_cutter *cutter,
+	const struct layout_box *box,
+	size_t offset)
+{
+	struct text_glyph glyph;
+	struct text_glyph other;
+	uint32_t code_point;
+	uint32_t space;
+	uint32_t next;
+	size_t used;
+	int error;
+
+	/* The space's glyph, a small capital's when the font draws them for every character. */
+	space = text_glyph_small(&cutter->font, 0x20U);
+	error = text_glyph(cutter->tree->text, &cutter->font, space, 0, &glyph);
+	if (error != 0) {
+		cutter->error = error;
+		return 0;
+	}
+
+	/* The first character that is not white space; a run at the text's end has none. */
+	code_point = 0x20U;
+	while (offset < box->text_length && text_is_space(code_point)) {
+		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
+		offset += used;
+	}
+	if (!text_is_space(code_point)) {
+		next = text_glyph_small(&cutter->font, code_point);
+		glyph.advance_units += text_kern_pair(cutter->tree->text, &cutter->font, space, &glyph, next, &other);
+	}
+
+	/* Reports its advance. */
+	return inline_glyph_advance(cutter, space, &glyph);
+}
+
+/* Reports the advance of a glyph found for the current box, in layout units, and notes the face it came from. */
+static layout_unit
+inline_glyph_advance(
+	struct inline_cutter *cutter,
+	uint32_t code_point,
+	const struct text_glyph *glyph)
+{
 	/*
 	 * A glyph the font's own face lacks came from the colour emoji face, from
 	 * a script's face, from another web font of the font-family list (each
 	 * remembered by itself) or from the fallback face.
 	 */
-	if (glyph.face == TEXT_FACE_EMOJI) {
+	if (glyph->face == TEXT_FACE_EMOJI) {
 		cutter->word_fallback |= INLINE_USES_EMOJI;
-	} else if (glyph.face >= TEXT_FACE_SCRIPT && glyph.face < TEXT_FACE_WEB) {
-		cutter->word_script_faces |= 1U << (glyph.face - TEXT_FACE_SCRIPT);
-	} else if (glyph.face != cutter->font.face && glyph.face < TEXT_FACE_WEB) {
+	} else if (glyph->face >= TEXT_FACE_SCRIPT && glyph->face < TEXT_FACE_WEB) {
+		cutter->word_script_faces |= 1U << (glyph->face - TEXT_FACE_SCRIPT);
+	} else if (glyph->face != cutter->font.face && glyph->face < TEXT_FACE_WEB) {
 		cutter->word_fallback |= INLINE_USES_FALLBACK;
-	} else if (glyph.face != cutter->font.face) {
-		inline_note_web_face(cutter, glyph.face);
+	} else if (glyph->face != cutter->font.face) {
+		inline_note_web_face(cutter, glyph->face);
 	}
 
 	/* Reports the advance in layout units. */
-	return layout_glyph_advance(cutter->tree->text, cutter->box, &cutter->font, code_point, &glyph);
+	return layout_glyph_advance(cutter->tree->text, cutter->box, &cutter->font, code_point, glyph);
 }
 
 /*
@@ -3449,6 +4050,37 @@ inline_common_ancestor(
 }
 
 /*
+ * Tells whether an unbreakable run ends before a piece.  A space ends it
+ * unless what follows the space stays on the line with it, as inside a
+ * nowrap box.
+ */
+static int
+inline_run_stops(
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t count)
+{
+	size_t next;
+
+	/* A forced break, hanging white space or a place lines may break ends the run. */
+	if (pieces[index].hangs || pieces[index].forced_break || pieces[index].wrap_before)
+		return 1;
+	if (!pieces[index].space)
+		return 0;
+
+	/* What follows the space, past the edges of boxes, decides: the break is before an edge that begins it. */
+	for (next = index + 1U; next < count; next++) {
+		if (pieces[next].space || pieces[next].hangs || pieces[next].forced_break || pieces[next].wrap_before)
+			return 1;
+		if (pieces[next].edge == 0)
+			return 0;
+	}
+
+	/* A space at the content's end hangs. */
+	return 1;
+}
+
+/*
  * Measures the preserved tabs of the unbreakable run that starts at a piece
  * at x where the run would put them on the line, so that the run is
  * measured with them; a tab is measured again where it is placed.
@@ -3469,7 +4101,7 @@ inline_run_tabs(
 
 	sum = inline_pen_clamp(pieces[index].width);
 	for (k = index + 1U; k < count && sum <= line_width; k++) {
-		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
+		if (inline_run_stops(pieces, k, count))
 			break;
 		if (pieces[k].tab)
 			pieces[k].width = inline_tab_width(tree, box, &pieces[k], line_left, line_width, inline_pen_add(x, sum));
@@ -3479,8 +4111,8 @@ inline_run_tabs(
 
 /*
  * Measures the width of the unbreakable run that starts at a piece: it
- * goes on until a space, a forced break or a piece lines may break before,
- * and stops adding once it is wider than a limit.
+ * goes on until a space lines may break after, a forced break or a piece
+ * lines may break before, and stops adding once it is wider than a limit.
  */
 static layout_unit
 inline_run_width(
@@ -3494,7 +4126,7 @@ inline_run_width(
 
 	sum = inline_pen_clamp(pieces[index].width);
 	for (k = index + 1U; k < count && sum <= limit; k++) {
-		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
+		if (inline_run_stops(pieces, k, count))
 			break;
 		sum = inline_pen_add(sum, pieces[k].width);
 	}
@@ -3514,7 +4146,7 @@ inline_run_end(
 
 	sum = inline_pen_clamp(pieces[index].width);
 	for (k = index + 1U; k < count && sum <= limit; k++) {
-		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
+		if (inline_run_stops(pieces, k, count))
 			break;
 		sum = inline_pen_add(sum, pieces[k].width);
 	}
@@ -3646,7 +4278,7 @@ inline_run_splits(
 	sum = 0;
 	content = 0;
 	for (k = index; k < count; k++) {
-		if (k > index && (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before))
+		if (k > index && inline_run_stops(pieces, k, count))
 			return 0;
 		sum = inline_pen_add(sum, pieces[k].width);
 		if (sum > limit)
@@ -3676,7 +4308,7 @@ inline_run_fills(
 
 	sum = 0;
 	for (k = index; k < count; k++) {
-		if (k > index && (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before))
+		if (k > index && inline_run_stops(pieces, k, count))
 			return 0;
 		sum = inline_pen_add(sum, pieces[k].width);
 		if (sum > limit)
@@ -3879,7 +4511,8 @@ inline_split_point(
 	struct text_shape_walk shape;
 	struct text_shaped shaped;
 	const uint16_t *text;
-	uint32_t last;
+	uint32_t previous;
+	uint32_t next;
 	size_t length;
 	size_t base;
 	size_t fit;
@@ -3890,10 +4523,16 @@ inline_split_point(
 	int covered;
 	int tail;
 	int more;
+	int ends;
+	int whole_mark;
 	int error;
 
 	/* A word that breaks between any letters still keeps closing punctuation off a line's start and opening punctuation off its end. */
 	letters = inline_breaks_all(tree, piece);
+	whole_mark = 0;
+	if (letters && piece->box->style->overflow_wrap == CSS_OVERFLOW_WRAP_NORMAL)
+		whole_mark = 1;
+	previous = 0;
 	fit = 0;
 	fit_width = 0;
 
@@ -3908,6 +4547,7 @@ inline_split_point(
 	}
 	letter = layout_letter_spacing(piece->box->style);
 	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, layout_shape_joins(letter, layout_stands_upright(piece->box)));
+	shape.beside = piece->beside;
 	more = text_shape_next(&shape, &shaped);
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
@@ -3928,12 +4568,14 @@ inline_split_point(
 			tail = 0;
 			if (more > 0 && shaped.offset == base + end) {
 				covered = 0;
-				code_point = shaped.code_point;
+				code_point = text_glyph_unsmall(shaped.code_point);
 				ligature_end = end + shaped.units;
 				tail = shaped.tail;
+				error = text_shaped_glyph(&shape, &shaped, &glyph);
 				more = text_shape_next(&shape, &shaped);
+			} else {
+				error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			}
-			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
 			advance = layout_glyph_advance(tree->text, piece->box, &piece->font, code_point, &glyph);
@@ -3948,7 +4590,7 @@ inline_split_point(
 
 			/* The glyphs drawn for the same characters (a sign after its consonant) take their room with it. */
 			while (more > 0 && tail) {
-				error = text_glyph(tree->text, &piece->font, shaped.code_point, 0, &glyph);
+				error = text_shaped_glyph(&shape, &shaped, &glyph);
 				if (error != 0)
 					return error;
 				advance = inline_pen_add(advance, layout_glyph_advance(tree->text, piece->box, &piece->font, shaped.code_point, &glyph));
@@ -3958,7 +4600,7 @@ inline_split_point(
 			cluster = inline_pen_add(cluster, advance);
 			if (layout_word_separator(code_point))
 				cluster = inline_pen_add(cluster, word);
-			last = code_point;
+			previous = text_break_previous(previous, code_point);
 			end += used;
 			if (end >= piece->length)
 				break;
@@ -3967,12 +4609,26 @@ inline_split_point(
 				break;
 		}
 
-		/* The first cluster is taken when it must be, or when it continues one begun before the piece; a later one only when it fits. */
-		if ((offset != 0 || (!least && !joined)) && (int64_t)whole + (int64_t)cluster > (int64_t)room)
-			break;
+		/*
+		 * The first cluster is taken when it must be, or when it continues one begun before the piece; a later one only
+		 * when it fits, or when the front part cannot end before it and overflow breaks no word.
+		 */
+		if ((offset != 0 || (!least && !joined)) && (int64_t)whole + (int64_t)cluster > (int64_t)room) {
+			if (!least || !whole_mark || fit != 0)
+				break;
+		}
+
 		whole = inline_pen_add(whole, cluster);
 		offset = end;
-		if (!letters || offset >= piece->length || text_break_letters(last, code_point, layout_break_flags(piece->box->style, piece->box->style->language))) {
+		ends = 1;
+		if (letters && offset < piece->length) {
+			/* Whether the punctuation on both sides lets a line end here. */
+			next = text_break_next(code_point, piece->text + offset + used, piece->length - offset - used);
+			ends = text_break_letters(previous, next, layout_break_flags(piece->box->style, piece->box->style->language));
+		}
+
+		/* The front part may end after this cluster. */
+		if (ends) {
 			fit = offset;
 			fit_width = whole;
 		}
@@ -4065,6 +4721,7 @@ inline_build_lines(
 	struct inline_bidi_context bidi_context;
 	const struct inline_bidi_context *bidi;
 	unsigned char *bidi_store;
+	int plaintext;
 	layout_unit cursor;
 	layout_unit x;
 	layout_unit line_left;
@@ -4080,12 +4737,14 @@ inline_build_lines(
 	size_t begin;
 	size_t start;
 	size_t index;
+	size_t tailed;
 	struct inline_float_walk walk;
 	unsigned int rest;
 	int opened;
 	int retries;
 	int wrap_lines;
 	int wraps;
+	int after_wrap;
 	int moved;
 	int error;
 
@@ -4113,11 +4772,17 @@ inline_build_lines(
 	 */
 	bidi = NULL;
 	if (count != 0 && reorders) {
-		bidi_store = inline_store_take(tree, box, (count + 1U) * 2U, 0);
+		plaintext = inline_plaintext(box);
+		bidi_store = inline_store_take(tree, box, (count + 1U) * (plaintext ? 3U : 2U), 0);
 		if (bidi_store == NULL)
 			return ENOMEM;
 		bidi_context.base = inline_reorders(box) ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
-		inline_bidi_fill(pieces, count, bidi_context.base, isolates, bidi_store, bidi_store + count + 1U);
+		bidi_context.bases = NULL;
+		if (plaintext) {
+			inline_paragraph_bases(pieces, count, bidi_store + 2U * (count + 1U));
+			bidi_context.bases = bidi_store + 2U * (count + 1U);
+		}
+		inline_bidi_fill(pieces, count, bidi_context.base, bidi_context.bases, isolates, bidi_store, bidi_store + count + 1U);
 		bidi_context.before = bidi_store;
 		bidi_context.after = bidi_store + count + 1U;
 		bidi_context.isolates = isolates;
@@ -4136,6 +4801,8 @@ inline_build_lines(
 	index = 0;
 	band = 0;
 	retries = 0;
+	after_wrap = 0;
+	tailed = SIZE_MAX;
 
 	/* The floats of vertical lines all go to their sides at the top; the others as the lines meet them. */
 	memset(&walk, 0, sizeof(walk));
@@ -4146,6 +4813,15 @@ inline_build_lines(
 	}
 	inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 	while (index < count || start < count) {
+		/* A line made again in another room measures its last mark anew. */
+		if (index == start && tailed != SIZE_MAX && tailed >= start) {
+			error = inline_line_untail(tree, pieces, &tailed);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
+			}
+		}
+
 		/* The floats before the piece go to their sides, or wait for the line's end; a line made again starts after those at its start. */
 		error = inline_meet_floats(tree, box, pieces, start, index, floats, &walk, cursor, x, line_width, line_content, &moved);
 		if (error != 0) {
@@ -4192,6 +4868,15 @@ inline_build_lines(
 			continue;
 		}
 
+		/* The first character of a line has none before it: an opening mark there takes the width the line's head gives it. */
+		if (index == start) {
+			error = inline_line_head(tree, pieces, start, count, after_wrap, undo);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
+			}
+		}
+
 		/*
 		 * A line that starts inside boxes that repeat their borders and padding starts with their start sides; their end
 		 * sides count against the room only where a word is cut between any two letters.
@@ -4216,6 +4901,17 @@ inline_build_lines(
 		/* The tabs of the run that starts here are measured where they would be. */
 		if ((wrap_lines && index == start) || (index > start && pieces[index].wrap_before))
 			inline_run_tabs(tree, box, pieces, index, count, line_left, line_width, x);
+
+		/* A closing mark that ends the run starting here is half wide where only that fits the run on the line. */
+		if (wrap_lines && !pieces[index].space && !pieces[index].hangs && !pieces[index].tab &&
+		    (index == start || pieces[index].wrap_before)) {
+			avail = inline_pen_sub(line_width, inline_pen_add(x, close));
+			error = inline_line_tail(tree, pieces, index, count, avail, undo, &tailed);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
+			}
+		}
 
 		/*
 		 * A word wider than the room, at a line's start or inside a run that cannot break and
@@ -4284,8 +4980,9 @@ inline_build_lines(
 				pieces[index].text += units;
 				pieces[index].length -= units;
 				pieces[index].width = inline_pen_sub(pieces[index].width, head);
-				/* The rest starts at a boundary between clusters. */
+				/* The rest starts at a boundary between clusters, and is not yet known to head its line. */
 				memset(&pieces[index].cluster, 0, sizeof(pieces[index].cluster));
+				pieces[index].beside.head = 0U;
 				if (whole.unit != SIZE_MAX) {
 					pieces[index].unit += units;
 					pieces[index].source = layout_text_source(whole.box, pieces[index].unit, 0);
@@ -4294,6 +4991,7 @@ inline_build_lines(
 				begin = index;
 				start = index;
 				rest = units != 0 ? INLINE_LINE_REST : 0U;
+				after_wrap = 1;
 				x = 0;
 				opened = 0;
 				line_content = 0;
@@ -4362,6 +5060,7 @@ inline_build_lines(
 			begin = index;
 			start = index;
 			rest = 0;
+			after_wrap = 0;
 			x = 0;
 			opened = 0;
 			line_content = 0;
@@ -4380,7 +5079,8 @@ inline_build_lines(
 		 * a word that break-all cuts to fill the line).
 		 */
 		wraps = 0;
-		if (!box->vertical_inline && !box->ruby_spread && index > start && !pieces[index].hangs)
+		if (!box->vertical_inline && !box->ruby_spread && index > start &&
+		    (!pieces[index].hangs || (pieces[index].hangs == INLINE_HANGS_IDEOGRAPHIC && pieces[index - 1U].space)))
 			wraps = pieces[index].wrap_before;
 		if (wraps && clones && inline_breaks_all(tree, &pieces[index]))
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, inline_pen_sub(line_width, x)), 2);
@@ -4418,6 +5118,7 @@ inline_build_lines(
 				begin = index;
 				start = index;
 				rest = 0;
+				after_wrap = 1;
 				x = 0;
 				opened = 0;
 				line_content = 0;
@@ -4606,7 +5307,7 @@ inline_finish_line(
 
 	/* Trailing spaces hang past the line and are dropped (the boxes around them stay on it). */
 	unseen.hang_count = 0;
-	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs && inline_narrowest(tree)))) {
+	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs == INLINE_HANGS_SPACE && inline_narrowest(tree)))) {
 		end--;
 		unseen.hang_count++;
 	}
@@ -4671,7 +5372,7 @@ inline_dropped_space(
 		return 0;
 	if (pieces[index].space)
 		return 1;
-	if (pieces[index].hangs && inline_narrowest(tree))
+	if (pieces[index].hangs == INLINE_HANGS_SPACE && inline_narrowest(tree))
 		return 1;
 
 	/* Not a dropped trailing space. */
@@ -4769,6 +5470,8 @@ inline_finish_pieces(
 	const struct layout_box *marker_owner;
 	const struct layout_box *ruby;
 	const struct css_style *marker_style;
+	struct layout_marker_symbol symbol;
+	int symbolic;
 	layout_unit above;
 	layout_unit below;
 	layout_unit x;
@@ -4781,6 +5484,8 @@ inline_finish_pieces(
 	size_t at;
 	size_t gaps;
 	size_t hang_piece;
+	size_t measured;
+	size_t measured_fragment;
 	size_t hang_fragment;
 	size_t trim_from;
 	size_t hyphenated;
@@ -4798,18 +5503,27 @@ inline_finish_pieces(
 	layout_unit ruby_share;
 	layout_unit push;
 	layout_unit marker_gap;
+	layout_unit marker_left;
+	layout_unit marker_right;
 	int align;
+	int apart;
+	int rtl;
+	layout_unit middle;
+	layout_unit font_ascent;
+	layout_unit font_descent;
+	layout_unit unused;
 	int has_marker;
 	int marker_rtl;
+	int central;
 	int error;
 
 	/* Trailing spaces hang past the line and are dropped (even before closing inline edges, and preserved ones in narrowest width). */
-	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs && inline_narrowest(tree))))
+	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs == INLINE_HANGS_SPACE && inline_narrowest(tree))))
 		end--;
 	trim_from = end;
 	while (trim_from > start &&
 	    (pieces[trim_from - 1U].space ||
-	    (pieces[trim_from - 1U].hangs && inline_narrowest(tree)) ||
+	    (pieces[trim_from - 1U].hangs == INLINE_HANGS_SPACE && inline_narrowest(tree)) ||
 	    pieces[trim_from - 1U].edge == 1 ||
 	    pieces[trim_from - 1U].edge == 2))
 		trim_from--;
@@ -4817,8 +5531,17 @@ inline_finish_pieces(
 	/* The strut: the block's own font and line height (the first line's are the ::first-line's). */
 	inline_line_height(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &above, &below);
 
+	/* Whether its boxes line up by their middles, and how far above the baseline the middle of the strut's font is. */
+	central = inline_central(box);
+	middle = (above - below) / 2;
+	if (central) {
+		layout_strut(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &font_ascent, &font_descent, &unused);
+		middle = (font_ascent - font_descent) / 2;
+	}
+
 	/* Counts the fragments: every piece but the forced breaks and dropped trailing spaces. */
 	memset(&line, 0, sizeof(line));
+	line.central = -middle;
 	count = 0;
 	for (index = start; index < end; index++) {
 		if (!pieces[index].forced_break && !inline_dropped_space(tree, pieces, index, trim_from))
@@ -4851,6 +5574,8 @@ inline_finish_pieces(
 	ruby_count = 0;
 	hang_piece = end;
 	hang_fragment = SIZE_MAX;
+	measured = SIZE_MAX;
+	measured_fragment = 0;
 
 	/* A line that wraps after a soft hyphen shows a hyphen at the end of that word. */
 	hyphenated = end;
@@ -4862,7 +5587,7 @@ inline_finish_pieces(
 			continue;
 
 		/* Preserved white space and edges may end the line; anything else ends the run of them. */
-		if (pieces[index].hangs || pieces[index].edge == 1 || pieces[index].edge == 2) {
+		if ((pieces[index].hangs && !inline_narrowest(tree)) || pieces[index].edge == 1 || pieces[index].edge == 2) {
 			if (hang_fragment == SIZE_MAX) {
 				hang_piece = index;
 				hang_fragment = line.fragment_count;
@@ -4887,6 +5612,7 @@ inline_finish_pieces(
 		fragment->source = pieces[index].source;
 		fragment->source_length = pieces[index].source_length;
 		fragment->unit = pieces[index].unit;
+		fragment->beside = pieces[index].beside;
 		fragment->x = x;
 		fragment->width = pieces[index].width;
 		if (index == hyphenated) {
@@ -4908,14 +5634,13 @@ inline_finish_pieces(
 			 * the one that aligns: an atomic inline without a baseline is centered
 			 * on the strut's middle.
 			 */
-			if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-			    box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS &&
+			if (central &&
 			    !pieces[index].box->has_baseline &&
 			    pieces[index].box->control == DOM_CONTROL_NONE) {
 				layout_unit whole;
 
 				whole = fragment->ascent + fragment->descent;
-				fragment->ascent = whole / 2 + (above - below) / 2;
+				fragment->ascent = whole / 2 + middle;
 				fragment->descent = whole - fragment->ascent;
 			}
 			reach[line.fragment_count - 1U].above = fragment->ascent;
@@ -4942,6 +5667,17 @@ inline_finish_pieces(
 			x = inline_pen_add(x, pieces[index].width);
 			continue;
 		}
+
+		/* A word of the same box and faces as the last one measured reaches as far (most lines are one box's words). */
+		if (measured != SIZE_MAX && inline_pieces_alike(&pieces[measured], &pieces[index])) {
+			fragment->ascent = line.fragments[measured_fragment].ascent;
+			fragment->descent = line.fragments[measured_fragment].descent;
+			reach[line.fragment_count - 1U] = reach[measured_fragment];
+			x = inline_pen_add(x, fragment->width);
+			continue;
+		}
+		measured = index;
+		measured_fragment = line.fragment_count - 1U;
 
 		/* The font's ascent and descent, which the painting places the glyphs by. */
 		error = text_font_metrics(tree->text, &pieces[index].font, &metrics);
@@ -4978,6 +5714,7 @@ inline_finish_pieces(
 	/* The pieces' fragments come before the marker's. */
 	piece_count = line.fragment_count;
 	has_marker = 0;
+	marker_owner = NULL;
 	marker_rtl = 0;
 	marker_gap = 0;
 
@@ -5009,7 +5746,8 @@ inline_finish_pieces(
 
 		/* The marker is as wide as its picture, or else its characters. */
 		fragment->width = box->marker_picture_width;
-		for (index = 0; index < box->marker_length && box->marker_picture_width == 0; index++) {
+		symbolic = layout_marker_symbol(tree, box, &font, &symbol);
+		for (index = 0; index < box->marker_length && box->marker_picture_width == 0 && !symbolic; index++) {
 			error = text_glyph(tree->text, &font, box->marker[index], 0, &glyph);
 			if (error != 0) {
 				free(reach);
@@ -5026,7 +5764,14 @@ inline_finish_pieces(
 			free(reach);
 			return error;
 		}
-		marker_gap = layout_glyph_advance(tree->text, box, &font, 0x20U, &glyph);
+		if (!box->marker_tight)
+			marker_gap = layout_glyph_advance(tree->text, box, &font, 0x20U, &glyph);
+
+		/* A bullet or a triangle has a shape and a room of its own. */
+		if (symbolic) {
+			fragment->width = symbol.width;
+			marker_gap = symbol.gap;
+		}
 
 		/* Its right edge is that space before the content in left-to-right; RTL placement finishes once line alignment is known. */
 		fragment->x = -inline_pen_add(fragment->width, marker_gap);
@@ -5076,13 +5821,22 @@ inline_finish_pieces(
 		}
 	}
 
+	/* What this line is aligned by; a line no wrap ends is a last line, which text-align-last may align. */
+	rtl = inline_line_rtl(box, bidi, bidi_start);
+	align = css_text_align_value(box->style, !wrapped);
+	if (align == CSS_TEXT_ALIGN_START)
+		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
+	else if (align == CSS_TEXT_ALIGN_END)
+		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
+
 	/*
-	 * A wrapped line of a justified block fills its room: its spaces and the gaps beside its CJK characters share what
-	 * is left, the first ones a unit more where it does not divide evenly, and what follows each moves along by its
-	 * growth.  The preserved white space that ends the line does not grow.
+	 * A justified line (a wrapped one of a justified block, or a last one that text-align-last justifies) fills its
+	 * room: its spaces and the gaps beside its CJK characters share what is left, the first ones a unit more where it
+	 * does not divide evenly, and what follows each moves along by its growth.  The preserved white space that ends
+	 * the line does not grow, nor does a line measured for its natural width.
 	 */
 	gaps = 0;
-	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline &&
+	if (align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width < LAYOUT_MEASURE_ROOM / 2 &&
 	    line_width > inline_pen_sub(x, hung)) {
 		for (index = start; index < hang_piece; index++) {
 			if (!inline_dropped_space(tree, pieces, index, trim_from))
@@ -5130,10 +5884,14 @@ inline_finish_pieces(
 	/*
 	 * The preserved white space that ends the line hangs where it does not fit: it reaches no further than the line's
 	 * end, or than the content before it where that overflows, so that it neither overflows nor moves the alignment.
+	 * On a line aligned to its center or its end all of it hangs, but for the preserved spaces of a last line.
 	 */
 	if (hang_fragment != SIZE_MAX) {
 		limit = inline_pen_sub(x, hung);
-		if (limit < line_width)
+		apart = align == CSS_TEXT_ALIGN_CENTER || (align == CSS_TEXT_ALIGN_RIGHT && !rtl);
+		if (!wrapped && box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
+			apart = 0;
+		if (limit < line_width && (!apart || line_width >= LAYOUT_MEASURE_ROOM / 2))
 			limit = line_width;
 		if (x > limit) {
 			shift = inline_pen_sub(x, limit);
@@ -5207,15 +5965,12 @@ inline_finish_pieces(
 		aligned_width = 0;
 	room = inline_pen_sub(line_width, aligned_width);
 	line.left = line_left;
-	align = box->style->text_align;
-	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY) {
+
+	/* A justified line stands at its start, which one with nothing to grow keeps. */
+	if (align == CSS_TEXT_ALIGN_JUSTIFY) {
 		align = CSS_TEXT_ALIGN_LEFT;
-		if (box->style->direction == CSS_DIRECTION_RTL)
+		if (rtl)
 			align = CSS_TEXT_ALIGN_RIGHT;
-	} else if (align == CSS_TEXT_ALIGN_END) {
-		align = CSS_TEXT_ALIGN_RIGHT;
-		if (box->style->direction == CSS_DIRECTION_RTL)
-			align = CSS_TEXT_ALIGN_LEFT;
 	}
 
 	/* A ruby's annotation has the room it did not spread half at each side. */
@@ -5225,7 +5980,7 @@ inline_finish_pieces(
 	/* A line too long for its room starts at its start edge and overflows its end edge, whatever its alignment. */
 	if (room < 0) {
 		align = CSS_TEXT_ALIGN_LEFT;
-		if (box->style->direction == CSS_DIRECTION_RTL)
+		if (rtl)
 			align = CSS_TEXT_ALIGN_RIGHT;
 	}
 
@@ -5235,12 +5990,22 @@ inline_finish_pieces(
 	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = inline_pen_add(line_left, room);
 
+	/* An outside marker hangs from the edge of the box, or of a float beside the whole item, whatever the item's own floats and the content's alignment and indent. */
+	marker_left = 0;
+	marker_right = box->width;
+	if (has_marker && !box->style->list_style_inside)
+		layout_marker_room(tree, marker_owner->floats_before, *cursor, box->width, &marker_left, &marker_right);
+	if (has_marker && !marker_rtl && !box->style->list_style_inside) {
+		fragment = &line.fragments[piece_count];
+		fragment->x = inline_pen_add(fragment->x, inline_pen_sub(marker_left, line.left));
+	}
+
 	/* Places a horizontal right-to-left marker on the right side: at the line's right end when inside, or outside the box's right edge when outside. */
 	if (has_marker && marker_rtl) {
 		if (box->style->list_style_inside)
 			line.fragments[piece_count].x = inline_pen_sub(x, line.fragments[piece_count].width);
 		else
-			line.fragments[piece_count].x = inline_pen_sub(inline_pen_add(inline_pen_add(line_left, line_width), marker_gap), line.left);
+			line.fragments[piece_count].x = inline_pen_sub(inline_pen_add(marker_right, marker_gap), line.left);
 	}
 
 	/* A line that runs past its end edge in a block with text-overflow: ellipsis is marked for painting. */
@@ -5261,6 +6026,7 @@ inline_finish_pieces(
 	/* Stacks the line under the ones before, clear of the ruby annotations between them. */
 	line.height = above + below;
 	line.baseline = above;
+	line.central += above;
 	push = 0;
 	line_above = NULL;
 	if (lines->count != 0)
@@ -5282,7 +6048,7 @@ inline_finish_pieces(
 	*cursor = line.y + line.height;
 
 	/* The inline blocks on the line now know where they are, and the annotations. */
-	inline_place_atomics(&line);
+	inline_place_atomics(box, &line);
 	inline_ruby_place(&line, columns, column_count);
 	free(columns);
 
@@ -6591,17 +7357,103 @@ inline_bracket(
 }
 
 /*
+ * Whether each paragraph of a block's lines takes the direction of its own text (unicode-bidi: plaintext on the block,
+ * or on the block an anonymous block is in).
+ */
+static int
+inline_plaintext(const struct layout_box *box)
+{
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	if (box->kind == LAYOUT_ANONYMOUS_BLOCK && box->parent != NULL)
+		box = box->parent;
+	return box->style->unicode_bidi == CSS_UNICODE_BIDI_PLAINTEXT;
+}
+
+/*
+ * Gives each piece, and the end, the direction of its paragraph (a forced break ends one): that of its first strong
+ * character outside isolated inline boxes, and left-to-right when it has none, an empty one too (UAX #9 rules P2 and
+ * P3).
+ */
+static void
+inline_paragraph_bases(
+	const struct inline_piece *pieces,
+	size_t count,
+	unsigned char *bases)
+{
+	const struct layout_box *up;
+	size_t start;
+	size_t index;
+	int found;
+
+	start = 0;
+	found = INLINE_BIDI_NEUTRAL;
+	for (index = 0; index <= count; index++) {
+		if (index < count && found == INLINE_BIDI_NEUTRAL && pieces[index].edge == 0 && pieces[index].text != NULL) {
+			for (up = pieces[index].box->parent; up != NULL && up->kind == LAYOUT_INLINE; up = up->parent) {
+				if (up->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE || up->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE_OVERRIDE ||
+				    up->style->unicode_bidi == CSS_UNICODE_BIDI_PLAINTEXT)
+					break;
+			}
+			if (up == NULL || up->kind != LAYOUT_INLINE)
+				found = inline_first_strong(pieces[index].text, pieces[index].length);
+		}
+		if (index < count && !pieces[index].forced_break)
+			continue;
+
+		/* The paragraph ends here: its pieces, and the end after the last one, take its direction. */
+		for (; start <= index; start++)
+			bases[start] = (unsigned char)(found != INLINE_BIDI_NEUTRAL ? found : INLINE_BIDI_LEFT);
+		found = INLINE_BIDI_NEUTRAL;
+	}
+}
+
+/* The first strong class of a text (left or right), or neutral when it has none. */
+static int
+inline_first_strong(
+	const uint16_t *text,
+	size_t length)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	int class;
+
+	for (offset = 0; offset < length; offset += used) {
+		used = wb_utf16_decode(text + offset, length - offset, &code_point);
+		class = inline_bidi_class(code_point);
+		if (class == INLINE_BIDI_LEFT || class == INLINE_BIDI_RIGHT)
+			return class;
+	}
+	return INLINE_BIDI_NEUTRAL;
+}
+
+/* Whether a line runs from the right: by its paragraph's direction where paragraphs take their own, else by its block's. */
+static int
+inline_line_rtl(
+	const struct layout_box *box,
+	const struct inline_bidi_context *bidi,
+	size_t bidi_start)
+{
+	if (bidi != NULL && bidi->bases != NULL)
+		return bidi->bases[bidi_start] == INLINE_BIDI_RIGHT;
+	return box->style->direction == CSS_DIRECTION_RTL;
+}
+
+/*
  * Fills the bidirectional context of a block's pieces (see struct
  * inline_bidi_context) in one pass forwards and one backwards, so a line asks
  * for it without reading the pieces around it again.  A forced break ends a
  * paragraph; inline box edges and atomic boxes carry no class.  base is the
- * paragraphs' direction.  The text of an isolating box (when isolates) is no part of the context outside it.
+ * paragraphs' direction, or bases holds each one's when not NULL.  The text of an isolating box (when isolates) is
+ * no part of the context outside it.
  */
 static void
 inline_bidi_fill(
 	const struct inline_piece *pieces,
 	size_t count,
 	int base,
+	const unsigned char *bases,
 	int isolates,
 	unsigned char *before,
 	unsigned char *after)
@@ -6613,11 +7465,11 @@ inline_bidi_fill(
 	int kind;
 
 	/* The last strong class before each piece. */
-	state = base;
+	state = bases != NULL ? bases[0] : base;
 	for (index = 0; index < count; index++) {
 		before[index] = (unsigned char)state;
 		if (pieces[index].forced_break) {
-			state = base;
+			state = bases != NULL ? bases[index + 1U] : base;
 			continue;
 		}
 		if (pieces[index].edge != 0 || pieces[index].text == NULL)
@@ -6743,16 +7595,22 @@ inline_reorder_pairs(
 }
 
 /*
- * Whether an inline box isolates its content from the text around it (unicode-bidi: isolate, isolate-override or plaintext,
- * the last laid out like isolate) on a horizontal line.
+ * Whether an inline box isolates its content from the text around it (any unicode-bidi but normal: embed, bidi-override and
+ * plaintext are laid out like isolates of their direction) on a horizontal line.
  */
 static int
 inline_isolates(const struct layout_box *box)
 {
 	if (box == NULL || box->kind != LAYOUT_INLINE || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
-	return box->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE || box->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE_OVERRIDE ||
-	    box->style->unicode_bidi == CSS_UNICODE_BIDI_PLAINTEXT;
+	return box->style->unicode_bidi != CSS_UNICODE_BIDI_NORMAL;
+}
+
+/* Whether the text of a box takes the box's direction whatever its characters are (unicode-bidi: bidi-override or isolate-override). */
+static int
+inline_overrides(const struct layout_box *box)
+{
+	return box->style->unicode_bidi == CSS_UNICODE_BIDI_BIDI_OVERRIDE || box->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE_OVERRIDE;
 }
 
 /*
@@ -6859,7 +7717,7 @@ inline_neutral_level(
 }
 
 /*
- * Gives the pieces from up to to (of the count of the line's pieces) that are d isolating boxes deep (owner is the innermost of them, NULL at depth 0) their
+ * Gives the pieces from up to to (of the count of the line's pieces) that are d isolating boxes deep (owner is the innermost of them, the block at depth 0) their
  * levels at embedding level e, between sos and eos.  The pieces deeper in are skipped as neutrals; each run of them in one
  * isolating box is resolved in turn inside it, and the levels of the isolate's start and end are put in cut (the one at the
  * start of a piece, lowered if one is there already).
@@ -6888,8 +7746,8 @@ inline_resolve(
 	int dir;
 	int inner_e;
 
-	/* Inside an isolating override box (bdo), every piece takes the box's direction. */
-	if (owner != NULL && owner->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE_OVERRIDE) {
+	/* Inside an override box (bdo), every piece takes the box's direction. */
+	if (owner != NULL && inline_overrides(owner)) {
 		for (index = from; index < to; index++) {
 			if (depth[index] == d && line->fragments[index].edge == 0)
 				kind[index] = owner->style->direction == CSS_DIRECTION_RTL ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
@@ -7007,6 +7865,7 @@ inline_reorder(
 	size_t piece_end)
 {
 	struct layout_fragment *copy;
+	const struct layout_box *block;
 	const struct layout_box **inner;
 	unsigned char *depth;
 	unsigned char *cut;
@@ -7052,6 +7911,8 @@ inline_reorder(
 
 	/* The paragraph's level. */
 	base = bidi != NULL ? bidi->base : INLINE_BIDI_RIGHT;
+	if (bidi != NULL && bidi->bases != NULL)
+		base = bidi->bases[piece_start];
 	low = base == INLINE_BIDI_RIGHT ? 1 : 0;
 
 	/* How many isolating inline boxes each piece is in, and the innermost; the cuts are where the isolated runs start and end. */
@@ -7092,7 +7953,13 @@ inline_reorder(
 		after = strong == INLINE_BIDI_LEFT ? INLINE_BIDI_LEFT : INLINE_BIDI_RIGHT;
 	else if (after == INLINE_BIDI_NEUTRAL)
 		after = base;
-	inline_resolve(line, kind, depth, inner, level, cut, count, 0, count, 0, low, before, after, NULL);
+	/* The pieces of a control's text (layout_bidi_runs) come from no box. */
+	block = line->fragments[0].box;
+	if (block != NULL)
+		block = block->parent;
+	while (block != NULL && block->kind == LAYOUT_INLINE)
+		block = block->parent;
+	inline_resolve(line, kind, depth, inner, level, cut, count, 0, count, 0, low, before, after, block);
 
 	/*
 	 * An inline box's edge is no character: it goes with the content next to it inside the box (or the edge of an isolating
@@ -7257,6 +8124,7 @@ inline_align(
 	size_t at;
 	int align;
 	size_t unseen_count;
+	int central;
 	int moved;
 	int held;
 	int own;
@@ -7266,14 +8134,15 @@ inline_align(
 	int line_marked;
 	int line_edges;
 
-	/* Does any box on the line leave its parent's baseline? */
+	/* Does any box on the line leave its parent's baseline?  In a line of central baselines one of another font does. */
+	central = inline_central(box);
 	moved = 0;
 	for (index = 0; index < count && !moved; index++) {
 		fragment = &line->fragments[index];
 		own = fragment->box->kind != LAYOUT_TEXT;
 		start = own ? fragment->box : fragment->box->parent;
 		for (up = start; up != NULL && up != box && (up->kind == LAYOUT_INLINE || (own && up == start)); up = up->parent) {
-			if (up->style->vertical_align != CSS_VALIGN_BASELINE)
+			if (up->style->vertical_align != CSS_VALIGN_BASELINE || (central && up->style->font_size != up->parent->style->font_size))
 				moved = 1;
 		}
 	}
@@ -7281,7 +8150,7 @@ inline_align(
 	for (index = 0; index < unseen_count && !moved; index++) {
 		start = inline_unseen_box(unseen, index, &kind);
 		for (up = start; up != NULL && up != box && up->kind == LAYOUT_INLINE; up = up->parent) {
-			if (up->style->vertical_align != CSS_VALIGN_BASELINE)
+			if (up->style->vertical_align != CSS_VALIGN_BASELINE || (central && up->style->font_size != up->parent->style->font_size))
 				moved = 1;
 		}
 	}
@@ -7468,6 +8337,8 @@ inline_align(
 		if (!node->held) {
 			if (node->marked && align != CSS_VALIGN_BASELINE && !inline_at_edge(node->box->style))
 				node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+			if (node->marked && central && !inline_at_edge(node->box->style))
+				node->shift += inline_central_shift(tree, up, node->box);
 		} else if (align == CSS_VALIGN_TOP || align == CSS_VALIGN_BOTTOM) {
 			/*
 			 * One at the top or bottom needs the box it goes by (the line, or the nearest around it also at the top or
@@ -7487,6 +8358,8 @@ inline_align(
 			/* The others go by their parent's font and their own reach. */
 			if (align != CSS_VALIGN_BASELINE)
 				node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+			if (central)
+				node->shift += inline_central_shift(tree, up, node->box);
 			if (node->parent == SIZE_MAX)
 				inline_align_hold(&line_reach, &held, &node->reach, node->shift);
 			else
@@ -7537,6 +8410,88 @@ inline_align(
 	*nodes = list;
 	*node_count = used;
 	return 0;
+}
+
+/* Tells whether a block's lines are vertical ones of upright-or-mixed text, whose boxes line up by their central baselines. */
+static int
+inline_central(
+	const struct layout_box *box)
+{
+	if (box->physical_style == NULL || box->physical_style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	return box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
+}
+
+/*
+ * Finds where an inline flex or grid container on a line of central baselines has the line's alphabetic baseline, below its
+ * content box's top, for its own central baseline (an item's middle, when no item has a line) to go to the middle of the
+ * line's font.  Reports whether it is such a container and has one.
+ */
+static int
+inline_central_items(
+	const struct inline_cutter *cutter,
+	const struct layout_box *box,
+	layout_unit *baseline)
+{
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit middle;
+	layout_unit unused;
+	int central;
+	int found;
+
+	/* A container whose own lines run as the line's, on a line of upright-or-mixed text. */
+	if (box->style->display != CSS_DISPLAY_INLINE_FLEX && box->style->display != CSS_DISPLAY_INLINE_GRID)
+		return 0;
+	central = inline_central(cutter->block) && inline_central(box);
+	if (!central)
+		return 0;
+
+	/* Its central baseline. */
+	found = layout_logical_central_baseline(box, 0, &middle);
+	if (!found)
+		return 0;
+
+	/* The alphabetic baseline is half of what the ascent has more than the descent under the middle, toward the line's start in vertical-lr. */
+	layout_strut(cutter->tree, cutter->block->style, &ascent, &descent, &unused);
+	if (inline_mirrored(box))
+		middle -= (ascent - descent) / 2;
+	else
+		middle += (ascent - descent) / 2;
+	*baseline = middle - box->border[CSS_TOP] - box->padding[CSS_TOP];
+	return 1;
+}
+
+/*
+ * Finds how far down a box on a line of central baselines moves from where its vertical-align puts it by the alphabetic ones:
+ * the middle of its font goes to the middle of its parent's, which vertical-align: middle too goes by.
+ */
+static layout_unit
+inline_central_shift(
+	const struct layout_tree *tree,
+	const struct layout_box *parent,
+	const struct layout_box *box)
+{
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit outer;
+	layout_unit unused;
+	int align;
+
+	/* The parent's text's top and bottom are where they were. */
+	align = box->style->vertical_align;
+	if (align == CSS_VALIGN_TEXT_TOP || align == CSS_VALIGN_TEXT_BOTTOM)
+		return 0;
+	layout_strut(tree, parent->style, &ascent, &descent, &unused);
+	outer = (ascent - descent) / 2;
+	if (align == CSS_VALIGN_MIDDLE || align == CSS_VALIGN_WEBKIT_BASELINE_MIDDLE)
+		return -outer;
+
+	/* A box of its own was centered on the line's font, or stands on its text's baseline. */
+	if (box->kind != LAYOUT_INLINE)
+		return 0;
+	layout_strut(tree, box->style, &ascent, &descent, &unused);
+	return (ascent - descent) / 2 - outer;
 }
 
 /*
@@ -7980,16 +8935,49 @@ inline_half_x_height(
 }
 
 /*
+ * Tells whether a box's lines, laid out in the logical frame, are painted
+ * mirrored: a vertical-lr block's lines run from its left, but its glyphs' tops
+ * are on the right (sideways-lr turns them the other way).
+ */
+static int
+inline_mirrored(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+
+	style = box->physical_style;
+	if (style == NULL || style->writing_mode != CSS_WRITING_VERTICAL_LR)
+		return 0;
+	return style->writing_sideways != 1;
+}
+
+/* The distance from a line's start to its baseline, in the frame its box is laid out in. */
+static layout_unit
+inline_line_baseline(
+	const struct layout_box *box,
+	const struct layout_line *line)
+{
+	if (inline_mirrored(box))
+		return line->height - line->baseline;
+	return line->baseline;
+}
+
+/*
  * Places the inline blocks and the replaced pieces of a stacked line: each border box relative to
  * the block's content box, from the line's left and its piece's baseline.
  */
 static void
 inline_place_atomics(
+	const struct layout_box *box,
 	const struct layout_line *line)
 {
 	const struct layout_fragment *fragment;
 	struct layout_box *atomic;
 	size_t index;
+	int mirrored;
+
+	/* Whether the pieces' tops are at the lines' ends. */
+	mirrored = inline_mirrored(box);
 
 	/* Each one's margin box starts at its piece, its top its reach above the piece's baseline. */
 	for (index = 0; index < line->fragment_count; index++) {
@@ -7999,6 +8987,8 @@ inline_place_atomics(
 			continue;
 		atomic->x = line->left + fragment->x + atomic->margin[CSS_LEFT];
 		atomic->y = line->y + line->baseline + fragment->shift - fragment->ascent + atomic->margin[CSS_TOP];
+		if (mirrored)
+			atomic->y = line->y + line->height - line->baseline - fragment->shift - fragment->descent + atomic->margin[CSS_TOP];
 	}
 }
 
@@ -8015,6 +9005,65 @@ inline_line_height(
 	/* The style's own font under the style's line-height. */
 	layout_font_of(tree, style, &font);
 	inline_font_extent(tree, &font, style, above, below);
+}
+
+/*
+ * Measures the shape of a marker whose list style is a bullet or a disclosure triangle, for the block that carries it
+ * and the font the marker is of.  Returns 0 for a picture, a number, a string or no marker, whose characters are drawn.
+ */
+int
+layout_marker_symbol(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct text_font *font,
+	struct layout_marker_symbol *symbol)
+{
+	const struct layout_box *owner;
+	struct text_metrics metrics;
+	int offset;
+	int size;
+	int error;
+
+	/* The list item the marker is of, whose style names the shape. */
+	memset(symbol, 0, sizeof(*symbol));
+	if (box->marker_length == 0 || box->marker_picture_width != 0)
+		return 0;
+	owner = box;
+	while (owner->style->display != CSS_DISPLAY_LIST_ITEM && owner->parent != NULL)
+		owner = owner->parent;
+
+	/* ::marker's content is drawn as its characters, whatever the list style. */
+	if (owner->marker_content != NULL)
+		return 0;
+	symbol->kind = owner->style->list_style;
+
+	/* A triangle is as large as two thirds of the font, and stands on the baseline. */
+	if (symbol->kind == CSS_LIST_DISCLOSURE_CLOSED || symbol->kind == CSS_LIST_DISCLOSURE_OPEN) {
+		symbol->width = (layout_unit)(font->size * 0.66f * (float)LAYOUT_UNIT);
+		symbol->top = symbol->width;
+		symbol->gap = 8 * LAYOUT_UNIT;
+		if (box->style->list_style_inside)
+			symbol->gap = (layout_unit)(font->size / box->style->zoom_eff * 0.4f * (float)LAYOUT_UNIT);
+		return 1;
+	}
+	if (symbol->kind != CSS_LIST_DISC && symbol->kind != CSS_LIST_CIRCLE && symbol->kind != CSS_LIST_SQUARE)
+		return 0;
+
+	/* A bullet is a third of the font's ascent in whole pixels, at half of it. */
+	error = text_font_metrics(tree->text, font, &metrics);
+	if (error != 0)
+		return 0;
+	offset = metrics.ascent * 2 / 3;
+	size = (offset + 1) / 2;
+	symbol->width = size * LAYOUT_UNIT;
+	symbol->top = (metrics.ascent - 3 * (metrics.ascent - offset) / 2) * LAYOUT_UNIT;
+	symbol->bottom = symbol->top - symbol->width;
+	symbol->gap = (offset + 7 - size) * LAYOUT_UNIT;
+	if (box->style->list_style_inside)
+		symbol->gap = ((int)font->size + 1) * LAYOUT_UNIT;
+
+	/* Succeeded: the bullet's shape. */
+	return 1;
 }
 
 /*
@@ -8080,6 +9129,32 @@ layout_empty_line_height(
 
 	/* Succeeded: the two reaches together. */
 	return above + below;
+}
+
+/* Tells whether two pieces of text are of one box and drawn from the same faces, so that their lines reach as far. */
+static int
+inline_pieces_alike(
+	const struct inline_piece *one,
+	const struct inline_piece *other)
+{
+	int index;
+
+	/* The box gives the line height, the font the metrics; an edge is no text. */
+	if (one->box != other->box || one->edge != 0 || other->edge != 0)
+		return 0;
+	if (memcmp(&one->font, &other->font, sizeof(one->font)) != 0)
+		return 0;
+
+	/* The other faces the words draw from raise the line. */
+	if (one->uses_fallback != other->uses_fallback || one->script_faces != other->script_faces)
+		return 0;
+	for (index = 0; index < INLINE_WEB_FACES; index++) {
+		if (one->web_faces[index] != other->web_faces[index])
+			return 0;
+	}
+
+	/* Succeeded: what one reaches the other does. */
+	return 1;
 }
 
 /*
@@ -8505,12 +9580,14 @@ layout_letter_after(
 	layout_unit letter,
 	uint32_t code_point)
 {
+	uint32_t character;
 	int ignorable;
 
 	/* Without letter-spacing there is nothing to ask the table about. */
 	if (letter == 0)
 		return 0;
-	ignorable = text_ignorable(code_point);
+	character = text_glyph_unsmall(code_point);
+	ignorable = text_ignorable(character);
 	if (ignorable)
 		return 0;
 
@@ -8546,6 +9623,12 @@ layout_stands_upright(
 	const struct layout_box *box)
 {
 	const struct css_style *style;
+	int combined;
+
+	/* A combined box's characters advance side by side, not down the line. */
+	combined = layout_combines(box);
+	if (combined)
+		return 0;
 
 	/* A box of a vertical domain is laid out with a horizontal style; its own is kept. */
 	style = box->style;
@@ -8560,6 +9643,77 @@ layout_stands_upright(
 
 	/* Succeeded: every glyph stands. */
 	return 1;
+}
+
+/*
+ * Tells whether a text box's characters are combined upright: its
+ * text-combine-upright is all and it is in a vertical line whose glyphs may stand.
+ * https://drafts.csswg.org/css-writing-modes-4/#text-combine-upright
+ */
+int
+layout_combines(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+
+	/* Only a text box that asks for it. */
+	if (box->kind != LAYOUT_TEXT || box->style->text_combine != CSS_TEXT_COMBINE_ALL)
+		return 0;
+
+	/* A box of a vertical domain is laid out with a horizontal style; its own is kept. */
+	style = box->style;
+	if (box->physical_style != NULL)
+		style = box->physical_style;
+
+	/* A horizontal line and a sideways mode have nothing to combine. */
+	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB || style->writing_sideways != 0)
+		return 0;
+
+	/* Succeeded: its characters stand side by side. */
+	return 1;
+}
+
+/*
+ * Measures a combined fragment: the advances of its characters set side by
+ * side (natural), and the width they are shown in (shown), which is at most a
+ * tenth over the font size.  Returns 0 or an errno.
+ */
+int
+layout_combined_width(
+	struct text_system *text,
+	const struct layout_fragment *fragment,
+	layout_unit *natural,
+	layout_unit *shown)
+{
+	struct text_glyph glyph;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
+	layout_unit wide;
+	layout_unit most;
+	int more;
+	int error;
+
+	/* The advances of the fragment's own characters, shaped as they are drawn. */
+	wide = 0;
+	text_shape_begin(&shape, text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, layout_shape_joins(0, 0));
+	for (more = text_shape_next(&shape, &shaped);
+	     more > 0;
+	     more = text_shape_next(&shape, &shaped)) {
+		error = text_shaped_glyph(&shape, &shaped, &glyph);
+		if (error != 0)
+			return error;
+		wide = layout_pen_advance(wide, (layout_unit)glyph.advance_units);
+	}
+
+	/* Wider characters are narrowed to fit. */
+	most = layout_from_px(fragment->box->style->font_size * 1.1f);
+	*natural = wide;
+	*shown = wide;
+	if (wide > most)
+		*shown = most;
+
+	/* Succeeded: both widths are known. */
+	return 0;
 }
 
 /*
@@ -8585,8 +9739,8 @@ layout_glyph_advance(
 	if (!upright)
 		return (layout_unit)glyph->advance_units;
 
-	/* The em of the face that draws the glyph. */
-	return (layout_unit)(text_face_size(text, glyph->face, font) * 64.0f + 0.5f);
+	/* The em of the face that draws the glyph, and what its alternates add down the line. */
+	return (layout_unit)(text_face_size(text, glyph->face, font) * 64.0f + 0.5f) + (layout_unit)glyph->alternate_units;
 }
 
 /*
@@ -8636,6 +9790,8 @@ int
 layout_word_separator(
 	uint32_t code_point)
 {
+	/* A small capital's code point stands for its character. */
+	code_point = text_glyph_unsmall(code_point);
 	return code_point == 0x20U || code_point == 0xa0U || code_point == 0x1361U || code_point == 0x10100U ||
 	    code_point == 0x10101U || code_point == 0x1039fU || code_point == 0x1091fU;
 }
@@ -9121,9 +10277,12 @@ inline_items_baseline(
 
 	/* Its baseline, or its border box's bottom (an orthogonal item's always), below the container's content box's top. */
 	if (best->style->writing_mode != box->style->writing_mode ||
-	    !inline_border_baseline(best, &inner, best_last, placed))
+	    !inline_border_baseline(best, &inner, best_last, placed)) {
 		inner = best->border[CSS_TOP] + best->padding[CSS_TOP] + best->height + best->padding[CSS_BOTTOM] +
 		    best->border[CSS_BOTTOM];
+		if (box->physical_style != NULL && box->physical_style->writing_sideways != 1)
+			inner = inline_item_made_baseline(box->physical_style, 0, inner);
+	}
 	*baseline = inline_child_top(best, placed) + inner;
 	return 1;
 }
@@ -9154,7 +10313,10 @@ inline_cell_unaligned(
 	    cell->style->vertical_align == CSS_VALIGN_BOTTOM;
 }
 
-/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box, or the row's top edge without a cell. */
+/*
+ * A row without baseline-aligned cells that have lines: the baseline is the lowest of its cells' content boxes' bottoms
+ * (CSS 2.2 section 17.5.3), no lower than the row for a cell that spans others, or the row's top edge without a cell.
+ */
 static int
 inline_row_synthesized(
 	const struct layout_box *row,
@@ -9162,14 +10324,20 @@ inline_row_synthesized(
 	int placed)
 {
 	const struct layout_box *cell;
+	layout_unit bottom;
+	layout_unit lowest;
 
+	*baseline = 0;
 	for (cell = row->first_child; cell != NULL; cell = cell->next) {
 		if (cell->out_of_flow || (cell->kind != LAYOUT_BLOCK && cell->kind != LAYOUT_ANONYMOUS_BLOCK))
 			continue;
-		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
-		return 1;
+		bottom = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
+		lowest = row->height - cell->padding[CSS_BOTTOM] - cell->border[CSS_BOTTOM];
+		if (row->height > 0 && bottom > lowest)
+			bottom = lowest;
+		if (bottom > *baseline)
+			*baseline = bottom;
 	}
-	*baseline = 0;
 	return 1;
 }
 
@@ -9254,6 +10422,7 @@ inline_first_baseline(
 	layout_unit inner;
 	int contained;
 	int found;
+	int math;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -9275,6 +10444,13 @@ inline_first_baseline(
 
 	/* What a block that kept its layout holds is where the final pass of that tree put it. */
 	placed = placed || box->reuse_skipped;
+
+	/* A formula's baseline is the one math.c found. */
+	math = layout_math_wanted(box);
+	if (math) {
+		*baseline = box->math_baseline;
+		return 1;
+	}
 
 	/* A form control's text. */
 	if (box->control != DOM_CONTROL_NONE) {
@@ -9311,7 +10487,7 @@ inline_first_baseline(
 	if (box->children_inline) {
 		if (box->line_count == 0)
 			return 0;
-		*baseline = box->lines[0].y + box->lines[0].baseline;
+		*baseline = box->lines[0].y + inline_line_baseline(box, &box->lines[0]);
 		return 1;
 	}
 
@@ -9380,6 +10556,10 @@ inline_textarea_lines(
 		}
 	}
 	*line_height = rows > 0 ? box->natural_height / (layout_unit)rows : 0;
+
+	/* A textarea sized by its content has its line's height, whatever rows says. */
+	if (box->field_line != 0)
+		*line_height = box->field_line;
 
 	/* Counts hard line breaks in the textarea's value (at least one line). */
 	lines = 1U;
@@ -9707,9 +10887,10 @@ layout_last_baseline(
  * horizontal one), as a distance from the item's border box's left (or top)
  * edge, and whether its group is flush to the axis's end.  An axis across the
  * item's lines takes the item's line; one along them, or an item without a
- * line, takes a made baseline of the container's kind.
+ * line, takes a made baseline of the container's kind.  Reports whether the
+ * baseline is one of the item's own lines, not a made one.
  */
-void
+int
 layout_item_baseline(
 	const struct layout_box *container,
 	const struct layout_box *item,
@@ -9766,11 +10947,12 @@ layout_item_baseline(
 	/* The last baselines' group is at the other end. */
 	if (last)
 		*at_end = !*at_end;
+	return found;
 }
 
 /*
  * The distance from a vertical line's box's start to its baseline: the middle
- * of the line for upright text, the line's alphabetic baseline for sideways
+ * of the block's font on it for upright text, the line's alphabetic baseline for sideways
  * text (logical is 1 for a box laid out in the logical frame).
  */
 static layout_unit
@@ -9780,24 +10962,26 @@ inline_line_across(
 	int logical)
 {
 	const struct css_style *style;
+	layout_unit below;
 
 	/* The style of the box whose line it is. */
 	style = box->style;
 	if (box->physical_style != NULL)
 		style = box->physical_style;
 
-	/* Upright text is centred on its line. */
+	/* Below the glyphs' tops: the middle of the block's font for upright text, else the alphabetic baseline. */
+	below = line->baseline;
 	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
-		return line->height / 2;
+		below = line->central;
 
-	/* In the frame the line's top is the glyphs' top. */
-	if (logical)
-		return line->baseline;
+	/* sideways-lr turns the glyphs' top to the left, where its lines start. */
+	if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
+		return below;
 
-	/* Turned clockwise, the glyphs' bottom is on the left. */
-	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
-		return line->height - line->baseline;
-	return line->baseline;
+	/* Turned clockwise, the glyphs' bottom is on the left: a vertical-rl line's end, a vertical-lr line's start. */
+	if (logical && style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		return below;
+	return line->height - below;
 }
 
 /*

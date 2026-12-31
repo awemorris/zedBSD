@@ -98,6 +98,7 @@ cl_account_open(
 	account->remote_ctx = options->remote_ctx;
 	account->hooks = options->hooks;
 	account->now_wall = options->now_wall != NULL ? options->now_wall : account_default_wall_now;
+	account->words = options->words;
 	account->now_mono = options->now_mono != NULL ? options->now_mono : account_default_mono_now;
 
 	if (options->directory != NULL) {
@@ -641,6 +642,53 @@ cl_account_clear_fetch_fail(
 			return;
 		}
 	}
+}
+
+/*
+ * Gives a word the names of copies are made with, in the screen's language.
+ */
+void
+cl_account_word(
+	const struct cl_account *account,
+	enum cl_word which,
+	char *out,
+	size_t room)
+{
+	const char *english;
+
+	if (account != NULL && account->words.text != NULL) {
+		account->words.text(account->words.context, which, out, room);
+		return;
+	}
+
+	english = "Conflict";
+	if (which == CL_WORD_RESTORED)
+		english = "Restored";
+	(void)snprintf(out, room, "%s", english);
+}
+
+/*
+ * Says whether a word is the conflict's: in English, in the Japanese that
+ * names were made with before the words followed the language, or in any
+ * language the words are known in.
+ */
+int
+cl_account_is_conflict_word(
+	const struct cl_account *account,
+	const char *word,
+	size_t length)
+{
+	static const char *const fixed[] = { "Conflict", "\xe7\xab\xb6\xe5\x90\x88" };
+	size_t i;
+
+	for (i = 0U; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+		if (strlen(fixed[i]) == length && memcmp(fixed[i], word, length) == 0)
+			return 1;
+	}
+
+	if (account == NULL || account->words.is_conflict == NULL)
+		return 0;
+	return account->words.is_conflict(account->words.context, word, length);
 }
 
 /*
@@ -1508,7 +1556,7 @@ account_refresh_object_locked(
 	/* Renumbers open files changed remotely when no active k/w exists. */
 	if (error == 0 && check_renumber != 0 && had_old_seen != 0 &&
 	    old_seen_kind == (unsigned)CL_FILE && has_item != 0 &&
-	    ci.kind == (unsigned)CL_FILE && has_write == 0 && is_open != 0 &&
+	    ci.kind == (unsigned)CL_FILE && has_write == 0 && ch_count == 0U && is_open != 0 &&
 	    old_seen_ver != NULL && ci.version != NULL &&
 	    cl_item_same(&ci, old_seen_ver) == 0) {
 		(void)cl_tree_renumber(account->tree, object);

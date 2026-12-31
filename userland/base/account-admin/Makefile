@@ -16,7 +16,8 @@ ACCOUNT_ADMIN_SOURCES := \
 	userland/base/account-admin/edit.c \
 	userland/base/common/account.c \
 	userland/base/login/verify.c \
-	userland/base/passkey/record.c
+	userland/base/passkey/record.c \
+	userland/base/passkey/request.c
 
 ACCOUNT_ADMIN_DATA := \
 	/etc/keiland/admin.d/system-language=userland/base/account-admin/system-language.action \

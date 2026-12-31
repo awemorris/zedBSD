@@ -41,6 +41,24 @@ struct cl_account_hooks {
 	void *context;
 };
 
+/* A word the names of copies are made with. */
+enum cl_word {
+	CL_WORD_CONFLICT,	/* a copy beside a thing changed on both sides */
+	CL_WORD_RESTORED	/* a write the machine stopped in */
+};
+
+/*
+ * Gives those words in the screen's language; with none set they are
+ * English.  text fills out with the word; is_conflict says whether a word
+ * is the conflict's in any language.  Both are called with the account or
+ * the store locked, so they ask neither for anything.
+ */
+struct cl_words {
+	void (*text)(void *context, enum cl_word which, char *out, size_t room);
+	int (*is_conflict)(void *context, const char *word, size_t length);
+	void *context;
+};
+
 /*
  * Configuration passed to cl_account_open.
  */
@@ -53,6 +71,7 @@ struct cl_account_options {
 	int64_t (*now_wall)(void);
 	int64_t (*now_mono)(void);
 	struct cl_account_hooks hooks;
+	struct cl_words words;
 };
 
 /*
@@ -120,6 +139,7 @@ struct cl_account {
 	int64_t (*now_wall)(void);
 	int64_t (*now_mono)(void);
 	struct cl_account_hooks hooks;
+	struct cl_words words;
 
 	int rebuild_needed;
 	int stop;
@@ -169,6 +189,9 @@ int64_t cl_account_mono_now(const struct cl_account *account);
 void cl_account_record_recent(struct cl_account *account, const char *object, const char *name, const char *kind, int64_t when);
 void cl_account_record_fetch_fail(struct cl_account *account, uint64_t node, const char *word);
 void cl_account_clear_fetch_fail(struct cl_account *account, uint64_t node);
+
+void cl_account_word(const struct cl_account *account, enum cl_word which, char *out, size_t room);	/* a word of a copy's name in the screen's language; takes no lock of ours */
+int cl_account_is_conflict_word(const struct cl_account *account, const char *word, size_t length);	/* whether a name's qualifier begins with the conflict's word in any language */
 
 int cl_account_encode_object(const char *object, char *out, size_t room);
 int cl_account_decode_item_key(const char *key, char *out, size_t room);

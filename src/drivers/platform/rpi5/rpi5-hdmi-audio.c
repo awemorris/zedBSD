@@ -1791,6 +1791,11 @@ start_service(
 	error = kern_irq_register(audio->irq, audio_interrupt, audio);
 	if (error != 0)
 		return error;
+
+	/* Names the line for lsirq. */
+	kern_irq_name(audio->irq, audio_interrupt, audio, "hdmi-audio");
+
+	/* Lets the line through. */
 	kern_irq_unmask(audio->irq);
 
 	/* Succeeded: the channel's interrupts reach the driver. */

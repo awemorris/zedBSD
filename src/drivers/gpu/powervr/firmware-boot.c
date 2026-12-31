@@ -1098,10 +1098,15 @@ install_interrupt(
 	powervr_write32(core, POWERVR_MIPS_IRQ_CLEAR, POWERVR_MIPS_IRQ_EVENT);
 	core->firmware.interrupts = 0;
 
-	/* Installs the handler and lets the line through. */
+	/* Installs the handler. */
 	error = kern_irq_register((int)core->description.interrupt, interrupt_handler, core);
 	if (error != 0)
 		return error;
+
+	/* Names the line for lsirq. */
+	kern_irq_name((int)core->description.interrupt, interrupt_handler, core, "powervr");
+
+	/* Records the handler and lets the line through. */
 	core->firmware.interrupt_installed = 1;
 	kern_irq_unmask((int)core->description.interrupt);
 

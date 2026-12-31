@@ -6,7 +6,8 @@
 // The target's size and the luma plane's (xy and zw); the video's rectangle in
 // pixels cut to its clip; its uncut left and top with its texels to a pixel;
 // the rounded clip and its corners' radii (both zero without one); the luma
-// scale and offset with the opacity (x, y, z); and the chroma coefficients
+// scale and offset with the opacity (x, y, z), and w, 1 for a picture read
+// down its columns (turned a quarter turn or three); and the chroma coefficients
 // (red by Cr, green by Cb, green by Cr, blue by Cb).  The fragment shaders
 // declare the same block.
 layout(push_constant) uniform Video {

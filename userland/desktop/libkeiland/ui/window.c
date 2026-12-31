@@ -57,7 +57,11 @@
  */
 #define WINDOW_REPEAT_CATCH_UP	250U
 
-/* How many pixels one unit of scrolling moves (the compositor sends 15 units a wheel notch). */
+/*
+ * How many pixels one unit of a wheel's scrolling moves (the compositor
+ * sends 15 units a wheel notch).  A touch pad's fingers and a continuous
+ * source send pixels already, and are not scaled.
+ */
 #define WINDOW_SCROLL_SCALE	4.0
 
 /* The oldest a compositor's input time may be and still be taken (older is another clock), in milliseconds. */
@@ -3375,6 +3379,7 @@ window_pointer_axis(
 {
 	struct kl_window *window;
 	struct kl_window_event *event;
+	double scale;
 
 	/* Only over the window's own surface. */
 	(void)pointer;
@@ -3382,9 +3387,17 @@ window_pointer_axis(
 	if (!window->pointer_ours)
 		return;
 
+	/* A wheel's units are scaled up; fingers and a continuous source send pixels. */
+	scale = WINDOW_SCROLL_SCALE;
+	if (window->axis_source == KL_AXIS_SOURCE_FINGER) {
+		scale = 1.0;
+	} else if (window->axis_source == KL_AXIS_SOURCE_CONTINUOUS) {
+		scale = 1.0;
+	}
+
 	/*
 	 * The distance, scaled to the window's pixels, on its axis, with its
-	 * fraction (a touch pad's fingers move a unit at a time), its
+	 * fraction (a touch pad's fingers move less than a pixel at a time), its
 	 * source and the compositor's time.
 	 */
 	event = window_push(window, KL_WINDOW_AXIS);
@@ -3393,9 +3406,9 @@ window_pointer_axis(
 	keiui_window_stamp(event, time);
 	event->axis_source = window->axis_source;
 	if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
-		event->dy = keiui_window_pixels(window, wl_fixed_to_double(value)) * WINDOW_SCROLL_SCALE;
+		event->dy = keiui_window_pixels(window, wl_fixed_to_double(value)) * scale;
 	else
-		event->dx = keiui_window_pixels(window, wl_fixed_to_double(value)) * WINDOW_SCROLL_SCALE;
+		event->dx = keiui_window_pixels(window, wl_fixed_to_double(value)) * scale;
 }
 
 /* A group of pointer events ends (each was queued as it came): the next frame's scrolling is a wheel's until told. */

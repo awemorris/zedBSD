@@ -12,7 +12,7 @@
  * details; renaming and discarding ask in a popup.  Also the card of the
  * Cloud page that leads here.
  *
- *   ‹ Cloud
+ *   ‹ Online Accounts
  *   N items                                          Try all again
  *   Needs your attention
  *   [O] name  OneDrive / folder · 48 MB       [Try Again]  ›
@@ -111,7 +111,7 @@ static int files_rename_ready(const struct se_app *app);
 static void files_suggest(const char *name, char *out, size_t room);
 static void files_discard(struct se_app *app, const struct se_cloud_file *file);
 static void files_discard_act(struct se_app *app, unsigned action);
-static void files_open_folder(struct se_app *app);
+static void files_open_folder(struct se_app *app, const char *path);
 
 /*
  * Shows the files view, from its top.
@@ -181,7 +181,7 @@ se_cloud_files_back(
 		return top;
 
 	/* The link. */
-	(void)snprintf(words, sizeof(words), "\xe2\x80\xb9 %s", kl_tr("Cloud"));
+	(void)snprintf(words, sizeof(words), "\xe2\x80\xb9 %s", kl_tr("Online Accounts"));
 	rect.x = x;
 	rect.y = top;
 	rect.width = kl_text_width(app->text, words, strlen(words), FILES_TEXT_NAME, 0);
@@ -1018,9 +1018,9 @@ files_open_buttons(
 	int top,
 	int width)
 {
-	static const unsigned parts[4] = { SE_CLOUD_FILE_AGAIN, SE_CLOUD_FILE_RENAME, SE_CLOUD_FILE_MOVE, SE_CLOUD_FILE_DISCARD };
-	static const unsigned bits[4] = { SE_CLOUD_CAN_RETRY, SE_CLOUD_CAN_RENAME, SE_CLOUD_CAN_MOVE, SE_CLOUD_CAN_DISCARD };
-	const char *labels[4];
+	static const unsigned parts[5] = { SE_CLOUD_FILE_AGAIN, SE_CLOUD_FILE_RENAME, SE_CLOUD_FILE_MOVE, SE_CLOUD_FILE_DISCARD, SE_CLOUD_FILE_OPEN };
+	static const unsigned bits[5] = { SE_CLOUD_CAN_RETRY, SE_CLOUD_CAN_RENAME, SE_CLOUD_CAN_MOVE, SE_CLOUD_CAN_DISCARD, SE_CLOUD_CAN_OPEN };
+	const char *labels[5];
 	char fitted[FILES_TITLE];
 	unsigned flags;
 	unsigned index;
@@ -1035,13 +1035,14 @@ files_open_buttons(
 	labels[1] = kl_tr("Rename...");
 	labels[2] = kl_tr("Move to a local folder");
 	labels[3] = kl_tr("Discard Changes...");
+	labels[4] = kl_tr("Open Folder");
 
 	/* Each that may be done, left to right, onto a new line when there is no room. */
 	enabled = files_enabled(app, file);
 	at = x;
 	row = 0;
 	any = 0;
-	for (index = 0U; index < 4U; index++) {
+	for (index = 0U; index < 5U; index++) {
 		if ((file->can & bits[index]) == 0U)
 			continue;
 		button = files_fit_button(app, labels[index], width, fitted, sizeof(fitted));
@@ -1051,6 +1052,8 @@ files_open_buttons(
 		}
 		if (canvas != NULL) {
 			flags = 0U;
+			if (parts[index] == SE_CLOUD_FILE_OPEN)
+				enabled = 1;
 			if (parts[index] == SE_CLOUD_FILE_AGAIN)
 				flags = KL_BUTTON_PRIMARY;
 			if (parts[index] == SE_CLOUD_FILE_DISCARD)
@@ -1476,6 +1479,8 @@ files_parts(
 		parts[count++] = SE_CLOUD_FILE_MOVE;
 	if (enabled != 0 && (file->can & SE_CLOUD_CAN_DISCARD) != 0U)
 		parts[count++] = SE_CLOUD_FILE_DISCARD;
+	if ((file->can & SE_CLOUD_CAN_OPEN) != 0U)
+		parts[count++] = SE_CLOUD_FILE_OPEN;
 	if (file->detail != NULL)
 		parts[count++] = SE_CLOUD_FILE_COPY;
 	return count;
@@ -1643,7 +1648,7 @@ files_do(
 		return;
 	}
 	if (part == SE_CLOUD_FILE_OPEN_MOVED) {
-		files_open_folder(app);
+		files_open_folder(app, files->moved);
 		return;
 	}
 	if (part == SE_CLOUD_FILE_ALL) {
@@ -1661,6 +1666,12 @@ files_do(
 			(void)snprintf(files->open.account, sizeof(files->open.account), "%s", file->account);
 			(void)snprintf(files->open.key, sizeof(files->open.key), "%s", file->key);
 		}
+		return;
+	}
+
+	/* The folder opens in Files, whatever the daemon does. */
+	if (part == SE_CLOUD_FILE_OPEN) {
+		files_open_folder(app, file->folder);
 		return;
 	}
 
@@ -1849,10 +1860,11 @@ files_discard_act(
 		se_cloud_files_send(app, SE_CLOUD_FILE_DISCARD, file, NULL);
 }
 
-/* Opens the folder files were moved to (the documents' folder when it was not told whole). */
+/* Opens a folder in Files (the documents' folder when it was not told whole). */
 static void
 files_open_folder(
-	struct se_app *app)
+	struct se_app *app,
+	const char *path)
 {
 	const char *arguments[3];
 	const char *home;
@@ -1862,7 +1874,7 @@ files_open_folder(
 
 	/* The folder. */
 	arguments[0] = FILES_PROGRAM;
-	arguments[1] = app->cloud.files.moved;
+	arguments[1] = path;
 	arguments[2] = NULL;
 	if (arguments[1][0] != '/') {
 		home = getenv("HOME");

@@ -763,21 +763,25 @@ watch_mix_group(
 	hash = watch_mix(hash, (uint64_t)item->color | (uint64_t)item->blend << 32);
 	hash = watch_mix(hash, (uint64_t)(unsigned)item->filter_count);
 
-	/* A <filter>'s program, where its lengths are from and the opacity of its pixels. */
+	/* The opacity of its picture. */
+	if (item->faded) {
+		memcpy(&bits, &item->fade, sizeof(bits));
+		hash = watch_mix(hash, (uint64_t)bits);
+	}
+
+	/* A <filter>'s program, and where its lengths are from. */
 	for (index = 0; index < (unsigned)item->filter_count; index++) {
 		program = item->filters[index].program;
 		if (program == NULL)
 			continue;
 		hash = watch_mix(hash, program->hash);
 		hash = watch_mix(hash, (uint64_t)(uint32_t)item->filter_x | (uint64_t)(uint32_t)item->filter_y << 32);
-		memcpy(&bits, &item->filter_fade, sizeof(bits));
-		hash = watch_mix(hash, (uint64_t)bits);
 	}
 	if (!item->transformed)
 		return hash;
 
 	/* The map, by the bits of its numbers, and the point it is about. */
-	for (index = 0; index < 4U; index++) {
+	for (index = 0; index < 8U; index++) {
 		memcpy(&bits, &item->map[index], sizeof(bits));
 		hash = watch_mix(hash, (uint64_t)bits);
 	}

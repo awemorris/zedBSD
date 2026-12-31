@@ -10,8 +10,8 @@
  * opened, grouped by album.
  *
  * A folder is looked through sixteen levels deep (a folder met again
- * on the way down, through a link, is passed over) for .m4a and .mp4
- * files with sound; each file's tags (tags.c) give its song.  The
+ * on the way down, through a link, is passed over) for .m4a, .mp4,
+ * .mp3, .wav and .flac files with sound; each file's tags (tags.c) give its song.  The
  * tags are kept in a cache file by the file's size and time, so that
  * a file not changed is not read again; the covers are not kept
  * there, but read from the file of the album's first song with one
@@ -145,6 +145,9 @@ static struct library library;
  */
 static char library_cache_path[LIBRARY_PATH_MAX];
 static int library_cache_chosen;
+
+/* The endings of the names of a song's file, matched without regard to case. */
+static const char *const library_suffixes[] = { ".m4a", ".mp4", ".mp3", ".wav", ".flac" };
 
 static int library_walk(const char *folder, int depth, const dev_t *devices, const ino_t *nodes);
 static int library_file(const char *path, const struct stat *status);
@@ -548,25 +551,6 @@ mu_library_list(
 }
 
 /*
- * Finds the song after (a step of 1) or before (-1) a song in the order,
- * which goes on from an album's last song to the next album's first.
- * Returns -1 past either end.
- */
-long
-mu_library_next(
-	long song,
-	int step)
-{
-	long next;
-
-	/* The neighbour. */
-	next = song + step;
-	if (song < 0 || next < 0 || next >= (long)library.song_count)
-		return -1;
-	return next;
-}
-
-/*
  * Frees the collection, the cache and what is remembered (the albums'
  * pictures are the view's, released before).
  */
@@ -770,18 +754,21 @@ library_watch(
 	return 0;
 }
 
-/* Tells whether a file's name is one of a song: .m4a or .mp4. */
+/* Tells whether a file's name is one of a song: it ends with one of library_suffixes. */
 static int
 library_wanted(
 	const char *name)
 {
+	size_t index;
 	int song;
 
 	/* By its suffix. */
-	song = library_has_suffix(name, ".m4a");
-	if (!song)
-		song = library_has_suffix(name, ".mp4");
-	return song;
+	for (index = 0; index < sizeof(library_suffixes) / sizeof(library_suffixes[0]); index++) {
+		song = library_has_suffix(name, library_suffixes[index]);
+		if (song)
+			return 1;
+	}
+	return 0;
 }
 
 /*

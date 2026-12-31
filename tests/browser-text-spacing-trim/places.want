@@ -1,0 +1,41 @@
+TT begin
+TT 」<b style="font-weight:400">「</b> | 20 10
+TT 」<i style="font-size:30px;font-style:normal">「」</i>」 | 20 15 15 20
+TT 」<span style="padding-left:1px">「</span> | 20 10
+TT 」<img width=1 height=1>「 | 20 20
+TT 」<br>「 | 20 / 20
+TT 」 「 | 20 6 20
+TT 」<wbr>「 | 20 20
+TT 」ZWSP「 | 20 0 20
+TT 」<span style="display:inline-block">「い</span> | 20 20 20
+TT 」<span style="color:red">」</span>い | 10 20 20
+TT 」<span></span>「 | 20 10
+TT 」<!--x-->「 | 20 10
+TT 「A「A」A」 | 20 14 20 14 20 14 20
+TT A「」A | 14 20 20 14
+TT 「　「　」　 | 20 20 10 20 10 20
+TT （（（））） | 20 10 10 10 10 20
+TT 。」 | 10 20
+TT 」。 | 10 20
+TT ー」ー「 | 20 20 20 20
+TT ！」！「 | 20 20 20 20
+TT “「い」” | 10 10 20 10 10
+TT い<span style="text-spacing-trim:space-all">「</span>「 | 20 20 10
+TT 」<span style="text-spacing-trim:space-all">「</span> | 20 20
+TT <span style="text-spacing-trim:space-all">」</span>「 | 20 10
+TT <span style="text-spacing-trim:space-all">」</span>」 | 20 20
+TT 」<span style="font-family:N">「</span> | 20 20
+TT <b>「い」</b>、 | 20 20 10 20
+TT 「い」<br>「う | 20 20 20 / 20 20
+TT letter-spacing:1px | 21 11 21 11 21 21 11 21 21 | 21 21 21 95
+TT word-spacing:3px | 20 10 20 10 20 20 10 20 20 | 20 20 20 90
+TT font-kerning:none | 20 10 20 10 20 20 10 20 20 | 20 20 20 90
+TT direction:rtl | 20 10 20 10 20 20 10 20 20 | 20 20 20 90
+TT font-size:100px | 100 50 100 50 100 100 50 100 100 | 100 100 100 450
+TT text-spacing-trim:normal | 20 10 20 10 20 20 10 20 20 | 20 20 20 90
+TT text-spacing-trim:space-all | 20 20 20 20 20 20 20 20 20 | 20 20 20 100
+TT text-spacing-trim:space-first | 20 10 20 10 20 20 10 20 20 | 20 20 20 90
+TT white-space:pre | 20 0 / 20
+TT canvas 30 30 30 40 30
+TT svg 60 button 60
+TT end

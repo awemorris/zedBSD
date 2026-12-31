@@ -3,8 +3,8 @@
 ## Scope
 
 `cloudsync` synchronizes external cloud storage accounts (such as OneDrive and
-Google Drive) and presents each account as a local directory under the user's
-home directory through userfs.  The pure building blocks under
+Google Drive) and presents each account as a local directory in `~/Cloud` of the
+user's home through userfs.  The pure building blocks under
 `userland/desktop/cloudsync/` (`hash`, `names`, `ranges`, and `item`) have no
 network, thread, or filesystem dependencies and use only C11, libc, and
 `userland/desktop/libonline/json.h`.
@@ -48,8 +48,13 @@ files named by 16-digit lowercase hex file number, opened with `O_CLOEXEC` and
 remote files, `edit/<number>` for modified or newly created local contents,
 `payload/<uuid>` hard links queued for upload, and the external rescue
 directory (`~/Documents/<service> から戻したファイル/`) where `cl_store_rescue`
-copies unreferenced `edit/` strays (temp file, `fsync`, rename, byte-for-byte
-re-read) before unlinking them from `edit/`.  No files in `cache/` or `edit/`
+copies unreferenced `edit/` strays (temp file, `fsync`, byte-for-byte re-read,
+a free name) before unlinking them from `edit/`.  That directory is shared by
+the accounts of one service, whose file numbers are often the same, and with
+the user: a copy takes the first free of `<number>`, `<number> (2)`, ... with a
+call that refuses a taken name (`link`, or `renameat2` with `RENAME_NOREPLACE`
+where there are no hard links), so nothing there is ever replaced, and a copy
+that cannot get a name leaves the stray in `edit/`.  No files in `cache/` or `edit/`
 are deleted before `cl_store_recover` completes, and `cl_store_make_room`
 evicts only unheld, unshared (`st_nlink == 1`), non-writing `cache/` files
 ordered by the last-opened timestamp stamped via `futimens` when available space
@@ -60,6 +65,59 @@ drops below `max(2 GiB, min(20 GiB, 10% of total)) + bytes`.
 Edits move the backing file from `cache/` to `edit/` after recording `k/w/`,
 compute QuickXorHash and SHA-256 in a single read pass on close, and keep the
 write record until the upload queue entry and updated copy record are committed.
+
+The writing side of the mount is `mount-write.c`.
+
+**The life of a write.**  An OPEN that empties a file records `k/w` and hands a
+new empty file; CREATE records `k/w` for a `new-` thing before it answers;
+MODIFY records `k/w` (with the version and SHA-256 the bytes started from)
+before it answers, once every byte is in the file.  The kernel then writes into
+the `edit/` file by itself, also while no daemon runs.  At RELEASE the time is
+put into the record and one thread settles the file (`cl_mount_settle`): bytes
+equal to the ones started from are dropped, else they are linked into
+`payload/` and queued.  A settle that fails (no room, an I/O error) keeps the
+record and runs again every five minutes and when room is made.  While a record
+is not settled, the file shows the size and time of its `edit/` file, open or
+not.
+
+**Names.**  A name that a removal or a replacement took away leaves its open
+content *gone*: later writes go nowhere and the name never comes back from
+them.  A program that begins to write after the service's content changed (its
+node number is older than the name's), or while another content writes the same
+thing, writes a new thing under a conflict name, so both keep their bytes.
+A settle that gives the bytes to another object keeps the number the program
+saw on the name.  A new thing made with no answer may be listed under a number
+of its own before it is known to be ours; once it is known, the name goes back to
+the number a program's content is on, so one file is never given to two
+contents.
+
+**Removals** queue a REMOVE with the version that was seen, so a file another
+machine changed since stays.  A thing that was only being made is discarded from
+the queue, or, when an earlier try may have arrived, removed after it
+(`mount_unmake`).  A removal of a file that stands for another one (`replaces`)
+removes that one too, or it would show again.
+
+**Renames** change the queue's MOVE and the record together.  A file renamed
+onto another takes over its name, and every step leaves the name with the old
+bytes or the new: a write that was only a record says it replaces the target; a
+thing being made gives the target its last bytes as content, becomes the target
+in the store and the tree, and its making stops; a thing at the service is one
+MOVE that replaces the target (a target that only waits to be made is discarded
+after a plain MOVE, when it can be).  A write that only replaces a thing moves
+that thing too when it is renamed, so a new file under the old name is not sent
+while the name is still taken.  A folder renamed onto an empty folder removes
+the empty one and then moves.
+
+**After the daemon stops.**  The next one mounts first; the mount succeeds only
+when the writes of the old one are over.  Then `cl_store_recover` looks at
+every record: on the same boot it is settled as it is.  On another boot (the
+machine went down) a half-written change of an existing file cannot be trusted
+as its new content, so it goes on as a new file, `name (Restored date
+time).ext` (the word in the screen's language), beside the unchanged one
+(`cl_mount_restored`); a new file goes as itself, and
+an emptied file with nothing written is dropped.  Node numbers are not kept
+across daemons: a number from before answers `ESTALE` and is never given to
+another thing.
 
 ## The tree a user sees
 
@@ -176,19 +234,26 @@ Conflicts are resolved automatically without blocking for user prompts:
 - **Deterministic splitting (`engine_fork`)**: Under `cl_account_lock`,
   `engine_uuid` derives a deterministic UUID via two FNV-1a passes over the
   change's `(uuid, touched)` pair, hard-links the payload and `fsync`s
-  `payload/`, queues the forked `CL_MAKE`, migrates every subsequent queued
-  change for that object in `seq` order using `engine_uuid` before discarding
-  the original queue entry, moves cached copies, active `k/w` writes, open
-  tree node numbers, and mount handles via `cl_store_forked`,
-  `cl_tree_forked`, and `hooks.moved`, and settles the superseded change.  Because
-  `touched` advances whenever a new save coalesces onto a change, retries after
-  a crash or `ENOSPC` never deduplicate away newer edits, while identical
-  retries remain idempotent.
-- **Conflict naming**: Sibling names use `name (競合 <host> YYYY-MM-DD HH.MM).ext`
+  `payload/`, queues the forked `CL_MAKE`, copies every subsequent queued
+  change for that object in `seq` order under a UUID derived from its own and
+  the copy's, moves cached copies and active `k/w` writes via
+  `cl_store_forked`, and discards the original queue entries only once the copy
+  holds them all.  It then moves open tree node numbers and mount handles via
+  `cl_tree_forked` and `hooks.moved`, and settles the superseded change.
+  Because `touched` advances whenever a new save coalesces onto a change,
+  retries after a crash or `ENOSPC` never deduplicate away newer edits, while
+  identical retries remain idempotent.  A retry goes on with the copy the
+  stopped fork made, unless the user has worked on that copy meanwhile; what is
+  still on the object then goes to another copy, whose UUID is derived from the
+  first one's.
+- **Conflict naming**: Sibling names use `name (Conflict <host> YYYY-MM-DD HH.MM).ext`
   with `<host>` truncated at the first `.` and sanitized via `cl_name_suggest`.
-  Existing trailing `(競合 ...)` qualifiers are replaced rather than nested, and
-  collisions against the local tree or service append ` 2` through ` 99` inside
-  the qualifier.
+  `Conflict` is written in the language the screen shows (domain `cloudsync`;
+  English when the setting cannot be read).  An existing trailing qualifier
+  whose first word is the conflict's in any of those languages (or the Japanese
+  used before) is replaced rather than nested; this only keeps the names short
+  and nothing else is decided from a name.  Collisions against the local tree
+  or service append ` 2` through ` 99` inside the qualifier.
 - **`CL_MOVE` and `CL_REMOVE` conflicts**: Missing `CL_MOVE` targets settle as
   done and remove the local `i/` entry; `CL_MOVE` (or ours-version `CL_CONTENT`)
   collisions drop any stale `x` target or rename to a conflict sibling and retry;
@@ -216,7 +281,7 @@ payload is never handed over: the program gets a new file, and the payload's
 descriptor stays open as the `source` of its bytes.  A document or shortcut
 opens as a small `[InternetShortcut]` file whose URL must be `https://`.  The
 file of the content the kernel has is changed only through `userfs_fill`.
-Writing requests answer `EROFS`.
+While the account is held, writing requests answer `EROFS`.
 
 **Transfers.**  Three threads take one chunk of one content at a time (at most 8
 MiB on 64 KiB units); a content has at most one transfer at once.  The first
@@ -301,6 +366,8 @@ v3.  Each may be repeated after an answer was lost.
   content as a revision.
 - **Removal is `trashed: true`.**  No request deletes a file for good.
 - A refusal for missing permission is shown as `read_only`; a full quota waits.
+  A change waiting for room, on either service, is not blocked, but the list of
+  what could not be sent shows it as failed (`full`, with `retry`).
 
 ## What can be lost
 
@@ -312,7 +379,265 @@ services do not have this gap.  Local comparisons therefore rely on SHA-256
 whenever full contents are present, and prior remote contents remain in the
 service's version history.
 
+Writing through the mount keeps every byte a program was told was written,
+with the limits of a local file system.  Bytes not yet on the disk at a power
+cut are lost, as anywhere; a program that moves a file in without `fsync` and
+loses power has what an ordinary move would leave.  Two programs writing one
+file at once see one file, and the last write wins.  A content changed at the
+service while this machine wrote it is kept beside the local one as a conflict
+copy.  A write the machine went down on arrives as a restored copy, which can
+be a mix of the old and new bytes.
+
+## The daemon
+
+`cloudsync` is the libonline daemon of the kind `cloud`
+(`userland/desktop/cloudsync/main.c`); `run.c` puts the parts of one account
+together when the daemon begins it: the service (OneDrive or Google Drive, from
+the table of `services.c`), the account and the mount's state, then the mount
+point, then the userfs session, and only then the store.  A mount that cannot
+be made (an earlier daemon's file still held open) leaves the store and the
+table as they were, and libonline tries again later.  The store opens, recovers
+what a daemon before left, the account is attached to the queue, the transfers
+start and the writes not finished are settled; only then is the account ready.
+
+The mount point is `~/Cloud/OneDrive` or `~/Cloud/Google Drive`; when that name
+is taken by something that is not an empty directory of the user's, ` 2` to
+` 99` is added, and the name chosen is kept in the table.  The services share
+`~/Cloud` so that no company's name stands directly in the home; the name is not
+translated, and a user who wants a folder directly in the home makes a symbolic
+link to it.  `~/Cloud` is made with mode 0700 at the first mount and an existing
+directory is used with the mode it has.  When `~/Cloud` is not a directory of
+its own (a symbolic link is refused), cannot be made or cannot be written, the
+mount fails like any other mount that cannot be made: what is there is left, and
+nothing is mounted directly in the home.  A kept name outside `~/Cloud` is not
+used.
+
+`run_place_reason` tells libonline why there is no place (`ol_worker_reason`),
+and the status carries the word with the phase `broken`: `cloud_folder`
+(`~/Cloud` is a link or a file), `cloud_access` (it cannot be made or written),
+`disk` (no room) or `mount` (anything else).  Settings and the bar's list say
+the word's sentence (`userland/desktop/libonline/words.c`).  libonline begins the
+account again every five minutes, so it mounts by itself once the folder can be
+used.  The files window has no row for an account that is not mounted.
+
+The kernel keeps a program's working directory in the mount as the number of the
+folder, so the numbers it was told of folders are written, before they are
+told, into `$XDG_RUNTIME_DIR/cloudsync-nodes-<account>` (`numbers.c`), and the
+next daemon gives each folder still shown its number again before it serves.
+The table holds only for the same start of the machine, which the mounts do not
+outlive; it is not synced to the disk, and one that cannot be read or written is
+given up, the folders then answering `ESTALE` as they did without it.
+
+Each account has a thread that watches the table, three that send the queue
+(the changes wait while the account is paused), one that keeps the account and
+four that serve the mount; the daemon's own thread for the account runs the
+rounds that read the service's changes, and sends what waits around them.  The
+queue gives a change to one thread only, so a large file does not hold up the
+small ones.  Every thread that calls the service has its own connection and
+cancel: three fetches, three senders and the round, seven at most at once.
+
+When the mount answers `EBUSY` (a program still holds an earlier mount), the
+account begins anyway and is shown as `waiting`: nothing is read from the
+service, the store is not opened, and the mount is tried again every two
+seconds, every thirty once it has been busy for ten minutes.  A table found
+damaged is kept so in `k/damaged` until the store has recovered from it, so a
+daemon killed while it waits does not forget it.
+
+The keeping thread tells the daemon the bytes of the uploads under way and how
+many of them the service has, every second (the status's `total` and `done`;
+both start over once none waits), lets go of copies no program uses when the
+disk is short (every ten minutes, and before each fetch; written and waiting
+bytes are never let go), and tries again to rescue what it could not every five
+minutes and when the disk has much more room.  Each file rescued gets a
+`restored` row among the recent.
+
+A file a daemon before left without a record is copied into
+`~/Documents/<service> Recovered Files`, named in the screen's language (domain
+`cloudsync`); the name is kept in the table (`k/rescue`), so a later change of
+language uses the same folder, and nothing is made while there is nothing to
+restore.
+
+Ending an account (the daemon stops, the account is removed or broken) first
+takes it from the queue's and the commands' reach, cancels its calls, stops the
+threads and the transfers, and only then frees the mount, the session, the
+account and the store.  Removing an account that still has something only on
+this computer goes through the steps of "Taking an account away".
+
+## Moving to this computer, giving up and renaming
+
+What cannot be sent is dealt with from its row (`local.c`, and
+`control_rename_one` in `control.c`).  The queue names a thing of the service by
+its item's key and the tree and the store name it by its id
+(`cl_account_encode_object`, `cl_account_decode_item_key`); a key of a row (`q:`
+or `w:`) is turned into the id first.
+
+**Moving** (`cl_local_move`) puts the newest content of the row, a write not
+finished or else the last change's bytes, into
+`~/Documents/Files Moved from <service>` in the shape of its folders, and then
+gives the changes up.  The folder's name is in the screen's language (domain
+`cloudsync`) and kept in the table (`k/moved`).  A folder the service has not
+stands for everything waiting inside it.  A thing the service has that was moved
+into such a folder goes back to where the service has it; only its new content
+is put in the home.  Bytes whose record was lost are called `Unnamed File <n>`,
+`n` being the row's number.
+
+The order keeps every content in at least one place:
+
+1. Under the account's lock the content is found and marked (the changes' count
+   and last number, the write, the file's inode, size and time).
+2. Without the lock it is copied to a hidden file in the folder, synced, read
+   back against its hash, and given a name that is free (`name (2)` and on);
+   nothing there is ever replaced.  A file there with the same bytes is taken as
+   this one, so that a move cut short and asked for again leaves one copy.  Each
+   folder made is synced into the one above it.
+3. With `choosing` held and then the account's lock, everything is found again.
+   When the marks differ, the copy is taken back and the move starts over, three
+   times; then it answers `EBUSY`.
+4. When they are the same the changes are discarded from the last to the first,
+   and the write last.
+
+`choosing` is held over the third and fourth steps because an OPEN that empties
+a file does so before it takes the account's lock: without it a program's save
+that is just beginning would be given up with the old content.  An OPEN that no
+program used leaves an emptied file; it is settled first
+(`cl_mount_settle_unused`), and is never what is moved.
+
+Only what this move put in the home is ever taken back: the same file with the
+size and time it was given.  One the user changed or replaced meanwhile stays,
+and so does every copy once the giving up has begun, also when that fails half
+way (a change being sent answers `EBUSY`): there may then be a copy too many,
+never one too few.
+
+With no room for a copy the store's file is given a second name in the home
+instead, after it was synced, and the store's own names all go: the payload's
+and the write's with their records, and the kept copy's with `cl_store_forget`,
+so that nothing the store does later reaches the user's file.  Killed between
+the two, the file has both names; asked again, the move finds its own bytes
+there and finishes.
+
+**Giving up** (`cl_local_drop`) does the fourth step alone, for a row of any
+kind but a download, and the service's version shows again.  It is on the
+daemon's main thread and waits at most half a second for `choosing`.
+
+**Renaming** is offered for the words `name`, `long` and `conflict`.  It is an
+ordinary rename in the mount (`cl_mount_rename`, never over another file), after
+which the blocked changes of the object wait again.
+
+## Taking an account away
+
+The daemon core asks a kind four things when an account is removed or stops
+being used for storage (`leave.c`): what is only here (`unsent`), to stop
+(`hold`), to copy it (`keep`) and whether the account may go (`forget`).  What
+is only here is the queue's changes, the writes not finished, the files in
+`edit/` without a record and the files in `payload/` no change names.
+
+**Counting** (`cl_leave_unsent`) is without the network.  Every change and
+write of one thing is one item:
+
+| What is found | Word | Copied |
+| --- | --- | --- |
+| a new thing, or a write of one; bytes without a record; a lost record's payload | `new` | yes |
+| a thing of the service with new content or a write | `changed` | yes |
+| only its place changed | `moved` | no |
+| only its name changed | `renamed` | no |
+| only its time | `changed` | no |
+| removed | `removed` | no |
+
+The bytes counted are those of what is copied.  The core adds `damaged` for the
+entries it cannot read; such an entry that names a payload is also counted and
+copied here.
+
+The count keeps in the table (`k/counted`) a mark of what it saw outside the
+queue: each write's file, each file without a record and each payload no change
+names, by name, size and time.  The mark does not depend on the order, and it
+is 0 only when there is nothing outside the queue.
+
+**Holding** (`cl_leave_hold`) keeps the account mounted and served but still:
+
+1. While files are being moved into the home it answers `EBUSY`; from then on a
+   move is refused.
+2. No request of the kernel's is half done when the writing stops
+   (`cl_mount_hold`): every writing request, and a removal or rename asked over
+   the control socket, answers `EROFS`, and the mount settles no write on its
+   own.
+3. Every write a program closed is settled, waiting at most a minute, and a
+   moment for one just closed to be let go.  A file still open for writing
+   answers `EBUSY`; no room answers `ENOSPC`.  The account then goes on as
+   before.
+4. The sending threads finish or cancel what they do and take nothing more, the
+   keeper neither counts nor rescues, and the fetches are closed.  What is on
+   this computer can still be read.
+
+Releasing the hold undoes all of it.  The daemon core cancels the account's
+calls when a hold takes longer than it waits; once the hold has succeeded it
+takes the cancel back, so that the copy after it is not refused.
+
+**Keeping** (`cl_leave_keep`) notes in the table (`k/keeping`) that a copy is
+under way, then writes each item with content into
+`~/Documents/<service> Not Synced <date>` (the screen's language), in the shape
+of its folders from the top, with the newest content each has; a file whose
+name is lost is `Unnamed File <n>`.  The folder is built hidden and gets its
+name only when whole, so a failure or a full disk leaves no part of it, and
+nothing of the account's is touched.  The note goes once the folder is there.
+
+**Forgetting** (`cl_leave_forget`) refuses with `EAGAIN` while a copy is noted
+as under way, or when what is outside the queue differs from the mark of the
+last count; with `EBUSY` while a program still uses a mount left behind.  A new
+count takes back the note, so that after a copy that failed the user can still
+choose to give the files up.  The queue's own changes are guarded by the core
+(the last number counted).
+
+An account that is not mounted (gone from the accounts, or never mounted) is
+counted, copied and forgotten by opening only its table and store, with no
+network and no mount; while a program still uses its mount that answers
+`EBUSY`.
+
 ## The daemon's commands
+
+The kind's operations of the control socket, from `256` (`control.c`).  They
+are answered on the daemon's main thread and never wait for the network: what
+takes long goes to one of the account's sending threads or to the transfers.
+Only MOVE_LOCAL, which copies files, is done by a thread the account has for its
+commands, one at a time.
+
+| Op | Request | Answer |
+| --- | --- | --- |
+| `256` FILES | `{"section":"failed"\|"moving"\|"recent","after":key}` | `{"files":[…],"total","more"}`, at most 32 rows |
+| `257` MARKS | `{"path":folder}` | `{"moving":[names],"failed":[names]}` of the folder's children, at most 512 each |
+| `258` MOUNTS | `{}` | `{"mounts":[{"account","service","path"}]}` |
+| `259` TRASH | `{"paths":[…]}`, at most 64 | `{"done":[…],"refused":[{"path","error"}]}` |
+| `260` RENAME | `{"account","key","name"}` | `0`, `EEXIST` when the name is in use, or `EINVAL` with `{"word"}` for a name the service does not take |
+| `261` MOVE_LOCAL | `{"account","key"}` | `{"path","count"}`: the folder in the home and how many files went there |
+| `262` DOWNLOAD | `{"path"}` | `0` once the fetching has begun |
+| `263` FREE | `{"path"}` | `{"count"}` of local copies let go |
+| `264` AGAIN | `{"account","key"}`, no key for every row that can | `0` |
+| `265` DROP | `{"account","key"}` | `0` |
+
+A row of FILES has `account`, `key`, `name`, `place` (the folder from the top,
+`""` for the top), `folder` (that folder's path under the mount, left out when
+it is not shown), `word`, `detail`, `trying`, `can`, `size`, `old` (the time of
+the service's version, `0` for none), `dir`, `up`, `count`, `holding`,
+`behind`, and for the recent ones `kind` (`up`, `down`, `removed`,
+`restored`) and `time`.
+
+| `key` | Row | `word` | `can` |
+| --- | --- | --- | --- |
+| `q:<seq>` | a blocked change, or one waiting for room at a full service | the change's (`full` when waiting for room) | `retry`; `rename` for `name`, `long` and `conflict`; `move` when it has bytes or makes a folder; `discard` unless it is being written |
+| `q:<seq>`, no object | bytes whose record was lost, or a record that cannot be read; `name` is empty | `damaged`, `unreadable` | `move` when it has bytes, `discard` |
+| `w:<file>` | a write that could not be finished, one open more than 10 minutes, or bytes left without a record | `disk`, `source`, `busy` | `retry`, `move` and `discard` when closed |
+| `f:<node>` | a download that failed three times in a row | why | `retry` |
+
+Changes come first, newest first, then the writes, then the downloads; `after`
+is a place in that order, so a row gone meanwhile loses nothing.  What is
+inside a folder the service would not make is one row of the folder, `count`
+saying how many.  A change waiting more than 30 seconds behind another names
+the first one in `behind`.  A row that is gone answers `ENOENT`, an open write
+`EBUSY`, a row without an object `EINVAL`.
+
+TRASH answers `EINVAL` for the top and paths outside the mounts, `EPERM` for
+documents, shortcuts and read-only things, `ENOTEMPTY` when something inside is
+only on this computer and `EBUSY` while a program writes it.  FREE lets go only
+copies the service has, with nothing waiting, written or open.
 
 Control commands expose sync status, marks, mounts, trash, rename, local move,
 download, free, retry, and discard operations over the daemon's command channel.
@@ -325,6 +650,11 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
 
 ## Tests
 
+- `tests/cloud-leave-host-test.{c,sh}`: taking an account away through the
+  daemon with a fake kernel: the counts' words; the refusals of a hold and of
+  writing while held; the copy, again, with no room, and killed at each of its
+  steps; a move under way; reading while held; an account not listed any more,
+  never mounted, or with a damaged table; a hold longer than the daemon waits.
 - `tests/cloud-parts-host-test.{c,sh}` and
   `tests/cloud-parts-host-test-mutations.sh`: test QuickXorHash vectors, chunk
   splitting, slow-reference equivalence, and same-QuickXorHash/different-SHA-256
@@ -393,3 +723,31 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   store asks, reading in several orders, faults, changes and wrong bytes while
   fetching, reading a file not sent yet, reading ahead, whole files asked for,
   and reading 1 GiB in bounded memory.
+- `tests/cloud-write-host-test.{c,sh}`: the writing side with the same
+  stand-in kernel and service: a daemon killed at every step of the store and of
+  a rename over a file, on the same boot and another; saving by rename in every
+  state of both files; writers crossing a change at the service; moving files
+  in and out; the order of an unpacking program while
+  the bytes are still being stored; and two hundred seeds of two programs working
+  at random while the daemon dies and the machine goes down.
+- `tests/cloud-run-host-test.{c,sh}`: the whole daemon over the stand-in
+  kernel, a stand-in accounts service and both fake services: reading, writing
+  and removing, writing while the service is away and restarting, twenty kills
+  while writing, a refused mount, a pause and a taken mount point, removing an
+  account, two accounts, what `~/Cloud` may and may not be, and folders'
+  numbers after a kill.
+- `tests/cloud-numbers-host-test.{c,sh}`: the table of folder numbers alone:
+  every broken shape of it, which line wins, four threads noting, and a disk
+  or a directory that takes nothing.
+- `tests/cloud-control-host-test.{c,sh}`: the daemon's commands with the same
+  daemon and stand-ins (`tests/cloud-daemon-driver.{c,h}`): every kind of
+  failed row and its retry, pages while rows go, a folder that cannot be made,
+  marks, the service's trash and its refusals, downloading and freeing, every
+  operation within 200 ms during a 100 MB upload, and operations while the
+  account and the daemon end.
+- `tests/cloud-local-host-test.{c,sh}`: files moved to the home, given up and
+  renamed, with the same daemon and stand-ins: every kind of row of both
+  services, saves before, during and in the middle of a move, bytes and records
+  that were lost, a full disk, a kill at each step of a move and of a giving up,
+  a file of the user's at the same name or changed meanwhile, a change being
+  sent, folders with files of the service in them, and names.

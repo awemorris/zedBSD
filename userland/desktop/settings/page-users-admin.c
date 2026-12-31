@@ -6,19 +6,18 @@
  */
 
 /*
- * The Users page's administration (ws089-p026; docs/architecture/
- * security.md, "Account administration"): what an administrator changes
- * of the people's accounts, through the desktop
- * (kl_system_account_administer; on zedBSD the compositor runs
- * account-admin).  Settings holds no privilege.
+ * The Users page's administration (docs/architecture/security.md, "Account
+ * administration"): what an administrator changes of the people's accounts,
+ * through the desktop (kl_system_account_administer; on zedBSD the compositor
+ * runs account-admin).  Settings holds no privilege.
  *
  * The card shows under the list of users, for an administrator on a
  * desktop that administers the accounts (KL_SYSTEM_HAS_ADMINISTER).  A
  * click on a user of the list chooses it; the card's buttons start a
  * change: Add User, and for the user chosen (not oneself) Reset
  * Password, Remove, Make or Remove Administrator, Allow or Stop Wi-Fi.
- * The change's form has its fields (a new user's name, full name and
- * password; a new password), the administrator's own password, a switch
+ * The change's form has its fields (a new user's name, full name,
+ * password and PIN; a new password), the administrator's own password, a switch
  * (the new user an administrator; the home folder removed with the user),
  * Cancel and the change's button.  The fields are wiped as soon as the
  * change is asked or cancelled; the answer comes as a line under the
@@ -43,13 +42,14 @@
 #define ADMIN_CANCEL		42
 
 /*
- * The most bytes account-admin takes of a name (ADMIN_NAME_MAX), a full
- * name (admin_display_valid) and a password (ACCOUNT_PASSWORD_MAX), which
- * the fields are limited to (ws177-p004).
+ * The most bytes account-admin takes of a name (ADMIN_NAME_MAX), a full name
+ * (admin_display_valid), a password (ACCOUNT_PASSWORD_MAX) and a PIN
+ * (PASSKEY_PIN_DIGITS), which the fields are limited to.
  */
 #define ADMIN_NAME_LIMIT	32U
 #define ADMIN_FULL_NAME_LIMIT	64U
 #define ADMIN_PASSWORD_LIMIT	256U
+#define ADMIN_PIN_LIMIT		6U
 
 /* A field's row, the field's left edge in it, the buttons' row, and the line under them. */
 #define ADMIN_ROW		52
@@ -62,13 +62,13 @@
 #define ADMIN_TEXT_SUB		13U
 
 /* The fields' labels and placeholders, and which of them are passwords. */
-static const char *const admin_labels[SE_ADMIN_FIELDS] = { "User name", "Full name", "New password", "Your password" };
-static const char *const admin_placeholders[SE_ADMIN_FIELDS] = { "Lower-case letters and digits", "The name shown", "At least 8 characters", "To confirm the change" };
-static const int admin_secret[SE_ADMIN_FIELDS] = { 0, 0, 1, 1 };
+static const char *const admin_labels[SE_ADMIN_FIELDS] = { "User name", "Full name", "New password", "New PIN", "Your password" };
+static const char *const admin_placeholders[SE_ADMIN_FIELDS] = { "Lower-case letters and digits", "The name shown", "At least 8 characters", "Four to six digits", "To confirm the change" };
+static const int admin_secret[SE_ADMIN_FIELDS] = { 0, 0, 1, 1, 1 };
 
 /* The refusals' words and what Settings says for each. */
 static const char *const admin_words[] = {
-	"not-administrator", "bad-password", "no-such-user", "name-taken", "bad-name", "weak-password",
+	"not-administrator", "bad-password", "no-such-user", "name-taken", "bad-name", "weak-password", "bad-pin",
 	"last-administrator", "self", "root", "busy", "home-exists", "bad-request"
 };
 static const char *const admin_sayings[] = {
@@ -78,6 +78,7 @@ static const char *const admin_sayings[] = {
 	"That user name is already taken.",
 	"Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.",
 	"The new password is not accepted: use at least 8 characters.",
+	"The PIN is not accepted: use four to six digits.",
 	"The computer must keep at least one administrator.",
 	"You cannot do that to your own account here.",
 	"System accounts cannot be changed here.",
@@ -116,7 +117,7 @@ se_users_admin_available(
 	if ((bits & KL_SYSTEM_HAS_ADMINISTER) == 0U)
 		return 0;
 
-	/* Not an administrator, as the desktop told of the user's own account (ws188-p002). */
+	/* Not an administrator, as the desktop told of the user's own account. */
 	if (!app->users.self_admin)
 		return 0;
 
@@ -145,6 +146,8 @@ se_users_admin_draw(
 	int buttons;
 	int shown;
 	int height;
+	const char *apply_words;
+	const char *cancel_words;
 	int right;
 	int index;
 	int y;
@@ -163,7 +166,7 @@ se_users_admin_draw(
 	/* The form of the change being made: its title, its fields, its switch, Cancel and its button. */
 	if (users->admin_mode != SE_ADMIN_NONE) {
 		/* Its title. */
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, admin_title(app), ADMIN_TEXT_ROW, 1, width - 40, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, kl_tr(admin_title(app)), ADMIN_TEXT_ROW, 1, width - 40, SE_COLOR_TEXT);
 		y += 34;
 
 		/* Its fields. */
@@ -185,18 +188,20 @@ se_users_admin_draw(
 		else if (users->admin_mode == SE_ADMIN_REMOVE)
 			switch_label = "Also delete the home folder and its files";
 		if (switch_label != NULL) {
-			(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(ADMIN_TEXT_ROW, y + 8, 36), switch_label, ADMIN_TEXT_ROW, 0, width - 120, SE_COLOR_TEXT);
+			(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(ADMIN_TEXT_ROW, y + 8, 36), kl_tr(switch_label), ADMIN_TEXT_ROW, 0, width - 120, SE_COLOR_TEXT);
 			se_toggle_draw(app, canvas, x + width - 20 - 44, y + 14, users->admin_flag, 1, ADMIN_SWITCH);
 			y += ADMIN_ROW;
 		}
 
 		/* Cancel and the change's button at the right. */
 		right = x + width - 20;
-		apply = se_button_width(app, admin_apply_label(app));
-		cancel = se_button_width(app, "Cancel");
+		apply_words = kl_tr(admin_apply_label(app));
+		cancel_words = kl_tr("Cancel");
+		apply = se_button_width(app, apply_words);
+		cancel = se_button_width(app, cancel_words);
 		enabled = admin_ready(app);
-		(void)se_button_draw(app, canvas, right - apply, y + 8, admin_apply_label(app), 1, enabled, ADMIN_APPLY);
-		(void)se_button_draw(app, canvas, right - apply - 8 - cancel, y + 8, "Cancel", 0, 1, ADMIN_CANCEL);
+		(void)se_button_draw(app, canvas, right - apply, y + 8, apply_words, 1, enabled, ADMIN_APPLY);
+		(void)se_button_draw(app, canvas, right - apply - 8 - cancel, y + 8, cancel_words, 0, 1, ADMIN_CANCEL);
 		y += ADMIN_BUTTONS;
 	}
 
@@ -225,8 +230,8 @@ se_users_admin_press(
 	int ready;
 
 	/*
-	 * While the list is read again (ws188-p002), its rows and changes wait:
-	 * a row chosen now could be another user's in the new list.
+	 * While the list is read again, its rows and changes wait: a row
+	 * chosen now could be another user's in the new list.
 	 */
 	users = &app->users;
 	reading = se_machine_reading(app, KL_MACHINE_USERS);
@@ -343,7 +348,7 @@ se_users_admin_key(
 	if (!users->admin_asked)
 		users->admin_message[0] = '\0';
 
-	/* The names' lengths for the tests (ws177-p004: the limits); a password's is not told. */
+	/* The names' lengths for the tests (the limits); a password's is not told. */
 	if (users->admin_focus == SE_ADMIN_NAME || users->admin_focus == SE_ADMIN_FULL_NAME)
 		se_log("USERS admin field=%d length=%lu", users->admin_focus, (unsigned long)users->admin_fields[users->admin_focus].length);
 
@@ -376,7 +381,7 @@ se_users_admin_result(
 
 	/* Done: the form goes and the list is read again. */
 	if (error == 0) {
-		(void)snprintf(users->admin_message, sizeof(users->admin_message), "Done.");
+		(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", kl_tr("Done."));
 		users->admin_bad = 0;
 		users->admin_mode = SE_ADMIN_NONE;
 		users->keyboard = SE_USERS_KEYBOARD_PASSWORD;
@@ -406,7 +411,7 @@ se_users_admin_result(
 	}
 
 	/* Shown under the buttons, and logged for the tests (without any password). */
-	(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", saying);
+	(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", kl_tr(saying));
 	users->admin_bad = 1;
 	app->dirty = 1;
 	se_log("USERS admin result request=%u errno=%d reason=%s", request, error, word);
@@ -429,13 +434,14 @@ se_users_admin_wipe(
 		se_field_clear(&users->admin_fields[index]);
 
 	/*
-	 * Each field takes no more than account-admin does (ws177-p004): a
-	 * name of 32 bytes, a full name of 64 and passwords of 256, so a text
-	 * it would refuse cannot be typed.
+	 * Each field takes no more than account-admin does: a name of 32
+	 * bytes, a full name of 64, passwords of 256 and a PIN of 6, so a
+	 * longer text than it takes cannot be typed.
 	 */
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_NAME], ADMIN_NAME_LIMIT);
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_FULL_NAME], ADMIN_FULL_NAME_LIMIT);
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_PASSWORD], ADMIN_PASSWORD_LIMIT);
+	kl_field_set_limit(&users->admin_fields[SE_ADMIN_PIN], ADMIN_PIN_LIMIT);
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_YOURS], ADMIN_PASSWORD_LIMIT);
 
 	/* Marks each field's kind before the first frame draws it. */
@@ -445,6 +451,8 @@ se_users_admin_wipe(
 	users->admin_fields[SE_ADMIN_FULL_NAME].plain = 0;
 	users->admin_fields[SE_ADMIN_PASSWORD].secret = 1;
 	users->admin_fields[SE_ADMIN_PASSWORD].plain = 0;
+	users->admin_fields[SE_ADMIN_PIN].secret = 1;
+	users->admin_fields[SE_ADMIN_PIN].plain = 0;
 	users->admin_fields[SE_ADMIN_YOURS].secret = 1;
 	users->admin_fields[SE_ADMIN_YOURS].plain = 0;
 }
@@ -533,7 +541,7 @@ admin_ready(
 	if (users->admin_asked || users->admin_mode == SE_ADMIN_NONE)
 		return 0;
 
-	/* Not while the list is read again (its rows may name other users then, ws188-p002). */
+	/* Not while the list is read again (its rows may name other users then). */
 	reading = se_machine_reading(app, KL_MACHINE_USERS);
 	if (reading)
 		return 0;
@@ -601,12 +609,13 @@ admin_apply(
 	written = 0;
 	switch (users->admin_mode) {
 	case SE_ADMIN_ADD:
-		/* The name, the full name, the password, and whether an administrator. */
+		/* The name, the full name, the password, the PIN, and whether an administrator. */
 		kind = "user";
 		if (users->admin_flag)
 			kind = "admin";
-		written = snprintf(operation, sizeof(operation), "add\n%s\n%s\n%s\n%s\n", users->admin_fields[SE_ADMIN_NAME].text,
-				   users->admin_fields[SE_ADMIN_FULL_NAME].text, users->admin_fields[SE_ADMIN_PASSWORD].text, kind);
+		written = snprintf(operation, sizeof(operation), "add\n%s\n%s\n%s\n%s\n%s\n", users->admin_fields[SE_ADMIN_NAME].text,
+				   users->admin_fields[SE_ADMIN_FULL_NAME].text, users->admin_fields[SE_ADMIN_PASSWORD].text,
+				   users->admin_fields[SE_ADMIN_PIN].text, kind);
 		break;
 	case SE_ADMIN_RESET:
 		written = snprintf(operation, sizeof(operation), "reset-password\n%s\n%s\n", row->name, users->admin_fields[SE_ADMIN_PASSWORD].text);
@@ -641,7 +650,7 @@ admin_apply(
 	/* Fields too long for one operation (libkeiland's fields hold more than account-admin takes) are said so. */
 	if (written < 0 || (size_t)written >= sizeof(operation)) {
 		memset(operation, 0, sizeof(operation));
-		(void)snprintf(users->admin_message, sizeof(users->admin_message), "The names or the password are too long.");
+		(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", kl_tr("The names or the password are too long."));
 		users->admin_bad = 1;
 		return;
 	}
@@ -654,7 +663,7 @@ admin_apply(
 
 	/* Not asked: said at once. */
 	if (error != 0) {
-		(void)snprintf(users->admin_message, sizeof(users->admin_message), "The change could not be asked (%s).", strerror(error));
+		(void)kl_tr_format(users->admin_message, sizeof(users->admin_message), kl_tr("The change could not be asked ({1})."), strerror(error), (const char *)NULL);
 		users->admin_bad = 1;
 		se_log("USERS admin errno=%d", error);
 		return;
@@ -663,7 +672,7 @@ admin_apply(
 	/* Succeeded: the answer comes as a result. */
 	users->admin_asked = 1;
 	users->admin_request = request;
-	(void)snprintf(users->admin_message, sizeof(users->admin_message), "Changing...");
+	(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", kl_tr("Changing..."));
 	users->admin_bad = 0;
 	se_log("USERS admin request=%u mode=%d", request, (int)users->admin_mode);
 }
@@ -712,6 +721,7 @@ admin_buttons_draw(
 {
 	const struct se_user_row *row;
 	const char *labels[5];
+	const char *shown;
 	enum se_admin_mode modes[5];
 	int count;
 	int left;
@@ -754,7 +764,8 @@ admin_buttons_draw(
 	line = 0;
 	for (i = 0; i < count; i++) {
 		/* A new line when it does not fit. */
-		button = se_button_width(app, labels[i]);
+		shown = kl_tr(labels[i]);
+		button = se_button_width(app, shown);
 		if (left + button > x + width - 20 && left > x + 20) {
 			left = x + 20;
 			line++;
@@ -762,7 +773,7 @@ admin_buttons_draw(
 
 		/* Drawn, the change being made in the accent. */
 		if (draw)
-			(void)se_button_draw(app, canvas, left, y + 4 + line * ADMIN_BUTTONS, labels[i], app->users.admin_mode == modes[i], 1, ADMIN_START_FIRST + (int)modes[i]);
+			(void)se_button_draw(app, canvas, left, y + 4 + line * ADMIN_BUTTONS, shown, app->users.admin_mode == modes[i], 1, ADMIN_START_FIRST + (int)modes[i]);
 		left += button + 8;
 	}
 
@@ -793,7 +804,7 @@ admin_field_draw(
 
 	/* The label. */
 	users = &app->users;
-	(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(ADMIN_TEXT_ROW, y + 8, 36), admin_labels[index], ADMIN_TEXT_ROW, 0, ADMIN_FIELD_X - 30, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(ADMIN_TEXT_ROW, y + 8, 36), kl_tr(admin_labels[index]), ADMIN_TEXT_ROW, 0, ADMIN_FIELD_X - 30, SE_COLOR_TEXT);
 
 	/* The field's place, and whether it has the keyboard. */
 	box.x = x + ADMIN_FIELD_X;
@@ -807,13 +818,13 @@ admin_field_draw(
 	/* A click on it gives it the keyboard. */
 	se_ui_hit(app, &box, SE_HIT_CONTROL, ADMIN_FIELD_FIRST + index);
 
-	/* libkeiland's field: a password as dots, the login name plain, the full name with an input method (ws090-p007). */
+	/* libkeiland's field: a password as dots, the login name plain, the full name with an input method. */
 	kind = SE_FIELD_TEXT;
 	if (index == SE_ADMIN_NAME)
 		kind = SE_FIELD_PLAIN;
 	if (admin_secret[index])
 		kind = SE_FIELD_SECRET;
-	(void)se_field_draw(app, canvas, &users->admin_fields[index], &box, admin_placeholders[index], kind, focused);
+	(void)se_field_draw(app, canvas, &users->admin_fields[index], &box, kl_tr(admin_placeholders[index]), kind, focused);
 }
 
 /*

@@ -644,117 +644,6 @@ page_policy_nosniff(
 }
 
 /*
- * Tells whether a response's Cross-Origin-Resource-Policy lets a document of
- * an origin (its text; "null" for an opaque one) show what is at its URL.  No
- * header, more than one, or a value that is neither same-origin nor same-site
- * (the case counts) lets every origin show it.  same-site keeps out another
- * origin at an IP address.
- */
-int
-page_policy_resource_allows(
-	const char *headers,
-	size_t headers_length,
-	const char *origin,
-	const char *url,
-	size_t url_length)
-{
-	const char *cursor;
-	const char *end;
-	const char *name;
-	const char *value;
-	const char *said;
-	const char *start;
-	const char *stop;
-	struct net_url from;
-	struct net_url to;
-	size_t name_length;
-	size_t value_length;
-	size_t said_length;
-	size_t length;
-	unsigned count;
-	int found;
-	int same;
-	int origin_only;
-	int site_only;
-	int allowed;
-	int error;
-	char last;
-
-	/* A response with no header forbids nothing. */
-	if (headers == NULL || headers_length == 0)
-		return 1;
-
-	/* Counts the headers of the name and keeps the value of the last. */
-	cursor = headers;
-	end = headers + headers_length;
-	said = NULL;
-	said_length = 0;
-	count = 0;
-	for (;;) {
-		found = policy_header_next(&cursor, end, &name, &name_length, &value, &value_length);
-		if (!found)
-			break;
-		same = policy_equal(name, name_length, "cross-origin-resource-policy");
-		if (!same)
-			continue;
-		said = value;
-		said_length = value_length;
-		count++;
-	}
-
-	/* Several headers make a joined value, which is no known one. */
-	if (count != 1U)
-		return 1;
-
-	/* The two values that restrict are told with their case. */
-	start = said;
-	stop = said + said_length;
-	policy_trim(&start, &stop, 0);
-	length = (size_t)(stop - start);
-	origin_only = length == strlen("same-origin") && memcmp(start, "same-origin", length) == 0;
-	site_only = length == strlen("same-site") && memcmp(start, "same-site", length) == 0;
-	if (!origin_only && !site_only)
-		return 1;
-
-	/* What it is and who asks: an address or an origin that does not parse (an opaque one is "null") is kept out. */
-	memset(&from, 0, sizeof(from));
-	memset(&to, 0, sizeof(to));
-	allowed = 0;
-	error = net_url_parse(url, url_length, NULL, &to);
-	if (error != 0)
-		goto release_urls;
-	error = net_url_parse(origin, strlen(origin), NULL, &from);
-	if (error != 0)
-		goto release_urls;
-
-	/* The same origin may always show it. */
-	same = net_url_same_origin(&from, &to);
-	if (same) {
-		allowed = 1;
-		goto release_urls;
-	}
-	if (origin_only)
-		goto release_urls;
-
-	/* Of a same-site value, another origin at an IP address is kept out. */
-	if (to.host == NULL || to.host[0] == '\0' || to.host[0] == '[')
-		goto release_urls;
-	last = to.host[strlen(to.host) - 1U];
-	if (last >= '0' && last <= '9')
-		goto release_urls;
-	allowed = net_site_same(origin, &to);
-
-release_urls:
-
-	/* Both parsed addresses go. */
-	net_url_release(&from);
-	net_url_release(&to);
-
-	/* Succeeded: allowed tells whether the origin may show it. */
-	return allowed;
-}
-
-/*
  * Tells whether a response that forbids sniffing its type (X-Content-Type-Options: nosniff) is refused to a classic
  * script or a style sheet: one whose declared type is not a JavaScript one, or not CSS, or is none that can be read.
  * A request of another kind (a NET_FETCH_*) is never refused.  type is the whole Content-Type (type_length 0 when
@@ -951,6 +840,70 @@ page_policy_install(
 		bind_window_set_referrer_policy(window, referrer);
 
 	/* Succeeded: the window is under the policies of its response. */
+	return 0;
+}
+
+/*
+ * Gives a worker's window what the headers of its script's response say of it:
+ * the Content-Security-Policies and the referrer policy.  A response's other
+ * headers belong to documents and are not read.  self is the response's URL.
+ * Returns 0, or ENOMEM.
+ */
+int
+page_policy_install_worker(
+	struct bind_window *window,
+	const char *headers,
+	size_t headers_length,
+	const char *self)
+{
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	size_t name_length;
+	size_t value_length;
+	int report_only;
+	int referrer;
+	int found;
+	int same;
+	int more;
+	int error;
+
+	/* Goes header by header; the last referrer policy that names one wins. */
+	referrer = 0;
+	cursor = headers;
+	end = headers + headers_length;
+	for (;;) {
+		more = policy_header_next(&cursor, end, &name, &name_length, &value, &value_length);
+		if (!more)
+			break;
+
+		/* The referrer policy. */
+		same = policy_equal(name, name_length, "referrer-policy");
+		if (same) {
+			found = net_referrer_policy_parse(value, value_length, NET_REFERRER_PARSE_LIST);
+			if (found != 0)
+				referrer = found;
+			continue;
+		}
+
+		/* A policy that reports only, or one that is enforced; other headers are passed over. */
+		report_only = policy_equal(name, name_length, "content-security-policy-report-only");
+		same = policy_equal(name, name_length, "content-security-policy");
+		if (!report_only && !same)
+			continue;
+
+		/* The window takes the policies of the value. */
+		error = bind_csp_add(window, value, value_length, report_only, 0, self);
+		if (error != 0)
+			return error;
+	}
+
+	/* The referrer policy the headers gave. */
+	if (referrer != 0)
+		bind_window_set_referrer_policy(window, referrer);
+
+	/* Succeeded: the worker's window is under the policies of its response. */
 	return 0;
 }
 

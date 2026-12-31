@@ -161,8 +161,17 @@ struct pp_state {
 	struct pp_list pending;
 	struct pp_list output;
 
-	/* What #line added to the source's line numbers. */
-	int line_delta;
+	/*
+	 * What #line added to the source's line numbers (a number below the
+	 * source's wraps to it), the source string number it gave, and the
+	 * directive's last line.
+	 */
+	unsigned line_delta;
+	int64_t source_string;
+	unsigned end_line;
+
+	/* How many operands of #if being read are not evaluated (the other side of || or && decided). */
+	unsigned unevaluated;
 
 	/* Whether anything but #version was seen (the version's macros exist then), and whether #version was. */
 	unsigned started;
@@ -181,10 +190,13 @@ static void pp_directive(struct pp_state *state, const struct glsl_token *line, 
 static void pp_version(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
 static void pp_define(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
 static int pp_parameters(struct pp_state *state, struct pp_macro *macro, const struct glsl_token *line, unsigned count, unsigned *index);
+static void pp_leftover(struct pp_state *state, const struct glsl_token *extra, unsigned directive_line);
 static void pp_undef(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
 static void pp_if(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive, unsigned directive_line);
 static void pp_else(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive, unsigned directive_line);
 static void pp_extension(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
+static void pp_pragma(struct pp_state *state, const struct glsl_token *line, unsigned count);
+static void pp_unsupported_extension(struct pp_state *state, const struct glsl_token *name, int required, int enabled, unsigned directive_line);
 static void pp_line(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
 static void pp_error_directive(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line);
 static int pp_evaluate(struct pp_state *state, const struct glsl_token *line, unsigned count, unsigned directive_line, int64_t *value);
@@ -199,15 +211,17 @@ static void pp_expand_macro(struct pp_state *state, struct pp_stream *stream, st
 static const struct glsl_token *pp_next(struct pp_stream *stream);
 static const struct glsl_token *pp_peek(struct pp_stream *stream);
 static void pp_push(struct pp_state *state, struct pp_stream *stream, const struct glsl_token *tokens, unsigned count, struct pp_macro *macro, unsigned line);
-static int pp_collect(struct pp_state *state, struct pp_stream *stream, struct pp_macro *macro, unsigned line, struct pp_list *arguments);
+static int pp_collect(struct pp_state *state, struct pp_stream *stream, struct pp_macro *macro, unsigned line, struct pp_list *arguments, unsigned *closing);
 static void pp_substitute(struct pp_state *state, struct pp_macro *macro, struct pp_list *arguments, unsigned line, struct pp_list *out);
 static void pp_paste(struct pp_state *state, struct pp_list *out, const struct glsl_token *right, unsigned line);
 static int pp_parameter(const struct pp_macro *macro, const struct glsl_token *token);
 static void pp_special(struct pp_state *state, const struct pp_macro *macro, unsigned line, struct pp_list *out);
 static struct pp_macro *pp_find(struct pp_state *state, const struct glsl_token *token);
 static void pp_list_add(struct pp_state *state, struct pp_list *list, const struct glsl_token *token);
+static void pp_list_expanded(struct pp_state *state, struct pp_list *list, const struct glsl_token *token);
 static int pp_same_tokens(const struct glsl_token *left, unsigned left_count, const struct glsl_token *right, unsigned right_count);
 static int pp_reserved_name(const struct glsl_token *name);
+static int pp_webgl_prefix(const char *name);
 static int pp_keeping(const struct pp_state *state);
 
 /*
@@ -238,6 +252,12 @@ glsl_preprocess(
 	/* The raw tokens of the whole source. */
 	count = glsl_lex(shader, source, strlen(source), 1U, &tokens);
 
+	/* A web page's shader may name nothing longer than WebGL allows. */
+	if (shader->webgl != 0U) {
+		for (first = 0U; first < count; first++)
+			glsl_webgl_name_length(shader, &tokens[first]);
+	}
+
 	/* Each line in turn, up to its end-of-line token. */
 	first = 0U;
 	while (first < count) {
@@ -260,7 +280,7 @@ glsl_preprocess(
 	memset(&end, 0, sizeof(end));
 	end.kind = GLSL_TOKEN_EOF;
 	end.text = "";
-	end.line = (unsigned)((int)tokens[count].line + state->line_delta);
+	end.line = tokens[count].line + state->line_delta;
 	pp_list_add(state, &state->output, &end);
 
 	/* Succeeded: the parser reads the output. */
@@ -286,6 +306,7 @@ pp_line_of_source(
 	/* A line starting with # is a directive; the text before it is expanded first. */
 	if (tokens[first].kind == GLSL_TOKEN_PUNCT && tokens[first].punct == GLSL_P_HASH) {
 		pp_flush(state);
+		state->end_line = tokens[last].line;
 		pp_directive(state, tokens + first + 1U, last - first - 1U);
 		return;
 	}
@@ -298,7 +319,7 @@ pp_line_of_source(
 	if (!keeping)
 		return;
 	for (index = first; index < last; index++) {
-		tokens[index].line = (unsigned)((int)tokens[index].line + state->line_delta);
+		tokens[index].line += state->line_delta;
 		pp_list_add(state, &state->pending, &tokens[index]);
 	}
 }
@@ -308,6 +329,8 @@ static void
 pp_start(
 	struct pp_state *state)
 {
+	int derivatives;
+
 	/* Only once. */
 	if (state->started)
 		return;
@@ -318,11 +341,21 @@ pp_start(
 	pp_define_special(state, "__FILE__", PP_SPECIAL_FILE);
 	pp_define_special(state, "__VERSION__", PP_SPECIAL_VERSION);
 
-	/* OpenGL ES's macros: GL_ES, high precision in fragment shaders, and (1.00) the derivatives extension. */
+	/*
+	 * OpenGL ES's macros: GL_ES, high precision in fragment shaders, and
+	 * (1.00) the derivatives extension -- which a web page's shader has
+	 * only when its context is WebGL 1 and the page enabled it.
+	 */
 	if (state->shader->es) {
 		pp_define_text(state, "GL_ES", "1");
 		pp_define_text(state, "GL_FRAGMENT_PRECISION_HIGH", "1");
+		derivatives = 0;
 		if (state->shader->version < GLSL_VERSION_ES300)
+			derivatives = 1;
+		if (state->shader->webgl != 0U &&
+		    (state->shader->webgl != 1U || (state->shader->webgl_extensions & GLSL_WEBGL_STANDARD_DERIVATIVES) == 0U))
+			derivatives = 0;
+		if (derivatives)
 			pp_define_text(state, "GL_OES_standard_derivatives", "1");
 	}
 
@@ -430,7 +463,7 @@ pp_directive(
 
 	/* The directive and the line it is on (as #line numbers it). */
 	directive = pp_directive_number(&line[0]);
-	directive_line = (unsigned)((int)line[0].line + state->line_delta);
+	directive_line = line[0].line + state->line_delta;
 
 	/* #version comes before everything else, so it is handled before the version's macros exist. */
 	if (directive == PP_DIRECTIVE_VERSION) {
@@ -458,6 +491,10 @@ pp_directive(
 			return;
 		}
 
+		/* Nothing follows #endif, unless the group around it is skipped. */
+		if (count > 1U && state->conditionals[state->depth - 1U].outer_keeping)
+			pp_leftover(state, &line[1], directive_line);
+
 		/* The innermost group ends. */
 		state->depth--;
 		return;
@@ -470,7 +507,7 @@ pp_directive(
 	if (!keeping)
 		return;
 
-	/* The directives of a kept group (pragmas change nothing this compiler does). */
+	/* The directives of a kept group. */
 	switch (directive) {
 	case PP_DIRECTIVE_DEFINE:
 		pp_define(state, line + 1, count - 1U, directive_line);
@@ -482,6 +519,7 @@ pp_directive(
 		pp_extension(state, line + 1, count - 1U, directive_line);
 		break;
 	case PP_DIRECTIVE_PRAGMA:
+		pp_pragma(state, line + 1, count - 1U);
 		break;
 	case PP_DIRECTIVE_LINE:
 		pp_line(state, line + 1, count - 1U, directive_line);
@@ -509,6 +547,7 @@ pp_version(
 	int is_es;
 	int is_core;
 	int is_compatibility;
+	int allowed;
 
 	/* #version must come first, and once. */
 	shader = state->shader;
@@ -538,6 +577,13 @@ pp_version(
 		} else if (!is_core) {
 			glsl_error(shader, directive_line, "unknown profile '%.*s'", (int)line[1].length, line[1].text);
 		}
+	}
+
+	/* A web page's shader takes only its context's versions. */
+	if (shader->webgl != 0U) {
+		allowed = glsl_webgl_version(shader, version, es, directive_line);
+		if (!allowed)
+			return;
 	}
 
 	/* OpenGL ES's languages: 1.00 (no profile), 3.00 es and 3.10 es (ws101-p008). */
@@ -588,8 +634,11 @@ pp_define(
 	struct glsl_shader *shader;
 	struct pp_macro *macro;
 	struct pp_macro *existing;
+	const char *name;
 	unsigned body_start;
+	unsigned index;
 	int reserved;
+	int kept;
 	int status;
 	int same;
 
@@ -612,6 +661,18 @@ pp_define(
 	macro->name = line[0].text;
 	macro->length = line[0].length;
 	body_start = 1U;
+
+	/*
+	 * A web page's shader may not define a name starting with WebGL's
+	 * prefixes.  A macro's name may hold two underscores, which only the
+	 * names the shader declares may not.
+	 */
+	if (shader->webgl != 0U) {
+		name = glsl_strndup(&shader->arena, line[0].text, line[0].length);
+		kept = pp_webgl_prefix(name);
+		if (kept)
+			glsl_webgl_name(shader, name, directive_line);
+	}
 
 	/* A ( right after the name (no space) makes it function-like, with parameters up to the ). */
 	if (count > 1U && line[1].kind == GLSL_TOKEN_PUNCT && line[1].punct == GLSL_P_LPAREN && !line[1].space) {
@@ -649,8 +710,8 @@ pp_define(
 		same = 0;
 	if (same && existing->parameter_count != macro->parameter_count)
 		same = 0;
-	if (same && existing->parameter_count != 0U)
-		same = pp_same_tokens(existing->parameters, existing->parameter_count, macro->parameters, macro->parameter_count);
+	for (index = 0U; same && index < existing->parameter_count; index++)
+		same = pp_same_tokens(&existing->parameters[index], 1U, &macro->parameters[index], 1U);
 	if (same)
 		same = pp_same_tokens(existing->body, existing->body_count, macro->body, macro->body_count);
 	if (!same)
@@ -724,6 +785,21 @@ pp_parameters(
 	return -1;
 }
 
+/*
+ * Refuses, in OpenGL ES's language, a token left after what a directive
+ * takes; desktop GLSL ignores it.
+ */
+static void
+pp_leftover(
+	struct pp_state *state,
+	const struct glsl_token *extra,
+	unsigned directive_line)
+{
+	/* Only OpenGL ES's language refuses it. */
+	if (state->shader->es)
+		glsl_error(state->shader, directive_line, "unexpected '%.*s' after a directive", (int)extra->length, extra->text);
+}
+
 /* Carries out #undef. */
 static void
 pp_undef(
@@ -749,6 +825,10 @@ pp_undef(
 		glsl_error(state->shader, directive_line, "macro names starting with GL_ are reserved");
 		return;
 	}
+
+	/* Nothing follows the name. */
+	if (count > 1U)
+		pp_leftover(state, &line[1], directive_line);
 
 	/* Unlinks the macro of the name, if there is one. */
 	for (link = &state->macros; *link != NULL; link = &(*link)->next) {
@@ -818,6 +898,10 @@ pp_if(
 			value = 1;
 		if (directive == PP_DIRECTIVE_IFNDEF)
 			value = !value;
+
+		/* Nothing follows the name. */
+		if (count > 1U)
+			pp_leftover(state, &line[1], directive_line);
 	}
 
 	/* The group is kept when the test holds. */
@@ -857,6 +941,8 @@ pp_else(
 	group->keeping = 0U;
 	if (directive == PP_DIRECTIVE_ELSE) {
 		group->seen_else = 1U;
+		if (group->outer_keeping && count > 0U)
+			pp_leftover(state, &line[0], directive_line);
 		if (group->outer_keeping && !group->taken) {
 			group->keeping = 1U;
 			group->taken = 1U;
@@ -905,6 +991,7 @@ pp_extension(
 	int gpu_shader5;
 	int query_lod;
 	int subroutine;
+	int handled;
 
 	/* The form: a name, a colon, a behavior. */
 	shader = state->shader;
@@ -936,6 +1023,15 @@ pp_extension(
 	if (all) {
 		if (enabled)
 			glsl_error(shader, directive_line, "extension 'all' cannot be required or enabled");
+		return;
+	}
+
+	/* A web page's shader has only the extensions its context gave it; any other is not there. */
+	if (shader->webgl != 0U) {
+		handled = glsl_webgl_extension(shader, name, enabled);
+		if (handled)
+			return;
+		pp_unsupported_extension(state, name, required, enabled, directive_line);
 		return;
 	}
 
@@ -1017,15 +1113,32 @@ pp_extension(
 		return;
 	}
 
-	/* Any other: required is an error, enabled a warning. */
+	/* Any other. */
+	pp_unsupported_extension(state, name, required, enabled, directive_line);
+}
+
+/* Reports an extension the compiler does not have: required is an error, enabled a warning. */
+static void
+pp_unsupported_extension(
+	struct pp_state *state,
+	const struct glsl_token *name,
+	int required,
+	int enabled,
+	unsigned directive_line)
+{
+	/* The message the behaviour asks for. */
 	if (required) {
-		glsl_error(shader, directive_line, "extension '%.*s' is not supported", (int)name->length, name->text);
+		glsl_error(state->shader, directive_line, "extension '%.*s' is not supported", (int)name->length, name->text);
 	} else if (enabled) {
-		glsl_warning(shader, directive_line, "extension '%.*s' is not supported", (int)name->length, name->text);
+		glsl_warning(state->shader, directive_line, "extension '%.*s' is not supported", (int)name->length, name->text);
 	}
 }
 
-/* Carries out #line LINE [SOURCE]: the next line gets the number LINE + 1. */
+/*
+ * Carries out #line LINE [SOURCE], both integer expressions after macro
+ * expansion: the next line gets the number LINE (desktop GLSL before 3.30:
+ * LINE + 1), and __FILE__ becomes SOURCE when it is given.
+ */
 static void
 pp_line(
 	struct pp_state *state,
@@ -1035,6 +1148,7 @@ pp_line(
 {
 	struct pp_list expanded;
 	int64_t value;
+	int64_t source_string;
 	unsigned at;
 	int status;
 
@@ -1052,8 +1166,53 @@ pp_line(
 	if (status != 0)
 		return;
 
-	/* The line numbers from the next line on. */
-	state->line_delta += (int)value - (int)directive_line;
+	/* The source string number, when there is more. */
+	source_string = state->source_string;
+	if (at < expanded.count) {
+		status = pp_expression(state, expanded.tokens, expanded.count, &at, 1U, &source_string);
+		if (status != 0)
+			return;
+	}
+
+	/* Nothing may follow the two. */
+	if (at != expanded.count) {
+		glsl_error(state->shader, directive_line, "unexpected '%.*s' after #line", (int)expanded.tokens[at].length, expanded.tokens[at].text);
+		return;
+	}
+
+	/* The line numbers from the line after the directive on; a shader may give any number, so they wrap. */
+	state->line_delta = (unsigned)value - (state->end_line + 1U);
+
+	/* Desktop GLSL before 3.30 numbers the next line one past the number given. */
+	if (!state->shader->es && state->shader->version < GLSL_VERSION_330)
+		state->line_delta++;
+
+	/* What __FILE__ becomes. */
+	state->source_string = source_string;
+}
+
+/* Carries out #pragma: a web page's "STDGL invariant(all)" is noted, any other changes nothing this compiler does. */
+static void
+pp_pragma(
+	struct pp_state *state,
+	const struct glsl_token *line,
+	unsigned count)
+{
+	static const char *const words[] = { "STDGL", "invariant", "(", "all", ")" };
+	unsigned index;
+	int same;
+
+	/* Only a web page's pragma of these five tokens has a meaning. */
+	if (state->shader->webgl == 0U || count != sizeof(words) / sizeof(words[0]))
+		return;
+	for (index = 0U; index < count; index++) {
+		same = glsl_token_is(&line[index], words[index]);
+		if (!same)
+			return;
+	}
+
+	/* The checker marks the outputs once every declaration is in. */
+	state->shader->invariant_all = 1U;
 }
 
 /* Carries out #error: its text becomes an error. */
@@ -1211,6 +1370,7 @@ pp_expression(
 {
 	const struct glsl_token *token;
 	unsigned token_precedence;
+	unsigned skipped;
 	int64_t right;
 	int status;
 
@@ -1227,8 +1387,17 @@ pp_expression(
 			break;
 		(*at)++;
 
+		/* The right side of || or && that the left one decides is read but not evaluated. */
+		skipped = 0U;
+		if (token->punct == GLSL_P_OR_OR && *value != 0)
+			skipped = 1U;
+		if (token->punct == GLSL_P_AND_AND && *value == 0)
+			skipped = 1U;
+
 		/* The right operand binds the next level up (the operators are left associative). */
+		state->unevaluated += skipped;
 		status = pp_expression(state, tokens, count, at, token_precedence + 1U, &right);
+		state->unevaluated -= skipped;
 		if (status != 0)
 			return -1;
 
@@ -1272,8 +1441,12 @@ pp_primary(
 		return 0;
 	}
 
-	/* An identifier that is not a macro. */
+	/* An identifier that is not a macro is an error, unless it is not evaluated. */
 	if (token->kind == GLSL_TOKEN_IDENTIFIER) {
+		if (state->unevaluated != 0U) {
+			*value = 0;
+			return 0;
+		}
 		glsl_error(state->shader, token->line, "'%.*s' is not a defined macro", (int)token->length, token->text);
 		return -1;
 	}
@@ -1286,7 +1459,9 @@ pp_primary(
 
 	/* A parenthesized expression. */
 	if (token->punct == GLSL_P_LPAREN) {
+		glsl_webgl_enter(state->shader, token->line);
 		status = pp_expression(state, tokens, count, at, 1U, value);
+		glsl_webgl_leave(state->shader);
 		if (status != 0)
 			return -1;
 		if (*at >= count || tokens[*at].kind != GLSL_TOKEN_PUNCT || tokens[*at].punct != GLSL_P_RPAREN) {
@@ -1309,13 +1484,15 @@ pp_primary(
 	}
 
 	/* The operand. */
+	glsl_webgl_enter(state->shader, token->line);
 	status = pp_primary(state, tokens, count, at, value);
+	glsl_webgl_leave(state->shader);
 	if (status != 0)
 		return -1;
 
-	/* The operator on the operand (unary plus changes nothing). */
+	/* The operator on the operand (unary plus changes nothing); the least number's negation wraps to itself. */
 	if (token->punct == GLSL_P_MINUS) {
-		*value = -*value;
+		*value = (int64_t)(0U - (uint64_t)*value);
 	} else if (token->punct == GLSL_P_BANG) {
 		*value = (*value == 0);
 	} else if (token->punct == GLSL_P_TILDE) {
@@ -1383,7 +1560,7 @@ pp_apply(
 	unsigned line,
 	int64_t *value)
 {
-	/* The operators that cannot fail. */
+	/* The operators that cannot fail; a sum, a difference or a product past 64 bits wraps. */
 	switch (punct) {
 	case GLSL_P_OR_OR:
 		*value = (left != 0 || right != 0);
@@ -1425,26 +1602,34 @@ pp_apply(
 		*value = left >> (right & 63);
 		return 0;
 	case GLSL_P_PLUS:
-		*value = left + right;
+		*value = (int64_t)((uint64_t)left + (uint64_t)right);
 		return 0;
 	case GLSL_P_MINUS:
-		*value = left - right;
+		*value = (int64_t)((uint64_t)left - (uint64_t)right);
 		return 0;
 	case GLSL_P_STAR:
-		*value = left * right;
+		*value = (int64_t)((uint64_t)left * (uint64_t)right);
 		return 0;
 	default:
 		break;
 	}
 
-	/* Division and remainder refuse a zero divisor. */
+	/* Division and remainder refuse a zero divisor, unless the operation is not evaluated. */
+	if (right == 0 && state->unevaluated != 0U) {
+		*value = 0;
+		return 0;
+	}
 	if (right == 0) {
 		glsl_error(state->shader, line, "division by zero in #if");
 		return -1;
 	}
 
-	/* The quotient or the remainder. */
-	if (punct == GLSL_P_SLASH) {
+	/* The quotient or the remainder; by -1 it is the negation or 0, since the processor cannot divide the least number by it. */
+	if (right == -1 && punct == GLSL_P_SLASH) {
+		*value = (int64_t)(0U - (uint64_t)left);
+	} else if (right == -1) {
+		*value = 0;
+	} else if (punct == GLSL_P_SLASH) {
 		*value = left / right;
 	} else {
 		*value = left % right;
@@ -1482,6 +1667,7 @@ pp_expand(
 	struct pp_macro *macro;
 	const struct glsl_token *token;
 	struct glsl_token copy;
+	int expanding;
 
 	/* The stream starts with the tokens themselves. */
 	stream.count = 0U;
@@ -1494,19 +1680,32 @@ pp_expand(
 			break;
 		copy = *token;
 
+		/* Whether it is read from a macro's expansion (its frame is the newest). */
+		expanding = 0;
+		if (stream.frames[stream.count - 1U].macro != NULL)
+			expanding = 1;
+
 		/* Anything but an identifier that may still expand is kept. */
 		macro = NULL;
 		if (copy.kind == GLSL_TOKEN_IDENTIFIER && !copy.noexpand)
 			macro = pp_find(state, &copy);
 		if (macro == NULL) {
-			pp_list_add(state, out, &copy);
+			if (expanding) {
+				pp_list_expanded(state, out, &copy);
+			} else {
+				pp_list_add(state, out, &copy);
+			}
 			continue;
 		}
 
 		/* A macro whose expansion is being read is not expanded again, now or later. */
 		if (macro->active) {
 			copy.noexpand = 1U;
-			pp_list_add(state, out, &copy);
+			if (expanding) {
+				pp_list_expanded(state, out, &copy);
+			} else {
+				pp_list_add(state, out, &copy);
+			}
 			continue;
 		}
 
@@ -1527,6 +1726,7 @@ pp_expand_macro(
 	struct pp_list arguments[PP_MAX_PARAMETERS];
 	struct pp_list replacement;
 	const struct glsl_token *next;
+	unsigned closing;
 	int status;
 
 	/* The macros computed on use. */
@@ -1546,19 +1746,25 @@ pp_expand_macro(
 	/* A function-like macro without ( after its name is only a name. */
 	next = pp_peek(stream);
 	if (next == NULL || next->kind != GLSL_TOKEN_PUNCT || next->punct != GLSL_P_LPAREN) {
-		pp_list_add(state, out, name);
+		/* The name, counted when a macro's expansion made it. */
+		if (stream->frames[stream->count - 1U].macro != NULL) {
+			pp_list_expanded(state, out, name);
+		} else {
+			pp_list_add(state, out, name);
+		}
 		return;
 	}
 
 	/* Its arguments. */
 	memset(arguments, 0, sizeof(arguments));
-	status = pp_collect(state, stream, macro, name->line, arguments);
+	closing = name->line;
+	status = pp_collect(state, stream, macro, name->line, arguments, &closing);
 	if (status != 0)
 		return;
 
-	/* Its body with them in place is read next. */
-	pp_substitute(state, macro, arguments, name->line, &replacement);
-	pp_push(state, stream, replacement.tokens, replacement.count, macro, name->line);
+	/* Its body with them in place is read next, on the line of the closing ). */
+	pp_substitute(state, macro, arguments, closing, &replacement);
+	pp_push(state, stream, replacement.tokens, replacement.count, macro, closing);
 }
 
 /* Takes the next token of a stream, leaving the expansions that are used up (and letting their macros expand again). */
@@ -1636,7 +1842,8 @@ pp_push(
 
 /*
  * Reads the arguments of a function-like macro from its ( to its
- * matching ), split at the commas outside inner parentheses.
+ * matching ), split at the commas outside inner parentheses, and puts the
+ * line of that ) in *closing.
  */
 static int
 pp_collect(
@@ -1644,7 +1851,8 @@ pp_collect(
 	struct pp_stream *stream,
 	struct pp_macro *macro,
 	unsigned line,
-	struct pp_list *arguments)
+	struct pp_list *arguments,
+	unsigned *closing)
 {
 	const struct glsl_token *token;
 	unsigned count;
@@ -1666,8 +1874,10 @@ pp_collect(
 
 		/* The ) that ends them. */
 		is_punct = (token->kind == GLSL_TOKEN_PUNCT);
-		if (is_punct && depth == 0U && token->punct == GLSL_P_RPAREN)
+		if (is_punct && depth == 0U && token->punct == GLSL_P_RPAREN) {
+			*closing = token->line;
 			break;
+		}
 
 		/* A comma outside parentheses starts the next argument. */
 		if (is_punct && depth == 0U && token->punct == GLSL_P_COMMA) {
@@ -1688,7 +1898,7 @@ pp_collect(
 			depth--;
 
 		/* The token belongs to the current argument. */
-		pp_list_add(state, &arguments[count - 1U], token);
+		pp_list_expanded(state, &arguments[count - 1U], token);
 	}
 
 	/* A macro without parameters takes one empty argument. */
@@ -1755,7 +1965,7 @@ pp_substitute(
 			if (pasting) {
 				pp_paste(state, out, &copy, line);
 			} else {
-				pp_list_add(state, out, &copy);
+				pp_list_expanded(state, out, &copy);
 			}
 
 			/* The paste, if any, is done. */
@@ -1767,8 +1977,11 @@ pp_substitute(
 		if (pasting || before_paste) {
 			expanded = arguments[parameter];
 		} else {
+			/* An argument with macro calls of its own expands by a deeper call. */
 			memset(&expanded, 0, sizeof(expanded));
+			glsl_webgl_enter(state->shader, line);
 			pp_expand(state, arguments[parameter].tokens, arguments[parameter].count, &expanded);
+			glsl_webgl_leave(state->shader);
 		}
 
 		/* Its tokens; the first one is pasted onto what came before when ## was between them. */
@@ -1778,7 +1991,7 @@ pp_substitute(
 			if (pasting && element == 0U) {
 				pp_paste(state, out, &copy, line);
 			} else {
-				pp_list_add(state, out, &copy);
+				pp_list_expanded(state, out, &copy);
 			}
 		}
 
@@ -1803,7 +2016,7 @@ pp_paste(
 
 	/* Nothing on the left (an empty argument) leaves the right token alone. */
 	if (out->count == 0U) {
-		pp_list_add(state, out, right);
+		pp_list_expanded(state, out, right);
 		return;
 	}
 
@@ -1819,6 +2032,10 @@ pp_paste(
 			   (int)right->length, right->text);
 		return;
 	}
+
+	/* A pasted name keeps to WebGL's length too. */
+	if (state->shader->webgl != 0U)
+		glsl_webgl_name_length(state->shader, &tokens[0]);
 
 	/* The pasted token replaces the left one. */
 	tokens[0].space = left->space;
@@ -1861,8 +2078,10 @@ pp_special(
 	char *text;
 	uint32_t value;
 
-	/* The value (__FILE__ is source string 0). */
+	/* The value. */
 	value = 0U;
+	if (macro->special == PP_SPECIAL_FILE)
+		value = (uint32_t)state->source_string;
 	if (macro->special == PP_SPECIAL_LINE)
 		value = line;
 	if (macro->special == PP_SPECIAL_VERSION)
@@ -1930,6 +2149,18 @@ pp_list_add(
 	list->count++;
 }
 
+/* Appends a token a macro's expansion made, counted against a web page's limit. */
+static void
+pp_list_expanded(
+	struct pp_state *state,
+	struct pp_list *list,
+	const struct glsl_token *token)
+{
+	/* Counted first, so that the limit is kept before more is allocated. */
+	glsl_webgl_expanded(state->shader, token->line);
+	pp_list_add(state, list, token);
+}
+
 /* Reports whether two lists of tokens are spelled the same, with white space in the same places. */
 static int
 pp_same_tokens(
@@ -1973,6 +2204,27 @@ pp_reserved_name(
 
 	/* The prefix. */
 	differs = memcmp(name->text, "GL_", 3U);
+	if (differs == 0)
+		return 1;
+
+	/* Any other name is the shader's. */
+	return 0;
+}
+
+/* Reports whether a name starts with one of the prefixes WebGL keeps to itself. */
+static int
+pp_webgl_prefix(
+	const char *name)
+{
+	int differs;
+
+	/* The webgl_ one. */
+	differs = strncmp(name, "webgl_", 6U);
+	if (differs == 0)
+		return 1;
+
+	/* The _webgl_ one. */
+	differs = strncmp(name, "_webgl_", 7U);
 	if (differs == 0)
 		return 1;
 

@@ -142,6 +142,7 @@ struct ol_worker {
 	int64_t broken_retry_mono;
 	char phase[12];
 	char error[33];
+	char reason[33];		/* why the kind cannot work with the account, "" when it said nothing; the worker thread's */
 	char round_apart_word[33];
 	int64_t last_sync_s;
 	uint32_t pending;
@@ -157,6 +158,7 @@ struct ol_worker {
 	struct ol_cancel *cancel;
 	pthread_t thread;
 	int thread_running;
+	int ended;			/* the thread has done its last work and may be joined; under state_lock */
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
 	int stop_flag;
@@ -189,6 +191,12 @@ struct ol_worker {
 	int purge_failed_restore;
 	struct daemon_worker_cmd *cmd_head;
 	struct daemon_worker_cmd *cmd_tail;
+	struct daemon_worker_cmd *hand_head;	/* the kind's commands, for the thread that does them; under lock */
+	struct daemon_worker_cmd *hand_tail;
+	pthread_cond_t hand_cond;		/* that thread's wait, with lock */
+	pthread_t hand;
+	int hand_running;			/* there is such a thread and it takes commands; under lock */
+	int hand_stop;				/* that thread is to end, whatever is listed; under lock */
 };
 
 /*
@@ -246,6 +254,14 @@ struct ol_daemon {
  */
 static volatile sig_atomic_t daemon_sig_write_fd = -1;
 
+/*
+ * What ol_daemon_tick_soon leaves for the main loop: the loop's wake pipe (-1
+ * while no loop runs) and whether a tick is asked for, under their lock.
+ */
+static pthread_mutex_t daemon_tick_lock = PTHREAD_MUTEX_INITIALIZER;
+static int daemon_tick_fd = -1;
+static int daemon_tick_asked;
+
 static int64_t daemon_scale_ms(int64_t ms, int64_t floor_ms);
 static int daemon_set_nonblock_cloexec(int fd);
 static void daemon_pipe_wake(int fd);
@@ -298,7 +314,13 @@ static void daemon_handle_system_events(struct ol_daemon *d);
 static void daemon_worker_reset_streams(struct ol_db *db);
 static void daemon_worker_refresh_counts(struct ol_worker *w);
 static void daemon_worker_map_outcome(struct ol_worker *w, const struct ol_outcome *outcome, int64_t now_ms);
+static void daemon_worker_add_command(struct ol_worker *w, struct daemon_worker_cmd *cmd, int kinds);
 static void daemon_worker_handle_commands(struct ol_worker *w);
+static void daemon_worker_do_command(struct ol_worker *w, struct daemon_worker_cmd *cmd);
+static void daemon_worker_start_hand(struct ol_worker *w);
+static void daemon_worker_stop_hand(struct ol_worker *w);
+static void *daemon_worker_hand(void *arg);
+static void daemon_drop_commands(struct daemon_worker_cmd **head, struct daemon_worker_cmd **tail);
 static void daemon_worker_refresh_cancel(struct ol_worker *w);
 static uint32_t daemon_count_core_damaged(struct ol_worker *w);
 static int daemon_collect_unsent(struct ol_worker *w, uint64_t *through_out, struct ol_unsent *u_out, uint32_t *damaged_out, uint64_t *copy_out, uint64_t *lost_out);
@@ -314,6 +336,7 @@ static int daemon_leave_forget_cb(void *context);
 static void daemon_leave_close_store_cb(void *context);
 static int daemon_leave_reopen_store_cb(void *context);
 static void daemon_evaluate_leaves(struct ol_daemon *d);
+static void daemon_worker_tell_broken(struct ol_worker *w, int error);
 static int daemon_worker_open_handles(struct ol_worker *w);
 static void daemon_worker_close_handles(struct ol_worker *w);
 static void *daemon_worker_thread(void *arg);
@@ -354,6 +377,7 @@ ol_daemon_main(
 	int64_t next_t;
 	int64_t idle_due;
 	int64_t m_due;
+	int ended;
 	int ctrl_to;
 	int poll_rc;
 	struct ol_worker *wk;
@@ -451,6 +475,9 @@ ol_daemon_main(
 	(void)pthread_sigmask(SIG_BLOCK, &block_set, &orig_set);
 
 	daemon_sig_write_fd = d.sig_pipe[1];
+	(void)pthread_mutex_lock(&daemon_tick_lock);
+	daemon_tick_fd = d.worker_pipe[1];
+	(void)pthread_mutex_unlock(&daemon_tick_lock);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = daemon_sig_handler;
 	sigemptyset(&sa.sa_mask);
@@ -569,6 +596,14 @@ ol_daemon_main(
 			d.exit_code = 0;
 			break;
 		}
+
+		/* A tick another thread asked for is due now. */
+		(void)pthread_mutex_lock(&daemon_tick_lock);
+		if (daemon_tick_asked != 0) {
+			daemon_tick_asked = 0;
+			d.next_tick_ms = 0;
+		}
+		(void)pthread_mutex_unlock(&daemon_tick_lock);
 
 		/* Calls kind->tick when scheduled on the main thread. */
 		if (kind->tick != NULL && d.system != NULL &&
@@ -707,7 +742,10 @@ ol_daemon_main(
 		}
 	}
 
-	/* Cancels all workers and waits up to 3 seconds on signal teardown before exiting. */
+	/*
+	 * Cancels all workers and, on signal teardown, joins each one that has
+	 * ended, waiting up to 3 seconds for one that does not.
+	 */
 	for (i = 0U; i < d.worker_count; i++)
 		daemon_request_worker_stop(d.workers[i]);
 
@@ -721,7 +759,14 @@ ol_daemon_main(
 			daemon_drain_jobs(&d);
 			any_alive = 0;
 			for (i = 0U; i < d.worker_count; i++) {
-				if (d.workers[i]->thread_running != 0)
+				if (d.workers[i]->thread_running == 0)
+					continue;
+				(void)pthread_mutex_lock(&d.state_lock);
+				ended = d.workers[i]->ended;
+				(void)pthread_mutex_unlock(&d.state_lock);
+				if (ended != 0)
+					daemon_join_worker_thread(d.workers[i]);
+				else
 					any_alive = 1;
 			}
 			if (any_alive == 0)
@@ -736,6 +781,7 @@ ol_daemon_main(
 		daemon_join_worker_thread(d.workers[i]);
 		free(d.workers[i]->settings);
 		(void)pthread_cond_destroy(&d.workers[i]->cond);
+		(void)pthread_cond_destroy(&d.workers[i]->hand_cond);
 		(void)pthread_mutex_destroy(&d.workers[i]->lock);
 		free(d.workers[i]);
 	}
@@ -757,6 +803,9 @@ ol_daemon_main(
 	if (d.display != NULL)
 		wl_display_disconnect(d.display);
 	ol_control_server_close(d.control);
+	(void)pthread_mutex_lock(&daemon_tick_lock);
+	daemon_tick_fd = -1;
+	(void)pthread_mutex_unlock(&daemon_tick_lock);
 	if (d.sig_pipe[0] >= 0)
 		(void)close(d.sig_pipe[0]);
 	if (d.sig_pipe[1] >= 0)
@@ -1007,6 +1056,19 @@ ol_worker_wake(
 }
 
 /*
+ * Keeps word as the reason the status gives when the begin or the round under
+ * way fails, on the worker's own thread.  It is forgotten when begin is called
+ * again.
+ */
+void
+ol_worker_reason(
+	struct ol_worker *worker,
+	const char *word)
+{
+	(void)snprintf(worker->reason, sizeof(worker->reason), "%s", word);
+}
+
+/*
  * Schedules run(system, context) to execute on the daemon's main loop thread.
  */
 void
@@ -1044,6 +1106,20 @@ ol_daemon_accounts_changed(
 
 	(void)pthread_mutex_unlock(&daemon->state_lock);
 	daemon_pipe_wake(daemon->worker_pipe[1]);
+}
+
+/*
+ * Has the running daemon call its tick at once, from any thread; without a
+ * running daemon the next one calls it in its first turn.
+ */
+void
+ol_daemon_tick_soon(
+	void)
+{
+	(void)pthread_mutex_lock(&daemon_tick_lock);
+	daemon_tick_asked = 1;
+	daemon_pipe_wake(daemon_tick_fd);
+	(void)pthread_mutex_unlock(&daemon_tick_lock);
 }
 
 /*
@@ -1531,24 +1607,11 @@ daemon_apply_pause_state(
 		(void)pthread_mutex_unlock(&d->state_lock);
 
 		if (old_paused == 0 && new_paused != 0) {
+			/* The calls of the account's work end; the session goes on for what the user opens. */
 			if (w->cancel != NULL)
 				ol_cancel_set(w->cancel);
-			if (w->session != NULL)
-				ol_session_stop(w->session);
 		} else if (old_paused != 0 && new_paused == 0) {
-			if (w->cancel != NULL) {
-				struct ol_cancel *fresh_c;
-
-				if (ol_cancel_new(&fresh_c) == 0) {
-					struct ol_cancel *old_c;
-
-					(void)pthread_mutex_lock(&w->lock);
-					old_c = w->cancel;
-					w->cancel = fresh_c;
-					(void)pthread_mutex_unlock(&w->lock);
-					ol_cancel_free(old_c);
-				}
-			}
+			ol_cancel_reset(w->cancel);
 			(void)pthread_mutex_lock(&w->lock);
 			w->next_round_mono = ol_clock_ms();
 			(void)pthread_cond_broadcast(&w->cond);
@@ -1899,6 +1962,7 @@ daemon_start_worker_thread(
 		if (error != 0)
 			return error;
 	}
+	w->ended = 0;
 	error = pthread_create(&w->thread, NULL, daemon_worker_thread, w);
 	if (error != 0)
 		return error;
@@ -2122,6 +2186,7 @@ daemon_create_account_dir(
 	(void)snprintf(w->phase, sizeof(w->phase), "%s", w->paused ? "paused" : "waiting");
 	(void)pthread_mutex_init(&w->lock, NULL);
 	daemon_init_mono_cond(&w->cond);
+	daemon_init_mono_cond(&w->hand_cond);
 
 	d->workers[d->worker_count++] = w;
 	*out_w = w;
@@ -2183,6 +2248,7 @@ daemon_scan_existing_dirs(
 		(void)snprintf(w->phase, sizeof(w->phase), "%s", w->has_forget ? "held" : (w->paused ? "paused" : "waiting"));
 		(void)pthread_mutex_init(&w->lock, NULL);
 		daemon_init_mono_cond(&w->cond);
+		daemon_init_mono_cond(&w->hand_cond);
 		d->workers[d->worker_count++] = w;
 	}
 	(void)closedir(dir);
@@ -2292,7 +2358,10 @@ daemon_reconcile(
 					(void)daemon_start_worker_thread(w);
 				}
 			} else {
-				w->missing_since_mono = 0;
+				if (w->missing_since_mono > 0) {
+					w->missing_since_mono = 0;
+					ol_cancel_reset(w->cancel);
+				}
 				if (w->thread_running == 0 && w->restarting == 0) {
 					free(w->settings);
 					w->settings = ex->settings != NULL ? strdup(ex->settings) : NULL;
@@ -2388,19 +2457,7 @@ daemon_reconcile(
 					w->account = *ta;
 					if (w->missing_since_mono > 0) {
 						w->missing_since_mono = 0;
-						if (w->cancel != NULL) {
-							struct ol_cancel *fresh_c;
-
-							if (ol_cancel_new(&fresh_c) == 0) {
-								struct ol_cancel *old_c;
-
-								(void)pthread_mutex_lock(&w->lock);
-								old_c = w->cancel;
-								w->cancel = fresh_c;
-								(void)pthread_mutex_unlock(&w->lock);
-								ol_cancel_free(old_c);
-							}
-						}
+						ol_cancel_reset(w->cancel);
 					}
 					if (w->thread_running == 0) {
 						(void)daemon_start_worker_thread(w);
@@ -2476,8 +2533,6 @@ daemon_reconcile(
 				w->missing_since_mono = now_ms;
 				if (w->cancel != NULL)
 					ol_cancel_set(w->cancel);
-				if (w->session != NULL)
-					ol_session_stop(w->session);
 			} else if (now_ms - w->missing_since_mono >= daemon_scale_ms(DAEMON_MISSING_GRACE_MS, 50LL)) {
 				daemon_request_worker_stop(w);
 				daemon_join_worker_thread(w);
@@ -3212,12 +3267,7 @@ daemon_handle_control_request(
 			(void)pthread_mutex_lock(&w->lock);
 			if (req->op == OL_OP_KEEP)
 				w->keeping = 1;
-			if (w->cmd_tail != NULL)
-				w->cmd_tail->next = cmd;
-			else
-				w->cmd_head = cmd;
-			w->cmd_tail = cmd;
-			(void)pthread_cond_broadcast(&w->cond);
+			daemon_worker_add_command(w, cmd, 0);
 			(void)pthread_mutex_unlock(&w->lock);
 		}
 		break;
@@ -3278,12 +3328,7 @@ daemon_handle_control_request(
 				cmd->json = strdup(req->json != NULL ? req->json : "{}");
 				cmd->length = cmd->json != NULL ? strlen(cmd->json) : 0U;
 				(void)pthread_mutex_lock(&target->lock);
-				if (target->cmd_tail != NULL)
-					target->cmd_tail->next = cmd;
-				else
-					target->cmd_head = cmd;
-				target->cmd_tail = cmd;
-				(void)pthread_cond_broadcast(&target->cond);
+				daemon_worker_add_command(target, cmd, 1);
 				(void)pthread_mutex_unlock(&target->lock);
 			} else {
 				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, ENOTSUP);
@@ -3781,17 +3826,42 @@ daemon_worker_map_outcome(
 	(void)pthread_mutex_unlock(&w->daemon->state_lock);
 }
 
-/* Executes queued kind->command calls on the worker's own thread. */
+/* Appends a command to the list of the thread that is to do it and wakes it; w->lock is held. */
+static void
+daemon_worker_add_command(
+	struct ol_worker *w,
+	struct daemon_worker_cmd *cmd,
+	int kinds)
+{
+	/* A kind's command does not wait for the account's thread while there is one for them. */
+	if (kinds != 0 && w->hand_running != 0) {
+		if (w->hand_tail != NULL)
+			w->hand_tail->next = cmd;
+		else
+			w->hand_head = cmd;
+		w->hand_tail = cmd;
+		(void)pthread_cond_broadcast(&w->hand_cond);
+		return;
+	}
+
+	/* The command waits its turn behind the ones already there. */
+	if (w->cmd_tail != NULL)
+		w->cmd_tail->next = cmd;
+	else
+		w->cmd_head = cmd;
+	w->cmd_tail = cmd;
+
+	/* The thread may be waiting for work. */
+	(void)pthread_cond_broadcast(&w->cond);
+}
+
+/* Executes queued commands on the worker's own thread. */
 static void
 daemon_worker_handle_commands(
 	struct ol_worker *w)
 {
 	for (;;) {
 		struct daemon_worker_cmd *cmd;
-		struct mj_value *json;
-		struct mj_value *answer;
-		struct daemon_main_job *job;
-		int rc;
 
 		(void)pthread_mutex_lock(&w->lock);
 		cmd = w->cmd_head;
@@ -3804,55 +3874,189 @@ daemon_worker_handle_commands(
 		if (cmd == NULL)
 			return;
 
-		json = NULL;
-		answer = NULL;
-		if (ol_json_parse(cmd->json != NULL ? cmd->json : "{}",
-				  cmd->json != NULL ? cmd->length : 2U,
-				  &json) != 0) {
-			rc = EINVAL;
-		} else if (cmd->op == OL_OP_UNSENT) {
-			rc = daemon_worker_exec_unsent(w, &answer);
-		} else if (cmd->op == OL_OP_KEEP) {
-			rc = daemon_worker_exec_keep(w, &answer);
-			(void)pthread_mutex_lock(&w->lock);
-			w->keeping = 0;
-			(void)pthread_mutex_unlock(&w->lock);
-		} else if (cmd->op == OL_OP_FORGET) {
-			rc = daemon_worker_exec_forget(w, cmd->client_id, json);
-		} else if (cmd->op == OL_OP_UNFORGET) {
-			rc = daemon_worker_exec_unforget(w);
-		} else if (cmd->op == OL_OP_RELEASE || cmd->op == DAEMON_CMD_INTERNAL_RELEASE) {
-			rc = daemon_worker_exec_release(w);
-		} else if (w->daemon->kind->command != NULL) {
-			rc = w->daemon->kind->command(w, cmd->op, json, &answer);
-		} else {
-			rc = ENOTSUP;
-		}
-		mj_free(json);
+		daemon_worker_do_command(w, cmd);
+	}
+}
 
-		if (cmd->client_id != 0U) {
-			job = calloc(1U, sizeof(*job));
-			if (job != NULL) {
-				job->kind = DAEMON_JOB_CMD_REPLY;
-				job->worker = w;
-				job->client_id = cmd->client_id;
-				job->op = cmd->op;
-				job->request = cmd->request;
-				if (rc == 0 && answer != NULL) {
-					if (ol_json_write(answer, &job->reply_json, &job->reply_len) != 0)
-						job->error_code = ENOMEM;
-				} else {
-					job->error_code = rc;
-				}
-				daemon_post_job(w->daemon, job);
+/* Executes one command taken from a list, posts its answer and frees it. */
+static void
+daemon_worker_do_command(
+	struct ol_worker *w,
+	struct daemon_worker_cmd *cmd)
+{
+	struct mj_value *json;
+	struct mj_value *answer;
+	struct daemon_main_job *job;
+	int rc;
+
+	json = NULL;
+	answer = NULL;
+	if (ol_json_parse(cmd->json != NULL ? cmd->json : "{}",
+			  cmd->json != NULL ? cmd->length : 2U,
+			  &json) != 0) {
+		rc = EINVAL;
+	} else if (cmd->op == OL_OP_UNSENT) {
+		rc = daemon_worker_exec_unsent(w, &answer);
+	} else if (cmd->op == OL_OP_KEEP) {
+		rc = daemon_worker_exec_keep(w, &answer);
+		(void)pthread_mutex_lock(&w->lock);
+		w->keeping = 0;
+		(void)pthread_mutex_unlock(&w->lock);
+	} else if (cmd->op == OL_OP_FORGET) {
+		rc = daemon_worker_exec_forget(w, cmd->client_id, json);
+	} else if (cmd->op == OL_OP_UNFORGET) {
+		rc = daemon_worker_exec_unforget(w);
+	} else if (cmd->op == OL_OP_RELEASE || cmd->op == DAEMON_CMD_INTERNAL_RELEASE) {
+		rc = daemon_worker_exec_release(w);
+	} else if (w->daemon->kind->command != NULL) {
+		rc = w->daemon->kind->command(w, cmd->op, json, &answer);
+	} else {
+		rc = ENOTSUP;
+	}
+	mj_free(json);
+
+	if (cmd->client_id != 0U) {
+		job = calloc(1U, sizeof(*job));
+		if (job != NULL) {
+			job->kind = DAEMON_JOB_CMD_REPLY;
+			job->worker = w;
+			job->client_id = cmd->client_id;
+			job->op = cmd->op;
+			job->request = cmd->request;
+			if (rc == 0 && answer != NULL) {
+				if (ol_json_write(answer, &job->reply_json, &job->reply_len) != 0)
+					job->error_code = ENOMEM;
+			} else {
+				job->error_code = rc;
 			}
+			daemon_post_job(w->daemon, job);
 		}
-		if (cmd->op == OL_OP_FORGET && rc == 0)
-			daemon_post_simple_job(w->daemon, w, DAEMON_JOB_LEAVE_CHECK, 0U);
-		mj_free(answer);
+	}
+	if (cmd->op == OL_OP_FORGET && rc == 0)
+		daemon_post_simple_job(w->daemon, w, DAEMON_JOB_LEAVE_CHECK, 0U);
+	mj_free(answer);
+	free(cmd->json);
+	free(cmd);
+}
+
+/*
+ * Starts the thread that does the kind's commands, so that one is answered
+ * while the account's thread waits for the service.  Without it the account's
+ * thread does them.
+ */
+static void
+daemon_worker_start_hand(
+	struct ol_worker *w)
+{
+	struct daemon_worker_cmd *rest;
+	struct daemon_worker_cmd *cmd;
+	int kinds;
+	int error;
+
+	/* A kind with no command has nothing for the thread to do. */
+	if (w->daemon->kind->command == NULL)
+		return;
+
+	/* The thread takes commands once it is made; it waits for the lock until the list is set. */
+	(void)pthread_mutex_lock(&w->lock);
+
+	w->hand_stop = 0;
+	error = pthread_create(&w->hand, NULL, daemon_worker_hand, w);
+	if (error == 0) {
+		w->hand_running = 1;
+
+		/* What came before the thread did is listed again, the kind's commands to it, in their order. */
+		rest = w->cmd_head;
+		w->cmd_head = NULL;
+		w->cmd_tail = NULL;
+		while (rest != NULL) {
+			cmd = rest;
+			rest = cmd->next;
+			cmd->next = NULL;
+			kinds = 0;
+			if (cmd->op >= OL_OP_KIND_BASE && cmd->op != DAEMON_CMD_INTERNAL_RELEASE)
+				kinds = 1;
+			daemon_worker_add_command(w, cmd, kinds);
+		}
+	}
+
+	(void)pthread_mutex_unlock(&w->lock);
+}
+
+/* Ends the thread for the kind's commands once the one under way is done. */
+static void
+daemon_worker_stop_hand(
+	struct ol_worker *w)
+{
+	int running;
+
+	/* From here a command goes to the account's list, and what that thread has not begun stays. */
+	(void)pthread_mutex_lock(&w->lock);
+
+	running = w->hand_running;
+	w->hand_running = 0;
+	w->hand_stop = 1;
+	(void)pthread_cond_broadcast(&w->hand_cond);
+
+	(void)pthread_mutex_unlock(&w->lock);
+
+	/* The command under way ends before the kind does. */
+	if (running != 0)
+		(void)pthread_join(w->hand, NULL);
+}
+
+/* Does the kind's commands one at a time, in the order they came. */
+static void *
+daemon_worker_hand(
+	void *arg)
+{
+	struct ol_worker *w;
+	struct daemon_worker_cmd *cmd;
+
+	/* Takes one command at a time until the stop. */
+	w = (struct ol_worker *)arg;
+	for (;;) {
+		(void)pthread_mutex_lock(&w->lock);
+
+		/* Waits for a command or the stop. */
+		while (w->hand_stop == 0 && w->hand_head == NULL)
+			(void)pthread_cond_wait(&w->hand_cond, &w->lock);
+
+		/* The stop goes before the list: what is not begun is left. */
+		if (w->hand_stop != 0) {
+			(void)pthread_mutex_unlock(&w->lock);
+			break;
+		}
+		cmd = w->hand_head;
+		w->hand_head = cmd->next;
+		if (w->hand_head == NULL)
+			w->hand_tail = NULL;
+
+		(void)pthread_mutex_unlock(&w->lock);
+
+		daemon_worker_do_command(w, cmd);
+	}
+
+	/* Succeeded: the account's thread joins this one. */
+	return NULL;
+}
+
+/* Frees the commands of a list that are not going to be done; the list's lock is held. */
+static void
+daemon_drop_commands(
+	struct daemon_worker_cmd **head,
+	struct daemon_worker_cmd **tail)
+{
+	struct daemon_worker_cmd *cmd;
+
+	/* One at a time from the head. */
+	while (*head != NULL) {
+		cmd = *head;
+		*head = cmd->next;
 		free(cmd->json);
 		free(cmd);
 	}
+	*tail = NULL;
 }
 
 /* Opens DB, queue, HTTP and session handles and calls kind->begin. */
@@ -3868,6 +4072,9 @@ daemon_worker_open_handles(
 	int has_n_begin;
 	const struct ol_service *svc;
 	int error;
+
+	/* What stopped the opening before may be over. */
+	w->reason[0] = '\0';
 
 	if (w->db != NULL && w->queue != NULL && w->hold_ended != 0) {
 		w->broken = 0;
@@ -4039,6 +4246,24 @@ daemon_worker_close_handles(
 	}
 }
 
+/* Shows worker w as broken, with the reason its kind gave, else what error says. */
+static void
+daemon_worker_tell_broken(
+	struct ol_worker *w,
+	int error)
+{
+	const char *word;
+
+	word = w->reason;
+	if (word[0] == '\0' && error == ENOTSUP)
+		word = "newer";
+
+	(void)pthread_mutex_lock(&w->daemon->state_lock);
+	(void)snprintf(w->phase, sizeof(w->phase), "broken");
+	(void)snprintf(w->error, sizeof(w->error), "%s", word);
+	(void)pthread_mutex_unlock(&w->daemon->state_lock);
+}
+
 /* Executes one account worker thread lifecycle: open -> loop -> end/close. */
 static void *
 daemon_worker_thread(
@@ -4049,14 +4274,14 @@ daemon_worker_thread(
 	int64_t now_ms;
 
 	w = (struct ol_worker *)arg;
+
+	/* The kind's commands are taken from the start, the opening included. */
+	daemon_worker_start_hand(w);
 	open_err = daemon_worker_open_handles(w);
 	now_ms = ol_clock_ms();
 
 	if (open_err != 0) {
-		(void)pthread_mutex_lock(&w->daemon->state_lock);
-		(void)snprintf(w->phase, sizeof(w->phase), "broken");
-		(void)snprintf(w->error, sizeof(w->error), "%s", open_err == ENOTSUP ? "newer" : "");
-		(void)pthread_mutex_unlock(&w->daemon->state_lock);
+		daemon_worker_tell_broken(w, open_err);
 		w->broken_retry_mono = now_ms + daemon_scale_ms(DAEMON_BROKEN_RETRY_MS, 100LL);
 	} else {
 		(void)pthread_mutex_lock(&w->daemon->state_lock);
@@ -4111,6 +4336,11 @@ daemon_worker_thread(
 		}
 
 		if (do_sync == 0 && do_take == 0 && do_local_run == 0 && do_reopen == 0) {
+			/* A command put in since the last look is done before the wait. */
+			if (w->cmd_head != NULL) {
+				(void)pthread_mutex_unlock(&w->lock);
+				continue;
+			}
 			wake_mono = 0;
 			if (w->broken != 0) {
 				wake_mono = w->broken_retry_mono;
@@ -4142,18 +4372,11 @@ daemon_worker_thread(
 		/* Retries opening a broken or ENOTSUP database on the 5-minute schedule. */
 		if (do_reopen != 0) {
 			daemon_worker_close_handles(w);
-			if (w->cancel != NULL) {
-				ol_cancel_free(w->cancel);
-				w->cancel = NULL;
-				(void)ol_cancel_new(&w->cancel);
-			}
+			ol_cancel_reset(w->cancel);
 			open_err = daemon_worker_open_handles(w);
 			now_ms = ol_clock_ms();
 			if (open_err != 0) {
-				(void)pthread_mutex_lock(&w->daemon->state_lock);
-				(void)snprintf(w->phase, sizeof(w->phase), "broken");
-				(void)snprintf(w->error, sizeof(w->error), "%s", open_err == ENOTSUP ? "newer" : "");
-				(void)pthread_mutex_unlock(&w->daemon->state_lock);
+				daemon_worker_tell_broken(w, open_err);
 				w->broken_retry_mono = now_ms + daemon_scale_ms(DAEMON_BROKEN_RETRY_MS, 100LL);
 				daemon_post_simple_job(w->daemon, w, DAEMON_JOB_STATUS, 0U);
 				continue;
@@ -4298,10 +4521,7 @@ daemon_worker_thread(
 					} else {
 						w->broken = 1;
 						w->broken_retry_mono = ol_clock_ms() + daemon_scale_ms(DAEMON_BROKEN_RETRY_MS, 100LL);
-						(void)pthread_mutex_lock(&w->daemon->state_lock);
-						(void)snprintf(w->phase, sizeof(w->phase), "broken");
-						w->error[0] = '\0';
-						(void)pthread_mutex_unlock(&w->daemon->state_lock);
+						daemon_worker_tell_broken(w, EIO);
 					}
 					daemon_post_simple_job(w->daemon, w, DAEMON_JOB_STATUS, 0U);
 					continue;
@@ -4351,42 +4571,35 @@ daemon_worker_thread(
 		}
 	}
 
+	/* Nothing of the kind's runs beside its end. */
+	daemon_worker_stop_hand(w);
 	daemon_worker_close_handles(w);
-	{
-		struct daemon_worker_cmd *cmd;
 
-		(void)pthread_mutex_lock(&w->lock);
-		while (w->cmd_head != NULL) {
-			cmd = w->cmd_head;
-			w->cmd_head = cmd->next;
-			free(cmd->json);
-			free(cmd);
-		}
-		w->cmd_tail = NULL;
-		(void)pthread_mutex_unlock(&w->lock);
-	}
+	/* What was not begun is dropped. */
+	(void)pthread_mutex_lock(&w->lock);
+
+	daemon_drop_commands(&w->cmd_head, &w->cmd_tail);
+	daemon_drop_commands(&w->hand_head, &w->hand_tail);
+
+	(void)pthread_mutex_unlock(&w->lock);
+
+	/* Tells the teardown that joining this thread no longer waits for its work. */
+	(void)pthread_mutex_lock(&w->daemon->state_lock);
+	w->ended = 1;
+	(void)pthread_mutex_unlock(&w->daemon->state_lock);
 	daemon_post_simple_job(w->daemon, w, DAEMON_JOB_WORKER_EXITED, 0U);
 	return NULL;
 }
 
-/* Replaces a cancelled ol_cancel token on worker w with a fresh unset token. */
+/*
+ * Unsets worker w's cancel token for the work after a hold or a release.  The
+ * token stays: calls still running and the main thread hold its pointer.
+ */
 static void
 daemon_worker_refresh_cancel(
 	struct ol_worker *w)
 {
-	struct ol_cancel *fresh_c;
-	struct ol_cancel *old_c;
-
-	if (w->cancel != NULL && ol_cancel_is_set(w->cancel) == 0)
-		return;
-	fresh_c = NULL;
-	if (ol_cancel_new(&fresh_c) != 0)
-		return;
-	(void)pthread_mutex_lock(&w->lock);
-	old_c = w->cancel;
-	w->cancel = fresh_c;
-	(void)pthread_mutex_unlock(&w->lock);
-	ol_cancel_free(old_c);
+	ol_cancel_reset(w->cancel);
 }
 
 /* Counts core damaged items: unreadable/damaged queue entries plus incoming .bad files. */
@@ -4894,6 +5107,7 @@ daemon_worker_exec_release(
 				opts.budget = w->daemon->kind->budget != NULL ? w->daemon->kind->budget(w->account.service) : 0U;
 				err = ol_session_open(&opts, &w->session);
 			}
+			w->reason[0] = '\0';
 			if (err == 0 && w->daemon->kind->begin != NULL)
 				err = w->daemon->kind->begin(w);
 			if (err == 0)
@@ -4918,7 +5132,7 @@ daemon_worker_exec_release(
 	(void)pthread_mutex_lock(&w->daemon->state_lock);
 	if (w->broken != 0) {
 		(void)snprintf(w->phase, sizeof(w->phase), "broken");
-		w->error[0] = '\0';
+		(void)snprintf(w->error, sizeof(w->error), "%s", w->reason);
 	} else if (w->has_forget != 0) {
 		(void)snprintf(w->phase, sizeof(w->phase), "held");
 		w->error[0] = '\0';
@@ -4975,6 +5189,15 @@ daemon_worker_process_pending_hold(
 	}
 
 	(void)pthread_mutex_lock(&w->lock);
+
+	/*
+	 * A hold that took longer than the main thread waits had the calls
+	 * cancelled; neither what follows the hold (a copy) nor, when it was
+	 * refused, the account's next round is to be refused for it.  A worker
+	 * told to stop stays cancelled.
+	 */
+	if (w->hold_cancel_sent != 0 && w->stop_flag == 0)
+		daemon_worker_refresh_cancel(w);
 	w->hold_pending = 0;
 	w->hold_pending_client_id = 0;
 	w->hold_cancel_sent = 0;
@@ -5027,8 +5250,6 @@ daemon_check_hold_timeouts_and_disconnects(
 			w->hold_cancel_sent = 1;
 			if (w->cancel != NULL)
 				ol_cancel_set(w->cancel);
-			if (w->session != NULL)
-				ol_session_stop(w->session);
 		}
 		if (w->held != 0 && w->hold_client_id != 0 &&
 		    ol_control_server_has_client(d->control, w->hold_client_id) == 0) {
@@ -5046,12 +5267,7 @@ daemon_check_hold_timeouts_and_disconnects(
 					cmd->request = 0U;
 					cmd->json = strdup("{}");
 					cmd->length = 2U;
-					if (w->cmd_tail != NULL)
-						w->cmd_tail->next = cmd;
-					else
-						w->cmd_head = cmd;
-					w->cmd_tail = cmd;
-					(void)pthread_cond_broadcast(&w->cond);
+					daemon_worker_add_command(w, cmd, 0);
 				}
 			}
 		}
@@ -5230,6 +5446,7 @@ daemon_evaluate_leaves(
 			daemon_join_worker_thread(w);
 			free(w->settings);
 			(void)pthread_cond_destroy(&w->cond);
+			(void)pthread_cond_destroy(&w->hand_cond);
 			(void)pthread_mutex_destroy(&w->lock);
 			free(w);
 			if (i + 1U < d->worker_count)

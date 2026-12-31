@@ -125,7 +125,7 @@ enum vm_opcode {
 	VM_OP_LOAD_EMPTY,	/* R dst: the empty value, a let or const binding before its declaration runs */
 	VM_OP_CHECK_INIT,	/* R value, C name: a ReferenceError when the value is still the empty value */
 	VM_OP_THROW_ERROR,	/* I kind (enum vm_error_kind), C message: throws a new error of the kind */
-	VM_OP_DEFINE_GLOBAL_LEXICAL,	/* C key, I const: a script's top-level let or const, before its declaration runs */
+	VM_OP_DEFINE_GLOBAL_LEXICAL,	/* C key, I mode (vm_global_declaration): a script's top-level let or const, before its declaration runs, or a check of a name */
 	VM_OP_INIT_GLOBAL_LEXICAL,	/* C key, R value: the declaration of a script's top-level let or const runs */
 	VM_OP_ITER_START,	/* R dst, R value: an iteration of the value (ws074-p079) */
 	VM_OP_ITER_NEXT,	/* R dst, R iteration: its next value, undefined once it has ended */
@@ -148,6 +148,9 @@ enum vm_opcode {
 	VM_OP_SET_HOME,		/* R function, R home object: a method made outside a class body remembers its home object */
 	VM_OP_SUPER_CONSTRUCT,	/* R dst, R first argument, N argument count: super(...), which binds this */
 	VM_OP_SUPER_CONSTRUCT_ARRAY,	/* R dst, R arguments (an array): super(...) with a spread */
+	VM_OP_SUPER_CALL,	/* R dst, R constructor, R new.target, R arguments (an array): the construction of super(...) for the constructor around an arrow function; this is not bound */
+	VM_OP_CHECK_UNBOUND,	/* R value: a ReferenceError unless the value is the empty value (a this that super() is about to bind) */
+	VM_OP_BIND_THIS,	/* R value: the frame's this (the empty value: none yet) */
 	VM_OP_NEW_PRIVATE_NAME,	/* R dst, C description: a class's new private name */
 	VM_OP_PRIVATE_GET,	/* R dst, R object, R private name */
 	VM_OP_PRIVATE_SET,	/* R object, R private name, R value */
@@ -372,6 +375,16 @@ struct vm_code {
 	uint32_t cache_multiplier;
 	/* The code's state of the just-in-time compilers (malloc'd, freed with the cell; NULL for none). */
 	struct vm_jit_code *jit;
+	/*
+	 * Of WebAssembly's code (VM_CODE_WASM).  The first raw_numbers registers
+	 * hold raw numbers, which no collection looks at; every register after
+	 * them always holds a value.  raw_shape is what a call of it takes and
+	 * gives (VM_RAW_SHAPE of vm/raw.h; VM_RAW_SHAPE_NONE for a stub, which
+	 * no call matches), raw_type the number of its function type.
+	 */
+	uint32_t raw_numbers;
+	uint32_t raw_type;
+	uint64_t raw_shape;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */
@@ -437,6 +450,12 @@ struct vm_code {
  * only values in its registers.
  */
 #define VM_CODE_RAW		0x2000U
+
+/*
+ * The code is WebAssembly's: its words are instructions of raw numbers
+ * (vm/raw.h).  Always with VM_CODE_RAW.
+ */
+#define VM_CODE_WASM		0x8000U
 
 /*
  * An environment: the variables of one function (or script) that the

@@ -55,6 +55,9 @@
 /* How many redraws in a row may find the drawing out of date before the terminal gives up. */
 #define RUN_STALE_LIMIT	8U
 
+/* How often the program of the question before closing is looked at again (ms). */
+#define RUN_CLOSE_CHECK_MS	500
+
 /* The most text the clipboard holds: every cell as four UTF-8 bytes, and a line break per row. */
 #define RUN_CLIPBOARD_MAX	(TERMINAL_MAX_COLUMNS * TERMINAL_MAX_ROWS * 4U + TERMINAL_MAX_ROWS)
 
@@ -118,6 +121,10 @@ struct run_state {
 	/* Nonzero while the last frame could not be shown because every window buffer was busy. */
 	int present_busy;
 
+	/* Whether the last round showed the question before closing, and when its program is looked at again (ms). */
+	int close_shown;
+	uint64_t close_check;
+
 	/* What failed last, the display's result of it, and why the run ended normally. */
 	const char *operation;
 	int result;
@@ -138,6 +145,13 @@ static struct terminal_display *run_display;
  * scroller, made with the window (without them fingers do nothing).
  */
 static struct terminal_touch run_touch;
+
+/* A long press's finger is still where it held, and the place and cell it held. */
+static int run_hold_still;
+static int32_t run_hold_x;
+static int32_t run_hold_y;
+static unsigned run_hold_column;
+static unsigned long run_hold_line;
 
 /* In how many milliseconds the fingers want the next round (-1: none). */
 static int run_touch_due = -1;
@@ -256,6 +270,19 @@ static int32_t run_pointer_x;
 static int32_t run_pointer_y;
 static int run_edge;
 static uint64_t run_edge_at;
+
+/*
+ * The cells followed through a change of the grid's size: the anchor, the
+ * last click, the two ends of the word or line held, and the first and
+ * last cells of the search's match.
+ */
+#define RUN_PLACE_ANCHOR	0U
+#define RUN_PLACE_CLICK		1U
+#define RUN_PLACE_UNIT_FROM	2U
+#define RUN_PLACE_UNIT_TO	3U
+#define RUN_PLACE_MATCH_FIRST	4U
+#define RUN_PLACE_MATCH_LAST	5U
+#define RUN_PLACES		6U
 
 /* How close in time a click makes a double or triple click, and how far a press moves before it drags, in milliseconds and pixels. */
 #define RUN_CLICK_MS		400U
@@ -393,6 +420,7 @@ static int run_loop(const struct terminal_run_options *options, struct run_state
 static int run_resize(const struct terminal_run_options *options, struct run_state *run);
 static int run_fallback_bundled(const char *fallback, const char *directory);
 static void run_grid(unsigned width, unsigned height, unsigned *columns, unsigned *rows);
+static void run_fit_tabs(const struct run_state *run);
 static void run_tell_size(const struct run_state *run, struct terminal_connection *connection);
 static int run_read_shell(struct terminal_connection *connection, struct terminal_screen *screen, unsigned ready);
 static int run_write_shell(struct terminal_connection *connection);
@@ -422,9 +450,11 @@ static void run_tabs_show(const struct terminal_run_options *options);
 static void run_title_copy(char *to, size_t size, const char *from);
 static void run_pointer(void);
 static void run_pointer_press(const struct terminal_pointer_event *event);
+static void run_pointer_hold(const struct terminal_pointer_event *event);
 static void run_primary_paste(void);
 static void run_pointer_motion(const struct terminal_pointer_event *event);
 static void run_pointer_release(const struct terminal_pointer_event *event);
+static void run_pointer_let_go(const struct terminal_pointer_event *event);
 static void run_tap_expire(uint64_t now);
 static void run_range_clear(void);
 static void run_select_word(unsigned column, unsigned long line);
@@ -475,6 +505,9 @@ static void run_view_copy(void);
 static void run_view_paste(void);
 static int run_confirm_tab_close(const struct terminal_run_options *options, struct run_state *run, unsigned index);
 static int run_confirm_window_close(const struct terminal_run_options *options, struct run_state *run);
+static int run_tab_busy(unsigned index);
+static void run_close_ask(struct run_state *run, unsigned index, int whole);
+static void run_close_follow(struct run_state *run, const unsigned *ready);
 
 /*
  * Runs the terminal: opens the font, the window, the display and the first
@@ -745,6 +778,7 @@ run_loop(
 	int wait;
 	int asked;
 	int moving;
+	int found;
 	int error;
 
 	/* One round per event: wait, read the shell, send the keys, redraw what changed. */
@@ -804,6 +838,10 @@ run_loop(
 		if ((run_window.picture_active || run_window.view_active) && run_screen->changed && run->present_busy && timeout > 16)
 			timeout = 16;
 
+		/* The question before closing goes away once its program ends, looked at every so often. */
+		if (run_window.close_open && timeout > RUN_CLOSE_CHECK_MS)
+			timeout = RUN_CLOSE_CHECK_MS;
+
 		/* A connection that still has something now (whatever events come) is not waited for. */
 		for (index = 0; index < run_tab_count; index++) {
 			connections[index] = run_tabs[index].connection;
@@ -845,6 +883,24 @@ run_loop(
 			if (run_confirm_window_close(options, run)) {
 				run->reason = "closed";
 				return 0;
+			}
+		}
+
+		/* The question before closing answered by Enter: the window, or the tab. */
+		if (run_window.close_answer) {
+			run_window.close_answer = 0;
+			run_window.close_open = 0;
+			if (run_window.close_whole) {
+				run->reason = "closed";
+				return 0;
+			}
+			found = run_tab_find(run_window.close_tab);
+			if (found >= 0) {
+				status = run_tab_close(options, run, (unsigned)found);
+				if (status != 0) {
+					run->reason = "tabs-closed";
+					return 0;
+				}
 			}
 		}
 
@@ -933,6 +989,9 @@ run_loop(
 		/* The search bar's text and steps find their matches. */
 		run_search(options);
 
+		/* The question before closing: gone with its program, and drawn when it comes or goes. */
+		run_close_follow(run, ready);
+
 		/* The wheel and Shift+Page Up or Down scroll the view, and a selection past the edge scrolls it. */
 		run_scroll();
 		run_edge_scroll(terminal_clock());
@@ -999,6 +1058,12 @@ run_loop(
 		run_menu_state(options, run, &state);
 		terminal_menu_refresh(&run_window, &state);
 		run_tabs_show(options);
+
+		/* The user's language changed: drawn again, the search bar and the question before closing in the new words. */
+		if (run_window.language_changed) {
+			run_window.language_changed = 0;
+			run_screen->changed = 1;
+		}
 
 		/* The input method's text being composed changed: drawn again at the cursor. */
 		if (run_window.preedit_changed) {
@@ -1098,7 +1163,6 @@ run_resize(
 	const struct terminal_run_options *options,
 	struct run_state *run)
 {
-	unsigned index;
 	int status;
 
 	/* The drawing at the new size. */
@@ -1111,10 +1175,7 @@ run_resize(
 	/* The grid that fits it, for every tab, told to each connection. */
 	terminal_display_size(run_display, &run->width, &run->height);
 	run_grid(run->width, run->height, &run->columns, &run->rows);
-	for (index = 0; index < run_tab_count; index++) {
-		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
-		run_tell_size(run, run_tabs[index].connection);
-	}
+	run_fit_tabs(run);
 
 	/* The active grid, or the settings' page, is drawn again. */
 	run_screen->changed = 1;
@@ -1148,6 +1209,98 @@ run_grid(
 		*columns = TERMINAL_MAX_COLUMNS;
 	if (*rows > TERMINAL_MAX_ROWS)
 		*rows = TERMINAL_MAX_ROWS;
+}
+
+/*
+ * Gives every tab's grid the window's new size and tells each connection.
+ * The long lines of a grid are laid out again, so the cells the pointer's
+ * selection and the search remember in the active tab's grid go with their
+ * characters; what the scrollback drops ends the selection or the match.
+ */
+static void
+run_fit_tabs(
+	const struct run_state *run)
+{
+	struct terminal_place places[RUN_PLACES];
+	struct terminal_place *first;
+	struct terminal_place *last;
+	unsigned cells;
+	unsigned index;
+
+	/* The cells followed: the anchor, the click, the unit's ends, the match's first and last cells. */
+	memset(places, 0, sizeof(places));
+	places[RUN_PLACE_ANCHOR].column = run_anchor_column;
+	places[RUN_PLACE_ANCHOR].line = run_anchor_line;
+	places[RUN_PLACE_CLICK].column = run_click_column;
+	places[RUN_PLACE_CLICK].line = run_click_line;
+	places[RUN_PLACE_UNIT_FROM].column = (unsigned)run_unit_from[0];
+	places[RUN_PLACE_UNIT_FROM].line = run_unit_from[1];
+	places[RUN_PLACE_UNIT_TO].column = (unsigned)run_unit_to[0];
+	places[RUN_PLACE_UNIT_TO].line = run_unit_to[1];
+	first = &places[RUN_PLACE_MATCH_FIRST];
+	last = &places[RUN_PLACE_MATCH_LAST];
+	if (run_window.search_found) {
+		first->column = run_window.search_column;
+		first->line = run_window.search_line;
+		last->column = run_window.search_column + run_window.search_cells - 1U;
+		last->line = run_window.search_line;
+	}
+
+	/* Every tab's grid; the places go with the active one's. */
+	for (index = 0U; index < run_tab_count; index++) {
+		if (run_tabs[index].screen == run_screen) {
+			terminal_screen_resize_places(run_screen, run->columns, run->rows, places, RUN_PLACES);
+		} else {
+			terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
+		}
+
+		/* The connection is told after its grid is laid out. */
+		run_tell_size(run, run_tabs[index].connection);
+	}
+
+	/* The places as they came back; what is gone ends the selection or the match. */
+	run_anchor_column = places[RUN_PLACE_ANCHOR].column;
+	run_anchor_line = places[RUN_PLACE_ANCHOR].line;
+	run_click_column = places[RUN_PLACE_CLICK].column;
+	run_click_line = places[RUN_PLACE_CLICK].line;
+	run_unit_from[0] = places[RUN_PLACE_UNIT_FROM].column;
+	run_unit_from[1] = places[RUN_PLACE_UNIT_FROM].line;
+	run_unit_to[0] = places[RUN_PLACE_UNIT_TO].column;
+	run_unit_to[1] = places[RUN_PLACE_UNIT_TO].line;
+
+	/* Without the anchor or the click the next press is a first one. */
+	if (places[RUN_PLACE_ANCHOR].gone || places[RUN_PLACE_CLICK].gone) {
+		run_selecting = 0;
+		run_clicks = 0U;
+		run_unit = 1U;
+	}
+
+	/* Without a range there is nothing to drag out. */
+	if (!run_screen->range) {
+		run_drag_armed = 0;
+		run_tap_second = 0;
+		run_tap_clear_at = 0U;
+	}
+
+	/* No match to move. */
+	if (!run_window.search_found)
+		return;
+
+	/* The match's first cell is no longer kept: there is no match. */
+	if (first->gone) {
+		run_window.search_found = 0;
+		return;
+	}
+
+	/* A match the new width folds in two keeps the cells on its first row. */
+	if (last->line == first->line) {
+		cells = last->column - first->column + 1U;
+	} else {
+		cells = run_screen->columns - first->column;
+	}
+	run_window.search_column = first->column;
+	run_window.search_line = first->line;
+	run_window.search_cells = cells;
 }
 
 /*
@@ -1364,7 +1517,7 @@ run_text_surrounding(
 	/* Nothing to take back on a picture's or view's tab, or while the search bar takes the text. */
 	text = NULL;
 	length = 0U;
-	if (!run_window.picture_active && !run_window.view_active && !run_window.search_open && run_window.last_commit[0] != '\0') {
+	if (!run_window.picture_active && !run_window.view_active && !run_window.search_open && !run_window.close_open && run_window.last_commit[0] != '\0') {
 		text = run_window.last_commit;
 		length = strlen(text);
 	}
@@ -1790,7 +1943,6 @@ run_zoom(
 	struct run_state *run,
 	unsigned pixels)
 {
-	unsigned index;
 	int error;
 
 	/* The size stays within the bounds. */
@@ -1825,10 +1977,7 @@ run_zoom(
 
 	/* The grid that fits the window at the new size, for every tab, told to each shell. */
 	run_grid(run->width, run->height, &run->columns, &run->rows);
-	for (index = 0; index < run_tab_count; index++) {
-		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
-		run_tell_size(run, run_tabs[index].connection);
-	}
+	run_fit_tabs(run);
 
 	/* The active grid is drawn again. */
 	run_screen->changed = 1;
@@ -1853,7 +2002,6 @@ run_rescale(
 {
 	unsigned previous;
 	unsigned scale;
-	unsigned index;
 	int error;
 
 	/* The scale told (none is the base one); an unchanged one does nothing. */
@@ -1886,10 +2034,7 @@ run_rescale(
 
 	/* The grid that fits the window at the new cell, for every tab, told to each shell. */
 	run_grid(run->width, run->height, &run->columns, &run->rows);
-	for (index = 0; index < run_tab_count; index++) {
-		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
-		run_tell_size(run, run_tabs[index].connection);
-	}
+	run_fit_tabs(run);
 
 	/* The active grid, or the settings' page, is drawn again. */
 	run_screen->changed = 1;
@@ -2001,15 +2146,20 @@ static void
 run_find(
 	int step)
 {
+	/* The question before closing gives way to the search. */
+	run_window.close_open = 0;
+
 	/* The bar opens, showing the text looked for last; the main loop finds it again. */
 	if (step == 0 || run_window.search_length == 0U) {
 		run_window.search_open = 1;
+		run_window.search_kept = 1;
 		run_window.search_edited = 1;
 		return;
 	}
 
 	/* The step, taken with the bar open. */
 	run_window.search_open = 1;
+	run_window.search_kept = 0;
 	run_window.search_step = step;
 }
 
@@ -2401,6 +2551,10 @@ run_tab_switch(
 	/* The last commit was typed in the tab before, so no deletion takes it back in this one. */
 	run_window.last_commit[0] = '\0';
 
+	/* Moving to another tab takes the question before closing away (the tab closes only if asked again). */
+	if (run_window.close_open && run_window.close_tab != run_tabs[index].id)
+		run_window.close_open = 0;
+
 	/* The keys not yet sent belonged to the tab before; its grid is drawn, without the other tab's search. */
 	run_window.input_length = 0;
 	run_window.search_open = 0;
@@ -2570,8 +2724,8 @@ run_tabs_show(
 		return;
 	terminal_tabs_show(&run_window, views, run_tab_count, run_tabs[run_active].id);
 
-	/* The window's title: the active tab's, or the application's name; only a change is sent. */
-	title = options->title;
+	/* The window's title: the active tab's, or the application's name in the user's language; only a change is sent. */
+	title = kl_tr(options->title);
 	if (run_tabs[run_active].screen->title[0] != '\0')
 		title = run_tabs[run_active].screen->title;
 	same = strcmp(title, run_window_title);
@@ -2693,8 +2847,12 @@ run_pointer(void)
 			run_primary_paste();
 		else if (event->kind == TERMINAL_POINTER_PRESS)
 			run_pointer_press(event);
+		else if (event->kind == TERMINAL_POINTER_HOLD)
+			run_pointer_hold(event);
 		else if (event->kind == TERMINAL_POINTER_MOTION)
 			run_pointer_motion(event);
+		else if (event->kind == TERMINAL_POINTER_LET_GO)
+			run_pointer_let_go(event);
 		else
 			run_pointer_release(event);
 	}
@@ -2829,6 +2987,20 @@ run_pointer_press(
 		run_selected_log("word");
 	else
 		run_selected_log("line");
+}
+
+/*
+ * The second press of a finger's long press: a double click held.  The click
+ * before it came at one time, as a touch pad's tap does, but no tap-and-drag is
+ * meant: the drag after it grows by whole words.
+ */
+static void
+run_pointer_hold(
+	const struct terminal_pointer_event *event)
+{
+	/* The word under the finger, and its first move decides nothing. */
+	run_pointer_press(event);
+	run_tap_drag = 0;
 }
 
 /*
@@ -3154,6 +3326,27 @@ run_pointer_release(
 		run_selected_log("drag");
 }
 
+/*
+ * The held button is given up without its release's click: a selection
+ * being made ends where it is, and a press waiting to drag the range leaves
+ * the range as it is.
+ */
+static void
+run_pointer_let_go(
+	const struct terminal_pointer_event *event)
+{
+	/* A press waiting on the range: nothing is dragged and nothing cleared. */
+	if (run_drag_armed) {
+		run_drag_armed = 0;
+		run_tap_second = 0;
+		return;
+	}
+
+	/* A selection being made ends as its release ends it. */
+	if (run_selecting)
+		run_pointer_release(event);
+}
+
 /* Clears the range a tap on it left waiting, once no tap-and-drag came in time. */
 static void
 run_tap_expire(
@@ -3371,7 +3564,8 @@ run_view_log(
  * pointer's presses, releases and motions they made for run_pointer.  A
  * long press's hold is a press held on the selection (which a
  * drag then takes out), elsewhere a double click held (the word under the
- * finger, grown by words).
+ * finger, grown by words); a finger lifted from a hold without having moved
+ * opens the context menu.
  */
 static void
 run_touch_round(void)
@@ -3388,12 +3582,18 @@ run_touch_round(void)
 	int moved;
 	int taken;
 	int inside;
+	int cancelled;
 
-	/* The screen's view, and the fingers' events. */
+	/* The screen's view, and the fingers' events (whether one is a cancel: what it ends opens no menu). */
+	run_touch.scale = run_window.scale;
 	terminal_touch_layout(&run_touch, run_screen, run_font.cell_height, run_screen->history_count,
 			      run_screen->rows * run_font.cell_height, run_screen->view, run_screen->view_offset);
-	for (index = 0U; index < run_window.touch_count; index++)
+	cancelled = 0;
+	for (index = 0U; index < run_window.touch_count; index++) {
+		if (run_window.touches[index].type == TERMINAL_TOUCH_CANCEL)
+			cancelled = 1;
 		terminal_touch_event(&run_touch, &run_window.touches[index]);
+	}
 	run_window.touch_count = 0U;
 
 	/* Time moves on for them; a new view is shown. */
@@ -3420,13 +3620,45 @@ run_touch_round(void)
 			kinds[0] = TERMINAL_POINTER_PRESS;
 			if (!inside) {
 				kinds[1] = TERMINAL_POINTER_RELEASE;
-				kinds[2] = TERMINAL_POINTER_PRESS;
+				kinds[2] = TERMINAL_POINTER_HOLD;
 				kind_count = 3U;
 			}
+
+			/* A lift that has not moved from here opens the context menu. */
+			run_hold_still = 1;
+			run_hold_x = made.x;
+			run_hold_y = made.y;
+			run_hold_column = column;
+			run_hold_line = line;
 
 			/* Records which held selection supplied the pointer press. */
 			printf("ZTERM TOUCH hold on-selection=%d\n", inside);
 			fflush(stdout);
+		}
+
+		/* A tap's press is no hold: its release is its own. */
+		if (made.kind == TERMINAL_TOUCH_PRESS)
+			run_hold_still = 0;
+
+		/* A finger that left the held cell, or went far enough to drag, is not still. */
+		run_cell(made.x, made.y, &column, &line);
+		if (column != run_hold_column ||
+		    line != run_hold_line ||
+		    made.x - run_hold_x >= RUN_DRAG_DISTANCE ||
+		    run_hold_x - made.x >= RUN_DRAG_DISTANCE ||
+		    made.y - run_hold_y >= RUN_DRAG_DISTANCE ||
+		    run_hold_y - made.y >= RUN_DRAG_DISTANCE)
+			run_hold_still = 0;
+
+		/*
+		 * The still finger's lift opens the context menu, and what is
+		 * selected stays (a cancelled finger opens none).
+		 */
+		if (made.kind == TERMINAL_TOUCH_RELEASE && run_hold_still) {
+			run_hold_still = 0;
+			kinds[0] = TERMINAL_POINTER_LET_GO;
+			if (!cancelled)
+				terminal_menu_context(&run_window, made.x, made.y);
 		}
 
 		/* Each, queued (a full queue drops it). */
@@ -4614,8 +4846,10 @@ run_view_paste(void)
 
 /*
  * Asks a tab's view and the program whether a user-initiated close of the
- * tab may proceed; switches to the tab and returns 0 when it keeps the tab
- * open, or returns 1 to allow closing.
+ * tab may proceed, and, for a shell with a program running, the user: the
+ * question's bar is then shown, and asking again while it is shown is the
+ * answer.  Switches to the tab and returns 0 when it keeps the tab open, or
+ * returns 1 to allow closing.
  */
 static int
 run_confirm_tab_close(
@@ -4625,11 +4859,18 @@ run_confirm_tab_close(
 {
 	struct run_tab *tab;
 	int allow;
+	int busy;
 
 	/* Only a tab that is there. */
 	if (index >= run_tab_count)
 		return 1;
 	tab = &run_tabs[index];
+
+	/* Asked again while the question is shown for this tab. */
+	if (run_window.close_open && !run_window.close_whole && run_window.close_tab == tab->id) {
+		run_window.close_open = 0;
+		return 1;
+	}
 
 	/* A view tab's own confirmation. */
 	if (tab->view != NULL && tab->view->confirm_close != NULL) {
@@ -4647,13 +4888,22 @@ run_confirm_tab_close(
 			return 0;
 	}
 
+	/* A program running in the shell: asked first. */
+	busy = run_tab_busy(index);
+	if (busy) {
+		run_close_ask(run, index, 0);
+		return 0;
+	}
+
 	/* Allowed. */
 	return 1;
 }
 
 /*
  * Asks every open view tab and the program whether closing the window may
- * proceed; switches to the blocking tab and returns 0 when one keeps the
+ * proceed, and the user when a program runs in a shell (the question's bar
+ * on that tab, the active one first; asking again while it is shown is the
+ * answer).  Switches to the blocking tab and returns 0 when one keeps the
  * window open, or returns 1 to allow closing.
  */
 static int
@@ -4663,6 +4913,13 @@ run_confirm_window_close(
 {
 	unsigned index;
 	int allow;
+	int busy;
+
+	/* Asked again while the question is shown for the window. */
+	if (run_window.close_open && run_window.close_whole) {
+		run_window.close_open = 0;
+		return 1;
+	}
 
 	/* Each open view tab. */
 	for (index = 0U; index < run_tab_count; index++) {
@@ -4682,6 +4939,111 @@ run_confirm_window_close(
 			return 0;
 	}
 
+	/* A program running in a shell: asked first, on the active tab when it is one. */
+	busy = run_tab_busy(run_active);
+	if (busy) {
+		run_close_ask(run, run_active, 1);
+		return 0;
+	}
+	for (index = 0U; index < run_tab_count; index++) {
+		busy = run_tab_busy(index);
+		if (busy) {
+			run_close_ask(run, index, 1);
+			return 0;
+		}
+	}
+
 	/* Allowed. */
 	return 1;
+}
+
+/* Whether a shell's tab has a program running (one whose connection cannot tell has none). */
+static int
+run_tab_busy(
+	unsigned index)
+{
+	const struct run_tab *tab;
+	unsigned mode;
+	int error;
+
+	/* Only a grid's tab: the settings', a picture's and a view's ask their own way, or not at all. */
+	if (index >= run_tab_count)
+		return 0;
+	tab = &run_tabs[index];
+	if (tab->settings || tab->picture != NULL || tab->view != NULL)
+		return 0;
+	if (tab->connection == NULL || tab->connection->ops->mode == NULL)
+		return 0;
+
+	/* The connection's modes. */
+	mode = 0U;
+	error = tab->connection->ops->mode(tab->connection, &mode);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: busy or not. */
+	return (mode & TERMINAL_MODE_BUSY) != 0U;
+}
+
+/* Shows the question before closing on a tab (in place of the search bar), for the tab or the whole window. */
+static void
+run_close_ask(
+	struct run_state *run,
+	unsigned index,
+	int whole)
+{
+	/* The tab the question is about is shown. */
+	run_tab_switch(run, index);
+	run_window.search_open = 0;
+	run_window.search_found = 0;
+
+	/* The question, looked at again in a while. */
+	run_window.close_open = 1;
+	run_window.close_answer = 0;
+	run_window.close_whole = whole;
+	run_window.close_tab = run_tabs[index].id;
+	run->close_check = terminal_clock() + RUN_CLOSE_CHECK_MS;
+	run_screen->changed = 1;
+	printf("ZTERM CLOSE ask id=%u whole=%d\n", run_tabs[index].id, whole);
+	fflush(stdout);
+}
+
+/*
+ * Takes the question before closing away once its tab's program ended (when
+ * the tab told something, and every half second), and draws the grid again
+ * when the question came or went.
+ */
+static void
+run_close_follow(
+	struct run_state *run,
+	const unsigned *ready)
+{
+	uint64_t now;
+	int found;
+	int busy;
+	int due;
+
+	/* The program looked at again when the tab wrote or ended, or its time came. */
+	if (run_window.close_open) {
+		now = terminal_clock();
+		found = run_tab_find(run_window.close_tab);
+		due = now >= run->close_check;
+		if (found >= 0 && (unsigned)found < TERMINAL_TABS && (ready[found] & (TERMINAL_READY_OUTPUT | TERMINAL_READY_EXIT)) != 0U)
+			due = 1;
+		if (due) {
+			run->close_check = now + RUN_CLOSE_CHECK_MS;
+			busy = 0;
+			if (found >= 0)
+				busy = run_tab_busy((unsigned)found);
+			if (!busy)
+				run_window.close_open = 0;
+		}
+	}
+
+	/* The bar came or went: the grid is drawn again. */
+	if (run_window.close_open != run->close_shown) {
+		run->close_shown = run_window.close_open;
+		if (run_screen != NULL)
+			run_screen->changed = 1;
+	}
 }

@@ -17,10 +17,14 @@
  * the draws (draw.c) translate into Vulkan; see gles.h.
  */
 
+#define GL_GLEXT_PROTOTYPES	1
+
 #include "gles.h"
+#include "glsl/glsl.h"
 
 #include "include/kern/os-name.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,36 +34,70 @@
  * The extensions this library offers (glGetString's list;
  * gles_extension_names has the same names one by one): every device's,
  * then GL_EXT_color_buffer_float on a device that draws into a float
- * format (gles_state's color_buffer_float).
+ * format (gles_state's color_buffer_float), then the two of memory another
+ * device shares on one that imports it (zegl_display's external), then
+ * OpenGL ES's (not libGL's) compile of a web page's shader.
  */
 #define GLES_EXTENSIONS_EVERY \
 	"GL_OES_element_index_uint GL_OES_texture_npot GL_EXT_texture_format_BGRA8888 GL_EXT_blend_minmax"
 #define GLES_EXTENSIONS_FLOAT	GLES_EXTENSIONS_EVERY " GL_EXT_color_buffer_float"
+#define GLES_EXTENSIONS_MEMORY	" GL_EXT_memory_object GL_EXT_memory_object_fd"
+#define GLES_EXTENSIONS_WEB	" GL_ZEDBSD_web_shader"
+
+/* Where the names that depend on the device are in gles_extension_names. */
+#define GLES_EXTENSION_FLOAT	4U
+#define GLES_EXTENSION_MEMORY	5U
+#define GLES_EXTENSION_WEB	7U
 
 /* The largest uniform block a program may read, in bytes (OpenGL ES 3's minimum). */
 #define GLES_UNIFORM_BLOCK_SIZE	16384
 
 /*
  * The extensions this library offers, one name each, for glGetStringi.
- * They are the names of GLES_EXTENSIONS_FLOAT in the same order, and
- * never change; a device without float targets has all but the last.
+ * They are the names of GLES_EXTENSIONS_FLOAT, GLES_EXTENSIONS_MEMORY then
+ * GLES_EXTENSIONS_WEB in the same order, and never change; a context has
+ * those it offers, in that order.
  */
 static const char *const gles_extension_names[] = {
 	"GL_OES_element_index_uint",
 	"GL_OES_texture_npot",
 	"GL_EXT_texture_format_BGRA8888",
 	"GL_EXT_blend_minmax",
-	"GL_EXT_color_buffer_float"
+	"GL_EXT_color_buffer_float",
+	"GL_EXT_memory_object",
+	"GL_EXT_memory_object_fd",
+	"GL_ZEDBSD_web_shader"
+};
+
+/* glGetString's list of a device: [draws into float formats][imports shared memory][OpenGL ES's]. */
+static const char *const gles_extension_strings[2][2][2] = {
+	{
+		{ GLES_EXTENSIONS_EVERY, GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_WEB },
+		{ GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_MEMORY, GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_MEMORY GLES_EXTENSIONS_WEB }
+	},
+	{
+		{ GLES_EXTENSIONS_FLOAT, GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_WEB },
+		{ GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_MEMORY, GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_MEMORY GLES_EXTENSIONS_WEB }
+	}
 };
 
 /* The fixed-function layer, NULL without one (libGL sets it before its first context). */
 const struct gles_fixed_hooks *gles_fixed;
 
-/* The failures already reported (by the text naming them), so each is said once. */
+/*
+ * The failures already reported (by the text naming them), so each is said
+ * once; gles_reported_lock guards it, for the contexts of several threads
+ * report into it.
+ */
 static const char *gles_reported[16];
+static pthread_mutex_t gles_reported_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static int gles_report_first(const char *what);
+static void gles_timing_read(void);
 static void gles_frame_done(struct zegl_context *context, int finished);
 static void gles_frame_closing(struct zegl_context *context);
+static void gles_surface_leaving(struct zegl_context *context, int changes_surface);
+static void gles_surface_hand_on(struct zegl_context *context, struct gles_state *state, int wait);
 static void gles_release(struct zegl_context *context);
 static int gles_capability(struct gles_state *state, GLenum cap, int **flag);
 static unsigned gles_integers(struct zegl_context *context, struct gles_state *state, GLenum pname, GLint *values);
@@ -76,6 +114,8 @@ static void gles_blend_functions_split(struct gles_state *state);
 static int gles_version_three(struct zegl_context *context);
 static int gles_color_buffer_float(struct gles_state *state);
 static unsigned gles_extension_count(const struct gles_state *state);
+static int gles_extension_offered(const struct gles_state *state, unsigned index);
+static const char *gles_extension_string(const struct gles_state *state);
 static int gles_compute_offered(struct zegl_context *context, const VkPhysicalDeviceLimits *limits);
 static int gles_es31_minimums(struct gles_state *state);
 static unsigned gles_desktop_integers(struct gles_state *state, GLenum pname, GLint *values);
@@ -227,6 +267,7 @@ gles_state(
 	context->gles.frame_done = gles_frame_done;
 	context->gles.release = gles_release;
 	context->gles.frame_closing = gles_frame_closing;
+	context->gles.surface_leaving = gles_surface_leaving;
 	return state;
 }
 
@@ -257,29 +298,26 @@ gles_report(
 	const char *what,
 	int code)
 {
-	unsigned index;
+	int first;
 
 	/* Each kind once. */
-	for (index = 0U; index < sizeof(gles_reported) / sizeof(gles_reported[0]); index++) {
-		if (gles_reported[index] == what)
-			return;
-		if (gles_reported[index] == NULL)
-			break;
-	}
+	(void)pthread_mutex_lock(&gles_reported_lock);
 
-	/* Remembered while there is room. */
-	if (index < sizeof(gles_reported) / sizeof(gles_reported[0]))
-		gles_reported[index] = what;
+	first = gles_report_first(what);
+
+	(void)pthread_mutex_unlock(&gles_reported_lock);
 
 	/* The line. */
-	fprintf(stderr, "GLES: %s failed (%d)\n", what, code);
+	if (first)
+		fprintf(stderr, "GLES: %s failed (%d)\n", what, code);
 }
 
 /*
- * Whether the calls of a compute run are timed (ZEDBSD_GLES_COMPUTE_TRACE=2,
- * ws101-p016): -1 until the environment is read.
+ * Whether the calls of a compute run are timed (ZEDBSD_GLES_COMPUTE_TRACE=2),
+ * read once (gles_timing_once) and never changed after.
  */
-static int gles_timing = -1;
+static pthread_once_t gles_timing_once = PTHREAD_ONCE_INIT;
+static int gles_timing;
 
 /*
  * Starts timing a step: the time in microseconds when steps are timed,
@@ -288,20 +326,10 @@ static int gles_timing = -1;
 uint64_t
 gles_time_begin(void)
 {
-	const char *setting;
 	struct timespec now;
-	int level;
 
-	/* The environment, read once: level 2 or more times the steps. */
-	if (gles_timing < 0) {
-		setting = getenv("ZEDBSD_GLES_COMPUTE_TRACE");
-		level = 0;
-		if (setting != NULL)
-			level = atoi(setting);
-		gles_timing = 0;
-		if (level >= 2)
-			gles_timing = 1;
-	}
+	/* The environment, read once. */
+	(void)pthread_once(&gles_timing_once, gles_timing_read);
 
 	/* Nothing timed. */
 	if (!gles_timing)
@@ -415,7 +443,9 @@ gles_names_remove(
 }
 
 /*
- * Sets the colour glClear clears the colour buffer to (each channel clamped to [0, 1]).
+ * Sets the colour glClear clears the colour buffers to, kept as it is: a
+ * float buffer takes values outside [0, 1], and glClear clamps them for a
+ * normalized one.
  */
 GL_APICALL void GL_APIENTRY
 glClearColor(
@@ -425,26 +455,17 @@ glClearColor(
 	GLfloat alpha)
 {
 	struct zegl_context *context;
-	GLfloat channels[4];
-	unsigned index;
 
 	/* Without a current context the call does nothing. */
 	context = gles_context();
 	if (context == NULL)
 		return;
 
-	/* Each channel, clamped. */
-	channels[0] = red;
-	channels[1] = green;
-	channels[2] = blue;
-	channels[3] = alpha;
-	for (index = 0U; index < 4U; index++) {
-		if (channels[index] < 0.0f)
-			channels[index] = 0.0f;
-		if (channels[index] > 1.0f)
-			channels[index] = 1.0f;
-		context->gles.clear_color[index] = channels[index];
-	}
+	/* Each channel. */
+	context->gles.clear_color[0] = red;
+	context->gles.clear_color[1] = green;
+	context->gles.clear_color[2] = blue;
+	context->gles.clear_color[3] = alpha;
 }
 
 /*
@@ -1421,7 +1442,9 @@ glPolygonOffset(
 }
 
 /*
- * Sets the sample coverage (kept; surfaces have one sample).
+ * Sets the sample coverage: the share, clamped to [0, 1], of a
+ * multisampled buffer's samples that a draw writes with
+ * GL_SAMPLE_COVERAGE on, or with invert the samples it leaves.
  */
 GL_APICALL void GL_APIENTRY
 glSampleCoverage(
@@ -1430,10 +1453,16 @@ glSampleCoverage(
 {
 	struct gles_state *state;
 
-	/* Kept for glGet. */
+	/* A context's state. */
 	state = gles_state(gles_context());
 	if (state == NULL)
 		return;
+
+	/* The share, clamped. */
+	if (!(value > 0.0f))
+		value = 0.0f;
+	if (value > 1.0f)
+		value = 1.0f;
 	state->sample_coverage_value = value;
 	state->sample_coverage_invert = invert;
 }
@@ -1723,6 +1752,7 @@ glGetString(
 	struct zegl_context *context;
 	struct gles_state *state;
 	const GLubyte *layer;
+	const char *extensions;
 	int three;
 	int compute;
 
@@ -1766,9 +1796,8 @@ glGetString(
 			return (const GLubyte *)"OpenGL ES GLSL ES 3.00";
 		return (const GLubyte *)"OpenGL ES GLSL ES 1.00";
 	case GL_EXTENSIONS:
-		if (state != NULL && state->color_buffer_float)
-			return (const GLubyte *)GLES_EXTENSIONS_FLOAT;
-		return (const GLubyte *)GLES_EXTENSIONS_EVERY;
+		extensions = gles_extension_string(state);
+		return (const GLubyte *)extensions;
 	default:
 		break;
 	}
@@ -1790,6 +1819,9 @@ glGetStringi(
 	struct gles_state *state;
 	const char *extension;
 	unsigned names;
+	unsigned entry;
+	unsigned listed;
+	int offered;
 	int count;
 
 	/* Without a current context there are no strings. */
@@ -1828,8 +1860,19 @@ glGetStringi(
 		return NULL;
 	}
 
+	/* The one at the index among those the device offers. */
+	listed = 0U;
+	for (entry = 0U; entry < sizeof(gles_extension_names) / sizeof(gles_extension_names[0]); entry++) {
+		offered = gles_extension_offered(state, entry);
+		if (!offered)
+			continue;
+		if (listed == index)
+			break;
+		listed++;
+	}
+
 	/* Succeeded: the name. */
-	return (const GLubyte *)gles_extension_names[index];
+	return (const GLubyte *)gles_extension_names[entry];
 }
 
 /*
@@ -1853,32 +1896,87 @@ glGetError(void)
 }
 
 /*
- * Sends the recorded commands on: eglSwapBuffers sends each frame, so there is nothing to send.
+ * Tells whether the context was lost: GL_UNKNOWN_CONTEXT_RESET_EXT once
+ * its display's device was (a submission failed or never ended),
+ * GL_NO_ERROR otherwise (GL_EXT_robustness's call; the extension is not
+ * named, for the rest of it is not there).
+ */
+GL_APICALL GLenum GL_APIENTRY
+glGetGraphicsResetStatusEXT(void)
+{
+	struct zegl_context *context;
+
+	/* Without a context nothing was lost. */
+	context = zegl_current_context();
+	if (context == NULL)
+		return GL_NO_ERROR;
+
+	/* A lost device resets the context. */
+	if (context->display->lost)
+		return GL_UNKNOWN_CONTEXT_RESET_EXT;
+
+	/* Succeeded: the context works. */
+	return GL_NO_ERROR;
+}
+
+/*
+ * Sends the recorded commands on: eglSwapBuffers sends each frame, so
+ * there is nothing to send unless they draw into a memory object's image,
+ * which another device reads once they are done (as glFinish).  A surface
+ * of unwaited swaps (EGL_UNWAITED_SWAP_ZEDBSD) submits what is recorded
+ * without waiting, a memory object's image too.
  */
 GL_APICALL void GL_APIENTRY
 glFlush(void)
 {
-	/* Nothing is waiting. */
-	return;
+	struct zegl_context *context;
+	struct gles_state *state;
+	struct zegl_surface *surface;
+
+	/* Without a context or its state nothing was recorded. */
+	context = zegl_current_context();
+	if (context == NULL || context->gles.state == NULL)
+		return;
+	state = context->gles.state;
+
+	/* A surface of unwaited swaps submits what is recorded and goes on. */
+	surface = context->draw;
+	if (surface != NULL && surface->unwaited) {
+		if (surface->frame_open && surface->recorded)
+			(void)gles_frame_cut(context, state, 0);
+		return;
+	}
+
+	/* The recording that writes another device's image is submitted and waited for. */
+	if (state->external_written == state->frame && surface != NULL && surface->frame_open)
+		(void)gles_frame_wait(context, state, state->frame);
 }
 
 /*
- * Waits for the recorded commands: nothing becomes visible before
- * eglSwapBuffers or glReadPixels, which wait themselves.
+ * Submits the commands being recorded and waits for them and for the frames
+ * still running, so that another user of the images drawn into sees them.
  */
 GL_APICALL void GL_APIENTRY
 glFinish(void)
 {
 	struct zegl_context *context;
 	struct gles_state *state;
+	struct zegl_surface *surface;
 
 	/* Without a context or its state nothing was submitted. */
 	context = zegl_current_context();
 	if (context == NULL || context->gles.state == NULL)
 		return;
-
-	/* The frames a window presented may still run (ws068-p009): they are waited for. */
 	state = context->gles.state;
+
+	/* The frame being recorded is submitted and waited for, with the frames before it. */
+	surface = context->draw;
+	if (surface != NULL && surface->frame_open) {
+		(void)gles_frame_wait(context, state, state->frame);
+		return;
+	}
+
+	/* Nothing is recorded: the frames a window presented may still run. */
 	(void)gles_frame_retire(context, state);
 }
 
@@ -1915,6 +2013,98 @@ gles_frame_done(
 		state->flight = context->draw;
 }
 
+/*
+ * Hands on what the draw surface's frame holds when eglMakeCurrent leaves
+ * the context or the surface: the changes of textures are copied into their
+ * images in this frame, and a surface left is submitted when it is an
+ * unwaited one with anything recorded (which runs ahead of the next one's
+ * without a wait), or when it holds copies not submitted (waited for), so
+ * that what another surface records later runs after them.
+ */
+static void
+gles_surface_leaving(
+	struct zegl_context *context,
+	int changes_surface)
+{
+	struct gles_state *state;
+	struct zegl_surface *surface;
+
+	/* A state and a surface on a device that works. */
+	state = context->gles.state;
+	surface = context->draw;
+	if (state == NULL || surface == NULL || surface->display->lost)
+		return;
+
+	/* The changes not copied yet go into the open frame; without one they are copied at their next use. */
+	if (surface->frame_open && state->updated != NULL)
+		gles_textures_update(state);
+
+	/* Only a surface left, with a frame open. */
+	if (!changes_surface || !surface->frame_open)
+		return;
+
+	/* An unwaited surface's recording is left to run. */
+	if (surface->unwaited) {
+		if (surface->recorded)
+			gles_surface_hand_on(context, state, 0);
+		return;
+	}
+
+	/* Another one's only when it holds copies, which what comes later must run after. */
+	if (surface->copies)
+		gles_surface_hand_on(context, state, 1);
+}
+
+/*
+ * Submits what the frame of a surface being left recorded, waiting for it
+ * or not, without counting GLES's frame done: another surface of the
+ * context may hold a recording not submitted yet, which reads what a frame
+ * done would free or reuse.
+ */
+static void
+gles_surface_hand_on(
+	struct zegl_context *context,
+	struct gles_state *state,
+	int wait)
+{
+	struct zegl_surface *surface;
+	EGLint error;
+
+	/* flight names one surface: a submission left running on another is waited for before this one is left running. */
+	surface = context->draw;
+	error = EGL_SUCCESS;
+	if (!wait && state->flight != NULL && state->flight != surface)
+		error = zegl_retire(state->display);
+	if (error != EGL_SUCCESS) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return;
+	}
+
+	/* The passes end, and the memory objects' images the recording took go back outside with it. */
+	gles_queries_suspend(state);
+	gles_target_close(state);
+	zegl_frame_leave_pass(surface);
+	gles_memory_release(state);
+
+	/* What was recorded is submitted, waited for or not. */
+	surface->recorded = 1;
+	if (wait) {
+		error = zegl_frame_flush(surface);
+	} else {
+		error = zegl_frame_submit(surface);
+	}
+	if (error != EGL_SUCCESS) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return;
+	}
+
+	/* One left running is the one in flight. */
+	if (!wait) {
+		state->flight = surface;
+		state->flushed_frame = state->frame;
+	}
+}
+
 /* Ends a framebuffer object's render pass left open in the frame, before libEGL submits the frame or the context stops being current. */
 static void
 gles_frame_closing(
@@ -1930,6 +2120,9 @@ gles_frame_closing(
 	/* An occlusion query's segment, and the pass, if one is open. */
 	gles_queries_suspend(state);
 	gles_target_close(state);
+
+	/* The memory objects' images the recording took go back outside with it. */
+	gles_memory_release(state);
 }
 
 /* Frees a context's libGLESv2 state and every object and Vulkan object in it. */
@@ -1954,9 +2147,22 @@ gles_release(
 		return;
 	(void)vkDeviceWaitIdle(state->device);
 
+	/* What is being recorded is dropped with the context: no image is handed back into it. */
+	state->acquired_textures = NULL;
+
 	/* The fixed-function layer's state (its programs are among the objects freed below). */
 	if (gles_fixed != NULL)
 		gles_fixed->release(state);
+
+	/* The programs the library's masked clears made, before their pipelines go. */
+	for (kind = 0U; kind < GLES_CLEAR_KINDS; kind++) {
+		for (name = 0U; name < GLES_COLOR_ATTACHMENTS; name++) {
+			program = state->clear_programs[kind][name];
+			if (program != NULL)
+				gles_program_release(state, program);
+			state->clear_programs[kind][name] = NULL;
+		}
+	}
 
 	/* The program pipeline objects, the programs, then the shaders left. */
 	state->program = NULL;
@@ -2034,6 +2240,9 @@ gles_release(
 	/* The framebuffer objects and renderbuffers, and the vertex array objects. */
 	gles_framebuffers_release(state);
 	gles_vertex_arrays_release(state);
+
+	/* The memory objects, after the textures of their images. */
+	gles_memory_objects_release(state);
 
 	/* The garbage, which the frees above added to, and the spare device copies it left (ws101-p017); nothing runs. */
 	state->done = state->frame;
@@ -2241,10 +2450,10 @@ gles_integers(
 		return 1U;
 	case GL_MAX_VERTEX_UNIFORM_VECTORS:
 	case GL_MAX_FRAGMENT_UNIFORM_VECTORS:
-		values[0] = 256;
+		values[0] = (GLint)GLSL_MAX_UNIFORM_VECTORS;
 		return 1U;
 	case GL_MAX_VARYING_VECTORS:
-		values[0] = 15;
+		values[0] = (GLint)GLSL_MAX_VARYING_VECTORS;
 		return 1U;
 	case GL_ARRAY_BUFFER_BINDING:
 		values[0] = 0;
@@ -2594,6 +2803,11 @@ gles_integers_es3(
 	case GL_NUM_EXTENSIONS:
 		values[0] = (GLint)gles_extension_count(state);
 		return 1U;
+	case GL_NUM_DEVICE_UUIDS_EXT:
+		if (!state->display->external)
+			break;
+		values[0] = 1;
+		return 1U;
 	default:
 		break;
 	}
@@ -2866,18 +3080,75 @@ gles_color_buffer_float(
 	return 0;
 }
 
-/* Returns how many of gles_extension_names a context's device has: all, or all but GL_EXT_color_buffer_float. */
+/* Returns how many of gles_extension_names a context's device has. */
 static unsigned
 gles_extension_count(
 	const struct gles_state *state)
 {
+	unsigned index;
 	unsigned count;
+	int offered;
 
-	/* Every name, the last only with float targets. */
-	count = sizeof(gles_extension_names) / sizeof(gles_extension_names[0]);
-	if (!state->color_buffer_float)
-		count--;
+	/* Each name the device offers. */
+	count = 0U;
+	for (index = 0U; index < sizeof(gles_extension_names) / sizeof(gles_extension_names[0]); index++) {
+		offered = gles_extension_offered(state, index);
+		if (offered)
+			count++;
+	}
+
+	/* Succeeded: the count. */
 	return count;
+}
+
+/* Tells whether a context's device offers the name at an index of gles_extension_names. */
+static int
+gles_extension_offered(
+	const struct gles_state *state,
+	unsigned index)
+{
+	/* A web page's shaders, OpenGL ES's alone. */
+	if (index == GLES_EXTENSION_WEB)
+		return gles_fixed == NULL;
+
+	/* Float targets' extension. */
+	if (index == GLES_EXTENSION_FLOAT)
+		return state->color_buffer_float;
+
+	/* Shared memory's. */
+	if (index >= GLES_EXTENSION_MEMORY)
+		return state->display->external;
+
+	/* Succeeded: every device's. */
+	return 1;
+}
+
+/* Returns glGetString's extensions of a context's device (NULL state: every device's). */
+static const char *
+gles_extension_string(
+	const struct gles_state *state)
+{
+	int colors;
+	int memory;
+	int web;
+
+	/* A web page's shaders are OpenGL ES's (not libGL's). */
+	web = 0;
+	if (gles_fixed == NULL)
+		web = 1;
+
+	/* Float targets and shared memory, as the device has them. */
+	colors = 0;
+	memory = 0;
+	if (state != NULL) {
+		if (state->color_buffer_float)
+			colors = 1;
+		if (state->display->external)
+			memory = 1;
+	}
+
+	/* Succeeded: the list. */
+	return gles_extension_strings[colors][memory][web];
 }
 
 /*
@@ -3676,4 +3947,43 @@ gles_floats(
 		return 0U;
 	count = gles_fixed->get(context, pname, values);
 	return count;
+}
+
+/* Remembers a reported failure while there is room, with gles_reported_lock held; 0 when it was reported already. */
+static int
+gles_report_first(
+	const char *what)
+{
+	unsigned index;
+
+	/* The kind among the reported ones. */
+	for (index = 0U; index < sizeof(gles_reported) / sizeof(gles_reported[0]); index++) {
+		if (gles_reported[index] == what)
+			return 0;
+		if (gles_reported[index] == NULL)
+			break;
+	}
+
+	/* Remembered while there is room. */
+	if (index < sizeof(gles_reported) / sizeof(gles_reported[0]))
+		gles_reported[index] = what;
+
+	/* Succeeded: the first report of it. */
+	return 1;
+}
+
+/* Reads whether the steps of a compute run are timed from the environment (once): level 2 or more. */
+static void
+gles_timing_read(void)
+{
+	const char *setting;
+	int level;
+
+	/* The level asked for. */
+	setting = getenv("ZEDBSD_GLES_COMPUTE_TRACE");
+	level = 0;
+	if (setting != NULL)
+		level = atoi(setting);
+	if (level >= 2)
+		gles_timing = 1;
 }

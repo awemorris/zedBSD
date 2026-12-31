@@ -791,6 +791,7 @@ canvas_path_fill(
 	drawn = canvas_apart_begin(surface, &apart, &surface->state.fill);
 	if (!drawn)
 		return;
+	path = canvas_apart_path(&apart, path);
 	canvas_path_fill_shape(surface, path, rule, note);
 	canvas_apart_end(surface, &apart, note);
 }
@@ -844,6 +845,7 @@ canvas_path_stroke(
 	drawn = canvas_apart_begin(surface, &apart, &surface->state.stroke);
 	if (!drawn)
 		return;
+	path = canvas_apart_path(&apart, path);
 	canvas_path_stroke_shape(surface, path, note);
 	canvas_apart_end(surface, &apart, note);
 }
@@ -1524,13 +1526,13 @@ canvas_composite_paint(
 	/* A color, or a clear. */
 	*note = CANVAS_NOTE_NONE;
 	if (paint == NULL) {
-		canvas_composite_coverage(surface, operation, 0, NULL, NULL, &surface->cover, note);
+		canvas_composite_coverage(surface, operation, 0, NULL, NULL, &surface->cover, NULL, note);
 		return;
 	}
 	canvas_shading_init(&shading);
 	error = canvas_paint_shader(surface, paint, &shading, &shader);
 	if (error == 0)
-		canvas_composite_coverage(surface, operation, paint->color, shader, &shading, &surface->cover, note);
+		canvas_composite_coverage(surface, operation, paint->color, shader, &shading, &surface->cover, NULL, note);
 	canvas_shading_release(&shading);
 }
 

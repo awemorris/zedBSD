@@ -11,17 +11,20 @@
  * named after the UID, without a UID, several in one file, too long to be
  * read whole -- are read, kept and removed without losing or doubling one,
  * a change keeps the lines the store does not hold, and a write that fails
- * leaves the file that was there.
+ * leaves the file that was there.  Other folders of the root are calendars
+ * of their own, numbered once each.
  */
 
 #include "userland/desktop/calendar/calendar.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -52,6 +55,21 @@ test_check(
 }
 
 #define CHECK(held)	test_check((held) != 0, #held, __LINE__)
+
+/* The store says how many folders were left out; the test counts the lines. */
+static unsigned test_logs;
+
+/*
+ * The log of the program, only counted here.
+ */
+void
+cal_log(
+	const char *format,
+	...)
+{
+	UNUSED_PARAMETER(format);
+	test_logs++;
+}
 
 /* Starts a case: a store of its own with its folders, closed again. */
 static void
@@ -161,7 +179,7 @@ static int
 test_change(
 	long index,
 	const char *title,
-	enum cal_list list,
+	unsigned list,
 	int start,
 	int end)
 {
@@ -190,7 +208,7 @@ static int
 test_save(
 	long index,
 	const char *title,
-	enum cal_list list)
+	unsigned list)
 {
 	return test_change(index, title, list, -1, -1);
 }
@@ -924,6 +942,545 @@ test_original(void)
 	CHECK(cal_store_delete(0) == 0);
 	CHECK(!test_there("Work/old.ics"));
 	CHECK(test_holds(".original/Work/old.ics", old));
+
+	/* What was deleted is there too, as it was last. */
+	CHECK(strstr(test_read(".original/Work/old.ics.removed"), "SUMMARY:Second change") != NULL);
+	CHECK(test_open() == 0U);
+}
+
+/* Makes a folder of the case's root. */
+static void
+test_folder_make(
+	const char *name)
+{
+	CHECK(mkdir(test_path(name), 0700) == 0);
+}
+
+/* Renames a folder of the case's root (test_path's room is one). */
+static void
+test_folder_rename(
+	const char *from,
+	const char *to)
+{
+	char source[2048];
+
+	(void)snprintf(source, sizeof(source), "%s", test_path(from));
+	CHECK(rename(source, test_path(to)) == 0);
+}
+
+/* Finds the number of a calendar shown, or CAL_LOCAL_MAX. */
+static unsigned
+test_number(
+	const char *name)
+{
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	size_t at;
+
+	count = cal_lists_sorted(lists);
+	for (at = 0; at < count; at++) {
+		if (strcmp(cal_list_name(lists[at]), name) == 0)
+			return lists[at];
+	}
+
+	return CAL_LOCAL_MAX;
+}
+
+/* Reads the case's root again into the open store, as the model does. */
+static void
+test_reload(void)
+{
+	struct cal_data *data;
+
+	data = cal_store_read(test_root);
+	CHECK(data != NULL);
+	if (data != NULL)
+		CHECK(cal_store_adopt(data) == 0);
+}
+
+/* Calendars made, renamed and removed here; the four are kept. */
+static void
+test_calendars(void)
+{
+	static const char event[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:made-1\r\nSUMMARY:Ferry\r\n"
+		"DTSTART:20270108T090000\r\nDTEND:20270108T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	const struct cal_item *items;
+	struct stat found;
+	size_t count;
+	size_t left;
+	unsigned list;
+	unsigned other;
+	unsigned now;
+	uint64_t revision;
+	long index;
+
+	test_begin("calendars");
+	CHECK(test_open() == 0U);
+
+	/* A new one is shown at once, and the store needs no new reading. */
+	revision = cal_store_revision();
+	list = CAL_LOCAL_MAX;
+	CHECK(cal_store_make("Trips", &list) == 0);
+	CHECK(list >= CAL_LISTS && list < CAL_LOCAL_MAX);
+	CHECK(stat(test_path("Trips"), &found) == 0 && S_ISDIR(found.st_mode) && (found.st_mode & 0777) == 0700);
+	CHECK(strcmp(cal_list_name(list), "Trips") == 0);
+	CHECK(cal_list_there(list));
+	CHECK(test_number("Trips") == list);
+	CHECK(cal_store_revision() != revision);
+	CHECK(!cal_store_stale());
+
+	/* A name there already, the memos' and nothing are refused. */
+	CHECK(cal_store_make("trips", &other) == EEXIST);
+	CHECK(cal_store_make("work", &other) == EEXIST);
+	CHECK(cal_store_make("Memos", &other) == EINVAL);
+	CHECK(cal_store_make("  ", &other) == EINVAL);
+	CHECK(cal_store_make("a/b", &other) == 0);
+	CHECK(test_there("a-b"));
+
+	/* Renaming takes every file along. */
+	test_put("Trips/one.ics", event);
+	test_put("Trips/broken.ics", "nonsense\r\n");
+	test_put("Trips/note.txt", "keep me\n");
+	CHECK(test_open() == 1U);
+	list = test_number("Trips");
+	CHECK(cal_store_rename(list, "Work", &now) == EEXIST);
+	CHECK(cal_store_rename(list, "A-B", &now) == EEXIST);
+	CHECK(cal_store_rename(list, "Journeys", &now) == 0);
+	CHECK(now != list && now >= CAL_LISTS);
+	CHECK(!test_there("Trips"));
+	CHECK(test_there("Journeys/one.ics") && test_there("Journeys/broken.ics") && test_there("Journeys/note.txt"));
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].list == now);
+	CHECK(!cal_list_there(list));
+	CHECK(cal_store_rename(now, "journeys", &list) == 0);
+	CHECK(test_there("journeys/one.ics"));
+
+	/* The four stay as they are. */
+	CHECK(cal_store_rename(CAL_WORK, "Elsewhere", &other) == EPERM);
+	CHECK(cal_store_remove(CAL_WORK, &left) == EPERM);
+	CHECK(test_there("Work"));
+
+	/* Removing takes the events read, a copy kept first, and nothing else. */
+	CHECK(cal_store_remove(list, &left) == 0);
+	CHECK(left == 2U);
+	CHECK(!test_there("journeys/one.ics"));
+	CHECK(test_holds(".original/journeys/one.ics", event));
+	CHECK(test_there("journeys/broken.ics") && test_there("journeys/note.txt"));
+	CHECK(test_find("Ferry") < 0);
+	CHECK(cal_list_there(list));
+
+	/* A calendar with nothing else goes with its folder. */
+	CHECK(cal_store_make("Short", &other) == 0);
+	test_put("Short/one.ics", event);
+	CHECK(test_open() == 1U);
+	other = test_number("Short");
+	index = test_find("Ferry");
+	CHECK(index >= 0);
+	left = 9U;
+	CHECK(cal_store_remove(other, &left) == 0);
+	CHECK(left == 0U);
+	CHECK(!test_there("Short"));
+	CHECK(!cal_list_there(other));
+	CHECK(test_find("Ferry") < 0);
+	CHECK(!cal_store_stale());
+
+	/* A file that cannot be removed stops it, and its event stays. */
+	CHECK(cal_store_make("Locked", &other) == 0);
+	test_put("Locked/one.ics", event);
+	CHECK(test_open() == 1U);
+	other = test_number("Locked");
+	CHECK(chmod(test_path("Locked"), 0500) == 0);
+	if (geteuid() != 0) {
+		CHECK(cal_store_remove(other, &left) != 0);
+		CHECK(test_there("Locked/one.ics"));
+		CHECK(test_find("Ferry") >= 0);
+	}
+	CHECK(chmod(test_path("Locked"), 0700) == 0);
+}
+
+/* Copies a file under the case's root to another name, byte for byte. */
+static void
+test_copy(
+	const char *from,
+	const char *to)
+{
+	static char bytes[TEST_FILE_MAX];
+	size_t length;
+	size_t written;
+	FILE *file;
+
+	file = fopen(test_path(from), "r");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	length = fread(bytes, 1U, sizeof(bytes), file);
+	CHECK(fclose(file) == 0);
+	file = fopen(test_path(to), "w");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	written = fwrite(bytes, 1U, length, file);
+	CHECK(written == length);
+	CHECK(fclose(file) == 0);
+}
+
+/* A removal is put back byte for byte while the file is as it was left, and not over a change made since. */
+static void
+test_undo(void)
+{
+	static const char one[] = EVENT("solo", "Ferry");
+	static const char two[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20270108T140000\r\nSUMMARY:Alpha\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:b\r\nDTSTART:20270109T140000\r\nX-OWN:kept\r\nSUMMARY:Beta\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	static const char other[] = EVENT("solo", "Changed elsewhere");
+	static const char weekly[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:w\r\nDTSTART:20270108T100000\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	const struct ce_group *group;
+	struct ce_group *left;
+	struct stat found;
+	long index;
+
+	test_begin("undo");
+	CHECK(test_open() == 0U);
+	CHECK(!cal_store_can_undo());
+	CHECK(cal_store_undo() == ENOENT);
+
+	/* The only event of a file: the file comes back with its bytes and its mode. */
+	test_put("Work/one.ics", one);
+	CHECK(chmod(test_path("Work/one.ics"), 0640) == 0);
+	CHECK(test_open() == 1U);
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(!test_there("Work/one.ics"));
+	CHECK(cal_store_can_undo());
+	CHECK(cal_store_undo() == 0);
+	CHECK(test_holds("Work/one.ics", one));
+	CHECK(lstat(test_path("Work/one.ics"), &found) == 0 && (found.st_mode & 0777) == 0640);
+	CHECK(test_find("Ferry") >= 0);
+	CHECK(!cal_store_can_undo() && !cal_store_stale());
+
+	/* One of two in a file: the file written anew is as before. */
+	test_put("Work/two.ics", two);
+	CHECK(test_open() == 2U + 1U);
+	index = test_find("Alpha");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	CHECK(!test_holds("Work/two.ics", two));
+	CHECK(cal_store_undo() == 0);
+	CHECK(test_holds("Work/two.ics", two));
+	CHECK(test_find("Alpha") >= 0 && test_find("Beta") >= 0);
+
+	/* Changed by another program since: nothing is put back. */
+	index = test_find("Ferry");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	test_put("Work/one.ics", other);
+	CHECK(cal_store_undo() == ESTALE);
+	CHECK(test_holds("Work/one.ics", other));
+	CHECK(!cal_store_can_undo());
+
+	/* Only the last removal is put back, and a forgotten one is not. */
+	index = test_find("Alpha");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	index = test_find("Beta");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	cal_store_undo_forget();
+	CHECK(cal_store_undo() == ENOENT);
+	CHECK(!test_there("Work/two.ics"));
+
+	/* One turn of a series written out of the file. */
+	test_put("Work/w.ics", weekly);
+	(void)test_open();
+	index = test_find("Weekly");
+	CHECK(index >= 0);
+	group = cal_store_group(index);
+	left = NULL;
+	CHECK(group != NULL && ce_group_remove(group, CE_REACH_ONE, "20270115T100000", &left) == 0);
+	CHECK(left != NULL && cal_store_delete_turns(index, left) == 0);
+	ce_group_free(left);
+	CHECK(!test_holds("Work/w.ics", weekly));
+	CHECK(cal_store_can_undo() && cal_store_undo() == 0);
+	CHECK(test_holds("Work/w.ics", weekly));
+}
+
+/* The last content of what is deleted stays with the files as they were, and nothing kept there is written over. */
+static void
+test_removed(void)
+{
+	static const char first[] = EVENT("trip", "Ferry");
+	static const char second[] = EVENT("ride", "Bus");
+	static const char two[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20270108T140000\r\nSUMMARY:Alpha\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:b\r\nDTSTART:20270109T140000\r\nSUMMARY:Beta\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	static char last[TEST_FILE_MAX];
+	const struct cal_item *items;
+	unsigned list;
+	size_t count;
+	size_t left;
+	long index;
+
+	test_begin("removed");
+	CHECK(test_open() == 0U);
+
+	/* A calendar with a changed event: the first copy and the last content both stay. */
+	CHECK(cal_store_make("Voyage", &list) == 0);
+	test_put("Voyage/one.ics", first);
+	CHECK(test_open() == 1U);
+	list = test_number("Voyage");
+	CHECK(test_save(0, "Ferry home", list) == 0);
+	(void)snprintf(last, sizeof(last), "%s", test_read("Voyage/one.ics"));
+	CHECK(cal_store_remove(list, &left) == 0);
+	CHECK(left == 0U && !test_there("Voyage"));
+	CHECK(test_holds(".original/Voyage/one.ics", first));
+	CHECK(strcmp(test_read(".original/Voyage/one.ics.removed"), last) == 0);
+	CHECK(test_open() == 0U);
+
+	/* The same names again: what was kept before stays beside the new. */
+	CHECK(cal_store_make("Voyage", &list) == 0);
+	test_put("Voyage/one.ics", second);
+	CHECK(test_open() == 1U);
+	list = test_number("Voyage");
+	CHECK(cal_store_remove(list, &left) == 0);
+	CHECK(test_holds(".original/Voyage/one.ics", first));
+	CHECK(strcmp(test_read(".original/Voyage/one.ics.removed"), last) == 0);
+	CHECK(test_holds(".original/Voyage/one.ics.removed-2", second));
+	CHECK(test_open() == 0U);
+	CHECK(cal_store_make("Voyage", &list) == 0);
+	CHECK(test_open() == 0U);
+
+	/* A file copied back into the folder, under a name ending in .ics, shows again as it was last. */
+	test_copy(".original/Voyage/one.ics.removed", "Voyage/back.ics");
+	CHECK(test_open() == 1U);
+	index = test_find("Ferry home");
+	CHECK(index >= 0);
+	CHECK(cal_store_delete(index) == 0);
+	CHECK(test_open() == 0U);
+
+	/* One event of a file of two, never changed: the file is copied first. */
+	test_put("Work/two.ics", two);
+	CHECK(test_open() == 2U);
+	index = test_find("Alpha");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	CHECK(test_holds(".original/Work/two.ics", two));
+	CHECK(!test_there(".original/Work/two.ics.removed"));
+	CHECK(strstr(test_read("Work/two.ics"), "SUMMARY:Alpha") == NULL);
+
+	/* Changed and then deleted: the content as it was last is kept as well. */
+	items = cal_items(&count);
+	CHECK(count == 1U && strcmp(items[0].title, "Beta") == 0);
+	CHECK(test_save(0, "Beta changed", CAL_WORK) == 0);
+	(void)snprintf(last, sizeof(last), "%s", test_read("Work/two.ics"));
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(!test_there("Work/two.ics"));
+	CHECK(test_holds(".original/Work/two.ics", two));
+	CHECK(strcmp(test_read(".original/Work/two.ics.removed"), last) == 0);
+
+	/* Before turns are written out of a file, it is kept the same way. */
+	test_put("Work/series.ics", first);
+	CHECK(test_open() == 1U);
+	CHECK(test_save(0, "Ferry later", CAL_WORK) == 0);
+	(void)snprintf(last, sizeof(last), "%s", test_read("Work/series.ics"));
+	CHECK(cal_store_keep(0) == 0);
+	CHECK(test_holds(".original/Work/series.ics", first));
+	CHECK(strcmp(test_read(".original/Work/series.ics.removed"), last) == 0);
+	CHECK(strcmp(test_read("Work/series.ics"), last) == 0);
+	CHECK(test_open() == 1U);
+}
+
+/* A folder of its own is a calendar; what is not one is not shown. */
+static void
+test_folders(void)
+{
+	const struct cal_item *items;
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	unsigned music;
+
+	test_begin("folders");
+	test_folder_make("Music");
+	test_folder_make(".x");
+	test_folder_make("MEMOS");
+	test_folder_make(".outside");
+	CHECK(symlink(".outside", test_path("Link")) == 0);
+	test_put("NotADir", "text\n");
+	test_put("Music/song.ics", EVENT("song", "Song"));
+	test_put(".x/hidden.ics", EVENT("hidden", "Hidden"));
+	test_put("MEMOS/upper.ics", EVENT("upper", "Upper"));
+	test_put(".outside/linked.ics", EVENT("linked", "Linked"));
+	CHECK(test_open() == 1U);
+	music = test_number("Music");
+	CHECK(music >= CAL_LISTS && music < CAL_LOCAL_MAX);
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].list == music && strcmp(items[0].title, "Song") == 0);
+	CHECK(cal_list_count() == (int)music + 1);
+	CHECK(cal_list_there(music) == 1 && cal_list_there(CAL_WORK) == 1);
+	CHECK(cal_lists_sorted(lists) == 5U && lists[0] == CAL_WORK && lists[3] == CAL_STUDY && lists[4] == music);
+
+	/* The color of the name's bytes: 513 is 1 past a multiple of 8. */
+	CHECK(cal_list_color(music) == KL_RGB(0xef4444));
+}
+
+/* A folder that appears keeps the others' numbers; the order is by name. */
+static void
+test_folder_added(void)
+{
+	const struct cal_item *items;
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	unsigned alpha;
+	unsigned music;
+	long song;
+
+	test_begin("insert");
+	test_folder_make("Music");
+	test_put("Music/song.ics", EVENT("song", "Song"));
+	CHECK(test_open() == 1U);
+	music = test_number("Music");
+	CHECK(music < CAL_LOCAL_MAX);
+	CHECK(cal_store_stale() == 0);
+	test_folder_make("Empty");
+	CHECK(cal_store_stale() == 1);
+	test_folder_make("Alpha");
+	test_put("Alpha/first.ics", EVENT("first", "First"));
+	test_reload();
+	CHECK(cal_store_stale() == 0);
+	song = test_find("Song");
+	items = cal_items(&count);
+	CHECK(count == 2U && song >= 0 && items[song].list == music && strcmp(cal_list_name(music), "Music") == 0);
+	alpha = test_number("Alpha");
+	CHECK(alpha != music && alpha < CAL_LOCAL_MAX);
+	CHECK(cal_lists_sorted(lists) == 7U);
+	CHECK(strcmp(cal_list_name(lists[4]), "Alpha") == 0 && strcmp(cal_list_name(lists[5]), "Empty") == 0 && lists[6] == music);
+}
+
+/* An event of an added calendar is saved, moved and deleted. */
+static void
+test_folder_events(void)
+{
+	static char read_back[TEST_FILE_MAX];
+	const struct cal_item *items;
+	struct cal_item item;
+	size_t count;
+	size_t length;
+	unsigned alpha;
+	unsigned comma;
+	unsigned music;
+	long kept;
+	long song;
+	FILE *file;
+
+	test_begin("added");
+	test_folder_make("Music");
+	test_folder_make("Alpha");
+	test_folder_make("A,b");
+	test_put("Music/song.ics", EVENT("song", "Song"));
+	CHECK(test_open() == 1U);
+	music = test_number("Music");
+	alpha = test_number("Alpha");
+	comma = test_number("A,b");
+	CHECK(music < CAL_LOCAL_MAX && alpha < CAL_LOCAL_MAX && comma < CAL_LOCAL_MAX);
+
+	/* Saved in place, then moved to another added calendar and to Work. */
+	CHECK(test_save(0, "Song two", music) == 0);
+	CHECK(test_there(".original/Music/song.ics"));
+	CHECK(test_save(0, "Song two", alpha) == 0);
+	CHECK(!test_there("Music/song.ics") && test_there("Alpha/song.ics"));
+	CHECK(test_open() == 1U);
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].list == alpha);
+	CHECK(test_save(0, "Song two", CAL_WORK) == 0);
+	CHECK(test_there("Work/song.ics") && !test_there("Alpha/song.ics"));
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(!test_there("Work/song.ics"));
+
+	/* A new event goes into the folder, its name as the category (escaped). */
+	memset(&item, 0, sizeof(item));
+	item.list = comma;
+	item.date.year = 2027;
+	item.date.month = 1;
+	item.date.day = 9;
+	item.all_day = 1;
+	(void)snprintf(item.title, sizeof(item.title), "New");
+	CHECK(cal_store_save_event(-1, &item, &kept) == 0);
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].list == comma);
+	if (count != 1U)
+		return;
+	(void)snprintf(read_back, sizeof(read_back), "A,b/%s", items[0].file);
+	file = fopen(test_path(read_back), "r");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	length = fread(read_back, 1U, sizeof(read_back) - 1U, file);
+	(void)fclose(file);
+	read_back[length] = '\0';
+	CHECK(strstr(read_back, "CATEGORIES:A\\,b\r\n") != NULL);
+
+	/* A folder gone while its event is open: the save is of a file changed elsewhere. */
+	test_put("Music/song.ics", EVENT("song", "Song"));
+	CHECK(test_open() == 2U);
+	song = test_find("Song");
+	CHECK(song >= 0);
+	test_folder_rename("Music", ".gone");
+	CHECK(test_save(song, "Late", music) == ESTALE);
+	test_reload();
+	CHECK(cal_list_there(music) == 0 && test_find("Song") < 0);
+	test_folder_rename(".gone", "Music");
+	test_reload();
+	CHECK(cal_list_there(music) == 1 && test_number("Music") == music);
+}
+
+/*
+ * More folders than are shown: the first sixty by name, and a number once
+ * given stays with its name, so none is left for a later one.  Its own
+ * process, as the numbers are the process's.
+ */
+static void
+test_folder_many(void)
+{
+	static char name[64];
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	int at;
+
+	test_begin("many");
+	for (at = 0; at < 70; at++) {
+		(void)snprintf(name, sizeof(name), "d%02d", at);
+		test_folder_make(name);
+		(void)snprintf(name, sizeof(name), "d%02d/e.ics", at);
+		test_put(name, EVENT("e", "E"));
+	}
+	test_logs = 0U;
+	CHECK(test_open() == 60U);
+	count = cal_lists_sorted(lists);
+	CHECK(count == CAL_LOCAL_MAX);
+	CHECK(count == CAL_LOCAL_MAX && strcmp(cal_list_name(lists[4]), "d00") == 0 && strcmp(cal_list_name(lists[63]), "d59") == 0);
+	CHECK(test_logs != 0U);
+
+	/* The first moved away: the next has no number left for it. */
+	test_folder_rename("d00", ".d00");
+	test_reload();
+	CHECK(cal_lists_sorted(lists) == 63U && test_number("d60") == CAL_LOCAL_MAX);
+}
+
+/* Runs the many-folders case in a process of its own. */
+static void
+test_apart(void)
+{
+	pid_t child;
+	int status;
+
+	(void)fflush(stdout);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		test_folder_many();
+		cal_store_close();
+		(void)fflush(stdout);
+		_exit(test_failures != 0U ? 1 : 0);
+	}
+	if (child < 0)
+		return;
+	CHECK(waitpid(child, &status, 0) == child);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 /* Runs the cases in the folder given. */
@@ -940,6 +1497,8 @@ main(
 	(void)setenv("TZ", "JST-9", 1);
 	tzset();
 
+	/* First, while no number but the four is given. */
+	test_apart();
 	test_alarm();
 	test_named();
 	test_no_uid();
@@ -956,6 +1515,12 @@ main(
 	test_failed_rewrite();
 	test_time_validation();
 	test_original();
+	test_removed();
+	test_undo();
+	test_folders();
+	test_folder_added();
+	test_folder_events();
+	test_calendars();
 	cal_store_close();
 
 	if (test_failures != 0U) {

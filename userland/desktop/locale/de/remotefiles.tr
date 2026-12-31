@@ -1,0 +1,201 @@
+# The remotefiles domain's texts in de (mk/tools/tr.py update).
+# userland/desktop/locale/remotefiles.keys:3
+msg	The server "{1}" could not be found.	Der Server „{1}“ wurde nicht gefunden.
+# userland/desktop/locale/remotefiles.keys:4
+msg	"{1}" does not accept connections on port {2}.	„{1}“ nimmt auf Port {2} keine Verbindungen an.
+# userland/desktop/locale/remotefiles.keys:5
+msg	"{1}" cannot be reached. Check the network.	„{1}“ ist nicht erreichbar. Prüfen Sie das Netzwerk.
+# userland/desktop/locale/remotefiles.keys:6
+msg	"{1}" is not answering.	„{1}“ antwortet nicht.
+# userland/desktop/locale/remotefiles.keys:7
+msg	The user name or the password is not right.	Benutzername oder Passwort ist falsch.
+# userland/desktop/locale/remotefiles.keys:8
+msg	"{1}" does not offer a way to sign in that this computer knows.	„{1}“ bietet keine Anmeldeart an, die dieser Computer kennt.
+# userland/desktop/locale/remotefiles.keys:9
+msg	The key of "{1}" is not the one seen before. Someone may be posing as it, or it was set up again.	Der Schlüssel von „{1}“ ist nicht der bisherige. Jemand gibt sich vielleicht als dieser Server aus, oder er wurde neu eingerichtet.
+# userland/desktop/locale/remotefiles.keys:10
+msg	"{1}" has no shared folder named "{2}".	„{1}“ hat keinen freigegebenen Ordner namens „{2}“.
+# userland/desktop/locale/remotefiles.keys:11
+msg	"{1}" and this computer have no way to connect in common.	„{1}“ und dieser Computer haben kein gemeinsames Verfahren.
+# userland/desktop/locale/remotefiles.keys:12
+msg	"{1}" is too old. SMB 2.1 or later is needed.	„{1}“ ist zu alt. SMB 2.1 oder neuer ist nötig.
+# userland/desktop/locale/remotefiles.keys:13
+msg	The folder is not there.	Der Ordner ist nicht vorhanden.
+# userland/desktop/locale/remotefiles.keys:14
+msg	{1} does not know the name "{2}", but it lets guests in.	{1} kennt den Namen „{2}“ nicht, lässt aber Gäste zu.
+# userland/desktop/locale/remotefiles.keys:15
+msg	The server does not let you open this folder.	Der Server erlaubt Ihnen nicht, diesen Ordner zu öffnen.
+# userland/desktop/locale/remotefiles.keys:16
+msg	"{1}" is not empty, so the server cannot be shown there.	„{1}“ ist nicht leer, daher kann der Server dort nicht erscheinen.
+# userland/desktop/locale/remotefiles.keys:17
+msg	Too many servers are connected already.	Es sind bereits zu viele Server verbunden.
+# userland/desktop/locale/remotefiles.keys:18
+msg	"{1}" does not offer its files over SFTP.	„{1}“ bietet seine Dateien nicht über SFTP an.
+# userland/desktop/locale/remotefiles.keys:19
+msg	The connection to "{1}" ended.	Die Verbindung zu „{1}“ wurde beendet.
+# userland/desktop/locale/remotefiles.keys:20
+msg	The server could not be shown as a folder.	Der Server konnte nicht als Ordner angezeigt werden.
+# userland/desktop/locale/remotefiles.keys:21
+msg	The connection did not work.	Die Verbindung hat nicht funktioniert.
+# userland/desktop/locale/remotefiles.keys:23
+msg	Needs your password.	Ihr Passwort wird benötigt.
+# userland/desktop/locale/remotefiles.keys:24
+msg	The server's key is new. Check it before connecting.	Der Schlüssel des Servers ist neu. Prüfen Sie ihn vor dem Verbinden.
+# userland/desktop/remotefiles/act.c:362, userland/desktop/remotefiles/form.c:608, userland/desktop/remotefiles/view-detail.c:241
+msg	Remote Files did not start.	Entfernte Dateien wurde nicht gestartet.
+# userland/desktop/remotefiles/act.c:368, userland/desktop/remotefiles/form.c:618, userland/desktop/remotefiles/form.c:2259
+msg	It could not be done: {1}	Das war nicht möglich: {1}
+# userland/desktop/remotefiles/ask.c:214
+msg	Unlock the key {1}	Schlüssel {1} entsperren
+# userland/desktop/remotefiles/ask.c:216
+msg	{1} is new to this computer	{1} ist diesem Computer neu
+# userland/desktop/remotefiles/ask.c:218
+msg	Sign in to {1}	Bei {1} anmelden
+# userland/desktop/remotefiles/ask.c:225
+msg	Check that this is its key:	Prüfen Sie, ob dies sein Schlüssel ist:
+# userland/desktop/remotefiles/ask.c:235
+msg	Passphrase	Passphrase
+# userland/desktop/remotefiles/ask.c:236
+msg	The passphrase was not right. Try again.	Die Passphrase war falsch. Versuchen Sie es erneut.
+# userland/desktop/remotefiles/ask.c:238, userland/desktop/remotefiles/form.c:798, userland/desktop/remotefiles/form.c:1513
+msg	Password	Passwort
+# userland/desktop/remotefiles/ask.c:239
+msg	The password was not right. Try again.	Das Passwort war falsch. Versuchen Sie es erneut.
+# userland/desktop/remotefiles/ask.c:319, userland/desktop/remotefiles/ask.c:347, userland/desktop/remotefiles/form.c:1384
+msg	Cancel	Abbrechen
+# userland/desktop/remotefiles/ask.c:322, userland/desktop/remotefiles/ask.c:350, userland/desktop/remotefiles/form.c:1398
+msg	Connect	Verbinden
+# userland/desktop/remotefiles/form.c:610
+msg	Another server has this name.	Ein anderer Server hat diesen Namen.
+# userland/desktop/remotefiles/form.c:613
+msg	No more than {1} servers can be kept.	Es können höchstens {1} Server gespeichert werden.
+# userland/desktop/remotefiles/form.c:659, userland/desktop/remotefiles/form.c:2195
+msg	This server does not show its shared folders. Type the name.	Dieser Server zeigt seine freigegebenen Ordner nicht an. Geben Sie den Namen ein.
+# userland/desktop/remotefiles/form.c:781, userland/desktop/remotefiles/view-list.c:209
+msg	New Server	Neuer Server
+# userland/desktop/remotefiles/form.c:783
+msg	Edit Server	Server bearbeiten
+# userland/desktop/remotefiles/form.c:791
+msg	Enter the server, or paste an address such as sftp://user@host/folder.	Geben Sie den Server ein oder fügen Sie eine Adresse wie sftp://user@host/folder ein.
+# userland/desktop/remotefiles/form.c:796, userland/desktop/remotefiles/form.c:1511
+msg	Server	Server
+# userland/desktop/remotefiles/form.c:797, userland/desktop/remotefiles/form.c:1512
+msg	User Name	Benutzername
+# userland/desktop/remotefiles/form.c:798
+msg	Asked when connecting	Wird beim Verbinden erfragt
+# userland/desktop/remotefiles/form.c:803, userland/desktop/remotefiles/form.c:1519
+msg	Shared Folder	Freigegebener Ordner
+# userland/desktop/remotefiles/form.c:803
+msg	Choose after signing in	Nach der Anmeldung wählen
+# userland/desktop/remotefiles/form.c:806, userland/desktop/remotefiles/form.c:830, userland/desktop/remotefiles/form.c:1515
+msg	Folder	Ordner
+# userland/desktop/remotefiles/form.c:806
+msg	Home folder	Benutzerordner
+# userland/desktop/remotefiles/form.c:811, userland/desktop/remotefiles/form.c:1514
+msg	Name	Name
+# userland/desktop/remotefiles/form.c:814
+msg	More Options	Weitere Optionen
+# userland/desktop/remotefiles/form.c:826, userland/desktop/remotefiles/form.c:1516
+msg	Port	Port
+# userland/desktop/remotefiles/form.c:828, userland/desktop/remotefiles/form.c:1520
+msg	Domain	Domäne
+# userland/desktop/remotefiles/form.c:832, userland/desktop/remotefiles/form.c:1517
+msg	Key File	Schlüsseldatei
+# userland/desktop/remotefiles/form.c:832
+msg	The usual keys in ~/.ssh	Die üblichen Schlüssel in ~/.ssh
+# userland/desktop/remotefiles/form.c:838, userland/desktop/remotefiles/view-detail.c:923
+msg	Connect when I log in	Beim Anmelden verbinden
+# userland/desktop/remotefiles/form.c:839, userland/desktop/remotefiles/view-detail.c:925
+msg	Remember the password	Passwort merken
+# userland/desktop/remotefiles/form.c:867, userland/desktop/remotefiles/form.c:870, userland/desktop/remotefiles/form.c:1510
+msg	Type	Art
+# userland/desktop/remotefiles/form.c:1149
+msg	Not all shared folders are shown.	Es werden nicht alle freigegebenen Ordner angezeigt.
+# userland/desktop/remotefiles/form.c:1315, userland/desktop/remotefiles/view-detail.c:500, userland/desktop/remotefiles/view-list.c:304
+msg	Connecting...	Verbindung wird hergestellt...
+# userland/desktop/remotefiles/form.c:1328, userland/desktop/remotefiles/view-detail.c:649
+msg	What is sent and received as a guest is not protected.	Als Gast sind gesendete und empfangene Daten nicht geschützt.
+# userland/desktop/remotefiles/form.c:1334, userland/desktop/remotefiles/view-detail.c:698
+msg	Details	Details
+# userland/desktop/remotefiles/form.c:1390
+msg	Save	Speichern
+# userland/desktop/remotefiles/form.c:1400, userland/desktop/remotefiles/view-detail.c:653
+msg	Connect as Guest	Als Gast verbinden
+# userland/desktop/remotefiles/form.c:1555
+msg	Discard	Verwerfen
+# userland/desktop/remotefiles/form.c:1557
+msg	Discard the changes?	Änderungen verwerfen?
+# userland/desktop/remotefiles/form.c:1680, userland/desktop/remotefiles/form.c:1696, userland/desktop/remotefiles/form.c:1784
+msg	This server's name cannot be used.	Dieser Servername ist nicht möglich.
+# userland/desktop/remotefiles/form.c:1777
+msg	Enter a server.	Geben Sie einen Server ein.
+# userland/desktop/remotefiles/form.c:1793, userland/desktop/remotefiles/form.c:1805, userland/desktop/remotefiles/form.c:2219
+msg	This user name cannot be used.	Dieser Benutzername ist nicht möglich.
+# userland/desktop/remotefiles/form.c:1814
+msg	Enter the shared folder.	Geben Sie den freigegebenen Ordner ein.
+# userland/desktop/remotefiles/form.c:1821, userland/desktop/remotefiles/form.c:2231, userland/desktop/remotefiles/form.c:2236
+msg	This folder cannot be used.	Dieser Ordner ist nicht möglich.
+# userland/desktop/remotefiles/form.c:1835, userland/desktop/remotefiles/form.c:2248
+msg	Enter a port from 1 to 65535.	Geben Sie einen Port von 1 bis 65535 ein.
+# userland/desktop/remotefiles/form.c:1845, userland/desktop/remotefiles/form.c:2243
+msg	Enter the key file's full path.	Geben Sie den vollständigen Pfad der Schlüsseldatei ein.
+# userland/desktop/remotefiles/form.c:1855, userland/desktop/remotefiles/form.c:2253
+msg	This name cannot be used.	Dieser Name ist nicht möglich.
+# userland/desktop/remotefiles/view-detail.c:233
+msg	The list of servers cannot be read, so it is left as it is.	Die Serverliste ist nicht lesbar und bleibt unverändert.
+# userland/desktop/remotefiles/view-detail.c:243, userland/desktop/remotefiles/view-detail.c:788
+msg	Try Again	Erneut versuchen
+# userland/desktop/remotefiles/view-detail.c:255, userland/desktop/remotefiles/view-detail.c:489, userland/desktop/remotefiles/view-list.c:293
+msg	Starting...	Wird gestartet...
+# userland/desktop/remotefiles/view-detail.c:258
+msg	No servers yet	Noch keine Server
+# userland/desktop/remotefiles/view-detail.c:258
+msg	Add a server to open its files like a folder of this computer.	Fügen Sie einen Server hinzu, um seine Dateien wie einen Ordner dieses Computers zu öffnen.
+# userland/desktop/remotefiles/view-detail.c:260, userland/desktop/remotefiles/view-list.c:166
+msg	Add Server	Server hinzufügen
+# userland/desktop/remotefiles/view-detail.c:496, userland/desktop/remotefiles/view-list.c:300
+msg	Connected	Verbunden
+# userland/desktop/remotefiles/view-detail.c:503, userland/desktop/remotefiles/view-list.c:307
+msg	Offline	Offline
+# userland/desktop/remotefiles/view-detail.c:509, userland/desktop/remotefiles/view-list.c:313
+msg	Needs an answer	Wartet auf eine Antwort
+# userland/desktop/remotefiles/view-detail.c:518, userland/desktop/remotefiles/view-list.c:322
+msg	Could not connect	Verbindung nicht möglich
+# userland/desktop/remotefiles/view-detail.c:524, userland/desktop/remotefiles/view-list.c:328
+msg	Not connected	Nicht verbunden
+# userland/desktop/remotefiles/view-detail.c:616
+msg	Trying again by itself.	Es wird automatisch erneut versucht.
+# userland/desktop/remotefiles/view-detail.c:779
+msg	Open in Files	In Dateien öffnen
+# userland/desktop/remotefiles/view-detail.c:781, userland/desktop/remotefiles/view-detail.c:790
+msg	Disconnect	Trennen
+# userland/desktop/remotefiles/view-detail.c:836
+msg	Address	Adresse
+# userland/desktop/remotefiles/view-detail.c:837
+msg	On This Computer	Auf diesem Computer
+# userland/desktop/remotefiles/view-detail.c:838
+msg	Free Space	Freier Platz
+# userland/desktop/remotefiles/view-detail.c:856
+msg	{1} free of {2}	{1} von {2} frei
+# userland/desktop/remotefiles/view-detail.c:861
+msg	The files can be read, but not changed.	Die Dateien können gelesen, aber nicht geändert werden.
+# userland/desktop/remotefiles/view-detail.c:1020
+msg	Edit	Bearbeiten
+# userland/desktop/remotefiles/view-detail.c:1024, userland/desktop/remotefiles/view.c:886
+msg	Remove	Entfernen
+# userland/desktop/remotefiles/view-detail.c:1030
+msg	Disconnect first to change the address or the name.	Trennen Sie zuerst, um Adresse oder Name zu ändern.
+# userland/desktop/remotefiles/view-list.c:155
+msg	Servers	Server
+# userland/desktop/remotefiles/view.c:884
+msg	Remove {1}?	{1} entfernen?
+# userland/desktop/remotefiles/view.c:885
+msg	The files on the server stay as they are. The saved password and the copies on this computer are removed.	Die Dateien auf dem Server bleiben erhalten. Das gespeicherte Passwort und die Kopien auf diesem Computer werden entfernt.
+# userland/desktop/remotefiles/view.c:890
+msg	Disconnect {1}?	{1} trennen?
+# userland/desktop/remotefiles/view.c:891
+plural	{1} file is open. The program that uses it will get errors.	{1} files are open. The programs that use them will get errors.	{1} Datei ist geöffnet. Das Programm, das sie nutzt, erhält Fehler.	{1} Dateien sind geöffnet. Die Programme, die sie nutzen, erhalten Fehler.
+# userland/desktop/remotefiles/view.c:894
+msg	Disconnect Anyway	Trotzdem trennen
+# userland/desktop/remotefiles/window.c:235, userland/desktop/remotefiles/window.c:450
+msg	Remote Files	Entfernte Dateien

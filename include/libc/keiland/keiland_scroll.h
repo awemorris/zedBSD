@@ -67,8 +67,8 @@ struct kl_scroller;
  * (KL_VERSION 41), so a program needs none of its own.
  */
 #define KL_AXIS_TRACK_SAMPLES	16U
-#define KL_AXIS_TRACK_WINDOW_US	100000U
-#define KL_AXIS_TRACK_REST_US	60000U
+#define KL_AXIS_TRACK_WINDOW_US	40000U
+#define KL_AXIS_TRACK_REST_US	40000U
 
 struct kl_axis_track {
 	unsigned count;
@@ -126,6 +126,8 @@ int kl_scroll_init(struct kl_scroll *scroll, unsigned axes);
 void kl_scroll_release(struct kl_scroll *scroll);
 void kl_scroll_set_size(struct kl_scroll *scroll, double content_width, double content_height, double viewport_width, double viewport_height);
 int kl_scroll_set_bounds(struct kl_scroll *scroll, double minimum_x, double maximum_x, double minimum_y, double maximum_y, double band_width, double band_height);
+/* How much of the position one logical pixel is, as kl_scroller_set_scale (KL_VERSION 140). */
+int kl_scroll_set_scale(struct kl_scroll *scroll, double scale);
 void kl_scroll_wheel(struct kl_scroll *scroll, double dx, double dy, uint64_t now_us);
 void kl_scroll_move_to(struct kl_scroll *scroll, double x, double y, int glide, uint64_t now_us);
 void kl_scroll_reveal(struct kl_scroll *scroll, const struct kl_rect *rect, uint64_t now_us);

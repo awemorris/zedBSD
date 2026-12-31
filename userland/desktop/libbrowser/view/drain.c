@@ -17,6 +17,9 @@
  * after its view closed; an instance destroyed (the program ending) gives
  * them one second more.
  *
+ * A loader that downloads still go on when its drain ends is kept for them
+ * (storage/download.c).
+ *
  * The lists of loaders and the flags are under the lock; a loader taken
  * off the incoming list is the thread's alone.  The thread never ends a
  * loader while it holds the lock: the loader's own network thread may be
@@ -29,6 +32,7 @@
 #include "base/thread.h"
 #include "net/net.h"
 #include "page/page.h"
+#include "storage/download.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -38,9 +42,10 @@
 #define DRAIN_VIEW_NS		30000000000ULL
 #define DRAIN_END_NS		1000000000ULL
 
-/* One loader taken over, with the requests left behind on it. */
+/* One loader taken over, with the requests left behind on it and the downloads that may go on it (NULL for none). */
 struct drain_item {
 	struct drain_item *next;
+	struct wb_downloads *downloads;
 	struct net_loader *loader;
 	struct script_left left;
 	uint64_t deadline;
@@ -50,13 +55,14 @@ struct drain_item {
  * An instance's drain.  incoming holds what views handed over and the
  * thread has not taken yet; news says a loader has something to dispatch
  * since the thread last looked; stopping and stop_deadline are set by the
- * instance's destruction.
+ * instance's destruction.  downloads never changes.
  */
 struct view_drain {
 	struct wb_mutex lock;
 	struct wb_cond changed;
 	struct wb_thread thread;
 	struct drain_item *incoming;
+	struct wb_downloads *downloads;
 	uint64_t stop_deadline;
 	int started;
 	int stopping;
@@ -71,6 +77,7 @@ static void drain_notify(void *context);
 /* Makes an instance's drain, with no thread yet. */
 int
 view_drain_create(
+	struct wb_downloads *downloads,
 	struct view_drain **drain)
 {
 	struct view_drain *made;
@@ -81,6 +88,7 @@ view_drain_create(
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
+	made->downloads = downloads;
 
 	/* Its lock and its condition. */
 	error = wb_mutex_init(&made->lock);
@@ -163,6 +171,7 @@ view_drain_take(
 
 	/* Only the kept requests go on, and their news wake the drain. */
 	item->loader = loader;
+	item->downloads = drain->downloads;
 	item->deadline = wb_os_monotonic_ns() + DRAIN_VIEW_NS;
 	net_loader_keep_only(loader);
 	net_loader_set_notify(loader, drain_notify, drain);
@@ -286,8 +295,12 @@ static void
 drain_item_end(
 	struct drain_item *item)
 {
-	/* The loader first: nothing of the requests is called back after it. */
-	net_loader_destroy(item->loader);
+	int kept;
+
+	/* The loader first, unless downloads go on it: nothing of the requests is called back after it. */
+	kept = wb_downloads_keep_loader(item->downloads, item->loader);
+	if (!kept)
+		net_loader_destroy(item->loader);
 	page_script_left_release(&item->left);
 	free(item);
 }

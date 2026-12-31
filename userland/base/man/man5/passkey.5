@@ -5,8 +5,10 @@ passkey \- the PINs and security keys of the accounts
 The file
 .I /etc/passkey
 holds the sign-in credentials of an account other than its password:
-a numeric PIN, the public keys of security keys (FIDO2), and the choice of
-which methods the account signs in with.
+a numeric PIN (as a hash, or as the key of a Secure PIN that the machine's
+security chip checks), the public keys of security keys (FIDO2), the recovery
+code of an account without a password, and the choice of which methods the account
+signs in with.
 The password itself is in
 .I /etc/shadow
 (see
@@ -15,11 +17,12 @@ The password itself is in
 The file is read and written by
 .BR passkey (8),
 which runs as the superuser and does one thing for each request that the
-session manager sends it, and by the helper that handles security keys.
+session manager sends it, and by the helpers that handle security keys and
+Secure PINs.
 The account tool
 .BR account\-admin (8)
-gives a new account its first PIN and removes the lines of an account that
-is deleted.
+gives a new account that Settings adds the PIN typed for it and removes the
+lines of an account that is deleted.
 The file is not meant to be edited by hand.
 .PP
 It is owned by the superuser and has mode 0600.
@@ -29,7 +32,7 @@ needs to read secrets from it and finds that its owner is not the superuser,
 or that the group or others have any permission on it, it refuses with an
 error.
 A file that does not exist is read as an empty file.
-The file may be at most 65536 bytes.
+The file may be at most 65535 bytes.
 .SS Lines
 The first line is a header:
 .PP
@@ -71,6 +74,69 @@ is the SHA-512 crypt hash of the PIN, in the form of the password hash of
 .BR shadow (5).
 A PIN is 4 to 6 decimal digits.
 An account has at most one PIN line.
+.SS Secure PIN
+.PP
+.RS
+.EX
+name:uid:tpm:1:o:parent:public:private:date
+.EE
+.RE
+.PP
+The line of a PIN of 4 to 6 decimal digits that the machine's security chip
+(a TPM 2.0) checks, instead of a hash.
+.B 1
+is the version of the key's form and
+.B o
+the way the chip's parent key is made.
+.TP
+.I parent
+The SHA-256 of the public part of that parent key, in base64url without
+padding, which tells another chip from this one.
+.TP
+.IR public ", " private
+The two parts of the account's signing key as the chip gave them, in
+base64url without padding.
+The private part opens only in the chip that made it.
+.TP
+.I date
+The day the line was made, as
+.IB year \- month \- day
+in numbers.
+.PP
+An account has at most one Secure PIN line.
+When it has a PIN line too, which going back to an older system and forward
+again can cause, the PIN line counts, since it is the later one.
+See
+.BR passkey\-tpm (8).
+.SS Recovery code
+.PP
+.RS
+.EX
+name:uid:recovery:hash
+.EE
+.RE
+.PP
+.I hash
+is the SHA-512 crypt hash of the account's recovery code, which is 20
+characters of the digits and the capital letters other than I, L, O and U.
+A code as it is typed is read with spaces and hyphens left out, small letters
+as large ones, O as 0, and I and L as 1.
+An account has at most one recovery line.
+.PP
+The line signs in only an account without a password
+.RB ( *passkey
+in
+.BR shadow (5)).
+It is not used up, and it is not one of the methods of the options line.
+It is removed when
+.BR passkey (8)
+sets the account's PIN with
+.B set\-pin
+or
+.BR enroll\-pin ,
+and with the account's other lines when the account is removed or its
+password is reset by account administration.
+A line left behind for an account that has a password signs in nobody.
 .SS Security key
 .PP
 .RS
@@ -123,6 +189,9 @@ The ways the account may sign in, as a comma separated list of the words
 .B pin
 and
 .BR fido2 .
+The word
+.B pin
+covers a PIN and a Secure PIN.
 A word may not repeat and the list may not be empty.
 .TP
 .BI key\-pin= flag
@@ -148,6 +217,12 @@ account's list that the account has set up.
 When the list names neither the password nor a security key, the password is
 accepted too, because a PIN alone cannot be the first sign-in after the
 system starts.
+An account without a password
+.RB ( *passkey
+in
+.BR shadow (5))
+is never offered the password, and when it has set up nothing that its list
+names, it is offered all that it has.
 The console login,
 .BR su (1)
 and
@@ -160,6 +235,11 @@ which uses a security key of this file in its place, when the account's
 methods include it, and follows its
 .B key\-pin
 choice; it always takes a touch.
+For an account without a password,
+.BR sudo (1)
+uses the PIN or a security key of this file, with or without
+.BR \-\-passkey ,
+and has no password to take instead.
 .SH FILES
 .TP
 .I /etc/passkey
@@ -180,4 +260,5 @@ user:1000:options:methods=password,pin:key-pin=1:key-touch=1
 .BR passwd (5),
 .BR shadow (5),
 .BR passkey (8),
+.BR passkey\-tpm (8),
 .BR account\-admin (8)

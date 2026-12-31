@@ -29,6 +29,7 @@
 
 #include "canvas/canvas.h"
 #include "base/stats.h"
+#include "paint/shared-image.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -57,7 +58,7 @@ static uint64_t canvas_log_next_mark = 1;
 #define CANVAS_KEYS_MIN		64U
 
 static uint64_t canvas_log_mark(void);
-static int canvas_log_count_key(struct canvas_log *log, const struct img_bitmap *source, const struct img_bitmap *picture, const struct canvas_placement *placement);
+static int canvas_log_count_key(struct canvas_log *log, uint64_t serial, int source_width, int source_height, int width, int height, const int part[4]);
 static size_t canvas_key_hash(const struct canvas_key *key);
 static int canvas_key_same(const struct canvas_key *first, const struct canvas_key *second);
 static void canvas_keys_insert(struct canvas_key_slot *slots, size_t capacity, const struct canvas_key_slot *slot);
@@ -230,10 +231,10 @@ canvas_log_quads(
 }
 
 /*
- * Records quads painted by a gradient's fill, in a run of their own, their
- * masks as canvas_log_quads takes them.  A ramp of the same content as one the
- * record holds is that one again; one past what the record takes makes it
- * full.  The record holds the fill and the masks once more.  Returns 0, or
+ * Records quads painted by a gradient's or a pattern's fill, in a run of their
+ * own, their masks as canvas_log_quads takes them.  A ramp of the same content
+ * as one the record holds is that one again; one past what the record takes
+ * makes it full, as too much of the pictures sampled does.  The record holds the fill and the masks once more.  Returns 0, or
  * ENOMEM (the record is as it was).
  */
 int
@@ -253,6 +254,15 @@ canvas_log_fill(
 	/* No quads make no run. */
 	if (count == 0U)
 		return 0;
+
+	/* A sampled picture's quads are a run of the fill's own too, its part counted as a placed one's. */
+	if (fill->ramp == NULL) {
+		error = canvas_log_count_key(log, fill->picture.serial, fill->source_width, fill->source_height, fill->picture.width, fill->picture.height, fill->sampling.part);
+		if (error != 0)
+			return error;
+		error = canvas_log_add(log, CANVAS_RUN_OVER, fill, quads, count, masks, mask_count);
+		return error;
+	}
 
 	/* The fill with the record's ramp of that content, when it has one. */
 	held = canvas_log_find_ramp(log, fill->ramp);
@@ -420,7 +430,8 @@ canvas_log_add(
 }
 
 /*
- * Records a picture shown with its top left at (x, y), as a run of its own.
+ * Records a picture laid with its top left at (x, y) by a kind, as a run of
+ * its own.
  * The picture is one whose pixels are held, cut to the canvas by the caller;
  * the record holds its pixels once more.  Returns 0, or ENOMEM (the record
  * is as it was).
@@ -428,6 +439,7 @@ canvas_log_add(
 int
 canvas_log_picture(
 	struct canvas_log *log,
+	int kind,
 	const struct img_bitmap *picture,
 	int x,
 	int y)
@@ -466,7 +478,7 @@ canvas_log_picture(
 
 	/* The run that shows the picture's pixels. */
 	memset(&run, 0, sizeof(run));
-	run.kind = CANVAS_RUN_OVER;
+	run.kind = kind;
 	run.first = quads_before;
 	run.count = 1U;
 	run.bounds[0] = quad.left;
@@ -527,7 +539,7 @@ canvas_log_placed(
 	assert(picture->pixels != NULL && picture->hold != NULL);
 
 	/* The part of the picture, and the picture, counted once each. */
-	error = canvas_log_count_key(log, source, picture, placement);
+	error = canvas_log_count_key(log, source->serial, source->width, source->height, picture->width, picture->height, placement->source);
 	if (error != 0)
 		return error;
 
@@ -766,6 +778,7 @@ canvas_shown(
 	struct img_bitmap *shown)
 {
 	const struct img_bitmap *pixels;
+	uint32_t *blank;
 	int error;
 
 	/* The frame up to date. */
@@ -773,6 +786,16 @@ canvas_shown(
 	if (error != 0)
 		return error;
 	*shown = *bitmap;
+
+	/* A shared image is read by the GPU renderer only: pixels of its size that show nothing stand for it here. */
+	if (bitmap->shared != NULL) {
+		blank = paint_shared_image_blank(bitmap->shared);
+		if (blank == NULL)
+			return ENOMEM;
+		shown->pixels = blank;
+		shown->shared = NULL;
+		return 0;
+	}
 	if (bitmap->drawn == NULL)
 		return 0;
 
@@ -972,15 +995,20 @@ canvas_log_mark(void)
 }
 
 /*
- * Counts the part of a picture a placement samples, and the picture it is
- * of, when the record has not placed them yet.  Returns 0, or ENOMEM.
+ * Counts a part (left, top, right, bottom) of a picture of a serial that the
+ * record points at, width by height (its own size, or a smaller copy's), and
+ * the whole picture it is of, when the record does not hold them yet.
+ * Returns 0, or ENOMEM.
  */
 static int
 canvas_log_count_key(
 	struct canvas_log *log,
-	const struct img_bitmap *source,
-	const struct img_bitmap *picture,
-	const struct canvas_placement *placement)
+	uint64_t serial,
+	int source_width,
+	int source_height,
+	int width,
+	int height,
+	const int part[4])
 {
 	struct canvas_key key;
 	struct canvas_key whole;
@@ -989,23 +1017,23 @@ canvas_log_count_key(
 
 	/* The whole picture, by its serial and size. */
 	memset(&whole, 0, sizeof(whole));
-	whole.serial = source->serial;
-	whole.width = source->width;
-	whole.height = source->height;
+	whole.serial = serial;
+	whole.width = source_width;
+	whole.height = source_height;
 	slot = canvas_keys_find(&log->keys, &whole);
 	if (slot == NULL) {
 		error = canvas_keys_add(&log->keys, &whole, 0U, 0U);
 		if (error != 0)
 			return error;
-		log->source_bytes += (size_t)source->width * (size_t)source->height * sizeof(uint32_t);
+		log->source_bytes += (size_t)source_width * (size_t)source_height * sizeof(uint32_t);
 	}
 
 	/* The part sampled. */
 	memset(&key, 0, sizeof(key));
-	key.serial = source->serial;
-	key.width = picture->width;
-	key.height = picture->height;
-	memcpy(key.part, placement->source, sizeof(key.part));
+	key.serial = serial;
+	key.width = width;
+	key.height = height;
+	memcpy(key.part, part, sizeof(key.part));
 	slot = canvas_keys_find(&log->keys, &key);
 	if (slot == NULL) {
 		error = canvas_keys_add(&log->keys, &key, 0U, 0U);
@@ -1533,6 +1561,13 @@ canvas_picture_paint(
 			texel = texels[column - run->picture_x];
 			if ((texel >> 24) == 0U)
 				continue;
+
+			/* A mode's picture carries its coverage in its alpha; its quad covers every pixel. */
+			if (run->kind != CANVAS_RUN_OVER) {
+				pixels[column - out->left] = canvas_mode_pixel(pixels[column - out->left], texel, run->kind);
+				continue;
+			}
+
 			pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], texel, quad->coverage);
 		}
 	}

@@ -745,6 +745,9 @@ irq_take(
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name(device->irq, irq_interrupt, device, "i2c-hid");
+
 	/* The trigger mode its _CRS gives: edge unless it says level. */
 	trigger = KERN_IRQ_TRIGGER_EDGE;
 	if (device->irq_level != 0U)

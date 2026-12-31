@@ -63,6 +63,7 @@
 74 style=: len=1 decl=color: rgb(74, 0, 1); attr=color: rgb(74, 0, 1); comp=rgb(74, 0, 1)/rgb(0, 0, 0)
 75 same text as cssom: len=1 decl=color: rgb(75, 0, 1); attr=color: rgb(75, 0, 1); comp=rgb(75, 0, 1)/rgb(0, 0, 0)
 76 toggle: len=0 decl= attr= comp=rgb(0, 0, 0)/rgb(0, 0, 0)
+77 attributeStyleMap: len=1 decl=color: rgb(77, 0, 1); attr=color: rgb(77, 0, 1); comp=rgb(77, 0, 1)/rgb(0, 0, 0)
 80 blank iframe: len=1 decl=color: rgb(80, 0, 1); attr=color:rgb(80, 0, 1) comp=rgb(80, 0, 1)/rgb(0, 0, 0)
 80b moved from blank iframe: len=1 decl=color: rgb(80, 0, 2); attr=color:rgb(80, 0, 2) comp=rgb(80, 0, 2)/rgb(0, 0, 0)
 81 in open frame: len=1 decl=color: rgb(81, 0, 1); attr=color:rgb(81, 0, 1) comp=rgb(81, 0, 1)/rgb(0, 0, 0)

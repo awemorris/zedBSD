@@ -19,6 +19,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "lib/zc.h"
@@ -101,6 +102,7 @@ static int read_assembler_words(struct ccd_options *options, struct zc_diag *dia
 static int write_text(const char *path, const struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, const char *object_path, struct zc_buf *text, struct zc_diag *diag);
 static int run_utility(int argc, char **argv, enum ccd_utility utility, const char *program);
+static void remove_stale_output(const struct ccd_options *options, const struct ccd_operand *operand, int single_file);
 static int preprocess_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_diag *diag);
 static int process_header_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_diag *diag);
 static int process_c_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
@@ -445,15 +447,65 @@ process_operand(
 		return status;
 	}
 
-	/* C source and preprocessed C source. */
-	if (language == CCD_LANG_C || language == CCD_LANG_PREPROCESSED) {
+	/* C source and preprocessed C source, or assembly source with or without the preprocessor. */
+	if (language == CCD_LANG_C || language == CCD_LANG_PREPROCESSED)
 		status = process_c_operand(options, paths, operand, language, single_file, link_objects, diag);
-		return status;
+	else
+		status = process_assembly_operand(options, paths, operand, language, single_file, link_objects, diag);
+
+	/* What an earlier run wrote is not the output of a source that failed. */
+	if (status != 0)
+		remove_stale_output(options, operand, single_file);
+
+	/* The result of the last stage. */
+	return status;
+}
+
+/*
+ * Removes the output that an earlier run left under the name this operand
+ * writes, so that make and the user do not take it for the result of a source
+ * that has just failed.
+ *
+ * Only a regular file is removed, and never the source itself, which a wrong
+ * command line may name as the output too.
+ */
+static void
+remove_stale_output(
+	const struct ccd_options *options,
+	const struct ccd_operand *operand,
+	int single_file)
+{
+	struct stat source;
+	struct stat stale;
+	char *output;
+	int status;
+
+	/* Each mode names its output in its own way; -E writes a file only where -o says so, and the others make no file of their own. */
+	output = NULL;
+	if (options->mode == CCD_MODE_PREPROCESS && single_file != 0 && options->output != NULL)
+		output = zc_xstrdup(options->output);
+	else if (options->mode == CCD_MODE_ASSEMBLY)
+		output = output_name(options, operand->text, ".s", single_file);
+	else if (options->mode == CCD_MODE_COMPILE)
+		output = output_name(options, operand->text, ".o", single_file);
+	if (output == NULL)
+		return;
+
+	/* A source that is not there was a slip of the command line, and says nothing about the output. */
+	status = stat(operand->text, &source);
+	if (status != 0) {
+		free(output);
+		return;
 	}
 
-	/* Assembly source, with or without the preprocessor. */
-	status = process_assembly_operand(options, paths, operand, language, single_file, link_objects, diag);
-	return status;
+	/* Removes the old file; a device, a pipe and the source are kept. */
+	status = stat(output, &stale);
+	if (status == 0 &&
+	    S_ISREG(stale.st_mode) &&
+	    (stale.st_dev != source.st_dev || stale.st_ino != source.st_ino))
+		remove(output);
+
+	free(output);
 }
 
 /* Opens the preprocessor over a source with the driver's paths, macros and mode. */

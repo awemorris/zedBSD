@@ -39,6 +39,11 @@ are advanced past what has been converted, also when the call fails.
 .PP
 Input in UTF-8 is checked strictly: overlong forms, surrogates and values
 above U+10FFFF are errors.
+In UTF-16 input, one half of a surrogate pair without the other is an error
+.RB ( EILSEQ ),
+and input that stops inside a character, also between the two halves, is
+incomplete
+.RB ( EINVAL ).
 A character that the destination character set cannot represent is handled
 according to the suffix of the destination name given to
 .BR iconv_open :
@@ -54,8 +59,14 @@ or
 .I *inbuf
 is
 .BR NULL ,
-the call writes nothing and returns 0, since the converters keep no shift
-state.
+the call writes nothing, returns 0 and brings the descriptor back to the
+state it was opened in: a byte order mark is looked for again at the start of
+the next
+.B UTF-16
+input, and written again before the next
+.B UTF-16
+output (see
+.BR iconv_open (3)).
 .SH RETURN VALUE
 On success
 .B iconv
@@ -100,7 +111,8 @@ or the input ends in the middle of a character.
 .SH STANDARDS
 POSIX.1-2008.
 .SH NOTES
-Only UTF-8 and ASCII are supported as character sets.
+The character sets are UTF-8, UTF-16, UTF-16BE, UTF-16LE, ISO-8859-1 and
+ASCII; no others are supported.
 .B //TRANSLIT
 always substitutes a single question mark; it does not find a similar
 character.

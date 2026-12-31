@@ -1,6 +1,6 @@
 # The settings domain's texts in fr (mk/tools/tr.py update).
 # userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:605
-msg	Settings	Réglages
+msg	Settings	Paramètres
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	Modifier l'apparence et le fonctionnement de {1}.
 # userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:424
@@ -16,9 +16,7 @@ msg	Bluetooth	Bluetooth
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	Jumeler et connecter des appareils sans fil.
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	Se connecter en toute sécurité à d'autres réseaux.
 # userland/desktop/locale/settings.keys:13
 msg	Network	Réseau
 # userland/desktop/locale/settings.keys:14
@@ -81,8 +79,6 @@ msg	The time zone of this computer.	Le fuseau horaire de cet ordinateur.
 msg	Users	Utilisateurs
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	Comptes sur cet ordinateur.
-# userland/desktop/locale/settings.keys:44, userland/desktop/settings/page-cloud-files.c:183
-msg	Cloud	Cloud
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	Les comptes utilisés pour le courrier, les agendas et les fichiers.
 # userland/desktop/locale/settings.keys:46
@@ -112,11 +108,11 @@ msg	The keys type as they are; no input method.	Les touches saisissent directeme
 # userland/desktop/locale/settings.keys:61
 msg	Choose the size of text	Choisissez la taille du texte
 # userland/desktop/locale/settings.keys:62
-msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	Choisissez l'échelle confortable à lire. Elle s'applique immédiatement ; Réglages > Affichage permet de la changer plus tard.
+msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	Choisissez l'échelle confortable à lire. Elle s'applique immédiatement ; Paramètres > Affichage permet de la changer plus tard.
 # userland/desktop/locale/settings.keys:63
 msg	Connect to a network	Se connecter à un réseau
 # userland/desktop/locale/settings.keys:64
-msg	Join Wi-Fi now, or later in Settings.	Rejoignez le Wi-Fi maintenant, ou plus tard dans Réglages.
+msg	Join Wi-Fi now, or later in Settings.	Rejoignez le Wi-Fi maintenant, ou plus tard dans Paramètres.
 # userland/desktop/locale/settings.keys:65
 msg	Your network	Votre réseau
 # userland/desktop/locale/settings.keys:66
@@ -136,7 +132,7 @@ msg	The time for everyone on this computer.	L'heure pour tous ceux qui utilisent
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	Ajoutez vos comptes
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	Utilisez ici votre courrier, vos agendas et vos fichiers. Vous pourrez aussi ajouter des comptes plus tard, sous « Cloud » dans Réglages.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	Utilisez ici votre courrier, vos agendas et vos fichiers. Vous pourrez aussi ajouter des comptes plus tard, sous « Comptes en ligne » dans Paramètres.
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	Raccourcis utiles
 # userland/desktop/locale/settings.keys:76
@@ -144,7 +140,7 @@ msg	{1} is quick to use from the keyboard.	{1} est rapide à utiliser au clavier
 # userland/desktop/locale/settings.keys:77
 msg	You are all set	Tout est prêt
 # userland/desktop/locale/settings.keys:78
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Commencer à utiliser {1} ouvre Fichiers sur Aujourd'hui. L'écran d'accueil reste accessible dans Réglages > À propos.
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Commencer à utiliser {1} ouvre Fichiers sur Aujourd'hui. L'écran d'accueil reste accessible dans Paramètres > À propos.
 # userland/desktop/locale/settings.keys:79
 msg	Open App Home (tap the key)	Ouvrir App Home (appuyez sur la touche)
 # userland/desktop/locale/settings.keys:80
@@ -205,6 +201,8 @@ msg	Chinese (Pinyin)	Chinois (Pinyin)
 msg	Simple Pinyin input method: type pinyin and choose a character.	Méthode de saisie Pinyin simple : tapez en pinyin et choisissez un caractère.
 # userland/desktop/locale/settings.keys:113
 msg	Pointer speed	Vitesse du pointeur
+# userland/desktop/locale/settings.keys:115
+msg	Scroll speed	Vitesse de défilement
 # userland/desktop/locale/settings.keys:114
 msg	Slow	Lent
 # userland/desktop/locale/settings.keys:115
@@ -336,7 +334,15 @@ msg	Update the system to continue. Nothing was erased.	Mettez le système à jou
 # userland/desktop/locale/settings.keys:186
 msg	A folder cannot be created in this location.	Impossible de créer un dossier à cet emplacement.
 # userland/desktop/locale/settings.keys:187
-msg	Check Settings.	Vérifiez dans Réglages.
+msg	Check Settings.	Vérifiez dans Paramètres.
+# userland/desktop/libonline/words.c
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud est un lien ou un fichier, pas un dossier ; les fichiers du cloud ne peuvent pas être affichés.
+# userland/desktop/libonline/words.c
+msg	Rename it or move it to another folder.	Renommez-le ou déplacez-le dans un autre dossier.
+# userland/desktop/libonline/words.c
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	Le dossier ~/Cloud ne peut pas être créé ou modifié ; les fichiers du cloud ne peuvent pas être affichés.
+# userland/desktop/libonline/words.c
+msg	Check the permissions of the home folder and of ~/Cloud.	Vérifiez les permissions du dossier personnel et de ~/Cloud.
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	Il y a trop de fichiers ; seuls certains sont affichés.
 # userland/desktop/locale/settings.keys:190
@@ -460,7 +466,7 @@ msg	Next	Suivant
 # userland/desktop/settings/cloud-dialog.c:509
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	Choisissez ce que cet ordinateur utilisera. Seules les autorisations correspondantes sont demandées.
 # userland/desktop/settings/cloud-dialog.c:607
-msg	You are done in the browser. Close this page and go back to Settings.	C’est terminé dans le navigateur. Fermez cette page et revenez aux Réglages.
+msg	You are done in the browser. Close this page and go back to Settings.	C’est terminé dans le navigateur. Fermez cette page et revenez aux Paramètres.
 # userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
 msg	Sign in with the browser	Connectez-vous dans le navigateur
 # userland/desktop/settings/cloud-dialog.c:621, userland/desktop/settings/dialog.c:658, userland/desktop/settings/dialog.c:1049
@@ -1072,7 +1078,7 @@ msg	Refresh rate	Fréquence de rafraîchissement
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	Cet écran n'a qu'une seule résolution, non modifiable.
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	La résolution peut être modifiée sur l'écran affichant le bureau.
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	Cet écran n'affiche pas son propre bureau actuellement ; sa résolution ne peut pas être modifiée.
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	La résolution peut être modifiée lorsque cet écran est le seul affiché.
 # userland/desktop/settings/page-display.c:2230
@@ -1177,6 +1183,29 @@ msg	Volume	Volume
 msg	Output volume	Volume de sortie
 # userland/desktop/settings/page-input.c:297
 msg	Muted	Muet
+msg	{1} (default)	{1} (par défaut)
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	Choisir une image…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	Cette image ne peut pas servir de fond d’écran.
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	Impossible d’enregistrer l’image : {1}
+# userland/desktop/settings/look.c
+msg	Wallpaper changed	Fond d’écran modifié
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	Le nom de l’image est trop long.
+# userland/desktop/settings/look.c
+msg	Pictures	Images
+msg	Opaque windows	Fenêtres opaques
+msg	{1} available	{1} disponibles
+msg	No sound service	Aucun service audio
+msg	Sound service running	Service audio actif
+msg	Speed	Vitesse
+msg	Repeat {1} a second after {2} ms	{1} par seconde après {2} ms
+msg	Unavailable	Indisponible
+msg	No Wi-Fi radio	Aucun appareil Wi-Fi
+msg	Searching	Recherche
+msg	On, not connected	Activé, non connecté
 # userland/desktop/settings/page-input.c:309, userland/desktop/settings/page-input.c:309
 msg	Quiet	Faible
 # userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:311
@@ -1489,6 +1518,7 @@ msg	Remote Desktop	Bureau à distance
 msg	Other computers may connect to this desktop with RDP.	D'autres ordinateurs peuvent se connecter à ce bureau en RDP.
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	Bureau à distance (RDP)
+msg	Connect to this computer over RDP.	Se connecter à cet ordinateur par RDP.
 # userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	Activé, il démarre aussi avec l'ordinateur.
 # userland/desktop/settings/page-remote-desktop.c:85
@@ -1558,9 +1588,9 @@ msg	Log in with	Se connecter avec
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	Stockage cloud
 # userland/desktop/settings/page-sharing.c:122
-msg	Online accounts are under Cloud.	Les comptes en ligne se trouvent sous « Cloud ».
+msg	The cloud accounts are under Online Accounts.	Les comptes cloud se trouvent sous « Comptes en ligne ».
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Cloud	Ouvrir Cloud
+msg	Open Online Accounts	Ouvrir Comptes en ligne
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	Ce bureau ne peut pas modifier la connexion à distance.
 # userland/desktop/settings/page-sharing.c:234
@@ -1690,9 +1720,9 @@ msg	PIN and security keys	PIN et clés de sécurité
 # userland/desktop/settings/page-users.c:188
 msg	Sign in and unlock with a PIN or a FIDO2 security key.	Connectez-vous et déverrouillez avec un PIN ou une clé FIDO2.
 # userland/desktop/settings/page-users.c:189
-msg	They are set on the Security Keys page.	Ils se configurent sur la page Clés de sécurité.
+msg	They are set on the Sign-in page.	Ils se configurent sur la page Connexion.
 # userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
-msg	Security Keys	Clés de sécurité
+msg	Sign-in	Connexion
 # userland/desktop/settings/page-users.c:359
 msg	Users on this computer	Utilisateurs sur cet ordinateur
 # userland/desktop/settings/page-users.c:361
@@ -1728,8 +1758,6 @@ msg	Sign-in Methods	Méthodes de connexion
 # userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	Ce qu'acceptent les écrans de connexion et de verrouillage. La console, su, sudo et SSH demandent toujours votre mot de passe.
 # userland/desktop/settings/page-users-pin.c:90
-msg	Software Security Key	Clé de sécurité logicielle
-# userland/desktop/settings/page-users-pin.c:90
 msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	Un code PIN de quatre à six chiffres pour se connecter et déverrouiller sur cet écran.
 # userland/desktop/settings/page-users-pin.c:92
 msg	This desktop cannot set a PIN here.	Ce bureau ne peut pas définir de PIN ici.
@@ -1761,8 +1789,27 @@ msg	Static address	Adresse statique
 msg	Not known	Inconnu
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	Aucun résultat pour "{1}".
+plural	{1} result for "{2}".	{1} results for "{2}".	{1} résultat pour "{2}".	{1} résultats pour "{2}".
+# The names of the settings the search lists (search.c search_settings).
+msg	Wi-Fi radio	Radio Wi-Fi
+msg	Networks around	Réseaux à proximité
+msg	Network key	Mot de passe du réseau
+msg	Netmask	Masque de sous-réseau
+msg	MAC address	Adresse MAC
+msg	Bytes received and sent	Octets reçus et envoyés
+msg	Connection status	État de la connexion
+msg	DNS servers	Serveurs DNS
+msg	Network activity	Activité réseau
+msg	Solid look	Aspect opaque
+msg	Desktop picture	Image du bureau
+msg	Disk usage	Utilisation du disque
+msg	Touchpad speed	Vitesse du pavé tactile
+msg	Touchpad acceleration	Accélération du pavé tactile
+msg	Touchpad scrolling	Défilement du pavé tactile
+msg	Key repeat rate	Vitesse de répétition des touches
+msg	System version	Version du système
+msg	Uptime	Temps de fonctionnement
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	Disponible dans une version ultérieure
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	Aucun dossier personnel à analyser.
 # userland/desktop/settings/storage.c:61
@@ -1786,7 +1833,7 @@ msg	The installer could not be started. Open it from App Home.	Impossible de lan
 # userland/desktop/settings/welcome.c:621
 msg	Welcome to {1}, {2}	Bienvenue dans {1}, {2}
 # userland/desktop/settings/welcome.c:628
-msg	Let's set up a few things. You can change each of them later in Settings.	Configurons quelques éléments. Vous pourrez les modifier plus tard dans Réglages.
+msg	Let's set up a few things. You can change each of them later in Settings.	Configurons quelques éléments. Vous pourrez les modifier plus tard dans Paramètres.
 # userland/desktop/settings/welcome.c:664
 msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} fonctionne depuis son image d'installation. Vous pouvez l'installer sur le disque maintenant, ou plus tard depuis App Home.
 # userland/desktop/settings/welcome.c:669
@@ -1794,13 +1841,31 @@ msg	Install to this PC	Installer sur ce PC
 # userland/desktop/settings/welcome.c:698
 msg	There is no scale to choose now. Press Next to go on.	Aucune échelle à choisir maintenant. Appuyez sur Suivant pour continuer.
 # userland/desktop/settings/welcome.c:728
-msg	Not connected to a network. You can add accounts later in Settings.	Aucune connexion réseau. Vous pourrez ajouter des comptes plus tard dans Réglages.
+msg	Not connected to a network. You can add accounts later in Settings.	Aucune connexion réseau. Vous pourrez ajouter des comptes plus tard dans Paramètres.
 # userland/desktop/settings/welcome.c:878
-msg	Try the key again, or press Next and connect later in Settings.	Réessayez la clé, ou appuyez sur Suivant pour vous connecter plus tard dans Réglages.
+msg	Try the key again, or press Next and connect later in Settings.	Réessayez la clé, ou appuyez sur Suivant pour vous connecter plus tard dans Paramètres.
 # userland/desktop/settings/welcome.c:887
-msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Aucune connexion Wi-Fi ni filaire détectée. Appuyez sur Suivant ; Réglages > Ethernet ou Wi-Fi permet de vous connecter plus tard.
+msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Aucune connexion Wi-Fi ni filaire détectée. Appuyez sur Suivant ; Paramètres > Ethernet ou Wi-Fi permet de vous connecter plus tard.
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	L'écran d'accueil n'a pas pu être marqué comme terminé ; il réapparaîtra à la prochaine connexion. Appuyez à nouveau pour continuer.
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	Saisissez une adresse IPv4 comme 192.168.1.20.
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	Saisissez un masque de sous-réseau comme 255.255.255.0.
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	C'est l'adresse du sous-réseau ou celle de diffusion ; choisissez-en une autre.
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	Le routeur doit être une autre adresse du même sous-réseau.
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	Le serveur DNS 1 n'est pas une adresse IPv4 joignable.
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	Le serveur DNS 2 n'est pas une adresse IPv4 joignable.
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	Saisissez d'abord le serveur DNS 1.
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	Application des réglages de {1}...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	Les réglages de {1} ont été appliqués et enregistrés.
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	Seul un membre du groupe network peut modifier les paramètres filaires.
 # userland/desktop/settings/wired.c:255
@@ -1811,3 +1876,241 @@ msg	This desktop cannot change the wired settings.	Ce bureau ne peut pas modifie
 msg	Another network change is under way. Try again in a moment.	Une autre modification réseau est en cours. Réessayez dans un instant.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	Les paramètres n'ont pas pu être appliqués.
+msg	{1} d {2} h {3} min	{1} j {2} h {3} min
+msg	{1} h {2} min	{1} h {2} min
+msg	{1} min	{1} min
+msg	{1} GB ({2} GB free)	{1} Go ({2} Go libres)
+msg	How you sign in to this computer and unlock it.	Comment vous connecter à cet ordinateur et le déverrouiller.
+msg	The device is paired.	L'appareil est jumelé.
+msg	The phone is paired.	Le téléphone est jumelé.
+msg	The device is removed.	L'appareil a été supprimé.
+msg	The device is connected.	L'appareil est connecté.
+msg	The device is disconnected.	L'appareil est déconnecté.
+msg	Bluetooth is busy. Try again in a moment.	Le Bluetooth est occupé. Réessayez dans un instant.
+msg	The device did not answer.	L'appareil n'a pas répondu.
+msg	The pairing was refused.	Le jumelage a été refusé.
+msg	Bluetooth is off or not available.	Le Bluetooth est désactivé ou indisponible.
+msg	This account may not change Bluetooth.	Ce compte ne peut pas modifier le Bluetooth.
+msg	The device did not take the pairing. Try again, and confirm on both.	L'appareil n'a pas accepté le jumelage. Réessayez et confirmez sur les deux.
+msg	The device did not answer in time.	L'appareil n'a pas répondu à temps.
+msg	That device is not known.	Cet appareil n'est pas connu.
+msg	The device refused the connection.	L'appareil a refusé la connexion.
+msg	This computer cannot connect to this kind of device.	Cet ordinateur ne peut pas se connecter à ce type d'appareil.
+msg	The device did not answer. Check that it is on and nearby.	L'appareil n'a pas répondu. Vérifiez qu'il est allumé et à proximité.
+msg	The device could not be connected.	Impossible de connecter l'appareil.
+# The Default Apps page (page-apps.c, pages.c).
+msg	Default Apps	Applications par défaut
+msg	Choose which app opens each kind of file.	Choisissez l'application qui ouvre chaque type de fichier.
+ctx	file kind	Documents (PDF)	Documents (PDF)
+ctx	file kind	Pictures	Images
+ctx	file kind	Videos	Vidéos
+ctx	file kind	Music	Musique
+ctx	file kind	Web Pages	Pages web
+ctx	file kind	Text	Texte
+msg	PDF Viewer	Visionneuse PDF
+msg	Image Viewer	Visionneur d'images
+msg	Video Player	Lecteur vidéo
+msg	Music	Musique
+msg	Text Editor	Éditeur de texte
+msg	Quick Look	Coup d’œil
+msg	Terminal (less)	Terminal (less)
+msg	Terminal (ed)	Terminal (ed)
+msg	Open files with	Ouvrir les fichiers avec
+msg	Use the System's Defaults	Utiliser les réglages du système
+msg	The change could not be saved.	La modification n'a pas pu être enregistrée.
+msg	No app on this computer opens these	Aucune application de cet ordinateur n'ouvre ces fichiers
+msg	Some kinds open with another app	Certains types s'ouvrent avec une autre application
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	New password	Nouveau mot de passe
+msg	Your password	Votre mot de passe
+msg	Lower-case letters and digits	Lettres minuscules et chiffres
+msg	The name shown	Le nom affiché
+msg	At least 8 characters	Au moins 8 caractères
+msg	To confirm the change	Pour confirmer la modification
+msg	Only an administrator can change the users.	Seul un administrateur peut modifier les utilisateurs.
+msg	That user no longer exists.	Cet utilisateur n’existe plus.
+msg	That user name is already taken.	Ce nom d’utilisateur est déjà pris.
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.	Nom d’utilisateur : minuscules, chiffres, - et _, commençant par une lettre ; pas de : dans le nom complet.
+msg	The new password is not accepted: use at least 8 characters.	Nouveau mot de passe refusé : utilisez au moins 8 caractères.
+msg	The computer must keep at least one administrator.	L’ordinateur doit garder au moins un administrateur.
+msg	You cannot do that to your own account here.	Vous ne pouvez pas faire cela ici sur votre propre compte.
+msg	System accounts cannot be changed here.	Les comptes système ne peuvent pas être modifiés ici.
+msg	That user is logged in or has programs running. Log them out first.	Cet utilisateur est connecté ou a des programmes en cours. Déconnectez-le d’abord.
+msg	A home folder of that name is already there. It must be moved away first.	Un dossier personnel de ce nom existe déjà. Il faut d’abord le déplacer.
+msg	The request was not understood.	La demande n’a pas été comprise.
+msg	This desktop cannot change the users.	Ce bureau ne peut pas modifier les utilisateurs.
+msg	The names or the password are too long.	Les noms ou le mot de passe sont trop longs.
+msg	The change could not be asked ({1}).	La modification n’a pas pu être demandée ({1}).
+msg	Administrator (can change the computer and its users)	Administrateur (peut modifier l’ordinateur et ses utilisateurs)
+msg	Also delete the home folder and its files	Supprimer aussi le dossier personnel et ses fichiers
+msg	Add User...	Ajouter un utilisateur...
+msg	Reset Password...	Réinitialiser le mot de passe...
+msg	Remove...	Supprimer...
+msg	Make Administrator	Rendre administrateur
+msg	Remove Administrator	Retirer les droits d’administrateur
+msg	Allow Wi-Fi Control	Autoriser le contrôle du Wi-Fi
+msg	Stop Wi-Fi Control	Retirer le contrôle du Wi-Fi
+msg	Add a user	Ajouter un utilisateur
+msg	Set a new password for the chosen user	Définir un nouveau mot de passe pour l’utilisateur choisi
+msg	Remove the chosen user	Supprimer l’utilisateur choisi
+msg	Change whether the chosen user is an administrator	Modifier le statut d’administrateur de l’utilisateur choisi
+msg	Change whether the chosen user may control Wi-Fi	Modifier le droit de l’utilisateur choisi à contrôler le Wi-Fi
+msg	Add User	Ajouter l’utilisateur
+msg	Set Password	Définir le mot de passe
+msg	Remove User	Supprimer l’utilisateur
+msg	Administrator	Administrateur
+msg	Standard	Standard
+msg	You	Vous
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Step {1} of {2}	Étape {1} sur {2}
+msg	PIN	Code PIN
+msg	Security Key	Clé de sécurité
+msg	Not set up: set a PIN on the Sign-in page.	Non configuré : définissez un PIN à la page Connexion.
+msg	No key registered: add one on the Sign-in page.	Aucune clé enregistrée : ajoutez-en une à la page Connexion.
+msg	The password or a security key must stay on.	Le mot de passe ou une clé de sécurité doit rester activé.
+msg	Your password is changed. Use the new one from now on.	Votre mot de passe a été changé. Utilisez désormais le nouveau.
+msg	Sign-in methods	Méthodes de connexion
+msg	Changed. The console, su, sudo and SSH still take your password.	Modifié. La console, su, sudo et SSH acceptent toujours votre mot de passe.
+msg	Change your password	Changer votre mot de passe
+msg	Type the password you use now.	Saisissez le mot de passe que vous utilisez actuellement.
+msg	Current password	Mot de passe actuel
+msg	Your password now	Votre mot de passe actuel
+msg	Choose a new password of at least {1} characters, not the one you use now. Type it twice.	Choisissez un nouveau mot de passe d’au moins {1} caractères, différent de l’actuel. Saisissez-le deux fois.
+msg	New password again	Nouveau mot de passe (confirmation)
+msg	The same again	La même, à nouveau
+msg	The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here.	Les écrans de connexion et de verrouillage n’accepteront plus votre mot de passe, seulement votre clé de sécurité (puis votre PIN). Si vous perdez la clé, connectez-vous sur la console avec votre mot de passe et réactivez ici le mot de passe.
+msg	Continue	Continuer
+msg	The login and locked screens will take your {1}. Type your password to change it.	Les écrans de connexion et de verrouillage accepteront désormais : {1}. Saisissez votre mot de passe pour le modifier.
+msg	The login and locked screens will no longer take your {1}. Type your password to change it.	Les écrans de connexion et de verrouillage n’accepteront plus : {1}. Saisissez votre mot de passe pour le modifier.
+msg	For your security, type your password again.	Pour votre sécurité, saisissez à nouveau votre mot de passe.
+msg	The new password and its repeat differ.	Le nouveau mot de passe et sa confirmation diffèrent.
+msg	Use at least 8 characters.	Utilisez au moins 8 caractères.
+msg	Choose a password other than the one you use now.	Choisissez un mot de passe différent de l’actuel.
+msg	The desktop could not ask for the change.	Le bureau n’a pas pu demander la modification.
+msg	Changing the password...	Changement du mot de passe...
+msg	Changing how you sign in...	Modification de la méthode de connexion...
+msg	The current password is wrong.	Le mot de passe actuel est incorrect.
+msg	The new password is not accepted: use at least 8 characters, not the old password. Type your password again.	Nouveau mot de passe refusé : au moins 8 caractères, différent de l’ancien. Saisissez à nouveau votre mot de passe.
+msg	Another change of the password is under way. Try again in a moment.	Un autre changement de mot de passe est en cours. Réessayez dans un instant.
+msg	The password could not be changed.	Le mot de passe n’a pas pu être changé.
+msg	The password is wrong.	Le mot de passe est incorrect.
+msg	Too many wrong attempts. Wait, then try again.	Trop de tentatives erronées. Patientez, puis réessayez.
+msg	That needs a security key registered on this computer.	Cela nécessite une clé de sécurité enregistrée sur cet ordinateur.
+msg	Another check is under way, or the screen was locked. Try again in a moment.	Une autre vérification est en cours, ou l’écran a été verrouillé. Réessayez dans un instant.
+msg	The sign-in methods could not be changed.	Les méthodes de connexion n’ont pas pu être modifiées.
+msg	Looking for your PIN...	Recherche de votre PIN...
+msg	No PIN is set. The login and locked screens take your password.	Aucun PIN défini. Les écrans de connexion et de verrouillage acceptent votre mot de passe.
+msg	A PIN is set. The login and locked screens ask for it first.	Un PIN est défini. Les écrans de connexion et de verrouillage le demandent en premier.
+msg	Set Up PIN	Définir un PIN
+msg	Your account is locked: it cannot have a PIN.	Votre compte est verrouillé : il ne peut pas avoir de PIN.
+msg	The PIN is not accepted: use four to six digits.	PIN refusé : utilisez quatre à six chiffres.
+msg	This desktop cannot set a PIN.	Ce bureau ne peut pas définir de PIN.
+msg	Another check is under way. Try again in a moment.	Une autre vérification est en cours. Réessayez dans un instant.
+msg	The PIN could not be changed.	Le PIN n’a pas pu être changé.
+# The Secure PIN's rows and refusals (page-users-pin.c).
+msg	The digits that sign in and unlock on this computer's screen. One of the two is used.	Des chiffres pour se connecter et déverrouiller sur l’écran de cet ordinateur. Un seul des deux est utilisé.
+msg	Kept by this computer's security chip.	Protégé par la puce de sécurité de cet ordinateur.
+msg	Kept in a file on this computer.	Conservé dans un fichier sur cet ordinateur.
+msg	In use.	Utilisé.
+msg	Not used, since you have a Secure PIN.	Non utilisé, car vous avez un Secure PIN.
+msg	The security chip is not the one used before. Setting it up again replaces the old Secure PIN.	La puce de sécurité n’est plus la même. La reconfigurer remplace l’ancien Secure PIN.
+msg	Set Up	Configurer
+msg	Use This	Utiliser celui-ci
+msg	Change Secure PIN	Modifier le Secure PIN
+msg	Secure PIN	Secure PIN
+msg	The security chip did not answer. Nothing was changed.	La puce de sécurité n’a pas répondu. Rien n’a été modifié.
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	Un autre système a verrouillé la puce de sécurité, le Secure PIN ne peut donc pas être utilisé.
+msg	This security chip cannot hold a Secure PIN.	Cette puce de sécurité ne peut pas conserver de Secure PIN.
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.	Après trop d’essais erronés, la puce de sécurité n’accepte pas de nouveau PIN pour le moment. Laissez l’ordinateur allumé et réessayez plus tard.
+msg	Set PIN	Définir le PIN
+msg	New PIN	Nouveau PIN
+msg	Four to six digits	Quatre à six chiffres
+msg	New PIN again	Nouveau PIN (confirmation)
+msg	Checking the password...	Vérification du mot de passe...
+# Remote Desktop, Storage, the look's pages and the network displays.
+msg	Enter your account password.	Saisissez le mot de passe de votre compte.
+plural	{1} folder could not be read and is not counted.	{1} folders could not be read and are not counted.	{1} dossier illisible n’est pas compté.	{1} dossiers illisibles ne sont pas comptés.
+msg	The recent list could not be changed ({1}).	La liste des éléments récents n’a pas pu être modifiée ({1}).
+msg	The recent list was cleared and is not kept.	La liste des éléments récents a été effacée et n’est plus conservée.
+msg	The setting could not be changed (error {1}).	Le réglage n’a pas pu être modifié (erreur {1}).
+msg	Tokyo Morning	Matin à Tokyo
+msg	Verification Code: {1}	Code de vérification : {1}
+msg	Resolution: {1}	Résolution : {1}
+msg	{1} ({2}) — Connected	{1} ({2}) — Connecté
+msg	{1} ({2}) — Connecting...	{1} ({2}) — Connexion...
+msg	Network Display {1} ({2} — {3})	Écran réseau {1} ({2} — {3})
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The key's PIN is wrong.	Le code PIN de la clé est incorrect.
+msg	No security key was found. Plug it in, or hold it to the reader.	Aucune clé de sécurité trouvée. Branchez-la ou approchez-la du lecteur.
+msg	More than one key is there. Leave only the one key.	Plusieurs clés sont présentes. Ne laissez que la bonne.
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.	Le code PIN de la clé est bloqué : trop de codes erronés. Réinitialisez la clé pour la réutiliser.
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.	Trop de codes erronés pour l’instant. Débranchez la clé, rebranchez-la et réessayez.
+msg	The key has no PIN yet. Set one first.	La clé n’a pas encore de code PIN. Définissez-en un d’abord.
+msg	The key already has a PIN.	La clé a déjà un code PIN.
+msg	The key does not take that PIN.	La clé n’accepte pas ce code PIN.
+msg	The key came back too late for its reset. Try again, and touch it at once.	La clé est revenue trop tard pour sa réinitialisation. Réessayez et touchez-la aussitôt.
+msg	The key was not touched in time.	La clé n’a pas été touchée à temps.
+msg	Cancelled.	Annulé.
+msg	Your account is locked: it cannot have a security key.	Votre compte est verrouillé : il ne peut pas avoir de clé de sécurité.
+msg	That key is no longer registered.	Cette clé n’est plus enregistrée.
+msg	The security key did not answer.	La clé de sécurité n’a pas répondu.
+msg	The security key could not be changed.	La clé de sécurité n’a pas pu être modifiée.
+msg	Touch your security key, or hold it to the reader.	Touchez votre clé de sécurité ou approchez-la du lecteur.
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	Débranchez la clé puis rebranchez-la (ou éloignez-la du lecteur et approchez-la de nouveau).
+msg	PIN and touch	Code PIN et toucher
+msg	Touch only (no PIN)	Toucher seul (sans code PIN)
+msg	No PIN, and no touch to unlock	Sans code PIN ni toucher pour déverrouiller
+msg	No security key is registered.	Aucune clé de sécurité enregistrée.
+msg	One security key is registered.	Une clé de sécurité est enregistrée.
+plural	{1} security key is registered.	{1} security keys are registered.	{1} clé de sécurité est enregistrée.	{1} clés de sécurité sont enregistrées.
+msg	Plug the key in again	Rebranchez la clé
+msg	The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back.	La clé n’accepte la réinitialisation que juste après son branchement ; elle est donc demandée dès son retour.
+msg	Remove "{1}"? It will no longer sign in or unlock on this computer. Type your password to remove it.	Supprimer « {1} » ? Elle ne permettra plus de se connecter ni de déverrouiller cet ordinateur. Saisissez votre mot de passe pour la supprimer.
+msg	Remove the security key	Supprimer la clé de sécurité
+msg	Reset the security key	Réinitialiser la clé de sécurité
+msg	Type your password. Then you will plug the key in again and touch it.	Saisissez votre mot de passe. Vous rebrancherez ensuite la clé et la toucherez.
+msg	Type your password to change how your key signs you in.	Saisissez votre mot de passe pour changer la façon dont votre clé vous connecte.
+msg	Add a security key	Ajouter une clé de sécurité
+msg	Type your password to add a security key to your account.	Saisissez votre mot de passe pour ajouter une clé de sécurité à votre compte.
+msg	Your security key	Votre clé de sécurité
+msg	Name the key	Nommer la clé
+msg	Give the key a name you will know it by in this list.	Donnez à la clé un nom qui permette de la reconnaître dans cette liste.
+msg	YubiKey, for example	Par exemple, YubiKey
+msg	The key has no PIN yet. Choose one of {1} to {2} characters; the key asks it whenever it signs you in.	La clé n’a pas encore de code PIN. Choisissez-en un de {1} à {2} caractères ; la clé le demandera à chaque connexion.
+msg	Set the key's PIN	Définir le code PIN de la clé
+msg	The key's new PIN	Nouveau code PIN de la clé
+msg	Type the key's PIN now, then a new one of {1} to {2} characters.	Saisissez le code PIN actuel de la clé, puis un nouveau de {1} à {2} caractères.
+msg	Change the key's PIN	Changer le code PIN de la clé
+msg	Key PIN	Code PIN de la clé
+msg	The key's PIN now	Code PIN actuel de la clé
+msg	Type the key's own PIN.	Saisissez le code PIN propre à la clé.
+msg	Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal.	Branchez la clé ou approchez-la du lecteur et saisissez le code PIN propre à la clé. Une clé neuve a d’abord besoin d’un code PIN : lancez fidoctl set-pin dans le Terminal.
+msg	Type the key's own PIN. {1} tries are left before the key locks.	Saisissez le code PIN propre à la clé. Essais restants avant le blocage de la clé : {1}.
+msg	The key's PIN	Le code PIN de la clé
+msg	The key's own PIN	Code PIN propre à la clé
+msg	Forgot the PIN? Reset the key	Code PIN oublié ? Réinitialisez la clé
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN.	Toute personne détenant votre clé de sécurité pourra se connecter à cet ordinateur d’un simple toucher, sans son code PIN.
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe.	Toute personne détenant votre clé de sécurité pourra se connecter à cet ordinateur d’un simple toucher, sans son code PIN. Tant que votre clé reste branchée (ou posée sur le lecteur), toute personne devant cet ordinateur peut le déverrouiller d’un balayage.
+msg	Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too.	La réinitialisation efface tout ce que contient la clé : son code PIN et toutes les connexions qu’elle détient, sur cet ordinateur et sur tous les autres ordinateurs et sites web. Les enregistrements de la clé sur cet ordinateur sont également supprimés.
+msg	Check Again	Vérifier à nouveau
+msg	The desktop cannot tell what key is there.	Le bureau ne peut pas déterminer quelle clé est présente.
+msg	Looking for your security key...	Recherche de votre clé de sécurité...
+msg	The desktop could not tell what key is there. Try again.	Le bureau n’a pas pu déterminer quelle clé est présente. Réessayez.
+msg	Plug in your security key, or hold it to the reader.	Branchez votre clé de sécurité ou approchez-la du lecteur.
+msg	Setting the key's PIN...	Définition du code PIN de la clé...
+msg	Changing the key's PIN...	Modification du code PIN de la clé...
+msg	Checking the password and the key...	Vérification du mot de passe et de la clé...
+msg	Touch the key	Touchez la clé
+msg	When the key asks, touch it (its light blinks). A key held to the reader is touched by being there.	Quand la clé le demande (son voyant clignote), touchez-la. Une clé approchée du lecteur est considérée comme touchée du seul fait de sa présence.
+msg	Security key	Clé de sécurité
+msg	The key's PIN is set. The key asks it whenever it signs you in.	Le code PIN de la clé est défini. La clé le demandera à chaque connexion.
+plural	The key is reset. {1} sign-in registration on this computer went with it. Add it again to sign in with it.	The key is reset. {1} sign-in registrations on this computer went with it. Add it again to sign in with it.	La clé est réinitialisée. {1} enregistrement de connexion sur cet ordinateur a été supprimé avec elle. Ajoutez-la à nouveau pour vous connecter avec elle.	La clé est réinitialisée. {1} enregistrements de connexion sur cet ordinateur ont été supprimés avec elle. Ajoutez-la à nouveau pour vous connecter avec elle.
+msg	Security key reset	Clé de sécurité réinitialisée
+msg	Changed. The login screen always asks for a touch; the locked screen as you chose.	Modifié. L’écran de connexion demande toujours un toucher ; l’écran de verrouillage suit votre choix.
+msg	The security key is removed.	La clé de sécurité est supprimée.
+msg	The security key is added: {1} ({2}). The login and locked screens take it from now on.	La clé de sécurité est ajoutée : {1} ({2}). Les écrans de connexion et de verrouillage l’acceptent désormais.
+msg	The security key is added ({1}). The login and locked screens take it from now on.	La clé de sécurité est ajoutée ({1}). Les écrans de connexion et de verrouillage l’acceptent désormais.
+msg	The security key is added. The login and locked screens take it from now on.	La clé de sécurité est ajoutée. Les écrans de connexion et de verrouillage l’acceptent désormais.
+msg	The key's name or PIN is not accepted.	Le nom ou le code PIN de la clé est refusé.
+msg	This desktop cannot use security keys.	Ce bureau ne peut pas utiliser de clés de sécurité.
+msg	The key may or may not have been reset. If it no longer signs in, add it again.	La clé a peut-être été réinitialisée. Si elle ne permet plus de se connecter, ajoutez-la à nouveau.

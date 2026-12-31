@@ -459,6 +459,40 @@ test_register_reuse_and_describe(void)
 }
 
 static void
+test_name_one_call(void)
+{
+	struct system_interrupt_info row;
+	int arg;
+	int other;
+
+	/* Naming a number nobody registered does nothing. */
+	kern_irq_name(12, dummy_handler, &arg, "ghost");
+	CHECK(!find_row(KERN_SYSTEM_INTERRUPT_LINE, 12, 0U, NULL));
+
+	/* A named registration shows the name and no device. */
+	CHECK(kern_irq_register(12, dummy_handler, &arg) == 0);
+	deliver_irq(12);
+	kern_irq_name(12, dummy_handler, &arg, "uart");
+	CHECK(find_row(KERN_SYSTEM_INTERRUPT_LINE, 12, 0U, &row));
+	CHECK(strcmp(row.name, "uart") == 0);
+	CHECK(row.device[0] == '\0');
+	CHECK(row.count == 1ULL);
+
+	/* Naming with another argument leaves the name alone. */
+	kern_irq_name(12, dummy_handler, &other, "ghost");
+	CHECK(find_row(KERN_SYSTEM_INTERRUPT_LINE, 12, 0U, &row));
+	CHECK(strcmp(row.name, "uart") == 0);
+
+	/* A removed and taken again registration has no old name. */
+	CHECK(kern_irq_unregister(12, dummy_handler, &arg) == 0);
+	kern_irq_name(12, dummy_handler, &arg, "ghost");
+	CHECK(kern_irq_register(12, dummy_handler, &arg) == 0);
+	CHECK(find_row(KERN_SYSTEM_INTERRUPT_LINE, 12, 0U, &row));
+	CHECK(row.name[0] == '\0');
+	CHECK(kern_irq_unregister(12, dummy_handler, &arg) == 0);
+}
+
+static void
 test_shared_line_and_mode_wake(void)
 {
 	struct system_interrupt_info row;
@@ -702,6 +736,7 @@ int
 main(void)
 {
 	test_register_reuse_and_describe();
+	test_name_one_call();
 	test_shared_line_and_mode_wake();
 	test_msi_source_local_and_order();
 	test_concurrent_read_tsan();

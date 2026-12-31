@@ -6,12 +6,12 @@
  */
 
 /*
- * The AVI reader (ws177-p030): a RIFF 'AVI ' file, its header list (hdrl:
- * the streams' strh and strf) and its packets in the movi list, found by
- * the idx1 index when the file has one (its offsets from the movi list or
- * from the file's start, whichever points at the chunks), else by reading
- * the movi list's chunks one after another.  The movi lists of OpenDML's
- * further RIFF 'AVIX' parts are read the same way (their indexes are not).
+ * The AVI reader: a RIFF 'AVI ' file, its header list (hdrl: the streams'
+ * strh and strf) and its packets in the movi list, found by the idx1 index
+ * when the file has one (its offsets from the movi list or from the file's
+ * start, whichever points at the chunks), else by reading the movi list's
+ * chunks one after another.  The movi lists of OpenDML's further RIFF 'AVIX'
+ * parts are read the same way (their indexes are not).
  *
  * Video is MPEG-4 Part 2, H.264 (Annex B), H.265 or Motion JPEG; sound is
  * PCM, MP3 or AAC.  A video chunk is a frame, timed by its number at the

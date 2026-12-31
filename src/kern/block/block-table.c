@@ -8,8 +8,9 @@
 /*
  * Block device table query for /dev/system.
  *
- * Exposes disk and partition geometry, transport kind, and cached identity
- * to all callers without issuing disk I/O or opening 0600 block nodes.
+ * Exposes disk and partition geometry, transport kind, cached identity, the
+ * names of the hardware and the kind of partition table to all callers
+ * without issuing disk I/O or opening 0600 block nodes.
  */
 
 #include <kern/block-identity.h>
@@ -22,6 +23,7 @@
 
 static uint32_t block_table_transport(const struct disk *disk);
 static int block_table_request_valid(const struct system_block_info *request);
+static void block_table_text(char *out, size_t size, const char *raw, size_t raw_size);
 
 /*
  * Describes the live disk or partition at request->index.
@@ -35,8 +37,10 @@ block_table_describe(
 	struct system_block_info *response)
 {
 	struct disk *disk;
+	const struct disk *holder;
 	struct kern_block_info info;
 	struct block_identity identity;
+	char table[KERN_SYSTEM_BLOCK_TABLE_MAX];
 	uint32_t generation;
 	uint32_t transport;
 	int identity_error;
@@ -75,6 +79,19 @@ block_table_describe(
 	transport = block_table_transport(disk);
 	kern_memset(&identity, 0, sizeof(identity));
 	identity_error = block_identity_get_cached(disk, &identity);
+
+	/* Names the hardware; a partition has no names of its own. */
+	block_table_text(response->vendor, sizeof(response->vendor), disk->d_vendor, sizeof(disk->d_vendor));
+	block_table_text(response->model, sizeof(response->model), disk->d_model, sizeof(disk->d_model));
+	block_table_text(response->serial, sizeof(response->serial), disk->d_serial, sizeof(disk->d_serial));
+
+	/* Takes the partition table's kind from the disk, or for a partition from its whole disk. */
+	holder = disk;
+	if ((disk->d_flags & DISK_PARTITION) != 0U && disk->d_parent != NULL)
+		holder = disk->d_parent;
+	kern_memset(table, 0, sizeof(table));
+	disk_copy_table(holder, table, sizeof(table));
+	block_table_text(response->table, sizeof(response->table), table, sizeof(table));
 
 	/* Drops the registry reference once all fields have been sampled. */
 	disk_release(disk);
@@ -126,11 +143,57 @@ block_table_request_valid(
 		return EINVAL;
 
 	/* Rejects nonzero reserved words so future inputs stay backwards-compatible. */
-	for (i = 0U; i < 4U; i++) {
-		if (request->reserved[i] != 0U)
+	if (request->reserved[0] != 0U)
+		return EINVAL;
+
+	/* Rejects a request that brings a vendor's name, which only the answer carries. */
+	for (i = 0U; i < sizeof(request->vendor); i++) {
+		if (request->vendor[i] != '\0')
 			return EINVAL;
 	}
 
 	/* Succeeded: the query header is valid. */
 	return 0;
+}
+
+/*
+ * Copies a driver's name of its hardware into a response field as printable
+ * text: the blanks that pad it go, and a byte that cannot be printed is '?'.
+ */
+static void
+block_table_text(
+	char *out,
+	size_t size,
+	const char *raw,
+	size_t raw_size)
+{
+	size_t length;
+	size_t first;
+	size_t i;
+	unsigned char byte;
+
+	/* Finds where the text ends: at its first NUL, or at the end of the field. */
+	for (length = 0U; length < raw_size; length++) {
+		if (raw[length] == '\0')
+			break;
+	}
+
+	/* Drops the trailing and then the leading blanks of a fixed-width field. */
+	while (length != 0U && raw[length - 1U] == ' ')
+		length--;
+	for (first = 0U; first < length; first++) {
+		if (raw[first] != ' ')
+			break;
+	}
+
+	/* Copies what fits, replacing every byte that cannot be printed. */
+	for (i = 0U; first + i < length && i + 1U < size; i++) {
+		byte = (unsigned char)raw[first + i];
+		if (byte < 0x20U || byte > 0x7eU)
+			byte = '?';
+		out[i] = (char)byte;
+	}
+
+	/* Ends the text. */
+	out[i] = '\0';
 }

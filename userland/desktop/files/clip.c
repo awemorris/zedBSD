@@ -172,6 +172,46 @@ fm_clip_get(
 }
 
 /*
+ * Tells whether the clipboard holds a cut of these paths, in this order:
+ * the same cut, whichever window or program wrote it.  Returns 1 when it
+ * does, 0 otherwise.
+ */
+int
+fm_clip_is_cut(
+	char *const *paths,
+	size_t count)
+{
+	char **kept;
+	unsigned mode;
+	size_t kept_count;
+	size_t index;
+	int error;
+	int differs;
+	int same;
+
+	/* What is on the clipboard now. */
+	error = fm_clip_get(&mode, &kept, &kept_count);
+	if (error != 0)
+		return 0;
+
+	/* A cut of as many paths, each of them the same. */
+	same = 0;
+	if (mode == FM_CLIP_CUT && kept_count == count)
+		same = 1;
+	for (index = 0; same != 0 && index < count; index++) {
+		differs = strcmp(kept[index], paths[index]);
+		if (differs != 0)
+			same = 0;
+	}
+
+	/* The copy read is let go. */
+	fm_paths_free(kept, kept_count);
+
+	/* Reports whether it is the same cut. */
+	return same;
+}
+
+/*
  * Empties the clipboard (after a cut is pasted).
  */
 void

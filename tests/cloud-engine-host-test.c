@@ -833,7 +833,7 @@ model_conflict_copies(
 
 	count = 0U;
 	for (i = 0U; i < m->item_count; i++) {
-		if (m->items[i].used == 0 || strstr(m->items[i].name, "\xe7\xab\xb6\xe5\x90\x88") == NULL)
+		if (m->items[i].used == 0 || strstr(m->items[i].name, " (Conflict ") == NULL)
 			continue;
 		(void)snprintf(id, sizeof(id), "%s", m->items[i].id);
 		if (cl_model_get_item(m, id, &got) != 0)
@@ -2698,10 +2698,10 @@ test_group11_forked_killed(const char *base)
 		"fork_after_step2",
 		"fork_after_step3",
 		"fork_after_step4_add",
-		"fork_after_step4_discard",
+		"fork_after_step6_discard",
 		"fork_after_step5_store",
 		"fork_after_step5_tree",
-		"fork_before_step6"
+		"fork_before_done"
 	};
 	int ti;
 	int fcnt;
@@ -2878,7 +2878,7 @@ test_group11_forked_killed(const char *base)
 				env_bypass_debounce_and_send(&env);
 			} else {
 				/* Mode 2: step4_discard fails, then new save joins waiting follower! */
-				(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step4_discard_fail");
+				(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step6_fail");
 				g_eng_fail_err = ENOSPC;
 				env_bypass_debounce_and_send(&env);
 				env_modify_and_finish(&env, fid, "v_s2", NULL, "R1", "rs.txt", "save-join-follow", 16U, 130);
@@ -2959,7 +2959,7 @@ test_group11_forked_killed(const char *base)
 			CHECK(cl_model_update_file(&model, fid, "ak-rem", 6U, 105) == 0);
 
 			/* The discard of the first follower fails; a kept-back creation waits. */
-			(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step4_discard_fail");
+			(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step6_fail");
 			g_eng_fail_err = ENOSPC;
 			if (gone != 0) {
 				memset(&flt, 0, sizeof(flt));
@@ -3845,7 +3845,7 @@ two_send(
 	struct two_machine *m)
 {
 	static const char *const stops[4] = {
-		"fork_step2_fail", "fork_step3_fail", "fork_step4_discard_fail", "fork_step5_fail"
+		"fork_step2_fail", "fork_step3_fail", "fork_step6_fail", "fork_step5_fail"
 	};
 
 	two_faults(w, m);
@@ -4086,7 +4086,7 @@ two_check(
 		item = &w->model.items[i];
 		if (two_live(w, item) == 0)
 			continue;
-		if (strstr(item->name, "\xe7\xab\xb6\xe5\x90\x88") != NULL)
+		if (strstr(item->name, " (Conflict ") != NULL)
 			copies++;
 		if (item->kind != (unsigned)CL_FILE || item->len == 0U)
 			continue;
@@ -4492,6 +4492,56 @@ test_group14_replaced_again(const char *base)
 	}
 }
 
+/*
+ * A thing moved over another: what was replaced goes to the service's bin and
+ * leaves the tree at once, although the next page of changes never comes.
+ */
+static void
+test_binned_target_stays_away(const char *base)
+{
+	struct cl_model model;
+	struct test_env env;
+	struct cl_model_fault flt;
+	struct cl_seen seen;
+	char one[128];
+	char two[128];
+	char v_one[64];
+	uint64_t seq;
+	int error;
+
+	quickxor_version("one", 3U, v_one);
+	cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
+	model.now_wall = fake_wall_now;
+	CHECK(cl_model_put_file(&model, "R1", "one.txt", "one", 3U, 10, one) == 0);
+	CHECK(cl_model_put_file(&model, "R1", "two.txt", "two", 3U, 20, two) == 0);
+	env_open(&env, base, "binned", &model, 1, 0);
+	env_sync_round(&env);
+	env_add_simple(&env, two, CL_MOVE, 0, "R1", "one.txt", "", NULL, one, v_one, 0, &seq);
+
+	/* The move goes, and the page asked for after it fails. */
+	memset(&flt, 0, sizeof(flt));
+	flt.kind = CL_MODEL_FAULT_OUTCOME;
+	flt.outcome_kind = OL_FAILED;
+	flt.op_filter = 5;
+	cl_model_add_fault(&model, &flt);
+	env_bypass_debounce_and_send(&env);
+	CHECK(model.faults[0].active == 0);
+
+	CHECK(cl_model_count_live(&model, "R1", "one.txt") == 1U);
+	cl_account_lock(env.acct);
+	error = cl_tree_get(env.acct->tree, one, &seen);
+	cl_account_unlock(env.acct);
+	CHECK(error == ENOENT);
+	CHECK(top_shows(&env, "one.txt") == 1 && top_shows(&env, "two.txt") == 0);
+
+	/* The next round changes nothing about it. */
+	env_sync_round(&env);
+	CHECK(top_shows(&env, "one.txt") == 1);
+	check_model_file(&model, "R1", "one.txt", "two");
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 static void
 test_tsan(const char *base)
 {
@@ -4547,6 +4597,153 @@ test_tsan(const char *base)
 	cl_model_destroy(&model);
 }
 
+/* Finds the one change that waits on something not at the service yet, and what it is on. */
+static uint64_t
+waiting_creation(
+	struct test_env *env,
+	char object[128])
+{
+	struct ol_change change;
+	uint64_t after;
+	uint64_t seq;
+
+	after = 0ULL;
+	seq = 0ULL;
+	while (memset(&change, 0, sizeof(change)), ol_queue_next(env->queue, NULL, after, &change) == 0) {
+		after = change.seq;
+		if (change.op == CL_MAKE) {
+			CHECK(seq == 0ULL);
+			seq = change.seq;
+			(void)snprintf(object, 128U, "%s", change.object);
+		}
+		ol_change_clear(&change);
+	}
+	CHECK(seq != 0ULL);
+	return seq;
+}
+
+/*
+ * Test 15: copy_worked_on.  A conflict's fork stops after it made the copy, and
+ * the user works on the copy, on the file, or on both, before the fork is run
+ * again.  Nothing the user saved may be lost, and a copy nobody touched stays
+ * the only one.
+ */
+static void
+test_group15_copy_worked_on(const char *base)
+{
+	struct cl_model model;
+	struct test_env env;
+	struct cl_model_fault flt;
+	struct cl_model_item mi;
+	struct cl_copy held;
+	char fid[128];
+	char copy[128];
+	char v_first[64];
+	char v_mine[64];
+	uint64_t make_seq;
+	uint64_t seq;
+	size_t w;
+	size_t b;
+	size_t i;
+	unsigned kind;
+	unsigned round;
+
+	quickxor_version("first", 5U, v_first);
+	quickxor_version("mine", 4U, v_mine);
+	for (kind = 0U; kind < 7U; kind++) {
+		char sub[16];
+		int unsent;
+
+		/* Kinds 2 and 3 keep the copy from reaching the service. */
+		unsent = (kind == 2U || kind == 3U) ? 1 : 0;
+		(void)snprintf(sub, sizeof(sub), "g15_%u", kind);
+		cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
+		model.now_wall = fake_wall_now;
+		CHECK(cl_model_put_file(&model, "R1", "wk.txt", "v0", 2U, 100, fid) == 0);
+		env_open(&env, base, sub, &model, 1, 0);
+		env_sync_round(&env);
+		CHECK(cl_model_get_item(&model, fid, &mi) == 0);
+		env_modify_and_finish(&env, fid, mi.version, NULL, "R1", "wk.txt", "first", 5U, 110);
+		free(mi.bytes);
+		CHECK(cl_model_update_file(&model, fid, "remote", 6U, 105) == 0);
+
+		/* The fork makes the copy and stops before it is through. */
+		if (unsent != 0) {
+			memset(&flt, 0, sizeof(flt));
+			flt.op_filter = 1;
+			flt.kind = CL_MODEL_FAULT_CUT_BEFORE;
+			flt.sticky = 1;
+			cl_model_add_fault(&model, &flt);
+		}
+		(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step5_fail");
+		g_eng_fail_err = ENOSPC;
+		env_bypass_debounce_and_send(&env);
+		cl_model_clear_faults(&model);
+		copy[0] = '\0';
+		make_seq = 0ULL;
+		if (unsent != 0) {
+			make_seq = waiting_creation(&env, copy);
+		} else {
+			for (i = 0U; i < model.item_count; i++) {
+				if (strstr(model.items[i].name, " (Conflict ") != NULL)
+					(void)snprintf(copy, sizeof(copy), "%s", model.items[i].id);
+			}
+		}
+		CHECK(copy[0] != '\0');
+
+		/* The user works on the copy (0, 1, 2, 5, 6) or gives it up (3). */
+		if (kind == 3U) {
+			CHECK(ol_queue_discard(env.queue, make_seq) == 0);
+			cl_account_lock(env.acct);
+			CHECK(cl_account_sync_locked(env.acct) == 0);
+			cl_account_unlock(env.acct);
+		} else if (kind != 4U) {
+			env_modify_and_finish(&env, copy, v_first, NULL, "R1", "copy.txt", "mine", 4U, 120);
+		}
+
+		/* And on the file: saves it (0, 2, 3, 4, 6) or removes it (1). */
+		if (kind == 1U)
+			env_add_simple(&env, fid, CL_REMOVE, 0, NULL, NULL, v_first, NULL, NULL, NULL, 0, &seq);
+		else if (kind != 5U)
+			env_modify_and_finish(&env, fid, v_first, NULL, "R1", "wk.txt", "later", 5U, 130);
+
+		/* The second fork stops too (6), and the copy it went on with is not made anew. */
+		if (kind == 6U) {
+			(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step5_fail");
+			g_eng_fail_err = ENOSPC;
+			env_bypass_debounce_and_send(&env);
+		}
+		for (round = 0U; round < 6U; round++) {
+			fake_clock_advance(600000LL);
+			env_retry_blocked(&env);
+			env_bypass_debounce_and_send(&env);
+		}
+		g_eng_fail_tag[0] = '\0';
+		ol_queue_counts(env.queue, &w, &b);
+		CHECK(w == 0U && b == 0U);
+
+		/* The service keeps its own change, and every save of the user is somewhere. */
+		check_model_file(&model, "R1", "wk.txt", "remote");
+		printf("copy_worked_on: kind %u: %zu copies, mine %d, later %d\n", kind,
+		       model_conflict_copies(&model),
+		       cl_model_has_bytes(&model, "mine", 4U), cl_model_has_bytes(&model, "later", 5U));
+		if (kind != 3U && kind != 4U)
+			CHECK(cl_model_has_bytes(&model, "mine", 4U) == 1);
+		if (kind != 1U && kind != 5U)
+			CHECK(cl_model_has_bytes(&model, "later", 5U) == 1);
+		if (kind == 5U) {
+			/* What the user has of the copy on this machine is still the user's own. */
+			memset(&held, 0, sizeof(held));
+			CHECK(cl_store_copy(env.store, copy, &held) == 0);
+			CHECK(strcmp(held.version, v_mine) == 0);
+			cl_copy_clear(&held);
+		}
+		CHECK(model_conflict_copies(&model) == ((kind == 0U || kind == 2U || kind == 6U) ? 2U : 1U));
+		env_close(&env);
+		cl_model_destroy(&model);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4563,6 +4760,10 @@ main(int argc, char **argv)
 
 	if (strcmp(mode, "again") == 0) {
 		test_group14_replaced_again(base);
+	} else if (strcmp(mode, "binned") == 0) {
+		test_binned_target_stays_away(base);
+	} else if (strcmp(mode, "worked") == 0) {
+		test_group15_copy_worked_on(base);
 	} else if (strcmp(mode, "two") == 0) {
 		test_group13_two_machines(base);
 	} else if (strcmp(mode, "all") == 0) {
@@ -4579,7 +4780,9 @@ main(int argc, char **argv)
 		test_group11_forked_killed(base);
 		test_group12_made_unsure_removed(base);
 		test_group14_replaced_again(base);
+		test_group15_copy_worked_on(base);
 		test_group13_two_machines(base);
+		test_binned_target_stays_away(base);
 		printf("cloud-engine (all): PASS\n");
 	} else if (strcmp(mode, "tsan") == 0) {
 		test_tsan(base);

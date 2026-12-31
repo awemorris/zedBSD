@@ -14,6 +14,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     tests/browser-touch-lag-host-test.c \
     userland/desktop/browser/shell/touch.c \
     userland/desktop/libkeiland/scroll.c \
+    userland/desktop/libkeiland/scroll-pad.c \
     userland/desktop/libkeiland/gesture.c \
     userland/desktop/libkeiland/motion.c -lm -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }

@@ -8,17 +8,24 @@
  */
 
 /*
- * Implements the zedBSD iconv userland command.
+ * iconv: converts text from one character set to another.
+ *
+ * The character sets are the ones the C library converts.  A character that
+ * straddles two reads is kept until the rest of it arrives.
  */
 
 #include "userland/base/common/command.h"
 #include <errno.h>
+#include <iconv.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
-static int enc(const char *s);
-static int valid(const unsigned char *b, size_t n);
+/* The longest character set name, with its suffixes. */
+#define ICONV_NAME_MAX 128U
+
+static int convert_stream(iconv_t conversion, FILE *stream, const char *name);
+static int convert_bytes(iconv_t conversion, char *bytes, size_t *length, const char *name);
 
 /*
  * Runs the iconv command.
@@ -28,148 +35,192 @@ main(
 	int argc,
 	char **argv)
 {
-	FILE *f;
+	char target[ICONV_NAME_MAX];
+	const char *from;
+	const char *to;
+	const char *suffix;
 	const char *name;
-	unsigned char b[4096];
-	size_t n;
-	const char *from, *to;
-	int i, status;
-	int failed;
-	int saved_errno;
+	iconv_t conversion;
+	FILE *stream;
+	int option;
+	int quiet;
+	int status;
+	int length;
 
-	/* Process each remaining command-line operand. */
-	from = "UTF-8";
-	to = "UTF-8";
-	i = 1;
-	status = 0;
-	for (; i < argc; i++) {
-		/* Handles the selected command-line operation. */
-		if (!strcmp(argv[i], "-f") && ++i < argc)
-			from = argv[i];
-		else if (!strcmp(argv[i], "-t") && ++i < argc)
-			to = argv[i];
-		else
+	/* Both character sets are the one of the locale until an option names another. */
+	from = "";
+	to = "";
+	suffix = "";
+	quiet = 0;
+
+	/* Reads the options. */
+	while ((option = getopt(argc, argv, "cf:st:")) != -1) {
+		switch (option) {
+		case 'c':
+			suffix = "//IGNORE";
 			break;
+		case 'f':
+			from = optarg;
+			break;
+		case 's':
+			quiet = 1;
+			break;
+		case 't':
+			to = optarg;
+			break;
+		default:
+			fprintf(stderr, "usage: iconv [-cs] [-f fromcode] [-t tocode] [file ...]\n");
+			return 2;
+		}
 	}
 
-	/* Handles a failed enc operation. */
-	if (!enc(from) || !enc(to)) {
-		fprintf(stderr, "iconv: only UTF-8 is available\n");
-
-		/* Reports operation failure. */
+	/* Adds the suffix that leaves out what cannot be converted. */
+	length = snprintf(target, sizeof(target), "%s%s", to, suffix);
+	if (length < 0 || (size_t)length >= sizeof(target)) {
+		fprintf(stderr, "iconv: %s: the name is too long\n", to);
 		return 2;
 	}
-	do {
-		if (i == argc || !strcmp(argv[i], "-")) {
-			name = "standard input";
-			f = stdin;
-		} else {
-			name = argv[i];
-			f = fopen(argv[i], "r");
-		}
 
-		/* Checks the current file state. */
-		if (!f) {
-			command_error("iconv", argv[i]);
-			status = 1;
-			++i;
+	/* Opens the conversion, which refuses a name the library does not know. */
+	conversion = iconv_open(target, from);
+	if (conversion == (iconv_t)-1) {
+		fprintf(stderr, "iconv: cannot convert from %s to %s: %s\n",
+			*from == '\0' ? "UTF-8" : from,
+			*to == '\0' ? "UTF-8" : to, strerror(errno));
+		return 2;
+	}
+
+	/* Converts the standard input when no file is named. */
+	status = 0;
+	if (optind == argc && convert_stream(conversion, stdin, quiet ? NULL : "standard input") != 0)
+		status = 1;
+
+	/* Converts each file in turn. */
+	for (; optind < argc; optind++) {
+		name = argv[optind];
+		if (strcmp(name, "-") == 0) {
+			if (convert_stream(conversion, stdin, quiet ? NULL : "standard input") != 0)
+				status = 1;
 			continue;
 		}
-		while ((n = fread(b, 1, sizeof(b), f)) > 0) {
-			/* Handles a failed valid operation. */
-			if (!valid(b, n)) {
-				fprintf(stderr,
-					"iconv: invalid UTF-8 sequence\n");
-				status = 1;
-				break;
-			}
 
-			/* Handles a failed fwrite operation. */
-			if (fwrite(b, 1, n, stdout) != n) {
-				status = 1;
-				break;
-			}
-		}
-
-		/* Reports a read failure before closing the stream. */
-		saved_errno = errno;
-		failed = ferror(f);
-		if (failed) {
-			fprintf(stderr, "iconv: %s: %s\n", name,
-				strerror(saved_errno));
+		/* A file that cannot be opened does not stop the ones after it. */
+		stream = fopen(name, "r");
+		if (stream == NULL) {
+			command_error("iconv", name);
 			status = 1;
+			continue;
 		}
 
-		/* Checks the current file state. */
-		if (f != stdin)
-			fclose(f);
-		++i;
-	} while (i < argc);
+		/* Converts the file, which was only read, so its close has nothing to report. */
+		if (convert_stream(conversion, stream, quiet ? NULL : name) != 0)
+			status = 1;
+		(void)fclose(stream);
+	}
 
 	/* Writes the text out, reporting output that could not be written. */
+	(void)iconv_close(conversion);
 	status = command_finish_output(status);
 
-	/* Returns the computed result. */
+	/* The status tells whether every file was converted. */
 	return status;
 }
 
-/* Supports the enc operation. */
+/*
+ * Converts one stream to the standard output.
+ *
+ * A NULL name converts without reporting input that is not valid; a read
+ * failure is reported either way.  Returns 0, or -1 after a failure.
+ */
 static int
-enc(
-	const char *s)
+convert_stream(
+	iconv_t conversion,
+	FILE *stream,
+	const char *name)
 {
-	int function_result;
+	char bytes[4096];
+	size_t kept;
+	size_t count;
+	int saved_errno;
+	int failed;
 
-	/* Computes the function result. */
-	function_result = !strcmp(s, "UTF-8") || !strcmp(s, "utf-8") ||
-	       !strcmp(s, "UTF8") || !strcmp(s, "utf8");
+	/* Each file starts anew, so that its own byte order mark is read. */
+	(void)iconv(conversion, NULL, NULL, NULL, NULL);
 
-	/* Returns the computed result. */
-	return function_result;
-}
-
-/* Supports the valid operation. */
-static int
-valid(
-	const unsigned char *b,
-	size_t n)
-{
-	unsigned c, need;
-	size_t i;
-
-	/* Continue while the operation condition remains true. */
-	i = 0;
-	while (i < n) {
-		c = b[i++];
-
-		/* Classifies the current input character. */
-		if (c < 128)
-			continue;
-
-		/* Classifies the current input character. */
-		if (c >= 0xc2 && c <= 0xdf)
-			need = 1;
-		else if (c >= 0xe0 && c <= 0xef)
-			need = 2;
-		else if (c >= 0xf0 && c <= 0xf4)
-			need = 3;
-		else
-
-			/* Reports successful completion. */
-			return 0;
-
-		/* Checks the current index. */
-		if (i + need > n)
-			return 0;
-
-		/* Continue while the operation condition remains true. */
-		while (need--) {
-			/* Handles the b condition. */
-			if ((b[i++] & 0xc0) != 0x80)
-				return 0;
-		}
+	/* Converts block by block; the start of a cut character stays at the front. */
+	kept = 0;
+	while ((count = fread(bytes + kept, 1, sizeof(bytes) - kept, stream)) > 0) {
+		kept += count;
+		if (convert_bytes(conversion, bytes, &kept, name) != 0)
+			return -1;
 	}
 
-	/* Reports operation failure. */
-	return 1;
+	/* Reports a read failure. */
+	saved_errno = errno;
+	failed = ferror(stream);
+	if (failed) {
+		fprintf(stderr, "iconv: %s: %s\n",
+			name == NULL ? "input" : name, strerror(saved_errno));
+		return -1;
+	}
+
+	/* The input may not end inside a character. */
+	if (kept != 0) {
+		if (name != NULL)
+			fprintf(stderr, "iconv: %s: the input ends inside a character\n", name);
+		return -1;
+	}
+
+	/* Everything was converted. */
+	return 0;
+}
+
+/*
+ * Converts the bytes of one block and writes the result.
+ *
+ * On return *length counts the bytes of a character that the block cut,
+ * moved to the front of bytes.  Returns 0, or -1 at input that cannot be
+ * converted or at output that cannot be written.
+ */
+static int
+convert_bytes(
+	iconv_t conversion,
+	char *bytes,
+	size_t *length,
+	const char *name)
+{
+	char output[4096];
+	char *input;
+	char *end;
+	size_t room;
+	size_t made;
+	size_t result;
+	int error;
+
+	/* Goes round again only when the output block was full. */
+	input = bytes;
+	do {
+		end = output;
+		room = sizeof(output);
+		result = iconv(conversion, &input, length, &end, &room);
+		error = result == (size_t)-1 ? errno : 0;
+
+		/* Writes what was converted, also what came before a failure. */
+		made = (size_t)(end - output);
+		if (fwrite(output, 1, made, stdout) != made)
+			return -1;
+	} while (error == E2BIG);
+
+	/* A character that cannot be converted stops the file. */
+	if (error != 0 && error != EINVAL) {
+		if (name != NULL)
+			fprintf(stderr, "iconv: %s: a character cannot be converted\n", name);
+		return -1;
+	}
+
+	/* Keeps the start of a cut character for the next block. */
+	memmove(bytes, input, *length);
+
+	/* The block was converted. */
+	return 0;
 }

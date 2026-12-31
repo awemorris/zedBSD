@@ -30,6 +30,10 @@
 /* How many items the array grows by at first. */
 #define MODEL_ENTRIES_FIRST	64U
 
+/* The name a new folder starts with, and the last number tried after it. */
+#define MODEL_FOLDER_NAME	"New Folder"
+#define MODEL_FOLDER_LAST	99
+
 static void model_places(struct keiui_chooser *chooser);
 static void model_add_place(struct keiui_chooser *chooser, const char *label, const char *path, enum kl_icon icon);
 static int model_is_folder(const char *path);
@@ -112,9 +116,9 @@ keiui_chooser_init(
 	if (options->title != NULL) {
 		snprintf(chooser->title, sizeof(chooser->title), "%s", options->title);
 	} else if (chooser->mode == KL_FILE_CHOOSER_SAVE) {
-		snprintf(chooser->title, sizeof(chooser->title), "Save As");
+		snprintf(chooser->title, sizeof(chooser->title), "%s", kl_tr("Save As"));
 	} else {
-		snprintf(chooser->title, sizeof(chooser->title), "Open");
+		snprintf(chooser->title, sizeof(chooser->title), "%s", kl_tr("Open"));
 	}
 
 	/* The filters, copied (the application's strings need not outlive the call). */
@@ -692,6 +696,7 @@ keiui_chooser_open_path(
 	/* The field has the keyboard, its caret at the end. */
 	kl_field_set(&chooser->path, text);
 	chooser->typing_path = 1;
+	chooser->naming_folder = 0;
 	chooser->want_focus = KEIUI_CHOOSER_ID_PATH;
 }
 
@@ -708,6 +713,165 @@ keiui_chooser_close_path(
 	chooser->want_focus = KEIUI_CHOOSER_ID_LIST;
 	if (chooser->mode == KL_FILE_CHOOSER_SAVE)
 		chooser->want_focus = KEIUI_CHOOSER_ID_NAME;
+}
+
+/*
+ * Tells whether a folder can be made in the one shown: Save and a folder's
+ * choice, a folder listed and writable.
+ */
+int
+keiui_chooser_can_make_folder(
+	const struct keiui_chooser *chooser)
+{
+	int writable;
+
+	/* Only where something is saved. */
+	if (chooser->mode != KL_FILE_CHOOSER_SAVE && chooser->mode != KL_FILE_CHOOSER_FOLDER)
+		return 0;
+
+	/* Recent and a folder that could not be read are no place for one. */
+	if (chooser->recent || chooser->list_error != 0)
+		return 0;
+
+	/* The folder must take new items. */
+	writable = access(chooser->folder, W_OK);
+	if (writable != 0)
+		return 0;
+
+	/* One can be made. */
+	return 1;
+}
+
+/*
+ * Opens the field for a new folder's name, holding a name no item of the
+ * folder shown has, with the keyboard.
+ */
+void
+keiui_chooser_open_new(
+	struct keiui_chooser *chooser)
+{
+	char path[KEIUI_CHOOSER_PATH_MAX];
+	char text[32];
+	struct stat status;
+	int possible;
+	int number;
+	int found;
+	int free_name;
+
+	/* Only where a folder can be made, and not while a question waits. */
+	possible = keiui_chooser_can_make_folder(chooser);
+	if (!possible || chooser->confirm)
+		return;
+
+	/* The first of "New Folder", "New Folder 2"... that nothing has, a link counted. */
+	free_name = 0;
+	snprintf(text, sizeof(text), "%s", MODEL_FOLDER_NAME);
+	for (number = 2; number <= MODEL_FOLDER_LAST + 1; number++) {
+		model_join(chooser->folder, text, path, sizeof(path));
+		found = lstat(path, &status);
+		if (found != 0) {
+			free_name = 1;
+			break;
+		}
+
+		/* The next number. */
+		snprintf(text, sizeof(text), "%s %d", MODEL_FOLDER_NAME, number);
+	}
+
+	/* With every name taken, the plain one. */
+	if (!free_name)
+		snprintf(text, sizeof(text), "%s", MODEL_FOLDER_NAME);
+
+	/* The field has the keyboard in the place of the location and of a path's field. */
+	chooser->typing_path = 0;
+	kl_field_set(&chooser->new_name, text);
+	chooser->naming_folder = 1;
+	chooser->want_focus = KEIUI_CHOOSER_ID_NEW_NAME;
+	chooser->message[0] = '\0';
+}
+
+/*
+ * Closes the new folder's field; the keyboard goes back to the name (Save)
+ * or the list.
+ */
+void
+keiui_chooser_close_new(
+	struct keiui_chooser *chooser)
+{
+	/* The location shows again. */
+	chooser->naming_folder = 0;
+	chooser->want_focus = KEIUI_CHOOSER_ID_LIST;
+	if (chooser->mode == KL_FILE_CHOOSER_SAVE)
+		chooser->want_focus = KEIUI_CHOOSER_ID_NAME;
+}
+
+/*
+ * Makes the folder whose name was typed and shows it; a name that cannot
+ * be is refused with a message, and the field stays.
+ */
+void
+keiui_chooser_make_folder(
+	struct keiui_chooser *chooser)
+{
+	char path[KEIUI_CHOOSER_PATH_MAX];
+	const char *slash;
+	const char *name;
+	size_t length;
+	int dots;
+	int made;
+	int error;
+
+	/* Nothing typed makes nothing. */
+	if (chooser->new_name.length == 0U) {
+		keiui_chooser_close_new(chooser);
+		return;
+	}
+
+	/* One part of a path. */
+	name = chooser->new_name.text;
+	slash = strchr(name, '/');
+	if (slash != NULL) {
+		model_message(chooser, "A name can't contain \"/\".", NULL);
+		return;
+	}
+
+	/* Not the folder or its parent. */
+	dots = 0;
+	if (name[0] == '.') {
+		if (name[1] == '\0')
+			dots = 1;
+		else if (name[1] == '.' && name[2] == '\0')
+			dots = 1;
+	}
+
+	/* Such a name is refused. */
+	if (dots) {
+		model_message(chooser, "\"%s\" can't be used as a name.", name);
+		return;
+	}
+
+	/* A path that would be cut short is not made. */
+	length = strlen(chooser->folder) + strlen(name) + 2U;
+	if (length > sizeof(path)) {
+		model_message(chooser, "The folder can't be made: %s", kl_tr(strerror(ENAMETOOLONG)));
+		return;
+	}
+
+	/* The folder, with the permissions the user's mask leaves. */
+	model_join(chooser->folder, name, path, sizeof(path));
+	made = mkdir(path, 0777);
+	if (made != 0) {
+		error = errno;
+		if (error == EEXIST)
+			model_message(chooser, "\"%s\" already exists.", name);
+		else
+			model_message(chooser, "The folder can't be made: %s", kl_tr(strerror(error)));
+		return;
+	}
+
+	/* Into it; a folder that cannot be shown stays made. */
+	(void)keiui_chooser_go(chooser, path);
+	keiui_chooser_close_new(chooser);
 }
 
 /*
@@ -1038,8 +1202,10 @@ static void
 model_places(
 	struct keiui_chooser *chooser)
 {
-	static const char *const names[] = { "Desktop", "Documents", "Downloads" };
-	static const enum kl_icon icons[] = { KL_ICON_DESKTOP, KL_ICON_DOCUMENTS, KL_ICON_DOWNLOADS };
+	static const char *const names[] = { "Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies" };
+	static const enum kl_icon icons[] = {
+		KL_ICON_DESKTOP, KL_ICON_DOCUMENTS, KL_ICON_DOWNLOADS, KL_ICON_PICTURES, KL_ICON_MUSIC, KL_ICON_MOVIES
+	};
 	char path[KEIUI_CHOOSER_PATH_MAX];
 	const char *home;
 	size_t index;
@@ -1375,8 +1541,9 @@ model_shown(
 	chooser->list.count = chooser->count;
 	kl_scroll_move_to(&chooser->list.scroll, 0.0, 0.0, 0, chooser->now_us);
 
-	/* The message. */
+	/* The message, and a folder's name being typed for the place left. */
 	chooser->message[0] = '\0';
+	chooser->naming_folder = 0;
 }
 
 /* Save's answer: the name in the folder shown, after the checks and the question. */
@@ -1574,7 +1741,10 @@ model_join(
 		snprintf(out, size, "%s/%s", folder, name);
 }
 
-/* Shows why something was refused (format has one %s for name, or none). */
+/*
+ * Shows why something was refused, in the language: format is the English
+ * text with one %s for name, or none (locale/keiland.keys lists them).
+ */
 static void
 model_message(
 	struct keiui_chooser *chooser,
@@ -1583,9 +1753,9 @@ model_message(
 {
 	/* The line, with the name when it has one. */
 	if (name != NULL)
-		snprintf(chooser->message, sizeof(chooser->message), format, name);
+		snprintf(chooser->message, sizeof(chooser->message), kl_tr(format), name);
 	else
-		snprintf(chooser->message, sizeof(chooser->message), "%s", format);
+		snprintf(chooser->message, sizeof(chooser->message), "%s", kl_tr(format));
 }
 
 /* Sets a field's text with the name up to its extension selected (all of a name without one). */

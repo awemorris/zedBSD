@@ -152,7 +152,7 @@ body_start_tag(
 		is_element = dom_element_is(&body->node, DOM_NS_HTML, DOM_TAG_BODY);
 		if (!is_element || !p->frameset_ok)
 			return;
-		dom_remove(&body->node);
+		tb_detach(p, &body->node);
 		while (p->open.count > 1)
 			tb_pop(p);
 		tb_insert_element(p, token, DOM_NS_HTML);
@@ -357,6 +357,7 @@ body_start_tag(
 
 		/* Inserts the img element without leaving it on the open stack. */
 		tb_insert_node(p, &element->node, NULL, 0);
+		tb_form_owns(p, element);
 		p->frameset_ok = 0;
 		tb_image_inserted(p, element);
 		return;

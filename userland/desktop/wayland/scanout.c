@@ -27,6 +27,13 @@
  * is sent; window mode's passes go on meanwhile.  The mode is not entered
  * while a move or a resolution's trial is not proven yet (compose.c).
  *
+ * The other displays (heads.c) are drawn by window mode's frames, so the
+ * mode is for a display shown alone: while another one mirrors the desktop
+ * or extends it, the window is composed and every display keeps its
+ * picture.  A follow of the displays still owed or running is waited for
+ * first, as it may open one.  A display connected in the game mode is
+ * opened once the mode is left.
+ *
  * The present thread, one resident thread of a lane named "present",
  * acquires the chain's images and waits until the display has let go of
  * each (the acquire's fence): such an image is the client's, and its
@@ -52,7 +59,8 @@
  *
  * A game that fills the output shows no cursor on any platform, whether
  * it is shown straight or composed (kwl_scanout_cursor_hidden), so its
- * pointer moving does not leave the game mode.
+ * pointer moving does not leave the game mode.  A pointer on another
+ * display shows its cursor there.
  *
  * Log: "KWL SCANOUT direct=1 surface=N client=C switch_ms=M images=I
  * format=F", "KWL SCANOUT direct=0 reason=R surface=N frames=F" (also
@@ -66,6 +74,7 @@
 #include "extras.h"
 #include "menu.h"
 #include "scanout-rules.h"
+#include "record.h"
 
 #include "lane.h"
 
@@ -122,6 +131,7 @@ static void scanout_claimed(struct kwl_server *server, int error, void *context)
 static void scanout_facts(struct kwl_server *server, struct kwl_object *top, struct kwl_scanout_facts *facts);
 static VkFormat scanout_lendable(struct kwl_server *server, struct kwl_object *top);
 static int scanout_overlay(struct kwl_server *server, struct kwl_object *top);
+static int scanout_heads(const struct kwl_server *server);
 static void scanout_enter(struct kwl_server *server, struct kwl_object *top);
 static void scanout_parked(struct kwl_server *server, int error, void *context);
 static void scanout_closed(struct kwl_server *server, int error, void *context);
@@ -226,6 +236,10 @@ kwl_scanout_pass(
 
 	/* An opening not proven yet keeps the output's swapchain: entering would close it before its frames are shown. */
 	if (server->compose->switch_proving != 0U || server->compose->resolution_proving != 0U)
+		return 0;
+
+	/* The displays being read, or their follow owed: it may open another display, which keeps the window composed. */
+	if (server->compose->follow_pending != 0U || server->compose->listing != 0U)
 		return 0;
 
 	/* Only a window whose chain can draw into the display's images. */
@@ -522,8 +536,8 @@ kwl_scanout_buffer_gone(
 
 /*
  * Tells whether the cursor is left out because a game fills the output:
- * the top window is a fullscreen one that says it shows a game, and
- * nothing is drawn over it.  Neither the cursor plane nor the composed
+ * the top window is a fullscreen one that says it shows a game, nothing is
+ * drawn over it, and the pointer is on its display.  Neither the cursor plane nor the composed
  * frame shows the cursor then, whether the client draws into the display's
  * images or the compositor composes it, on every backend.  Returns 1 or 0.
  */
@@ -532,6 +546,7 @@ kwl_scanout_cursor_hidden(
 	struct kwl_server *server)
 {
 	struct kwl_object *top;
+	unsigned output;
 	int overlay;
 
 	/* A fullscreen game on top. */
@@ -539,6 +554,11 @@ kwl_scanout_cursor_hidden(
 	if (top == NULL || !top->fullscreen)
 		return 0;
 	if (top->content_type != KWL_SCANOUT_CONTENT_GAME)
+		return 0;
+
+	/* A pointer on another display is over what that display shows. */
+	output = kwl_window_output(top);
+	if (server->pointer_output != output)
 		return 0;
 
 	/* Something drawn over it (a menu, App Home, the keyboard) is pointed at with the cursor. */
@@ -562,6 +582,7 @@ scanout_facts(
 	uint32_t buffer_width;
 	uint32_t buffer_height;
 	uint64_t now;
+	int shot;
 
 	/* The pointer's stillness: a move restarts it. */
 	now = kwl_milliseconds();
@@ -609,9 +630,25 @@ scanout_facts(
 			facts->size_matches = 1U;
 	}
 
-	/* What may be drawn over it, a screenshot waiting, a refusal of it. */
+	/* What may be drawn over it. */
 	facts->overlay = (unsigned)scanout_overlay(server, top);
-	facts->shot = (unsigned)(kwl_shot_waiting() || kwl_screenshot_waiting());
+
+	/* A screenshot or a recording reads the composed frame. */
+	shot = kwl_shot_waiting();
+	if (!shot)
+		shot = kwl_screenshot_waiting();
+
+	/* The recording wants each frame. */
+	if (!shot)
+		shot = kwl_record_wants_frames();
+
+	/* Told as 0 or 1. */
+	facts->shot = 0U;
+	if (shot)
+		facts->shot = 1U;
+
+	/* The other displays, and a refusal. */
+	facts->heads = (unsigned)scanout_heads(server);
 	if (server->scanout_refused == top)
 		facts->refused = 1U;
 }
@@ -725,6 +762,11 @@ scanout_overlay(
 	showing = kwl_status_panel_is_open();
 	if (showing)
 		return 1;
+
+	/* The recording's panel or count lies over it. */
+	showing = kwl_record_panel_showing();
+	if (showing)
+		return 1;
 	showing = kwl_power_dialog_showing(server);
 	if (showing)
 		return 1;
@@ -761,6 +803,34 @@ scanout_overlay(
 	}
 
 	/* Nothing over it. */
+	return 0;
+}
+
+/*
+ * Tells whether another display shows the desktop or a part of it: a head
+ * open with its picture, or without one only while it changes its mode.
+ */
+static int
+scanout_heads(
+	const struct kwl_server *server)
+{
+	const struct kwl_head *head;
+	unsigned index;
+
+	/* Without the device there is no other display. */
+	if (server->compose == NULL)
+		return 0;
+
+	/* Each open head; one whose display went is only waiting to be closed. */
+	for (index = 0U; index < KWL_HEADS; index++) {
+		head = &server->compose->heads[index];
+		if (!head->open)
+			continue;
+		if (!head->lost || head->retiming)
+			return 1;
+	}
+
+	/* The output alone. */
 	return 0;
 }
 

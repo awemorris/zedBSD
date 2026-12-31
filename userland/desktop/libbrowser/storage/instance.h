@@ -53,6 +53,7 @@ struct net_cookie_jar;
 struct net_cache;
 struct view_openers;
 struct view_locks;
+struct wb_downloads;
 
 /*
  * The Blob of an object URL a page asks to open in a new window: read while
@@ -107,6 +108,8 @@ struct wb_instance_blob {
  * cache_limit:   bytes of the persistent HTTP cache.
  * drain:         the loaders of views closed with requests kept alive on
  *                their way (view/drain.h).
+ * downloads:    the files being saved and saved (storage/download.h), or NULL
+ *                when the program gave no folder.
  * openers:       the registry of the top-level windows of its own-thread
  *                views (view/opener.h), made with the instance and under a
  *                lock of its own.
@@ -125,6 +128,7 @@ struct browser_instance {
 	struct net_cache *cache;
 	struct view_openers *openers;
 	struct view_drain *drain;
+	struct wb_downloads *downloads;
 	/* The registry of the locks its views' windows hold and wait for (view/locks.c). */
 	struct view_locks *locks;
 	struct wb_vector storage_areas;

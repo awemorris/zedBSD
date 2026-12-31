@@ -3,14 +3,15 @@
 #   1. Standalone binary (linking only indexed-key.c, indexed-value.c, and base/)
 #      built with ASan + UBSan and zero warnings: key ordering, round-trip,
 #      separator, frozen golden sample, corrupted/fuzz inputs, key paths, and
-#      depth 1,000,000 nesting.
+#      the nesting ceiling.
 #   2. Standalone custom-allocator binary (--wrap=malloc/calloc/realloc/free):
 #      memory ceiling (64 * input + 64 KiB) on all corrupted/fuzz inputs and
 #      exhaustive N-th allocation OOM injection with zero leaks.
 #   3. Real libbrowser engine binary (linked with libbrowser objects):
 #      end-to-end bind_remote_write -> value bytes -> wb_idb_value_open ->
-#      bind_remote_deliver across ~76 values, golden sample delivery, every
-#      surviving 1-bit flip through bind_remote_read, and real-JS key paths.
+#      bind_remote_deliver across many values, golden sample delivery, every
+#      surviving 1-bit flip through bind_remote_read, real-JS key paths, the
+#      nesting ceiling and the agreement of arrays with structuredClone.
 # Last line: browser-indexed-value-host-test: PASS or FAIL.
 #   sh tests/browser-indexed-value-host-test.sh [OUT_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -91,7 +92,7 @@ if [ ! -f "$library" ]; then
 fi
 
 link=$(make -s -f apps/browser/linux/Makefile -n -W "$build/obj/userland/desktop/libbrowser/storage/indexed-value.o" \
-	CC="$cc" MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" "$library" 2>/dev/null | grep -- ' -shared ')
+	CC="$cc" MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" "$library" 2>/dev/null | grep -- '-soname,libbrowser.so ')
 [ -n "$link" ] || { echo "$name: FAIL (no link command for $library)"; exit 1; }
 objects=
 libraries=

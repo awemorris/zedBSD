@@ -3,6 +3,13 @@
 #
 # SPDX-License-Identifier: Zlib
 
+# keiland-linux-sync: skip userland/desktop/settings/cloud-files.c (the cloud drives and accounts of zedBSD, Linux builds cloud-files-none.c)
+# keiland-linux-sync: only userland/desktop/settings/cloud-files-none.c (no cloud drives)
+# keiland-linux-sync: skip userland/desktop/settings/cloud-leave.c (the cloud drives and accounts of zedBSD, Linux builds cloud-leave-none.c)
+# keiland-linux-sync: only userland/desktop/settings/cloud-leave-none.c (no cloud drives)
+# keiland-linux-sync: skip userland/desktop/settings/cloud-sync.c (the cloud drives and accounts of zedBSD, Linux builds cloud-sync-none.c)
+# keiland-linux-sync: only userland/desktop/settings/cloud-sync-none.c (no cloud drives)
+
 KEILAND_LINUX_SETTINGS_SOURCES := \
 	userland/desktop/settings/main.c \
 	userland/desktop/settings/window.c \
@@ -28,9 +35,10 @@ KEILAND_LINUX_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-users-keys.c \
 	userland/desktop/settings/page-users-password.c \
 	userland/desktop/settings/dialog.c \
-	userland/desktop/settings/page-soon.c \
 	userland/desktop/settings/page-power.c \
 	userland/desktop/settings/page-notifications.c \
+	userland/desktop/settings/page-apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/settings/page-network.c \
 	userland/desktop/settings/page-wired.c \
 	userland/desktop/settings/wired.c \
@@ -58,6 +66,7 @@ KEILAND_LINUX_SETTINGS_SOURCES := \
 	userland/desktop/settings/look.c \
 	userland/desktop/settings/palette.c \
 	userland/desktop/settings/page-look.c \
+	userland/desktop/settings/wallpaper-own.c \
 	userland/desktop/settings/page-display.c \
 	userland/desktop/settings/arrange.c \
 	userland/desktop/settings/rotate.c \

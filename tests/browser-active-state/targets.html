@@ -1,0 +1,6 @@
+<!doctype html><style>body{margin:0}b{position:absolute;width:100px;height:30px}button,label,a,input,#dis{position:absolute;margin:0;height:30px;width:100px}:active{outline:1px solid}</style>
+<b id=o style=top:0><b id=i style=width:50px>i</b></b><button id=b style=top:40px>b<i>x</i></button><label id=l for=c style=top:80px>lab</label><input type=checkbox id=c style=top:80px;left:200px><a href=#z id=a style=top:120px>link</a><div id=h style=position:absolute;width:100px;top:160px></div><button id=dis disabled style=top:200px>d</button><input id=t style=top:240px>
+<script>h.attachShadow({mode:'open'}).innerHTML='<b id=in style="display:block;height:30px">sh</b>';
+function act(){return [].map.call(document.querySelectorAll('*'),e=>e.matches(':active')?e.id||e.localName:'').filter(x=>x).join('>')+(h.shadowRoot.querySelector(':active')?'+shadow':'')}
+['mousedown','mouseup','pointerdown','pointerup','pointercancel','mousemove','touchstart','touchend','dragstart'].forEach(t=>addEventListener(t,e=>{console.log('TT '+t+' '+(e.target.id||e.target.localName)+' b'+e.button+' ['+act()+']')},true));
+</script>

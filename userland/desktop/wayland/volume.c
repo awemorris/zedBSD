@@ -42,6 +42,7 @@
 
 #include "glass.h"
 #include "titlebar.h"
+#include "notify-view.h"
 #include "settings-store.h"
 #include "userland/desktop/paths.h"
 #include <keiland/keiland.h>
@@ -191,6 +192,7 @@ static void volume_restore_format(struct kwl_server *server);
 static const char *volume_endpoint_key(uint32_t id);
 static uint32_t volume_endpoint_id(const char *key, unsigned kind);
 static int volume_sound(void);
+static void volume_tell_silent(struct kwl_server *server);
 static int volume_in_icon(unsigned slot, int32_t x, int32_t y);
 static int volume_in_popup(int32_t x, int32_t y);
 static unsigned volume_slider_value(int32_t x);
@@ -315,16 +317,18 @@ kwl_volume_keep(
 {
 	unsigned value;
 	unsigned muted;
+	int sound;
 	char text[16];
 
 	/* Without the settings (the login screen), or before audiod ever reported, there is nothing to keep. */
 	if (server->settings == NULL || !volume_view.restored)
 		return;
 
-	/* audiod's volume when it is reached, else the last one shown. */
+	/* audiod's volume when there is sound (without a device it says 0), else the last one shown. */
 	value = volume_view.value;
 	muted = volume_view.muted;
-	if (volume_view.state.reachable) {
+	sound = volume_sound();
+	if (sound) {
 		value = volume_view.state.left;
 		muted = volume_view.state.muted;
 	}
@@ -959,8 +963,8 @@ kwl_volume_key(
  * VOLUME_KEY_STEP and switch mute off.  A press plays the feedback sound;
  * a key's repeats move the volume without it, and its release then plays
  * it once at the volume reached.  Returns 1 when the key is a volume key,
- * which then goes no further (without sound, or on the login screen, it
- * does nothing).
+ * which then goes no further (without sound a press says so, and on the
+ * login screen it does nothing).
  */
 int
 kwl_volume_media_key(
@@ -986,6 +990,10 @@ kwl_volume_media_key(
 		secret = kwl_input_secret(server);
 		if (state == 1U && !secret)
 			printf("KWL VOLUME key=%u ignored greeter=%d sound=%d\n", key, server->greeter, sound);
+
+		/* A press in a session is answered with why nothing is heard. */
+		if (state == 1U && !server->greeter && !server->locked)
+			volume_tell_silent(server);
 		return 1;
 	}
 
@@ -1523,6 +1531,30 @@ volume_sound(
 
 	/* Succeeded: there is sound. */
 	return 1;
+}
+
+/* Says that there is no sound, and why, in one notification: pressed again, the last one stays while it shows and is replaced after. */
+static void
+volume_tell_silent(
+	struct kwl_server *server)
+{
+	static uint32_t told;
+	const struct kwl_notification *item;
+	const char *why;
+
+	/* The last one is still to be read, or goes for the new one. */
+	item = kwl_notify_find(kwl_notify_model(), told);
+	if (item != NULL) {
+		if (item->where != KWL_NOTIFY_LOGGED)
+			return;
+		(void)kwl_notify_dismiss_id(server, told);
+	}
+
+	/* Why: no service, or a service without a device. */
+	why = kl_tr("No sound output");
+	if (!volume_view.state.reachable)
+		why = kl_tr("Sound service is not running");
+	told = kwl_notify_system_post(server, kl_tr("Sound"), why, 0U, NULL);
 }
 
 /* Tells whether a point is on the icon's area in an output's bar. */

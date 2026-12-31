@@ -7,8 +7,9 @@
 
 /*
  * Iterator, the iterator helpers and the Iterator.prototype that they are
- * on: Iterator.from and Iterator.concat, the methods map, filter, take,
- * drop, flatMap, reduce, toArray, forEach, some, every and find, the
+ * on: Iterator.from, concat, zip and zipKeyed, the methods reduce, toArray,
+ * forEach, some, every, find, map, filter, take, drop, flatMap, join and
+ * includes, the
  * objects (%IteratorHelperPrototype%'s) that map, filter, take, drop and
  * flatMap return, Iterator.prototype's constructor and Symbol.toStringTag,
  * and Iterator.prototype[Symbol.dispose].  They walk an iterator by its
@@ -58,6 +59,8 @@ static const char iterator_helpers_source[] =
 	"  var TE = S[15];\n"
 	"  var RE = S[16];\n"
 	"  var StringCtor = S[19];\n"
+	"  var getOwnPropertyDescriptor = S[8];\n"
+	"  var ownKeys = S[35];\n"
 	"\n"
 	"  /* Every descriptor and every list of the part's own has no prototype, so that what a script puts on Object.prototype and Array.prototype changes nothing. */\n"
 	"  function def(o, name, f) { defineProperty(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: false }); }\n"
@@ -133,7 +136,7 @@ static const char iterator_helpers_source[] =
 	"    if (s.state === 3) return iterResult(undefined, true);\n"
 	"    if (s.state === 0) {\n"
 	"      s.state = 3;\n"
-	"      if (s.rec !== null) closeNormal(s.rec.iterator);\n"
+	"      if (s.rec !== null) closeNormal(s.rec.iterator); else s.abrupt();\n"
 	"      return iterResult(undefined, true);\n"
 	"    }\n"
 	"    s.state = 2;\n"
@@ -208,6 +211,146 @@ static const char iterator_helpers_source[] =
 	"      }\n"
 	"    }, function () { if (inner !== null) closeNormal(inner.iterator); });\n"
 	"  } }.concat);\n"
+	"\n"
+	"  /* Iterator.zip and zipKeyed.  Each input is a record in a list of the part's own, null once it is exhausted or closed. */\n"
+	"  function stepDone(rec) {\n"
+	"    var r = call(rec.next, rec.iterator);\n"
+	"    if (!isObject(r)) throw new TE('iterator result is not an object');\n"
+	"    return !!r.done;\n"
+	"  }\n"
+	"  /* IteratorCloseAll: the open iterators closed from the last to the first; the first error is the one thrown. */\n"
+	"  function closeAll(list, failed, error) {\n"
+	"    for (var i = list.length - 1; i >= 0; i--) {\n"
+	"      var rec = list[i];\n"
+	"      if (rec === null) continue;\n"
+	"      list[i] = null;\n"
+	"      if (failed) closeQuiet(rec.iterator);\n"
+	"      else try { closeNormal(rec.iterator); } catch (e) { failed = true; error = e; }\n"
+	"    }\n"
+	"    if (failed) throw error;\n"
+	"  }\n"
+	"  /* An error while the inputs are opened: those opened are closed, then the input's iterator. */\n"
+	"  function abandon(iters, input, error) {\n"
+	"    for (var i = iters.length - 1; i >= 0; i--) closeQuiet(iters[i].iterator);\n"
+	"    if (input !== null) closeQuiet(input.iterator);\n"
+	"    throw error;\n"
+	"  }\n"
+	"  function createData(o, key, value) { defineProperty(o, key, { __proto__: null, value: value, writable: true, enumerable: true, configurable: true }); }\n"
+	"  function zipOptions(options) {\n"
+	"    var mode = 'shortest', padding;\n"
+	"    if (options !== undefined) {\n"
+	"      if (!isObject(options)) throw new TE('options called on non-object');\n"
+	"      mode = options.mode;\n"
+	"      if (mode === undefined) mode = 'shortest';\n"
+	"      if (mode !== 'shortest' && mode !== 'longest' && mode !== 'strict') throw new TE('Iterator.zip mode must be \\'shortest\\', \\'longest\\', or \\'strict\\'');\n"
+	"      if (mode === 'longest') {\n"
+	"        padding = options.padding;\n"
+	"        if (padding !== undefined && !isObject(padding)) throw new TE('padding called on non-object');\n"
+	"      }\n"
+	"    }\n"
+	"    return { __proto__: null, mode: mode, padding: padding };\n"
+	"  }\n"
+	"  function iteratorOf(o) {\n"
+	"    var method = getMethod(o, SYM_ITERATOR);\n"
+	"    if (method === undefined) throw new TE('object is not iterable');\n"
+	"    var it = call(method, o);\n"
+	"    if (!isObject(it)) throw new TE('iterator is not an object');\n"
+	"    return direct(it);\n"
+	"  }\n"
+	"  /* IteratorZip: a helper that steps every open input once for each of its values. */\n"
+	"  function zipped(iters, mode, padding, make) {\n"
+	"    var count = iters.length, open = count;\n"
+	"    return makeHelper(null, function () {\n"
+	"      if (count === 0) return DONE;\n"
+	"      var results = setPrototypeOf([], null), i, k, rec, v, done;\n"
+	"      for (i = 0; i < count; i++) {\n"
+	"        rec = iters[i];\n"
+	"        if (rec === null) {\n"
+	"          v = padding[i];\n"
+	"        } else {\n"
+	"          try { v = stepValue(rec); } catch (e) { iters[i] = null; closeAll(iters, true, e); }\n"
+	"          if (v === DONE) {\n"
+	"            iters[i] = null;\n"
+	"            open--;\n"
+	"            if (mode === 'shortest') { closeAll(iters, false); return DONE; }\n"
+	"            if (mode === 'strict') {\n"
+	"              if (i !== 0) closeAll(iters, true, new TE('Iterators passed to Iterator.zip in \\'strict\\' mode must have the same length'));\n"
+	"              for (k = 1; k < count; k++) {\n"
+	"                try { done = stepDone(iters[k]); } catch (e) { iters[k] = null; closeAll(iters, true, e); }\n"
+	"                if (done) iters[k] = null;\n"
+	"                else closeAll(iters, true, new TE('Iterators passed to Iterator.zip in \\'strict\\' mode must have the same length'));\n"
+	"              }\n"
+	"              return DONE;\n"
+	"            }\n"
+	"            if (open === 0) return DONE;\n"
+	"            v = padding[i];\n"
+	"          }\n"
+	"        }\n"
+	"        results[i] = v;\n"
+	"      }\n"
+	"      return make(results);\n"
+	"    }, function () { closeAll(iters, false); });\n"
+	"  }\n"
+	"  function makeRow(values) {\n"
+	"    var row = [];\n"
+	"    for (var i = 0; i < values.length; i++) createData(row, i, values[i]);\n"
+	"    return row;\n"
+	"  }\n"
+	"  def(Iterator, 'zip', { zip(iterables, options = undefined) {\n"
+	"    if (!isObject(iterables)) throw new TE('Iterator.zip called on non-object');\n"
+	"    var opt = zipOptions(options);\n"
+	"    var iters = setPrototypeOf([], null), padding = setPrototypeOf([], null), v, i;\n"
+	"    var input = iteratorOf(iterables);\n"
+	"    for (;;) {\n"
+	"      try { v = stepValue(input); } catch (e) { abandon(iters, null, e); }\n"
+	"      if (v === DONE) break;\n"
+	"      try { iters[iters.length] = flattenable(v, false); } catch (e) { abandon(iters, input, e); }\n"
+	"    }\n"
+	"    if (opt.mode === 'longest') {\n"
+	"      var pads = null, more = false;\n"
+	"      if (opt.padding !== undefined) {\n"
+	"        try { pads = iteratorOf(opt.padding); more = true; } catch (e) { abandon(iters, null, e); }\n"
+	"      }\n"
+	"      for (i = 0; i < iters.length; i++) {\n"
+	"        v = undefined;\n"
+	"        if (more) {\n"
+	"          try { v = stepValue(pads); } catch (e) { abandon(iters, null, e); }\n"
+	"          if (v === DONE) { more = false; v = undefined; }\n"
+	"        }\n"
+	"        padding[i] = v;\n"
+	"      }\n"
+	"      if (more) try { closeNormal(pads.iterator); } catch (e) { abandon(iters, null, e); }\n"
+	"    }\n"
+	"    return zipped(iters, opt.mode, padding, makeRow);\n"
+	"  } }.zip);\n"
+	"  def(Iterator, 'zipKeyed', { zipKeyed(iterables, options = undefined) {\n"
+	"    if (!isObject(iterables)) throw new TE('Iterator.zipKeyed called on non-object');\n"
+	"    var opt = zipOptions(options);\n"
+	"    var iters = setPrototypeOf([], null), keys = setPrototypeOf([], null), padding = setPrototypeOf([], null), i;\n"
+	"    var all = call(ownKeys, undefined, iterables);\n"
+	"    for (i = 0; i < all.length; i++) {\n"
+	"      try {\n"
+	"        var key = all[i];\n"
+	"        var descriptor = call(getOwnPropertyDescriptor, undefined, iterables, key);\n"
+	"        if (descriptor === undefined || !descriptor.enumerable) continue;\n"
+	"        var v = iterables[key];\n"
+	"        if (v === undefined) continue;\n"
+	"        iters[iters.length] = flattenable(v, false);\n"
+	"        keys[keys.length] = key;\n"
+	"      } catch (e) { abandon(iters, null, e); }\n"
+	"    }\n"
+	"    if (opt.mode === 'longest') {\n"
+	"      for (i = 0; i < keys.length; i++) {\n"
+	"        if (opt.padding === undefined) padding[i] = undefined;\n"
+	"        else try { padding[i] = opt.padding[keys[i]]; } catch (e) { abandon(iters, null, e); }\n"
+	"      }\n"
+	"    }\n"
+	"    return zipped(iters, opt.mode, padding, function (values) {\n"
+	"      var row = ObjectCreate(null);\n"
+	"      for (var j = 0; j < values.length; j++) createData(row, keys[j], values[j]);\n"
+	"      return row;\n"
+	"    });\n"
+	"  } }.zipKeyed);\n"
 	"\n"
 	"  var map = { map(mapper) {\n"
 	"    requireObject(this, 'Iterator.prototype.map');\n"
@@ -377,24 +520,61 @@ static const char iterator_helpers_source[] =
 	"      counter++;\n"
 	"    }\n"
 	"  } }.find;\n"
+	"  var join = { join(separator) {\n"
+	"    requireObject(this, 'Iterator.prototype.join');\n"
+	"    var o = this, sep = ',';\n"
+	"    if (separator !== undefined) try { sep = `${separator}`; } catch (e) { closeQuiet(o); throw e; }\n"
+	"    var rec = direct(o), result = '', first = true, v, piece;\n"
+	"    for (;;) {\n"
+	"      v = stepValue(rec);\n"
+	"      if (v === DONE) return result;\n"
+	"      if (!first) result += sep;\n"
+	"      first = false;\n"
+	"      if (v !== undefined && v !== null) {\n"
+	"        try { piece = `${v}`; } catch (e) { closeQuiet(o); throw e; }\n"
+	"        result += piece;\n"
+	"      }\n"
+	"    }\n"
+	"  } }.join;\n"
+	"  var includes = { includes(searchElement, skippedElements = undefined) {\n"
+	"    requireObject(this, 'Iterator.prototype.includes');\n"
+	"    var o = this, toSkip = 0;\n"
+	"    if (skippedElements !== undefined) {\n"
+	"      toSkip = skippedElements;\n"
+	"      if (typeof toSkip !== 'number' || (toSkip !== Infinity && toSkip !== -Infinity && toSkip % 1 !== 0)) {\n"
+	"        closeQuiet(o);\n"
+	"        throw new TE('skippedElements argument must be undefined or an integer');\n"
+	"      }\n"
+	"      if (toSkip < 0) { closeQuiet(o); throw new RE(StringCtor(toSkip) + ' must be positive'); }\n"
+	"    }\n"
+	"    var rec = direct(o), skipped = 0, v;\n"
+	"    for (;;) {\n"
+	"      v = stepValue(rec);\n"
+	"      if (v === DONE) return false;\n"
+	"      if (skipped < toSkip) skipped++;\n"
+	"      else if (v === searchElement || (v !== v && searchElement !== searchElement)) { closeNormal(o); return true; }\n"
+	"    }\n"
+	"  } }.includes;\n"
 	"  /* Iterator, then Iterator.prototype's helpers and the helper objects' next and return, in the order of ITERATOR_PART_*, which their natives call. */\n"
-	"  return [Iterator, map, filter, take, drop, flatMap, reduce, toArray, forEach, some, every, find, helperNext, helperReturn];\n"
+	"  return [Iterator, reduce, toArray, forEach, some, every, find, map, filter, take, drop, flatMap, join, includes, helperNext, helperReturn];\n"
 	"})\n";
 
 /* What the part's function returns, in this order: Iterator, the helpers of Iterator.prototype, then the helper objects' next and return. */
 enum iterator_part {
 	ITERATOR_PART_ITERATOR,
-	ITERATOR_PART_MAP,
-	ITERATOR_PART_FILTER,
-	ITERATOR_PART_TAKE,
-	ITERATOR_PART_DROP,
-	ITERATOR_PART_FLAT_MAP,
 	ITERATOR_PART_REDUCE,
 	ITERATOR_PART_TO_ARRAY,
 	ITERATOR_PART_FOR_EACH,
 	ITERATOR_PART_SOME,
 	ITERATOR_PART_EVERY,
 	ITERATOR_PART_FIND,
+	ITERATOR_PART_MAP,
+	ITERATOR_PART_FILTER,
+	ITERATOR_PART_TAKE,
+	ITERATOR_PART_DROP,
+	ITERATOR_PART_FLAT_MAP,
+	ITERATOR_PART_JOIN,
+	ITERATOR_PART_INCLUDES,
 	ITERATOR_PART_HELPER_NEXT,
 	ITERATOR_PART_HELPER_RETURN,
 	ITERATOR_PARTS
@@ -418,17 +598,19 @@ static int iterator_dispose(struct vm_realm *realm, vm_value this_value, const v
 
 /* Iterator.prototype's helpers, in the order they are its properties. */
 static const struct iterator_helper iterator_helpers[] = {
-	{ "map", 1, ITERATOR_PART_MAP },
-	{ "filter", 1, ITERATOR_PART_FILTER },
-	{ "take", 1, ITERATOR_PART_TAKE },
-	{ "drop", 1, ITERATOR_PART_DROP },
-	{ "flatMap", 1, ITERATOR_PART_FLAT_MAP },
 	{ "reduce", 1, ITERATOR_PART_REDUCE },
 	{ "toArray", 0, ITERATOR_PART_TO_ARRAY },
 	{ "forEach", 1, ITERATOR_PART_FOR_EACH },
 	{ "some", 1, ITERATOR_PART_SOME },
 	{ "every", 1, ITERATOR_PART_EVERY },
-	{ "find", 1, ITERATOR_PART_FIND }
+	{ "find", 1, ITERATOR_PART_FIND },
+	{ "map", 1, ITERATOR_PART_MAP },
+	{ "filter", 1, ITERATOR_PART_FILTER },
+	{ "take", 1, ITERATOR_PART_TAKE },
+	{ "drop", 1, ITERATOR_PART_DROP },
+	{ "flatMap", 1, ITERATOR_PART_FLAT_MAP },
+	{ "join", 1, ITERATOR_PART_JOIN },
+	{ "includes", 1, ITERATOR_PART_INCLUDES }
 };
 
 /*

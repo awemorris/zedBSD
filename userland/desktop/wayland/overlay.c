@@ -33,6 +33,7 @@
 #include "glass.h"
 #include "menu.h"
 #include "popup.h"
+#include "record.h"
 #include "titlebar.h"
 #include "userland/desktop/portable.h"
 
@@ -160,7 +161,6 @@ static enum kwl_overlay_why overlay_glass_blocked(struct kwl_server *server, con
 static int overlay_on_other_output(struct kwl_server *server, struct kwl_object *top, const struct overlay_rect *video);
 static void overlay_window_transform(struct kwl_server *server, struct kwl_object *top, int32_t *win_x, int32_t *win_y, float *scale_x, float *scale_y);
 static int overlay_rects_overlap(const struct overlay_rect *a, const struct overlay_rect *b);
-static int overlay_mirrored(const struct kwl_server *server);
 static int overlay_subsurface_rect(struct kwl_server *server, struct kwl_object *top, struct kwl_object *target, struct overlay_rect *rect);
 static int overlay_sibling_occluded(struct kwl_server *server, struct kwl_object *top, struct kwl_object *cand, const struct overlay_rect *cand_rect);
 static int overlay_pickable(const struct kwl_object *surface);
@@ -835,7 +835,7 @@ overlay_global_blocked(
 		return KWL_OVERLAY_WHY_MENU;
 
 	/* A display showing a copy of the desktop: the plane is not in the copy. */
-	open = overlay_mirrored(server);
+	open = kwl_overlay_mirrored(server);
 	if (open)
 		return KWL_OVERLAY_WHY_MIRROR;
 
@@ -843,10 +843,12 @@ overlay_global_blocked(
 	if (server->switcher.on || server->anim != NULL || server->transition != NULL)
 		return KWL_OVERLAY_WHY_ANIMATION;
 
-	/* A picture of the desktop being taken. */
+	/* A picture of the desktop being taken, or the screen being recorded (the video is in the frames then). */
 	open = kwl_shot_waiting();
 	if (!open)
 		open = kwl_screenshot_waiting();
+	if (!open)
+		open = kwl_record_wants_frames();
 	if (open)
 		return KWL_OVERLAY_WHY_CAPTURE;
 
@@ -880,6 +882,7 @@ overlay_ui_blocked(
 		{ kwl_power_menu_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_volume_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_status_panel_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_record_panel_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_arrange_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_apps_bar_popup_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_titlebar_suggestions_box, KWL_OVERLAY_WHY_MENU },
@@ -964,31 +967,6 @@ overlay_glass_blocked(
 
 	/* Succeeded: the glass does not see the video. */
 	return KWL_OVERLAY_WHY_NONE;
-}
-
-/*
- * Tells whether a display (another screen, or a network display) shows a
- * copy of the desktop's picture, which the video on a plane is not part of.
- */
-static int
-overlay_mirrored(
-	const struct kwl_server *server)
-{
-	const struct kwl_compose *compose;
-	const struct kwl_head *head;
-	unsigned index;
-
-	compose = server->compose;
-	if (compose->display_mode != KWL_DISPLAYS_MIRROR)
-		return 0;
-	for (index = 0U; index < KWL_HEADS; index++) {
-		head = &compose->heads[index];
-		if (head->open && !head->lost)
-			return 1;
-	}
-
-	/* Succeeded: no display copies the desktop. */
-	return 0;
 }
 
 /*
@@ -3317,6 +3295,36 @@ kwl_overlay_caps_bind(
 
 	/* The new factory alone. */
 	overlay_caps_tell(factory->client, factory, &told);
+}
+
+/*
+ * Tells whether a display (another screen, or a network display) shows a
+ * copy of the desktop's picture.  What a plane shows over or under the
+ * desktop, a video or the cursor (cursor-plane.c), is not part of the copy,
+ * and neither is the cursor the bridge lays (bridge.c).
+ */
+int
+kwl_overlay_mirrored(
+	const struct kwl_server *server)
+{
+	const struct kwl_compose *compose;
+	const struct kwl_head *head;
+	unsigned index;
+
+	/* Only the mirror copies the desktop. */
+	compose = server->compose;
+	if (compose == NULL || compose->display_mode != KWL_DISPLAYS_MIRROR)
+		return 0;
+
+	/* A display that shows it now. */
+	for (index = 0U; index < KWL_HEADS; index++) {
+		head = &compose->heads[index];
+		if (head->open && !head->lost)
+			return 1;
+	}
+
+	/* Succeeded: no display copies the desktop. */
+	return 0;
 }
 
 /*

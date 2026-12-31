@@ -82,7 +82,7 @@ static void test_drop_on(int kind, const struct cal_cell *cell);
 static void test_editor_cancel(void);
 static size_t test_count(void);
 static const struct cal_item *test_item(size_t index);
-static int test_event_on(long index, enum cal_list list, int year, int month, int day);
+static int test_event_on(long index, unsigned list, int year, int month, int day);
 static int test_file_has(const struct cal_item *item, const char *words);
 static int test_file_exists(const struct cal_item *item);
 static void test_item_path(const struct cal_item *item, char *path, size_t size);
@@ -439,7 +439,7 @@ test_item(
 static int
 test_event_on(
 	long index,
-	enum cal_list list,
+	unsigned list,
 	int year,
 	int month,
 	int day)

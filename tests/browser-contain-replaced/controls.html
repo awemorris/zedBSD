@@ -1,0 +1,41 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html>
+<title>Size containment on form controls</title>
+<style>
+body { margin: 0; }
+#host { width: 700px; }
+#host > * { padding: 0; border: 0; margin: 0; font: 16px/20px monospace; }
+</style>
+<div id="host"></div>
+<script>
+const host = document.getElementById("host");
+const make = (html) => () => { const d = document.createElement("div"); d.innerHTML = html; return d.firstChild; };
+const makers = [
+	["button", make("<button>label</button>")], ["button input", make("<input type=submit value=label>")], ["text", make("<input value=value>")], ["textarea", make("<textarea>text</textarea>")],
+	["checkbox", make("<input type=checkbox>")], ["range", make("<input type=range>")], ["select", make("<select><option>a long option</select>")],
+	["list", make("<select multiple><option>a long option<option>b</select>")], ["list 2", make("<select size=2><option>a long option<option>b</select>")],
+	["empty select", make("<select></select>")], ["fieldset", make("<fieldset><legend>legend</legend>content</fieldset>")],
+	["progress", make("<progress></progress>")], ["file", make("<input type=file>")], ["date", make("<input type=date>")], ["color", make("<input type=color>")],
+];
+const styles = ["", "contain: size", "contain: inline-size", "contain: size; contain-intrinsic-size: 100px 70px", "contain: size; contain-intrinsic-width: 100px", "contain: size; contain-intrinsic-height: 70px",
+	"contain: inline-size; contain-intrinsic-size: 100px 70px", "content-visibility: hidden; contain-intrinsic-size: 100px 70px",
+	"contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px"];
+for (const [name, build] of makers) {
+	/* The size without containment is another test's: a side that keeps it is told as its own. */
+	let own;
+	for (const style of styles) {
+		/* A list with no height of its own: how tall an empty row is differs. */
+		if (name.startsWith("list") && style.includes("contain: size") && !style.includes("70px"))
+			continue;
+		const e = build();
+		e.style.cssText = style;
+		host.appendChild(e);
+		const r = e.getBoundingClientRect();
+		if (style === "")
+			own = r;
+		const side = (axis) => Math.abs(r[axis] - own[axis]) < 0.5 ? "own" : Math.round(r[axis]);
+		console.log("TT " + name + " [" + style + "] " + side("width") + "x" + side("height"));
+		e.remove();
+	}
+}
+</script>

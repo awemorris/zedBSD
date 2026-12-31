@@ -691,6 +691,8 @@ run_commit_entry_locked(
 {
 	struct ol_batch *batch;
 	int64_t wall_now;
+	size_t name_length;
+	int is_new;
 	int error;
 
 	error = ol_batch_new(&batch);
@@ -766,12 +768,17 @@ run_commit_entry_locked(
 		}
 		if (error == 0)
 			error = ol_queue_db_put_u_record(batch, ch->uuid, "done", NULL, wall_now);
-		if (error == 0 && ch->object != NULL && strncmp(ch->object, "new-", 4) == 0 &&
-		    settle != NULL && settle->key != NULL && settle->key[0] != '\0') {
+		/* Remembers what a temporary name became, for the changes that follow. */
+		is_new = ol_object_is_new(ch->object);
+		if (error == 0 && is_new != 0 && settle != NULL && settle->key != NULL && settle->key[0] != '\0') {
 			char akey[OL_DB_KEY_MAX + 1U];
 
-			(void)snprintf(akey, sizeof(akey), "a/%s", ch->object);
-			error = ol_batch_put(batch, akey, settle->key, strlen(settle->key));
+			/* A name too long for a key is not remembered, as it is not looked up. */
+			name_length = strlen(ch->object);
+			if (name_length + 3U <= OL_DB_KEY_MAX) {
+				(void)snprintf(akey, sizeof(akey), "a/%s", ch->object);
+				error = ol_batch_put(batch, akey, settle->key, strlen(settle->key));
+			}
 		}
 	} else {
 		error = ol_queue_db_put_change(batch, ch);

@@ -1,0 +1,70 @@
+TT typeof = function 0 URLPattern [object URLPattern]
+TT members = constructor exec hasRegExpGroups hash hostname password pathname port protocol search test username
+TT statics = length name prototype
+TT lengths = 0 0
+TT no new = THROW TypeError: Failed to construct 'URLPattern': Please use the 'new' operator, this DOM object constructor cannot be called as a function.
+TT none = 
+TT none "https://a.example/b?c#d" = protocol:"https" hostname:"a.example" pathname:"/b" search:"c" hash:"d"
+TT none {} = 
+TT none [] = 
+TT none ["nonsense"] = null
+TT none [null] = 
+TT empty object = 
+TT empty object "https://a.example/" = protocol:"https" hostname:"a.example" pathname:"/"
+TT undefined = 
+TT undefined "https://a.example/" = protocol:"https" hostname:"a.example" pathname:"/"
+TT null = 
+TT empty string = THROW TypeError: Failed to construct 'URLPattern': Relative constructor string '' must have a base URL passed as the second argument.
+TT path without a base = THROW TypeError: Failed to construct 'URLPattern': Relative constructor string '/a' must have a base URL passed as the second argument.
+TT path with a base = protocol:"https" hostname:"x.example" port:"" pathname:"/a/:b"
+TT path with a base "https://x.example/a/1" = protocol:"https" hostname:"x.example" pathname:"/a/1"{b="1"}
+TT path with a base "http://x.example/a/1" = null
+TT path with a base ["/a/2","https://x.example/z"] = protocol:"https" hostname:"x.example" pathname:"/a/2"{b="2"}
+TT path with a base ["/a/2"] = null
+TT path with a base {"pathname":"/a/3"} = null
+TT path with a base {"pathname":"/a/3","protocol":"https","hostname":"x.example"} = protocol:"https" hostname:"x.example" pathname:"/a/3"{b="3"}
+TT options second = protocol:"https" hostname:"x.example" port:"" pathname:"/A"
+TT options second "https://x.example/a" = protocol:"https" hostname:"x.example" pathname:"/a"
+TT options second "https://x.example/A" = protocol:"https" hostname:"x.example" pathname:"/A"
+TT options third = protocol:"https" hostname:"x.example" port:"" pathname:"/A/:n"
+TT options third "https://x.example/a/B" = protocol:"https" hostname:"x.example" pathname:"/a/B"{n="B"}
+TT case matters = pathname:"/A"
+TT case matters "https://x.example/a" = null
+TT ignoreCase object = hostname:"x.example" pathname:"/A" search:"Q" hash:"H"
+TT ignoreCase object "https://x.example/a?q#h" = protocol:"https" hostname:"x.example" pathname:"/a" search:"q" hash:"h"
+TT object with a base argument = THROW TypeError: Failed to construct 'URLPattern': Invalid second argument baseURL 'https://x.example' provided with a URLPatternInit input. Use the URLPatternInit.baseURL property instead.
+TT object with baseURL = protocol:"https" hostname:"x.example" port:"8080" pathname:"/a/b"
+TT object with baseURL "https://x.example:8080/a/b" = protocol:"https" hostname:"x.example" port:"8080" pathname:"/a/b"
+TT object with baseURL "https://x.example:8080/a/b?q" = protocol:"https" hostname:"x.example" port:"8080" pathname:"/a/b" search:"q"
+TT baseURL alone = protocol:"https" hostname:"x.example" port:"" pathname:"/a" search:"q" hash:"h"
+TT baseURL alone "https://x.example/a?q#h" = protocol:"https" hostname:"x.example" pathname:"/a" search:"q" hash:"h"
+TT baseURL and search = protocol:"https" hostname:"x.example" port:"" pathname:"/a" search:"z"
+TT baseURL and hash = protocol:"https" hostname:"x.example" port:"" pathname:"/a" search:"q" hash:"z"
+TT baseURL and hostname = protocol:"https" hostname:"y.example"
+TT baseURL with signs = protocol:"https" hostname:"x.example" port:"" pathname:"/a\\+\\(b\\)/\\:c/\\*" search:"" hash:""
+TT bad baseURL = THROW TypeError: Failed to construct 'URLPattern': Invalid baseURL 'nonsense'.
+TT bad base = THROW TypeError: Failed to construct 'URLPattern': Invalid baseURL 'nonsense'.
+TT number = THROW TypeError: Failed to construct 'URLPattern': Relative constructor string '5' must have a base URL passed as the second argument.
+TT members ignored = pathname:"/a"
+TT undefined member = hash:"null"
+TT test = true false true false true false
+TT test object and base = THROW TypeError: Failed to execute 'test' on 'URLPattern': Invalid second argument baseURL 'https://x' provided with a URLPatternInit input. Use the URLPatternInit.baseURL property instead.
+TT exec object and base = THROW TypeError: Failed to execute 'exec' on 'URLPattern': Invalid second argument baseURL 'https://x' provided with a URLPatternInit input. Use the URLPatternInit.baseURL property instead.
+TT exec bad base = null
+TT exec object bad baseURL = null
+TT exec object baseURL = protocol:"https" hostname:"x.example" pathname:"/a/1/2"{0="2",b="1"}
+TT exec bad port = null
+TT exec default port = protocol:"https"
+TT exec colon = protocol:"https" search:"a" hash:"b"
+TT exec null = true
+TT exec url object = protocol:"https" hostname:"x.example" pathname:"/a/1/2"{0="2",b="1"}
+TT result = hash hostname inputs password pathname port protocol search username ["https://x.example/a/1/2"] {"groups":{"0":"2","b":"1"},"input":"/a/1/2"} Object
+TT result inputs with a base = ["/a/1/2","https://x.example"]
+TT result inputs of an object = [{"pathname":"/a/1/2"}]
+TT write = THROW TypeError: Cannot set property pathname of #<URLPattern> which has only a getter
+TT strict write = THROW TypeError: Cannot set property pathname of #<URLPattern> which has only a getter
+TT wrong this = THROW TypeError: Illegal invocation
+TT wrong this getter = THROW TypeError: Illegal invocation
+TT stringifier = {} [object URLPattern]
+TT order of reads = baseURL hash hostname password pathname port protocol search username
+TT worker says = function b

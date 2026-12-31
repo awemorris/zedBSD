@@ -21,6 +21,7 @@
 
 #include "page/page.h"
 #include "bind/internal.h"
+#include "pdf/pdf-view.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -79,11 +80,25 @@ page_clipboard_command(
 	int command)
 {
 	struct dom_document *document;
+	struct dom_element *element;
 	int done;
+	int taken;
 	int error;
 
-	/* The focused document's window; one without scripts has it too. */
+	/* The focused document. */
 	document = page_focused_document(page);
+
+	/* A PDF viewer's pages copy and select their own text, unless one of the viewer's fields has the focus. */
+	element = clipboard_control(page, document);
+	if (document->pdf != NULL && element == NULL) {
+		error = page_pdf_command(page, document, command, &taken);
+		if (error != 0)
+			return error;
+		if (taken)
+			return 0;
+	}
+
+	/* The focused document's window; one without scripts has it too. */
 	if (document->view == NULL)
 		return 0;
 	error = clipboard_run(page, document->view, command, 0, NULL, &done);
@@ -91,6 +106,32 @@ page_clipboard_command(
 		return error;
 
 	/* Succeeded: the command is carried out, or the page canceled it. */
+	return 0;
+}
+
+/*
+ * Puts a plain text the person copied on the program's clipboard, where the
+ * page holds it itself (a PDF's text).  Returns 0, or an errno value.
+ */
+int
+page_clipboard_put_text(
+	struct page *page,
+	const char *text,
+	size_t length)
+{
+	struct bind_clipboard_data copied;
+	int error;
+
+	/* The one plain form. */
+	bind_clipboard_data_init(&copied);
+	error = bind_clipboard_data_add(&copied, bind_clipboard_types[BIND_CLIPBOARD_PLAIN], text, length);
+	if (error == 0)
+		error = clipboard_put(page, &copied, PAGE_CLIPBOARD_PERSON);
+	bind_clipboard_data_release(&copied);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the program has it. */
 	return 0;
 }
 
@@ -190,6 +231,14 @@ page_menu_edits(
 	/* The focused document, and the text control with the focus in it. */
 	document = page_focused_document(page);
 	element = clipboard_control(page, document);
+
+	/* A PDF viewer's pages copy what is selected in them, unless one of the viewer's fields has the focus. */
+	if (document->pdf != NULL && element == NULL) {
+		selected = pdf_view_selected(document->pdf);
+		if (selected)
+			*edits |= BROWSER_EDIT_COPY;
+		return 0;
+	}
 
 	/* What is selected, and whether typing reaches it: a control's own selection, else the document's. */
 	selected = 0;
@@ -559,6 +608,13 @@ clipboard_run(
 
 		/* Succeeded: the control's text is selected. */
 		return 0;
+	}
+
+	/* All the options of a list box with the focus, and nothing of the page then. */
+	if (command == BIND_CLIPBOARD_SELECT_ALL && page_focused_document(page) == document) {
+		error = page_list_select_all(page, &handled);
+		if (error != 0 || handled)
+			return error;
 	}
 
 	/* The undo and redo of the document's edits have their own history, whatever has the focus. */

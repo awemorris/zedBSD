@@ -59,7 +59,7 @@ check('for-each-callable', thrown(function () { counts.forEach(1); }) instanceof
 var stopped = 0;
 check('for-each-throws', thrown(function () { counts.forEach(function () { stopped++; throw new RangeError('stop'); }); }) instanceof RangeError &&
   stopped === 1, '');
-check('not-given', !('interactionCount' in performance) && !('memory' in performance), '');
+check('not-given', !('memory' in performance), '');
 
 // The counts of a frame that script removes while they are read: from forEach's callback and from the
 // conversion of get's argument.

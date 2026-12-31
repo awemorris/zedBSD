@@ -15,7 +15,10 @@ INSTALLER_SOURCES := \
 	userland/desktop/installer/disk.c \
 	userland/desktop/installer/flow.c \
 	userland/desktop/installer/screens.c \
-	userland/desktop/artwork/mark.c
+	userland/desktop/artwork/mark.c \
+	userland/base/common/account.c \
+	userland/base/passkey/request.c \
+	userland/base/passkey/recovery.c
 
 # The installer's helper in /usr/libexec/, root's alone (the installer, run as root, starts it).
 INSTALLER_HELPER_SOURCES := \
@@ -26,11 +29,14 @@ INSTALLER_HELPER_SOURCES := \
 	userland/desktop/installer/admin/pkgcache.c \
 	userland/desktop/installer/admin/unpack.c \
 	userland/desktop/installer/admin/plan.c \
+	userland/desktop/installer/admin/layout.c \
 	userland/desktop/installer/admin/target.c \
 	userland/desktop/installer/admin/probe.c \
 	userland/desktop/installer/admin/session.c \
 	userland/base/common/account.c \
 	userland/base/common/sha256.c \
+	userland/base/passkey/request.c \
+	userland/base/passkey/recovery.c \
 	userland/base/diskpart/table.c \
 	userland/base/libz/inflate.c \
 	userland/base/libz/inflate-huffman.c \

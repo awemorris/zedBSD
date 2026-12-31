@@ -75,6 +75,7 @@
   var WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get), WEAK_MAP_SET = UNCURRY(WeakMap.prototype.set);
   var MAP_GET = UNCURRY(Map.prototype.get), MAP_SET = UNCURRY(Map.prototype.set);
   var WEAK_MAP_DELETE = UNCURRY(WeakMap.prototype.delete);
+  var SAFE_WEAK_REF = WeakRef, WEAK_REF_DEREF = UNCURRY(WeakRef.prototype.deref);
   // The map the preludes of all the windows of the top-level window's tree keep the state of their objects in, by object, so that a
   // method or a getter of one window's interface works on the objects of another window, as one browser's do (its own when none is found).
   var REGISTRY = new SAFE_WEAK_MAP();
@@ -100,6 +101,12 @@
   var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
   var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
       EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
+  // Dispatches an event the browser fires (it is trusted) of a type; one a page's own constructor made instead, or a target or
+  // event of another kind, goes as a script's.
+  function fireOwn(target, ev, type) {
+    try { return native.fire(target, ev, type); } catch (e) { }
+    return EVENT_TARGET_DISPATCH(target, ev);
+  }
   var SAFE_MUTATION_OBSERVER = g.MutationObserver, MUTATION_OBSERVER_OBSERVE = SAFE_MUTATION_OBSERVER ? UNCURRY(SAFE_MUTATION_OBSERVER.prototype.observe) : null,
       MUTATION_OBSERVER_TAKE_RECORDS = SAFE_MUTATION_OBSERVER ? UNCURRY(SAFE_MUTATION_OBSERVER.prototype.takeRecords) : null,
       MUTATION_OBSERVER_DISCONNECT = SAFE_MUTATION_OBSERVER ? UNCURRY(SAFE_MUTATION_OBSERVER.prototype.disconnect) : null;
@@ -153,9 +160,9 @@
     if (newTarget === undefined) return contextTypeError('', 'Illegal constructor');
     return contextTypeError("Failed to construct '" + name + "': ", 'Illegal constructor');
   }
-  // The two functions animation.js gives view-transitions.js: how long the animations a script gave to the pseudo-elements still run, and whether
-  // a script paused one of the transition's own animations.
-  var vtAnimationsHook = null, vtPausedHook = null, cssAnimLifecycleHook = null, cssMotionControlled = null;
+  // The function animation.js gives view-transitions.js (whether an animation of a pseudo-element of the transition has not finished), and whether
+  // the window's rendering waits for a view transition's new state (the events of CSS animations wait with it).
+  var vtUnfinishedHook = null, renderingHeld = false, cssAnimLifecycleHook = null, cssMotionControlled = null;
   // The members of a set as an array, neither through the set's iterator nor through a setter a page may put on Array.prototype.
   function setValues(s) {
     var a = [], n = 0;

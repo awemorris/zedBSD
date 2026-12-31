@@ -6,22 +6,21 @@
  */
 
 /*
- * The sound's volume as the Sound page shows and sets it (ws100-p005): the
- * same volume the system bar's popup sets (userland/desktop/wayland/
- * volume.c), through the same ways.
+ * The sound's volume as the Sound page shows and sets it: the same volume the
+ * system bar's popup sets (userland/desktop/wayland/ volume.c), through the
+ * same ways.
  *
  *   - audiod holds the volume during the session.  The compositor is asked for it
  *     and follows audiod's reports for every client (libkeiland's
- *     kl_system_audio_*, WS131 p011, which also plays the feedback sound);
+ *     kl_system_audio_*, which also plays the feedback sound);
  *     the page shows what the compositor tells.  Nothing is written to a file
- *     while the user changes it (BUG-161): the compositor keeps the volume at the
+ *     while the user changes it: the compositor keeps the volume at the
  *     session's end and gives it to audiod at the next login.  On a desktop
  *     without Keiland's system extension the page says the sound is not
  *     available.
  *   - The short feedback sound follows the system bar's rules: once when a
  *     change is final (a drag let go, mute turned off), none for the steps
- *     of a drag, and never when mute is turned on (BUG-170, 2026-10-04
- *     user: once, when the slider is let go).
+ *     of a drag, and never when mute is turned on.
  */
 
 #include "settings.h"
@@ -78,7 +77,7 @@ se_sound_open(
 		sound->muted = (int)sound->state.muted;
 	}
 
-	/* The log lines the tests read: the open, and the first report as a change is told (WS131 p011, T2-022). */
+	/* The log lines the tests read: the open, and the first report as a change is told. */
 	se_log("SOUND open live=1 reachable=%u value=%d muted=%d", sound->state.reachable, sound->value, sound->muted);
 	se_log("SOUND report reachable=%u device=%u value=%u muted=%u", sound->state.reachable, sound->state.device, sound->state.left, sound->state.muted);
 }

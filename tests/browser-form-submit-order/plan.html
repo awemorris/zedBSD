@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<body>
+<script>
+function say(name, value) { console.log("TT " + name + ": " + value); }
+const base = location.href.replace(/[^/]*$/, "");
+const at = w => w.location.href.replace(base, "").slice(0, 60);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+/* Makes a frame, and gives where each of its loads was, over a while. */
+/* Waits for so many frames of its own to load, one after another: each takes the way the frames under test take. */
+async function rounds(n) {
+	for (let i = 0; i < n; i++) {
+		const f = document.createElement("iframe");
+		f.src = "a.html?" + i;
+		await new Promise(r => { f.onload = r; document.body.append(f); });
+		f.remove();
+	}
+}
+async function run(name, make, act) {
+	const before = history.length, seen = [];
+	const f = document.createElement("iframe");
+	f.name = "f" + before + seen.length + Math.random();
+	f.onload = () => seen.push(at(f.contentWindow));
+	make(f);
+	document.body.append(f);
+	if (act)
+		await act(f);
+	await rounds(3);
+	await wait(60);
+	await rounds(3);
+	say(name, seen.join(" > ") + " | +" + (history.length - before));
+	f.remove();
+}
+const src = s => f => { f.src = s; };
+function formTo(f, action, extra) {
+	const form = document.createElement("form");
+	form.target = f.name;
+	form.action = action;
+	if (extra)
+		form.append(extra);
+	document.body.append(form);
+	return form;
+}
+(async () => {
+	await wait(50);
+	for (const how of ["submit", "requestSubmit", "click", "location"])
+		for (const when of ["parse", "load", "pageshow", "later"])
+			await run(how + " in " + when, src("inner.html?how=" + how + "&when=" + when));
+	const blank = () => {};
+	await run("submit, then location", blank, f => { formTo(f, "a.html").submit(); f.contentWindow.location = "b.html"; });
+	await run("location, then submit", blank, f => { f.contentWindow.location = "b.html"; formTo(f, "a.html").submit(); });
+	await run("submit, then src", blank, f => { formTo(f, "a.html").submit(); f.src = "b.html"; });
+	await run("submit, then a fragment", src("b.html"), async f => { await rounds(3); formTo(f, "a.html").submit(); f.contentWindow.location = "b.html#x"; });
+	await run("two submits", blank, f => { const g = formTo(f, "a.html"); g.submit(); g.action = "b.html"; g.submit(); });
+	await run("two forms", blank, f => { formTo(f, "a.html").submit(); formTo(f, "b.html").submit(); });
+	await run("submit, then the frame goes", blank, async f => { formTo(f, "a.html").submit(); f.remove(); await wait(0); document.body.append(f); });
+	await run("submit, then the form goes", blank, f => { const g = formTo(f, "a.html"); g.submit(); g.remove(); });
+	await run("submit, then an entry changes", blank, f => {
+		const i = document.createElement("input"); i.name = "n"; i.value = "1";
+		const g = formTo(f, "a.html", i); g.submit(); i.value = "2"; g.action = "b.html";
+	});
+	await run("formdata takes the form away", blank, f => { const g = formTo(f, "a.html"); g.addEventListener("formdata", () => g.remove()); g.submit(); });
+	await run("submit takes the form away", blank, f => { const g = formTo(f, "a.html"); g.addEventListener("submit", () => g.remove()); g.requestSubmit(); });
+	const host = document.createElement("div");
+	document.body.append(host);
+	const shadow = host.attachShadow({ mode: "open" });
+	shadow.innerHTML = "<form><input type=submit></form>";
+	shadow.firstChild.addEventListener("submit", e => { e.preventDefault(); say("event", [e.composed, e.bubbles, e.cancelable].join(" ")); });
+	shadow.querySelector("input").click();
+	say("done", 1);
+})();
+</script>

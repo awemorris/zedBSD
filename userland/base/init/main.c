@@ -290,6 +290,7 @@ static void make_runtime_directories(void);
 static struct rcconf_model *load_rcconf_snapshot(void);
 static void set_configured_hostname(const struct rcconf_model *snapshot);
 static void run_startup_command(const char *path, char *name);
+static pid_t fork_child(void);
 static int load_services(const struct rcconf_model *snapshot);
 static int load_one_service(const char *name, const struct rcconf_model *snapshot);
 static void report_unknown_services(const struct rcconf_model *snapshot);
@@ -479,6 +480,9 @@ make_runtime_directories(
 
 	/* The mark of a desktop shown is this boot's to leave, not the last one's. */
 	(void)unlink(KERN_INIT_DESKTOP_SHOWN);
+
+	/* Nor is a session of the last boot: its process IDs are not this boot's. */
+	(void)unlink(KERN_SESSION_RUNNING);
 }
 
 /* Supports the load rcconf snapshot operation. */
@@ -528,7 +532,7 @@ run_startup_command(
 	int status;
 	char *arguments[] = {name, "-a", NULL};
 
-	child = fork();
+	child = fork_child();
 	if (child < 0) {
 		fprintf(stderr, "init: %s -a: fork: %s\n", name, strerror(errno));
 		return;
@@ -555,6 +559,49 @@ run_startup_command(
 	else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
 		fprintf(stderr, "init: %s -a failed (status %d)\n", name,
 			WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+}
+
+/*
+ * Forks a child that answers signals as any program does.
+ *
+ * The child would otherwise keep init's own handlers until its exec, and a
+ * SIGTERM that came in between would only set a flag of init's copy and be
+ * lost.  Every signal is held across the fork, so one that comes in that time
+ * is taken with the default action.
+ */
+static pid_t
+fork_child(
+	void)
+{
+	static const int handled[] = {
+		SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGCHLD
+	};
+	sigset_t every;
+	sigset_t previous;
+	size_t index;
+	pid_t child;
+	int error;
+
+	/* Holds every signal, in init and in the child that copies its mask. */
+	(void)sigfillset(&every);
+	(void)sigprocmask(SIG_SETMASK, &every, &previous);
+
+	/* Makes the child, keeping the reason of a failure. */
+	child = fork();
+	error = errno;
+
+	/* The child gives up init's handlers. */
+	if (child == 0) {
+		for (index = 0; index < sizeof(handled) / sizeof(handled[0]); index++)
+			(void)signal(handled[index], SIG_DFL);
+	}
+
+	/* Takes what was held. */
+	(void)sigprocmask(SIG_SETMASK, &previous, NULL);
+	errno = error;
+
+	/* The child's process id, 0 in the child, or -1 with errno set. */
+	return child;
 }
 
 /* Supports the load services operation. */
@@ -931,6 +978,13 @@ start_round(
 		/* Each service not started yet. */
 		for (index = 0; index < service_count; index++) {
 			service = &services[index];
+
+			/*
+			 * Collects the services that ended while the one before was waited
+			 * for, so a restart or the login in place of a greeter that gave up
+			 * does not wait for the rest of the round.
+			 */
+			reap_children();
 
 			/* A halt, power-off or reboot asked for meanwhile starts nothing more; the loop carries it out. */
 			if (action_requested != 0)
@@ -1473,7 +1527,7 @@ spawn_service(
 		return -1;
 	}
 
-	child = fork();
+	child = fork_child();
 
 	/* Checks the child process state. */
 	if (child == 0) {

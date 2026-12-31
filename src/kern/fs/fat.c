@@ -728,6 +728,7 @@ static int fat_engine_read_chain(struct fat_file_state *file, uint64_t offset,
 static int text_equal(const char *left, const char *right);
 static FAT_MUTATION int fat_raw_update_dotdot(struct fat_mount_state *filesystem, uint32_t directory_cluster, uint32_t parent_cluster);
 static FAT_MUTATION int fat_raw_restore_entry_payload(struct fat_mount_state *filesystem, uint32_t lba, uint16_t offset, const uint8_t raw[32]);
+static FAT_MUTATION void fat_raw_rename_rollback_source(struct fat_mount_state *filesystem, uint32_t lba, uint16_t offset, const uint8_t source[32]);
 static FAT_MUTATION void fat_raw_rename_rollback_destination(struct fat_mount_state *filesystem, const struct fat_directory *parent, uint32_t lba, uint16_t offset, int replacing, const uint8_t target[32]);
 static int fat_raw_canonical_basename(struct fat_mount_state *filesystem,
 	const char *path, char basename[FAT_PATH_MAX]);
@@ -8316,6 +8317,26 @@ fat_raw_restore_entry_payload(
 	return 0;
 }
 
+/* Gives an emptied old name its file back, or stops the volume. */
+static FAT_MUTATION void
+fat_raw_rename_rollback_source(
+	struct fat_mount_state *filesystem,
+	uint32_t lba,
+	uint16_t offset,
+	const uint8_t source[32])
+{
+	int error;
+
+	/* Tries twice, as the file has no other name now. */
+	error = fat_raw_restore_entry_payload(filesystem, lba, offset, source);
+	if (error != 0)
+		error = fat_raw_restore_entry_payload(filesystem, lba, offset, source);
+
+	/* A record put back in the cached sector is written out later. */
+	if (error != 0 && (!filesystem->sector_cache_dirty || filesystem->sector_cache_lba != lba))
+		filesystem->read_only = 1;
+}
+
 /* Takes back what a rename wrote at its destination, or stops the volume. */
 static FAT_MUTATION void
 fat_raw_rename_rollback_destination(
@@ -8414,11 +8435,12 @@ fat_raw_rename(
 	uint32_t old_lba = 0, old_free_lba = 0, new_lba = 0, new_free_lba = 0;
 	uint16_t old_offset = 0, old_free_offset = 0;
 	uint16_t new_offset = 0, new_free_offset = 0;
-	uint8_t source[32], target[32];
+	uint8_t source[32], target[32], emptied[32];
 	const uint8_t *sector;
 	uint8_t *write_sector;
 	uint32_t source_cluster;
 	int replacing = 0;
+	int emptying = 0;
 	int result, target_result;
 
 	/* A volume mounted read-only is never written to. */
@@ -8524,6 +8546,43 @@ fat_raw_rename(
 		}
 
 		/*
+		 * Two names on one chain must never reach the disk: after a
+		 * loss of power, removing either would free the clusters of
+		 * the other.  So the old name becomes an empty file, in the
+		 * write that replaces the record when both share a sector, and
+		 * before it otherwise.  A loss of power in between costs the
+		 * moved file, but the replaced one is still whole.  A directory
+		 * moved over an empty one in another sector would cost all its
+		 * files, so it keeps its old name until it has the new one.
+		 */
+		copy_bytes(emptied, source, sizeof(emptied));
+		emptied[11] &= (uint8_t)~0x10U;
+		fat_raw_put_dir_cluster(filesystem, emptied, 0);
+		put32(emptied + 28, 0);
+		emptying = old_lba == new_lba || (source[11] & 0x10U) == 0;
+		if (emptying && old_lba != new_lba) {
+			result = fat_raw_restore_directory_entry(filesystem, old_lba, old_offset, emptied);
+			if (result == 0)
+				result = fat_disk_sync(filesystem);
+			if (result != 0) {
+				fat_raw_rename_rollback_source(filesystem, old_lba, old_offset, source);
+
+				/* Failed. */
+				return result;
+			}
+		} else {
+			/*
+			 * A program that does not sync before it renames still
+			 * has bytes in the disk's cache.  They reach the disk
+			 * before the record, or a loss of power could leave the
+			 * name on a file that is neither the old nor the new one.
+			 */
+			result = fat_disk_sync(filesystem);
+			if (result != 0)
+				return result;
+		}
+
+		/*
 		 * Preserve the destination's spelling/LFN run and replace only
 		 * its payload.  Open references to the old target keep their
 		 * own cluster state and the VFS marks that inode orphaned after
@@ -8532,9 +8591,16 @@ fat_raw_rename(
 		result = fat_engine_write_sector_result(filesystem,
 							new_lba,
 							&write_sector);
-		if (result != 0)
-			return result;
+		if (result != 0) {
+			if (emptying && old_lba != new_lba)
+				fat_raw_rename_rollback_source(filesystem, old_lba, old_offset, source);
 
+			/* Failed. */
+			return result;
+		}
+
+		if (old_lba == new_lba)
+			copy_bytes(write_sector + old_offset, emptied, sizeof(emptied));
 		write_sector[new_offset + 11] = source[11];
 
 		fat_raw_put_dir_cluster(filesystem,
@@ -8553,15 +8619,14 @@ fat_raw_rename(
 		if (result == 0)
 			result = fat_engine_flush(filesystem);
 		if (result != 0) {
-			rollback = fat_raw_restore_entry_payload(filesystem,
-								 new_lba,
-								 new_offset,
-								 target);
+			/* A sector that cannot be written must not hold up the other one. */
+			if (emptying && old_lba != new_lba)
+				fat_engine_invalidate(filesystem);
+			if (emptying)
+				fat_raw_rename_rollback_source(filesystem, old_lba, old_offset, source);
+			fat_raw_rename_rollback_destination(filesystem, &new_parent, new_lba, new_offset, 1, target);
 
-			/* Reports the failed rollback, or the write itself. */
-			if (rollback != 0)
-				return rollback;
-
+			/* Failed. */
 			return result;
 		}
 
@@ -8625,6 +8690,10 @@ fat_raw_rename(
 				source_cluster,
 				old_parent.first_cluster);
 		}
+
+		/* Gives the old name back the file it was emptied of. */
+		if (emptying)
+			fat_raw_rename_rollback_source(filesystem, old_lba, old_offset, source);
 
 		/*
 		 * Undoes the destination entry, or reports where the new one

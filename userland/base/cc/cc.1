@@ -47,6 +47,8 @@ the output of the link) is written completely and then put in place by
 renaming, so that a failure leaves no half-written file.
 A source that fails to translate is diagnosed, the other operands are still
 processed, and nothing is linked.
+The file that an earlier run wrote under the name of its output is removed, so
+that it is not taken for the result.
 .PP
 The language is C17 by default.
 Without

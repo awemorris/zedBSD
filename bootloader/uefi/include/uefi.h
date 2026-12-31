@@ -40,6 +40,7 @@
 #define EFI_LEFT_ALT_PRESSED 0x00000020U
 
 /* Variable attributes (UEFI Specification, SetVariable). */
+#define EFI_VARIABLE_NON_VOLATILE 0x00000001U
 #define EFI_VARIABLE_BOOTSERVICE_ACCESS 0x00000002U
 #define EFI_VARIABLE_RUNTIME_ACCESS 0x00000004U
 
@@ -61,12 +62,36 @@
 #define EFI_MEDIA_CHANGED (0x800000000000000dULL)
 #define EFI_NOT_FOUND (0x800000000000000eULL)
 #define EFI_ACCESS_DENIED (0x800000000000000fULL)
+#define EFI_WRITE_PROTECTED (0x8000000000000008ULL)
+#define EFI_VOLUME_FULL (0x800000000000000bULL)
 #define EFI_ERROR(status) (((status) & 0x8000000000000000ULL) != 0)
 
 /* The file open mode and attribute the loader uses. */
 #define EFI_FILE_MODE_READ 0x0000000000000001ULL
 #define EFI_FILE_MODE_WRITE 0x0000000000000002ULL
+#define EFI_FILE_MODE_CREATE 0x8000000000000000ULL
 #define EFI_FILE_DIRECTORY 0x0000000000000010ULL
+
+/*
+ * The bit of OsIndications that asks the firmware to stop in its settings
+ * at the next start, and of OsIndicationsSupported that says it can.
+ *
+ * Value referenced: UEFI Specification 2.10, Boot Manager, Exchanging
+ * Information Between the OS and Firmware.
+ */
+#define EFI_OS_INDICATIONS_BOOT_TO_FW_UI 0x0000000000000001ULL
+
+/*
+ * How ResetSystem resets the machine.
+ *
+ * Values referenced: UEFI Specification 2.10, Services - Runtime Services,
+ * Reset System (EFI_RESET_TYPE).
+ */
+enum efi_reset_type {
+	EfiResetCold,
+	EfiResetWarm,
+	EfiResetShutdown
+};
 
 /* How AllocatePages chooses the pages. */
 enum efi_allocate_type {
@@ -180,6 +205,21 @@ typedef struct {
 	CHAR16 FileName[1];
 } EFI_FILE_INFO;
 
+/*
+ * The information GetInfo reports for a file system, asked of its root.
+ *
+ * Value referenced: UEFI Specification 2.10, Protocols - Media Access,
+ * EFI_FILE_SYSTEM_INFO.
+ */
+typedef struct {
+	UINT64 Size;
+	BOOLEAN ReadOnly;
+	UINT64 VolumeSize;
+	UINT64 FreeSpace;
+	UINT32 BlockSize;
+	CHAR16 VolumeLabel[1];
+} EFI_FILE_SYSTEM_INFO;
+
 /* The protocol structures the function types below refer to. */
 struct efi_simple_text_output_protocol;
 struct efi_boot_services;
@@ -218,6 +258,23 @@ typedef struct {
 	uint16_t ScanCode;
 	CHAR16 UnicodeChar;
 } EFI_INPUT_KEY;
+
+/* The console input, which its own function pointers refer to. */
+struct efi_simple_text_input_protocol;
+
+/*
+ * The console input: key events without the modifier keys' state.
+ *
+ * Value referenced: UEFI Specification 2.10, Protocols - Console Support,
+ * EFI_SIMPLE_TEXT_INPUT_PROTOCOL.
+ */
+typedef struct efi_simple_text_input_protocol {
+	EFI_STATUS (EFIAPI *Reset)(struct efi_simple_text_input_protocol *,
+	    BOOLEAN);
+	EFI_STATUS (EFIAPI *ReadKeyStroke)(
+	    struct efi_simple_text_input_protocol *, EFI_INPUT_KEY *);
+	EFI_EVENT WaitForKey;
+} EFI_SIMPLE_TEXT_INPUT_PROTOCOL;
 
 /* The modifier and toggle keys' state that came with one key event. */
 typedef struct {
@@ -265,6 +322,8 @@ typedef EFI_STATUS(EFIAPI *EFI_LOCATE_HANDLE_BUFFER)(
 	int, const EFI_GUID *, void *, UINTN *, EFI_HANDLE **);
 typedef EFI_STATUS(EFIAPI *EFI_CONNECT_CONTROLLER)(EFI_HANDLE, EFI_HANDLE *,
 						   void *, BOOLEAN);
+typedef EFI_STATUS(EFIAPI *EFI_SET_WATCHDOG_TIMER)(UINTN, UINT64, UINTN,
+						   CHAR16 *);
 
 /*
  * The runtime service that moves the firmware's runtime services to the
@@ -283,6 +342,9 @@ typedef EFI_STATUS(EFIAPI *EFI_GET_NEXT_VARIABLE_NAME)(
 typedef EFI_STATUS(EFIAPI *EFI_SET_VARIABLE)(
 	CHAR16 *, const EFI_GUID *, UINT32, UINTN, const void *);
 
+/* Resets or turns off the machine; it does not return when it works. */
+typedef void(EFIAPI *EFI_RESET_SYSTEM)(int, EFI_STATUS, UINTN, void *);
+
 /*
  * The runtime services table, up to the services the loader calls.
  *
@@ -300,6 +362,8 @@ typedef struct efi_runtime_services {
 	EFI_GET_VARIABLE GetVariable;
 	EFI_GET_NEXT_VARIABLE_NAME GetNextVariableName;
 	EFI_SET_VARIABLE SetVariable;
+	void *GetNextHighMonotonicCount;
+	EFI_RESET_SYSTEM ResetSystem;
 } EFI_RUNTIME_SERVICES;
 
 /* The boot services table, valid until ExitBootServices. */
@@ -334,7 +398,7 @@ typedef struct efi_boot_services {
 	EFI_EXIT_BOOT_SERVICES ExitBootServices;
 	void *GetNextMonotonicCount;
 	EFI_STALL Stall;
-	void *SetWatchdogTimer;
+	EFI_SET_WATCHDOG_TIMER SetWatchdogTimer;
 	EFI_CONNECT_CONTROLLER ConnectController;
 	void *DisconnectController;
 	void *OpenProtocol;
@@ -357,7 +421,7 @@ typedef struct efi_system_table {
 	CHAR16 *FirmwareVendor;
 	UINT32 FirmwareRevision;
 	EFI_HANDLE ConsoleInHandle;
-	void *ConIn;
+	EFI_SIMPLE_TEXT_INPUT_PROTOCOL *ConIn;
 	EFI_HANDLE ConsoleOutHandle;
 	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
 	EFI_HANDLE StandardErrorHandle;
@@ -398,6 +462,8 @@ typedef EFI_STATUS(EFIAPI *EFI_FILE_GET_INFO)(struct efi_file_protocol *,
 					      const EFI_GUID *, UINTN *, void *);
 typedef EFI_STATUS(EFIAPI *EFI_FILE_DELETE)(struct efi_file_protocol *);
 typedef EFI_STATUS(EFIAPI *EFI_FILE_FLUSH)(struct efi_file_protocol *);
+typedef EFI_STATUS(EFIAPI *EFI_FILE_WRITE)(struct efi_file_protocol *, UINTN *,
+					   void *);
 
 /* An open file or directory of a volume. */
 typedef struct efi_file_protocol {
@@ -406,7 +472,7 @@ typedef struct efi_file_protocol {
 	EFI_FILE_CLOSE Close;
 	EFI_FILE_DELETE Delete;
 	EFI_FILE_READ Read;
-	void *Write;
+	EFI_FILE_WRITE Write;
 	void *GetPosition;
 	EFI_FILE_SET_POSITION SetPosition;
 	EFI_FILE_GET_INFO GetInfo;
@@ -491,12 +557,41 @@ typedef struct {
 	UINTN FrameBufferSize;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE;
 
+/*
+ * The operations of Blt and one pixel of its buffer, blue first.
+ *
+ * Referenced: UEFI Specification 2.10, 12.9, Graphics Output Protocol, Blt().
+ */
+enum efi_graphics_output_blt_operation {
+	EfiBltVideoFill,
+	EfiBltVideoToBltBuffer,
+	EfiBltBufferToVideo,
+	EfiBltVideoToVideo,
+	EfiGraphicsOutputBltOperationMax
+};
+
+typedef struct {
+	uint8_t Blue;
+	uint8_t Green;
+	uint8_t Red;
+	uint8_t Reserved;
+} EFI_GRAPHICS_OUTPUT_BLT_PIXEL;
+
+/*
+ * Copies or fills a rectangle of the screen; Delta is the bytes of a row of
+ * the buffer.
+ */
+typedef EFI_STATUS(EFIAPI *EFI_GRAPHICS_OUTPUT_PROTOCOL_BLT)(struct efi_graphics_output_protocol *,
+							     EFI_GRAPHICS_OUTPUT_BLT_PIXEL *, int,
+							     UINTN, UINTN, UINTN, UINTN,
+							     UINTN, UINTN, UINTN);
+
 /* The graphics output the loader picks a mode and a framebuffer from. */
 typedef struct efi_graphics_output_protocol {
 	EFI_STATUS (EFIAPI *QueryMode)(struct efi_graphics_output_protocol *,
 	    UINT32, UINTN *, EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **);
 	EFI_STATUS (EFIAPI *SetMode)(struct efi_graphics_output_protocol *, UINT32);
-	void *Blt;
+	EFI_GRAPHICS_OUTPUT_PROTOCOL_BLT Blt;
 	EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *Mode;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL;
 
@@ -509,6 +604,126 @@ typedef struct {
 	UINT32 SizeOfEdid;
 	uint8_t *Edid;
 } EFI_EDID_PROTOCOL;
+
+/*
+ * A network interface the firmware offers, up to its permanent address and
+ * type; the loader calls none of its functions.
+ *
+ * Value referenced: UEFI Specification 2.10, Protocols - Network,
+ * EFI_SIMPLE_NETWORK_PROTOCOL and EFI_SIMPLE_NETWORK_MODE.
+ */
+typedef struct {
+	uint8_t Addr[32];
+} EFI_MAC_ADDRESS;
+
+/* What an interface says of itself; the fields after the type are not declared. */
+typedef struct {
+	UINT32 State;
+	UINT32 HwAddressSize;
+	UINT32 MediaHeaderSize;
+	UINT32 MaxPacketSize;
+	UINT32 NvRamSize;
+	UINT32 NvRamAccessSize;
+	UINT32 ReceiveFilterMask;
+	UINT32 ReceiveFilterSetting;
+	UINT32 MaxMCastFilterCount;
+	UINT32 MCastFilterCount;
+	EFI_MAC_ADDRESS MCastFilter[16];
+	EFI_MAC_ADDRESS CurrentAddress;
+	EFI_MAC_ADDRESS BroadcastAddress;
+	EFI_MAC_ADDRESS PermanentAddress;
+	uint8_t IfType;
+} EFI_SIMPLE_NETWORK_MODE;
+
+_Static_assert(offsetof(EFI_SIMPLE_NETWORK_MODE, PermanentAddress) == 616U, "EFI_SIMPLE_NETWORK_MODE permanent address");
+_Static_assert(offsetof(EFI_SIMPLE_NETWORK_MODE, IfType) == 648U, "EFI_SIMPLE_NETWORK_MODE interface type");
+
+/* The interface's services, none of which is called, and its mode. */
+typedef struct {
+	UINT64 Revision;
+	void *Start;
+	void *Stop;
+	void *Initialize;
+	void *Reset;
+	void *Shutdown;
+	void *ReceiveFilters;
+	void *StationAddress;
+	void *Statistics;
+	void *MCastIpToMac;
+	void *NvData;
+	void *GetStatus;
+	void *Transmit;
+	void *Receive;
+	EFI_EVENT WaitForPacket;
+	EFI_SIMPLE_NETWORK_MODE *Mode;
+} EFI_SIMPLE_NETWORK_PROTOCOL;
+
+/*
+ * What the firmware says of a disk: the answers the disk gave to Inquiry or
+ * Identify, in the words of the interface the disk is on.
+ *
+ * Value referenced: UEFI Specification 2.10, Protocols - Media Access,
+ * EFI_DISK_INFO_PROTOCOL.
+ */
+typedef struct efi_disk_info_protocol {
+	EFI_GUID Interface;
+	EFI_STATUS (EFIAPI *Inquiry)(struct efi_disk_info_protocol *, void *, UINT32 *);
+	EFI_STATUS (EFIAPI *Identify)(struct efi_disk_info_protocol *, void *, UINT32 *);
+	void *SenseData;
+	void *WhichIde;
+} EFI_DISK_INFO_PROTOCOL;
+
+/*
+ * A command to an NVM Express controller, its completion, and the packet that
+ * carries both to the firmware.
+ *
+ * Values referenced: UEFI Specification 2.10, Protocols - Media Access,
+ * EFI_NVM_EXPRESS_PASS_THRU_PROTOCOL.
+ */
+typedef struct {
+	UINT32 Cdw0;
+	uint8_t Flags;
+	UINT32 Nsid;
+	UINT32 Cdw2;
+	UINT32 Cdw3;
+	UINT32 Cdw10;
+	UINT32 Cdw11;
+	UINT32 Cdw12;
+	UINT32 Cdw13;
+	UINT32 Cdw14;
+	UINT32 Cdw15;
+} EFI_NVM_EXPRESS_COMMAND;
+
+typedef struct {
+	UINT32 DW0;
+	UINT32 DW1;
+	UINT32 DW2;
+	UINT32 DW3;
+} EFI_NVM_EXPRESS_COMPLETION;
+
+typedef struct {
+	UINT64 CommandTimeout;
+	void *TransferBuffer;
+	UINT32 TransferLength;
+	void *MetadataBuffer;
+	UINT32 MetadataLength;
+	uint8_t QueueType;
+	EFI_NVM_EXPRESS_COMMAND *NvmeCmd;
+	EFI_NVM_EXPRESS_COMPLETION *NvmeCompletion;
+} EFI_NVM_EXPRESS_PASS_THRU_COMMAND_PACKET;
+
+_Static_assert(sizeof(EFI_NVM_EXPRESS_COMMAND) == 44U, "EFI_NVM_EXPRESS_COMMAND size");
+_Static_assert(sizeof(EFI_NVM_EXPRESS_PASS_THRU_COMMAND_PACKET) == 56U, "EFI_NVM_EXPRESS_PASS_THRU_COMMAND_PACKET size");
+
+/* The pass-through service of a controller; the loader calls only PassThru. */
+typedef struct efi_nvm_express_pass_thru_protocol {
+	void *Mode;
+	EFI_STATUS (EFIAPI *PassThru)(struct efi_nvm_express_pass_thru_protocol *, UINT32,
+	    EFI_NVM_EXPRESS_PASS_THRU_COMMAND_PACKET *, EFI_EVENT);
+	void *GetNextNamespace;
+	void *BuildDevicePath;
+	void *GetNamespace;
+} EFI_NVM_EXPRESS_PASS_THRU_PROTOCOL;
 
 /*
  * The identifiers of the protocols and tables the loader asks the firmware
@@ -546,6 +761,19 @@ static const EFI_GUID EFI_FILE_INFO_ID = {
     0x11d2,
     {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 
+static const EFI_GUID EFI_FILE_SYSTEM_INFO_ID = {
+    0x09576e93,
+    0x6d3f,
+    0x11d2,
+    {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+
+/* The vendor of the variables the UEFI specification itself names. */
+static const EFI_GUID EFI_GLOBAL_VARIABLE_GUID = {
+    0x8be4df61,
+    0x93ca,
+    0x11d2,
+    {0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c}};
+
 static const EFI_GUID EFI_ACPI_TABLE_GUID = {
     0xeb9d2d30,
     0x2d88,
@@ -557,6 +785,31 @@ static const EFI_GUID EFI_ACPI_20_TABLE_GUID = {
     0xe4f1,
     0x11d3,
     {0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
+
+/*
+ * The configuration tables that hold the SMBIOS entry points, 3.0 and 2.x,
+ * and the protocol of a network interface.
+ *
+ * Values referenced: UEFI Specification 2.10, EFI Configuration Table and
+ * Protocols - Network.
+ */
+static const EFI_GUID EFI_SMBIOS3_TABLE_GUID = {
+    0xf2fd1544,
+    0x9794,
+    0x4a2c,
+    {0x99, 0x2e, 0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94}};
+
+static const EFI_GUID EFI_SMBIOS_TABLE_GUID = {
+    0xeb9d2d31,
+    0x2d88,
+    0x11d3,
+    {0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
+
+static const EFI_GUID EFI_SIMPLE_NETWORK_PROTOCOL_GUID = {
+    0xa19832b9,
+    0xac25,
+    0x11d3,
+    {0x9a, 0x2d, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
 
 static const EFI_GUID EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID = {
     0x9042a9de,
@@ -620,5 +873,53 @@ static const EFI_GUID EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID = {
     0x7762,
     0x4698,
     {0x8c, 0x14, 0xf5, 0x85, 0x17, 0xa6, 0x25, 0xaa}};
+
+/*
+ * The disk information protocol, the interfaces its Interface names, and the
+ * NVM Express pass-through protocol.
+ *
+ * Values referenced: UEFI Specification 2.10, Protocols - Media Access.
+ */
+static const EFI_GUID EFI_DISK_INFO_PROTOCOL_GUID = {
+    0xd432a67f,
+    0x14dc,
+    0x484b,
+    {0xb3, 0xbb, 0x3f, 0x02, 0x91, 0x84, 0x93, 0x27}};
+
+static const EFI_GUID EFI_DISK_INFO_IDE_INTERFACE_GUID = {
+    0x5e948fe3,
+    0x26d3,
+    0x42b5,
+    {0xaf, 0x17, 0x61, 0x02, 0x87, 0x18, 0x8d, 0xec}};
+
+static const EFI_GUID EFI_DISK_INFO_AHCI_INTERFACE_GUID = {
+    0x9e498932,
+    0x4abc,
+    0x45af,
+    {0xa3, 0x4d, 0x02, 0x47, 0x78, 0x7b, 0xe7, 0xc6}};
+
+static const EFI_GUID EFI_DISK_INFO_USB_INTERFACE_GUID = {
+    0xcb871572,
+    0xc11a,
+    0x47b5,
+    {0xb4, 0x92, 0x67, 0x5e, 0xaf, 0xa7, 0x77, 0x27}};
+
+static const EFI_GUID EFI_DISK_INFO_SCSI_INTERFACE_GUID = {
+    0x08f74baa,
+    0xea36,
+    0x41d9,
+    {0x95, 0x21, 0x21, 0xa7, 0x0f, 0x87, 0x80, 0xbc}};
+
+static const EFI_GUID EFI_DISK_INFO_UFS_INTERFACE_GUID = {
+    0x4b3029cc,
+    0x6b98,
+    0x47fb,
+    {0xbc, 0x96, 0x76, 0xdc, 0xb8, 0x04, 0x41, 0xf0}};
+
+static const EFI_GUID EFI_NVM_EXPRESS_PASS_THRU_PROTOCOL_GUID = {
+    0x52c78312,
+    0x8edc,
+    0x4233,
+    {0x98, 0xf2, 0x1a, 0x1a, 0xa5, 0xe3, 0x88, 0xa5}};
 
 #endif

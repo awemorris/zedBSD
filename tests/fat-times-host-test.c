@@ -947,9 +947,10 @@ test_failed_rename(const struct layout *layout)
 
 	/*
 	 * The removal that failed puts its own sector back (the third write),
-	 * and the rename then puts the target's payload back (the fourth).
+	 * and the rename then gives the old name its file back (the fourth) and
+	 * the target its payload (the fifth).
 	 */
-	check_number("failed rename: sector writes", sector_writes, 4);
+	check_number("failed rename: sector writes", sector_writes, 5);
 	fail_write(0, 0);
 
 	status = stored("doc.txt");

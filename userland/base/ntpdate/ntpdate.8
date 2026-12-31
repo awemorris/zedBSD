@@ -4,7 +4,7 @@ ntpdate \- set the clock from the network
 .SH SYNOPSIS
 \fBntpdate\fR [\fB\-w\fR] [\fIserver\fR...]
 .SH DESCRIPTION
-Set the system clock from the first NTP server that answers. The servers are those named, or those of \fBntpdate.servers\fR in \fB/etc/rc.conf\fR. With \fB\-w\fR, when no server answers it waits for the network, trying the servers again every 10 seconds, up to 60 times in all, and reports only the outcome. A machine without a clock of its own runs it in the background at boot (the \fBnetclock\fR service).
+Set the system clock from the first NTP server that answers. The servers are those named, or those of \fBntpdate.servers\fR in \fB/etc/rc.conf\fR. With \fB\-w\fR, when no server answers it waits for the network, trying the servers again every 10 seconds, up to 60 times in all, and reports only the outcome. A machine without a clock of its own runs it in the background at boot (the \fBnetclock\fR service). On a PC the machine's own clock is set too, so the time is kept over a restart.
 .SH OPTIONS
 .TP
 \fB\-w\fR

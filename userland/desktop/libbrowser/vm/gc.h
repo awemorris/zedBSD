@@ -464,6 +464,49 @@ vm_segment_leave(
 	}
 }
 
+/*
+ * Has the host's piece of work the cover is of stand aside, so that what the
+ * caller runs next begins pieces of its own, which get none inside another.
+ * Reports the thread that began it, for vm_segment_resume, or NULL where the
+ * cover is not that work's and nothing changes.
+ */
+static __inline const void *
+vm_segment_pause(
+	struct vm_agent *agent,
+	struct vm_cover cover)
+{
+	const void *began_on;
+	int holds;
+
+	/* None, or the cover of a native, whose script goes on below. */
+	holds = vm_cover_holds(agent, cover);
+	if (!holds || agent->segment != &agent->task_segment)
+		return NULL;
+
+	/* No stretch of C code runs until the next piece begins. */
+	began_on = agent->began_on;
+	agent->task_segment.number = 0U;
+	agent->segment = NULL;
+	agent->began_on = NULL;
+	return began_on;
+}
+
+/* Goes on with the piece of work that stood aside, if one did: its cover is good again. */
+static __inline void
+vm_segment_resume(
+	struct vm_agent *agent,
+	struct vm_cover cover,
+	const void *began_on)
+{
+	/* The pieces begun meanwhile have ended. */
+	if (began_on == NULL)
+		return;
+	VM_COVER_CHECK(agent->task_segment.number == 0U && agent->calls == 0U);
+	agent->task_segment.number = cover.segment;
+	agent->segment = &agent->task_segment;
+	agent->began_on = began_on;
+}
+
 #if !VM_HEAP_NEW
 /* Visits a slot: its cell, if it holds one, is kept, and the slot has the cell's address after the collection. */
 static __inline void

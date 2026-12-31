@@ -111,15 +111,47 @@ struct canvas_ramp {
 };
 
 /*
- * What a run paints from a gradient: its geometry as the drawing found it
- * (no stops: the ramp holds them), the global alpha, and the ramp.  It never
- * changes after it is made; refs is changed atomically.
+ * How a pixel of the canvas finds its color in a picture: the pixel's centre
+ * mapped into the picture's pixels, read inside the part (left, top, right,
+ * bottom), blended when smooth.  A pattern wraps in a direction that repeats
+ * and is transparent outside in one that does not.  A picture drawn in a
+ * rectangle (held, drawImage) has inverse give the point p of the user's
+ * space instead, kept in limits (left, top, right, bottom), its point of the
+ * picture s + (p - d) / scale, and the pixels outside the part are the part's
+ * edge ones.
+ */
+struct canvas_sampling {
+	struct vec_matrix inverse;
+	int part[4];
+	int repeat_x;
+	int repeat_y;
+	int smooth;
+	int held;
+	double limits[4];
+	double sx;
+	double sy;
+	double dx;
+	double dy;
+	double scale_x;
+	double scale_y;
+};
+
+/*
+ * What a run paints from a gradient or a pattern: the gradient's geometry as
+ * the drawing found it (no stops: the ramp holds them) and the ramp, or,
+ * when the ramp is NULL, the picture sampled (its hold kept by the fill), the
+ * size of the whole picture it is of and how it is sampled; and the global
+ * alpha.  It never changes after it is made; refs is changed atomically.
  */
 struct canvas_fill {
 	unsigned refs;
 	struct vec_gradient gradient;
 	double alpha;
 	struct canvas_ramp *ramp;
+	struct img_bitmap picture;
+	int source_width;
+	int source_height;
+	struct canvas_sampling sampling;
 };
 
 /*
@@ -170,10 +202,20 @@ struct canvas_keys {
 	size_t count;
 };
 
-/* How the quads of a run change the pixels. */
+/*
+ * How the quads of a run change the pixels: painted over them or taking them
+ * away, or (a picture's run only) laid on them by a compositing mode that
+ * changes only where the shape is: source-atop, destination-over,
+ * destination-out, lighter and xor.
+ */
 enum canvas_run_kind {
 	CANVAS_RUN_OVER,
-	CANVAS_RUN_CLEAR
+	CANVAS_RUN_CLEAR,
+	CANVAS_RUN_ATOP,
+	CANVAS_RUN_UNDER,
+	CANVAS_RUN_OUT,
+	CANVAS_RUN_LIGHTER,
+	CANVAS_RUN_XOR
 };
 
 /*
@@ -303,7 +345,9 @@ void canvas_log_destroy(struct canvas_log *log);
 void canvas_log_clear(struct canvas_log *log, uint32_t ground);
 int canvas_log_quads(struct canvas_log *log, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 int canvas_log_fill(struct canvas_log *log, struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
-int canvas_log_picture(struct canvas_log *log, const struct img_bitmap *picture, int x, int y);
+int canvas_log_picture(struct canvas_log *log, int kind, const struct img_bitmap *picture, int x, int y);
+/* One pixel of a picture's run laid on the backdrop by its mode's kind (canvas-mode.c). */
+uint32_t canvas_mode_pixel(uint32_t backdrop, uint32_t source, int kind);
 int canvas_log_placed(struct canvas_log *log, const struct img_bitmap *source, const struct img_bitmap *picture, const struct canvas_placement *placement);
 struct canvas_key_slot *canvas_keys_find(const struct canvas_keys *keys, const struct canvas_key *key);
 int canvas_keys_add(struct canvas_keys *keys, const struct canvas_key *key, uint32_t x, uint32_t y);
@@ -330,9 +374,15 @@ struct canvas_ramp *canvas_ramp_create(const struct vec_gradient *gradient);
 void canvas_ramp_retain(struct canvas_ramp *ramp);
 void canvas_ramp_release(struct canvas_ramp *ramp);
 struct canvas_fill *canvas_fill_create(const struct vec_gradient *gradient, double alpha, struct canvas_ramp *ramp);
+struct canvas_fill *canvas_fill_create_picture(const struct img_bitmap *picture, int source_width, int source_height, const struct canvas_sampling *sampling, double alpha);
 void canvas_fill_retain(struct canvas_fill *fill);
 void canvas_fill_release(struct canvas_fill *fill);
 uint32_t canvas_gradient_color(const struct vec_gradient *gradient, const struct canvas_ramp *ramp, int x, int y);
+/* pixels points at the part's first pixel, its rows stride apart. */
+uint32_t canvas_sampling_color(const struct canvas_sampling *sampling, const uint32_t *pixels, size_t stride, int x, int y);
+/* The point of the picture a held sampling reads for the pixel (x, y), and its color there (canvas-image.c). */
+void canvas_sampling_held_point(const struct canvas_sampling *sampling, int x, int y, double *u, double *v);
+uint32_t canvas_sampling_held(const struct canvas_sampling *sampling, const uint32_t *pixels, size_t stride, int x, int y);
 void canvas_fill_paint(struct canvas_output *out, const struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks);
 
 #endif

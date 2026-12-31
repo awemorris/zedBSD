@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<meta charset=utf-8><body><div id=p style="overscroll-behavior:none;scrollbar-width:thin;scrollbar-gutter:stable"><div id=c></div></div><script>
+function show(name, value) { console.log('TT ' + name + ' = ' + (typeof value === 'string' ? JSON.stringify(value) : value)); }
+const c = document.getElementById('c'), s = c.style, g = getComputedStyle(c);
+const all = ['overscroll-behavior', 'overscroll-behavior-x', 'overscroll-behavior-y', 'overscroll-behavior-inline', 'overscroll-behavior-block', 'scrollbar-width', 'scrollbar-gutter'];
+for (const p of all) show('initial ' + p, g.getPropertyValue(p));
+function one(p, v) { s.cssText = ''; s.setProperty(p, v); show(p + ': ' + v, s.getPropertyValue(p) + ' | ' + g.getPropertyValue(p)); }
+for (const v of ['auto', 'contain', 'none', 'chain', 'CONTAIN', 'contain none', 'auto auto', 'none chain', 'contain auto none', 'scroll', '1px', 'inherit', 'initial', 'contain inherit']) one('overscroll-behavior', v);
+for (const p of all.slice(1, 5)) for (const v of ['contain', 'none', 'chain', 'none none']) one(p, v);
+for (const v of ['auto', 'thin', 'none', 'thin none', '4px', 'inherit']) one('scrollbar-width', v);
+for (const v of ['auto', 'stable', 'stable both-edges', 'both-edges stable', 'both-edges', 'stable stable', 'auto stable', 'inherit']) one('scrollbar-gutter', v);
+// The shorthand and its parts in the declaration.
+s.cssText = 'overscroll-behavior-x:none;overscroll-behavior-y:contain'; show('joined', s.cssText + ' / ' + s.overscrollBehavior + ' / ' + s.length);
+s.cssText = 'overscroll-behavior:none'; show('text', s.cssText + ' / ' + s.length + ' ' + s[0]);
+s.overscrollBehaviorY = 'auto'; show('text part', s.cssText);
+s.removeProperty('overscroll-behavior-x'); show('text one', s.cssText + ' / ' + s.overscrollBehavior);
+s.cssText = 'overscroll-behavior:contain !important;overscroll-behavior-x:none'; show('important', s.cssText + ' / ' + g.overscrollBehaviorX);
+// The logical names follow the writing mode, not the direction.
+for (const m of ['horizontal-tb', 'vertical-rl', 'sideways-lr']) for (const d of ['ltr', 'rtl']) {
+  s.cssText = `writing-mode:${m};direction:${d};overscroll-behavior-inline:contain;overscroll-behavior-block:none`;
+  show(m + ' ' + d, g.overscrollBehaviorX + ' ' + g.overscrollBehaviorY + ' ' + g.overscrollBehavior);
+}
+s.cssText = 'overscroll-behavior-inline:contain;overscroll-behavior-x:none'; show('later physical', g.overscrollBehaviorX);
+s.cssText = 'overscroll-behavior-x:none;overscroll-behavior-inline:contain'; show('later logical', g.overscrollBehaviorX);
+for (const q of ['overscroll-behavior:contain', 'overscroll-behavior-block:none', 'scrollbar-width:none', 'scrollbar-width:4px', 'scrollbar-gutter:stable both-edges', 'scrollbar-gutter:both-edges']) show('supports ' + q, CSS.supports(q));
+show('listed', all.map(p => [...g].includes(p)).join());
+const names = new Set([...g]); show('all resets', (s.cssText = 'all:unset', [g.overscrollBehavior, g.scrollbarWidth, g.scrollbarGutter].join()));
+</script>

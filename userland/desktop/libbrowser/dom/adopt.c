@@ -76,6 +76,10 @@ dom_adopt(
 	if (origin->svg_foreign_seen)
 		document->svg_foreign_seen = 1;
 
+	/* Or marquees. */
+	if (origin->marquee_seen)
+		document->marquee_seen = 1;
+
 	/* Transfers the prepared subtree without replacing its native identities. */
 	status = adopt_tree(document, node);
 	if (status != 0)
@@ -207,6 +211,7 @@ adopt_tree(
 	int related;
 	struct dom_document *target;
 	struct dom_element *host;
+	uint32_t flags;
 
 	for (walk = node; walk != NULL; walk = adopt_next(node, walk)) {
 		/* A node goes where its parent went (the walk visits a parent first); a template's contents go to its template's owner document. */
@@ -235,6 +240,9 @@ adopt_tree(
 				/* Its URLs are resolved again against the base URL of the new Document (the adopting steps). */
 				((struct dom_element *)walk)->url_epoch = target->url_epoch;
 
+				/* The numbers of the parser's forms are the old Document's. */
+				((struct dom_element *)walk)->parser_form = 0;
+
 				/* The picture an <img> took in the old Document is asked of the policies of the new one. */
 				((struct dom_element *)walk)->image_ungoverned = 0;
 
@@ -261,6 +269,13 @@ adopt_tree(
 				}
 			}
 
+			/* A registry of the node's or its parent's own decides which one the node has in the new Document. */
+			flags = walk->flags;
+			if (walk->parent != NULL)
+				flags |= walk->parent->flags;
+			if ((flags & DOM_NODE_REGISTRY_OWN) != 0U)
+				dom_registry_adopt(walk);
+
 			/* Publish the owner only after all subscriptions follow the destination. */
 			walk->document = target;
 			dom_node_barrier(walk, target);
@@ -279,6 +294,8 @@ adopt_tree(
 			}
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
 				target->svg_foreign_seen = 1;
+			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_MARQUEE)
+				target->marquee_seen = 1;
 			for (index = 0; index < element->attribute_count; index++) {
 				if (element->attributes[index].attr != NULL) {
 					element->attributes[index].attr->node.document = target;

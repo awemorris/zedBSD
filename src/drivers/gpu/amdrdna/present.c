@@ -445,6 +445,7 @@ present_query(
 	request->display_id = PRESENT_DISPLAY_ID;
 	request->generation = PRESENT_GENERATION;
 	request->flags = GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER | GPU_DISPLAY_POWER_CONTROL | GPU_DISPLAY_HAS_CURSOR;
+	request->flags |= GPU_DISPLAY_ATOMIC_MODE_PRESENT;
 
 	/* Connected while the monitor is. */
 	(void)amdrdna_display_topology(node->device, &connected);
@@ -519,9 +520,9 @@ present_query(
 }
 
 /*
- * Enumerates or checks the modes (the display mode operation): the
- * firmware's, then those the sink's EDID lists that the output carries
- * now (stage A10).  Nothing is set.
+ * Enumerates or checks the modes (the display mode operation): the one
+ * the sink prefers, then the others of its EDID that the output carries
+ * now (stage A10); the firmware's without an EDID.  Nothing is set.
  */
 static int
 present_mode(
@@ -686,6 +687,7 @@ present_present(
 	uint64_t address;
 	uint64_t times[PRESENT_TIMES];
 	bool blob;
+	uint32_t refresh;
 	bool resize;
 	bool held;
 	int error;
@@ -714,7 +716,7 @@ present_present(
 
 	/*
 	 * Checks the lease, generation and device state first; a frame of another
-	 * size sets a mode of its size (and stride) before admitting the surface.
+	 * size or refresh sets its mode (and stride) before admitting the surface.
 	 */
 	mutex_lock(&node->display_lock);
 
@@ -728,6 +730,14 @@ present_present(
 	} else {
 		resize = (request->width != device->display.width ||
 		    request->height != device->display.height);
+		if (!resize) {
+			/* The same size at another refresh the output offers is another mode too; an unknown one keeps the mode. */
+			refresh = request->refresh_millihz;
+			error = amdrdna_sink_check(device, request->width, request->height, &refresh);
+			if (error == 0 && refresh != device->display.refresh_millihz)
+				resize = true;
+			error = 0;
+		}
 		if (resize)
 			error = present_resize(node, request);
 		if (error == 0)

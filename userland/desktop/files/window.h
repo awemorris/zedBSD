@@ -169,6 +169,7 @@ int fm_window_open_desktop(struct fm_window *window, const char *display, const 
 int fm_window_dispatch(struct fm_window *window, int timeout);
 int fm_window_take(struct fm_window *window, struct fm_event *event);
 void fm_window_close(struct fm_window *window);
+void fm_window_hide(struct fm_window *window);
 void fm_window_action(struct fm_window *window, uint32_t action);
 void fm_window_minimize(struct fm_window *window);
 void fm_window_zoom(struct fm_window *window);
@@ -177,7 +178,7 @@ struct fm_event *fm_window_push(struct fm_window *window, unsigned type);
 uint64_t fm_clock(void);
 
 /* Drag and drop (dnd.c). */
-int fm_dnd_start(struct fm_window *window, char *const *paths, size_t count);
+int fm_dnd_start(struct fm_window *window, char *const *paths, size_t count, const struct kl_drag_icon *icon);
 void fm_dnd_answer(struct fm_window *window, int accept, uint32_t preferred);
 void fm_dnd_answer_content(struct fm_window *window, int accept);
 int fm_dnd_receive_content(struct fm_window *window, const char *folder, char *path, size_t size);
@@ -187,6 +188,7 @@ void fm_dnd_abort(struct fm_window *window);
 
 /* The menus (menu.c). */
 int fm_menu_open(struct fm_menu *menu, struct fm_window *window, const struct fm_menu_state *state);
+void fm_menu_language(struct fm_menu *menu);
 void fm_menu_refresh(struct fm_menu *menu, const struct fm_menu_state *state);
 void fm_menu_close(struct fm_menu *menu);
 void fm_menu_context(struct fm_menu *menu, const struct fm_context *context, int x, int y, uint32_t context_serial);
@@ -194,6 +196,7 @@ void fm_menu_chosen(struct fm_menu *menu, const struct kl_window_event *event);
 
 /* The window's titlebar in the compositor (titlebar.c). */
 int fm_titlebar_open(struct fm_titlebar *titlebar, struct fm_window *window, const struct fm_titlebar_state *state);
+void fm_titlebar_language(struct fm_titlebar *titlebar);
 void fm_titlebar_refresh(struct fm_titlebar *titlebar, const struct fm_titlebar_state *state);
 void fm_titlebar_input(struct fm_titlebar *titlebar, const struct kl_window_event *event);
 int fm_titlebar_take(struct fm_titlebar *titlebar, struct fm_titlebar_event *event);

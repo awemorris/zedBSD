@@ -29,6 +29,7 @@ static int database_photo(struct mj_value *record, const char *root);
 static int database_album(struct mj_value *record);
 static struct mj_value *database_record(struct mj_value *array, const char *id);
 static int database_sync(void);
+static void database_drop_albums(struct mj_value *array);
 static int database_sync_photo(struct mj_value *record, const struct ph_photo *photo);
 
 /*
@@ -130,6 +131,8 @@ ph_db_save(
 	struct ph_photo *photos;
 	struct ph_album *albums;
 	FILE *output;
+	const char *album;
+	const char *photo;
 	char path[PH_PATH_MAX];
 	char temporary[PH_PATH_MAX];
 	size_t count;
@@ -139,6 +142,7 @@ ph_db_save(
 	int length;
 	int error;
 	int result;
+	int more;
 
 	/* Read-only queries and duplicate imports leave the metadata file untouched. */
 	changed = database_changed;
@@ -152,6 +156,15 @@ ph_db_save(
 	albums = ph_albums(&count);
 	for (index = 0U; index < count; index++) {
 		if (albums[index].changed)
+			changed = 1;
+	}
+
+	/* A deleted album leaves no dirty album behind, but its record must go. */
+	for (index = 0U;; index++) {
+		more = ph_unlinked_row(index, &album, &photo);
+		if (!more)
+			break;
+		if (photo[0] == '\0')
 			changed = 1;
 	}
 
@@ -602,6 +615,9 @@ database_sync(
 	error = database_container("albums", &array);
 	if (error != 0)
 		return error;
+
+	/* The records of deleted albums go before the changed ones are written. */
+	database_drop_albums(array);
 	albums = ph_albums(&count);
 	for (index = 0U; index < count; index++) {
 		if (!albums[index].changed)
@@ -647,6 +663,59 @@ database_sync(
 
 	/* Succeeded: the document includes both current known fields and future extensions. */
 	return 0;
+}
+
+/*
+ * Takes the records of the albums deleted out of the document, leaving
+ * every other node as it was.  Only the album's record goes; the media
+ * records and their files stay.
+ */
+static void
+database_drop_albums(
+	struct mj_value *array)
+{
+	struct mj_value *record;
+	struct mj_value *previous;
+	struct mj_value *next;
+	const char *album;
+	const char *photo;
+	const char *known;
+	size_t index;
+	int more;
+	int same;
+
+	/* Each deletion noted. */
+	for (index = 0U;; index++) {
+		more = ph_unlinked_row(index, &album, &photo);
+		if (!more)
+			break;
+		if (photo[0] != '\0')
+			continue;
+
+		/* Its record, by its id. */
+		previous = NULL;
+		for (record = array->child; record != NULL; record = next) {
+			next = record->next;
+			known = database_text(record, "id");
+			same = 1;
+			if (known != NULL)
+				same = strcmp(known, album);
+			if (same != 0) {
+				previous = record;
+				continue;
+			}
+
+			/* Detached alone, the list's ends kept right. */
+			if (previous == NULL)
+				array->child = next;
+			else
+				previous->next = next;
+			if (array->tail == record)
+				array->tail = previous;
+			record->next = NULL;
+			mj_free(record);
+		}
+	}
 }
 
 /* Updates the documented fields of a media object without removing future metadata. */

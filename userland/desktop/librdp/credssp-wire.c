@@ -121,9 +121,13 @@ rdp_credssp_pdu_len(
 		nbytes = (size_t)(data[1] & 0x7FU);
 		if (nbytes == 0U || nbytes > 3U)
 			return RDP_ERR_PROTO;
+
+		/* Waits until the length octets have arrived. */
 		hdr_len = 2U + nbytes;
 		if (len < hdr_len)
 			return 0;
+
+		/* Joins the length octets, most significant first. */
 		for (i = 0U; i < nbytes; i++)
 			body_len = (body_len << 8) | (size_t)data[2U + i];
 	}
@@ -135,6 +139,8 @@ rdp_credssp_pdu_len(
 	/* Waits until the full body is present in the buffer. */
 	if (len - hdr_len < body_len)
 		return 0;
+
+	/* Gives the length of the whole PDU. */
 	*out_pdu_len = hdr_len + body_len;
 
 	/* Succeeded: one complete DER SEQUENCE PDU is buffered. */
@@ -166,6 +172,7 @@ rdp_credssp_extract_pubkey(
 	size_t bits_len;
 	uint8_t tag;
 	uint8_t field;
+	size_t rest;
 	int error;
 
 	/* Validates input pointers and non-empty certificate encoding. */
@@ -177,14 +184,19 @@ rdp_credssp_extract_pubkey(
 	error = der_read_any(&r, &tag, &cert_body, &cert_blen);
 	if (error != RDP_OK || tag != 0x30U)
 		return RDP_ERR_PROTO;
+
+	/* Looks inside the Certificate. */
 	rdp_reader_init(&r, cert_body, cert_blen);
 	error = der_read_any(&r, &tag, &tbs, &tbs_len);
 	if (error != RDP_OK || tag != 0x30U)
 		return RDP_ERR_PROTO;
+
+	/* Looks inside the TBSCertificate. */
 	rdp_reader_init(&tr, tbs, tbs_len);
 
 	/* Skips optional explicit [0] version when present. */
-	if (rdp_reader_rem(&tr) > 0U && tr.data[tr.pos] == 0xA0U) {
+	rest = rdp_reader_rem(&tr);
+	if (rest > 0U && tr.data[tr.pos] == 0xA0U) {
 		error = der_read_any(&tr, &tag, &val, &vlen);
 		if (error != RDP_OK)
 			return error;
@@ -201,10 +213,14 @@ rdp_credssp_extract_pubkey(
 	error = der_read_any(&tr, &tag, &spki_val, &spki_len);
 	if (error != RDP_OK || tag != 0x30U)
 		return RDP_ERR_PROTO;
+
+	/* Looks inside SubjectPublicKeyInfo. */
 	rdp_reader_init(&spki, spki_val, spki_len);
 	error = der_read_any(&spki, &tag, &val, &vlen);
 	if (error != RDP_OK || tag != 0x30U)
 		return RDP_ERR_PROTO;
+
+	/* Reads the BIT STRING of the key. */
 	error = der_read_any(&spki, &tag, &bits, &bits_len);
 	if (error != RDP_OK || tag != 0x03U || bits_len < 2U || bits[0] != 0x00U)
 		return RDP_ERR_PROTO;
@@ -235,16 +251,26 @@ rdp_spnego_unwrap_ntlm(
 	const uint8_t *inner;
 	size_t vlen;
 	size_t ilen;
+	size_t rest;
+	int differs;
+	int found;
 	int error;
 
 	/* Validates arguments and enforces the token size ceiling. */
 	if (spnego == NULL || out_ntlm == NULL || out_len == NULL)
 		return RDP_ERR_INVAL;
+
+	/* A token over the ceiling is refused. */
 	if (len > RDP_CREDSSP_TOKEN_MAX)
 		return RDP_ERR_PROTO;
 
 	/* Passes raw NTLMSSP tokens straight through when not SPNEGO-wrapped. */
-	if (len >= 8U && memcmp(spnego, "NTLMSSP\0", 8U) == 0) {
+	differs = 1;
+	if (len >= 8U)
+		differs = memcmp(spnego, "NTLMSSP\0", 8U);
+
+	/* A raw token is the answer itself. */
+	if (differs == 0) {
 		*out_ntlm = spnego;
 		*out_len = len;
 		return RDP_OK;
@@ -255,16 +281,22 @@ rdp_spnego_unwrap_ntlm(
 	error = der_read_any(&r, &tag, &val, &vlen);
 	if (error != RDP_OK)
 		return error;
+
+	/* A GSS-API wrapper is opened first. */
 	if (tag == 0x60U) {
 		/* Unwraps GSS-API InitialContextToken: mechanism OID + [0] NegTokenInit. */
 		rdp_reader_init(&r, val, vlen);
 		error = der_read_any(&r, &tag, &inner, &ilen);
 		if (error != RDP_OK || tag != 0x06U)
 			return RDP_ERR_PROTO;
+
+		/* Reads the NegTokenInit after the mechanism's OID. */
 		error = der_read_any(&r, &tag, &val, &vlen);
 		if (error != RDP_OK)
 			return error;
 	}
+
+	/* Anything else is not a negotiation token. */
 	if (tag != 0xA0U && tag != 0xA1U)
 		return RDP_ERR_PROTO;
 
@@ -273,22 +305,38 @@ rdp_spnego_unwrap_ntlm(
 	error = der_read_any(&r, &tag, &inner, &ilen);
 	if (error != RDP_OK || tag != 0x30U)
 		return RDP_ERR_PROTO;
+
+	/* Reads the fields of the SEQUENCE one after another. */
 	rdp_reader_init(&ir, inner, ilen);
-	while (rdp_reader_rem(&ir) > 0U) {
+	found = 0;
+	rest = rdp_reader_rem(&ir);
+	while (rest > 0U) {
 		error = der_read_any(&ir, &tag, &val, &vlen);
 		if (error != RDP_OK)
 			return error;
+
+		/* Looks for the token's field. */
 		if (tag == 0xA2U) {
 			rdp_reader_init(&or_cur, val, vlen);
 			error = der_read_any(&or_cur, &tag, out_ntlm, out_len);
 			if (error != RDP_OK || tag != 0x04U || *out_len > RDP_CREDSSP_TOKEN_MAX)
 				return RDP_ERR_PROTO;
-			return RDP_OK;
+
+			/* The token is found. */
+			found = 1;
+			break;
 		}
+
+		/* Takes what is left for the next turn. */
+		rest = rdp_reader_rem(&ir);
 	}
 
 	/* No token field was found in the SPNEGO envelope. */
-	return RDP_ERR_PROTO;
+	if (found == 0)
+		return RDP_ERR_PROTO;
+
+	/* Succeeded: the NTLM token is located. */
+	return RDP_OK;
 }
 
 /*
@@ -322,6 +370,8 @@ rdp_spnego_wrap_challenge(
 	error = der_append_tlv(&tmp, 0x06U, NTLM_OID, sizeof(NTLM_OID));
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Wraps the OID in [1]. */
 	error = der_append_tlv(&seq, 0xA1U, tmp.data, tmp.len);
 	if (error != RDP_OK)
 		goto fail;
@@ -331,6 +381,8 @@ rdp_spnego_wrap_challenge(
 	error = der_append_tlv(&tmp, 0x04U, ntlm, ntlm_len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Wraps the token in [2]. */
 	error = der_append_tlv(&seq, 0xA2U, tmp.data, tmp.len);
 	if (error != RDP_OK)
 		goto fail;
@@ -340,6 +392,8 @@ rdp_spnego_wrap_challenge(
 	error = der_append_tlv(&tmp, 0x30U, seq.data, seq.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Wraps the whole in [1]. */
 	error = der_append_tlv(out, 0xA1U, tmp.data, tmp.len);
 	if (error != RDP_OK)
 		goto fail;
@@ -383,11 +437,14 @@ rdp_ts_request_decode(
 	size_t ilen;
 	uint8_t tag;
 	int has_version;
+	size_t rest;
 	int error;
 
 	/* Validates arguments and enforces the maximum PDU length. */
 	if (data == NULL || request == NULL)
 		return RDP_ERR_INVAL;
+
+	/* A PDU over the ceiling is refused. */
 	if (len > RDP_CREDSSP_PDU_MAX)
 		return RDP_ERR_PROTO;
 
@@ -396,75 +453,108 @@ rdp_ts_request_decode(
 	has_version = 0;
 	rdp_reader_init(&r, data, len);
 	error = der_read_any(&r, &tag, &seq, &slen);
-	if (error != RDP_OK || tag != 0x30U || rdp_reader_rem(&r) != 0U)
+	rest = rdp_reader_rem(&r);
+	if (error != RDP_OK || tag != 0x30U || rest != 0U)
 		return RDP_ERR_PROTO;
 
 	/* Parses each context-tagged field inside the TSRequest SEQUENCE. */
 	rdp_reader_init(&sr, seq, slen);
-	while (rdp_reader_rem(&sr) > 0U) {
+	rest = rdp_reader_rem(&sr);
+	while (rest > 0U) {
 		error = der_read_any(&sr, &tag, &val, &vlen);
 		if (error != RDP_OK)
 			return error;
+
+		/* Picks the field by its tag. */
 		if (tag == 0xA0U) {
 			/* [0] version INTEGER. */
 			rdp_reader_init(&inner, val, vlen);
 			error = der_read_tlv(&inner, 0x02U, &iv, &ilen);
-			if (error != RDP_OK || rdp_reader_rem(&inner) != 0U)
+			rest = rdp_reader_rem(&inner);
+			if (error != RDP_OK || rest != 0U)
 				return RDP_ERR_PROTO;
+
+			/* Takes the version's number. */
 			error = der_read_u32(iv, ilen, 0, &request->version);
 			if (error != RDP_OK)
 				return error;
+
+			/* The version has been seen. */
 			has_version = 1;
 		} else if (tag == 0xA1U) {
 			/* [1] negoTokens ::= SEQUENCE OF SEQUENCE { [0] OCTET STRING }. */
 			rdp_reader_init(&inner, val, vlen);
 			error = der_read_tlv(&inner, 0x30U, &s1, &l1);
-			if (error != RDP_OK || rdp_reader_rem(&inner) != 0U)
+			rest = rdp_reader_rem(&inner);
+			if (error != RDP_OK || rest != 0U)
 				return RDP_ERR_PROTO;
+
+			/* Looks inside the SEQUENCE OF. */
 			rdp_reader_init(&n1, s1, l1);
 			error = der_read_tlv(&n1, 0x30U, &s2, &l2);
 			if (error != RDP_OK)
 				return error;
+
+			/* Looks inside the first entry. */
 			rdp_reader_init(&n2, s2, l2);
 			error = der_read_tlv(&n2, 0xA0U, &s1, &l1);
-			if (error != RDP_OK || rdp_reader_rem(&n2) != 0U)
+			rest = rdp_reader_rem(&n2);
+			if (error != RDP_OK || rest != 0U)
 				return RDP_ERR_PROTO;
+
+			/* Looks inside [0]. */
 			rdp_reader_init(&n1, s1, l1);
 			error = der_read_tlv(&n1, 0x04U, &request->nego_token, &request->nego_token_len);
-			if (error != RDP_OK || rdp_reader_rem(&n1) != 0U)
+			rest = rdp_reader_rem(&n1);
+			if (error != RDP_OK || rest != 0U)
 				return RDP_ERR_PROTO;
+
+			/* A token over the ceiling is refused. */
 			if (request->nego_token_len > RDP_CREDSSP_TOKEN_MAX)
 				return RDP_ERR_PROTO;
 		} else if (tag == 0xA2U) {
 			/* [2] authInfo OCTET STRING. */
 			rdp_reader_init(&inner, val, vlen);
 			error = der_read_tlv(&inner, 0x04U, &request->auth_info, &request->auth_info_len);
-			if (error != RDP_OK || rdp_reader_rem(&inner) != 0U)
+			rest = rdp_reader_rem(&inner);
+			if (error != RDP_OK || rest != 0U)
 				return RDP_ERR_PROTO;
 		} else if (tag == 0xA3U) {
 			/* [3] pubKeyAuth OCTET STRING. */
 			rdp_reader_init(&inner, val, vlen);
 			error = der_read_tlv(&inner, 0x04U, &request->pub_key_auth, &request->pub_key_auth_len);
-			if (error != RDP_OK || rdp_reader_rem(&inner) != 0U)
+			rest = rdp_reader_rem(&inner);
+			if (error != RDP_OK || rest != 0U)
 				return RDP_ERR_PROTO;
 		} else if (tag == 0xA4U) {
 			/* [4] errorCode INTEGER (NTSTATUS may be signed or unsigned 32-bit). */
 			rdp_reader_init(&inner, val, vlen);
 			error = der_read_tlv(&inner, 0x02U, &iv, &ilen);
-			if (error != RDP_OK || rdp_reader_rem(&inner) != 0U)
+			rest = rdp_reader_rem(&inner);
+			if (error != RDP_OK || rest != 0U)
 				return RDP_ERR_PROTO;
+
+			/* Takes the status' number. */
 			error = der_read_u32(iv, ilen, 1, &request->error_code);
 			if (error != RDP_OK)
 				return error;
+
+			/* An error code was sent. */
 			request->has_error_code = 1;
 		} else if (tag == 0xA5U) {
 			/* [5] clientNonce OCTET STRING (must be exactly 32 bytes). */
 			rdp_reader_init(&inner, val, vlen);
 			error = der_read_tlv(&inner, 0x04U, &iv, &ilen);
-			if (error != RDP_OK || rdp_reader_rem(&inner) != 0U || ilen != 32U)
+			rest = rdp_reader_rem(&inner);
+			if (error != RDP_OK || rest != 0U || ilen != 32U)
 				return RDP_ERR_PROTO;
+
+			/* Keeps the nonce. */
 			request->client_nonce = iv;
 		}
+
+		/* Takes what is left for the next turn. */
+		rest = rdp_reader_rem(&sr);
 	}
 
 	/* Requires the mandatory version field. */
@@ -492,6 +582,8 @@ rdp_ts_request_encode(
 	/* Validates arguments and enforces the token length ceiling. */
 	if (request == NULL || out == NULL)
 		return RDP_ERR_INVAL;
+
+	/* A token over the ceiling is refused. */
 	if (request->nego_token != NULL && request->nego_token_len > RDP_CREDSSP_TOKEN_MAX)
 		return RDP_ERR_INVAL;
 
@@ -505,6 +597,8 @@ rdp_ts_request_encode(
 	error = der_append_int_u32(&tmp, request->version);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Wraps it in [0]. */
 	error = der_append_tlv(&body, 0xA0U, tmp.data, tmp.len);
 	if (error != RDP_OK)
 		goto fail;
@@ -515,16 +609,24 @@ rdp_ts_request_encode(
 		error = der_append_tlv(&tmp, 0x04U, request->nego_token, request->nego_token_len);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Wraps the token in [0]. */
 		error = der_append_tlv(&n1, 0xA0U, tmp.data, tmp.len);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Wraps it in the entry's SEQUENCE. */
 		error = der_append_tlv(&n2, 0x30U, n1.data, n1.len);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Empties the buffer for the outer SEQUENCE. */
 		rdp_buf_clear(&n1);
 		error = der_append_tlv(&n1, 0x30U, n2.data, n2.len);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Wraps it in [1]. */
 		error = der_append_tlv(&body, 0xA1U, n1.data, n1.len);
 		if (error != RDP_OK)
 			goto fail;
@@ -536,6 +638,8 @@ rdp_ts_request_encode(
 		error = der_append_tlv(&tmp, 0x04U, request->auth_info, request->auth_info_len);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Wraps it in [2]. */
 		error = der_append_tlv(&body, 0xA2U, tmp.data, tmp.len);
 		if (error != RDP_OK)
 			goto fail;
@@ -547,6 +651,8 @@ rdp_ts_request_encode(
 		error = der_append_tlv(&tmp, 0x04U, request->pub_key_auth, request->pub_key_auth_len);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Wraps it in [3]. */
 		error = der_append_tlv(&body, 0xA3U, tmp.data, tmp.len);
 		if (error != RDP_OK)
 			goto fail;
@@ -558,6 +664,8 @@ rdp_ts_request_encode(
 		error = der_append_int_u32(&tmp, request->error_code);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Wraps it in [4]. */
 		error = der_append_tlv(&body, 0xA4U, tmp.data, tmp.len);
 		if (error != RDP_OK)
 			goto fail;
@@ -569,6 +677,8 @@ rdp_ts_request_encode(
 		error = der_append_tlv(&tmp, 0x04U, request->client_nonce, 32U);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Wraps it in [5]. */
 		error = der_append_tlv(&body, 0xA5U, tmp.data, tmp.len);
 		if (error != RDP_OK)
 			goto fail;
@@ -625,6 +735,7 @@ rdp_ts_credentials_decode(
 	uint32_t cred_type;
 	uint8_t tag;
 	int has_type;
+	size_t rest;
 	int error;
 
 	/* Validates output buffers and initializes them to empty strings. */
@@ -647,18 +758,26 @@ rdp_ts_credentials_decode(
 
 	/* Extracts [0] credType and [1] credentials OCTET STRING. */
 	rdp_reader_init(&cr, seq, slen);
-	while (rdp_reader_rem(&cr) > 0U) {
+	rest = rdp_reader_rem(&cr);
+	while (rest > 0U) {
 		error = der_read_any(&cr, &tag, &val, &vlen);
 		if (error != RDP_OK)
 			return error;
+
+		/* Takes the field of the tag. */
 		if (tag == 0xA0U) {
 			rdp_reader_init(&or_cur, val, vlen);
 			error = der_read_tlv(&or_cur, 0x02U, &ov, &olen);
-			if (error != RDP_OK || rdp_reader_rem(&or_cur) != 0U)
+			rest = rdp_reader_rem(&or_cur);
+			if (error != RDP_OK || rest != 0U)
 				return RDP_ERR_PROTO;
+
+			/* Takes the type's number. */
 			error = der_read_u32(ov, olen, 0, &cred_type);
 			if (error != RDP_OK)
 				return error;
+
+			/* The type has been seen. */
 			has_type = 1;
 		} else if (tag == 0xA1U) {
 			rdp_reader_init(&or_cur, val, vlen);
@@ -666,7 +785,12 @@ rdp_ts_credentials_decode(
 			if (error != RDP_OK)
 				return error;
 		}
+
+		/* Takes what is left for the next turn. */
+		rest = rdp_reader_rem(&cr);
 	}
+
+	/* Refuses credentials that are not a password. */
 	if (creds == NULL || (has_type != 0 && cred_type != 1U))
 		return RDP_ERR_PROTO;
 
@@ -678,22 +802,32 @@ rdp_ts_credentials_decode(
 
 	/* Decodes domainName [0], userName [1], and password [2] from UTF-16LE to UTF-8. */
 	rdp_reader_init(&pr, seq, slen);
-	while (rdp_reader_rem(&pr) > 0U) {
+	rest = rdp_reader_rem(&pr);
+	while (rest > 0U) {
 		error = der_read_any(&pr, &tag, &val, &vlen);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Looks inside the field. */
 		rdp_reader_init(&or_cur, val, vlen);
 		error = der_read_tlv(&or_cur, 0x04U, &ov, &olen);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Decodes the field into its output. */
 		if (tag == 0xA0U)
 			error = rdp_utf16le_to_utf8(ov, olen, domain, domain_cap);
 		else if (tag == 0xA1U)
 			error = rdp_utf16le_to_utf8(ov, olen, user, user_cap);
 		else if (tag == 0xA2U)
 			error = rdp_utf16le_to_utf8(ov, olen, password, pass_cap);
+
+		/* Gives up on a field that does not decode. */
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Takes what is left for the next turn. */
+		rest = rdp_reader_rem(&pr);
 	}
 
 	/* Succeeded: decoded domain, user, and password strings written to outputs. */
@@ -731,15 +865,23 @@ rdp_ts_credentials_encode(
 	/* Validates output buffer and bounds the UTF-8 input lengths. */
 	if (out == NULL)
 		return RDP_ERR_INVAL;
+
+	/* Takes the length of each of the three strings. */
 	dlen = 0U;
 	if (domain != NULL)
 		dlen = strlen(domain);
+
+	/* Takes the user name's length. */
 	ulen = 0U;
 	if (user != NULL)
 		ulen = strlen(user);
+
+	/* Takes the password's length. */
 	plen = 0U;
 	if (password != NULL)
 		plen = strlen(password);
+
+	/* Refuses strings too long for one PDU. */
 	if (dlen > RDP_CREDSSP_PDU_MAX / 4U ||
 	    ulen > RDP_CREDSSP_PDU_MAX / 4U ||
 	    plen > RDP_CREDSSP_PDU_MAX / 4U)
@@ -749,8 +891,12 @@ rdp_ts_credentials_encode(
 	max_one = dlen;
 	if (ulen > max_one)
 		max_one = ulen;
+
+	/* The longest of the three sizes the working buffer. */
 	if (plen > max_one)
 		max_one = plen;
+
+	/* All three together size the others. */
 	total_u16 = (dlen + ulen + plen) * 2U;
 
 	/* Pre-reserves every working buffer and the caller output buffer before touching secrets. */
@@ -762,18 +908,28 @@ rdp_ts_credentials_encode(
 	error = rdp_buf_reserve(&u16, max_one * 2U + 4U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Takes the room of the field's buffer. */
 	error = rdp_buf_reserve(&tlv, total_u16 + 64U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Takes the room of TSPasswordCreds' body. */
 	error = rdp_buf_reserve(&pw_body, total_u16 + 64U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Takes the room of TSPasswordCreds. */
 	error = rdp_buf_reserve(&pw_seq, total_u16 + 80U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Takes the room of TSCredentials' body. */
 	error = rdp_buf_reserve(&outer_body, total_u16 + 112U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Takes the room of the output. */
 	error = rdp_buf_reserve(out, total_u16 + 128U);
 	if (error != RDP_OK)
 		goto fail;
@@ -784,9 +940,13 @@ rdp_ts_credentials_encode(
 		if (error != RDP_OK)
 			goto fail;
 	}
+
+	/* Makes the field's OCTET STRING. */
 	error = der_append_tlv(&tlv, 0x04U, u16.data, u16.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Wraps it in [0]. */
 	error = der_append_tlv(&pw_body, 0xA0U, tlv.data, tlv.len);
 	if (error != RDP_OK)
 		goto fail;
@@ -799,9 +959,13 @@ rdp_ts_credentials_encode(
 		if (error != RDP_OK)
 			goto fail;
 	}
+
+	/* Makes the field's OCTET STRING. */
 	error = der_append_tlv(&tlv, 0x04U, u16.data, u16.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Wraps it in [1]. */
 	error = der_append_tlv(&pw_body, 0xA1U, tlv.data, tlv.len);
 	if (error != RDP_OK)
 		goto fail;
@@ -814,9 +978,13 @@ rdp_ts_credentials_encode(
 		if (error != RDP_OK)
 			goto fail;
 	}
+
+	/* Makes the field's OCTET STRING. */
 	error = der_append_tlv(&tlv, 0x04U, u16.data, u16.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Wraps it in [2]. */
 	error = der_append_tlv(&pw_body, 0xA2U, tlv.data, tlv.len);
 	if (error != RDP_OK)
 		goto fail;
@@ -831,13 +999,19 @@ rdp_ts_credentials_encode(
 	error = der_append_int_u32(&tlv, 1U);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Wraps the type in [0]. */
 	error = der_append_tlv(&outer_body, 0xA0U, tlv.data, tlv.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Empties the buffer for [1]. */
 	rdp_buf_clear(&tlv);
 	error = der_append_tlv(&tlv, 0x04U, pw_seq.data, pw_seq.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Wraps the OCTET STRING in [1]. */
 	error = der_append_tlv(&outer_body, 0xA1U, tlv.data, tlv.len);
 	if (error != RDP_OK)
 		goto fail;
@@ -881,6 +1055,7 @@ rdp_credssp_binding(
 	const char *magic;
 	size_t magic_len;
 	unsigned int digest_len;
+	const EVP_MD *md;
 	int ok;
 
 	/* Validates required pointers. */
@@ -902,21 +1077,28 @@ rdp_credssp_binding(
 		return RDP_ERR_NOMEM;
 
 	/* Computes SHA-256(magic || nonce || key). */
-	ok = EVP_DigestInit_ex(ctx, EVP_sha256(), NULL);
+	md = EVP_sha256();
+	ok = EVP_DigestInit_ex(ctx, md, NULL);
 	if (ok != 1) {
 		EVP_MD_CTX_free(ctx);
 		return RDP_ERR_NOMEM;
 	}
+
+	/* Hashes the magic string. */
 	ok = EVP_DigestUpdate(ctx, magic, magic_len);
 	if (ok != 1) {
 		EVP_MD_CTX_free(ctx);
 		return RDP_ERR_NOMEM;
 	}
+
+	/* Hashes the nonce. */
 	ok = EVP_DigestUpdate(ctx, nonce, 32U);
 	if (ok != 1) {
 		EVP_MD_CTX_free(ctx);
 		return RDP_ERR_NOMEM;
 	}
+
+	/* Hashes the key. */
 	if (key_len > 0U) {
 		ok = EVP_DigestUpdate(ctx, key, key_len);
 		if (ok != 1) {
@@ -924,6 +1106,8 @@ rdp_credssp_binding(
 			return RDP_ERR_NOMEM;
 		}
 	}
+
+	/* Finishes the digest. */
 	digest_len = 0U;
 	ok = EVP_DigestFinal_ex(ctx, out, &digest_len);
 	EVP_MD_CTX_free(ctx);
@@ -967,6 +1151,8 @@ rdp_credssp_channel_binding(
 	uint32_t app_len;
 	struct rdp_ntlm_part parts[4];
 	int ok;
+	size_t rest;
+	const EVP_MD *md;
 	int error;
 
 	/* Rejects missing inputs. */
@@ -976,12 +1162,17 @@ rdp_credssp_channel_binding(
 	/* Unwraps Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, ... }. */
 	rdp_reader_init(&r, certificate, len);
 	error = der_read_any(&r, &tag, &cert_body, &cert_blen);
-	if (error != RDP_OK || tag != 0x30U || rdp_reader_rem(&r) != 0U)
+	rest = rdp_reader_rem(&r);
+	if (error != RDP_OK || tag != 0x30U || rest != 0U)
 		return 0;
+
+	/* Looks inside the Certificate. */
 	rdp_reader_init(&cr, cert_body, cert_blen);
 	error = der_read_any(&cr, &tag, &tbs, &tbs_len);
 	if (error != RDP_OK || tag != 0x30U)
 		return 0;
+
+	/* Reads the signature algorithm. */
 	error = der_read_any(&cr, &tag, &alg, &alg_len);
 	if (error != RDP_OK || tag != 0x30U)
 		return 0;
@@ -991,6 +1182,8 @@ rdp_credssp_channel_binding(
 	error = der_read_any(&ar, &tag, &oid, &oid_len);
 	if (error != RDP_OK || tag != 0x06U)
 		return 0;
+
+	/* Picks the digest of the signature algorithm. */
 	digest_bits = lookup_sig_digest_bits(oid, oid_len);
 	if (digest_bits == 0U)
 		return 0;
@@ -998,14 +1191,16 @@ rdp_credssp_channel_binding(
 	/* Hashes the entire DER certificate with the selected digest algorithm. */
 	hash_len = 0U;
 	if (digest_bits == 256U) {
-		ok = EVP_Digest(certificate, len, cert_hash, &hash_len, EVP_sha256(), NULL);
+		md = EVP_sha256();
+		ok = EVP_Digest(certificate, len, cert_hash, &hash_len, md, NULL);
 		if (ok != 1 || hash_len != 32U)
 			return 0;
 	} else if (digest_bits == 384U) {
 		sha384_digest(certificate, len, cert_hash);
 		hash_len = 48U;
 	} else if (digest_bits == 512U) {
-		ok = EVP_Digest(certificate, len, cert_hash, &hash_len, EVP_sha512(), NULL);
+		md = EVP_sha512();
+		ok = EVP_Digest(certificate, len, cert_hash, &hash_len, md, NULL);
 		if (ok != 1 || hash_len != 64U)
 			return 0;
 	} else {
@@ -1097,6 +1292,8 @@ sha384_compress(
 		       ((uint64_t)block[i * 8U + 6U] << 8) |
 		       (uint64_t)block[i * 8U + 7U];
 	}
+
+	/* Expands the rest of the message schedule. */
 	for (i = 16U; i < 80U; i++) {
 		s0 = rotr64(w[i - 15U], 1U) ^ rotr64(w[i - 15U], 8U) ^ (w[i - 15U] >> 7);
 		s1 = rotr64(w[i - 2U], 19U) ^ rotr64(w[i - 2U], 61U) ^ (w[i - 2U] >> 6);
@@ -1176,17 +1373,23 @@ sha384_digest(
 	rem = len - off;
 	if (rem > 0U)
 		memcpy(blk, data + off, rem);
+
+	/* The one bit of the padding follows the message. */
 	blk[rem] = 0x80U;
 	if (rem >= 112U) {
 		sha384_compress(state, blk);
 		memset(blk, 0, sizeof(blk));
 	}
+
+	/* The length in bits takes 128 bits. */
 	hi_bits = ((uint64_t)len) >> 61;
 	lo_bits = ((uint64_t)len) << 3;
 	for (i = 0U; i < 8U; i++) {
 		blk[112U + i] = (uint8_t)((hi_bits >> (56U - i * 8U)) & 0xFFU);
 		blk[120U + i] = (uint8_t)((lo_bits >> (56U - i * 8U)) & 0xFFU);
 	}
+
+	/* Compresses the last block. */
 	sha384_compress(state, blk);
 
 	/* Serializes the first 6 state words (48 bytes) in big-endian order. */
@@ -1200,6 +1403,8 @@ sha384_digest(
 		out[i * 8U + 6U] = (uint8_t)((state[i] >> 8) & 0xFFU);
 		out[i * 8U + 7U] = (uint8_t)(state[i] & 0xFFU);
 	}
+
+	/* Erases the state and the block. */
 	OPENSSL_cleanse(state, sizeof(state));
 	OPENSSL_cleanse(blk, sizeof(blk));
 }
@@ -1212,14 +1417,21 @@ lookup_sig_digest_bits(
 {
 	size_t i;
 	size_t count;
+	int differs;
 
 	/* Searches the fixed table of known X.509 signature algorithm OIDs. */
 	count = sizeof(CERT_SIG_OIDS) / sizeof(CERT_SIG_OIDS[0]);
 	for (i = 0U; i < count; i++) {
-		if (CERT_SIG_OIDS[i].oid_len == oid_len &&
-		    memcmp(CERT_SIG_OIDS[i].oid, oid, oid_len) == 0)
+		if (CERT_SIG_OIDS[i].oid_len != oid_len)
+			continue;
+
+		/* The OID's bytes name the algorithm. */
+		differs = memcmp(CERT_SIG_OIDS[i].oid, oid, oid_len);
+		if (differs == 0)
 			return CERT_SIG_OIDS[i].digest_bits;
 	}
+
+	/* Succeeded: the algorithm is not in the table. */
 	return 0U;
 }
 
@@ -1251,13 +1463,19 @@ der_read_len(
 	nbytes = (size_t)(len0 & 0x7FU);
 	if (nbytes == 0U || nbytes > 3U)
 		return RDP_ERR_PROTO;
+
+	/* Starts the length at zero. */
 	len = 0U;
 	for (i = 0U; i < nbytes; i++) {
 		error = rdp_read_u8(r, &b);
 		if (error != RDP_OK)
 			return error;
+
+		/* Adds the octet. */
 		len = (len << 8) | (size_t)b;
 	}
+
+	/* Gives the length. */
 	*out_len = len;
 
 	/* Succeeded: decoded DER content length. */
@@ -1281,6 +1499,8 @@ der_read_tlv(
 	error = rdp_read_u8(r, &tag);
 	if (error != RDP_OK)
 		return error;
+
+	/* Refuses another tag. */
 	if (expected_tag != 0U && tag != expected_tag)
 		return RDP_ERR_PROTO;
 
@@ -1288,9 +1508,13 @@ der_read_tlv(
 	error = der_read_len(r, &len);
 	if (error != RDP_OK)
 		return error;
+
+	/* Refuses a value longer than what is left. */
 	rem = rdp_reader_rem(r);
 	if (rem < len)
 		return RDP_ERR_PROTO;
+
+	/* Gives the value's length. */
 	*val_len = len;
 	error = rdp_read_bytes(r, val, len);
 	if (error != RDP_OK)
@@ -1317,15 +1541,21 @@ der_read_any(
 	error = rdp_read_u8(r, &tag);
 	if (error != RDP_OK)
 		return error;
+
+	/* Gives the tag to the caller. */
 	*out_tag = tag;
 
 	/* Reads the definite length and extracts the payload slice. */
 	error = der_read_len(r, &len);
 	if (error != RDP_OK)
 		return error;
+
+	/* Refuses a value longer than what is left. */
 	rem = rdp_reader_rem(r);
 	if (rem < len)
 		return RDP_ERR_PROTO;
+
+	/* Gives the value's length. */
 	*val_len = len;
 	error = rdp_read_bytes(r, val, len);
 	if (error != RDP_OK)
@@ -1362,6 +1592,8 @@ der_read_u32(
 	v = 0U;
 	for (i = 0U; i < val_len; i++)
 		v = (v << 8) | (uint32_t)val[i];
+
+	/* Gives the number. */
 	*out_val = v;
 
 	/* Succeeded: decoded 32-bit integer value. */
@@ -1376,58 +1608,61 @@ der_append_len(
 {
 	int error;
 
-	/* Encodes lengths under 128 in one octet. */
+	/* Refuses lengths that need more than 3 length octets. */
+	if (len > 0xFFFFFFU)
+		return RDP_ERR_INVAL;
+
+	/* Lengths under 128 take one octet, longer ones a count and 1 to 3 octets. */
 	if (len < 0x80U) {
 		error = rdp_buf_append_u8(out, (uint8_t)len);
 		if (error != RDP_OK)
 			return error;
-		return RDP_OK;
-	}
-
-	/* Encodes 1-byte long-form lengths up to 255. */
-	if (len <= 0xFFU) {
+	} else if (len <= 0xFFU) {
 		error = rdp_buf_append_u8(out, 0x81U);
 		if (error != RDP_OK)
 			return error;
+
+		/* Writes the one length octet. */
 		error = rdp_buf_append_u8(out, (uint8_t)len);
 		if (error != RDP_OK)
 			return error;
-		return RDP_OK;
-	}
-
-	/* Encodes 2-byte long-form lengths up to 65535. */
-	if (len <= 0xFFFFU) {
+	} else if (len <= 0xFFFFU) {
 		error = rdp_buf_append_u8(out, 0x82U);
 		if (error != RDP_OK)
 			return error;
+
+		/* Writes the high length octet. */
 		error = rdp_buf_append_u8(out, (uint8_t)(len >> 8));
 		if (error != RDP_OK)
 			return error;
+
+		/* Writes the low length octet. */
 		error = rdp_buf_append_u8(out, (uint8_t)(len & 0xFFU));
 		if (error != RDP_OK)
 			return error;
-		return RDP_OK;
-	}
-
-	/* Encodes 3-byte long-form lengths up to 16777215. */
-	if (len <= 0xFFFFFFU) {
+	} else {
 		error = rdp_buf_append_u8(out, 0x83U);
 		if (error != RDP_OK)
 			return error;
+
+		/* Writes the high length octet. */
 		error = rdp_buf_append_u8(out, (uint8_t)(len >> 16));
 		if (error != RDP_OK)
 			return error;
+
+		/* Writes the middle length octet. */
 		error = rdp_buf_append_u8(out, (uint8_t)((len >> 8) & 0xFFU));
 		if (error != RDP_OK)
 			return error;
+
+		/* Writes the low length octet. */
 		error = rdp_buf_append_u8(out, (uint8_t)(len & 0xFFU));
 		if (error != RDP_OK)
 			return error;
-		return RDP_OK;
 	}
 
-	/* Refuses lengths that need more than 3 length octets. */
-	return RDP_ERR_INVAL;
+	/* Succeeded: the length is appended. */
+	return RDP_OK;
 }
 
 /* Appends a DER tag, definite length, and value bytes to out. */
@@ -1444,6 +1679,8 @@ der_append_tlv(
 	error = rdp_buf_append_u8(out, tag);
 	if (error != RDP_OK)
 		return error;
+
+	/* Appends the length. */
 	error = der_append_len(out, len);
 	if (error != RDP_OK)
 		return error;

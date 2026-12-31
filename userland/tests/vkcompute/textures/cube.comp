@@ -1,0 +1,29 @@
+#version 450
+// A cube sampled in the six directions, at four places of each face.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) writeonly buffer Out { uint o[]; };
+layout(set = 0, binding = 1) uniform samplerCube tex;
+uint pack(vec4 v)
+{
+	uvec4 u = uvec4(v * 255.0 + 0.5);
+	return u.r | (u.g << 8) | (u.b << 16) | (u.a << 24);
+}
+void main()
+{
+	const vec2 places[4] = vec2[4](vec2(-13.0, -5.0), vec2(3.0, -13.0), vec2(11.0, 3.0), vec2(-5.0, 11.0));
+	uint i = gl_GlobalInvocationID.x;
+	if (i >= 24u)
+		return;
+	uint face = i / 4u;
+	vec2 place = places[i % 4u] / 16.0;
+	float major = 1.0;
+	if (face % 2u != 0u)
+		major = -1.0;
+	vec3 direction = vec3(major, place.x, place.y);
+	if (face / 2u == 1u)
+		direction = vec3(place.x, major, place.y);
+	if (face / 2u == 2u)
+		direction = vec3(place.x, place.y, major);
+	o[i] = pack(textureLod(tex, direction, 0.0));
+}

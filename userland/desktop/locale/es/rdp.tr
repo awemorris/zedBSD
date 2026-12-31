@@ -155,6 +155,10 @@ msg	Your password has not been sent.	Su contraseña no se ha enviado.
 msg	The remembered certificates could not be read or written: {1}	No se pudieron leer ni escribir los certificados recordados: {1}
 # userland/desktop/rdp/session-view.c:561
 msg	Code: {1}	Código: {1}
+# userland/desktop/rdp/session-window.c:616
+msg	View	Ver
+# userland/desktop/rdp/session-window.c:623
+msg	Full Screen	Pantalla completa
 
 # Not asked for by the source any more (kept for a text that comes back):
 # msg	{1} asks for Network Level Authentication, which this version does not support yet.	{1} exige autenticación a nivel de red (NLA), que esta versión aún no admite.

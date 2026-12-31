@@ -20,6 +20,8 @@
           return isFinite(v) && v >= 0 && v <= 2147483647 ? v : fallback;
         },
         set: function (v) {
+          // A canvas whose drawing went to an OffscreenCanvas takes its size from there only.
+          if (native.canvasHeld(this)) throw new SAFE_DOM_EXCEPTION("Failed to set the '" + name + "' property on 'HTMLCanvasElement': Cannot resize a canvas that has transferred its control to an OffscreenCanvas.", 'InvalidStateError');
           v = Math.trunc(Number(v));
           this.setAttribute(name, String(isFinite(v) && v >= 0 && v <= 2147483647 ? v : fallback));
           native.canvasReset(this);
@@ -589,15 +591,23 @@
       contextMember(name, d);
     });
 
-    // The compositing of a drawing on what the canvas holds (globalCompositeOperation): the names in the order of the numbers the canvas keeps.  normal is source-over, and another value is ignored.
-    var EFFECT = { composite: 0 };
+    // The compositing of a drawing on what the canvas holds (globalCompositeOperation): the names in the order of the numbers the canvas keeps.  normal is source-over, and another value is ignored.  The shadow's blur and offsets are numbers; one that is none, or a blur below zero, is ignored.
+    var EFFECT = { composite: 0, shadowBlur: 1, shadowX: 2, shadowY: 3 };
+    function effectGet(context, member) { native.canvasAttributes(context); return native.canvasOp(context, OP.effectGet, member); }
+    function effectSet(context, member, value) { native.canvasAttributes(context); call(context, OP.effectSet, [member, value]); }
     var COMPOSITES = ['source-over', 'source-in', 'source-out', 'source-atop', 'destination-over', 'destination-in', 'destination-out', 'destination-atop', 'lighter', 'copy', 'xor', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity', 'clear'];
-    var compositeAttributes = {
+    var effectAttributes = {
       get globalCompositeOperation() { native.canvasAttributes(this); return COMPOSITES[native.canvasOp(this, OP.effectGet, EFFECT.composite)]; },
-      set globalCompositeOperation(value) { value = String(value); var i = value === 'normal' ? 0 : COMPOSITES.indexOf(value); native.canvasAttributes(this); if (i >= 0) call(this, OP.effectSet, [EFFECT.composite, i]); }
+      set globalCompositeOperation(value) { value = String(value); var i = value === 'normal' ? 0 : COMPOSITES.indexOf(value); native.canvasAttributes(this); if (i >= 0) call(this, OP.effectSet, [EFFECT.composite, i]); },
+      get shadowBlur() { return effectGet(this, EFFECT.shadowBlur); },
+      set shadowBlur(value) { value = Number(value); if (isFinite(value) && value >= 0) effectSet(this, EFFECT.shadowBlur, value); else native.canvasAttributes(this); },
+      get shadowOffsetX() { return effectGet(this, EFFECT.shadowX); },
+      set shadowOffsetX(value) { value = Number(value); if (isFinite(value)) effectSet(this, EFFECT.shadowX, value); else native.canvasAttributes(this); },
+      get shadowOffsetY() { return effectGet(this, EFFECT.shadowY); },
+      set shadowOffsetY(value) { value = Number(value); if (isFinite(value)) effectSet(this, EFFECT.shadowY, value); else native.canvasAttributes(this); }
     };
-    Object.keys(compositeAttributes).forEach(function (name) {
-      var d = Object.getOwnPropertyDescriptor(compositeAttributes, name);
+    Object.keys(effectAttributes).forEach(function (name) {
+      var d = Object.getOwnPropertyDescriptor(effectAttributes, name);
       d.enumerable = true;
       d.configurable = true;
       contextMember(name, d);

@@ -6,16 +6,16 @@
  */
 
 /*
- * The touch screen of Image Viewer (after PDF Viewer's ws081-p012): what
- * the fingers do to the view, with libkeiland's gestures and scroller (touch.h).
+ * The touch screen of Image Viewer (after PDF Viewer's): what the fingers do
+ * to the view, with libkeiland's gestures and scroller (touch.h).
  *
- * The scroller owns the view from a touch until the content rests: each
- * tick sets scroll_x and scroll_y from it (past an end, as the rubber band
- * shows it), and a move made elsewhere in the meantime (a key, the wheel,
- * an action, a resize) is taken over rather than undone.  The view is
- * placed at the frame's time, from the fingers' motion resampled for it.
- * The fingers come from libkeiland's window (ws090-p008), their times already
- * turned into microseconds of CLOCK_MONOTONIC.
+ * The scroller owns the view from a touch until the content rests: each tick
+ * sets scroll_x and scroll_y from it (past an end, as the rubber band shows
+ * it), and a move made elsewhere in the meantime (a key, the wheel, an
+ * action, a resize) is taken over rather than undone.  The view is placed at
+ * the frame's time, from the fingers' motion resampled for it.  The fingers
+ * come from libkeiland's window, their times already turned into microseconds
+ * of CLOCK_MONOTONIC.
  */
 
 #include "touch.h"
@@ -171,6 +171,79 @@ iv_touch_event(
 }
 
 /*
+ * A touch pad's two fingers move an image larger than the window by the
+ * event's dx, dy (pixels, as a wheel scrolls) at the compositor's time:
+ * libkeiland's scroller takes the view at their first move (from where it is,
+ * unless it already owns it; a glide is caught) and follows them.  An image
+ * that fits the window stays where it is.  Fingers on the screen keep it from
+ * them.
+ */
+void
+iv_touch_pad(
+	struct iv_touch *touch,
+	struct iv_app *app,
+	const struct kl_window_event *event)
+{
+	int holding;
+	int caught;
+
+	/* Fingers on the screen, the pointer's finger, or no image. */
+	if (touch->gesture == NULL ||
+	    touch->fingers > 0U ||
+	    touch->pointer ||
+	    !app->has_image)
+		return;
+
+	/* The first move: the view's bounds, and its place unless the scroller owns it already. */
+	holding = kl_scroller_axis_holding(touch->scroller);
+	if (!holding) {
+		touch_bounds(touch, app);
+		if (!touch->moving) {
+			/* Fingers that have not moved leave a view at rest alone. */
+			if (event->dx == 0.0 && event->dy == 0.0)
+				return;
+
+			/* A fitted image has nowhere to go. */
+			if (touch->bounds_x == 0.0 && touch->bounds_y == 0.0)
+				return;
+
+			/* The scroller starts from where the view is. */
+			kl_scroller_set_position(touch->scroller, app->scroll_x, app->scroll_y);
+		}
+
+		/* The view as it is, to see a move made elsewhere. */
+		touch->written_x = app->scroll_x;
+		touch->written_y = app->scroll_y;
+	}
+
+	/* The scroller follows the fingers and owns the view until it rests. */
+	caught = kl_scroller_axis(touch->scroller, event->dx, event->dy, event->time_us, event->arrival_us);
+	touch->moving = 1;
+	app->touching = 1;
+	if (caught)
+		iv_log("TOUCH caught source=finger x=%.1f y=%.1f", app->scroll_x, app->scroll_y);
+}
+
+/*
+ * The touch pad's fingers lift: the view flies on at their velocity, as
+ * libkeiland's scroller throws it.
+ */
+void
+iv_touch_pad_stop(
+	struct iv_touch *touch,
+	const struct kl_window_event *event)
+{
+	double vx;
+	double vy;
+	int flung;
+
+	/* The scroller throws the view the fingers held. */
+	flung = kl_scroller_axis_stop(touch->scroller, event->time_us, event->arrival_us, &vx, &vy);
+	if (flung)
+		iv_log("KINETIC fling source=finger vx=%.0f vy=%.0f", vx, vy);
+}
+
+/*
  * Moves time on for the fingers: finds a long press, places the view at
  * the frame's time from the fingers (a drag, two fingers' zoom, a swipe) or
  * from the gliding content, and notices a move of the view made elsewhere.
@@ -189,6 +262,7 @@ iv_touch_tick(
 	double dx;
 	double dy;
 	int animating;
+	int holding;
 	int error;
 
 	/* Nothing without the gestures. */
@@ -277,10 +351,12 @@ iv_touch_tick(
 	touch->written_x = app->scroll_x;
 	touch->written_y = app->scroll_y;
 
-	/* The content rests once it stops with no finger on it. */
+	/* The content rests once it stops with no finger on it, on the screen or on a touch pad. */
+	holding = kl_scroller_axis_holding(touch->scroller);
 	if (!animating &&
 	    !touch->pressed &&
 	    touch->fingers == 0U &&
+	    !holding &&
 	    touch->moving) {
 		touch->moving = 0;
 		iv_log("TOUCH rest x=%.1f y=%.1f", app->scroll_x, app->scroll_y);
@@ -293,8 +369,9 @@ iv_touch_tick(
 	    touch->fingers > 0U)
 		app->touching = 1;
 
-	/* Fingers down or gliding content want the next tick soon. */
+	/* Fingers down (on the screen or a touch pad) or gliding content want the next tick soon. */
 	if (animating ||
+	    holding ||
 	    touch->fingers > 0U)
 		return TOUCH_TICK_MS;
 

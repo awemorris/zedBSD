@@ -166,6 +166,7 @@ static const struct bind_attribute element_attributes[] = {
  */
 static const struct bind_operation element_operations[] = {
 	{ "attachShadow", 1, bind_attach_shadow },
+	{ "computedStyleMap", 0, bind_typed_om_computed_map },
 	{ "getAttribute", 1, element_get_attribute },
 	{ "setAttribute", 2, element_set_attribute },
 	{ "removeAttribute", 1, element_remove_attribute },
@@ -196,7 +197,7 @@ static const struct bind_operation element_operations[] = {
 	{ "querySelector", 1, bind_query_selector },
 	{ "querySelectorAll", 1, bind_query_selector_all },
 	{ "matches", 1, bind_matches },
-	{ "webkitMatchesSelector", 1, bind_matches },
+	{ "webkitMatchesSelector", 1, bind_webkit_matches_selector },
 	{ "closest", 1, bind_closest },
 	{ "getBoundingClientRect", 0, bind_get_bounding_client_rect },
 	{ "getClientRects", 0, bind_get_client_rects },
@@ -206,6 +207,7 @@ static const struct bind_operation element_operations[] = {
 	{ "insertAdjacentElement", 2, bind_insert_adjacent_element },
 	{ "insertAdjacentText", 2, bind_insert_adjacent_text },
 	{ "scrollIntoView", 0, bind_scroll_into_view },
+	{ "scrollIntoViewIfNeeded", 0, bind_scroll_into_view_if_needed },
 	{ "scrollTo", 0, bind_element_scroll_to },
 	{ "scroll", 0, bind_element_scroll_to },
 	{ "scrollBy", 0, bind_element_scroll_by },
@@ -243,6 +245,7 @@ static const struct bind_attribute html_element_attributes[] = {
 	{ "writingSuggestions", element_writing_suggestions_get, element_writing_suggestions_set },
 	{ "dataset", bind_dataset, NULL },
 	{ "style", bind_style, bind_style_set },
+	{ "attributeStyleMap", bind_typed_om_attribute_map, NULL },
 	{ "offsetWidth", bind_offset_width, NULL },
 	{ "offsetHeight", bind_offset_height, NULL },
 	{ "offsetParent", bind_offset_parent, NULL },
@@ -273,6 +276,7 @@ const struct bind_interface bind_html_element_interface = {
 static const struct bind_attribute mathml_element_attributes[] = {
 	{ "dataset", bind_dataset, NULL },
 	{ "style", bind_style, bind_style_set },
+	{ "attributeStyleMap", bind_typed_om_attribute_map, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -361,7 +365,8 @@ const struct bind_interface bind_html_script_element_interface = {
 
 /*
  * Tells whether an element's class attribute lists a class name (an
- * atom), as a whole word between ASCII whitespace.
+ * atom), as a whole word between ASCII whitespace; in a quirks-mode
+ * document without regard to ASCII case.
  */
 int
 bind_element_has_class(
@@ -379,6 +384,7 @@ bind_element_has_class(
 	uint16_t name_unit;
 	int space;
 	int same;
+	int folds;
 
 	/* The class attribute (its name's atom is found by comparing names). */
 	classes = NULL;
@@ -397,7 +403,8 @@ bind_element_has_class(
 	if (classes == NULL)
 		return 0;
 
-	/* Compares each word of the attribute with the name. */
+	/* Compares each word of the attribute with the name, both folded in a quirks-mode document. */
+	folds = element->node.document != NULL && element->node.document->quirks == DOM_QUIRKS;
 	start = 0;
 	for (index = 0; index <= classes->length; index++) {
 		/* The end of the value ends the last word. */
@@ -421,6 +428,10 @@ bind_element_has_class(
 		for (offset = 0; same && offset < length; offset++) {
 			word_unit = vm_string_at(classes, start + offset);
 			name_unit = vm_string_at(name, offset);
+			if (folds && word_unit >= 'A' && word_unit <= 'Z')
+				word_unit = (uint16_t)(word_unit + 0x20U);
+			if (folds && name_unit >= 'A' && name_unit <= 'Z')
+				name_unit = (uint16_t)(name_unit + 0x20U);
 			if (word_unit != name_unit)
 				same = 0;
 		}
@@ -467,7 +478,7 @@ bind_image_rendered_dimension(
 	    window->detached ||
 	    window->host.node_box == NULL)
 		return 0;
-	connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
 
@@ -497,7 +508,7 @@ bind_image_rendered_dimension(
 	    element->node.document == document &&
 	    document->view == window) {
 		/* Revalidate connection after callbacks that may remove the queried image. */
-		connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+		connected = dom_is_connected(&element->node);
 		if (connected) {
 			/* Image IDL dimensions exclude actual used borders and padding on each axis. */
 			same = strcmp(name, "width");

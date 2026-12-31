@@ -15,6 +15,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The factors that turn one YCbCr stream into RGB, in 1/65536. */
+struct rdp_colour {
+	int32_t luma_offset;
+	int32_t luma;
+	int32_t red_cr;
+	int32_t green_cb;
+	int32_t green_cr;
+	int32_t blue_cb;
+};
+
+/* Chooses the factors by the H.273 matrix number and range; an unknown matrix is BT.709. */
+void rdp_colour_choose(unsigned matrix, int full_range, struct rdp_colour *colour);
+
+/* Converts one pixel to 0xFFRRGGBB. */
+uint32_t rdp_colour_pixel(const struct rdp_colour *colour, uint8_t luma, uint8_t cb, uint8_t cr);
+
 /*
  * Operations implemented by an H.264 Annex-B decoder backend.
  *

@@ -6,12 +6,11 @@
  */
 
 /*
- * The Power page (ws052-p013; the design is plan/ws052/phase007/phase.md
- * section 8, the 2026-10-05 user decision N4): how long without input
- * before the computer sleeps, on the power adapter and on battery (Never,
- * 5, 10, 15, 30, 60 or 120 minutes; 30 and 15 unless chosen).  The screen
- * goes out at half that time; that is said, not chosen.  A computer that
- * cannot sleep says so, and the times still put the screen out at half.
+ * The Power page: how long without input before the computer sleeps, on the
+ * power adapter and on battery (Never, 5, 10, 15, 30, 60 or 120 minutes; 30
+ * and 15 unless chosen).  The screen goes out at half that time; that is
+ * said, not chosen.  A computer that cannot sleep says so, and the times
+ * still put the screen out at half.
  *
  * The two sliders step through the times; the release saves the time into
  * the user's preferences (look.c: power.sleep.ac and power.sleep.battery),
@@ -37,7 +36,8 @@
 /* The card's margin, a slider's block, and the text sizes. */
 #define POWER_PAD		18
 #define POWER_GAP		16
-#define POWER_BLOCK		84
+#define POWER_BLOCK		96
+#define POWER_LINE_GAP		8
 #define POWER_TEXT_TITLE	15U
 #define POWER_TEXT_SMALL	13U
 
@@ -96,15 +96,17 @@ se_power_draw(
 		line = kl_tr("This computer cannot sleep. The screen turns off after half that time.");
 
 	/* The card: the adapter's time, then the battery's. */
-	height = se_card_height(0, 1) + 2 * POWER_BLOCK;
+	height = se_card_height(0, 1) + 2 * POWER_BLOCK + POWER_LINE_GAP;
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Sleep"), line);
+	y += POWER_LINE_GAP;
 	y = power_block(app, canvas, POWER_AC, &power_sleep, kl_tr("Sleep after, on the power adapter"), app->look.sleep_ac, x, y, width);
 	(void)power_block(app, canvas, POWER_BATTERY, &power_sleep, kl_tr("Sleep after, on battery"), app->look.sleep_battery, x, y, width);
 
 	/* The lock's card under it. */
 	top += height + POWER_GAP;
-	height = se_card_height(0, 1) + POWER_BLOCK;
+	height = se_card_height(0, 1) + POWER_BLOCK + POWER_LINE_GAP;
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Screen Lock"), kl_tr("The screen locks after this long without input. A sleep locks it too."));
+	y += POWER_LINE_GAP;
 	(void)power_block(app, canvas, POWER_LOCK, &power_lock, kl_tr("Lock the screen after"), app->look.lock_minutes, x, y, width);
 
 	/* The edge below the cards. */
@@ -201,6 +203,8 @@ power_block(
 	if (app->look.writable)
 		enabled = 1;
 	se_slider_draw(app, canvas, x + POWER_PAD + 14, y + 24, width - 2 * POWER_PAD - 28, fraction, enabled, index, &app->look.sliders[index - POWER_AC]);
+	if (enabled != 0)
+		se_slider_steps(app, steps->count - 1);
 
 	/* The ends' words: the lock's longest time is an hour, the sleep's two. */
 	left = kl_tr("Never");

@@ -62,6 +62,7 @@ static const struct ir_symbol *find_object(const struct fe_test_unit *unit, cons
 static void check_images(const char *target, const struct image_case *cases, size_t count);
 static void check_relocs(const char *target, const char *source, const char *name, const struct reloc_case *expected, size_t count);
 static void check_errors(const char *target, const char *source, unsigned flags, unsigned long errors, unsigned long warnings);
+static void test_init_deep(void);
 
 /*
  * The initial values of scalars and what they are converted to.
@@ -1049,10 +1050,31 @@ main(void)
 	test_init_target_images();
 	test_init_errors();
 	test_init_flexible();
+	test_init_deep();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_init");
 
 	/* Reports PASS, FAIL or TODO as the exit status. */
 	return status;
+}
+
+/*
+ * Checks a struct a hundred levels deep whose first scalar is given
+ * without the braces of the levels between.
+ */
+static void
+test_init_deep(void)
+{
+	char source[8192];
+	size_t used;
+	unsigned level;
+
+	/* Each level holds the one before it. */
+	used = (size_t)snprintf(source, sizeof(source), "struct s0 { int x; };\n");
+	for (level = 1; level <= 100U; level++)
+		used += (size_t)snprintf(source + used, sizeof(source) - used, "struct s%u { struct s%u m; };\n", level, level - 1U);
+
+	snprintf(source + used, sizeof(source) - used, "struct s100 v = { 1 };\n");
+	check_errors("x86_64", source, 0, 0, 0);
 }

@@ -218,11 +218,12 @@ drv_xe_gfx_rect_prepare(
 			return error;
 		}
 
-		kern_logf("xe: vk: transfer kernels compiled: fill %u bytes, copy %u bytes, resolve %u bytes, fetch %u bytes\n",
-			  xe_blit_fill_kernel->code_bytes,
-			  xe_blit_copy_kernel->code_bytes,
-			  xe_blit_resolve_kernel->code_bytes,
-			  xe_blit_fetch_kernel->code_bytes);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: vk: transfer kernels compiled: fill %u bytes, copy %u bytes, resolve %u bytes, fetch %u bytes\n",
+				xe_blit_fill_kernel->code_bytes,
+				xe_blit_copy_kernel->code_bytes,
+				xe_blit_resolve_kernel->code_bytes,
+				xe_blit_fetch_kernel->code_bytes);
 	}
 
 	/*
@@ -1314,17 +1315,33 @@ xe_blit_log(
 		read_height = job->src_rect->h;
 	}
 
-	/* Says what the rectangle was and how it ended. */
-	kern_logf("xe: vk: GPU %s %ux%u -> %ux%u at (%d,%d) of a %ux%u surface of %u samples: %d\n",
-		  job->what,
-		  read_width,
-		  read_height,
-		  job->dst_rect->w,
-		  job->dst_rect->h,
-		  job->dst_rect->x,
-		  job->dst_rect->y,
-		  job->dst->width,
-		  job->dst->height,
-		  xe_blit_samples(job->dst),
-		  error);
+	/* Says what the rectangle was and how it ended: a failure for everyone, a success only for a reader of the diagnostics. */
+	if (error != 0) {
+		kern_logf("xe: vk: GPU %s %ux%u -> %ux%u at (%d,%d) of a %ux%u surface of %u samples: %d\n",
+			  job->what,
+			  read_width,
+			  read_height,
+			  job->dst_rect->w,
+			  job->dst_rect->h,
+			  job->dst_rect->x,
+			  job->dst_rect->y,
+			  job->dst->width,
+			  job->dst->height,
+			  xe_blit_samples(job->dst),
+			  error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: vk: GPU %s %ux%u -> %ux%u at (%d,%d) of a %ux%u surface of %u samples: %d\n",
+				job->what,
+				read_width,
+				read_height,
+				job->dst_rect->w,
+				job->dst_rect->h,
+				job->dst_rect->x,
+				job->dst_rect->y,
+				job->dst->width,
+				job->dst->height,
+				xe_blit_samples(job->dst),
+				error);
+	}
 }

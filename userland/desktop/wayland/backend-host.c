@@ -24,6 +24,7 @@
 
 #include "userland/desktop/wayland/kwl.h"
 #include "userland/desktop/wayland/compose.h"
+#include "userland/desktop/wayland/confirm-ask.h"
 #include "userland/desktop/wayland/key-states.h"
 
 #include <errno.h>
@@ -330,6 +331,9 @@ kwl_backend_power_button(
 
 	/* And so is a security key's dialog (key-ask.c). */
 	kwl_key_ask_close(server, KWL_KEY_CLOSE_CANCEL, "power");
+
+	/* And a change of the person's PIN is given up (confirm-ask.c). */
+	kwl_confirm_ask_close(server, "power");
 
 	/* The power dialog over the desktop. */
 	kwl_power_dialog_open(server, "button");

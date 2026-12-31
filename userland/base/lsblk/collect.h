@@ -23,7 +23,9 @@
  *   3. lsblk_attach_table (pure) with KERN_SYSTEM_GET_BLOCK (anyone may):
  *      fills the records whose refused is EACCES with geometry, parent
  *      registration, transport, and any cached identity (older kernels
- *      that return ENOTTY leave those records as step 2 left them).
+ *      that return ENOTTY leave those records as step 2 left them).  The
+ *      same table gives, through lsblk_attach_hardware (pure), the names of
+ *      the hardware and the partition table's kind of every record.
  *   4. lsblk_attach_transport (pure) with hw.diskstats (anyone may): TRAN,
  *      and RM and RO of the whole disks step 2 could not read.
  *   5. lsblk_link (pure): each record's parent.
@@ -75,8 +77,7 @@
  * hw.diskstats gave them (step 4).  MOUNTS: mountpoint_count and
  * mountpoints (step 6; set even when there are none, so that an empty
  * MOUNTPOINTS means "not mounted").  FS_USAGE: fs_size, fs_avail, fs_used
- * (step 7).  MODEL and TABLE are kept for later sources of the model and
- * serial and of the partition table's type; nothing sets them yet.
+ * (step 7).  HARDWARE: vendor, model, serial, table (step 3).
  */
 #define LSBLK_KNOWN_NODE	0x0001U
 #define LSBLK_KNOWN_GEOMETRY	0x0002U
@@ -85,8 +86,7 @@
 #define LSBLK_KNOWN_FLAGS	0x0010U
 #define LSBLK_KNOWN_MOUNTS	0x0020U
 #define LSBLK_KNOWN_FS_USAGE	0x0040U
-#define LSBLK_KNOWN_MODEL	0x0080U
-#define LSBLK_KNOWN_TABLE	0x0100U
+#define LSBLK_KNOWN_HARDWARE	0x0080U
 
 /* What a device is (lsblk_device's type), shown as TYPE. */
 #define LSBLK_TYPE_UNKNOWN	0U
@@ -97,11 +97,13 @@
 /*
  * The steps lsblk_collect runs besides the ones it always runs
  * (lsblk_collect's wanted).  IDENTITY asks BLKGETIDENTITY in step 2;
- * FS_USAGE runs step 7.  The command sets them only when a chosen column
+ * FS_USAGE runs step 7; HARDWARE reads the block table in step 3 even when
+ * no node was refused.  The command sets them only when a chosen column
  * shows what they give.
  */
 #define LSBLK_WANT_IDENTITY	0x1U
 #define LSBLK_WANT_FS_USAGE	0x2U
+#define LSBLK_WANT_HARDWARE	0x4U
 
 /* The parent index of a record that has no parent (lsblk_device's parent). */
 #define LSBLK_NO_PARENT		((size_t)-1)
@@ -126,7 +128,10 @@
  * (PKNAME).  transport: TRAN ("nvme", "usb", "ata", "mmc", "scsi"; "" when
  * hw.diskstats names another kind).  identity: what BLKGETIDENTITY gave
  * (FSTYPE, UUID, LABEL, PARTUUID, PARTLABEL; each meaningful only when its
- * KERN_BLKID_* bit is set in identity.flags).  mountpoints: the first
+ * KERN_BLKID_* bit is set in identity.flags).  vendor, model, serial: the
+ * names of a whole disk's hardware, "" when the kernel knows none and for a
+ * partition.  table: the kind of partition table ("gpt", "dos"), "" for
+ * none; a partition has its disk's.  mountpoints: the first
  * mountpoint_count paths the device is mounted on, in the order of the
  * mount table.  fs_size, fs_avail, fs_used: bytes of the file system of the
  * first mount point (f_blocks, f_bavail, f_blocks - f_bfree, each times
@@ -149,6 +154,10 @@ struct lsblk_device {
 	char parent_name[LSBLK_NAME_MAX];
 	char transport[LSBLK_TRANSPORT_MAX];
 	struct block_identity identity;
+	char vendor[KERN_SYSTEM_BLOCK_VENDOR_MAX];
+	char model[KERN_SYSTEM_BLOCK_MODEL_MAX];
+	char serial[KERN_SYSTEM_BLOCK_SERIAL_MAX];
+	char table[KERN_SYSTEM_BLOCK_TABLE_MAX];
 	unsigned int mountpoint_count;
 	char mountpoints[LSBLK_MOUNTPOINT_MAX][LSBLK_PATH_MAX];
 	uint64_t fs_size;
@@ -235,6 +244,20 @@ int lsblk_query_node(struct lsblk_device *device, const char *path, unsigned int
  * count.
  */
 int lsblk_attach_table(struct lsblk_list *list, const struct system_block_info *entries, size_t count, unsigned int wanted);
+
+/*
+ * Gives each record the names of its hardware and its partition table's kind
+ * from the kernel's block table (step 3).
+ *
+ * entries: count entries of KERN_SYSTEM_GET_BLOCK (count 0 allowed, entries
+ * may be NULL then).  Every record whose name matches an entry's info.name,
+ * whatever step 2 answered, gets vendor, model, serial and table, each
+ * terminated, and HARDWARE.  An entry without a name matches nothing.
+ *
+ * Returns 0, or EINVAL for a NULL list or NULL entries with a nonzero
+ * count.
+ */
+int lsblk_attach_hardware(struct lsblk_list *list, const struct system_block_info *entries, size_t count);
 
 /*
  * Gives the transport name lsblk shows for a hw.diskstats kind.

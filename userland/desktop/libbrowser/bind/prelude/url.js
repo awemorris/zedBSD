@@ -54,6 +54,41 @@
       return s.replace(/(%[0-9a-fA-F]{2})+/g, function (m) { try { return decodeURIComponent(m); } catch (e2) { return m; } });
     }
   }
+  // The pair iteration of iterable<name, value>: a function making the iterators of one interface, over the list pairs(target) gives at each step.
+  // The walk is by index and live: an entry removed or added while it goes on is passed over or met.
+  function pairIterators(name, pairs) {
+    var proto = OBJECT_CREATE(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()))), states = new WeakMap();
+    OBJECT_DEFINE_PROPERTY(proto, 'next', { value: ({
+      next() {
+        'use strict';
+        var state = WEAK_MAP_GET(states, this), list, pair;
+        if (state === undefined) throw new SAFE_TYPE_ERROR("Failed to execute 'next' on '" + name + " Iterator': Illegal invocation");
+        list = pairs(state.target);
+        if (state.at >= list.length) return { value: undefined, done: true };
+        pair = list[state.at++];
+        return { value: state.part < 0 ? [pair[0], pair[1]] : pair[state.part], done: false };
+      }
+    }).next, writable: true, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(proto, Symbol.toStringTag, { value: name + ' Iterator', configurable: true });
+    // part is 0 for the names, 1 for the values and -1 for the pairs.
+    return function (target, part) {
+      var iterator = OBJECT_CREATE(proto);
+      pairs(target).length;
+      WEAK_MAP_SET(states, iterator, { target: target, part: part, at: 0 });
+      return iterator;
+    };
+  }
+  // forEach of the same: the function is given the value, the name and the object.
+  function pairsForEach(name, target, pairs, fn, thisArg) {
+    var i, list = pairs(target);
+    if (typeof fn !== 'function') throw new SAFE_TYPE_ERROR("Failed to execute 'forEach' on '" + name + "': parameter 1 is not of type 'Function'.");
+    for (i = 0; i < list.length; i++, list = pairs(target)) REFLECT_APPLY(fn, thisArg, [list[i][1], list[i][0], target]);
+  }
+  // The network objects (net.js) are walked by the same.
+  native.shared.pairIterators = pairIterators;
+  native.shared.pairsForEach = pairsForEach;
+  function searchPairs(params) { return params._l; }
+  var searchIterator = pairIterators('URLSearchParams', searchPairs);
   class URLSearchParams {
     constructor(init = undefined) {
       BRAND_PLATFORM(this, 'URLSearchParams');
@@ -116,10 +151,10 @@
       this._l = l.map(function (x) { return x[0]; });
       this._changed();
     }
-    forEach(f, thisArg = undefined) { this._l.slice().forEach(function (e) { REFLECT_APPLY(f, thisArg, [e[1], e[0], this]); }, this); }
-    keys() { return this._l.map(function (e) { return e[0]; })[Symbol.iterator](); }
-    values() { return this._l.map(function (e) { return e[1]; })[Symbol.iterator](); }
-    entries() { return this._l.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }
+    forEach(f, thisArg = undefined) { pairsForEach('URLSearchParams', this, searchPairs, f, thisArg); }
+    keys() { return searchIterator(this, 0); }
+    values() { return searchIterator(this, 1); }
+    entries() { return searchIterator(this, -1); }
     toString() { return this._l.map(function (e) { return formEncode(e[0]) + '=' + formEncode(e[1]); }).join('&'); }
   }
   def(URLSearchParams.prototype, Symbol.iterator, URLSearchParams.prototype.entries);

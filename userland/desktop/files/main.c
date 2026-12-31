@@ -19,6 +19,7 @@
 
 #include "window.h"
 #include "mounts.h"
+#include "work.h"
 
 #include "userland/desktop/paths.h"
 
@@ -165,6 +166,9 @@ static int main_mounts_wanted = 1;
 static uint32_t main_mounts_request;
 static uint32_t main_mounts_serial;
 
+/* Whether the mounts have been told once, by an answer or a refusal: until then every path is taken as a server's (mounts.h). */
+static int main_mounts_told;
+
 /* The serial of the file systems last taken for Today's space left. */
 static uint32_t main_home_free_serial;
 
@@ -250,12 +254,15 @@ static void main_desktop_accent_open(void);
 static void main_desktop_accent_changed(void *data, const char *key, const char *value, unsigned flags);
 static void main_language_changed(void *data, const char *language);
 static void main_language_open(void);
+static void main_language_words(void);
 static void main_devices_poll(void);
 static void main_devices_take(int blink_all);
 static void main_home_free_ask(void);
 static void main_home_free_take(void);
 static void main_mounts_ask(void);
 static void main_mounts_take(void);
+static void main_mounts_show(void);
+static void main_mounts_refused(void);
 static void main_devices_ask(unsigned request);
 static void main_devices_result(uint32_t request, int error);
 static void main_cloud_wake(void *context);
@@ -364,6 +371,8 @@ main(
 		return 1;
 	}
 	fm_cloud_set_wake(&main_app, main_cloud_wake, NULL);
+	fm_work_set_wake(main_app.work, main_cloud_wake, NULL);
+	fm_work_set_wake(main_app.operations, main_cloud_wake, NULL);
 
 	/* The dashboard's picture, when another was asked for. */
 	main_startup.app = fm_clock();
@@ -427,9 +436,8 @@ main(
 	if (options.desktop)
 		main_desktop_accent_open();
 
-	/* The window's words in the display language, and again when it changes. */
-	if (!options.desktop)
-		main_language_open();
+	/* The window's words (the desktop's menus and messages too) in the display language, and again when it changes. */
+	main_language_open();
 
 	/* The loop, until the window closes. */
 	status = main_loop(&options);
@@ -451,10 +459,13 @@ main(
 			fm_log("PANE save errno=%d", error);
 	}
 
-	/* Everything goes, the titlebar, the menus, the glass and the app before the window they belong to. */
+	/* Everything goes, the titlebar, the menus and the glass before the window they belong to. */
 	fm_titlebar_close(&main_titlebar);
 	fm_menu_close(&main_menu);
 	fm_glass_close(&main_glass);
+
+	/* The window leaves the screen before the app, which waits for a file operation's call that may not come back soon. */
+	fm_window_hide(&main_window);
 	fm_desktop_release(&main_app.desk);
 	fm_app_release(&main_app);
 	kl_canvas_release(&main_canvas);
@@ -654,6 +665,7 @@ main_loop(
 	uint64_t menu_checked_at;
 	uint64_t deadline;
 	unsigned pane_flags;
+	unsigned cursor;
 	int inputs;
 	int taken;
 	int pane;
@@ -787,6 +799,10 @@ main_loop(
 			save_error = pn_keep_save(&main_app.panes, "files", now_us, 0);
 			if (save_error != 0)
 				fm_log("PANE save errno=%d", save_error);
+
+			/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+			cursor = pn_cursor(&main_app.panes);
+			(void)kl_window_set_cursor(main_window.kui, cursor);
 		}
 
 		/* The menus show the state after input at once, and otherwise now and then (a task's end changes it); the desktop's context menu goes when it closed. */
@@ -1274,6 +1290,9 @@ main_request(
 static void
 main_drag_out(void)
 {
+	static uint32_t pixels[FM_DRAG_PICTURE * FM_DRAG_PICTURE];
+	const struct kl_drag_icon *shown;
+	struct kl_drag_icon icon;
 	struct fm_event event;
 	char **paths;
 	size_t count;
@@ -1282,12 +1301,23 @@ main_drag_out(void)
 	/* Releases any pane interaction before handing the drag to the compositor. */
 	fm_panes_cancel(&main_app);
 
+	/* The items' picture at the pointer; without one the compositor shows its own badge. */
+	shown = NULL;
+	error = fm_drag_picture(&main_app, pixels);
+	if (error == 0) {
+		memset(&icon, 0, sizeof(icon));
+		icon.pixels = pixels;
+		icon.width = FM_DRAG_PICTURE;
+		icon.height = FM_DRAG_PICTURE;
+		shown = &icon;
+	}
+
 	/* The selection's paths, and the drag with them. */
 	paths = NULL;
 	count = 0;
 	error = fm_selected_paths(&main_app, &paths, &count);
 	if (error == 0 && count > 0)
-		error = fm_dnd_start(&main_window, paths, count);
+		error = fm_dnd_start(&main_window, paths, count, shown);
 	if (error == 0 && count == 0)
 		error = ENOENT;
 	fm_paths_free(paths, count);
@@ -1356,7 +1386,7 @@ main_drop(void)
 
 	/* Succeeded or not, the drop is done, with the operation chosen (an "ask" says it now). */
 	action = FM_DND_MOVE;
-	if (main_app.drop_operation != FM_TASK_MOVE)
+	if (main_app.drop_operation != FM_TASK_MOVE && main_app.drop_operation != FM_TASK_DROP && main_app.drop_operation != FM_TASK_TRASH)
 		action = FM_DND_COPY;
 	fm_dnd_finish(&main_window, action);
 }
@@ -1835,6 +1865,7 @@ main_devices_open(
 	main_system = kl_system_open(main_window.display);
 	if (main_system == NULL) {
 		fm_log("DEVICES none errno=%d", errno);
+		main_mounts_refused();
 		return;
 	}
 
@@ -1897,6 +1928,8 @@ main_devices_poll(
 		if (request == main_mounts_request && request != 0U) {
 			main_mounts_request = 0U;
 			fm_log("MOUNTS result errno=%d", error);
+			if (error != 0)
+				main_mounts_refused();
 			continue;
 		}
 		main_devices_result(request, error);
@@ -2011,6 +2044,7 @@ main_mounts_ask(
 	error = kl_system_machine_query(main_system, KL_MACHINE_MOUNTS, &request);
 	if (error != 0) {
 		fm_log("MOUNTS query errno=%d", error);
+		main_mounts_refused();
 		return;
 	}
 	main_mounts_request = request;
@@ -2018,8 +2052,8 @@ main_mounts_ask(
 
 /*
  * Puts the desktop's mounts in place when an answer brought new ones: the
- * sidebar is made again, and a Trash shown is read again (a volume's Trash
- * may have come or gone).
+ * sidebar is made again (and, the first time, a Today or Recents shown), and
+ * a Trash shown is read again (a volume's Trash may have come or gone).
  */
 static void
 main_mounts_take(
@@ -2037,11 +2071,10 @@ main_mounts_take(
 		return;
 	main_mounts_serial = serial;
 
-	/* The mounts, and the sidebar with them. */
+	/* The mounts, and what rests on them. */
 	count = kl_system_machine_mounts(main_system, list, KL_MACHINE_MOUNTS_MAX);
 	fm_mounts_set(list, count);
-	fm_places_init(&main_app.places, main_app.home);
-	main_app.dirty = 1;
+	main_mounts_show();
 	fm_log("MOUNTS count=%u", (unsigned)count);
 
 	/* The Trash shown, read again. */
@@ -2049,6 +2082,54 @@ main_mounts_take(
 	location = &tab->history[tab->history_index].location;
 	if (location->kind == FM_LOCATION_TRASH)
 		fm_ui_reload(&main_app, tab);
+}
+
+/*
+ * Makes again what rests on the mounts: the sidebar and, the first time they
+ * are told, a Today or Recents shown, which was made without asking about
+ * anything.
+ */
+static void
+main_mounts_show(
+	void)
+{
+	const struct fm_location *location;
+	struct fm_tab *tab;
+
+	/* The sidebar, with the mounts as they are now. */
+	fm_places_init(&main_app.places, main_app.home);
+	main_app.dirty = 1;
+
+	/* Only the first time are the pages made before it gathered again. */
+	if (main_mounts_told != 0)
+		return;
+	main_mounts_told = 1;
+
+	/* Today or Recents, when one is shown. */
+	tab = fm_ui_tab(&main_app);
+	location = &tab->history[tab->history_index].location;
+	if (location->kind == FM_LOCATION_TODAY) {
+		fm_home_gather(&main_app);
+	} else if (location->kind == FM_LOCATION_RECENTS) {
+		fm_ui_reload(&main_app, tab);
+	}
+
+	/* Succeeded: what is shown rests on the mounts told. */
+	return;
+}
+
+/* Takes a desktop that cannot tell the mounts, never told before, as having none served elsewhere, so that paths are checked. */
+static void
+main_mounts_refused(
+	void)
+{
+	/* Mounts told before stay. */
+	if (main_mounts_told != 0)
+		return;
+
+	/* No mount is known. */
+	fm_mounts_set(NULL, 0U);
+	main_mounts_show();
 }
 
 /* Gives the file manager the desktop's list of devices. */
@@ -2137,7 +2218,7 @@ main_devices_result(
 	int error)
 {
 	char program[KL_DEVICE_TEXT_MAX];
-	char message[192];
+	char message[512];
 	int named;
 
 	/* Another request's answer. */
@@ -2174,9 +2255,9 @@ main_devices_result(
 	if (error == EBUSY) {
 		named = kl_system_devices_busy_program(main_system, request, program, sizeof(program));
 		if (named) {
-			(void)snprintf(message, sizeof(message), "The device is in use by %s.", program);
+			(void)kl_tr_format(message, sizeof(message), kl_tr("The device is in use by {1}."), program, (const char *)NULL);
 		} else {
-			(void)snprintf(message, sizeof(message), "The device is in use.");
+			(void)snprintf(message, sizeof(message), "%s", kl_tr("The device is in use."));
 		}
 
 		/* Said. */
@@ -2284,6 +2365,9 @@ main_language_open(
 	error = kl_tr_follow(main_language, "files", main_language_changed, NULL);
 	if (error != 0)
 		fm_log("LANGUAGE follow errno=%d", error);
+
+	/* The window's words in it. */
+	main_language_words();
 }
 
 /* Draws the window again in the display language its catalogs were read in (kl_tr_follow). */
@@ -2292,8 +2376,28 @@ main_language_changed(
 	void *data,
 	const char *language)
 {
-	/* Every word of the window is drawn again (the menus keep theirs for now); the log line the tests read. */
+	/* Every word of the window in the new language; the log line the tests read. */
 	(void)data;
-	main_app.dirty = 1;
+	main_language_words();
 	fm_log("LANGUAGE language=%s", language);
+}
+
+/*
+ * Puts the words read into what was made with them: the dashboard's, the
+ * window's title, and the menus and the titlebar's controls, which are sent
+ * again; then the window is drawn again.  The desktop (files --desktop) has
+ * no dashboard, title, menus or titlebar, only what it draws.
+ */
+static void
+main_language_words(
+	void)
+{
+	if (!main_app.desktop) {
+		fm_home_gather(&main_app);
+		kl_window_set_title(main_window.kui, kl_tr("Files"));
+		fm_menu_language(&main_menu);
+		fm_titlebar_language(&main_titlebar);
+		main_menu_update();
+	}
+	main_app.dirty = 1;
 }

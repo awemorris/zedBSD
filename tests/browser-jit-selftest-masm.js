@@ -18,7 +18,7 @@
  */
 
 /* The calls that are compared. */
-var MASM_CALLS = 607040;
+var MASM_CALLS = 720620;
 
 /* 0, the group that failed (its case is in the detail), or -1 when the build cannot run the test. */
 var failed = jitselftest(5);

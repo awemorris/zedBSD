@@ -6,10 +6,9 @@
  */
 
 /*
- * The area the fill tool paints (ws216-p005, plan/ws216/phase005/phase.md
- * section 2): from a point of a page, the run of pixels of the point's
- * colour around it, its small gaps closed, turned into contours of page
- * points.
+ * The area the fill tool paints: from a point of a page, the run of pixels of
+ * the point's colour around it, its small gaps closed, turned into contours
+ * of page points.
  *
  * The page is drawn at a fixed scale whatever the zoom (at most 4 pixels a
  * point), a band of rows at a time, by a caller's function (fill-page.c
@@ -70,7 +69,7 @@
 #define FILL_TOLERANCE		0.5
 #define FILL_TOLERANCE_STEPS	3U
 
-/* The closings tried, in points: a place narrower than one is flooded with the next (review-1 L-3), the last none. */
+/* The closings tried, in points: a place narrower than one is flooded with the next, the last none. */
 #define FILL_CLOSINGS		4U
 
 /* The longest distance a row keeps to its nearest border pixel. */
@@ -229,7 +228,7 @@ notes_fill_scale(
 /*
  * Tells how many pixels wide a page is drawn for the fill: its width at
  * notes_fill_scale(), at most FILL_SIDE_MAX (the one place both the area's
- * search and the bands' drawing take it from, p005 code review 1).
+ * search and the bands' drawing take it from).
  */
 uint32_t
 notes_fill_width(
@@ -373,8 +372,8 @@ notes_fill_find(
 	}
 
 	/*
-	 * A seed narrower than every closing, or an area of no pixel (a dot too
-	 * small to hold one, p005 code review M2), is too small to fill.
+	 * A seed narrower than every closing, or an area of no pixel (a dot
+	 * too small to hold one, code review M2), is too small to fill.
 	 */
 	if (narrow || map.area == 0U) {
 		fill_map_free(&map);
@@ -383,8 +382,8 @@ notes_fill_find(
 
 	/*
 	 * The area widened back to the lines that bound it, and under their
-	 * soft edge when it goes under them; above them it stops at their soft
-	 * edge, so that it does not cover their edges (review-1 M-2).
+	 * soft edge when it goes under them; above them it stops at their
+	 * soft edge, so that it does not cover their edges.
 	 */
 	back_radius = close_radius;
 	if (under)
@@ -643,11 +642,11 @@ fill_band_read(
 }
 
 /*
- * Takes the seed's colour from the band that holds its row (review-1
- * L-4): of the pixels around the seed (5 x 5, in the band), the one near
- * the colour of the most others (within NOTES_FILL_THRESHOLD), among those
- * the nearest the seed's own, so that a seed on a soft edge takes the
- * colour of the paper or of the line beside it, not the grey between.
+ * Takes the seed's colour from the band that holds its row: of the pixels
+ * around the seed (5 x 5, in the band), the one near the colour of the most
+ * others (within NOTES_FILL_THRESHOLD), among those the nearest the seed's
+ * own, so that a seed on a soft edge takes the colour of the paper or of the
+ * line beside it, not the grey between.
  */
 static void
 fill_seed_colour(

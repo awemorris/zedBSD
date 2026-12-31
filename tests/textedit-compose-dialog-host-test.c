@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define WIDTH		900
 #define HEIGHT		680
@@ -45,6 +47,8 @@ static void test_saves(void);
 static void test_unsaved(void);
 static void test_selection(void);
 static void test_nothing_composed(void);
+static void test_read_only(const char *path);
+static int file_is(const char *path, const char *expected);
 
 /* Text Editor's log and clock. */
 void
@@ -59,12 +63,6 @@ te_clock(void)
 	return 1000U;
 }
 
-const char *
-kl_tr_language(void)
-{
-	return "ja";
-}
-
 unsigned
 kl_appearance_get(const struct kl_appearance *appearance)
 {
@@ -73,7 +71,9 @@ kl_appearance_get(const struct kl_appearance *appearance)
 }
 
 int
-main(void)
+main(
+	int argc,
+	char **argv)
 {
 	int status;
 
@@ -87,6 +87,8 @@ main(void)
 	test_unsaved();
 	test_selection();
 	test_nothing_composed();
+	if (argc > 1)
+		test_read_only(argv[1]);
 
 	te_app_release(&editor);
 	printf("textedit-compose-dialog-host-test: %d checks, %d failed\n", test_passed + test_failed, test_failed);
@@ -274,4 +276,77 @@ test_nothing_composed(
 	check(editor.compose_ended == 0, "nothing composed: no composition to end");
 	te_edit_undo(&editor);
 	check(body_is(""), "nothing composed: one undo takes back the typing");
+}
+
+/* Whether a file holds exactly the bytes. */
+static int
+file_is(
+	const char *path,
+	const char *expected)
+{
+	char held[64];
+	size_t length;
+	FILE *file;
+
+	file = fopen(path, "r");
+	if (file == NULL)
+		return 0;
+	length = fread(held, 1, sizeof(held) - 1U, file);
+	fclose(file);
+	held[length] = '\0';
+	return strcmp(held, expected) == 0;
+}
+
+/* A read-only file is never replaced: Save tells of it and leads to Save As, closing waits, and a file that may be written is saved. */
+static void
+test_read_only(
+	const char *path)
+{
+	static struct te_event event;
+	FILE *file;
+
+	/* Root may write to it all the same. */
+	if (geteuid() == 0)
+		return;
+
+	/* The file, read-only, opened and typed into. */
+	(void)chmod(path, 0644);
+	file = fopen(path, "w");
+	check(file != NULL, "read-only: the file");
+	if (file == NULL)
+		return;
+	fputs("kept", file);
+	fclose(file);
+	(void)chmod(path, 0444);
+	open_document("", 0U);
+	check(te_app_open(&editor, path) == 0, "read-only: opened");
+	memset(&event, 0, sizeof(event));
+	event.type = TE_EVENT_TEXT;
+	snprintf(event.text, sizeof(event.text), "new");
+	te_app_event(&editor, &event);
+
+	/* Save. */
+	te_app_action(&editor, TE_ACTION_SAVE);
+	check(editor.dialog == TE_DIALOG_READ_ONLY, "read-only: save tells of it");
+	check(file_is(path, "kept"), "read-only: the file is as it was");
+	te_app_dialog_choose(&editor, 0);
+	check(editor.choosing == 1 && editor.choosing_save == 1, "read-only: its button is Save As");
+	editor.choosing = 0;
+
+	/* Closing with the changes to be saved: the window waits, and Cancel keeps it. */
+	te_app_action(&editor, TE_ACTION_CLOSE);
+	te_app_dialog_choose(&editor, 0);
+	check(editor.dialog == TE_DIALOG_READ_ONLY && editor.want_close == 0, "read-only: closing asks too");
+	te_app_dialog_choose(&editor, 1);
+	check(editor.want_close == 0 && editor.after == TE_AFTER_NOTHING, "read-only: cancel keeps the window");
+
+	/* Save As onto a read-only file from another document. */
+	open_document("other", 0U);
+	check(te_app_save(&editor, path) != 0 && editor.dialog == TE_DIALOG_NONE, "read-only: save as onto it is refused");
+	check(file_is(path, "kept"), "read-only: still as it was");
+
+	/* Writable again: saved. */
+	(void)chmod(path, 0644);
+	check(te_app_save(&editor, path) == 0, "writable: saved");
+	check(file_is(path, "other"), "writable: the text is in the file");
 }

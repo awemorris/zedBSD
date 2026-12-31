@@ -22,6 +22,8 @@
     var NODE_PARENT_EL = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'parentElement').get);
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     var COMPUTED_STYLE = g.getComputedStyle, STYLE_VALUE = UNCURRY(g.CSSStyleDeclaration.prototype.getPropertyValue);
+    var STYLE_SET = UNCURRY(g.CSSStyleDeclaration.prototype.setProperty);
+    var ATTRIBUTE_GET = UNCURRY(g.Element.prototype.getAttribute), ATTRIBUTE_SET = UNCURRY(g.Element.prototype.setAttribute);
     var IS_ARRAY = Array.isArray, ARRAY_SORT = UNCURRY(Array.prototype.sort);
     var OBJECT_ASSIGN = Object.assign;
     var NUMBER_IS_FINITE = Number.isFinite, MATH_MAX = Math.max;
@@ -57,6 +59,12 @@
       };
     }
     var NO_TIMING = { delay: 0, endDelay: 0, fill: 'auto', iterationStart: 0, iterations: 1, duration: 'auto', direction: 'normal', easing: 'linear' };
+    // The number of the iteration an animation in force is in, one of no duration in its last from its start.
+    function timingIteration(delay, duration, iterations, local) {
+      var last = MATH_MAX(0, Math.ceil(iterations) - 1);
+      if (local < delay) return 0;
+      return duration > 0 ? Math.min(Math.floor((local - delay) / duration), last) : last;
+    }
     // The timing of an effect with the members of options (a number is the duration) put over base; a wrong duration or count throws.
     function timingFrom(options, base) {
       var o = typeof options === 'number' ? { duration: options } : (options || {}), t = copyTiming(base);
@@ -74,19 +82,38 @@
       if (o.fill !== undefined) t.fill = SAFE_STRING(o.fill);
       if (o.direction !== undefined) t.direction = SAFE_STRING(o.direction);
       if (o.easing !== undefined) t.easing = SAFE_STRING(o.easing);
-      if (!validEasing(t.easing)) throw new SAFE_TYPE_ERROR('The easing is not valid');
+      t.easing = easingOf(t.easing);
+      if (t.easing === null) throw new SAFE_TYPE_ERROR('The easing is not valid');
       return t;
+    }
+    // A keyframe's easing as its computed text; one that is none throws.
+    function keyframeEasing(easing) {
+      var text = easingOf(SAFE_STRING(easing));
+      if (text === null) throw new SAFE_TYPE_ERROR('The easing is not valid');
+      return text;
     }
     // A copy of the keyframes a script gave (a list, or one object of value lists by property); none is an empty list.
     function keyframesFrom(frames) {
-      var out, i;
+      var out, i, list;
       if (frames === null || frames === undefined) return [];
       if (IS_ARRAY(frames)) {
         out = [];
-        for (i = 0; i < frames.length; i++) out[out.length] = OBJECT_ASSIGN({}, frames[i]);
+        for (i = 0; i < frames.length; i++) {
+          out[out.length] = OBJECT_ASSIGN({}, frames[i]);
+          if (out[i].easing !== undefined) out[i].easing = keyframeEasing(out[i].easing);
+        }
         return out;
       }
-      return typeof frames === 'object' ? OBJECT_ASSIGN({}, frames) : [];
+      if (typeof frames !== 'object') return [];
+      out = OBJECT_ASSIGN({}, frames);
+      if (IS_ARRAY(out.easing)) {
+        list = [];
+        for (i = 0; i < out.easing.length; i++) list[list.length] = keyframeEasing(out.easing[i]);
+        out.easing = list;
+      } else if (out.easing !== undefined) {
+        out.easing = keyframeEasing(out.easing);
+      }
+      return out;
     }
     class AnimationEffect {
       constructor(key = undefined) { if (key !== ANIM) throw new SAFE_TYPE_ERROR('Illegal constructor'); }
@@ -95,7 +122,7 @@
       getComputedTiming() {
         var t = this._timing, d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0, a = this._anim, local = a ? a.currentTime : null, p = null, it = null, r;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local);
-        if (p !== null) { it = d > 0 ? Math.min(Math.floor(MATH_MAX(0, local - t.delay) / d), MATH_MAX(0, Math.ceil(t.iterations) - 1)) : 0; p = ease(t.easing, p); }
+        if (p !== null) { it = timingIteration(t.delay, d, t.iterations, local); p = ease(t.easing, p); }
         r = copyTiming(t);
         r.duration = d;
         if (t.fill === 'auto') r.fill = 'none';
@@ -195,6 +222,9 @@
         hidden(this, '_timer', 0);
         hidden(this, '_start', 0);
         hidden(this, '_hold', null);
+        hidden(this, '_rate', 1);
+        // A playback rate that waits for the next frame (reverse and updatePlaybackRate), else null.
+        hidden(this, '_pendingRate', null);
         hidden(this, '_pending', 0);
         hidden(this, '_frameAsked', false);
         hidden(this, '_replace', 'active');
@@ -215,17 +245,9 @@
       set effect(e) { if (!(this._cssKind >= 0)) setEffect(this, e); }
       // The animation's end moved (its timing or effect changed): a finished one runs again if time is left, and the end of one that is on is set anew.
       _retime() {
-        var total = this._total();
         if (this._state === 'finished') {
-          if (this._hold < total) {
-            this._start = timelineNow() - this._hold;
-            this._hold = null;
-            this._state = 'running';
-            this._finished = deferred();
-            PROMISE_THEN(this._finished.promise, undefined, function () {});
-            if (this._replace === 'removed') this._replace = 'active';
-            SET_ADD(all, this);
-          } else this._hold = total;
+          if (!pastEnd(this, this._hold)) runAgain(this);
+          else this._hold = endOf(this);
         }
         keepRelevant(this);
         this._arm();
@@ -239,8 +261,8 @@
         var self = this, left;
         if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
-        if (this._state !== 'running' || this._hold !== null) return;
-        left = this._total() - this.currentTime;
+        if (this._state !== 'running' || this._hold !== null || this._pending !== 0) return;
+        left = pastEnd(this, this.currentTime) ? 0 : (endOf(this) - this.currentTime) / this._rate;
         if (!isFinite(left)) return;
         this._timer = SET_PAGE_TIMEOUT(function () {
           var target = self._target;
@@ -249,17 +271,21 @@
           self._finish();
         }, Math.max(0, left));
       }
-      _finish() {
+      // Holds the end, or the time a script set past it (the finish event of that one comes later, as after a seek).
+      _finish(sought) {
+        var self = this, time;
         if (this._state === 'finished' || this._state === 'idle') return;
         this._state = 'finished';
-        this._hold = this._total();
+        this._hold = sought === undefined ? endOf(this) : sought;
         if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         this._finished.resolve(this);
-        var ev = new SAFE_EVENT('finish');
-        EVENT_TARGET_DISPATCH(this, ev);
-        finishedRelevance(this);
+        // The page's styles show the end before a listener reads them.
         nativeSync(this);
+        time = this.currentTime;
+        if (sought === undefined) firePlayback(this, 'finish', time);
+        else SET_TIMEOUT(function () { if (self._state === 'finished') firePlayback(self, 'finish', time); }, 0);
+        finishedRelevance(this);
       }
       get playState() {
         if (!(this._cssKind >= 0)) return this._state;
@@ -291,11 +317,12 @@
         return this._state === 'idle' ? null : this._start;
       }
       set startTime(v) {
-        var wasFinished;
+        var wasFinished, previous;
         if (this._cssKind >= 0) { cssAnimSetStartTime(this, v); return; }
         if (v === null || v === undefined) {
           if (this._state === 'idle') return;
-          if (this._hold === null && this._start !== null) this._hold = timelineNow() - this._start;
+          if (this._hold === null && this._start !== null) this._hold = timeAt(this, timelineNow());
+          takeRate(this);
           this._start = null;
           this._state = 'paused';
           if (this._pending !== 0) settlePending(this);
@@ -306,11 +333,14 @@
         v = +v;
         if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR('startTime must be finite or null');
         wasFinished = this._state === 'finished';
+        previous = this.currentTime;
+        takeRate(this);
         this._start = v;
-        this._hold = null;
+        // A standing animation keeps its time: the start time gives it none.
+        this._hold = this._rate === 0 ? previous : null;
         if (this._state === 'idle' || this._state === 'paused' || wasFinished) {
-          if (wasFinished && timelineNow() - v >= this._total()) {
-            this._hold = this._total();
+          if (wasFinished && pastEnd(this, timeAt(this, timelineNow()))) {
+            this._hold = endOf(this);
           } else {
             if (wasFinished) {
               this._finished = deferred();
@@ -329,15 +359,29 @@
         if (this._state === 'idle') return null;
         if (this._hold !== null) return this._hold;
         if (this._start === null) return null;
-        return timelineNow() - this._start;
+        return timeAt(this, timelineNow());
       }
       set currentTime(v) {
         if (this._cssKind >= 0) { cssAnimSetCurrentTime(this, v); return; }
-        if (this._hold !== null || this._pending === 2) { this._hold = v; if (this._pending === 2) this._start = null; }
-        else this._start = timelineNow() - v;
-        if (this._pending === 2) settlePending(this);
+        if (v === null || v === undefined) {
+          if (this.currentTime !== null) throw new SAFE_TYPE_ERROR('currentTime cannot be unset');
+          return;
+        }
+        v = +v;
+        if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR('currentTime must be finite');
+        if (this._hold !== null || this._pending === 2 || this._rate === 0) { this._hold = v; if (this._pending === 2) this._start = null; }
+        else this._start = startAt(this, timelineNow(), v);
+        if (this._pending === 2) { takeRate(this); settlePending(this); }
+        seekFinish(this);
         this._arm();
         nativeSync(this);
+      }
+      // A CSS animation or transition (and one of a view transition) runs at 1 and takes no other rate.
+      get playbackRate() { return this._rate === undefined || this._cssKind >= 0 ? 1 : this._rate; }
+      set playbackRate(v) {
+        v = +v;
+        if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR('playbackRate must be finite');
+        if (this._rate !== undefined && !(this._cssKind >= 0)) setRate(this, v);
       }
       get timeline() { return this._timeline === undefined ? null : this._timeline; }
       play() {
@@ -347,8 +391,21 @@
       // A pause waits for the next frame (pending): the time runs on until then, unless a play still waited for its frame.
       // A pending play or pause has a new ready promise (one that already waits stays).
       pause() {
+        var time;
         if (this._cssKind >= 0) { cssAnimPause(this); return; }
-        if (this._state !== 'running') return;
+        if (this._state === 'paused') return;
+        // An idle one is paused where it would start from, a finished one at the time it holds.
+        if (this._state === 'idle') {
+          time = rateOf(this) >= 0 ? 0 : this._total();
+          if (time === Infinity) throw new DOMException('The animation has no end to be paused at', 'InvalidStateError');
+          this._hold = time;
+          this._start = null;
+          SET_ADD(all, this);
+        } else if (this._state === 'finished') {
+          this._finished = deferred();
+          PROMISE_THEN(this._finished.promise, undefined, function () {});
+          if (this._replace !== 'removed') SET_ADD(all, this);
+        }
         if (this._pending === 0) this._ready = deferred();
         this._pending = 2;
         this._state = 'paused';
@@ -357,19 +414,24 @@
         nativeSync(this);
       }
       finish() {
+        var rate;
         if (this._cssKind >= 0) { cssAnimFinish(this); return; }
         if (this._state === 'idle' || this._state === 'finished') return;
-        if (!isFinite(this._total())) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
-        this._start = timelineNow() - this._total();
+        rate = rateOf(this);
+        if (rate === 0 || (rate > 0 && !isFinite(this._total()))) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
+        takeRate(this);
+        this._start = startAt(this, timelineNow(), endOf(this));
         this._hold = null;
-        this._finish();
+        // The pending play or pause is done first: a finish listener may begin another.
         if (this._pending !== 0) settlePending(this);
+        this._finish();
       }
       cancel() {
         if (this._cssKind >= 0) { cssAnimCancel(this); return; }
         if (this._state === 'idle') return;
         // A pending play or pause is called off: its ready promise is rejected, and a resolved one takes its place.
         if (this._pending !== 0) {
+          takeRate(this);
           this._pending = 0;
           this._ready.reject(new DOMException('The animation was aborted', 'AbortError'));
           PROMISE_THEN(this._ready.promise, undefined, function () {});
@@ -384,22 +446,128 @@
         PROMISE_THEN(this._finished.promise, undefined, function () {});
         SET_DELETE(all, this);
         nativeSync(this);
-        var ev = new SAFE_EVENT('cancel');
-        EVENT_TARGET_DISPATCH(this, ev);
+        firePlayback(this, 'cancel', null);
       }
-      reverse() {}
-      updatePlaybackRate(playbackRate) {}
+      // A play the other way: the rate turns at the next frame, and stays as it is when the play cannot be.
+      reverse() {
+        var was;
+        if (this._cssKind >= 0) return;
+        was = this._pendingRate;
+        this._pendingRate = -rateOf(this);
+        try {
+          playAnimation(this);
+        } catch (e) {
+          this._pendingRate = was;
+          throw e;
+        }
+      }
+      updatePlaybackRate(playbackRate) {
+        var rate = +playbackRate;
+        if (!NUMBER_IS_FINITE(rate)) throw new SAFE_TYPE_ERROR('playbackRate must be finite');
+        if (this._cssKind >= 0) return;
+        // One that runs or waits for a frame changes at the next one (its time runs on at the old rate until then).
+        if (this._pending === 0 && this._state !== 'running') { setRate(this, rate); return; }
+        this._pendingRate = rate;
+        if (this._pending === 0) {
+          this._ready = deferred();
+          this._pending = 1;
+          this._arm();
+          askFrame(this);
+        }
+      }
       persist() {
         var was = this._replace;
         this._replace = 'persisted';
         if (was === 'removed' && (this._state === 'running' || this._state === 'paused' || this._state === 'finished')) SET_ADD(all, this);
         nativeSync(this);
       }
-      commitStyles() {}
+      // Writes what the effect shows now into the target's style, so that it stays when the animation is gone.
+      commitStyles() {
+        var target, computed, keys, values = [], style, before, i;
+        if (this._cssKind >= 0) return;
+        if (this._pseudo || effectPseudo(this) !== null) throw new DOMException('A pseudo-element has no style to set', 'NoModificationAllowedError');
+        target = this._target;
+        if (target === null || !NODE_IS_CONNECTED(target) || !cssAnimDisplayed(target))
+          throw new DOMException('The target is not rendered', 'InvalidStateError');
+        style = target.style;
+        if (!style) throw new DOMException('The target has no style to set', 'NoModificationAllowedError');
+        // Every value is read before the first is written: a written one would change what the others read.
+        computed = REFLECT_APPLY(GET_COMPUTED_STYLE, g, [target]);
+        keys = OBJECT_KEYS(animatedNames(this));
+        for (i = 0; i < keys.length; i++) values[i] = computed.getPropertyValue(propertyName(keys[i]));
+        before = ATTRIBUTE_GET(target, 'style');
+        for (i = 0; i < keys.length; i++) STYLE_SET(style, propertyName(keys[i]), values[i]);
+        // The attribute is written even when the values are the ones it had: its observers hear of it.
+        if (before !== null && ATTRIBUTE_GET(target, 'style') === before) ATTRIBUTE_SET(target, 'style', before);
+      }
     }
     tag(Animation, 'Animation');
+    // The time of an animation's timeline (null without one that runs).
+    function timelineTimeOf(anim) { var tl = anim._timeline; return tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null; }
+    // Fires an animation's finish, cancel (it has no time of its own any more) or remove event.
+    function firePlayback(anim, type, time) {
+      fireOwn(anim, new EVENT_INTERFACES.AnimationPlaybackEvent(type, { __proto__: null, currentTime: time, timelineTime: timelineTimeOf(anim) }), type);
+    }
+    // The current time an animation running from its start time has at the timeline's time now: it runs at the playback rate.
+    function timeAt(anim, now) { return (now - anim._start) * anim._rate; }
+    // The start time that gives an animation the current time at the timeline's time now (a rate of 0 keeps no time by it).
+    function startAt(anim, now, time) { return anim._rate === 0 ? now : now - time / anim._rate; }
+    // The time an animation finishes at: its end, or its beginning when it runs backwards.
+    function endOf(anim) { return anim._rate < 0 ? 0 : anim._total(); }
+    // Whether a current time is at or past the end the animation runs towards (a standing one reaches none).
+    function pastEnd(anim, time) { return anim._rate > 0 ? time >= anim._total() : anim._rate < 0 && time <= 0; }
+    // The playback rate an animation runs at once the change that waits is made.
+    function rateOf(anim) { return anim._pendingRate === null ? anim._rate : anim._pendingRate; }
+    // The waiting playback rate takes the place of the one in force (the caller keeps the current time across it).
+    function takeRate(anim) {
+      if (anim._pendingRate === null) return;
+      anim._rate = anim._pendingRate;
+      anim._pendingRate = null;
+    }
+    // A finished animation runs again from the time it holds: its end moved, or it turned the other way.
+    function runAgain(anim) {
+      var time = anim._hold;
+      anim._start = startAt(anim, timelineNow(), time);
+      anim._hold = anim._rate === 0 ? time : null;
+      anim._state = 'running';
+      anim._finished = deferred();
+      PROMISE_THEN(anim._finished.promise, undefined, function () {});
+      if (anim._replace === 'removed') anim._replace = 'active';
+      SET_ADD(all, anim);
+    }
+    // Sets the playback rate at once, keeping the current time.
+    function setRate(anim, rate) {
+      var time = anim.currentTime;
+      anim._pendingRate = null;
+      anim._rate = rate;
+      if (time !== null) {
+        if (anim._state === 'finished') {
+          if (!pastEnd(anim, time)) runAgain(anim);
+        } else if (rate === 0) anim._hold = time;
+        else if (anim._hold === null) anim._start = startAt(anim, timelineNow(), time);
+        else if (anim._state === 'running' && anim._pending === 0) {
+          anim._start = startAt(anim, timelineNow(), time);
+          anim._hold = null;
+        }
+      }
+      keepRelevant(anim);
+      anim._arm();
+      nativeSync(anim);
+    }
+    // A current time set at or past the end finishes a running animation at once: it holds the time set, not the end.
+    function seekFinish(anim) {
+      var time;
+      if (anim._state !== 'running') return;
+      time = anim.currentTime;
+      if (!pastEnd(anim, time)) return;
+      takeRate(anim);
+      anim._start = startAt(anim, timelineNow(), time);
+      if (anim._pending !== 0) settlePending(anim);
+      anim._finish(time);
+    }
     // Whether an animation's effect is in force after its end (a finished animation that is not has no part in the page: it is not relevant).
-    function fillsAfter(anim) { var fill = anim._timing.fill; return fill === 'forwards' || fill === 'both'; }
+    // One that runs backwards ends at its beginning, where the backwards fill holds.
+    function fillsAfter(anim) { var fill = anim._timing.fill; return fill === 'both' || fill === (anim._rate < 0 ? 'backwards' : 'forwards'); }
     // The pseudo-element an animation's effect targets (null for the element itself).
     function effectPseudo(anim) { return anim._effect ? anim._effect._pseudo : null; }
     function isRelevant(anim) { var state = anim._state; return state === 'running' || state === 'paused' || (state === 'finished' && fillsAfter(anim)); }
@@ -423,7 +591,7 @@
     // https://drafts.csswg.org/web-animations-1/#removing-replaced-animations: a finished animation whose fill holds its effect is removed
     // when later ones of the same target (and pseudo-element), whose fill holds theirs and that replace what is under them, give all its properties.
     function removeReplaced(anim) {
-      var pool = setValues(all), group = [], later = OBJECT_CREATE(null), gone = [], i, j, a, keys, covered, tl, ev, PlaybackEvent;
+      var pool = setValues(all), group = [], later = OBJECT_CREATE(null), gone = [], i, j, a, keys, covered;
       if (anim._target === null) return;
       for (i = 0; i < pool.length; i++) {
         a = pool[i];
@@ -443,13 +611,7 @@
         SET_DELETE(all, gone[i]);
         nativeSync(gone[i]);
       }
-      PlaybackEvent = EVENT_INTERFACES.AnimationPlaybackEvent;
-      for (i = gone.length - 1; i >= 0; i--) {
-        a = gone[i];
-        tl = a._timeline;
-        ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null });
-        EVENT_TARGET_DISPATCH(a, ev);
-      }
+      for (i = gone.length - 1; i >= 0; i--) firePlayback(gone[i], 'remove', gone[i].currentTime);
     }
     function finishedRelevance(anim) {
       if (anim._state !== 'finished') return;
@@ -458,10 +620,22 @@
     }
     // The body of play() and of the effect setter, which the constructor and Element.animate use (a page may replace the methods on the prototype).
     // A play waits for the next frame (pending): the time stands at its hold until then, and the start is the frame's time less it.
+    // It starts over from the side it runs from when its time is not between its beginning and its end.
     function playAnimation(anim) {
-      if (anim._state === 'running' && anim._pending === 0 && anim._hold === null) return;
+      var rate = rateOf(anim), seek = null, time;
+      if (anim._state === 'running' && anim._pending === 0 && anim._hold === null && anim._pendingRate === null) return;
+      time = anim.currentTime;
+      if (rate >= 0) {
+        if (time === null || time < 0 || time >= anim._total()) seek = 0;
+      } else if (time === null || time <= 0 || time > anim._total()) {
+        seek = anim._total();
+        if (seek === Infinity) throw new DOMException('The animation has no end to play back from', 'InvalidStateError');
+      }
       SET_ADD(all, anim);
-      if (anim._state === 'finished' || anim._state === 'idle') { anim._hold = 0; anim._finished = deferred(); PROMISE_THEN(anim._finished.promise, undefined, function () {}); }
+      if (anim._state === 'finished' || anim._state === 'idle') { anim._finished = deferred(); PROMISE_THEN(anim._finished.promise, undefined, function () {}); }
+      // One that turns while it runs stands at its time until the frame.
+      if (seek !== null) anim._hold = seek;
+      else if (anim._pendingRate !== null && anim._hold === null) anim._hold = time;
       if (anim._hold !== null) anim._start = null;
       if (anim._pending === 0) anim._ready = deferred();
       anim._pending = 1;
@@ -479,10 +653,18 @@
         if (anim._pending !== 0) readyAt(anim, timelineNow());
       });
     }
-    // The frame came: a play starts at its time less the hold, a pause holds the time it had then.
+    // The frame came: a play starts at its time less the hold, a pause holds the time it had then.  The time is read at the old rate,
+    // and a waiting rate is in force from it on.
     function readyAt(anim, now) {
-      if (anim._pending === 1 && anim._hold !== null) { anim._start = now - anim._hold; anim._hold = null; }
-      else if (anim._pending === 2) { if (anim._hold === null && anim._start !== null) anim._hold = now - anim._start; anim._start = null; }
+      var time = anim._hold !== null || anim._start === null ? anim._hold : timeAt(anim, now);
+      takeRate(anim);
+      if (anim._pending === 1 && time !== null) {
+        anim._start = startAt(anim, now, time);
+        anim._hold = anim._rate === 0 ? time : null;
+      } else if (anim._pending === 2) {
+        anim._hold = time;
+        anim._start = null;
+      }
       settlePending(anim);
       anim._arm();
       nativeSync(anim);
@@ -527,10 +709,10 @@
           if (k === 'offset' || k === 'easing' || k === 'composite' || f[k] === null || f[k] === undefined) continue;
           v = String(f[k]);
           if (/[{};]/.test(v)) continue;
-          text += (k === 'cssFloat' ? 'float' : k === 'cssOffset' ? 'offset' : k.charAt(0) === '-' ? k : dashOf(k)) + ':' + v + ';';
+          text += propertyName(k) + ':' + v + ';';
         }
         // A keyframe eases linearly unless it says otherwise (an @keyframes rule's would follow its animation's, ease).
-        text += 'animation-timing-function:' + (typeof f.easing === 'string' && validEasing(f.easing) ? f.easing : 'linear') + ';';
+        text += 'animation-timing-function:' + ((typeof f.easing === 'string' && easingOf(f.easing)) || 'linear') + ';';
         if (f.composite === 'add' || f.composite === 'accumulate' || f.composite === 'replace') text += 'animation-composition:' + f.composite + ';';
         text += '}';
       }
@@ -553,7 +735,8 @@
       t = anim._timing;
       d = t.duration === 'auto' ? 0 : +t.duration;
       native.scriptAnimation(target, anim._nid, nativeKeyframes(anim), d, +t.delay || 0, +t.iterations, NATIVE_DIRECTIONS[t.direction] || 0,
-        NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[anim._composite] || 0, anim.currentTime, anim._hold === null ? 1 : 2);
+        NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[anim._composite] || 0, anim.currentTime,
+        anim._hold === null && anim._rate !== 0 ? 1 : 2, anim._rate);
       anim._shownOn = target;
     }
     ownHandler(Animation.prototype, 'finish');
@@ -650,7 +833,7 @@
         var t = this.getTiming(), d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0, a = this._cssAnim, local = a ? a.currentTime : null, p = null, it = null, r;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations === Infinity ? -1 : t.iterations, t.direction, t.fill, local);
         if (p !== null) {
-          it = d > 0 ? (t.iterations === Infinity ? Math.floor(MATH_MAX(0, local - t.delay) / d) : Math.min(Math.floor(MATH_MAX(0, local - t.delay) / d), MATH_MAX(0, Math.ceil(t.iterations) - 1))) : 0;
+          it = timingIteration(t.delay, d, t.iterations, local);
           p = ease(t.easing, p);
         }
         r = copyTiming(t);
@@ -750,8 +933,12 @@
       if (cssSyncing) return;
       if (self._cssState === 'idle') return;
       if (self._cssState === 'finished' && self._cssKind !== 0) return;
-      if (!self._cssTarget || !NODE_IS_CONNECTED(self._cssTarget)) return;
       if (self._serial === 0 || typeof native.cssAnimationSync !== 'function') return;
+      // One of an element that left the document is cancelled, before the next frame tells of it.
+      if (!self._cssTarget || !NODE_IS_CONNECTED(self._cssTarget)) {
+        if (self._cssState !== 'finished') { cssAnimSettleCancel(self); self._serial = 0; }
+        return;
+      }
       cssSyncing = true;
       try {
         res = native.cssAnimationSync(self._cssTarget, self._serial, self._cssSyncRev, self._cssSyncTime);
@@ -977,6 +1164,7 @@
     function cssAnimCurrentTime(self) {
       var live;
       cssAnimToldRun();
+      if (self._cssTarget && !NODE_IS_CONNECTED(self._cssTarget)) cssAnimSyncIfNeeded(self);
       if (self._cssState === 'idle') return null;
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') {
         live = native.cssAnimationControl(self._cssTarget, self._serial, 0, 0);
@@ -1109,8 +1297,7 @@
       self._finished.resolve(self);
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('finish');
-          EVENT_TARGET_DISPATCH(self, ev);
+          firePlayback(self, 'finish', self.currentTime);
         }, 0);
       });
       cssAnimControlled(self, 'running', total);
@@ -1140,8 +1327,7 @@
       PROMISE_THEN(self._finished.promise, undefined, function () {});
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('cancel');
-          EVENT_TARGET_DISPATCH(self, ev);
+          firePlayback(self, 'cancel', null);
         }, 0);
       });
       cssAnimControlled(self, 'idle', before);
@@ -1186,8 +1372,7 @@
       self._finished.resolve(self);
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('finish');
-          EVENT_TARGET_DISPATCH(self, ev);
+          firePlayback(self, 'finish', self.currentTime);
         }, 0);
       });
     }
@@ -1211,8 +1396,7 @@
       PROMISE_THEN(self._finished.promise, undefined, function () {});
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('cancel');
-          EVENT_TARGET_DISPATCH(self, ev);
+          firePlayback(self, 'cancel', null);
         }, 0);
       });
     }
@@ -1392,7 +1576,7 @@
       return out;
     }
     def(g.Element.prototype, 'getAnimations', function getAnimations(options = undefined) {
-      var self = this, subtree, pool, out, vt, i, a;
+      var self = this, subtree, pool, out, i, a;
       if (!isElement(self)) throw new SAFE_TYPE_ERROR('Illegal invocation');
       subtree = options !== null && typeof options === 'object' && !!options.subtree;
       pool = setValues(all);
@@ -1401,10 +1585,6 @@
         a = pool[i];
         if (!isRelevant(a) || a._target === null) continue;
         if (subtree ? NODE_CONTAINS(self, a._target) : a._target === self && effectPseudo(a) === null) out[out.length] = a;
-      }
-      if (subtree && self === document.documentElement) {
-        vt = viewTransitionAnimations();
-        for (i = 0; i < vt.length; i++) out[out.length] = vt[i];
       }
       return out;
     });
@@ -1429,6 +1609,8 @@
     // The helpers of the animations' effect on the computed style (the effect itself is in interpolate.js).
     function camelOf(name) { return name.replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); }); }
     function dashOf(name) { return name.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
+    // The CSS property a keyframe's key names (a custom property's is the key).
+    function propertyName(key) { return key === 'cssFloat' ? 'float' : key === 'cssOffset' ? 'offset' : key.charAt(0) === '-' ? key : dashOf(key); }
     // The keyframes of an animation for a property: [{ offset, value (null for the neutral keyframe) }] in order.
     function propertyFrames(anim, camel) {
       var frames = anim._keyframes, list = [], i, n, offsets;
@@ -1512,10 +1694,15 @@
       if (m) return m[2] === 'jump-none' ? +m[1] >= 2 : +m[1] >= 1;
       return false;
     }
-    // The easing of a keyframe pair: linear and the keywords, steps(), and cubic-bezier().
+    // The computed text of an easing a script wrote (its own when validEasing knows it), or null when it is none.
+    function easingOf(text) {
+      return validEasing(text) ? text : native.easing(text);
+    }
+    // The easing of a keyframe pair: linear and the keywords, steps(), cubic-bezier() and linear().
     function ease(timing, x) {
       var m;
       if (timing === 'linear' || !timing) return x;
+      if (STRING_SLICE(timing, 0, 7) === 'linear(') return native.ease(timing, x);
       m = /^cubic-bezier\(\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*,\s*([-\d.e+]+)\s*\)$/.exec(timing);
       if (!m && timing === 'ease') m = [0, 0.25, 0.1, 0.25, 1];
       if (!m && timing === 'ease-in') m = [0, 0.42, 0, 1, 1];
@@ -1592,6 +1779,11 @@
       });
       native.viewTransitionStyle(target.kind, target.name, text.trim());
     }
+    // A script's animation made by its constructors, of a pseudo-element of the transition: it is shown as Element.animate's are.
+    function vtClaim(anim) {
+      var text = effectPseudo(anim), pseudo = text === null ? null : vtPseudoOf(text);
+      if (pseudo && anim._target === document.documentElement) hidden(anim, '_pseudo', pseudo);
+    }
     var plainAnimate = g.Element.prototype.animate;
     def(g.Element.prototype, 'animate', function animate(keyframes, options = undefined) {
       var anim = REFLECT_APPLY(plainAnimate, this, [keyframes, options]), pseudo = options && typeof options === 'object' ? vtPseudoOf(options.pseudoElement) : null;
@@ -1601,10 +1793,11 @@
       }
       return anim;
     });
-    ['play', 'pause', 'finish', 'cancel', '_finish'].forEach(function (name) {
+    ['play', 'pause', 'finish', 'cancel', 'reverse', '_finish'].forEach(function (name) {
       var original = Animation.prototype[name];
       def(Animation.prototype, name, function () {
         var r = REFLECT_APPLY(original, this, arguments);
+        if (this._pseudo === undefined && !this._cssTarget) vtClaim(this);
         if (this._pseudo) refreshPseudo(this);
         return r;
       });
@@ -1618,112 +1811,21 @@
       });
     })();
 
-    // How long the animations a script gave to the pseudo-elements of a view transition still run (the transition lasts until they end).
-    vtAnimationsHook = function vtAnimations() {
-      var longest = 0;
-      SET_FOR_EACH(all, function (x) {
-        var left;
-        if (!x._pseudo || (x._state !== 'running' && x._state !== 'paused')) return;
-        left = x._state === 'paused' ? Infinity : x._total() - x.currentTime;
-        if (left > longest) longest = left;
-      });
-      return longest;
-    };
-
-    // The UA's CSS animations of a view transition's pseudo-elements, as document.getAnimations() lists them: one per animation name the
-    // pseudo-element's computed style has.  Their time is the transition's (a script setting it moves them all).
-    var vtTime = 0, vtMade = new Map();
-    // The i-th of a comma list of times ("3s, 300ms") in milliseconds (the list repeats), or a keyword as it is.
-    function vtTimeAt(list, i) {
-      var parts = String(list === undefined ? '' : list).split(','), t = parts[i % parts.length].trim(), m = /^(-?[0-9.e+-]+)(m?s)$/.exec(t);
-      return m ? (m[2] === 's' ? parseFloat(m[1]) * 1000 : parseFloat(m[1])) : (t === '' ? 0 : t);
-    }
-    class ViewTransitionAnimation extends EventTarget {
-      constructor(key, pseudo, name, style) {
-        if (key !== ANIM) throw new TypeError('Illegal constructor');
-        super();
-        hidden(this, '_pseudo', pseudo);
-        hidden(this, '_style', style);
-        hidden(this, '_index', 0);
-        hidden(this, '_time', undefined);
-        hidden(this, '_vtName', name);
-        this.id = '';
-        this.onfinish = null;
-        this.oncancel = null;
-        hidden(this, '_ready', PROMISE_RESOLVE(this));
-        hidden(this, '_finished', new SAFE_PROMISE(function () {}));
+    // Whether an animation of a pseudo-element of the view transition has not finished, the CSS animations (the user agent's and the
+    // page's) and the ones a script gave: the transition lasts until none is left (a paused one has not finished, nor an infinite one).
+    vtUnfinishedHook = function vtUnfinished() {
+      var listed = cssAnimationsList(document.documentElement, true), pool = setValues(all), i, a;
+      for (i = 0; i < listed.length; i++) {
+        a = listed[i];
+        if (a._cssPseudo !== null && STRING_INDEX_OF(a._cssPseudo, '::view-transition') === 0 && a.playState !== 'finished' && a.playState !== 'idle')
+          return true;
       }
-      get animationName() { return this._vtName; }
-      get effect() {
-        var a = this, style = this._style;
-        return {
-          target: document.documentElement, pseudoElement: this._pseudo,
-          getTiming: function () { return { delay: vtTimeAt(style.animationDelay, a._index), endDelay: 0, fill: 'both', iterations: 1, duration: vtTimeAt(style.animationDuration, a._index), direction: 'normal', easing: style.animationTimingFunction }; },
-          getComputedTiming: function () { return { progress: 0, currentIteration: 0 }; },
-          getKeyframes: function () { return []; }
-        };
+      for (i = 0; i < pool.length; i++) {
+        a = pool[i];
+        if (!a._pseudo || (a._state !== 'running' && a._state !== 'paused')) continue;
+        if (a._state === 'paused' || a._rate === 0 || (endOf(a) - a.currentTime) / a._rate > 0) return true;
       }
-      // Each pseudo-element's animations have a time of their own once a script sets it (the others stay at the transition's).
-      get currentTime() { return this._time === undefined ? vtTime : this._time; }
-      set currentTime(v) {
-        var m = /^::view-transition-(group|image-pair|old|new)\((.*)\)$/.exec(this._pseudo);
-        this._time = +v;
-        if (m) native.viewTransitionTime(this._time, VT_KINDS[m[1]], m[2]);
-        else { vtTime = +v; native.viewTransitionTime(vtTime); }
-      }
-      get playState() { return this._paused === true || (this._paused === undefined && this._style.animationPlayState === 'paused') ? 'paused' : 'running'; }
-      get pending() { return false; }
-      get replaceState() { return 'active'; }
-      get ready() { return this._ready; }
-      get finished() { return this._finished; }
-      get timeline() { return documentTimeline(document); }
-      get startTime() { return 0; }
-      play() { this._paused = false; }
-      pause() { this._paused = true; }
-      finish() {}
-      cancel() {}
-      reverse() {}
-      updatePlaybackRate() {}
-      persist() {}
-      commitStyles() {}
-    }
-    OBJECT_SET_PROTOTYPE_OF(ViewTransitionAnimation.prototype, CSSAnimation.prototype);
-    tag(ViewTransitionAnimation, 'CSSAnimation');
-    function viewTransitionAnimations() {
-      var text, out = [], keys = new Set();
-      if (typeof native.viewTransitionNames !== 'function') return out;
-      text = native.viewTransitionNames();
-      if (!text) { vtMade.clear(); vtTime = 0; return out; }
-      text.split('\n').forEach(function (line) {
-        var sp = line.lastIndexOf(' '), name;
-        if (!line || sp < 0) return;
-        name = line.slice(0, sp);
-        ['group', 'image-pair', 'old', 'new'].forEach(function (kind) {
-          var pseudo = '::view-transition-' + kind + '(' + name + ')', cs = REFLECT_APPLY(nativeGetComputedStyle, g, [document.documentElement, pseudo]), names = cs.animationName;
-          if (!names || names === 'none') return;
-          names.split(',').forEach(function (n, i) {
-            var key = pseudo + '#' + i + n.trim(), made = vtMade.get(key);
-            if (!made) { made = new ViewTransitionAnimation(ANIM, pseudo, n.trim(), cs); made._index = i; vtMade.set(key, made); }
-            keys.add(key);
-            out.push(made);
-          });
-        });
-      });
-      return out;
-    }
-    (function () {
-      var original = g.Document.prototype.getAnimations;
-      def(g.Document.prototype, 'getAnimations', function getAnimations() {
-        var out = REFLECT_APPLY(original, this, arguments), vt = viewTransitionAnimations(), i;
-        for (i = 0; i < vt.length; i++) out[out.length] = vt[i];
-        return out;
-      });
-    })();
-    // Whether a script paused one of the UA animations of the view transition (the transition then does not end).
-    vtPausedHook = function vtPaused() {
-      var paused = false;
-      vtMade.forEach(function (x) { if (x._paused === true) paused = true; });
-      return paused;
+      return false;
     };
     // ---- The computed values of animated properties: CSS transitions, CSS animations and script animations (Element.animate) give a
     // property its value at the time getComputedStyle reads it.  A value is read from its computed text into a typed value, blended
@@ -2122,13 +2224,16 @@
     // The progress an animation's timing gives: the iteration's progress (before the easing) and whether the effect is in force.
     function timingProgress(delay, duration, iterations, direction, fill, elapsed) {
       var local = elapsed - delay, iteration, p, current, forwards;
-      if (!(duration > 0)) return null;
       if (local < 0) {
         if (fill !== 'backwards' && fill !== 'both') return null;
         local = 0;
       }
-      iteration = local / duration;
-      if (iterations >= 0 && iteration >= iterations) {
+      // One of no duration is past its end from its start; endless, it is at the end of an iteration that goes forwards.
+      if (!(duration > 0)) {
+        if (elapsed >= delay && !(iterations >= 0 && iterations < Infinity)) return fill !== 'forwards' && fill !== 'both' ? null : direction === 'reverse' || direction === 'alternate-reverse' ? 0 : 1;
+        iteration = elapsed >= delay ? iterations : 0;
+      } else iteration = local / duration;
+      if (iterations >= 0 && iteration >= iterations && elapsed >= delay) {
         if (fill !== 'forwards' && fill !== 'both') return null;
         iteration = iterations;
       }
@@ -2243,11 +2348,9 @@
       p = ease(t.easing, p);
       return framesValue(el, prop, frames, p, underlying, function (x) { return x; }, anim._composite || 'replace');
     }
-    // Whether an @supports condition holds.  CSS.supports is set up after the prelude runs, so it is taken at the first use.
-    var cssSupports = null;
+    // Whether an @supports condition holds, as CSS.supports says it, which a page cannot replace.
     function conditionSupported(text) {
-      if (!cssSupports && g.CSS) cssSupports = g.CSS.supports;
-      return !cssSupports || cssSupports(text);
+      return native.cssSupports(text);
     }
     // The keyframes of an @keyframes rule for one property: [{offset, value, easing, composite}], and the rule's other properties' names.
     var keyframesCache = new Map();
@@ -2467,14 +2570,26 @@
       native.numberExact(1);
       try { return cs.getPropertyValue(prop); } finally { native.numberExact(0); }
     }
+    function scriptAnimated(el) {
+      var found = false;
+      SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null) found = true; });
+      return found;
+    }
     function animatedValue(el, prop, unused, cs) {
-      var st = stateOf(el), value, list = [], v, a, base, shown = null, moved = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false, engine = false;
+      var display = TYPE_OF[prop] === 'tracks' ? cs.getPropertyValue('display') : '', st, value, list = [], v, a, base, shown = null, moved = null, named, held, unshown = false, engine = false;
+      // A grid container's tracks are the ones the layout gave them, which has the animations and the transitions in it.
+      if (display === 'grid' || display === 'inline-grid') return cs.getPropertyValue(prop);
+      st = stateOf(el);
+      named = cs.getPropertyValue('animation-name') !== 'none';
       // The page's styles show the script's animations too: the value under the animations is read without them.
       if (!named && SET_SIZE(all) !== 0) SET_FOR_EACH(all, function (x) { if (x._shownOn === el) named = true; });
       // The value without the animation that the style engine gives the filters and the grid tracks at the start of the page's time.
       if (named) {
         if (ENGINE_ANIMATED[prop] === 1) shown = cs.getPropertyValue(prop);
         if (ENGINE_TRANSITIONED[prop] === 1) moved = cs.getPropertyValue(prop);
+        // The grid tracks have the engine's transitions too, but the engine does not compose a script's animations of them: its
+        // value is taken only where no script animation is of the element.
+        if (TYPE_OF[prop] === 'tracks' && !scriptAnimated(el)) moved = cs.getPropertyValue(prop);
         // An element whose display without the animations is none runs no CSS animation (the style engine gives it none either).
         unshown = cs.getPropertyValue('display') === 'none';
         native.animationOff(1);
@@ -2485,8 +2600,9 @@
       } else {
         base = baseValue(cs, prop);
       }
-      // The engine runs the transitions of the colors itself (the page tells none of their changes, and its value has them).
-      value = transitionValue(el, prop, base, st, cs);
+      // The engine runs the transitions of the colors itself (the page tells none of their changes, and its value has them), and
+      // every transition of the grid tracks.
+      value = TYPE_OF[prop] === 'tracks' ? base : transitionValue(el, prop, base, st, cs);
       // An !important declaration of the property comes after the animations in the cascade: they leave it (their clocks still run).
       held = (named || SET_SIZE(all) !== 0) && native.animationHeld(cs, prop);
       v = unshown ? null : shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);
@@ -2504,27 +2620,26 @@
       }
       return shownText(prop, value);
     }
+    // computedStyleMap reads the values the page's scripts animate with it, over the computed ones.
+    native.keepAnimatedValue(animatedValue, ANIMATED_KEY);
     // ---- registered custom properties (CSS.registerProperty): the engine keeps the registrations; the names are noted to refuse a second one.
     var registered = {};
     function domError(message, name) { return new DOMException(message, name); }
-    if (!g.CSS) def(g, 'CSS', {});
-    if (g.CSS && !g.CSS.registerProperty) {
-      def(g.CSS, 'registerProperty', function registerProperty(descriptor) {
-        var name, syntax, inherits, initial;
-        if (descriptor === null || typeof descriptor !== 'object') throw new TypeError('registerProperty needs a descriptor');
-        if (descriptor.inherits === undefined) throw new TypeError('inherits is required');
-        inherits = !!descriptor.inherits;
-        initial = descriptor.initialValue === undefined ? null : String(descriptor.initialValue);
-        if (descriptor.name === undefined) throw new TypeError('name is required');
-        name = String(descriptor.name);
-        syntax = descriptor.syntax === undefined ? '*' : String(descriptor.syntax);
-        if (name.length < 3 || name.charAt(0) !== '-' || name.charAt(1) !== '-') throw domError('The property name must start with --', 'SyntaxError');
-        if (OBJECT_HAS_OWN(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
-        if (typeof native.registerProperty === 'function' && !native.registerProperty(name, syntax, inherits, initial === null ? undefined : initial))
-          throw domError('The property registration is not valid', 'SyntaxError');
-        registered[name] = true;
-      });
-    }
+    native.keepCss('registerProperty', function registerProperty(descriptor) {
+      var name, syntax, inherits, initial;
+      if (descriptor === null || typeof descriptor !== 'object') throw new TypeError('registerProperty needs a descriptor');
+      if (descriptor.inherits === undefined) throw new TypeError('inherits is required');
+      inherits = !!descriptor.inherits;
+      initial = descriptor.initialValue === undefined ? null : String(descriptor.initialValue);
+      if (descriptor.name === undefined) throw new TypeError('name is required');
+      name = String(descriptor.name);
+      syntax = descriptor.syntax === undefined ? '*' : String(descriptor.syntax);
+      if (name.length < 3 || name.charAt(0) !== '-' || name.charAt(1) !== '-') throw domError('The property name must start with --', 'SyntaxError');
+      if (OBJECT_HAS_OWN(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
+      if (typeof native.registerProperty === 'function' && !native.registerProperty(name, syntax, inherits, initial === null ? undefined : initial))
+        throw domError('The property registration is not valid', 'SyntaxError');
+      registered[name] = true;
+    });
     var nativeGetComputedStyle = g.getComputedStyle;
     if (typeof nativeGetComputedStyle === 'function') {
       def(g, 'getComputedStyle', function getComputedStyle(element) {

@@ -36,9 +36,10 @@ struct kl_text_touch;
  * pointer, and a finger goes by libkeiland's gestures: a tap to the widget
  * it touched (else to the text view there), a drag to the scroll or text
  * view it touched (a widget such as a list's row inside a scroll does not
- * take a drag; the scroll does).  In a text view one finger's drag selects
- * and two fingers' drag scrolls (kl_text_touch).  Input that meets no
- * part is kept for the application (kl_ui_take; a drag's distance from
+ * take a drag; the scroll does).  In a text view one finger's drag scrolls
+ * too; a long press selects a word and goes on to drag its end, and the
+ * handles at a selection's ends move them (kl_text_touch).  Input that meets
+ * no part is kept for the application (kl_ui_take; a drag's distance from
  * kl_ui_drag_offset).  Each input call returns 1 when the window must
  * draw again.
  *

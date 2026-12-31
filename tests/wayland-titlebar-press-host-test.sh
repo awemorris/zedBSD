@@ -27,6 +27,7 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     tests/wayland-titlebar-press-host-test.c \
     userland/desktop/wayland/shell.c \
     userland/desktop/wayland/display.c \
+    userland/desktop/wayland/edge.c \
     userland/desktop/wayland/seat.c \
     userland/desktop/wayland/input-method.c \
     userland/desktop/wayland/text-input.c \
@@ -34,5 +35,6 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     userland/desktop/wayland/secret-log.c \
     userland/desktop/wayland/field-text.c \
     userland/desktop/wayland/super-tap.c \
+    userland/desktop/wayland/typed-character.c \
     -lm -o "$WORK/titlebar-press"
 timeout 120 "$WORK/titlebar-press"

@@ -34,8 +34,8 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=addres
 INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
 
 # shellcheck disable=SC2086
-"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-loopback-host-test.c" "$A/loopback.c" "$A/https.c" "$A/protocol.c" \
-	"$ROOT/userland/base/libpasskey/crypto-openssl.c" -o "$RUN/accountd-loopback-host-test" -lssl -lcrypto
+"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-loopback-host-test.c" "$A/loopback.c" "$A/https.c" "$ROOT/userland/desktop/libonline/tls.c" "$ROOT/userland/desktop/libonline/http.c" "$A/protocol.c" \
+	"$ROOT/userland/base/libpasskey/crypto-openssl.c" -o "$RUN/accountd-loopback-host-test" -lssl -lcrypto -pthread
 
 if ! timeout 120 "$RUN/accountd-loopback-host-test"; then
 	echo "accountd-loopback: FAIL (1)"

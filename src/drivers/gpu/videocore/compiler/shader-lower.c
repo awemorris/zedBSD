@@ -202,6 +202,12 @@ preload_inputs(
 
 		/* The interpolated term's scratch registers have no later reader. */
 		bcm2711_shader_release_scratch(compiler);
+
+		/* A varying no instruction reads leaves the FIFO drained and gives its register back at once. */
+		if (compiler->input_last_value[index] == BCM2711_SHADER_ABSENT) {
+			bcm2711_shader_release(compiler, destination);
+			compiler->input_registers[index] = BCM2711_SHADER_ABSENT;
+		}
 	}
 
 	/* All source input aliases now name stable, once-only hardware results. */
@@ -310,14 +316,19 @@ lower_instruction(
 	if (instruction->op == DRV_GPU_IR_LOAD_INPUT && instruction->location >= 16)
 		return bcm2711_shader_fail(compiler, ENOTSUP, "built-in input with no V3D 4.2 lowering");
 
-	/* Repeated input loads alias the same pinned register and never reread the VPM or varying FIFO. */
+	/* Repeated input loads alias the same preloaded register; a fragment varying's last reader releases it. */
 	if (instruction->op == DRV_GPU_IR_LOAD_INPUT) {
 		for (index = 0; index < compiler->binary->input_count; index++) {
 			component = &compiler->binary->inputs[index];
 			if (component->location == instruction->location && component->component == instruction->component) {
+				if (compiler->input_registers[index] == BCM2711_SHADER_ABSENT)
+					return EINVAL;
 				scalar->number = compiler->input_registers[index];
 				scalar->register_live = 1;
 				scalar->pinned = 1;
+				if (compiler->binary->stage == BCM2711_SHADER_FRAGMENT &&
+				    instruction->dst == compiler->input_last_value[index])
+					scalar->pinned = 0;
 				return 0;
 			}
 		}

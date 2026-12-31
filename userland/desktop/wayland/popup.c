@@ -468,6 +468,51 @@ kwl_popup_origin(
 }
 
 /*
+ * Gives where a popup's image lies from the body of the window its chain
+ * hangs from, whether the window is shown or not; the window, or NULL for a
+ * popup without one.
+ */
+struct kwl_object *
+kwl_popup_offset(
+	struct kwl_object *surface,
+	int32_t *x,
+	int32_t *y)
+{
+	struct kwl_object *popup;
+	struct kwl_object *link;
+	unsigned depth;
+	int32_t parent_x;
+	int32_t parent_y;
+	int32_t own_x;
+	int32_t own_y;
+
+	/* Up the chain, each popup at its parent's window geometry plus its own place, less its own geometry. */
+	*x = 0;
+	*y = 0;
+	link = surface;
+	popup = popup_of(surface);
+	for (depth = 0U; popup != NULL && depth < POPUP_DEPTH; depth++) {
+		if (popup->popup_parent == NULL)
+			return NULL;
+
+		/* Its place on its parent's window geometry. */
+		geometry_offset(popup->popup_parent, &parent_x, &parent_y);
+		geometry_offset(link, &own_x, &own_y);
+		*x = *x + parent_x + popup->popup_x - own_x;
+		*y = *y + parent_y + popup->popup_y - own_y;
+		link = popup->popup_parent;
+		popup = popup_of(link);
+	}
+
+	/* A chain too deep has no window. */
+	if (popup != NULL)
+		return NULL;
+
+	/* Succeeded: the toplevel. */
+	return link;
+}
+
+/*
  * Finds the toplevel a popup's chain hangs from (its window, ws113-p007);
  * NULL for a popup without one.
  */

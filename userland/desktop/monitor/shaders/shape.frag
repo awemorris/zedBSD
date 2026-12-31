@@ -1,5 +1,5 @@
 // zedBSD System Monitor: the shapes -- a solid fill, a plate (a rounded rectangle with its edge and its lit top),
-// a line, a vertical gradient, the area under a graph and a disc (plan/ws134/design.md sections 2.4 and 4.2).
+// a line, a vertical gradient, the area under a graph and a disc.
 // The result is premultiplied: each shape works out its straight colour and alpha, and the colour is multiplied by
 // the alpha last, so the pixels are the same as straight-alpha blending gave.
 // Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib

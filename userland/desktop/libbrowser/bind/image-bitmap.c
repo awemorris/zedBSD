@@ -17,7 +17,7 @@
  * - bitmapIsSource(value): whether the value is an <img>, <video> or
  *   <canvas> element, an OffscreenCanvas or an ImageBitmap.
  * - bitmapMake(source, bytes, width, height, cropped, sx, sy, sw, sh,
- *   outWidth, outHeight, quality, flip): the ImageBitmap of a picture.  The
+ *   outWidth, outHeight, quality, flip, straight): the ImageBitmap of a picture.  The
  *   picture is the source's (an element, an OffscreenCanvas or an
  *   ImageBitmap) when bytes is undefined; else the bytes are RGBA pixels of
  *   width by height (an ImageData), or, when width is 0, an image file (a
@@ -27,7 +27,9 @@
  *   for, 0 for one not asked (the other side then keeps the ratio; a vector
  *   picture with no natural size needs both asked).
  *   quality is 0 (pixelated) to 3 (high), and flip turns the picture upside
- *   down.  A picture that cannot be had throws InvalidStateError.
+ *   down.  straight says premultiplyAlpha was 'none': the colour of a
+ *   transparent pixel is then kept (at the source's size; a resized one is
+ *   drawn).  A picture that cannot be had throws InvalidStateError.
  *
  * An ImageBitmap's pixels are held, not copied, when the whole picture is
  * taken at its size: whoever draws into the source again takes new pixels
@@ -45,7 +47,7 @@
 #include <string.h>
 
 /* The arguments of the bitmapMake native. */
-#define IMAGE_BITMAP_MAKE_ARGUMENTS 13U
+#define IMAGE_BITMAP_MAKE_ARGUMENTS 14U
 
 /* A picture bitmapMake takes its ImageBitmap from, of width by height; pixels NULL is a transparent one. */
 struct image_bitmap_source {
@@ -70,6 +72,7 @@ struct image_bitmap_shape {
 	double out_height;
 	int quality;
 	int flip;
+	int straight;
 };
 
 #if VM_HEAP_NEW
@@ -94,9 +97,10 @@ static int image_bitmap_close_method(struct vm_realm *realm, vm_value this_value
 static int image_bitmap_native_is_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_bitmap_native_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_bitmap_read_shape(struct vm_realm *realm, const vm_value *args, unsigned count, struct image_bitmap_shape *shape);
-static int image_bitmap_read_source(struct vm_realm *realm, const vm_value *args, unsigned count, struct image_bitmap_source *source);
-static int image_bitmap_read_bytes(struct vm_realm *realm, const vm_value *args, unsigned count, struct image_bitmap_source *source);
-static int image_bitmap_from_rgba(struct bind_canvas_reclaim *record, const unsigned char *rgba, int width, int height, struct img_bitmap *bitmap);
+static int image_bitmap_read_source(struct vm_realm *realm, const vm_value *args, unsigned count, int straight, struct image_bitmap_source *source);
+static int image_bitmap_read_bytes(struct vm_realm *realm, const vm_value *args, unsigned count, int straight, struct image_bitmap_source *source);
+static int image_bitmap_from_rgba(struct bind_canvas_reclaim *record, const unsigned char *rgba, int width, int height, int straight, struct img_bitmap *bitmap);
+static int image_bitmap_copy_straight(struct bind_canvas_reclaim *record, const struct img_bitmap *source, const struct image_bitmap_shape *shape, int width, int height, struct img_bitmap *made);
 static int image_bitmap_render(struct vm_realm *realm, const struct image_bitmap_source *source, const struct image_bitmap_shape *shape, struct img_bitmap *made);
 static int image_bitmap_share(struct bind_canvas_reclaim *record, const struct img_bitmap *source, struct img_bitmap *copy);
 static int image_bitmap_draw(struct bind_canvas_reclaim *record, const struct img_bitmap *source, const struct image_bitmap_shape *shape, int width, int height, struct img_bitmap *made);
@@ -204,6 +208,7 @@ bind_image_bitmap_make(
 	image->told = 0;
 	image_bitmap_hold(realm->heap, image, taken);
 	image->origin_clean = origin_clean;
+	image->straight = 0;
 	image->detached = 0;
 
 	/* Its object. */
@@ -230,6 +235,7 @@ bind_image_bitmap_clone(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_image_bitmap *made;
 	struct img_bitmap copy;
 	int status;
 
@@ -241,6 +247,8 @@ bind_image_bitmap_clone(
 	status = bind_image_bitmap_make(realm, &copy, image->origin_clean, result);
 	if (status != 0)
 		return status;
+	made = bind_image_bitmap_of(*result);
+	made->straight = image->straight;
 
 	/* Succeeded: the copy. */
 	return 0;
@@ -529,6 +537,7 @@ image_bitmap_native_make(
 {
 	struct image_bitmap_shape shape;
 	struct image_bitmap_source source;
+	struct bind_image_bitmap *image;
 	struct img_bitmap made;
 	int status;
 
@@ -543,7 +552,7 @@ image_bitmap_native_make(
 	/* The picture. */
 	memset(&source, 0, sizeof(source));
 	source.origin_clean = 1;
-	status = image_bitmap_read_source(realm, args, count, &source);
+	status = image_bitmap_read_source(realm, args, count, shape.straight, &source);
 	if (status != 0)
 		return status;
 
@@ -563,6 +572,8 @@ image_bitmap_native_make(
 	status = bind_image_bitmap_make(realm, &made, source.origin_clean, result);
 	if (status != 0)
 		return status;
+	image = bind_image_bitmap_of(*result);
+	image->straight = shape.straight;
 	return 0;
 }
 
@@ -593,6 +604,7 @@ image_bitmap_read_shape(
 	shape->out_height = numbers[5];
 	shape->quality = (int)numbers[6];
 	shape->flip = vm_to_boolean(js_argument(args, count, 12));
+	shape->straight = vm_to_boolean(js_argument(args, count, 13));
 
 	/* Succeeded: they are read. */
 	return 0;
@@ -607,6 +619,7 @@ image_bitmap_read_source(
 	struct vm_realm *realm,
 	const vm_value *args,
 	unsigned count,
+	int straight,
 	struct image_bitmap_source *source)
 {
 	struct bind_image_bitmap *image;
@@ -616,7 +629,7 @@ image_bitmap_read_source(
 
 	/* Pixels or an image file. */
 	if (js_argument(args, count, 1) != VM_VALUE_UNDEFINED) {
-		status = image_bitmap_read_bytes(realm, args, count, source);
+		status = image_bitmap_read_bytes(realm, args, count, straight, source);
 		if (status != 0)
 			return status;
 		return 0;
@@ -658,6 +671,7 @@ image_bitmap_read_bytes(
 	struct vm_realm *realm,
 	const vm_value *args,
 	unsigned count,
+	int straight,
 	struct image_bitmap_source *source)
 {
 	struct bind_window *window;
@@ -699,7 +713,7 @@ image_bitmap_read_bytes(
 			return status;
 		}
 		window = bind_window_of(realm);
-		status = image_bitmap_from_rgba(window->host.canvas_reclaim, bytes, (int)width, (int)height, &source->own);
+		status = image_bitmap_from_rgba(window->host.canvas_reclaim, bytes, (int)width, (int)height, straight, &source->own);
 		if (status == ENOMEM)
 			return status;
 		if (status != 0) {
@@ -715,13 +729,14 @@ image_bitmap_read_bytes(
 	return 0;
 }
 
-/* Makes a bitmap of RGBA bytes of straight alpha, a transparent pixel being transparent black.  Returns 0, EINVAL or ENOMEM. */
+/* Makes a bitmap of RGBA bytes of straight alpha, a transparent pixel being transparent black unless straight keeps its colour.  Returns 0, EINVAL or ENOMEM. */
 static int
 image_bitmap_from_rgba(
 	struct bind_canvas_reclaim *record,
 	const unsigned char *rgba,
 	int width,
 	int height,
+	int straight,
 	struct img_bitmap *bitmap)
 {
 	const unsigned char *in;
@@ -746,7 +761,7 @@ image_bitmap_from_rgba(
 	for (index = 0; index < count; index++) {
 		in = rgba + index * 4U;
 		alpha = in[3];
-		if (alpha != 0U)
+		if (alpha != 0U || straight)
 			bitmap->pixels[index] = (alpha << 24) | ((uint32_t)in[0] << 16) | ((uint32_t)in[1] << 8) | (uint32_t)in[2];
 	}
 
@@ -771,6 +786,7 @@ image_bitmap_render(
 	double width;
 	double height;
 	int whole;
+	int filled;
 	int status;
 
 	/* The rectangle: the whole picture, or the one given with its sides made positive. */
@@ -819,10 +835,19 @@ image_bitmap_render(
 	/* Where the pixels below are collected for when they cannot be had. */
 	window = bind_window_of(realm);
 
-	/* The whole picture as it is, at its size: its pixels held once more. */
+	/* The whole picture as it is, at its size: its pixels held once more (a bitmaprenderer's may not fill its canvas, and is drawn). */
 	whole = asked.sx == 0.0 && asked.sy == 0.0 && asked.sw == (double)source->width && asked.sh == (double)source->height;
-	if (source->pixels != NULL && whole && width == asked.sw && height == asked.sh && !asked.flip) {
+	filled = source->pixels != NULL && source->pixels->width == source->width && source->pixels->height == source->height;
+	if (filled && whole && width == asked.sw && height == asked.sh && !asked.flip) {
 		status = image_bitmap_share(window->host.canvas_reclaim, source->pixels, made);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
+	/* A straight picture at its rectangle's size is copied, so that the colour of a transparent pixel stays. */
+	if (asked.straight && source->pixels != NULL && filled && width == asked.sw && height == asked.sh) {
+		status = image_bitmap_copy_straight(window->host.canvas_reclaim, source->pixels, &asked, (int)width, (int)height, made);
 		if (status != 0)
 			return status;
 		return 0;
@@ -876,6 +901,60 @@ image_bitmap_share(
 	memcpy(copy->pixels, source->pixels, count * sizeof(uint32_t));
 
 	/* Succeeded: a picture of its own. */
+	return 0;
+}
+
+/*
+ * Copies the rectangle of a source into a new picture of its size, upside
+ * down when flip asks; what lies outside the source is transparent black.
+ * Returns 0 or ENOMEM.
+ */
+static int
+image_bitmap_copy_straight(
+	struct bind_canvas_reclaim *record,
+	const struct img_bitmap *source,
+	const struct image_bitmap_shape *shape,
+	int width,
+	int height,
+	struct img_bitmap *made)
+{
+	int64_t left;
+	int64_t top;
+	int64_t line;
+	int64_t column;
+	int64_t from;
+	int64_t across;
+	int status;
+	int retry;
+
+	/* The picture, cleared. */
+	status = img_bitmap_create(made, width, height);
+	retry = bind_reclaim_retry(record, status);
+	if (retry) {
+		status = img_bitmap_create(made, width, height);
+		bind_reclaim_retried(record, status);
+	}
+	if (status != 0)
+		return status;
+
+	/* Each pixel of the rectangle that the source has. */
+	left = (int64_t)shape->sx;
+	top = (int64_t)shape->sy;
+	for (line = 0; line < height; line++) {
+		from = top + line;
+		if (shape->flip)
+			from = top + height - 1 - line;
+		if (from < 0 || from >= source->height)
+			continue;
+		for (column = 0; column < width; column++) {
+			across = left + column;
+			if (across < 0 || across >= source->width)
+				continue;
+			made->pixels[line * width + column] = source->pixels[from * source->width + across];
+		}
+	}
+
+	/* Succeeded: the picture is the caller's. */
 	return 0;
 }
 

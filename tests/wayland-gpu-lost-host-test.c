@@ -246,6 +246,13 @@ kwl_screenshot_close(
 }
 
 void
+kwl_record_gpu_gone(
+	struct kwl_server *server_given)
+{
+	(void)server_given;
+}
+
+void
 kwl_retire_flush(
 	struct kwl_server *server_given)
 {

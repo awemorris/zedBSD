@@ -209,6 +209,34 @@ canvas_layer_begin(
 	return 0;
 }
 
+/*
+ * Records a picture laid with its top left at (left, top) by a kind (the
+ * surface keeps a record).  Returns 0, or ENOMEM when the record cannot take
+ * it, which is drawn into pixels then, for the caller to lay the picture on.
+ */
+int
+canvas_emit_picture(
+	struct canvas_surface *surface,
+	int kind,
+	const struct img_bitmap *picture,
+	int left,
+	int top)
+{
+	int error;
+
+	/* Into the record, or (out of memory) the record into pixels. */
+	error = canvas_log_picture(surface->log, kind, picture, left, top);
+	if (error != 0) {
+		(void)canvas_settle(surface);
+		return ENOMEM;
+	}
+	wb_stats_add(WB_STAT_CANVAS_QUADS_COUNT, 1);
+	canvas_emit_full(surface);
+
+	/* Succeeded: the record holds the picture. */
+	return 0;
+}
+
 /* Ends a drawing canvas_layer_begin started: the picture drawn apart is recorded. */
 void
 canvas_layer_end(
@@ -223,15 +251,9 @@ canvas_layer_end(
 	surface->out = layer->saved;
 
 	/* The picture into the record, or (out of memory) over the pixels the record is drawn into. */
-	error = canvas_log_picture(surface->log, &layer->picture, layer->left, layer->top);
-	if (error == 0) {
-		wb_stats_add(WB_STAT_CANVAS_QUADS_COUNT, 1);
-		canvas_emit_full(surface);
-	} else {
-		error = canvas_settle(surface);
-		if (error == 0)
-			canvas_layer_paint(surface, layer);
-	}
+	error = canvas_emit_picture(surface, CANVAS_RUN_OVER, &layer->picture, layer->left, layer->top);
+	if (error != 0 && surface->log == NULL)
+		canvas_layer_paint(surface, layer);
 
 	/* The record holds the picture itself. */
 	img_bitmap_release(&layer->picture);

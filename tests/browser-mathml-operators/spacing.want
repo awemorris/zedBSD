@@ -1,0 +1,51 @@
+TT infix | math 0 40 40 0
+TT prefix | math 0 0 0
+TT postfix | math 0 40 40
+TT alone | math 40 40
+TT alone in a row | math 0 40 40 0 | mrow 0 0
+TT two | math 0 40 40
+TT postfix ! | math 0 0 0
+TT unknown | math 0 50 50 0
+TT unknown first | math 50 50 0
+TT empty | math 0 50 50 0
+TT comment | math 0 40 40 0
+TT element in it | math 0 50 50 0
+TT bars | math 0 0 0 0
+TT bar | math 0 50 50 0
+TT minus | math 0 40 40 0
+TT hyphen | math 0 40 40 0
+TT hyphen first | math 0 0 0
+TT comma | math 0 0 30 0
+TT times | math 0 0 0 0
+TT apply | math 0 0 0 0
+TT form="prefix" | math 0 0 0 0
+TT form="PREFIX" | math 0 0 0 0
+TT form="x" | math 0 40 40 0
+TT lspace="50px" rspace="20px" | math 0 50 20 0
+TT lspace="0.1em" rspace="0" | math 0 18 0 0
+TT lspace="50%" rspace="200%" | math 0 20 80 0
+TT lspace="-20px" rspace="-5px" | math 0 0 0 0
+TT lspace="abc" rspace="5" | math 0 40 40 0
+TT lspace="0em" rspace="0em" | math 0 0 0 0
+TT in scripts | math 0 0 0 0 | mrow 0 28 28 0
+TT minus in a script | math 0 0 0 0 | mrow 0 0 0
+TT a script on = | math 0 50 50 0
+TT a script on = twice | math 0 50 50 0 | mrow 0 0
+TT a script that is one | math 0 0 0 0
+TT a denominator | math 0 0 0 0
+TT in mrow | math 0 40 40 0 | mrow 0 0
+TT in mstyle | math 0 40 40 0 | mstyle 0 0
+TT in mpadded | math 0 40 40 0 | mpadded 0 0
+TT in mphantom | math 0 40 40 0 | mphantom 0 0
+TT in merror | math 0 40 40 0 | merror 1 1
+TT in two rows | math 0 40 40 0 | mrow 0 0 | mrow 0 0
+TT with a space | math 0 40 40 0 | mrow 0 0 0
+TT with text | math 0 40 40 0 | mrow 0 0 0
+TT with a number | math 0 0 0 0 | mrow 0 40 40
+TT a sign in a row | math 0 0 0 0 | mrow 0 0 0
+TT at the end | math 0 40 40 | mrow 0 0
+TT a bad script | math 0 40 40 0
+TT margins | math 0 45 45 0
+TT block | math 206 40 40 206
+TT a larger operator | math 0 80 80 0
+TT equation | math 0 50 50 40 40 0 30 50 50 0 40 40 0 0 0

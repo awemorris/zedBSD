@@ -8,7 +8,7 @@ msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/settings.keys:6
 msg	Join wireless networks and turn the radio on or off.	無線のネットワークに接続し、電波を入れたり切ったりします。
 # userland/desktop/locale/settings.keys:7
-msg	Ethernet	LAN
+msg	Ethernet	イーサネット
 # userland/desktop/locale/settings.keys:8
 msg	Wired connections and their addresses.	有線の接続とそのアドレス。
 # userland/desktop/locale/settings.keys:9, userland/desktop/settings/page-bluetooth.c:110, userland/desktop/settings/page-bluetooth.c:453
@@ -16,9 +16,7 @@ msg	Bluetooth	Bluetooth
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	無線の機器をペアリングして接続します。
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	ほかのネットワークに安全に接続します。
 # userland/desktop/locale/settings.keys:13
 msg	Network	ネットワーク
 # userland/desktop/locale/settings.keys:14
@@ -76,13 +74,11 @@ msg	Remote Login.	リモートログイン。
 # userland/desktop/locale/settings.keys:40
 msg	Date & Time	日付と時刻
 # userland/desktop/locale/settings.keys:41
-msg	The time zone of this computer.	このコンピューターの時間帯。
+msg	The time zone of this computer.	このコンピュータの時間帯。
 # userland/desktop/locale/settings.keys:42
 msg	Users	ユーザー
 # userland/desktop/locale/settings.keys:43
-msg	Accounts on this computer.	このコンピューターのアカウント。
-# userland/desktop/locale/settings.keys:44, userland/desktop/settings/page-cloud-files.c:183
-msg	Cloud	クラウド
+msg	Accounts on this computer.	このコンピュータのアカウント。
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	メール、カレンダー、ストレージで使うアカウントです。
 # userland/desktop/locale/settings.keys:46
@@ -94,7 +90,7 @@ msg	Keep {1} up to date.	{1} を最新に保ちます。
 # userland/desktop/locale/settings.keys:49
 msg	About	情報
 # userland/desktop/locale/settings.keys:50
-msg	This computer and the version of {1}.	このコンピューターと {1} のバージョン。
+msg	This computer and the version of {1}.	このコンピュータと {1} のバージョン。
 # userland/desktop/locale/settings.keys:52
 msg	Search Results	検索結果
 # userland/desktop/locale/settings.keys:54
@@ -132,11 +128,11 @@ msg	How you type, and the language of the desktop's words.	入力のしかたと
 # userland/desktop/locale/settings.keys:71
 msg	Your time zone	あなたの時間帯
 # userland/desktop/locale/settings.keys:72
-msg	The time for everyone on this computer.	このコンピューターを使う全員に共通の時刻です。
+msg	The time for everyone on this computer.	このコンピュータを使う全員に共通の時刻です。
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	アカウントを追加
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	お使いのメール、カレンダー、ストレージをここで使えるようにします。あとで「設定」の「クラウド」からも追加できます。
+msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	お使いのメール、カレンダー、ストレージをここで使えるようにします。あとで「設定」の「外部アカウント」からも追加できます。
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	覚えておきたいキー
 # userland/desktop/locale/settings.keys:76
@@ -180,7 +176,7 @@ msg	Calendar	カレンダー
 # userland/desktop/locale/settings.keys:97
 msg	Phone	電話
 # userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-notifications.c:96
-msg	Browser	ブラウザー
+msg	Browser	ブラウザ
 # userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:350
 msg	Output Device	出力デバイス
 # userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:382
@@ -205,6 +201,8 @@ msg	Chinese (Pinyin)	中国語（ピンイン）
 msg	Simple Pinyin input method: type pinyin and choose a character.	簡易ピンイン入力メソッド: ピンインを入力して文字を選びます。
 # userland/desktop/locale/settings.keys:113
 msg	Pointer speed	ポインター速度
+# userland/desktop/locale/settings.keys:115
+msg	Scroll speed	スクロールの速さ
 # userland/desktop/locale/settings.keys:114
 msg	Slow	遅い
 # userland/desktop/locale/settings.keys:115
@@ -240,9 +238,9 @@ msg	German	ドイツ語
 # userland/desktop/locale/settings.keys:130
 msg	Japanese (JIS)	日本語 (JIS)
 # userland/desktop/locale/settings.keys:132
-msg	Files here	このフォルダーのファイル
+msg	Files here	このフォルダのファイル
 # userland/desktop/locale/settings.keys:133
-msg	Other folders	その他のフォルダー
+msg	Other folders	その他のフォルダ
 # userland/desktop/locale/settings.keys:135
 msg	Address	アドレス
 # userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:102
@@ -254,7 +252,7 @@ msg	Name	名前
 # userland/desktop/locale/settings.keys:142
 msg	Audio	オーディオ
 # userland/desktop/locale/settings.keys:143
-msg	Computer	コンピューター
+msg	Computer	コンピュータ
 # userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1187
 msg	IPv4 address	IPv4 アドレス
 # userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1188
@@ -336,7 +334,15 @@ msg	Update the system to continue. Nothing was erased.	システムを更新す�
 # userland/desktop/locale/settings.keys:186
 msg	A folder cannot be created in this location.	この場所にフォルダを作れません。
 # userland/desktop/locale/settings.keys:187
-msg	Check Settings.	Settings で確かめてください。
+msg	Check Settings.	「設定」で確かめてください。
+# userland/desktop/libonline/words.c
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud がフォルダではなくリンクかファイルのため、クラウドのファイルを表示できません。
+# userland/desktop/libonline/words.c
+msg	Rename it or move it to another folder.	名前を変えるか、別のフォルダに移動してください。
+# userland/desktop/libonline/words.c
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	~/Cloud フォルダを作成または変更できないため、クラウドのファイルを表示できません。
+# userland/desktop/libonline/words.c
+msg	Check the permissions of the home folder and of ~/Cloud.	ホームフォルダと ~/Cloud のアクセス権を確認してください。
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	ファイルが多すぎて、一部だけを見せています。
 # userland/desktop/locale/settings.keys:190
@@ -362,7 +368,7 @@ msg	Move it to another folder.	別のフォルダに移してください。
 # userland/desktop/locale/settings.keys:200
 msg	The destination folder was deleted at the service.	移動先のフォルダがサービスで削除されました。
 # userland/desktop/locale/settings.keys:201
-msg	The file on this computer cannot be read.	このコンピューターのファイルを読めません。
+msg	The file on this computer cannot be read.	このコンピュータのファイルを読めません。
 # userland/desktop/locale/settings.keys:202
 msg	Check the original file.	元のファイルを確認してください。
 # userland/desktop/locale/settings.keys:203
@@ -420,9 +426,9 @@ msg	Another person has this open.	ほかの人が開いています。
 # userland/desktop/locale/settings.keys:229
 msg	Sync will continue automatically once it is closed.	閉じられると同期は自動で続きます。
 # userland/desktop/locale/settings.keys:230
-msg	This computer is out of storage.	このコンピューターの空きがありません。
+msg	This computer is out of storage.	このコンピュータの空きがありません。
 # userland/desktop/locale/settings.keys:231
-msg	Free up some space on this computer.	このコンピューターの空きを増やしてください。
+msg	Free up some space on this computer.	このコンピュータの空きを増やしてください。
 # userland/desktop/locale/settings.keys:232, userland/desktop/settings/cloud-sync.c:289
 msg	The service is out of storage.	サービスの容量がいっぱいです
 # userland/desktop/locale/settings.keys:233
@@ -606,7 +612,7 @@ msg	Turn Off Without Copying	コピーせずにオフにする
 # userland/desktop/settings/cloud-leave.c:771
 msg	Erase Without Copying	コピーせずに消す
 # userland/desktop/settings/cloud-leave.c:802
-msg	The copies of mail, events and files on this computer are erased. What is stored at the service stays there.	メール・予定・ファイルの手元の写しは、このコンピューターから消えます。サービスの側の物は消えません。
+msg	The copies of mail, events and files on this computer are erased. What is stored at the service stays there.	メール・予定・ファイルの手元の写しは、このコンピュータから消えます。サービスの側の物は消えません。
 # userland/desktop/settings/cloud-leave.c:809
 plural	{1} item ({2}) has not reached the service yet.	{1} items ({2}) have not reached the service yet.	まだサービスに届いていない物が {1} 件（{2}）あります。
 # userland/desktop/settings/cloud-leave.c:818
@@ -628,7 +634,7 @@ msg	Turning off...	オフにしています…
 # userland/desktop/settings/cloud-leave.c:1117
 msg	Erasing the copy...	写しを消しています…
 # userland/desktop/settings/cloud-leave.c:1271, userland/desktop/settings/cloud-leave.c:1593
-msg	This computer cannot save, so the account cannot be removed. Free some space. Nothing was changed.	このコンピューターに保存できないため、取り除けません。空きを作ってください。何も変えていません。
+msg	This computer cannot save, so the account cannot be removed. Free some space. Nothing was changed.	このコンピュータに保存できないため、取り除けません。空きを作ってください。何も変えていません。
 # userland/desktop/settings/cloud-leave.c:1319
 msg	Copied to: {1}	コピーしました: {1}
 # userland/desktop/settings/cloud-leave.c:1324
@@ -664,7 +670,7 @@ plural	{1} change could not be saved. Open {2} to check it.	{1} changes could no
 # userland/desktop/settings/cloud-sync.c:296
 msg	The record on this computer was damaged, so it is being fetched again.	手元の記録が傷んでいたため、取り直しています
 # userland/desktop/settings/cloud-sync.c:308
-msg	It cannot be saved on this computer. Check the free space.	このコンピューターに保存できません（容量を確かめてください）
+msg	It cannot be saved on this computer. Check the free space.	このコンピュータに保存できません（容量を確かめてください）
 # userland/desktop/settings/cloud-sync.c:329
 msg	Offline	オフライン
 # userland/desktop/settings/cloud-sync.c:334
@@ -712,7 +718,7 @@ msg	Network settings are not available on this desktop.	このデスクトップ
 # userland/desktop/settings/network.c:864
 msg	Wait for the network to answer, then try again.	ネットワークの応答を待ってからやり直してください。
 # userland/desktop/settings/page-about.c:97
-msg	Computer name	コンピューター名
+msg	Computer name	コンピュータ名
 # userland/desktop/settings/page-about.c:98
 msg	Processor	プロセッサ
 # userland/desktop/settings/page-about.c:102
@@ -722,7 +728,7 @@ msg	Graphics	グラフィックス
 # userland/desktop/settings/page-about.c:108
 msg	Memory	メモリ
 # userland/desktop/settings/page-about.c:109
-msg	This computer	このコンピューター
+msg	This computer	このコンピュータ
 # userland/desktop/settings/page-about.c:122
 msg	Operating system	OS
 # userland/desktop/settings/page-about.c:123
@@ -734,7 +740,7 @@ msg	Up for	稼働時間
 # userland/desktop/settings/page-about.c:127
 msg	Software	ソフトウェア
 # userland/desktop/settings/page-about.c:131
-msg	Show Welcome again	ようこそをもう一度見る
+msg	Show Welcome again	「ようこそ」をもう一度見る
 # userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:685
 msg	Licenses	ライセンス
 # userland/desktop/settings/page-bluetooth.c:111
@@ -742,7 +748,7 @@ msg	This desktop has no Bluetooth.	このデスクトップには Bluetooth が�
 # userland/desktop/settings/page-bluetooth.c:386
 msg	It did not work.	実行できませんでした。
 # userland/desktop/settings/page-bluetooth.c:405
-msg	The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again.	スマートフォンがペアリングを受け付けませんでした。スマートフォン側で Bluetooth デバイスからこのコンピューターを削除し、「電話として使用」をもう一度押してください。
+msg	The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again.	スマートフォンがペアリングを受け付けませんでした。スマートフォン側で Bluetooth デバイスからこのコンピュータを削除し、「電話として使用」をもう一度押してください。
 # userland/desktop/settings/page-bluetooth.c:459
 msg	Another program answers the pairing questions.	別のプログラムがペアリングの確認に応答しています。
 # userland/desktop/settings/page-bluetooth.c:461, userland/desktop/settings/page-bluetooth.c:528
@@ -754,7 +760,7 @@ msg	Devices nearby that can be paired.	近くにあるペアリング可能な�
 # userland/desktop/settings/page-bluetooth.c:530
 msg	My Devices	自分のデバイス
 # userland/desktop/settings/page-bluetooth.c:531
-msg	The devices paired with this computer.	このコンピューターとペアリング済みのデバイス。
+msg	The devices paired with this computer.	このコンピュータとペアリング済みのデバイス。
 # userland/desktop/settings/page-bluetooth.c:532
 msg	No device is paired.	ペアリングされたデバイスはありません。
 # userland/desktop/settings/page-bluetooth.c:567
@@ -782,9 +788,9 @@ msg	Also use calls	通話も使用
 # userland/desktop/settings/page-bluetooth.c:737
 msg	Bluetooth could not be asked.	Bluetooth サービスに要求できませんでした。
 # userland/desktop/settings/page-bluetooth.c:747, userland/desktop/settings/page-bluetooth.c:768
-msg	Bluetooth is not available on this computer.	このコンピューターでは Bluetooth を利用できません。
+msg	Bluetooth is not available on this computer.	このコンピュータでは Bluetooth を利用できません。
 # userland/desktop/settings/page-bluetooth.c:752
-msg	No Bluetooth adapter was found.	Bluetooth アダプターが見つかりません。
+msg	No Bluetooth adapter was found.	Bluetooth アダプタが見つかりません。
 # userland/desktop/settings/page-bluetooth.c:754
 msg	Bluetooth is starting...	Bluetooth を起動中...
 # userland/desktop/settings/page-bluetooth.c:756
@@ -792,9 +798,9 @@ msg	Bluetooth is off.	Bluetooth はオフです。
 # userland/desktop/settings/page-bluetooth.c:758
 msg	Bluetooth is on.	Bluetooth はオンです。
 # userland/desktop/settings/page-bluetooth.c:760
-msg	The adapter's firmware is missing.	アダプターのファームウェアがありません。
+msg	The adapter's firmware is missing.	アダプタのファームウェアがありません。
 # userland/desktop/settings/page-bluetooth.c:762
-msg	This adapter is not supported.	このアダプターはサポートされていません。
+msg	This adapter is not supported.	このアダプタはサポートされていません。
 # userland/desktop/settings/page-bluetooth.c:916
 msg	The phone could not be asked.	スマートフォンに要求できませんでした。
 # userland/desktop/settings/page-bluetooth.c:943
@@ -842,7 +848,7 @@ msg	Accounts	アカウント
 # userland/desktop/settings/page-cloud.c:244
 msg	Added accounts	追加したアカウント
 # userland/desktop/settings/page-cloud.c:423
-msg	Other files keep syncing. Their contents stay on this computer.	ほかのファイルは同期を続けます。中身はこのコンピューターに残ります。
+msg	Other files keep syncing. Their contents stay on this computer.	ほかのファイルは同期を続けます。中身はこのコンピュータに残ります。
 # userland/desktop/settings/page-cloud.c:533, userland/desktop/settings/page-cloud.c:536, userland/desktop/settings/page-cloud.c:705
 msg	Details	詳細
 # userland/desktop/settings/page-cloud.c:572, userland/desktop/settings/page-cloud.c:660
@@ -860,7 +866,7 @@ msg	Start Syncing	同期を始める
 # userland/desktop/settings/page-cloud.c:1148
 msg	Stop Syncing	同期を止める
 # userland/desktop/settings/page-cloud.c:1172, userland/desktop/settings/page-cloud.c:1202
-msg	Turning one off erases its copy on this computer.	オフにすると、このコンピューターの写しを消します。
+msg	Turning one off erases its copy on this computer.	オフにすると、このコンピュータの写しを消します。
 # userland/desktop/settings/page-cloud.c:1274
 msg	A copy is still on this computer.	写しが残っています。
 # userland/desktop/settings/page-cloud.c:1319
@@ -944,7 +950,7 @@ msg	Change	変える
 # userland/desktop/settings/page-cloud-files.c:1772
 msg	Discard the changes to "{1}"?	「{1}」の変更を破棄しますか？
 # userland/desktop/settings/page-cloud-files.c:1781
-msg	It goes back to the version of {1}. Your changes on this computer are lost.	{1} の版に戻ります。このコンピューターでの変更は無くなります。
+msg	It goes back to the version of {1}. Your changes on this computer are lost.	{1} の版に戻ります。このコンピュータでの変更は無くなります。
 # userland/desktop/settings/page-cloud-files.c:1783
 msg	This file is not kept anywhere.	このファイルはどこにも残りません。
 # userland/desktop/settings/page-cloud-files.c:1789
@@ -954,7 +960,7 @@ msg	The time zone was changed. Programs started from now on use it.	時間帯を
 # userland/desktop/settings/page-date-time.c:333
 msg	Time zone	時間帯
 # userland/desktop/settings/page-date-time.c:333
-msg	The time zone of this computer, for everyone who uses it.	このコンピューターの時間帯。使う全員に共通です。
+msg	The time zone of this computer, for everyone who uses it.	このコンピュータの時間帯。使う全員に共通です。
 # userland/desktop/settings/page-date-time.c:337, userland/desktop/settings/page-languages.c:205
 msg	Now	現在
 # userland/desktop/settings/page-date-time.c:343, userland/desktop/settings/page-date-time.c:664
@@ -1032,7 +1038,7 @@ msg	Revert	元に戻す
 # userland/desktop/settings/page-display.c:1012
 msg	built in	内蔵
 # userland/desktop/settings/page-display.c:1017
-msg	Not shown: the computer shows no more displays at once	表示されていません: このコンピューターが同時に映せるディスプレイの数を超えています
+msg	Not shown: the computer shows no more displays at once	表示されていません: このコンピュータが同時に映せるディスプレイの数を超えています
 # userland/desktop/settings/page-display.c:1058
 msg	Brightness	明るさ
 # userland/desktop/settings/page-display.c:1443
@@ -1072,7 +1078,7 @@ msg	Refresh rate	リフレッシュレート
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	このディスプレイの解像度は 1 つだけで、変えられません。
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	解像度は、デスクトップを表示しているディスプレイで変えられます。
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	このディスプレイは今、独自のデスクトップを表示していないため、解像度を変えられません。
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	解像度は、このディスプレイだけを表示している時に変えられます。
 # userland/desktop/settings/page-display.c:2230
@@ -1148,7 +1154,7 @@ msg	Scroll	スクロール
 # userland/desktop/settings/page-input.c:154
 msg	Move two fingers	2 本指で動かす
 # userland/desktop/settings/page-input.c:155
-msg	Switch windows	ウィンドウを切り替え
+msg	Switch windows	ウインドウを切り替え
 # userland/desktop/settings/page-input.c:155
 msg	Tap with three fingers	3 本指でタップ
 # userland/desktop/settings/page-input.c:156
@@ -1177,6 +1183,29 @@ msg	Volume	音量
 msg	Output volume	出力音量
 # userland/desktop/settings/page-input.c:297
 msg	Muted	消音
+msg	{1} (default)	{1}（既定）
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	画像を選択…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	この画像は壁紙に使えません。
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	画像を保存できませんでした: {1}
+# userland/desktop/settings/look.c
+msg	Wallpaper changed	壁紙を変更しました
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	画像の名前が長すぎます。
+# userland/desktop/settings/look.c
+msg	Pictures	画像
+msg	Opaque windows	不透明なウインドウ
+msg	{1} available	空き {1}
+msg	No sound service	音声サービスがありません
+msg	Sound service running	音声サービスは動作中
+msg	Speed	速さ
+msg	Repeat {1} a second after {2} ms	{2} ミリ秒後に毎秒 {1} 回繰り返し
+msg	Unavailable	使用できません
+msg	No Wi-Fi radio	Wi-Fi の装置がありません
+msg	Searching	検索中
+msg	On, not connected	オン・未接続
 # userland/desktop/settings/page-input.c:309, userland/desktop/settings/page-input.c:309
 msg	Quiet	小
 # userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:311
@@ -1218,7 +1247,7 @@ msg	The language of the desktop's words. The change applies at once.	デスク�
 # userland/desktop/settings/page-languages.c:201
 msg	Login screen	ログイン画面
 # userland/desktop/settings/page-languages.c:201
-msg	The language of the login screen, for everyone on this computer.	このコンピューターの全員のログイン画面の言語。
+msg	The language of the login screen, for everyone on this computer.	このコンピュータの全員のログイン画面の言語。
 # userland/desktop/settings/page-languages.c:202
 msg	Not set (English)	未設定（英語）
 # userland/desktop/settings/page-languages.c:332
@@ -1248,17 +1277,17 @@ msg	Other files	その他のファイル
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	ダーク外観
 # userland/desktop/settings/page-look.c:129
-msg	Dark windows and desktop, easier on the eyes at night.	夜間でも目に優しい暗いウィンドウとデスクトップです。
+msg	Dark windows and desktop, easier on the eyes at night.	夜間でも目に優しい暗いウインドウとデスクトップです。
 # userland/desktop/settings/page-look.c:139
 msg	Solid (no blur, no wallpaper)	ソリッド（ぼかしと壁紙なし）
 # userland/desktop/settings/page-look.c:141
 msg	Takes effect at the next sign-in.	次回のサインインから反映されます。
 # userland/desktop/settings/page-look.c:147
-msg	Windows	ウィンドウ
+msg	Windows	ウインドウ
 # userland/desktop/settings/page-look.c:147
-msg	How much of the desktop shows through the windows.	ウィンドウ越しにデスクトップが透ける度合いです。
+msg	How much of the desktop shows through the windows.	ウインドウ越しにデスクトップが透ける度合いです。
 # userland/desktop/settings/page-look.c:149
-msg	Window opacity	ウィンドウの不透明度
+msg	Window opacity	ウインドウの不透明度
 # userland/desktop/settings/page-look.c:165
 msg	See-through	半透明
 # userland/desktop/settings/page-look.c:166
@@ -1266,7 +1295,7 @@ msg	Opaque	不透明
 # userland/desktop/settings/page-look.c:175
 msg	Frosted glass	すりガラス効果
 # userland/desktop/settings/page-look.c:177
-msg	The windows' panels show the desktop blurred behind them. Off makes them solid.	ウィンドウのパネル背後のデスクトップをぼかして表示します。オフにすると不透明になります。
+msg	The windows' panels show the desktop blurred behind them. Off makes them solid.	ウインドウのパネル背後のデスクトップをぼかして表示します。オフにすると不透明になります。
 # userland/desktop/settings/page-look.c:258
 msg	Reading the disks...	ディスクを読み込み中...
 # userland/desktop/settings/page-look.c:265
@@ -1282,7 +1311,7 @@ msg	Keys are kept in your account and used again when a network is in reach.	キ
 # userland/desktop/settings/page-network.c:230
 msg	No wired interface	有線インターフェイスなし
 # userland/desktop/settings/page-network.c:230
-msg	This computer has no Ethernet port, or its driver is not there.	このコンピューターにはイーサネットポートがないか、ドライバーがありません。
+msg	This computer has no Ethernet port, or its driver is not there.	このコンピュータにはイーサネットポートがないか、ドライバーがありません。
 # userland/desktop/settings/page-network.c:406
 msg	Connection Status	接続状態
 # userland/desktop/settings/page-network.c:410, userland/desktop/settings/page-network.c:412, userland/desktop/settings/page-network.c:414
@@ -1316,7 +1345,7 @@ msg	Connect to available wireless networks.	利用可能な無線ネットワー
 # userland/desktop/settings/page-network.c:587
 msg	Searching...	検索中...
 # userland/desktop/settings/page-network.c:596, userland/desktop/settings/page-network.c:1400
-msg	This computer has no Wi-Fi radio.	このコンピューターには Wi-Fi がありません。
+msg	This computer has no Wi-Fi radio.	このコンピュータには Wi-Fi がありません。
 # userland/desktop/settings/page-network.c:599, userland/desktop/settings/page-network.c:1402
 msg	Wi-Fi is off.	Wi-Fi はオフです。
 # userland/desktop/settings/page-network.c:603
@@ -1344,7 +1373,7 @@ msg	Wired network connection.	有線ネットワーク接続。
 # userland/desktop/settings/page-network.c:945
 msg	No wired interface.	有線インターフェイスがありません。
 # userland/desktop/settings/page-network.c:974, userland/desktop/settings/page-network.c:1157
-msg	Ethernet ({1})	Ethernet ({1})
+msg	Ethernet ({1})	イーサネット ({1})
 # userland/desktop/settings/page-network.c:1011
 msg	DNS	DNS
 # userland/desktop/settings/page-network.c:1011
@@ -1356,7 +1385,7 @@ msg	Server {1}	サーバー {1}
 # userland/desktop/settings/page-network.c:1049
 msg	Network Activity	ネットワーク通信量
 # userland/desktop/settings/page-network.c:1049
-msg	The graph shows every interface's traffic since this window opened.	このウィンドウを開いてからの全インターフェイスの通信量です。
+msg	The graph shows every interface's traffic since this window opened.	グラフは、このウインドウを開いてからの全インターフェイスの通信量です。
 # userland/desktop/settings/page-network.c:1054, userland/desktop/settings/page-network.c:1054
 msg	Download	受信
 # userland/desktop/settings/page-network.c:1058, userland/desktop/settings/page-network.c:1058
@@ -1404,11 +1433,11 @@ msg	May read the sign-in codes in new mail	新しいメールのサインイン�
 # userland/desktop/settings/page-power.c:94
 msg	The screen turns off after half that time.	画面はその半分の時間で消えます。
 # userland/desktop/settings/page-power.c:96
-msg	This computer cannot sleep. The screen turns off after half that time.	このコンピューターはスリープできません。画面はその半分の時間で消えます。
+msg	This computer cannot sleep. The screen turns off after half that time.	このコンピュータはスリープできません。画面はその半分の時間で消えます。
 # userland/desktop/settings/page-power.c:100
 msg	Sleep	スリープ
 # userland/desktop/settings/page-power.c:101
-msg	Sleep after, on the power adapter	電源アダプター使用時、スリープまで
+msg	Sleep after, on the power adapter	電源アダプタ使用時、スリープまで
 # userland/desktop/settings/page-power.c:102
 msg	Sleep after, on battery	バッテリー使用時、スリープまで
 # userland/desktop/settings/page-power.c:107
@@ -1489,12 +1518,13 @@ msg	Remote Desktop	リモートデスクトップ
 msg	Other computers may connect to this desktop with RDP.	他のコンピュータから RDP でこのデスクトップに接続できます。
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	リモートデスクトップ (RDP)
+msg	Connect to this computer over RDP.	RDP でこのコンピュータに接続します。
 # userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	オンにすると、コンピュータの起動時にも開始します。
 # userland/desktop/settings/page-remote-desktop.c:85
 msg	Remote Desktop is set by this desktop's own tools.	リモートデスクトップはこのデスクトップ自身のツールで設定します。
 # userland/desktop/settings/page-remote-desktop.c:87
-msg	The RDP server is not installed on this computer.	RDP サーバがこのコンピュータにインストールされていません。
+msg	The RDP server is not installed on this computer.	RDP サーバーがこのコンピュータにインストールされていません。
 # userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:83
 msg	Only an administrator (a member of wheel) can change this.	管理者 (wheel グループのメンバー) のみが変更できます。
 # userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:90
@@ -1542,13 +1572,13 @@ msg	Could not register user for Remote Desktop.	リモートデスクトップ�
 # userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	リモートログイン
 # userland/desktop/settings/page-sharing.c:72
-msg	Other computers may log in here with SSH.	他のコンピューターから SSH でログインできます。
+msg	Other computers may log in here with SSH.	他のコンピュータから SSH でログインできます。
 # userland/desktop/settings/page-sharing.c:76
 msg	Remote Login (SSH)	リモートログイン (SSH)
 # userland/desktop/settings/page-sharing.c:79
 msg	Remote Login is set by this desktop's own tools.	リモートログインはこのデスクトップ固有のツールで設定されています。
 # userland/desktop/settings/page-sharing.c:81
-msg	The SSH server is not installed on this computer.	このコンピューターに SSH サーバーがインストールされていません。
+msg	The SSH server is not installed on this computer.	このコンピュータに SSH サーバーがインストールされていません。
 # userland/desktop/settings/page-sharing.c:104, userland/desktop/settings/page-sharing.c:106
 msg	Host key	ホスト鍵
 # userland/desktop/settings/page-sharing.c:106
@@ -1558,9 +1588,9 @@ msg	Log in with	ログイン方法
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	クラウドストレージ
 # userland/desktop/settings/page-sharing.c:122
-msg	Online accounts are under Cloud.	外部アカウントは「クラウド」のページにあります。
+msg	The cloud accounts are under Online Accounts.	クラウドのアカウントは「外部アカウント」のページにあります。
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Cloud	クラウドを開く
+msg	Open Online Accounts	外部アカウントを開く
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	このデスクトップではリモートログインを変更できません。
 # userland/desktop/settings/page-sharing.c:234
@@ -1570,9 +1600,9 @@ msg	Remote Login could not be changed.	リモートログインを変更でき�
 # userland/desktop/settings/page-sharing.c:286
 msg	Not connected to a network	ネットワーク未接続
 # userland/desktop/settings/page-storage.c:178
-msg	Your home folder	ホームフォルダー
+msg	Your home folder	ホームフォルダ
 # userland/desktop/settings/page-storage.c:179
-msg	Folder use	フォルダー使用量
+msg	Folder use	フォルダ使用量
 # userland/desktop/settings/page-storage.c:183
 msg	Analyze	解析
 # userland/desktop/settings/page-storage.c:185
@@ -1590,11 +1620,11 @@ msg	{1} in {2} {3}	{2} {3} / {1}
 # userland/desktop/settings/page-storage.c:209
 msg	Stopped: {1} in {2} {3} counted	停止: {2} {3} / {1} を集計
 # userland/desktop/settings/page-storage.c:212
-msg	Analyze counts how much each folder takes.	「解析」で各フォルダーの使用量を集計します。
+msg	Analyze counts how much each folder takes.	「解析」で各フォルダの使用量を集計します。
 # userland/desktop/settings/page-storage.c:293
 msg	Trash	ゴミ箱
 # userland/desktop/settings/page-storage.c:293
-msg	What Files moved to the Trash.	Files でゴミ箱へ移動した項目。
+msg	What Files moved to the Trash.	「ファイル」でゴミ箱へ移動した項目。
 # userland/desktop/settings/page-storage.c:307
 msg	Counting...	集計中...
 # userland/desktop/settings/page-storage.c:309, userland/desktop/settings/storage.c:165
@@ -1610,9 +1640,9 @@ msg	Empty the Trash? Its items are removed for good.	ゴミ箱を空にします
 # userland/desktop/settings/page-storage.c:376
 msg	Recent items	最近の項目
 # userland/desktop/settings/page-storage.c:376
-msg	The files applications opened lately, shown in Files' Recents.	最近アプリで開いたファイル（Files の「最近」に表示）。
+msg	The files applications opened lately, shown in Files' Recents.	最近アプリケーションで開いたファイル（「ファイル」の「最近使った項目」に表示）。
 # userland/desktop/settings/page-storage.c:377
-msg	Keep recent items	最近の項目を記録する
+msg	Keep recent items	最近使った項目を記録する
 # userland/desktop/settings/page-storage.c:382
 msg	Turning this off clears the list.	オフにすると一覧が消去されます。
 # userland/desktop/settings/page-updates.c:62
@@ -1690,9 +1720,9 @@ msg	PIN and security keys	PIN とセキュリティキー
 # userland/desktop/settings/page-users.c:188
 msg	Sign in and unlock with a PIN or a FIDO2 security key.	PIN または FIDO2 セキュリティキーでサインインとロック解除を行います。
 # userland/desktop/settings/page-users.c:189
-msg	They are set on the Security Keys page.	セキュリティキーのページで設定します。
+msg	They are set on the Sign-in page.	「サインイン」のページで設定します。
 # userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
-msg	Security Keys	セキュリティキー
+msg	Sign-in	サインイン
 # userland/desktop/settings/page-users.c:359
 msg	Users on this computer	このコンピュータのユーザー
 # userland/desktop/settings/page-users.c:361
@@ -1728,8 +1758,6 @@ msg	Sign-in Methods	サインイン方法
 # userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	ログイン画面とロック画面で受け付ける認証方法です。コンソール、su、sudo、SSH では常にパスワードが使われます。
 # userland/desktop/settings/page-users-pin.c:90
-msg	Software Security Key	ソフトウェアセキュリティキー
-# userland/desktop/settings/page-users-pin.c:90
 msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	このコンピュータの画面でサインインやロック解除に使う 4〜6 桁の PIN です。
 # userland/desktop/settings/page-users-pin.c:92
 msg	This desktop cannot set a PIN here.	このデスクトップではここで PIN を設定できません。
@@ -1761,12 +1789,31 @@ msg	Static address	固定アドレス
 msg	Not known	不明
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	「{1}」に一致する項目はありません。
+plural	{1} result for "{2}".	{1} results for "{2}".	「{2}」の検索結果: {1} 件
+# The names of the settings the search lists (search.c search_settings).
+msg	Wi-Fi radio	Wi-Fi の電波
+msg	Networks around	周囲のネットワーク
+msg	Network key	ネットワークのパスワード
+msg	Netmask	サブネットマスク
+msg	MAC address	MAC アドレス
+msg	Bytes received and sent	受信と送信のバイト数
+msg	Connection status	接続状態
+msg	DNS servers	DNS サーバー
+msg	Network activity	ネットワーク通信量
+msg	Solid look	ソリッドの外観
+msg	Desktop picture	デスクトップの画像
+msg	Disk usage	ディスクの使用量
+msg	Touchpad speed	タッチパッドの速度
+msg	Touchpad acceleration	タッチパッドの加速度
+msg	Touchpad scrolling	タッチパッドのスクロール
+msg	Key repeat rate	キーのリピート速度
+msg	System version	システムのバージョン
+msg	Uptime	稼働時間
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	今後のバージョンで対応予定
 # userland/desktop/settings/storage.c:48
-msg	There is no home folder to analyse.	解析するホームフォルダーがありません。
+msg	There is no home folder to analyse.	解析するホームフォルダがありません。
 # userland/desktop/settings/storage.c:61
-msg	The folder could not be read ({1}).	フォルダーを読み取れませんでした ({1})。
+msg	The folder could not be read ({1}).	フォルダを読み取れませんでした ({1})。
 # userland/desktop/settings/storage.c:105
 msg	The Trash could not be emptied ({1}).	ゴミ箱を空にできませんでした ({1})。
 # userland/desktop/settings/storage.c:167
@@ -1780,7 +1827,7 @@ msg	Skip	スキップ
 # userland/desktop/settings/welcome.c:277
 msg	Start using {1}	{1} を使い始める
 # userland/desktop/settings/welcome.c:446
-msg	Files could not be opened. Open it from App Home.	Files を開けませんでした。App Home から開いてください。
+msg	Files could not be opened. Open it from App Home.	「ファイル」を開けませんでした。App Home から開いてください。
 # userland/desktop/settings/welcome.c:460
 msg	The installer could not be started. Open it from App Home.	インストーラを起動できませんでした。App Home から開いてください。
 # userland/desktop/settings/welcome.c:621
@@ -1798,9 +1845,27 @@ msg	Not connected to a network. You can add accounts later in Settings.	ネッ�
 # userland/desktop/settings/welcome.c:878
 msg	Try the key again, or press Next and connect later in Settings.	キーをもう一度試すか、「次へ」を押してあとで設定から接続してください。
 # userland/desktop/settings/welcome.c:887
-msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > LAN」または「Wi-Fi」から接続できます。
+msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > イーサネット」または「Wi-Fi」から接続できます。
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	ようこそ画面の完了を記録できませんでした。次回ログイン時にも表示されます。もう一度押すと先に進みます。
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	192.168.1.20 のような IPv4 アドレスを入力してください。
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	255.255.255.0 のようなサブネットマスクを入力してください。
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	このアドレスはサブネット自体かブロードキャストのものです。別のアドレスを選んでください。
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	ルーターは同じサブネットの別のアドレスにしてください。
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	DNS サーバー 1 は到達できる IPv4 アドレスではありません。
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	DNS サーバー 2 は到達できる IPv4 アドレスではありません。
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	DNS サーバー 1 を先に入力してください。
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	{1} の設定を適用しています...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	{1} の設定を適用して保存しました。
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	network グループのメンバーのみが有線設定を変更できます。
 # userland/desktop/settings/wired.c:255
@@ -1811,3 +1876,241 @@ msg	This desktop cannot change the wired settings.	このデスクトップで�
 msg	Another network change is under way. Try again in a moment.	別のネットワーク変更が進行中です。しばらくしてからやり直してください。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	設定を適用できませんでした。
+msg	{1} d {2} h {3} min	{1} 日 {2} 時間 {3} 分
+msg	{1} h {2} min	{1} 時間 {2} 分
+msg	{1} min	{1} 分
+msg	{1} GB ({2} GB free)	{1} GB（空き {2} GB）
+msg	How you sign in to this computer and unlock it.	このコンピュータへのサインインとロック解除の方法です。
+msg	The device is paired.	デバイスをペアリングしました。
+msg	The phone is paired.	電話をペアリングしました。
+msg	The device is removed.	デバイスを削除しました。
+msg	The device is connected.	デバイスに接続しました。
+msg	The device is disconnected.	デバイスを切断しました。
+msg	Bluetooth is busy. Try again in a moment.	Bluetooth は処理中です。しばらくしてからやり直してください。
+msg	The device did not answer.	デバイスが応答しませんでした。
+msg	The pairing was refused.	ペアリングが拒否されました。
+msg	Bluetooth is off or not available.	Bluetooth がオフか、使えません。
+msg	This account may not change Bluetooth.	このアカウントでは Bluetooth を変更できません。
+msg	The device did not take the pairing. Try again, and confirm on both.	デバイスがペアリングを受け付けませんでした。やり直して、両方で確認してください。
+msg	The device did not answer in time.	デバイスが時間内に応答しませんでした。
+msg	That device is not known.	そのデバイスは登録されていません。
+msg	The device refused the connection.	デバイスが接続を拒否しました。
+msg	This computer cannot connect to this kind of device.	このコンピュータは、この種類のデバイスに接続できません。
+msg	The device did not answer. Check that it is on and nearby.	デバイスが応答しませんでした。電源が入っていて近くにあるか確認してください。
+msg	The device could not be connected.	デバイスに接続できませんでした。
+# The Default Apps page (page-apps.c, pages.c).
+msg	Default Apps	デフォルトのアプリ
+msg	Choose which app opens each kind of file.	ファイルの種類ごとに開くアプリを選びます。
+ctx	file kind	Documents (PDF)	書類（PDF）
+ctx	file kind	Pictures	写真
+ctx	file kind	Videos	動画
+ctx	file kind	Music	音楽
+ctx	file kind	Web Pages	Web ページ
+ctx	file kind	Text	テキスト
+msg	PDF Viewer	PDF ビューア
+msg	Image Viewer	画像ビューア
+msg	Video Player	ビデオプレーヤー
+msg	Music	ミュージック
+msg	Text Editor	テキストエディタ
+msg	Quick Look	クイックルック
+msg	Terminal (less)	ターミナル (less)
+msg	Terminal (ed)	ターミナル (ed)
+msg	Open files with	ファイルを開くアプリ
+msg	Use the System's Defaults	システムの設定に戻す
+msg	The change could not be saved.	変更を保存できませんでした。
+msg	No app on this computer opens these	このコンピュータには、これを開くアプリがありません
+msg	Some kinds open with another app	一部の種類は別のアプリで開きます
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	New password	新しいパスワード
+msg	Your password	あなたのパスワード
+msg	Lower-case letters and digits	小文字の英字と数字
+msg	The name shown	表示される名前
+msg	At least 8 characters	8 文字以上
+msg	To confirm the change	変更の確認用
+msg	Only an administrator can change the users.	管理者だけがユーザーを変更できます。
+msg	That user no longer exists.	そのユーザーはもう存在しません。
+msg	That user name is already taken.	そのユーザー名はすでに使われています。
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.	ユーザー名は英字で始め、小文字、数字、- と _ を使います。フルネームに : は使えません。
+msg	The new password is not accepted: use at least 8 characters.	新しいパスワードは使えません。8 文字以上にしてください。
+msg	The computer must keep at least one administrator.	このコンピュータには管理者が少なくとも 1 人必要です。
+msg	You cannot do that to your own account here.	ここでは自分のアカウントにこの操作はできません。
+msg	System accounts cannot be changed here.	システムのアカウントはここでは変更できません。
+msg	That user is logged in or has programs running. Log them out first.	そのユーザーはログイン中か、プログラムを実行中です。先にログアウトしてください。
+msg	A home folder of that name is already there. It must be moved away first.	同じ名前のホームフォルダがすでにあります。先に移動してください。
+msg	The request was not understood.	要求を理解できませんでした。
+msg	This desktop cannot change the users.	このデスクトップではユーザーを変更できません。
+msg	The names or the password are too long.	名前またはパスワードが長すぎます。
+msg	The change could not be asked ({1}).	変更を依頼できませんでした ({1})。
+msg	Administrator (can change the computer and its users)	管理者（コンピュータとユーザーを変更できる）
+msg	Also delete the home folder and its files	ホームフォルダとその中のファイルも削除する
+msg	Add User...	ユーザーを追加...
+msg	Reset Password...	パスワードを再設定...
+msg	Remove...	削除...
+msg	Make Administrator	管理者にする
+msg	Remove Administrator	管理者から外す
+msg	Allow Wi-Fi Control	Wi-Fi の操作を許可
+msg	Stop Wi-Fi Control	Wi-Fi の操作を止める
+msg	Add a user	ユーザーを追加
+msg	Set a new password for the chosen user	選んだユーザーに新しいパスワードを設定
+msg	Remove the chosen user	選んだユーザーを削除
+msg	Change whether the chosen user is an administrator	選んだユーザーを管理者にするかを変える
+msg	Change whether the chosen user may control Wi-Fi	選んだユーザーの Wi-Fi 操作の許可を変える
+msg	Add User	ユーザーを追加
+msg	Set Password	パスワードを設定
+msg	Remove User	ユーザーを削除
+msg	Administrator	管理者
+msg	Standard	標準
+msg	You	あなた
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Step {1} of {2}	手順 {1} / {2}
+msg	PIN	PIN
+msg	Security Key	セキュリティキー
+msg	Not set up: set a PIN on the Sign-in page.	未設定です。「サインイン」のページで PIN を設定してください。
+msg	No key registered: add one on the Sign-in page.	キーが登録されていません。「サインイン」のページで追加してください。
+msg	The password or a security key must stay on.	パスワードかセキュリティキーのどちらかはオンにしておく必要があります。
+msg	Your password is changed. Use the new one from now on.	パスワードを変更しました。これからは新しいパスワードを使ってください。
+msg	Sign-in methods	サインインの方法
+msg	Changed. The console, su, sudo and SSH still take your password.	変更しました。コンソール、su、sudo、SSH では引き続きパスワードを使います。
+msg	Change your password	パスワードを変更
+msg	Type the password you use now.	今使っているパスワードを入力してください。
+msg	Current password	現在のパスワード
+msg	Your password now	今のパスワード
+msg	Choose a new password of at least {1} characters, not the one you use now. Type it twice.	今のものとは違う、{1} 文字以上の新しいパスワードを決めて、2 回入力してください。
+msg	New password again	新しいパスワードをもう一度
+msg	The same again	同じものをもう一度
+msg	The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here.	ログイン画面とロック画面はパスワードを受け付けなくなり、セキュリティキー（とその後の PIN）だけになります。キーをなくした場合は、コンソールでパスワードを使ってサインインし、ここでパスワードを再びオンにしてください。
+msg	Continue	続ける
+msg	The login and locked screens will take your {1}. Type your password to change it.	ログイン画面とロック画面で{1}を使えるようになります。変更するにはパスワードを入力してください。
+msg	The login and locked screens will no longer take your {1}. Type your password to change it.	ログイン画面とロック画面で{1}は使えなくなります。変更するにはパスワードを入力してください。
+msg	For your security, type your password again.	安全のため、パスワードをもう一度入力してください。
+msg	The new password and its repeat differ.	新しいパスワードと確認の入力が一致しません。
+msg	Use at least 8 characters.	8 文字以上にしてください。
+msg	Choose a password other than the one you use now.	今使っているものとは違うパスワードにしてください。
+msg	The desktop could not ask for the change.	デスクトップが変更を依頼できませんでした。
+msg	Changing the password...	パスワードを変更しています...
+msg	Changing how you sign in...	サインインの方法を変更しています...
+msg	The current password is wrong.	現在のパスワードが違います。
+msg	The new password is not accepted: use at least 8 characters, not the old password. Type your password again.	新しいパスワードは使えません。古いものと違う 8 文字以上にしてください。パスワードをもう一度入力してください。
+msg	Another change of the password is under way. Try again in a moment.	別のパスワード変更が進行中です。しばらくしてからやり直してください。
+msg	The password could not be changed.	パスワードを変更できませんでした。
+msg	The password is wrong.	パスワードが違います。
+msg	Too many wrong attempts. Wait, then try again.	間違いが多すぎます。しばらく待ってからやり直してください。
+msg	That needs a security key registered on this computer.	それには、このコンピュータに登録されたセキュリティキーが必要です。
+msg	Another check is under way, or the screen was locked. Try again in a moment.	別の確認が進行中か、画面がロックされました。しばらくしてからやり直してください。
+msg	The sign-in methods could not be changed.	サインインの方法を変更できませんでした。
+msg	Looking for your PIN...	PIN を確認しています...
+msg	No PIN is set. The login and locked screens take your password.	PIN は設定されていません。ログイン画面とロック画面ではパスワードを使います。
+msg	A PIN is set. The login and locked screens ask for it first.	PIN が設定されています。ログイン画面とロック画面ではまず PIN を求めます。
+msg	Set Up PIN	PIN を設定
+msg	Your account is locked: it cannot have a PIN.	アカウントがロックされているため、PIN は設定できません。
+msg	The PIN is not accepted: use four to six digits.	この PIN は使えません。4〜6 桁の数字にしてください。
+msg	This desktop cannot set a PIN.	このデスクトップでは PIN を設定できません。
+msg	Another check is under way. Try again in a moment.	別の確認が進行中です。しばらくしてからやり直してください。
+msg	The PIN could not be changed.	PIN を変更できませんでした。
+# The Secure PIN's rows and refusals (page-users-pin.c).
+msg	The digits that sign in and unlock on this computer's screen. One of the two is used.	ログイン画面とロック画面で使う数字です。どちらか一方を使います。
+msg	Kept by this computer's security chip.	このコンピュータのセキュリティチップが守ります。
+msg	Kept in a file on this computer.	このコンピュータのファイルに保存します。
+msg	In use.	使えます
+msg	Not used, since you have a Secure PIN.	Secure PIN を使っているので、使いません。
+msg	The security chip is not the one used before. Setting it up again replaces the old Secure PIN.	セキュリティチップが前と違います。もう一度設定すると、前の Secure PIN は使えなくなります。
+msg	Set Up	設定
+msg	Use This	こちらを使う
+msg	Change Secure PIN	Secure PIN を変更
+msg	Secure PIN	Secure PIN
+msg	The security chip did not answer. Nothing was changed.	セキュリティチップが応答しませんでした。何も変更していません。
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	ほかのシステムがセキュリティチップに鍵を掛けているため、Secure PIN を使えません。
+msg	This security chip cannot hold a Secure PIN.	このセキュリティチップでは Secure PIN を使えません。
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.	間違いが続いたため、セキュリティチップは今、新しい PIN を受け付けません。電源を入れたまましばらく待ってください。
+msg	Set PIN	PIN を設定
+msg	New PIN	新しい PIN
+msg	Four to six digits	4〜6 桁の数字
+msg	New PIN again	新しい PIN をもう一度
+msg	Checking the password...	パスワードを確認しています...
+# Remote Desktop, Storage, the look's pages and the network displays.
+msg	Enter your account password.	アカウントのパスワードを入力してください。
+plural	{1} folder could not be read and is not counted.	{1} folders could not be read and are not counted.	{1} 個のフォルダを読み取れず、集計に含まれていません。
+msg	The recent list could not be changed ({1}).	最近使った項目の一覧を変更できませんでした ({1})。
+msg	The recent list was cleared and is not kept.	最近使った項目の一覧を消去しました。今後は保存しません。
+msg	The setting could not be changed (error {1}).	設定を変更できませんでした (エラー {1})。
+msg	Tokyo Morning	東京の朝
+msg	Verification Code: {1}	確認コード: {1}
+msg	Resolution: {1}	解像度: {1}
+msg	{1} ({2}) — Connected	{1} ({2}) — 接続済み
+msg	{1} ({2}) — Connecting...	{1} ({2}) — 接続しています...
+msg	Network Display {1} ({2} — {3})	ネットワークディスプレイ {1} ({2} — {3})
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The key's PIN is wrong.	キーの PIN が違います。
+msg	No security key was found. Plug it in, or hold it to the reader.	セキュリティキーが見つかりません。差し込むか、リーダーにかざしてください。
+msg	More than one key is there. Leave only the one key.	キーが複数あります。1 本だけにしてください。
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.	キーの PIN がロックされています: PIN の間違いが多すぎます。もう一度使うにはキーを初期化してください。
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.	PIN の間違いが続いています。キーを抜いて差し直してから、もう一度お試しください。
+msg	The key has no PIN yet. Set one first.	キーにはまだ PIN がありません。先に設定してください。
+msg	The key already has a PIN.	キーにはすでに PIN があります。
+msg	The key does not take that PIN.	キーはその PIN を受け付けません。
+msg	The key came back too late for its reset. Try again, and touch it at once.	初期化するにはキーの差し直しが遅すぎました。もう一度試し、すぐに触れてください。
+msg	The key was not touched in time.	時間内にキーに触れませんでした。
+msg	Cancelled.	キャンセルしました。
+msg	Your account is locked: it cannot have a security key.	アカウントがロックされているため、セキュリティキーは登録できません。
+msg	That key is no longer registered.	そのキーはもう登録されていません。
+msg	The security key did not answer.	セキュリティキーが応答しませんでした。
+msg	The security key could not be changed.	セキュリティキーを変更できませんでした。
+msg	Touch your security key, or hold it to the reader.	セキュリティキーに触れるか、リーダーにかざしてください。
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	キーを抜いて差し直してください (リーダーから離して、もう一度かざしてもかまいません)。
+msg	PIN and touch	PIN とタッチ
+msg	Touch only (no PIN)	タッチだけ (PIN なし)
+msg	No PIN, and no touch to unlock	PIN なし、ロック解除はタッチもなし
+msg	No security key is registered.	セキュリティキーは登録されていません。
+msg	One security key is registered.	セキュリティキーが 1 個登録されています。
+plural	{1} security key is registered.	{1} security keys are registered.	セキュリティキーが {1} 個登録されています。
+msg	Plug the key in again	キーを差し直してください
+msg	The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back.	キーは差し込んだ直後にしか初期化できないため、戻ってきたらすぐに依頼します。
+msg	Remove "{1}"? It will no longer sign in or unlock on this computer. Type your password to remove it.	「{1}」を削除しますか？ このコンピュータのサインインやロック解除には使えなくなります。削除するにはパスワードを入力してください。
+msg	Remove the security key	セキュリティキーを削除
+msg	Reset the security key	セキュリティキーを初期化
+msg	Type your password. Then you will plug the key in again and touch it.	パスワードを入力してください。そのあと、キーを差し直して触れます。
+msg	Type your password to change how your key signs you in.	キーでのサインインの仕方を変えるには、パスワードを入力してください。
+msg	Add a security key	セキュリティキーを追加
+msg	Type your password to add a security key to your account.	アカウントにセキュリティキーを追加するには、パスワードを入力してください。
+msg	Your security key	お使いのセキュリティキー
+msg	Name the key	キーの名前
+msg	Give the key a name you will know it by in this list.	一覧で見分けられる名前をキーに付けてください。
+msg	YubiKey, for example	例: YubiKey
+msg	The key has no PIN yet. Choose one of {1} to {2} characters; the key asks it whenever it signs you in.	キーにはまだ PIN がありません。{1}〜{2} 文字で決めてください。サインインのたびにキーが求めます。
+msg	Set the key's PIN	キーの PIN を設定
+msg	The key's new PIN	キーの新しい PIN
+msg	Type the key's PIN now, then a new one of {1} to {2} characters.	現在のキーの PIN を入力してから、{1}〜{2} 文字の新しい PIN を入力してください。
+msg	Change the key's PIN	キーの PIN を変更
+msg	Key PIN	キーの PIN
+msg	The key's PIN now	現在のキーの PIN
+msg	Type the key's own PIN.	キー自体の PIN を入力してください。
+msg	Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal.	キーを差し込むかリーダーにかざして、キー自体の PIN を入力してください。新しいキーには先に PIN が必要です: ターミナルで fidoctl set-pin を実行してください。
+msg	Type the key's own PIN. {1} tries are left before the key locks.	キー自体の PIN を入力してください。あと {1} 回間違えるとキーがロックされます。
+msg	The key's PIN	キーの PIN
+msg	The key's own PIN	キー自体の PIN
+msg	Forgot the PIN? Reset the key	PIN を忘れた場合はキーを初期化
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN.	セキュリティキーを持っている人は、PIN なしで触れるだけでこのコンピュータにサインインできます。
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe.	セキュリティキーを持っている人は、PIN なしで触れるだけでこのコンピュータにサインインできます。キーを差したまま (またはリーダーに置いたまま) の間は、このコンピュータの前にいる誰でもスワイプだけでロックを解除できます。
+msg	Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too.	初期化すると、キーの中のものがすべて消えます: PIN と、キーが持つすべてのサインイン (このコンピュータの分も、他のすべてのコンピュータやウェブサイトの分も)。このコンピュータでのこのキーの登録も削除されます。
+msg	Check Again	もう一度確認
+msg	The desktop cannot tell what key is there.	デスクトップはどのキーがあるかを確認できません。
+msg	Looking for your security key...	セキュリティキーを探しています...
+msg	The desktop could not tell what key is there. Try again.	デスクトップはどのキーがあるかを確認できませんでした。もう一度お試しください。
+msg	Plug in your security key, or hold it to the reader.	セキュリティキーを差し込むか、リーダーにかざしてください。
+msg	Setting the key's PIN...	キーの PIN を設定しています...
+msg	Changing the key's PIN...	キーの PIN を変更しています...
+msg	Checking the password and the key...	パスワードとキーを確認しています...
+msg	Touch the key	キーに触れてください
+msg	When the key asks, touch it (its light blinks). A key held to the reader is touched by being there.	キーが求めたら (ランプが点滅したら) 触れてください。リーダーにかざしたキーは、そこにあるだけで触れたことになります。
+msg	Security key	セキュリティキー
+msg	The key's PIN is set. The key asks it whenever it signs you in.	キーの PIN を設定しました。サインインのたびにキーが求めます。
+plural	The key is reset. {1} sign-in registration on this computer went with it. Add it again to sign in with it.	The key is reset. {1} sign-in registrations on this computer went with it. Add it again to sign in with it.	キーを初期化しました。このコンピュータの {1} 件のサインイン登録も削除されました。このキーでサインインするには、もう一度追加してください。
+msg	Security key reset	セキュリティキーを初期化しました
+msg	Changed. The login screen always asks for a touch; the locked screen as you chose.	変更しました。ログイン画面では常にタッチを求め、ロック画面は選んだとおりになります。
+msg	The security key is removed.	セキュリティキーを削除しました。
+msg	The security key is added: {1} ({2}). The login and locked screens take it from now on.	セキュリティキーを追加しました: {1} ({2})。これからログイン画面とロック画面で使えます。
+msg	The security key is added ({1}). The login and locked screens take it from now on.	セキュリティキーを追加しました ({1})。これからログイン画面とロック画面で使えます。
+msg	The security key is added. The login and locked screens take it from now on.	セキュリティキーを追加しました。これからログイン画面とロック画面で使えます。
+msg	The key's name or PIN is not accepted.	キーの名前か PIN が使えません。
+msg	This desktop cannot use security keys.	このデスクトップではセキュリティキーを使えません。
+msg	The key may or may not have been reset. If it no longer signs in, add it again.	キーは初期化されたかもしれませんし、されていないかもしれません。サインインできなくなった場合は、もう一度追加してください。

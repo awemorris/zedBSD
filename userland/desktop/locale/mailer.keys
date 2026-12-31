@@ -1,0 +1,330 @@
+# Mail's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menu (main.c ml_menu_set).
+msg	File
+msg	New Message
+msg	Get Mail
+msg	Add Account
+msg	Edit Account
+msg	Quit Mail
+msg	Message
+msg	Send
+msg	Reply
+msg	Reply All
+msg	Forward
+msg	Archive
+msg	Delete
+# The window, its title and its buttons (main.c, view.c).
+msg	Mail
+msg	Cancel
+msg	Save
+msg	Back
+msg	Close
+msg	Copy
+msg	OK
+msg	Try Again
+msg	Details
+msg	Search mail
+msg	No messages
+msg	No message selected
+msg	Other Folders
+msg	{1} · {2}, {3} unread
+plural	{1} messages	{1} messages
+msg	{1} · {2} to send
+msg	To: {1}
+msg	To: {1} · {2}
+msg	(No recipient)
+msg	(No subject)
+msg	Getting the message...
+msg	Sign-in code found in this message
+msg	Allow Browser to fill it in under Add Account.
+msg	Browser can fill it in for you.
+msg	This account can only be read for now.
+# The folders (shown.c, store.c; translated where they are drawn).
+msg	Inbox
+msg	Sent
+msg	Drafts
+ctx	folder	Archive
+msg	Trash
+msg	Junk
+msg	Outbox
+# The dates (store.c).
+ctx	message date	{1}, {2} {3} {4} at {5}
+ctx	short date	{1} {2} {3}
+ctx	short date with year	{1} {2} {3}
+msg	Yesterday
+ctx	weekday	Sunday
+ctx	weekday	Monday
+ctx	weekday	Tuesday
+ctx	weekday	Wednesday
+ctx	weekday	Thursday
+ctx	weekday	Friday
+ctx	weekday	Saturday
+ctx	weekday	Sun
+ctx	weekday	Mon
+ctx	weekday	Tue
+ctx	weekday	Wed
+ctx	weekday	Thu
+ctx	weekday	Fri
+ctx	weekday	Sat
+ctx	month	January
+ctx	month	February
+ctx	month	March
+ctx	month	April
+ctx	month	May
+ctx	month	June
+ctx	month	July
+ctx	month	August
+ctx	month	September
+ctx	month	October
+ctx	month	November
+ctx	month	December
+ctx	month	Jan
+ctx	month	Feb
+ctx	month	Mar
+ctx	month	Apr
+ctx	month	Jun
+ctx	month	Jul
+ctx	month	Aug
+ctx	month	Sep
+ctx	month	Oct
+ctx	month	Nov
+ctx	month	Dec
+# Writing a message (view.c, writing.c).
+msg	To
+msg	Cc
+msg	Subject
+msg	Write your message here.
+msg	Attach...
+msg	Delete Draft
+msg	Saved in Drafts
+msg	Delete this draft?
+msg	It cannot be brought back.
+msg	On {1}, {2} wrote:
+msg	Attach Files
+msg	The file chooser could not be shown.
+msg	The file could not be read.
+msg	The file is too large to send.
+msg	No more files fit in this message.
+msg	A message can go to at most 50 people.
+msg	Write whom the message is to.
+msg	"{1}" is not an address.
+msg	Add an account to send mail.
+msg	The message could not be written.
+msg	The draft could not be saved.
+msg	The draft could not be saved: the disk is full.
+msg	The draft could not be opened.
+msg	The account was removed. The draft was saved on this computer.
+# Sending (main.c, shown.c, outbox.c, view.c).
+msg	Sending...
+msg	Message sent.
+msg	The message is being sent.
+msg	The message will be sent when the network is back.
+msg	The message could not be sent.
+msg	The message could not be sent: the disk is full.
+msg	An earlier version of this message is already waiting to be sent. Discard it in Outbox to send this one.
+msg	An earlier version of this message was already sent. Send again to send this one too.
+msg	That could not be asked.
+msg	The message could not be sent again.
+msg	The message could not be discarded.
+msg	The message is being sent now.
+msg	Mail is not being updated right now.
+msg	The message was moved to Drafts.
+msg	The message could not be moved to Drafts.
+msg	The message had been sent.
+msg	Move to Drafts
+msg	Moving to Drafts...
+msg	It had been sent.
+msg	Not found in Sent yet. Checked at {1}.
+msg	Could not check now.
+msg	Checking whether it was sent...
+msg	Waiting to be sent
+msg	The message is too large for this service.
+msg	Check it in Drafts.
+msg	Take out attachments in Drafts.
+msg	It is not known whether this was sent.
+msg	If it is sent again, it may arrive twice.
+msg	It is not known whether this was sent. If it is sent again, it may arrive twice.
+msg	The account came back.
+msg	Send this message?
+msg	Checking...
+msg	Check Sent Mail
+msg	Send Again
+msg	Send Again...
+msg	Discard This Message...
+msg	It may arrive twice.
+msg	Send Again Although It May Arrive Twice
+msg	Discard this message?
+msg	Discard
+msg	It will not be sent, and it is not kept anywhere.
+msg	It may have arrived already. It will not be sent, and it is not kept anywhere.
+# Moving and deleting (view.c, main.c).
+msg	This account cannot delete messages for good.
+msg	Delete this message for good?
+msg	Sent messages and drafts cannot be archived.
+msg	This account has no Archive folder.
+msg	This account has no Trash folder.
+msg	The message is deleted for good.
+msg	The change could not be saved.
+msg	The change could not be saved: the disk is full.
+msg	This account is being removed.
+plural	{1} change could not be made	{1} changes could not be made
+plural	{1} message could not be sent	{1} messages could not be sent
+msg	The mail is shown as the server has it.
+# The status line and the notification (main.c).
+msg	Getting mail...
+msg	Getting mail: {1} of {2}
+msg	Offline
+msg	Updated {1}
+msg	Mail cannot reach the servers.
+msg	Mail cannot reach the servers ({1}).
+msg	New mail from {1}
+msg	{1}: the saved password could not be read. Mail will try again.
+msg	{1} and {2} more: the saved passwords could not be read. Mail will try again.
+msg	{1}: no saved password. Enter it in Edit Account.
+msg	{1} and {2} more: no saved passwords. Enter them in Edit Account.
+# Adding and editing an account (view.c, services.c, main.c).
+msg	Add an Account
+msg	Choose the mail you use.
+msg	The others sign in under Online Accounts in Settings. The account then appears here.
+msg	Finish signing in in Settings. The account appears here by itself.
+msg	{1} is signed in. Turn on Mail in Settings.
+msg	Work or school account
+msg	Personal Microsoft account
+msg	Other (IMAP)
+msg	Enter the servers' names and a password
+msg	Settings could not be opened.
+msg	Your name
+msg	Email
+msg	Password
+msg	IMAP server
+msg	SMTP server
+msg	Sign In
+msg	Sign-in codes
+msg	Let Browser fill in sign-in codes from the mail that comes in.
+msg	Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.
+msg	For this address, go back and choose Outlook.com.
+msg	For this address, go back and choose Google.
+msg	For this address, go back and choose Apple Account.
+msg	Write the email address and its password.
+msg	A server is not written right.
+msg	Signing in...
+msg	Checking the account...
+msg	The account is changed.
+msg	Remove Account
+msg	Remove this account?
+msg	Mail forgets the account and its password on this computer. Its messages stay on the server.
+msg	Remove
+msg	The account is removed.
+msg	The account could not be removed. ({1})
+msg	The account is removed, but its saved password could not be erased.
+msg	The password could not be saved. Mail will ask for it again after it is closed.
+msg	The change could not be saved. Mail will go back to the settings before it when it is opened again.
+# The certificate (main.c).
+msg	Trust
+msg	Trust the certificate of {1}?
+msg	Mail cannot verify it: {1} Trust it only for a server you know, such as your own. SHA-256 {2}
+msg	Send the message again.
+msg	The certificate is trusted. Send the message again.
+# What failed with a server by hand (sync.c gives the numbers, main.c the words).
+msg	The saved passwords could not be read. Mail will try again.
+msg	The account has no saved password. Enter it in Edit Account.
+msg	Lost the connection to {1}: {2}.
+msg	Cannot add {1}: {2}.
+msg	Cannot sign in to {1}: {2}.
+msg	Cannot mark the message read on {1}: {2}.
+msg	Cannot move the message on {1}: {2}.
+msg	Cannot delete the message on {1}: {2}.
+msg	Cannot read the folders on {1}: {2}.
+msg	Cannot send through {1}: {2}.
+msg	Cannot get mail from {1}: {2}.
+msg	Cannot get a large message from {1}: {2}.
+msg	its certificate is not trusted ({1})
+msg	Mail has as many accounts as it can keep
+msg	the receivers are not written right
+msg	the server does not offer TLS, so the password is not sent
+msg	the server's name was not found
+msg	the server did not answer in time
+msg	the server refused the connection
+msg	the network cannot reach the server
+msg	the server closed the connection
+msg	TLS cannot be set up
+msg	the TLS connection could not be made ({1})
+msg	the server turned the connection away ({1})
+msg	the server ended the session ({1})
+msg	the server refused the user name or the password
+msg	it failed ({1})
+# A file's kind and size (store.c).
+msg	File, {1} MB
+msg	File, {1} KB
+# Why a file could not be written (strerror).
+msg	No such file or directory
+msg	Permission denied
+msg	No space left on device
+msg	Read-only file system
+msg	Input/output error
+msg	File exists
+msg	Is a directory
+msg	Operation not permitted
+msg	Cannot allocate memory
+# Why the service refused, and what to do next (libonline/words.c).
+msg	The service gave an unexpected reply.
+msg	Check the details and try again.
+msg	This name cannot be used at the service.
+msg	Rename it.
+msg	The folder path and name are too long.
+msg	Shorten the name or move it to a higher folder.
+msg	This is larger than the service allows.
+msg	Split it or move it to a local folder.
+msg	Changes cannot be saved in this location.
+msg	Move it to another folder.
+msg	The destination folder was deleted at the service.
+msg	The file on this computer cannot be read.
+msg	Check the original file.
+msg	This was also changed elsewhere.
+msg	Choose which version to keep.
+msg	An earlier change this depends on was discarded.
+msg	Try again or discard this change.
+msg	This change was made while the account was removed.
+msg	Choose whether to send or discard it.
+msg	It is not known whether it was sent.
+msg	Check the service. Sending again may send it twice.
+msg	The saved record is damaged.
+msg	Check the contents and save again.
+msg	The address was refused.
+msg	Check the address.
+msg	This occurrence cannot cross a neighboring one.
+msg	Choose another date or time.
+msg	This repeat rule cannot be used at the service.
+msg	Change how it repeats.
+msg	You are not invited to this event.
+msg	Check with the organizer.
+msg	The service will not share this file.
+msg	Check it at the service.
+msg	No progress for 5 minutes.
+msg	Sync will try again automatically. You can also start over.
+msg	Failed repeatedly.
+msg	This item is still in use.
+msg	Close the application using it to sync.
+msg	Another person has this open.
+msg	Sync will continue automatically once it is closed.
+msg	This computer is out of storage.
+msg	Free up some space on this computer.
+msg	The service is out of storage.
+msg	Free up some space.
+msg	You need to sign in again.
+msg	Sign in.
+msg	This cannot be used with this account.
+msg	Check with your administrator.
+msg	Offline.
+msg	Sync will continue when connected.
+msg	This record was created by a newer version and cannot sync here.
+msg	Update the system to continue. Nothing was erased.
+msg	A folder cannot be created in this location.
+msg	Check Settings.
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.
+msg	Rename it or move it to another folder.
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.
+msg	Check the permissions of the home folder and of ~/Cloud.
+msg	There are too many files, so only some are shown.
+msg	The service is having trouble.
+msg	Sync will try again automatically.

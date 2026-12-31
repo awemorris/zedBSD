@@ -4,372 +4,720 @@ msg	File	Datei
 # userland/desktop/locale/calendar.keys:4
 msg	Add Online Account	Online-Account hinzufügen
 # userland/desktop/locale/calendar.keys:5
-msg	Quit Calendar	Kalender beenden
+msg	Sync Now	Jetzt synchronisieren
 # userland/desktop/locale/calendar.keys:6
+msg	Quit Calendar	Kalender beenden
+# userland/desktop/locale/calendar.keys:7
 msg	View	Darstellung
-# userland/desktop/locale/calendar.keys:7, userland/desktop/calendar/view.c:1262, userland/desktop/calendar/view.c:1266
+# userland/desktop/locale/calendar.keys:8, userland/desktop/calendar/view.c:1571, userland/desktop/calendar/view.c:1575
 msg	Today	Heute
-# userland/desktop/locale/calendar.keys:8
-msg	Previous Month	Vorheriger Monat
 # userland/desktop/locale/calendar.keys:9
-msg	Next Month	Nächster Monat
+msg	Previous Month	Vorheriger Monat
 # userland/desktop/locale/calendar.keys:10
+msg	Next Month	Nächster Monat
+msg	Previous Week	Vorherige Woche
+msg	Next Week	Nächste Woche
+msg	Previous Day	Vorheriger Tag
+msg	Next Day	Nächster Tag
+# userland/desktop/locale/calendar.keys:11
 msg	Reduce Motion	Bewegung reduzieren
-# userland/desktop/locale/calendar.keys:12
-msg	Month View	Monatsansicht
 # userland/desktop/locale/calendar.keys:13
-msg	Month	Monat
+msg	Month View	Monatsansicht
 # userland/desktop/locale/calendar.keys:14
-msg	Week	Woche
+msg	Month	Monat
 # userland/desktop/locale/calendar.keys:15
+msg	Week	Woche
+# userland/desktop/locale/calendar.keys:16
 msg	Day	Tag
-# userland/desktop/locale/calendar.keys:17
-msg	January	Januar
 # userland/desktop/locale/calendar.keys:18
-msg	February	Februar
+msg	January	Januar
 # userland/desktop/locale/calendar.keys:19
-msg	March	März
+msg	February	Februar
 # userland/desktop/locale/calendar.keys:20
-msg	April	April
+msg	March	März
 # userland/desktop/locale/calendar.keys:21
-msg	May	Mai
+msg	April	April
 # userland/desktop/locale/calendar.keys:22
-msg	June	Juni
+msg	May	Mai
 # userland/desktop/locale/calendar.keys:23
-msg	July	Juli
+msg	June	Juni
 # userland/desktop/locale/calendar.keys:24
-msg	August	August
+msg	July	Juli
 # userland/desktop/locale/calendar.keys:25
-msg	September	September
+msg	August	August
 # userland/desktop/locale/calendar.keys:26
-msg	October	Oktober
+msg	September	September
 # userland/desktop/locale/calendar.keys:27
-msg	November	November
+msg	October	Oktober
 # userland/desktop/locale/calendar.keys:28
-msg	December	Dezember
+msg	November	November
 # userland/desktop/locale/calendar.keys:29
-msg	Sunday	Sonntag
+msg	December	Dezember
 # userland/desktop/locale/calendar.keys:30
-msg	Monday	Montag
+msg	Sunday	Sonntag
 # userland/desktop/locale/calendar.keys:31
-msg	Tuesday	Dienstag
+msg	Monday	Montag
 # userland/desktop/locale/calendar.keys:32
-msg	Wednesday	Mittwoch
+msg	Tuesday	Dienstag
 # userland/desktop/locale/calendar.keys:33
-msg	Thursday	Donnerstag
+msg	Wednesday	Mittwoch
 # userland/desktop/locale/calendar.keys:34
-msg	Friday	Freitag
+msg	Thursday	Donnerstag
 # userland/desktop/locale/calendar.keys:35
-msg	Saturday	Samstag
+msg	Friday	Freitag
 # userland/desktop/locale/calendar.keys:36
-msg	Sun	So
+msg	Saturday	Samstag
 # userland/desktop/locale/calendar.keys:37
-msg	Mon	Mo
+msg	Sun	So
 # userland/desktop/locale/calendar.keys:38
-msg	Tue	Di
+msg	Mon	Mo
 # userland/desktop/locale/calendar.keys:39
-msg	Wed	Mi
+msg	Tue	Di
 # userland/desktop/locale/calendar.keys:40
-msg	Thu	Do
+msg	Wed	Mi
 # userland/desktop/locale/calendar.keys:41
-msg	Fri	Fr
+msg	Thu	Do
 # userland/desktop/locale/calendar.keys:42
+msg	Fri	Fr
+# userland/desktop/locale/calendar.keys:43
 msg	Sat	Sa
-# userland/desktop/locale/calendar.keys:44
-msg	Work	Arbeit
 # userland/desktop/locale/calendar.keys:45
-msg	Personal	Privat
+msg	Work	Arbeit
 # userland/desktop/locale/calendar.keys:46
-msg	Family	Familie
+msg	Personal	Privat
 # userland/desktop/locale/calendar.keys:47
+msg	Family	Familie
+# userland/desktop/locale/calendar.keys:48
 msg	Study	Lernen
-# userland/desktop/locale/calendar.keys:49
-msg	Meeting, Task, Deadline	Meeting, Aufgabe, Frist
 # userland/desktop/locale/calendar.keys:50
-msg	Health, Hobby, Errand	Arzt, Hobby, Besorgung
+msg	Meeting, Task, Deadline	Meeting, Aufgabe, Frist
 # userland/desktop/locale/calendar.keys:51
-msg	Class, Exam, Reading	Unterricht, Prüfung, Lesen
+msg	Health, Hobby, Errand	Arzt, Hobby, Besorgung
 # userland/desktop/locale/calendar.keys:52
+msg	Class, Exam, Reading	Unterricht, Prüfung, Lesen
+# userland/desktop/locale/calendar.keys:53
 msg	Birthday, School, Trip	Geburtstag, Schule, Reise
-# userland/desktop/locale/calendar.keys:54
-msg	New Work Event	Neuer Arbeitstermin
 # userland/desktop/locale/calendar.keys:55
-msg	New Personal Event	Neuer privater Termin
+msg	New Work Event	Neuer Arbeitstermin
 # userland/desktop/locale/calendar.keys:56
-msg	New Family Event	Neuer Familientermin
+msg	New Personal Event	Neuer privater Termin
 # userland/desktop/locale/calendar.keys:57
+msg	New Family Event	Neuer Familientermin
+# userland/desktop/locale/calendar.keys:58
 msg	New Study Event	Neuer Lerntermin
-# userland/desktop/locale/calendar.keys:59
-msg	days	Tage
 # userland/desktop/locale/calendar.keys:60
-msg	weeks	Wochen
+msg	days	Tage
 # userland/desktop/locale/calendar.keys:61
-msg	months	Monate
+msg	weeks	Wochen
 # userland/desktop/locale/calendar.keys:62
-msg	years	Jahre
+msg	months	Monate
 # userland/desktop/locale/calendar.keys:63
-msg	Never ends	Endet nie
+msg	years	Jahre
 # userland/desktop/locale/calendar.keys:64
-msg	Ends on a date	Endet an einem Datum
+msg	Never ends	Endet nie
 # userland/desktop/locale/calendar.keys:65
-msg	Ends after some times	Endet nach einigen Malen
+msg	Ends on a date	Endet an einem Datum
 # userland/desktop/locale/calendar.keys:66
-msg	This Event	Dieser Termin
+msg	Ends after some times	Endet nach einigen Malen
 # userland/desktop/locale/calendar.keys:67
-msg	This and Later Events	Dieser und spätere Termine
+msg	This Event	Dieser Termin
 # userland/desktop/locale/calendar.keys:68
+msg	This and Later Events	Dieser und spätere Termine
+# userland/desktop/locale/calendar.keys:69, userland/desktop/calendar/ask.c:515
 msg	All Events	Alle Termine
-# userland/desktop/calendar/editor.c:254
-msg	The event could not be opened.	Der Termin konnte nicht geöffnet werden.
-# userland/desktop/calendar/editor.c:286
-msg	Only the start of the details is shown.	Nur der Anfang der Details wird angezeigt.
-# userland/desktop/calendar/editor.c:288
-msg	Only some of its repeats are shown.	Nur einige Wiederholungen werden angezeigt.
-# userland/desktop/calendar/editor.c:669, userland/desktop/calendar/editor.c:2991
-msg	A special repeat	Besondere Wiederholung
-# userland/desktop/calendar/editor.c:1005, userland/desktop/calendar/view.c:2374, userland/desktop/calendar/view.c:2667
-msg	Memo	Notiz
-# userland/desktop/calendar/editor.c:1011, userland/desktop/calendar/editor.c:1015, userland/desktop/calendar/editor.c:1875
-msg	Cancel	Abbrechen
-# userland/desktop/calendar/editor.c:1021, userland/desktop/calendar/editor.c:1022, userland/desktop/calendar/editor.c:1863
-msg	Delete	Löschen
-# userland/desktop/calendar/editor.c:1053
-msg	New Event	Neuer Termin
-# userland/desktop/calendar/editor.c:1053
-msg	Edit Event	Termin bearbeiten
-# userland/desktop/calendar/editor.c:1062
-msg	Only part of this repeat can be shown.	Nur ein Teil der Wiederholung ist darstellbar.
-# userland/desktop/calendar/editor.c:1071
-msg	Title	Titel
-# userland/desktop/calendar/editor.c:1085, userland/desktop/calendar/editor.c:1308, userland/desktop/calendar/main.c:314
-msg	Calendar	Kalender
-# userland/desktop/calendar/editor.c:1094, userland/desktop/calendar/editor.c:1096, userland/desktop/calendar/editor.c:1410
-msg	Repeat	Wiederholen
-# userland/desktop/calendar/editor.c:1103, userland/desktop/calendar/editor.c:1351
-msg	Alert	Erinnerung
-# userland/desktop/calendar/editor.c:1112
-msg	Location	Ort
-# userland/desktop/calendar/editor.c:1123
-msg	Details	Details
-# userland/desktop/calendar/editor.c:1165, userland/desktop/calendar/words.c:27
-msg	All day	Ganztägig
-# userland/desktop/calendar/editor.c:1184, userland/desktop/calendar/editor.c:1184, userland/desktop/calendar/editor.c:1193
-msg	Starts	Beginn
-# userland/desktop/calendar/editor.c:1185, userland/desktop/calendar/editor.c:1185, userland/desktop/calendar/editor.c:1193
-msg	Ends	Ende
-# userland/desktop/calendar/editor.c:1287
-msg	{1}: {2} {3} {4}, {5}	{1}: {2}, {3}. {4}, {5}
-# userland/desktop/calendar/editor.c:1363, userland/desktop/calendar/editor.c:1415
-msg	Now: {1}	Jetzt: {1}
-# userland/desktop/calendar/editor.c:1444, userland/desktop/calendar/editor.c:1445, userland/desktop/calendar/editor.c:1445
-msg	Every	Alle
-# userland/desktop/calendar/editor.c:1601
-msg	times	Mal
-# userland/desktop/calendar/editor.c:1740
-msg	None	Keine
-# userland/desktop/calendar/editor.c:1745
-msg	The calendar's default	Standard des Kalenders
-# userland/desktop/calendar/editor.c:1748
-plural	{1} alert	{1} alerts	{1} Erinnerung	{1} Erinnerungen
-# userland/desktop/calendar/editor.c:1750
-msg	A special alert	Besondere Erinnerung
-# userland/desktop/calendar/editor.c:1762
-msg	On the day at {1}	Am selben Tag um {1}
-# userland/desktop/calendar/editor.c:1764
-msg	The day before at {1}	Am Vortag um {1}
-# userland/desktop/calendar/editor.c:1766
-msg	A week before at {1}	Eine Woche vorher um {1}
-# userland/desktop/calendar/editor.c:1769
-plural	{1} day before at {2}	{1} days before at {2}	{1} Tag vorher um {2}	{1} Tage vorher um {2}
-# userland/desktop/calendar/editor.c:1772
-plural	{1} day after at {2}	{1} days after at {2}	{1} Tag danach um {2}	{1} Tage danach um {2}
-# userland/desktop/calendar/editor.c:1779
-msg	When it starts	Zu Beginn
-# userland/desktop/calendar/editor.c:1782
-plural	{1} minute after	{1} minutes after	{1} Minute danach	{1} Minuten danach
-# userland/desktop/calendar/editor.c:1785
-plural	{1} day before	{1} days before	{1} Tag vorher	{1} Tage vorher
-# userland/desktop/calendar/editor.c:1788
-plural	{1} hour before	{1} hours before	{1} Stunde vorher	{1} Stunden vorher
-# userland/desktop/calendar/editor.c:1791
-plural	{1} minute before	{1} minutes before	{1} Minute vorher	{1} Minuten vorher
-# userland/desktop/calendar/editor.c:1812
-msg	Never	Nie
-# userland/desktop/calendar/editor.c:1815
-msg	Every day	Täglich
-# userland/desktop/calendar/editor.c:1818
-msg	Every week	Wöchentlich
-# userland/desktop/calendar/editor.c:1822
-msg	Every month on day {1}	Monatlich am {1}.
-# userland/desktop/calendar/editor.c:1834
-msg	Every year on {1} {2}	Jährlich am {2}. {1}
-# userland/desktop/calendar/editor.c:1876, userland/desktop/calendar/editor.c:1886
-msg	Save	Sichern
-# userland/desktop/calendar/editor.c:1919
-msg	{1}  All day	{1}  ganztägig
-# userland/desktop/calendar/editor.c:1921
-msg	{1} to {2}	{1} bis {2}
-# userland/desktop/calendar/editor.c:1923
-msg	{1}  {2} to {3}	{1}  {2} bis {3}
-# userland/desktop/calendar/editor.c:1925
-msg	{1} {2} to {3} {4}	{1} {2} bis {3} {4}
-# userland/desktop/calendar/editor.c:1973
+# userland/desktop/locale/calendar.keys:71
+msg	The end of the details	Das Ende der Details
+# userland/desktop/locale/calendar.keys:72
+msg	Invitation and people	Einladung und Personen
+# userland/desktop/locale/calendar.keys:73
+msg	Attachments and online meeting	Anhänge und Onlinebesprechung
+# userland/desktop/locale/calendar.keys:74
+msg	Occurrences changed on their own	Einzeln geänderte Termine
+# userland/desktop/locale/calendar.keys:76
+msg	Attachments	Anhänge
+# userland/desktop/locale/calendar.keys:77
+msg	Online meeting	Onlinebesprechung
+# userland/desktop/locale/calendar.keys:78
+msg	Categories	Kategorien
+# userland/desktop/locale/calendar.keys:79
+msg	Color	Farbe
+# userland/desktop/locale/calendar.keys:80
+msg	Private	Privat
+# userland/desktop/locale/calendar.keys:81
+msg	Shown as	Anzeigen als
+# userland/desktop/locale/calendar.keys:82
+msg	Formatted details	Formatierte Details
+# userland/desktop/locale/calendar.keys:83
+msg	Items of other apps	Einträge anderer Apps
+# userland/desktop/locale/calendar.keys:84, userland/desktop/calendar/ask.c:180
+msg	, 	, 
+# userland/desktop/locale/calendar.keys:86
+msg	Going	Zusagen
+# userland/desktop/locale/calendar.keys:87
+msg	Maybe	Vielleicht
+# userland/desktop/locale/calendar.keys:88
+msg	Not Going	Absagen
+# userland/desktop/locale/calendar.keys:90
+msg	When	Wann
+# userland/desktop/locale/calendar.keys:92
+msg	The service gave an unexpected reply.	Der Dienst hat unerwartet geantwortet.
+# userland/desktop/locale/calendar.keys:93
+msg	Check the details and try again.	Prüfen Sie die Details und versuchen Sie es erneut.
+# userland/desktop/locale/calendar.keys:94
+msg	This name cannot be used at the service.	Dieser Name ist beim Dienst nicht zulässig.
+# userland/desktop/locale/calendar.keys:95
+msg	Rename it.	Benennen Sie es um.
+# userland/desktop/locale/calendar.keys:96
+msg	The folder path and name are too long.	Ordnerpfad und Name sind zu lang.
+# userland/desktop/locale/calendar.keys:97
+msg	Shorten the name or move it to a higher folder.	Kürzen Sie den Namen oder verschieben Sie es in einen höheren Ordner.
+# userland/desktop/locale/calendar.keys:98
+msg	This is larger than the service allows.	Dies ist größer, als der Dienst erlaubt.
+# userland/desktop/locale/calendar.keys:99
+msg	Split it or move it to a local folder.	Teilen Sie es oder verschieben Sie es in einen lokalen Ordner.
+# userland/desktop/locale/calendar.keys:100
+msg	Changes cannot be saved in this location.	An diesem Ort können keine Änderungen gespeichert werden.
+# userland/desktop/locale/calendar.keys:101
+msg	Move it to another folder.	Verschieben Sie es in einen anderen Ordner.
+# userland/desktop/locale/calendar.keys:102
+msg	The destination folder was deleted at the service.	Der Zielordner wurde beim Dienst gelöscht.
+# userland/desktop/locale/calendar.keys:103
+msg	The file on this computer cannot be read.	Die Datei auf diesem Computer kann nicht gelesen werden.
+# userland/desktop/locale/calendar.keys:104
+msg	Check the original file.	Prüfen Sie die Originaldatei.
+# userland/desktop/locale/calendar.keys:105
+msg	This was also changed elsewhere.	Dies wurde auch an anderer Stelle geändert.
+# userland/desktop/locale/calendar.keys:106
+msg	Choose which version to keep.	Wählen Sie, welche Version behalten werden soll.
+# userland/desktop/locale/calendar.keys:107
+msg	An earlier change this depends on was discarded.	Eine frühere Änderung, von der dies abhängt, wurde verworfen.
+# userland/desktop/locale/calendar.keys:108
+msg	Try again or discard this change.	Versuchen Sie es erneut oder verwerfen Sie diese Änderung.
+# userland/desktop/locale/calendar.keys:109
+msg	This change was made while the account was removed.	Diese Änderung wurde vorgenommen, während das Konto entfernt war.
+# userland/desktop/locale/calendar.keys:110
+msg	Choose whether to send or discard it.	Wählen Sie, ob Sie sie senden oder verwerfen.
+# userland/desktop/locale/calendar.keys:111
+msg	It is not known whether it was sent.	Es ist nicht bekannt, ob es gesendet wurde.
+# userland/desktop/locale/calendar.keys:112
+msg	Check the service. Sending again may send it twice.	Prüfen Sie den Dienst. Erneutes Senden kann es doppelt senden.
+# userland/desktop/locale/calendar.keys:113
+msg	The saved record is damaged.	Der gespeicherte Eintrag ist beschädigt.
+# userland/desktop/locale/calendar.keys:114
+msg	Check the contents and save again.	Prüfen Sie den Inhalt und speichern Sie erneut.
+# userland/desktop/locale/calendar.keys:115
+msg	The address was refused.	Die Adresse wurde abgelehnt.
+# userland/desktop/locale/calendar.keys:116
+msg	Check the address.	Prüfen Sie die Adresse.
+# userland/desktop/locale/calendar.keys:117
+msg	This occurrence cannot cross a neighboring one.	Dieser Termin darf einen benachbarten nicht überschneiden.
+# userland/desktop/locale/calendar.keys:118
+msg	Choose another date or time.	Wählen Sie ein anderes Datum oder eine andere Uhrzeit.
+# userland/desktop/locale/calendar.keys:119
+msg	This repeat rule cannot be used at the service.	Diese Wiederholungsregel ist beim Dienst nicht möglich.
+# userland/desktop/locale/calendar.keys:120
+msg	Change how it repeats.	Ändern Sie die Wiederholung.
+# userland/desktop/locale/calendar.keys:121
+msg	You are not invited to this event.	Sie sind zu diesem Termin nicht eingeladen.
+# userland/desktop/locale/calendar.keys:122
+msg	Check with the organizer.	Wenden Sie sich an den Organisator.
+# userland/desktop/locale/calendar.keys:123
+msg	The service will not share this file.	Der Dienst gibt diese Datei nicht frei.
+# userland/desktop/locale/calendar.keys:124
+msg	Check it at the service.	Prüfen Sie sie beim Dienst.
+# userland/desktop/locale/calendar.keys:125
+msg	No progress for 5 minutes.	Seit 5 Minuten kein Fortschritt.
+# userland/desktop/locale/calendar.keys:126
+msg	Sync will try again automatically. You can also start over.	Die Synchronisierung versucht es automatisch erneut. Sie können auch neu beginnen.
+# userland/desktop/locale/calendar.keys:127
+msg	Failed repeatedly.	Wiederholt fehlgeschlagen.
+# userland/desktop/locale/calendar.keys:128
+msg	This item is still in use.	Dieses Element wird noch verwendet.
+# userland/desktop/locale/calendar.keys:129
+msg	Close the application using it to sync.	Schließen Sie zum Synchronisieren die Anwendung, die es verwendet.
+# userland/desktop/locale/calendar.keys:130
+msg	Another person has this open.	Eine andere Person hat dies geöffnet.
+# userland/desktop/locale/calendar.keys:131
+msg	Sync will continue automatically once it is closed.	Die Synchronisierung wird nach dem Schließen automatisch fortgesetzt.
+# userland/desktop/locale/calendar.keys:132
+msg	This computer is out of storage.	Der Speicher dieses Computers ist voll.
+# userland/desktop/locale/calendar.keys:133
+msg	Free up some space on this computer.	Schaffen Sie Platz auf diesem Computer.
+# userland/desktop/locale/calendar.keys:134
+msg	The service is out of storage.	Der Speicher beim Dienst ist voll
+# userland/desktop/locale/calendar.keys:135
+msg	Free up some space.	Schaffen Sie Platz.
+# userland/desktop/locale/calendar.keys:136
+msg	You need to sign in again.	Sie müssen sich erneut anmelden.
+# userland/desktop/locale/calendar.keys:137
+msg	Sign in.	Melden Sie sich an.
+# userland/desktop/locale/calendar.keys:138
+msg	This cannot be used with this account.	Mit diesem Account nicht verwendbar
+# userland/desktop/locale/calendar.keys:139
+msg	Check with your administrator.	Wenden Sie sich an Ihren Administrator.
+# userland/desktop/locale/calendar.keys:140
+msg	Offline.	Offline.
+# userland/desktop/locale/calendar.keys:141
+msg	Sync will continue when connected.	Die Synchronisierung wird bei Verbindung fortgesetzt.
+# userland/desktop/locale/calendar.keys:142
+msg	This record was created by a newer version and cannot sync here.	Dieser Datensatz stammt von einer neueren Version und kann hier nicht synchronisiert werden.
+# userland/desktop/locale/calendar.keys:143
+msg	Update the system to continue. Nothing was erased.	Aktualisieren Sie das System, um fortzufahren. Nichts wurde gelöscht.
+# userland/desktop/locale/calendar.keys:144
+msg	A folder cannot be created in this location.	An diesem Ort kann kein Ordner angelegt werden.
+# userland/desktop/locale/calendar.keys:145
+msg	Check Settings.	Prüfen Sie die Einstellungen.
+# userland/desktop/locale/calendar.keys:146
+msg	There are too many files, so only some are shown.	Es gibt zu viele Dateien, daher werden nur einige angezeigt.
+# userland/desktop/locale/calendar.keys:147
+msg	The service is having trouble.	Der Dienst hat Probleme.
+# userland/desktop/locale/calendar.keys:148
+msg	Sync will try again automatically.	Die Synchronisierung versucht es automatisch erneut.
+# userland/desktop/calendar/ask.c:137
+msg	The people invited may be told about this change.	Die Eingeladenen werden möglicherweise über diese Änderung benachrichtigt.
+# userland/desktop/calendar/ask.c:139
+msg	The organizer may be told that you will not attend.	Der Organisator erfährt möglicherweise, dass du nicht teilnimmst.
+# userland/desktop/calendar/ask.c:141
+msg	Other people will be told.	Andere Personen werden benachrichtigt.
+# userland/desktop/calendar/ask.c:143
+plural	{1} person will be told that this event is canceled.	{1} people will be told that this event is canceled.	{1} Person wird benachrichtigt, dass dieser Termin abgesagt ist.	{1} Personen werden benachrichtigt, dass dieser Termin abgesagt ist.
+# userland/desktop/calendar/ask.c:145
+plural	{1} person will be told about this change.	{1} people will be told about this change.	{1} Person wird über diese Änderung benachrichtigt.	{1} Personen werden über diese Änderung benachrichtigt.
+# userland/desktop/calendar/ask.c:219
 msg	Delete a repeating event	Wiederholten Termin löschen
-# userland/desktop/calendar/editor.c:1973
+# userland/desktop/calendar/ask.c:221
 msg	Change a repeating event	Wiederholten Termin ändern
-# userland/desktop/calendar/editor.c:1984
-plural	{1} changed event will lose its changes.	{1} changed events will lose their changes.	{1} geänderter Termin verliert seine Änderungen.	{1} geänderte Termine verlieren ihre Änderungen.
-# userland/desktop/calendar/editor.c:1990
-plural	{1} deleted event will not carry over.	{1} deleted events will not carry over.	{1} gelöschter Termin wird nicht übernommen.	{1} gelöschte Termine werden nicht übernommen.
-# userland/desktop/calendar/editor.c:1995
-msg	Continue	Fortfahren
-# userland/desktop/calendar/editor.c:2011
-msg	How much of it should be deleted?	Was soll gelöscht werden?
-# userland/desktop/calendar/editor.c:2011
+# userland/desktop/calendar/ask.c:396
 msg	How much of it should change?	Was soll geändert werden?
-# userland/desktop/calendar/editor.c:2105, userland/desktop/calendar/editor.c:2630, userland/desktop/calendar/editor.c:2723
-msg	This event was changed elsewhere. Open it again.	Der Termin wurde anderswo geändert. Öffne ihn erneut.
-# userland/desktop/calendar/editor.c:2278
-msg	Event saved.	Termin gesichert.
-# userland/desktop/calendar/editor.c:2302, userland/desktop/calendar/editor.c:2368
-msg	Write the date as 2026-12-31.	Schreibe das Datum als 2026-12-31.
-# userland/desktop/calendar/editor.c:2316
-msg	Write the times as 09:30.	Schreibe die Zeiten als 09:30.
-# userland/desktop/calendar/editor.c:2324, userland/desktop/calendar/editor.c:2329
-msg	The end is before the start.	Das Ende liegt vor dem Beginn.
-# userland/desktop/calendar/editor.c:2356
-msg	Write the interval as 1 to 99.	Gib ein Intervall von 1 bis 99 an.
-# userland/desktop/calendar/editor.c:2362
-msg	Write the number of times as 1 to 999.	Gib eine Anzahl von 1 bis 999 an.
-# userland/desktop/calendar/editor.c:2370
-msg	The repeat ends before it starts.	Die Wiederholung endet vor ihrem Beginn.
-# userland/desktop/calendar/editor.c:2626
-msg	This event cannot be changed that way here.	So lässt sich dieser Termin hier nicht ändern.
-# userland/desktop/calendar/editor.c:2633
-msg	There is no room left to keep the event.	Es ist kein Platz mehr für den Termin.
-# userland/desktop/calendar/editor.c:2636
-msg	The details are too long to keep.	Die Details sind zu lang zum Sichern.
-# userland/desktop/calendar/editor.c:2639
-msg	Choose the weekdays again.	Wähle die Wochentage neu.
-# userland/desktop/calendar/editor.c:2645, userland/desktop/calendar/view.c:2913
-msg	The event could not be kept.	Der Termin konnte nicht gesichert werden.
-# userland/desktop/calendar/editor.c:2730
-msg	It could not be deleted.	Er konnte nicht gelöscht werden.
-# userland/desktop/calendar/editor.c:2737
-msg	Deleted.	Gelöscht.
-# userland/desktop/calendar/editor.c:2890
-ctx	Sunday	S	S
-# userland/desktop/calendar/editor.c:2892
-ctx	Monday	M	M
-# userland/desktop/calendar/editor.c:2894
-ctx	Tuesday	T	D
-# userland/desktop/calendar/editor.c:2896
-ctx	Wednesday	W	M
-# userland/desktop/calendar/editor.c:2898
-ctx	Thursday	T	D
-# userland/desktop/calendar/editor.c:2900
-ctx	Friday	F	F
-# userland/desktop/calendar/editor.c:2902
-ctx	Saturday	S	S
-# userland/desktop/calendar/editor.c:2918
-ctx	weekday date	{1} {2} {3} {4}	{1}, {2}. {3} {4}
-# userland/desktop/calendar/editor.c:2945
+# userland/desktop/calendar/ask.c:398
+msg	How much of it should be deleted?	Was soll gelöscht werden?
+# userland/desktop/calendar/ask.c:418, userland/desktop/calendar/ask.c:482, userland/desktop/calendar/ask.c:518
+msg	Cancel	Abbrechen
+# userland/desktop/calendar/ask.c:452
+plural	{1} changed event will go back to its usual day and words.	{1} changed events will go back to their usual day and words.	{1} geänderter Termin erhält wieder den üblichen Tag und Text.	{1} geänderte Termine erhalten wieder den üblichen Tag und Text.
+# userland/desktop/calendar/ask.c:455
+plural	{1} changed event will lose its changes.	{1} changed events will lose their changes.	{1} geänderter Termin verliert seine Änderungen.	{1} geänderte Termine verlieren ihre Änderungen.
+# userland/desktop/calendar/ask.c:461
+plural	{1} deleted event will not carry over.	{1} deleted events will not carry over.	{1} gelöschter Termin wird nicht übernommen.	{1} gelöschte Termine werden nicht übernommen.
+# userland/desktop/calendar/ask.c:472
+msg	These do not carry over to the new repeat: {1}	Folgendes wird nicht in die neue Wiederholung übernommen: {1}
+# userland/desktop/calendar/ask.c:481, userland/desktop/calendar/ask.c:556, userland/desktop/calendar/sheet.c:1060
+msg	Continue	Fortfahren
+# userland/desktop/calendar/ask.c:506
+msg	Answer for	Antworten für
+# userland/desktop/calendar/ask.c:514
+msg	This Event Only	Nur dieser Termin
+# userland/desktop/calendar/ask.c:558, userland/desktop/calendar/sheet.c:1062
+msg	Tell and Delete	Mitteilen und löschen
+# userland/desktop/calendar/ask.c:559, userland/desktop/calendar/sheet.c:1063
+msg	Delete Without Telling	Ohne Mitteilung löschen
+# userland/desktop/calendar/ask.c:561, userland/desktop/calendar/editor.c:1557, userland/desktop/calendar/editor.c:1558
+msg	Delete	Löschen
+# userland/desktop/calendar/ask.c:600
 msg	"{1}" repeats every day.	„{1}“ wiederholt sich täglich.
-# userland/desktop/calendar/editor.c:2947
+# userland/desktop/calendar/ask.c:602
 msg	"{1}" repeats every week.	„{1}“ wiederholt sich wöchentlich.
-# userland/desktop/calendar/editor.c:2949
+# userland/desktop/calendar/ask.c:604
 msg	"{1}" repeats every month.	„{1}“ wiederholt sich monatlich.
-# userland/desktop/calendar/editor.c:2951
+# userland/desktop/calendar/ask.c:606
 msg	"{1}" repeats every year.	„{1}“ wiederholt sich jährlich.
-# userland/desktop/calendar/editor.c:2953
+# userland/desktop/calendar/ask.c:608
 msg	"{1}" repeats.	„{1}“ wiederholt sich.
-# userland/desktop/calendar/editor.c:2964
+# userland/desktop/calendar/copy-page.c:242
+msg	Copied to {1}.	Nach {1} kopiert.
+# userland/desktop/calendar/copy-page.c:250, userland/desktop/calendar/copy-page.c:558
+msg	The copy could not be made.	Die Kopie konnte nicht erstellt werden.
+# userland/desktop/calendar/copy-page.c:252
+msg	This event cannot be copied: its time zone is not known.	Dieser Termin kann nicht kopiert werden: Seine Zeitzone ist unbekannt.
+# userland/desktop/calendar/copy-page.c:254, userland/desktop/calendar/copy-page.c:453
+msg	This repeat can only be copied to this computer.	Diese Wiederholung kann nur auf diesen Computer kopiert werden.
+# userland/desktop/calendar/copy-page.c:256, userland/desktop/calendar/editor.c:3720
+msg	There is no room left to keep the event.	Es ist kein Platz mehr für den Termin.
+# userland/desktop/calendar/copy-page.c:292
+msg	The copy will not have:	Der Kopie fehlt:
+# userland/desktop/calendar/copy-page.c:302
+msg	Occurrences outside {1} to {2}	Termine außerhalb von {1} bis {2}
+# userland/desktop/calendar/copy-page.c:316, userland/desktop/calendar/copy-page.c:318, userland/desktop/calendar/sheet.c:1113
+msg	Copy	Kopieren
+# userland/desktop/calendar/copy-page.c:365
+msg	The whole repeating event is copied.	Der gesamte wiederholte Termin wird kopiert.
+# userland/desktop/calendar/copy-page.c:371, userland/desktop/calendar/sheet.c:859, userland/desktop/calendar/side.c:152
+msg	On This Computer	Auf diesem Computer
+# userland/desktop/calendar/copy-page.c:396
+msg	New Calendar...	Neuer Kalender...
+# userland/desktop/calendar/copy-page.c:473, userland/desktop/calendar/editor.c:3059
+msg	Choose a time zone in Settings to repeat this event.	Wähle in den Einstellungen eine Zeitzone, um diesen Termin zu wiederholen.
+# userland/desktop/calendar/copy-page.c:551, userland/desktop/calendar/copy-page.c:553, userland/desktop/calendar/side.c:758
+msg	New Calendar	Neuer Kalender
+# userland/desktop/calendar/editor.c:168, userland/desktop/calendar/editor.c:1598
+msg	New Event	Neuer Termin
+# userland/desktop/calendar/editor.c:280, userland/desktop/calendar/editor.c:349
+msg	The event could not be opened.	Der Termin konnte nicht geöffnet werden.
+# userland/desktop/calendar/editor.c:432
+msg	Your answer will be sent.	Deine Antwort wird gesendet.
+# userland/desktop/calendar/editor.c:439
+msg	The new repeat was made, but the old one could not be cut short.	Die neue Wiederholung wurde angelegt, aber die alte konnte nicht gekürzt werden.
+# userland/desktop/calendar/editor.c:443, userland/desktop/calendar/editor.c:3808, userland/desktop/calendar/editor.c:3846
+msg	It could not be deleted.	Er konnte nicht gelöscht werden.
+# userland/desktop/calendar/editor.c:460, userland/desktop/calendar/editor.c:3853
+msg	Deleted.	Gelöscht.
+# userland/desktop/calendar/undo.c
+msg	Undo	Rückgängig
+# userland/desktop/calendar/undo.c
+msg	It was changed elsewhere, so it could not be brought back.	Es wurde an anderer Stelle geändert und konnte nicht wiederhergestellt werden.
+# userland/desktop/calendar/undo.c
+msg	It could not be brought back.	Es konnte nicht wiederhergestellt werden.
+# userland/desktop/calendar/editor.c:462, userland/desktop/calendar/editor.c:3148, userland/desktop/calendar/editor.c:3506
+msg	Event saved.	Termin gesichert.
+# userland/desktop/calendar/editor.c:734, userland/desktop/calendar/meeting-draw.c:133
+msg	People	Personen
+# userland/desktop/calendar/editor.c:860
+ctx	weekday date	{1} {2} {3} {4}	{1}, {2}. {3} {4}
+# userland/desktop/calendar/editor.c:881
+msg	None	Keine
+# userland/desktop/calendar/editor.c:886
+msg	The calendar's default	Standard des Kalenders
+# userland/desktop/calendar/editor.c:889
+plural	{1} alert	{1} alerts	{1} Erinnerung	{1} Erinnerungen
+# userland/desktop/calendar/editor.c:891
+msg	A special alert	Besondere Erinnerung
+# userland/desktop/calendar/editor.c:903
+msg	On the day at {1}	Am selben Tag um {1}
+# userland/desktop/calendar/editor.c:905
+msg	The day before at {1}	Am Vortag um {1}
+# userland/desktop/calendar/editor.c:907
+msg	A week before at {1}	Eine Woche vorher um {1}
+# userland/desktop/calendar/editor.c:910
+plural	{1} day before at {2}	{1} days before at {2}	{1} Tag vorher um {2}	{1} Tage vorher um {2}
+# userland/desktop/calendar/editor.c:913
+plural	{1} day after at {2}	{1} days after at {2}	{1} Tag danach um {2}	{1} Tage danach um {2}
+# userland/desktop/calendar/editor.c:920
+msg	When it starts	Zu Beginn
+# userland/desktop/calendar/editor.c:923
+plural	{1} minute after	{1} minutes after	{1} Minute danach	{1} Minuten danach
+# userland/desktop/calendar/editor.c:926
+plural	{1} day before	{1} days before	{1} Tag vorher	{1} Tage vorher
+# userland/desktop/calendar/editor.c:929
+plural	{1} hour before	{1} hours before	{1} Stunde vorher	{1} Stunden vorher
+# userland/desktop/calendar/editor.c:932
+plural	{1} minute before	{1} minutes before	{1} Minute vorher	{1} Minuten vorher
+# userland/desktop/calendar/editor.c:978, userland/desktop/calendar/editor.c:4095
+msg	A special repeat	Besondere Wiederholung
+# userland/desktop/calendar/editor.c:1084
+msg	Never	Nie
+# userland/desktop/calendar/editor.c:1087
+msg	Every day	Täglich
+# userland/desktop/calendar/editor.c:1090
+msg	Every week	Wöchentlich
+# userland/desktop/calendar/editor.c:1094
+msg	Every month on day {1}	Monatlich am {1}.
+# userland/desktop/calendar/editor.c:1106
+msg	Every year on {1} {2}	Jährlich am {2}. {1}
+# userland/desktop/calendar/editor.c:1255
+msg	Only the start of the details is shown.	Nur der Anfang der Details wird angezeigt.
+# userland/desktop/calendar/editor.c:1257
+msg	Only some of its repeats are shown.	Nur einige Wiederholungen werden angezeigt.
+# userland/desktop/calendar/editor.c:1541, userland/desktop/calendar/view.c:2711, userland/desktop/calendar/view.c:3008
+msg	Memo	Notiz
+# userland/desktop/calendar/editor.c:1598
+msg	Edit Event	Termin bearbeiten
+# userland/desktop/calendar/editor.c:1608
+msg	Only part of this repeat can be shown.	Nur ein Teil der Wiederholung ist darstellbar.
+# userland/desktop/calendar/editor.c:1615
+msg	This event can only be looked at.	Dieser Termin kann nur angesehen werden.
+# userland/desktop/calendar/editor.c:1615
+msg	This calendar can only be looked at.	Dieser Kalender kann nur angesehen werden.
+# userland/desktop/calendar/editor.c:1626
+msg	Title	Titel
+# userland/desktop/calendar/editor.c:1646, userland/desktop/calendar/editor.c:1648, userland/desktop/calendar/editor.c:1946
+msg	Calendar	Kalender
+# userland/desktop/calendar/editor.c:1657, userland/desktop/calendar/editor.c:1659, userland/desktop/calendar/editor.c:2140
+msg	Repeat	Wiederholen
+# userland/desktop/calendar/editor.c:1668, userland/desktop/calendar/editor.c:1670, userland/desktop/calendar/editor.c:2077
+msg	Alert	Erinnerung
+# userland/desktop/calendar/editor.c:1680
+msg	Location	Ort
+# userland/desktop/calendar/editor.c:1692
+msg	Changing the details removes their formatting.	Wenn du die Details änderst, geht ihre Formatierung verloren.
+# userland/desktop/calendar/editor.c:1713, userland/desktop/calendar/sheet.c:1099, userland/desktop/calendar/sheet.c:1101
+msg	Details	Details
+# userland/desktop/calendar/editor.c:1795, userland/desktop/calendar/words.c:27
+msg	All day	Ganztägig
+# userland/desktop/calendar/editor.c:1814, userland/desktop/calendar/editor.c:1814, userland/desktop/calendar/editor.c:1823
+msg	Starts	Beginn
+# userland/desktop/calendar/editor.c:1815, userland/desktop/calendar/editor.c:1815, userland/desktop/calendar/editor.c:1823
+msg	Ends	Ende
+# userland/desktop/calendar/editor.c:1917
+msg	{1}: {2} {3} {4}, {5}	{1}: {2}, {3}. {4}, {5}
+# userland/desktop/calendar/editor.c:2090, userland/desktop/calendar/editor.c:2145
+msg	Now: {1}	Jetzt: {1}
+# userland/desktop/calendar/editor.c:2174, userland/desktop/calendar/editor.c:2175, userland/desktop/calendar/editor.c:2175
+msg	Every	Alle
+# userland/desktop/calendar/editor.c:2331
+msg	times	Mal
+# userland/desktop/calendar/editor.c:2423, userland/desktop/calendar/sheet.c:984
+msg	Copy to...	Kopieren nach...
+# userland/desktop/calendar/editor.c:2427
+msg	Save or cancel your changes first.	Sichern oder verwerfen Sie zuerst Ihre Änderungen.
+# userland/desktop/calendar/editor.c:2635
+msg	Close	Schließen
+# userland/desktop/calendar/editor.c:2637, userland/desktop/calendar/editor.c:2651, userland/desktop/calendar/editor.c:4053
+msg	Save	Sichern
+# userland/desktop/calendar/editor.c:2686
+msg	{1}  All day	{1}  ganztägig
+# userland/desktop/calendar/editor.c:2688, userland/desktop/calendar/trouble.c:478, userland/desktop/calendar/trouble.c:481
+msg	{1} to {2}	{1} bis {2}
+# userland/desktop/calendar/editor.c:2690
+msg	{1}  {2} to {3}	{1}  {2} bis {3}
+# userland/desktop/calendar/editor.c:2692, userland/desktop/calendar/trouble.c:483
+msg	{1} {2} to {3} {4}	{1} {2} bis {3} {4}
+# userland/desktop/calendar/editor.c:2924, userland/desktop/calendar/editor.c:3717, userland/desktop/calendar/editor.c:3839
+msg	This event was changed elsewhere. Open it again.	Der Termin wurde anderswo geändert. Öffne ihn erneut.
+# userland/desktop/calendar/editor.c:3172, userland/desktop/calendar/editor.c:3238
+msg	Write the date as 2026-12-31.	Schreibe das Datum als 2026-12-31.
+# userland/desktop/calendar/editor.c:3186
+msg	Write the times as 09:30.	Schreibe die Zeiten als 09:30.
+# userland/desktop/calendar/editor.c:3194, userland/desktop/calendar/editor.c:3199
+msg	The end is before the start.	Das Ende liegt vor dem Beginn.
+# userland/desktop/calendar/editor.c:3226
+msg	Write the interval as 1 to 99.	Gib ein Intervall von 1 bis 99 an.
+# userland/desktop/calendar/editor.c:3232
+msg	Write the number of times as 1 to 999.	Gib eine Anzahl von 1 bis 999 an.
+# userland/desktop/calendar/editor.c:3240
+msg	The repeat ends before it starts.	Die Wiederholung endet vor ihrem Beginn.
+# userland/desktop/calendar/editor.c:3687
+msg	Open on the Web	Im Web öffnen
+# userland/desktop/calendar/editor.c:3691
+msg	Attachments and online meetings open there.	Anhänge und Onlinebesprechungen werden dort geöffnet.
+# userland/desktop/calendar/editor.c:3705
+msg	This account was removed.	Dieses Konto wurde entfernt.
+# userland/desktop/calendar/editor.c:3713
+msg	This event cannot be changed that way here.	So lässt sich dieser Termin hier nicht ändern.
+# userland/desktop/calendar/editor.c:3723
+msg	The details are too long to keep.	Die Details sind zu lang zum Sichern.
+# userland/desktop/calendar/editor.c:3726
+msg	Choose the weekdays again.	Wähle die Wochentage neu.
+# userland/desktop/calendar/editor.c:3732, userland/desktop/calendar/view.c:3291
+msg	The event could not be kept.	Der Termin konnte nicht gesichert werden.
+# userland/desktop/calendar/editor.c:4006
+ctx	Sunday	S	S
+# userland/desktop/calendar/editor.c:4008
+ctx	Monday	M	M
+# userland/desktop/calendar/editor.c:4010
+ctx	Tuesday	T	D
+# userland/desktop/calendar/editor.c:4012
+ctx	Wednesday	W	M
+# userland/desktop/calendar/editor.c:4014
+ctx	Thursday	T	D
+# userland/desktop/calendar/editor.c:4016
+ctx	Friday	F	F
+# userland/desktop/calendar/editor.c:4018
+ctx	Saturday	S	S
+# userland/desktop/calendar/editor.c:4068
 msg	Every month on the first {1}	Monatlich am ersten {1}
-# userland/desktop/calendar/editor.c:2966
+# userland/desktop/calendar/editor.c:4070
 msg	Every month on the second {1}	Monatlich am zweiten {1}
-# userland/desktop/calendar/editor.c:2968
+# userland/desktop/calendar/editor.c:4072
 msg	Every month on the third {1}	Monatlich am dritten {1}
-# userland/desktop/calendar/editor.c:2970
+# userland/desktop/calendar/editor.c:4074
 msg	Every month on the fourth {1}	Monatlich am vierten {1}
-# userland/desktop/calendar/editor.c:2972
+# userland/desktop/calendar/editor.c:4076
 msg	Every month on the last {1}	Monatlich am letzten {1}
-# userland/desktop/calendar/editor.c:2983
+# userland/desktop/calendar/editor.c:4087
 msg	A special daily repeat	Besondere tägliche Wiederholung
-# userland/desktop/calendar/editor.c:2985
+# userland/desktop/calendar/editor.c:4089
 msg	A special weekly repeat	Besondere wöchentliche Wiederholung
-# userland/desktop/calendar/editor.c:2987
+# userland/desktop/calendar/editor.c:4091
 msg	A special monthly repeat	Besondere monatliche Wiederholung
-# userland/desktop/calendar/editor.c:2989
+# userland/desktop/calendar/editor.c:4093
 msg	A special yearly repeat	Besondere jährliche Wiederholung
-# userland/desktop/calendar/main.c:701
+# userland/desktop/calendar/main.c:827
 msg	Settings could not be opened.	Die Einstellungen konnten nicht geöffnet werden.
-# userland/desktop/calendar/view.c:625
-msg	Drop to use the date in the text	Loslassen, um das Datum im Text zu nutzen
-# userland/desktop/calendar/view.c:1141
-msg	My Calendars	Meine Kalender
-# userland/desktop/calendar/view.c:1188
-msg	Adding a calendar is not in this version yet.	Kalender hinzufügen gibt es in dieser Version noch nicht.
-# userland/desktop/calendar/view.c:1194
-msg	Add Calendar	Kalender hinzufügen
-# userland/desktop/calendar/view.c:1205
-msg	A more organized you	Gut organisiert
-# userland/desktop/calendar/view.c:1206
-msg	Plan today for a brighter tomorrow.	Plane heute für ein gutes Morgen.
-# userland/desktop/calendar/view.c:1320
-msg	The menu is not in this version yet.	Das Menü gibt es in dieser Version noch nicht.
-# userland/desktop/calendar/view.c:1371
+# userland/desktop/calendar/main.c:2273, userland/desktop/calendar/side.c:913
+msg	The choice could not be saved.	Die Auswahl konnte nicht gespeichert werden.
+# userland/desktop/calendar/main.c:2457
+msg	The browser could not be opened.	Der Browser konnte nicht geöffnet werden.
+# userland/desktop/calendar/main.c:2608
+msg	{1}: events before {2} are not kept here.	{1}: Termine vor {2} werden hier nicht gespeichert.
+# userland/desktop/calendar/main.c:2610
+msg	Some calendars keep no events before {1} here.	Einige Kalender speichern hier keine Termine vor {1}.
+# userland/desktop/calendar/main.c:2614
+msg	{1}: events after {2} are not kept here.	{1}: Termine nach {2} werden hier nicht gespeichert.
+# userland/desktop/calendar/main.c:2616
+msg	Some calendars keep no events after {1} here.	Einige Kalender speichern hier keine Termine nach {1}.
+# userland/desktop/calendar/main.c:2640, userland/desktop/calendar/view.c:1680
 ctx	year	{1}	{1}
-# userland/desktop/calendar/view.c:1373
+# userland/desktop/calendar/main.c:2642, userland/desktop/calendar/view.c:1682
 ctx	month heading	{1} {2}	{1} {2}
-# userland/desktop/calendar/view.c:1673
-msg	+{1} more	+{1} weitere
-# userland/desktop/calendar/view.c:1873
-msg	Add Event	Termin hinzufügen
-# userland/desktop/calendar/view.c:1874
-msg	Drag an icon to a date on the calendar to create a new event.	Ziehe ein Symbol auf ein Datum, um einen Termin zu erstellen.
-# userland/desktop/calendar/view.c:1910
-msg	Custom kinds are not in this version yet.	Eigene Arten gibt es in dieser Version noch nicht.
-# userland/desktop/calendar/view.c:1920
-msg	Custom	Eigene
-# userland/desktop/calendar/view.c:1921
-msg	Create your own	Selbst erstellen
-# userland/desktop/calendar/view.c:2194
+# userland/desktop/calendar/meeting-draw.c:131
+msg	Invitation from {1}	Einladung von {1}
+# userland/desktop/calendar/meeting-draw.c:142
+msg	Organizer	Organisator
+# userland/desktop/calendar/meeting-draw.c:158
+msg	Going {1}, Maybe {2}, Not going {3}, No answer {4}	Zugesagt {1}, vielleicht {2}, abgesagt {3}, offen {4}
+# userland/desktop/calendar/meeting-draw.c:178
+msg	and {1} more	und {1} weitere
+# userland/desktop/calendar/meeting-draw.c:235
+plural	{1} more person is not shown.	{1} more people are not shown.	{1} weitere Person wird nicht angezeigt.	{1} weitere Personen werden nicht angezeigt.
+# userland/desktop/calendar/sheet.c:216
+msg	All changes are settled.	Alle Änderungen sind erledigt.
+# userland/desktop/calendar/sheet.c:225
+msg	Synchronization is not running.	Die Synchronisierung läuft nicht.
+# userland/desktop/calendar/sheet.c:227
+msg	This change is being sent now.	Diese Änderung wird gerade gesendet.
+# userland/desktop/calendar/sheet.c:229
+msg	That could not be done. Try again.	Das hat nicht geklappt. Versuche es erneut.
+# userland/desktop/calendar/sheet.c:351
+plural	{1} change could not be synchronized	{1} changes could not be synchronized	{1} Änderung konnte nicht synchronisiert werden	{1} Änderungen konnten nicht synchronisiert werden
+# userland/desktop/calendar/sheet.c:565
+msg	Discard Change...	Änderung verwerfen ...
+# userland/desktop/calendar/sheet.c:575
+msg	Use the Cloud's	Cloud-Version verwenden
+# userland/desktop/calendar/sheet.c:578, userland/desktop/calendar/sheet.c:584
+msg	Use This Computer's	Version dieses Computers verwenden
+# userland/desktop/calendar/sheet.c:580
+msg	Delete Anyway	Trotzdem löschen
+# userland/desktop/calendar/sheet.c:590
+msg	Leave It Deleted	Gelöscht lassen
+# userland/desktop/calendar/sheet.c:596
+msg	Make It Again	Neu anlegen
+# userland/desktop/calendar/sheet.c:601
+msg	Try Again	Erneut versuchen
+# userland/desktop/calendar/sheet.c:604
+msg	Send Again Even If It Arrives Twice	Erneut senden, auch wenn es doppelt ankommt
+# userland/desktop/calendar/sheet.c:611
+msg	Send	Senden
+# userland/desktop/calendar/sheet.c:617
+msg	Start Over	Neu beginnen
+# userland/desktop/calendar/sheet.c:700, userland/desktop/calendar/sheet.c:702
+msg	Back	Zurück
+# userland/desktop/calendar/sheet.c:713, userland/desktop/calendar/side.c:1371
+msg	{1} of {2}	{1} von {2}
+# userland/desktop/calendar/sheet.c:799
+msg	This event was also changed elsewhere.	Dieser Termin wurde auch anderswo geändert.
+# userland/desktop/calendar/sheet.c:803
+msg	Other people have joined this event.	Andere Personen sind diesem Termin beigetreten.
+# userland/desktop/calendar/sheet.c:807
+msg	This event was deleted elsewhere.	Dieser Termin wurde anderswo gelöscht.
+# userland/desktop/calendar/sheet.c:811
+msg	You deleted this event. It was also changed elsewhere.	Du hast diesen Termin gelöscht. Er wurde auch anderswo geändert.
+# userland/desktop/calendar/sheet.c:815
+msg	It is not known whether this was sent.	Es ist nicht bekannt, ob dies gesendet wurde.
+# userland/desktop/calendar/sheet.c:818
+msg	The new repeat was discarded, so this change is not needed. The old repeat stays as it is.	Die neue Wiederholung wurde verworfen, daher ist diese Änderung nicht nötig. Die alte Wiederholung bleibt unverändert.
+# userland/desktop/calendar/sheet.c:860
+msg	In the Cloud	In der Cloud
+# userland/desktop/calendar/sheet.c:905
+plural	{1} changed event will not be made again.	{1} changed events will not be made again.	{1} geänderter Termin wird nicht neu angelegt.	{1} geänderte Termine werden nicht neu angelegt.
+# userland/desktop/calendar/sheet.c:932
+msg	Keep a Copy	Kopie behalten
+# userland/desktop/calendar/sheet.c:1042
+msg	This change will be lost.	Diese Änderung geht verloren.
+# userland/desktop/calendar/sheet.c:1044
+msg	This event will be lost.	Dieser Termin geht verloren.
+# userland/desktop/calendar/sheet.c:1058
+msg	Discard	Verwerfen
+# userland/desktop/calendar/side.c:200
+msg	Add Account...	Account hinzufügen...
+# userland/desktop/calendar/side.c:682
+msg	Not found	Nicht gefunden
+# userland/desktop/calendar/side.c:825
+msg	There is a calendar with this name.	Es gibt bereits einen Kalender mit diesem Namen.
+# userland/desktop/calendar/side.c:1161
+msg	Rename...	Umbenennen...
+# userland/desktop/calendar/side.c:1164
+msg	Default Color	Standardfarbe
+# userland/desktop/calendar/side.c:1168
+msg	Mute Alerts	Erinnerungen stumm schalten
+# userland/desktop/calendar/side.c:1170
+msg	Allow Alerts	Erinnerungen zulassen
+# userland/desktop/calendar/side.c:1173
+msg	Copy All to This Computer...	Alle auf diesen Computer kopieren...
+# userland/desktop/calendar/side.c:1179
+msg	Delete...	Löschen...
+# userland/desktop/calendar/side.c:1302
+msg	Copy "{1}" to this computer?	„{1}“ auf diesen Computer kopieren?
+# userland/desktop/calendar/side.c:1307
+plural	{1} event is kept here, from {2} to {3}.	{1} events are kept here, from {2} to {3}.	{1} Termin ist hier gesichert, von {2} bis {3}.	{1} Termine sind hier gesichert, von {2} bis {3}.
+# userland/desktop/calendar/side.c:1310
+plural	{1} event is kept here.	{1} events are kept here.	{1} Termin ist hier gesichert.	{1} Termine sind hier gesichert.
+# userland/desktop/calendar/side.c:1381, userland/desktop/calendar/side.c:1385
+msg	Stop	Anhalten
+# userland/desktop/calendar/side.c:1412
+msg	The calendar could not be copied.	Der Kalender konnte nicht kopiert werden.
+# userland/desktop/calendar/side.c:1414
+msg	There is no room left on this computer.	Auf diesem Computer ist kein Platz mehr.
+# userland/desktop/calendar/side.c:1419
+plural	{1} event was copied to "{2}".	{1} events were copied to "{2}".	{1} Termin wurde nach „{2}“ kopiert.	{1} Termine wurden nach „{2}“ kopiert.
+# userland/desktop/calendar/side.c:1423
+plural	{1} could not be copied.	{1} could not be copied.	{1} Termin konnte nicht kopiert werden.	{1} Termine konnten nicht kopiert werden.
+# userland/desktop/calendar/side.c:1430
+plural	{1} lacks some of its contents.	{1} lack some of their contents.	{1} Termin fehlt ein Teil des Inhalts.	{1} Terminen fehlt ein Teil des Inhalts.
+# userland/desktop/calendar/side.c:1436
+msg	OK	OK
+# userland/desktop/calendar/side.c:1437
+msg	Copy All to This Computer	Alle auf diesen Computer kopieren
+# userland/desktop/calendar/side.c:1458, userland/desktop/calendar/view.c:2531
 ctx	month of a year	{1} {2}	{1} {2}
-# userland/desktop/calendar/view.c:2238
+# userland/desktop/calendar/side.c:1509
+msg	Delete "{1}"?	„{1}“ löschen?
+# userland/desktop/calendar/side.c:1513
+plural	{1} event will be deleted.	{1} events will be deleted.	{1} Termin wird gelöscht.	{1} Termine werden gelöscht.
+# userland/desktop/calendar/side.c:1551
+msg	Some events could not be deleted.	Einige Termine konnten nicht gelöscht werden.
+# userland/desktop/calendar/side.c:1553
+msg	Other files are in it, so the folder was kept.	Der Ordner enthält andere Dateien und wurde daher behalten.
+# userland/desktop/calendar/trouble.c:83
+msg	(No title)	(Ohne Titel)
+# userland/desktop/calendar/view.c:690
+msg	Drop to use the date in the text	Loslassen, um das Datum im Text zu nutzen
+# userland/desktop/calendar/view.c:1988
+msg	+{1} more	+{1} weitere
+# userland/desktop/calendar/view.c:2210
+msg	Add Event	Termin hinzufügen
+# userland/desktop/calendar/view.c:2211
+msg	Drag an icon to a date on the calendar to create a new event.	Ziehe ein Symbol auf ein Datum, um einen Termin zu erstellen.
+# userland/desktop/calendar/view.c:2247
+msg	Custom kinds are not in this version yet.	Eigene Arten gibt es in dieser Version noch nicht.
+# userland/desktop/calendar/view.c:2257
+msg	Custom	Eigene
+# userland/desktop/calendar/view.c:2258
+msg	Create your own	Selbst erstellen
+# userland/desktop/calendar/view.c:2575
 msg	Drag the memo onto a date to keep it there.	Ziehe die Notiz auf ein Datum, um sie dort zu behalten.
-# userland/desktop/calendar/view.c:2241
+# userland/desktop/calendar/view.c:2578
 msg	Drag the card onto a date to add an event.	Ziehe die Karte auf ein Datum, um einen Termin hinzuzufügen.
-# userland/desktop/calendar/view.c:2375
+# userland/desktop/calendar/view.c:2712
 msg	Drag to a date	Auf ein Datum ziehen
-# userland/desktop/calendar/view.c:2391
+# userland/desktop/calendar/view.c:2728
 msg	Write a memo...	Notiz schreiben...
-# userland/desktop/calendar/view.c:2446
+# userland/desktop/calendar/view.c:2784
 ctx	date	{1} {2}, {3}	{2}. {1} {3}
-# userland/desktop/calendar/view.c:2449
+# userland/desktop/calendar/view.c:2787
 plural	{1} item	{1} items	{1} Eintrag	{1} Einträge
-# userland/desktop/calendar/view.c:2467
+# userland/desktop/calendar/view.c:2808
 msg	All day  {1}	Ganztägig  {1}
-# userland/desktop/calendar/view.c:2487, userland/desktop/calendar/view.c:3166
+# userland/desktop/calendar/view.c:2828, userland/desktop/calendar/view.c:3571
 msg	Nothing on this day.	Nichts an diesem Tag.
-# userland/desktop/calendar/view.c:2506
+# userland/desktop/calendar/view.c:2847
 msg	Write something in the memo first.	Schreibe zuerst etwas in die Notiz.
-# userland/desktop/calendar/view.c:2513
+# userland/desktop/calendar/view.c:2854
 msg	The memo could not be kept.	Die Notiz konnte nicht gesichert werden.
-# userland/desktop/calendar/view.c:2530
+# userland/desktop/calendar/view.c:2871
 msg	Kept the memo on {1} {2}.	Notiz am {2}. {1} gesichert.
-# userland/desktop/calendar/view.c:2934
+# userland/desktop/calendar/view.c:3309
 msg	Added to {1} {2}.	Zum {2}. {1} hinzugefügt.
-# userland/desktop/calendar/view.c:3107
+# userland/desktop/calendar/view.c:3508
 ctx	weekday and day	{1} {2}	{1} {2}
-# userland/desktop/calendar/view.c:3109
+# userland/desktop/calendar/view.c:3510
 ctx	weekday, month and day	{1}, {2} {3}	{1}, {3}. {2}
-# userland/desktop/calendar/view.c:3507
+# userland/desktop/calendar/view.c:3929
 msg	There is no text to add.	Es gibt keinen Text zum Hinzufügen.
-# userland/desktop/calendar/view.c:3512, userland/desktop/calendar/view.c:3582
+# userland/desktop/calendar/view.c:3934, userland/desktop/calendar/view.c:4001
 msg	The text could not be read.	Der Text konnte nicht gelesen werden.
-# userland/desktop/calendar/view.c:3551
+# userland/desktop/calendar/view.c:3970
 msg	No date was found in the text. Set the date and save.	Kein Datum im Text. Lege das Datum fest und sichere.
-# userland/desktop/calendar/view.c:3568
+# userland/desktop/calendar/view.c:3987
 msg	The text was too long; its start was kept.	Der Text war zu lang; der Anfang wurde behalten.
 # userland/desktop/calendar/words.c:24
 msg	{1}–{2}	{1}–{2}
@@ -385,3 +733,17 @@ msg	{1} events	{1} Termine
 msg	You have an event	Du hast einen Termin
 # userland/desktop/calendar/words.c:31
 msg	Open Calendar to see them	Öffne den Kalender, um sie zu sehen
+# userland/desktop/calendarsync/main.c
+msg	Changes could not be synchronized	Änderungen konnten nicht synchronisiert werden
+# userland/desktop/calendarsync/main.c
+plural	{1} calendar change needs your choice.	{1} calendar changes need your choice.	{1} Kalenderänderung braucht Ihre Entscheidung.	{1} Kalenderänderungen brauchen Ihre Entscheidung.
+# userland/desktop/calendarsync/main.c
+msg	Calendar is not up to date	Kalender ist nicht auf dem neuesten Stand
+# userland/desktop/calendarsync/main.c
+msg	{1} could not be synchronized since {2} {3}.	{1} konnte seit dem {3}. {2} nicht synchronisiert werden.
+# userland/desktop/calendarsync/main.c
+msg	Calendar needs your attention	Kalender braucht Ihre Aufmerksamkeit
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	A more organized you	Gut organisiert
+# msg	Plan today for a brighter tomorrow.	Plane heute für ein gutes Morgen.

@@ -11,7 +11,6 @@
  * file chooser's answer), the actions of the menus and the keys (with the
  * Find and Replace panels' requests), and time (the cursor's blinking,
  * the wheel's glide, a message fading, a selection dragged past the edge).
- * plan/ws092/design.md sections 3, 4, 6, 9 and 11.
  */
 
 #include "textedit.h"
@@ -36,7 +35,7 @@
 #define APP_CLICK_MS		400U
 #define APP_CLICK_DISTANCE	4
 
-/* How far a press in the selection moves before its text is dragged out (units, ws189-p003). */
+/* How far a press in the selection moves before its text is dragged out (units). */
 #define APP_DRAG_DISTANCE	6
 
 /* The room the body's rows keep above the baseline and between them, and the caret's width (units). */
@@ -59,6 +58,9 @@
 #define APP_UNIT_CHARACTER	0
 #define APP_UNIT_WORD		1
 #define APP_UNIT_LINE		2
+
+/* A composed sentence before it is shown: a path and its words in any language. */
+#define APP_COMPOSED_MAX	(TE_PATH_MAX + 512)
 
 /* The buttons of the dialogs, as te_app_dialog_words lists them (the first is the default). */
 #define APP_BUTTON_FIRST	0
@@ -84,6 +86,8 @@ static void app_key(struct te_app *app, const struct te_event *event);
 static void app_request(struct te_app *app, enum te_after after);
 static void app_after(struct te_app *app);
 static void app_save(struct te_app *app);
+static void app_own_folder(char *folder, size_t size, int documents);
+static int app_read_only(const char *path);
 static int app_save_to(struct te_app *app, const char *path);
 static void app_size(struct te_app *app, int step);
 static void app_dialog(struct te_app *app, enum te_dialog dialog);
@@ -93,7 +97,8 @@ static void app_choose(struct te_app *app, int saving);
 static void app_chosen(struct te_app *app, const struct te_event *event);
 static int app_inside(const struct te_rect *rect, int x, int y);
 static void app_message_show(struct te_app *app, const char *message);
-static void app_error_message(struct te_app *app, const char *what, const char *name, int error);
+static void app_message_with(struct te_app *app, const char *pattern, const char *value);
+static void app_error_message(struct te_app *app, const char *pattern, const char *name, int error);
 
 /*
  * The text's answers to the fingers' selection (libkeiland's text view
@@ -183,6 +188,7 @@ te_app_open(
 {
 	struct te_file_info info;
 	const char *name;
+	const char *encoding;
 	char *text;
 	size_t length;
 	int error;
@@ -208,7 +214,7 @@ te_app_open(
 
 	/* A file that cannot be edited says why. */
 	if (error != 0) {
-		app_error_message(app, "Can't open", name, error);
+		app_error_message(app, "Can't open \"{1}\": {2}", name, error);
 		return error;
 	}
 
@@ -218,7 +224,16 @@ te_app_open(
 	snprintf(app->path, sizeof(app->path), "%s", path);
 	app->file = info;
 	app->opened = 1;
-	te_log("OPEN path=%s bytes=%lu lines=%lu crlf=%d bom=%d", path, (unsigned long)length, (unsigned long)app->buffer.line_count, info.crlf, info.bom);
+	encoding = te_encoding_name(info.encoding);
+	te_log("OPEN path=%s bytes=%lu lines=%lu crlf=%d bom=%d encoding=%s", path, (unsigned long)length, (unsigned long)app->buffer.line_count, info.crlf, info.bom, encoding);
+
+	/* A text of another encoding says which, and it is saved in it (and when a save writes some bytes another way, that). */
+	if (info.encoding != 0) {
+		if (info.reshaped)
+			app_message_with(app, "Opened as {1}. Saving writes some bytes another way; the characters stay.", encoding);
+		else
+			app_message_with(app, "Opened as {1}", encoding);
+	}
 
 	/* Bytes that are not UTF-8 are kept, and said so. */
 	if (info.invalid)
@@ -247,7 +262,10 @@ te_app_new(
  * Saves the document to a path (NULL: its own), and goes on with what
  * waited for the save.
  *
- * Returns 0, or an errno value (a message says why).
+ * A file that may not be written to is not replaced: the document's own is
+ * told about in a dialog that leads to Save As, another in a message.
+ *
+ * Returns 0, or an errno value (a message or the dialog says why).
  */
 int
 te_app_save(
@@ -255,10 +273,26 @@ te_app_save(
 	const char *path)
 {
 	int error;
+	int same;
 
 	/* The document's own path, unless another is given. */
 	if (path == NULL)
 		path = app->path;
+
+	/* The save would replace a read-only file (it writes a new one in its place), so it is refused here. */
+	error = app_read_only(path);
+	if (error != 0) {
+		same = strcmp(path, app->path);
+		if (same == 0) {
+			app_dialog(app, TE_DIALOG_READ_ONLY);
+			return error;
+		}
+
+		/* Another file, chosen in Save As: nothing waits for the save any more. */
+		te_app_message(app, "That file is read-only. Save with another name.");
+		app->after = TE_AFTER_NOTHING;
+		return error;
+	}
 
 	/* The text into the file. */
 	error = app_save_to(app, path);
@@ -311,8 +345,9 @@ te_app_set_scale(
 	first_row = app->scroll_y / (double)app->row_height;
 	first_column = app->scroll_x / (double)app->cell;
 
-	/* The text's size in the new pixels, and its cell and rows. */
+	/* The text's size in the new pixels, and its cell and rows; the view's speeds and distances are the screen's logical pixels. */
 	app->scale = scale;
+	(void)kl_scroll_set_scale(&app->scroll, (double)scale / (double)KL_SCALE_BASE);
 	app->pixels = (unsigned)te_app_px(app, (int)app->size);
 	app_measure(app);
 
@@ -397,7 +432,7 @@ te_app_event(
 	/* The line numbers may have grown a digit, which narrows the text. */
 	app_fit(app);
 
-	/* A selection the keys or the pointer changed is no longer the fingers' (their handles and bar go, ws190-p003). */
+	/* A selection the keys or the pointer changed is no longer the fingers' (their handles and bar go). */
 	if (app->touch.handles || app->touch.bar) {
 		if (app->touch.anchor != app->anchor || app->touch.caret != app->cursor)
 			kl_text_touch_set_selection(&app->touch, app->anchor, app->cursor);
@@ -416,8 +451,8 @@ te_app_action(
 
 	/*
 	 * A dialog or the chooser waits for its answer; only Quit goes past
-	 * them, and Find Next and Find Previous past the Find panel, which they
-	 * go on from (BUG-248).
+	 * them, and Find Next and Find Previous past the Find panel, which
+	 * they go on from.
 	 */
 	passes = 0;
 	if (action == TE_ACTION_QUIT) {
@@ -433,7 +468,7 @@ te_app_action(
 		return;
 	te_log("ACTION %d", (int)action);
 
-	/* An item of File > Open Recent opens its file (ws128-p003). */
+	/* An item of File > Open Recent opens its file. */
 	if ((unsigned)action >= TE_ACTION_RECENT_FIRST && (unsigned)action < TE_ACTION_RECENT_FIRST + TE_RECENT_MAX) {
 		app_recent(app, (unsigned)action - TE_ACTION_RECENT_FIRST);
 		app->dirty = 1;
@@ -480,7 +515,7 @@ te_app_action(
 		te_edit_select_all(app);
 		break;
 	case TE_ACTION_FIND:
-		/* The Find panel (BUG-248: the menu bar has no find field; main.c fills its field the first frame). */
+		/* The Find panel (the menu bar has no find field; main.c fills its field the first frame). */
 		app->panel_fresh = 1;
 		app_dialog(app, TE_DIALOG_FIND);
 		break;
@@ -595,28 +630,29 @@ te_app_message(
 }
 
 /*
- * Shows a message that quotes what the user typed, made of before, typed
- * and after.  The frame shows the whole message; the log line says the
- * typed part only by its length unless it was asked for.
+ * Shows a message that quotes what the user typed: pattern is the English
+ * sentence with {1} where it goes.  The frame shows the whole message in the
+ * language; the log line says it in English, the typed part only by its
+ * length unless it was asked for.
  */
 void
 te_app_message_typed(
 	struct te_app *app,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
-	char message[TE_FIND_MAX + 64];
+	char message[APP_COMPOSED_MAX];
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
 	/* The message on the frame. */
-	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	(void)kl_tr_format(message, sizeof(message), kl_tr(pattern), typed, (const char *)NULL);
 	app_message_show(app, message);
 
 	/* The log line the tests read. */
 	said = typed_log_text(room, typed);
-	te_log("MESSAGE %s%s%s", before, said, after);
+	(void)kl_tr_format(message, sizeof(message), pattern, said, (const char *)NULL);
+	te_log("MESSAGE %s", message);
 }
 
 /*
@@ -732,7 +768,7 @@ te_app_touch(
 		app->dirty = 1;
 	}
 
-	/* The bar came or went (ws190-p003): the fingers' input lays it out, the frame draws it. */
+	/* The bar came or went: the fingers' input lays it out, the frame draws it. */
 	if ((changes & KL_TEXT_TOUCH_BAR) != 0U)
 		app->dirty = 1;
 }
@@ -836,7 +872,7 @@ te_app_name(
 
 	/* No file yet. */
 	if (app->path[0] == '\0')
-		return "Untitled";
+		return kl_tr("Untitled");
 
 	/* The part after the last slash. */
 	slash = strrchr(app->path, '/');
@@ -894,10 +930,10 @@ te_app_publish_primary(
 }
 
 /*
- * Follows a drag of text from elsewhere over the window (ws189-p003): the
- * position a drop would insert at, shown by a caret.  Returns 1 when the
- * text takes the drop there, 0 when it does not (outside the text, under
- * a dialog, or the window's own drag).
+ * Follows a drag of text from elsewhere over the window: the position a drop
+ * would insert at, shown by a caret.  Returns 1 when the text takes the drop
+ * there, 0 when it does not (outside the text, under a dialog, or the
+ * window's own drag).
  */
 int
 te_app_drop_over(
@@ -976,6 +1012,43 @@ te_app_drop_text(
 	te_edit_select(app, position, position + length);
 	app->primary_changed = 1;
 	app->dirty = 1;
+}
+
+/*
+ * Opens a file dropped on the window, after unsaved changes are dealt with.
+ * Anything but a regular file is refused and the document stays.
+ */
+void
+te_app_drop_file(
+	struct te_app *app,
+	const char *path)
+{
+	struct stat status;
+	size_t length;
+	int error;
+	int regular;
+
+	/* Only a regular file is opened; a path with nothing there would make a new file. */
+	regular = 0;
+	error = stat(path, &status);
+	if (error == 0)
+		regular = S_ISREG(status.st_mode);
+	if (!regular) {
+		te_app_message(app, "Only a file can be opened here.");
+		return;
+	}
+
+	/* The path waits for the unsaved changes, so it must fit where it waits. */
+	length = strlen(path);
+	if (length >= sizeof(app->open_path)) {
+		te_app_message(app, "The file's name is too long to open.");
+		return;
+	}
+	memcpy(app->open_path, path, length + 1U);
+
+	/* The drag's caret goes, and the file waits as File > Open's does. */
+	te_app_drop_leave(app);
+	app_request(app, TE_AFTER_OPEN_PATH);
 }
 
 /*
@@ -1290,7 +1363,7 @@ app_press(
 	app->click_x = event->x;
 	app->click_y = event->y;
 
-	/* One click in the selection may become a drag of its text (decided by the moves, ws189-p003). */
+	/* One click in the selection may become a drag of its text (decided by the moves). */
 	te_edit_selection(app, &start, &end);
 	if (app->click_count == 1 &&
 	    (event->modifiers & TE_MOD_SHIFT) == 0U &&
@@ -1332,7 +1405,7 @@ app_press(
 	app->selecting = 1;
 }
 
-/* Drags the selection's text out of the window once a press in it has moved far enough (ws189-p003). */
+/* Drags the selection's text out of the window once a press in it has moved far enough. */
 static void
 app_drag_out(
 	struct te_app *app)
@@ -1431,6 +1504,9 @@ app_wheel(
 	struct te_app *app,
 	const struct te_event *event)
 {
+	int resting;
+	int gliding;
+
 	/* A dialog keeps the view still. */
 	if (app->dialog != TE_DIALOG_NONE)
 		return;
@@ -1444,8 +1520,14 @@ app_wheel(
 		return;
 	}
 
-	/* A touch pad's fingers move the view with them, and it flies on when they lift (libkeiland's scroller, ws090-p019). */
+	/* A touch pad's fingers move the view with them, and it flies on when they lift (libkeiland's scroller). */
 	if (event->axis_source == KL_AXIS_SOURCE_FINGER) {
+		/* Fingers that have not moved only stop a view that glides (a wheel's glide, or a flight after a lift). */
+		resting = event->axis_dx == 0.0 && event->axis_dy == 0.0;
+		gliding = app->scroll.gliding || (app->scroll.touched && app->scroll.released);
+		if (resting && !gliding)
+			return;
+
 		kl_scroll_axis(&app->scroll, event->axis_dx, event->axis_dy, KL_AXIS_SOURCE_FINGER, event->axis_us);
 		app->dirty = 1;
 		return;
@@ -1456,7 +1538,7 @@ app_wheel(
 	app->dirty = 1;
 }
 
-/* The touch pad's fingers lift: the view flies on at their velocity (libkeiland's scroller, ws090-p019). */
+/* The touch pad's fingers lift: the view flies on at their velocity (libkeiland's scroller). */
 static void
 app_axis_stop(
 	struct te_app *app,
@@ -1553,7 +1635,7 @@ app_after(
 		app_choose(app, 0);
 		break;
 	case TE_AFTER_OPEN_PATH:
-		/* A file of Open Recent. */
+		/* A file of Open Recent, or one dropped on the window. */
 		(void)te_app_open(app, app->open_path);
 		break;
 	case TE_AFTER_NOTHING:
@@ -1585,6 +1667,58 @@ app_save(
 	(void)te_app_save(app, NULL);
 }
 
+/*
+ * Gives a folder of the user's own: Documents when it is asked for and can
+ * be written to, else the home folder, else here.
+ */
+static void
+app_own_folder(
+	char *folder,
+	size_t size,
+	int documents)
+{
+	const char *home;
+	int refused;
+
+	/* The home folder, or here without one. */
+	home = getenv("HOME");
+	if (home == NULL || home[0] == '\0') {
+		snprintf(folder, size, ".");
+		return;
+	}
+
+	/* Its Documents, when there is one. */
+	if (documents) {
+		snprintf(folder, size, "%s/Documents", home);
+		refused = access(folder, W_OK | X_OK);
+		if (refused == 0)
+			return;
+	}
+
+	/* The home folder itself. */
+	snprintf(folder, size, "%s", home);
+}
+
+/* Reports whether a file is there and may not be written to: the errno value that says so, or 0. */
+static int
+app_read_only(
+	const char *path)
+{
+	int refused;
+
+	/* Writing is allowed. */
+	refused = access(path, W_OK);
+	if (refused == 0)
+		return 0;
+
+	/* Its permissions, or a file system that is only read. */
+	if (errno == EACCES || errno == EPERM || errno == EROFS)
+		return errno;
+
+	/* Anything else (no such file yet) is the save's to find out. */
+	return 0;
+}
+
 /* Writes the document to a path, which becomes its file; returns 0 or an errno value. */
 static int
 app_save_to(
@@ -1595,8 +1729,9 @@ app_save_to(
 	const char *name;
 	int same;
 	int error;
+	int encoding;
 
-	/* A new path is a new file (its line ends and mark stay the document's). */
+	/* A new path is a new file (its line ends, mark and encoding stay the document's). */
 	snprintf(resolved, sizeof(resolved), "%s", path);
 	same = strcmp(resolved, app->path);
 	if (same != 0) {
@@ -1605,6 +1740,7 @@ app_save_to(
 	}
 
 	/* The text into the file. */
+	encoding = app->file.encoding;
 	error = te_file_write(resolved, &app->buffer, &app->file);
 	if (error != 0) {
 		name = strrchr(resolved, '/');
@@ -1612,7 +1748,7 @@ app_save_to(
 			name = resolved;
 		else
 			name++;
-		app_error_message(app, "Can't save", name, error);
+		app_error_message(app, "Can't save \"{1}\": {2}", name, error);
 		app->after = TE_AFTER_NOTHING;
 		return error;
 	}
@@ -1623,7 +1759,13 @@ app_save_to(
 	app->opened = 1;
 	app->title_changed = 1;
 	te_log("SAVE path=%s bytes=%lu", app->path, (unsigned long)te_buffer_length(&app->buffer));
-	te_app_message(app, "Saved");
+
+	/* A text the file's encoding could not hold was saved as UTF-8, and says so. */
+	if (encoding != 0 && app->file.encoding == 0) {
+		app_message_with(app, "Saved as UTF-8: some characters don't exist in {1}.", te_encoding_name(encoding));
+	} else {
+		te_app_message(app, "Saved");
+	}
 
 	/* Succeeded: saved. */
 	return 0;
@@ -1678,7 +1820,6 @@ app_recent(
 	struct te_app *app,
 	unsigned index)
 {
-	char message[TE_PATH_MAX + 48];
 
 	/* An item past the list does nothing. */
 	if (index >= app->recent_count)
@@ -1686,8 +1827,7 @@ app_recent(
 
 	/* A file that is gone is not opened. */
 	if (!app->recent_present[index]) {
-		snprintf(message, sizeof(message), "\"%s\" is no longer there.", app->recent[index]);
-		te_app_message(app, message);
+		app_message_with(app, "\"{1}\" is no longer there.", app->recent[index]);
 		return;
 	}
 
@@ -1738,6 +1878,13 @@ te_app_dialog_choose(
 		else
 			app->after = TE_AFTER_NOTHING;
 		break;
+	case TE_DIALOG_READ_ONLY:
+		/* Save As (what waited goes on after it), or nothing is saved. */
+		if (button == APP_BUTTON_FIRST)
+			app_choose(app, 1);
+		else
+			app->after = TE_AFTER_NOTHING;
+		break;
 	case TE_DIALOG_ABOUT:
 	case TE_DIALOG_REPLACE:
 	case TE_DIALOG_FIND:
@@ -1764,10 +1911,9 @@ app_dialog_buttons(
 }
 
 /*
- * Carries out the Replace panel's Replace (all 0) or Replace All (1)
- * (ws128-p003): the find text becomes the editor's (as the Find panel's
- * sets it), the replacement is kept for the next time, and a message says
- * what was done.
+ * Carries out the Replace panel's Replace (all 0) or Replace All (1): the
+ * find text becomes the editor's (as the Find panel's sets it), the
+ * replacement is kept for the next time, and a message says what was done.
  */
 void
 te_app_replace(
@@ -1776,7 +1922,9 @@ te_app_replace(
 	const char *with,
 	int all)
 {
-	char message[TE_FIND_MAX + 64];
+	const char *pattern;
+	char message[APP_COMPOSED_MAX];
+	char number[24];
 	size_t with_length;
 	size_t count;
 	int replaced;
@@ -1799,19 +1947,20 @@ te_app_replace(
 		te_log("REPLACE all count=%lu", (unsigned long)count);
 		/* Nothing replaced: the message quotes the text looked for. */
 		if (count == 0U) {
-			te_app_message_typed(app, "No matches for \"", app->find, "\"");
+			te_app_message_typed(app, "No matches for \"{1}\"", app->find);
 			return;
 		}
 
-		/* How many places were replaced. */
-		if (count == 1U) {
-			snprintf(message, sizeof(message), "Replaced 1 place");
-		} else {
-			snprintf(message, sizeof(message), "Replaced %lu places", (unsigned long)count);
-		}
-
-		/* The message, at the bottom of the card. */
-		te_app_message(app, message);
+		/* How many places were replaced, at the bottom of the card, and in English in the log. */
+		snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+		pattern = "Replaced {1} places";
+		if (count == 1U)
+			pattern = "Replaced {1} place";
+		(void)kl_tr_format(message, sizeof(message), pattern, number, (const char *)NULL);
+		te_log("MESSAGE %s", message);
+		pattern = kl_trn("Replaced {1} place", "Replaced {1} places", (unsigned long)count);
+		(void)kl_tr_format(message, sizeof(message), pattern, number, (const char *)NULL);
+		app_message_show(app, message);
 		return;
 	}
 
@@ -1834,9 +1983,9 @@ te_app_replace_close(
 }
 
 /*
- * Takes the Find panel's text as it is typed (BUG-248): kept for Find Next
- * (cut at a character's start when it is too long), and found from where
- * the selection starts; an empty text only clears the marks.
+ * Takes the Find panel's text as it is typed: kept for Find Next (cut at a
+ * character's start when it is too long), and found from where the selection
+ * starts; an empty text only clears the marks.
  */
 void
 te_app_find_text(
@@ -1891,9 +2040,8 @@ te_app_dialog_words(
 	const char *const **labels,
 	int *count)
 {
-	static const char *const unsaved[] = { "Save", "Don't Save", "Cancel" };
-	static const char *const changed[] = { "Overwrite", "Cancel" };
-	static const char *const about[] = { "OK" };
+	static const char *shown[3];
+	static char about[512];
 	const char *name;
 
 	/* The dialog's words and buttons. */
@@ -1901,27 +2049,41 @@ te_app_dialog_words(
 	*count = app_dialog_buttons(app);
 	switch (app->dialog) {
 	case TE_DIALOG_UNSAVED:
-		snprintf(title, size, "Save changes to \"%s\"?", name);
-		*words = "Your changes will be lost if you don't save them.";
-		*labels = unsaved;
+		(void)kl_tr_format(title, size, kl_tr("Save changes to \"{1}\"?"), name, (const char *)NULL);
+		*words = kl_tr("Your changes will be lost if you don't save them.");
+		shown[0] = kl_tr("Save");
+		shown[1] = kl_tr("Don't Save");
+		shown[2] = kl_tr("Cancel");
 		break;
 	case TE_DIALOG_CHANGED:
-		snprintf(title, size, "\"%s\" changed on disk.", name);
-		*words = "Overwrite it with the text here?";
-		*labels = changed;
+		(void)kl_tr_format(title, size, kl_tr("\"{1}\" changed on disk."), name, (const char *)NULL);
+		*words = kl_tr("Overwrite it with the text here?");
+		shown[0] = kl_tr("Overwrite");
+		shown[1] = kl_tr("Cancel");
+		break;
+	case TE_DIALOG_READ_ONLY:
+		(void)kl_tr_format(title, size, kl_tr("\"{1}\" is read-only."), name, (const char *)NULL);
+		*words = kl_tr("It can't be saved in place. Save the text with another name or in another folder.");
+		shown[0] = kl_tr("Save As...");
+		shown[1] = kl_tr("Cancel");
 		break;
 	default:
-		snprintf(title, size, "Text Editor");
-		*words = "A simple editor of plain text for " ZEDBSD_OS_NAME ".";
-		*labels = about;
+		snprintf(title, size, "%s", kl_tr("Text Editor"));
+		(void)kl_tr_format(about, sizeof(about), kl_tr("A simple editor of plain text for {1}."), ZEDBSD_OS_NAME, (const char *)NULL);
+		*words = about;
+		shown[0] = kl_tr("OK");
 		break;
 	}
+
+	/* The buttons in the language. */
+	*labels = shown;
 }
 
 /*
  * Opens the file chooser (the window's) to open a file or to save as a
- * name, at the document's folder (or the home folder); its answer comes
- * back as a TE_EVENT_CHOSEN.
+ * name, at the document's folder (Documents to save when nothing can be
+ * written there, or the home folder); its answer comes back as a
+ * TE_EVENT_CHOSEN.
  */
 static void
 app_choose(
@@ -1929,9 +2091,9 @@ app_choose(
 	int saving)
 {
 	char folder[TE_PATH_MAX];
-	const char *home;
 	const char *name;
 	char *slash;
+	int refused;
 	int error;
 
 	/* Composed text goes into the document before the chooser takes the keys. */
@@ -1944,29 +2106,32 @@ app_choose(
 		return;
 	}
 
-	/* The document's folder, or home, or here. */
+	/* The document's folder. */
 	snprintf(folder, sizeof(folder), "%s", app->path);
 	slash = strrchr(folder, '/');
 	if (slash == folder)
 		folder[1] = '\0';
 	else if (slash != NULL)
 		*slash = '\0';
-	if (slash == NULL) {
-		home = getenv("HOME");
-		if (home == NULL || home[0] == '\0')
-			home = ".";
-		snprintf(folder, sizeof(folder), "%s", home);
-	}
+
+	/* The home folder for a new document; Documents to save the document of a folder that takes no new file. */
+	refused = 0;
+	if (slash == NULL)
+		app_own_folder(folder, sizeof(folder), 0);
+	else if (saving)
+		refused = app_read_only(folder);
+	if (refused != 0)
+		app_own_folder(folder, sizeof(folder), 1);
 
 	/* The name Save As starts with: the document's, or a new one. */
 	name = te_app_name(app);
 	if (app->path[0] == '\0')
-		name = "Untitled.txt";
+		name = kl_tr("Untitled.txt");
 
 	/* The chooser; while it is open the editor waits for its answer. */
 	error = app->host.choose(app->host.data, saving, folder, name);
 	if (error != 0) {
-		app_error_message(app, "Can't show the files of", folder, error);
+		app_error_message(app, "Can't show the files of \"{1}\": {2}", folder, error);
 		app->after = TE_AFTER_NOTHING;
 		return;
 	}
@@ -2032,46 +2197,85 @@ app_inside(
 	return 1;
 }
 
-/* Puts a message at the bottom of the frame for a while. */
+/*
+ * Puts a message at the bottom of the frame for a while, in the language (a
+ * composed one is already in it and goes through as it is).
+ */
 static void
 app_message_show(
 	struct te_app *app,
 	const char *message)
 {
-	/* The message and its end. */
-	snprintf(app->message, sizeof(app->message), "%s", message);
+	const char *shown;
+	size_t end;
+	int length;
+
+	/* The message; one cut short ends on a whole character. */
+	shown = kl_tr(message);
+	length = snprintf(app->message, sizeof(app->message), "%s", shown);
+	if (length >= 0 && (size_t)length >= sizeof(app->message)) {
+		end = sizeof(app->message) - 1U;
+		while (end > 0U && ((unsigned char)shown[end] & 0xc0U) == 0x80U)
+			end--;
+		app->message[end] = '\0';
+	}
+
+	/* Its end. */
 	app->message_until = app->now + APP_MESSAGE_MS;
 	app->dirty = 1;
 }
 
-/* Shows why a file could not be opened, saved or listed. */
+/* Shows a sentence with one value, in the language; the log line says it in English. */
+static void
+app_message_with(
+	struct te_app *app,
+	const char *pattern,
+	const char *value)
+{
+	char message[APP_COMPOSED_MAX];
+
+	/* The log line the tests read. */
+	(void)kl_tr_format(message, sizeof(message), pattern, value, (const char *)NULL);
+	te_log("MESSAGE %s", message);
+
+	/* The message on the frame. */
+	(void)kl_tr_format(message, sizeof(message), kl_tr(pattern), value, (const char *)NULL);
+	app_message_show(app, message);
+}
+
+/*
+ * Shows why a file could not be opened, saved or listed: pattern is the
+ * English sentence with {1} for the name and {2} for the system's reason.
+ */
 static void
 app_error_message(
 	struct te_app *app,
-	const char *what,
+	const char *pattern,
 	const char *name,
 	int error)
 {
-	char message[160];
+	char message[APP_COMPOSED_MAX];
+	const char *reason;
 
 	/* The reasons said in words of their own, and the rest by the system's. */
 	switch (error) {
 	case EFBIG:
-		snprintf(message, sizeof(message), "\"%s\" is too large to edit.", name);
+		app_message_with(app, "\"{1}\" is too large to edit.", name);
 		break;
 	case EILSEQ:
-		snprintf(message, sizeof(message), "\"%s\" isn't a plain text file.", name);
+		app_message_with(app, "\"{1}\" isn't a plain text file.", name);
 		break;
 	case EISDIR:
-		snprintf(message, sizeof(message), "\"%s\" is a folder.", name);
+		app_message_with(app, "\"{1}\" is a folder.", name);
 		break;
 	default:
-		snprintf(message, sizeof(message), "%s \"%s\": %s", what, name, strerror(error));
+		reason = strerror(error);
+		(void)kl_tr_format(message, sizeof(message), pattern, name, reason, (const char *)NULL);
+		te_log("MESSAGE %s", message);
+		(void)kl_tr_format(message, sizeof(message), kl_tr(pattern), name, kl_tr(reason), (const char *)NULL);
+		app_message_show(app, message);
 		break;
 	}
-
-	/* Shown. */
-	te_app_message(app, message);
 }
 
 /* The fingers' answer: the position nearest a point of the text's content. */
@@ -2198,8 +2402,8 @@ te_app_preedit_cells(
 
 /*
  * Takes text from the window's text input (an input method, the on-screen
- * keyboard, ws090-p013): bytes around the caret deleted, or text inserted
- * in place of the selection, as typing is.
+ * keyboard): bytes around the caret deleted, or text inserted in place of the
+ * selection, as typing is.
  */
 static void
 app_text(

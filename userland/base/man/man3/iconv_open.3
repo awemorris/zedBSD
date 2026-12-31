@@ -19,18 +19,62 @@ to the character set
 for use with
 .BR iconv (3).
 .PP
-The recognized character sets are UTF-8, spelled
-.I UTF-8
-or
-.IR UTF8 ,
-and ASCII, spelled
+The recognized character sets, and the names that spell them, are:
+.TP
+UTF-8
+.IR UTF-8 ,
+.IR UTF8 .
+An empty name also means UTF-8.
+.TP
+ASCII
 .IR ASCII ,
 .IR US-ASCII ,
-.I ANSI_X3.4-1968
-or
+.IR ANSI_X3.4-1968 ,
 .IR 646 .
-An empty name means UTF-8.
+.TP
+ISO-8859-1
+.IR ISO-8859-1 ,
+.IR ISO8859-1 ,
+.IR ISO_8859-1 ,
+.IR ISO_8859-1:1987 ,
+.IR ISO-IR-100 ,
+.IR LATIN1 ,
+.IR L1 ,
+.IR IBM819 ,
+.IR CP819 ,
+.IR CSISOLATIN1 .
+This is not windows-1252: the bytes 0x80 to 0x9F are the C1 control
+characters.
+.TP
+UTF-16
+.IR UTF-16 ,
+.IR UTF16 ,
+.IR CSUTF16 .
+.TP
+UTF-16BE
+.IR UTF-16BE ,
+.IR UTF16BE ,
+.IR CSUTF16BE .
+.TP
+UTF-16LE
+.IR UTF-16LE ,
+.IR UTF16LE ,
+.IR CSUTF16LE .
+.PP
 Case is not significant.
+.PP
+.I UTF-16BE
+and
+.I UTF-16LE
+neither read nor write a byte order mark: U+FEFF at the start of the text is
+an ordinary character.
+.I UTF-16
+input takes its byte order from a mark at the start, which is not converted,
+and is big-endian when there is none (RFC 2781).
+.I UTF-16
+output is big-endian and starts with one mark, written before the first
+character, so input with no character gives no output.
+.PP
 A name may be followed by the suffixes
 .B //TRANSLIT
 and
@@ -78,8 +122,9 @@ There was not enough memory for the descriptor.
 POSIX.1-2008.
 The suffixes follow the GNU extension.
 .SH NOTES
-Other character sets such as UTF-16, UTF-32, ISO-8859 and the Japanese
-encodings are not supported and fail with
+Other character sets, such as UTF-32, the parts of ISO-8859 other than
+ISO-8859-1, the Windows code pages and the Japanese encodings, are not
+supported and fail with
 .BR EINVAL .
 .SH SEE ALSO
 .BR iconv (3)

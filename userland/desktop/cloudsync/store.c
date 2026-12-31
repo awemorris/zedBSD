@@ -39,6 +39,7 @@
 #define STORE_FILE_BUCKETS_INIT		256U
 #define STORE_OBJ_BUCKETS_INIT		256U
 #define STORE_RESCUE_CHUNK		65536U
+#define STORE_RESCUE_NAMES_MAX		100000U	/* "<number>", "<number> (2)", ... looked at for a free one */
 #define STORE_GIB			(1024ULL * 1024ULL * 1024ULL)
 #define STORE_ROOM_MIN			(2ULL * STORE_GIB)
 #define STORE_ROOM_MAX			(20ULL * STORE_GIB)
@@ -170,6 +171,7 @@ static int store_finish_commit_one(struct cl_store *store, uint64_t file, const 
 static int store_target_at_service(struct ol_db *db, const char *target, int *at_service_out);
 static int store_scan_stray_candidates_locked(const struct cl_store *store, uint64_t **files_out, uint64_t **sizes_out, size_t *count_out);
 static int store_rescue_one_file(struct cl_store *store, uint64_t file, struct ol_cancel *cancel, int *moved_out);
+static int store_rescue_name(const struct cl_store *store, const char *tmp_path, const char *name);
 static uint64_t store_statvfs_avail_bytes(const struct statvfs *sv);
 static uint64_t store_room_floor_bytes(const struct statvfs *sv);
 
@@ -2686,7 +2688,10 @@ cl_store_open_stray(
 
 /*
  * Copies recovered stray files into the rescue directory via temp->fsync->
- * rename->re-read verification, deleting each edit/ source only on full match.
+ * re-read verification->a free name, deleting each edit/ source only then.
+ *
+ * The directory is shared: another account of the same service gives the same
+ * file numbers, and the user keeps files there.  Nothing in it is replaced.
  */
 int
 cl_store_rescue(
@@ -4589,7 +4594,7 @@ store_scan_stray_candidates_locked(
 	return 0;
 }
 
-/* Safely rescues one stray file to rescue/<16hex>, verifies bytes, then unlinks edit/. */
+/* Copies one stray file, verifies its bytes, names it rescue/<16hex>, then unlinks edit/. */
 static int
 store_rescue_one_file(
 	struct cl_store *store,
@@ -4598,10 +4603,10 @@ store_rescue_one_file(
 	int *moved_out)
 {
 	char name[17];
-	char tmp_name[32];
+	char tmp_name[NAME_MAX + 1U];
 	char edit_path[PATH_MAX];
 	char tmp_path[PATH_MAX];
-	char dst_path[PATH_MAX];
+	const char *account;
 	unsigned char *buf_src;
 	unsigned char *buf_dst;
 	int src_fd;
@@ -4631,11 +4636,16 @@ store_rescue_one_file(
 	if (still_stray == 0)
 		return 0;
 
+	/*
+	 * The temporary name carries the account's own (its directory's), so that
+	 * one left by a stopped daemon is made anew and another account's, which
+	 * may be under way for the same number, is not touched.
+	 */
 	store_format_file_name(file, name);
-	(void)snprintf(tmp_name, sizeof(tmp_name), ".tmp.%s", name);
+	account = strrchr(store->directory, '/');
+	account = account != NULL ? account + 1 : store->directory;
+	(void)snprintf(tmp_name, sizeof(tmp_name), ".tmp.%s.%s", name, account);
 	error = store_join_path(tmp_path, sizeof(tmp_path), store->rescue, tmp_name);
-	if (error == 0)
-		error = store_join_path(dst_path, sizeof(dst_path), store->rescue, name);
 	if (error != 0)
 		return error;
 
@@ -4705,7 +4715,7 @@ store_rescue_one_file(
 			break;
 	}
 
-	/* Flushes temp file, renames to final rescue name, and re-reads to verify. */
+	/* Flushes the temp file. */
 	if (error == 0 && store_sys_fsync(tmp_fd) != 0)
 		error = errno;
 	(void)close(tmp_fd);
@@ -4716,26 +4726,12 @@ store_rescue_one_file(
 		free(buf_dst);
 		return error;
 	}
-	if (store_sys_rename(tmp_path, dst_path) != 0) {
-		error = errno;
-		(void)store_sys_unlink(tmp_path);
-		(void)close(src_fd);
-		free(buf_src);
-		free(buf_dst);
-		return error;
-	}
-	error = store_fsync_dir(store->rescue);
-	if (error != 0) {
-		(void)close(src_fd);
-		free(buf_src);
-		free(buf_dst);
-		return error;
-	}
 
-	/* Re-reads destination file and compares byte-for-byte with edit/<file>. */
-	dst_fd = open(dst_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	/* Re-reads the temp file and compares byte-for-byte with edit/<file>. */
+	dst_fd = open(tmp_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
 	if (dst_fd < 0) {
 		error = errno;
+		(void)store_sys_unlink(tmp_path);
 		(void)close(src_fd);
 		free(buf_src);
 		free(buf_dst);
@@ -4790,8 +4786,11 @@ store_rescue_one_file(
 	free(buf_src);
 	free(buf_dst);
 
+	/* Gives the verified copy its name; without one, edit/<file> stays for a later try. */
+	if (error == 0)
+		error = store_rescue_name(store, tmp_path, name);
 	if (error != 0) {
-		(void)store_sys_unlink(dst_path);
+		(void)store_sys_unlink(tmp_path);
 		return error;
 	}
 
@@ -4809,6 +4808,57 @@ store_rescue_one_file(
 	}
 	(void)pthread_mutex_unlock(&store->lock);
 	return error;
+}
+
+/*
+ * Moves a verified copy to the first free of rescue/<name>, "<name> (2)", ...
+ * and flushes the directory.  A taken name is refused by the call that would
+ * take it, never looked at first, so nothing is replaced whoever makes it.
+ */
+static int
+store_rescue_name(
+	const struct cl_store *store,
+	const char *tmp_path,
+	const char *name)
+{
+	char free_name[32];
+	char dst_path[PATH_MAX];
+	unsigned number;
+	int error;
+
+	/* Tries one name after another while the only trouble is that it is taken. */
+	error = EEXIST;
+	for (number = 1U; error == EEXIST && number <= STORE_RESCUE_NAMES_MAX; number++) {
+		(void)snprintf(free_name, sizeof(free_name), "%s", name);
+		if (number > 1U)
+			(void)snprintf(free_name, sizeof(free_name), "%s (%u)", name, number);
+		error = store_join_path(dst_path, sizeof(dst_path), store->rescue, free_name);
+		if (error != 0)
+			return error;
+		if (store_sys_link(tmp_path, dst_path) != 0)
+			error = errno;
+#ifdef RENAME_NOREPLACE
+		/* A file system without hard links: the rename that refuses a taken name. */
+		if (error != 0 && error != EEXIST) {
+			error = 0;
+			if (renameat2(AT_FDCWD, tmp_path, AT_FDCWD, dst_path, RENAME_NOREPLACE) != 0)
+				error = errno;
+		}
+#endif
+	}
+	if (error != 0)
+		return error;
+
+	/* The name must outlast a power cut before edit/<file> goes; else it is taken back. */
+	error = store_fsync_dir(store->rescue);
+	if (error != 0) {
+		(void)store_sys_unlink(dst_path);
+		return error;
+	}
+
+	/* Succeeded: the temporary name, when a link was made, is no longer needed. */
+	(void)store_sys_unlink(tmp_path);
+	return 0;
 }
 
 /* Computes available bytes from a statvfs snapshot without 64-bit overflow. */

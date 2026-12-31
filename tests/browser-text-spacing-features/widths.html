@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><style>@font-face{font-family:J;src:url(jp.ttf)}@font-face{font-family:T;src:url(tc.ttf)}@font-face{font-family:N;src:url(none.ttf)}body{margin:0;font:20px J}#v{writing-mode:vertical-rl;height:900px;position:absolute;left:0;top:0}</style><div id=h></div><div id=v></div><script>
+function w(host,s,css){var e=document.createElement('span');e.style.cssText='white-space:pre;'+(css||'');e.innerHTML=s;host.append(e);var v=host.id=='v',b=e.getBoundingClientRect(),x=v?b.height:b.width;e.remove();return +x.toFixed(2)}
+function m(html,css){var e=document.createElement('div');e.style.cssText=css||'';e.innerHTML=html;h.append(e);var o=[],r=document.createRange(),t=document.createTreeWalker(e,4),n,y=null;while(n=t.nextNode())for(var i=0;i<n.length;i++){r.setStart(n,i);r.setEnd(n,i+1);var q=r.getClientRects(),b=q[q.length-1];if(!b)continue;if(y!==null&&b.top-y>12)o.push('/');y=b.top;o.push(+b.width.toFixed(2))}e.remove();return o.join(' ')}
+Promise.all(['J','T','N'].map(f=>document.fonts.load('20px '+f,'あ'))).then(()=>{console.log('TT begin');
+var S=['「','」','、','あ','い','！','ー','・','：','AV','あ、い！','「あ」'];
+for(const c of ['palt','vpal','halt','vhal','pwid','kern'])for(const on of ['1','0'])for(const d of [h,v])console.log('TT '+c+' '+on+' '+d.id+' '+S.map(s=>s+w(d,s,"font-feature-settings:'"+c+"' "+on)).join(' '));
+for(const c of ['normal','proportional-width','full-width','ruby proportional-width'])for(const d of [h,v])console.log('TT '+c+' '+d.id+' '+S.map(s=>s+w(d,s,"font-variant-east-asian:"+c)).join(' '));
+console.log('TT both '+w(h,'「あ！',"font-feature-settings:'pwid','palt'")+' '+w(h,'あ！',"font-variant-east-asian:proportional-width;font-feature-settings:'pwid' 0")+' '+w(h,'「あ',"font-feature-settings:'palt','halt'")+' '+w(v,'「あ',"font-feature-settings:'vpal','vhal'"));
+console.log('TT orientation '+['upright','sideways','mixed'].map(o=>["'vpal'","'vhal'","'palt'","'halt'","'pwid'"].map(f=>f.slice(1,5)+w(v,'「A、い',"text-orientation:"+o+";font-feature-settings:"+f)).join(' ')).join(' | ')+' lr '+w(v,'「い',"writing-mode:vertical-lr;font-feature-settings:'vhal'"));
+console.log('TT none '+['palt','halt','pwid','vhal'].map(f=>f+' '+w(h,'「あ！',"font-family:N;font-feature-settings:'"+f+"'")).join(' ')+' spaced '+w(h,'「あ」',"letter-spacing:2px;font-feature-settings:'halt'"));
+console.log('TT places '+m('「あ」、！',"font-feature-settings:'halt'")+' | '+m('「あ」、！',"font-feature-settings:'pwid'"));
+console.log('TT end')});
+</script>

@@ -47,6 +47,7 @@ bind_submit_event(
 	vm_value value;
 	vm_value target;
 	vm_value submitter_value;
+	unsigned flags;
 	unsigned index;
 	size_t mark;
 	int error;
@@ -83,8 +84,13 @@ bind_submit_event(
 	vm_pin_local(heap, &value);
 	vm_pin_local(heap, &submitter_value);
 
+	/* Only a submission that a button made says it is composed, as in other browsers. */
+	flags = BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE;
+	if (submitter != NULL)
+		flags |= BIND_EVENT_COMPOSED;
+
 	/* Preparing an event has no script callbacks, so the guard starts only after preparation succeeds. */
-	error = bind_event_prepare(window, &form->node, BIND_SUBMIT_EVENT, "submit", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &value, &target, &event);
+	error = bind_event_prepare(window, &form->node, BIND_SUBMIT_EVENT, "submit", flags, &value, &target, &event);
 	if (error != 0) {
 		error = submit_release(heap, roots, 3U, error);
 		return vm_pin_return(heap, mark, error);

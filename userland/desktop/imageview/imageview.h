@@ -6,11 +6,11 @@
  */
 
 /*
- * Image Viewer (ws091): the parts that know neither Wayland nor Vulkan.
+ * Image Viewer: the parts that know neither Wayland nor Vulkan.
  *
  * An image (image.c) is decoded once into premultiplied 0xAARRGGBB words
- * on the CPU (transparent parts laid over a checkerboard, so that every
- * texel is opaque), with levels of halves for showing it small, and the
+ * on the CPU (transparent parts are laid over a checkerboard only as it is
+ * shown, so that every texel is opaque), with levels of halves for showing it small, and the
  * composed frames of an animated GIF.  The presenter (present.c) keeps the
  * levels in textures and draws the image as one quad where the view
  * (view.c) places it: its scale, where it is scrolled to and its quarter
@@ -50,11 +50,11 @@ struct kl_text;
 /* The most memory the frames of one animated GIF may take, in bytes (more: its first frame only). */
 #define IV_FRAMES_BYTES_MAX	(256U * 1024U * 1024U)
 
-/* How many applications Open With offers, and the longest name of one shown (ws128-p005). */
+/* How many applications Open With offers, and the longest name of one shown. */
 #define IV_OPENERS		8
 #define IV_OPENER_NAME		64
 
-/* How long a slideshow shows each image, in milliseconds (ws128-p005). */
+/* How long a slideshow shows each image, in milliseconds. */
 #define IV_SLIDESHOW_MS		3000U
 
 /* The modifiers of an input. */
@@ -77,6 +77,8 @@ struct kl_text;
 #define IV_KEY_O		24U
 #define IV_KEY_ENTER		28U
 #define IV_KEY_F		33U
+#define IV_KEY_Z		44U
+#define IV_KEY_C		46U
 #define IV_KEY_SPACE		57U
 #define IV_KEY_KP_MINUS		74U
 #define IV_KEY_KP_PLUS		78U
@@ -152,12 +154,15 @@ enum iv_action {
 	IV_ACTION_PLAY,
 	IV_ACTION_ABOUT,
 	IV_ACTION_TRASH,
-	IV_ACTION_SLIDESHOW
+	IV_ACTION_SLIDESHOW,
+	IV_ACTION_WALLPAPER,
+	IV_ACTION_UNDO,
+	IV_ACTION_COPY
 };
 
 /*
- * The actions of Open With's applications (ws128-p005): the first one's,
- * then one more for each further application, up to IV_OPENERS.
+ * The actions of Open With's applications: the first one's, then one more for
+ * each further application, up to IV_OPENERS.
  */
 #define IV_ACTION_OPEN_WITH_FIRST	100U
 
@@ -263,9 +268,9 @@ struct iv_animation {
 /*
  * The viewer: the images, the folder, how the image is shown, the pointer's
  * drag, the swipe to the next image, the chip and the message, whether the
- * file chooser is asked for (chooser_open: the viewer waits for the answer
- * of libkeiland's chooser, which the window shows starting at chooser_folder,
- * ws090-p008), and what the window is asked to do.
+ * file chooser is asked for (chooser_open: the viewer waits for the answer of
+ * libkeiland's chooser, which the window shows starting at chooser_folder),
+ * and what the window is asked to do.
  *
  * The view: the image is turned by rotation quarter turns clockwise and
  * drawn at scale window pixels to an image pixel (level 0's).  The turned
@@ -288,12 +293,14 @@ struct iv_animation {
  * the glass under it.
  *
  * want_trash asks the window to move the image shown to the trash, and
- * want_open_with (-1 for none) to open it in that application of Open
- * With; the window then tells the viewer (iv_app_removed) when the image
- * went (ws128-p005).  A slideshow (slideshow) goes on to the next image
- * every IV_SLIDESHOW_MS, the next step due at slideshow_due; it made the
- * window fill the screen when slideshow_screen is set, and leaves it again
- * when it stops.
+ * want_open_with (-1 for none) to open it in that application of Open With;
+ * the window then tells the viewer (iv_app_removed) when the image went.
+ * want_undo asks it to put the last image moved to the trash back, want_copy
+ * to put the image shown on the clipboard.  want_wallpaper asks it to set the
+ * image shown as the wallpaper (Settings does it).  A slideshow (slideshow)
+ * goes on to the next image every IV_SLIDESHOW_MS, the next step due at
+ * slideshow_due; it made the window fill the screen when slideshow_screen is
+ * set, and leaves it again when it stops.
  */
 struct iv_app {
 	struct iv_image *current;
@@ -340,7 +347,7 @@ struct iv_app {
 	int sliding;
 	double slide_from;
 	uint64_t slide_start;
-	char message[160];
+	char message[512];
 	uint64_t message_until;
 	uint64_t chip_until;
 	int chip_x;
@@ -351,7 +358,10 @@ struct iv_app {
 	char chooser_folder[IV_PATH_MAX];
 	int want_close;
 	int want_trash;
+	int want_undo;
+	int want_copy;
 	int want_open_with;
+	int want_wallpaper;
 	int slideshow;
 	int slideshow_screen;
 	uint64_t slideshow_due;
@@ -383,7 +393,7 @@ struct iv_place {
 /*
  * The margin around the images in a window (not fullscreen), and the glass
  * card's inset from the window's edge: none, so that the card lines up with
- * the floating titlebar (ws090-p021).
+ * the floating titlebar.
  */
 #define IV_MARGIN		24
 #define IV_CARD_INSET		0
@@ -392,6 +402,7 @@ struct iv_place {
 /* The images (image.c). */
 int iv_image_load(struct iv_image *image, const char *path, int max_dimension);
 void iv_image_free(struct iv_image *image);
+uint32_t iv_image_shown(uint32_t pixel, int x, int y);
 int iv_image_orientation(const unsigned char *data, size_t size);
 int iv_image_is_name(const char *name);
 
@@ -436,11 +447,18 @@ void iv_app_slideshow(struct iv_app *app, int on);
 struct kl_app;
 struct kl_window;
 
-/* What the viewer shares with Files: the trash and Open With (share.c). */
+/*
+ * What the viewer shares with Files: the trash and Open With (share.c).
+ * iv_share_trash returns 0, EALREADY for a file that is in a trash already,
+ * or another errno value.
+ */
 void iv_share_attach(struct kl_app *app, struct kl_window *window);
 int iv_share_trash(const char *path, char *trashed, size_t size);
+int iv_share_undo(char *path, size_t size);
+int iv_share_can_undo(void);
 int iv_share_openers(const char *path, const char *format, char names[][IV_OPENER_NAME], int capacity);
 int iv_share_open_with(const char *path, const char *format, int index);
+int iv_share_wallpaper(const char *path);
 
 /* The canvas of words and cards (draw.c). */
 void iv_draw(struct iv_app *app, struct iv_canvas *canvas);

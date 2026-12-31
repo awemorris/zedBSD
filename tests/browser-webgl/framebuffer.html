@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: framebuffers and renderbuffers.  A picture drawn into a texture and
+  read back, a depth renderbuffer, the five answers of
+  checkFramebufferStatus, what is attached, a deleted texture that a
+  framebuffer keeps, and the answers of a context whose frame went.  Prints
+  WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+var canvas = document.createElement('canvas');
+canvas.width = 4;
+canvas.height = 4;
+var gl = canvas.getContext('webgl');
+
+function clean() {
+  var e = gl.getError();
+  return e === 0 || 'error ' + e;
+}
+
+var VERTEX = 'attribute vec3 position;\n' +
+  'void main() { gl_Position = vec4(position, 1.0); }\n';
+var FRAGMENT = 'precision mediump float;\n' +
+  'uniform vec4 u_tint;\n' +
+  'void main() { gl_FragColor = u_tint; }\n';
+
+function compiled(type, source) {
+  var shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  return shader;
+}
+
+var program = gl.createProgram();
+gl.attachShader(program, compiled(gl.VERTEX_SHADER, VERTEX));
+gl.attachShader(program, compiled(gl.FRAGMENT_SHADER, FRAGMENT));
+gl.bindAttribLocation(program, 0, 'position');
+gl.linkProgram(program);
+gl.useProgram(program);
+var tint = gl.getUniformLocation(program, 'u_tint');
+var buffer = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+gl.enableVertexAttribArray(0);
+
+// A quad over everything at a depth.
+function quad(depth, red, green, blue) {
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+    -1, -1, depth, 1, -1, depth, -1, 1, depth, -1, 1, depth, 1, -1, depth, 1, 1, depth]), gl.STREAM_DRAW);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.uniform4f(tint, red, green, blue, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+}
+
+function pixel(x, y) {
+  var out = new Uint8Array(4);
+  gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  return Array.prototype.join.call(out, ',');
+}
+
+function texture(side, pixels) {
+  var made = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, made);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, side, side, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels || null);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return made;
+}
+
+function renderbuffer(format, side) {
+  var made = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, made);
+  if (format !== 0) gl.renderbufferStorage(gl.RENDERBUFFER, format, side, side);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  return made;
+}
+
+group = 'framebuffer';
+var target = texture(4);
+var frame = gl.createFramebuffer();
+check('draws into a texture', function () {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+  quad(0, 1, 0, 0);
+  var seen = pixel(2, 2);
+  return (seen === '255,0,0,255' && clean() === true) || seen;
+});
+check('a depth renderbuffer', function () {
+  var depth = renderbuffer(gl.DEPTH_COMPONENT16, 4);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return 'not complete';
+  gl.enable(gl.DEPTH_TEST);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  quad(0, 0, 1, 0);
+  quad(0.5, 0, 0, 1);
+  gl.disable(gl.DEPTH_TEST);
+  var seen = pixel(2, 2);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, null);
+  return (seen === '0,255,0,255' && clean() === true) || seen;
+});
+check('what is attached', function () {
+  var depth = renderbuffer(gl.DEPTH_COMPONENT16, 4);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+  var parameter = function (place, name) { return gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, place, name); };
+  var good = parameter(gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) === gl.TEXTURE &&
+    parameter(gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) === target &&
+    parameter(gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL) === 0 &&
+    parameter(gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) === gl.RENDERBUFFER &&
+    parameter(gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) === depth &&
+    parameter(gl.STENCIL_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) === gl.NONE;
+  if (!good) return 'attachment';
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, null);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+  var sizes = gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_WIDTH) + ' ' +
+    gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_HEIGHT) + ' ' +
+    gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_INTERNAL_FORMAT);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  return (sizes === '4 4 33189' && clean() === true) || sizes;
+});
+check('the five answers', function () {
+  var other = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, other);
+  var answers = [gl.checkFramebufferStatus(gl.FRAMEBUFFER)];
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, renderbuffer(0, 4));
+  answers.push(gl.checkFramebufferStatus(gl.FRAMEBUFFER));
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+  answers.push(gl.checkFramebufferStatus(gl.FRAMEBUFFER));
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, renderbuffer(gl.DEPTH_COMPONENT16, 2));
+  answers.push(gl.checkFramebufferStatus(gl.FRAMEBUFFER));
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, renderbuffer(gl.DEPTH_COMPONENT16, 4));
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.STENCIL_ATTACHMENT, gl.RENDERBUFFER, renderbuffer(gl.STENCIL_INDEX8, 4));
+  answers.push(gl.checkFramebufferStatus(gl.FRAMEBUFFER));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+  return (answers.join() === '36055,36054,36053,36057,36061' && clean() === true) || answers.join();
+});
+check('a deleted texture stays where it is not in use', function () {
+  var red = texture(2, new Uint8Array([255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]));
+  var other = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, other);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, red, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteTexture(red);
+  if (gl.isTexture(red)) return 'still a texture';
+  gl.bindFramebuffer(gl.FRAMEBUFFER, other);
+  var seen = pixel(0, 0);
+  var kept = gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) === red;
+  gl.deleteFramebuffer(other);
+  return (seen === '255,0,0,255' && kept && gl.isFramebuffer(other) === false && gl.getParameter(gl.FRAMEBUFFER_BINDING) === null && clean() === true) || seen + ' ' + kept;
+});
+check('a deleted renderbuffer', function () {
+  var made = gl.createRenderbuffer();
+  if (gl.isRenderbuffer(made)) return 'before it was bound';
+  gl.bindRenderbuffer(gl.RENDERBUFFER, made);
+  if (!gl.isRenderbuffer(made)) return 'not one';
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA4, 4, 4);
+  gl.deleteRenderbuffer(made);
+  return (gl.isRenderbuffer(made) === false && gl.getParameter(gl.RENDERBUFFER_BINDING) === null && clean() === true) || 'still';
+});
+check('the drawing buffer with antialiasing', function () {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (gl.getContextAttributes().antialias !== true) return 'no antialias';
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  var cleared = pixel(3, 3);
+  quad(0, 0, 0, 1);
+  var drawn = pixel(1, 2);
+  return (cleared === '0,255,0,255' && drawn === '0,0,255,255' && clean() === true) || cleared + ' ' + drawn;
+});
+
+group = 'left';
+check('a context whose frame went', function () {
+  var frame_ = document.createElement('iframe');
+  document.body.appendChild(frame_);
+  var inner = frame_.contentDocument.createElement('canvas');
+  frame_.contentDocument.body.appendChild(inner);
+  var context = inner.getContext('webgl');
+  var made = context.createTexture();
+  var held = context.createFramebuffer();
+  var storage = context.createRenderbuffer();
+  context.bindRenderbuffer(context.RENDERBUFFER, storage);
+  frame_.remove();
+  var answers = [context.createTexture(), context.createFramebuffer(), context.createRenderbuffer(),
+    context.getTexParameter(context.TEXTURE_2D, context.TEXTURE_WRAP_S),
+    context.getRenderbufferParameter(context.RENDERBUFFER, context.RENDERBUFFER_WIDTH),
+    context.getFramebufferAttachmentParameter(context.FRAMEBUFFER, context.COLOR_ATTACHMENT0, context.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE),
+    context.isTexture(made), context.isFramebuffer(held), context.isRenderbuffer(storage),
+    context.checkFramebufferStatus(context.FRAMEBUFFER)];
+  context.bindTexture(context.TEXTURE_2D, made);
+  context.deleteTexture(made);
+  context.deleteFramebuffer(held);
+  context.renderbufferStorage(context.RENDERBUFFER, context.RGBA4, 4, 4);
+  var out = new Uint8Array([7, 7, 7, 7]);
+  context.readPixels(0, 0, 1, 1, context.RGBA, context.UNSIGNED_BYTE, out);
+  var seen = JSON.stringify(answers) + ' ' + out.join();
+  return seen === '[null,null,null,null,null,null,false,false,false,36061] 7,7,7,7' || seen;
+});
+
+console.log('WEBGL DONE');
+</script>
+</body></html>

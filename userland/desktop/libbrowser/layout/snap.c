@@ -84,7 +84,7 @@ struct snap_best {
 
 /*
  * One search of one axis, kept on its stack: where the scroll wants to be and where it began, the first position it
- * may not pass (with limited), and the best positions past the start and at all.
+ * may not pass (with limited), and the best positions past the start, no farther than what is wanted as well, and at all.
  */
 struct snap_pick {
 	double wanted;
@@ -93,6 +93,7 @@ struct snap_pick {
 	int direction;
 	int limited;
 	struct snap_best ahead;
+	struct snap_best within;
 	struct snap_best any;
 };
 
@@ -444,6 +445,7 @@ layout_snap_follow(
 	const struct snap_area *area;
 	double at[2];
 	double position[2];
+	double nearer;
 	size_t budget;
 	size_t index;
 	int rank[2];
@@ -505,6 +507,15 @@ layout_snap_follow(
 				found = snap_area_nearest(&port, &areas, axis, chosen[axis], NULL, at[axis], &budget, &position[axis]);
 				if (!found)
 					chosen[axis] = NULL;
+
+				/* One it would have to move within gives way to a nearer place of any area, unless it holds the focus or the :target. */
+				if (found && rank[axis] == 0 && fabs(position[axis] - at[axis]) >= 1.0) {
+					area = snap_axis(&port, &areas, &query, axis, NULL, &nearer);
+					if (area != NULL && fabs(nearer - at[axis]) < fabs(position[axis] - at[axis])) {
+						chosen[axis] = area;
+						position[axis] = nearer;
+					}
+				}
 			}
 		}
 		if (chosen[axis] == NULL)
@@ -956,7 +967,7 @@ snap_area_measure(
 	bounds[1] = box->y;
 	bounds[2] = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	bounds[3] = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	for (up = box; up != NULL && (port->viewport || up != port->container); up = layout_above(up)) {
+	for (up = box; up != NULL && (port->viewport || up != port->container); up = layout_map_above(up)) {
 		mapped = layout_paint_map(up, &map);
 		if (mapped)
 			layout_map_bounds(&map, bounds);
@@ -1228,7 +1239,7 @@ snap_choose(
 		way = LAYOUT_SNAP_END;
 
 	/* A scroll on its way that wants past a position it may not pass rests there. */
-	if (way == LAYOUT_SNAP_AHEAD) {
+	if (way != LAYOUT_SNAP_END) {
 		limit = snap_limit(port, areas, axis, from, pick.direction, other_at);
 		if (limit != NULL) {
 			pick.limited = 1;
@@ -1254,8 +1265,12 @@ snap_choose(
 
 	/* The positions ahead go first. */
 	best = &pick.any;
-	if (way == LAYOUT_SNAP_AHEAD && pick.ahead.found)
+	if (way != LAYOUT_SNAP_END && pick.ahead.found)
 		best = &pick.ahead;
+
+	/* A page's scroll skips no content: it stops at the last position it reaches, where there is one. */
+	if (way == LAYOUT_SNAP_PAGE && pick.within.found)
+		best = &pick.within;
 	if (!best->found)
 		return NULL;
 	*position = best->position;
@@ -1324,7 +1339,7 @@ snap_large(
 		if (other_at != NULL && !snap_visible(port, inner, 1 - axis, *other_at))
 			continue;
 		next = inner->stop[axis];
-		if (next - point > length) {
+		if (next - point >= length) {
 			free_to = inner->near_at[axis] - length;
 			if (free_to < free_from)
 				free_to = free_from;
@@ -1335,7 +1350,7 @@ snap_large(
 	}
 
 	/* The last stretch, up to the area's end. */
-	if (end - point > length) {
+	if (end - point >= length) {
 		free_to = end - length;
 		if (free_from > free_to)
 			free_from = free_to;
@@ -1381,6 +1396,10 @@ snap_offer(
 	if (pick->limited && ahead > (pick->limit - pick->from) * (double)pick->direction)
 		return;
 	snap_keep(&pick->ahead, pick->wanted, at, area);
+
+	/* And no farther than the scroll asked for. */
+	if ((pick->wanted - at) * (double)pick->direction >= -0.5)
+		snap_keep(&pick->within, pick->wanted, at, area);
 }
 
 /* Keeps a position when it is the nearest so far (of two as near, the smaller). */

@@ -7,13 +7,15 @@
 
 /*
  * The parts of lsipc that do not depend on the System V tables: the USE%
- * text of the summary and the POSIX objects of /dev/shm (posix.c).
+ * text of the summary and the POSIX objects of /dev/shm (posix.c), and the
+ * POSIX message queues (mqueue.c).
  *
  * POSIX shared memory objects and named semaphores live as files of
  * /dev/shm: the object "/NAME" of shm_open is the file NAME, and the
  * semaphore "/NAME" of sem_open is the file "sem.NAME" (src/libc/shm.c,
  * src/libc/semaphore.c).  Anyone may list the directory and stat its
- * files.  POSIX message queues cannot be listed and are not shown.
+ * files.  POSIX message queues have no file; the kernel lists their names
+ * through /dev/system.
  *
  * Conventions: a function that can fail returns 0 or an errno value
  * (EINVAL for an argument out of range, ENOMEM when memory runs out,
@@ -23,9 +25,12 @@
 #ifndef USERLAND_BASE_LSIPC_LSIPC_H
 #define USERLAND_BASE_LSIPC_LSIPC_H
 
+#include "userland/base/common/lstable.h"
+
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <uapi/system.h>
 
 /*
  * The size of a buffer that always holds lsipc_use_percent's text: the
@@ -43,6 +48,21 @@
 #define LSIPC_POSIX_NONE	0U	/* not a POSIX object: ".", "..", "sem." alone */
 #define LSIPC_POSIX_SHM		1U	/* a shared memory object */
 #define LSIPC_POSIX_SEM		2U	/* a named semaphore */
+
+/* The columns of the list of POSIX message queues (lsipc_mqueue_columns). */
+#define LSIPC_MQUEUE_NAME	0U
+#define LSIPC_MQUEUE_OWNER	1U
+#define LSIPC_MQUEUE_PERMS	2U
+#define LSIPC_MQUEUE_USEDBYTES	3U
+#define LSIPC_MQUEUE_MSGS	4U
+#define LSIPC_MQUEUE_MAXMSG	5U
+#define LSIPC_MQUEUE_MSGSIZE	6U
+#define LSIPC_MQUEUE_UID	7U
+#define LSIPC_MQUEUE_GID	8U
+#define LSIPC_MQUEUE_COUNT	9U
+
+/* The columns, with NAME, OWNER, PERMS, USED-BYTES and MSGS shown by default. */
+extern const struct lstable_column lsipc_mqueue_columns[LSIPC_MQUEUE_COUNT];
 
 /*
  * One POSIX object found in /dev/shm.
@@ -119,5 +139,27 @@ unsigned int lsipc_posix_classify(const char *entry, char *name, size_t size);
  * argument.  On an error other than ENOENT nothing is allocated.
  */
 int lsipc_posix_scan(const char *directory, struct lsipc_posix_object **objects, size_t *count);
+
+/*
+ * Orders two struct system_mqueue_info by their names in byte order, as
+ * qsort takes it: negative, zero or positive.
+ */
+int lsipc_mqueue_compare(const void *left, const void *right);
+
+/*
+ * Lists the named POSIX message queues the kernel has.
+ *
+ * Every user sees every queue; no message is read.  A queue that was
+ * unlinked has no name and is not listed.  The queues are sorted by name.
+ *
+ * queues: receives an array allocated with malloc, which the caller frees
+ * with free; NULL when count is 0.  count: receives the number of queues.
+ *
+ * Returns 0; or ENOTTY when the kernel does not list the queues; or the
+ * error of opening /dev/system or of the request; or ENOMEM; or EINVAL for
+ * a NULL argument.  On an error nothing is allocated.  Built with a host C
+ * library it gives an empty list.
+ */
+int lsipc_mqueue_read(struct system_mqueue_info **queues, size_t *count);
 
 #endif

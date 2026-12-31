@@ -20,6 +20,6 @@ void cal_label_draw(const struct kl_style *style, int x, int y, const char *text
 const char *cal_month_label(int month);
 const char *cal_weekday_label(int weekday);
 const char *cal_weekday_short(int weekday);
-const char *cal_list_label(enum cal_list list);
+const char *cal_list_label(unsigned list);
 
 #endif

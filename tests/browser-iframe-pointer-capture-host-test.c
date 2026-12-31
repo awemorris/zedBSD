@@ -9,7 +9,7 @@
  * Host test for same-process iframe pointer capture during an active button
  * press: press inside an iframe and release outside (and the reverse), 3-level
  * nested iframes, scrolled and CSS-transformed iframes, two-button sequences,
- * explicit setPointerCapture precedence, single-document click distance, and
+ * explicit setPointerCapture precedence, the click of a far release, and
  * lifetime cleanup (iframe removal with GC, iframe navigation, document.open,
  * parent navigation, release outside window, pointer leave, and focus loss).
  *
@@ -149,7 +149,7 @@ main(
 	turn(view);
 	check_contains("case2:after-release-inner", "in:pointermove@in(70,30|70,30)");
 
-	/* Case 3: single-document click distance rule unchanged (press and release > 4px apart in outer). */
+	/* Case 3: a release far from its press (more than 4px) in the one document clicks what both are in. */
 	log_reset();
 	(void)browser_view_pointer_move(view, 300.0f, 50.0f, 0U);
 	turn(view);
@@ -161,7 +161,7 @@ main(
 	(void)browser_view_pointer_button(view, 360.0f, 50.0f, BROWSER_BUTTON_PRIMARY, 0, 0U);
 	turn(view);
 	check_contains("case3:same-doc-up", "out:mouseup@out(360,50|360,50)");
-	check_absent("case3:same-doc-no-click", "out:click");
+	check_contains("case3:same-doc-click", "out:click@out(360,50|360,50)");
 
 	/* Case 4: explicit setPointerCapture takes precedence over pressed document fallback. */
 	error = load_page(view, dir, "capture.html");

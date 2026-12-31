@@ -930,6 +930,9 @@ drv_powervr_dc_vblank_start(
 		return error;
 	}
 
+	/* Names the line for lsirq. */
+	kern_irq_name(blanks->irq, blank_interrupt, blanks, "dc8200");
+
 	blanks->started = 1;
 
 	/*

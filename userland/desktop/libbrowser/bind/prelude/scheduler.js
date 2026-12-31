@@ -14,6 +14,22 @@
   var SCHEDULER_HANDLERS = {};
   ownHandler(SCHEDULER_HANDLERS, 'prioritychange');
   var SCHEDULER_HANDLER = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_HANDLERS, 'onprioritychange');
+  // The script group "web-audio" also takes from here what its events need: the handlers of the on… members of its
+  // objects, on a holder as TaskSignal's is.
+  var SCHEDULER_AUDIO_HOLDER = {};
+  ownHandler(SCHEDULER_AUDIO_HOLDER, 'statechange');
+  ownHandler(SCHEDULER_AUDIO_HOLDER, 'complete');
+  ownHandler(SCHEDULER_AUDIO_HOLDER, 'ended');
+  ownHandler(SCHEDULER_AUDIO_HOLDER, 'error');
+  ownHandler(SCHEDULER_AUDIO_HOLDER, 'audioprocess');
+  var SCHEDULER_AUDIO_HANDLERS = {
+    __proto__: null,
+    statechange: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onstatechange'),
+    complete: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'oncomplete'),
+    ended: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onended'),
+    error: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onerror'),
+    audioprocess: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onaudioprocess')
+  };
   native.schedulerSupport({
     __proto__: null,
     Promise: SCHEDULER_PROMISE,
@@ -42,5 +58,10 @@
     handlerGet: function (target) { return REFLECT_APPLY(SCHEDULER_HANDLER.get, target, []); },
     handlerSet: function (target, value) { REFLECT_APPLY(SCHEDULER_HANDLER.set, target, [value]); },
     // Chromium's words for a task posted to a window whose frame was removed (the group may not name the window).
-    detached: 'Current window is detached'
+    detached: 'Current window is detached',
+    // For the events of the script group "web-audio": the on… members, an event told to its target, and a task.
+    handlers: SCHEDULER_AUDIO_HANDLERS,
+    fireAt: function (target, event, type) { fireOwn(target, event, type); },
+    makeEvent: function (type) { return new SAFE_EVENT(type); },
+    post: function (f) { SET_TIMEOUT(f, 0); }
   });

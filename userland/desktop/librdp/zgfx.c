@@ -440,6 +440,7 @@ decode_short_literal(
 			/* Selects 0x04 or 0x05 from the seventh prefix bit. */
 			*out_value = ext == 0U ? 0x04U : 0x05U;
 		}
+
 		break;
 	case 4U:
 		/* Decodes the 7-bit prefixes 1110000..1110011. */
@@ -494,6 +495,7 @@ decode_short_literal(
 			/* Selects 0x39 (11111110) or 0x66 (11111111). */
 			*out_value = ext == 0U ? 0x39U : 0x66U;
 		}
+
 		break;
 	}
 
@@ -558,6 +560,7 @@ decode_match_distance(
 			base = 22176U;
 			value_bits = 15U;
 		}
+
 		break;
 	default:
 		/* Classifies 10111xx match distance prefixes and rejects 1011111. */
@@ -589,6 +592,7 @@ decode_match_distance(
 			/* Prefix 1011111 is undefined in the token table. */
 			return RDP_ERR_PROTO;
 		}
+
 		break;
 	}
 

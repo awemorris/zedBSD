@@ -25,6 +25,7 @@
  *
  * Actions:
  *   move=X,Y  click=X,Y  scroll=PIXELS  key=CODE[:MODS]  control=N
+ *   repeat=CODE (a held key's repeat)
  *   action=N  draw=PATH  hits  state  cloud=EVENT (settings-host-stubs.c)
  *   raw=PATH  (the frame with its alpha: R, G, B, A bytes, premultiplied)
  *   panels    (the parts of the frame that stand on the glass)
@@ -129,6 +130,7 @@ main(int argc, char **argv)
 	struct kl_canvas canvas;
 	struct se_titlebar_state titlebar;
 	struct se_event wheel;
+	struct se_event held;
 	struct se_menu_state menu;
 	const struct se_page *page;
 	const char *font;
@@ -263,6 +265,13 @@ main(int argc, char **argv)
 		} else if (sscanf(argv[index], "key=%u", &code) == 1) {
 			host_event(&app, SE_EVENT_KEY, 0, 0, 0, 1, code, 0);
 			host_event(&app, SE_EVENT_KEY, 0, 0, 0, 0, code, 0);
+		} else if (sscanf(argv[index], "repeat=%u", &code) == 1) {
+			memset(&held, 0, sizeof(held));
+			held.type = SE_EVENT_KEY;
+			held.pressed = 1;
+			held.repeat = 1;
+			held.key = code;
+			se_ui_event(&app, &held);
 		} else if (sscanf(argv[index], "control=%u", &code) == 1) {
 			for (x = app.hit_count - 1; x >= 0; x--) {
 				if (app.hits[x].kind == SE_HIT_CONTROL && app.hits[x].index == (int)code)

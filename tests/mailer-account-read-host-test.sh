@@ -29,6 +29,8 @@ $CC -std=c11 -D_DEFAULT_SOURCE -g -O2 -Wall -Wextra -Werror \
 	"$MAILER/code.c" \
 	"$MAILSYNC/mailbox.c" \
 	"$MAILSYNC/waiting.c" \
+	"$MAILSYNC/draft.c" \
+	"$MAILSYNC/stage.c" \
 	"$ONLINE/db.c" \
 	"$ONLINE/json.c" \
 	"$ONLINE/sync-core.c" \

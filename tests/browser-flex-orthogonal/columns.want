@@ -1,0 +1,66 @@
+TT  /  | 120 | 20x120
+TT  / flex-basis: content | 120 | 20x120
+TT  / flex-basis: min-content | 30 | 80x30
+TT  / flex-basis: max-content | 120 | 20x120
+TT  / flex-basis: fit-content | 120 | 20x120
+TT  / flex-basis: 50px | 50 | 80x50
+TT  / height: 50px | 50 | 80x50
+TT  / height: min-content | 30 | 80x30
+TT  / height: max-content | 120 | 20x120
+TT height: 300px /  | 300 | 20x120
+TT height: 300px / flex-basis: content | 300 | 20x120
+TT height: 300px / flex-basis: min-content | 300 | 80x30
+TT height: 300px / flex-basis: max-content | 300 | 20x120
+TT height: 300px / flex-basis: fit-content | 300 | 20x120
+TT height: 300px / flex-basis: 50px | 300 | 80x50
+TT height: 300px / height: 50px | 300 | 80x50
+TT height: 300px / height: min-content | 300 | 80x30
+TT height: 300px / height: max-content | 300 | 20x120
+TT height: 100px /  | 100 | 40x100
+TT height: 100px / flex-basis: content | 100 | 40x100
+TT height: 100px / flex-basis: min-content | 100 | 80x30
+TT height: 100px / flex-basis: max-content | 100 | 40x100
+TT height: 100px / flex-basis: fit-content | 100 | 40x100
+TT height: 100px / flex-basis: 50px | 100 | 80x50
+TT height: 100px / height: 50px | 100 | 80x50
+TT height: 100px / height: min-content | 100 | 80x30
+TT height: 100px / height: max-content | 100 | 40x100
+TT height: 70px /  | 70 | 40x70
+TT height: 70px / flex-basis: content | 70 | 40x70
+TT height: 70px / flex-basis: min-content | 70 | 80x30
+TT height: 70px / flex-basis: max-content | 70 | 40x70
+TT height: 70px / flex-basis: fit-content | 70 | 40x70
+TT height: 70px / flex-basis: 50px | 70 | 80x50
+TT height: 70px / height: 50px | 70 | 80x50
+TT height: 70px / height: min-content | 70 | 80x30
+TT height: 70px / height: max-content | 70 | 40x70
+TT height: 10px /  | 10 | 80x30
+TT height: 10px / flex-basis: content | 10 | 80x30
+TT height: 10px / flex-basis: min-content | 10 | 80x30
+TT height: 10px / flex-basis: max-content | 10 | 80x30
+TT height: 10px / flex-basis: fit-content | 10 | 80x30
+TT height: 10px / flex-basis: 50px | 10 | 80x30
+TT height: 10px / height: 50px | 10 | 80x30
+TT height: 10px / height: min-content | 10 | 80x30
+TT height: 10px / height: max-content | 10 | 80x30
+TT height: 100px; align-items: stretch /  | 100 | 200x100
+TT height: 100px; align-items: stretch / flex-basis: content | 100 | 200x100
+TT height: 100px; align-items: stretch / flex-basis: min-content | 100 | 200x30
+TT height: 100px; align-items: stretch / flex-basis: max-content | 100 | 200x100
+TT height: 100px; align-items: stretch / flex-basis: fit-content | 100 | 200x100
+TT height: 100px; align-items: stretch / flex-basis: 50px | 100 | 200x50
+TT height: 100px; align-items: stretch / height: 50px | 100 | 200x50
+TT height: 100px; align-items: stretch / height: min-content | 100 | 200x30
+TT height: 100px; align-items: stretch / height: max-content | 100 | 200x100
+TT two shrink | 100 | 80x50 80x50
+TT two, one keeps | 100 | 20x120 80x30
+TT min-height 0 | 60 | 80x30 80x30
+TT hidden | 60 | 80x30 80x30
+TT grow | 300 | 20x140 20x160
+TT flex 1 | 300 | 20x150 20x150
+TT padding | 100 | 80x50 84x44
+TT vertical-lr | 100 | 80x50 80x50
+TT text | 100 | 20x84
+TT nowrap | 100 | 20x156
+TT max-height | 70 | 40x70
+TT nested | 100 | 40x90

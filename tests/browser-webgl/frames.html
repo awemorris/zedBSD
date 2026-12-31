@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL in frames of one origin, more than a process has sessions, which with
+  the view's own threads run on a thread each.  Every frame has a context at
+  once and draws; contexts the frames made and let go, while the frames stay
+  and after they went, leave room for others.  Prints WEBGL PASS / WEBGL
+  FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+var FRAMES = 10;
+var frames = [];
+var answers = [];
+var next = null;
+
+function say(name, answer) {
+  console.log(answer === true ? 'WEBGL PASS frames ' + name : 'WEBGL FAIL frames ' + name + ' ' + answer);
+}
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  say(name, answer);
+}
+
+/* The colour a new context of a document's canvas draws, or why there is none. */
+function drawn(gl) {
+  if (gl === null) return 'null';
+  gl.clearColor(0, 1, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  var read = new Uint8Array(4);
+  gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, read);
+  var text = Array.prototype.join.call(read, ',');
+  return text === '0,255,0,255' || text;
+}
+
+/* Frames whose script draws with a context of a canvas of the given document; each tells what it drew. */
+function open(owner, keep, then) {
+  answers = [];
+  next = then;
+  for (var i = 0; i < FRAMES; i++) {
+    var frame = document.createElement('iframe');
+    frame.srcdoc = '<script>' +
+      'var gl = ' + owner + '.createElement("canvas").getContext("webgl");' +
+      'var answer = parent.drawn(gl);' +
+      (keep ? '' : 'gl = null;') +
+      'parent.postMessage(answer, "*");' +
+      '<' + '/script>';
+    frames.push(frame);
+    document.body.appendChild(frame);
+  }
+}
+
+window.addEventListener('message', function (event) {
+  answers.push(event.data);
+  if (answers.length === FRAMES) setTimeout(next, 0);
+});
+
+function close() {
+  for (var i = 0; i < frames.length; i++) frames[i].remove();
+  frames = [];
+}
+
+/* Runs then after the collector let go of what nothing holds, and the rounds after it. */
+function collected(then) {
+  var times = 0;
+  function step() {
+    var waste = [];
+    for (var i = 0; i < 200000; i++) waste.push({ i: i });
+    waste = null;
+    times++;
+    setTimeout(times < 4 ? step : then, 20);
+  }
+  step();
+}
+
+function all() {
+  for (var i = 0; i < answers.length; i++) {
+    if (answers[i] !== true) return answers.join(' ');
+  }
+  return true;
+}
+
+function room() {
+  return drawn(document.createElement('canvas').getContext('webgl'));
+}
+
+/* Every frame has its context at once, then none. */
+open('document', true, function () {
+  check('at once', all);
+  close();
+  collected(function () {
+    check('room after the frames', room);
+
+    /* The frames let their contexts go and stay. */
+    open('document', false, function () {
+      check('let go', all);
+      collected(function () {
+        check('room beside the frames', room);
+        close();
+
+        /* The contexts are of the page's canvases, and the frames that made them went. */
+        open('parent.document', false, function () {
+          check('of the page', all);
+          close();
+          collected(function () {
+            check('room after the makers', room);
+            console.log('WEBGL DONE');
+          });
+        });
+      });
+    });
+  });
+});
+</script>
+</body></html>

@@ -99,6 +99,7 @@ struct css_style;
 struct html_parser;
 struct js_prepared;
 struct text_system;
+struct webaudio_tap;
 
 /* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed, or (fonts_list only) already in before its current identifier was assigned. */
 enum bind_fonts_state {
@@ -118,9 +119,23 @@ struct bind_font_place {
 	int state;
 };
 
+/*
+ * The file of a face a script made from bytes (bind_host.fonts_declare): the bytes, the caller's, and the number of the
+ * face's first declaration for the document, whose file this one may share (0: this is the first).
+ */
+struct bind_font_file {
+	const unsigned char *bytes;
+	size_t length;
+	uint32_t first;
+};
+
 /* What element_bitmap says of a picture besides its pixels. */
 #define BIND_PICTURE_BROKEN	0x1U
 #define BIND_PICTURE_TAINTED	0x2U
+/* What bind_canvas_upload_picture adds: a picture larger than an upload takes, or than there is memory for. */
+#define BIND_PICTURE_TOO_LARGE	0x4U
+/* Or a picture that has no size of its own and whose element gives it none. */
+#define BIND_PICTURE_SIZELESS	0x8U
 
 /*
  * Where a node is on the laid out page, for the geometry scripts ask for
@@ -204,14 +219,19 @@ struct bind_box {
 	double padding_right;
 	double padding_bottom;
 	double padding_left;
-	/* scroll-margin and scroll-padding (top, right, bottom, left), and scroll-snap-align (block, inline: CSS_SNAP_ALIGN_*). */
+	/* scroll-margin and scroll-padding (top, right, bottom, left). */
 	double scroll_margin[4];
 	double scroll_padding[4];
-	unsigned char snap_align[2];
+	/* Whether scroll-behavior is smooth: a scroll that names no behavior moves by itself. */
+	unsigned char scroll_smooth;
+	/* Whether it is a table: its client area is the whole of its box, which holds its borders and captions. */
+	unsigned char table;
 	/* Whether the margins and paddings resolve to the style's values: the box is a row a control draws for an element of no box of its own. */
 	int spacing_styled;
 	/* Successful layout proved this node generates no box; zero also covers unavailable geometry. */
 	int no_generated_box;
+	/* Whether the box is in content that is skipped (content-visibility, a closed details): it was measured in a layout with that content made. */
+	int skipped;
 	/* A box out of the flow's used insets (top, right, bottom, left) from its containing block, when inset_known. */
 	int inset_known;
 	double inset[4];
@@ -305,6 +325,9 @@ struct bind_media {
 	int height;
 	uint64_t decoded;		/* pictures decoded and dropped (getVideoPlaybackQuality) */
 	uint64_t dropped;
+	uint64_t presented;		/* the latest picture told to requestVideoFrameCallback: its number since the load, */
+	double picture_time;		/* its time in the media (seconds) */
+	double picture_seen;		/* and when the page saw it (ms, the window's clock) */
 };
 
 /* A media element's network state (HTMLMediaElement.networkState). */
@@ -342,17 +365,38 @@ struct bind_media {
 #define BIND_MEDIA_VOLUME	7	/* value: 0 to 1 */
 #define BIND_MEDIA_MUTED	8	/* value: 1 or 0 */
 #define BIND_MEDIA_PRESERVES_PITCH	9	/* value: 1 or 0 */
+#define BIND_MEDIA_CUE_AT	10	/* value: the next time (seconds) a text track cue starts or ends, NaN for none */
+#define BIND_MEDIA_FRAMES	11	/* value: 1 a script waits to be told of the video's new pictures, 0 none */
 
 /* Which time ranges of a media element bind_host.media_ranges gives. */
 #define BIND_MEDIA_BUFFERED	0
 #define BIND_MEDIA_SEEKABLE	1
 #define BIND_MEDIA_PLAYED	2
 
+/*
+ * One cue a video shows (bind_host.media_captions): its words, where VTTCue's
+ * members put it (line and position may be auto), its size (percent) and its
+ * alignment (0 center, 1 left, 2 right).
+ */
+struct bind_caption {
+	const uint16_t *units;
+	size_t length;
+	double line;
+	int line_auto;
+	int snap;
+	double position;
+	int position_auto;
+	double size;
+	int align;
+};
+
 /* What bind_media_notify tells a media element's script side (text, and the answer). */
 #define BIND_MEDIA_NOTIFY_EVENT		1	/* text: the type of an event queued at the element */
 #define BIND_MEDIA_NOTIFY_SETTLE	2	/* text: NULL resolves the pending play promises, else the DOMException's name rejects them */
 #define BIND_MEDIA_NOTIFY_SELECT	3	/* text: the URL chosen (NULL: the srcObject); *answer 0 no MediaSource, 1 attached, 2 not taken */
 #define BIND_MEDIA_NOTIFY_DETACH	4	/* text: NULL; the MediaSource attached to the element is closed */
+#define BIND_MEDIA_NOTIFY_CUES		5	/* text: NULL; the media reached the time of BIND_MEDIA_CUE_AT */
+#define BIND_MEDIA_NOTIFY_ADDED		6	/* text: NULL; an element with a <track> child has media now */
 
 /*
  * What an append is given and reports (bind_mse_calls.append).
@@ -383,8 +427,8 @@ struct bind_mse_calls {
 	int (*end)(void *context, uint32_t source, int error);	/* 0, 1 network, 2 decode; -1: an ended stream goes on (the script opened it again) */
 	int (*erase)(void *context, uint32_t source, uint32_t buffer, double start, double end);
 	/* erase: remove() (the coded frame removal; start >= 0, end > start); an ended stream goes on; 0, EINVAL */
-	int (*reset)(void *context, uint32_t source, uint32_t buffer, int change_type);
-	/* reset: abort() (0) or changeType() (1, which also takes an ended stream on): the parser's reset; 0, EINVAL */
+	int (*reset)(void *context, uint32_t source, uint32_t buffer, int change_type, unsigned kinds);
+	/* reset: abort() (0) or changeType() (1, which also takes an ended stream on, with the new type's kinds; kinds is 0 with 0): the parser's reset; 0, EINVAL, ENOMEM */
 	int (*live)(void *context, uint32_t source, int set, double start, double end);
 	/* live: setLiveSeekableRange (set 1, 0 <= start <= end) or clearLiveSeekableRange (set 0); 0, EINVAL */
 };
@@ -500,6 +544,8 @@ struct bind_request {
 	const char *blob_type;
 	/* Whether it is for a dedicated worker's script: no connect-src is asked, and Sec-Fetch-Dest says so. */
 	int worker;
+	/* Whether it is for a <track>'s file: no connect-src is asked (the media-src was), and Sec-Fetch-Dest says so. */
+	int track;
 };
 
 /*
@@ -596,6 +642,8 @@ struct bind_tape_item {
 	unsigned char *bytes;
 	struct img_bitmap *bitmap;
 	int origin_clean;
+	/* An ImageBitmap made with premultiplyAlpha 'none' (struct bind_image_bitmap's straight). */
+	int straight;
 	uint64_t width;
 	uint64_t height;
 };
@@ -896,6 +944,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_WINDOW	6
 /* Or the focus() a label's click of the mouse gives its control, which counts as a press of the mouse and shows no ring. */
 #define BIND_FOCUS_MOUSE	7
+/* Or the element a fragment navigation just reached: it takes the focus when it can, else the focus goes and Tab starts from it. */
+#define BIND_FOCUS_FRAGMENT	8
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -1047,8 +1097,17 @@ struct bind_host {
 	 * no such states).
 	 */
 	void (*user_states_settle)(void *context);
+	/* Whether a PDF is shown in a viewer here, as navigator.pdfViewerEnabled says (context is the page's; NULL: it is not). */
+	int (*pdf_viewer)(void *context);
 	/* Whether the program opens new windows for the page's requests (context is the page's; NULL: it does not). */
 	int (*window_opener)(void *context);
+	/*
+	 * A link with the download attribute that may be saved, from window's document: url (resolved) and name (the
+	 * attribute, "" for none).  Returns 0 when it was taken, ENOTSUP when the page saves no files (NULL: it does not).
+	 */
+	int (*download)(void *context, struct bind_window *window, const char *url, const char *name);
+	/* Whether the page saves files at all (context is the page's; NULL: it does not). */
+	int (*saves_files)(void *context);
 	/* Whether the program can make its window fullscreen for the page's requests (context is the page's; NULL: it cannot). */
 	int (*program_fullscreen)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
@@ -1098,14 +1157,13 @@ struct bind_host {
 	int (*pseudo_box)(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 	/* Paints the document an <iframe> shows now and keeps it, to show while the frame holds its painting. */
 	int (*frame_capture)(void *context, struct dom_element *element);
-	/* A frame's document's view transition: view_transition's steps, and the milliseconds the animations of its shown tree run in all, for the <iframe> element holding it. */
+	/* A frame's document's view transition: view_transition's steps, for the <iframe> element holding it. */
 	int (*frame_view_transition)(void *context, struct dom_element *element, int step);
 	/*
 	 * An iframe element is leaving its document (before it is unlinked): the page forgets what it kept for it.  It
 	 * allocates no cell, collects nothing, runs no script and does not change the tree.
 	 */
 	void (*frame_removed)(void *context, struct dom_element *element);
-	double (*frame_view_transition_duration)(void *context, struct dom_element *element);
 	/*
 	 * An object URL of a window that names a Blob is about to be revoked: the page starts the loads of its frames
 	 * that point to it now, so that they read it as they were pointed to it.  It runs no script of the page.
@@ -1165,6 +1223,8 @@ struct bind_host {
 	int (*scroll_rest)(void *context, struct dom_node *target);
 	/* Takes a script's scroll of an element to a place (the element's pixels): a smooth one moves there by itself and returns 1; otherwise one under way stops and 0 leaves the scroll to be made at once (may be NULL). */
 	int (*scroll_script)(void *context, struct dom_element *scroller, double x, double y, int smooth);
+	/* Takes a script's smooth scroll of the page's document to a place (CSS pixels): returns 1 when it moves there by itself, 0 when scroll_to is to put it there at once (may be NULL). */
+	int (*scroll_smooth)(void *context, double x, double y);
 	/* Brings the scroll that moves by itself to where it is at the time now; returns whether it goes on (may be NULL). */
 	int (*scroll_motion)(void *context, double now);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
@@ -1179,8 +1239,20 @@ struct bind_host {
 	void (*node_removed)(void *context, struct dom_node *node);
 	int (*style_changed)(void *context, struct dom_element *element, int prior_removed);
 	int (*link_changed)(void *context, struct dom_element *element);
+	/*
+	 * Whether the document's rendering is held back (no animation frame runs while it is; NULL: never), and what is
+	 * told after an attribute that may change that was changed (NULL: nothing).  A frame's window has neither.
+	 */
+	int (*render_blocked)(void *context);
+	void (*blocking_changed)(void *context, struct dom_element *element);
 	int (*links_before_meta)(void *context, struct dom_document *document, struct dom_element *meta);
+	/*
+	 * What the host does after a checkpoint.  The pieces of work it begins may get covers (vm/gc.h), so cells nothing has are
+	 * freed in it: a function that calls a script puts each cell it uses afterwards in a root or a pin itself.
+	 */
 	int (*checkpoint)(void *context);
+	/* Wakes the page's thread from any thread; called with locks held, it only wakes (NULL: the page is only looked at in its rounds). */
+	void (*thread_wake)(void *context);
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
 	int (*request)(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 	void (*request_cancel)(void *context, void *handle);
@@ -1227,6 +1299,11 @@ struct bind_host {
 	 * keeps when a width changed since they were computed (returns 1 then; may be NULL).  Called on the style thread.
 	 */
 	int (*zero_refresh)(void *context, struct css_engine *engine, struct dom_document *document);
+	/*
+	 * Gives one font unit (measure, CSS_FONT_MEASURE_*) of a media query in CSS pixels, by the initial font; negative where
+	 * no font tells it (may be NULL).
+	 */
+	float (*media_font_unit)(void *context, int measure);
 	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
@@ -1246,8 +1323,11 @@ struct bind_host {
 	 * has the hooks that run inline scripts and load images); NULL: it runs inline scripts only.
 	 */
 	int (*document_stream_start)(void *context, struct bind_window *window, struct html_parser *parser);
-	/* Runs what follows the end of a script-created parser's input (DOMContentLoaded, the window's load); NULL: none. */
-	int (*document_stream_end)(void *context);
+	/*
+	 * Runs what follows the end of a script-created parser's input (DOMContentLoaded, the window's load); NULL: none.
+	 * cover is the close's (vm/gc.h), for the events, or none where no close gave one.
+	 */
+	int (*document_stream_end)(struct vm_cover cover, void *context);
 	/* Aborts the parse of the window's document that the host runs: 1 when one was running and is aborted, 0 when none was; NULL: none. */
 	int (*stop_parser)(void *context, struct bind_window *window);
 	/*
@@ -1255,6 +1335,11 @@ struct bind_host {
 	 * *dropped is set when the document is parsed and its load has not come, which now never does.  0 or ENOMEM; NULL: none.
 	 */
 	int (*stop_loads)(void *context, struct bind_window *window, int *dropped);
+	/*
+	 * Fires beforeunload at the documents a frame's window would leave (its own and its frames'), for a navigation a
+	 * script of the window makes, while that script runs.  0 or ENOMEM; NULL: none.
+	 */
+	int (*before_unload)(void *context, struct bind_window *window);
 	/* Queues a javascript: URL task on an iframe whose src attribute was set without srcdoc (old_value is the prior src, or NULL); NULL: none. */
 	int (*frame_script)(void *context, struct dom_element *element, struct vm_string *old_value);
 	/* Replaces an iframe window's document with the HTML string a javascript: URL returned; NULL: none. */
@@ -1265,6 +1350,10 @@ struct bind_host {
 	int (*media_ranges)(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
 	/* Writes a media element's text: which 0 its currentSrc, 1 its error's message. */
 	int (*media_text)(void *context, struct dom_element *element, int which, struct wb_buffer *text);
+	/* Takes the cues a video shows now in place of those it showed before (may be NULL). */
+	int (*media_captions)(void *context, struct dom_element *element, const struct bind_caption *captions, size_t count);
+	/* The element's sound goes to the tap from now on; 0, EBUSY or ENOMEM (may be NULL). */
+	int (*media_tap)(void *context, struct dom_element *element, struct webaudio_tap *tap);
 	/* The MediaSource stores (NULL: no Media Source Extensions; a MediaSource then never attaches). */
 	const struct bind_mse_calls *mse;
 	/* An <img>'s state (BIND_IMAGE_*); restart loads its source again, a load or error event to follow. */
@@ -1283,6 +1372,11 @@ struct bind_host {
 	 * BIND_PICTURE_TAINTED when the picture is of another origin (drawing it makes the canvas's pixels unreadable).  May be NULL.
 	 */
 	const struct img_bitmap *(*element_bitmap)(void *context, struct dom_element *element, unsigned *flags);
+	/*
+	 * Draws an <img>'s vector picture at exactly a size in pixels into a new bitmap that the caller releases.
+	 * Returns 0, ENOTSUP when the element's picture is no vector one, or another errno value.  May be NULL.
+	 */
+	int (*element_vector_draw)(void *context, struct dom_element *element, int width, int height, struct img_bitmap *drawn);
 	/* The fonts a canvas's text is measured with (may be NULL: none). */
 	struct text_system *(*text_system)(void *context);
 	/* The style of a view transition pseudo-element of the root (CSS_PSEUDO_ELEMENT_VT_*; name NULL for any) for getComputedStyle; ENOENT for an element that has none. */
@@ -1291,12 +1385,6 @@ struct bind_host {
 	void (*view_transition_active)(void *context, int active, struct vm_string **types, size_t count);
 	/* A view transition's step: 1 captures the old state, 2 makes the new one and shows the tree, 0 ends it; returns whether it could be made. */
 	int (*view_transition)(void *context, int step);
-	/* The milliseconds the shown transition's animations run in all, as the last layout tells them; -1 when it does not tell them yet. */
-	double (*view_transition_duration)(void *context);
-	/* What a script's animation of a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) of a name gives now, as declarations (empty: nothing). */
-	/* Sets how long the shown transition's animations have run. */
-	void (*view_transition_time)(void *context, double milliseconds);
-	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 	/*
 	 * Notes the change of the elements with a running transition (the next frame computes their styles again); gives how many still
 	 * run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns; -1: all of
@@ -1322,10 +1410,10 @@ struct bind_host {
 	int (*css_transition_endpoints)(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 	/*
 	 * Sets an element's animation a script gave it (Element.animate) of a number: its keyframes (the text of an @keyframes rule's
-	 * block), its timing (no name, no timing function), the easing of its whole iteration, and the time it is at (seconds), which runs
-	 * (state 1) or is held (2); state 0 ends it.  0 or ENOMEM (may be NULL).
+	 * block), its timing (no name, no timing function), the easing of its whole iteration, the time it is at (seconds) and the playback
+	 * rate that time runs at (negative backwards), which runs (state 1) or is held (2); state 0 ends it.  0 or ENOMEM (may be NULL).
 	 */
-	int (*script_animation)(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
+	int (*script_animation)(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
 	/*
 	 * The last change the page's styles saw of a property the prelude moves (by its CSS name) of an element: 1 with a number that tells
 	 * it, the seconds its transition has run by the page's clock (0 until its first frame) and the value before it (units the page keeps
@@ -1336,8 +1424,12 @@ struct bind_host {
 	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
 	/* Writes a wrap=hard textarea's value with line feeds inserted at its visual soft wraps; sets *wrapped to 1 when a box was laid out. */
 	int (*textarea_wrapped_value)(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
-	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
-	int (*view_transition_names)(void *context, struct wb_units *units);
+	/*
+	 * Appends the text of a view transition's pseudo-element by the number the motions keep it by (CSS_PSEUDO_NAMED), in an element's
+	 * document: "::view-transition-group(name)".  ENOENT when no transition of it has the number.
+	 */
+	int (*view_transition_pseudo_name)(void *context, const struct dom_element *element, int pseudo, struct wb_units *units);
+	/* What a script's animation of a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) of a name gives now, as declarations (empty: nothing). */
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
 	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */
 	int (*fonts_load)(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
@@ -1346,9 +1438,9 @@ struct bind_host {
 	 * again (quiet: no page text names it).  0, EINVAL when the text names no face to fetch, or ENOMEM.  fonts_drop
 	 * takes that face away again, and fonts_state tells where it is (enum bind_fonts_state).
 	 * fonts_state of number 0 tells whether any face of the document is on its way (coming), or else a sheet of it that
-	 * may name one (unasked), or neither (in).
+	 * may name one (unasked), or neither (in).  file (NULL: none) is the file of a face made from bytes, in place of its src.
 	 */
-	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, const struct bind_font_file *file, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id, int start);
 	/* Lists the active sheet faces of a document in cascade order (struct bind_font_place). */
@@ -1371,7 +1463,8 @@ struct bind_host {
 	 * shows), what a label's click of the mouse does (BIND_FOCUS_MOUSE) or its blur() (BIND_FOCUS_BLUR: the focus
 	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
 	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
-	 * document as its window's focus() does (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be
+	 * document as its window's focus() does (BIND_FOCUS_WINDOW), or to where a fragment navigation went
+	 * (BIND_FOCUS_FRAGMENT).  Nothing happens for an element that cannot be
 	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
@@ -1647,6 +1740,21 @@ int bind_origin_owns_response(const struct bind_origin *origin, const char *url,
 const struct bind_origin *bind_window_origin(const struct bind_window *window);
 /* Gives a window's document its origin (before its first script runs). */
 void bind_window_set_origin(struct bind_window *window, const struct bind_origin *origin);
+
+/* How a document with a fragment directive was loaded (text-target.c). */
+struct bind_text_arrival {
+	const char *directive;		/* NULL: none */
+	const char *initiator;		/* the origin of the document that started it, NULL for the program */
+	int user;			/* a user's activation, or the program, stands behind it */
+	int program;			/* the program's own (its address field, a bookmark) */
+	int history;			/* a traversal or a reload */
+	int alone;			/* no other window can reach this one */
+	int scrollable_type;		/* text/html or text/plain */
+};
+/* Gives the window the directive its document was loaded with, before any script of it runs.  Returns 0 or ENOMEM. */
+int bind_window_set_text_arrival(struct bind_window *window, const struct bind_text_arrival *arrival);
+/* Tells whether that directive may scroll the document to what it names. */
+int bind_text_target_allowed(const struct bind_window *window, const struct bind_text_arrival *arrival);
 /* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
 unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
 
@@ -1672,7 +1780,11 @@ enum bind_csp_kind {
 	/* The making of a Trusted Types policy: the text is its name. */
 	BIND_CSP_TRUSTED_POLICY,
 	/* A string given to a sink that takes a trusted value: the text is the string. */
-	BIND_CSP_TRUSTED_SINK
+	BIND_CSP_TRUSTED_SINK,
+	/* The script of a worker the window makes. */
+	BIND_CSP_WORKER,
+	/* A WebAssembly module compiled from bytes. */
+	BIND_CSP_WASM
 };
 
 /*
@@ -1782,7 +1894,7 @@ struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle), 2 for a scroller that snaps, which comes to rest then (bind_host.scroll_rest), 3 for a step of a scroll that moves by itself (its last step, not 3, brings the scrollend). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
-/* An element's scroll that moves by itself starts: a rendering update takes its steps, and its last one brings the scrollend. */
+/* A scroll of an element or of a document that moves by itself starts: a rendering update takes its steps, and its last one brings the scrollend. */
 void bind_scroll_motion_begin(struct dom_node *target);
 /* The page moved a document's or an element's scroll itself (to keep what it shows in place or within its range): as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
 int bind_note_scroll_kept(struct dom_node *target);
@@ -1804,6 +1916,10 @@ int bind_intersection_frame_note(struct bind_window *window, unsigned which);
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 /* Brings the caret (the focus end of the window's selection) into view, moving to the nearest edge; nothing selected moves nothing. */
 void bind_scroll_caret_into_view(struct bind_window *window);
+/* Brings a place in a document's text into view as focus() does an element: centered where it is out of view, to the nearer edge where it is partly in it. */
+void bind_scroll_place_into_view(struct bind_window *window, struct dom_node *node, uint32_t offset);
+/* Makes the window's selection run from one point to another. */
+int bind_selection_span(struct bind_window *window, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 /* Tells the window, and the frames nested in its document, whether the program's window is fullscreen (timer.c). */
 void bind_window_set_window_fullscreen(struct bind_window *window, int fullscreen);
@@ -1830,6 +1946,15 @@ int bind_window_set_hidden(struct bind_window *window, int hidden);
 int bind_window_set_background(struct bind_window *window, int background);
 /* The same for a window made while its view is not seen: its document is born hidden, and no event fires. */
 void bind_window_start_background(struct bind_window *window);
+/* pagereveal: the view holds it until it shows the page; show releases it; arm makes it due again after the back/forward cache. */
+void bind_window_reveal_hold(struct bind_window *window);
+void bind_window_reveal_show(struct bind_window *window);
+void bind_window_reveal_arm(struct bind_window *window);
+/* Nonzero broken: a shown view transition cannot go on and is skipped once the next rendering update is done; 0: it has ended (timer.c). */
+void bind_window_view_transition_break(struct bind_window *window, int broken);
+/* Fires pageswap at a window about to be left for next's document (session.c). */
+int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared);
+int bind_fire_frame_page_swap(struct bind_window *window, const char *url, int shared);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);
 /* Fires pageshow (show) or pagehide, persisted as asked, at the documents of the frames below the window's document whose page is not showing or is (each before its own frames'). */
@@ -1853,6 +1978,12 @@ void bind_window_leave_script(struct bind_window *window, struct bind_script_sco
  * throws is reported and taken as 0.
  */
 int bind_media_notify(struct bind_window *window, struct dom_element *element, int what, const char *text, int *answer);
+/*
+ * A video a script waits on (BIND_MEDIA_FRAMES) has a new picture: the next
+ * rendering update calls the video frame callbacks.  Writes into *seen the
+ * window's time (ms) the picture was seen at.  Returns 0, or ENOMEM.
+ */
+int bind_video_frame_seen(struct bind_window *window, double *seen);
 /*
  * Appends the bytes of the Blob an object URL (blob:...) names to *out: the
  * window's own table is asked first, then those of the in-process frames of
@@ -1910,6 +2041,8 @@ struct bind_post {
 };
 struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
+/* Tells whether a top-level window's script called window.stop() since this was last asked (1, once), else 0: the program gives up the load it started. */
+int bind_take_stop(struct bind_window *window);
 /* The *replace it gives, instead of 1, for a replacement that asks the server again (a reload, or a declarative refresh of the location itself). */
 #define BIND_NAVIGATION_REVALIDATE	2
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
@@ -1941,7 +2074,8 @@ void bind_window_set_response_status(struct bind_window *window, int status);
  * its permission to open local files is judged from (base; about:blank for none), that document's origin (as the program's storage names it),
  * the method ("POST" with a body and its content type, else NULL), the sandboxing flags the window is born in, whether
  * it has no opener, the referrer policy (a NET_REFERRER_*) the request was made under, whether window.open()'s features
- * ask for a popup window, and the size of its page they ask for in CSS pixels (0 for none).
+ * ask for a popup window, the size of its page they ask for in CSS pixels (0 for none), and whether the person asked
+ * for it in a window behind the page.
  */
 struct bind_open_request {
 	char *url;
@@ -1959,6 +2093,7 @@ struct bind_open_request {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 };
 int bind_take_open(struct bind_window *window, struct bind_open_request *request);
 /*
@@ -1987,6 +2122,7 @@ int bind_open_request_fill(struct bind_window *requester, struct bind_open_reque
 /* Sets (on) or clears whether the window is running the listeners of its beforeunload event, in which it may open no windows. */
 void bind_window_dismissal(struct bind_window *window, int on);
 int bind_navigation_pending(const struct bind_window *window);
+int bind_submission_planned(const struct bind_window *window);
 /*
  * A top-level window's session history, whose other documents the program keeps.  The program gives the number of
  * entries before and after the window's document (set), reads the document's own entries (own), takes whether the
@@ -2010,6 +2146,14 @@ struct bind_history_copy;
 void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
 uint32_t bind_window_history_own(const struct bind_window *window);
 uint32_t bind_window_history_at(const struct bind_window *window);
+/* A user's press or key reached a window's document (or a frame in it): the program's Back and Forward stop at each of its entries. */
+void bind_window_history_touch(struct bind_window *window);
+/* Whether one did. */
+int bind_window_history_touched(const struct bind_window *window);
+/* Whether a key's press is such a touch: not Escape, not a modifier alone, not with Alt or Meta, not the keys of Back and Forward. */
+int bind_key_touches_history(const char *key, unsigned modifiers);
+/* Whether a mouse button's press is one (a DOM button number): every button but Back and Forward. */
+int bind_button_touches_history(int button);
 int bind_take_history_pushed(struct bind_window *window);
 int bind_take_history_go(struct bind_window *window);
 int bind_window_history_land(struct bind_window *window, uint32_t entry);
@@ -2048,7 +2192,10 @@ int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *
  */
 int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
+/* Writes one property of an element's inline style (window: its document's), as its style.setProperty(name, value) does, with no script run. */
+int bind_element_style_put(struct bind_window *window, struct dom_element *element, const char *name, const char *value);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
+int bind_script_checkpoint(struct vm_cover cover, struct bind_window *window, struct dom_element *script, int *present);
 int bind_microtasks_covered(struct vm_cover cover, struct bind_window *window);
 /* Judges the text a script element is about to run, when it is not the text that was judged or parsed: puts the text to run in text, or clears *allowed.  Script may run; the caller has rooted the element. */
 int bind_trusted_script_text(struct bind_window *window, struct dom_element *script, struct wb_units *text, int *allowed);
@@ -2393,6 +2540,9 @@ int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, c
 int bind_fire_mouse_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_fire_mouse_event_ex_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
+/* How a link is followed (bind_click_follow): by the user, and in a window behind the page. */
+#define BIND_CLICK_USER		1
+#define BIND_CLICK_APART	2
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
 int bind_click_activate(struct bind_window *window, struct dom_element *element, const struct bind_mouse *mouse, int *handled);
 int bind_click_made_summary(struct bind_window *window, struct dom_element *details);
@@ -2484,5 +2634,16 @@ int bind_performance_loaded(struct bind_window *window);
 int bind_performance_visibility(struct bind_window *window, int hidden);
 /* Records first-paint and first-contentful-paint for the window's document and tells observers of paint entries.  Returns 0 or an errno value. */
 int bind_performance_paint(struct bind_window *window, double time);
+
+/*
+ * Web Audio (web-audio.c).  bind_web_audio_process tells the scripts of a page what its audio contexts came to since
+ * the last call; bind_web_audio_busy tells whether a context of the page computes something a script waits for,
+ * bind_web_audio_sounding whether one is heard, and bind_web_audio_leave ends every context of a page that goes,
+ * without a wait.  host is the page's (bind_host.context).
+ */
+void bind_web_audio_process(void *host);
+int bind_web_audio_busy(void *host);
+int bind_web_audio_sounding(void *host);
+void bind_web_audio_leave(void *host);
 
 #endif

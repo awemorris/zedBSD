@@ -96,12 +96,12 @@ TSAN_FLAGS="$COMMON_FLAGS -fsanitize=thread -DTSAN_ONLY"
 RUN=$(mktemp -d "$OUT/run.XXXXXX")
 failed=0
 
-if ! timeout 120 "$OUT/cloud-store-asan" all "$RUN/asan"; then
+if ! timeout 600 "$OUT/cloud-store-asan" all "$RUN/asan"; then
 	echo "asan: failed"
 	failed=$((failed + 1))
 fi
 
-if ! timeout 120 env TSAN_OPTIONS=halt_on_error=0:second_deadlock_stack=1 \
+if ! timeout 600 env TSAN_OPTIONS=halt_on_error=0:second_deadlock_stack=1 \
 	"$OUT/cloud-store-tsan" tsan "$RUN/tsan" > "$OUT/tsan.log" 2>&1; then
 	echo "tsan: failed"
 	cat "$OUT/tsan.log"

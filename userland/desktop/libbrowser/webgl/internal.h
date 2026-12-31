@@ -1,0 +1,632 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the files of WebGL's layer share with each other (and with its C
+ * test): the session, the context and the calls that reach the GL state.
+ */
+
+#ifndef KEILAND_BROWSER_WEBGL_INTERNAL_H
+#define KEILAND_BROWSER_WEBGL_INTERNAL_H
+
+#define GL_GLEXT_PROTOTYPES	1
+
+#include "webgl/webgl.h"
+
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
+
+#include <pthread.h>
+
+/*
+ * One origin's drawing for one agent.  It lives while it is held (opens not
+ * yet closed) or a context of it does.  A lost session stays for its
+ * contexts; once nothing holds it, a new open makes another.
+ */
+struct webgl_session {
+	/* The display of this session alone (its key is its place in the table plus one), the config and a 1x1 pbuffer to record into. */
+	EGLDisplay display;
+	EGLConfig config;
+	EGLSurface surface;
+
+	/* The maker of the images, the origin's own copy and the agent whose threads draw, one at a time (only compared, never read). */
+	struct gpu_share *share;
+	char *origin;
+	const void *agent;
+
+	/* Its place in the table, the opens not yet closed and the contexts alive. */
+	unsigned slot;
+	unsigned holds;
+	unsigned contexts;
+
+	/* Whether the config offers OpenGL ES 3, and whether a fatal error took the device. */
+	int three;
+	int lost;
+};
+
+/*
+ * The drawing buffer of a context: the picture the page draws, which the
+ * presented image is copied from.  A name of 0 is an object it has none of.
+ */
+struct webgl_drawbuffer {
+	/* The size it really has. */
+	uint32_t width;
+	uint32_t height;
+
+	/* The framebuffer object the page draws into, and the texture that holds the picture. */
+	GLuint framebuffer;
+	GLuint texture;
+
+	/* The depth and stencil renderbuffer, when the page asked for either. */
+	GLuint depth_stencil;
+
+	/* With antialiasing: the page's framebuffer draws into this renderbuffer and is resolved into the texture's framebuffer. */
+	GLuint color_samples;
+	GLuint resolve;
+};
+
+/* The most texture units and vertex attributes a page is told of. */
+#define WEBGL_UNITS		16
+
+/*
+ * What a page has bound, all NULL until the calls that bind are made.  Each
+ * binding holds its object.
+ */
+struct webgl_bindings {
+	struct webgl_object *array_buffer;
+	struct webgl_object *program;
+	struct webgl_object *framebuffer;
+	struct webgl_object *renderbuffer;
+	struct webgl_object *texture_2d[WEBGL_UNITS];
+	struct webgl_object *texture_cube[WEBGL_UNITS];
+};
+
+/*
+ * The limits of the device, asked of OpenGL ES once when the context is made
+ * and answered from here afterwards.
+ */
+struct webgl_limits {
+	GLint texture_size;
+	GLint cube_map_size;
+	GLint renderbuffer_size;
+	GLint viewport[2];
+	GLint vertex_attributes;
+	GLint vertex_uniform_vectors;
+	GLint fragment_uniform_vectors;
+	GLint varying_vectors;
+	GLint texture_units;
+	GLint combined_units;
+	GLint vertex_units;
+	GLint subpixel_bits;
+	GLfloat line_width_range[2];
+	GLfloat point_size_range[2];
+
+	/* The largest index a draw of an indexed buffer may name. */
+	uint32_t largest_index;
+};
+
+/* The GL name of an object that went, to be deleted when its context is next used. */
+struct webgl_dead {
+	enum webgl_kind kind;
+	GLuint name;
+};
+
+/* The most levels a texture has (a side of 16384), and the faces. */
+#define WEBGL_LEVELS	15
+#define WEBGL_FACES	6
+
+/* What one level of a texture's face is, as the last call that made it left it; none while defined is 0. */
+struct webgl_texture_level {
+	int defined;
+	GLsizei width;
+	GLsizei height;
+	GLenum format;
+	GLenum type;
+};
+
+/*
+ * A texture.  The layer keeps the table of its levels, which WebGL's checks
+ * read, and the sampling the page set, so that neither is asked of OpenGL ES.
+ */
+struct webgl_texture {
+	struct webgl_object object;
+	GLenum target;		/* 0 until it is first bound */
+	GLint min_filter;
+	GLint mag_filter;
+	GLint wrap_s;
+	GLint wrap_t;
+	uint64_t bytes;		/* of all the levels, as OpenGL ES keeps them */
+	unsigned attached;	/* the places of framebuffers it is in; a deleted one keeps its name while any is */
+	struct webgl_texture_level levels[WEBGL_FACES][WEBGL_LEVELS];	/* face 0 alone for a 2D one */
+
+	/* Whether every level of the mipmap chain is there, as a draw last found it; not known after a level changes. */
+	int chain_known;
+	int chain_whole;
+};
+
+/* The four places of a framebuffer. */
+enum webgl_place {
+	WEBGL_PLACE_COLOR,
+	WEBGL_PLACE_DEPTH,
+	WEBGL_PLACE_STENCIL,
+	WEBGL_PLACE_DEPTH_STENCIL,
+	WEBGL_PLACES
+};
+
+/* What is attached to one place: object (held) is NULL, a texture or a renderbuffer; face is the texture's target. */
+struct webgl_attachment {
+	struct webgl_object *object;
+	GLenum face;
+	GLint level;
+};
+
+/*
+ * A framebuffer of the page's.  The layer keeps what is in each place, which
+ * decides whether it is complete, and gives OpenGL ES the same.
+ */
+struct webgl_framebuffer {
+	struct webgl_object object;
+	int bound_once;
+	struct webgl_attachment places[WEBGL_PLACES];
+};
+
+/*
+ * A renderbuffer.  format is the one the page asked for, 0 while it has no
+ * storage; its storage is cleared when made.
+ */
+struct webgl_renderbuffer {
+	struct webgl_object object;
+	int bound_once;
+	GLenum format;
+	GLsizei width;
+	GLsizei height;
+	uint64_t bytes;		/* as OpenGL ES keeps them */
+	unsigned attached;	/* the places of framebuffers it is in; a deleted one keeps its name while any is */
+};
+
+/* The order of the sizes of the parts of a format: webgl_format_bits. */
+#define WEBGL_BITS		6
+
+/* What a buffer may be bound to; its first binding settles it for good. */
+enum webgl_buffer_type {
+	WEBGL_BUFFER_UNDECIDED = 0,
+	WEBGL_BUFFER_INDICES,
+	WEBGL_BUFFER_OTHER
+};
+
+/*
+ * A buffer.  copy is the layer's own copy of the bytes of a buffer of
+ * indices (NULL for others and for no bytes), which a draw reads to know the
+ * vertices it reaches; it always equals what OpenGL ES was given.
+ */
+struct webgl_buffer {
+	struct webgl_object object;
+	enum webgl_buffer_type type;
+	uint64_t size;
+	GLenum usage;
+	unsigned char *copy;
+};
+
+/* One vertex attribute's array.  buffer holds its object. */
+struct webgl_vertex_attribute {
+	struct webgl_object *buffer;
+	int enabled;
+	GLint size;
+	GLenum type;
+	GLboolean normalized;
+
+	/* The stride and the offset as the page gave them, and the divisor. */
+	GLsizei stride;
+	uint64_t offset;
+	GLuint divisor;
+
+	/* The bytes of one element, those from one to the next, and what the shader sees it as (GL_FLOAT, GL_INT or GL_UNSIGNED_INT). */
+	uint32_t bytes;
+	uint32_t step;
+	GLenum base;
+};
+
+/* What a vertex array object has: the buffer of the indices and the attributes. */
+struct webgl_vertex_array {
+	struct webgl_object *element_buffer;
+	struct webgl_vertex_attribute attributes[WEBGL_UNITS];
+};
+
+/*
+ * What the page set of OpenGL ES's state, kept so that the layer's own
+ * drawing can be undone without asking OpenGL ES.  The two places of a pair
+ * are front and back for stencils, color and alpha for blending.
+ */
+struct webgl_state {
+	/* The capabilities. */
+	int blend;
+	int cull_face;
+	int depth_test;
+	int dither;
+	int polygon_offset_fill;
+	int sample_alpha_to_coverage;
+	int sample_coverage;
+	int scissor_test;
+	int stencil_test;
+	int rasterizer_discard;
+
+	/* The rectangles. */
+	GLint viewport[4];
+	GLint scissor[4];
+
+	/* The values a clear writes. */
+	GLfloat clear_color[4];
+	GLfloat clear_depth;
+	GLint clear_stencil;
+
+	/* What may be written. */
+	GLboolean color_mask[4];
+	GLboolean depth_mask;
+	GLuint stencil_mask[2];
+
+	/* Blending. */
+	GLenum blend_source[2];
+	GLenum blend_destination[2];
+	GLenum blend_equation[2];
+	GLfloat blend_color[4];
+
+	/* The depth test. */
+	GLenum depth_function;
+	GLfloat depth_near;
+	GLfloat depth_far;
+
+	/* The stencil test. */
+	GLenum stencil_function[2];
+	GLint stencil_reference[2];
+	GLuint stencil_value_mask[2];
+	GLenum stencil_fail[2];
+	GLenum stencil_depth_fail[2];
+	GLenum stencil_pass[2];
+
+	/* The rasterizer. */
+	GLenum cull_mode;
+	GLenum front_face;
+	GLfloat line_width;
+	GLfloat polygon_offset_factor;
+	GLfloat polygon_offset_units;
+	GLfloat sample_coverage_value;
+	GLboolean sample_coverage_invert;
+
+	/* The texture unit that bindings go to. */
+	GLenum active_texture;
+
+	/* The hints. */
+	GLenum generate_mipmap_hint;
+	GLenum fragment_derivative_hint;
+
+	/* How pixels are read and written; the last three are the layer's own, which OpenGL ES has not. */
+	GLint pack_alignment;
+	GLint unpack_alignment;
+	int unpack_flip_y;
+	int unpack_premultiply_alpha;
+	GLenum unpack_colorspace_conversion;
+};
+
+/*
+ * One of the images a context's pictures are copied into, and the objects its
+ * context draws into it with.  A place with no shared image is not made yet.
+ */
+struct webgl_image {
+	/* The context whose lock guards busy, and the image as the page holds it. */
+	struct webgl_context *owner;
+	struct paint_shared_image *shared;
+
+	/* The imported memory, the texture of it and the framebuffer of that. */
+	GLuint memory;
+	GLuint texture;
+	GLuint framebuffer;
+
+	/* Whether the page holds it. */
+	int busy;
+};
+
+/*
+ * One canvas's context: an OpenGL ES context of the session's display.
+ */
+struct webgl_context {
+	/* The session it draws in, which lives at least as long. */
+	struct webgl_session *session;
+
+	/* The OpenGL ES context, the WebGL version asked for and whether the OpenGL ES context is of version 3. */
+	EGLContext egl;
+	unsigned version;
+	int three;
+
+	/* What the context was really given. */
+	struct webgl_attributes attributes;
+
+	/* The picture and the state the page set. */
+	struct webgl_drawbuffer drawbuffer;
+	struct webgl_state state;
+
+	/* Whether something was drawn since the last picture, and whether the buffer is cleared before the next use. */
+	int drawn;
+	int clear_due;
+
+	/* The images the pictures are copied into; lock guards their busy marks, and freed is signalled when the page lets one go. */
+	struct webgl_image images[WEBGL_IMAGES];
+	pthread_mutex_t lock;
+	pthread_cond_t freed;
+
+	/* What the page has bound, and the limits of the device. */
+	struct webgl_bindings bindings;
+	struct webgl_limits limits;
+
+	/* The extensions of shaders the page enabled (GL_WEB_SHADER_*_BIT_ZEDBSD), and the number of the last link of any of its programs. */
+	GLbitfield shader_extensions;
+	uint64_t link_serial;
+
+	/* The arrays the page has without a vertex array object, and those in use. */
+	struct webgl_vertex_array default_arrays;
+	struct webgl_vertex_array *arrays;
+
+	/* The value of each attribute whose array is off, and what it was set as (GL_FLOAT, GL_INT or GL_UNSIGNED_INT). */
+	GLfloat current[WEBGL_UNITS][4];
+	GLenum current_base[WEBGL_UNITS];
+
+	/* Whether WebGL 1's extension of instanced arrays is on. */
+	int instanced_arrays;
+
+	/* Whether WebGL 1's extension of indices of 32 bits is on. */
+	int element_index_uint;
+
+	/* Whether WebGL 1's extension of the minimum and maximum blend equations is on. */
+	int blend_minmax;
+
+	/* The units whose texture a draw has taken off OpenGL ES (samplers.c), a bit each; 0 between calls. */
+	uint32_t hidden_2d;
+	uint32_t hidden_cube;
+
+	/* About how many bytes the calls left in the recording since it was last submitted (webgl_context_spend). */
+	uint64_t spent;
+
+	/* The errors not yet asked for (one bit a kind), the reports made, and whether the loss was told. */
+	unsigned errors;
+	unsigned reports;
+	int lost_told;
+
+	/* Whether this context alone was lost, by the page's request: its OpenGL ES context is gone. */
+	int lost;
+
+	/* Whom a refused call is told to, if anyone. */
+	webgl_report *report;
+	void *report_owner;
+
+	/* The objects the page made and not yet let go, and the GL names of those that went. */
+	struct webgl_object *objects;
+	struct webgl_dead *dead;
+	size_t dead_count;
+	size_t dead_capacity;
+
+	/* The copy's program, vertex array and buffer, made at the first picture. */
+	GLuint program;
+	GLuint vertex_array;
+	GLuint vertex_buffer;
+	GLint mode_location;
+};
+
+/*
+ * One active uniform of a linked program, as the last link left it: its name
+ * without "[0]", whether it is an array, its type and length, and the place
+ * OpenGL ES gave its first element (-1: a built-in one, which none sets).
+ * units holds the texture unit of each element of a sampler, as the uniform
+ * calls left it (0 after a link), and is NULL for others.
+ */
+struct webgl_uniform {
+	char *name;
+	int array;
+	GLenum type;
+	GLint size;
+	GLint location;
+	GLint *units;
+};
+
+/* One active attribute of a linked program. */
+struct webgl_attribute {
+	char *name;
+	GLenum type;
+	GLint size;
+	GLint location;
+};
+
+/*
+ * The generic attributes a linked program reads, by location: used says
+ * whether, base what the shader sees it as (GL_FLOAT, GL_INT or
+ * GL_UNSIGNED_INT).  A matrix takes a place a column, an array one an element.
+ */
+struct webgl_inputs {
+	int used[WEBGL_UNITS];
+	GLenum base[WEBGL_UNITS];
+};
+
+/*
+ * What a program's last link gave.  serial is new at every link, also a
+ * failed one, so that the uniform places of the earlier links are known;
+ * the tables are empty unless linked.
+ */
+struct webgl_link {
+	uint64_t serial;
+	int linked;
+	struct webgl_uniform *uniforms;
+	unsigned uniform_count;
+	struct webgl_attribute *attributes;
+	unsigned attribute_count;
+};
+
+/*
+ * The programs (program.c).  webgl_program_link readies the context and gives
+ * the link of a program the page may still use, else NULL (the error is
+ * recorded); webgl_program_current_link that of the program in use, or NULL;
+ * webgl_program_name_in_use the GL name to draw with (0: none can);
+ * webgl_program_ready whether a draw can use the program in use.  The two ends
+ * are what a shader or a program does when its last hold goes.
+ */
+struct webgl_link *webgl_program_link(struct webgl_context *context, struct webgl_object *program, const char *function);
+struct webgl_link *webgl_program_current_link(const struct webgl_context *context);
+GLuint webgl_program_name_in_use(const struct webgl_context *context);
+int webgl_program_ready(const struct webgl_context *context);
+void webgl_shader_end(struct webgl_object *object);
+void webgl_program_end(struct webgl_object *object);
+
+/* The inputs of the current program, or NULL when it cannot draw (program.c). */
+const struct webgl_inputs *webgl_program_inputs(struct webgl_context *context);
+
+/* The names of attributes and uniforms (uniform.c): whether WebGL lets one be given (else INVALID_VALUE), and whether it is one of the reserved. */
+int webgl_name_check(struct webgl_context *context, const char *name, const char *function);
+int webgl_name_reserved(const char *name);
+
+/*
+ * The session of a context (session.c): made current, released, its recording
+ * submitted, marked lost (with every context of it), and freed when nothing
+ * holds it.
+ */
+int webgl_session_current(struct webgl_context *context);
+void webgl_session_lose(struct webgl_session *session);
+void webgl_session_uncurrent(struct webgl_context *context);
+int webgl_session_flush(struct webgl_session *session);
+void webgl_session_collect(struct webgl_session *session);
+
+/* The drawing buffer (drawbuffer.c): made (0 or ENOMEM), its names deleted, cleared to its first contents, and resolved. */
+int webgl_drawbuffer_make(struct webgl_context *context, uint32_t width, uint32_t height, struct webgl_drawbuffer *drawbuffer);
+void webgl_drawbuffer_release(struct webgl_drawbuffer *drawbuffer);
+void webgl_drawbuffer_clear(const struct webgl_context *context, const struct webgl_drawbuffer *drawbuffer);
+void webgl_drawbuffer_resolve(const struct webgl_context *context);
+
+/* The images (present.c): their lock and condition made and ended, the images let go, and the copy's objects deleted. */
+int webgl_present_init(struct webgl_context *context);
+void webgl_present_finish(struct webgl_context *context);
+void webgl_present_drop(struct webgl_context *context, int current);
+void webgl_present_release(struct webgl_context *context);
+
+/* Reads away the errors OpenGL ES recorded; tells whether there was one (drawbuffer.c). */
+int webgl_gl_failed(void);
+
+/* The state the page sets (state.c): its first values. */
+void webgl_state_init(struct webgl_context *context);
+
+/* Puts every GL state that the layer's own drawing changes back to what the page set (state.c). */
+void webgl_state_restore(struct webgl_context *context);
+
+/*
+ * Around the layer's own calls of OpenGL ES (state.c): begin keeps the errors
+ * the page's calls recorded and lets nothing discard the layer's drawing;
+ * end puts the page's state back and reads away the layer's own errors.
+ */
+void webgl_state_layer_begin(struct webgl_context *context);
+void webgl_state_layer_end(struct webgl_context *context);
+
+/* The place that says whether a capability of the page's is on, or NULL when there is no such one (state.c). */
+int *webgl_state_capability(struct webgl_context *context, GLenum capability);
+
+/* Whether the stencil test really runs: the page's, unless the drawing buffer has no stencil (state.c). */
+int webgl_state_stencil_tested(const struct webgl_context *context);
+
+/* Remembers an error of a WebGL call and reports it (error.c). */
+void webgl_error(struct webgl_context *context, const char *function, GLenum error, const char *message);
+
+/* Moves the errors OpenGL ES recorded for the page's calls into the context's (error.c). */
+void webgl_error_gather(struct webgl_context *context);
+
+/* Makes an object of a kind (bytes: the size of the structure that starts with it) with one hold, for a GL name.  NULL without memory. */
+/* extension.c: what the page's extensions let the context do. */
+int webgl_derivative_hint_exists(const struct webgl_context *context);
+
+struct webgl_object *webgl_object_make(struct webgl_context *context, enum webgl_kind kind, size_t bytes, GLuint name);
+
+/* Whether a call may use the object: of the kind, this context's and not deleted.  Else reports INVALID_OPERATION. */
+int webgl_object_check(struct webgl_context *context, const struct webgl_object *object, enum webgl_kind kind, const char *function);
+
+/* Lets the GL names of the objects that went while the context was not in use go; webgl_context_begin calls it. */
+void webgl_object_collect(struct webgl_context *context);
+
+/*
+ * The textures (texture.c).  webgl_texture_image_target tells whether a
+ * target names one image (2D or a cube face); webgl_texture_bound gives the
+ * texture bound to a target, which may be a face, and records the error
+ * without one; webgl_texture_level_count and webgl_texture_image_check are
+ * the checks of a new image; the level calls read and write the table; and
+ * webgl_texture_power tells whether level 0 has sides of powers of two.
+ */
+int webgl_texture_image_target(GLenum target);
+struct webgl_texture *webgl_texture_bound(struct webgl_context *context, GLenum target, const char *function);
+GLint webgl_texture_level_count(const struct webgl_context *context, GLenum target);
+int webgl_texture_image_check(struct webgl_context *context, const char *function, GLenum target, GLint level, GLsizei width, GLsizei height, GLint border);
+const struct webgl_texture_level *webgl_texture_level_find(const struct webgl_texture *texture, GLenum target, GLint level);
+void webgl_texture_level_set(struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height, GLenum format, GLenum type);
+int webgl_texture_power(const struct webgl_texture *texture);
+
+/*
+ * The samplers of a draw (samplers.c): begin checks the textures the program
+ * in use samples (0 with the error recorded when the draw may not be made)
+ * and takes off those that read black, which end puts back.
+ */
+int webgl_samplers_begin(struct webgl_context *context, const char *function);
+void webgl_samplers_end(struct webgl_context *context);
+
+/*
+ * The framebuffers (framebuffer.c).  webgl_framebuffer_usable tells whether
+ * the framebuffer in use can be drawn to and read, else records
+ * INVALID_FRAMEBUFFER_OPERATION (the context is current);
+ * webgl_framebuffer_extent and webgl_framebuffer_colour give the size and the
+ * colour format (GL_RGBA, GL_RGB, or 0 without one) of what is drawn to and
+ * read now; webgl_framebuffer_forget takes a texture or a renderbuffer that
+ * the page deletes out of the framebuffer in use; and webgl_framebuffer_end is
+ * what a framebuffer does when its last hold goes, with no call of OpenGL ES.
+ */
+int webgl_framebuffer_usable(struct webgl_context *context, const char *function);
+
+/* Whether the framebuffer in use has a stencil: the drawing buffer's attribute, or the page's attachments (framebuffer.c). */
+int webgl_framebuffer_has_stencil(const struct webgl_context *context);
+void webgl_framebuffer_extent(const struct webgl_context *context, GLsizei *width, GLsizei *height);
+GLenum webgl_framebuffer_colour(const struct webgl_context *context);
+void webgl_framebuffer_forget(struct webgl_context *context, const struct webgl_object *object);
+void webgl_framebuffer_end(struct webgl_object *object);
+
+/* The bits of red, green, blue, alpha, depth and stencil of a renderbuffer's format (type 0) or a texture's format and type (renderbuffer.c). */
+void webgl_format_bits(GLenum format, GLenum type, GLint *bits);
+
+/* Gives OpenGL ES the values that differ between the drawing buffer and the page's own framebuffers (state.c). */
+void webgl_state_target_changed(struct webgl_context *context);
+
+/* Gives back the GL name of a deleted object that a framebuffer kept, to be deleted when the context is next used (object.c). */
+void webgl_object_name_queue(struct webgl_object *object);
+
+/* What a buffer does when its last hold goes (buffer.c). */
+void webgl_buffer_end(struct webgl_object *object);
+
+/*
+ * The vertex arrays (attribute.c): the first values of a new context, the
+ * holds of one let go, and a buffer that is being deleted taken out of the
+ * attributes in use.
+ */
+void webgl_arrays_init(struct webgl_context *context);
+void webgl_arrays_release(struct webgl_vertex_array *arrays);
+void webgl_arrays_forget(struct webgl_context *context, const struct webgl_object *buffer);
+
+/* Lets the bindings go and cuts every object loose from a context that ends. */
+void webgl_object_forget(struct webgl_context *context);
+
+/* Makes the context current and its drawing buffer ready to use: cleared if a present left that to do.  0, or EIO when lost. */
+int webgl_context_begin(struct webgl_context *context);
+
+/* Notes that the drawing buffer was written, so the next present makes a picture. */
+void webgl_context_drawn(struct webgl_context *context);
+
+/* Notes about how many bytes a call leaves in the recording; past the most it may hold, the recording is submitted and waited for (context.c). */
+void webgl_context_spend(struct webgl_context *context, uint64_t bytes);
+
+/* The object a lost context's create call gives (context.c): of no GL name and already deleted, so that no later call takes it. */
+struct webgl_object *webgl_context_lost_object(struct webgl_context *context, enum webgl_kind kind, size_t bytes);
+
+#endif

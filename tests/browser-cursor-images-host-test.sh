@@ -44,12 +44,12 @@ console.log('CI plain ' + computed('specified'));
 PAGE
 
 timeout 60 "$browser" --run --settle-ms=300 --width=300 --height=300 "$work/page.html" > "$work/out" 2>&1
-grep -o 'CI .*' "$work/out" > "$work/actual"
+grep -o 'CI .*' "$work/out" | sed "s|file://$(cd "$work" && pwd)/|DIR/|g" > "$work/actual"
 cat > "$work/expected" <<'EXPECTED'
-CI sheet url("a.png") 4 4, url("b.png"), pointer
-CI child url("a.png") 4 4, url("b.png"), pointer
+CI sheet url("DIR/a.png") 4 4, url("DIR/b.png"), pointer
+CI child url("DIR/a.png") 4 4, url("DIR/b.png"), pointer
 CI bad help
-CI set url("a.png") 1.5 2, move
+CI set url("DIR/a.png") 1.5 2, move
 CI set url("a.png") 4 4, grab
 CI kept url("a.png") 4 4, grab
 CI supports true false false false false true

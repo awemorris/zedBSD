@@ -84,11 +84,23 @@ MIKUSCAPE_WIN32_LAYER_SOURCES := \
 	userland/desktop/libbrowser/base/os-time-win32.c \
 	userland/desktop/libbrowser/base/os-child-win32.c \
 	userland/desktop/libbrowser/base/os-zones.c \
+	userland/desktop/libbrowser/gpu/share-fd-win32.c \
 	userland/desktop/libbrowser/storage/records.c \
 	userland/desktop/libbrowser/storage/files.c \
 	userland/desktop/libbrowser/storage/queue.c \
 	userland/desktop/libbrowser/storage/indexed-key.c \
 	userland/desktop/libbrowser/storage/indexed-value.c \
+	userland/desktop/libbrowser/storage/indexed-disk.c \
+	userland/desktop/libbrowser/storage/indexed-io.c \
+	userland/desktop/libbrowser/storage/indexed-tree.c \
+	userland/desktop/libbrowser/storage/indexed-database.c \
+	userland/desktop/libbrowser/storage/indexed-catalogue.c \
+	userland/desktop/libbrowser/storage/indexed-manifest.c \
+	userland/desktop/libbrowser/storage/indexed-log.c \
+	userland/desktop/libbrowser/storage/indexed-table.c \
+	userland/desktop/libbrowser/storage/indexed-name.c \
+	userland/desktop/libbrowser/storage/indexed-back.c \
+	userland/desktop/libbrowser/storage/indexed-bytes.c \
 	userland/desktop/libmedia/media-os-win32.c \
 	userland/desktop/libkeiland/platform/platform-win32.c \
 	userland/desktop/libkeiland/platform/thread-win32.c \
@@ -104,7 +116,7 @@ MIKUSCAPE_WIN32_LAYER_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(MIK
 include userland/desktop/libbrowser/sources.mk
 LIBBROWSER_CORE_EXCLUDED := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_OS_NET_SOURCES)
-LIBBROWSER_CORE_SOURCES := $(filter-out $(LIBBROWSER_CORE_EXCLUDED),$(LIBBROWSER_SOURCES))
+LIBBROWSER_CORE_SOURCES := $(filter-out $(LIBBROWSER_CORE_EXCLUDED),$(LIBBROWSER_SOURCES)) $(LIBBROWSER_WEBGL_NONE_SOURCES)
 LIBBROWSER_CORE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(LIBBROWSER_CORE_SOURCES))
 
 LIBBROWSER_SCRIPT_WIN32_LAYER := $(LIBBROWSER_DIR)/base/os-win32.c \
@@ -130,6 +142,7 @@ LIBKEILAND_WIN32_COMMON_SOURCES := \
 	userland/desktop/libkeiland/version.c \
 	userland/desktop/libkeiland/motion.c \
 	userland/desktop/libkeiland/scroll.c \
+	userland/desktop/libkeiland/scroll-pad.c \
 	userland/desktop/libkeiland/gesture.c \
 	userland/desktop/libkeiland/settings-cache.c \
 	userland/desktop/settings-keys/settings-keys.c \
@@ -192,8 +205,9 @@ LIBKEILAND_WIN32_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(LIBKEILA
 
 include userland/desktop/browser/sources.mk
 
-BROWSER_UI_SOURCES := $(filter-out $(KEILAND_BROWSER_DIR)/main-posix.c,$(KEILAND_BROWSER_SOURCES)) \
-	apps/browser/win32/protect.c
+BROWSER_UI_SOURCES := $(filter-out $(KEILAND_BROWSER_DIR)/main-posix.c $(KEILAND_BROWSER_DIR)/shell/library-file.c,$(KEILAND_BROWSER_SOURCES)) \
+	apps/browser/win32/protect.c \
+	apps/browser/win32/library-file.c
 BROWSER_UI_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(BROWSER_UI_SOURCES))
 WIN32_SOURCES_browser-ui := $(BROWSER_UI_SOURCES)
 $(BROWSER_UI_OBJECTS): WIN32_CFLAGS += -I$(KEILAND_BROWSER_DIR) -DSHELL_APPLICATION_ID=\"Mikuscape\"
@@ -297,6 +311,7 @@ MIKUSCAPE_LICENSES = \
 	NotoSansThaana-OFL.txt=userland/desktop/fonts/noto-sans-thaana/LICENSE.txt \
 	WHATWG-entities.txt=userland/base/licenses/browser/WHATWG-entities \
 	WHATWG-encoding.txt=userland/base/licenses/browser/WHATWG-encoding \
+	W3C-MathML-Core.txt=userland/base/licenses/browser/W3C-MathML-Core \
 	Unicode-License-V3.txt=userland/base/licenses/browser/Unicode-License-V3 \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \

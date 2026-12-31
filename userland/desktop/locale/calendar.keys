@@ -1,12 +1,18 @@
 # Calendar's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
 # The menu (main.c cal_menu_set).
 msg	File
+msg	New Event
 msg	Add Online Account
+msg	Sync Now
 msg	Quit Calendar
 msg	View
 msg	Today
 msg	Previous Month
 msg	Next Month
+msg	Previous Week
+msg	Next Week
+msg	Previous Day
+msg	Next Day
 msg	Reduce Motion
 # The sidebar's places and the views (view.c).
 msg	Month View
@@ -66,3 +72,88 @@ msg	Ends after some times
 msg	This Event
 msg	This and Later Events
 msg	All Events
+# What a copy lacks (copy-page.c).
+msg	The end of the details
+msg	Invitation and people
+msg	Attachments and online meeting
+msg	Occurrences changed on their own
+# What does not carry over to a new repeat, and the separator of the list (ask.c).
+msg	Attachments
+msg	Online meeting
+msg	Categories
+msg	Color
+msg	Private
+msg	Shown as
+msg	Formatted details
+msg	Items of other apps
+msg	, 
+# The answers to an invitation (meeting-draw.c).
+msg	Going
+msg	Maybe
+msg	Not Going
+# The fields of a change that could not be made (trouble.c).
+msg	When
+# Why a change could not be made and what to do next (libonline/words.c, shown by trouble.c).
+msg	The service gave an unexpected reply.
+msg	Check the details and try again.
+msg	This name cannot be used at the service.
+msg	Rename it.
+msg	The folder path and name are too long.
+msg	Shorten the name or move it to a higher folder.
+msg	This is larger than the service allows.
+msg	Split it or move it to a local folder.
+msg	Changes cannot be saved in this location.
+msg	Move it to another folder.
+msg	The destination folder was deleted at the service.
+msg	The file on this computer cannot be read.
+msg	Check the original file.
+msg	This was also changed elsewhere.
+msg	Choose which version to keep.
+msg	An earlier change this depends on was discarded.
+msg	Try again or discard this change.
+msg	This change was made while the account was removed.
+msg	Choose whether to send or discard it.
+msg	It is not known whether it was sent.
+msg	Check the service. Sending again may send it twice.
+msg	The saved record is damaged.
+msg	Check the contents and save again.
+msg	The address was refused.
+msg	Check the address.
+msg	This occurrence cannot cross a neighboring one.
+msg	Choose another date or time.
+msg	This repeat rule cannot be used at the service.
+msg	Change how it repeats.
+msg	You are not invited to this event.
+msg	Check with the organizer.
+msg	The service will not share this file.
+msg	Check it at the service.
+msg	No progress for 5 minutes.
+msg	Sync will try again automatically. You can also start over.
+msg	Failed repeatedly.
+msg	This item is still in use.
+msg	Close the application using it to sync.
+msg	Another person has this open.
+msg	Sync will continue automatically once it is closed.
+msg	This computer is out of storage.
+msg	Free up some space on this computer.
+msg	The service is out of storage.
+msg	Free up some space.
+msg	You need to sign in again.
+msg	Sign in.
+msg	This cannot be used with this account.
+msg	Check with your administrator.
+msg	Offline.
+msg	Sync will continue when connected.
+msg	This record was created by a newer version and cannot sync here.
+msg	Update the system to continue. Nothing was erased.
+msg	A folder cannot be created in this location.
+msg	Check Settings.
+msg	There are too many files, so only some are shown.
+msg	The service is having trouble.
+msg	Sync will try again automatically.
+# The synchronization daemon's notices (calendarsync/main.c).
+msg	Changes could not be synchronized
+plural	{1} calendar change needs your choice.	{1} calendar changes need your choice.
+msg	Calendar is not up to date
+msg	{1} could not be synchronized since {2} {3}.
+msg	Calendar needs your attention

@@ -86,6 +86,17 @@ inst_helper_request(
 	return 0;
 }
 
+int
+inst_helper_passkey(
+	struct inst_app *app,
+	const char *request)
+{
+	/* No security chip is asked in this test. */
+	(void)app;
+	(void)request;
+	return 0;
+}
+
 void
 inst_helper_end_session(
 	struct inst_app *app)
@@ -167,6 +178,18 @@ kl_tr(
 {
 	/* Returns the English string unchanged. */
 	return english;
+}
+
+int
+kl_tr_format(
+	char *out,
+	size_t size,
+	const char *pattern,
+	...)
+{
+	/* The reasons with places are not looked at here. */
+	(void)snprintf(out, size, "%s", pattern);
+	return 0;
 }
 
 uint64_t

@@ -39,6 +39,7 @@ static void group_append(char *text, size_t *used, const char *piece);
 static int group_master(struct ce_group *group, const struct ce_event *event);
 static void group_zone(const struct ce_group *group, struct ce_when *when);
 static int group_turns(struct ce_group *group, const struct ce_item *const *items, size_t count);
+static void group_keep_there(struct ce_group *group, const struct ce_item *const *items, size_t count);
 static int group_gone_has(const struct ce_group *group, const char *name);
 static int group_change_has(const struct ce_group *group, const char *name);
 static int group_add_gone(struct ce_group *group, const char *name);
@@ -656,6 +657,10 @@ group_turns(
 	int taken;
 	int error;
 
+	/* A removed day of the lines does not hide a turn that is there. */
+	if (group->spread != 0)
+		group_keep_there(group, items, count);
+
 	/* Goes over the items once for each kind. */
 	for (pass = 0; pass < sizeof(kinds) / sizeof(kinds[0]); pass++) {
 		/* Turns left from a spreading that ended are not used. */
@@ -702,6 +707,45 @@ group_turns(
 
 	/* Succeeded: the turns are added. */
 	return 0;
+}
+
+/*
+ * Takes out of the removed turns of a spread series those a changed or spread
+ * turn is there for: a line of the rule may name the wrong day, and a turn
+ * that is there is shown.  Turns removed one by one are added after this.
+ */
+static void
+group_keep_there(
+	struct ce_group *group,
+	const struct ce_item *const *items,
+	size_t count)
+{
+	size_t at;
+	size_t item;
+	size_t kept;
+	int order;
+	int there;
+
+	kept = 0;
+	for (at = 0; at < group->gone_count; at++) {
+		/* Whether an item of a turn has the removed name. */
+		there = 0;
+		for (item = 0; item < count && there == 0; item++) {
+			if (items[item]->kind != CE_ITEM_CHANGE && items[item]->kind != CE_ITEM_TURN)
+				continue;
+			order = strcmp(group->gone[at], items[item]->event->original);
+			if (order == 0)
+				there = 1;
+		}
+		if (there != 0)
+			continue;
+
+		/* The name stays, with where it came from. */
+		memmove(group->gone[kept], group->gone[at], CE_NAME_ROOM);
+		group->gone_source[kept] = group->gone_source[at];
+		kept++;
+	}
+	group->gone_count = kept;
 }
 
 /* Tells whether a turn's name is among the removed ones. */

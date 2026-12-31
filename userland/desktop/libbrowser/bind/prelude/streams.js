@@ -1003,7 +1003,8 @@
     // ---- The body of a Response made of a stream: net.js reads it through native.shared.streamBody
     var TA_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get),
         TA_SET = UNCURRY(Uint8Array.prototype.set);
-    // Reads every chunk of a stream (each a Uint8Array) and joins them into one new Uint8Array; a chunk of another kind errors the stream.
+    // Reads every chunk of a stream (each a Uint8Array) and joins them into one new Uint8Array; a chunk of another kind errors the stream, and
+    // a stream that is errored refuses with what it was errored with.
     function rsReadAllBytes(stream) {
       var reader, d = dNew(), chunks = [], total = 0, sync = false, more = false;
       try {
@@ -1050,7 +1051,7 @@
         if (sync) more = true;
         else step();
       }
-      function onError() { dReject(d, new TypeError('Failed to fetch')); }
+      function onError(e) { dReject(d, e); }
       step();
       return d.promise;
     }

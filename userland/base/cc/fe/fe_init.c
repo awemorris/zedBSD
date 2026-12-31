@@ -28,9 +28,6 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
-/* How deep initializer lists may nest before the initializer is refused. */
-#define INIT_DEPTH_LIMIT 64
-
 /* How many steps one designation may have before it is refused. */
 #define DESIGNATOR_LIMIT 32
 
@@ -365,7 +362,7 @@ init_object(
 	token = fe_peek(&ctx->lexer, 0);
 
 	/* A list that nests deeper than any real initializer is refused before it can exhaust the stack. */
-	if (depth > INIT_DEPTH_LIMIT) {
+	if (depth > (int)FE_NESTING_MAX) {
 		zc_error(ctx->diag, &token->loc, "initializer is nested too deeply");
 		return -1;
 	}

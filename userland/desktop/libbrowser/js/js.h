@@ -30,6 +30,8 @@
 #define JS_PARSE_NO_SOURCE	0x10U	/* the browser's own code: its functions keep no source text (toString says native code) */
 #define JS_PARSE_NO_ARGUMENTS	0x20U	/* eval code whose top level may not use arguments (its call is in a class's field initializer or static block) */
 #define JS_PARSE_BUILTIN	0x40U	/* with JS_PARSE_NO_SOURCE, the language's built-ins written in it: the built-in natives it calls show their frames */
+#define JS_PARSE_SUPER		0x80U	/* eval code whose top level may use super's properties (its call is in a method) */
+#define JS_PARSE_SUPER_CALL	0x100U	/* eval code whose top level may call super() (its call is where a derived class's constructor may) */
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -146,7 +148,10 @@ enum js_node_kind {
 #define JS_FLAG_EVAL_NEW_TARGET	0x200000U	/* made by the compiler: a direct eval's call whose code may write new.target */
 #define JS_FLAG_FIELD_INIT	0x800000U	/* made by the compiler: the function that defines a class's instance fields (and its private methods) on this */
 #define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, or a direct eval's call in a class's field initializer or static block (the code's new.target is undefined, and it cannot use arguments) */
+#define JS_FLAG_HEAD_NAMED	0x4000000U	/* set by the compiler: a for-in or for-of whose object may read a name its head declares, and so runs in a scope of its own where that name has no value yet */
 #define JS_FLAG_STATICS_NAMED	0x2000000U	/* set by the compiler: a class whose static blocks the walk of the code around it named (js_infer_names), which its static function does not walk again */
+#define JS_FLAG_EVAL_SUPER	0x8000000U	/* made by the parser: a call where super's properties are allowed, for the code of a direct eval */
+#define JS_FLAG_EVAL_SUPER_CALL	0x10000000U	/* made by the parser: a call where super() is allowed, for the code of a direct eval */
 
 /* The kinds of property and method (op of JS_NODE_PROPERTY and JS_NODE_METHOD). */
 enum js_property_kind {
@@ -284,6 +289,10 @@ int js_module_evaluate(struct js_module *module);
 /* The run of a script and of a module, for C code with a cover (vm/gc.h). */
 int js_run_script_source_covered(struct vm_cover cover, struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value metadata, vm_value *result, struct js_syntax_error *error);
 int js_module_evaluate_covered(struct vm_cover cover, struct js_module *module);
+/* Whether a module's own body awaits at its top level (its body then runs as an async function). */
+int js_module_awaits(const struct js_module *module);
+/* Runs the body of a module that awaits: *promise is the promise of its end, which the caller has pinned and must add a reaction to. */
+int js_module_start_covered(struct vm_cover cover, struct js_module *module, vm_value *promise);
 void js_module_set_source(struct js_module *module, vm_value source);
 int js_module_namespace(struct js_module *module, vm_value *object);
 int js_module_meta_object(struct js_module *module, struct vm_object **meta);
@@ -315,11 +324,20 @@ int js_module_graph_has(const struct js_module_graph *graph, const char *url, in
 int js_module_graph_linked(struct js_module_graph *graph, const char *url);
 int js_module_graph_create(struct vm_realm *realm, js_module_resolve resolve,
 	js_module_fetch fetch, void *context, struct js_module_graph **graph);
-int js_module_graph_run(struct js_module_graph *graph, const char *url,
-	struct js_syntax_error *error);
-/* The same, for C code with a cover (vm/gc.h). */
-int js_module_graph_run_covered(struct vm_cover cover, struct js_module_graph *graph, const char *url, struct js_syntax_error *error);
-int js_module_graph_import(struct js_module_graph *graph, const char *url, int json, struct js_syntax_error *error, vm_value *namespace_object);
+/* The host keeps the graph (begin 1) and lets it go (begin 0) around the modules the graph runs on its own when an awaited one ends. */
+typedef void (*js_module_hold)(void *context, int begin);
+int js_module_graph_set_hold(struct js_module_graph *graph, js_module_hold hold);
+/* Whether a module of the graph is being evaluated now, on this thread's stack. */
+int js_module_graph_evaluating(const struct js_module_graph *graph);
+/* Loads and links one canonical root and its dependencies, and runs nothing (js_module_graph_run_covered then runs them). */
+int js_module_graph_load(struct js_module_graph *graph, const char *url, struct js_syntax_error *error);
+/*
+ * Loads, links and evaluates.  Returns 0 with *evaluation undefined when the evaluation has ended well, 0 with *evaluation
+ * a pending promise when a module still awaits, and as before when it failed at once.  evaluation is a slot the caller pinned.
+ */
+int js_module_graph_run_covered(struct vm_cover cover, struct js_module_graph *graph, const char *url, struct js_syntax_error *error, vm_value *evaluation);
+/* Evaluates one module as js_module_graph_run_covered does and gives its namespace too; both are slots the caller pinned. */
+int js_module_graph_import(struct js_module_graph *graph, const char *url, int json, struct js_syntax_error *error, vm_value *namespace_object, vm_value *evaluation);
 void js_module_graph_release(struct js_module_graph *graph);
 
 /* The built-in objects (builtin.c). */
@@ -339,7 +357,8 @@ int js_json_parse_units(struct vm_realm *realm, const uint16_t *units, size_t le
 #define JS_BUILTIN_LAZY_SUPPRESSED_ERROR	1U
 #define JS_BUILTIN_LAZY_DISPOSABLE_STACK	2U
 #define JS_BUILTIN_LAZY_ASYNC_DISPOSABLE_STACK	3U
-#define JS_BUILTIN_LAZY_COUNT			4U
+#define JS_BUILTIN_LAZY_WEBASSEMBLY		4U
+#define JS_BUILTIN_LAZY_COUNT			5U
 int js_builtin_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
 
 /* The attributes of a built-in method: writable and configurable, not enumerable. */
@@ -373,6 +392,7 @@ int js_builtin_value(struct vm_realm *realm, struct vm_object *object, const cha
 int js_builtin_accessor(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter, vm_native setter);
 int js_builtin_accessor_flags(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter, vm_native setter, uint32_t attributes);
 int js_builtin_constructor(struct vm_realm *realm, const char *name, unsigned length, vm_native native, vm_native construct, struct vm_object *prototype, struct vm_function **function);
+int js_builtin_constructor_on(struct vm_realm *realm, struct vm_object *holder, const char *name, unsigned length, vm_native native, vm_native construct, struct vm_object *prototype, struct vm_function **function);
 struct vm_function *js_builtin_callee(const struct vm_realm *realm);
 int js_builtin_string(struct vm_realm *realm, const char *text, vm_value *value);
 int js_builtin_array(struct vm_realm *realm, const vm_value *values, uint32_t count, vm_value *array);

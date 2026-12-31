@@ -219,6 +219,12 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
    - Page flips occur at the display controller level via `GPU_DISPLAY_PRESENT`
      synchronized with hardware VBLANK, achieving bare-metal performance,
      ultra-low latency, and Variable Refresh Rate (VRR) support.
+   - The other displays are drawn by the composed frames. While another display
+     (a screen or a network display) mirrors the desktop or extends it, a
+     fullscreen game or video is therefore composed, and every display keeps
+     its picture. Direct scanout starts once the output is the only display
+     shown. A display connected during direct scanout lights when it ends.
+   - A fullscreen game hides the cursor on its own display only.
 5. **Video Overlays (Underlay)**:
    - A decoded NV12 picture can be shown by a hardware overlay plane instead of
      being composed: the compositor punches a transparent hole (premultiplied
@@ -371,6 +377,20 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      video, draws the whole output with the shown buffer composed, and puts
      the video on the overlay again once it is stable.
 
+### Pictures turned by their container
+
+An MP4's track header can say that the stored picture is shown turned by 90,
+180 or 270 degrees (a phone held upright records this way). mediafile reads it
+as `media_track.turn`, quarter turns clockwise; any other matrix is not turned.
+libmedia's pictures carry it: their size and sample aspect are the shown ones,
+and `media_frame_scale` writes the turned picture, so a program that asks for
+pixels does nothing. A program that draws the samples itself turns them with
+its coordinates: Video Player gives its quad's corners the places of
+`media_frame_corners`, and the browser's shader reads the planes down their
+columns. A turned video in the browser is drawn into the window, never in a
+video layer below it, since neither the compositor nor a hardware plane turns
+the samples.
+
 ### Software video decoding that falls behind
 
 Where no GPU decodes a video, `libmedia` decodes it on the CPU. Pictures that
@@ -487,6 +507,42 @@ regardless of client IPC load:
 - **Cursor Thread (`cursor-thread.c`)**:
   Independent cursor positioning thread allowing low-latency mouse and stylus
   movement even under heavy GPU composition loads.
+  It shows the cursor on the display's cursor plane, apart from the frames.
+  The frames draw the cursor instead whenever a picture is a copy of them:
+  while the screen is recorded, and while a display (another screen or a
+  network display) mirrors the desktop. The same holds for the cursor the
+  bridge between two GPUs lays. An extended desktop keeps the plane.
+
+### 6.4 The scene under blurred glass
+
+Glass that reads the scene under itself (a window that asked for a blur, and
+the other callers of `draw_backdrop` in `shell.c`) samples one small image, an
+eighth of the output's size. Making it ends the output's pass, draws the scene
+under the glass again, blurs it, and takes the pass up again, so `backdrop.c`
+keeps the image while the scene under the glass stays the same.
+
+- The compositor marks its display list (`draw-list.c`) before it ends the
+  output's pass, and records the scene as if to draw it.
+- A key is made of the operations recorded after the mark and their vertices,
+  of the surfaces drawn (each surface's commits, place, size, buffer and
+  sub-surfaces, mixed in by the caller) and of the generation and version of
+  each host image the scene samples (the wallpaper, its blurred copy, the
+  glyph atlases, the copies of `wl_shm` buffers).
+- When the key equals the kept one, the list is taken back to the mark: the
+  output's pass is not broken and the glass samples the kept image. A change
+  of the window that asked for the blur does not change the key.
+- The scene is drawn again when anything under the glass changes; after an
+  image of the backdrop is destroyed, a frame fails to record or submit, or
+  the output is made again (a lost GPU, a change of size or rotation); and
+  always for a scene that copies, blits, clears or places a barrier, which
+  the key cannot tell.
+- There is one image: two pieces of such glass in one frame replace each
+  other's, and both are drawn every frame.
+- `KWL PERF backdrop drawn=N kept=N` counts both cases in each report.
+
+A new input of a scene drawn under the glass that the recorded commands do
+not show (contents changed in place in a buffer or an image the commands
+name) must be mixed into the key.
 
 ---
 
@@ -542,6 +598,15 @@ one the desktop continues on.
   get it and takes the first GPU unless the variable is set by hand. Unset,
   the instance lists every GPU node as before.
 
+### 7.1 Two displays on one GPU
+
+The compositor shows the desktop on one display, the *output*, and every other display is a *head* (`userland/desktop/wayland/heads.c`). The i915 driver lights a head only beside the built-in panel: with the output on an external display it refuses the panel as a head (`src/drivers/gpu/i915/display/head.c`).
+
+- Whenever the built-in panel is shown, the output is on the panel and the external display is a head. This holds for the mirror and the extended mode.
+- When a choice shows the panel while the output is external, the compositor moves the output to the panel first and opens the heads afterwards.
+- A display that was refused is left alone until the next hotplug, or until the user changes the mode or turns a display on or off.
+- When the panel cannot take the output, the desktop returns to the external display; when a head cannot be lit, the desktop stays on the panel.
+
 ---
 
 ## 8. CPU-Cached Memory on the Raspberry Pi 5
@@ -569,12 +634,28 @@ Rules that keep type 1 coherent with devices that do not snoop the CPU's caches:
 The VideoCore shader compiler (`src/drivers/gpu/videocore/compiler/`) lowers scalar IR directly to QPU instructions without a register-spilling path:
 
 - **Register budget**: In two-thread mode, each QPU thread has 64 physical registers—4 payload registers (`rf0`–`rf3`), 56 expression registers (`rf4`–`rf59`), and 4 materialization scratch registers (`rf60`–`rf63`). In four-thread mode, each thread has 32 registers—24 expression registers (`rf4`–`rf27`) and 4 scratch registers (`rf28`–`rf31`). Fragment and compute programs try four threads first and fall back to two threads on `E2BIG`.
-- **Fragment input lifetime**: Preloaded fragment varyings arrive once before the shader body. On V3D 7.1, each varying register is released after its final reader rather than pinned for the whole program (unread varyings are released once the FIFO is drained). Because preloaded varyings originate before every loop, any fragment `LOAD_INPUT` read inside a loop stays live through the loop's `LOOP_END` so later iterations never read a recycled register. Point coordinates (`gl_PointCoord`), vertex inputs, hardware IDs, and V3D 4.2 inputs remain pinned.
+- **Fragment input lifetime**: Preloaded fragment varyings arrive once before the shader body. Each varying register is released after its final reader rather than pinned for the whole program (unread varyings are released once the FIFO is drained). Because preloaded varyings originate before every loop, any fragment `LOAD_INPUT` read inside a loop stays live through the loop's `LOOP_END` so later iterations never read a recycled register. Point coordinates (`gl_PointCoord`), vertex inputs, and hardware IDs remain pinned.
 - **Indirect uniform block reads and clamping**: V3D 7.1 enables `DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS` through `bcm2711_shader_spirv_features()`, lowering dynamically indexed uniform block arrays to `DRV_GPU_IR_LOAD_UBO_INDIRECT` reads through the general memory TMU rather than constant selection ladders (V3D 4.2 keeps the base feature set). Every indirect block address is clamped twice—first to the array length by the shared SPIR-V frontend, and again in native lowering as `base + umin(offset, limit)` (`BCM2711_SHADER_BLOCK_BASE` and `BCM2711_SHADER_BLOCK_LIMIT`)—so an out-of-range index cannot read outside the bound descriptor range on the shared GPU page table. Uniform buffer descriptors remain retained in the prepared job snapshot through DMA retirement, and the job runner invalidates L2T and slice caches before bin, render, and compute jobs.
 - **Sinking indirect block reads**: Before lowering, `sink_block_loads()` moves each `LOAD_UBO_INDIRECT` forward (bounded to 1,024 instructions per load) to immediately before its first reader (using the same operand, contiguous-run, and guard rules as analysis), loop or skippable-block boundary, discard, barrier, fence, or loop-variable `MOVE` redefining its offset. Keeping loads adjacent to their consumers shortens live ranges without altering immutable uniform reads.
 - **No register spilling**: The compiler does not spill registers to memory. A program whose live values still exceed the two-thread register window is refused with `E2BIG` instead of emitting invalid code; when the browser's fragment pipeline is refused, the browser falls back to CPU rendering for that group.
 
-## 10. Related Documents
+## 10. Workgroup Barriers in Loops
+
+The shared SPIR-V frontend (`src/drivers/gpu/compiler/`) lowers a loop to a do-while that every thread runs at least once, and a `BARRIER` waits once each time a thread passes it, whatever the predicates of its channels. Threads that run a loop around a barrier a different number of times would hang the GPU, so the frontend lowers a workgroup barrier in loops only when every thread is known to reach it equally often.
+
+- A barrier in one loop that every invocation enters is accepted as it is.
+- A barrier in a loop that some invocation might not enter (a nested loop, or a loop inside an `if`) is accepted when the value that every enclosing loop goes round by is computed only from inputs shared by the whole workgroup: constants, push constants, uniform blocks, the length of a storage buffer, the workgroup's number, and arithmetic on such values (`spirv-barrier.inc`). The check reads the finished IR and makes at most 32 passes over it.
+- Every other such barrier is refused (`ENOTSUP`, "workgroup barrier in a loop not every invocation enters"), as is a barrier after a `return`. No driver changes its code for barriers: they all use a hardware barrier.
+
+Some correct shaders are still refused:
+
+| Form | Why |
+| --- | --- |
+| A nested loop whose trip count comes from the contents of a read-only storage buffer, `gl_NumWorkGroups` or a `workgroupUniformLoad` | The IR does not say a buffer is read-only, and memory cannot be shown to be the same in every invocation |
+| A nested loop with an `if (...) continue;` of the invocation's own after the barrier | The loop's condition becomes `(p and c) or (p and not c)`, which the check does not see as `p` |
+| A barrier in a `do { if (...) break; ... } while (false)` inside a loop | The check does not see that "anything and false" is false |
+
+## 11. Related Documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Session management and graphical login](session-management.md)

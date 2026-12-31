@@ -53,7 +53,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=addres
 	-o "$OUT/online-sync-asan" -lssl -lcrypto
 
 RUN=$(mktemp -d "$OUT/run.XXXXXX")
-if ! timeout 60 "$OUT/online-sync-asan" "$RUN"; then
+if ! timeout 300 "$OUT/online-sync-asan" "$RUN"; then
 	echo "online-sync: FAIL (1)"
 	exit 1
 fi

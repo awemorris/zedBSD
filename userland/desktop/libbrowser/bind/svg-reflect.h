@@ -28,7 +28,9 @@ enum svg_reflect_kind {
 	SVG_REFLECT_BOOLEAN,
 	SVG_REFLECT_RECT,
 	SVG_REFLECT_ASPECT,
-	SVG_REFLECT_TRANSFORMS
+	SVG_REFLECT_TRANSFORMS,
+	SVG_REFLECT_POINTS,
+	SVG_REFLECT_STRINGS
 };
 
 /* What a relative length is a part of (bind_svg_length_basis). */
@@ -49,6 +51,8 @@ enum svg_length_basis {
  * animated is the SVGAnimated* object; base and animation are the two
  * objects baseVal and animVal give when those are objects (a length, a
  * rectangle, a preserveAspectRatio, a transform list), and NULL otherwise.
+ * A list of points and a list of strings have no SVGAnimated* object: base is
+ * the list itself, and animation the read-only list of animatedPoints.
  */
 struct svg_reflect {
 	struct vm_cell cell;
@@ -119,6 +123,25 @@ int bind_svg_reflect_boolean(struct vm_realm *realm, vm_value this_value, const 
 int bind_svg_reflect_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_reflect_aspect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_reflect_transforms(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/*
+ * The points and animatedPoints of a polygon or polyline, and the lists of
+ * strings (requiredExtensions, systemLanguage) of the table's elements
+ * (svg-reflect.c).
+ */
+int bind_svg_reflect_points(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_animated_points(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_strings(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Gives the list of strings of an element's attribute, whose name lives as long as the program (svg-reflect.c). */
+int bind_svg_reflect_strings_of(struct dom_element *element, const char *attribute, struct vm_realm *realm, vm_value *result);
+/* The href of the table's elements that refer to another: the SVGAnimatedString the script's hook makes (svg-reflect.c). */
+int bind_svg_reflect_href(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The type and async of SVGScriptElement (svg-reflect.c). */
+int bind_svg_script_type_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_script_type_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_script_async_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_script_async_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The preserveAspectRatio of SVGImageElement, one of the binding's interfaces (svg-reflect.c). */
+int bind_svg_image_aspect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* The members of the SVGAnimated* objects other than SVGAnimatedLength, and of the objects they give (svg-reflect.c). */
 int bind_svg_animated_base_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_animated_anim_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -127,23 +150,28 @@ int bind_svg_rect_get(struct vm_realm *realm, vm_value this_value, const vm_valu
 int bind_svg_rect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_aspect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_aspect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-/* The getter of SVGGraphicsElement's transform (svg-geometry.c). */
+/* The getters of SVGGraphicsElement's transform, requiredExtensions and systemLanguage (svg-geometry.c). */
 int bind_svg_graphics_transform_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_graphics_extensions_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_graphics_language_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /*
- * The natives of the group "svg-values" that read a transform list's
- * attribute; the first argument is the list's object (svg-reflect.c).
- * transformText gives the attribute's text, or null when it is missing.
+ * The natives of the group "svg-values" that read a list's attribute; the
+ * first argument is the list's object (svg-reflect.c).
+ * attributeText gives the attribute's text, or null when it is missing.
  * transformRead gives the transforms it lists in one array of numbers, eight
  * for each: the type (SVG_TRANSFORM_*), how many arguments are written, and
  * six numbers, the ones not written 0; an empty array when the text is not valid.
+ * pointsRead gives the points it lists as x0, y0, x1 and so on; an empty array
+ * when the text is not valid, and a last number without its pair is left out.
  */
-int bind_svg_transforms_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_list_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_transforms_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_points_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /*
- * The native of the group "svg-values" that writes a transform list's
- * attribute (svg-reflect.c): the first argument is the list's object, the
- * second the text, or null to remove the attribute.
+ * The native of the group "svg-values" that writes a list's attribute
+ * (svg-reflect.c): the first argument is the list's object, the second the
+ * text, or null to remove the attribute.
  */
-int bind_svg_transforms_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_list_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 #endif

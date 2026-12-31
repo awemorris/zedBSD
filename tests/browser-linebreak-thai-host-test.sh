@@ -44,19 +44,19 @@ const box = document.getElementById('long');
 const node = box.firstChild;
 const text = node.data;
 const range = document.createRange();
-let top = null, bad = 0, lines = 1;
+let lineTop = null, bad = 0, lines = 1;
 for (let i = 0; i < text.length; i++) {
 	range.setStart(node, i);
 	range.setEnd(node, i + 1);
 	const rect = range.getClientRects()[0];
 	if (!rect) continue;
-	if (top !== null && rect.top > top + 5) {
+	if (lineTop !== null && rect.top > lineTop + 5) {
 		lines++;
 		const first = text.charCodeAt(i), before = text.charCodeAt(i - 1);
 		if ((first >= 0x0E2F && first <= 0x0E3A) || (first >= 0x0E45 && first <= 0x0E4E) || (before >= 0x0E40 && before <= 0x0E44))
 			bad++;
 	}
-	top = rect.top;
+	lineTop = rect.top;
 }
 console.log('LN long-bad ' + bad);
 console.log('LN long-wraps ' + (lines >= 2));

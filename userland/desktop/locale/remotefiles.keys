@@ -1,0 +1,24 @@
+# Remote Files' texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# Why a connection did not work (userland/desktop/remotefiles/words.c), drawn with kl_tr(pattern).
+msg	The server "{1}" could not be found.
+msg	"{1}" does not accept connections on port {2}.
+msg	"{1}" cannot be reached. Check the network.
+msg	"{1}" is not answering.
+msg	The user name or the password is not right.
+msg	"{1}" does not offer a way to sign in that this computer knows.
+msg	The key of "{1}" is not the one seen before. Someone may be posing as it, or it was set up again.
+msg	"{1}" has no shared folder named "{2}".
+msg	"{1}" and this computer have no way to connect in common.
+msg	"{1}" is too old. SMB 2.1 or later is needed.
+msg	The folder is not there.
+msg	{1} does not know the name "{2}", but it lets guests in.
+msg	The server does not let you open this folder.
+msg	"{1}" is not empty, so the server cannot be shown there.
+msg	Too many servers are connected already.
+msg	"{1}" does not offer its files over SFTP.
+msg	The connection to "{1}" ended.
+msg	The server could not be shown as a folder.
+msg	The connection did not work.
+# The notifications of a question nobody answers (userland/desktop/remotefiles/requests.c).
+msg	Needs your password.
+msg	The server's key is new. Check it before connecting.

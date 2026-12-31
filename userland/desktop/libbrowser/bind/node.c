@@ -1237,8 +1237,14 @@ bind_element_by_id(
 	struct vm_cell *id_root;
 	int status;
 
-	/* The id and the attribute's name. */
-	status = bind_to_string(realm, js_argument(args, count, 0), &id);
+	/* The id, which is required, and the attribute's name. */
+	if (count == 0) {
+		status = vm_throw_type_error(realm, root->type == DOM_DOCUMENT ?
+		    "Failed to execute 'getElementById' on 'Document': 1 argument required, but only 0 present." :
+		    "Failed to execute 'getElementById' on 'DocumentFragment': 1 argument required, but only 0 present.");
+		return status;
+	}
+	status = bind_to_string(realm, args[0], &id);
 	if (status != 0)
 		return status;
 	id_root = &id->cell;
@@ -1466,10 +1472,10 @@ node_value_set(
 	    node->type != DOM_COMMENT)
 		return 0;
 
-	/* The new text (null is the empty string). */
+	/* The new text (null, and undefined as of any nullable string, is the empty string). */
 	value = js_argument(args, count, 0);
 	wb_units_init(&units);
-	if (value != VM_VALUE_NULL) {
+	if (value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
 		status = bind_value_to_units(realm, value, &units);
 		if (status != 0) {
 			wb_units_release(&units);
@@ -2608,7 +2614,7 @@ node_clone(
 	}
 
 	/* The checked shared helper publishes only a complete native copy. */
-	status = bind_clone_node(realm, node->document, node, deep, &clone);
+	status = bind_clone_node(realm, node->document, node, deep, NULL, &clone);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &copy_root);
 		vm_heap_remove_root(realm->heap, &source_root);
@@ -2625,7 +2631,7 @@ node_clone(
 
 	/* The custom elements of the copy are built before the call returns. */
 	if (status == 0)
-		status = bind_mutation_made(clone);
+		status = bind_mutation_made(window, clone);
 
 	/* Current native ownership determines the wrapper even through a borrowed method. */
 	if (status == 0)
@@ -2767,7 +2773,7 @@ node_notify_style_parent(
 	return 0;
 }
 
-/* Gives an Attr a new value; null is the empty string.  prefix starts the exception of a document that requires trusted values. */
+/* Gives an Attr a new value; null or undefined is the empty string.  prefix starts the exception of a document that requires trusted values. */
 static int
 node_attr_value_set(
 	struct vm_realm *realm,
@@ -2782,7 +2788,7 @@ node_attr_value_set(
 	int status;
 
 	/* The value as a fixed string. */
-	if (value == VM_VALUE_NULL) {
+	if (value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED) {
 		string = vm_string_fixed_utf8(realm->heap, "", 0U);
 		if (string == NULL)
 			return ENOMEM;

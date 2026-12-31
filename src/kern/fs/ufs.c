@@ -1619,6 +1619,7 @@ static int j3_lines_aligned(struct mount *mountp);
 static int persist_inode_locked(struct inode *);
 static int prepare_inode_locked(struct inode *inode, uint8_t *block, uint64_t *location);
 static uint64_t inode_fragment(struct inode *inode);
+static int next_generation(struct inode *inode);
 static void encode_inode_locked(struct inode *inode, uint8_t *block);
 static ssize_t ufs_getxattr(struct inode *, const char *, void *, size_t);
 static int ufs_setxattr(struct inode *, const char *, const void *, size_t, unsigned);
@@ -8871,6 +8872,9 @@ encode_inode_locked(
 	ufs_put16(raw, UFS_DI_NLINK, (uint16_t)inode->i_linkcount,
 		  ms->super.swapped);
 
+	/* Which file of those that had this number in turn the inode is. */
+	ufs_put32(raw, UFS_DI_GEN, ui->generation, ms->super.swapped);
+
 	/* The length of the file, in bytes. */
 	ufs_put64(raw, UFS_DI_SIZE, (uint64_t)inode->i_size,
 		  ms->super.swapped);
@@ -15840,6 +15844,45 @@ reserve_inode_group(
 	return 0;
 }
 
+/*
+ * Gives a new inode the generation after the one its number had before, so
+ * that what still names the earlier file does not find this one.
+ */
+static int
+next_generation(
+	struct inode *inode)
+{
+	struct ufs_mount_state *ms;
+	uint8_t *block;
+	uint32_t index;
+	uint32_t generation;
+	int error;
+
+	/* Reads the block the inode is in. */
+	ms = state(inode->i_mount);
+	block = kern_malloc(ms->super.bsize);
+	if (block == NULL)
+		return ENOMEM;
+	error = read_block(inode->i_mount, inode_fragment(inode), block);
+	if (error != 0) {
+		kern_free(block);
+		return error;
+	}
+
+	/* Takes the next generation; zero is not one. */
+	index = (uint32_t)inode->i_ino % ms->super.ipg;
+	generation = ufs_get32(block + (index % ms->super.inopb) * UFS_DINODE_SIZE,
+			       UFS_DI_GEN, ms->super.swapped) + 1U;
+	if (generation == 0)
+		generation = 1;
+	info(inode)->generation = generation;
+
+	kern_free(block);
+
+	/* Succeeded: the first write of the inode records it. */
+	return 0;
+}
+
 static int
 new_inode(
 	struct inode *directory,
@@ -15945,9 +15988,18 @@ new_inode(
 		break;
 	}
 
-	/* A grouped creation has already published everything below. */
-	if (!grouped)
-		info(inode)->generation = number;
+	/* A grouped creation has already given the file its generation. */
+	if (!grouped) {
+		error = next_generation(inode);
+		if (error != 0) {
+			/* Undoes the creation of a file whose place could not be read. */
+			discarded = discard_new_inode_after_error(
+				inode, directory_counted, error);
+
+			/* Reports why the creation failed, or could not be undone. */
+			return discarded;
+		}
+	}
 
 	/* Lets the generic layer apply the request to the new inode. */
 	error = inode_creation_prepare(directory, inode, request);
@@ -18591,14 +18643,15 @@ ufs_rename(
 	if (old_dot || new_dot)
 		return EINVAL;
 
-	/* Compares the two names byte for byte. */
-	difference = kern_memcmp(old_name->cn_nameptr, new_name->cn_nameptr,
-			    old_name->cn_namelen);
+	/* Compares the two names byte for byte; names of two lengths differ. */
+	difference = 1;
+	if (old_name->cn_namelen == new_name->cn_namelen) {
+		difference = kern_memcmp(old_name->cn_nameptr, new_name->cn_nameptr,
+				    old_name->cn_namelen);
+	}
 
 	/* Succeeded: renaming a name onto itself changes nothing. */
-	if (old_directory == new_directory &&
-	    old_name->cn_namelen == new_name->cn_namelen &&
-	    difference == 0) {
+	if (old_directory == new_directory && difference == 0) {
 		/* Succeeded. */
 		return 0;
 	}

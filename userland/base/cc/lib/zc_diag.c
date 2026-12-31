@@ -53,6 +53,7 @@ zc_diag_init(
 	diag->warning_count = 0;
 	diag->warnings_are_errors = 0;
 	diag->warnings_suppressed = 0;
+	diag->notes_dropped = 0;
 	diag->muted = 0;
 
 	/* Remembers the name for messages written where no sink is at hand. */
@@ -80,6 +81,9 @@ zc_error(
 
 	/* The driver turns this count into the exit status. */
 	diag->error_count++;
+
+	/* The notes after it add to it. */
+	diag->notes_dropped = 0;
 }
 
 /*
@@ -95,9 +99,12 @@ zc_warning(
 	va_list arguments;
 	const char *kind;
 
-	/* A suppressed warning is neither written nor counted. */
-	if (diag->warnings_suppressed)
+	/* A suppressed warning is neither written nor counted, and takes its notes with it. */
+	if (diag->warnings_suppressed) {
+		diag->notes_dropped = 1;
 		return;
+	}
+	diag->notes_dropped = 0;
 
 	/* Under -Werror a warning is written and counted as an error. */
 	kind = "warning";
@@ -119,7 +126,7 @@ zc_warning(
 }
 
 /*
- * Writes one note that adds to the error just written; not counted.
+ * Writes one note that adds to the message just written; not counted.
  */
 void
 zc_note(
@@ -129,6 +136,10 @@ zc_note(
 	...)
 {
 	va_list arguments;
+
+	/* A note says nothing without the warning it adds to. */
+	if (diag->notes_dropped)
+		return;
 
 	/* Writes the line, reading the caller's arguments once; a note is not counted, and a muted sink writes nothing. */
 	if (!diag->muted) {

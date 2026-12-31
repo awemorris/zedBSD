@@ -1,0 +1,5 @@
+<!doctype html><button id=b style="position:absolute;left:20px;top:20px;width:80px;height:40px">b</button>
+<script>
+const T=['button','checkbox','color','date','datetime-local','email','hidden','image','month','number','password','radio','range','reset','search','submit','tel','text','time','url','week'];let k=0;
+b.onclick=()=>{const t=T[k>>1],ro=k&1;k++;if(!t)return;const i=document.createElement('input');i.type=t;if(ro)i.readOnly=true;document.body.append(i);let r='';try{i.showPicker()}catch(e){r=e.name}console.log('TT '+t+(ro?' readonly':'')+' '+r+' '+navigator.userActivation.isActive);i.blur();i.remove()};
+</script>

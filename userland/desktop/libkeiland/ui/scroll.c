@@ -6,8 +6,8 @@
  */
 
 /*
- * The scroll of the library (ws090-p003, plan/ws090/design.md section 6):
- * one part of a window whose content is larger than the part.
+ * The scroll of the library: one part of a window whose content is larger
+ * than the part.
  *
  * Three things move the content, one at a time: a glide (the wheel and
  * the keys), which closes on its target by e every KL_SCROLL_GLIDE_US and
@@ -17,15 +17,15 @@
  * takes over: a wheel turned while the content flies stops the flight, a
  * finger that touches stops a glide.
  *
- * A touch pad's two fingers (KL_VERSION 40, BUG-211) hold the content as a
- * finger on the screen does: each of their moves moves it at once (no
- * glide, BUG-218), and when they lift (axis_stop) it flies on at their
- * velocity.  The scroller does both (kl_scroller_axis, KL_VERSION 41), with
- * the same inertia and rubber band as a finger's.
+ * A touch pad's two fingers (KL_VERSION 40) hold the content as a finger on
+ * the screen does: each of their moves moves it at once (no glide), and when
+ * they lift (axis_stop) it flies on at their velocity.  The scroller does
+ * both (kl_scroller_axis, KL_VERSION 41), with a touch pad's momentum and
+ * rubber band, which are not the finger's.
  *
  * The ends are 0..content-viewport on each axis that scrolls, and the
  * rubber band is measured against the viewport; kl_scroll_set_bounds
- * (KL_VERSION 61, ws090-p015) gives other ends and another size instead,
+ * (KL_VERSION 61) gives other ends and another size instead,
  * for a view whose position runs below 0 (Terminal's scrollback) or whose
  * content is laid out by the program (Notes' zoomed page).
  */
@@ -173,6 +173,28 @@ kl_scroll_set_bounds(
 	scroll->to_y = scroll_within(scroll->to_y, scroll_minimum_y(scroll), kl_scroll_limit_y(scroll));
 
 	/* Succeeded: the ends hold. */
+	return 0;
+}
+
+/*
+ * Sets how much of the position one logical pixel is, for the finger's and
+ * the touch pad's motions (KL_VERSION 140).
+ *
+ * Returns 0, or EINVAL for a value not above zero.
+ */
+int
+kl_scroll_set_scale(
+	struct kl_scroll *scroll,
+	double scale)
+{
+	int error;
+
+	/* The scroller takes it. */
+	error = kl_scroller_set_scale(scroll->scroller, scale);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the scale holds. */
 	return 0;
 }
 

@@ -53,10 +53,15 @@
  */
 
 #include "kwl.h"
+#include "confirm-ask.h"
+#include "key-ask.h"
 #include "media.h"
 
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
+#include "userland/desktop/paths.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
+
+#include <keiland/keiland.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -212,6 +217,9 @@ struct system_network_wait {
 #define SYSTEM_PIN_ADD_KEY	3U
 #define SYSTEM_HOME_MAX		512U
 
+/* What the notice of a changed PIN opens. */
+#define SYSTEM_SIGN_IN_PAGE	KEILAND_BINDIR "/settings security-keys"
+
 /* A mount or an eject waiting for volumed: the backend's number, and who asked (client, object, request). */
 struct system_devices_wait {
 	uint32_t request;
@@ -250,6 +258,9 @@ struct system_details_wait {
  *     (ws172-p003: its touch is told to the object), and a key's own
  *     operation by pin_kind (ws199-p001: SYSTEM_PIN_KEYINFO or
  *     SYSTEM_PIN_KEYOP, whose replug is told too);
+ *   - the change of the PIN waiting for its end (change, change_waiting
+ *     while sessiond has it, change_what the protocol's KL_SYSTEM_CHANGE_*),
+ *     which the compositor's dialog asks the person about;
  *   - what the user has enrolled as sessiond last answered (enrolled_known,
  *     enrolled_pin, enrolled_keys, and the keys enrolled_list of
  *     enrolled_list_count), whether it is to be asked
@@ -291,6 +302,9 @@ struct system_state {
 	unsigned pin_waiting;
 	unsigned pin_key;
 	unsigned pin_kind;
+	struct system_devices_wait change;
+	unsigned change_waiting;
+	uint32_t change_what;
 	unsigned enrolled_known;
 	unsigned enrolled_pin;
 	unsigned enrolled_keys;
@@ -332,6 +346,10 @@ static int system_account_key(struct kwl_object *object, uint32_t opcode, const 
 static int system_account_key_op(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int system_key_op_begin(struct kwl_object *object, uint32_t number, uint32_t opcode, const char *first, const char *second);
 static struct kwl_object *system_pin_object(struct kwl_server *server, unsigned version);
+static int system_account_change(struct kwl_object *object, const unsigned char *bytes, size_t size);
+static int system_change_busy(struct kwl_server *server);
+static unsigned system_change_origin(const struct kwl_client *client, struct kwl_object *surface);
+static struct kwl_object *system_change_object(struct kwl_server *server);
 static int system_key_options_begin(struct kwl_object *object, uint32_t number, const char *password, uint32_t key_pin, uint32_t key_touch);
 static int system_account_methods(struct kwl_object *object, const unsigned char *bytes, size_t size);
 static int system_methods_begin(struct kwl_object *object, uint32_t number, const char *password, uint32_t methods);
@@ -437,6 +455,7 @@ kwl_system_bind(
 	int printers;
 	int managed;
 	int elevate;
+	int confirms;
 	int error;
 
 	/* Every part version 1 has. */
@@ -496,6 +515,11 @@ kwl_system_bind(
 	managed = kl_backend_session_managed(manager->client->server->backend);
 	if (manager->version >= KL_SYSTEM_SINCE_PIN && managed)
 		bits |= KL_SYSTEM_CAPABILITY_PIN;
+
+	/* The change of the PIN and sign_in, at version 42 where the compositor's dialog is (confirm-ask.c). */
+	confirms = kwl_confirm_ask_available(manager->client->server);
+	if (manager->version >= KL_SYSTEM_SINCE_SIGN_IN && confirms)
+		bits |= KL_SYSTEM_CAPABILITY_SIGN_IN;
 
 	/* The admin actions, at version 37 in a session whose manager runs them (admin-ask.c). */
 	elevate = kwl_admin_available(manager->client->server);
@@ -631,6 +655,9 @@ kwl_system_tick(
 
 	/* The security key requests: their waits, the engine's news and the dialog (key-ask.c). */
 	kwl_key_ask_tick(server);
+
+	/* The dialog that confirms the person: the lock, the end of its wait (confirm-ask.c). */
+	kwl_confirm_ask_tick(server);
 
 	/* The phone: the paired phone's news, the answers and the messages (phone-shell.c, ws197-p004a). */
 	kwl_phone_tick(server);
@@ -1424,6 +1451,90 @@ kwl_backend_keys_changed(
 	kwl_key_ask_keys_changed(data);
 }
 
+/*
+ * Takes the session manager's word about the change of the PIN under way
+ * (the backend's session_change): the compositor's dialog has every word,
+ * and the program that asked hears the end.  A change made is told on the
+ * screen too, whoever asked for it.
+ */
+void
+kwl_backend_session_change(
+	void *data,
+	const struct kl_backend_change_answer *answer)
+{
+	struct kwl_server *server;
+	struct kwl_object *object;
+	unsigned char payload[128];
+	const char *title;
+	size_t offset;
+	uint32_t number;
+	int error;
+
+	/* The dialog first: it asks, goes on or closes. */
+	server = data;
+	kwl_confirm_ask_take(server, answer);
+
+	/* A question is the dialog's alone; only the end is the program's. */
+	if (answer->kind != KL_BACKEND_CHANGE_DONE && answer->kind != KL_BACKEND_CHANGE_FAILED)
+		return;
+	if (!system_state.change_waiting)
+		return;
+	system_state.change_waiting = 0U;
+	number = system_state.change.number;
+	error = 0;
+	if (answer->kind == KL_BACKEND_CHANGE_FAILED)
+		error = answer->error;
+	printf("KWL SYSTEM account change end number=%u what=%u error=%d reason=%s\n", number, system_state.change_what, error, answer->reason);
+
+	/* What the user signs in with may have changed. */
+	system_state.enrolled_wanted = 1U;
+
+	/* The program's answer, when its object is still there: a refusal's word first, then the result. */
+	object = system_change_object(server);
+	if (object != NULL) {
+		if (error == EACCES && answer->reason[0] != '\0') {
+			offset = system_put_word(payload, 0U, number);
+			offset = system_put_string(payload, offset, answer->reason);
+			(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_REFUSED, payload, offset);
+		}
+
+		/* The result. */
+		system_result(object, KL_SYSTEM_ACCOUNT_EVENT_RESULT, number, system_result_of(error));
+	}
+
+	/* A changed PIN is told the person at the screen, and stays in the list of notices; a Secure PIN by its own name. */
+	if (answer->kind == KL_BACKEND_CHANGE_DONE) {
+		title = kl_tr("The PIN was set");
+		if (system_state.change_what == KL_SYSTEM_CHANGE_SET_SECURE_PIN || system_state.change_what == KL_SYSTEM_CHANGE_RENEW_SECURE_PIN)
+			title = kl_tr("The Secure PIN was set");
+		(void)kwl_notify_system_post(server, title, kl_tr("If this was not you, look at Sign-in in Settings."), 0U, SYSTEM_SIGN_IN_PAGE);
+	}
+}
+
+/* Finds the object that asked the change of the PIN that waits; NULL when it or its client went. */
+static struct kwl_object *
+system_change_object(
+	struct kwl_server *server)
+{
+	struct kwl_client *client;
+	struct kwl_object *object;
+	struct system_devices_wait *wait;
+
+	/* The asking client, then its object. */
+	wait = &system_state.change;
+	for (client = server->clients; client != NULL; client = client->next) {
+		if (client->number != wait->client || client->fatal)
+			continue;
+		object = kwl_find(client, wait->object);
+		if (object == NULL || object->dead || object->kind != KWL_SYSTEM_ACCOUNT)
+			return NULL;
+		return object;
+	}
+
+	/* Gone. */
+	return NULL;
+}
+
 /* Finds the object that asked the change that waits, of at least version; NULL when it or its client went. */
 static struct kwl_object *
 system_pin_object(
@@ -2107,6 +2218,14 @@ system_account_request(
 		return error;
 	}
 
+	/* The change of the PIN through the compositor's dialog since version 42. */
+	if (opcode == KL_SYSTEM_ACCOUNT_CHANGE) {
+		if (object->version < KL_SYSTEM_SINCE_SIGN_IN)
+			return EPROTO;
+		error = system_account_change(object, bytes, size);
+		return error;
+	}
+
 	/* The PIN's change since version 10 (ws163-p003). */
 	if (opcode == KL_SYSTEM_ACCOUNT_SET_PIN) {
 		if (object->version < KL_SYSTEM_SINCE_PIN)
@@ -2212,6 +2331,174 @@ system_account_request(
 
 	/* Succeeded: the request is answered, now or when the change is made. */
 	return 0;
+}
+
+/*
+ * Takes change(number, surface, what) of an account object: a change of the
+ * PIN the person works on in surface, which the session manager makes after
+ * asking in the compositor's dialog.  A refusal is answered at once; a change
+ * passed on is answered by kwl_backend_session_change.
+ */
+static int
+system_account_change(
+	struct kwl_object *object,
+	const unsigned char *bytes,
+	size_t size)
+{
+	struct kwl_server *server;
+	struct kwl_object *surface;
+	enum kwl_confirm_change confirm;
+	enum kwl_confirm_have have;
+	uint32_t number;
+	uint32_t surface_id;
+	uint32_t what;
+	unsigned backend_what;
+	unsigned origin;
+	int available;
+	int busy;
+	int error;
+
+	/* The number, the surface and what is changed. */
+	if (size != 12U)
+		return EPROTO;
+	number = system_word(bytes, 0U);
+	surface_id = system_word(bytes, 4U);
+	what = system_word(bytes, 8U);
+	server = object->client->server;
+
+	/* Without the dialog there is no change. */
+	available = kwl_confirm_ask_available(server);
+	if (!available) {
+		system_result(object, KL_SYSTEM_ACCOUNT_EVENT_RESULT, number, KL_SYSTEM_RESULT_UNSUPPORTED);
+		return 0;
+	}
+
+	/* A change the protocol names, as the dialog and the backend know it. */
+	switch (what) {
+	case KL_SYSTEM_CHANGE_SET_PIN:
+		confirm = KWL_CONFIRM_CHANGE_PIN;
+		backend_what = KL_BACKEND_CHANGE_PIN;
+		break;
+	case KL_SYSTEM_CHANGE_SET_SECURE_PIN:
+		confirm = KWL_CONFIRM_CHANGE_SECURE_PIN;
+		backend_what = KL_BACKEND_CHANGE_SECURE_PIN;
+		break;
+	case KL_SYSTEM_CHANGE_RENEW_SECURE_PIN:
+		confirm = KWL_CONFIRM_CHANGE_SECURE_PIN;
+		backend_what = KL_BACKEND_CHANGE_SECURE_PIN_CHANGED;
+		break;
+	default:
+		system_result(object, KL_SYSTEM_ACCOUNT_EVENT_RESULT, number, KL_SYSTEM_RESULT_INVALID);
+		return 0;
+	}
+
+	/* One change or dialog at a time, and none on the locked screen. */
+	busy = system_change_busy(server);
+	if (busy) {
+		system_result(object, KL_SYSTEM_ACCOUNT_EVENT_RESULT, number, KL_SYSTEM_RESULT_BUSY);
+		return 0;
+	}
+
+	/* The window the person works in: the client's surface, with the keyboard on one of the client's. */
+	surface = NULL;
+	if (surface_id != 0U)
+		surface = kwl_find(object->client, surface_id);
+	if (surface == NULL || surface->kind != KWL_SURFACE || server->focus == NULL || server->focus->client != object->client) {
+		system_result(object, KL_SYSTEM_ACCOUNT_EVENT_RESULT, number, KL_SYSTEM_RESULT_INVALID);
+		return 0;
+	}
+
+	/* The PIN there now, for the dialog's words. */
+	have = KWL_CONFIRM_HAVE_NONE;
+	if (system_state.enrolled_pin == KL_BACKEND_PIN_SET)
+		have = KWL_CONFIRM_HAVE_PIN;
+	else if (system_state.enrolled_pin == KL_BACKEND_PIN_SECURE)
+		have = KWL_CONFIRM_HAVE_SECURE_PIN;
+
+	/* The dialog is readied; it opens with the manager's first question. */
+	origin = system_change_origin(object->client, surface);
+	error = kwl_confirm_ask_begin(server, surface, confirm, have);
+	if (error != 0) {
+		system_result(object, KL_SYSTEM_ACCOUNT_EVENT_RESULT, number, system_result_of(error));
+		return 0;
+	}
+
+	/* The session manager is asked; a dialog readied for a change that cannot be asked goes. */
+	error = kl_backend_session_change(server->backend, origin, backend_what);
+	if (error != 0) {
+		kwl_confirm_ask_close(server, "start");
+		system_result(object, KL_SYSTEM_ACCOUNT_EVENT_RESULT, number, system_result_of(error));
+		return 0;
+	}
+
+	/* Records who asked, so that the end finds the object. */
+	system_state.change.client = object->client->number;
+	system_state.change.object = object->id;
+	system_state.change.number = number;
+	system_state.change_waiting = 1U;
+	system_state.change_what = what;
+	printf("KWL SYSTEM account change client=%llu number=%u what=%u origin=%u\n", (unsigned long long)object->client->number, number, what, origin);
+
+	/* Succeeded: the answer comes with the manager's end. */
+	return 0;
+}
+
+/* Tells whether a change of the PIN cannot begin now: the screen is locked, one is under way, or another dialog shows. */
+static int
+system_change_busy(
+	struct kwl_server *server)
+{
+	int showing;
+
+	/* The lock screen, or a change not over yet. */
+	if (server->locked || system_state.change_waiting)
+		return 1;
+
+	/* The dialogs that have the input. */
+	showing = kwl_system_dialog_showing();
+	if (showing)
+		return 1;
+	showing = kwl_bluetooth_ask_showing();
+	if (showing)
+		return 1;
+	showing = kwl_power_dialog_showing(server);
+	if (showing)
+		return 1;
+
+	/* Free. */
+	return 0;
+}
+
+/*
+ * Says who a change comes from: the desktop's Settings just used by the
+ * person, Settings with no press for a while, or another program.
+ */
+static unsigned
+system_change_origin(
+	const struct kwl_client *client,
+	struct kwl_object *surface)
+{
+	struct kwl_object *root;
+	uint64_t now;
+	int same;
+
+	/* Only the desktop's Settings speaks for the person; a program not known is another. */
+	same = -1;
+	if (client->program != NULL)
+		same = strcmp(client->program, KWL_CONFIRM_ASK_SETTINGS);
+	if (same != 0)
+		return KL_BACKEND_ORIGIN_OTHER_PROGRAM;
+
+	/* The window's last press: none, or an old one, is nobody's. */
+	root = kwl_key_ask_root(surface);
+	if (root == NULL || root->key_pressed_ms == 0U)
+		return KL_BACKEND_ORIGIN_STALE;
+	now = kwl_milliseconds();
+	if (now - root->key_pressed_ms > KWL_CONFIRM_ASK_FRESH_MS)
+		return KL_BACKEND_ORIGIN_STALE;
+
+	/* The person just used it. */
+	return KL_BACKEND_ORIGIN_PERSON;
 }
 
 /*
@@ -2864,8 +3151,11 @@ system_account_enrolled(
 {
 	unsigned char payload[128];
 	uint32_t words[2];
+	uint32_t sign_in[3];
 	size_t offset;
 	size_t index;
+	int confirms;
+	int chip;
 
 	/* Only known state, to an object of version 11 or later. */
 	if (!system_state.enrolled_known)
@@ -2895,8 +3185,26 @@ system_account_enrolled(
 		(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_OPTIONS, words, sizeof(words));
 	}
 
+	/* What the user signs in with, where the compositor's dialog changes it: told before enrolled. */
+	confirms = kwl_confirm_ask_available(object->client->server);
+	if (object->version >= KL_SYSTEM_SINCE_SIGN_IN && confirms) {
+		sign_in[0] = KL_SYSTEM_PIN_NONE;
+		if (system_state.enrolled_pin == KL_BACKEND_PIN_SET)
+			sign_in[0] = KL_SYSTEM_PIN_SET;
+		else if (system_state.enrolled_pin == KL_BACKEND_PIN_SECURE)
+			sign_in[0] = KL_SYSTEM_PIN_SECURE;
+		chip = kl_backend_session_chip(object->client->server->backend);
+		sign_in[1] = 0U;
+		if (chip != 0)
+			sign_in[1] = 1U;
+		sign_in[2] = 1U;
+		(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_SIGN_IN, sign_in, sizeof(sign_in));
+	}
+
 	/* Whether a PIN is set, and the security keys. */
-	words[0] = system_state.enrolled_pin;
+	words[0] = 0U;
+	if (system_state.enrolled_pin != KL_BACKEND_PIN_NONE)
+		words[0] = 1U;
 	words[1] = system_state.enrolled_keys;
 	(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_ENROLLED, words, sizeof(words));
 }
@@ -4338,6 +4646,8 @@ system_result_of(
 		return KL_SYSTEM_RESULT_DENIED;
 	case ENOTSUP:
 		return KL_SYSTEM_RESULT_UNSUPPORTED;
+	case ECANCELED:
+		return KL_SYSTEM_RESULT_CANCELED;
 	case ENOENT:
 	case ENODEV:
 	case ENOTCONN:

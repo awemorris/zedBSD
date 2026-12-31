@@ -193,6 +193,12 @@ struct truetype_face {
 	/* Whether the outlines are made bold (truetype_set_bold): widened as vectors before they are drawn. */
 	unsigned bold;
 
+	/* How far a point moves right for each pixel over the baseline (truetype_set_slant). */
+	float slant;
+
+	/* How far every point moves right, in pixels below one (truetype_set_shift). */
+	float shift;
+
 	/*
 	 * The companions (companion.c): the face of the same
 	 * glyphs in a bold weight, which draws them while the face is bold;
@@ -280,6 +286,9 @@ void truetype_outline_bounds(const struct truetype_outline *outline,
  */
 int truetype_outline_embolden(struct truetype_outline *outline,
 			      float x_strength, float y_strength);
+
+/* Moves every point of an outline right by slant times its height over the baseline. */
+void truetype_outline_slant(struct truetype_outline *outline, float slant);
 
 void truetype_rasterize(const struct truetype_outline *outline,
 			const struct truetype_glyph *metrics,

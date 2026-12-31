@@ -1198,6 +1198,8 @@ system_view_error_of(
 		return ENOBUFS;
 	case KL_SYSTEM_RESULT_NOT_CONNECTED:
 		return ENOTCONN;
+	case KL_SYSTEM_RESULT_CANCELED:
+		return ECANCELED;
 	default:
 		break;
 	}

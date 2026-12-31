@@ -1,0 +1,126 @@
+# Photos's texts in de (domain photos).
+# The menus (main.c's tables).
+msg	File	Datei
+msg	Import Photo...	Foto importieren...
+msg	Import Folder...	Ordner importieren...
+msg	Refresh	Aktualisieren
+msg	Quit Photos	Fotos beenden
+msg	Photo	Foto
+msg	Favorite	Favorit
+msg	Rotate Left	Nach links drehen
+msg	Rotate Right	Nach rechts drehen
+msg	Add to Album...	Zum Album hinzufügen...
+msg	Slideshow	Diashow
+msg	Show in Files	In Dateien zeigen
+msg	Back to Photos	Zurück zu den Fotos
+msg	Delete...	Löschen...
+msg	Zoom In	Vergrößern
+msg	Zoom Out	Verkleinern
+msg	Fit to Window	An Fenster anpassen
+msg	Album	Album
+msg	New Album...	Neues Album...
+msg	Rename Album...	Album umbenennen...
+msg	Delete Album...	Album löschen...
+msg	Remove from Album	Aus Album entfernen
+# The file chooser.
+msg	Photos and Videos	Fotos und Videos
+msg	All files	Alle Dateien
+msg	Import Photo	Foto importieren
+msg	Import Folder	Ordner importieren
+# The notices (main.c and view.c).
+msg	The media library is unavailable.	Die Medienbibliothek ist nicht verfügbar.
+msg	A media operation is already running. Try again when it finishes.	Ein Medienvorgang läuft bereits. Versuchen Sie es erneut, wenn er beendet ist.
+msg	The media import could not be started.	Der Medienimport konnte nicht gestartet werden.
+msg	Importing media in the background...	Medien werden im Hintergrund importiert ...
+msg	The media operation could not be completed.	Der Medienvorgang konnte nicht abgeschlossen werden.
+msg	Media deleted from the library.	Medien aus der Bibliothek gelöscht.
+msg	Only the first 256 files were imported.	Nur die ersten 256 Dateien wurden importiert.
+msg	Media imported into the library.	Medien in die Bibliothek importiert.
+msg	Select a photo to show in Files.	Wählen Sie ein Foto, das in Dateien gezeigt werden soll.
+msg	Files could not be opened.	Dateien konnte nicht geöffnet werden.
+msg	The file chooser could not be shown.	Die Dateiauswahl konnte nicht angezeigt werden.
+msg	Too many photos to drag.	Zu viele Fotos zum Ziehen.
+msg	The media changes could not be prepared.	Die Medienänderungen konnten nicht vorbereitet werden.
+msg	The media changes could not be saved.	Die Medienänderungen konnten nicht gespeichert werden.
+msg	The media deletion could not be started.	Das Löschen der Medien konnte nicht gestartet werden.
+msg	Deleting media in the background...	Medien werden im Hintergrund gelöscht ...
+msg	Select media to delete.	Wählen Sie die zu löschenden Medien.
+msg	Up to {1} items can be deleted at once.	Höchstens {1} Objekte können auf einmal gelöscht werden.
+msg	Added to Favorites	Zu den Favoriten hinzugefügt
+msg	Removed from Favorites	Aus den Favoriten entfernt
+msg	Added {1} photos to Favorites	{1} Fotos zu den Favoriten hinzugefügt
+msg	Removed {1} photos from Favorites	{1} Fotos aus den Favoriten entfernt
+msg	The album could not be deleted.	Das Album konnte nicht gelöscht werden.
+msg	That name cannot be an album's.	Dieser Name kann nicht für ein Album verwendet werden.
+msg	The album could not be changed.	Das Album konnte nicht geändert werden.
+msg	Added to {1}	Zu „{1}“ hinzugefügt
+msg	Added {1} photos to {2}	{1} Fotos zu „{2}“ hinzugefügt
+msg	Choose an album first.	Wählen Sie zuerst ein Album.
+msg	Select photos to remove from the album.	Wählen Sie die Fotos, die aus dem Album entfernt werden sollen.
+msg	Some photos could not be removed from the album.	Einige Fotos konnten nicht aus dem Album entfernt werden.
+msg	Removed 1 photo from {1}	1 Foto aus „{1}“ entfernt
+msg	Removed {1} photos from {2}	{1} Fotos aus „{2}“ entfernt
+# The confirmations (main.c).
+msg	Delete	Löschen
+msg	Cancel	Abbrechen
+msg	Delete media?	Medien löschen?
+msg	Permanently delete this item from the library? The original import source is kept.	Dieses Objekt endgültig aus der Bibliothek löschen? Die importierte Originaldatei bleibt erhalten.
+msg	Delete {1} items?	{1} Objekte löschen?
+msg	Permanently delete these items from the library? The original import sources are kept.	Diese Objekte endgültig aus der Bibliothek löschen? Die importierten Originaldateien bleiben erhalten.
+msg	Delete the album "{1}"?	Album „{1}“ löschen?
+msg	The photos stay in the library.	Die Fotos bleiben in der Bibliothek.
+# The window (view.c).
+msg	Photos	Fotos
+msg	Albums	Alben
+msg	Timeline	Zeitleiste
+msg	Favorites	Favoriten
+plural	{1} photo	{1} photos	{1} Foto	{1} Fotos
+msg	{1} of {2} selected	{1} von {2} ausgewählt
+msg	Import	Importieren
+msg	Done	Fertig
+msg	No photos yet. Drop photos or folders here, or press Import to choose a folder.	Noch keine Fotos. Legen Sie Fotos oder Ordner hier ab oder drücken Sie auf „Importieren“, um einen Ordner zu wählen.
+msg	No favorites yet. Select a photo and press F to add it.	Noch keine Favoriten. Wählen Sie ein Foto und drücken Sie F, um es hinzuzufügen.
+msg	No photos in this album yet. Select a photo in Timeline and press A to add it.	Noch keine Fotos in diesem Album. Wählen Sie ein Foto in der Zeitleiste und drücken Sie A, um es hinzuzufügen.
+msg	Import My Pictures Folder	Ordner „Pictures“ importieren
+msg	This photo cannot be shown.	Dieses Foto kann nicht angezeigt werden.
+msg	Back	Zurück
+msg	Unfavorite	Aus Favoriten entfernen
+msg	Stop	Stopp
+msg	{1} of {2}	{1} von {2}
+msg	Add to Album	Zum Album hinzufügen
+msg	Add {1} Photos to Album	{1} Fotos zum Album hinzufügen
+msg	New Album	Neues Album
+msg	New album name	Name des neuen Albums
+msg	Create	Erstellen
+msg	Rename Album	Album umbenennen
+msg	Rename	Umbenennen
+msg	Album name	Albumname
+# The months: heading of the grid (month and year).
+msg	January	Januar
+msg	February	Februar
+msg	March	März
+msg	April	April
+msg	May	Mai
+msg	June	Juni
+msg	July	Juli
+msg	August	August
+msg	September	September
+msg	October	Oktober
+msg	November	November
+msg	December	Dezember
+# The month as part of a date.
+ctx	day	January	Januar
+ctx	day	February	Februar
+ctx	day	March	März
+ctx	day	April	April
+ctx	day	May	Mai
+ctx	day	June	Juni
+ctx	day	July	Juli
+ctx	day	August	August
+ctx	day	September	September
+ctx	day	October	Oktober
+ctx	day	November	November
+ctx	day	December	Dezember
+# Dates: {1} month name, {2} year; {1} month name, {2} day, {3} year.
+ctx	date	{1} {2}	{1} {2}
+ctx	date	{1} {2}, {3}	{2}. {1} {3}

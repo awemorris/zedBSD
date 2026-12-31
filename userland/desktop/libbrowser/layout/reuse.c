@@ -16,10 +16,14 @@
  * then owns the memory of the previous one (its arena), as the boxes lie in it.
  *
  * A box taken does not pass through the counters and quotes of the walk that
- * builds the tree.  So each box keeps whether its own part read or set a
- * counter or a quote (ordered), and such a box is built again; the others are
- * taken on a page with counters too.  The box's own counter properties are set
- * again when it is taken, so they alone do not mark it.
+ * builds the tree.  So each box keeps whether its own part set a counter or
+ * moved a quote (ordered), and such a box is built again; the others are taken
+ * on a page with counters too.  The box's own counter properties are set again
+ * when it is taken, so they alone do not mark it.  A box whose content reads
+ * counters keeps what they were (counter_reads), and is taken only where they
+ * read the same.  A box whose text gave its first letter to the ::first-letter
+ * of an element above it is marked as ordered too: taken, it would have the
+ * text without the letter.
  *
  * Such a block is laid out again where its place or the sizes it is given
  * changed.  A block that starts a formatting context of its own is laid out
@@ -192,16 +196,18 @@ layout_reuse_adopt(
 	reuse_mask_take(tree, previous);
 	tree->reuse_base = previous->reuse_age == 0 ? wb_arena_bytes(&previous->arena) : previous->reuse_base;
 	wb_arena_adopt(&tree->arena, &previous->arena);
+	tree->adopted_serial = previous->serial;
 	tree->reuse_age = previous->reuse_age + 1U;
 	previous->root = NULL;
 	return 1;
 }
 
 /*
- * Moves the boxes of content-visibility auto that came with the boxes taken from the previous tree into the list of the new
- * one, which has only those the build made: a box taken is not built, nor is any below it.  A box is in the new tree when
- * the parents above it lead to a box this tree made; the ones above a box left behind are all of earlier trees.  The
- * entries are in the memory the new tree takes with the boxes, and the previous tree lists none afterwards.
+ * Moves the listed boxes (of content-visibility auto, or with a remembered size) that came with the boxes taken from the
+ * previous tree into the list of the new one, which has only those the build made: a box taken is not built, nor is any
+ * below it.  A box is in the new tree when the parents above it lead to a box this tree made; the ones above a box left
+ * behind are all of earlier trees.  The entries are in the memory the new tree takes with the boxes, and the previous tree
+ * lists none afterwards.
  */
 static void
 reuse_auto_take(
@@ -279,7 +285,8 @@ reuse_mask_take(
  * Tells whether the passes that follow the layout have nothing to do in a box's
  * subtree: it is a box of the previous tree whose content is plain flow all the
  * way down (nothing positioned, scrolled, stuck or scaled in it), laid out as it
- * was recorded.
+ * was recorded.  Boxes out of the flow in it that a box above it contains
+ * (reuse_escape) are the placing pass's to place again.
  */
 int
 layout_reuse_frozen(
@@ -525,6 +532,9 @@ layout_reuse_list_rows(
 	if (box->style->font_size != style->font_size || box->style->font_weight != style->font_weight ||
 	    box->style->text_transform != style->text_transform || box->style->zoom_eff != style->zoom_eff)
 		return NULL;
+	if (box->style->font_stretch != style->font_stretch || box->style->font_variation_settings != style->font_variation_settings ||
+	    box->style->font_non_shorthand != style->font_non_shorthand || box->style->font_variant_caps != style->font_variant_caps)
+		return NULL;
 
 	/* Rebuilds the rows when the select's letter-spacing changed. */
 	old_letter = layout_letter_spacing(box->style);
@@ -666,6 +676,8 @@ reuse_inputs(
 		inputs |= 4U;
 	if (box->max_width_hidden)
 		inputs |= 8U;
+	if (box->min_width_hidden)
+		inputs |= 128U;
 	inputs |= (unsigned)tree->logical_mode << 8;
 
 	/* A block whose lines a clamp around it counts is laid out for that count. */
@@ -747,12 +759,15 @@ reuse_replaced(
 	return entry->box;
 }
 
-/* Tells whether a recorded box may be taken and kept whole: plain, or sealed with every box out of the flow below it held by a containing block in it. */
+/*
+ * Tells whether a recorded box may be taken and kept whole: plain, or sealed.  Those out of the flow below it that a
+ * box above it contains (reuse_escape) are placed again in every layout (layout_position), as what contains them may have changed.
+ */
 static int
 reuse_whole(
 	const struct layout_box *box)
 {
-	return box->reuse_plain || (box->reuse_sealed && !box->reuse_escape && !box->atomic);
+	return box->reuse_plain || (box->reuse_sealed && !box->atomic);
 }
 
 /* Tells whether a box, on its own, lays out from its containing block alone when all around it is laid out again: plain flow, or a flex, grid or table box, or a relatively positioned one. */
@@ -818,6 +833,10 @@ reuse_sealed_local(
 	if (box->vt_tree != 0 || box->vt_old != NULL || box->vt_new != NULL)
 		return 0;
 	if (box->anchored != 0 || box->anchor_box != NULL || box->cb_set != 0)
+		return 0;
+
+	/* One placed or sized by an anchor follows where the anchor is and how large it is, which its containing block does not tell. */
+	if (layout_anchor_wanted(box) || box->style->position_anchor != NULL || box->style->position_area >= 0 || box->style->position_try != NULL)
 		return 0;
 	if (box->subgrid_column_span != 0 || box->subgrid_row_span != 0 || box->grid_orthogonal != 0)
 		return 0;
@@ -918,6 +937,10 @@ reuse_allowed(
 	if (box->flex_hypothetical != 0 || box->item_row != 0 || box->item_column != 0 || box->grid_room != 0)
 		return 0;
 
+	/* A part of a formula is laid out by the parts beside it, which its width does not tell. */
+	if (parent->style->math)
+		return 0;
+
 	/*
 	 * Nothing changed under its element since the previous layout, and nothing asks for everything.  Nor is an element under
 	 * it painted differently: its box in the previous tree has the old values.
@@ -928,6 +951,18 @@ reuse_allowed(
 	if ((box->node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
 		return 0;
 	return 1;
+}
+
+/* Tells whether a box makes items of its children: a flex container or a grid. */
+static int
+reuse_makes_items(
+	const struct layout_box *parent)
+{
+	int display;
+
+	/* By the display of its style. */
+	display = parent->style->display;
+	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
 /*
@@ -968,21 +1003,26 @@ layout_reuse_take(
 	struct layout_tree *tree,
 	struct css_engine *css,
 	struct dom_element *element,
-	struct layout_box *parent)
+	struct layout_box *parent,
+	int depth)
 {
 	struct reuse_entry *entry;
 	const struct dom_document *document;
 	struct layout_box *box;
 	int split;
+	int holds;
 
-	/* Only under a block or a flex container of the flow, outside any measuring. */
+	/* Only under a block, a flex container or a grid of the flow, outside any measuring. */
 	if (tree->reuse == NULL || parent == NULL || tree->measuring != 0)
 		return NULL;
 	if (parent->kind != LAYOUT_BLOCK || parent->replaced)
 		return NULL;
+
+	/* A formula is taken whole or built again whole: its parts keep how the ones beside them stretched them. */
+	if (parent->style->math)
+		return NULL;
 	if (parent->style->display != CSS_DISPLAY_BLOCK && parent->style->display != CSS_DISPLAY_LIST_ITEM &&
-	    parent->style->display != CSS_DISPLAY_INLINE_BLOCK && parent->style->display != CSS_DISPLAY_FLEX &&
-	    parent->style->display != CSS_DISPLAY_INLINE_FLEX)
+	    parent->style->display != CSS_DISPLAY_INLINE_BLOCK && !reuse_makes_items(parent))
 		return NULL;
 
 	/* Nothing changed under the element, and nothing asks for everything; nor is an element under it painted differently (its box in the previous tree has the old values). */
@@ -994,10 +1034,6 @@ layout_reuse_take(
 
 	/* Nor a scrolled HTML body: the containment of its parent alone decides whether it scrolls itself. */
 	if ((element->scroll_x != 0.0 || element->scroll_y != 0.0) && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY))
-		return NULL;
-
-	/* Not one in a shadow tree: the marks there do not tell of what its slots show, which changes on the host. */
-	if (dom_tree_root(&element->node) != &document->node)
 		return NULL;
 
 	/*
@@ -1024,18 +1060,22 @@ layout_reuse_take(
 	if (box->ordered)
 		return NULL;
 
+	/* Nor one in a shadow tree with a slot under it: the marks there do not tell of what the slot shows, which changes on the host. */
+	if (box->slotted && dom_tree_root(&element->node) != &document->node)
+		return NULL;
+
 	/* A ruby's annotation is one only in its ruby's lines, and no box is taken there. */
 	if (box->ruby_text)
 		return NULL;
 
 	/*
 	 * An inline box cut around blocks with parts before or after them: taken, its parts would not be made again.
-	 * Nor is one that a flex container makes an item of: an item has a width and edges that such a box had not.
+	 * Nor is one that a flex container or a grid makes an item of: an item has a width and edges that such a box had not.
 	 */
 	split = layout_inline_split(box);
 	if (split && (box->split_lead != NULL || box->split_tail != NULL))
 		return NULL;
-	if (split && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX))
+	if (split && reuse_makes_items(parent))
 		return NULL;
 	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow)
 		return NULL;
@@ -1046,14 +1086,18 @@ layout_reuse_take(
 	if (reuse_item_blockified(box, parent))
 		return NULL;
 
-	/* A broken inline image cleared its dimensions in normal flow and must rebuild when placed in a flex container. */
-	if (box->broken != 0 && box->atomic &&
-	    (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX))
+	/* A broken inline image cleared its dimensions in normal flow and must rebuild when placed in a flex container or a grid. */
+	if (box->broken != 0 && box->atomic && reuse_makes_items(parent))
 		return NULL;
 
 	/* The style is as it was when the box was made. */
 	tree->reuse_roots++;
 	if (!css_engine_style_current(css, element))
+		return NULL;
+
+	/* The counters its content reads read as they did. */
+	holds = layout_counter_reads_hold(tree, element, box, depth);
+	if (!holds)
 		return NULL;
 
 	/* Free of the siblings it had. */

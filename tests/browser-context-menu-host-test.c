@@ -13,7 +13,9 @@
  * callback) unless the page canceled contextmenu; in a paragraph, a text
  * field, a read-only and a password field, an editing host, a button, a link,
  * a frame and, in a view of its own threads, a sandboxed frame and a frame of
- * another origin (which runs in an agent of its own).
+ * another origin (which runs in an agent of its own).  The absolute URL of
+ * the link a press landed on is told with it (none away from a link and in a
+ * frame).
  *
  * Run from the repository's root by tests/browser-context-menu-host-test.sh,
  * which builds libbrowser first and passes it the directory for the pages
@@ -60,17 +62,19 @@ static const char page_text[] =
 	"<input id=pw type=password style=\"top:160px\" value=\"secret\">"
 	"<button id=b style=\"top:200px\">go</button>"
 	"<a id=a href=\"#x\" style=\"top:240px\">link</a>"
+	"<a id=a2 href=\"sub/next.html?q=1\" style=\"top:400px\"><b>bold link</b></a>"
+	"<a id=a3 href=\"javascript:void(0)\" style=\"top:440px\">script link</a>"
 	"<iframe id=f style=\"top:280px;height:40px\" srcdoc=\"<style>*{margin:0;padding:0}body{font:16px/20px monospace}</style>"
-	"<p id=q>inner words here</p>\"></iframe>"
+	"<p id=q>inner words here</p><a href='#y'>frame link</a>\"></iframe>"
 	"<iframe id=g sandbox=\"allow-scripts\" style=\"top:340px;height:40px\" srcdoc=\"<style>*{margin:0;padding:0}body{font:16px/20px monospace}</style>"
 	"<p id=q>inner words here</p><script>getSelection().selectAllChildren(q)</script>\"></iframe>"
-	"<script>var cancelDown=false,cancelMenu=false,starts=0;"
+	"<script>var cancelDown=false,cancelMenu=false,dropLink=false,starts=0;"
 	"document.addEventListener('mousedown',function(e){if(cancelDown)e.preventDefault()});"
-	"document.addEventListener('contextmenu',function(e){if(cancelMenu)e.preventDefault()});"
+	"document.addEventListener('contextmenu',function(e){if(cancelMenu)e.preventDefault();if(dropLink)a.removeAttribute('href')});"
 	"document.addEventListener('selectstart',function(){starts++});"
 	"function reset(){if(document.activeElement)document.activeElement.blur();getSelection().removeAllRanges();"
 	"i.setSelectionRange(0,0);ro.setSelectionRange(0,0);pw.setSelectionRange(0,0);"
-	"cancelDown=false;cancelMenu=false;starts=0}"
+	"cancelDown=false;cancelMenu=false;dropLink=false;starts=0;a.setAttribute('href','#x')}"
 	"addEventListener('keyup',function(kev){"
 	"if(kev.key.indexOf('eval:')===0)console.log('R '+eval(kev.key.substring(5)))},true);"
 	"</script></body></html>";
@@ -87,6 +91,7 @@ static int menu_calls;
 static float menu_x;
 static float menu_y;
 static unsigned menu_edits;
+static char menu_link[512];
 
 /* The pixels the view is drawn into. */
 static uint32_t pixels[WIDTH * HEIGHT];
@@ -96,7 +101,7 @@ static int checks;
 
 static void console_line(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static int clipboard_call(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
-static void context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits);
+static void context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void keep(char *to, size_t size, const void *data, size_t length);
 static void wake(void *context);
 static void turn(struct browser_view *view);
@@ -108,6 +113,7 @@ static void expect_copy(struct browser_view *view, const char *what, const char 
 static const char *value_of(struct browser_view *view, const char *script);
 static void expect_value(struct browser_view *view, const char *what, const char *script, const char *wanted);
 static void expect_menu(const char *what, int calls, float x, float y, unsigned edits);
+static void expect_link(const char *what, const char *start_of, const char *end_of);
 static void check(int ok, const char *what, const char *got, const char *wanted);
 static int make(int threaded, const char *path, void *stack_base, struct browser_view **out);
 static void cases(struct browser_view *view, int threaded);
@@ -161,7 +167,8 @@ context_menu(
 	struct browser_view *view,
 	float x,
 	float y,
-	unsigned edits)
+	unsigned edits,
+	const char *link)
 {
 	(void)context;
 	(void)view;
@@ -170,6 +177,7 @@ context_menu(
 	menu_x = x;
 	menu_y = y;
 	menu_edits = edits;
+	snprintf(menu_link, sizeof(menu_link), "%s", link != NULL ? link : "(none)");
 }
 
 /* Copies bytes into a string, cut to its size. */
@@ -239,6 +247,7 @@ start(
 	menu_x = 0.0f;
 	menu_y = 0.0f;
 	menu_edits = 0U;
+	menu_link[0] = '\0';
 }
 
 /* Presses the secondary button at a place and lets it go there. */
@@ -348,6 +357,27 @@ expect_menu(
 	}
 	snprintf(name, sizeof(name), "%s: the program is told (%s)", what, wanted);
 	check(strcmp(got, wanted) == 0, name, got, wanted);
+}
+
+/* Checks the link the program was told: how it starts and how it ends. */
+static void
+expect_link(
+	const char *what,
+	const char *start_of,
+	const char *end_of)
+{
+	char name[640];
+	char wanted[256];
+	size_t length;
+	size_t tail;
+	int ok;
+
+	length = strlen(menu_link);
+	tail = strlen(end_of);
+	ok = strncmp(menu_link, start_of, strlen(start_of)) == 0 && length >= tail && strcmp(menu_link + length - tail, end_of) == 0;
+	snprintf(wanted, sizeof(wanted), "%s...%s", start_of, end_of);
+	snprintf(name, sizeof(name), "%s: the link told is %s", what, wanted);
+	check(ok, name, menu_link, wanted);
 }
 
 /* Makes a view of a page. */
@@ -522,10 +552,40 @@ cases(
 	expect_menu("M18", 0, 0, 0, 0);
 	expect_value(view, "M18: the release empties the selection", "getSelection().isCollapsed", "true");
 
+	/* L1: a press on a link tells its absolute URL. */
+	start(view, NULL);
+	right(view, 10, 250);
+	expect_link("L1", "file://", "/page.html#x");
+
+	/* L2: so does a press on an element inside a link. */
+	start(view, NULL);
+	right(view, 22, 410);
+	expect_link("L2", "file://", "/sub/next.html?q=1");
+
+	/* L3: away from a link there is none. */
+	start(view, NULL);
+	right(view, 70, 10);
+	expect_link("L3", "(none)", "");
+
+	/* L4: a link of another scheme is told as written. */
+	start(view, NULL);
+	right(view, 22, 450);
+	expect_link("L4", "javascript:void(0)", "");
+
+	/* L5: the URL is the one at the press, though a listener takes the link away. */
+	start(view, "dropLink=true");
+	right(view, 10, 250);
+	expect_link("L5", "file://", "/page.html#x");
+
 	/* F1: a frame of the page's own agent. */
 	start(view, "f.contentWindow.getSelection().selectAllChildren(f.contentDocument.getElementById('q'))");
 	right(view, 22, 290);
 	expect_menu("F1", 1, 22, 290, C | A);
+
+	/* L6: a link in a frame's document is not told. */
+	start(view, NULL);
+	right(view, 22, 310);
+	expect_link("L6", "(none)", "");
 
 	/* G1 and G2: a sandboxed frame, in a view of its own threads; the keys go to it. */
 	if (threaded) {
@@ -547,6 +607,7 @@ remote_cases(
 	menu_calls = 0;
 	right(view, 22, 350);
 	expect_menu("H1", 1, 22, 350, C | A);
+	expect_link("H1", "(none)", "");
 	expect_copy(view, "H2: Control+C copies the frame's selection", "inner");
 
 	/* H3: on the letters outside the selection, a caret there. */

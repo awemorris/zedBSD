@@ -369,6 +369,9 @@ interrupt_take(
 		return error;
 	bus->irq_registered = 1;
 
+	/* Names the line for lsirq. */
+	kern_irq_name(bus->irq, handle_interrupt, bus, "ghci");
+
 	/* Lets the controller deliver the line. */
 	kern_irq_unmask(bus->irq);
 

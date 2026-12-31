@@ -88,6 +88,7 @@
 #include "edge.h"
 #include "extras.h"
 #include "popup.h"
+#include "record.h"
 #include "subsurface.h"
 #include "userland/desktop/typed-log.h"
 #include <keiland/keiland.h>
@@ -1155,6 +1156,7 @@ contact_begin(
 	struct kwl_object *window;
 	struct kwl_object *target;
 	uint32_t elapsed;
+	unsigned covers;
 	int32_t x;
 	int32_t y;
 	int busy;
@@ -1163,6 +1165,7 @@ contact_begin(
 	int inside;
 	int joined;
 	int held;
+	int area_covers;
 	int shown;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
@@ -1185,13 +1188,16 @@ contact_begin(
 
 	/*
 	 * While a system dialog (system-dialog.c), the login screen or the lock
-	 * screen holds the input, a finger is its press through the shell, as
-	 * the pointer's left button; one more while another has it goes
-	 * nowhere.  No client, no keyboard's panel and no title bar hears a
-	 * finger meanwhile.
+	 * screen holds the input, or a recording's area covers the display
+	 * (record-panel.c), a finger is its press through the shell, as the
+	 * pointer's left button; one more while another has it goes nowhere.  No
+	 * client, no keyboard's panel and no title bar hears a finger meanwhile.
 	 */
 	held = kwl_system_dialog_holds(server);
 	if (server->greeter || server->locked)
+		held = 1;
+	area_covers = kwl_record_panel_covers();
+	if (area_covers)
 		held = 1;
 	if (held) {
 		busy = shell_busy();
@@ -1268,8 +1274,11 @@ contact_begin(
 			return;
 		}
 
-		/* The surface under it. */
-		target = surface_at(server, x, y);
+		/* The surface under it, unless App Home or Wiseview covers it. */
+		target = NULL;
+		covers = kwl_glass_covers(server);
+		if (covers == 0U)
+			target = surface_at(server, x, y);
 
 		/* Its client must have wl_touch. */
 		bound = 0;

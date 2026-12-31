@@ -35,6 +35,8 @@ static int build_row_same(const struct terminal_build *build, const struct termi
 static void build_range_add(struct terminal_build *build, size_t first, size_t count);
 static float *build_preedit(struct terminal_build *build, struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, float *vertex, int first_row, int last_row);
 static float *build_search_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, const struct terminal_theme *theme, float *vertex);
+static float *build_close_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, const struct terminal_theme *theme, float *vertex);
+static float *build_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_theme *theme, const char *text, size_t from, size_t selected, size_t caret, int kana, float *vertex);
 static uint32_t build_color(const struct terminal_theme *theme, uint32_t color);
 static uint32_t build_text_next(const char *text, size_t *at, unsigned *marks);
 static uint32_t build_utf8_next(const char *text, size_t *at);
@@ -376,8 +378,9 @@ terminal_build_frame(
 	/* What follows the rows is built every frame. */
 	first = (size_t)(vertex - start) / TERMINAL_VERTEX_FLOATS;
 
-	/* The search bar over the last row, while it is open. */
+	/* The search bar, or the question before closing, over the last row, while it is shown. */
 	vertex = build_search_bar(build, screen, font, window, theme, vertex);
+	vertex = build_close_bar(build, screen, font, window, theme, vertex);
 
 	/* The input method's text being composed, over the cells from the cursor, or from the search bar's caret while it is open. */
 	vertex = build_preedit(build, screen, font, window, vertex, first_row, last_row);
@@ -497,7 +500,7 @@ build_kana_cursor(
 		return 0;
 
 	/* Composed text and the search bar's typing keep the cursor. */
-	if (window->preedit[0] != '\0' || window->search_open)
+	if (window->preedit[0] != '\0' || window->search_open || window->close_open)
 		return 0;
 
 	/* So does a selection. */
@@ -591,8 +594,8 @@ build_kana_under(
 	if (column + 1U >= screen->columns)
 		cells = 1U;
 
-	/* The search bar's row holds no character of the grid. */
-	if (window->search_open)
+	/* The row of the search bar or the question holds no character of the grid. */
+	if (window->search_open || window->close_open)
 		return cells;
 
 	/* The cell of the cursor's line; the right half of a full-width character is covered blank. */
@@ -942,7 +945,79 @@ build_search_bar(
 	const struct terminal_theme *theme,
 	float *vertex)
 {
-	char text[TERMINAL_SEARCH_BYTES + 48];
+	char text[TERMINAL_SEARCH_BYTES + 128];
+	const char *pattern;
+	const char *mark;
+	size_t label;
+	size_t selected;
+	size_t caret;
+	int kana;
+
+	/* Only while the bar is open. */
+	if (window == NULL || !window->search_open)
+		return vertex;
+
+	/* The bar's words, in the user's language; what was typed starts after the label, and the block goes after it. */
+	pattern = kl_tr("Find: %s");
+	mark = strstr(pattern, "%s");
+	label = 0;
+	if (mark != NULL)
+		label = (size_t)(mark - pattern);
+	snprintf(text, sizeof(text), pattern, window->search_query);
+	caret = strlen(text);
+	selected = 0;
+	if (window->search_kept)
+		selected = caret;
+	if (window->search_length != 0U && !window->search_found)
+		snprintf(text + caret, sizeof(text) - caret, "%s", kl_tr("   not found"));
+
+	/* The blue block cursor in kana mode when nothing is being composed. */
+	kana = 0;
+	if (window->kana && window->preedit[0] == '\0')
+		kana = 1;
+
+	/* Succeeded: the bar is drawn. */
+	return build_bar(build, screen, font, theme, text, label, selected, caret, kana, vertex);
+}
+
+/* Writes the question before closing over the grid's last row, while it is shown; returns where the next quad goes. */
+static float *
+build_close_bar(
+	struct terminal_build *build,
+	const struct terminal_screen *screen,
+	struct terminal_font *font,
+	const struct terminal_window *window,
+	const struct terminal_theme *theme,
+	float *vertex)
+{
+	/* Only while the question is shown. */
+	if (window == NULL || !window->close_open)
+		return vertex;
+
+	/* Succeeded: the question is drawn, with no block of a caret. */
+	return build_bar(build, screen, font, theme, kl_tr("A program is still running. Enter: close anyway   Esc: cancel"), 0, 0, (size_t)-1, 0, vertex);
+}
+
+/*
+ * Writes a bar over the grid's last row: its words, then the bar's
+ * background to the row's end, with a caret's block at a byte of the words
+ * ((size_t)-1 for none), blue and two cells wide in kana mode.  The words
+ * from the byte from up to the byte selected (0 for none) have the selection's
+ * background.  Words past the row's end are cut.  Returns where the next quad goes.
+ */
+static float *
+build_bar(
+	struct terminal_build *build,
+	const struct terminal_screen *screen,
+	struct terminal_font *font,
+	const struct terminal_theme *theme,
+	const char *text,
+	size_t from,
+	size_t selected,
+	size_t caret,
+	int kana,
+	float *vertex)
+{
 	const float *start;
 	uint32_t codepoint;
 	uint32_t foreground;
@@ -950,34 +1025,21 @@ build_search_bar(
 	uint32_t kana_color;
 	size_t at;
 	size_t used;
-	size_t caret;
 	unsigned column;
 	unsigned cells;
 	unsigned slot;
 	unsigned marks;
 	unsigned caret_cells;
 	int wide;
-	int kana;
 	int next_blank;
 	float x;
 	float y;
 
-	/* Only while the bar is open, on a grid with a row for it. */
-	if (window == NULL ||
-	    !window->search_open ||
-	    screen->rows == 0U)
+	/* Only on a grid with a row for it. */
+	if (screen->rows == 0U)
 		return vertex;
 
-	/* The bar's words; the block goes after the text looked for. */
-	snprintf(text, sizeof(text), "Find: %s", window->search_query);
-	caret = strlen(text);
-	if (window->search_length != 0U && !window->search_found)
-		snprintf(text + caret, sizeof(text) - caret, "   not found");
-
-	/* Uses the blue block cursor in kana mode when nothing is being composed. */
-	kana = 0;
-	if (window->kana && window->preedit[0] == '\0')
-		kana = 1;
+	/* The colour of the blue block cursor of kana mode. */
 	kana_color = build_kana_color(theme);
 
 	/* The last row of the grid, from its first column. */
@@ -1009,7 +1071,7 @@ build_search_bar(
 
 				/* Extends to a second cell when it fits and the next character is blank or the end. */
 				next_blank = 0;
-				if (at >= sizeof(text) || text[at] == '\0' || text[at] == ' ')
+				if (text[at] == '\0' || text[at] == ' ')
 					next_blank = 1;
 				if (column + 1U < screen->columns && next_blank)
 					caret_cells = 1U;
@@ -1019,10 +1081,12 @@ build_search_bar(
 		} else if (caret_cells > 0U) {
 			/* Draws the second cell of the kana caret, consuming one space so following text stays aligned. */
 			background = kana_color;
-			if (at < sizeof(text) && text[at] == ' ')
+			if (text[at] == ' ')
 				at++;
 			caret_cells--;
-		} else if (at < sizeof(text) && text[at] != '\0') {
+		} else if (text[at] != '\0') {
+			if (at >= from && at < selected)
+				background = theme->selection;
 			codepoint = build_text_next(text, &at, &marks);
 		}
 

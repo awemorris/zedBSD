@@ -95,7 +95,7 @@ KEILAND="$ROOT/userland/desktop/libkeiland"
 FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 INCLUDES="-I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim -idirafter $ROOT/include/libc"
 FILES="$A/records.c $A/vault.c $A/key.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c"
-DAEMON="$A/main.c $A/privsep.c $A/state.c $A/ops.c $A/refresh.c $A/keep.c $A/worker.c $A/signin.c $A/loopback.c $A/authorize.c $A/identity.c $A/apple.c $A/oauth.c $A/https.c $A/provider.c $ROOT/userland/desktop/mediastorage/json.c"
+DAEMON="$A/main.c $A/privsep.c $A/state.c $A/ops.c $A/refresh.c $A/keep.c $A/worker.c $A/signin.c $A/loopback.c $A/authorize.c $A/identity.c $A/apple.c $A/oauth.c $A/https.c $ROOT/userland/desktop/libonline/tls.c $ROOT/userland/desktop/libonline/http.c $A/provider.c $ROOT/userland/desktop/mediastorage/json.c"
 
 # The daemon with the test table.
 # shellcheck disable=SC2086
@@ -104,7 +104,7 @@ DAEMON="$A/main.c $A/privsep.c $A/state.c $A/ops.c $A/refresh.c $A/keep.c $A/wor
 # shellcheck disable=SC2086
 "$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$RUN/store.o"
 # shellcheck disable=SC2086
-"$CC" $FLAGS $INCLUDES $DAEMON "$RUN/store.o" "$RUN/test-table.o" $FILES -o "$RUN/accountd-test" -lssl -lcrypto
+"$CC" $FLAGS $INCLUDES $DAEMON "$RUN/store.o" "$RUN/test-table.o" $FILES -o "$RUN/accountd-test" -lssl -lcrypto -pthread
 
 # The application, with libkeiland's side of the connection.
 # shellcheck disable=SC2086
@@ -114,7 +114,7 @@ DAEMON="$A/main.c $A/privsep.c $A/state.c $A/ops.c $A/refresh.c $A/keep.c $A/wor
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES -pthread "$ROOT/tests/accountd-online-host-test.c" \
 	"$KEILAND/online-account/online-account.c" "$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
-	"$RUN/connection.o" "$RUN/platform-posix.o" $FILES -o "$RUN/accountd-online-host-test" -lssl -lcrypto
+	"$RUN/connection.o" "$RUN/platform-posix.o" $FILES -o "$RUN/accountd-online-host-test" -lssl -lcrypto -pthread
 
 failed=0
 if ! timeout 200 "$RUN/accountd-online-host-test" "$RUN/accountd-test" "$RUN/work" "$RUN/mode.json" "$RUN/stats.json" \

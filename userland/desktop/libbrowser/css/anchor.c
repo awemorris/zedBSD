@@ -1720,6 +1720,7 @@ static int anchor_sum_collect(const struct wb_units *source, size_t start, size_
 static int anchor_sum_term(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *terms, size_t *count, int depth);
 static int anchor_sum_product(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *term, int depth);
 static int anchor_term_add(struct anchor_term *terms, size_t *count, double value, const char *unit);
+static int anchor_product_split(const struct wb_units *source, size_t start, size_t end, double *number, size_t *factor_start, size_t *factor_end);
 static int anchor_sum_scaled(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *terms, size_t *count, int depth, int *matched);
 static int anchor_sum_write(const struct wb_units *source, const struct anchor_term *terms, size_t count, struct wb_units *out);
 static int anchor_function_write(const struct wb_units *source, size_t start, size_t end, struct wb_units *out, struct anchor_term *single);
@@ -1728,10 +1729,11 @@ static int anchor_space_operators(const struct wb_units *source, size_t start, s
 static int anchor_math_all(const struct wb_units *source, struct wb_units *out, int *handled);
 static int anchor_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
 static int anchor_fold_constants(const struct wb_units *source, struct wb_units *out, int *changed);
+static int anchor_math_piece(const struct wb_units *source, struct wb_units *out, int *changed);
 
 /*
- * Writes the simplified form of a calc(), min(), max() or clamp() as style
- * values are written; handled is 0 when the value is as it was.
+ * Writes the form of a math function as style values are written; handled is
+ * 0 when the value is as it was.
  */
 int
 css_math_canonical(
@@ -1742,10 +1744,12 @@ css_math_canonical(
 	int error;
 
 	/* The same writing as a value's calc(). */
-	error = anchor_calc_canonical(source, out, handled);
+	error = anchor_math_piece(source, out, handled);
+	if (error != 0)
+		return error;
 
-	/* Reports whether it was written. */
-	return error;
+	/* Succeeded: handled tells whether it was written. */
+	return 0;
 }
 
 /* Appends ASCII text. */
@@ -2066,6 +2070,81 @@ anchor_term_add(
 }
 
 /*
+ * Splits a term into its factors at the " * " and " / " that are not inside
+ * parentheses: the number the plain ones make (one divided by counts as its
+ * inverse) and the range of the only other one.  When all are plain the
+ * first is that one.  EINVAL for any other form.
+ */
+static int
+anchor_product_split(
+	const struct wb_units *source,
+	size_t start,
+	size_t end,
+	double *number,
+	size_t *factor_start,
+	size_t *factor_end)
+{
+	size_t at;
+	size_t stop;
+	double leading;
+	double value;
+	char unit[8];
+	int found;
+	int plain;
+	int divide;
+	int level;
+
+	/* Each factor in turn. */
+	leading = 1.0;
+	*number = 1.0;
+	*factor_start = start;
+	found = 0;
+	divide = 0;
+	for (at = start; at < end; at = stop + 3U) {
+		/* It goes to the next operator at depth 0. */
+		level = 0;
+		for (stop = at; stop < end; stop++) {
+			if (source->data[stop] == '(')
+				level++;
+			else if (source->data[stop] == ')')
+				level--;
+			else if (level == 0 && source->data[stop] == ' ' && stop + 2U < end &&
+			    (source->data[stop + 1U] == '*' || source->data[stop + 1U] == '/') && source->data[stop + 2U] == ' ')
+				break;
+		}
+
+		/* The first one is the other factor until another that is not plain is found. */
+		if (at == start)
+			*factor_end = stop;
+		plain = anchor_number_unit(source, at, stop, &value, unit) && unit[0] == '\0';
+		if (!plain) {
+			if (found || divide)
+				return EINVAL;
+			found = 1;
+			*factor_start = at;
+			*factor_end = stop;
+		} else if (at == start) {
+			leading = value;
+		} else if (divide) {
+			if (value == 0.0)
+				return EINVAL;
+			*number /= value;
+		} else {
+			*number *= value;
+		}
+
+		/* The operator after it. */
+		if (stop < end)
+			divide = source->data[stop + 1U] == '/';
+	}
+
+	/* A leading number counts with the others. */
+	if (found)
+		*number *= leading;
+	return 0;
+}
+
+/*
  * Collects a term that is a number times, or divided into, numbers with
  * units (one, or a parenthesized sum of them): each is multiplied and added
  * to the term of its unit.  *matched is 0 when the term is another form
@@ -2085,51 +2164,20 @@ anchor_sum_scaled(
 {
 	struct anchor_term inner[ANCHOR_SUM_TERMS];
 	size_t inner_count;
-	size_t operator_at;
 	size_t factor_start;
 	size_t factor_end;
 	size_t inner_start;
 	size_t inner_end;
 	size_t index;
 	double number;
-	char unit[8];
-	int level;
-	int divide;
 	int error;
 
 	*matched = 0;
 
-	/* One operator at depth 0, a number without a unit on one side (the right of a quotient). */
-	level = 0;
-	operator_at = (size_t)-1;
-	for (index = start; index + 2U < end; index++) {
-		if (source->data[index] == '(')
-			level++;
-		else if (source->data[index] == ')')
-			level--;
-		else if (level == 0 && source->data[index] == ' ' && (source->data[index + 1U] == '*' || source->data[index + 1U] == '/') &&
-		    source->data[index + 2U] == ' ') {
-			if (operator_at != (size_t)-1)
-				return EINVAL;
-			operator_at = index;
-		}
-	}
-	if (operator_at == (size_t)-1)
-		return EINVAL;
-	divide = source->data[operator_at + 1U] == '/';
-	if (!divide && anchor_number_unit(source, start, operator_at, &number, unit) && unit[0] == '\0') {
-		factor_start = operator_at + 3U;
-		factor_end = end;
-	} else if (anchor_number_unit(source, operator_at + 3U, end, &number, unit) && unit[0] == '\0') {
-		factor_start = start;
-		factor_end = operator_at;
-	} else
-		return EINVAL;
-	if (divide) {
-		if (number == 0.0)
-			return EINVAL;
-		number = 1.0 / number;
-	}
+	/* The number its other factors make, and the one that is no plain number. */
+	error = anchor_product_split(source, start, end, &number, &factor_start, &factor_end);
+	if (error != 0)
+		return error;
 	if (negate)
 		number = -number;
 
@@ -2170,56 +2218,17 @@ anchor_sum_product(
 {
 	struct anchor_term inner[ANCHOR_SUM_TERMS];
 	size_t inner_count;
-	size_t operator_at;
-	size_t other;
 	size_t factor_start;
 	size_t factor_end;
-	size_t index;
 	size_t inner_start;
 	size_t inner_end;
 	double value;
-	double number;
-	char unit[8];
-	int level;
-	int divide;
-	int left_number;
+	int error;
 
-	/* One operator at depth 0. */
-	level = 0;
-	operator_at = (size_t)-1;
-	for (index = start; index + 2U < end; index++) {
-		if (source->data[index] == '(')
-			level++;
-		else if (source->data[index] == ')')
-			level--;
-		else if (level == 0 && source->data[index] == ' ' && (source->data[index + 1U] == '*' || source->data[index + 1U] == '/') &&
-		    source->data[index + 2U] == ' ') {
-			if (operator_at != (size_t)-1)
-				return EINVAL;
-			operator_at = index;
-		}
-	}
-	if (operator_at == (size_t)-1)
-		return EINVAL;
-	divide = source->data[operator_at + 1U] == '/';
-	other = operator_at + 3U;
-
-	/* A number on one side, the factor on the other. */
-	left_number = anchor_number_unit(source, start, operator_at, &number, unit) && unit[0] == '\0';
-	if (left_number && !divide) {
-		factor_start = other;
-		factor_end = end;
-	} else if (anchor_number_unit(source, other, end, &number, unit) && unit[0] == '\0') {
-		factor_start = start;
-		factor_end = operator_at;
-	} else
-		return EINVAL;
-	value = number;
-	if (divide) {
-		if (number == 0.0)
-			return EINVAL;
-		value = 1.0 / number;
-	}
+	/* The number its other factors make, and the one that is no plain number. */
+	error = anchor_product_split(source, start, end, &value, &factor_start, &factor_end);
+	if (error != 0)
+		return error;
 
 	/* The factor, flattening nested scalar multipliers such as 2 * (0.2 * min(...)). */
 	if (anchor_units_call(source, factor_start, factor_end) ||
@@ -2819,10 +2828,84 @@ anchor_fold_constants(
 }
 
 /*
- * Writes a value with each calc(), min(), max() and clamp() in it, outside
- * strings and url(), simplified as anchor_calc_canonical does.  A value with
- * var(), env(), attr() or if() is kept as it is (handled 0), as it is until
- * they are substituted.
+ * Writes one math function in the form a declaration writes it: by the tree
+ * of math-text.c, or, for a form it does not read (anchor()), by folding its
+ * constants and putting its sum in order as text.  out gets it only when it
+ * is not as it was (changed 1).
+ */
+static int
+anchor_math_piece(
+	const struct wb_units *source,
+	struct wb_units *out,
+	int *changed)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	struct wb_units written;
+	struct wb_units folded;
+	const struct wb_units *active;
+	size_t count;
+	int read;
+	int folded_changed;
+	int handled;
+	int error;
+
+	/* The tokens of the function. */
+	*changed = 0;
+	wb_arena_init(&arena, 0U);
+	tokens = NULL;
+	count = 0U;
+	error = css_tokenize(&arena, source->data, source->length, &tokens, &count);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+
+	/* Read into a tree and written in order. */
+	wb_units_init(&written);
+	read = 0;
+	error = css_math_text(&arena, tokens, count, &written, &read);
+	wb_arena_release(&arena);
+	if (error != 0 || read) {
+		if (error == 0 && (written.length != source->length || memcmp(written.data, source->data, source->length * sizeof(uint16_t)) != 0)) {
+			error = wb_units_append(out, written.data, written.length);
+			if (error == 0)
+				*changed = 1;
+		}
+		wb_units_release(&written);
+		return error;
+	}
+	wb_units_release(&written);
+
+	/* Else its constants folded, then its sum put in order as text. */
+	wb_units_init(&folded);
+	wb_units_init(&written);
+	folded_changed = 0;
+	error = anchor_fold_constants(source, &folded, &folded_changed);
+	active = source;
+	if (folded_changed)
+		active = &folded;
+	handled = 0;
+	if (error == 0)
+		error = anchor_calc_canonical(active, &written, &handled);
+	if (error == 0 && handled) {
+		error = wb_units_append(out, written.data, written.length);
+		if (error == 0)
+			*changed = 1;
+	} else if (error == 0 && folded_changed) {
+		error = wb_units_append(out, folded.data, folded.length);
+		if (error == 0)
+			*changed = 1;
+	}
+	wb_units_release(&written);
+	wb_units_release(&folded);
+	return error;
+}
+
+/*
+ * Writes a value with each math function in it, outside strings and url(), in
+ * the form anchor_math_piece gives it.  A value with var(), env(), attr() or
+ * if() is kept as it is (handled 0), as it is until they are substituted.
  */
 static int
 anchor_math_all(
@@ -2830,21 +2913,23 @@ anchor_math_all(
 	struct wb_units *out,
 	int *handled)
 {
-	static const char *const names[] = { "-webkit-calc(", "calc(", "min(", "max(", "clamp(" };
+	static const char *const names[] = {
+		"-webkit-calc(", "calc(", "min(", "max(", "clamp(", "round(", "mod(", "rem(", "abs(", "sign(",
+		"sin(", "cos(", "tan(", "asin(", "acos(", "atan(", "atan2(", "pow(", "sqrt(", "hypot(",
+		"log(", "exp(", "progress(", "sibling-index(", "sibling-count("
+	};
 	static const char *const substituted[] = { "var(", "env(", "attr(", "if(" };
-	struct wb_units folded_source;
 	struct wb_units piece;
 	struct wb_units simplified;
-	const struct wb_units *active;
 	size_t at;
 	size_t close;
 	size_t open;
 	size_t which;
 	uint16_t quote;
-	int folded_changed;
 	int changed;
 	int error;
 
+	/* A value with a substitution function is kept as it is. */
 	*handled = 0;
 	for (at = 0; at < source->length; at++) {
 		if (at > 0 && anchor_units_ident(source->data[at - 1U]))
@@ -2855,54 +2940,47 @@ anchor_math_all(
 		}
 	}
 
-	/* Folds constant math functions before canonicalizing calc(), min(), max(), and clamp(). */
-	wb_units_init(&folded_source);
-	folded_changed = 0;
-	error = anchor_fold_constants(source, &folded_source, &folded_changed);
-	if (error != 0) {
-		wb_units_release(&folded_source);
-		return error;
-	}
-	active = folded_changed ? &folded_source : source;
+	/* The value piece by piece: strings and url() copied, each math function rewritten. */
 	wb_units_init(&piece);
 	wb_units_init(&simplified);
+	error = 0;
 	at = 0;
-	while (error == 0 && at < active->length) {
+	while (error == 0 && at < source->length) {
 		/* A string is copied to its closing quote, a url() to its parenthesis. */
-		quote = active->data[at];
+		quote = source->data[at];
 		open = (size_t)-1;
 		if (quote == '"' || quote == '\'') {
-			for (close = at + 1U; close < active->length && active->data[close] != quote; close++) {
-				if (active->data[close] == '\\')
+			for (close = at + 1U; close < source->length && source->data[close] != quote; close++) {
+				if (source->data[close] == '\\')
 					close++;
 			}
-			close = close < active->length ? close : active->length - 1U;
-			error = wb_units_append(out, active->data + at, close + 1U - at);
+			close = close < source->length ? close : source->length - 1U;
+			error = wb_units_append(out, source->data + at, close + 1U - at);
 			at = close + 1U;
 			continue;
 		}
-		if (at == 0 || !anchor_units_ident(active->data[at - 1U])) {
-			if (anchor_units_match(active, at, "url("))
+		if (at == 0 || !anchor_units_ident(source->data[at - 1U])) {
+			if (anchor_units_match(source, at, "url("))
 				open = at + 3U;
 			for (which = 0; open == (size_t)-1 && which < sizeof(names) / sizeof(names[0]); which++) {
-				if (anchor_units_match(active, at, names[which]))
+				if (anchor_units_match(source, at, names[which]))
 					open = at + strlen(names[which]) - 1U;
 			}
 		}
-		close = open == (size_t)-1 ? (size_t)-1 : anchor_units_close(active, open);
+		close = open == (size_t)-1 ? (size_t)-1 : anchor_units_close(source, open);
 		if (close == (size_t)-1) {
-			error = wb_units_append(out, active->data + at, 1U);
+			error = wb_units_append(out, source->data + at, 1U);
 			at++;
 			continue;
 		}
 
-		/* A math function, simplified when it can be. */
+		/* A math function, written as a declaration writes it. */
 		piece.length = 0;
 		simplified.length = 0;
 		changed = 0;
-		error = wb_units_append(&piece, active->data + at, close + 1U - at);
-		if (error == 0 && !anchor_units_match(active, at, "url("))
-			error = anchor_calc_canonical(&piece, &simplified, &changed);
+		error = wb_units_append(&piece, source->data + at, close + 1U - at);
+		if (error == 0 && !anchor_units_match(source, at, "url("))
+			error = anchor_math_piece(&piece, &simplified, &changed);
 		if (error == 0 && changed)
 			error = wb_units_append(out, simplified.data, simplified.length);
 		else if (error == 0)
@@ -2910,10 +2988,8 @@ anchor_math_all(
 		*handled |= changed;
 		at = close + 1U;
 	}
-	*handled |= folded_changed;
 	wb_units_release(&simplified);
 	wb_units_release(&piece);
-	wb_units_release(&folded_source);
 	if (error != 0)
 		*handled = 0;
 	return error;

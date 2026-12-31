@@ -48,6 +48,9 @@
 #define TABLE_COLUMN_FIXED	1
 #define TABLE_COLUMN_PERCENT	2
 
+/* The most rows a cell spans, as HTML has it; a rowspan of 0 is read as this, for the row group's end cuts it. */
+#define TABLE_ROW_SPAN_MAX	65534
+
 /*
  * One cell on its way through the algorithm: its box, its row's index and
  * first column, and how many columns it spans.
@@ -115,10 +118,11 @@ struct table_sizes {
 
 static int table_collect(struct layout_box *box, struct table_state *state);
 static int table_collect_row(struct layout_box *row, struct table_state *state);
+static void table_group_end(struct table_state *state, size_t *first);
 static int table_group_pass(const struct layout_box *group);
 static int table_slot_taken(const struct table_state *state, size_t row, int column);
 static int table_cover(struct table_state *state, size_t row, int column, int span, int row_span);
-static int table_span(const struct layout_box *cell, const char *name);
+static int table_span(const struct layout_box *cell, const char *name, int zero, int most);
 static int table_measure(struct layout_tree *tree, struct layout_box *box, struct table_state *state);
 static int table_cell_widths(struct layout_tree *tree, struct layout_box *cell, layout_unit containing, layout_unit *least, layout_unit *most, int *fixed, float *percent);
 static layout_unit table_wanted(const struct table_state *state, layout_unit spacing, layout_unit sum_most);
@@ -131,15 +135,21 @@ static void table_auto_widths(struct layout_box *box, struct table_state *state)
 static void table_columns(struct table_state *state, layout_unit room);
 static void table_fixed_widths(struct layout_box *box, struct table_state *state);
 static void table_fixed_set(struct table_state *state, int first, int span, const struct css_length *width, layout_unit frame, int only_auto);
+static void table_fixed_least(const struct layout_box *box, struct table_state *state);
 static void table_fixed_columns(struct table_state *state, layout_unit room);
 static int table_lay_rows(struct layout_tree *tree, struct table_state *state, layout_unit used, layout_unit *cursor, layout_unit total);
 static void table_place_groups(struct layout_box *box, layout_unit edge, layout_unit used, layout_unit cursor);
 static void table_collapse(struct table_state *state);
-static int table_lay_cell(struct layout_tree *tree, struct layout_box *cell, layout_unit width, layout_unit *wanted);
+static int table_lay_cell(struct layout_tree *tree, struct layout_box *cell, layout_unit width, layout_unit height, layout_unit *wanted);
+static int table_cell_across(const struct layout_tree *tree, const struct layout_box *cell);
+static layout_unit table_height_across(const struct layout_tree *tree, const struct layout_box *cell);
+static int table_settle_across(struct layout_tree *tree, struct layout_box *cell, layout_unit height);
 static int table_cell_aligns(const struct layout_box *cell);
 static void table_row_baselines(struct table_state *state, layout_unit *baselines, layout_unit *heights);
+static void table_shift_across(struct layout_box *box, layout_unit offset, int all);
 static void table_shift(struct layout_box *cell, layout_unit offset);
 static void table_release(struct table_state *state);
+static int table_caption_least(struct layout_tree *tree, struct layout_box *box, layout_unit *caption_least);
 static layout_unit table_frame(const struct layout_box *box);
 static layout_unit table_frame_down(const struct layout_box *box);
 
@@ -169,9 +179,7 @@ layout_table(
 	layout_unit outer_width;
 	layout_unit rows_start;
 	layout_unit caption_least;
-	layout_unit frame;
 	layout_unit min_limit;
-	layout_unit least;
 	layout_unit total;
 	layout_unit sizing;
 	const struct layout_table_column *item;
@@ -232,8 +240,15 @@ layout_table(
 	if (state.columns > 0)
 		spacing = 2 * state.edge_x + state.across * (layout_unit)(state.columns - 1);
 
+	/* The narrowest content width the captions leave the table. */
+	error = table_caption_least(tree, box, &caption_least);
+	if (error != 0) {
+		table_release(&state);
+		return error;
+	}
+
 	if (fixed) {
-		/* The columns' widths come from the column elements and the first row; the table is as wide as its width, at least its fixed columns. */
+		/* The columns' widths come from the column elements and the first row; the table is as wide as its width, at least its fixed columns and captions. */
 		table_fixed_widths(box, &state);
 		sum_least = spacing;
 		for (column = 0; column < state.columns; column++) {
@@ -243,6 +258,8 @@ layout_table(
 		used = box->width;
 		if (used < sum_least)
 			used = sum_least;
+		if (used < caption_least)
+			used = caption_least;
 		box->grid_content = used;
 		if (used != box->width) {
 			containing = box->margin[CSS_LEFT] + table_frame(box) + box->width + box->margin[CSS_RIGHT];
@@ -259,28 +276,6 @@ layout_table(
 			sum_most += state.most[column];
 		}
 
-		/* The widest caption's narrowest width: the table's border box is at least as wide. */
-		caption_least = 0;
-		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
-				continue;
-			error = layout_min_content(tree, child, &least);
-			if (error != 0) {
-				table_release(&state);
-				return error;
-			}
-			least += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT] + table_frame(child);
-			if (least > caption_least)
-				caption_least = least;
-		}
-
-		/* Converts the caption minimum from border-box width to table content width. */
-		frame = table_frame(box);
-		if (caption_least > frame)
-			caption_least -= frame;
-		else
-			caption_least = 0;
-
 		/* Resolves the table's min-width as a content width floor; percentages resolve to zero under an indefinite containing width. */
 		min_limit = 0;
 		if (box->style->min_width.unit == CSS_UNIT_PX) {
@@ -292,7 +287,7 @@ layout_table(
 				min_limit = layout_length_percent(containing_width, &box->style->min_width);
 		}
 		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && min_limit > 0)
-			min_limit -= frame;
+			min_limit -= table_frame(box);
 		if (min_limit < 0)
 			min_limit = 0;
 		if (box->style->min_width.unit == CSS_UNIT_STRETCH && containing_width < LAYOUT_MEASURE_ROOM)
@@ -311,9 +306,7 @@ layout_table(
 			used = min_limit;
 		if (used < sum_least)
 			used = sum_least;
-		if ((box->style->width.unit == CSS_UNIT_AUTO ||
-		     (box->style->width.unit == CSS_UNIT_STRETCH && containing_width >= LAYOUT_MEASURE_ROOM)) &&
-		    used < caption_least && caption_least <= box->width)
+		if (used < caption_least)
 			used = caption_least;
 
 		/*
@@ -404,27 +397,29 @@ layout_table(
 	return 0;
 }
 
-/* Tells whether a table takes the fixed layout: table-layout: fixed and a width of its own. */
+/* Tells whether a table takes the fixed layout: table-layout: fixed and a width of its own (not one its container's layout put in its style). */
 int
 layout_table_fixed(
 	const struct layout_box *box)
 {
-	return box->style->table_layout == CSS_TABLE_LAYOUT_FIXED &&
+	return box->style->table_layout == CSS_TABLE_LAYOUT_FIXED && !box->table_auto &&
 	    (box->style->width.unit == CSS_UNIT_PX || css_length_relative(&box->style->width));
 }
 
 /*
  * Reads a table span attribute as an HTML non-negative integer, clamped to
- * one through the most columns a table spans.
+ * one through most; zero is what the value 0 stands for.
  *
  * Leading ASCII whitespace is skipped, an optional sign is accepted (a
- * negative non-zero value is an error), and any invalid or zero value
- * falls back to one.
+ * negative non-zero value is an error), and any invalid value falls back
+ * to one.
  */
 int
 layout_table_span(
 	const struct dom_element *element,
-	const char *name)
+	const char *name,
+	int zero,
+	int most)
 {
 	const struct vm_string *attribute;
 	size_t index;
@@ -467,23 +462,23 @@ layout_table_span(
 	if (unit < '0' || unit > '9')
 		return 1;
 
-	/* Collects the base-ten digits, saturating at the table span limit. */
+	/* Collects the base-ten digits, saturating at the limit. */
 	span = 0;
 	while (index < attribute->length) {
 		unit = vm_string_at(attribute, index);
 		if (unit < '0' || unit > '9')
 			break;
 		span = span * 10 + (int)(unit - '0');
-		if (span > LAYOUT_TABLE_SPAN_MAX)
-			span = LAYOUT_TABLE_SPAN_MAX;
+		if (span > most)
+			span = most;
 		index++;
 	}
 
-	/* Any non-zero negative integer is an error, and zero falls back to one. */
+	/* Any non-zero negative integer is an error, and zero is the caller's. */
 	if (negative && span != 0)
 		return 1;
-	if (span < 1)
-		return 1;
+	if (span == 0)
+		return zero;
 
 	/* Succeeded: reports the clamped span. */
 	return span;
@@ -497,10 +492,12 @@ table_collect(
 {
 	struct layout_box *child;
 	struct layout_box *row;
+	size_t first;
 	int pass;
 	int error;
 
 	/* The rows among the table's children, and in its row groups: the head's first, the foot's last. */
+	first = 0;
 	for (pass = 0; pass < 3; pass++) {
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow) {
@@ -522,6 +519,7 @@ table_collect(
 				continue;
 			if (table_group_pass(child) != pass)
 				continue;
+			table_group_end(state, &first);
 			for (row = child->first_child; row != NULL; row = row->next) {
 				if (row->out_of_flow) {
 					row->static_x = 0;
@@ -533,11 +531,42 @@ table_collect(
 				if (error != 0)
 					return error;
 			}
+			table_group_end(state, &first);
 		}
 	}
 
+	/* The rows of the table's own after its last group end here. */
+	table_group_end(state, &first);
+
 	/* Succeeded: the rows and cells are gathered. */
 	return 0;
+}
+
+/*
+ * Ends a row group at the last row gathered: no cell gathered from *first
+ * on spans past it, nor covers a column of the rows to come.  *first moves
+ * to the cell the next group starts with.
+ */
+static void
+table_group_end(
+	struct table_state *state,
+	size_t *first)
+{
+	struct table_cell *cell;
+	int column;
+
+	/* The cells of the group. */
+	for (; *first < state->cells.count; (*first)++) {
+		cell = wb_vector_at(&state->cells, *first);
+		if ((size_t)cell->row_span > state->rows.count - cell->row)
+			cell->row_span = (int)(state->rows.count - cell->row);
+	}
+
+	/* The columns they covered. */
+	for (column = 0; column < state->slots; column++) {
+		if (state->free_from[column] > state->rows.count)
+			state->free_from[column] = state->rows.count;
+	}
 }
 
 /* Tells when a row group's rows go: 0 for a table head (first), 2 for a table foot (last), 1 otherwise. */
@@ -575,7 +604,6 @@ table_collect_row(
 	struct table_cell cell;
 	struct layout_box *child;
 	size_t row_number;
-	int offset;
 	int column;
 	int taken;
 	int error;
@@ -595,27 +623,14 @@ table_collect_row(
 		}
 		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
-		cell.span = table_span(child, "colspan");
-		cell.row_span = table_span(child, "rowspan");
-		for (;;) {
-			/* Skips columns occupied by a cell from an earlier row. */
+		cell.span = table_span(child, "colspan", 1, LAYOUT_TABLE_SPAN_MAX);
+		cell.row_span = table_span(child, "rowspan", TABLE_ROW_SPAN_MAX, TABLE_ROW_SPAN_MAX);
+
+		/* The first column that no cell from an earlier row covers; the cell's further columns may lie over such a cell. */
+		taken = table_slot_taken(state, row_number, column);
+		while (taken) {
+			column++;
 			taken = table_slot_taken(state, row_number, column);
-			while (taken) {
-				column++;
-				taken = table_slot_taken(state, row_number, column);
-			}
-
-			/* Finds whether the complete colspan is free here. */
-			for (offset = 0; offset < cell.span; offset++) {
-				taken = table_slot_taken(state, row_number, column + offset);
-				if (taken)
-					break;
-			}
-
-			/* A free run is the cell's place; otherwise resumes after the obstruction. */
-			if (offset == cell.span)
-				break;
-			column += offset + 1;
 		}
 
 		/* Remembers the cell and the rows and columns it covers. */
@@ -649,11 +664,7 @@ table_slot_taken(
 	size_t row,
 	int column)
 {
-	/*
-	 * Cells are gathered row by row, and each is put only where no cell
-	 * still covers, so the last cell put in a column is the one that
-	 * reaches farthest down it.  A column past the slots is covered by none.
-	 */
+	/* A column past the slots is covered by none. */
 	if (column >= state->slots)
 		return 0;
 	return state->free_from[column] > row;
@@ -702,9 +713,11 @@ table_cover(
 		state->slots = (int)room;
 	}
 
-	/* Each column of the cell stays covered until the row after its last. */
-	for (index = (size_t)column; index < need; index++)
-		state->free_from[index] = row + (size_t)row_span;
+	/* Each column of the cell stays covered until the row after its last (or after that of a longer cell it lies over). */
+	for (index = (size_t)column; index < need; index++) {
+		if (state->free_from[index] < row + (size_t)row_span)
+			state->free_from[index] = row + (size_t)row_span;
+	}
 
 	/* Succeeded: the columns are marked. */
 	return 0;
@@ -714,7 +727,9 @@ table_cover(
 static int
 table_span(
 	const struct layout_box *cell,
-	const char *name)
+	const char *name,
+	int zero,
+	int most)
 {
 	int span;
 
@@ -723,7 +738,7 @@ table_span(
 		return 1;
 
 	/* Parses the span attribute of the cell element. */
-	span = layout_table_span((const struct dom_element *)cell->node, name);
+	span = layout_table_span((const struct dom_element *)cell->node, name, zero, most);
 
 	/* Succeeded: reports the cell's span. */
 	return span;
@@ -862,6 +877,7 @@ table_cell_widths(
 	layout_unit frame;
 	layout_unit content;
 	layout_unit limit;
+	int across;
 	int error;
 
 	/* The widest: its content without width limits (measured with auto width and no max-width, in the cell's own copy of the style). */
@@ -893,6 +909,11 @@ table_cell_widths(
 	if (error != 0)
 		return error;
 	*least = content + frame;
+
+	/* Lines that run down stand side by side, which no narrower column brings closer. */
+	across = table_cell_across(tree, cell);
+	if (across && *least < *most)
+		*least = *most;
 
 	/* A width of its own in pixels sets the column's preferred width without raising its minimum. */
 	if (width.unit == CSS_UNIT_PX) {
@@ -1306,7 +1327,8 @@ table_given(
 /*
  * Gives the auto layout's columns the column elements' widths: one in
  * pixels is the column's widest (the cells' widths and narrowest still
- * count), a percentage its share of the table.
+ * count), a percentage its share of the table, and a min-width in pixels
+ * the least the column's narrowest starts from.
  */
 static void
 table_auto_widths(
@@ -1322,6 +1344,12 @@ table_auto_widths(
 		return;
 	for (index = 0; index < box->table_columns->count; index++) {
 		item = &box->table_columns->items[index];
+		for (column = item->first; column < item->first + item->span && column < state->columns; column++) {
+			if (state->least[column] < item->least)
+				state->least[column] = item->least;
+		}
+
+		/* The width, when it has one. */
 		if (!table_given(item, &width))
 			continue;
 		for (column = item->first; column < item->first + item->span && column < state->columns; column++) {
@@ -1607,6 +1635,45 @@ table_fixed_widths(
 			frame = table_frame(cell->box);
 		table_fixed_set(state, cell->column, cell->span, &cell->box->style->width, frame, 1);
 	}
+
+	/* The column elements' least widths come after the widths they limit. */
+	table_fixed_least(box, state);
+}
+
+/* Raises the fixed layout's columns that have a width to the least widths of their column elements (a column of no width shares what is left, whatever its least). */
+static void
+table_fixed_least(
+	const struct layout_box *box,
+	struct table_state *state)
+{
+	const struct layout_table_column *item;
+	layout_unit asked;
+	uint32_t number;
+	int column;
+
+	/* A table of no column elements has no least widths. */
+	if (box->table_columns == NULL)
+		return;
+
+	/* Each column of each element that asks for a least width. */
+	for (number = 0; number < box->table_columns->count; number++) {
+		item = &box->table_columns->items[number];
+		for (column = item->first; column < item->first + item->span && column < state->columns; column++) {
+			if (state->fixed[column] == TABLE_COLUMN_AUTO)
+				continue;
+
+			/* What the column asks for: its pixels, or its share of the table. */
+			asked = state->least[column];
+			if (state->fixed[column] == TABLE_COLUMN_PERCENT)
+				asked = (layout_unit)((float)box->width * state->percent[column]) + state->most[column];
+
+			/* Less than the least width: a column of that width in pixels. */
+			if (asked < item->least) {
+				state->fixed[column] = TABLE_COLUMN_FIXED;
+				state->least[column] = item->least;
+			}
+		}
+	}
 }
 
 /*
@@ -1801,6 +1868,7 @@ table_lay_rows(
 	size_t last_row;
 	int column;
 	int align;
+	int across;
 	int error;
 
 	/* Each row starts at the height it explicitly asks for. */
@@ -1841,7 +1909,7 @@ table_lay_rows(
 		    column < cell->column + cell->span && column < state->columns;
 		    column++)
 			width += state->widths[column];
-		error = table_lay_cell(tree, cell->box, width, &wanted);
+		error = table_lay_cell(tree, cell->box, width, table_height_across(tree, cell->box), &wanted);
 		if (error != 0) {
 			free(row_baselines);
 			free(heights);
@@ -1962,6 +2030,7 @@ table_lay_rows(
 		height = heights[number];
 
 		/* The row's box, in the table's content box inside the spacing, with no margins, borders or paddings of its own. */
+		row->cover_known = 0;
 		memset(row->margin, 0, sizeof(row->margin));
 		memset(row->border, 0, sizeof(row->border));
 		memset(row->padding, 0, sizeof(row->padding));
@@ -1993,6 +2062,18 @@ table_lay_rows(
 		target = height - table_frame_down(cell->box);
 		if (target < 0)
 			target = 0;
+
+		/* A cell whose lines run down is laid out again in the height it has now, and aligned across. */
+		across = table_cell_across(tree, cell->box);
+		if (across) {
+			error = table_settle_across(tree, cell->box, target);
+			if (error != 0) {
+				free(row_baselines);
+				free(heights);
+				return error;
+			}
+			continue;
+		}
 		offset = 0;
 		align = cell->box->style->vertical_align;
 		if (align == CSS_VALIGN_MIDDLE)
@@ -2052,6 +2133,7 @@ table_place_groups(
 		}
 
 		/* The group's box, with no margins, borders or paddings of its own. */
+		group->cover_known = 0;
 		memset(group->margin, 0, sizeof(group->margin));
 		memset(group->border, 0, sizeof(group->border));
 		memset(group->padding, 0, sizeof(group->padding));
@@ -2379,15 +2461,16 @@ layout_table_collapse(
 
 /*
  * Lays a cell out as a block whose border box is a width, as tall as its
- * content (its style's sizes and margins are put back afterwards);
- * reports the content height its own height in pixels asks for (0 when
- * none).
+ * content or, when it is not negative, with a content height (its style's
+ * sizes and margins are put back afterwards); reports the content height
+ * its own height in pixels asks for (0 when none).
  */
 static int
 table_lay_cell(
 	struct layout_tree *tree,
 	struct layout_box *cell,
 	layout_unit width,
+	layout_unit height,
 	layout_unit *wanted)
 {
 	struct table_sizes saved;
@@ -2422,6 +2505,11 @@ table_lay_cell(
 	style->min_width.value = 0;
 	style->max_width.unit = CSS_UNIT_NONE;
 	style->height.unit = CSS_UNIT_AUTO;
+	if (height >= 0) {
+		style->height.unit = CSS_UNIT_PX;
+		style->height.value = layout_to_px(height);
+		style->height.offset = 0;
+	}
 	style->min_height.unit = CSS_UNIT_PX;
 	style->min_height.value = 0;
 	style->max_height.unit = CSS_UNIT_NONE;
@@ -2518,6 +2606,130 @@ table_row_baselines(
 	}
 }
 
+/* Tells whether a cell's lines run down in a table laid out in horizontal lines. */
+static int
+table_cell_across(
+	const struct layout_tree *tree,
+	const struct layout_box *cell)
+{
+	/* A table in vertical lines has its cells turned with it. */
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	return layout_physical_mode(cell) != CSS_WRITING_HORIZONTAL_TB;
+}
+
+/* The content height a cell whose lines run down asks for in pixels, which its lines are broken in, or -1. */
+static layout_unit
+table_height_across(
+	const struct layout_tree *tree,
+	const struct layout_box *cell)
+{
+	layout_unit height;
+	int across;
+
+	across = table_cell_across(tree, cell);
+	if (!across || cell->style->height.unit != CSS_UNIT_PX)
+		return -1;
+
+	/* The frame comes off a border-box height. */
+	height = layout_from_px(cell->style->height.value);
+	if (cell->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		height -= table_frame_down(cell);
+	if (height < 0)
+		height = 0;
+	return height;
+}
+
+/*
+ * Lays out a cell whose lines run down again, in the content height its rows
+ * give it, and moves its content across the cell by its vertical-align.
+ */
+static int
+table_settle_across(
+	struct layout_tree *tree,
+	struct layout_box *cell,
+	layout_unit height)
+{
+	struct layout_box *child;
+	layout_unit wanted;
+	layout_unit x;
+	layout_unit slack;
+	layout_unit used;
+	size_t index;
+	int align;
+	int leftward;
+	int error;
+
+	/* The place in the row holds while the cell is laid out. */
+	x = cell->x;
+	error = table_lay_cell(tree, cell, cell->width + table_frame(cell), height, &wanted);
+	if (error != 0)
+		return error;
+	cell->x = x;
+	cell->y = 0;
+	cell->height = height;
+
+	/* How far the content reaches from the side its first line is at. */
+	leftward = layout_physical_mode(cell) == CSS_WRITING_VERTICAL_RL;
+	used = 0;
+	for (index = 0; cell->children_inline && index < cell->line_count; index++) {
+		slack = cell->lines[index].y + cell->lines[index].height;
+		if (leftward)
+			slack = cell->width - cell->lines[index].y;
+		if (slack > used)
+			used = slack;
+	}
+	for (child = cell->first_child; !cell->children_inline && child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		slack = child->x + table_frame(child) + child->width + child->margin[CSS_RIGHT];
+		if (leftward)
+			slack = cell->width - child->x + child->margin[CSS_LEFT];
+		if (slack > used)
+			used = slack;
+	}
+
+	/* The room beyond it is shared by the alignment. */
+	slack = cell->width - used;
+	align = cell->style->vertical_align;
+	if (align == CSS_VALIGN_MIDDLE)
+		slack /= 2;
+	if (slack <= 0 || (align != CSS_VALIGN_MIDDLE && align != CSS_VALIGN_BOTTOM))
+		return 0;
+
+	/* A line's place down its block is across the cell here, from the left as a box's. */
+	if (leftward)
+		slack = -slack;
+
+	/* What the cell covered is not what its moved content covers. */
+	cell->cover_known = 0;
+	for (index = 0; cell->children_inline && index < cell->line_count; index++)
+		cell->lines[index].y += slack;
+	table_shift_across(cell, slack, !cell->children_inline);
+
+	/* Succeeded: the content is aligned. */
+	return 0;
+}
+
+/* Moves the boxes a box places to the right by an offset: all of them, or, among inline content, those that are not in the lines. */
+static void
+table_shift_across(
+	struct layout_box *box,
+	layout_unit offset,
+	int all)
+{
+	struct layout_box *child;
+
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			child->static_x += offset;
+		else if (all || child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign)
+			child->x += offset;
+		else if (child->kind == LAYOUT_INLINE)
+			table_shift_across(child, offset, 0);
+	}
+}
+
 /* Moves a laid out cell's content down by an offset: its lines, or its child boxes (floats and boxes out of the flow too). */
 static void
 table_shift(
@@ -2526,6 +2738,9 @@ table_shift(
 {
 	struct layout_box *child;
 	size_t index;
+
+	/* What the cell covered is not what its moved content covers. */
+	cell->cover_known = 0;
 
 	/* The lines of a cell of inline content. */
 	if (cell->children_inline) {
@@ -2562,6 +2777,43 @@ table_release(
 	free(state->free_from);
 	wb_vector_release(&state->rows);
 	wb_vector_release(&state->cells);
+}
+
+/* Finds the content width of a table whose border box is as wide as its widest caption's narrowest width (0 with none). */
+static int
+table_caption_least(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *caption_least)
+{
+	struct layout_box *child;
+	layout_unit least;
+	layout_unit widest;
+	int error;
+
+	/* The widest caption's narrowest margin box. */
+	widest = 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
+			continue;
+		error = layout_min_content(tree, child, &least);
+		if (error != 0)
+			return error;
+
+		/* The caption's own margins, borders and padding count. */
+		least += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT] + table_frame(child);
+		if (least > widest)
+			widest = least;
+	}
+
+	/* The table's borders and padding are under the caption too. */
+	widest -= table_frame(box);
+	if (widest < 0)
+		widest = 0;
+
+	/* Succeeded: the narrowest content width. */
+	*caption_least = widest;
+	return 0;
 }
 
 /* Measures a box's borders and paddings across. */

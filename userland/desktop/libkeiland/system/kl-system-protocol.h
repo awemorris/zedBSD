@@ -12,7 +12,7 @@
  * compositor serves them and libkeiland speaks them; both include this
  * header and neither the other's code (WS131 D4 (c)).
  *
- * kl_system_manager_v1 (a global, version 39; its objects are made at its version)
+ * kl_system_manager_v1 (a global, version 42; its objects are made at its version)
  *   request 0 destroy
  *   request 1 get_settings(new_id kl_system_settings_v1)
  *   request 2 get_network(new_id kl_system_network_v1)    (WS131 p010)
@@ -307,6 +307,9 @@
  *   event   9 options(uint key_pin, uint key_touch)                        since version 25
  *   request 11 set_methods(uint request, string password, uint methods)    since version 26 (WS200)
  *   event   10 methods(uint methods)                                       since version 26
+ *   event   11 added(uint request, uint kind, string name)                 since version 40
+ *   request 12 change(uint request, object wl_surface, uint what)          since version 42
+ *   event   12 sign_in(uint pin, uint secure, uint password)               since version 42
  *   The compositor changes the password of the user it runs as, through
  *   the system (zedBSD: passwd; elsewhere unsupported), on a thread of its
  *   own, and answers ok, denied (the current password is wrong), invalid
@@ -371,6 +374,20 @@
  *   checked by the user's password, the password or a key among them
  *   (zedBSD: sessiond's SETMETHODS), answered as set_pin.  The console,
  *   su, sudo and SSH always take the password.
+ *   change asks for a change of the PIN of the user the compositor runs as
+ *   (KL_SYSTEM_CHANGE_*) without any secret: the session manager decides
+ *   whether the person has to confirm who they are, and the compositor asks
+ *   for that and for the new PIN in a dialog of its own, over everything.
+ *   The surface is the window the person works in, and has to have the
+ *   keyboard.  The result is ok, unsupported, busy (another change or
+ *   dialog, or the locked screen), invalid (an unknown change), canceled
+ *   (the person did not go on, or the screen locked), denied (the session
+ *   manager's word first as refused) or failed.  Without KL_SYSTEM_CAPABILITY_SIGN_IN every change is
+ *   unsupported.
+ *   sign_in tells, before each enrolled, what the user signs in with: the
+ *   PIN (KL_SYSTEM_PIN_*), whether the computer can hold a Secure PIN (1),
+ *   and whether the user has a password (1).  It comes only where the
+ *   capability is.
  *
  * kl_system_monitor_v1 (WS134 p012, plan/ws134/design.md section 1.3)
  *   request 0 destroy
@@ -439,7 +456,7 @@
 
 /* The interfaces' names and versions. */
 #define KL_SYSTEM_MANAGER_NAME			"kl_system_manager_v1"
-#define KL_SYSTEM_MANAGER_VERSION 41U
+#define KL_SYSTEM_MANAGER_VERSION 42U
 #define KL_SYSTEM_SETTINGS_NAME			"kl_system_settings_v1"
 
 /* kl_system_manager_v1's requests and event. */
@@ -556,6 +573,10 @@
 
 /* Since when the computer's object reads the time zone and install tag and medium flag. */
 #define KL_SYSTEM_SINCE_MACHINE_INSTALL		41U
+
+/* Since when the account has change and sign_in, and their capability. */
+#define KL_SYSTEM_SINCE_SIGN_IN			42U
+#define KL_SYSTEM_CAPABILITY_SIGN_IN		0x80000U
 
 /* The interfaces' names (WS131 p010). */
 #define KL_SYSTEM_NETWORK_NAME			"kl_system_network_v1"
@@ -1032,6 +1053,7 @@
 #define KL_SYSTEM_ACCOUNT_KEY_CANCEL		9U
 #define KL_SYSTEM_ACCOUNT_SET_KEY_OPTIONS	10U
 #define KL_SYSTEM_ACCOUNT_SET_METHODS		11U
+#define KL_SYSTEM_ACCOUNT_CHANGE		12U
 #define KL_SYSTEM_ACCOUNT_EVENT_RESULT		0U
 #define KL_SYSTEM_ACCOUNT_EVENT_REFUSED		1U
 #define KL_SYSTEM_ACCOUNT_EVENT_ENROLLED	2U
@@ -1044,10 +1066,22 @@
 #define KL_SYSTEM_ACCOUNT_EVENT_OPTIONS		9U
 #define KL_SYSTEM_ACCOUNT_EVENT_METHODS		10U
 #define KL_SYSTEM_ACCOUNT_EVENT_ADDED		11U
+#define KL_SYSTEM_ACCOUNT_EVENT_SIGN_IN		12U
 #define KL_SYSTEM_KEY_NAME_MAX			63U
 #define KL_SYSTEM_KEY_LABEL_MAX			32U
 #define KL_SYSTEM_KEY_REF_MAX			16U
 #define KL_SYSTEM_PASSWORD_MAX			256U
+
+/* What change changes: the PIN, new or in place of the one there; a Secure PIN; a Secure PIN in place of one another chip made. */
+#define KL_SYSTEM_CHANGE_SET_PIN		1U
+#define KL_SYSTEM_CHANGE_SET_SECURE_PIN		2U
+#define KL_SYSTEM_CHANGE_RENEW_SECURE_PIN	3U
+
+/* The PIN sign_in tells: none, a PIN, a Secure PIN, and a Secure PIN whose chip was reset or replaced. */
+#define KL_SYSTEM_PIN_NONE			0U
+#define KL_SYSTEM_PIN_SET			1U
+#define KL_SYSTEM_PIN_SECURE			2U
+#define KL_SYSTEM_PIN_AGAIN			3U
 
 /* The longest operation administer carries, and the longest refusal's word (without their NULs). */
 #define KL_SYSTEM_OPERATION_MAX			1024U
@@ -1204,6 +1238,9 @@
 #define KL_SYSTEM_RESULT_TOO_LARGE		14U
 #define KL_SYSTEM_RESULT_NO_ROOM		15U
 #define KL_SYSTEM_RESULT_NOT_CONNECTED		16U
+
+/* The person did not go on with what the compositor's dialog asked (version 42). */
+#define KL_SYSTEM_RESULT_CANCELED		17U
 
 /* Since manager version 29, mediastorage owns photo/video persistence. */
 #define KL_SYSTEM_SINCE_MEDIA 29U

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<style>body{margin:0}.px{height:50px;width:50px;display:inline-block;vertical-align:top}.p{height:100%;min-height:10px}.f{height:100px}.d{display:flex}</style>
+<div class=c id=body><div class=p title=plain></div></div>
+<div class=f><div><div><div class=p title=block-in-auto></div></div></div></div>
+<div class=f><div><div class=px></div><div style="display:inline-block"><div class=p title=in-inline-block></div></div></div></div>
+<div class=f><div class=d><div><div class=p title=flex1></div><div class=px></div></div></div></div>
+<div class=f><div class=d><div><div><div><div class=p title=flex2></div><div class=px></div></div></div></div></div></div>
+<div class=f><div style="display:grid"><div><div><div class=p title=grid></div><div class=px></div></div></div></div></div>
+<div class=f><div style="float:left"><div class=p title=float></div></div></div><br clear=all>
+<div class=f><div style="position:relative"><div style="position:absolute;width:9px"><div class=p title=abs></div></div></div></div>
+<div class=f><div style="overflow:hidden"><div class=p title=hidden></div></div></div>
+<div class=f><table><tr><td><div class=p title=cell></div><div class=px></div></table></div>
+<div class=f><table class=p title=table><tr><td>x</table></div>
+<div class=f><div><img class=p title=img width=20 src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'/>"></div></div>
+<div class=f><div><iframe class=p title=iframe></iframe></div></div>
+<div class=f><div><div style="height:50%" title=half></div></div></div>
+<div class=f><div style="min-height:40px"><div class=p title=min-parent></div></div></div>
+<div class=f><div style="height:calc(auto)"><div style="max-height:30%;height:60px" title=max></div></div></div>
+<div class=f><div><div style="min-height:30%" title=minp></div></div></div>
+<div class=f style="padding:5px;box-sizing:border-box"><div><div class=p title=box-sizing></div></div></div>
+<div class=f><div style="height:min-content"><div class=p title=min-content></div></div></div>
+<div class=f><div><span style="display:inline-block" class=p title=ib></span></div></div>
+<div class=f style="height:auto"><div class=p title=toroot></div></div>
+<script>onload=()=>{for(const e of document.querySelectorAll('[title]')){const r=e.getBoundingClientRect();console.log('TT '+e.title+': '+ +r.height.toFixed(2)+' cs '+getComputedStyle(e).height)}
+console.log('TT done')}</script>

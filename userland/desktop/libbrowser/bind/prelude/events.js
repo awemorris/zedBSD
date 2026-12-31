@@ -24,6 +24,13 @@
       return x;
     }
     function finite(x) { x = +x; if (x !== x || x === 1 / 0 || x === -1 / 0) throw new SAFE_TYPE_ERROR('The provided double value is non-finite.'); return x; }
+    function track(x) {
+      if (x === null) return null;
+      if (!isTextTrack(x)) {
+        throw new SAFE_TYPE_ERROR("Failed to construct 'TrackEvent': Failed to read the 'track' property from 'TrackEventInit': The provided value is not of type '(AudioTrack or TextTrack or VideoTrack)'.");
+      }
+      return x;
+    }
     function storage(x) {
       if (x === undefined || x === null) return null;
       if (STORAGE_LENGTH) try { STORAGE_LENGTH(x); return x; } catch (e) { }
@@ -64,6 +71,7 @@
       EVENT_INTERFACES[name] = C;
     }
     make('ErrorEvent', [['colno', ulong, 0], ['error', any, undefined], ['filename', usv, ''], ['lineno', ulong, 0], ['message', text, '']]);
+    make('TrackEvent', [['track', track, null]]);
     make('ProgressEvent', [['lengthComputable', bool, false], ['loaded', finite, 0], ['total', finite, 0]]);
     make('AnimationPlaybackEvent', [['currentTime', time, null], ['timelineTime', time, null]]);
     make('HashChangeEvent', [['newURL', usv, ''], ['oldURL', usv, '']]);

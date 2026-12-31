@@ -1,0 +1,151 @@
+# Notes's texts in fr (domain notes).
+# The menus (menu.c's tables) and their recent notebooks' line.
+msg	File	Fichier
+msg	New Note	Nouvelle note
+msg	New Page	Nouvelle page
+msg	Open...	Ouvrir...
+msg	Open Recent	Ouvrir l'élément récent
+msg	Save	Enregistrer
+msg	Save As...	Enregistrer sous...
+msg	Save Clean Copy...	Enregistrer une copie propre...
+msg	Open Clean Copy	Ouvrir la copie propre
+msg	Close	Fermer
+msg	Edit	Modifier
+msg	Undo	Annuler
+msg	Redo	Rétablir
+msg	Cut	Couper
+msg	Copy	Copier
+msg	Paste	Coller
+msg	Select All	Tout sélectionner
+msg	Edit Text	Modifier le texte
+msg	Insert Image...	Insérer une image...
+msg	Replace Image...	Remplacer l'image...
+msg	Delete	Supprimer
+msg	Reset	Réinitialiser
+msg	Page	Page
+msg	Previous Page	Page précédente
+msg	Next Page	Page suivante
+msg	Delete Page	Supprimer la page
+msg	Tool	Outil
+msg	Pen	Stylo
+msg	Marker	Marqueur
+msg	Brush	Pinceau
+msg	Pencil	Crayon
+msg	Watercolor	Aquarelle
+msg	Fill	Remplissage
+msg	Eraser	Gomme
+msg	Select	Sélectionner
+msg	Text	Texte
+msg	View	Présentation
+msg	Full Screen	Plein écran
+msg	Zoom In	Zoom avant
+msg	Zoom Out	Zoom arrière
+msg	Whole Page	Page entière
+msg	No Recent Notes	Aucune note récente
+# The toolbar's words (ui.c), short to fit the card.
+ctx	toolbar	Pen	Stylo
+ctx	toolbar	Brush	Pinceau
+ctx	toolbar	Pencil	Crayon
+ctx	toolbar	Water	Aquar.
+ctx	toolbar	Marker	Marq.
+ctx	toolbar	Fill	Remplir
+ctx	toolbar	Eraser	Gomme
+ctx	toolbar	Part Eraser	Gomme partielle
+ctx	toolbar	Select	Choisir
+ctx	toolbar	Text	Texte
+ctx	toolbar	Finger	Doigt
+ctx	toolbar	Undo	Annuler
+ctx	toolbar	Redo	Refaire
+ctx	toolbar	+ Page	+ Page
+ctx	toolbar	Save	Enreg.
+ctx	toolbar	Edit	Modifier
+ctx	toolbar	Delete	Suppr.
+ctx	toolbar	Reset	Rétablir
+ctx	toolbar	Image	Image
+ctx	toolbar	Replace	Remplacer
+ctx	toolbar	Font	Police
+ctx	toolbar	Sans	Sans
+ctx	toolbar	Mono	Mono
+ctx	toolbar	Japanese	Japonais
+ctx	toolbar	Original	Original
+# The text box's hints (box.c).
+msg	Type here	Saisissez ici
+msg	Type the line	Saisissez la ligne
+# The window's title and the application's name.
+msg	Notes	Notes
+msg	{1} — Notes	{1} — Notes
+# A fill that was refused (fill-page.c).
+msg	The area is too complex to fill	La zone est trop complexe à remplir
+msg	Fill inside the page	Remplissez à l'intérieur de la page
+msg	The area is too small to fill	La zone est trop petite à remplir
+msg	Already filled	Déjà rempli
+msg	Could not fill the area	Impossible de remplir la zone
+# How the notebook started (main.c).
+plural	Recovered {1} strokes	Recovered {1} strokes	{1} trait récupéré	{1} traits récupérés
+msg	Writing on the PDF; it stays as it was under your ink	Vous écrivez sur le PDF ; il reste tel quel sous votre encre
+msg	Pages changed by another program are now background	Les pages modifiées par un autre programme servent désormais de fond
+msg	The edits no longer match this PDF; it opened as it looks	Les modifications ne correspondent plus à ce PDF ; il s'est ouvert tel qu'il apparaît
+msg	The PDF is encrypted; Notes cannot write on it. Started a new note	Le PDF est chiffré ; Notes ne peut pas y écrire. Nouvelle note commencée
+msg	The PDF is signed; Notes does not write on it. Started a new note	Le PDF est signé ; Notes n'y écrit pas. Nouvelle note commencée
+msg	The PDF uses features Notes cannot read yet. Started a new note	Le PDF utilise des fonctions que Notes ne sait pas encore lire. Nouvelle note commencée
+msg	Cannot open the PDF; started a new note	Impossible d'ouvrir le PDF ; nouvelle note commencée
+# The statuses (main.c), translated where they are shown.
+msg	Could not add a page	Impossible d'ajouter une page
+msg	One finger writes, two fingers scroll	Un doigt écrit, deux doigts font défiler
+msg	Fingers scroll and zoom	Les doigts font défiler et zoomer
+msg	Could not keep the stroke	Impossible de conserver le trait
+msg	Tap to fill	Touchez pour remplir
+msg	Filling...	Remplissage...
+msg	Could not save: {1}	Impossible d'enregistrer : {1}
+msg	Saved	Enregistré
+msg	The file chooser could not be shown	Impossible d'afficher le sélecteur de fichiers
+msg	That notebook is open	Cette note est déjà ouverte
+msg	Opened	Ouvert
+msg	Could not start a new note	Impossible de commencer une nouvelle note
+msg	Could not delete the page	Impossible de supprimer la page
+msg	Page deleted. Undo brings it back	Page supprimée. Annuler la rétablit
+msg	Choose another file for the clean copy	Choisissez un autre fichier pour la copie propre
+msg	Could not save the clean copy	Impossible d'enregistrer la copie propre
+msg	Clean copy saved. This notebook keeps removed items in its history	Copie propre enregistrée. Cette note garde les éléments retirés dans son historique
+msg	Saved a clean copy. File > Open Clean Copy opens it	Copie propre enregistrée. Fichier > Ouvrir la copie propre l'ouvre
+msg	The objects of this page cannot be edited	Les objets de cette page ne peuvent pas être modifiés
+msg	This page cannot be edited: part of it cannot be read	Impossible de modifier cette page : une partie est illisible
+msg	Clipped: what moves out of the clip stays hidden	Rogné : ce qui sort du cadre reste masqué
+msg	Could not move the object	Impossible de déplacer l'objet
+msg	Could not delete the object	Impossible de supprimer l'objet
+msg	Could not reset the object	Impossible de réinitialiser l'objet
+msg	This image cannot be put in a PDF (JPEG or PNG; not CMYK)	Cette image ne peut pas être placée dans un PDF (JPEG ou PNG, pas CMJN)
+msg	The image is too large	L'image est trop grande
+msg	Could not read the image	Impossible de lire l'image
+msg	Could not put the image on this page	Impossible de placer l'image sur cette page
+msg	Could not move the strokes	Impossible de déplacer les traits
+msg	Could not delete the strokes	Impossible de supprimer les traits
+msg	Could not copy the strokes	Impossible de copier les traits
+msg	Could not paste the strokes	Impossible de coller les traits
+msg	The words of this line cannot be changed (they can be moved or deleted)	Le texte de cette ligne ne peut pas être modifié (il peut être déplacé ou supprimé)
+msg	The text box cannot be shown: its font is missing	Impossible d'afficher la zone de texte : sa police est absente
+msg	The text box cannot be drawn	Impossible de dessiner la zone de texte
+msg	Could not delete the words	Impossible de supprimer le texte
+msg	Could not keep the words	Impossible de conserver le texte
+msg	The line's font lacks some of these characters; it now uses Sans	La police de la ligne manque de certains caractères ; elle utilise maintenant Sans
+msg	No font for these words is installed	Aucune police installée pour ce texte
+msg	No font has some of these characters; change them to keep the words	Aucune police ne contient certains de ces caractères ; modifiez-les pour conserver le texte
+msg	These words cannot be written on this page	Impossible d'écrire ce texte sur cette page
+# The file chooser's titles and filters (main.c).
+msg	Save As	Enregistrer sous
+msg	Save Clean Copy	Enregistrer une copie propre
+msg	Insert Image	Insérer une image
+msg	Replace Image	Remplacer l'image
+msg	PDF documents	Documents PDF
+msg	All files	Tous les fichiers
+msg	Images	Images
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	Aucun fichier ou dossier de ce type
+msg	Permission denied	Permission refusée
+msg	No space left on device	Aucun espace libre sur le périphérique
+msg	Read-only file system	Système de fichiers en lecture seule
+msg	Input/output error	Erreur d’entrée/sortie
+msg	File exists	Le fichier existe déjà
+msg	Is a directory	Est un dossier
+msg	Operation not permitted	Opération non autorisée
+msg	Cannot allocate memory	Impossible d’allouer la mémoire

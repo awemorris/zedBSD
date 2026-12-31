@@ -10,12 +10,14 @@
  * (online-bar.c, status-panel.c, online-daemons.c, online-zedbsd.c, icons.c):
  * visibility rules, lazy watcher opening, icon & status text priorities,
  * 2s/1s busy hysteresis, red alert ink, PAUSE/RESUME + error rollback,
- * daemon restart persistence, and opening Cloud Settings.
+ * daemon restart persistence, and opening Cloud Settings; and the panel's rows
+ * of the running recordings (status-panel.c), from a fake state of the mark.
  *
  * Built and run by tests/wayland-online-bar-host-test.sh.
  */
 
 #include "kwl.h"
+#include "record.h"
 #include "glass.h"
 #include "icons.h"
 
@@ -68,6 +70,19 @@ static int last_bt_y = -1;
 static int last_cloud_y = -1;
 static unsigned expect_next_state_text;
 
+/* What the fake recording mark shows (KWL_RECORDING_* bits), and where the panel drew each recording's row. */
+static unsigned stub_recording;
+static int32_t mic_row_x;
+static int32_t mic_row_y;
+static int32_t recorded_row_y;
+
+/* The screen recording, played: where it is, its row, and the presses it got. */
+static unsigned stub_record_phase;
+static unsigned stub_record_toggles;
+static int32_t record_row_x;
+static int32_t record_row_y;
+static const char *record_row_text;
+
 static struct {
 	pthread_mutex_t lock;
 	pthread_t thread;
@@ -103,6 +118,27 @@ void kwl_timer_wake_at(struct kwl_server *server, struct kwl_timer *timer, const
 	}
 }
 
+/* No daemon is started here: a connection cannot be lent. */
+struct kwl_client *kwl_client_lend(struct kwl_server *server, int descriptor)
+{
+	(void)server;
+	(void)close(descriptor);
+	errno = EMFILE;
+	return NULL;
+}
+
+/* So the start is never reached; it closes what it is given, as the real one. */
+int kwl_spawn_connected(struct kwl_server *server, const char *path, const char *argument, int descriptor, kwl_spawn_fn *then, void *context)
+{
+	(void)server;
+	(void)path;
+	(void)argument;
+	(void)then;
+	(void)context;
+	(void)close(descriptor);
+	return ENOTSUP;
+}
+
 int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context)
 {
 	(void)server;
@@ -115,6 +151,9 @@ int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then
 }
 
 const char *kl_tr(const char *msgid) { return msgid; }
+
+/* English's rule, as the library has it with no catalog. */
+const char *kl_trn(const char *singular, const char *plural, unsigned long count) { return count == 1UL ? singular : plural; }
 
 size_t kl_tr_format(char *out, size_t size, const char *pattern, ...)
 {
@@ -157,6 +196,8 @@ void kwl_cloud_bar_changed(struct kwl_server *server, unsigned changed) { (void)
 void kwl_cloud_open(struct kwl_server *server, unsigned slot) { (void)server; stub_cloud_opens++; stub_cloud_slot = slot; }
 int kwl_arrange_is_open(void) { return 0; }
 int kwl_notify_log_is_open(void) { return 0; }
+void kwl_notify_log_show(struct kwl_server *server) { (void)server; }
+size_t kwl_notify_log_length(void) { return 0U; }
 void kwl_network_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 void kwl_bluetooth_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 void kwl_volume_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
@@ -179,6 +220,12 @@ void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_
 void kwl_bluetooth_panel_switch(struct kwl_server *server) { (void)server; }
 void kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; }
 int kwl_bluetooth_bar_width(void) { return 20; }
+unsigned kwl_recording_bar_state(void) { return stub_recording; }
+int kwl_record_panel_is_open(void) { return 0; }
+unsigned kwl_record_panel_open_output(void) { return KWL_PLANE_SLOTS; }
+void kwl_record_panel_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
+unsigned kwl_record_phase(void) { return stub_record_phase; }
+void kwl_record_toggle(struct kwl_server *server, const char *why) { (void)server; (void)why; stub_record_toggles++; }
 int kwl_ime_indicator_width(struct kwl_server *server) { (void)server; return 24; }
 int kwl_ime_panel_label(struct kwl_server *server, char *text, size_t size) { (void)server; (void)snprintf(text, size, "EN"); return 1; }
 void kwl_ime_panel_next(struct kwl_server *server) { (void)server; }
@@ -227,6 +274,18 @@ void glass_draw_text(struct kwl_server *server, struct kwl_list *command, enum g
 	if (text == NULL)
 		return;
 	if (size == SIZE_TITLE) {
+		if (strcmp(text, "The microphone is in use") == 0) {
+			mic_row_x = cur_row_x;
+			mic_row_y = cur_row_y;
+		}
+		if (strcmp(text, "The sound of this device is being recorded") == 0)
+			recorded_row_y = cur_row_y;
+		if (strcmp(text, "Screen Recording") == 0 || strcmp(text, "Stop Recording") == 0 ||
+		    strcmp(text, "Saving the recording\xe2\x80\xa6") == 0) {
+			record_row_x = cur_row_x;
+			record_row_y = cur_row_y;
+			record_row_text = text;
+		}
 		if (strcmp(text, "Bluetooth") == 0)
 			last_bt_y = baseline;
 		if (strcmp(text, "Cloud Storage") == 0) {
@@ -526,7 +585,7 @@ main(int argc, char **argv)
 	(void)pthread_mutex_unlock(&srv.lock);
 	check(connected == 0U, "missing cloudsync opens no status watcher");
 	draw_panel_and_probe(&server);
-	check(drawn_rows_count == 6U, "missing cloudsync panel has 6 rows");
+	check(drawn_rows_count == 8U, "missing cloudsync panel has 8 rows");
 	check(saw_cloud_title == 0U, "missing cloudsync panel omits Cloud Storage");
 	kwl_status_panel_dismiss(&server, "test");
 
@@ -579,7 +638,7 @@ main(int argc, char **argv)
 	check(drawn_icon == GLASS_ICON_CLOUD, "stopped daemon draws cloud icon");
 	check(drawn_icon_color[3] < 0.5f, "stopped daemon icon is pale");
 
-	/* 4. Click icon -> opens status panel (7 rows, Cloud Storage after Bluetooth); Alt+click ignored. */
+	/* 4. Click icon -> opens status panel (8 rows, Cloud Storage after Bluetooth); Alt+click ignored. */
 	server.pointer_output = KWL_PLANE_ANCHOR;
 	server.pointer_x = 125;
 	server.pointer_y = 10;
@@ -600,7 +659,7 @@ main(int argc, char **argv)
 	last_cloud_y = -1;
 	kwl_status_panel_open(&server, KWL_PLANE_ANCHOR);
 	kwl_status_panel_draw(&server, &cmd);
-	check(drawn_rows_count == 7U, "status panel draws 7 rows");
+	check(drawn_rows_count == 9U, "status panel draws 9 rows");
 	check(saw_cloud_title == 1U, "status panel draws Cloud Storage");
 	check(last_bt_y >= 0 && last_cloud_y > last_bt_y, "Cloud Storage sits after Bluetooth");
 	check(strcmp(drawn_cloud_state, "Sync is not running") == 0, "panel renders stopped text");
@@ -767,6 +826,63 @@ main(int argc, char **argv)
 	check(saw_r == 1U, "server received RESUME");
 	check(on == 0U, "failed RESUME rolled switch back to OFF");
 	kwl_status_panel_dismiss(&server, "test");
+
+	/* 8. Recording: two rows of 44 at the top (the microphone's first), which a press does nothing on. */
+	stub_recording = KWL_RECORDING_MICROPHONE | KWL_RECORDING_SOUND;
+	drawn_rows_count = 0U;
+	mic_row_y = -1;
+	recorded_row_y = -1;
+	draw_panel_and_probe(&server);
+	check(drawn_rows_count == 11U, "recording panel draws 11 rows");
+	check(mic_row_y >= 0 && recorded_row_y == mic_row_y + 44 + 8, "the sound's row follows the microphone's");
+	server.pointer_x = mic_row_x + 20;
+	server.pointer_y = mic_row_y + 20;
+	stub_spawn_calls = 0U;
+	stub_cloud_opens = 0U;
+	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "a press on the microphone's row is the panel's");
+	check(kwl_status_panel_is_open() == 1, "a press on the microphone's row keeps the panel");
+	check(stub_spawn_calls == 0U && stub_cloud_opens == 0U, "a press on the microphone's row does nothing");
+	kwl_status_panel_dismiss(&server, "test");
+
+	/* The sound alone: one row, at the top. */
+	stub_recording = KWL_RECORDING_SOUND;
+	drawn_rows_count = 0U;
+	mic_row_y = -1;
+	recorded_row_y = -1;
+	draw_panel_and_probe(&server);
+	check(drawn_rows_count == 10U && mic_row_y == -1 && recorded_row_y >= 0, "the sound alone has its row only");
+	kwl_status_panel_dismiss(&server, "test");
+	stub_recording = 0U;
+
+	/* 9. The screen recording's row: it opens or stops through the recording, but not while a file is saved. */
+	{
+		static const struct {
+			unsigned phase;
+			const char *text;
+			unsigned toggles;
+		} cases[] = {
+			{ KWL_RECORD_IDLE, "Screen Recording", 1U },
+			{ KWL_RECORD_COUNTING, "Stop Recording", 1U },
+			{ KWL_RECORD_RUNNING, "Stop Recording", 1U },
+			{ KWL_RECORD_SAVING, "Saving the recording\xe2\x80\xa6", 0U },
+		};
+		unsigned index;
+
+		for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+			stub_record_phase = cases[index].phase;
+			stub_record_toggles = 0U;
+			record_row_text = NULL;
+			draw_panel_and_probe(&server);
+			check(record_row_text != NULL && strcmp(record_row_text, cases[index].text) == 0, "the recording's row says what a press does");
+			server.pointer_x = record_row_x + 20;
+			server.pointer_y = record_row_y + 20;
+			check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "the press is the panel's");
+			check(stub_record_toggles == cases[index].toggles, "the recording is asked only when it can act");
+			check(kwl_status_panel_is_open() == (cases[index].toggles == 0U), "the panel closes when it acts");
+			kwl_status_panel_dismiss(&server, "test");
+		}
+		stub_record_phase = KWL_RECORD_IDLE;
+	}
 
 	kwl_online_bar_close();
 	kwl_online_daemons_close(&server);

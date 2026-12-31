@@ -1,0 +1,48 @@
+# Terminal's texts in ja (domain terminal).
+# The menus (menu.c's table).
+msg	Shell	シェル
+msg	New Window	新規ウインドウ
+msg	New Tab	新規タブ
+msg	Open SFTP	SFTPを開く
+msg	Open File in vi...	ファイルをviで開く...
+msg	Settings...	設定...
+msg	Close Tab	タブを閉じる
+msg	Close Window	ウインドウを閉じる
+msg	Edit	編集
+msg	Copy	コピー
+msg	Paste	ペースト
+msg	Select All	すべてを選択
+msg	Find...	検索...
+msg	Find Next	次を検索
+msg	Find Previous	前を検索
+msg	View	表示
+msg	Zoom In	拡大
+msg	Zoom Out	縮小
+msg	Normal Size	実際のサイズ
+msg	Text Size	文字サイズ
+msg	Small	小
+msg	Medium	中
+msg	Large	大
+msg	Huge	特大
+msg	Theme	テーマ
+msg	Dark	ダーク
+msg	Light	ライト
+msg	High Contrast	ハイコントラスト
+msg	Full Screen	フルスクリーン
+msg	Treat Ambiguous-Width Characters as Wide	曖昧な幅の文字を全角で表示
+msg	Hide keyboard for X11 tabs	X11のタブではキーボードを隠す
+msg	Session	セッション
+msg	Send Interrupt	割り込みを送る
+msg	Send End of File	ファイルの終わりを送る
+msg	Disable Input Method	入力メソッドを使わない
+msg	Forget Remembered Passphrases	記憶したパスフレーズを消去
+msg	Clear Screen	画面を消去
+msg	Reset Terminal	ターミナルをリセット
+msg	Help	ヘルプ
+msg	About Terminal	ターミナルについて
+# The window's title (main.c gives it, window.c and run.c translate it).
+msg	Terminal	ターミナル
+# The bars over the grid's last row (render-build.c); %s is what was typed.
+msg	Find: %s	検索: %s
+msg	   not found	   見つかりません
+msg	A program is still running. Enter: close anyway   Esc: cancel	プログラムがまだ実行中です。Enter: 閉じる   Esc: キャンセル

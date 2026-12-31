@@ -6,11 +6,16 @@
  */
 
 /*
- * The library in memory (ws157-p004; photos.h): the photos the database
+ * The library in memory (photos.h): the photos the database
  * and the imports gave, in the order of their dates (the newest first,
  * then of their paths), and the albums in the order of their names, each
  * with the sorted ids of its photos.  The lists the view shows (every
  * photo, the favourites, an album's) are made from them.
+ *
+ * An album deleted, and a photo taken out of an album, are also noted
+ * apart from the library (the rows of ph_unlinked_row): the database is
+ * told only what changed, and a removal cannot be told by the albums that
+ * are left.  A row is noted until the update that carried it is saved.
  */
 
 #include "photos.h"
@@ -39,10 +44,29 @@ struct library {
 /* The library of the program. */
 static struct library library;
 
+/*
+ * One removal the database has not saved yet: the album, the photo taken
+ * out of it (empty when the album itself was deleted), and whether the
+ * update now under way carries it.
+ */
+struct library_unlinked {
+	char album[PH_ID_SIZE];
+	char photo[PH_ID_SIZE];
+	int sending;
+};
+
+/* The removals, apart from the library so that reading it again keeps them. */
+static struct library_unlinked *unlinked;
+static size_t unlinked_count;
+static size_t unlinked_room;
+
 static int library_compare_photos(const void *left, const void *right);
 static int library_compare_albums(const void *left, const void *right);
 static int library_compare_ids(const void *left, const void *right);
 static char *library_copy(const char *text);
+static int library_name_check(const char *name);
+static int library_unlinked_room(void);
+static void library_unlinked_add(const char *album, const char *photo);
 
 /*
  * Adds a photo (its id, hash, dates, marks; its file under the library's
@@ -307,7 +331,7 @@ ph_album_new(
 /*
  * Makes a new album of a name, with a new random id, to be written.
  * Returns 0 with its index in the order of the names, EINVAL for an empty
- * name or one with a tab or a line's end, or ENOMEM.
+ * or blank name or one with a control byte, ENAMETOOLONG, EIO, or ENOMEM.
  */
 int
 ph_album_create(
@@ -316,15 +340,14 @@ ph_album_create(
 {
 	unsigned char random[16];
 	char id[PH_ID_SIZE];
-	const char *bad;
 	size_t index;
 	int error;
 	int same;
 
-	/* A name that can be a line. */
-	bad = strpbrk(name, "\t\r\n");
-	if (name[0] == '\0' || bad != NULL)
-		return EINVAL;
+	/* A name an album can have. */
+	error = library_name_check(name);
+	if (error != 0)
+		return error;
 
 	/* A new id. */
 	error = getentropy(random, sizeof(random));
@@ -411,7 +434,179 @@ ph_album_has(
 }
 
 /*
- * Frees the library.
+ * Gives an album another name, to be written; the albums are put in the
+ * order of their names again, so its index may change.  Returns 0, EINVAL
+ * for an album that is not there or an empty or blank name or one with a
+ * control byte, or ENAMETOOLONG.
+ */
+int
+ph_album_rename(
+	size_t album,
+	const char *name)
+{
+	int error;
+
+	/* The album, and a name it can have. */
+	if (album >= library.album_count)
+		return EINVAL;
+	error = library_name_check(name);
+	if (error != 0)
+		return error;
+
+	/* Renamed, to be written, in its place in the order. */
+	(void)snprintf(library.albums[album].name, sizeof(library.albums[0].name), "%s", name);
+	library.albums[album].changed = 1;
+	ph_library_sort();
+
+	/* Succeeded: the album is known by its id, whatever its index is now. */
+	return 0;
+}
+
+/*
+ * Takes a photo's id out of an album and notes it for the database; the
+ * photo itself stays in the library.  The album is not marked to be
+ * written, so no update can make an album deleted elsewhere again.
+ * Returns 0, ENOENT for an album or a member that is not there, or ENOMEM.
+ */
+int
+ph_album_drop(
+	size_t album,
+	const char *id)
+{
+	struct ph_album *chosen;
+	char (*found)[PH_ID_SIZE];
+	size_t member;
+	int error;
+
+	/* The album and the photo in it. */
+	if (album >= library.album_count)
+		return ENOENT;
+	chosen = &library.albums[album];
+	if (chosen->count == 0U)
+		return ENOENT;
+	found = bsearch(id, chosen->members, chosen->count, sizeof(chosen->members[0]), library_compare_ids);
+	if (found == NULL)
+		return ENOENT;
+
+	/* Room to note it first: a removal that cannot be saved is not made. */
+	error = library_unlinked_room();
+	if (error != 0)
+		return error;
+	library_unlinked_add(chosen->id, *found);
+
+	/* Out of the sorted ids. */
+	member = (size_t)(found - chosen->members);
+	chosen->count--;
+	if (member < chosen->count)
+		memmove(chosen->members + member, chosen->members + member + 1U, (chosen->count - member) * sizeof(chosen->members[0]));
+
+	/* Succeeded: the album no longer holds the photo. */
+	return 0;
+}
+
+/*
+ * Deletes an album and notes it for the database; its photos stay in the
+ * library.  The albums after it move down one.  Returns 0, ENOENT for an
+ * album that is not there, or ENOMEM.
+ */
+int
+ph_album_delete(
+	size_t album)
+{
+	int error;
+
+	/* The album. */
+	if (album >= library.album_count)
+		return ENOENT;
+
+	/* Room to note it first. */
+	error = library_unlinked_room();
+	if (error != 0)
+		return error;
+	library_unlinked_add(library.albums[album].id, "");
+
+	/* Out of the albums, with its ids. */
+	free(library.albums[album].members);
+	library.album_count--;
+	if (album < library.album_count)
+		memmove(library.albums + album, library.albums + album + 1U, (library.album_count - album) * sizeof(library.albums[0]));
+
+	/* Succeeded: only the album is gone. */
+	return 0;
+}
+
+/*
+ * Reports the removal of an index that the database has not saved: the
+ * album's id and the photo's (empty for an album deleted).  Returns 0 past
+ * the last one.
+ */
+int
+ph_unlinked_row(
+	size_t index,
+	const char **album,
+	const char **photo)
+{
+	/* Past the rows. */
+	if (index >= unlinked_count)
+		return 0;
+
+	/* The row. */
+	*album = unlinked[index].album;
+	*photo = unlinked[index].photo;
+	return 1;
+}
+
+/*
+ * Says that the update now sent carries every removal noted; those noted
+ * while it is under way wait for the next one.
+ */
+void
+ph_unlinked_sending(void)
+{
+	size_t index;
+
+	/* Each row. */
+	for (index = 0U; index < unlinked_count; index++)
+		unlinked[index].sending = 1;
+}
+
+/*
+ * Forgets the removals the update under way carried: the database saved
+ * them.
+ */
+void
+ph_unlinked_saved(void)
+{
+	size_t index;
+	size_t kept;
+
+	/* The rows noted since stay. */
+	kept = 0U;
+	for (index = 0U; index < unlinked_count; index++) {
+		if (unlinked[index].sending)
+			continue;
+		unlinked[kept] = unlinked[index];
+		kept++;
+	}
+	unlinked_count = kept;
+}
+
+/*
+ * Keeps the removals the update under way carried, which failed, for the
+ * next one.
+ */
+void
+ph_unlinked_failed(void)
+{
+	size_t index;
+
+	/* Each row. */
+	for (index = 0U; index < unlinked_count; index++)
+		unlinked[index].sending = 0;
+}
+
+/*
+ * Frees the library.  The removals not saved yet stay.
  */
 void
 ph_library_release(void)
@@ -499,6 +694,96 @@ library_compare_ids(
 {
 	/* As text. */
 	return strcmp(left, right);
+}
+
+/*
+ * Tells whether a text can be an album's name: not empty nor all blanks
+ * (the space, the no-break space and the ideographic space), without
+ * control characters, and short enough to be kept whole.
+ */
+static int
+library_name_check(
+	const char *name)
+{
+	const unsigned char *at;
+	size_t length;
+	int blank;
+
+	/* Kept whole, with its NUL. */
+	length = strlen(name);
+	if (length >= PH_NAME_MAX)
+		return ENAMETOOLONG;
+
+	/* Each character; a later byte of UTF-8 never looks like a first one. */
+	blank = 1;
+	for (at = (const unsigned char *)name; *at != '\0'; at++) {
+		/* The C0 and C1 controls and DEL (a tab or a line's end would break the update's rows). */
+		if (*at < 0x20U || *at == 0x7fU)
+			return EINVAL;
+		if (at[0] == 0xc2U && at[1] >= 0x80U && at[1] <= 0x9fU)
+			return EINVAL;
+
+		/* The blanks. */
+		if (*at == ' ')
+			continue;
+		if (at[0] == 0xc2U && at[1] == 0xa0U) {
+			at++;
+			continue;
+		}
+		if (at[0] == 0xe3U && at[1] == 0x80U && at[2] == 0x80U) {
+			at += 2;
+			continue;
+		}
+		blank = 0;
+	}
+
+	/* Nothing to read. */
+	if (blank)
+		return EINVAL;
+
+	/* Succeeded: a name. */
+	return 0;
+}
+
+/* Makes room for one more removal: 0 or ENOMEM. */
+static int
+library_unlinked_room(void)
+{
+	struct library_unlinked *grown;
+	size_t room;
+
+	/* There is room. */
+	if (unlinked_count < unlinked_room)
+		return 0;
+
+	/* Twice as much. */
+	room = unlinked_room * 2U;
+	if (room == 0U)
+		room = 16U;
+	grown = realloc(unlinked, room * sizeof(grown[0]));
+	if (grown == NULL)
+		return ENOMEM;
+	unlinked = grown;
+	unlinked_room = room;
+
+	/* Succeeded: one more row fits. */
+	return 0;
+}
+
+/* Notes a removal; the room was made. */
+static void
+library_unlinked_add(
+	const char *album,
+	const char *photo)
+{
+	struct library_unlinked *row;
+
+	/* The row, not sent yet. */
+	row = &unlinked[unlinked_count];
+	(void)snprintf(row->album, sizeof(row->album), "%s", album);
+	(void)snprintf(row->photo, sizeof(row->photo), "%s", photo);
+	row->sending = 0;
+	unlinked_count++;
 }
 
 /* Copies a string (NULL when there is no room). */

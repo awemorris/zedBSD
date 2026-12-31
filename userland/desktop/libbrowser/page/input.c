@@ -100,8 +100,20 @@ struct input_radio_groups {
 #define INPUT_STOP_FOCUS	0x1U
 #define INPUT_STOP_SCOPE	0x2U
 #define INPUT_STOP_MARK		0x4U
+#define INPUT_STOP_POPOVER	0x8U
 #define INPUT_DEPTH_SCOPES	128
 #define INPUT_SCOPE_ROOM	16U
+
+/*
+ * The popovers of a document that Tab's order takes from their places: each was shown by an element that is still
+ * in the document and outside the popover, its invoker, and the order puts it after that element.  One per invoker.
+ * Gathered for one move of the focus; a popover past the room stays in its place.
+ */
+#define INPUT_POPOVERS		16U
+struct input_popovers {
+	struct dom_element *shown[INPUT_POPOVERS];
+	size_t count;
+};
 
 /* The keys that scroll, by the DOM's names (Space is told apart by Shift and by what is focused). */
 struct input_scroll_key {
@@ -142,6 +154,7 @@ static int input_window_focus_event(struct page *page, struct dom_document *docu
 static int input_focus_dropped(struct page *page);
 static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
+static int input_focus_fragment(struct page *page, void *context, struct dom_element *element);
 static int input_focusable_kind(struct page *page, const struct dom_element *element, long *order);
 static void input_autofocus_inserted(void *context, struct dom_node *node);
 static struct dom_node *input_next_including(const struct dom_node *node, const struct dom_node *root);
@@ -167,6 +180,7 @@ static int input_equal_folded(const struct vm_string *string, const char *ascii)
 static int input_picker(const struct dom_element *element);
 static int input_has_token(const struct vm_string *string, const char *token);
 static int input_shown_document(struct page *page, const struct dom_document *document, const struct dom_element *element);
+static int input_canvas_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static int input_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
@@ -176,8 +190,14 @@ static int input_link_by_window(struct page *page, const struct dom_node *node, 
 static int input_link_downloads(struct page *page, const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
-static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
+static struct dom_node *input_scope_after(const struct dom_node *node, const struct dom_node *root);
+static int input_scope_order(struct page *page, struct layout_tree *tree, const struct input_popovers *popovers, const struct dom_element *opening, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
+static void input_popovers_collect(struct dom_document *document, struct dom_node *root, unsigned depth, struct input_popovers *popovers, int *found);
+static void input_popovers_add(struct dom_document *document, struct dom_element *popover, struct input_popovers *popovers);
+static struct dom_element *input_popover_of(const struct input_popovers *popovers, const struct dom_element *invoker);
+static int input_popover_away(const struct input_popovers *popovers, const struct dom_node *node);
 static struct dom_node *input_gap_next(struct dom_node *parent, struct dom_node *previous);
+static void input_space_disarm(struct page *page);
 static int input_activate_control(struct page *page, struct dom_element *element, int space, struct wb_buffer *href, int *found);
 static int input_press_control(struct page *page, struct dom_element *element, int *canceled, int *changed);
 static int input_radio_stops(struct input_radio_groups *groups, const struct input_stop *stops, size_t count, const struct dom_element *current, struct dom_element *element);
@@ -185,6 +205,7 @@ static const struct dom_element *input_radio_group_stop(const struct input_stop 
 static struct dom_element *input_radio_next(struct page *page, struct dom_element *element, int backward);
 static int input_activate_link(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_click_carry(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
+static int input_click_user(const struct page *page);
 static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
 static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int activate, int *canceled);
@@ -192,6 +213,7 @@ static int input_double_click(struct page *page, struct dom_node *target, const 
 static void input_mouse_place(struct page *page, struct dom_node *target, const struct page_pointer *pointer, struct bind_mouse *mouse);
 static int input_in_document(const struct dom_node *node);
 static struct dom_node *input_anchor_of(struct dom_node *node);
+static int input_link_edited(struct dom_node *node);
 
 /*
  * Fires a mouse event of a type (click, auxclick, contextmenu) at the
@@ -287,11 +309,13 @@ input_mouse_event_at(
 	struct vm_cover cover;
 	vm_value kept_realm;
 	size_t mark;
+	int disabled;
 	int error;
 	int ended;
 
-	/* A click in a disabled form control is not dispatched (nor its dblclick), and it activates nothing. */
-	if (strcmp(type, "click") == 0 && page_input_disabled_around(target)) {
+	/* A click at a disabled form control is not dispatched (nor its dblclick), and it activates nothing. */
+	disabled = strcmp(type, "click") == 0 && page_input_disabled_around(target);
+	if (disabled && page_input_disabled_at(target)) {
 		*canceled = 1;
 		return 0;
 	}
@@ -320,7 +344,7 @@ input_mouse_event_at(
 	}
 
 	/* The user's click of a checkbox or a radio button changes it before the listeners, and back when one cancels the click; otherwise it fires input and change, which is all it does. */
-	if (activate && strcmp(type, "click") == 0) {
+	if (activate && !disabled && strcmp(type, "click") == 0) {
 		control = bind_click_activator(target);
 		if (control != NULL)
 			error = bind_click_pre_activate(&state, control);
@@ -343,6 +367,10 @@ input_mouse_event_at(
 		vm_cover_task_end(page->heap, cover);
 		vm_pin_leave(page->heap, mark);
 	}
+
+	/* What is in a disabled form control hears the click, but the click activates nothing. */
+	if (disabled)
+		*canceled = 1;
 	if (state.element != NULL) {
 		ended = bind_click_post_activate(page_input_window(page, &state.element->node), &state, error != 0 || *canceled);
 		if (error == 0)
@@ -480,14 +508,17 @@ page_wheel_event(
  * Turns the wheel at a point of the page: the wheel event goes to the element under it, and unless a listener cancels
  * it the innermost scroller around that element that can move takes the distance (*scrolled says one did; otherwise
  * the view scrolls the page).  The element is looked for once; one the listeners took out of the document is looked
- * for again, on the page as it is now.
+ * for again, on the page as it is now.  With zooms, Control with the wheel (neither Alt nor Meta) that neither a
+ * listener nor a PDF viewer took scrolls nothing and sets *zoomed, for the view's page to be made larger or smaller.
  */
 int
 page_wheel_turn(
 	struct page *page,
 	const struct page_pointer *pointer,
+	int zooms,
 	int *canceled,
-	int *scrolled)
+	int *scrolled,
+	int *zoomed)
 {
 	struct dom_node *target;
 	int blank;
@@ -496,6 +527,7 @@ page_wheel_turn(
 	/* The element under the point, held while the listeners run. */
 	*canceled = 0;
 	*scrolled = 0;
+	*zoomed = 0;
 	error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
 	if (error != 0)
 		return error;
@@ -509,7 +541,12 @@ page_wheel_turn(
 	/* Control with the wheel over a PDF viewer zooms it; nothing scrolls then. */
 	if (error == 0 && !*canceled && (pointer->modifiers & BIND_MOD_CTRL) != 0U && page_pdf_wheel(page, target, pointer))
 		*scrolled = 1;
-	if (error == 0 && !*canceled && !*scrolled) {
+
+	/* Over anything else, Control with the wheel is the view's zoom, when it has one. */
+	if (error == 0 && !*canceled && !*scrolled && zooms &&
+	    (pointer->modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) == BIND_MOD_CTRL)
+		*zoomed = 1;
+	if (error == 0 && !*canceled && !*scrolled && !*zoomed) {
 		/* The scrollers are those of the page as the listeners left it. */
 		(void)page_layout_current(page);
 
@@ -553,12 +590,16 @@ page_key_event(
 	int differs;
 	int error;
 
+	/* The default action of a key pressed can tell a key held down from a new press. */
+	*canceled = 0;
+	differs = strcmp(type, "keydown");
+	if (differs == 0)
+		page->key_repeated = key->repeat;
+
 	/*
 	 * A key pressed takes the focus back from the mouse, and the focused element shows it, before the listeners hear of
 	 * the key; a shortcut of Control, Alt or Meta does neither.
 	 */
-	*canceled = 0;
-	differs = strcmp(type, "keydown");
 	chord = input_key_chord(key);
 	if (differs == 0 && !chord) {
 		page->focus_from_mouse = 0;
@@ -868,7 +909,7 @@ page_focus_move(
 	size_t next;
 	long order;
 	int connected;
-	int from_negative;
+	int from_outside;
 	int has_mark;
 	int mark_before;
 	int mark_end;
@@ -1008,9 +1049,12 @@ page_focus_move(
 			place = index;
 	}
 
-	/* A focused element with a negative tabindex is no stop: the order again, with it in its place in the tree. */
-	from_negative = current != NULL && index == count && input_focusable(page, current, &order) && order < 0;
-	if (from_negative) {
+	/*
+	 * A focused element with a negative tabindex is no stop, nor is one under a
+	 * host or a slot with one: the order again, with it in its place in the tree.
+	 */
+	from_outside = current != NULL && index == count && input_focusable(page, current, &order);
+	if (from_outside) {
 		page->tab_start = current;
 		count = 0;
 		error = input_order(page, page->document, stops, &count, 0);
@@ -1066,7 +1110,7 @@ page_focus_move(
 	wrap = 0;
 	if (!backward &&
 	    count > 0 &&
-	    (from_negative || (has_mark && mark_wrap)))
+	    (from_outside || (has_mark && mark_wrap)))
 		wrap = 1;
 	chosen = NULL;
 	memset(&groups, 0, sizeof(groups));
@@ -1151,8 +1195,8 @@ page_focus_any(
  * for the document itself (a stop whose document is set) when it has
  * none; one that shows another agent's is a stop itself, and one that shows
  * none yet is left out.
- * It is the document's scope, with the scopes of its shadow hosts and slots
- * in their places (input_scope_order).
+ * It is the document's scope, with the scopes of its shadow hosts, slots and
+ * shown popovers in their places (input_scope_order).
  */
 static int
 input_order(
@@ -1163,15 +1207,142 @@ input_order(
 	int depth)
 {
 	struct layout_tree *tree;
+	struct input_popovers popovers;
 	layout_unit left;
 	layout_unit top;
 	int found;
+	int invoked;
+	int error;
 
 	/* A document not laid out (an iframe's not painted yet) has no order. */
 	found = page_frame_tree(page, document, &tree, &left, &top);
 	if (!found)
 		return 0;
-	return input_scope_order(page, tree, &document->node, stops, count, depth, 0);
+
+	/* The popovers shown by an element of the document, which go after it; none once no popover keeps one. */
+	popovers.count = 0;
+	if (document->popover_invoked != 0) {
+		invoked = 0;
+		input_popovers_collect(document, &document->node, 0U, &popovers, &invoked);
+		document->popover_invoked = invoked;
+	}
+
+	/* The document's scope. */
+	error = input_scope_order(page, tree, &popovers, NULL, &document->node, stops, count, depth, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document's order is added. */
+	return 0;
+}
+
+/*
+ * Gathers the popovers of a tree of the document, shadow trees included, that were shown by an element; found is 1
+ * when any popover keeps one, whether or not it can be put after it.
+ */
+static void
+input_popovers_collect(
+	struct dom_document *document,
+	struct dom_node *root,
+	unsigned depth,
+	struct input_popovers *popovers,
+	int *found)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	/* Each element below the root, in tree order. */
+	for (node = root; node != NULL; node = input_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+
+		/* A popover shown by an element. */
+		if (element->popover_invoker != NULL) {
+			*found = 1;
+			input_popovers_add(document, element, popovers);
+		}
+
+		/* The popovers of its shadow tree, whose depth is bounded. */
+		if (element->shadow_root != NULL && depth < INPUT_DEPTH_SCOPES)
+			input_popovers_collect(document, element->shadow_root, depth + 1U, popovers, found);
+	}
+}
+
+/*
+ * Adds a popover to those to put after their invokers.  One whose invoker has left the document, or is in the
+ * popover itself, stays in its place; of two shown by one element the one shown later (the higher in the top
+ * layer) is added, and the other stays in its place.
+ */
+static void
+input_popovers_add(
+	struct dom_document *document,
+	struct dom_element *popover,
+	struct input_popovers *popovers)
+{
+	const struct dom_node *walk;
+	size_t index;
+
+	/* Up from the invoker, by the slots and the hosts it is shown in, to the document without passing the popover. */
+	walk = &popover->popover_invoker->node;
+	while (walk != NULL && walk != &document->node) {
+		if (walk == &popover->node)
+			return;
+		walk = dom_event_parent(walk, walk, 1);
+	}
+	if (walk == NULL)
+		return;
+
+	/* The one already added for the same invoker gives way when this one was shown later. */
+	for (index = 0; index < popovers->count; index++) {
+		if (popovers->shown[index]->popover_invoker != popover->popover_invoker)
+			continue;
+		if (popover->top_place > popovers->shown[index]->top_place)
+			popovers->shown[index] = popover;
+		return;
+	}
+
+	/* A new one, while there is room. */
+	if (popovers->count < INPUT_POPOVERS) {
+		popovers->shown[popovers->count] = popover;
+		popovers->count++;
+	}
+}
+
+/* Reports the popover an element shows, which Tab's order puts after it, or NULL. */
+static struct dom_element *
+input_popover_of(
+	const struct input_popovers *popovers,
+	const struct dom_element *invoker)
+{
+	size_t index;
+
+	/* The popovers are few. */
+	for (index = 0; index < popovers->count; index++) {
+		if (popovers->shown[index]->popover_invoker == invoker)
+			return popovers->shown[index];
+	}
+
+	/* The element shows none. */
+	return NULL;
+}
+
+/* Tells whether a node is a popover whose place in Tab's order is after its invoker. */
+static int
+input_popover_away(
+	const struct input_popovers *popovers,
+	const struct dom_node *node)
+{
+	size_t index;
+
+	/* The popovers are few. */
+	for (index = 0; index < popovers->count; index++) {
+		if (&popovers->shown[index]->node == node)
+			return 1;
+	}
+
+	/* The node stays where it is. */
+	return 0;
 }
 
 /* Tells whether an element owns a focus navigation scope of its own: a shadow host, or a slot. */
@@ -1184,6 +1355,28 @@ input_scope_owner(
 	return dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT);
 }
 
+/* Tells whether the element that Tab's order is gathered again for is in the scope an element owns, or in one inside it. */
+static int
+input_scope_holds_start(
+	const struct page *page,
+	const struct dom_element *owner)
+{
+	const struct dom_node *node;
+
+	/* Only while the order is gathered for one. */
+	if (page->tab_start == NULL)
+		return 0;
+
+	/* Up from the element, by the slots and the hosts it is shown in. */
+	node = dom_event_parent(&page->tab_start->node, &page->tab_start->node, 1);
+	while (node != NULL) {
+		if (node == &owner->node)
+			return 1;
+		node = dom_event_parent(node, node, 1);
+	}
+	return 0;
+}
+
 /* Finds the node after another in a scope's tree order, within a root: the subtrees of the scopes it owns are left out. */
 static struct dom_node *
 input_scope_next(
@@ -1192,6 +1385,15 @@ input_scope_next(
 {
 	if (node->first_child != NULL && (node->type != DOM_ELEMENT || !input_scope_owner((const struct dom_element *)node)))
 		return node->first_child;
+	return input_scope_after(node, root);
+}
+
+/* Finds the node after a node's subtree in a scope's tree order, within a root, or NULL at its end. */
+static struct dom_node *
+input_scope_after(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
 	while (node != NULL && node != root) {
 		if (node->next != NULL)
 			return node->next;
@@ -1240,11 +1442,16 @@ input_gap_next(
 	return NULL;
 }
 
-/* Adds the members of a subtree of a scope (from top, top included) to own (own_room of them fit; it grows). */
+/*
+ * Adds the members of a subtree of a scope (from top, top included) to own (own_room of them fit; it grows).  A
+ * popover that goes after its invoker is left out, but for opening, the popover whose scope is gathered (NULL: none).
+ */
 static int
 input_scope_gather(
 	struct page *page,
 	struct layout_tree *tree,
+	const struct input_popovers *popovers,
+	const struct dom_element *opening,
 	struct dom_node *top,
 	struct input_stop **own,
 	size_t *own_count,
@@ -1253,8 +1460,10 @@ input_scope_gather(
 {
 	struct input_stop *grown;
 	struct dom_element *element;
+	struct dom_element *popover;
 	size_t room;
 	struct dom_node *node;
+	struct dom_node *following;
 	long mark_order;
 	long order;
 	long value;
@@ -1262,8 +1471,21 @@ input_scope_gather(
 	int owner;
 	int set;
 	int stop;
+	int away;
+	int held;
 
-	for (node = top; node != NULL && *own_count < INPUT_FOCUS_MAX; node = input_scope_next(node, top)) {
+	for (node = top; node != NULL && *own_count < INPUT_FOCUS_MAX; node = following) {
+		/* A popover shown by an element is not in its place here, nor is what it holds: it goes after that element. */
+		away = 0;
+		if (popovers->count != 0 && (opening == NULL || node != &opening->node))
+			away = input_popover_away(popovers, node);
+		if (away) {
+			following = input_scope_after(node, top);
+			continue;
+		}
+
+		/* The node after this one, and this one's place in the scope's order. */
+		following = input_scope_next(node, top);
 		(*position)++;
 
 		/* Inserts a starting-point mark ahead of the node itself (including non-element nodes). */
@@ -1314,16 +1536,31 @@ input_scope_gather(
 		if (element == page->tab_start)
 			stop = 1;
 		owner = input_scope_owner(element);
+		popover = NULL;
+		if (popovers->count != 0)
+			popover = input_popover_of(popovers, element);
 
-		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too. */
-		if (owner) {
+		/*
+		 * An owner of a scope, or the invoker of a shown popover, takes its tabindex's place, or the first when it has none.
+		 * A negative one leaves its scope and its popover out too, unless the order starts in it: the move goes on from there.
+		 */
+		if (owner || popover != NULL) {
 			set = input_tabindex(page, element, &value);
-			if (set == INPUT_TABINDEX_SET && value < 0)
-				continue;
+			if (set == INPUT_TABINDEX_SET && value < 0) {
+				if (owner)
+					owner = input_scope_holds_start(page, element);
+				if (popover != NULL && popover != page->tab_start) {
+					held = input_scope_holds_start(page, popover);
+					if (!held)
+						popover = NULL;
+				}
+				if (!owner && popover == NULL && !stop)
+					continue;
+			}
 			if (!focusable)
 				order = set == INPUT_TABINDEX_SET ? value : 0;
 		}
-		if (!stop && !owner)
+		if (!stop && !owner && popover == NULL)
 			continue;
 
 		/* The room doubles when it is full. */
@@ -1343,7 +1580,7 @@ input_scope_gather(
 		(*own)[*own_count].document = NULL;
 		(*own)[*own_count].order = order;
 		(*own)[*own_count].position = *position;
-		(*own)[*own_count].kind = (stop ? INPUT_STOP_FOCUS : 0) | (owner ? INPUT_STOP_SCOPE : 0);
+		(*own)[*own_count].kind = (stop ? INPUT_STOP_FOCUS : 0) | (owner ? INPUT_STOP_SCOPE : 0) | (popover != NULL ? INPUT_STOP_POPOVER : 0);
 		(*own_count)++;
 	}
 	return 0;
@@ -1351,14 +1588,17 @@ input_scope_gather(
 
 /*
  * Adds the sequential focus order of a focus navigation scope (the document, the
- * shadow tree of a host, or the nodes assigned to a slot, its own children when
- * none) to stops: the same order as input_order within the scope, with a host's
- * and a slot's own scope after it.
+ * shadow tree of a host, the nodes assigned to a slot, its own children when
+ * none, or a shown popover, opening, with what it holds) to stops: the same
+ * order as input_order within the scope, with a host's and a slot's own scope
+ * after it, and the popover an element shows after that element.
  */
 static int
 input_scope_order(
 	struct page *page,
 	struct layout_tree *tree,
+	const struct input_popovers *popovers,
+	const struct dom_element *opening,
 	struct dom_node *scope,
 	struct input_stop *stops,
 	size_t *count,
@@ -1370,6 +1610,7 @@ input_scope_order(
 	struct dom_document *child;
 	struct dom_element *element;
 	struct dom_element *host;
+	struct dom_element *popover;
 	struct dom_node *node;
 	size_t own_count;
 	size_t own_room;
@@ -1377,6 +1618,7 @@ input_scope_order(
 	size_t moved;
 	size_t position;
 	size_t before;
+	size_t fixed;
 	int comparison;
 	int assigned;
 	int error;
@@ -1395,10 +1637,13 @@ input_scope_order(
 	error = 0;
 	own_count = 0;
 	position = 0;
-	if (scope->type == DOM_ELEMENT && ((struct dom_element *)scope)->shadow_root != NULL) {
+	if (opening != NULL) {
+		/* A popover: itself and what it holds. */
+		error = input_scope_gather(page, tree, popovers, opening, scope, &own, &own_count, &own_room, &position);
+	} else if (scope->type == DOM_ELEMENT && ((struct dom_element *)scope)->shadow_root != NULL) {
 		node = ((struct dom_element *)scope)->shadow_root;
 		for (node = node->first_child; node != NULL && error == 0; node = node->next)
-			error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+			error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 	} else if (scope->type == DOM_ELEMENT) {
 		/* A slot: the host's children that ask for its name when it is the first with that name, otherwise its own. */
 		assigned = 0;
@@ -1408,36 +1653,43 @@ input_scope_order(
 			for (node = dom_slot_next_assigned((const struct dom_element *)scope, NULL); node != NULL && error == 0;
 			    node = dom_slot_next_assigned((const struct dom_element *)scope, node)) {
 				assigned = 1;
-				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+				error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 			}
 		} else if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
 			for (node = host->node.first_child; node != NULL && error == 0; node = node->next) {
 				if (!dom_slot_assignable((const struct dom_element *)scope, node))
 					continue;
 				assigned = 1;
-				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+				error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 			}
 		}
 		if (!assigned) {
 			for (node = scope->first_child; node != NULL && error == 0; node = node->next)
-				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+				error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 		}
 	} else {
 		for (node = scope->first_child; node != NULL && error == 0; node = node->next)
-			error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+			error = input_scope_gather(page, tree, popovers, NULL, node, &own, &own_count, &own_room, &position);
 	}
 	if (error != 0) {
 		free(own);
 		return error;
 	}
 
+	/* A popover comes first in its own scope, whatever the tabindex of what it holds (a starting-point mark may stand before it). */
+	fixed = 0;
+	for (index = 0; opening != NULL && index < own_count && index < 2U; index++) {
+		if (own[index].element == opening)
+			fixed = index + 1U;
+	}
+
 	/* The order: tabindex 1 and up first, in their order, then the others; ties in the scope's order. */
-	for (index = 1; index < own_count && page->tab_start == NULL && !page->tab_mark_tree; index++) {
+	for (index = fixed + 1U; index < own_count && page->tab_start == NULL && !page->tab_mark_tree; index++) {
 		stop = own[index];
 
 		/* The element moves back past every one that goes after it. */
 		moved = index;
-		while (moved > 0) {
+		while (moved > fixed) {
 			comparison = input_compare_stops(&stop, &own[moved - 1U]);
 			if (comparison >= 0)
 				break;
@@ -1449,7 +1701,7 @@ input_scope_order(
 		own[moved] = stop;
 	}
 
-	/* Into the order, each iframe's document and each owned scope in its place. */
+	/* Into the order, each iframe's document, each shown popover and each owned scope in its place. */
 	error = 0;
 	for (index = 0; index < own_count && *count < INPUT_FOCUS_MAX && error == 0; index++) {
 		/* Copies a starting-point mark straight into stops without frame or scope expansion. */
@@ -1483,9 +1735,15 @@ input_scope_order(
 			}
 		}
 
+		/* The popover an element shows goes right after the element. */
+		if (error == 0 && (own[index].kind & INPUT_STOP_POPOVER) != 0) {
+			popover = input_popover_of(popovers, element);
+			error = input_scope_order(page, tree, popovers, popover, &popover->node, stops, count, depth, nesting + 1);
+		}
+
 		/* A host's shadow tree or a slot goes after the element itself. */
 		if (error == 0 && (own[index].kind & INPUT_STOP_SCOPE) != 0)
-			error = input_scope_order(page, tree, &element->node, stops, count, depth, nesting + 1);
+			error = input_scope_order(page, tree, popovers, NULL, &element->node, stops, count, depth, nesting + 1);
 	}
 
 	/* The scope's own elements are not needed any more. */
@@ -1786,7 +2044,7 @@ page_focus_drop(
 		return;
 	if (!input_shows_remote(element))
 		page->focus_dropped = element;
-	page->space_armed = 0;
+	input_space_disarm(page);
 	page_focus_frame_gone(page, element);
 }
 
@@ -2181,6 +2439,44 @@ page_compose_session(
 }
 
 /*
+ * Moves the focus to where a fragment navigation of the document that has
+ * the focus went: to the element when it can be focused; else no element
+ * has the focus, and the next Tab starts from the element.
+ */
+static int
+input_focus_fragment(
+	struct page *page,
+	void *context,
+	struct dom_element *element)
+{
+	long order;
+	int focusable;
+	int connected;
+	int error;
+
+	/* A document that has not the focus takes it from no other. */
+	if (input_focus_document(page) != element->node.document)
+		return 0;
+
+	/* An element that can be focused. */
+	focusable = input_focusable(page, element, &order);
+	if (focusable && !input_made_summary_only(page, element))
+		return page_focus_host(context, element, BIND_FOCUS_SCRIPT | BIND_FOCUS_KEEP_SCROLL);
+
+	/* Another only marks the place, unless a listener moved the focus or took the element away. */
+	error = input_set_focus(page, NULL, 0);
+	if (error != 0)
+		return error;
+	connected = dom_is_connected(&element->node);
+	if (page->focused != NULL || !connected || input_focus_document(page) != element->node.document)
+		return 0;
+	page->tab_from = &element->node;
+	page->tab_from_prev = NULL;
+	page->tab_from_gap = 0;
+	return 0;
+}
+
+/*
  * Does what an element's focus() or blur() asks (bind_host.focus): blur()
  * takes the focus from the element when it has it; focus() moves it to an
  * element of the document that can be focused and is drawn (the page is
@@ -2231,6 +2527,10 @@ page_focus_host(
 	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
+
+	/* Where a fragment navigation went. */
+	if (how == BIND_FOCUS_FRAGMENT)
+		return input_focus_fragment(page, context, element);
 
 	/* A window's focus(): its document, drawn or not. */
 	if (how == BIND_FOCUS_WINDOW)
@@ -2538,7 +2838,7 @@ input_activate_link(
 	if (element->node.document != page->document || bind_click_targeted(element) ||
 	    input_link_by_window(page, &element->node, wb_buffer_string(href))) {
 		*found = 0;
-		error = bind_click_follow(page_input_window(page, &element->node), element, 1);
+		error = bind_click_follow(page_input_window(page, &element->node), element, BIND_CLICK_USER);
 		if (error != 0)
 			return error;
 	}
@@ -2668,14 +2968,15 @@ input_click_follow(
 	}
 	if (anchor == NULL || anchor->type != DOM_ELEMENT)
 		return 0;
-	return bind_click_follow(page_input_window(page, anchor), (struct dom_element *)anchor, 1);
+	return bind_click_follow(page_input_window(page, anchor), (struct dom_element *)anchor, input_click_user(page));
 }
 
 /*
  * Follows a link of the page's own document by the activation of the
  * page's window when the window navigates it: one that names a browsing
  * context to open in, or one the window follows (input_link_by_window),
- * which fires its navigate event first.
+ * which fires its navigate event first.  A click that asks for the link in a
+ * window behind the page hands the window any link, whatever it names.
  */
 static int
 input_click_follow_targeted(
@@ -2691,7 +2992,14 @@ input_click_follow_targeted(
 	*handled = 0;
 	if (target == NULL || target->type != DOM_ELEMENT)
 		return 0;
-	if (!bind_click_targeted((struct dom_element *)target)) {
+	if (page->click_apart) {
+		/* The window asks for a new window of the link, which the view does not follow in place of the page. */
+		wb_buffer_init(&href);
+		error = page_link_of(page, target, &href, &found);
+		wb_buffer_release(&href);
+		if (error != 0 || !found)
+			return error;
+	} else if (!bind_click_targeted((struct dom_element *)target)) {
 		wb_buffer_init(&href);
 		error = input_link_of(page, target, &href, &found);
 		inside = error == 0 && found && input_link_by_window(page, target, wb_buffer_string(&href));
@@ -2702,7 +3010,7 @@ input_click_follow_targeted(
 			return 0;
 	}
 	*handled = 1;
-	return bind_click_follow(page->window, (struct dom_element *)target, 1);
+	return bind_click_follow(page->window, (struct dom_element *)target, input_click_user(page));
 }
 
 /* What a click does after its element is found, in the order of its checks (page_click_activate); the link followed is the one around anchor. */
@@ -2778,11 +3086,72 @@ page_click_activate(
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&clicked);
 	if (error != 0)
 		return error;
+
+	/* Control held alone asks for the link clicked in a window behind the page. */
+	page->click_apart = (pointer->modifiers & (BIND_MOD_SHIFT | BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) == BIND_MOD_CTRL;
 	error = input_click_carry(page, pointer, href, follow);
+	page->click_apart = 0;
 	if (error == 0 && clicked != NULL)
 		error = input_double_click(page, clicked, pointer);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&clicked);
 	return error;
+}
+
+/* How the link the click being carried out landed on is followed (bind_click_follow). */
+static int
+input_click_user(
+	const struct page *page)
+{
+	/* In a window behind the page when the click asked for it. */
+	if (page->click_apart)
+		return BIND_CLICK_USER | BIND_CLICK_APART;
+
+	/* Where the link says. */
+	return BIND_CLICK_USER;
+}
+
+/*
+ * Opens the link under the middle button's click, which no listener canceled, in a window behind the page: the link's own
+ * window follows it, apart from the page that asked.  Nothing happens where there is no link.
+ */
+int
+page_link_click_apart(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_node *target;
+	struct wb_buffer href;
+	int blank;
+	int found;
+	int error;
+
+	/* The element under the point on the page as the click's listeners left it. */
+	(void)page_layout_current(page);
+	error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
+	if (error != 0)
+		return error;
+	if (blank || target == NULL || target->type != DOM_ELEMENT)
+		return 0;
+
+	/* The element, held while its link is followed. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
+	if (error != 0)
+		return error;
+
+	/* The link around it, if there is one the person does not edit, which its window follows apart from the page. */
+	wb_buffer_init(&href);
+	found = 0;
+	if (!input_link_edited(target))
+		error = page_link_of(page, target, &href, &found);
+	wb_buffer_release(&href);
+	if (error == 0 && found)
+		error = bind_click_follow(page_input_window(page, target), (struct dom_element *)target, BIND_CLICK_USER | BIND_CLICK_APART);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link, if any, is asked for. */
+	return 0;
 }
 
 /* Does what the click does, for page_click_activate. */
@@ -2799,6 +3168,7 @@ input_click_carry(
 	struct dom_node *link;
 	int handled;
 	int blank;
+	int taken;
 	int error;
 
 	/*
@@ -2840,6 +3210,10 @@ input_click_carry(
 		anchor = target;
 	}
 
+	/* A link the person edits is not followed: the click places the caret in it. */
+	if (input_link_edited(anchor))
+		anchor = NULL;
+
 	/* The element and the node of its link, held while the activations run. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
@@ -2865,6 +3239,13 @@ input_click_carry(
 			error = bind_click_activate(page_input_window(page, target), (struct dom_element *)target, &mouse, &handled);
 		}
 	}
+
+	/* A link of a PDF viewer's pages takes the click, which then does nothing else. */
+	if (error == 0 && !handled && !blank && target != NULL) {
+		error = page_pdf_click(page, target, pointer, href, follow, &taken);
+		if (error == 0 && taken)
+			handled = 1;
+	}
 	if (error == 0 && !handled)
 		error = input_click_run(page, target, anchor, blank, pointer->x, pointer->y, href, follow);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&anchor);
@@ -2874,6 +3255,20 @@ input_click_carry(
 
 	/* Succeeded: the click is carried out. */
 	return 0;
+}
+
+/* Tells whether the link around a node is in what the person edits (contenteditable, or a document in designMode). */
+static int
+input_link_edited(
+	struct dom_node *node)
+{
+	struct dom_node *link;
+
+	/* The link, when there is one. */
+	link = input_anchor_of(node);
+	if (link == NULL)
+		return 0;
+	return dom_element_edited((const struct dom_element *)link);
 }
 
 /*
@@ -2961,6 +3356,10 @@ page_space_press(
 	struct page *page)
 {
 	page->space_armed = page_focus_pressable(page);
+
+	/* The element looks pressed (:active) while Space is down. */
+	if (page->space_armed)
+		page_active_set(page, &input_focused(page)->node, 1);
 	return page->space_armed;
 }
 
@@ -2975,10 +3374,20 @@ page_space_release(
 	int armed;
 
 	armed = page->space_armed;
-	page->space_armed = 0;
+	input_space_disarm(page);
 	if (!armed)
 		return 0;
 	return page_focus_pressable(page);
+}
+
+/* Space no longer presses the focused element, which looks pressed no more. */
+static void
+input_space_disarm(
+	struct page *page)
+{
+	if (page->space_armed)
+		page_active_set(page, NULL, 0);
+	page->space_armed = 0;
 }
 
 /*
@@ -3406,7 +3815,7 @@ page_scroll_step_distance(
 	}
 }
 
-/* Scrolls the innermost scroller around a node (NULL: what has the keys) that can move by a key's step; returns whether one moved. */
+/* Scrolls the innermost scroller around a node (NULL: what has the keys) that can move by a key's step; returns whether one moved, or one keeps the scroll to itself. */
 int
 page_scroll_step(
 	struct page *page,
@@ -3435,7 +3844,7 @@ page_scroll_step(
 	page_scroll_step_distance(step, 0.0, &delta_x, &delta_y);
 	scroller = page_scroll_find(page, node, delta_x, delta_y, &state);
 	if (scroller == NULL)
-		return 0;
+		return state.kept;
 	page_scroll_step_distance(step, state.height, &delta_x, &delta_y);
 
 	/* A scroller that snaps goes to the next position, or for an End or Home past every one. */
@@ -3569,6 +3978,15 @@ page_paint_scroll_shown(
 	node = page->scroll_shown;
 	if (node == NULL || node->document != document)
 		return 0;
+
+	/* One with scrollbar-width none shows no thumb: the element's own value, or for a frame's document its root element's. */
+	box = node->type == DOM_ELEMENT ? layout_box_of(tree, node) : tree->root;
+	if (box != NULL && box->style != NULL && box->style->scrollbar_width == CSS_SCROLLBAR_NONE)
+		return 0;
+
+	/* A list box has a scroll bar of its own. */
+	if (node->type == DOM_ELEMENT && box != NULL && box->control == DOM_CONTROL_SELECT)
+		return 0;
 	box = NULL;
 	pin = 0;
 	if (node->type == DOM_ELEMENT) {
@@ -3654,6 +4072,9 @@ input_paint_ring(
 	struct layout_rect rect;
 	struct dom_element *element;
 	const struct layout_box *box;
+	const struct layout_box *walk;
+	float shown;
+	uint32_t color;
 	layout_unit gap;
 	size_t first;
 	uint32_t pin;
@@ -3680,6 +4101,15 @@ input_paint_ring(
 	if (box != NULL && box->node == &element->node && box->style->outline_style_declared)
 		return 0;
 
+	/* The ring is as see-through as the element: a control made invisible over what stands for it shows none. */
+	shown = 1.0f;
+	for (walk = box; walk != NULL; walk = walk->parent)
+		shown *= walk->style->opacity;
+	color = (uint32_t)((float)(INPUT_RING_COLOR >> 24) * shown + 0.5f);
+	if (color == 0)
+		return 0;
+	color = color << 24 | (INPUT_RING_COLOR & 0xffffffU);
+
 	/* Cut as the element is by the clipping boxes around it (not by its own, which the ring is outside of). */
 	error = paint_around_begin(list, tree, box, 0, &around);
 	if (error != 0)
@@ -3695,7 +4125,7 @@ input_paint_ring(
 		rect.width + 2 * gap,
 		rect.height + 2 * gap,
 		INPUT_RING_WIDTH * LAYOUT_UNIT,
-		INPUT_RING_COLOR);
+		color);
 	if (error != 0)
 		return error;
 
@@ -4250,6 +4680,29 @@ page_input_disabled_around(
 
 	/* Succeeded: no disabled control is around it. */
 	return 0;
+}
+
+/*
+ * Tells whether a mouse event at a node is one at a disabled form control itself, which hears no press, release or
+ * click.  An element in the control does: the event then ends below the control (the event's path stops there).
+ */
+int
+page_input_disabled_at(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* The element, or the one a text is in. */
+	while (node != NULL && node->type != DOM_ELEMENT)
+		node = dom_flat_parent(node);
+	if (node == NULL)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->tag == DOM_TAG_FIELDSET)
+		return 0;
+
+	/* Succeeded: whether that element is disabled. */
+	return dom_element_disabled(element);
 }
 
 /*
@@ -4897,7 +5350,7 @@ input_move_focus(
 	page->focus_visible = 0;
 	page->focus_ring_off = 0;
 	page->focus_enter = 0;
-	page->space_armed = 0;
+	input_space_disarm(page);
 	page->focus_generation++;
 	page->document->compose_session++;
 
@@ -5093,11 +5546,12 @@ input_focusable(
 /*
  * Tells whether an element can be focused, and its place in the sequential
  * focus order (*order: its tabindex, or 0 without one; negative keeps it
- * out of the order).  A tabindex makes any element focusable; without one,
+ * out of the order).  A disabled button, input, select or textarea (by itself
+ * or a fieldset) never is.  A tabindex makes any other element focusable; without one,
  * an HTML link or area with an href, an iframe, a details element's
  * summary (or the details, for the summary it shows when it has none),
- * a button, a select, a textarea and an input that is not hidden
- * (unless disabled, by itself or a fieldset), an editing host, a dialog
+ * a button, a select, a textarea and an input that is not hidden,
+ * an editing host, a dialog
  * (out of the order), and an SVG link with an href or an xlink:href can be.
  * Whether it is drawn is asked apart (input_rendered), and whether it is
  * inert in input_focusable.
@@ -5121,6 +5575,17 @@ input_focusable_kind(
 
 	/* A disabled form-associated custom element takes no focus, whatever its tabindex says. */
 	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		present = bind_element_disabled((struct dom_element *)element);
+		if (present)
+			return 0;
+	}
+
+	/* A disabled form control (by itself or a fieldset) takes no focus, whatever its tabindex says. */
+	if (element->ns == DOM_NS_HTML &&
+	    (element->tag == DOM_TAG_BUTTON ||
+	     element->tag == DOM_TAG_INPUT ||
+	     element->tag == DOM_TAG_SELECT ||
+	     element->tag == DOM_TAG_TEXTAREA)) {
 		present = bind_element_disabled((struct dom_element *)element);
 		if (present)
 			return 0;
@@ -5177,11 +5642,6 @@ input_focusable_kind(
 	    element->tag != DOM_TAG_SELECT &&
 	    element->tag != DOM_TAG_TEXTAREA)
 		return dom_element_editing_host(element);
-
-	/* The form controls, unless disabled (a disabled fieldset disables them too). */
-	present = bind_element_disabled((struct dom_element *)element);
-	if (present)
-		return 0;
 
 	/* An input of the hidden type is never focused. */
 	if (element->tag == DOM_TAG_INPUT) {
@@ -5619,7 +6079,8 @@ input_frame_shown(
  * that visibility does not hide (an SVG element is drawn with the picture
  * of its outermost svg, an area with its img, input_box_node).  One in the
  * content that content-visibility auto skips now is drawn when it would be
- * with that content shown (page_auto_shown).
+ * with that content shown (page_auto_shown), and one inside a drawn canvas,
+ * which stands for what the canvas shows, when it would have a box.
  */
 static int
 input_rendered(
@@ -5639,6 +6100,11 @@ input_rendered(
 	/* Its first box (the search ends there). */
 	box = layout_box_of(tree, drawn);
 	if (box == NULL) {
+		/* The content of a canvas has no boxes. */
+		shown = input_canvas_rendered(page, tree, node);
+		if (shown)
+			return 1;
+
 		/* One without a box is not drawn, unless content-visibility auto skips it (the focus shows it), as it does in the page's own document only. */
 		if (tree != &page->layout)
 			return 0;
@@ -5654,6 +6120,61 @@ input_rendered(
 
 	/* The element is drawn. */
 	return 1;
+}
+
+/*
+ * Tells whether an element without a box is in the content of a canvas that is
+ * drawn, and would be drawn itself: nothing from it up to the canvas has no
+ * display, and visibility does not hide it.
+ */
+static int
+input_canvas_rendered(
+	struct page *page,
+	const struct layout_tree *tree,
+	const struct dom_node *node)
+{
+	const struct dom_node *canvas;
+	const struct dom_node *walk;
+	const struct layout_box *box;
+	struct css_style *style;
+	int found;
+	int shown;
+	int error;
+
+	/* The nearest canvas around an element. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	canvas = dom_flat_parent(node);
+	found = 0;
+	while (canvas != NULL && !found) {
+		found = dom_element_is(canvas, DOM_NS_HTML, DOM_TAG_CANVAS);
+		if (!found)
+			canvas = dom_flat_parent(canvas);
+	}
+	if (!found)
+		return 0;
+
+	/* The canvas has a box. */
+	box = layout_box_of(tree, canvas);
+	if (box == NULL)
+		return 0;
+
+	/* The styles of the element and of what is between the two, which the layout made no boxes of. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return 0;
+	shown = 1;
+	for (walk = node; walk != canvas && shown; walk = dom_flat_parent(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		error = page_computed_style(page, (struct dom_element *)walk, style);
+		if (error != 0 || style->display == CSS_DISPLAY_NONE || (walk == node && style->visibility != 0))
+			shown = 0;
+	}
+	free(style);
+
+	/* Reports whether it would be drawn. */
+	return shown;
 }
 
 /*
@@ -5841,6 +6362,8 @@ input_link_by_window(
 	struct net_url target;
 	struct wb_buffer left;
 	struct wb_buffer right;
+	int downloading;
+	int saves;
 	int followed;
 	int error;
 
@@ -5858,11 +6381,16 @@ input_link_by_window(
 		return 0;
 	}
 
-	/* The window downloads nothing; a javascript: URL runs there even for a download link. */
-	if (strcmp(target.scheme, "javascript") != 0 && input_link_downloads(page, node)) {
+	/*
+	 * A download link is the window's where files are saved (its follower saves it, or follows a link of another
+	 * origin); elsewhere the window leaves it.  A javascript: URL runs in the window even for a download link.
+	 */
+	downloading = strcmp(target.scheme, "javascript") != 0 && input_link_downloads(page, node);
+	if (downloading) {
+		saves = page_downloads(page);
 		net_url_release(&current);
 		net_url_release(&target);
-		return 0;
+		return saves;
 	}
 
 	/* A fragment of the document (the same URL without the fragments), a javascript: URL, or another document the page may open. */
@@ -6091,9 +6619,9 @@ input_takes_focus(
 
 /*
  * Finds the element of a dialog or a popover that takes the focus when it
- * is shown, as Chromium does.  A dialog's: the first element in it with
- * autofocus that can take the focus, else the first that can, else the
- * dialog itself.  A popover's: itself when it has autofocus and can take
+ * is shown, as Chromium does.  A dialog's: itself when it has autofocus and
+ * can take the focus, else the first element in it with autofocus that can,
+ * else the first that can, else the dialog itself.  A popover's: itself when it has autofocus and can take
  * the focus, else the first element in it with autofocus that can, else
  * none.
  */
@@ -6111,8 +6639,8 @@ input_delegate(
 	int autofocus;
 	int takes;
 
-	/* A popover's own autofocus (one that delegates the focus gives it to its shadow tree). */
-	if (how == BIND_FOCUS_POPOVER && dom_attribute_ascii(root, "autofocus") != NULL) {
+	/* Its own autofocus (one that delegates the focus gives it to its shadow tree). */
+	if ((how == BIND_FOCUS_POPOVER || how == BIND_FOCUS_DIALOG) && dom_attribute_ascii(root, "autofocus") != NULL) {
 		area = input_area(page, root, laid_out, 0);
 		if (area != NULL)
 			return area;

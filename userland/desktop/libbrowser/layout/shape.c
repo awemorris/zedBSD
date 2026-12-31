@@ -37,6 +37,9 @@
 #define SHAPE_ROWS_PER_PIXEL	8
 #define SHAPE_EDGE		(1.0f / 128.0f)
 
+/* The farthest a clip-path's edge is kept from its box, in pixels: past any box, and where a pixel still has eighths. */
+#define SHAPE_CLIP_FAR		1048576.0f
+
 /* The most intervals along a gradient line where it is opaque enough. */
 #define SHAPE_INTERVALS	(CSS_GRADIENT_STOPS + 2)
 
@@ -81,6 +84,7 @@ struct layout_shape {
 static float shape_length(const struct css_length *length, float reference);
 static void shape_point(int mode, float width, float height, float x, float y, float *out_x, float *out_y);
 static void shape_clip_corners(struct layout_clip_shape *out, const float *radius_x, const float *radius_y);
+static void shape_clip_edges(struct layout_clip_shape *out, float left, float top, float right, float bottom);
 static int shape_clip_reference(const struct layout_box *box, const struct css_shape *spec, float width, float height, float *left, float *top, float *right, float *bottom);
 static int shape_clip_lines(const struct css_shape *spec, float left, float top, float width, float height, float zoom, struct vec_lines *lines);
 static void shape_lines_bounds(const struct vec_lines *lines, struct layout_clip_shape *out);
@@ -1249,8 +1253,8 @@ layout_clip_path_shape(
 			else
 				radius_y = shape_length(&spec->radius[1], reference_height);
 		}
-		radius_x = fmaxf(radius_x, 0.0f);
-		radius_y = fmaxf(radius_y, 0.0f);
+		radius_x = fminf(fmaxf(radius_x, 0.0f), SHAPE_CLIP_FAR);
+		radius_y = fminf(fmaxf(radius_y, 0.0f), SHAPE_CLIP_FAR);
 		out->x = center_x - radius_x;
 		out->y = center_y - radius_y;
 		out->width = 2.0f * radius_x;
@@ -1262,10 +1266,11 @@ layout_clip_path_shape(
 		return 1;
 	case CSS_SHAPE_INSET:
 		/* The edges moved in from the reference box, and the round corners (a percentage of the inset rectangle) shrunk until they fit. */
-		out->x = left + shape_length(&spec->inset[CSS_LEFT], reference_width);
-		out->y = top + shape_length(&spec->inset[CSS_TOP], reference_height);
-		out->width = fmaxf(right - shape_length(&spec->inset[CSS_RIGHT], reference_width) - out->x, 0.0f);
-		out->height = fmaxf(bottom - shape_length(&spec->inset[CSS_BOTTOM], reference_height) - out->y, 0.0f);
+		min_x = left + shape_length(&spec->inset[CSS_LEFT], reference_width);
+		min_y = top + shape_length(&spec->inset[CSS_TOP], reference_height);
+		max_x = right - shape_length(&spec->inset[CSS_RIGHT], reference_width);
+		max_y = bottom - shape_length(&spec->inset[CSS_BOTTOM], reference_height);
+		shape_clip_edges(out, min_x, min_y, max_x, max_y);
 		if (spec->rounded) {
 			for (index = 0; index < 4U; index++) {
 				corner_x[index] = fmaxf(shape_length(&spec->round[index][0], out->width), 0.0f);
@@ -1339,10 +1344,7 @@ layout_clip_path_shape(
 			max_x = fmaxf(max_x, center_x);
 			max_y = fmaxf(max_y, center_y);
 		}
-		out->x = min_x;
-		out->y = min_y;
-		out->width = max_x - min_x;
-		out->height = max_y - min_y;
+		shape_clip_edges(out, min_x, min_y, max_x, max_y);
 		return 1;
 	default:
 		return 0;
@@ -1350,12 +1352,36 @@ layout_clip_path_shape(
 }
 
 /*
- * Finds the outline a box's clip-path clips its painting to when it is polygon(), path() or shape(), which is more
- * than the rectangle layout_clip_path_shape gives: polylines in pixels from its border box's top left and their
- * fill rule (found is 0 and no lines for any other clip-path).  Returns 0 or ENOMEM; the caller releases lines.
+ * Sets a clip's rectangle from its edges.  An edge past any box is brought nearer, so that the edge across from it is
+ * still where it was when it is found again from the width.
+ */
+static void
+shape_clip_edges(
+	struct layout_clip_shape *out,
+	float left,
+	float top,
+	float right,
+	float bottom)
+{
+	left = fminf(fmaxf(left, -SHAPE_CLIP_FAR), SHAPE_CLIP_FAR);
+	top = fminf(fmaxf(top, -SHAPE_CLIP_FAR), SHAPE_CLIP_FAR);
+	right = fminf(fmaxf(right, -SHAPE_CLIP_FAR), SHAPE_CLIP_FAR);
+	bottom = fminf(fmaxf(bottom, -SHAPE_CLIP_FAR), SHAPE_CLIP_FAR);
+	out->x = left;
+	out->y = top;
+	out->width = fmaxf(right - left, 0.0f);
+	out->height = fmaxf(bottom - top, 0.0f);
+}
+
+/*
+ * Finds the outline a box's clip-path clips its painting to when it is polygon(), path() or shape(), or a url() whose
+ * <clipPath> shows one path, polygon or polyline (the tree gives that one), which is more than the rectangle
+ * layout_clip_path_shape gives: polylines in pixels from its border box's top left and their fill rule (found is 0
+ * and no lines for any other clip-path).  Returns 0 or ENOMEM; the caller releases lines.
  */
 int
 layout_clip_path_outline(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	struct vec_lines *lines,
 	int *evenodd,
@@ -1363,6 +1389,7 @@ layout_clip_path_outline(
 {
 	const struct css_style *style;
 	const struct css_shape *spec;
+	const struct layout_box *owner;
 	float width;
 	float height;
 	float left;
@@ -1371,17 +1398,29 @@ layout_clip_path_outline(
 	float bottom;
 	int error;
 
-	/* A url() is the clipPath's to draw; only these shapes have an outline here. */
 	style = box->style;
 	spec = style->clip_shape;
 	*found = 0;
 	*evenodd = 0;
-	if (style->clip_url != NULL || spec == NULL || (spec->kind != CSS_SHAPE_POLYGON && spec->kind != CSS_SHAPE_PATH))
+	width = layout_to_px(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
+	height = layout_to_px(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
+
+	/* url(): the tree's, found in the document of the box's element, or of the nearest ancestor's for a generated box. */
+	if (style->clip_url != NULL) {
+		owner = box;
+		while (owner != NULL && owner->node == NULL)
+			owner = owner->parent;
+		if (tree == NULL || tree->clip_outline == NULL || owner == NULL || owner->node->type != DOM_ELEMENT)
+			return 0;
+		return tree->clip_outline(tree->image_context, (const struct dom_element *)owner->node, style->clip_url, width, height, style->zoom_eff,
+		    lines, evenodd, found);
+	}
+
+	/* Only these shapes have an outline. */
+	if (spec == NULL || (spec->kind != CSS_SHAPE_POLYGON && spec->kind != CSS_SHAPE_PATH))
 		return 0;
 
 	/* The outline in the reference box. */
-	width = layout_to_px(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
-	height = layout_to_px(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
 	shape_clip_reference(box, spec, width, height, &left, &top, &right, &bottom);
 	error = shape_clip_lines(spec, left, top, fmaxf(right - left, 0.0f), fmaxf(bottom - top, 0.0f), style->zoom_eff, lines);
 	if (error == ENOMEM)
@@ -1534,10 +1573,7 @@ shape_lines_bounds(
 		high_x = fmaxf(high_x, lines->vertices[index].x);
 		high_y = fmaxf(high_y, lines->vertices[index].y);
 	}
-	out->x = low_x;
-	out->y = low_y;
-	out->width = high_x - low_x;
-	out->height = high_y - low_y;
+	shape_clip_edges(out, low_x, low_y, high_x, high_y);
 }
 
 /*
@@ -1624,8 +1660,9 @@ layout_inline_border_union(
  * Finds the rectangle an inline box's clip-path clips its painting to, in the
  * page's pixels: the shape is worked out over the box's border box where
  * it stands on all the block's lines (the union of its spans), as the box
- * would be if it were laid out whole.  0 when the box is not clipped, or
- * stands in a vertical writing mode.
+ * would be if it were laid out whole.  block is the one whose lines hold the
+ * box (NULL: it is looked for).  0 when the box is not clipped, or stands in a
+ * vertical writing mode.
  */
 int
 layout_inline_clip_shape(
@@ -1639,7 +1676,11 @@ layout_inline_clip_shape(
 	memset(out, 0, sizeof(*out));
 	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
 		return 0;
-	if (!layout_inline_border_union(block, box, &placed))
+	if (block == NULL) {
+		for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
+			;
+	}
+	if (block == NULL || !layout_inline_border_union(block, box, &placed))
 		return 0;
 	if (!layout_clip_path_shape(tree, &placed, out))
 		return 0;

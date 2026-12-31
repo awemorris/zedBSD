@@ -6,12 +6,12 @@
  */
 
 /*
- * The frames of Settings shown in its window (WS131 p019): libkeiland's
- * window shows each frame the interface drew on the CPU through its
- * Vulkan presenter (the file manager's present.c that Settings had copied,
- * ws071, moved into libkeiland).  This keeps the size frames are drawn at,
- * the device's name About shows, whether the frame is see-through (the
- * glass), and the last frame's times for a slow frame's line.
+ * The frames of Settings shown in its window: libkeiland's window shows each
+ * frame the interface drew on the CPU through its Vulkan presenter (the file
+ * manager's present.c that Settings had copied, moved into libkeiland).  This
+ * keeps the size frames are drawn at, the device's name About shows, whether
+ * the frame is see-through (the glass), and the last frame's times for a slow
+ * frame's line.
  */
 
 #include "window.h"

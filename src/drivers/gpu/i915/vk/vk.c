@@ -360,7 +360,7 @@ i915_render_capset_fill(
 	vk->capset[160U / 4U] = I915_CAPSET_VENDOR_TAG;
 	vk->capset[164U / 4U] = I915_CAPSET_VENDOR_FLAGS;
 	vk->capset_bytes = 168U;
-	kern_logf("i915: vk: XXX capset declares vendor flags 7 for the connectivity check (contracts not implemented beyond the happy path)\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: vk: XXX capset declares vendor flags 7 for the connectivity check (contracts not implemented beyond the happy path)\n");
 
 	/*
 	 * Appends the native word: the Vulkan 1.1 and 1.2 queries are answered, a
@@ -377,6 +377,6 @@ i915_render_capset_fill(
 		vk->capset[172U / 4U] |= I915_CAPSET_NATIVE_VIDEO_H264 |
 					 I915_CAPSET_NATIVE_VIDEO_H265 |
 					 I915_CAPSET_NATIVE_VIDEO_ENCODE_H264;
-		kern_logf("i915: vk: capset declares H.264 and H.265 video decode and H.264 encode\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: vk: capset declares H.264 and H.265 video decode and H.264 encode\n");
 	}
 }

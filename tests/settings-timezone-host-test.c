@@ -59,6 +59,7 @@ int se_machine_known(const struct se_app *app, unsigned part) { (void)app; (void
 uint32_t se_machine_ask_now(struct se_app *app, unsigned parts) { (void)app; (void)parts; return 0U; }
 int se_card_height(int rows, int has_summary) { (void)rows; (void)has_summary; return 0; }
 int se_card_begin(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int height, const char *title, const char *summary) { (void)app; (void)canvas; (void)x; (void)top; (void)width; (void)height; (void)title; (void)summary; return 0; }
+int se_row_value(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *label, const char *value, int last) { (void)app; (void)canvas; (void)x; (void)top; (void)width; (void)label; (void)value; (void)last; return 0; }
 int se_button_width(struct se_app *app, const char *label) { (void)app; (void)label; return 0; }
 int se_button_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int primary, int enabled, int index) { (void)app; (void)canvas; (void)x; (void)y; (void)label; (void)primary; (void)enabled; (void)index; return 0; }
 void se_toggle_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int on, int enabled, int index) { (void)app; (void)canvas; (void)x; (void)y; (void)on; (void)enabled; (void)index; }

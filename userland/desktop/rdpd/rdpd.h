@@ -32,7 +32,6 @@ extern "C" {
 #define RDPD_NTLM_USERS_PATH	"/var/db/rdpd/ntlm.users"
 #define RDPD_PASSKEY_PATH	"/usr/sbin/passkey"
 #define RDPD_WAYLAND_PATH	KEILAND_BINDIR "/wayland"
-#define RDPD_SESSION_PATH	KEILAND_SYSCONFDIR "/keiland/session"
 #define RDPD_WALLPAPER		KEILAND_DATADIR "/keiland/wallpaper.png"
 #define RDPD_INPUT_BRIDGE	"/dev/input/bridge"
 
@@ -47,10 +46,9 @@ struct rdpd_hid {
 	uint8_t buttons;
 };
 
-/* Active headless Wayland + desktop session owned by one RDP client. */
+/* The headless compositor of one RDP client; the desktop is started by it, not by rdpd. */
 struct rdpd_session {
 	pid_t compositor_pid;
-	pid_t session_pid;
 	int rdp_fd;
 	int sessiond_fd;
 	uint32_t width;
@@ -99,13 +97,16 @@ void rdpd_session_resize(struct rdpd_session *sess, uint32_t width, uint32_t hei
 /* Sends a FORCE_KEY control message to the headless compositor. */
 void rdpd_session_force_key(struct rdpd_session *sess);
 
+/* Sends the client's clipboard text (UTF-8, 1 to 64 KiB) to the headless compositor. */
+void rdpd_session_clip(struct rdpd_session *sess, const char *text, size_t len);
+
 /* Looks up a one-shot extend NT hash via /run/sessiond-rdp.sock. */
 int rdpd_extend_lookup(const char *user, uint8_t out_nt_hash[16]);
 
 /* Attaches a one-shot extend session to the active compositor via /run/sessiond-rdp.sock. */
 int rdpd_extend_attach(const char *user, uint32_t width, uint32_t height, int *out_rdp_fd);
 
-/* Terminates the headless compositor and session processes. */
+/* Ends the headless compositor, and the session with it. */
 void rdpd_session_stop(struct rdpd_session *sess);
 
 #ifdef __cplusplus

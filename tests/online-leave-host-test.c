@@ -1047,6 +1047,7 @@ test_l7_to_l10_and_l24_l27(void)
 	char resp[1024];
 	int64_t created;
 	int64_t dups;
+	int i;
 
 	printf("== test_l7_to_l10_and_l24_l27\n");
 	setup_case_dir("l7", home, sizeof(home), acct_sock, sizeof(acct_sock), acct_file, sizeof(acct_file));
@@ -1158,9 +1159,23 @@ test_l7_to_l10_and_l24_l27(void)
 	ans = NULL;
 	CHECK(send_sync_and_wait(w, OL_OP_RESUME, "{}", 2000, &ans) == 0);
 	free(ans);
+
+	/* The resume sends the change queued while paused, once. */
+	created = -1;
+	for (i = 0; i < 100; i++) {
+		(void)get_server_stats(main_ctrl_port, &created, &dups);
+		if (created == 1)
+			break;
+		sleep_ms(30);
+	}
+	CHECK(created == 1 && dups == 0);
+
 	connect_raw_ctrl_hello(home, &s_fd);
 	CHECK(raw_ctrl_rpc(s_fd, OL_OP_HOLD, "{\"account\":\"" ID_A "\",\"use\":0}", 20U, resp, sizeof(resp)) == 0);
 	CHECK(json_err_code(resp) == 0);
+
+	/* A change not yet sent at the removal: it stays held after the return. */
+	CHECK(enqueue_local_change_ex(home, ID_A, SAMPLE_OP_CREATE, "new-l9", "t-l9", NULL, NULL) == 0);
 	CHECK(raw_ctrl_rpc(s_fd, OL_OP_UNSENT, "{\"account\":\"" ID_A "\"}", 21U, resp, sizeof(resp)) == 0);
 	CHECK(json_get_i64(resp, "through", &thr1) == 0);
 	(void)snprintf(fbuf, sizeof(fbuf), "{\"account\":\"%s\",\"through\":%lld,\"stay\":\"\"}", ID_A, (long long)thr1);
@@ -1174,7 +1189,7 @@ test_l7_to_l10_and_l24_l27(void)
 	created = -1;
 	dups = -1;
 	(void)get_server_stats(main_ctrl_port, &created, &dups);
-	CHECK(created == 0);
+	CHECK(created == 1);
 
 	/* L9a: use=1 FORGET, daemon killed, use re-enabled while dead -> restart -> same 60s returned! */
 	ans = NULL;
@@ -1196,7 +1211,7 @@ test_l7_to_l10_and_l24_l27(void)
 	CHECK(wait_status_cond(w, ID_A, "idle", 5000) == 1);
 	CHECK(file_exists(forget_path) == 0);
 	(void)get_server_stats(main_ctrl_port, &created, &dups);
-	CHECK(created == 0);
+	CHECK(created == 1);
 
 	/* L24: Remove without copying (HOLD -> FORGET -> accountd remove) -> directory purged! */
 	ans = NULL;

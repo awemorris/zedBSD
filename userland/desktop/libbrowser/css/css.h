@@ -35,12 +35,12 @@
 #define CSS_MEDIA_CHAIN_MAX 10
 
 /* The most sources an @font-face rule keeps (the ones after are dropped). */
-#define CSS_FONT_SOURCES 4
+#define CSS_FONT_SOURCES 8
 
 struct svg_filter_program;
 
 /* The most filter functions a style keeps (the ones after are dropped). */
-#define CSS_FILTERS 8
+#define CSS_FILTERS 16
 
 /* The kinds of filter function. */
 enum css_filter_kind {
@@ -89,13 +89,10 @@ struct css_filter {
 #define CSS_BOTTOM_LEFT 3
 
 /* The most tracks a grid template keeps (the ones after are dropped). */
-#define CSS_TRACKS 24
+#define CSS_TRACKS 10000
 
 /* The most names one grid line keeps (the ones after are dropped). */
 #define CSS_LINE_NAMES 8
-
-/* The most rows and columns grid-template-areas takes (a larger one is invalid). */
-#define CSS_AREA_TRACKS 32
 
 /*
  * The pseudo-elements that make boxes, as numbers of the
@@ -111,6 +108,14 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_VT_PAIR 6
 #define CSS_PSEUDO_ELEMENT_VT_OLD 7
 #define CSS_PSEUDO_ELEMENT_VT_NEW 8
+/*
+ * A view transition's pseudo-element of a name, as the motions know it: the kind (above) and the number of the name (0: ::view-transition),
+ * which is above the kind so that the animations of two names, and of two transitions, are apart.
+ */
+#define CSS_PSEUDO_NAMED(pseudo, serial)	((pseudo) | (int)((serial) << 8))
+#define CSS_PSEUDO_KIND(pseudo)		((pseudo) & 0xff)
+/* The largest number of a name (it and the kind are a part of an event's number, which is a 32-bit integer with 4 bits more). */
+#define CSS_PSEUDO_SERIAL_MAX		0x7ffffU
 /* The box around a details element's content (everything but its first summary). */
 #define CSS_PSEUDO_ELEMENT_DETAILS_CONTENT 9
 /* The first letter and the first formatted line of a block container. */
@@ -138,6 +143,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_CALENDAR_PICKER 25
 /* The custom highlight of a name (::highlight()), which makes no box: a paint asks for its style. */
 #define CSS_PSEUDO_ELEMENT_HIGHLIGHT 26
+/* The selected text (::selection), which makes no box: a paint asks for its style, as a highlight's. */
+#define CSS_PSEUDO_ELEMENT_SELECTION 27
 /* What a highlight's style was given by its rules (css_style.highlight_declared). */
 #define CSS_HIGHLIGHT_COLOR 0x01u
 #define CSS_HIGHLIGHT_BACKGROUND 0x02u
@@ -145,10 +152,10 @@ struct css_filter {
 #define CSS_HIGHLIGHT_SHADOW 0x08u
 #define CSS_HIGHLIGHT_STROKE 0x10u
 #define CSS_HIGHLIGHT_FILL 0x20u
-/* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
 #define CSS_VT_LAST 2
+/* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 #define CSS_VT_TRANSLATE_PENDING (-12345.5f)
 
 /*
@@ -366,6 +373,8 @@ union css_gradient_held {
 	} computed;
 };
 
+struct css_spaced_color;
+
 /*
  * One entry of a gradient's stop list: a color stop, or (hint is 1) a
  * transition hint that sits between the two stops around it and has no
@@ -378,6 +387,11 @@ struct css_gradient_stop {
 	int hint;
 	/* CSS_GRADIENT_AT_LENGTH only; position is then the computed length's value. */
 	union css_gradient_held held;
+	/*
+	 * A color written in a space of its own (color(), lab(), color-mix() and the like), which color rounds to 8 bits;
+	 * NULL for a legacy color.  The engine shares one of equal contents, so that equal gradients keep equal bytes.
+	 */
+	const struct css_spaced_color *spaced;
 };
 
 /*
@@ -447,17 +461,19 @@ struct css_gradient {
 	uint32_t current_stops;
 	struct css_gradient_stop stops[CSS_GRADIENT_STOPS];
 	/*
-	 * The color space the colors between the stops are mixed in (enum css_color_space; 0, sRGB, is the default) and, for
-	 * a polar one, how the hue goes round (enum css_hue_method; 0, shorter, is the default).
+	 * The color space written for the colors between the stops (enum css_color_space) and, for a polar one, how the hue
+	 * goes round (enum css_hue_method; 0, shorter, is the default); method is 1 when a space is written.  Without one,
+	 * the stops give the space (css_gradient_space).
 	 */
 	int space;
 	int hue;
+	int method;
 	/*
 	 * How many bitmap pixels one pixel of the lengths the cascade kept is, for a bitmap smaller than the area it covers
 	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
 	 */
 	float scale;
-	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag); also fills trailing padding. */
+	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag). */
 	unsigned legacy_flags;
 	/* A cross-fade only: the two gradients mixed, the second's share (0 to 1), and how many cross-fades deep it is (1 for one of plain gradients). */
 	const struct css_gradient *fade_from;
@@ -488,6 +504,8 @@ float css_gradient_length_at(const struct css_gradient *gradient, const struct c
  */
 int css_gradient_ramp(const struct css_gradient *gradient, struct wb_arena *arena, const uint32_t **ramp);
 
+/* The space a gradient's colors mix in: the written one, or the default its stops give it (sRGB for legacy colors, else Oklab). */
+int css_gradient_space(const struct css_gradient *gradient);
 /* Writes a gradient's color interpolation method ("in oklab", "in hsl longer hue"); empty when it is the default. */
 void css_gradient_method_text(const struct css_gradient *gradient, char *text, size_t size);
 
@@ -582,6 +600,19 @@ enum css_display {
  * display and sets the style's legacy_box.
  */
 #define CSS_DISPLAY_LEGACY_BOX 0x800
+
+/*
+ * The flag a parsed display value carries with block or inline-block when
+ * its inner type is math (the layout of MathML); the cascade gives the flow
+ * display and keeps the flag as math.
+ */
+#define CSS_DISPLAY_MATH 0x8000
+
+/* The values of math-style and math-shift: whether the parts of a formula are set in full (normal) or small or cramped (compact). */
+enum css_math_style {
+	CSS_MATH_STYLE_NORMAL,
+	CSS_MATH_STYLE_COMPACT
+};
 
 /*
  * The flags a parsed display value carries with table-row-group when it is
@@ -692,13 +723,17 @@ enum css_vertical_align {
 	CSS_VALIGN_LENGTH
 };
 
-/* The formats an @font-face source declares (format("...")), or unknown when it declares none. */
+/*
+ * The formats an @font-face source declares (format("...")), or unknown when it declares none; local tells a local() source,
+ * which names a face of the system's fonts and is no URL.
+ */
 enum css_font_format {
 	CSS_FONT_FORMAT_UNKNOWN,
 	CSS_FONT_FORMAT_WOFF,
 	CSS_FONT_FORMAT_WOFF2,
 	CSS_FONT_FORMAT_TRUETYPE,
-	CSS_FONT_FORMAT_OTHER
+	CSS_FONT_FORMAT_OTHER,
+	CSS_FONT_FORMAT_LOCAL
 };
 
 /* The kinds of grid track size: a length (or percentage), a share of the free space, or the content's. */
@@ -755,11 +790,63 @@ enum css_writing_mode {
 	CSS_WRITING_VERTICAL_RL
 };
 
+/* Whether pairs of glyphs are moved together or apart (font-kerning). */
+enum css_font_kerning {
+	CSS_FONT_KERNING_AUTO,
+	CSS_FONT_KERNING_NORMAL,
+	CSS_FONT_KERNING_NONE
+};
+
+/*
+ * Which letters are drawn as small capitals (font-variant-caps).  The first
+ * two are the values computed.c's font shorthand compares against.
+ */
+enum css_font_caps {
+	CSS_FONT_CAPS_NORMAL,
+	CSS_FONT_CAPS_SMALL,
+	CSS_FONT_CAPS_ALL_SMALL,
+	CSS_FONT_CAPS_PETITE,
+	CSS_FONT_CAPS_ALL_PETITE,
+	CSS_FONT_CAPS_UNICASE,
+	CSS_FONT_CAPS_TITLING
+};
+
+/*
+ * The parts of font-variant, in the order the shorthand writes them, and all
+ * of them (the shorthand itself); css_font_variant_write takes one.
+ */
+enum css_font_variant_part {
+	CSS_FONT_VARIANT_LIGATURES,
+	CSS_FONT_VARIANT_CAPS,
+	CSS_FONT_VARIANT_ALTERNATES,
+	CSS_FONT_VARIANT_NUMERIC,
+	CSS_FONT_VARIANT_EAST_ASIAN,
+	CSS_FONT_VARIANT_POSITION,
+	CSS_FONT_VARIANT_EMOJI,
+	CSS_FONT_VARIANT_ALL
+};
+
+/*
+ * css_style keeps each of these longhands as the bits of its words (0 is
+ * normal): two bits for each group of two opposite words, one for a word
+ * alone.  These are the bits a reader outside the parser asks about.
+ */
+#define CSS_FONT_LIGATURES_NONE		0x100U	/* font-variant-ligatures: none */
+#define CSS_FONT_EAST_ASIAN_WIDTHS	0x18U	/* font-variant-east-asian's width words */
+#define CSS_FONT_EAST_ASIAN_PROPORTIONAL	0x10U	/* proportional-width */
+#define CSS_FONT_ALTERNATES_OTHER	0x2U	/* a function of font-variant-alternates */
+
 /* How glyphs are oriented in a vertical writing mode. */
 enum css_text_orientation {
 	CSS_TEXT_ORIENTATION_MIXED,
 	CSS_TEXT_ORIENTATION_UPRIGHT,
 	CSS_TEXT_ORIENTATION_SIDEWAYS
+};
+
+/* text-combine-upright (inherited): whether the text of a vertical line stands side by side in the room of one character. */
+enum css_text_combine {
+	CSS_TEXT_COMBINE_NONE,
+	CSS_TEXT_COMBINE_ALL
 };
 
 /* The values of overflow-x and overflow-y. */
@@ -781,7 +868,11 @@ enum css_text_align {
 	CSS_TEXT_ALIGN_END,
 	CSS_TEXT_ALIGN_WEBKIT_LEFT,
 	CSS_TEXT_ALIGN_WEBKIT_RIGHT,
-	CSS_TEXT_ALIGN_WEBKIT_CENTER
+	CSS_TEXT_ALIGN_WEBKIT_CENTER,
+	/* The heading cell of a table (the user agent's): the centre, unless an alignment is inherited. */
+	CSS_TEXT_ALIGN_INTERNAL_CENTER,
+	/* text-align-last's alone: the last line takes text-align's. */
+	CSS_TEXT_ALIGN_AUTO
 };
 
 /* The predefined cursor selected by computed style; images are not stored here. */
@@ -824,6 +915,21 @@ enum css_cursor {
 	CSS_CURSOR_ZOOM_OUT
 };
 
+/* The keywords of pointer-events: only none keeps a box from the pointer, the others say which paints of an SVG shape take it. */
+enum css_pointer {
+	CSS_POINTER_AUTO,
+	CSS_POINTER_NONE,
+	CSS_POINTER_VISIBLE_PAINTED,
+	CSS_POINTER_VISIBLE_FILL,
+	CSS_POINTER_VISIBLE_STROKE,
+	CSS_POINTER_VISIBLE,
+	CSS_POINTER_PAINTED,
+	CSS_POINTER_FILL,
+	CSS_POINTER_STROKE,
+	CSS_POINTER_ALL,
+	CSS_POINTER_BOUNDING_BOX
+};
+
 /* The keywords of user-select (the computed value: a selection leaves out only what is none and is not edited, and takes auto as it takes text). */
 enum css_user_select {
 	CSS_USER_SELECT_AUTO,
@@ -864,7 +970,9 @@ enum css_text_transform {
 	CSS_TEXT_TRANSFORM_NONE,
 	CSS_TEXT_TRANSFORM_CAPITALIZE,
 	CSS_TEXT_TRANSFORM_UPPERCASE,
-	CSS_TEXT_TRANSFORM_LOWERCASE
+	CSS_TEXT_TRANSFORM_LOWERCASE,
+	/* MathML's math-auto: a text of one letter is written in mathematical italic. */
+	CSS_TEXT_TRANSFORM_MATH_AUTO
 };
 
 /* What a fill or stroke paints: nothing, a color, or currentcolor (kept as such, so that each element resolves it against its own color). */
@@ -880,10 +988,17 @@ enum css_text_overflow {
 	CSS_TEXT_OVERFLOW_ELLIPSIS
 };
 
-/* The computed keywords of appearance: a control drawn by the theme, or none (drawn by its CSS alone). */
+/* The computed keywords of appearance: a control drawn by the theme, none (drawn by its CSS alone), or a menu's button (its frame is its CSS's, its arrow the theme's). */
 enum css_appearance {
 	CSS_APPEARANCE_AUTO,
-	CSS_APPEARANCE_NONE
+	CSS_APPEARANCE_NONE,
+	CSS_APPEARANCE_MENULIST_BUTTON
+};
+
+/* field-sizing: a control of its own size, or one as large as what it shows. */
+enum css_field_sizing {
+	CSS_FIELD_SIZING_FIXED,
+	CSS_FIELD_SIZING_CONTENT
 };
 
 /* The computed keywords of word-break retained by each native style. */
@@ -972,6 +1087,47 @@ enum css_text_wrap_style {
 	CSS_TEXT_WRAP_STYLE_PRETTY
 };
 
+/* The values of text-spacing-trim: how runs of full-width punctuation close up. */
+enum css_text_spacing_trim {
+	CSS_TEXT_SPACING_TRIM_NORMAL,
+	CSS_TEXT_SPACING_TRIM_SPACE_ALL,
+	CSS_TEXT_SPACING_TRIM_SPACE_FIRST,
+	CSS_TEXT_SPACING_TRIM_TRIM_START
+};
+
+/*
+ * The properties whose value is one keyword that a page may ask for and read
+ * back (css_style.hints): what a kept style holds is the keyword's number, 0
+ * for the initial one.  The order is the one of CSS_PROP_RESIZE and the
+ * properties after it.
+ */
+enum css_hint {
+	CSS_HINT_RESIZE,
+	CSS_HINT_TEXT_RENDERING,
+	CSS_HINT_PRINT_COLOR_ADJUST,
+	CSS_HINT_FONT_SMOOTHING,
+	CSS_HINT_FORCED_COLOR_ADJUST,
+	CSS_HINT_EMPTY_CELLS,
+	CSS_HINT_COUNT
+};
+
+/* The values of resize, as computed: auto computes to both. */
+enum css_resize {
+	CSS_RESIZE_NONE,
+	CSS_RESIZE_BOTH,
+	CSS_RESIZE_HORIZONTAL,
+	CSS_RESIZE_VERTICAL,
+	CSS_RESIZE_BLOCK,
+	CSS_RESIZE_INLINE,
+	CSS_RESIZE_AUTO
+};
+
+/* The values of empty-cells: whether an empty table cell draws its borders and background. */
+enum css_empty_cells {
+	CSS_EMPTY_CELLS_SHOW,
+	CSS_EMPTY_CELLS_HIDE
+};
+
 /* Tells whether a white-space value keeps white space as written. */
 static inline int
 css_white_space_preserves(
@@ -1041,7 +1197,11 @@ enum css_list_style {
 	CSS_LIST_DECIMAL,
 	CSS_LIST_NONE,
 	CSS_LIST_DISCLOSURE_CLOSED,
-	CSS_LIST_DISCLOSURE_OPEN
+	CSS_LIST_DISCLOSURE_OPEN,
+	CSS_LIST_STRING,		/* The characters of list_style_text. */
+	CSS_LIST_NAMED,			/* A counter style this engine has not, named by list_style_text: numbered in decimals. */
+	/* The numbered ones but for decimal: CSS_LIST_NUMBERED and the place of the name in css_counter_style_names. */
+	CSS_LIST_NUMBERED
 };
 
 /* The values of background-repeat (the two axes together). */
@@ -1063,6 +1223,13 @@ enum css_repeat_axis {
 #define CSS_REPEAT_AXES(across, down)	(((across) << 2) | (down))
 #define CSS_REPEAT_AXES_X(code)		(((code) >> 2) & 3)
 #define CSS_REPEAT_AXES_Y(code)		((code) & 3)
+
+/* The box a layer of a background is placed in (background-origin); the padding box unless the style says so. */
+enum css_background_origin {
+	CSS_BACKGROUND_ORIGIN_PADDING,
+	CSS_BACKGROUND_ORIGIN_BORDER,
+	CSS_BACKGROUND_ORIGIN_CONTENT
+};
 
 /* The values of background-attachment that affect painting. */
 enum css_background_attachment {
@@ -1116,6 +1283,7 @@ enum css_background_list {
 	CSS_BG_LIST_IMAGE,
 	CSS_BG_LIST_REPEAT,
 	CSS_BG_LIST_CLIP,
+	CSS_BG_LIST_ORIGIN,
 	CSS_BG_LIST_ATTACHMENT,
 	CSS_BG_LIST_POSITION_X,
 	CSS_BG_LIST_POSITION_Y,
@@ -1175,7 +1343,9 @@ enum css_align {
 enum css_generic_family {
 	CSS_FAMILY_SERIF,
 	CSS_FAMILY_SANS_SERIF,
-	CSS_FAMILY_MONOSPACE
+	CSS_FAMILY_MONOSPACE,
+	/* math: the system's mathematical font first. */
+	CSS_FAMILY_MATH
 };
 
 /* The language of an element's text, as far as the choice of its fonts depends on it. */
@@ -1205,7 +1375,8 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_MIX,
 	CSS_CALC_KEPT_ROUND,
 	CSS_CALC_KEPT_MOD,
-	CSS_CALC_KEPT_REM
+	CSS_CALC_KEPT_REM,
+	CSS_CALC_KEPT_HYPOT
 };
 
 /*
@@ -1291,7 +1462,8 @@ enum css_transform_kind {
 /*
  * One function of a computed transform.  TRANSLATE keeps x and y in length (pixels, or a percentage of the border box that may
  * carry an offset) and z in number[0] (pixels); SCALE keeps x, y and z; ROTATE keeps the angle in degrees in number[0]; ROTATE3D
- * the axis x, y, z and the angle; SKEW the angles x and y; MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
+ * the axis x, y, z and the angle; SKEW the angles x and y, and in number[2] the function it was written with (0 skew(),
+ * 1 skewX(), 2 skewY()); MATRIX a to f (e and f in pixels); PERSPECTIVE the distance in pixels
  * (zero for none; otherwise at least one pixel).  MATRIX keeps in depth the entries of a matrix3d that a matrix of the plane does
  * not have (m13, m14, m23, m24, m31, m32, m33, m34, m43, m44), each less the identity's, so a matrix of the plane has them zero.
  * Unused fields stay zero, so equal functions are equal bytes.
@@ -1500,7 +1672,10 @@ enum css_font_display {
 
 /*
  * One @font-face rule: the family it names (an atom), the
- * range of weights it covers, whether it is italic (or oblique), its
+ * range of weights it covers, the range of widths (font-stretch or
+ * font-width, in percent; both 0 when it gives none) and its
+ * font-variation-settings (an atom in the form the property keeps, NULL for
+ * normal), whether it is italic (or oblique), its
  * unicode-range (sorted, with the touching ranges joined, in the sheet's
  * arena; none for every code point), its font-display (a
  * css_font_display), the measures it overrides (ascent-override,
@@ -1508,10 +1683,9 @@ enum css_font_display {
  * for 100%, below zero for normal or none given) and the share its glyphs
  * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
- * sheet once the page resolves the sheet's URLs, each with its format;
- * local() sources are not kept).  local_only tells a src of local() alone,
- * a face with nothing to fetch and no file to draw with.  media is the @media the rule is nested
- * in (NULL for none).
+ * sheet once the page resolves the sheet's URLs, each with its format; a
+ * local() source is its name, of the format CSS_FONT_FORMAT_LOCAL).  media
+ * is the @media the rule is nested in (NULL for none).
  */
 struct css_font_face {
 	struct vm_string *family;
@@ -1519,6 +1693,9 @@ struct css_font_face {
 	int weight_max;
 	/* Whether the rule gives no weight (or auto): a variable font takes the weight asked for. */
 	int weight_auto;
+	float stretch_min;
+	float stretch_max;
+	struct vm_string *variation_settings;
 	int italic;
 	const struct css_unicode_range *ranges;
 	size_t range_count;
@@ -1530,7 +1707,6 @@ struct css_font_face {
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
-	int local_only;
 	/* Descriptors other than src as written, joined by ';', in the sheet's arena (NULL when units were not kept). */
 	const uint16_t *descriptors;
 	size_t descriptors_length;
@@ -1625,6 +1801,16 @@ struct css_line_names {
 };
 
 /*
+ * The names of the lines around a template's tracks: count lines from the
+ * first one.  A template's is in the engine's arena, a subgrid's in the
+ * layout's.
+ */
+struct css_name_lines {
+	int count;
+	struct css_line_names lines[];
+};
+
+/*
  * One component of a subgrid's list of line names: a bracketed group, or a
  * repeat() of groups (repeat is 0 for a plain group, the count, or -1 for
  * auto-fill).
@@ -1645,13 +1831,15 @@ struct css_subgrid_names {
 
 /*
  * A grid-template-areas value: its rows and columns, and the name of each
- * cell, row after row (atoms; NULL for a null cell token).  The named
- * areas are the rectangles the cells of one name make.
+ * cell, row after row with no gap between the rows (atoms; NULL for a null
+ * cell token).  The named areas are the rectangles the cells of one name
+ * make.  No more than CSS_TRACKS rows and columns are taken (a larger value
+ * is invalid).
  */
 struct css_grid_areas {
 	int rows;
 	int columns;
-	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
+	struct vm_string **cells;
 };
 
 /*
@@ -1691,8 +1879,48 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_SQUARE,
 	CSS_COUNTER_STYLE_DISCLOSURE_OPEN,
 	CSS_COUNTER_STYLE_DISCLOSURE_CLOSED,
-	CSS_COUNTER_STYLE_NONE
+	CSS_COUNTER_STYLE_NONE,
+	/* Those that end their marker with a period (the Korean and Ethiopic ones with a sign of their own) come first. */
+	CSS_COUNTER_STYLE_HEBREW,
+	CSS_COUNTER_STYLE_ARMENIAN,
+	CSS_COUNTER_STYLE_LOWER_ARMENIAN,
+	CSS_COUNTER_STYLE_GEORGIAN,
+	CSS_COUNTER_STYLE_HANGUL,
+	CSS_COUNTER_STYLE_HANGUL_CONSONANT,
+	CSS_COUNTER_STYLE_ETHIOPIC_NUMERIC,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_AM,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ER,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ET,
+	CSS_COUNTER_STYLE_KOREAN_HANGUL_FORMAL,
+	CSS_COUNTER_STYLE_KOREAN_HANJA_INFORMAL,
+	CSS_COUNTER_STYLE_KOREAN_HANJA_FORMAL,
+	/* From here to the digits, an ideographic comma ends the marker. */
+	CSS_COUNTER_STYLE_CJK_DECIMAL,
+	CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC,
+	CSS_COUNTER_STYLE_JAPANESE_INFORMAL,
+	CSS_COUNTER_STYLE_HIRAGANA,
+	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
+	CSS_COUNTER_STYLE_KATAKANA,
+	CSS_COUNTER_STYLE_KATAKANA_IROHA,
+	CSS_COUNTER_STYLE_CJK_EARTHLY_BRANCH,
+	CSS_COUNTER_STYLE_CJK_HEAVENLY_STEM,
+	CSS_COUNTER_STYLE_SIMP_CHINESE_INFORMAL,
+	CSS_COUNTER_STYLE_SIMP_CHINESE_FORMAL,
+	CSS_COUNTER_STYLE_TRAD_CHINESE_FORMAL,
+	CSS_COUNTER_STYLE_JAPANESE_FORMAL,
+	/* Decimal in a script's own digits: this and the script's zero, which its other digits follow. */
+	CSS_COUNTER_STYLE_DIGITS = 0x10000
 };
+
+/* The name of a counter style, as list-style-type and counter() write it. */
+struct css_counter_style_name {
+	const char *name;
+	int style;
+};
+
+/* The names (values.c), decimal the first; ended by a NULL name. */
+extern const struct css_counter_style_name css_counter_style_names[];
 
 /* The most candidates an image-set() keeps. */
 #define CSS_IMAGE_SET_OPTIONS	32
@@ -1802,6 +2030,7 @@ struct css_background_more {
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
+	int origin[CSS_BACKGROUND_LAYERS];
 	int attachment[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
 	int size_keyword[CSS_BACKGROUND_LAYERS];
@@ -1820,6 +2049,7 @@ struct css_background_layer {
 	int repeat;
 	int repeat_axes;
 	int clip;
+	int origin;
 	int attachment;
 	struct css_length position[2];
 	int size_keyword;
@@ -2019,7 +2249,7 @@ enum css_table_layout {
 #define CSS_COLOR_SCHEME_ONLY 4
 
 /* The bytes of a style's bits of the properties an !important declaration sets (css_style.animation_held). */
-#define CSS_STYLE_HELD_BYTES 48
+#define CSS_STYLE_HELD_BYTES 56
 
 /*
  * The inherited SVG properties a transition moves, without the values running transitions show: what an element's own
@@ -2034,6 +2264,7 @@ struct css_svg_target {
 	float stroke_opacity;
 	struct css_length stroke_width;
 	float stroke_miterlimit;
+	struct css_length stroke_dashoffset;
 };
 
 /*
@@ -2046,11 +2277,26 @@ struct css_text_target {
 	struct css_length text_indent;
 	struct css_length letter_spacing;
 	struct css_length word_spacing;
+	struct css_length text_underline_offset;
+	struct css_length tab_size;
+	float font_stretch;
+	int font_adjust_metric;
+	float font_adjust;
+	float border_spacing[2];
+	uint32_t caret_color;
+	uint32_t accent_color;
+	uint32_t text_fill_color;
+	uint32_t text_stroke_color;
+	int caret_set;
+	int accent_set;
+	int text_fill_set;
+	int text_stroke_set;
 };
 
 /*
- * The properties whose color a style keeps the written space of (struct css_spaced_color), the inherited ones first: those
- * before CSS_COLOR_SLOT_INHERITED_END pass to the children.
+ * The colors a style keeps the written space of (struct css_spaced_color), one for each property and one for each place in a
+ * list of shadows or of filter functions (its drop-shadow()), the inherited ones first: those before
+ * CSS_COLOR_SLOT_INHERITED_END pass to the children.
  */
 enum css_color_slot {
 	CSS_COLOR_SLOT_COLOR,
@@ -2061,7 +2307,8 @@ enum css_color_slot {
 	CSS_COLOR_SLOT_CARET,
 	CSS_COLOR_SLOT_FILL,
 	CSS_COLOR_SLOT_STROKE,
-	CSS_COLOR_SLOT_INHERITED_END,
+	CSS_COLOR_SLOT_TEXT_SHADOW,
+	CSS_COLOR_SLOT_INHERITED_END = CSS_COLOR_SLOT_TEXT_SHADOW + CSS_SHADOWS,
 	CSS_COLOR_SLOT_BACKGROUND = CSS_COLOR_SLOT_INHERITED_END,
 	CSS_COLOR_SLOT_BORDER_TOP,
 	CSS_COLOR_SLOT_BORDER_RIGHT,
@@ -2073,12 +2320,30 @@ enum css_color_slot {
 	CSS_COLOR_SLOT_STOP,
 	CSS_COLOR_SLOT_FLOOD,
 	CSS_COLOR_SLOT_LIGHTING,
-	CSS_COLOR_SLOTS
+	CSS_COLOR_SLOT_BOX_SHADOW,
+	CSS_COLOR_SLOT_FILTER_SHADOW = CSS_COLOR_SLOT_BOX_SHADOW + CSS_SHADOWS,
+	CSS_COLOR_SLOT_BACKDROP_SHADOW = CSS_COLOR_SLOT_FILTER_SHADOW + CSS_FILTERS,
+	CSS_COLOR_SLOTS = CSS_COLOR_SLOT_BACKDROP_SHADOW + CSS_FILTERS
+};
+
+/*
+ * A color written with currentcolor inside a color function, before it is worked out: the declaration's text, with its var()
+ * and light-dark() replaced, the property it is the value of (a shorthand's whole value), the longhand of that value the
+ * color is and, in a list of shadows or of filter functions, which item's it is (0 for a color of its own).  Kept by the
+ * engine.
+ */
+struct css_color_formula {
+	const uint16_t *text;
+	size_t length;
+	int property;
+	int longhand;
+	int item;
+	int quirks;
 };
 
 /*
  * The color a property of a style was written in a space of its own (lab(), oklch(), color() and the like), kept for its
- * computed value; the style draws with its 8-bit color.  A style's nodes are a list, at most one for each property, shared
+ * computed value; the style draws with its 8-bit color.  A style's nodes are a list, at most one for each slot, shared
  * between the styles of the same list and never changed.
  */
 struct css_spaced_color {
@@ -2091,6 +2356,12 @@ struct css_spaced_color {
 	unsigned none;
 	double c[3];
 	double alpha;
+	/*
+	 * What the color is worked out of again with an inheriting element's color (NULL: nothing), and the color it was worked
+	 * out with.  A color with a formula and no space of its own has a space of -1.
+	 */
+	const struct css_color_formula *formula;
+	uint32_t with;
 };
 
 /*
@@ -2098,6 +2369,12 @@ struct css_spaced_color {
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
  */
+/* The bit of css_style.font_non_shorthand set for font-optical-sizing: none (the bit of its property, counted from font-kerning). */
+#define CSS_FONT_OPTICAL_NONE	(1U << 7)
+
+/* The bit of css_style.flex_keywords that says align-content was declared stretch (its initial normal is kept as stretch). */
+#define CSS_FLEX_CONTENT_STRETCH	0x8000000U
+
 struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
@@ -2110,6 +2387,8 @@ struct css_style {
 	int table_group;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
 	int ruby;
+	/* Whether the inner display is math (CSS_DISPLAY_MATH), which only a MathML element keeps. */
+	int math;
 	int position;
 	int float_side;
 	int clear;
@@ -2363,6 +2642,8 @@ struct css_style {
 	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
 	int background_clip;
+	/* background-origin: enum css_background_origin. */
+	int background_origin;
 	int background_attachment;
 	struct css_length background_position[2];
 
@@ -2375,6 +2656,10 @@ struct css_style {
 	float transform_origin_z;
 	/* perspective-origin: x and y (default 50% 50%). */
 	struct css_length perspective_origin[2];
+
+	/* backface-visibility: hidden, and transform-style: preserve-3d (0: the initial values). */
+	int backface_hidden;
+	int transform_3d;
 
 	/* transform-box (enum css_transform_box); selects the reference box for transform-origin and transform percentages. */
 	int transform_box;
@@ -2429,6 +2714,16 @@ struct css_style {
 	unsigned char scroll_snap_type;
 	unsigned char scroll_snap_align[2];
 	unsigned char scroll_snap_stop;
+
+	/*
+	 * overscroll-behavior-x and -y (CSS_OVERSCROLL_*), scrollbar-width (CSS_SCROLLBAR_*), scrollbar-gutter
+	 * (CSS_GUTTER_*) and scroll-behavior (CSS_SCROLL_BEHAVIOR_*), none of them inherited.
+	 */
+	unsigned char overscroll_x;
+	unsigned char overscroll_y;
+	unsigned char scrollbar_width;
+	unsigned char scrollbar_gutter;
+	unsigned char scroll_behavior;
 
 	/*
 	 * column-rule: the width (pixels with the zoom applied; it stays 3 when the style is none), the style
@@ -2515,19 +2810,39 @@ struct css_style {
 	/* The form of font-style (css_font_style), and for an oblique angle the angle in degrees (not zero). */
 	int font_style;
 	float font_oblique;
-	/* font-variant-caps (0 normal, 1 small-caps, 2 other non-normal), font-stretch (percentage, initial 100), and non-shorthand font-* mask. */
+	/* font-variant-caps (css_font_caps), font-stretch (percentage, initial 100), and non-shorthand font-* mask. */
 	uint8_t font_variant_caps;
 	float font_stretch;
 	uint16_t font_non_shorthand;
-	/* Resolved computed values for font-feature-settings, font-variation-settings, and font-size-adjust (NULL for initial). */
+	/* font-kerning (css_font_kerning). */
+	uint8_t font_kerning;
+	/* The bits of the words of the other font-variant longhands (css_font_variant_write writes them back). */
+	uint16_t font_ligatures;
+	uint16_t font_numeric;
+	uint8_t font_east_asian;
+	uint8_t font_position;
+	uint8_t font_emoji;
+	uint8_t font_alternates;
+	/* font-language-override's language system (NULL: normal). */
+	struct vm_string *font_language_override;
+	/* Whether font-variant-east-asian asks for proportional-width. */
+	uint8_t font_east_asian_proportional;
+	/* Resolved computed values for font-feature-settings and font-variation-settings (NULL for initial). */
 	struct vm_string *font_feature_settings;
 	struct vm_string *font_variation_settings;
-	struct vm_string *font_size_adjust;
+	/* font-size-adjust: what of a face it measures (css_font_adjust; none: 0) and the ratio of the font size that measure takes. */
+	int font_adjust_metric;
+	float font_adjust;
+	/* font-palette (css_font_palette), and the name of an @font-palette-values rule when it names one (else NULL). */
+	int font_palette;
+	struct vm_string *font_palette_name;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
+	/* The palette number (text/palette.h) of each family's colour glyphs, as font-palette and the rules decide (0: normal). */
+	uint16_t font_palettes[CSS_FAMILIES_MAX];
 	/* The language of the text (css_language): the nearest declaration of the element or its ancestors. */
 	int language;
 
@@ -2536,6 +2851,8 @@ struct css_style {
 	int text_align;
 	/* Whether text-align was a -webkit- alignment keyword (blocks align too, and tables do not inherit it). */
 	int text_align_webkit;
+	/* text-align-last (css_text_align: auto, start, end, left, right, center or justify), for a block's last line and each before a forced break. */
+	int text_align_last;
 	struct css_length text_indent;
 	/* The spacing added after each grapheme cluster (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length letter_spacing;
@@ -2552,6 +2869,8 @@ struct css_style {
 	/* sideways-lr (1) or sideways-rl (2), reported as written; writing_mode is then vertical-lr or vertical-rl. */
 	int writing_sideways;
 	int text_orientation;
+	/* text-combine-upright (enum css_text_combine). */
+	int text_combine;
 	int container_type;
 	/* container-name: none (NULL) or the names joined by spaces (an atom). */
 	struct vm_string *container_name;
@@ -2564,6 +2883,10 @@ struct css_style {
 	int ruby_position;
 	int ruby_align;
 	int ruby_overhang;
+	/* math-style, math-shift (both css_math_style) and math-depth (all inherited). */
+	int math_style;
+	int math_depth;
+	int math_shift;
 	/*
 	 * text-emphasis (inherited): the mark (css_emphasis_mark), whether it is
 	 * the open one, the string drawn when the mark is one, the color (or
@@ -2598,12 +2921,20 @@ struct css_style {
 	int widows_target;
 	int white_space;
 	int text_wrap_style;
+	/* text-spacing-trim (css_text_spacing_trim). */
+	uint8_t text_spacing_trim;
+	/* The keyword properties of enum css_hint: all but the first (resize) are inherited. */
+	uint8_t hints[CSS_HINT_COUNT];
+	/* text-size-adjust: a percentage, negative for auto (inherited). */
+	float text_size_adjust;
 	int text_transform;
 	int text_overflow;
 	/* -webkit-box-orient (enum css_box_orient) and -webkit-line-clamp (the most lines shown; 0 is none). */
 	int box_orient;
 	int line_clamp;
 	int appearance;
+	/* field-sizing (css_field_sizing), which is not inherited. */
+	int field_sizing;
 	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
 	int native_look;
 	int word_break;
@@ -2613,7 +2944,7 @@ struct css_style {
 	int cursor;
 	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
 	const struct css_cursor_images *cursor_images;
-	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
+	/* pointer-events (css_pointer; inherited): a box of none is not the target of the pointer. */
 	int pointer_events;
 	/* user-select (css_user_select; inherited): whether the pointer and a copy take the text. */
 	int user_select;
@@ -2637,6 +2968,7 @@ struct css_style {
 	uint32_t text_decoration_color;
 	int text_decoration_current_color;
 	int list_style;
+	struct vm_string *list_style_text;	/* The string of CSS_LIST_STRING or the name of CSS_LIST_NAMED (an atom), else NULL. */
 	/*
 	 * list-style-image: the URL as written (an atom; NULL for none) with how
 	 * many image pixels make a CSS pixel (image-set()), or a gradient (in the
@@ -2658,6 +2990,8 @@ struct css_style {
 	 */
 	int content_kind;
 	const struct css_content *content;
+	/* content: none as written, which normal is not: a ::marker shows nothing, where normal leaves it the list style's marker. */
+	int content_none;
 	/* quotes (NULL is auto), and the counter lists (NULL is none), in the engine's arena. */
 	const struct css_quotes *quotes;
 	const struct css_counter_list *counter_reset;
@@ -2673,6 +3007,8 @@ struct css_style {
 	 * for a pseudo-element's own style.
 	 */
 	uint32_t pseudo_rules;
+	/* The part of pseudo_rules of ::selection rules, which change no box. */
+	uint32_t selection_rules;
 
 	/* Flexible boxes: the container's, then the item's. */
 	int flex_direction;
@@ -2697,8 +3033,8 @@ struct css_style {
 	 * lines from the first, and the named areas; all in the declaring
 	 * sheet's arena, NULL for none.
 	 */
-	const struct css_line_names *column_names;
-	const struct css_line_names *row_names;
+	const struct css_name_lines *column_names;
+	const struct css_name_lines *row_names;
 	/* A subgrid axis's value as it serializes (in the engine's arena), or NULL. */
 	const char *column_subgrid;
 	const char *row_subgrid;
@@ -2725,7 +3061,10 @@ struct css_style {
 	float flex_shrink;
 	struct css_length flex_basis;
 	int align_self;
-	/* Which of justify-content, align-content, align-items and align-self was written flex-start or flex-end. */
+	/*
+	 * Which of justify-content, align-content, align-items and align-self was written flex-start or flex-end (and safe or
+	 * unsafe, and more); CSS_FLEX_CONTENT_STRETCH tells a declared align-content: stretch from the initial normal.
+	 */
 	unsigned flex_keywords;
 	/* Which of align-items (4), align-self (8) and justify-self (0x100) is last baseline (stored as end). */
 	unsigned last_baselines;
@@ -2742,6 +3081,14 @@ struct css_style {
 	/* The properties an !important declaration sets, one bit per property (by the cascade's number, a group by its first): animations leave them. */
 	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
 };
+
+/*
+ * What a line is aligned by (css_text_align), last when no wrap ends it: the
+ * value, which may be start or end, and the side it stands at by the style's
+ * direction: left, right, center or justify (cascade.c).
+ */
+int css_text_align_value(const struct css_style *style, int last);
+int css_text_align_line(const struct css_style *style, int last);
 
 /* Whether a style is a list item, block-level or inline-level (cascade.c). */
 int css_style_list_item(const struct css_style *style);
@@ -2776,11 +3123,58 @@ typedef int (*css_url_resolver)(void *context, const struct vm_string *url, stru
 typedef int (*css_element_url_resolver)(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
 
 /*
+ * The same against a base URL (an atom): the URLs a var() value ends with
+ * belong to where the declaration that used var() was written.
+ */
+typedef int (*css_base_url_resolver)(void *context, const struct vm_string *base, const struct vm_string *url, struct vm_string **resolved);
+
+/*
  * Finds a query container's content box size in pixels: the
  * page answers from its last layout; 0 when the container was not laid
  * out there, which the engine counts (css_engine_container_missed).
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
+
+/* What of a face font-size-adjust holds to a share of the font size (CSS_FONT_ADJUST_NONE: the property is none). */
+enum css_font_adjust {
+	CSS_FONT_ADJUST_NONE,
+	CSS_FONT_ADJUST_EX_HEIGHT,
+	CSS_FONT_ADJUST_CAP_HEIGHT,
+	CSS_FONT_ADJUST_CH_WIDTH,
+	CSS_FONT_ADJUST_IC_WIDTH,
+	CSS_FONT_ADJUST_IC_HEIGHT
+};
+
+/* font-palette: normal, a palette for a light or a dark background, or the name of an @font-palette-values rule. */
+enum css_font_palette {
+	CSS_FONT_PALETTE_NORMAL,
+	CSS_FONT_PALETTE_LIGHT,
+	CSS_FONT_PALETTE_DARK,
+	CSS_FONT_PALETTE_NAMED
+};
+
+/* One entry of override-colors: its number, its colour, and where the colour is written in the rule's body. */
+struct css_palette_color {
+	uint32_t entry;
+	/* Straight 0xAARRGGBB. */
+	uint32_t color;
+	size_t start;
+	size_t end;
+};
+
+/* An @font-palette-values rule. */
+struct css_palette_rule {
+	/* An atom, with the two hyphens. */
+	struct vm_string *name;
+	/* The families it names (atoms). */
+	struct vm_string **families;
+	size_t family_count;
+	/* CSS_FONT_PALETTE_NORMAL: base-palette not given; LIGHT, DARK, or NAMED, which means base_index. */
+	int base;
+	uint32_t base_index;
+	struct css_palette_color *colors;
+	size_t color_count;
+};
 
 /* What of a font a font-relative length is measured by. */
 enum css_font_measure {
@@ -2788,7 +3182,12 @@ enum css_font_measure {
 	CSS_FONT_MEASURE_ZERO,
 	CSS_FONT_MEASURE_X,
 	CSS_FONT_MEASURE_CAP,
-	CSS_FONT_MEASURE_IDEOGRAPH
+	CSS_FONT_MEASURE_IDEOGRAPH,
+	/* The ratio of the first face's measure (the key's font_adjust_metric) to its em, which font-size-adjust: from-font takes. */
+	CSS_FONT_MEASURE_ASPECT,
+	/* The shares of the size a MATH table gives scripts and scripts of scripts (1 is 100 %), which font-size: math takes. */
+	CSS_FONT_MEASURE_SCRIPT,
+	CSS_FONT_MEASURE_SCRIPT_SCRIPT
 };
 
 /*
@@ -2806,6 +3205,13 @@ struct css_zero_font {
 	int italic;
 	int language;
 	float size;
+	/* font-size-adjust of the style (css_font_adjust and its ratio), which changes the size the glyphs are measured at. */
+	int font_adjust_metric;
+	float font_adjust;
+	/* What picks the instance of a variable font: font-stretch, font-variation-settings (an atom) and font-optical-sizing: auto. */
+	float stretch;
+	const struct vm_string *variation_settings;
+	int optical;
 };
 
 /* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */
@@ -2842,6 +3248,8 @@ size_t css_rule_model_count(const struct css_rule_model *model);
 uint32_t css_rule_model_id(const struct css_rule_model *model, size_t index);
 int css_rule_model_source(const struct css_rule_model *model, uint32_t id, const uint16_t **units, size_t *length, int *type, int *present);
 int css_rule_model_text(const struct css_rule_model *model, struct wb_units *units);
+/* Gives the @namespace rules of a model, joined, as the text to be put before a rule that is parsed alone (nothing when it has none). */
+int css_rule_model_namespaces(const struct css_rule_model *model, struct wb_units *out);
 int css_rule_model_insert(struct css_rule_model *model, const uint16_t *units, size_t length, size_t index);
 int css_rule_model_delete(struct css_rule_model *model, size_t index);
 unsigned css_rule_model_closing(const struct css_rule_model *model, uint32_t id);
@@ -2871,9 +3279,14 @@ int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *
 #define CSS_SHEET_WIDE_LINK		0x80U
 /* Told with those by css_engine_sheets_end: a sheet that differs has a style rule. */
 #define CSS_SHEET_HAS_RULES		0x100U
+/* Told too: a sheet of the document that differs has an @font-palette-values rule. */
+#define CSS_SHEET_HAS_PALETTES		0x200U
 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
+/* The same, of a document in quirks mode when quirks is nonzero; and whether a sheet was parsed so. */
+int css_sheet_create_quirks(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length, int quirks);
+int css_sheet_is_quirks(const struct css_sheet *sheet);
 /* One more holder of a sheet; css_sheet_destroy lets one go, and the last one frees it. */
 void css_sheet_destroy(struct css_sheet *sheet);
 struct css_sheet *css_sheet_hold(struct css_sheet *sheet);
@@ -2890,16 +3303,19 @@ size_t css_sheet_rule_count(const struct css_sheet *sheet);
 const struct css_media *css_sheet_import_media(const struct css_sheet *sheet, size_t index);
 /* Where an @import's at-keyword is in the text the sheet was parsed from. */
 size_t css_sheet_import_start(const struct css_sheet *sheet, size_t index);
-int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, void *context);
+/* Resolves the URLs the sheet names; base (an atom, or NULL) is kept by the declarations whose values are known only per element. */
+int css_sheet_resolve_urls(struct css_sheet *sheet, struct vm_string *base, css_url_resolver resolve, void *context);
 
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
 struct css_prepared;
 int css_sheet_prepare(const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_prepared **prepared);
-int css_sheet_finish(struct css_prepared *prepared, struct vm_heap *heap, struct css_sheet **sheet);
+int css_sheet_finish(struct css_prepared *prepared, struct vm_heap *heap, int quirks, struct css_sheet **sheet);
 void css_prepared_destroy(struct css_prepared *prepared);
 
 /* The selector lists of scripts (parser.c, cascade.c). */
 int css_query_parse(struct vm_heap *heap, const uint16_t *units, size_t length, struct css_query **query);
+/* The same, of a document in quirks mode when quirks is nonzero: its class and id names are folded. */
+int css_query_parse_quirks(struct vm_heap *heap, const uint16_t *units, size_t length, int quirks, struct css_query **query);
 void css_query_destroy(struct css_query *query);
 /* The states of the user's doings (DOM_USER_*) a list asks (index.c). */
 unsigned css_query_user_states(const struct css_query *query);
@@ -2923,15 +3339,28 @@ int css_color_url_serialize(const uint16_t *units, size_t length, struct wb_unit
  * the space it was written in, when the style has it (*handled 1); otherwise nothing is written.
  */
 int css_computed_spaced_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out, int *handled);
+/* Writes a color in the space it was written in, as a computed value does ("lab(50 20 30)", "color(srgb 1 0 0)"). */
+int css_spaced_color_text(const struct css_spaced_color *color, struct wb_units *out);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
+
+/* Whether two written track lists have the same tracks and repeats, so that they mix track by track. */
+int css_grid_declared_alike(const char *a, const char *b);
+
+/*
+ * Writes a written track list again with the tracks of a mixed list (its repeats written out, count of them) in place of its own.
+ * EINVAL for a list it does not fit, ENOTSUP for a length it cannot write, ENOMEM.
+ */
+int css_grid_declared_mixed(const char *declared, const struct css_track *tracks, int count, struct wb_units *out);
+const struct css_line_names *css_name_line(const struct css_name_lines *names, int line);
 void css_subgrid_lines(const struct css_subgrid_names *declared, int count, struct css_line_names *lines);
 int css_grid_line_serialize(const struct css_grid_place *place, int end, struct wb_units *out);
 int css_grid_lines_serialize(const struct css_grid_place *place, struct wb_units *out);
 int css_grid_area_serialize(const struct css_grid_place *row, const struct css_grid_place *column, struct wb_units *out);
 int css_grid_areas_serialize(const struct css_grid_areas *areas, struct wb_units *out);
+struct vm_string *css_grid_area_at(const struct css_grid_areas *areas, int row, int column);
 int css_grid_declaration_serialize(struct vm_heap *heap, const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 const char *const *css_grid_shorthand_longhands(const struct vm_string *name);
 const char *const *css_flex_shorthand_longhands(const struct vm_string *name);
@@ -2947,9 +3376,42 @@ int css_contain_canonical(const struct vm_string *name, const struct vm_string *
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_value_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_font_variant_write(const struct css_style *style, int part, struct wb_units *out);
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
 int css_offset_path_data_compatible(const char *a, const char *b);
+int css_offset_path_data_same(const char *a, const char *b);
 int css_offset_path_data_mix(const char *a, const char *b, float share, char **out, size_t *out_length);
+/* Makes the commands of shape() a path() is, its numbers times scale; EINVAL for text that is not a path.  The commands are the caller's. */
+int css_offset_path_commands(const char *data, float scale, struct css_length *from, struct css_shape_command **commands, unsigned *count);
+
+/* Room a shape mixed by css_shape_mix borrows its points, commands and path() text from (zeroed before, freed after). */
+struct css_shape_room {
+	struct css_length (*points)[2];
+	struct css_shape_command *commands;
+	char *path_data;
+	/* The zoom a path()'s numbers are scaled by when it mixes with shape() (0 is 1); kept over css_shape_room_free. */
+	float zoom;
+};
+
+/* The mix and the sum of two lengths, a calculation among them kept as one (css/motion.c). */
+struct css_length css_motion_length_mix(const struct css_length *a, const struct css_length *b, float share, struct css_calc_holder *holder);
+struct css_length css_motion_length_add(const struct css_length *a, const struct css_length *b, struct css_calc_holder *holder);
+
+/* Two transform lists and two rotations between and on one another (css/transform-mix.c). */
+/* Mixes two transform lists at share into out (room for CSS_TRANSFORMS); returns how many functions it wrote. */
+int css_transform_list_mix(const struct css_transform_op *a, int a_count, const struct css_transform_op *b, int b_count, float share, struct css_calc_holder *holder, struct css_transform_op *out);
+/* Accumulates a transform list onto the one under it into out (room for CSS_TRANSFORMS); returns how many functions it wrote. */
+int css_transform_list_accumulate(const struct css_transform_op *under, int under_count, const struct css_transform_op *value, int value_count, struct css_calc_holder *holder, struct css_transform_op *out);
+/* Mixes two rotations (an axis and an angle in degrees) at share. */
+void css_rotation_mix(const float *a, const float *b, float share, float *out);
+/* Puts one rotation on another: the angles summed about one axis, the product of the two otherwise. */
+void css_rotation_add(const float *under, const float *value, float *out);
+
+/* Basic shapes between two others (css/shape-mix.c). */
+int css_shape_mixable(const struct css_shape *a, const struct css_shape *b, int add);
+int css_shape_mix(struct css_calc_holder *holder, const struct css_shape *a, const struct css_shape *b, float share, int add, struct css_shape *out, struct css_shape_room *room);
+void css_shape_room_free(struct css_shape_room *room);
+int css_shape_same(const struct css_shape *a, const struct css_shape *b);
 int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 /*
@@ -2982,6 +3444,8 @@ struct css_whole {
 void css_whole_init(struct css_whole *whole);
 void css_whole_release(struct css_whole *whole);
 int css_border_image_tidy(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+/* Writes the gradients of a declared value as they are serialized; *handled is 0 when the value stays as written. */
+int css_gradient_tidy(const struct vm_string *value, struct wb_units *out, int *handled);
 int css_whole_split(const struct vm_string *shorthand, const struct vm_string *value, int plain, struct css_whole *whole, int *found);
 int css_whole_set(struct css_whole *whole, const struct vm_string *longhand, const struct vm_string *value, int *known, int *changed);
 int css_whole_join(const struct css_whole *whole, struct wb_units *out, int *known);
@@ -3080,6 +3544,9 @@ int css_engine_media_holds(const struct css_engine *engine, const struct css_med
 /* The pixels an em is worth where no element has one (the initial font size), as in a media query. */
 #define CSS_MEDIA_EM_PIXELS 16.0f
 
+struct css_token;
+struct css_style_query;
+
 /* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
 struct css_media_env {
 	float width;
@@ -3101,14 +3568,24 @@ struct css_media_env {
 	/* The viewport the viewport units are measured against: width and height themselves for @media. */
 	float viewport_width;
 	float viewport_height;
+	/* For a container condition, nonzero when the container has no size of its own: what its size features ask is unknown. */
+	int sizeless;
 	/* For a container condition, nonzero when the container's writing mode is vertical; only the inline-size and block-size features read it. */
 	int vertical;
 	/*
 	 * Gives the CSS pixels of one font unit (measure, CSS_FONT_MEASURE_*; root: of the root's font) where there is a font to
-	 * ask, as for a container condition; NULL: the units are ratios of em and rem.  measure_context is handed to it.
+	 * ask, as for a container condition; NULL or negative: the units are ratios of em and rem.  measure_context is handed to
+	 * it.
 	 */
 	float (*measure)(void *context, int measure, int root);
 	void *measure_context;
+	/*
+	 * Gives the width (vertical 0) or the height (1) in CSS pixels the container-relative units are measured against, as
+	 * for a container condition, with measure_context too; NULL: the viewport's.
+	 */
+	float (*query_size)(void *context, int vertical);
+	/* Answers a query inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
+	int (*style)(void *context, const struct css_style_query *query);
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
@@ -3124,6 +3601,38 @@ int css_media_text_canonical(const uint16_t *units, size_t length, struct wb_uni
  * that drops its rule.  Returns 0, or ENOMEM.
  */
 int css_container_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends, int *valid);
+/*
+ * Reads an @font-palette-values rule from its prelude and body text into *rule, whose names are atoms of heap and whose
+ * lists are in arena.  *valid is 0 when the name is not one <dashed-ident>; a bad descriptor is only dropped.
+ * Returns 0, or ENOMEM.
+ */
+int css_palette_rule_parse(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct css_palette_rule *rule, int *valid);
+
+/* The navigation descriptor of an @view-transition rule: not written, auto, or none. */
+enum css_view_transition_navigation {
+	CSS_VIEW_TRANSITION_UNSET,
+	CSS_VIEW_TRANSITION_AUTO,
+	CSS_VIEW_TRANSITION_NONE
+};
+/*
+ * Reads an @view-transition rule from its prelude and body text for the CSSOM: *navigation (enum
+ * css_view_transition_navigation), *has_types (nonzero when a types descriptor reads) and the atoms of its types, pushed
+ * to types (a vector of struct vm_string *).  *valid is 0 when the rule has a prelude; a bad descriptor is only dropped.
+ * https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule
+ * Returns 0, or ENOMEM.
+ */
+int css_view_transition_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, int *navigation, struct wb_vector *types, int *has_types, int *valid);
+/*
+ * Reads what the last @view-transition rule of the document that applies says: nonzero when a navigation makes a
+ * transition (navigation: auto), and its types, the first capacity of them into types (the engine's atoms) and their
+ * number into *count.  O(1) when no sheet has such a rule.
+ */
+int css_engine_navigation_transition(struct css_engine *engine, struct vm_string **types, size_t capacity, size_t *count);
+/*
+ * Writes a family name of an @font-palette-values rule as CSSOM shows it: as it is when it reads back as one identifier
+ * that names a family, else as a string.  Returns 0, or ENOMEM.
+ */
+int css_palette_family_write(const struct vm_string *family, struct wb_units *out);
 /* Parses an @property rule's prelude and body into its CSSOM descriptors; *valid is 0 when the rule is invalid. Returns 0, or ENOMEM. */
 int css_property_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct wb_units *name_out, struct wb_units *syntax_out, int *inherits_out, struct wb_units *initial_out, int *has_initial_out, int *valid_out);
 /* Reads a sizes attribute written as text and gives the width in pixels of the source size it names for the environment (0, or ENOMEM). */
@@ -3144,6 +3653,8 @@ void css_engine_set_screen(struct css_engine *engine, float width, float height)
 void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver resolve, void *context);
 /* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
 void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
+/* Sets how the URLs a var() value ends with are made absolute by the base of the declaration that used var(). */
+void css_engine_set_base_url_resolver(struct css_engine *engine, css_base_url_resolver resolve, void *context);
 int css_engine_has_keyframes(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 /* The node of a tree a style remembers (animation_tree), when it is among the trees whose rules reach the element; NULL otherwise. */
 struct dom_node *css_element_tree(struct dom_element *element, const void *tree);
@@ -3162,6 +3673,8 @@ void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup looku
  * has now).  Returns 1 when one changed and every kept style was forgotten, else 0.  No lane may be open.
  */
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
+/* Makes the key of a measure (CSS_FONT_MEASURE_ZERO, _X, _CAP or _IDEOGRAPH) of the initial font at its initial size, which the font units of media queries are measured by. */
+void css_media_font_key(int measure, struct css_zero_font *key);
 /* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
 float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
 /* One rex, rcap, rch or ric (measure, CSS_FONT_MEASURE_*) in CSS pixels, measured by the root element's font (no zoom). */
@@ -3255,6 +3768,10 @@ uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
 /* Tells whether a style makes its box a stacking context without an integer z-index; contained: layout and paint containment apply to the box. */
 int css_style_makes_context(const struct css_style *style, int contained);
+/* Whether a style's transform-style keeps the depth of its children (what groups the element's painting makes it flat). */
+int css_style_preserves_3d(const struct css_style *style);
+/* Which way a style's own transform turns its front: 1 towards the viewer, -1 away, 0 when it has no area. */
+int css_transform_facing(const struct css_style *style);
 /*
  * Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is
  * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.
@@ -3300,6 +3817,8 @@ int css_engine_calc_crowded(const struct css_engine *engine);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);
+/* Whether a style the engine keeps for an element, stale or not, names an animation (one of a pseudo-element is not kept). */
+int css_engine_keeps_animated(const struct css_engine *engine);
 /* How many styles the engine computed, how many it gave from the ones it kept and how many it dropped, since it was made. */
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
 /* A value that stays while every style the engine keeps for an SVG element stays the same and current (no two engines give the same). */
@@ -3318,7 +3837,7 @@ enum css_motion_kind {
 /* The channel of the opacity, which an animation gives apart from those channels. */
 #define CSS_MOTION_OPACITY_CHANNEL CSS_MOTION_CHANNELS
 /* The words of 64 bits of a set of channels: every channel the table moves has a bit of its own. */
-#define CSS_MOTION_MASK_WORDS 2
+#define CSS_MOTION_MASK_WORDS 3
 /* A set of channels (css_motion_channel's and the opacity's): a channel is the bit channel % 64 of the word channel / 64; all zero is empty. */
 struct css_motion_mask {
 	uint64_t word[CSS_MOTION_MASK_WORDS];
@@ -3365,6 +3884,15 @@ int css_motions_apply(struct css_motions *motions, struct css_intern *intern, st
     int starting, int *started);
 /* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
 void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
+/* Forgets every record of the view transition's pseudo-elements of an element (its transition ended); their cancels are told as any other's. */
+void css_motions_forget_transition(struct css_motions *motions, const struct dom_element *element);
+/*
+ * Has a table leave the elements alone as animations of view transition pseudo-elements run: the page's update of the transition lays its
+ * tree out again at every frame, so their marks would only lay the whole page out again.
+ */
+void css_motions_transition_framed(struct css_motions *motions);
+/* The time the first animation of an element's pseudo-element has run, in seconds; 0 (seconds untouched) when it has no clock. */
+int css_motions_pseudo_elapsed(const struct css_motions *motions, const struct dom_element *element, int pseudo, float *seconds);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
@@ -3410,14 +3938,14 @@ int css_motion_channel(const char *name);
 int css_transition_physical(const struct css_style *style, const char *item, char names[CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME]);
 /* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
-/* Whether a transition runs on a channel of an element (the styles show its value in place of the cascade's). */
-int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* Whether a transition runs on a channel of an element or of one of its pseudo-elements (CSS_PSEUDO_ELEMENT_NONE: the element's own). */
+int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int pseudo, int channel);
 /* The part of its time a transition that runs on a channel takes: below 1 for one that goes back the way another had gone. */
-double css_motions_channel_shorten(const struct css_motions *motions, const struct dom_element *element, int channel);
+double css_motions_channel_shorten(const struct css_motions *motions, const struct dom_element *element, int pseudo, int channel);
 /* The serial of the transition that runs on a channel of an element (the one css_motions_control takes); 0 when none runs. */
-uint32_t css_motions_channel_serial(const struct css_motions *motions, const struct dom_element *element, int channel);
-/* The serial of an element's animation (the index of its name in animation-name, not of a pseudo-element); 0 when it has no clock. */
-uint32_t css_motions_clock_serial(const struct css_motions *motions, const struct dom_element *element, int index);
+uint32_t css_motions_channel_serial(const struct css_motions *motions, const struct dom_element *element, int pseudo, int channel);
+/* The serial of an animation of an element or of one of its pseudo-elements (the index of its name in animation-name); 0 when it has no clock. */
+uint32_t css_motions_clock_serial(const struct css_motions *motions, const struct dom_element *element, int pseudo, int index);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
@@ -3482,8 +4010,8 @@ void css_motions_animation_unfollowed(struct css_motions *motions, const struct 
  */
 #define CSS_SCRIPTED 8
 struct css_sheet;
-/* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds) and whether its time runs. */
-int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, int running);
+/* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds), the playback rate the time runs at (negative backwards) and whether it runs. */
+int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, double rate, int running);
 /* Ends an element's script animation of a number; gives whether it had one left. */
 int css_motions_scripted_remove(struct css_motions *motions, struct dom_element *element, uint32_t id);
 /* How many script animations an element has. */
@@ -3500,7 +4028,21 @@ void css_motions_keep_moved(struct css_motions *motions, const struct dom_elemen
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
+/* Whether the values two styles have of a channel mix smoothly (they switch at the half otherwise). */
+int css_motion_style_mixable(int channel, const struct css_style *a, const struct css_style *b);
 int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *value);
+/* A timing function read once from its computed text; kept for the life of the program and shared by every engine. */
+struct css_timing;
+/* The timing function of a computed text (one item); NULL when there is no memory for a new one or the text is none (it then runs linearly). */
+const struct css_timing *css_timing_of(const char *text, size_t length);
+/* The same of an item of a list a style keeps (string NULL: ease); index counts from 0 and repeats past the list's end. */
+const struct css_timing *css_timing_item(const struct vm_string *string, size_t index);
+/* The computed text of a timing function (NULL: "linear"). */
+const char *css_timing_text(const struct css_timing *timing);
+/* Its value at a progress (NULL: the progress itself). */
+float css_timing_apply(const struct css_timing *timing, float progress);
+/* Reads an easing as a script writes it into its computed text; EINVAL when it is none, or ENOMEM. */
+int css_timing_canonical(const uint16_t *units, size_t length, struct wb_buffer *out);
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
@@ -3760,15 +4302,26 @@ int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *ele
 /* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
 /*
- * Computes the style of an element's ::highlight() of a name from the rules for it.  It inherits from the same highlight of the
+ * Computes the style of an element's ::highlight() of a name from the rules for it, or with no name (NULL) that of its
+ * ::selection.  It inherits from the same highlight of the
  * element above (parent_highlight, NULL for none); custom properties are the element's.  Only the properties a highlight takes
  * apply, and highlight_declared tells which the style was given.  0, ENOMEM or another error of the cascade.
  */
 int css_engine_compute_highlight(struct css_engine *engine, struct dom_element *element, const struct vm_string *name, const struct css_style *element_style, const struct css_style *parent_highlight, struct css_style *style);
+
+/* Tells whether a ::selection rule has matched an element the engine styled: without one a painting has no style to ask for. */
+int css_engine_selection_seen(const struct css_engine *engine);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
-int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, float elapsed, const struct css_style *parent, struct css_style *style);
+/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
+int css_engine_pseudo_elapsed(const struct css_engine *engine, const struct dom_element *element, int pseudo, float *seconds);
+/*
+ * The style of a view transition's pseudo-element of an element (of a name and its classes, with the places it has among its siblings).
+ * serial is the name's number (0 for ::view-transition); its animations run by the motions' clocks, but with -1 (the tree is not shown,
+ * or the document is a frame's and the style is only asked for) no clock is made or read.
+ */
+int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, int serial, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
 
 /* The matrices of transforms (css/transform.c); width and height are the border box in pixels, for the percentages. */
@@ -3787,6 +4340,14 @@ void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, 
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
 void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
+/*
+ * A style's own transform in depth: translate, rotate and scale, the motion-path offset (NULL: none), then the functions of
+ * transform, about the depth of the transform-origin; sixteen numbers column by column.  The origin's place in the plane and the
+ * parent's perspective are not in it.
+ */
+void css_transform_own_matrix3d(const struct css_style *style, float width, float height, const struct css_matrix *offset, double *out);
+/* Whether the functions of a style's transform divide by depth: a perspective(), or a matrix3d() that does. */
+int css_transform_divides(const struct css_style *style);
 /* Takes a style's transform apart (the list of functions stays the style's). */
 void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
 /*
@@ -3804,6 +4365,8 @@ void css_background_layer(const struct css_style *style, int index, struct css_b
 int css_mask_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's mask lists that belong to a layer (a list shorter than the layers repeats). */
 void css_mask_layer(const struct css_style *style, int index, struct css_mask_layer *layer);
+/* Gives the lists of a style's mask (of a style without lists, one entry of each, of its own fields). */
+void css_mask_lists(const struct css_style *style, struct css_mask_more *out);
 /* Whether some layer of a style's mask has an image or a gradient. */
 int css_style_masked(const struct css_style *style);
 /* How many animations a style has: the entries of its animation-name list (at least one), cut at CSS_ANIMATIONS. */
@@ -3856,6 +4419,15 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 #define CSS_SNAP_STOP_NORMAL 0
 #define CSS_SNAP_STOP_ALWAYS 1
 
+/* overscroll-behavior-x and -y (css_style.overscroll_x, overscroll_y): 0 is auto, which chains; chain does too. */
+enum { CSS_OVERSCROLL_AUTO, CSS_OVERSCROLL_CONTAIN, CSS_OVERSCROLL_NONE, CSS_OVERSCROLL_CHAIN };
+/* scrollbar-width (css_style.scrollbar_width). */
+enum { CSS_SCROLLBAR_AUTO, CSS_SCROLLBAR_THIN, CSS_SCROLLBAR_NONE };
+/* scrollbar-gutter (css_style.scrollbar_gutter). */
+enum { CSS_GUTTER_AUTO, CSS_GUTTER_STABLE, CSS_GUTTER_BOTH_EDGES };
+/* scroll-behavior (css_style.scroll_behavior). */
+enum { CSS_SCROLL_BEHAVIOR_AUTO, CSS_SCROLL_BEHAVIOR_SMOOTH };
+
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U
 #define CSS_TOUCH_ACTION_PAN_X 0x002U
@@ -3880,7 +4452,7 @@ unsigned css_touch_action_allowed(unsigned specified);
 void css_engine_query_begin(struct css_engine *engine);
 void css_engine_query_reuse(struct css_engine *engine);
 void css_engine_query_scope(struct css_engine *engine, struct dom_element *element);
-int css_engine_query_parse(struct css_engine *engine, const struct vm_string *text, uint32_t context_flags, const struct css_query **query, int *cached);
+int css_engine_query_parse(struct css_engine *engine, const struct vm_string *text, uint32_t context_flags, int quirks, const struct css_query **query, int *cached);
 unsigned css_engine_query_user_states(const struct css_query *query);
 int css_engine_query_matches(struct css_engine *engine, struct dom_element *element, const struct css_query *query);
 struct dom_node *css_engine_query_first(struct css_engine *engine, struct dom_node *root, const struct css_query *query);
@@ -3888,6 +4460,9 @@ int css_engine_query_all(struct css_engine *engine, struct dom_node *root, const
 
 /* The keyword a font-family name is of a generic family (serif, sans-serif, monospace, cursive, fantasy, system-ui; in small letters), in any ASCII case, or NULL. */
 const char *css_family_generic(const struct vm_string *family);
+
+/* Tells whether two names name one font family, ignoring ASCII case. */
+int css_family_same(const struct vm_string *left, const struct vm_string *right);
 
 /* The generic family (css_generic_family) whose face the system draws a family name with, or -1 when it has none for the name. */
 int css_family_face(const uint16_t *units, size_t length);
@@ -3906,6 +4481,7 @@ struct css_canvas_font {
 	int weight;
 	int italic;
 	int monospace;
+	int small_caps;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
 	size_t family_count;

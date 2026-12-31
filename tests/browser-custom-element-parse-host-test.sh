@@ -80,7 +80,7 @@ if 'TT built true' not in run.stdout:
 sys.exit(1 if failed else 0)
 PY
 
-if /usr/bin/python3 -I "$work/run.py" "$browser" "$root/tests/browser-custom-element-parse" "$work" make bad ways; then
+if /usr/bin/python3 -I "$work/run.py" "$browser" "$root/tests/browser-custom-element-parse" "$work" make bad ways watch move; then
 	echo "$name: PASS"
 	exit 0
 fi

@@ -1,0 +1,42 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: N; src: url(../../userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf); }
+@font-face { font-family: M; src: url(../../userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf); }
+body { margin: 0; font: 100px N; }
+math { font-family: M; }
+</style>
+<body><div id="d"></div><script>
+// The sizes of the scripts by the font's MATH table, math-shift, and text-transform: math-auto.
+const d = document.getElementById('d');
+const size = (e) => Math.round(parseFloat(getComputedStyle(e).fontSize) * 100) / 100;
+const log = (...a) => console.log('TT ' + a.join(' | '));
+function show(name, html) {
+  d.innerHTML = '<math>' + html + '</math>';
+  log(name, ...[...d.querySelectorAll('*')].map((e) => { const s = getComputedStyle(e); return e.localName + ' ' + size(e) + ' ' + s.mathShift + ' ' + s.textTransform; }));
+}
+document.fonts.load('100px N').then(() => document.fonts.load('100px M')).then(() => {
+  const n = '<mn>1</mn>';
+  show('fraction', '<mfrac>' + n + n + '</mfrac>');
+  show('scripts', '<msub>' + n + n + '</msub><msup>' + n + n + '</msup><msubsup>' + n + n + n + '</msubsup>');
+  show('nested', '<msup>' + n + '<msup>' + n + '<msup>' + n + '<msup>' + n + n + '</msup></msup></msup></msup>');
+  show('roots', '<msqrt>' + n + '</msqrt><mroot>' + n + n + '</mroot>');
+  show('limits', '<munder>' + n + n + '</munder><mover>' + n + n + '</mover><munderover>' + n + n + n + '</munderover>');
+  show('multi', '<mmultiscripts>' + n + n + n + n + n + '</mmultiscripts>');
+  show('letters', '<mi>x</mi><mi>xy</mi><mi mathvariant="normal">x</mi><mi mathvariant="NORMAL">x</mi><mi mathvariant="bold">x</mi><mn>x</mn><mo>x</mo><mtext>x</mtext>');
+  d.innerHTML = '<div id="a" style="font-family: M"><div id="b" style="font-size: math"></div></div>';
+  for (const [from, to] of [[0, 0], [0, 1], [0, 2], [0, 3], [0, 5], [1, 2], [1, 3], [2, 3], [2, 4], [1, 0], [2, 0], [2, 1], [3, 1], [-1, 0], [-1, 1], [-1, 2], [-2, 4], [2, -1], [0, -1]]) {
+    a.style.mathDepth = from; b.style.mathDepth = to;
+    log('depth ' + from + ' to ' + to, size(b));
+  }
+  a.style.fontFamily = 'N';
+  for (const [from, to] of [[0, 1], [0, 2], [2, 0]]) { a.style.mathDepth = from; b.style.mathDepth = to; b.style.fontFamily = 'M'; log('parent without a table ' + from + ' to ' + to, size(b)); }
+  a.style.fontFamily = 'M'; b.style.fontFamily = 'N';
+  a.style.mathDepth = 0; b.style.mathDepth = 2; log('child without a table', size(b));
+  a.style.mathShift = 'compact'; log('inherits', getComputedStyle(b).mathShift);
+  for (const v of ['compact', 'normal', 'COMPACT', 'none', 'inherit', 'initial']) { b.style.mathShift = ''; b.style.mathShift = v; log('math-shift ' + v, b.style.mathShift, getComputedStyle(b).mathShift); }
+  for (const v of ['math-auto', 'MATH-AUTO', 'math-auto uppercase', 'capitalize math-auto']) { b.style.textTransform = ''; b.style.textTransform = v; log('text-transform ' + v, b.style.textTransform, getComputedStyle(b).textTransform); }
+  for (const v of ['math', 'M, math', '"math"']) { b.style.fontFamily = v; log('font-family ' + v, b.style.fontFamily, getComputedStyle(b).fontFamily); }
+  log('supports', CSS.supports('math-shift', 'compact'), CSS.supports('math-shift: big'), CSS.supports('text-transform', 'math-auto'));
+});
+</script>

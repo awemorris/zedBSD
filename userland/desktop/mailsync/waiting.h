@@ -93,4 +93,8 @@ void mb_found_clear(struct mb_found *found);
 int mb_found_key(int64_t serial, const char *key, char *found_key, size_t room);	/* k/found/<serial>/<key>; its value is a message's record */
 int mb_found_forget(struct ol_db *db, struct ol_batch *batch, int64_t serial);	/* the results of all other serials */
 
+/* Which change sent a draft: k/sent-draft/<the draft's uuid>. */
+int mb_sent_draft_put(struct ol_batch *batch, const char *draft, const char *uuid, int64_t at);
+int mb_sent_draft_read(struct ol_db *db, const char *draft, char uuid[37], int64_t *at);	/* ENOENT */
+
 #endif

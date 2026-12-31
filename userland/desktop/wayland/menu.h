@@ -111,6 +111,7 @@ int kwl_menu_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_menu_motion(struct kwl_server *server);
 int kwl_menu_grab_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_menu_key(struct kwl_server *server, uint32_t key, uint32_t state);
+void kwl_menu_key_released(uint32_t key);
 void kwl_menu_tick(struct kwl_server *server);
 void kwl_menu_forget(struct kwl_server *server, struct kwl_object *object);
 void kwl_menu_add_overflow(struct kwl_object *surface, unsigned docked, const struct kwl_menu_area *area, int32_t x, int32_t width, const uint32_t *ids, const char *const *labels, unsigned count);

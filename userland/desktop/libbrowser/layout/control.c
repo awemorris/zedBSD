@@ -19,6 +19,7 @@
 #include "base/unicode.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -41,8 +42,26 @@
  */
 #define CONTROL_RANGE_LIMIT	(1 << 26)
 
-/* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
-#define CONTROL_SCROLLBAR	15
+/* The side of the square at a corner of a box that takes its resize grip, in pixels at its zoom, as in Chromium. */
+#define CONTROL_GRIP		15
+
+/*
+ * The scroll bar of a list box, in pixels at its zoom, as in Chromium's
+ * Linux theme: its width (scrollbar-width auto and thin; a textarea keeps
+ * as much, whatever its zoom), the room left free at each end of the
+ * thumb's track, the room an arrow stands in (at most; half the bar's
+ * height when that is less) and the shortest thumb.
+ */
+#define CONTROL_BAR_WIDTH	15
+#define CONTROL_BAR_THIN	10
+#define CONTROL_BAR_END		18
+#define CONTROL_BAR_THIN_END	12
+#define CONTROL_BAR_BUTTON	17
+#define CONTROL_BAR_THIN_BUTTON	11
+#define CONTROL_BAR_THUMB	17
+
+/* The room of a number field's spin button, in CSS pixels. */
+#define CONTROL_SPIN_BUTTON	15
 
 /*
  * The room a themed select keeps inside its content box, in pixels at its
@@ -66,6 +85,9 @@
 /* How many rows on a walk over a list box's live options looks for an option's row (layout_list_row_match). */
 #define LIST_MATCH_AHEAD	64
 
+/* The character a password field shows for each unit of its value. */
+#define CONTROL_PASSWORD_BULLET	0x2022U
+
 /* The character whose advance stands for a character's width: the digit zero, as UTF-16. */
 static const uint16_t control_zero[1] = { 0x30U };
 
@@ -85,9 +107,11 @@ struct list_state {
 static int control_dir_auto(const struct dom_element *element);
 static int control_run_order(const void *left, const void *right);
 static int control_run_x(const struct layout_units_line *line, const struct layout_units_run *run, size_t place, layout_unit *x);
+static layout_unit control_zero_width(const struct layout_tree *tree, const struct text_font *font);
 static long control_number(const struct dom_element *element, const char *name, long fallback);
 static int control_line(const struct layout_tree *tree, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
+static int control_list_bar_width(const struct css_style *style);
 static void range_measure(const struct layout_box *box, layout_unit length, layout_unit breadth, double ratio, struct layout_range *range);
 static void range_translation(const struct layout_box *part, layout_unit *x, layout_unit *y);
 static void range_offset(const struct layout_box *part, const struct css_style *containing, layout_unit basis_x, layout_unit basis_y, layout_unit *x, layout_unit *y);
@@ -102,10 +126,22 @@ static void range_model(struct layout_box *part, layout_unit whole);
 static layout_unit range_tick_room(const struct layout_box *box);
 static layout_unit range_limit(layout_unit value);
 static layout_unit list_length(const struct css_length *length);
+static void list_row_side(struct layout_list_row *row, const struct css_style *style);
 static layout_unit list_collapse(layout_unit above, layout_unit below);
 static int list_label_width(struct layout_tree *tree, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct dom_node *node, int kind, layout_unit *width);
 static void list_group_close(struct list_state *state);
+static layout_unit control_characters_width(long count, layout_unit average, layout_unit extra);
+static long control_number_length(const struct dom_element *element);
+static void control_number_parts(const struct vm_string *text, long *whole, long *fraction);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
+static int control_field_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, const struct text_font *font, layout_unit line, layout_unit ascent);
+static int control_text_field_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, const struct text_font *font, layout_unit line, layout_unit ascent);
+static int control_select_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, const struct text_font *font, layout_unit line, layout_unit ascent);
+static int control_textarea_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, layout_unit line, layout_unit ascent);
+static int control_textarea_shown(const struct layout_box *box, struct dom_element *element, struct layout_shown *shown, const struct css_style **style);
+static int control_textarea_lines(const struct layout_tree *tree, const struct css_style *style, const struct wb_units *text, layout_unit room, int words, layout_unit *widest, size_t *rows);
+static layout_unit control_rows_extent(size_t rows, layout_unit line);
+static int control_emptied(const struct layout_box *box, int axis);
 static int control_datetime_input(const struct dom_element *element);
 static int control_datetime_widest(struct text_system *text, const struct text_font *font, const struct dom_datetime *datetime, int field, layout_unit *width);
 static int control_datetime_width(struct text_system *text, const struct text_font *font, const char *utf8, layout_unit *width);
@@ -157,10 +193,13 @@ layout_control_measure(
 	int dated;
 	layout_unit line;
 	layout_unit length;
+	const struct css_length *given;
 	layout_unit thickness;
+	layout_unit used;
 	layout_unit ascent;
 	layout_unit average;
 	layout_unit extra;
+	layout_unit zero;
 	layout_unit width;
 	layout_unit height;
 	layout_unit baseline;
@@ -169,6 +208,8 @@ layout_control_measure(
 	layout_unit end;
 	long count;
 	long rows;
+	long digits;
+	float average_exact;
 	int average_pixels;
 	int maximum_pixels;
 	int input_type;
@@ -197,7 +238,15 @@ layout_control_measure(
 	if (box->control == DOM_CONTROL_RANGE) {
 		/* Its parts laid out before the slider has a breadth of its own. */
 		length = layout_from_px((float)CONTROL_RANGE_LENGTH * box->style->zoom_eff);
-		range_measure(box, length, -1, 0.0, &range);
+
+		/* A length its style gives in pixels is what a track's aspect-ratio makes the thickness from. */
+		given = &box->style->width;
+		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			given = &box->style->height;
+		used = length;
+		if (given->unit == CSS_UNIT_PX)
+			used = layout_from_px(given->value);
+		range_measure(box, used, -1, 0.0, &range);
 		thickness = range_across(&range.track, range.vertical, 1) + range_tick_room(box);
 
 		/* The length goes along its axis and the thickness across it. */
@@ -249,17 +298,33 @@ layout_control_measure(
 	if (error != ENOENT)
 		return error;
 
+	/* A field sized by its content is as large as what it shows. */
+	if (box->style->field_sizing == CSS_FIELD_SIZING_CONTENT) {
+		error = control_field_measure(tree, box, element, &font, line, ascent);
+		if (error != ENOENT)
+			return error;
+	}
+
 	/*
 	 * A character's width, as Chromium takes it: the font's average width,
 	 * with the room of its widest character past that added once to a field
-	 * (not to a textarea); without those measures, the advance of the digit
-	 * zero.
+	 * (not to a textarea).  The average of a font of full-width characters,
+	 * far wider than its digit zero, says nothing of a letter's: the zero's
+	 * width is taken then, and no more room.  Without those measures, the
+	 * advance of the digit zero.
 	 */
 	extra = 0;
-	error = text_font_char_widths(tree->text, &font, &average_pixels, &maximum_pixels);
+	error = text_font_char_widths(tree->text, &font, &average_exact, &maximum_pixels);
 	if (error == 0) {
+		average_pixels = (int)(average_exact + 0.5f);
 		average = (layout_unit)average_pixels * LAYOUT_UNIT;
-		extra = (layout_unit)(maximum_pixels - average_pixels) * LAYOUT_UNIT;
+		if (maximum_pixels > average_pixels)
+			extra = (layout_unit)(maximum_pixels - average_pixels) * LAYOUT_UNIT;
+		zero = control_zero_width(tree, &font);
+		if (average_exact * (float)LAYOUT_UNIT > (float)zero * 1.7f) {
+			average = zero;
+			extra = 0;
+		}
 	} else {
 		/* Intrinsic size and cols widths measure the digit zero without letter-spacing. */
 		zero_font = font;
@@ -325,6 +390,10 @@ layout_control_measure(
 		box->natural_height = height;
 		box->control_baseline = baseline;
 		box->has_baseline = 1;
+
+		/* A broken image button given both its sizes is a box that clips its label: its bottom stands on the line. */
+		if (image_button != 0 && box->style->width.unit != CSS_UNIT_AUTO && box->style->height.unit != CSS_UNIT_AUTO)
+			box->has_baseline = 0;
 		return 0;
 	}
 
@@ -333,7 +402,7 @@ layout_control_measure(
 		/* A list box is as wide as its widest row and its scroll bar, and as tall as its rows. */
 		rows = dom_select_list_rows(element);
 		if (rows > 0 && box->list_rows != NULL) {
-			box->natural_width = box->list_rows->widest + layout_from_px((float)CONTROL_SCROLLBAR * box->style->zoom_eff);
+			box->natural_width = box->list_rows->widest + layout_from_px((float)control_list_bar_width(box->style) * box->style->zoom_eff);
 			box->natural_height = (layout_unit)rows * box->list_rows->item;
 			box->has_baseline = 0;
 			return 0;
@@ -349,11 +418,12 @@ layout_control_measure(
 		return 0;
 	}
 
-	/* A textarea is cols characters (and its scroll bar) by rows lines; its first line's baseline. */
+	/* A textarea is cols characters (and its scroll bar, as wide as the style makes it and none where its lines never scroll) by rows lines; its first line's baseline. */
 	if (box->control == DOM_CONTROL_TEXTAREA) {
 		count = control_number(element, "cols", CONTROL_COLS_DEFAULT);
 		rows = control_number(element, "rows", CONTROL_ROWS_DEFAULT);
-		box->natural_width = (layout_unit)count * average + CONTROL_SCROLLBAR * LAYOUT_UNIT;
+		box->natural_width = control_characters_width(count, average, 0);
+		box->natural_width += control_list_bar_width(box->style) * LAYOUT_UNIT;
 		box->natural_height = (layout_unit)rows * line;
 		box->control_baseline = ascent;
 		box->has_baseline = 1;
@@ -362,11 +432,17 @@ layout_control_measure(
 
 	/* A text field is size characters wide and one line tall (swapped in vertical writing modes). */
 	count = control_number(element, "size", CONTROL_SIZE_DEFAULT);
+	width = control_characters_width(count, average, extra);
+
+	/* A number field with both limits is as wide as the longest of them and its step, and the room of its spin button. */
+	digits = control_number_length(element);
+	if (digits > 0)
+		width = control_characters_width(digits, average, extra) + layout_from_px((float)CONTROL_SPIN_BUTTON * box->style->zoom_eff);
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
 		box->natural_width = line;
-		box->natural_height = (layout_unit)count * average + extra;
+		box->natural_height = width;
 	} else {
-		box->natural_width = (layout_unit)count * average + extra;
+		box->natural_width = width;
 		box->natural_height = line;
 	}
 	box->control_baseline = ascent;
@@ -377,11 +453,673 @@ layout_control_measure(
 }
 
 /*
+ * Puts what size containment gives a measured control in place of its natural size: contain-intrinsic-size, or what the
+ * control has with no content (a field, a check and a slider's length are the control's own, and stay).
+ */
+void
+layout_control_contain(
+	struct layout_box *box)
+{
+	layout_unit size;
+	layout_unit bar;
+	layout_unit start;
+	layout_unit end;
+	unsigned bits;
+	int vertical;
+	int listed;
+	int given;
+	int whole;
+
+	/* What is contained: both axes, or the inline one alone. */
+	bits = layout_containment(box);
+	if (box->control == DOM_CONTROL_NONE || (bits & 17U) == 0U)
+		return;
+
+	/* Which way the inline axis goes, and whether the box is a list. */
+	whole = (bits & 1U) != 0U;
+	vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	listed = box->control == DOM_CONTROL_SELECT && box->list_rows != NULL;
+
+	/* The width; a list's scroll bar is beside it. */
+	if (whole || !vertical) {
+		bar = layout_control_bar(box);
+		given = layout_contained_given(box, 0, &size);
+		if (given) {
+			box->natural_width = size + bar;
+		} else if (listed || control_emptied(box, 0)) {
+			box->natural_width = bar;
+		} else if (whole && box->control == DOM_CONTROL_SELECT) {
+			layout_control_select_inset(box->style, &start, &end);
+			box->natural_width = start + end;
+		}
+	}
+
+	/* The height. */
+	if (whole || vertical) {
+		given = layout_contained_given(box, 1, &size);
+		if (given)
+			box->natural_height = size;
+		else if (control_emptied(box, 1))
+			box->natural_height = 0;
+	}
+}
+
+/* The width of the scroll bar beside a list's rows, which is part of the box's width (0 for any other box). */
+layout_unit
+layout_control_bar(
+	const struct layout_box *box)
+{
+	/* Only a select shown as a list has one. */
+	if (box->control != DOM_CONTROL_SELECT || box->list_rows == NULL)
+		return 0;
+	return layout_from_px((float)control_list_bar_width(box->style) * box->style->zoom_eff);
+}
+
+/*
+ * Finds the resize grip of a box: which way it can be resized by it
+ * (LAYOUT_GRIP_WIDTH and LAYOUT_GRIP_HEIGHT; 0: it has none) and the grip's
+ * square in the box's own coordinates (from its border box's top left), at the
+ * end of the lines at the bottom of its padding box.  A grip is on a box whose
+ * resize is not none, that is not replaced, and that scrolls (a textarea
+ * always).
+ */
+int
+layout_grip(
+	const struct layout_box *box,
+	layout_unit *x,
+	layout_unit *y,
+	layout_unit *size)
+{
+	const struct css_style *style;
+	layout_unit width;
+	layout_unit height;
+	int resize;
+	int vertical;
+	int clips;
+	int axes;
+
+	/* A box of an element, not a line of text or an inline box. */
+	style = box->style;
+	resize = style->hints[CSS_HINT_RESIZE];
+	if (resize == CSS_RESIZE_NONE || box->node == NULL || !box->node_element)
+		return 0;
+	if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK)
+		return 0;
+
+	/* A textarea has one; another box only when it is not replaced and scrolls (overflow hidden, scroll or auto). */
+	if (box->control != DOM_CONTROL_TEXTAREA) {
+		if (box->control != DOM_CONTROL_NONE || box->replaced)
+			return 0;
+		clips = layout_clips(box);
+		if (!clips)
+			return 0;
+		if ((style->overflow_x == CSS_OVERFLOW_VISIBLE || style->overflow_x == CSS_OVERFLOW_CLIP) &&
+		    (style->overflow_y == CSS_OVERFLOW_VISIBLE || style->overflow_y == CSS_OVERFLOW_CLIP))
+			return 0;
+	}
+
+	/* The sides it changes: inline and block are the sides of the writing mode. */
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	if (resize == CSS_RESIZE_HORIZONTAL || (resize == CSS_RESIZE_INLINE && !vertical) || (resize == CSS_RESIZE_BLOCK && vertical))
+		axes = LAYOUT_GRIP_WIDTH;
+	else if (resize == CSS_RESIZE_VERTICAL || (resize == CSS_RESIZE_INLINE && vertical) || (resize == CSS_RESIZE_BLOCK && !vertical))
+		axes = LAYOUT_GRIP_HEIGHT;
+	else
+		axes = LAYOUT_GRIP_WIDTH | LAYOUT_GRIP_HEIGHT;
+
+	/* The square inside the bottom corner of the padding box, on the left when the lines go from right to left. */
+	*size = layout_from_px((float)CONTROL_GRIP * style->zoom_eff);
+	width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	*x = box->border[CSS_LEFT];
+	if (style->direction != CSS_DIRECTION_RTL)
+		*x += width - *size;
+	*y = box->border[CSS_TOP] + height - *size;
+
+	/* Succeeded: the sides the grip changes. */
+	return axes;
+}
+
+/*
+ * Writes the text a one-line field shows: its value, which holds what an
+ * input method composes, or its placeholder when the value is empty (with
+ * the line breaks left out), as text-transform makes it, with a bullet for
+ * each unit of a password's value.  hinted says that it is the placeholder.
+ */
+int
+layout_control_field_text(
+	const struct layout_box *box,
+	struct dom_element *element,
+	struct layout_shown *shown,
+	int *hinted)
+{
+	struct vm_string *placeholder;
+	struct wb_units value;
+	size_t index;
+	uint16_t unit;
+	int transform;
+	int hint;
+	int error;
+
+	/* The field's value. */
+	hint = 0;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+
+	/* An empty field shows its placeholder, a one-line field leaving the line breaks out. */
+	placeholder = dom_attribute_ascii(element, "placeholder");
+	if (error == 0 && value.length == 0 && placeholder != NULL) {
+		hint = 1;
+		for (index = 0; index < placeholder->length && error == 0; index++) {
+			unit = vm_string_at(placeholder, index);
+			if (unit == 0x0aU || unit == 0x0dU)
+				continue;
+			error = wb_units_append(&value, &unit, 1);
+		}
+	}
+
+	/* The text as its text-transform makes it, the placeholder's by the style rules give it. */
+	*hinted = hint;
+	transform = box->style->text_transform;
+	if (hint && box->placeholder != NULL)
+		transform = box->placeholder->style->text_transform;
+	if (error == 0)
+		error = layout_shown_transform(transform, value.data, value.length, shown);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* A password shows a bullet for each unit. */
+	if (box->control == DOM_CONTROL_PASSWORD && !hint) {
+		for (index = 0; index < shown->text.length; index++)
+			shown->text.data[index] = CONTROL_PASSWORD_BULLET;
+	}
+
+	/* Succeeded: the text is written. */
+	return 0;
+}
+
+/* Appends a textarea's placeholder to shown as it is drawn: each line break one line feed. */
+int
+layout_control_textarea_placeholder(
+	struct dom_element *element,
+	struct wb_units *shown)
+{
+	struct vm_string *placeholder;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Nothing to show without the attribute. */
+	placeholder = dom_attribute_ascii(element, "placeholder");
+	if (placeholder == NULL)
+		return 0;
+
+	/* Each unit, but a line feed whose carriage return has already ended the line. */
+	error = 0;
+	for (index = 0; index < placeholder->length && error == 0; index++) {
+		unit = vm_string_at(placeholder, index);
+		if (unit == 0x0aU && index > 0 && vm_string_at(placeholder, index - 1U) == 0x0dU)
+			continue;
+
+		/* A carriage return ends a line as a line feed does. */
+		if (unit == 0x0dU)
+			unit = 0x0aU;
+
+		/* The unit joins the text. */
+		error = wb_units_append(shown, &unit, 1);
+	}
+
+	/* Reports whether the whole placeholder is written. */
+	return error;
+}
+
+/*
+ * Measures a control whose size is its content's (field-sizing: content): a
+ * text field, a textarea or a select.  ENOENT for a control that keeps its
+ * own size.
+ */
+static int
+control_field_measure(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct dom_element *element,
+	const struct text_font *font,
+	layout_unit line,
+	layout_unit ascent)
+{
+	int type;
+
+	/* A select is as large as its chosen option, or as all its rows. */
+	if (box->control == DOM_CONTROL_SELECT)
+		return control_select_measure(tree, box, element, font, line, ascent);
+
+	/* A textarea is as large as its lines. */
+	if (box->control == DOM_CONTROL_TEXTAREA)
+		return control_textarea_measure(tree, box, element, line, ascent);
+
+	/* Only the inputs that hold typed text: a date or time input that lost its fields keeps its size. */
+	if (box->control != DOM_CONTROL_TEXT && box->control != DOM_CONTROL_PASSWORD)
+		return ENOENT;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_TEXT && type != DOM_INPUT_SEARCH && type != DOM_INPUT_URL && type != DOM_INPUT_TEL &&
+	    type != DOM_INPUT_EMAIL && type != DOM_INPUT_PASSWORD && type != DOM_INPUT_NUMBER)
+		return ENOENT;
+
+	/* Succeeded: the field is as wide as its text. */
+	return control_text_field_measure(tree, box, element, font, line, ascent);
+}
+
+/*
+ * Sizes a one-line field as wide as the text it shows (a pixel when it shows
+ * none), its text-indent and, for a number or a search field, the room of its
+ * button, and one line tall (swapped in vertical writing modes).
+ */
+static int
+control_text_field_measure(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct dom_element *element,
+	const struct text_font *font,
+	layout_unit line,
+	layout_unit ascent)
+{
+	struct layout_shown shown;
+	struct text_font shown_font;
+	const struct css_length *indent;
+	layout_unit width;
+	size_t length;
+	int hinted;
+	int relative;
+	int type;
+	int error;
+
+	/* The text shown, and the font it is drawn in: a placeholder's in its own style's. */
+	layout_shown_init(&shown);
+	error = layout_control_field_text(box, element, &shown, &hinted);
+	shown_font = *font;
+	if (error == 0 && hinted && box->placeholder != NULL)
+		layout_control_font(tree, box->placeholder->style, &shown_font);
+
+	/* Its width. */
+	width = 0;
+	if (error == 0)
+		error = layout_units_width(tree->text, &shown_font, shown.text.data, shown.text.length, &width);
+	length = shown.text.length;
+	layout_shown_release(&shown);
+	if (error != 0)
+		return error;
+
+	/* A field that shows nothing is a pixel wide. */
+	if (length == 0)
+		width = layout_from_px(box->style->zoom_eff);
+
+	/* The indent before it; a percentage has no basis while the content is measured. */
+	indent = &box->style->text_indent;
+	relative = css_length_relative(indent);
+	if (!relative)
+		width += layout_from_px(indent->value);
+
+	/* The spin button of a number field, or a search field's cancel button. */
+	type = dom_input_type(element);
+	if (type == DOM_INPUT_NUMBER || type == DOM_INPUT_SEARCH)
+		width += layout_from_px((float)CONTROL_SPIN_BUTTON * box->style->zoom_eff);
+	if (width < 0)
+		width = 0;
+
+	/* One line across the field's inline axis. */
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		box->natural_width = line;
+		box->natural_height = width;
+	} else {
+		box->natural_width = width;
+		box->natural_height = line;
+	}
+	box->control_baseline = ascent;
+	box->has_baseline = 1;
+
+	/* Succeeded: the field is measured. */
+	return 0;
+}
+
+/*
+ * Sizes a select by its content: a drop-down as wide as the option it shows
+ * and the room around it, a list box as tall as all its rows.
+ */
+static int
+control_select_measure(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct dom_element *element,
+	const struct text_font *font,
+	layout_unit line,
+	layout_unit ascent)
+{
+	struct dom_element *option;
+	struct wb_units label;
+	struct layout_shown shown;
+	layout_unit width;
+	layout_unit start;
+	layout_unit end;
+	long rows;
+	int error;
+
+	/* A list box is as wide as ever, and shows every row (an optgroup's label is one), whatever its size says. */
+	rows = dom_select_list_rows(element);
+	if (rows > 0) {
+		if (box->list_rows == NULL)
+			return ENOENT;
+		box->natural_width = box->list_rows->widest + layout_from_px((float)control_list_bar_width(box->style) * box->style->zoom_eff);
+		box->natural_height = (layout_unit)box->list_rows->count * box->list_rows->item;
+		box->has_baseline = 0;
+		return 0;
+	}
+
+	/* The chosen option's label, the one the box shows. */
+	wb_units_init(&label);
+	layout_shown_init(&shown);
+	option = dom_select_chosen(element);
+	error = 0;
+	if (option != NULL)
+		error = dom_option_text(option, &label);
+	if (error == 0)
+		error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
+	width = 0;
+	if (error == 0)
+		error = layout_units_width(tree->text, font, shown.text.data, shown.text.length, &width);
+	layout_shown_release(&shown);
+	wb_units_release(&label);
+	if (error != 0)
+		return error;
+
+	/* The label (in whole pixels) and the room around it, one line tall. */
+	layout_control_select_inset(box->style, &start, &end);
+	if (width < 0)
+		width = 0;
+	box->natural_width = (width + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT + start + end;
+	box->natural_height = line + 2 * control_select_padding(box->style);
+	box->control_baseline = ascent + control_select_padding(box->style);
+	box->has_baseline = 1;
+
+	/* Succeeded: the select is measured. */
+	return 0;
+}
+
+/*
+ * Measures a textarea by the text it shows: its longest line and longest
+ * word, and one line's height; its natural size is that of its lines
+ * unwrapped, which layout_control_fit settles once its width is known.
+ */
+static int
+control_textarea_measure(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct dom_element *element,
+	layout_unit line,
+	layout_unit ascent)
+{
+	const struct css_style *style;
+	struct layout_shown shown;
+	layout_unit widest;
+	layout_unit word;
+	layout_unit least;
+	layout_unit across;
+	size_t rows;
+	size_t words;
+	int wraps;
+	int error;
+
+	/* The text shown, and the style it is drawn in: a placeholder's in its own. */
+	layout_shown_init(&shown);
+	error = control_textarea_shown(box, element, &shown, &style);
+	if (error == 0 && style != box->style)
+		error = layout_control_text_line(tree, box->placeholder, &line, &ascent);
+
+	/* The longest line, and the lines the line feeds make. */
+	widest = 0;
+	rows = 0;
+	if (error == 0)
+		error = control_textarea_lines(tree, style, &shown.text, LAYOUT_MEASURE_ROOM, 0, &widest, &rows);
+
+	/* The longest word, below which the box is not narrowed: a textarea that does not wrap keeps its longest line. */
+	word = widest;
+	wraps = css_white_space_wraps(style->white_space);
+	if (error == 0 && wraps)
+		error = control_textarea_lines(tree, style, &shown.text, 0, 1, &word, &words);
+	layout_shown_release(&shown);
+	if (error != 0)
+		return error;
+
+	/* A textarea that shows nothing is a pixel wide. */
+	least = layout_from_px(box->style->zoom_eff);
+	if (widest < least)
+		widest = least;
+	if (word < least)
+		word = least;
+
+	/* What layout_control_fit works from. */
+	box->field_widest = widest;
+	box->field_word = word;
+	box->field_line = line;
+	box->field_rows = 0;
+
+	/* The size unwrapped, turned in vertical writing modes. */
+	across = control_rows_extent(rows, line);
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		box->natural_width = across;
+		box->natural_height = widest;
+	} else {
+		box->natural_width = widest;
+		box->natural_height = across;
+	}
+	box->control_baseline = ascent;
+	box->has_baseline = 1;
+
+	/* Succeeded: the textarea is measured. */
+	return 0;
+}
+
+/*
+ * Writes the text a textarea shows (its value, or its placeholder when that
+ * is empty) as text-transform makes it, and the style it is drawn in.
+ */
+static int
+control_textarea_shown(
+	const struct layout_box *box,
+	struct dom_element *element,
+	struct layout_shown *shown,
+	const struct css_style **style)
+{
+	struct wb_units value;
+	int error;
+
+	/* The value, or the placeholder in its style. */
+	*style = box->style;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error == 0 && value.length == 0) {
+		if (box->placeholder != NULL)
+			*style = box->placeholder->style;
+		error = layout_control_textarea_placeholder(element, &value);
+	}
+
+	/* The text as its text-transform makes it. */
+	if (error == 0)
+		error = layout_shown_transform((*style)->text_transform, value.data, value.length, shown);
+	wb_units_release(&value);
+
+	/* Reports whether the text is written. */
+	return error;
+}
+
+/*
+ * Walks a textarea's lines in a room: the width of the widest, with the
+ * first line's text-indent, and their number.  words: each line is taken to
+ * its last character that is not a space, and no word is broken to fit.
+ */
+static int
+control_textarea_lines(
+	const struct layout_tree *tree,
+	const struct css_style *style,
+	const struct wb_units *text,
+	layout_unit room,
+	int words,
+	layout_unit *widest,
+	size_t *rows)
+{
+	struct layout_text_lines lines;
+	struct layout_text_line line;
+	layout_unit width;
+	layout_unit indent;
+	size_t end;
+	uint16_t unit;
+	int relative;
+	int found;
+	int error;
+
+	/* The indent of the first line; a percentage has no basis while the content is measured. */
+	indent = 0;
+	relative = css_length_relative(&style->text_indent);
+	if (!relative)
+		indent = layout_from_px(style->text_indent.value);
+
+	/* Each line of the walk. */
+	layout_text_lines_begin(&lines, tree, style, room, text->data, text->length);
+	if (words)
+		lines.anywhere = 0;
+	*widest = 0;
+	*rows = 0;
+	for (;;) {
+		error = layout_text_lines_next(&lines, &line, &found);
+		if (error != 0)
+			return error;
+		if (!found)
+			break;
+		(*rows)++;
+
+		/* A word's width leaves out the spaces after it. */
+		end = line.end;
+		while (words && end > line.start) {
+			unit = text->data[end - 1U];
+			if (unit != 0x20U && unit != 0x09U)
+				break;
+			end--;
+		}
+		error = layout_units_width(tree->text, &lines.font, text->data + line.start, end - line.start, &width);
+		if (error != 0)
+			return error;
+		if (*rows == 1U)
+			width = layout_pen_advance(width, indent);
+		if (width > *widest)
+			*widest = width;
+	}
+
+	/* Succeeded: the lines are walked. */
+	return 0;
+}
+
+/* The extent of a number of lines, held within what a length can tell. */
+static layout_unit
+control_rows_extent(
+	size_t rows,
+	layout_unit line)
+{
+	int64_t extent;
+
+	/* Lines past the furthest pen position are all out of sight. */
+	extent = (int64_t)rows * (int64_t)line;
+	if (extent > (int64_t)LAYOUT_PEN_MAX || rows > (size_t)LAYOUT_PEN_MAX)
+		extent = LAYOUT_PEN_MAX;
+
+	/* Succeeded: the extent. */
+	return (layout_unit)extent;
+}
+
+/*
+ * Settles the natural size of a textarea sized by its content, once its box
+ * model is resolved: as wide as its longest line but no wider than the room,
+ * though never narrower than its longest word, and as tall as the lines it
+ * wraps into at the width it then takes.  Any other box is left as it is.
+ * The caller sizes the box next (layout_replaced_size).
+ */
+int
+layout_control_fit(
+	const struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit containing_width,
+	layout_unit room)
+{
+	const struct css_style *style;
+	struct dom_element *element;
+	struct layout_shown shown;
+	layout_unit available;
+	layout_unit longest;
+	layout_unit inline_size;
+	layout_unit across;
+	layout_unit widest;
+	size_t rows;
+	int vertical;
+	int error;
+
+	/* Only a textarea sized by its content. */
+	if (box->field_line == 0)
+		return 0;
+
+	/* The longest line, narrowed to the room but not below the longest word; in a vertical mode it is the height. */
+	vertical = 0;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		vertical = 1;
+	if (vertical) {
+		box->natural_height = box->field_widest;
+	} else {
+		available = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->border[CSS_RIGHT] -
+		    box->padding[CSS_LEFT] - box->padding[CSS_RIGHT];
+		longest = box->field_widest;
+		if (containing_width < LAYOUT_MEASURE_ROOM && available < longest)
+			longest = available;
+		if (longest < box->field_word)
+			longest = box->field_word;
+		box->natural_width = longest;
+	}
+
+	/* The inline size the box takes of its styles, which the lines wrap at. */
+	layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
+	inline_size = box->width;
+	if (vertical)
+		inline_size = box->height;
+
+	/* The lines at that size, counted again only when it changed. */
+	if (box->field_rows == 0 || box->field_room != inline_size) {
+		element = (struct dom_element *)box->node;
+		layout_shown_init(&shown);
+		error = control_textarea_shown(box, element, &shown, &style);
+		rows = 0;
+		if (error == 0)
+			error = control_textarea_lines(tree, style, &shown.text, inline_size, 0, &widest, &rows);
+		layout_shown_release(&shown);
+		if (error != 0)
+			return error;
+		box->field_room = inline_size;
+		box->field_rows = rows;
+	}
+
+	/* The block size is the lines'. */
+	across = control_rows_extent(box->field_rows, box->field_line);
+	if (vertical)
+		box->natural_width = across;
+	else
+		box->natural_height = across;
+
+	/* Succeeded: the box's natural size is settled. */
+	return 0;
+}
+
+/*
  * Lays out what a date or time input's box holds: each field as wide as the
- * widest text it can show and a pixel on each side, the separators, and the
- * picker's indicator at the right.  In a box wider or narrower than that, the
- * fields are aligned by text-align or cut, and the indicator stays at the
- * right.  Only reads the input's fields, which the layout made.
+ * text it shows and a pixel on each side, the separators, and the picker's
+ * indicator at the right.  The box is by itself wide enough for the widest text
+ * of each field; the fields are aligned by text-align in it or cut, and the
+ * indicator stays at the right.  Only reads the input's fields, which the layout made.
  */
 int
 layout_control_datetime(
@@ -400,6 +1138,7 @@ layout_control_datetime(
 	layout_unit pad;
 	layout_unit shown_width;
 	layout_unit total;
+	layout_unit widest;
 	layout_unit natural;
 	layout_unit room;
 	layout_unit icon_box;
@@ -436,6 +1175,7 @@ layout_control_datetime(
 	count = dom_datetime_pieces(datetime, pieces, DOM_DATETIME_PIECE_MAX);
 	pad = layout_from_px(box->style->zoom_eff);
 	total = 0;
+	widest = 0;
 	for (index = 0; index < count; index++) {
 		part = &edit->parts[index];
 		part->field = pieces[index].field;
@@ -446,26 +1186,28 @@ layout_control_datetime(
 		}
 		part->length = control_datetime_units(shown, part->units, LAYOUT_DATETIME_UNITS);
 		if (part->field >= 0) {
-			/* A field's text is centered in the room of its widest one. */
+			/* A field is as wide as what it shows; the input has room for the widest it can show. */
 			error = control_datetime_widest(text, &font, datetime, part->field, &width);
 			if (error != 0)
 				return error;
 			error = layout_units_width(text, &font, part->units, part->length, &shown_width);
 			if (error != 0)
 				return error;
-			part->width = width + 2 * pad;
-			part->pad = (part->width - shown_width) / 2;
+			part->width = shown_width + 2 * pad;
+			part->pad = pad;
+			widest += width + 2 * pad;
 		} else {
 			error = layout_units_width(text, &font, part->units, part->length, &part->width);
 			if (error != 0)
 				return error;
 			part->pad = 0;
+			widest += part->width;
 		}
 		part->x = total;
 		total += part->width;
 	}
 	edit->count = count;
-	natural = (total + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
+	natural = (widest + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
 
 	/* The indicator takes its room after the fields. */
 	control_datetime_icon(box, datetime, edit, &room, &icon_box);
@@ -908,6 +1650,105 @@ layout_control_select_inset(
 }
 
 /*
+ * Finds the scroll bar of a list box scrolled to a place (in the layout's
+ * units): at the right of its padding box (at the left in a right-to-left
+ * box), as tall as the padding box, with an arrow's room at each end and the
+ * thumb on the track between.  A box whose rows all fit has no thumb, and
+ * neither does one too short for it; scrollbar-width none and an overflow
+ * that hides give no bar at all.
+ * https://drafts.csswg.org/css-scrollbars-1/#scrollbar-width
+ */
+void
+layout_list_bar(
+	const struct layout_box *box,
+	layout_unit scrolled,
+	struct layout_list_bar *bar)
+{
+	const struct css_style *style;
+	float zoom;
+	float end;
+	float button;
+	float height;
+	float content;
+	float range;
+	float track;
+	float length;
+	float place;
+	int width;
+
+	/* No bar until it is found to have one. */
+	memset(bar, 0, sizeof(*bar));
+	style = box->style;
+	width = control_list_bar_width(style);
+	if (width == 0)
+		return;
+	zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
+
+	/* The bar along the padding box's side, the rows beside it. */
+	bar->width = layout_from_px((float)width * zoom);
+	bar->x = box->width + box->padding[CSS_RIGHT] - bar->width;
+	if (style->direction == CSS_DIRECTION_RTL) {
+		bar->x = -box->padding[CSS_LEFT];
+		bar->rows_x = bar->width;
+	}
+	bar->top = -box->padding[CSS_TOP];
+	bar->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+
+	/* The room of the arrows, and the track the thumb moves on. */
+	end = CONTROL_BAR_END;
+	button = CONTROL_BAR_BUTTON;
+	if (style->scrollbar_width == CSS_SCROLLBAR_THIN) {
+		end = CONTROL_BAR_THIN_END;
+		button = CONTROL_BAR_THIN_BUTTON;
+	}
+	bar->button = layout_from_px(button * zoom);
+	if (bar->button > bar->height / 2)
+		bar->button = bar->height / 2;
+	bar->track_at = layout_from_px(end * zoom);
+	bar->track = bar->height - 2 * bar->track_at;
+
+	/* The share of the content the box shows, its rows below its padding's top and above its bottom's. */
+	height = layout_to_px(bar->height) / zoom;
+	content = layout_to_px(box->padding[CSS_TOP] + box->padding[CSS_BOTTOM]) / zoom;
+	if (box->list_rows != NULL)
+		content += layout_to_px(box->list_rows->total) / zoom;
+	track = height - 2.0f * end;
+	if (content <= height || track <= 0.0f)
+		return;
+
+	/* The thumb, whole pixels long and no shorter than it can be grasped, on the track. */
+	length = floorf(track * height / content);
+	if (length < CONTROL_BAR_THUMB)
+		length = CONTROL_BAR_THUMB;
+	if (length > track)
+		length = floorf(track);
+	range = content - height;
+	place = layout_to_px(scrolled) / zoom;
+	if (place < 0.0f)
+		place = 0.0f;
+	if (place > range)
+		place = range;
+	bar->thumb = layout_from_px(length * zoom);
+	bar->thumb_at = bar->track_at + layout_from_px(floorf((track - length) * place / range + 0.5f) * zoom);
+}
+
+/* The width of a list box's or a textarea's scroll bar in pixels before its zoom: none for scrollbar-width none or an overflow that hides it. */
+static int
+control_list_bar_width(
+	const struct css_style *style)
+{
+	/* The properties that take the bar away. */
+	if (style->scrollbar_width == CSS_SCROLLBAR_NONE ||
+	    style->overflow_y == CSS_OVERFLOW_HIDDEN || style->overflow_y == CSS_OVERFLOW_CLIP)
+		return 0;
+
+	/* A thin one, or a whole one. */
+	if (style->scrollbar_width == CSS_SCROLLBAR_THIN)
+		return CONTROL_BAR_THIN;
+	return CONTROL_BAR_WIDTH;
+}
+
+/*
  * Tells whether a slider's value grows from its right or from its bottom:
  * where its inline axis starts.  Its painting and the place of a press on
  * it read the same.
@@ -1102,6 +1943,13 @@ range_measure(
 
 	/* The track is as thick as that and its own edges, unless its style says otherwise. */
 	side += track->border[top_side] + track->padding[top_side] + track->padding[bottom_side] + track->border[bottom_side];
+
+	/* Its aspect-ratio makes it thicker from its length, but not thinner than what it holds. */
+	if (track->style != NULL && track->style->aspect_ratio > 0.0f) {
+		outer = range_ratio_size(track, !range->vertical, track->style->aspect_ratio);
+		if (outer > side)
+			side = outer;
+	}
 	(void)range_part_size(track, !range->vertical, breadth, side, 1);
 
 	/* The track's place along the slider: its margin at the end the slider starts from. */
@@ -1663,7 +2511,7 @@ layout_units_width(
 	for (more = text_shape_next(&walk, &shaped);
 	     more > 0;
 	     more = text_shape_next(&walk, &shaped)) {
-		error = text_glyph(text, font, shaped.code_point, 0, &glyph);
+		error = text_shaped_glyph(&walk, &shaped, &glyph);
 		if (error != 0)
 			return error;
 		*width = layout_pen_advance(*width, (layout_unit)glyph.advance_units);
@@ -1705,6 +2553,9 @@ layout_units_begin(
 
 	/* The glyphs of the line, as the drawing walks them. */
 	text_shape_begin(&walk->shape, text, font, units, length, start, end, layout_shape_joins((layout_unit)font->letter, 0));
+
+	/* An opening mark that heads the line stays whole, whatever ends the line before it. */
+	walk->shape.beside.head = TEXT_HEAD_WHOLE;
 }
 
 /*
@@ -1762,7 +2613,7 @@ layout_units_to(
 
 			/* Its advance, with those of the glyphs drawn for the same characters. */
 			do {
-				error = text_glyph(walk->shape.system, walk->shape.font, shaped.code_point, 0, &glyph);
+				error = text_shaped_glyph(&walk->shape, &shaped, &glyph);
 				if (error != 0)
 					return error;
 				walk->advance += (layout_unit)glyph.advance_units;
@@ -2175,8 +3026,8 @@ layout_control_rtl(
 
 /*
  * Tells how far from the left of a control's content box (room wide) its line (width wide, its last hang of it white
- * space) starts, by text-align and the direction rtl; indent is the text's indent, at the line's start.  A line too wide
- * for the box shows its start.
+ * space) starts, by text-align (text-align-last when the line is a last one, which no wrap ends: last) and the direction
+ * rtl; indent is the text's indent, at the line's start.  A line too wide for the box shows its start.
  */
 layout_unit
 layout_control_lead(
@@ -2185,7 +3036,8 @@ layout_control_lead(
 	layout_unit room,
 	layout_unit indent,
 	layout_unit width,
-	layout_unit hang)
+	layout_unit hang,
+	int last)
 {
 	layout_unit solid;
 	layout_unit lead;
@@ -2200,7 +3052,7 @@ layout_control_lead(
 		hang = 0;
 
 	/* Computes the solid line width after subtracting trailing hanging whitespace. */
-	align = style->text_align;
+	align = css_text_align_value(style, last);
 	solid = width - hang;
 	if (solid < 0)
 		solid = 0;
@@ -2258,7 +3110,7 @@ layout_control_row_lead(
 	hang = 0;
 	if (soft)
 		hang = line->hang;
-	return layout_control_lead(style, line->rtl, room, 0, line->width, hang);
+	return layout_control_lead(style, line->rtl, room, 0, line->width, hang, !soft);
 }
 
 /* The room of a pixel length; a percentage or an unset length is 0 (a row's frame does not follow its select's width). */
@@ -2269,6 +3121,20 @@ list_length(
 	if (length->unit == CSS_UNIT_PX)
 		return layout_from_px(length->value);
 	return 0;
+}
+
+/* Notes which side of its row a label is at, and what it is indented by (a percentage has nothing to be of), from its own style. */
+static void
+list_row_side(
+	struct layout_list_row *row,
+	const struct css_style *style)
+{
+	/* The label is the one line there is, so the last. */
+	row->align = css_text_align_line(style, 1);
+	row->rtl = style->direction == CSS_DIRECTION_RTL;
+	row->indent = 0;
+	if (style->text_indent.unit == CSS_UNIT_PX)
+		row->indent = layout_from_px(style->text_indent.value);
 }
 
 /* Joins two vertical margins that meet: both not negative the larger, both negative the smaller, else their sum. */
@@ -2517,6 +3383,7 @@ layout_list_rows_build(
 			row->group = 1;
 			row->font_size = group_style->font_size;
 			row->font_weight = (int)group_style->font_weight;
+			list_row_side(row, group_style);
 			row->x = group_margin[CSS_LEFT];
 			row->inset = group_margin[CSS_RIGHT];
 			row->y = state.cursor + list_collapse(state.margin, group_margin[CSS_TOP]);
@@ -2591,6 +3458,7 @@ layout_list_rows_build(
 		row->group = 0;
 		row->font_size = own->font_size;
 		row->font_weight = (int)own->font_weight;
+		list_row_side(row, own);
 		row->height = height + padding[CSS_TOP] + padding[CSS_BOTTOM];
 		for (side = 0; side < 4; side++)
 			row->padding[side] = padding[side];
@@ -2708,6 +3576,135 @@ layout_list_row_font(
 	layout_font_language(select_style, font);
 	font->letter = select_font->letter;
 }
+
+/* Gives how wide a field of some characters is, in whole pixels (each of the characters is up to half a unit too wide). */
+static layout_unit
+control_characters_width(
+	long count,
+	layout_unit average,
+	layout_unit extra)
+{
+	layout_unit width;
+
+	width = (layout_unit)count * average - (layout_unit)(count / 2) + extra;
+	return (width + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
+}
+
+/*
+ * Counts the characters of the longest value of a number field, from its min, its max and its step: zero when one of the
+ * limits is missing or not a number, or any step is allowed.
+ */
+static long
+control_number_length(
+	const struct dom_element *element)
+{
+	static const char *const names[] = { "min", "max", "step" };
+	const struct vm_string *value;
+	double number;
+	size_t index;
+	long whole;
+	long fraction;
+	long most_whole;
+	long most_fraction;
+	int type;
+	int valid;
+
+	/* Only a number field. */
+	type = DOM_INPUT_TEXT;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT)
+		type = dom_input_type(element);
+	if (type != DOM_INPUT_NUMBER)
+		return 0;
+
+	/* A field that takes any step may hold a number of any length. */
+	value = dom_attribute_ascii(element, "step");
+	if (value != NULL) {
+		valid = vm_string_equal_ascii(value, "any");
+		if (valid)
+			return 0;
+	}
+
+	/* The longest whole part and the longest fraction; a step that is no positive number is one. */
+	most_whole = 1;
+	most_fraction = 0;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		valid = dom_input_attribute_number(element, DOM_INPUT_NUMBER, names[index], &number) == 0;
+		if (index == 2U && (!valid || number <= 0.0))
+			break;
+		if (!valid)
+			return 0;
+		control_number_parts(dom_attribute_ascii(element, names[index]), &whole, &fraction);
+		if (whole > most_whole)
+			most_whole = whole;
+		if (fraction > most_fraction)
+			most_fraction = fraction;
+	}
+
+	/* The point is a character too. */
+	if (most_fraction > 0)
+		most_fraction++;
+
+	/* Succeeded: the length of the longest value. */
+	return most_whole + most_fraction;
+}
+
+/* Counts the characters of a number's text before its point (a sign too, no leading zeros) and after it. */
+static void
+control_number_parts(
+	const struct vm_string *text,
+	long *whole,
+	long *fraction)
+{
+	size_t index;
+	uint16_t unit;
+	long digits;
+	long places;
+	long exponent;
+	int point;
+	int sign;
+
+	/* The digits from the first that is not zero, and how many are after the point. */
+	digits = 0;
+	places = 0;
+	point = 0;
+	for (index = 0; index < text->length; index++) {
+		unit = vm_string_at(text, index);
+		if (unit == 'e' || unit == 'E')
+			break;
+		if (unit == '.')
+			point = 1;
+		if (unit < '0' || unit > '9')
+			continue;
+		if (digits > 0 || unit != '0')
+			digits++;
+		places += point;
+	}
+
+	/* An exponent moves the point; one longer than any field's width is no more. */
+	exponent = 0;
+	sign = 1;
+	for (; index < text->length; index++) {
+		unit = vm_string_at(text, index);
+		if (unit == '-')
+			sign = -1;
+		if (unit >= '0' && unit <= '9' && exponent < 400)
+			exponent = exponent * 10 + (unit - '0');
+	}
+	places -= sign * exponent;
+	if (places < 0)
+		places = 0;
+
+	/* What is before the point: a zero at least, and the sign. */
+	digits -= places;
+	if (digits < 1)
+		digits = 1;
+	unit = vm_string_at(text, 0);
+	if (unit == '-')
+		digits++;
+	*whole = digits;
+	*fraction = places;
+}
+
 /* Measures the widest option label of a select (through its optgroups). */
 static int
 control_widest_option(
@@ -2763,6 +3760,24 @@ control_widest_option(
 
 	/* Succeeded: the widest label. */
 	return 0;
+}
+
+/* Reports how wide a font's own digit zero is: half the font's size when its first face has none. */
+static layout_unit
+control_zero_width(
+	const struct layout_tree *tree,
+	const struct text_font *font)
+{
+	struct text_glyph glyph;
+	int error;
+
+	/* The digit's glyph, when the face the font's measures come from has it. */
+	error = text_glyph(tree->text, font, control_zero[0], 0, &glyph);
+	if (error == 0 && glyph.index != 0 && glyph.face == font->face)
+		return (layout_unit)glyph.advance_units;
+
+	/* The width the ch unit has without it. */
+	return layout_from_px(font->size / 2.0f);
 }
 
 /*
@@ -2858,9 +3873,11 @@ layout_text_lines_begin(
 	lines->room = room;
 	lines->wrap = css_white_space_wraps(style->white_space);
 	lines->break_all = style->word_break == CSS_WORD_BREAK_BREAK_ALL;
+	lines->keep_all = style->word_break == CSS_WORD_BREAK_KEEP_ALL;
+	lines->ideographic_hangs = style->white_space != CSS_WHITE_SPACE_BREAK_SPACES;
 	lines->break_flags = layout_break_flags(style, style->language);
-	lines->anywhere = lines->break_all || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
-	    style->overflow_wrap != CSS_OVERFLOW_WRAP_NORMAL || style->line_break == CSS_LINE_BREAK_ANYWHERE;
+	lines->anywhere = style->word_break == CSS_WORD_BREAK_BREAK_WORD || style->overflow_wrap != CSS_OVERFLOW_WRAP_NORMAL ||
+	    style->line_break == CSS_LINE_BREAK_ANYWHERE;
 	lines->next = 0;
 	lines->hard = 0;
 	lines->done = 0;
@@ -2895,7 +3912,9 @@ layout_text_lines_next(
 	size_t used;
 	size_t wrap_at;
 	int joined;
+	uint32_t marked;
 	int space;
+	int hangs;
 	int can_break;
 	int over;
 	int error;
@@ -2929,22 +3948,26 @@ layout_text_lines_next(
 		cluster.flags = 0;
 		index = start;
 
-		/* The glyphs of the line, as the drawing walks them. */
+		/* The glyphs of the line, as the drawing walks them: an opening mark that heads it is whole. */
 		text_shape_begin(&walk, lines->text, &lines->font, lines->units, hard, start, hard, layout_shape_joins(letter, 0));
+		walk.beside.head = TEXT_HEAD_WHOLE;
 		more = text_shape_next(&walk, &shaped);
 		while (index < hard) {
 			used = wb_utf16_decode(lines->units + index, hard - index, &code_point);
 			joined = text_cluster_add(&cluster, code_point);
 			space = text_is_space(code_point);
+			hangs = space || (code_point == 0x3000U && lines->ideographic_hangs);
 
 			/* A break before this character (spaces stay on the line before it, a mark with its base). */
 			can_break = 0;
 			if (index > start && !space && !joined) {
-				if (lines->break_all) {
-					can_break = text_break_letters(previous, code_point, lines->break_flags);
-				} else {
-					can_break = text_break_between(previous, code_point, lines->break_flags);
-				}
+				marked = text_break_next(code_point, lines->units + index + used, hard - index - used);
+				if (lines->keep_all)
+					can_break = text_break_keep_all(previous, marked, lines->break_flags);
+				else
+					can_break = text_break_between(previous, marked, lines->break_flags);
+				if (lines->break_all && !can_break)
+					can_break = text_break_letters(previous, marked, lines->break_flags);
 			}
 			if (can_break) {
 				if (over) {
@@ -2967,7 +3990,7 @@ layout_text_lines_next(
 
 				/* Sums the advances of this glyph and any trailing reordered glyphs for the same units. */
 				do {
-					error = text_glyph(lines->text, &lines->font, shaped.code_point, 0, &glyph);
+					error = text_shaped_glyph(&walk, &shaped, &glyph);
 					if (error != 0)
 						return error;
 					advance = layout_pen_advance(advance, (layout_unit)glyph.advance_units);
@@ -2976,9 +3999,9 @@ layout_text_lines_next(
 				} while (more > 0 && tail);
 			}
 
-			/* A character other than a space that passes the room wraps the line. */
+			/* A character other than one that hangs wraps the line when it passes the room. */
 			next_pen = layout_pen_advance(pen, advance);
-			if (index > start && !space && !joined && next_pen > lines->room) {
+			if (index > start && !hangs && !joined && next_pen > lines->room) {
 				if (wrap_at > start) {
 					line->end = wrap_at;
 					line->soft = 1;
@@ -3006,6 +4029,33 @@ layout_text_lines_next(
 		lines->done = 1;
 	*found = 1;
 	return 0;
+}
+
+/* Tells whether a control has no size along an axis (0 the width, 1 the height) without its content: a button and a date input have none, a file input and a slider no height. */
+static int
+control_emptied(
+	const struct layout_box *box,
+	int axis)
+{
+	const struct dom_element *element;
+	enum dom_input_type type;
+	int dated;
+
+	/* A button shows its label alone. */
+	if (box->control == DOM_CONTROL_BUTTON || box->control == DOM_CONTROL_SUBMIT || box->control == DOM_CONTROL_RESET)
+		return 1;
+	if (box->control == DOM_CONTROL_RANGE)
+		return axis == 1;
+
+	/* Date and time inputs show their fields, and a file input its button. */
+	element = (const struct dom_element *)box->node;
+	dated = control_datetime_input(element);
+	if (dated)
+		return 1;
+	if (axis != 1 || element->tag != DOM_TAG_INPUT)
+		return 0;
+	type = dom_input_type(element);
+	return type == DOM_INPUT_FILE;
 }
 
 /* Tells whether an element is an input of a date or time type. */

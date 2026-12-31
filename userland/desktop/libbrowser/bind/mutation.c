@@ -225,6 +225,8 @@ struct mutation_custom_check {
 	int concerns;
 	/* The change is half of a move, which the custom elements' observer hears of on its own. */
 	int moving;
+	/* The node is new and the parser's: the custom elements' observer has nothing to do, as the parser connects it. */
+	int fresh;
 };
 
 /* The nodes one side of a childList record names: none, one (kept inline) or many. */
@@ -413,6 +415,7 @@ static void mutation_matches_release(struct mutation_matches *matches);
 static int mutation_observed(struct dom_node *node);
 static int mutation_custom_skips(struct mutation_observer *observer, struct mutation_custom_check *check);
 static int mutation_custom_tree(struct dom_node *root, struct mutation_observer *observer);
+static int mutation_registry_tree(struct dom_node *root);
 static int mutation_character_matches(struct dom_node *node, struct mutation_matches *matches);
 static int mutation_transient_add(struct dom_node *node, const struct mutation_registration *source);
 static int mutation_record_create(struct vm_heap *heap, int kind, struct dom_node *target, struct mutation_record **record);
@@ -965,8 +968,9 @@ bind_custom_parsed(
 /*
  * Tells the custom elements' observers of the windows of the Document a node
  * left and of the one it is in now of each built custom element of its
- * shadow-including subtree, one record each, in tree order (the adopting
- * steps).  A window whose registry did not build an element runs nothing.
+ * shadow-including subtree, and of each element that holds a registry of its
+ * own, one record each, in tree order (the adopting steps).  A window whose
+ * registry did not build an element runs nothing for it.
  */
 int
 bind_mutation_adopted(
@@ -1010,7 +1014,9 @@ bind_mutation_adopted(
 
 	/* The target is the element, the siblings are the old and the new Document. */
 	for (walk = node; walk != NULL && status == 0; walk = dom_shadow_following(walk, node)) {
-		if (walk->type != DOM_ELEMENT || ((struct dom_element *)walk)->custom_state != DOM_CUSTOM_BUILT)
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		if (((struct dom_element *)walk)->custom_state != DOM_CUSTOM_BUILT && (walk->flags & DOM_NODE_REGISTRY_OWN) == 0U)
 			continue;
 		for (index = 0; index < 2U && status == 0; index++) {
 			if (windows[index] == NULL)
@@ -1094,11 +1100,14 @@ bind_mutation_moved(
  * Queues a record of a tree a call has just made (a copy or a parsed
  * fragment) for the custom elements' observer of its window, when a
  * definition may concern an element in it, so that they are built before the
- * call returns.  A tree of another Document or of a template's inert contents
- * is left as it is.
+ * call returns.  A tree of a template's inert contents is left as it is, and
+ * so is one of another Document, unless a node in it holds a custom element
+ * registry of its own: that tree goes to the observer of caller, the window
+ * whose call made it, when its own window has none.
  */
 int
 bind_mutation_made(
+	struct bind_window *caller,
 	struct dom_node *root)
 {
 	struct bind_window *window;
@@ -1108,14 +1117,19 @@ bind_mutation_made(
 	struct vm_cell *held;
 	int concerns;
 	int inert;
+	int owns;
 	int status;
 
-	/* Only a window with a definition watches, and only its own Document's trees. */
+	/* Only a window with a definition or a scoped registry watches, and its own Document's trees, or those with registries of their own. */
 	window = bind_document_window(root->document);
-	if (window == NULL || window->detached || window->custom_observer == NULL)
-		return 0;
-	if (root->document != window->document)
-		return 0;
+	if (window == NULL || window->detached || window->custom_observer == NULL || root->document != window->document) {
+		window = caller;
+		if (window == NULL || window->detached || window->custom_observer == NULL)
+			return 0;
+		owns = mutation_registry_tree(root);
+		if (!owns)
+			return 0;
+	}
 	inert = bind_template_inert(root);
 	if (inert)
 		return 0;
@@ -1746,6 +1760,49 @@ mutation_custom_tree(
 }
 
 /*
+ * Reports whether root's tree, its shadow trees included, has an element or a
+ * shadow root that holds a custom element registry of its own.
+ */
+static int
+mutation_registry_tree(
+	struct dom_node *root)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+	int found;
+
+	node = root;
+	while (node != NULL) {
+		if ((node->flags & DOM_NODE_REGISTRY_OWN) != 0U)
+			return 1;
+
+		/* The shadow tree of an element is looked at too. */
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (element->shadow_root != NULL) {
+				found = mutation_registry_tree(element->shadow_root);
+				if (found)
+					return 1;
+			}
+		}
+
+		/* The next node in tree order: a first child, else a next sibling of the node or of an ancestor below root. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+
+	/* Succeeded: none holds one. */
+	return 0;
+}
+
+/*
  * Reports whether the observer is the custom elements' observer of its window and the child-list change does not
  * concern it.  Its callback only builds, connects and disconnects the elements a definition may concern among the
  * added and removed elements and their shadow-including descendants, and watches the shadow roots it meets there:
@@ -1763,7 +1820,7 @@ mutation_custom_skips(
 		return 0;
 
 	/* A move is one record of its own to that observer, not a removal and an insertion. */
-	if (check->moving)
+	if (check->moving || check->fresh)
 		return 1;
 
 	/* The answer is found once for each observer asked (the shadow roots it watches are its own). */
@@ -1776,6 +1833,60 @@ mutation_custom_skips(
 			check->concerns = check->removed[index]->type == DOM_ELEMENT && mutation_custom_tree(check->removed[index], observer);
 	}
 	return !check->concerns;
+}
+
+/*
+ * Queues the records of one node the page's parser has put into or taken out of a parent (struct dom_document
+ * children_parsed).  No script runs: the records are delivered at the next microtask checkpoint.
+ */
+int
+bind_mutation_parsed(
+	struct dom_document *document,
+	struct dom_node *parent,
+	struct dom_node *node,
+	int removed,
+	struct dom_node *previous,
+	struct dom_node *next)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	int observed;
+	int shadowed;
+	int status;
+
+	/* Only the page's window is told. */
+	window = document->view;
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* Most pages watch nothing, and nothing is made for them. */
+	observed = mutation_observed(parent);
+	if (!observed)
+		return 0;
+
+	/*
+	 * A node the parser has just made has no children, no shadow tree and no registration left by an earlier place;
+	 * one that was moved has the registration the removal left on it.
+	 */
+	shadowed = 0;
+	if (node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)node;
+		shadowed = element->shadow_root != NULL;
+	}
+	window->parsed_fresh = !removed && node->first_child == NULL && node->observers == NULL && !shadowed;
+
+	/* The record of one node, of the list it left or joined. */
+	if (removed) {
+		status = bind_environment_children_mutation(window, parent, NULL, 0U, &node, 1U, previous, next);
+	} else {
+		status = bind_environment_children_mutation(window, parent, &node, 1U, NULL, 0U, previous, next);
+	}
+	window->parsed_fresh = 0;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every interested observer holds a record of the change. */
+	return 0;
 }
 
 /*
@@ -1815,8 +1926,6 @@ bind_mutation_children(
 	int transient;
 	int status;
 
-	UNUSED_PARAMETER(window);
-
 	/* The common case watches nothing: no ancestor has a list, and nothing is allocated. */
 	status = mutation_observed(parent);
 	if (!status)
@@ -1833,6 +1942,7 @@ bind_mutation_children(
 	check.observer = NULL;
 	check.concerns = 0;
 	check.moving = parent->document->moving;
+	check.fresh = window != NULL && window->parsed_fresh;
 	transient = 0;
 	status = 0;
 	for (ancestor = parent;
@@ -3148,7 +3258,9 @@ mutation_record_publish(
 	if (status != 0)
 		return status;
 
-	if (observer->custom && vm_heap_in_native(owner->realm->heap)) {
+	/* A custom element hears of a change at the end of the call that made it, but of the reset a click made at the next checkpoint. */
+	if (observer->custom && vm_heap_in_native(owner->realm->heap) &&
+	    (record->kind != MUTATION_RECORD_RESET || owner->reset_called)) {
 		vm_heap_reactions_queued(owner->realm->heap);
 		if (observer->pending)
 			return 0;
@@ -4268,9 +4380,13 @@ mutation_reactions(
 
 	(void)context;
 	window = bind_window_of(realm);
-	if (window == NULL || window->mutation_agent == NULL)
+	if (window == NULL)
 		return vm_pin_return(realm->heap, mark, 0);
-	agent = window->mutation_agent;
+
+	/* A call made in a window that never needed the agent's storage delivers what it changed for the others. */
+	agent = mutation_agent_of(window);
+	if (agent == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	for (;;) {
 		observer = mutation_reactions_next(agent);
 		if (observer == NULL) {

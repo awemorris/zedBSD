@@ -58,11 +58,15 @@ static void block_rises(struct layout_box *box, layout_unit top);
 static layout_unit block_outer_height(const struct layout_box *box);
 static void block_reset_static(const struct layout_box *box, struct layout_box *child, layout_unit y);
 static void block_reset_inline_static(struct layout_box *box);
+static void block_measured(const struct layout_tree *tree, struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_has_descendant_line(const struct layout_box *box, int depth);
 static layout_unit block_marker_line_height(const struct layout_tree *tree, const struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_ratio_floor(const struct layout_tree *tree, const struct layout_box *box);
+static int block_quirk_fills(const struct layout_tree *tree, const struct layout_box *box);
+static layout_unit block_quirk_room(const struct layout_box *box, layout_unit containing_height, layout_unit sizing);
+static int block_quirk_passes(const struct layout_tree *tree, const struct layout_box *box);
 static int block_ratio_minimum(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *least);
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside);
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside, int maximum);
@@ -237,8 +241,12 @@ layout_block_beside(
 	layout_unit legend_avail;
 	layout_unit ratio_height;
 	layout_unit ratio_least;
+	layout_unit ratio_inside;
+	layout_unit fill_height;
+	layout_unit bound;
 	int ratio_floor;
 	int ratio_flow;
+	int ratio_shares;
 	size_t floats_before;
 	int own_context;
 	int intrinsic;
@@ -246,6 +254,9 @@ layout_block_beside(
 	int stretch_height_definite;
 	int saved_height_definite;
 	int limits_written;
+	int fills;
+	int passes;
+	int split;
 	int table;
 	int wanted;
 	int error;
@@ -261,9 +272,9 @@ layout_block_beside(
 	box->sized = 0;
 	box->hollow = 0;
 
-	/* A measuring layout invalidates any previous layout record. */
+	/* A measuring layout invalidates the layout records of the box and of those it is in. */
 	if (tree->measuring != 0)
-		box->reuse_recorded = 0;
+		block_measured(tree, box);
 
 	/* A box of another writing mode than the system it is laid out in has coordinates of its own. */
 	wanted = layout_logical_wanted(tree, box);
@@ -277,6 +288,9 @@ layout_block_beside(
 		int sides_saved;
 		int vertical;
 		int side;
+
+		/* What it covered is of the layout before this one. */
+		box->cover_known = 0;
 
 		/*
 		 * Percentage margins and paddings resolve against the containing block's inline size, not the child's.  A box
@@ -342,6 +356,10 @@ layout_block_beside(
 		if (grafted)
 			return 0;
 	}
+
+	/* A box laid out again covers what this layout makes (one taken as it is keeps what it covered). */
+	box->cover_known = 0;
+
 	/*
 	 * A width an aspect-ratio carries over from the height is no narrower than the content's narrowest, for a block in a
 	 * block's flow (a container gives its items theirs), measured before anything of the box is written.
@@ -396,6 +414,9 @@ layout_block_beside(
 
 	/* A replaced box (an <img> as a block) is sized by its image, and has no content to lay out. */
 	if (box->replaced) {
+		error = layout_control_fit(tree, box, containing_width, room);
+		if (error != 0)
+			return error;
 		layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
 		layout_auto_margins(box, room);
 		box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
@@ -446,7 +467,7 @@ layout_block_beside(
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 			frame_y = sizing;
 		}
-		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
+		ratio_height = layout_from_units((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
 		if (ratio_height < 0)
 			ratio_height = 0;
 		ratio_floor = block_ratio_floor(tree, box);
@@ -462,8 +483,6 @@ layout_block_beside(
 	 */
 	table = box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE;
 	if (height_definite) {
-		layout_unit bound;
-
 		bound = -1;
 		if (box->style->max_height.unit == CSS_UNIT_PX)
 			bound = layout_from_px(box->style->max_height.value);
@@ -486,6 +505,22 @@ layout_block_beside(
 		if (height < 0)
 			height = 0;
 		specified_height = height;
+	}
+
+	/* What the ratio gives the inside of a box that may grow past it (-1: nothing, as while its width is being measured), within a definite maximum. */
+	ratio_inside = -1;
+	ratio_shares = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
+	if (ratio_floor && (tree->measuring == 0 || box->style->width.unit != CSS_UNIT_AUTO)) {
+		ratio_inside = ratio_height;
+		if (box->style->max_height.unit == CSS_UNIT_PX ||
+		    (css_length_relative(&box->style->max_height) && tree->containing_height_definite)) {
+			bound = block_resolve(&box->style->max_height, tree->containing_height) - sizing;
+			if (bound < 0)
+				bound = 0;
+			if (ratio_inside > bound)
+				ratio_inside = bound;
+		}
 	}
 
 	/*
@@ -519,12 +554,35 @@ layout_block_beside(
 	}
 	saved_containing_height = tree->containing_height;
 	saved_height_definite = tree->containing_height_definite;
-	if (!height_definite && layout_inline_split(box)) {
+	/*
+	 * In quirks mode the root and the body fill the room, and the percentages under a box of an auto height are of what is around
+	 * it; a block that splits an inline passes that on in any mode.
+	 */
+	fill_height = -1;
+	fills = 0;
+	passes = 0;
+	if (!height_definite) {
+		fills = block_quirk_fills(tree, box);
+		split = layout_inline_split(box);
+		passes = block_quirk_passes(tree, box);
+		if (split)
+			passes = 1;
+	}
+	if (fills) {
+		fill_height = block_quirk_room(box, saved_containing_height, sizing);
+		tree->containing_height = fill_height;
+		tree->containing_height_definite = 1;
+	} else if (passes) {
 		tree->containing_height = saved_containing_height;
 		tree->containing_height_definite = saved_height_definite;
+	} else if (ratio_inside >= 0 && !ratio_shares) {
+		/* The height the ratio gives is definite for the percentages inside, though a taller content makes the box taller. */
+		tree->containing_height = ratio_inside;
+		tree->containing_height_definite = 1;
 	} else {
+		/* The height a flex container gives an item is no definite one, unless the item's own ratio makes it. */
 		tree->containing_height = specified_height;
-		tree->containing_height_definite = height_definite && !box->height_indefinite;
+		tree->containing_height_definite = height_definite && (!box->height_indefinite || box->style->aspect_ratio > 0.0f);
 	}
 
 	/* Descendants see a resolved percentage or stretch height as pixels, or an indefinite one as auto (a table's rows see it within its limits). */
@@ -572,6 +630,9 @@ layout_block_beside(
 		tree->origin_x += box->margin[CSS_LEFT] + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 		tree->origin_y += box->border[CSS_TOP] + box->padding[CSS_TOP];
 	}
+
+	/* The floats its content is laid out beside were there before the box's own. */
+	box->floats_before = layout_floats_count(tree);
 
 	/* A fieldset's rendered legend is laid out apart, and is not there for the content. */
 	error = 0;
@@ -629,6 +690,24 @@ layout_block_beside(
 	/* The content; a formatting context of its own holds its floats too. */
 	if (error == 0)
 		error = block_content(tree, box, containing_width);
+
+	/*
+	 * A flex or a grid container shares out the height its ratio gives as a
+	 * height of its own, once its content turns out to be no taller.
+	 */
+	if (error == 0 && ratio_shares && ratio_inside >= 0 && ratio_inside > box->height) {
+		if (written == NULL)
+			written = layout_style_w(tree, box);
+		error = ENOMEM;
+		if (written != NULL) {
+			written->height.unit = CSS_UNIT_PX;
+			written->height.value = layout_to_px(ratio_inside + sizing);
+			written->height.offset = 0;
+			tree->containing_height = ratio_inside;
+			tree->containing_height_definite = 1;
+			error = block_content(tree, box, containing_width);
+		}
+	}
 	if (legend != NULL)
 		legend->out_of_flow = 0;
 
@@ -667,7 +746,7 @@ layout_block_beside(
 
 	/* An outside-marker list item with no laid-out lines takes at least one line height so consecutive markers do not overlap. */
 	if (box->style->display == CSS_DISPLAY_LIST_ITEM &&
-	    box->style->list_style != CSS_LIST_NONE &&
+	    layout_has_marker(box) &&
 	    !box->style->list_style_inside &&
 	    (layout_containment(box) & 1U) == 0 &&
 	    !block_has_descendant_line(box, 0)) {
@@ -681,6 +760,10 @@ layout_block_beside(
 	if (height_definite) {
 		box->height = specified_height;
 	}
+
+	/* The root and the body of a quirks-mode document are never shorter than the room. */
+	if (box->height < fill_height)
+		box->height = fill_height;
 
 	/* An aspect-ratio height is the least a box that shows its overflow has. */
 	if (ratio_floor && box->height < ratio_height)
@@ -722,14 +805,40 @@ layout_block_beside(
 	if (table && box->height < content_height)
 		box->height = content_height;
 
-	/* A <button> centers its content in the height it was given beyond it. */
-	layout_center_button(box, content_height);
+	/* A <button> centers its content in the height it was given beyond it; a grid or a flex one has aligned it already. */
+	if (!ratio_shares)
+		layout_center_button(box, content_height);
 
 	/* What the layout was made with, for a later tree to take the content as it is. */
 	layout_reuse_record(tree, box, containing_width, room, own_context, floats_before);
 
 	/* Succeeded: the box has its size. */
 	return 0;
+}
+
+/*
+ * Ends the layout records of a box that is laid out for a measurement, and of the boxes it is in: a box measured by its
+ * children (position_composed_width) is not laid out itself, and its content is not what its record is of any more.
+ * One above that is being laid out records its own again.
+ */
+static void
+block_measured(
+	const struct layout_tree *tree,
+	struct layout_box *box)
+{
+	const struct layout_box *root;
+
+	/* What is above a task's box is not the task's to write: its container is being laid out. */
+	root = NULL;
+	if (tree->task != NULL)
+		root = tree->task->root;
+	for (; box != NULL; box = box->parent) {
+		box->reuse_recorded = 0;
+
+		/* A box out of the flow is laid out again after what holds it. */
+		if (box->out_of_flow || box == root)
+			break;
+	}
 }
 
 /* Finds a fieldset's rendered legend: its first legend child in the flow, wherever it is among its children (NULL for none). */
@@ -744,9 +853,9 @@ layout_rendered_legend(
 	if (!block_is_fieldset(box) || box->children_inline)
 		return NULL;
 
-	/* The first of its children in the flow that is a legend. */
+	/* The first of its children in the flow that is a legend; one styled as a float is an item of a flex or grid fieldset, not its legend. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+		if (child->out_of_flow || child->style->float_side != CSS_FLOAT_NONE)
 			continue;
 		legend = block_is_legend(child);
 		if (legend)
@@ -948,6 +1057,110 @@ layout_shift_inline_content(
 		else if (child->kind == LAYOUT_INLINE)
 			layout_shift_inline_content(child, shift);
 	}
+}
+
+/* Tells whether a box is the root, or the body in the flow, of a quirks-mode document, of an auto height: it fills the room it is in. */
+static int
+block_quirk_fills(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_box *parent;
+	const struct dom_node *above;
+	int body;
+	int root;
+	int kind;
+
+	/* A block of an auto height in the flow, of an element in quirks mode, where the room is known. */
+	if (tree->document == NULL || tree->document->quirks != DOM_QUIRKS || !tree->containing_height_definite)
+		return 0;
+	if (box->style->height.unit != CSS_UNIT_AUTO || box->node == NULL || box->floating != CSS_FLOAT_NONE || box->out_of_flow)
+		return 0;
+	if (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED)
+		return 0;
+
+	/* A table is as high as its rows. */
+	kind = box->style->display;
+	if (kind == CSS_DISPLAY_TABLE)
+		return 0;
+
+	/* The root element of the document. */
+	above = box->node->parent;
+	root = above != NULL && above->type == DOM_DOCUMENT;
+	if (root)
+		return 1;
+
+	/* The body, a block of the root. */
+	parent = box->parent;
+	if (parent == NULL || parent->node == NULL || kind == CSS_DISPLAY_INLINE_BLOCK)
+		return 0;
+	above = parent->node->parent;
+	if (above == NULL || above->type != DOM_DOCUMENT)
+		return 0;
+	body = dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_BODY);
+
+	/* Reports whether it is the body. */
+	return body;
+}
+
+/* Finds the content height a box that fills the room has: the room less its margins, kept within its limits. */
+static layout_unit
+block_quirk_room(
+	const struct layout_box *box,
+	layout_unit containing_height,
+	layout_unit sizing)
+{
+	const struct css_style *style;
+	layout_unit room;
+	layout_unit limit;
+	int relative;
+
+	/* The limits are of the box the sizing names, so the frame is taken off a content-box one before them. */
+	style = box->style;
+	room = containing_height - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM];
+	if (style->box_sizing != CSS_BOX_SIZING_BORDER)
+		room -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* max-height lowers it, then min-height raises it. */
+	relative = css_length_relative(&style->max_height);
+	if (style->max_height.unit == CSS_UNIT_PX || relative) {
+		limit = block_resolve(&style->max_height, containing_height);
+		if (room > limit)
+			room = limit;
+	}
+	relative = css_length_relative(&style->min_height);
+	if (style->min_height.unit == CSS_UNIT_PX || relative) {
+		limit = block_resolve(&style->min_height, containing_height);
+		if (room < limit)
+			room = limit;
+	}
+	room -= sizing;
+	if (room < 0)
+		room = 0;
+
+	/* Succeeded: the height it fills. */
+	return room;
+}
+
+/*
+ * Tells whether a box of an auto height is looked through, in quirks mode, for the height the percentages inside it are of: a
+ * block in the flow or a float, but not a cell, a table, a flex or a grid container, or one with columns.
+ */
+static int
+block_quirk_passes(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	int kind;
+
+	if (tree->document == NULL || tree->document->quirks != DOM_QUIRKS)
+		return 0;
+	if (box->style->height.unit != CSS_UNIT_AUTO || box->out_of_flow || box->replaced)
+		return 0;
+	if (layout_multicol_wanted(box))
+		return 0;
+	kind = box->style->display;
+	return kind == CSS_DISPLAY_BLOCK || kind == CSS_DISPLAY_INLINE_BLOCK || kind == CSS_DISPLAY_LIST_ITEM;
 }
 
 /*
@@ -1431,6 +1644,7 @@ layout_auto_margins(
 	int right_auto;
 	int aligned;
 	int across;
+	int formula;
 	int item;
 	int rtl;
 
@@ -1444,7 +1658,12 @@ layout_auto_margins(
 	right_auto = 0;
 	if (box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO && box->floating == CSS_FLOAT_NONE)
 		right_auto = 1;
-	if (box->atomic) {
+
+	/* A formula places its parts itself: theirs are zero too, and no alignment or direction moves them. */
+	formula = 0;
+	if (box->parent != NULL)
+		formula = layout_math_wanted(box->parent);
+	if (box->atomic || formula) {
 		left_auto = 0;
 		right_auto = 0;
 	}
@@ -1456,7 +1675,7 @@ layout_auto_margins(
 	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
 	    box->parent->style->display != CSS_DISPLAY_GRID &&
 	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID &&
-	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow)
+	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow && !formula)
 		aligned = 1;
 
 	/* What such an alignment gave its margins before (a table's are shared again when its width changes) is not theirs. */
@@ -1508,12 +1727,16 @@ layout_auto_margins(
 	rtl = 0;
 	if (box->parent != NULL && box->parent->style->direction == CSS_DIRECTION_RTL)
 		rtl = 1;
-	if (rtl && (box->parent->style->display == CSS_DISPLAY_FLEX ||
+
+	/* The viewport around the root box has the root's direction. */
+	if (box->parent == NULL)
+		rtl = box->style->direction == CSS_DIRECTION_RTL;
+	if (rtl && box->parent != NULL && (box->parent->style->display == CSS_DISPLAY_FLEX ||
 	    box->parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->parent->style->display == CSS_DISPLAY_GRID ||
 	    box->parent->style->display == CSS_DISPLAY_INLINE_GRID))
 		rtl = 0;
-	if (rtl && !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow) {
+	if (rtl && !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow && !formula) {
 		box->margin[CSS_LEFT] = block_clamp_unit((int64_t)containing_width - box->width - block_frame(box) -
 		    box->margin[CSS_RIGHT]);
 		return;
@@ -1604,9 +1827,13 @@ block_content(
 		error = layout_table(tree, box, containing_width);
 	} else if (layout_multicol_wanted(box)) {
 		error = block_columns(tree, box);
+	} else if (layout_math_wanted(box)) {
+		error = layout_math(tree, box);
 	} else if (box->children_inline) {
 		block_reset_inline_static(box);
 		error = layout_inline(tree, box);
+		if (error == 0)
+			error = layout_math_token(tree, box);
 	} else {
 		error = block_children(tree, box);
 	}
@@ -1804,13 +2031,15 @@ layout_owns_context(
 	if ((layout_containment(box) & 6U) != 0)
 		return 1;
 
-	/* A box that clips its overflow. */
+	/* A box that clips its overflow and can be scrolled (overflow: clip makes no formatting context). */
 	clips = layout_clips(box);
-	if (clips)
+	if (clips &&
+	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
+	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
 		return 1;
 
 	/* The displays that make a formatting context (an inline block, a flow-root, and the table cells laid out as blocks in this pass). */
-	if (box->atomic)
+	if (box->atomic || box->style->math)
 		return 1;
 	if (box->style->display == CSS_DISPLAY_INLINE_BLOCK)
 		return 1;

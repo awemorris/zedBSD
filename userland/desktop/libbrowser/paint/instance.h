@@ -48,6 +48,18 @@
 #define GPU_DETAIL_SIGMA_STEPS	64.0f
 
 /*
+ * A rounded rectangle's ring keeps its width in whole pixels in the first of atlas (0: none), and its detail word adds
+ * GPU_DETAIL_RING_STEP times it.  A ring wider than GPU_RING_MOST is drawn as rows instead, so that the alpha and 256
+ * times the detail word stay exact in a float.
+ */
+#define GPU_DETAIL_RING_STEP	32.0f
+#define GPU_RING_MOST		1000
+
+/* The pieces a ring is cut into: the four straight bars between the corners, then the four corners. */
+#define GPU_RING_PIECES		8
+#define GPU_RING_BARS		4
+
+/*
  * What the detail word of a gradient's ramp adds to its kind (GPU_KIND_RAMP):
  * GPU_DETAIL_RAMP_KIND for each of the ramp kinds past the first (IMG_RAMP_*),
  * and GPU_DETAIL_RAMP_REPEAT for a repeating one.  Its own shader reads them.
@@ -64,7 +76,7 @@
  * unused), and the rounded clip that cuts it: its rectangle in pixels
  * (right not past left: none) and its corners' horizontal and vertical
  * radii (top left, top right, bottom right, bottom left); and, for a
- * rounded rectangle (kind GPU_KIND_ROUND_RECT), its whole rectangle before
+ * rounded rectangle (kind GPU_KIND_ROUND_RECT), its ring's width in the first of atlas and its whole rectangle before
  * it was cut to its clip (left, top, right, bottom), with its corners'
  * horizontal radii in source and vertical ones in texels; a piece of a
  * blurred shadow (kind GPU_KIND_SHADOW) keeps the shadow's rounded rectangle
@@ -210,6 +222,39 @@ gpu_round_boxes(
 
 	/* Succeeded: the boxes are cut. */
 	return 1;
+}
+
+/*
+ * Cuts a ring (of a width in from a rounded box) into boxes that do not overlap, from the boxes gpu_round_boxes made of
+ * the box with radii no smaller than the width: the four straight bars between the corners, then the four corners.  The
+ * hole inside is in none.
+ */
+static inline void
+gpu_ring_boxes(
+	const float *box,
+	float width,
+	const float boxes[GPU_SPLIT_PIECES][4],
+	float pieces[GPU_RING_PIECES][4])
+{
+	float left;
+	float right;
+	float top;
+	float bottom;
+	int corner;
+
+	/* Where the corners' boxes end. */
+	left = boxes[1][0];
+	right = boxes[1][2];
+	top = boxes[0][1];
+	bottom = boxes[0][3];
+
+	/* The top, bottom, left and right bars, then the corners clockwise. */
+	gpu_box(pieces[0], left, box[1], right, box[1] + width);
+	gpu_box(pieces[1], left, box[3] - width, right, box[3]);
+	gpu_box(pieces[2], box[0], top, box[0] + width, bottom);
+	gpu_box(pieces[3], box[2] - width, top, box[2], bottom);
+	for (corner = 0; corner < 4; corner++)
+		memcpy(pieces[GPU_RING_BARS + corner], boxes[GPU_SPLIT_BANDS + corner], sizeof(pieces[0]));
 }
 
 /*
@@ -411,6 +456,10 @@ gpu_item_pack(
 	detail = kind;
 	if (instance->atlas[3] > 0.5f)
 		detail += GPU_DETAIL_OTHER;
+
+	/* A rounded rectangle's ring goes in its detail word. */
+	if (kind == GPU_KIND_ROUND_RECT)
+		detail += GPU_DETAIL_RING_STEP * instance->atlas[0];
 
 	/* A glyph's texel is at a fixed offset from the pixel's place, turned for a sideways one. */
 	if (kind == GPU_KIND_GLYPH) {

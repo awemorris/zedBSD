@@ -34,7 +34,7 @@ echo "PASS heap_stamp: mismatched VM_HEAP_NEW rejected at compile time"
 
 link=$(make -s -f apps/browser/linux/Makefile MIKUSCAPE_LINUX_BUILD="$build" -n \
     -W "$build/obj/userland/desktop/libbrowser/vm/object.o" "$library" 2>/dev/null |
-    grep -- ' -shared ')
+    grep -- '-soname,libbrowser.so ')
 [ -n "$link" ] || { echo "$name: FAIL (no link command for $library)"; exit 1; }
 objects=
 libraries=

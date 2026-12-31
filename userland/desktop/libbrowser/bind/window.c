@@ -14,6 +14,7 @@
 
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
+#include "bind/webgl.h"
 #include "html/html.h"
 #include "css/css.h"
 #include "js/builtin.h"
@@ -332,7 +333,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_path_2d_interface,
 	&bind_offscreen_canvas_interface,
 	&bind_offscreen_canvas_rendering_context_2d_interface,
-	&bind_image_bitmap_interface
+	&bind_image_bitmap_interface,
+	&bind_image_bitmap_rendering_context_interface
 };
 
 static int window_script_run(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column,
@@ -485,14 +487,16 @@ bind_window_create(
 		}
 	}
 
-	/* A string made into code is checked against the document's Content-Security-Policies. */
+	/* A string made into code, and bytes compiled as a WebAssembly module, are checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
+	realm->compile_wasm = bind_csp_compile_wasm;
 	realm->code_like = bind_trusted_code;
 	realm->host_clock = window_date_clock;
 	made->next_timer_id = 1;
 	made->next_own_timer_id = 1;
 	made->next_animation_id = 1;
 	made->next_own_animation_id = 1;
+	made->reveal_due = 1;
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
@@ -715,6 +719,8 @@ bind_window_detach(
 
 	/* Detached contexts no longer deliver tasks, jobs or observer callbacks. */
 	window->detached = 1;
+	window->planned_form = 0;
+	window->canvas_noted = NULL;
 	bind_frames_detach(window);
 
 	/* Its transitions and animations hold pointers to its elements: they go while those are still alive. */
@@ -723,6 +729,10 @@ bind_window_detach(
 	/* A PDF's viewer lets its reader go now, not only when its document is collected. */
 	if (window->document != NULL && window->document->pdf_release != NULL)
 		window->document->pdf_release(window->document);
+
+	/* The sound it computes ends, telling nothing, and its WebGL contexts are closed. */
+	bind_web_audio_forget(window);
+	bind_webgl_forget(window);
 
 	/* Its locks are let go while its ports still reach, then its ends and the workers it owns are ended. */
 	bind_locks_leave(window);
@@ -970,6 +980,10 @@ window_visibility_update(
 	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
 	if (hidden && leaving)
 		window->unload_depth--;
+
+	/* A document that waited hidden for its first rendering update has one now. */
+	if (!hidden)
+		bind_window_reveal_request(window);
 	return status;
 }
 
@@ -1406,14 +1420,19 @@ bind_window_inherit_screen(
 }
 
 /*
- * Tells the window the view's color scheme (dark nonzero for the dark
- * one), which its media queries and matchMedia see.
+ * Tells the window, and the frames nested in its document, the view's color
+ * scheme (dark nonzero for the dark one), which their media queries and
+ * matchMedia see.
  */
 void
 bind_window_set_color_scheme(
 	struct bind_window *window,
 	int dark)
 {
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+
 	/* The media query lists are asked again when the scheme changes. */
 	if ((dark != 0) != (window->dark != 0))
 		window->media_changed = 1;
@@ -1422,6 +1441,15 @@ bind_window_set_color_scheme(
 	window->dark = 0;
 	if (dark)
 		window->dark = 1;
+
+	/* The frames' documents, to the depth the timers go to. */
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && !child->detached)
+			bind_window_set_color_scheme(child, dark);
+	}
 }
 
 /*
@@ -2040,7 +2068,7 @@ bind_run_script_import(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &completion);
-	status = window_run_source(VM_COVER_NONE, window, source, length, NULL, WINDOW_SCRIPT_EXTERNAL, url, 1, disclosure, 1U, 1U, &completion);
+	status = window_run_source(VM_COVER_NONE, window, source, length, NULL, WINDOW_SCRIPT_EXTERNAL, url, 0, disclosure, 1U, 1U, &completion);
 	vm_pin_leave(window->realm->heap, mark);
 
 	/* Reports how the script ended. */
@@ -2208,6 +2236,61 @@ bind_checkpoint_covered(
 }
 
 /*
+ * Runs the microtask checkpoint that comes before a script the parser reached: the observers hear of what the parser
+ * put in, and their callbacks may take the script out.  *present is 0 when the script is no longer in the window's
+ * document; it is then one a later insertion may run.
+ */
+int
+bind_script_checkpoint(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_element *script,
+	int *present)
+{
+	struct vm_heap *heap;
+	struct vm_cell *script_root;
+	struct vm_cover task;
+	vm_value kept_realm;
+	size_t mark;
+	int connected;
+	int status;
+
+	/* The script is held while the callbacks run, which may take it out of the tree. */
+	*present = 0;
+	heap = window->realm->heap;
+	script_root = &script->node.cell;
+	status = vm_heap_add_root(heap, &script_root);
+	if (status != 0)
+		return status;
+
+	/* So is the window, which they may detach; the callbacks are a piece of work of their own unless they run inside one. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	task = vm_cover_task_begin(heap);
+	if (task.segment != 0U)
+		cover = task;
+	status = bind_checkpoint_covered(cover, window);
+	vm_cover_task_end(heap, task);
+	vm_pin_leave(heap, mark);
+	vm_heap_remove_root(heap, &script_root);
+	if (status != 0)
+		return status;
+
+	/* One taken out is given up as the parser gives up a script, so that putting it back can run it. */
+	connected = script->node.document == window->document && dom_is_connected(&script->node);
+	if (!connected) {
+		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+		return 0;
+	}
+
+	/* Succeeded: the script is still where the parser put it. */
+	*present = 1;
+	return 0;
+}
+
+/*
  * Runs a microtask checkpoint as bind_checkpoint_covered does, without the
  * host's frame work: for a checkpoint in the middle of the parser's token,
  * where no other script or parse may begin.
@@ -2326,6 +2409,7 @@ window_checkpoint_run(
 	struct vm_agent *agent;
 	struct vm_segment_call call;
 	struct vm_cell *realm_root;
+	const void *began_on;
 	int covered;
 	int registered;
 	int status;
@@ -2371,7 +2455,11 @@ window_checkpoint_run(
 		covered = vm_cover_holds(agent, cover);
 		if (!covered)
 			vm_segment_enter(agent, VM_COVER_NONE, __func__, &call);
+
+		/* A covered one stands aside: the scripts and the frames the host goes on with are pieces of work of their own. */
+		began_on = vm_segment_pause(agent, cover);
 		status = window->host.checkpoint(window->host.context);
+		vm_segment_resume(agent, cover, began_on);
 		if (!covered)
 			vm_segment_leave(agent, &call);
 	}
@@ -2432,6 +2520,10 @@ bind_window_terminated(
 	vm_jobs_clear(window->realm->heap);
 	bind_mutation_dropped(window, 1);
 	window->terminated = 1;
+
+	/* A worker is ended by its page or with it, which is no news: what ends one otherwise is told to its owner. */
+	if (window->worker)
+		return;
 
 	/* One line for the task. */
 	task = vm_heap_task_current(window->realm->heap);
@@ -5206,6 +5298,13 @@ bind_window_post_origin(
 		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
 	if (error == 0)
 		error = bind_origin_of_url(&url, origin);
+
+	/* A socket's or an ftp server's URL has an origin too, which no document is of. */
+	if (error == 0 && url.scheme != NULL && (strcmp(url.scheme, "ws") == 0 || strcmp(url.scheme, "wss") == 0 || strcmp(url.scheme, "ftp") == 0)) {
+		memset(origin, 0, sizeof(*origin));
+		origin->kind = BIND_ORIGIN_TUPLE;
+		snprintf(origin->text, sizeof(origin->text), "%s://", url.scheme);
+	}
 	net_url_release(&url);
 
 	/* No URL ("null" among them), or one whose origin no window can be the same as. */
@@ -5233,6 +5332,7 @@ window_deliver_message(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct bind_window *window;
 	vm_value event_value;
 	int canceled;
@@ -5242,11 +5342,12 @@ window_deliver_message(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The timer callback's private value is the event made by postMessage. */
+	/* The timer callback's private value is the event made by postMessage; nothing here uses a cell after its dispatch. */
 	*result = VM_VALUE_UNDEFINED;
+	cover = vm_cover_native(realm, window_deliver_message);
 	window = bind_window_of(realm);
 	event_value = js_builtin_callee(realm)->data;
-	status = bind_dispatch(window, vm_value_cell(realm->global), event_value, &canceled);
+	status = bind_dispatch_covered(cover, window, vm_value_cell(realm->global), event_value, &canceled);
 	if (status != 0)
 		return status;
 
@@ -5709,6 +5810,7 @@ window_release(
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->declared_policy);
+	bind_window_release_text_target(window);
 	free(window->worker_url);
 	free(window->top_navigation);
 	free(window->top_navigation_post);
@@ -5790,14 +5892,23 @@ window_trace(
 	vm_heap_visit(heap, &window->animation_hook);
 	vm_heap_visit(heap, &window->transition_hook);
 	vm_heap_visit(heap, &window->media_hook);
+	vm_heap_visit(heap, &window->video_frame_hook);
+	vm_heap_visit(heap, &window->rendering_end);
+	vm_heap_visit(heap, &window->canvas_noted);
+	vm_heap_visit(heap, &window->canvas_hook);
 	vm_heap_visit(heap, &window->object_url_reader);
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->cookie_hook);
+	vm_heap_visit(heap, &window->svg_string_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
 	vm_heap_visit(heap, &window->fullscreen_asker);
 	vm_heap_visit(heap, &window->fullscreen_leaver);
 	vm_heap_visit(heap, &window->close_hook);
+	vm_heap_visit(heap, &window->css_register_property);
+	vm_heap_visit(heap, &window->css_highlights);
+	vm_heap_visit(heap, &window->css_animated_value);
+	vm_heap_visit(heap, &window->css_animated_keys);
 	for (held = 0; held < window->fullscreen_elements.count; held++)
 		vm_heap_visit(heap, (struct vm_cell **)wb_vector_at(&window->fullscreen_elements, held));
 	vm_heap_visit(heap, &window->clipboard_hook);
@@ -5811,6 +5922,7 @@ window_trace(
 	vm_heap_visit(heap, &window->frame_proxy_maker);
 	vm_heap_visit(heap, &window->attribute_navigator);
 	vm_heap_visit(heap, &window->joint_hook);
+	vm_heap_visit(heap, &window->page_hook);
 	vm_heap_visit(heap, &window->event_is_trusted);
 	bind_remote_trace(heap, window);
 	vm_heap_visit(heap, &window->listeners);

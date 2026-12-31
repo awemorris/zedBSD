@@ -203,31 +203,33 @@ i915_pipeline_prepare_view(
 	}
 
 	/* Says what the compiler made of the pipeline. */
-	kern_logf("i915: vk: pipeline compiled by the executor: vs %u bytes (%u attributes, %u push registers, %u varyings), "
-		  "fs %u bytes (%u inputs, %u push registers, %u sampled images)\n",
-		  pipeline->vs_binary->code_bytes,
-		  pipeline->vs_binary->input_count,
-		  pipeline->vs_binary->push_regs,
-		  pipeline->vs_binary->varying_count,
-		  pipeline->fs_binary->code_bytes,
-		  pipeline->fs_binary->input_count,
-		  pipeline->fs_binary->push_regs,
-		  pipeline->fs_binary->sampler_count);
+	kern_logf_debug(KERN_LOG_CLASS_I915,
+			"i915: vk: pipeline compiled by the executor: vs %u bytes (%u attributes, %u push registers, %u varyings), "
+			"fs %u bytes (%u inputs, %u push registers, %u sampled images)\n",
+			pipeline->vs_binary->code_bytes,
+			pipeline->vs_binary->input_count,
+			pipeline->vs_binary->push_regs,
+			pipeline->vs_binary->varying_count,
+			pipeline->fs_binary->code_bytes,
+			pipeline->fs_binary->input_count,
+			pipeline->fs_binary->push_regs,
+			pipeline->fs_binary->sampler_count);
 
 	/* Says what it made of the geometry stage, when there is one. */
 	geometry = pipeline->gs_binary;
 	if (geometry != NULL) {
-		kern_logf("i915: vk: geometry stage compiled by the executor: gs %u bytes (%u inputs of %u vertices, %u push registers, "
-			  "%u varyings, topology %u, vertex %u x 32 bytes, URB entry %u x 64 bytes, scratch %u bytes)\n",
-			  geometry->code_bytes,
-			  geometry->input_count,
-			  geometry->vertices_in,
-			  geometry->push_regs,
-			  geometry->varying_count,
-			  geometry->output_topology,
-			  geometry->output_vertex_hwords,
-			  geometry->urb_entry_size,
-			  geometry->scratch_bytes);
+		kern_logf_debug(KERN_LOG_CLASS_I915,
+				"i915: vk: geometry stage compiled by the executor: gs %u bytes (%u inputs of %u vertices, %u push registers, "
+				"%u varyings, topology %u, vertex %u x 32 bytes, URB entry %u x 64 bytes, scratch %u bytes)\n",
+				geometry->code_bytes,
+				geometry->input_count,
+				geometry->vertices_in,
+				geometry->push_regs,
+				geometry->varying_count,
+				geometry->output_topology,
+				geometry->output_vertex_hwords,
+				geometry->urb_entry_size,
+				geometry->scratch_bytes);
 	}
 
 	/* Keeps whether the fragment kernel writes dual source, which the blend reads. */
@@ -301,13 +303,14 @@ drv_i915_gfx_compute_prepare(
 	}
 
 	/* Says what the compiler made of the pipeline. */
-	kern_logf("i915: vk: compute pipeline compiled by the executor: cs %u bytes, group %u x %u x %u in %u threads, %u push registers\n",
-		  pipeline->cs_binary->code_bytes,
-		  pipeline->cs_binary->local_size[0],
-		  pipeline->cs_binary->local_size[1],
-		  pipeline->cs_binary->local_size[2],
-		  pipeline->threads,
-		  pipeline->cs_binary->cross_thread_regs);
+	kern_logf_debug(KERN_LOG_CLASS_I915,
+			"i915: vk: compute pipeline compiled by the executor: cs %u bytes, group %u x %u x %u in %u threads, %u push registers\n",
+			pipeline->cs_binary->code_bytes,
+			pipeline->cs_binary->local_size[0],
+			pipeline->cs_binary->local_size[1],
+			pipeline->cs_binary->local_size[2],
+			pipeline->threads,
+			pipeline->cs_binary->cross_thread_regs);
 
 	/* Marks the pipeline dispatchable. */
 	pipeline->kernels_ready = 1;
@@ -924,8 +927,8 @@ i915_pipeline_stage_name(
 /*
  * Reports whether a compute kernel fits the dispatch: the kernel an
  * instruction window, its push constants what a command buffer carries, its
- * cross-thread data the push data room of a slot, and its workgroup the
- * threads one group may have.
+ * cross-thread data the push data room of a slot, its textures one binding
+ * table, and its workgroup the threads one group may have.
  */
 static int
 i915_pipeline_compute_fits(
@@ -943,6 +946,10 @@ i915_pipeline_compute_fits(
 
 	/* The cross-thread data takes no more room than one stage's push data. */
 	if (binary->cross_thread_regs * 32U > I915_GFX_PUSH_DATA_BYTES)
+		return 0;
+
+	/* The kernel's textures must fit its binding table. */
+	if (binary->sampler_count > I915_GFX_MAX_TEXTURES)
 		return 0;
 
 	/* The compiler refused larger groups; one past the device's limit is inconsistent. */

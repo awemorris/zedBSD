@@ -194,6 +194,50 @@ passkey_reply_enrolled(
 }
 
 /*
+ * Reads the answer of "enrolled": tells whether the caller has a PIN that the
+ * sign-in methods take.
+ */
+int
+passkey_reply_pin(
+	const char *line,
+	uid_t uid)
+{
+	const char *value;
+	char expected[32];
+	unsigned long methods;
+	size_t prefix;
+	size_t length;
+	int differs;
+	int found;
+	int good;
+
+	/* About the caller. */
+	(void)snprintf(expected, sizeof(expected), "ok uid=%u ", (unsigned)uid);
+	prefix = strlen(expected);
+	differs = strncmp(line, expected, prefix);
+	if (differs != 0)
+		return 0;
+
+	/* The account's PIN, set: "1", or "3" for a Secure PIN, and nothing else. */
+	found = reply_field(line, "pin=", &value, &length);
+	if (!found || length != 1U)
+		return 0;
+	if (value[0] != '1' && value[0] != '3')
+		return 0;
+
+	/* The PIN among the account's sign-in methods. */
+	found = reply_field(line, "methods=", &value, &length);
+	if (!found)
+		return 0;
+	good = reply_number(value, length, &methods);
+	if (!good || (methods & PASSKEY_METHOD_PIN) == 0UL)
+		return 0;
+
+	/* Succeeded: a PIN to sign in with. */
+	return 1;
+}
+
+/*
  * Gives the word of a "fail" line.
  */
 int

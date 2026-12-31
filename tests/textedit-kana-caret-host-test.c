@@ -55,12 +55,6 @@ te_clock(void)
 	return 1000U;
 }
 
-const char *
-kl_tr_language(void)
-{
-	return "ja";
-}
-
 unsigned
 kl_appearance_get(const struct kl_appearance *appearance)
 {
@@ -346,6 +340,9 @@ int
 main(void)
 {
 	if (te_text_open(&font, "userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf", "userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf") != 0)
+		return 2;
+	/* The language is Japanese (text.c picks its fonts by it, the words come from the catalogs). */
+	if (kl_tr_open_directory("userland/desktop/locale", "none", "ja") != 0)
 		return 2;
 	canvas.pixels = pixels;
 	canvas.stride = WIDTH;

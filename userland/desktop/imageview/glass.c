@@ -6,19 +6,18 @@
  */
 
 /*
- * The window's glass in the compositor (ws091, after the file manager's
- * glass.c): the images float on one frosted card inside the window, and
- * the chip, while it is shown, on a small card of its own; the desktop
- * shows around the card.  The compositor draws the glass, its rim and the
- * cards' shadows (kl_glass_v1 through libkeiland); the frame leaves
- * its ground clear.
+ * The window's glass in the compositor (after the file manager's glass.c):
+ * the images float on one frosted card inside the window, and the chip, while
+ * it is shown, on a small card of its own; the desktop shows around the card.
+ * The compositor draws the glass, its rim and the cards' shadows (kl_glass_v1
+ * through libkeiland); the frame leaves its ground clear.
  *
- * The window is glass when its swapchain is see-through and the compositor has
- * glass; otherwise it keeps an opaque ground.  A fullscreen window has no
- * glass (its ground is black).  The panels are worked out from each
- * frame's layout and given to libkeiland before the frame is shown, which
- * sends them only when they changed (WS131 p017: kl_window_set_glass), so
- * that they take effect with that frame.
+ * The window is glass when its swapchain is see-through and the compositor
+ * has glass; otherwise it keeps an opaque ground.  A fullscreen window has no
+ * glass (its ground is black).  The panels are worked out from each frame's
+ * layout and given to libkeiland before the frame is shown, which sends them
+ * only when they changed (kl_window_set_glass), so that they take effect with
+ * that frame.
  */
 
 #include "window.h"

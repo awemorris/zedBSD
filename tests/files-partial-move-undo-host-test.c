@@ -209,12 +209,11 @@ fm_ui_message(
 void
 fm_ui_message_typed(
 	struct fm_app *window,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
 	(void)window;
-	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	(void)kl_tr_format(message, sizeof(message), pattern, typed, (const char *)NULL);
 }
 
 void

@@ -403,7 +403,7 @@ drv_i915_xd_firmware_log(
 	const struct i915_xd_firmware *firmware)
 {
 	/* What the firmware left. */
-	kern_logf("i915: xd-takeover: lit pipes 0x%x, unread 0x%x, output %s (pipe %c, DDI %d, mode %u), framebuffer %s pages %u..%u, VT-d %s (status 0x%08x, protect 0x%08x)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd-takeover: lit pipes 0x%x, unread 0x%x, output %s (pipe %c, DDI %d, mode %u), framebuffer %s pages %u..%u, VT-d %s (status 0x%08x, protect 0x%08x)\n",
 	    firmware->lit_pipes,
 	    firmware->unread_pipes,
 	    drv_i915_xd_firmware_output_name(firmware->output),
@@ -419,7 +419,7 @@ drv_i915_xd_firmware_log(
 
 	/* The output's primary plane as the readout read it (a record already held; no register is read here). */
 	if (firmware->output_pipe < I915_XD_FW_PIPES) {
-		kern_logf("i915: xd-takeover: the firmware's plane on pipe %c: PLANE_CTL=0x%08x PLANE_STRIDE=0x%08x PLANE_SIZE=0x%08x PLANE_SURF=0x%08x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd-takeover: the firmware's plane on pipe %c: PLANE_CTL=0x%08x PLANE_STRIDE=0x%08x PLANE_SIZE=0x%08x PLANE_SURF=0x%08x\n",
 		    'A' + (int)firmware->output_pipe,
 		    firmware->pipe[firmware->output_pipe].plane_ctl,
 		    firmware->pipe[firmware->output_pipe].plane_stride,
@@ -428,7 +428,7 @@ drv_i915_xd_firmware_log(
 	}
 
 	/* The decision. */
-	kern_logf("i915: xd-takeover: %s, take over %d, walls 0x%x, stop 0x%x: %s\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd-takeover: %s, take over %d, walls 0x%x, stop 0x%x: %s\n",
 	    firmware->use ? "use" : "keep the firmware's picture",
 	    firmware->take_over,
 	    firmware->walls,
@@ -918,7 +918,7 @@ drv_i915_xd9_fw_log(
 	unsigned transcoder;
 
 	/* The raw registers, for the photograph of a failure. */
-	kern_logf("i915: xd9-firmware: PWR_WELL_CTL2=0x%08x DC_STATE_EN=0x%08x CDCLK_CTL=0x%08x DPLL_CTRL1=0x%08x DPLL_CTRL2=0x%08x PSR_CTL_EDP=0x%08x DPFC_CONTROL=0x%08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-firmware: PWR_WELL_CTL2=0x%08x DC_STATE_EN=0x%08x CDCLK_CTL=0x%08x DPLL_CTRL1=0x%08x DPLL_CTRL2=0x%08x PSR_CTL_EDP=0x%08x DPFC_CONTROL=0x%08x\n",
 	    registers->power,
 	    registers->dc_state,
 	    registers->cdclk,
@@ -933,7 +933,7 @@ drv_i915_xd9_fw_log(
 			continue;
 
 		/* The transcoder's registers. */
-		kern_logf("i915: xd9-firmware: transcoder %s DDI_FUNC_CTL=0x%08x TRANSCONF=0x%08x HTOTAL=0x%08x VTOTAL=0x%08x LINK_M1=0x%08x LINK_N1=0x%08x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-firmware: transcoder %s DDI_FUNC_CTL=0x%08x TRANSCONF=0x%08x HTOTAL=0x%08x VTOTAL=0x%08x LINK_M1=0x%08x LINK_N1=0x%08x\n",
 		    i915_xd9_fw_transcoder_name(transcoder),
 		    registers->ddi_func[transcoder],
 		    registers->transconf[transcoder],
@@ -949,7 +949,7 @@ drv_i915_xd9_fw_log(
 			continue;
 
 		/* The pipe's registers. */
-		kern_logf("i915: xd9-firmware: pipe %c PIPESRC=0x%08x PLANE_CTL=0x%08x STRIDE=0x%08x POS=0x%08x SIZE=0x%08x SURF=0x%08x OFFSET=0x%08x SURFLIVE=0x%08x PS=0x%08x/0x%08x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-firmware: pipe %c PIPESRC=0x%08x PLANE_CTL=0x%08x STRIDE=0x%08x POS=0x%08x SIZE=0x%08x SURF=0x%08x OFFSET=0x%08x SURFLIVE=0x%08x PS=0x%08x/0x%08x\n",
 		    'A' + (int)pipe,
 		    registers->pipe_src[pipe],
 		    registers->plane_ctl[pipe],
@@ -965,12 +965,12 @@ drv_i915_xd9_fw_log(
 
 	/* What the readout found: a pipe lit by the firmware, or none. */
 	if (readout->lit_pipes == 0U) {
-		kern_logf("i915: xd9-firmware: readout: no pipe lit by the firmware\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-firmware: readout: no pipe lit by the firmware\n");
 		return;
 	}
 
 	/* What the decode made of them. */
-	kern_logf("i915: xd9-firmware: readout pipe %c transcoder %s %ux%u stride %u %s surf 0x%08x refresh %u mHz (%s, pixel %u kHz) scaler %s fb=%s\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-firmware: readout pipe %c transcoder %s %ux%u stride %u %s surf 0x%08x refresh %u mHz (%s, pixel %u kHz) scaler %s fb=%s\n",
 	    'A' + (int)readout->pipe,
 	    i915_xd9_fw_transcoder_name(readout->transcoder),
 	    readout->width,
@@ -1065,19 +1065,19 @@ drv_i915_xd9_fw_check(
 	kern_memset(check, 0, sizeof(*check));
 	check->well_control = drv_i915_xd_io_read(io, I915_XD9_PWR_WELL_CTL2);
 	driver_start = (uint64_t)env->driver_first_page << I915_XD_FW_PAGE_SHIFT;
-	kern_logf("i915: xd9-firmware: PWR_WELL_CTL2=0x%08x driver GGTT from 0x%llx\n", check->well_control, (unsigned long long)driver_start);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-firmware: PWR_WELL_CTL2=0x%08x driver GGTT from 0x%llx\n", check->well_control, (unsigned long long)driver_start);
 
 	/* The eDP transcoder a laptop's firmware drives its panel with, in power well 1. */
 	if ((check->well_control & I915_XD9_PW1_STATE) != 0U) {
 		check->edp_transconf = drv_i915_xd_io_read(io, I915_XD9_TRANSCONF(I915_XD9_TRANS_EDP));
-		kern_logf("i915: xd9-firmware: TRANSCONF_EDP=0x%08x\n", check->edp_transconf);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-firmware: TRANSCONF_EDP=0x%08x\n", check->edp_transconf);
 	}
 
 	/* The VT-d unit and its walls. */
 	check->vtd.hypervisor = env->hypervisor;
 	i915_xd_fw_read_vtd(io, env, &check->vtd);
 	i915_xd_fw_vtd_walls(&check->vtd);
-	kern_logf("i915: xd9-firmware: GFXVTBAR=0x%llx enabled=%d %s readable=%d GSTS=0x%08x PMEN=0x%08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-firmware: GFXVTBAR=0x%llx enabled=%d %s readable=%d GSTS=0x%08x PMEN=0x%08x\n",
 	    (unsigned long long)check->vtd.vtd_bar,
 	    check->vtd.vtd_enabled,
 	    check->vtd.hypervisor ? "guest" : "native",
@@ -1891,7 +1891,7 @@ i915_xd9_fw_check_plane(
 	check->plane_stride[pipe] = drv_i915_xd_io_read(io, I915_XD9_PLANE_STRIDE(pipe));
 	check->plane_size[pipe] = drv_i915_xd_io_read(io, I915_XD9_PLANE_SIZE(pipe));
 	check->plane_surf[pipe] = drv_i915_xd_io_read(io, I915_XD9_PLANE_SURF(pipe));
-	kern_logf("i915: xd9-firmware: pipe %u PLANE_CTL=0x%08x STRIDE=0x%08x SIZE=0x%08x SURF=0x%08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-firmware: pipe %u PLANE_CTL=0x%08x STRIDE=0x%08x SIZE=0x%08x SURF=0x%08x\n",
 	    pipe,
 	    check->plane_ctl[pipe],
 	    check->plane_stride[pipe],

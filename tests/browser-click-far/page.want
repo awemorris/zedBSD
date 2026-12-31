@@ -1,0 +1,24 @@
+TT mousedown a
+TT mouseup a
+TT click a [] 60,60
+TT mousedown a
+TT mouseup b
+TT click wrap [] 250,50
+TT mousedown t
+TT mouseup t
+TT click t [ome words to be sele] 200,130
+TT mousedown bt
+TT mouseup bt
+TT click bt [ome words to be sele] 150,215
+TT mousedown bt
+TT mouseup b
+TT click BODY [ome words to be sele] 300,50
+TT mousedown l
+TT mouseup ls
+TT click l [abel te] 80,255
+TT mousedown cx
+TT mouseup l
+TT click BODY [abel te] 20,255
+TT mousedown a
+TT mouseup a
+TT click a [] 20,20

@@ -18,8 +18,17 @@
  * A line is written with one write and made durable before the change it
  * speaks of goes on.  Before a MODIFYING line the cache directory is made
  * durable too, so that a line never outlives the name of its cache file.
+ *
+ * The table of node numbers is
+ *
+ *   boot first
+ *   index type path
+ *
+ * with the path written like a field of the record.  A line is written with
+ * one write, so a daemon that dies leaves at most its last line unfinished.
  */
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,6 +43,9 @@
 
 /* The name of the record in the cache directory. */
 #define JOURNAL_NAME			"journal"
+
+/* The name of the table of node numbers in the cache directory. */
+#define JOURNAL_NUMBERS_NAME		"numbers"
 
 /* The characters of a cache file's name: the prefix and the six of mkstemp(). */
 #define JOURNAL_CACHE_LENGTH		(sizeof(JOURNAL_CACHE_PREFIX) - 1U + 6U)
@@ -60,7 +72,10 @@ struct journal {
 };
 
 static char *journal_join(const char *directory, const char *name);
-static int journal_load(const char *cache_directory, char **bytes, size_t *length);
+static int journal_load(const char *cache_directory, const char *name, char **bytes, size_t *length);
+static int journal_figure(const char *text, uint64_t *value);
+static int journal_numbers_parse(char *bytes, size_t length, const char *boot, uint64_t *first,
+    struct journal_number **lines, size_t *count);
 static int journal_boot_read(const char *path, char boot[JOURNAL_BOOT_LENGTH + 1U]);
 static void journal_boot_make(char boot[JOURNAL_BOOT_LENGTH + 1U]);
 static int journal_write_all(int descriptor, const void *bytes, size_t length);
@@ -139,7 +154,7 @@ journal_open(
 		return error;
 	}
 
-	error = journal_load(cache_directory, &bytes, &length);
+	error = journal_load(cache_directory, JOURNAL_NAME, &bytes, &length);
 	if (error == 0) {
 		for (whole = length; whole > 0U && bytes[whole - 1U] != '\n'; whole--)
 			;
@@ -256,7 +271,7 @@ journal_read(
 
 	*records = NULL;
 	*count = 0U;
-	error = journal_load(cache_directory, &bytes, &length);
+	error = journal_load(cache_directory, JOURNAL_NAME, &bytes, &length);
 	if (error != 0)
 		return error;
 
@@ -527,6 +542,122 @@ journal_recover(
 	return first;
 }
 
+/*
+ * Opens the table of node numbers of a cache directory.  A table of this boot
+ * that is whole is read; any other is made anew with *first.  A last line
+ * that was not finished is dropped, as its number was never answered.
+ */
+int
+journal_numbers_open(
+	const char *cache_directory,
+	const char *boot,
+	uint64_t *first,
+	struct journal_number **lines,
+	size_t *count,
+	int *descriptor)
+{
+	char header[JOURNAL_BOOT_LENGTH + 32U];
+	char *bytes;
+	char *path;
+	uint64_t begins;
+	size_t length;
+	size_t whole;
+	int table;
+	int written;
+	int error;
+
+	*lines = NULL;
+	*count = 0U;
+	*descriptor = -1;
+	path = journal_join(cache_directory, JOURNAL_NUMBERS_NAME);
+	if (path == NULL)
+		return ENOMEM;
+	table = open(path, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+	error = table < 0 ? errno : 0;
+	free(path);
+	if (error != 0)
+		return error;
+
+	begins = *first;
+	error = journal_load(cache_directory, JOURNAL_NUMBERS_NAME, &bytes, &length);
+	if (error == 0) {
+		for (whole = length; whole > 0U && bytes[whole - 1U] != '\n'; whole--)
+			;
+		error = journal_numbers_parse(bytes, whole, boot, &begins, lines, count);
+		if (error == 0 && whole < length && ftruncate(table, (off_t)whole) != 0)
+			error = errno;
+		free(bytes);
+	}
+
+	/* The table's first number is taken only when its lines are. */
+	if (error == 0)
+		*first = begins;
+
+	/* A table that cannot be used is made anew, with no line. */
+	if (error != 0) {
+		journal_numbers_free(*lines, *count);
+		*lines = NULL;
+		*count = 0U;
+		written = snprintf(header, sizeof(header), "%s %llu\n", boot, (unsigned long long)*first);
+		error = ftruncate(table, 0) != 0 ? errno : 0;
+		if (error == 0)
+			error = journal_write_all(table, header, (size_t)written);
+	}
+
+	/* A table left half made would give numbers again: it is emptied. */
+	if (error != 0) {
+		(void)ftruncate(table, 0);
+		(void)close(table);
+		return error;
+	}
+
+	/* Succeeded: the caller appends to the table and frees the lines. */
+	*descriptor = table;
+	return 0;
+}
+
+/* Appends a line to the table of node numbers. */
+int
+journal_number_append(
+	int descriptor,
+	const struct journal_number *line)
+{
+	char *text;
+	size_t used;
+	int written;
+	int error;
+
+	text = malloc(JOURNAL_LINE_MAX);
+	if (text == NULL)
+		return ENOMEM;
+
+	written = snprintf(text, JOURNAL_LINE_MAX, "%llu %u ", (unsigned long long)line->index, (unsigned)line->type);
+	used = journal_escape(text, JOURNAL_LINE_MAX, (size_t)written, line->path);
+	if (used == 0U) {
+		free(text);
+		return ENAMETOOLONG;
+	}
+	text[used++] = '\n';
+	error = journal_write_all(descriptor, text, used);
+	free(text);
+
+	/* Reports 0 once the line is in the table. */
+	return error;
+}
+
+/* Frees what journal_numbers_open gave. */
+void
+journal_numbers_free(
+	struct journal_number *lines,
+	size_t count)
+{
+	size_t i;
+
+	for (i = 0U; i < count; i++)
+		free(lines[i].path);
+	free(lines);
+}
+
 /* Makes the path of a name in a directory. */
 static char *
 journal_join(
@@ -545,10 +676,11 @@ journal_join(
 	return path;
 }
 
-/* Reads the whole record of a cache directory; one that is not there is empty. */
+/* Reads a whole file of a cache directory; one that is not there is empty. */
 static int
 journal_load(
 	const char *cache_directory,
+	const char *name,
 	char **bytes,
 	size_t *length)
 {
@@ -561,7 +693,7 @@ journal_load(
 	int descriptor;
 	int error;
 
-	path = journal_join(cache_directory, JOURNAL_NAME);
+	path = journal_join(cache_directory, name);
 	if (path == NULL)
 		return ENOMEM;
 	descriptor = open(path, O_RDONLY | O_CLOEXEC);
@@ -611,6 +743,118 @@ journal_load(
 	room[done] = '\0';
 	*bytes = room;
 	*length = done;
+	return 0;
+}
+
+/* Reads a figure written in decimal, with nothing before or after it. */
+static int
+journal_figure(
+	const char *text,
+	uint64_t *value)
+{
+	unsigned long long figure;
+	char *end;
+
+	if (isdigit((unsigned char)text[0]) == 0)
+		return EINVAL;
+	errno = 0;
+	figure = strtoull(text, &end, 10);
+	if (*end != '\0' || errno == ERANGE)
+		return EINVAL;
+
+	/* Succeeded: the figure is read. */
+	*value = (uint64_t)figure;
+	return 0;
+}
+
+/*
+ * Reads the finished lines of a table of node numbers, changing the bytes.
+ * The table must be of this boot, and every index either one seen before or
+ * the next one, so that no number is given again.  *first is changed only
+ * when the whole table is read; on an error the caller frees the lines given.
+ */
+static int
+journal_numbers_parse(
+	char *bytes,
+	size_t length,
+	const char *boot,
+	uint64_t *first,
+	struct journal_number **lines,
+	size_t *count)
+{
+	struct journal_number *grown;
+	struct journal_number line;
+	char *fields[3];
+	char *cursor;
+	char *start;
+	char *end;
+	uint64_t begins;
+	uint64_t next;
+	uint64_t type;
+	size_t room;
+	unsigned i;
+	int header;
+
+	room = 0U;
+	begins = 0U;
+	next = 1U;
+	header = 1;
+	for (start = bytes; start < bytes + length; start = end + 1) {
+		end = memchr(start, '\n', length - (size_t)(start - bytes));
+		if (end == NULL)
+			return EINVAL;
+		*end = '\0';
+		if (strlen(start) != (size_t)(end - start))
+			return EINVAL;
+
+		cursor = start;
+		if (header != 0) {
+			fields[0] = journal_field(&cursor);
+			fields[1] = journal_field(&cursor);
+			if (fields[0] == NULL || fields[1] == NULL || cursor != NULL || strcmp(fields[0], boot) != 0 ||
+			    journal_figure(fields[1], &begins) != 0 || begins == 0U)
+				return EINVAL;
+			header = 0;
+			continue;
+		}
+
+		/* The path is followed by a space, so that an empty one is a field too. */
+		for (i = 0U; i < 3U; i++) {
+			fields[i] = journal_field(&cursor);
+			if (fields[i] == NULL)
+				return EINVAL;
+		}
+		if (cursor == NULL || *cursor != '\0' || journal_unescape(fields[2]) != 0)
+			return EINVAL;
+		if (journal_figure(fields[0], &line.index) != 0 || journal_figure(fields[1], &type) != 0)
+			return EINVAL;
+		if (line.index == 0U || line.index > next || line.index > UINT64_MAX - begins)
+			return EINVAL;
+		if (type != 0U && type != S_IFREG && type != S_IFDIR)
+			return EINVAL;
+		line.type = (uint32_t)type;
+
+		if (*count == room) {
+			room = room == 0U ? 64U : room * 2U;
+			grown = realloc(*lines, room * sizeof(*grown));
+			if (grown == NULL)
+				return ENOMEM;
+			*lines = grown;
+		}
+		line.path = strdup(fields[2]);
+		if (line.path == NULL)
+			return ENOMEM;
+		(*lines)[(*count)++] = line;
+		if (line.index == next)
+			next++;
+	}
+
+	/* A file with no header is no table yet. */
+	if (header != 0)
+		return EINVAL;
+
+	/* Succeeded: numbers go on from where the table's daemon began them. */
+	*first = begins;
 	return 0;
 }
 

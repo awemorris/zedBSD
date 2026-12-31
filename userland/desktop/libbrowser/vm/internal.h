@@ -1350,6 +1350,9 @@ void vm_heap_edges_add(struct vm_heap_edges *edges, const struct vm_cell *target
 size_t vm_heap_edges_settle(struct vm_heap_edges *edges, const struct vm_cell *owner, const struct vm_cell **gained, size_t room);
 void vm_heap_edges_end(struct vm_heap_edges *edges);
 
+/* Compiles a model into a stub without checking it, for who checked it (code.c). */
+int vm_code_fill_checked(struct vm_heap *heap, struct vm_code *stub, const struct vm_code *model);
+
 /* Tells whether a cell is a shape (shape.c). */
 int vm_cell_is_shape(const struct vm_cell *cell);
 

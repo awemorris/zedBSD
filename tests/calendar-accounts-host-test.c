@@ -6,9 +6,10 @@
  */
 
 /*
- * Host test of the entry of Calendar's menu that opens the online accounts:
- * Settings is launched on their page, a launch that fails is told, and every
- * other action goes to the view.
+ * Host test of the entries of Calendar's menu for the online accounts: Add
+ * Online Account and the view's row that adds one launch Settings on their
+ * page, a launch that fails is told, Sync Now asks the daemon, and every other
+ * action goes to the view.
  */
 
 #include <errno.h>
@@ -28,6 +29,9 @@ static unsigned launch_calls;
 static char launched[256];
 static struct kl_window *launch_from;
 static int launch_error;
+
+/* How often the daemon was asked to synchronize. */
+static unsigned sync_calls;
 
 /* The last action given to the view, and the last notice. */
 static unsigned view_action;
@@ -51,6 +55,14 @@ kl_launch(
 		(void)snprintf(launched + length, sizeof(launched) - length, "%s%s", index == 0U ? "" : " ", options->argv[index]);
 	}
 	return launch_error;
+}
+
+void
+cf_sync(
+	struct cf_feed *feed)
+{
+	UNUSED_PARAMETER(feed);
+	sync_calls++;
 }
 
 uint64_t
@@ -132,9 +144,16 @@ main(void)
 	cal_action(&calendar, online->action);
 	test_check(view_notice != NULL && strcmp(view_notice, "Settings could not be opened.") == 0, "a failure is told");
 
+	/* The view's row that adds an account opens Settings too; Sync Now asks the daemon and launches nothing. */
+	launch_error = 0;
+	cal_action(&calendar, CAL_ACTION_ACCOUNTS);
+	test_check(launch_calls == 3U && strcmp(launched, "/usr/bin/settings cloud") == 0, "the view's row opens Settings");
+	cal_action(&calendar, CAL_ACTION_SYNC);
+	test_check(sync_calls == 1U && launch_calls == 3U && view_action == 0U, "Sync Now asks the daemon");
+
 	/* The other actions stay the view's. */
 	cal_action(&calendar, CAL_ACTION_TODAY);
-	test_check(view_action == CAL_ACTION_TODAY && launch_calls == 2U, "Today goes to the view");
+	test_check(view_action == CAL_ACTION_TODAY && launch_calls == 3U, "Today goes to the view");
 
 	if (test_failures != 0U) {
 		printf("calendar-accounts: FAIL (%u)\n", test_failures);

@@ -10,31 +10,145 @@ The loader looks on the disk it was started from for the volume that holds
 .I zedbsd.cfg
 (see
 .BR zedbsd.cfg (5)).
-It reads the kernel that
+That volume may hold more than one set of settings.
+The loader takes a one\-time
+.IR zedonce.cfg ,
+or else the saved settings once they are confirmed, or else
+.IR zedbsd.cfg ,
+or else, when that cannot be used,
+.IR zedbsd.bak ,
+the settings before it.
+When no file of that volume can be used, it starts the copy of the settings
+that
+.BR bootconfirm (8)
+keeps as
+.I /boot/zedbsd.cfg
+on a zedBSD partition of the disk, when exactly one partition holds a copy
+whose
+.B rootpart=PARTUUID=
+names that partition, and says so on the screen.
+The
 .B kernel=
-names, together with the rest of the file, which becomes the string of
-boot parameters of the kernel.
-Then it chooses a display mode, draws the boot logo, loads the kernel, takes
-the memory map from the firmware, leaves the firmware services, builds the
-first page tables and enters the kernel.
+line names the kernel, and the other lines become the string of boot
+parameters of the kernel.
 .PP
-Two keys held while the loader runs change the parameters:
+The loader then applies the boot keys held, sets the display mode, shows its
+first screen, draws the picture that
+.B logo=
+names, reads the kernel, takes the memory map from the firmware, leaves the
+firmware services, builds the first page tables and enters the kernel.
+.SS The first screen
+Before it reads the kernel the loader shows what it is about to start and
+waits for a key.
+Return opens the command line, and any other key the boot menu, from the
+moment the screen begins to appear.
+When no key is pressed, the system starts.
+The wait is set by the
+.B menu.wait=
+line, 1 second when there is none; with 0 there is no first screen, and only a
+key typed while the loader runs opens the menu.
+.PP
+Three keys held while the loader runs change this start only.
+Hold the key and tap Space after the machine is turned on.
 .TP
 .B Ctrl
 Removes
 .B kmsg=
 and
-.B logo=
+.BR logo= ,
+adds
+.BR panic.action=halt ,
+unless the settings have a
+.BR panic.action= ,
 and adds
 .BR kmsg=console :
-the kernel's messages are shown on the screen, and
+the kernel's messages are shown on the screen,
 .BR init (8)
-starts the services in the order of their dependencies alone.
+starts the services in the order of their dependencies alone, and the report
+of a panic stays on the screen.
 .TP
 .B Shift
 Adds
 .BR login=console :
 the login is the console's, not the graphical one.
+.TP
+.B Alt
+Starts the kernel before: the file that
+.B kernel=
+names, with
+.B .old
+added to its name.
+For
+.I /boot/vmunix
+that is the kernel
+.B "sysinst upgrade"
+replaced.
+.SS The boot menu and the command line
+The menu starts the system, or lets a person choose another kernel, a system
+image or parameters for one start, start the recovery system, start another
+operating system, open the firmware's settings, restart or turn off.
+Nothing on the disk changes unless the settings are saved.
+A menu that is not touched for 60 seconds starts the system.
+.PP
+The command line has the prompt
+.BR ok .
+.B boot
+starts with changes for that start only, as in
+.BR "boot init=/bin/sh" ;
+.B printenv
+shows the settings,
+.B setenv
+and
+.B unsetenv
+change them for this start,
+.B save
+goes on to save them and
+.B help
+lists the words.
+Escape at the prompt goes to the menu, and Escape on the menu's main screen to
+the command line.
+.PP
+The recovery start runs a system image and a kernel that a person has put on
+the boot volume, without the installed system; it opens a root shell on the
+console with no password.
+No
+.BR init (8)
+runs there, so it is left by running
+.B sync
+and switching the machine off.
+Neither the built images nor the installer put these files there.
+.SS Saving settings
+.B Save and start
+writes the changed settings to
+.I zedtry.cfg
+and starts them once.
+When that start reaches the login, the service
+.B boot_confirm
+makes them the new
+.I zedbsd.cfg
+and keeps the file of before as
+.IR zedbsd.bak .
+When it does not, the next start uses the settings of before.
+.BR bootconfirm (8)
+also lets a person keep or drop them.
+.SS When the system cannot be started
+When the settings cannot be used or the kernel cannot be loaded, the loader
+shows why, and a menu from which the kernel before, the settings before,
+another kernel or other settings, or the recovery system can be started, where
+they exist.
+It waits there and starts nothing by itself.
+.SS One\-time settings
+A file
+.I zedonce.cfg
+beside
+.I zedbsd.cfg
+is used in its place for one start, and is deleted as it is read.
+As in
+.IR zedbsd.cfg ,
+each of its lines holds one parameter, with no blank, tab, #, ;, quote or
+backslash; a file with any other line is rejected whole.
+When that start fails in the loader, the machine restarts after 60 seconds,
+with the usual settings, unless a key is pressed.
 .SS The kernel
 The machine-dependent start-up code sets up the console, the processors, the
 paging, the interrupts, the system call entry, the timer and the platform
@@ -123,8 +237,20 @@ and
 settings.
 .SH FILES
 .TP
-.I zedbsd.cfg
+.I /boot/boot0/zedbsd.cfg
 The boot configuration.
+.TP
+.I /boot/boot0/zedbsd.bak
+The configuration before it.
+.TP
+.I /boot/boot0/zedtry.cfg
+Settings saved in the boot menu and not yet confirmed.
+.TP
+.I /boot/boot0/zedonce.cfg
+Settings for one start.
+.TP
+.I /boot/zedbsd.cfg
+The copy of the settings on the root partition.
 .TP
 .I /sbin/init
 The first program.
@@ -133,8 +259,10 @@ The first program.
 The services that run.
 .SH SEE ALSO
 .BR zedbsd.cfg (5),
+.BR bootconfirm (8),
 .BR service (7),
 .BR hier (7),
 .BR keiland (7),
 .BR init (8),
+.BR sysinst (8),
 .BR login (1)

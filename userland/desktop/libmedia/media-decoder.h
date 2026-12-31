@@ -10,7 +10,7 @@
  * and sound.  A decoder is opened by the first of libmedia's decoding back
  * ends that takes the track's codec (the table in decoder.c: Vulkan Video,
  * which takes H.264 and H.265, then the software H.264 decoder, then
- * AAC-LC).  A picture is the back end's own, scaled into the caller's
+ * AAC-LC, MP3 and PCM).  A picture is the back end's own, scaled into the caller's
  * pixels through a scaler kept between calls.
  *
  * The library's internal API, for the desktop's programs; not a part of
@@ -76,7 +76,8 @@ struct media_scaler;
  * slot), as an NV12 image of image_width by image_height created with
  * VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT and VK_IMAGE_CREATE_EXTENDED_USAGE_BIT
  * and sampled usage, into memory of memory_bytes and memory_type.  The
- * picture is the window x, y, width, height of it; colour is MEDIA_COLOUR_*
+ * picture is the window x, y, width, height of it, shown turned by turn
+ * quarter turns clockwise (media_frame_corners); colour is MEDIA_COLOUR_*
  * of picture.h and full_range its range.  The samples hold the decoder's
  * values as they are.  The image keeps the picture until the frame is freed;
  * the program frees it only after its GPU work that samples it is done.
@@ -95,6 +96,7 @@ struct media_gpu_picture {
 	uint32_t height;
 	unsigned colour;
 	int full_range;
+	unsigned turn;	/* quarter turns clockwise from the samples to the picture shown (0 to 3); x, y, width and height are the samples' */
 };
 
 /*
@@ -195,7 +197,11 @@ void media_decoder_flush(struct media_decoder *decoder);
 int media_decoder_deblock(struct media_decoder *decoder, unsigned mode);
 void media_decoder_close(struct media_decoder *decoder);
 
-/* A picture taken from a decoder, and the scaler that draws it; media_frame_retain adds a reference (any thread), media_frame_free lets one go. */
+/*
+ * A picture taken from a decoder, and the scaler that draws it; media_frame_retain adds a reference (any thread), media_frame_free lets one go.
+ * A picture whose track turns it is told of and drawn as it is shown: media_frame_size and media_frame_aspect give the shown
+ * sides (exchanged by a quarter turn or three), and media_frame_scale's width and height are the shown ones.
+ */
 struct media_frame *media_frame_retain(struct media_frame *frame);
 void media_frame_free(struct media_frame **frame);
 void media_frame_aspect(const struct media_frame *frame, int *num, int *den);
@@ -209,8 +215,9 @@ int media_frame_gpu(const struct media_frame *frame, struct media_gpu_picture *g
 /*
  * The planes of a picture in the CPU's memory: luma is height rows of width
  * bytes, chroma (height + 1) / 2 rows of (width + 1) / 2 pairs (Cb, then Cr),
- * both pitch bytes apart.  colour is MEDIA_COLOUR_*.  The pointers live as
- * long as the caller's reference to the picture.
+ * both pitch bytes apart.  colour is MEDIA_COLOUR_*.  The planes are as the
+ * stream stores them, shown turned by turn quarter turns clockwise.  The
+ * pointers live as long as the caller's reference to the picture.
  */
 struct media_frame_planes {
 	const uint8_t *luma;
@@ -220,10 +227,26 @@ struct media_frame_planes {
 	uint32_t height;
 	unsigned colour;
 	int full_range;
+	unsigned turn;	/* quarter turns clockwise from the samples to the picture shown (0 to 3); width and height are the samples' */
 };
 
 /* Describes the planes of a picture in the CPU's memory: 0, or ENOTSUP when it has none. */
 int media_frame_planes(const struct media_frame *frame, struct media_frame_planes *planes);
+
+/*
+ * Gives the places in a GPU picture's image (0 to 1 on each axis) that the
+ * corners of the picture shown are read at, clockwise from its top left: a
+ * program that draws the picture as a quad gives each corner its place, which
+ * turns the picture as its track says.
+ */
+void media_frame_corners(const struct media_gpu_picture *gpu, float places[4][2]);
+
+/*
+ * Copies width by height pixels, packed, into pixels turned by turn quarter
+ * turns clockwise; stride is in bytes, and the result is height by width for
+ * a turn of 1 or 3.  Only for pictures the CPU made in RGB itself.
+ */
+void media_frame_turn_pixels(const uint32_t *source, int width, int height, unsigned turn, uint32_t *pixels, size_t stride);
 
 /* Describes scanout image capability fd and Y/UV plane layout of a GPU picture, or ENOTSUP. */
 int media_frame_gpu_scanout(const struct media_frame *frame, struct media_gpu_scanout *scanout);

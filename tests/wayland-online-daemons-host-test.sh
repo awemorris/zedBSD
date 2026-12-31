@@ -20,12 +20,17 @@ export TMPDIR="$OUT"
 cd "$ROOT"
 
 WAYLAND=userland/desktop/wayland
-CFLAGS="-std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-recover=all -fsanitize=address,undefined -I. -I$WAYLAND -Iapps/keiland/include"
+# The default table's programs are looked for in OUTDIR, where the test puts them.
+CFLAGS="-std=c11 -D_GNU_SOURCE -DKEILAND_LIBEXECDIR=\"$OUT\" -O1 -g -Wall -Wextra -Werror -fno-sanitize-recover=all -fsanitize=address,undefined -I. -I$WAYLAND -Iapps/keiland/include"
 failures=0
 
-$CC $CFLAGS -Wl,--wrap=kill \
+# spawn.c as it is, its functions renamed so that the test's stand-ins can start the daemons.
+$CC $CFLAGS -Dkwl_spawn=spawn_real -Dkwl_spawn_lent=spawn_real_lent -Dkwl_spawn_connected=spawn_real_connected \
+	-c "$WAYLAND/spawn.c" -o "$OUT/spawn.o"
+
+$CC $CFLAGS -Wl,--wrap=kill,--wrap=socketpair \
 	tests/wayland-online-daemons-host-test.c \
-	"$WAYLAND/online-daemons.c" \
+	"$WAYLAND/online-daemons.c" "$OUT/spawn.o" \
 	-o "$OUT/online-daemons-test"
 
 if ! timeout 60 "$OUT/online-daemons-test" "$OUT" > "$OUT/run.log" 2>&1; then

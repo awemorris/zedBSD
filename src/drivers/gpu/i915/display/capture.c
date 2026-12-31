@@ -347,7 +347,7 @@ drv_i915_capture_fini(
 	/* Gives the run back and forgets the area. */
 	(void)kern_pmem_free(&i915_capture_area.run);
 	kern_memset(&i915_capture_area, 0, sizeof(i915_capture_area));
-	kern_logf("i915: capture: area freed\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: capture: area freed\n");
 }
 
 /*
@@ -599,7 +599,7 @@ i915_capture_allocate(void)
 	capture->allocated = 1;
 
 	/* The line the host reads the area's address from. */
-	kern_logf("i915: capture: base=0x%llx bytes=%llu slots=%u slot_bytes=%llu pixel_offset=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: capture: base=0x%llx bytes=%llu slots=%u slot_bytes=%llu pixel_offset=%u\n",
 	    (unsigned long long)capture->run.paddr,
 	    (unsigned long long)I915_CAPTURE_AREA_BYTES,
 	    I915_CAPTURE_SLOTS,
@@ -773,7 +773,7 @@ i915_capture_claim(
 
 	mutex_unlock(&rd->mutex);
 
-	kern_logf("i915: capture: lease %llu claimed\n", (unsigned long long)request->lease);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: capture: lease %llu claimed\n", (unsigned long long)request->lease);
 
 	/* Succeeded: the session holds the display. */
 	return 0;
@@ -915,7 +915,7 @@ i915_capture_present(
 	mutex_unlock(&rd->mutex);
 
 	/* One line for every captured frame. */
-	kern_logf("i915: capture: frame=%llu slot=%u %ux%u format=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: capture: frame=%llu slot=%u %ux%u format=%u\n",
 	    (unsigned long long)frame.sequence,
 	    slot,
 	    frame.width,
@@ -1059,7 +1059,7 @@ i915_capture_map(
 
 	mutex_unlock(&device->mutex);
 
-	kern_logf("i915: capture: area mapped for the GPU at 0x%llx (%u pages, uncached)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: capture: area mapped for the GPU at 0x%llx (%u pages, uncached)\n",
 	    (unsigned long long)va,
 	    pages);
 
@@ -1120,7 +1120,7 @@ i915_capture_end_lease(
 	/* The display shows no frame of a lease any more. */
 	rd->active = 0;
 
-	kern_logf("i915: capture: lease %llu released after %llu frame(s) (%llu captured in all)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: capture: lease %llu released after %llu frame(s) (%llu captured in all)\n",
 	    (unsigned long long)rd->lease,
 	    (unsigned long long)rd->sequence,
 	    (unsigned long long)i915_capture_area.write_count);

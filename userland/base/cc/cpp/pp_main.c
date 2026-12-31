@@ -20,6 +20,7 @@
 
 #include "lib/zc.h"
 #include "lib/zc_args.h"
+#include "lib/zc_elf.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
 
@@ -90,6 +91,8 @@ enum option_kind {
 	OPTION_TRADITIONAL,
 	OPTION_VERBOSE,
 	OPTION_IDENTITY,
+	OPTION_WIDTH_64,
+	OPTION_WIDTH_32,
 	OPTION_IGNORED
 };
 
@@ -168,6 +171,8 @@ struct command_line {
 	int strict_ansi;		/* the last of -std= and -ansi named ISO C (an ISO name of -std=, or -ansi); 0 without either and after a GNU name */
 	int trigraphs;			/* 1 after -trigraphs or -ftrigraphs, 0 after -fno-trigraphs, the last of them, -std= and -ansi counting; -1 when none was given after the last -std= or -ansi */
 	const struct zc_target *target;
+	const char *width_word;		/* the last of -m64 and -m32, or NULL */
+	unsigned width_class;		/* the ELF class it stands for */
 	enum pp_standard standard;
 	enum input_language language;
 	int no_standard_includes;
@@ -242,6 +247,10 @@ static const struct option_entry option_table[] = {
 	{ "-traditional-cpp", 0, OPTION_TRADITIONAL },
 	{ "-v", 0, OPTION_VERBOSE },
 	{ "--version", 0, OPTION_IDENTITY },
+	{ "-m64", 0, OPTION_WIDTH_64 },
+	{ "-m32", 0, OPTION_WIDTH_32 },
+	{ "-pipe", 0, OPTION_IGNORED },
+	{ "-s", 0, OPTION_IGNORED },
 	{ "-E", 0, OPTION_IGNORED }
 };
 
@@ -527,6 +536,12 @@ parse_arguments(
 		failed = 1;
 	}
 
+	/* The width of another target would need that target's macros, so only the target's own is taken. */
+	if (failed == 0 && command.width_word != NULL && command.width_class != command.target->elf_class) {
+		zc_error(diag, NULL, "%s is not the width of the target %s (use --target)", command.width_word, command.target->name);
+		failed = 1;
+	}
+
 	/* Initializes the options for the target, then adds what was collected. */
 	apply_command_line(&command, options);
 
@@ -709,6 +724,16 @@ read_option(
 			zc_error(diag, NULL, "unknown target '%s'", argument);
 			return -1;
 		}
+		break;
+
+	case OPTION_WIDTH_64:
+		command->width_word = word;
+		command->width_class = ZC_ELFCLASS64;
+		break;
+
+	case OPTION_WIDTH_32:
+		command->width_word = word;
+		command->width_class = ZC_ELFCLASS32;
 		break;
 
 	case OPTION_STANDARD:

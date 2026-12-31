@@ -5,7 +5,10 @@
 # one change event at the document; (display-mode: fullscreen) holds while
 # the window is fullscreen, in frames too, with one change; SVG and MathML
 # elements fill the screen as HTML ones do; and the root of the document does
-# not scroll while an element below it is fullscreen.
+# not scroll while an element below it is fullscreen.  A second page reads its
+# sizes and styles from its resize, change and fullscreenchange listeners: they
+# are those of the window as it is then, also when the document is the same as
+# when it was laid out last.
 # Last line: browser-fullscreen-rest-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-fullscreen-rest-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -112,10 +115,58 @@ STATE q el=H w=1600 fs=true css=true browser=false mq=1 ev=H root=visible
 STATE r el=null w=800 fs=false css=false browser=true mq=1 ev=H root=visible
 EXPECTED
 
+cat > "$work/sizes.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><title>Sizes in the listeners</title>
+<style>
+body { margin: 0; height: 3000px; }
+#P { width: 50%; height: 10px; }
+#V { width: 10vw; height: 5px; }
+@media (max-width: 1000px) { #M { color: rgb(1, 2, 3); } }
+@media (display-mode: fullscreen) { #M { border-top-color: rgb(7, 8, 9); } }
+</style>
+<body><div id="A">a</div><div id="P"></div><div id="M">m</div><div id="V"></div>
+<script>
+function get(id) { return document.getElementById(id); }
+function state(name) {
+	var style = getComputedStyle(get('M'));
+	console.log('SIZES ' + name + ' w=' + innerWidth + ' half=' + get('P').offsetWidth + ' tenth=' + get('V').offsetWidth +
+	    ' narrow=' + (style.color === 'rgb(1, 2, 3)') + ' fs=' + (style.borderTopColor === 'rgb(7, 8, 9)'));
+}
+addEventListener('resize', function () { state('resize'); });
+matchMedia('(display-mode: fullscreen)').addEventListener('change', function () { state('change'); });
+document.addEventListener('fullscreenchange', function () { state('fullscreenchange'); });
+document.addEventListener('keydown', function (e) {
+	state(e.key);
+	if (e.key === 'a')
+		get('A').requestFullscreen();
+	if (e.key === 'b')
+		get('A').remove();
+});
+</script>
+HTML
+
+cat > "$work/sizes-expected.txt" <<'EXPECTED'
+SIZES a w=800 half=400 tenth=80 narrow=true fs=false
+SIZES resize w=1600 half=800 tenth=160 narrow=false fs=true
+SIZES change w=1600 half=800 tenth=160 narrow=false fs=true
+SIZES fullscreenchange w=1600 half=800 tenth=160 narrow=false fs=true
+SIZES b w=1600 half=800 tenth=160 narrow=false fs=true
+SIZES fullscreenchange w=1600 half=800 tenth=160 narrow=false fs=true
+SIZES resize w=800 half=400 tenth=80 narrow=true fs=false
+SIZES change w=800 half=400 tenth=80 narrow=true fs=false
+SIZES c w=800 half=400 tenth=80 narrow=true fs=false
+EXPECTED
+
 timeout 120 "$browser" --run --width=800 --height=600 --screen=1600x900 \
     --key=a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s "$work/test.html" > "$work/test.out" 2>&1
 grep '^STATE ' "$work/test.out" > "$work/state.txt"
-if diff "$work/expected.txt" "$work/state.txt"; then
+timeout 60 "$browser" --run --width=800 --height=600 --screen=1600x900 \
+    --key=a,b,c "$work/sizes.html" > "$work/sizes.out" 2>&1
+grep '^SIZES ' "$work/sizes.out" > "$work/sizes.txt"
+failed=0
+diff "$work/expected.txt" "$work/state.txt" || failed=1
+diff "$work/sizes-expected.txt" "$work/sizes.txt" || failed=1
+if [ "$failed" = 0 ]; then
 	echo "$name: PASS"
 	exit 0
 fi

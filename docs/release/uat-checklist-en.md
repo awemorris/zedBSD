@@ -85,7 +85,7 @@ You do not need to write "this is missing." But if you really want one of them, 
 
 | # | What to check | Result | Notes |
 | --- | --- | --- | --- |
-| 1-1 | After you turn the power on, the desktop or the login screen appears after the logo | | |
+| 1-1 | After you turn the power on, the desktop or the login screen appears | | |
 | 1-2 | How long did it take to start? (A rough guess is fine. Write "about ___ seconds" in the notes.) | | |
 | 1-3 | You can log in by typing your password on the login screen | | |
 | 1-4 | If you type a wrong password on purpose, a clear message appears | | |

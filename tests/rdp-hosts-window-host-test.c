@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+/* The password typed, and the evdev codes of the keys pressed. */
 #define SECRET		"hunter2"
 #define KEY_1		2U
 #define KEY_2		3U
@@ -31,8 +32,6 @@
 #define KEY_T		20U
 #define KEY_U		22U
 #define KEY_TAB		15U
-
-unsigned kl_appearance_get(const struct kl_appearance *appearance);
 
 /* What the stand-ins saw. */
 static struct {
@@ -50,14 +49,45 @@ static struct {
 	struct rdp_host_entry session;
 } seen;
 
+/* The one window's storage: the code under test only passes its address. */
 static char window_storage;
+
+/* The program the window belongs to, and the script's scratch directory. */
 static struct rdp_app app;
 static char base[512];
+
+/* The checks that failed so far. */
 static int failures;
+
+/* The stand-in clock, in microseconds. */
 static uint64_t now = 1000000U;
 
+static void check(int ok, const char *what);
+static void settle(void);
+static void send(unsigned kind, uint32_t code, int pressed, int repeated, unsigned modifiers);
+static void press(uint32_t key, unsigned modifiers);
+static void tab(int count);
+static void type_secret(void);
+static int holds_secret(const void *data, size_t size);
+static void folder_new(void);
+static size_t file_read(char *out, size_t size);
+static void entry_set(struct rdp_host_entry *entry, const char *name, const char *host);
+static void save_list(const char *first, const char *second);
+static void reopen(void);
+static void test_open(void);
+static void test_connect(void);
+static void test_save(void);
+static void test_delete(void);
+static void test_new_and_close(void);
+static void test_locked(void);
+
+/*
+ * Stands in for the window: keeps its options and title.
+ */
 struct kl_window *
-kl_app_window_create(struct kl_app *kl, const struct kl_window_options *options)
+kl_app_window_create(
+	struct kl_app *kl,
+	const struct kl_window_options *options)
 {
 	(void)kl;
 	seen.created++;
@@ -66,29 +96,47 @@ kl_app_window_create(struct kl_app *kl, const struct kl_window_options *options)
 	return (struct kl_window *)&window_storage;
 }
 
+/*
+ * Stands in for closing the window, and counts it.
+ */
 void
-kl_window_close(struct kl_window *window)
+kl_window_close(
+	struct kl_window *window)
 {
 	(void)window;
 	seen.closed++;
 }
 
+/*
+ * Stands in for following the scale.
+ */
 int
-kl_window_follow_scale(struct kl_window *window)
+kl_window_follow_scale(
+	struct kl_window *window)
 {
 	(void)window;
 	return 0;
 }
 
+/*
+ * Gives the scale the case set.
+ */
 unsigned
-kl_window_scale(const struct kl_window *window)
+kl_window_scale(
+	const struct kl_window *window)
 {
 	(void)window;
 	return seen.scale;
 }
 
+/*
+ * Stands in for the pacing.
+ */
 int
-kl_window_set_pacing(struct kl_window *window, unsigned flags, unsigned max_fps)
+kl_window_set_pacing(
+	struct kl_window *window,
+	unsigned flags,
+	unsigned max_fps)
 {
 	(void)window;
 	(void)flags;
@@ -96,16 +144,27 @@ kl_window_set_pacing(struct kl_window *window, unsigned flags, unsigned max_fps)
 	return 0;
 }
 
+/*
+ * A frame is never waited for.
+ */
 int
-kl_window_frame_wait(const struct kl_window *window, uint64_t now_us)
+kl_window_frame_wait(
+	const struct kl_window *window,
+	uint64_t now_us)
 {
 	(void)window;
 	(void)now_us;
 	return 0;
 }
 
+/*
+ * Gives the window's size at the case's scale.
+ */
 int
-kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height)
+kl_window_present_resize(
+	struct kl_window *window,
+	uint32_t *width,
+	uint32_t *height)
 {
 	(void)window;
 	*width = HOSTS_WINDOW_WIDTH;
@@ -114,18 +173,30 @@ kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *he
 		*width = HOSTS_WINDOW_WIDTH * seen.scale / KL_SCALE_BASE;
 		*height = HOSTS_WINDOW_HEIGHT * seen.scale / KL_SCALE_BASE;
 	}
+
+	/* The size is the case's. */
 	return 0;
 }
 
+/*
+ * Gives whether the case's window is see-through.
+ */
 int
-kl_window_see_through(const struct kl_window *window)
+kl_window_see_through(
+	const struct kl_window *window)
 {
 	(void)window;
 	return seen.see_through;
 }
 
+/*
+ * Keeps the panels of glass for the checks.
+ */
 int
-kl_window_set_glass(struct kl_window *window, const struct kl_glass_panel *panels, size_t count)
+kl_window_set_glass(
+	struct kl_window *window,
+	const struct kl_glass_panel *panels,
+	size_t count)
 {
 	(void)window;
 	seen.panels = count;
@@ -134,8 +205,16 @@ kl_window_set_glass(struct kl_window *window, const struct kl_glass_panel *panel
 	return 0;
 }
 
+/*
+ * Counts the frames shown.
+ */
 int
-kl_window_present_parts(struct kl_window *window, const uint32_t *pixels, size_t stride, const struct kl_rect *parts, unsigned count)
+kl_window_present_parts(
+	struct kl_window *window,
+	const uint32_t *pixels,
+	size_t stride,
+	const struct kl_rect *parts,
+	unsigned count)
 {
 	(void)window;
 	(void)pixels;
@@ -146,78 +225,160 @@ kl_window_present_parts(struct kl_window *window, const uint32_t *pixels, size_t
 	return 0;
 }
 
+/*
+ * Gives the widgets a key.
+ */
 int
-kl_ui_window_input(struct kl_ui *ui, const struct kl_window_event *event)
+kl_ui_window_input(
+	struct kl_ui *ui,
+	const struct kl_window_event *event)
 {
 	if (event->kind == KL_WINDOW_KEY) {
 		(void)kl_ui_key(ui, event->code, event->pressed, event->modifiers);
 		return 1;
 	}
+
+	/* The key went to the widgets. */
 	return 0;
 }
 
+/*
+ * The text input is not followed.
+ */
 void
-kl_ui_window_text(struct kl_ui *ui, struct kl_window *window)
+kl_ui_window_text(
+	struct kl_ui *ui,
+	struct kl_window *window)
 {
 	(void)ui;
 	(void)window;
 }
 
+/*
+ * A clock that moves on at each look.
+ */
 uint64_t
-kl_clock_us(void)
+kl_clock_us(
+	void)
 {
 	now += 20000U;
 	return now;
 }
 
+/*
+ * Stands in for a connection window: keeps its target, or fails as the case asks.
+ */
 int
-rdp_session_window_open(struct rdp_app *program, const struct rdp_host_entry *target)
+rdp_session_window_open(
+	struct rdp_app *program,
+	const struct rdp_host_entry *target)
 {
 	(void)program;
 	if (seen.session_error != 0)
 		return seen.session_error;
+
+	/* Keeps the target for the checks. */
 	seen.sessions++;
 	seen.session = *target;
 	return 0;
 }
 
+/*
+ * The light appearance.
+ */
 unsigned
-kl_appearance_get(const struct kl_appearance *appearance)
+kl_appearance_get(
+	const struct kl_appearance *appearance)
 {
 	(void)appearance;
 	return KL_APPEARANCE_LIGHT;
 }
 
+/*
+ * Runs every case with the font the script names.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	static struct kl_text text;
+
+	/* The output directory and the two fonts come from the script. */
+	if (argc != 4) {
+		fprintf(stderr, "usage: rdp-hosts-window-host-test OUTDIR FONT FALLBACK\n");
+		return 2;
+	}
+
+	/* The window's text, opened on the fonts. */
+	(void)snprintf(base, sizeof(base), "%s", argv[1]);
+	assert(kl_text_open(&text, argv[2], argv[3]) == 0);
+	app.text = text;
+
+	/* Each case starts on its own folder. */
+	test_open();
+	test_connect();
+	test_save();
+	test_delete();
+	test_new_and_close();
+	test_locked();
+
+	/* The text goes, and the result is told. */
+	kl_text_close(&app.text);
+	if (failures != 0) {
+		printf("rdp-hosts-window: FAIL (%d)\n", failures);
+		return 1;
+	}
+
+	/* Succeeded: every check held. */
+	printf("rdp-hosts-window: PASS\n");
+	return 0;
+}
+
 /* Records a check that did not hold. */
 static void
-check(int ok, const char *what)
+check(
+	int ok,
+	const char *what)
 {
 	if (ok)
 		return;
+
+	/* Counts and names it. */
 	printf("FAIL: %s\n", what);
 	failures++;
 }
 
 /* Draws the frames that are due. */
 static void
-settle(void)
+settle(
+	void)
 {
 	int round;
 
+	/* A few passes draw what is due. */
 	for (round = 0; round < 4; round++)
 		rdp_hosts_window_draw(&app);
 }
 
 /* Gives the window one input, then draws. */
 static void
-send(unsigned kind, uint32_t code, int pressed, int repeated, unsigned modifiers)
+send(
+	unsigned kind,
+	uint32_t code,
+	int pressed,
+	int repeated,
+	unsigned modifiers)
 {
 	struct kl_window_event event;
 	struct rdp_hosts_window *w;
 
+	/* The window, when one is open. */
 	w = rdp_hosts_window_of(&app, (struct kl_window *)&window_storage);
 	if (w == NULL)
 		return;
+
+	/* The event with what was given. */
 	memset(&event, 0, sizeof(event));
 	event.kind = kind;
 	event.code = code;
@@ -230,7 +391,9 @@ send(unsigned kind, uint32_t code, int pressed, int repeated, unsigned modifiers
 
 /* Presses and releases a key. */
 static void
-press(uint32_t key, unsigned modifiers)
+press(
+	uint32_t key,
+	unsigned modifiers)
 {
 	send(KL_WINDOW_KEY, key, 1, 0, modifiers);
 	send(KL_WINDOW_KEY, key, 0, 0, modifiers);
@@ -238,43 +401,55 @@ press(uint32_t key, unsigned modifiers)
 
 /* Presses Tab count times. */
 static void
-tab(int count)
+tab(
+	int count)
 {
 	int index;
 
+	/* One press each. */
 	for (index = 0; index < count; index++)
 		press(KEY_TAB, 0U);
 }
 
 /* Types "hunter2". */
 static void
-type_secret(void)
+type_secret(
+	void)
 {
 	static const uint32_t keys[] = { KEY_H, KEY_U, 49U, KEY_T, KEY_E, KEY_R, KEY_2 };
 	size_t index;
 
+	/* The password's letters and digit. */
 	for (index = 0; index < sizeof(keys) / sizeof(keys[0]); index++)
 		press(keys[index], 0U);
 }
 
 /* Tells whether bytes hold the password. */
 static int
-holds_secret(const void *data, size_t size)
+holds_secret(
+	const void *data,
+	size_t size)
 {
 	const char *bytes;
 	size_t index;
+	int differs;
 
+	/* Looks for the password at every offset. */
 	bytes = (const char *)data;
 	for (index = 0; index + sizeof(SECRET) - 1U <= size; index++) {
-		if (memcmp(bytes + index, SECRET, sizeof(SECRET) - 1U) == 0)
+		differs = memcmp(bytes + index, SECRET, sizeof(SECRET) - 1U);
+		if (differs == 0)
 			return 1;
 	}
+
+	/* Succeeded: the file is read. */
 	return 0;
 }
 
 /* A new folder for the program's files. */
 static void
-folder_new(void)
+folder_new(
+	void)
 {
 	(void)snprintf(app.folder, sizeof(app.folder), "%s/config.XXXXXX", base);
 	assert(mkdtemp(app.folder) != NULL);
@@ -282,18 +457,23 @@ folder_new(void)
 
 /* Reads the connections' file. */
 static size_t
-file_read(char *out, size_t size)
+file_read(
+	char *out,
+	size_t size)
 {
 	char path[1200];
 	FILE *file;
 	size_t length;
 
+	/* The path in the case's folder. */
 	(void)snprintf(path, sizeof(path), "%s/rdp-hosts", app.folder);
 	file = fopen(path, "r");
 	if (file == NULL) {
 		out[0] = '\0';
 		return 0;
 	}
+
+	/* The whole file, ended by a NUL. */
 	length = fread(out, 1, size - 1U, file);
 	out[length] = '\0';
 	(void)fclose(file);
@@ -302,7 +482,10 @@ file_read(char *out, size_t size)
 
 /* Fills one entry. */
 static void
-entry_set(struct rdp_host_entry *entry, const char *name, const char *host)
+entry_set(
+	struct rdp_host_entry *entry,
+	const char *name,
+	const char *host)
 {
 	memset(entry, 0, sizeof(*entry));
 	(void)snprintf(entry->name, sizeof(entry->name), "%s", name);
@@ -312,10 +495,13 @@ entry_set(struct rdp_host_entry *entry, const char *name, const char *host)
 
 /* Writes a list of one or two connections. */
 static void
-save_list(const char *first, const char *second)
+save_list(
+	const char *first,
+	const char *second)
 {
 	static struct rdp_host_list list;
 
+	/* One or two entries. */
 	memset(&list, 0, sizeof(list));
 	entry_set(&list.entries[0], first, "one.example");
 	list.count = 1U;
@@ -323,12 +509,15 @@ save_list(const char *first, const char *second)
 		entry_set(&list.entries[1], second, "two.example");
 		list.count = 2U;
 	}
+
+	/* The list is written as the program writes it. */
 	assert(rdp_store_hosts_save(app.folder, &list) == 0);
 }
 
 /* Closes the window and opens it on the folder as it now is. */
 static void
-reopen(void)
+reopen(
+	void)
 {
 	rdp_hosts_window_close(&app);
 	assert(rdp_hosts_window_open(&app) == 0);
@@ -337,7 +526,8 @@ reopen(void)
 
 /* The window's look and one-at-a-time. */
 static void
-test_open(void)
+test_open(
+	void)
 {
 	folder_new();
 	memset(&seen, 0, sizeof(seen));
@@ -367,7 +557,8 @@ test_open(void)
 
 /* Connecting passes the password once and keeps the window. */
 static void
-test_connect(void)
+test_connect(
+	void)
 {
 	folder_new();
 	memset(&seen, 0, sizeof(seen));
@@ -413,12 +604,15 @@ test_connect(void)
 
 /* Saving writes only the connection shown into the file as it is now. */
 static void
-test_save(void)
+test_save(
+	void)
 {
 	static struct rdp_host_list file;
 	static char bytes[65536];
 	int index;
+	char name[16];
 
+	/* A fresh folder and nothing seen yet. */
 	folder_new();
 	memset(&seen, 0, sizeof(seen));
 	reopen();
@@ -458,11 +652,11 @@ test_save(void)
 	/* A file with no room left. */
 	memset(&file, 0, sizeof(file));
 	for (index = 0; index < (int)RDP_HOSTS_MAX; index++) {
-		char name[16];
-
 		(void)snprintf(name, sizeof(name), "h%d", index);
 		entry_set(&file.entries[index], name, name);
 	}
+
+	/* As many entries as the file holds. */
 	file.count = RDP_HOSTS_MAX;
 	assert(rdp_store_hosts_save(app.folder, &file) == 0);
 	reopen();
@@ -477,10 +671,12 @@ test_save(void)
 
 /* Deleting takes the connection shown out of the file as it is now. */
 static void
-test_delete(void)
+test_delete(
+	void)
 {
 	static struct rdp_host_list file;
 
+	/* A fresh folder and two connections. */
 	folder_new();
 	memset(&seen, 0, sizeof(seen));
 	save_list("first", "second");
@@ -501,10 +697,12 @@ test_delete(void)
 
 /* Ctrl+N, the question's keys, and closing. */
 static void
-test_new_and_close(void)
+test_new_and_close(
+	void)
 {
 	static struct rdp_host_list file;
 
+	/* A fresh folder and two connections. */
 	folder_new();
 	memset(&seen, 0, sizeof(seen));
 	save_list("first", "second");
@@ -547,7 +745,8 @@ test_new_and_close(void)
 
 /* A file that cannot be read or holds too many is never written. */
 static void
-test_locked(void)
+test_locked(
+	void)
 {
 	static char before[65536];
 	static char after[65536];
@@ -556,6 +755,7 @@ test_locked(void)
 	FILE *out;
 	int index;
 
+	/* A directory in the file's place cannot be read. */
 	folder_new();
 	memset(&seen, 0, sizeof(seen));
 	(void)snprintf(path, sizeof(path), "%s/rdp-hosts", app.folder);
@@ -567,12 +767,15 @@ test_locked(void)
 	press(KL_KEY_ENTER, 0U);
 	check(seen.sessions == 1U, "connecting still works");
 
+	/* A file of more connections than the window holds. */
 	folder_new();
 	(void)snprintf(path, sizeof(path), "%s/rdp-hosts", app.folder);
 	out = fopen(path, "w");
 	assert(out != NULL);
 	for (index = 0; index <= (int)RDP_HOSTS_MAX; index++)
 		(void)fprintf(out, "Host h%d\n    HostName h%d.example\n", index, index);
+
+	/* The file is closed before the window reads it. */
 	(void)fclose(out);
 	reopen();
 	check(app.hosts->view.locked == 1 && strncmp(app.hosts->view.message, "The list has more connections", 29) == 0, "too many lock");
@@ -592,39 +795,12 @@ test_locked(void)
 	assert(out != NULL);
 	for (index = 0; index <= (int)RDP_HOSTS_MAX; index++)
 		(void)fprintf(out, "Host h%d\n    HostName h%d.example\n", index, index);
+
+	/* The file is closed before the delete reads it. */
 	(void)fclose(out);
 	hosts_act(app.hosts, HOSTS_ACTION_DELETE);
 	check(app.hosts->view.locked == 1, "found too many at writing");
 	assert(rdp_store_hosts_load(app.folder, &file) == 0);
 	check(file.dropped != 0U, "and left alone");
 	rdp_hosts_window_close(&app);
-}
-
-int
-main(int argc, char **argv)
-{
-	static struct kl_text text;
-
-	if (argc != 4) {
-		fprintf(stderr, "usage: rdp-hosts-window-host-test OUTDIR FONT FALLBACK\n");
-		return 2;
-	}
-	(void)snprintf(base, sizeof(base), "%s", argv[1]);
-	assert(kl_text_open(&text, argv[2], argv[3]) == 0);
-	app.text = text;
-
-	test_open();
-	test_connect();
-	test_save();
-	test_delete();
-	test_new_and_close();
-	test_locked();
-
-	kl_text_close(&app.text);
-	if (failures != 0) {
-		printf("rdp-hosts-window: FAIL (%d)\n", failures);
-		return 1;
-	}
-	printf("rdp-hosts-window: PASS\n");
-	return 0;
 }

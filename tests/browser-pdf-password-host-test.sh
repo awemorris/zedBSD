@@ -6,7 +6,7 @@
 # Last line: browser-pdf-password-host-test: PASS or FAIL.
 #   sh tests/browser-pdf-password-host-test.sh [BUILD]
 # BUILD is a Linux browser build directory (default build/browser-linux-entry),
-# built here with WB_PDF_ENTRY=1.
+# built here.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -18,14 +18,17 @@ mkdir -p "$work" || exit 1
 command -v qpdf > /dev/null || { echo "$name: FAIL (no qpdf)"; exit 1; }
 export TMPDIR="$work"
 make -s -j4 -f apps/browser/linux/Makefile CC=clang MIKUSCAPE_LINUX_BUILD="$build" \
-    KEILAND_LINUX_EXTRA_CPPFLAGS=-DWB_PDF_ENTRY=1 all > "$work/make.log" 2>&1 || { echo "$name: FAIL (build)"; exit 1; }
+    all > "$work/make.log" 2>&1 || { echo "$name: FAIL (build)"; exit 1; }
 library=userland/desktop/libbrowser
 objects=$(make -s -f apps/browser/linux/Makefile CC=clang MIKUSCAPE_LINUX_BUILD="$build" \
     --eval 'print-objs: ; @echo $(MIKUSCAPE_LINUX_ENGINE_OBJECTS)' print-objs)
 clang -O1 -g -std=gnu17 -Wall -Wextra -Werror -Wno-format-truncation -D_GNU_SOURCE \
     -I. -Iapps/keiland/include -I"$build/include" -I$library -Iuserland/desktop/browser -Iuserland/desktop/libmedia \
     -c tests/browser-pdf-password-host-test.c -o "$work/test.o" || { echo "$name: FAIL (compile)"; exit 1; }
-clang -o "$work/host-pdf-password" "$work/test.o" $objects "$build/obj/userland/desktop/browser/shell/threads.o" \
+clang -O1 -g -std=gnu17 -Wall -Wextra -Werror -D_GNU_SOURCE -DVM_HEAP_NEW=1 \
+    -I. -Iapps/keiland/include -I"$build/include" -I$library -Iuserland/desktop/browser -Iuserland/desktop/libmedia \
+    -c $library/bind/webgl-none.c -o "$work/webgl-none.o" || { echo "$name: FAIL (compile)"; exit 1; }
+clang -o "$work/host-pdf-password" "$work/test.o" "$work/webgl-none.o" $objects "$build/obj/userland/desktop/browser/shell/threads.o" \
     -Wl,-rpath,"$root/$build/lib" -L"$build/lib" \
     -l:libtruetype.so -l:libjpeg.so -l:libpng.so -l:libz.so -l:libgif.so -l:libvulkan.so.1 -l:libkeiland.so -lm -ldl -lpthread \
     || { echo "$name: FAIL (link)"; exit 1; }

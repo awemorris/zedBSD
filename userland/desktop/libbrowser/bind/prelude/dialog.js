@@ -13,6 +13,7 @@
     var ACTIVE_GET = ACTIVE_DESC && ACTIVE_DESC.get ? UNCURRY(ACTIVE_DESC.get) : null;
     var PREV_FOCUS = new SAFE_WEAK_MAP();
     var ELEMENT_GET_ATTRIBUTE = UNCURRY(g.Element.prototype.getAttribute), BOX_OF = UNCURRY(g.Element.prototype.getBoundingClientRect);
+    var DOCUMENT_QUERY_ALL = UNCURRY(g.Document.prototype.querySelectorAll);
     var DIALOG_SPLICE = UNCURRY(Array.prototype.splice);
     var CLOSE_OF = new SAFE_WEAK_MAP();        // the close watcher of a dialog shown
     var REQUESTED = new SAFE_WEAK_MAP();       // { value } while requestClose() asks, which closedby does not stop
@@ -56,6 +57,11 @@
         closeFrom(d, requested ? requested.value : undefined, requested ? requested.source : null);
       }, function () { return !!WEAK_MAP_GET(REQUESTED, d) || closedBy(d) !== 'none'; }, function () { return isOpen(d) && d.isConnected; }));
     }
+    closeAdopt = function () {
+      var shown = DOCUMENT_QUERY_ALL(document, 'dialog[open][closedby]'), i;
+      for (i = 0; i < shown.length; i++)
+        if (!WEAK_MAP_GET(CLOSE_OF, shown[i])) watch(shown[i]);
+    };
     // The dialog a press at x, y on node is in, or null (a press on a modal dialog's backdrop is in none).
     function dialogAt(node, x, y) {
       var box;
@@ -106,7 +112,7 @@
     OBJECT_DEFINE_PROPERTY(P, 'open', {
       __proto__: null,
       get: function () { return isOpen(this); },
-      set: function (v) { if (v) { if (!isOpen(this)) this.setAttribute('open', ''); } else if (isOpen(this)) this.close(); },
+      set: function (v) { if (v) { if (!isOpen(this)) { this.setAttribute('open', ''); if (this.isConnected) watch(this); } } else if (isOpen(this)) this.close(); },
       configurable: true, enumerable: true
     });
     OBJECT_DEFINE_PROPERTY(P, 'returnValue', {
@@ -117,7 +123,7 @@
     });
     // Fires beforetoggle at a dialog about to open (which may be canceled) or to close; false when it was canceled.
     function beforeToggle(d, from, to, source) {
-      return EVENT_TARGET_DISPATCH(d, toggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, source: source, cancelable: to === 'open' }));
+      return fireOwn(d, toggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, source: source, cancelable: to === 'open' }), 'beforetoggle');
     }
     def(P, 'show', function show() {
       if (isOpen(this)) {

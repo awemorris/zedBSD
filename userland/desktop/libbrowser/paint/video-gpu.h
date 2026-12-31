@@ -67,7 +67,9 @@ struct paint_gpu_video {
  * the clip, its uncut left and top with its texels to a pixel, the rounded
  * clip with its corners' radii (top left, top right, bottom right, bottom
  * left), its opacity, and whether the rounded clip cuts it (all in the
- * target's pixels).
+ * target's pixels).  swapped is 1 for a picture shown turned a quarter turn
+ * or three: the shader reads its rows down the target's columns, and source
+ * is then given in that order (the target's top first, then its left).
  */
 struct paint_video_quad {
 	size_t entry;
@@ -77,6 +79,7 @@ struct paint_video_quad {
 	float radius[4];
 	float opacity;
 	int round;
+	int swapped;
 };
 
 /*

@@ -42,6 +42,7 @@ static void wait_drawn(int count);
 static int show(void);
 static void test_cpu(void);
 static void test_gpu(int copy);
+static void test_place(void);
 
 /* The view's frame; while the test holds them, each waits for its turn. */
 int
@@ -70,6 +71,7 @@ shell_present_frame(
 	struct shell_present *target,
 	struct browser_view *view,
 	const struct shell_overlay *strip,
+	const struct shell_overlay *bar,
 	const struct shell_overlay *overlay,
 	struct shell_video *video,
 	uint64_t *serial)
@@ -77,6 +79,7 @@ shell_present_frame(
 	(void)target;
 	(void)view;
 	(void)strip;
+	(void)bar;
 	(void)overlay;
 	(void)video;
 	*serial = 1U;
@@ -323,9 +326,29 @@ test_gpu(
 	shell_render_close(&render);
 }
 
+/* Where a bar held to the right edge goes: below the row's rows, cut to a narrow frame from its left. */
+static void
+test_place(void)
+{
+	struct shell_overlay bar;
+	struct kl_rect place;
+
+	memset(&bar, 0, sizeof(bar));
+	bar.width = 300U;
+	bar.height = 40U;
+	bar.right = 0;
+	bar.top = 36;
+	shell_render_place_overlay(&bar, 800U, 600U, &place);
+	check(place.x == 500 && place.y == 36 && place.width == 300 && place.height == 40, "a bar is at the right below the row");
+	bar.width = 900U;
+	shell_render_place_overlay(&bar, 800U, 600U, &place);
+	check(place.x == 0 && place.width == 800, "a wider bar is cut to the frame");
+}
+
 int
 main(void)
 {
+	test_place();
 	test_cpu();
 	test_gpu(1);
 	test_gpu(0);

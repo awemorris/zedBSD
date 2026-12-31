@@ -8,8 +8,8 @@
 /*
  * What can be installed, from the index the image carries
  * (/opt/installer/index, admin/index.h): the units with their sizes and
- * what each needs, the items of the page of what to install, the
- * firmware's licences and the loader's size.  The choice of the items
+ * what each needs, the items of the page of what to install and the
+ * firmware's licences.  The choice of the items
  * gives the units installed: theirs and everything they need, which the
  * page shows as coming with another item.  The helper checks the index
  * again (its SHA-256) and installs the units the installer names.
@@ -32,9 +32,6 @@
 /* The most fields of one record of the index. */
 #define CATALOG_FIELDS_MAX	12U
 
-/* The loader's name among the boot files. */
-#define CATALOG_LOADER		"BOOTX64.EFI"
-
 static int catalog_file(const char *path, size_t limit, char **text, size_t *length);
 static unsigned catalog_split(char *line, char **field, unsigned most);
 static int catalog_units(struct inst_catalog *catalog, char *text);
@@ -45,8 +42,8 @@ static void catalog_copy(char *target, size_t size, const char *source);
 static void catalog_close_over(struct inst_catalog *catalog, unsigned unit);
 
 /*
- * Reads the index into the catalog: its units, items, licences and the
- * loader's size, every item at its default.  Returns 0 or an errno value
+ * Reads the index into the catalog: its units, items and licences, every
+ * item at its default.  Returns 0 or an errno value
  * (EINVAL for an index the installer does not understand).
  */
 int
@@ -455,13 +452,13 @@ catalog_records(
 			continue;
 		}
 
-		/* The loader, whose size an existing ESP must have room for. */
-		same = strcmp(field[0], "boot");
-		if (same == 0 && count >= 4U) {
-			same = strcmp(field[1], CATALOG_LOADER);
-			if (same == 0)
-				catalog->loader_bytes = strtoull(field[3], NULL, 10);
-		}
+		/* A set-user-ID program: the unit of sudo is kept. */
+		same = strcmp(field[0], "setid");
+		if (same != 0 || count < 3U)
+			continue;
+		same = strcmp(field[2], INST_SUDO);
+		if (same == 0)
+			catalog_copy(catalog->sudo_unit, sizeof(catalog->sudo_unit), field[1]);
 	}
 
 	/* An index without items is not the installer's. */

@@ -340,6 +340,9 @@ drv_dw_axi_dmac_attach(
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name((int)dmac->irq, controller_interrupt, dmac, "dw-axi-dmac");
+
 	/* Turns the controller and its interrupt output on. */
 	write_register(dmac, AXI_GLOBAL_CONFIG, AXI_GLOBAL_ENABLE | AXI_GLOBAL_INTERRUPTS);
 	kern_irq_unmask((int)dmac->irq);

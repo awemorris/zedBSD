@@ -14,6 +14,8 @@
 
 #include "probe.h"
 
+#include "layout.h"
+
 #include "userland/base/common/sha256.h"
 #include "userland/base/diskpart/table.h"
 
@@ -64,6 +66,7 @@ static void probe_mark_swaps(struct probe_scan *scan);
 static void probe_mark_firmware(struct probe_scan *scan, int *uefi);
 static struct probe_device *probe_by_name(struct probe_scan *scan, const char *name);
 static void probe_mark_live(struct probe_scan *scan, struct probe_device *device);
+static int probe_device_open(const struct probe_device *disk, int *fd, struct dp_io *io);
 static int probe_device_read(void *context, uint64_t offset, void *data, size_t size);
 static void probe_print_text(FILE *output, const char *text);
 static const char *probe_answer_text(enum probe_answer answer);
@@ -203,23 +206,16 @@ probe_table_load(
 	struct dp_table *table)
 {
 	struct dp_io io;
-	char path[KERN_BLOCK_NAME_MAX + 8U];
 	int fd;
 	int error;
 
 	/* The disk, read-only. */
-	snprintf(path, sizeof(path), "/dev/%s", disk->info.name);
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return errno;
+	error = probe_device_open(disk, &fd, &io);
+	if (error != 0)
+		return error;
 
 	/* The table. */
 	memset(table, 0, sizeof(*table));
-	memset(&io, 0, sizeof(io));
-	io.context = &fd;
-	io.sectors = disk->info.sector_count;
-	io.sector_size = disk->info.sector_size;
-	io.read = probe_device_read;
 	error = dp_load(table, &io);
 	close(fd);
 	table->io.context = NULL;
@@ -227,6 +223,62 @@ probe_table_load(
 		return error;
 
 	/* Succeeded: the table is the caller's to free. */
+	return 0;
+}
+
+/*
+ * Reports whether a disk bears the marks of a GPT (layout.h), which tells a
+ * table that cannot be read from no table.  A disk that cannot be opened
+ * shows none.
+ */
+int
+probe_table_marked(
+	const struct probe_device *disk)
+{
+	struct dp_io io;
+	int marked;
+	int fd;
+	int error;
+
+	/* The disk, read-only. */
+	error = probe_device_open(disk, &fd, &io);
+	if (error != 0)
+		return 0;
+
+	/* Its marks. */
+	marked = layout_gpt_marked(&io);
+	close(fd);
+
+	/* Reports what the sectors showed. */
+	return marked;
+}
+
+/*
+ * Opens a disk read-only for diskpart's codec.  The descriptor is the
+ * caller's to close, and io reads through the int that fd points to.
+ */
+static int
+probe_device_open(
+	const struct probe_device *disk,
+	int *fd,
+	struct dp_io *io)
+{
+	char path[KERN_BLOCK_NAME_MAX + 8U];
+
+	/* The disk, read-only. */
+	snprintf(path, sizeof(path), "/dev/%s", disk->info.name);
+	*fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (*fd < 0)
+		return errno;
+
+	/* The codec's view of it. */
+	memset(io, 0, sizeof(*io));
+	io->context = fd;
+	io->sectors = disk->info.sector_count;
+	io->sector_size = disk->info.sector_size;
+	io->read = probe_device_read;
+
+	/* Succeeded: the disk is open. */
 	return 0;
 }
 
@@ -845,6 +897,7 @@ probe_report_disk(
 	const char *label_text;
 	unsigned restrictions;
 	unsigned entries;
+	int marked;
 	int esp;
 	int esp_diff;
 	int fs_fat;
@@ -860,13 +913,12 @@ probe_report_disk(
 	if (disk_diff == 0)
 		kind = "nvme";
 
-	/* Its table: GPT, MBR, or none the codec reads. */
+	/* Its table: GPT, MBR, a GPT the codec cannot read, or none. */
 	error = probe_table_load(disk, &table);
-	format = "none";
-	if (error == 0 && table.format == DP_GPT)
-		format = "gpt";
-	else if (error == 0 && table.format == DP_MBR)
-		format = "mbr";
+	marked = 0;
+	if (error != 0)
+		marked = probe_table_marked(disk);
+	format = layout_table_format(&table, error, marked);
 	memset(digest, 0, sizeof(digest));
 	if (error == 0)
 		probe_table_digest(&table, digest);

@@ -1,5 +1,6 @@
 # The files domain's texts in zh (mk/tools/tr.py update).
 # userland/desktop/locale/files.keys:3
+msg	Files	文件
 msg	Today	今天
 # userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:975
 msg	Home	主目录
@@ -27,6 +28,10 @@ msg	Favorites	个人收藏
 msg	Locations	位置
 # userland/desktop/locale/files.keys:17
 msg	Devices	设备
+# userland/desktop/locale/files.keys:18
+msg	Cloud	云端
+# userland/desktop/locale/files.keys:19
+msg	Servers	服务器
 # userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	尚未下载到此计算机
 # userland/desktop/locale/files.keys:20
@@ -69,8 +74,20 @@ msg	Search	搜索
 msg	Free Up Space on This Computer	释放此计算机上的空间
 # userland/desktop/files/ui-context.c:342
 msg	Sync Details...	同步详情…
+# userland/desktop/files/ui-context.c:495
+msg	Connect	连接
+# userland/desktop/files/ui-context.c:497
+msg	Disconnect	断开连接
+# userland/desktop/files/ui-context.c:500
+msg	Server Settings...	服务器设置...
+# userland/desktop/files/servers.c:767
+msg	Files on this server are open. Close them first.	此服务器上的文件已打开。请先关闭它们。
+# userland/desktop/files/servers.c:873
+msg	It could not be done: {1}	操作未能完成: {1}
 # userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	无法打开此文件夹。
+# userland/desktop/files/ui-grid.c:126
+msg	The server doesn't answer.	服务器没有响应。
 # userland/desktop/files/ui-grid.c:111
 msg	Recent items are not kept	未保留最近项目
 # userland/desktop/files/ui-grid.c:111
@@ -135,3 +152,359 @@ msg	Keep Both	两者都保留
 msg	Skip	跳过
 # userland/desktop/files/ui-overlay.c:424
 msg	Fetching from the cloud...	正在从云端获取…
+msg	There is no app to open "{1}".	没有可打开“{1}”的应用。
+# userland/desktop/files/ui-list.c, the times of the lists
+msg	Today {1}	今天 {1}
+msg	Yesterday {1}	昨天 {1}
+ctx	date and time	{1} {2} {3}	{1}{2}日 {3}
+ctx	date	{1} {2}, {3}	{3}年{1}{2}日
+# userland/desktop/locale/files.keys, the months of the lists' times
+ctx	month	Jan	1月
+ctx	month	Feb	2月
+ctx	month	Mar	3月
+ctx	month	Apr	4月
+ctx	month	May	5月
+ctx	month	Jun	6月
+ctx	month	Jul	7月
+ctx	month	Aug	8月
+ctx	month	Sep	9月
+ctx	month	Oct	10月
+ctx	month	Nov	11月
+ctx	month	Dec	12月
+# userland/desktop/files/extract.c, ui-context.c and ui-menu.c, extracting archives
+msg	Extract	解压缩
+msg	Put it back first to extract it.	请先放回原处，再解压缩。
+msg	Too many archives are waiting to be extracted.	等待解压缩的归档文件过多。
+msg	Out of memory	内存不足
+msg	Extracting "{1}"...	正在解压缩“{1}”…
+msg	Couldn't extract "{1}": {2}	无法解压缩“{1}”：{2}
+msg	Stopped.	已停止。
+msg	Stopped. What was extracted is in "{1}".	已停止。已解压缩的内容在“{1}”中。
+msg	Couldn't extract "{1}".	无法解压缩“{1}”。
+msg	Some items in "{1}" couldn't be extracted.	“{1}”中的部分项目无法解压缩。
+msg	What was extracted is in "{1}".	已解压缩的内容在“{1}”中。
+msg	Extracted "{1}"	已解压缩“{1}”
+msg	This system can't open ZIP archives.	此系统无法打开 ZIP 归档文件。
+msg	This system can't open tar archives.	此系统无法打开 tar 归档文件。
+# The status pill's messages (fm_ui_message, actions_error), drawn with kl_tr.
+msg	Nothing to paste	没有可粘贴的项目
+msg	The trash is empty	废纸篓是空的
+msg	Already in the Trash	已在废纸篓中
+msg	Path is too long	路径太长
+msg	That name can't be used	不能使用该名称
+msg	Name is too long	名称太长
+msg	Nothing to undo or redo	没有可撤销或重做的操作
+msg	Can't do that: the items were moved or deleted, or their places are taken	无法执行：项目已被移动或删除，或原位置已被占用
+msg	Too many operations at once; wait for one to finish	同时进行的操作太多，请等待其中一个完成
+msg	Answer the question first	请先回答问题
+msg	These items are already being moved	这些项目正在移动中
+msg	It is already in the sidebar	已在边栏中
+msg	The recent list could not be cleared	无法清除最近使用列表
+msg	Recents cleared	已清除最近使用
+msg	A new window can't be opened.	无法打开新窗口。
+msg	Devices are not available on this desktop.	此桌面不支持设备。
+msg	Another device is being mounted or ejected.	正在装载或推出另一设备。
+msg	The device could not be asked for.	无法请求该设备。
+msg	Only the user of this session can mount the device.	只有此会话的用户才能装载该设备。
+msg	The device could not be mounted.	无法装载设备。
+msg	The device can be taken out safely.	可以安全移除设备。
+msg	Some data could not be written to the device. Check the files on it, then eject it again.	部分数据未能写入设备。请检查其中的文件，然后再次推出。
+msg	The device could not be ejected.	无法推出设备。
+msg	The items could not be moved	无法移动项目
+msg	Couldn't clean up the desktop	无法整理桌面
+msg	Couldn't change the sidebar	无法更改边栏
+msg	Select an item to get its information.	请选择要查看信息的项目。
+msg	The checksum can't be computed.	无法计算校验和。
+msg	Couldn't change the default app.	无法更改默认应用。
+msg	A window holds at most 8 tabs.	每个窗口最多 8 个标签页。
+msg	There is not enough memory for a new tab.	内存不足，无法打开新标签页。
+msg	Couldn't use the clipboard	无法使用剪贴板
+msg	There is no trash	没有废纸篓
+msg	Couldn't make a folder	无法创建文件夹
+msg	Couldn't rename	无法重命名
+msg	Couldn't redo	无法重做
+msg	Couldn't undo	无法撤销
+msg	Couldn't merge	无法合并
+# What a task could not do, before the item's name (actions.c actions_failed_words).
+msg	Couldn't copy	无法拷贝
+msg	Couldn't move	无法移动
+msg	Couldn't trash	无法移到废纸篓
+msg	Couldn't restore	无法还原
+msg	Couldn't delete	无法删除
+msg	Couldn't duplicate	无法复制
+msg	Couldn't link	无法创建链接
+msg	Couldn't task	无法完成操作
+# The buttons of the questions (ui-overlay.c overlay_button) and the running operations' verbs.
+msg	Cancel	取消
+msg	Merge	合并
+msg	Replace	替换
+msg	Mount	装载
+msg	Copying	正在拷贝
+msg	Moving	正在移动
+msg	Moving to the Trash	正在移到废纸篓
+msg	Putting back	正在放回
+msg	Deleting	正在删除
+msg	Duplicating	正在复制
+msg	Linking	正在创建链接
+# The messages and the questions of actions.c, main.c, ui-drag.c, ui-info.c, ui-input.c, ui-menu.c and ui-overlay.c
+msg	Copied {1}	已拷贝 {1}
+msg	Cut {1}	已剪切 {1}
+msg	An item named "{1}" already exists	名为“{1}”的项目已存在
+msg	No folder at {1}	没有文件夹：{1}
+msg	The replaced item is in the Trash.	被替换的项目在废纸篓中。
+msg	{1} replaced items are in the Trash.	{1} 个被替换的项目在废纸篓中。
+msg	it changed while being copied	拷贝时文件被更改
+msg	it is on another disk	它在另一个磁盘上
+msg	"{1}" is on another disk and is still in its old place.	“{1}”在另一个磁盘上，仍在原位置。
+msg	"{1}" is on another disk and was not deleted.	“{1}”在另一个磁盘上，未被删除。
+msg	"{1}" and {2} more are on other disks and are still in their old places.	“{1}”和另外 {2} 项在其他磁盘上，仍在原位置。
+msg	"{1}" and {2} more are on other disks and were not deleted.	“{1}”和另外 {2} 项在其他磁盘上，未被删除。
+msg	. What was not moved is still in its old place	。未移动的项目仍在原位置
+msg	Couldn't finish: {1} problems, first {2}	未能完成：{1} 个问题，首先是 {2}
+msg	Added {1} to the sidebar	已将 {1} 项添加到边栏
+msg	Couldn't open "{1}".	无法打开“{1}”。
+msg	Opening "{1}" with {2}	正在用 {2} 打开“{1}”
+msg	{1} does not exist	{1}不存在
+msg	{1} files now open with {2}	{1}文件今后将用 {2} 打开
+msg	{1} files open with the system's default again	{1}文件恢复用系统默认应用打开
+msg	The device is in use by {1}.	设备正被 {1} 使用。
+msg	The device is in use.	设备正在使用中。
+msg	Clear Recents?	清除最近使用？
+msg	The {1} leave the recent list; the files stay.	将从列表中移除{1}，文件会保留。
+msg	Empty the Trash?	清倒废纸篓？
+msg	The {1} in the Trash will be deleted for good.	废纸篓中的{1}将被永久删除。
+msg	Delete "{1}" for good?	永久删除“{1}”？
+msg	Delete {1} for good?	永久删除{1}？
+msg	It will not go to the Trash and can't be brought back.	不会移到废纸篓，且无法恢复。
+msg	They will not go to the Trash and can't be brought back.	不会移到废纸篓，且无法恢复。
+msg	Delete	删除
+msg	Empty	清倒
+msg	Clear	清除
+msg	Two items named "{1}"	有两个名为“{1}”的项目
+msg	Another item goes into "{1}" under this name.	另一个同名项目也将放入“{1}”。
+msg	Keep both, or skip this one?	保留两者，还是跳过此项？
+msg	A folder named "{1}" already exists	名为“{1}”的文件夹已存在
+msg	There is already a folder with this name in "{1}".	“{1}”中已有同名文件夹。
+msg	Merge the folders, or replace it with the new one?	合并文件夹，还是用新文件夹替换？
+msg	"{1}" already exists	“{1}”已存在
+msg	An item with this name is already in "{1}".	“{1}”中已有同名项目。
+msg	Replace it with the new one, or keep both?	用新项目替换，还是保留两者？
+msg	Apply to all {1} conflicts	应用到全部 {1} 个冲突
+msg	{1} {2} of {3}	{1} {2} / {3}
+msg	Mount "{1}"?	装载“{1}”？
+msg	Programs on it can't be run.	其中的程序无法运行。
+# The menus (menu.c menu_items and the columns) and the context menus (ui-context.c), given to the compositor with kl_tr.
+msg	File	文件
+msg	New Window	新建窗口
+msg	New Tab	新建标签页
+msg	New Folder	新建文件夹
+msg	Open	打开
+msg	Open With	打开方式
+msg	Always Open With	始终打开方式
+msg	Get Info	显示简介
+msg	Move to Trash	移到废纸篓
+msg	Close Tab	关闭标签页
+msg	Close Window	关闭窗口
+msg	Edit	编辑
+msg	Undo	撤销
+msg	Redo	重做
+msg	Cut	剪切
+msg	Copy	拷贝
+msg	Paste	粘贴
+msg	Duplicate	复制
+msg	Select All	全选
+msg	Rename	重命名
+msg	View	显示
+msg	Icons	图标
+msg	List	列表
+msg	Columns	分栏
+msg	Gallery	画廊
+msg	Sort By	排序方式
+msg	List Columns	列表的列
+msg	Show Sidebar	显示边栏
+msg	Show Preview	显示预览
+msg	Show Hidden Files	显示隐藏文件
+msg	Go	前往
+msg	Back	后退
+msg	Forward	前进
+msg	Enclosing Folder	上层文件夹
+msg	Network	网络
+msg	Go to Location...	前往位置…
+msg	Find	查找
+msg	Window	窗口
+msg	Minimize	最小化
+msg	Zoom	缩放
+msg	Previous Tab	上一个标签页
+msg	Next Tab	下一个标签页
+msg	Help	帮助
+msg	File Manager Help	文件帮助
+msg	Keyboard Shortcuts	键盘快捷键
+msg	About Files	关于文件
+msg	Changed	属性更改
+msg	Use System Default	使用系统默认
+msg	as Icons	按图标
+msg	as List	按列表
+msg	Change Wallpaper…	更改墙纸…
+msg	Clean Up	整理
+msg	Copy Here	拷贝到此处
+msg	Move Here	移动到此处
+msg	Link Here	在此创建链接
+msg	Delete Immediately	立即删除
+msg	Empty Trash	清倒废纸篓
+msg	Move To	移到
+msg	Open in New Tab	在新标签页中打开
+msg	Open in New Window	在新窗口中打开
+msg	Put Back	放回原处
+msg	Remove from Sidebar	从边栏移除
+msg	Set as Wallpaper	设为墙纸
+msg	Show Desktop in Files	在“文件”中显示桌面
+msg	Show in Files	在“文件”中显示
+# The information card's and the preview's rows (ui-info.c info_add, ui-preview.c preview_row), drawn with kl_tr(label).
+msg	Where	位置
+msg	MIME type	MIME 类型
+msg	Can't read	无法读取
+msg	Contains	包含
+msg	Created	创建时间
+msg	Modified	修改时间
+msg	Accessed	访问时间
+msg	Group	群组
+msg	Permissions	权限
+msg	Links	链接数
+msg	Link to	链接到
+msg	Attributes	属性
+# The information card, the preview, the dashboard and the sizes
+msg	None	无
+msg	Some folders could not be read	部分文件夹无法读取
+msg	Cloud folders not included	不包括云端文件夹
+msg	Can't calculate the size	无法计算大小
+msg	Calculating... {1}	正在计算… {1}
+msg	Information	信息
+msg	Compute	计算
+msg	Computing...	正在计算…
+msg	Can't compute: {1}	无法计算：{1}
+msg	Select an item to preview it.	选择项目即可预览。
+msg	{1} in all	共 {1}
+msg	Modified {1}	修改时间 {1}
+msg	Double-click to mount	双击以装载
+msg	{1} items selected	已选择 {1} 项
+msg	Zero bytes	0 字节
+msg	1 byte	1 字节
+msg	{1} bytes	{1} 字节
+# The kinds of files (mime.c), drawn with kl_tr(mime->kind).
+msg	Folder	文件夹
+msg	Document	文稿
+msg	Program	程序
+msg	Plain Text	纯文本
+msg	Script	脚本
+msg	Log	日志
+msg	Assembly Source	汇编源代码
+msg	Shell Script	Shell 脚本
+msg	GLSL Shader	GLSL 着色器
+msg	Vertex Shader	顶点着色器
+msg	Fragment Shader	片段着色器
+msg	Design	设计
+msg	Disk Image	磁盘映像
+msg	Text Document	文本文稿
+msg	Spreadsheet	电子表格
+msg	Presentation	演示文稿
+msg	Web link	网页链接
+msg	PNG Image	PNG 图像
+msg	JPEG Image	JPEG 图像
+msg	GIF Image	GIF 图像
+msg	PPM Image	PPM 图像
+msg	BMP Image	BMP 图像
+msg	WebP Image	WebP 图像
+msg	SVG Image	SVG 图像
+msg	PGM Image	PGM 图像
+msg	MP3 Audio	MP3 音频
+msg	WAVE Audio	WAVE 音频
+msg	FLAC Audio	FLAC 音频
+msg	Ogg Audio	Ogg 音频
+msg	AAC Audio	AAC 音频
+msg	MPEG-4 Movie	MPEG-4 视频
+msg	Matroska Movie	Matroska 视频
+msg	QuickTime Movie	QuickTime 视频
+msg	WebM Movie	WebM 视频
+msg	AVI Movie	AVI 视频
+msg	MPEG-TS Movie	MPEG-TS 视频
+msg	Ogg Movie	Ogg 视频
+msg	ZIP Archive	ZIP 归档
+msg	Gzip Archive	Gzip 归档
+msg	XZ Archive	XZ 归档
+msg	Tar Archive	Tar 归档
+msg	Bzip2 Archive	Bzip2 归档
+msg	Zstandard Archive	Zstandard 归档
+msg	PDF Document	PDF 文稿
+msg	CSV Document	CSV 文稿
+msg	HTML Document	HTML 文稿
+msg	Word Document	Word 文稿
+msg	C Source	C 源代码
+msg	C++ Source	C++ 源代码
+msg	Rust Source	Rust 源代码
+msg	Go Source	Go 源代码
+msg	Java Source	Java 源代码
+msg	C Header	C 头文件
+msg	C++ Header	C++ 头文件
+msg	Python Script	Python 脚本
+msg	NoctLang Script	NoctLang 脚本
+msg	TrueType Font	TrueType 字体
+msg	OpenType Font	OpenType 字体
+msg	7-Zip Archive	7-Zip 归档
+msg	3D Model	3D 模型
+# userland/desktop/files/ui-info.c info_total_size
+plural	{2}, {1} file	{2}, {1} files	{2}，{1} 个文件
+# the help, the desktop's apps in Open With, the headings and the reasons of failures
+msg	Files shows the folders of this computer and what they hold.	“文件”显示这台电脑上的文件夹及其内容。
+msg	Today is a dashboard: your folders, and the files you opened last; Home is your home folder.	“今天”是一个总览：您的文件夹和最近打开的文件；“主目录”是您的个人文件夹。
+msg	The sidebar leads to your favorite folders and the trash.	边栏可前往您常用的文件夹和废纸篓。
+msg	Double-click a folder to open it, a file to open it with its application.	双击文件夹即可打开；双击文件则用其应用打开。
+msg	Space shows a file large (Quick Look); Get Info shows everything about it, its owner and permissions, its attributes and its checksum.	按空格键可放大查看文件（快速查看）；“显示简介”显示其全部信息，包括所有者和权限、属性和校验和。
+msg	Deleted items go to the Trash, from which they can be put back.	删除的项目会移到废纸篓，可以从那里放回原处。
+msg	Almost everything can be undone with Undo in the Edit menu.	几乎所有操作都可以用“编辑”菜单中的“撤销”撤销。
+msg	Type in the search field to find items by name, kind (kind:image) or extension (.png).	在搜索栏中输入内容，可按名称、类型（kind:image）或扩展名（.png）查找项目。
+msg	New window	新建窗口
+msg	New tab, close tab	新建标签页、关闭标签页
+msg	Next tab, previous tab	下一个标签页、上一个标签页
+msg	New folder	新建文件夹
+msg	Go to a location	前往某个位置
+msg	Copy, cut, paste	拷贝、剪切、粘贴
+msg	Undo, redo	撤销、重做
+msg	Move to the Trash, delete for good	移到废纸篓、永久删除
+msg	Quick Look	快速查看
+msg	Enclosing folder	上层文件夹
+msg	Icons, list	图标、列表
+msg	Show hidden files	显示隐藏文件
+msg	Show the preview	显示预览
+msg	The file manager of {1}.	{1} 的文件管理器。
+msg	Zlib license	Zlib 许可证
+msg	Run in Terminal	在终端中运行
+msg	PDF Viewer	PDF 查看器
+msg	Image Viewer	图像查看器
+msg	Video Player	视频播放器
+msg	Browser	浏览器
+msg	Text Editor	文本编辑器
+msg	Terminal (less)	终端 (less)
+msg	Terminal (ed)	终端 (ed)
+msg	Preview	预览
+msg	Operations	操作
+msg	Clear Recents	清除最近项目
+msg	This Folder	此文件夹
+msg	Projects	项目
+msg	{1}, searching…	{1}，正在搜索…
+# userland/desktop/files/ui-grid.c:352
+msg	{1}, loading…	{1}，正在载入…
+# userland/desktop/files/ui-grid.c:111
+msg	Loading…	正在载入…
+# userland/desktop/files/ui-grid.c:111
+msg	Still waiting for an answer.	仍在等待响应。
+msg	{1} ({2} bytes)	{1}（{2} 字节）
+msg	No such file or directory	没有那个文件或目录
+msg	Permission denied	权限不够
+msg	No space left on device	设备上没有剩余空间
+msg	Read-only file system	只读文件系统
+msg	Device or resource busy	设备或资源正在使用
+msg	Input/output error	输入/输出错误
+msg	File exists	文件已存在
+msg	Is a directory	是一个目录
+msg	Operation not permitted	不允许的操作
+msg	Cannot allocate memory	无法分配内存

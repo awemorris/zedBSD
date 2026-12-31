@@ -1,0 +1,134 @@
+TT ( 0 ok
+TT ( 40 ok
+TT ( 80 ok
+TT ( 120 ok
+TT ( 200 ok
+TT ( 700 ok
+TT [ 0 ok
+TT [ 40 ok
+TT [ 80 ok
+TT [ 120 ok
+TT [ 200 ok
+TT [ 700 ok
+TT { 0 ok
+TT { 40 ok
+TT { 80 ok
+TT { 120 ok
+TT { 200 ok
+TT { 700 ok
+TT | 0 ok
+TT | 40 ok
+TT | 80 ok
+TT | 120 ok
+TT | 200 ok
+TT | 700 ok
+TT ⟨ 0 ok
+TT ⟨ 40 ok
+TT ⟨ 80 ok
+TT ⟨ 120 ok
+TT ⟨ 200 ok
+TT ⌊ 0 ok
+TT ⌊ 40 ok
+TT ⌊ 80 ok
+TT ⌊ 120 ok
+TT ⌊ 200 ok
+TT ⌊ 700 ok
+TT ‖ 0 ok
+TT ‖ 40 ok
+TT ‖ 80 ok
+TT ‖ 120 ok
+TT ‖ 200 ok
+TT ‖ 700 ok
+TT / 0 ok
+TT / 40 ok
+TT / 80 ok
+TT / 120 ok
+TT / 200 ok
+TT / 700 ok
+TT ∑ 0 ok
+TT ∑ 40 ok
+TT ∑ 80 ok
+TT ∑ 120 ok
+TT ∑ 200 ok
+TT ∑ 700 ok
+TT ∫ 0 ok
+TT ∫ 40 ok
+TT ∫ 80 ok
+TT ∫ 120 ok
+TT ∫ 200 ok
+TT ∫ 700 ok
+TT ↑ 0 ok
+TT ↑ 40 ok
+TT ↑ 80 ok
+TT ↑ 120 ok
+TT ↑ 200 ok
+TT ↑ 700 ok
+TT → 0 ok
+TT → 40 ok
+TT → 80 ok
+TT → 120 ok
+TT → 200 ok
+TT → 700 ok
+TT ( 100,0 ok
+TT ( not symmetric 100,0 ok
+TT ( 0,100 ok
+TT ( not symmetric 0,100 ok
+TT ( 150,50 ok
+TT ( not symmetric 150,50 ok
+TT ( 50,150 ok
+TT ( not symmetric 50,150 ok
+TT ( 300,10 ok
+TT ( not symmetric 300,10 ok
+TT not stretchy ok
+TT alone ok
+TT only stretchy ones ok
+TT a pair ok
+TT small minsize="300px" ok
+TT tall minsize="300px" ok
+TT small maxsize="150px" ok
+TT tall maxsize="150px" ok
+TT small minsize="2em" ok
+TT tall minsize="2em" ok
+TT small minsize="200%" ok
+TT tall minsize="200%" ok
+TT small minsize="300px" maxsize="100px" ok
+TT tall minsize="300px" maxsize="100px" ok
+TT small symmetric="false" minsize="300px" ok
+TT tall symmetric="false" minsize="300px" ok
+TT in a row ok
+TT rows ok
+TT beside another ok
+TT in cells ok
+TT around a table ok
+TT large ∑ compact  ok
+TT large ∑ compact largeop="false" ok
+TT large ∑ normal  ok
+TT large ∑ normal largeop="false" ok
+TT large ∫ compact  ok
+TT large ∫ compact largeop="false" ok
+TT large ∫ normal  ok
+TT large ∫ normal largeop="false" ok
+TT large ∏ compact  ok
+TT large ∏ compact largeop="false" ok
+TT large ∏ normal  ok
+TT large ∏ normal largeop="false" ok
+TT large ⋃ compact  ok
+TT large ⋃ compact largeop="false" ok
+TT large ⋃ normal  ok
+TT large ⋃ normal largeop="false" ok
+TT large + compact  ok
+TT large + compact largeop="false" ok
+TT large + normal  ok
+TT large + normal largeop="false" ok
+TT large x compact  ok
+TT large x compact largeop="false" ok
+TT large x normal  ok
+TT large x normal largeop="false" ok
+TT root 1 ok
+TT root 30 ok
+TT root 60 ok
+TT root 90 ok
+TT root 120 ok
+TT root 200 ok
+TT root 400 ok
+TT root display ok

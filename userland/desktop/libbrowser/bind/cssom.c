@@ -21,6 +21,12 @@ enum cssom_kind {
 	CSSOM_RULES
 };
 
+/* The types of the rules that only the start of a sheet may hold (CSSRule.type). */
+enum cssom_rule {
+	CSSOM_RULE_IMPORT = 3,
+	CSSOM_RULE_NAMESPACE = 10
+};
+
 /* The wrapper traces this state, which retains its actual Document and optional native source. */
 struct cssom_state {
 	struct vm_cell cell;
@@ -119,6 +125,7 @@ const struct bind_interface bind_css_rule_list_interface = {
 	"CSSRuleList", BIND_NO_PARENT, 0, NULL, cssom_rules_attributes, NULL, NULL
 };
 
+static int cssom_insert_order(const struct css_rule_model *model, int type, size_t index);
 static int cssom_insert_text(struct cssom_state *state, const uint16_t *units, size_t length, uint32_t index);
 static int cssom_mutation_error(struct vm_realm *realm, int status);
 static void cssom_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -1421,7 +1428,63 @@ cssom_prevent_extensions(
 	return 0;
 }
 
-/* Validates ordinary rule syntax, current index and import ordering before actual source mutation. */
+/*
+ * Tells whether a rule of a type may be put at an index of a sheet's rules:
+ * an @import only among the @imports the sheet begins with, a @namespace
+ * after them in a sheet with no other rule, and any other rule after both.
+ *
+ * Returns 0, EACCES for a place the order refuses, or ENOTSUP for a
+ * @namespace the sheet has no place for.
+ */
+static int
+cssom_insert_order(
+	const struct css_rule_model *model,
+	int type,
+	size_t index)
+{
+	const uint16_t *source;
+	size_t source_length;
+	size_t count;
+	size_t offset;
+	uint32_t id;
+	int other;
+	int present;
+	int status;
+
+	/* Every rule of the sheet, before the index and from it on. */
+	count = css_rule_model_count(model);
+	for (offset = 0; offset < count; offset++) {
+		id = css_rule_model_id(model, offset);
+		status = css_rule_model_source(model, id, &source, &source_length, &other, &present);
+		if (status != 0)
+			return status;
+
+		/* What comes before an @import is an @import. */
+		if (type == CSSOM_RULE_IMPORT) {
+			if (offset < index && other != CSSOM_RULE_IMPORT)
+				return EACCES;
+			continue;
+		}
+
+		/* A @namespace is with others and @imports alone, the @imports before it. */
+		if (type == CSSOM_RULE_NAMESPACE) {
+			if (other != CSSOM_RULE_IMPORT && other != CSSOM_RULE_NAMESPACE)
+				return ENOTSUP;
+			if (offset >= index && other == CSSOM_RULE_IMPORT)
+				return ENOTSUP;
+			continue;
+		}
+
+		/* Neither of the two comes after another rule. */
+		if (offset >= index && (other == CSSOM_RULE_IMPORT || other == CSSOM_RULE_NAMESPACE))
+			return EACCES;
+	}
+
+	/* Succeeded: the rule may be there. */
+	return 0;
+}
+
+/* Validates a rule's syntax, the index and the order of the rules before actual source mutation. */
 static int
 cssom_insert_text(
 	struct cssom_state *state,
@@ -1430,37 +1493,43 @@ cssom_insert_text(
 	uint32_t index)
 {
 	struct css_rule_model *probe;
+	struct wb_units spaces;
 	const uint16_t *source;
 	size_t source_length;
 	size_t count;
-	size_t offset;
 	uint32_t id;
 	int type;
 	int present;
 	int status;
 
-	/* Public insertion parses the rule before returning a list index or hierarchy error. */
+	/* Public insertion parses the rule before returning a list index or hierarchy error, with the sheet's namespaces. */
 	probe = NULL;
-	status = css_rule_model_create(&probe, state->document->heap, NULL, 0);
+	wb_units_init(&spaces);
+	status = css_rule_model_namespaces(state->source->model, &spaces);
+	if (status == 0)
+		status = css_rule_model_create(&probe, state->document->heap, spaces.data, spaces.length);
+	wb_units_release(&spaces);
 	if (status != 0)
 		return status;
-	status = css_rule_model_insert(probe, units, length, 0);
+
+	/* The rule goes after the declarations, the only rules the probe starts with. */
+	count = css_rule_model_count(probe);
+	status = css_rule_model_insert(probe, units, length, count);
+	if (status == 0) {
+		id = css_rule_model_id(probe, count);
+		status = css_rule_model_source(probe, id, &source, &source_length, &type, &present);
+	}
 	css_rule_model_destroy(probe);
 	if (status != 0)
 		return status;
 
-	/* Ordinary rules cannot move any actual following top-level import after a style rule. */
+	/* The place must be one of the list, and one the rule may be at. */
 	count = css_rule_model_count(state->source->model);
 	if (index > count)
 		return ERANGE;
-	for (offset = index; offset < count; offset++) {
-		id = css_rule_model_id(state->source->model, offset);
-		status = css_rule_model_source(state->source->model, id, &source, &source_length, &type, &present);
-		if (status != 0)
-			return status;
-		if (type == 3)
-			return EACCES;
-	}
+	status = cssom_insert_order(state->source->model, type, index);
+	if (status != 0)
+		return status;
 
 	/* Succeeded or failed: the existing model commits atomically only after every prior check. */
 	status = css_rule_model_insert(state->source->model, units, length, index);
@@ -1485,15 +1554,15 @@ cssom_mutation_error(
 		return status;
 	}
 
-	/* Existing imports must remain before ordinary rules in the actual source ordering. */
+	/* The order of @import, @namespace and the other rules refuses the place. */
 	if (status == EACCES) {
-		status = bind_throw_dom(realm, "HierarchyRequestError", "A style rule cannot precede an import rule.");
+		status = bind_throw_dom(realm, "HierarchyRequestError", "The rule cannot be put at that place of the list.");
 		return status;
 	}
 
-	/* This bounded core explicitly refuses unimplemented at-rule insertion. */
+	/* A @namespace that the sheet's other rules leave no place for. */
 	if (status == ENOTSUP) {
-		status = bind_throw_dom(realm, "NotSupportedError", "At-rule insertion is not implemented in this partial CSSOM core.");
+		status = bind_throw_dom(realm, "InvalidStateError", "Failed to insert the rule.");
 		return status;
 	}
 

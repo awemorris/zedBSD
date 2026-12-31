@@ -1,7 +1,10 @@
 #!/bin/sh
-# Checks that textarea with word-break: break-all respects punctuation and
-# non-breaking-space line breaking prohibitions, matching block text wrapping
-# (CSS Text Module Level 3 section 5.2; UAX #14).
+# Checks where a line of word-break: break-all text ends, in a textarea and in
+# a block alike: not before closing punctuation or after opening punctuation,
+# not beside a non-breaking space or a quotation mark, and not between a $ or %
+# and its number or letter. Where nothing else can break, overflow-wrap decides:
+# normal lets the punctuation overflow, break-word (a textarea's own value)
+# breaks it (CSS Text Module Level 3 sections 5.2 and 5.5; UAX #14).
 # Last line: browser-textarea-break-all-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-textarea-break-all-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -47,29 +50,53 @@ function check(label, got, want) {
 	}
 }
 
+/* The text, and its lines in a room of five letters under overflow-wrap: normal and break-word. */
 var cases = [
-	['period', 'abcde.fghi'],
-	['comma', 'abcde,fghi'],
-	['rparen', 'abcde)fghi'],
-	['lparen', 'abcd(efghi'],
-	['nbsp', 'abcd\u00a0efghi'],
-	['cjk_close', 'abcde\u3002fghi'],
-	['cjk_open', 'abcd\u300cefghi'],
-	['overflow_punct', '......']
+	['period', 'abcde.fghi', 3, 3],
+	['comma', 'abcde,fghi', 3, 3],
+	['rparen', 'abcde)fghi', 3, 3],
+	['lparen', 'abcd(efghi', 3, 3],
+	['nbsp', 'abcd\u00a0efghi', 3, 3],
+	['cjk_close', 'abcde\u3002fghi', 3, 3],
+	['cjk_open', 'abcd\u300cefghi', 3, 3],
+	['quote_before', 'abcde"fghi', 3, 3],
+	['quote_after', 'abcd"efghi', 3, 3],
+	['curly_close', 'abcde\u201dfghi', 3, 3],
+	['curly_open', 'abcd\u201cefghi', 3, 3],
+	['cjk_curly_open', '\u6f22\u6f22\u6f22\u201c\u6f22\u6f22', 2, 2],
+	['dollar', 'abcd$efghi', 3, 3],
+	['percent', 'abcde%fghi', 3, 3],
+	['overflow_punct', '......', 1, 2],
+	['overflow_open', '((((((', 1, 2],
+	['overflow_quote', '""""""', 1, 2],
+	['overflow_nbsp', 'a\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0b', 1, 2],
+	['overflow_after_letters', 'abcde......', 2, 3]
 ];
 
 var root = document.getElementById('root');
+
+/* The lines of a text in a block or in a textarea; an empty wrap leaves the element's own overflow-wrap. */
+function lines(tag, text, wrap) {
+	var element = document.createElement(tag);
+	if (tag === 'div') {
+		element.className = 'box';
+		element.textContent = text;
+	} else {
+		element.value = text;
+	}
+	element.style.overflowWrap = wrap;
+	root.appendChild(element);
+	var height = tag === 'div' ? element.getBoundingClientRect().height : element.scrollHeight;
+	return Math.round(height / 20);
+}
+
 for (var i = 0; i < cases.length; i++) {
-	var ta = document.createElement('textarea');
-	ta.value = cases[i][1];
-	var dv = document.createElement('div');
-	dv.className = 'box';
-	dv.textContent = cases[i][1];
-	root.appendChild(ta);
-	root.appendChild(dv);
-	var taHeight = ta.scrollHeight;
-	var divHeight = Math.round(dv.getBoundingClientRect().height);
-	check(cases[i][0], taHeight, divHeight);
+	var name = cases[i][0];
+	var text = cases[i][1];
+	check(name + ' block normal', lines('div', text, 'normal'), cases[i][2]);
+	check(name + ' block break-word', lines('div', text, 'break-word'), cases[i][3]);
+	check(name + ' textarea normal', lines('textarea', text, 'normal'), cases[i][2]);
+	check(name + ' textarea', lines('textarea', text, ''), cases[i][3]);
 }
 
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));

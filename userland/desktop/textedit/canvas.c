@@ -128,8 +128,8 @@ te_canvas_blend(
  * without the corners' test, and a pixel equal to the one blended before it
  * (the even ground under the card) takes the same result without being
  * blended again.  The pixels are the same as when each was blended alone
- * (BUG-143: drawing the frame of a key took 25 ms at 1920x1080 on the
- * host, about 4 ms now).
+ * (drawing the frame of a key took 25 ms at 1920x1080 on the host, about 4 ms
+ * now).
  */
 void
 te_canvas_round(
@@ -270,8 +270,8 @@ te_canvas_mask(
 }
 
 /*
- * Blends premultiplied 0xAARRGGBB pixels (a colour glyph, ws102-p019),
- * width a row, with their top left at a place.
+ * Blends premultiplied 0xAARRGGBB pixels (a colour glyph), width a row, with
+ * their top left at a place.
  */
 void
 te_canvas_pixels(

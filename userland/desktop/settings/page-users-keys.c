@@ -6,10 +6,10 @@
  */
 
 /*
- * The Security Keys page (ws199-p001 section 3; before it the Users
- * page's security keys card, ws172-p003; docs/architecture/security.md,
- * "The security key"): the Software Security Key (page-users-pin.c), and
- * the FIDO2 keys that log in and unlock on this machine's screen.
+ * The Sign-in page (before it the Users page's security keys card;
+ * docs/architecture/security.md, "The security key"): the PIN
+ * (page-users-pin.c), and the FIDO2 keys that log in and unlock on this
+ * machine's screen.
  *
  * The keys card lists the user's keys as the desktop tells them
  * (kl_system_account_keys: the session manager keeps them in /etc/passkey
@@ -52,7 +52,7 @@
 #define KEYS_REMOVE_FIRST	320
 #define KEYS_OPTION_FIRST	330
 
-/* The ways to sign in with a key (ws199-p002): the PIN and the touch, the touch alone, neither to unlock. */
+/* The ways to sign in with a key: the PIN and the touch, the touch alone, neither to unlock. */
 #define KEYS_OPTIONS		3
 
 /* The wizards' steps (0 is the end). */
@@ -87,6 +87,9 @@
 /* The room of a refusal's word. */
 #define KEYS_REASON		32U
 
+/* The room of a popup's sentence in any language. */
+#define KEYS_TEXT_BYTES		1024U
+
 /* What the user is asked to do with the key. */
 #define KEYS_TOUCH_TEXT		"Touch your security key, or hold it to the reader."
 #define KEYS_REPLUG_TEXT	"Unplug the key, then plug it back in (or take it away from the reader and hold it there again)."
@@ -117,7 +120,7 @@ static int keys_options_draw(struct se_app *app, struct kl_canvas *canvas, int x
 static unsigned keys_option_now(const struct se_app *app);
 
 /*
- * Draws the Security Keys page's cards from a top edge; returns the edge
+ * Draws the Sign-in page's cards from a top edge; returns the edge
  * below them.
  */
 int
@@ -130,7 +133,7 @@ se_keys_draw(
 {
 	int bottom;
 
-	/* The Software Security Key, the keys, and how a key signs in (ws199-p002). */
+	/* The PIN, the keys, and how a key signs in. */
 	bottom = se_keys_soft_draw(app, canvas, x, top, width);
 	bottom = keys_card_draw(app, canvas, x, bottom + KEYS_GAP, width);
 	bottom = keys_options_draw(app, canvas, x, bottom + KEYS_GAP, width);
@@ -138,7 +141,7 @@ se_keys_draw(
 }
 
 /*
- * Carries out a click on a control of the Security Keys page.
+ * Carries out a click on a control of the Sign-in page.
  */
 void
 se_keys_press(
@@ -152,7 +155,7 @@ se_keys_press(
 	int taken;
 	int ops;
 
-	/* The Software Security Key's. */
+	/* The PIN card's. */
 	taken = se_keys_soft_press(app, index);
 	if (taken)
 		return;
@@ -183,7 +186,7 @@ se_keys_press(
 		return;
 	}
 
-	/* A way to sign in with a key other than the one now, with a key registered (ws199-p002). */
+	/* A way to sign in with a key other than the one now, with a key registered. */
 	if (index >= KEYS_OPTION_FIRST && index < KEYS_OPTION_FIRST + KEYS_OPTIONS) {
 		now = keys_option_now(app);
 		if (ops && count != 0U && (unsigned)(index - KEYS_OPTION_FIRST) != now) {
@@ -231,7 +234,7 @@ se_keys_result(
 		return 0;
 
 	/* The PIN's, or a key's. */
-	if (keys->flow == SE_KEYS_FLOW_PIN_SET || keys->flow == SE_KEYS_FLOW_PIN_REMOVE) {
+	if (keys->flow == SE_KEYS_FLOW_PIN_SET) {
 		se_keys_soft_result(app, error);
 	} else {
 		keys_result(app, error);
@@ -265,13 +268,13 @@ se_keys_touched(
 	/* Said in the popup (with the keys' own operations it may be cancelled). */
 	keys->touch = 1;
 	if (app->dialog.open)
-		se_dialog_busy(app, KEYS_TOUCH_TEXT, keys_ops(app));
+		se_dialog_busy(app, kl_tr(KEYS_TOUCH_TEXT), keys_ops(app));
 	se_log("KEYS touch request=%u", request);
 }
 
 /*
- * Takes the desktop's word that a reset waits for the key to be plugged
- * in again (ws199-p001).
+ * Takes the desktop's word that a reset waits for the key to be plugged in
+ * again.
  */
 void
 se_keys_replugged(
@@ -292,8 +295,8 @@ se_keys_replugged(
 	/* The step, busy and cancellable until the key is back and touched. */
 	if (app->dialog.open && keys->flow == SE_KEYS_FLOW_RESET) {
 		keys->step = KEYS_STEP_REPLUG;
-		se_dialog_step(app, "Plug the key in again", 3U, 4U, "The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back.", NULL, 0);
-		se_dialog_busy(app, KEYS_REPLUG_TEXT, 1);
+		se_dialog_step(app, kl_tr("Plug the key in again"), 3U, 4U, kl_tr("The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back."), NULL, 0);
+		se_dialog_busy(app, kl_tr(KEYS_REPLUG_TEXT), 1);
 	}
 
 	/* Logged. */
@@ -301,8 +304,8 @@ se_keys_replugged(
 }
 
 /*
- * A key came or went, or the screen was unlocked (ws199-p001): a wizard
- * that waits for the key asks again what is there.
+ * A key came or went, or the screen was unlocked: a wizard that waits for the
+ * key asks again what is there.
  */
 void
 se_keys_changed(
@@ -393,17 +396,17 @@ se_keys_refusal(
 	/* The word the desktop gave. */
 	refused = kl_system_account_refusal(app->system, request, reason, sizeof(reason));
 	if (!refused)
-		return "The security key could not be changed.";
+		return kl_tr("The security key could not be changed.");
 
 	/* Its line. */
 	for (index = 0U; index < sizeof(lines) / sizeof(lines[0]); index++) {
 		same = strcmp(reason, lines[index].word);
 		if (same == 0)
-			return lines[index].line;
+			return kl_tr(lines[index].line);
 	}
 
 	/* A word without one. */
-	return "The security key could not be changed.";
+	return kl_tr("The security key could not be changed.");
 }
 
 /* Tells whether the desktop offers the keys (KL_SYSTEM_HAS_KEYS). */
@@ -426,7 +429,7 @@ keys_available(
 	return 1;
 }
 
-/* Tells whether the desktop offers the keys' own operations (KL_SYSTEM_HAS_KEY_OPS, ws199-p001). */
+/* Tells whether the desktop offers the keys' own operations (KL_SYSTEM_HAS_KEY_OPS). */
 static int
 keys_ops(
 	const struct se_app *app)
@@ -457,6 +460,7 @@ keys_card_draw(
 {
 	struct kl_system_key keys[KL_SYSTEM_KEYS_MAX];
 	char state[SE_MESSAGE];
+	char number[16];
 	size_t count;
 	size_t index;
 	int available;
@@ -484,11 +488,13 @@ keys_card_draw(
 	}
 
 	/* How many keys there are. */
-	(void)snprintf(state, sizeof(state), "%s", "No security key is registered.");
+	(void)snprintf(state, sizeof(state), "%s", kl_tr("No security key is registered."));
 	if (count == 1U)
-		(void)snprintf(state, sizeof(state), "%s", "One security key is registered.");
-	if (count > 1U)
-		(void)snprintf(state, sizeof(state), "%lu security keys are registered.", (unsigned long)count);
+		(void)snprintf(state, sizeof(state), "%s", kl_tr("One security key is registered."));
+	if (count > 1U) {
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+		(void)kl_tr_format(state, sizeof(state), kl_trn("{1} security key is registered.", "{1} security keys are registered.", (unsigned long)count), number, (const char *)NULL);
+	}
 	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, state, KEYS_TEXT_SUB, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
 	y += 36;
 
@@ -631,7 +637,9 @@ keys_step(
 	unsigned step)
 {
 	struct se_keys *keys;
-	char body[SE_MESSAGE * 2U];
+	char body[KEYS_TEXT_BYTES];
+	char shortest[16];
+	char longest[16];
 	unsigned place;
 	unsigned count;
 	int ops;
@@ -647,65 +655,71 @@ keys_step(
 	case KEYS_STEP_PASSWORD:
 		se_field_clear(&keys->password);
 		if (keys->flow == SE_KEYS_FLOW_REMOVE) {
-			(void)snprintf(body, sizeof(body), "Remove \"%s\"? It will no longer sign in or unlock on this computer. Type your password to remove it.", keys->label);
-			se_dialog_step(app, "Remove the security key", place, count, body, "Remove", 0);
+			(void)kl_tr_format(body, sizeof(body), kl_tr("Remove \"{1}\"? It will no longer sign in or unlock on this computer. Type your password to remove it."), keys->label, (const char *)NULL);
+			se_dialog_step(app, kl_tr("Remove the security key"), place, count, body, kl_tr("Remove"), 0);
 		} else if (keys->flow == SE_KEYS_FLOW_RESET) {
-			se_dialog_step(app, "Reset the security key", place, count, "Type your password. Then you will plug the key in again and touch it.", "Reset Key", 1);
+			se_dialog_step(app, kl_tr("Reset the security key"), place, count, kl_tr("Type your password. Then you will plug the key in again and touch it."), kl_tr("Reset Key"), 1);
 		} else if (keys->flow == SE_KEYS_FLOW_OPTIONS) {
-			se_dialog_step(app, "Sign in with a security key", place, count, "Type your password to change how your key signs you in.", "Change", keys->weaker);
+			se_dialog_step(app, kl_tr("Sign in with a security key"), place, count, kl_tr("Type your password to change how your key signs you in."), kl_tr("Change"), keys->weaker);
 		} else {
-			se_dialog_step(app, "Add a security key", place, count, "Type your password to add a security key to your account.", "Next", 0);
+			se_dialog_step(app, kl_tr("Add a security key"), place, count, kl_tr("Type your password to add a security key to your account."), kl_tr("Next"), 0);
 		}
 
 		/* The password's field. */
-		se_dialog_field(app, "Password", "Your password now", SE_FIELD_SECRET, 0U);
+		se_dialog_field(app, kl_tr("Password"), kl_tr("Your password now"), SE_FIELD_SECRET, 0U);
 		break;
 	case KEYS_STEP_INSERT:
-		se_dialog_step(app, "Your security key", place, count, "", NULL, keys->flow == SE_KEYS_FLOW_ADD);
+		se_dialog_step(app, kl_tr("Your security key"), place, count, "", NULL, keys->flow == SE_KEYS_FLOW_ADD);
 		keys_ask_info(app);
 		break;
 	case KEYS_STEP_NAME:
-		se_dialog_step(app, "Name the key", place, count, "Give the key a name you will know it by in this list.", "Next", 1);
-		se_dialog_field(app, "Name", "YubiKey, for example", SE_FIELD_TEXT, KL_SYSTEM_KEY_LABEL_MAX);
+		se_dialog_step(app, kl_tr("Name the key"), place, count, kl_tr("Give the key a name you will know it by in this list."), kl_tr("Next"), 1);
+		se_dialog_field(app, kl_tr("Name"), kl_tr("YubiKey, for example"), SE_FIELD_TEXT, KL_SYSTEM_KEY_LABEL_MAX);
 		se_dialog_set_text(app, 0U, keys->name);
 		break;
 	case KEYS_STEP_SET_PIN:
-		(void)snprintf(body, sizeof(body), "The key has no PIN yet. Choose one of %u to %u characters; the key asks it whenever it signs you in.", keys->info.min, KEYS_PIN_MAX);
-		se_dialog_step(app, "Set the key's PIN", place, count, body, "Set PIN", keys->flow == SE_KEYS_FLOW_ADD);
-		se_dialog_field(app, "New PIN", "The key's new PIN", SE_FIELD_SECRET, KEYS_PIN_MAX);
-		se_dialog_field(app, "New PIN again", "The same again", SE_FIELD_SECRET, KEYS_PIN_MAX);
+		(void)snprintf(shortest, sizeof(shortest), "%u", keys->info.min);
+		(void)snprintf(longest, sizeof(longest), "%u", KEYS_PIN_MAX);
+		(void)kl_tr_format(body, sizeof(body), kl_tr("The key has no PIN yet. Choose one of {1} to {2} characters; the key asks it whenever it signs you in."), shortest, longest, (const char *)NULL);
+		se_dialog_step(app, kl_tr("Set the key's PIN"), place, count, body, kl_tr("Set PIN"), keys->flow == SE_KEYS_FLOW_ADD);
+		se_dialog_field(app, kl_tr("New PIN"), kl_tr("The key's new PIN"), SE_FIELD_SECRET, KEYS_PIN_MAX);
+		se_dialog_field(app, kl_tr("New PIN again"), kl_tr("The same again"), SE_FIELD_SECRET, KEYS_PIN_MAX);
 		break;
 	case KEYS_STEP_CHANGE:
-		(void)snprintf(body, sizeof(body), "Type the key's PIN now, then a new one of %u to %u characters.", keys->info.min, KEYS_PIN_MAX);
-		se_dialog_step(app, "Change the key's PIN", place, count, body, "Change PIN", 0);
-		se_dialog_field(app, "Key PIN", "The key's PIN now", SE_FIELD_SECRET, KEYS_PIN_MAX);
-		se_dialog_field(app, "New PIN", "The key's new PIN", SE_FIELD_SECRET, KEYS_PIN_MAX);
-		se_dialog_field(app, "New PIN again", "The same again", SE_FIELD_SECRET, KEYS_PIN_MAX);
+		(void)snprintf(shortest, sizeof(shortest), "%u", keys->info.min);
+		(void)snprintf(longest, sizeof(longest), "%u", KEYS_PIN_MAX);
+		(void)kl_tr_format(body, sizeof(body), kl_tr("Type the key's PIN now, then a new one of {1} to {2} characters."), shortest, longest, (const char *)NULL);
+		se_dialog_step(app, kl_tr("Change the key's PIN"), place, count, body, kl_tr("Change PIN"), 0);
+		se_dialog_field(app, kl_tr("Key PIN"), kl_tr("The key's PIN now"), SE_FIELD_SECRET, KEYS_PIN_MAX);
+		se_dialog_field(app, kl_tr("New PIN"), kl_tr("The key's new PIN"), SE_FIELD_SECRET, KEYS_PIN_MAX);
+		se_dialog_field(app, kl_tr("New PIN again"), kl_tr("The same again"), SE_FIELD_SECRET, KEYS_PIN_MAX);
 		break;
 	case KEYS_STEP_PIN:
-		(void)snprintf(body, sizeof(body), "%s", "Type the key's own PIN.");
+		(void)snprintf(body, sizeof(body), "%s", kl_tr("Type the key's own PIN."));
 		if (!ops)
-			(void)snprintf(body, sizeof(body), "%s", "Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal.");
-		if (keys->info_known && keys->info.retries != 0U && keys->info.retries <= KEYS_RETRIES_SHOWN)
-			(void)snprintf(body, sizeof(body), "Type the key's own PIN. %u tries are left before the key locks.", keys->info.retries);
-		se_dialog_step(app, "The key's PIN", place, count, body, "Add Key", 1);
-		se_dialog_field(app, "Key PIN", "The key's own PIN", SE_FIELD_SECRET, KEYS_PIN_MAX);
+			(void)snprintf(body, sizeof(body), "%s", kl_tr("Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal."));
+		if (keys->info_known && keys->info.retries != 0U && keys->info.retries <= KEYS_RETRIES_SHOWN) {
+			(void)snprintf(shortest, sizeof(shortest), "%u", keys->info.retries);
+			(void)kl_tr_format(body, sizeof(body), kl_tr("Type the key's own PIN. {1} tries are left before the key locks."), shortest, (const char *)NULL);
+		}
+		se_dialog_step(app, kl_tr("The key's PIN"), place, count, body, kl_tr("Add Key"), 1);
+		se_dialog_field(app, kl_tr("Key PIN"), kl_tr("The key's own PIN"), SE_FIELD_SECRET, KEYS_PIN_MAX);
 		if (ops)
-			se_dialog_link(app, "Forgot the PIN? Reset the key");
+			se_dialog_link(app, kl_tr("Forgot the PIN? Reset the key"));
 		break;
 	case KEYS_STEP_WARNING:
 		if (keys->flow == SE_KEYS_FLOW_OPTIONS) {
-			(void)snprintf(body, sizeof(body), "%s", "Anyone who has your security key can sign in to this computer with a touch, without its PIN.");
+			(void)snprintf(body, sizeof(body), "%s", kl_tr("Anyone who has your security key can sign in to this computer with a touch, without its PIN."));
 			if (!keys->option_touch)
-				(void)snprintf(body, sizeof(body), "%s", "Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe.");
-			se_dialog_step(app, "Sign in with a security key", place, count, body, "Continue", 0);
+				(void)snprintf(body, sizeof(body), "%s", kl_tr("Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe."));
+			se_dialog_step(app, kl_tr("Sign in with a security key"), place, count, body, kl_tr("Continue"), 0);
 			break;
 		}
 
 		/* A reset's warning. */
-		se_dialog_step(app, "Reset the security key", place, count,
-		    "Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too.",
-		    "Continue", 0);
+		se_dialog_step(app, kl_tr("Reset the security key"), place, count,
+		    kl_tr("Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too."),
+		    kl_tr("Continue"), 0);
 		break;
 	default:
 		break;
@@ -756,7 +770,7 @@ keys_act(
 	if (action == SE_DIALOG_IDLE) {
 		if (keys->password.length != 0U && !keys->asked) {
 			keys_step(app, KEYS_STEP_PASSWORD);
-			se_dialog_error(app, "For your security, type your password again.");
+			se_dialog_error(app, kl_tr("For your security, type your password again."));
 		}
 
 		/* Done. */
@@ -918,8 +932,8 @@ keys_ask_info(
 	keys = &app->keys;
 	error = kl_system_account_key_info(app->system, &request);
 	if (error != 0) {
-		se_dialog_step(app, "Your security key", 0U, 0U, "", "Check Again", 0);
-		se_dialog_error(app, "The desktop cannot tell what key is there.");
+		se_dialog_step(app, kl_tr("Your security key"), 0U, 0U, "", kl_tr("Check Again"), 0);
+		se_dialog_error(app, kl_tr("The desktop cannot tell what key is there."));
 		se_log("KEYS info errno=%d", error);
 		return;
 	}
@@ -927,7 +941,7 @@ keys_ask_info(
 	/* Busy until the answer. */
 	keys->info_asked = 1;
 	keys->info_request = request;
-	se_dialog_busy(app, "Looking for your security key...", 0);
+	se_dialog_busy(app, kl_tr("Looking for your security key..."), 0);
 	se_log("KEYS info request=%u", request);
 }
 
@@ -956,20 +970,20 @@ keys_info_result(
 	keys_place(app, KEYS_STEP_INSERT, &place, &count);
 	back = keys->flow == SE_KEYS_FLOW_ADD;
 	if (error != 0 || !known) {
-		se_dialog_step(app, "Your security key", place, count, "", "Check Again", back);
-		se_dialog_error(app, "The desktop could not tell what key is there. Try again.");
+		se_dialog_step(app, kl_tr("Your security key"), place, count, "", kl_tr("Check Again"), back);
+		se_dialog_error(app, kl_tr("The desktop could not tell what key is there. Try again."));
 		return;
 	}
 
 	/* None: plugged in or held to the reader, waited for (a key that comes asks again). */
 	if (info.count == 0U) {
-		se_dialog_step(app, "Your security key", place, count, "Plug in your security key, or hold it to the reader.", "Check Again", back);
+		se_dialog_step(app, kl_tr("Your security key"), place, count, kl_tr("Plug in your security key, or hold it to the reader."), kl_tr("Check Again"), back);
 		return;
 	}
 
 	/* Several: one at a time. */
 	if (info.count > 1U) {
-		se_dialog_step(app, "Your security key", place, count, "More than one key is there. Leave only the one key.", "Check Again", back);
+		se_dialog_step(app, kl_tr("Your security key"), place, count, kl_tr("More than one key is there. Leave only the one key."), kl_tr("Check Again"), back);
 		return;
 	}
 
@@ -1028,14 +1042,14 @@ keys_ask(
 	pin[0] = '\0';
 	fresh[0] = '\0';
 	cancellable = keys_ops(app);
-	busy = "Checking the password...";
+	busy = kl_tr("Checking the password...");
 	keys->setting_pin = 0;
 	switch (keys->step) {
 	case KEYS_STEP_SET_PIN:
 		(void)snprintf(fresh, sizeof(fresh), "%s", se_dialog_text(app, 0U));
 		error = kl_system_account_key_pin(app->system, NULL, fresh, &request);
 		keys->setting_pin = 1;
-		busy = "Setting the key's PIN...";
+		busy = kl_tr("Setting the key's PIN...");
 		if (keys->flow == SE_KEYS_FLOW_ADD) {
 			se_field_clear(&keys->pin);
 			kl_field_set(&keys->pin, fresh);
@@ -1047,12 +1061,12 @@ keys_ask(
 		(void)snprintf(pin, sizeof(pin), "%s", se_dialog_text(app, 0U));
 		(void)snprintf(fresh, sizeof(fresh), "%s", se_dialog_text(app, 1U));
 		error = kl_system_account_key_pin(app->system, pin, fresh, &request);
-		busy = "Changing the key's PIN...";
+		busy = kl_tr("Changing the key's PIN...");
 		break;
 	case KEYS_STEP_PIN:
 		(void)snprintf(pin, sizeof(pin), "%s", se_dialog_text(app, 0U));
 		error = kl_system_account_add_key(app->system, keys->password.text, keys->name, pin, &request);
-		busy = "Checking the password and the key...";
+		busy = kl_tr("Checking the password and the key...");
 		break;
 	default:
 		if (keys->flow == SE_KEYS_FLOW_REMOVE) {
@@ -1075,7 +1089,7 @@ keys_ask(
 
 	/* Not asked: said at once. */
 	if (error != 0) {
-		se_dialog_error(app, "The security key could not be changed.");
+		se_dialog_error(app, kl_tr("The security key could not be changed."));
 		se_log("KEYS key errno=%d", error);
 		return;
 	}
@@ -1083,7 +1097,7 @@ keys_ask(
 	/* An addition's last step shows the touch to come. */
 	if (keys->step == KEYS_STEP_PIN) {
 		keys->step = KEYS_STEP_TOUCH;
-		se_dialog_step(app, "Touch the key", 0U, 0U, "When the key asks, touch it (its light blinks). A key held to the reader is touched by being there.", "Add Key", 0);
+		se_dialog_step(app, kl_tr("Touch the key"), 0U, 0U, kl_tr("When the key asks, touch it (its light blinks). A key held to the reader is touched by being there."), kl_tr("Add Key"), 0);
 	}
 
 	/* Busy until the answer (the touch's or the replug's word may come first). */
@@ -1101,9 +1115,9 @@ keys_result(
 	int error)
 {
 	struct se_keys *keys;
-	char text[SE_MESSAGE];
+	char text[KEYS_TEXT_BYTES];
 	char added_name[KL_SYSTEM_KEY_NAME_MAX + 1U];
-	const char *plural;
+	char number[16];
 	const char *transport;
 	unsigned added_kind;
 
@@ -1127,8 +1141,8 @@ keys_result(
 	if (keys->flow == SE_KEYS_FLOW_ADD && keys->setting_pin) {
 		keys->setting_pin = 0;
 		keys->step = KEYS_STEP_PIN;
-		se_dialog_step(app, "The key's PIN", 0U, 0U, "", "Add Key", 0);
-		se_dialog_field(app, "Key PIN", "", SE_FIELD_SECRET, KEYS_PIN_MAX);
+		se_dialog_step(app, kl_tr("The key's PIN"), 0U, 0U, "", kl_tr("Add Key"), 0);
+		se_dialog_field(app, kl_tr("Key PIN"), "", SE_FIELD_SECRET, KEYS_PIN_MAX);
 		se_dialog_set_text(app, 0U, keys->pin.text);
 		se_field_clear(&keys->pin);
 		keys_ask(app);
@@ -1137,30 +1151,28 @@ keys_result(
 
 	/* A PIN's change. */
 	if (keys->flow == SE_KEYS_FLOW_KEY_PIN) {
-		keys_end_with(app, "Security key", "The key's PIN is set. The key asks it whenever it signs you in.");
+		keys_end_with(app, kl_tr("Security key"), kl_tr("The key's PIN is set. The key asks it whenever it signs you in."));
 		return;
 	}
 
 	/* A reset, with the registrations that went. */
 	if (keys->flow == SE_KEYS_FLOW_RESET) {
 		keys->removed = kl_system_account_key_removed(app->system);
-		plural = "s";
-		if (keys->removed == 1U)
-			plural = "";
-		(void)snprintf(text, sizeof(text), "The key is reset. %u sign-in registration%s on this computer went with it. Add it again to sign in with it.", keys->removed, plural);
-		keys_end_with(app, "Security key reset", text);
+		(void)snprintf(number, sizeof(number), "%u", keys->removed);
+		(void)kl_tr_format(text, sizeof(text), kl_trn("The key is reset. {1} sign-in registration on this computer went with it. Add it again to sign in with it.", "The key is reset. {1} sign-in registrations on this computer went with it. Add it again to sign in with it.", keys->removed), number, (const char *)NULL);
+		keys_end_with(app, kl_tr("Security key reset"), text);
 		return;
 	}
 
 	/* The way to sign in. */
 	if (keys->flow == SE_KEYS_FLOW_OPTIONS) {
-		keys_end_with(app, "Sign in with a security key", "Changed. The login screen always asks for a touch; the locked screen as you chose.");
+		keys_end_with(app, kl_tr("Sign in with a security key"), kl_tr("Changed. The login screen always asks for a touch; the locked screen as you chose."));
 		return;
 	}
 
 	/* A removal, or an addition. */
 	if (keys->flow == SE_KEYS_FLOW_REMOVE) {
-		keys_end_with(app, "Security key", "The security key is removed.");
+		keys_end_with(app, kl_tr("Security key"), kl_tr("The security key is removed."));
 		return;
 	}
 
@@ -1170,13 +1182,13 @@ keys_result(
 		if (added_kind == 2U)
 			transport = "NFC";
 		if (added_name[0] != '\0')
-			(void)snprintf(text, sizeof(text), "The security key is added: %s (%s). The login and locked screens take it from now on.", added_name, transport);
+			(void)kl_tr_format(text, sizeof(text), kl_tr("The security key is added: {1} ({2}). The login and locked screens take it from now on."), added_name, transport, (const char *)NULL);
 		else
-			(void)snprintf(text, sizeof(text), "The security key is added (%s). The login and locked screens take it from now on.", transport);
-		keys_end_with(app, "Security key", text);
+			(void)kl_tr_format(text, sizeof(text), kl_tr("The security key is added ({1}). The login and locked screens take it from now on."), transport, (const char *)NULL);
+		keys_end_with(app, kl_tr("Security key"), text);
 		return;
 	}
-	keys_end_with(app, "Security key", "The security key is added. The login and locked screens take it from now on.");
+	keys_end_with(app, kl_tr("Security key"), kl_tr("The security key is added. The login and locked screens take it from now on."));
 }
 
 /* Says what went wrong, at the step it sends the user back to. */
@@ -1198,16 +1210,16 @@ keys_failed(
 		message = se_keys_refusal(app, keys->request);
 		break;
 	case EINVAL:
-		message = "The key's name or PIN is not accepted.";
+		message = kl_tr("The key's name or PIN is not accepted.");
 		break;
 	case ENOTSUP:
-		message = "This desktop cannot use security keys.";
+		message = kl_tr("This desktop cannot use security keys.");
 		break;
 	case EBUSY:
-		message = "Another check is under way, or the screen was locked. Try again in a moment.";
+		message = kl_tr("Another check is under way, or the screen was locked. Try again in a moment.");
 		break;
 	default:
-		message = "The security key could not be changed.";
+		message = kl_tr("The security key could not be changed.");
 		break;
 	}
 
@@ -1243,7 +1255,7 @@ keys_failed(
 	/* A reset that may have reset the key: said so. */
 	same = refused && strcmp(reason, "timeout") == 0;
 	if (same && keys->flow == SE_KEYS_FLOW_RESET) {
-		keys_end_with(app, "Security key", "The key may or may not have been reset. If it no longer signs in, add it again.");
+		keys_end_with(app, kl_tr("Security key"), kl_tr("The key may or may not have been reset. If it no longer signs in, add it again."));
 		return;
 	}
 
@@ -1269,7 +1281,7 @@ keys_end_with(
 	se_field_clear(&app->keys.password);
 	se_field_clear(&app->keys.pin);
 	app->keys.step = KEYS_STEP_DONE;
-	se_dialog_step(app, title, 0U, 0U, text, "Done", 0);
+	se_dialog_step(app, title, 0U, 0U, text, kl_tr("Done"), 0);
 	se_dialog_final(app);
 }
 
@@ -1448,9 +1460,9 @@ keys_option_now(
 }
 
 /*
- * Draws the card of how a security key signs in (ws199-p002): three
- * choices, the one now marked, pressable with a key registered and the
- * keys' own operations; returns the edge below it (the top when not shown).
+ * Draws the card of how a security key signs in: three choices, the one now
+ * marked, pressable with a key registered and the keys' own operations;
+ * returns the edge below it (the top when not shown).
  */
 static int
 keys_options_draw(
@@ -1496,7 +1508,7 @@ keys_options_draw(
 		kl_canvas_ring(canvas, (float)(x + 30), (float)(y + 22), 8.0f, 2.0f, 1.0f, ink);
 		if ((unsigned)index == now)
 			kl_canvas_circle(canvas, (float)(x + 30), (float)(y + 22), 4.0f, SE_COLOR_ACCENT);
-		(void)kl_text_draw_fit(app->text, canvas, x + 50, kl_text_center(KEYS_TEXT_ROW, y + 4, 36), names[index], KEYS_TEXT_ROW, 0, width - 70, ink);
+		(void)kl_text_draw_fit(app->text, canvas, x + 50, kl_text_center(KEYS_TEXT_ROW, y + 4, 36), kl_tr(names[index]), KEYS_TEXT_ROW, 0, width - 70, ink);
 		row.x = x + 16;
 		row.y = y;
 		row.width = width - 32;

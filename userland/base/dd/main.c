@@ -529,11 +529,17 @@ read_expression(
 
 		/* Its unit. */
 		unit = 1;
-		if (*cursor == 'k') {
+		if (*cursor == 'k' || *cursor == 'K') {
 			unit = 1024;
 			cursor++;
 		} else if (*cursor == 'b') {
 			unit = 512;
+			cursor++;
+		} else if (*cursor == 'm' || *cursor == 'M') {
+			unit = 1024ULL * 1024ULL;
+			cursor++;
+		} else if (*cursor == 'g' || *cursor == 'G') {
+			unit = 1024ULL * 1024ULL * 1024ULL;
 			cursor++;
 		}
 

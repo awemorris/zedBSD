@@ -35,8 +35,8 @@ INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
 
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-authorize-host-test.c" "$A/authorize.c" "$A/provider.c" "$A/provider-table.c" \
-	"$A/oauth.c" "$A/https.c" "$A/protocol.c" "$ROOT/userland/base/libpasskey/crypto-openssl.c" \
-	"$ROOT/userland/desktop/mediastorage/json.c" -o "$RUN/accountd-authorize-host-test" -lssl -lcrypto
+	"$A/oauth.c" "$A/https.c" "$ROOT/userland/desktop/libonline/tls.c" "$ROOT/userland/desktop/libonline/http.c" "$A/protocol.c" "$ROOT/userland/base/libpasskey/crypto-openssl.c" \
+	"$ROOT/userland/desktop/mediastorage/json.c" -o "$RUN/accountd-authorize-host-test" -lssl -lcrypto -pthread
 
 if ! timeout 60 "$RUN/accountd-authorize-host-test"; then
 	echo "accountd-authorize: FAIL (1)"

@@ -24,13 +24,17 @@
  * What a member of an interface does when it is used.  A stub throws a
  * TypeError, as a member of an interface with no object does in any
  * environment; native calls a C function; script calls the implementation
- * the interface's script group gives.  A constant has no behavior to give:
- * its behavior is SURFACE_NATIVE with no function, and is not read.
+ * the interface's script group gives; array is the realm's own
+ * Array.prototype function of the member's name (entries, keys, values,
+ * forEach and @@iterator of an interface that iterates its indexed values).
+ * A constant has no behavior to give: its behavior is SURFACE_NATIVE with no
+ * function, and is not read.
  */
 enum surface_behavior {
 	SURFACE_STUB,
 	SURFACE_NATIVE,
-	SURFACE_SCRIPT
+	SURFACE_SCRIPT,
+	SURFACE_ARRAY
 };
 
 /*
@@ -93,7 +97,9 @@ enum surface_idl {
 	/* The enumeration TaskPriority, whose values a member of an init is checked against. */
 	SURFACE_IDL_TASK_PRIORITY,
 	/* Promise<any>: a value that is not a promise is made one. */
-	SURFACE_IDL_PROMISE
+	SURFACE_IDL_PROMISE,
+	/* AudioBuffer: a member of an init that must be one. */
+	SURFACE_IDL_AUDIO_BUFFER
 };
 
 /*
@@ -166,6 +172,7 @@ struct surface_member {
 	uint8_t symbol;        /* enum surface_symbol */
 	uint8_t idl;           /* an attribute's type, enum surface_idl; SURFACE_IDL_NONE for an operation and a constant */
 	uint8_t nullable;      /* 1 if an attribute's type is nullable */
+	uint8_t group;         /* SURFACE_SCRIPT: the number of the script group that implements the member; 0 otherwise */
 	uint16_t length;       /* an operation's length; 0 otherwise */
 	double constant;       /* a constant's value; 0 otherwise */
 	const char *forward;   /* SURFACE_ATTRIBUTE_FORWARD: the name of the attribute the setter assigns to; NULL otherwise */
@@ -191,7 +198,7 @@ struct surface_interface {
 	uint8_t construct;          /* enum surface_construct */
 	uint8_t instances;          /* enum surface_instances */
 	uint8_t parent_kind;        /* enum surface_parent */
-	uint8_t group;              /* the number of the script group the members and the constructor use; 0 when none */
+	uint8_t group;              /* the number of the script group the constructor uses, or else the only one the members use; 0 when none */
 	uint8_t existing_kind;      /* enum surface_parent */
 	int32_t parent;             /* a BIND_ index, a surface number, or an index of surface_globals[], by parent_kind */
 	int32_t existing;           /* the same, by existing_kind */

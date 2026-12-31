@@ -156,6 +156,8 @@ static struct heap_cache *cache_for_heap(void);
 static unsigned cache_class(size_t capacity);
 static void *cache_take(size_t size);
 static int cache_put(void *pointer);
+static struct heap_block *cache_judge(void *pointer);
+static void *cache_realloc(void *pointer, size_t size);
 static void cache_return(struct heap_cache *cache, unsigned class_index, unsigned keep);
 
 #ifdef KERN_KERNEL_HEAP_TRACE
@@ -2374,6 +2376,14 @@ void *heap_calloc_active(size_t count, size_t size)
 void *heap_realloc_active(void *pointer, size_t size)
 {
 	void *result;
+
+	/* A new allocation, or a small change of a small block, without the lock. */
+	if (pointer == NULL)
+		return heap_alloc_active(size);
+	result = cache_realloc(pointer, size);
+	if (result != NULL)
+		return result;
+
 	__libc_heap_lock();
 	result = heap_allocator_realloc(active_heap, pointer, size);
 	__libc_heap_unlock();
@@ -2673,11 +2683,9 @@ static int
 cache_put(
 	void *pointer)
 {
-	struct heap_allocator *heap;
 	struct heap_cache *cache;
 	struct heap_block *block;
 	unsigned class_index;
-	uint8_t *bytes;
 
 	/* Nothing to free. */
 	if (pointer == NULL)
@@ -2688,26 +2696,9 @@ cache_put(
 	if (cache == NULL)
 		return 0;
 
-	/* Refuses a pointer that cannot follow a header inside the heap. */
-	heap = active_heap;
-	bytes = pointer;
-	if (bytes < heap->begin + block_header_size())
-		return 0;
-	if (bytes >= __atomic_load_n(&heap->end, __ATOMIC_ACQUIRE))
-		return 0;
-	if ((uintptr_t)bytes % HEAP_ALIGNMENT != 0U)
-		return 0;
-
-	/*
-	 * Refuses a header that is not a small block in use (a cached one has
-	 * more used bytes than room, and the heap's free counts the error).
-	 */
-	block = (struct heap_block *)(bytes - block_header_size());
-	if (block->magic != HEAP_MAGIC)
-		return 0;
-	if (block->state != HEAP_USED)
-		return 0;
-	if (block->used > block->capacity)
+	/* Refuses what is not a small block in use. */
+	block = cache_judge(pointer);
+	if (block == NULL)
 		return 0;
 	class_index = cache_class(block->capacity);
 	if (class_index >= HEAP_CACHE_CLASSES)
@@ -2724,6 +2715,103 @@ cache_put(
 	cache->head[class_index] = block;
 	cache->count[class_index]++;
 	return 1;
+}
+
+/*
+ * Judges a pointer without the lock.  Returns its block when it follows the
+ * header of a block in use inside the grown memory, or NULL for any other,
+ * which the heap's own path then judges.  A cached block has more used bytes
+ * than room, so it is not one in use.
+ */
+static struct heap_block *
+cache_judge(
+	void *pointer)
+{
+	struct heap_allocator *heap;
+	struct heap_block *block;
+	uint8_t *bytes;
+	uint8_t *end;
+
+	/* Refuses a pointer that cannot follow a header inside the heap. */
+	heap = active_heap;
+	bytes = pointer;
+	if (bytes < heap->begin + block_header_size())
+		return NULL;
+	end = __atomic_load_n(&heap->end, __ATOMIC_ACQUIRE);
+	if (bytes >= end)
+		return NULL;
+	if ((uintptr_t)bytes % HEAP_ALIGNMENT != 0U)
+		return NULL;
+
+	/* Refuses a header that does not show a block in use. */
+	block = (struct heap_block *)(bytes - block_header_size());
+	if (block->magic != HEAP_MAGIC)
+		return NULL;
+	if (block->state != HEAP_USED)
+		return NULL;
+	if (block->used > block->capacity)
+		return NULL;
+
+	/* The block is the caller's: no other thread changes its header. */
+	return block;
+}
+
+/*
+ * Resizes a block without the lock: in its place when the size fits it and
+ * leaves no room worth giving back, or by a move between two small blocks of
+ * the calling thread's cache.  Returns NULL, with nothing changed, when the
+ * caller has to resize it under the lock.
+ */
+static void *
+cache_realloc(
+	void *pointer,
+	size_t size)
+{
+	struct heap_cache *cache;
+	struct heap_block *block;
+	size_t capacity;
+	unsigned class_index;
+	void *moved;
+	int kept;
+
+	/* Serves a block in use of a heap a cache may serve. */
+	cache = cache_for_heap();
+	if (cache == NULL)
+		return NULL;
+	block = cache_judge(pointer);
+	if (block == NULL)
+		return NULL;
+
+	/* A zero size keeps a minimal block, as the heap's own path does. */
+	if (size == 0U)
+		size = 1U;
+	capacity = aligned_size(size);
+	if (capacity == 0U)
+		return NULL;
+
+	/* A size that fits stays, unless the rest is enough for a block of its own. */
+	if (capacity <= block->capacity) {
+		if (block->capacity - capacity >= block_header_size() + HEAP_ALIGNMENT)
+			return NULL;
+		cache->bytes_delta += (long)size - (long)block->used;
+		block->used = size;
+		return pointer;
+	}
+
+	/* A small block that grows moves to another small one. */
+	class_index = cache_class(block->capacity);
+	if (class_index >= HEAP_CACHE_CLASSES)
+		return NULL;
+	moved = cache_take(size);
+	if (moved == NULL)
+		return NULL;
+	memcpy(moved, pointer, block->used);
+
+	/* The old block waits in its class; the cache that gave the new one takes it. */
+	kept = cache_put(pointer);
+	if (!kept)
+		heap_free_active(pointer);
+	return moved;
 }
 
 /*

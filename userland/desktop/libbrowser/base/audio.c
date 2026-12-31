@@ -29,8 +29,15 @@
  * A call into the output that waits (open, start, stop, close) is bracketed
  * by the sources' call_on: their heard positions then run on at the
  * monotonic clock's pace, up to what was written, and the frames so heard
- * are passed over unmixed afterwards.  When the stream starts, what the
+ * are passed over unmixed afterwards.  A source whose sound has yet to
+ * begin stands still first, for up to WB_AUDIO_HOLD_MS a call, so that its
+ * first frames are not among those.  When the stream starts, what the
  * virtual output mixed ahead and dropped is mixed again for the device.
+ *
+ * A diverted source is read by its owner (wb_audio_source_take), not mixed:
+ * the mixer keeps its floor up to date and, when nobody takes from it, moves
+ * it on by the clock.  Its heard position is reckoned from the last take:
+ * the frame it reached and the time that frame is heard.
  */
 
 #include "base/audio.h"
@@ -66,6 +73,9 @@
 
 /* Nanoseconds in a millisecond. */
 #define NS_PER_MS		1000000ULL
+
+/* The sample value that is 1.0 as a float, for the frames a diverted source's reader takes. */
+#define SAMPLE_UNIT		32768.0f
 
 /* The range of a sample, as the floats of a sum. */
 #define SAMPLE_MIN		(-32768.0f)
@@ -120,7 +130,9 @@ struct wb_audio_source {
 
 	/*
 	 * While a call into the output waits (call_on): the heard position and
-	 * the time it runs on from, at the clock's pace.
+	 * the time it runs on from, at the clock's pace.  The time is later than
+	 * the call's beginning for a source whose sound has yet to begin: its
+	 * heard position stands still until then.
 	 */
 	int call_on;
 	uint64_t call_h0;
@@ -131,6 +143,22 @@ struct wb_audio_source {
 
 	/* Whether the last tick read frames from this source. */
 	int read_last_tick;
+
+	/* Whether its owner's reader reads it (1) instead of the mixer (0). */
+	int diverted;
+
+	/* A diverted source: the source frame the reader reached, and when (ns) that frame is heard. */
+	uint64_t taken_end;
+	uint64_t taken_end_ns;
+
+	/* The time of the last take (or of the divert or play), and of the last tick that looked. */
+	uint64_t pulled_ns;
+	uint64_t tick_ns;
+
+	/* Nobody takes from it: the clock moves it on from the frame paced_from at paced_ns. */
+	int paced;
+	uint64_t paced_from;
+	uint64_t paced_ns;
 };
 
 /*
@@ -210,8 +238,12 @@ static void source_cut(struct wb_audio_source *source, uint64_t value);
 static void source_add_anchor(struct wb_audio_source *source, uint64_t out, uint64_t from, uint64_t count);
 static void source_trim(struct wb_audio_source *source, uint64_t heard_g);
 static void source_capture_call(struct wb_audio_source *source, uint64_t now_ns);
+static int source_call_holds(struct wb_audio_source *source, uint64_t value);
+static void source_restart_call(struct wb_audio_source *source);
 static void source_finish_call(struct wb_audio_source *source, uint64_t now_ns);
 static int source_audible(struct wb_audio_source *source);
+static uint64_t source_taken_value(struct wb_audio_source *source);
+static void source_pace(struct wb_audio_source *source);
 static void mixer_read_position(struct wb_audio_mixer *mixer, uint64_t now_ns, struct audio_position *position);
 static int mixer_any_audible(struct wb_audio_mixer *mixer);
 static int mixer_decide(struct wb_audio_mixer *mixer, uint64_t now_ns, int audible, int became_audible, const struct audio_position *position);
@@ -620,6 +652,34 @@ wb_audio_source_write(
 }
 
 /*
+ * Reports how many of the frames written to a source the mixer has not taken.
+ */
+size_t
+wb_audio_source_waiting(
+	struct wb_audio_source *source)
+{
+	uint64_t written;
+	uint64_t mixed;
+
+	/* The writer's own count, which no other thread changes. */
+	written = portable_atomic_load(&source->written, PORTABLE_RELAXED);
+
+	/* Where the mixer reads next. */
+	wb_mutex_lock(&source->lock);
+
+	mixed = source->mixed;
+
+	wb_mutex_unlock(&source->lock);
+
+	/* A mixer that reached the writer's count has nothing left to take. */
+	if (mixed >= written)
+		return 0;
+
+	/* Succeeded: the frames that wait. */
+	return (size_t)(written - mixed);
+}
+
+/*
  * Reports how many of a source's frames were heard.
  */
 uint64_t
@@ -662,10 +722,13 @@ wb_audio_source_flush(
 	source->heard_last = 0;
 	source->call_h0 = 0;
 	source->held_at = 0;
+	source->taken_end = 0;
+	source->taken_end_ns = 0;
+	source->paced = 0;
 
 	/* While a call waits, what is written next runs on from here. */
 	if (source->call_on)
-		source->call_t0_ns = mixer_clock(source->mixer);
+		source_restart_call(source);
 
 	wb_mutex_unlock(&source->lock);
 }
@@ -692,7 +755,12 @@ wb_audio_source_play(
 	if (playing != 0 && !now_playing) {
 		/* Plays: the next sum reads from the held position; a call that waits runs it on from now. */
 		if (source->call_on)
-			source->call_t0_ns = mixer_clock(mixer);
+			source_restart_call(source);
+
+		/* A diverted source's reader has a while to take from it before the clock moves it on. */
+		source->pulled_ns = mixer_clock(mixer);
+		source->tick_ns = source->pulled_ns;
+		source->paced = 0;
 		portable_atomic_store(&source->playing, 1, PORTABLE_RELEASE);
 	} else if (playing == 0 && now_playing) {
 		/* Holds: heard stands still at its value now, and what was mixed and not heard is mixed again. */
@@ -701,10 +769,134 @@ wb_audio_source_play(
 		source->call_h0 = value;
 		source->mixed = value;
 		source_cut(source, value);
+		source->taken_end = value;
+		source->taken_end_ns = 0;
+		source->paced = 0;
 		portable_atomic_store(&source->playing, 0, PORTABLE_RELEASE);
 	}
 
 	wb_mutex_unlock(&source->lock);
+}
+
+/*
+ * Has a source read by its owner's reader instead of the mixer, or by the
+ * mixer again.
+ */
+void
+wb_audio_source_divert(
+	struct wb_audio_source *source,
+	int diverted)
+{
+	struct wb_audio_mixer *mixer;
+	uint64_t position;
+	uint64_t value;
+	uint64_t now;
+	int wanted;
+
+	mixer = source->mixer;
+	position = source_position(mixer);
+	wanted = 0;
+	if (diverted != 0)
+		wanted = 1;
+
+	wb_mutex_lock(&source->lock);
+
+	/* Nothing changes for a source already read as wanted. */
+	if (source->diverted == wanted) {
+		wb_mutex_unlock(&source->lock);
+		return;
+	}
+
+	/* What was heard stands; what was read ahead of it goes to the new reader. */
+	value = source_value(source, position);
+	now = mixer_clock(mixer);
+	source->held_at = value;
+	source->mixed = value;
+	source->anchor_first = 0;
+	source->anchor_count = 0;
+	source->read_last_tick = 0;
+	source->call_h0 = value;
+	source->call_t0_ns = now;
+	source->call_on = 0;
+
+	/* The new reader starts from here. */
+	source->taken_end = value;
+	source->taken_end_ns = 0;
+	source->pulled_ns = now;
+	source->tick_ns = now;
+	source->paced = 0;
+	source->diverted = wanted;
+
+	wb_mutex_unlock(&source->lock);
+}
+
+/*
+ * Takes frames of a diverted, playing source for its owner's reader.
+ */
+size_t
+wb_audio_source_take(
+	struct wb_audio_source *source,
+	float *frames,
+	size_t count,
+	uint64_t lead_ns)
+{
+	uint64_t written;
+	uint64_t available;
+	uint64_t now;
+	size_t slot;
+	size_t i;
+	float gain;
+	float sample;
+	int playing;
+
+	wb_mutex_lock(&source->lock);
+
+	/* Only a diverted source that plays gives its frames. */
+	playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
+	if (!source->diverted || !playing) {
+		wb_mutex_unlock(&source->lock);
+		return 0;
+	}
+
+	/* The reader is there: the clock does not move the source on. */
+	now = mixer_clock(source->mixer);
+	source->pulled_ns = now;
+	source->paced = 0;
+
+	/* As many as were written and not taken. */
+	written = portable_atomic_load(&source->written, PORTABLE_ACQUIRE);
+	available = 0;
+	if (written > source->mixed)
+		available = written - source->mixed;
+	if ((uint64_t)count > available)
+		count = (size_t)available;
+
+	/* Copies them out as floats, the gain applied. */
+	gain = gain_value(source);
+	slot = (size_t)(source->mixed % WB_AUDIO_RING_FRAMES);
+	for (i = 0;
+	     i < count;
+	     i++) {
+		sample = (float)source->ring[slot * WB_AUDIO_CHANNELS];
+		frames[i * WB_AUDIO_CHANNELS] = sample / SAMPLE_UNIT * gain;
+		sample = (float)source->ring[slot * WB_AUDIO_CHANNELS + 1U];
+		frames[i * WB_AUDIO_CHANNELS + 1U] = sample / SAMPLE_UNIT * gain;
+		slot++;
+		if (slot == WB_AUDIO_RING_FRAMES)
+			slot = 0;
+	}
+
+	/* The last of them is heard after the reader's lead and their own length. */
+	if (count > 0) {
+		source->mixed += count;
+		source->taken_end = source->mixed;
+		source->taken_end_ns = now + lead_ns + (uint64_t)count * 1000000000ULL / WB_AUDIO_RATE;
+	}
+
+	wb_mutex_unlock(&source->lock);
+
+	/* Succeeded: the frames taken. */
+	return count;
 }
 
 /*
@@ -896,6 +1088,9 @@ source_value(
 	if (!playing) {
 		/* A hold stands still. */
 		value = source->held_at;
+	} else if (source->diverted) {
+		/* A diverted source is heard as its reader took it. */
+		value = source_taken_value(source);
 	} else if (source->call_on) {
 		/* While the output's call waits, heard runs on at the clock's pace, up to what was written. */
 		value = source->call_h0 + audio_frames_between(source->call_t0_ns, mixer_clock(mixer));
@@ -933,6 +1128,82 @@ source_value(
 
 	/* Succeeded: the frames heard. */
 	return value;
+}
+
+/*
+ * Reckons a diverted source's heard position from the last take: the frame
+ * it reached, less the frames still to be heard.  The source's lock is held.
+ */
+static uint64_t
+source_taken_value(
+	struct wb_audio_source *source)
+{
+	uint64_t now;
+	uint64_t left;
+	uint64_t value;
+
+	/* The frames between now and the time the last taken one is heard. */
+	now = mixer_clock(source->mixer);
+	left = audio_frames_between(now, source->taken_end_ns);
+	value = 0;
+	if (source->taken_end > left)
+		value = source->taken_end - left;
+	if (value > source->mixed)
+		value = source->mixed;
+
+	/* Succeeded: the frames heard. */
+	return value;
+}
+
+/*
+ * Moves a diverted, playing source on by the clock when nobody took from it
+ * for WB_AUDIO_UNPULLED_MS: the frames that time passed are heard and thrown
+ * away, up to what was written (a shortage is not caught up later).  The
+ * source's lock is held.
+ */
+static void
+source_pace(
+	struct wb_audio_source *source)
+{
+	uint64_t now;
+	uint64_t reached;
+	uint64_t written;
+	int playing;
+
+	/* Only a diverted source. */
+	if (!source->diverted)
+		return;
+
+	/* A held source, or one whose reader took lately, waits. */
+	now = mixer_clock(source->mixer);
+	playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
+	if (!playing || now < source->pulled_ns + WB_AUDIO_UNPULLED_MS * NS_PER_MS) {
+		source->tick_ns = now;
+		return;
+	}
+
+	/* The clock takes over from the last tick. */
+	if (!source->paced) {
+		source->paced = 1;
+		source->paced_from = source->mixed;
+		source->paced_ns = source->tick_ns;
+	}
+
+	/* As far as the clock got, up to what was written. */
+	reached = source->paced_from + audio_frames_between(source->paced_ns, now);
+	written = portable_atomic_load(&source->written, PORTABLE_ACQUIRE);
+	if (reached >= written) {
+		reached = written;
+		source->paced_from = written;
+		source->paced_ns = now;
+	}
+	if (reached > source->mixed)
+		source->mixed = reached;
+
+	/* What was thrown away is heard now. */
+	source->taken_end = source->mixed;
+	source->taken_end_ns = now;
+	source->tick_ns = now;
 }
 
 /* Cuts a source's anchors at a source frame: what lies beyond it is forgotten; the source's lock is held. */
@@ -1027,17 +1298,73 @@ source_capture_call(
 {
 	uint64_t position;
 	uint64_t value;
+	int holds;
 
 	position = source_position(source->mixer);
 
 	wb_mutex_lock(&source->lock);
+
+	/* A diverted source's reader does not wait for the output. */
+	if (source->diverted) {
+		wb_mutex_unlock(&source->lock);
+		return;
+	}
 
 	value = source_value(source, position);
 	source->call_h0 = value;
 	source->call_t0_ns = now_ns;
 	source->call_on = 1;
 
+	/* A sound that has yet to begin waits for the output, for a while, so that its first frames are heard. */
+	holds = source_call_holds(source, value);
+	if (holds)
+		source->call_t0_ns = now_ns + WB_AUDIO_HOLD_MS * NS_PER_MS;
+
 	wb_mutex_unlock(&source->lock);
+}
+
+/*
+ * Tells whether a source with the heard position value stands still as a
+ * call into the output begins to wait: its sound has yet to begin, as at
+ * its start or after a hold or a flush.  The source's lock is held.
+ */
+static int
+source_call_holds(
+	struct wb_audio_source *source,
+	uint64_t value)
+{
+	float gain;
+	int playing;
+
+	/* Frames mixed and not yet heard are on their way: the source's clock is running, and it goes on. */
+	if (source->mixed > value)
+		return 0;
+
+	/* A held source may begin to play while the call waits. */
+	playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
+	if (!playing)
+		return 1;
+
+	/* A muted one loses no sound, so its clock need not wait. */
+	gain = gain_value(source);
+	if (!(gain > 0.0f))
+		return 0;
+
+	/* Its next frame is the first to be heard. */
+	return 1;
+}
+
+/* Has a source's heard position run on from now while a call waits, or later if it still stands still; the source's lock is held. */
+static void
+source_restart_call(
+	struct wb_audio_source *source)
+{
+	uint64_t now;
+
+	/* The later of the two times. */
+	now = mixer_clock(source->mixer);
+	if (source->call_t0_ns < now)
+		source->call_t0_ns = now;
 }
 
 /*
@@ -1059,7 +1386,7 @@ source_finish_call(
 
 	written = portable_atomic_load(&source->written, PORTABLE_ACQUIRE);
 	playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
-	if (playing) {
+	if (playing && !source->diverted) {
 		reached = source->call_h0 + audio_frames_between(source->call_t0_ns, now_ns);
 		if (reached > written)
 			reached = written;
@@ -1085,6 +1412,10 @@ source_audible(
 	/* A held source is silent. */
 	playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
 	if (!playing)
+		return 0;
+
+	/* A diverted one is not the mixer's to play. */
+	if (source->diverted)
 		return 0;
 
 	/* So is a muted one. */
@@ -1325,10 +1656,12 @@ mixer_call(
 		     source != NULL;
 		     source = source->next) {
 			wb_mutex_lock(&source->lock);
-			value = source_value(source, heard_after);
-			if (source->mixed > value)
-				source->mixed = value;
-			source_cut(source, value);
+			if (!source->diverted) {
+				value = source_value(source, heard_after);
+				if (source->mixed > value)
+					source->mixed = value;
+				source_cut(source, value);
+			}
 			wb_mutex_unlock(&source->lock);
 		}
 
@@ -1407,7 +1740,7 @@ mixer_sum(
 		playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
 		written = portable_atomic_load(&source->written, PORTABLE_ACQUIRE);
 		available = 0;
-		if (playing && written > source->mixed)
+		if (playing && !source->diverted && written > source->mixed)
 			available = written - source->mixed;
 		take = count;
 		if ((uint64_t)take > available)
@@ -1503,6 +1836,7 @@ mixer_publish(
 	     source = source->next) {
 		wb_mutex_lock(&source->lock);
 
+		source_pace(source);
 		value = source_value(source, position->heard_g);
 		source_trim(source, position->heard_g);
 		portable_atomic_store(&source->floor, value, PORTABLE_RELEASE);

@@ -31,6 +31,7 @@
 /* The code of the event that wakes the loop (the window's dispatch drops it; the loop then polls). */
 #define CLOUD_POSTED		0x636c6f75U
 
+static void cloud_add_due(struct se_app *app);
 static void cloud_wake(void *context);
 static void cloud_list(struct se_app *app);
 static void cloud_apply(struct se_app *app, const struct kl_online_answer *answer);
@@ -90,9 +91,11 @@ se_cloud_poll(
 	/* What the sync daemons say, followed from the same page. */
 	se_cloud_sync_poll(app);
 
-	/* Nothing to take before the page was shown, or without accounts. */
-	if (app->cloud.handle == NULL)
+	/* Nothing to take before the page was shown, or without accounts: a request to add one is given up there. */
+	if (app->cloud.handle == NULL) {
+		cloud_add_due(app);
 		return;
+	}
 
 	/* Each answer, copied and freed. */
 	for (;;) {
@@ -104,6 +107,9 @@ se_cloud_poll(
 		kl_online_answer_free(answer);
 		app->dirty = 1;
 	}
+
+	/* The list may be in now, for a popup asked for before it. */
+	cloud_add_due(app);
 }
 
 /*
@@ -182,6 +188,60 @@ se_cloud_set_use(
 }
 
 /*
+ * Tells which service a request "cloud add SERVICE" names: 0 for any other
+ * request.  The words are microsoft-work, microsoft-personal, google and
+ * apple.
+ */
+unsigned
+se_cloud_add_word(
+	const char *request)
+{
+	static const struct {
+		const char *word;
+		unsigned service;
+	} words[] = {
+		{ "cloud add microsoft-work", KL_ONLINE_SERVICE_MICROSOFT_WORK },
+		{ "cloud add microsoft-personal", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL },
+		{ "cloud add google", KL_ONLINE_SERVICE_GOOGLE },
+		{ "cloud add apple", KL_ONLINE_SERVICE_APPLE }
+	};
+	size_t index;
+	int differs;
+
+	/* The whole request must be one of the words. */
+	for (index = 0U; index < sizeof(words) / sizeof(words[0]); index++) {
+		differs = strcmp(request, words[index].word);
+		if (differs == 0)
+			return words[index].service;
+	}
+
+	/* Not such a request. */
+	return 0U;
+}
+
+/*
+ * Shows the Cloud page and opens the popup that adds an account of a service,
+ * now or once the list of the accounts is in.  A popup already open is left
+ * as it is, with the page under it, and the request is given up.
+ */
+void
+se_cloud_add_show(
+	struct se_app *app,
+	unsigned service)
+{
+	/* A popup holds what the person typed or waits for. */
+	se_log("CLOUD add service=%u", service);
+	if (app->dialog.open != 0)
+		return;
+
+	/* The page, then the popup: going to a page closes popups, so the popup comes after. */
+	se_ui_go(app, SE_PAGE_CLOUD);
+	app->cloud.adding = service;
+	cloud_add_due(app);
+	app->dirty = 1;
+}
+
+/*
  * Takes away the words that a request failed once their time is over.
  */
 void
@@ -236,6 +296,50 @@ se_cloud_wait(
 
 	/* The soonest, or nothing to wait for. */
 	return shortest;
+}
+
+/*
+ * Opens the popup asked for, once the list is in.  The request is given up
+ * when the page was left, when another popup is open, when there is no list
+ * to be had, and when this system cannot add the service.
+ */
+static void
+cloud_add_due(
+	struct se_app *app)
+{
+	struct se_cloud *cloud;
+	unsigned service;
+
+	/* Nothing asked for. */
+	cloud = &app->cloud;
+	if (cloud->adding == 0U)
+		return;
+
+	/* Only over the accounts of the page. */
+	if (app->page != SE_PAGE_CLOUD || cloud->files.view != 0U || app->dialog.open != 0) {
+		cloud->adding = 0U;
+		return;
+	}
+
+	/* No list will come. */
+	if (cloud->listing == SE_CLOUD_UNSUPPORTED || cloud->listing == SE_CLOUD_UNREADABLE) {
+		cloud->adding = 0U;
+		return;
+	}
+
+	/* The list is still on its way: the request is kept. */
+	if (cloud->listing != SE_CLOUD_LISTED)
+		return;
+
+	/* A service this system cannot add keeps its words on the page. */
+	service = cloud->adding;
+	cloud->adding = 0U;
+	if ((cloud->services & (1U << service)) == 0U)
+		return;
+
+	/* The popup. */
+	se_cloud_dialog_add(app, service);
+	app->dirty = 1;
 }
 
 /* Wakes the loop from the library's thread; without an application there is no loop to wake. */

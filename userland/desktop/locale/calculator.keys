@@ -1,0 +1,36 @@
+# The calculator's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menus' labels (menu.c).
+msg	File
+msg	Quit Calculator
+msg	Edit
+msg	Undo
+msg	Redo
+msg	Copy
+msg	Copy Expression
+msg	Paste
+msg	Clear
+msg	View
+msg	Basic
+msg	Scientific
+msg	Degrees
+msg	Radians
+msg	History
+msg	Show History
+msg	Clear History...
+msg	Keep History When Closed
+msg	Insert
+msg	Delete
+# The history's day headings (history-view.c).
+msg	Today
+msg	Yesterday
+msg	Earlier
+# Why there is no answer (view.c view_failure_words).
+msg	Cannot divide by zero
+msg	Not a real number
+msg	Too large
+msg	Unfinished
+msg	Not defined
+# What the window says over the display.
+msg	Nothing to paste
+msg	Not a calculation
+msg	The history could not be saved

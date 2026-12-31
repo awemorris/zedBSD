@@ -39,7 +39,8 @@ static int parser_text_kind(uint16_t unit);
 static int parser_scope_boundary(const struct dom_element *element, int scope);
 static int parser_is_implied(const struct dom_element *element, int thorough);
 static struct dom_node *parser_insertion_parent(struct html_parser *p, struct dom_element *override, size_t depth, struct dom_node **before);
-static void parser_insert_before(struct dom_node *parent, struct dom_node *node, struct dom_node *before);
+static void parser_insert_before(struct html_parser *p, struct dom_node *parent, struct dom_node *node, struct dom_node *before);
+static void parser_tell_children(struct html_parser *p, struct dom_node *parent, struct dom_node *node, int removed, struct dom_node *previous, struct dom_node *next);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
 static int parser_script_connected(struct html_parser *p, struct dom_element *script);
 static void parser_style_closed(struct html_parser *p, struct dom_element *element);
@@ -192,6 +193,18 @@ html_parser_fragment_root(
 }
 
 /*
+ * Marks the document as one without a browsing context (DOMParser's): the
+ * parser gives no control a form that is not around it.
+ */
+void
+html_parser_set_detached(
+	struct html_parser *p)
+{
+	/* Read as each control is inserted. */
+	p->detached = 1;
+}
+
+/*
  * Sets whether a template with a shadowrootmode becomes a shadow root (the
  * default for a document's parser) or stays a template.
  */
@@ -302,6 +315,44 @@ html_parser_set_style_hook(
 	/* The hook and what it is given. */
 	p->style_hook = hook;
 	p->style_context = context;
+}
+
+/*
+ * Sets what is told of each element the parser closes.
+ */
+void
+html_parser_set_close_hook(
+	struct html_parser *p,
+	html_close_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->close_hook = hook;
+	p->close_context = context;
+}
+
+/*
+ * Tells whether an element is on the stack of open elements.
+ */
+int
+html_parser_is_open(
+	const struct html_parser *p,
+	const struct dom_element *element)
+{
+	struct dom_element *open;
+	size_t index;
+
+	/* From the current node down, where a recent element is. */
+	index = p->open.count;
+	while (index != 0) {
+		index--;
+		open = tb_open_at(p, index);
+		if (open == element)
+			return 1;
+	}
+
+	/* Not open. */
+	return 0;
 }
 
 /*
@@ -647,6 +698,54 @@ tb_script_started(
 		p->script_line = p->counted_line;
 		p->script_column = (uint32_t)(end - p->counted_line_start - p->counted_line_written) + 1U;
 	}
+}
+
+/*
+ * Makes the form of the form element pointer the owner of a control or an
+ * img element just inserted, when the form is not around it (a form in a
+ * table is left empty).  A fragment, a template's contents, a form attribute
+ * and a form in another tree give no owner.
+ */
+void
+tb_form_owns(
+	struct html_parser *p,
+	struct dom_element *element)
+{
+	struct vm_string *reference;
+	struct dom_node *form_tree;
+	struct dom_node *tree;
+	int image;
+	int listed;
+	int template_open;
+
+	/* A form element pointer in a document's parser. */
+	if (p->form == NULL || p->context != NULL || p->detached || element->ns != DOM_NS_HTML)
+		return;
+
+	/* A built-in control, or an img; a custom element takes no form from the parser. */
+	listed = dom_form_listed(element);
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+		listed = 0;
+	image = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
+	if (!listed && !image)
+		return;
+
+	/* Template contents have no owner, and a form attribute names its own. */
+	template_open = tb_template_on_stack(p);
+	if (template_open)
+		return;
+	reference = NULL;
+	if (listed)
+		reference = dom_attribute_ascii(element, "form");
+	if (reference != NULL)
+		return;
+
+	/* A script can have taken the form, or the place the element went, out of the tree. */
+	tree = dom_tree_root(&element->node);
+	form_tree = dom_tree_root(&p->form->node);
+	if (tree != form_tree)
+		return;
+	dom_form_parser_owns(p->form, element);
 }
 
 /*
@@ -1117,6 +1216,10 @@ tb_pop(
 
 	/* Notifies the host once a document-level style element closes with its text complete. */
 	parser_style_closed(p, current);
+
+	/* Tells of the closed element of a whole document's parse. */
+	if (p->close_hook != NULL && !p->own_markup && p->context == NULL)
+		p->close_hook(p->close_context, current);
 }
 
 /*
@@ -1791,6 +1894,7 @@ tb_insert_element(
 
 	/* Inserts it and makes it the current node. */
 	tb_insert_node(p, &element->node, NULL, stays_open);
+	tb_form_owns(p, element);
 	tb_style_opened(p, element);
 	tb_push(p, element);
 
@@ -1851,7 +1955,45 @@ tb_insert_node(
 		return;
 
 	/* Links the node at the resolved position. */
-	parser_insert_before(parent, node, before);
+	parser_insert_before(p, parent, node, before);
+}
+
+/*
+ * Appends a node as the last child of parent (the root element or the
+ * doctype of the document).
+ */
+void
+tb_append(
+	struct html_parser *p,
+	struct dom_node *parent,
+	struct dom_node *node)
+{
+	/* Links the node at the end. */
+	parser_insert_before(p, parent, node, NULL);
+}
+
+/*
+ * Takes a node out of its parent.
+ */
+void
+tb_detach(
+	struct html_parser *p,
+	struct dom_node *node)
+{
+	struct dom_node *parent;
+	struct dom_node *previous;
+	struct dom_node *next;
+
+	/* A node that has no parent is already out. */
+	parent = node->parent;
+	if (parent == NULL)
+		return;
+
+	/* Unlinks the node, remembering where it was for the observers. */
+	previous = node->previous;
+	next = node->next;
+	dom_remove(node);
+	parser_tell_children(p, parent, node, 1, previous, next);
 }
 
 /*
@@ -1898,7 +2040,7 @@ tb_insert_characters(
 	}
 
 	/* Puts the new text node at the place. */
-	parser_insert_before(parent, node, before);
+	parser_insert_before(p, parent, node, before);
 }
 
 /*
@@ -1922,7 +2064,7 @@ tb_insert_comment(
 
 	/* Puts it where it goes; a comment never stays on the open stack. */
 	if (parent != NULL) {
-		parser_insert_before(parent, comment, NULL);
+		parser_insert_before(p, parent, comment, NULL);
 	} else {
 		tb_insert_node(p, comment, NULL, 0);
 	}
@@ -1945,6 +2087,7 @@ tb_add_missing_attributes(
 	size_t index;
 	int styled;
 	int is_style;
+	int connected;
 	int error;
 
 	/* A tag the parser made has no attributes. */
@@ -1988,6 +2131,16 @@ tb_add_missing_attributes(
 		is_style = vm_string_equal_ascii(name, "style");
 		if (is_style)
 			styled = 1;
+
+		/* The page's watchers of an element already in the tree hear of the new attribute. */
+		connected = p->context == NULL && p->document->attribute_changed != NULL && dom_is_connected(&element->node);
+		if (connected) {
+			error = p->document->attribute_changed(p->document, element, name, DOM_NS_NONE, NULL, NULL);
+			if (error != 0) {
+				parser_nomem(p);
+				return;
+			}
+		}
 	}
 
 	/* Asks the document's policy about a style attribute this tag gave; one the element had is not asked again. */
@@ -2403,13 +2556,13 @@ tb_adoption_agency(
 				bookmark = list_index + 1U;
 
 			/* The last node moves into the node. */
-			parser_insert_before(&node->node, &last_node->node, NULL);
+			parser_insert_before(p, &node->node, &last_node->node, NULL);
 			last_node = node;
 		}
 
 		/* Detaches the last node from its parent before inserting it into the common ancestor. */
 		if (last_node->node.parent != NULL)
-			dom_remove(&last_node->node);
+			tb_detach(p, &last_node->node);
 
 		/* Inserts the moved subtree into the common ancestor without lifting. */
 		tb_insert_node(p, &last_node->node, common_ancestor, 1);
@@ -2420,11 +2573,11 @@ tb_adoption_agency(
 			return 0;
 		while (furthest_block->node.first_child != NULL) {
 			child = furthest_block->node.first_child;
-			parser_insert_before(&clone->node, child, NULL);
+			parser_insert_before(p, &clone->node, child, NULL);
 		}
 
 		/* The new element becomes the furthest block's only child. */
-		parser_insert_before(&furthest_block->node, &clone->node, NULL);
+		parser_insert_before(p, &furthest_block->node, &clone->node, NULL);
 
 		/* The new element replaces the formatting element in the list, at the bookmark. */
 		tb_formatting_index(p, formatting_element, &list_index);
@@ -3608,6 +3761,7 @@ parser_script_connected(
 /* Inserts a node under parent before a sibling, refusing to create an ancestor cycle. */
 static void
 parser_insert_before(
+	struct html_parser *p,
 	struct dom_node *parent,
 	struct dom_node *node,
 	struct dom_node *before)
@@ -3627,6 +3781,53 @@ parser_insert_before(
 		}
 	}
 
-	/* Inserts the node into parent. */
+	/* A node that has a parent leaves it first. */
+	tb_detach(p, node);
+
+	/* Inserts the node into parent, and the observers hear of it with the siblings it got. */
 	dom_insert_before(parent, node, before);
+	if (node->parent == parent)
+		parser_tell_children(p, parent, node, 0, node->previous, node->next);
+}
+
+/*
+ * Tells the document of a node the page's parser put into or took out of a parent (struct dom_document
+ * children_parsed); a fragment's parser and a node of another document, a template's contents, tell nothing.
+ */
+static void
+parser_tell_children(
+	struct html_parser *p,
+	struct dom_node *parent,
+	struct dom_node *node,
+	int removed,
+	struct dom_node *previous,
+	struct dom_node *next)
+{
+	struct vm_cell *roots[2];
+	size_t registered;
+	int status;
+
+	/* Only the page's own tree is watched. */
+	if (p->context != NULL || parent->document != p->document || p->document->children_parsed == NULL)
+		return;
+
+	/* A node the parser took out may be held by nothing else while the records are made. */
+	roots[0] = &parent->cell;
+	roots[1] = &node->cell;
+	status = 0;
+	for (registered = 0; registered < 2U; registered++) {
+		status = vm_heap_add_root(p->heap, &roots[registered]);
+		if (status != 0)
+			break;
+	}
+
+	/* The records are queued; no script runs here. */
+	if (status == 0)
+		status = p->document->children_parsed(p->document, parent, node, removed, previous, next);
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(p->heap, &roots[registered]);
+	}
+	if (status != 0)
+		parser_nomem(p);
 }

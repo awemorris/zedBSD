@@ -459,6 +459,56 @@ truetype_set_bold(
 }
 
 /*
+ * Slants the face's later glyphs, or sets them upright.
+ */
+int
+truetype_set_slant(
+	struct truetype_face *face,
+	float slant)
+{
+	/* Validates the arguments. */
+	if (face == NULL)
+		return EINVAL;
+	if (!(slant >= -1.0f && slant <= 1.0f))
+		return EINVAL;
+
+	/* The slant every later glyph is measured and drawn at, its companions' alike (companion.c). */
+	face->slant = slant;
+	if (face->bold_face != NULL)
+		face->bold_face->slant = slant;
+	if (face->next != NULL)
+		(void)truetype_set_slant(face->next, slant);
+
+	/* Succeeded: the slant is chosen. */
+	return 0;
+}
+
+/*
+ * Moves the face's later glyphs right by a part of a pixel.
+ */
+int
+truetype_set_shift(
+	struct truetype_face *face,
+	float shift)
+{
+	/* Validates the arguments. */
+	if (face == NULL)
+		return EINVAL;
+	if (!(shift >= 0.0f && shift < 1.0f))
+		return EINVAL;
+
+	/* The shift every later glyph is measured and drawn at, its companions' alike (companion.c). */
+	face->shift = shift;
+	if (face->bold_face != NULL)
+		face->bold_face->shift = shift;
+	if (face->next != NULL)
+		(void)truetype_set_shift(face->next, shift);
+
+	/* Succeeded: the shift is chosen. */
+	return 0;
+}
+
+/*
  * Implements the truetype metrics operation.
  */
 int

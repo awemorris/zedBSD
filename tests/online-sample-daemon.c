@@ -100,6 +100,12 @@ static const struct ol_service sample_services[] = {
  * state_map_lock, avoiding global mutable singletons per worker.
  */
 static pthread_mutex_t state_map_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* One round's sync: the page given last, which ol_sync_run does not release. */
+struct sample_sync {
+	struct ol_worker *worker;
+	struct ol_page page;
+};
 static struct sample_worker_state *state_map[64];
 static unsigned sample_begin_count;
 static unsigned sample_end_count;
@@ -113,6 +119,7 @@ static void sample_unregister_state(struct sample_worker_state *st);
 static void *sample_helper_fn(void *arg);
 static void sample_call(struct ol_worker *worker, const char *method, const char *path, const char *etag, const char *body, size_t body_len, int body_fd, int64_t body_file_len, unsigned flags, struct ol_outcome *outcome);
 static void sample_fetch_page(void *context, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);
+static void sample_page_release(struct ol_page *page);
 static unsigned sample_how(void *context, const struct ol_change *change);
 static void sample_send(void *context, struct ol_change *change, const void *item, size_t length, struct ol_settle *settle, struct ol_outcome *outcome);
 static unsigned sample_probe(void *context, struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
@@ -342,6 +349,7 @@ sample_fetch_page(
 	struct ol_page *page,
 	struct ol_outcome *outcome)
 {
+	struct sample_sync *sync;
 	struct ol_worker *worker;
 	char path[512];
 	struct mj_value *root;
@@ -353,7 +361,9 @@ sample_fetch_page(
 	const char *done_url;
 
 	(void)whole;
-	worker = (struct ol_worker *)context;
+	sync = (struct sample_sync *)context;
+	worker = sync->worker;
+	sample_page_release(&sync->page);
 	memset(page, 0, sizeof(*page));
 
 	if (mark != NULL && mark[0] != '\0')
@@ -419,6 +429,24 @@ sample_fetch_page(
 	if (done_url != NULL && done_url[0] != '\0')
 		page->done = strdup(done_url);
 	mj_free(root);
+	sync->page = *page;
+}
+
+/* Releases what a page holds. */
+static void
+sample_page_release(
+	struct ol_page *page)
+{
+	size_t at;
+
+	for (at = 0U; at < page->count; at++) {
+		free(page->items[at].id);
+		free(page->items[at].value);
+	}
+	free(page->items);
+	free(page->next);
+	free(page->done);
+	memset(page, 0, sizeof(*page));
 }
 
 /* Returns delivery idempotency mode for each sample op. */
@@ -816,19 +844,23 @@ sample_round(
 	unsigned why,
 	struct ol_outcome *outcome)
 {
+	struct sample_sync sync;
 	int again;
 
 	(void)why;
 	again = 0;
+	memset(&sync, 0, sizeof(sync));
+	sync.worker = worker;
 	(void)ol_sync_run(ol_worker_db(worker),
 			  ol_worker_queue(worker),
 			  "items",
 			  "all",
 			  sample_fetch_page,
-			  worker,
+			  &sync,
 			  ol_worker_cancel(worker),
 			  &again,
 			  outcome);
+	sample_page_release(&sync.page);
 }
 
 /* Stops helper threads and cleans up per-worker state before begin/exit. */

@@ -437,6 +437,22 @@ truetype_outline_embolden(
 	return 0;
 }
 
+/*
+ * Moves every point of an outline right by slant times its height over the
+ * baseline.
+ */
+void
+truetype_outline_slant(
+	struct truetype_outline *outline,
+	float slant)
+{
+	unsigned index;
+
+	/* Only x changes, so the lines and the curves stay lines and curves. */
+	for (index = 0; index < outline->point_count; index++)
+		outline->points[index].x += outline->points[index].y * slant;
+}
+
 /* Tells the fill side from the total signed area: 1 left of the edges, -1 right, 0 unknown. */
 static int
 outline_fill_side(

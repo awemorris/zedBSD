@@ -6,8 +6,8 @@
  */
 
 /*
- * Video Player's own presenter (ws236-p011, after Image Viewer's): a
- * window of KL_PRESENT_NONE drawn with standard Vulkan and Wayland WSI.
+ * Video Player's own presenter (after Image Viewer's): a window of
+ * KL_PRESENT_NONE drawn with standard Vulkan and Wayland WSI.
  *
  * Each frame clears a swapchain image to black, draws the decoded picture
  * the GPU holds as a quad where the player fits it -- its two planes
@@ -1611,10 +1611,7 @@ present_record(
 	uint32_t barrier_count;
 	float push[PRESENT_PUSH_FLOATS];
 	float *corners;
-	float u0;
-	float v0;
-	float u1;
-	float v1;
+	float places[4][2];
 
 	/* One submission of this recording. */
 	memset(&begin, 0, sizeof(begin));
@@ -1690,31 +1687,28 @@ present_record(
 
 	/* The picture's quad: its corners in window pixels, its window of the decoder's image, its colour rows. */
 	if (picture != NULL) {
-		/* The texture places of the picture's window in the image. */
-		u0 = (float)quad->picture.x / (float)quad->picture.image_width;
-		v0 = (float)quad->picture.y / (float)quad->picture.image_height;
-		u1 = (float)(quad->picture.x + quad->picture.width) / (float)quad->picture.image_width;
-		v1 = (float)(quad->picture.y + quad->picture.height) / (float)quad->picture.image_height;
+		/* The texture places of the picture's window in the image, at the corners shown (clockwise from the top left), turned as its track says. */
+		media_frame_corners(&quad->picture, places);
 
 		/* The quad's two triangles, after the overlay's. */
 		corners = present->vertex_map + (size_t)(1U + slot) * PRESENT_VERTICES * PRESENT_VERTEX_FLOATS;
 		corners[0] = (float)quad->x;
 		corners[1] = (float)quad->y;
-		corners[2] = u0;
-		corners[3] = v0;
+		corners[2] = places[0][0];
+		corners[3] = places[0][1];
 		corners[4] = (float)(quad->x + quad->width);
 		corners[5] = (float)quad->y;
-		corners[6] = u1;
-		corners[7] = v0;
+		corners[6] = places[1][0];
+		corners[7] = places[1][1];
 		corners[8] = (float)quad->x;
 		corners[9] = (float)(quad->y + quad->height);
-		corners[10] = u0;
-		corners[11] = v1;
+		corners[10] = places[3][0];
+		corners[11] = places[3][1];
 		memcpy(corners + 12, corners + 4, 4U * sizeof(float));
 		corners[16] = (float)(quad->x + quad->width);
 		corners[17] = (float)(quad->y + quad->height);
-		corners[18] = u1;
-		corners[19] = v1;
+		corners[18] = places[2][0];
+		corners[19] = places[2][1];
 		memcpy(corners + 20, corners + 8, 4U * sizeof(float));
 
 		/* The size, then the colour rows. */

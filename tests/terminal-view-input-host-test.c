@@ -11,7 +11,7 @@
  * events queued for an active view tab are delivered to view->input and
  * trigger a redraw without being discarded by run_picture_inputs().
  *
- * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-view-input-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c userland/desktop/terminal/marks.c -o <out> && <out>
+ * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-view-input-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c userland/desktop/terminal/marks.c userland/desktop/libkeiland/translate.c -o <out> && <out>
  */
 
 #include "run.h"
@@ -70,6 +70,7 @@ static char told[256];
 uint64_t kl_monotonic_us(void) { return mock_clock_val; }
 uint64_t kl_clock_us(void) { return mock_clock_val; }
 struct kl_app *kl_app_open(const struct kl_app_options *o) { (void)o; return &mock_app_obj; }
+const char *kl_app_language(const struct kl_app *a) { (void)a; return "en"; }
 struct kl_window *kl_app_window_create(struct kl_app *a, const struct kl_window_options *o) { (void)a; (void)o; return &mock_win_obj; }
 void kl_app_close(struct kl_app *a) { (void)a; }
 

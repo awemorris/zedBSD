@@ -167,6 +167,7 @@ static bool disk_lock(void);
 static void disk_unlock(bool enabled);
 static int disk_index(const struct disk *disk);
 static void zero_bytes(void *p, size_t n);
+static void disk_copy_name(char *field, size_t size, const void *text, size_t length);
 static void disk_post_event(struct disk *disk, uint32_t action);
 static int name_equal(const char *a, const char *b);
 static int name_valid(const char name[DISK_NAME_MAX]);
@@ -1481,6 +1482,117 @@ disk_set_stats_kind(
 }
 
 /*
+ * Names a disk's hardware for the block table: the vendor, the model and the
+ * serial number, as the bytes the device reported.
+ *
+ * The driver of a physical whole disk calls it before disk_create(); a disk
+ * already published keeps what it had.
+ */
+DISK_HIGH void
+disk_set_identity(
+	struct disk *disk,
+	const struct disk_identity *identity)
+{
+	bool enabled;
+	int index;
+
+	/* Nothing to name. */
+	if (disk == NULL || identity == NULL)
+		return;
+
+	/* Only a disk that is allocated and not yet published takes its names. */
+	enabled = disk_lock();
+
+	/* Stores each name, which stays unchanged from the publication on. */
+	index = disk_index(disk);
+	if (index >= 0 && disk->d_state == DISK_ALLOCATED) {
+		disk_copy_name(disk->d_vendor, sizeof(disk->d_vendor), identity->vendor, identity->vendor_length);
+		disk_copy_name(disk->d_model, sizeof(disk->d_model), identity->model, identity->model_length);
+		disk_copy_name(disk->d_serial, sizeof(disk->d_serial), identity->serial, identity->serial_length);
+	}
+
+	/* The registry may change again. */
+	disk_unlock(enabled);
+}
+
+/*
+ * Records the kind of partition table a scan found on a disk ("gpt", "dos",
+ * "mac", "sun"), or "" for none.
+ *
+ * A published disk takes it too, since its partitions may be read again.
+ */
+DISK_HIGH void
+disk_set_table(
+	struct disk *disk,
+	const char *table)
+{
+	bool enabled;
+	int index;
+	size_t length;
+
+	/* Nothing to record. */
+	if (disk == NULL || table == NULL)
+		return;
+
+	/* Takes the length of the kind, no further than its field reaches. */
+	for (length = 0; length + 1U < sizeof(disk->d_table); length++) {
+		if (table[length] == '\0')
+			break;
+	}
+
+	/* A reader of the block table takes the lock and sees one whole kind. */
+	enabled = disk_lock();
+
+	/* Stores it on a slot of the registry. */
+	index = disk_index(disk);
+	if (index >= 0)
+		disk_copy_name(disk->d_table, sizeof(disk->d_table), table, length);
+
+	/* The registry may change again. */
+	disk_unlock(enabled);
+}
+
+/*
+ * Copies the kind of partition table recorded on a disk into table, "" for
+ * none and for a disk that is not in the registry.
+ */
+DISK_HIGH void
+disk_copy_table(
+	const struct disk *disk,
+	char *table,
+	size_t size)
+{
+	bool enabled;
+	int index;
+	size_t length;
+
+	/* Refuses an output that cannot hold even the end of a text. */
+	if (table == NULL || size == 0)
+		return;
+
+	/* Answers with no table when there is no disk. */
+	table[0] = '\0';
+	if (disk == NULL)
+		return;
+
+	/* A writer of the field holds the same lock. */
+	enabled = disk_lock();
+
+	/* Copies the recorded kind, cut to the output. */
+	index = disk_index(disk);
+	if (index >= 0) {
+		length = sizeof(disk->d_table);
+		if (length >= size)
+			length = size - 1U;
+		kern_memcpy(table, disk->d_table, length);
+		table[length] = '\0';
+	}
+
+	/* The registry may change again. */
+	disk_unlock(enabled);
+}
+
+/*
  * Writes hw.diskstats into output: the header and an entry for each
  * listed disk, in the order they appeared (ws134-p006).
  *
@@ -2726,8 +2838,13 @@ disk_sync_device(
 {
 	int error;
 
-	/* Writes the buffers back before flushing the device. */
+	/*
+	 * Writes the buffers back before flushing the device.  One that the disk
+	 * refuses does not keep the others in the cache of the device.
+	 */
 	error = buf_sync(disk);
+	if (error == EIO)
+		(void)bio_flush_device(disk);
 	if (error != 0)
 		return error;
 
@@ -2810,8 +2927,13 @@ disk_sync(
 {
 	int error;
 
-	/* Writes the buffers back before flushing the device. */
+	/*
+	 * Writes the buffers back before flushing the device.  One that the disk
+	 * refuses does not keep the others in the cache of the device.
+	 */
 	error = buf_sync(disk);
+	if (error == EIO)
+		(void)bio_flush_device(disk);
 	if (error != 0)
 		return error;
 
@@ -4528,6 +4650,25 @@ disk_index(
 	}
 
 	return -1;
+}
+
+/* Stores a hardware's name, cut to fit a field and ending in NULs; a NULL text leaves it empty. */
+static void
+disk_copy_name(
+	char *field,
+	size_t size,
+	const void *text,
+	size_t length)
+{
+	/* Empties the field, so that every byte past the name is zero. */
+	kern_memset(field, 0, size);
+	if (text == NULL)
+		return;
+
+	/* Copies the name, keeping the last byte for the NUL. */
+	if (length >= size)
+		length = size - 1U;
+	kern_memcpy(field, text, length);
 }
 
 /* Zeroes a memory range without depending on the C library. */

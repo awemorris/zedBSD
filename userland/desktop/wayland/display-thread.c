@@ -1043,10 +1043,9 @@ display_done_step(
 		kwl_displays_tell(server);
 		return;
 	case DISPLAY_LIGHT_SET:
-		/* What the driver has now; a failure is logged. */
-		if (error != 0)
-			printf("KWL DISPLAYS light error=%d percent=%u\n", error, job->percent);
+		/* What the driver has now; the displays log a failure, or set the start's light again. */
 		server->backlight_percent = job->percent;
+		kwl_displays_light_done(server, job->percent, error);
 		display_job_free(job);
 		return;
 	default:

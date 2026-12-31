@@ -7,9 +7,9 @@
 
 /*
  * The packets of a container made into what a decoder reads without its
- * codec's private data (WS122 p004): the player gives libavcodec no
- * extradata (that would need the decoder context's fields), so the
- * configuration travels in the stream itself.
+ * codec's private data: the player gives libavcodec no extradata (that would
+ * need the decoder context's fields), so the configuration travels in the
+ * stream itself.
  *
  *   - H.264 and H.265 in MP4 and Matroska are NAL units each after a length
  *     of 1, 2 or 4 bytes, with the parameter sets in the avcC or hvcC
@@ -20,9 +20,8 @@
  *   - MPEG-4 Part 2 carries its VOS and VOL headers in the private data;
  *     they go before each key frame.
  *
- * Everything here works on bytes alone and is tested on the host
- * (once plan/ws122/tests/host-bitstream.c, in the git history).  Moved into libmedia from Video
- * Player (ws177-p031).
+ * Everything here works on bytes alone and is tested on the host.  Moved into
+ * libmedia from Video Player.
  */
 
 #include "private.h"

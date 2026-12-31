@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The maps of declarations of CSS Typed OM, attributeStyleMap and a style rule's styleMap: reading,
+  iterating, writing and the refusals; and computedStyleMap's computed values.  The expected values are those of the specification, worked out
+  by hand, and the messages and the choices the specification leaves open are those of the other
+  browsers.  The first value the page reads is through the map, which makes the groups of values from
+  it.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><head>
+<style id="sheet">.ruled { height: 3px } .later { width: 1px }</style>
+</head><body>
+<div id="el" style="margin:1px;width:calc(10px + 1em);opacity:.5"></div>
+<div id="other"></div>
+<div id="ruled" class="ruled"></div>
+<iframe id="first" srcdoc="<p id=p>first</p>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why === undefined ? '' : why)); }
+}
+// Checks that run gives expected (compared as JSON).
+function is(name, run, expected) {
+  var got;
+  try { got = run(); } catch (e) { check(name, false, 'threw ' + e); return; }
+  check(name, JSON.stringify(got) === JSON.stringify(expected), JSON.stringify(got) + ' is not ' + JSON.stringify(expected));
+}
+// Checks that run throws an error of the kind type, with the message.
+function throws(name, run, type, message) {
+  try { run(); } catch (e) {
+    check(name, e instanceof type && (message === undefined || e.message === message), e.name + ': ' + e.message);
+    return;
+  }
+  check(name, false, 'did not throw');
+}
+
+var el = document.getElementById('el');
+var other = document.getElementById('other');
+var U = function (v, unit) { return new CSSUnitValue(v, unit); };
+var px = function (v) { return U(v, 'px'); };
+var num = function (v) { return U(v, 'number'); };
+var tag = function (v) { return Object.prototype.toString.call(v).slice(8, -1); };
+var show = function (v) { return v === undefined ? 'undefined' : tag(v) + ' ' + String(v); };
+var BAD = "Failed to execute 'set' on 'StylePropertyMap': Invalid type for property";
+var fresh = function (style) {
+  var e = document.createElement('div');
+  if (style !== undefined) e.setAttribute('style', style);
+  return e;
+};
+var set = function (name, value) {
+  var e = fresh();
+  e.attributeStyleMap.set(name, value);
+  return e.getAttribute('style');
+};
+
+// Reading.
+is('get', function () {
+  var map = el.attributeStyleMap;
+  return [map.get('opacity').value, show(map.get('opacity')), tag(map.get('width')),
+          Array.from(map.get('width').values).map(String).sort(), show(map.get('margin-top')), show(map.get('height')),
+          show(map.get('OPACITY')), show(map.get('margin'))];
+}, [0.5, 'CSSUnitValue 0.5', 'CSSMathSum', ['10px', '1em'], 'CSSUnitValue 1px', 'undefined', 'CSSUnitValue 0.5',
+    'CSSStyleValue 1px']);
+is('has-size', function () {
+  var map = el.attributeStyleMap;
+  return [map.has('width'), map.has('height'), map.has('margin'), map.size, map.getAll('width').length,
+          map.getAll('height'), Array.isArray(map.getAll('height'))];
+}, [true, false, true, 6, 1, [], true]);
+is('keys', function () {
+  return Array.from(el.attributeStyleMap.keys());
+}, ['margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'width', 'opacity']);
+is('same', function () {
+  return [el.attributeStyleMap === el.attributeStyleMap, el.attributeStyleMap instanceof StylePropertyMap,
+          el.attributeStyleMap instanceof StylePropertyMapReadOnly, tag(el.attributeStyleMap),
+          el.attributeStyleMap === fresh().attributeStyleMap];
+}, [true, true, true, 'StylePropertyMap', false]);
+is('iterate', function () {
+  var map = fresh('width:1px;--y: a b').attributeStyleMap, out = [], entry, i = map.entries();
+  for (entry of map) out.push(entry[0], entry[1].length, String(entry[1][0]));
+  for (entry of map.values()) out.push(String(entry));
+  map.forEach(function (values, name, owner) { out.push(this.label, name, String(values), owner === map); }, { label: 'f' });
+  out.push(tag(i), i[Symbol.iterator]() === i, map[Symbol.iterator] === map.entries, typeof i.next);
+  return out;
+}, ['width', 1, '1px', '--y', 1, 'a b', '1px', 'a b', 'f', 'width', '1px', true, 'f', '--y', 'a b', true,
+    'StylePropertyMapReadOnly Iterator', true, true, 'function']);
+is('iterate-snapshot', function () {
+  var e = fresh('width:1px;height:2px'), seen = [], entry;
+  for (entry of e.attributeStyleMap) {
+    seen.push(entry[0]);
+    e.attributeStyleMap.clear();
+  }
+  return seen;
+}, ['width', 'height']);
+is('list', function () {
+  var map = fresh('transition-duration: 1s, 2s').attributeStyleMap;
+  return [String(map.get('transition-duration')), map.getAll('transition-duration').map(String)];
+}, ['1s', ['1s', '2s']]);
+
+// Writing.
+is('set-out-of-range', function () {
+  el.attributeStyleMap.set('width', px(-1));
+  return el.style.width;
+}, 'calc(-1px)');
+is('set-attribute', function () {
+  var e = fresh('height: 1px');
+  e.attributeStyleMap.set('width', px(2));
+  return [e.getAttribute('style'), e.style.width];
+}, ['height: 1px; width: 2px;', '2px']);
+is('set-important', function () {
+  var e = fresh('width: 1px !important');
+  e.attributeStyleMap.set('width', '2px');
+  return [e.style.width, e.style.getPropertyPriority('width')];
+}, ['2px', '']);
+is('set-strings', function () {
+  return [set('width', '3px'), set('margin', '1px'), set('transition-duration', '1s, 2s'), set('--z', 'a b')];
+}, ['width: 3px;', 'margin: 1px;', 'transition-duration: 1s, 2s;', '--z: a b;']);
+is('set-list', function () {
+  var e = fresh();
+  e.attributeStyleMap.set('transition-duration', U(1, 's'), '2s');
+  return e.getAttribute('style');
+}, 'transition-duration: 1s, 2s;');
+is('append', function () {
+  var e = fresh('transition-duration: 1s');
+  e.attributeStyleMap.append('transition-duration', U(2, 's'), '3s');
+  var f = fresh();
+  f.attributeStyleMap.append('transition-duration', '1s');
+  return [e.getAttribute('style'), f.getAttribute('style')];
+}, ['transition-duration: 1s, 2s, 3s;', 'transition-duration: 1s;']);
+is('delete', function () {
+  var e = fresh('margin: 1px; width: 2px');
+  var r = e.attributeStyleMap.delete('margin');
+  return [r === undefined, e.getAttribute('style')];
+}, [true, 'width: 2px;']);
+is('clear', function () {
+  var e = fresh('margin: 1px; width: 2px');
+  var r = e.attributeStyleMap.clear();
+  return [r === undefined, e.getAttribute('style'), e.attributeStyleMap.size];
+}, [true, '', 0]);
+is('outside-document', function () {
+  var e = fresh();
+  e.attributeStyleMap.set('width', px(4));
+  return [e.isConnected, String(e.attributeStyleMap.get('width'))];
+}, [false, '4px']);
+is('svg-mathml', function () {
+  var s = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  var m = document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi');
+  s.attributeStyleMap.set('fill', 'red');
+  m.attributeStyleMap.set('width', px(1));
+  return [s.getAttribute('style'), m.getAttribute('style'), 'attributeStyleMap' in Element.prototype];
+}, ['fill: red;', 'width: 1px;', false]);
+is('transform', function () {
+  var e = fresh();
+  if (CSS.number) e.attributeStyleMap.set('transform', new CSSTransformValue([new CSSTranslate(CSS.px(1), CSS.px(2))]));
+  return [e.style.transform, show(e.attributeStyleMap.get('transform'))];
+}, ['translate(1px, 2px)', 'CSSTransformValue translate(1px, 2px)']);
+
+// Digits.
+is('digits', function () {
+  var e = fresh(), out = [];
+  e.attributeStyleMap.set('z-index', CSS.number(9999999));
+  out.push(e.style.zIndex);
+  e.attributeStyleMap.set('z-index', CSS.number(2147483647));
+  out.push(e.style.zIndex);
+  e.attributeStyleMap.set('z-index', CSS.number(1e21));
+  return out;
+}, ['9999999', '2147483647']);
+is('digits-computed', function () {
+  var a = fresh(), b = fresh(), out;
+  document.body.append(a, b);
+  a.attributeStyleMap.set('opacity', CSS.number(1 / 3));
+  b.style.opacity = String(1 / 3);
+  out = getComputedStyle(a).opacity === getComputedStyle(b).opacity;
+  a.remove();
+  b.remove();
+  return out;
+}, true);
+
+// The kinds of values a property takes.
+var taken = {
+  'sum-times': function () { return U(1, 'em').add(px(1)).mul(2); },
+  'quotient': function () { return px(6).div(2); },
+  'negate': function () { return new CSSMathNegate(px(1)); },
+  'negate-sum': function () { return new CSSMathNegate(new CSSMathSum(px(1), U(1, 'em'))); },
+  'min': function () { return new CSSMathMin(px(1), px(2)); },
+  'inverted-product': function () { return new CSSMathProduct(px(3), new CSSMathInvert(2)); }
+};
+var refused = {
+  'area': function () { return new CSSMathProduct(px(3), px(2)); },
+  'numbers-sum': function () { return new CSSMathSum(1, 2); },
+  'inverted-length': function () { return new CSSMathInvert(px(2)); },
+  'bare-number': function () { return num(0); },
+  'flex': function () { return U(1, 'fr'); },
+  'keyword': function () { return new CSSKeywordValue('nothing-such'); }
+};
+Object.keys(taken).forEach(function (name) {
+  check('taken-' + name, (function () { try { return set('width', taken[name]()) !== null; } catch (e) { return false; } })());
+});
+Object.keys(refused).forEach(function (name) {
+  throws('refused-' + name, function () { fresh().attributeStyleMap.set('width', refused[name]()); }, TypeError, BAD);
+});
+is('number-for-opacity', function () { return set('opacity', new CSSMathSum(1, 2)) !== null; }, true);
+is('keywords', function () {
+  return [set('width', new CSSKeywordValue('AUTO')), set('animation-name', new CSSKeywordValue('Red')),
+          set('animation-name', CSSStyleValue.parse('animation-name', 'FOO')), set('margin', new CSSKeywordValue('inherit'))];
+}, ['width: auto;', 'animation-name: red;', 'animation-name: FOO;', 'margin: inherit;']);
+['color red', 'fill none', 'scale none', 'content none', 'font-family serif', 'transition-property all'].forEach(function (pair) {
+  var parts = pair.split(' ');
+  throws('keyword-' + parts[0], function () { fresh().attributeStyleMap.set(parts[0], new CSSKeywordValue(parts[1])); }, TypeError, BAD);
+});
+is('untyped-same-property', function () {
+  return set('color', CSSStyleValue.parse('color', 'red'));
+}, 'color: red;');
+throws('untyped-other-property', function () { fresh().attributeStyleMap.set('background-color', CSSStyleValue.parse('color', 'red')); }, TypeError, BAD);
+is('unparsed', function () {
+  return [set('width', new CSSUnparsedValue(['3px'])), set('--q', new CSSUnparsedValue(['a ', new CSSVariableReferenceValue('--b')]))];
+}, ['width: 3px;', '--q: a var(--b);']);
+throws('unparsed-shorthand', function () { fresh().attributeStyleMap.set('margin', new CSSUnparsedValue(['1px'])); }, TypeError, BAD);
+throws('custom-number', function () { fresh().attributeStyleMap.set('--q', px(1)); }, TypeError, BAD);
+throws('shorthand-number', function () { el.attributeStyleMap.set('margin', px(4)); }, TypeError, BAD);
+throws('no-values', function () { fresh().attributeStyleMap.set('width'); }, TypeError, BAD);
+throws('two-values', function () { fresh().attributeStyleMap.set('width', px(1), px(2)); }, TypeError, BAD);
+is('checked-before-writing', function () {
+  var e = fresh('transition-duration: 1s'), message;
+  try { e.attributeStyleMap.set('transition-duration', '2s', 'nothing'); } catch (x) { message = x.message; }
+  return [message, e.getAttribute('style')];
+}, [BAD, 'transition-duration: 1s']);
+throws('append-single', function () { fresh().attributeStyleMap.append('width', px(1)); }, TypeError,
+  "Failed to execute 'append' on 'StylePropertyMap': Property does not support multiple values");
+throws('append-custom', function () { fresh().attributeStyleMap.append('--x', 'a'); }, TypeError);
+
+// Names.
+var READ = function (member) { return "Failed to execute '" + member + "' on 'StylePropertyMapReadOnly': Invalid propertyName: foo"; };
+var WRITE = function (member, name) { return "Failed to execute '" + member + "' on 'StylePropertyMap': " + name; };
+throws('get-foo', function () { el.attributeStyleMap.get('foo'); }, TypeError, READ('get'));
+throws('get-all-foo', function () { el.attributeStyleMap.getAll('foo'); }, TypeError, READ('getAll'));
+throws('has-foo', function () { el.attributeStyleMap.has('foo'); }, TypeError, READ('has'));
+throws('set-foo', function () { el.attributeStyleMap.set('foo', '1'); }, TypeError, WRITE('set', 'Invalid propertyName: foo'));
+throws('append-foo', function () { el.attributeStyleMap.append('foo', '1'); }, TypeError, WRITE('append', 'Invalid propertyName: foo'));
+throws('delete-foo', function () { el.attributeStyleMap.delete('foo'); }, TypeError, WRITE('delete', 'Invalid property name: foo'));
+throws('get-nothing', function () { el.attributeStyleMap.get(); }, TypeError,
+  "Failed to execute 'get' on 'StylePropertyMapReadOnly': 1 argument required, but only 0 present.");
+throws('receiver', function () { StylePropertyMapReadOnly.prototype.get.call({}, 'width'); }, TypeError, 'Illegal invocation');
+throws('read-only-receiver', function () { StylePropertyMap.prototype.set.call(Object.create(StylePropertyMap.prototype), 'width', '1px'); }, TypeError);
+throws('element-receiver', function () { Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'attributeStyleMap').get.call({}); }, TypeError);
+
+// A style rule's map.
+var rule = document.getElementById('sheet').sheet.cssRules[0];
+var later = document.getElementById('sheet').sheet.cssRules[1];
+var ruled = document.getElementById('ruled');
+throws('prototype-style-map', function () { CSSStyleRule.prototype.styleMap; }, TypeError, 'Illegal invocation');
+is('rule-kept', function () { return [rule.style.height, later.style.width]; }, ['3px', '1px']);
+is('rule-map', function () {
+  var map = rule.styleMap, out = [map === rule.styleMap, map instanceof StylePropertyMap, show(map.get('height'))];
+  map.set('width', px(5));
+  out.push(rule.style.width, rule.cssText, getComputedStyle(ruled).width);
+  map.append('transition-duration', '1s');
+  map.delete('height');
+  out.push(rule.cssText);
+  map.clear();
+  out.push(rule.cssText, map.size);
+  return out;
+}, [true, true, 'CSSUnitValue 3px', '5px', '.ruled { height: 3px; width: 5px; }', '5px',
+    '.ruled { width: 5px; transition-duration: 1s; }', '.ruled { }', 0]);
+is('rule-strings', function () {
+  later.styleMap.set('width', '5px');
+  return [later.style.width, later.cssText];
+}, ['5px', '.later { width: 5px; }']);
+
+// One record for one write.
+var observed = fresh();
+var observer = new MutationObserver(function () {});
+observer.observe(observed, { attributes: true, attributeOldValue: true });
+observed.attributeStyleMap.set('width', px(1));
+var records = observer.takeRecords();
+is('mutation', function () {
+  return [records.length, records[0].attributeName, records[0].oldValue, observed.getAttribute('style')];
+}, [1, 'style', null, 'width: 1px;']);
+
+// An element's computed values: before the layout, so percentages and auto stay.
+var holder = document.createElement('div');
+document.body.append(holder);
+var made = function (style) {
+  var e = fresh(style);
+  holder.append(e);
+  return e;
+};
+var computed = function (e, name) { return show(e.computedStyleMap().get(name)); };
+is('computed-map', function () {
+  var e = made('color: red'), map = e.computedStyleMap();
+  return [map === e.computedStyleMap(), map === e.attributeStyleMap, map instanceof StylePropertyMapReadOnly,
+          map instanceof StylePropertyMap, tag(map), computed(e, 'color')];
+}, [true, false, true, false, 'StylePropertyMapReadOnly', 'CSSStyleValue rgb(255, 0, 0)']);
+is('computed-calc', function () {
+  var e = made('margin: 1px; width: calc(10px + 1em); opacity: .5');
+  return [computed(e, 'width'), computed(e, 'margin-top'), computed(e, 'opacity')];
+}, ['CSSUnitValue 26px', 'CSSUnitValue 1px', 'CSSUnitValue 0.5']);
+is('computed-auto', function () {
+  var e = made();
+  return [computed(e, 'width'), computed(e, 'height'), computed(e, 'z-index'), computed(e, 'line-height'),
+          computed(e, 'min-width'), getComputedStyle(e).width !== 'auto'];
+}, ['CSSKeywordValue auto', 'CSSKeywordValue auto', 'CSSKeywordValue auto', 'CSSKeywordValue normal',
+    'CSSKeywordValue auto', true]);
+is('computed-percent', function () {
+  var e = made('position: relative; width: 50%; margin-left: 5%; padding-top: 5%; top: 10%; left: 10%; height: 20%; transform: translate(50%, 0px)');
+  return [computed(e, 'width'), computed(e, 'margin-left'), computed(e, 'padding-top'), computed(e, 'top'), computed(e, 'left'),
+          computed(e, 'height'), computed(e, 'transform')];
+}, ['CSSUnitValue 50%', 'CSSUnitValue 5%', 'CSSUnitValue 5%', 'CSSUnitValue 10%', 'CSSUnitValue 10%', 'CSSUnitValue 20%',
+    'CSSTransformValue translate(50%, 0px)']);
+is('computed-numbers', function () {
+  var map = made('z-index: 9999999; position: relative; order: 2147483647; flex-grow: .1; flex-shrink: 9999999; width: 9999999px').computedStyleMap();
+  return ['z-index', 'order', 'flex-grow', 'flex-shrink', 'width'].map(function (name) { return map.get(name).value; });
+}, [9999999, 2147483647, 0.1, 9999999, 9999999]);
+is('computed-grid', function () {
+  var e = made('display: grid; grid-template-columns: 1fr 2fr; grid-template-rows: 10px auto');
+  var out = [String(e.computedStyleMap().get('grid-template-columns')), String(e.computedStyleMap().get('grid-template-rows'))];
+  out.push(getComputedStyle(e).gridTemplateColumns !== '1fr 2fr');
+  return out;
+}, ['1fr 2fr', '10px auto', true]);
+var FUNCTIONS = ['translate(1px, 2px) scale(2, 2) rotate(30deg)', 'translate3d(1px, 2px, 3px)', 'scale3d(1, 2, 3)',
+  'rotate3d(0, 0, 1, 45deg)', 'skew(10deg, 20deg)', 'matrix(1, 0, 0, 1, 5, 6)', 'perspective(100px)'];
+is('computed-transform', function () {
+  return FUNCTIONS.map(function (list) { return String(made('transform: ' + list).computedStyleMap().get('transform')); });
+}, FUNCTIONS);
+is('computed-transform-em', function () {
+  return [computed(made('font-size: 10px; transform: translateX(2em)'), 'transform'), computed(made(), 'transform')];
+}, ['CSSTransformValue translate(20px, 0px)', 'CSSKeywordValue none']);
+is('computed-pseudo', function () {
+  var e = made('color: red'), style = document.createElement('style');
+  style.textContent = '.marked::before { content: "x"; color: lime }';
+  holder.append(style);
+  e.className = 'marked';
+  var pseudo = getComputedStyle(e, '::before').color;
+  return [pseudo, computed(e, 'color')];
+}, ['rgb(0, 255, 0)', 'CSSStyleValue rgb(255, 0, 0)']);
+is('computed-animated', function () {
+  var e = made(), still = made('opacity: 1');
+  e.animate([{ opacity: .25 }, { opacity: .25 }], 1000);
+  return [computed(e, 'opacity'), computed(still, 'opacity')];
+}, ['CSSUnitValue 0.25', 'CSSUnitValue 1']);
+is('computed-changed', function () {
+  var e = made('width: 1px'), map = e.computedStyleMap(), out = [String(map.get('width'))];
+  e.style.width = '2px';
+  out.push(String(map.get('width')));
+  return out;
+}, ['1px', '2px']);
+is('computed-names', function () {
+  var e = made('--zz: 3px'), map = e.computedStyleMap(), keys = Array.from(map.keys()), entries = 0, one;
+  for (one of map) entries += Array.isArray(one[1]) ? 1 : 0;
+  var read = keys.every(function (name) { return map.has(name) || map.get(name) === undefined; });
+  return [map.size > 100, keys.length === map.size, keys.indexOf('width') >= 0, keys.indexOf('--zz') === keys.length - 1,
+          entries === map.size, read, computed(e, '--zz'), map.has('--zz'), computed(e, '--none')];
+}, [true, true, true, true, true, true, 'CSSUnparsedValue 3px', true, 'undefined']);
+is('computed-order', function () {
+  var keys = Array.from(made('--b: 1; --a: 2').computedStyleMap().keys());
+  var standard = keys.filter(function (name) { return name.charAt(0) !== '-'; });
+  var sorted = standard.slice().sort();
+  return [standard.join() === sorted.join(), ['color', 'opacity', 'width'].every(function (name) { return keys.indexOf(name) >= 0; }),
+          keys.slice(-2)];
+}, [true, true, ['--a', '--b']]);
+is('computed-outside', function () {
+  var e = fresh('width: 1px'), map = e.computedStyleMap();
+  return [map.size, computed(e, 'width'), map.has('width'), Array.from(map.keys()).length];
+}, [0, 'undefined', false, 0]);
+throws('computed-foo', function () { el.computedStyleMap().get('foo'); }, TypeError, READ('get'));
+throws('computed-set', function () { StylePropertyMap.prototype.set.call(el.computedStyleMap(), 'width', '1px'); }, TypeError, 'Illegal invocation');
+throws('computed-receiver', function () { Element.prototype.computedStyleMap.call({}); }, TypeError);
+holder.remove();
+
+// The functions of the namespace CSS.
+var UNITS = ['number', 'percent', 'em', 'ex', 'ch', 'ic', 'rem', 'lh', 'rlh', 'vw', 'vh', 'vi', 'vb', 'vmin', 'vmax',
+  'cm', 'mm', 'Q', 'in', 'pt', 'pc', 'px', 'deg', 'grad', 'rad', 'turn', 's', 'ms', 'Hz', 'kHz', 'dpi', 'dpcm', 'dppx', 'fr',
+  'rex', 'rch', 'ric', 'cap', 'rcap', 'svw', 'svh', 'svi', 'svb', 'svmin', 'svmax', 'lvw', 'lvh', 'lvi', 'lvb', 'lvmin',
+  'lvmax', 'dvw', 'dvh', 'dvi', 'dvb', 'dvmin', 'dvmax', 'x', 'cqw', 'cqh', 'cqi', 'cqb', 'cqmin', 'cqmax'];
+is('factory-count', function () { return UNITS.length; }, 64);
+is('factories', function () {
+  return UNITS.filter(function (name) {
+    var f = CSS[name], value = f(2);
+    return !(f.name === name && f.length === 1 && value instanceof CSSUnitValue && value.value === 2 &&
+             value.unit === name.toLowerCase());
+  });
+}, []);
+is('factory-units', function () { return [CSS.Q(1).unit, CSS.Hz(1).unit, CSS.kHz(1).unit, CSS.percent(5).toString()]; },
+  ['q', 'hz', 'khz', '5%']);
+is('factory-converts', function () { return [CSS.px('5').value, CSS.px({ valueOf: function () { return 3; } }).value]; }, [5, 3]);
+throws('factory-none', function () { CSS.px(); }, TypeError,
+  "Failed to execute 'px' on 'CSS': 1 argument required, but only 0 present.");
+throws('factory-infinite', function () { CSS.em(Infinity); }, TypeError,
+  "Failed to execute 'em' on 'CSS': The provided double value is non-finite.");
+is('factory-property', function () {
+  var px = CSS.px, out = [Object.keys(CSS).indexOf('px') >= 0];
+  CSS.px = 3;
+  out.push(CSS.px);
+  delete CSS.px;
+  out.push(typeof CSS.px);
+  CSS.px = px;
+  out.push(CSS.px === px);
+  return out;
+}, [true, 3, 'undefined', true]);
+
+// The frame's document is there when the page has loaded.
+window.addEventListener('load', function () {
+  // The values and elements of another frame.
+  is('iframe', function () {
+    var F = document.getElementById('first').contentWindow, p = F.document.getElementById('p'), out = [];
+    p.attributeStyleMap.set('width', px(7));
+    out.push(p.style.width);
+    other.attributeStyleMap.set('width', new F.CSSUnitValue(8, 'px'));
+    out.push(other.style.width);
+    other.attributeStyleMap.set('transform', new CSSTransformValue([new F.CSSScale(2, 2)]));
+    out.push(other.style.transform);
+    other.attributeStyleMap.set('--v', new CSSUnparsedValue([new F.CSSVariableReferenceValue('--w')]));
+    out.push(other.style.getPropertyValue('--v'));
+    out.push(p.attributeStyleMap instanceof F.StylePropertyMap);
+    return out;
+  }, ['7px', '8px', 'scale(2, 2)', 'var(--w)', true]);
+  is('iframe-factory', function () {
+    var F = document.getElementById('first').contentWindow;
+    return [F.CSS.px !== CSS.px, F.CSS.px(1) instanceof F.CSSUnitValue];
+  }, [true, true]);
+  is('iframe-computed', function () {
+    var F = document.getElementById('first').contentWindow, p = F.document.getElementById('p');
+    return [p.computedStyleMap() instanceof F.StylePropertyMapReadOnly, computed(p, 'width')];
+  }, [true, 'CSSUnitValue 7px']);
+  console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+});
+</script>
+</body></html>

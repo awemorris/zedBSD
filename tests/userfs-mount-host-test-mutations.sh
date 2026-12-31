@@ -185,7 +185,7 @@ run_mut M1 src/kern/fs/userfs-mount.c \
 
 # M2: omit per-user and global limit checks in userfs_check_limits.
 run_mut M2 src/kern/fs/userfs-mount.c \
-'	/* Non-root callers are capped at 4 userfs mounts. */
+'	/* Non-root callers are capped at 12 userfs mounts. */
 	if (is_root == 0 && user_count >= USERFS_USER_MOUNT_MAX)
 		return EDQUOT;
 

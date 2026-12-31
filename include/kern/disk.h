@@ -278,6 +278,18 @@ struct disk {
 	char d_identity_label[DISK_IDENTITY_TEXT_MAX];
 	char d_identity_partuuid[DISK_IDENTITY_TEXT_MAX];
 	char d_identity_partlabel[DISK_IDENTITY_TEXT_MAX];
+
+	/*
+	 * The names of the hardware, which the driver of a whole disk writes
+	 * with disk_set_identity() before disk_create() and which never change
+	 * afterwards: the bytes the device reported, cut to fit and always
+	 * ending in a NUL.  d_table is the kind of partition table the last
+	 * scan found, "" for none; the registry lock protects it.
+	 */
+	char d_vendor[12];
+	char d_model[48];
+	char d_serial[32];
+	char d_table[8];
 	struct disk *d_next;
 
 	/*
@@ -346,9 +358,30 @@ struct bio {
 };
 
 void disk_set_stats_kind(struct disk *disk, uint32_t kind);
+
+/*
+ * The names of a disk's hardware, as raw bytes with their lengths; a NULL
+ * text leaves a field empty.  Longer texts are cut.
+ */
+struct disk_identity {
+	const void *vendor;
+	size_t vendor_length;
+	const void *model;
+	size_t model_length;
+	const void *serial;
+	size_t serial_length;
+};
+
+/* Names a disk's hardware before disk_create(). */
+void disk_set_identity(struct disk *disk, const struct disk_identity *identity);
+
+/* Records what partition table a scan found on a disk ("gpt", "dos"), "" for none. */
+void disk_set_table(struct disk *disk, const char *table);
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Transfers, claims and ranges; kernel only. */
 int disk_stats_copy(void *output, size_t capacity, size_t *needed);
+/* Copies the kind of partition table recorded on a disk, "" for none. */
+void disk_copy_table(const struct disk *disk, char *table, size_t size);
 
 int disk_write_context(struct disk *disk, uint64_t block, uint32_t count, const void *data, const struct io_context *context);
 int disk_write_filesystem_context(struct disk *disk, uint64_t block, uint32_t count, const void *data, const struct io_context *context);

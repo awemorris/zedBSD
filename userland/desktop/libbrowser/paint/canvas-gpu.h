@@ -62,14 +62,20 @@
 /* A quad of one color, without a mask, at least this large is drawn without blending. */
 #define PAINT_GPU_CANVAS_FLAT_AREA	4096
 
-/* The pipelines a canvas's quads are drawn by. */
+/* The pipelines a canvas's quads are drawn by; from ATOP on, a picture laid by a compositing mode, each made when first drawn. */
 #define CANVAS_PIPELINE_MASK		0
 #define CANVAS_PIPELINE_CLEAR		1
 #define CANVAS_PIPELINE_PICTURE		2
 #define CANVAS_PIPELINE_FLAT		3
 #define CANVAS_PIPELINE_GRADIENT	4
 #define CANVAS_PIPELINE_IMAGE		5
-#define CANVAS_PIPELINES		6
+#define CANVAS_PIPELINE_TEXTURE		6
+#define CANVAS_PIPELINE_ATOP		7
+#define CANVAS_PIPELINE_UNDER		8
+#define CANVAS_PIPELINE_OUT		9
+#define CANVAS_PIPELINE_LIGHTER		10
+#define CANVAS_PIPELINE_XOR		11
+#define CANVAS_PIPELINES		12
 
 struct paint_gpu_texture;
 

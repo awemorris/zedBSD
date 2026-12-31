@@ -6,16 +6,16 @@
  */
 
 /*
- * The System Monitor's rules: the system's state graded in four levels
- * from the frames (design.md section 3.7).
+ * The System Monitor's rules: the system's state graded in four levels from
+ * the frames.
  *
  * Each rule has an attention threshold and a critical one.  A rule whose
- * attention threshold has held for 10 seconds makes the state Elevated,
- * for 60 seconds Warning; its critical threshold held for its time makes
- * it Critical.  The state rises at once and falls one level every 5
- * seconds.  Only the fields the source really gave count: a simulated
- * field never grades the state (design.md section 1.5), except from the
- * simulation itself, whose excursions are there to be seen.
+ * attention threshold has held for 10 seconds makes the state Elevated, for
+ * 60 seconds Warning; its critical threshold held for its time makes it
+ * Critical.  The state rises at once and falls one level every 5 seconds.
+ * Only the fields the source really gave count: a simulated field never
+ * grades the state, except from the simulation itself, whose excursions are
+ * there to be seen.
  */
 
 #include "monitor.h"

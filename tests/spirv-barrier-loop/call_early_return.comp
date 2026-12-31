@@ -1,0 +1,37 @@
+#version 450
+// A function with a return of its own, called from nested loops.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+
+void sync()
+{
+	memoryBarrierShared();
+	barrier();
+}
+
+uint step1(uint l, uint a)
+{
+	sync();
+	uint q = s[(l + 1u) & 63u];
+	sync();
+	s[l] = q + a;
+	if (l > 3u)
+		return 1u;
+	return 2u;
+}
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+	s[l] = l;
+	uint x = 0u;
+	for (uint a = 0u; a < 3u; a++)
+	{
+		for (uint c = 0u; c < 2u; c++)
+			x += step1(l, a);
+	}
+	sync();
+	o[l] = s[l] + x;
+}

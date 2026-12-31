@@ -6,16 +6,16 @@
  */
 
 /*
- * The rules of the graphical login's failure (ws239-p001;
- * fallback-rules.h says what they are).
+ * The rules of the graphical login's failure (fallback-rules.h says what they
+ * are).
  *
  * A greeter (the compositor --greeter) has failed to start when it ended
  * before it said READY, whatever its status (it never took the display: it
  * exited at once, crashed during its start, or hung and was ended), or when
- * it ended with an error or a signal soon after its start (BUG-122).  After
- * SESSIOND_GREETER_FAILURES such greeters in a row, or once the failures in
- * a row have kept the screen for SESSIOND_FAILURE_STREAK_MS, sessiond gives
- * the screen back to the text console and init starts the console's getty.
+ * it ended with an error or a signal soon after its start.  After
+ * SESSIOND_GREETER_FAILURES such greeters in a row, or once the failures in a
+ * row have kept the screen for SESSIOND_FAILURE_STREAK_MS, sessiond gives the
+ * screen back to the text console and init starts the console's getty.
  *
  * A user's session that crashes (a signal or an error, without a Log Out)
  * is started again for the same user without the login screen, so that a
@@ -82,7 +82,7 @@ sessiond_console_due(
 	if (failures == 0U)
 		return 0;
 
-	/* As many tries as the GPU is given to recover (BUG-122). */
+	/* As many tries as the GPU is given to recover. */
 	if (failures >= SESSIOND_GREETER_FAILURES)
 		return 1;
 
@@ -105,11 +105,11 @@ sessiond_streak_clear(
 }
 
 /*
- * Notes how the automatic login's session at boot ended: took says that
- * some session of that login took the display (said READY), error is the
- * last one's error.  Only a login that never took the display is the first
- * of the failures in a row, counted from autologin_ms, its start (BUG-614:
- * a session that took the display and then crashed too often is not one).
+ * Notes how the automatic login's session at boot ended: took says that some
+ * session of that login took the display (said READY), error is the last
+ * one's error.  Only a login that never took the display is the first of the
+ * failures in a row, counted from autologin_ms, its start (a session that
+ * took the display and then crashed too often is not one).
  */
 void
 sessiond_streak_autologin(
@@ -245,15 +245,15 @@ sessiond_gpu_probe_open(
 }
 
 /*
- * Tells whether the line a greeter wrote about its end says it failed
- * because no GPU could be opened: a compositor's KWL EXIT line with error
- * ENODEV (what the compositor ends with when it found no GPU to open,
- * after its wait or without one; its number is the platform's, 13 on
- * zedBSD and 19 on Linux, so the line is built from the constant).  The
- * line says that no GPU could be opened, not why: a GPU that failed and is
- * in use, or whose reset failed, is one cause among others (a device that
- * was withdrawn, one the graphics library does not support).  Any other end, a stop (EINTR) or
- * another failure (EIO), is not.
+ * Tells whether the line a greeter wrote about its end says it failed because
+ * no GPU could be opened: a compositor's KWL EXIT line with error ENODEV
+ * (what the compositor ends with when it found no GPU to open, after its wait
+ * or without one; its number is the platform's, 13 on zedBSD and 19 on Linux,
+ * so the line is built from the constant).  The line says that no GPU could
+ * be opened, not why: a GPU that failed and is in use, or whose reset failed,
+ * is one cause among others (a device that was withdrawn, one the graphics
+ * library does not support).  Any other end, a stop (EINTR) or another
+ * failure (EIO), is not.
  */
 int
 sessiond_reason_no_gpu(

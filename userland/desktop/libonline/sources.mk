@@ -15,6 +15,7 @@ LIBONLINE_CORE_SOURCES := \
 	userland/desktop/libonline/detail.c \
 	userland/desktop/libonline/keep.c \
 	userland/desktop/libonline/pending.c \
+	userland/desktop/libonline/link.c \
 	userland/desktop/mediastorage/json.c
 
 # Network sources of libonline that depend on libssl and libcrypto.

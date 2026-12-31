@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<style>
+html { scroll-behavior: smooth }
+body { margin: 0; height: 9000px }
+#t { position: absolute; top: 3000px; margin: 0 }
+#box { position: absolute; top: 200px; width: 200px; height: 100px; overflow: auto; scroll-snap-type: y mandatory; scroll-behavior: smooth }
+#box div { height: 90px; scroll-snap-align: start }
+</style>
+<p id=t>x</p>
+<div id=box><div>1</div><div>2</div><div>3</div></div>
+<div id=inherits style="scroll-behavior: inherit"></div>
+<div id=capital style="scroll-behavior: SMOOTH"></div>
+<div id=wrong style="scroll-behavior: instant"></div>
+<script>
+const say = (...a) => console.log('TT ' + a.join(' '));
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let moves = 0;
+document.addEventListener('scroll', () => moves++);
+const now = y => scrollTo({ top: y, behavior: 'instant' });
+addEventListener('load', async () => {
+	await wait(1500);
+	now(0);
+	await wait(200);
+	say('computed', getComputedStyle(document.documentElement).scrollBehavior, getComputedStyle(document.body).scrollBehavior, getComputedStyle(inherits).scrollBehavior, getComputedStyle(capital).scrollBehavior);
+	say('declared', capital.style.scrollBehavior, '[' + wrong.style.scrollBehavior + ']', CSS.supports('scroll-behavior: inherit'), 'scrollBehavior' in document.body.style);
+	history.replaceState(1, '', '#a1');
+	now(900);
+	await wait(300);
+	history.pushState(2, '', '#b1');
+	now(50);
+	await wait(300);
+	moves = 0;
+	history.back();
+	await wait(1200);
+	say('back in the document', scrollY, moves > 5 ? 'steps' : 'one');
+	now(0);
+	await wait(200);
+	box.scrollTop = 100;
+	const first = box.scrollTop;
+	await wait(900);
+	say('snaps', first, box.scrollTop);
+	await scrollTo(0, 700);
+	say('the promise', scrollY);
+	await wait(100);
+	moves = 0;
+	t.scrollIntoViewIfNeeded(false);
+	const at = scrollY;
+	await wait(1200);
+	say('if needed', at, scrollY > 700, moves > 5 ? 'steps' : 'one');
+	say('done');
+});
+</script>

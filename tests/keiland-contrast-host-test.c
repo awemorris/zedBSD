@@ -17,8 +17,9 @@
  *
  * The colours are the programs' own, compiled in: libkeiland's theme
  * (ui/theme.c), and what Settings (settings/palette.c) and Files
- * (files/palette.c) make of it.  The faint text (inactive items, which WCAG
- * exempts) is not counted.
+ * (files/palette.c) make of it.  The faint text is counted where a field's
+ * words in place of what is typed are drawn, on libkeiland's panel and cards;
+ * elsewhere it is inactive items, which WCAG exempts.
  *
  * cc -std=gnu17 -D_GNU_SOURCE -Wall -Wextra -Werror -I. -Iapps/keiland/include \
  *    -Ibuild/keiland-linux/include tests/keiland-contrast-host-test.c \
@@ -83,10 +84,12 @@ main(void)
 		ground = contrast_over(theme->panel, glass);
 		contrast_check("kl panel text", appearance, theme->text, ground);
 		contrast_check("kl panel text_secondary", appearance, theme->text_secondary, ground);
+		contrast_check("kl panel text_faint", appearance, theme->text_faint, contrast_over(theme->panel, glass));
 		contrast_check("kl panel icon", appearance, theme->icon, ground);
 		card = contrast_over(theme->card, contrast_over(theme->ground_top, glass));
 		contrast_check("kl card text", appearance, theme->text, card);
 		contrast_check("kl card text_secondary", appearance, theme->text_secondary, card);
+		contrast_check("kl card text_faint", appearance, theme->text_faint, card);
 		contrast_check("kl control text", appearance, theme->text, contrast_over(theme->control, card));
 		ground = contrast_over(theme->glass_content, glass);
 		contrast_check("kl glass_content text", appearance, theme->text, ground);

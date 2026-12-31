@@ -45,6 +45,7 @@
  *   nothing-lost     a read and a poll bring an error that loses no write
  *   lost-attention   a poll brings a deferred UNIT ATTENTION
  *   lost-before      the probe of a new medium brings a deferred error
+ *   gone-device      (BOT) no command can be sent any more
  *   lost-recovery    (UAS) the probe after a reset brings a deferred error
  *   uncertain-write  (UAS) a write fails with a sense or a status that leaves
  *                    more than its own blocks in doubt
@@ -227,6 +228,18 @@ static int sense_refusal;
 /* How often the driver said in the log that a disk refuses writes, and that a write met a bad medium. */
 static unsigned refusals_said;
 
+#ifdef TEST_DRIVER_BOT
+/* What sending a command block fails with, or 0. */
+static int unsent_error;
+#endif
+
+/* How many lines said that a command block could not be sent, and that it came again. */
+static unsigned unsent_said;
+static unsigned repeats_said;
+
+/* How many lines named the block of a write that keeps the disk from writing. */
+static unsigned elsewhere_said;
+
 /* How often the driver took back that the earlier writes are on the medium. */
 static unsigned proofs_forgotten;
 static unsigned bad_writes_said;
@@ -267,6 +280,7 @@ static void scenario_lost_before(void);
 static void scenario_deferred_retry(void);
 #ifdef TEST_DRIVER_BOT
 static void scenario_deferred_deadline(void);
+static void scenario_gone_device(void);
 #endif
 #ifdef TEST_DRIVER_UAS
 static void scenario_lost_recovery(void);
@@ -308,6 +322,7 @@ static const struct scenario scenarios[] = {
 	{ "deferred-retry", scenario_deferred_retry, 0 },
 #ifdef TEST_DRIVER_BOT
 	{ "deferred-deadline", scenario_deferred_deadline, 0 },
+	{ "gone-device", scenario_gone_device, 0 },
 #endif
 #ifdef TEST_DRIVER_UAS
 	{ "lost-recovery", scenario_lost_recovery, 0 },
@@ -405,6 +420,32 @@ scenario_saved_write(void)
 	error = request(BIO_FLUSH);
 	CHECK(error == 0);
 	CHECK(refusals_said == 0U);
+}
+
+/* A device that is gone is said once however many commands it refuses, and then counted. */
+static void
+scenario_gone_device(void)
+{
+	unsigned index;
+	int error;
+
+	/* Every read fails before it is sent. */
+	unsent_error = ENODEV;
+	for (index = 0; index < 20U; index++) {
+		error = request(BIO_READ);
+		CHECK(error != 0);
+	}
+
+	/* One line says so. */
+	CHECK(unsent_said == 1U);
+	CHECK(repeats_said == 0U);
+
+	/* A device that takes commands again ends the count, which is said. */
+	unsent_error = 0;
+	error = request(BIO_READ);
+	CHECK(error == 0);
+	CHECK(unsent_said == 1U);
+	CHECK(repeats_said == 1U);
 }
 #endif
 
@@ -1142,6 +1183,7 @@ name_block(
 	/* Starts as a disk published anew. */
 	device_state.flush_error = 0;
 	refusals_said = 0;
+	elsewhere_said = 0;
 
 	/* The write reports its failure either way. */
 	arm_refusal(TEST_OPCODE_WRITE, &bad);
@@ -1152,12 +1194,14 @@ name_block(
 	if (refused) {
 		expect_refused(EROFS);
 		CHECK(refusals_said == 1U);
+		CHECK(elsewhere_said == 1U);
 	} else {
 		error = request(BIO_WRITE);
 		CHECK(error == 0);
 		error = request(BIO_FLUSH);
 		CHECK(error == 0);
 		CHECK(refusals_said == 0U);
+		CHECK(elsewhere_said == 0U);
 	}
 }
 #endif
@@ -1565,6 +1609,15 @@ disk_close(
 }
 
 void
+disk_set_identity(
+	struct disk *disk,
+	const struct disk_identity *identity)
+{
+	(void)disk;
+	(void)identity;
+}
+
+void
 disk_set_stats_kind(
 	struct disk *disk,
 	uint32_t kind)
@@ -1665,6 +1718,16 @@ kern_logf(
 	/* Counts the line that names a write the medium did not take. */
 	if (strstr(format, "the medium did not take a write") != NULL)
 		bad_writes_said++;
+
+	/* Counts the line that says what a write failed with that puts others in doubt. */
+	if (strstr(format, "a write failed (lba=") != NULL)
+		elsewhere_said++;
+
+	/* Counts the lines of the command blocks that could not be sent. */
+	if (strstr(format, "BOT CBW error=%d actual=") != NULL)
+		unsent_said++;
+	if (strstr(format, "more times") != NULL)
+		repeats_said++;
 }
 
 enum drv_usb_device_state
@@ -1884,6 +1947,13 @@ drv_usb_urb_submit(
 
 	/* The command block opens a command. */
 	if (current_stage == BOT_STAGE_CBW) {
+		/* A device that is gone takes none. */
+		if (unsent_error != 0) {
+			urb->error = unsent_error;
+			urb->actual = 0;
+			return 0;
+		}
+
 		CHECK(urb == device_state.bulk_out_urb);
 		CHECK(urb->length == sizeof(current_cbw));
 		kern_memcpy(&current_cbw, urb->buffer, sizeof(current_cbw));

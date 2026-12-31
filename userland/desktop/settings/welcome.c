@@ -6,28 +6,26 @@
  */
 
 /*
- * The Welcome of Settings (ws164-p002, plan/ws164/phase001/phase.md
- * section 3): the steps a person takes at the first login of an account --
- * Welcome, Languages, Time zone, Display, Network, Accounts, Look, Keys,
- * Done -- in Settings' window without its list of pages.  The Display,
- * Network, Look, Languages and Time zone steps are Settings' own pages'
- * cards (the Display page's Scale card, applied at once; Wi-Fi when the
- * machine has the radio, else Ethernet; Wallpaper and Appearance;
- * Languages; the Date & Time page's Time zone card), whose controls work as
- * they do there; Welcome, Keys and Done are drawn here.  The Time zone step
- * is shown to an administrator only, who alone can change the system's zone,
- * and writes it when Apply is pressed, not when the step is left.  The
- * Display step stands right after Welcome (the rest is then read at the size
- * chosen) and is left out when the desktop has no displays to tell or none
- * offers a choice of scale.  The Accounts step draws the Cloud page's
- * accounts and a row to add one for each service; it is left out until the
- * list of the accounts has come and when no service can be added, and
- * leaving it gives up a sign-in's popup.  The Welcome step offers "Install
- * to this PC" when the system runs from its install image (media.c), before
- * the person sets anything up in a system that is not going to be kept.  A
- * bar at the foot of the page's pane holds a dot a step, Back, and Next (on
- * the last step "Start using" and the system's name); Skip stands at the top
- * right of every step.
+ * The Welcome of Settings: the steps a person takes at the first login of an
+ * account -- Welcome, Languages, Time zone, Display, Network, Accounts, Look,
+ * Keys, Done -- in Settings' window without its list of pages.  The Display,
+ * Network, Look, Languages and Time zone steps are Settings' own pages' cards
+ * (the Display page's Scale card, applied at once; Wi-Fi when the machine has
+ * the radio, else Ethernet; Wallpaper and Appearance; Languages; the Date &
+ * Time page's Time zone card), whose controls work as they do there; Welcome,
+ * Keys and Done are drawn here.  The Time zone step is shown to an
+ * administrator only, who alone can change the system's zone, and writes it
+ * when Apply is pressed, not when the step is left.  The Display step stands
+ * right after Welcome (the rest is then read at the size chosen) and is left
+ * out when the desktop has no displays to tell or none offers a choice of
+ * scale.  The Accounts step draws the Cloud page's accounts and a row to add
+ * one for each service; it is left out until the list of the accounts has
+ * come and when no service can be added, and leaving it gives up a sign-in's
+ * popup.  The Welcome step offers "Install to this PC" when the system runs
+ * from its install image (media.c), before the person sets anything up in a
+ * system that is not going to be kept.  A bar at the foot of the page's pane
+ * holds a dot a step, Back, and Next (on the last step "Start using" and the
+ * system's name); Skip stands at the top right of every step.
  *
  * Start using and Skip set the desktop's setting welcome.done to 1 (the
  * compositor starts the Welcome at a login while it is 0) and close the
@@ -35,14 +33,13 @@
  * window sets nothing, so the Welcome comes again at the next login.  The
  * About page shows it again ("Show Welcome again").
  *
- * ws177-p007: a welcome.done that cannot be set, and a Files that cannot
- * be started, are said over the bar (the window stays until the next press);
- * the Network step says when joining failed or no network was found, and
- * what to do next; the headers and the greeting are broken into lines when
- * a narrow window or a long translation needs it, and the bar leaves out
- * its dots where they would run into the buttons; Enter goes Next, Esc
- * closes the window (the Welcome comes again at the next login), Alt+Left
- * and Alt+Right go Back and Next.
+ * A welcome.done that cannot be set, and a Files that cannot be started, are
+ * said over the bar (the window stays until the next press); the Network step
+ * says when joining failed or no network was found, and what to do next; the
+ * headers and the greeting are broken into lines when a narrow window or a
+ * long translation needs it, and the bar leaves out its dots where they would
+ * run into the buttons; Enter goes Next, Esc closes the window (the Welcome
+ * comes again at the next login), Alt+Left and Alt+Right go Back and Next.
  */
 
 #include "settings.h"
@@ -55,9 +52,9 @@
 #include <string.h>
 
 /*
- * The steps' numbers, as the log and the tests name them: they do not
- * change when a step is added (Display came after the others, BUG-576), so
- * the order the steps are shown in is welcome_order's.
+ * The steps' numbers, as the log and the tests name them: they do not change
+ * when a step is added (Display came after the others), so the order the
+ * steps are shown in is welcome_order's.
  */
 #define WELCOME_STEP_WELCOME	0
 #define WELCOME_STEP_NETWORK	1
@@ -196,7 +193,7 @@ se_welcome_draw(
 			summary = "The wired connection and its address.";
 		}
 
-		/* The header, what went wrong and what to do next (ws177-p007), then the page. */
+		/* The header, what went wrong and what to do next, then the page. */
 		y = welcome_header(app, canvas, x, top, width - skip_width - 16, title, summary);
 		y = welcome_network_note(app, canvas, x, y, width);
 		return page->draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
@@ -281,7 +278,7 @@ se_welcome_bar(
 	(void)se_button_draw(app, canvas, panel->x + panel->width - WELCOME_INSET - next_width, button_y, label, 1, 1, SE_WELCOME_NEXT);
 	right = panel->x + panel->width - WELCOME_INSET - next_width - WELCOME_BAR_GAP;
 
-	/* What went wrong, in the middle in place of the dots (ws177-p007). */
+	/* What went wrong, in the middle in place of the dots. */
 	if (app->welcome_message[0] != '\0') {
 		(void)welcome_lines(app, canvas, left, y + 10, right - left, app->welcome_message, WELCOME_TEXT_MESSAGE, 0, SE_COLOR_BAD, WELCOME_MESSAGE_LINES);
 		return;
@@ -359,7 +356,7 @@ se_welcome_press(
 	if (index != SE_WELCOME_BACK && index != SE_WELCOME_NEXT && index != SE_WELCOME_SKIP && index != SE_WELCOME_INSTALL)
 		return 0;
 
-	/* Install to this PC: the main loop starts the installer; the Welcome stays (BUG-576). */
+	/* Install to this PC: the main loop starts the installer; the Welcome stays. */
 	if (index == SE_WELCOME_INSTALL) {
 		if (app->install_offered != 0 && app->welcome_step == WELCOME_STEP_WELCOME)
 			app->request = SE_REQUEST_INSTALL;
@@ -387,10 +384,10 @@ se_welcome_press(
 }
 
 /*
- * Takes a key the step's page did not (ws177-p007): Enter goes Next (or
- * starts the desktop on the last step), Esc closes the window without the Welcome
- * done (it comes again at the next login), Alt+Left and Alt+Right go Back
- * and Next.  Returns 1 when the key was the Welcome's.
+ * Takes a key the step's page did not: Enter goes Next (or starts the desktop
+ * on the last step), Esc closes the window without the Welcome done (it comes
+ * again at the next login), Alt+Left and Alt+Right go Back and Next.  Returns
+ * 1 when the key was the Welcome's.
  */
 int
 se_welcome_key(
@@ -423,9 +420,8 @@ se_welcome_key(
 }
 
 /*
- * Brings the Welcome back at its last step when Files could not be
- * started as it ended (ws177-p007): the window stays, says so, and its
- * button only closes it.
+ * Brings the Welcome back at its last step when Files could not be started as
+ * it ended: the window stays, says so, and its button only closes it.
  */
 void
 se_welcome_files_failed(
@@ -449,7 +445,7 @@ se_welcome_files_failed(
 
 /*
  * Says, over the bar, that the installer could not be started and where to
- * find it (BUG-576); the Welcome stays as it was.
+ * find it; the Welcome stays as it was.
  */
 void
 se_welcome_install_failed(
@@ -623,7 +619,7 @@ welcome_intro(
 	baseline = top + (int)WELCOME_MARK + 28 + title.ascent;
 	(void)kl_text_draw_fit(app->text, canvas, x, baseline, words, WELCOME_TEXT_BIG, 1, text_width, SE_COLOR_TITLE);
 
-	/* A line on what follows, broken into lines when it is longer than the column (ws177-p007). */
+	/* A line on what follows, broken into lines when it is longer than the column. */
 	kl_text_metrics(app->text, WELCOME_TEXT, &line);
 	bottom = welcome_lines(app, canvas, x, baseline + title.descent + 14, text_width, kl_tr("Let's set up a few things. You can change each of them later in Settings."),
 			       WELCOME_TEXT, 0, SE_COLOR_TEXT_SECONDARY, WELCOME_SUMMARY_LINES);
@@ -644,10 +640,10 @@ welcome_intro(
 }
 
 /*
- * Draws, on the Welcome step, the offer to install the system to this PC:
- * a line on what it is and the button (BUG-576).  It stands here, not on
- * the last step, because a person who means to install should not first
- * set up an image that is not kept.  Returns the edge below.
+ * Draws, on the Welcome step, the offer to install the system to this PC: a
+ * line on what it is and the button.  It stands here, not on the last step,
+ * because a person who means to install should not first set up an image that
+ * is not kept.  Returns the edge below.
  */
 static int
 welcome_install(
@@ -720,7 +716,7 @@ welcome_accounts(
 
 	/* The header. */
 	y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Add your accounts",
-			   "Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.");
+			   "Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.");
 
 	/* Why Add is greyed. */
 	offline = se_welcome_offline(app);
@@ -788,7 +784,7 @@ welcome_header(
 	kl_text_metrics(app->text, WELCOME_TEXT_TITLE, &line);
 	(void)kl_text_draw_fit(app->text, canvas, x, top + line.ascent, kl_tr(title), WELCOME_TEXT_TITLE, 1, width, SE_COLOR_TEXT);
 
-	/* The summary under it, broken into lines when it is longer than the column (ws177-p007). */
+	/* The summary under it, broken into lines when it is longer than the column. */
 	(void)se_named(text, sizeof(text), kl_tr(summary));
 	bottom = welcome_lines(app, canvas, x, top + line.height + 2, width, text, WELCOME_TEXT_SUMMARY, 0, SE_COLOR_TEXT_SECONDARY, WELCOME_SUMMARY_LINES);
 
@@ -857,9 +853,9 @@ welcome_lines(
 
 /*
  * Draws, under the Network step's header, what went wrong and what to do
- * next (ws177-p007): a join that failed (the Wi-Fi page's message), or a
- * machine with no Wi-Fi and no wired connection.  Returns the edge below
- * (the top when there is nothing to say).
+ * next: a join that failed (the Wi-Fi page's message), or a machine with no
+ * Wi-Fi and no wired connection.  Returns the edge below (the top when there
+ * is nothing to say).
  */
 static int
 welcome_network_note(
@@ -938,9 +934,9 @@ welcome_finish(
 	se_log("WELCOME %s error=%d", how, error);
 
 	/*
-	 * A setting that could not be kept is said first, and the window stays
-	 * (ws177-p007): the Welcome will come again at the next login.  The
-	 * next press goes on as before.
+	 * A setting that could not be kept is said first, and the window
+	 * stays: the Welcome will come again at the next login.  The next
+	 * press goes on as before.
 	 */
 	if (error != 0 && !app->welcome_unsaved) {
 		app->welcome_unsaved = 1;
@@ -958,9 +954,9 @@ welcome_finish(
 }
 
 /*
- * Writes the account's name for the greeting: its full name, else its
- * login, else "there" (before the desktop told the account, ws188-p002:
- * the frame that follows its answer shows the name).
+ * Writes the account's name for the greeting: its full name, else its login,
+ * else "there" (before the desktop told the account: the frame that follows
+ * its answer shows the name).
  */
 static void
 welcome_name(

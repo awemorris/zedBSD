@@ -52,11 +52,13 @@ static int tls_digest(SSL *ssl, char *fingerprint);
 SSL_CTX *
 rdp_tls_context_new(void)
 {
+	const SSL_METHOD *method;
 	SSL_CTX *context;
 	int result;
 
 	/* The client context. */
-	context = SSL_CTX_new(TLS_client_method());
+	method = TLS_client_method();
+	context = SSL_CTX_new(method);
 	if (context == NULL)
 		return NULL;
 
@@ -100,9 +102,13 @@ rdp_tls_new(
 	/* Refuses a missing context, host or an over-long one. */
 	if (context == NULL || host == NULL || host[0] == '\0')
 		return NULL;
+
+	/* Refuses a host longer than a name can be, and keeps a copy to edit. */
 	length = strlen(host);
 	if (length > TLS_HOST_MAX)
 		return NULL;
+
+	/* Keeps a copy of the name, to edit. */
 	memcpy(name, host, length + 1U);
 
 	/* The connection's state. */
@@ -164,6 +170,8 @@ rdp_tls_judge(
 	/* Refuses missing arguments. */
 	if (ssl == NULL || trust == NULL || fingerprint == NULL || size < RDP_KNOWN_FINGERPRINT)
 		return EINVAL;
+
+	/* Starts from nothing trusted and no fingerprint. */
 	*trust = RDP_TLS_TRUST_UNKNOWN;
 	fingerprint[0] = '\0';
 
@@ -178,6 +186,8 @@ rdp_tls_judge(
 		*trust = RDP_TLS_TRUST_CA;
 		return 0;
 	}
+
+	/* Clears the errors the failed verification left in the library. */
 	ERR_clear_error();
 
 	/* Without a remembered certificate the user is asked. */
@@ -214,6 +224,8 @@ rdp_tls_peer_certificate(
 	/* Refuses missing arguments. */
 	if (ssl == NULL || der == NULL || len == NULL)
 		return EINVAL;
+
+	/* Leaves nothing for the caller on a failure. */
 	*der = NULL;
 	*len = 0U;
 
@@ -304,6 +316,7 @@ tls_digest(
 	static const char digits[] = "0123456789abcdef";
 	unsigned char bytes[TLS_DIGEST_BYTES];
 	unsigned int length;
+	const EVP_MD *md;
 	X509 *certificate;
 	size_t i;
 	int result;
@@ -315,7 +328,8 @@ tls_digest(
 
 	/* Its digest. */
 	length = 0U;
-	result = X509_digest(certificate, EVP_sha256(), bytes, &length);
+	md = EVP_sha256();
+	result = X509_digest(certificate, md, bytes, &length);
 	X509_free(certificate);
 	if (result != 1 || length != TLS_DIGEST_BYTES) {
 		ERR_clear_error();
@@ -327,6 +341,8 @@ tls_digest(
 		fingerprint[i * 2U] = digits[bytes[i] >> 4];
 		fingerprint[i * 2U + 1U] = digits[bytes[i] & 0x0fU];
 	}
+
+	/* Ends the text. */
 	fingerprint[TLS_DIGEST_BYTES * 2U] = '\0';
 
 	/* Succeeded: the fingerprint is written. */

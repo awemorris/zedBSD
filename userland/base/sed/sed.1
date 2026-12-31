@@ -62,7 +62,8 @@ A byte that begins no character matches nothing in a regular expression, and
 is kept.
 A regular expression with such a byte is invalid; to match bytes, set
 \fBLC_ALL\fR to \fBC\fR.
-The \fBy\fR command translates bytes.
+The same characters are what \fBy\fR translates and what \fB\eU\fR,
+\fB\eL\fR, \fB\eu\fR and \fB\el\fR change the case of.
 .TP
 POSIXLY_CORRECT
 If set, options after the first operand are operands.

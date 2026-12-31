@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* Seconds in a day. */
 #define CE_DAY_SECONDS 86400
@@ -1129,6 +1130,7 @@ ce_people_read(
 	const char *value;
 	char parameter[256];
 	size_t i;
+	int differs;
 	int host;
 	int pass;
 	int error;
@@ -1141,7 +1143,10 @@ ce_people_read(
 			value = ce_line_value(line);
 			if (value == NULL)
 				return ENOMEM;
-			if (strncmp(value, "mailto:", 7) == 0 || strncmp(value, "MAILTO:", 7) == 0)
+
+			/* The scheme before the address, in any case, is not part of it. */
+			differs = strncasecmp(value, "mailto:", 7U);
+			if (differs == 0)
 				value += 7;
 
 			/* The organizer listed again as an attendee is one person. */

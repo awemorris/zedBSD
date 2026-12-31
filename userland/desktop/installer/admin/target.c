@@ -7,16 +7,21 @@
 
 /*
  * The installed system's settings (target.h).  The base unit carries one
- * default user, uid 1000, with a known password, and root with another:
- * neither may be left as it is, so the user is replaced by the plan's
- * (renamed when the names differ, with its group of gid 1000, its
- * memberships and its home), and both hashes are made anew and checked
- * to differ from the ones the unit had.
+ * default user, uid 1000, with a known password and PIN, and root with a
+ * known password: none may be left as it is, so the user is replaced by
+ * the plan's (renamed when the names differ, with its group of gid 1000,
+ * its memberships and its home), the user's hash is made anew and checked
+ * to differ from the one the unit had ("*passkey" for a user without a
+ * password), root's password is locked, and /etc/passkey, when the unit has
+ * one, is made to hold the user's lines alone: the PIN's hash or a Secure
+ * PIN's line, and a recovery code's hash.
  */
 
 #include "target.h"
 
 #include "userland/base/common/account.h"
+#include "userland/base/passkey/passkey.h"
+#include "userland/base/passkey/recovery.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -45,6 +50,12 @@
 /* The room an edit may add to the text it reads. */
 #define TARGET_EDIT_SLACK	1024U
 
+/* The room for the installed /etc/passkey: its first line, a PIN's or Secure PIN's line and a recovery line. */
+#define TARGET_PASSKEY_MAX	2048U
+
+/* The room for a recovery line: the name, the ids and kind, and the hash. */
+#define TARGET_RECOVERY_LINE_MAX	(PLAN_USER_MAX + 32U + ACCOUNT_HASH_MAX)
+
 /* One line of a text, without its newline, and the bytes it takes with it. */
 struct target_line {
 	const char *text;
@@ -64,8 +75,9 @@ static int target_write_all(int fd, const char *text, size_t length);
 static int target_edit_file(int root, const char *path, int (*change)(struct target_edit *, const void *), const void *argument);
 static int target_change_hostname(struct target_edit *edit, const void *argument);
 static int target_change_sshd(struct target_edit *edit, const void *argument);
-static int target_change_fstab(struct target_edit *edit, const void *argument);
-static int target_shadow_passwords(const struct install_plan *plan, const char *old_name, struct target_edit *edit, char *spare, size_t spare_capacity);
+static int target_present(int root, const char *path, int *present);
+static int target_shadow_passwords(const struct install_plan *plan, const char *old_name, int lock_root, struct target_edit *edit, char *spare, size_t spare_capacity);
+static int target_passkey(int root, const struct install_plan *plan);
 static int target_home_rename(int root, const char *old_name, const char *name);
 static int target_autologin(int root, const struct install_plan *plan);
 
@@ -452,70 +464,6 @@ target_sshd_no_root(
 }
 
 /*
- * Adds the swap file's line to /etc/fstab, unless a line that is not a
- * comment names /swapfile already.  Returns 0 or ERANGE.
- */
-int
-target_fstab_swapfile(
-	struct target_edit *edit)
-{
-	struct target_line line;
-	size_t offset;
-	size_t skip;
-	size_t word;
-	int found;
-	int differs;
-	int error;
-
-	/* Each line, copied, noting one of the swap file. */
-	found = 0;
-	offset = 0;
-	edit->written = 0;
-	for (;;) {
-		error = target_next_line(edit->text, edit->length, &offset, &line);
-		if (error == ENOENT)
-			break;
-		error = target_put(edit, line.text, line.piece);
-		if (error != 0)
-			return error;
-
-		/* The line's first word, after its blanks. */
-		skip = 0;
-		while (skip < line.length && (line.text[skip] == ' ' || line.text[skip] == '\t'))
-			skip++;
-		word = 0;
-		while (skip + word < line.length && line.text[skip + word] != ' ' && line.text[skip + word] != '\t')
-			word++;
-
-		/* The swap file's own line. */
-		if (word == 9U) {
-			differs = memcmp(line.text + skip, "/swapfile", 9U);
-			if (differs == 0)
-				found = 1;
-		}
-	}
-
-	/* Already there. */
-	if (found)
-		return 0;
-
-	/* A last line without its newline gets one before the new line. */
-	if (edit->written != 0U && edit->output[edit->written - 1U] != '\n') {
-		error = target_puts(edit, "\n");
-		if (error != 0)
-			return error;
-	}
-
-	/* The swap file's line. */
-	error = target_puts(edit, TARGET_SWAPFILE_LINE);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the new text. */
-	return 0;
-}
-
-/*
  * Copies a user's hash (the second field of its line of /etc/shadow).
  * Returns 0, ENOENT when no line has the name, EINVAL for a line without
  * the field, ERANGE when it does not fit.
@@ -753,11 +701,14 @@ target_file_replace(
 /*
  * Makes the plan's user the installed system's: /etc/passwd, /etc/shadow
  * and /etc/group edited together (all three made before any is written),
- * both passwords hashed anew and checked to differ from the base unit's,
- * the home renamed with the user, and /etc/keiland/autologin set when the
- * desktop is installed.  Returns 0 or an errno value (EEXIST for a name
- * another account or group has, ENOENT for an automatic login without
- * the desktop).
+ * the user's password hashed anew and checked to differ from the base
+ * unit's (or "*passkey" for a user without one), root's password locked
+ * (the user's when there is no sudo and the user has one), /etc/passkey
+ * replaced by the user's lines when the system has one, the home renamed
+ * with the user, and /etc/keiland/autologin set when the desktop is
+ * installed.  Returns 0 or an errno value (EEXIST for a name another
+ * account or group has, ENOENT for an automatic login without the desktop,
+ * ENOTSUP for a Secure PIN on a system that cannot read it).
  */
 int
 target_accounts(
@@ -771,6 +722,7 @@ target_accounts(
 	char *buffer[7];
 	size_t length;
 	unsigned i;
+	int lock_root;
 	int error;
 
 	/* The buffers: each file's text and its edit, and one spare for the shadow's two passes. */
@@ -809,7 +761,12 @@ target_accounts(
 	if (error != 0)
 		goto done;
 
-	/* The shadow: the user renamed, both hashes made anew. */
+	/* Root's password is locked only when the user can administer with sudo. */
+	error = target_present(root, TARGET_SUDO, &lock_root);
+	if (error != 0)
+		goto done;
+
+	/* The shadow: the user renamed and hashed anew, root's password locked or the user's. */
 	error = target_file_read(root, TARGET_SHADOW, buffer[4], TARGET_FILE_MAX, &length);
 	if (error != 0)
 		goto done;
@@ -817,14 +774,25 @@ target_accounts(
 	shadow.length = length;
 	shadow.output = buffer[5];
 	shadow.capacity = TARGET_FILE_MAX + TARGET_EDIT_SLACK;
-	error = target_shadow_passwords(plan, old_name, &shadow, buffer[6], TARGET_FILE_MAX + TARGET_EDIT_SLACK);
+	error = target_shadow_passwords(plan, old_name, lock_root, &shadow, buffer[6], TARGET_FILE_MAX + TARGET_EDIT_SLACK);
 	if (error != 0)
 		goto done;
 
-	/* The three files, the shadow first so no new name is ever without its own hash. */
+	/*
+	 * The user's lines, in place of every line the base unit's /etc/passkey
+	 * had.  They go first: the shadow must never say "*passkey" before the
+	 * lines it stands for are there.
+	 */
+	error = target_passkey(root, plan);
+	if (error != 0)
+		goto done;
+
+	/* The shadow, so no new name is ever without its own hash. */
 	error = target_file_replace(root, TARGET_SHADOW, shadow.output, shadow.written);
 	if (error != 0)
 		goto done;
+
+	/* The group, then the passwd that names the user. */
 	error = target_file_replace(root, TARGET_GROUP, group.output, group.written);
 	if (error != 0)
 		goto done;
@@ -974,22 +942,6 @@ target_image_packages_done(
 	}
 
 	/* Succeeded: the default packages are recorded. */
-	return 0;
-}
-
-/* Adds the swap file to the installed /etc/fstab. */
-int
-target_fstab_set(
-	int root)
-{
-	int error;
-
-	/* The file, edited. */
-	error = target_edit_file(root, TARGET_FSTAB, target_change_fstab, NULL);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: init turns the swap file on at boot. */
 	return 0;
 }
 
@@ -1401,53 +1353,77 @@ target_change_sshd(
 	return 0;
 }
 
-/* Adds the swap file to /etc/fstab. */
+/*
+ * Tells whether the installed system has a file.  Returns 0 or an errno
+ * value; a system without the file or its directory is not an error.
+ */
 static int
-target_change_fstab(
-	struct target_edit *edit,
-	const void *argument)
+target_present(
+	int root,
+	const char *path,
+	int *present)
 {
+	char leaf[TARGET_COMPONENT_MAX];
+	struct stat status;
+	int directory;
+	int missing;
 	int error;
 
-	UNUSED_PARAMETER(argument);
+	/* Not there until it is found. */
+	*present = 0;
 
-	/* The swap file's line. */
-	error = target_fstab_swapfile(edit);
+	/* The file's directory. */
+	error = target_open_parent(root, path, &directory, leaf, sizeof(leaf));
+	if (error == ENOENT)
+		return 0;
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the text is changed. */
+	/* The file. */
+	error = 0;
+	missing = fstatat(directory, leaf, &status, AT_SYMLINK_NOFOLLOW);
+	if (missing != 0)
+		error = errno;
+	close(directory);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the system has it. */
+	*present = 1;
 	return 0;
 }
 
 /*
  * Makes the shadow's new text: the default user renamed to the plan's,
- * its hash and root's made from the plan's passwords, each checked to
- * differ from the hash the base unit had.  The edit's output holds the
+ * its hash made from the plan's password and checked to differ from the
+ * hash the base unit had, or "*passkey" for a user without a password, and
+ * root's hash "*", which no password matches, or without lock_root the
+ * user's (never for a user without a password).  The edit's output holds the
  * result; the spare buffer holds the text between the passes.
  */
 static int
 target_shadow_passwords(
 	const struct install_plan *plan,
 	const char *old_name,
+	int lock_root,
 	struct target_edit *edit,
 	char *spare,
 	size_t spare_capacity)
 {
 	char old_user_hash[ACCOUNT_HASH_MAX];
-	char old_root_hash[ACCOUNT_HASH_MAX];
 	char hash[ACCOUNT_HASH_MAX];
+	const char *user_hash;
+	const char *root_hash;
 	struct target_edit renamed;
 	size_t written;
 	long day;
 	int same;
 	int error;
 
-	/* The hashes the base unit had. */
+	/* The hash the base unit had for its user. */
 	error = target_shadow_hash(edit->text, edit->length, old_name, old_user_hash, sizeof(old_user_hash));
-	if (error != 0)
-		return error;
-	error = target_shadow_hash(edit->text, edit->length, "root", old_root_hash, sizeof(old_root_hash));
 	if (error != 0)
 		return error;
 
@@ -1461,26 +1437,34 @@ target_shadow_passwords(
 	if (error != 0)
 		return error;
 
-	/* The user's new hash, into the edit's output. */
+	/* The user's new hash: the password's, or the mark of an account without one. */
+	user_hash = ACCOUNT_SHADOW_PASSKEY;
+	if (plan->recovery[0] == '\0') {
+		error = account_password_hash(plan->password, hash, sizeof(hash));
+		if (error != 0)
+			return error;
+		same = strcmp(hash, old_user_hash);
+		if (same == 0)
+			return EIO;
+		user_hash = hash;
+	}
+
+	/* The user's line with it, into the edit's output. */
 	day = (long)(time(NULL) / 86400);
-	error = account_password_hash(plan->password, hash, sizeof(hash));
-	if (error != 0)
-		return error;
-	same = strcmp(hash, old_user_hash);
-	if (same == 0)
-		return EIO;
-	error = account_shadow_replace(spare, renamed.written, plan->user, hash, day, edit->output, edit->capacity, &written);
+	error = account_shadow_replace(spare, renamed.written, plan->user, user_hash, day, edit->output, edit->capacity, &written);
 	if (error != 0)
 		return error;
 
-	/* Root's new hash, back into the spare buffer and then the output. */
-	error = account_password_hash(plan->root_password, hash, sizeof(hash));
-	if (error != 0)
-		return error;
-	same = strcmp(hash, old_root_hash);
-	if (same == 0)
-		return EIO;
-	error = account_shadow_replace(edit->output, written, "root", hash, day, spare, spare_capacity, &written);
+	/*
+	 * Root's password locked, or the user's own, back into the spare buffer
+	 * and then the output.  A user without a password has none to give root.
+	 */
+	root_hash = user_hash;
+	if (lock_root)
+		root_hash = "*";
+	else if (plan->recovery[0] != '\0')
+		root_hash = "*";
+	error = account_shadow_replace(edit->output, written, "root", root_hash, day, spare, spare_capacity, &written);
 	if (error != 0)
 		return error;
 	if (written > edit->capacity)
@@ -1490,6 +1474,97 @@ target_shadow_passwords(
 
 	/* Succeeded: the shadow's new text. */
 	edit->written = written;
+	return 0;
+}
+
+/*
+ * Replaces /etc/passkey by its first line, the plan's user's PIN line (the
+ * PIN's hash, or a Secure PIN's line as it came) and, for an account without
+ * a password, its recovery line, so that no line the base unit carried
+ * stays.  A system without the file (one made before PINs) is left without
+ * it; a Secure PIN on a system that cannot read it (no passkey-tpm or no
+ * file) is ENOTSUP.  Returns 0 or an errno value.
+ */
+static int
+target_passkey(
+	int root,
+	const struct install_plan *plan)
+{
+	char hash[ACCOUNT_HASH_MAX];
+	char recovery_line[TARGET_RECOVERY_LINE_MAX];
+	char text[TARGET_PASSKEY_MAX];
+	int secure;
+	int present;
+	int length;
+	int added;
+	int error;
+
+	/* Whether the account signs in with a Secure PIN. */
+	secure = 0;
+	if (plan->secure_pin[0] != '\0')
+		secure = 1;
+
+	/* A system made before Secure PINs would let nobody in with one. */
+	if (secure) {
+		error = target_present(root, TARGET_PASSKEY_TPM, &present);
+		if (error != 0)
+			return error;
+		if (!present)
+			return ENOTSUP;
+	}
+
+	/* The PIN's hash, made as a password's; a Secure PIN's line comes as it is. */
+	hash[0] = '\0';
+	error = 0;
+	if (!secure)
+		error = account_password_hash(plan->pin, hash, sizeof(hash));
+
+	/* The line that keeps the hash of an account's recovery code. */
+	recovery_line[0] = '\0';
+	if (error == 0 && plan->recovery[0] != '\0')
+		error = passkey_recovery_line(plan->user, TARGET_USER_ID, plan->recovery, recovery_line, sizeof(recovery_line));
+
+	/* The file's first line and the user's PIN or Secure PIN line. */
+	length = 0;
+	if (error == 0) {
+		if (secure)
+			length = snprintf(text, sizeof(text), "%s%d\n%s\n", PASSKEY_HEADER, PASSKEY_VERSION, plan->secure_pin);
+		else
+			length = snprintf(text, sizeof(text), "%s%d\n%s:%u:pin:%s\n", PASSKEY_HEADER, PASSKEY_VERSION, plan->user, TARGET_USER_ID, hash);
+		if (length < 0 || (size_t)length >= sizeof(text))
+			error = ERANGE;
+	}
+
+	/* The recovery line after it, when there is one. */
+	if (error == 0 && recovery_line[0] != '\0') {
+		added = snprintf(text + length, sizeof(text) - (size_t)length, "%s\n", recovery_line);
+		if (added < 0 || (size_t)added >= sizeof(text) - (size_t)length)
+			error = ERANGE;
+		else
+			length += added;
+	}
+
+	/* The file in place of the base unit's, when the system has one. */
+	if (error == 0) {
+		error = target_file_replace(root, TARGET_PASSKEY, text, (size_t)length);
+		if (error == ENOENT) {
+			/* A system made before PINs is left without the file, but a Secure PIN needs it. */
+			error = 0;
+			if (secure)
+				error = ENOTSUP;
+		}
+	}
+
+	/* The hashes and the text holding them are wiped. */
+	passkey_wipe(hash, sizeof(hash));
+	passkey_wipe(recovery_line, sizeof(recovery_line));
+	passkey_wipe(text, sizeof(text));
+
+	/* Reports why the lines could not be set. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the user's lines are the only ones. */
 	return 0;
 }
 

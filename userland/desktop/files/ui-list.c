@@ -129,8 +129,8 @@ fm_list_draw(
 }
 
 /*
- * Writes a time the way the lists show it: "Today 16:20", "Yesterday
- * 20:18", "Sep 21 14:03" in this year, "Sep 21, 2025" before.
+ * Writes a time the way the lists show it, in the language: "Today 16:20",
+ * "Yesterday 20:18", "Sep 21 14:03" in this year, "Sep 21, 2025" before.
  */
 void
 fm_time_text(
@@ -145,6 +145,10 @@ fm_time_text(
 	struct tm moment;
 	struct tm today;
 	struct tm *converted;
+	const char *month;
+	char clock[16];
+	char date[16];
+	char year[16];
 	long days;
 
 	/* The time and today, in local time. */
@@ -170,26 +174,32 @@ fm_time_text(
 	if (moment.tm_year == today.tm_year)
 		days = (long)today.tm_yday - (long)moment.tm_yday;
 
+	/* The words that go into the language's pattern. */
+	month = kl_trc("month", months[moment.tm_mon]);
+	snprintf(clock, sizeof(clock), "%02d:%02d", moment.tm_hour, moment.tm_min);
+	snprintf(date, sizeof(date), "%d", moment.tm_mday);
+	snprintf(year, sizeof(year), "%d", moment.tm_year + 1900);
+
 	/* Today and yesterday are named. */
 	if (days == 0) {
-		snprintf(text, size, "Today %02d:%02d", moment.tm_hour, moment.tm_min);
+		(void)kl_tr_format(text, size, kl_tr("Today {1}"), clock, (const char *)NULL);
 		return;
 	}
 
 	/* Yesterday is named too. */
 	if (days == 1) {
-		snprintf(text, size, "Yesterday %02d:%02d", moment.tm_hour, moment.tm_min);
+		(void)kl_tr_format(text, size, kl_tr("Yesterday {1}"), clock, (const char *)NULL);
 		return;
 	}
 
 	/* Earlier this year: the day and the time. */
 	if (moment.tm_year == today.tm_year) {
-		snprintf(text, size, "%s %d %02d:%02d", months[moment.tm_mon], moment.tm_mday, moment.tm_hour, moment.tm_min);
+		(void)kl_tr_format(text, size, kl_trc("date and time", "{1} {2} {3}"), month, date, clock, (const char *)NULL);
 		return;
 	}
 
 	/* Another year: the date. */
-	snprintf(text, size, "%s %d, %d", months[moment.tm_mon], moment.tm_mday, moment.tm_year + 1900);
+	(void)kl_tr_format(text, size, kl_trc("date", "{1} {2}, {3}"), month, date, year, (const char *)NULL);
 }
 
 /*
@@ -577,9 +587,18 @@ list_cell_text(
 {
 	/* Each column's text. */
 	text[0] = '\0';
+
+	/* The figures of an item still being asked about are left blank. */
+	if (entry->known == 0 &&
+	    (column == FM_COLUMN_SIZE ||
+	     column == FM_COLUMN_MODIFIED ||
+	     column == FM_COLUMN_CHANGED ||
+	     column == FM_COLUMN_OWNER))
+		return;
+
 	switch (column) {
 	case FM_COLUMN_KIND:
-		snprintf(text, size, "%s", entry->mime->kind);
+		snprintf(text, size, "%s", kl_tr(entry->mime->kind));
 		break;
 	case FM_COLUMN_SIZE:
 		if (entry->folder != 0)

@@ -16,6 +16,7 @@ LIBKEILAND_LINUX_COMMON_SOURCES := \
 	userland/desktop/libkeiland/version.c \
 	userland/desktop/libkeiland/motion.c \
 	userland/desktop/libkeiland/scroll.c \
+	userland/desktop/libkeiland/scroll-pad.c \
 	userland/desktop/libkeiland/gesture.c \
 	userland/desktop/libkeiland/settings-cache.c \
 	userland/desktop/settings-keys/settings-keys.c \

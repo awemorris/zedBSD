@@ -44,11 +44,16 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "bind/internal.h"
+#include "bind/webgl.h"
 #include "canvas/canvas-log.h"
+#include "gpu/share.h"
 #include "net/net.h"
+#include "page/find.h"
+#include "page/find-text.h"
 #include "page/page.h"
 #include "paint/canvas-gpu.h"
 #include "paint/gpu.h"
+#include "storage/download.h"
 #include "storage/instance.h"
 #include "storage/queue.h"
 #include "view/authenticate.h"
@@ -91,6 +96,18 @@
 /* The longest a timer is waited for at once, in milliseconds. */
 #define VIEW_WAIT_MAX		60000.0
 
+/* The most UTF-16 units of words browser_view_find takes. */
+#define VIEW_FIND_UNITS_MAX	1024U
+
+/* The most places find_next moves in one round. */
+#define VIEW_FIND_STEPS_MAX	1000
+
+/* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
+#define VIEW_OVER_REST_NS	100000000U
+
+/* How long after a layout what it brought under the pointer is told of the pointer, in nanoseconds (about a frame). */
+#define VIEW_OVER_LAYOUT_NS	16000000U
+
 /*
  * How long one browser_view_process spends on the requests that ended (the
  * scripts that arrived run in their callbacks), in nanoseconds: the rest
@@ -112,6 +129,11 @@
 
 /* How long the handlers of a page put away for the history may run in a view of its own threads, in milliseconds. */
 #define VIEW_UNLOAD_MS		1000U
+/* The session history's navigation types pageswap tells of (the prelude's order). */
+#define VIEW_SWAP_PUSH		0
+#define VIEW_SWAP_REPLACE	1
+#define VIEW_SWAP_RELOAD	2
+#define VIEW_SWAP_TRAVERSE	3
 
 /* How long a parsed document waits for its style sheets before it is shown without the ones still on their way, in milliseconds. */
 #define VIEW_SHEETS_WAIT_MS	30000U
@@ -130,6 +152,14 @@
 
 /* How far a press of an arrow key scrolls, in pixels. */
 #define VIEW_LINE_SCROLL	40
+
+/*
+ * The distance of one notch of a wheel, in the page's pixels (the shell scales
+ * a notch to it), which asks one zoom step with Control held; and the most
+ * steps one turn asks.
+ */
+#define VIEW_ZOOM_NOTCH		100.0
+#define VIEW_ZOOM_TURN_MOST	8
 
 /* How far the pointer may move between a press and its release for a click, in pixels. */
 #define VIEW_CLICK_SLOP		4.0f
@@ -159,14 +189,23 @@
 /* The longest code of a key (KeyboardEvent.code) whose keydown is kept for its release, with its NUL. */
 #define VIEW_KEY_CODE_MAX	32U
 
-/* How the document being fetched is read: no head yet, a head whose document may be read as it comes, being parsed as it comes, or read whole at its end. */
+/*
+ * How the document being fetched is read: no head yet, a head whose document may be read as it comes, being parsed as it
+ * comes, read whole at its end, a response whose first bytes tell whether it is saved, or one the downloads take.
+ */
 #define VIEW_ARRIVAL_AWAITED	0
 #define VIEW_ARRIVAL_HEAD	1
 #define VIEW_ARRIVAL_PARSING	2
 #define VIEW_ARRIVAL_WHOLE	3
+#define VIEW_ARRIVAL_SNIFF	4
+#define VIEW_ARRIVAL_SAVE	5
 
 /* How many bytes of a document tell whether it starts with a byte order mark. */
 #define VIEW_ARRIVAL_DECIDE	3U
+
+/* What a history step was when it was left (history_marks): its document had been touched, or the program's Back and Forward pass over it. */
+#define VIEW_MARK_TOUCHED	1U
+#define VIEW_MARK_SKIP		2U
 
 /* How a page is reached: a new step of the history, a step already in it, or a new page in place of the step shown (location.replace). */
 enum view_step {
@@ -404,12 +443,25 @@ struct browser_view {
 	char *history_referrer[VIEW_HISTORY_MAX];
 	/* What brought each step's page when a POST did, which is never asked for again without its body being sent anew. */
 	struct view_post history_post[VIEW_HISTORY_MAX];
+	/*
+	 * The question asked of the program of a reload that would send a POST again
+	 * (0: none) and the number of the last one, the step it was asked of and what
+	 * that step sends.
+	 */
+	uint64_t resubmit_id;
+	uint64_t resubmit_serial;
+	size_t resubmit_index;
+	const struct bind_post *resubmit_post;
 	/* How many entries of the session history each step's document has (its pushState entries and frames' steps). */
 	uint32_t history_entries[VIEW_HISTORY_MAX];
 	/* What each step left holds (valid 0: never left, or shown again since); a record moves and goes with its step. */
 	struct view_left history_left[VIEW_HISTORY_MAX];
+	/* Each step's VIEW_MARK_*, set as it is left (0: not left, or left untouched and not to be passed over). */
+	uint8_t history_marks[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
+	/* How many times the view came to a new entry of its history (browser_view_visit). */
+	uint64_t visits;
 	layout_unit scroll_y;
 	/* How far the scroll moved with the content it shows, all its life (CSS pixels, browser_view_scroll_held). */
 	double scroll_held;
@@ -462,6 +514,17 @@ struct browser_view {
 	struct view_left pending_left;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
+	/* Whether it is the program's own (a location typed, a bookmark), and how the load in flight was started, for its directive. */
+	int navigation_program;
+	struct page_text_arrival pending_text_arrival;
+	/*
+	 * The page_serial of the page shown while the navigation being started is one its script or a link of it asked for
+	 * (0: it is not), and that of the load in flight: a window.stop() of that page gives the load up.
+	 */
+	uint64_t navigation_starter;
+	uint64_t pending_starter;
+	/* navigation_scripted of the navigation started last, which marks the step it leaves once its page arrives. */
+	int leaving_scripted;
 	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
 	int navigation_revalidate;
 	/* Whether the navigation being started loads the page shown again (the new page takes its scroll), and the load in flight's. */
@@ -593,6 +656,16 @@ struct browser_view {
 	float pointer_x;
 	float pointer_y;
 	int pointer_inside;
+	/* Whether that place is a tap's, whose finger is gone: what comes under it is not told of a pointer. */
+	int pointer_tapped;
+	/*
+	 * The scroll, the time of the inner scroller's mark and the count of the page's layouts at the last round, and when
+	 * the pointer is told what a scroll or a layout brought under it (wb_os_monotonic_ns; 0: neither since it was).
+	 */
+	layout_unit over_scroll_y;
+	double over_shown_due;
+	uint32_t over_layout;
+	uint64_t over_due;
 	int press_button;
 	unsigned buttons_down;
 	/* The mouse's buttons whose press was given up for a drag (view_press_give_up): their releases are nobody's. */
@@ -673,6 +746,8 @@ struct browser_view {
 	 */
 	struct wb_instance_blob *opened_blob;
 	int opening;
+	/* Set by view_load_blob when the Blob went to the downloads, so that view_open_page says the load became one. */
+	int blob_downloaded;
 	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
 	char *arrived_headers;
 	size_t arrived_headers_length;
@@ -695,6 +770,15 @@ struct browser_view {
 	uint64_t file_requests;
 	/* The clipboard: the paste or the cut under way and the input held meanwhile (on the thread that runs the page). */
 	struct view_clipboard clipboard;
+	/* The distance the wheel has turned with Control held that is not a zoom step yet (on the thread that runs the page). */
+	double zoom_rest;
+	/*
+	 * What the search in the page looks for (browser_view_find), and the
+	 * page it last searched, compared only: a page shown anew is told of
+	 * again (on the thread that runs the page).
+	 */
+	struct page_find_ask find;
+	const struct page *find_page;
 	/*
 	 * The view's diagnostic counters (browser_view_stats): changed
 	 * atomically by the view's threads, except the scripts' table, which
@@ -741,6 +825,9 @@ static const struct view_key_name view_key_names[] = {
 /* What the console is told of a page a form's POST brought, which is not sent again. */
 static const char view_resend[] = "The page is the answer to a form that was sent; it is not sent again.";
 
+/* What the console says of a download the sandbox of the page refuses. */
+static const char view_download_refused[] = "a download was refused: the frame is sandboxed without 'allow-downloads'";
+
 /*
  * The names of a navigation's marks in browser_view_stats, in the order of
  * enum view_mark.  The strings are static: the program holds the pointers.
@@ -766,13 +853,22 @@ static uint64_t view_clock(void);
 static double view_since(uint64_t epoch);
 static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_warn_insecure_post(struct browser_view *view, const char *initiator, const char *path);
-static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url, const char **reason);
+static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url, const char **reason, int *download);
+static void view_download(struct browser_view *view, const struct net_response *response, const char *url, struct wb_buffer *body);
 static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_script_navigation(struct browser_view *view);
 static void view_history_go(struct browser_view *view, int entries);
 static int view_history_find(const struct browser_view *view, int entries, size_t *index, uint32_t *entry);
 static void view_history_reach(const struct browser_view *view, struct view_reach *reach);
+static int32_t view_history_back(const struct browser_view *view, const struct view_reach *reach, int touched);
+static int32_t view_history_forward(const struct browser_view *view, const struct view_reach *reach, int touched);
+static int view_history_touched(const struct browser_view *view);
+static void view_history_mark(struct browser_view *view, int fresh);
 static int view_step_go(struct browser_view *view, size_t index, uint32_t entry);
+static int view_resend_post(struct browser_view *view, const char *url, int step, size_t history_index);
+static void view_resubmit_ask(struct browser_view *view, size_t index);
+static void view_resubmit_drop(struct browser_view *view);
+static void view_resubmit_forget(struct browser_view *view, size_t index);
 static void view_history_give(const struct browser_view *view, struct page *page, int step, size_t history_index);
 static void view_history_truncate(struct browser_view *view);
 static void view_history_release(struct browser_view *view, size_t index);
@@ -781,7 +877,7 @@ static void view_history_forget_oldest(struct browser_view *view);
 static size_t view_history_insert(struct browser_view *view, size_t index);
 static int view_history_splits(const struct browser_view *view, const struct page *page, int step, size_t history_index);
 static void view_part_take(struct browser_view *view, struct page *page, int side, struct view_part *part);
-static void view_part_put(struct browser_view *view, size_t index, struct view_part *part);
+static void view_part_put(struct browser_view *view, size_t index, struct view_part *part, uint8_t mark);
 static int view_history_take(struct browser_view *view);
 static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
 static void view_parse_navigation(struct browser_view *view);
@@ -794,10 +890,15 @@ static int view_open_options(struct browser_view *view, const struct browser_vie
 static void view_open_release(struct browser_view *view);
 static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
+static struct view_workers *view_page_workers(struct browser_view *view);
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
 static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
-static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
+static int view_paint_follow_asked(void);
+static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, const char *initiator, struct page **page);
+static void view_note_text_arrival(const struct browser_view *view, int step, const char *initiator, struct page_text_arrival *arrival);
+static int view_url_plain(const char *url, char **plain);
+static void view_tell_load(struct browser_view *view, int status, const char *url, int error, const char *reason);
 static const char *view_navigation_type(int step, int revalidate);
 static int view_load_blob(struct browser_view *view, struct page *page, const char *location, int step);
 static int view_blob_opened(const struct browser_view *view, const char *path, int step);
@@ -819,8 +920,15 @@ static int view_start_load(struct browser_view *view, const char *path, int step
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_document_progress(void *context, struct net_request *request);
 static void view_document_none(struct browser_view *view, int error, const char *reason);
+static void view_document_downloaded(struct browser_view *view);
+static char *view_document_drop(struct browser_view *view);
 static void view_form_stopped(struct browser_view *view, const char *rules, const char *stopped);
 static void view_arrival_head(struct browser_view *view, struct net_request *request, const struct net_progress *progress);
+static int view_arrival_saved(const struct browser_view *view, const struct net_progress *progress, int attachment);
+static int view_downloads_sandboxed(const struct browser_view *view);
+static int view_arrival_keep(struct browser_view *view, const struct net_progress *progress);
+static void view_arrival_sniff(struct browser_view *view);
+static void view_arrival_download(struct browser_view *view, struct net_request *request);
 static void view_arrival_start(struct browser_view *view);
 static void view_arrival_grow(struct browser_view *view, const unsigned char *bytes, size_t length);
 static void view_arrival_finish(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
@@ -857,15 +965,19 @@ static int view_scripts_preparing(const struct browser_view *view);
 static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
 static void view_opener_origin(const char *location, struct page_opener *opener);
-static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops);
+static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops, int origin_changes);
 static void view_opener_publish(struct browser_view *view, struct page *page);
 static void view_opener_shown(struct browser_view *view);
+static void view_page_swap(struct browser_view *view, struct page *next, int type);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_buffer *pdf);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
 static int view_update_content(struct browser_view *view);
+static int view_verify_followed(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
+static void view_over_settle(struct browser_view *view);
+static int view_over_timeout(const struct browser_view *view);
 static void view_take_scroll(struct browser_view *view);
 static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -883,7 +995,15 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
-static void view_menu_tell(struct browser_view *view, unsigned edits);
+static int view_menu_link(struct browser_view *view, const struct page_pointer *pointer, struct wb_buffer *link);
+static void view_menu_tell(struct browser_view *view, unsigned edits, const char *link);
+static void view_zoom_tell(struct browser_view *view, int step);
+static void view_library_tell(struct browser_view *view, int what);
+static int view_find_of_key(const char *key, uint32_t modifiers);
+static void view_find_ask(struct browser_view *view, int step);
+static void view_zoom_wheel(struct browser_view *view, float delta_y);
+static int view_zoom_of_key(const char *key, uint32_t modifiers);
+static int view_library_of_key(const char *key, uint32_t modifiers);
 static int view_file_ask(void *context, struct browser_file_request *request, uint64_t *id);
 static void view_file_cancel(void *context, uint64_t id);
 static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
@@ -891,6 +1011,8 @@ static int view_drag_start(void *context, struct page *page, const struct bind_c
 static void view_drag_forget(struct browser_view *view);
 static int view_offer_valid(const struct browser_drop *drop);
 static void view_drag_round(struct browser_view *view);
+static int view_find_words(const char *text, struct wb_units *units);
+static void view_find_round(struct browser_view *view);
 static int view_offer_types(struct browser_view *view, const struct browser_drop *drop);
 static int view_offer_forms(struct browser_view *view, const struct browser_drop *drop);
 static const struct browser_clipboard_item *view_offer_find(const struct browser_drop *drop, const char *type);
@@ -953,6 +1075,7 @@ static void view_route_leave(struct browser_view *view, float x, float y);
 static void view_route_over(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_route_cancel(struct browser_view *view);
 static void view_gpu_close(struct browser_view *view);
+static void view_gpu_tell(const struct browser_gpu *gpu);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
 static unsigned view_button_bit(int button);
@@ -966,7 +1089,8 @@ static void view_follow_link(struct browser_view *view, const char *href, const 
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
-static int view_key_default(struct browser_view *view, const char *key, const char *text, uint32_t modifiers);
+static int view_key_default(struct browser_view *view, const char *key, const char *text, int repeat, uint32_t modifiers);
+static int view_key_action(const char *key, int repeat, uint32_t modifiers);
 static void view_key_down_note(struct browser_view *view, uint64_t frame, const char *code);
 static int view_key_down_is(const struct browser_view *view, const char *code);
 static int view_key_release(struct browser_view *view, const char *key, const char *code, const char *text, int repeat, uint32_t modifiers);
@@ -987,6 +1111,7 @@ static void view_process_round(struct browser_view *view);
 static void *view_net_unit_begin(void *context);
 static void view_net_unit_end(void *context, void *unit);
 static int view_page_yield(void *context);
+static int view_tasks_due(const struct browser_view *view);
 static void view_stats_poll(struct browser_view *view);
 static int view_draw_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 static int view_draw_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
@@ -1117,6 +1242,7 @@ browser_view_create(
 	if (options->gpu != NULL) {
 		made->device = *options->gpu;
 		made->has_device = 1;
+		view_gpu_tell(options->gpu);
 	}
 
 	/* A view opened for a page's request takes its window's name, its sandbox and its sessionStorage from it. */
@@ -1259,6 +1385,10 @@ browser_view_destroy(
 		return;
 	}
 
+	/* A question under way is not taken back: the program is tearing the view down. */
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+
 	/* The page shown hears that the view closes, while all it may use is still there. */
 	view_close_page(view);
 
@@ -1316,6 +1446,9 @@ browser_view_destroy(
 	free(view->pending_referrer);
 	free(view->pending_rules);
 
+	/* The words the search in the page looked for. */
+	wb_units_release(&view->find.words);
+
 	/* The iframes' threads ended with the pages; their clients, then the loader, once no page uses it, then the view. */
 	if (view->front != NULL)
 		view_frames_close(view_front_frames(view->front));
@@ -1356,12 +1489,12 @@ view_end_loader(
 	/* The frames' own requests are the loader's now. */
 	view_take_left(view, &view->left);
 
-	/* The loader with the requests to the instance's drain, or ended here. */
+	/* The loader with the requests to the instance's drain, to the downloads that go on it, or ended here. */
 	if (view->loader != NULL) {
 		error = ENOENT;
 		if (view->left.first != NULL && !view->instance->is_default)
 			error = view_drain_take(view->instance->drain, view->loader, &view->left);
-		if (error != 0)
+		if (error != 0 && !wb_downloads_keep_loader(view->instance->downloads, view->loader))
 			page_net_destroy(view->loader);
 		view->loader = NULL;
 	}
@@ -1419,7 +1552,9 @@ browser_view_load(
 	if (error == 0) {
 		view_drop_refresh(view);
 		view_before_unload(view);
+		view->navigation_program = 1;
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, NULL, 0, NULL, NULL);
+		view->navigation_program = 0;
 	}
 	wb_buffer_release(&path);
 	if (error != 0)
@@ -1485,8 +1620,10 @@ view_follow(
 
 	/* Its page, as a new step of the history. */
 	view_before_unload(view);
+	view->navigation_program = !from_page;
 	error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy,
 	    from_page && view->page != NULL ? (initiator != NULL ? initiator : page_cookie_initiator(view->page)) : NULL, post);
+	view->navigation_program = 0;
 	wb_buffer_release(&path);
 	wb_buffer_release(&referrer);
 	if (error != 0)
@@ -1519,6 +1656,12 @@ browser_view_can_go(
 		view_history_reach(view, &reach);
 		history_count = view->history_count;
 	}
+
+	/* One press of Back or Forward goes where the history's marks lead, if anywhere. */
+	if (steps == -1)
+		return reach.back != 0;
+	if (steps == 1)
+		return reach.forward != 0;
 
 	/* Widens before negation so INT_MIN remains a defined history query. */
 	if (steps < 0) {
@@ -1595,8 +1738,14 @@ browser_view_go(
 		return 0;
 	}
 
-	/* An entry of the document shown is its own traversal (held: it stays in the document). */
+	/* One press of Back or Forward moves as far as the marks say; any other count is taken as it is. */
 	view_history_reach(view, &reach);
+	if (steps == -1)
+		steps = reach.back;
+	else if (steps == 1)
+		steps = reach.forward;
+
+	/* An entry of the document shown is its own traversal (held: it stays in the document). */
 	within = view_reach_within(&reach, steps);
 	if (within) {
 		error = bind_joint_go_own(view->page->window, steps, 1);
@@ -1623,6 +1772,182 @@ browser_view_go(
 
 	/* Succeeded: the page is shown, or loading. */
 	return 0;
+}
+
+/*
+ * Answers the resubmit callback's question (browser.h).  In a view of its own
+ * threads the answer is queued for the view's thread.
+ */
+int
+browser_view_resubmit_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int again)
+{
+	const struct bind_post *post;
+	char *url;
+	int windowed;
+	int status;
+
+	/* A view of its own threads: the program's thread only queues the answer. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		status = view_front_resubmit_answer(view, id, again);
+		return status;
+	}
+
+	/* The answer to no question under way does nothing. */
+	if (id == 0 || id != view->resubmit_id)
+		return 0;
+
+	/* The question is over whatever the answer. */
+	post = view->resubmit_post;
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+	if (!again)
+		return 0;
+
+	/* Only the step the question was asked of, while it still holds what it sent then. */
+	(void)view_update_location(view);
+	if (view->history_index != view->resubmit_index || view->history_post[view->history_index].post != post)
+		return 0;
+
+	/* The page shown hears beforeunload, whose script may change the page's URL or the history. */
+	view_page_time_sync(view);
+	view_drop_refresh(view);
+	view_before_unload(view);
+	(void)view_update_location(view);
+	if (view->history_index != view->resubmit_index || view->history_post[view->history_index].post != post)
+		return 0;
+
+	/* A copy of the location: the new page lets go of this one. */
+	url = strdup(view->path);
+	if (url == NULL)
+		return ENOMEM;
+
+	/* The POST goes again as a reload of the step, asking the server and keeping the scroll. */
+	view->navigation_revalidate = 1;
+	view->navigation_reload = 1;
+	status = view_resend_post(view, url, VIEW_STEP_KEEP, view->history_index);
+	view->navigation_revalidate = 0;
+	view->navigation_reload = 0;
+	free(url);
+
+	/* The other failures of a load are told of as any load's are. */
+	if (status == ENOMEM)
+		return ENOMEM;
+
+	/* Succeeded: the page is loading, or loaded. */
+	return 0;
+}
+
+/*
+ * Tells the console of a POST that is not sent again because the program could
+ * not ask, when its question of the number id is still under way.
+ */
+void
+view_resubmit_refuse(
+	struct browser_view *view,
+	uint64_t id)
+{
+	/* A question already over. */
+	if (id == 0 || view->resubmit_id != id)
+		return;
+
+	/* The question is over, and nothing is sent. */
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+	view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+}
+
+/* Loads url posting again what the step at history_index holds, as it was posted first. */
+static int
+view_resend_post(
+	struct browser_view *view,
+	const char *url,
+	int step,
+	size_t history_index)
+{
+	const struct view_post *held;
+	int error;
+
+	/* The body, the Referer and its policy, and the origin that posted it first. */
+	held = &view->history_post[history_index];
+	error = view_navigate(view, url, step, history_index, held->referrer, held->policy, held->initiator, held->post);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page is shown, or loading. */
+	return 0;
+}
+
+/*
+ * Asks the program whether the reload of the shown step at index, whose page a
+ * POST brought, is to send that POST again (browser_view_resubmit_answer).  A
+ * question under way is not asked twice.  A POST whose body was not held, and
+ * a program with nobody to ask, are told of on the console.
+ */
+static void
+view_resubmit_ask(
+	struct browser_view *view,
+	size_t index)
+{
+	uint64_t id;
+	int error;
+
+	/* The question asked of an earlier reload is under way. */
+	if (view->resubmit_id != 0)
+		return;
+
+	/* Nothing to send, or nobody to ask. */
+	if (view->history_post[index].post == NULL || view->callbacks.resubmit == NULL) {
+		view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+		return;
+	}
+
+	/* The question is held before it is asked: the program may answer from inside the callback. */
+	view->resubmit_serial++;
+	id = view->resubmit_serial;
+	view->resubmit_id = id;
+	view->resubmit_index = index;
+	view->resubmit_post = view->history_post[index].post;
+	error = view->callbacks.resubmit(view->callbacks.context, view, id);
+
+	/* A program that could not ask will answer nothing. */
+	if (error != 0)
+		view_resubmit_refuse(view, id);
+}
+
+/*
+ * Takes the resubmit question back, when the page or the step it was asked of
+ * is gone: the program is told so with the number 0.
+ */
+static void
+view_resubmit_drop(
+	struct browser_view *view)
+{
+	/* No question under way. */
+	if (view->resubmit_id == 0)
+		return;
+
+	/* Cleared first: an answer given from inside the callback finds no question. */
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+	if (view->callbacks.resubmit != NULL)
+		(void)view->callbacks.resubmit(view->callbacks.context, view, 0);
+}
+
+/* Takes the resubmit question back when the step at index, which is letting go of its POST, is the one it was asked of. */
+static void
+view_resubmit_forget(
+	struct browser_view *view,
+	size_t index)
+{
+	/* A step that holds another POST, or none. */
+	if (view->resubmit_id == 0 || view->history_post[index].post != view->resubmit_post)
+		return;
+
+	view_resubmit_drop(view);
 }
 
 /*
@@ -1684,6 +2009,26 @@ browser_view_load_progress(
 
 	/* Nothing loads. */
 	return -1;
+}
+
+/*
+ * Reports the number of the entry of the history the view came to.
+ */
+uint64_t
+browser_view_visit(
+	const struct browser_view *view)
+{
+	int windowed;
+	const struct view_snapshot *shown;
+
+	/* A view of its own threads: the state it published. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		shown = view_front_snapshot(view);
+		return shown->visits;
+	}
+
+	return view->visits;
 }
 
 /* Stops the page being fetched, if any (the load callback hears BROWSER_LOAD_STOPPED). */
@@ -2107,8 +2452,22 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* The search in the page, which goes on while the view is seen; a page shown anew has its first round at once. */
+	if (!view->hidden) {
+		media = page_find_timeout(view->page, &view->find);
+		if (view->find.on && view->page != view->find_page)
+			media = 0;
+		if (media >= 0 && (timeout < 0 || media < timeout))
+			timeout = media;
+	}
+
 	/* The rooms kept for the next scenes, once nothing moves. */
 	media = paint_scene_spare_timeout(view->scene);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
+	/* What a scroll or a layout brought under the pointer, once it rests. */
+	media = view_over_timeout(view);
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
@@ -2152,6 +2511,7 @@ browser_view_process(
 
 	/* The round of work, then the navigation's marks the page reached in it. */
 	view_process_round(view);
+	view_over_settle(view);
 	if (view->page != NULL)
 		vm_pin_round_end(view->page->heap);
 	view_clipboard_expire(&view->clipboard, view, view->page, &view->callbacks);
@@ -2170,6 +2530,78 @@ browser_view_process(
 	}
 	if (view->page != NULL)
 		(void)vm_heap_idle_sweep(view->page->heap, VIEW_IDLE_SWEEP_US);
+}
+
+/*
+ * Tells the page what a scroll brought under a pointer that did not move,
+ * once the scroll has rested for a moment: the element there gets :hover
+ * and the crossing's events, as if the pointer had come to it.  A button
+ * held, a drag, an open picker, and a frame of another agent under the
+ * pointer keep what they have.
+ */
+static void
+view_over_settle(
+	struct browser_view *view)
+{
+	struct page_pointer pointer;
+	uint64_t now;
+	int canceled;
+	int error;
+
+	/* No page, nothing scrolled. */
+	if (view->page == NULL) {
+		view->over_due = 0;
+		return;
+	}
+
+	/* A scroll since the last round, of the page or of a scroller in it (whose mark's time only ends otherwise), puts it off. */
+	now = wb_os_monotonic_ns();
+	if (view->scroll_y != view->over_scroll_y || view->page->scroll_shown_due > view->over_shown_due)
+		view->over_due = now + VIEW_OVER_REST_NS;
+	view->over_scroll_y = view->scroll_y;
+	view->over_shown_due = view->page->scroll_shown_due;
+
+	/* A layout since then may have moved or taken away what was under the pointer (it does not put off a round that waits). */
+	if (view->page->layout_serial != view->over_layout && view->over_due == 0 && !view->pointer_tapped)
+		view->over_due = now + VIEW_OVER_LAYOUT_NS;
+	view->over_layout = view->page->layout_serial;
+	if (view->over_due == 0 || now < view->over_due)
+		return;
+
+	/* It rests: told once, when the pointer is the page's. */
+	view->over_due = 0;
+	if (!view->pointer_inside || view->buttons_down != 0U || view->hover_frame != 0)
+		return;
+	if (view->drag_page == view->page || page_picker_shown(view->page))
+		return;
+
+	/* The element at the place as the page is laid out now. */
+	view_page_time_sync(view);
+	error = view_update(view);
+	if (error != 0)
+		return;
+	view_pointer_at(view, view->pointer_x, view->pointer_y, 0, 0U, &pointer);
+	error = page_pointer_mouse(view->page, PAGE_POINTER_OVER, &pointer, &canceled);
+	if (error == 0)
+		view_changed(view);
+}
+
+/* Reports how long until view_over_settle has something to tell, in milliseconds (-1: nothing waits to be told of). */
+static int
+view_over_timeout(
+	const struct browser_view *view)
+{
+	uint64_t now;
+
+	/* No scroll since the pointer was told. */
+	if (view->over_due == 0)
+		return -1;
+
+	/* Up to the next millisecond. */
+	now = wb_os_monotonic_ns();
+	if (now >= view->over_due)
+		return 0;
+	return (int)((view->over_due - now + 999999U) / 1000000U);
 }
 
 /* Collects the page's heap while the view waits at most wait_ms (negative: no bound), when its collection is due soon; whether it did. */
@@ -2218,6 +2650,7 @@ view_process_round(
 {
 	void *phase;
 	uint64_t budget;
+	int64_t started;
 	struct page *shown;
 	int changed;
 	int error;
@@ -2280,6 +2713,14 @@ view_process_round(
 	error = page_set_time(view->page, view_since(view->page_epoch));
 	view_front_unit_end(phase);
 
+	/* A rendering update among them may have taken long: the tasks they and it made due have a turn of their own. */
+	started = wb_stats_now_us();
+	while (error == 0 && view_tasks_due(view) && view_front_turn_left(view, wb_stats_now_us() - started)) {
+		phase = view_front_unit_begin(view, 1);
+		error = page_set_time(view->page, view_since(view->page_epoch));
+		view_front_unit_end(phase);
+	}
+
 	/* A script whose task was asked to end is no error of the page (the console said so). */
 	if (error == VM_TERMINATED)
 		error = 0;
@@ -2307,6 +2748,8 @@ view_process_round(
 	/* The media's engines: their states and the pictures due. */
 	phase = view_front_unit_begin(view, 1);
 	page_media_process(view->page);
+	bind_web_audio_process(view->page);
+	bind_webgl_process(view->page->heap);
 	view_front_unit_end(phase);
 
 	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window or a full screen they asked for goes to the program. */
@@ -2337,6 +2780,11 @@ view_process_round(
 	if (view->page == NULL)
 		return;
 
+	/* The search in the page goes on over the page as the scripts left it. */
+	view_find_round(view);
+	if (view->page == NULL)
+		return;
+
 	/* A page the scripts, the images and the media left as it was, and where it was, needs nothing more. */
 	changed = page_needs_layout(view->page);
 	if (!changed)
@@ -2351,6 +2799,23 @@ view_process_round(
 	view_redraw(view);
 	view_update_title(view);
 	view_front_unit_end(phase);
+}
+
+/* Tells whether a timer of the page is due already and nothing it asked for waits for the round to go on. */
+static int
+view_tasks_due(
+	const struct browser_view *view)
+{
+	double due;
+	int found;
+
+	/* A navigation the scripts asked for leaves the page. */
+	if (bind_navigation_pending(view->page->window))
+		return 0;
+
+	/* The next timer (an animation frame that waits for its present is none). */
+	found = page_next_timer(view->page, &due);
+	return found && due <= view_since(view->page_epoch);
 }
 
 /* Starts a unit of the script thread's work for a callback of the loader (the view is the context); NULL in a view of the caller's own thread. */
@@ -2679,6 +3144,7 @@ browser_view_pointer_move(
 	int windowed;
 	int error;
 	int taken;
+	int gripped;
 
 	/* A view of its own threads: the program's thread only queues the move. */
 	windowed = view_front_window(view);
@@ -2698,6 +3164,7 @@ browser_view_pointer_move(
 	view->pointer_x = x;
 	view->pointer_y = y;
 	view->pointer_inside = 1;
+	view->pointer_tapped = 0;
 
 	/* An open select picker takes the move, over frames too. */
 	if (view->page != NULL && page_picker_shown(view->page)) {
@@ -2729,14 +3196,21 @@ browser_view_pointer_move(
 	error = page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled);
 	if (error == 0 && !canceled)
 		error = page_list_box_drag(view->page, &pointer);
+
+	/* A held resize grip takes the move: no selection or drag begins, even when mousemove was canceled. */
+	gripped = 0;
+	if (error == 0)
+		error = page_grip_drag(view->page, &pointer, &gripped);
+	if (error == 0 && !canceled)
+		page_list_bar_drag(view->page, &pointer);
 	if (error == 0 && !canceled)
 		error = page_range_drag(view->page, &pointer);
 
 	/* A press on a draggable element is dragged, else a selection's drag goes on; a canceled mousemove stops neither. */
 	taken = 0;
-	if (error == 0)
+	if (error == 0 && !gripped)
 		error = page_drag_press(view->page, &pointer, &taken);
-	if (error == 0 && !taken)
+	if (error == 0 && !taken && !gripped)
 		error = page_selecting_drag(view->page, &pointer);
 
 	/* A press the page gave up for a drag is no more the page's, whether or not the program took the drag. */
@@ -2935,6 +3409,7 @@ view_pointer_button_run(
 	unsigned before;
 	unsigned bit;
 	int clicked;
+	int gripped;
 	int canceled;
 	int error;
 	int routed;
@@ -2942,6 +3417,7 @@ view_pointer_button_run(
 	int menu;
 	int taken;
 	unsigned edits;
+	struct wb_buffer link;
 
 	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
 	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
@@ -3014,6 +3490,7 @@ view_pointer_button_run(
 	view->pointer_x = x;
 	view->pointer_y = y;
 	view->pointer_inside = 1;
+	view->pointer_tapped = contact != 0U;
 
 	/*
 	 * A release is a click of its own button when a press of any button went down nearly there with no release
@@ -3072,9 +3549,22 @@ view_pointer_button_run(
 			return error;
 	}
 
+	/* A press of the mouse on a resize grip is the grip's (unless mousedown was canceled): it moves no focus. */
+	gripped = 0;
+	if (pressed &&
+	    !canceled &&
+	    button == BROWSER_BUTTON_PRIMARY &&
+	    contact == 0U &&
+	    view->page != NULL) {
+		error = page_grip_press(view->page, &pointer, &gripped);
+		if (error != 0)
+			return error;
+	}
+
 	/* The press of the main button moves the focus, unless mousedown was canceled (in the boxes the listeners left: no autofocus or fixup comes first). */
 	if (pressed &&
 	    !canceled &&
+	    !gripped &&
 	    button == BROWSER_BUTTON_PRIMARY &&
 	    view->page != NULL) {
 		error = view_update_page(view);
@@ -3101,6 +3591,8 @@ view_pointer_button_run(
 		view_focus_chosen(view, 0);
 		if (error == 0)
 			error = page_list_box_press(view->page, &pointer);
+		if (error == 0)
+			page_list_bar_press(view->page, &pointer);
 		if (error == 0)
 			error = page_picker_press_default(view->page, &pointer);
 		if (error != 0)
@@ -3134,6 +3626,8 @@ view_pointer_button_run(
 
 	/* The release of a slider's press fires change when the value moved (even when mouseup was canceled). */
 	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
+		page_list_bar_release(view->page);
+		page_grip_release(view->page);
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
@@ -3149,25 +3643,35 @@ view_pointer_button_run(
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		pointer.contact = contact;
-		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
-		if (error != 0)
+
+		/* The link the press landed on, taken before the listeners, which may move or take it away. */
+		wb_buffer_init(&link);
+		error = view_menu_link(view, &pointer, &link);
+		if (error == 0)
+			error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
+		if (error != 0) {
+			wb_buffer_release(&link);
 			return error;
+		}
 
 		/* The program hears what can be done now, after the listeners, unless the page canceled the menu. */
 		if (!menu && view->page != NULL && view->callbacks.context_menu != NULL) {
 			error = page_menu_edits(view->page, &edits);
-			if (error != 0)
+			if (error != 0) {
+				wb_buffer_release(&link);
 				return error;
-			view_menu_tell(view, edits);
+			}
+			view_menu_tell(view, edits, link.length > 0U ? wb_buffer_string(&link) : NULL);
 		}
+		wb_buffer_release(&link);
 	}
 
 	/* The page as the listeners and the focus left it is drawn again. */
 	view_changed(view);
 
-	/* The click of a mouse an element captured comes however far from the press the release was. */
+	/* The main button's click comes however far from the press the release was, unless the press could have begun a drag and drop. */
 	if (!pressed && contact == 0U && view->page != NULL) {
-		if (view->page->pointers[0].click_captured)
+		if (view->page->pointers[0].click_far)
 			clicked = 1;
 	}
 
@@ -3198,6 +3702,13 @@ view_pointer_button_run(
 		error = page_mouse_event(view->page, "auxclick", &pointer, &menu);
 		if (error != 0)
 			return error;
+
+		/* The middle button's click the page did not cancel opens the link under it in a window behind the page. */
+		if (!menu && button == BROWSER_BUTTON_MIDDLE && view->page != NULL) {
+			error = page_link_click_apart(view->page, &pointer);
+			if (error != 0)
+				return error;
+		}
 		view_changed(view);
 	}
 
@@ -3308,6 +3819,8 @@ browser_view_pointer_leave(
 			return error;
 
 		/* No release of a slider that was held will come, nor of a selection's drag. */
+		page_list_bar_release(view->page);
+		page_grip_release(view->page);
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
@@ -3374,6 +3887,8 @@ browser_view_cancel_press(
 			return error;
 
 		/* And one on a slider. */
+		page_list_bar_release(view->page);
+		page_grip_release(view->page);
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
@@ -3428,11 +3943,13 @@ view_touch_run(
 {
 	struct page_pointer pointer;
 	struct page_pointer routed;
+	struct page_scroll_state state;
 	struct view_frames *frames;
 	uint64_t frame;
 	unsigned actions;
 	int error;
 	int taken;
+	int picks;
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
@@ -3460,10 +3977,17 @@ view_touch_run(
 	if (kind == BROWSER_TOUCH_DOWN || page_picker_busy(view->page)) {
 		error = page_picker_touch(view->page, kind, contact, &pointer, &taken);
 		if (taken) {
-			/* No pan or zoom for that finger, so the program does not wait for one. */
+			/*
+			 * No pan or zoom for that finger, so the program does not wait for one; on a list that scrolls, the
+			 * pan up and down that moves it.
+			 */
 			if (kind == BROWSER_TOUCH_DOWN) {
+				actions = 0U;
+				picks = page_picker_scroll_range(view->page, &pointer, &state);
+				if (picks)
+					actions = BROWSER_TOUCH_PAN_UP | BROWSER_TOUCH_PAN_DOWN;
 				view_touch_frame_record(view, contact, 0);
-				view_touch_record(view, contact, 0U);
+				view_touch_record(view, contact, actions);
 			}
 			view_changed(view);
 		}
@@ -3648,6 +4172,8 @@ browser_view_scroll_begin(
 	view_scroll_frame_forget(view);
 	if (view->front != NULL)
 		view_remotes_scroll_drop(view_scroll_remotes(view), 0, 0U);
+	if (view->page != NULL)
+		view->page->picker_gesture = 0U;
 
 	/* The frame of another agent there, or the page (which holds it while a select picker is open). */
 	asked = 0;
@@ -3684,20 +4210,27 @@ view_scroll_choose(
 	int offset_y;
 	int blank;
 	int held;
+	int picks;
 	int snaps;
 	int error;
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
 	held = 0;
+	picks = 0;
 	snaps = 0;
 	memset(&state, 0, sizeof(state));
 	error = 0;
 	if (view->page != NULL) {
 		error = view_update(view);
 		if (error == 0 && page_picker_shown(view->page)) {
-			/* The program gives the gesture's distances to browser_view_wheel, which the picker takes. */
-			held = 1;
+			/*
+			 * A list that scrolls, under the place, is the gesture's.  Otherwise the program gives the gesture's
+			 * distances to browser_view_wheel, which the picker takes.
+			 */
+			view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
+			picks = page_picker_scroll_range(view->page, &pointer, &state);
+			held = !picks;
 		} else if (error == 0) {
 			view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
 			error = page_input_target_at(view->page, pointer.x, pointer.y, 0, &target, &blank);
@@ -3709,9 +4242,12 @@ view_scroll_choose(
 				if (node != NULL)
 					scroller = page_scroll_find(view->page, node, (double)dx, (double)dy, &state);
 
-				/* The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a listener may cancel. */
+				/*
+				 * The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a
+				 * listener may cancel.  A scroller that keeps the scroll to itself holds it too: the page is not to move.
+				 */
 				if (scroller == NULL) {
-					if (framed) {
+					if (framed || state.kept) {
 						held = 1;
 					} else if (!blank && target != NULL) {
 						held = target->document != view->page->document || bind_wheel_held(page_input_window(view->page, target), target);
@@ -3721,11 +4257,15 @@ view_scroll_choose(
 		}
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
+		view->page->picker_gesture = picks ? gesture : 0U;
 
 		/* A finger stops a scroll under way; a scroller that snaps takes the gesture as a run, which may not go past its stops. */
 		if (scroller != NULL && scroller->type == DOM_ELEMENT) {
 			page_scroll_motion_stop(view->page, scroller);
 			snaps = page_snap_range(view->page, scroller, &state);
+		} else if (scroller == NULL && !held && !picks) {
+			/* The gesture takes the page's own scroll, which may move by itself. */
+			page_scroll_motion_stop(view->page, &view->page->document->node);
 		}
 	}
 
@@ -3734,7 +4274,7 @@ view_scroll_choose(
 	answer.kind = BROWSER_SCROLL_TARGET_PAGE;
 	if (scroller == NULL && held)
 		answer.kind = BROWSER_SCROLL_TARGET_HELD;
-	if (scroller != NULL) {
+	if (scroller != NULL || picks) {
 		answer.kind = BROWSER_SCROLL_TARGET_INNER;
 		answer.x = state.x;
 		answer.y = state.y;
@@ -3849,6 +4389,7 @@ view_scroll_answered(
 	if (view->page != NULL) {
 		view->page->scroll_latch = NULL;
 		view->page->scroll_gesture = 0U;
+		view->page->picker_gesture = 0U;
 	}
 	memset(&answer, 0, sizeof(answer));
 	answer.kind = BROWSER_SCROLL_TARGET_INNER;
@@ -3962,7 +4503,21 @@ browser_view_scroll_by(
 		return 0;
 	if (view_front_window(view))
 		return view_front_scroll_gesture(view, 1, gesture, 0.0f, 0.0f, dx, dy);
-	if (view->page == NULL || view->page->scroll_gesture != gesture || view->page->scroll_latch == NULL)
+	if (view->page == NULL || view->page->scroll_gesture != gesture)
+		return 0;
+
+	/* An open list that holds the gesture moves, and nothing else. */
+	if (view->page->picker_gesture == gesture) {
+		view_page_time_sync(view);
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		moved = page_picker_scroll_by(view->page, (double)dy);
+		if (moved)
+			view_changed(view);
+		return 0;
+	}
+	if (view->page->scroll_latch == NULL)
 		return 0;
 	view_page_time_sync(view);
 	error = view_update(view);
@@ -4031,6 +4586,7 @@ view_scroll_finish(
 		scroller = view->page->scroll_latch;
 		view->page->scroll_latch = NULL;
 		view->page->scroll_gesture = 0U;
+		view->page->picker_gesture = 0U;
 
 		/* A scroller that snaps comes to rest now that the gesture is over. */
 		if (scroller != NULL) {
@@ -4067,6 +4623,8 @@ browser_view_wheel(
 	int scrolled;
 	int windowed;
 	int taken;
+	int zooms;
+	int zoomed;
 
 	/* A view of its own threads: the program's thread only queues the turn. */
 	windowed = view_front_window(view);
@@ -4120,10 +4678,22 @@ browser_view_wheel(
 	pointer.button = 0;
 	pointer.delta_x = (double)delta_x;
 	pointer.delta_y = (double)delta_y;
-	error = page_wheel_turn(view->page, &pointer, &canceled, &scrolled);
+	zooms = 0;
+	if (view->callbacks.zoom != NULL)
+		zooms = 1;
+	error = page_wheel_turn(view->page, &pointer, zooms, &canceled, &scrolled, &zoomed);
 	if (error != 0)
 		return error;
 	view_changed(view);
+
+	/* Control with the wheel asks for the page smaller (turned down) or larger (up); nothing scrolls then. */
+	if (zoomed) {
+		view_zoom_wheel(view, delta_y);
+		return 0;
+	}
+
+	/* A turn that is no zoom's ends the one a zoom was being gathered from. */
+	view->zoom_rest = 0.0;
 
 	/* A canceled wheel does not scroll; the innermost scroller under the point (an element or a frame's document) that can move took it, and is drawn again. */
 	if (canceled || scrolled)
@@ -4227,6 +4797,7 @@ browser_view_key(
 	uint64_t before;
 	struct bind_origin origin;
 	const char *type;
+	int action;
 	int canceled;
 	int handled;
 	int typing;
@@ -4311,8 +4882,9 @@ browser_view_key(
 		type = "keyup";
 		if (pressed)
 			type = "keydown";
+		action = view_key_action(key != NULL ? key : "", repeat, modifiers);
 		error = view_remotes_key(view_frames_remotes(view_front_frames(view->front)), frame, type, key, code, text, repeat,
-		    view_bind_modifiers(modifiers), view_history_of_key(key != NULL ? key : "", modifiers));
+		    view_bind_modifiers(modifiers), action);
 		if (error == 0 && pressed)
 			view_key_down_note(view, frame, code);
 		if (error != ENOENT)
@@ -4411,7 +4983,7 @@ browser_view_key(
 	(void)view_focus_settle(view);
 	before = view->owner_frame;
 	origin = view->owner_origin;
-	error = view_key_default(view, event.key, text, modifiers);
+	error = view_key_default(view, event.key, text, repeat, modifiers);
 	if (error != 0)
 		return error;
 
@@ -4578,6 +5150,8 @@ browser_view_focus(
 			error = page_list_box_release(view->page, 1);
 			if (error != 0)
 				return error;
+			page_list_bar_release(view->page);
+			page_grip_release(view->page);
 			error = page_range_release(view->page);
 			if (error != 0)
 				return error;
@@ -4911,6 +5485,144 @@ browser_view_focus_field(
 		return error;
 
 	/* Succeeded: the control has the focus. */
+	return 0;
+}
+
+/*
+ * Looks for words in the page shown, its shadow trees and the frames of its
+ * own agent: the search goes on in browser_view_process, and find_told tells
+ * what it finds.  Reports 0, EINVAL without text, E2BIG for too long words,
+ * or ENOMEM.
+ */
+int
+browser_view_find(
+	struct browser_view *view,
+	const char *text,
+	unsigned flags)
+{
+	struct wb_units words;
+	int windowed;
+	int error;
+
+	/* The words as units, checked before anything changes. */
+	error = view_find_words(text, &words);
+	if (error != 0)
+		return error;
+
+	/* A view of its own threads: the program's thread queues them. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		wb_units_release(&words);
+		error = view_front_find(view, text, flags);
+		return error;
+	}
+
+	/* The new words take the place of the old ones. */
+	wb_units_release(&view->find.words);
+	view->find.words = words;
+	view->find.flags = 0;
+	if ((flags & BROWSER_FIND_MATCH_CASE) != 0U)
+		view->find.flags = FIND_TEXT_AS_TYPED;
+	view->find.on = 1;
+	view->find.serial++;
+	view->find.steps = 0;
+	view->find.reveal = 1;
+	view->find_page = view->page;
+
+	/* Succeeded: the search goes on at the next round. */
+	return 0;
+}
+
+/*
+ * Ends the search of browser_view_find, when there is one.  Reports 0 or an
+ * errno value.
+ */
+int
+browser_view_find_end(
+	struct browser_view *view)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_end(view);
+		return error;
+	}
+
+	/* The pages let their copies go at the next round. */
+	view->find.on = 0;
+	view->find.serial++;
+
+	/* Succeeded: nothing more is looked for. */
+	return 0;
+}
+
+/*
+ * Marks the next place the search found, or the one before (backward
+ * nonzero), at the next round.  Reports 0 or an errno value.
+ */
+int
+browser_view_find_next(
+	struct browser_view *view,
+	int backward)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_next(view, backward);
+		return error;
+	}
+
+	/* Without a search nothing happens; many steps asked before a round are held to a number. */
+	if (!view->find.on)
+		return 0;
+	if (backward && view->find.steps > -VIEW_FIND_STEPS_MAX)
+		view->find.steps--;
+	else if (!backward && view->find.steps < VIEW_FIND_STEPS_MAX)
+		view->find.steps++;
+
+	/* Succeeded: the mark moves at the next round. */
+	return 0;
+}
+
+/*
+ * Ends the search, making the place marked the document's selection when
+ * there is one.  Reports 0 or an errno value.
+ */
+int
+browser_view_find_select(
+	struct browser_view *view)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_select(view);
+		return error;
+	}
+
+	/* Without a search nothing happens. */
+	if (!view->find.on)
+		return 0;
+	error = 0;
+	if (view->page != NULL)
+		error = page_find_select(view->page);
+
+	/* The search ends, and the selection is shown. */
+	view->find.on = 0;
+	view->find.serial++;
+	view_changed(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is selected. */
 	return 0;
 }
 
@@ -5661,6 +6373,10 @@ browser_view_set_gpu(
 	unsigned edge;
 	int forced;
 
+	/* What a script draws with is found on the device a view was given; none leaves what was found. */
+	if (gpu != NULL)
+		view_gpu_tell(gpu);
+
 	/* The drawing's calls take turns (in a view of its own threads, the drawing thread's). */
 	wb_mutex_lock(&view->render_lock);
 
@@ -5684,6 +6400,18 @@ browser_view_set_gpu(
 	portable_atomic_store(&view->canvas_edge, edge, PORTABLE_RELAXED);
 
 	wb_mutex_unlock(&view->render_lock);
+}
+
+/*
+ * Says that the program is about to give a view of the process a device
+ * (nonzero), or that none comes after all (0), so that a script that asks for
+ * a GPU context before the window is open waits a moment for it.
+ */
+void
+browser_expect_gpu(
+	int expected)
+{
+	gpu_share_expect(expected);
 }
 
 /*
@@ -6310,6 +7038,16 @@ view_render_place(
 	scroll->scroll_y = commit->scroll_y;
 	scroll->pin_scroll = commit->layout_scroll;
 
+	/*
+	 * The boxes that stay with the viewport are moved from where the list painted them to where the frame's scroll has
+	 * them (a list kept over scrolls was painted at an earlier one).
+	 */
+	list = &commit->scene->list;
+	if (list->pin_flags == 0) {
+		scroll->pins = list->pins;
+		scroll->pin_count = list->pin_count;
+	}
+
 	/* Nothing placed since the frame. */
 	placed_y = draw->y_place > commit->place_done && !commit->user_fixed;
 	placed_over = draw->over_place > commit->place_done;
@@ -6317,7 +7055,6 @@ view_render_place(
 		return 0;
 
 	/* A list whose items cannot be moved so is drawn as it was committed. */
-	list = &commit->scene->list;
 	if (list->pin_flags != 0)
 		return -1;
 
@@ -6338,10 +7075,6 @@ view_render_place(
 		over = view_overscroll_shift(draw->over, commit->height);
 	scroll->scroll_y = layout - over;
 	scroll->pin_scroll = layout;
-
-	/* The boxes that stay with the viewport are moved as the view would move them. */
-	scroll->pins = list->pins;
-	scroll->pin_count = list->pin_count;
 	return 1;
 }
 
@@ -7175,7 +7908,7 @@ view_rendering_checkpoint(
 		return 0;
 
 	/* The jobs (a stopped script is no error of the page, the console said so). */
-	error = bind_checkpoint(view->page->window);
+	error = page_task_checkpoint(view->page);
 	if (error == VM_TERMINATED)
 		error = 0;
 	if (error != 0 && view->callbacks.script_error != NULL)
@@ -7799,7 +8532,11 @@ view_fill_snapshot(
 	/* The history, the load, the scroll and the document. */
 	snapshot->history_index = view->history_index;
 	snapshot->history_count = view->history_count;
+	snapshot->visits = view->visits;
 	view_history_reach(view, &snapshot->reach);
+	snapshot->resubmits = 0;
+	if (view->callbacks.resubmit != NULL && view->history_index < view->history_count && view->history_post[view->history_index].post != NULL)
+		snapshot->resubmits = 1;
 	snapshot->progress = browser_view_load_progress(view);
 	snapshot->scroll_y = browser_view_scroll_y(view);
 	snapshot->scroll_held = view->scroll_held;
@@ -7904,6 +8641,9 @@ browser_offscreen_target(
 	gpu->physical = offscreen->offscreen.physical;
 	gpu->device = offscreen->offscreen.device;
 	gpu->queue_family = offscreen->offscreen.family;
+	gpu->flags = 0U;
+	if (offscreen->offscreen.shared_images)
+		gpu->flags |= BROWSER_GPU_SHARED_IMAGES;
 
 	/* The image, left as the copy that reads it back needs. */
 	target->image = offscreen->offscreen.image;
@@ -8053,6 +8793,9 @@ view_navigate(
 	/* A navigation begins: its marks start over. */
 	view_stats_navigation(&view->stats);
 
+	/* Whether a script sends the page away, for the step the page is left at (the last navigation started says it). */
+	view->leaving_scripted = view->navigation_scripted;
+
 	/* What posts is always a request of its own: never read at once, nor asked for with a GET in its place. */
 	if (post != NULL) {
 		remote = page_net_is_remote(path);
@@ -8088,7 +8831,7 @@ view_navigate(
 
 	/* Any other page is read at once, and shown. */
 	view_stop_load(view, 0);
-	error = view_open_page(view, path, step, history_index, &page);
+	error = view_open_page(view, path, step, history_index, initiator, &page);
 	if (error != 0)
 		return error;
 	error = view_show_page(view, page, path, step, history_index);
@@ -8116,6 +8859,7 @@ view_make_page(
 	const struct bind_worker_calls *calls;
 	struct view_workers *workers;
 	struct page *made;
+	int follow;
 	int error;
 
 	/* The page, whose tasks are the view's agent's in a view of its own threads. */
@@ -8138,6 +8882,7 @@ view_make_page(
 		page_destroy(made);
 		return error;
 	}
+	made->view_top = 1;
 
 	/* A view that is not seen makes its pages hidden from their first script. */
 	if (view->hidden)
@@ -8147,6 +8892,9 @@ view_make_page(
 	if (view->front != NULL) {
 		page_set_frames_presented(made, 1);
 		page_set_images_defer(made, 1);
+		follow = view_paint_follow_asked();
+		if (follow)
+			page_set_paint_follow(made, 1);
 		page_set_yield(made, view_page_yield, view);
 		page_set_frame_calls(made, view_frames_calls(), view_front_frames(view->front));
 	}
@@ -8186,6 +8934,9 @@ view_make_page(
 	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)
 		bind_window_follow_page_clock(made->window);
 
+	/* Its pagereveal waits until the view shows it. */
+	bind_window_reveal_hold(made->window);
+
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
 	page_set_script_left(made, &view->left);
@@ -8204,6 +8955,31 @@ view_make_page(
 	/* Succeeded: the page is empty. */
 	*page = made;
 	return 0;
+}
+
+/*
+ * Tells whether a view with a window is to keep the display list over the
+ * scrolls that only move the boxes staying with the viewport:
+ * BROWSER_PAINT_FOLLOW=on, read once; any other value, and none, is off.
+ */
+static int
+view_paint_follow_asked(
+	void)
+{
+	static int asked = -1;
+	const char *value;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&asked, PORTABLE_RELAXED);
+	if (made >= 0)
+		return made;
+	made = 0;
+	value = getenv("BROWSER_PAINT_FOLLOW");
+	if (value != NULL && strcmp(value, "on") == 0)
+		made = 1;
+	portable_atomic_store(&asked, made, PORTABLE_RELAXED);
+	return made;
 }
 
 /*
@@ -8317,25 +9093,35 @@ view_open_page(
 	const char *path,
 	int step,
 	size_t history_index,
+	const char *initiator,
 	struct page **page)
 {
 	struct page *loaded;
+	char *plain;
 	int remote;
 	int error;
 
-	/* The page. */
+	/* The page, and the location the history compares it by, which has no fragment directive. */
 	*page = NULL;
-	error = view_make_page(view, 0, &loaded);
+	plain = NULL;
+	error = view_url_plain(path, &plain);
+	if (error == 0)
+		error = view_make_page(view, 0, &loaded);
 	if (error != 0) {
 		view_failed(view, path, error, "");
+		free(plain);
 		return error;
 	}
+
+	/* How the load was started, for the directive of the document it brings. */
+	view_note_text_arrival(view, step, initiator, &loaded->text_arrival);
 
 	/* On a reload the place of the page shown, then the entries around the document in the history, for its scripts. */
 	/* This way gives before the load, so the origin an http or https redirect ends at is not known yet. */
 	remote = page_net_is_remote(path);
-	view_restore_give(view, loaded, view->navigation_reload, path, step, history_index, !remote, view->navigation_entry);
+	view_restore_give(view, loaded, view->navigation_reload, plain, step, history_index, !remote, view->navigation_entry);
 	view_history_give(view, loaded, step, history_index);
+	free(plain);
 
 	/* The location: an object URL is the page shown's to read, or the Blob the view was opened at; else it is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
@@ -8348,12 +9134,17 @@ view_open_page(
 	}
 
 	view_opener_publish(view, loaded);
+	view->blob_downloaded = 0;
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
 	else
 		error = page_load_location(loaded, path);
 	if (error != 0) {
-		view_failed(view, path, error, page_failure_reason(loaded));
+		/* A load that became a download is no failure. */
+		if (view->blob_downloaded)
+			view_tell_load(view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
+		else if (!view->blob_downloaded)
+			view_failed(view, path, error, page_failure_reason(loaded));
 		page_destroy(loaded);
 		return error;
 	}
@@ -8387,6 +9178,7 @@ view_load_blob(
 	const char *reason;
 	int referrer_policy;
 	int usable;
+	int download;
 	int error;
 
 	/* The Blob's bytes and type, from the page shown's tables. */
@@ -8433,8 +9225,15 @@ view_load_blob(
 	/* A Blob with no type is text, whatever it holds; one that is no document leaves the page shown. */
 	if (error == 0 && response.content_type.length == 0)
 		error = wb_buffer_append_string(&response.content_type, "text/plain");
+	download = 0;
 	if (error == 0)
-		error = view_keeps_page(view, &response, location, &reason);
+		error = view_keeps_page(view, &response, location, &reason, &download);
+
+	/* A file to save: the downloads take its bytes, and view_open_page says the load became one. */
+	if (download) {
+		view_download(view, &response, location, &response.body);
+		view->blob_downloaded = 1;
+	}
 
 	/* The policies. */
 	if (error == 0 && opened != NULL)
@@ -8891,6 +9690,51 @@ view_page_visible(
 }
 
 /*
+ * Fires pageswap at the page shown before it is left for next, of session
+ * history type VIEW_SWAP_*; in a view of its own threads its handlers have the
+ * time its pagehide has.
+ */
+static void
+view_page_swap(
+	struct browser_view *view,
+	struct page *next,
+	int type)
+{
+	const struct bind_origin *from;
+	const struct bind_origin *to;
+	struct vm_agent *began;
+	int shared;
+	int error;
+
+	/* No page is left. */
+	if (view->page == NULL || view->page == next || view->page->window == NULL)
+		return;
+
+	/* The new page is told of only when it is of the same origin and no other one was on the way. */
+	from = bind_window_origin(view->page->window);
+	to = bind_window_origin(next->window);
+	shared = bind_origin_same(from, to) && !next->opener.cross_redirected;
+
+	/* The event, with the deadline set inside a task, as view_keep does for pagehide. */
+	began = NULL;
+	if (view->front != NULL) {
+		began = vm_agent_unit_begin(view_front_agent(view->front), 0);
+		vm_agent_set_deadline(view_front_agent(view->front), VIEW_UNLOAD_MS);
+	}
+	error = page_page_swap(view->page, next, type, shared);
+	if (view->front != NULL) {
+		vm_agent_clear_deadline(view_front_agent(view->front));
+		vm_agent_unit_end(began);
+	}
+
+	/* A script stopped for taking too long is no error of the view; the page is then not kept. */
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+}
+
+/*
  * Makes a loaded page the one shown, from its top, as a new step of the
  * history or one already in it; the committed callback hears of it.
  */
@@ -8909,7 +9753,12 @@ view_show_page(
 	char *history_copy;
 	char *referrer_copy;
 	size_t index;
+	uint8_t before_mark;
+	int replaced_touched;
+	int touched;
+	int leaves;
 	int split;
+	int swap;
 	int error;
 
 	/* The page's own location (a URL's after its redirects) is kept for the history and for resolving links. */
@@ -8920,6 +9769,9 @@ view_show_page(
 		page_destroy(page);
 		return ENOMEM;
 	}
+
+	/* A question of sending the replaced page's POST again is over. */
+	view_resubmit_drop(view);
 
 	/* A step that replaces or shows again one the history no longer has (a push dropped it) is a new one. */
 	if (step != VIEW_STEP_NEW && (view->history_count == 0 || history_index >= view->history_count))
@@ -8979,6 +9831,11 @@ view_show_page(
 	if (view->page != NULL)
 		page_files_abandon(view->page);
 
+	/* The step left for another is marked for the program's Back and Forward, while its page is at hand. */
+	leaves = step == VIEW_STEP_NEW || history_index != view->history_index;
+	if (leaves)
+		view_history_mark(view, step == VIEW_STEP_NEW);
+
 	/* A new step leaves the document shown at its current entry: the entries after it go, and from the step's count. */
 	if (step == VIEW_STEP_NEW && view->page != NULL && view->history_count != 0) {
 		error = bind_window_history_leave(view->page->window);
@@ -9003,6 +9860,19 @@ view_show_page(
 	memset(&before, 0, sizeof(before));
 	memset(&after, 0, sizeof(after));
 	split = view_history_splits(view, page, step, history_index);
+	replaced_touched = 0;
+	if (split || (page->history_reloaded && !leaves))
+		replaced_touched = view_history_touched(view);
+
+	/* The page left hears where the navigation goes before it is put away or unloaded. */
+	swap = VIEW_SWAP_TRAVERSE;
+	if (page->history_reloaded || (step == VIEW_STEP_KEEP && history_index == view->history_index))
+		swap = VIEW_SWAP_RELOAD;
+	else if (step == VIEW_STEP_NEW)
+		swap = VIEW_SWAP_PUSH;
+	else if (step == VIEW_STEP_REPLACE)
+		swap = VIEW_SWAP_REPLACE;
+	view_page_swap(view, page, swap);
 
 	/*
 	 * The new page replaces the old one (kept for Back and Forward, unless it
@@ -9054,6 +9924,7 @@ view_show_page(
 		view->history_referrer[view->history_count] = referrer_copy;
 		view->history_index = view->history_count;
 		view->history_count++;
+		view->visits++;
 	} else if (step == VIEW_STEP_REPLACE) {
 		/* The replaced step takes the new location; the steps after it stay, and so does a page kept for another step. */
 		for (index = view->kept_count; index > 0; index--) {
@@ -9065,12 +9936,28 @@ view_show_page(
 		view->history[history_index] = history_copy;
 		view->history_referrer[history_index] = referrer_copy;
 		view->history_index = history_index;
+		/* A reload in its place is no new entry. */
+		if (!page->history_reloaded)
+			view->visits++;
 	} else {
 		/* Publishes the destination only after its page has replaced the old one, at the location it arrived at. */
 		free(view->history[history_index]);
 		view->history[history_index] = history_copy;
 		view->history_index = history_index;
 	}
+
+	/*
+	 * A step with a document of its own anew is not yet left.  A step gone to keeps the mark it was left with, and its
+	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries;
+	 * so is one reloaded in its place, which has the entries of the one before.
+	 */
+	touched = page->history_reloaded && !leaves && replaced_touched;
+	if (step == VIEW_STEP_KEEP && leaves)
+		touched = view->history_marks[view->history_index] == VIEW_MARK_TOUCHED;
+	if (step != VIEW_STEP_KEEP || !leaves)
+		view->history_marks[view->history_index] = 0;
+	if (touched)
+		bind_window_history_touch(view->page->window);
 
 	/* Whether the step's page is what a POST brought, and what that POST sent, which the step takes from the load. */
 	view_post_release(&view->history_post[view->history_index]);
@@ -9083,9 +9970,13 @@ view_show_page(
 
 	/* The replaced document's other entries go around the new one's step (the later ones first, which leaves it in place). */
 	if (after.entries != 0)
-		view_part_put(view, view->history_index + 1U, &after);
-	if (before.entries != 0)
-		view_part_put(view, view->history_index, &before);
+		view_part_put(view, view->history_index + 1U, &after, VIEW_MARK_TOUCHED);
+	if (before.entries != 0) {
+		before_mark = VIEW_MARK_SKIP;
+		if (replaced_touched)
+			before_mark = VIEW_MARK_TOUCHED;
+		view_part_put(view, view->history_index, &before, before_mark);
+	}
 
 	/* The step counts the document's entries (a push while it loaded drops the steps after it), and the document learns those around it. */
 	(void)view_history_take(view);
@@ -9103,6 +9994,9 @@ view_show_page(
 	if (view->callbacks.committed != NULL)
 		view->callbacks.committed(view->callbacks.context, view);
 	view_redraw(view);
+
+	/* The page is shown: its first rendering update reveals it. */
+	bind_window_reveal_show(view->page->window);
 
 	/* Succeeded: the page is the one shown. */
 	return 0;
@@ -9243,10 +10137,11 @@ view_start_request(
 	view->pending_step = step;
 	view->pending_index = history_index;
 	view->pending_reload = view->navigation_reload;
+	view->pending_starter = view->navigation_starter;
 	view->pending_entry = view->navigation_entry;
 	view->pending_revalidate = view->navigation_revalidate;
-	if (view->callbacks.load != NULL)
-		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STARTED, path, 0, "");
+	view_note_text_arrival(view, step, initiator, &view->pending_text_arrival);
+	view_tell_load(view, BROWSER_LOAD_STARTED, path, 0, "");
 	return 0;
 }
 
@@ -9278,6 +10173,7 @@ view_document_arrived(
 	char *rules;
 	int nosniff;
 	int kept;
+	int download;
 	int told;
 	int error;
 
@@ -9349,7 +10245,17 @@ view_document_arrived(
 
 	/* A response that brings no document leaves the page shown, and the history, and the load stops. */
 	reason = "";
-	kept = view_keeps_page(view, response, url, &reason);
+	kept = view_keeps_page(view, response, url, &reason, &download);
+
+	/* A file to save: its bytes go to the instance's downloads, taken without a copy. */
+	if (download) {
+		wb_buffer_init(&body);
+		net_request_take_body(request, &body);
+		view_download(view, response, url, &body);
+		wb_buffer_release(&body);
+		view_document_downloaded(view);
+		return;
+	}
 	if (kept != 0) {
 		view_document_none(view, kept, reason);
 		return;
@@ -9361,7 +10267,7 @@ view_document_arrived(
 	view->arrived_status = response->status;
 	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
 	view_opener_note(view, (const char *)response->headers.data, response->headers.length, url,
-	    response->redirects, response->opener_policy_hops);
+	    response->redirects, response->opener_policy_hops, response->origin_changes);
 
 	/* The headers are kept for the page: its policies are read when it is made. */
 	free(view->arrived_headers);
@@ -9432,6 +10338,39 @@ view_document_none(
 	char *path;
 
 	/* Nothing read of it as it came goes on. */
+	path = view_document_drop(view);
+
+	/* With no page to leave shown (a view's first), the load says why the view shows none. */
+	if (view->page == NULL)
+		view_failed(view, path, error, reason);
+	else
+		view_tell_load(view, BROWSER_LOAD_STOPPED, path, 0, "");
+	free(path);
+}
+
+/* Ends a load that became a download: the page shown and the history stay, with or without a page to show. */
+static void
+view_document_downloaded(
+	struct browser_view *view)
+{
+	char *path;
+
+	/* Nothing read of it as it came goes on. */
+	path = view_document_drop(view);
+
+	/* Says the load became a download. */
+	view_tell_load(view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
+	free(path);
+}
+
+/* Lets go of what a load that brings no document kept, and gives its location, which the caller frees. */
+static char *
+view_document_drop(
+	struct browser_view *view)
+{
+	char *path;
+
+	/* What was parsed of it as it came, and its location and referrer. */
 	view_prefetch_clear(view);
 	view_parse_discard(view);
 	path = view->pending_path;
@@ -9439,12 +10378,8 @@ view_document_none(
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
 
-	/* With no page to leave shown (a view's first), the load says why the view shows none. */
-	if (view->page == NULL)
-		view_failed(view, path, error, reason);
-	else if (view->callbacks.load != NULL)
-		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, path, 0, "");
-	free(path);
+	/* The location the load was of. */
+	return path;
 }
 
 /*
@@ -9496,29 +10431,36 @@ view_document_progress(
 	net_progress_init(&progress);
 	net_request_take_progress(request, &progress);
 
-	/* The head decides whether it may be read as it comes. */
+	/* The head decides whether it may be read as it comes, or is saved. */
 	if (progress.head && view->arrival == VIEW_ARRIVAL_AWAITED)
 		view_arrival_head(view, request, &progress);
 
-	/* Its bytes wait until the first three tell the encoding, then go to the page that parses them. */
-	if (view->arrival == VIEW_ARRIVAL_HEAD && progress.bytes.length != 0) {
+	/* Its bytes wait until they tell the encoding or the type, then go to the page that parses them. */
+	if (view->arrival == VIEW_ARRIVAL_PARSING) {
+		if (progress.bytes.length != 0)
+			view_arrival_grow(view, progress.bytes.data, progress.bytes.length);
+	} else if (view->arrival != VIEW_ARRIVAL_AWAITED && view->arrival != VIEW_ARRIVAL_WHOLE && progress.bytes.length != 0) {
 		error = wb_buffer_append(&view->arriving, progress.bytes.data, progress.bytes.length);
 		if (error != 0)
 			view->arrival = VIEW_ARRIVAL_WHOLE;
 		if (view->arrival == VIEW_ARRIVAL_HEAD && view->arriving.length >= VIEW_ARRIVAL_DECIDE)
 			view_arrival_start(view);
-	} else if (view->arrival == VIEW_ARRIVAL_PARSING && progress.bytes.length != 0) {
-		view_arrival_grow(view, progress.bytes.data, progress.bytes.length);
+		if (view->arrival == VIEW_ARRIVAL_SNIFF && view->arriving.length >= PAGE_DOCUMENT_SNIFF_BYTES)
+			view_arrival_sniff(view);
 	}
 
 	/* The progress has been taken. */
 	net_progress_release(&progress);
+
+	/* A response to save goes to the downloads, which may end this load: nothing of it is looked at after. */
+	if (view->arrival == VIEW_ARRIVAL_SAVE)
+		view_arrival_download(view, request);
 }
 
 /*
  * Keeps what the head of the document's response says, when the document may
- * be read as it comes: an HTML one of status 200 that is shown (not saved as
- * an attachment).  Any other is read whole.
+ * be read as it comes (an HTML one of status 200 that is shown) or may be
+ * saved (a successful one with a download folder).  Any other is read whole.
  */
 static void
 view_arrival_head(
@@ -9531,37 +10473,37 @@ view_arrival_head(
 	size_t length;
 	int no_store;
 	int attachment;
+	int saved;
 	int error;
 
 	/* Read whole unless all of what follows holds. */
 	view->arrival = VIEW_ARRIVAL_WHOLE;
-	if (progress->status != 200)
-		return;
-
-	/* An HTML document to be shown. */
 	headers = (const char *)progress->headers.data;
 	length = progress->headers.length;
 	error = net_http_header_facts(headers, length, &view->arriving_mime, &no_store);
+	if (error != 0)
+		return;
 	attachment = page_policy_attachment(headers, length);
-	if (error != 0 || attachment || view->arriving_mime.length == 0)
+
+	/* A response to save, or one whose first bytes tell whether it is one, is decided as it comes. */
+	saved = view_arrival_saved(view, progress, attachment);
+	if (saved != VIEW_ARRIVAL_WHOLE) {
+		error = view_arrival_keep(view, progress);
+		if (error == 0)
+			view->arrival = saved;
+		return;
+	}
+
+	/* An HTML document to be shown. */
+	if (progress->status != 200 || attachment || view->arriving_mime.length == 0)
 		return;
 	error = page_document_content(wb_buffer_string(&view->arriving_mime), view->arriving_mime.length, &content);
 	if (error != 0 || content != DOM_CONTENT_HTML)
 		return;
 
 	/* The facts of the response, kept as view_document_arrived keeps them. */
-	free(view->arrived_headers);
-	view->arrived_headers = NULL;
-	view->arrived_headers_length = 0;
-	if (length != 0) {
-		view->arrived_headers = malloc(length);
-		if (view->arrived_headers == NULL)
-			return;
-		memcpy(view->arrived_headers, headers, length);
-		view->arrived_headers_length = length;
-	}
-	view->arriving_url = strdup(wb_buffer_string(&progress->url));
-	if (view->arriving_url == NULL)
+	error = view_arrival_keep(view, progress);
+	if (error != 0)
 		return;
 	view->arrived_timing = progress->timing;
 	view->arrived_no_store = no_store;
@@ -9570,10 +10512,161 @@ view_arrival_head(
 	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = progress->status;
 	view->arrived_sandbox = page_policy_sandbox(headers, length);
-	view_opener_note(view, headers, length, wb_buffer_string(&progress->url), progress->redirects, progress->opener_policy_hops);
+	view_opener_note(view, headers, length, wb_buffer_string(&progress->url), progress->redirects, progress->opener_policy_hops,
+	    progress->origin_changes);
 
 	/* The bytes that follow tell the rest. */
 	view->arrival = VIEW_ARRIVAL_HEAD;
+}
+
+/*
+ * How a response is taken by its head, as view_keeps_page takes it at its end:
+ * VIEW_ARRIVAL_SAVE for a file to save, VIEW_ARRIVAL_SNIFF when its first
+ * bytes tell, VIEW_ARRIVAL_WHOLE for a document or what is not saved.
+ */
+static int
+view_arrival_saved(
+	const struct browser_view *view,
+	const struct net_progress *progress,
+	int attachment)
+{
+	struct page_document_choice choice;
+	const char *mime;
+	size_t mime_length;
+	int nosniff;
+	int sniffs;
+	int sandboxed;
+
+	/* Only a successful response with a body is saved, only with a folder, and not where the sandbox refuses it. */
+	sandboxed = view_downloads_sandboxed(view);
+	if (view->instance->downloads == NULL || sandboxed)
+		return VIEW_ARRIVAL_WHOLE;
+	if (progress->status < 200 || progress->status > 299 || progress->status == 204 || progress->status == 205)
+		return VIEW_ARRIVAL_WHOLE;
+
+	/* An attachment is saved whatever its type. */
+	if (attachment)
+		return VIEW_ARRIVAL_SAVE;
+
+	/* A type the declaration does not tell is told by the first bytes. */
+	mime = wb_buffer_string(&view->arriving_mime);
+	mime_length = view->arriving_mime.length;
+	nosniff = page_policy_nosniff((const char *)progress->headers.data, progress->headers.length);
+	sniffs = page_document_sniffs(mime, mime_length, nosniff);
+	if (sniffs)
+		return VIEW_ARRIVAL_SNIFF;
+
+	/* A type the view shows is a document; another is a file to save. */
+	page_document_choose(mime, mime_length, nosniff, NULL, 0, &choice);
+	if (choice.shown || choice.pdf)
+		return VIEW_ARRIVAL_WHOLE;
+
+	/* Succeeded: it is saved. */
+	return VIEW_ARRIVAL_SAVE;
+}
+
+/* Keeps a response's header lines and URL; returns 0, or ENOMEM with neither kept. */
+static int
+view_arrival_keep(
+	struct browser_view *view,
+	const struct net_progress *progress)
+{
+	size_t length;
+
+	/* The header lines. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	length = progress->headers.length;
+	if (length != 0) {
+		view->arrived_headers = malloc(length);
+		if (view->arrived_headers == NULL)
+			return ENOMEM;
+		memcpy(view->arrived_headers, progress->headers.data, length);
+		view->arrived_headers_length = length;
+	}
+
+	/* The URL the response came from. */
+	free(view->arriving_url);
+	view->arriving_url = strdup(wb_buffer_string(&progress->url));
+	if (view->arriving_url == NULL)
+		return ENOMEM;
+
+	/* Succeeded: both are kept. */
+	return 0;
+}
+
+/* Decides by the bytes that came whether a response whose type they tell is saved; a document is read whole. */
+static void
+view_arrival_sniff(
+	struct browser_view *view)
+{
+	struct page_document_choice choice;
+	int nosniff;
+
+	/* The type the declaration and the bytes give. */
+	nosniff = page_policy_nosniff(view->arrived_headers, view->arrived_headers_length);
+	page_document_choose(wb_buffer_string(&view->arriving_mime), view->arriving_mime.length, nosniff, view->arriving.data, view->arriving.length, &choice);
+	if (!choice.shown && !choice.pdf) {
+		view->arrival = VIEW_ARRIVAL_SAVE;
+		return;
+	}
+
+	/* A document: what was kept of it goes, and it is read at its end. */
+	view->arrival = VIEW_ARRIVAL_WHOLE;
+	wb_buffer_release(&view->arriving);
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+}
+
+/*
+ * Hands the response still coming to the instance's downloads, which write it
+ * as it comes: the load became a download, and the page shown stays.  When
+ * they cannot take it, it is read whole and saved at its end.
+ */
+static void
+view_arrival_download(
+	struct browser_view *view,
+	struct net_request *request)
+{
+	struct wb_download_source source;
+	uint64_t total;
+	char *rules;
+	int told;
+	int error;
+
+	/* What the name is made from. */
+	memset(&source, 0, sizeof(source));
+	source.headers = view->arrived_headers;
+	source.headers_length = view->arrived_headers_length;
+	source.url = view->arriving_url;
+	source.type = wb_buffer_string(&view->arriving_mime);
+	source.type_length = view->arriving_mime.length;
+	total = page_download_total(view->arrived_headers, view->arrived_headers_length);
+
+	/* The request and what came of it are the downloads'. */
+	error = wb_downloads_take(view->instance->downloads, &source, request, &view->arriving, total);
+	if (error != 0) {
+		view->arrival = VIEW_ARRIVAL_WHOLE;
+		wb_buffer_release(&view->arriving);
+		return;
+	}
+	view->pending = NULL;
+
+	/* A policy that only reports is told of where a redirect ended, as at an arrival's end. */
+	rules = view->pending_rules;
+	view->pending_rules = NULL;
+	if (rules != NULL && view->page != NULL)
+		(void)bind_csp_form_redirected(view->page->windows, rules, view->arriving_url, &told);
+	free(rules);
+
+	/* Nothing of it is kept here, and the load ends. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	view_arrival_reset(view);
+	view_document_downloaded(view);
 }
 
 /*
@@ -9881,7 +10974,8 @@ view_opener_note(
 	size_t length,
 	const char *url,
 	int redirects,
-	int hops)
+	int hops,
+	int origin_changes)
 {
 	struct net_url parsed;
 	int secure;
@@ -9905,6 +10999,9 @@ view_opener_note(
 	view->arrived_opener.hop_policy = 0;
 	if (hops != 0)
 		view->arrived_opener.hop_policy = 1;
+	view->arrived_opener.cross_redirected = 0;
+	if (origin_changes != 0)
+		view->arrived_opener.cross_redirected = 1;
 }
 
 /* Publishes a new page to the window registry before its first script runs. */
@@ -9917,7 +11014,8 @@ view_opener_publish(
 	struct view_frames *frames;
 	int sandboxed;
 
-	/* Only own-thread views join the registry. */
+	/* Only own-thread views join the registry; a view outside it has no other window that reaches its page. */
+	page->text_arrival.alone = 1;
 	if (view->front == NULL)
 		return;
 
@@ -9950,6 +11048,9 @@ view_opener_publish(
 	view->opener_page = page;
 	frames = view_front_frames(view->front);
 	opener_publish(view->instance->openers, frames, &arrival);
+
+	/* Whether the window stands alone now, which the directive of its document asks. */
+	page->text_arrival.alone = opener_alone(view->instance->openers, frames);
 }
 
 /* Marks the published page as shown in the window registry so delivery resumes. */
@@ -9992,6 +11093,7 @@ view_commit_document(
 {
 	struct page *page;
 	char *path;
+	char *plain;
 	size_t history_index;
 	int finish;
 	int step;
@@ -10004,27 +11106,31 @@ view_commit_document(
 	view->pending_path = NULL;
 
 	/* A new page, which knows whether its document may be kept, in the sandbox the document's headers set. */
-	error = view_make_page(view, view->pending_began_us, &page);
+	plain = NULL;
+	error = view_url_plain(url, &plain);
+	if (error == 0)
+		error = view_make_page(view, view->pending_began_us, &page);
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page->posted = view->arrived_posted;
 		page->opener = view->arrived_opener;
+		page->text_arrival = view->pending_text_arrival;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
 		if (pdf == NULL)
-			error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+			error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, plain);
 
 		/* A PDF's viewer reads its own fragment, so only a document takes what the one before it kept. */
 		if (pdf == NULL)
-			view_restore_give(view, page, view->pending_reload, url, step, history_index, 1, view->pending_entry);
+			view_restore_give(view, page, view->pending_reload, plain, step, history_index, 1, view->pending_entry);
 		view_history_give(view, page, step, history_index);
 		if (error == 0) {
-			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
+			page_navigation_timing(page->window, plain, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
 			    view_navigation_type(step, view->pending_revalidate));
 		}
 		if (error == 0)
-			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
+			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, plain);
 		if (error != 0)
 			page_destroy(page);
 	}
@@ -10033,6 +11139,7 @@ view_commit_document(
 	view->arrived_headers_length = 0;
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
+	free(plain);
 
 	/* The document, at its final URL: a PDF's viewer, or the parse (an HTML one waits for its style sheets without blocking). */
 	finish = 0;
@@ -10076,8 +11183,9 @@ view_commit_document(
  * Keeps the page left at a step of the history for Back and Forward, the
  * oldest kept one going when there are too many; a page that may not be
  * kept (its document came with no-store, it plays media, a script of it
- * was stopped, or a script it inserted has yet to come or run, which
- * would run while the page is put away) goes at once.
+ * was stopped, a script it inserted has yet to come or run, which
+ * would run while the page is put away, or a worker of it is busy) goes at
+ * once.
  */
 static void
 view_keep(
@@ -10090,17 +11198,31 @@ view_keep(
 	size_t slot;
 	int error;
 	int stopped;
+	int let_go;
+	int rests;
 
 	/*
 	 * A page that may not be kept is unloaded and goes (a failure of its
 	 * listeners does not keep it); a page whose script was stopped runs no
 	 * more script, so it goes without its unload.  A page holding or waiting
-	 * for a Web Lock is let go too, so that others are not held up by it.
+	 * for a Web Lock is let go too, so that others are not held up by it, and
+	 * one whose workers are busy, or too many, so that they do not go on
+	 * while it is not shown.
 	 */
 	stopped = bind_window_was_terminated(page->window);
-	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) ||
-	    bind_windows_event_sources(page->window, page->windows) ||
-	    bind_windows_holds_locks(page->window, page->windows)) {
+	let_go = page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) ||
+	    bind_windows_event_sources(page->window, page->windows) || bind_windows_holds_locks(page->window, page->windows);
+
+	/*
+	 * The workers of a page that may be kept are put away before it hears
+	 * pagehide, so that what its handlers send them waits until the page is
+	 * shown again and does not set them to work.
+	 */
+	if (!let_go) {
+		rests = view_workers_rest(view_page_workers(view), page->window->number);
+		let_go = !rests;
+	}
+	if (let_go) {
 		if (!stopped) {
 			(void)page_unload(page);
 			view_left_hold(view, page, index);
@@ -10148,6 +11270,13 @@ view_keep(
 	/* The step holds what a document loaded again takes, should the page be let go before the step is gone to. */
 	view_left_hold(view, page, index);
 
+	/* A worker made while pagehide was heard is put away too, unless it is still at work: then the page goes. */
+	rests = view_workers_rest(view_page_workers(view), page->window->number);
+	if (!rests) {
+		page_destroy(page);
+		return;
+	}
+
 	/*
 	 * A page put away runs nothing: its iframes' threads end (they are made again when it is shown again), and what its
 	 * requests bring is held until then.  The fingers that are down are no longer its.
@@ -10173,6 +11302,19 @@ view_keep(
 	kept->device_scale = view->device_scale;
 	kept->page_epoch = view->page_epoch;
 	kept->left_at = view_clock();
+}
+
+/* The workers of a view's pages (NULL: a view without threads of its own has none). */
+static struct view_workers *
+view_page_workers(
+	struct browser_view *view)
+{
+	/* Only a view with threads of its own has workers. */
+	if (view->front == NULL)
+		return NULL;
+
+	/* Succeeded: they are kept with the front's frames. */
+	return view_remotes_workers(view_frames_remotes(view_front_frames(view->front)));
 }
 
 /* Takes a kept page out of the list, destroying it when asked. */
@@ -10244,6 +11386,12 @@ view_restore(
 	}
 	page_pdf_resume(kept.page);
 
+	/* A question of sending the left page's POST again is over. */
+	view_resubmit_drop(view);
+
+	/* Its workers go on from where they stopped. */
+	view_workers_thaw(view_page_workers(view), kept.page->window->number);
+
 	/* The atlas's glyphs are the page shown's (under the drawing lock); that page is kept in its turn. */
 	wb_mutex_lock(&view->render_lock);
 
@@ -10257,6 +11405,11 @@ view_restore(
 	view_clipboard_abandon(&view->clipboard, view, view->page, &view->callbacks);
 	if (view->page != NULL)
 		page_files_abandon(view->page);
+	view_history_mark(view, 0);
+
+	/* A page kept for back and forward comes without a redirect this time, which the pageswap of the page left goes by. */
+	kept.page->opener.cross_redirected = 0;
+	view_page_swap(view, kept.page, VIEW_SWAP_TRAVERSE);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
@@ -10305,6 +11458,7 @@ view_restore(
 
 	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
+	bind_window_reveal_show(view->page->window);
 	page_bring_back(view->page);
 	view_clipboard_resume(&view->clipboard, view->page);
 
@@ -10637,28 +11791,33 @@ view_prefetch_page(
 {
 	struct page *page;
 	char *copy;
+	char *plain;
 	int pieces;
 	int error;
 
 	/* The page, and its parse. */
 	page = NULL;
 	copy = NULL;
+	plain = NULL;
 	pieces = 0;
-	error = view_make_page(view, view->pending_began_us, &page);
+	error = view_url_plain(url, &plain);
+	if (error == 0)
+		error = view_make_page(view, view->pending_began_us, &page);
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page->posted = view->arrived_posted;
 		page->opener = view->arrived_opener;
+		page->text_arrival = view->pending_text_arrival;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
-		view_restore_give(view, page, view->pending_reload, url, view->pending_step, view->pending_index, 1, view->pending_entry);
+		view_restore_give(view, page, view->pending_reload, plain, view->pending_step, view->pending_index, 1, view->pending_entry);
 		view_history_give(view, page, view->pending_step, view->pending_index);
-		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
+		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, plain);
 		if (error == 0)
-			view_navigation_timing(view, page, url, mime, mime_length, length);
+			view_navigation_timing(view, page, plain, mime, mime_length, length);
 		if (error == 0)
-			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
+			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, plain);
 		if (error == 0) {
 			view_opener_publish(view, page);
 			error = page_load_start(page, bytes, length, url, mime, mime_length, &pieces);
@@ -10666,6 +11825,7 @@ view_prefetch_page(
 		if (error != 0)
 			page_destroy(page);
 	}
+	free(plain);
 	if (error == 0) {
 		copy = strdup(url);
 		if (copy == NULL) {
@@ -11419,8 +12579,8 @@ view_stop_load(
 	view->pending = NULL;
 	view_prefetch_clear(view);
 	view_parse_discard(view);
-	if (report && view->callbacks.load != NULL)
-		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, view->pending_path, 0, "");
+	if (report)
+		view_tell_load(view, BROWSER_LOAD_STOPPED, view->pending_path, 0, "");
 
 	/* The location and the referrer kept for it go too. */
 	free(view->pending_path);
@@ -11564,7 +12724,7 @@ view_update_content(
 {
 	int changed;
 	int repaint;
-	int sticky;
+	int moved;
 	int kept;
 	int judged;
 	int error;
@@ -11586,19 +12746,23 @@ view_update_content(
 	if (!changed)
 		changed = page_view_transition_follow(view->page);
 	if (!changed && !view->resized) {
+		/* The boxes that stay with the viewport sit for the scroll first: that keeps the list or drops it. */
+		(void)page_sticky_sync(view->page, view->scroll_y);
 		repaint = page_needs_paint(view->page);
-		sticky = page_sticky_sync(view->page, view->scroll_y);
-		if (!repaint && !sticky)
-			return 0;
+		if (!repaint) {
+			error = view_verify_followed(view);
+			return error;
+		}
+
 		/* A list not taken into a scene yet points at the records the pixels went into (the videos' pictures did not move: this leaves them). */
-		if (!sticky && page_paint_pixels_follow(view->page)) {
+		if (page_paint_pixels_follow(view->page)) {
 			page_paint_pixels_same(view->page);
 			page_paint_timing_record(view->page, &view->page->paint);
 			return 0;
 		}
-		if (!sticky && view_renew_scene(view))
+		if (view_renew_scene(view))
 			return 0;
-		if (!sticky && view_reframe_scene(view))
+		if (view_reframe_scene(view))
 			return 0;
 		error = page_paint(view->page);
 		if (error != 0)
@@ -11658,15 +12822,55 @@ view_update_content(
 	view->resized = 0;
 	view_clamp_scroll(view, 0);
 
-	/* The sticky boxes sit for the scroll the page has now. */
-	if (page_sticky_sync(view->page, view->scroll_y)) {
+	/* The sticky boxes sit for the scroll the page has now, and the list is painted again when they dropped it. */
+	moved = page_sticky_sync(view->page, view->scroll_y);
+	repaint = !view->page->painted;
+	if (moved)
+		repaint = page_needs_paint(view->page);
+	if (repaint) {
 		error = page_paint(view->page);
+		if (error != 0)
+			return error;
+	} else {
+		error = view_verify_followed(view);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the page is ready to draw. */
 	return 0;
+}
+
+/*
+ * With the cache being verified, compares the scene of a list kept over a
+ * scroll with the page painted whole, and paints the page again when they
+ * differ.
+ */
+static int
+view_verify_followed(
+	struct browser_view *view)
+{
+	struct page *page;
+	enum page_cache_mode mode;
+	int error;
+
+	/* Only a verify, of a list painted at another scroll and drawn from the view's scene. */
+	mode = page_cache_mode();
+	if (mode != PAGE_CACHE_VERIFY)
+		return 0;
+	page = view->page;
+	if (!page->painted || page->painted_scroll_y == page->layout.sticky_scroll)
+		return 0;
+	if (view->scene == NULL || view->scene_generation != page->paint_generation)
+		return 0;
+
+	/* The two compared; one that differs gives way to a list painted now. */
+	error = page_paint_verify_kept(page, view->scene);
+	if (error == 0)
+		return 0;
+	page_paint_drop(page);
+	error = page_paint(page);
+	return error;
 }
 
 /*
@@ -11893,8 +13097,10 @@ view_update_location(
 	differs = 1;
 	if (length == old_length)
 		differs = strncmp(path, view->path, length);
-	if (differs != 0 && view->history_index < view->history_count)
+	if (differs != 0 && view->history_index < view->history_count) {
+		view_resubmit_forget(view, view->history_index);
 		view_post_release(&view->history_post[view->history_index]);
+	}
 
 	/* The location and the step shown. */
 	free(view->path);
@@ -12019,9 +13225,87 @@ view_failed(
 	int error,
 	const char *reason)
 {
+	view_tell_load(view, BROWSER_LOAD_FAILED, url, error, reason);
+}
+
+/*
+ * Tells the caller what a load of url came to, with the URL as the document is
+ * at it: without its fragment directive.
+ */
+static void
+view_tell_load(
+	struct browser_view *view,
+	int status,
+	const char *url,
+	int error,
+	const char *reason)
+{
+	char *plain;
+	int failed;
+
 	/* The callback, when there is one. */
-	if (view->callbacks.load != NULL)
-		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_FAILED, url, error, reason);
+	if (view->callbacks.load == NULL)
+		return;
+
+	/* The URL as given is told when no memory is left for its copy. */
+	plain = NULL;
+	failed = view_url_plain(url, &plain);
+	view->callbacks.load(view->callbacks.context, view, status, failed == 0 ? plain : url, error, reason);
+	free(plain);
+}
+
+/* Makes a copy of a URL without its fragment directive (*plain, the caller's to free).  Returns 0 or ENOMEM. */
+static int
+view_url_plain(
+	const char *url,
+	char **plain)
+{
+	char *copy;
+	char *directive;
+	int error;
+
+	/* Nothing is made when the copy cannot be. */
+	*plain = NULL;
+	copy = strdup(url);
+	if (copy == NULL)
+		return ENOMEM;
+
+	/* The directive comes off the copy, and is let go here (the page's own load keeps it). */
+	error = net_url_take_directive(copy, &directive);
+	free(directive);
+	if (error != 0) {
+		free(copy);
+		return error;
+	}
+
+	/* Succeeded: the caller has the URL. */
+	*plain = copy;
+	return 0;
+}
+
+/*
+ * Notes how a load is started, for the directive of the document it brings:
+ * the URL may scroll that document only when the program or a user's
+ * activation stands behind it.
+ */
+static void
+view_note_text_arrival(
+	const struct browser_view *view,
+	int step,
+	const char *initiator,
+	struct page_text_arrival *arrival)
+{
+	/* The origin of the document that started it, when one did. */
+	memset(arrival, 0, sizeof(*arrival));
+	if (initiator != NULL) {
+		(void)snprintf(arrival->initiator, sizeof(arrival->initiator), "%s", initiator);
+		arrival->has_initiator = 1;
+	}
+
+	/* A script without a user's activation has none; the program's own has all; a step gone to or a reload only marks. */
+	arrival->user = !view->navigation_scripted;
+	arrival->program = view->navigation_program;
+	arrival->history = (step != VIEW_STEP_NEW && step != VIEW_STEP_REPLACE) || view->navigation_reload;
 }
 
 /* Whether the program has authenticators: its callback (the view's own, or the front's for a view of its own threads). */
@@ -12398,16 +13682,52 @@ view_clipboard_frame_reply(
 	return 0;
 }
 
-/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out. */
+/*
+ * Writes the absolute URL of the link a press for a menu landed on into link,
+ * which stays empty away from a link, for a link in a frame's document and for
+ * a program that shows no menu.
+ *
+ * Returns 0, or ENOMEM.
+ */
+static int
+view_menu_link(
+	struct browser_view *view,
+	const struct page_pointer *pointer,
+	struct wb_buffer *link)
+{
+	struct dom_node *target;
+	int found;
+	int error;
+
+	/* A program without the callback is told of no link. */
+	if (view->callbacks.context_menu == NULL)
+		return 0;
+
+	/* Only an element of the page's own document: a frame's href is not made absolute here. */
+	target = page_input_element_at(view->page, pointer->x, pointer->y, 1);
+	if (target == NULL || target->document != view->page->document)
+		return 0;
+
+	/* The link around it, as its absolute URL. */
+	error = page_link_of(view->page, target, link, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: link holds the URL, or nothing. */
+	return 0;
+}
+
+/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out and the link there (NULL for none). */
 static void
 view_menu_tell(
 	struct browser_view *view,
-	unsigned edits)
+	unsigned edits,
+	const char *link)
 {
 	/* A program without the callback shows no menu. */
 	if (view->callbacks.context_menu == NULL)
 		return;
-	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits);
+	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits, link);
 }
 
 /* Keeps the forms of a drag of the view's page for a drop into it, and lets go of the buttons the drag takes over. */
@@ -12521,7 +13841,7 @@ view_remote_menu(
 {
 	/* A frame of a page the view shows no more asks for no menu. */
 	if (page == view->page)
-		view_menu_tell(view, edits);
+		view_menu_tell(view, edits, NULL);
 }
 
 /* Gives the program the selected text a frame of another agent drags out (on the page's own thread). */
@@ -12607,6 +13927,61 @@ view_drag_round(
 	if (view->page == page && view->drag_page == page && !page->drag.active)
 		view_drag_forget(view);
 	view_changed(view);
+}
+
+/* Turns the words of browser_view_find into UTF-16 units, refusing no text and too many of them. */
+static int
+view_find_words(
+	const char *text,
+	struct wb_units *units)
+{
+	int error;
+
+	wb_units_init(units);
+	if (text == NULL)
+		return EINVAL;
+	error = wb_utf8_to_units((const unsigned char *)text, strlen(text), units);
+	if (error != 0) {
+		wb_units_release(units);
+		return error;
+	}
+	if (units->length > VIEW_FIND_UNITS_MAX) {
+		wb_units_release(units);
+		return E2BIG;
+	}
+
+	/* Succeeded: the units are the caller's. */
+	return 0;
+}
+
+/* Does a round of the search in the page and tells the program what it found; a view not seen is not searched. */
+static void
+view_find_round(
+	struct browser_view *view)
+{
+	struct browser_find found;
+	void *phase;
+	int told;
+
+	/* Nothing is looked for, and nothing of a search is left in the page. */
+	if (view->hidden || (!view->find.on && view->page->find == NULL))
+		return;
+
+	/* A page shown anew, also one the history kept, is searched anew and marked from what it shows, without moving it. */
+	if (view->find.on && view->page != view->find_page) {
+		page_find_release(view->page);
+		view->find.serial++;
+		view->find.steps = 0;
+		view->find.reveal = 0;
+		view->find_page = view->page;
+	}
+
+	/* The page's text is read and searched, as a unit of the page's own. */
+	phase = view_front_unit_begin(view, 1);
+	told = page_find_round(view->page, &view->find, &found);
+	view_front_unit_end(phase);
+	if (told && view->callbacks.find_told != NULL)
+		view->callbacks.find_told(view->callbacks.context, view, &found);
 }
 
 /* Tells whether the lists of a drag from outside are there, with their names. */
@@ -13384,6 +14759,7 @@ view_gpu_ready(
 	const struct browser_target *target)
 {
 	VkResult result;
+	int usable;
 	int error;
 
 	/* Without the caller's GPU there is nothing to draw with. */
@@ -13418,6 +14794,12 @@ view_gpu_ready(
 		return error;
 	}
 
+	/* A device made with the extensions of shared images reads them, where their format can be imported. */
+	if ((view->device.flags & BROWSER_GPU_SHARED_IMAGES) != 0U) {
+		usable = gpu_share_usable(view->device.instance, view->device.physical);
+		view->gpu.shared_images = usable;
+	}
+
 	/* Succeeded: the renderer draws this kind of target. */
 	view->gpu_open = 1;
 	view->gpu_format = target->format;
@@ -13435,6 +14817,21 @@ view_gpu_target(
 	view->gpu.target_image = target->image;
 	view->gpu.target_copy = (target->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U;
 	view->gpu.origin_y = target->offset_y;
+}
+
+/* Tells the maker of shared images of a device a view was given: one that can share is noted, one that cannot ends the wait for one. */
+static void
+view_gpu_tell(
+	const struct browser_gpu *gpu)
+{
+	/* A device that cannot import the pictures will never have them. */
+	if ((gpu->flags & BROWSER_GPU_SHARED_IMAGES) == 0U) {
+		gpu_share_expect(0);
+		return;
+	}
+
+	/* Succeeded: noted, the first one staying. */
+	gpu_share_note(gpu->instance, gpu->physical);
 }
 
 /* Releases the renderer and the framebuffers on the caller's device, once the device has finished with them. */
@@ -13859,6 +15256,7 @@ view_script_open(
 	request.popup = asked.popup;
 	request.width = asked.width;
 	request.height = asked.height;
+	request.background = asked.background;
 	error = view->callbacks.open_window(view->callbacks.context, view, &request);
 	if (error != 0 && serial != 0)
 		wb_instance_blob_drop(view->instance, serial);
@@ -14162,6 +15560,7 @@ view_history_reach(
 	uint32_t at;
 	size_t index;
 	int stopped;
+	int touched;
 
 	/* No history reaches nowhere. */
 	memset(reach, 0, sizeof(*reach));
@@ -14191,6 +15590,133 @@ view_history_reach(
 	reach->after = reach->own_after;
 	for (index = view->history_index + 1U; index < view->history_count; index++)
 		reach->after += view->history_entries[index];
+
+	/* Where one press of Back or Forward goes. */
+	touched = view_history_touched(view);
+	reach->back = view_history_back(view, reach, touched);
+	reach->forward = view_history_forward(view, reach, touched);
+}
+
+/*
+ * The entries one press of Back moves (negative; 0: none): one entry of a touched document, else to the last entry of
+ * the nearest earlier step the history does not pass over.
+ */
+static int32_t
+view_history_back(
+	const struct browser_view *view,
+	const struct view_reach *reach,
+	int touched)
+{
+	uint32_t passed;
+	size_t index;
+
+	/* A document the user touched is gone through entry by entry. */
+	if (touched && reach->own_before != 0U)
+		return -1;
+
+	/* Down the earlier steps, over those marked to be passed. */
+	passed = 0;
+	for (index = view->history_index; index > 0U; index--) {
+		if (view->history_marks[index - 1U] != VIEW_MARK_SKIP)
+			return -(int32_t)(reach->own_before + passed + 1U);
+		passed += view->history_entries[index - 1U];
+	}
+
+	/* Nowhere to go. */
+	return 0;
+}
+
+/*
+ * The entries one press of Forward moves (0: none): within the document shown (one entry of a touched one, to the last
+ * of an untouched one), else to the next step the history does not pass over, at the first entry of a document that was
+ * left touched and at the last one of any other.
+ */
+static int32_t
+view_history_forward(
+	const struct browser_view *view,
+	const struct view_reach *reach,
+	int touched)
+{
+	uint32_t passed;
+	size_t index;
+
+	/* The document shown has later entries. */
+	if (reach->own_after != 0U) {
+		if (touched)
+			return 1;
+		return (int32_t)reach->own_after;
+	}
+
+	/* Up the later steps, over those marked to be passed. */
+	passed = 0;
+	for (index = view->history_index + 1U; index < view->history_count; index++) {
+		if (view->history_marks[index] == VIEW_MARK_SKIP) {
+			passed += view->history_entries[index];
+			continue;
+		}
+		if (view->history_marks[index] == VIEW_MARK_TOUCHED)
+			return (int32_t)(passed + 1U);
+		return (int32_t)(passed + view->history_entries[index]);
+	}
+
+	/* Nowhere to go. */
+	return 0;
+}
+
+/* Records that the user's input went to a frame of another agent, which touches the page shown with it (bind_window_history_touch). */
+void
+view_history_touch(
+	struct browser_view *view)
+{
+	/* The frame's own window hears of it in its agent; the page shown, here. */
+	if (view->page != NULL)
+		bind_window_history_touch(view->page->window);
+}
+
+/* Whether the program's Back and Forward stop at each entry of the page shown: the user touched it, or nothing can tell. */
+static int
+view_history_touched(
+	const struct browser_view *view)
+{
+	const struct page *page;
+	int stopped;
+	int touched;
+
+	/* A page not there, or whose scripts were stopped, is taken as touched. */
+	page = view->page;
+	if (page == NULL || page->window == NULL)
+		return 1;
+	stopped = bind_window_was_terminated(page->window);
+	if (stopped)
+		return 1;
+	touched = bind_window_history_touched(page->window);
+	return touched;
+}
+
+/*
+ * Marks the step shown as it is left (fresh: for a new step): touched, or passed over when a script sends its untouched
+ * page to a new step.  A mark to pass over stays until the step is left touched.
+ */
+static void
+view_history_mark(
+	struct browser_view *view,
+	int fresh)
+{
+	uint8_t mark;
+	int touched;
+
+	/* Only the step of a page shown. */
+	if (view->page == NULL || view->history_index >= view->history_count)
+		return;
+
+	/* What the user did with its document. */
+	mark = 0;
+	touched = view_history_touched(view);
+	if (touched)
+		mark = VIEW_MARK_TOUCHED;
+	else if ((fresh && view->leaving_scripted) || view->history_marks[view->history_index] == VIEW_MARK_SKIP)
+		mark = VIEW_MARK_SKIP;
+	view->history_marks[view->history_index] = mark;
 }
 
 /*
@@ -14216,9 +15742,9 @@ view_step_go(
 	if (index == view->history_index)
 		reload = 1;
 
-	/* A page a POST brought is not loaded again: it stays as it is, and the console says why. */
+	/* A page a POST brought is not loaded again without the person's word, which the program is asked for. */
 	if (reload && view->history_post[index].posted) {
-		view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+		view_resubmit_ask(view, index);
 		return 0;
 	}
 
@@ -14397,7 +15923,9 @@ view_history_release(
 	free(view->history_referrer[index]);
 	view->history_referrer[index] = NULL;
 	view_left_release(view, index);
+	view_resubmit_forget(view, index);
 	view_post_release(&view->history_post[index]);
+	view->history_marks[index] = 0;
 }
 
 /*
@@ -14418,6 +15946,7 @@ view_history_move(
 	memmove(view->history_post + to, view->history_post + from, count * sizeof(view->history_post[0]));
 	memmove(view->history_entries + to, view->history_entries + from, count * sizeof(view->history_entries[0]));
 	memmove(view->history_left + to, view->history_left + from, count * sizeof(view->history_left[0]));
+	memmove(view->history_marks + to, view->history_marks + from, count * sizeof(view->history_marks[0]));
 }
 
 /* Forgets the oldest step of a history, with the page kept for it; the others move down. */
@@ -14435,6 +15964,7 @@ view_history_forget_oldest(
 	view->history_referrer[view->history_count] = NULL;
 	memset(&view->history_post[view->history_count], 0, sizeof(view->history_post[0]));
 	memset(&view->history_left[view->history_count], 0, sizeof(view->history_left[0]));
+	view->history_marks[view->history_count] = 0;
 	if (view->history_index != 0)
 		view->history_index--;
 
@@ -14482,6 +16012,7 @@ view_history_insert(
 	view->history_entries[index] = 0;
 	memset(&view->history_post[index], 0, sizeof(view->history_post[0]));
 	memset(&view->history_left[index], 0, sizeof(view->history_left[0]));
+	view->history_marks[index] = 0;
 	view->history_count++;
 	if (view->history_index >= index)
 		view->history_index++;
@@ -14550,7 +16081,8 @@ static void
 view_part_put(
 	struct browser_view *view,
 	size_t index,
-	struct view_part *part)
+	struct view_part *part,
+	uint8_t mark)
 {
 	size_t at;
 
@@ -14567,6 +16099,7 @@ view_part_put(
 		view->history_left[at] = part->left;
 		view->history_post[at].posted = part->posted;
 		view->history_entries[at] = part->entries;
+		view->history_marks[at] = mark;
 	}
 	memset(part, 0, sizeof(*part));
 }
@@ -14606,8 +16139,10 @@ view_history_take(
 		return 0;
 	view->history_entries[view->history_index] = bind_window_history_own(view->page->window);
 
-	/* A push ends the steps after this one. */
+	/* A push is a new entry and ends the steps after this one. */
 	pushed = bind_take_history_pushed(view->page->window);
+	if (pushed)
+		view->visits++;
 	if (!pushed || view->history_index + 1U >= view->history_count)
 		return 0;
 	view_history_truncate(view);
@@ -14663,7 +16198,18 @@ view_script_navigation_of(
 	int foreign;
 	int scripted;
 	int reload;
+	int stopped;
 	int error;
+
+	/* A window.stop() of the page shown gives up the load its script or a link of it started. */
+	stopped = bind_take_stop(page->window);
+	if (stopped && page == view->page && view->pending_starter == view->page_serial) {
+		view_stop_load(view, 1);
+
+		/* The program may have let the page go when it heard of it. */
+		if (view->page != page)
+			return;
+	}
 
 	/* The request, if any, and the origin of another window whose script asked for it (asked before it is taken). */
 	wb_buffer_init(&given);
@@ -14683,7 +16229,9 @@ view_script_navigation_of(
 	if (!replace && page == view->page) {
 		view->navigation_scripted = scripted;
 		view->navigation_rules = rules;
+		view->navigation_starter = view->page_serial;
 		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started, post);
+		view->navigation_starter = 0;
 		view->navigation_rules = NULL;
 		view->navigation_scripted = 0;
 		free(rules);
@@ -14766,11 +16314,13 @@ view_script_navigation_of(
 			view->navigation_reload = page == view->page && replace == BIND_NAVIGATION_REVALIDATE;
 			if (page != view->page && replace == BIND_NAVIGATION_REVALIDATE)
 				view_left_fill(view, page, &view->navigation_left);
+			view->navigation_starter = page == view->page ? view->page_serial : 0;
 			if (held != NULL) {
-				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, held->referrer, held->policy, held->initiator, held->post);
+				(void)view_resend_post(view, wb_buffer_string(&path), step, history_index);
 			} else {
 				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referer, referrer_policy, started, post);
 			}
+			view->navigation_starter = 0;
 			view_left_drop(&view->navigation_left);
 			view->navigation_revalidate = 0;
 			view->navigation_reload = 0;
@@ -14889,7 +16439,8 @@ view_warn_insecure_post(
 /*
  * Tells whether a top-level document's response brings no document to show: 204
  * and 205 say there is none, and an attachment, or a type the view cannot show,
- * is a file to save, which the view cannot do yet (the console says so).
+ * is a file to save.  *download is 1 when the instance saves it (a successful
+ * response and a download folder), else the console says it is not saved.
  * Returns 0 for a document, else an errno value, and *reason the text that says
  * why.
  */
@@ -14898,7 +16449,8 @@ view_keeps_page(
 	struct browser_view *view,
 	const struct net_response *response,
 	const char *url,
-	const char **reason)
+	const char **reason,
+	int *download)
 {
 	struct page_document_choice choice;
 	struct wb_buffer origin;
@@ -14906,7 +16458,11 @@ view_keeps_page(
 	struct net_url parts;
 	int attachment;
 	int nosniff;
+	int sandboxed;
 	int error;
+
+	/* Nothing is saved until the response turns out to be a file to save. */
+	*download = 0;
 
 	/* No content. */
 	if (response->status == 204 || response->status == 205) {
@@ -14921,6 +16477,19 @@ view_keeps_page(
 		page_document_choose(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, &choice);
 		if (choice.shown || choice.pdf)
 			return 0;
+	}
+
+	/* A successful response the instance saves; an error page is no file to save.  A sandbox may keep it from being one. */
+	if (response->status >= 200 && response->status <= 299 && view->instance->downloads != NULL) {
+		sandboxed = view_downloads_sandboxed(view);
+		if (sandboxed) {
+			view_console(view, 1, view_download_refused, sizeof(view_download_refused) - 1);
+			*reason = "The page's sandbox does not allow downloads.";
+			return ECANCELED;
+		}
+		*reason = "";
+		*download = 1;
+		return ECANCELED;
 	}
 
 	/* A download, which is not made.  Only the origin of its URL is told, not its path or query, which may be private. */
@@ -14945,6 +16514,62 @@ view_keeps_page(
 	if (attachment)
 		*reason = "Downloads are not supported yet.";
 	return ENOTSUP;
+}
+
+/*
+ * Tells whether the sandbox of the document shown (or the one a window opened for a page's request is born in) keeps
+ * the view from saving a file.
+ */
+static int
+view_downloads_sandboxed(
+	const struct browser_view *view)
+{
+	unsigned flags;
+
+	/* The flags of both. */
+	flags = view->open_sandbox;
+	if (view->page != NULL && view->page->window != NULL)
+		flags |= view->page->window->sandbox;
+	return (flags & BIND_SANDBOX_DOWNLOADS) != 0U;
+}
+
+/* Gives a file to save to the instance's downloads, which take its bytes over. */
+static void
+view_download(
+	struct browser_view *view,
+	const struct net_response *response,
+	const char *url,
+	struct wb_buffer *body)
+{
+	struct wb_download_source source;
+	struct wb_buffer line;
+	int error;
+	int failure;
+
+	/* What the name is made from. */
+	memset(&source, 0, sizeof(source));
+	source.headers = (const char *)response->headers.data;
+	source.headers_length = response->headers.length;
+	source.url = url;
+	source.type = wb_buffer_string(&response->content_type);
+	source.type_length = response->content_type.length;
+
+	/* A response that did not come whole is not saved. */
+	failure = 0;
+	if (response->cut)
+		failure = ECONNABORTED;
+
+	/* Hands the bytes over. */
+	error = wb_downloads_add(view->instance->downloads, &source, body, failure);
+	if (error == 0)
+		return;
+
+	/* A download that could not even be listed is told on the console. */
+	wb_buffer_init(&line);
+	error = wb_buffer_printf(&line, "The file could not be saved: %s", wb_os_error_text(error));
+	if (error == 0)
+		view_console(view, 1, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
 }
 
 /* Tells whether a link's href is a javascript: URL. */
@@ -14974,6 +16599,7 @@ view_key_default(
 	struct browser_view *view,
 	const char *key,
 	const char *text,
+	int repeat,
 	uint32_t modifiers)
 {
 	int named;
@@ -15063,8 +16689,17 @@ view_key_default(
 		}
 	}
 
-	/* The history, reloading and stopping, with or without a page. */
-	action = view_history_of_key(key, modifiers);
+	/* A PDF's viewer at the focus takes its own zoom keys before the page is made larger or smaller. */
+	action = view_key_action(key, repeat, modifiers);
+	if (view->page != NULL && (action == VIEW_ZOOM_IN || action == VIEW_ZOOM_OUT || action == VIEW_ZOOM_NONE)) {
+		handled = page_pdf_key(view->page, key, view_bind_modifiers(modifiers));
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
+	/* The history, reloading and stopping, and the page's zoom, with or without a page. */
 	if (action != VIEW_HISTORY_NONE) {
 		view_history_do(view, action);
 		return 0;
@@ -15154,12 +16789,55 @@ view_key_default(
 	return 0;
 }
 
-/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading and stopping (VIEW_HISTORY_NONE for every other). */
+/*
+ * Finds the view's own action of a key pressed or repeating (VIEW_HISTORY_NONE
+ * for none).  The program's history and bookmarks are asked for once for one
+ * press: a held key would show and hide the bar over and over.
+ */
+static int
+view_key_action(
+	const char *key,
+	int repeat,
+	uint32_t modifiers)
+{
+	int action;
+
+	/* The action the key asks for. */
+	action = view_history_of_key(key, modifiers);
+
+	/* A repeat of the library's keys asks for nothing more. */
+	if (repeat && action >= VIEW_LIBRARY_HISTORY && action <= VIEW_LIBRARY_BAR)
+		return VIEW_HISTORY_NONE;
+
+	/* Reports what is to be done. */
+	return action;
+}
+
+/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading, stopping, the zoom and the search (VIEW_HISTORY_NONE for every other). */
 int
 view_history_of_key(
 	const char *key,
 	uint32_t modifiers)
 {
+	int zoom;
+	int library;
+	int find;
+
+	/* Control with the plus, the minus or the zero asks for the page larger, smaller or at its own size. */
+	zoom = view_zoom_of_key(key, modifiers);
+	if (zoom != VIEW_HISTORY_NONE)
+		return zoom;
+
+	/* Control with H, D, and with Shift O or B, asks for the program's history and bookmarks. */
+	library = view_library_of_key(key, modifiers);
+	if (library != VIEW_HISTORY_NONE)
+		return library;
+
+	/* Control with F and G, and F3, ask for the search in the page. */
+	find = view_find_of_key(key, modifiers);
+	if (find != VIEW_HISTORY_NONE)
+		return find;
+
 	/* The keys of the history alone, the arrows with Alt and R with Control. */
 	switch (view_key_named(key)) {
 	case VIEW_KEY_BACK:
@@ -15202,6 +16880,227 @@ view_history_do(
 		(void)browser_view_go(view, 0);
 	else if (action == VIEW_HISTORY_STOP)
 		view_stop_load(view, 1);
+	else if (action == VIEW_ZOOM_IN)
+		view_zoom_tell(view, 1);
+	else if (action == VIEW_ZOOM_OUT)
+		view_zoom_tell(view, -1);
+	else if (action == VIEW_ZOOM_NONE)
+		view_zoom_tell(view, 0);
+	else if (action == VIEW_LIBRARY_HISTORY)
+		view_library_tell(view, BROWSER_LIBRARY_HISTORY);
+	else if (action == VIEW_LIBRARY_ADD)
+		view_library_tell(view, BROWSER_LIBRARY_ADD);
+	else if (action == VIEW_LIBRARY_BOOKMARKS)
+		view_library_tell(view, BROWSER_LIBRARY_BOOKMARKS);
+	else if (action == VIEW_LIBRARY_BAR)
+		view_library_tell(view, BROWSER_LIBRARY_BAR);
+	else if (action == VIEW_FIND_OPEN)
+		view_find_ask(view, 0);
+	else if (action == VIEW_FIND_NEXT)
+		view_find_ask(view, 1);
+	else if (action == VIEW_FIND_PREVIOUS)
+		view_find_ask(view, -1);
+}
+
+/* The zoom a key asks for with Control alone of Control, Alt and Meta (VIEW_HISTORY_NONE for no zoom key). */
+static int
+view_zoom_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	int differs;
+
+	/* Only with Control, and neither Alt nor Meta. */
+	if ((modifiers & (BROWSER_MOD_CTRL | BROWSER_MOD_ALT | BROWSER_MOD_META)) != BROWSER_MOD_CTRL)
+		return VIEW_HISTORY_NONE;
+
+	/* The plus, or the equals sign it shares a key with on many keyboards. */
+	differs = strcmp(key, "+");
+	if (differs != 0)
+		differs = strcmp(key, "=");
+	if (differs == 0)
+		return VIEW_ZOOM_IN;
+
+	/* The minus. */
+	differs = strcmp(key, "-");
+	if (differs == 0)
+		return VIEW_ZOOM_OUT;
+
+	/* The zero puts the page at its own size. */
+	differs = strcmp(key, "0");
+	if (differs == 0)
+		return VIEW_ZOOM_NONE;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for the page larger (step 1), smaller (-1) or at its own size (0); a program that does not zoom hears nothing. */
+static void
+view_zoom_tell(
+	struct browser_view *view,
+	int step)
+{
+	/* The program lays the view out at its new scale, which it may do from inside the call. */
+	if (view->callbacks.zoom != NULL)
+		view->callbacks.zoom(view->callbacks.context, view, step);
+}
+
+/* The history or bookmarks a key asks for, with Control alone or with Shift (VIEW_HISTORY_NONE for every other key). */
+static int
+view_library_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	uint32_t held;
+	int same;
+
+	/* Only Control, alone or with Shift, and neither Alt nor Meta. */
+	held = modifiers & (BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT | BROWSER_MOD_ALT | BROWSER_MOD_META);
+
+	/* Control alone: H shows the history, D bookmarks the page. */
+	if (held == BROWSER_MOD_CTRL) {
+		same = strcmp(key, "h");
+		if (same != 0)
+			same = strcmp(key, "H");
+		if (same == 0)
+			return VIEW_LIBRARY_HISTORY;
+		same = strcmp(key, "d");
+		if (same != 0)
+			same = strcmp(key, "D");
+		if (same == 0)
+			return VIEW_LIBRARY_ADD;
+		return VIEW_HISTORY_NONE;
+	}
+
+	/* Control with Shift: O shows the bookmarks, B their bar; with Shift the key's name is a capital. */
+	if (held != (BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT))
+		return VIEW_HISTORY_NONE;
+	same = strcmp(key, "O");
+	if (same != 0)
+		same = strcmp(key, "o");
+	if (same == 0)
+		return VIEW_LIBRARY_BOOKMARKS;
+	same = strcmp(key, "B");
+	if (same != 0)
+		same = strcmp(key, "b");
+	if (same == 0)
+		return VIEW_LIBRARY_BAR;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for its history or bookmarks; a program that keeps neither hears nothing. */
+static void
+view_library_tell(
+	struct browser_view *view,
+	int what)
+{
+	if (view->callbacks.library_ask != NULL)
+		view->callbacks.library_ask(view->callbacks.context, view, what);
+}
+
+/*
+ * The search a key asks for with neither Alt nor Meta: Control+F opens it,
+ * Control+G and F3 go to the next place, those with Shift to the one before
+ * (VIEW_HISTORY_NONE for no such key).
+ */
+static int
+view_find_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	int ctrl;
+	int shift;
+	int step;
+	int differs;
+
+	/* Alt and Meta make other keys of these. */
+	if ((modifiers & (BROWSER_MOD_ALT | BROWSER_MOD_META)) != 0U)
+		return VIEW_HISTORY_NONE;
+	ctrl = 0;
+	if ((modifiers & BROWSER_MOD_CTRL) != 0U)
+		ctrl = 1;
+	shift = 0;
+	if ((modifiers & BROWSER_MOD_SHIFT) != 0U)
+		shift = 1;
+
+	/* F3 alone, or Control with G, goes to another place. */
+	step = 0;
+	if (ctrl) {
+		differs = strcmp(key, "g");
+		if (differs != 0)
+			differs = strcmp(key, "G");
+		if (differs == 0)
+			step = 1;
+	} else {
+		differs = strcmp(key, "F3");
+		if (differs == 0)
+			step = 1;
+	}
+	if (step) {
+		if (shift)
+			return VIEW_FIND_PREVIOUS;
+		return VIEW_FIND_NEXT;
+	}
+
+	/* Control with F, without Shift. */
+	if (!ctrl || shift)
+		return VIEW_HISTORY_NONE;
+	differs = strcmp(key, "f");
+	if (differs != 0)
+		differs = strcmp(key, "F");
+	if (differs == 0)
+		return VIEW_FIND_OPEN;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for the search field (step 0), or the next place (1) or the one before (-1); a program that does not search hears nothing. */
+static void
+view_find_ask(
+	struct browser_view *view,
+	int step)
+{
+	/* The program searches with browser_view_find and browser_view_find_next, which it may call from inside. */
+	if (view->callbacks.find_ask != NULL)
+		view->callbacks.find_ask(view->callbacks.context, view, step);
+}
+
+/*
+ * Gathers a turn of the wheel with Control held and asks a zoom step for each
+ * notch's distance: a wheel or a pad that turns by small parts of a notch
+ * asks one step a notch, and a turn the other way starts again.
+ */
+static void
+view_zoom_wheel(
+	struct browser_view *view,
+	float delta_y)
+{
+	int steps;
+
+	/* A turn the other way drops what was gathered. */
+	if ((view->zoom_rest > 0.0 && delta_y < 0.0f) || (view->zoom_rest < 0.0 && delta_y > 0.0f))
+		view->zoom_rest = 0.0;
+
+	/* The distance so far: down is smaller, up larger. */
+	view->zoom_rest += (double)delta_y;
+	for (steps = 0; steps < VIEW_ZOOM_TURN_MOST; steps++) {
+		if (view->zoom_rest >= VIEW_ZOOM_NOTCH) {
+			view->zoom_rest -= VIEW_ZOOM_NOTCH;
+			view_zoom_tell(view, -1);
+		} else if (view->zoom_rest <= -VIEW_ZOOM_NOTCH) {
+			view->zoom_rest += VIEW_ZOOM_NOTCH;
+			view_zoom_tell(view, 1);
+		} else {
+			return;
+		}
+	}
+
+	/* A turn past the most steps leaves nothing over. */
+	view->zoom_rest = 0.0;
 }
 
 /* Tells the program that Tab (backward 1: Shift+Tab) went past an end of the view's page (its focus_left callback). */

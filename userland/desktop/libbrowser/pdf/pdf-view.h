@@ -106,6 +106,40 @@ int pdf_view_timeout(const struct page_pdf *first);
 int pdf_view_key(struct page_pdf *pdf, const char *key, unsigned modifiers);
 
 /*
+ * Carries out a click or a tap at a place of the viewer's viewport, in device
+ * pixels, on the box of the pages: a link into the document moves to its
+ * place, and one to an http or https URL puts it in url for the caller to
+ * open.  Returns 1 when a link was there, 0 when none was.
+ */
+int pdf_view_click(struct page_pdf *pdf, double x, double y, struct wb_buffer *url);
+
+/*
+ * Takes a press on the box of the pages, at a place of the viewer's viewport
+ * in device pixels: the selection begins there (by words on the second press
+ * in a row, by lines on the third), or with extend its end moves there from
+ * where it began.
+ */
+void pdf_view_select_press(struct page_pdf *pdf, double x, double y, int clicks, int extend);
+
+/* Moves the selection's end to a place of the viewer's viewport, in device pixels, as a drag after a press goes. */
+void pdf_view_select_drag(struct page_pdf *pdf, double x, double y);
+
+/* Selects the whole document, as far as its pages are shown. */
+void pdf_view_select_all(struct page_pdf *pdf);
+
+/* Says whether text of the viewer is selected: 1 or 0. */
+int pdf_view_selected(const struct page_pdf *pdf);
+
+/* Begins a copy of the selection: its pages not read yet are asked for, and pdf_view_copy_take gives the text once all are. */
+void pdf_view_copy(struct page_pdf *pdf);
+
+/*
+ * Gives the text of a copy whose pages are all read, once: 1 with it in text,
+ * or 0.  A copy too long is given up with a note in its viewer.
+ */
+int pdf_view_copy_take(struct page_pdf *first, struct wb_buffer *text);
+
+/*
  * Whether a viewer's window has a size or scale other than the one its pages
  * were arranged for (a frame's box after its parent's layout): 1 or 0.  The
  * next pdf_view_process arranges them anew.

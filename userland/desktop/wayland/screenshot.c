@@ -43,6 +43,8 @@
 #include "lane.h"
 #include "notify.h"
 
+#include "userland/desktop/paths.h"
+
 #include <keiland/keiland.h>
 
 #include <errno.h>
@@ -69,6 +71,10 @@
  * at the same second.
  */
 #define SCREENSHOT_NAMES_MAX	999U
+
+/* What a click on the notification of a saved picture starts, with the picture's path, and the most bytes of that command (a system action's). */
+#define SCREENSHOT_VIEWER	KEILAND_BINDIR "/imageview"
+#define SCREENSHOT_COMMAND	256U
 
 struct screenshot_state {
 	int stage;
@@ -558,17 +564,28 @@ screenshot_log(
 	fflush(stdout);
 }
 
-/* Posts the notification of a saved screenshot, with the file it was saved as. */
+/* Posts the notification of a saved screenshot, with the file it was saved as; a click on it opens the picture. */
 static void
 screenshot_tell_saved(
 	struct kwl_server *server,
 	const struct screenshot_job *job)
 {
 	char shown[sizeof(job->path)];
+	char command[SCREENSHOT_COMMAND];
+	const char *opens;
+	const char *quote;
+	int length;
 
 	/* The file as a person writes it, from the home directory. */
 	screenshot_home_path(job->path, shown, sizeof(shown));
-	(void)kwl_notify_post_system(server, kl_tr("Screenshot saved"), shown, 0U);
+
+	/* What a click starts; a path the shell's quotes cannot hold, or too long a one, has no click. */
+	opens = command;
+	quote = strchr(job->path, '\'');
+	length = snprintf(command, sizeof(command), "%s '%s'", SCREENSHOT_VIEWER, job->path);
+	if (quote != NULL || length < 0 || (size_t)length >= sizeof(command))
+		opens = NULL;
+	(void)kwl_notify_system_post(server, kl_tr("Screenshot saved"), shown, 0U, opens);
 }
 
 /* Posts the notification of a screenshot that was not saved, with the reason. */

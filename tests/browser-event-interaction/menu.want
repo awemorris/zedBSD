@@ -1,0 +1,10 @@
+TT begin
+TT E pointerover id=0 c=1 t=d
+TT E mouseover id=0 c=1 t=d
+TT E pointerdown id=1 c=1 t=d
+TT F pointerdown id=1 c=1 t=d
+TT E mousedown id=0 c=1 t=d
+TT E contextmenu id=0 c=1 t=d
+TT E keydown id=2 c=1 t=body
+TT E keyup id=2 c=1 t=body
+TT interactions 2 first pointerdown

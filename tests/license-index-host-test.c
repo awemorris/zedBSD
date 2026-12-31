@@ -123,6 +123,8 @@ main(
 		printf("unit: %d failed\n", test_failures);
 		if (test_failures != 0)
 			return 1;
+
+		/* Succeeded: every check holds. */
 		return 0;
 	}
 
@@ -141,6 +143,71 @@ main(
 
 	/* Succeeded: every example agrees. */
 	return 0;
+}
+
+/* Stands for malloc (ld --wrap). */
+void *
+__wrap_malloc(
+	size_t size)
+{
+	int fails;
+	void *memory;
+
+	/* Gives NULL when this allocation is to fail. */
+	fails = test_fail_allocation();
+	if (fails)
+		return NULL;
+
+
+	/* Else the C library allocates. */
+	memory = __real_malloc(size);
+
+	/* Reports what the C library gave. */
+	return memory;
+}
+
+/* Stands for calloc (ld --wrap). */
+void *
+__wrap_calloc(
+	size_t count,
+	size_t size)
+{
+	int fails;
+	void *memory;
+
+	/* Gives NULL when this allocation is to fail. */
+	fails = test_fail_allocation();
+	if (fails)
+		return NULL;
+
+
+	/* Else the C library allocates and clears. */
+	memory = __real_calloc(count, size);
+
+	/* Reports what the C library gave. */
+	return memory;
+}
+
+/* Stands for realloc (ld --wrap). */
+void *
+__wrap_realloc(
+	void *old,
+	size_t size)
+{
+	int fails;
+	void *memory;
+
+	/* Gives NULL, keeping the old memory, when this allocation is to fail. */
+	fails = test_fail_allocation();
+	if (fails)
+		return NULL;
+
+
+	/* Else the C library grows the memory. */
+	memory = __real_realloc(old, size);
+
+	/* Reports what the C library gave. */
+	return memory;
 }
 
 /* Records one check of the unit part. */
@@ -178,6 +245,8 @@ test_show(
 		fprintf(stderr, "license-index-host-test: the shown text is too long\n");
 		exit(2);
 	}
+
+	/* Counts the line added. */
 	test_shown_length += (size_t)written;
 }
 
@@ -202,6 +271,8 @@ test_show_entry(
 		return;
 	}
 
+
+	/* Anything else that cannot be read is named as it is. */
 	test_show("unreadable", entry->name);
 }
 
@@ -231,6 +302,8 @@ test_show_table(
 		test_show("item", heading);
 		for (j = 0; j < item->file_count; j++)
 			test_show_entry("file", &item->files[j]);
+
+		/* Shows the files beside the texts. */
 		for (j = 0; j < item->extra_count; j++)
 			test_show_entry("extra", &item->extras[j]);
 	}
@@ -263,8 +336,12 @@ test_kind(
 	/* A link, a directory and a special file are what they are. */
 	if (S_ISLNK(status.st_mode))
 		return SE_LICENSE_LINK;
+
+	/* A directory is told apart from a file. */
 	if (S_ISDIR(status.st_mode))
 		return SE_LICENSE_DIRECTORY;
+
+	/* A fifo, a socket or a device is special. */
 	if (!S_ISREG(status.st_mode))
 		return SE_LICENSE_SPECIAL;
 
@@ -272,6 +349,8 @@ test_kind(
 	fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return SE_LICENSE_UNREADABLE;
+
+	/* Closes the file opened only to try it. */
 	close(fd);
 
 	/* Succeeded: a file that can be opened. */
@@ -305,6 +384,8 @@ test_read_file(
 		fclose(file);
 		return NULL;
 	}
+
+	/* Reads the bytes and closes the file. */
 	got = fread(whole, 1, most, file);
 	fclose(file);
 
@@ -314,6 +395,8 @@ test_read_file(
 		free(whole);
 		return NULL;
 	}
+
+	/* Copies the bytes and drops the larger buffer. */
 	memcpy(exact, whole, got);
 	free(whole);
 
@@ -362,18 +445,26 @@ test_case(
 		found = readdir(listing);
 		if (found == NULL)
 			break;
+
+		/* Passes over the directory itself. */
 		compared = strcmp(found->d_name, ".");
 		if (compared == 0)
 			continue;
+
+		/* Passes over the directory above. */
 		compared = strcmp(found->d_name, "..");
 		if (compared == 0)
 			continue;
+
+		/* Refuses an example of too many names. */
 		if (count == TEST_ENTRY_MAX) {
 			printf("FAIL %s: too many names\n", directory);
 			closedir(listing);
 			free(index);
 			return 0;
 		}
+
+		/* Keeps the name and what it is. */
 		snprintf(names[count], sizeof(names[count]), "%s", found->d_name);
 		snprintf(path, sizeof(path), "%s/D/%s", directory, found->d_name);
 		entries[count].name = names[count];
@@ -383,8 +474,12 @@ test_case(
 		compared = strcmp(found->d_name, SE_LICENSE_INDEX_NAME);
 		if (compared == 0 && entries[count].kind == SE_LICENSE_FILE)
 			index = test_read_file(path, SE_LICENSE_INDEX_MAX + 1, &index_length);
+
+		/* Counts the name. */
 		count++;
 	}
+
+	/* Closes the directory. */
 	closedir(listing);
 
 	/* Reads the expectation. */
@@ -404,6 +499,8 @@ test_case(
 		free(expect);
 		return 0;
 	}
+
+	/* Steps past the newline of the verdict. */
 	body++;
 	verdict_length = (size_t)(body - expect);
 
@@ -417,6 +514,8 @@ test_case(
 				agrees = 1;
 		}
 	}
+
+	/* Refuses an expect whose first line is no verdict. */
 	if (!agrees) {
 		printf("FAIL %s: the first line of expect is not a verdict\n", directory);
 		free(index);
@@ -444,8 +543,12 @@ test_case(
 		if (compared == 0)
 			agrees = 1;
 	}
+
+	/* Says how the two differ. */
 	if (!agrees)
 		printf("FAIL %s: expected\n%.*sshown\n%s", directory, (int)(expect_length - verdict_length), body, test_shown);
+
+	/* Frees the expectation. */
 	free(expect);
 
 	/* Reports whether the example agrees. */
@@ -469,6 +572,8 @@ test_read_text(
 	exact = malloc(length == 0 ? 1 : length);
 	if (exact == NULL)
 		return ENOMEM;
+
+	/* Copies the text. */
 	memcpy(exact, text, length);
 
 	/* Reads it and drops the copy. */
@@ -566,6 +671,8 @@ test_unit_index(void)
 	test_check(table.other_count == 2, "index: not read, two names");
 	if (table.other_count == 2)
 		test_check(table.others[0].kind == SE_LICENSE_UNREADABLE, "index: not read is unreadable");
+
+	/* Frees the table. */
 	se_license_table_free(&table);
 
 	/* Bytes given for a link or a special file are not used. */
@@ -684,6 +791,8 @@ test_unit_same(void)
 		se_license_table_free(&table);
 		return;
 	}
+
+	/* Takes the first item to compare the others with. */
 	item = &table.items[0];
 
 	/* A copy under another name is the same; the other texts are not. */
@@ -750,6 +859,8 @@ test_names_once(
 				if (compared == 0 && item->files[j].kind == entries[k].kind)
 					in_item++;
 			}
+
+			/* Counts the extra files of the name in the item. */
 			for (j = 0; j < item->extra_count; j++) {
 				compared = strcmp(item->extras[j].name, entries[k].name);
 				if (compared == 0 && item->extras[j].kind == entries[k].kind)
@@ -759,10 +870,16 @@ test_names_once(
 			/* One item names a file once. */
 			if (in_item > 1)
 				return 0;
+
+			/* Adds what this item names to the count. */
 			named += in_item;
 		}
+
+		/* Adds the count of the name to the total. */
 		named_total += named;
 
+
+		/* Counts the other names that are this name. */
 		others = 0;
 		for (i = 0; i < table->other_count; i++) {
 			compared = strcmp(table->others[i].name, entries[k].name);
@@ -775,6 +892,8 @@ test_names_once(
 		is_index = 0;
 		if (compared == 0)
 			is_index = 1;
+
+		/* Judges the counts by what the name is. */
 		if (table->indexed && is_index) {
 			if (named != 0 || others != 0)
 				return 0;
@@ -790,6 +909,8 @@ test_names_once(
 	listed_total = 0;
 	for (i = 0; i < table->item_count; i++)
 		listed_total += table->items[i].file_count + table->items[i].extra_count;
+
+	/* The items name no more than was found. */
 	if (listed_total != named_total)
 		return 0;
 
@@ -863,9 +984,13 @@ test_unit_random(void)
 			} else {
 				piece = wrong[(state >> 8) % (sizeof(wrong) / sizeof(wrong[0]))];
 			}
+
+			/* Appends the piece while it fits. */
 			piece_length = strlen(piece);
 			if (length + piece_length > sizeof(text))
 				break;
+
+			/* Copies the piece after the others. */
 			memcpy(text + length, piece, piece_length);
 			length += piece_length;
 		}
@@ -876,6 +1001,8 @@ test_unit_random(void)
 			test_check(0, "random: memory");
 			return;
 		}
+
+		/* Copies the pieces into it. */
 		memcpy(exact, text, length);
 		error = se_license_table_read(&table, exact, length, entries, 6);
 		free(exact);
@@ -889,8 +1016,12 @@ test_unit_random(void)
 		/* Counts the rounds that reached the items and the drops. */
 		if (table.item_count != 0)
 			with_items++;
+
+		/* Counts a round with items. */
 		if (table.dropped_count != 0)
 			with_dropped++;
+
+		/* Counts a round with dropped items and frees the table. */
 		se_license_table_free(&table);
 	}
 
@@ -912,6 +1043,8 @@ test_unit_dropped(void)
 	/* One wrong item more than the limit, each of one line and an empty line. */
 	for (i = 0; i <= SE_LICENSE_ITEM_MAX; i++)
 		memcpy(text + i * 3, "x\n\n", 3);
+
+	/* Ends the text. */
 	text[(SE_LICENSE_ITEM_MAX + 1) * 3] = '\0';
 
 	/* Past the limit the index is not used, and nothing counts as dropped. */
@@ -1024,63 +1157,4 @@ test_fail_allocation(void)
 	/* Records that a failure was given out. */
 	test_allocation_failed = 1;
 	return 1;
-}
-
-/* Stands for malloc (ld --wrap). */
-void *
-__wrap_malloc(
-	size_t size)
-{
-	int fails;
-	void *memory;
-
-	/* Gives NULL when this allocation is to fail. */
-	fails = test_fail_allocation();
-	if (fails)
-		return NULL;
-
-	memory = __real_malloc(size);
-
-	/* Reports what the C library gave. */
-	return memory;
-}
-
-/* Stands for calloc (ld --wrap). */
-void *
-__wrap_calloc(
-	size_t count,
-	size_t size)
-{
-	int fails;
-	void *memory;
-
-	/* Gives NULL when this allocation is to fail. */
-	fails = test_fail_allocation();
-	if (fails)
-		return NULL;
-
-	memory = __real_calloc(count, size);
-
-	/* Reports what the C library gave. */
-	return memory;
-}
-
-/* Stands for realloc (ld --wrap). */
-void *
-__wrap_realloc(
-	void *old,
-	size_t size)
-{
-	int fails;
-	void *memory;
-
-	/* Gives NULL, keeping the old memory, when this allocation is to fail. */
-	fails = test_fail_allocation();
-	if (fails)
-		return NULL;
-
-	memory = __real_realloc(old, size);
-
-	/* Reports what the C library gave. */
-	return memory;
 }

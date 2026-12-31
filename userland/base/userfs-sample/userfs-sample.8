@@ -63,6 +63,17 @@ Whether the machine stopped is told by a random value in the boot file, which
 is kept on a file system that is emptied at boot; when the file is missing or
 cannot be written, the machine is taken to have stopped.
 .PP
+The number of each file and directory shown is kept in the file
+.B numbers
+of
+.IR cache .
+A daemon of the same boot that takes a mount over gives the same numbers to
+the same paths, so that a program whose current directory is inside the mount
+goes on using it.
+When the file is of another boot, is damaged or cannot be written, such a
+program has to change into the directory again.
+A read-only mount keeps no numbers.
+.PP
 .I cache
 must be a directory of this daemon alone, not shared with another one and not
 inside the mount:

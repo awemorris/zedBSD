@@ -436,7 +436,7 @@ drv_i915_survey_log(
 	unsigned index;
 
 	/* Says which pipe was surveyed and what it shows. */
-	kern_logf("i915: survey %u pipe %c (%s, %s), live surface %s, underruns %u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: survey %u pipe %c (%s, %s), live surface %s, underruns %u\n",
 	    round,
 	    (int)('A' + reading->pipe),
 	    reading->pipe_found ? "shows a resident buffer" : "no pipe shows a resident buffer",
@@ -447,9 +447,9 @@ drv_i915_survey_log(
 	/* Writes every register, one to a line. */
 	for (index = 0U; index < I915_SURVEY_REGISTERS; index++) {
 		if (reading->read[index]) {
-			kern_logf("i915: survey %u %s=0x%08x\n", round, i915_survey_registers[index].name, reading->value[index]);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: survey %u %s=0x%08x\n", round, i915_survey_registers[index].name, reading->value[index]);
 		} else {
-			kern_logf("i915: survey %u %s=unread\n", round, i915_survey_registers[index].name);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: survey %u %s=unread\n", round, i915_survey_registers[index].name);
 		}
 	}
 }
@@ -480,18 +480,32 @@ drv_i915_survey_log_verdict(
 	if (!verdict->no_underruns)
 		lit = 0;
 
-	/* Writes the judgement and each piece of evidence. */
-	kern_logf("i915: survey: %s: panel %s, backlight %s, transcoder %s, frames +%u, live surface %s, crc %s 0x%08x 0x%08x, underruns %s\n",
-	    lit ? "lit" : "NOT lit",
-	    verdict->panel_on ? "on" : "off",
-	    verdict->backlight_on ? "on" : "off",
-	    verdict->transcoder_on ? "on" : "off",
-	    verdict->frames,
-	    verdict->live_is_resident ? "resident" : "other",
-	    verdict->crc_read ? "read" : "unread",
-	    verdict->crc[0],
-	    verdict->crc[1],
-	    verdict->no_underruns ? "none" : "some");
+	/* Writes the judgement and each piece of evidence: a picture that is not lit is for everyone. */
+	if (!lit) {
+		kern_logf("i915: survey: %s: panel %s, backlight %s, transcoder %s, frames +%u, live surface %s, crc %s 0x%08x 0x%08x, underruns %s\n",
+		    lit ? "lit" : "NOT lit",
+		    verdict->panel_on ? "on" : "off",
+		    verdict->backlight_on ? "on" : "off",
+		    verdict->transcoder_on ? "on" : "off",
+		    verdict->frames,
+		    verdict->live_is_resident ? "resident" : "other",
+		    verdict->crc_read ? "read" : "unread",
+		    verdict->crc[0],
+		    verdict->crc[1],
+		    verdict->no_underruns ? "none" : "some");
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: survey: %s: panel %s, backlight %s, transcoder %s, frames +%u, live surface %s, crc %s 0x%08x 0x%08x, underruns %s\n",
+		    lit ? "lit" : "NOT lit",
+		    verdict->panel_on ? "on" : "off",
+		    verdict->backlight_on ? "on" : "off",
+		    verdict->transcoder_on ? "on" : "off",
+		    verdict->frames,
+		    verdict->live_is_resident ? "resident" : "other",
+		    verdict->crc_read ? "read" : "unread",
+		    verdict->crc[0],
+		    verdict->crc[1],
+		    verdict->no_underruns ? "none" : "some");
+	}
 }
 
 /*
@@ -628,7 +642,7 @@ drv_i915_survey_window_close(
 	}
 
 	/* Says why there is no second survey. */
-	kern_logf("i915: survey 2 skipped: the display window closed before a flip a second after the first picture\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: survey 2 skipped: the display window closed before a flip a second after the first picture\n");
 	i915_survey.phase = I915_SURVEY_DONE;
 }
 

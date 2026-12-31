@@ -74,6 +74,7 @@ static void tc_port_unlock(void *ctx, unsigned tc);
 static int tc_port_now_us(void *ctx, uint64_t *now);
 static int tc_port_sleep_us(void *ctx, unsigned us);
 static void tc_port_log(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+static void tc_port_warn(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
 static void tc_port_declare(struct i915_display *display, struct i915_tc_port_world *world);
 static struct i915_xd_tc_ports *tc_port_lcd_ports(struct i915_lcd_kernel *kernel, int tc_port, const char *what);
 static struct i915_xd_dkl *tc_port_lcd_dkl(struct i915_lcd_kernel *kernel, int tc_port);
@@ -105,7 +106,7 @@ drv_i915_tc_port_start(
 	if (display->xd.chosen)
 		platform = display->xd.choice.platform;
 	if (platform == NULL || platform->tc_flow == I915_XD_TC_FLOW_NONE) {
-		kern_logf("i915: TC: the platform has no Type-C ports the display drives\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: TC: the platform has no Type-C ports the display drives\n");
 		return;
 	}
 
@@ -138,6 +139,7 @@ drv_i915_tc_port_start(
 	env.now_us = tc_port_now_us;
 	env.sleep_us = tc_port_sleep_us;
 	env.log = tc_port_log;
+	env.warn = tc_port_warn;
 	drv_i915_xd_tc_ports_init(&world->ports, &display->xd.io, platform, &power, &env);
 
 	/* The ports are bound from here on. */
@@ -668,9 +670,28 @@ tc_port_sleep_us(
 	return 0;
 }
 
-/* Writes a line of the ports' log to the kernel log. */
+/* Writes a line of the ports' log to the kernel log as a diagnostic. */
 static void
 tc_port_log(
+	void *ctx,
+	const char *format,
+	...)
+{
+	char line[I915_TC_PORT_LOG_LINE];
+	va_list arguments;
+
+	UNUSED_PARAMETER(ctx);
+
+	/* Formats the line and writes it. */
+	va_start(arguments, format);
+	(void)kern_vsnprintf(line, sizeof(line), format, arguments);
+	va_end(arguments);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "%s", line);
+}
+
+/* Writes a failure or a fault of the ports' log to the kernel log, for the console too. */
+static void
+tc_port_warn(
 	void *ctx,
 	const char *format,
 	...)
@@ -730,7 +751,7 @@ tc_port_declare(
 
 		/* Logs the port as declared. */
 		tc = drv_i915_xd_tc_ports_index(&world->ports, port->ddi);
-		kern_logf("i915: TC%d: declared (DDI %c, legacy %d, AUX channel %u)\n", tc + 1, (char)('A' + port->ddi), legacy, (unsigned)port->aux);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: TC%d: declared (DDI %c, legacy %d, AUX channel %u)\n", tc + 1, (char)('A' + port->ddi), legacy, (unsigned)port->aux);
 	}
 }
 

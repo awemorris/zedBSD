@@ -161,13 +161,14 @@ drv_xe_gfx_compute_prepare(
 	}
 
 	/* Says what the compiler made of the pipeline. */
-	kern_logf("xe: vk: compute pipeline compiled: %u bytes, group %u x %u x %u in %u threads, %u push registers\n",
-		  pipeline->cs_binary->code_bytes,
-		  pipeline->cs_binary->local_size[0],
-		  pipeline->cs_binary->local_size[1],
-		  pipeline->cs_binary->local_size[2],
-		  pipeline->cs_binary->group_threads,
-		  pipeline->cs_binary->cross_thread_regs);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: vk: compute pipeline compiled: %u bytes, group %u x %u x %u in %u threads, %u push registers\n",
+			pipeline->cs_binary->code_bytes,
+			pipeline->cs_binary->local_size[0],
+			pipeline->cs_binary->local_size[1],
+			pipeline->cs_binary->local_size[2],
+			pipeline->cs_binary->group_threads,
+			pipeline->cs_binary->cross_thread_regs);
 
 	/* Marks the pipeline dispatchable. */
 	pipeline->kernels_ready = 1;
@@ -289,30 +290,32 @@ xe_pipeline_prepare_view(
 	}
 
 	/* Says what the compiler made of the pipeline. */
-	kern_logf("xe: vk: pipeline compiled: vs %u bytes (%u attributes, %u push registers, %u varyings), "
-		  "fs %u bytes (%u inputs, %u push registers, %u sampled images)\n",
-		  pipeline->vs_binary->code_bytes,
-		  pipeline->vs_binary->input_count,
-		  pipeline->vs_binary->push_regs,
-		  pipeline->vs_binary->varying_count,
-		  pipeline->fs_binary->code_bytes,
-		  pipeline->fs_binary->input_count,
-		  pipeline->fs_binary->push_regs,
-		  pipeline->fs_binary->sampler_count);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: vk: pipeline compiled: vs %u bytes (%u attributes, %u push registers, %u varyings), "
+			"fs %u bytes (%u inputs, %u push registers, %u sampled images)\n",
+			pipeline->vs_binary->code_bytes,
+			pipeline->vs_binary->input_count,
+			pipeline->vs_binary->push_regs,
+			pipeline->vs_binary->varying_count,
+			pipeline->fs_binary->code_bytes,
+			pipeline->fs_binary->input_count,
+			pipeline->fs_binary->push_regs,
+			pipeline->fs_binary->sampler_count);
 
 	/* Says what it made of the geometry stage, when there is one. */
 	geometry = pipeline->gs_binary;
 	if (geometry != NULL) {
-		kern_logf("xe: vk: geometry stage compiled: gs %u bytes (%u inputs of %u vertices, %u push registers, "
-			  "%u varyings, topology %u, vertex %u x 32 bytes, URB entry %u x 64 bytes)\n",
-			  geometry->code_bytes,
-			  geometry->input_count,
-			  geometry->vertices_in,
-			  geometry->push_regs,
-			  geometry->varying_count,
-			  geometry->output_topology,
-			  geometry->output_vertex_hwords,
-			  geometry->urb_entry_size);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: vk: geometry stage compiled: gs %u bytes (%u inputs of %u vertices, %u push registers, "
+				"%u varyings, topology %u, vertex %u x 32 bytes, URB entry %u x 64 bytes)\n",
+				geometry->code_bytes,
+				geometry->input_count,
+				geometry->vertices_in,
+				geometry->push_regs,
+				geometry->varying_count,
+				geometry->output_topology,
+				geometry->output_vertex_hwords,
+				geometry->urb_entry_size);
 	}
 
 	/* Keeps whether the fragment kernel writes dual source, which the blend reads. */

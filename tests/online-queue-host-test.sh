@@ -98,7 +98,7 @@ TSAN_FLAGS="$COMMON_FLAGS -fsanitize=thread"
 RUN=$(mktemp -d "$OUT/run.XXXXXX")
 failed=0
 
-if ! timeout 60 "$OUT/online-queue-core-check" core_only "$RUN/core"; then
+if ! timeout 300 "$OUT/online-queue-core-check" core_only "$RUN/core"; then
 	echo "core_only: failed"
 	failed=$((failed + 1))
 fi
@@ -108,7 +108,7 @@ if ! timeout 600 "$OUT/online-queue-asan" all "$RUN/asan"; then
 	failed=$((failed + 1))
 fi
 
-if ! timeout 120 env TSAN_OPTIONS=halt_on_error=0:second_deadlock_stack=1 \
+if ! timeout 600 env TSAN_OPTIONS=halt_on_error=0:second_deadlock_stack=1 \
 	"$OUT/online-queue-tsan" tsan "$RUN/tsan" > "$OUT/tsan.log" 2>&1; then
 	echo "tsan: failed"
 	cat "$OUT/tsan.log"

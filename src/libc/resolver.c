@@ -730,6 +730,8 @@ resolver_follow_alias(
 
 	/* The alias's answer, the alias first in its chain, the shorter time to live. */
 	*result = target;
+	if (result->canonical[0] == '\0')
+		strncpy(result->canonical, alias, sizeof(result->canonical) - 1U);
 	if (result->cname_count < 8U) {
 		memmove(result->cname_chain + 1, result->cname_chain, result->cname_count * sizeof(result->cname_chain[0]));
 		strncpy(result->cname_chain[0], alias, 253U);

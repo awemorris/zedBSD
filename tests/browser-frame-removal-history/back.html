@@ -1,0 +1,17 @@
+<!DOCTYPE html><body><script>
+// Three pages that each move a frame twice and take it out: Back and Forward go from page to page.
+const p=+(location.search.slice(1)||1), say=v=>console.log("TT "+v), wait=m=>new Promise(r=>setTimeout(r,m));
+const other=location.origin.replace("127.0.0.1","localhost");
+const go=(f,u)=>new Promise(r=>{f.onload=r;f.contentWindow.location=u});
+const mk=(u,at)=>new Promise(r=>{const f=document.createElement("iframe");f.src=u;f.onload=()=>r(f);at.append(f)});
+onpageshow=async e=>{
+ say("page "+p+" "+(e.persisted?"kept":"read"));
+ if (e.persisted||p==4) return;
+ const n=history.length, stays=await mk("a.html",document.body);
+ if (p==1) { const f=await mk("a.html",document.body); await go(f,"b.html"); await go(f,"a.html?2"); f.remove(); }
+ if (p==2) { const f=await mk(other+"/a.html",document.body); await go(f,other+"/b.html"); await wait(100); f.remove(); }
+ if (p==3) { const d=document.createElement("div"); document.body.append(d); const f=await mk("a.html",d), g=await mk("a.html",f.contentDocument.body); await go(g,"b.html"); d.innerHTML=""; }
+ await wait(100); say("page "+p+" ready "+(history.length-n));
+};
+onkeydown=e=>{ if (e.key=="n") location="back.html?"+(p+1) };
+</script>

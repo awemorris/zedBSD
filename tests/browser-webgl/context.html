@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: getContext, the attributes and the answers of the context.  The
+  page finds how it is run: hidden (no WebGLRenderingContext), shown with a
+  GPU, or shown without one (getContext gives null).  Prints WEBGL PASS /
+  WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function throws(run, type) {
+  try {
+    run();
+  } catch (error) {
+    if (typeof type === 'string') return error.name === type ? true : String(error);
+    return error instanceof type ? true : String(error);
+  }
+  return 'no throw';
+}
+
+function canvas(width, height) {
+  var made = document.createElement('canvas');
+  if (width !== undefined) made.width = width;
+  if (height !== undefined) made.height = height;
+  return made;
+}
+
+function webglNames() {
+  return Object.getOwnPropertyNames(window).filter(function (name) { return name.indexOf('WebGL') === 0; });
+}
+
+function hidden() {
+  group = 'hidden';
+  var c = canvas();
+  var read = 0;
+  var options = { get alpha() { read++; return true; } };
+  check('webgl', function () { return c.getContext('webgl', options) === null; });
+  check('experimental', function () { return c.getContext('experimental-webgl', options) === null; });
+  check('webgl2', function () { return c.getContext('webgl2', options) === null; });
+  check('options unread', function () { return read === 0 || read; });
+  check('no names', function () { return webglNames().length === 0 || webglNames().join(); });
+  check('not in window', function () { return !('WebGLRenderingContext' in window); });
+  check('2d after', function () { return c.getContext('2d') !== null; });
+}
+
+function nogpu() {
+  group = 'nogpu';
+  var c = canvas();
+  check('webgl', function () { return c.getContext('webgl') === null; });
+  check('experimental', function () { return c.getContext('experimental-webgl') === null; });
+  check('2d after', function () { return c.getContext('2d') !== null; });
+}
+
+function constants() {
+  group = 'constants';
+  var values = { COLOR_BUFFER_BIT: 16384, DEPTH_BUFFER_BIT: 256, STENCIL_BUFFER_BIT: 1024, TRIANGLES: 4, ARRAY_BUFFER: 34962 };
+  Object.keys(values).forEach(function (name) {
+    [WebGLRenderingContext, WebGLRenderingContext.prototype].forEach(function (object, index) {
+      check(name + ' ' + index, function () {
+        var descriptor = Object.getOwnPropertyDescriptor(object, name);
+        return (descriptor && descriptor.value === values[name] && descriptor.writable === false) || JSON.stringify(descriptor);
+      });
+    });
+  });
+}
+
+function shown(gl, first) {
+  group = 's2';
+  check('same object', function () { return first.getContext('experimental-webgl') === gl; });
+  check('same object again', function () { return first.getContext('webgl') === gl; });
+  check('webgl2', function () { return canvas().getContext('webgl2') === null; });
+  check('instance', function () { return gl instanceof WebGLRenderingContext; });
+  check('string tag', function () { return Object.prototype.toString.call(gl) === '[object WebGLRenderingContext]' || Object.prototype.toString.call(gl); });
+
+  group = 's3';
+  check('2d after webgl', function () { return first.getContext('2d') === null; });
+  check('bitmap after webgl', function () { return first.getContext('bitmaprenderer') === null; });
+  check('webgl after 2d', function () { var c = canvas(); c.getContext('2d'); return c.getContext('webgl') === null; });
+  check('webgl after bitmap', function () { var c = canvas(); c.getContext('bitmaprenderer'); return c.getContext('webgl') === null; });
+  check('options unread again', function () {
+    var read = 0;
+    var same = first.getContext('webgl', { get alpha() { read++; return true; } });
+    return (same === gl && read === 0) || read;
+  });
+
+  group = 's4';
+  check('transfer webgl', function () { return throws(function () { first.transferControlToOffscreen(); }, 'InvalidStateError'); });
+  check('placeholder', function () {
+    var c = canvas();
+    c.transferControlToOffscreen();
+    return throws(function () { c.getContext('webgl'); }, 'InvalidStateError');
+  });
+
+  group = 's5';
+  var names = ['alpha', 'antialias', 'depth', 'desynchronized', 'failIfMajorPerformanceCaveat', 'powerPreference',
+    'premultipliedAlpha', 'preserveDrawingBuffer', 'stencil', 'xrCompatible'];
+  check('order', function () {
+    var read = [];
+    var options = {};
+    names.forEach(function (name) {
+      Object.defineProperty(options, name, { get: function () { read.push(name); return undefined; } });
+    });
+    canvas().getContext('webgl', options);
+    return read.join() === names.join() || read.join();
+  });
+  check('defaults', function () {
+    var a = canvas().getContext('webgl', 5).getContextAttributes();
+    var expected = { alpha: true, depth: true, desynchronized: false, failIfMajorPerformanceCaveat: false,
+      powerPreference: 'default', premultipliedAlpha: true, preserveDrawingBuffer: false, stencil: false,
+      xrCompatible: false };
+    var wrong = Object.keys(expected).filter(function (name) { return a[name] !== expected[name]; });
+    return (wrong.length === 0 && typeof a.antialias === 'boolean') || JSON.stringify(a);
+  });
+  check('asked', function () {
+    var a = canvas().getContext('webgl', { alpha: false, depth: false, stencil: true, antialias: false,
+      premultipliedAlpha: false, preserveDrawingBuffer: true, desynchronized: true, powerPreference: 'low-power',
+      failIfMajorPerformanceCaveat: true, xrCompatible: true }).getContextAttributes();
+    return (a.alpha === false && a.depth === false && a.stencil === true && a.antialias === false &&
+      a.premultipliedAlpha === false && a.preserveDrawingBuffer === true && a.desynchronized === true &&
+      a.powerPreference === 'low-power' && a.failIfMajorPerformanceCaveat === true && a.xrCompatible === true) ||
+      JSON.stringify(a);
+  });
+  check('power word', function () { return throws(function () { canvas().getContext('webgl', { powerPreference: 'none' }); }, TypeError); });
+  check('getter throws', function () {
+    var c = canvas();
+    var thrown = throws(function () { c.getContext('webgl', { get depth() { throw new RangeError('no'); } }); }, RangeError);
+    return thrown === true ? c.getContext('2d') !== null : thrown;
+  });
+
+  group = 's6';
+  check('2d made while reading', function () {
+    var c = canvas();
+    return c.getContext('webgl', { get alpha() { c.getContext('2d'); return true; } }) === null;
+  });
+  check('webgl made while reading', function () {
+    var c = canvas();
+    var inner = null;
+    var outer = c.getContext('webgl', { get stencil() { if (!inner) inner = c.getContext('webgl'); return true; } });
+    return (inner !== null && outer === inner) || String(outer);
+  });
+
+  group = 's8';
+  check('default size', function () {
+    return (gl.drawingBufferWidth === 300 && gl.drawingBufferHeight === 150) || gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight;
+  });
+  check('zero size', function () {
+    var made = canvas(0, 0).getContext('webgl');
+    return (made.drawingBufferWidth === 1 && made.drawingBufferHeight === 1) || made.drawingBufferWidth + 'x' + made.drawingBufferHeight;
+  });
+  check('huge', function () {
+    var made = canvas(100000, 4).getContext('webgl');
+    var width = made.drawingBufferWidth;
+    return (width > 0 && width < 100000) || width;
+  });
+
+  group = 's9';
+  check('canvas', function () { return gl.canvas === first; });
+  check('attributes new', function () { return gl.getContextAttributes() !== gl.getContextAttributes(); });
+  check('attribute names', function () {
+    var keys = Object.keys(gl.getContextAttributes()).join();
+    return keys === names.join() || keys;
+  });
+
+  group = 's10';
+  check('not lost', function () { return gl.isContextLost() === false; });
+
+  group = 's11';
+  check('extensions', function () { var list = gl.getSupportedExtensions(); return (Array.isArray(list) && list.slice().sort().join(',') === 'ANGLE_instanced_arrays,EXT_blend_minmax,OES_element_index_uint,OES_standard_derivatives,WEBGL_lose_context') || String(list); });
+  check('extension', function () { return gl.getExtension('OES_texture_float') === null; });
+  check('extension no argument', function () { return throws(function () { gl.getExtension(); }, TypeError); });
+
+  group = 's12';
+  check('no error', function () { var e = gl.getError(); return e === 0 || e; });
+  check('viewport and color', function () {
+    gl.viewport(0, 0, 10, 10);
+    gl.clearColor(1, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    var e = gl.getError();
+    return e === 0 || e;
+  });
+  check('clear refused', function () {
+    gl.clear(1);
+    var first = gl.getError();
+    var second = gl.getError();
+    return (first === 1281 && second === 0) || first + ',' + second;
+  });
+  check('new refused', function () { return throws(function () { new WebGLRenderingContext(); }, TypeError); });
+  check('wrong receiver', function () { return throws(function () { gl.clear.call({}, 1); }, TypeError); });
+  check('too few', function () { return throws(function () { gl.clearColor(1); }, TypeError); });
+
+  group = 's14';
+  check('width set', function () { first.width = 64; return gl.drawingBufferWidth === 64 || gl.drawingBufferWidth; });
+  check('attribute set', function () { first.setAttribute('height', '40'); return gl.drawingBufferHeight === 40 || gl.drawingBufferHeight; });
+  check('no error after', function () { gl.clear(gl.COLOR_BUFFER_BIT); var e = gl.getError(); return e === 0 || e; });
+}
+
+if (!('WebGLRenderingContext' in window)) {
+  hidden();
+} else {
+  var first = canvas();
+  var gl = first.getContext('webgl');
+  if (gl === null) {
+    nogpu();
+  } else {
+    constants();
+    shown(gl, first);
+  }
+}
+console.log('WEBGL DONE');
+</script>
+</body></html>

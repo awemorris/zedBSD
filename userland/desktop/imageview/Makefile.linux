@@ -19,8 +19,11 @@ KEILAND_LINUX_IMAGEVIEW_SOURCES := \
 	userland/desktop/files/trash.c \
 	userland/desktop/files/task.c \
 	userland/desktop/files/apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/files/mounts.c \
 	userland/desktop/artwork/mark.c \
-	userland/desktop/picture/picture.c
+	userland/desktop/picture/picture.c \
+	userland/desktop/picture/png-write.c \
+	userland/desktop/drop-path/drop-path.c
 
 $(eval $(call KEILAND_LINUX_PROGRAM,imageview,bin,$(KEILAND_LINUX_IMAGEVIEW_SOURCES),libkeiland.so libtruetype.so libpng.so libjpeg.so libgif.so libz.so libwayland-client.so libvulkan.so.1,-lm))

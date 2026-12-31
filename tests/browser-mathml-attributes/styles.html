@@ -1,0 +1,27 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>@font-face{font-family:M;src:url(../../userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf)}body{margin:0;font:20px M;color:#111}math{font-family:M;font-size:20px} .c mi{color:blue}</style><body><div id=d></div><script>
+// The computed style mathcolor, mathbackground, mathsize, scriptlevel, displaystyle and dir give; Chromium's lines.
+const P=['color','backgroundColor','fontSize','mathDepth','mathStyle','direction','display'];const g=e=>{const c=getComputedStyle(e);return P.map(p=>c[p]).join(' ')};
+function t(h,q){d.innerHTML='<math>'+h+'</math>';console.log('TT '+h+' | '+g(d.querySelector(q||'mi')))}
+for(const v of ['red','#0f0','#00ff0080','transparent','currentcolor','rgb(1,2,3)','bogus','','ff0000','RED','color-mix(in srgb,red,blue)',' red ','inherit','initial','var(--x)']){t(`<mi mathcolor="${v}">x</mi>`);
+t(`<mi mathbackground="${v}">x</mi>`)}
+for(const v of ['30px','2em','150%','1in','10pt','small','normal','big','larger','x-large','30','0','-5px','1.5EM','calc(10px + 1em)','.5em','5.em','+30px',' 30px ','1rem','inherit','medium','math'])t(`<mi mathsize="${v}">x</mi>`);
+for(const v of ['0','1','2','+1','-1','+0','3','-3',' 1 ','1.5','a','','+','1px','calc(1)','add(1)','99999999999'])t(`<mstyle scriptlevel="${v}"><mi>x</mi></mstyle>`);
+t(`<msup><mi>a</mi><mstyle scriptlevel="0"><mi>x</mi></mstyle></msup>`,'mstyle mi');
+t(`<msup><mi>a</mi><mrow scriptlevel="-1"><mi>x</mi></mrow></msup>`,'mrow mi');
+t(`<mstyle scriptlevel="1" mathsize="30px"><mi>x</mi></mstyle>`);
+t(`<mstyle scriptlevel=1 style="font-size:30px"><mi>x</mi></mstyle>`);
+t(`<mstyle displaystyle="true"><mi>x</mi></mstyle>`);
+t(`<mstyle displaystyle="TRUE"><mi>x</mi></mstyle>`);
+t(`<mstyle displaystyle=" true "><mi>x</mi></mstyle>`);
+for(const v of ['rtl','ltr','RTL','auto','x'])t(`<mi dir="${v}">x</mi>`);
+t(`<mi color="red" background="red" fontsize="50px" fontfamily="serif" fontweight="bold" fontstyle="normal">x</mi>`);
+t(`<mi mathcolor=red class=c style="color:lime">x</mi>`);
+d.innerHTML='<div class=c><math><mi mathcolor=red>x</mi></math></div>';console.log('TT author '+g(d.querySelector('mi')));
+d.innerHTML='<math mathcolor=red mathbackground=blue mathsize=30px scriptlevel=1><mi>x</mi></math>';console.log('TT math '+g(d.firstChild)+' '+g(d.querySelector('mi')));
+d.innerHTML='<math><foo mathcolor=red mathsize=30px>x</foo><mspace mathbackground=red width=1px /></math>';console.log('TT foo '+g(d.querySelector('foo'))+' '+g(d.querySelector('mspace')));
+d.innerHTML='<p mathcolor=red mathsize=30px scriptlevel=1>x</p>';console.log('TT html '+g(d.firstChild));
+d.innerHTML='<math><mi>x</mi></math>';let m=d.querySelector('mi');m.setAttribute('mathcolor','red');console.log('TT set '+g(m));m.setAttribute('mathsize','40px');console.log('TT set '+g(m));m.removeAttribute('mathcolor');console.log('TT set '+g(m));m.parentNode.setAttribute('scriptlevel','2');m.removeAttribute('mathsize');console.log('TT set '+g(m));
+d.innerHTML='<math><mi mathvariant="bold">x</mi><mi mathvariant="double-struck">R</mi><mi mathvariant="normal">x</mi><mo mathvariant="normal">x</mo></math>';for(const e of d.querySelectorAll('mi,mo')){const c=getComputedStyle(e);console.log('TT var '+c.textTransform+' '+c.fontWeight+' '+c.fontStyle)}
+</script>

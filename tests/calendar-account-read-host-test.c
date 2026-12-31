@@ -123,6 +123,11 @@ static void test_again(const char *base);
 static void test_broken(const char *base);
 static void test_missing(const char *base);
 static void test_many(const char *base);
+static void test_made(const char *base);
+static void change_value(const struct ca_event *event, unsigned reach, const char *name, unsigned field, const char *text, struct ce_changes *changes);
+static void change_refuse(struct account *account, struct ce_changes *changes, const char *word);
+static void test_refused(const char *base);
+static void test_refused_gone(const char *base);
 
 /*
  * Runs every case in its own directory and reports the failures.
@@ -146,6 +151,9 @@ main(
 	test_broken(argv[1]);
 	test_missing(argv[1]);
 	test_many(argv[1]);
+	test_made(argv[1]);
+	test_refused(argv[1]);
+	test_refused_gone(argv[1]);
 
 	if (failures != 0) {
 		printf("calendar-account-read: FAIL (%d)\n", failures);
@@ -614,6 +622,7 @@ test_example(
 	CHECK(order == 0);
 	CHECK(view->calendars[0].count == 2U);
 	CHECK(view->calendars[1].count == 0U);
+	CHECK(view->refused_count == 0U && view->refused == NULL);
 
 	/* The series shows its changed turn and leaves out the removed one. */
 	standup = view_event(view, series_key);
@@ -976,7 +985,7 @@ test_operations(
 	account_close(&account);
 
 	/* An item the service removed, with a change waiting, is not shown. */
-	case_setup(&account, base, "gone", work, birthdays);
+	case_setup(&account, base, "removed", work, birthdays);
 	key_of(key, sizeof(key), work, "l");
 	reader = reader_open(&account);
 	view = reader_read(reader);
@@ -1153,6 +1162,317 @@ test_many(
 	seconds = (double)(end.tv_sec - start.tv_sec) + (double)(end.tv_nsec - start.tv_nsec) / 1e9;
 	at = (int)(seconds * 1000.0);
 	printf("calendar-account-read: read %d items in %d ms\n", TEST_MANY_ITEMS, at);
+	ca_view_free(view);
+	ca_reader_close(reader);
+	account_close(&account);
+}
+
+/*
+ * A change put while its event was still new is shown on the event the
+ * service made of it, and the reader tells the event's key now.
+ */
+static void
+test_made(
+	const char *base)
+{
+	struct account account;
+	struct ca_reader *reader;
+	struct ca_view *view;
+	const struct ca_event *lunch;
+	struct ca_event held;
+	struct ce_changes changes;
+	char work[CE_STREAM_ROOM];
+	char birthdays[CE_STREAM_ROOM];
+	char temporary[128];
+	char mapping[160];
+	char key[64];
+	char now[64];
+	char uuid[37];
+	char short_room[8];
+	int round;
+	int error;
+
+	case_setup(&account, base, "made", work, birthdays);
+	key_of(key, sizeof(key), work, "l");
+	reader = reader_open(&account);
+	view = reader_read(reader);
+	lunch = view_event(view, key);
+	CHECK(lunch != NULL);
+	if (lunch == NULL)
+		exit(1);
+
+	/* The key the event had before the service made it. */
+	(void)snprintf(temporary, sizeof(temporary), "i/%s/new-9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d", work);
+	(void)snprintf(mapping, sizeof(mapping), "a/%s", temporary);
+
+	/* A title change made on the temporary key, while the daemon has not taken it. */
+	held = *lunch;
+	held.key = temporary;
+	change_title(&held, "Dinner", &changes);
+	change_put(&account, &changes, uuid);
+	ce_changes_clear(&changes);
+	ca_view_free(view);
+
+	/* The daemon made the event, under the key the item now has. */
+	account_record(&account, mapping, key);
+
+	error = ca_reader_key(reader, temporary, now, sizeof(now));
+	CHECK(error == 0 && strcmp(now, key) == 0);
+	error = ca_reader_key(reader, key, now, sizeof(now));
+	CHECK(error == 0 && strcmp(now, key) == 0);
+	error = ca_reader_key(reader, temporary, short_room, sizeof(short_room));
+	CHECK(error == ERANGE);
+
+	/* Shown once, both while it waits in incoming/ and once it is in q/. */
+	for (round = 0; round < 2; round++) {
+		if (round == 1)
+			account_take(&account);
+		view = reader_read(reader);
+		CHECK(view != NULL);
+		if (view == NULL)
+			continue;
+		CHECK(view_events(view) == 2U);
+		CHECK(view_event(view, temporary) == NULL);
+		lunch = view_event(view, key);
+		CHECK(lunch != NULL);
+		if (lunch != NULL) {
+			CHECK(strcmp(lunch->group->master->title, "Dinner") == 0);
+			CHECK(lunch->marks == CE_WAITING);
+			CHECK(strcmp(lunch->last, uuid) == 0);
+		}
+		ca_view_free(view);
+	}
+	ca_reader_close(reader);
+	account_close(&account);
+}
+
+/* Makes the change of one field of an event, or of one of its turns. */
+static void
+change_value(
+	const struct ca_event *event,
+	unsigned reach,
+	const char *name,
+	unsigned field,
+	const char *text,
+	struct ce_changes *changes)
+{
+	struct ce_target target;
+	struct ce_edit edit;
+	struct ce_event *seen;
+	int error;
+
+	error = ce_event_copy(event->group->master, &seen);
+	CHECK(error == 0);
+	if (name != NULL)
+		(void)snprintf(seen->original, sizeof(seen->original), "%s", name);
+	if (field == CE_F_TITLE)
+		error = ce_event_text(&seen->title, text);
+	else
+		error = ce_event_text(&seen->place, text);
+	CHECK(error == 0);
+
+	memset(&target, 0, sizeof(target));
+	target.group = event->group;
+	target.key = event->key;
+	target.etag = event->etag;
+	memset(&edit, 0, sizeof(edit));
+	edit.event = seen;
+	edit.fields = field;
+	error = ce_change_edit(&target, reach, name, &edit, 0, changes);
+	CHECK(error == 0);
+	if (changes->count != 1U)
+		printf("change %s: %zu\n", text, changes->count);
+	CHECK(changes->count == 1U);
+	ce_event_free(seen);
+}
+
+/* Puts a change, has the daemon take it and refuse it with a word. */
+static void
+change_refuse(
+	struct account *account,
+	struct ce_changes *changes,
+	const char *word)
+{
+	char uuid[37];
+	int error;
+
+	change_put(account, changes, uuid);
+	account_take(account);
+	error = ol_queue_hold(account->queue, word);
+	CHECK(error == 0);
+	ce_changes_clear(changes);
+}
+
+/* The changes that could not be made are listed with both sides. */
+static void
+test_refused(
+	const char *base)
+{
+	struct account account;
+	struct ca_reader *reader;
+	struct ca_view *view;
+	const struct ca_refused *refused;
+	struct ce_changes changes;
+	struct ol_item items[1];
+	struct test_hits hits;
+	char work[CE_STREAM_ROOM];
+	char birthdays[CE_STREAM_ROOM];
+	char series_key[64];
+	char lunch_key[64];
+	char path[600];
+	FILE *file;
+
+	case_setup(&account, base, "refused", work, birthdays);
+	key_of(series_key, sizeof(series_key), work, "s");
+	key_of(lunch_key, sizeof(lunch_key), work, "l");
+	reader = reader_open(&account);
+	view = reader_read(reader);
+	CHECK(view != NULL);
+	if (view == NULL)
+		return;
+
+	/* A place here, a series title, one turn's place, and a file nobody can read. */
+	change_value(view_event(view, lunch_key), CE_REACH_ALL, NULL, CE_F_PLACE, "Room B", &changes);
+	change_refuse(&account, &changes, "conflict");
+	change_value(view_event(view, series_key), CE_REACH_ALL, NULL, CE_F_TITLE, "Review", &changes);
+	change_refuse(&account, &changes, "needs");
+	change_value(view_event(view, series_key), CE_REACH_ONE, "20270126T100000", CE_F_PLACE, "Room D", &changes);
+	change_refuse(&account, &changes, "unknown");
+	ca_view_free(view);
+	(void)snprintf(path, sizeof(path), "%s/incoming/10000000000000000000-11111111-1111-4111-8111-111111111111.json", account.path);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	fputs("{", file);
+	fclose(file);
+	account_take(&account);
+
+	/* The service's place changed meanwhile. */
+	item_set(&items[0], "l", "{\"v\":1,\"kind\":\"one\",\"id\":\"l\",\"etag\":\"etag-l2\",\"title\":\"Lunch\",\"place\":\"Room C\",\"can\":" CAN_ALL ","
+		 "\"start\":" TOKYO("20270107T120000") ",\"end\":" TOKYO("20270107T130000") "}");
+	account_sync(&account, work, items, 1U);
+	items_clear(items, 1U);
+
+	view = reader_read(reader);
+	CHECK(view != NULL);
+	if (view == NULL)
+		return;
+	CHECK(view->refused_count == 4U);
+	if (view->refused_count != 4U)
+		return;
+	CHECK(view->refused[0].seq < view->refused[1].seq && view->refused[1].seq < view->refused[2].seq && view->refused[2].seq < view->refused[3].seq);
+
+	/* The example: C on the service, B here. */
+	refused = &view->refused[0];
+	CHECK(strcmp(refused->error, "conflict") == 0);
+	CHECK(refused->op == CE_OP_CHANGE && refused->fields == CE_F_PLACE);
+	CHECK(refused->calendar == 0U && refused->gone == 0 && refused->part == 0 && refused->name[0] == '\0');
+	CHECK(strcmp(refused->title, "Lunch") == 0);
+	CHECK(refused->theirs != NULL && refused->theirs->master->place != NULL && strcmp(refused->theirs->master->place, "Room C") == 0);
+	CHECK(refused->mine != NULL && strcmp(refused->mine->master->place, "Room B") == 0);
+
+	/* The series keeps its title on the service; here it has both changes. */
+	refused = &view->refused[1];
+	CHECK(strcmp(refused->error, "needs") == 0);
+	CHECK(refused->fields == CE_F_TITLE && strcmp(refused->title, "Review") == 0);
+	CHECK(refused->theirs != NULL && strcmp(refused->theirs->master->title, "Standup") == 0);
+	CHECK(refused->mine != NULL && strcmp(refused->mine->master->title, "Review") == 0);
+	refused = &view->refused[2];
+	CHECK(strcmp(refused->error, "unknown") == 0);
+	CHECK(refused->op == CE_OP_CHANGE_ONE && strcmp(refused->name, "20270126T100000") == 0);
+	CHECK(refused->fields == CE_F_PLACE && refused->gone == 0);
+	CHECK(refused->mine != NULL);
+	if (refused->mine != NULL) {
+		turns_of(refused->mine, &hits);
+		CHECK(hits.count == 3U && strcmp(hits.title[0], "Review") == 0);
+	}
+
+	/* What could not be read names nothing. */
+	refused = &view->refused[3];
+	CHECK(strcmp(refused->error, "unreadable") == 0);
+	CHECK(refused->op == 0U && refused->fields == 0U && refused->calendar == SIZE_MAX);
+	CHECK(refused->title != NULL && refused->title[0] == '\0' && refused->theirs == NULL && refused->mine == NULL);
+
+	ca_view_free(view);
+	ca_reader_close(reader);
+	account_close(&account);
+}
+
+/* What the service removed meanwhile: a whole event, a turn, and one never in the table. */
+static void
+test_refused_gone(
+	const char *base)
+{
+	struct account account;
+	struct ca_reader *reader;
+	struct ca_view *view;
+	const struct ca_refused *refused;
+	struct ce_changes changes;
+	struct ol_item items[2];
+	char work[CE_STREAM_ROOM];
+	char birthdays[CE_STREAM_ROOM];
+	char series_key[64];
+	char lunch_key[64];
+	char never_key[64];
+	char turn[512];
+
+	case_setup(&account, base, "taken", work, birthdays);
+	key_of(series_key, sizeof(series_key), work, "s");
+	key_of(lunch_key, sizeof(lunch_key), work, "l");
+	reader = reader_open(&account);
+	view = reader_read(reader);
+	CHECK(view != NULL);
+	if (view == NULL)
+		return;
+	change_value(view_event(view, lunch_key), CE_REACH_ALL, NULL, CE_F_TITLE, "Dinner", &changes);
+	change_refuse(&account, &changes, "conflict");
+	change_value(view_event(view, series_key), CE_REACH_ONE, "20270126T100000", CE_F_TITLE, "Planning", &changes);
+	change_refuse(&account, &changes, "conflict");
+
+	/* One made of an event the table never had. */
+	change_value(view_event(view, lunch_key), CE_REACH_ALL, NULL, CE_F_TITLE, "Lost", &changes);
+	key_of(never_key, sizeof(never_key), work, "z");
+	free(changes.change[0].object);
+	changes.change[0].object = strdup(never_key);
+	CHECK(changes.change[0].object != NULL);
+	change_refuse(&account, &changes, "conflict");
+	ca_view_free(view);
+
+	/* The service removes the lunch and the fourth turn. */
+	item_gone(&items[0], "l");
+	(void)snprintf(turn, sizeof(turn), "{\"v\":1,\"kind\":\"gone\",\"id\":\"g2\",\"series\":\"%s\",\"original\":\"20270126T100000\"}", series_key);
+	item_set(&items[1], "g2", turn);
+	account_sync(&account, work, items, 2U);
+	items_clear(items, 2U);
+
+	view = reader_read(reader);
+	CHECK(view != NULL);
+	if (view == NULL)
+		return;
+	CHECK(view->refused_count == 3U);
+	if (view->refused_count != 3U)
+		return;
+
+	/* The last value of a removed event is shown with the change. */
+	refused = &view->refused[0];
+	CHECK(refused->gone == 1 && refused->theirs == NULL);
+	CHECK(refused->mine != NULL && strcmp(refused->mine->master->title, "Dinner") == 0);
+	CHECK(strcmp(refused->title, "Dinner") == 0);
+
+	/* A removed turn stands alone, on its own day. */
+	refused = &view->refused[1];
+	CHECK(refused->gone == 1 && refused->theirs != NULL);
+	CHECK(refused->mine != NULL && refused->mine->rule_count == 0U);
+	CHECK(refused->mine != NULL && strcmp(refused->mine->master->title, "Planning") == 0);
+	CHECK(refused->mine != NULL && refused->mine->master->start.clock.day == 26);
+	CHECK(refused->mine != NULL && refused->mine->master->start.clock.hour == 10);
+
+	/* Nothing is left of the last. */
+	refused = &view->refused[2];
+	CHECK(refused->gone == 1 && refused->theirs == NULL && refused->mine == NULL);
+	CHECK(strcmp(refused->title, "Lost") == 0);
+
 	ca_view_free(view);
 	ca_reader_close(reader);
 	account_close(&account);

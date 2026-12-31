@@ -798,12 +798,12 @@ test_view_moves(
 	stopped = probes[1].stopped;
 	failed = probes[1].failed;
 	committed = probes[1].committed;
-	ok = ok && test_view_go(views[1], port, "bad.pdf") == 0;
+	ok = ok && test_view_go(views[1], port, "bad.zip") == 0;
 	ok = ok && test_view_wait_load_end(views[1], &probes[1], stopped, failed, committed, views[0]);
 	test_view_pump_ms(views[0], views[1], 100);
 	test_view_row_at(openers, 1U, &row);
 	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.state == (int)OPENER_LIVE && row.posts == 1U &&
-	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed, "moves: bad.pdf: the post stays");
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed, "moves: bad.zip: the post stays");
 	test_view_drain(openers);
 
 	/* A local file that is not there. */
@@ -1052,7 +1052,7 @@ test_coop_step(
 	committed = probes[1].committed;
 	stopped = probes[1].stopped;
 	failed = probes[1].failed;
-	ends_without_page = strcmp(page, "204") == 0 || strcmp(page, "bad.pdf") == 0;
+	ends_without_page = strcmp(page, "204") == 0 || strcmp(page, "bad.zip") == 0;
 
 	/* The address: back in history, a local file, a document about itself, or a page of the server. */
 	if (strcmp(page, "back") == 0) {
@@ -1167,7 +1167,7 @@ test_coop_cases(
 		{ "going back to a page of a policy parts", { "coop?v=1", "coop?v=0", "back" }, 'C' },
 		{ "a sandboxed document of the same policy parts", { "coop?v=1&s=1", "coop?v=1&s=1" }, 'C' },
 		{ "a 204 keeps", { "coop?v=1", "204" }, 'K' },
-		{ "a type with no viewer keeps", { "coop?v=1", "bad.pdf" }, 'K' },
+		{ "a type with no viewer keeps", { "coop?v=1", "bad.zip" }, 'K' },
 		{ "a local file keeps a window without a policy", { "coop?v=0", "local" }, 'K' },
 		{ "a local file parts after same-origin", { "coop?v=1", "local" }, 'C' }
 	};
@@ -1382,9 +1382,9 @@ test_server_handle(
 		"body { margin: 0; }";
 	static const char resp_204[] =
 		"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
-	static const char resp_bad_pdf[] =
-		"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nCache-Control: no-store\r\nContent-Length: 24\r\nConnection: close\r\n\r\n"
-		"%PDF-1.4\nBROKEN-CONTENT\n";
+	static const char resp_archive[] =
+		"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nCache-Control: no-store\r\nContent-Length: 24\r\nConnection: close\r\n\r\n"
+		"PK\x03\x04 BROKEN-CONTENT-....";
 	char request[VIEW_SERVER_REQUEST_MAX];
 	const char *reply;
 	size_t length;
@@ -1443,9 +1443,9 @@ test_server_handle(
 	} else if (strstr(request, "GET /204") != NULL) {
 		reply = resp_204;
 		length = sizeof(resp_204) - 1U;
-	} else if (strstr(request, "GET /bad.pdf") != NULL) {
-		reply = resp_bad_pdf;
-		length = sizeof(resp_bad_pdf) - 1U;
+	} else if (strstr(request, "GET /bad.zip") != NULL) {
+		reply = resp_archive;
+		length = sizeof(resp_archive) - 1U;
 	}
 
 	/* Queues delayed replies when capacity allows, else answers immediately. */
@@ -1718,7 +1718,7 @@ main(
 		before_s = probes[idx].stopped;
 		before_f = probes[idx].failed;
 		before_c = probes[idx].committed;
-		snprintf(url, sizeof(url), "http://127.0.0.1:%u/bad.pdf?n=%u", (unsigned)server.port, i);
+		snprintf(url, sizeof(url), "http://127.0.0.1:%u/bad.zip?n=%u", (unsigned)server.port, i);
 		error = browser_view_load(views[idx], url);
 		if (error == 0 && test_view_wait_load_end(views[idx], &probes[idx], before_s, before_f, before_c, views[idx ^ 1U]))
 			ok_count++;

@@ -1309,6 +1309,7 @@ function_default_prototype(
 	unsigned index;
 	int callable;
 	int same;
+	int status;
 
 	/* Host-provided nonfunctions retain the explicit default chosen by their caller. */
 	*prototype = fallback;
@@ -1367,10 +1368,20 @@ function_default_prototype(
 		if (realm->intrinsics[index] == NULL)
 			continue;
 		same = vm_same_object(fallback, vm_value_cell(realm->intrinsics[index]));
-		if (same) {
-			*prototype = vm_value_cell(target_realm->intrinsics[index]);
-			return 0;
+		if (!same)
+			continue;
+
+		/* A part the target realm has not made yet is made now where it can be, which may collect. */
+		if (target_realm->intrinsics[index] == NULL && target_realm->intrinsic_make != NULL) {
+			status = target_realm->intrinsic_make(target_realm, index);
+			if (status != 0)
+				return status;
 		}
+
+		/* One that still has no prototype there is stood for by the caller's, which *prototype holds. */
+		if (target_realm->intrinsics[index] != NULL)
+			*prototype = vm_value_cell(target_realm->intrinsics[index]);
+		return 0;
 	}
 
 	/* Succeeded: a host-specific fallback remains the explicitly supplied object. */

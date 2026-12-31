@@ -1,0 +1,209 @@
+TT path /foo/bar = pathname:"/foo/bar"
+TT path /foo/bar {"pathname":"/foo/bar"} = pathname:"/foo/bar"
+TT path /foo/bar {"pathname":"/foo"} = null
+TT path /foo/bar {"pathname":"/foo/bar/"} = null
+TT path /foo/bar {"pathname":"/foo/bar/baz"} = null
+TT path /foo/:bar = pathname:"/foo/:bar"
+TT path /foo/:bar {"pathname":"/foo/1"} = pathname:"/foo/1"{bar="1"}
+TT path /foo/:bar {"pathname":"/foo/"} = null
+TT path /foo/:bar {"pathname":"/foo/1/2"} = null
+TT path /foo/:bar {"pathname":"/foo/a.b"} = pathname:"/foo/a.b"{bar="a.b"}
+TT path /foo/:bar? = pathname:"/foo/:bar?"
+TT path /foo/:bar? {"pathname":"/foo/1"} = pathname:"/foo/1"{bar="1"}
+TT path /foo/:bar? {"pathname":"/foo"} = pathname:"/foo"{bar=undefined}
+TT path /foo/:bar? {"pathname":"/foo/"} = null
+TT path /foo/:bar? {"pathname":"/foobar"} = null
+TT path /foo/:bar+ = pathname:"/foo/:bar+"
+TT path /foo/:bar+ {"pathname":"/foo/1"} = pathname:"/foo/1"{bar="1"}
+TT path /foo/:bar+ {"pathname":"/foo/1/2"} = pathname:"/foo/1/2"{bar="1/2"}
+TT path /foo/:bar+ {"pathname":"/foo"} = null
+TT path /foo/:bar+ {"pathname":"/foo/"} = null
+TT path /foo/:bar+ {"pathname":"/foo/1/"} = null
+TT path /foo/:bar* = pathname:"/foo/:bar*"
+TT path /foo/:bar* {"pathname":"/foo/1/2"} = pathname:"/foo/1/2"{bar="1/2"}
+TT path /foo/:bar* {"pathname":"/foo"} = pathname:"/foo"{bar=undefined}
+TT path /foo/:bar* {"pathname":"/foo/"} = null
+TT path /foo/* = pathname:"/foo/*"
+TT path /foo/* {"pathname":"/foo/1/2"} = pathname:"/foo/1/2"{0="1/2"}
+TT path /foo/* {"pathname":"/foo/"} = pathname:"/foo/"{0=""}
+TT path /foo/* {"pathname":"/foo"} = null
+TT path /foo/*? = pathname:"/foo/*?"
+TT path /foo/*? {"pathname":"/foo/1/2"} = pathname:"/foo/1/2"{0="1/2"}
+TT path /foo/*? {"pathname":"/foo/"} = pathname:"/foo/"{0=""}
+TT path /foo/*? {"pathname":"/foo"} = pathname:"/foo"{0=undefined}
+TT path /foo/*+ = pathname:"/foo/*+"
+TT path /foo/*+ {"pathname":"/foo/1/2"} = pathname:"/foo/1/2"{0="1/2"}
+TT path /foo/*+ {"pathname":"/foo/"} = pathname:"/foo/"{0=""}
+TT path /foo/*+ {"pathname":"/foo"} = null
+TT path /foo/** = pathname:"/foo/**"
+TT path /foo/** {"pathname":"/foo/1/2"} = pathname:"/foo/1/2"{0="1/2"}
+TT path /foo/** {"pathname":"/foo"} = pathname:"/foo"{0=undefined}
+TT path /foo/(.*) = pathname:"/foo/*"
+TT path /foo/(.*) {"pathname":"/foo/1/2"} = pathname:"/foo/1/2"{0="1/2"}
+TT path /foo/(\d+) = pathname:"/foo/(\\d+)" !
+TT path /foo/(\d+) {"pathname":"/foo/12"} = pathname:"/foo/12"{0="12"}
+TT path /foo/(\d+) {"pathname":"/foo/a"} = null
+TT path /foo/:id(\d+) = pathname:"/foo/:id(\\d+)" !
+TT path /foo/:id(\d+) {"pathname":"/foo/12"} = pathname:"/foo/12"{id="12"}
+TT path /foo/:id(\d+) {"pathname":"/foo/a"} = null
+TT path /foo/:id(\d+)? = pathname:"/foo/:id(\\d+)?" !
+TT path /foo/:id(\d+)? {"pathname":"/foo/12"} = pathname:"/foo/12"{id="12"}
+TT path /foo/:id(\d+)? {"pathname":"/foo"} = pathname:"/foo"{id=undefined}
+TT path /foo/([^\/]+?) = pathname:"/foo/([^\\/]+?)"
+TT path /foo/([^\/]+?) {"pathname":"/foo/12"} = pathname:"/foo/12"{0="12"}
+TT path /foo/([^\/]+?) {"pathname":"/foo/1/2"} = null
+TT path /foo/:a-:b = pathname:"/foo/:a-:b"
+TT path /foo/:a-:b {"pathname":"/foo/1-2"} = pathname:"/foo/1-2"{a="1",b="2"}
+TT path /foo/:a-:b {"pathname":"/foo/1-2-3"} = pathname:"/foo/1-2-3"{a="1",b="2-3"}
+TT path /foo/:a.:b = pathname:"/foo/:a.:b"
+TT path /foo/:a.:b {"pathname":"/foo/x.html"} = pathname:"/foo/x.html"{a="x",b="html"}
+TT path /foo/:a.:b {"pathname":"/foo/x.y.z"} = pathname:"/foo/x.y.z"{a="x",b="y.z"}
+TT path /foo{/bar}? = pathname:"/foo{/bar}?"
+TT path /foo{/bar}? {"pathname":"/foo/bar"} = pathname:"/foo/bar"
+TT path /foo{/bar}? {"pathname":"/foo"} = pathname:"/foo"
+TT path /foo{/bar} = pathname:"/foo/bar"
+TT path /foo{/bar} {"pathname":"/foo/bar"} = pathname:"/foo/bar"
+TT path /foo{/:a}* = pathname:"/foo/:a*"
+TT path /foo{/:a}* {"pathname":"/foo/1/2"} = pathname:"/foo/1/2"{a="1/2"}
+TT path /foo{/:a}* {"pathname":"/foo"} = pathname:"/foo"{a=undefined}
+TT path /foo/{:a-x}+ = pathname:"/foo/{:a-x}+"
+TT path /foo/{:a-x}+ {"pathname":"/foo/1-x"} = pathname:"/foo/1-x"{a="1"}
+TT path /foo/{:a-x}+ {"pathname":"/foo/1-x2-x"} = pathname:"/foo/1-x2-x"{a="1-x2"}
+TT path /{a:b}c = pathname:"/{a:b}c"
+TT path /{a:b}c {"pathname":"/a1c"} = pathname:"/a1c"{b="1"}
+TT path {/a/:b}?/c = pathname:"{/a/:b}?/c"
+TT path {/a/:b}?/c {"pathname":"/a/1/c"} = pathname:"/a/1/c"{b="1"}
+TT path {/a/:b}?/c {"pathname":"/c"} = pathname:"/c"{b=undefined}
+TT path /:a/*/:b/* = pathname:"/:a/*/:b/*"
+TT path /:a/*/:b/* {"pathname":"/1/2/3/4"} = pathname:"/1/2/3/4"{0="2",1="4",a="1",b="3"}
+TT path /a{}b = pathname:"/ab"
+TT path /a{}b {"pathname":"/ab"} = pathname:"/ab"
+TT path /:a{x} = pathname:"{/:a}x"
+TT path /:a{x} {"pathname":"/1x"} = pathname:"/1x"{a="1"}
+TT path /:a(b|c)d = pathname:"/:a(b|c)d" !
+TT path /:a(b|c)d {"pathname":"/bd"} = pathname:"/bd"{a="b"}
+TT path /:a(b|c)d {"pathname":"/dd"} = null
+TT path /*.:ext(png|jpg) = pathname:"/*.:ext(png|jpg)" !
+TT path /*.:ext(png|jpg) {"pathname":"/a/b.png"} = pathname:"/a/b.png"{0="a/b",ext="png"}
+TT path /*.:ext(png|jpg) {"pathname":"/b.gif"} = null
+TT path /:a\:b = pathname:"/:a\\:b"
+TT path /:a\:b {"pathname":"/1:b"} = pathname:"/1:b"{a="1"}
+TT path /\* = pathname:"/\\*"
+TT path /\* {"pathname":"/*"} = pathname:"/*"
+TT path /\* {"pathname":"/a"} = null
+TT path /:名 = pathname:"/:名"
+TT path /:名 {"pathname":"/1"} = pathname:"/1"{名="1"}
+TT path /日本/:a = pathname:"/%E6%97%A5%E6%9C%AC/:a"
+TT path /日本/:a {"pathname":"/日本/語"} = pathname:"/%E6%97%A5%E6%9C%AC/%E8%AA%9E"{a="%E8%AA%9E"}
+TT path /日本/:a {"pathname":"/%E6%97%A5%E6%9C%AC/x"} = pathname:"/%E6%97%A5%E6%9C%AC/x"{a="x"}
+TT path /a b = pathname:"/a%20b"
+TT path /a b {"pathname":"/a b"} = pathname:"/a%20b"
+TT path /a b {"pathname":"/a%20b"} = pathname:"/a%20b"
+TT path /a%20b = pathname:"/a%20b"
+TT path /a%20b {"pathname":"/a b"} = pathname:"/a%20b"
+TT path /a/../b = pathname:"/b"
+TT path /a/../b {"pathname":"/b"} = pathname:"/b"
+TT path /a/../b {"pathname":"/a/../b"} = pathname:"/b"
+TT path /a/./b = pathname:"/a/b"
+TT path /a/./b {"pathname":"/a/b"} = pathname:"/a/b"
+TT path a = pathname:"a"
+TT path a {"pathname":"a"} = pathname:"a"
+TT path a {"pathname":"/a"} = null
+TT path  = pathname:""
+TT path  {"pathname":""} = 
+TT path  {"pathname":"/"} = null
+TT path /:a/:a2/:a_3 = pathname:"/:a/:a2/:a_3"
+TT path /:a/:a2/:a_3 {"pathname":"/1/2/3"} = pathname:"/1/2/3"{a="1",a2="2",a_3="3"}
+TT path /([a-z]+)/(\d+) = pathname:"/([a-z]+)/(\\d+)" !
+TT path /([a-z]+)/(\d+) {"pathname":"/ab/12"} = pathname:"/ab/12"{0="ab",1="12"}
+TT path /:$a = pathname:"/:$a"
+TT path /:$a {"pathname":"/1"} = pathname:"/1"{$a="1"}
+TT path /:a// = pathname:"/:a//"
+TT path /:a// {"pathname":"/1//"} = pathname:"/1//"{a="1"}
+TT path /{:a}{:b} = pathname:"/{:a}:b"
+TT path /{:a}{:b} {"pathname":"/12"} = pathname:"/12"{a="1",b="2"}
+TT path /([[a-z]--a]) = pathname:"/([[a-z]--a])" !
+TT path /([[a-z]--a]) {"pathname":"/b"} = pathname:"/b"{0="b"}
+TT path /([[a-z]--a]) {"pathname":"/a"} = null
+TT path /(?:a) = THROW TypeError: Failed to construct 'URLPattern': Invalid pathname pattern '/(?:a)'. Regex cannot start with '?' at index 2
+TT path /:a() = THROW TypeError: Failed to construct 'URLPattern': Invalid pathname pattern '/:a()'. Missing regex at index 3.
+TT path /foo{/:a}?/:b = pathname:"/foo/:a?/:b"
+TT path /foo{/:a}?/:b {"pathname":"/foo/1/2"} = pathname:"/foo/1/2"{a="1",b="2"}
+TT path /foo{/:a}?/:b {"pathname":"/foo/2"} = pathname:"/foo/2"{a=undefined,b="2"}
+TT path * = 
+TT path * {"pathname":"/x/y"} = pathname:"/x/y"
+TT path /. = pathname:"/"
+TT path /. {"pathname":"/"} = pathname:"/"
+TT path /. {"pathname":"/."} = pathname:"/"
+TT host any sub = hostname:"*.example.com"
+TT host any sub "https://x.example" = null
+TT host any sub "https://a.example.com/" = protocol:"https" hostname:"a.example.com"{0="a"} pathname:"/"
+TT host any sub "https://a.b.example.com/" = protocol:"https" hostname:"a.b.example.com"{0="a.b"} pathname:"/"
+TT host any sub "https://example.com/" = null
+TT host opt sub = hostname:"{*.}?example.com"
+TT host opt sub "https://a.b.example.com/" = protocol:"https" hostname:"a.b.example.com"{0="a.b"} pathname:"/"
+TT host opt sub "https://example.com/" = protocol:"https" hostname:"example.com"{0=undefined} pathname:"/"
+TT host opt sub "https://xexample.com/" = null
+TT host name = hostname:":a.example.com"
+TT host name "https://a.example.com/" = protocol:"https" hostname:"a.example.com"{a="a"} pathname:"/"
+TT host name "https://a.b.example.com/" = null
+TT host case = hostname:"example.com"
+TT host case "https://example.com/" = protocol:"https" hostname:"example.com" pathname:"/"
+TT host idn = hostname:"xn--wgv71a.example"
+TT host idn "https://日本.example/" = protocol:"https" hostname:"xn--wgv71a.example" pathname:"/"
+TT host ip6 = THROW TypeError: Failed to construct 'URLPattern': Invalid hostname pattern '[::1]'. Missing parameter name at index 1.
+TT host ip6 part = hostname:"[\\:\\:ab\\::num]"
+TT host ip6 part "http://[::ab:1]/" = protocol:"http" hostname:"[::ab:1]"{num="1"} pathname:"/"
+TT host with path = hostname:"a.example"
+TT host with port = THROW TypeError: Failed to construct 'URLPattern': Invalid hostname pattern 'a.example:80'. Missing parameter name at index 9.
+TT host space = THROW TypeError: Failed to construct 'URLPattern': Invalid hostname pattern 'a b'. Invalid hostname 'a b'.
+TT scheme alt = protocol:"http{s}?"
+TT scheme alt "https://x/" = protocol:"https" hostname:"x" pathname:"/"
+TT scheme alt "http://x/" = protocol:"http" hostname:"x" pathname:"/"
+TT scheme alt "ftp://x/" = null
+TT scheme regexp = protocol:"(http|https)" !
+TT scheme regexp "https://x/" = protocol:"https" hostname:"x" pathname:"/"
+TT scheme regexp "ws://x/" = null
+TT scheme colon = protocol:"https"
+TT scheme colon "https://x/" = protocol:"https" hostname:"x" pathname:"/"
+TT scheme bad = THROW TypeError: Failed to construct 'URLPattern': Invalid protocol pattern 'a b'. Invalid protocol 'a b'.
+TT port = port:"8080"
+TT port "https://x:8080/" = protocol:"https" hostname:"x" port:"8080" pathname:"/"
+TT port "https://x/" = null
+TT port default = protocol:"https" port:""
+TT port default "https://x/" = protocol:"https" hostname:"x" pathname:"/"
+TT port default "https://x:443/" = protocol:"https" hostname:"x" pathname:"/"
+TT port default other = protocol:"http" port:"443"
+TT port default other "http://x:443/" = protocol:"http" hostname:"x" port:"443" pathname:"/"
+TT port default any scheme = port:"443"
+TT port default any scheme "https://x:443/" = null
+TT port any = port:"80*"
+TT port any "https://x:8080/" = protocol:"https" hostname:"x" port:"8080"{0="80"} pathname:"/"
+TT port any "https://x:80/" = protocol:"https" hostname:"x" port:"80"{0=""} pathname:"/"
+TT port any "https://x:81/" = null
+TT port bad = THROW TypeError: Failed to construct 'URLPattern': Invalid port pattern 'x'. Invalid port 'x'.
+TT port large = THROW TypeError: Failed to construct 'URLPattern': Invalid port pattern '70000'. Invalid port '70000'.
+TT port tail = port:"80"
+TT user = username:":u" password:"%C3%A9"
+TT user "https://a:é@x/" = protocol:"https" username:"a"{u="a"} password:"%C3%A9" hostname:"x" pathname:"/"
+TT user "https://x/" = null
+TT search = search:"q=:q"
+TT search "https://x.example/?q=1" = protocol:"https" hostname:"x.example" pathname:"/" search:"q=1"{q="1"}
+TT search "https://x.example/?q=1&r=2" = protocol:"https" hostname:"x.example" pathname:"/" search:"q=1&r=2"{q="1&r=2"}
+TT search "https://x.example/?r" = null
+TT search mark = search:"a=b"
+TT search mark "https://x.example/?a=b" = protocol:"https" hostname:"x.example" pathname:"/" search:"a=b"
+TT search any = search:"*q=:q&*"
+TT search any "https://x.example/?a=b&q=1&c" = protocol:"https" hostname:"x.example" pathname:"/" search:"a=b&q=1&c"{0="a=b&",1="c",q="1"}
+TT search é = search:"%C3%A9%20%27"
+TT search é "https://x.example/?é '" = protocol:"https" hostname:"x.example" pathname:"/" search:"%C3%A9%20%27"
+TT hash = hash:"a:b"
+TT hash "https://x.example/#a1" = protocol:"https" hostname:"x.example" pathname:"/" hash:"a1"{b="1"}
+TT hash "https://x.example/#a" = null
+TT hash "https://x.example/#a1/2" = protocol:"https" hostname:"x.example" pathname:"/" hash:"a1/2"{b="1/2"}
+TT data path = protocol:"data" pathname:"a b,*"
+TT data path "data:a b,c" = protocol:"data" pathname:"a b,c"{0="c"}
+TT js path = protocol:"javascript" pathname:"x/../y"
+TT js path "javascript:x/../y" = protocol:"javascript" pathname:"x/../y"
+TT unknown scheme path = protocol:"foo" pathname:"/a/../b"
+TT unknown scheme path "foo:/b" = null

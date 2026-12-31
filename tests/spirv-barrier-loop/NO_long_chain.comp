@@ -1,0 +1,107 @@
+#version 450
+// Forty variables each taking the next one's value in every pass of a loop around nested loops with a barrier.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+
+void sync()
+{
+	memoryBarrierShared();
+	barrier();
+}
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+	s[l] = l;
+	uint p0 = 1u;
+	uint p1 = 1u;
+	uint p2 = 1u;
+	uint p3 = 1u;
+	uint p4 = 1u;
+	uint p5 = 1u;
+	uint p6 = 1u;
+	uint p7 = 1u;
+	uint p8 = 1u;
+	uint p9 = 1u;
+	uint p10 = 1u;
+	uint p11 = 1u;
+	uint p12 = 1u;
+	uint p13 = 1u;
+	uint p14 = 1u;
+	uint p15 = 1u;
+	uint p16 = 1u;
+	uint p17 = 1u;
+	uint p18 = 1u;
+	uint p19 = 1u;
+	uint p20 = 1u;
+	uint p21 = 1u;
+	uint p22 = 1u;
+	uint p23 = 1u;
+	uint p24 = 1u;
+	uint p25 = 1u;
+	uint p26 = 1u;
+	uint p27 = 1u;
+	uint p28 = 1u;
+	uint p29 = 1u;
+	uint p30 = 1u;
+	uint p31 = 1u;
+	uint p32 = 1u;
+	uint p33 = 1u;
+	uint p34 = 1u;
+	uint p35 = 1u;
+	uint p36 = 1u;
+	uint p37 = 1u;
+	uint p38 = 1u;
+	uint p39 = 1u;
+	for (uint a = 0u; a < 3u; a++)
+	{
+		for (uint c = 0u; c < 3u; c++)
+		{
+			sync();
+			s[l] += 1u;
+		}
+		p0 = p1;
+		p1 = p2;
+		p2 = p3;
+		p3 = p4;
+		p4 = p5;
+		p5 = p6;
+		p6 = p7;
+		p7 = p8;
+		p8 = p9;
+		p9 = p10;
+		p10 = p11;
+		p11 = p12;
+		p12 = p13;
+		p13 = p14;
+		p14 = p15;
+		p15 = p16;
+		p16 = p17;
+		p17 = p18;
+		p18 = p19;
+		p19 = p20;
+		p20 = p21;
+		p21 = p22;
+		p22 = p23;
+		p23 = p24;
+		p24 = p25;
+		p25 = p26;
+		p26 = p27;
+		p27 = p28;
+		p28 = p29;
+		p29 = p30;
+		p30 = p31;
+		p31 = p32;
+		p32 = p33;
+		p33 = p34;
+		p34 = p35;
+		p35 = p36;
+		p36 = p37;
+		p37 = p38;
+		p38 = p39;
+		p39 = l;
+	}
+	o[l] = s[l] + p0;
+}

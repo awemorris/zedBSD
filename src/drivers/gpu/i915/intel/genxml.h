@@ -1060,15 +1060,20 @@ _Static_assert(GEN12_PIPELINE_SELECT_DWORD(2U) == 0x69041312U,
 
 /*
  * INTERFACE_DESCRIPTOR_DATA: dword 2 bit 20 Thread Preemption Disable;
- * dword 5 the Constant URB Entry Read Length (31:16, the per-thread
- * registers); dword 6 the Number of Threads in GPGPU Thread Group (9:0), the
- * Shared Local Memory Size (20:16) and Barrier Enable (21); dword 7 the
- * Cross-Thread Constant Data Read Length (7:0, registers).
+ * dword 3 the Sampler State Pointer (31:5, from the dynamic state base) and
+ * the Sampler Count (4:2, in groups of four); dword 4 the Binding Table
+ * Pointer (15:5, from the surface state base) and the Binding Table Entry
+ * Count (4:0); dword 5 the Constant URB Entry Read Length (31:16, the
+ * per-thread registers); dword 6 the Number of Threads in GPGPU Thread Group
+ * (9:0), the Shared Local Memory Size (20:16) and Barrier Enable (21); dword
+ * 7 the Cross-Thread Constant Data Read Length (7:0, registers).
  *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen120.xml
  * (INTERFACE_DESCRIPTOR_DATA).
  */
 #define GEN12_IDD_PREEMPTION_DISABLE		(1U << 20)
+#define GEN12_IDD_SAMPLER_COUNT_SHIFT		2U
+#define GEN12_IDD_SAMPLERS_PER_COUNT		4U
 #define GEN12_IDD_PER_THREAD_LENGTH_SHIFT	16U
 #define GEN12_IDD_SLM_SIZE_SHIFT		16U
 #define GEN12_IDD_BARRIER_ENABLE		(1U << 21)

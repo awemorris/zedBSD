@@ -46,6 +46,7 @@ rdp_vc_reasm_feed(
 	uint32_t flags;
 	const uint8_t *chunk;
 	size_t chunk_len;
+	size_t room;
 	int error;
 
 	/* Clears outputs until a complete static virtual channel PDU arrives. */
@@ -57,6 +58,8 @@ rdp_vc_reasm_feed(
 	error = rdp_read_u32_le(&r, &total_len);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reads the chunk flags. */
 	error = rdp_read_u32_le(&r, &flags);
 	if (error != RDP_OK)
 		return error;
@@ -71,8 +74,18 @@ rdp_vc_reasm_feed(
 	if ((flags & RDP_CHANNEL_FLAG_FIRST) != 0U) {
 		rdp_buf_clear(&reasm->buf);
 		reasm->active = 1;
+		reasm->cut = 0;
 	} else if (reasm->active == 0) {
 		return RDP_ERR_PROTO;
+	}
+
+	/* Keeps what fits under the limit and drops the rest of a longer message. */
+	if (reasm->limit != 0U) {
+		room = reasm->limit - reasm->buf.len;
+		if (chunk_len > room) {
+			chunk_len = room;
+			reasm->cut = 1;
+		}
 	}
 
 	/* Appends the chunk payload and checks the bounded PDU limit. */
@@ -113,6 +126,28 @@ rdp_vc_send_chunked(
 	const uint8_t *msg,
 	size_t msg_len)
 {
+	int error;
+
+	/* Sends the chunks with no flag beyond FIRST and LAST. */
+	error = rdp_vc_send_flagged(send_mcs, ctx, msg, msg_len, 0U);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: static virtual channel message sent. */
+	return RDP_OK;
+}
+
+/*
+ * Sends msg in static virtual channel chunks that all carry the given flags.
+ */
+int
+rdp_vc_send_flagged(
+	int (*send_mcs)(void *ctx, const uint8_t *chunk, size_t chunk_len),
+	void *ctx,
+	const uint8_t *msg,
+	size_t msg_len,
+	uint32_t channel_flags)
+{
 	struct rdp_buf pkt;
 	size_t offset;
 	size_t piece;
@@ -125,35 +160,53 @@ rdp_vc_send_chunked(
 
 	/* Emits at least one chunk even if msg_len is zero. */
 	do {
+		/* Takes the next piece, at most one chunk long. */
 		piece = msg_len - offset;
 		if (piece > RDP_VC_CHUNK_SIZE)
 			piece = RDP_VC_CHUNK_SIZE;
-		flags = 0U;
+
+		/* Starts from the caller's flags and marks the first chunk. */
+		flags = channel_flags;
 		if (offset == 0U)
 			flags |= RDP_CHANNEL_FLAG_FIRST;
+
+		/* Marks the last chunk. */
 		if (offset + piece == msg_len)
 			flags |= RDP_CHANNEL_FLAG_LAST;
+
+		/* Writes the chunk header: first the whole message's length. */
 		rdp_buf_clear(&pkt);
 		error = rdp_buf_append_u32_le(&pkt, (uint32_t)msg_len);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Writes the channel flags. */
 		error = rdp_buf_append_u32_le(&pkt, flags);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Writes the piece itself. */
 		error = rdp_buf_append(&pkt, msg + offset, piece);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Sends the chunk. */
 		error = send_mcs(ctx, pkt.data, pkt.len);
 		if (error != RDP_OK)
 			goto fail;
+
+		/* Moves past the piece. */
 		offset += piece;
 	} while (offset < msg_len);
+
+	/* Releases the chunk buffer. */
 	rdp_buf_free(&pkt);
 
 	/* Succeeded: static virtual channel message sent. */
 	return RDP_OK;
 
 fail:
+	/* Releases the chunk buffer and reports why the message stopped. */
 	rdp_buf_free(&pkt);
 	return error;
 }
@@ -172,13 +225,24 @@ rdp_dynvc_encode_caps(
 	error = rdp_buf_append_u8(out, (uint8_t)(DYNVC_CMD_CAPS << 4));
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the pad byte. */
 	error = rdp_buf_append_u8(out, 0U);
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the version. */
 	error = rdp_buf_append_u16_le(out, version);
 	if (error != RDP_OK)
 		return error;
-	return rdp_buf_append_zeros(out, 8U);
+
+	/* Writes the four priority charges as zero. */
+	error = rdp_buf_append_zeros(out, 8U);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the capabilities PDU is appended. */
+	return RDP_OK;
 }
 
 /*
@@ -195,10 +259,19 @@ rdp_dynvc_encode_caps_response(
 	error = rdp_buf_append_u8(out, (uint8_t)(DYNVC_CMD_CAPS << 4));
 	if (error != RDP_OK)
 		return error;
+
+	/* Writes the pad byte. */
 	error = rdp_buf_append_u8(out, 0U);
 	if (error != RDP_OK)
 		return error;
-	return rdp_buf_append_u16_le(out, version);
+
+	/* Writes the version chosen. */
+	error = rdp_buf_append_u16_le(out, version);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the capabilities response is appended. */
+	return RDP_OK;
 }
 
 /*
@@ -220,22 +293,31 @@ rdp_dynvc_encode_create_req(
 	error = append_var_uint(&tmp, channel_id, &cbid);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the header with the channel ID's width. */
 	error = rdp_buf_append_u8(out, (uint8_t)((DYNVC_CMD_CREATE << 4) | cbid));
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the channel ID. */
 	error = rdp_buf_append(out, tmp.data, tmp.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the channel name with its terminating NUL. */
 	nlen = strlen(name) + 1U;
 	error = rdp_buf_append(out, name, nlen);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Releases the channel ID buffer. */
 	rdp_buf_free(&tmp);
 
 	/* Succeeded: DYNVC_CREATE_REQ encoded. */
 	return RDP_OK;
 
 fail:
+	/* Releases the channel ID buffer and reports the failure. */
 	rdp_buf_free(&tmp);
 	return error;
 }
@@ -258,21 +340,30 @@ rdp_dynvc_encode_create_rsp(
 	error = append_var_uint(&tmp, channel_id, &cbid);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the header with the channel ID's width. */
 	error = rdp_buf_append_u8(out, (uint8_t)((DYNVC_CMD_CREATE << 4) | cbid));
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the channel ID. */
 	error = rdp_buf_append(out, tmp.data, tmp.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the creation status. */
 	error = rdp_buf_append_u32_le(out, status);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Releases the channel ID buffer. */
 	rdp_buf_free(&tmp);
 
 	/* Succeeded: DYNVC_CREATE_RSP encoded. */
 	return RDP_OK;
 
 fail:
+	/* Releases the channel ID buffer and reports the failure. */
 	rdp_buf_free(&tmp);
 	return error;
 }
@@ -296,21 +387,30 @@ rdp_dynvc_encode_data(
 	error = append_var_uint(&tmp, channel_id, &cbid);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the header with the channel ID's width. */
 	error = rdp_buf_append_u8(out, (uint8_t)((DYNVC_CMD_DATA << 4) | cbid));
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the channel ID. */
 	error = rdp_buf_append(out, tmp.data, tmp.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the data. */
 	error = rdp_buf_append(out, payload, len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Releases the channel ID buffer. */
 	rdp_buf_free(&tmp);
 
 	/* Succeeded: DYNVC_DATA encoded. */
 	return RDP_OK;
 
 fail:
+	/* Releases the channel ID buffer and reports the failure. */
 	rdp_buf_free(&tmp);
 	return error;
 }
@@ -332,33 +432,49 @@ rdp_dynvc_encode_data_first(
 	uint8_t len_cbid;
 	int error;
 
+	/* Encodes the channel ID and total length first, to learn their widths. */
 	rdp_buf_init(&ch_buf);
 	rdp_buf_init(&len_buf);
 	error = append_var_uint(&ch_buf, channel_id, &cbid);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Encodes the total length. */
 	error = append_var_uint(&len_buf, total_len, &len_cbid);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the header with both widths. */
 	error = rdp_buf_append_u8(out,
 		(uint8_t)((DYNVC_CMD_DATA_FIRST << 4) |
 			  ((len_cbid & 0x03U) << 2) | (cbid & 0x03U)));
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the channel ID. */
 	error = rdp_buf_append(out, ch_buf.data, ch_buf.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the total length. */
 	error = rdp_buf_append(out, len_buf.data, len_buf.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the first fragment. */
 	error = rdp_buf_append(out, payload, len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Releases the field buffers. */
 	rdp_buf_free(&ch_buf);
 	rdp_buf_free(&len_buf);
+
+	/* Succeeded: DYNVC_DATA_FIRST is encoded. */
 	return RDP_OK;
 
 fail:
+	/* Releases the field buffers and reports the failure. */
 	rdp_buf_free(&ch_buf);
 	rdp_buf_free(&len_buf);
 	return error;
@@ -381,18 +497,25 @@ rdp_dynvc_encode_close_req(
 	error = append_var_uint(&tmp, channel_id, &cbid);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the header with the channel ID's width. */
 	error = rdp_buf_append_u8(out, (uint8_t)((DYNVC_CMD_CLOSE << 4) | cbid));
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Writes the channel ID. */
 	error = rdp_buf_append(out, tmp.data, tmp.len);
 	if (error != RDP_OK)
 		goto fail;
+
+	/* Releases the channel ID buffer. */
 	rdp_buf_free(&tmp);
 
 	/* Succeeded: DYNVC_CLOSE_REQ encoded. */
 	return RDP_OK;
 
 fail:
+	/* Releases the channel ID buffer and reports the failure. */
 	rdp_buf_free(&tmp);
 	return error;
 }
@@ -428,6 +551,8 @@ rdp_dynvc_decode(
 	error = rdp_read_u8(&r, &hdr);
 	if (error != RDP_OK)
 		return error;
+
+	/* Splits the header into the command and the two field widths. */
 	msg->cmd = (uint8_t)((hdr >> 4) & 0x0FU);
 	cbid = (uint8_t)(hdr & 0x03U);
 	sp = (uint8_t)((hdr >> 2) & 0x03U);
@@ -439,45 +564,79 @@ rdp_dynvc_decode(
 			return error;
 
 		UNUSED_PARAMETER(pad);
-		return rdp_read_u16_le(&r, &msg->version);
+		/* Reads the version the other side offers or chose. */
+		error = rdp_read_u16_le(&r, &msg->version);
+		if (error != RDP_OK)
+			return error;
+
+		/* Succeeded: the capabilities are decoded. */
+		return RDP_OK;
 	}
+
+	/* Passes a client's compressed data and Soft-Sync by their command alone. */
 	if (receiver == RDP_DYNVC_AT_CLIENT &&
 	    (msg->cmd == DYNVC_CMD_DATA_FIRST_COMPRESSED ||
 	     msg->cmd == DYNVC_CMD_DATA_COMPRESSED ||
 	     msg->cmd == DYNVC_CMD_SOFT_SYNC))
 		return RDP_OK;
+
+	/* Reads the channel ID. */
 	error = read_var_uint(&r, cbid, &msg->channel_id);
 	if (error != RDP_OK)
 		return error;
+
+	/* Reads what follows by the command. */
 	if (msg->cmd == DYNVC_CMD_CREATE) {
-		if (receiver == RDP_DYNVC_AT_SERVER)
-			return rdp_read_u32_le(&r, &msg->creation_status);
+		/* The server is answered with a status. */
+		if (receiver == RDP_DYNVC_AT_SERVER) {
+			error = rdp_read_u32_le(&r, &msg->creation_status);
+			if (error != RDP_OK)
+				return error;
+
+			/* Succeeded: the answer to a Create is decoded. */
+			return RDP_OK;
+		}
 
 		/* The name ends with a NUL inside the message. */
 		rem = rdp_reader_rem(&r);
 		end = memchr(r.data + r.pos, '\0', rem);
 		if (end == NULL)
 			return RDP_ERR_PROTO;
+
+		/* Measures the name. */
 		name_len = (size_t)(end - (r.data + r.pos));
 		if (name_len == 0U)
 			return RDP_ERR_PROTO;
+
+		/* Copies a name short enough to be a known one. */
 		if (name_len <= DYNVC_NAME_MAX)
 			memcpy(msg->channel_name, r.data + r.pos, name_len);
+
+		/* Succeeded: a Create asks for a channel. */
 		return RDP_OK;
 	} else if (msg->cmd == DYNVC_CMD_DATA_FIRST) {
 		error = read_var_uint(&r, sp, &msg->total_len);
 		if (error != RDP_OK)
 			return error;
+
+		/* Takes the rest of the message as the first fragment. */
 		msg->data = r.data + r.pos;
 		msg->data_len = rdp_reader_rem(&r);
+
+		/* Succeeded: the first fragment is decoded. */
 		return RDP_OK;
 	} else if (msg->cmd == DYNVC_CMD_DATA) {
 		msg->data = r.data + r.pos;
 		msg->data_len = rdp_reader_rem(&r);
+
+		/* Succeeded: the data is decoded. */
 		return RDP_OK;
 	} else if (msg->cmd == DYNVC_CMD_CLOSE) {
+		/* Succeeded: a Close names only the channel. */
 		return RDP_OK;
 	}
+
+	/* Refuses any other command. */
 	return RDP_ERR_PROTO;
 }
 
@@ -501,6 +660,8 @@ rdp_dynvc_stream_feed(
 	if (msg->cmd == DYNVC_CMD_DATA && stream->active == 0) {
 		*out_data = msg->data;
 		*out_len = msg->data_len;
+
+		/* Succeeded: the message is whole. */
 		return RDP_OK;
 	}
 
@@ -508,6 +669,8 @@ rdp_dynvc_stream_feed(
 	if (msg->cmd == DYNVC_CMD_DATA_FIRST) {
 		if (msg->total_len > RDP_MAX_PDU_SIZE)
 			return RDP_ERR_NOMEM;
+
+		/* Starts gathering the new message. */
 		rdp_buf_clear(&stream->buf);
 		stream->expected_len = msg->total_len;
 		stream->active = 1;
@@ -517,6 +680,8 @@ rdp_dynvc_stream_feed(
 	error = rdp_buf_append(&stream->buf, msg->data, msg->data_len);
 	if (error != RDP_OK)
 		return error;
+
+	/* Delivers the message once all of it came. */
 	if (stream->buf.len >= stream->expected_len) {
 		stream->active = 0;
 		*out_data = stream->buf.data;
@@ -547,16 +712,38 @@ append_var_uint(
 	uint32_t val,
 	uint8_t *out_cbid)
 {
+	int error;
+
+	/* Writes a value up to 255 in one byte. */
 	if (val <= 0xFFU) {
 		*out_cbid = 0U;
-		return rdp_buf_append_u8(buf, (uint8_t)val);
+		error = rdp_buf_append_u8(buf, (uint8_t)val);
+		if (error != RDP_OK)
+			return error;
+
+		/* Succeeded: one byte is written. */
+		return RDP_OK;
 	}
+
+	/* Writes a value up to 65535 in two bytes. */
 	if (val <= 0xFFFFU) {
 		*out_cbid = 1U;
-		return rdp_buf_append_u16_le(buf, (uint16_t)val);
+		error = rdp_buf_append_u16_le(buf, (uint16_t)val);
+		if (error != RDP_OK)
+			return error;
+
+		/* Succeeded: two bytes are written. */
+		return RDP_OK;
 	}
+
+	/* Writes any other value in four bytes. */
 	*out_cbid = 2U;
-	return rdp_buf_append_u32_le(buf, val);
+	error = rdp_buf_append_u32_le(buf, val);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: four bytes are written. */
+	return RDP_OK;
 }
 
 /* Reads a 1-, 2-, or 4-byte variable-width integer according to cbid. */
@@ -569,21 +756,38 @@ read_var_uint(
 	uint8_t v8;
 	uint16_t v16;
 	int error;
+
+	/* Reads a one-byte value. */
 	if (cbid == 0U) {
 		error = rdp_read_u8(r, &v8);
 		if (error != RDP_OK)
 			return error;
+
+		/* Succeeded: one byte is read. */
 		*out = v8;
 		return RDP_OK;
 	}
+
+	/* Reads a two-byte value. */
 	if (cbid == 1U) {
 		error = rdp_read_u16_le(r, &v16);
 		if (error != RDP_OK)
 			return error;
+
+		/* Succeeded: two bytes are read. */
 		*out = v16;
 		return RDP_OK;
 	}
-	if (cbid == 2U)
-		return rdp_read_u32_le(r, out);
-	return RDP_ERR_PROTO;
+
+	/* Refuses a width the protocol does not define. */
+	if (cbid != 2U)
+		return RDP_ERR_PROTO;
+
+	/* Reads a four-byte value. */
+	error = rdp_read_u32_le(r, out);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: four bytes are read. */
+	return RDP_OK;
 }

@@ -24,6 +24,7 @@
 #include "rdp-headless.h"
 #include "bridge.h"
 #include "netdisp.h"
+#include "record.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/wayland/backend/keiland-backend-security-key.h"
@@ -180,6 +181,7 @@ main(
 	server.touchpad_speed = 100;
 	server.touchpad_acceleration = KWL_ACCEL_MEDIUM;
 	server.touchpad_natural = 1;
+	server.touchpad_scroll_speed = 100;
 	server.repeat_rate = 25;
 	server.repeat_delay_ms = 400;
 	server.ime_method = 0;
@@ -221,6 +223,7 @@ main(
 	backend_host.lid_changed = kwl_backend_lid_changed;
 	backend_host.keys_changed = kwl_backend_keys_changed;
 	backend_host.session_admin = kwl_admin_answer;
+	backend_host.session_change = kwl_backend_session_change;
 	backend_host.extend_prepared = kwl_netdisp_extend_prepared;
 	backend_host.extend_attach = kwl_netdisp_extend_attach;
 
@@ -1929,6 +1932,10 @@ event_loop(
 		/* A test image's screen capture takes its requests (shot.c). */
 		kwl_shot_tick(server);
 
+		/* The screen recording's recorder, pictures and time limits, and the frame it owes (record.c), and its panel (record-panel.c). */
+		kwl_record_tick(server, now);
+		kwl_record_panel_tick(server);
+
 		/* A failed listener or connection ends the loop; the snapshot holds no ownership beyond this iteration. */
 		if (error != 0)
 			return error;
@@ -2004,6 +2011,9 @@ service_cleanup(
 	kwl_compose_quiesce(server);
 	kwl_shot_close(server);
 	kwl_screenshot_close(server);
+
+	/* A screen recording ends: its recorder writes the file on its own (record.c). */
+	kwl_record_finish(server);
 
 	/* Each client cleanup closes both user-received and still-kernel-queued rights. */
 	while (server->clients != NULL)
@@ -2434,6 +2444,11 @@ children_reap(
 		if (taken)
 			continue;
 
+		/* The screen recorder (record.c). */
+		taken = kwl_record_child_ended(server, (long)child, status);
+		if (taken)
+			continue;
+
 		/* An online synchronization daemon (online-daemons.c). */
 		taken = kwl_online_daemons_child_ended(server, (long)child, status);
 		if (taken)
@@ -2571,6 +2586,23 @@ kwl_perf_report(
 		    (double)perf->compose_present_cycles / per_ms / (double)perf->compose_frames,
 		    (double)perf->compose_cycles / per_ms / (double)perf->compose_frames);
 	}
+
+	/* The windows' answers to the frame callbacks, with the averages of their times (frame-pace.h). */
+	if (perf->pace.samples != 0) {
+		printf("KWL PERF pace samples=%u queued=%u slow=%u enter=%u app_ms=%.1f cpu_ms=%.1f frame_ms=%.1f lost=%u\n",
+		    perf->pace.samples,
+		    perf->pace.queued,
+		    perf->pace.slow,
+		    perf->pace.entered,
+		    (double)perf->pace.app_us / 1000.0 / (double)perf->pace.samples,
+		    (double)perf->pace.cpu_us / 1000.0 / (double)perf->pace.samples,
+		    (double)perf->pace.frame_us / 1000.0 / (double)perf->pace.samples,
+		    perf->pace.lost);
+	}
+
+	/* The glass's backdrops: blurred anew, or kept as the scene under the window had not changed. */
+	if (perf->backdrop_drawn != 0 || perf->backdrop_kept != 0)
+		printf("KWL PERF backdrop drawn=%u kept=%u\n", perf->backdrop_drawn, perf->backdrop_kept);
 
 	/* The render thread's steps of a frame, averages then longest, in milliseconds. */
 	if (perf->rec_frames != 0) {

@@ -800,6 +800,7 @@ exception_create(
 	if (object == NULL)
 		return ENOMEM;
 	object->kind = VM_KIND_PLATFORM;
+	object->flags |= VM_OBJECT_ERROR_DATA;
 	object->internal = vm_value_cell(state);
 
 	/* Succeeded: the exception. */

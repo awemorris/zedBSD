@@ -1,0 +1,41 @@
+#version 450
+// 16 storage buffers in one stage.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer B0 { uint v[]; } b0;
+layout(set = 0, binding = 1, std430) buffer B1 { uint v[]; } b1;
+layout(set = 0, binding = 2, std430) buffer B2 { uint v[]; } b2;
+layout(set = 0, binding = 3, std430) buffer B3 { uint v[]; } b3;
+layout(set = 0, binding = 4, std430) buffer B4 { uint v[]; } b4;
+layout(set = 0, binding = 5, std430) buffer B5 { uint v[]; } b5;
+layout(set = 0, binding = 6, std430) buffer B6 { uint v[]; } b6;
+layout(set = 0, binding = 7, std430) buffer B7 { uint v[]; } b7;
+layout(set = 0, binding = 8, std430) buffer B8 { uint v[]; } b8;
+layout(set = 0, binding = 9, std430) buffer B9 { uint v[]; } b9;
+layout(set = 0, binding = 10, std430) buffer B10 { uint v[]; } b10;
+layout(set = 0, binding = 11, std430) buffer B11 { uint v[]; } b11;
+layout(set = 0, binding = 12, std430) buffer B12 { uint v[]; } b12;
+layout(set = 0, binding = 13, std430) buffer B13 { uint v[]; } b13;
+layout(set = 0, binding = 14, std430) buffer B14 { uint v[]; } b14;
+layout(set = 0, binding = 15, std430) buffer B15 { uint v[]; } b15;
+void main()
+{
+	uint x = gl_GlobalInvocationID.x;
+	uint a = 0u;
+	a = a * 31u + b0.v[x];
+	a = a * 31u + b1.v[x];
+	a = a * 31u + b2.v[x];
+	a = a * 31u + b3.v[x];
+	a = a * 31u + b4.v[x];
+	a = a * 31u + b5.v[x];
+	a = a * 31u + b6.v[x];
+	a = a * 31u + b7.v[x];
+	a = a * 31u + b8.v[x];
+	a = a * 31u + b9.v[x];
+	a = a * 31u + b10.v[x];
+	a = a * 31u + b11.v[x];
+	a = a * 31u + b12.v[x];
+	a = a * 31u + b13.v[x];
+	a = a * 31u + b14.v[x];
+	b15.v[x] = a;
+}

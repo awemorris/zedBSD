@@ -41,6 +41,12 @@
 /* The largest response a request reads, in bytes. */
 #define LOADER_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
 
+/*
+ * The most body bytes a request given away to be streamed (net_request_give) holds for its client to take, before the
+ * loader stops reading it until they are taken.
+ */
+#define LOADER_STREAM_WAIT	((size_t)64U * 1024U * 1024U)
+
 /* The bytes read from a connection at a time. */
 #define LOADER_CHUNK		16384U
 
@@ -468,12 +474,14 @@ struct loader_socket_chunk {
  * to wait for it.
  *
  * Of the response handed over in parts (net_loader_client_send_progress):
- * on_progress is the callback (NULL for none; fixed when it is made) and
+ * on_progress is the callback (NULL for none; fixed when it is made, and
+ * read by the network thread), teller the one the dispatch calls (the same
+ * until the request is given to another client, net_request_give) and
  * decode what the network thread keeps for it.  Under the loader's lock:
  * progress_queued says the request is on its client's progressed list
  * (linked by progress_next), given_head says the head is waiting (1) or was
  * taken (2) with given_status, given_redirects, given_opener_policy_hops,
- * given_headers, given_url and given_timing
+ * given_origin_changes, given_headers, given_url and given_timing
  * (the request's times when the head was handed over), and given_bytes the
  * body bytes that came since the callback last took them.
  * Of the request's own body that went out: sent_told is how many bytes of it
@@ -553,11 +561,14 @@ struct net_request {
 	int frame;
 	int scripted;
 	int worker;
+	int track;
 	/* Whether it waits for a place behind the others (net_send; the network thread clears it once urged), and whether its urge was asked (under lock). */
 	int speculative;
-	/* Whether an image waits for a place behind the other images (net_send; the network thread clears it once urged). */
-	int background;
 	int asked_urge;
+	/* How far behind the other images an image waits for a place (net_send; the network thread's), and what was asked since and whether anything was (under lock). */
+	int background;
+	int asked_background;
+	int asked_place;
 	/* The time on the loader's clock by which it ends (0: none): as asked (under lock), and the network thread's copy (net_request_expire). */
 	uint64_t asked_expiry;
 	uint64_t expiry;
@@ -602,6 +613,7 @@ struct net_request {
 	int heard;
 	int unkept;
 	net_request_progress on_progress;
+	net_request_progress teller;
 	struct loader_decode decode;
 	struct net_request *progress_next;
 	int progress_queued;
@@ -609,6 +621,7 @@ struct net_request {
 	int given_status;
 	int given_redirects;
 	int given_opener_policy_hops;
+	int given_origin_changes;
 	struct wb_buffer given_headers;
 	struct wb_buffer given_url;
 	struct wb_buffer given_bytes;
@@ -616,6 +629,14 @@ struct net_request {
 	size_t sent_told;
 	size_t given_sent;
 	int given_sent_moved;
+	/*
+	 * A request given away to be streamed (streaming, under lock): what of its body is decoded is dropped from raw, the
+	 * end gives no body, and while its client has too much to take (paused, under lock) the network thread holds it back
+	 * (held, the network thread's).
+	 */
+	int streaming;
+	int paused;
+	int held;
 	/* The WebSocket it opens (NULL for any other request). */
 	struct loader_socket *channel;
 };
@@ -739,6 +760,8 @@ struct net_loader {
 	int urge_asked;
 	int expiry_asked;
 	int rung;
+	/* Whether a client took what a paused request held, for the network thread to read it on. */
+	int resume_asked;
 	int stopping;
 	struct wb_os_waker *control;
 	struct net_loader_client own;
@@ -882,6 +905,7 @@ size_t loader_h2_links(const struct net_loader *loader, const char *key);
 int loader_h2_promote(struct net_request *request);
 int loader_h2_attach(struct net_request *request, struct loader_link *link);
 void loader_h2_detach(struct net_request *request, int cancel);
+void loader_h2_unpause(struct net_request *request);
 void loader_h2_reprioritize(struct net_request *request);
 size_t loader_h2_gather(struct net_loader *loader, size_t count, int *cut);
 void loader_h2_resume(struct net_loader *loader);

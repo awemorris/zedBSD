@@ -6,8 +6,7 @@
  */
 
 /*
- * The Display page's arrangement (ws113-p006; arrange.h says what and
- * why).
+ * The Display page's arrangement (arrange.h says what and why).
  */
 
 #include "arrange.h"

@@ -168,7 +168,6 @@ void ol_queue_note_db_commit_locked(struct ol_queue *queue);
 void ol_queue_record_settled_locked(struct ol_queue *queue, const char *key, uint64_t serial);
 int ol_queue_is_in_flight_locked(const struct ol_queue *queue, uint64_t seq);
 int ol_queue_is_save_pending_locked(const struct ol_queue *queue, uint64_t seq);
-char *ol_queue_resolve_object(struct ol_db *db, const char *object);
 int ol_queue_db_read_change(struct ol_db *db, const char *key, struct ol_change *change, int *unreadable_out);
 int ol_queue_db_put_change(struct ol_batch *batch, const struct ol_change *change);
 int ol_queue_db_put_u_record(struct ol_batch *batch, const char *uuid, const char *state_str, const char *to_uuid, int64_t wall_now);

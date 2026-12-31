@@ -7,13 +7,15 @@
 
 /*
  * Deterministic malformed-reply tests for accountd's external response
- * parsers: HTTP framing (https.c), OAuth token and error JSON (oauth.c),
- * and Apple IMAP responses (apple.c).
+ * parsers: HTTP framing (https.c on libonline's http.c and tls.c), OAuth token
+ * and error JSON (oauth.c), and Apple IMAP responses (apple.c).
  *
  * Compiled three times by tests/accountd-reply-host-test.sh with one of
  * TARGET_HTTPS, TARGET_OAUTH or TARGET_APPLE defined, so each target includes
- * its parser directly and invokes its static functions without symbol clashes.
- * Network I/O, TLS and the monotonic clock are replaced with in-memory fakes.
+ * its parser directly and can reach inside it without symbol clashes.
+ * Network I/O, TLS and the monotonic clock are replaced with in-memory fakes;
+ * the HTTPS target also replaces the TLS connector with one that opens the
+ * in-memory stream.
  */
 
 #include <errno.h>
@@ -27,7 +29,21 @@
 #include <syslog.h>
 #include <time.h>
 
+/*
+ * Everything the included sources take from the system comes first, so that the
+ * replacements below rename only their calls.
+ */
 #ifdef TARGET_HTTPS
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include <crypto/crypto.h>
 #include <crypto/err.h>
 #include <crypto/x509.h>
 #include <ssl/ssl.h>
@@ -118,6 +134,8 @@ static unsigned long parse_rounds(int argc, char **argv, unsigned long fallback)
 #ifdef TARGET_HTTPS
 static time_t fake_time(time_t *out);
 static void fake_ERR_clear_error(void);
+static int fake_SSL_shutdown(void *ssl);
+static void fake_SSL_free(void *ssl);
 #endif
 
 /*
@@ -129,17 +147,57 @@ static void fake_ERR_clear_error(void);
 #define SSL_write		fake_SSL_write
 #define SSL_get_error		fake_SSL_get_error
 #define SSL_pending		fake_SSL_pending
+#define SSL_shutdown		fake_SSL_shutdown
+#define SSL_free		fake_SSL_free
 #define ERR_clear_error		fake_ERR_clear_error
 #define poll			fake_poll
 #define clock_gettime		fake_clock_gettime
 #define time			fake_time
 
+/* The TLS connector is renamed away: the test's own opens the in-memory stream. */
+#define ol_tls_connect		real_tls_connect
+#include "userland/desktop/libonline/tls.c"
+#undef ol_tls_connect
+
+/* Opens a session over active_stream without a socket or a handshake. */
+int
+ol_tls_connect(
+	const char *host,
+	unsigned port,
+	const char *ca_file,
+	int64_t deadline,
+	struct ol_cancel *cancel,
+	struct ol_tls **tls)
+{
+	struct ol_tls *session;
+
+	(void)host;
+	(void)port;
+	(void)ca_file;
+	(void)deadline;
+	(void)cancel;
+
+	/* A session with no descriptor, whose reads and writes are the fakes. */
+	session = calloc(1U, sizeof(*session));
+	if (session == NULL)
+		return ENOMEM;
+	session->descriptor = -1;
+	session->ssl = (SSL *)&active_stream;
+	*tls = session;
+
+	/* Succeeded: the stream is open. */
+	return 0;
+}
+
+#include "userland/desktop/libonline/http.c"
 #include "userland/desktop/accountd/https.c"
 
 #undef SSL_read
 #undef SSL_write
 #undef SSL_get_error
 #undef SSL_pending
+#undef SSL_shutdown
+#undef SSL_free
 #undef ERR_clear_error
 #undef poll
 #undef clock_gettime
@@ -711,6 +769,25 @@ fake_ERR_clear_error(
 	void)
 {
 }
+
+/* There is no TLS session to shut down. */
+static int
+fake_SSL_shutdown(
+	void *ssl)
+{
+	(void)ssl;
+
+	/* Succeeded: nothing to do. */
+	return 1;
+}
+
+/* The session points into the test's own stream, which is not released. */
+static void
+fake_SSL_free(
+	void *ssl)
+{
+	(void)ssl;
+}
 #endif
 
 /*
@@ -896,7 +973,7 @@ parse_rounds(
 }
 
 #ifdef TARGET_HTTPS
-/* Feeds one HTTP response byte stream through https.c's write, header and body parsers. */
+/* Makes one exchange of https.c whose server answers with the given byte stream. */
 static int
 run_https_once(
 	const unsigned char *bytes,
@@ -909,90 +986,25 @@ run_https_once(
 	struct ac_response *response,
 	int64_t *elapsed_ms)
 {
-	struct ac_tls tls;
-	struct ac_tls_reader reader;
-	struct ac_http_meta meta;
-	unsigned char *header_buffer;
-	size_t header_end;
-	size_t total_read;
-	size_t extra_length;
+	struct ac_endpoint endpoint;
 	int64_t start_ms;
-	int64_t deadline;
-	int eof;
 	int error;
 
-	/* Resets output, synthetic stream and 30-second deadline. */
+	/* Resets output and the synthetic stream. */
 	memset(response, 0, sizeof(*response));
 	stream_reset(bytes, length, piece_max, clean_eof, stall_at_end, want_read_every, poll_step_ms);
 	start_ms = ac_clock_now_ms();
-	deadline = start_ms + AC_HTTPS_TOTAL_MS;
 
-	/* Builds an in-memory ac_tls handle without opening any socket. */
-	memset(&tls, 0, sizeof(tls));
-	tls.descriptor = 99;
-	tls.ssl = (SSL *)&active_stream;
+	/* The endpoint is never dialled: the connector is the test's. */
+	memset(&endpoint, 0, sizeof(endpoint));
+	endpoint.host = "localhost";
+	endpoint.port = 443U;
 
-	/* Exercises the non-blocking TLS write path and pending query with a synthetic request. */
-	(void)fake_SSL_pending(&active_stream);
-	error = ac_tls_write(&tls, "POST /token HTTP/1.1\r\nHost: example\r\n\r\n", 39U, deadline);
-	if (error != 0) {
-		*elapsed_ms = ac_clock_now_ms() - start_ms;
-		return error;
-	}
-
-	/* Reads and parses the response header block. */
-	header_buffer = malloc(AC_HTTPS_HEADER_MAX);
-	if (header_buffer == NULL) {
-		*elapsed_ms = ac_clock_now_ms() - start_ms;
-		return ENOMEM;
-	}
-	header_end = 0U;
-	total_read = 0U;
-	eof = 0;
-	error = read_header_block(&tls, deadline, header_buffer, &header_end, &total_read, &eof);
-	if (error == 0)
-		error = parse_headers(header_buffer, header_end, &meta);
-
-	/* Streams the body according to the parsed framing metadata. */
-	if (error == 0) {
-		memset(&reader, 0, sizeof(reader));
-		reader.tls = &tls;
-		reader.deadline = deadline;
-		reader.clean_eof = eof;
-		extra_length = total_read - header_end;
-		if (extra_length > 0U) {
-			if (extra_length > sizeof(reader.buffer))
-				extra_length = sizeof(reader.buffer);
-			memcpy(reader.buffer, header_buffer + header_end, extra_length);
-			reader.available = extra_length;
-		}
-		if (meta.status == 204 || meta.status == 304) {
-			response->body = calloc(1U, 1U);
-			if (response->body == NULL)
-				error = ENOMEM;
-			else
-				response->length = 0U;
-		} else if (meta.chunked != 0) {
-			error = read_body_chunked(&reader, &response->body, &response->length);
-		} else if (meta.has_length != 0) {
-			error = read_body_length(&reader, meta.content_length, &response->body, &response->length);
-		} else {
-			error = read_body_eof(&reader, &response->body, &response->length);
-		}
-		pk_crypto_wipe(reader.buffer, sizeof(reader.buffer));
-	}
-
-	/* Publishes metadata and frees the temporary header buffer. */
-	pk_crypto_wipe(header_buffer, AC_HTTPS_HEADER_MAX);
-	free(header_buffer);
+	/* A POST with a form, as the token endpoint is asked. */
+	error = ac_https_exchange(&endpoint, "POST", "/token", NULL, "a=b", 3U, response);
 	*elapsed_ms = ac_clock_now_ms() - start_ms;
-	if (error != 0) {
-		ac_response_free(response);
+	if (error != 0)
 		return error;
-	}
-	response->status = meta.status;
-	response->retry_after = meta.retry_after;
-	memcpy(response->type, meta.type, sizeof(response->type));
 
 	/* Succeeded: response decoded. */
 	return 0;

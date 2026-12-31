@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks, on the Linux host, that a page's media-src decides which sources its
-# <audio> and <video> take: the page's own origin, another origin, a redirect,
+# <audio> and <video> take, and their <track> reads: the page's own origin, another origin, a redirect,
 # data:, a MediaSource's blob: URL and <source> children, with the violation
 # told once per source; a report-only policy lets the source in and tells of
 # it, and a page with no policy takes everything.  The files are served by two
@@ -91,6 +91,20 @@ async function sources(name, urls) {
 	await report(name, seen.join(','));
 	a.remove();
 }
+async function track(name, url) {
+	var v = document.createElement('video'), k = document.createElement('track');
+	k.default = true;
+	k.src = url;
+	var result = new Promise(function (r) {
+		setTimeout(() => r('none'), 8000);
+		k.addEventListener('load', () => r('load'));
+		k.addEventListener('error', () => r('error' + k.readyState));
+	});
+	v.append(k);
+	document.body.append(v);
+	await report(name, await result);
+	v.remove();
+}
 async function mse(name) {
 	var v = document.createElement('video'), ms = new MediaSource();
 	var result = new Promise(function (r) {
@@ -115,6 +129,7 @@ async function mse(name) {
 		await mse('mse');
 	} else if (location.search.indexOf('case=none') >= 0) {
 		await load('none-same', '/short.wav');
+		await track('none-track', '/short.vtt');
 	} else if (location.search.indexOf('case=ro') >= 0) {
 		await load('report-only', '/short.wav');
 		await load('report-only-redirect', '/to-other');
@@ -209,6 +224,7 @@ CHK end
 EXPECTED
 cat > "$work/none.expected" <<'EXPECTED'
 CHK none-same error4 viol media-src /short.wav
+CHK none-track error3 viol media-src /short.vtt
 CHK end
 EXPECTED
 cat > "$work/ro.expected" <<'EXPECTED'

@@ -603,6 +603,77 @@ port_call_covered(
 	return vm_pin_return(window->realm->heap, mark, status);
 }
 
+/*
+ * canvasCarry(canvas): the port a transferred OffscreenCanvas's picture comes
+ * back over, from the message prelude, or null.
+ */
+int
+bind_port_canvas_carry(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value argument;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A window without the prelude's hooks carries none. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->port_hooks == NULL)
+		return 0;
+
+	/* Keeps in a slot what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
+	argument = js_argument(args, count, 0);
+
+	/* Succeeded when the prelude answers. */
+	status = port_call(window, "carryCanvas", &argument, 1, result);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * canvasAdopt(canvas, port): an OffscreenCanvas that arrived with the port of
+ * its picture sends it there.
+ */
+int
+bind_port_canvas_adopt(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value arguments[2];
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A window without the prelude's hooks takes none. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->port_hooks == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = js_argument(args, count, 0);
+	arguments[1] = js_argument(args, count, 1);
+	vm_pin_local_values(realm->heap, arguments, 2U);
+
+	/* Succeeded when the prelude takes it. */
+	status = port_call(window, "adoptCanvas", arguments, 2, result);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
 /* Reads an argument as the number of an end. */
 static int
 port_end(

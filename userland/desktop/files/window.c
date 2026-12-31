@@ -281,6 +281,22 @@ fm_window_close(
 }
 
 /*
+ * Takes the window off the screen before the program ends: its surface is
+ * destroyed and the request flushed to the compositor, while the application,
+ * which the threads wake, stays until fm_window_close.
+ */
+void
+fm_window_hide(
+	struct fm_window *window)
+{
+	/* The window alone; libkeiland flushes the application's connection as it closes it. */
+	if (window->kui != NULL)
+		kl_window_close(window->kui);
+	window->kui = NULL;
+	window->surface = NULL;
+}
+
+/*
  * Returns a monotonic time in milliseconds (0 when the clock cannot be read).
  */
 uint64_t
@@ -525,16 +541,23 @@ window_axis(
 		return;
 	}
 
-	/* The vertical distance in the window's units, then in the compositor's steps. */
+	/*
+	 * A touch pad's fingers scroll as fingers do: the distance they moved, in
+	 * the window's units and unrounded.  A move across is nothing for the
+	 * window; fingers that have not moved (nothing on either axis) stop a
+	 * glide.
+	 */
+	if (event->axis_source == KL_AXIS_SOURCE_FINGER) {
+		if (event->dy == 0.0 && event->dx != 0.0)
+			return;
+		window_pad_push(window, FM_TOUCH_PAD, time, window_units(window, event->dy));
+		return;
+	}
+
+	/* The wheel's vertical distance in the window's units, then in the compositor's steps. */
 	if (event->dy == 0.0)
 		return;
 	units = window_units(window, event->dy) / WINDOW_KL_SCROLL_SCALE;
-
-	/* A touch pad's fingers scroll as fingers do, unrounded. */
-	if (event->axis_source == KL_AXIS_SOURCE_FINGER) {
-		window_pad_push(window, FM_TOUCH_PAD, time, units * WINDOW_SCROLL_SCALE);
-		return;
-	}
 
 	/* A wheel's whole steps, scaled to the window's units. */
 	input = fm_window_push(window, FM_EVENT_AXIS);

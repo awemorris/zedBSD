@@ -100,6 +100,8 @@ enum glass_icon {
 	GLASS_ICON_APP_INSTALLER,
 	/* Remote Desktop. */
 	GLASS_ICON_APP_REMOTE,
+	/* Calculator. */
+	GLASS_ICON_APP_CALCULATOR,
 	GLASS_ICON_COUNT
 };
 

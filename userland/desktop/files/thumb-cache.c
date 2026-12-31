@@ -11,6 +11,11 @@
  * PDF too; this file finds a record's place and stamp, reads records back
  * and trims the cache.
  *
+ * Finding and reading a record are apart from following a child, so that a
+ * job away from the window's thread can do them (thumb.c): the file is
+ * asked about once (fm_thumb_cache_file) and everything after uses what that
+ * told.  Nothing here keeps anything between calls.
+ *
  * A thumbnail made once is kept in the user's cache folder
  * ($XDG_CACHE_HOME, else ~/.cache, then keiland/thumbnails), named by the
  * SHA-256 of the file's path, as a binary PPM whose comment line records the
@@ -95,22 +100,56 @@ fm_thumb_kind(
 }
 
 /*
- * Reads the kept thumbnail of a file, when the cache has one recorded for
- * the file as it is now (its modification time and size).  Returns 0,
- * EINVAL when a failure is kept for the file as it is now, or
- * ENOENT when there is none (or a stale or damaged one).
+ * Looks at a file and tells where its record is in the cache (its folder
+ * made) and the stamp its comment line holds for the file as it is now (its
+ * modification time and size; the comment's text without "# ").  Returns
+ * 0 or an errno value.
  */
 int
-fm_thumb_cache_read(
+fm_thumb_cache_file(
 	const char *path,
-	struct kl_image *image)
+	struct fm_thumb_file *file)
 {
 	struct stat status;
-	char record[FM_PATH_MAX];
+	int written;
+	int error;
+
+	/* The file as it is now. */
+	memset(file, 0, sizeof(*file));
+	error = stat(path, &status);
+	if (error != 0)
+		return errno;
+	file->modified = status.st_mtime;
+	file->size = (uint64_t)status.st_size;
+
+	/* The record's place. */
+	error = cache_record_path(path, file->record, sizeof(file->record));
+	if (error != 0)
+		return error;
+
+	/* The stamp. */
+	written = snprintf(file->stamp, sizeof(file->stamp), "%s mtime=%lld size=%llu", &CACHE_MARK[2], (long long)status.st_mtime, (unsigned long long)status.st_size);
+	if (written < 0 || (size_t)written >= sizeof(file->stamp))
+		return ENAMETOOLONG;
+
+	/* Succeeded: where the record is and what it must say. */
+	return 0;
+}
+
+/*
+ * Reads the kept thumbnail of a file looked at, when the cache has one
+ * recorded for it as it was then.  Returns 0, EINVAL when a failure is kept
+ * for it, or ENOENT when there is none (or a stale or damaged one).
+ */
+int
+fm_thumb_cache_load(
+	const struct fm_thumb_file *file,
+	struct kl_image *image)
+{
 	unsigned char *row;
 	long long modified;
 	unsigned long long size;
-	FILE *file;
+	FILE *record;
 	size_t got;
 	int width;
 	int height;
@@ -119,44 +158,36 @@ fm_thumb_cache_read(
 	int x;
 	int y;
 
-	/* The file as it is now, and its record's place. */
-	memset(image, 0, sizeof(*image));
-	error = stat(path, &status);
-	if (error != 0)
-		return ENOENT;
-	error = cache_record_path(path, record, sizeof(record));
-	if (error != 0)
-		return ENOENT;
-
 	/* The record's header, line by line: the PPM's kind, the mark with the time and size, the size, the depth. */
-	file = fopen(record, "rb");
-	if (file == NULL)
+	memset(image, 0, sizeof(*image));
+	record = fopen(file->record, "rb");
+	if (record == NULL)
 		return ENOENT;
-	error = cache_header(file, &modified, &size, &width, &height, &failed);
+	error = cache_header(record, &modified, &size, &width, &height, &failed);
 	if (error != 0 ||
-	    modified != (long long)status.st_mtime ||
-	    size != (unsigned long long)status.st_size) {
-		fclose(file);
+	    modified != (long long)file->modified ||
+	    size != (unsigned long long)file->size) {
+		fclose(record);
 		return ENOENT;
 	}
 
-	/* Reports a failure kept for the file as it is now. */
+	/* Reports a failure kept for the file as it was. */
 	if (failed) {
-		fclose(file);
+		fclose(record);
 		return EINVAL;
 	}
 
 	/* Refuses a size no thumbnail has. */
 	if (width < 1 || width > CACHE_SIDE_MAX ||
 	    height < 1 || height > CACHE_SIDE_MAX) {
-		fclose(file);
+		fclose(record);
 		return ENOENT;
 	}
 
 	/* The pixels, a row at a time. */
 	error = kl_image_create(image, width, height);
 	if (error != 0) {
-		fclose(file);
+		fclose(record);
 		return ENOENT;
 	}
 
@@ -164,13 +195,13 @@ fm_thumb_cache_read(
 	row = malloc((size_t)width * 3U);
 	if (row == NULL) {
 		kl_image_release(image);
-		fclose(file);
+		fclose(record);
 		return ENOENT;
 	}
 
 	/* Each row's bytes into the image's pixels. */
 	for (y = 0; y < height; y++) {
-		got = fread(row, 3U, (size_t)width, file);
+		got = fread(row, 3U, (size_t)width, record);
 		if (got != (size_t)width)
 			break;
 		for (x = 0; x < width; x++) {
@@ -181,7 +212,7 @@ fm_thumb_cache_read(
 
 	/* The row and the record are let go. */
 	free(row);
-	fclose(file);
+	fclose(record);
 
 	/* A short record is no thumbnail. */
 	if (y != height) {
@@ -190,41 +221,6 @@ fm_thumb_cache_read(
 	}
 
 	/* Succeeded: the kept thumbnail. */
-	return 0;
-}
-
-/*
- * Writes the place of a file's record in the cache (its folder made) and
- * the stamp its comment line holds for the file as it is now (its
- * modification time and size; the comment's text without "# ").  Returns
- * 0 or an errno value.
- */
-int
-fm_thumb_cache_target(
-	const char *path,
-	char *record,
-	size_t record_size,
-	char *stamp,
-	size_t stamp_size)
-{
-	struct stat status;
-	int written;
-	int error;
-
-	/* The file as it is now. */
-	error = stat(path, &status);
-	if (error != 0)
-		return errno;
-
-	/* The record's place. */
-	error = cache_record_path(path, record, record_size);
-	if (error != 0)
-		return error;
-
-	/* The stamp. */
-	written = snprintf(stamp, stamp_size, "%s mtime=%lld size=%llu", &CACHE_MARK[2], (long long)status.st_mtime, (unsigned long long)status.st_size);
-	if (written < 0 || (size_t)written >= stamp_size)
-		return ENAMETOOLONG;
 	return 0;
 }
 
@@ -258,38 +254,31 @@ fm_thumb_cache_trim(
 }
 
 /*
- * Keeps a failure's record for a file as it is now, so that it is not
- * tried again until it changes.  The record is written
- * beside its place and renamed into it.  Returns 0 or an errno value.
+ * Keeps a failure's record for a file looked at, so that it is not tried
+ * again until it changes.  The record is written beside its place and
+ * renamed into it.  Returns 0 or an errno value.
  */
 int
-fm_thumb_cache_fail(
-	const char *path)
+fm_thumb_cache_failed(
+	const struct fm_thumb_file *file)
 {
-	char record[FM_PATH_MAX];
 	char temporary[FM_PATH_MAX + 32];
-	char stamp[160];
-	FILE *file;
+	FILE *record;
 	int written;
 	int closed;
 	int error;
 
-	/* Finds the record's place and the stamp of the file as it is now. */
-	error = fm_thumb_cache_target(path, record, sizeof(record), stamp, sizeof(stamp));
-	if (error != 0)
-		return error;
-
 	/* Writes the failure beside the record. */
-	(void)snprintf(temporary, sizeof(temporary), "%s.%ld.failed", record, (long)getpid());
-	file = fopen(temporary, "wb");
-	if (file == NULL) {
+	(void)snprintf(temporary, sizeof(temporary), "%s.%ld.failed", file->record, (long)getpid());
+	record = fopen(temporary, "wb");
+	if (record == NULL) {
 		error = errno;
 		return error;
 	}
 
 	/* Writes the failure's two lines. */
-	written = fprintf(file, "%s# %s\n", CACHE_FAILED, stamp);
-	closed = fclose(file);
+	written = fprintf(record, "%s# %s\n", CACHE_FAILED, file->stamp);
+	closed = fclose(record);
 
 	/* Removes a failure that could not be written whole. */
 	if (written < 0 || closed != 0) {
@@ -298,7 +287,7 @@ fm_thumb_cache_fail(
 	}
 
 	/* Puts it in the record's place. */
-	error = rename(temporary, record);
+	error = rename(temporary, file->record);
 	if (error != 0) {
 		error = errno;
 		(void)unlink(temporary);

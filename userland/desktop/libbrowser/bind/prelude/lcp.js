@@ -52,7 +52,7 @@
     var CALLBACKS = new SAFE_WEAK_MAP();
     var ENTRY_FIELDS = new SAFE_WEAK_MAP();
     if (Entry) {
-      var entryProps = ['name', 'entryType', 'startTime', 'duration'];
+      var entryProps = ['name', 'entryType', 'startTime', 'duration', 'navigationId'];
       for (var ep = 0; ep < entryProps.length; ep++) (function (prop) {
         var desc = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(Entry.prototype, prop);
         var orig = desc && desc.get;
@@ -81,7 +81,7 @@
       get element() { var e = this._e; return e && e.isConnected && e.ownerDocument === document && native.fullyActive() ? e : null; }
       toJSON() {
         return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration,
-          renderTime: this.renderTime, loadTime: this.loadTime, size: this.size, id: this.id, url: this.url,
+          navigationId: this.navigationId, renderTime: this.renderTime, loadTime: this.loadTime, size: this.size, id: this.id, url: this.url,
           paintTime: this.paintTime, presentationTime: this.presentationTime };
       }
     }
@@ -366,7 +366,10 @@
         hidden(e, '_t', renderTime); hidden(e, '_s', best.size); hidden(e, '_i', best.element.id || '');
         hidden(e, '_u', best.url); hidden(e, '_e', best.element);
         hidden(e, '_l', best.url ? MATH_MIN(WEAK_MAP_GET(loads, best.element) || renderTime, renderTime) : 0);
-        WEAK_MAP_SET(ENTRY_FIELDS, e, { __proto__: null, name: '', entryType: TYPE, startTime: renderTime, duration: 0 });
+        // The document's navigation, as its paint entry has it.
+        var painted = PERF_BY_NAME && PERF ? PERF_BY_NAME(PERF, 'first-contentful-paint', 'paint') : [];
+        WEAK_MAP_SET(ENTRY_FIELDS, e, { __proto__: null, name: '', entryType: TYPE, startTime: renderTime, duration: 0,
+          navigationId: painted.length ? painted[0].navigationId : 0 });
         if (buffer.length < 150) ARRAY_PUSH(buffer, e);
         SET_FOR_EACH(observers, function (o) { if (o._lcpWanted) { ARRAY_PUSH(o._lcpPending, e); deliver(o); } });
       }

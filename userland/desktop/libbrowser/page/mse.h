@@ -9,11 +9,13 @@
  * The stores of Media Source Extensions: a MediaSource (struct
  * mse_source) and its SourceBuffers (struct mse_buffer).  An append
  * parses the bytes of a fragmented MP4 stream (ISO BMFF Byte Stream
- * Format), runs the coded frame processing of the segments mode over its
- * frames (the edit list's shift, the timestamp offset, the append window,
- * the removal of the frames they overlap; a sound frame that begins within
- * one buffered takes its place, the splice without a crossfade) and keeps them in a track
- * buffer of each kind (video, audio) in decode order.  The source hands
+ * Format) or, for a buffer whose container is set to WebM, of a WebM
+ * stream (WebM Byte Stream Format; Opus sound alone), runs the coded frame
+ * processing of the segments mode over its frames (the edit list's shift,
+ * the timestamp offset, the append window, the removal of the frames they
+ * overlap; a sound frame that begins within one buffered takes its place,
+ * the splice without a crossfade) and keeps them in a track buffer of each
+ * kind (video, audio) in decode order.  The source hands
  * its frames to a media engine as the engine's feed (struct media_feed of
  * libmedia) and kicks the engine when frames come.
  *
@@ -26,11 +28,16 @@
  *   track: an initialization segment the same in its tracks as an earlier
  *   one gets that one's generation again (so a generation may come back,
  *   and differs from the one before at a change).
+ * - The times of the track buffers are the container's.  The feed's read
+ *   hands a packet over with the codec's delay taken off its times (a
+ *   WebM track's CodecDelay).
  * - The feed's seek moves each kind to the time asked (the video to the
- *   key frame at or before it, the sound to the frame holding it) and
- *   answers the video's key frame's time.  When the first buffered range
- *   starts no later than MSE_START_SLACK, a time before it counts as its
- *   start (a stream whose first frame is a little after 0).
+ *   key frame at or before it, the sound to the frame holding it, and for
+ *   Opus back from there to the frame holding the time 80 ms earlier,
+ *   where the frames before it join it) and answers the video's key
+ *   frame's time.  When the first buffered range starts no later than
+ *   MSE_START_SLACK, a time before it counts as its start (a stream whose
+ *   first frame is a little after 0).
  */
 
 #ifndef KEILAND_BROWSER_PAGE_MSE_H
@@ -48,6 +55,9 @@
 #define MSE_FUTURE_SECONDS	0.1	/* buffered ahead of the position for HAVE_FUTURE_DATA */
 #define MSE_ENOUGH_SECONDS	1.0	/* and for HAVE_ENOUGH_DATA */
 #define MSE_START_SLACK		1.0	/* a first buffered range starting no later than this: a time before it counts as its start (seek, readyState) */
+
+#define MSE_CONTAINER_MP4	0U	/* fragmented MP4 (ISO BMFF Byte Stream Format): H.264 and AAC */
+#define MSE_CONTAINER_WEBM	1U	/* WebM (WebM Byte Stream Format): Opus */
 
 #define MSE_APPEND_INIT		1U	/* an initialization segment was received */
 #define MSE_APPEND_FIRST_INIT	2U	/* the buffer's first one */
@@ -117,6 +127,15 @@ int mse_buffer_erase(struct mse_buffer *buffer, double start, double end, double
  * the append error (EINVAL from mse_buffer_append; nothing of it is kept).
  */
 void mse_buffer_change_type(struct mse_buffer *buffer);
+
+/*
+ * Chooses the container of the bytes appended from now on (a buffer starts
+ * with MSE_CONTAINER_MP4).  A container other than the current one replaces
+ * the parser, and the next segment must be an initialization segment; the
+ * frames already stored stay.  Returns 0, EINVAL for a missing buffer or an
+ * unknown container, or ENOMEM (nothing changes).
+ */
+int mse_buffer_set_container(struct mse_buffer *buffer, unsigned container);
 int mse_buffer_has_init(const struct mse_buffer *buffer);
 int mse_buffer_ranges(struct mse_buffer *buffer, struct wb_ranges *ranges);	/* 0; EINVAL, ENOMEM, ENOBUFS (more ranges than a set holds) */
 size_t mse_buffer_bytes(struct mse_buffer *buffer);

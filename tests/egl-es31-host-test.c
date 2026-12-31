@@ -286,6 +286,43 @@ vkDestroyInstance(
 	(void)pAllocator;
 }
 
+/* The mock device shares no memory: neither the instance nor the device has an extension. */
+VkResult
+vkEnumerateInstanceExtensionProperties(
+	const char *pLayerName,
+	uint32_t *pPropertyCount,
+	VkExtensionProperties *pProperties)
+{
+	(void)pLayerName;
+	(void)pProperties;
+	*pPropertyCount = 0U;
+	return VK_SUCCESS;
+}
+
+VkResult
+vkEnumerateDeviceExtensionProperties(
+	VkPhysicalDevice physicalDevice,
+	const char *pLayerName,
+	uint32_t *pPropertyCount,
+	VkExtensionProperties *pProperties)
+{
+	(void)physicalDevice;
+	(void)pLayerName;
+	(void)pProperties;
+	*pPropertyCount = 0U;
+	return VK_SUCCESS;
+}
+
+PFN_vkVoidFunction
+vkGetInstanceProcAddr(
+	VkInstance instance,
+	const char *pName)
+{
+	(void)instance;
+	(void)pName;
+	return NULL;
+}
+
 VkResult
 vkEnumeratePhysicalDevices(
 	VkInstance instance,

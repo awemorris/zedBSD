@@ -45,6 +45,7 @@
 #include "gles.h"
 #include "glsl/glsl.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,14 +102,21 @@
 #define PROGRAM_RESOURCE_NAME		(GLES_NAME + 8U)
 #define PROGRAM_RESOURCE_VALUES		1024U
 
-/* The serial of the next link (0 is never one). */
+/*
+ * The serial of the next link (0 is never one) and its lock: contexts of
+ * several threads link, and a 32-bit processor has no 64-bit atomic addition.
+ */
+static pthread_mutex_t program_serial_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t program_serial = 1U;
 
 static struct gles_shader *program_shader(struct zegl_context *context, GLuint name);
-static void timed_compile_shader(GLuint name);
-static void program_compile(struct zegl_context *context, struct gles_shader *shader);
+static void timed_compile_shader(GLuint name, unsigned webgl, unsigned extensions);
+static void program_compile(struct zegl_context *context, struct gles_shader *shader, unsigned webgl, unsigned extensions);
 static int program_link_alone(struct gles_state *state, struct gles_program *program, char *log);
+static int program_bound_room(struct gles_program *program);
+static int program_bound_copy(struct gles_program *program, const struct gles_program *from);
 static struct gles_shader *program_hidden_shader(struct zegl_context *context, GLenum type, const char *source);
+static struct gles_shader *program_internal_shader(GLenum type, const char *source);
 static void program_keep_sources(struct gles_program *program);
 static struct gles_program *program_uniform_program(struct gles_state *state);
 static struct gles_program *program_combine(struct zegl_context *context, struct gles_state *state, struct gles_program *vertex, struct gles_program *fragment);
@@ -126,6 +134,7 @@ static int program_stage_modules(struct gles_state *state, const uint32_t *code,
 static int program_link_glsl(struct gles_program *program, struct glsl_program *linked, char *log);
 static int program_link_compute(struct gles_state *state, struct gles_program *program, char *log);
 static int program_compute_images(struct gles_state *state, struct gles_program *program, const struct glsl_program *linked, char *log);
+static uint64_t program_serial_take(void);
 static int program_multisample_refused(struct gles_state *state, const struct gles_program *program, char *log);
 static int program_compute_storages(struct gles_state *state, struct gles_program *program, const struct glsl_program *linked, char *log);
 static int program_compute_pipeline(struct gles_state *state, struct gles_program *program, const uint32_t *code, size_t words, char *log);
@@ -200,8 +209,72 @@ gles_program_release(
 	program_let_go(state, program->tess_evaluation);
 
 	/* The program. */
+	free(program->bound);
 	free(program->log);
 	free(program);
+}
+
+/*
+ * Links a program of the library's own from GLSL ES 3.00 sources, one
+ * with no name that no application sees, in a context of any version.
+ * Returns it (gles_program_release frees it), or NULL with the failure
+ * said on stderr.
+ */
+struct gles_program *
+gles_program_internal(
+	struct gles_state *state,
+	const char *vertex_source,
+	const char *fragment_source)
+{
+	struct gles_program *program;
+	struct gles_shader *vertex_shader;
+	struct gles_shader *fragment_shader;
+	char log[PROGRAM_LOG];
+	int status;
+
+	/* The two stages' shaders. */
+	vertex_shader = program_internal_shader(GL_VERTEX_SHADER, vertex_source);
+	if (vertex_shader == NULL)
+		return NULL;
+
+	fragment_shader = program_internal_shader(GL_FRAGMENT_SHADER, fragment_source);
+	if (fragment_shader == NULL) {
+		gles_shader_release(vertex_shader);
+		return NULL;
+	}
+
+	/* The program, with no built-in uniform placed until the link finds one. */
+	program = calloc(1U, sizeof(*program));
+	if (program == NULL) {
+		gles_shader_release(vertex_shader);
+		gles_shader_release(fragment_shader);
+		return NULL;
+	}
+	program->kind = GLES_KIND_PROGRAM;
+	program->zed_fragment = -1;
+	program->zed_images = -1;
+	program->depth_range[0] = -1;
+	program->depth_range[1] = -1;
+	program->depth_range[2] = -1;
+
+	/* The link, then the shaders go (the program keeps what it made of them). */
+	program->vertex = vertex_shader;
+	program->fragment = fragment_shader;
+	log[0] = '\0';
+	status = program_link(state, program, log);
+	program->vertex = NULL;
+	program->fragment = NULL;
+	gles_shader_release(vertex_shader);
+	gles_shader_release(fragment_shader);
+	if (status != 0) {
+		gles_report(log, -1);
+		gles_program_release(state, program);
+		return NULL;
+	}
+
+	/* Succeeded: the program, linked. */
+	program->linked = 1;
+	return program;
 }
 
 /*
@@ -739,17 +812,67 @@ glCompileShader(
 
 	/* The call, timed when ZEDBSD_GLES_COMPUTE_TRACE is 2. */
 	started = gles_time_begin();
-	timed_compile_shader(name);
+	timed_compile_shader(name, 0U, 0U);
+	gles_time_end("compile-shader", started, 0U);
+}
+
+/*
+ * Compiles a shader's source as one of a web page (GL_ZEDBSD_web_shader):
+ * only what WebGL of the version (1 or 2) lets it have, with the extensions
+ * the page enabled (GL_WEB_SHADER_*_BIT_ZEDBSD).  The shader's object,
+ * status and log are glCompileShader's; its program links only with a
+ * web page's shader of the same version.
+ */
+GL_APICALL void GL_APIENTRY
+glCompileWebShaderZEDBSD(
+	GLuint name,
+	GLuint version,
+	GLbitfield extensions)
+{
+	struct zegl_context *context;
+	GLbitfield unknown;
+	unsigned enabled;
+	uint64_t started;
+
+	/* Without a current context there is nothing to compile for. */
+	context = gles_context();
+	if (context == NULL)
+		return;
+
+	/* A web page's shaders are OpenGL ES's: desktop GL (libGL) has none. */
+	if (gles_fixed != NULL) {
+		gles_error(context, GL_INVALID_OPERATION);
+		return;
+	}
+
+	/* A WebGL version there is, and extensions there are. */
+	unknown = extensions & ~(GLbitfield)GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD;
+	if (version < 1U || version > 2U || unknown != 0U) {
+		gles_error(context, GL_INVALID_VALUE);
+		return;
+	}
+
+	/* The compiler's flags of the extensions. */
+	enabled = 0U;
+	if ((extensions & GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD) != 0U)
+		enabled |= GLSL_WEBGL_STANDARD_DERIVATIVES;
+
+	/* The call, timed as glCompileShader is. */
+	started = gles_time_begin();
+	timed_compile_shader(name, version, enabled);
 	gles_time_end("compile-shader", started, 0U);
 }
 
 /*
  * Compiles a shader's GLSL source (a shader given only a SPIR-V binary
- * stays compiled).  The log says what the compiler found.
+ * stays compiled), as a web page's one of a WebGL version (webgl 0: not a
+ * web page's).  The log says what the compiler found.
  */
 static void
 timed_compile_shader(
-	GLuint name)
+	GLuint name,
+	unsigned webgl,
+	unsigned extensions)
 {
 	struct zegl_context *context;
 	struct gles_shader *shader;
@@ -761,7 +884,7 @@ timed_compile_shader(
 		return;
 
 	/* Its source compiled. */
-	program_compile(context, shader);
+	program_compile(context, shader, webgl, extensions);
 }
 
 /*
@@ -772,7 +895,9 @@ timed_compile_shader(
 static void
 program_compile(
 	struct zegl_context *context,
-	struct gles_shader *shader)
+	struct gles_shader *shader,
+	unsigned webgl,
+	unsigned extensions)
 {
 	struct gles_state *state;
 	struct glsl_shader *compiled;
@@ -828,7 +953,12 @@ program_compile(
 	    state->display->features.shaderSampledImageArrayDynamicIndexing &&
 	    state->display->features.shaderUniformBufferArrayDynamicIndexing)
 		features |= GLSL_FEATURE_SHADER5;
-	compiled = glsl_compile_features(stage, shader->source, version, features, &log);
+	if (webgl == 0U) {
+		compiled = glsl_compile_features(stage, shader->source, version, features, &log);
+	} else {
+		/* A web page's shader: WebGL's language, with none of the optional features. */
+		compiled = glsl_compile_webgl(stage, shader->source, webgl, extensions, &log);
+	}
 
 	/* The log (errors, or the warnings of a shader that compiled). */
 	if (log != NULL) {
@@ -1648,6 +1778,7 @@ glBindAttribLocation(
 	struct gles_program *program;
 	unsigned slot;
 	int differs;
+	int status;
 
 	/* The program and a location it can have. */
 	context = gles_context();
@@ -1661,14 +1792,15 @@ glBindAttribLocation(
 
 	/* The name's earlier binding, else a new one. */
 	for (slot = 0U; slot < program->bound_count; slot++) {
-		differs = strcmp(program->bound_names[slot], attribute);
+		differs = strcmp(program->bound[slot].name, attribute);
 		if (differs == 0)
 			break;
 	}
 
 	/* A new binding when the name had none. */
 	if (slot == program->bound_count) {
-		if (program->bound_count == GLES_ATTRIBS) {
+		status = program_bound_room(program);
+		if (status != 0) {
 			gles_error(context, GL_OUT_OF_MEMORY);
 			return;
 		}
@@ -1678,8 +1810,8 @@ glBindAttribLocation(
 	}
 
 	/* Recorded for the next link. */
-	(void)snprintf(program->bound_names[slot], GLES_NAME, "%s", attribute);
-	program->bound_locations[slot] = index;
+	(void)snprintf(program->bound[slot].name, sizeof(program->bound[slot].name), "%s", attribute);
+	program->bound[slot].location = index;
 }
 
 /*
@@ -2397,7 +2529,7 @@ glGetActiveUniform(
 	*size = program->uniforms[index].size;
 	*type = program->uniforms[index].type;
 	(void)snprintf(full, sizeof(full), "%s", program->uniforms[index].name);
-	if (program->uniforms[index].size > 1)
+	if (program->uniforms[index].array)
 		(void)snprintf(full, sizeof(full), "%s[0]", program->uniforms[index].name);
 	program_copy_string(full, bufSize, length, uniform);
 }
@@ -2415,6 +2547,7 @@ glGetUniformLocation(
 	struct gles_uniform *entry;
 	char base[GLES_NAME];
 	const char *bracket;
+	int indexed;
 	unsigned long element;
 	char *end;
 	size_t length;
@@ -2432,6 +2565,7 @@ glGetUniformLocation(
 	}
 
 	/* The name without a last "[i]", and i. */
+	indexed = 0;
 	element = 0UL;
 	length = strlen(uniform);
 	bracket = strrchr(uniform, '[');
@@ -2440,6 +2574,7 @@ glGetUniformLocation(
 		if (end != uniform + length - 1U)
 			return -1;
 		length = (size_t)(bracket - uniform);
+		indexed = 1;
 	}
 
 	/* A name that fits. */
@@ -2456,6 +2591,8 @@ glGetUniformLocation(
 		differs = strcmp(entry->name, base);
 		if (differs != 0)
 			continue;
+		if (indexed && !entry->array)
+			return -1;
 		if (element >= (unsigned long)entry->size)
 			return -1;
 		return entry->location + (GLint)element;
@@ -3313,7 +3450,7 @@ glGetUniformIndices(
 
 			/* An array's first element names the array. */
 			differs = strcmp(wanted + own, "[0]");
-			if (differs == 0 && program->uniforms[index].size > 1) {
+			if (differs == 0 && program->uniforms[index].array) {
 				indices[which] = index;
 				break;
 			}
@@ -3936,7 +4073,7 @@ program_link_glsl(
 	struct glsl_program *linked,
 	char *log)
 {
-	struct glsl_binding bindings[GLES_ATTRIBS];
+	struct glsl_binding *bindings;
 	const char *captures[GLES_CAPTURES];
 	const struct glsl_shader *geometry;
 	const struct glsl_shader *tess_control;
@@ -3954,10 +4091,18 @@ program_link_glsl(
 		return -1;
 	}
 
-	/* The bound attribute locations. */
+	/* The bound attribute locations (none: no list). */
+	bindings = NULL;
+	if (program->bound_count != 0U) {
+		bindings = malloc(program->bound_count * sizeof(*bindings));
+		if (bindings == NULL) {
+			(void)snprintf(log, PROGRAM_LOG, "out of memory\n");
+			return -1;
+		}
+	}
 	for (index = 0U; index < program->bound_count; index++) {
-		bindings[index].name = program->bound_names[index];
-		bindings[index].location = program->bound_locations[index];
+		bindings[index].name = program->bound[index].name;
+		bindings[index].location = program->bound[index].location;
 	}
 
 	/* The outputs transform feedback captures, by name (desktop GL's gl_NextBuffer and gl_SkipComponents are not outputs). */
@@ -3982,6 +4127,7 @@ program_link_glsl(
 		tess_evaluation = program->tess_evaluation->glsl;
 	status = glsl_link_pipeline(program->vertex->glsl, tess_control, tess_evaluation, geometry, program->fragment->glsl,
 				    bindings, program->bound_count, captures, capture_count, linked, &glsl_log);
+	free(bindings);
 	if (status != 0) {
 		if (glsl_log != NULL) {
 			(void)snprintf(log, PROGRAM_LOG, "%s", glsl_log);
@@ -4090,8 +4236,25 @@ program_link_compute(
 	}
 
 	/* Succeeded: a serial of its own. */
-	program->serial = program_serial++;
+	program->serial = program_serial_take();
 	return 0;
+}
+
+/* Takes the serial of a link that succeeded, which no other link has. */
+static uint64_t
+program_serial_take(void)
+{
+	uint64_t serial;
+
+	(void)pthread_mutex_lock(&program_serial_lock);
+
+	serial = program_serial;
+	program_serial++;
+
+	(void)pthread_mutex_unlock(&program_serial_lock);
+
+	/* Reports the serial taken. */
+	return serial;
 }
 
 /*
@@ -4253,6 +4416,8 @@ program_compute_images(
 		uniform->components = 1U;
 		uniform->columns = 1U;
 		uniform->image = 1;
+		if (info->array != 0U)
+			uniform->array = 1;
 		uniform->binding = GLES_IMAGE_FIRST_BINDING + info->unit;
 		uniform->block = -1;
 		uniform->location = (GLint)program->location_count;
@@ -4808,6 +4973,8 @@ program_glsl_blocks(
 		uniform->binding = program->blocks[member->block].binding;
 		uniform->location = -1;
 		uniform->block = member->block;
+		if (member->array_stride != 0U)
+			uniform->array = 1;
 		uniform->row_major = (int)member->row_major;
 		program->uniform_count++;
 	}
@@ -5117,11 +5284,11 @@ program_link_code(
 	/* The attribute locations glBindAttribLocation gave. */
 	for (index = 0U; index < vertex.input_count; index++) {
 		for (other = 0U; other < program->bound_count; other++) {
-			differs = strcmp(vertex.inputs[index].name, program->bound_names[other]);
+			differs = strcmp(vertex.inputs[index].name, program->bound[other].name);
 			if (differs != 0)
 				continue;
-			vertex.inputs[index].location = program->bound_locations[other];
-			vertex_code[vertex.inputs[index].location_word] = program->bound_locations[other];
+			vertex.inputs[index].location = program->bound[other].location;
+			vertex_code[vertex.inputs[index].location_word] = program->bound[other].location;
 		}
 	}
 
@@ -5269,7 +5436,7 @@ program_link_code(
 	}
 
 	/* Succeeded: a serial of its own. */
-	program->serial = program_serial++;
+	program->serial = program_serial_take();
 	return 0;
 }
 
@@ -6302,7 +6469,7 @@ program_uniform_property(
 		return 0;
 	case GL_UNIFORM_NAME_LENGTH:
 		*value = (GLint)strlen(uniform->name) + 1;
-		if (uniform->size > 1)
+		if (uniform->array)
 			*value += 3;
 		return 0;
 	case GL_UNIFORM_BLOCK_INDEX:
@@ -6811,14 +6978,16 @@ program_resource_name(
 {
 	const char *base;
 	GLint size;
+	int array;
 
 	/* The name, and the elements of a variable that has them. */
 	base = "";
 	size = 1;
+	array = 0;
 	switch (interface) {
 	case PROGRAM_IF_UNIFORM:
 		base = program->uniforms[index].name;
-		size = program->uniforms[index].size;
+		array = program->uniforms[index].array;
 		break;
 	case PROGRAM_IF_UNIFORM_BLOCK:
 		base = program->blocks[index].name;
@@ -6850,9 +7019,13 @@ program_resource_name(
 		break;
 	}
 
+	/* Other interfaces' arrays have more than one element. */
+	if (size > 1)
+		array = 1;
+
 	/* Succeeded: the name, an array's with its first element. */
 	(void)snprintf(out, PROGRAM_RESOURCE_NAME, "%s", base);
-	if (size > 1)
+	if (array)
 		(void)snprintf(out, PROGRAM_RESOURCE_NAME, "%s[0]", base);
 }
 
@@ -7359,13 +7532,52 @@ program_hidden_shader(
 	}
 
 	/* Compiled. */
-	program_compile(context, shader);
+	program_compile(context, shader, 0U, 0U);
 	if (!shader->compiled || shader->glsl == NULL) {
 		gles_shader_release(shader);
 		return NULL;
 	}
 
 	/* Succeeded: the shader. */
+	return shader;
+}
+
+/*
+ * Makes and compiles a shader of the library's own, whatever version the
+ * context is (an OpenGL ES 2 context refuses an application's GLSL ES
+ * 3.00, not the library's); NULL when it does not compile.
+ */
+static struct gles_shader *
+program_internal_shader(
+	GLenum type,
+	const char *source)
+{
+	struct gles_shader *shader;
+	unsigned stage;
+	char *log;
+
+	/* The shader, without a source of its own: it is never compiled again. */
+	shader = calloc(1U, sizeof(*shader));
+	if (shader == NULL)
+		return NULL;
+	shader->kind = GLES_KIND_SHADER;
+	shader->type = type;
+
+	/* Compiled from GLSL ES 3.00. */
+	stage = GLSL_STAGE_VERTEX;
+	if (type == GL_FRAGMENT_SHADER)
+		stage = GLSL_STAGE_FRAGMENT;
+	log = NULL;
+	shader->glsl = glsl_compile(stage, source, PROGRAM_ES3_VERSION, &log);
+	free(log);
+	if (shader->glsl == NULL) {
+		gles_report("compiling a shader of the library's", -1);
+		gles_shader_release(shader);
+		return NULL;
+	}
+
+	/* Succeeded: the compiled shader. */
+	shader->compiled = 1;
 	return shader;
 }
 
@@ -7385,6 +7597,58 @@ program_keep_sources(
 	program->stage_sources[1] = NULL;
 	if ((program->linked_stages & GL_FRAGMENT_SHADER_BIT) != 0U && program->fragment != NULL && program->fragment->source != NULL)
 		program->stage_sources[1] = strdup(program->fragment->source);
+}
+
+/* Makes room for one more of glBindAttribLocation's names, up to GLES_BOUND_NAMES; -1 without it. */
+static int
+program_bound_room(
+	struct gles_program *program)
+{
+	struct gles_bound *grown;
+	unsigned capacity;
+
+	/* No more names than a program may record. */
+	if (program->bound_count == GLES_BOUND_NAMES)
+		return -1;
+
+	/* Room there already. */
+	if (program->bound_count < program->bound_capacity)
+		return 0;
+
+	/* The list grows by doubling. */
+	capacity = program->bound_capacity * 2U;
+	if (capacity == 0U)
+		capacity = 16U;
+	grown = realloc(program->bound, capacity * sizeof(*grown));
+	if (grown == NULL)
+		return -1;
+	program->bound = grown;
+	program->bound_capacity = capacity;
+
+	/* Succeeded: room. */
+	return 0;
+}
+
+/* Gives a program with no bound names a copy of another's; -1 without memory. */
+static int
+program_bound_copy(
+	struct gles_program *program,
+	const struct gles_program *from)
+{
+	/* No names: no list. */
+	if (from->bound_count == 0U)
+		return 0;
+
+	/* A copy of the list. */
+	program->bound = malloc(from->bound_count * sizeof(*program->bound));
+	if (program->bound == NULL)
+		return -1;
+	memcpy(program->bound, from->bound, from->bound_count * sizeof(*program->bound));
+	program->bound_count = from->bound_count;
+	program->bound_capacity = from->bound_count;
+
+	/* Succeeded: the names. */
+	return 0;
 }
 
 /* Returns the program glUniform* writes: glProgramUniform*'s, the current one, or the bound pipeline's active one (NULL: none). */
@@ -7466,9 +7730,13 @@ program_combine(
 	combined->depth_range[0] = -1;
 	combined->depth_range[1] = -1;
 	combined->depth_range[2] = -1;
-	memcpy(combined->bound_names, vertex->bound_names, sizeof(combined->bound_names));
-	memcpy(combined->bound_locations, vertex->bound_locations, sizeof(combined->bound_locations));
-	combined->bound_count = vertex->bound_count;
+	status = program_bound_copy(combined, vertex);
+	if (status != 0) {
+		gles_shader_release(vertex_shader);
+		gles_shader_release(fragment_shader);
+		free(combined);
+		return NULL;
+	}
 	memcpy(combined->feedback_names, vertex->feedback_names, sizeof(combined->feedback_names));
 	combined->feedback_count = vertex->feedback_count;
 	combined->feedback_mode = vertex->feedback_mode;
@@ -7491,6 +7759,7 @@ program_combine(
 	if (status != 0) {
 		gles_report(log, -1);
 		program_unlink(state, combined);
+		free(combined->bound);
 		free(combined);
 		return NULL;
 	}

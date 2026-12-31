@@ -72,6 +72,7 @@ static int os_file_error_here(void);
 static int os_file_error_from_code(unsigned long code);
 static int os_is_directory(const wchar_t *path);
 static int os_open_error(const wchar_t *path);
+static int os_move(const wchar_t *from, const wchar_t *to);
 static void os_buffer_restore(struct wb_buffer *buffer, size_t length);
 static int os_append_text(struct wb_buffer *buffer, const char *text, size_t length);
 static int os_write_all(HANDLE handle, const void *bytes, size_t length);
@@ -412,8 +413,6 @@ wb_os_file_replace(
 	int close_error;
 	int flushed;
 	int closed;
-	int moved;
-	int directory;
 	unsigned long code;
 	HANDLE handle;
 	DWORD process;
@@ -507,43 +506,8 @@ wb_os_file_replace(
 		return error;
 	}
 
-	/*
-	 * Moves the new file over the old one.  Another program, such as a
-	 * virus scanner, may hold the old file for a moment, so a refusal or a
-	 * sharing violation is tried again after a short wait.
-	 */
-	error = EIO;
-	for (attempt = 0;
-	     attempt <= OS_MOVE_RETRIES;
-	     attempt++) {
-		/* Waits before every try but the first. */
-		if (attempt > 0)
-			Sleep(OS_MOVE_WAIT);
-
-		/* Moves the file; the move is on the disk when the call returns. */
-		moved = MoveFileExW(temporary, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-		if (moved != 0) {
-			error = 0;
-			break;
-		}
-
-		/* Keeps the failure of the move for the retry decision. */
-		code = GetLastError();
-		error = os_file_error_from_code(code);
-
-		/* A directory in the way will not go away; reports it as such. */
-		if (code == ERROR_ACCESS_DENIED) {
-			directory = os_is_directory(destination);
-			if (directory != 0) {
-				error = EISDIR;
-				break;
-			}
-		}
-
-		/* Tries again only for the failures another program's hold causes. */
-		if (error != EACCES && error != EBUSY)
-			break;
-	}
+	/* Moves the new file over the old one. */
+	error = os_move(temporary, destination);
 
 	/* Gives up when the move still failed after every try, removing the temporary file. */
 	if (error != 0) {
@@ -558,6 +522,43 @@ wb_os_file_replace(
 	free(destination);
 
 	/* Succeeded: the path now holds the new contents in full. */
+	return 0;
+}
+
+/*
+ * Gives a file another name in the same directory.
+ */
+int
+wb_os_file_move(
+	const char *from,
+	const char *to)
+{
+	wchar_t *source;
+	wchar_t *destination;
+	int error;
+
+	/* Converts the source for the W functions; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(from, &source);
+	if (error != 0)
+		return error;
+
+	/* Converts the destination the same way. */
+	error = wb_os_wide_path(to, &destination);
+	if (error != 0) {
+		free(source);
+		return error;
+	}
+
+	/* Moves the file, over whatever holds the new name. */
+	error = os_move(source, destination);
+	free(source);
+	free(destination);
+
+	/* Reports why the file could not be moved. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file has its new name. */
 	return 0;
 }
 
@@ -1534,6 +1535,66 @@ os_open_error(
 
 	/* Reports the layer's value. */
 	return error;
+}
+
+/*
+ * Moves a file over another one, on the disk when the call returns.
+ *
+ * Another program, such as a virus scanner, may hold the old file for a
+ * moment, so a refusal or a sharing violation is tried again after a short
+ * wait.
+ */
+static int
+os_move(
+	const wchar_t *from,
+	const wchar_t *to)
+{
+	unsigned long code;
+	int attempt;
+	int error;
+	int moved;
+	int directory;
+
+	/* Asks for the move until it works or fails for good. */
+	error = EIO;
+	for (attempt = 0;
+	     attempt <= OS_MOVE_RETRIES;
+	     attempt++) {
+		/* Waits before every try but the first. */
+		if (attempt > 0)
+			Sleep(OS_MOVE_WAIT);
+
+		/* Moves the file; the move is on the disk when the call returns. */
+		moved = MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+		if (moved != 0) {
+			error = 0;
+			break;
+		}
+
+		/* Keeps the failure of the move for the retry decision. */
+		code = GetLastError();
+		error = os_file_error_from_code(code);
+
+		/* A directory in the way will not go away; reports it as such. */
+		if (code == ERROR_ACCESS_DENIED) {
+			directory = os_is_directory(to);
+			if (directory != 0) {
+				error = EISDIR;
+				break;
+			}
+		}
+
+		/* Tries again only for the failures another program's hold causes. */
+		if (error != EACCES && error != EBUSY)
+			break;
+	}
+
+	/* Reports why the file could not be moved. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file has its new name. */
+	return 0;
 }
 
 /*

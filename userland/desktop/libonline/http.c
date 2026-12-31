@@ -11,9 +11,10 @@
  * Enforces strict https:// URL parsing, RFC 9110 header validation, explicit
  * credential host allowlists, streaming file uploads (pread) and 2xx file
  * downloads (pwrite) without buffering large bodies in memory, Range and
- * Content-Range verification, GET-only redirects with sticky credential
- * stripping off-allowlist, per-host idle connection pooling for idempotent
- * methods, and OPENSSL_cleanse wiping of all sensitive buffers before release.
+ * Content-Range verification, GET-only redirects (none when the request asks
+ * to stay) with sticky credential stripping off-allowlist, per-host idle
+ * connection pooling for idempotent methods, and OPENSSL_cleanse wiping of all
+ * sensitive buffers before release.
  */
 
 #include "userland/desktop/libonline/http.h"
@@ -71,6 +72,7 @@ struct http_reader {
 	size_t avail;
 	int clean_eof;
 	int any_read;
+	int cut;			/* 1: the connection ended inside the body */
 };
 
 /*
@@ -101,6 +103,7 @@ struct http_meta {
 	int http_10;
 	int conn_close;
 	int has_length;
+	int length_repeated;		/* 1: Content-Length came more than once */
 	uint64_t content_length;
 	int chunked;
 	int has_retry_after;
@@ -194,7 +197,7 @@ static int http_read_body_chunked(struct http_reader *reader, struct http_sink *
 static int http_read_body_eof(struct http_reader *reader, struct http_sink *sink);
 static int http_is_redirect_status(int status);
 static int http_resolve_redirect(const struct http_url *current, const char *location, char **out_url);
-static int http_exchange_hop(struct ol_http *http, const struct ol_request *request, const struct http_url *url, int send_auth, int64_t total_deadline, int follow_redirects, struct http_meta *meta, struct http_sink *sink, int *sent_flag, int *status_out);
+static int http_exchange_hop(struct ol_http *http, const struct ol_request *request, const struct http_url *url, int send_auth, int64_t total_deadline, int follow_redirects, struct http_meta *meta, struct http_sink *sink, int *sent_flag, int *status_out, int *cut_out);
 
 /*
  * Initializes every optional field of request to its documented "none" value.
@@ -261,7 +264,8 @@ ol_http_open(
  * Returns 0 on a complete well-framed response (of any status code), or an
  * errno value on validation, transport, TLS, framing, limit, range, file I/O
  * or timeout error.  Even on failure, reply->sent reflects whether any request
- * byte left and reply->status holds the parsed final status code when read.
+ * byte left, reply->status holds the parsed final status code when read and
+ * reply->cut says whether the connection ended inside the body.
  */
 int
 ol_http_exchange(
@@ -284,6 +288,7 @@ ol_http_exchange(
 	int allowed;
 	int saved_sent;
 	int saved_status;
+	int saved_cut;
 	int error;
 
 	/* Clears the reply early whenever the caller supplied one. */
@@ -315,7 +320,7 @@ ol_http_exchange(
 		total_deadline = ol_clock_ms() + (int64_t)request->total_ms;
 	is_get = 0;
 	cmp = strcmp(request->method, "GET");
-	if (cmp == 0)
+	if (cmp == 0 && request->stay == 0)
 		is_get = 1;
 	send_auth = 0;
 	if (request->auth != OL_AUTH_NONE)
@@ -343,7 +348,8 @@ ol_http_exchange(
 					  &meta,
 					  &sink,
 					  &reply->sent,
-					  &reply->status);
+					  &reply->status,
+					  &reply->cut);
 		if (error != 0)
 			break;
 
@@ -400,7 +406,7 @@ ol_http_exchange(
 		free(next_url);
 	}
 
-	/* On error, wipes temporary buffers while preserving reply->sent and reply->status. */
+	/* On error, wipes temporary buffers while preserving reply->sent, status and cut. */
 	if (error != 0) {
 		if (sink.body != NULL) {
 			OPENSSL_cleanse(sink.body, sink.body_cap);
@@ -409,9 +415,11 @@ ol_http_exchange(
 		http_meta_clear(&meta);
 		saved_sent = reply->sent;
 		saved_status = reply->status;
+		saved_cut = reply->cut;
 		ol_reply_clear(reply);
 		reply->sent = saved_sent;
 		reply->status = saved_status;
+		reply->cut = saved_cut;
 		return error;
 	}
 
@@ -2647,6 +2655,8 @@ http_parse_headers(
 				return error;
 			if (meta->has_length != 0 && meta->content_length != parsed_len)
 				return EPROTO;
+			if (meta->has_length != 0)
+				meta->length_repeated = 1;
 			meta->has_length = 1;
 			meta->content_length = parsed_len;
 			pos = line_end + 2U;
@@ -2902,12 +2912,16 @@ http_reader_read_line(
 	saw_cr = 0;
 	for (;;) {
 		error = http_reader_refill(reader);
-		if (error == ECONNRESET)
+		if (error == ECONNRESET) {
+			reader->cut = 1;
 			return EPROTO;
+		}
 		if (error != 0)
 			return error;
-		if (reader->off >= reader->avail)
+		if (reader->off >= reader->avail) {
+			reader->cut = 1;
 			return EPROTO;
+		}
 		byte = reader->buf[reader->off];
 		reader->off++;
 		if (saw_cr != 0) {
@@ -2997,12 +3011,16 @@ http_read_body_length(
 	remaining = content_length;
 	while (remaining > 0U) {
 		error = http_reader_refill(reader);
-		if (error == ECONNRESET)
+		if (error == ECONNRESET) {
+			reader->cut = 1;
 			return EPROTO;
+		}
 		if (error != 0)
 			return error;
-		if (reader->off >= reader->avail)
+		if (reader->off >= reader->avail) {
+			reader->cut = 1;
 			return EPROTO;
+		}
 		take = reader->avail - reader->off;
 		if ((uint64_t)take > remaining)
 			take = (size_t)remaining;
@@ -3073,12 +3091,14 @@ http_read_body_chunked(
 		while (remaining > 0U) {
 			error = http_reader_refill(reader);
 			if (error == ECONNRESET) {
+				reader->cut = 1;
 				error = EPROTO;
 				goto done;
 			}
 			if (error != 0)
 				goto done;
 			if (reader->off >= reader->avail) {
+				reader->cut = 1;
 				error = EPROTO;
 				goto done;
 			}
@@ -3097,12 +3117,14 @@ http_read_body_chunked(
 		while (crlf_got < 2U) {
 			error = http_reader_refill(reader);
 			if (error == ECONNRESET) {
+				reader->cut = 1;
 				error = EPROTO;
 				goto done;
 			}
 			if (error != 0)
 				goto done;
 			if (reader->off >= reader->avail) {
+				reader->cut = 1;
 				error = EPROTO;
 				goto done;
 			}
@@ -3174,8 +3196,10 @@ http_read_body_eof(
 	/* Streams chunks until clean TLS close_notify; missing close_notify maps to EPROTO. */
 	for (;;) {
 		error = http_reader_refill(reader);
-		if (error == ECONNRESET)
+		if (error == ECONNRESET) {
+			reader->cut = 1;
 			return EPROTO;
+		}
 		if (error != 0)
 			return error;
 		if (reader->off >= reader->avail)
@@ -3305,7 +3329,8 @@ http_exchange_hop(
 	struct http_meta *meta,
 	struct http_sink *sink,
 	int *sent_flag,
-	int *status_out)
+	int *status_out,
+	int *cut_out)
 {
 	struct http_reader reader;
 	struct ol_tls *tls;
@@ -3347,6 +3372,9 @@ http_exchange_hop(
 		if (request->body != NULL || cmp_post == 0 || cmp_put == 0 || cmp_patch == 0)
 			emit_length = 1;
 	}
+
+	/* Nothing of this hop's body has been cut yet. */
+	*cut_out = 0;
 
 	/* Formats the request headers once for both initial and retry attempts. */
 	head_buf = NULL;
@@ -3483,6 +3511,12 @@ http_exchange_hop(
 			break;
 		}
 
+		/* Refuses a repeated Content-Length where the request allows one only. */
+		if (request->one_length != 0 && meta->length_repeated != 0) {
+			error = EPROTO;
+			break;
+		}
+
 		/* Enforces Range response rules before reading or writing any body byte. */
 		if (request->range_start >= 0) {
 			if (meta->status == 200) {
@@ -3580,6 +3614,10 @@ http_exchange_hop(
 		}
 		break;
 	}
+
+	/* Says whether the connection ended inside the body before the reader goes. */
+	if (reader_ready != 0)
+		*cut_out = reader.cut;
 
 	/* Returns healthy keep-alive connections to the pool when the whole body was cleanly consumed. */
 	if (error == 0 && tls != NULL && reader_ready != 0 &&

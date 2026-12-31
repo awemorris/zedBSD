@@ -63,6 +63,7 @@
 #include "scale.h"
 #include "title-tap.h"
 #include "overlay-state.h"
+#include "frame-pace.h"
 #include "cursor-box.h"
 #include "secret-log.h"
 #include "lane.h"
@@ -271,7 +272,7 @@ struct kwl_draw_counts {
 #define KWL_GLASS_DOCK_PAD	8
 #define KWL_GLASS_DOCK_TOP	(KWL_GLASS_BAR + KWL_GLASS_DOCK_PAD)
 #define KWL_BUTTON_LEFT		0x110U
-#define KWL_TITLE_MAX		64U
+#define KWL_TITLE_MAX		256U
 
 struct kwl_server;
 struct kwl_client;
@@ -629,6 +630,8 @@ struct kwl_object {
 	unsigned acknowledged;
 	uint32_t configure_serial;
 	uint64_t commit_order;
+	/* The surface's commits taken (display.c), by which a window's recording tells that its picture changed (record-window.c). */
+	uint64_t adoptions;
 	/* A buffer's Vulkan image for window mode. */
 	struct kwl_import *import;
 	/*
@@ -760,6 +763,16 @@ struct kwl_object {
 	 */
 	unsigned restore_default;
 	/*
+	 * The half of the output a window was put in (half-shell.c; KWL_HALF_NONE
+	 * for a window at a place of its own), and the place and size it had
+	 * before, to go back to.
+	 */
+	unsigned half;
+	int32_t half_x;
+	int32_t half_y;
+	uint32_t half_width;
+	uint32_t half_height;
+	/*
 	 * A window the shell docked or brought back whose client has not drawn
 	 * the new size yet (shell.c, BUG-179 and BUG-180): when the size was
 	 * sent (ms; 0 once an image drawn after it came), and the serial of
@@ -825,6 +838,14 @@ struct kwl_object {
 	unsigned cursor_role;
 	/* A window told its frame is done whose next commit the next frame waits for a moment. */
 	unsigned awaited;
+	/*
+	 * For KWL PERF pace (frame-pace.h), microseconds: the last commit's arrival,
+	 * the job of the newest frame that took the callbacks and has not told them,
+	 * and when they were told while the answer is awaited (0 for none).
+	 */
+	uint64_t commit_us;
+	uint64_t pace_number;
+	uint64_t pace_told_us;
 	/*
 	 * Acquire fences (kl_gpu_buffer_v1 revision two): those for the next
 	 * commit, and the committed ones the queued image waits for.
@@ -1132,6 +1153,12 @@ struct kwl_client {
 	uint64_t ping_ms;
 	unsigned unresponsive;
 	/*
+	 * Nonzero from a press of a window's close button until the client
+	 * answers a ping: a client that is not responding meanwhile is offered
+	 * to be ended (toplevel.c, notify-system.c).
+	 */
+	unsigned close_asked;
+	/*
 	 * The next ID from the server's range (0xff000000 and up) for an object
 	 * the compositor makes for this client (a wl_data_offer, data.c).
 	 */
@@ -1236,6 +1263,11 @@ struct kwl_perf {
 	uint32_t timeouts;
 	/* Window mode: frames completed, and their time from the start of drawing to the fence. */
 	uint32_t compose_frames;
+	/* The glass's backdrops drawn, and those kept as they were (backdrop.c). */
+	uint32_t backdrop_drawn;
+	uint32_t backdrop_kept;
+	/* The windows' answers to the frame callbacks (KWL PERF pace, frame-pace.h). */
+	struct kwl_frame_pace_counts pace;
 	uint64_t compose_cycles;
 	uint64_t compose_draw_cycles;
 	uint64_t compose_acquire_cycles;
@@ -1829,6 +1861,15 @@ struct kwl_server {
 	int32_t view_y;
 	uint32_t view_width;
 	uint32_t view_height;
+
+	/*
+	 * The picture a recorded window is drawn into (record-window.c): its
+	 * pixels and its scale in 120ths, read for the view in place of the
+	 * display's; zero otherwise.
+	 */
+	uint32_t view_pixels_width;
+	uint32_t view_pixels_height;
+	unsigned view_pixels_scale120;
 	unsigned modifier_keys;
 	uint32_t modifiers;
 	/* The Windows key pressed alone (super-tap.c, ws142-p002): armed from its press until something else happens. */
@@ -2003,6 +2044,7 @@ struct kwl_server {
 	int32_t touchpad_speed;
 	int32_t touchpad_acceleration;
 	int32_t touchpad_natural;
+	int32_t touchpad_scroll_speed;
 	int64_t pointer_remainder_x;
 	int64_t pointer_remainder_y;
 	int32_t repeat_rate;
@@ -2086,6 +2128,8 @@ struct kwl_server {
 	 */
 	int32_t pull_start_x;
 	unsigned drag_left_bar;
+	/* The half the dragged window would go to if let go now (half-shell.c); it means nothing while drag is NULL. */
+	unsigned half_hint;
 	struct kwl_object *anim;
 	uint64_t anim_start_ms;
 	unsigned anim_docking;
@@ -2171,6 +2215,18 @@ struct kwl_server {
 	 */
 	unsigned band_fullscreen;
 	uint32_t band_time;
+	/* Whether App Home covered the desktop when the held press began: a swipe down opens nothing then (edge.h). */
+	unsigned band_dead;
+	/*
+	 * A left press whose swipe in from its edge does nothing (edge.h), held
+	 * by the shell until its release so that nothing else hears it; whether
+	 * it may still be a tap (on Wiseview's bottom edge, which closes
+	 * Wiseview), and where it was.
+	 */
+	unsigned edge_dead;
+	unsigned edge_dead_tap;
+	int32_t edge_dead_x;
+	int32_t edge_dead_y;
 	/* Whether the gesture is the touch pad's (ws142-p003), and how far it has opened Wiseview by the fingers' travel. */
 	unsigned wiseview_pad;
 	float wiseview_pad_progress;
@@ -2960,6 +3016,8 @@ int kwl_error_code(struct kwl_client *client, uint32_t object, uint32_t code, co
 int kwl_take_fd(struct kwl_client *client);
 void kwl_delete_id(struct kwl_client *client, uint32_t id);
 void kwl_client_destroy(struct kwl_client *client);
+/* A connection the compositor makes of one end of a socket pair; NULL closes it (client-lend.c). */
+struct kwl_client *kwl_client_lend(struct kwl_server *server, int descriptor);
 char *kwl_client_program(struct kwl_client *client);
 struct kwl_object *kwl_find(struct kwl_client *client, uint32_t id);
 struct kwl_object *kwl_create(struct kwl_client *client, uint32_t id, enum kwl_kind kind, uint32_t version);
@@ -2979,6 +3037,7 @@ int kwl_compose_output_prepare(struct kwl_server *server);
 int kwl_compose_output_open(struct kwl_server *server);
 void kwl_compose_output_close(struct kwl_server *server);
 int kwl_compose_draw(struct kwl_server *server);
+void kwl_compose_answered(struct kwl_server *server, struct kwl_object *surface);
 int kwl_compose_complete(struct kwl_server *server);
 
 /* The test images' screen capture (shot.c, or shot-none.c elsewhere; ws173-p002). */
@@ -3008,6 +3067,7 @@ int kwl_scanout_cursor_hidden(struct kwl_server *server);
 /* Hardware NV12 overlay routing (overlay.c). */
 int kwl_overlay_pass(struct kwl_server *server, struct kwl_object *top, unsigned had_other_dirty);
 int kwl_overlay_video_boxes(struct kwl_server *server, struct kwl_object *top, struct kwl_object *surface, struct kwl_overlay_box *source, struct kwl_overlay_box *destination);
+int kwl_overlay_mirrored(const struct kwl_server *server);
 int kwl_overlay_window_covered(struct kwl_server *server, struct kwl_object *top, const struct kwl_overlay_box *area);
 void kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin);
 void kwl_overlay_init_buffer(struct kwl_object *object);
@@ -3132,10 +3192,11 @@ struct kwl_object *kwl_glass_bar_cover(struct kwl_server *server);
 #define KWL_STATUS_ICON_VOLUME		0x10U
 #define KWL_STATUS_ICON_BATTERY		0x20U
 #define KWL_STATUS_ICON_ONLINE		0x40U
-#define KWL_STATUS_ICON_ALL		0x7fU
+#define KWL_STATUS_ICON_RECORDING	0x80U
+#define KWL_STATUS_ICON_ALL		0xffU
 
 /* Draws the status icons the flags name, each at its x about a bar's top (shell.c; both looks' bars). */
-void kwl_shell_status_icons(struct kwl_server *server, struct kwl_list *command, int32_t top, int32_t ime_x, int32_t media_x, int32_t online_x, int32_t bluetooth_x, int32_t signal_x, int32_t volume_x, int32_t battery_x, unsigned flags, const float *ink);
+void kwl_shell_status_icons(struct kwl_server *server, struct kwl_list *command, int32_t top, int32_t recording_x, int32_t ime_x, int32_t media_x, int32_t online_x, int32_t bluetooth_x, int32_t signal_x, int32_t volume_x, int32_t battery_x, unsigned flags, const float *ink);
 
 /* Tells whether the battery shows plugged in or charging (shell.c). */
 unsigned kwl_shell_battery_plugged(const struct kwl_server *server);
@@ -3158,7 +3219,11 @@ void kwl_accent_colour(const struct kwl_server *server, int dark_ground, unsigne
 unsigned kwl_accent_as_is(struct kwl_server *server);
 void kwl_accent_done(struct kwl_server *server, unsigned previous);
 int kwl_glass_open_docked(struct kwl_server *server, struct kwl_object *surface);
+unsigned kwl_glass_covers(struct kwl_server *server);
 void kwl_glass_open_wiseview(struct kwl_server *server, const char *via);
+
+/* Closes Wiseview when it shows (for choosing a window to record). */
+void kwl_glass_close_wiseview(struct kwl_server *server);
 
 /* The applications' icons in the system bar and their previews (apps-bar.c, ws142-p004; the drawing is in glass.h). */
 int kwl_apps_bar_motion(struct kwl_server *server);
@@ -3202,6 +3267,7 @@ void kwl_settings_logout(struct kwl_server *server);
 void kwl_settings_close(struct kwl_server *server);
 int kwl_settings_kept(struct kwl_server *server, const char *name, int *number);
 int kwl_settings_number(struct kwl_server *server, const char *name, int *number);
+int kwl_settings_put(struct kwl_server *server, const char *name, const char *value);
 int kwl_settings_global_visible(struct kwl_client *client, enum kwl_kind kind);
 int kwl_settings_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 int kwl_settings_home(char *home, size_t size);
@@ -3224,6 +3290,8 @@ int kwl_system_key_replug(struct kwl_server *server);
 void kwl_system_keys_changed(struct kwl_server *server);
 void kwl_system_keys_cancel(struct kwl_server *server, const char *why);
 void kwl_backend_keys_changed(void *data);
+/* The session manager's word about the change of the PIN under way (system.c). */
+void kwl_backend_session_change(void *data, const struct kl_backend_change_answer *answer);
 int kwl_system_key_touch(struct kwl_server *server);
 void kwl_system_enrolled_answer(struct kwl_server *server, int error);
 void kwl_system_network_changed(struct kwl_server *server, unsigned changed);
@@ -3265,6 +3333,7 @@ void kwl_displays_resolution_answer(struct kwl_object *object, uint32_t request,
 void kwl_displays_written(struct kwl_server *server, uint64_t ticket, int error);
 int kwl_displays_key(struct kwl_server *server, uint32_t key, uint32_t state);
 void kwl_displays_tick(struct kwl_server *server);
+void kwl_displays_light_done(struct kwl_server *server, unsigned percent, int error);
 
 /* The system extension's computer (machine-shell.c, ws188-p002). */
 int kwl_machine_create(struct kwl_object *manager, const unsigned char *bytes, size_t size);
@@ -3393,6 +3462,7 @@ int kwl_notify_activate(struct kwl_server *server, uint32_t id);
 uint32_t kwl_notify_system_post(struct kwl_server *server, const char *title, const char *body, unsigned flags, const char *command);
 uint32_t kwl_notify_app_post(struct kwl_server *server, const char *app, const char *title, const char *body, const char *command, const char *lock_text);
 void kwl_notify_system_activated(struct kwl_server *server, uint32_t id);
+void kwl_notify_client_stuck(struct kwl_client *client);
 void kwl_notify_battery(struct kwl_server *server);
 void kwl_notify_popup_tick(struct kwl_server *server);
 int kwl_notify_popup_button(struct kwl_server *server, uint32_t button, uint32_t state);
@@ -3404,7 +3474,6 @@ int kwl_home_settled(struct kwl_server *server);
 void kwl_home_layer(struct kwl_server *server, float progress, float *x, float *y, float *scale, float *opacity);
 void kwl_home_pad(struct kwl_server *server, uint32_t phase, int32_t travel_um, int32_t speed);
 int kwl_home_edge_press(struct kwl_server *server);
-void kwl_home_close_now(struct kwl_server *server, const char *via);
 int kwl_home_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_home_motion(struct kwl_server *server);
 int kwl_home_key(struct kwl_server *server, uint32_t key, uint32_t state);
@@ -3438,6 +3507,8 @@ int kwl_plain_shell_popup_open(void);
 typedef void kwl_spawn_fn(struct kwl_server *server, pid_t pid, int error, void *context);
 int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context);
 int kwl_spawn_lent(struct kwl_server *server, const char *path, const char *argument, const char *variable, int descriptor, kwl_spawn_fn *then, void *context);
+/* As kwl_spawn_lent with WAYLAND_SOCKET, and the programs it starts find the compositor too. */
+int kwl_spawn_connected(struct kwl_server *server, const char *path, const char *argument, int descriptor, kwl_spawn_fn *then, void *context);
 
 /* The top-right corner's swipe that brings Notes (corner.c; the drawing is in glass.h). */
 int kwl_corner_contact_begin(struct kwl_server *server, enum kwl_contact_source source, int32_t x, int32_t y, uint32_t time);
@@ -3541,6 +3612,16 @@ void kwl_arrange_output_resized(struct kwl_server *server, unsigned output);
 int kwl_arrange_bar_press(struct kwl_server *server, uint32_t button, uint32_t state);
 void kwl_arrange_swap_cancel(struct kwl_server *server, const char *reason);
 int kwl_arrange_key_swap(struct kwl_server *server, struct kwl_object *surface, uint32_t key, uint32_t state, int super);
+int kwl_arrange_swapping(void);
+int kwl_half_key(struct kwl_server *server, uint32_t key, uint32_t state);
+void kwl_glass_settled_size(const struct kwl_server *server, const struct kwl_object *surface, uint32_t *width, uint32_t *height);
+int kwl_half_place(struct kwl_server *server, struct kwl_object *surface, unsigned side, unsigned slot, const char *via);
+int kwl_half_drag(struct kwl_server *server, struct kwl_object *surface);
+void kwl_half_output_resized(struct kwl_server *server, unsigned slot);
+void kwl_glass_glide(struct kwl_server *server, struct kwl_object *surface, const int32_t from[4]);
+void kwl_half_follow(struct kwl_server *server);
+int kwl_half_release(struct kwl_server *server, struct kwl_object *surface);
+int kwl_half_hint(struct kwl_server *server, struct kwl_arrange_rect *frame);
 void kwl_glass_committed(struct kwl_server *server, struct kwl_object *surface);
 int kwl_glass_key(struct kwl_server *server, uint32_t key, uint32_t state);
 
@@ -3572,6 +3653,7 @@ struct kwl_online_daemon_spec {
 	const char *kind;
 	const char *program;
 	const char *key;
+	unsigned lent;		/* 1: started on a connection of its own, which tells it from others */
 };
 
 /* The notice that an online account has to be signed in to again (accounts.c). */
@@ -3584,6 +3666,7 @@ void kwl_online_daemons_accounts(struct kwl_server *server, const struct kl_back
 int kwl_online_daemons_has_use(unsigned use);
 size_t kwl_online_daemons_get_accounts(struct kl_backend_online_account *list, size_t capacity);
 void kwl_online_daemons_kick(struct kwl_server *server, unsigned use);
+int kwl_online_daemon_client(const struct kwl_client *client, unsigned use);	/* 1: the running daemon of this use has this connection */
 void kwl_online_daemons_tick(struct kwl_server *server);
 int kwl_online_daemons_child_ended(struct kwl_server *server, long child, int status);
 void kwl_online_daemons_close(struct kwl_server *server);
@@ -3628,7 +3711,8 @@ enum kwl_bar_popup {
 	KWL_BAR_POPUP_ARRANGE,
 	KWL_BAR_POPUP_NOTIFY_LOG,
 	KWL_BAR_POPUP_POWER,
-	KWL_BAR_POPUP_CLOUD
+	KWL_BAR_POPUP_CLOUD,
+	KWL_BAR_POPUP_RECORD
 };
 
 void kwl_status_panel_place(struct kwl_server *server, unsigned slot, int32_t x, int32_t top, int32_t width, int32_t right);
@@ -3640,6 +3724,25 @@ int kwl_status_panel_box(struct kwl_server *server, struct kwl_overlay_box *box)
 void kwl_status_panel_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_status_panel_open_output(void);
 void kwl_status_panel_open(struct kwl_server *server, unsigned slot);
+
+/* The marks of the running recordings (the bits of kwl_recording_bar_state). */
+#define KWL_RECORDING_MICROPHONE	1U
+#define KWL_RECORDING_SOUND		2U
+
+/* The status's recording marks (recording-bar.c): kwl_recording_bar_width counts the slots they take, 0, 1 or 2. */
+void kwl_recording_bar_tick(struct kwl_server *server, uint64_t now);
+int kwl_recording_bar_width(void);
+void kwl_recording_bar_draw(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top);
+unsigned kwl_recording_bar_state(void);
+
+/*
+ * The screen recording's mark left of those (recording-bar.c): a red dot and
+ * the file's length, kwl_record_mark_width 0 while it does not show.  A press
+ * on it stops the recording.
+ */
+int kwl_record_mark_width(void);
+void kwl_record_mark_draw(struct kwl_server *server, struct kwl_list *command, unsigned slot, int32_t x, int32_t top, const float *ink);
+int kwl_record_mark_button(struct kwl_server *server, uint32_t button, uint32_t state);
 
 /* Cloud Storage bar icon and status panel state (online-bar.c). */
 void kwl_online_bar_set_program(const char *path);
@@ -3749,10 +3852,12 @@ void kwl_seat_button(struct kwl_server *server, uint32_t time, uint32_t button, 
 int kwl_seat_button_shell(struct kwl_server *server, uint32_t time, uint32_t button, uint32_t state);
 void kwl_seat_button_deliver(struct kwl_server *server, uint32_t time, uint32_t button, uint32_t state);
 void kwl_seat_axis(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal);
-void kwl_seat_axis_finger(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal, int32_t vertical_units, int32_t horizontal_units);
+void kwl_seat_axis_finger(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal, int32_t vertical_fixed, int32_t horizontal_fixed);
+void kwl_seat_axis_rest(struct kwl_server *server, uint32_t time);
 void kwl_seat_axis_stop(struct kwl_server *server, uint32_t time);
 void kwl_seat_frame(struct kwl_server *server);
 void kwl_seat_grabs_end(struct kwl_server *server);
+void kwl_input_key(struct kwl_server *server, uint32_t time, uint32_t key, int32_t value);
 void kwl_seat_key(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state);
 void kwl_seat_key_deliver(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state);
 void kwl_seat_modifiers(struct kwl_server *server);

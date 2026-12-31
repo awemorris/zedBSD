@@ -36,7 +36,7 @@ static int mse_buffered(void *context, uint32_t source, uint32_t buffer, struct 
 static int mse_duration(void *context, uint32_t source, int set, double *value);
 static int mse_end(void *context, uint32_t source, int error);
 static int mse_erase(void *context, uint32_t source, uint32_t buffer, double start, double end);
-static int mse_reset(void *context, uint32_t source, uint32_t buffer, int change_type);
+static int mse_reset(void *context, uint32_t source, uint32_t buffer, int change_type, unsigned kinds);
 static int mse_live(void *context, uint32_t source, int set, double start, double end);
 static void media_mse_unend(struct media_mse *mse);
 static struct page_media *media_mse_find(const struct page *page, uint32_t source);
@@ -361,6 +361,16 @@ mse_add(
 	error = mse_buffer_add(mse->source, quota, &entry->buffer);
 	if (error != 0)
 		return error;
+
+	/* A type whose container is WebM has the store read it so. */
+	if ((kinds & MEDIA_TYPE_WEBM) != 0U) {
+		error = mse_buffer_set_container(entry->buffer, MSE_CONTAINER_WEBM);
+		if (error != 0) {
+			mse_buffer_remove(mse->source, entry->buffer);
+			memset(entry, 0, sizeof(*entry));
+			return error;
+		}
+	}
 
 	/* A SourceBuffer added after the engine opened is buffered but not played: the page is told once. */
 	if (mse->engine_open && !mse->warned_late && media_window(media) != NULL) {
@@ -759,19 +769,23 @@ mse_erase(
 
 /*
  * Resets a SourceBuffer's parser (the script's abort() with change_type 0,
- * changeType() with 1; the latter takes an ended stream up again).
- * Returns 0, or EINVAL for numbers the page does not know.
+ * changeType() with 1; the latter takes an ended stream up again and reads
+ * the container of the new type's kinds).  Returns 0, EINVAL for numbers
+ * the page does not know, or ENOMEM (nothing changes).
  */
 static int
 mse_reset(
 	void *context,
 	uint32_t source,
 	uint32_t buffer,
-	int change_type)
+	int change_type,
+	unsigned kinds)
 {
 	struct media_mse *mse;
 	struct page_media *media;
+	unsigned container;
 	int slot;
+	int error;
 
 	/* The MediaSource and the SourceBuffer. */
 	media = media_mse_find(context, source);
@@ -782,8 +796,19 @@ mse_reset(
 	if (slot < 0)
 		return EINVAL;
 
-	/* A new type of the stream's frames takes an ended stream up again. */
+	/* A new type of the stream's frames: its container first (a failure changes nothing), then an ended stream goes on. */
 	if (change_type) {
+		container = MSE_CONTAINER_MP4;
+		if ((kinds & MEDIA_TYPE_WEBM) != 0U)
+			container = MSE_CONTAINER_WEBM;
+
+		/* The store reads it so; a failure changes nothing. */
+		error = mse_buffer_set_container(mse->buffers[slot].buffer, container);
+		if (error != 0)
+			return error;
+
+		/* The new type's kinds. */
+		mse->buffers[slot].kinds = kinds;
 		media_mse_unend(mse);
 		mse_buffer_change_type(mse->buffers[slot].buffer);
 		return 0;

@@ -386,7 +386,7 @@ main_account(
 
 /*
  * Tells whether an account may use a key: a person's (user ID 1000 and
- * up), its password neither locked nor expired.
+ * up), not expired, with a password or with *passkey in its place.
  */
 static int
 main_usable(
@@ -396,6 +396,7 @@ main_usable(
 	struct spwd shadow;
 	struct spwd *found;
 	char buffer[LOGIN_VERIFY_BUFFER];
+	enum account_kind kind;
 	int expired;
 	int usable;
 	int error;
@@ -410,9 +411,10 @@ main_usable(
 	if (error != 0 || found == NULL)
 		return 0;
 
-	/* Not locked, not expired. */
+	/* A password or *passkey (not locked, not empty), and not expired. */
+	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
 	usable = 1;
-	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*' || shadow.sp_pwdp[0] == '\0')
+	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		usable = 0;
 	expired = login_expired(&shadow);
 	if (expired != 0)
@@ -956,8 +958,9 @@ main_change(
 	version = passkey_record_version(main_text, length);
 	if (error == 0 && version > PASSKEY_VERSION)
 		error = EROFS;
+	/* No longer than what can be read again: a file that fills MAIN_FILE_MAX is refused. */
 	if (error == 0)
-		error = passkey_record_edit(main_text, length, name, "fido2", field, added, main_output, sizeof(main_output), &written);
+		error = passkey_record_edit(main_text, length, name, "fido2", field, added, main_output, MAIN_FILE_MAX - 1U, &written);
 	if (error == 0)
 		error = account_file_write(PASSKEY_FILE, 0600, main_output, written);
 
@@ -1612,8 +1615,9 @@ main_options_reset(
 	added = line;
 	if (defaults)
 		added = NULL;
+	/* No longer than what can be read again: a file that fills MAIN_FILE_MAX is refused. */
 	if (error == 0)
-		error = passkey_record_replace(main_text, length, name, "options", added, main_output, sizeof(main_output), &written);
+		error = passkey_record_replace(main_text, length, name, "options", added, main_output, MAIN_FILE_MAX - 1U, &written);
 	if (error == 0)
 		error = account_file_write(PASSKEY_FILE, 0600, main_output, written);
 

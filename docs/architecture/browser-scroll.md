@@ -1,0 +1,35 @@
+# The browser's scrolls that move by themselves
+
+For anyone about to change how the browser engine scrolls. Paths are relative to `userland/desktop/libbrowser/`.
+
+## Who holds the place
+
+The page holds its own scroll in `struct page` (device pixels); an element holds its own (`struct dom_element`, its own
+pixels). The view takes the page's place when a script moved it. The person's scrolls (wheel, keys, scrollbar, a
+selection's drag, the program's placement) all go through `page_set_scroll(..., user = 1)`.
+
+## A scroll under way
+
+`struct page_scroll_motion` (`page/scroll-motion.c`) is one scroller moving: an element, or the document node, whose
+places are CSS pixels so that a zoom of the page on the way still ends at the same place. The rendering update steps
+every motion by the page's clock before it sends the scroll events and runs `requestAnimationFrame`, so scripts see one
+place in a frame. A step lays nothing out: it is held in the range of the layout there is.
+
+A script's scroll is made by `bind/geometry.c`. What the call names (`smooth` or `instant`) wins; a call that names
+nothing takes the scroller's `scroll-behavior`, and the page's own takes the root element's, not the body's. The caret
+and the search in the page scroll at once. A frame's document (an iframe's) scrolls at once. A page no one sees jumps.
+
+## What stops and what goes on
+
+- A scroll made at once, a person's input that moves the page, and a finger's gesture on it stop the motion where the
+  page is.
+- A reveal that has nothing to move (`focus()` of a box in view) leaves the motion going.
+- A layout that moves the page with its content (scroll anchoring) moves the motion's start and end by as much; one that
+  holds the place in a shorter document is a step of the motion. Neither sends a `scrollend` of its own, and snapping
+  waits until the motion ends.
+- A URL's fragment is scrolled to again at the load while the page still goes where the first scroll sent it.
+
+## Where this browser differs from Chromium
+
+- A person's input stops a smooth scroll; it is not taken up again.
+- A scroll made at once during a smooth scroll stays where it put the page.

@@ -1,0 +1,12 @@
+TT d function function 127.0.0.1
+TT "127.0.0.1" 127.0.0.1
+TT "" SecurityError
+TT "com" SecurityError
+TT "example.com" SecurityError
+TT "localhost" SecurityError
+TT "0.0.1" SecurityError
+TT "127.0.0.1:80" SecurityError
+TT null SecurityError
+TT "bad host" SecurityError
+TT parsed "127.0.0.1"
+TT parsed set SecurityError

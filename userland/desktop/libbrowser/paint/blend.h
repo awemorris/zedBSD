@@ -6,13 +6,16 @@
  */
 
 /*
- * The blending of Compositing and Blending Level 1, shared by the page's
- * painting (mix-blend-mode, software.c) and the canvas's
- * globalCompositeOperation (canvas/canvas-mode.c).
+ * The blending of Compositing and Blending Level 1 and the filter functions,
+ * shared by the page's painting (mix-blend-mode and filter, software.c) and
+ * the canvas's globalCompositeOperation (canvas/canvas-mode.c) and filter
+ * (canvas/canvas-shadow.c).
  */
 
 #ifndef KEILAND_BROWSER_PAINT_BLEND_H
 #define KEILAND_BROWSER_PAINT_BLEND_H
+
+struct css_filter;
 
 /* The blend of a group with what is under it (paint_item.blend): 0 is normal, and the others are a style's mix_blend_mode numbers. */
 #define PAINT_BLEND_PLUS_LIGHTER	1
@@ -37,5 +40,14 @@
  * blue, straight, from 0 to 1) by a mode, PAINT_BLEND_MULTIPLY and up.
  */
 void paint_mix_color(int mode, const float *b, const float *s, float *out);
+
+/*
+ * Applies filter functions in order to a picture of width by height pixels:
+ * its colors (red, green and blue from 0 to 1, straight, a pixel after the
+ * other) and its alphas.  What a blur or a shadow spreads past the picture is
+ * lost, so the caller leaves room around it.  Returns 0, or ENOMEM (the
+ * picture is then neither what it was nor filtered).
+ */
+int paint_filter_pixels(float *pixels, float *alpha, int width, int height, const struct css_filter *filters, int filter_count);
 
 #endif

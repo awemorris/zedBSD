@@ -1,0 +1,32 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+body { margin: 0; font: 18px sans-serif; }
+math { font-size: 180px; }
+mo { font-size: 180px; }
+</style>
+<body><div id="d"></div><script>
+// The spaces around every operator in each form, in eighteenths of an em, as runs of characters with the same ones; 5 5 is also what an unknown one has.
+const mn = '<mn></mn>', hex = (c) => c.toString(16);
+function gaps(list, form) {
+  d.innerHTML = list.map((t) => `<math><mrow>${mn}<mo form="${form}" stretchy="false" largeop="false">${t}</mo>${mn}</mrow></math>`).join('');
+  return [...d.querySelectorAll('mo')].map((m) => {
+    const p = m.previousSibling.getBoundingClientRect(), q = m.nextSibling.getBoundingClientRect(), b = m.getBoundingClientRect();
+    return Math.round((b.x - p.right) / 10) + ' ' + Math.round((q.x - b.right) / 10); });
+}
+for (const form of ['prefix', 'infix', 'postfix']) {
+  let from = 0, last = 0, now = '', line = [];
+  const end = () => { if (now && now != '5 5') line.push(hex(from) + (last > from ? '-' + hex(last) : '') + ':' + now.replace(' ', ',')); if (line.length > 11) { console.log('TT ' + form + ' ' + line.join(' ')); line = []; } };
+  for (const [a, b] of [[0x21, 0xff], [0x2c0, 0x3ff], [0x600, 0x615], [0x2000, 0x24ff], [0x2700, 0x2bff], [0xfe00, 0xfe0f], [0x1ee00, 0x1eeff]]) {
+    for (let at = a; at <= b; at += 128) {
+      const codes = [];
+      for (let c = at; c < at + 128 && c <= b; c++) if (c != 0x26 && c != 0x3c && c != 0xa0 && !(c >= 0x2000 && c <= 0x200f) && !(c >= 0x2028 && c <= 0x202f) && !(c >= 0x205f && c <= 0x2060) && !(c >= 0x2065 && c <= 0x206f)) codes.push(c);
+      gaps(codes.map((c) => '&#' + c + ';'), form).forEach((g, i) => { if (g != now || codes[i] != last + 1) { end(); from = codes[i]; now = g; } last = codes[i]; });
+    }
+  }
+  end();
+  console.log('TT ' + form + ' ' + line.join(' '));
+  const pairs = ['!!', '!=', '&amp;&amp;', '**', '*=', '++', '+=', '--', '-=', '-&gt;', '//', '/=', ':=', '&lt;=', '&lt;&gt;', '==', '&gt;=', '||', '|||', '+-', '&lt;', '&amp;', '=&#x338;', ',&#x338;', ',&#x20d2;', ',&#x301;', 'sin'];
+  console.log('TT ' + form + ' pairs ' + gaps(pairs, form).map((g, i) => pairs[i] + ':' + g.replace(' ', ',')).join(' '));
+}
+</script>

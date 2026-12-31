@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8"><title>play</title><script src="lib.js"></script><video id="v" muted></video>
+<script>
+var v = document.getElementById('v'), log = [];
+v.addEventListener('error', function () { out('media error', v.error.message); });
+function say(s) { log.push(s); }
+function flush(n) { log.forEach(function (l, i) { out(n + ' ' + i, l); }); log = []; }
+function cue(id, a, b) { var q = new VTTCue(a, b, id); q.id = id; q.onenter = function (e) { say('enter ' + id + ' ' + e.constructor.name + e.bubbles + e.cancelable); }; q.onexit = function () { say('exit ' + id); }; return q; }
+function near(a) { return Math.abs(v.currentTime - a) < 0.35; }
+(async function () {
+  var k = v.addTextTrack('subtitles', 'k'), m = v.addTextTrack('metadata', 'm'), o = v.addTextTrack('subtitles', 'off'), c, q;
+  v.textTracks.onchange = function () { say('list change'); };
+  k.oncuechange = function (e) { say('cuechange k ' + ids(k.activeCues) + ' ' + e.constructor.name + (e.target === k)); };
+  m.oncuechange = function () { say('cuechange m ' + ids(m.activeCues)); };
+  o.oncuechange = function () { say('cuechange off'); };
+  k.mode = 'showing'; o.mode = 'disabled';
+  [cue('zero', 0, 0.4), cue('long', 0.5, 3), cue('in', 0.8, 1.2), cue('in2', 0.8, 1.2)].forEach(function (q) { k.addCue(q); });
+  m.addCue(cue('meta', 0.8, 1.6)); m.addCue(cue('point', 1, 1)); m.addCue(cue('skip', 1.31, 1.32));
+  o.addCue(cue('never', 0.6, 0.9));
+  await wait(50); flush('before load');
+  out('active before load', ids(k.activeCues));
+  v.src = silence(12); await on(v, 'canplaythrough'); await wait(200);
+  out('active after load', ids(k.activeCues)); flush('loaded');
+  await v.play(); await wait(1900); v.pause(); await wait(100);
+  flush('played'); out('active at 1.9', ids(k.activeCues));
+  // Seeks: the cues passed over are not entered.
+  k.addCue(cue('late', 6, 8)); k.addCue(cue('passed', 5, 5.5));
+  v.currentTime = 7; out('active in seek', ids(k.activeCues)); await on(v, 'seeked'); await wait(100); flush('seeked 7'); out('active at 7', ids(k.activeCues));
+  v.currentTime = 6.1; await on(v, 'seeked'); await wait(100); flush('seeked 6.1');
+  v.currentTime = 8.1; await on(v, 'seeked'); await wait(100); flush('seeked 8.1');
+  // Changes while the element stands still.
+  c = cue("now", 7.5, 9); k.addCue(c); out('added, same task', ids(k.activeCues)); await wait(100); flush('added now'); out('added, later', ids(k.activeCues));
+  c.endTime = 8; await wait(100); flush('end moved before'); out('after end moved', ids(k.activeCues));
+  c.endTime = 9; await wait(100); flush('end moved after');
+  k.removeCue(c); out('removed, same task', ids(k.activeCues)); await wait(100); flush('removed now');
+  k.addCue(c); await wait(100); flush('added again');
+  k.mode = 'disabled'; await wait(100); flush('disabled'); out('active disabled', k.activeCues);
+  k.mode = 'hidden'; await wait(100); flush('hidden'); out('active hidden', ids(k.activeCues));
+  k.mode = 'showing'; await wait(100); flush('showing');
+  k.mode = 'showing'; await wait(100); flush('showing again');
+  // pauseOnExit.
+  q = cue('stop', 8.2, 8.5); q.pauseOnExit = true; k.addCue(q);
+  await v.play(); await Promise.race([on(v, 'pause'), wait(2500)]); await wait(50); flush('stop'); out('paused near the end of the cue', v.paused + ' ' + near(8.5));
+  // The end of the media, and an endless cue.
+  k.addCue(cue('endless', 11.7, Infinity));
+  v.currentTime = 11.5; await v.play(); await on(v, 'ended'); await wait(150); flush('ended'); out('active at the end', ids(k.activeCues));
+  // A new resource.
+  v.src = silence(2); await on(v, 'canplaythrough'); await wait(150); flush('new load'); out('new load', k.cues.length + ' ' + ids(k.activeCues) + ' ' + v.textTracks.length + ' ' + k.mode);
+  out('end', '');
+})();
+</script>

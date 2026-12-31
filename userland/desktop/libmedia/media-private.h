@@ -96,6 +96,7 @@ struct media_frame {
 	const struct media_decoder_ops *ops;
 	void *picture;
 	unsigned refs;
+	unsigned turn;	/* quarter turns clockwise from the back end's picture to the one shown, its track's */
 };
 
 /*
@@ -121,6 +122,9 @@ struct media_bitstream {
 
 /* Original LC reconstruction, with optional GPU video kept in a separate native backend. */
 extern const struct media_decoder_ops media_aac_ops;
+extern const struct media_decoder_ops media_mp3_ops;
+extern const struct media_decoder_ops media_flac_ops;
+extern const struct media_decoder_ops media_opus_ops;
 extern const struct media_decoder_ops media_pcm_ops;
 extern const struct media_decoder_ops media_vkvideo_ops;
 extern const struct media_decoder_ops media_vkvideo_h265_ops;
@@ -150,8 +154,9 @@ void media_bitstream_close(struct media_bitstream *stream);
  * bytes), the back end's until close.  stats fills failed, dropped and
  * recovered (encoder.c counts sent and packets).  slots, acquire and
  * send_slot are NULL for a back end without GPU input, set_rate for one
- * without MEDIA_ENCODER_RATE_CHANGE.  Any answer may also be a negative
- * errno value, which encoder.c makes positive.
+ * without MEDIA_ENCODER_RATE_CHANGE, set_quantizer for one that cannot
+ * change its quantizer (it is asked only of a CQP encoder).  Any answer may
+ * also be a negative errno value, which encoder.c makes positive.
  */
 struct media_encoder_ops {
 	const char *name;
@@ -164,6 +169,7 @@ struct media_encoder_ops {
 	int (*send_slot)(void *state, unsigned index, int64_t time_us, unsigned flags);
 	int (*receive)(void *state, unsigned flags, struct media_encoded *packet);
 	int (*set_rate)(void *state, uint32_t bitrate, uint32_t max_bitrate);
+	int (*set_quantizer)(void *state, unsigned qp);
 	int (*parameter_sets)(const void *state, const uint8_t **data, size_t *size);
 	void (*stats)(const void *state, struct media_encoder_stats *stats);
 	void (*close)(void *state);

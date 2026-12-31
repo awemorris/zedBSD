@@ -233,7 +233,7 @@
         mseFire(this, 'abort');
         mseFire(this, 'updateend');
       }
-      native.mseReset(ms._id, this._id, 0);
+      native.mseReset(ms._id, this._id, '');
       this._inSegment = false;
       this._windowStart = 0;
       this._windowEnd = Infinity;
@@ -250,7 +250,7 @@
         ms._state = 'open';
         mseFire(ms, 'sourceopen');
       }
-      native.mseReset(ms._id, this._id, 1);
+      native.mseReset(ms._id, this._id, text);
       this._inSegment = false;
     }
   }

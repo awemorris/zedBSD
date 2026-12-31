@@ -16,5 +16,9 @@ export TMPDIR
 	-I. -Iinclude -Iapps/keiland/include \
 	-o "$OUT/installer-probe-line-host-test" \
 	tests/installer-probe-line-host-test.c \
-	userland/desktop/installer/disk.c
+	userland/desktop/installer/disk.c \
+	userland/base/passkey/request.c \
+	userland/base/passkey/recovery.c \
+	userland/base/common/account.c \
+	-lcrypt
 "$OUT/installer-probe-line-host-test"

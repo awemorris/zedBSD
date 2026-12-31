@@ -66,11 +66,19 @@
  *                 quadrant of the target by its gl_InvocationID
  *   g-gpsize      a geometry shader's points of their own gl_PointSize, one
  *                 of them half what the vertex shader wrote
+ *   g-eight-buffers  a fragment shader reads seven storage buffers, then a
+ *                 uniform block at a computed index, and writes the answer
+ *                 to the colour and to an eighth storage buffer
  *
  * Each check prints one line, PASS or FAIL with the first wrong word, or
  * UNSUPPORTED when the driver refused its pipeline; then the run prints
  * its verdict.  With -n one expected word of each check is made wrong on
  * purpose (as in the oracle), so every check must FAIL.
+ *
+ * A check that needs more storage buffers in the fragment stage than the
+ * device reports, or more storage buffers and colour targets together, is
+ * BEYOND LIMITS and does not count; -f runs it all the same, and its line
+ * ends with "(beyond <limit> <reported>)".
  *
  * The file is part of main.c's translation unit: it uses that file's
  * device, its memory type choice and its comparison of words.
@@ -199,6 +207,9 @@ struct gfx_options {
 	/* Nonzero: the image's sampler is anisotropic (16) and linear. */
 	int anisotropy;
 
+	/* The storage buffers the check's fragment shader uses, when the device's limits decide whether it runs (0: not checked). */
+	uint32_t fragment_storage_buffers;
+
 	/* What the check makes after the generic resources and layout, and records before the pass, before each draw and after the pass. */
 	VkResult (*prepare)(struct vkcompute *run, const struct gfx_test *test, struct gfx_objects *objects);
 	void (*before_pass)(struct vkcompute *run, const struct gfx_test *test, struct gfx_objects *objects);
@@ -319,6 +330,9 @@ static void gfx_check_uarray(struct oracle_check *check, const struct gfx_test *
 static void gfx_check_querylod(struct oracle_check *check, const struct gfx_test *test, uint32_t *const *words);
 static void gfx_check_ginvoc(struct oracle_check *check, const struct gfx_test *test, uint32_t *const *words);
 static void gfx_check_gpsize(struct oracle_check *check, const struct gfx_test *test, uint32_t *const *words);
+static VkResult gfx_prepare_eight_buffers(struct vkcompute *run, const struct gfx_test *test, struct gfx_objects *objects);
+static void gfx_record_fragment_writes(struct vkcompute *run, const struct gfx_test *test, struct gfx_objects *objects);
+static void gfx_check_eight_buffers(struct oracle_check *check, const struct gfx_test *test, uint32_t *const *words);
 static uint32_t gfx_swizzled(uint32_t word, uint32_t element);
 static VkResult gfx_prepare_blit3d(struct vkcompute *run, const struct gfx_test *test, struct gfx_objects *objects);
 static void gfx_record_blit3d(struct vkcompute *run, const struct gfx_test *test, struct gfx_objects *objects);
@@ -460,6 +474,11 @@ static const struct gfx_options gfx_uarray_options = {
 static const struct gfx_options gfx_blit3d_options = {
 	.prepare = gfx_prepare_blit3d,
 	.before_pass = gfx_record_blit3d
+};
+static const struct gfx_options gfx_eight_buffers_options = {
+	.fragment_storage_buffers = 8U,
+	.prepare = gfx_prepare_eight_buffers,
+	.after_pass = gfx_record_fragment_writes
 };
 
 /*
@@ -707,6 +726,22 @@ static const struct gfx_test gfx_tests[] = {
 		0U, { { 0U, GFX_UNIFORM, 0U, 0U, 0U, 0U } },
 		1U, { { GFX_SHADER(psize_vert), GFX_SHADER(flat_frag), 0, 0.0f, 3U, GFX_SHADER(gpsize_geom), 0U, 0 } },
 		0, 0U, gfx_check_gpsize, NULL
+	},
+	{
+		"g-eight-buffers",
+		9U, {
+			{ 0U, GFX_STORAGE, GFX_PIXELS * 4U, 0U, VK_SHADER_STAGE_FRAGMENT_BIT, 0U },
+			{ 1U, GFX_STORAGE, GFX_PIXELS * 4U, 0U, VK_SHADER_STAGE_FRAGMENT_BIT, 0U },
+			{ 2U, GFX_STORAGE, GFX_PIXELS * 4U, 0U, VK_SHADER_STAGE_FRAGMENT_BIT, 0U },
+			{ 3U, GFX_STORAGE, GFX_PIXELS * 4U, 0U, VK_SHADER_STAGE_FRAGMENT_BIT, 0U },
+			{ 4U, GFX_STORAGE, GFX_PIXELS * 4U, 0U, VK_SHADER_STAGE_FRAGMENT_BIT, 0U },
+			{ 5U, GFX_STORAGE, GFX_PIXELS * 4U, 0U, VK_SHADER_STAGE_FRAGMENT_BIT, 0U },
+			{ 6U, GFX_STORAGE, GFX_PIXELS * 4U, 0U, VK_SHADER_STAGE_FRAGMENT_BIT, 0U },
+			{ 7U, GFX_STORAGE, GFX_PIXELS * 4U, 0U, VK_SHADER_STAGE_FRAGMENT_BIT, 0U },
+			{ 8U, GFX_UNIFORM, 1024U, 0U, VK_SHADER_STAGE_FRAGMENT_BIT, 0U }
+		},
+		1U, { { GFX_SHADER(position_vert), GFX_SHADER(buffers8_frag), 0, 0.0f, 3U, NULL, 0U, 0U, 0 } },
+		0, 0U, gfx_check_eight_buffers, &gfx_eight_buffers_options
 	}
 };
 
@@ -714,7 +749,8 @@ static const struct gfx_test gfx_tests[] = {
 #define GFX_TEST_COUNT	(sizeof(gfx_tests) / sizeof(gfx_tests[0]))
 
 static int gfx_main(int argc, char **argv);
-static enum oracle_outcome gfx_run_test(struct vkcompute *run, const struct gfx_test *test, int corrupt, int *lost);
+static int gfx_limit_refusal(const VkPhysicalDeviceLimits *limits, const struct gfx_test *test, const char **limit, uint32_t *reported, uint32_t *needed);
+static enum oracle_outcome gfx_run_test(struct vkcompute *run, const struct gfx_test *test, int corrupt, const char *exceeded, int *lost);
 static VkResult gfx_host_buffer(struct vkcompute *run, struct gfx_objects *objects, VkBufferUsageFlags usage, VkDeviceSize bytes, VkBuffer *buffer, VkDeviceMemory *memory, void **mapped);
 static VkResult gfx_image(struct vkcompute *run, struct gfx_objects *objects, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkImage *image, VkDeviceMemory *memory, VkImageView *view);
 static VkResult gfx_create_resources(struct vkcompute *run, const struct gfx_test *test, struct gfx_objects *objects);
@@ -734,7 +770,8 @@ static uint32_t gfx_clamp_texel(int32_t coordinate);
 
 /*
  * Runs the graphics checks: every one, or the ones named after -g; -n is
- * the negative control.  Returns 0 when every check run passed.
+ * the negative control, -f runs what exceeds the reported storage
+ * buffers.  Returns 0 when every check run passed.
  */
 static int
 gfx_main(
@@ -743,8 +780,14 @@ gfx_main(
 {
 	struct vkcompute run;
 	VkQueueFamilyProperties families[8];
+	VkPhysicalDeviceProperties properties;
 	const struct gfx_test *test;
 	enum oracle_outcome outcome;
+	const char *limit;
+	const char *note;
+	char exceeded[ORACLE_REASON_BYTES];
+	uint32_t reported;
+	uint32_t needed;
 	uint32_t count;
 	uint32_t index;
 	uint32_t selected;
@@ -754,14 +797,24 @@ gfx_main(
 	int named;
 	int chosen;
 	int lost;
+	int force;
+	int beyond;
+	int different;
 	int arg;
 
-	/* Reads the options after -g: -n, and the names of the checks to run. */
+	/* Reads the options after -g: -n, -f, and the names of the checks to run. */
 	corrupt = 0;
+	force = 0;
 	named = 0;
 	for (arg = 2; arg < argc; arg++) {
-		if (strcmp(argv[arg], "-n") == 0) {
+		different = strcmp(argv[arg], "-n");
+		if (different == 0) {
 			corrupt = 1;
+			continue;
+		}
+		different = strcmp(argv[arg], "-f");
+		if (different == 0) {
+			force = 1;
 			continue;
 		}
 		named = 1;
@@ -785,6 +838,9 @@ gfx_main(
 		return 1;
 	}
 
+	/* Takes the limits the checks that need many buffers are compared with. */
+	vkGetPhysicalDeviceProperties(run.physical, &properties);
+
 	/* Says that every failure to come is meant, under the negative control. */
 	if (corrupt != 0)
 		printf("vkcompute: %s: negative control: every graphics check must FAIL\n", run.name);
@@ -807,6 +863,18 @@ gfx_main(
 		}
 		if (chosen == 0)
 			continue;
+
+		/* Leaves out a check that needs more than the device reports, unless -f asks to try it. */
+		note = NULL;
+		beyond = gfx_limit_refusal(&properties.limits, test, &limit, &reported, &needed);
+		if (beyond != 0 && force == 0) {
+			printf("vkcompute: %s: BEYOND LIMITS, %s %u < %u\n", test->name, limit, reported, needed);
+			continue;
+		}
+		if (beyond != 0) {
+			sprintf(exceeded, " (beyond %s %u)", limit, reported);
+			note = exceeded;
+		}
 		selected++;
 
 		/* Counts what a lost or hung device leaves without running. */
@@ -816,7 +884,7 @@ gfx_main(
 		}
 
 		/* Runs the check, which prints its own line. */
-		outcome = gfx_run_test(&run, test, corrupt, &lost);
+		outcome = gfx_run_test(&run, test, corrupt, note, &lost);
 		if (outcome == ORACLE_PASS)
 			passed++;
 	}
@@ -843,21 +911,29 @@ gfx_main(
 /*
  * Runs one graphics check: makes its resources and pipelines, draws,
  * copies the colour target out, waits and compares.  Prints the check's
- * line; sets *lost when the device stopped answering.
+ * line, ending with exceeded when it is not NULL; sets *lost when the
+ * device stopped answering.
  */
 static enum oracle_outcome
 gfx_run_test(
 	struct vkcompute *run,
 	const struct gfx_test *test,
 	int corrupt,
+	const char *exceeded,
 	int *lost)
 {
 	struct gfx_objects objects;
 	struct oracle_check check;
 	VkFenceCreateInfo fence_info;
 	VkSubmitInfo submit;
+	const char *note;
 	VkResult status;
 	uint32_t index;
+
+	/* Ends each line with what -f let through, if anything. */
+	note = "";
+	if (exceeded != NULL)
+		note = exceeded;
 
 	/* Starts with no objects, so the teardown can run from any point. */
 	memset(&objects, 0, sizeof(objects));
@@ -865,7 +941,7 @@ gfx_run_test(
 	/* Makes the buffers, the image, the targets and the vertices. */
 	status = gfx_create_resources(run, test, &objects);
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		gfx_destroy(run, &objects);
 		return ORACLE_FAIL;
 	}
@@ -873,7 +949,7 @@ gfx_run_test(
 	/* Makes the set layout, the pipeline layout, the render pass and the set. */
 	status = gfx_create_layout(run, test, &objects);
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		gfx_destroy(run, &objects);
 		return ORACLE_FAIL;
 	}
@@ -882,7 +958,7 @@ gfx_run_test(
 	if (test->options != NULL && test->options->prepare != NULL) {
 		status = test->options->prepare(run, test, &objects);
 		if (status != VK_SUCCESS) {
-			printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+			printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 			gfx_destroy(run, &objects);
 			return ORACLE_FAIL;
 		}
@@ -892,7 +968,7 @@ gfx_run_test(
 	for (index = 0U; index < test->draw_count; index++) {
 		status = gfx_create_pipeline(run, test, &test->draws[index], &objects, index);
 		if (status != VK_SUCCESS) {
-			printf("vkcompute: %s: UNSUPPORTED, %s %d\n", test->name, objects.failed_call, (int)status);
+			printf("vkcompute: %s: UNSUPPORTED, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 			gfx_destroy(run, &objects);
 			return ORACLE_UNSUPPORTED;
 		}
@@ -901,7 +977,7 @@ gfx_run_test(
 	/* Records the draws and the copy of the colour target. */
 	status = gfx_record(run, test, &objects);
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		gfx_destroy(run, &objects);
 		return ORACLE_FAIL;
 	}
@@ -926,7 +1002,7 @@ gfx_run_test(
 
 	/* A device that did not finish is left alone: the next checks are not run. */
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		if (status == VK_TIMEOUT || status == VK_ERROR_DEVICE_LOST) {
 			*lost = 1;
 			return ORACLE_FAIL;
@@ -943,19 +1019,20 @@ gfx_run_test(
 
 	/* Prints the first wrong word of a failed check. */
 	if (check.bad != 0U || check.compared == 0U) {
-		printf("vkcompute: %s: FAIL, %u/%u words (buffer %u word %u: 0x%08x, expected 0x%08x)\n",
+		printf("vkcompute: %s: FAIL, %u/%u words (buffer %u word %u: 0x%08x, expected 0x%08x)%s\n",
 		       test->name,
 		       check.compared - check.bad,
 		       check.compared,
 		       check.first_buffer,
 		       check.first_index,
 		       check.first_got,
-		       check.first_expected);
+		       check.first_expected,
+		       note);
 		return ORACLE_FAIL;
 	}
 
 	/* Succeeded: every word holds what the reference computes. */
-	printf("vkcompute: %s: PASS, %u/%u words\n", test->name, check.compared, check.compared);
+	printf("vkcompute: %s: PASS, %u/%u words%s\n", test->name, check.compared, check.compared, note);
 	return ORACLE_PASS;
 }
 
@@ -3774,5 +3851,124 @@ gfx_check_gpsize(
 				expected = (0x1000U * (point + 1U)) ^ index;
 		}
 		oracle_expect(check, 0U, index, words[0][index], expected);
+	}
+}
+
+/*
+ * Tells whether a check needs more storage buffers than the device reports
+ * for a fragment shader, or more buffers and colour targets together than
+ * it writes; names the limit, its reported value and what the check needs.
+ */
+static int
+gfx_limit_refusal(
+	const VkPhysicalDeviceLimits *limits,
+	const struct gfx_test *test,
+	const char **limit,
+	uint32_t *reported,
+	uint32_t *needed)
+{
+	uint32_t buffers;
+	uint32_t targets;
+
+	/* A check that names no buffer count is not judged. */
+	buffers = 0U;
+	if (test->options != NULL)
+		buffers = test->options->fragment_storage_buffers;
+	if (buffers == 0U)
+		return 0;
+
+	/* Refuses more storage buffers than one stage may see. */
+	if (buffers > limits->maxPerStageDescriptorStorageBuffers) {
+		*limit = "maxPerStageDescriptorStorageBuffers";
+		*reported = limits->maxPerStageDescriptorStorageBuffers;
+		*needed = buffers;
+		return 1;
+	}
+
+	/* Refuses more storage buffers and colour targets than a fragment shader may write to together. */
+	targets = 1U;
+	if (test->options->color_count != 0U)
+		targets = test->options->color_count;
+	if (buffers + targets > limits->maxFragmentCombinedOutputResources) {
+		*limit = "maxFragmentCombinedOutputResources";
+		*reported = limits->maxFragmentCombinedOutputResources;
+		*needed = buffers + targets;
+		return 1;
+	}
+
+	/* The check fits the device. */
+	return 0;
+}
+
+/* Fills the seven buffers g-eight-buffers reads, each with its own words. */
+static VkResult
+gfx_prepare_eight_buffers(
+	struct vkcompute *run,
+	const struct gfx_test *test,
+	struct gfx_objects *objects)
+{
+	uint32_t buffer;
+	uint32_t pixel;
+
+	UNUSED_PARAMETER(run);
+
+	/* Writes a word of its own for every pixel into each input buffer (binding n is buffer n of the comparison). */
+	for (buffer = 0U; buffer + 2U < test->binding_count; buffer++) {
+		for (pixel = 0U; pixel < GFX_PIXELS; pixel++)
+			objects->words[1U + buffer][pixel] = oracle_input(buffer, pixel);
+	}
+
+	/* Succeeded: the inputs are in place. */
+	return VK_SUCCESS;
+}
+
+/* Makes the fragment shader's buffer writes visible to the CPU. */
+static void
+gfx_record_fragment_writes(
+	struct vkcompute *run,
+	const struct gfx_test *test,
+	struct gfx_objects *objects)
+{
+	VkMemoryBarrier barrier;
+
+	UNUSED_PARAMETER(run);
+	UNUSED_PARAMETER(test);
+
+	/* Orders the CPU's reads after the writes of the fragment stage. */
+	memset(&barrier, 0, sizeof(barrier));
+	barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+	barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+	barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+	vkCmdPipelineBarrier(objects->command, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+			     0, 1, &barrier, 0, NULL, 0, NULL);
+}
+
+/*
+ * g-eight-buffers: every pixel, and every word of the eighth buffer, holds
+ * the chain of the seven buffers' words xored with the y of the uniform
+ * block's vector at the pixel modulo 64.
+ */
+static void
+gfx_check_eight_buffers(
+	struct oracle_check *check,
+	const struct gfx_test *test,
+	uint32_t *const *words)
+{
+	uint32_t pixel;
+	uint32_t buffer;
+	uint32_t expected;
+	uint32_t output;
+
+	/* The eighth buffer is the last storage one, the uniform block follows it. */
+	output = test->binding_count - 2U;
+	for (pixel = 0U; pixel < GFX_PIXELS; pixel++) {
+		expected = oracle_input(0, pixel);
+		for (buffer = 1U; buffer < output; buffer++)
+			expected = expected * ORACLE_CHAIN_FACTOR + oracle_input(buffer, pixel);
+		expected ^= gfx_block_word(8U, (pixel & 63U) * 4U + 1U);
+
+		/* The colour, then the word the shader stored. */
+		oracle_expect(check, 0U, pixel, words[0][pixel], expected);
+		oracle_expect(check, 1U + output, pixel, words[1U + output][pixel], expected);
 	}
 }

@@ -10,528 +10,594 @@ msg	This disk's sector size is not supported.	Die Sektorgröße dieses Datenträ
 # userland/desktop/locale/installer.keys:7
 msg	This disk is too small.	Dieser Datenträger ist zu klein.
 # userland/desktop/locale/installer.keys:8
-msg	The disk has no GPT partition table.	Der Datenträger hat keine GPT-Partitionstabelle.
+msg	The disk is too small to use this way.	Der Datenträger ist für diese Verwendung zu klein.
 # userland/desktop/locale/installer.keys:9
-msg	The disk's partition table cannot be edited here.	Die Partitionstabelle des Datenträgers kann hier nicht bearbeitet werden.
+msg	The disk's partition table is damaged, so its free space is not known. "diskpart repair" in a terminal shows whether it can be repaired.	Die Partitionstabelle ist beschädigt, daher ist der freie Speicher unbekannt. „diskpart repair“ in einem Terminal zeigt, ob sie sich reparieren lässt.
 # userland/desktop/locale/installer.keys:10
-msg	The disk's partition table is full.	Die Partitionstabelle des Datenträgers ist voll.
+msg	Free space can be used only on a disk with a GPT partition table. Use the whole disk instead.	Freier Speicher ist nur bei GPT-Partitionstabellen nutzbar. Verwenden Sie den gesamten Datenträger.
 # userland/desktop/locale/installer.keys:11
-msg	Another installation of this system may be on this disk.	Auf diesem Datenträger befindet sich möglicherweise eine weitere Installation dieses Systems.
-# userland/desktop/locale/installer.keys:12
-msg	The disk's EFI system partition cannot be read.	Die EFI-Systempartition des Datenträgers kann nicht gelesen werden.
+msg	The disk's partition table cannot be edited here.	Die Partitionstabelle des Datenträgers kann hier nicht bearbeitet werden.
 # userland/desktop/locale/installer.keys:13
-msg	The disk's EFI system partition is too small or cannot be used.	Die EFI-Systempartition des Datenträgers ist zu klein oder nicht verwendbar.
-# userland/desktop/locale/installer.keys:15
 msg	EFI system	EFI-System
-# userland/desktop/locale/installer.keys:16
+# userland/desktop/locale/installer.keys:14
 msg	System (UFS)	System (UFS)
-# userland/desktop/locale/installer.keys:17, userland/desktop/installer/screens.c:1955, userland/desktop/installer/screens.c:2302
+# userland/desktop/locale/installer.keys:15
 msg	Swap	Auslagerung (Swap)
-# userland/desktop/locale/installer.keys:18
+# userland/desktop/locale/installer.keys:16
 msg	Unassigned	Nicht zugewiesen
-# userland/desktop/locale/installer.keys:19
+# userland/desktop/locale/installer.keys:17
 msg	Microsoft basic data	Microsoft-Basisdaten
-# userland/desktop/locale/installer.keys:20
+# userland/desktop/locale/installer.keys:18
 msg	Microsoft reserved	Microsoft-Reserviert
-# userland/desktop/locale/installer.keys:21
+# userland/desktop/locale/installer.keys:19
 msg	Windows recovery	Windows-Wiederherstellung
-# userland/desktop/locale/installer.keys:22
+# userland/desktop/locale/installer.keys:20
 msg	Linux file system	Linux-Dateisystem
-# userland/desktop/locale/installer.keys:23
+# userland/desktop/locale/installer.keys:21
 msg	Linux swap	Linux-Swap
-# userland/desktop/locale/installer.keys:24
+# userland/desktop/locale/installer.keys:22
 msg	FreeBSD boot	FreeBSD-Boot
-# userland/desktop/locale/installer.keys:25
+# userland/desktop/locale/installer.keys:23
 msg	Apple APFS	Apple APFS
-# userland/desktop/locale/installer.keys:27
+# userland/desktop/locale/installer.keys:25
 msg	Cancel installation	Installation abbrechen
-# userland/desktop/locale/installer.keys:28
+# userland/desktop/locale/installer.keys:26
 msg	Keep going	Fortfahren
-# userland/desktop/locale/installer.keys:29
-msg	OK	OK
-# userland/desktop/locale/installer.keys:30
+# userland/desktop/locale/installer.keys:27
 msg	Delete	Löschen
-# userland/desktop/locale/installer.keys:31
+# userland/desktop/locale/installer.keys:28
 msg	Keep	Behalten
-# userland/desktop/locale/installer.keys:32
-msg	Erase	Löschen
-# userland/desktop/locale/installer.keys:33
-msg	Continue	Weiter
-# userland/desktop/locale/installer.keys:34, userland/desktop/installer/screens.c:312
-msg	Back	Zurück
-# userland/desktop/locale/installer.keys:35
+# userland/desktop/locale/installer.keys:29
 msg	Leave out	Auslassen
-# userland/desktop/locale/installer.keys:36, userland/desktop/installer/screens.c:323, userland/desktop/installer/screens.c:1993
+# userland/desktop/locale/installer.keys:30, userland/desktop/installer/screens.c:337, userland/desktop/installer/screens.c:2218
 msg	Install	Installieren
-# userland/desktop/locale/installer.keys:37
+# userland/desktop/locale/installer.keys:31
 msg	Not yet	Noch nicht
-# userland/desktop/locale/installer.keys:38
+# userland/desktop/locale/installer.keys:32
 msg	Stop	Anhalten
-# userland/desktop/locale/installer.keys:40
+# userland/desktop/locale/installer.keys:34
 msg	Checking the plan	Plan wird geprüft
-# userland/desktop/locale/installer.keys:41
+# userland/desktop/locale/installer.keys:35
 msg	Preparing the disk	Datenträger wird vorbereitet
-# userland/desktop/locale/installer.keys:42
+# userland/desktop/locale/installer.keys:36
 msg	Writing the partition table	Partitionstabelle wird geschrieben
-# userland/desktop/locale/installer.keys:43
+# userland/desktop/locale/installer.keys:37
 msg	Formatting the partitions	Partitionen werden formatiert
-# userland/desktop/locale/installer.keys:44
+# userland/desktop/locale/installer.keys:38
 msg	Mounting the system's partition	Systempartition wird eingehängt
-# userland/desktop/locale/installer.keys:45
+# userland/desktop/locale/installer.keys:39
 msg	Copying the system	System wird kopiert
-# userland/desktop/locale/installer.keys:46
+# userland/desktop/locale/installer.keys:40
 msg	Installing the default packages	Standardpakete werden installiert
-# userland/desktop/locale/installer.keys:47
+# userland/desktop/locale/installer.keys:41
 msg	Writing the settings	Einstellungen werden geschrieben
-# userland/desktop/locale/installer.keys:48
+# userland/desktop/locale/installer.keys:42
 msg	Writing everything to the disk	Alles wird auf den Datenträger geschrieben
-# userland/desktop/locale/installer.keys:49
+# userland/desktop/locale/installer.keys:43
 msg	Making the disk start	Datenträger wird startfähig gemacht
-# userland/desktop/locale/installer.keys:50
+# userland/desktop/locale/installer.keys:44
 msg	Finishing	Abschließen
-# userland/desktop/locale/installer.keys:52
+# userland/desktop/locale/installer.keys:46
 msg	Base System	Basissystem
-# userland/desktop/locale/installer.keys:53
+# userland/desktop/locale/installer.keys:47
 msg	Keiland Desktop	Keiland-Desktop
-# userland/desktop/locale/installer.keys:54
+# userland/desktop/locale/installer.keys:48
 msg	Firmware	Firmware
-# userland/desktop/locale/installer.keys:55, userland/desktop/installer/screens.c:1997
+# userland/desktop/locale/installer.keys:49, userland/desktop/installer/screens.c:2222
 msg	Packages	Pakete
-# userland/desktop/locale/installer.keys:56
+# userland/desktop/locale/installer.keys:50
 msg	Clang	Clang
-# userland/desktop/locale/installer.keys:57
+# userland/desktop/locale/installer.keys:51
 msg	OpenSSH	OpenSSH
-# userland/desktop/locale/installer.keys:58
+# userland/desktop/locale/installer.keys:52
 msg	OpenSSL and CA certificates	OpenSSL und CA-Zertifikate
-# userland/desktop/locale/installer.keys:59
+# userland/desktop/locale/installer.keys:53
 msg	GTK4	GTK4
-# userland/desktop/locale/installer.keys:60
+# userland/desktop/locale/installer.keys:54
 msg	Fonts	Schriften
-# userland/desktop/locale/installer.keys:61
+# userland/desktop/locale/installer.keys:55
 msg	libavcodec	libavcodec
-# userland/desktop/locale/installer.keys:62
+# userland/desktop/locale/installer.keys:56
 msg	curl	curl
-# userland/desktop/locale/installer.keys:63
+# userland/desktop/locale/installer.keys:57
 msg	Python	Python
-# userland/desktop/locale/installer.keys:64
+# userland/desktop/locale/installer.keys:58
 msg	Other packages	Weitere Pakete
-# userland/desktop/locale/installer.keys:66
+# userland/desktop/locale/installer.keys:60
 msg	The download does not match the SHA-256 GitHub gives for the release. It was not used.	Der Download stimmt nicht mit der SHA-256-Prüfsumme von GitHub überein und wurde verworfen.
-# userland/desktop/locale/installer.keys:67
+# userland/desktop/locale/installer.keys:61
 msg	Stopped.	Angehalten.
-# userland/desktop/locale/installer.keys:68
+# userland/desktop/locale/installer.keys:62
 msg	The release is no longer offered.	Diese Version wird nicht mehr angeboten.
-# userland/desktop/locale/installer.keys:69
+# userland/desktop/locale/installer.keys:63
 msg	There is not enough memory to keep the downloaded system.	Nicht genügend Speicher für das heruntergeladene System.
-# userland/desktop/locale/installer.keys:70
+# userland/desktop/locale/installer.keys:64
 msg	The answer about the releases could not be understood.	Die Antwort zu den Versionen konnte nicht verstanden werden.
-# userland/desktop/locale/installer.keys:71
+# userland/desktop/locale/installer.keys:65
 msg	The releases could not be reached. Check the network connection, then try again.	Die Versionen konnten nicht abgerufen werden. Netzwerkverbindung prüfen und erneut versuchen.
-# userland/desktop/installer/flow.c:195, userland/desktop/installer/flow.c:210, userland/desktop/installer/flow.c:1227
+# userland/desktop/locale/installer.keys:67
+msg	The partition table was written.	Die Partitionstabelle wurde geschrieben.
+# userland/desktop/locale/installer.keys:68
+msg	The partition table was written; the running system uses it after a restart.	Die Partitionstabelle wurde geschrieben; das laufende System verwendet sie nach einem Neustart.
+# userland/desktop/locale/installer.keys:69
+msg	The partitions were formatted.	Die Partitionen wurden formatiert.
+# userland/desktop/locale/installer.keys:70
+msg	The new system's partition is still mounted; a restart frees it.	Die Partition des neuen Systems ist noch eingehängt; ein Neustart gibt sie frei.
+# userland/desktop/locale/installer.keys:71
+msg	The EFI system partition is still mounted; a restart frees it.	Die EFI-Systempartition ist noch eingehängt; ein Neustart gibt sie frei.
+# userland/desktop/locale/installer.keys:73
+msg	out of memory	nicht genügend Arbeitsspeicher
+# userland/desktop/locale/installer.keys:74
+msg	installing the packages took too long	die Installation der Pakete dauerte zu lange
+# userland/desktop/locale/installer.keys:75
+msg	another installer-helper runs	ein anderer Installationshelfer läuft
+# userland/desktop/locale/installer.keys:76
+msg	request not understood	Anforderung nicht verstanden
+# userland/desktop/locale/installer.keys:77
+msg	the partition table is damaged	die Partitionstabelle ist beschädigt
+# userland/desktop/locale/installer.keys:78
+msg	the partition table may have been partly written	die Partitionstabelle wurde möglicherweise nur teilweise geschrieben
+# userland/desktop/locale/installer.keys:79
+msg	the partition table is not the planned one	die Partitionstabelle entspricht nicht dem Plan
+# userland/desktop/locale/installer.keys:80
+msg	another program is using the disk	ein anderes Programm verwendet den Datenträger
+# userland/desktop/locale/installer.keys:81
+msg	Operation canceled	Vorgang abgebrochen
+# userland/desktop/locale/installer.keys:82
+msg	Input/output error	Eingabe-/Ausgabefehler
+# userland/desktop/locale/installer.keys:83
+msg	No space left on device	Kein Speicherplatz mehr auf dem Datenträger
+# userland/desktop/locale/installer.keys:84
+msg	Cannot allocate memory	Nicht genügend Arbeitsspeicher
+# userland/desktop/locale/installer.keys:85
+msg	Device or resource busy	Gerät oder Ressource belegt
+# userland/desktop/locale/installer.keys:86
+msg	Read-only file system	Schreibgeschütztes Dateisystem
+# userland/desktop/locale/installer.keys:87
+msg	Permission denied	Zugriff verweigert
+# userland/desktop/locale/installer.keys:88
+msg	No such file or directory	Datei oder Ordner nicht gefunden
+# userland/desktop/locale/installer.keys:89
+msg	No such device	Gerät nicht gefunden
+# userland/desktop/locale/installer.keys:90
+msg	Invalid argument	Ungültiges Argument
+# userland/desktop/locale/installer.keys:91
+msg	Stale file handle	Veralteter Dateizugriff (der Datenträger hat sich geändert)
+# userland/desktop/locale/installer.keys:92
+msg	Operation not supported	Vorgang nicht unterstützt
+# userland/desktop/locale/installer.keys:93
+msg	File exists	Datei existiert bereits
+# userland/desktop/locale/installer.keys:95
+msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.	Eine der beiden Kopien der Partitionstabelle des Datenträgers ist beschädigt. „diskpart repair“ in einem Terminal kann sie reparieren.
+# userland/desktop/locale/installer.keys:97
+msg	The security chip did not answer. Choose a PIN instead.	Der Sicherheitschip hat nicht geantwortet. Legen Sie stattdessen eine PIN fest.
+# userland/desktop/locale/installer.keys:98
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	Ein anderes System hat den Sicherheitschip gesperrt, daher kann die Secure PIN nicht verwendet werden.
+# userland/desktop/locale/installer.keys:99
+msg	This security chip cannot hold a Secure PIN.	Dieser Sicherheitschip kann keine Secure PIN aufnehmen.
+# userland/desktop/locale/installer.keys:100
+msg	The security chip takes no new PIN for now. Choose a PIN instead.	Der Sicherheitschip nimmt zurzeit keine neue PIN an. Legen Sie stattdessen eine PIN fest.
+# userland/desktop/installer/flow.c:164, userland/desktop/installer/flow.c:179, userland/desktop/installer/flow.c:1262
 msg	The installer's helper did not answer.	Der Installationshelfer hat nicht geantwortet.
-# userland/desktop/installer/flow.c:236
+# userland/desktop/installer/flow.c:195
 msg	The installer's helper ended.	Der Installationshelfer wurde beendet.
-# userland/desktop/installer/flow.c:260, userland/desktop/installer/flow.c:285, userland/desktop/installer/screens.c:814
+# userland/desktop/installer/flow.c:220, userland/desktop/installer/flow.c:245, userland/desktop/installer/screens.c:863
 msg	Looking at the disks...	Datenträger werden untersucht...
-# userland/desktop/installer/flow.c:262
+# userland/desktop/installer/flow.c:222
 msg	The disks could not be read.	Die Datenträger konnten nicht gelesen werden.
-# userland/desktop/installer/flow.c:264
+# userland/desktop/installer/flow.c:224
 msg	The installer works only on a computer started with UEFI.	Der Installer funktioniert nur auf Computern mit UEFI-Start.
-# userland/desktop/installer/flow.c:268, userland/desktop/installer/screens.c:873
+# userland/desktop/installer/flow.c:228, userland/desktop/installer/screens.c:922
 msg	Looking for the releases...	Suche nach Versionen...
-# userland/desktop/installer/flow.c:270
+# userland/desktop/installer/flow.c:230
 msg	The releases could not be read.	Die Versionen konnten nicht gelesen werden.
-# userland/desktop/installer/flow.c:272
+# userland/desktop/installer/flow.c:232
 msg	No release can be installed.	Keine Version kann installiert werden.
-# userland/desktop/installer/flow.c:274
+# userland/desktop/installer/flow.c:234
 msg	Choose a release.	Wählen Sie eine Version.
-# userland/desktop/installer/flow.c:276
+# userland/desktop/installer/flow.c:236
 msg	Downloading the system...	System wird heruntergeladen...
-# userland/desktop/installer/flow.c:280
+# userland/desktop/installer/flow.c:240
 msg	Choose a disk.	Wählen Sie einen Datenträger.
-# userland/desktop/installer/flow.c:289, userland/desktop/installer/flow.c:307
+# userland/desktop/installer/flow.c:249, userland/desktop/installer/flow.c:551
 msg	The disk is gone.	Der Datenträger ist nicht mehr vorhanden.
-# userland/desktop/installer/flow.c:291
+# userland/desktop/installer/flow.c:251
 msg	Choose how to use the disk.	Wählen Sie die Verwendung des Datenträgers.
-# userland/desktop/installer/flow.c:303, userland/desktop/installer/screens.c:1237
-msg	Writing to the disk...	Auf den Datenträger wird geschrieben...
-# userland/desktop/installer/flow.c:305
-msg	The new partitions can be used only after a restart.	Die neuen Partitionen können erst nach einem Neustart verwendet werden.
-# userland/desktop/installer/flow.c:310
-msg	The disk needs an EFI system partition: create a partition and one is made.	Der Datenträger benötigt eine EFI-Systempartition: Beim Erstellen einer Partition wird eine angelegt.
-# userland/desktop/installer/flow.c:314, userland/desktop/installer/flow.c:317
-msg	Choose the partition for the system.	Wählen Sie die Partition für das System.
-# userland/desktop/installer/flow.c:321
-msg	The partition is too small for the system.	Die Partition ist zu klein für das System.
-# userland/desktop/installer/flow.c:327
-msg	Choose a swap partition, or none.	Wählen Sie eine Swap-Partition oder keine.
-# userland/desktop/installer/flow.c:330
-msg	A swap partition must be 64 MiB or larger.	Eine Swap-Partition muss mindestens 64 MiB groß sein.
-# userland/desktop/installer/flow.c:339
+# userland/desktop/installer/flow.c:270
 msg	The system's partition is too small for what is chosen.	Die Systempartition ist zu klein für die Auswahl.
-# userland/desktop/installer/flow.c:342
+# userland/desktop/installer/flow.c:273
 msg	Agree to the firmware's licences, or leave the firmware out.	Stimmen Sie den Firmware-Lizenzen zu oder lassen Sie die Firmware weg.
-# userland/desktop/installer/flow.c:351
+# userland/desktop/installer/flow.c:290
 msg	Agree that everything on the disk is erased.	Bestätigen Sie, dass alle Daten auf dem Datenträger gelöscht werden.
-# userland/desktop/installer/flow.c:354
+# userland/desktop/installer/flow.c:299
+msg	Agree that the partitions listed are deleted.	Bestätigen Sie, dass die aufgeführten Partitionen gelöscht werden.
+# userland/desktop/installer/flow.c:303
 msg	Waiting for the installer's helper...	Warten auf den Installationshelfer...
-# userland/desktop/installer/flow.c:633
-msg	Deleted partition	Partition gelöscht
-# userland/desktop/installer/flow.c:664
-msg	Type a size such as 20 GiB or 512 MiB.	Geben Sie eine Größe wie 20 GiB oder 512 MiB ein.
-# userland/desktop/installer/flow.c:684
-msg	There is no room for a partition of that size.	Es gibt keinen Platz für eine Partition dieser Größe.
-# userland/desktop/installer/flow.c:718, userland/desktop/installer/flow.c:720
-msg	Created a partition	Partition erstellt
-# userland/desktop/installer/flow.c:718
-msg	and an EFI system partition of 512 MiB	und eine EFI-Systempartition mit 512 MiB
+# userland/desktop/installer/flow.c:568
+msg	The disk's partition table has no room for three more partitions. Delete a partition.	Die Partitionstabelle hat keinen Platz für drei weitere Partitionen. Löschen Sie eine Partition.
+# userland/desktop/installer/flow.c:575
+msg	Choose a free space.	Wählen Sie einen freien Bereich.
+# userland/desktop/installer/flow.c:582
+msg	Enter a size, such as 100 GiB.	Geben Sie eine Größe ein, z. B. 100 GiB.
+# userland/desktop/installer/flow.c:589
+msg	The size does not fit in the free space chosen.	Die Größe passt nicht in den gewählten freien Bereich.
+# userland/desktop/installer/flow.c:597
+msg	At least {1} is needed. Choose a larger size, or delete a partition.	Mindestens {1} erforderlich. Wählen Sie mehr oder löschen Sie eine Partition.
 # userland/desktop/installer/flow.c:936
 msg	The computer could not be restarted.	Der Computer konnte nicht neu gestartet werden.
-# userland/desktop/installer/flow.c:968
+# userland/desktop/installer/flow.c:967
 msg	The user name starts with a small letter; then small letters, digits, - and _.	Der Benutzername beginnt mit einem Kleinbuchstaben; danach Kleinbuchstaben, Ziffern, - und _.
-# userland/desktop/installer/flow.c:975
+# userland/desktop/installer/flow.c:974
 msg	That user name is the system's own.	Dieser Benutzername ist für das System reserviert.
-# userland/desktop/installer/flow.c:982
+# userland/desktop/installer/flow.c:981
 msg	The full name cannot hold a colon or control characters.	Der vollständige Name darf keinen Doppelpunkt oder Steuerzeichen enthalten.
-# userland/desktop/installer/flow.c:989
-msg	Type a password for the user.	Geben Sie ein Passwort für den Benutzer ein.
-# userland/desktop/installer/flow.c:996
-msg	The user's two passwords differ.	Die beiden Passwörter des Benutzers stimmen nicht überein.
-# userland/desktop/installer/flow.c:1003
-msg	Type a password for root.	Geben Sie ein Passwort für root ein.
-# userland/desktop/installer/flow.c:1010
-msg	Root's two passwords differ.	Die beiden Passwörter für root stimmen nicht überein.
-# userland/desktop/installer/flow.c:1017
+# userland/desktop/installer/flow.c:988
 msg	The computer's name takes small letters, digits and -, up to 63.	Der Computername darf Kleinbuchstaben, Ziffern und - enthalten, bis zu 63 Zeichen.
-# userland/desktop/installer/flow.c:1041, userland/desktop/installer/flow.c:1065, userland/desktop/installer/flow.c:1151
+# userland/desktop/installer/flow.c:1045
+msg	Type a password for the user.	Geben Sie ein Passwort für den Benutzer ein.
+# userland/desktop/installer/flow.c:1052
+msg	The user's two passwords differ.	Die beiden Passwörter des Benutzers stimmen nicht überein.
+# userland/desktop/installer/flow.c:1076, userland/desktop/installer/flow.c:1100, userland/desktop/installer/flow.c:1186
 msg	The installer's helper could not be started.	Der Installationshelfer konnte nicht gestartet werden.
-# userland/desktop/installer/flow.c:1240
+# userland/desktop/installer/flow.c:1275
 msg	The downloaded system's list of what it holds cannot be read.	Die Inhaltsliste des heruntergeladenen Systems kann nicht gelesen werden.
-# userland/desktop/installer/flow.c:1370
-msg	A new EFI system partition and partition could not be removed after the failure.	Eine neue EFI-Systempartition und Partition konnten nach dem Fehler nicht entfernt werden.
-# userland/desktop/installer/flow.c:1396, userland/desktop/installer/flow.c:1674
-msg	The disk was not changed	Der Datenträger wurde nicht verändert
-# userland/desktop/installer/flow.c:1398
-msg	The change failed after the table was written	Die Änderung schlug nach dem Schreiben der Tabelle fehl
-# userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:778
+# userland/desktop/installer/flow.c:1839, userland/desktop/installer/screens.c:2318
+msg	Deleted:	Gelöscht:
+# userland/desktop/installer/flow.c:1844
+msg	Three partitions were made in the free space.	Im freien Bereich wurden drei Partitionen angelegt.
+# userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:790
 msg	Installer	Installationsprogramm
-# userland/desktop/installer/screens.c:230, userland/desktop/installer/screens.c:236
+# userland/desktop/installer/screens.c:244, userland/desktop/installer/screens.c:250
 msg	Cancel	Abbrechen
-# userland/desktop/installer/screens.c:285, userland/desktop/installer/screens.c:286
+# userland/desktop/installer/screens.c:299, userland/desktop/installer/screens.c:300
 msg	Close	Schließen
-# userland/desktop/installer/screens.c:291, userland/desktop/installer/screens.c:292
+# userland/desktop/installer/screens.c:305, userland/desktop/installer/screens.c:306
 msg	Start over	Neu beginnen
-# userland/desktop/installer/screens.c:296, userland/desktop/installer/screens.c:297
+# userland/desktop/installer/screens.c:310, userland/desktop/installer/screens.c:311
 msg	Restart	Neu starten
-# userland/desktop/installer/screens.c:320
+# userland/desktop/installer/screens.c:326
+msg	Back	Zurück
+# userland/desktop/installer/screens.c:334
 msg	Next	Weiter
-# userland/desktop/installer/screens.c:459
+# userland/desktop/installer/screens.c:444
+msg	I Wrote It Down	Notiert
+# userland/desktop/installer/screens.c:478
 msg	Cancel the installation?	Installation abbrechen?
-# userland/desktop/installer/screens.c:460
+# userland/desktop/installer/screens.c:479
 msg	Nothing more is written. What was already written to the disk stays.	Es wird nichts weiter geschrieben. Bereits Geschriebenes bleibt erhalten.
-# userland/desktop/installer/screens.c:464
-msg	Changes here are written at once	Änderungen hier werden sofort geschrieben
-# userland/desktop/installer/screens.c:466
-msg	Deleting or creating a partition on this screen writes to the disk when you press the button. Cancelling later does not undo it.	Das Löschen oder Erstellen einer Partition schreibt beim Klicken sofort auf den Datenträger. Späteres Abbrechen macht dies nicht rückgängig.
-# userland/desktop/installer/screens.c:483
+# userland/desktop/installer/screens.c:490
 msg	Delete this partition?	Diese Partition löschen?
-# userland/desktop/installer/screens.c:484
-msg	{1}. The partition and everything on it are erased.	{1}. Die Partition und ihr gesamter Inhalt werden gelöscht.
-# userland/desktop/installer/screens.c:487
-msg	Erase this partition?	Diese Partition löschen?
-# userland/desktop/installer/screens.c:488
-msg	{1}. It is formatted: everything on it is erased.	{1}. Sie wird formatiert: Der gesamte Inhalt wird gelöscht.
-# userland/desktop/installer/screens.c:496, userland/desktop/installer/screens.c:1299
-msg	No swap partition	Keine Swap-Partition
-# userland/desktop/installer/screens.c:497
-msg	A swap file is made on the system's partition instead.	Stattdessen wird eine Auslagerungsdatei auf der Systempartition angelegt.
-# userland/desktop/installer/screens.c:501
+# userland/desktop/installer/screens.c:491
+msg	{1}. The partition and everything on it are erased when you install.	{1}. Die Partition und ihr gesamter Inhalt werden bei der Installation gelöscht.
+# userland/desktop/installer/screens.c:499
+msg	Other systems on this disk may need it to start.	Andere Systeme auf diesem Datenträger benötigen sie evtl. zum Starten.
+# userland/desktop/installer/screens.c:504
 msg	Leave the desktop out?	Desktop weglassen?
-# userland/desktop/installer/screens.c:502
+# userland/desktop/installer/screens.c:505
 msg	The installed system then has only the console's login, without the graphical desktop.	Das installierte System hat dann nur eine Konsolenanmeldung ohne grafische Oberfläche.
-# userland/desktop/installer/screens.c:506
+# userland/desktop/installer/screens.c:509
 msg	Leave the firmware out?	Firmware weglassen?
-# userland/desktop/installer/screens.c:507
+# userland/desktop/installer/screens.c:510
 msg	Devices that need firmware, such as Wi-Fi and graphics, may not work.	Geräte, die Firmware benötigen (z. B. WLAN und Grafik), funktionieren möglicherweise nicht.
-# userland/desktop/installer/screens.c:511
+# userland/desktop/installer/screens.c:514
 msg	Write to the disk now?	Jetzt auf den Datenträger schreiben?
-# userland/desktop/installer/screens.c:515
+# userland/desktop/installer/screens.c:518
 msg	The installation starts and writes to {1}.	Die Installation startet und schreibt auf {1}.
-# userland/desktop/installer/screens.c:519
+# userland/desktop/installer/screens.c:522
 msg	Stop the installation?	Installation anhalten?
-# userland/desktop/installer/screens.c:520
+# userland/desktop/installer/screens.c:523
 msg	It stops at the end of the step it is in. The disk is left partly written and does not start.	Sie stoppt nach dem aktuellen Schritt. Der Datenträger bleibt unvollständig und startet nicht.
-# userland/desktop/installer/screens.c:794
+# userland/desktop/installer/screens.c:843
 msg	{1} will be installed on a disk of this computer.	{1} wird auf einem Datenträger dieses Computers installiert.
-# userland/desktop/installer/screens.c:797
+# userland/desktop/installer/screens.c:846
 msg	The installer asks which release, which disk, how to use it and what to install, then writes it. Nothing is written before you confirm.	Das Installationsprogramm fragt nach Version, Datenträger, Verwendung und Paketen und schreibt erst nach Ihrer Bestätigung.
-# userland/desktop/installer/screens.c:802
+# userland/desktop/installer/screens.c:851
 msg	Back up your data first	Sichern Sie zuerst Ihre Daten
-# userland/desktop/installer/screens.c:803
+# userland/desktop/installer/screens.c:852
 msg	Installing may erase what is on the disk you choose. Copy anything you want to keep to another place before you go on.	Die Installation kann Daten auf dem gewählten Datenträger löschen. Sichern Sie wichtige Daten vorab.
-# userland/desktop/installer/screens.c:807
+# userland/desktop/installer/screens.c:856
 msg	Connect to the Internet	Mit dem Internet verbinden
-# userland/desktop/installer/screens.c:808
+# userland/desktop/installer/screens.c:857
 msg	The system is downloaded from its published releases on GitHub and checked before it is installed. Connect this computer to a network first.	Das System wird von GitHub heruntergeladen und vor der Installation geprüft. Verbinden Sie den Computer zuerst mit dem Netzwerk.
-# userland/desktop/installer/screens.c:816
+# userland/desktop/installer/screens.c:865
 msg	The disks could not be read:	Die Datenträger konnten nicht gelesen werden:
-# userland/desktop/installer/screens.c:818, userland/desktop/installer/screens.c:879
+# userland/desktop/installer/screens.c:867, userland/desktop/installer/screens.c:928
 msg	Try again	Erneut versuchen
-# userland/desktop/installer/screens.c:823
+# userland/desktop/installer/screens.c:872
 msg	This computer was not started with UEFI. The installer installs only on a computer started with UEFI.	Dieser Computer wurde nicht mit UEFI gestartet. Der Installer unterstützt nur UEFI.
-# userland/desktop/installer/screens.c:828
-msg	The installer's words follow the desktop's language (Settings, Languages).	Die Sprache des Installers folgt der Desktop-Sprache (Einstellungen, Sprachen).
-# userland/desktop/installer/screens.c:866
-msg	{1} is installed from one of its published releases. The newest is chosen; choose another to install it instead.	{1} wird aus einer veröffentlichten Version installiert. Die neueste ist gewählt; wählen Sie bei Bedarf eine andere.
 # userland/desktop/installer/screens.c:877
+msg	The installer's words follow the desktop's language (Settings, Languages).	Die Sprache des Installers folgt der Desktop-Sprache (Einstellungen, Sprachen).
+# userland/desktop/installer/screens.c:915
+msg	{1} is installed from one of its published releases. The newest is chosen; choose another to install it instead.	{1} wird aus einer veröffentlichten Version installiert. Die neueste ist gewählt; wählen Sie bei Bedarf eine andere.
+# userland/desktop/installer/screens.c:926
 msg	The releases could not be read:	Die Versionen konnten nicht gelesen werden:
-# userland/desktop/installer/screens.c:885
+# userland/desktop/installer/screens.c:934
 msg	No release of {1} for this computer has been published yet, so there is nothing to install.	Für diesen Computer wurde noch keine Version von {1} veröffentlicht.
-# userland/desktop/installer/screens.c:888
+# userland/desktop/installer/screens.c:937
 msg	Look again	Erneut suchen
-# userland/desktop/installer/screens.c:900
+# userland/desktop/installer/screens.c:949
 msg	newest	neueste
-# userland/desktop/installer/screens.c:903
+# userland/desktop/installer/screens.c:952
 msg	Published	Veröffentlicht
-# userland/desktop/installer/screens.c:903
+# userland/desktop/installer/screens.c:952
 msg	download	Download
-# userland/desktop/installer/screens.c:925
+# userland/desktop/installer/screens.c:974
 msg	Downloading {1}: {2} of {3}	Lade {1} herunter: {2} von {3}
-# userland/desktop/installer/screens.c:928
+# userland/desktop/installer/screens.c:977
 msg	{1} is downloaded and checked.	{1} wurde heruntergeladen und geprüft.
-# userland/desktop/installer/screens.c:931
+# userland/desktop/installer/screens.c:980
 msg	The system could not be downloaded:	Das System konnte nicht heruntergeladen werden:
-# userland/desktop/installer/screens.c:933
-msg	Next tries again.	Weiter versucht es erneut.
-# userland/desktop/installer/screens.c:935
-msg	Next downloads the system of the release chosen and checks it.	Weiter lädt das gewählte System herunter und prüft es.
 # userland/desktop/installer/screens.c:982
+msg	Next tries again.	Weiter versucht es erneut.
+# userland/desktop/installer/screens.c:984
+msg	Next downloads the system of the release chosen and checks it.	Weiter lädt das gewählte System herunter und prüft es.
+# userland/desktop/installer/screens.c:1032
 msg	none	keine
-# userland/desktop/installer/screens.c:985
+# userland/desktop/installer/screens.c:1035, userland/desktop/installer/screens.c:1040
 msg	Partition table	Partitionstabelle
-# userland/desktop/installer/screens.c:985
+# userland/desktop/installer/screens.c:1035
 msg	partitions	Partitionen
-# userland/desktop/installer/screens.c:1008
+# userland/desktop/installer/screens.c:1040
+msg	damaged	beschädigt
+# userland/desktop/installer/screens.c:1063
 msg	No disk was found. Connect one, then press Reload.	Kein Datenträger gefunden. Schließen Sie einen an und klicken Sie auf Neu laden.
-# userland/desktop/installer/screens.c:1015
+# userland/desktop/installer/screens.c:1070
 msg	Reload	Neu laden
-# userland/desktop/installer/screens.c:1054
-msg	Use the whole disk	Gesamten Datenträger verwenden
-# userland/desktop/installer/screens.c:1055
+# userland/desktop/installer/screens.c:1111
 msg	Every partition on the disk is erased; an EFI system partition, a swap partition and the system's partition are made.	Alle Partitionen werden gelöscht; es werden eine EFI-, eine Swap- und eine Systempartition angelegt.
-# userland/desktop/installer/screens.c:1062
+# userland/desktop/installer/screens.c:1116
+msg	Use the whole disk	Gesamten Datenträger verwenden
+# userland/desktop/installer/screens.c:1128
 msg	These partitions are erased:	Diese Partitionen werden gelöscht:
-# userland/desktop/installer/screens.c:1080
-msg	Keep the partitions there are; delete or create some, then choose where the system goes.	Vorhandene Partitionen behalten; löschen oder erstellen Sie welche und wählen Sie das Ziel.
-# userland/desktop/installer/screens.c:1081
-msg	Choose partitions	Partitionen wählen
-# userland/desktop/installer/screens.c:1145, userland/desktop/installer/screens.c:1377
-msg	New, not used yet	Neu, noch unbenutzt
-# userland/desktop/installer/screens.c:1147
-msg	Mounted now (it is unmounted before a write)	Derzeit eingehängt (wird vor dem Schreiben ausgehängt)
-# userland/desktop/installer/screens.c:1182
-msg	Free space: {1} at most in one place	Freier Speicher: maximal {1} zusammenhängend
-# userland/desktop/installer/screens.c:1190
-msg	Delete partition	Partition löschen
+# userland/desktop/installer/screens.c:1145
+msg	Keep the partitions there are. The system goes into a free space, in the size you choose.	Vorhandene Partitionen bleiben. Das System kommt in einen freien Bereich, in gewählter Größe.
+# userland/desktop/installer/screens.c:1148
+msg	Use free space on the disk	Freien Speicher verwenden
+# userland/desktop/installer/screens.c:1168
+msg	The partition table of this disk cannot be read. The disk may look empty, but another system or data may still be on it. Using the whole disk erases all of it.	Die Partitionstabelle dieses Datenträgers kann nicht gelesen werden. Er wirkt vielleicht leer, kann aber ein anderes System oder Daten enthalten. Beim Verwenden des gesamten Datenträgers wird alles gelöscht.
 # userland/desktop/installer/screens.c:1213
+msg	Choose the free space to install in. Delete a partition to make room; nothing is written before you confirm.	Wählen Sie den freien Bereich. Löschen Sie Partitionen für mehr Platz; vor der Bestätigung wird nichts geschrieben.
+# userland/desktop/installer/screens.c:1254
+msg	Keep partition	Partition behalten
+# userland/desktop/installer/screens.c:1258
+msg	Delete partition	Partition löschen
+# userland/desktop/installer/screens.c:1273
+msg	Another installation of {1} on this disk stays. To start it, choose it in the firmware's boot menu.	Eine weitere Installation von {1} bleibt erhalten. Wählen Sie sie zum Starten im Startmenü der Firmware.
+# userland/desktop/installer/screens.c:1307
+msg	Deleted when you install	Wird bei der Installation gelöscht
+# userland/desktop/installer/screens.c:1309
+msg	Mounted now (it is unmounted before a write)	Derzeit eingehängt (wird vor dem Schreiben ausgehängt)
+# userland/desktop/installer/screens.c:1365, userland/desktop/installer/screens.c:2621
+msg	Free space	Freier Bereich
+# userland/desktop/installer/screens.c:1373
+msg	Too small	Zu klein
+# userland/desktop/installer/screens.c:1420
 msg	Size	Größe
-# userland/desktop/installer/screens.c:1220
-msg	Create partition	Partition erstellen
-# userland/desktop/installer/screens.c:1231
-msg	The disk has no EFI system partition: one of 512 MiB is made before the first new partition.	Der Datenträger hat keine EFI-Systempartition: Vor der ersten neuen Partition wird eine mit 512 MiB angelegt.
-# userland/desktop/installer/screens.c:1247
-msg	The table was written, but the new partitions can be used only after the computer restarts.	Die Tabelle wurde geschrieben, aber neue Partitionen sind erst nach einem Neustart nutzbar.
-# userland/desktop/installer/screens.c:1269
-msg	The system needs at least {1}. The partition chosen is formatted (UFS).	Das System benötigt mindestens {1}. Die gewählte Partition wird formatiert (UFS).
-# userland/desktop/installer/screens.c:1293
-msg	A swap file of {1} is made on the system's partition.	Auf der Systempartition wird eine Auslagerungsdatei mit {1} angelegt.
-# userland/desktop/installer/screens.c:1379
-msg	In use by the running system	Vom laufenden System verwendet
-# userland/desktop/installer/screens.c:1381
-msg	unknown contents	unbekannter Inhalt
-# userland/desktop/installer/screens.c:1384
-msg	Its contents are erased:	Ihr Inhalt wird gelöscht:
-# userland/desktop/installer/screens.c:1469
+# userland/desktop/installer/screens.c:1433
+msg	Use all	Alles verwenden
+# userland/desktop/installer/screens.c:1436
+msg	Use half	Hälfte verwenden
+# userland/desktop/installer/screens.c:1448
+msg	EFI system partition {1}, swap {2}, system {3}	EFI-Systempartition {1}, Swap {2}, System {3}
+# userland/desktop/installer/screens.c:1513
 msg	The firmware comes under its makers' licences. Read them, and agree to install the firmware.	Die Firmware unterliegt den Lizenzen der Hersteller. Lesen und stimmen Sie zu, um sie zu installieren.
-# userland/desktop/installer/screens.c:1471
+# userland/desktop/installer/screens.c:1515
 msg	Read the licences	Lizenzen lesen
-# userland/desktop/installer/screens.c:1491
+# userland/desktop/installer/screens.c:1535
 msg	I agree to the firmware's licences	Ich stimme den Firmware-Lizenzen zu
-# userland/desktop/installer/screens.c:1516
+# userland/desktop/installer/screens.c:1560
 msg	Needs {1} (with room to spare); the system's partition has {2}.	Benötigt {1} (mit Reserve); die Systempartition hat {2}.
-# userland/desktop/installer/screens.c:1547
+# userland/desktop/installer/screens.c:1591
 msg	Default packages: {1}	Standardpakete: {1}
-# userland/desktop/installer/screens.c:1614
+# userland/desktop/installer/screens.c:1660
 msg	Show	Anzeigen
-# userland/desktop/installer/screens.c:1616
+# userland/desktop/installer/screens.c:1662
 msg	Hide	Ausblenden
-# userland/desktop/installer/screens.c:1630
+# userland/desktop/installer/screens.c:1676
 msg	required	erforderlich
-# userland/desktop/installer/screens.c:1632
+# userland/desktop/installer/screens.c:1678
 msg	comes with another item	kommt mit anderem Element
-# userland/desktop/installer/screens.c:1697
+# userland/desktop/installer/screens.c:1745
 msg	Licence {1} of {2}: {3}, {4}	Lizenz {1} von {2}: {3}, {4}
-# userland/desktop/installer/screens.c:1707
+# userland/desktop/installer/screens.c:1755
 msg	Previous licence	Vorherige Lizenz
-# userland/desktop/installer/screens.c:1716
+# userland/desktop/installer/screens.c:1764
 msg	Next licence	Nächste Lizenz
-# userland/desktop/installer/screens.c:1725
+# userland/desktop/installer/screens.c:1773
 msg	Previous page	Vorherige Seite
-# userland/desktop/installer/screens.c:1736
+# userland/desktop/installer/screens.c:1784
 msg	Next page	Nächste Seite
-# userland/desktop/installer/screens.c:1749
+# userland/desktop/installer/screens.c:1797
 msg	Back to the items	Zurück zu den Elementen
-# userland/desktop/installer/screens.c:1815
+# userland/desktop/installer/screens.c:1868
 msg	User name	Benutzername
-# userland/desktop/installer/screens.c:1815
+# userland/desktop/installer/screens.c:1868
 msg	small letters, such as alice	Kleinbuchstaben, z. B. alice
-# userland/desktop/installer/screens.c:1816
+# userland/desktop/installer/screens.c:1869
 msg	Full name	Vollständiger Name
-# userland/desktop/installer/screens.c:1816
+# userland/desktop/installer/screens.c:1869
 msg	Optional	Optional
-# userland/desktop/installer/screens.c:1817
-msg	Password	Passwort
-# userland/desktop/installer/screens.c:1817
-msg	The user's password	Passwort des Benutzers
-# userland/desktop/installer/screens.c:1818
-msg	Password again	Passwort wiederholen
-# userland/desktop/installer/screens.c:1818, userland/desktop/installer/screens.c:1820
-msg	The same again	Dasselbe erneut
-# userland/desktop/installer/screens.c:1819
-msg	Root's password	Root-Passwort
-# userland/desktop/installer/screens.c:1819
-msg	The administrator's password	Administratorpasswort
-# userland/desktop/installer/screens.c:1820
-msg	Root's password again	Root-Passwort wiederholen
-# userland/desktop/installer/screens.c:1821, userland/desktop/installer/screens.c:2010
+# userland/desktop/installer/screens.c:1870, userland/desktop/installer/screens.c:2237
 msg	Computer's name	Computername
-# userland/desktop/installer/screens.c:1824
+# userland/desktop/installer/screens.c:1873
 msg	Log in automatically	Automatisch anmelden
-# userland/desktop/installer/screens.c:1838
+# userland/desktop/installer/screens.c:1887
 msg	The user is an administrator of the installed system (the wheel group).	Der Benutzer ist Administrator des installierten Systems (Gruppe wheel).
-# userland/desktop/installer/screens.c:1914
-msg	Disk	Datenträger
-# userland/desktop/installer/screens.c:1920
-msg	The whole disk: an EFI system partition of {1}, a swap partition of {2}, the system's partition in the rest	Gesamter Datenträger: EFI-Partition mit {1}, Swap mit {2}, Systempartition im Rest
-# userland/desktop/installer/screens.c:1922, userland/desktop/installer/screens.c:2294
-msg	Partitions	Partitionen
-# userland/desktop/installer/screens.c:1926
-msg	Erased:	Gelöscht:
-# userland/desktop/installer/screens.c:1934
-msg	EFI system partition	EFI-Systempartition
-# userland/desktop/installer/screens.c:1940, userland/desktop/installer/screens.c:1948
-msg	formatted	formatiert
-# userland/desktop/installer/screens.c:1941
-msg	System's partition	Systempartition
-# userland/desktop/installer/screens.c:1951
-msg	A swap file of {1} on the system's partition	Eine Auslagerungsdatei mit {1} auf der Systempartition
-# userland/desktop/installer/screens.c:1964
-msg	the loader there is kept	der vorhandene Bootloader bleibt erhalten
-# userland/desktop/installer/screens.c:1965
-msg	Loader	Bootloader
-# userland/desktop/installer/screens.c:2004
-msg	logs in automatically	meldet sich automatisch an
-# userland/desktop/installer/screens.c:2009, userland/desktop/installer/screens.c:2310
-msg	User	Benutzer
-# userland/desktop/installer/screens.c:2015
-msg	Everything on the disk is erased.	Alles auf dem Datenträger wird gelöscht.
-# userland/desktop/installer/screens.c:2026
-msg	Erase the disk	Datenträger löschen
-# userland/desktop/installer/screens.c:2085
-msg	Starting	Wird gestartet
-# userland/desktop/installer/screens.c:2088
-msg	Step {1} of {2}: {3}	Schritt {1} von {2}: {3}
-# userland/desktop/installer/screens.c:2091
-msg	stopping	wird angehalten
-# userland/desktop/installer/screens.c:2121
-msg	{1}: {2} of {3}	{1}: {2} von {3}
-# userland/desktop/installer/screens.c:2128
-msg	Time so far: {1}	Bisherige Zeit: {1}
-# userland/desktop/installer/screens.c:2132
-msg	Do not turn off or restart the computer	Computer nicht ausschalten oder neu starten
-# userland/desktop/installer/screens.c:2133
-msg	The disk is being written. Turning the computer off now leaves the disk partly written. Making the swap file can take several minutes.	Auf den Datenträger wird geschrieben. Ausschalten hinterlässt ein unvollständiges System. Die Auslagerungsdatei kann mehrere Minuten dauern.
-# userland/desktop/installer/screens.c:2159
-msg	At the step {1}: {2}	Bei Schritt {1}: {2}
-# userland/desktop/installer/screens.c:2167
-msg	What the disk holds now	Aktueller Inhalt des Datenträgers
-# userland/desktop/installer/screens.c:2169
-msg	The disk was not changed.	Der Datenträger wurde nicht verändert.
-# userland/desktop/installer/screens.c:2180
-msg	The installation began: the partition table and the partitions may have been changed and formatted. The installed system does not start, for its start was not written. A restart may be needed before the disk is used again.	Die Installation hatte begonnen: Partitionen wurden evtl. geändert oder formatiert. Das System startet nicht. Vor erneuter Nutzung kann ein Neustart nötig sein.
-# userland/desktop/installer/screens.c:2189
-msg	Start over to choose again, or close the installer and keep using the desktop.	Beginnen Sie neu oder schließen Sie das Installationsprogramm, um den Desktop weiter zu nutzen.
-# userland/desktop/installer/screens.c:2219
-msg	{1} is installed.	{1} ist installiert.
-# userland/desktop/installer/screens.c:2224
-msg	{1} was added to the firmware's boot menu, first in its boot order. Restart to start {1}; to start another system, choose it in the firmware's boot menu.	{1} wurde dem UEFI-Startmenü als erster Eintrag hinzugefügt. Starten Sie neu, um {1} zu starten; andere Systeme wählen Sie im Startmenü.
-# userland/desktop/installer/screens.c:2228
-msg	The disk already had a loader, which was kept. Restart and choose {1} in the firmware's boot menu (\\EFI\\ZEDBSD\\BOOTX64.EFI on the disk).	Der Datenträger hatte bereits einen Bootloader, der behalten wurde. Neustart und {1} wählen (\\EFI\\ZEDBSD\\BOOTX64.EFI).
-# userland/desktop/installer/screens.c:2232
-msg	Restart and choose the disk in the firmware's boot menu; the firmware's settings can make it the first to start.	Starten Sie neu und wählen Sie den Datenträger im Startmenü der Firmware.
-# userland/desktop/installer/screens.c:2237
-msg	Start the installed system	Installiertes System starten
-# userland/desktop/installer/screens.c:2240
-msg	Log in as {1} with the password you chose.	Melden Sie sich als {1} mit dem gewählten Passwort an.
-# userland/desktop/installer/screens.c:2244
-msg	The system has no swap: the swap file could not be used.	Das System hat keinen Swap: Die Auslagerungsdatei konnte nicht verwendet werden.
-# userland/desktop/installer/screens.c:2247
-msg	Remove the drive this system started from	Entfernen Sie das Startmedium
-# userland/desktop/installer/screens.c:2248
-msg	Once the installed system starts, remove the USB drive or disk this system was started from. Until it is removed the firmware may start from it again.	Entfernen Sie nach dem Start das USB-Laufwerk oder Startmedium, damit die Firmware nicht erneut davon startet.
-# userland/desktop/installer/screens.c:2256
-msg	Close goes back to the desktop of the system started now.	Schließen kehrt zum Desktop des laufenden Systems zurück.
-# userland/desktop/installer/screens.c:2275
-msg	Welcome	Willkommen
-# userland/desktop/installer/screens.c:2276
-msg	Install {1} on this computer	{1} auf diesem Computer installieren
-# userland/desktop/installer/screens.c:2280
-msg	Release	Version
+# userland/desktop/installer/screens.c:2057
+msg	Setting up the security chip. This can take a few seconds...	Der Sicherheitschip wird eingerichtet. Das kann einige Sekunden dauern...
+# userland/desktop/installer/screens.c:1949
+msg	New PIN	Neue PIN
+# userland/desktop/installer/screens.c:1952
+msg	The same digits again	Dieselben Ziffern noch einmal
+# userland/desktop/installer/screens.c:1984
+msg	Type it once more.	Geben Sie sie noch einmal ein.
+# userland/desktop/installer/screens.c:1987
+msg	Use four to six digits.	Verwenden Sie vier bis sechs Ziffern.
+# userland/desktop/installer/screens.c:1991
+msg	The two do not match. Choose again.	Die Eingaben stimmen nicht überein. Wählen Sie neu.
+# userland/desktop/installer/screens.c:2178, userland/desktop/installer/screens.c:2179
+msg	Use a PIN Instead	Stattdessen PIN verwenden
+# userland/desktop/installer/screens.c:2266
+msg	A recovery code comes next. SSH and the text screen take no password.	Als Nächstes kommt ein Notfallcode. SSH und Textmodus nehmen kein Passwort an.
+# userland/desktop/installer/screens.c:2271
+msg	Go without a password	Ohne Passwort
+# userland/desktop/installer/screens.c:2278
+msg	It also works for SSH and the text screen.	Es gilt auch für SSH und den Textmodus.
 # userland/desktop/installer/screens.c:2281
-msg	The release of {1} to install	Die zu installierende Version von {1}
-# userland/desktop/installer/screens.c:2285
-msg	Choose a disk	Datenträger wählen
-# userland/desktop/installer/screens.c:2286
-msg	The disk {1} is installed on	Der Datenträger, auf dem {1} installiert wird
-# userland/desktop/installer/screens.c:2290
-msg	How to use the disk	Verwendung des Datenträgers
-# userland/desktop/installer/screens.c:2291
-msg	The whole disk, or partitions you choose	Gesamter Datenträger oder gewählte Partitionen
-# userland/desktop/installer/screens.c:2295
-msg	Delete or create partitions (written at once)	Partitionen löschen oder erstellen (sofort geschrieben)
-# userland/desktop/installer/screens.c:2298
-msg	The system's partition	Systempartition
-# userland/desktop/installer/screens.c:2299
-msg	Where the system goes	Wohin das System installiert wird
-# userland/desktop/installer/screens.c:2303
-msg	A swap partition, or a swap file	Eine Swap-Partition oder eine Auslagerungsdatei
+msg	Choose a password	Passwort festlegen
+# userland/desktop/installer/screens.c:2095, userland/desktop/installer/screens.c:2637
+msg	Password	Passwort
+# userland/desktop/installer/screens.c:2095
+msg	The user's password	Passwort des Benutzers
+# userland/desktop/installer/screens.c:2096
+msg	Password again	Passwort wiederholen
+# userland/desktop/installer/screens.c:2096
+msg	The same again	Dasselbe erneut
+# userland/desktop/installer/screens.c:2170
+msg	Disk	Datenträger
+# userland/desktop/installer/screens.c:2176
+msg	The whole disk: an EFI system partition of {1}, a swap partition of {2}, the system's partition in the rest	Gesamter Datenträger: EFI-Partition mit {1}, Swap mit {2}, Systempartition im Rest
+# userland/desktop/installer/screens.c:2178, userland/desktop/installer/screens.c:2309
+msg	Partitions	Partitionen
+# userland/desktop/installer/screens.c:2182
+msg	Erased:	Gelöscht:
+# userland/desktop/installer/screens.c:2190
+msg	Loader	Bootloader
+# userland/desktop/installer/screens.c:2229
+msg	logs in automatically	meldet sich automatisch an
+# userland/desktop/installer/screens.c:2234, userland/desktop/installer/screens.c:2629
+msg	User	Benutzer
+# userland/desktop/installer/screens.c:2531
+msg	Secure PIN and a password	Secure PIN und Passwort
+# userland/desktop/installer/screens.c:2533
+msg	Secure PIN, no password	Secure PIN, kein Passwort
+# userland/desktop/installer/screens.c:2235
+msg	Sign-in	Anmeldung
+# userland/desktop/installer/screens.c:2235
+msg	PIN and a password	PIN und Passwort
+# userland/desktop/installer/screens.c:2236
+msg	Root	root
+# userland/desktop/installer/screens.c:2539
+msg	Locked.	Gesperrt.
+# userland/desktop/installer/screens.c:2236
+msg	Locked. Use sudo.	Gesperrt. Zur Verwaltung sudo verwenden.
+# userland/desktop/installer/screens.c:2243
+msg	Everything on the disk is erased.	Alles auf dem Datenträger wird gelöscht.
+# userland/desktop/installer/screens.c:2249
+msg	Erase the disk and anything still on it	Datenträger samt aller Inhalte löschen
+# userland/desktop/installer/screens.c:2251
+msg	Erase the disk	Datenträger löschen
+# userland/desktop/installer/screens.c:2254
+msg	Delete the partitions listed	Aufgeführte Partitionen löschen
 # userland/desktop/installer/screens.c:2306
-msg	What to install	Zu installierende Komponenten
-# userland/desktop/installer/screens.c:2307
-msg	The base system, the desktop, the firmware and packages	Basissystem, Desktop, Firmware und Pakete
-# userland/desktop/installer/screens.c:2311
-msg	The user, the passwords and the computer's name	Benutzer, Passwörter und Computername
-# userland/desktop/installer/screens.c:2314
-msg	Confirm	Bestätigen
-# userland/desktop/installer/screens.c:2315
-msg	Nothing is written before Install	Vor Installieren wird nichts geschrieben
-# userland/desktop/installer/screens.c:2318
-msg	Installing	Installation läuft
-# userland/desktop/installer/screens.c:2319
-msg	{1} is being written to the disk	{1} wird auf den Datenträger geschrieben
-# userland/desktop/installer/screens.c:2324
-msg	The installation was cancelled	Die Installation wurde abgebrochen
-# userland/desktop/installer/screens.c:2326
-msg	The installation failed	Die Installation ist fehlgeschlagen
-# userland/desktop/installer/screens.c:2327
-msg	The installed system does not start	Das installierte System startet nicht
+msg	In a free space of {1}: an EFI system partition of {2}, a swap partition of {3}, the system's partition of {4}	In einem freien Bereich von {1}: EFI-Systempartition {2}, Swap-Partition {3}, Systempartition {4}
 # userland/desktop/installer/screens.c:2329
+plural	{1} partition stays as it is.	{1} partitions stay as they are.	{1} Partition bleibt unverändert.	{1} Partitionen bleiben unverändert.
+# userland/desktop/installer/screens.c:2415
+msg	Starting	Wird gestartet
+# userland/desktop/installer/screens.c:2418
+msg	Step {1} of {2}: {3}	Schritt {1} von {2}: {3}
+# userland/desktop/installer/screens.c:2421
+msg	stopping	wird angehalten
+# userland/desktop/installer/screens.c:2451
+msg	{1}: {2} of {3}	{1}: {2} von {3}
+# userland/desktop/installer/screens.c:2458
+msg	Time so far: {1}	Bisherige Zeit: {1}
+# userland/desktop/installer/screens.c:2462
+msg	Do not turn off or restart the computer	Computer nicht ausschalten oder neu starten
+# userland/desktop/installer/screens.c:2463
+msg	The disk is being written. Turning the computer off now leaves the disk partly written.	Der Datenträger wird beschrieben. Wird der Computer jetzt ausgeschaltet, bleibt er unvollständig.
+# userland/desktop/installer/screens.c:2489
+msg	At the step {1}: {2}	Bei Schritt {1}: {2}
+# userland/desktop/installer/screens.c:2497
+msg	What the disk holds now	Aktueller Inhalt des Datenträgers
+# userland/desktop/installer/screens.c:2499
+msg	The disk was not changed.	Der Datenträger wurde nicht verändert.
+# userland/desktop/installer/screens.c:2510
+msg	The installation began: the partition table and the partitions may have been changed and formatted. The installed system does not start, for its start was not written. A restart may be needed before the disk is used again.	Die Installation hatte begonnen: Partitionen wurden evtl. geändert oder formatiert. Das System startet nicht. Vor erneuter Nutzung kann ein Neustart nötig sein.
+# userland/desktop/installer/screens.c:2519
+msg	Start over to choose again, or close the installer and keep using the desktop.	Beginnen Sie neu oder schließen Sie das Installationsprogramm, um den Desktop weiter zu nutzen.
+# userland/desktop/installer/screens.c:2549
+msg	{1} is installed.	{1} ist installiert.
+# userland/desktop/installer/screens.c:2554
+msg	{1} was added to the firmware's boot menu, first in its boot order. Restart to start {1}; to start another system, choose it in the firmware's boot menu.	{1} wurde dem UEFI-Startmenü als erster Eintrag hinzugefügt. Starten Sie neu, um {1} zu starten; andere Systeme wählen Sie im Startmenü.
+# userland/desktop/installer/screens.c:2558
+msg	The disk already had a loader, which was kept. Restart and choose {1} in the firmware's boot menu (\\EFI\\ZEDBSD\\BOOTX64.EFI on the disk).	Der Datenträger hatte bereits einen Bootloader, der behalten wurde. Neustart und {1} wählen (\\EFI\\ZEDBSD\\BOOTX64.EFI).
+# userland/desktop/installer/screens.c:2562
+msg	Restart and choose the disk in the firmware's boot menu; the firmware's settings can make it the first to start.	Starten Sie neu und wählen Sie den Datenträger im Startmenü der Firmware.
+# userland/desktop/installer/screens.c:2567
+msg	Start the installed system	Installiertes System starten
+# userland/desktop/installer/screens.c:2570
+msg	Log in as {1} the way you chose.	Melden Sie sich als {1} auf die gewählte Weise an.
+# userland/desktop/installer/screens.c:2574
+msg	Remove the drive this system started from	Entfernen Sie das Startmedium
+# userland/desktop/installer/screens.c:2575
+msg	Once the installed system starts, remove the USB drive or disk this system was started from. Until it is removed the firmware may start from it again.	Entfernen Sie nach dem Start das USB-Laufwerk oder Startmedium, damit die Firmware nicht erneut davon startet.
+# userland/desktop/installer/screens.c:2583
+msg	Close goes back to the desktop of the system started now.	Schließen kehrt zum Desktop des laufenden Systems zurück.
+# userland/desktop/installer/screens.c:2602
+msg	Welcome	Willkommen
+# userland/desktop/installer/screens.c:2603
+msg	Install {1} on this computer	{1} auf diesem Computer installieren
+# userland/desktop/installer/screens.c:2607
+msg	Release	Version
+# userland/desktop/installer/screens.c:2608
+msg	The release of {1} to install	Die zu installierende Version von {1}
+# userland/desktop/installer/screens.c:2612
+msg	Choose a disk	Datenträger wählen
+# userland/desktop/installer/screens.c:2613
+msg	The disk {1} is installed on	Der Datenträger, auf dem {1} installiert wird
+# userland/desktop/installer/screens.c:2617
+msg	How to use the disk	Verwendung des Datenträgers
+# userland/desktop/installer/screens.c:2618
+msg	The whole disk, or a free space on it	Gesamter Datenträger oder freier Bereich
+# userland/desktop/installer/screens.c:2622
+msg	Where the system goes, and how much it may use	Wohin das System kommt und wie viel Platz es erhält
+# userland/desktop/installer/screens.c:2625
+msg	What to install	Zu installierende Komponenten
+# userland/desktop/installer/screens.c:2626
+msg	The base system, the desktop, the firmware and packages	Basissystem, Desktop, Firmware und Pakete
+# userland/desktop/installer/screens.c:2630
+msg	The user and the computer's name	Benutzer und Computername
+# userland/desktop/installer/screens.c:2633
+msg	Choose a PIN	PIN festlegen
+# userland/desktop/installer/screens.c:2634
+msg	Four to six digits to sign in with.	Vier bis sechs Ziffern zum Anmelden.
+# userland/desktop/installer/screens.c:2943
+msg	Choose a Secure PIN	Secure PIN festlegen
+# userland/desktop/installer/screens.c:2944
+msg	Four to six digits to sign in with. This computer's security chip protects them.	Vier bis sechs Ziffern zum Anmelden. Der Sicherheitschip dieses Computers schützt sie.
+# userland/desktop/installer/screens.c:2638
+msg	For SSH, the text screen, and when the PIN cannot be used.	Für SSH, Textmodus und wenn die PIN nicht geht.
+# userland/desktop/installer/screens.c:2951
+msg	With the Secure PIN, a password is not required.	Mit der Secure PIN ist kein Passwort erforderlich.
+# userland/desktop/installer/screens.c:2954
+msg	Your recovery code	Ihr Notfallcode
+# userland/desktop/installer/screens.c:2955
+msg	Write this code down. It is the only way in when the security chip stops working, and it is not shown again.	Schreiben Sie diesen Code auf. Er ist der einzige Zugang, wenn der Sicherheitschip nicht mehr funktioniert, und wird nicht wieder angezeigt.
+# userland/desktop/installer/screens.c:2641
+msg	Confirm	Bestätigen
+# userland/desktop/installer/screens.c:2642
+msg	Nothing is written before Install	Vor Installieren wird nichts geschrieben
+# userland/desktop/installer/screens.c:2645
+msg	Installing	Installation läuft
+# userland/desktop/installer/screens.c:2646
+msg	{1} is being written to the disk	{1} wird auf den Datenträger geschrieben
+# userland/desktop/installer/screens.c:2651
+msg	The installation was cancelled	Die Installation wurde abgebrochen
+# userland/desktop/installer/screens.c:2653
+msg	The installation failed	Die Installation ist fehlgeschlagen
+# userland/desktop/installer/screens.c:2654
+msg	The installed system does not start	Das installierte System startet nicht
+# userland/desktop/installer/screens.c:2656
 msg	Nothing was installed	Es wurde nichts installiert
-# userland/desktop/installer/screens.c:2332
+# userland/desktop/installer/screens.c:2659
 msg	Done	Fertig
-# userland/desktop/installer/screens.c:2333
+# userland/desktop/installer/screens.c:2660
 msg	The installation has finished	Die Installation ist abgeschlossen
-# userland/desktop/installer/screens.c:2369
+# userland/desktop/installer/screens.c:2696
 msg	SATA/IDE	SATA/IDE
-# userland/desktop/installer/screens.c:2376
+# userland/desktop/installer/screens.c:2703
 msg	USB or removable	USB oder Wechselmedium
+# userland/desktop/installer/screens.c:2711
+msg	(4096-byte sectors)	(4096-Byte-Sektoren)

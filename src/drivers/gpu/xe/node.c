@@ -149,9 +149,10 @@ drv_xe_node_publish(
 		if (native)
 			display = "display flipped natively, Tile4 scanout";
 	}
-	kern_logf("xe: device 8086:%04x: GPU node registered (Vulkan, jobs, Tile4 sharing; %s)\n",
-	    (unsigned)device->product,
-	    display);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: device 8086:%04x: GPU node registered (Vulkan, jobs, Tile4 sharing; %s)\n",
+			(unsigned)device->product,
+			display);
 
 	/* Succeeded: the node takes opens. */
 	return 0;

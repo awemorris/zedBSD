@@ -6,11 +6,11 @@
  */
 
 /*
- * The making of a preview (WS168 p004; preview.h): the input read whole
- * from a descriptor (64 MiB at most), decoded (decode.c) and scaled
- * (scale.c), and the PPM written to another descriptor.  keiland-preview
- * runs it in its sandbox; on FreeBSD, until the program confines itself
- * with Capsicum, the callers run it in their own process (freebsd/spawn.c).
+ * The making of a preview (preview.h): the input read whole from a descriptor
+ * (64 MiB at most), decoded (decode.c) and scaled (scale.c), and the PPM
+ * written to another descriptor.  keiland-preview runs it in its sandbox; on
+ * FreeBSD, until the program confines itself with Capsicum, the callers run
+ * it in their own process (freebsd/spawn.c).
  */
 
 #include "preview.h"
@@ -88,8 +88,8 @@ preview_make(
 
 /*
  * Writes a picture as a binary PPM (its comment "# STAMP" when a stamp is
- * given; the premultiplied colours as they are).  Returns 0 or an errno
- * value.
+ * given).  A PPM has no alpha, so what is transparent is laid on white, as
+ * on paper.  Returns 0 or an errno value.
  */
 int
 preview_write_ppm(
@@ -100,6 +100,7 @@ preview_write_ppm(
 	unsigned char *row;
 	char header[PREVIEW_STAMP_MAX + 64U];
 	uint32_t pixel;
+	uint32_t white;
 	int length;
 	int x;
 	int y;
@@ -123,9 +124,12 @@ preview_write_ppm(
 	for (y = 0; y < image->height; y++) {
 		for (x = 0; x < image->width; x++) {
 			pixel = image->pixels[(size_t)y * (size_t)image->width + (size_t)x];
-			row[x * 3] = (unsigned char)(pixel >> 16);
-			row[x * 3 + 1] = (unsigned char)(pixel >> 8);
-			row[x * 3 + 2] = (unsigned char)pixel;
+
+			/* The premultiplied colours, and the white that shows through. */
+			white = 255U - (pixel >> 24);
+			row[x * 3] = (unsigned char)(((pixel >> 16) & 0xffU) + white);
+			row[x * 3 + 1] = (unsigned char)(((pixel >> 8) & 0xffU) + white);
+			row[x * 3 + 2] = (unsigned char)((pixel & 0xffU) + white);
 		}
 
 		/* Written. */

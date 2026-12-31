@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- A frame that navigates, while it is parsed, to a response that brings no document (204, or an attachment) or to an
+     address it may not show keeps the document shown: complete, without a load of its window or its iframe.  The page
+     around it does not wait for it. -->
+<body>
+<script>
+var seen = { a: [0, 0, ''], b: [0, 0, ''], c: [0, 0, ''], d: [0, 0, ''] };
+function frameLoaded(id) { seen[id][0]++; }
+function windowLoaded(id, extra) { seen[id][1]++; seen[id][2] += extra; }
+onload = function () {
+  console.log('TT parent load');
+  setTimeout(function () {
+    function line(id, what) {
+      var frame = document.getElementById(id);
+      console.log('TT ' + what + ': iframe ' + seen[id][0] + ', window ' + seen[id][1] + seen[id][2] + ', ' +
+          frame.contentDocument.readyState + ', at ' + frame.contentWindow.location.pathname);
+    }
+    line('a', '204 in parse');
+    line('b', '204 in parse behind an image');
+    line('c', 'attachment in parse');
+    line('d', 'refused address in parse');
+  }, 1000);
+};
+</script>
+<iframe id=a src=e204.html onload="frameLoaded('a')"></iframe>
+<iframe id=b src=eimage.html onload="frameLoaded('b')"></iframe>
+<iframe id=c src=eattach.html onload="frameLoaded('c')"></iframe>
+<iframe id=d src=eblocked.html onload="frameLoaded('d')"></iframe>

@@ -56,6 +56,8 @@ static void check_pair_answers(void);
 static void check_release_replace(void);
 static void check_replace_forever_dialog(void);
 static void check_long_error_message(void);
+static void check_mounts_told(void);
+static const char *told(unsigned kind, unsigned errors, unsigned mounts, const char *path);
 
 /* The window's and the log's calls, which do nothing here. */
 void
@@ -78,12 +80,11 @@ fm_ui_message(
 void
 fm_ui_message_typed(
 	struct fm_app *window,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
 	(void)window;
-	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	(void)kl_tr_format(message, sizeof(message), pattern, typed, (const char *)NULL);
 }
 
 void
@@ -248,6 +249,7 @@ main(
 	check_release_replace();
 	check_replace_forever_dialog();
 	check_long_error_message();
+	check_mounts_told();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -570,6 +572,64 @@ check_long_error_message(void)
 	expect(strstr(message, "\xe2\x80\xa6") != NULL, "long path shortened with UTF-8 ellipsis");
 	expect(strstr(message, reason) != NULL, "failure reason remains visible");
 	free(sources[0]);
+}
+
+/* What stayed because it is on another disk is told by its name and the reason; any other refusal keeps its words. */
+static void
+check_mounts_told(void)
+{
+	char name[256];
+	char path[300];
+	const char *text;
+
+	begin("mounts-told");
+	expect(strcmp(told(FM_TASK_DELETE, 1U, 1U, "/a/inside"), "\"inside\" is on another disk and was not deleted.") == 0, "one not deleted");
+	expect(strcmp(told(FM_TASK_DELETE, 3U, 3U, "/a/inside"), "\"inside\" and 2 more are on other disks and were not deleted.") == 0, "three not deleted");
+	expect(strcmp(told(FM_TASK_MOVE, 1U, 1U, "/a/inside"), "\"inside\" is on another disk and is still in its old place.") == 0, "one not moved");
+	expect(strcmp(told(FM_TASK_TRASH, 2U, 2U, "/a/inside"), "\"inside\" and 1 more are on other disks and are still in their old places.") == 0, "two not trashed");
+	expect(strcmp(told(FM_TASK_DELETE, 2U, 1U, "/a/inside"), "Couldn't finish: 2 problems, first inside: it is on another disk") == 0, "a mount and another failure");
+
+	/* The same error from anything else. */
+	text = told(FM_TASK_DELETE, 1U, 0U, "/a/inside");
+	expect(strstr(text, strerror(EBUSY)) != NULL && strstr(text, "disk") == NULL, "a busy item keeps its words");
+
+	/* A long name gives way to the words. */
+	memset(name, 'x', 255U);
+	name[255] = '\0';
+	snprintf(path, sizeof(path), "/a/%s", name);
+	text = told(FM_TASK_DELETE, 2U, 2U, path);
+	expect(strlen(text) < 160U && strstr(text, "\xe2\x80\xa6") != NULL, "a long name is shortened");
+	expect(strstr(text, "and 1 more are on other disks and were not deleted.") != NULL, "its words stay whole");
+}
+
+/* The message of an operation that ends with failures of EBUSY, so many of them mounts. */
+static const char *
+told(
+	unsigned kind,
+	unsigned errors,
+	unsigned mounts,
+	const char *path)
+{
+	struct fm_task *task;
+	char *sources[1];
+
+	/* An operation about a file (a link takes a free name, so none is asked about), with the failures put in it before it ends. */
+	put("a/one", "1");
+	sources[0] = strdup(at("a/one"));
+	message[0] = '\0';
+	fm_action_transfer(app, FM_TASK_LINK, sources, 1U, at("dst"));
+	task = app->tasks[0];
+	while (task->state == FM_TASK_PLANNING)
+		fm_task_step(task, 0U);
+	task->kind = kind;
+	task->error = EBUSY;
+	task->error_count = errors;
+	task->mount_count = mounts;
+	task->error_mount = mounts != 0U;
+	snprintf(task->error_path, sizeof(task->error_path), "%s", path);
+	finish();
+	free(sources[0]);
+	return message;
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it, and a new window. */

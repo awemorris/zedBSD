@@ -213,6 +213,16 @@ struct xe_bootfb {
 	 * sleeps in D3hot.  Changed under the lease mutex.
 	 */
 	int panel_user;
+
+	/*
+	 * Nonzero while the panel's light rests: no lease holds the panel and
+	 * an external output is lit, so the panel would only glow behind a
+	 * black picture.  The next claim of the panel, or the end of the
+	 * external output's lease, turns the light on again and clears it, and
+	 * so does a wake, which lights the panel itself.  Changed under the
+	 * lease mutex.
+	 */
+	int light_rests;
 };
 
 static int xe_bootfb_query(void *opaque, void *private_session, struct gpu_display_info *request);
@@ -303,6 +313,7 @@ static uint64_t xe_bootfb_lease_value(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_clock_locked(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_adopted_locked(struct xe_device *device, struct xe_bootfb *bootfb);
 static int xe_bootfb_locate(const struct xe_memory *memory, struct xe_bootfb_layout *layout);
+static void xe_bootfb_light_follow(struct xe_bootfb *bootfb);
 
 /*
  * Prepares the display on the firmware's framebuffer while the device is
@@ -460,22 +471,28 @@ drv_xe_bootfb_init(
 
 	mutex_unlock(&bootfb->lock);
 
-	/* The panel's light, where the display is driven natively or would have been (a failed takeover keeps it): a backlight device and the display's power. */
-	if (drv_xe_native_wanted(device) && memory->plane_count >= 1U)
+	/*
+	 * The panel's light, where the display is driven natively or would have
+	 * been (a failed takeover keeps it): a backlight device and the
+	 * display's power.  ENOENT says no lit pipe is known to be the panel's,
+	 * so the first plane's pipe may show an external screen.
+	 */
+	if (drv_xe_native_wanted(device) && error != ENOENT && memory->plane_count >= 1U)
 		(void)drv_xe_backlight_init(device, memory->planes[0].pipe);
 
 	/* The external ports as further displays, where the display engine is driven natively. */
 	if (error == 0)
 		(void)drv_xe_outputs_init(device);
 
-	kern_logf("xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (loader's 0x%llx, stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
-	    layout.width,
-	    layout.height,
-	    (unsigned long long)layout.fb_physical,
-	    (unsigned long long)loader_physical,
-	    (unsigned long long)(layout.fb_physical - memory->stolen_bus_base),
-	    layout.fb_stride_bytes,
-	    (layout.rgbx != 0) ? "RGBX" : "BGRX");
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (loader's 0x%llx, stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
+			layout.width,
+			layout.height,
+			(unsigned long long)layout.fb_physical,
+			(unsigned long long)loader_physical,
+			(unsigned long long)(layout.fb_physical - memory->stolen_bus_base),
+			layout.fb_stride_bytes,
+			(layout.rgbx != 0) ? "RGBX" : "BGRX");
 
 	/* Succeeded: the node can show the desktop. */
 	return 0;
@@ -597,8 +614,14 @@ drv_xe_bootfb_session_close(
 
 	mutex_unlock(&bootfb->lock);
 
-	/* Ends the session's leases of the external outputs. */
+	/* Ends the session's leases of the external outputs, after which a resting light returns. */
 	drv_xe_outputs_session_close(device, session);
+
+	mutex_lock(&bootfb->lock);
+
+	xe_bootfb_light_follow(bootfb);
+
+	mutex_unlock(&bootfb->lock);
 }
 
 /*
@@ -1173,6 +1196,9 @@ xe_bootfb_claim(
 	/* The cursor operations see the new lease from here. */
 	xe_bootfb_cursor_copy(bootfb);
 
+	/* A light that rested while only an external output was used comes back for the lease's frames. */
+	xe_bootfb_light_follow(bootfb);
+
 	/*
 	 * The text console stops drawing over the frames, which start on a
 	 * cleared framebuffer (and cleared buffers when flipped).  A sleeping
@@ -1203,7 +1229,7 @@ xe_bootfb_claim(
 
 	xe_bootfb_leave(device, taken);
 
-	kern_logf("xe: bootfb: lease %llu claimed; the text console is suspended\n", (unsigned long long)request->lease);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: bootfb: lease %llu claimed; the text console is suspended\n", (unsigned long long)request->lease);
 
 	/* Succeeded: the session holds the display. */
 	return 0;
@@ -1231,8 +1257,20 @@ xe_bootfb_release(
 
 	/* An external output's lease is the outputs'. */
 	external = drv_xe_outputs_holds(device, private_session, request->lease);
-	if (external)
-		return drv_xe_outputs_release(device, private_session, request);
+	if (external) {
+		error = drv_xe_outputs_release(device, private_session, request);
+		if (error != 0)
+			return error;
+
+		/* A resting light returns, so the text console the panel shows next can be seen. */
+		mutex_lock(&bootfb->lock);
+
+		xe_bootfb_light_follow(bootfb);
+
+		mutex_unlock(&bootfb->lock);
+
+		return 0;
+	}
 
 	/* The end of the lease turns a dark panel on, which a device in D3hot cannot do: the device is awake first. */
 	error = xe_bootfb_enter(device, 1, &taken);
@@ -1312,6 +1350,9 @@ xe_bootfb_present(
 		mutex_lock(&bootfb->lock);
 
 		error = drv_xe_outputs_present(device, private_session, frame, request);
+
+		/* A panel without a lease rests its light while the external output is lit. */
+		xe_bootfb_light_follow(bootfb);
 
 		mutex_unlock(&bootfb->lock);
 
@@ -2249,7 +2290,7 @@ xe_bootfb_read_size(
 	/* Succeeded: the size is reported with the display. */
 	bootfb->panel_width_mm = width_mm;
 	bootfb->panel_height_mm = height_mm;
-	kern_logf("xe: bootfb: the panel is %ux%u mm (the EDID)\n", (unsigned)width_mm, (unsigned)height_mm);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: bootfb: the panel is %ux%u mm (the EDID)\n", (unsigned)width_mm, (unsigned)height_mm);
 }
 
 /*
@@ -2367,10 +2408,11 @@ xe_bootfb_time(
 {
 	/* The first frame tells how long one full copy takes. */
 	if (bootfb->frames == 1U) {
-		kern_logf("xe: bootfb: frame 1 %ux%u copy_us=%llu\n",
-		    width,
-		    height,
-		    (unsigned long long)kern_ticks_to_us(ticks));
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: bootfb: frame 1 %ux%u copy_us=%llu\n",
+				width,
+				height,
+				(unsigned long long)kern_ticks_to_us(ticks));
 		return;
 	}
 
@@ -2383,10 +2425,11 @@ xe_bootfb_time(
 		return;
 
 	/* The period's mean, and a new period. */
-	kern_logf("xe: bootfb: %llu frames shown, the last %u at copy_us=%llu each\n",
-	    (unsigned long long)bootfb->frames,
-	    bootfb->timed,
-	    (unsigned long long)(kern_ticks_to_us(bootfb->copy_ticks) / bootfb->timed));
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: bootfb: %llu frames shown, the last %u at copy_us=%llu each\n",
+			(unsigned long long)bootfb->frames,
+			bootfb->timed,
+			(unsigned long long)(kern_ticks_to_us(bootfb->copy_ticks) / bootfb->timed));
 	bootfb->copy_ticks = 0U;
 	bootfb->timed = 0U;
 }
@@ -2454,14 +2497,18 @@ xe_bootfb_end_lease(
 		(void)drv_xe_native_power(bootfb->device, GPU_DISPLAY_POWER_ON);
 	xe_bootfb_user_follow(bootfb);
 
-	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer\n",
-	    (unsigned long long)bootfb->lease,
-	    (unsigned long long)(bootfb->sequence - bootfb->lease_start),
-	    (unsigned long long)bootfb->frames);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer\n",
+			(unsigned long long)bootfb->lease,
+			(unsigned long long)(bootfb->sequence - bootfb->lease_start),
+			(unsigned long long)bootfb->frames);
 
 	/* The display is free. */
 	bootfb->owner = NULL;
 	bootfb->lease = 0U;
+
+	/* The light rests when the desktop goes on on an external output alone. */
+	xe_bootfb_light_follow(bootfb);
 
 	/* What the console draws while the panel sleeps is lost with D3hot: it draws again after the wake, unless a lease comes first. */
 	if (xe_bootfb_sleeping(bootfb->device))
@@ -2638,6 +2685,53 @@ xe_bootfb_user_follow(
 }
 
 /*
+ * Turns the panel's light off while no lease holds the panel and an
+ * external output is lit, and on again otherwise.  The panel's pipe goes
+ * on, so the way back is the light alone.  A machine without a lit
+ * external output never turns its light off here.  The caller holds the
+ * lease mutex; the lit output is stored atomically by its lighting and its
+ * turning dark, and read without the outputs' mutex.
+ */
+static void
+xe_bootfb_light_follow(
+	struct xe_bootfb *bootfb)
+{
+	struct xe_device *device;
+	int rests;
+	int held;
+	int error;
+
+	device = bootfb->device;
+
+	/* Without another picture the panel shows the text console, which needs the light. */
+	rests = 0;
+	if (bootfb->owner == NULL && device->outputs != NULL) {
+		if (__atomic_load_n(&device->outputs->lit, __ATOMIC_ACQUIRE) != NULL)
+			rests = 1;
+	}
+
+	/* The light is as it should be, or was tried: one that does not turn off is not asked again at every frame. */
+	if (rests == bootfb->light_rests)
+		return;
+
+	/* A light that a sleep or a power off holds dark does not rest: what ends the hold turns it on. */
+	held = drv_xe_display_held(device, XE_HOLD_LIGHT);
+	if (rests && held)
+		return;
+
+	/* The light as the display's power request turns it; one that does not come on again still rests, so the next claim or end of a lease tries again. */
+	error = drv_xe_backlight_power(device, !rests);
+	if (error == EIO) {
+		kern_logf("xe: bootfb: the panel's light did not turn %s\n", rests ? "off" : "on again");
+		if (!rests)
+			return;
+	}
+
+	/* Succeeded: whether the light rests. */
+	bootfb->light_rests = rests;
+}
+
+/*
  * ==== The sleep (bootfb.h) ====
  */
 
@@ -2734,6 +2828,9 @@ drv_xe_bootfb_wake(
 
 	/* The native display first: the panel is lit again before the framebuffer is written. */
 	error = drv_xe_native_wake(device);
+
+	/* The wake turns the light of a lit panel on, so it rests no more; the external output's next frame lets it rest again. */
+	bootfb->light_rests = 0;
 
 	/* The clear a claim owed, and the last frame a failed native display copies, once each. */
 	if (bootfb->clear_owed != 0) {

@@ -19,6 +19,7 @@
  */
 
 #include "pkg.h"
+#include "report.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -101,7 +102,7 @@ uninstall_package(
 		repo_cache_forget_version(conf, meta.name, meta.version);
 
 	/* Says what was done. */
-	printf("removed %s-%s\n", meta.name, meta.version);
+	report_package_removed(meta.name, meta.version);
 	if (kept > 0U)
 		pkg_warning("%s: %u changed files were left in place", name, kept);
 

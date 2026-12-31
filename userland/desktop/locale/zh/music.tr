@@ -1,0 +1,42 @@
+# Music's texts in zh (domain music).
+# The menus (main.c's tables).
+msg	File	文件
+msg	Quit Music	退出音乐
+msg	Playback	播放
+msg	Play or Pause	播放或暂停
+msg	Next	下一个
+msg	Previous	上一个
+msg	Shuffle	随机播放
+msg	Repeat Off	不循环
+msg	Repeat All	全部循环
+msg	Repeat One	单曲循环
+msg	Play	播放
+msg	Show in Files	在“文件”中显示
+msg	Show Album	显示专辑
+# The notices and why nothing plays.
+msg	No sound: the sound service is not running.	没有声音：声音服务未运行。
+msg	Playing needs libavcodec (the libavcodec package).	播放需要 libavcodec（libavcodec 软件包）。
+msg	This file has no sound Music can play.	此文件没有音乐可以播放的声音。
+msg	This file is not a song Music can play.	此文件不是音乐可以播放的歌曲。
+msg	The file is gone.	文件已不存在。
+msg	The file could not be read.	无法读取文件。
+msg	Files could not be opened.	无法打开“文件”。
+msg	Drop songs, not a folder.	请拖放歌曲，而不是文件夹。
+msg	Only the first 256 files were added.	只添加了前 256 个文件。
+msg	1 file could not be added.	无法添加 1 个文件。
+msg	{1} files could not be added.	无法添加 {1} 个文件。
+msg	There is no sound: the sound service is not running.	没有声音：声音服务未运行。
+msg	This song cannot be played.	无法播放这首歌曲。
+msg	This song's file is gone.	这首歌曲的文件已不存在。
+msg	This song could not be decoded.	无法解码这首歌曲。
+msg	This song's file could not be read.	无法读取这首歌曲的文件。
+msg	A cover could not be shown.	无法显示封面。
+# The window (view.c).
+msg	Music	音乐
+msg	Search	搜索
+msg	All Songs	所有歌曲
+msg	Put songs in the Music folder to see them here.	将歌曲放入 Music 文件夹即可在此处查看。
+msg	No songs match.	没有匹配的歌曲。
+msg	Not Playing	未在播放
+plural	{1} song	{1} songs	{1} 首歌曲
+plural	{1} song, {2} min	{1} songs, {2} min	{1} 首歌曲，{2} 分钟

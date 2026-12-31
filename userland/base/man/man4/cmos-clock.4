@@ -1,0 +1,40 @@
+.TH CMOS-CLOCK 4
+.SH NAME
+cmos\-clock \- the CMOS real\-time clock of the PC
+.SH SYNOPSIS
+The driver is part of every kernel of the x86_64 and i386 platforms.
+It has no device file.
+.SH DESCRIPTION
+The CMOS clock of a PC runs while the machine is off.
+The kernel reads it at boot to start its own clock.
+This driver sets it: each time the realtime clock is set, as
+.BR date (1)
+and
+.BR ntpdate (8)
+do, it writes the new time, rounded to the nearest second, into the CMOS
+clock, so the time is kept over a restart.
+.PP
+The time is in Coordinated Universal Time (UTC); a CMOS clock kept in local
+time is not supported.
+The clock holds the years 2000 to 2099.
+The driver keeps the format that the firmware chose (BCD or binary, 12 or
+24 hours), and writes only the second, minute, hour, day of the month, month
+and year.
+The day of the week and the century register are left as they are.
+.PP
+A failure does not make setting the realtime clock fail; it is logged.
+.SH DIAGNOSTICS
+.TP
+.BI "clock: the machine's clock could not be set (error " N ")"
+The CMOS clock was not set.
+.I N
+is an error number: the one for
+.B ERANGE
+for a time outside the years 2000 to 2099,
+.B ENODEV
+for a machine without the clock, and
+.B EIO
+for a clock that did not keep what was written.
+.SH SEE ALSO
+.BR date (1),
+.BR ntpdate (8)

@@ -1,0 +1,126 @@
+# Photos's texts in zh (domain photos).
+# The menus (main.c's tables).
+msg	File	文件
+msg	Import Photo...	导入照片...
+msg	Import Folder...	导入文件夹...
+msg	Refresh	刷新
+msg	Quit Photos	退出照片
+msg	Photo	照片
+msg	Favorite	收藏
+msg	Rotate Left	向左旋转
+msg	Rotate Right	向右旋转
+msg	Add to Album...	添加到相册...
+msg	Slideshow	幻灯片放映
+msg	Show in Files	在“文件”中显示
+msg	Back to Photos	返回照片
+msg	Delete...	删除...
+msg	Zoom In	放大
+msg	Zoom Out	缩小
+msg	Fit to Window	适合窗口
+msg	Album	相册
+msg	New Album...	新建相册...
+msg	Rename Album...	重命名相册...
+msg	Delete Album...	删除相册...
+msg	Remove from Album	从相册中移除
+# The file chooser.
+msg	Photos and Videos	照片和视频
+msg	All files	所有文件
+msg	Import Photo	导入照片
+msg	Import Folder	导入文件夹
+# The notices (main.c and view.c).
+msg	The media library is unavailable.	媒体资料库不可用。
+msg	A media operation is already running. Try again when it finishes.	媒体操作正在进行。请在完成后重试。
+msg	The media import could not be started.	无法开始导入媒体。
+msg	Importing media in the background...	正在后台导入媒体...
+msg	The media operation could not be completed.	无法完成媒体操作。
+msg	Media deleted from the library.	已从资料库中删除媒体。
+msg	Only the first 256 files were imported.	只导入了前 256 个文件。
+msg	Media imported into the library.	媒体已导入资料库。
+msg	Select a photo to show in Files.	请选择要在“文件”中显示的照片。
+msg	Files could not be opened.	无法打开“文件”。
+msg	The file chooser could not be shown.	无法显示文件选择器。
+msg	Too many photos to drag.	要拖动的照片太多。
+msg	The media changes could not be prepared.	无法准备媒体更改。
+msg	The media changes could not be saved.	无法保存媒体更改。
+msg	The media deletion could not be started.	无法开始删除媒体。
+msg	Deleting media in the background...	正在后台删除媒体...
+msg	Select media to delete.	请选择要删除的媒体。
+msg	Up to {1} items can be deleted at once.	一次最多可删除 {1} 个项目。
+msg	Added to Favorites	已添加到收藏
+msg	Removed from Favorites	已取消收藏
+msg	Added {1} photos to Favorites	已将 {1} 张照片添加到收藏
+msg	Removed {1} photos from Favorites	已取消收藏 {1} 张照片
+msg	The album could not be deleted.	无法删除相册。
+msg	That name cannot be an album's.	该名称不能用作相册名。
+msg	The album could not be changed.	无法更改相册。
+msg	Added to {1}	已添加到“{1}”
+msg	Added {1} photos to {2}	已将 {1} 张照片添加到“{2}”
+msg	Choose an album first.	请先选择相册。
+msg	Select photos to remove from the album.	请选择要从相册中移除的照片。
+msg	Some photos could not be removed from the album.	部分照片无法从相册中移除。
+msg	Removed 1 photo from {1}	已从“{1}”中移除 1 张照片
+msg	Removed {1} photos from {2}	已从“{2}”中移除 {1} 张照片
+# The confirmations (main.c).
+msg	Delete	删除
+msg	Cancel	取消
+msg	Delete media?	删除媒体？
+msg	Permanently delete this item from the library? The original import source is kept.	要从资料库中永久删除此项目吗？导入的原始文件会保留。
+msg	Delete {1} items?	删除 {1} 个项目？
+msg	Permanently delete these items from the library? The original import sources are kept.	要从资料库中永久删除这些项目吗？导入的原始文件会保留。
+msg	Delete the album "{1}"?	删除相册“{1}”？
+msg	The photos stay in the library.	照片仍保留在资料库中。
+# The window (view.c).
+msg	Photos	照片
+msg	Albums	相册
+msg	Timeline	时间线
+msg	Favorites	收藏
+plural	{1} photo	{1} photos	{1} 张照片
+msg	{1} of {2} selected	已选择 {1}/{2}
+msg	Import	导入
+msg	Done	完成
+msg	No photos yet. Drop photos or folders here, or press Import to choose a folder.	还没有照片。将照片或文件夹拖到这里，或按“导入”选择文件夹。
+msg	No favorites yet. Select a photo and press F to add it.	还没有收藏。选择一张照片并按 F 添加。
+msg	No photos in this album yet. Select a photo in Timeline and press A to add it.	此相册中还没有照片。在时间线中选择照片并按 A 添加。
+msg	Import My Pictures Folder	导入 Pictures 文件夹
+msg	This photo cannot be shown.	无法显示此照片。
+msg	Back	返回
+msg	Unfavorite	取消收藏
+msg	Stop	停止
+msg	{1} of {2}	{1} / {2}
+msg	Add to Album	添加到相册
+msg	Add {1} Photos to Album	将 {1} 张照片添加到相册
+msg	New Album	新建相册
+msg	New album name	新相册名称
+msg	Create	创建
+msg	Rename Album	重命名相册
+msg	Rename	重命名
+msg	Album name	相册名称
+# The months: heading of the grid (month and year).
+msg	January	1月
+msg	February	2月
+msg	March	3月
+msg	April	4月
+msg	May	5月
+msg	June	6月
+msg	July	7月
+msg	August	8月
+msg	September	9月
+msg	October	10月
+msg	November	11月
+msg	December	12月
+# The month as part of a date.
+ctx	day	January	1月
+ctx	day	February	2月
+ctx	day	March	3月
+ctx	day	April	4月
+ctx	day	May	5月
+ctx	day	June	6月
+ctx	day	July	7月
+ctx	day	August	8月
+ctx	day	September	9月
+ctx	day	October	10月
+ctx	day	November	11月
+ctx	day	December	12月
+# Dates: {1} month name, {2} year; {1} month name, {2} day, {3} year.
+ctx	date	{1} {2}	{2}年{1}
+ctx	date	{1} {2}, {3}	{3}年{1}{2}日

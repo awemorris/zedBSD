@@ -23,8 +23,12 @@
  *
  * The endings are a small automaton: each state lists the kana that may
  * follow and the state they lead to, so that ています or ませんでした are
- * made of their parts.  する and 来る have their own states, whose stems
- * し, き and こ take only the endings each really takes.  The rules
+ * made of their parts.  A plain or past form (行く, 行った, 高い) may go on
+ * with the spoken んだ, んです and their like; a noun takes なんだ and なんです
+ * as particles instead.  する and 来る have their own states, whose stems
+ * し, き and こ take only the endings each really takes.  A verb's
+ * continuative or a noun after the honorific お or ご goes on with its own
+ * endings (ください, になる, する, いたす, いただく).  The rules
  * accept more than Japanese does; the segmenter's costs and the
  * dictionary decide among what they accept.
  */
@@ -39,6 +43,7 @@
 enum inflect_tail {
 	TAIL_NONE,
 	TAIL_END,
+	TAIL_PLAIN,
 	TAIL_NEGATIVE,
 	TAIL_ICHIDAN,
 	TAIL_CONTINUATIVE,
@@ -52,7 +57,8 @@ enum inflect_tail {
 	TAIL_SURU_STEM,
 	TAIL_KURU,
 	TAIL_KURU_KI,
-	TAIL_KURU_KO
+	TAIL_KURU_KO,
+	TAIL_HONORIFIC
 };
 
 /*
@@ -76,7 +82,7 @@ struct inflect_state {
 
 /* The endings of the negative (書かない, 食べない). */
 static const struct inflect_suffix inflect_negative[] = {
-	{ "ない", TAIL_END }, { "なかった", TAIL_END }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
+	{ "ない", TAIL_PLAIN }, { "なかった", TAIL_PLAIN }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
 	{ "なければ", TAIL_END }, { "なく", TAIL_END }, { "なきゃ", TAIL_END }, { "ず", TAIL_END }, { "ずに", TAIL_END },
 	{ "ないで", TAIL_END }, { "ないでください", TAIL_END },
 	{ "れ", TAIL_ICHIDAN }, { "せ", TAIL_ICHIDAN },
@@ -85,15 +91,15 @@ static const struct inflect_suffix inflect_negative[] = {
 
 /* The endings after an ichidan verb's stem (食べ, 見), which a passive, causative or potential also takes. */
 static const struct inflect_suffix inflect_ichidan[] = {
-	{ "る", TAIL_END }, { "れば", TAIL_END }, { "よう", TAIL_END }, { "ろ", TAIL_END }, { "ながら", TAIL_END },
-	{ "ない", TAIL_END }, { "なかった", TAIL_END }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
+	{ "る", TAIL_PLAIN }, { "れば", TAIL_END }, { "よう", TAIL_END }, { "ろ", TAIL_END }, { "ながら", TAIL_END },
+	{ "ない", TAIL_PLAIN }, { "なかった", TAIL_PLAIN }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
 	{ "なければ", TAIL_END }, { "なく", TAIL_END }, { "ず", TAIL_END }, { "ずに", TAIL_END },
 	{ "ないで", TAIL_END }, { "ないでください", TAIL_END },
 	{ "ます", TAIL_END }, { "ました", TAIL_END }, { "ません", TAIL_END }, { "ませんでした", TAIL_END },
 	{ "ましょう", TAIL_END }, { "まして", TAIL_END },
-	{ "たい", TAIL_END }, { "たかった", TAIL_END }, { "たくない", TAIL_END }, { "たくて", TAIL_END },
+	{ "たい", TAIL_PLAIN }, { "たかった", TAIL_PLAIN }, { "たくない", TAIL_PLAIN }, { "たくて", TAIL_END },
 	{ "たければ", TAIL_END }, { "たく", TAIL_END },
-	{ "た", TAIL_END }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
+	{ "た", TAIL_PLAIN }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
 	{ "られ", TAIL_ICHIDAN }, { "させ", TAIL_ICHIDAN },
 	{ NULL, TAIL_NONE }
 };
@@ -102,19 +108,19 @@ static const struct inflect_suffix inflect_ichidan[] = {
 static const struct inflect_suffix inflect_continuative[] = {
 	{ "ます", TAIL_END }, { "ました", TAIL_END }, { "ません", TAIL_END }, { "ませんでした", TAIL_END },
 	{ "ましょう", TAIL_END }, { "まして", TAIL_END },
-	{ "たい", TAIL_END }, { "たかった", TAIL_END }, { "たくない", TAIL_END }, { "たくて", TAIL_END },
+	{ "たい", TAIL_PLAIN }, { "たかった", TAIL_PLAIN }, { "たくない", TAIL_PLAIN }, { "たくて", TAIL_END },
 	{ "たければ", TAIL_END }, { "たく", TAIL_END }, { "ながら", TAIL_END },
 	{ NULL, TAIL_NONE }
 };
 
 /* The endings after the te form (書いて, 食べて). */
 static const struct inflect_suffix inflect_te[] = {
-	{ "い", TAIL_ICHIDAN }, { "る", TAIL_END }, { "た", TAIL_END }, { "ます", TAIL_END }, { "ない", TAIL_END },
-	{ "ました", TAIL_END }, { "ください", TAIL_END }, { "しまう", TAIL_END }, { "しまった", TAIL_END },
-	{ "おく", TAIL_END }, { "みる", TAIL_END }, { "も", TAIL_END }, { "は", TAIL_END },
-	{ "きます", TAIL_END }, { "きました", TAIL_END }, { "きた", TAIL_END }, { "くる", TAIL_END },
-	{ "いく", TAIL_END }, { "いきます", TAIL_END }, { "いった", TAIL_END },
-	{ "あります", TAIL_END }, { "ある", TAIL_END }, { "おきます", TAIL_END }, { "みます", TAIL_END },
+	{ "い", TAIL_ICHIDAN }, { "る", TAIL_PLAIN }, { "た", TAIL_PLAIN }, { "ます", TAIL_END }, { "ない", TAIL_PLAIN },
+	{ "ました", TAIL_END }, { "ください", TAIL_END }, { "しまう", TAIL_PLAIN }, { "しまった", TAIL_PLAIN },
+	{ "おく", TAIL_PLAIN }, { "みる", TAIL_PLAIN }, { "も", TAIL_END }, { "は", TAIL_END },
+	{ "きます", TAIL_END }, { "きました", TAIL_END }, { "きた", TAIL_PLAIN }, { "くる", TAIL_PLAIN },
+	{ "いく", TAIL_PLAIN }, { "いきます", TAIL_END }, { "いった", TAIL_PLAIN },
+	{ "あります", TAIL_END }, { "ある", TAIL_PLAIN }, { "おきます", TAIL_END }, { "みます", TAIL_END },
 	{ NULL, TAIL_NONE }
 };
 
@@ -132,28 +138,28 @@ static const struct inflect_suffix inflect_o_row[] = {
 
 /* The endings of an adjective after its stem (高, 難し). */
 static const struct inflect_suffix inflect_adjective[] = {
-	{ "い", TAIL_END }, { "く", TAIL_END }, { "くて", TAIL_END }, { "くない", TAIL_END }, { "くなかった", TAIL_END },
-	{ "くなる", TAIL_END }, { "くなった", TAIL_END }, { "かった", TAIL_END }, { "かったら", TAIL_END },
+	{ "い", TAIL_PLAIN }, { "く", TAIL_END }, { "くて", TAIL_END }, { "くない", TAIL_PLAIN }, { "くなかった", TAIL_PLAIN },
+	{ "くなる", TAIL_PLAIN }, { "くなった", TAIL_PLAIN }, { "かった", TAIL_PLAIN }, { "かったら", TAIL_END },
 	{ "ければ", TAIL_END }, { "さ", TAIL_END }, { "そう", TAIL_END }, { "そうな", TAIL_END }, { "そうに", TAIL_END },
-	{ "すぎる", TAIL_END }, { "すぎた", TAIL_END },
+	{ "すぎる", TAIL_PLAIN }, { "すぎた", TAIL_PLAIN },
 	{ NULL, TAIL_NONE }
 };
 
 /* The endings after the sound change of the past (書い, 取っ, 話し). */
 static const struct inflect_suffix inflect_past[] = {
-	{ "た", TAIL_END }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
+	{ "た", TAIL_PLAIN }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
 	{ NULL, TAIL_NONE }
 };
 
 /* The endings after the voiced sound change of the past (読ん, 泳い). */
 static const struct inflect_suffix inflect_past_voiced[] = {
-	{ "だ", TAIL_END }, { "だら", TAIL_END }, { "だり", TAIL_END }, { "で", TAIL_TE },
+	{ "だ", TAIL_PLAIN }, { "だら", TAIL_END }, { "だり", TAIL_END }, { "で", TAIL_TE },
 	{ NULL, TAIL_NONE }
 };
 
 /* The forms of する. */
 static const struct inflect_suffix inflect_suru[] = {
-	{ "し", TAIL_SURU_STEM }, { "する", TAIL_END }, { "すれば", TAIL_END }, { "すべき", TAIL_END },
+	{ "し", TAIL_SURU_STEM }, { "する", TAIL_PLAIN }, { "すれば", TAIL_END }, { "すべき", TAIL_END },
 	{ "され", TAIL_ICHIDAN }, { "させ", TAIL_ICHIDAN }, { "せず", TAIL_END },
 	{ NULL, TAIL_NONE }
 };
@@ -165,19 +171,19 @@ static const struct inflect_suffix inflect_suru[] = {
  */
 static const struct inflect_suffix inflect_suru_stem[] = {
 	{ "よう", TAIL_END }, { "ろ", TAIL_END }, { "ながら", TAIL_END },
-	{ "ない", TAIL_END }, { "なかった", TAIL_END }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
+	{ "ない", TAIL_PLAIN }, { "なかった", TAIL_PLAIN }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
 	{ "なければ", TAIL_END }, { "なく", TAIL_END }, { "ないで", TAIL_END }, { "ないでください", TAIL_END },
 	{ "ます", TAIL_END }, { "ました", TAIL_END }, { "ません", TAIL_END }, { "ませんでした", TAIL_END },
 	{ "ましょう", TAIL_END }, { "まして", TAIL_END },
-	{ "たい", TAIL_END }, { "たかった", TAIL_END }, { "たくない", TAIL_END }, { "たくて", TAIL_END },
+	{ "たい", TAIL_PLAIN }, { "たかった", TAIL_PLAIN }, { "たくない", TAIL_PLAIN }, { "たくて", TAIL_END },
 	{ "たければ", TAIL_END }, { "たく", TAIL_END },
-	{ "た", TAIL_END }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
+	{ "た", TAIL_PLAIN }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
 	{ NULL, TAIL_NONE }
 };
 
 /* The forms of 来る. */
 static const struct inflect_suffix inflect_kuru[] = {
-	{ "き", TAIL_KURU_KI }, { "こ", TAIL_KURU_KO }, { "くる", TAIL_END }, { "くれば", TAIL_END },
+	{ "き", TAIL_KURU_KI }, { "こ", TAIL_KURU_KO }, { "くる", TAIL_PLAIN }, { "くれば", TAIL_END },
 	{ NULL, TAIL_NONE }
 };
 
@@ -188,9 +194,9 @@ static const struct inflect_suffix inflect_kuru[] = {
 static const struct inflect_suffix inflect_kuru_ki[] = {
 	{ "ます", TAIL_END }, { "ました", TAIL_END }, { "ません", TAIL_END }, { "ませんでした", TAIL_END },
 	{ "ましょう", TAIL_END }, { "まして", TAIL_END },
-	{ "たい", TAIL_END }, { "たかった", TAIL_END }, { "たくない", TAIL_END }, { "たくて", TAIL_END },
+	{ "たい", TAIL_PLAIN }, { "たかった", TAIL_PLAIN }, { "たくない", TAIL_PLAIN }, { "たくて", TAIL_END },
 	{ "たければ", TAIL_END }, { "たく", TAIL_END }, { "ながら", TAIL_END },
-	{ "た", TAIL_END }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
+	{ "た", TAIL_PLAIN }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
 	{ NULL, TAIL_NONE }
 };
 
@@ -199,7 +205,7 @@ static const struct inflect_suffix inflect_kuru_ki[] = {
  * takes no polite or past ending (頃, not 来ろ).
  */
 static const struct inflect_suffix inflect_kuru_ko[] = {
-	{ "ない", TAIL_END }, { "なかった", TAIL_END }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
+	{ "ない", TAIL_PLAIN }, { "なかった", TAIL_PLAIN }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
 	{ "なければ", TAIL_END }, { "なく", TAIL_END }, { "ず", TAIL_END }, { "ずに", TAIL_END },
 	{ "ないで", TAIL_END }, { "ないでください", TAIL_END },
 	{ "よう", TAIL_END }, { "い", TAIL_END },
@@ -208,10 +214,36 @@ static const struct inflect_suffix inflect_kuru_ko[] = {
 };
 
 /*
+ * What may follow a verb's continuative or a noun after お or ご
+ * (お送りします, お聞かせください, ご覧になります, ご確認いただけます);
+ * いたし takes both the polite and the past endings (いたします, いたした).
+ */
+static const struct inflect_suffix inflect_honorific[] = {
+	{ "ください", TAIL_END }, { "くださいませ", TAIL_END }, { "くださいます", TAIL_END }, { "くださいました", TAIL_END },
+	{ "くださる", TAIL_PLAIN }, { "くださり", TAIL_CONTINUATIVE }, { "くださっ", TAIL_PAST },
+	{ "になる", TAIL_PLAIN }, { "になり", TAIL_CONTINUATIVE }, { "になっ", TAIL_PAST }, { "になれ", TAIL_E_ROW },
+	{ "なさい", TAIL_END }, { "なさいませ", TAIL_END }, { "なさいます", TAIL_END }, { "なさる", TAIL_PLAIN },
+	{ "なさっ", TAIL_PAST },
+	{ "し", TAIL_SURU_STEM }, { "する", TAIL_PLAIN }, { "すれば", TAIL_END },
+	{ "いたし", TAIL_CONTINUATIVE }, { "いたし", TAIL_PAST }, { "いたす", TAIL_PLAIN },
+	{ "いただく", TAIL_PLAIN }, { "いただき", TAIL_CONTINUATIVE }, { "いただい", TAIL_PAST }, { "いただけ", TAIL_E_ROW },
+	{ "でき", TAIL_ICHIDAN },
+	{ NULL, TAIL_NONE }
+};
+
+/* What may follow a plain form (行くんだ, 思うんです, 高いんで); particles follow after it. */
+static const struct inflect_suffix inflect_plain[] = {
+	{ "んだ", TAIL_END }, { "んです", TAIL_END }, { "んだろう", TAIL_END }, { "んでしょう", TAIL_END },
+	{ "んだった", TAIL_END }, { "んでした", TAIL_END }, { "んじゃない", TAIL_END }, { "んで", TAIL_END },
+	{ NULL, TAIL_NONE }
+};
+
+/*
  * Every state of the automaton.
  */
 static const struct inflect_state inflect_states[] = {
 	{ TAIL_NEGATIVE, false, inflect_negative, TAIL_NONE },
+	{ TAIL_PLAIN, true, inflect_plain, TAIL_NONE },
 	{ TAIL_ICHIDAN, true, inflect_ichidan, TAIL_NONE },
 	{ TAIL_CONTINUATIVE, true, inflect_continuative, TAIL_NONE },
 	{ TAIL_TE, true, inflect_te, TAIL_NONE },
@@ -224,7 +256,8 @@ static const struct inflect_state inflect_states[] = {
 	{ TAIL_SURU_STEM, false, inflect_suru_stem, TAIL_NONE },
 	{ TAIL_KURU, false, inflect_kuru, TAIL_NONE },
 	{ TAIL_KURU_KI, false, inflect_kuru_ki, TAIL_NONE },
-	{ TAIL_KURU_KO, false, inflect_kuru_ko, TAIL_NONE }
+	{ TAIL_KURU_KO, false, inflect_kuru_ko, TAIL_NONE },
+	{ TAIL_HONORIFIC, false, inflect_honorific, TAIL_NONE }
 };
 
 /*
@@ -261,7 +294,7 @@ static const char *const inflect_particles[] = {
 	"には", "では", "へは", "への", "とは", "との", "での", "からは", "からの", "までに", "までの", "にも", "とも",
 	"のは", "のが", "のを", "のも", "だけで", "だけが", "だけを", "しかない", "について", "として", "にとって",
 	"です", "でした", "でしょう", "だ", "だった", "だろう", "じゃ", "じゃない", "ではない", "ではありません",
-	"のです", "のでしょう",
+	"のです", "のでしょう", "なんだ", "なんです", "なんだろう", "なんでしょう",
 	NULL
 };
 
@@ -273,6 +306,7 @@ static const char *const inflect_particles[] = {
 static const char *const inflect_final_hosts[] = {
 	"の", "です", "でした", "でしょう", "だ", "だった", "だろう", "じゃない", "ではない", "ではありません", "けど",
 	"のです", "のでしょう", "から", "まで", "だけ",
+	"なんだ", "なんです",
 	NULL
 };
 
@@ -281,7 +315,7 @@ static const char *const inflect_final_hosts[] = {
  * (からです, のですが).
  */
 static const char *const inflect_finals[] = {
-	"けど", "が", "から", "ので", "です", "でした", "だ", "でしょう",
+	"けど", "が", "から", "ので", "です", "でした", "だ", "でしょう", "って",
 	NULL
 };
 
@@ -299,7 +333,7 @@ static const char *const inflect_sentence_ends[] = {
 static const enum inflect_tail inflect_vowel_tails[5] = {
 	TAIL_NEGATIVE,
 	TAIL_CONTINUATIVE,
-	TAIL_END,
+	TAIL_PLAIN,
 	TAIL_E_ROW,
 	TAIL_O_ROW
 };
@@ -383,7 +417,8 @@ ja_inflect_ends(
  * The reading holds every kana of the stem that does not change: a godan
  * verb conjugates through the row of the headword's letter straight after
  * it (かえr 帰: 帰ります), an ichidan verb's and an adjective's endings
- * follow it straight (かえr 変え: 変えます, たかi 高: 高かった).  A
+ * follow it straight (かえr 変え: 変えます, たかi 高: 高かった), and a サ変
+ * noun takes the forms of する alone (きしゃs 帰社: 帰社します).  A
  * candidate whose conjugation is not named takes every okurigana
  * ja_inflect_ends() knows.  The ends are marked as ja_inflect_ends()
  * marks them.
@@ -396,6 +431,9 @@ ja_inflect_conjugated_ends(
 	enum ja_conjugation conjugation,
 	bool *ends)
 {
+	bool suru[JA_UNITS_MAX + 1U];
+	size_t unit;
+
 	/* No okurigana fits after the last unit. */
 	if (stem_end >= text->unit_count)
 		return;
@@ -415,6 +453,18 @@ ja_inflect_conjugated_ends(
 		/* An adjective's dictionary form ends in い, its headword in i or k. */
 		if (consonant == 'i' || consonant == 'k')
 			inflect_walk(text, stem_end, TAIL_ADJECTIVE, ends);
+		break;
+	case JA_CONJUGATION_SURU:
+		/* する's forms, which the headword's s begins, added to the ends marked already. */
+		if (consonant != 's')
+			break;
+
+		memset(suru, 0, sizeof(suru));
+		ja_inflect_suru_ends(text, stem_end, suru);
+		for (unit = stem_end; unit <= text->unit_count; unit++) {
+			if (suru[unit])
+				ends[unit] = true;
+		}
 		break;
 	case JA_CONJUGATION_ANY:
 	default:
@@ -445,6 +495,86 @@ ja_inflect_suru_ends(
 	/* The stem し alone is no word of its own. */
 	if (start + 1U <= text->unit_count)
 		ends[start + 1U] = false;
+}
+
+/*
+ * Marks where what follows the word of an honorific (ください, になる and
+ * the like, with their own endings), beginning at a unit, can end.  Marks
+ * are added to ends and none is cleared.
+ */
+void
+ja_inflect_honorific_ends(
+	const struct ja_text *text,
+	size_t start,
+	bool *ends)
+{
+	/* Walks what may follow; nothing alone is no mark. */
+	inflect_walk(text, start, TAIL_HONORIFIC, ends);
+}
+
+/*
+ * Marks where a verb's continuative can end after a headword's reading, for
+ * a candidate of the given conjugation: a godan verb's i row (送り) and its
+ * a row before せ (聞かせ), an ichidan verb's stem itself (決め).  A
+ * candidate whose conjugation is not named takes every form a headword of
+ * SKK-JISYO.X can stand for: the godan ones, the ichidan one for r, a first
+ * kana of the headword's letter in the i or e row (食べ), and such a first
+ * kana followed by り (上がり).  Marks are added to ends and none is
+ * cleared; the last one can be at stem_end + 2.
+ */
+void
+ja_inflect_continuative_ends(
+	const struct ja_text *text,
+	size_t stem_end,
+	char consonant,
+	enum ja_conjugation conjugation,
+	bool *ends)
+{
+	uint32_t code;
+	uint32_t next_code;
+	uint32_t i_row;
+	uint32_t a_row;
+	char first_letter;
+	int vowel;
+
+	/* The reading may end where the text does, not past it. */
+	if (stem_end > text->unit_count)
+		return;
+
+	code = inflect_code_at(text, stem_end);
+	next_code = inflect_code_at(text, stem_end + 1U);
+
+	/* A godan verb: its i row (書き), and its a row before せ (聞かせ). */
+	if (conjugation == JA_CONJUGATION_GODAN || conjugation == JA_CONJUGATION_ANY) {
+		i_row = ja_godan_kana(consonant, 1);
+		if (code != 0U && code == i_row)
+			ends[stem_end + 1U] = true;
+
+		a_row = ja_godan_kana(consonant, 0);
+		if (code != 0U && code == a_row && next_code == 0x305bU)
+			ends[stem_end + 2U] = true;
+	}
+
+	/* An ichidan verb, whose continuative is its stem; its headword ends in r. */
+	if (conjugation == JA_CONJUGATION_ICHIDAN || (conjugation == JA_CONJUGATION_ANY && consonant == 'r'))
+		ends[stem_end] = true;
+
+	/* A longer okurigana of a candidate that names no conjugation. */
+	if (conjugation != JA_CONJUGATION_ANY || code == 0U)
+		return;
+
+	first_letter = ja_kana_consonant(code);
+	if (first_letter != consonant)
+		return;
+
+	/* The first kana in the i or e row (食べ). */
+	vowel = ja_kana_vowel(code);
+	if (vowel == 1 || vowel == 3)
+		ends[stem_end + 1U] = true;
+
+	/* The first kana followed by り (上がり). */
+	if (next_code == 0x308aU)
+		ends[stem_end + 2U] = true;
 }
 
 /*

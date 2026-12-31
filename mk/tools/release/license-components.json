@@ -2,13 +2,16 @@
  "comment": "Rules checked by mk/tools/release/license-inventory.py alongside the +LICENSE indexes (licenses(5)). directories: license directories every image must carry and why. paths: source path prefixes covered by a license directory (or {\"directory\": null, \"reason\": \"...\"} when the license text stays in source headers). versions: index item name to make *_VERSION variable name. decisions: GPL-family or recorded licensing decisions by license directory name.",
  "directories": {
   "zedbsd": "zedBSD's own programs and libraries, installed by mk/rootfs.mk",
-  "unicode": "Unicode data in the kernel's FAT file system, libc, the terminal and Calendar, installed by mk/rootfs.mk"
+  "unicode": "Unicode data in the kernel's FAT file system, libc, the terminal, Calendar and unzip, installed by mk/rootfs.mk",
+  "gallant": "The Gallant 12x22 console font in the UEFI loader, installed by mk/rootfs.mk"
  },
  "paths": {
   "src/kern/fs/fat.c": "unicode",
   "src/libc/columns.h": "unicode",
   "userland/desktop/terminal/ambiguous.h": "unicode",
   "userland/desktop/calendar/core/windows-zones.c": "unicode",
+  "userland/base/unzip/cp932-table.h": "unicode",
+  "bootloader/common/gallant-font.c": "gallant",
   "include/libc/EGL/": {
    "directory": null,
    "reason": "Each header carries its own license text, which travels with it into the development root filesystem."
@@ -32,13 +35,18 @@
   "userland/desktop/libbrowser/base/os-zones.c": "browser",
   "userland/desktop/libbrowser/base/unicode-": "browser",
   "userland/desktop/libbrowser/base/encoding-table.c": "browser",
+  "userland/desktop/libbrowser/base/collate-table.c": "browser",
   "userland/desktop/libbrowser/html/entities-table.c": "browser",
   "userland/desktop/libbrowser/js/unicode-props": "browser",
+  "userland/desktop/libbrowser/page/find-fold-table.c": "browser",
+  "userland/desktop/libbrowser/layout/math-operators.inc": "browser",
   "userland/desktop/libbrowser/text/arabic-table.c": "browser",
   "userland/desktop/libbrowser/text/emoji.c": "browser",
   "userland/desktop/libbrowser/text/grapheme-table.c": "browser",
   "userland/desktop/libbrowser/text/linebreak-table.c": "browser",
   "userland/desktop/libbrowser/text/orientation-table.c": "browser",
+  "userland/desktop/libbrowser/text/segment-table.c": "browser",
+  "userland/desktop/libpdf/cjk-table.inc": "libpdf",
   "userland/desktop/libbrotli/dictionary.c": "libbrotli",
   "userland/desktop/libbrotli/brotli.c": "libbrotli",
   "userland/desktop/website/psl-table.c": "keiland",

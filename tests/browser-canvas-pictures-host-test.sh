@@ -4,6 +4,10 @@
 #   - a small picture drawn many times, and a picture as large as the canvas
 #     drawn every frame, are recorded, not settled into pixels, and are sent
 #     to the GPU once;
+#   - so is one drawn under a stretch of the drawing (scale), which makes the
+#     picture that drawing at the stretched rectangle makes;
+#   - so are pictures drawn turned, or in a clip of another shape, whose
+#     pixels are not sent again with each frame;
 #   - a record drawn on the CPU is, pixel for pixel, the picture the drawing
 #     into pixels makes, through every size, place, source part, smoothing,
 #     alpha, clip and compositing of the scenes;
@@ -75,6 +79,12 @@ page() {
 page small "var x = canvas(600, 400), b = picture(48, 48, 1), n = 0;
 function f() { x.fillStyle = '#fff'; x.fillRect(0, 0, 600, 400); for (var i = 0; i < 120; i++) x.drawImage(b, (i % 12) * 50, ((i / 12) | 0) * 40); if (++n < 8) setTimeout(f, 60); }
 f();"
+for one in "scaled x.scale(1.25,1.25); 40 32 36" "stretched ; 50 40 45"; do
+	set -- $one
+	page "$1" "var x = canvas(600, 400), b = picture(48, 48, 1), n = 0;
+function f() { x.fillStyle = '#fff'; x.fillRect(0, 0, 600, 400); x.save(); $2 for (var i = 0; i < 120; i++) x.drawImage(b, (i % 12) * $3, ((i / 12) | 0) * $4, $5, $5); x.restore(); if (++n < 8) setTimeout(f, 60); }
+f();"
+done
 page large "var x = canvas(600, 400), img = new Image(), n = 0;
 function f() { x.drawImage(img, 0, 0); x.fillStyle = '#000'; x.fillRect(10 + n * 20, 10, 15, 15); if (++n < 8) setTimeout(f, 60); }
 img.onload = f; img.src = url(600, 400, 2);"
@@ -137,6 +147,38 @@ page three "var list = [], pictures = [], n = 0;
 for (var c = 0; c < 3; c++) { list.push(canvas(1024, 1024)); pictures.push([picture(1000, 1000, c * 2, 125), picture(1000, 1000, c * 2 + 1, 125)]); }
 function f() { list.forEach(function(x, c) { x.fillStyle = '#fff'; x.fillRect(0, 0, 1024, 1024); x.drawImage(pictures[c][0], 0, 0); x.drawImage(pictures[c][1], 20.5, 20.5); }); if (++n < 4) setTimeout(f, 60); }
 f();"
+
+# A small picture drawn turned 60 times in each of eight frames, and 60 times
+# inside a round clip.
+page turned "var x = canvas(600, 400), b = picture(48, 48, 1), n = 0;
+function f() { x.fillStyle = '#fff'; x.fillRect(0, 0, 600, 400); for (var i = 0; i < 60; i++) { x.save(); x.translate((i % 10) * 60 + 30, ((i / 10) | 0) * 60 + 30); x.rotate(i / 9 + n / 5); x.drawImage(b, -24, -24); x.restore(); } if (++n < 8) setTimeout(f, 60); }
+f();"
+page round "var x = canvas(600, 400), b = picture(48, 48, 1), n = 0;
+function f() { x.fillStyle = '#fff'; x.fillRect(0, 0, 600, 400); x.save(); x.beginPath(); x.arc(300, 200, 190, 0, 7); x.clip(); for (var i = 0; i < 60; i++) x.drawImage(b, (i % 10) * 60 + n, ((i / 10) | 0) * 60 + 20); x.restore(); if (++n < 8) setTimeout(f, 60); }
+f();"
+
+# Turned, skewed, mirrored, cut from a fractional part, unsmoothed, faded,
+# clipped round and reduced from a large picture, one canvas each.
+page turns "var small = picture(48, 48, 1), odd = picture(37, 29, 3, 4);
+var img = new Image();
+var draws = [
+  function(x) { x.translate(100, 75); x.rotate(0.4); x.drawImage(small, -60, -40); x.rotate(1.3); x.drawImage(odd, 10, -5, 74, 58); },
+  function(x) { x.transform(1, 0.3, -0.2, 1, 20, 5); x.drawImage(small, 10, 10, 96, 96); x.drawImage(odd, 100.5, 40.25); },
+  function(x) { x.scale(-1, 1); x.drawImage(small, -190, 10, 96, 96); x.drawImage(odd, -80, 60, 74, 58); },
+  function(x) { x.translate(10, 10); x.rotate(0.2); x.drawImage(odd, 3.5, 2.25, 20.5, 15.5, 0, 0, 160.5, 120.25); },
+  function(x) { x.imageSmoothingEnabled = false; x.translate(100, 0); x.rotate(0.7); x.drawImage(small, 0, 0, 144, 144); },
+  function(x) { x.globalAlpha = 0.5; x.translate(60, 0); x.rotate(0.5); x.drawImage(small, 0, 0, 96, 96); x.drawImage(odd, 40, 40, 111, 87); },
+  function(x) { x.beginPath(); x.arc(100, 75, 70, 0, 7); x.clip(); x.drawImage(small, 20, 10, 96, 96); x.translate(150, 40); x.rotate(1.1); x.drawImage(odd, 0, 0, 74, 58); },
+  function(x) { x.translate(100, 75); x.rotate(-0.3); x.drawImage(img, -75, -56, 150, 112); }
+];
+img.onload = function() {
+  draws.forEach(function(d, i) {
+    var x = canvas(200, 150);
+    if (i % 2 === 0) { x.fillStyle = '#eee'; x.fillRect(0, 0, 200, 150); }
+    d(x);
+  });
+};
+img.src = url(320, 240, 4);"
 
 render() {
 	# render MODE FILLS RENDERER PAGE WIDTH HEIGHT OUTPUT
@@ -206,13 +248,30 @@ settles=$(stat_of "$work/small.ppm.log" 'canvas\.settles\.count')
 passes=$(stat_of "$work/small.ppm.log" 'gpu\.canvas\.passes\.count')
 upload=$(stat_of "$work/small.ppm.log" 'gpu\.canvas\.upload\.bytes')
 [ "$settles" = 0 ] && [ "$passes" != 0 ] && [ "$upload" -lt 20000 ] || { echo "FAIL small settles=$settles passes=$passes upload=$upload"; failed=1; }
+render record on --render-gpu scaled 600 400 "$work/scaled.ppm"
+settles=$(stat_of "$work/scaled.ppm.log" 'canvas\.settles\.count')
+passes=$(stat_of "$work/scaled.ppm.log" 'gpu\.canvas\.passes\.count')
+upload=$(stat_of "$work/scaled.ppm.log" 'gpu\.canvas\.upload\.bytes')
+[ "$settles" = 0 ] && [ "$passes" != 0 ] && [ "$upload" -lt 20000 ] || { echo "FAIL scaled settles=$settles passes=$passes upload=$upload"; failed=1; }
+for one in "turned 400000" "round 300000"; do
+	set -- $one
+	render record on --render-gpu "$1" 600 400 "$work/$1.ppm"
+	settles=$(stat_of "$work/$1.ppm.log" 'canvas\.settles\.count')
+	passes=$(stat_of "$work/$1.ppm.log" 'gpu\.canvas\.passes\.count')
+	upload=$(stat_of "$work/$1.ppm.log" 'gpu\.canvas\.upload\.bytes')
+	bytes=$(stat_of "$work/$1.ppm.log" 'canvas\.record\.bytes')
+	[ "$settles" = 0 ] && [ "$passes" != 0 ] && [ "$upload" -lt "$2" ] || { echo "FAIL $1 settles=$settles passes=$passes upload=$upload record=$bytes"; failed=1; }
+done
+render cpu on --render scaled 600 400 "$work/scaled.cpu.ppm"
+render cpu on --render stretched 600 400 "$work/stretched.cpu.ppm"
+cmp -s "$work/scaled.cpu.ppm" "$work/stretched.cpu.ppm" || { echo "FAIL scaled: another picture than the stretched rectangle's"; failed=1; }
 render record on --render-gpu large 600 400 "$work/large.ppm"
 settles=$(stat_of "$work/large.ppm.log" 'canvas\.settles\.count')
 passes=$(stat_of "$work/large.ppm.log" 'gpu\.canvas\.passes\.count')
 [ "$settles" = 0 ] && [ "$passes" != 0 ] || { echo "FAIL large settles=$settles passes=$passes"; failed=1; }
 
 # The record's pixels on the CPU against the drawing into pixels, and the GPU against both.
-for one in "small 600 400" "large 600 400" "scenes 800 300" "lifetime 800 201" "many 600 400" "parts 600 400" "three 1024 3072"; do
+for one in "small 600 400" "large 600 400" "turned 600 400" "round 600 400" "turns 800 300" "scenes 800 300" "lifetime 800 201" "many 600 400" "parts 600 400" "three 1024 3072"; do
 	set -- $one
 	render cpu on --render "$1" "$2" "$3" "$work/$1.cpu.ppm"
 	render record on --render "$1" "$2" "$3" "$work/$1.record.ppm"
@@ -220,6 +279,9 @@ for one in "small 600 400" "large 600 400" "scenes 800 300" "lifetime 800 201" "
 	render record on --render-gpu "$1" "$2" "$3" "$work/$1.gpu.ppm"
 	near "$work/$1.cpu.ppm" "$work/$1.gpu.ppm" "$1 on the GPU"
 done
+records=$(stat_of "$work/turns.record.ppm.log" 'canvas\.records\.count')
+passes=$(stat_of "$work/turns.gpu.ppm.log" 'gpu\.canvas\.passes\.count')
+[ "$records" != 0 ] && [ "$passes" != 0 ] || { echo "FAIL turns records=$records passes=$passes"; failed=1; }
 records=$(stat_of "$work/scenes.record.ppm.log" 'canvas\.records\.count')
 passes=$(stat_of "$work/scenes.gpu.ppm.log" 'gpu\.canvas\.passes\.count')
 [ "$records" != 0 ] && [ "$passes" != 0 ] || { echo "FAIL scenes records=$records passes=$passes"; failed=1; }

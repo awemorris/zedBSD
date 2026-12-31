@@ -1,0 +1,30 @@
+#version 450
+// An inner bound counted by a loop each invocation runs its own number of times.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+
+void sync()
+{
+	memoryBarrierShared();
+	barrier();
+}
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+	s[l] = l;
+	uint n = 0u;
+	for (uint x = 0u; x < (l & 7u); x++)
+		n++;
+	for (uint a = 0u; a < 2u; a++)
+	{
+		for (uint c = 0u; c < n; c++)
+		{
+			sync();
+			s[l] += 1u;
+		}
+	}
+	o[l] = s[l];
+}

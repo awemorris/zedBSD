@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<body>
+<script src="lib.js"></script>
+<script>
+var i = document.createElement('input');
+i.type = 'email';
+i.value = ' a@b.c\n'; T('email', i.value);
+i.value = ' a@b.c , d@e.f\r\n '; T('two without multiple', i.value);
+i.multiple = true; T('multiple comes', i.value);
+i.value = '  a@b.c ,  d@e.f,g@h.i ,, '; T('a list', i.value);
+i.multiple = false; T('multiple goes', i.value);
+i.value = '\t x \f'; T('other spaces', i.value);
+i.value = '\u00a0x\u3000'; T('not these spaces', i.value);
+i = document.createElement('input');
+i.type = 'email'; i.setAttribute('value', ' q@r.s , t@u.v '); T('the attribute', i.value);
+i.setAttribute('multiple', ''); T('the attribute with multiple', i.value + '|' + i.defaultValue);
+i = document.createElement('input');
+i.type = 'url';
+i.value = ' http://a/\nb '; T('url', i.value);
+i.setAttribute('value', ' x\ny '); T('url dirty', i.value);
+i = document.createElement('input'); i.type = 'url'; i.setAttribute('value', '\n x y '); T('url clean', i.value + '|' + i.defaultValue);
+i.required = true; i.value = '  '; T('only spaces', i.validity.valueMissing);
+</script>

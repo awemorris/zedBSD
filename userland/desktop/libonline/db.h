@@ -58,7 +58,7 @@ struct ol_db_changes {
 	uint64_t serial;
 };
 
-int ol_db_open(const char *path, unsigned flags, struct ol_db **db, unsigned *damaged);	/* ENOTSUP: written by a newer version, and left as it is. damaged stays 1, open after open, until ol_db_damage_done */
+int ol_db_open(const char *path, unsigned flags, struct ol_db **db, unsigned *damaged);	/* ENOTSUP: written by a newer version, and left as it is. damaged stays 1, open after open, until ol_db_damage_done. EBADMSG, a reader's: nothing of the table can be read; try again once the writer has mended it */
 int ol_db_damage_done(struct ol_db *db);	/* all that follows from the damage is saved: forget it. 0 when there was none; the writer's, else EROFS */
 void ol_db_close(struct ol_db *db);
 int ol_db_refresh(struct ol_db *db, unsigned *changed);				/* a reader's: what the writer added */

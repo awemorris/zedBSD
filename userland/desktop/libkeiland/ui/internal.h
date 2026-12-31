@@ -474,9 +474,6 @@ void keiui_ui_inset_note(uint32_t width, uint32_t height, int right, int bottom,
 /* Begins a finger's drag of a named end's handle (text-touch.c; KL_TEXT_HANDLE_ANCHOR or _CARET), at a point of the view's content. */
 void keiui_text_touch_hold(struct kl_text_touch *touch, int end, double x, double y);
 
-/* Begins a touch drag on a text view whose coordinates and constants are at the given scale (in 96ths). */
-void keiui_text_touch_drag_begin(struct kl_text_touch *touch, double x, double y, unsigned scale);
-
 /* Computes self-scroll speed near a text view's edges at the given scale (in 96ths). */
 int keiui_text_touch_edge(const struct kl_text_touch *touch, const struct kl_scroll *scroll, double *vx, double *vy, unsigned scale);
 
@@ -558,6 +555,37 @@ struct keiui_select {
 	int drawn;
 	size_t order;
 };
+
+/* The scrolls of the text areas of a window's input, as many as show at once. */
+#define KEIUI_AREA_SCROLLS	8U
+
+/*
+ * The scroll of one text area (text-area.c), kept in kl_ui as the frame on
+ * the screen points at it, never in the application's memory: the area's id
+ * and widget, the scroll that fingers and the wheel move (made at its first
+ * use, released with the input), and what the area was as last drawn (its
+ * scroll written back, its text's length, its caret and the end of the
+ * segment being converted, the composed text's length, the wrap width, its
+ * height and the content's), to tell what changed since.
+ */
+struct keiui_area_scroll {
+	int used;
+	uint32_t id;
+	const void *widget;
+	struct kl_scroll scroll;
+	int made;
+	int written;
+	size_t length;
+	size_t caret;
+	size_t focus_end;
+	size_t preedit_length;
+	int width;
+	int height;
+	int content;
+};
+
+/* Gives the scroll of a text area (ui.c), NULL when there is none for it (too many areas, or no memory). */
+struct keiui_area_scroll *keiui_ui_area_scroll(struct kl_ui *ui, uint32_t id, const void *widget);
 
 /* Gives a window's input's fingers' selection (ui.c). */
 struct keiui_select *keiui_ui_select(struct kl_ui *ui);

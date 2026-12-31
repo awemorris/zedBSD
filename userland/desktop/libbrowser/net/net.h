@@ -104,6 +104,8 @@ struct net_response {
 	int redirects;
 	int opener_policy_hops;
 	char reason[NET_TLS_REASON_MAX];
+	/* Set when the body ended before the last byte its length or its chunks tell of (kept for a document or media only). */
+	int cut;
 };
 
 /* What holds the document a request loads (struct net_send's frame), which Sec-Fetch-Dest names. */
@@ -111,6 +113,9 @@ struct net_response {
 #define NET_NESTED_IFRAME	1
 #define NET_NESTED_OBJECT	2
 #define NET_NESTED_EMBED	3
+
+/* The furthest behind the other images an image may wait for a place (net_send's background). */
+#define NET_BACKGROUND_LAST	2
 
 /*
  * What a script's request adds to a plain GET: the method
@@ -156,7 +161,7 @@ struct net_send {
 	int cache;
 	/* Whether it fetches ahead what may not be used (a preload): it waits for a place behind all but images until it is urged (net_request_urge). */
 	int speculative;
-	/* Whether an image waits for a place behind the other images (what the page does not know yet to be near the viewport) until it is urged (net_request_urge). */
+	/* How far behind the other images an image waits for a place: 0 with them, 1 behind them, 2 behind those too (net_request_background changes it). */
 	int background;
 	/*
 	 * What a redirect's next URL is asked of before it is followed (NULL: nothing): hop_check tells whether the rules
@@ -168,6 +173,8 @@ struct net_send {
 	int keep_kind;
 	/* Whether it fetches a dedicated worker's script (Sec-Fetch-Dest: worker). */
 	int worker;
+	/* Whether it fetches a <track>'s file (Sec-Fetch-Dest: track). */
+	int track;
 };
 
 /* The modes of a request (net_send). */
@@ -415,9 +422,10 @@ typedef void (*net_request_progress)(void *context, struct net_request *request)
 struct net_progress {
 	int head;
 	int status;
-	/* With the head: the redirects followed, and how many of their responses had a Cross-Origin-Opener-Policy. */
+	/* With the head: the redirects followed, how many of their responses had a Cross-Origin-Opener-Policy, and how many went to another origin. */
 	int redirects;
 	int opener_policy_hops;
+	int origin_changes;
 	int sent_moved;
 	size_t sent;
 	struct wb_buffer headers;
@@ -445,6 +453,12 @@ int net_url_includes_credentials(const struct net_url *url);
 int net_url_rewritable(const struct net_url *document, const struct net_url *target);
 int net_url_file_path(const struct net_url *url, struct wb_buffer *out);
 int net_url_from_file_path(const char *path, struct wb_buffer *out);
+/*
+ * Takes the fragment directive (from the first ":~:" of the fragment) off a
+ * serialized URL, in place, and gives a copy of what followed the mark (NULL
+ * when there was none or it was empty).
+ */
+int net_url_take_directive(char *url, char **directive);
 const char *net_user_agent(void);
 
 /* The user's language (url.c): the longest tag net_language gives, in bytes, and the most tags of the list. */
@@ -516,6 +530,7 @@ int net_http_chunks_walk(struct net_http_chunks *chunks, const unsigned char *ra
 int net_http_peek_caching(const unsigned char *raw, size_t length, struct net_http_caching *caching);
 int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
 int net_http_is_redirect(int status);
+int net_http_redirect_fragment(const struct net_url *from, struct net_url *next);
 int net_http_header_facts(const char *headers, size_t length, struct wb_buffer *content_type, int *no_store);
 int net_http_is_web(const char *scheme);
 int net_http_referer(const char *source, const struct net_url *target, int policy, struct wb_buffer *out);
@@ -532,6 +547,10 @@ int net_http_cors_redirect_allowed(const struct net_url *url, const char *req_he
 /* Tells whether a CORS redirect from current to next is refused because next includes credentials. */
 int net_http_cors_redirect_credentials_refused(const struct net_url *current, const struct net_url *next, const char *req_headers, int origin_changes, int origin_tainted);
 int net_http_referrer_policy_header(const char *headers, size_t length);
+/* Tells whether a response's Cross-Origin-Resource-Policy lets a document of an origin use it (its text; "null" for an opaque one). */
+int net_http_resource_allows(const char *headers, size_t headers_length, const char *origin, const char *url, size_t url_length);
+/* Tells whether that policy keeps a response from the request it answers (a no-cors one for a document's picture, script or style, or a script's own). */
+int net_http_resource_refused(int kind, int mode, const char *initiator, const struct net_url *url, const struct wb_buffer *headers);
 /* Tells whether response headers give a Cross-Origin-Opener-Policy other than the single value unsafe-none. */
 int net_http_opener_policy_present(const char *headers, size_t length);
 void net_response_release(struct net_response *response);
@@ -609,8 +628,10 @@ void net_request_cancel(struct net_request *request);
 int net_request_cancelled(const struct net_request *request);
 /* Whether a request has ended and its callback, which the next dispatch calls, was not called yet; from its client's thread. */
 int net_request_ended(const struct net_request *request);
-/* Lets a speculative request, or an image sent in the background, that something now needs wait for a place as the others do; from its client's thread, before its callback. */
+/* Lets a speculative request that something now needs wait for a place as the others do; from its client's thread, before its callback. */
 void net_request_urge(struct net_request *request);
+/* Changes how far behind the other images an image waits for a place (net_send's background, 0 to NET_BACKGROUND_LAST); from its client's thread, before its callback. */
+void net_request_background(struct net_request *request, int background);
 /*
  * Has a request end with ETIMEDOUT if it has not ended by a time of wb_os_monotonic_ns, whatever it is doing then
  * (waiting for its place too); its callback is called as at any end.  From its client's thread, or one that cannot
@@ -670,6 +691,17 @@ void net_request_abort(struct net_request *request);
  */
 void net_request_keep(struct net_request *request);
 void net_request_move(struct net_request *request, struct net_loader_client *client);
+/*
+ * Gives a live request to another client of its loader, with other callbacks, from the thread of the client it is of (also
+ * from its own progress callback): what waits for the dispatch goes with it, and the new client's thread dispatches once
+ * after it is told of it.  EINVAL: it is not told of progress, or progress is NULL.  EALREADY: it has ended, and stays.
+ *
+ * stream 1: the body is given only by progress, with no size limit.  The loader drops what it decoded, and stops reading
+ * while too much waits to be taken; the end of a request whose head was handed over gives no body (ECONNABORTED for one
+ * cut short, EILSEQ for one that cannot be decoded) and keeps nothing in the cache.
+ */
+int net_request_give(struct net_request *request, struct net_loader_client *client, net_request_done done, net_request_progress progress, void *context, int stream);
+struct net_loader *net_request_loader(struct net_request *request);
 void net_loader_client_keep(struct net_loader_client *client);
 void net_loader_keep_only(struct net_loader *loader);
 void net_loader_set_notify(struct net_loader *loader, net_loader_notify notify, void *context);

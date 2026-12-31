@@ -231,7 +231,8 @@ program that is meant to open `/dev/dspN`.
 - When nothing has needed the device for 5 seconds, `audiod` stops it (it
   *rests*) and waits for its clients only. Needed means: the feedback sound
   is playing, a stream is running that is neither held nor broken (playback
-  or capture, draining included), or a call's voice flows. Resting stops
+  or capture, draining included; a monitor stream does not count), or a
+  call's voice flows. Resting stops
   playback and capture (`KERN_AUDIO_FLUSH`). The next sound mixes one
   silent fragment and the first fragment of sound, then starts the device
   (`SET_TRIGGER`), so the sound is heard one fragment after the start; a
@@ -286,6 +287,25 @@ Capture runs the other way: the device period, in the capture's own format
 stream's rate is produced from it, and a mono stream records the average of
 the two channels.
 
+A *monitor* stream (protocol version 3) records what the streams play: it
+is taken after the streams are summed and before the feedback sound, the
+routes and the device volume, so it holds neither a call's voice nor the
+feedback sound, and is as loud whatever the device's volume or mute. It is
+S16 stereo, converted to the stream's rate like a capture. It neither keeps
+the device running nor starts it, and records nothing while the device
+rests; a reader a whole ring behind loses the new frames and is told of an
+overrun. Only those who may choose routes may make one. `audiod` counts the
+running capture and monitor streams and tells those who subscribed to the
+recordings when either count changes, so that the desktop can show that
+something is being recorded.
+
+A screen recording ([keiland.md, Screen recording](keiland.md#screen-recording))
+takes the system's sound with a monitor stream and the microphone with a
+capture stream, each only when the person chose it, both opened by
+`keiland-recorder` itself. It mixes them into one AAC track laid on the
+pictures' times. A source that cannot be opened or is lost leaves silence, and
+the recording says at its end that it is missing or incomplete.
+
 Rates are converted by `asrc.c`, a polyphase Kaiser-windowed sinc, for
 application streams (at the rates' nominal ratio) and for daemon endpoints
 such as Bluetooth (with a controller that follows the clock difference);
@@ -309,11 +329,12 @@ socket carries control only.
 ### 5.1 Establishing a stream
 
 1. The client sends `HELLO { version }`. `audiod` answers `WELCOME` with the
-   agreed protocol version (1 or 2), whether an output exists, and the active
-   device's format, channel count, rate and period size.
-2. The client sends `STREAM_CREATE` with the direction (playback or capture),
-   the format, channels, rate, ring size and period, and in version 2 a role
-   (media or alert).
+   agreed protocol version (1, 2 or 3: the lower of the client's and its
+   own), whether an output exists, and the active device's format, channel
+   count, rate and period size.
+2. The client sends `STREAM_CREATE` with the direction (playback or capture,
+   and in version 3 monitor), the format, channels, rate, ring size and
+   period, and from version 2 a role (media or alert).
 3. `audiod` creates the ring with `shm_open()`, unlinks the name at once
    (the memory is anonymous), sizes it to a 4096-byte header plus the ring in
    whole pages, and replies `STREAM_CREATED` with the descriptor in
@@ -328,6 +349,11 @@ Version 2 adds endpoints and routes (`ENDPOINT_*`, `ROUTE_*`, `CALL_*`) and
 `FORMAT_LIST`/`FORMAT_SET`. Registering endpoints and setting calls is limited
 to root and the Bluetooth daemon; choosing routes to root, that daemon and
 the desktop's user.
+
+Version 3 adds the monitor direction of `STREAM_CREATE` (section 4.3) and
+the `SUBSCRIBE` bit for the recordings: `RECORDING_INFO` carries how many
+capture and monitor streams are running, once after subscribing and then on
+each change. A version 1 or 2 client has neither.
 
 ### 5.2 Layout and synchronization
 
@@ -344,10 +370,21 @@ The header holds the magic (`AUDD`), version, format, channels, rate,
 `frame_bytes`, `capacity_frames`, `period_frames`, and then the positions,
 each written by one side only and placed on a cache line of its own:
 
-- `write_position`: written by the client (playback) or `audiod` (capture);
-- `read_position`: written by `audiod` (playback) or the client (capture);
-- `played_position` with `played_time_ns` (`CLOCK_MONOTONIC`): what has been
-  heard, for latency and lip-sync;
+- `write_position`: written by the client (playback) or `audiod` (capture
+  and monitor);
+- `read_position`: written by `audiod` (playback) or the client (capture and
+  monitor);
+- `played_position` with `played_time_ns` (`CLOCK_MONOTONIC`): for playback,
+  what has been heard, for latency and lip-sync; for a capture or monitor
+  stream, the position `audiod` has written to and the time of that position,
+  set each period before `write_position` (a capture's is when the sound came
+  in, a monitor's when the sample there is heard, which may lie ahead). What
+  is heard is reckoned from the output the streams play to (the call's while
+  one flows): the kernel device's ring, or, with a kernel device or without
+  one, a daemon's sink's ring and the latency the daemon tells. A
+  reader takes sample p to be at
+  `played_time_ns + (p - played_position) / rate`; after a rest or a dropped
+  period the times jump;
 - `underruns`, `overruns` and a `state` word.
 
 Positions count frames and only grow. Each has a sequence word so that on a
@@ -362,6 +399,11 @@ ends that stream only.
 ## 6. Clients
 
 ### 6.1 Keiland (the desktop)
+
+Applications that play media files (the Browser, Video Player and Music)
+decode them with `libmedia` (AAC-LC, MP3, FLAC, Opus and uncompressed PCM; see section 2
+of [the media library](../specs/vulkan-video.md)) before writing the samples
+to these streams.
 
 Applications play sound through `libkeiland` (`kl_audio_*`): each stream
 connects to the Keiland compositor over the Wayland connection and receives

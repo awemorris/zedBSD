@@ -66,11 +66,14 @@ cal_weekday_short(
 }
 
 /*
- * Reports the name of one of the calendars.
+ * Reports the name of one of the calendars: the four in the user's
+ * language, a folder's as it is.
  */
 const char *
 cal_list_label(
-	enum cal_list list)
+	unsigned list)
 {
+	if (list >= CAL_LISTS)
+		return cal_list_name(list);
 	return kl_tr(cal_list_name(list));
 }

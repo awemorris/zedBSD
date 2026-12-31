@@ -13,7 +13,7 @@ library=$build/lib/libbrowser.so
 make -f apps/browser/linux/Makefile -j3 CC="${CC:-clang}" browser >"$out/make.log" 2>&1 ||
 	{ echo "FAIL (libbrowser build, see $out/make.log)"; exit 1; }
 link=$(make -s -f apps/browser/linux/Makefile -n CC="${CC:-clang}" \
-	-W "$build/obj/userland/desktop/libbrowser/page/fonts.o" "$library" 2>/dev/null | grep -- ' -shared ')
+	-W "$build/obj/userland/desktop/libbrowser/page/fonts.o" "$library" 2>/dev/null | grep -- '-soname,libbrowser.so ')
 if [ -z "$link" ]; then
 	echo "browser-calendar-host-test: FAIL (no link command)"
 	exit 1

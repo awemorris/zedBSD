@@ -1,0 +1,15 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+# The Linux build of zedBSD's OpenGL ES, over the host's Vulkan; the zedBSD build remains in Makefile.  The
+# library's name is not libGLESv2.so, so it is not taken for the host's own.  The headers it compiles with are the
+# ones libegl's Makefile.linux copies.
+
+LIBGLESV2_LINUX_SOURCES := $(wildcard userland/desktop/libglesv2/*.c userland/desktop/libglesv2/glsl/*.c)
+
+LIBGLESV2_LINUX_OBJECTS := $(patsubst %.c,$(KEILAND_LINUX_BUILD)/obj/%.o,$(LIBGLESV2_LINUX_SOURCES))
+$(LIBGLESV2_LINUX_OBJECTS): | $(LIBEGL_LINUX_HEADER_COPIES)
+
+$(eval $(call KEILAND_LINUX_LIBRARY,zed-gles,libzed-gles.so,$(LIBGLESV2_LINUX_SOURCES),libzed-egl.so libvulkan.so.1,-lm -lpthread,userland/desktop/libglesv2/exports.map))

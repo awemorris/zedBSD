@@ -1,0 +1,15 @@
+TT observed: x=50x50 c=widex50 d=widex0 f=widex50
+TT hidden and resized: c=widex0
+TT shown: x=100x50 c=widex50
+TT hidden, not resized: c=widex0
+TT shown again: c=widex50
+TT hidden and measured: 70 c=widex0
+TT removed while hidden: x=0x0
+TT put back while hidden: -
+TT shown at last: x=70x50 c=widex50
+TT the other shown: y=30x30 d=widex30
+TT display none: y=0x0 d=0x0
+TT scrolled to: z=20x20 f=widex20
+TT scrolled away and resized: -
+TT resized while skipped: -
+TT scrolled to again: z=44x20
