@@ -2940,6 +2940,19 @@ connected and Files says so. A server with changes not on the server yet
 disconnected: `remotefiles` is started, where the user decides what becomes of
 them.
 
+A server has no trash, so `fm_action_trash_paths` (the Delete key, the menus
+and a drop on the Trash) splits the items: a cloud's go to the service's
+trash, a mounted server's are asked about and deleted for good
+(`FM_DIALOG_DELETE_SERVER`, then an ordinary delete task), the rest go to a
+trash of this computer. A server's item is deleted only when the daemon said
+`writable` for its mount and only for an item inside it, and the answer is
+taken again when the question is answered, so a server gone or turned read
+only while it was asked loses nothing; a read-only one and the mount itself
+are refused without a question. Anything that cannot be judged is not a
+server's and goes to a trash, never to deletion; `fm_mounts_served`, which
+takes the doubt the other way, is not used for this. The delete task itself
+never goes into a mount (see "What a deletion does at a mount in Files").
+
 ## Related documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)

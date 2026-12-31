@@ -497,6 +497,7 @@ msg	No such file or directory	没有那个文件或目录
 msg	Permission denied	权限不够
 msg	No space left on device	设备上没有剩余空间
 msg	Read-only file system	只读文件系统
+msg	Device or resource busy	设备或资源正在使用
 msg	Input/output error	输入/输出错误
 msg	File exists	文件已存在
 msg	Is a directory	是一个目录
