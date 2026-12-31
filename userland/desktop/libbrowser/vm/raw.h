@@ -59,7 +59,7 @@
 
 /*
  * The most parameters and results a function has of each kind.  A module
- * allows 1,000 values, of which a v128 is two numbers.
+ * allows 1,000 values, and a v128 takes two numbers.
  */
 #define VM_RAW_VALUES_MAX	2000U
 

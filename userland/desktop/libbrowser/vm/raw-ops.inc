@@ -20,7 +20,7 @@
  *	r	a number register the instruction reads
  *	e	a reference register the instruction writes
  *	s	a reference register the instruction reads
- *	x	a v128 the instruction writes: the number register of the number and the two after it
+ *	x	a v128 the instruction writes, in two number registers: the one named and the next
  *	y	a v128 the instruction reads
  *	-	an unused half or field, which is zero
  *	I	an immediate
