@@ -25,7 +25,6 @@
 #include <string.h>
 
 static uint16_t webgpu_group_use(const struct webgpu_layout_entry *entry);
-static void webgpu_group_view_range(const struct webgpu_view *view, struct webgpu_range *range);
 
 /*
  * Adds the uses of a group's resources to a scope: 0, or the error of the
@@ -134,8 +133,11 @@ webgpu_group_use(
 	return WEBGPU_USE_SAMPLED;
 }
 
-/* The parts of its texture a view sees; a 3d view's one layer is the whole depth. */
-static void
+/*
+ * The parts of its texture a view sees; a 3d view's one layer is the whole
+ * depth.
+ */
+void
 webgpu_group_view_range(
 	const struct webgpu_view *view,
 	struct webgpu_range *range)
