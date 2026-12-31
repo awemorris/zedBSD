@@ -22,6 +22,8 @@ int bind_event_counts_has(struct vm_realm *realm, vm_value this_value, const vm_
 int bind_event_counts_keys(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_counts_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_counts_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_gpu_pipeline_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_gpu_pipeline_reason(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_performance_entry_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_performance_event_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_performance_legacy_navigation_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -91,6 +93,9 @@ int bind_typed_om_factory(struct vm_realm *realm, vm_value this_value, const vm_
 int bind_webgl_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_webgl_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_webgpu_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_webgpu_construct_internal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_webgpu_construct_memory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_webgpu_construct_validation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_webgpu_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_webgpu_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_window_bar_prop_visible(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -135,7 +140,7 @@ static const char *const surface_group_names[] = {
  * Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
  * specifications that define the interfaces.
  */
-#define SURFACE_MEMBER_COUNT 2067
+#define SURFACE_MEMBER_COUNT 2073
 static const struct surface_member surface_members[] = {
 	/* WebGLShaderPrecisionFormat */
 	{ "rangeMin", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_webgl_get, NULL },
@@ -2281,15 +2286,22 @@ static const struct surface_member surface_members[] = {
 	{ "adapterInfo", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
 	{ "lost", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
 	{ "queue", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
+	{ "onuncapturederror", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_EVENT_HANDLER, 1, 0, 0, 0.0, NULL, bind_webgpu_get, bind_webgpu_set },
 	{ "label", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_USVSTRING, 0, 0, 0, 0.0, NULL, bind_webgpu_get, bind_webgpu_set },
 	{ "createBuffer", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1, 0.0, NULL, bind_webgpu_call, NULL },
 	{ "destroy", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, bind_webgpu_call, NULL },
+	{ "popErrorScope", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, bind_webgpu_call, NULL },
+	{ "pushErrorScope", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1, 0.0, NULL, bind_webgpu_call, NULL },
 	/* GPUDeviceLostInfo */
 	{ "reason", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
+	{ "message", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
+	/* GPUError */
 	{ "message", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
 	/* GPUMapMode */
 	{ "READ", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "WRITE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 2.0, NULL, NULL, NULL },
+	/* GPUPipelineError */
+	{ "reason", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0, 0.0, NULL, bind_gpu_pipeline_reason, NULL },
 	/* GPUQueue */
 	{ "label", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_USVSTRING, 0, 0, 0, 0.0, NULL, bind_webgpu_get, bind_webgpu_set },
 	{ "onSubmittedWorkDone", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, bind_webgpu_call, NULL },
@@ -2339,6 +2351,8 @@ static const struct surface_member surface_members[] = {
 	{ "maxStorageTexturesInFragmentStage", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
 	{ "maxStorageBuffersInVertexStage", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
 	{ "maxStorageTexturesInVertexStage", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0, 0.0, NULL, bind_webgpu_get, NULL },
+	/* GPUUncapturedErrorEvent */
+	{ "error", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_GPU_ERROR, 0, 0, 0, 0.0, NULL, bind_surface_event_get, NULL },
 	/* StorageManager */
 	{ "estimate", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "persisted", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0, 0.0, NULL, NULL, NULL },
@@ -2404,7 +2418,7 @@ static const struct surface_member surface_members[] = {
 };
 
 /* The interfaces, namespaces and aliases the table holds, by surface number (the observed order of their names). */
-#define SURFACE_INTERFACE_COUNT 229
+#define SURFACE_INTERFACE_COUNT 235
 static const struct surface_interface surface_interfaces[] = {
 	{ "webkitURL", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 5, 0, 0, NULL, NULL, 0, 0 }, /* 0 */
 	{ "WebKitMutationObserver", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 4, 0, 0, NULL, NULL, 0, 0 }, /* 1 */
@@ -2621,20 +2635,26 @@ static const struct surface_interface surface_interfaces[] = {
 	{ "GPUAdapterInfo", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1930, 7 }, /* 212 */
 	{ "GPUBuffer", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1937, 8 }, /* 213 */
 	{ "GPUBufferUsage", SURFACE_NAMESPACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1945, 10 }, /* 214 */
-	{ "GPUDevice", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT_TARGET, 0, 0, NULL, NULL, 1955, 8 }, /* 215 */
-	{ "GPUDeviceLostInfo", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1963, 2 }, /* 216 */
-	{ "GPUMapMode", SURFACE_NAMESPACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1965, 2 }, /* 217 */
-	{ "GPUQueue", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1967, 3 }, /* 218 */
-	{ "GPUSupportedFeatures", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1970, 7 }, /* 219 */
-	{ "GPUSupportedLimits", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1977, 36 }, /* 220 */
-	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 2013, 4 }, /* 221 */
-	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 2017, 18 }, /* 222 */
-	{ "Lock", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 2035, 2 }, /* 223 */
-	{ "LockManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 2037, 2 }, /* 224 */
-	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_GLOBAL, 1, SURFACE_PARENT_OBJECT, 3, 0, 0, NULL, NULL, 2039, 7 }, /* 225 */
-	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 2046, 8 }, /* 226 */
-	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 2054, 11 }, /* 227 */
-	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 2065, 2 }, /* 228 */
+	{ "GPUDevice", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT_TARGET, 0, 0, NULL, NULL, 1955, 11 }, /* 215 */
+	{ "GPUDeviceLostInfo", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1966, 2 }, /* 216 */
+	{ "GPUError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1968, 1 }, /* 217 */
+	{ "GPUInternalError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 217, 0, 1, bind_webgpu_construct_internal, NULL, 1969, 0 }, /* 218 */
+	{ "GPUMapMode", SURFACE_NAMESPACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1969, 2 }, /* 219 */
+	{ "GPUOutOfMemoryError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 217, 0, 1, bind_webgpu_construct_memory, NULL, 1971, 0 }, /* 220 */
+	{ "GPUPipelineError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 1, bind_gpu_pipeline_construct, NULL, 1971, 1 }, /* 221 */
+	{ "GPUQueue", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1972, 3 }, /* 222 */
+	{ "GPUSupportedFeatures", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1975, 7 }, /* 223 */
+	{ "GPUSupportedLimits", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 1982, 36 }, /* 224 */
+	{ "GPUUncapturedErrorEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 2, NULL, "Event", 2018, 1 }, /* 225 */
+	{ "GPUValidationError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 217, 0, 1, bind_webgpu_construct_validation, NULL, 2019, 0 }, /* 226 */
+	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 2019, 4 }, /* 227 */
+	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 2023, 18 }, /* 228 */
+	{ "Lock", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 2041, 2 }, /* 229 */
+	{ "LockManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 2043, 2 }, /* 230 */
+	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_GLOBAL, 1, SURFACE_PARENT_OBJECT, 3, 0, 0, NULL, NULL, 2045, 7 }, /* 231 */
+	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 2052, 8 }, /* 232 */
+	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 2060, 11 }, /* 233 */
+	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 2071, 2 }, /* 234 */
 };
 
 /* The local names of the SVG elements whose objects have an interface of the table, with its surface number. */
@@ -3649,15 +3669,15 @@ static const struct surface_order surface_order[] = {
 	{ "GPUComputePipeline", -1 },
 	{ "GPUDevice", 215 },
 	{ "GPUDeviceLostInfo", 216 },
-	{ "GPUError", -1 },
+	{ "GPUError", 217 },
 	{ "GPUExternalTexture", -1 },
-	{ "GPUInternalError", -1 },
-	{ "GPUMapMode", 217 },
-	{ "GPUOutOfMemoryError", -1 },
-	{ "GPUPipelineError", -1 },
+	{ "GPUInternalError", 218 },
+	{ "GPUMapMode", 219 },
+	{ "GPUOutOfMemoryError", 220 },
+	{ "GPUPipelineError", 221 },
 	{ "GPUPipelineLayout", -1 },
 	{ "GPUQuerySet", -1 },
-	{ "GPUQueue", 218 },
+	{ "GPUQueue", 222 },
 	{ "GPURenderBundle", -1 },
 	{ "GPURenderBundleEncoder", -1 },
 	{ "GPURenderPassEncoder", -1 },
@@ -3665,13 +3685,13 @@ static const struct surface_order surface_order[] = {
 	{ "GPUSampler", -1 },
 	{ "GPUShaderModule", -1 },
 	{ "GPUShaderStage", -1 },
-	{ "GPUSupportedFeatures", 219 },
-	{ "GPUSupportedLimits", 220 },
+	{ "GPUSupportedFeatures", 223 },
+	{ "GPUSupportedLimits", 224 },
 	{ "GPUTexture", -1 },
 	{ "GPUTextureUsage", -1 },
 	{ "GPUTextureView", -1 },
-	{ "GPUUncapturedErrorEvent", -1 },
-	{ "GPUValidationError", -1 },
+	{ "GPUUncapturedErrorEvent", 225 },
+	{ "GPUValidationError", 226 },
 	{ "GravitySensor", -1 },
 	{ "Gyroscope", -1 },
 	{ "IdleDetector", -1 },
@@ -3708,8 +3728,8 @@ static const struct surface_order surface_order[] = {
 	{ "Sensor", -1 },
 	{ "SensorErrorEvent", -1 },
 	{ "ServiceWorkerRegistration", -1 },
-	{ "StorageManager", 221 },
-	{ "SubtleCrypto", 222 },
+	{ "StorageManager", 227 },
+	{ "SubtleCrypto", 228 },
 	{ "VideoDecoder", -1 },
 	{ "VideoEncoder", -1 },
 	{ "VirtualKeyboard", -1 },
@@ -3730,8 +3750,8 @@ static const struct surface_order surface_order[] = {
 	{ "CaptureController", -1 },
 	{ "Clipboard", -1 },
 	{ "ClipboardItem", -1 },
-	{ "Lock", 223 },
-	{ "LockManager", 224 },
+	{ "Lock", 229 },
+	{ "LockManager", 230 },
 	{ "ServiceWorker", -1 },
 	{ "ServiceWorkerContainer", -1 },
 	{ "CrashReportContext", -1 },
@@ -3867,7 +3887,7 @@ static const struct surface_order surface_order[] = {
 	{ "BackgroundFetchManager", -1 },
 	{ "BackgroundFetchRecord", -1 },
 	{ "BackgroundFetchRegistration", -1 },
-	{ "CSSFontFeatureValuesRule", 225 },
+	{ "CSSFontFeatureValuesRule", 231 },
 	{ "CSSFunctionDeclarations", -1 },
 	{ "CSSFunctionDescriptors", -1 },
 	{ "CSSFunctionRule", -1 },
@@ -3892,15 +3912,15 @@ static const struct surface_order surface_order[] = {
 	{ "Notification", -1 },
 	{ "Origin", -1 },
 	{ "PageSwapEvent", -1 },
-	{ "PerformanceLongAnimationFrameTiming", 226 },
-	{ "PerformanceScriptTiming", 227 },
+	{ "PerformanceLongAnimationFrameTiming", 232 },
+	{ "PerformanceScriptTiming", 233 },
 	{ "RTCDataChannel", -1 },
 	{ "PeriodicSyncManager", -1 },
 	{ "Profiler", -1 },
 	{ "PushManager", -1 },
 	{ "PushSubscription", -1 },
 	{ "PushSubscriptionOptions", -1 },
-	{ "QuotaExceededError", 228 },
+	{ "QuotaExceededError", 234 },
 	{ "RTCRtpScriptTransform", -1 },
 	{ "RemotePlayback", -1 },
 	{ "RestrictionTarget", -1 },
