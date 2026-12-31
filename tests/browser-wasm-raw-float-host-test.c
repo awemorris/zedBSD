@@ -83,8 +83,8 @@ static void test_fill_values(void);
 static uint32_t test_random_f32(void);
 static uint64_t test_random_f64(void);
 static uint64_t test_random_integer(void);
-static int test_f32_nan_of(uint32_t result, const uint32_t *inputs, unsigned count);
-static int test_f64_nan_of(uint64_t result, const uint64_t *inputs, unsigned count);
+static int test_f32_nan_of(uint32_t result);
+static int test_f64_nan_of(uint64_t result);
 static void test_unary32(enum test_unary operation, uint32_t a);
 static void test_unary64(enum test_unary operation, uint64_t a);
 static void test_binary32(enum test_binary operation, uint32_t a, uint32_t b);
@@ -411,49 +411,20 @@ test_random_integer(
 	return value;
 }
 
-/* Whether result is the NaN the rule asks for: quiet, and canonical when every NaN input is. */
+/* Whether result is the NaN the rule asks for: the canonical one with the sign clear. */
 static int
 test_f32_nan_of(
-	uint32_t result,
-	const uint32_t *inputs,
-	unsigned count)
+	uint32_t result)
 {
-	unsigned index;
-	int canonical;
-
-	canonical = 1;
-	for (index = 0; index < count; index++) {
-		if ((inputs[index] & 0x7FFFFFFFU) > 0x7F800000U && (inputs[index] & 0x7FFFFFFFU) != TEST_F32_CANONICAL)
-			canonical = 0;
-	}
-	if ((result & 0x7FFFFFFFU) <= 0x7F800000U || (result & 0x00400000U) == 0U)
-		return 0;
-	if (canonical && (result & 0x7FFFFFFFU) != TEST_F32_CANONICAL)
-		return 0;
-	return 1;
+	return result == TEST_F32_CANONICAL;
 }
 
 /* The same for f64. */
 static int
 test_f64_nan_of(
-	uint64_t result,
-	const uint64_t *inputs,
-	unsigned count)
+	uint64_t result)
 {
-	unsigned index;
-	int canonical;
-
-	canonical = 1;
-	for (index = 0; index < count; index++) {
-		if ((inputs[index] & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL &&
-		    (inputs[index] & 0x7FFFFFFFFFFFFFFFULL) != TEST_F64_CANONICAL)
-			canonical = 0;
-	}
-	if ((result & 0x7FFFFFFFFFFFFFFFULL) <= 0x7FF0000000000000ULL || (result & 0x0008000000000000ULL) == 0U)
-		return 0;
-	if (canonical && (result & 0x7FFFFFFFFFFFFFFFULL) != TEST_F64_CANONICAL)
-		return 0;
-	return 1;
+	return result == TEST_F64_CANONICAL;
 }
 
 /* One unary f32 operation against its expected value. */
@@ -511,7 +482,7 @@ test_unary32(
 	default:
 		result = raw_f32_sqrt(a);
 		if (!is_nan && value < 0.0f) {
-			test_check(test_f32_nan_of(result, &a, 1U), "f32.sqrt negative", a, 0, result);
+			test_check(test_f32_nan_of(result), "f32.sqrt negative", a, 0, result);
 			return;
 		}
 		if (!is_nan && value > 0.0f && a != 0x7F800000U) {
@@ -527,7 +498,7 @@ test_unary32(
 		break;
 	}
 	if (is_nan)
-		test_check(test_f32_nan_of(result, &a, 1U), "f32 unary NaN", a, (uint64_t)operation, result);
+		test_check(test_f32_nan_of(result), "f32 unary NaN", a, (uint64_t)operation, result);
 	else
 		test_check(result == expected, "f32 unary", a, (uint64_t)operation, result);
 }
@@ -587,7 +558,7 @@ test_unary64(
 	default:
 		result = raw_f64_sqrt(a);
 		if (!is_nan && value < 0.0) {
-			test_check(test_f64_nan_of(result, &a, 1U), "f64.sqrt negative", a, 0, result);
+			test_check(test_f64_nan_of(result), "f64.sqrt negative", a, 0, result);
 			return;
 		}
 		if (!is_nan && value > 0.0 && a != 0x7FF0000000000000ULL) {
@@ -603,7 +574,7 @@ test_unary64(
 		break;
 	}
 	if (is_nan)
-		test_check(test_f64_nan_of(result, &a, 1U), "f64 unary NaN", a, (uint64_t)operation, result);
+		test_check(test_f64_nan_of(result), "f64 unary NaN", a, (uint64_t)operation, result);
 	else
 		test_check(result == expected, "f64 unary", a, (uint64_t)operation, result);
 }
@@ -615,7 +586,6 @@ test_binary32(
 	uint32_t a,
 	uint32_t b)
 {
-	uint32_t inputs[2];
 	uint32_t result;
 	uint32_t expected;
 	double left;
@@ -625,8 +595,6 @@ test_binary32(
 	int64_t second;
 	int is_nan;
 
-	inputs[0] = a;
-	inputs[1] = b;
 	is_nan = (a & 0x7FFFFFFFU) > 0x7F800000U || (b & 0x7FFFFFFFU) > 0x7F800000U;
 	left = (double)raw_f32_value(a);
 	right = (double)raw_f32_value(b);
@@ -655,7 +623,7 @@ test_binary32(
 		else
 			result = raw_f32_max(a, b);
 		if (is_nan) {
-			test_check(test_f32_nan_of(result, inputs, 2U), "f32 min/max NaN", a, b, result);
+			test_check(test_f32_nan_of(result), "f32 min/max NaN", a, b, result);
 			return;
 		}
 
@@ -680,7 +648,7 @@ test_binary32(
 		return;
 	}
 	if ((raw_f32_bits(wide) & 0x7FFFFFFFU) > 0x7F800000U)
-		test_check(test_f32_nan_of(result, inputs, 2U), "f32 arithmetic NaN", a, b, result);
+		test_check(test_f32_nan_of(result), "f32 arithmetic NaN", a, b, result);
 	else
 		test_check(result == raw_f32_bits(wide), "f32 arithmetic", a, b, result);
 }
@@ -692,7 +660,6 @@ test_binary64(
 	uint64_t a,
 	uint64_t b)
 {
-	uint64_t inputs[2];
 	uint64_t result;
 	uint64_t expected;
 	__float128 left;
@@ -702,8 +669,6 @@ test_binary64(
 	__int128 second;
 	int is_nan;
 
-	inputs[0] = a;
-	inputs[1] = b;
 	is_nan = (a & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL || (b & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL;
 	left = (__float128)raw_f64_value(a);
 	right = (__float128)raw_f64_value(b);
@@ -732,7 +697,7 @@ test_binary64(
 		else
 			result = raw_f64_max(a, b);
 		if (is_nan) {
-			test_check(test_f64_nan_of(result, inputs, 2U), "f64 min/max NaN", a, b, result);
+			test_check(test_f64_nan_of(result), "f64 min/max NaN", a, b, result);
 			return;
 		}
 		first = (__int128)(a & 0x7FFFFFFFFFFFFFFFULL);
@@ -755,7 +720,7 @@ test_binary64(
 		return;
 	}
 	if ((raw_f64_bits(wide) & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL)
-		test_check(test_f64_nan_of(result, inputs, 2U), "f64 arithmetic NaN", a, b, result);
+		test_check(test_f64_nan_of(result), "f64 arithmetic NaN", a, b, result);
 	else
 		test_check(result == raw_f64_bits(wide), "f64 arithmetic", a, b, result);
 }
@@ -1058,23 +1023,17 @@ test_between(
 	uint64_t expected;
 	uint64_t result64;
 	uint32_t result;
-	uint32_t inputs32[1];
-	uint64_t inputs64[1];
 	int negative;
 	int power;
 
-	/* demote: a NaN keeps the rule, an infinity stays one. */
+	/* demote: a NaN is the canonical one, an infinity stays one. */
 	result = raw_f64_demote(wide);
 	negative = (int)(wide >> 63);
 	biased = (wide >> 52) & 0x7FFU;
 	mantissa = wide & 0x000FFFFFFFFFFFFFULL;
-	inputs64[0] = wide;
 	if (biased == 0x7FFU && mantissa != 0U) {
-		/* Canonical in, canonical out; any other NaN gives a quiet one. */
-		if ((wide & 0x7FFFFFFFFFFFFFFFULL) == TEST_F64_CANONICAL)
-			test_check((result & 0x7FFFFFFFU) == TEST_F32_CANONICAL, "demote NaN canonical", wide, 0, result);
-		else
-			test_check((result & 0x7FC00000U) == 0x7FC00000U, "demote NaN", wide, 0, result);
+		/* Any NaN in gives the canonical one. */
+		test_check(test_f32_nan_of(result), "demote NaN", wide, 0, result);
 	} else {
 		power = -1074;
 		if (biased != 0U) {
@@ -1084,7 +1043,7 @@ test_between(
 		expected = test_encode(negative, mantissa, power, TEST_F32_FRACTION, TEST_F32_EXPONENT);
 		if (biased == 0x7FFU)
 			expected = 0x7F800000U | (uint64_t)negative << 31;
-		test_check(result == expected, "f32.demote_f64", wide, inputs64[0], result);
+		test_check(result == expected, "f32.demote_f64", wide, 0, result);
 	}
 
 	/* promote is exact. */
@@ -1092,12 +1051,8 @@ test_between(
 	negative = (int)(narrow >> 31);
 	biased = (narrow >> 23) & 0xFFU;
 	mantissa = narrow & 0x007FFFFFU;
-	inputs32[0] = narrow;
 	if (biased == 0xFFU && mantissa != 0U) {
-		if ((narrow & 0x7FFFFFFFU) == TEST_F32_CANONICAL)
-			test_check((result64 & 0x7FFFFFFFFFFFFFFFULL) == TEST_F64_CANONICAL, "promote NaN canonical", narrow, 0, result64);
-		else
-			test_check((result64 & 0x7FF8000000000000ULL) == 0x7FF8000000000000ULL, "promote NaN", narrow, 0, result64);
+		test_check(test_f64_nan_of(result64), "promote NaN", narrow, 0, result64);
 		return;
 	}
 	power = -149;
@@ -1108,7 +1063,7 @@ test_between(
 	expected = test_encode(negative, mantissa, power, TEST_F64_FRACTION, TEST_F64_EXPONENT);
 	if (biased == 0xFFU)
 		expected = 0x7FF0000000000000ULL | (uint64_t)negative << 63;
-	test_check(result64 == expected, "f64.promote_f32", narrow, inputs32[0], result64);
+	test_check(result64 == expected, "f64.promote_f32", narrow, 0, result64);
 }
 
 /* The examples of the rules, written out. */
