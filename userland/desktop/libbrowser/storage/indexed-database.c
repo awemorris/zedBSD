@@ -179,11 +179,15 @@ wb_idb_changes_bytes(
 
 	/* Adds up the tables of every store. */
 	bytes = 0;
+
+	/* Every store's trees and values. */
 	for (i = 0; i < changes->stores.count; i++) {
 		store = wb_vector_at(&changes->stores, i);
 		bytes += store->data.table.bytes;
 		bytes += store->back.table.bytes;
 		bytes += store->values.table.bytes;
+
+		/* And each of its indexes. */
 		for (j = 0; j < store->indexes.count; j++) {
 			index = wb_vector_at(&store->indexes, j);
 			bytes += index->layer.table.bytes;
@@ -369,6 +373,8 @@ wb_idb_database_tree(
 	sets[2] = NULL;
 	if (database->is_frozen != 0)
 		sets[2] = &database->frozen;
+
+	/* Each set that has a change of this tree. */
 	for (i = 0; i < WB_IDB_TREE_LAYERS; i++) {
 		if (sets[i] == NULL)
 			continue;
@@ -445,6 +451,8 @@ database_store_init(
 	error = wb_vector_reserve(&changes->indexes, store->indexes.count);
 	if (error != 0)
 		return WB_IDB_NO_MEMORY;
+
+	/* The index's own tree, when the manifest has it. */
 	for (i = 0; i < store->indexes.count; i++) {
 		listed = wb_vector_at(&store->indexes, i);
 		memset(&index, 0, sizeof(index));
@@ -495,6 +503,8 @@ database_store_merge(
 	/* The layers of the trees. */
 	wb_idb_layer_merge(&lower->data, &upper->data);
 	wb_idb_layer_merge(&lower->back, &upper->back);
+
+	/* The index trees of both. */
 	for (i = 0; i < upper->indexes.count; i++) {
 		index = wb_vector_at(&upper->indexes, i);
 		below = database_index_layer(lower, index->id);
@@ -527,6 +537,7 @@ database_values_merge(
 
 	/* A store emptied above drops every value below. */
 	if (upper->cleared != 0) {
+		/* Every value below is dropped. */
 		for (entry = wb_idb_table_first(&lower->table); entry != NULL; entry = wb_idb_table_next(entry)) {
 			mark = entry->extra;
 			mark->dropped = 1;
@@ -750,6 +761,8 @@ database_check_leaves(
 	/* Walks every tree of every store: data, back, then the indexes. */
 	for (i = 0; i < database->manifest.stores.count; i++) {
 		store = wb_vector_at(&database->manifest.stores, i);
+
+		/* Trees 0 and 1 are the store's, the rest its indexes'. */
 		for (t = 0; t < store->indexes.count + 2U; t++) {
 			if (t == 0) {
 				tree = &store->data;
@@ -759,6 +772,8 @@ database_check_leaves(
 				index = wb_vector_at(&store->indexes, t - 2U);
 				tree = &index->tree;
 			}
+
+			/* Every leaf of the tree. */
 			for (n = 0; n < tree->leaves.count; n++) {
 				leaf = wb_vector_at(&tree->leaves, n);
 				database_leaf_name(database, leaf->number, name);
@@ -852,6 +867,8 @@ database_replay(
 	/* Reads the records in the order of their numbers until the chain ends. */
 	bytes = 0;
 	count = 0;
+
+	/* One record a number. */
 	for (;;) {
 		name.number = number;
 		wb_idb_name_write(&name, text);
@@ -929,6 +946,8 @@ database_replay_record(
 	/* Applies each change in the order it was made. */
 	*applied = DATABASE_APPLIED;
 	at = 0;
+
+	/* Each change of the record in turn. */
 	for (;;) {
 		error = wb_idb_log_next(log, &at, &change, &present);
 		if (error != 0) {
@@ -967,6 +986,8 @@ database_apply_change(
 
 	/* Puts, removes, empties, moves the generator or drops a value. */
 	applied = DATABASE_APPLIED;
+
+	/* What the change does. */
 	switch (change->kind) {
 	case WB_IDB_CHANGE_PUT:
 		applied = database_apply_put(store, change, 1);
@@ -1057,6 +1078,8 @@ database_apply_clear(
 	/* The trees. */
 	wb_idb_layer_clear(&store->data);
 	wb_idb_layer_clear(&store->back);
+
+	/* Each index tree too. */
 	for (i = 0; i < store->indexes.count; i++) {
 		index = wb_vector_at(&store->indexes, i);
 		wb_idb_layer_clear(&index->layer);
@@ -1096,6 +1119,8 @@ database_counts(
 			continue;
 		counted = database_tree_count(&changes->data, &store->data);
 		counted &= database_tree_count(&changes->back, &store->back);
+
+		/* Each index tree. */
 		for (n = 0; n < store->indexes.count; n++) {
 			index = wb_vector_at(&store->indexes, n);
 			counted &= database_tree_count(database_index_layer(changes, index->id), &index->tree);
@@ -1124,6 +1149,7 @@ database_tree_count(
 	/* The items of the leaves count unless the layer emptied them. */
 	total = layer->difference;
 	if (layer->cleared == 0) {
+		/* Each leaf the tree had. */
 		for (i = 0; i < leaves->leaves.count; i++) {
 			leaf = wb_vector_at(&leaves->leaves, i);
 			total += (int64_t)leaf->items;
@@ -1195,12 +1221,16 @@ database_sweep_sets(
 		result = database_sweep_leaf_set(sweep, &store->back);
 		if (result != WB_IDB_OK)
 			return result;
+
+		/* Each index's leaves. */
 		for (n = 0; n < store->indexes.count; n++) {
 			index = wb_vector_at(&store->indexes, n);
 			result = database_sweep_leaf_set(sweep, &index->tree);
 			if (result != WB_IDB_OK)
 				return result;
 		}
+
+		/* Each value the store lists. */
 		for (n = 0; n < store->values.count; n++) {
 			value = wb_vector_at(&store->values, n);
 			error = wb_vector_push(&sweep->values, &value->number);
@@ -1212,9 +1242,13 @@ database_sweep_sets(
 	/* The values the applied log added or dropped. */
 	for (i = 0; i < database->live.stores.count; i++) {
 		changes = wb_vector_at(&database->live.stores, i);
+
+		/* Each value mark of the store. */
 		for (entry = wb_idb_table_first(&changes->values.table); entry != NULL; entry = wb_idb_table_next(entry)) {
 			key = entry->key;
 			number = 0;
+
+			/* The eight bytes, highest first. */
 			for (byte = 0; byte < 8U; byte++)
 				number = number << 8U | key[byte];
 			error = wb_vector_push(&sweep->values, &number);
