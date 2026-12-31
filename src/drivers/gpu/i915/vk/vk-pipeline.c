@@ -96,8 +96,10 @@ drv_i915_gfx_create_pipeline_layout(
  * Creates a VkShaderModule: vkCreateShaderModule, a generic create.
  *
  * The module keeps a copy of its SPIR-V words, allocated together with it.
- * A module that is absent, not whole words or larger than 1 MiB fails the
- * command.
+ * The words are decoded in room of their own, as large as what remains of
+ * the stream, because the session's scratch is smaller than a large module.
+ * A module larger than 1 MiB is answered as out of memory, which leaves the
+ * session usable; one that is absent or not whole words fails the command.
  */
 int
 drv_i915_gfx_create_shader(
@@ -106,43 +108,58 @@ drv_i915_gfx_create_shader(
 	struct i915_wire_writer *reply)
 {
 	VkShaderModuleCreateInfo info;
+	struct i915_wire_arena arena;
 	struct i915_gfx_shader *shader;
 	uint64_t identity;
 	uint32_t words;
+	int error;
+
+	/* Takes room for the words: no more of them than the bytes that remain of the stream. */
+	kern_memset(&arena, 0, sizeof(arena));
+	arena.size = (reader->size - reader->offset + 7U) & ~(size_t)7U;
+	arena.base = kern_calloc(1U, arena.size);
+	if (arena.base == NULL)
+		return ENOMEM;
 
 	/* Decodes the create info behind the device and its presence marker. */
 	kern_memset(&info, 0, sizeof(info));
 	(void)drv_i915_wire_read_u64(reader);
 	(void)drv_i915_wire_read_u64(reader);
-	i915_vkc_dec_VkShaderModuleCreateInfo(reader, &session->arena, &info);
+	i915_vkc_dec_VkShaderModuleCreateInfo(reader, &arena, &info);
 	identity = drv_i915_gfx_create_tail(reader);
+
+	/* Refuses a stream that does not decode, a module without code, one shorter than it says, and code that is not whole 32-bit words. */
+	error = 0;
 	if (reader->error != 0)
-		return EINVAL;
+		error = EINVAL;
+	else if (info.pCode == NULL)
+		error = EINVAL;
+	else if (info.codeSize > arena.size)
+		error = EINVAL;
+	else if ((info.codeSize & 3U) != 0U)
+		error = EINVAL;
+	if (error != 0) {
+		kern_free(arena.base);
+		return error;
+	}
 
-	/* Refuses a module without code. */
-	if (info.pCode == NULL)
-		return EINVAL;
-
-	/* Refuses code that is not whole 32-bit words. */
-	if ((info.codeSize & 3U) != 0U)
-		return EINVAL;
-
-	/* Refuses a module larger than the executor accepts. */
-	if (info.codeSize > I915_GFX_MAX_SHADER_BYTES)
-		return EINVAL;
-
-	/* Allocates the module with room for its words behind it. */
+	/* Allocates the module with room for its words behind it, unless it is larger than the executor accepts. */
 	words = (uint32_t)(info.codeSize / 4U);
-	shader = kern_calloc(1U, sizeof(*shader) + (size_t)words * 4U);
+	shader = NULL;
+	if (info.codeSize <= I915_GFX_MAX_SHADER_BYTES)
+		shader = kern_calloc(1U, sizeof(*shader) + (size_t)words * 4U);
 
-	/* Copies the words out of the command's arena, which is emptied after the command. */
+	/* Copies the words out of the decoded create info. */
 	if (shader != NULL) {
 		shader->words = (uint32_t *)(shader + 1);
 		shader->word_count = words;
 		kern_memcpy(shader->words, info.pCode, (size_t)words * 4U);
 	}
 
-	/* Publishes the module and answers; a failed allocation is reported there. */
+	/* The decoded words are not needed any more. */
+	kern_free(arena.base);
+
+	/* Publishes the module and answers; a module that was not made is reported there. */
 	drv_i915_gfx_create_reply(session, reply, I915_VK_OBJ_SHADER_MODULE, identity, shader, 0);
 
 	/* Succeeded: the reply carries the result of the create. */
