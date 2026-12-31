@@ -3720,6 +3720,9 @@ task_parent_device(
 	char parent[FM_OPS_PATH_MAX];
 	int error;
 
+	/* No file system until the folder is found. */
+	*device = 0;
+
 	/* The folder the item is in, through a link too. */
 	error = task_parent(path, parent, sizeof(parent));
 	if (error != 0)
