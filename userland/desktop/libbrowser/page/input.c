@@ -290,11 +290,13 @@ input_mouse_event_at(
 	struct vm_cover cover;
 	vm_value kept_realm;
 	size_t mark;
+	int disabled;
 	int error;
 	int ended;
 
-	/* A click in a disabled form control is not dispatched (nor its dblclick), and it activates nothing. */
-	if (strcmp(type, "click") == 0 && page_input_disabled_around(target)) {
+	/* A click at a disabled form control is not dispatched (nor its dblclick), and it activates nothing. */
+	disabled = strcmp(type, "click") == 0 && page_input_disabled_around(target);
+	if (disabled && page_input_disabled_at(target)) {
 		*canceled = 1;
 		return 0;
 	}
@@ -323,7 +325,7 @@ input_mouse_event_at(
 	}
 
 	/* The user's click of a checkbox or a radio button changes it before the listeners, and back when one cancels the click; otherwise it fires input and change, which is all it does. */
-	if (activate && strcmp(type, "click") == 0) {
+	if (activate && !disabled && strcmp(type, "click") == 0) {
 		control = bind_click_activator(target);
 		if (control != NULL)
 			error = bind_click_pre_activate(&state, control);
@@ -346,6 +348,10 @@ input_mouse_event_at(
 		vm_cover_task_end(page->heap, cover);
 		vm_pin_leave(page->heap, mark);
 	}
+
+	/* What is in a disabled form control hears the click, but the click activates nothing. */
+	if (disabled)
+		*canceled = 1;
 	if (state.element != NULL) {
 		ended = bind_click_post_activate(page_input_window(page, &state.element->node), &state, error != 0 || *canceled);
 		if (error == 0)
@@ -4418,6 +4424,29 @@ page_input_disabled_around(
 
 	/* Succeeded: no disabled control is around it. */
 	return 0;
+}
+
+/*
+ * Tells whether a mouse event at a node is one at a disabled form control itself, which hears no press, release or
+ * click.  An element in the control does: the event then ends below the control (the event's path stops there).
+ */
+int
+page_input_disabled_at(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* The element, or the one a text is in. */
+	while (node != NULL && node->type != DOM_ELEMENT)
+		node = dom_flat_parent(node);
+	if (node == NULL)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->tag == DOM_TAG_FIELDSET)
+		return 0;
+
+	/* Succeeded: whether that element is disabled. */
+	return dom_element_disabled(element);
 }
 
 /*
