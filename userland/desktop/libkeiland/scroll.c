@@ -35,11 +35,12 @@
  * compositor's times (the track below, kl_axis_track), throws it when they
  * lift (kl_scroller_axis, _axis_stop).
  *
- * A finger that rests on the screen still trembles by a part of a pixel or
- * two, and the content must not.  The content therefore follows the finger
- * on a slack string (axis_follow): it stays while the finger moves within
- * SCROLL_STILL of it and goes exactly as the finger beyond that, so nothing
- * jumps as it starts and it is never further behind than that, at any speed.
+ * A finger that rests on the screen still trembles, by up to about three
+ * pixels, and the content must not.  The content therefore follows the
+ * finger on a slack string (axis_follow): it stays while the finger moves
+ * within SCROLL_STILL of it and goes exactly as the finger beyond that, so
+ * nothing jumps as it starts and it is never further behind than that, at any
+ * speed.
  * It takes no time into account and does not touch the speed at the lift.
  * A touch pad's moves are not a place that trembles and are followed whole.
  *
@@ -123,9 +124,9 @@
 /*
  * How far a finger on the screen moves back or on before the content moves
  * with it (logical px, on each axis): half of the most a resting finger
- * trembles from end to end, or a little more.
+ * trembles from end to end, taken as three pixels.
  */
-#define SCROLL_STILL			1.0
+#define SCROLL_STILL			1.5
 
 /* A fling adds the speed it caught when it comes this soon (us) after the catch, within this angle (degrees). */
 #define SCROLL_ACCELERATE_WITHIN	400000U
