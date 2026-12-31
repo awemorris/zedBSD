@@ -3157,6 +3157,7 @@ handle_gfx_pdu(
 			if (error == RDP_ERR_PROTO)
 				c->state = RDP_CLI_DISCONNECTED;
 
+			/* The error ends the handling of this PDU. */
 			goto out;
 		}
 

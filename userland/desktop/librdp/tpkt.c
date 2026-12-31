@@ -592,6 +592,7 @@ rdp_stream_next_from_server(
 	uint8_t b1;
 	size_t total_len;
 	size_t hdr_len;
+	int error;
 
 	/* Waits for the first byte. */
 	if (rx->len == 0U)
@@ -599,8 +600,14 @@ rdp_stream_next_from_server(
 
 	/* A TPKT frame is read as the other side reads it. */
 	b0 = rx->data[0];
-	if (b0 == TPKT_VERSION)
-		return rdp_stream_next_packet(rx, pkt, consumed);
+	if (b0 == TPKT_VERSION) {
+		error = rdp_stream_next_packet(rx, pkt, consumed);
+		if (error != RDP_OK)
+			return error;
+
+		/* Succeeded with that frame. */
+		return RDP_OK;
+	}
 
 	/* Refuses another action. */
 	if ((b0 & 0x03U) != 0x00U)
