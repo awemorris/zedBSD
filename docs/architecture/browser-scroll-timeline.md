@@ -7,8 +7,8 @@ to `userland/desktop/libbrowser/`.
 
 CSS animations take their time from a scroll with `animation-timeline` (`scroll()`, `view()`, or a name given by
 `scroll-timeline` or `view-timeline`, widened by `timeline-scope`) and `animation-range`; scripts use `ScrollTimeline`,
-`ViewTimeline`, `animation.timeline` and `rangeStart`. The properties and the classes are known only while
-`BROWSER_SCROLL_TIMELINE=on`. A timeline is inactive (its time is null) without a box, a scroll container or an
+`ViewTimeline`, `animation.timeline` and `rangeStart`. The properties and the classes are known unless
+`BROWSER_SCROLL_TIMELINE=off` is set. A timeline is inactive (its time is null) without a box, a scroll container or an
 element that gives the name; a `scroll()` timeline also on an axis with no overflow. A view timeline's points are
 taken from where the subject is placed; transforms and relative offsets of the subject do not move them, but the
 sticky boxes between the subject and its scroller do: a point stands at the scroll that brings the subject to its line,
