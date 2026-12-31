@@ -112,7 +112,7 @@ PYEOF
 # Short time limits, so that each is reached.
 limits="-DRDP_CONNECT_TIMEOUT_MS=1000 -DRDP_TLS_TIMEOUT_MS=1500
 	-DRDP_LOGON_TIMEOUT_MS=1500 -DRDP_SEND_TIMEOUT_MS=1000
-	-DRDP_REACTIVATE_TIMEOUT_MS=1500"
+	-DRDP_REACTIVATE_TIMEOUT_MS=1500 -DRDP_GRAPHICS_TIMEOUT_MS=1500"
 
 # Built and run with the address and undefined checkers, and with the thread checker.
 for check in address,undefined thread; do
@@ -145,6 +145,9 @@ for check in address,undefined thread; do
 		if [ "$run" = "cases" ]; then
 			port_file=$obj/rsa-ku.port
 			bytes_file=$obj/rsa-ku.bytes
+
+			# An earlier run's port must not be read before this server writes its own.
+			: > "$port_file"
 			/usr/bin/python3 "$out/rsa-ku-server.py" \
 				"$certs/rsa-ku.pem" "$certs/rsa-ku.key" "$port_file" "$bytes_file" \
 				> "$obj/rsa-ku-srv.log" 2>&1 &

@@ -11,10 +11,19 @@
 
 #include "rdp-internal.h"
 
+#include "codec-clear.h"
+#include "codec-planar.h"
+#include "codec-rfx.h"
+#include "gfx-surface.h"
+#include "zgfx.h"
+
 #include <crypto/crypto.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+/* The base of the code a graphics pipeline's format failure reports, plus the command. */
+#define GRAPHICS_FAILURE_BASE	0x20000U
 
 /*
  * Per-connection RDP client state machine instance.
@@ -41,6 +50,10 @@ struct rdp_client {
 	struct rdp_vc_reasm vc_reasm;
 	struct rdp_dynvc_stream gfx_stream;
 	struct rdp_dynvc_stream disp_stream;
+	struct rdp_zgfx *zgfx;	/* The graphics state: NULL until the channel of a client with on_gfx_frame opens. */
+	struct rdp_clear *clear;
+	struct rdp_rfx *rfx;
+	struct rdp_gfx *gfx;
 	uint16_t user_id;
 	uint16_t io_channel;
 	uint16_t drdynvc_channel;
@@ -93,6 +106,14 @@ static int handle_mcs_pdu(struct rdp_client *c, const uint8_t *data, size_t len)
 static int handle_io_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
 static int handle_dynvc_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
 static int handle_gfx_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
+static int graphics_open(struct rdp_client *c);
+static void graphics_close(struct rdp_client *c);
+static int graphics_feed(struct rdp_client *c, const uint8_t *message, size_t len);
+static int graphics_send(void *user, const uint8_t *data, size_t len);
+static int graphics_reset(void *user, uint32_t width, uint32_t height);
+static int graphics_avc(void *user, uint16_t surface_id, const uint8_t *data, size_t len, uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
+static void graphics_avc_release(void *user, uint16_t surface_id);
+static int graphics_frame(void *user, uint32_t frame_id, const uint32_t *pixels, size_t stride, uint32_t width, uint32_t height, const struct rdp_gfx_rect *damaged);
 static int handle_disp_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
 static int handle_license_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
 static int handle_share_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
@@ -145,6 +166,9 @@ rdp_client_destroy(
 	/* Allows NULL pointers safely. */
 	if (client == NULL)
 		return;
+
+	/* Drops the graphics state first: its surfaces release their decoders. */
+	graphics_close(client);
 	rdp_nla_client_free(client->nla);
 	client->nla = NULL;
 	if (client->server_pubkey != NULL) {
@@ -566,6 +590,31 @@ rdp_client_selected_protocol(
 
 	/* Succeeded: selected protocol value. */
 	return client->selected_protocol;
+}
+
+/*
+ * Returns 1 once the server has agreed to the graphics that on_gfx_frame needs.
+ *
+ * It is 0 without a graphics channel of that kind, after the channel closes,
+ * and before the server's confirmation.
+ */
+int
+rdp_client_has_graphics(
+	const struct rdp_client *client)
+{
+	uint32_t version;
+
+	/* A missing client has no graphics. */
+	if (client == NULL)
+		return 0;
+
+	/* Reads the version the server confirmed, 0 without a pipeline. */
+	version = rdp_gfx_confirmed_version(client->gfx);
+	if (version == 0U)
+		return 0;
+
+	/* Succeeded: the pipeline is agreed. */
+	return 1;
 }
 
 /*
@@ -1637,8 +1686,12 @@ handle_dynvc_pdu(
 						      &sdata, &slen);
 			if (error != RDP_OK)
 				return error;
-			if (sdata != NULL)
+			if (sdata != NULL) {
+				/* The new pipeline takes the message when it is open. */
+				if (c->gfx != NULL)
+					return graphics_feed(c, sdata, slen);
 				return handle_gfx_pdu(c, sdata, slen);
+			}
 		} else if (c->has_disp_dynvc != 0 && msg.channel_id == c->disp_dynvc_id) {
 			error = rdp_dynvc_stream_feed(&c->disp_stream, &msg,
 						      &sdata, &slen);
@@ -1700,6 +1753,16 @@ handle_dynvc_create(
 	if (error != RDP_OK || !is_gfx)
 		return error;
 
+	/* A client that takes the whole picture offers the pipeline's capabilities. */
+	if (c->cb.on_gfx_frame != NULL) {
+		error = graphics_open(c);
+		if (error != RDP_OK)
+			return error;
+
+		/* Sends the offer the new pipeline makes. */
+		return rdp_gfx_advertise(c->gfx);
+	}
+
 	/* The graphics channel starts with the capabilities offered. */
 	rdp_buf_init(&gfx);
 	error = rdp_gfx_encode_caps_advertise(&gfx);
@@ -1727,6 +1790,7 @@ handle_dynvc_close(
 		c->total_decoded = 0U;
 		c->has_pending_frame = 0;
 		rdp_dynvc_stream_reset(&c->gfx_stream);
+		graphics_close(c);
 	} else if (c->has_disp_dynvc != 0 && channel_id == c->disp_dynvc_id) {
 		c->has_disp_dynvc = 0;
 		c->disp_caps = 0;
@@ -1944,4 +2008,230 @@ handle_gfx_pdu(
 out:
 	rdp_buf_free(&zgfx_unwrapped);
 	return error;
+}
+
+/*
+ * Makes the graphics state for a new channel, dropping an earlier one.  On a
+ * failure nothing of it is left.
+ */
+static int
+graphics_open(
+	struct rdp_client *c)
+{
+	struct rdp_gfx_ops ops;
+	struct rdp_gfx_codecs codecs;
+
+	/* Drops what an earlier channel left. */
+	graphics_close(c);
+
+	/* Allocates the decompressor and the two codecs that keep memory. */
+	c->zgfx = rdp_zgfx_new();
+	if (c->zgfx == NULL) {
+		graphics_close(c);
+		return RDP_ERR_NOMEM;
+	}
+
+	/* The ClearCodec storage of this channel. */
+	c->clear = rdp_clear_new();
+	if (c->clear == NULL) {
+		graphics_close(c);
+		return RDP_ERR_NOMEM;
+	}
+
+	/* The RemoteFX work memory of this channel. */
+	c->rfx = rdp_rfx_new();
+	if (c->rfx == NULL) {
+		graphics_close(c);
+		return RDP_ERR_NOMEM;
+	}
+
+	/* The pipeline's requests; H.264 is offered only with the app's decoder. */
+	memset(&ops, 0, sizeof(ops));
+	ops.send = graphics_send;
+	ops.reset = graphics_reset;
+	if (c->cb.on_gfx_avc != NULL)
+		ops.avc = graphics_avc;
+	ops.avc_release = graphics_avc_release;
+	ops.frame = graphics_frame;
+
+	/* The bitmap codecs the pipeline may call. */
+	memset(&codecs, 0, sizeof(codecs));
+	codecs.planar = rdp_planar_decode;
+	codecs.clear = rdp_clear_decode;
+	codecs.rfx = rdp_rfx_decode;
+	codecs.clear_state = c->clear;
+	codecs.rfx_state = c->rfx;
+
+	/* Makes the pipeline over them. */
+	c->gfx = rdp_gfx_new(&ops, &codecs, c);
+	if (c->gfx == NULL) {
+		graphics_close(c);
+		return RDP_ERR_NOMEM;
+	}
+
+	/* Succeeded: the graphics state is ready. */
+	return RDP_OK;
+}
+
+/* Drops the graphics state; every surface releases its decoder first. */
+static void
+graphics_close(
+	struct rdp_client *c)
+{
+	/* The pipeline goes first, while the client still has it for its callbacks. */
+	rdp_gfx_free(c->gfx);
+	c->gfx = NULL;
+
+	/* Then what the pipeline borrowed, and the decompressor. */
+	rdp_rfx_free(c->rfx);
+	c->rfx = NULL;
+	rdp_clear_free(c->clear);
+	c->clear = NULL;
+	rdp_zgfx_free(c->zgfx);
+	c->zgfx = NULL;
+}
+
+/*
+ * Expands one message of the graphics channel and hands its PDUs to the
+ * pipeline, recording why the pipeline ended the session.
+ */
+static int
+graphics_feed(
+	struct rdp_client *c,
+	const uint8_t *message,
+	size_t len)
+{
+	const uint8_t *data;
+	size_t data_len;
+	uint32_t codec;
+	uint16_t command;
+	int error;
+
+	/* A message that does not expand has no command to name. */
+	command = 0U;
+	error = rdp_zgfx_expand(c->zgfx, message, len, &data, &data_len);
+	if (error == RDP_OK) {
+		/* Reads the PDUs; the command of the one refused is kept. */
+		error = rdp_gfx_feed(c->gfx, data, data_len);
+		if (error != RDP_OK)
+			command = rdp_gfx_last_command(c->gfx);
+	}
+
+	/* A codec this client does not decode ends the session and is named. */
+	if (error == RDP_ERR_UNSUPPORTED) {
+		codec = rdp_gfx_unsupported_codec(c->gfx);
+		record_failure(c, RDP_FAIL_GRAPHICS, codec);
+		c->state = RDP_CLI_DISCONNECTED;
+	}
+
+	/* A message of a bad form ends the session and names the command. */
+	if (error == RDP_ERR_PROTO) {
+		record_failure(c, RDP_FAIL_PROTOCOL, GRAPHICS_FAILURE_BASE | (uint32_t)command);
+		c->state = RDP_CLI_DISCONNECTED;
+	}
+
+	/* Reports the result: a lack of memory or a callback's error stays unrecorded. */
+	return error;
+}
+
+/* Sends one PDU of the pipeline on the graphics channel. */
+static int
+graphics_send(
+	void *user,
+	const uint8_t *data,
+	size_t len)
+{
+	struct rdp_client *c;
+	struct rdp_buf out;
+	int error;
+
+	/* Takes a copy of the PDU into a buffer and sends it. */
+	c = (struct rdp_client *)user;
+	rdp_buf_init(&out);
+	error = rdp_buf_append(&out, data, len);
+	if (error == RDP_OK)
+		error = send_dynvc_msg(c, c->gfx_dynvc_id, &out);
+	rdp_buf_free(&out);
+	return error;
+}
+
+/* Takes the output's new size and tells the app when it differs. */
+static int
+graphics_reset(
+	void *user,
+	uint32_t width,
+	uint32_t height)
+{
+	struct rdp_client *c;
+
+	/* A reset to the size the session already has changes nothing. */
+	c = (struct rdp_client *)user;
+	if (width == c->cfg.width && height == c->cfg.height)
+		return RDP_OK;
+
+	/* The size is kept before the app is told, which may read it. */
+	c->cfg.width = width;
+	c->cfg.height = height;
+	if (c->cb.on_resize != NULL)
+		c->cb.on_resize(c->user, width, height);
+
+	/* Succeeded: the new size is in place. */
+	return RDP_OK;
+}
+
+/* Hands one H.264 picture of a surface to the app's decoder. */
+static int
+graphics_avc(
+	void *user,
+	uint16_t surface_id,
+	const uint8_t *data,
+	size_t len,
+	uint32_t *pixels,
+	size_t stride,
+	uint32_t width,
+	uint32_t height)
+{
+	struct rdp_client *c;
+
+	/* This is only installed when the app gave on_gfx_avc. */
+	c = (struct rdp_client *)user;
+	return c->cb.on_gfx_avc(c->user, surface_id, data, len, pixels, stride, width, height);
+}
+
+/* Tells the app that a surface's decoder can be closed. */
+static void
+graphics_avc_release(
+	void *user,
+	uint16_t surface_id)
+{
+	struct rdp_client *c;
+
+	/* An app without a release callback has nothing to close. */
+	c = (struct rdp_client *)user;
+	if (c->cb.on_gfx_avc_release != NULL)
+		c->cb.on_gfx_avc_release(c->user, surface_id);
+}
+
+/* Hands the app the whole output at the end of a frame. */
+static int
+graphics_frame(
+	void *user,
+	uint32_t frame_id,
+	const uint32_t *pixels,
+	size_t stride,
+	uint32_t width,
+	uint32_t height,
+	const struct rdp_gfx_rect *damaged)
+{
+	struct rdp_client *c;
+
+	UNUSED_PARAMETER(damaged);
+
+	/* A frame before the first reset has no output to show. */
+	if (pixels == NULL)
+		return RDP_OK;
+
+	/* The app copies what it needs out of the output. */
+	c = (struct rdp_client *)user;
+	return c->cb.on_gfx_frame(c->user, frame_id, pixels, stride, width, height);
 }

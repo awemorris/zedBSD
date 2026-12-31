@@ -16,9 +16,13 @@
  * the pad.  A tap at those edges, a drag
  * across them and the swipes that close a screen do what they did.
  *
+ * Over a fullscreen window the swipe up from the bottom edge takes the
+ * window back to a window, and what is no swipe there (a click, a drag
+ * across, the right button) reaches the window once.
+ *
  * The real shell (shell.c), App Home (home.c) and rules (edge.c), with the
- * rest of the compositor faked; there is no window, so a button the shell
- * leaves is seen as one not taken.
+ * rest of the compositor faked; there is no window but in the fullscreen
+ * cases, so a button the shell leaves is seen as one not taken.
  *
  *   sh tests/wayland-edge-screens-host-test.sh
  */
@@ -61,6 +65,31 @@ static const char *const test_screens[] = {
 static struct kwl_server test_server;
 static uint64_t test_now;
 
+/* The fullscreen window on top in the cases that have one, its client, and another window; no window is on top at rest. */
+static struct kwl_client test_client;
+static struct kwl_object test_window;
+static struct kwl_object test_other;
+static struct kwl_object *test_top;
+
+/*
+ * What the window heard since the case began: the left button's presses and
+ * releases, the right's, the motions, where the last press and the last
+ * event were, the fingers given back and how, and how often a window left
+ * fullscreen.
+ */
+static struct {
+	unsigned presses;
+	unsigned releases;
+	unsigned right;
+	unsigned motions;
+	unsigned frames;
+	unsigned fingers;
+	unsigned taps;
+	unsigned left;
+	int32_t press_x;
+	int32_t press_y;
+} test_heard;
+
 /* The checks done and failed. */
 static unsigned test_checks;
 static unsigned test_failures;
@@ -85,6 +114,15 @@ static void case_pad_closes(void);
 static void case_pad_held(void);
 static void case_pad_quick(void);
 static void case_kept(void);
+static void case_fullscreen_click(void);
+static void case_fullscreen_swipe(void);
+static void case_fullscreen_drag(void);
+static void case_fullscreen_changed(void);
+static void case_fullscreen_not(void);
+static void test_fullscreen(void);
+static void test_seat_button(uint32_t button, uint32_t state, enum kwl_contact_source source);
+static void test_seat_motion(int32_t x, int32_t y, enum kwl_contact_source source);
+static void test_seat_press(int32_t x, int32_t y, enum kwl_contact_source source);
 
 /* A part of the compositor that takes no button, for it shows nothing. */
 #define TEST_TAKES_NOTHING(name) \
@@ -159,7 +197,7 @@ int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const 
 /* The fakes of the other parts the paths reach. */
 struct kwl_object *kwl_sheet_parent(const struct kwl_object *surface) { (void)surface; return NULL; }
 struct kwl_object *kwl_output_top_window(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; return NULL; }
-struct kwl_object *kwl_top_window(struct kwl_server *server) { (void)server; return NULL; }
+struct kwl_object *kwl_top_window(struct kwl_server *server) { (void)server; return test_top; }
 int kwl_io_file_submit(struct kwl_server *server, struct kwl_lane_job *job, const struct kwl_lane_ops *ops, uint64_t key) { (void)server; (void)job; (void)ops; (void)key; return 12; }
 int kwl_title_tap_release(struct kwl_title_tap *tap, int32_t x, int32_t y, const void **window) { (void)tap; (void)x; (void)y; (void)window; return 0; }
 unsigned kwl_output_at(struct kwl_server *server, int32_t x, int32_t y) { (void)server; (void)x; (void)y; return KWL_PLANE_ANCHOR; }
@@ -173,6 +211,63 @@ void kwl_timer_init(struct kwl_timer *timer, const char *name, void (*fire)(void
 void kwl_timer_set(struct kwl_server *server, struct kwl_timer *timer, uint64_t when) { (void)server; (void)timer; (void)when; }
 void kwl_transition_request(struct kwl_server *server, const char *name) { (void)server; (void)name; }
 uint64_t kwl_milliseconds(void) { return test_now; }
+
+void kwl_seat_frame(struct kwl_server *server) { (void)server; test_heard.frames++; }
+
+/* The seat's delivery to the window under the pointer: counted. */
+void
+kwl_seat_button_deliver(
+	struct kwl_server *server,
+	uint32_t time,
+	uint32_t button,
+	uint32_t state)
+{
+	(void)time;
+	if (button != KWL_BUTTON_LEFT) {
+		test_heard.right++;
+		return;
+	}
+
+	/* The left button's release. */
+	if (state == 0U) {
+		test_heard.releases++;
+		return;
+	}
+
+	/* Its press, where the pointer is said to be. */
+	test_heard.presses++;
+	test_heard.press_x = server->pointer_x;
+	test_heard.press_y = server->pointer_y;
+}
+
+/* A finger given to the window where it touched. */
+int
+kwl_touch_shell_handback(
+	struct kwl_server *server,
+	int32_t x,
+	int32_t y,
+	uint32_t time,
+	int lifted)
+{
+	(void)server;
+	(void)time;
+	test_heard.fingers++;
+	if (lifted)
+		test_heard.taps++;
+	test_heard.press_x = x;
+	test_heard.press_y = y;
+	return 1;
+}
+
+/* The window leaves fullscreen. */
+int
+kwl_window_leave_fullscreen(
+	struct kwl_object *surface)
+{
+	surface->fullscreen = 0;
+	test_heard.left++;
+	return 0;
+}
 
 /* The one output is the whole space. */
 int
@@ -204,6 +299,11 @@ main(
 	case_pad_held();
 	case_pad_quick();
 	case_kept();
+	case_fullscreen_click();
+	case_fullscreen_swipe();
+	case_fullscreen_drag();
+	case_fullscreen_changed();
+	case_fullscreen_not();
 
 	/* Succeeded when none failed. */
 	fprintf(stderr, "edge-screens host test: %u checks, %u failures\n", test_checks, test_failures);
@@ -519,12 +619,232 @@ case_kept(
 	test_check(!test_wiseview_open(), "the pad's top edge still chooses on Wiseview", TEST_WISEVIEW);
 }
 
+/* A press in the fullscreen window's bottom edge let go without a swipe is one click of the window, at the point of the press. */
+static void
+case_fullscreen_click(
+	void)
+{
+	/* The mouse's, held still. */
+	test_fullscreen();
+	test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 0U, "the press waits", TEST_DESKTOP);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 1U && test_heard.releases == 1U && test_heard.left == 0U, "a click reaches the window once", TEST_DESKTOP);
+	test_check(test_heard.press_x == TEST_MIDDLE && test_heard.press_y == TEST_HEIGHT - 5, "where it was pressed", TEST_DESKTOP);
+
+	/* The mouse's, trembling: the pointer is back where it is afterwards. */
+	test_fullscreen();
+	test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, KWL_CONTACT_POINTER);
+	test_seat_motion(TEST_MIDDLE + 6, TEST_HEIGHT - 11, KWL_CONTACT_POINTER);
+	test_check(test_heard.motions == 0U, "a little motion waits", TEST_DESKTOP);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 1U && test_heard.releases == 1U, "a trembling click reaches the window once", TEST_DESKTOP);
+	test_check(test_heard.press_x == TEST_MIDDLE && test_heard.press_y == TEST_HEIGHT - 5, "where it was pressed", TEST_DESKTOP);
+	test_check(test_server.pointer_x == TEST_MIDDLE + 6 && test_server.pointer_y == TEST_HEIGHT - 11, "and the pointer stays", TEST_DESKTOP);
+
+	/* What follows is the window's again. */
+	test_seat_motion(TEST_MIDDLE, 100, KWL_CONTACT_POINTER);
+	test_seat_press(TEST_MIDDLE, 100, KWL_CONTACT_POINTER);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.motions == 1U && test_heard.presses == 2U && test_heard.releases == 2U, "a click above goes on as before", TEST_DESKTOP);
+
+	/* A finger's tap, given by the finger's own events. */
+	test_fullscreen();
+	test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, KWL_CONTACT_TOUCH);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_TOUCH);
+	test_check(test_heard.fingers == 1U && test_heard.taps == 1U && test_heard.presses == 0U, "a tap reaches the window once", TEST_DESKTOP);
+	test_check(test_heard.press_x == TEST_MIDDLE && test_heard.press_y == TEST_HEIGHT - 5, "where it touched", TEST_DESKTOP);
+
+	/* The right button never waited. */
+	test_fullscreen();
+	test_server.pointer_x = TEST_MIDDLE;
+	test_server.pointer_y = TEST_HEIGHT - 5;
+	test_seat_button(KWL_BUTTON_LEFT + 1U, 1U, KWL_CONTACT_POINTER);
+	test_seat_button(KWL_BUTTON_LEFT + 1U, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.right == 2U && test_heard.presses == 0U, "the right button is the window's at once", TEST_DESKTOP);
+}
+
+/* The swipe up takes the window back, and the window hears nothing of it, nor of one given up. */
+static void
+case_fullscreen_swipe(
+	void)
+{
+	static const enum kwl_contact_source sources[] = { KWL_CONTACT_POINTER, KWL_CONTACT_TOUCH };
+	unsigned index;
+	int32_t up;
+
+	for (index = 0U; index < 2U; index++) {
+		/* Far enough up, a little askew. */
+		test_fullscreen();
+		test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, sources[index]);
+		for (up = 4; up <= 100; up += 4)
+			test_seat_motion(TEST_MIDDLE + up / 4, TEST_HEIGHT - 5 - up, sources[index]);
+		test_check(test_heard.left == 1U, "the swipe up leaves fullscreen", TEST_DESKTOP);
+		test_seat_button(KWL_BUTTON_LEFT, 0U, sources[index]);
+		test_check(test_heard.left == 1U && test_heard.presses == 0U && test_heard.releases == 0U &&
+			   test_heard.motions == 0U && test_heard.fingers == 0U, "and the window hears nothing of it", TEST_DESKTOP);
+
+		/* Half of the way and back. */
+		test_fullscreen();
+		test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, sources[index]);
+		test_seat_motion(TEST_MIDDLE, TEST_HEIGHT - 45, sources[index]);
+		test_seat_motion(TEST_MIDDLE, TEST_HEIGHT - 5, sources[index]);
+		test_seat_button(KWL_BUTTON_LEFT, 0U, sources[index]);
+		test_check(test_heard.left == 0U && test_heard.presses == 0U && test_heard.releases == 0U &&
+			   test_heard.fingers == 0U, "a swipe given up does nothing", TEST_DESKTOP);
+	}
+}
+
+/* A drag across is the window's from its press on. */
+static void
+case_fullscreen_drag(
+	void)
+{
+	/* The mouse's: the press where it was, then the motions and the release. */
+	test_fullscreen();
+	test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, KWL_CONTACT_POINTER);
+	test_seat_motion(TEST_MIDDLE + 20, TEST_HEIGHT - 7, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 1U && test_heard.motions == 1U && test_heard.releases == 0U, "a drag across reaches the window", TEST_DESKTOP);
+	test_check(test_heard.press_x == TEST_MIDDLE && test_heard.press_y == TEST_HEIGHT - 5, "from where it was pressed", TEST_DESKTOP);
+	test_seat_motion(TEST_MIDDLE + 60, TEST_HEIGHT - 200, KWL_CONTACT_POINTER);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 1U && test_heard.motions == 2U && test_heard.releases == 1U && test_heard.left == 0U, "and stays its, also going up", TEST_DESKTOP);
+
+	/* A finger's: given while it is down. */
+	test_fullscreen();
+	test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, KWL_CONTACT_TOUCH);
+	test_seat_motion(TEST_MIDDLE - 20, TEST_HEIGHT - 5, KWL_CONTACT_TOUCH);
+	test_check(test_heard.fingers == 1U && test_heard.taps == 0U && test_heard.presses == 0U, "a finger's drag across is given", TEST_DESKTOP);
+}
+
+/* A window that is not the one pressed any more hears nothing. */
+static void
+case_fullscreen_changed(
+	void)
+{
+	/* The window left fullscreen by itself. */
+	test_fullscreen();
+	test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, KWL_CONTACT_POINTER);
+	test_window.fullscreen = 0;
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 0U && test_heard.releases == 0U, "a window that left fullscreen hears no click", TEST_DESKTOP);
+
+	/* Another fullscreen window came on top, also when the pointer moves across. */
+	test_fullscreen();
+	test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, KWL_CONTACT_POINTER);
+	test_other = test_window;
+	test_top = &test_other;
+	test_seat_motion(TEST_MIDDLE + 40, TEST_HEIGHT - 5, KWL_CONTACT_POINTER);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 0U && test_heard.releases == 0U && test_heard.motions == 0U, "another window hears no click", TEST_DESKTOP);
+
+	/* The release went to something else (a dialog): the next motion presses nothing. */
+	test_fullscreen();
+	test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, KWL_CONTACT_POINTER);
+	test_server.buttons_down = 0U;
+	test_seat_motion(TEST_MIDDLE + 40, TEST_HEIGHT - 5, KWL_CONTACT_POINTER);
+	test_check(test_heard.presses == 0U && test_heard.motions == 1U, "a press whose release went elsewhere is gone", TEST_DESKTOP);
+}
+
+/* Without a fullscreen window the bottom edge is App Home's as before. */
+static void
+case_fullscreen_not(
+	void)
+{
+	test_start(TEST_DESKTOP);
+	memset(&test_heard, 0, sizeof(test_heard));
+	test_seat_press(TEST_MIDDLE, TEST_HEIGHT - 5, KWL_CONTACT_TOUCH);
+	test_seat_button(KWL_BUTTON_LEFT, 0U, KWL_CONTACT_TOUCH);
+	test_check(test_heard.fingers == 0U && test_heard.presses == 0U && !test_home_open(), "a tap at the desktop's bottom edge does nothing", TEST_DESKTOP);
+	test_swipe(TEST_MIDDLE, TEST_HEIGHT - 5, 300, KWL_CONTACT_TOUCH);
+	test_check(test_home_open() && test_heard.fingers == 0U && test_heard.left == 0U, "a swipe there opens Home", TEST_DESKTOP);
+}
+
+/* The desktop with a fullscreen window on top, which has heard nothing. */
+static void
+test_fullscreen(
+	void)
+{
+	test_start(TEST_DESKTOP);
+	memset(&test_client, 0, sizeof(test_client));
+	memset(&test_window, 0, sizeof(test_window));
+	memset(&test_heard, 0, sizeof(test_heard));
+	test_client.server = &test_server;
+	test_window.client = &test_client;
+	test_window.id = 7U;
+	test_window.kind = KWL_SURFACE;
+	test_window.fullscreen = 1;
+	test_window.current = &test_other;
+	test_top = &test_window;
+}
+
+/* Gives a button to the shell as the seat does (the edges' part over a fullscreen window), and to the window what the shell leaves. */
+static void
+test_seat_button(
+	uint32_t button,
+	uint32_t state,
+	enum kwl_contact_source source)
+{
+	uint32_t bit;
+	int taken;
+
+	/* The buttons held. */
+	bit = 1U << (button - KWL_BUTTON_LEFT);
+	test_server.buttons_down &= ~bit;
+	if (state != 0U)
+		test_server.buttons_down |= bit;
+
+	/* The shell, then the window. */
+	test_server.shell_source = source;
+	if (kwl_glass_fullscreen_input(&test_server))
+		taken = kwl_glass_edge_button(&test_server, button, state);
+	else
+		taken = kwl_glass_button(&test_server, button, state);
+	test_server.shell_source = KWL_CONTACT_POINTER;
+	if (!taken && source == KWL_CONTACT_POINTER)
+		kwl_seat_button_deliver(&test_server, 0U, button, state);
+}
+
+/* Moves the pointer the same way. */
+static void
+test_seat_motion(
+	int32_t x,
+	int32_t y,
+	enum kwl_contact_source source)
+{
+	int taken;
+
+	test_server.pointer_x = x;
+	test_server.pointer_y = y;
+	test_server.shell_source = source;
+	if (kwl_glass_fullscreen_input(&test_server))
+		taken = kwl_glass_edge_motion(&test_server);
+	else
+		taken = kwl_glass_motion(&test_server);
+	test_server.shell_source = KWL_CONTACT_POINTER;
+	if (!taken)
+		test_heard.motions++;
+}
+
+/* Presses the left button at a point the same way. */
+static void
+test_seat_press(
+	int32_t x,
+	int32_t y,
+	enum kwl_contact_source source)
+{
+	test_server.pointer_x = x;
+	test_server.pointer_y = y;
+	test_seat_button(KWL_BUTTON_LEFT, 1U, source);
+}
+
 /* A server of the glass look without a window, covered as asked; an animation is half of its way. */
 static void
 test_start(
 	enum test_screen screen)
 {
 	/* Everything at rest. */
+	test_top = NULL;
 	memset(&test_server, 0, sizeof(test_server));
 	test_server.glass = 1;
 	test_server.windowed = 1;

@@ -113,6 +113,7 @@ struct rdp_gfx {
 	void *user;
 	uint32_t confirmed_version;
 	uint32_t unsupported_codec;
+	uint16_t last_command;
 	uint32_t *output;
 	uint32_t output_width;
 	uint32_t output_height;
@@ -317,6 +318,7 @@ rdp_gfx_feed(
 
 	/* Resets the per-message pixel write counter before parsing PDUs. */
 	gfx->msg_pixels = 0U;
+	gfx->last_command = 0U;
 
 	/* Iterates over every concatenated RDPGFX_HEADER-framed PDU in the message. */
 	offset = 0U;
@@ -328,6 +330,7 @@ rdp_gfx_feed(
 		/* Reads cmdId and pduLength (ignoring the reserved flags field). */
 		cmd_id = read_u16_le(data + offset);
 		pdu_len = read_u32_le(data + offset + 4U);
+		gfx->last_command = cmd_id;
 
 		/* Validates that pduLength covers its header and stays within the message. */
 		if (pdu_len < 8U || (size_t)pdu_len > len - offset)
@@ -362,6 +365,40 @@ rdp_gfx_unsupported_codec(
 
 	/* Succeeded: returns the recorded unsupported codec identifier. */
 	return gfx->unsupported_codec;
+}
+
+/*
+ * Returns the capability version the server confirmed, or 0.
+ *
+ * A NULL pipeline has no confirmed version either.
+ */
+uint32_t
+rdp_gfx_confirmed_version(
+	const struct rdp_gfx *gfx)
+{
+	/* Returns zero when called with a NULL pipeline handle. */
+	if (gfx == NULL)
+		return 0U;
+
+	/* Succeeded: returns the version of the last CAPS_CONFIRM. */
+	return gfx->confirmed_version;
+}
+
+/*
+ * Returns the command identifier of the last PDU read, or 0.
+ *
+ * It names the PDU a message was refused at; 0 when none was read.
+ */
+uint16_t
+rdp_gfx_last_command(
+	const struct rdp_gfx *gfx)
+{
+	/* Returns zero when called with a NULL pipeline handle. */
+	if (gfx == NULL)
+		return 0U;
+
+	/* Succeeded: returns the last command identifier. */
+	return gfx->last_command;
 }
 
 /* Reads a 16-bit little-endian unsigned integer. */

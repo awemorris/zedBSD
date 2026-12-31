@@ -17,9 +17,12 @@
  * configuration, /boot/boot0, tries them once and marks that start with a
  * firmware variable.  This program moves them to zedbsd.cfg, keeping the one
  * before as zedbsd.bak, or removes them when they did not start the system.
+ * At the end the service keeps a copy of zedbsd.cfg on the root partition, as
+ * /boot/zedbsd.cfg (copy.c).
  */
 
 #include "confirm.h"
+#include "copy.h"
 #include "login.h"
 
 #include "bootloader/common/boot-files.h"
@@ -41,6 +44,9 @@
 #define MAIN_VOLUME "/boot/boot0"
 #define MAIN_LOCK "/run/bootconfirm.lock"
 
+/* The directory of the root partition that keeps the copy of the usual file. */
+#define MAIN_ROOT_BOOT "/boot"
+
 /* The kernel's report of the login this start asked for and the volume it read. */
 #define MAIN_LOGIN_SYSCTL "kern.boot.login"
 #define MAIN_PARTITION_SYSCTL "kern.boot.config_partition"
@@ -59,9 +65,10 @@ struct main_options {
 
 static int main_options(int argument_count, char **arguments, struct main_options *options);
 static void usage(void);
-static int volume_is_fat(void);
+static int volume_is_of(const char *path, const char *type);
 static int volume_open(struct confirm_volume *volume);
 static int command_service(struct confirm_volume *volume);
+static void root_copy(struct confirm_volume *volume, struct confirm_login *login);
 static int command_keep(struct confirm_volume *volume);
 static int command_drop(struct confirm_volume *volume, int force);
 static int variable_read(unsigned char *value, size_t capacity, size_t *size);
@@ -105,7 +112,7 @@ main(
 	openlog("bootconfirm", LOG_PID, LOG_DAEMON);
 
 	/* A boot volume that is not FAT, or not there, holds nothing to confirm. */
-	fat = volume_is_fat();
+	fat = volume_is_of(MAIN_VOLUME, "fat");
 	if (!fat) {
 		if (options.keep || options.drop) {
 			fprintf(stderr, "bootconfirm: %s is not a FAT volume\n", MAIN_VOLUME);
@@ -180,27 +187,28 @@ usage(
 	fprintf(stderr, "usage: bootconfirm [-y | -n [-f]]\n");
 }
 
-/* Reports whether the boot volume is a FAT volume. */
+/* Reports whether the directory is on a volume of the file system type. */
 static int
-volume_is_fat(
-	void)
+volume_is_of(
+	const char *path,
+	const char *type)
 {
 	struct statvfs volume;
 	int asked;
 	int difference;
 
 	/* Asks which kind of volume holds the directory. */
-	asked = statvfs(MAIN_VOLUME, &volume);
+	asked = statvfs(path, &volume);
 	if (asked != 0)
 		return 0;
 
-	/* The kernel names its FAT driver "fat". */
+	/* The kernel names a volume by its file system driver, "fat" or "ufs". */
 	volume.f_basetype[sizeof(volume.f_basetype) - 1U] = '\0';
-	difference = strcmp(volume.f_basetype, "fat");
+	difference = strcmp(volume.f_basetype, type);
 	if (difference != 0)
 		return 0;
 
-	/* The directory is on a FAT volume. */
+	/* The directory is on a volume of that type. */
 	return 1;
 }
 
@@ -293,8 +301,43 @@ command_service(
 		break;
 	}
 
+	/* A save that is still waiting is not copied; anything else may be. */
+	if (end != CONFIRM_WAITS)
+		root_copy(volume, &login);
+
 	/* Succeeded: nothing is left that this run should do. */
 	return 0;
+}
+
+/*
+ * Keeps the copy on the root partition.  Only a /boot that is on the UFS root
+ * is written, not an overlay or a FAT one, and a failure is only logged.
+ */
+static void
+root_copy(
+	struct confirm_volume *volume,
+	struct confirm_login *login)
+{
+	int directory;
+	int ufs;
+	int error;
+
+	/* Looks at which file system holds /boot. */
+	ufs = volume_is_of(MAIN_ROOT_BOOT, "ufs");
+	if (!ufs)
+		return;
+
+	/* The copy is reached through the directory. */
+	directory = open(MAIN_ROOT_BOOT, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (directory < 0) {
+		error = errno;
+		syslog(LOG_WARNING, "%s: %s", MAIN_ROOT_BOOT, strerror(error));
+		return;
+	}
+
+	/* Copies the usual file when the copy differs; what fails is logged there. */
+	(void)copy_run(volume, directory, wait_for_login, login);
+	(void)close(directory);
 }
 
 /* Keeps the saved settings without waiting for the login. */

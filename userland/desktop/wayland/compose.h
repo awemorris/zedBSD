@@ -217,11 +217,17 @@ struct kwl_backdrop_target {
 };
 
 /*
- * The backdrop of the glass (backdrop.c, ws035-p057): the scene under a
- * window drawn small and blurred.  state says whether it was tried, is
- * ready or cannot be made on this device; the two images take turns in the
- * blur; pass draws them (compose->pass_load takes the output's pass up again).  It is
+ * The backdrop of the glass (backdrop.c): the scene under a window drawn
+ * small and blurred.  state says whether it was tried, is ready or cannot
+ * be made on this device; the two images take turns in the blur; pass
+ * draws them (compose->pass_load takes the output's pass up again).  It is
  * made the first time a frame needs it and lives as long as the output.
+ *
+ * The first image keeps the last scene drawn and blurred: key tells what
+ * it was made from, while key_valid; it is cleared when a drawing that may
+ * have made it did not reach the image.  mark, batch_used and counts hold,
+ * while a scene is being recorded, where it began in the list, to take it
+ * back when the image already holds it.
  */
 struct kwl_backdrop {
 	unsigned state;
@@ -229,6 +235,11 @@ struct kwl_backdrop {
 	uint32_t height;
 	VkRenderPass pass;
 	struct kwl_backdrop_target targets[2];
+	uint64_t key;
+	unsigned key_valid;
+	struct kwl_list_mark mark;
+	uint32_t batch_used;
+	struct kwl_draw_counts counts;
 };
 
 /*
@@ -648,6 +659,7 @@ struct kwl_frame_slot {
 	uint64_t number;
 	uint64_t start_cycles;
 	uint64_t start_ms;
+	uint64_t start_us;		/* the drawing's start in microseconds, for KWL PERF pace */
 	unsigned bake;
 	uint64_t layers_generation;
 	unsigned scene_written;
@@ -700,6 +712,9 @@ struct kwl_frame_told {
 	struct kwl_object *callbacks;
 	unsigned output;
 	unsigned heads;
+	/* The window's answer this frame shows, and the frame's time (0 until it completes), for KWL PERF pace. */
+	struct kwl_frame_pace_sample sample;
+	uint64_t cost_us;
 };
 
 /*
@@ -1120,6 +1135,8 @@ struct kwl_compose {
 	struct kwl_frame_told *told_tail;
 	unsigned showing;
 	unsigned head_missed;
+	/* What the measurement of the windows' answers keeps between the frames (frame-pace.h).  The main thread's alone. */
+	struct kwl_frame_pace pace;
 	enum kwl_render_kind want_kind;
 	uint64_t want_number;
 	unsigned want_head_count;
@@ -1448,7 +1465,7 @@ VkResult kwl_compose_load_pass(struct kwl_compose *compose);
 /* The backdrop of the glass (backdrop.c). */
 int kwl_backdrop_begin(struct kwl_server *server, struct kwl_list *command);
 uint32_t kwl_backdrop_reach(void);
-void kwl_backdrop_end(struct kwl_server *server, struct kwl_list *command);
+void kwl_backdrop_end(struct kwl_server *server, struct kwl_list *command, uint64_t scene);
 void kwl_backdrop_reset(struct kwl_server *server);
 void kwl_backdrop_destroy(struct kwl_compose *compose);
 

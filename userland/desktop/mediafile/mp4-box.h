@@ -185,12 +185,12 @@ int mf_mp4_media_header(const struct mf_box *mdia, uint32_t *timescale, struct m
  * (stsd) into a track whose kind is already known: the codec's name (the
  * entry's type, mf_set_codec_name) and codec (MEDIA_CODEC_*; an esds can
  * refine it), then for a video track the picture's size, the pixel aspect
- * (pasp), the colour (colr nclx or nclc) and the codec's configuration
- * (avcC, hvcC, av1C, vpcC kept whole, or an esds's decoder-specific
- * information), and for a sound track the channels and rate (sound sample
- * entry versions 0, 1 and 2) and the configuration (an esds's
- * decoder-specific information, or dOps kept whole).  The configuration
- * is copied into the track (mf_keep_private): the caller frees
+ * (pasp), the colour (colr nclx or nclc, else a vpcC's) and the codec's
+ * configuration (avcC, hvcC, av1C, vpcC kept whole, or an esds's
+ * decoder-specific information), and for a sound track the channels and rate
+ * (sound sample entry versions 0, 1 and 2) and the configuration (an esds's
+ * decoder-specific information, or a dOps as an OpusHead).  The
+ * configuration is copied into the track (mf_keep_private): the caller frees
  * info->private_data.
  *
  * An encrypted entry ("encv", "enca") is read like any other: its codec
@@ -198,12 +198,15 @@ int mf_mp4_media_header(const struct mf_box *mdia, uint32_t *timescale, struct m
  *
  * Returns 0 (also when there is no description or the entry is too short:
  * the track then has only what was found), ENOMEM, or EINVAL for a
- * configuration larger than MF_PRIVATE_MAX.
+ * configuration larger than MF_PRIVATE_MAX or a dOps that no OpusHead can
+ * be made of.
  *
  * Spec: ISO/IEC 14496-12:2015, 8.5.2 (stsd), 12.1.3 (VisualSampleEntry),
  * 12.2.3 (AudioSampleEntry), 12.1.4 (pasp), 12.1.5 (colr); ISO/IEC
  * 14496-15 (avcC, hvcC); ISO/IEC 14496-14 and 14496-1 7.2.6 (esds and its
- * descriptors).
+ * descriptors); Encapsulation of Opus in ISO Base Media File Format, 4.3.2
+ * (dOps) and RFC 7845, 5.1 (OpusHead); VP Codec ISO Media File Format
+ * Binding (vpcC).
  * Untrusted input: reads only within the box; a descriptor whose length
  * runs past it ends the reading.
  */

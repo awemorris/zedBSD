@@ -52,7 +52,7 @@ struct fm_work_pool;
 #define FM_HITS			1024
 
 /* How many places the sidebar lists. */
-#define FM_PLACES		40
+#define FM_PLACES		72
 
 /* How long a folder may take to be listed before the window says it is loading, and that it still waits, in milliseconds. */
 #define FM_LOADING_MS		300U
@@ -502,7 +502,8 @@ enum fm_place_section {
 	FM_SECTION_FAVORITES,
 	FM_SECTION_LOCATIONS,
 	FM_SECTION_DEVICES,
-	FM_SECTION_CLOUD
+	FM_SECTION_CLOUD,
+	FM_SECTION_SERVERS
 };
 
 /* The most removable devices shown, and how long and how often a new one blinks. */
@@ -555,11 +556,40 @@ struct fm_cloud_place {
 	int quiet;
 };
 
+/* How many servers the sidebar shows, as many as may be registered. */
+#define FM_SERVER_PLACES	32
+
+/* What the user asks of a server's row. */
+enum fm_server_act {
+	FM_SERVER_OPEN,			/* its folder, after connecting when it is not mounted */
+	FM_SERVER_CONNECT,
+	FM_SERVER_DISCONNECT,
+	FM_SERVER_SETTINGS		/* the window of Remote Files */
+};
+
+/*
+ * One server of Remote Files as its daemon tells it: its registration, its
+ * name, where it is or is to be mounted, how its connection is, and what its
+ * row shows (enum fm_cloud_state, and whether it is quiet).
+ */
+struct fm_server_place {
+	char account[33];
+	char name[256];
+	char path[FM_PATH_MAX];
+	char phase[12];
+	int mounted;
+	int writable;
+	unsigned mark;
+	int quiet;
+};
+
 /*
  * One place in the sidebar: its section, icon, label and where it leads;
- * missing marks a favorite whose folder is not there, fixed one of the
- * two places that head the Favorites (Today and Home), and cloud a mounted
- * cloud storage folder, with its account's mark and whether it is quiet.
+ * missing marks a favorite whose folder is not there (or a server not
+ * mounted), fixed one of the two places that head the Favorites (Today and
+ * Home), cloud a mounted cloud storage folder and server a server of Remote
+ * Files (index + 1 in places.servers), each with its mark and whether it is
+ * quiet.
  */
 struct fm_place {
 	unsigned section;
@@ -572,6 +602,7 @@ struct fm_place {
 	int cloud;
 	unsigned mark;
 	int quiet;
+	int server;
 };
 
 /*
@@ -596,6 +627,10 @@ struct fm_places {
 	/* The cloud storage mounts, which fm_places_init keeps and shows in the Cloud section. */
 	struct fm_cloud_place clouds[FM_CLOUD_PLACES];
 	int cloud_count;
+
+	/* The servers of Remote Files, which fm_places_init keeps and shows in the Servers section. */
+	struct fm_server_place servers[FM_SERVER_PLACES];
+	int server_count;
 };
 
 /*
@@ -1065,6 +1100,9 @@ enum fm_action {
 	FM_ACTION_CLOUD_DOWNLOAD,
 	FM_ACTION_CLOUD_FREE,
 	FM_ACTION_CLOUD_DETAILS,
+	FM_ACTION_SERVER_CONNECT,
+	FM_ACTION_SERVER_DISCONNECT,
+	FM_ACTION_SERVER_SETTINGS,
 	FM_ACTION_SET_WALLPAPER,
 	FM_ACTION_EXTRACT,
 	FM_ACTION_COLUMN_FIRST = 100,
@@ -1266,6 +1304,7 @@ enum fm_help {
 };
 
 struct fm_cloud;
+struct fm_servers;
 
 /*
  * The file manager of one window: its settings, its tabs, what the last
@@ -1726,6 +1765,10 @@ struct fm_app {
 	void *cloud_wake_context;
 	int (*cloud_inside)(const struct fm_app *app, const char *path);
 	int (*cloud_trash)(struct fm_app *app, char *const *paths, size_t count);
+	/* The part that watches the servers of Remote Files (servers.c); NULL without it. */
+	struct fm_servers *servers;
+	/* What is asked of a server's row (enum fm_server_act), by its index in places.servers; NULL without that part. */
+	void (*server_act)(struct fm_app *app, int index, unsigned act);
 };
 
 /*
@@ -2170,6 +2213,7 @@ void fm_help_draw(struct fm_app *app, struct kl_canvas *canvas);
 /* The sidebar's places (places.c). */
 void fm_places_init(struct fm_places *places, const char *home);
 void fm_places_set_cloud(struct fm_places *places, const struct fm_cloud_place *clouds, size_t count);
+void fm_places_set_servers(struct fm_places *places, const struct fm_server_place *servers, size_t count);
 int fm_places_add_favorite(struct fm_places *places, const char *path);
 int fm_places_remove_favorite(struct fm_places *places, int removed);
 const char *fm_places_usual(const char *path, const char *home);
@@ -2196,6 +2240,11 @@ int fm_cloud_due(const struct fm_app *app, uint64_t now);
 void fm_cloud_draw_icon(struct kl_canvas *canvas, float x, float y, float size, kl_color color);
 void fm_cloud_draw_badge(struct kl_canvas *canvas, float x, float y, float size, unsigned mark);
 void fm_cloud_draw_entry_badge(const struct fm_app *app, struct kl_canvas *canvas, const struct fm_entry *entry, float x, float y, float size);
+
+/* The servers of Remote Files in the sidebar (servers.c), driven by cloud.c's begin, tick and end. */
+void fm_servers_begin(struct fm_app *app);
+void fm_servers_tick(struct fm_app *app);
+void fm_servers_end(struct fm_app *app);
 
 /* The removable devices (devices.c). */
 void fm_devices_set(struct fm_app *app, const struct fm_device *list, int count, int blink_all);

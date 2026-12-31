@@ -31,6 +31,8 @@ msg	Devices	Dispositivos
 # userland/desktop/locale/files.keys:18
 msg	Cloud	Nube
 # userland/desktop/locale/files.keys:19
+msg	Servers	Servidores
+# userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	Aún no está en este equipo
 # userland/desktop/locale/files.keys:20
 msg	Syncing	Sincronizando
@@ -72,6 +74,16 @@ msg	Search	Buscar
 msg	Free Up Space on This Computer	Liberar espacio en este equipo
 # userland/desktop/files/ui-context.c:342
 msg	Sync Details...	Detalles de sincronización...
+# userland/desktop/files/ui-context.c:495
+msg	Connect	Conectar
+# userland/desktop/files/ui-context.c:497
+msg	Disconnect	Desconectar
+# userland/desktop/files/ui-context.c:500
+msg	Server Settings...	Ajustes del servidor...
+# userland/desktop/files/servers.c:767
+msg	Files on this server are open. Close them first.	Hay archivos abiertos en este servidor. Ciérralos primero.
+# userland/desktop/files/servers.c:873
+msg	It could not be done: {1}	No se pudo hacer: {1}
 # userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	No se puede abrir esta carpeta.
 # userland/desktop/files/ui-grid.c:126

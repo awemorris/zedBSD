@@ -8,7 +8,9 @@
 /*
  * The types and the constants of a translated module: the SPIR-V type of a
  * WGSL type, the constants of the values the check worked out, the zero
- * values and a scalar spread over a vector.
+ * values and a scalar spread over a vector.  A type in the memory of a buffer
+ * carries its layout (offsets and strides), so it is another type than that
+ * of a value.
  *
  * Each type and constant is declared once; the module builder finds it again
  * by its words, and the emitter keeps the ids by type and value number.
@@ -31,6 +33,9 @@
 
 static uint32_t type_scalar(struct wgsl_emitter *emitter, uint32_t kind);
 static uint32_t type_structure(struct wgsl_emitter *emitter, uint32_t type);
+static uint32_t type_array(struct wgsl_emitter *emitter, uint32_t type, enum wgsl_form form);
+static uint32_t type_laid_structure(struct wgsl_emitter *emitter, uint32_t type, enum wgsl_form form);
+static void type_member_layout(struct wgsl_emitter *emitter, uint32_t block, uint32_t index, uint32_t type, uint32_t offset);
 static uint64_t type_width(struct wgsl_emitter *emitter, uint32_t type);
 static int type_all_zero(struct wgsl_emitter *emitter, uint32_t number, uint32_t offset, uint64_t width);
 static uint32_t type_part(struct wgsl_emitter *emitter, uint32_t number, uint32_t type, uint32_t offset);
@@ -39,7 +44,8 @@ static uint32_t type_composite_part(struct wgsl_emitter *emitter, uint32_t numbe
 static uint32_t type_scalar_part(struct wgsl_emitter *emitter, uint32_t number, uint32_t kind, uint32_t offset);
 
 /*
- * Gives the id of a WGSL type in a form; only values have types so far.
+ * Gives the id of a WGSL type in a form: a value's, or one laid out in a
+ * uniform or a storage buffer.
  */
 uint32_t
 wgsl_emit_type(
@@ -49,15 +55,13 @@ wgsl_emit_type(
 {
 	const struct wgsl_type *found;
 	uint32_t operands[3];
-	uint32_t element;
 	uint32_t column;
-	uint32_t length;
 	uint32_t id;
 	uint32_t count;
 	uint32_t rows;
 
-	/* The layouts in memory are not written yet. */
-	if (form != WGSL_FORM_VALUE)
+	/* The layouts of workgroup memory are not written yet. */
+	if (form == WGSL_FORM_WORKGROUP)
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 
 	/* The type was declared already. */
@@ -82,6 +86,10 @@ wgsl_emit_type(
 	case WGSL_TYPE_MATRIX:
 		count = found->count;
 		rows = found->detail;
+
+		/* A uniform block's columns of two rows are not far enough apart, so they are opened up, which is not written yet. */
+		if (form == WGSL_FORM_UNIFORM && rows == 2U)
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 		column = wgsl_emit_vector_type(emitter, found->element, rows);
 		operands[0] = 0U;
 		operands[1] = column;
@@ -89,16 +97,13 @@ wgsl_emit_type(
 		id = glsl_module_declare(&emitter->module, SPV_OP_TYPE_MATRIX, operands, 3U, 0);
 		break;
 	case WGSL_TYPE_ARRAY:
-		element = wgsl_emit_type(emitter, found->element, form);
-		length = wgsl_emit_array_length(emitter, type);
-		length = wgsl_emit_uint(emitter, length);
-		operands[0] = 0U;
-		operands[1] = element;
-		operands[2] = length;
-		id = glsl_module_declare(&emitter->module, SPV_OP_TYPE_ARRAY, operands, 3U, 0);
+		id = type_array(emitter, type, form);
 		break;
 	case WGSL_TYPE_STRUCT:
-		id = type_structure(emitter, type);
+		if (form == WGSL_FORM_VALUE)
+			id = type_structure(emitter, type);
+		else
+			id = type_laid_structure(emitter, type, form);
 		break;
 	default:
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
@@ -153,6 +158,61 @@ wgsl_emit_array_length(
 
 	/* Succeeded: the count. */
 	return found->count;
+}
+
+/*
+ * Gives the id of the pointer to a type in a storage class.
+ */
+uint32_t
+wgsl_emit_pointer_type(
+	struct wgsl_emitter *emitter,
+	uint32_t storage,
+	uint32_t type_id)
+{
+	uint32_t operands[3];
+	uint32_t id;
+
+	/* The same pointer type is declared once. */
+	operands[0] = 0U;
+	operands[1] = storage;
+	operands[2] = type_id;
+	id = glsl_module_declare(&emitter->module, SPV_OP_TYPE_POINTER, operands, 3U, 0);
+
+	/* Succeeded: the pointer type. */
+	return id;
+}
+
+/*
+ * Gives a new structure for the block of a buffer that holds a type: the
+ * members of a structure type, or the one member of any other type, laid out
+ * as the form says.  Each call makes a structure of its own, for the block's
+ * decorations are the variable's.
+ */
+uint32_t
+wgsl_emit_block_type(
+	struct wgsl_emitter *emitter,
+	uint32_t type,
+	enum wgsl_form form)
+{
+	const struct wgsl_type *found;
+	uint32_t operands[2];
+	uint32_t id;
+
+	/* A structure's members are the block's members. */
+	found = wgsl_type_at(&emitter->checked->types, type);
+	if (found->kind == WGSL_TYPE_STRUCT) {
+		id = type_laid_structure(emitter, type, form);
+		return id;
+	}
+
+	/* Anything else is the one member of a wrapper, at offset 0. */
+	operands[0] = 0U;
+	operands[1] = wgsl_emit_type(emitter, type, form);
+	id = glsl_module_declare(&emitter->module, SPV_OP_TYPE_STRUCT, operands, 2U, 1);
+	type_member_layout(emitter, id, 0U, type, 0U);
+
+	/* Succeeded: the wrapper. */
+	return id;
 }
 
 /*
@@ -391,6 +451,117 @@ type_structure(
 
 	/* Succeeded: the structure. */
 	return id;
+}
+
+/*
+ * Declares the type of an array.  In a buffer it carries its stride, and there
+ * each form's array is its own type, for the stride is on the type.
+ */
+static uint32_t
+type_array(
+	struct wgsl_emitter *emitter,
+	uint32_t type,
+	enum wgsl_form form)
+{
+	const struct wgsl_type *found;
+	uint32_t operands[3];
+	uint32_t element;
+	uint32_t length;
+	uint32_t id;
+	uint32_t stride;
+	int unique;
+	int runtime;
+
+	/* The element in the same form. */
+	found = wgsl_type_at(&emitter->checked->types, type);
+	element = wgsl_emit_type(emitter, found->element, form);
+	unique = 0;
+	if (form != WGSL_FORM_VALUE)
+		unique = 1;
+	runtime = 0;
+	if (form == WGSL_FORM_STORAGE && found->detail == WGSL_COUNT_RUNTIME)
+		runtime = 1;
+
+	/* A run-time array has no count; a buffer alone holds one. */
+	if (runtime != 0) {
+		operands[0] = 0U;
+		operands[1] = element;
+		id = glsl_module_declare(&emitter->module, SPV_OP_TYPE_RUNTIME_ARRAY, operands, 2U, unique);
+	} else {
+		length = wgsl_emit_array_length(emitter, type);
+		length = wgsl_emit_uint(emitter, length);
+		operands[0] = 0U;
+		operands[1] = element;
+		operands[2] = length;
+		id = glsl_module_declare(&emitter->module, SPV_OP_TYPE_ARRAY, operands, 3U, unique);
+	}
+
+	/* The stride of a buffer's array is the layout's. */
+	if (form != WGSL_FORM_VALUE) {
+		stride = found->stride;
+		glsl_module_decorate(&emitter->module, id, SPV_DECORATION_ARRAY_STRIDE, &stride, 1U);
+	}
+
+	/* Succeeded: the array. */
+	return id;
+}
+
+/* Declares a structure of a buffer, its members at the offsets of the layout. */
+static uint32_t
+type_laid_structure(
+	struct wgsl_emitter *emitter,
+	uint32_t type,
+	enum wgsl_form form)
+{
+	const struct wgsl_type *found;
+	const struct wgsl_member *member;
+	uint32_t *operands;
+	uint32_t count;
+	uint32_t index;
+	uint32_t id;
+
+	/* Each member's type in the same form. */
+	found = wgsl_type_at(&emitter->checked->types, type);
+	count = found->member_count;
+	operands = glsl_alloc(&emitter->arena, ((size_t)count + 1U) * sizeof(*operands));
+	for (index = 0U; index < count; index++) {
+		member = wgsl_member_at(&emitter->checked->types, type, index);
+		operands[index + 1U] = wgsl_emit_type(emitter, member->type, form);
+	}
+	id = glsl_module_declare(&emitter->module, SPV_OP_TYPE_STRUCT, operands, count + 1U, 1);
+
+	/* Where each member is. */
+	for (index = 0U; index < count; index++) {
+		member = wgsl_member_at(&emitter->checked->types, type, index);
+		type_member_layout(emitter, id, index, member->type, member->offset);
+	}
+
+	/* Succeeded: the structure. */
+	return id;
+}
+
+/* Says where a member of a block is, and how a matrix in it is laid out. */
+static void
+type_member_layout(
+	struct wgsl_emitter *emitter,
+	uint32_t block,
+	uint32_t index,
+	uint32_t type,
+	uint32_t offset)
+{
+	const struct wgsl_type *found;
+
+	/* The offset. */
+	glsl_module_member_decorate(&emitter->module, block, index, SPV_DECORATION_OFFSET, offset);
+
+	/* A matrix, or an array of them, says that its columns are one stride apart. */
+	found = wgsl_type_at(&emitter->checked->types, type);
+	while (found->kind == WGSL_TYPE_ARRAY)
+		found = wgsl_type_at(&emitter->checked->types, found->element);
+	if (found->kind != WGSL_TYPE_MATRIX)
+		return;
+	glsl_module_member_decorate(&emitter->module, block, index, SPV_DECORATION_COL_MAJOR, 0xffffffffU);
+	glsl_module_member_decorate(&emitter->module, block, index, SPV_DECORATION_MATRIX_STRIDE, found->stride);
 }
 
 /* How many scalars a value of a type holds. */

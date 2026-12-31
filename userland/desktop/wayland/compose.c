@@ -136,6 +136,7 @@ static VkResult compose_replay_commands(struct kwl_compose *compose, unsigned sl
 static void compose_rec_timed(struct kwl_server *server, const struct kwl_render_outcome *outcome);
 static void compose_tell(struct kwl_server *server, struct kwl_object **windows, unsigned count, const struct kwl_render_job *job);
 static void compose_shown(struct kwl_server *server, const struct kwl_render_message *message);
+static void compose_windows_told(struct kwl_server *server, uint64_t number, uint64_t now_us);
 static void compose_told_free(struct kwl_compose *compose, struct kwl_frame_told *told);
 static void compose_told_flush(struct kwl_server *server);
 static int compose_heads_showing(const struct kwl_compose *compose);
@@ -898,6 +899,7 @@ kwl_compose_draw(
 	unsigned rect_count;
 	struct kwl_frame_region scene;
 	uint64_t now;
+	uint64_t start_us;
 	uint32_t image;
 	unsigned count;
 	unsigned all;
@@ -959,6 +961,7 @@ kwl_compose_draw(
 	/* The windows to draw, bottom to top. */
 	compose->frame_start_cycles = kwl_cycles();
 	compose->frame_start_ms = kwl_milliseconds();
+	start_us = kwl_microseconds();
 	all = compose_windows(server, windows, KWL_FRAME_WINDOWS);
 
 	/* The anchor's windows first, then the heads' (heads.c draws them on theirs). */
@@ -1040,6 +1043,7 @@ kwl_compose_draw(
 		compose->drawing_open = 0U;
 		compose->turn.frame = 0U;
 		compose->scene.valid = 0U;
+		compose->backdrop.key_valid = 0U;
 		if (compose->recorded != 0U)
 			kwl_record_frame_done(server, compose->recorded, 1);
 		compose->recorded = 0U;
@@ -1070,6 +1074,7 @@ kwl_compose_draw(
 	slot->number = server->frame + 1U;
 	slot->start_cycles = compose->frame_start_cycles;
 	slot->start_ms = compose->frame_start_ms;
+	slot->start_us = start_us;
 	slot->flying = 1U;
 
 	/* The overlay state waiting for a frame goes with this one, its buffer's hold too. */
@@ -1170,6 +1175,29 @@ kwl_compose_draw(
 
 	/* Succeeded: one frame is in flight. */
 	return 0;
+}
+
+/*
+ * Takes a surface's commit as its answer to the last telling, when one is
+ * awaited (KWL PERF pace).  It changes nothing the compositor does.
+ */
+void
+kwl_compose_answered(
+	struct kwl_server *server,
+	struct kwl_object *surface)
+{
+	struct kwl_frame_pace_sample answer;
+
+	/* Only a surface told and not yet answered, on a screen with frames. */
+	if (server->compose == NULL || surface->pace_told_us == 0U)
+		return;
+
+	/* When it was told, when its commit arrived and when its image is taken. */
+	answer.told_us = surface->pace_told_us;
+	answer.committed_us = surface->commit_us;
+	answer.ready_us = kwl_microseconds();
+	surface->pace_told_us = 0U;
+	kwl_frame_pace_answered(&server->compose->pace, &answer, server->refresh);
 }
 
 /*
@@ -6220,6 +6248,7 @@ kwl_compose_submit_quiet(
 	/* A list that could not grow is not given (nor written any more). */
 	if (compose->list.failed) {
 		compose->drawing_open = 0U;
+		compose->backdrop.key_valid = 0U;
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
@@ -6413,6 +6442,7 @@ compose_tell(
 {
 	struct kwl_compose *compose;
 	struct kwl_frame_told *told;
+	struct kwl_frame_pace_sample dropped;
 	struct kwl_object *callbacks;
 	struct kwl_object *surface;
 	struct kwl_object **tail;
@@ -6439,6 +6469,22 @@ compose_tell(
 		if (windows[index]->committed_callbacks != NULL && !windows[index]->awaited) {
 			windows[index]->awaited = 1;
 			server->awaiting++;
+		}
+
+		/*
+		 * The frame that sends the window's newest callbacks tells it (KWL
+		 * PERF pace).  A telling still to be made is replaced.  One not yet
+		 * answered is forgotten, unless the commit that answers it still
+		 * waits for its image (ready).  The forgotten ones are counted.
+		 */
+		if (windows[index]->committed_callbacks != NULL) {
+			if (windows[index]->pace_number != 0U)
+				server->perf.pace.lost++;
+			windows[index]->pace_number = job->number;
+			if (windows[index]->pace_told_us != 0U && !windows[index]->ready) {
+				server->perf.pace.lost++;
+				windows[index]->pace_told_us = 0U;
+			}
 		}
 
 		/* Its frame callbacks wait for the frame, in request order. */
@@ -6482,9 +6528,14 @@ compose_tell(
 	/* The frame's record; without memory its callbacks go now (the client is not held up). */
 	told = calloc(1, sizeof(*told));
 	if (told == NULL) {
+		/* The answer this frame shows is not measured. */
+		kwl_frame_pace_take(&compose->pace, &dropped);
 		kwl_callbacks_done(&callbacks);
 		return;
 	}
+
+	/* The window's answer the frame shows (KWL PERF pace). */
+	kwl_frame_pace_take(&compose->pace, &told->sample);
 
 	/* What its presents' shown messages apply: the output's, and each head's it presents. */
 	told->number = job->number;
@@ -6840,6 +6891,7 @@ compose_completed(
 	const struct kwl_render_outcome *outcome;
 	struct kwl_compose *compose;
 	struct kwl_frame_slot *slot;
+	struct kwl_frame_told *told;
 	uint64_t elapsed;
 	unsigned quiet;
 	int lost;
@@ -6862,6 +6914,7 @@ compose_completed(
 	/* A drawing that could not be recorded, submitted or waited for ends the compositor. */
 	if (outcome->result != VK_SUCCESS) {
 		compose->scene.valid = 0U;
+		compose->backdrop.key_valid = 0U;
 		if (slot->recorded != 0U)
 			kwl_record_frame_done(server, slot->recorded, 1);
 		slot->recorded = 0U;
@@ -6930,6 +6983,14 @@ compose_completed(
 	server->perf.compose_frames++;
 	server->perf.compose_cycles += elapsed;
 
+	/* The frame's time on its record, for KWL PERF pace (none left: shown was heard first, not measured). */
+	for (told = compose->told; told != NULL; told = told->next) {
+		if (told->number == message->job.number) {
+			told->cost_us = kwl_microseconds() - slot->start_us;
+			break;
+		}
+	}
+
 	/* The next frame waits a moment for the windows this one tells, once shown (half its drawing's time, 4 to 50 ms). */
 	server->frame_wait_ms = (kwl_milliseconds() - slot->start_ms) / 2U;
 	if (server->frame_wait_ms < 4U)
@@ -6956,6 +7017,7 @@ compose_shown(
 	struct kwl_frame_told **link;
 	struct kwl_frame_told *told;
 	struct kwl_frame_told *previous;
+	uint64_t now_us;
 	unsigned head;
 
 	/* The frame's record, by the job's number. */
@@ -7000,6 +7062,13 @@ compose_shown(
 		told->output = 0U;
 		if (compose->showing > 0U)
 			compose->showing--;
+
+		/* When the windows are told, and what the answer the frame shows took (KWL PERF pace). */
+		now_us = kwl_microseconds();
+		compose_windows_told(server, told->number, now_us);
+		if (compose->shown_started)
+			kwl_frame_pace_shown(&compose->pace, &told->sample, told->cost_us, now_us, server->refresh, &server->perf.pace);
+
 		kwl_callbacks_done(&told->callbacks);
 		server->frame_done_ms = kwl_milliseconds();
 		logged = kwl_log_frames(server);
@@ -7028,6 +7097,35 @@ compose_shown(
 	if (compose->told_tail == told)
 		compose->told_tail = previous;
 	compose_told_free(compose, told);
+}
+
+/* Notes that the surfaces whose newest callbacks went with a frame are told now, for KWL PERF pace. */
+static void
+compose_windows_told(
+	struct kwl_server *server,
+	uint64_t number,
+	uint64_t now_us)
+{
+	struct kwl_client *client;
+	struct kwl_object *surface;
+
+	/* Every client's live surfaces that wait for this frame. */
+	for (client = server->clients; client != NULL; client = client->next) {
+		for (surface = client->objects; surface != NULL; surface = surface->next) {
+			if (surface->kind != KWL_SURFACE || surface->dead || surface->pace_number != number)
+				continue;
+			surface->pace_number = 0U;
+
+			/* An answer still awaited keeps its own telling: this one is forgotten. */
+			if (surface->pace_told_us != 0U) {
+				server->perf.pace.lost++;
+				continue;
+			}
+
+			/* Told now. */
+			surface->pace_told_us = now_us;
+		}
+	}
 }
 
 /* Tells whether a head's present of a frame given is not shown yet (its shown frees an image of that head). */

@@ -499,6 +499,37 @@ regardless of client IPC load:
   network display) mirrors the desktop. The same holds for the cursor the
   bridge between two GPUs lays. An extended desktop keeps the plane.
 
+### 6.4 The scene under blurred glass
+
+Glass that reads the scene under itself (a window that asked for a blur, and
+the other callers of `draw_backdrop` in `shell.c`) samples one small image, an
+eighth of the output's size. Making it ends the output's pass, draws the scene
+under the glass again, blurs it, and takes the pass up again, so `backdrop.c`
+keeps the image while the scene under the glass stays the same.
+
+- The compositor marks its display list (`draw-list.c`) before it ends the
+  output's pass, and records the scene as if to draw it.
+- A key is made of the operations recorded after the mark and their vertices,
+  of the surfaces drawn (each surface's commits, place, size, buffer and
+  sub-surfaces, mixed in by the caller) and of the generation and version of
+  each host image the scene samples (the wallpaper, its blurred copy, the
+  glyph atlases, the copies of `wl_shm` buffers).
+- When the key equals the kept one, the list is taken back to the mark: the
+  output's pass is not broken and the glass samples the kept image. A change
+  of the window that asked for the blur does not change the key.
+- The scene is drawn again when anything under the glass changes; after an
+  image of the backdrop is destroyed, a frame fails to record or submit, or
+  the output is made again (a lost GPU, a change of size or rotation); and
+  always for a scene that copies, blits, clears or places a barrier, which
+  the key cannot tell.
+- There is one image: two pieces of such glass in one frame replace each
+  other's, and both are drawn every frame.
+- `KWL PERF backdrop drawn=N kept=N` counts both cases in each report.
+
+A new input of a scene drawn under the glass that the recorded commands do
+not show (contents changed in place in a buffer or an image the commands
+name) must be mixed into the key.
+
 ---
 
 ## 7. Which GPU shows the desktop when there are several

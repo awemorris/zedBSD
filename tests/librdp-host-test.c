@@ -11,6 +11,9 @@
 
 #include "userland/desktop/librdp/rdp-internal.h"
 
+#include "librdp-codec-clear-data.h"
+#include "librdp-codec-rfx-data.h"
+
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +61,28 @@ struct loopback_peer {
 	uint32_t sync_count;
 	uint32_t last_sync_flags;
 	struct rdp_client *resize_on_connect;	/* Asked for a size from on_connected. */
+	struct gfx_record *gfx;	/* What the graphics callbacks saw. */
+};
+
+/*
+ * What the graphics callbacks of a client with on_gfx_frame received.
+ */
+struct gfx_record {
+	uint32_t resizes;
+	uint32_t frames;
+	uint32_t frame_id;
+	uint32_t width;
+	uint32_t height;
+	uint32_t *pixels;		/* the last frame's output, width by height */
+	int frame_error;		/* what on_gfx_frame returns */
+	uint32_t avc_calls;
+	uint16_t avc_surface[4];
+	uint32_t avc_width[4];
+	uint32_t avc_height[4];
+	size_t avc_len[4];
+	uint8_t avc_data[4][4];
+	uint32_t releases;
+	uint16_t released[8];
 };
 
 static int peer_send_bytes(void *user, const uint8_t *data, size_t len);
@@ -96,6 +121,43 @@ static void test_resize_before_display_control(void);
 static void test_license_refusals(void);
 static void test_reactivation(void);
 static void test_dynvc_commands(void);
+static const uint8_t *next_dynvc(const struct rdp_buf *tx, size_t *at, size_t *length);
+static void test_graphics_plain_client(void);
+struct scripted;
+struct gfx_session;
+static void scripted_connect(struct scripted *x, const struct rdp_callbacks *ccb);
+static void test_graphics_capabilities(void);
+static void test_graphics_frames(void);
+static void test_graphics_codecs(void);
+static void test_graphics_fragments(void);
+static void test_graphics_failures(void);
+static void test_graphics_h264(void);
+static void test_graphics_channel_reopen(void);
+static void gfx_on_resize(void *user, uint32_t w, uint32_t h);
+static int gfx_on_frame(void *user, uint32_t frame_id, const uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
+static int gfx_on_avc(void *user, uint16_t surface_id, const uint8_t *data, size_t len, uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
+static void gfx_on_avc_release(void *user, uint16_t surface_id);
+static void gfx_create(struct gfx_session *g);
+static void gfx_open(struct gfx_session *g, int with_avc);
+static void gfx_close(struct gfx_session *g);
+static void put_pdu(struct rdp_buf *out, uint16_t command, const struct rdp_buf *body);
+static void pdu_caps_confirm(struct rdp_buf *out);
+static void pdu_reset(struct rdp_buf *out, uint32_t width, uint32_t height);
+static void pdu_create(struct rdp_buf *out, uint16_t id, uint16_t width, uint16_t height);
+static void pdu_delete(struct rdp_buf *out, uint16_t id);
+static void pdu_map(struct rdp_buf *out, uint16_t id, uint32_t x, uint32_t y);
+static void pdu_start(struct rdp_buf *out, uint32_t frame_id);
+static void pdu_end(struct rdp_buf *out, uint32_t frame_id);
+static void pdu_fill(struct rdp_buf *out, uint16_t id, uint8_t blue, uint8_t green, uint8_t red, uint16_t width, uint16_t height);
+static void pdu_bitmap(struct rdp_buf *out, uint16_t id, uint16_t codec, uint16_t width, uint16_t height, const uint8_t *data, size_t len);
+static int gfx_feed_vc(struct gfx_session *g, const struct rdp_buf *dyn);
+static int gfx_feed_message(struct gfx_session *g, const struct rdp_buf *message);
+static int gfx_feed(struct gfx_session *g, const struct rdp_buf *pdus);
+static int gfx_feed_compressed(struct gfx_session *g, const struct rdp_buf *pdus);
+static void expect_ack(const struct gfx_session *g, uint32_t frame_id, uint32_t total);
+static void expect_failure(const struct gfx_session *g, enum rdp_failure_kind kind, uint32_t code);
+static void gfx_draw_scene(struct gfx_session *g, uint32_t frame_id, uint32_t total);
+static void pdu_h264(struct rdp_buf *out, uint16_t id, uint16_t width, uint16_t height, const char *picture);
 static void test_fastpath_output(void);
 static void test_nla_negotiation_and_mcs(void);
 
@@ -140,6 +202,14 @@ main(
 	test_license_refusals();
 	test_reactivation();
 	test_dynvc_commands();
+	test_graphics_plain_client();
+	test_graphics_capabilities();
+	test_graphics_frames();
+	test_graphics_codecs();
+	test_graphics_fragments();
+	test_graphics_failures();
+	test_graphics_h264();
+	test_graphics_channel_reopen();
 	test_fastpath_output();
 	test_nla_negotiation_and_mcs();
 	printf("librdp-host-test: all tests passed\n");
@@ -1020,6 +1090,21 @@ scripted_open(
 	struct scripted *x)
 {
 	struct rdp_callbacks ccb;
+
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_connected = peer_on_connected;
+	ccb.on_resize = peer_on_resize;
+	ccb.on_disconnect = peer_on_disconnect;
+	scripted_connect(x, &ccb);
+}
+
+/* The same, for a client with the given callbacks. */
+static void
+scripted_connect(
+	struct scripted *x,
+	const struct rdp_callbacks *ccb)
+{
 	struct rdp_callbacks scb;
 	struct rdp_client_config ccfg;
 
@@ -1027,18 +1112,13 @@ scripted_open(
 	x->sp.hold_auth = 1;
 	rdp_buf_init(&x->cp.tx);
 	rdp_buf_init(&x->sp.tx);
-	memset(&ccb, 0, sizeof(ccb));
-	ccb.send_bytes = peer_send_bytes;
-	ccb.on_connected = peer_on_connected;
-	ccb.on_resize = peer_on_resize;
-	ccb.on_disconnect = peer_on_disconnect;
 	memset(&scb, 0, sizeof(scb));
 	scb.send_bytes = peer_send_bytes;
 	scb.on_auth_request = peer_on_auth;
 	x->s = rdp_server_create(&scb, &x->sp, NULL);
 	assert(x->s != NULL);
 	x->sp.srv_handle = x->s;
-	x->c = rdp_client_create(&ccb, &x->cp);
+	x->c = rdp_client_create(ccb, &x->cp);
 	assert(x->c != NULL);
 	memset(&ccfg, 0, sizeof(ccfg));
 	ccfg.width = 1280U;
@@ -1283,6 +1363,965 @@ test_dynvc_commands(void)
 	(void)feed_dynvc(&x, close_disp, sizeof(close_disp), &length);
 	assert(length == 0U);
 	scripted_close(&x);
+}
+
+/*
+ * Takes the next DRDYNVC PDU the client sent from offset *at of its bytes, or
+ * returns NULL at their end.
+ */
+static const uint8_t *
+next_dynvc(
+	const struct rdp_buf *tx,
+	size_t *at,
+	size_t *length)
+{
+	const uint8_t *packet;
+	size_t total;
+	size_t head;
+
+	/* Stops at the end of the bytes. */
+	*length = 0U;
+	if (*at >= tx->len)
+		return NULL;
+
+	/* Takes the TPKT packet and its length. */
+	packet = tx->data + *at;
+	assert(tx->len - *at >= 22U);
+	total = ((size_t)packet[2] << 8) | (size_t)packet[3];
+	assert(total >= 22U && total <= tx->len - *at);
+
+	/* The SendDataRequest length takes one byte below 128 and two above. */
+	head = 22U;
+	if ((packet[13] & 0x80U) != 0U)
+		head = 23U;
+
+	/* Moves past the packet and hands back the DRDYNVC PDU inside it. */
+	*at += total;
+	*length = total - head;
+	return packet + head;
+}
+
+/*
+ * A client that does not take the graphics pipeline answers the graphics
+ * channel as before: the acceptance, then the capabilities of the old path.
+ */
+static void
+test_graphics_plain_client(void)
+{
+	static const uint8_t create_gfx[] = "\x10\x09" RDP_DYNVC_NAME_GFX;
+	struct rdp_buf response;
+	struct rdp_buf advertise;
+	struct rdp_buf data;
+	struct scripted x;
+	const uint8_t *answer;
+	size_t at;
+	size_t length;
+
+	scripted_open(&x);
+	feed_demand_active(x.c, 1280U, 720U);
+	feed_font_map(x.c);
+	(void)feed_dynvc(&x, create_gfx, sizeof(create_gfx), &length);
+
+	rdp_buf_init(&response);
+	rdp_buf_init(&advertise);
+	rdp_buf_init(&data);
+	assert(rdp_dynvc_encode_create_rsp(&response, 9U, 0U) == RDP_OK);
+	assert(rdp_gfx_encode_caps_advertise(&advertise) == RDP_OK);
+	assert(rdp_dynvc_encode_data(&data, 9U, advertise.data, advertise.len) == RDP_OK);
+
+	at = 0U;
+	answer = next_dynvc(&x.cp.tx, &at, &length);
+	assert(answer != NULL && length == response.len);
+	assert(memcmp(answer, response.data, response.len) == 0);
+	answer = next_dynvc(&x.cp.tx, &at, &length);
+	assert(answer != NULL && length == data.len);
+	assert(memcmp(answer, data.data, data.len) == 0);
+	assert(next_dynvc(&x.cp.tx, &at, &length) == NULL);
+	assert(rdp_client_has_graphics(x.c) == 0);
+
+	rdp_buf_free(&response);
+	rdp_buf_free(&advertise);
+	rdp_buf_free(&data);
+	scripted_close(&x);
+}
+
+/* A client that takes the graphics pipeline, with its records. */
+struct gfx_session {
+	struct scripted x;
+	struct gfx_record record;
+};
+
+/* Counts a resize the pipeline reported and keeps the size. */
+static void
+gfx_on_resize(
+	void *user,
+	uint32_t w,
+	uint32_t h)
+{
+	struct loopback_peer *p;
+
+	p = (struct loopback_peer *)user;
+	p->gfx->resizes++;
+	p->resize_w = w;
+	p->resize_h = h;
+}
+
+/* Keeps a copy of the output of a finished frame. */
+static int
+gfx_on_frame(
+	void *user,
+	uint32_t frame_id,
+	const uint32_t *pixels,
+	size_t stride,
+	uint32_t width,
+	uint32_t height)
+{
+	struct gfx_record *record;
+	uint32_t y;
+
+	record = ((struct loopback_peer *)user)->gfx;
+	record->frames++;
+	record->frame_id = frame_id;
+	record->width = width;
+	record->height = height;
+	record->pixels = (uint32_t *)realloc(record->pixels,
+					     (size_t)width * height * sizeof(uint32_t));
+	assert(record->pixels != NULL);
+	for (y = 0U; y < height; y++)
+		memcpy(record->pixels + (size_t)y * width, pixels + (size_t)y * stride,
+		       width * sizeof(uint32_t));
+	return record->frame_error;
+}
+
+/* Keeps what an H.264 picture's request carried. */
+static int
+gfx_on_avc(
+	void *user,
+	uint16_t surface_id,
+	const uint8_t *data,
+	size_t len,
+	uint32_t *pixels,
+	size_t stride,
+	uint32_t width,
+	uint32_t height)
+{
+	struct gfx_record *record;
+	uint32_t n;
+
+	UNUSED_PARAMETER(pixels);
+	assert(stride == width);
+	record = ((struct loopback_peer *)user)->gfx;
+	n = record->avc_calls;
+	assert(n < 4U);
+	record->avc_surface[n] = surface_id;
+	record->avc_width[n] = width;
+	record->avc_height[n] = height;
+	record->avc_len[n] = len;
+	assert(len >= 4U);
+	memcpy(record->avc_data[n], data, 4U);
+	record->avc_calls++;
+	return RDP_OK;
+}
+
+/* Keeps which surface's decoder was released. */
+static void
+gfx_on_avc_release(
+	void *user,
+	uint16_t surface_id)
+{
+	struct gfx_record *record;
+
+	record = ((struct loopback_peer *)user)->gfx;
+	assert(record->releases < 8U);
+	record->released[record->releases] = surface_id;
+	record->releases++;
+}
+
+/* Opens the graphics channel 9, and leaves the client's answers in x->cp.tx. */
+static void
+gfx_create(
+	struct gfx_session *g)
+{
+	static const uint8_t create_gfx[] = "\x10\x09" RDP_DYNVC_NAME_GFX;
+	size_t length;
+
+	(void)feed_dynvc(&g->x, create_gfx, sizeof(create_gfx), &length);
+}
+
+/* Connects a client that takes the graphics pipeline, with or without H.264. */
+static void
+gfx_open(
+	struct gfx_session *g,
+	int with_avc)
+{
+	struct rdp_callbacks ccb;
+
+	memset(g, 0, sizeof(*g));
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_connected = peer_on_connected;
+	ccb.on_resize = gfx_on_resize;
+	ccb.on_disconnect = peer_on_disconnect;
+	ccb.on_avc_frame = peer_on_avc_frame;
+	ccb.on_gfx_frame = gfx_on_frame;
+	ccb.on_gfx_avc_release = gfx_on_avc_release;
+	if (with_avc != 0)
+		ccb.on_gfx_avc = gfx_on_avc;
+	scripted_connect(&g->x, &ccb);
+	g->x.cp.gfx = &g->record;
+	feed_demand_active(g->x.c, 1280U, 720U);
+	feed_font_map(g->x.c);
+	gfx_create(g);
+}
+
+/* Releases a graphics session and its records. */
+static void
+gfx_close(
+	struct gfx_session *g)
+{
+	scripted_close(&g->x);
+	free(g->record.pixels);
+}
+
+/* Appends one graphics PDU: its header and its body. */
+static void
+put_pdu(
+	struct rdp_buf *out,
+	uint16_t command,
+	const struct rdp_buf *body)
+{
+	assert(rdp_buf_append_u16_le(out, command) == RDP_OK);
+	assert(rdp_buf_append_u16_le(out, 0U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(out, (uint32_t)(8U + body->len)) == RDP_OK);
+	if (body->len > 0U)
+		assert(rdp_buf_append(out, body->data, body->len) == RDP_OK);
+}
+
+/* A CAPS_CONFIRM of version 8.1. */
+static void
+pdu_caps_confirm(
+	struct rdp_buf *out)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u32_le(&body, 0x00080105U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, 4U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, 0U) == RDP_OK);
+	put_pdu(out, 0x0013U, &body);
+	rdp_buf_free(&body);
+}
+
+/* A RESET_GRAPHICS to the size, with no monitor definitions. */
+static void
+pdu_reset(
+	struct rdp_buf *out,
+	uint32_t width,
+	uint32_t height)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u32_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, height) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, 0U) == RDP_OK);
+	put_pdu(out, 0x000EU, &body);
+	rdp_buf_free(&body);
+}
+
+/* A CREATE_SURFACE of the size, XRGB. */
+static void
+pdu_create(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint16_t width,
+	uint16_t height)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, height) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, 0x20U) == RDP_OK);
+	put_pdu(out, 0x0009U, &body);
+	rdp_buf_free(&body);
+}
+
+/* A DELETE_SURFACE. */
+static void
+pdu_delete(
+	struct rdp_buf *out,
+	uint16_t id)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	put_pdu(out, 0x000AU, &body);
+	rdp_buf_free(&body);
+}
+
+/* A MAP_SURFACE_TO_OUTPUT at the origin. */
+static void
+pdu_map(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint32_t x,
+	uint32_t y)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, x) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, y) == RDP_OK);
+	put_pdu(out, 0x000FU, &body);
+	rdp_buf_free(&body);
+}
+
+/* A START_FRAME. */
+static void
+pdu_start(
+	struct rdp_buf *out,
+	uint32_t frame_id)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u32_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, frame_id) == RDP_OK);
+	put_pdu(out, 0x000BU, &body);
+	rdp_buf_free(&body);
+}
+
+/* An END_FRAME. */
+static void
+pdu_end(
+	struct rdp_buf *out,
+	uint32_t frame_id)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u32_le(&body, frame_id) == RDP_OK);
+	put_pdu(out, 0x000CU, &body);
+	rdp_buf_free(&body);
+}
+
+/* A SOLIDFILL of one rectangle from the origin with one color. */
+static void
+pdu_fill(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint8_t blue,
+	uint8_t green,
+	uint8_t red,
+	uint16_t width,
+	uint16_t height)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, blue) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, green) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, red) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 1U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, height) == RDP_OK);
+	put_pdu(out, 0x0004U, &body);
+	rdp_buf_free(&body);
+}
+
+/* A WIRE_TO_SURFACE_1 of a codec, to the rectangle from the origin. */
+static void
+pdu_bitmap(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint16_t codec,
+	uint16_t width,
+	uint16_t height,
+	const uint8_t *data,
+	size_t len)
+{
+	struct rdp_buf body;
+
+	rdp_buf_init(&body);
+	assert(rdp_buf_append_u16_le(&body, id) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, codec) == RDP_OK);
+	assert(rdp_buf_append_u8(&body, 0x20U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&body, height) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, (uint32_t)len) == RDP_OK);
+	assert(rdp_buf_append(&body, data, len) == RDP_OK);
+	put_pdu(out, 0x0001U, &body);
+	rdp_buf_free(&body);
+}
+
+/* One DRDYNVC PDU of the server over the dynamic channel. */
+static int
+gfx_feed_vc(
+	struct gfx_session *g,
+	const struct rdp_buf *dyn)
+{
+	struct rdp_buf vc;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	int error;
+
+	rdp_buf_init(&vc);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_buf_append_u32_le(&vc, (uint32_t)dyn->len) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&vc, RDP_CHANNEL_FLAG_FIRST | RDP_CHANNEL_FLAG_LAST) == RDP_OK);
+	assert(rdp_buf_append(&vc, dyn->data, dyn->len) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_USER_BASE, RDP_MCS_DRDYNVC_CHANNEL,
+					    vc.data, vc.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	error = rdp_client_feed(g->x.c, tpkt.data, tpkt.len);
+	rdp_buf_free(&vc);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+	return error;
+}
+
+/*
+ * Hands the client one message of the graphics channel, in DATA_FIRST and
+ * DATA pieces when it is long.  Returns what the client's feed said.
+ */
+static int
+gfx_feed_message(
+	struct gfx_session *g,
+	const struct rdp_buf *message)
+{
+	struct rdp_buf dyn;
+	size_t at;
+	size_t piece;
+	int error;
+
+	rdp_buf_clear(&g->x.cp.tx);
+	rdp_buf_init(&dyn);
+	at = 0U;
+	error = RDP_OK;
+	while (error == RDP_OK && at < message->len) {
+		piece = message->len - at;
+		if (piece > 1590U)
+			piece = 1590U;
+		rdp_buf_clear(&dyn);
+		if (at == 0U && piece < message->len)
+			assert(rdp_dynvc_encode_data_first(&dyn, 9U, (uint32_t)message->len,
+							   message->data, piece) == RDP_OK);
+		else
+			assert(rdp_dynvc_encode_data(&dyn, 9U, message->data + at, piece) == RDP_OK);
+		error = gfx_feed_vc(g, &dyn);
+		at += piece;
+	}
+	rdp_buf_free(&dyn);
+	return error;
+}
+
+/* Hands the client the PDUs as one message whose ZGFX segment is not compressed. */
+static int
+gfx_feed(
+	struct gfx_session *g,
+	const struct rdp_buf *pdus)
+{
+	struct rdp_buf message;
+	int error;
+
+	rdp_buf_init(&message);
+	assert(rdp_buf_append_u8(&message, 0xE0U) == RDP_OK);
+	assert(rdp_buf_append_u8(&message, 0x04U) == RDP_OK);
+	assert(rdp_buf_append(&message, pdus->data, pdus->len) == RDP_OK);
+	error = gfx_feed_message(g, &message);
+	rdp_buf_free(&message);
+	return error;
+}
+
+/*
+ * The same as a compressed segment: every byte a literal of the 9-bit form
+ * (a 0 bit, then the byte), with the count of unused bits at the end.
+ */
+static int
+gfx_feed_compressed(
+	struct gfx_session *g,
+	const struct rdp_buf *pdus)
+{
+	struct rdp_buf message;
+	uint32_t held;
+	unsigned int count;
+	size_t i;
+	int error;
+
+	rdp_buf_init(&message);
+	assert(rdp_buf_append_u8(&message, 0xE0U) == RDP_OK);
+	assert(rdp_buf_append_u8(&message, 0x24U) == RDP_OK);
+	held = 0U;
+	count = 0U;
+	for (i = 0U; i < pdus->len; i++) {
+		held = (held << 9) | pdus->data[i];
+		count += 9U;
+		while (count >= 8U) {
+			count -= 8U;
+			assert(rdp_buf_append_u8(&message, (uint8_t)(held >> count)) == RDP_OK);
+		}
+	}
+	if (count > 0U) {
+		assert(rdp_buf_append_u8(&message, (uint8_t)(held << (8U - count))) == RDP_OK);
+		assert(rdp_buf_append_u8(&message, (uint8_t)(8U - count)) == RDP_OK);
+	} else {
+		assert(rdp_buf_append_u8(&message, 0U) == RDP_OK);
+	}
+	error = gfx_feed_message(g, &message);
+	rdp_buf_free(&message);
+	return error;
+}
+
+/* Requires the client to have sent exactly one frame acknowledgement. */
+static void
+expect_ack(
+	const struct gfx_session *g,
+	uint32_t frame_id,
+	uint32_t total)
+{
+	struct rdp_buf ack;
+	struct rdp_buf body;
+	struct rdp_buf data;
+	const uint8_t *answer;
+	size_t at;
+	size_t length;
+
+	rdp_buf_init(&ack);
+	rdp_buf_init(&body);
+	rdp_buf_init(&data);
+	assert(rdp_buf_append_u32_le(&body, 0U) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, frame_id) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&body, total) == RDP_OK);
+	put_pdu(&ack, 0x000DU, &body);
+	assert(rdp_dynvc_encode_data(&data, 9U, ack.data, ack.len) == RDP_OK);
+
+	at = 0U;
+	answer = next_dynvc(&g->x.cp.tx, &at, &length);
+	assert(answer != NULL && length == data.len);
+	assert(memcmp(answer, data.data, data.len) == 0);
+	assert(next_dynvc(&g->x.cp.tx, &at, &length) == NULL);
+
+	rdp_buf_free(&ack);
+	rdp_buf_free(&body);
+	rdp_buf_free(&data);
+}
+
+/* Requires the first failure the client recorded. */
+static void
+expect_failure(
+	const struct gfx_session *g,
+	enum rdp_failure_kind kind,
+	uint32_t code)
+{
+	struct rdp_failure failure;
+
+	rdp_client_failure(g->x.c, &failure);
+	assert(failure.kind == kind);
+	assert(failure.code == code);
+}
+
+/* The offer of the new pipeline, and when the client has graphics. */
+static void
+test_graphics_capabilities(void)
+{
+	static const uint8_t offer_h264[34] = {
+		0x12, 0, 0, 0, 34, 0, 0, 0, 2, 0,
+		0x05, 0x01, 0x08, 0, 4, 0, 0, 0, 0x13, 0, 0, 0,
+		0x04, 0x00, 0x08, 0, 4, 0, 0, 0, 0x01, 0, 0, 0
+	};
+	static const uint8_t offer_plain[34] = {
+		0x12, 0, 0, 0, 34, 0, 0, 0, 2, 0,
+		0x05, 0x01, 0x08, 0, 4, 0, 0, 0, 0x01, 0, 0, 0,
+		0x04, 0x00, 0x08, 0, 4, 0, 0, 0, 0x01, 0, 0, 0
+	};
+	struct gfx_session g;
+	struct rdp_buf data;
+	struct rdp_buf pdus;
+	const uint8_t *answer;
+	const uint8_t *offer;
+	size_t at;
+	size_t length;
+	int with_avc;
+
+	for (with_avc = 0; with_avc <= 1; with_avc++) {
+		gfx_open(&g, with_avc);
+		offer = offer_plain;
+		if (with_avc != 0)
+			offer = offer_h264;
+
+		rdp_buf_init(&data);
+		assert(rdp_dynvc_encode_data(&data, 9U, offer, sizeof(offer_h264)) == RDP_OK);
+		at = 0U;
+		answer = next_dynvc(&g.x.cp.tx, &at, &length);
+		assert(answer != NULL);
+		answer = next_dynvc(&g.x.cp.tx, &at, &length);
+		assert(answer != NULL && length == data.len);
+		assert(memcmp(answer, data.data, data.len) == 0);
+		assert(next_dynvc(&g.x.cp.tx, &at, &length) == NULL);
+		assert(rdp_client_has_graphics(g.x.c) == 0);
+
+		rdp_buf_init(&pdus);
+		pdu_caps_confirm(&pdus);
+		assert(gfx_feed(&g, &pdus) == RDP_OK);
+		assert(rdp_client_has_graphics(g.x.c) == 1);
+
+		rdp_buf_free(&data);
+		rdp_buf_free(&pdus);
+		gfx_close(&g);
+	}
+}
+
+/* Draws two surfaces over a 320 by 240 output in one frame and checks it. */
+static void
+gfx_draw_scene(
+	struct gfx_session *g,
+	uint32_t frame_id,
+	uint32_t total)
+{
+	struct rdp_buf pdus;
+	uint32_t x;
+	uint32_t y;
+	uint32_t want;
+
+	rdp_buf_init(&pdus);
+	pdu_reset(&pdus, 320U, 240U);
+	pdu_create(&pdus, 1U, 320U, 240U);
+	pdu_create(&pdus, 2U, 100U, 50U);
+	pdu_map(&pdus, 1U, 0U, 0U);
+	pdu_map(&pdus, 2U, 10U, 20U);
+	pdu_start(&pdus, frame_id);
+	pdu_fill(&pdus, 1U, 1U, 2U, 3U, 320U, 240U);
+	pdu_fill(&pdus, 2U, 4U, 5U, 6U, 100U, 50U);
+	pdu_end(&pdus, frame_id);
+	assert(gfx_feed(g, &pdus) == RDP_OK);
+	rdp_buf_free(&pdus);
+
+	assert(g->record.frame_id == frame_id);
+	assert(g->record.width == 320U && g->record.height == 240U);
+	for (y = 0U; y < 240U; y++) {
+		for (x = 0U; x < 320U; x++) {
+			want = 0xFF030201U;
+			if (x >= 10U && x < 110U && y >= 20U && y < 70U)
+				want = 0xFF060504U;
+			assert(g->record.pixels[y * 320U + x] == want);
+		}
+	}
+	expect_ack(g, frame_id, total);
+}
+
+/* A reset, two frames with their acknowledgements, and a reset to the same size. */
+static void
+test_graphics_frames(void)
+{
+	struct gfx_session g;
+	struct rdp_buf pdus;
+
+	gfx_open(&g, 0);
+	rdp_buf_init(&pdus);
+	pdu_caps_confirm(&pdus);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+
+	gfx_draw_scene(&g, 7U, 1U);
+	assert(g.record.resizes == 1U);
+	assert(g.x.cp.resize_w == 320U && g.x.cp.resize_h == 240U);
+	assert(g.record.frames == 1U);
+
+	rdp_buf_clear(&pdus);
+	pdu_start(&pdus, 8U);
+	pdu_end(&pdus, 8U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	assert(g.record.frames == 2U);
+	expect_ack(&g, 8U, 2U);
+
+	rdp_buf_clear(&pdus);
+	pdu_reset(&pdus, 320U, 240U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	assert(g.record.resizes == 1U);
+	assert(g.x.cp.frame_count == 0U);
+
+	rdp_buf_free(&pdus);
+	gfx_close(&g);
+}
+
+/* A ClearCodec and a RemoteFX picture reach the output as their data headers say. */
+static void
+test_graphics_codecs(void)
+{
+	struct gfx_session g;
+	struct rdp_buf pdus;
+	uint32_t x;
+	uint32_t y;
+	uint32_t want;
+
+	gfx_open(&g, 0);
+	rdp_buf_init(&pdus);
+	pdu_reset(&pdus, 320U, 240U);
+	pdu_create(&pdus, 1U, 40U, 30U);
+	pdu_create(&pdus, 2U, 150U, 70U);
+	pdu_map(&pdus, 1U, 0U, 0U);
+	pdu_map(&pdus, 2U, 0U, 100U);
+	pdu_start(&pdus, 1U);
+	pdu_bitmap(&pdus, 1U, 0x0008U, 40U, 30U, clear_made_0, sizeof(clear_made_0));
+	pdu_bitmap(&pdus, 2U, 0x0003U, 150U, 70U, rfx_made_rlgr3, sizeof(rfx_made_rlgr3));
+	pdu_end(&pdus, 1U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+
+	for (y = 0U; y < 30U; y++) {
+		for (x = 0U; x < 40U; x++)
+			assert(g.record.pixels[y * 320U + x] == clear_made_0_pixels[y * 40U + x]);
+	}
+
+	/* A pixel no rectangle covers keeps the surface's black. */
+	for (y = 0U; y < 70U; y++) {
+		for (x = 0U; x < 150U; x++) {
+			want = rfx_made_pixels[y * 150U + x];
+			if (want == 0xFF000000U + y * 150U + x)
+				want = 0xFF000000U;
+			assert(g.record.pixels[(y + 100U) * 320U + x] == want);
+		}
+	}
+
+	rdp_buf_free(&pdus);
+	gfx_close(&g);
+}
+
+/* A compressed message of six PDUs that comes in DRDYNVC pieces. */
+static void
+test_graphics_fragments(void)
+{
+	static uint8_t bitmap[40U * 30U * 4U];
+	struct gfx_session g;
+	struct rdp_buf pdus;
+	uint32_t x;
+	uint32_t y;
+	uint32_t i;
+	uint32_t want;
+
+	for (i = 0U; i < 40U * 30U; i++) {
+		bitmap[i * 4U] = (uint8_t)(i & 0xFFU);
+		bitmap[i * 4U + 1U] = (uint8_t)((i >> 8) & 0xFFU);
+		bitmap[i * 4U + 2U] = (uint8_t)((i * 7U) & 0xFFU);
+		bitmap[i * 4U + 3U] = 0x5AU;
+	}
+
+	gfx_open(&g, 0);
+	rdp_buf_init(&pdus);
+	pdu_reset(&pdus, 320U, 240U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+
+	rdp_buf_clear(&pdus);
+	pdu_create(&pdus, 1U, 40U, 30U);
+	pdu_map(&pdus, 1U, 5U, 5U);
+	pdu_start(&pdus, 3U);
+	pdu_bitmap(&pdus, 1U, 0x0000U, 40U, 30U, bitmap, sizeof(bitmap));
+	pdu_fill(&pdus, 1U, 9U, 9U, 9U, 4U, 4U);
+	pdu_end(&pdus, 3U);
+	assert(pdus.len > 1600U);
+	assert(gfx_feed_compressed(&g, &pdus) == RDP_OK);
+	assert(g.record.frames == 1U && g.record.frame_id == 3U);
+	expect_ack(&g, 3U, 1U);
+
+	for (y = 0U; y < 30U; y++) {
+		for (x = 0U; x < 40U; x++) {
+			i = y * 40U + x;
+			want = 0xFF000000U | (((i * 7U) & 0xFFU) << 16) |
+			       (((i >> 8) & 0xFFU) << 8) | (i & 0xFFU);
+			if (x < 4U && y < 4U)
+				want = 0xFF090909U;
+			assert(g.record.pixels[(y + 5U) * 320U + x + 5U] == want);
+		}
+	}
+
+	rdp_buf_free(&pdus);
+	gfx_close(&g);
+}
+
+/* Each way the graphics channel ends a session, and what is recorded. */
+static void
+test_graphics_failures(void)
+{
+	static const uint8_t bad_segment[] = { 0xE0, 0x07 };
+	static const uint8_t cut[] = { 0x04, 0, 0, 0, 100, 0, 0, 0 };
+	static const uint8_t data[4] = { 0, 0, 0, 0 };
+	struct gfx_session g;
+	struct rdp_buf pdus;
+	struct rdp_buf message;
+
+	rdp_buf_init(&pdus);
+	rdp_buf_init(&message);
+
+	/* A codec this client does not decode. */
+	gfx_open(&g, 0);
+	pdu_create(&pdus, 1U, 16U, 16U);
+	pdu_bitmap(&pdus, 1U, 0x0009U, 16U, 16U, data, sizeof(data));
+	assert(gfx_feed(&g, &pdus) == RDP_ERR_UNSUPPORTED);
+	expect_failure(&g, RDP_FAIL_GRAPHICS, 0x0009U);
+	assert(rdp_client_is_connected(g.x.c) == 0);
+	gfx_close(&g);
+
+	/* A PDU whose length passes the message's end names its command. */
+	gfx_open(&g, 0);
+	rdp_buf_clear(&pdus);
+	assert(rdp_buf_append(&pdus, cut, sizeof(cut)) == RDP_OK);
+	assert(gfx_feed(&g, &pdus) == RDP_ERR_PROTO);
+	expect_failure(&g, RDP_FAIL_PROTOCOL, 0x20004U);
+	assert(rdp_client_is_connected(g.x.c) == 0);
+	gfx_close(&g);
+
+	/* A message that does not expand names no command. */
+	gfx_open(&g, 0);
+	rdp_buf_clear(&pdus);
+	pdu_caps_confirm(&pdus);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	assert(rdp_buf_append(&message, bad_segment, sizeof(bad_segment)) == RDP_OK);
+	assert(gfx_feed_message(&g, &message) == RDP_ERR_PROTO);
+	expect_failure(&g, RDP_FAIL_PROTOCOL, 0x20000U);
+	gfx_close(&g);
+
+	/* An error of the app's callback is returned and not recorded. */
+	gfx_open(&g, 0);
+	g.record.frame_error = RDP_ERR_NOMEM;
+	rdp_buf_clear(&pdus);
+	pdu_reset(&pdus, 320U, 240U);
+	pdu_start(&pdus, 1U);
+	pdu_end(&pdus, 1U);
+	assert(gfx_feed(&g, &pdus) == RDP_ERR_NOMEM);
+	expect_failure(&g, RDP_FAIL_NONE, 0U);
+	gfx_close(&g);
+
+	rdp_buf_free(&pdus);
+	rdp_buf_free(&message);
+}
+
+/* A WIRE_TO_SURFACE_1 of AVC420 with one region, the whole surface. */
+static void
+pdu_h264(
+	struct rdp_buf *out,
+	uint16_t id,
+	uint16_t width,
+	uint16_t height,
+	const char *picture)
+{
+	struct rdp_buf stream;
+
+	rdp_buf_init(&stream);
+	assert(rdp_buf_append_u32_le(&stream, 1U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, 0U) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, width) == RDP_OK);
+	assert(rdp_buf_append_u16_le(&stream, height) == RDP_OK);
+	assert(rdp_buf_append_u8(&stream, 22U) == RDP_OK);
+	assert(rdp_buf_append_u8(&stream, 100U) == RDP_OK);
+	assert(rdp_buf_append(&stream, picture, strlen(picture)) == RDP_OK);
+	pdu_bitmap(out, id, 0x000BU, width, height, stream.data, stream.len);
+	rdp_buf_free(&stream);
+}
+
+/* H.264 goes to the app's decoder, which is released with each surface. */
+static void
+test_graphics_h264(void)
+{
+	static const uint8_t close_gfx[] = { 0x40, 9 };
+	struct gfx_session g;
+	struct rdp_buf pdus;
+	size_t length;
+
+	gfx_open(&g, 1);
+	rdp_buf_init(&pdus);
+	pdu_reset(&pdus, 320U, 240U);
+	pdu_create(&pdus, 1U, 64U, 32U);
+	pdu_create(&pdus, 2U, 32U, 16U);
+	pdu_start(&pdus, 1U);
+	pdu_h264(&pdus, 1U, 64U, 32U, "abcd1");
+	pdu_h264(&pdus, 2U, 32U, 16U, "efgh22");
+	pdu_end(&pdus, 1U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	assert(g.record.avc_calls == 2U);
+	assert(g.record.avc_surface[0] == 1U && g.record.avc_surface[1] == 2U);
+	assert(g.record.avc_width[0] == 64U && g.record.avc_height[0] == 32U);
+	assert(g.record.avc_width[1] == 32U && g.record.avc_height[1] == 16U);
+	assert(g.record.avc_len[0] == 5U && g.record.avc_len[1] == 6U);
+	assert(memcmp(g.record.avc_data[0], "abcd", 4U) == 0);
+	assert(memcmp(g.record.avc_data[1], "efgh", 4U) == 0);
+	assert(g.x.cp.frame_count == 0U);
+
+	/* Deleting one surface and closing the channel release each decoder once. */
+	rdp_buf_clear(&pdus);
+	pdu_delete(&pdus, 1U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	assert(g.record.releases == 1U && g.record.released[0] == 1U);
+	(void)feed_dynvc(&g.x, close_gfx, sizeof(close_gfx), &length);
+	assert(g.record.releases == 2U && g.record.released[1] == 2U);
+	assert(rdp_client_has_graphics(g.x.c) == 0);
+	gfx_close(&g);
+	assert(g.record.releases == 2U);
+
+	/* Destroying the client releases every surface's decoder. */
+	gfx_open(&g, 1);
+	rdp_buf_clear(&pdus);
+	pdu_create(&pdus, 3U, 16U, 16U);
+	pdu_create(&pdus, 4U, 16U, 16U);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	gfx_close(&g);
+	assert(g.record.releases == 2U);
+	assert(g.record.released[0] == 3U && g.record.released[1] == 4U);
+
+	/* Without the app's decoder H.264 is a codec this client does not take. */
+	gfx_open(&g, 0);
+	rdp_buf_clear(&pdus);
+	pdu_create(&pdus, 1U, 16U, 16U);
+	pdu_h264(&pdus, 1U, 16U, 16U, "abcd");
+	assert(gfx_feed(&g, &pdus) == RDP_ERR_UNSUPPORTED);
+	expect_failure(&g, RDP_FAIL_GRAPHICS, 0x000BU);
+	gfx_close(&g);
+
+	rdp_buf_free(&pdus);
+}
+
+/* The channel closed and opened again, and opened twice, keeps working. */
+static void
+test_graphics_channel_reopen(void)
+{
+	static const uint8_t close_gfx[] = { 0x40, 9 };
+	struct gfx_session g;
+	struct rdp_buf pdus;
+	size_t length;
+
+	gfx_open(&g, 0);
+	gfx_draw_scene(&g, 1U, 1U);
+	(void)feed_dynvc(&g.x, close_gfx, sizeof(close_gfx), &length);
+	assert(rdp_client_has_graphics(g.x.c) == 0);
+	assert(g.record.releases == 2U);
+
+	gfx_create(&g);
+	gfx_draw_scene(&g, 2U, 1U);
+	assert(g.record.resizes == 1U);
+	assert(g.record.frames == 2U);
+
+	/* A second request drops the first state, its surfaces released. */
+	gfx_create(&g);
+	gfx_create(&g);
+	assert(g.record.releases == 4U);
+	gfx_draw_scene(&g, 3U, 1U);
+
+	rdp_buf_init(&pdus);
+	pdu_caps_confirm(&pdus);
+	assert(gfx_feed(&g, &pdus) == RDP_OK);
+	assert(rdp_client_has_graphics(g.x.c) == 1);
+	rdp_buf_free(&pdus);
+	gfx_close(&g);
 }
 
 /*

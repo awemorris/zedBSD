@@ -484,6 +484,35 @@ confirm_trial_elsewhere(
 }
 
 /*
+ * Takes the lock the steps are serialized by, waiting for another holder.
+ */
+int
+confirm_lock(
+	const struct confirm_volume *volume)
+{
+	int error;
+
+	/* Waits for whoever takes steps now. */
+	error = lock_take(volume);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing else changes the files until the lock is given back. */
+	return 0;
+}
+
+/*
+ * Gives back the lock confirm_lock took.
+ */
+void
+confirm_unlock(
+	const struct confirm_volume *volume)
+{
+	/* Lets another run take steps. */
+	lock_give(volume);
+}
+
+/*
  * Finds the name the directory holds for one of the files, without regard to
  * case.  Returns ENOENT with the lower case name when it is not there.
  */

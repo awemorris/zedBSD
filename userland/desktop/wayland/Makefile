@@ -117,6 +117,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/scanout-rules.c \
 	userland/desktop/wayland/overlay.c \
 	userland/desktop/wayland/overlay-state.c \
+	userland/desktop/wayland/frame-pace.c \
 	userland/desktop/wayland/activation.c \
 	userland/desktop/wayland/theme.c \
 	userland/desktop/wayland/panels.c \

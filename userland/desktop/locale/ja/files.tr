@@ -31,6 +31,8 @@ msg	Devices	デバイス
 # userland/desktop/locale/files.keys:18
 msg	Cloud	クラウド
 # userland/desktop/locale/files.keys:19
+msg	Servers	サーバー
+# userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	まだ手元にありません
 # userland/desktop/locale/files.keys:20
 msg	Syncing	同期中
@@ -72,6 +74,16 @@ msg	Search	検索
 msg	Free Up Space on This Computer	このコンピュータの容量を空ける
 # userland/desktop/files/ui-context.c:342
 msg	Sync Details...	同期の詳細…
+# userland/desktop/files/ui-context.c:495
+msg	Connect	接続
+# userland/desktop/files/ui-context.c:497
+msg	Disconnect	切断
+# userland/desktop/files/ui-context.c:500
+msg	Server Settings...	サーバーの設定...
+# userland/desktop/files/servers.c:767
+msg	Files on this server are open. Close them first.	このサーバーのファイルが開かれています。先に閉じてください。
+# userland/desktop/files/servers.c:873
+msg	It could not be done: {1}	実行できませんでした: {1}
 # userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	このフォルダは開けません。
 # userland/desktop/files/ui-grid.c:126
