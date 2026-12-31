@@ -102,9 +102,9 @@ static const char *const seeds[] = {
 	"struct V { @builtin(position) @invariant p: vec4f, @location(0) @interpolate(flat, either) c: vec4f }\n"
 	"@vertex fn v(@builtin(vertex_index) i: u32, @location(0) a: vec4f) -> V { return V(a, a); }\n"
 	"@diagnostic(off, derivative_uniformity) @fragment fn f(@location(1) @interpolate(linear, centroid) x: f32) -> @location(0) vec4f { return vec4f(x); }\n"
-	"@compute @workgroup_size(o, 4) fn g() { @diagnostic(info, a.b) { } }\n"
+	"@compute @workgroup_size(o, 4) fn g() { @diagnostic(info, a.b) { } }\n",
 	"var<workgroup> w: i32; var<private> p: i32; override k = 2;\n"
-	"fn g() { w += 1; p = w; } fn h() { g(); } @compute @workgroup_size(k) fn e() { h(); workgroupBarrier(); }\n"
+	"fn g() { w += 1; p = w; } fn h() { g(); } @compute @workgroup_size(k) fn e() { h(); workgroupBarrier(); }\n",
 	"@fragment fn f() { discard; }\n"
 };
 
