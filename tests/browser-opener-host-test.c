@@ -440,11 +440,12 @@ test_view_row_at(
 	wb_mutex_unlock(&openers->lock);
 }
 
-/* Puts every window into one group, as windows that opened one another are (they are made apart here). */
+/* Puts every window into one group, as windows the first one opened are (they are made apart here). */
 static void
 test_view_one_group(
 	struct view_openers *openers)
 {
+	const struct opener_window *first;
 	struct opener_window *window;
 	size_t index;
 
@@ -453,6 +454,10 @@ test_view_one_group(
 	for (index = 0U; index < openers->windows.count; index++) {
 		window = wb_vector_at(&openers->windows, index);
 		window->group = 1000U;
+		if (index > 0U) {
+			first = wb_vector_at(&openers->windows, 0U);
+			window->creator = first->number;
+		}
 	}
 
 	wb_mutex_unlock(&openers->lock);
@@ -3049,6 +3054,7 @@ test_race_thread(
 	struct opener_parcel out;
 	uint32_t rng;
 	uint64_t reserved;
+	uint64_t opened;
 	uint64_t target;
 	unsigned round;
 	unsigned step;
@@ -3088,6 +3094,8 @@ test_race_thread(
 		}
 		opener_shown(shared->openers, ctx);
 
+		/* The last window this one reserved, which it may navigate. */
+		opened = 0U;
 		for (step = 0U; step < 12U; step++) {
 			uint32_t action;
 
@@ -3095,6 +3103,7 @@ test_race_thread(
 			if (action == 0U) {
 				error = opener_reserve(shared->openers, ctx, &reserved);
 				if (error == 0) {
+					opened = reserved;
 					test_race_remember(shared, reserved);
 					if ((test_prng_next(&rng) % 4U) == 0U)
 						opener_drop(shared->openers, reserved);
@@ -3102,7 +3111,14 @@ test_race_thread(
 					portable_atomic_fetch_add(&shared->unexpected_errors, 1, PORTABLE_RELAXED);
 				}
 			} else if (action == 1U || action == 2U) {
-				target = test_race_pick(shared, &rng);
+				/* A post goes to any window; a navigation to one this window opened, or to its opener. */
+				if (action == 1U) {
+					target = test_race_pick(shared, &rng);
+				} else {
+					target = opened;
+					if (target == 0U)
+						target = opener_read(shared->openers, ctx);
+				}
 				payload = calloc(1U, sizeof(*payload));
 				if (payload == NULL) {
 					portable_atomic_fetch_add(&shared->unexpected_errors, 1, PORTABLE_RELAXED);

@@ -19,6 +19,10 @@
  * policy parts its window from the others gives the row a new number and a
  * new group.
  *
+ * A row also keeps the address of the document it shows and how many entries
+ * its history has, and whether it was asked to close; who may read, navigate
+ * or close a window is judged here, under the same lock as what it reads.
+ *
  * Every wake callback ring(context) runs while the registry lock is held so
  * that once opener_leave removes a row and unlocks, no later ring can ever
  * reach that context.
@@ -83,6 +87,13 @@ struct opener_document {
  * present while has_coming is set.  settled becomes 1 once a document other
  * than about:blank has been shown; while it is 0 the arriving document is the
  * window's first.
+ *
+ * url goes with shown, and coming_url with coming (has_coming_url says one was
+ * told, though it may be NULL when its copy could not be made); url is NULL
+ * when nothing is known of the address.  steps is the number of entries of the
+ * window's history.  close_asked is set once a close was granted and until the
+ * window took it, and close_left counts the posts queued before it that are
+ * still to be taken.
  */
 struct opener_window {
 	uint64_t number;
@@ -104,6 +115,12 @@ struct opener_window {
 	struct opener_document coming;
 	int has_coming;
 	int settled;
+	char *url;
+	char *coming_url;
+	int has_coming_url;
+	uint32_t steps;
+	int close_asked;
+	size_t close_left;
 };
 
 /*
@@ -125,7 +142,7 @@ struct view_openers {
 static struct opener_window *opener_row_of(struct view_openers *openers, const void *context);
 static struct opener_window *opener_find_reserved(struct view_openers *openers, uint64_t number);
 static struct opener_window *opener_find_other(struct view_openers *openers, const struct opener_window *own, uint64_t number);
-static void opener_remove(struct view_openers *openers, const struct opener_window *window);
+static void opener_remove(struct view_openers *openers, struct opener_window *window);
 static void opener_count_waiting(struct view_openers *openers, uint64_t creator, size_t *creator_waiting, size_t *total_waiting);
 static struct opener_post_node *opener_detach_posts(struct view_openers *openers, struct opener_window *window);
 static int opener_detach_nav(struct view_openers *openers, struct opener_window *window, struct opener_parcel *parcel);
@@ -136,6 +153,7 @@ static void opener_posts_free(struct opener_post_node *head);
 static void opener_ring_if_ready(const struct opener_window *window);
 static void opener_document_set(struct opener_document *document, const struct opener_arrival *arrival);
 static int opener_origin_same(const struct opener_document *a, const struct opener_document *b);
+static int opener_document_is(const struct opener_document *document, const char *origin);
 static int opener_severs(const struct opener_window *window, const struct opener_document *coming, int redirected, int hop_policy);
 static int opener_sever(struct view_openers *openers, struct opener_window *window, struct opener_parcel *trash);
 
@@ -212,6 +230,10 @@ view_openers_destroy(
 
 		/* Releases all queued posts held on this row. */
 		opener_posts_free(window->post_head);
+
+		/* Frees the addresses the row keeps. */
+		free(window->url);
+		free(window->coming_url);
 	}
 
 	/* Frees the detached row storage, the lock, and the registry record. */
@@ -252,6 +274,8 @@ opener_enter(
 		window = opener_find_reserved(openers, reserved);
 	if (window != NULL) {
 		window->state = OPENER_OPENING;
+		if (window->close_asked)
+			window->state = OPENER_CLOSING;
 		window->ring = ring;
 		window->context = context;
 
@@ -344,6 +368,7 @@ opener_reserve(
 {
 	struct opener_window *asking;
 	struct opener_window made;
+	char *url;
 	size_t creator_waiting;
 	size_t total_waiting;
 	int error;
@@ -388,7 +413,15 @@ opener_reserve(
 
 		/* The new window's first document is judged by what the asking one shows. */
 		made.shown = asking->shown;
-		error = wb_vector_push(&openers->windows, &made);
+
+		/* It is at about:blank until a document of its own shows. */
+		url = strdup("about:blank");
+		made.url = url;
+		error = ENOMEM;
+		if (url != NULL)
+			error = wb_vector_push(&openers->windows, &made);
+		if (error != 0)
+			free(url);
 		if (error == 0) {
 			/* Advances the monotonic window number only after insertion succeeds. */
 			openers->next_number++;
@@ -497,6 +530,13 @@ opener_publish(
 		window->held = 1;
 		trash_posts = opener_detach_posts(openers, window);
 
+		/* The address comes with the document, and takes the shown one's place when the document shows. */
+		free(window->coming_url);
+		window->coming_url = NULL;
+		if (arrival->url != NULL)
+			window->coming_url = strdup(arrival->url);
+		window->has_coming_url = 1;
+
 		/* The about:blank a window starts with is not judged; any other document may part the window. */
 		window->has_coming = 0;
 		if (!arrival->blank || window->settled) {
@@ -549,6 +589,14 @@ opener_shown(
 			window->has_coming = 0;
 		}
 
+		/* The address changes with the origin it goes with, under the same lock. */
+		if (window->has_coming_url) {
+			free(window->url);
+			window->url = window->coming_url;
+			window->coming_url = NULL;
+			window->has_coming_url = 0;
+		}
+
 		opener_ring_if_ready(window);
 	}
 
@@ -586,6 +634,9 @@ opener_lost(
 
 		/* The lost document is never judged by; the earlier one still is. */
 		window->has_coming = 0;
+		free(window->coming_url);
+		window->coming_url = NULL;
+		window->has_coming_url = 0;
 		if (page_left) {
 			/* The previous page remains visible, so delivery resumes for it. */
 			window->held = 0;
@@ -702,8 +753,10 @@ opener_post(
  * At most one pending navigation is retained per target row; a newer call
  * replaces and releases the earlier navigation outside the lock.  Accepted
  * when the target is RESERVED, OPENING, or LIVE, and its bytes fit within the
- * instance limit in place of the earlier navigation's.  Returns 0, ENOENT, or
- * ENOBUFS; a refused call leaves the earlier navigation in place.
+ * instance limit in place of the earlier navigation's.  The sender must have
+ * opened the target, or the target must be its opener and the parcel not
+ * confined.  Returns 0, ENOENT, EACCES, or ENOBUFS; a refused call leaves the
+ * earlier navigation in place.
  */
 int
 opener_send(
@@ -746,6 +799,10 @@ opener_send(
 	target = opener_find_other(openers, own, number);
 	if (target == NULL) {
 		error = ENOENT;
+	} else if (target->creator != own->number &&
+		   (own->opener != target->number || taken.confined)) {
+		/* Only the window it opened may be navigated, and its opener by a document not confined. */
+		error = EACCES;
 	} else if (target->state != OPENER_RESERVED &&
 		   target->state != OPENER_OPENING &&
 		   target->state != OPENER_LIVE) {
@@ -845,6 +902,8 @@ opener_take(
 			/* Detaches the node and updates per-window and instance byte totals. */
 			node->next = NULL;
 			window->post_count--;
+			if (window->close_left != 0U)
+				window->close_left--;
 			window->post_bytes -= node->parcel.bytes;
 			openers->total_bytes -= node->parcel.bytes;
 
@@ -921,6 +980,9 @@ opener_alone(
 /*
  * Keeps where the document a window shows is now and how many entries its
  * history has.
+ *
+ * The address of a published document that is not shown yet is not touched.
+ * An address that cannot be copied is left unknown.
  */
 void
 opener_place(
@@ -929,14 +991,31 @@ opener_place(
 	const char *url,
 	uint32_t steps)
 {
-	(void)openers;
-	(void)context;
-	(void)url;
-	(void)steps;
+	struct opener_window *window;
+
+	/* Ignores a missing registry or context. */
+	if (openers == NULL || context == NULL)
+		return;
+
+	/* Takes the new address and count on the row. */
+	wb_mutex_lock(&openers->lock);
+
+	window = opener_row_of(openers, context);
+	if (window != NULL) {
+		free(window->url);
+		window->url = NULL;
+		if (url != NULL)
+			window->url = strdup(url);
+		window->steps = steps;
+	}
+
+	wb_mutex_unlock(&openers->lock);
 }
 
 /*
- * Tells whether the window a number names is closed as the caller sees it.
+ * Tells whether the window a number names is closed as the caller sees it: no
+ * window of the caller's group has that number, or it is closing or was asked
+ * to close.  A caller with no row sees every window closed.
  */
 int
 opener_closed(
@@ -944,10 +1023,27 @@ opener_closed(
 	const void *context,
 	uint64_t number)
 {
-	(void)openers;
-	(void)context;
-	(void)number;
-	return 0;
+	const struct opener_window *own;
+	const struct opener_window *target;
+	int closed;
+
+	/* A missing registry or context sees nothing open. */
+	if (openers == NULL || context == NULL)
+		return 1;
+
+	/* Looks the number up as the caller sees it. */
+	wb_mutex_lock(&openers->lock);
+
+	own = opener_row_of(openers, context);
+	target = opener_find_other(openers, own, number);
+	closed = 1;
+	if (target != NULL && target->state != OPENER_CLOSING && !target->close_asked)
+		closed = 0;
+
+	wb_mutex_unlock(&openers->lock);
+
+	/* Reports what was found. */
+	return closed;
 }
 
 /*
@@ -959,14 +1055,36 @@ opener_is_mine(
 	const void *context,
 	uint64_t number)
 {
-	(void)openers;
-	(void)context;
-	(void)number;
-	return 0;
+	const struct opener_window *own;
+	const struct opener_window *target;
+	int mine;
+
+	/* A missing registry or context opened nothing. */
+	if (openers == NULL || context == NULL)
+		return 0;
+
+	/* The tie is the opener number of the other row. */
+	wb_mutex_lock(&openers->lock);
+
+	own = opener_row_of(openers, context);
+	target = opener_find_other(openers, own, number);
+	mine = 0;
+	if (target != NULL && target->opener == own->number)
+		mine = 1;
+
+	wb_mutex_unlock(&openers->lock);
+
+	/* Reports what was found. */
+	return mine;
 }
 
 /*
- * Appends the address of the document a window shows.
+ * Appends the address of the document a window shows, for a caller whose
+ * document has the same origin.  The origin is compared and the address copied
+ * under one lock, so they are of one document.
+ *
+ * Returns 0, ENOENT (no such window), EACCES (another origin), or ENOMEM (also
+ * for an address that is not known).
  */
 int
 opener_url(
@@ -976,29 +1094,82 @@ opener_url(
 	const char *origin,
 	struct wb_buffer *out)
 {
-	(void)openers;
-	(void)context;
-	(void)number;
-	(void)origin;
-	(void)out;
-	return ENOENT;
+	const struct opener_window *own;
+	const struct opener_window *target;
+	int same;
+	int error;
+
+	/* A missing registry or context names no window. */
+	if (openers == NULL || context == NULL)
+		return ENOENT;
+
+	/* Judges the caller and copies the address. */
+	wb_mutex_lock(&openers->lock);
+
+	own = opener_row_of(openers, context);
+	target = opener_find_other(openers, own, number);
+	if (target == NULL) {
+		error = ENOENT;
+	} else {
+		same = opener_document_is(&target->shown, origin);
+		if (!same) {
+			error = EACCES;
+		} else if (target->url == NULL) {
+			error = ENOMEM;
+		} else {
+			error = wb_buffer_append_string(out, target->url);
+		}
+	}
+
+	wb_mutex_unlock(&openers->lock);
+
+	/* Reports why the address was not told. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the address is appended. */
+	return 0;
 }
 
 /*
- * Tells the number of the caller's opener.
+ * Tells the number of the caller's opener, or 0 when it has none or that
+ * window is gone.
  */
 uint64_t
 opener_read(
 	struct view_openers *openers,
 	const void *context)
 {
-	(void)openers;
-	(void)context;
-	return 0U;
+	const struct opener_window *own;
+	const struct opener_window *target;
+	uint64_t number;
+
+	/* A missing registry or context has no opener. */
+	if (openers == NULL || context == NULL)
+		return 0U;
+
+	/* The opener counts only while the caller can still reach it. */
+	wb_mutex_lock(&openers->lock);
+
+	own = opener_row_of(openers, context);
+	number = 0U;
+	if (own != NULL) {
+		target = opener_find_other(openers, own, own->opener);
+		if (target != NULL)
+			number = target->number;
+	}
+
+	wb_mutex_unlock(&openers->lock);
+
+	/* Reports the number. */
+	return number;
 }
 
 /*
- * Ends an opener tie.
+ * Ends an opener tie: the caller's own (number 0), or that of a window the
+ * caller opened which has shown no document of its own yet.
+ *
+ * Returns 0, ENOENT (no such window), or EACCES.
  */
 int
 opener_disown(
@@ -1006,14 +1177,55 @@ opener_disown(
 	const void *context,
 	uint64_t number)
 {
-	(void)openers;
-	(void)context;
-	(void)number;
-	return ENOENT;
+	struct opener_window *own;
+	struct opener_window *target;
+	int error;
+
+	/* A missing registry or context names no window. */
+	if (openers == NULL || context == NULL)
+		return ENOENT;
+
+	/* Judges and clears the tie under one lock. */
+	error = 0;
+	wb_mutex_lock(&openers->lock);
+
+	own = opener_row_of(openers, context);
+	if (own == NULL) {
+		error = ENOENT;
+	} else if (number == 0U) {
+		own->opener = 0U;
+	} else {
+		target = opener_find_other(openers, own, number);
+		if (target == NULL) {
+			error = ENOENT;
+		} else if (target->creator != own->number || target->settled) {
+			error = EACCES;
+		} else {
+			target->opener = 0U;
+		}
+	}
+
+	wb_mutex_unlock(&openers->lock);
+
+	/* Reports why the tie stays. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the tie is ended. */
+	return 0;
 }
 
 /*
- * Asks that a window close.
+ * Asks that a window close (number 0: the caller's own).
+ *
+ * The window must be one a script opened, or have a history of at most one
+ * entry, and the caller must be that window, the one that opened it, its
+ * current opener, or a window of the same origin as the document it shows.
+ * Once granted the window counts as closed, and it takes the asking through
+ * opener_close_asked after the posts queued before it.  A window already asked
+ * or closing is left as it is.
+ *
+ * Returns 0, ENOENT (no such window), or EACCES.
  */
 int
 opener_close(
@@ -1022,24 +1234,99 @@ opener_close(
 	uint64_t number,
 	const char *origin)
 {
-	(void)openers;
-	(void)context;
-	(void)number;
-	(void)origin;
-	return ENOENT;
+	struct opener_window *own;
+	struct opener_window *target;
+	int closable;
+	int allowed;
+	int error;
+
+	/* A missing registry or context names no window. */
+	if (openers == NULL || context == NULL)
+		return ENOENT;
+
+	/* Judges the asking and marks the window under one lock. */
+	error = 0;
+	target = NULL;
+	wb_mutex_lock(&openers->lock);
+
+	own = opener_row_of(openers, context);
+	if (own != NULL) {
+		if (number == 0U)
+			target = own;
+		else
+			target = opener_find_other(openers, own, number);
+	}
+
+	if (target == NULL) {
+		error = ENOENT;
+	} else if (target->state != OPENER_CLOSING && !target->close_asked) {
+		/* What may be closed at all: a window a script made, or one with no history to go back through. */
+		closable = 0;
+		if (target->made || target->steps <= 1U)
+			closable = 1;
+
+		/* Who may ask. */
+		allowed = opener_document_is(&target->shown, origin);
+		if (target == own || target->creator == own->number || target->opener == own->number)
+			allowed = 1;
+
+		if (!closable || !allowed) {
+			error = EACCES;
+		} else {
+			/* The posts queued before the asking are taken first. */
+			target->close_asked = 1;
+			target->close_left = target->post_count;
+
+			/* A reservation stays so until a view joins it. */
+			if (target->state != OPENER_RESERVED)
+				target->state = OPENER_CLOSING;
+
+			/* Wakes a held view too: it closes without waiting for what is held. */
+			if (target->ring != NULL)
+				target->ring(target->context);
+		}
+	}
+
+	wb_mutex_unlock(&openers->lock);
+
+	/* Reports why the asking was refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window closes, or was closing already. */
+	return 0;
 }
 
 /*
- * Takes, once, that the caller's window was asked to close.
+ * Takes, once, that the caller's window was asked to close: after the posts
+ * queued before the asking were taken, or at once while delivery is held.
  */
 int
 opener_close_asked(
 	struct view_openers *openers,
 	const void *context)
 {
-	(void)openers;
-	(void)context;
-	return 0;
+	struct opener_window *own;
+	int asked;
+
+	/* A missing registry or context was asked nothing. */
+	if (openers == NULL || context == NULL)
+		return 0;
+
+	/* Takes the mark when its time has come. */
+	wb_mutex_lock(&openers->lock);
+
+	own = opener_row_of(openers, context);
+	asked = 0;
+	if (own != NULL && own->close_asked && (own->held || own->close_left == 0U)) {
+		own->close_asked = 0;
+		asked = 1;
+	}
+
+	wb_mutex_unlock(&openers->lock);
+
+	/* Reports what was taken. */
+	return asked;
 }
 
 /* Finds the row belonging to context (registry lock held); NULL if absent. */
@@ -1122,11 +1409,15 @@ opener_find_other(
 static void
 opener_remove(
 	struct view_openers *openers,
-	const struct opener_window *window)
+	struct opener_window *window)
 {
 	struct opener_window *first;
 	size_t index;
 	size_t tail_count;
+
+	/* Frees the addresses before the row's slot is written over. */
+	free(window->url);
+	free(window->coming_url);
 
 	/* Computes the row's index inside the contiguous vector storage. */
 	first = wb_vector_at(&openers->windows, 0U);
@@ -1186,6 +1477,7 @@ opener_detach_posts(
 	window->post_head = NULL;
 	window->post_tail = NULL;
 	window->post_count = 0U;
+	window->close_left = 0U;
 	openers->total_bytes -= window->post_bytes;
 	window->post_bytes = 0U;
 
@@ -1355,6 +1647,29 @@ opener_origin_same(
 		return 0;
 
 	/* Succeeded: the origins are equal. */
+	return 1;
+}
+
+/* Reports whether a document is of the origin a text names; an empty or missing one is of no document (registry lock held). */
+static int
+opener_document_is(
+	const struct opener_document *document,
+	const char *origin)
+{
+	int differ;
+
+	/* Neither side may be an origin of its own. */
+	if (origin == NULL || origin[0] == '\0')
+		return 0;
+	if (document->origin[0] == '\0')
+		return 0;
+
+	/* Compares the two texts. */
+	differ = strcmp(document->origin, origin);
+	if (differ != 0)
+		return 0;
+
+	/* Succeeded: the document is of the origin. */
 	return 1;
 }
 
