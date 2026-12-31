@@ -1718,3 +1718,15 @@ M	CSS	vmin	native:bind_typed_om_factory
 M	CSS	vw	native:bind_typed_om_factory
 M	CSS	x	native:bind_typed_om_factory
 M	CSS	paintWorklet	absent
+# WebGPU (BROWSER_WEBGPU; bind/webgpu*.c).  WGSLLanguageFeatures is made by bind/webgpu-device.c, as the observation has no members of it.
+X	GPU	lazy	illegal	wrap
+R	GPU	object
+M	GPU	wgslLanguageFeatures	native:bind_webgpu_get
+M	GPU	getPreferredCanvasFormat	native:bind_webgpu_call
+M	GPU	requestAdapter	native:bind_webgpu_call
+X	GPUAdapter	lazy	illegal	wrap
+R	GPUAdapter	object
+M	GPUAdapter	features	absent
+M	GPUAdapter	limits	absent
+M	GPUAdapter	info	absent
+M	GPUAdapter	requestDevice	absent

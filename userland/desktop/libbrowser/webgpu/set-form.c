@@ -25,7 +25,7 @@
 #define FORM_HASH_PRIME		0x100000001b3ULL
 
 /* The values of one entry that tell two shapes apart. */
-#define FORM_FIELDS		10U
+#define FORM_FIELDS		11U
 
 /* One row while a shape is made: the entry, and what orders and merges it. */
 struct form_row {
@@ -478,6 +478,9 @@ form_fields(
 	fields[7] = entry->offset_from;
 	fields[8] = entry->stages;
 	fields[9] = entry->entry.kind;
+
+	/* A GPU may take one format of a storage texture and not another. */
+	fields[10] = entry->entry.format;
 }
 
 /* The FNV-1a hash of the entries' values. */

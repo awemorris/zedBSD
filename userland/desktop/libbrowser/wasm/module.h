@@ -8,7 +8,8 @@
 /*
  * A WebAssembly module read from its bytes.
  *
- * wasm_module_read takes a copy of the bytes and turns their sections into
+ * wasm_module_read takes a copy of the bytes (wasm_module_read_own takes the
+ * bytes themselves) and turns their sections into
  * arrays; names, bodies and constant expressions stay where they are in the
  * copy and are named by their place.  It checks the structure of the module
  * (the sections' order and sizes, the numbers' encoding, the counts and the
@@ -192,6 +193,8 @@ struct wasm_error {
 };
 
 int wasm_module_read(const uint8_t *bytes, size_t size, struct wasm_module **module, struct wasm_error *error);
+/* As wasm_module_read, but the module takes bytes, an allocation of the caller's, on success. */
+int wasm_module_read_own(uint8_t *bytes, size_t size, struct wasm_module **module, struct wasm_error *error);
 void wasm_module_free(struct wasm_module *module);
 
 #endif

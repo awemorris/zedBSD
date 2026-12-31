@@ -2673,6 +2673,7 @@ bind_event_prepare(
 	vm_value *target_value,
 	struct bind_event **event)
 {
+	struct bind_window *view;
 	struct vm_string *name;
 	struct vm_cell *event_root;
 	struct vm_cell *target_root;
@@ -2710,6 +2711,16 @@ bind_event_prepare(
 		(*event)->cancelable = 1;
 	if ((flags & BIND_EVENT_COMPOSED) != 0)
 		(*event)->composed = 1;
+
+	/*
+	 * The view of the user's pointer, keys and focus is the window of the target's document (none when it has no window).
+	 * The surface table's events are made as plain UIEvents, and set a view of their own.
+	 */
+	if (event_is_ui(interface) && interface != BIND_UI_EVENT) {
+		view = target != NULL ? target->document->view : window;
+		if (view != NULL)
+			vm_write(window->realm->heap, &(*event)->cell, &(*event)->view, vm_value_cell(view->realm->global));
+	}
 
 	/* The target: the node's object, or the window. */
 	if (target != NULL) {

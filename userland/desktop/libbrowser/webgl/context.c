@@ -41,6 +41,7 @@ static int context_egl_make(struct webgl_context *context);
 static int context_check_sharing(const struct webgl_context *context);
 static int context_extension_listed(const char *extensions, const char *name);
 static void context_attributes_give(struct webgl_context *context, const struct webgl_attributes *wanted);
+static void context_device_ask(struct webgl_context *context);
 static void context_limits_ask(struct webgl_context *context);
 static GLint context_limit_most(GLint limit, GLint most);
 
@@ -103,6 +104,7 @@ webgl_context_create(
 
 	/* What it is given of what was asked, and a drawing buffer for it. */
 	context_attributes_give(made, wanted);
+	context_device_ask(made);
 	context_limits_ask(made);
 	error = webgl_drawbuffer_make(made, width, height, &made->drawbuffer);
 	if (error != 0) {
@@ -657,6 +659,24 @@ context_attributes_give(
 		context->attributes.preserve_drawing_buffer = 1;
 }
 
+/* Reads once what the device's OpenGL ES lists that an extension of the page needs. */
+static void
+context_device_ask(
+	struct webgl_context *context)
+{
+	const char *extensions;
+	int listed;
+
+	/* The list of the current context. */
+	extensions = (const char *)glGetString(GL_EXTENSIONS);
+
+	/* Anisotropic filtering. */
+	context->device_extensions = 0U;
+	listed = context_extension_listed(extensions, "GL_EXT_texture_filter_anisotropic");
+	if (listed)
+		context->device_extensions |= WEBGL_DEVICE_ANISOTROPY;
+}
+
 /* Asks OpenGL ES for the limits once, holding the units and the attributes to what a page is told of. */
 static void
 context_limits_ask(
@@ -687,6 +707,10 @@ context_limits_ask(
 	glGetIntegerv(GL_SUBPIXEL_BITS, &limits->subpixel_bits);
 	glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, limits->line_width_range);
 	glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, limits->point_size_range);
+
+	/* The most anisotropy, a name OpenGL ES knows only on a device that filters so. */
+	if ((context->device_extensions & WEBGL_DEVICE_ANISOTROPY) != 0U)
+		glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &limits->anisotropy);
 
 	/* The largest index a draw may name: OpenGL ES 2 names none, and more than 32 bits is all of them. */
 	limits->largest_index = UINT32_MAX;

@@ -377,6 +377,9 @@ struct bind_socket_pending;
 struct bind_webauthn_pending;
 struct bind_clipboard_pending;
 
+/* What a window that sees WebGPU keeps (bind/webgpu-internal.h). */
+struct gpu_window;
+
 /* A document's sandboxing flags: a set flag forbids what it names (the allow- tokens of a sandbox clear them). */
 #define BIND_SANDBOX_POPUPS		0x0001U
 #define BIND_SANDBOX_TOP		0x0002U
@@ -1053,6 +1056,8 @@ struct bind_window {
 	int webgl_behind;
 	/* A WebGL context of this window's was lost with its device: the window is given no more (bind/webgl-loss.c). */
 	int webgl_refused;
+	/* What WebGPU keeps of the window (bind/webgpu.c); NULL until it sees it. */
+	struct gpu_window *webgpu;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*
@@ -2180,6 +2185,11 @@ extern const struct bind_group_native bind_web_audio_natives[];
 /* Ends the audio contexts a window computes, as it is detached (web-audio.c). */
 void bind_web_audio_forget(struct bind_window *window);
 
+/* The realm's host hook that takes a WebAssembly module to compile away from its thread (wasm-compile.c, vm_compile_wasm_later). */
+int bind_wasm_later(struct vm_realm *realm, struct wasm_compiling *compiling, const vm_value *request);
+/* Lets go of the modules a window waits for, as it is detached (wasm-compile.c). */
+void bind_wasm_forget(struct bind_window *window);
+
 /* The natives of the group "geometry" (surface-geometry.c). */
 extern const struct bind_group_native bind_geometry_natives[];
 /* The natives of the group "svg-values" (svg-geometry.c). */
@@ -2715,6 +2725,9 @@ int bind_image_bitmap_picture(struct vm_realm *realm, const struct bind_image_bi
 /* An OffscreenCanvas of a size without a context (offscreen.c). */
 int bind_canvas_offscreen_make(struct vm_realm *realm, uint64_t width, uint64_t height, vm_value *result);
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
+
+/* Writes the origin a window's GPU session is kept for: its tuple, or "null#<id>" for another (webgl.c). */
+void bind_gpu_origin_write(const struct bind_window *window, char *text, size_t capacity);
 
 /* Whether the window's animation callbacks wait for the device, as bind_webgl_deliver settled it (webgl.c). */
 int bind_webgl_behind(const struct bind_window *window);

@@ -17,16 +17,16 @@ mkdir -p "$work" || { echo "$name: FAIL (mkdir)"; exit 1; }
 make -f apps/browser/linux/Makefile -j3 CC="${CC:-cc}" MIKUSCAPE_LINUX_BUILD="$build" browser >"$work/make.log" 2>&1 ||
 	{ echo "$name: FAIL (engine build, see $work/make.log)"; exit 1; }
 # The objects libbrowser.so is linked from, as the Makefile's own link command names them.
-# WebGL's objects are left out: they need EGL.  bind/webgl-none.c answers what the others ask of them.
+# WebGL's and WebGPU's objects are left out: they need EGL or a GPU.  bind/webgl-none.c and webgpu-none.c answer what the others ask of them.
 objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
-    MIKUSCAPE_LINUX_BUILD="$build" browser | grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webgl(-[a-z]+)?\.o$')
+    MIKUSCAPE_LINUX_BUILD="$build" browser | grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -vE '/webgl/|/bind/webg(l|pu)(-[a-z]+)?\.o$')
 [ -n "$objects" ] || { echo "$name: FAIL (the engine's objects were not found)"; exit 1; }
 . ./tests/browser-host-heap.sh
 heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }
 # The object list is split into words on purpose.
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $heap_flags \
     -I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
-    tests/browser-typed-lend-host-test.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c $objects \
+    tests/browser-typed-lend-host-test.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c userland/desktop/libbrowser/bind/webgpu-none.c $objects \
     -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -lzed-egl -lzed-gles -l:libvulkan.so.1 -Wl,-rpath,"$root/$build/lib" \
     -Wl,-rpath-link,"$build/lib" -lm -ldl -lpthread -o "$work/test" 2>"$work/link.log" ||
 	{ echo "$name: FAIL (build, see $work/link.log)"; exit 1; }

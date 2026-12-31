@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu churn</title>
+<body>
+<script>
+// Asks for as many adapters as the query says, keeping none of them.
+const count = Number(location.search.slice(1)) || 10000;
+
+async function run() {
+	let adapters = 0;
+	for (let made = 0; made < count; made += 100) {
+		const asked = [];
+		for (let index = 0; index < 100; index++)
+			asked.push(navigator.gpu.requestAdapter());
+		for (const answer of await Promise.all(asked))
+			adapters += answer instanceof GPUAdapter ? 1 : 0;
+		// Garbage that brings the collector round.
+		for (let index = 0; index < 200; index++)
+			new Array(64).fill(index);
+	}
+	console.log(adapters >= count ? 'WEBGPU PASS churn adapters' : 'WEBGPU FAIL churn adapters ' + adapters);
+}
+
+run().then(() => console.log('WEBGPU DONE'), error => console.log('WEBGPU FAIL run threw ' + error.stack));
+</script>

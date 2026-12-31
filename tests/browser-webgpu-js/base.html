@@ -1,0 +1,214 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu base</title>
+<body>
+<script>
+// Each line is "WEBGPU PASS group name" or "WEBGPU FAIL group name why"; the last one is "WEBGPU DONE".
+const names = ('GPU GPUAdapter GPUAdapterInfo GPUBindGroup GPUBindGroupLayout GPUBuffer GPUBufferUsage GPUCanvasContext ' +
+	'GPUColorWrite GPUCommandBuffer GPUCommandEncoder GPUCompilationInfo GPUCompilationMessage GPUComputePassEncoder ' +
+	'GPUComputePipeline GPUDevice GPUDeviceLostInfo GPUError GPUExternalTexture GPUInternalError GPUMapMode ' +
+	'GPUOutOfMemoryError GPUPipelineError GPUPipelineLayout GPUQuerySet GPUQueue GPURenderBundle GPURenderBundleEncoder ' +
+	'GPURenderPassEncoder GPURenderPipeline GPUSampler GPUShaderModule GPUShaderStage GPUSupportedFeatures ' +
+	'GPUSupportedLimits GPUTexture GPUTextureUsage GPUTextureView GPUUncapturedErrorEvent GPUValidationError ' +
+	'WGSLLanguageFeatures').split(' ');
+const features = ['readonly_and_readwrite_storage_textures', 'packed_4x8_integer_dot_product',
+	'unrestricted_pointer_parameters', 'pointer_composite_access'];
+
+function check(group, name, value, why) {
+	console.log(value ? 'WEBGPU PASS ' + group + ' ' + name : 'WEBGPU FAIL ' + group + ' ' + name + ' ' + (why || ''));
+}
+
+function thrown(run) {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+async function rejected(promise) {
+	try {
+		await promise;
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+function wait(milliseconds) {
+	return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+// Without BROWSER_WEBGPU, nothing of WebGPU is seen.
+function hidden() {
+	check('hidden', 'in', !('gpu' in navigator));
+	check('hidden', 'member', navigator.gpu === undefined);
+	const seen = names.filter(name => name in globalThis);
+	check('hidden', 'names', seen.length === 0, seen.join(' '));
+	const own = Object.getOwnPropertyNames(globalThis).filter(name => /^(GPU|WGSL)/.test(name));
+	check('hidden', 'own', own.length === 0, own.join(' '));
+	check('hidden', 'prototype', !Object.getOwnPropertyNames(Object.getPrototypeOf(navigator)).includes('gpu'));
+}
+
+// An interface object as the others of the global object are: its name and length, its tag, its attributes, and that
+// neither a call nor new makes an object.
+function interfaceShape(name) {
+	const made = globalThis[name];
+	const property = Object.getOwnPropertyDescriptor(globalThis, name);
+	const prototype = Object.getOwnPropertyDescriptor(made, 'prototype');
+	const tag = Object.getOwnPropertyDescriptor(made.prototype, Symbol.toStringTag);
+	const constructor = Object.getOwnPropertyDescriptor(made.prototype, 'constructor');
+	check('shape', name + '-name', made.name === name && made.length === 0, made.name + ' ' + made.length);
+	check('shape', name + '-global', property.writable && !property.enumerable && property.configurable);
+	check('shape', name + '-prototype', !prototype.writable && !prototype.enumerable && !prototype.configurable &&
+		Object.getPrototypeOf(made.prototype) === Object.prototype);
+	check('shape', name + '-tag', tag && tag.value === name && !tag.writable && !tag.enumerable && tag.configurable);
+	check('shape', name + '-constructor', constructor.value === made && constructor.writable && !constructor.enumerable &&
+		constructor.configurable);
+	check('shape', name + '-illegal', thrown(() => new made()) instanceof TypeError && thrown(() => made()) instanceof TypeError);
+}
+
+// The GPU object, the preferred canvas format and the WGSL features.
+function surface() {
+	const gpu = navigator.gpu;
+	check('surface', 'instance', gpu instanceof GPU && typeof GPU === 'function');
+	check('surface', 'same', navigator.gpu === gpu);
+	check('surface', 'format', gpu.getPreferredCanvasFormat() === 'bgra8unorm');
+	const set = gpu.wgslLanguageFeatures;
+	check('surface', 'language', set instanceof WGSLLanguageFeatures && set === gpu.wgslLanguageFeatures);
+	interfaceShape('GPU');
+	interfaceShape('WGSLLanguageFeatures');
+	interfaceShape('GPUAdapter');
+	const prototype = WGSLLanguageFeatures.prototype;
+	const size = Object.getOwnPropertyDescriptor(prototype, 'size');
+	check('surface', 'size-property', size.enumerable && size.configurable && size.set === undefined &&
+		size.get.name === 'get size' && size.get.length === 0);
+	/* A setlike's keys is the very function of its values, so it bears that name. */
+	for (const [name, length, shown] of [['has', 1, 'has'], ['forEach', 1, 'forEach'], ['keys', 0, 'values'],
+		['values', 0, 'values'], ['entries', 0, 'entries']]) {
+		const member = Object.getOwnPropertyDescriptor(prototype, name);
+		check('surface', name + '-property', member && member.writable && member.enumerable && member.configurable &&
+			member.value.name === shown && member.value.length === length, member && member.value.name);
+	}
+	check('surface', 'keys-is-values', prototype.keys === prototype.values);
+	const symbol = Object.getOwnPropertyDescriptor(prototype, Symbol.iterator);
+	check('surface', 'symbol-iterator', symbol.value === prototype.values && symbol.writable && !symbol.enumerable &&
+		symbol.configurable);
+	check('surface', 'size', set.size === 4, set.size);
+	check('surface', 'has', features.every(name => set.has(name)) && !set.has('nothing') && !set.has(undefined) &&
+		thrown(() => set.has()) instanceof TypeError);
+	check('surface', 'values', [...set].sort().join() === [...features].sort().join(), [...set].join());
+	check('surface', 'iterators', [...set.keys()].join() === [...set].join() && [...set.values()].join() === [...set].join());
+	check('surface', 'entries', [...set.entries()].every(pair => pair.length === 2 && pair[0] === pair[1]) &&
+		[...set.entries()].length === 4);
+	const seen = [];
+	const self = {};
+	let given = true;
+	set.forEach(function (value, key, owner) {
+		given = given && value === key && owner === set && this === self;
+		seen.push(value);
+	}, self);
+	check('surface', 'forEach', given && seen.join() === [...set].join());
+	check('surface', 'foreach-type', thrown(() => set.forEach(1)) instanceof TypeError);
+	const iterator = set[Symbol.iterator]();
+	check('surface', 'iterator', iterator.next().value !== undefined && iterator[Symbol.iterator]() === iterator);
+	check('surface', 'wrong-this', thrown(() => GPU.prototype.getPreferredCanvasFormat.call({})) instanceof TypeError &&
+		thrown(() => Object.getOwnPropertyDescriptor(GPU.prototype, 'wgslLanguageFeatures').get.call({})) instanceof TypeError &&
+		thrown(() => set.has.call({}, 'a')) instanceof TypeError && thrown(() => set.values.call(gpu)) instanceof TypeError &&
+		thrown(() => size.get.call(prototype)) instanceof TypeError);
+}
+
+// The options of requestAdapter, on a GPU that reaches core.
+async function options() {
+	const gpu = navigator.gpu;
+	const made = gpu.requestAdapter();
+	check('request', 'promise', made instanceof Promise);
+	const first = await made;
+	check('request', 'adapter', first instanceof GPUAdapter);
+	const second = await gpu.requestAdapter();
+	check('request', 'new-each-time', second instanceof GPUAdapter && second !== first);
+	check('request', 'none', (await gpu.requestAdapter(undefined)) instanceof GPUAdapter &&
+		(await gpu.requestAdapter(null)) instanceof GPUAdapter && (await gpu.requestAdapter({})) instanceof GPUAdapter);
+	check('request', 'core', (await gpu.requestAdapter({ featureLevel: 'core' })) instanceof GPUAdapter);
+	check('request', 'compatibility', (await gpu.requestAdapter({ featureLevel: 'compatibility' })) instanceof GPUAdapter);
+	check('request', 'level', (await gpu.requestAdapter({ featureLevel: 'other' })) === null &&
+		(await gpu.requestAdapter({ featureLevel: 42 })) === null &&
+		(await gpu.requestAdapter({ featureLevel: '' })) === null);
+	check('request', 'level-undefined', (await gpu.requestAdapter({ featureLevel: undefined })) instanceof GPUAdapter);
+	check('request', 'fallback', (await gpu.requestAdapter({ forceFallbackAdapter: true })) === null);
+	check('request', 'no-fallback', (await gpu.requestAdapter({ forceFallbackAdapter: 0 })) instanceof GPUAdapter);
+	check('request', 'power', (await gpu.requestAdapter({ powerPreference: 'low-power' })) instanceof GPUAdapter &&
+		(await gpu.requestAdapter({ powerPreference: 'high-performance' })) instanceof GPUAdapter);
+	check('request', 'power-bad', (await rejected(gpu.requestAdapter({ powerPreference: 'x' }))) instanceof TypeError &&
+		(await rejected(gpu.requestAdapter({ powerPreference: '' }))) instanceof TypeError);
+	check('request', 'not-object', (await rejected(gpu.requestAdapter(5))) instanceof TypeError &&
+		(await rejected(gpu.requestAdapter('core'))) instanceof TypeError);
+	const order = [];
+	const asked = {};
+	for (const name of ['xrCompatible', 'powerPreference', 'forceFallbackAdapter', 'featureLevel'])
+		Object.defineProperty(asked, name, { get() { order.push(name); return undefined; } });
+	await gpu.requestAdapter(asked);
+	check('request', 'order', order.join() === 'featureLevel,forceFallbackAdapter,powerPreference,xrCompatible', order.join());
+	const own = new RangeError('mine');
+	check('request', 'getter-throws', (await rejected(gpu.requestAdapter({ get featureLevel() { throw own; } }))) === own);
+	const bad = GPU.prototype.requestAdapter.call({});
+	check('request', 'wrong-this', bad instanceof Promise && (await rejected(bad)) instanceof TypeError);
+	const many = await Promise.all([gpu.requestAdapter(), gpu.requestAdapter(), gpu.requestAdapter({ featureLevel: 'no' })]);
+	check('request', 'together', many[0] instanceof GPUAdapter && many[1] instanceof GPUAdapter && many[0] !== many[1] &&
+		many[2] === null);
+}
+
+// A navigator.gpu kept from a frame that went gives a promise that waits for ever.
+async function detached() {
+	const frame = document.createElement('iframe');
+	document.body.appendChild(frame);
+	const kept = frame.contentWindow.navigator.gpu;
+	frame.remove();
+	const made = kept.requestAdapter();
+	let answered = false;
+	made.then(() => { answered = true; }, () => { answered = true; });
+	await wait(300);
+	check('detached', 'pending', Object.prototype.toString.call(made) === '[object Promise]' && !answered);
+}
+
+// A worker has nothing of WebGPU (a page without its own threads has no workers).
+async function worker() {
+	if (typeof Worker === 'undefined')
+		return;
+	const source = 'postMessage([("gpu" in navigator), typeof GPU, typeof WGSLLanguageFeatures, typeof GPUAdapter].join());';
+	const made = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+	const answer = await new Promise(resolve => {
+		made.onmessage = event => resolve(event.data);
+		setTimeout(() => resolve('no answer'), 3000);
+	});
+	check('worker', 'hidden', answer === 'false,undefined,undefined,undefined', answer);
+	made.terminate();
+}
+
+// Without a GPU for the view every request gives null.
+async function nogpu() {
+	const gpu = navigator.gpu;
+	const first = await gpu.requestAdapter();
+	const second = await gpu.requestAdapter();
+	check('nogpu', 'null', first === null && second === null);
+	check('nogpu', 'level', (await gpu.requestAdapter({ featureLevel: 'compatibility' })) === null);
+}
+
+async function run() {
+	if (!('gpu' in navigator)) {
+		hidden();
+		return;
+	}
+	surface();
+	if ((await navigator.gpu.requestAdapter()) === null) {
+		await nogpu();
+		return;
+	}
+	await options();
+	await detached();
+	await worker();
+}
+
+run().then(() => console.log('WEBGPU DONE'), error => console.log('WEBGPU FAIL run threw ' + error.stack));
+</script>

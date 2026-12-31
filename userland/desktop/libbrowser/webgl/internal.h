@@ -113,6 +113,9 @@ struct webgl_limits {
 
 	/* The largest index a draw of an indexed buffer may name. */
 	uint32_t largest_index;
+
+	/* The most anisotropy a texture takes, on a device that filters so. */
+	GLfloat anisotropy;
 };
 
 /* The GL name of an object that went, to be deleted when its context is next used, with the bytes counted for it. */
@@ -121,6 +124,9 @@ struct webgl_dead {
 	GLuint name;
 	uint64_t bytes;
 };
+
+/* The bits of device_extensions: anisotropic filtering. */
+#define WEBGL_DEVICE_ANISOTROPY	0x1U
 
 /* The most levels a texture has (a side of 16384), and the faces. */
 #define WEBGL_LEVELS	15
@@ -418,6 +424,13 @@ struct webgl_context {
 
 	/* Whether WebGL 1's extension of the minimum and maximum blend equations is on. */
 	int blend_minmax;
+
+	/* Whether WebGL 1's extension of anisotropic filtering, and that of the renderer's names, are on. */
+	int anisotropic;
+	int renderer_info;
+
+	/* What the device's OpenGL ES lists that an extension of the page needs (WEBGL_DEVICE_*), read once when the context is made. */
+	unsigned device_extensions;
 
 	/* The units whose texture a draw has taken off OpenGL ES (samplers.c), a bit each; 0 between calls. */
 	uint32_t hidden_2d;

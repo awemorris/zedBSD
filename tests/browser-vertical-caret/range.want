@@ -1,0 +1,25 @@
+TT vertical-rl abcd T 0 | 175,20,26,0 | 175,20,26,0
+TT vertical-rl abcd T 2 | 175,44,26,0 | 175,44,26,0
+TT vertical-rl abcd T 4 | 175,68,26,0 | 175,68,26,0
+TT vertical-rl ab<br>cd L 2 | 151,44,26,0 | 151,44,26,0
+TT vertical-rl a<b style="font-size:30px">bc</b> B 1 | 168,50,40,0 | 168,50,40,0
+TT vertical-lr abcd T 0 | 19,20,26,0 | 19,20,26,0
+TT vertical-lr abcd T 2 | 19,44,26,0 | 19,44,26,0
+TT vertical-lr abcd T 4 | 19,68,26,0 | 19,68,26,0
+TT vertical-lr ab<br>cd L 2 | 43,44,26,0 | 43,44,26,0
+TT vertical-lr a<b style="font-size:30px">bc</b> B 1 | 12,50,40,0 | 12,50,40,0
+TT sideways-lr abcd T 0 | 19,200,26,0 | 19,200,26,0
+TT sideways-lr abcd T 2 | 19,176,26,0 | 19,176,26,0
+TT sideways-lr abcd T 4 | 19,152,26,0 | 19,152,26,0
+TT sideways-lr ab<br>cd L 2 | 43,176,26,0 | 43,176,26,0
+TT sideways-lr a<b style="font-size:30px">bc</b> B 1 | 12,170,40,0 | 12,170,40,0
+TT sideways-rl abcd T 0 | 175,20,26,0 | 175,20,26,0
+TT sideways-rl abcd T 2 | 175,44,26,0 | 175,44,26,0
+TT sideways-rl abcd T 4 | 175,68,26,0 | 175,68,26,0
+TT sideways-rl ab<br>cd L 2 | 151,44,26,0 | 151,44,26,0
+TT sideways-rl a<b style="font-size:30px">bc</b> B 1 | 168,50,40,0 | 168,50,40,0
+TT horizontal-tb abcd T 0 | 20,19,0,26 | 20,19,0,26
+TT horizontal-tb abcd T 2 | 44,19,0,26 | 44,19,0,26
+TT horizontal-tb abcd T 4 | 68,19,0,26 | 68,19,0,26
+TT horizontal-tb ab<br>cd L 2 | 44,43,0,26 | 44,43,0,26
+TT horizontal-tb a<b style="font-size:30px">bc</b> B 1 | 50,12,0,40 | 50,12,0,40

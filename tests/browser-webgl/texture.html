@@ -5,7 +5,8 @@
 <!--
   WebGL: textures.  The three interfaces of textures, framebuffers and
   renderbuffers, the arguments refused, the two forms of texImage2D and
-  texSubImage2D, and what textures show when they are drawn and read back.
+  texSubImage2D, what textures show when they are drawn and read back, and
+  the anisotropy and the renderer's names of the two extensions.
   Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
 -->
 <html><body>
@@ -370,6 +371,79 @@ check('sides that are no power of two', function () {
   var repeated = pixel(1, 1);
   if (repeated !== '0,0,0,255') return 'repeated ' + repeated;
   return error(gl.INVALID_OPERATION, function () { gl.generateMipmap(gl.TEXTURE_2D); });
+});
+
+group = 'extensions';
+var ANISOTROPY = 0x84FE;
+var MOST_ANISOTROPY = 0x84FF;
+var VENDOR = 0x9245;
+var RENDERER = 0x9246;
+
+// A question that is refused: null and INVALID_ENUM.
+function refused(run) {
+  var answer;
+  var whole = error(gl.INVALID_ENUM, function () { answer = run(); });
+  if (whole !== true) return whole;
+  return answer === null || answer === undefined || 'answered ' + answer;
+}
+
+var smooth = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, smooth);
+check('before the extensions their names are refused', function () {
+  var runs = [
+    function () { return gl.getParameter(MOST_ANISOTROPY); },
+    function () { return gl.getParameter(VENDOR); },
+    function () { return gl.getParameter(RENDERER); },
+    function () { return gl.getTexParameter(gl.TEXTURE_2D, ANISOTROPY); },
+    function () { gl.texParameterf(gl.TEXTURE_2D, ANISOTROPY, 1); },
+    function () { gl.texParameteri(gl.TEXTURE_2D, ANISOTROPY, 1); }
+  ];
+  for (var i = 0; i < runs.length; i++) {
+    var whole = refused(runs[i]);
+    if (whole !== true) return i + ' ' + whole;
+  }
+  return true;
+});
+var filtering;
+var naming;
+check('both are listed and given', function () {
+  var listed = gl.getSupportedExtensions();
+  if (listed.indexOf('EXT_texture_filter_anisotropic') < 0 || listed.indexOf('WEBGL_debug_renderer_info') < 0) return String(listed);
+  filtering = gl.getExtension('EXT_texture_filter_anisotropic');
+  naming = gl.getExtension('webgl_debug_renderer_info');
+  var values = [filtering.TEXTURE_MAX_ANISOTROPY_EXT, filtering.MAX_TEXTURE_MAX_ANISOTROPY_EXT, naming.UNMASKED_VENDOR_WEBGL, naming.UNMASKED_RENDERER_WEBGL];
+  return values.join() === [ANISOTROPY, MOST_ANISOTROPY, VENDOR, RENDERER].join() || String(values);
+});
+check('the names that are not offered', function () {
+  return (gl.getSupportedExtensions().indexOf('KHR_parallel_shader_compile') < 0 && gl.getExtension('KHR_parallel_shader_compile') === null) || 'offered';
+});
+check('the anisotropy', function () {
+  var most = gl.getParameter(MOST_ANISOTROPY);
+  if (most !== 16) return 'most ' + most;
+  var first = gl.getTexParameter(gl.TEXTURE_2D, ANISOTROPY);
+  if (first !== 1) return 'first ' + first;
+  gl.texParameterf(gl.TEXTURE_2D, ANISOTROPY, 1.5);
+  var fraction = gl.getTexParameter(gl.TEXTURE_2D, ANISOTROPY);
+  if (fraction !== 1.5) return 'fraction ' + fraction;
+  gl.texParameteri(gl.TEXTURE_2D, ANISOTROPY, 4);
+  var whole = gl.getTexParameter(gl.TEXTURE_2D, ANISOTROPY);
+  if (whole !== 4) return 'whole ' + whole;
+  var runs = [
+    function () { gl.texParameterf(gl.TEXTURE_2D, ANISOTROPY, 0.5); },
+    function () { gl.texParameterf(gl.TEXTURE_2D, ANISOTROPY, NaN); },
+    function () { gl.texParameteri(gl.TEXTURE_2D, ANISOTROPY, 0); }
+  ];
+  for (var i = 0; i < runs.length; i++) {
+    var small = error(gl.INVALID_VALUE, runs[i]);
+    if (small !== true) return i + ' ' + small;
+  }
+  var kept = gl.getTexParameter(gl.TEXTURE_2D, ANISOTROPY);
+  return (kept === 4 && clean() === true) || 'kept ' + kept;
+});
+check('the renderer names say no more than VENDOR and RENDERER', function () {
+  var names = [gl.getParameter(VENDOR), gl.getParameter(RENDERER)];
+  var same = names[0] === gl.getParameter(gl.VENDOR) && names[1] === gl.getParameter(gl.RENDERER);
+  return (same && names.join('|') === 'WebKit|WebKit WebGL' && clean() === true) || String(names);
 });
 
 console.log('WEBGL DONE');

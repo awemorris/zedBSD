@@ -181,7 +181,7 @@ bind_webgl_refused(
 	int refused;
 
 	/* The site's record in the process's table. */
-	webgl_origin_write(window, origin, sizeof(origin));
+	bind_gpu_origin_write(window, origin, sizeof(origin));
 	banned = gpu_session_banned(origin);
 	if (banned)
 		return "WebGL is off for this site after the GPU was reset twice.";
@@ -210,7 +210,7 @@ bind_webgl_loss_count(
 	window->webgl_refused = 1;
 
 	/* The site's loss, once. */
-	webgl_origin_write(window, origin, sizeof(origin));
+	bind_gpu_origin_write(window, origin, sizeof(origin));
 	refused = gpu_session_refused(origin);
 	if (!refused)
 		gpu_session_blame(origin);
@@ -227,7 +227,7 @@ bind_webgl_page_loaded(
 {
 	char origin[WEBGL_ORIGIN_TEXT];
 
-	webgl_origin_write(window, origin, sizeof(origin));
+	bind_gpu_origin_write(window, origin, sizeof(origin));
 	gpu_session_forgive(origin);
 }
 
