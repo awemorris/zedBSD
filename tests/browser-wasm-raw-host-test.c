@@ -3245,19 +3245,19 @@ test_catching(
 	results[0] = 99;
 	test_results[0] = VM_VALUE_NULL;
 	status = test_call_values(*catcher, VM_RAW_SHAPE(0, 1, 0, 1), args, results);
-	test_check(status == 0 && results[0] == 6, "T1", "the handler takes the exception and the frame goes on");
-	test_check(test_is_object(test_results[0], "caught"), "T1", "the register holds what was thrown");
-	test_check(test_realm->exception == VM_VALUE_UNDEFINED, "T1", "no exception is left");
-	test_check(test_realm->stack_top == 0, "T1", "the stack is as before");
+	test_check(status == 0 && results[0] == 6, "catch", "the handler takes the exception and the frame goes on");
+	test_check(test_is_object(test_results[0], "caught"), "catch", "the register holds what was thrown");
+	test_check(test_realm->exception == VM_VALUE_UNDEFINED, "catch", "no exception is left");
+	test_check(test_realm->stack_top == 0, "catch", "the stack is as before");
 
 	/* Nothing thrown: the handler is not entered. */
 	test_set_script("(function () { })");
 	results[0] = 99;
 	test_results[0] = VM_VALUE_NULL;
 	status = test_call_values(*catcher, VM_RAW_SHAPE(0, 1, 0, 1), args, results);
-	test_check(status == 0 && results[0] == 0 && test_results[0] == VM_VALUE_NULL, "T1", "no handler without a throw");
+	test_check(status == 0 && results[0] == 0 && test_results[0] == VM_VALUE_NULL, "catch", "no handler without a throw");
 	test_results[0] = VM_VALUE_NULL;
-	test_row("exceptions T1", "a handler takes a throw from a callee");
+	test_row("exceptions catch", "a handler takes a throw from a callee");
 }
 
 /* Two handlers that overlap: the first that holds the instruction takes it. */
@@ -3308,18 +3308,18 @@ test_nesting(
 
 		args[0] = 1;
 		status = test_run(*function, args, 1, results, 1);
-		test_check(status == 0 && results[0] == 1, "T2", "the first handler that holds the instruction takes it");
+		test_check(status == 0 && results[0] == 1, "ranges", "the first handler that holds the instruction takes it");
 		args[0] = 0;
 		status = test_run(*function, args, 1, results, 1);
 		if (pass == 0U) {
-			test_check(status == 0 && results[0] == 2, "T2", "outside the first range, the second takes it");
+			test_check(status == 0 && results[0] == 2, "ranges", "outside the first range, the second takes it");
 		} else {
-			test_check(status == VM_THROWN, "T2", "outside every range, the exception leaves");
+			test_check(status == VM_THROWN, "ranges", "outside every range, the exception leaves");
 			test_clear_exception();
 		}
-		test_check(test_realm->stack_top == 0, "T2", "the stack is as before");
+		test_check(test_realm->stack_top == 0, "ranges", "the stack is as before");
 	}
-	test_row("exceptions T2", "the handlers' ranges");
+	test_row("exceptions ranges", "the handlers' ranges");
 }
 
 /* What a script threw is what THROW_REF throws again, a null among them, which a register holds as the empty value. */
@@ -3344,9 +3344,9 @@ test_script_values(
 	vm_value object;
 	vm_value key;
 
-	/* The object a script throws, kept in the global o. */
-	object = test_evaluate("({ tag: 'thrown' })");
+	/* The object a script throws, kept in the global o; its key first, so that nothing collects before the global holds it. */
 	key = vm_key_from_ascii(test_heap, "o");
+	object = test_evaluate("({ tag: 'thrown' })");
 	status = vm_put_global(test_realm, key, object, 0);
 	if (status != 0)
 		exit(2);
@@ -3367,18 +3367,18 @@ test_script_values(
 		test_set_script(scripts[index]);
 		test_seen_value = VM_VALUE_UNDEFINED;
 		status = test_call_values(*function, VM_RAW_SHAPE(0, 0, 0, 0), args, results);
-		test_check(status == VM_THROWN, "T3", scripts[index]);
+		test_check(status == VM_THROWN, "values", scripts[index]);
 		if (index == 0U)
-			test_check(test_seen_value == VM_VALUE_EMPTY, "T3", "a caught null is the empty value");
+			test_check(test_seen_value == VM_VALUE_EMPTY, "values", "a caught null is the empty value");
 		else
-			test_check(test_seen_value != VM_VALUE_EMPTY, "T3", "another value is itself");
+			test_check(test_seen_value != VM_VALUE_EMPTY, "values", "another value is itself");
 		test_put_exception();
 		test_clear_exception();
-		test_check(test_script_true(same[index]), "T3", same[index]);
-		test_check(test_realm->stack_top == 0, "T3", "the stack is as before");
+		test_check(test_script_true(same[index]), "values", same[index]);
+		test_check(test_realm->stack_top == 0, "values", "the stack is as before");
 	}
 	test_seen_value = VM_VALUE_UNDEFINED;
-	test_row("exceptions T3", "a script's values go through and come back");
+	test_row("exceptions values", "a script's values go through and come back");
 }
 
 /* Runs a script as the callee of the catcher and checks whether its throw is caught. */
@@ -3446,25 +3446,25 @@ test_uncatchable(
 	test_last_trap = -1;
 	results[0] = 99;
 	status = test_call_values(*catcher, VM_RAW_SHAPE(0, 1, 0, 1), args, results);
-	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_DIVIDE, "T4", "a trap passes the handler");
-	test_check(test_marked(test_realm->exception), "T4", "the trap's error is marked");
-	test_check(test_realm->stack_top == 0, "T4", "the stack is as before");
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_DIVIDE, "uncaught", "a trap passes the handler");
+	test_check(test_marked(test_realm->exception), "uncaught", "the trap's error is marked");
+	test_check(test_realm->stack_top == 0, "uncaught", "the stack is as before");
 	test_put_exception();
 	test_clear_exception();
 
 	/* A script catches it as any other, and throws it again, frozen too: still not caught here. */
-	test_check(test_script_true("(function () { try { throw e; } catch (x) { return x === e; } })()"), "T4", "a script catches a trap");
+	test_check(test_script_true("(function () { try { throw e; } catch (x) { return x === e; } })()"), "uncaught", "a script catches a trap");
 	callee = test_host_unit(TEST_HOST_SCRIPT);
 	test_set_function(TEST_THROWING_ENTRY, *callee);
-	test_uncatchable_script(*catcher, "(function () { try { throw e; } catch (x) { throw x; } })", 0, "T4 rethrown");
-	test_uncatchable_script(*catcher, "(function () { throw Object.freeze(e); })", 0, "T4 frozen");
+	test_uncatchable_script(*catcher, "(function () { try { throw e; } catch (x) { throw x; } })", 0, "thrown again");
+	test_uncatchable_script(*catcher, "(function () { throw Object.freeze(e); })", 0, "frozen");
 
 	/* The page's own errors, and one that has a marked one as its prototype, are caught. */
-	test_uncatchable_script(*catcher, "(function () { var x = new Error('m'); x.name = 'RuntimeError'; throw x; })", 1, "T4 own error");
-	test_uncatchable_script(*catcher, "(function () { throw Object.create(e); })", 1, "T4 prototype");
+	test_uncatchable_script(*catcher, "(function () { var x = new Error('m'); x.name = 'RuntimeError'; throw x; })", 1, "own error");
+	test_uncatchable_script(*catcher, "(function () { throw Object.create(e); })", 1, "marked prototype");
 
 	/* A script's recursion that runs out. */
-	test_uncatchable_script(*catcher, "(function () { var f = function () { f(); }; f(); })", 0, "T4 script overflow");
+	test_uncatchable_script(*catcher, "(function () { var f = function () { f(); }; f(); })", 0, "script overflow");
 
 	/* A unit's recursion that runs out, with a handler at every frame. */
 	test_begin();
@@ -3476,9 +3476,9 @@ test_uncatchable(
 	self = test_make(1, 0, VM_RAW_SHAPE(0, 0, 0, 0));
 	test_set_function(TEST_THROWING_ENTRY, *self);
 	status = test_call_values(*self, VM_RAW_SHAPE(0, 0, 0, 0), args, results);
-	test_check(status == VM_THROWN, "T4", "a stack that runs out passes the handlers");
-	test_check(test_marked(test_realm->exception), "T4", "the overflow's error is marked");
-	test_check(test_realm->stack_top == 0, "T4", "the stack is as before");
+	test_check(status == VM_THROWN, "uncaught", "a stack that runs out passes the handlers");
+	test_check(test_marked(test_realm->exception), "uncaught", "the overflow's error is marked");
+	test_check(test_realm->stack_top == 0, "uncaught", "the stack is as before");
 	test_clear_exception();
 
 	/* A null thrown again. */
@@ -3488,16 +3488,16 @@ test_uncatchable(
 	self = test_make(1, 0, VM_RAW_SHAPE(0, 0, 0, 0));
 	test_last_trap = -1;
 	status = test_call_values(*self, VM_RAW_SHAPE(0, 0, 0, 0), args, results);
-	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_RETHROW_NULL, "T4", "THROW_REF of a null traps");
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_RETHROW_NULL, "uncaught", "THROW_REF of a null traps");
 	test_clear_exception();
 
 	/* The instances' own host marks each of its traps. */
 	for (index = 0; index < sizeof(reasons) / sizeof(reasons[0]); index++) {
 		status = wasm_instance_host.trap(test_realm, reasons[index]);
-		test_check(status == VM_THROWN && test_marked(test_realm->exception), "T4", "an instance's trap is marked");
+		test_check(status == VM_THROWN && test_marked(test_realm->exception), "uncaught", "an instance's trap is marked");
 		test_clear_exception();
 	}
-	test_row("exceptions T4", "traps and stack overflows are never caught");
+	test_row("exceptions uncaught", "traps and stack overflows are never caught");
 }
 
 /*
@@ -3555,19 +3555,19 @@ test_carry_once(
 		test_heap->space.modes.bodies = 1U;
 	}
 	status = test_call_values(*catcher, VM_RAW_SHAPE(2, 4, 2, 2), args, results);
-	test_check(status == 0, "T5", "the exception is caught and read");
-	test_check(results[0] == 0x0123456789ABCDEFULL && results[1] == 42, "T5", "the numbers come back");
-	test_check(results[2] == 1 && results[3] == 0, "T5", "the tag is the thrown one");
-	test_check(test_results[0] == test_arguments[0] && test_results[1] == test_arguments[1], "T5", "the references are the same");
-	test_check(test_is_object(test_results[0], "first") && test_is_object(test_results[1], "second"), "T5", "and whole");
-	test_check(test_realm->stack_top == 0, "T5", "the stack is as before");
+	test_check(status == 0, "carry", "the exception is caught and read");
+	test_check(results[0] == 0x0123456789ABCDEFULL && results[1] == 42, "carry", "the numbers come back");
+	test_check(results[2] == 1 && results[3] == 0, "carry", "the tag is the thrown one");
+	test_check(test_results[0] == test_arguments[0] && test_results[1] == test_arguments[1], "carry", "the references are the same");
+	test_check(test_is_object(test_results[0], "first") && test_is_object(test_results[1], "second"), "carry", "and whole");
+	test_check(test_realm->stack_top == 0, "carry", "the stack is as before");
 	test_arguments[0] = VM_VALUE_NULL;
 	test_arguments[1] = VM_VALUE_NULL;
 	test_results[0] = VM_VALUE_NULL;
 	test_results[1] = VM_VALUE_NULL;
 }
 
-/* T5 with two collections after the catch, T6 with a copy at every allocation, the throw's among them. */
+/* The carried values with two collections after the catch, then with a copy at every allocation, the throw's among them. */
 static void
 test_carrying(
 	void)
@@ -3576,14 +3576,14 @@ test_carrying(
 	size_t copies;
 
 	test_carry_once(0);
-	test_row("exceptions T5", "an exception keeps what it carries");
+	test_row("exceptions carry", "an exception keeps what it carries");
 
 	saved = test_heap->space.modes;
 	copies = vm_heap_minor_collections(test_heap);
 	test_carry_once(1);
 	test_heap->space.modes = saved;
-	test_check(vm_heap_minor_collections(test_heap) > copies, "T6", "the collector copied meanwhile");
-	test_row("exceptions T6", "the throw's allocations collect");
+	test_check(vm_heap_minor_collections(test_heap) > copies, "moving", "the collector copied meanwhile");
+	test_row("exceptions moving", "the throw's allocations collect");
 }
 
 /* TAG_TEST of values that are no exception gives 0; TAG_TAKE of another tag ends the run with EINVAL. */
@@ -3758,7 +3758,7 @@ test_handler_checks(
 	test_tag_take(0, 0, 0, 2, 4, 0);
 	test_return(0);
 	test_refused("TAG_TAKE exception past the frame", 4, 2, TEST_NUMBERS(0, 0), 0);
-	test_row("exceptions T7", "handlers and numbers the check refuses");
+	test_row("exceptions checks", "handlers and numbers the check refuses");
 }
 
 /* A throw from many frames down to the handler of the first, again and again. */
@@ -3814,8 +3814,8 @@ test_deep_throw(
 			break;
 		}
 	}
-	test_check(good, "T8", "every round's value arrives and leaves the stack as before");
-	test_row("exceptions T8", "a throw through many frames, over and over");
+	test_check(good, "depth", "every round's value arrives and leaves the stack as before");
+	test_row("exceptions depth", "a throw through many frames, over and over");
 }
 
 /* The handlers of a unit and the exceptions, from the catch to the check. */
