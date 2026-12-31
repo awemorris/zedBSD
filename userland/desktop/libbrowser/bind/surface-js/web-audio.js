@@ -23,6 +23,8 @@
   // analyser, convolver, dynamics compressor and panner) are made with host.nodeMake, an IIR filter with host.iirMake,
   // which takes its coefficients as doubles.  A node whose channel settings are held has them in its record's limits; a
   // node's options are checked before its node is made.
+  // A media element's sound goes into an AudioContext's graph with host.mediaMake, once for each element; the record of
+  // its node is kept while the element lasts, so that a node the page let go goes on playing it.
   // A context's listener is the graph's, made a page's object when it is first read; its record is like a node's where
   // its parameters need it.  A panner's settings are kept in its record and given to the engine all at once
   // (host.pannerSet).
@@ -44,6 +46,13 @@
 
   // The offline contexts this group computes, by the engine's number of each.
   var busy = create(null);
+
+  // The record of the node that plays each media element's sound.
+  var taps = new host.WeakMap();
+
+  // host.mediaMake's answers for an element it cannot take.
+  var MEDIA_TAKEN = 1;
+  var MEDIA_OTHER = 2;
 
   // What each decodeAudioData of this group waits for, by the engine's number of the decoding.
   var decodings = create(null);
@@ -1487,6 +1496,45 @@
     if (pan !== undefined) host.paramWrite(node.handle, 0, pan);
   }
 
+  // Makes a media element source's object over a media element, whose sound goes into the context's graph from now on.
+  // An element's sound is taken once, by whatever context.
+  function openMedia(object, context, element, told) {
+    var taken = `${told}HTMLMediaElement already connected previously to a different MediaElementSourceNode.`;
+    var handle, node;
+    if (call(weakMapGet, taps, element) !== undefined) throw host.domException('InvalidStateError', taken);
+    handle = host.mediaMake(context.handle, element);
+    if (handle === MEDIA_OTHER) throw new TypeError(`${told}The provided value is not of type 'HTMLMediaElement'.`);
+    if (handle === MEDIA_TAKEN) throw host.domException('InvalidStateError', taken);
+    node = keepNode(object, 'MediaElementAudioSourceNode', context, handle, 'media', 0, 1);
+    node.element = element;
+    call(weakMapSet, taps, element, node);
+    return node;
+  }
+
+  // context.createMediaElementSource(element) of an AudioContext.
+  function createMediaSource(receiver, given, element) {
+    var told = "Failed to execute 'createMediaElementSource' on 'AudioContext': ";
+    var context = needOnline(receiver);
+    var object;
+    needArguments(given, 1, told);
+    object = create(host.prototype('MediaElementAudioSourceNode'));
+    openMedia(object, context, element, told);
+    return object;
+  }
+
+  // new MediaElementAudioSourceNode(context, options), whose context is an AudioContext.
+  function newMedia(object, given, context, options) {
+    var told = "Failed to construct 'MediaElementAudioSourceNode': ";
+    var record, element;
+    needArguments(given, 2, told);
+    record = constructorArguments(given, context, options, told);
+    if (record.offline) throw new TypeError(`${told}parameter 1 is not of type 'AudioContext'.`);
+    element = memberOf(options, 'mediaElement');
+    if (element === undefined)
+      throw new TypeError(`${told}Failed to read the 'mediaElement' property from 'MediaElementAudioSourceOptions': Required member is undefined.`);
+    openMedia(object, record, element, told);
+  }
+
   // The settings of a new panner, in the form the checks and the engine take them.
   function pannerSettings() {
     return {
@@ -2121,6 +2169,9 @@
         call(support.handlers.error.set, receiver, value);
       },
       close: function (receiver) { return closeAudio(receiver); },
+      createMediaElementSource: function (receiver, element) {
+        return createMediaSource(receiver, arguments.length - 1, element);
+      },
       getOutputTimestamp: function (receiver) { return timestamp(receiver); },
       resume: function (receiver) { return resumeAudio(receiver); },
       suspend: function (receiver) { return suspendAudio(receiver); }
@@ -2193,6 +2244,10 @@
     },
     AudioDestinationNode: {
       get_maxChannelCount: function (receiver) { return needDestination(receiver).context.channels; }
+    },
+    MediaElementAudioSourceNode: {
+      construct: function (object, context, options) { newMedia(object, arguments.length - 1, context, options); },
+      get_mediaElement: function (receiver) { return needType(receiver, 'media').element; }
     },
     GainNode: {
       construct: function (object, context, options) { newGain(object, arguments.length - 1, context, options); },

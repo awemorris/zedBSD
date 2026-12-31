@@ -6129,6 +6129,8 @@ static const char prelude_group_web_audio_0[] =
 	"  // analyser, convolver, dynamics compressor and panner) are made with host.nodeMake, an IIR filter with host.iirMake,\n"
 	"  // which takes its coefficients as doubles.  A node whose channel settings are held has them in its record's limits; a\n"
 	"  // node's options are checked before its node is made.\n"
+	"  // A media element's sound goes into an AudioContext's graph with host.mediaMake, once for each element; the record of\n"
+	"  // its node is kept while the element lasts, so that a node the page let go goes on playing it.\n"
 	"  // A context's listener is the graph's, made a page's object when it is first read; its record is like a node's where\n"
 	"  // its parameters need it.  A panner's settings are kept in its record and given to the engine all at once\n"
 	"  // (host.pannerSet).\n"
@@ -6150,6 +6152,13 @@ static const char prelude_group_web_audio_0[] =
 	"\n"
 	"  // The offline contexts this group computes, by the engine's number of each.\n"
 	"  var busy = create(null);\n"
+	"\n"
+	"  // The record of the node that plays each media element's sound.\n"
+	"  var taps = new host.WeakMap();\n"
+	"\n"
+	"  // host.mediaMake's answers for an element it cannot take.\n"
+	"  var MEDIA_TAKEN = 1;\n"
+	"  var MEDIA_OTHER = 2;\n"
 	"\n"
 	"  // What each decodeAudioData of this group waits for, by the engine's number of the decoding.\n"
 	"  var decodings = create(null);\n"
@@ -6431,7 +6440,8 @@ static const char prelude_group_web_audio_0[] =
 	"  // What the constructor of a node is given: the context's record and options that are an object or nothing.\n"
 	"  function constructorArguments(given, context, options, told) {\n"
 	"    var record;\n"
-	"    if (given < 1) throw new TypeError(`${told}1 argument required, but only 0 present.`);\n"
+	"    if (given < 1) throw new TypeError(`${told}1 argument required, but only 0 present.`);\n";
+static const char prelude_group_web_audio_1[] =
 	"    record = call(weakMapGet, records, context);\n"
 	"    if (record === undefined || record.kind !== 'context')\n"
 	"      throw new TypeError(`${told}parameter 1 is not of type 'BaseAudioContext'.`);\n"
@@ -6440,8 +6450,7 @@ static const char prelude_group_web_audio_0[] =
 	"    return record;\n"
 	"  }\n"
 	"\n"
-	"  // new GainNode(context, options).\n";
-static const char prelude_group_web_audio_1[] =
+	"  // new GainNode(context, options).\n"
 	"  function newGain(object, given, context, options) {\n"
 	"    var told = \"Failed to construct 'GainNode': \";\n"
 	"    var record = constructorArguments(given, context, options, told);\n"
@@ -6795,7 +6804,8 @@ static const char prelude_group_web_audio_1[] =
 	"    throw new TypeError(`${told}Overload resolution failed.`);\n"
 	"  }\n"
 	"\n"
-	"  // node.disconnect in all its forms; an output or an input that is not named is every one.\n"
+	"  // node.disconnect in all its forms; an output or an input that is not named is every one.\n";
+static const char prelude_group_web_audio_2[] =
 	"  function disconnect(receiver, given, first, second, third) {\n"
 	"    var told = \"Failed to execute 'disconnect' on 'AudioNode': \";\n"
 	"    var from = need(receiver, 'node');\n"
@@ -6806,8 +6816,7 @@ static const char prelude_group_web_audio_1[] =
 	"    }\n"
 	"    to = call(weakMapGet, records, first);\n"
 	"    kind = to === undefined ? undefined : to.kind;\n"
-	"    if (kind === 'node') {\n";
-static const char prelude_group_web_audio_2[] =
+	"    if (kind === 'node') {\n"
 	"      answer = host.disconnect(from.handle, given < 2 ? -1 : second >>> 0, to.handle, given < 3 ? -1 : third >>> 0);\n"
 	"      refused(answer, told);\n"
 	"      return;\n"
@@ -7178,12 +7187,12 @@ static const char prelude_group_web_audio_2[] =
 	"    return new support.Promise(function (resolve) {\n"
 	"      var told = \"Failed to execute 'startRendering' on 'OfflineAudioContext': \";\n"
 	"      var context = needOffline(receiver);\n"
-	"      var handle;\n"
+	"      var handle;\n";
+static const char prelude_group_web_audio_3[] =
 	"      if (context.started) throw host.domException('InvalidStateError', `${told}cannot call startRendering more than once.`);\n"
 	"      if (!host.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);\n"
 	"      handle = host.bufferOpen(context.rate, context.channels, context.length);\n"
-	"      if (handle === null || host.offlineStart(context.handle, handle) !== 0)\n";
-static const char prelude_group_web_audio_3[] =
+	"      if (handle === null || host.offlineStart(context.handle, handle) !== 0)\n"
 	"        throw host.domException('NotSupportedError', `${told}The result of ${context.length} frames cannot be computed.`);\n"
 	"      context.started = true;\n"
 	"      context.resolve = resolve;\n"
@@ -7521,7 +7530,8 @@ static const char prelude_group_web_audio_3[] =
 	"    if (count < 1 || count > 32)\n"
 	"      throw host.domException('IndexSizeError', `${told}The number of channels provided (${count}) is outside the range [1, 32].`);\n"
 	"  }\n"
-	"\n"
+	"\n";
+static const char prelude_group_web_audio_4[] =
 	"  // A number of ports a node's options name, or 6 when they name none.\n"
 	"  function portsOf(options, name) {\n"
 	"    var member = memberOf(options, name);\n"
@@ -7532,8 +7542,7 @@ static const char prelude_group_web_audio_3[] =
 	"  function splitterLimits(outputs) {\n"
 	"    return { __proto__: null, count: outputs, mode: 'explicit', how: 'discrete' };\n"
 	"  }\n"
-	"\n";
-static const char prelude_group_web_audio_4[] =
+	"\n"
 	"  // Makes a channel splitter's object.\n"
 	"  function openSplitter(object, context, outputs) {\n"
 	"    var node = openNode(object, context, 'ChannelSplitterNode', 'splitter', SPLITTER, 1, outputs, 0);\n"
@@ -7595,6 +7604,45 @@ static const char prelude_group_web_audio_4[] =
 	"    node = openStereoPanner(object, record);\n"
 	"    applyOptions(node, settings, told);\n"
 	"    if (pan !== undefined) host.paramWrite(node.handle, 0, pan);\n"
+	"  }\n"
+	"\n"
+	"  // Makes a media element source's object over a media element, whose sound goes into the context's graph from now on.\n"
+	"  // An element's sound is taken once, by whatever context.\n"
+	"  function openMedia(object, context, element, told) {\n"
+	"    var taken = `${told}HTMLMediaElement already connected previously to a different MediaElementSourceNode.`;\n"
+	"    var handle, node;\n"
+	"    if (call(weakMapGet, taps, element) !== undefined) throw host.domException('InvalidStateError', taken);\n"
+	"    handle = host.mediaMake(context.handle, element);\n"
+	"    if (handle === MEDIA_OTHER) throw new TypeError(`${told}The provided value is not of type 'HTMLMediaElement'.`);\n"
+	"    if (handle === MEDIA_TAKEN) throw host.domException('InvalidStateError', taken);\n"
+	"    node = keepNode(object, 'MediaElementAudioSourceNode', context, handle, 'media', 0, 1);\n"
+	"    node.element = element;\n"
+	"    call(weakMapSet, taps, element, node);\n"
+	"    return node;\n"
+	"  }\n"
+	"\n"
+	"  // context.createMediaElementSource(element) of an AudioContext.\n"
+	"  function createMediaSource(receiver, given, element) {\n"
+	"    var told = \"Failed to execute 'createMediaElementSource' on 'AudioContext': \";\n"
+	"    var context = needOnline(receiver);\n"
+	"    var object;\n"
+	"    needArguments(given, 1, told);\n"
+	"    object = create(host.prototype('MediaElementAudioSourceNode'));\n"
+	"    openMedia(object, context, element, told);\n"
+	"    return object;\n"
+	"  }\n"
+	"\n"
+	"  // new MediaElementAudioSourceNode(context, options), whose context is an AudioContext.\n"
+	"  function newMedia(object, given, context, options) {\n"
+	"    var told = \"Failed to construct 'MediaElementAudioSourceNode': \";\n"
+	"    var record, element;\n"
+	"    needArguments(given, 2, told);\n"
+	"    record = constructorArguments(given, context, options, told);\n"
+	"    if (record.offline) throw new TypeError(`${told}parameter 1 is not of type 'AudioContext'.`);\n"
+	"    element = memberOf(options, 'mediaElement');\n"
+	"    if (element === undefined)\n"
+	"      throw new TypeError(`${told}Failed to read the 'mediaElement' property from 'MediaElementAudioSourceOptions': Required member is undefined.`);\n"
+	"    openMedia(object, record, element, told);\n"
 	"  }\n"
 	"\n"
 	"  // The settings of a new panner, in the form the checks and the engine take them.\n"
@@ -7830,7 +7878,8 @@ static const char prelude_group_web_audio_4[] =
 	"  // Makes an analyser's object, with the settings of a new one.\n"
 	"  function openAnalyser(object, context) {\n"
 	"    var node = openNode(object, context, 'AnalyserNode', 'analyser', ANALYSER, 1, 1, 0);\n"
-	"    node.fftSize = 2048;\n"
+	"    node.fftSize = 2048;\n";
+static const char prelude_group_web_audio_5[] =
 	"    node.least = -100;\n"
 	"    node.most = -30;\n"
 	"    node.smoothing = 0.8;\n"
@@ -7882,8 +7931,7 @@ static const char prelude_group_web_audio_4[] =
 	"  function analyse(receiver, given, method, array, spectrum, bytes) {\n"
 	"    var told = `Failed to execute '${method}' on 'AnalyserNode': `;\n"
 	"    var node = needType(receiver, 'analyser');\n"
-	"    needArguments(given, 1, told);\n";
-static const char prelude_group_web_audio_5[] =
+	"    needArguments(given, 1, told);\n"
 	"    if (!bytes && host.floatsLength(array) < 0) throw new TypeError(`${told}parameter 1 is not of type 'Float32Array'.`);\n"
 	"    host.analyserRead(node.handle, array, spectrum, bytes);\n"
 	"  }\n"
@@ -8152,7 +8200,8 @@ static const char prelude_group_web_audio_5[] =
 	"        var context = need(receiver, 'context');\n"
 	"        var count = outputs === undefined ? 6 : outputs >>> 0;\n"
 	"        var object;\n"
-	"        checkPorts(count, \"Failed to execute 'createChannelSplitter' on 'BaseAudioContext': \");\n"
+	"        checkPorts(count, \"Failed to execute 'createChannelSplitter' on 'BaseAudioContext': \");\n";
+static const char prelude_group_web_audio_6[] =
 	"        object = create(host.prototype('ChannelSplitterNode'));\n"
 	"        openSplitter(object, context, count);\n"
 	"        return object;\n"
@@ -8214,8 +8263,7 @@ static const char prelude_group_web_audio_5[] =
 	"      get_renderQuantumSize: function (receiver) {\n"
 	"        need(receiver, 'context');\n"
 	"        return 128;\n"
-	"      },\n";
-static const char prelude_group_web_audio_6[] =
+	"      },\n"
 	"      decodeAudioData: function (receiver, data, success, failure) {\n"
 	"        return decodeAudioData(receiver, arguments.length - 1, data, success, failure);\n"
 	"      }\n"
@@ -8233,6 +8281,9 @@ static const char prelude_group_web_audio_6[] =
 	"        call(support.handlers.error.set, receiver, value);\n"
 	"      },\n"
 	"      close: function (receiver) { return closeAudio(receiver); },\n"
+	"      createMediaElementSource: function (receiver, element) {\n"
+	"        return createMediaSource(receiver, arguments.length - 1, element);\n"
+	"      },\n"
 	"      getOutputTimestamp: function (receiver) { return timestamp(receiver); },\n"
 	"      resume: function (receiver) { return resumeAudio(receiver); },\n"
 	"      suspend: function (receiver) { return suspendAudio(receiver); }\n"
@@ -8305,6 +8356,10 @@ static const char prelude_group_web_audio_6[] =
 	"    },\n"
 	"    AudioDestinationNode: {\n"
 	"      get_maxChannelCount: function (receiver) { return needDestination(receiver).context.channels; }\n"
+	"    },\n"
+	"    MediaElementAudioSourceNode: {\n"
+	"      construct: function (object, context, options) { newMedia(object, arguments.length - 1, context, options); },\n"
+	"      get_mediaElement: function (receiver) { return needType(receiver, 'media').element; }\n"
 	"    },\n"
 	"    GainNode: {\n"
 	"      construct: function (object, context, options) { newGain(object, arguments.length - 1, context, options); },\n"
@@ -8452,7 +8507,8 @@ static const char prelude_group_web_audio_6[] =
 	"        var told = \"Failed to set the 'refDistance' property on 'PannerNode': \";\n"
 	"        var node = needType(receiver, 'panner');\n"
 	"        changePanner(node, 'refDistance', timeOf(value, told), told);\n"
-	"      },\n"
+	"      },\n";
+static const char prelude_group_web_audio_7[] =
 	"      get_maxDistance: function (receiver) { return needType(receiver, 'panner').maxDistance; },\n"
 	"      set_maxDistance: function (receiver, value) {\n"
 	"        var told = \"Failed to set the 'maxDistance' property on 'PannerNode': \";\n"
@@ -8501,8 +8557,7 @@ static const char prelude_group_web_audio_6[] =
 	"        if (FILTERS[text] !== undefined) setFilter(node, text);\n"
 	"      },\n"
 	"      get_frequency: function (receiver) { return needType(receiver, 'biquad').params[0].object; },\n"
-	"      get_detune: function (receiver) { return needType(receiver, 'biquad').params[1].object; },\n";
-static const char prelude_group_web_audio_7[] =
+	"      get_detune: function (receiver) { return needType(receiver, 'biquad').params[1].object; },\n"
 	"      get_Q: function (receiver) { return needType(receiver, 'biquad').params[2].object; },\n"
 	"      get_gain: function (receiver) { return needType(receiver, 'biquad').params[3].object; },\n"
 	"      getFrequencyResponse: function (receiver, frequency, magnitude, phase) {\n"

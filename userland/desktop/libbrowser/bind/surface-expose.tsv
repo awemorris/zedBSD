@@ -1147,7 +1147,7 @@ M	AudioContext	baseLatency	script:web-audio
 M	AudioContext	outputLatency	script:web-audio
 M	AudioContext	onerror	script:web-audio
 M	AudioContext	close	script:web-audio
-M	AudioContext	createMediaElementSource	absent
+M	AudioContext	createMediaElementSource	script:web-audio
 M	AudioContext	createMediaStreamDestination	absent
 M	AudioContext	createMediaStreamSource	absent
 M	AudioContext	getOutputTimestamp	script:web-audio
@@ -1288,6 +1288,9 @@ M	PannerNode	coneOuterAngle	script:web-audio
 M	PannerNode	coneOuterGain	script:web-audio
 M	PannerNode	setOrientation	script:web-audio
 M	PannerNode	setPosition	script:web-audio
+X	MediaElementAudioSourceNode	lazy	script:web-audio	wrap
+R	MediaElementAudioSourceNode	surface:AudioNode
+M	MediaElementAudioSourceNode	mediaElement	script:web-audio
 X	StereoPannerNode	lazy	script:web-audio	wrap
 R	StereoPannerNode	surface:AudioNode
 M	StereoPannerNode	pan	script:web-audio

@@ -16,7 +16,8 @@
 # runs and as it moves, and as a page that ends with contexts still playing; tests/browser-webaudio/effect.html checks
 # the nodes that shape sound, as the collector usually runs and as it moves, as tests/browser-webaudio/reverb.html
 # does the convolver, the compressor and the IIR filter and tests/browser-webaudio/panner.html the listener and the
-# panner; and tests/browser-webaudio/live-gesture.html,
+# panner; tests/browser-webaudio/media-source.html checks a media element's sound in a graph, with
+# BROWSER_AUTOPLAY=1, as the collector usually runs and as it moves; and tests/browser-webaudio/live-gesture.html,
 # with a click from --click and without BROWSER_AUTOPLAY, what the user's first click changes.  A page prints WEBAUDIO
 # PASS name or WEBAUDIO FAIL name why on the console and WEBAUDIO DONE when it ran to the end.  The files in WORK_DIR are written
 # over, and none is removed.
@@ -119,6 +120,19 @@ judge panner $? "pn1" "pn2" "pn3" "pn4" "pn5" "pn6" "pn7" "pn8" "pn9" "pn10"
 (cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render --settle-ms=20000 \
 	--output=panner-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>panner-moving.log)
 judge panner-moving $? "pn1" "pn2" "pn3" "pn4" "pn5" "pn6" "pn7" "pn8" "pn9" "pn10"
+
+# A media element's sound in a graph: hidden, as the collector usually runs, and as it moves.
+page=$root/tests/browser-webaudio/media-source.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=media-source-hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>media-source-hidden.log)
+judge media-source-hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 timeout 120 "$browser" --render --settle-ms=20000 \
+	--output=media-source.ppm --width=200 --height=200 "$page" >/dev/null 2>media-source.log)
+judge media-source $? "m1" "m2" "m3" "m4" "m5" "m6"
+(cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render \
+	--settle-ms=60000 --output=media-source-moving.ppm --width=200 --height=200 "$page" >/dev/null \
+	2>media-source-moving.log)
+judge media-source-moving $? "m1" "m2" "m3" "m4" "m5" "m6"
 
 # The offline renderings: as the collector usually runs, and as it moves.
 page=$root/tests/browser-webaudio/offline.html
