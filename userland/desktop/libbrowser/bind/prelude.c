@@ -405,6 +405,8 @@ static int prelude_css_timeline(struct vm_realm *realm, vm_value this_value, con
 static int prelude_css_animation_timing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_range(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_range_write(const vm_value *args, uint32_t serial, int end, vm_value text, vm_value *result);
+static int prelude_timeline_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_range_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_timeline_percent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_transition_endpoints(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_color(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -9422,7 +9424,7 @@ prelude_element_of(
  * timelineMeasure(source, subject, axis, inset0, inset1, layout): what a
  * script's scroll or view timeline measures: null when it is inactive,
  * undefined when only a layout could tell, or [scroll, E0, E1, X0, X1,
- * horizontal, scroller (null: the document's), direction].
+ * horizontal, scroller (null: the document's), direction, scroll length].
  */
 static int
 prelude_timeline_measure(
@@ -9436,7 +9438,7 @@ prelude_timeline_measure(
 	struct bind_timeline_measure measure;
 	struct bind_window *window;
 	struct wb_units insets[2];
-	vm_value parts[8];
+	vm_value parts[9];
 	vm_value value;
 	size_t mark;
 	unsigned slot;
@@ -9480,9 +9482,9 @@ prelude_timeline_measure(
 
 	/* The measure as an array. */
 	mark = vm_pin_enter(realm->heap);
-	for (slot = 0; slot < 8U; slot++)
+	for (slot = 0; slot < 9U; slot++)
 		parts[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, parts, 8U);
+	vm_pin_local_values(realm->heap, parts, 9U);
 	parts[0] = vm_value_number(measure.scroll);
 	for (slot = 0; slot < 4U; slot++)
 		parts[1U + slot] = vm_value_number(measure.edge[slot]);
@@ -9491,8 +9493,9 @@ prelude_timeline_measure(
 	if (measure.scroller != NULL)
 		status = bind_wrap(window, &measure.scroller->node, &parts[6]);
 	parts[7] = vm_value_int32(measure.direction);
+	parts[8] = vm_value_number(measure.scroll_length);
 	if (status == 0)
-		status = js_builtin_array(realm, parts, 8U, result);
+		status = js_builtin_array(realm, parts, 9U, result);
 	return vm_pin_return(realm->heap, mark, status);
 }
 
@@ -9700,6 +9703,101 @@ prelude_timeline_inset_valid(
 		return status;
 	*result = vm_value_boolean(1);
 	return 0;
+}
+
+/*
+ * timelineLength(subject, source, text, basis, layout): the pixels an offset
+ * of animation-range stands for in the style of the subject (of the source
+ * without one), its percentage of basis pixels; null when there is no box or
+ * the text is not an offset, undefined when only a layout could tell.
+ */
+static int
+prelude_timeline_length(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_timeline_query query;
+	struct bind_timeline_measure measure;
+	struct bind_window *window;
+	struct wb_units units;
+	vm_value value;
+	int known;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	value = js_argument(args, count, 2);
+	if (window->detached || window->host.script_timeline == NULL || !vm_value_is_string(value))
+		return 0;
+
+	/* What is asked, the text copied before anything is laid out. */
+	memset(&query, 0, sizeof(query));
+	query.subject = prelude_element_of(js_argument(args, count, 0));
+	query.source = prelude_element_of(js_argument(args, count, 1));
+	query.layout = vm_to_boolean(js_argument(args, count, 4));
+	wb_units_init(&units);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &units);
+	query.length_text = units.data;
+	query.length_text_length = units.length;
+	value = js_argument(args, count, 3);
+	if (vm_value_is_number(value))
+		query.length_basis = vm_value_as_number(value);
+	known = 0;
+	if (status == 0)
+		known = window->host.script_timeline(window->host.context, window, &query, &measure);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+	if (known < 0)
+		*result = VM_VALUE_UNDEFINED;
+	else if (known > 0)
+		*result = vm_value_number(measure.length);
+	return 0;
+}
+
+/*
+ * parseRange(text): an edge of animation-range a script wrote, as [the range
+ * name's number, where its offset starts, where it ends] in the text (the last
+ * two 0 without an offset), or null for another text.
+ */
+static int
+prelude_timeline_range_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	vm_value parts[3];
+	vm_value value;
+	size_t from;
+	size_t to;
+	int name;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_string(value))
+		return 0;
+	wb_units_init(&units);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &units);
+	if (status == 0)
+		status = css_timeline_range_text(realm->heap, units.data, units.length, &name, &from, &to);
+	wb_units_release(&units);
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+	parts[0] = vm_value_int32(name);
+	parts[1] = vm_value_number((double)from);
+	parts[2] = vm_value_number((double)to);
+	return js_builtin_array(realm, parts, 3U, result);
 }
 
 /* timelineUnit(unit, number): a CSSUnitValue, as CSS.percent and CSS.px make them. */
@@ -18862,6 +18960,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "timelineMeasure", 6, prelude_timeline_measure, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "timelineMeasure", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineLength", 5, prelude_timeline_length, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineLength", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "parseRange", 1, prelude_timeline_range_text, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "parseRange", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "timelineScroll", 2, prelude_timeline_scroll, NULL, &function);
 	if (status == 0)

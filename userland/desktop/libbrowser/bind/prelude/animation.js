@@ -26,7 +26,7 @@
     var ATTRIBUTE_GET = UNCURRY(g.Element.prototype.getAttribute), ATTRIBUTE_SET = UNCURRY(g.Element.prototype.setAttribute);
     var IS_ARRAY = Array.isArray, ARRAY_SORT = UNCURRY(Array.prototype.sort);
     var OBJECT_ASSIGN = Object.assign;
-    var NUMBER_IS_FINITE = Number.isFinite, MATH_MAX = Math.max;
+    var NUMBER_IS_FINITE = Number.isFinite, MATH_MAX = Math.max, MATH_MIN = Math.min;
     var MAP_SIZE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(Map.prototype, 'size').get);
     var effects = new SAFE_WEAK_SET();
     function settleTarget(element) {
@@ -261,10 +261,15 @@
       var inset = t._inset;
       return native.timelineMeasure(t._source, t._subject, t._axis, inset === null ? null : inset[0], inset === null ? null : inset[1], layout);
     }
-    // A measure ([scroll, E0, E1, X0, X1, horizontal, scroller, direction], null when inactive) as a sample of a layout.
+    // A measure ([scroll, E0, E1, X0, X1, horizontal, scroller, direction, scroll length], null when inactive) as a sample
+    // of a layout.
     function sampleOf(m, serial) {
-      var s = { __proto__: null, serial: serial, active: m !== null, scroll: 0, start: 0, end: 0, horizontal: false, scroller: null, direction: 1 };
-      if (m !== null) { s.scroll = m[0]; s.start = m[1]; s.end = m[4]; s.horizontal = m[5]; s.scroller = m[6]; s.direction = m[7]; }
+      var s = { __proto__: null, serial: serial, active: m !== null, scroll: 0, start: 0, end: 0, horizontal: false, scroller: null, direction: 1,
+        entryEnd: 0, exitStart: 0, length: 0 };
+      if (m !== null) {
+        s.scroll = m[0]; s.start = m[1]; s.entryEnd = m[2]; s.exitStart = m[3]; s.end = m[4]; s.horizontal = m[5];
+        s.scroller = m[6]; s.direction = m[7]; s.length = m[8];
+      }
       return s;
     }
     function keepTimeline(t) {
@@ -317,7 +322,8 @@
       if (m === undefined) {
         if (old !== null && old.active) old.scroll = native.timelineScroll(old.scroller, old.horizontal) * old.direction;
       } else if (phase === 0 || old === null || old.active !== (m !== null) ||
-          (m !== null && (old.start !== m[1] || old.end !== m[4] || old.horizontal !== m[5] || old.scroller !== m[6]))) {
+          (m !== null && (old.start !== m[1] || old.entryEnd !== m[2] || old.exitStart !== m[3] || old.end !== m[4] ||
+            old.horizontal !== m[5] || old.scroller !== m[6] || old.length !== m[8]))) {
         t._sample = sampleOf(m, serial);
       } else {
         old.serial = serial;
@@ -333,6 +339,12 @@
         // Every timeline is measured before any animation's time changes a style, after which the layout could not be measured.
         // The one of a CSS animation's clock has its time from the clock, and is here for a script's animation on it.
         for (var i = 0; i < live.length; i++) if (!KE_HAS(cssTimelines, live[i])) frameSample(live[i], phase, serial);
+        // Ranges too: a length that needs the subject's style can be read only before a style is written.
+        for (var r = 0; r < live.length; r++) {
+          if (live[r]._anims === null) continue;
+          var ranged = setValues(live[r]._anims);
+          for (var m = 0; m < ranged.length; m++) rangeRefresh(ranged[m]);
+        }
         for (var k = 0; k < live.length; k++) {
           if (live[k]._anims === null) continue;
           var list = setValues(live[k]._anims);
@@ -495,21 +507,115 @@
       if (percent === null) throw new SAFE_TYPE_ERROR(name + ' must be a percentage on a scroll timeline');
       return percent * 1000;
     }
+    // ---- animation-range (https://drafts.csswg.org/scroll-animations-1/#named-range-get-animations): an edge is null for
+    // normal, else {name, text, percent, px}: the range's name ('none' for an offset alone), the offset as written, and
+    // its number when it is a percentage or pixels alone.
+    var RANGE_NAMES = ['normal', 'none', 'cover', 'contain', 'entry', 'exit', 'entry-crossing', 'exit-crossing', 'scroll'];
+    // The offset a text stands for; a calculation of one term reads as the term.
+    function numericOf(text) {
+      var value = g.CSSNumericValue.parse(text);
+      if (value instanceof g.CSSMathSum && value.values.length === 1) value = value.values[0];
+      return value;
+    }
+    function rangeEdge(name, text) {
+      var value = numericOf(text), percent = native.timelinePercent(value), px = null;
+      if (percent === null && value instanceof g.CSSUnitValue && value.unit === 'px') px = value.value;
+      return { __proto__: null, name: name, text: text, percent: percent, px: px };
+    }
+    // The edge a script's value stands for (end: of rangeEnd): a string, a CSSNumericValue or {rangeName, offset}.
+    function rangeIn(v, end) {
+      var text, offset, name, parts;
+      if (v !== null && typeof v === 'object' && !(v instanceof g.CSSStyleValue)) {
+        offset = v.offset;
+        name = v.rangeName;
+        if (offset === undefined) offset = end ? '100%' : '0%';
+        else if (!(offset instanceof g.CSSNumericValue)) throw new SAFE_TYPE_ERROR('not a range offset');
+        name = name === undefined || name === null ? 'none' : '' + name;
+        text = name === 'none' ? '' + offset : name + ' ' + offset;
+      } else text = '' + v;
+      parts = native.parseRange(text);
+      if (parts === null) throw new SAFE_TYPE_ERROR('not a range offset');
+      if (parts[0] === 0) return null;
+      return rangeEdge(RANGE_NAMES[parts[0]], parts[2] > 0 ? STRING_SLICE(text, parts[1], parts[2]) : end ? '100%' : '0%');
+    }
+    function rangeOut(edge) { return edge === null ? 'normal' : { rangeName: edge.name, offset: numericOf(edge.text) }; }
+    // The sample a range is measured on (the frame's while the hook runs), or null while inactive.
+    function rangeSample(t) {
+      var m;
+      if (KE_HAS(cssTimelines, t)) { m = measureTimeline(t, !sampling); return m ? sampleOf(m, 0) : null; }
+      if (!sampling) return readSample(t);
+      return t._sample !== null && t._sample.active ? t._sample : null;
+    }
+    // Where an edge is on a timeline's sample, in percent of the timeline (below 0 and above 100 too), by the rules of
+    // css_timeline_edge; null when its length needs a layout that is not there.
+    function rangeAt(t, s, edge, end) {
+      var low = s.start, high = s.end, from = low, to = high, offset;
+      if (edge === null || !(high - low > 0)) return end ? 100 : 0;
+      if (KE_HAS(viewTimelines, t)) {
+        // A scroll timeline has no subject, so every name is the whole of it.
+        if (edge.name === 'contain') { from = MATH_MIN(s.entryEnd, s.exitStart); to = MATH_MAX(s.entryEnd, s.exitStart); }
+        else if (edge.name === 'entry') to = MATH_MIN(s.entryEnd, s.exitStart);
+        else if (edge.name === 'exit') from = MATH_MAX(s.entryEnd, s.exitStart);
+        else if (edge.name === 'entry-crossing') to = s.entryEnd;
+        else if (edge.name === 'exit-crossing') from = s.exitStart;
+        else if (edge.name === 'scroll') { from = 0; to = s.length; }
+      }
+      if (edge.percent !== null) offset = edge.percent / 100 * (to - from);
+      else if (edge.px !== null) offset = edge.px;
+      else {
+        offset = native.timelineLength(t._subject, t._source, edge.text, to - from, !sampling);
+        if (offset === undefined) return null;
+        if (offset === null) return end ? 100 : 0;
+      }
+      return (from + offset - low) / (high - low) * 100;
+    }
+    // Takes an animation's range on its timeline, in thousandths of a percent of it; a start time aligned with the range
+    // follows one that moved.  The sample it was taken on is kept, so that it is not computed again at every read.
+    function rangeRefresh(anim) {
+      var rs = 0, re = PROGRESS_END, s = null, low, high;
+      if (anim._rangeStart !== null || anim._rangeEnd !== null) {
+        s = rangeSample(anim._timeline);
+        if (s === null || s === anim._rangeSample) return;
+        low = rangeAt(anim._timeline, s, anim._rangeStart, false);
+        high = rangeAt(anim._timeline, s, anim._rangeEnd, true);
+        if (low === null || high === null) return;
+        rs = low * 1000;
+        re = high * 1000;
+      }
+      anim._rangeSample = s;
+      if (rs === anim._rs && re === anim._re) return;
+      anim._rs = rs;
+      anim._re = re;
+      // The styles take the new timing whole.
+      anim._retimed = true;
+      if (!anim._auto || anim._pending !== 0 || anim._start === null) return;
+      anim._start = anim._rate < 0 ? re : rs;
+      if (anim._state !== 'paused') anim._hold = null;
+    }
+    // A script wrote a range; one on a progress timeline takes it at once, on the sample it has.
+    function rangeChanged(anim) {
+      anim._rangeSample = null;
+      if (!isProgress(anim)) return;
+      rangeRefresh(anim);
+      anim._retime();
+    }
     // The timing an animation runs by.  On a progress timeline it fills the range: an auto duration shares it among the
     // iterations, written times are scaled to it; with no end or no iteration it has no length.
     function effectiveTiming(anim) {
-      var t = anim._timing, o, total, scale;
+      var t = anim._timing, o, total, scale, length;
       if (!isProgress(anim)) return t;
+      rangeRefresh(anim);
+      length = MATH_MAX(0, anim._re - anim._rs);
       o = copyTiming(t);
       scale = t.iterations > 0 && t.iterations !== Infinity ? 1 : 0;
       if (t.duration === 'auto' || t.duration === Infinity) {
         o.delay = 0;
         o.endDelay = 0;
-        o.duration = scale ? PROGRESS_END / t.iterations : 0;
+        o.duration = scale ? length / t.iterations : 0;
         return o;
       }
       total = scale ? t.delay + t.duration * t.iterations + t.endDelay : 0;
-      scale = total > 0 ? PROGRESS_END / total : 0;
+      scale = total > 0 ? length / total : 0;
       o.delay = t.delay * scale;
       o.endDelay = t.endDelay * scale;
       o.duration = t.duration * scale;
@@ -611,6 +717,7 @@
     // seeked: the time was just written.
     function updateFinished(anim, seeked) {
       var now, time, past = false;
+      rangeRefresh(anim);
       if (anim._state === 'idle' || anim._pending !== 0 || anim._start === null || (now = timeNow(anim)) === null) return;
       if (anim._rate !== 0) {
         time = seeked && anim._hold !== null ? anim._hold : timeAt(anim, now);
@@ -684,10 +791,11 @@
     // The playback rate on a progress timeline keeps the start time, not the current time; when the direction turns it is taken
     // from the other end, which keeps an aligned one on the range.
     function setProgressRate(anim, rate) {
-      var was = anim._rate;
+      var was = anim._rate, total = anim._total();
       anim._pendingRate = null;
       anim._rate = rate;
-      if (anim._state !== 'idle' && anim._start !== null && (was < 0) !== (rate < 0)) anim._start = anim._total() - anim._start;
+      // Mirrored in the range: an aligned start goes to its other end.
+      if (anim._state !== 'idle' && anim._start !== null && (was < 0) !== (rate < 0)) anim._start = total + 2 * anim._rs - anim._start;
       updateFinished(anim, false);
       nativeSync(anim);
     }
@@ -851,6 +959,13 @@
         // On a progress timeline: whether the start time is the range's, the target that keeps it while out of the document,
         // and the time and end last written to the styles.
         hidden(this, '_auto', false);
+        // animation-range, the range it gives in thousandths of a percent of the timeline, and the sample of that.
+        hidden(this, '_rangeStart', null);
+        hidden(this, '_rangeEnd', null);
+        hidden(this, '_rs', 0);
+        hidden(this, '_re', PROGRESS_END);
+        hidden(this, '_rangeSample', null);
+        hidden(this, '_retimed', false);
         hidden(this, '_parked', null);
         hidden(this, '_sent', null);
         hidden(this, '_sentEdge', false);
@@ -1342,7 +1457,8 @@
       if (anim._auto && anim._hold === null && anim._start === null) {
         // A play on a progress timeline starts with the range, from its end when it runs backwards.
         takeRate(anim);
-        anim._start = anim._rate < 0 ? PROGRESS_END : 0;
+        rangeRefresh(anim);
+        anim._start = anim._rate < 0 ? anim._re : anim._rs;
         if (anim._pending === 2) {
           anim._hold = timeAt(anim, now);
           anim._start = null;
@@ -1408,6 +1524,7 @@
       if (typeof native.scriptAnimation !== 'function') return;
       if (shown !== null && shown !== target) native.scriptAnimation(shown, anim._nid);
       anim._shownOn = null;
+      anim._retimed = false;
       current = currentOf(anim);
       // One on a progress timeline stays in the styles when finished, as the timeline's end shows its end.
       if (target === null || effectPseudo(anim) !== null || anim._pseudo || anim._replace === 'removed' || current === null || anim._parked !== null ||
@@ -1436,7 +1553,7 @@
     // changed (the keyframes and timing are not made again).
     function nativeShow(anim) {
       var target = anim._target, current, edge;
-      if (!sampling || anim._shownOn === null || anim._shownOn !== target || anim._parked !== null || (current = currentOf(anim)) === null) {
+      if (!sampling || anim._shownOn === null || anim._shownOn !== target || anim._parked !== null || anim._retimed || (current = currentOf(anim)) === null) {
         nativeSync(anim);
         return;
       }
@@ -1450,8 +1567,20 @@
     ownHandler(Animation.prototype, 'cancel');
     ownHandler(Animation.prototype, 'remove');
     def(g.Element.prototype, 'animate', function animate(keyframes, options = undefined) {
-      var o = options !== null && typeof options === 'object' ? options : {}, anim = new Animation(new KeyframeEffect(this, keyframes, options), o.timeline === undefined ? documentTimeline(document) : o.timeline);
-      if (o.id !== undefined) anim.id = String(o.id);
+      var o = options !== null && typeof options === 'object' ? options : {}, effect = new KeyframeEffect(this, keyframes, options);
+      var id = o.id, rangeEnd, rangeStart, timeline, anim;
+      // The options in the dictionary's order; the range only with scroll driven animations on.
+      if (typeof native.timelinesEnabled === 'function' && native.timelinesEnabled()) {
+        rangeEnd = o.rangeEnd;
+        rangeEnd = rangeEnd === undefined ? null : rangeIn(rangeEnd, true);
+        rangeStart = o.rangeStart;
+        rangeStart = rangeStart === undefined ? null : rangeIn(rangeStart, false);
+      }
+      timeline = o.timeline;
+      anim = new Animation(effect, timeline === undefined ? documentTimeline(document) : timeline);
+      if (id !== undefined) anim.id = String(id);
+      if (rangeStart) anim._rangeStart = rangeStart;
+      if (rangeEnd) anim._rangeEnd = rangeEnd;
       playAnimation(anim);
       return anim;
     });
@@ -1839,17 +1968,16 @@
       }
       return anim._cssTimeline;
     }
-    // animation-range as a script reads and writes it (https://drafts.csswg.org/scroll-animations-1/#named-range-get-animations):
-    // 'normal' or {rangeName, offset}; a write is a string, a CSSNumericValue or such an object, which the style then no longer changes.
-    function cssRangeDefine(proto) {
-      // The range names by css's numbers (1: an offset alone).
-      var NAMES = ['normal', null, 'cover', 'contain', 'entry', 'exit', 'entry-crossing', 'exit-crossing', 'scroll'];
+    // animation.rangeStart and rangeEnd: 'normal' or {rangeName, offset}.  A CSS animation's are read from its clock, and a
+    // write goes there, which the style then no longer changes.
+    function rangeDefine(proto) {
       function brand(anim) {
-        if (anim === null || anim === undefined || anim._cssKind !== 0) throw new SAFE_TYPE_ERROR('not a CSSAnimation');
+        if (anim === null || typeof anim !== 'object' || anim._cssKind === undefined) throw new SAFE_TYPE_ERROR('not an Animation');
         return anim;
       }
       function read(anim, end) {
         var r, offset;
+        if (anim._cssKind !== 0) return rangeOut(end ? anim._rangeEnd : anim._rangeStart);
         cssAnimToldRun();
         cssAnimSyncIfNeeded(anim);
         r = anim._serial !== 0 ? native.cssAnimationRange(anim._cssTarget, anim._serial, end) : 'normal';
@@ -1857,25 +1985,17 @@
         // (CSSMathSum is made after the prelude runs: a calculation takes the global of this name.)
         if (r[2] === 'calc') offset = new g.CSSMathSum(native.timelineUnit('percent', r[1]), native.timelineUnit('px', r[3]));
         else offset = native.timelineUnit(r[2], r[1]);
-        return { rangeName: NAMES[r[0]], offset: offset };
-      }
-      // The text the value stands for (a CSSNumericValue gives its own), or null for an object with an offset that is not one.
-      function text(value) {
-        var name, offset, out;
-        if (value === null || typeof value !== 'object') return '' + value;
-        name = value.rangeName;
-        offset = value.offset;
-        if (name === undefined && offset === undefined) return '' + value;
-        out = name === undefined || name === null ? '' : '' + name;
-        if (offset !== undefined && offset !== null) {
-          if (typeof offset !== 'object') return null;
-          out += (out === '' ? '' : ' ') + offset;
-        }
-        return out === '' ? 'normal' : out;
+        return { rangeName: RANGE_NAMES[r[0]], offset: offset };
       }
       function write(anim, end, value) {
-        var asked = text(value);
-        if (asked === null) throw new SAFE_TYPE_ERROR('not a range offset');
+        var edge = rangeIn(value, end), asked;
+        if (anim._cssKind !== 0) {
+          if (end) anim._rangeEnd = edge;
+          else anim._rangeStart = edge;
+          rangeChanged(anim);
+          return;
+        }
+        asked = edge === null ? 'normal' : edge.name === 'none' ? edge.text : edge.name + ' ' + edge.text;
         cssAnimToldRun();
         cssAnimSyncIfNeeded(anim);
         if (anim._serial === 0) return;
@@ -2294,7 +2414,7 @@
     }
     tag(CSSAnimation, 'CSSAnimation');
     def(g, 'CSSAnimation', CSSAnimation);
-    if (typeof native.timelinesEnabled === 'function' && native.timelinesEnabled()) cssRangeDefine(CSSAnimation.prototype);
+    if (typeof native.timelinesEnabled === 'function' && native.timelinesEnabled()) rangeDefine(Animation.prototype);
     class CSSTransition extends Animation {
       constructor(key = undefined) {
         if (key !== ANIM) throw new SAFE_TYPE_ERROR('Illegal constructor');

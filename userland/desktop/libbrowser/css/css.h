@@ -3747,6 +3747,7 @@ int css_engine_timeline_inset(struct css_engine *engine, const uint16_t *units, 
  */
 int css_engine_timeline_edge(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_style *style, int end, struct css_range_edge *edge);
 int css_timeline_inset_valid(struct vm_heap *heap, const uint16_t *units, size_t length);
+int css_timeline_range_text(struct vm_heap *heap, const uint16_t *units, size_t length, int *name, size_t *from, size_t *to);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
 int css_engine_media_holds(const struct css_engine *engine, const struct css_media *media);
 /* The pixels an em is worth where no element has one (the initial font size), as in a media query. */
