@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  CSSStyleValue.parse and parseAll: the value each kind of declaration text becomes, its interface and
+  its text, and the refusals.  The expected values are those of the specification, worked out by hand,
+  and the messages and the choices the specification leaves open are those of the other browsers.  The
+  first value the page makes is a parsed length, which needs no other group of values.  Prints SURFACE
+  PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<iframe id="first" srcdoc="<p>first</p>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why === undefined ? '' : why)); }
+}
+// Checks that run gives expected (compared as JSON).
+function is(name, run, expected) {
+  var got;
+  try { got = run(); } catch (e) { check(name, false, 'threw ' + e); return; }
+  check(name, JSON.stringify(got) === JSON.stringify(expected), JSON.stringify(got) + ' is not ' + JSON.stringify(expected));
+}
+// Checks that run throws an error of the kind type, with the message.
+function throws(name, run, type, message) {
+  try { run(); } catch (e) {
+    check(name, e instanceof type && (message === undefined || e.message === message), e.name + ': ' + e.message);
+    return;
+  }
+  check(name, false, 'did not throw');
+}
+// The interface and the text of a value.
+var show = function (v) { return Object.prototype.toString.call(v).slice(8, -1) + ' ' + String(v); };
+var P = function (property, text) { return CSSStyleValue.parse(property, text); };
+var S = function (property, text) { return show(P(property, text)); };
+var A = function (property, text) { return CSSStyleValue.parseAll(property, text).map(show); };
+
+// The first use of the values on this page is a parsed length, which makes the values' group and the
+// group of the parsed values only.
+is('first-use', function () {
+  return [S('width', '3px'), P('width', '3px') instanceof CSSUnitValue, CSSStyleValue.parse.length,
+          CSSStyleValue.parseAll.length];
+}, ['CSSUnitValue 3px', true, 2, 2]);
+
+// Numbers, percentages and dimensions.
+is('unit', function () {
+  return [S('WIDTH', '  3px  '), S('z-index', '3'), S('line-height', '1.5'), S('font-weight', '700'),
+          S('width', '50%'), S('transition-duration', '2S')];
+}, ['CSSUnitValue 3px', 'CSSUnitValue 3', 'CSSUnitValue 1.5', 'CSSUnitValue 700', 'CSSUnitValue 50%', 'CSSUnitValue 2s']);
+is('zero', function () {
+  return [S('width', '0'), S('opacity', '0'), S('line-height', '0'), S('flex-grow', '0'), S('opacity', '50%'), S('opacity', '.5')];
+}, ['CSSUnitValue 0px', 'CSSUnitValue 0', 'CSSUnitValue 0', 'CSSUnitValue 0', 'CSSUnitValue 0.5', 'CSSUnitValue 0.5']);
+
+// Calculations.
+is('calc', function () {
+  return [S('width', 'calc(1px + 2em)'), S('width', 'min(1px, 1em)'), S('width', 'calc(5px / 2px * 3px)')];
+}, ['CSSMathSum calc(1px + 2em)', 'CSSMathMin min(1px, 1em)', 'CSSMathProduct calc(5px / 2px * 3px)']);
+is('calc-unread', function () {
+  return [S('width', 'calc(1px + sin(30deg) * 2px)')];
+}, ['CSSStyleValue calc(1px + sin(30deg) * 2px)']);
+
+// Keywords.
+is('keyword', function () {
+  return [S('display', 'Block'), S('width', 'AUTO'), S('width', 'inherit'), S('font-family', 'Initial'),
+          S('border-top-width', 'thin'), S('color', 'currentcolor'), S('font-weight', 'bold')];
+}, ['CSSKeywordValue block', 'CSSKeywordValue auto', 'CSSKeywordValue inherit', 'CSSKeywordValue initial',
+    'CSSKeywordValue thin', 'CSSKeywordValue currentcolor', 'CSSKeywordValue bold']);
+is('own-names', function () {
+  return [S('animation-name', 'FOO'), S('animation-name', 'red'), S('view-transition-name', 'red'),
+          S('grid-row-start', 'red'), S('grid-column-start', 'foo'), S('animation-name', 'none')];
+}, ['CSSKeywordValue FOO', 'CSSKeywordValue red', 'CSSKeywordValue red', 'CSSKeywordValue red',
+    'CSSKeywordValue foo', 'CSSKeywordValue none']);
+
+// Values with no type of their own.
+is('untyped-color', function () {
+  return [S('color', 'red'), S('color', 'transparent'), S('color', '#f00'), S('color', 'rgb(1,2,3)')];
+}, ['CSSStyleValue red', 'CSSStyleValue transparent', 'CSSStyleValue #f00', 'CSSStyleValue rgb(1,2,3)']);
+is('untyped-property', function () {
+  return [S('content', 'none'), S('font-family', 'serif'), S('scale', '2'), S('translate', '1px 2px'),
+          S('rotate', 'none'), S('aspect-ratio', '1 / 2'), S('fill', 'red'), S('background-position-x', '1px'),
+          S('transform-origin', 'center'), S('mask-image', 'url(a.png)'), S('will-change', 'transform'),
+          S('will-change', 'auto'), S('transition-property', 'none'), S('transition-property', 'all')];
+}, ['CSSStyleValue none', 'CSSStyleValue serif', 'CSSStyleValue 2', 'CSSStyleValue 1px 2px', 'CSSStyleValue none',
+    'CSSStyleValue 1 / 2', 'CSSStyleValue red', 'CSSStyleValue 1px', 'CSSStyleValue center',
+    'CSSStyleValue url(a.png)', 'CSSStyleValue transform', 'CSSKeywordValue auto', 'CSSKeywordValue none',
+    'CSSStyleValue all']);
+is('untyped-other', function () {
+  return [S('grid-template-columns', '1fr 2fr'), S('box-shadow', '1px 1px red'),
+          S('transition-timing-function', 'cubic-bezier(0,0,1,1)'), S('background-image', 'linear-gradient(red,blue)')];
+}, ['CSSStyleValue 1fr 2fr', 'CSSStyleValue 1px 1px red', 'CSSStyleValue cubic-bezier(0,0,1,1)',
+    'CSSStyleValue linear-gradient(red,blue)']);
+is('shorthand', function () {
+  return [S('margin', '1px 2px'), S('margin', 'inherit'), S('margin', 'auto'), S('background', 'red'),
+          S('animation', 'none'), S('transition', 'all 1s'), S('background-position', '1px 2px'), S('flex', '0')];
+}, ['CSSStyleValue 1px 2px', 'CSSStyleValue inherit', 'CSSStyleValue auto', 'CSSStyleValue red',
+    'CSSStyleValue none', 'CSSStyleValue all 1s', 'CSSStyleValue 1px 2px', 'CSSStyleValue 0']);
+
+// Images.
+is('image', function () {
+  return [S('background-image', 'url(a.png)'), S('list-style-image', "url( 'b \"q.png' )"), S('background-image', 'none')];
+}, ['CSSImageValue url("a.png")', 'CSSImageValue url("b \\"q.png")', 'CSSKeywordValue none']);
+
+// Variable references and custom properties.
+is('custom', function () {
+  var v = P('--x', 'a var(--y, 2) b'), list = Array.from(v).map(String);
+  return [show(v), v.length, list[0], v[1] instanceof CSSVariableReferenceValue, v[1].variable, v[1].fallback[0], list[2]];
+}, ['CSSUnparsedValue a var(--y, 2) b', 3, 'a ', true, '--y', ' 2', ' b']);
+is('custom-text', function () {
+  return [S('--x', '3px'), P('--x', ' 3px ').length, S('--x', '{a:b}'), S('--X', 'var(--y,var(--z))'), P('--x', 'var(--y)').length];
+}, ['CSSUnparsedValue 3px', 1, 'CSSUnparsedValue {a:b}', 'CSSUnparsedValue var(--y,var(--z))', 1]);
+is('variable', function () {
+  var v = P('width', 'calc(var(--z) + 1px)');
+  return [show(v), v.length, v[0], v[2], S('margin', 'var(--x)'), S('transform', 'translate(1px, var(--a))')];
+}, ['CSSUnparsedValue calc(var(--z) + 1px)', 3, 'calc(', ' + 1px)', 'CSSStyleValue var(--x)',
+    'CSSUnparsedValue translate(1px, var(--a))']);
+is('custom-long', function () {
+  var long = 'x'.repeat(100000);
+  return [P('--x', long)[0].length, P('--x', 'a '.repeat(20000))[0].length];
+}, [100000, 39999]);
+
+// Transforms.
+is('transform', function () {
+  return [S('transform', 'translate(1px,2em) rotate(30deg)'), S('transform', 'translateX(1px)'),
+          S('transform', 'translateY(1px)'), S('transform', 'translateZ(1px)'), S('transform', 'translate(0)'),
+          S('transform', 'translate3d(1px,2px,3px)')];
+}, ['CSSTransformValue translate(1px, 2em) rotate(30deg)', 'CSSTransformValue translate(1px, 0px)',
+    'CSSTransformValue translate(0px, 1px)', 'CSSTransformValue translate3d(0px, 0px, 1px)',
+    'CSSTransformValue translate(0px, 0px)', 'CSSTransformValue translate3d(1px, 2px, 3px)']);
+is('transform-scale', function () {
+  return [S('transform', 'scale(2)'), S('transform', 'scaleX(2)'), S('transform', 'scaleY(2)'), S('transform', 'scaleZ(2)'),
+          S('transform', 'scale(50%, 2)'), S('transform', 'scale3d(1,2,3)')];
+}, ['CSSTransformValue scale(2, 2)', 'CSSTransformValue scale(2, 1)', 'CSSTransformValue scale(1, 2)',
+    'CSSTransformValue scale3d(1, 1, 2)', 'CSSTransformValue scale(0.5, 2)', 'CSSTransformValue scale3d(1, 2, 3)']);
+is('transform-rotate', function () {
+  return [S('transform', 'rotateX(2deg)'), S('transform', 'rotateY(2deg)'), S('transform', 'rotateZ(2deg)'),
+          S('transform', 'rotate3d(1,2,3,4deg)'), S('transform', 'rotate(0)')];
+}, ['CSSTransformValue rotate3d(1, 0, 0, 2deg)', 'CSSTransformValue rotate3d(0, 1, 0, 2deg)',
+    'CSSTransformValue rotate3d(0, 0, 1, 2deg)', 'CSSTransformValue rotate3d(1, 2, 3, 4deg)',
+    'CSSTransformValue rotate(0deg)']);
+is('transform-skew', function () {
+  return [S('transform', 'skew(2deg)'), S('transform', 'skew(2deg, 3deg)'), S('transform', 'skewX(2deg)'),
+          S('transform', 'skewY(2deg)'), S('transform', 'perspective(20px)'), S('transform', 'perspective(none)')];
+}, ['CSSTransformValue skew(2deg)', 'CSSTransformValue skew(2deg, 3deg)', 'CSSTransformValue skewX(2deg)',
+    'CSSTransformValue skewY(2deg)', 'CSSTransformValue perspective(20px)', 'CSSTransformValue perspective(none)']);
+is('transform-matrix', function () {
+  var v = P('transform', 'matrix(1,2,3,4,5,6)');
+  return [show(v), show(v[0]), v[0].is2D, v[0].matrix.f, S('transform', 'matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,7,8,9,1)'),
+          S('transform', 'none')];
+}, ['CSSTransformValue matrix(1, 2, 3, 4, 5, 6)', 'CSSMatrixComponent matrix(1, 2, 3, 4, 5, 6)', true, 6,
+    'CSSTransformValue matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1)', 'CSSKeywordValue none']);
+
+// Positions.
+is('position', function () {
+  return [S('object-position', 'right 10px bottom 5px'), S('object-position', '10px 20%'), S('object-position', 'center'),
+          S('object-position', 'left'), S('object-position', 'top'), S('object-position', 'left 10px top 5px'),
+          S('object-position', 'top left'), S('object-position', '10px top')];
+}, ['CSSPositionValue calc(100% - 10px) calc(100% - 5px)', 'CSSPositionValue 10px 20%', 'CSSPositionValue 50% 50%',
+    'CSSPositionValue 0% 50%', 'CSSPositionValue 50% 0%', 'CSSPositionValue 10px 5px', 'CSSPositionValue 0% 0%',
+    'CSSPositionValue 10px 0%']);
+is('position-other', function () {
+  return [S('perspective-origin', '1px'), S('perspective-origin', '1px 2px'), S('offset-position', 'auto'),
+          S('offset-position', '1px 2px')];
+}, ['CSSPositionValue 1px 50%', 'CSSPositionValue 1px 2px', 'CSSKeywordValue auto', 'CSSPositionValue 1px 2px']);
+
+// parseAll: an item for each part of a list property, one value for any other.
+is('list', function () {
+  return [A('transition-duration', '1s, 2s'), A('background-image', 'url(a.png), none'), A('width', '3px'),
+          A('will-change', 'transform, opacity'), A('box-shadow', '1px 1px red, 2px 2px blue').length,
+          S('transition-duration', '1s, 2s')];
+}, [['CSSUnitValue 1s', 'CSSUnitValue 2s'], ['CSSImageValue url("a.png")', 'CSSKeywordValue none'], ['CSSUnitValue 3px'],
+    ['CSSStyleValue transform, opacity'], 1, 'CSSUnitValue 1s']);
+
+// Refusals.
+var REFUSED = "Failed to execute 'parse' on 'CSSStyleValue': ";
+var UNREAD = function (text, property) { return REFUSED + "The value provided ('" + text + "') could not be parsed as a '" + property + "'."; };
+throws('no-property', function () { P('nope', '3px'); }, TypeError, REFUSED + 'Invalid property name');
+throws('empty-property', function () { P('', '3px'); }, TypeError, REFUSED + 'Invalid property name');
+throws('dashes', function () { P('--', '3px'); }, TypeError, REFUSED + 'Invalid property name');
+throws('bad-value', function () { P('width', 'foo'); }, TypeError, UNREAD('foo', 'width'));
+throws('negative', function () { P('width', '-3px'); }, TypeError, UNREAD('-3px', 'width'));
+throws('empty-custom', function () { P('--x', ''); }, TypeError, UNREAD('', '--x'));
+throws('important', function () { P('width', '3px !important'); }, TypeError, UNREAD('3px !important', 'width'));
+throws('custom-important', function () { P('--x', 'a !IMPORTANT'); }, TypeError, UNREAD('a !IMPORTANT', '--x'));
+throws('semicolon', function () { P('width', '3px;'); }, TypeError, UNREAD('3px;', 'width'));
+throws('one-argument', function () { CSSStyleValue.parse('width'); }, TypeError, REFUSED + '2 arguments required, but only 1 present.');
+throws('parse-all', function () { CSSStyleValue.parseAll('width', 'foo'); }, TypeError,
+       "Failed to execute 'parseAll' on 'CSSStyleValue': The value provided ('foo') could not be parsed as a 'width'.");
+
+// The values of another frame.
+var F = document.getElementById('first').contentWindow;
+is('iframe', function () {
+  var v = F.CSSStyleValue.parse('transform', 'scale(2)');
+  return [v instanceof F.CSSTransformValue, v instanceof CSSTransformValue, String(v)];
+}, [true, false, 'scale(2, 2)']);
+
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

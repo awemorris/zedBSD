@@ -1090,7 +1090,7 @@ M	TrustedHTML	toString	script:trusted-types
 
 # CSS Typed OM: the numeric values are made by the script group "typed-om", CSSNumericValue.parse by "typed-om-parse",
 # the conversions by "typed-om-convert", the keyword, variable reference and unparsed values by "typed-om-style", and
-# the transforms and the position by "typed-om-transform" (parse and parseAll of CSSStyleValue are absent for now).
+# the transforms and the position by "typed-om-transform", and parse and parseAll of CSSStyleValue by "typed-om-reify".
 X	CSSStyleValue	lazy	illegal	wrap
 X	CSSNumericValue	lazy	illegal	wrap
 X	CSSUnitValue	lazy	script:typed-om	wrap
@@ -1146,8 +1146,8 @@ R	CSSMatrixComponent	surface:CSSTransformComponent
 R	CSSTransformValue	surface:CSSStyleValue
 R	CSSPositionValue	surface:CSSStyleValue
 M	CSSStyleValue	toString	script:typed-om
-M	CSSStyleValue	parse	absent
-M	CSSStyleValue	parseAll	absent
+M	CSSStyleValue	parse	script:typed-om-reify
+M	CSSStyleValue	parseAll	script:typed-om-reify
 M	CSSNumericValue	add	script:typed-om
 M	CSSNumericValue	div	script:typed-om
 M	CSSNumericValue	equals	script:typed-om

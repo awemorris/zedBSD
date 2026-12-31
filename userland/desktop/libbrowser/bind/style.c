@@ -3090,6 +3090,64 @@ bind_style_memo_release(
 	window->style_memo = NULL;
 }
 
+/*
+ * Reads a property name from its UTF-16 units as the inline style does: the
+ * units are changed to the standard spelling (lower case, but a custom
+ * property's as it is; an alias becomes its standard name) and *name is its
+ * atom.
+ */
+int
+bind_style_property_name(
+	struct vm_realm *realm,
+	struct wb_units *units,
+	struct vm_string **name)
+{
+	int status;
+
+	/* The inline style's own reading. */
+	status = style_property_name(realm, units, name);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the name. */
+	return 0;
+}
+
+/* Tells whether the style engine reads a property with a value, outside quirks mode. */
+int
+bind_style_valid(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	const struct vm_string *value,
+	int *valid)
+{
+	int status;
+
+	/* The inline style's own check. */
+	status = style_valid(realm, name, value, 0, valid);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the answer is in *valid. */
+	return 0;
+}
+
+/* Tells whether a property's name is a shorthand's. */
+int
+bind_style_is_shorthand(
+	const struct vm_string *name)
+{
+	const struct style_expansion *expansion;
+
+	/* The inline style's table of shorthands. */
+	expansion = style_expansion_of(name);
+	if (expansion == NULL)
+		return 0;
+
+	/* Succeeded: it is a shorthand. */
+	return 1;
+}
+
 /* Tells whether the style engine reads a property with a value. */
 static int
 style_valid(

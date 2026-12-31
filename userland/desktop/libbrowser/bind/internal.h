@@ -2174,6 +2174,8 @@ extern const struct bind_group_native bind_trusted_natives[];
 extern const struct bind_group_native bind_typed_om_natives[];
 /* The natives of the group "typed-om-style" (typed-om.c). */
 extern const struct bind_group_native bind_typed_om_style_natives[];
+/* The natives of the group "typed-om-reify" (typed-om.c). */
+extern const struct bind_group_native bind_typed_om_reify_natives[];
 
 /* The natives of the group "url-pattern" (url-pattern.c). */
 extern const struct bind_group_native bind_url_pattern_natives[];
@@ -2254,6 +2256,9 @@ int bind_session_storage(struct vm_realm *realm, vm_value this_value, const vm_v
 
 /* The inline style (style.c). */
 int bind_style_install(struct bind_window *window);
+int bind_style_property_name(struct vm_realm *realm, struct wb_units *units, struct vm_string **name);
+int bind_style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
+int bind_style_is_shorthand(const struct vm_string *name);
 
 /* The computed style (computed.c). */
 int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

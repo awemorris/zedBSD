@@ -309,6 +309,7 @@
 
   return {
     __proto__: null,
+    internals: { __proto__: null, parse: parse },
     CSSNumericValue: {
       __proto__: null,
       static_parse: function (source) {
