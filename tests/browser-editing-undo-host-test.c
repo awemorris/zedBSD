@@ -68,6 +68,7 @@ static void test_blocks(void);
 static void test_clipboard(void);
 static void test_fields(void);
 static void test_script_changes(void);
+static void test_put_back(void);
 static void test_composition(void);
 static void test_commands(void);
 static void test_long_run(void);
@@ -129,6 +130,9 @@ static const char page_tail[] = "</script></body></html>";
 #define UNDONE		" bi:Undo@h in:Undo@h"
 #define REDONE		" bi:Redo@h in:Redo@h"
 
+/* Takes an element out of the document and puts it back where it was. */
+#define PUT_BACK	"function back(e){var p=e.parentNode,n=e.nextSibling;e.remove();p.insertBefore(e,n);}"
+
 int
 main(
 	int argc,
@@ -169,6 +173,7 @@ main(
 	test_clipboard();
 	test_fields();
 	test_script_changes();
+	test_put_back();
 	test_composition();
 	test_commands();
 	test_long_run();
@@ -719,6 +724,61 @@ test_script_changes(void)
 		printf("FAIL custom-element: got [%s]\n", output);
 	} else {
 		printf("PASS custom-element\n");
+	}
+}
+
+/* Tests that an element taken out of the document and put back has nothing to undo, while what is edited in it afterwards has. */
+static void
+test_put_back(void)
+{
+	/* A host put back, itself and with what is around it: no undo, no redo and no event. */
+	load(PUT_BACK "start('<p>x</p>');steps.F2=function(){back(h);h.focus();caret(h.firstChild.firstChild,1);};");
+	type("abc");
+	named("F2", 0U);
+	undo();
+	check("put-back", "<p>xabc</p> \"xabc\"@1");
+	load(PUT_BACK "start('<p>x</p>');steps.F2=function(){back(document.body);h.focus();caret(h.firstChild.firstChild,1);};");
+	type("abc");
+	undo();
+	named("F2", 0U);
+	redo();
+	check("put-back-redo", "<p>x</p> \"x\"@1" UNDONE);
+
+	/* The edit after it was put back is a step of its own, and the last. */
+	load(PUT_BACK "start('<p>x</p>');steps.F2=function(){back(h);h.focus();caret(h.firstChild.firstChild,3);};");
+	type("ab");
+	named("F2", 0U);
+	type("c");
+	undo();
+	check("put-back-type", "<p>xab</p> \"xab\"@3" UNDONE);
+	undo();
+	check("put-back-type-2", "<p>xab</p> \"xab\"@3");
+
+	/* A text field: the edits of the host around its own stay. */
+	load(PUT_BACK "withfield=true;start('<p>x</p>');steps.F2=function(){a.focus();};steps.F3=function(){back(a);a.focus();};");
+	type("ab");
+	named("F2", 0U);
+	type("cd");
+	named("F3", 0U);
+	undo();
+	check("put-back-field", "a=cd <p>x</p> \"x\"@1 @h" UNDONE);
+	undo();
+	redo();
+	redo();
+	check("put-back-field-redo", "a=cd <p>xab</p> \"xab\"@3 @h" REDONE);
+
+	/* A listener of beforeinput that takes the host out and puts it back leaves nothing to take back. */
+	load(PUT_BACK "start('<p>x</p>');h.addEventListener('beforeinput',function(e){if(e.inputType==='historyUndo')back(h);});");
+	type("ab");
+	undo();
+	output_used = 0;
+	named("F5", 0U);
+	checks++;
+	if (strstr(output, "<p>xab</p>") == NULL) {
+		failures++;
+		printf("FAIL put-back-listener: got [%s]\n", output);
+	} else {
+		printf("PASS put-back-listener\n");
 	}
 }
 
