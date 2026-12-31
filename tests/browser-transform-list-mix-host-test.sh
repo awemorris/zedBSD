@@ -4,7 +4,8 @@
 # one matrix from the first pair of two kinds, rotations about two axes and in
 # depth, perspective() by the reciprocals of its distances, matrices with no
 # inverse, accumulation, and element.animate.  Then the same of the rotate
-# property: rotations about two axes, none, the ends and addition.
+# property: rotations about two axes, none, the ends (angles past a half turn
+# kept at them) and addition.
 # Last line: browser-transform-list-mix-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-transform-list-mix-host-test.sh
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -62,6 +63,8 @@ onload=function(){
   KR('rotate_two_axes','from{rotate:1 0 0 90deg}to{rotate:0 0 1 90deg}',[.5]);
   KR('rotate_add_one_axis','from{rotate:2 4 6 270deg;animation-composition:add}to{rotate:2 4 6 270deg;animation-composition:add}',[.5],'1 2 3 90deg');
   KR('rotate_add_no_turn','from{rotate:1 1 0 90deg;animation-composition:add}to{rotate:1 1 0 90deg;animation-composition:add}',[.5],'1 0 0 0deg');
+  KR('rotate_ends','from{rotate:1 1 0 200deg}to{rotate:0 1 1 270deg}',[0,1]);
+  KR('rotate_whole_turn','from{rotate:0deg}to{rotate:360deg}',[0,1]);
   var ea=document.createElement('div');ea.className='k';root.append(ea);
   var a=ea.animate([{transform:'translate(100px)'},{transform:'translate(200px) rotate(720deg)'}],{duration:1000,fill:'both'});
   a.pause();a.currentTime=250;
@@ -86,6 +89,10 @@ CASE rotate_none_start 0 = 0.502571 -0.574367 0.646162 0deg
 CASE rotate_two_axes 0.5 = 0.707107 0 0.707107 70.5288deg
 CASE rotate_add_one_axis 0.5 = 0.267261 0.534522 0.801784 360deg
 CASE rotate_add_no_turn 0.5 = 0.707107 0.707107 0 90deg
+CASE rotate_ends 0 = 0.707107 0.707107 0 200deg
+CASE rotate_ends 1 = 0 0.707107 0.707107 270deg
+CASE rotate_whole_turn 0 = 0deg
+CASE rotate_whole_turn 1 = 360deg
 CASE animate = matrix(-1, 0, 0, -1, 125, 0)
 EXP
 
