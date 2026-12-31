@@ -448,6 +448,7 @@ static unsigned page_bits_count(unsigned bits);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
 static void page_paint_note(struct page *page);
+static int page_paint_verify_work(void *argument);
 static int page_paint_pins_held(const struct page *page);
 static int page_paint_follows(const struct page *page);
 static int page_sticky_work(void *argument);
@@ -10638,6 +10639,12 @@ page_paint_item_visible(
 	return 1;
 }
 
+/* What page_paint_verify_kept lends: the page and the scene of its kept list. */
+struct page_verify_args {
+	struct page *page;
+	const struct paint_scene *scene;
+};
+
 /* What page_paint_reframe lends: the page, the scene its list went into, and the scene made again. */
 struct page_reframe_args {
 	struct page *page;
@@ -10735,6 +10742,7 @@ page_reframe_work(
 	size_t repaint_count;
 	size_t count;
 	size_t index;
+	uint32_t pin;
 	enum page_cache_mode mode;
 	int changed;
 	int regions_candidate;
@@ -10789,6 +10797,12 @@ page_reframe_work(
 	repaint_count = 0;
 	for (index = 0; index < page->paint_moved_count; index++) {
 		moved = &page->paint_moved[index];
+
+		/* A box whose pin moved it since the list was painted is not where the list has it: the page is painted whole. */
+		pin = layout_pin_of(&page->layout, moved->box);
+		if (error == 0 && pin != 0 &&
+		    (pin >= args->old->list.pin_count || args->old->list.pins[pin].baked != page->layout.pins[pin].baked))
+			error = EAGAIN;
 		if (moved->turned)
 			turned[turned_count++] = moved->box;
 		else
@@ -10978,10 +10992,10 @@ page_paint_verify_scene(
 		return error;
 	}
 
-	/* The two, item by item (the scene painted at the scroll the tree is placed for). */
+	/* The two, item by item, where the drawing puts them at the scroll the tree is placed for. */
 	page->cache.scenes++;
 	scroll_y = page->layout.sticky_scroll;
-	painted_scroll = scroll_y;
+	painted_scroll = page->painted_scroll_y;
 	grown = 0;
 	skipped = 0;
 	name = paint_scene_differs(scene, &whole, scroll_y, painted_scroll, &at, &grown, &skipped);
@@ -11013,6 +11027,46 @@ page_paint_verify_scene(
 		fprintf(stderr, "layout-cache: scene mismatch at=%zu field=%s pin=%u baked=%d/%d scroll=%d/%d\n",
 		    at, name, pin, scene_baked, whole_baked, painted_scroll, scroll_y);
 	return EAGAIN;
+}
+
+/*
+ * Compares the scene of a list kept over a scroll with the page painted whole
+ * (page_paint_verify_scene), on the style thread, as a paint is made.
+ */
+int
+page_paint_verify_kept(
+	struct page *page,
+	const struct paint_scene *scene)
+{
+	struct page_verify_args args;
+	int error;
+
+	/* The copies of the custom highlights are made by script, before the style thread is lent the page. */
+	page_highlights_refresh(page);
+
+	/* The page painted apart there. */
+	args.page = page;
+	args.scene = scene;
+	page->painting++;
+	error = page_lend(page, page_paint_verify_work, &args);
+	page->painting--;
+
+	/* Whether the two draw the same. */
+	return error;
+}
+
+/* Compares a kept scene with the page painted whole (a work lent by page_paint_verify_kept). */
+static int
+page_paint_verify_work(
+	void *argument)
+{
+	struct page_verify_args *args;
+	int error;
+
+	/* The comparison. */
+	args = argument;
+	error = page_paint_verify_scene(args->page, args->scene);
+	return error;
 }
 
 /*

@@ -3652,6 +3652,7 @@ void page_set_paint_follow(struct page *page, int follow);
 void page_paint_scrolled(struct page *page, int moved);
 int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
 int page_paint_verify_scene(struct page *page, const struct paint_scene *scene);
+int page_paint_verify_kept(struct page *page, const struct paint_scene *scene);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);
