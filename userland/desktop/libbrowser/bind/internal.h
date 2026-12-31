@@ -875,6 +875,8 @@ struct bind_window {
 	struct bind_interactions interactions;
 	/* The window's own structuredClone (bind/environment.c), which copies the detail of marks and measures whatever the page puts in its place; NULL when not made; traced. */
 	struct vm_cell *structured_clone;
+	/* The copy of a value the session history keeps (bind/environment.c), which the history's prelude calls; NULL when not made; traced. */
+	struct vm_cell *stored_clone;
 	/* Built-in functions and accessors captured before page scripts run for structuredClone and message serialization; NULL when not made; traced. */
 	struct vm_cell *clone_builtins;
 	/* Prelude helpers for reading and making Blob, File and ImageData during structured cloning; NULL until prelude runs; traced. */
@@ -1777,6 +1779,7 @@ int bind_clone_read_exception(struct vm_realm *realm, vm_value this_value, const
 int bind_clone_read_geometry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_make_geometry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_prelude_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_module(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_surface_geometry_read(struct vm_realm *realm, vm_value value, vm_value *result);
 int bind_surface_geometry_make(struct vm_realm *realm, vm_value name, vm_value values, vm_value *result);
 int bind_dom_rect_info(vm_value value, int *is_mutable, double coords[4]);

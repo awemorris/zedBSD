@@ -104,6 +104,9 @@ struct wasm_instance *wasm_instance_of_object(vm_value value);
 /* Takes a module, which wasm_module_check passed, to be shared: 0, or an errno value (the module stays the caller's). */
 int wasm_module_share(struct wasm_module *module, struct wasm_shared_module **shared);
 
+/* Takes one more use of a shared module; any thread. */
+void wasm_shared_module_keep(struct wasm_shared_module *shared);
+
 /* Gives up one use of a shared module, and frees it with the last.  NULL does nothing. */
 void wasm_shared_module_release(struct wasm_shared_module *shared);
 
