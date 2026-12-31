@@ -3622,6 +3622,23 @@ bind_window_set_target_name(
 }
 
 /*
+ * Appends the name of a window that no frame element holds the name of, as
+ * UTF-8, to out (nothing for a window without one).  Returns 0 or ENOMEM.
+ */
+int
+bind_window_target_name(
+	const struct bind_window *window,
+	struct wb_buffer *out)
+{
+	/* A window without a name appends nothing. */
+	if (window->target_name == NULL)
+		return 0;
+
+	/* Succeeded or not: the string's UTF-8 form is appended. */
+	return vm_string_to_utf8(window->target_name, out);
+}
+
+/*
  * Makes the interfaces and the window's own properties on the global
  * object.
  */

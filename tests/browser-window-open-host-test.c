@@ -139,6 +139,14 @@ static void test_pushed(void);
 static void test_sandbox(const char *flags, int opens, int sandboxed, const char *what);
 static void test_write(void);
 static void test_old_named(void);
+static void test_window_names(void);
+static void test_tab_name(void);
+static void test_opener_tab_name(void);
+static void test_popup_names(void);
+static void name_url(char *out, size_t size, unsigned which, const char *tag, const char *extra, const char *to);
+static void named_popup(const char *name, const char *features, const char *script, const char *first, const char *expected,
+    unsigned clicks, const char *what);
+static void tab_step(struct probe *probe, char *told, size_t size, const char *line, const char *what);
 
 int
 main(
@@ -230,6 +238,7 @@ main(
 	test_sandbox("allow-scripts+allow-popups", 1, 1, "a sandbox with popups opens a sandboxed window");
 	test_sandbox("allow-scripts+allow-popups+allow-popups-to-escape-sandbox", 1, 0, "an escaping popup is not sandboxed");
 	test_write();
+	test_window_names();
 
 	/* The instance ends once its views are gone. */
 done:
@@ -1086,6 +1095,7 @@ test_policy(
 	unsigned count;
 	unsigned index;
 	size_t length;
+	int written;
 
 	/* The final page's URL. */
 	origin_of(origin, sizeof(origin), final_origin);
@@ -1108,9 +1118,10 @@ test_policy(
 	for (index = count; index != 0U; index--) {
 		escape(value, sizeof(value), url);
 		if (hop_policy[index - 1U][0] != '\0')
-			snprintf(next, sizeof(next), "%s/go?coop=%s&u=%s", hop_origin[index - 1U], hop_policy[index - 1U], value);
+			written = snprintf(next, sizeof(next), "%s/go?coop=%s&u=%s", hop_origin[index - 1U], hop_policy[index - 1U], value);
 		else
-			snprintf(next, sizeof(next), "%s/go?u=%s", hop_origin[index - 1U], value);
+			written = snprintf(next, sizeof(next), "%s/go?u=%s", hop_origin[index - 1U], value);
+		check(written > 0 && (size_t)written < sizeof(next), "a hop's URL fits", what);
 		snprintf(url, sizeof(url), "%s", next);
 	}
 
@@ -1256,5 +1267,203 @@ test_old_named(void)
 	click(a);
 	expect_log(a, "first null\n", "a named window is handed to no page");
 	expect_requests(0U, "a named window with an opener does not open");
+	views_gone();
+}
+
+/* A window's name is its own: the documents that follow in it have it, until the rules of the standard take it. */
+static void
+test_window_names(void)
+{
+	test_popup_names();
+	test_tab_name();
+	test_opener_tab_name();
+}
+
+/*
+ * A name page's URL on origin which (2: the first origin's host on the second
+ * port, another origin of the same site), with extra query and the URL to go to.
+ */
+static void
+name_url(
+	char *out,
+	size_t size,
+	unsigned which,
+	const char *tag,
+	const char *extra,
+	const char *to)
+{
+	char value[URL * 2U];
+	char origin[64];
+
+	if (which == 2U)
+		snprintf(origin, sizeof(origin), "http://127.0.0.1:%u", (unsigned)ports[1]);
+	else
+		origin_of(origin, sizeof(origin), which);
+	value[0] = '\0';
+	if (to != NULL) {
+		snprintf(value, sizeof(value), "&to=");
+		escape(value + 4, sizeof(value) - 4U, to);
+	}
+	snprintf(out, size, "%s/name.html?t=%s%s%s", origin, tag, extra != NULL ? extra : "", value);
+}
+
+/* A window opened under a name by a page of the first origin, clicked clicks times: what its pages tell. */
+static void
+named_popup(
+	const char *name,
+	const char *features,
+	const char *script,
+	const char *first,
+	const char *expected,
+	unsigned clicks,
+	const char *what)
+{
+	struct probe *a;
+	char path[URL * 4U];
+	char value[URL * 3U];
+	int64_t end;
+	unsigned lines;
+	unsigned index;
+	const char *at;
+
+	escape(value, sizeof(value), first);
+	snprintf(path, sizeof(path), "/acts.html?s=%s&name=%s&features=%s&to=%s", script, name, features, value);
+	a = page_shown(path);
+	click(a);
+	wait_line(a, "first ");
+	end = now_ms() + STEP_MS;
+	while (probe_count < 2U && now_ms() < end)
+		pump_all(5);
+	check(probe_count == 2U, "a named window is made", what);
+	if (probe_count < 2U) {
+		views_gone();
+		return;
+	}
+
+	/* One line per page, each click going on to the next. */
+	for (index = 0; index < clicks + 1U; index++) {
+		end = now_ms() + STEP_MS;
+		lines = 0U;
+		while (lines <= index && now_ms() < end) {
+			pump_all(5);
+			lines = 0U;
+			for (at = probes[1]->log; (at = strchr(at, '\n')) != NULL; at++)
+				lines++;
+		}
+		pump_all(SETTLE_MS);
+		if (index < clicks)
+			click(probes[1]);
+	}
+	expect_log(probes[1], expected, what);
+	views_gone();
+}
+
+/* A window opened under a name keeps it across its documents, and loses it where the standard says. */
+static void
+test_popup_names(void)
+{
+	char last[URL];
+	char middle[URL * 2U];
+	char first[URL * 3U];
+
+	/* A name its opener gave it, then one its own script gave it, kept by a window that has an opener across sites. */
+	name_url(last, sizeof(last), 1U, "p3", NULL, NULL);
+	name_url(middle, sizeof(middle), 0U, "p2", NULL, last);
+	name_url(first, sizeof(first), 0U, "p1", "&set=changed", middle);
+	named_popup("sign.z", "", "nameit", first, "p1 name=sign.z\np1 name=changed\np2 name=changed\np3 name=changed\n", 2U,
+	    "a window with an opener keeps its name");
+
+	/* The window opened blank under a name, then sent on. */
+	name_url(last, sizeof(last), 1U, "y2", NULL, NULL);
+	name_url(first, sizeof(first), 0U, "y1", NULL, last);
+	named_popup("sign.y", "", "blankname", first, "y1 name=sign.y\ny2 name=sign.y\n", 1U, "a blank named window's name is kept");
+
+	/* Without an opener: kept within a site, gone across sites. */
+	name_url(last, sizeof(last), 1U, "n3", NULL, NULL);
+	name_url(middle, sizeof(middle), 2U, "n2", NULL, last);
+	name_url(first, sizeof(first), 0U, "n1", NULL, middle);
+	named_popup("solo", "noopener", "nameit", first, "n1 name=solo\nn2 name=solo\nn3 name=\n", 2U,
+	    "a window with no opener loses its name across sites");
+
+	/* Parted from the others by a policy. */
+	name_url(last, sizeof(last), 0U, "k2", "&coop=same-origin", NULL);
+	name_url(first, sizeof(first), 0U, "k1", NULL, last);
+	named_popup("sign.k", "", "nameit", first, "k1 name=sign.k\nk2 name=\n", 1U, "a window parted by a policy has no name");
+}
+
+/* Waits for a tab's next line and checks all it told so far. */
+static void
+tab_step(
+	struct probe *probe,
+	char *told,
+	size_t size,
+	const char *line,
+	const char *what)
+{
+	size_t used;
+
+	used = strlen(told);
+	snprintf(told + used, size - used, "%s\n", line);
+	expect_log(probe, told, what);
+}
+
+/* A tab of the person's: its name is kept within a site and by a reload, taken across sites, and each step keeps its own. */
+static void
+test_tab_name(void)
+{
+	struct probe *a;
+	char told[1024];
+	char url[URL];
+	int error;
+
+	a = page_shown("/name.html?t=a1&set=mine");
+	told[0] = '\0';
+	tab_step(a, told, sizeof(told), "a1 name=", "a new tab has no name");
+	click(a);
+	tab_step(a, told, sizeof(told), "a1 name=mine", "a page names its tab");
+
+	name_url(url, sizeof(url), 2U, "a2", NULL, NULL);
+	error = browser_view_load(a->view, url);
+	check(error == 0, "a page loads", strerror(error));
+	tab_step(a, told, sizeof(told), "a2 name=mine", "another origin of the site keeps the name");
+
+	name_url(url, sizeof(url), 1U, "b1", NULL, NULL);
+	error = browser_view_load(a->view, url);
+	check(error == 0, "a page loads", strerror(error));
+	tab_step(a, told, sizeof(told), "b1 name=", "another site takes the name");
+
+	(void)browser_view_go(a->view, -1);
+	tab_step(a, told, sizeof(told), "a2 name=mine", "back to a step gives its name");
+	(void)browser_view_go(a->view, -1);
+	tab_step(a, told, sizeof(told), "a1 name=mine", "back again gives that step's name");
+	(void)browser_view_go(a->view, 2);
+	tab_step(a, told, sizeof(told), "b1 name=", "forward gives that step's name");
+	(void)browser_view_go(a->view, -1);
+	tab_step(a, told, sizeof(told), "a2 name=mine", "back once more");
+	(void)browser_view_go(a->view, 0);
+	tab_step(a, told, sizeof(told), "a2 name=mine", "a reload keeps the name");
+	views_gone();
+}
+
+/* A tab that opened a window keeps its name across sites. */
+static void
+test_opener_tab_name(void)
+{
+	struct probe *a;
+	char told[256];
+	char url[URL];
+	int error;
+
+	a = page_shown("/name.html?t=m1&set=mine&open=popup.html");
+	told[0] = '\0';
+	tab_step(a, told, sizeof(told), "m1 name=", "a new tab has no name");
+	click(a);
+	tab_step(a, told, sizeof(told), "m1 name=mine", "a page names its tab and opens a window");
+	expect_requests(1U, "the tab opens a window");
+
+	name_url(url, sizeof(url), 1U, "m2", NULL, NULL);
+	error = browser_view_load(a->view, url);
+	check(error == 0, "a page loads", strerror(error));
+	tab_step(a, told, sizeof(told), "m2 name=mine", "a tab with a window of its own keeps the name");
 	views_gone();
 }

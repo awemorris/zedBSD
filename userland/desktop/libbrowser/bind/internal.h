@@ -2530,6 +2530,7 @@ struct bind_window *bind_window_of(struct vm_realm *realm);
 int bind_window_stop_loading(struct bind_window *window);
 struct bind_window *bind_window_incumbent(struct vm_realm *realm);
 int bind_window_set_target_name(struct bind_window *window, const char *utf8, size_t length);
+int bind_window_target_name(const struct bind_window *window, struct wb_buffer *out);
 int bind_window_install(struct bind_window *window);
 int bind_throw_illegal(struct vm_realm *realm);
 int bind_illegal_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
