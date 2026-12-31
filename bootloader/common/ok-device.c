@@ -130,6 +130,8 @@ zbl_ok_disk_path_make(
 	/* Refuses a call without its result, and empties the result. */
 	if (made == 0)
 		return 0;
+
+	/* Names nothing until the whole path is read. */
 	made->text[0] = '\0';
 	made->controller_length = 0;
 	made->target = 0;
@@ -216,6 +218,8 @@ zbl_ok_place_read(
 	/* Refuses a call without its place, and empties the place. */
 	if (place == 0)
 		return ZBL_OK_PLACE_NOT_A_DEVICE;
+
+	/* Names no disk, partition or file yet. */
 	place->disk = 0;
 	place->partition = ZBL_OK_PARTITION_MAX;
 	place->file.bytes = 0;
@@ -235,6 +239,8 @@ zbl_ok_place_read(
 	/* Refuses a name that is not of a disk that is there. */
 	if (result != ZBL_OK_PLACE_OK)
 		return result;
+
+	/* Keeps the disk, which is given even when the partition is not there. */
 	place->disk = disk;
 
 	/* Reads the partition's number and finds it on the disk. */
@@ -250,6 +256,8 @@ zbl_ok_place_read(
 		if (partition == ZBL_OK_PARTITION_MAX)
 			return ZBL_OK_PLACE_NO_PARTITION;
 	}
+
+	/* Keeps the partition, or that none was written. */
 	place->partition = partition;
 
 	/* Gives the file after the comma, or none when it is empty. */
@@ -346,6 +354,8 @@ zbl_ok_partition_type_text(
 		/* A kind outside the table is not known. */
 		if (type >= sizeof(words) / sizeof(words[0]))
 			type = ZBL_OK_PARTITION_UNKNOWN;
+
+		/* Writes the kind's word. */
 		word_copy(text, ZBL_OK_TYPE_TEXT_SIZE, words[type]);
 		return;
 	}
@@ -453,6 +463,8 @@ part_kind_of(
 	/* The hardware and ACPI nodes. */
 	if (type == 1U && subtype == 1U)
 		return PART_PCI;
+
+	/* The ACPI node of a host bridge or another device. */
 	if (type == 2U && subtype == 1U)
 		return PART_ACPI;
 
@@ -702,6 +714,8 @@ part_write(
 			part_other(work, part);
 			break;
 		}
+
+		/* Writes the bridge by its number. */
 		number = read32(part + 8);
 		text_string(&work->text, "/pci@");
 		text_hex(&work->text, number);
@@ -721,6 +735,7 @@ part_write(
 			text_byte(&work->text, ',');
 			text_hex(&work->text, function);
 		}
+
 		work->ends_disk = 0;
 		break;
 	case PART_NVME:
@@ -732,6 +747,7 @@ part_write(
 			text_byte(&work->text, '@');
 			text_hex(&work->text, number);
 		}
+
 		work->target = 0;
 		work->unit = number;
 		break;
@@ -744,6 +760,8 @@ part_write(
 			work->ends_disk = 0;
 			break;
 		}
+
+		/* The last USB node is the storage, with its disk. */
 		part_disk_begin(work, "/storage@");
 		text_hex(&work->text, number);
 		text_string(&work->text, "/disk");
@@ -763,6 +781,7 @@ part_write(
 			text_byte(&work->text, '@');
 			text_hex(&work->text, number);
 		}
+
 		work->unit = number;
 		break;
 	case PART_SATA:
@@ -791,6 +810,7 @@ part_write(
 			text_byte(&work->text, ',');
 			text_hex(&work->text, work->unit);
 		}
+
 		break;
 	case PART_SD:
 		number = part[4];
@@ -801,6 +821,7 @@ part_write(
 			text_byte(&work->text, '@');
 			text_hex(&work->text, number);
 		}
+
 		work->target = number;
 		work->unit = 0;
 		break;
@@ -850,6 +871,8 @@ path_matches(
 	/* The path must end where the text does, or before a partition or a file. */
 	if (length == path_length)
 		return 1;
+
+	/* A colon starts a partition and a comma a file. */
 	if (text[path_length] == ':' || text[path_length] == ',')
 		return 1;
 
@@ -940,6 +963,7 @@ short_name(
 			/* A number past the table stops growing, so it cannot wrap. */
 			if (number < ZBL_OK_DISK_MAX)
 				number = number * 10U + (unsigned)(text[position] - '0');
+
 			position++;
 		}
 	}
@@ -975,6 +999,8 @@ number_read(
 		/* An eleventh digit is refused. */
 		if (digits == PLACE_DIGITS_MAX)
 			return 0;
+
+		/* Adds the digit. */
 		*number = *number * 10U + (uint64_t)(text[*position] - '0');
 		digits++;
 		(*position)++;
@@ -1074,6 +1100,8 @@ word_copy(
 		/* The NUL ends the word. */
 		if (word[index] == '\0')
 			break;
+
+		/* Copies the byte. */
 		destination[index] = word[index];
 	}
 

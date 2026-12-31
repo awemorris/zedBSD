@@ -148,6 +148,8 @@ zbl_ok_screen_write(
 			begun = row_begin(screen);
 			if (!begun)
 				return index;
+
+			/* The bytes that follow go on in it. */
 			screen->open = 1;
 		}
 

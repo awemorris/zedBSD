@@ -238,6 +238,8 @@ zbl_ok_line_cut_set(
 		/* A NUL ends the text. */
 		if (bytes[index] == '\0')
 			break;
+
+		/* Keeps the byte. */
 		line->cut[index] = bytes[index];
 	}
 
@@ -479,6 +481,8 @@ text_copy(
 		/* The NUL ends the text. */
 		if (source[index] == '\0')
 			break;
+
+		/* Copies the byte. */
 		destination[index] = source[index];
 	}
 
