@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: readPixels and the copies of what is drawn to, and the life of the
+  textures: many big ones made and dropped, and bindings whose page objects
+  were let go.  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function throws(run, type) {
+  try {
+    run();
+  } catch (error) {
+    if (!(error instanceof type)) return String(error);
+    return true;
+  }
+  return 'no throw';
+}
+
+var canvas = document.createElement('canvas');
+canvas.width = 4;
+canvas.height = 4;
+var gl = canvas.getContext('webgl');
+
+function clean() {
+  var e = gl.getError();
+  return e === 0 || 'error ' + e;
+}
+
+function error(wanted, run) {
+  var left = gl.getError();
+  run();
+  var e = gl.getError();
+  return (left === 0 && e === wanted) || 'left ' + left + ' error ' + e;
+}
+
+function read(x, y, width, height, view) {
+  gl.readPixels(x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, view);
+}
+
+function pixel(x, y) {
+  var out = new Uint8Array(4);
+  read(x, y, 1, 1, out);
+  return Array.prototype.join.call(out, ',');
+}
+
+function clear(red, green, blue) {
+  gl.clearColor(red, green, blue, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+}
+
+group = 'read';
+check('what lies outside stays', function () {
+  clear(0, 0, 1);
+  var out = new Uint8Array(36).fill(7);
+  read(-1, -1, 3, 3, out);
+  var outside = [out[0], out[1], out[2], out[3], out[4], out[12]].join();
+  var inside = [out[16], out[17], out[18], out[19], out[32], out[34]].join();
+  return (outside === '7,7,7,7,7,7' && inside === '0,0,255,255,0,255' && clean() === true) || outside + ' ' + inside;
+});
+check('the length', function () {
+  var whole = error(gl.INVALID_OPERATION, function () { read(0, 0, 1, 1, new Uint8Array(3)); });
+  if (whole !== true) return whole;
+  read(0, 0, 1, 1, new Uint8Array(4));
+  whole = error(gl.INVALID_OPERATION, function () { read(0, 0, 2, 2, new Uint8Array(15)); });
+  if (whole !== true) return whole;
+  read(0, 0, 2, 2, new Uint8Array(16));
+  return clean();
+});
+check('the view', function () {
+  var clamped = new Uint8ClampedArray(4);
+  read(0, 0, 1, 1, clamped);
+  if (clamped.join() !== '0,0,255,255' || clean() !== true) return 'clamped ' + clamped.join();
+  var views = [new Uint16Array(4), new Float32Array(4), new DataView(new ArrayBuffer(16))];
+  for (var i = 0; i < views.length; i++) {
+    var whole = error(gl.INVALID_OPERATION, function () { read(0, 0, 1, 1, views[i]); });
+    if (whole !== true) return i + ' ' + whole;
+  }
+  var none = error(gl.INVALID_VALUE, function () { read(0, 0, 1, 1, null); });
+  if (none !== true) return 'null ' + none;
+  var buffer = throws(function () { read(0, 0, 1, 1, new ArrayBuffer(4)); }, TypeError);
+  if (buffer !== true) return buffer;
+  return clean();
+});
+check('the format and type', function () {
+  var whole = error(gl.INVALID_OPERATION, function () { gl.readPixels(0, 0, 1, 1, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array(4)); });
+  if (whole !== true) return whole;
+  return error(gl.INVALID_ENUM, function () { gl.readPixels(0, 0, 1, 1, 0, gl.UNSIGNED_BYTE, new Uint8Array(4)); });
+});
+check('after the canvas is resized', function () {
+  canvas.setAttribute('width', '8');
+  var out = new Uint8Array(4).fill(7);
+  read(6, 0, 1, 1, out);
+  canvas.setAttribute('width', '4');
+  return (out.join() === '0,0,0,0' && clean() === true) || out.join();
+});
+
+// What copyTexImage2D took is drawn by a program that shows its texture.
+var VERTEX = 'attribute vec2 position;\n' +
+  'varying vec2 v_place;\n' +
+  'void main() { v_place = position * 0.5 + 0.5; gl_Position = vec4(position, 0.0, 1.0); }\n';
+var FRAGMENT = 'precision mediump float;\n' +
+  'uniform sampler2D u_map;\n' +
+  'varying vec2 v_place;\n' +
+  'void main() { gl_FragColor = texture2D(u_map, v_place); }\n';
+
+function compiled(type, source) {
+  var shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  return shader;
+}
+
+var program = gl.createProgram();
+gl.attachShader(program, compiled(gl.VERTEX_SHADER, VERTEX));
+gl.attachShader(program, compiled(gl.FRAGMENT_SHADER, FRAGMENT));
+gl.bindAttribLocation(program, 0, 'position');
+gl.linkProgram(program);
+gl.useProgram(program);
+var corners = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+function sampling() {
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
+function shown() {
+  clear(0, 0, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+  return [pixel(0, 0), pixel(3, 3)].join(' ');
+}
+
+group = 'copy';
+check('copyTexImage2D and copyTexSubImage2D', function () {
+  var map = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, map);
+  sampling();
+  clear(1, 0, 0);
+  gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, 0, 2, 2, 0);
+  var copied = shown();
+  if (copied !== '255,0,0,255 255,0,0,255') return 'image ' + copied;
+  clear(0, 0, 1);
+  gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
+  var part = shown();
+  return (part === '0,0,255,255 255,0,0,255' && clean() === true) || part;
+});
+
+group = 'life';
+check('a binding whose page object was let go', function () {
+  (function () {
+    var lost = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, lost);
+    sampling();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 20, 30, 255]));
+  })();
+  var waste = [];
+  for (var i = 0; i < 200000; i++) waste.push({ i: i });
+  waste = null;
+  var seen = shown();
+  var bound = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  return (seen === '10,20,30,255 10,20,30,255' && bound !== null && gl.isTexture(bound) && clean() === true) || seen;
+});
+check('many big textures', function () {
+  for (var i = 0; i < 400; i++) {
+    var made = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, made);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1024, 1024, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  }
+  return clean();
+});
+check('many big buffers deleted', function () {
+  var bytes = new Uint8Array(4 * 1024 * 1024);
+  for (var i = 0; i < 200; i++) {
+    var made = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, made);
+    gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
+    gl.deleteBuffer(made);
+  }
+  return clean();
+});
+
+console.log('WEBGL DONE');
+</script>
+</body></html>

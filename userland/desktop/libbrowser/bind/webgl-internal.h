@@ -24,6 +24,10 @@
 /* The most arguments an operation takes. */
 #define WEBGL_ARGUMENTS		9U
 
+/* What a member does to the drawing buffer (struct webgl_method's draws); 0 is neither. */
+#define WEBGL_DRAWS		1	/* writes it: it is sized first and shown after */
+#define WEBGL_READS		2	/* reads it: it is sized first */
+
 /* The powerPreference a page asked for. */
 enum webgl_power {
 	WEBGL_POWER_DEFAULT,
@@ -101,9 +105,10 @@ union webgl_argument {
 	GLfloat real;			/* f: GLfloat */
 	GLboolean flag;			/* b: GLboolean */
 	int64_t offset;			/* l: GLintptr, GLsizeiptr, and D given a size */
-	struct webgl_object *object;	/* B, K, S, s, P and p: a WebGLBuffer, WebGLShader or WebGLProgram, NULL for the page's null */
+	struct webgl_object *object;	/* B, K, S, s, P, p, C, A and R: one of the page's objects, NULL for the page's null */
 	struct webgl_uniform_location *location;	/* U and u: a WebGLUniformLocation's place, NULL for the page's null */
 	struct webgl_list list;		/* F, I, Y and D given bytes */
+	struct webgl_bytes bytes;	/* V and v: the view's bytes; data is NULL for the page's null */
 };
 
 /* One call of the page: the context is NULL when the page left it. */
@@ -112,6 +117,8 @@ struct webgl_call {
 	struct bind_webgl *webgl;
 	struct webgl_context *context;
 	const char *name;
+	const char *signature;	/* the letters of the form the page called */
+	unsigned form;		/* 0 for the shorter form of a method of two, else 1 */
 	int operation;		/* which of the method's file it is */
 	union webgl_argument arguments[WEBGL_ARGUMENTS];
 	unsigned char forms[WEBGL_ARGUMENTS];	/* enum webgl_form of F, I, Y and D */
@@ -124,14 +131,18 @@ struct webgl_call {
 };
 
 /*
- * An operation or an attribute: its name; a letter for each argument; whether
- * it draws into the drawing buffer; which operation of its file it is; and
- * what runs it.  The letters are:
+ * An operation or an attribute: its name; a letter for each argument; what it
+ * does to the drawing buffer; which operation of its file it is; and what runs
+ * it.  A method of two forms gives both, the shorter first, with '|' between
+ * them; the number of arguments picks one.  The letters are:
  *
  *   e, i, f, b, l  the numbers of union webgl_argument
  *   B, K           a WebGLBuffer, B also null
  *   S, s           a WebGLShader, s also null
  *   P, p           a WebGLProgram, p also null
+ *   C, A, R        a WebGLTexture, WebGLFramebuffer or WebGLRenderbuffer, or null
+ *   V, v           an ArrayBufferView, v also null
+ *   !              an image source, which is not taken: a TypeError
  *   U, u           a uniform's place, u also null
  *   F, I           a Float32List, an Int32List
  *   Y, D           the bytes of a buffer source, or also null or a size
@@ -151,6 +162,12 @@ extern const struct webgl_method webgl_state_methods[];
 
 /* The operations of the buffers, the vertex attributes and the draws (webgl-buffer.c); the list ends with a NULL name. */
 extern const struct webgl_method webgl_buffer_methods[];
+
+/* The operations of the textures, readPixels and the copies (webgl-texture.c); the list ends with a NULL name. */
+extern const struct webgl_method webgl_texture_methods[];
+
+/* The operations of the framebuffers and the renderbuffers (webgl-framebuffer.c); the list ends with a NULL name. */
+extern const struct webgl_method webgl_framebuffer_methods[];
 
 /* The operations of the shaders and the programs (webgl-program.c); the list ends with a NULL name. */
 extern const struct webgl_method webgl_program_methods[];

@@ -94,6 +94,12 @@ int js_typed_view_length(vm_value value, uint32_t *length);
 /* The element types of typed arrays the host's own users ask for. */
 enum js_typed_element { JS_TYPED_INT32, JS_TYPED_UINT32, JS_TYPED_FLOAT32 };
 
+/* What a view holds, for the host's own users. */
+enum js_typed_view { JS_VIEW_NONE, JS_VIEW_UINT8, JS_VIEW_UINT8_CLAMPED, JS_VIEW_UINT16, JS_VIEW_FLOAT32, JS_VIEW_OTHER };
+
+/* The kind of a typed array or of a DataView (JS_VIEW_OTHER), detached or not; JS_VIEW_NONE for any other value, an ArrayBuffer too. */
+enum js_typed_view js_typed_view_kind(vm_value value);
+
 /* Gives the elements a typed array of the type reaches now (none once it is detached; *elements is never NULL then either), good until the next script or detach: 1; 0 for any other value. */
 int js_typed_elements(vm_value value, enum js_typed_element type, const void **elements, size_t *count);
 
