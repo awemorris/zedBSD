@@ -329,6 +329,12 @@
 /* The most Vulkan samplers a context keeps (fewer when the device allows fewer); the one used longest ago makes room. */
 #define GLES_SAMPLERS		256U
 
+/* Which float formats a context's device samples, filters, draws into and blends; asked once with the context. */
+#define GLES_FLOAT_SAMPLED	0x1U
+#define GLES_FLOAT_LINEAR	0x2U
+#define GLES_FLOAT_DRAWN	0x4U
+#define GLES_FLOAT_BLENDED	0x8U
+
 /* The faces of a cube map (a 2D texture uses the first). */
 #define GLES_FACES		6U
 
@@ -1947,6 +1953,10 @@ struct gles_state {
 	 */
 	unsigned color_attachments;
 	int color_buffer_float;
+
+	/* What the device does with RGBA16F and RGBA32F (GLES_FLOAT_*), which decide the float texture extensions. */
+	unsigned float_16;
+	unsigned float_32;
 	int texel_buffers;
 	int texel_rgb32;
 
@@ -2404,6 +2414,10 @@ void gles_memory_objects_release(struct gles_state *state);
 
 /* format.c: texture formats and texel conversions. */
 const struct gles_format *gles_format_find(struct gles_state *state, GLenum internal, GLenum type);
+int gles_format_unsized_float(GLenum internal, GLenum type);
+const struct gles_format *gles_format_find_float(struct gles_state *state, GLenum internal, GLenum type);
+int gles_format_is_unsized_float(const struct gles_format *format);
+int gles_format_filterable(struct gles_state *state, const struct gles_format *format);
 const struct gles_format *gles_format_rgba8(void);
 uint32_t gles_image_features(struct gles_state *state, VkFormat format);
 int gles_image_supported(struct gles_state *state, const VkImageCreateInfo *create);

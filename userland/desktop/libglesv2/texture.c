@@ -159,6 +159,10 @@ static void texture_legacy_rows(GLenum format, GLenum type, GLsizei width, GLsiz
 static unsigned char *texture_texels(struct zegl_context *context, const struct gles_format *storage, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth, const void *pixels);
 static unsigned char *texture_from_framebuffer(struct zegl_context *context, const struct gles_format *storage, GLint x, GLint y, GLsizei width, GLsizei height);
 static void texture_legacy_channels(GLenum base, unsigned char *pixels, size_t texels);
+static unsigned char *texture_from_float_framebuffer(struct zegl_context *context, const struct gles_format *storage, GLint x, GLint y, GLsizei width, GLsizei height);
+static unsigned texture_base_channels(GLenum base, unsigned *channels);
+static const struct gles_format *texture_copy_storage(struct gles_state *state, GLenum internal);
+static int texture_sub_type(struct zegl_context *context, struct gles_state *state, const struct gles_format *level, GLenum format, GLenum *type);
 static void texture_rows_place(struct gles_level *destination, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, const unsigned char *rows);
 static void texture_split_stencil(unsigned char *out, const unsigned char *kept, size_t texels);
 static int texture_volume_size(struct gles_state *state, const struct gles_texture *texture, GLsizei width, GLsizei height, GLsizei depth);
@@ -1920,9 +1924,11 @@ gles_texture_complete(
 	const struct gles_level *level;
 	const struct gles_level *first;
 	const struct gles_format *format;
+	struct gles_state *state;
 	unsigned faces;
 	unsigned face;
 	int nearest;
+	int filterable;
 
 	/* A texture, bound to a target at least once, whose base level is not above its most. */
 	if (texture == NULL || texture->target == 0U)
@@ -1956,8 +1962,12 @@ gles_texture_complete(
 	nearest = texture_nearest(sampling);
 	if (!nearest && (format->kind == GLES_TEXEL_INT || format->kind == GLES_TEXEL_UINT))
 		return 0;
-	if (!nearest && format->kind != GLES_TEXEL_DEPTH && !format->filterable)
-		return 0;
+	if (!nearest && format->kind != GLES_TEXEL_DEPTH && !format->filterable) {
+		state = gles_state(gles_context());
+		filterable = gles_format_filterable(state, format);
+		if (!filterable)
+			return 0;
+	}
 	if (!nearest && format->kind == GLES_TEXEL_DEPTH && sampling->compare_mode == GL_NONE)
 		return 0;
 
@@ -3089,6 +3099,7 @@ glTexImage2D(
 	unsigned face;
 	struct gles_state *state;
 	struct gles_dirty box;
+	int floating;
 	int same;
 	int direct;
 	int status;
@@ -3121,15 +3132,32 @@ glTexImage2D(
 		return;
 	}
 
-	/* The format the level is kept in. */
-	storage = gles_format_find(gles_state(context), (GLenum)internalformat, type);
-	if (storage == NULL) {
-		gles_error(context, GL_INVALID_VALUE);
-		return;
+	/* The format the level is kept in: an unsized float one is the format given, which the device must sample. */
+	state = gles_state(context);
+	floating = gles_format_unsized_float((GLenum)internalformat, type);
+	if (floating) {
+		if (format != (GLenum)internalformat) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return;
+		}
+		storage = gles_format_find_float(state, (GLenum)internalformat, type);
+		if (storage == NULL) {
+			gles_error(context, GL_INVALID_ENUM);
+			return;
+		}
+
+		/* The half floats of the extension are the same bits as OpenGL ES 3's. */
+		if (type == GL_HALF_FLOAT_OES)
+			type = GL_HALF_FLOAT;
+	} else {
+		storage = gles_format_find(state, (GLenum)internalformat, type);
+		if (storage == NULL) {
+			gles_error(context, GL_INVALID_VALUE);
+			return;
+		}
 	}
 
 	/* A level whose texels are on the device alone, given again at its size and format, goes straight into the image. */
-	state = gles_state(context);
 	same = texture_same_level(state, texture, face, level, width, height, 1, storage);
 	direct = 0;
 	if (same)
@@ -3220,8 +3248,13 @@ glTexSubImage2D(
 		return;
 	}
 
-	/* A level whose texels are on the device alone takes the change straight into the image. */
+	/* A format and type an unsized float level, or a byte level given floats, takes. */
 	state = gles_state(context);
+	status = texture_sub_type(context, state, destination->format, format, &type);
+	if (status != 0)
+		return;
+
+	/* A level whose texels are on the device alone takes the change straight into the image. */
 	direct = texture_direct(state, texture, face, level);
 	if (direct) {
 		texture_box(&box, xoffset, yoffset, 0, width, height, 1);
@@ -3324,8 +3357,8 @@ glCopyTexImage2D(
 		return;
 	}
 
-	/* The format the level is kept in (unsized formats: RGBA8). */
-	storage = gles_format_find(gles_state(context), internalformat, GL_UNSIGNED_BYTE);
+	/* The format the level is kept in (unsized formats: RGBA8, or floats read from a float framebuffer). */
+	storage = texture_copy_storage(gles_state(context), internalformat);
 	if (storage == NULL) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
@@ -4541,6 +4574,7 @@ glGenerateMipmap(
 	unsigned face;
 	unsigned shape;
 	GLint last;
+	int filterable;
 	int complete;
 	int status;
 	int made;
@@ -4557,10 +4591,11 @@ glGenerateMipmap(
 	}
 
 	/* A format of integers or depth, or one that cannot be filtered, has no mipmaps made for it. */
+	filterable = gles_format_filterable(gles_state(context), format);
 	if (format->kind == GLES_TEXEL_INT ||
 	    format->kind == GLES_TEXEL_UINT ||
 	    format->kind == GLES_TEXEL_DEPTH ||
-	    !format->filterable) {
+	    !filterable) {
 		gles_error(context, GL_INVALID_OPERATION);
 		return;
 	}
@@ -5445,9 +5480,10 @@ texture_texels(
 }
 
 /*
- * Reads a rectangle of the framebuffer (RGBA8) into a level's kept form.
- * Returns the texels, or NULL with the error recorded (an integer or
- * depth format cannot be copied from a colour framebuffer).
+ * Reads a rectangle of the framebuffer into a level's kept form: floats
+ * from a float framebuffer into a float level, else as RGBA8.  Returns the
+ * texels, or NULL with the error recorded (an integer or depth format
+ * cannot be copied from a colour framebuffer).
  */
 static unsigned char *
 texture_from_framebuffer(
@@ -5458,10 +5494,18 @@ texture_from_framebuffer(
 	GLsizei width,
 	GLsizei height)
 {
+	const struct gles_format *read;
 	unsigned char *pixels;
 	unsigned char *converted;
 	GLenum error;
 	int status;
+
+	/* Floats kept as floats, so that nothing is clamped on the way. */
+	read = gles_read_buffer_format(gles_state(context));
+	if (read != NULL && read->kind == GLES_TEXEL_FLOAT && storage->kind == GLES_TEXEL_FLOAT) {
+		converted = texture_from_float_framebuffer(context, storage, x, y, width, height);
+		return converted;
+	}
 
 	/* The framebuffer's pixels as RGBA8. */
 	pixels = malloc((size_t)width * (size_t)height * 4U);
@@ -5477,11 +5521,10 @@ texture_from_framebuffer(
 		return NULL;
 	}
 
-	/* RGBA8 kept texels are the pixels, after a luminance or alpha level's channels are put where it keeps them. */
-	if (storage->vk == VK_FORMAT_R8G8B8A8_UNORM) {
-		texture_legacy_channels(storage->base, pixels, (size_t)width * (size_t)height);
+	/* A luminance or alpha level's channels are put where it keeps them; RGBA8 kept texels are then the pixels. */
+	texture_legacy_channels(storage->base, pixels, (size_t)width * (size_t)height);
+	if (storage->vk == VK_FORMAT_R8G8B8A8_UNORM)
 		return pixels;
-	}
 
 	/* Any other kept form through four channels. */
 	converted = NULL;
@@ -5494,6 +5537,193 @@ texture_from_framebuffer(
 
 	/* Succeeded: the kept texels. */
 	return converted;
+}
+
+/*
+ * Reads a rectangle of a float framebuffer into a float level's kept form,
+ * as the channels its base format has (a luminance level's from the red).
+ * Returns the texels, or NULL with the error recorded.
+ */
+static unsigned char *
+texture_from_float_framebuffer(
+	struct zegl_context *context,
+	const struct gles_format *storage,
+	GLint x,
+	GLint y,
+	GLsizei width,
+	GLsizei height)
+{
+	unsigned channels[4];
+	unsigned char *converted;
+	float *values;
+	size_t texels;
+	size_t index;
+	unsigned count;
+	unsigned channel;
+	GLenum base;
+	GLenum error;
+	int status;
+
+	/* The framebuffer's pixels as four floats. */
+	texels = (size_t)width * (size_t)height;
+	values = malloc(texels * 4U * sizeof(*values));
+	if (values == NULL) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return NULL;
+	}
+
+	/* Read as they are. */
+	status = gles_read_pixels(context, x, y, width, height, GL_RGBA, GL_FLOAT, 0, (unsigned char *)values);
+	if (status != 0) {
+		free(values);
+		return NULL;
+	}
+
+	/* The channels the level's format takes, in its order, put together in place. */
+	base = storage->base;
+	count = texture_base_channels(base, channels);
+	for (index = 0U; index < texels; index++) {
+		for (channel = 0U; channel < count; channel++)
+			values[index * count + channel] = values[index * 4U + channels[channel]];
+	}
+
+	/* Into the kept form. */
+	converted = NULL;
+	error = gles_texels_convert(storage, base, GL_FLOAT, width, height, 4, values, &converted);
+	free(values);
+	if (error != GL_NO_ERROR) {
+		gles_error(context, error);
+		return NULL;
+	}
+
+	/* Succeeded: the kept texels. */
+	return converted;
+}
+
+/* Fills the channels of RGBA a base format of a colour is made of, and returns how many. */
+static unsigned
+texture_base_channels(
+	GLenum base,
+	unsigned *channels)
+{
+	unsigned index;
+	unsigned count;
+
+	/* Red, green, blue and alpha in order, unless the base format picks. */
+	for (index = 0U; index < 4U; index++)
+		channels[index] = index;
+	count = 4U;
+
+	/* The formats of fewer channels. */
+	switch (base) {
+	case GL_RED:
+	case GL_LUMINANCE:
+		count = 1U;
+		break;
+	case GL_RG:
+		count = 2U;
+		break;
+	case GL_RGB:
+		count = 3U;
+		break;
+	case GL_ALPHA:
+		channels[0] = 3U;
+		count = 1U;
+		break;
+	case GL_LUMINANCE_ALPHA:
+		channels[1] = 3U;
+		count = 2U;
+		break;
+	default:
+		break;
+	}
+
+	/* Succeeded: how many. */
+	return count;
+}
+
+/*
+ * Returns the format glCopyTexImage2D keeps a level of an internal format
+ * in: an unsized one read from a float framebuffer keeps its precision
+ * where the device samples it, anything else is as it is given with bytes
+ * (NULL when the internal format is not one).
+ */
+static const struct gles_format *
+texture_copy_storage(
+	struct gles_state *state,
+	GLenum internal)
+{
+	const struct gles_format *read;
+	const struct gles_format *storage;
+	GLenum type;
+	int unsized;
+
+	/* An unsized format and a float framebuffer: halves of 16-bit channels (and packed floats), floats of 32-bit ones. */
+	unsized = gles_format_unsized_float(internal, GL_FLOAT);
+	if (unsized) {
+		read = gles_read_buffer_format(state);
+		if (read != NULL && read->kind == GLES_TEXEL_FLOAT) {
+			type = GL_HALF_FLOAT_OES;
+			if (read->bytes / read->components == 4U)
+				type = GL_FLOAT;
+			storage = gles_format_find_float(state, internal, type);
+			if (storage != NULL)
+				return storage;
+		}
+	}
+
+	/* Succeeded: as given with bytes. */
+	storage = gles_format_find(state, internal, GL_UNSIGNED_BYTE);
+	return storage;
+}
+
+/*
+ * Checks a sub-image's format and type against the level it changes: an
+ * unsized float level takes only its own, and a byte level of an unsized
+ * format takes no floats.  Turns GL_HALF_FLOAT_OES into GL_HALF_FLOAT.
+ * Returns 0, or -1 with the error recorded.
+ */
+static int
+texture_sub_type(
+	struct zegl_context *context,
+	struct gles_state *state,
+	const struct gles_format *level,
+	GLenum format,
+	GLenum *type)
+{
+	const struct gles_format *other;
+	GLenum own;
+	int floating;
+
+	/* An unsized float level: the format it was given in and its type. */
+	floating = gles_format_is_unsized_float(level);
+	if (floating) {
+		own = GL_FLOAT;
+		if (level->vk == VK_FORMAT_R16G16B16A16_SFLOAT)
+			own = GL_HALF_FLOAT_OES;
+		if (format != level->internal || *type != own) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return -1;
+		}
+
+		/* The bits are OpenGL ES 3's half floats. */
+		if (*type == GL_HALF_FLOAT_OES)
+			*type = GL_HALF_FLOAT;
+		return 0;
+	}
+
+	/* A byte level given floats: a mismatch on a device with float textures, else the type is refused as ever. */
+	floating = gles_format_unsized_float(level->internal, *type);
+	if (floating && level->legacy) {
+		other = gles_format_find_float(state, level->internal, *type);
+		if (other != NULL) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return -1;
+		}
+	}
+
+	/* Succeeded: the call goes on. */
+	return 0;
 }
 
 /*
