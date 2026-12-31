@@ -2007,6 +2007,21 @@ msg	The PIN is not accepted: use four to six digits.	PIN 不被接受：请使�
 msg	This desktop cannot set a PIN.	此桌面无法设置 PIN。
 msg	Another check is under way. Try again in a moment.	另一项验证正在进行。请稍后再试。
 msg	The PIN could not be changed.	无法更改 PIN。
+# The Secure PIN's rows and refusals (page-users-pin.c).
+msg	The digits that sign in and unlock on this computer's screen. One of the two is used.	用于在此计算机屏幕上登录和解锁的数字。两者中只使用一个。
+msg	Kept by this computer's security chip.	由此计算机的安全芯片保管。
+msg	Kept in a file on this computer.	保存在此计算机的文件中。
+msg	In use.	正在使用。
+msg	Not used, since you have a Secure PIN.	您已使用 Secure PIN，因此不使用它。
+msg	The security chip is not the one used before. Setting it up again replaces the old Secure PIN.	安全芯片与之前的不同。重新设置将替换旧的 Secure PIN。
+msg	Set Up	设置
+msg	Use This	使用此项
+msg	Change Secure PIN	更改 Secure PIN
+msg	Secure PIN	Secure PIN
+msg	The security chip did not answer. Nothing was changed.	安全芯片没有响应。未做任何更改。
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	另一个系统锁定了安全芯片，因此无法使用 Secure PIN。
+msg	This security chip cannot hold a Secure PIN.	此安全芯片无法保存 Secure PIN。
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.	由于错误次数过多，安全芯片暂时不接受新的 PIN。请保持计算机开机，稍后再试。
 msg	Set PIN	设置 PIN
 msg	New PIN	新 PIN
 msg	Four to six digits	4 到 6 位数字

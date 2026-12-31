@@ -654,6 +654,10 @@ grid_status(
 	/* Otherwise the running operation's progress. */
 	if (text[0] == '\0' && app->task_count > 0)
 		fm_task_text(app->tasks[0], text, sizeof(text));
+
+	/* Or one whose names are still being looked at. */
+	if (text[0] == '\0' && app->task_count == 0 && app->collision_look != NULL)
+		fm_task_text(app->collision_task, text, sizeof(text));
 	if (text[0] == '\0')
 		(void)fm_extract_text(app, text, sizeof(text));
 

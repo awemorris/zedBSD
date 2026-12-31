@@ -1604,12 +1604,11 @@ struct fm_app {
 	int collision_all;
 	int collision_forever;
 
-	/*
-	 * Whether the held task is the paste of a cut: the clipboard is
-	 * emptied only when the task is queued, so that Esc on the question
-	 * keeps the cut items on it.
-	 */
-	int collision_cut;
+	/* What the last look found of the source asked about: two folders, an item another source gives its name, how many names are taken from it on; and the look on its way (NULL for none). */
+	int collision_merge;
+	int collision_doubled;
+	size_t collision_left;
+	struct fm_work *collision_look;
 
 	/* The threads that read folders for the window. */
 	struct fm_work_pool *work;

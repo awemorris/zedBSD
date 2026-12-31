@@ -188,7 +188,9 @@ struct fm_task_progress {
  * While a job carries the task out (task-run.c), only the job touches it,
  * except work, which is the window's, and progress and stop, which are under
  * the job's lock; id, sources, source_count, destination and undoing do not
- * change once it started.
+ * change once it started.  While a look at its names runs (actions.c), only
+ * the look changes it, and not its kind, state or figures, which the window
+ * reads for the status.
  */
 struct fm_task {
 	unsigned id;
@@ -310,6 +312,10 @@ struct fm_task {
 
 	/* For a copy that ended, which results have no trash to undo into (NULL until then). */
 	unsigned char *trashless;
+
+	/* Whether the names it would take are still to be looked at, and whether it is the paste of a cut, which empties the clipboard once it is queued. */
+	int unlooked;
+	int cut;
 };
 
 /*

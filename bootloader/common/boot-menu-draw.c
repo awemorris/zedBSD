@@ -9,7 +9,7 @@
  * Drawing the whole screen of the loader menu into a picture in memory.
  *
  * The screen is a panel in the middle of a white picture.  From its top: the
- * title, the line under it, the rows (or the command line), the warning, the
+ * title, the line under it, the rows, the warning, the
  * settings line, the note and the guide to the keys.  The rows take what the
  * others leave.  When that is too little for four rows, the settings line
  * shrinks and then goes, and after it the warning shrinks to one line.  The
@@ -30,7 +30,6 @@
 #define COLOR_WARNING_GROUND	0xfff2d4U
 #define COLOR_LINE_GROUND	0xeef1f5U
 #define COLOR_RULE		0xd3d9e1U
-#define COLOR_CURSOR		0x2f6fb7U
 
 /* The colours of a row: selected, unusable, and both. */
 #define COLOR_SELECTED_GROUND	0x2f6fb7U
@@ -93,8 +92,6 @@ struct draw_sizes {
 	int detail;
 	int group;
 	int group_height;
-	int mono;
-	int mono_height;
 
 	/* The margins and paddings of the parts. */
 	int sub_above;
@@ -128,8 +125,6 @@ struct draw_sizes {
 	int bar_space;
 	int bar_width;
 	int bar_height;
-	int cursor_width;
-	int cursor_height;
 };
 
 /* A text broken into lines: which face, how large, how wide and how many lines at most. */
@@ -199,12 +194,11 @@ static unsigned keys_make(const struct zbl_menu_page *page, const struct draw_si
 static void keys_draw(struct zbl_canvas *canvas, const struct draw_sizes *sizes, const struct draw_key *keys, unsigned count, int top);
 static int row_height(const struct draw_sizes *sizes, enum zbl_menu_row_kind kind);
 static void rows_measure(const struct zbl_menu *menu, const struct zbl_menu_page *page, const struct draw_sizes *sizes, struct draw_rows *rows);
-static void rows_allocate(const struct draw_sizes *sizes, const struct draw_block *title, const struct draw_rows *rows, int console, struct draw_layout *layout);
+static void rows_allocate(const struct draw_sizes *sizes, const struct draw_block *title, const struct draw_rows *rows, struct draw_layout *layout);
 static void rows_draw(const struct zbl_menu *menu, const struct zbl_menu_page *page, const struct draw_sizes *sizes, const struct draw_rows *rows, const struct draw_layout *layout, struct zbl_canvas *canvas);
 static void row_draw(struct zbl_canvas *canvas, const struct draw_sizes *sizes, const struct zbl_menu_row *row, int top, int selected);
 static void item_draw(struct zbl_canvas *canvas, const struct draw_sizes *sizes, const struct zbl_menu_row *row, int top, int selected);
 static void mark_draw(struct zbl_canvas *canvas, const struct draw_sizes *sizes, enum zbl_menu_mark mark, int left, int top, uint32_t color);
-static void console_draw(const struct zbl_menu *menu, const struct zbl_menu_page *page, const struct draw_sizes *sizes, const struct draw_layout *layout, struct zbl_canvas *canvas);
 static void bottom_draw(struct zbl_canvas *canvas, const struct draw_sizes *sizes, const struct draw_layout *layout, const struct draw_block *warning, const struct draw_block *line, const struct draw_block *note, const struct draw_key *keys);
 static void block_make(struct draw_block *block, const struct zbl_font *font, int pixels, int height, const char *text, int width, int by_word, unsigned most);
 
@@ -291,9 +285,8 @@ zbl_menu_draw(
 	rows.total = 0;
 	rows.selected_top = 0;
 	rows.selected_height = 0;
-	if (!page.console)
-		rows_measure(menu, &page, &sizes, &rows);
-	rows_allocate(&sizes, &title, &rows, page.console, &layout);
+	rows_measure(menu, &page, &sizes, &rows);
+	rows_allocate(&sizes, &title, &rows, &layout);
 
 	/* Draws the title, cut to the panel. */
 	top = sizes.top;
@@ -310,11 +303,8 @@ zbl_menu_draw(
 		block_draw(canvas, &sub, layout.sub_lines, sizes.left, top, COLOR_SOFT);
 	}
 
-	/* Draws the rows, or the command line in their place. */
-	if (page.console)
-		console_draw(menu, &page, &sizes, &layout, canvas);
-	else
-		rows_draw(menu, &page, &sizes, &rows, &layout, canvas);
+	/* Draws the rows. */
+	rows_draw(menu, &page, &sizes, &rows, &layout, canvas);
 
 	/* Draws what stands below them. */
 	bottom_draw(canvas, &sizes, &layout, &warning, &line, &note, keys);
@@ -374,8 +364,6 @@ sizes_make(
 	sizes->detail = sizes_text(width, height, 105U, &zbl_font_regular);
 	sizes->group = sizes_text(width, height, 100U, &zbl_font_regular);
 	sizes->group_height = sizes_line(sizes->group, 140);
-	sizes->mono = sizes_text(width, height, 110U, &zbl_font_mono);
-	sizes->mono_height = sizes_line(sizes->mono, 155);
 
 	/* The margins and paddings of the parts. */
 	sizes->sub_above = zbl_menu_pixels(width, height, 30U);
@@ -415,8 +403,6 @@ sizes_make(
 	if (sizes->bar_width < 1)
 		sizes->bar_width = 1;
 	sizes->bar_height = zbl_menu_pixels(width, height, 130U);
-	sizes->cursor_width = zbl_menu_pixels(width, height, 62U);
-	sizes->cursor_height = zbl_menu_pixels(width, height, 120U);
 }
 
 /* A text size: the share, at least readable and no larger than the face's em. */
@@ -788,36 +774,33 @@ keys_make(
 	int across;
 	int row;
 
-	/* The command line has its own keys. */
+	/* The keys that move, choose and go on. */
 	count = 0U;
-	if (page->console) {
-		keys[count].name = "Enter";
-		keys[count].label = "run";
-		count++;
-		keys[count].name = "Esc";
-		keys[count].label = "back to the menu";
-		count++;
-	} else {
-		keys[count].name = NULL;
-		keys[count].label = "move";
-		count++;
-		keys[count].name = "Enter";
-		keys[count].label = page->enter;
-		count++;
-		if (page->space[0] != '\0') {
-			keys[count].name = "Space";
-			keys[count].label = page->space;
-			count++;
-		}
-		if (page->narrows) {
-			keys[count].name = "A-Z";
-			keys[count].label = "narrow";
-			count++;
-		}
-		keys[count].name = "Esc";
-		keys[count].label = "back";
+	keys[count].name = NULL;
+	keys[count].label = "move";
+	count++;
+	keys[count].name = "Enter";
+	keys[count].label = page->enter;
+	count++;
+
+	/* The keys that do more on some screens. */
+	if (page->space[0] != '\0') {
+		keys[count].name = "Space";
+		keys[count].label = page->space;
 		count++;
 	}
+
+	/* A list that can be narrowed says how. */
+	if (page->narrows) {
+		keys[count].name = "A-Z";
+		keys[count].label = "narrow";
+		count++;
+	}
+
+	/* Every screen can be left. */
+	keys[count].name = "Esc";
+	keys[count].label = "back";
+	count++;
 
 	/* Places each group after the one before, on a new line when it does not fit. */
 	across = 0;
@@ -947,7 +930,6 @@ rows_allocate(
 	const struct draw_sizes *sizes,
 	const struct draw_block *title,
 	const struct draw_rows *rows,
-	int console,
 	struct draw_layout *layout)
 {
 	int above;
@@ -969,7 +951,7 @@ rows_allocate(
 
 	/* The room the rows keep: four items, or all of them when they are fewer. */
 	need = ROWS_KEPT * sizes->item_height;
-	if (!console && rows->total < need)
+	if (rows->total < need)
 		need = rows->total;
 
 	/* Takes lines from the other parts while the rows have less than that. */
@@ -1246,111 +1228,6 @@ mark_draw(
 	default:
 		break;
 	}
-}
-
-/*
- * Draws the command line in the place of the rows: the lines from the bottom
- * up, the typed one last with its cursor.
- *
- * A line that does not fit whole is left out, but the typed line shows its
- * end.
- */
-static void
-console_draw(
-	const struct zbl_menu *menu,
-	const struct zbl_menu_page *page,
-	const struct draw_sizes *sizes,
-	const struct draw_layout *layout,
-	struct zbl_canvas *canvas)
-{
-	struct draw_block block;
-	struct draw_cut cut;
-	struct zbl_menu_row row;
-	size_t offset;
-	size_t used;
-	size_t shown;
-	size_t index;
-	int lines;
-	int first;
-	int fits;
-	int line;
-	int bottom;
-	int top;
-	int baseline;
-	int typed;
-	int cursor_left;
-	int cursor_line;
-
-	/* The lines stay inside the rows' frame. */
-	bottom = layout->rows_top + layout->rows_height;
-	zbl_canvas_clip(canvas, sizes->left, layout->rows_top, sizes->left + sizes->width, bottom);
-
-	/* Takes the rows from the last one up while there is room. */
-	top = bottom;
-	for (index = page->rows; index > 0U; index--) {
-		zbl_menu_row(menu, index - 1U, &row);
-		typed = 0;
-		if (row.kind == ZBL_MENU_ROW_TYPED)
-			typed = 1;
-		block_make(&block, &zbl_font_mono, sizes->mono, sizes->mono_height, row.name, sizes->width, 0, 0U);
-
-		/* Counts the lines of the row; an empty one is still a line. */
-		lines = 0;
-		offset = 0U;
-		shown = 0U;
-		cursor_left = 0;
-		do {
-			used = text_wrap(&block, block.text + offset, block.length - offset, &shown);
-			cursor_left = zbl_text_width(&zbl_font_mono, sizes->mono, block.text + offset, shown);
-			offset += used;
-			lines++;
-		} while (offset < block.length);
-
-		/* A cursor that does not fit after the text goes on a line of its own. */
-		cursor_line = lines - 1;
-		if (typed && cursor_left + sizes->cursor_width > sizes->width) {
-			cursor_left = 0;
-			cursor_line = lines;
-			lines++;
-		}
-
-		/* A row that does not fit whole is left out, except the typed one. */
-		fits = (top - layout->rows_top) / sizes->mono_height;
-		first = 0;
-		if (lines > fits) {
-			if (!typed || fits == 0)
-				break;
-			first = lines - fits;
-		}
-		top -= (lines - first) * sizes->mono_height;
-
-		/* Draws the lines from the first one that shows. */
-		offset = 0U;
-		for (line = 0; line < lines; line++) {
-			used = text_wrap(&block, block.text + offset, block.length - offset, &shown);
-			if (line >= first) {
-				cut.text = block.text + offset;
-				cut.length = shown;
-				cut.dots_before = 0;
-				cut.dots_after = 0;
-				baseline = text_baseline(&zbl_font_mono, sizes->mono, top + (line - first) * sizes->mono_height, sizes->mono_height);
-				cut_draw(canvas, &zbl_font_mono, sizes->mono, sizes->left, baseline, COLOR_INK, &cut);
-			}
-			offset += used;
-		}
-
-		/* The cursor stands after what was typed. */
-		if (typed)
-			zbl_canvas_fill(canvas,
-					sizes->left + cursor_left,
-					top + (cursor_line - first) * sizes->mono_height + (sizes->mono_height - sizes->cursor_height) / 2,
-					sizes->cursor_width,
-					sizes->cursor_height,
-					COLOR_CURSOR);
-	}
-
-	/* Draws on the whole picture again. */
-	zbl_canvas_clip(canvas, 0, 0, (int)canvas->width, (int)canvas->height);
 }
 
 /* Draws the warning, the settings line, the note and the key guide below the rows. */

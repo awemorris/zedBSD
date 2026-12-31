@@ -66,6 +66,29 @@ zbl_uefi_wait_turn(
 }
 
 /*
+ * Says how many dots the wait shows on a row of the columns: one from its
+ * start and one more every ten turns, up to one column short of the row.
+ */
+unsigned
+zbl_uefi_start_dots(
+	const struct zbl_uefi_wait *wait,
+	unsigned columns)
+{
+	unsigned dots;
+
+	/* A row too narrow for a dot and the cursor shows none. */
+	if (columns <= 1U)
+		return 0U;
+
+	dots = 1U + wait->turns / DOT_TURNS;
+	if (dots > columns - 1U)
+		dots = columns - 1U;
+
+	/* Reports the dots. */
+	return dots;
+}
+
+/*
  * Waits the seconds for a plain key, showing a dot more on the row every 0.2
  * seconds and the cursor after them, up to one column short of the row's end;
  * the wait goes on once the row is full.
@@ -87,19 +110,18 @@ zbl_uefi_start_wait(
 	unsigned done;
 	unsigned held;
 	unsigned dots;
-	unsigned dots_most;
+	unsigned next;
 
 	whole = seconds * ZBL_UEFI_WAIT_TURNS_PER_SECOND;
 	done = 0U;
+	wait->turns = 0U;
 
 	/* Shows the first dot; a screen without a view shows none. */
 	dots = 0U;
-	dots_most = 0U;
-	if (view != 0 && view->layout.columns > 1U && whole != 0U) {
-		dots_most = view->layout.columns - 1U;
-		dots = 1U;
+	if (view != 0 && whole != 0U)
+		dots = zbl_uefi_start_dots(wait, view->layout.columns);
+	if (dots != 0U)
 		dots_draw(view, row, dots);
-	}
 
 	/* Reads keys and stalls until the time is up or a plain key is typed. */
 	while (done < whole) {
@@ -117,9 +139,12 @@ zbl_uefi_start_wait(
 
 		/* One more dot, while the row has room and the time is not up. */
 		done++;
-		if (done < whole && done % DOT_TURNS == 0U && dots < dots_most) {
-			dots++;
-			dots_draw(view, row, dots);
+		if (done < whole && dots != 0U) {
+			next = zbl_uefi_start_dots(wait, view->layout.columns);
+			if (next != dots) {
+				dots = next;
+				dots_draw(view, row, dots);
+			}
 		}
 	}
 

@@ -15,6 +15,12 @@
  * operations (task-run.c), or without one a slice at a time in the main
  * loop (fm_actions_tick); when it finishes, its outcome is recorded for
  * undo, the folder is read again and what the task made is selected.
+ *
+ * A copy or a move first has its names looked at: whether the destination
+ * already has one, and, after each answer about such a name, what to ask
+ * next.  A look runs on the thread of the operations too, so that a folder
+ * that does not answer holds no window; without the thread it runs where it
+ * is asked for.
  */
 
 #include "files.h"
@@ -37,7 +43,10 @@
 /* How often a running task's progress is drawn, in milliseconds. */
 #define ACTIONS_PROGRESS_MS	150U
 
-/* How long a task just started is waited for, so that a quick one shows its outcome in the same frame, in milliseconds. */
+/* How long one wait for a look's end lasts before the next, when the window closes, in milliseconds. */
+#define ACTIONS_RELEASE_WAIT_MS	1000U
+
+/* How long a task or a look just started is waited for, so that a quick one shows its outcome in the same frame, in milliseconds. */
 #define ACTIONS_START_WAIT_MS	20U
 
 /* The name a new folder gets. */
@@ -46,14 +55,44 @@
 /* How many bytes the status pill's line of a failure takes in English. */
 #define ACTIONS_ENGLISH_MESSAGE	160U
 
+/* The answer of a look when no question was answered yet: the first look at a task's names. */
+#define ACTIONS_LOOK_NONE	0xffffffffU
+
+/*
+ * One look at the names a held task would take: the answer given first
+ * (ACTIONS_LOOK_NONE at the start), then what to ask next.  The job's own
+ * until it is done.
+ */
+struct actions_look {
+	struct fm_task *task;
+	unsigned answer;
+	size_t index;
+	int all;
+	int forever;		/* in: on the second card; out: the second card is wanted */
+	size_t next;		/* out: the source to ask about, or the count for none */
+	int merge;
+	int doubled;
+	size_t left;
+	int error;		/* out: the first merge that failed, and its folder */
+	char error_path[FM_PATH_MAX];
+};
+
 static int actions_start(struct fm_app *app, unsigned kind, char *const *sources, size_t count, const char *destination, int undoing);
 static void actions_queue(struct fm_app *app, struct fm_task *task);
 static int actions_collision_target(const struct fm_task *task, size_t index, char *target, size_t size);
 static size_t actions_collision_next(const struct fm_task *task, size_t from);
 static void actions_collision_ask(struct fm_app *app);
-static void actions_collision_merge(struct fm_app *app, struct fm_task *task);
 static unsigned actions_collision_default(const struct fm_app *app);
-static void actions_collision_go_on(struct fm_app *app, struct fm_task *task, size_t next);
+static int actions_make(struct fm_app *app, unsigned kind, char *const *sources, size_t count, const char *destination, int undoing, struct fm_task **made);
+static void actions_send(struct fm_app *app, struct fm_task *task);
+static void actions_look_next(struct fm_app *app);
+static void actions_look_start(struct fm_app *app, const struct actions_look *asked);
+static void actions_look_job(struct fm_work *work, void *record);
+static void actions_look_take(struct fm_app *app);
+static void actions_look_apply(struct fm_app *app, const struct actions_look *look);
+static void actions_look_run(struct actions_look *look);
+static void actions_look_answer(struct actions_look *look);
+static void actions_look_merge(struct actions_look *look);
 static struct fm_task *actions_redo_pairs(struct fm_app *app, unsigned kind, char *const *from, char *const *to, size_t count);
 static void actions_failed_words(unsigned kind, char *text, size_t size);
 static size_t actions_message_limit(const struct fm_app *app);
@@ -131,6 +170,7 @@ fm_action_paste(
 	struct fm_app *app)
 {
 	const char *folder;
+	struct fm_task *task;
 	char **paths;
 	unsigned mode;
 	size_t count;
@@ -155,14 +195,13 @@ fm_action_paste(
 	 * that question keeps the clipboard).  A copy copies.
 	 */
 	if (mode == FM_CLIP_CUT) {
-		error = actions_start(app, FM_TASK_MOVE, paths, count, folder, 0);
-		if (error == 0 && app->collision_task != NULL) {
-			app->collision_cut = 1;
-		} else if (error == 0) {
-			fm_clip_clear();
+		error = actions_make(app, FM_TASK_MOVE, paths, count, folder, 0, &task);
+		if (error == 0) {
+			task->cut = 1;
+			actions_send(app, task);
 		}
 	} else {
-		error = actions_start(app, FM_TASK_COPY, paths, count, folder, 0);
+		(void)actions_start(app, FM_TASK_COPY, paths, count, folder, 0);
 	}
 
 	/* The clipboard's paths are not needed any more. */
@@ -735,6 +774,9 @@ fm_action_cancel_task(
 
 	/* It stops, once the call it is in returns; a tick then finishes it. */
 	fm_task_stop(app->tasks[index]);
+
+	/* One still waiting for its names to be looked at is stopped, and is not looked at any more. */
+	app->tasks[index]->unlooked = 0;
 	fm_log("TASK cancel id=%u", app->tasks[index]->id);
 	app->dirty = 1;
 }
@@ -748,16 +790,37 @@ fm_actions_tick(
 	struct fm_app *app)
 {
 	struct fm_task *task;
+	int done;
 	int more;
 	int index;
 	int error;
 
-	/* No task, nothing to do. */
-	if (app->task_count == 0)
-		return 0;
+	/* A look at names that ended is taken, unless another question is open. */
+	if (app->collision_look != NULL && app->dialog == FM_DIALOG_NONE) {
+		done = fm_work_wait(app->collision_look, 0U);
+		if (done != 0)
+			actions_look_take(app);
+	}
 
-	/* The oldest task runs (tasks run one after another, as a queue). */
-	task = app->tasks[0];
+	/* The oldest task whose names wait to be looked at has its turn once no task is held. */
+	if (app->collision_task == NULL)
+		actions_look_next(app);
+
+	/* The oldest task looked at runs (tasks run one after another, as a queue); those still waiting are passed. */
+	for (index = 0; index < app->task_count; index++) {
+		if (app->tasks[index]->unlooked == 0)
+			break;
+	}
+
+	/* No task that can run, nothing more to do. */
+	if (index == app->task_count)
+		return app->task_count;
+
+	/* It moves to the front, where the window shows how far it is. */
+	task = app->tasks[index];
+	for (; index > 0; index--)
+		app->tasks[index] = app->tasks[index - 1];
+	app->tasks[0] = task;
 
 	/* A task not started yet goes to the thread of the operations; without the thread it runs here. */
 	if (app->operations != NULL && task->work == NULL && task->state == FM_TASK_PLANNING) {
@@ -797,6 +860,7 @@ void
 fm_actions_release(
 	struct fm_app *app)
 {
+	int done;
 	int index;
 
 	/*
@@ -813,6 +877,15 @@ fm_actions_release(
 
 	/* The queue is empty. */
 	app->task_count = 0;
+
+	/* A look at names is waited for, as it reads the held task; then that task goes. */
+	if (app->collision_look != NULL) {
+		do {
+			done = fm_work_wait(app->collision_look, ACTIONS_RELEASE_WAIT_MS);
+		} while (done == 0);
+		fm_work_drop(app->collision_look);
+		app->collision_look = NULL;
+	}
 	fm_task_free(app->collision_task);
 	app->collision_task = NULL;
 
@@ -895,16 +968,45 @@ actions_start(
 	int undoing)
 {
 	struct fm_task *task;
-	size_t first;
+	int error;
 
-	/* The queue has room for a few tasks. */
-	if (app->task_count == FM_TASKS) {
+	/* The task, when one may be taken now. */
+	error = actions_make(app, kind, sources, count, destination, undoing, &task);
+	if (error != 0)
+		return error;
+
+	/* Its names are looked at, or it is queued at once. */
+	actions_send(app, task);
+
+	/* Succeeded: the task runs in the main loop, or waits for its names. */
+	return 0;
+}
+
+/* Makes the task of an operation, when one may be taken now; nonzero, said in the status pill, when not. */
+static int
+actions_make(
+	struct fm_app *app,
+	unsigned kind,
+	char *const *sources,
+	size_t count,
+	const char *destination,
+	int undoing,
+	struct fm_task **made)
+{
+	struct fm_task *task;
+	int held;
+
+	/* The queue has room for a few tasks, the one held for its names among them. */
+	held = 0;
+	if (app->collision_task != NULL)
+		held = 1;
+	if (app->task_count + held >= FM_TASKS) {
 		fm_ui_message(app, "Too many operations at once; wait for one to finish");
 		return EBUSY;
 	}
 
-	/* One question about taken names at a time. */
-	if (app->collision_task != NULL) {
+	/* One question about taken names at a time; while the names are only looked at, another operation is taken. */
+	if (app->collision_task != NULL && app->collision_look == NULL) {
 		fm_ui_message(app, "Answer the question first");
 		return EBUSY;
 	}
@@ -924,27 +1026,57 @@ actions_start(
 	/* How it is recorded when it ends. */
 	task->undoing = undoing;
 
-	/*
-	 * A copy or a move the user asked for, onto names the destination
-	 * already has, waits for the user's answers (an undo or a redo does
-	 * not ask: it keeps both).
-	 */
-	first = count;
-	if (undoing == 0)
-		first = actions_collision_next(task, 0U);
-	if (first < count) {
-		app->collision_task = task;
-		app->collision_index = first;
-		app->collision_all = 0;
-		actions_collision_ask(app);
-		return 0;
+	/* Succeeded: the caller sends it on. */
+	*made = task;
+	return 0;
+}
+
+/*
+ * Sends a task on its way: a copy or a move the user asked for has its names
+ * looked at first, and waits for the user's answers about the ones its
+ * destination already has (an undo or a redo does not ask: it keeps both);
+ * any other task is queued.
+ */
+static void
+actions_send(
+	struct fm_app *app,
+	struct fm_task *task)
+{
+	struct actions_look asked;
+	int waiting;
+	int index;
+
+	/* Nothing to ask about. */
+	if (task->undoing != 0 || (task->kind != FM_TASK_COPY && task->kind != FM_TASK_MOVE)) {
+		actions_queue(app, task);
+		return;
 	}
 
-	/* Queued behind the others. */
-	actions_queue(app, task);
+	/* A task held for its names, or one made earlier still waiting, goes first. */
+	waiting = 0;
+	if (app->collision_task != NULL)
+		waiting = 1;
+	for (index = 0; index < app->task_count; index++) {
+		if (app->tasks[index]->unlooked != 0)
+			waiting = 1;
+	}
 
-	/* Succeeded: the task runs in the main loop. */
-	return 0;
+	/* This one waits in the queue for its turn to be looked at. */
+	if (waiting != 0) {
+		task->unlooked = 1;
+		app->tasks[app->task_count] = task;
+		app->task_count++;
+		app->dirty = 1;
+		return;
+	}
+
+	/* It is held, and its names are looked at. */
+	app->collision_task = task;
+	app->collision_all = 0;
+	memset(&asked, 0, sizeof(asked));
+	asked.task = task;
+	asked.answer = ACTIONS_LOOK_NONE;
+	actions_look_start(app, &asked);
 }
 
 /* Puts a task behind the others, to run in the main loop. */
@@ -965,6 +1097,10 @@ actions_queue(
 	if (destination[0] == '\0')
 		destination = "-";
 	fm_log("TASK start id=%u kind=%s items=%lu destination=%s", task->id, fm_task_verb(task->kind), (unsigned long)task->source_count, destination);
+
+	/* A cut's paste is under way now, so the clipboard is emptied. */
+	if (task->cut != 0)
+		fm_clip_clear();
 }
 
 /* Finds the next source, from an index on, whose name the destination has; the source count when none. */
@@ -987,7 +1123,7 @@ actions_collision_next(
 	return task->source_count;
 }
 
-/* Asks about the held task's source at collision_index. */
+/* Logs the question shown about the held task's source at collision_index. */
 static void
 actions_collision_ask(
 	struct fm_app *app)
@@ -996,11 +1132,6 @@ actions_collision_ask(
 	size_t left;
 	int merge;
 
-	/* The question, over the window. */
-	app->dialog = FM_DIALOG_COLLISION;
-	app->collision_forever = 0;
-	app->dirty = 1;
-
 	/* The log line the tests wait for: which name, and how many conflicts are left with it. */
 	name = strrchr(app->collision_task->sources[app->collision_index], '/');
 	if (name == NULL)
@@ -1008,7 +1139,7 @@ actions_collision_ask(
 	else
 		name++;
 	left = fm_action_collision_left(app);
-	merge = fm_task_can_merge(app->collision_task, app->collision_index);
+	merge = app->collision_merge;
 	fm_log("DIALOG collision index=%lu name=%s left=%lu merge=%d", (unsigned long)app->collision_index, name, (unsigned long)left, merge);
 }
 
@@ -1715,13 +1846,224 @@ fm_action_transfer(
  * Answers the question about a taken name (FM_COLLISION_*): for the source
  * asked about, or with "apply to all" for it and every later source whose
  * name is taken.  A merge puts the folder's contents in its place, asked
- * about in turn.  The next such source is asked about; when
- * none is left the operation starts.
+ * about in turn.  The card closes at once; the next such source is asked
+ * about once it is found, and when none is left the operation starts.
  */
 void
 fm_action_collision(
 	struct fm_app *app,
 	unsigned answer)
+{
+	struct actions_look asked;
+
+	/* No question about names. */
+	if (app->collision_task == NULL || app->dialog != FM_DIALOG_COLLISION)
+		return;
+
+	/* The answer, and what the card showed, for the look. */
+	memset(&asked, 0, sizeof(asked));
+	asked.task = app->collision_task;
+	asked.answer = answer;
+	asked.index = app->collision_index;
+	asked.all = app->collision_all;
+	asked.forever = app->collision_forever;
+	actions_look_start(app, &asked);
+}
+
+/* Takes the oldest task waiting for its names out of the queue, holds it and looks at them. */
+static void
+actions_look_next(
+	struct fm_app *app)
+{
+	struct actions_look asked;
+	struct fm_task *task;
+	int index;
+
+	/* The oldest one waiting. */
+	for (index = 0; index < app->task_count; index++) {
+		if (app->tasks[index]->unlooked != 0)
+			break;
+	}
+
+	/* None is waiting. */
+	if (index == app->task_count)
+		return;
+
+	/* It leaves the queue, the ones behind it moving up. */
+	task = app->tasks[index];
+	for (; index + 1 < app->task_count; index++)
+		app->tasks[index] = app->tasks[index + 1];
+	app->task_count--;
+
+	/* It is held, and its names are looked at. */
+	task->unlooked = 0;
+	app->collision_task = task;
+	app->collision_all = 0;
+	memset(&asked, 0, sizeof(asked));
+	asked.task = task;
+	asked.answer = ACTIONS_LOOK_NONE;
+	actions_look_start(app, &asked);
+}
+
+/*
+ * Starts a look at the held task's names: on the thread of the operations,
+ * taken at once when it ends soon; without that thread (or without memory
+ * for the job) here, before this returns.  The card, if it is up, closes.
+ */
+static void
+actions_look_start(
+	struct fm_app *app,
+	const struct actions_look *asked)
+{
+	struct actions_look here;
+	struct actions_look *record;
+	struct fm_work *work;
+	int done;
+
+	/* The card of the answer closes while the names are looked at. */
+	if (app->dialog == FM_DIALOG_COLLISION)
+		app->dialog = FM_DIALOG_NONE;
+	app->dirty = 1;
+
+	/* A copy of what is asked, the job's own. */
+	record = NULL;
+	if (app->operations != NULL)
+		record = malloc(sizeof(*record));
+
+	/* The job; one that cannot start has already let its record go. */
+	if (record != NULL) {
+		*record = *asked;
+		work = fm_work_start(app->operations, "", 0, actions_look_job, free, record);
+		if (work != NULL) {
+			app->collision_look = work;
+
+			/* A quick one is taken now, unless another question is open. */
+			done = fm_work_wait(work, ACTIONS_START_WAIT_MS);
+			if (done != 0 && app->dialog == FM_DIALOG_NONE)
+				actions_look_take(app);
+			return;
+		}
+	}
+
+	/* Looked at here. */
+	here = *asked;
+	actions_look_run(&here);
+	actions_look_apply(app, &here);
+}
+
+/* The job of a look: its record is the look. */
+static void
+actions_look_job(
+	struct fm_work *work,
+	void *record)
+{
+	/* Nothing is told until the end, so the job is not needed. */
+	(void)work;
+
+	actions_look_run(record);
+}
+
+/* Takes the look that ended, and lets its job go. */
+static void
+actions_look_take(
+	struct fm_app *app)
+{
+	struct actions_look look;
+	const struct actions_look *record;
+
+	/* The job's record, the window's now that the job ended; copied, as dropping the job lets it go. */
+	record = fm_work_record(app->collision_look);
+	look = *record;
+	fm_work_drop(app->collision_look);
+	app->collision_look = NULL;
+
+	/* What it found. */
+	actions_look_apply(app, &look);
+}
+
+/*
+ * Takes what a look found: asks about the next taken name, or, when none is
+ * left, ends the question and starts the operation.  A merge that failed is
+ * told.
+ */
+static void
+actions_look_apply(
+	struct fm_app *app,
+	const struct actions_look *look)
+{
+	struct fm_task *task;
+
+	/* A folder that could not be merged was skipped. */
+	task = look->task;
+	if (look->error != 0)
+		actions_error(app, "Couldn't merge", look->error, look->error_path);
+
+	/* Another source to ask about, or the same one on its second card. */
+	app->dirty = 1;
+	if (look->next < task->source_count) {
+		app->collision_index = look->next;
+		app->collision_forever = look->forever;
+		app->collision_merge = look->merge;
+		app->collision_doubled = look->doubled;
+		app->collision_left = look->left;
+		app->dialog = FM_DIALOG_COLLISION;
+
+		/* The second card keeps "apply to all", and its look logged it; a new question starts without. */
+		if (look->forever == 0) {
+			app->collision_all = 0;
+			actions_collision_ask(app);
+		}
+		return;
+	}
+
+	/* Every answer is in: the question is over and the operation starts. */
+	app->collision_task = NULL;
+	app->collision_forever = 0;
+	actions_queue(app, task);
+}
+
+/*
+ * Looks at the held task's names, for the answer given first: finds what to
+ * ask next, and what the card about it shows.  It may ask a file system that
+ * does not answer; it does not touch the window.
+ */
+static void
+actions_look_run(
+	struct actions_look *look)
+{
+	struct fm_task *task;
+	size_t index;
+	int collides;
+
+	/* The first look only finds the first taken name; a later one acts on the answer first. */
+	task = look->task;
+	look->error = 0;
+	if (look->answer == ACTIONS_LOOK_NONE) {
+		look->forever = 0;
+		look->next = actions_collision_next(task, 0U);
+	} else {
+		actions_look_answer(look);
+	}
+
+	/* Nothing left to ask. */
+	if (look->next >= task->source_count)
+		return;
+
+	/* What the card shows about it: whether it may merge, whether an earlier item takes its place, and how many are left. */
+	look->merge = fm_task_can_merge(task, look->next);
+	look->doubled = fm_task_doubled(task, look->next);
+	look->left = 0U;
+	for (index = look->next; index < task->source_count; index++) {
+		collides = fm_task_collides(task, index);
+		if (collides != 0)
+			look->left++;
+	}
+}
+
+/* Acts on an answer about the source asked about, and finds the next one to ask about. */
+static void
+actions_look_answer(
+	struct actions_look *look)
 {
 	struct fm_task *task;
 	struct stat first_status;
@@ -1729,8 +2071,10 @@ fm_action_collision(
 	char target[FM_PATH_MAX];
 	char trash[FM_PATH_MAX];
 	const char *word;
+	unsigned answer;
 	size_t index;
 	size_t next;
+	int second;
 	int collides;
 	int can_merge;
 	int doubled;
@@ -1738,13 +2082,14 @@ fm_action_collision(
 	int same_dev;
 	int error;
 
-	/* No question about names. */
-	task = app->collision_task;
-	if (task == NULL || app->dialog != FM_DIALOG_COLLISION)
-		return;
+	/* Whether the answer came from the permanent-delete card; the next card is not that one unless found so below. */
+	task = look->task;
+	answer = look->answer;
+	second = look->forever;
+	look->forever = 0;
 
 	/* On the permanent-delete confirmation screen, Replace means Delete and Replace, and Merge is absent. */
-	if (app->collision_forever != 0) {
+	if (second != 0) {
 		if (answer == FM_COLLISION_REPLACE)
 			answer = FM_COLLISION_REPLACE_FOREVER;
 		else if (answer == FM_COLLISION_MERGE)
@@ -1752,7 +2097,7 @@ fm_action_collision(
 	} else {
 		/* A merge of what is not two folders keeps both instead (only a folder's question offers it). */
 		if (answer == FM_COLLISION_MERGE) {
-			can_merge = fm_task_can_merge(task, app->collision_index);
+			can_merge = fm_task_can_merge(task, look->index);
 			if (can_merge == 0)
 				answer = FM_COLLISION_KEEP_BOTH;
 		}
@@ -1763,20 +2108,20 @@ fm_action_collision(
 
 		/* What an earlier item of the operation puts there cannot be replaced (only keep both or skip are offered). */
 		if (answer == FM_COLLISION_REPLACE) {
-			doubled = fm_task_doubled(task, app->collision_index);
+			doubled = fm_task_doubled(task, look->index);
 			if (doubled != 0)
 				answer = FM_COLLISION_KEEP_BOTH;
 		}
 
 		/* Checks whether the replaced item has a Trash; without one, switches to the permanent-delete confirmation. */
 		if (answer == FM_COLLISION_REPLACE) {
-			error = actions_collision_target(task, app->collision_index, target, sizeof(target));
+			error = actions_collision_target(task, look->index, target, sizeof(target));
 			if (error == 0)
 				error = fm_trash_for(target, trash, sizeof(trash));
 			if (error != 0) {
-				app->collision_forever = 1;
-				app->dirty = 1;
-				fm_log("DIALOG collision forever index=%lu", (unsigned long)app->collision_index);
+				look->forever = 1;
+				look->next = look->index;
+				fm_log("DIALOG collision forever index=%lu", (unsigned long)look->index);
 				return;
 			}
 		}
@@ -1792,11 +2137,11 @@ fm_action_collision(
 		word = "skip";
 	else if (answer == FM_COLLISION_MERGE)
 		word = "merge";
-	fm_log("COLLISION answer=%s index=%lu all=%d", word, (unsigned long)app->collision_index, app->collision_all);
+	fm_log("COLLISION answer=%s index=%lu all=%d", word, (unsigned long)look->index, look->all);
 
 	/* A merge has its own course: the folder's contents are asked about next. */
 	if (answer == FM_COLLISION_MERGE) {
-		actions_collision_merge(app, task);
+		actions_look_merge(look);
 		return;
 	}
 
@@ -1806,10 +2151,10 @@ fm_action_collision(
 	 */
 	has_first_dev = 0;
 	if (answer == FM_COLLISION_REPLACE_FOREVER) {
-		error = actions_collision_target(task, app->collision_index, target, sizeof(target));
+		error = actions_collision_target(task, look->index, target, sizeof(target));
 		if (error == 0 && lstat(target, &first_status) == 0)
 			has_first_dev = 1;
-		else if (stat(fm_task_folder(task, app->collision_index), &first_status) == 0)
+		else if (stat(fm_task_folder(task, look->index), &first_status) == 0)
 			has_first_dev = 1;
 	}
 
@@ -1818,9 +2163,9 @@ fm_action_collision(
 	 * name is taken.  Replace stops at one that an earlier item takes the
 	 * place of: that one is asked about by itself.
 	 */
-	task->collisions[app->collision_index] = (unsigned char)answer;
-	next = actions_collision_next(task, app->collision_index + 1U);
-	if (app->collision_all != 0) {
+	task->collisions[look->index] = (unsigned char)answer;
+	next = actions_collision_next(task, look->index + 1U);
+	if (look->all != 0) {
 		for (index = next; index < task->source_count; index++) {
 			collides = fm_task_collides(task, index);
 			if (collides == 0)
@@ -1876,7 +2221,7 @@ fm_action_collision(
 	}
 
 	/* The next question, or the operation. */
-	actions_collision_go_on(app, task, next);
+	look->next = next;
 }
 
 /* Formats the destination path of a colliding source in its target folder. */
@@ -1912,18 +2257,17 @@ fm_action_collision_cancel(
 {
 	const char *clipboard;
 
-	/* No question about names. */
-	if (app->collision_task == NULL)
+	/* No question about names (while they are looked at, no card asks). */
+	if (app->collision_task == NULL || app->collision_look != NULL)
 		return;
 
 	/* The task goes, never started; a cut stays on the clipboard to be pasted again. */
 	clipboard = "-";
-	if (app->collision_cut != 0)
+	if (app->collision_task->cut != 0)
 		clipboard = "kept";
 	fm_log("COLLISION cancel index=%lu clipboard=%s", (unsigned long)app->collision_index, clipboard);
 	fm_task_free(app->collision_task);
 	app->collision_task = NULL;
-	app->collision_cut = 0;
 	app->collision_forever = 0;
 	app->dialog = FM_DIALOG_NONE;
 	app->dirty = 1;
@@ -1937,7 +2281,7 @@ fm_action_collision_all(
 	struct fm_app *app)
 {
 	/* No question about names. */
-	if (app->collision_task == NULL)
+	if (app->collision_task == NULL || app->collision_look != NULL)
 		return;
 
 	/* The other way round. */
@@ -1947,31 +2291,20 @@ fm_action_collision_all(
 }
 
 /*
- * Counts the sources of the held operation, from the one asked about on,
- * whose names the destination has (the one asked about included).
+ * Reports how many sources of the held operation, from the one asked about
+ * on, had names the destination has when the question was found (the one
+ * asked about included).
  */
 size_t
 fm_action_collision_left(
 	const struct fm_app *app)
 {
-	size_t index;
-	size_t count;
-	int collides;
-
 	/* No question about names. */
 	if (app->collision_task == NULL)
 		return 0U;
 
-	/* Each source from the one asked about on. */
-	count = 0U;
-	for (index = app->collision_index; index < app->collision_task->source_count; index++) {
-		collides = fm_task_collides(app->collision_task, index);
-		if (collides != 0)
-			count++;
-	}
-
-	/* Succeeded: how many. */
-	return count;
+	/* Succeeded: what the look counted. */
+	return app->collision_left;
 }
 
 /*
@@ -2035,13 +2368,13 @@ fm_action_remove_favorite(
  * about from there on.  With "apply to all", every later folder whose name
  * a folder has merges too, and then the first name that is not two
  * folders' is asked about.  A folder that cannot be merged is skipped, and
- * the user told.
+ * the first such is told.
  */
 static void
-actions_collision_merge(
-	struct fm_app *app,
-	struct fm_task *task)
+actions_look_merge(
+	struct actions_look *look)
 {
+	struct fm_task *task;
 	size_t index;
 	size_t added;
 	size_t next;
@@ -2051,11 +2384,13 @@ actions_collision_merge(
 	int error;
 
 	/* The folder asked about. */
-	index = app->collision_index;
+	task = look->task;
+	index = look->index;
 	error = fm_task_merge(task, index, &added);
 	fm_log("COLLISION merge index=%lu items=%lu error=%d", (unsigned long)index, (unsigned long)added, error);
 	if (error != 0) {
-		actions_error(app, "Couldn't merge", error, task->sources[index]);
+		look->error = error;
+		snprintf(look->error_path, sizeof(look->error_path), "%s", task->sources[index]);
 		task->collisions[index] = FM_COLLISION_SKIP;
 		index++;
 	}
@@ -2070,7 +2405,7 @@ actions_collision_merge(
 	 */
 	other = 0;
 	first_other = task->source_count;
-	while (app->collision_all != 0 && next < task->source_count) {
+	while (look->all != 0 && next < task->source_count) {
 		/* A name that is not two folders' waits for its question. */
 		can_merge = fm_task_can_merge(task, next);
 		if (can_merge == 0) {
@@ -2088,7 +2423,10 @@ actions_collision_merge(
 		error = fm_task_merge(task, next, &added);
 		fm_log("COLLISION merge index=%lu items=%lu error=%d all=1", (unsigned long)next, (unsigned long)added, error);
 		if (error != 0) {
-			actions_error(app, "Couldn't merge", error, task->sources[next]);
+			if (look->error == 0) {
+				look->error = error;
+				snprintf(look->error_path, sizeof(look->error_path), "%s", task->sources[next]);
+			}
 			task->collisions[next] = FM_COLLISION_SKIP;
 			next++;
 		}
@@ -2102,40 +2440,7 @@ actions_collision_merge(
 		next = first_other;
 
 	/* The next question, or the operation. */
-	actions_collision_go_on(app, task, next);
-}
-
-/*
- * Asks about the next taken name of the held operation, or, when none is
- * left, ends the question and starts the operation.
- */
-static void
-actions_collision_go_on(
-	struct fm_app *app,
-	struct fm_task *task,
-	size_t next)
-{
-	/* Another source to ask about. */
-	if (next < task->source_count) {
-		app->collision_index = next;
-		app->collision_all = 0;
-		app->collision_forever = 0;
-		actions_collision_ask(app);
-		return;
-	}
-
-	/* Every answer is in: the question is over and the operation starts. */
-	app->dialog = FM_DIALOG_NONE;
-	app->collision_task = NULL;
-	app->collision_forever = 0;
-	app->dirty = 1;
-	actions_queue(app, task);
-
-	/* A cut's paste is under way now, so the clipboard is emptied. */
-	if (app->collision_cut != 0) {
-		fm_clip_clear();
-		app->collision_cut = 0;
-	}
+	look->next = next;
 }
 
 /* Gives the answer Enter chooses for the name asked about: keep both on permanent delete, merge for two folders, else keep both. */
@@ -2143,15 +2448,12 @@ static unsigned
 actions_collision_default(
 	const struct fm_app *app)
 {
-	int can_merge;
-
 	/* On the permanent-delete confirmation screen, Keep Both is the safe default. */
 	if (app->collision_forever != 0)
 		return FM_COLLISION_KEEP_BOTH;
 
 	/* Two folders merge. */
-	can_merge = fm_task_can_merge(app->collision_task, app->collision_index);
-	if (can_merge != 0)
+	if (app->collision_merge != 0)
 		return FM_COLLISION_MERGE;
 
 	/* Anything else keeps both. */

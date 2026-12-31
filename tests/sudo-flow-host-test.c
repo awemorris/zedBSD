@@ -92,6 +92,8 @@ static int test_terminal_error;
 static int test_wheel_empty;
 static int test_passkey_result;	/* what passkey_authenticate comes to */
 static int test_passkey_calls;
+static int test_passkey_password;	/* what the last call said of the caller's password */
+static int test_passkey_from_stdin;	/* and of standard input */
 static char *test_environment_of_caller[] = { "TERM=xterm", "SECRET=1", "HOME=/home/caller", NULL };
 
 /* What the run did. */
@@ -135,6 +137,7 @@ static int memory_has(long session);
 static int memory_has_name(const char *name);
 static void test_memory_parent(void);
 static void test_passkey(void);
+static void test_passwordless(void);
 static void test_rules_settings(void);
 static void test_command_find(void);
 static void test_account_core(void);
@@ -180,6 +183,7 @@ main(int argc, char **argv)
 	test_memory();
 	test_memory_parent();
 	test_passkey();
+	test_passwordless();
 	test_command_find();
 	test_account_core();
 	test_rules();
@@ -269,6 +273,8 @@ reset(void)
 	test_wheel_empty = 0;
 	test_passkey_result = PASSKEY_SIGNED;
 	test_passkey_calls = 0;
+	test_passkey_password = -1;
+	test_passkey_from_stdin = -1;
 }
 
 /* Runs "sudo word..." (ended by NULL), keeping what it wrote and did. */
@@ -971,6 +977,19 @@ test_account_core(void)
 	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_NO_PASSWORD);
 	shadow.sp_pwdp = "*";
 	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_NO_PASSWORD);
+
+	/* No password at all: *passkey alone, not a lock, and not a longer field. */
+	shadow.sp_pwdp = "*passkey";
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_PASSKEY);
+	shadow.sp_pwdp = "!*passkey";
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_NO_PASSWORD);
+	shadow.sp_pwdp = "*passkeyx";
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_NO_PASSWORD);
+	shadow.sp_pwdp = "*passkey";
+	shadow.sp_expire = today;
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_REFUSED);
+	shadow.sp_expire = -1;
+	shadow.sp_pwdp = "*";
 	shadow.sp_expire = today - 1;
 	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_REFUSED);
 	shadow.sp_pwdp = "$6$x";
@@ -1337,6 +1356,7 @@ test_passkey(void)
 	CHECK(prompt_seen[0] == '\0');
 	CHECK_TEXT(logs[0], expected_log("kei : |USER=root ; METHOD=security-key ; COMMAND=%s", truth));
 	CHECK(memory_has(4242));
+	CHECK(test_passkey_password == 1 && test_passkey_from_stdin == 0);
 
 	/* A memory stands for the key too; -k asks the key again and leaves the memory alone. */
 	CHECK(RUN("--passkey", "true") == 1);
@@ -1410,6 +1430,135 @@ test_passkey(void)
 	CHECK_TEXT(events, unasked);
 	CHECK(test_passkey_calls == 0);
 	rules_remove();
+	memory_clear();
+}
+
+/* An account without a password: the PIN or a security key is asked, --passkey or not, and nothing else. */
+static void
+test_passwordless(void)
+{
+	const char *truth;
+	const char *keyed = "prepare;openlog;shadow;passkey kei 1000;log;become;closelog;before;exec";
+	const char *refused = "prepare;openlog;shadow;passkey kei 1000;log";
+	const char *unasked = "prepare;openlog;shadow;log;become;closelog;before;exec";
+	const char *locked[] = { "!*passkey", "*passkeyx", "*", "!" };
+	const char *required = "sudo: a PIN or a security key is required\n";
+	long today;
+	size_t index;
+
+	truth = directory_of("/bin/true");
+	today = (long)(time(NULL) / 86400);
+
+	/* The PIN signs in, without --passkey and with it alike: no password, the memory written. */
+	reset();
+	memory_clear();
+	test_session = 4242;
+	test_shadow_hash = "*passkey";
+	test_passkey_result = PASSKEY_SIGNED_PIN;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, keyed);
+	CHECK(prompt_seen[0] == '\0');
+	CHECK(test_passkey_password == 0 && test_passkey_from_stdin == 0);
+	CHECK_TEXT(logs[0], expected_log("kei : |USER=root ; METHOD=pin ; COMMAND=%s", truth));
+	CHECK(memory_has(4242));
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(test_passkey_calls == 1);
+	memory_clear();
+	CHECK(RUN("--passkey", "true") == 1);
+	CHECK_TEXT(events, keyed);
+	CHECK(prompt_seen[0] == '\0');
+	CHECK(test_passkey_password == 0 && test_passkey_from_stdin == 0);
+	CHECK_TEXT(logs[0], expected_log("kei : |USER=root ; METHOD=pin ; COMMAND=%s", truth));
+	CHECK(memory_has(4242));
+
+	/* A security key signs in the same way. */
+	memory_clear();
+	test_passkey_result = PASSKEY_SIGNED;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, keyed);
+	CHECK_TEXT(logs[0], expected_log("kei : |USER=root ; METHOD=security-key ; COMMAND=%s", truth));
+
+	/* Neither: no password is asked, the failure is logged once, nothing runs. */
+	memory_clear();
+	test_passkey_result = PASSKEY_USE_PASSWORD;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, refused);
+	CHECK(prompt_seen[0] == '\0');
+	CHECK_TEXT(logs[0], expected_log("kei : refused (not authenticated) ; |USER=root ; COMMAND=%s", truth));
+	CHECK_TEXT(errors, "sudo: authentication failed\n");
+	CHECK(exec_path[0] == '\0');
+	CHECK(!memory_has(4242));
+	CHECK(RUN("--passkey", "true") == 1);
+	CHECK_TEXT(events, refused);
+	CHECK_TEXT(errors, "sudo: authentication failed\n");
+
+	/* A PIN prompt given up: as before, nothing more said or logged. */
+	test_passkey_result = PASSKEY_GIVEN_UP;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;passkey kei 1000");
+	CHECK_TEXT(errors, "sudo: authentication failed\n");
+	CHECK(exec_path[0] == '\0');
+
+	/* -S takes the PIN from standard input, and never goes by the memory. */
+	test_passkey_result = PASSKEY_SIGNED_PIN;
+	CHECK(RUN("true") == 1);
+	CHECK(memory_has(4242));
+	CHECK(RUN("-S", "true") == 1);
+	CHECK_TEXT(events, keyed);
+	CHECK(prompt_seen[0] == '\0');
+	CHECK(test_passkey_password == 0 && test_passkey_from_stdin == 1);
+
+	/* -n asks nothing. */
+	memory_clear();
+	test_passkey_calls = 0;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK_TEXT(errors, required);
+	CHECK_TEXT(logs[0], expected_log("kei : refused (password required) ; |USER=root ; COMMAND=%s", truth));
+	CHECK(RUN("-n", "--passkey", "true") == 1);
+	CHECK_TEXT(errors, required);
+	CHECK(test_passkey_calls == 0);
+
+	/* -v and -l ask it too, and -k asks again without a memory. */
+	CHECK(RUN("-v") == 0);
+	CHECK(test_passkey_calls == 1);
+	CHECK(memory_has(4242));
+	memory_clear();
+	CHECK(RUN("-l") == 0);
+	CHECK(test_passkey_calls == 2);
+	memory_clear();
+	CHECK(RUN("-k", "true") == 1);
+	CHECK_TEXT(events, keyed);
+	CHECK(!memory_has(4242));
+	CHECK(RUN("true") == 1);
+	CHECK(memory_has(4242));
+	CHECK(RUN("-k") == 0);
+	CHECK(!memory_has(4242));
+
+	/* A rule with NOPASSWD: asks nothing. */
+	rules_write("kei ALL=NOPASSWD: /bin/true\n");
+	test_passkey_calls = 0;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(test_passkey_calls == 0);
+	rules_remove();
+	memory_clear();
+
+	/* A locked or expired account stays refused, *passkey or not. */
+	for (index = 0U; index < sizeof(locked) / sizeof(locked[0]); index++) {
+		test_shadow_hash = locked[index];
+		CHECK(RUN("true") == 1);
+		CHECK_TEXT(events, "prepare;openlog;shadow;log");
+		CHECK_TEXT(logs[0], expected_log("kei : refused (account locked or expired) ; |USER=root ; COMMAND=%s", truth));
+		CHECK_TEXT(errors, "sudo: the account is locked or has expired\n");
+	}
+	test_shadow_hash = "*passkey";
+	test_shadow_expire = today;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK_TEXT(errors, "sudo: the account is locked or has expired\n");
+	CHECK(test_passkey_calls == 0);
 	memory_clear();
 }
 
@@ -2085,14 +2234,17 @@ test_getgrgid_r(gid_t gid, struct group *entry, char *buffer, size_t size, struc
 }
 
 /*
- * The security key (passkey.c): notes whose key is asked, with a log record
- * that has no method and no refusal yet, and comes to what the test says.
+ * The security key (passkey.c): notes whose key is asked and how, with a log
+ * record that has no method and no refusal yet, and comes to what the test
+ * says.
  */
 int
-passkey_authenticate(const char *name, uid_t uid, struct sudo_record *record)
+passkey_authenticate(const struct passkey_who *who, struct sudo_record *record)
 {
 	test_passkey_calls++;
-	event("passkey %s %u", name, (unsigned)uid);
+	test_passkey_password = who->password;
+	test_passkey_from_stdin = who->from_stdin;
+	event("passkey %s %u", who->name, (unsigned)who->uid);
 	CHECK(record->method == NULL && record->refused == NULL);
 	return test_passkey_result;
 }
