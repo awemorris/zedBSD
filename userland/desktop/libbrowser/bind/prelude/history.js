@@ -139,9 +139,10 @@
     }
     // The directive state of an entry is { value: string or null }, which entries share while pushState() and replaceState() change
     // no more than the fragment; a fragment navigation goes to another place of the document and has a state of its own.  A
-    // value is a directive that may be marked: one a navigation was not allowed to use is kept as null.  An entry with none (dir null) has the state the document came with, read when first asked for (the window is given
-    // it after this prelude runs); a kept entry of the document's brings the one it was saved with.  shownDir is the state the
-    // document last took a directive from (null: the one it came with).
+    // value is a directive that may be marked: one a navigation was not allowed to use is kept as null.  An entry with none
+    // (dir null) has the state the document came with, read when first asked for (the window is given it after this prelude
+    // runs); a kept entry of the document's brings the one it was saved with.  shownDir is the state the document last took a
+    // directive from (null: the one it came with).
     var arrivedDir = null, keptDirective = null, shownDir = null;
     function arrivedState() {
       var value;

@@ -32,7 +32,15 @@ and the search in the page scroll at once. A frame's document (an iframe's) scro
 ## Text a URL names (text fragments)
 
 The part of a fragment after `:~:` never reaches the document's URL; the window keeps it (`bind/text-target.c`), with
-whether it may scroll. One that may not is never looked for, so that no page can tell whether its text is there.
+what may be done with it: a scroll and marks, marks alone, or nothing. One refused is never looked for, so that no page
+can tell whether its text is there.
+
+A load from the address field or with a user's activation may scroll (within the draft's limits). A document whose own
+load had such an activation, and had no directive to use it up, hands it on once to the next navigation it starts, so
+that a page that forwards with a script or a `Refresh` still arrives at the text. A step of the history and a reload
+mark the text of their entry (only a directive that was allowed is kept in an entry) and leave the place to the history.
+`Document-Policy: force-load-at-top` makes the load set the target and the marks without scrolling to a fragment, to the
+text or to the place of the history.
 
 `page/text-directive.c` collects the document's text by walking the flat tree with each element's style and no layout
 (a block parts the text; `display: none`, replaced content and controls are skipped; closed `details` and
