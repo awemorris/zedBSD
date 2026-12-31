@@ -31,7 +31,7 @@ done
 # shellcheck disable=SC2086
 "$cc" $flags -o "$out/remotefiles-form-host-test" \
 	"$root/tests/remotefiles-form-host-test.c" "$files/view.c" "$files/view-list.c" "$files/view-detail.c" \
-	"$files/view-text.c" $sources -lpthread -lm
+	"$files/view-text.c" "$files/ask.c" $sources -lpthread -lm
 
 status=0
 # shellcheck disable=SC2086

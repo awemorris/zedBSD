@@ -253,11 +253,14 @@ rf_apply_typed(
 		return;
 
 	/* The password, or the passphrase with its key file. */
-	if (question->kind == RF_ASK_PASSWORD)
+	if (question->kind == RF_ASK_PASSWORD) {
 		(void)snprintf(apply->password, sizeof(apply->password), "%s", secret);
+		apply->password_given = 1;
+	}
 	if (question->kind == RF_ASK_PASSPHRASE) {
 		(void)snprintf(apply->passphrase, sizeof(apply->passphrase), "%s", secret);
 		(void)snprintf(apply->subject, sizeof(apply->subject), "%s", question->subject);
+		apply->passphrase_given = 1;
 	}
 }
 
@@ -317,7 +320,9 @@ rf_apply_result(
 			return 3;
 		}
 
-		/* A Connect asks for the connection. */
+		/* A Connect asks for the connection, whose questions take the password again. */
+		apply->password_given = 0;
+		apply->passphrase_given = 0;
 		error = rf_client_connect(client, apply->entry.id, 0, &apply->ticket);
 		apply->stage = APPLY_STARTING;
 		break;

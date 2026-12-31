@@ -21,6 +21,8 @@ REMOTEFILES_SOURCES := \
 	userland/desktop/remotefiles/view-text.c \
 	userland/desktop/remotefiles/form.c \
 	userland/desktop/remotefiles/act.c \
+	userland/desktop/remotefiles/apply.c \
+	userland/desktop/remotefiles/ask.c \
 	userland/desktop/remotefiles/client.c \
 	userland/desktop/remotefiles/words.c \
 	userland/desktop/remotefiles/servers.c \

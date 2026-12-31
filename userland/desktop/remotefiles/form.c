@@ -13,7 +13,8 @@
  * What the window can tell without the server is checked here; the rest is
  * said by the daemon's answer, at the field it names.  Leaving a form with
  * changes is asked about, and the password typed is wiped whenever the form
- * is left.
+ * is left.  While a test asks something, its card (ask.h) stands where
+ * "Connecting..." would.
  *
  * The form is laid out twice each frame: once to measure its height, then to
  * draw it at its scroll.
@@ -21,6 +22,7 @@
 
 #include "userland/desktop/remotefiles/form.h"
 
+#include "userland/desktop/remotefiles/ask.h"
 #include "userland/desktop/remotefiles/target.h"
 #include "userland/desktop/remotefiles/view-text.h"
 #include "userland/desktop/remotefiles/words.h"
@@ -181,6 +183,9 @@ struct rf_form {
 
 	/* Something changed, so the frame is drawn once more. */
 	int again;
+
+	/* A test's card stood in the last frame, so that a new one is brought into sight. */
+	int carded;
 };
 
 /* Where the layout is: the content's left edge and width, the next part's top, whether it draws or only measures, and what was done. */
@@ -198,6 +203,10 @@ struct form_layout {
 	unsigned pressed;
 	int submitted;
 	int cancelled;
+
+	/* The frame, for a test's card, and what the card chose. */
+	struct rf_draw *draw;
+	struct rf_view_wish *wish;
 };
 
 /* The protocols, SFTP first: the one a new server starts with. */
@@ -443,6 +452,8 @@ rf_form_draw(
 	layout.ui = draw->ui;
 	layout.place = *place;
 	layout.now_us = draw->now_us;
+	layout.draw = draw;
+	layout.wish = wish;
 	padding = FORM_PAD;
 	if (place->width < FORM_STACKED_BELOW) {
 		layout.stacked = 1;
@@ -1290,10 +1301,20 @@ form_status(
 	layout->y += FORM_GAP_SECTION - FORM_GAP;
 	top = layout->y;
 
-	/* Under way. */
-	if (form->busy) {
-		layout->y = rf_text_wrapped(layout->style, layout->x, layout->y, layout->width, kl_tr("Connecting..."), FORM_TEXT_BODY, 0, theme->text_secondary, layout->drawing);
+	/* A test's question, brought into sight when new; else under way. */
+	if (layout->draw->card != NULL) {
+		if (layout->drawing && !form->carded) {
+			form->carded = 1;
+			form->reveal_status = 1;
+		}
+		layout->y = rf_ask_draw(layout->draw->card, layout->draw, layout->x, layout->y, layout->width, layout->drawing, layout->wish);
 		layout->y += FORM_GAP;
+	} else {
+		form->carded = 0;
+		if (form->busy) {
+			layout->y = rf_text_wrapped(layout->style, layout->x, layout->y, layout->width, kl_tr("Connecting..."), FORM_TEXT_BODY, 0, theme->text_secondary, layout->drawing);
+			layout->y += FORM_GAP;
+		}
 	}
 
 	/* What went wrong. */

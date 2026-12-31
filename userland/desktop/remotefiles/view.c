@@ -17,11 +17,16 @@
  * the order of the names.  Leaving a form with changes is asked about by the
  * form; where the user was going is kept until the form may go, and
  * forgotten when the user keeps the form.
+ *
+ * A question of a connection is shown as a card (ask.h) where the server it is
+ * about stands: a test's in the form, another in its details.  A form that
+ * closes says to stop what its Connect began.
  */
 
 #include "userland/desktop/remotefiles/view.h"
 
 #include "userland/desktop/panes/panes.h"
+#include "userland/desktop/remotefiles/ask.h"
 #include "userland/desktop/remotefiles/form.h"
 #include "userland/desktop/remotefiles/view-detail.h"
 #include "userland/desktop/remotefiles/view-list.h"
@@ -61,6 +66,9 @@
 /* The key N, which starts a new server with Ctrl. */
 #define VIEW_KEY_N		49U
 
+/* How many answered questions are remembered, so that none is shown again. */
+#define VIEW_ANSWERED		16U
+
 /* The widgets' ids, apart from those of the other parts of the window. */
 #define VIEW_ID_BACK		101U
 #define VIEW_ID_QUESTION	102U
@@ -84,7 +92,8 @@ enum view_target {
 
 /*
  * The view: its panels' widths, the parts of the panels, which server is
- * chosen, the form, the question over the window and the line of trouble.
+ * chosen, the form, the question over the window, the line of trouble and the
+ * card of a connection's question.
  */
 struct rf_view {
 	struct pn_panes panes;
@@ -122,6 +131,12 @@ struct rf_view {
 
 	/* The frame drawn last is behind what is now chosen. */
 	int stale;
+
+	/* The card of a connection's question, those answered, and a form closed whose Connect is to stop. */
+	struct rf_ask *card;
+	uint32_t answered[VIEW_ANSWERED];
+	size_t answered_next;
+	int stopping;
 };
 
 /* The list panel: the one pane of the window, at the left. */
@@ -150,6 +165,8 @@ static void view_apply(struct rf_view *view, enum view_target target, const char
 static void view_close_form(struct rf_view *view);
 static void view_activate(const struct rf_client_server *server, struct rf_view_wish *wish);
 static void view_heard(struct rf_view *view, const struct rf_view_wish *wish);
+static const struct rf_client_question *view_asked(const struct rf_view *view, struct rf_client *client);
+static void view_stop(struct rf_view *view, enum view_form before, struct rf_view_wish *wish);
 
 /*
  * Makes the view with nothing chosen.
@@ -194,6 +211,13 @@ rf_view_open(
 		rf_view_close(made);
 		return error;
 	}
+
+	/* The card of a question. */
+	error = rf_ask_open(&made->card);
+	if (error != 0) {
+		rf_view_close(made);
+		return error;
+	}
 	*view = made;
 
 	/* Succeeded: the view can be drawn. */
@@ -212,6 +236,7 @@ rf_view_close(
 		return;
 
 	/* The parts of the panels, a part not made being nothing. */
+	rf_ask_close(view->card);
 	rf_form_close(view->form);
 	rf_detail_close(view->detail);
 	rf_list_close(view->list);
@@ -237,6 +262,8 @@ rf_view_draw(
 	struct kl_rect second;
 	struct kl_rect between;
 	const struct rf_client_server *server;
+	const struct rf_client_question *question;
+	enum view_form form_before;
 	char picked[RF_SERVER_ID_SIZE];
 	const char *shown_id;
 	enum rf_view_asking asked;
@@ -256,9 +283,17 @@ rf_view_draw(
 	if (width < VIEW_NARROW)
 		view->narrow = 1;
 	view->stale = 0;
+	form_before = view->form_open;
 
 	/* The server chosen follows the list. */
 	view_follow(view, client);
+
+	/* The question of what is shown, in its card. */
+	question = view_asked(view, client);
+	rf_ask_show(view->card, question);
+	draw->card = NULL;
+	if (question != NULL)
+		draw->card = view->card;
 
 	/* A question over the window takes this frame's input. */
 	asked = view->asking;
@@ -375,8 +410,11 @@ rf_view_draw(
 	/* A server chosen just now is found in the list, so that its leaving it is seen. */
 	view_follow(view, client);
 
-	/* A choice about a server takes back its line of trouble. */
+	/* A choice about a server takes back its line of trouble; a form closed stops its Connect. */
 	view_heard(view, wish);
+	view_stop(view, form_before, wish);
+	if (view->stopping)
+		draw->again = 1;
 	if (view->stale)
 		draw->again = 1;
 }
@@ -392,6 +430,7 @@ rf_view_key(
 	struct rf_view_wish *wish)
 {
 	const struct rf_client_server *server;
+	enum view_form form_before;
 	int broken;
 
 	/* Only keys, and not while a question is shown. */
@@ -402,15 +441,19 @@ rf_view_key(
 	/* Ctrl+N starts a new server, when the list can be written. */
 	if ((event->modifiers & KL_MOD_CTRL) != 0U && event->code == VIEW_KEY_N) {
 		broken = rf_client_broken(client);
+		form_before = view->form_open;
 		if (!broken)
 			view_go(view, VIEW_TO_NEW, "");
+		view_stop(view, form_before, wish);
 		return 1;
 	}
 
 	/* Esc leaves the form, or a narrow window's details. */
 	if (event->code == KL_KEY_ESC) {
 		if (view->form_open != VIEW_FORM_NONE) {
+			form_before = view->form_open;
 			view_go(view, VIEW_TO_BACK, "");
+			view_stop(view, form_before, wish);
 			return 1;
 		}
 		if (view->narrow && view->detail_shown) {
@@ -427,8 +470,10 @@ rf_view_key(
 	if (server == NULL)
 		return 0;
 
-	/* Enter opens or connects. */
+	/* Enter opens or connects, but not while the server asks something in its card. */
 	if (event->code == KL_KEY_ENTER || event->code == KL_KEY_KPENTER) {
+		if (view_asked(view, client) != NULL)
+			return 1;
 		view_activate(server, wish);
 		view_heard(view, wish);
 		return 1;
@@ -630,9 +675,9 @@ rf_view_answered(
 	struct rf_view *view,
 	uint32_t number)
 {
-	/* No card of a question is shown yet. */
-	(void)view;
-	(void)number;
+	/* The next frame passes it by. */
+	view->answered[view->answered_next] = number;
+	view->answered_next = (view->answered_next + 1U) % VIEW_ANSWERED;
 }
 
 /*
@@ -647,15 +692,14 @@ rf_view_form(
 }
 
 /*
- * Gives the card of a question, when there is one.
+ * Gives the view's card of a question.
  */
 struct rf_ask *
 rf_view_card(
 	struct rf_view *view)
 {
-	/* No card is made yet. */
-	(void)view;
-	return NULL;
+	/* The view's own. */
+	return view->card;
 }
 
 /* Gives the gap and corner of the look in force. */
@@ -1197,4 +1241,65 @@ view_heard(
 		view->trouble_id[0] = '\0';
 		view->trouble[0] = '\0';
 	}
+}
+
+/*
+ * Gives the question the card shows: a test's while the form is open, else the
+ * chosen server's; NULL when none waits.  A certificate is never shown.
+ */
+static const struct rf_client_question *
+view_asked(
+	const struct rf_view *view,
+	struct rf_client *client)
+{
+	const struct rf_client_question *questions;
+	const char *wanted;
+	size_t count;
+	size_t index;
+	size_t answered;
+	int same;
+	int seen;
+
+	/* A test's questions have no id. */
+	wanted = view->chosen;
+	if (view->form_open != VIEW_FORM_NONE)
+		wanted = "";
+	else if (view->chosen[0] == '\0')
+		return NULL;
+
+	/* The first one of that place not answered yet. */
+	questions = rf_client_questions(client, &count);
+	for (index = 0U; index < count; index++) {
+		same = strcmp(questions[index].id, wanted);
+		if (same != 0 || questions[index].kind == RF_ASK_CERTIFICATE)
+			continue;
+		seen = 0;
+		for (answered = 0U; answered < VIEW_ANSWERED; answered++) {
+			if (view->answered[answered] == questions[index].number)
+				seen = 1;
+		}
+		if (!seen)
+			return &questions[index];
+	}
+
+	/* Succeeded: nothing to ask. */
+	return NULL;
+}
+
+/*
+ * Says to stop the form's Connect when the form open at the start was closed
+ * or replaced; in the next call when this one says something else.
+ */
+static void
+view_stop(
+	struct rf_view *view,
+	enum view_form before,
+	struct rf_view_wish *wish)
+{
+	if (before != VIEW_FORM_NONE && view->form_open != before)
+		view->stopping = 1;
+	if (!view->stopping || wish->action != RF_VIEW_NOTHING)
+		return;
+	wish->action = RF_VIEW_FORM_STOP;
+	view->stopping = 0;
 }

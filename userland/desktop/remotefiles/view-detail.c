@@ -11,7 +11,8 @@
  * where it is (its address, its folder, the free space), the two switches,
  * and Edit and Remove.  What does not fit on the panel scrolls.  Without a
  * server to show, the panel says why: the list cannot be read, the daemon did
- * not come, or there is none yet.
+ * not come, or there is none yet.  While the server asks something, its card
+ * (ask.h) stands where the reason would.
  *
  * The parts are laid out twice a frame: once to measure them for the scroll,
  * once to draw them; only the drawing pass takes input.
@@ -19,6 +20,7 @@
 
 #include "userland/desktop/remotefiles/view-detail.h"
 
+#include "userland/desktop/remotefiles/ask.h"
 #include "userland/desktop/remotefiles/view-text.h"
 #include "userland/desktop/remotefiles/words.h"
 
@@ -77,6 +79,7 @@
 #define DETAIL_ID_REMEMBER	311U
 #define DETAIL_ID_ADD		312U
 #define DETAIL_ID_TRY		313U
+#define DETAIL_ID_GUEST		314U
 
 /* The mark that stands before the state's words. */
 enum detail_mark {
@@ -125,8 +128,10 @@ static void detail_server(struct rf_detail *detail, struct detail_layout *layout
 static void detail_parts(struct rf_detail *detail, struct detail_layout *layout, struct rf_client *client, const struct rf_client_server *server, const char *trouble, struct rf_view_wish *wish, int *chosen);
 static void detail_state(struct detail_layout *layout, struct rf_client *client, const struct rf_client_server *server);
 static const char *detail_state_words(struct rf_client *client, const struct rf_client_server *server, enum detail_mark *mark);
-static void detail_card(struct rf_detail *detail, struct detail_layout *layout, const struct rf_client_server *server);
-static void detail_card_parts(struct rf_detail *detail, struct detail_layout *layout, const struct rf_client_server *server, const char *reason, const char *words);
+static void detail_card(struct rf_detail *detail, struct detail_layout *layout, const struct rf_client_server *server, struct rf_view_wish *wish);
+static void detail_card_parts(struct rf_detail *detail, struct detail_layout *layout, const struct rf_client_server *server, const char *reason, const char *words, struct rf_view_wish *wish);
+static void detail_guest(struct detail_layout *layout, const struct rf_client_server *server, struct rf_view_wish *wish);
+static void detail_question(struct detail_layout *layout, struct rf_view_wish *wish);
 static void detail_details_button(struct rf_detail *detail, struct detail_layout *layout);
 static void detail_connection(struct detail_layout *layout, struct rf_client *client, const struct rf_client_server *server, struct rf_view_wish *wish);
 static void detail_places(struct detail_layout *layout, const struct rf_client_server *server);
@@ -375,9 +380,12 @@ detail_parts(
 	}
 	layout->y += DETAIL_NAME_HEIGHT + DETAIL_GAP;
 
-	/* Where the connection stands, and why it did not work. */
+	/* Where the connection stands, and what it asks or why it did not work. */
 	detail_state(layout, client, server);
-	detail_card(detail, layout, server);
+	if (layout->draw->card != NULL)
+		detail_question(layout, wish);
+	else
+		detail_card(detail, layout, server, wish);
 
 	/* What the window said went wrong. */
 	if (trouble != NULL && trouble[0] != '\0') {
@@ -524,7 +532,8 @@ static void
 detail_card(
 	struct rf_detail *detail,
 	struct detail_layout *layout,
-	const struct rf_client_server *server)
+	const struct rf_client_server *server,
+	struct rf_view_wish *wish)
 {
 	struct detail_layout inner;
 	struct kl_rect rect;
@@ -565,7 +574,7 @@ detail_card(
 	inner.width -= 2 * DETAIL_CARD_PAD;
 	inner.drawing = 0;
 	inner.y = top + DETAIL_CARD_PAD;
-	detail_card_parts(detail, &inner, server, reason, words);
+	detail_card_parts(detail, &inner, server, reason, words, wish);
 	height = inner.y + DETAIL_CARD_PAD - top;
 
 	/* Its ground and edge, then what stands on it. */
@@ -578,7 +587,7 @@ detail_card(
 	}
 	inner.drawing = layout->drawing;
 	inner.y = top + DETAIL_CARD_PAD;
-	detail_card_parts(detail, &inner, server, reason, words);
+	detail_card_parts(detail, &inner, server, reason, words, wish);
 	layout->y = top + height;
 }
 
@@ -589,7 +598,8 @@ detail_card_parts(
 	struct detail_layout *layout,
 	const struct rf_client_server *server,
 	const char *reason,
-	const char *words)
+	const char *words,
+	struct rf_view_wish *wish)
 {
 	const struct kl_theme *theme;
 	int same;
@@ -606,6 +616,11 @@ detail_card_parts(
 		detail_text(layout, kl_tr("Trying again by itself."), DETAIL_TEXT_NOTE, 0, theme->text_secondary);
 	}
 
+	/* A server that lets guests in offers to go on as one. */
+	same = strcmp(server->now.error, "guest");
+	if (same == 0)
+		detail_guest(layout, server, wish);
+
 	/* The server's own words, folded away until asked for. */
 	if (words[0] == '\0')
 		return;
@@ -615,6 +630,55 @@ detail_card_parts(
 		return;
 	layout->y += DETAIL_GAP;
 	detail_text(layout, words, DETAIL_TEXT_NOTE, 0, theme->text_secondary);
+}
+
+/* Says what a guest's connection does not do, and offers it. */
+static void
+detail_guest(
+	struct detail_layout *layout,
+	const struct rf_client_server *server,
+	struct rf_view_wish *wish)
+{
+	const struct kl_theme *theme;
+	struct kl_rect rect;
+	const char *label;
+	int pressed;
+
+	theme = layout->style->theme;
+	layout->y += DETAIL_GAP;
+	detail_text(layout, kl_tr("What is sent and received as a guest is not protected."), DETAIL_TEXT_BODY, 0, theme->text_secondary);
+	layout->y += DETAIL_GAP;
+
+	/* The button under the sentence. */
+	label = kl_tr("Connect as Guest");
+	rect.x = layout->x;
+	rect.y = layout->y;
+	rect.width = kl_button_width(layout->style, label);
+	rect.height = theme->control_height;
+	if (rect.width > layout->width)
+		rect.width = layout->width;
+	pressed = detail_button(layout, DETAIL_ID_GUEST, &rect, label, 0U);
+	layout->y += rect.height;
+	if (pressed)
+		detail_ask(server->entry.id, wish, RF_VIEW_CONNECT_GUEST);
+}
+
+/* Draws the card of the server's question, without input once its buttons are above the panel. */
+static void
+detail_question(
+	struct detail_layout *layout,
+	struct rf_view_wish *wish)
+{
+	int drawing;
+	int bottom;
+
+	/* As with the other buttons, none scrolled above the panel takes a press. */
+	layout->y += DETAIL_GAP;
+	bottom = rf_ask_draw(layout->draw->card, layout->draw, layout->x, layout->y, layout->width, 0, wish);
+	drawing = layout->drawing;
+	if (bottom - layout->style->theme->control_height < layout->view->y)
+		drawing = 0;
+	layout->y = rf_ask_draw(layout->draw->card, layout->draw, layout->x, layout->y, layout->width, drawing, wish);
 }
 
 /* Draws the button that opens and closes the server's words. */
