@@ -1350,22 +1350,17 @@ kern_io_write_barrier(
 	trace("barrier w");
 }
 
-/*
- * Keeps a kernel log line for the checks and the trace.
- */
-void
-kern_logf(
+/* Keeps one formatted log line for the checks and the trace. */
+static void
+keep_log_line(
 	const char *format,
-	...)
+	va_list arguments)
 {
-	va_list arguments;
 	char line[160];
 	size_t length;
 
 	/* Formats the line without its newline. */
-	va_start(arguments, format);
 	vsnprintf(line, sizeof(line), format, arguments);
-	va_end(arguments);
 	length = strlen(line);
 	if (length != 0 && line[length - 1U] == '\n')
 		line[length - 1U] = 0;
@@ -1378,6 +1373,38 @@ kern_logf(
 
 	/* Prints it in the trace. */
 	trace("log %s", line);
+}
+
+/*
+ * Keeps a kernel log line for the checks and the trace.
+ */
+void
+kern_logf(
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	va_start(arguments, format);
+	keep_log_line(format, arguments);
+	va_end(arguments);
+}
+
+/*
+ * A diagnostic record is kept as any other line.
+ */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	(void)log_class;
+	va_start(arguments, format);
+	keep_log_line(format, arguments);
+	va_end(arguments);
 }
 
 /*

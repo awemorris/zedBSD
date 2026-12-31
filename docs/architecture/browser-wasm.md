@@ -102,9 +102,14 @@ worker and the script tool. It has `CompileError`, `LinkError` and
 `RuntimeError`, and a message begins with the name of the function that was
 called (`WebAssembly.compile(): ...`). `new Module`, `compile` and `instantiate`
 read and copy the bytes while the script calls, so a later change of the
-script's buffer changes nothing. The objects of WebAssembly cannot be copied by the structured clone
-(`postMessage` and the like): they hold what a copy cannot carry and are refused
-with a `DataCloneError`.
+script's buffer changes nothing.
+
+A `Module` goes in a structured clone (`structuredClone`, `postMessage` to a
+Worker, a port or a frame): the receiver's `Module` is of its own realm and
+shares the compiled module, and one read in another origin is not given. The
+session history (`pushState`, `replaceState` and the Navigation API) refuses
+it, and the other objects of WebAssembly cannot be copied, each with a
+`DataCloneError`.
 
 ## Streaming
 
@@ -169,6 +174,11 @@ when they are called and not again when the body has arrived.
   100 tables (`wasm/module.h` has the other counts).
 
 ## Where this browser differs from Chromium
+
+- A `Module` posted to a `data:` URL Worker, whose origin is opaque, is not
+  given (the Worker hears `messageerror`); Chromium gives it. A window of
+  another origin hears nothing where Chromium fires `messageerror`, and a
+  `BroadcastChannel` gives the `Module` where Chromium gives `null`.
 
 - When the reading of a streamed body fails (an abort, a network error, a stream
   that errors), the promise rejects with the reason `arrayBuffer()` would give.

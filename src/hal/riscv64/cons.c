@@ -18,6 +18,7 @@
  */
 
 #include <hal/hal.h>
+#include "bootinfo.h"
 #include "spin.h"
 #include "cons.h"
 #include "fbcons.h"
@@ -48,6 +49,14 @@ static unsigned cons_column;
 /* Guards the grid, the cursor and the drawing; zero when free. */
 static volatile unsigned cons_lock;
 
+/*
+ * Whether nothing is painted: a quiet start keeps the screen black until the
+ * kernel's console takes it, or until a stop has to be read on it.  The grid
+ * and the cursor go on all the same.  Set when a screen is attached and
+ * cleared by a stop's reveal; changed only under cons_lock.
+ */
+static bool cons_hidden;
+
 static void paint_cell_locked(unsigned row, unsigned column);
 static void draw_cell_locked(unsigned row, unsigned column);
 static void draw_all_locked(void);
@@ -74,18 +83,51 @@ riscv64_cons_putc(
 
 /*
  * Draws the whole grid once a screen is attached, so the lines printed
- * before it appear.
+ * before it appear.  A quiet start draws nothing instead.
  */
 void
 riscv64_cons_redraw(
 	void)
 {
 	bool enabled;
+	bool quiet;
 
-	/* Repaints every cell and the cursor. */
+	/* Reads whether the start was asked to be quiet. */
+	quiet = riscv64_boot_parameter_given("kmsg=quiet");
+
+	/* Sets the gate, then repaints every cell and the cursor. */
 	enabled = riscv64_spin_lock(&cons_lock);
 
+	cons_hidden = quiet;
 	draw_all_locked();
+
+	riscv64_spin_unlock(&cons_lock, enabled);
+}
+
+/*
+ * Shows what a quiet start kept off the screen, so that a stop can be read
+ * there.  Once the kernel has published its console, that console shows the
+ * stop itself and nothing is painted here.
+ */
+void
+riscv64_cons_reveal_fatal(
+	void)
+{
+	void (*kernel_output)(int c);
+	bool enabled;
+
+	/* The kernel's console owns the screen once it is published. */
+	kernel_output = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	if (kernel_output != NULL)
+		return;
+
+	/* Paints the whole grid once, and every character from now on. */
+	enabled = riscv64_spin_lock(&cons_lock);
+
+	if (cons_hidden) {
+		cons_hidden = false;
+		draw_all_locked();
+	}
 
 	riscv64_spin_unlock(&cons_lock, enabled);
 }
@@ -142,6 +184,10 @@ draw_cell_locked(
 	unsigned row,
 	unsigned column)
 {
+	/* A quiet start paints nothing. */
+	if (cons_hidden)
+		return;
+
 	/* Paints the cell, then writes its pixel rows through. */
 	paint_cell_locked(row, column);
 	riscv64_fbcons_flush_cell(row, column);
@@ -154,6 +200,10 @@ draw_all_locked(
 {
 	unsigned row;
 	unsigned column;
+
+	/* A quiet start paints and writes through nothing. */
+	if (cons_hidden)
+		return;
 
 	/* Paints each row, left to right. */
 	for (row = 0; row < RISCV64_CONSOLE_ROWS; row++) {

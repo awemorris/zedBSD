@@ -275,8 +275,9 @@ drv_rpi4_vchiq_init(
 	__atomic_store_n(&vchiq_link, vchiq, __ATOMIC_RELEASE);
 
 	/* Succeeded: the connection completes in the background. */
-	kern_logf("rpi4-vchiq: shared memory at bus %08x, irq %u, connecting\n",
-		  (unsigned)vchiq->shared.device_address, irq);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-vchiq: shared memory at bus %08x, irq %u, connecting\n",
+			(unsigned)vchiq->shared.device_address, irq);
 	return 0;
 }
 
@@ -718,9 +719,10 @@ drv_rpi4_vchiq_report(
 
 	spin_unlock_irqrestore(&vchiq->lock, enabled);
 
-	kern_logf("rpi4-vchiq: service %08x state %u ports %u/%u receive queued %u completed %u transmit queued %u completed %u\n",
-		  (unsigned)service->fourcc, state, (unsigned)local_port, (unsigned)remote_port,
-		  (unsigned)counts[0], (unsigned)counts[1], (unsigned)counts[2], (unsigned)counts[3]);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-vchiq: service %08x state %u ports %u/%u receive queued %u completed %u transmit queued %u completed %u\n",
+			(unsigned)service->fourcc, state, (unsigned)local_port, (unsigned)remote_port,
+			(unsigned)counts[0], (unsigned)counts[1], (unsigned)counts[2], (unsigned)counts[3]);
 }
 
 /*

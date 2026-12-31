@@ -911,11 +911,13 @@ log_colour_state(
 
 	/* C0's background is one word, D0's two (C0's next word is its list pointer). */
 	if (display->version == HVS_VERSION_D0) {
-		kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x %08x lbm %u ubm %u\n",
-			  display->version, display->channel, values[0], values[1], values[2], values[3], values[4]);
+		kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+				"hvs6: version %02x channel %u ctrl1 %08x bgnd %08x %08x lbm %u ubm %u\n",
+				display->version, display->channel, values[0], values[1], values[2], values[3], values[4]);
 	} else {
-		kern_logf("hvs6: version %02x channel %u ctrl1 %08x bgnd %08x lbm %u ubm %u\n",
-			  display->version, display->channel, values[0], values[1], values[3], values[4]);
+		kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+				"hvs6: version %02x channel %u ctrl1 %08x bgnd %08x lbm %u ubm %u\n",
+				display->version, display->channel, values[0], values[1], values[3], values[4]);
 	}
 
 	/* C0 keeps its colour conversion elsewhere; only D0's state is logged here. */
@@ -927,8 +929,9 @@ log_colour_state(
 		/* Seven of the table's words. */
 		for (index = 0; index < 7U; index++)
 			values[index] = kern_mmio_read32(hvs + 0x200U + table * 0x40U + table_words[index]);
-		kern_logf("hvs6: csc %u red %08x %08x green %08x %08x blue %08x %08x cfg %08x\n",
-			  table, values[0], values[1], values[2], values[3], values[4], values[5], values[6]);
+		kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+				"hvs6: csc %u red %08x %08x green %08x %08x blue %08x %08x cfg %08x\n",
+				table, values[0], values[1], values[2], values[3], values[4], values[5], values[6]);
 	}
 }
 
@@ -971,7 +974,8 @@ load_colour_tables(
 	}
 	kern_io_write_barrier();
 	display->colour_bt709 = true;
-	kern_logf("hvs6: colour-conversion tables loaded (BT.709 limited)\n");
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+			"hvs6: colour-conversion tables loaded (BT.709 limited)\n");
 }
 
 /*
@@ -1015,7 +1019,8 @@ load_colour_tables_c0(
 	}
 	kern_io_write_barrier();
 	display->colour_bt709 = true;
-	kern_logf("hvs6: C0 colour-conversion tables loaded (BT.709 limited)\n");
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+			"hvs6: C0 colour-conversion tables loaded (BT.709 limited)\n");
 }
 
 /*

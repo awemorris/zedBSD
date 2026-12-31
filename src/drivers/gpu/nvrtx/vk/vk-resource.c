@@ -1377,6 +1377,7 @@ resource_create_sampler(
 		sampler->mipmap_mode = info.mipmapMode;
 		kern_memcpy(&sampler->min_lod, &info.minLod, sizeof(sampler->min_lod));
 		kern_memcpy(&sampler->max_lod, &info.maxLod, sizeof(sampler->max_lod));
+		kern_memcpy(&sampler->lod_bias, &info.mipLodBias, sizeof(sampler->lod_bias));
 		sampler->address_u = info.addressModeU;
 		sampler->address_v = info.addressModeV;
 		sampler->address_w = info.addressModeW;

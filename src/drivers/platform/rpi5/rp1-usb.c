@@ -488,9 +488,10 @@ start_core(
 	kern_mmio_write32(registers + DWC3_GUSB2PHYCFG0, bits);
 
 	/* Reports the core. */
-	kern_logf("rp1-usb: DWC3 %08x at %llx in host mode\n",
-		  function->snpsid,
-		  (unsigned long long)function->cpu_base);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"rp1-usb: DWC3 %08x at %llx in host mode\n",
+			function->snpsid,
+			(unsigned long long)function->cpu_base);
 
 	/* Releases the mapping; the xHCI driver maps the BAR itself. */
 	(void)kern_device_unmap(mapped, (size_t)function->size);
@@ -1335,7 +1336,8 @@ start_polling(
 	/* Makes it runnable for as long as the kernel runs. */
 	rp1_usb.polling = 1;
 	thread_start(rp1_usb.poll_thread);
-	kern_logf("rp1-usb: polling %u controllers every %u ms\n", rp1_usb.count, rp1_usb.poll_ms);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"rp1-usb: polling %u controllers every %u ms\n", rp1_usb.count, rp1_usb.poll_ms);
 }
 
 /* Serves every controller's pin, then sleeps, for as long as the kernel runs. */

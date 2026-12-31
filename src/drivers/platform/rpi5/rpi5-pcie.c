@@ -241,7 +241,8 @@ report_disabled(
 	}
 
 	/* Any other is simply not used on this board. */
-	kern_logf("rpi5-pcie: %llx disabled in the device tree\n", (unsigned long long)base);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-pcie: %llx disabled in the device tree\n", (unsigned long long)base);
 }
 
 /*
@@ -525,14 +526,16 @@ calibrate(
 	/* Keeps a calibration that is done already. */
 	value = kern_mmio_read32(registers + RESCAL_STATUS);
 	if ((value & RESCAL_STATUS_DONE) != 0) {
-		kern_logf("rpi5-pcie: PHY calibration done already\n");
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi5-pcie: PHY calibration done already\n");
 		(void)kern_device_unmap(mapped, RESCAL_BYTES);
 		return 0;
 	}
 
 	/* Keeps the calibration under RP1's live link. */
 	if (drv_rp1_fdt() != NULL) {
-		kern_logf("rpi5-pcie: PHY calibration left as it is: RP1's link is up\n");
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi5-pcie: PHY calibration left as it is: RP1's link is up\n");
 		(void)kern_device_unmap(mapped, RESCAL_BYTES);
 		return 0;
 	}
@@ -573,7 +576,8 @@ calibrate(
 	}
 
 	/* Succeeded: the PHYs are calibrated. */
-	kern_logf("rpi5-pcie: PHY calibration done\n");
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-pcie: PHY calibration done\n");
 	return 0;
 }
 

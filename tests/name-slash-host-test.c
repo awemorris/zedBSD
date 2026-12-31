@@ -24,7 +24,10 @@
  * as install does, keeps the file; that the permission and read-only
  * refusals come before the slash; that a rename of a file onto its own name
  * needs no permission to write the directory but is refused on a read-only
- * mount; that a mounted name with a slash is busy;
+ * mount; that in a directory which takes a name in any case a new spelling of a
+ * name is written, as a rename to a free name is allowed or refused, while two
+ * hard links whose names differ in case alone stay as they are elsewhere; that
+ * a mounted name with a slash is busy;
  * that names changed just before the namespace transaction are judged as they
  * are then; that a path ending in . or .. is a name that is there when it
  * resolves and has the lookup's error when it does not; that a call that makes
@@ -279,6 +282,9 @@ static void test_tables(void);
 static void test_specials(void);
 static void test_hard_links(void);
 static void test_same_file_permission(void);
+static struct entry *name_find(const struct node *directory, const char *name, size_t length);
+static int op_fold_lookup(struct inode *directory, const struct componentname *name, struct inode **result);
+static void test_respelling(void);
 static void test_repeated_slashes(void);
 static void test_install(void);
 static void test_descriptor(void);
@@ -307,6 +313,13 @@ static const struct inode_ops test_operations = {
 	.readlink = op_readlink
 };
 
+/* The operations of a directory that takes a name in any case. */
+static const struct inode_ops fold_operations = {
+	.lookup = op_fold_lookup,
+	.lookup_casefold = op_fold_lookup,
+	.rename = op_rename
+};
+
 /*
  * Runs every group of checks and reports whether all of them held.
  */
@@ -327,6 +340,7 @@ main(void)
 	test_specials();
 	test_hard_links();
 	test_same_file_permission();
+	test_respelling();
 	test_repeated_slashes();
 	test_install();
 	test_descriptor();
@@ -1327,15 +1341,15 @@ op_rename(
 	destination = (struct node *)(uintptr_t)new_directory;
 
 	/* Finds both names. */
-	source = entry_find((struct node *)(uintptr_t)old_directory,
-			    old_name->cn_nameptr,
-			    old_name->cn_namelen);
+	source = name_find((struct node *)(uintptr_t)old_directory,
+			   old_name->cn_nameptr,
+			   old_name->cn_namelen);
 	if (source == NULL)
 		return ENOENT;
-	target = entry_find(destination, new_name->cn_nameptr, new_name->cn_namelen);
+	target = name_find(destination, new_name->cn_nameptr, new_name->cn_namelen);
 
 	/* A replaced name goes. */
-	if (target != NULL) {
+	if (target != NULL && target != source) {
 		target->linked = 0;
 		target->node->inode.i_linkcount--;
 	}
@@ -1997,6 +2011,170 @@ test_same_file_permission(void)
 				fail(label, "the names changed");
 			check_balance(label);
 		}
+	}
+}
+
+/* Finds a name as its directory takes it: in any case where it folds them. */
+static struct entry *
+name_find(
+	const struct node *directory,
+	const char *name,
+	size_t length)
+{
+	struct entry *entry;
+	unsigned index;
+	size_t at;
+	int left;
+	int right;
+
+	/* The name spelled the same is the one asked for. */
+	entry = entry_find(directory, name, length);
+	if (entry != NULL || directory->inode.i_op != &fold_operations)
+		return entry;
+
+	/* Else one that differs in the case of its letters alone. */
+	for (index = 0; index < entry_count; index++) {
+		if (!entries[index].linked || entries[index].directory != directory)
+			continue;
+		if (kern_strlen(entries[index].name) != length)
+			continue;
+
+		for (at = 0; at < length; at++) {
+			left = entries[index].name[at];
+			if (left >= 'A' && left <= 'Z')
+				left += 'a' - 'A';
+			right = name[at];
+			if (right >= 'A' && right <= 'Z')
+				right += 'a' - 'A';
+			if (left != right)
+				break;
+		}
+
+		if (at == length)
+			return &entries[index];
+	}
+
+	/* The name is not there. */
+	return NULL;
+}
+
+/* Looks a name up in any case. */
+static int
+op_fold_lookup(
+	struct inode *directory,
+	const struct componentname *name,
+	struct inode **result)
+{
+	struct entry *entry;
+
+	/* Finds the name, and gives the caller a reference to its object. */
+	entry = name_find((struct node *)(uintptr_t)directory, name->cn_nameptr, name->cn_namelen);
+	if (entry == NULL)
+		return ENOENT;
+	inode_ref(&entry->node->inode);
+	*result = &entry->node->inode;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* A rename that only changes the case of a name, with and without a folding directory. */
+static void
+test_respelling(void)
+{
+	static const struct {
+		const char *old_path;
+		const char *new_path;
+		unsigned flags;
+		int folds;
+		int place;
+		int expected;
+		const char *spelled;
+	} cases[] = {
+		{ "src", "SRC", 0, 1, 0, 0, "SRC" },
+		{ "src", "SRC", RENAME_NOREPLACE, 1, 0, 0, "SRC" },
+		{ "SRC", "Src", 0, 1, 0, 0, "Src" },
+		{ "srcdir", "SrcDir", 0, 1, 0, 0, "SrcDir" },
+		{ "srcdir", "SRCDIR/", 0, 1, 0, 0, "SRCDIR" },
+		{ "src", "SRC/", 0, 1, 0, ENOTDIR, "src" },
+		{ "src", "SRC", 0, 1, 1, EACCES, "src" },
+		{ "src", "SRC", RENAME_NOREPLACE, 1, 1, EACCES, "src" },
+		{ "src", "src", 0, 1, 1, 0, "src" },
+		{ "src", "SRC", 0, 1, 2, EPERM, "src" },
+		{ "src", "SRC", 0, 1, 3, EROFS, "src" },
+		{ "file", "File", 0, 0, 0, 0, "File" },
+		{ "file", "File", 0, 0, 1, 0, "File" },
+		{ "file", "File", RENAME_NOREPLACE, 0, 0, EEXIST, "File" },
+		{ "file", "File", 0, 0, 3, EROFS, "File" }
+	};
+	const char *leaf;
+	struct entry *entry;
+	struct entry *other;
+	struct node *node;
+	char label[96];
+	char before[PICTURE_MAX];
+	char after[PICTURE_MAX];
+	unsigned index;
+	unsigned at;
+	int difference;
+	int changed;
+	int error;
+
+	/* Runs each rename from a fresh tree. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		fresh();
+		if (cases[index].folds) {
+			work->inode.i_op = &fold_operations;
+		} else {
+			/* Two hard links whose names differ in case alone. */
+			node = entry_find(work, "file", 4)->node;
+			entry_add(work, node, "File", 4);
+			node->inode.i_linkcount = 3;
+		}
+
+		if (cases[index].place == 1) {
+			/* The caller may only search and read the directory. */
+			work->inode.i_mode = 0555;
+		} else if (cases[index].place == 2) {
+			/* The directory is sticky, and it and all in it are another user's. */
+			work->inode.i_mode = 01777;
+			for (at = 0; at < node_count; at++)
+				nodes[at].inode.i_uid = user.euid + 1;
+		} else if (cases[index].place == 3) {
+			/* The mount is read-only. */
+			test_mount.m_flags |= MOUNT_READ_ONLY;
+		}
+
+		/* Runs the rename between two pictures of the names. */
+		(void)snprintf(label, sizeof(label), "respell %u rename(%s,%s,%u)", index, cases[index].old_path, cases[index].new_path, cases[index].flags);
+		picture(before);
+		error = run_at(KERN_SYS_renameat2,
+			       (uintptr_t)AT_FDCWD,
+			       (uintptr_t)cases[index].old_path,
+			       (uintptr_t)AT_FDCWD,
+			       (uintptr_t)cases[index].new_path,
+			       cases[index].flags);
+		picture(after);
+		difference = kern_strcmp(before, after);
+		check_answer(label, error, cases[index].expected);
+
+		/* The names change only where a new spelling is written. */
+		changed = error == 0 && cases[index].folds && kern_strcmp(cases[index].old_path, cases[index].new_path) != 0;
+		if ((difference != 0) != changed)
+			fail(label, "the names differ from what was asked");
+
+		/* The name is there once, spelled as it has to be. */
+		leaf = cases[index].spelled;
+		entry = entry_find(work, leaf, kern_strlen(leaf));
+		if (entry == NULL)
+			fail(label, "the name is not spelled so");
+
+		/* The other hard link stays. */
+		other = entry_find(work, "file", 4);
+		if (!cases[index].folds && other == NULL)
+			fail(label, "the other link went");
+
+		check_balance(label);
 	}
 }
 
