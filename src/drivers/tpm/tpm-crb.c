@@ -76,9 +76,6 @@
 /* The most of a buffer the driver uses. */
 #define CRB_BUFFER_MAX			4096U
 
-/* Marks a parameter an operation does not use. */
-#define UNUSED_PARAMETER(parameter)	((void)(parameter))
-
 static int tpm_crb_request(struct tpm_chip *chip);
 static int tpm_crb_send(struct tpm_chip *chip, const uint8_t *command, size_t size);
 static int tpm_crb_done(struct tpm_chip *chip, int *finished);
@@ -172,21 +169,32 @@ tpm_crb_release(
 
 /*
  * Takes locality 0 (TPM_TIMEOUT_A_MS) and makes the chip ready for a
- * command (TPM_TIMEOUT_C_MS).
+ * command (TPM_TIMEOUT_B_MS, TPM_TIMEOUT_C_MS).
  */
 static int
 tpm_crb_request(
 	struct tpm_chip *chip)
 {
-	UNUSED_PARAMETER(chip);
+	int error;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	/* Takes locality 0. */
+	error = tpm_crb_take_locality(chip);
+	if (error != 0)
+		return error;
+
+	/* Makes the chip ready, giving the locality back when that fails. */
+	error = tpm_crb_make_ready(chip);
+	if (error != 0) {
+		tpm_crb_give_locality(chip);
+		return error;
+	}
+
+	/* Succeeded: the chip takes a command. */
+	return 0;
 }
 
 /*
- * Copies the command into its buffer and starts it, through the firmware too
- * where the start method says so (tpm_acpi_start()).
+ * Copies the command into its buffer and starts it.
  */
 static int
 tpm_crb_send(
@@ -194,12 +202,21 @@ tpm_crb_send(
 	const uint8_t *command,
 	size_t size)
 {
-	UNUSED_PARAMETER(chip);
-	UNUSED_PARAMETER(command);
-	UNUSED_PARAMETER(size);
+	size_t offset;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	/* Refuses a command the buffer has no room for. */
+	if (size > chip->command_window_size)
+		return EINVAL;
+
+	/* Copies the command a byte at a time, from the buffer's start. */
+	for (offset = 0U; offset < size; offset++)
+		kern_mmio_write8(chip->command_window + offset, command[offset]);
+
+	/* Starts it. */
+	kern_mmio_write32(chip->control + CRB_START, 1U);
+
+	/* Succeeded: the command runs. */
+	return 0;
 }
 
 /*
@@ -210,11 +227,24 @@ tpm_crb_done(
 	struct tpm_chip *chip,
 	int *finished)
 {
-	UNUSED_PARAMETER(chip);
-	UNUSED_PARAMETER(finished);
+	uint32_t status;
+	uint32_t start;
+	int error;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	*finished = 0;
+
+	/* A chip that says it is broken ends the wait. */
+	error = tpm_crb_status(chip, &status);
+	if (error != 0)
+		return error;
+
+	/* The chip clears START when the response is there; all ones is not yet. */
+	start = kern_mmio_read32(chip->control + CRB_START);
+	if (start == 0U)
+		*finished = 1;
+
+	/* Succeeded: the look was taken. */
+	return 0;
 }
 
 /*
@@ -227,26 +257,52 @@ tpm_crb_receive(
 	size_t capacity,
 	size_t *size)
 {
-	UNUSED_PARAMETER(chip);
-	UNUSED_PARAMETER(response);
-	UNUSED_PARAMETER(capacity);
-	UNUSED_PARAMETER(size);
+	uint32_t declared;
+	size_t offset;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	/* Refuses a buffer that has no room for a header. */
+	if (capacity < TPM_HEADER_SIZE)
+		return EMSGSIZE;
+
+	/* Reads the header. */
+	for (offset = 0U; offset < TPM_HEADER_SIZE; offset++)
+		response[offset] = kern_mmio_read8(chip->response_window + offset);
+
+	/* The whole size is the header's second field, big endian. */
+	declared = (uint32_t)response[2] << 24;
+	declared |= (uint32_t)response[3] << 16;
+	declared |= (uint32_t)response[4] << 8;
+	declared |= (uint32_t)response[5];
+
+	/* Refuses a size below a header's or past the chip's buffer, and one past the caller's room. */
+	if (declared < TPM_HEADER_SIZE)
+		return EIO;
+	if (declared > chip->response_window_size)
+		return EIO;
+	if (declared > capacity)
+		return EMSGSIZE;
+
+	/* Reads the rest of the response. */
+	for (offset = TPM_HEADER_SIZE; offset < declared; offset++)
+		response[offset] = kern_mmio_read8(chip->response_window + offset);
+
+	/* Succeeded: reports the size of the whole response. */
+	*size = declared;
+	return 0;
 }
 
 /*
- * Asks the chip to give the command up.
+ * Asks the chip to give the command up.  The chip ends it with a response, or
+ * not; done() shows which.
  */
 static int
 tpm_crb_cancel(
 	struct tpm_chip *chip)
 {
-	UNUSED_PARAMETER(chip);
+	kern_mmio_write32(chip->control + CRB_CANCEL, 1U);
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	/* Succeeded: the chip was asked. */
+	return 0;
 }
 
 /*
