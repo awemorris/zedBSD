@@ -388,7 +388,6 @@ ntlm_users_scan(
 	char *extend;
 	int order;
 	int prefix;
-	int prehashed;
 	int hi;
 	int lo;
 	int ok;
@@ -439,21 +438,16 @@ ntlm_users_scan(
 				continue;
 		}
 
-		/* A pre-hashed entry is "ntlm:" and 32 characters. */
-		prehashed = 0;
+		/* What starts with "ntlm:" is a hash; one that is not 32 hex digits is unusable, not a password. */
 		prefix = strncmp(val, "ntlm:", 5U);
 		if (prefix == 0) {
+			ok = 0;
 			hex_length = strlen(val + 5U);
 			if (hex_length == 32U)
-				prehashed = 1;
-		}
-
-		/* Parses the pre-hashed entry; characters that are not hex make it unusable, not a password. */
-		if (prehashed) {
-			ok = 1;
+				ok = 1;
 
 			/* Decodes the 16 bytes, two digits each. */
-			for (i = 0U; i < 16U; i++) {
+			for (i = 0U; ok != 0 && i < 16U; i++) {
 				hi = hex_nibble(val[5U + i * 2U]);
 				lo = hex_nibble(val[5U + i * 2U + 1U]);
 				if (hi < 0 || lo < 0) {

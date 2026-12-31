@@ -8,7 +8,7 @@
 /*
  * Host test of the NTLM users file of rdpd (userland/desktop/rdpd/main.c):
  * adding a user keeps every other line of the file, or leaves the file as it
- * was.  The file is in the output directory, and its opening and reading can
+ * was, and an entry gives its user's hash or nothing.  The file is in the output directory, and its opening and reading can
  * be made to fail.  The hash of a password is faked.
  *
  *   sh tests/rdpd-users-host-test.sh OUTDIR
@@ -67,6 +67,8 @@ static void test_add(void);
 static void test_unreadable(void);
 static void test_read_error(void);
 static void test_long_lines(void);
+static int signs_in(const char *name, const char *password);
+static void test_entries(void);
 
 /* The fake library. */
 
@@ -406,6 +408,74 @@ test_long_lines(void)
 	}
 }
 
+/* Tells whether the hash the users file gives for the user is that of the password. */
+static int
+signs_in(
+	const char *name,
+	const char *password)
+{
+	uint8_t given[16];
+	uint8_t wanted[16];
+	int found;
+	int differs;
+
+	/* The server asks for the hash as it does for a client. */
+	found = cb_on_ntlm_lookup(NULL, "", name, given);
+	if (found != 0)
+		return 0;
+
+	/* The client's hash must be the same. */
+	rdp_ntlm_nt_hash(password, wanted);
+	differs = memcmp(given, wanted, sizeof(wanted));
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: the password is the user's. */
+	return 1;
+}
+
+/* A password and a hash let their user in, and a broken hash lets nobody in. */
+static void
+test_entries(void)
+{
+	static const char *const broken[] = {
+		"ntlm:",
+		"ntlm:6e65",
+		"ntlm:6e6577000000000000000000000000a",
+		"ntlm:6e6577000000000000000000000000aaa",
+		"ntlm:6e6577000000000000000000000000ag",
+	};
+	static char line[128];
+	size_t i;
+	int found;
+	int usable;
+
+	/* The two forms of an entry. */
+	put_file(RDPD_NTLM_USERS_PATH, "bob:secret\n" ALICE_NEW);
+	found = signs_in("bob", "secret");
+	check(found, "entries", "a password");
+	found = signs_in("alice", "new");
+	check(found, "entries", "a hash");
+	found = signs_in("alice", "secret");
+	check(!found, "entries", "another password");
+
+	/* A broken hash is neither a hash nor a password, and does not offer NLA. */
+	for (i = 0U; i < sizeof(broken) / sizeof(broken[0]); i++) {
+		(void)snprintf(line, sizeof(line), "bob:%s\n", broken[i]);
+		put_file(RDPD_NTLM_USERS_PATH, line);
+		found = signs_in("bob", broken[i]);
+		check(!found, "entries", broken[i]);
+		usable = ntlm_users_scan(NULL, NULL);
+		check(!usable, "entries", "a broken hash alone is no usable entry");
+
+		/* A good entry after it is found. */
+		(void)snprintf(line, sizeof(line), "bob:%s\ncarol:secret\n", broken[i]);
+		put_file(RDPD_NTLM_USERS_PATH, line);
+		usable = ntlm_users_scan(NULL, NULL);
+		check(usable, "entries", "the next entry is usable");
+	}
+}
+
 /*
  * Runs the groups of checks and reports.
  */
@@ -422,6 +492,7 @@ main(void)
 	test_unreadable();
 	test_read_error();
 	test_long_lines();
+	test_entries();
 	printf("rdpd-users: %u checks, %u failures\n", checks, failures);
 	if (failures != 0U) {
 		printf("rdpd-users: FAIL\n");

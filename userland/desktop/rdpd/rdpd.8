@@ -41,7 +41,7 @@ Read a password (one line) from standard input and add or replace the entry of \
 .SH FILES
 .TP
 /var/db/rdpd/ntlm.users
-The users: lines of \fBname:password\fR or \fBname:ntlm:\fR\fI32 hex digits\fR; lines that start with \fB#\fR are comments.
+The users: lines of \fBname:password\fR or \fBname:ntlm:\fR\fI32 hex digits\fR; lines that start with \fB#\fR are comments. What starts with \fBntlm:\fR is always a hash: when it is not 32 hexadecimal digits, the line is not usable, and it is not taken as a password.
 .TP
 /var/db/rdpd/cert.pem, /var/db/rdpd/key.pem
 The TLS certificate and key.
