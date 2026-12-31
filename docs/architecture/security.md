@@ -217,8 +217,8 @@ language.
    - is in `wheel` (as the primary group or by name);
    - has a shell that logs in (no shell, or one that is not a `nologin` or
      `false`);
-   - has a shadow line whose hash is not empty and does not start with `!`
-     or `*`;
+   - has a shadow line whose hash is not empty and not locked (`*passkey`
+     counts: [Locked accounts](#what-each-operation-changes));
    - has an account that has not expired (the shadow's expiry field is
      empty, 0, negative, or a later day; anything that is not a number is
      expired).
@@ -286,16 +286,24 @@ Only after every check passes does the tool change anything.
   primary group in `/etc/passwd`, and edits the member lists in
   `/etc/group`. `password lock` puts a `!` in front of the hash. `password
   unlock` takes it off, but is refused (`no-password`) when nothing that
-  can be typed is behind it: an empty hash would let anyone log in with an
-  empty password.
+  can be typed is behind it (`*passkey` is the one exception, and comes back
+  as it was): an empty hash would let anyone log in with an empty
+  password.
 - **root's `passwd NAME`** is not part of this tool. It replaces the whole
   hash field, so it also unlocks a locked password. It does not remove the
   user's PIN and security keys. To revoke those as well, use Settings'
   password reset.
-- **Locked accounts and automatic login:** `sessiond` does not log in the
-  account named by `/etc/keiland/autologin` when its shadow line is
-  missing, its password is locked (`!` or `*` in front of the hash), or the
-  account has expired. It shows the login screen instead.
+- **Locked accounts and automatic login:** a password field that begins with
+  `!` or `*` is a locked account, except a field that is exactly
+  `*passkey`: that account has no password and signs in with a PIN or a
+  security key, and is neither locked nor without a password in the empty
+  sense. `account_password_kind()` (`userland/base/common/account.c`) is the
+  one place that reads the field so, for `passkey` and its helpers,
+  `account-admin` and `sessiond`; the other parts of this document mean this
+  when they say locked. `login`, `su`, `sshd` and `rdpd` still refuse a
+  `*passkey` account. `sessiond` does not log in the account named by
+  `/etc/keiland/autologin` when its shadow line is missing, its password is
+  locked, or the account has expired. It shows the login screen instead.
 - **Expired accounts:** from the day in the shadow line's expiry field on, an
   account is refused by `login`, `su`, `sudo`, `passwd`, `account-admin`,
   `passkey` and `sshd` (with a password or a key), root's too. The password
@@ -364,7 +372,9 @@ always take the password; [`sudo`](#sudo) takes the password, and the PIN or
 a security key of the account in its place only when it is given `--passkey`.
 They are offered only for the people's
 accounts (user ID 1000 and up), never for root or a system account, and only
-while the account's password is neither locked nor expired.
+while the account is neither locked nor expired (an account without a
+password, `*passkey`, is not locked:
+[Locked accounts](#what-each-operation-changes)).
 
 ### The parts
 
@@ -551,8 +561,9 @@ often follows a lost or misused account.
 A PIN is four to six decimal digits, hashed like a password (SHA-512 crypt).
 Setting or changing it from the desktop is confirmed by `sessiond`
 ([Changing the PIN from the desktop](#changing-the-pin-from-the-desktop));
-`enroll-pin` and `remove-pin` require the account's current password. An
-account whose password is locked cannot have a PIN.
+`enroll-pin` and `remove-pin` require the account's current password. A
+locked account cannot have a PIN (`*passkey` is not locked:
+[Locked accounts](#what-each-operation-changes)).
 
 The people of an installed system choose their PIN during the installation.
 Settings' Add User gives the new account the PIN the administrator typed. An
@@ -664,7 +675,7 @@ Settings              compositor                    sessiond             passkey
 | Part | Where |
 | --- | --- |
 | The application's calls | `kl_system_account_change` and `kl_system_account_pin_state` in [`<keiland/keiland_system.h>`](../../include/libc/keiland/keiland_system.h) (`KL_SYSTEM_HAS_SIGN_IN`) |
-| Settings' PIN card | [`page-users-pin.c`](../../userland/desktop/settings/page-users-pin.c), on the Sign-in page; a desktop without the change offers none |
+| Settings' PIN card | [`page-users-pin.c`](../../userland/desktop/settings/page-users-pin.c), on the Sign-in page: with a chip that can hold a Secure PIN, or with one already set, a row each for the Secure PIN and the PIN; a desktop without the change offers none |
 | The card | [`confirm-form.h`](../../userland/desktop/wayland/confirm-form.h) (what each step takes), [`confirm-ask.h`](../../userland/desktop/wayland/confirm-ask.h) (the input and the drawing) |
 | The change under way | [`sessiond/confirm.h`](../../userland/desktop/sessiond/confirm.h); the lines and the rules in [`confirm-rules.h`](../../userland/desktop/sessiond/confirm-rules.h) |
 

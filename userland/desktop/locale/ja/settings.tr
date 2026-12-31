@@ -2007,6 +2007,21 @@ msg	The PIN is not accepted: use four to six digits.	この PIN は使えませ�
 msg	This desktop cannot set a PIN.	このデスクトップでは PIN を設定できません。
 msg	Another check is under way. Try again in a moment.	別の確認が進行中です。しばらくしてからやり直してください。
 msg	The PIN could not be changed.	PIN を変更できませんでした。
+# The Secure PIN's rows and refusals (page-users-pin.c).
+msg	The digits that sign in and unlock on this computer's screen. One of the two is used.	ログイン画面とロック画面で使う数字です。どちらか一方を使います。
+msg	Kept by this computer's security chip.	このコンピュータのセキュリティチップが守ります。
+msg	Kept in a file on this computer.	このコンピュータのファイルに保存します。
+msg	In use.	使えます
+msg	Not used, since you have a Secure PIN.	Secure PIN を使っているので、使いません。
+msg	The security chip is not the one used before. Setting it up again replaces the old Secure PIN.	セキュリティチップが前と違います。もう一度設定すると、前の Secure PIN は使えなくなります。
+msg	Set Up	設定
+msg	Use This	こちらを使う
+msg	Change Secure PIN	Secure PIN を変更
+msg	Secure PIN	Secure PIN
+msg	The security chip did not answer. Nothing was changed.	セキュリティチップが応答しませんでした。何も変更していません。
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	ほかのシステムがセキュリティチップに鍵を掛けているため、Secure PIN を使えません。
+msg	This security chip cannot hold a Secure PIN.	このセキュリティチップでは Secure PIN を使えません。
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.	間違いが続いたため、セキュリティチップは今、新しい PIN を受け付けません。電源を入れたまましばらく待ってください。
 msg	Set PIN	PIN を設定
 msg	New PIN	新しい PIN
 msg	Four to six digits	4〜6 桁の数字

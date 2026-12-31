@@ -187,6 +187,11 @@ draw_submit(
 	if (begun != 0)
 		return;
 
+	/* A framebuffer of the page's that is complete. */
+	passed = webgl_framebuffer_usable(context, call->function);
+	if (!passed)
+		return;
+
 	/* A program that can draw. */
 	inputs = webgl_program_inputs(context);
 	if (inputs == NULL) {

@@ -264,6 +264,9 @@ object lists and flags that the platform's files define).
 - Package stamps depend on the completion of the sysroot (`SYSROOT_COMPLETE_STAMP`): a new C library, start file or
   compiler runtime runs the make of every package, which links its programs and shared libraries again.
 
+A boot loader's objects are tracked by the platform's own `bootloader.mk`, in the same way. On `x86_64` the UEFI loader
+follows `$(BUILD)/uefi/.toolchain`, the record of its tools and compile command (`UEFI_TOOLCHAIN`, `VERSION`, flags).
+
 ## 4. `mk/platform-*/`
 
 ### 4.1 The platform `Makefile` and the stage files
