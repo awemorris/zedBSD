@@ -1,7 +1,9 @@
 #!/bin/sh
-# Checks the validation of WGSL modules (libbrowser/wgsl/validate.c, flow.c)
+# Checks the validation of WGSL modules (libbrowser/wgsl/validate.c, flow.c,
+# uses.c, shader-stage.c)
 # linked with the reader and the check, under ASan and UBSan: the behaviour
 # analysis and where break, continue and return may stand, the entry points,
+# what each stage may use, what an entry point uses and its bindings,
 # large sources on a 1 MiB stack, the failure of each allocation and sources
 # whose tokens are moved about.
 # --fuzz SECONDS runs libFuzzer for that long instead.
@@ -26,11 +28,11 @@ includes="-I. -I$directory -Itests"
 cflags="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread"
 
 # The validation and the array it grows are compiled with the test's allocator, so that each allocation can be made to fail.
-wrapped="wgsl/validate.c wgsl/flow.c base/vector.c"
+wrapped="wgsl/validate.c wgsl/flow.c wgsl/uses.c wgsl/shader-stage.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/call.c wgsl/construct.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c wgsl/builtin.c wgsl/builtin-texture.c wgsl/evaluate.c wgsl/evaluate-math.c wgsl/evaluate-pack.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 
 # The cases of each group of rules.
-cases="tests/browser-wgsl-validate-flow-cases.c"
+cases="tests/browser-wgsl-validate-flow-cases.c tests/browser-wgsl-validate-uses-cases.c"
 
 # The libFuzzer run: everything compiled for coverage, from a few modules and a dictionary.
 if [ -n "$fuzz" ]; then

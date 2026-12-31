@@ -42,5 +42,9 @@ int wgsl_validate_control(struct wgsl_validator *validator, uint32_t severity_wo
 
 /* The steps, in the order they are run. */
 int wgsl_flow_validate(struct wgsl_validator *validator);
+int wgsl_uses_validate(struct wgsl_validator *validator);
+
+/* What the stages of the entry points may use, run by the uses step once the places are noted (shader-stage.c). */
+int wgsl_stage_validate(struct wgsl_validator *validator);
 
 #endif

@@ -34,7 +34,8 @@ struct validate_severity {
  * on what those before it let through.
  */
 static int (*const validate_steps[])(struct wgsl_validator *) = {
-	wgsl_flow_validate
+	wgsl_flow_validate,
+	wgsl_uses_validate
 };
 
 /* The words that name the severities a diagnostic control may give. */

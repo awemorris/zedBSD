@@ -97,7 +97,10 @@ static const char *const seeds[] = {
 	"fn h(a: bool) -> i32 { if a { return 1; } else { return 2; } }\n",
 	"diagnostic(off, derivative_uniformity);\n"
 	"var<private> c: bool;\n"
-	"fn f() { { for (;;) { if c { break; } } } switch 1 { case 1, default: { } } }\n"
+	"fn f() { { for (;;) { if c { break; } } } switch 1 { case 1, default: { } } }\n",
+	"var<workgroup> w: i32; var<private> p: i32; override k = 2;\n"
+	"fn g() { w += 1; p = w; } fn h() { g(); } @compute @workgroup_size(k) fn e() { h(); workgroupBarrier(); }\n"
+	"@fragment fn f() { discard; }\n"
 };
 
 int
@@ -114,6 +117,7 @@ main(
 
 	/* The rules, then what the steps share, then the mutations. */
 	validate_flow_cases();
+	validate_uses_cases();
 	check_control();
 	check_mutations(MUTATIONS * times);
 

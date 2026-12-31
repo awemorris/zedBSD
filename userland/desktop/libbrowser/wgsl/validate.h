@@ -182,4 +182,11 @@ struct wgsl_validated {
 int wgsl_module_validate(const struct wgsl_checked *checked, struct wgsl_validated **validated, struct wgsl_error *error);
 void wgsl_validated_free(struct wgsl_validated *validated);
 
+/*
+ * The variables and overrides an entry point's shader uses, the nodes of their
+ * declarations, uint32_t, added to the vector in the order of the source: 0 or
+ * ENOMEM (uses.c).
+ */
+int wgsl_entry_interface(const struct wgsl_validated *validated, const struct wgsl_entry *entry, struct wb_vector *declarations);
+
 #endif
