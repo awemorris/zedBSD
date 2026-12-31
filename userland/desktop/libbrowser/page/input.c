@@ -1211,9 +1211,11 @@ input_scope_holds_start(
 {
 	const struct dom_node *node;
 
-	/* Up from the element, by the slots and the hosts it is shown in. */
+	/* Only while the order is gathered for one. */
 	if (page->tab_start == NULL)
 		return 0;
+
+	/* Up from the element, by the slots and the hosts it is shown in. */
 	node = dom_event_parent(&page->tab_start->node, &page->tab_start->node, 1);
 	while (node != NULL) {
 		if (node == &owner->node)
