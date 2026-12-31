@@ -2,7 +2,7 @@
 # Checks the scroll timeline properties (animation-timeline, animation-range,
 # scroll-timeline, view-timeline and timeline-scope): what reads and what does
 # not, the computed and declared texts, the shorthands, and that the
-# properties are unknown unless BROWSER_SCROLL_TIMELINE=on.
+# properties are unknown only with BROWSER_SCROLL_TIMELINE=off.
 # Last line: browser-scroll-timeline-values-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-scroll-timeline-values-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -170,7 +170,7 @@ console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 HTML
 
 cat > "$work/off.html" <<'HTML'
-<!DOCTYPE html><meta charset="utf-8"><title>scroll timelines not asked for</title>
+<!DOCTYPE html><meta charset="utf-8"><title>scroll timelines switched off</title>
 <div id="target" style="animation: x 1s; scroll-timeline-name: --a"></div>
 <script>
 var failed = 0;
@@ -199,10 +199,10 @@ console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 HTML
 
 status=0
-BROWSER_SCROLL_TIMELINE=on timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=300 "$work/on.html" > "$work/on.out" 2>&1
+env -u BROWSER_SCROLL_TIMELINE timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=300 "$work/on.html" > "$work/on.out" 2>&1
 grep -E '^(FAIL|DONE) ' "$work/on.out"
 grep -q '^DONE PASS$' "$work/on.out" || status=1
-env -u BROWSER_SCROLL_TIMELINE timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=300 "$work/off.html" > "$work/off.out" 2>&1
+BROWSER_SCROLL_TIMELINE=off timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=300 "$work/off.html" > "$work/off.out" 2>&1
 grep -E '^(FAIL|DONE) ' "$work/off.out"
 grep -q '^DONE PASS$' "$work/off.out" || status=1
 if [ "$status" = 0 ]; then

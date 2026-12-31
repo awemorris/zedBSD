@@ -211,7 +211,7 @@ console.log(count === 2 && margin === '50px' ? 'RESULT PASS' : 'FAIL off: ' + co
 HTML
 
 BROWSER_SCROLL_TIMELINE=on timeout 60 "$browser" --run --settle-ms=4000 "file://$work/offsets.html" > "$work/offsets.out" 2>&1
-env -u BROWSER_SCROLL_TIMELINE timeout 60 "$browser" --run --settle-ms=1000 "file://$work/off.html" > "$work/off.out" 2>&1
+BROWSER_SCROLL_TIMELINE=off timeout 60 "$browser" --run --settle-ms=1000 "file://$work/off.html" > "$work/off.out" 2>&1
 if grep -q 'RESULT PASS' "$work/offsets.out" && grep -q 'RESULT PASS' "$work/off.out"; then
 	echo "$name: PASS"
 	exit 0

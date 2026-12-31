@@ -174,6 +174,12 @@ main(
 	left_given = 0;
 	arg = 1;
 
+	/*
+	 * A reader of the messages that went away does not end a transaction
+	 * half done: networkd may stop while its dhcpc configures an interface.
+	 */
+	(void)signal(SIGPIPE, SIG_IGN);
+
 	/* Takes each option in turn. */
 	while (arg < argc && argv[arg][0] == '-') {
 		if (strcmp(argv[arg], "-v") == 0) {

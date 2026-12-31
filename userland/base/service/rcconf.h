@@ -31,7 +31,7 @@
 #define RCCONF_HOSTNAME_CAPACITY 256
 #define RCCONF_SERVICE_MAX 32
 #define RCCONF_SERVICE_NAME_CAPACITY 64
-#define RCCONF_SETTING_MAX 4
+#define RCCONF_SETTING_MAX 8
 #define RCCONF_SETTING_NAME_CAPACITY 64
 #define RCCONF_SETTING_VALUE_CAPACITY 512
 
@@ -78,6 +78,9 @@ int rcconf_service_enabled(const struct rcconf_model *, const char *, int *);
 int rcconf_service_optional(const struct rcconf_model *, const char *, int *);
 int rcconf_setting_get(const struct rcconf_model *, const char *, const char *,
 		       char *, size_t);
+int rcconf_switch_parse(const char *, int *);
+int rcconf_setting_on(const struct rcconf_model *, const char *, const char *,
+		      int);
 int rcconf_model_set_enabled(struct rcconf_model *, const char *, int);
 int rcconf_model_set_setting(struct rcconf_model *, const char *, const char *,
 			     const char *);
