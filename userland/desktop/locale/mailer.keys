@@ -249,6 +249,8 @@ msg	the network cannot reach the server
 msg	the server closed the connection
 msg	TLS cannot be set up
 msg	the TLS connection could not be made ({1})
+msg	the server turned the connection away ({1})
+msg	the server ended the session ({1})
 msg	the server refused the user name or the password
 msg	it failed ({1})
 # A file's kind and size (store.c).
