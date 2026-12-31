@@ -149,6 +149,7 @@ enum values_shorthand {
 	SHORT_MASK,
 	SHORT_WEBKIT_MASK,
 	SHORT_MASK_POSITION,
+	SHORT_WEBKIT_MASK_POSITION,
 	SHORT_MASK_SIZE,
 	SHORT_WEBKIT_MASK_CLIP,
 	SHORT_WEBKIT_MASK_ORIGIN,
@@ -644,7 +645,7 @@ static const struct values_name values_names[] = {
 	{ "mask-repeat", CSS_PROP_MASK_REPEAT },
 	{ "-webkit-mask-repeat", CSS_PROP_MASK_REPEAT },
 	{ "mask-position", SHORT_MASK_POSITION },
-	{ "-webkit-mask-position", SHORT_MASK_POSITION },
+	{ "-webkit-mask-position", SHORT_WEBKIT_MASK_POSITION },
 	{ "mask-size", SHORT_MASK_SIZE },
 	{ "-webkit-mask-size", SHORT_MASK_SIZE },
 	{ "mask", SHORT_MASK },
@@ -2376,6 +2377,9 @@ static int values_declared_text(struct css_parse *parse, const struct css_token 
 static int values_token_utf8(const struct css_token *token, struct wb_buffer *out);
 static int values_subgrid(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
 #define VALUES_POSITION_PARTS 4
+
+/* What values_background_pair_entry reads for mask-position: a position as background-position's, but never of three parts. */
+#define VALUES_PAIR_MASK_POSITION 3
 /* A walk over a value's tokens for the lengths and percentages an element measures. */
 struct values_math_walk {
 	/* The next token, and the end of the math function being walked (0 outside one). */
@@ -3042,8 +3046,11 @@ css_parse_property(
 	case SHORT_WEBKIT_MASK:
 		return values_mask(parse, tokens, count, 1, out, out_count);
 	case SHORT_MASK_POSITION:
+		return values_mask_pair(parse, tokens, count, VALUES_PAIR_MASK_POSITION, out, out_count);
+	case SHORT_WEBKIT_MASK_POSITION:
+		return values_mask_pair(parse, tokens, count, 0, out, out_count);
 	case SHORT_MASK_SIZE:
-		return values_mask_pair(parse, tokens, count, property == SHORT_MASK_SIZE, out, out_count);
+		return values_mask_pair(parse, tokens, count, 1, out, out_count);
 	case SHORT_WEBKIT_MASK_CLIP:
 		return values_mask_word_list(parse, CSS_PROP_MASK_CLIP, values_mask_webkit_clips, tokens, count, out, out_count);
 	case SHORT_WEBKIT_MASK_ORIGIN:
@@ -12902,11 +12909,12 @@ values_single(
 			return 0;
 		}
 
-		/* Or a length. */
-		/* Parse the selected component with its established native grammar. */
+		/* Or a length, which is no percentage. */
 		error = values_length(&tokens[0], 0, value);
 		if (error != 0)
 			return error;
+		if (value->unit == CSS_DUNIT_PERCENT)
+			return EINVAL;
 
 		/* Succeeded: the selected native scalar component was parsed. */
 		return 0;
@@ -14988,6 +14996,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_HEIGHT, value);
 		return;
 	case SHORT_MASK_POSITION:
+	case SHORT_WEBKIT_MASK_POSITION:
 		values_add(out, made, CSS_PROP_MASK_POSITION_X, value);
 		values_add(out, made, CSS_PROP_MASK_POSITION_Y, value);
 		return;
@@ -17837,9 +17846,10 @@ values_size_parts(
 }
 
 /*
- * Reads one entry of background-position (size is false: one to four
- * parts) or of background-size (size is true: at most two tokens), the
- * values of the two axes (the width and the height).
+ * Reads one entry of background-position (size is 0: one to four parts),
+ * of mask-position (VALUES_PAIR_MASK_POSITION: the same but three) or of
+ * background-size (1, or 2 for the old -webkit- one: at most two tokens),
+ * the values of the two axes (the width and the height).
  */
 static int
 values_background_pair_entry(
@@ -17855,13 +17865,13 @@ values_background_pair_entry(
 	int error;
 
 	/* A position has its own parts. */
-	if (!size) {
+	if (size == 0 || size == VALUES_PAIR_MASK_POSITION) {
 		error = values_position_split(tokens, count, places, &found);
 		if (error != 0)
 			return error;
 		if (found == 0)
 			return EINVAL;
-		return values_position_parts(parse, places, found, 1, first, second);
+		return values_position_parts(parse, places, found, size == 0, first, second);
 	}
 
 	/* The size's parts: one or two, each a token or a calculation. */
@@ -17976,8 +17986,9 @@ values_background_size(
 }
 
 /*
- * Parses mask-position (size is false) or mask-size (size is true) into its
- * two longhands, a list for each when the layers are several.
+ * Parses mask-position (size is VALUES_PAIR_MASK_POSITION, or 0 for the
+ * -webkit- one, which may have three parts) or mask-size (size is 1) into
+ * its two longhands, a list for each when the layers are several.
  */
 static int
 values_mask_pair(
@@ -17989,11 +18000,11 @@ values_mask_pair(
 	size_t *made)
 {
 	/* The width and height of the sizes. */
-	if (size)
+	if (size == 1)
 		return values_background_pairs(parse, tokens, count, 1, CSS_PROP_MASK_SIZE_WIDTH, CSS_PROP_MASK_SIZE_HEIGHT, out, made);
 
 	/* Succeeded: the two axes of the positions. */
-	return values_background_pairs(parse, tokens, count, 0, CSS_PROP_MASK_POSITION_X, CSS_PROP_MASK_POSITION_Y, out, made);
+	return values_background_pairs(parse, tokens, count, size, CSS_PROP_MASK_POSITION_X, CSS_PROP_MASK_POSITION_Y, out, made);
 }
 
 /*
@@ -30138,6 +30149,7 @@ values_quirks_kind(
 	case SHORT_BORDER_SPACING:
 	case SHORT_BACKGROUND_POSITION:
 	case SHORT_MASK_POSITION:
+	case SHORT_WEBKIT_MASK_POSITION:
 		return 1;
 	case CSS_PROP_CLIP:
 		return 2;

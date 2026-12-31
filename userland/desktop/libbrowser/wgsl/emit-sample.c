@@ -699,7 +699,7 @@ sample_own(
 	if (argument == 0U)
 		return;
 	if (emitter->checked->node_constants[argument] == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	call->offset = wgsl_emit_value(emitter, argument);
 }
 
@@ -716,7 +716,7 @@ sample_component(
 	/* The component is from 0 to 3. */
 	number = emitter->checked->node_constants[node];
 	if (number == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	slot = wgsl_value_slot(&emitter->checked->values, number, 0U);
 	id = wgsl_emit_int(emitter, (int32_t)slot.integer);
 

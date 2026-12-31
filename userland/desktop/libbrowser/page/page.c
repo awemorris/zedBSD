@@ -740,6 +740,7 @@ page_create_in(
 	page_images_init(created);
 	page_media_init(created);
 	page_sheets_init(created);
+	page_render_block_init(created);
 	page_fonts_init(created);
 	page_scripts_init(created);
 	page_modules_init(created);
@@ -1088,6 +1089,7 @@ page_destroy(
 	css_motions_destroy(page->motions);
 	page_box_index_release(page);
 	page_sheets_release(page);
+	page_render_block_release(page);
 	page_fonts_release(page);
 	page_frames_release(page);
 
@@ -2231,6 +2233,7 @@ page_parse_start(
 	html_parser_set_image_hook(parser, page_image_parsed, page);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
 	html_parser_set_style_hook(parser, page_style_parsed, page);
+	html_parser_set_close_hook(parser, page_render_block_closed, page);
 	page->parser = parser;
 
 	/* The markup the browser made around a picture or a media keeps its own style. */
@@ -2452,6 +2455,9 @@ page_parse_end(
 	page->parser = NULL;
 	html_parser_destroy(parser);
 
+	/* Nothing more of the document comes, so no rel=expect link waits on. */
+	page_render_block_parsed(page);
+
 	/* The time the parse ended, for the view's marks. */
 	page->parse_end_us = wb_stats_now_us();
 
@@ -2634,6 +2640,7 @@ page_load_abort(
 	if (page->parser != NULL) {
 		html_parser_destroy(page->parser);
 		page->parser = NULL;
+		page_render_block_parsed(page);
 	}
 	wb_buffer_release(&page->parse_source);
 }
@@ -13773,7 +13780,7 @@ page_paint_patch_texts(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
+		if ((child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) || child->bidi_control) {
 			/* Its style has the element's color (box_anonymous_style), and so the marker and the ellipses of its lines. */
 			if (child->style->paint_color != from->paint_color || child->style->color != from->color) {
 				child->own_style->color = from->color;

@@ -21,7 +21,7 @@
 #include <string.h>
 
 /* The most reasons a module may be refused with. */
-#define FRONT_ALLOWED		4U
+#define FRONT_ALLOWED		8U
 
 /* The room for the code PowerVR's compiler writes. */
 #define FRONT_CODE_BYTES	(1U << 20)

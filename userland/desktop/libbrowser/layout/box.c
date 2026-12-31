@@ -19,6 +19,7 @@
 #include "layout/fork.h"
 #include "css/intern.h"
 #include "base/stats.h"
+#include "base/unicode.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -52,6 +53,9 @@ _Static_assert(CSS_BACKGROUND_LAYERS <= 8, "a mask layer has a bit of a box's ma
 
 /* The most boxes of one 3D rendering context's chain whose transforms are put together; those farther up count as flat. */
 #define BOX_CHAIN_MAX		32
+
+/* How deep the pairs of bidirectional formatting characters of one text nest (the isolates inline.c keeps apart). */
+#define BOX_BIDI_DEPTH		60
 
 /*
  * Where the walk over a block's inline content has got to: the forced
@@ -213,6 +217,10 @@ static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom
 static int box_find_mask(struct layout_tree *tree, struct layout_box *box);
 static const struct img_bitmap *box_find_mask_picture(struct layout_tree *tree, struct layout_box *box, int index, const struct vm_string *url);
 static void box_append(struct layout_box *parent, struct layout_box *child);
+static int box_holds_bidi_controls(const uint16_t *text, size_t length);
+static int box_split_bidi(struct layout_tree *tree, struct layout_box *box, int depth);
+static int box_split_bidi_text(struct layout_tree *tree, struct layout_box *parent, struct layout_box *text);
+static int box_bidi_first_strong(const uint16_t *text, size_t length);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
 static int box_details_style(struct css_engine *css, struct dom_element *element, const struct css_style *given, struct css_style **out);
@@ -554,6 +562,13 @@ box_build_tree(
 	/* The text text-transform changes is measured and drawn transformed. */
 	if (tree->transform_seen) {
 		error = layout_text_transform(tree, root);
+		if (error != 0)
+			return error;
+	}
+
+	/* The text between bidirectional formatting characters goes into inline boxes of its own. */
+	if (tree->bidi_controls_seen) {
+		error = box_split_bidi(tree, root, 0);
 		if (error != 0)
 			return error;
 	}
@@ -1152,9 +1167,14 @@ box_unskip_within(
 	frame->last_child = root;
 	tree->root = root;
 
-	/* The text text-transform changes, then the fonts, as box_build_tree does. */
+	/* The text text-transform changes, then its bidirectional controls, then the fonts, as box_build_tree does. */
 	if (tree->transform_seen) {
 		error = layout_text_transform(tree, root);
+		if (error != 0)
+			return error;
+	}
+	if (tree->bidi_controls_seen) {
+		error = box_split_bidi(tree, root, 0);
 		if (error != 0)
 			return error;
 	}
@@ -5250,6 +5270,238 @@ box_letter_punctuation(
 	return 0;
 }
 
+/* Tells whether a text has a bidirectional formatting character (U+202A to U+202E, U+2066 to U+2069). */
+static int
+box_holds_bidi_controls(
+	const uint16_t *text,
+	size_t length)
+{
+	size_t index;
+
+	for (index = 0; index < length; index++) {
+		if ((uint16_t)(text[index] - 0x202aU) <= 4U || (uint16_t)(text[index] - 0x2066U) <= 3U)
+			return 1;
+	}
+	return 0;
+}
+
+/* Splits at their bidirectional formatting characters the texts made in this build below a box. */
+static int
+box_split_bidi(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int depth)
+{
+	struct layout_box *child;
+	struct layout_box *next;
+	int error;
+
+	if (depth >= LAYOUT_DEPTH_MAX)
+		return 0;
+	for (child = box->first_child; child != NULL; child = next) {
+		/* The boxes a split adds come before the next one, and are not looked at again. */
+		next = child->next;
+
+		/* A box of the previous tree was split as it was made. */
+		if (child->born != tree->serial)
+			continue;
+		if (child->kind == LAYOUT_TEXT)
+			error = box_split_bidi_text(tree, box, child);
+		else
+			error = box_split_bidi(tree, child, depth + 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the texts below are split. */
+	return 0;
+}
+
+/*
+ * Puts the text between each pair of bidirectional formatting characters of a text box (in parent) into an anonymous
+ * inline box whose direction and unicode-bidi do what the pair does (UAX #9 rules X1 to X8): LRE, RLE, LRO, RLO with
+ * PDF, and LRI, RLI, FSI with PDI.  A pair not closed runs to the end of the text, and a closing one with no opening
+ * does nothing.  The characters stay in the text, outside the boxes, and draw nothing.
+ */
+static int
+box_split_bidi_text(
+	struct layout_tree *tree,
+	struct layout_box *parent,
+	struct layout_box *text)
+{
+	struct layout_box *open[BOX_BIDI_DEPTH];
+	unsigned char isolate[BOX_BIDI_DEPTH];
+	struct layout_box *current;
+	struct layout_box *last;
+	struct layout_box *part;
+	struct layout_box *made;
+	struct css_style style;
+	const uint16_t *units;
+	const size_t *map;
+	size_t length;
+	size_t source;
+	size_t start;
+	size_t end;
+	size_t index;
+	size_t overflow;
+	uint32_t unit;
+	int depth;
+	int opening;
+	int isolating;
+	int closing;
+	int keep;
+	int found;
+	int i;
+
+	units = text->text;
+	length = text->text_length;
+	if (units == NULL || text->first_letter || text->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    !box_holds_bidi_controls(units, length))
+		return 0;
+	map = text->text_map;
+	source = text->text_source;
+
+	/* The text box keeps the text up to the first split; the rest goes in text boxes after it, in the boxes of the pairs. */
+	current = parent;
+	last = text;
+	depth = 0;
+	overflow = 0;
+	start = 0;
+	made = NULL;
+	for (index = 0; index <= length; index++) {
+		/* What the unit does: opens a pair, closes some, or neither. */
+		unit = index < length ? units[index] : 0U;
+		opening = (unit >= 0x202aU && unit <= 0x202bU) || (unit >= 0x202dU && unit <= 0x202eU) || (unit >= 0x2066U && unit <= 0x2068U);
+		isolating = unit >= 0x2066U && unit <= 0x2068U;
+		closing = 0;
+		keep = depth;
+		if (opening && (depth == BOX_BIDI_DEPTH || index + 1U >= length)) {
+			overflow++;
+			opening = 0;
+		} else if (unit == 0x202cU || unit == 0x2069U) {
+			if (overflow != 0) {
+				overflow--;
+			} else if (unit == 0x202cU) {
+				if (depth > 0 && !isolate[depth - 1]) {
+					keep = depth - 1;
+					closing = 1;
+				}
+			} else {
+				for (i = depth - 1; i >= 0 && !isolate[i]; i--)
+					continue;
+				if (i >= 0) {
+					keep = i;
+					closing = 1;
+				}
+			}
+		}
+		if (!opening && !closing && index < length)
+			continue;
+
+		/* The text so far goes where it is: with an opening character, before the pair's box; without a closing one, inside. */
+		end = opening ? index + 1U : index;
+		if (end > start) {
+			if (made == NULL && start == 0 && current == parent) {
+				text->text_length = end;
+				made = text;
+			} else {
+				part = box_new(tree, LAYOUT_TEXT, text->node, text->style, LAYOUT_WRITABLE_NO);
+				if (part == NULL)
+					return ENOMEM;
+				part->pseudo = text->pseudo;
+				part->text = units + start;
+				part->text_length = end - start;
+				part->text_source = map != NULL ? map[start] : source + start;
+				if (map != NULL)
+					part->text_map = map + start;
+				if (current == parent) {
+					part->parent = parent;
+					part->next = last->next;
+					last->next = part;
+					if (parent->last_child == last)
+						parent->last_child = part;
+					last = part;
+				} else {
+					box_append(current, part);
+				}
+				made = part;
+			}
+		}
+		start = end;
+		if (closing) {
+			depth = keep;
+			current = depth > 0 ? open[depth - 1] : parent;
+		}
+		if (!opening)
+			continue;
+
+		/* The pair's box: the direction its character names, or for FSI that of the first strong character it holds. */
+		box_anonymous_style(text->style, &style);
+		style.display = CSS_DISPLAY_INLINE;
+		style.zoom_eff = text->style->zoom_eff;
+		found = unit == 0x202bU || unit == 0x202eU || unit == 0x2067U;
+		if (unit == 0x2068U)
+			found = box_bidi_first_strong(units + index + 1U, length - index - 1U) == WB_BIDI_RIGHT;
+		style.direction = found ? CSS_DIRECTION_RTL : CSS_DIRECTION_LTR;
+		style.unicode_bidi = CSS_UNICODE_BIDI_EMBED;
+		if (isolating)
+			style.unicode_bidi = CSS_UNICODE_BIDI_ISOLATE;
+		else if (unit == 0x202dU || unit == 0x202eU)
+			style.unicode_bidi = CSS_UNICODE_BIDI_BIDI_OVERRIDE;
+		part = box_new(tree, LAYOUT_INLINE, NULL, &style, box_writable(&style, NULL, current, 0, 0, CSS_FLOAT_NONE, 0));
+		if (part == NULL)
+			return ENOMEM;
+		part->bidi_control = 1;
+		if (current == parent) {
+			part->parent = parent;
+			part->next = last->next;
+			last->next = part;
+			if (parent->last_child == last)
+				parent->last_child = part;
+			last = part;
+		} else {
+			box_append(current, part);
+		}
+		open[depth] = part;
+		isolate[depth] = (unsigned char)isolating;
+		depth++;
+		current = part;
+	}
+
+	/* Succeeded: each pair's text is in its box. */
+	return 0;
+}
+
+/* The first strong direction of the text after an FSI up to its PDI, past what inner isolates hold (WB_BIDI_LEFT when none). */
+static int
+box_bidi_first_strong(
+	const uint16_t *text,
+	size_t length)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	size_t inner;
+	int class;
+
+	inner = 0;
+	for (offset = 0; offset < length; offset += used) {
+		used = wb_utf16_decode(text + offset, length - offset, &code_point);
+		if (code_point >= 0x2066U && code_point <= 0x2068U) {
+			inner++;
+		} else if (code_point == 0x2069U) {
+			if (inner == 0)
+				break;
+			inner--;
+		} else if (inner == 0) {
+			class = wb_bidi_class(code_point);
+			if (class == WB_BIDI_LEFT || class == WB_BIDI_RIGHT)
+				return class;
+		}
+	}
+	return WB_BIDI_LEFT;
+}
+
 /*
  * Moves the first units of a text box (child, in parent; end of them) into a box of the element's ::first-letter before
  * it.  The box inherits from the one the text is in, as the letter would without it.  The boxes between the element's
@@ -7620,6 +7872,8 @@ box_build_child(
 	text_box->text = units;
 	text_box->text_length = text->data.length;
 	box_append(box, text_box);
+	if (!tree->bidi_controls_seen)
+		tree->bidi_controls_seen = box_holds_bidi_controls(units, text->data.length);
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_TEXT, started);
 	return 0;

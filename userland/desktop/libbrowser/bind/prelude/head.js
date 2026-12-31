@@ -75,6 +75,7 @@
   var WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get), WEAK_MAP_SET = UNCURRY(WeakMap.prototype.set);
   var MAP_GET = UNCURRY(Map.prototype.get), MAP_SET = UNCURRY(Map.prototype.set);
   var WEAK_MAP_DELETE = UNCURRY(WeakMap.prototype.delete);
+  var SAFE_WEAK_REF = WeakRef, WEAK_REF_DEREF = UNCURRY(WeakRef.prototype.deref);
   // The map the preludes of all the windows of the top-level window's tree keep the state of their objects in, by object, so that a
   // method or a getter of one window's interface works on the objects of another window, as one browser's do (its own when none is found).
   var REGISTRY = new SAFE_WEAK_MAP();
