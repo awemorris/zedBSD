@@ -115,6 +115,25 @@ webgpu_run_retire_reclaim(
 	}
 }
 
+/* Tells whether anything that waits gives memory back when its batch is over. */
+int
+webgpu_run_retire_holds_memory(
+	const struct webgpu_run *run)
+{
+	const struct run_retired *items;
+	size_t index;
+
+	/* Each item that waits, until one with a piece of memory. */
+	items = run->retired.items;
+	for (index = 0U; index < run->retired.count; index++) {
+		if (items[index].memory.block != NULL)
+			return 1;
+	}
+
+	/* None holds memory. */
+	return 0;
+}
+
 /* Destroys everything that waits; the batches are over, or their wait ran out of time. */
 void
 webgpu_run_retire_close(

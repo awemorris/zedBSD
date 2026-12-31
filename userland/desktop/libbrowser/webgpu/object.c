@@ -69,6 +69,9 @@ static const struct webgpu_object_kind webgpu_object_kinds[WEBGPU_KIND_COUNT] = 
 };
 
 static struct webgpu_session *webgpu_object_session(struct webgpu_object *object);
+static int webgpu_object_resource(const struct webgpu_object *object);
+static void webgpu_object_list(struct webgpu_object *object);
+static void webgpu_object_unlist(struct webgpu_object *object);
 
 /*
  * Makes a zeroed object of a kind with one hold, the page's; NULL without
@@ -126,6 +129,9 @@ webgpu_object_begin(
 
 	/* The label the page gave. */
 	webgpu_object_label(object, label);
+
+	/* destroy() of the device finds what has memory on the GPU by this list. */
+	webgpu_object_list(object);
 }
 
 /*
@@ -159,6 +165,9 @@ webgpu_object_release(
 	object->holds--;
 	if (object->holds != 0)
 		return;
+
+	/* An object that goes is no longer one of its device's. */
+	webgpu_object_unlist(object);
 
 	/* The holds the object has on others, as its kind has them. */
 	kind = &webgpu_object_kinds[object->kind];
@@ -283,6 +292,67 @@ webgpu_text_copy(
 
 	/* Succeeded: the caller owns the copy. */
 	return copy;
+}
+
+/* Tells whether an object of a kind has memory of its own on the GPU, which destroy() gives back. */
+static int
+webgpu_object_resource(
+	const struct webgpu_object *object)
+{
+	/* The kinds that destroy() ends. */
+	if (object->kind == WEBGPU_KIND_BUFFER)
+		return 1;
+	if (object->kind == WEBGPU_KIND_TEXTURE)
+		return 1;
+	if (object->kind == WEBGPU_KIND_QUERY_SET)
+		return 1;
+
+	/* The rest hold none of their own. */
+	return 0;
+}
+
+/* Puts a buffer, texture or query set that a device has set up first on the device's list. */
+static void
+webgpu_object_list(
+	struct webgpu_object *object)
+{
+	struct webgpu_device *device;
+	int resource;
+
+	/* Only what destroy() ends is listed. */
+	resource = webgpu_object_resource(object);
+	if (!resource)
+		return;
+
+	/* First on the list. */
+	device = object->device;
+	object->resource_next = device->resources;
+	object->resource_previous = NULL;
+	if (device->resources != NULL)
+		device->resources->resource_previous = object;
+	device->resources = object;
+}
+
+/* Takes an object off its device's list; one that was never listed does nothing. */
+static void
+webgpu_object_unlist(
+	struct webgpu_object *object)
+{
+	int resource;
+
+	/* A handle never set up has no device and is on no list. */
+	resource = webgpu_object_resource(object);
+	if (!resource || object->device == NULL)
+		return;
+
+	/* Its neighbors, or the device, close over it. */
+	if (object->resource_previous != NULL) {
+		object->resource_previous->resource_next = object->resource_next;
+	} else {
+		object->device->resources = object->resource_next;
+	}
+	if (object->resource_next != NULL)
+		object->resource_next->resource_previous = object->resource_previous;
 }
 
 /* Finds the session of an object: a device has its own, the rest their device's; NULL for a handle never set up. */

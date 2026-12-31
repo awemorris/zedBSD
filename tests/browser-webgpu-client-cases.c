@@ -885,7 +885,7 @@ static void
 check_creation(
 	void)
 {
-	static struct webgpu_client_buffer odd, poor, refused;
+	static struct webgpu_client_buffer odd, huge, most, poor, refused;
 	struct webgpu_buffer_descriptor descriptor;
 	struct webgpu_buffer *handle;
 	struct webgpu_device *device;
@@ -898,6 +898,15 @@ check_creation(
 	test_check("a size that is not a multiple of 4 is a RangeError", error == ERANGE);
 	webgpu_client_flush(&fixture.client);
 	test_check("and nothing is told of it", take_none());
+
+	/* No mapping is allocated for more than maxBufferSize, 256 MiB. */
+	error = create(&huge, device, 268435456U + 4U, WEBGPU_BUFFER_COPY_SRC, 1);
+	test_check("a mapping past maxBufferSize is a RangeError", error == ERANGE && huge.data == NULL);
+	webgpu_client_flush(&fixture.client);
+	test_check("and nothing is told of that one either", take_none());
+	error = create(&most, device, 268435456U, WEBGPU_BUFFER_COPY_SRC, 1);
+	test_check("a mapping of maxBufferSize is had", error == 0 && most.data != NULL);
+	webgpu_client_buffer_release(&fixture.client, &most);
 
 	/* The allocation of the mapping is the client's first after the handle's. */
 	handle = make_handle();

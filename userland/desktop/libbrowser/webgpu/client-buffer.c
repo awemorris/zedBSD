@@ -12,6 +12,7 @@
  */
 
 #include "webgpu/client.h"
+#include "webgpu/limits.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -28,8 +29,8 @@ static void *webgpu_client_address(const struct webgpu_client_buffer *buffer, ui
 /*
  * createBuffer for a handle the page made, of the device of token.
  *
- * 0, or ERANGE for a mappedAtCreation buffer whose size is not a multiple of 4
- * or whose mapping cannot be allocated: the buffer is then not set up and the
+ * 0, or ERANGE for a mappedAtCreation buffer whose size is not a multiple of 4,
+ * is past maxBufferSize or whose mapping cannot be allocated: the buffer is then not set up and the
  * caller only releases the handle.  A mapping of a buffer the device refuses
  * can still be written and read until it is unmapped.
  */
@@ -44,6 +45,7 @@ webgpu_client_buffer_create(
 {
 	struct webgpu_command_buffer command;
 	struct webgpu_tail tail;
+	struct webgpu_limits limits;
 	char copy[WEBGPU_CLIENT_LABEL_ROOM];
 	size_t length;
 	size_t room;
@@ -60,6 +62,11 @@ webgpu_client_buffer_create(
 	if (descriptor->mapped != 0) {
 		/* A mapping is in words. */
 		if (descriptor->size % 4U != 0)
+			return ERANGE;
+
+		/* No device offers a buffer past the default maxBufferSize, so no mapping is made for one. */
+		webgpu_limits_default(0, &limits);
+		if (descriptor->size > limits.max_buffer_size)
 			return ERANGE;
 
 		/* A size larger than memory can address. */

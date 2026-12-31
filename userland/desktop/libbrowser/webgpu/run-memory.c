@@ -11,6 +11,10 @@
  * of piece of one memory type, so buffers and optimally tiled images never
  * share one.  Every VkDeviceMemory is charged to the process's GPU memory
  * (gpu/session.h) by its size, and at most one empty block of a kind is kept.
+ *
+ * What was destroyed stays charged until the batches that may use it are over.
+ * A take that finds no room while such memory waits sends the batch being
+ * recorded, waits for the GPU and tries once more.
  */
 
 #include "webgpu/run-internal.h"
@@ -48,6 +52,8 @@ struct webgpu_memory_block {
 	struct wb_vector free;		/* struct run_range */
 };
 
+static int run_piece_take(struct webgpu_run *run, const VkMemoryRequirements *requirements, enum webgpu_memory_kind kind, struct webgpu_memory *memory);
+static int run_waiting_return(struct webgpu_run *run);
 static int run_type(const struct webgpu_run *run, uint32_t types, enum webgpu_memory_kind kind, uint32_t *type);
 static int run_block_make(struct webgpu_run *run, enum webgpu_memory_kind kind, uint32_t type, VkDeviceSize bytes, int dedicated, struct webgpu_memory_block **made);
 static void run_block_free(struct webgpu_run *run, struct webgpu_memory_block *block);
@@ -60,11 +66,94 @@ static VkDeviceSize run_round(VkDeviceSize value, VkDeviceSize alignment);
 
 /*
  * Takes a piece of memory for what requirements describe, of a kind.  ENOMEM
- * when the GPU, its count of allocations or the process's limit has no room;
- * ENOTSUP when no memory type serves.  memory is zeroed on a failure.
+ * when the GPU, its count of allocations or the process's limit has no room
+ * even with what was destroyed returned; ENOTSUP when no memory type serves;
+ * EIO when the run is lost.  memory is zeroed on a failure.  A send may happen,
+ * so the command buffer is asked for again after this.
  */
 int
 webgpu_memory_take(
+	struct webgpu_run *run,
+	const VkMemoryRequirements *requirements,
+	enum webgpu_memory_kind kind,
+	struct webgpu_memory *memory)
+{
+	int error;
+
+	/* Takes it from what is free now. */
+	error = run_piece_take(run, requirements, kind, memory);
+	if (error != ENOMEM)
+		return error;
+
+	/* Without room, what was destroyed but waits for the GPU is waited for. */
+	error = run_waiting_return(run);
+	if (error != 0)
+		return error;
+
+	/* Tries once more with what came back. */
+	error = run_piece_take(run, requirements, kind, memory);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the piece is taken. */
+	return 0;
+}
+
+/*
+ * Gives a piece back and zeroes it; a zeroed one does nothing.  A block that
+ * becomes empty is freed when another empty one of its kind is kept already.
+ */
+void
+webgpu_memory_give(
+	struct webgpu_run *run,
+	struct webgpu_memory *memory)
+{
+	struct webgpu_memory_block *block;
+	struct webgpu_memory_block *other;
+
+	/* Nothing was taken. */
+	block = memory->block;
+	if (block == NULL)
+		return;
+
+	/* The piece returns: its own allocation goes, a shared block's range is free again. */
+	run->memory_used -= memory->size;
+	if (block->dedicated) {
+		run_block_free(run, block);
+		memset(memory, 0, sizeof(*memory));
+		return;
+	}
+
+	run_block_give(block, memory->offset, memory->size);
+	memset(memory, 0, sizeof(*memory));
+	if (block->taken != 0U)
+		return;
+
+	/* One empty block of a kind and type is kept for the next pieces. */
+	for (other = run->blocks; other != NULL; other = other->next) {
+		if (other != block && other->kind == block->kind && other->type == block->type && !other->dedicated && other->taken == 0U) {
+			run_block_free(run, block);
+			return;
+		}
+	}
+}
+
+/*
+ * Frees every allocation of the run, whether its pieces were given back or not.
+ */
+void
+webgpu_memory_close(
+	struct webgpu_run *run)
+{
+	/* Each block in turn. */
+	while (run->blocks != NULL)
+		run_block_free(run, run->blocks);
+	run->memory_used = 0U;
+}
+
+/* Takes a piece from the free ranges or a new block; memory is zeroed on a failure. */
+static int
+run_piece_take(
 	struct webgpu_run *run,
 	const VkMemoryRequirements *requirements,
 	enum webgpu_memory_kind kind,
@@ -137,55 +226,50 @@ webgpu_memory_take(
 }
 
 /*
- * Gives a piece back and zeroes it; a zeroed one does nothing.  A block that
- * becomes empty is freed when another empty one of its kind is kept already.
+ * Sends the batch being recorded and waits for the GPU when memory that was
+ * destroyed, or a large place of staging memory, comes back with it; a batch
+ * that was being recorded records again after.  Returns 0 when it came back,
+ * ENOMEM when nothing waits, or EIO.
  */
-void
-webgpu_memory_give(
-	struct webgpu_run *run,
-	struct webgpu_memory *memory)
-{
-	struct webgpu_memory_block *block;
-	struct webgpu_memory_block *other;
-
-	/* Nothing was taken. */
-	block = memory->block;
-	if (block == NULL)
-		return;
-
-	/* The piece returns: its own allocation goes, a shared block's range is free again. */
-	run->memory_used -= memory->size;
-	if (block->dedicated) {
-		run_block_free(run, block);
-		memset(memory, 0, sizeof(*memory));
-		return;
-	}
-
-	run_block_give(block, memory->offset, memory->size);
-	memset(memory, 0, sizeof(*memory));
-	if (block->taken != 0U)
-		return;
-
-	/* One empty block of a kind and type is kept for the next pieces. */
-	for (other = run->blocks; other != NULL; other = other->next) {
-		if (other != block && other->kind == block->kind && other->type == block->type && !other->dedicated && other->taken == 0U) {
-			run_block_free(run, block);
-			return;
-		}
-	}
-}
-
-/*
- * Frees every allocation of the run, whether its pieces were given back or not.
- */
-void
-webgpu_memory_close(
+static int
+run_waiting_return(
 	struct webgpu_run *run)
 {
-	/* Each block in turn. */
-	while (run->blocks != NULL)
-		run_block_free(run, run->blocks);
-	run->memory_used = 0U;
+	VkCommandBuffer command;
+	uint8_t open;
+	int retired;
+	int staged;
+	int error;
+
+	/* A send gains nothing when no memory waits. */
+	retired = webgpu_run_retire_holds_memory(run);
+	staged = webgpu_run_staging_holds_single(run);
+	if (!retired && !staged)
+		return ENOMEM;
+
+	/* What was retired since the last send waits for the batch being recorded, which may be empty. */
+	open = run->open;
+	error = webgpu_run_record(run, &command);
+	if (error != 0)
+		return error;
+
+	/* Sends it and waits for it, and so for every batch before it. */
+	error = webgpu_run_batch_wait(run, run->recording, WEBGPU_RUN_WAIT_MOST);
+	if (error != 0) {
+		webgpu_run_lose(run);
+		return EIO;
+	}
+	webgpu_run_finished(run, run->submitted);
+
+	/* The caller that had a batch recording still has one. */
+	if (open != 0U) {
+		error = webgpu_run_record(run, &command);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: what waited is free. */
+	return 0;
 }
 
 /* Chooses the memory type of a piece: the preferred kind of one that serves, else any that serves. */

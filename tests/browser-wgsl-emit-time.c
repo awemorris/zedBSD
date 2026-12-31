@@ -176,7 +176,7 @@ time_deep(void)
 	time_append("  o[1] = x;\n}\n");
 }
 
-/* As many structure types as fit, a variable of each. */
+/* As many structure types as fit, a value of each (variables of them would be over the bytes one function may hold). */
 static void
 time_structures(void)
 {
@@ -188,7 +188,7 @@ time_structures(void)
 	time_append("@group(0) @binding(0) var<storage, read_write> o: array<u32>;\n"
 		    "@compute @workgroup_size(1) fn main() {\n  var x = 0u;\n");
 	for (index = 0U; index < count && time_length < TIME_BYTES; index++)
-		time_append("  var v%u: S%u; x += v%u.a;\n", index, index, index);
+		time_append("  let v%u = S%u(); x += v%u.a;\n", index, index, index);
 	time_append("  o[0] = x;\n}\n");
 }
 
