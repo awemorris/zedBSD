@@ -71,10 +71,10 @@
  * (the two share the GFX10 numbering), its channels and its bytes a texel.
  *
  * Values referenced: Mesa 25.0.7 src/amd/registers/gfx10-rsrc.json (the
- * enum GFX10_FORMAT: 32_UINT 20, 32_SINT 21, 32_FLOAT 22, 8_8_8_8_UNORM
- * 56, 8_8_8_8_SNORM 57, 8_8_8_8_UINT 60, 8_8_8_8_SINT 61, 32_32_UINT 62,
- * 32_32_SINT 63, 32_32_FLOAT 64, 16_16_16_16_UINT 69, 16_16_16_16_SINT
- * 70, 16_16_16_16_FLOAT 71, 32_32_32_32_UINT 75, 32_32_32_32_SINT 76,
+ * enum GFX10_FORMAT: 16_FLOAT 13, 32_UINT 20, 32_SINT 21, 32_FLOAT 22,
+ * 16_16_FLOAT 29, 8_8_8_8_UNORM 56, 8_8_8_8_SNORM 57, 8_8_8_8_UINT 60,
+ * 8_8_8_8_SINT 61, 32_32_UINT 62, 32_32_SINT 63, 32_32_FLOAT 64,
+ * 16_16_16_16_UINT 69, 16_16_16_16_SINT 70, 16_16_16_16_FLOAT 71, 32_32_32_32_UINT 75, 32_32_32_32_SINT 76,
  * 32_32_32_32_FLOAT 77) and src/amd/common/ac_formats.c
  * (ac_get_gfx10_format_table: the formats of those VkFormats).
  */
@@ -86,9 +86,11 @@ struct descriptor_storage_format {
 };
 
 static const struct descriptor_storage_format descriptor_storage_formats[] = {
+	{ VK_FORMAT_R16_SFLOAT, 13U, 1U, 2U },
 	{ VK_FORMAT_R32_UINT, 20U, 1U, 4U },
 	{ VK_FORMAT_R32_SINT, 21U, 1U, 4U },
 	{ VK_FORMAT_R32_SFLOAT, 22U, 1U, 4U },
+	{ VK_FORMAT_R16G16_SFLOAT, 29U, 2U, 4U },
 	{ VK_FORMAT_R8G8B8A8_UNORM, 56U, 4U, 4U },
 	{ VK_FORMAT_R8G8B8A8_SNORM, 57U, 4U, 4U },
 	{ VK_FORMAT_R8G8B8A8_UINT, 60U, 4U, 4U },
