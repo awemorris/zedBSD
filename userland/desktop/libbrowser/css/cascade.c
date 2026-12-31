@@ -1575,6 +1575,7 @@ static int cascade_collect(struct css_engine *engine, struct dom_element *elemen
 static int cascade_collect_entry(struct css_engine *engine, struct dom_element *element, size_t number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, const struct vm_string *base, struct vm_string **url);
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, const struct vm_string *base, struct css_declaration *declarations, size_t count);
+static int cascade_directionality(struct css_engine *engine, const struct dom_element *element);
 static int cascade_svg_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static const struct css_style *cascade_quirks_color(struct css_engine *engine, const struct dom_element *element);
 static const struct dom_element *cascade_document_body(struct css_engine *engine, const struct dom_element *element);
@@ -11619,16 +11620,63 @@ cascade_auto_direction_control(
 }
 
 /*
- * The direction an element with an auto direction takes: the current value of an auto-directionality form-associated element,
- * or otherwise the first strong character of its text, the text of the elements with a direction of their own and of the
- * script, style and textarea elements left out; left to right when there is none.
+ * The direction of the first strong character in the text below an element, the text of the elements with a direction of their
+ * own and of the script, style and textarea elements left out; a slot of a shadow tree gives the directionality of the tree's
+ * host.  None when neither is there.
  */
 static int
-cascade_auto_direction(
+cascade_contained_direction(
+	struct css_engine *engine,
 	const struct dom_element *element)
 {
 	const struct dom_node *root;
 	const struct dom_node *node;
+	const struct dom_element *host;
+	int direction;
+	int skips;
+
+	/* What is below it, in tree order. */
+	root = &element->node;
+	node = root->first_child;
+	while (node != NULL) {
+		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION) {
+			direction = cascade_text_direction(&((const struct dom_character_data *)node)->data);
+			if (direction != CASCADE_DIR_NONE)
+				return direction;
+		} else if (node->type == DOM_ELEMENT) {
+			skips = cascade_direction_skips((const struct dom_element *)node);
+			host = NULL;
+			if (!skips && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT))
+				host = dom_shadow_host(dom_tree_root((struct dom_node *)node));
+			if (host != NULL)
+				return cascade_directionality(engine, host);
+			if (!skips && node->first_child != NULL) {
+				node = node->first_child;
+				continue;
+			}
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+
+	/* No strong character. */
+	return CASCADE_DIR_NONE;
+}
+
+/*
+ * The direction an element with an auto direction takes: the current value of an auto-directionality form-associated element,
+ * or otherwise that of the nodes assigned to a slot, or of the text in the element (cascade_contained_direction); left to right
+ * when there is none.
+ */
+static int
+cascade_auto_direction(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct dom_node *child;
 	struct wb_units value;
 	int is_control;
 	int error;
@@ -11650,24 +11698,22 @@ cascade_auto_direction(
 		return CASCADE_DIR_LTR;
 	}
 
-	root = &element->node;
-	node = root->first_child;
-	while (node != NULL) {
-		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION) {
-			direction = cascade_text_direction(&((const struct dom_character_data *)node)->data);
-			if (direction != CASCADE_DIR_NONE)
-				return direction;
-		} else if (node->type == DOM_ELEMENT && node->first_child != NULL && !cascade_direction_skips((const struct dom_element *)node)) {
-			node = node->first_child;
-			continue;
-		}
-		while (node != root && node->next == NULL)
-			node = node->parent;
-		if (node == root)
-			break;
-		node = node->next;
+	/* A slot with nodes assigned to it takes theirs; every other element that of the text in it. */
+	direction = CASCADE_DIR_NONE;
+	child = NULL;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SLOT)
+		child = dom_slot_next_assigned(element, NULL);
+	if (child == NULL)
+		direction = cascade_contained_direction(engine, element);
+	for (; child != NULL && direction == CASCADE_DIR_NONE; child = dom_slot_next_assigned(element, child)) {
+		if (child->type == DOM_ELEMENT && !cascade_direction_skips((const struct dom_element *)child))
+			direction = cascade_contained_direction(engine, (const struct dom_element *)child);
+		else if (child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION)
+			direction = cascade_text_direction(&((const struct dom_character_data *)child)->data);
 	}
-	return CASCADE_DIR_LTR;
+
+	/* No strong character: left to right. */
+	return direction == CASCADE_DIR_NONE ? CASCADE_DIR_LTR : direction;
 }
 
 /*
@@ -11680,6 +11726,7 @@ cascade_auto_direction_mark(
 	int subtree)
 {
 	struct dom_node *node;
+	struct dom_element *slot;
 	int state;
 
 	for (node = &element->node; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
@@ -11690,6 +11737,13 @@ cascade_auto_direction_mark(
 		}
 		if (cascade_direction_skips((const struct dom_element *)node))
 			return;
+
+		/* The slot it is assigned to may take its direction from it too. */
+		if (node->parent == NULL || node->parent->type != DOM_ELEMENT || ((const struct dom_element *)node->parent)->shadow_root == NULL)
+			continue;
+		slot = dom_slot_of(node);
+		if (slot != NULL && cascade_dir_state(slot) == CASCADE_DIR_AUTO)
+			dom_changes_mark_style(&slot->node, subtree ? DOM_CHANGED_STYLE_SUBTREE : DOM_CHANGED_STYLE);
 	}
 }
 
@@ -11753,7 +11807,7 @@ cascade_directionality(
 		if (state == CASCADE_DIR_AUTO) {
 			/* The text decides from now on, also for one asked of before it is styled (or that never is). */
 			cascade_auto_note(engine);
-			state = cascade_auto_direction(element);
+			state = cascade_auto_direction(engine, element);
 			break;
 		}
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT) {
@@ -12440,7 +12494,7 @@ cascade_presentational(
 	/* A dir=auto element, or a bdi, takes the direction of its first strong character. */
 	if (error == 0 && cascade_dir_state(element) == CASCADE_DIR_AUTO) {
 		cascade_auto_note(engine);
-		error = cascade_hint_ascii(&units, cascade_auto_direction(element) == CASCADE_DIR_RTL ? "direction:rtl;" : "direction:ltr;");
+		error = cascade_hint_ascii(&units, cascade_auto_direction(engine, element) == CASCADE_DIR_RTL ? "direction:rtl;" : "direction:ltr;");
 	}
 
 	/* An HTML input[type=tel] without a valid dir attribute has LTR directionality per HTML rendering. */
