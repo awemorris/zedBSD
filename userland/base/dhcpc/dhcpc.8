@@ -38,6 +38,10 @@ It runs once and exits; it does not stay resident.
 .BR networkd (8)
 runs it to obtain a lease and again to renew or rebind the lease as its
 times come.
+What the server offered and what was configured is written to the standard
+output, and a failure to the standard error; when
+.BR networkd (8)
+runs it, both go to the system log.
 .PP
 Without a mode option,
 .B dhcpc
