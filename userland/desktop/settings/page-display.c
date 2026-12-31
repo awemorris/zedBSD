@@ -944,6 +944,7 @@ display_card(
 	int y;
 	int width;
 	int height;
+	int before;
 
 	/* Its place in the box. */
 	display = &app->display;
@@ -973,7 +974,12 @@ display_card(
 	hit.y = y;
 	hit.width = width;
 	hit.height = height;
+	before = app->hit_count;
 	se_ui_hit(app, &hit, SE_HIT_CONTROL, DISPLAY_CARD + (int)index);
+
+	/* A finger's drag moves the card, not the page, when the region was recorded. */
+	if (app->hit_count > before)
+		app->hits[before].drags = 1;
 }
 
 /* Draws a row for each display: its label, and its size or that it is held back; returns the edge below them. */

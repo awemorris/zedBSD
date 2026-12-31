@@ -223,7 +223,10 @@ enum se_event_type {
  * fraction, 0 for fingers that have come to the pad and not moved), and
  * scroll is its whole part.  serial is the compositor's serial of a
  * button press.  touch is 1 for the pointer's moves and presses a finger
- * on the touch screen made (a drag of the finger scrolls a pane).
+ * on the touch screen made (a drag of the finger scrolls a pane); touch_us
+ * is then when the finger was there (kl_window_event's time, microseconds),
+ * and cancelled is 1 for a release the compositor made by taking the finger
+ * away (it throws nothing and clicks nothing).
  */
 struct se_event {
 	unsigned type;
@@ -243,6 +246,8 @@ struct se_event {
 	int focused;
 	uint32_t action;
 	int touch;
+	int cancelled;
+	uint64_t touch_us;
 	unsigned source;
 	uint32_t axis_ms;
 	char text[SE_TEXT_INPUT_MAX];
@@ -395,6 +400,9 @@ struct se_hit {
 	/* A slider's place, for the keyboard: how many steps it has (0 for another control), and its knob's middle across the window. */
 	int slider;
 	int knob;
+
+	/* 1 for a control a finger's drag moves (a slider, a display's card); the finger scrolls the page from any other. */
+	int drags;
 };
 
 /*
@@ -1740,13 +1748,14 @@ struct se_sound {
 };
 
 /*
- * A touch pad's two fingers scrolling a pane, and its flight after they
- * lift: whether they hold a pane and which
- * (SE_KINETIC_*), and whether it flies.  libkeiland's scroller does the
- * rest, as for every program: their velocity and the flight's slowing.
- * past is how far past an end the pane shows (below 0 past its top), which
- * its own scroll never is; started and from are when and where a flight
- * began, for its line in the log.
+ * The panes' scrolling by a touch pad's two fingers or a finger on the
+ * screen, and its flight after they lift: whether the touch pad's fingers
+ * hold a pane, the pane (SE_KINETIC_*) the scroller has, and whether it
+ * flies.  libkeiland's scroller does the rest, as for every program: the
+ * flight's slowing and the way back.  past is how far past an end the pane
+ * shows (below 0 past its top), which its own scroll never is; started and
+ * from are when and where a flight began, for its line in the log.  device
+ * and motion find a finger's speed when it lifts, made at the first finger.
  */
 #define SE_KINETIC_NONE		0
 #define SE_KINETIC_PAGE		1
@@ -1760,21 +1769,21 @@ struct se_kinetic {
 	uint64_t started;
 	int from;
 	struct kl_scroller *scroller;
+	struct kl_motion_device *device;
+	struct kl_motion *motion;
 };
 
 /*
- * A finger on the touch screen held on a pane, which a drag of it scrolls:
- * where it touched, the pane and its scroll then, and whether
- * it has moved far enough to be a scroll rather than a tap.  held is 0 when
- * no finger is down (or the finger is on a slider, which it drags instead).
+ * A finger on the touch screen held on a pane (se_kinetic's), which a drag
+ * of it scrolls: where it touched, and whether it has moved far enough to be
+ * a scroll rather than a tap.  held is 0 when no finger is down (or the
+ * finger is on a control it drags instead).
  */
 struct se_touch_scroll {
 	int held;
 	int scrolling;
-	unsigned pane;
 	int start_x;
 	int start_y;
-	int start_scroll;
 };
 
 /*

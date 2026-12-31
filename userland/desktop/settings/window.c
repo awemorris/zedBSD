@@ -35,8 +35,8 @@ static void window_event(struct se_window *window, const struct kl_window_event 
 static void window_axis(struct se_window *window, const struct kl_window_event *event);
 static void window_text(struct se_window *window, const struct kl_window_event *event);
 static void window_touch(struct se_window *window, const struct kl_window_event *event);
-static void window_touch_place(struct se_window *window, double x, double y);
-static void window_touch_button(struct se_window *window, uint32_t serial, int pressed);
+static void window_touch_place(struct se_window *window, const struct kl_window_event *event);
+static void window_touch_button(struct se_window *window, const struct kl_window_event *event, int pressed);
 static uint32_t window_modifiers(unsigned modifiers);
 static int window_units(unsigned scale, double pixels);
 
@@ -469,21 +469,21 @@ window_touch(
 			return;
 		window->touch_id = event->id;
 		window->button_serial = event->serial;
-		window_touch_place(window, event->x, event->y);
-		window_touch_button(window, event->serial, 1);
+		window_touch_place(window, event);
+		window_touch_button(window, event, 1);
 		break;
 	case KL_WINDOW_TOUCH_MOTION:
 		/* The pointer follows the finger taken. */
 		if (event->id != window->touch_id)
 			return;
-		window_touch_place(window, event->x, event->y);
+		window_touch_place(window, event);
 		break;
 	case KL_WINDOW_TOUCH_UP:
 		/* The button is let go where the finger was. */
 		if (event->id != window->touch_id)
 			return;
 		window->touch_id = -1;
-		window_touch_button(window, event->serial, 0);
+		window_touch_button(window, event, 0);
 		break;
 	case KL_WINDOW_TOUCH_CANCEL:
 		/* The compositor took the fingers: the pointer leaves, so that the release clicks nothing. */
@@ -492,7 +492,7 @@ window_touch(
 		window->touch_id = -1;
 		window->pointer_x = -1;
 		window->pointer_y = -1;
-		window_touch_button(window, 0U, 0);
+		window_touch_button(window, event, 0);
 		break;
 	default:
 		break;
@@ -503,24 +503,25 @@ window_touch(
 static void
 window_touch_place(
 	struct se_window *window,
-	double x,
-	double y)
+	const struct kl_window_event *event)
 {
 	struct se_event *input;
 
-	/* The finger's place is the pointer's, a move the finger made. */
-	window->pointer_x = window_units(window->scale, x);
-	window->pointer_y = window_units(window->scale, y);
+	/* The finger's place is the pointer's, a move the finger made at the time it was there. */
+	window->pointer_x = window_units(window->scale, event->x);
+	window->pointer_y = window_units(window->scale, event->y);
 	input = se_window_push(window, SE_EVENT_MOTION);
-	if (input != NULL)
-		input->touch = 1;
+	if (input == NULL)
+		return;
+	input->touch = 1;
+	input->touch_us = event->time_us;
 }
 
 /* Queues the left button pressed or let go by the finger taken as the pointer. */
 static void
 window_touch_button(
 	struct se_window *window,
-	uint32_t serial,
+	const struct kl_window_event *event,
 	int pressed)
 {
 	struct se_event *input;
@@ -531,8 +532,15 @@ window_touch_button(
 		return;
 	input->button = SE_BUTTON_LEFT;
 	input->pressed = pressed;
-	input->serial = serial;
 	input->touch = 1;
+	input->touch_us = event->time_us;
+
+	/* A finger the compositor took away has no press of its own to name: the release says so. */
+	if (event->kind == KL_WINDOW_TOUCH_CANCEL) {
+		input->cancelled = 1;
+		return;
+	}
+	input->serial = event->serial;
 }
 
 /* Turns libkeiland's modifier bits into Settings' (SE_MOD_*). */
