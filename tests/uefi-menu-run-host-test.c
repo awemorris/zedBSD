@@ -13,7 +13,8 @@
  * number of 20 ms stalls, a FAT volume, GPT partitions holding UFS images,
  * page and pool allocations, variables and a reset.  A run ends where the
  * loader leaves boot services, halts, resets the machine, or has stalled for
- * longer than the case allows.
+ * longer than the case allows.  The cases of saving the boot settings let the
+ * trial configuration be written and look at the order of what was done.
  *
  *   uefi-menu-run-host-test --write-kernel FILE SEED
  *   uefi-menu-run-host-test ROOT-A.img ROOT-B.img NO-BOOT.img
@@ -198,6 +199,20 @@ struct boot_variable {
 static struct boot_variable boot_variables[8];
 static unsigned boot_variable_count;
 static int next_writes;
+
+/*
+ * The save of the boot settings: whether the trial configuration can be
+ * written, the faults asked of its write and of its mark, the mark's
+ * attributes, and the order of what was done.  A letter is added for each
+ * step: k a kernel file closed, t the trial written, v the mark set, f the
+ * volume's top flushed, c the volume's top closed.
+ */
+static int trial_writable;
+static int trial_write_failures;
+static int try_set_failures;
+static UINT32 try_attributes;
+static char events[512];
+static size_t event_count;
 static UINT32 next_attributes;
 static uint8_t next_bytes[2];
 static UINTN next_size;
@@ -657,10 +672,32 @@ fake_connect_controller(EFI_HANDLE controller, EFI_HANDLE *driver, void *remaini
 /* Files. */
 
 static EFI_STATUS EFIAPI fake_open(EFI_FILE_PROTOCOL *directory, EFI_FILE_PROTOCOL **file, const CHAR16 *path, UINT64 mode, UINT64 attributes);
+static struct fake_entry *find_entry(const char *name);
+static void set_entry(const char *name, const void *bytes, size_t length, unsigned day);
+
+/* Adds a step to the record of what was done; the same step in a row is one. */
+static void
+event_add(char step)
+{
+	if (event_count > 0U && events[event_count - 1U] == step)
+		return;
+	if (event_count + 1U >= sizeof(events))
+		return;
+	events[event_count] = step;
+	event_count++;
+	events[event_count] = '\0';
+}
 
 static EFI_STATUS EFIAPI
 fake_close(EFI_FILE_PROTOCOL *protocol)
 {
+	struct fake_file *file;
+
+	file = (struct fake_file *)protocol;
+	if (file->entry == 0)
+		event_add('c');
+	else if (strncasecmp(file->entry->name, "vmunix", 6) == 0)
+		event_add('k');
 	open_files--;
 	free(protocol);
 	return EFI_SUCCESS;
@@ -753,6 +790,24 @@ fake_get_info(EFI_FILE_PROTOCOL *protocol, const EFI_GUID *type, UINTN *amount, 
 
 	file = (struct fake_file *)protocol;
 	required = __builtin_offsetof(EFI_FILE_INFO, FileName) + sizeof(CHAR16);
+
+	/* A volume that can be written has room. */
+	if (trial_writable && file->entry == 0 && memcmp(type, &EFI_FILE_SYSTEM_INFO_ID, sizeof(*type)) == 0) {
+		EFI_FILE_SYSTEM_INFO *system_information;
+
+		if (buffer == 0 || *amount < sizeof(*system_information)) {
+			*amount = sizeof(*system_information);
+			return EFI_BUFFER_TOO_SMALL;
+		}
+		system_information = buffer;
+		memset(system_information, 0, sizeof(*system_information));
+		system_information->Size = sizeof(*system_information);
+		system_information->VolumeSize = 64U << 20;
+		system_information->FreeSpace = 32U << 20;
+		system_information->BlockSize = 4096U;
+		*amount = sizeof(*system_information);
+		return EFI_SUCCESS;
+	}
 	if (file->entry == 0 && memcmp(type, &EFI_FILE_INFO_ID, sizeof(*type)) != 0)
 		return EFI_UNSUPPORTED;
 	if (buffer == 0 || *amount < required) {
@@ -771,14 +826,44 @@ fake_get_info(EFI_FILE_PROTOCOL *protocol, const EFI_GUID *type, UINTN *amount, 
 	return EFI_SUCCESS;
 }
 
+/* Whether an entry is the trial configuration of a volume that can be written. */
+static int
+entry_is_writable_trial(const struct fake_entry *entry)
+{
+	if (!trial_writable || entry == 0)
+		return 0;
+	return strcasecmp(entry->name, "zedtry.cfg") == 0;
+}
+
 static EFI_STATUS EFIAPI
 fake_write(EFI_FILE_PROTOCOL *protocol, UINTN *amount, void *buffer)
 {
-	(void)protocol;
-	(void)amount;
-	(void)buffer;
-	file_writes++;
-	return EFI_DEVICE_ERROR;
+	struct fake_file *file;
+	struct fake_entry *entry;
+	UINT64 end;
+	int writable;
+
+	/* Only the trial can be written, and only when the case asks. */
+	file = (struct fake_file *)protocol;
+	entry = file->entry;
+	writable = entry_is_writable_trial(entry);
+	if (!writable) {
+		file_writes++;
+		return EFI_DEVICE_ERROR;
+	}
+	if (trial_write_failures > 0) {
+		trial_write_failures--;
+		return EFI_DEVICE_ERROR;
+	}
+	end = file->position + *amount;
+	if (end > entry->length) {
+		entry->bytes = realloc(entry->bytes, (size_t)end + 1U);
+		entry->length = end;
+	}
+	memcpy(entry->bytes + file->position, buffer, *amount);
+	file->position = end;
+	event_add('t');
+	return EFI_SUCCESS;
 }
 
 static EFI_STATUS EFIAPI
@@ -786,11 +871,14 @@ fake_delete(EFI_FILE_PROTOCOL *protocol)
 {
 	struct fake_file *file;
 
+	int writable;
+
 	file = (struct fake_file *)protocol;
-	if (file->entry == 0 || strcasecmp(file->entry->name, "zedonce.cfg") != 0)
-		file_writes++;
-	else
+	writable = entry_is_writable_trial(file->entry);
+	if (writable || (file->entry != 0 && strcasecmp(file->entry->name, "zedonce.cfg") == 0))
 		file->entry->present = 0;
+	else
+		file_writes++;
 	open_files--;
 	free(protocol);
 	return EFI_SUCCESS;
@@ -799,7 +887,11 @@ fake_delete(EFI_FILE_PROTOCOL *protocol)
 static EFI_STATUS EFIAPI
 fake_flush(EFI_FILE_PROTOCOL *protocol)
 {
-	(void)protocol;
+	struct fake_file *file;
+
+	file = (struct fake_file *)protocol;
+	if (file->entry == 0)
+		event_add('f');
 	return EFI_SUCCESS;
 }
 
@@ -854,8 +946,15 @@ fake_open(EFI_FILE_PROTOCOL *directory, EFI_FILE_PROTOCOL **file, const CHAR16 *
 		name[used] = (char)path[used];
 	name[used] = '\0';
 	entry = find_entry(name);
-	if ((mode & (EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE)) != 0 && strcasecmp(name, "zedonce.cfg") != 0)
+	if (trial_writable && strcasecmp(name, "zedtry.cfg") == 0) {
+		/* A trial that is not there is made when it is asked for. */
+		if (entry == 0 && (mode & EFI_FILE_MODE_CREATE) != 0) {
+			set_entry(name, "", 0, 1);
+			entry = find_entry(name);
+		}
+	} else if ((mode & (EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE)) != 0 && strcasecmp(name, "zedonce.cfg") != 0) {
 		file_writes++;
+	}
 	if (entry == 0)
 		return EFI_NOT_FOUND;
 	*file = &make_file(entry)->protocol;
@@ -1369,10 +1468,53 @@ fake_get_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 *attributes, UINT
 	return EFI_NOT_FOUND;
 }
 
+/* The variable of this name, or 0. */
+static struct boot_variable *
+find_variable(const char *name)
+{
+	unsigned index;
+
+	for (index = 0; index < boot_variable_count; index++) {
+		if (strcmp(boot_variables[index].name, name) == 0)
+			return &boot_variables[index];
+	}
+	return 0;
+}
+
+/* Sets or removes the mark of a trial, which is read back. */
+static EFI_STATUS
+try_variable_set(UINT32 attributes, UINTN size, const void *data)
+{
+	struct boot_variable *variable;
+
+	variable = find_variable("ZedbsdBootTry");
+	if (size == 0) {
+		if (variable != 0)
+			variable->name[0] = '\0';
+		return EFI_SUCCESS;
+	}
+	variable_writes++;
+	if (try_set_failures > 0) {
+		try_set_failures--;
+		return EFI_DEVICE_ERROR;
+	}
+	try_attributes = attributes;
+	event_add('v');
+	if (variable == 0) {
+		boot_variable_set("ZedbsdBootTry", data, size);
+		return EFI_SUCCESS;
+	}
+	memcpy(variable->data, data, size);
+	variable->size = size;
+	return EFI_SUCCESS;
+}
+
 static EFI_STATUS EFIAPI
 fake_set_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 attributes, UINTN size, const void *data)
 {
 	(void)vendor;
+	if (name[0] == 'Z' && name[6] == 'B' && name[10] == 'T')
+		return try_variable_set(attributes, size, data);
 	if (name[0] == 'B' && name[4] == 'N') {
 		next_writes++;
 		next_attributes = attributes;
@@ -1513,6 +1655,12 @@ world_reset(void)
 	held_length = 0;
 	file_writes = 0;
 	variable_writes = 0;
+	trial_writable = 0;
+	trial_write_failures = 0;
+	try_set_failures = 0;
+	try_attributes = 0;
+	events[0] = '\0';
+	event_count = 0;
 	indication_writes = 0;
 	indication_status = EFI_SUCCESS;
 	boot_variable_count = 0;
@@ -3916,6 +4064,327 @@ install_firmware(void)
 	(void)sigaction(SIGSEGV, &action, 0);
 }
 
+/* The saving of the boot settings. */
+
+/* The entries of this name, the case of letters aside. */
+static unsigned
+count_entries(const char *name)
+{
+	unsigned index;
+	unsigned found;
+
+	found = 0;
+	for (index = 0; index < entry_count; index++) {
+		if (entries[index].present && strcasecmp(entries[index].name, name) == 0)
+			found++;
+	}
+	return found;
+}
+
+/* The usual configuration was not written. */
+static void
+check_usual_unchanged(void)
+{
+	const struct fake_entry *entry;
+
+	entry = find_entry("zedbsd.cfg");
+	check(entry != 0 && entry->length == strlen(USUAL) && memcmp(entry->bytes, USUAL, strlen(USUAL)) == 0,
+	      "zedbsd.cfg is unchanged");
+}
+
+/* Nothing of a trial stays on the volume or in the variables. */
+static void
+check_nothing_saved(void)
+{
+	check(find_entry("zedtry.cfg") == 0, "no trial configuration stays");
+	check(find_variable("ZedbsdBootTry") == 0, "no mark stays");
+	check(file_writes == 0, "no other file was written");
+	check(next_writes == 0, "BootNext was not written");
+}
+
+/* The kernel was read whole, then the trial written, the mark set, the volume flushed and closed. */
+static void
+check_order(void)
+{
+	const char *written;
+	const char *marked;
+	const char *flushed;
+	const char *closed;
+	int good;
+
+	written = strchr(events, 't');
+	good = written != 0 && written > events && written[-1] == 'k';
+	check(good, "the kernel was read before the trial was written");
+	marked = written != 0 ? strchr(written, 'v') : 0;
+	flushed = marked != 0 ? strchr(marked, 'f') : 0;
+	closed = flushed != 0 ? strchr(flushed, 'c') : 0;
+	check(closed != 0, "then the mark was set, the volume flushed and closed");
+	check(written != 0 && strchr(written, 'k') == 0, "no kernel was read after the trial");
+	if (!good || closed == 0)
+		printf("  steps \"%s\"\n", events);
+}
+
+/* The trial holds what the menu made and the mark names it. */
+static void
+check_saved(const char *line)
+{
+	const struct zbl_config *result;
+	const struct fake_entry *entry;
+	const struct boot_variable *mark;
+	uint64_t marked;
+	unsigned at;
+
+	result = zbl_menu_result(&boot_menu);
+	entry = find_entry("zedtry.cfg");
+	check(result != 0, "the menu has its result");
+	check(entry != 0, "the trial configuration is written");
+	if (result == 0 || entry == 0)
+		return;
+	check(entry->length == result->size && memcmp(entry->bytes, result->text, result->size) == 0,
+	      "the trial holds what the menu made");
+	check(memmem(entry->bytes, (size_t)entry->length, line, strlen(line)) != 0, "the choice is in the trial");
+	mark = find_variable("ZedbsdBootTry");
+	check(mark != 0 && mark->size == 8U, "the mark is set");
+	if (mark == 0 || mark->size != 8U)
+		return;
+	marked = 0;
+	for (at = 0; at < 8U; at++)
+		marked |= (uint64_t)mark->data[at] << (8U * at);
+	check(marked == zbl_boot_hash(entry->bytes, (size_t)entry->length), "the mark names the trial");
+	check(try_attributes == (EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS),
+	      "the mark is kept in memory only");
+	check_usual_unchanged();
+	check_order();
+	check(file_writes == 0, "no other file was written");
+	check(next_writes == 0, "BootNext was not written");
+}
+
+/* A kernel was started and the machine is left as a finished run leaves it. */
+static void
+check_started(unsigned seed)
+{
+	check(ran == RUN_BOOTED, "the kernel was started");
+	check(boot_seed == seed, "the expected kernel was loaded");
+	check(pictures_at_kernel == 0, "no picture was held while the kernel was loaded");
+	check(pictures_at_exit == 0, "no picture was held at the end");
+	check(open_files == 0, "no file was left open");
+	check(bad_frees == 0, "nothing was freed twice");
+	check(forbidden_calls == 0, "no block, file or device was written or reset");
+}
+
+/* The Save screen says why nothing was saved, and holds what it held before. */
+static void
+check_refused(const char *refusal)
+{
+	check(ran == RUN_GAVE_UP, "nothing starts");
+	check(boot_menu.screen == ZBL_MENU_SAVE, "the Save screen is up");
+	check(strcmp(boot_menu.refusal, refusal) == 0, "it says why");
+	if (strcmp(boot_menu.refusal, refusal) != 0)
+		printf("  got \"%s\"\n", boot_menu.refusal);
+	check(pictures_held() == 2, "the menu holds its pictures");
+	check(records_held(page_records) == 3, "no page but the pictures and the menu's storage is held");
+	check(records_held(pool_records) == 0, "no pool is held");
+	check(open_files == 1, "only the volume's top is open");
+	check(bad_frees == 0, "nothing was freed twice");
+	check_usual_unchanged();
+	check_nothing_saved();
+}
+
+/* Opens the menu and goes to the Save screen with the choices as they are. */
+static void
+keys_to_save_screen(void)
+{
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_DOWN(80);
+	KEY_ENTER(90);
+}
+
+static void
+test_save(void)
+{
+	static char parameters[sizeof(boot_parameters)];
+	unsigned seed;
+	unsigned at;
+
+	case_name = "save another kernel";
+	world_reset();
+	trial_writable = 1;
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_ENTER(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_DOWN(70);
+	KEY_DOWN(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_DOWN(110);
+	KEY_ENTER(120);
+	KEY_ENTER(130);
+	run(5000);
+	check_started(2);
+	check_saved("kernel=vmunix-2\n");
+
+	/* A save starts what Start once starts. */
+	case_name = "save starts what Start once starts";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	memcpy(parameters, boot_parameters, sizeof(parameters));
+	seed = boot_seed;
+	world_reset();
+	trial_writable = 1;
+	keys_to_save_screen();
+	KEY_ENTER(100);
+	run(5000);
+	check_started(seed);
+	check(strcmp(boot_parameters, parameters) == 0, "the same parameters");
+	check_saved("kernel=vmunix\n");
+
+	case_name = "save from the command line";
+	world_reset();
+	trial_writable = 1;
+	KEY_ENTER(10);
+	at = type_line(20, "setenv kmsg console");
+	at = type_line(at, "save");
+	KEY_ENTER(at + 10);
+	run(5000);
+	check_started(1);
+	check(strstr(boot_parameters, "kmsg=console") != 0, "the parameters hold the choice");
+	check_saved("kmsg=console\n");
+
+	/* A volume of upper case names keeps one file of each name. */
+	case_name = "save on upper case names";
+	world_reset();
+	trial_writable = 1;
+	remove_entry("zedbsd.cfg");
+	set_text("ZEDBSD.CFG", USUAL);
+	set_text("ZEDTRY.CFG", "kernel=vmunix-2\n");
+	keys_to_save_screen();
+	KEY_ENTER(100);
+	run(5000);
+	check_started(1);
+	check_saved("kernel=vmunix\n");
+	check(count_entries("zedtry.cfg") == 1U, "one trial configuration");
+	check(count_entries("zedbsd.cfg") == 1U, "one usual configuration");
+}
+
+/* A save one of whose steps fails, then what the Save screen can still do. */
+static void
+save_fault_cases(const char *name, int *fault, const char *refusal)
+{
+	static char failed_name[96];
+	static char once_name[96];
+	static char again_name[96];
+
+	(void)snprintf(failed_name, sizeof(failed_name), "%s fails", name);
+	case_name = failed_name;
+	world_reset();
+	trial_writable = 1;
+	*fault = 1;
+	keys_to_save_screen();
+	KEY_ENTER(100);
+	run(2000);
+	check_refused(refusal);
+
+	(void)snprintf(once_name, sizeof(once_name), "%s fails, then Start once", name);
+	case_name = once_name;
+	world_reset();
+	trial_writable = 1;
+	*fault = 1;
+	keys_to_save_screen();
+	KEY_ENTER(100);
+	KEY_ESC(200);
+	KEY_UP(210);
+	KEY_ENTER(220);
+	run(5000);
+	check_started(1);
+	check_usual_unchanged();
+	check_nothing_saved();
+
+	(void)snprintf(again_name, sizeof(again_name), "%s fails, then Save again", name);
+	case_name = again_name;
+	world_reset();
+	trial_writable = 1;
+	*fault = 1;
+	keys_to_save_screen();
+	KEY_ENTER(100);
+	KEY_ENTER(200);
+	run(5000);
+	check_started(1);
+	check(find_entry("zedtry.cfg") != 0, "saved the second time");
+	check(find_variable("ZedbsdBootTry") != 0, "marked the second time");
+	check_usual_unchanged();
+}
+
+static void
+test_save_faults(void)
+{
+	save_fault_cases("the trial's write", &trial_write_failures, "zedtry.cfg could not be written. The usual settings are unchanged.");
+	save_fault_cases("the mark", &try_set_failures, "The firmware did not take the mark of a trial. The usual settings are unchanged.");
+
+	/* A kernel that is not read ends in the failed start's screen, and nothing is saved. */
+	case_name = "save, the kernel not read";
+	world_reset();
+	trial_writable = 1;
+	kernel_read_failures = 1;
+	keys_to_save_screen();
+	KEY_ENTER(100);
+	run(2000);
+	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_FAILED, "the failure screen is up");
+	check_usual_unchanged();
+	check_nothing_saved();
+
+	case_name = "save, a broken kernel";
+	world_reset();
+	trial_writable = 1;
+	set_entry("vmunix-2", image_bytes_small, sizeof(image_bytes_small), 9);
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_ENTER(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_DOWN(70);
+	KEY_DOWN(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_DOWN(110);
+	KEY_ENTER(120);
+	KEY_ENTER(130);
+	run(2000);
+	check(ran == RUN_GAVE_UP && boot_menu.screen == ZBL_MENU_FAILED, "the failure screen is up");
+	check_usual_unchanged();
+	check_nothing_saved();
+
+	/* A save that is refused reads no kernel. */
+	case_name = "save, the backup unreadable";
+	world_reset();
+	trial_writable = 1;
+	set_text("zedbsd.bak", USUAL);
+	set_unreadable("zedbsd.bak");
+	keys_to_save_screen();
+	KEY_ENTER(100);
+	run(2000);
+	check_refused("zedbsd.bak cannot be read, so nothing can be saved.");
+	check(strchr(events, 'k') == 0, "no kernel was read");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3965,6 +4434,8 @@ main(int argc, char **argv)
 	test_command_line();
 	test_command_line_memory();
 	test_disks();
+	test_save();
+	test_save_faults();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
 	if (checks_failed != 0) {
