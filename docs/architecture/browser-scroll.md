@@ -61,7 +61,9 @@ no script sees, painted over the custom highlights and under the selection as `:
 pale purple by default). They stay while the reader is at the place: they go when the document is left, at a navigation
 to a place within it (a fragment navigation, to the same `#id` again too, and a traversal to such an entry), when
 another directive is put to it, at `pushState()`/`replaceState()` to a URL that differs in more than its fragment, or
-when their text is removed; not by a click, a scroll, a key or time.
+when their text is removed; not by a click, a scroll, a key or time. A `pushState()`/`replaceState()` made while the
+document still loads does not drop a directive that has yet to be put to it: a page that tidies its URL is still
+scrolled and marked.
 
 ## Where this browser differs from Chromium
 
