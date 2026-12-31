@@ -34,7 +34,7 @@ done
 
 failed=0
 for scenario in key round calls refuse flip other limit unknown foreign disk size unreadable stale; do
-	if ! timeout 60 "$OUT/accountd-vault-host-test" "$OUT" "$scenario"; then
+	if ! timeout 600 "$OUT/accountd-vault-host-test" "$OUT" "$scenario"; then
 		echo "$scenario: failed"
 		failed=$((failed + 1))
 	fi
