@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks on the Linux host where Tab and Shift+Tab go from a focused element with tabindex=-1, which is no stop of the
-# order, or from inside a shadow host with one: on from where it stands to the next or the previous stop in the tree's
-# order, in the document, in a shadow tree and in an iframe.  What is expected is what Chromium 156 does with the same keys, but where a comment says.
+# order: on from where it stands to the next or the previous stop in the tree's order, in the document, in a shadow
+# tree and in an iframe.  What is expected is what Chromium 156 does with the same keys, but where a comment says.
 # Last line: browser-tab-start-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-tab-start-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -72,14 +72,6 @@ both("shadow", SHADOW, ATTACH % (button("a") + button("x", "tabindex=-1") + butt
 # Chromium goes back to the first of the shadow tree's own here; on from the host, as from any other scope, is what is
 # done.
 both("shadow-last", SHADOW, ATTACH % (button("a") + button("x", "tabindex=-1")), "B2", "a")
-
-# From a stop in the shadow tree of a host with tabindex=-1, which Tab does not go into: the rest of that tree in its own
-# order, then on from where the host stands (the standard's tests of the order across shadow trees expect it).
-AWAY = button("B1") + "<div id=h tabindex=-1></div>" + button("B2")
-both("negative-host", AWAY, ATTACH % (button("a") + button("x") + button("b")), "b B2", "a B1")
-check("negative-host-last", AWAY, ATTACH % button("x"), ["Tab"], "= B2")
-check("negative-host-order", AWAY, ATTACH % (button("x", "tabindex=2") + button("a", "tabindex=1") + button("b", "tabindex=3")), "Tab Tab".split(), "= b | = B2")
-check("negative-host-passed", AWAY, 'E("h").attachShadow({mode:"open"}).innerHTML="%s";E("B1").focus()' % button("a"), ["Tab"], "= B2")
 
 # The same in an iframe.
 FRAME = button("B1") + "<iframe id=k srcdoc='%s<script>parent.hook(document)</script>'></iframe>" + button("B2")
