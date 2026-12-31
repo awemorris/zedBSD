@@ -1143,6 +1143,8 @@ struct bind_window {
 	 */
 	uint64_t activation_ns;
 	uint64_t activation_used_ns;
+	/* When the window's page was last shown (0: it is not); it hears the shared activations given after that. */
+	uint64_t activation_since_ns;
 	/* Greater than 0 while the window runs the listeners of its beforeunload event, in which it may open no windows. */
 	int dismissal;
 };
@@ -1691,6 +1693,8 @@ void bind_window_activate(struct bind_window *window);
 void bind_window_activate_untouched(struct bind_window *window);
 /* Whether the window has transient activation (a user's activation of the last few seconds that is not consumed); consume uses it up. */
 int bind_window_activation_take(struct bind_window *window, int consume);
+/* Whether the window has ever had a user's activation (sticky activation), including one shared with the top-level window. */
+int bind_window_activated(struct bind_window *window);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
 int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
 /* Queues a message for the target window as the sender posts it. */

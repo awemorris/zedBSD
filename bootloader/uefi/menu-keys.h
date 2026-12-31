@@ -25,4 +25,7 @@ struct zbl_uefi_menu_keys {
 void zbl_uefi_menu_keys_open(struct zbl_uefi_menu_keys *keys, struct zbl_uefi_boot_keys *boot_keys, EFI_SYSTEM_TABLE *system);
 int zbl_uefi_menu_keys_read(struct zbl_uefi_menu_keys *keys, struct zbl_menu_key *key);
 
+/* Whether a key read is Control-C, with whatever else was held with it. */
+int zbl_uefi_menu_key_control_c(const struct zbl_menu_key *key);
+
 #endif
