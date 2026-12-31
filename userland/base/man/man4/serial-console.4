@@ -34,9 +34,10 @@ The control characters and escape sequences that
 describes are sent to the line unchanged, so the other end should be a
 terminal that understands them.
 .PP
-A carriage return that arrives is changed to a newline, and the delete byte
-(0x7f) is changed to backspace, because the line discipline expects a newline
-for the end of a line and a backspace for erasing.
+A carriage return that arrives is changed to a newline, because the line
+discipline expects a newline for the end of a line.
+The delete byte (0x7f), which the Backspace key of most terminals sends, is
+delivered as it is and erases a character.
 What a program writes to the console reaches the line byte for byte as the
 output flags of
 .BR tty (4)
