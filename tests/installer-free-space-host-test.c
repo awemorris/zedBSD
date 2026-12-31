@@ -161,6 +161,17 @@ inst_helper_request(
 	return 0;
 }
 
+int
+inst_helper_passkey(
+	struct inst_app *app,
+	const char *request)
+{
+	/* No security chip is asked in this test. */
+	(void)app;
+	(void)request;
+	return 0;
+}
+
 void
 inst_helper_end_session(
 	struct inst_app *app)

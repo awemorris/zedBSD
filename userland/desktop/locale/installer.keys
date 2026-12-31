@@ -93,3 +93,8 @@ msg	Operation not supported
 msg	File exists
 # A table with one damaged copy (disk.c inst_free_refusal).
 msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.
+# Why the security chip made no Secure PIN (screens.c screen_chip_reason).
+msg	The security chip did not answer. Choose a PIN instead.
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.
+msg	This security chip cannot hold a Secure PIN.
+msg	The security chip takes no new PIN for now. Choose a PIN instead.

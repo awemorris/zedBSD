@@ -29,6 +29,7 @@
 
 #define MEDIA_TYPE_VIDEO	1U	/* a kind the type says (*kinds) */
 #define MEDIA_TYPE_AUDIO	2U
+#define MEDIA_TYPE_WEBM		4U	/* the type's container is WebM (with the kinds) */
 
 #define MEDIA_TYPE_TEXT_MAX	1024U	/* the longest type read; a longer one is NO */
 #define MEDIA_TYPE_CODECS_MAX	8U	/* the most codecs in the list; more is NO */
@@ -37,7 +38,9 @@
  * Answers a type (length bytes of text, not NUL-terminated, any bytes)
  * for a use (MEDIA_TYPE_PLAY or MEDIA_TYPE_MSE): writes *answer
  * (MEDIA_TYPE_*) and *kinds (the MEDIA_TYPE_VIDEO and _AUDIO bits of
- * its codecs, or of its major type when it names none; 0 for NO).
+ * its codecs, or of its major type when it names none; 0 for NO; with
+ * MEDIA_TYPE_WEBM for a WebM container, which no type sets yet: every
+ * WebM type is answered NO).
  * Returns 0, or EINVAL when answer or kinds is NULL, text is NULL with
  * length above 0, or use is neither.  The rules are the design's (the
  * containers, the codec items, the answers).
