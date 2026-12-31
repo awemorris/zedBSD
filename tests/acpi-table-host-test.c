@@ -12,8 +12,8 @@
  * line in hexadecimal.  "table NAME N" asks for the Nth table of the
  * signature.  A signature the firmware does not list gives an
  * error line, a name that is not four letters or digits is refused, a
- * text that does not fit in memory is refused whole, and a path written
- * is still evaluated.
+ * large table needs no large block of memory, and a path written is still
+ * evaluated.
  *
  * The device is opened, written and read through the operations it
  * registers.  The lock, the heap, the firmware tables and the interpreter
@@ -566,7 +566,7 @@ test_bad_name(
 	assert(strcmp(output, "12 34\n") == 0);
 }
 
-/* A large table is given whole, and one that does not fit is refused whole. */
+/* A large table is given whole from small blocks, and goes on after a read that found no memory. */
 static void
 test_large(
 	struct file *file)
@@ -577,6 +577,8 @@ test_large(
 	size_t index;
 	size_t length;
 	ssize_t written;
+	ssize_t count;
+	ssize_t failed;
 	char end;
 
 	/* The expected text is made here from the bytes, apart from the driver. */
@@ -591,16 +593,42 @@ test_large(
 	set_table("DSDT", table, sizeof(table));
 	expect_text(file, "table DSDT\n", expected, 4096);
 
-	/* With no memory for the whole text the write fails and nothing of the table is read. */
-	fake_alloc_limit = LARGE_TABLE_BYTES;
-	written = write_text(file, "table DSDT\n");
-	assert(written == -ENOMEM);
-	length = read_all(file, output, 4096);
-	assert(length == 0);
-	fake_alloc_limit = 0;
-
-	/* The open goes on working afterwards. */
+	/* No block larger than one page is needed, whatever size the reads are. */
+	fake_alloc_limit = 4096;
 	expect_text(file, "table DSDT\n", expected, 4096);
+	expect_text(file, "table DSDT\n", expected, 777);
+	expect_text(file, "table DSDT\n", expected, 1);
+
+	/* A read that finds no memory fails and loses nothing: the reads after it go on from there. */
+	written = write_text(file, "table DSDT\n");
+	assert(written == 11);
+	count = registered->read(file, output, 5000);
+	assert(count > 0);
+	fake_alloc_limit = 1;
+	failed = registered->read(file, output + count, 5000);
+	assert(failed == -ENOMEM);
+	failed = registered->read(file, output + count, 5000);
+	assert(failed == -ENOMEM);
+	assert(fake_locks_held == 0);
+	fake_alloc_limit = 0;
+	read_all(file, output + count, 4096);
+	assert(strcmp(output, expected) == 0);
+
+	/* A path written part way through a table leaves nothing of the table. */
+	written = write_text(file, "table DSDT\n");
+	assert(written == 11);
+	count = registered->read(file, output, 100);
+	assert(count == 100);
+	expect_text(file, "\\_SB.X\n", "\\_SB.X = Integer 0x2A\n", 4096);
+
+	/* So does a table that is not there. */
+	written = write_text(file, "table DSDT\n");
+	assert(written == 11);
+	count = registered->read(file, output, 100);
+	assert(count == 100);
+	length = (size_t)snprintf(output, sizeof(output), "table NOPE = error %d\n", ENOENT);
+	assert(length < sizeof(output));
+	expect_text(file, "table NOPE\n", output, 4096);
 }
 
 /* A path written is evaluated as before, one that only starts like the command too. */

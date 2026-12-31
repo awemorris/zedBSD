@@ -142,10 +142,11 @@ A table that is not there gives
 .IR "table NAME = error n" .
 A name that is not four letters or digits, or a number that is not from 1 to
 999, fails with
-.BR EINVAL ,
-and a table whose text does not fit in the kernel's memory fails with
-.B ENOMEM
-and gives nothing.
+.BR EINVAL .
+The text of a table is made as it is read, so that a table of any size is
+given whole; a read that finds no memory for it fails with
+.BR ENOMEM ,
+and the next goes on where it stopped.
 .PP
 For example:
 .PP
