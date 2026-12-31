@@ -166,6 +166,9 @@ static void go(const char *path);
 static int shows(const char *path);
 static int message_is(const char *text);
 static int drag_to_server(const char *name, const char *server);
+static int move_to_row(const char *server, unsigned *action);
+static void writable_servers(const char *box_member);
+static void test_move_to(const char *local_dir);
 static void test_open_and_disconnect(struct kl_text *text, const char *work_dir);
 static void test_disconnect(void);
 static void test_unsent(void);
@@ -1511,6 +1514,99 @@ drag_to_server(
 	return 1;
 }
 
+/* Lists nas mounted and writable and box with the members given; waits until the window has them. */
+static void
+writable_servers(
+	const char *box_member)
+{
+	char mounts_json[4096];
+	char status[512];
+
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"smb\",\"name\":\"nas\",\"path\":\"%s\",\"mounted\":true,\"writable\":true},"
+		 "{\"account\":\"a2\",\"service\":\"sftp\",\"name\":\"box\",\"path\":\"%s\",%s}]}",
+		 open_nas, open_box, box_member);
+	server_mounts(mounts_json, 0);
+	open_sequence++;
+	snprintf(status, sizeof(status), "{\"id\":\"a1\",\"phase\":\"connected\",\"last\":%u},{\"id\":\"a2\",\"phase\":\"connected\",\"last\":%u}",
+		 open_sequence, open_sequence);
+	check("m_listed", send_and_wait(status) == 1);
+}
+
+/* The Move To row named after a server, for the first item of the folder shown; 0 when there is none. */
+static int
+move_to_row(
+	const char *server,
+	unsigned *action)
+{
+	struct fm_context context;
+	unsigned index;
+
+	draw_frame();
+	press_at(0, 0, FM_BUTTON_LEFT);
+	memset(&context, 0, sizeof(context));
+	test_app.context_where = FM_CONTEXT_ITEMS;
+	fm_select_only(fm_ui_tab(&test_app), 0);
+	fm_ui_context(&test_app, &context);
+	for (index = 0U; index < context.count; index++) {
+		if (strcmp(context.rows[index].label, server) == 0) {
+			*action = context.rows[index].id - 1000U;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* A writable mounted server is a destination of Move To; the others are not. */
+static void
+test_move_to(
+	const char *local_dir)
+{
+	struct stat status;
+	char folder[FM_PATH_MAX + 8];
+	char source[FM_PATH_MAX + 32];
+	char moved[FM_PATH_MAX + 16];
+	unsigned action;
+	unsigned index;
+	FILE *file;
+
+	snprintf(folder, sizeof(folder), "%s/move", local_dir);
+	snprintf(source, sizeof(source), "%s/move/moved.txt", local_dir);
+	snprintf(moved, sizeof(moved), "%s/moved.txt", open_nas);
+	check("m_mkdir", mkdir_p(folder) == 0);
+	file = fopen(source, "w");
+	check("m_write", file != NULL && fputs("move", file) >= 0 && fclose(file) == 0);
+	go(folder);
+	for (index = 0U; index < 300U && fm_ui_tab(&test_app)->listing.count != 1U; index++)
+		pump(20U);
+	check("m_listing", fm_ui_tab(&test_app)->listing.count == 1U);
+
+	/* Read only, then not mounted though it would take changes: no row. */
+	writable_servers("\"mounted\":true");
+	check("m_read_only", move_to_row("box", &action) == 0);
+	check("m_writable", move_to_row("nas", &action) == 1);
+	writable_servers("\"mounted\":false,\"writable\":true");
+	check("m_not_mounted", move_to_row("box", &action) == 0);
+	writable_servers("\"mounted\":true,\"writable\":true");
+	check("m_both", move_to_row("box", &action) == 1);
+
+	/* The folder shown is left out. */
+	go(open_nas);
+	for (index = 0U; index < 300U && fm_ui_tab(&test_app)->listing.count == 0U; index++)
+		pump(20U);
+	check("m_shown_left_out", move_to_row("nas", &action) == 0);
+
+	/* The row moves the selection to the server's folder. */
+	go(folder);
+	for (index = 0U; index < 300U && fm_ui_tab(&test_app)->listing.count != 1U; index++)
+		pump(20U);
+	check("m_row", move_to_row("nas", &action) == 1);
+	(void)fm_ui_context_action(&test_app, action);
+	for (index = 0U; index < 300U && (stat(moved, &status) != 0 || stat(source, &status) == 0); index++)
+		pump(20U);
+	check("m_moved", stat(moved, &status) == 0 && status.st_size == 4 && stat(source, &status) != 0);
+}
+
 /*
  * B1 to B5: a row not mounted connects and opens its folder once there, only
  * where it was asked for; a failed one opens Remote Files.
@@ -1680,6 +1776,7 @@ test_open_and_disconnect(
 	test_disconnect();
 	test_unsent();
 	test_rows_and_drop(local_dir);
+	test_move_to(local_dir);
 
 	server_stop();
 	fm_app_release(&test_app);
