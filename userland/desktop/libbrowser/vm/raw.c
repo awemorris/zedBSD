@@ -1063,14 +1063,14 @@ vm_raw_push(
 	code = vm_function_fixed_part(callee)->code;
 	size = FRAME_HEADER + code->register_count;
 	if (size > realm->stack_capacity - realm->stack_top) {
-		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+		status = vm_throw_stack_overflow(realm);
 		return status;
 	}
 
 	/* Its slots are committed before they are written; a system that commits no more is an overflow too. */
 	if (size > realm->stack_committed - realm->stack_top &&
 	    vm_realm_stack_commit(realm, realm->stack_top + size) != 0) {
-		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+		status = vm_throw_stack_overflow(realm);
 		return status;
 	}
 

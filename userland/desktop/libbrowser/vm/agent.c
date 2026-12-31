@@ -923,7 +923,7 @@ heap_stack_look(
 		return 0;
 
 	/* Past it: a stack overflow for the script. */
-	return vm_throw_range_error(realm, "Maximum call stack size exceeded");
+	return vm_throw_stack_overflow(realm);
 }
 
 /*

@@ -1504,6 +1504,53 @@ vm_throw_range_error(
 }
 
 /*
+ * Throws the RangeError of a stack overflow.
+ *
+ * The error is marked so that no handler of WebAssembly's code takes it: a
+ * stack that ran out in such a unit is not one its code can go on from, as
+ * the browsers have it.  Scripts catch it as any other RangeError.
+ */
+int
+vm_throw_stack_overflow(
+	struct vm_realm *realm)
+{
+	int status;
+
+	/* The RangeError with the message every engine gives. */
+	status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+	if (status != VM_THROWN)
+		return status;
+
+	/* WebAssembly's code never catches it. */
+	vm_throw_uncatchable(realm);
+
+	/* Reports the throw. */
+	return status;
+}
+
+/*
+ * Marks the exception that was just thrown as one WebAssembly's code never
+ * catches.  The mark is on the object, so a script that catches it and throws
+ * it again throws a marked object; a value that is no object stays as it is.
+ */
+void
+vm_throw_uncatchable(
+	struct vm_realm *realm)
+{
+	struct vm_object *object;
+	int is_object;
+
+	/* Only an object has flags to mark. */
+	is_object = vm_value_is_object(realm->exception);
+	if (!is_object)
+		return;
+
+	/* The mark is added to the flags the object has. */
+	object = vm_object_of(realm->exception);
+	object->flags |= VM_OBJECT_WASM_UNCATCHABLE;
+}
+
+/*
  * Throws a ReferenceError with a message.
  */
 int
