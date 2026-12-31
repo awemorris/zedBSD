@@ -2084,6 +2084,8 @@ struct page {
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
 	int transition_on;
+	/* The shown tree cannot go on (a box it names was split into fragments), and the script side was told. */
+	int transition_broken;
 	/*
 	 * Advanced whenever anything a layout reads of the view transition changes, before the next layout: a layout kept or
 	 * reused across the same generation relies on it.  What the clock moves of the shown tree (the elapsed time), and where
