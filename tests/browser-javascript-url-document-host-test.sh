@@ -38,9 +38,9 @@ PAGE
 cat > "$work/expected" <<'WANT'
 JU kept old CSS1Compat true
 JU new BackCompat made it file: complete
-JU script-src-elem policy.html 5 15
-JU script-src policy.html 6 7
-JU style-src-attr policy.html 7 17
+JU script-src-elem file 5 15
+JU script-src file 6 7
+JU style-src-attr file 7 17
 WANT
 
 : > "$work/actual"

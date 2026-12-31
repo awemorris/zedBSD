@@ -236,6 +236,8 @@ static int csp_name_listed(const struct bind_csp_request *request, const char *t
 static int csp_message(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position, struct wb_buffer *message);
 static int csp_blocked_uri(struct csp_check *check, struct wb_buffer *out);
 static int csp_report_uri(struct csp_check *check, struct wb_buffer *out);
+static int csp_report_url(const struct net_url *url, int query, struct wb_buffer *out);
+static int csp_report_text(const char *text, size_t length, int query, struct wb_buffer *out);
 static int csp_frame_uri(struct csp_check *check, int console, struct wb_buffer *out);
 static int csp_event_string(struct bind_window *window, struct csp_event_values *event, const char *text, size_t length);
 static void csp_event_trace(struct vm_heap *heap, void *context);
@@ -3900,10 +3902,6 @@ csp_report_uri(
 {
 	struct csp_check asked;
 	struct bind_csp_request request;
-	struct net_url shown;
-	char empty[1];
-	int differs;
-	int web;
 	int error;
 
 	/* A redirected action's is the URL it asked for. */
@@ -3924,25 +3922,81 @@ csp_report_uri(
 	if (!check->url_valid)
 		return 0;
 
+	/* The URL as a report shows one. */
+	error = csp_report_url(&check->url, 1, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL is written. */
+	return 0;
+}
+
+/*
+ * Writes a URL as a violation shows one (CSP 3 5.4): a web or WebSocket URL
+ * without its credentials and fragment, and with query 0 without its query
+ * too; only the scheme of any other.
+ */
+static int
+csp_report_url(
+	const struct net_url *url,
+	int query,
+	struct wb_buffer *out)
+{
+	struct net_url shown;
+	char empty[1];
+	int differs;
+	int web;
+	int error;
+
 	/* One of no network scheme says its scheme only. */
-	web = net_http_is_web(check->url.scheme);
+	web = net_http_is_web(url->scheme);
 	if (!web) {
-		differs = strcmp(check->url.scheme, "ws");
+		differs = strcmp(url->scheme, "ws");
 		if (differs != 0)
-			differs = strcmp(check->url.scheme, "wss");
+			differs = strcmp(url->scheme, "wss");
 		web = differs == 0;
 	}
 	if (!web) {
-		error = wb_buffer_append_string(out, check->url.scheme);
+		error = wb_buffer_append_string(out, url->scheme);
 		return error;
 	}
 
 	/* A web or WebSocket URL, its credentials and fragment left out. */
 	empty[0] = '\0';
-	shown = check->url;
+	shown = *url;
 	shown.username = empty;
 	shown.password = empty;
+	if (!query)
+		shown.query = NULL;
 	error = net_url_serialize(&shown, 1, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL is written. */
+	return 0;
+}
+
+/* Writes a URL given as text as csp_report_url does; one that cannot be read shows nothing. */
+static int
+csp_report_text(
+	const char *text,
+	size_t length,
+	int query,
+	struct wb_buffer *out)
+{
+	struct net_url parsed;
+	int error;
+
+	/* Reads the URL. */
+	error = net_url_parse(text, length, NULL, &parsed);
+	if (error == EINVAL)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Writes it as a report shows one. */
+	error = csp_report_url(&parsed, query, out);
+	net_url_release(&parsed);
 	if (error != 0)
 		return error;
 
@@ -4042,6 +4096,7 @@ csp_event_queue(
 	struct bind_window *window;
 	struct csp_event_values event;
 	struct wb_buffer text;
+	struct wb_buffer shown;
 	struct bind_timer task;
 	const struct vm_script_source *source;
 	size_t sample_length;
@@ -4079,11 +4134,14 @@ csp_event_queue(
 		return vm_pin_return(window->realm->heap, mark, error);
 	traced = 1;
 	wb_buffer_init(&text);
+	wb_buffer_init(&shown);
 
-	/* The document's URL. */
+	/* The document's URL, as a report shows one. */
 	error = bind_document_url(window->document, 0, &text);
 	if (error == 0)
-		error = csp_event_string(window, &event, wb_buffer_string(&text), text.length);
+		error = csp_report_text(wb_buffer_string(&text), text.length, 1, &shown);
+	if (error == 0)
+		error = csp_event_string(window, &event, wb_buffer_string(&shown), shown.length);
 
 	/* The referrer is empty. */
 	if (error == 0)
@@ -4118,8 +4176,13 @@ csp_event_queue(
 		if (text.length != 0)
 			vm_incumbent_frame_position(window->realm->heap, &line, &column);
 	}
+
+	/* The script's URL as a report shows one, without its query, as other browsers leave it out. */
+	wb_buffer_clear(&shown);
+	if (error == 0 && text.length != 0)
+		error = csp_report_text(wb_buffer_string(&text), text.length, 0, &shown);
 	if (error == 0)
-		error = csp_event_string(window, &event, wb_buffer_string(&text), text.length);
+		error = csp_event_string(window, &event, wb_buffer_string(&shown), shown.length);
 
 	/* The start of the source, when the directive asks for a sample; a policy's name and a sink's string are told always. */
 	if (error == 0) {
@@ -4198,6 +4261,7 @@ csp_event_queue(
 	if (traced)
 		vm_heap_remove_tracer(window->realm->heap, csp_event_trace, &event);
 	wb_buffer_release(&text);
+	wb_buffer_release(&shown);
 	if (error != 0)
 		return vm_pin_return(window->realm->heap, mark, error);
 
