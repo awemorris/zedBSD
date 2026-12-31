@@ -451,6 +451,9 @@ struct webgl_context {
 	int color_half_float;
 	int float_blend;
 
+	/* Whether WebGL 1's extension of depth textures is on. */
+	int depth_textures;
+
 	/* What the device's OpenGL ES lists that an extension of the page needs (WEBGL_DEVICE_*), read once when the context is made. */
 	unsigned device_extensions;
 
@@ -662,6 +665,16 @@ int webgl_texture_image_check(struct webgl_context *context, const char *functio
 const struct webgl_texture_level *webgl_texture_level_find(const struct webgl_texture *texture, GLenum target, GLint level);
 void webgl_texture_level_set(struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height, GLenum format, GLenum type);
 int webgl_texture_power(const struct webgl_texture *texture);
+
+/*
+ * Depth textures (texture.c): whether a format is DEPTH_COMPONENT or
+ * DEPTH_STENCIL, whether level 0 of a texture is of one, and the filters
+ * OpenGL ES is given for a texture bound to its target, which are nearest for
+ * a depth one whatever the page set (the context is current).
+ */
+int webgl_depth_format(GLenum format);
+int webgl_texture_depth(const struct webgl_texture *texture);
+void webgl_texture_filters_give(const struct webgl_texture *texture);
 
 /*
  * The samplers of a draw (samplers.c): begin checks the textures the program

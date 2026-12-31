@@ -2551,6 +2551,39 @@ layout_item_scrolls(
 }
 
 /*
+ * Tells whether a limit of an item's height is the height of the item's content, which it was laid out with before a
+ * stretch.  A container that shares the height it is given among what is inside it has content of that very height, as in
+ * Chromium: a grid, and a single line whose items stretch.  A picture's limits are its own layout's.
+ */
+int
+layout_item_holds(
+	const struct layout_box *item,
+	const struct css_length *limit)
+{
+	const struct css_style *style;
+	int keyword;
+
+	/* Only a limit of the content's height, along the lines' stacking. */
+	style = item->style;
+	keyword = layout_length_keyword(limit);
+	if (!keyword || item->replaced || style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* A grid. */
+	if (style->display == CSS_DISPLAY_GRID || style->display == CSS_DISPLAY_INLINE_GRID)
+		return 0;
+
+	/* A single line of items that stretch. */
+	if ((style->display == CSS_DISPLAY_FLEX || style->display == CSS_DISPLAY_INLINE_FLEX) && style->flex_wrap == CSS_FLEX_NOWRAP &&
+	    (style->flex_direction == CSS_FLEX_ROW || style->flex_direction == CSS_FLEX_ROW_REVERSE) &&
+	    (style->align_items == CSS_ALIGN_NORMAL || style->align_items == CSS_ALIGN_STRETCH))
+		return 0;
+
+	/* Succeeded: the content's height holds the item. */
+	return 1;
+}
+
+/*
  * Measures the width a laid out row flex container's content needs: its
  * items' max-content contributions side by side, with the gaps between.
  */
@@ -3273,6 +3306,13 @@ flex_base_size(
 	    item->minimum < item->base)
 		item->minimum = item->base;
 
+	/* An intrinsic keyword maximum height is the height of the content, for an item that is no picture. */
+	if (!row && !child->replaced && own->writing_mode == box->style->writing_mode && layout_length_keyword(&own->max_height)) {
+		error = flex_content_height(tree, box, child, &item->maximum);
+		if (error != 0)
+			return error;
+	}
+
 	/* An intrinsic keyword minimum height is the content's height: in the block axis it is the automatic size. */
 	if (!row && own->writing_mode == box->style->writing_mode &&
 	    (own->min_height.unit == CSS_UNIT_MIN_CONTENT || own->min_height.unit == CSS_UNIT_MAX_CONTENT ||
@@ -3362,8 +3402,10 @@ flex_base_size(
 		layout_unit content;
 		layout_unit part;
 		int keyword;
+		int narrow;
 
 		keyword = flex_counts_keyword(tree, child);
+		narrow = tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring;
 		if (own->width.unit == CSS_UNIT_PX) {
 			content = layout_from_px(own->width.value) - sizing;
 		} else if (picture >= 0) {
@@ -3372,12 +3414,11 @@ flex_base_size(
 			error = flex_keyword_contribution(tree, box, child, &content);
 			if (error != 0)
 				return error;
-		} else if (tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring && css_length_relative(&own->width) &&
-		    layout_replaced_compressible(child)) {
+		} else if (narrow && css_length_relative(&own->width) && layout_replaced_compressible(child)) {
 			content = flex_length(&own->width, 0) - sizing;
 			if (content < 0)
 				content = 0;
-		} else if (tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring) {
+		} else if (narrow) {
 			/* What the ratio gives from the height, or the content as narrow as it goes. */
 			if (!child->replaced && own->aspect_ratio > 0.0f)
 				error = layout_flex_item_width(tree, box, child, layout_min_content, &content);
@@ -3402,11 +3443,20 @@ flex_base_size(
 			if (error != 0)
 				return error;
 		}
+
+		/*
+		 * The base holds it, but not in the narrowest width of a row that wraps, and there a base that is the content's
+		 * own does not: that content breaks its lines even in an item that does not shrink.
+		 */
 		part = content;
-		if (child->style->flex_grow <= 0 && part > item->base)
-			part = item->base;
-		if (child->style->flex_shrink <= 0 && part < item->base)
-			part = item->base;
+		if (!narrow || box->style->flex_wrap == CSS_FLEX_NOWRAP) {
+			if (child->style->flex_grow <= 0 && part > item->base)
+				part = item->base;
+			if (child->style->flex_shrink <= 0 && part < item->base && (!narrow || given))
+				part = item->base;
+		}
+
+		/* The limits hold it whatever the base is. */
 		if (item->maximum >= 0 && part > item->maximum)
 			part = item->maximum;
 		if (part < item->minimum)
@@ -5576,6 +5626,8 @@ flex_relay_cross_item(
 			limit = 0;
 		if (height > limit)
 			height = limit;
+	} else if (height > child->height && layout_item_holds(child, &child->style->max_height)) {
+		height = child->height;
 	}
 	if (child->style->min_height.unit == CSS_UNIT_PX || (percentage_basis >= 0 && css_length_relative(&child->style->min_height))) {
 		limit = flex_length(&child->style->min_height, percentage_basis);
@@ -5591,6 +5643,8 @@ flex_relay_cross_item(
 			limit = 0;
 		if (height < limit)
 			height = limit;
+	} else if (height < child->height && layout_item_holds(child, &child->style->min_height)) {
+		height = child->height;
 	}
 
 	/* No cross size is negative. */
@@ -5948,6 +6002,11 @@ flex_place_line(
 							child->height = limit;
 					}
 				}
+
+				/* A limit that is the height of its content was held by its layout at the line's height. */
+				if ((child->height > items[index].table_height && layout_item_holds(child, &child->style->max_height)) ||
+				    (child->height < items[index].table_height && layout_item_holds(child, &child->style->min_height)))
+					child->height = items[index].table_height;
 
 				/* Content inside a larger frame cannot have a negative height. */
 				if (child->height < 0)

@@ -169,15 +169,14 @@ media_vkvideo_runtime_open_h265(
 	return MEDIA_PROBLEM_DEVICE;
 }
 
-int
-media_vkvideo_vp9_limits(
-	uint32_t *width,
-	uint32_t *height)
+void
+media_vkvideo_limits(
+	struct media_codec_support *codecs,
+	size_t count)
 {
 	/* The back end's tests do not ask for the limits. */
-	*width = 0U;
-	*height = 0U;
-	return MEDIA_PROBLEM_DEVICE;
+	(void)codecs;
+	(void)count;
 }
 
 int

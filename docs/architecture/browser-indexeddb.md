@@ -98,7 +98,9 @@ nothing and stop.
 | `storage/indexed-database.c`, `indexed-checkpoint.c`, `indexed-upgrade.c` | opening, checkpoints, changes of version |
 | `storage/indexed-site.c`, `indexed-repair.c` | storage keys and their catalogues, sweep and rebuild |
 | `storage/indexed-message.c`, `indexed-engine.c` | requests and answers, and the engine's thread that takes them |
-| `storage/indexed-door.c` | the order of the opens and deletes of each database; opening at its version, closing, deleting and listing databases (no transaction and no change of version yet) |
+| `storage/indexed-door.c` | the order of the opens and deletes of each database; opening at its version, closing, deleting and listing databases |
+| `storage/indexed-door-change.c` | the wait of a change of version or a delete for the connections, and the change of version of an open |
+| `storage/indexed-session.c`, `indexed-request.c`, `indexed-read.c` | the transactions of the connections and their requests |
 
 ## The engine's doors
 
@@ -109,6 +111,19 @@ a door are carried out first come first, one at a time, so two windows that
 delete and open the same name never race. A connection keeps one use of its
 database until it is closed and has no transaction. A door is freed at the end
 of a round once it holds no request, connection or transaction.
+
+An open at a higher version, or a delete, of a database that has connections
+waits at the head of its door. The connections that are not closing are told
+(`VERSION_CHANGE`) and each answers (`TOLD`, or closes); if one is still open
+then, the request that waits is told once that it is blocked (`BLOCKED`); it
+goes on when the last connection has closed and its transactions have ended.
+The change of version is one transaction of the new connection over every
+store, which reads the shape it is changing; no other transaction of the
+database starts while it runs. A database made for it is listed (C is written)
+before its end is told, so a change told complete is there. A change that
+fails or is aborted leaves the earlier version, or no database, and the open
+ends as aborted with its connection closed. A request whose client leaves
+gives the door to the next.
 
 `databases()` does not wait at a door: it copies the names of the storage
 key's catalogue and reads the version of one database a round, so that a page

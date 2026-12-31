@@ -12,7 +12,8 @@
  * ffmpeg's libvpx-vp9 in WebM, so no Vulkan library is needed.  The cases:
  * the size changing twice and a seek; a video decoder that cannot be opened
  * although the sound can; a device that stops once, twice, and a decoder
- * that cannot be opened at a change of size; and media_codec_hardware.
+ * that cannot be opened at a change of size; and media_codec_hardware and
+ * media_codec_ask.
  * The one argument is the folder of ffmpeg's files.
  */
 
@@ -74,6 +75,7 @@ static void test_open_refused(void);
 static void test_stopped(void);
 static void test_switch_refused(void);
 static void test_hardware(void);
+static void test_codecs_asked(void);
 
 /*
  * Runs every case.
@@ -99,6 +101,7 @@ main(
 	test_stopped();
 	test_switch_refused();
 	test_hardware();
+	test_codecs_asked();
 
 	/* The verdict. */
 	if (failures != 0UL) {
@@ -548,6 +551,8 @@ test_hardware(void)
 	uint32_t height;
 	int error;
 
+	/* The fake device decodes VP9 alone unless the environment says more. */
+	unsetenv("FAKE_HARDWARE");
 	fake_reset();
 	vp9_fake.limits_problem = 0;
 	width = 1U;
@@ -564,13 +569,80 @@ test_hardware(void)
 	CHECK_EQ(width, 0);
 	CHECK_EQ(height, 0);
 
-	/* Somewhere to put the answer, and only VP9 asked. */
+	/* Somewhere to put the answer. */
 	CHECK_EQ(media_codec_hardware(MEDIA_CODEC_VP9, NULL, &height), EINVAL);
 	CHECK_EQ(media_codec_hardware(MEDIA_CODEC_VP9, &width, NULL), EINVAL);
+
+	/* H.264 is asked too, and this device has none; a sound codec is not asked about. */
 	vp9_fake.limits_problem = 0;
 	width = 1U;
 	height = 1U;
-	CHECK_EQ(media_codec_hardware(MEDIA_CODEC_H264, &width, &height), ENOTSUP);
+	CHECK_EQ(media_codec_hardware(MEDIA_CODEC_H264, &width, &height), MEDIA_PROBLEM_DEVICE);
 	CHECK_EQ(width, 0);
 	CHECK_EQ(height, 0);
+	width = 1U;
+	height = 1U;
+	CHECK_EQ(media_codec_hardware(MEDIA_CODEC_AAC, &width, &height), ENOTSUP);
+	CHECK_EQ(width, 0);
+	CHECK_EQ(height, 0);
+}
+
+/* What media_codec_ask answers for several codecs at once: the hardware and the software decoders. */
+static void
+test_codecs_asked(void)
+{
+	struct media_codec_support codecs[4];
+	unsigned index;
+
+	/* A device of H.264 and VP9, and rows that hold rubbish before the question. */
+	setenv("FAKE_HARDWARE", "h264,vp9", 1);
+	fake_reset();
+	vp9_fake.limits_problem = 0;
+	memset(codecs, 0x5a, sizeof(codecs));
+	codecs[0].codec = MEDIA_CODEC_H264;
+	codecs[1].codec = MEDIA_CODEC_HEVC;
+	codecs[2].codec = MEDIA_CODEC_VP9;
+	codecs[3].codec = MEDIA_CODEC_AAC;
+	CHECK_EQ(media_codec_ask(codecs, 4U), 0);
+
+	/* H.264: the hardware, and the one software decoder of a video codec. */
+	CHECK_EQ(codecs[0].problem, 0);
+	CHECK_EQ(codecs[0].width, 4096);
+	CHECK_EQ(codecs[0].height, 4096);
+	CHECK_EQ(codecs[0].software, 1);
+
+	/* H.265: neither. */
+	CHECK_EQ(codecs[1].problem, MEDIA_PROBLEM_DEVICE);
+	CHECK_EQ(codecs[1].width, 0);
+	CHECK_EQ(codecs[1].height, 0);
+	CHECK_EQ(codecs[1].software, 0);
+
+	/* VP9: the hardware only. */
+	CHECK_EQ(codecs[2].problem, 0);
+	CHECK_EQ(codecs[2].width, 4096);
+	CHECK_EQ(codecs[2].height, 2304);
+	CHECK_EQ(codecs[2].software, 0);
+
+	/* A codec that is not a video one. */
+	CHECK_EQ(codecs[3].problem, ENOTSUP);
+	CHECK_EQ(codecs[3].width, 0);
+	CHECK_EQ(codecs[3].height, 0);
+	CHECK_EQ(codecs[3].software, 0);
+
+	/* No device: every video row says so, and H.264 still has its software decoder. */
+	setenv("FAKE_HARDWARE", "", 1);
+	CHECK_EQ(media_codec_ask(codecs, 3U), 0);
+	for (index = 0U; index < 3U; index++) {
+		CHECK_EQ(codecs[index].problem, MEDIA_PROBLEM_DEVICE);
+		CHECK_EQ(codecs[index].width, 0);
+		CHECK_EQ(codecs[index].height, 0);
+	}
+	CHECK_EQ(codecs[0].software, 1);
+	CHECK_EQ(codecs[1].software, 0);
+	CHECK_EQ(codecs[2].software, 0);
+
+	/* No rows to answer. */
+	CHECK_EQ(media_codec_ask(NULL, 1U), EINVAL);
+	CHECK_EQ(media_codec_ask(codecs, 0U), EINVAL);
+	unsetenv("FAKE_HARDWARE");
 }

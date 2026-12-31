@@ -4,3 +4,4 @@ arguments=console
 after=syslogd,networking
 restart=always
 required=YES
+last=yes

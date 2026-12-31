@@ -11,7 +11,10 @@
  * WebGL 1 refuses more than OpenGL ES does (no sized formats, no chain of
  * mipmaps on a side that is not a power of two), so the layer keeps its own
  * table of what each level is and checks every call before OpenGL ES sees it.
- * The calls that upload pixels are in texture-pixels.c.
+ * A depth texture (WEBGL_depth_texture) is read with nearest filters whatever
+ * the page set, which OpenGL ES is given in their place: it reads one with a
+ * linear filter as black.  The calls that upload pixels are in
+ * texture-pixels.c.
  */
 
 #include "webgl/internal.h"
@@ -288,9 +291,11 @@ webgl_tex_parameter(
 {
 	struct webgl_texture *texture;
 	GLint *place;
+	GLint given;
 	int lost;
 	int valid;
 	int begun;
+	int depth;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -319,7 +324,13 @@ webgl_tex_parameter(
 	if (begun != 0)
 		return;
 	*place = value;
-	glTexParameteri(target, parameter, value);
+
+	/* A depth texture is read with nearest filters in OpenGL ES. */
+	given = value;
+	depth = webgl_texture_depth(texture);
+	if (depth && (parameter == GL_TEXTURE_MIN_FILTER || parameter == GL_TEXTURE_MAG_FILTER))
+		given = GL_NEAREST;
+	glTexParameteri(target, parameter, given);
 }
 
 /*
@@ -669,6 +680,20 @@ webgl_tex_image_sizeless(
 	GLenum type)
 {
 	struct webgl_bytes none;
+	int depth;
+	int lost;
+
+	/* A lost context does nothing. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return;
+
+	/* A depth level takes no source of pictures. */
+	depth = webgl_depth_format(format);
+	if (depth && context->depth_textures) {
+		webgl_error(context, "texImage2D", GL_INVALID_OPERATION, "a depth level takes no picture");
+		return;
+	}
 
 	/* An image of no texels, with the checks every one has. */
 	memset(&none, 0, sizeof(none));
@@ -692,6 +717,7 @@ webgl_tex_sub_image_sizeless(
 	struct webgl_bytes none;
 	GLenum kind;
 	int image;
+	int depth;
 
 	/* The texture the target names, if there is one; a face stands for its cube map. */
 	image = webgl_texture_image_target(target);
@@ -704,6 +730,17 @@ webgl_tex_sub_image_sizeless(
 	made = NULL;
 	if (image && place != NULL && *place != NULL)
 		made = webgl_texture_level_find((const struct webgl_texture *)*place, target, level);
+
+	/* A depth level takes no source of pictures. */
+	depth = 0;
+	if (made != NULL)
+		depth = webgl_depth_format(made->format);
+	if (depth) {
+		webgl_error(context, "texSubImage2D", GL_INVALID_OPERATION, "a depth level takes no picture");
+		return;
+	}
+
+	/* The level again, of no texels. */
 	if (made != NULL) {
 		memset(&none, 0, sizeof(none));
 		webgl_tex_image_2d(context, target, level, (GLint)made->format, 0, 0, 0, made->format, made->type, &none);
@@ -949,6 +986,65 @@ webgl_texture_power(
 	return 1;
 }
 
+/*
+ * Tells whether a format is one of depth, with or without a stencil.
+ */
+int
+webgl_depth_format(
+	GLenum format)
+{
+	/* The two of WEBGL_depth_texture. */
+	if (format == GL_DEPTH_COMPONENT || format == GL_DEPTH_STENCIL)
+		return 1;
+
+	/* Not one. */
+	return 0;
+}
+
+/*
+ * Tells whether level 0 of a texture is of a depth format.
+ */
+int
+webgl_texture_depth(
+	const struct webgl_texture *texture)
+{
+	const struct webgl_texture_level *base;
+	int depth;
+
+	/* Level 0 of the first face; a cube map has no depth level. */
+	base = &texture->levels[0][0];
+	if (!base->defined)
+		return 0;
+	depth = webgl_depth_format(base->format);
+
+	/* Succeeded: whether it is. */
+	return depth;
+}
+
+/*
+ * Gives OpenGL ES the filters of a texture bound to its target on the active
+ * unit: the page's, or nearest ones for a depth texture.
+ */
+void
+webgl_texture_filters_give(
+	const struct webgl_texture *texture)
+{
+	GLint minify;
+	GLint magnify;
+	int depth;
+
+	/* A depth texture, of level 0 alone, needs no mipmap filter either. */
+	minify = texture->min_filter;
+	magnify = texture->mag_filter;
+	depth = webgl_texture_depth(texture);
+	if (depth) {
+		minify = GL_NEAREST;
+		magnify = GL_NEAREST;
+	}
+	glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, minify);
+	glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER, magnify);
+}
+
 /* The binding place of a target of the active unit, or NULL when there is no such target. */
 static struct webgl_object **
 texture_binding(
@@ -1166,11 +1262,19 @@ texture_mipmap_check(
 	const struct webgl_texture_level *other;
 	unsigned face;
 	int power;
+	int depth;
 
 	/* A level 0 that has pixels. */
 	first = &texture->levels[0][0];
 	if (!first->defined || first->width == 0 || first->height == 0) {
 		webgl_error(context, "generateMipmap", GL_INVALID_OPERATION, "level 0 has no pixels");
+		return 0;
+	}
+
+	/* A depth texture has level 0 alone. */
+	depth = webgl_texture_depth(texture);
+	if (depth) {
+		webgl_error(context, "generateMipmap", GL_INVALID_OPERATION, "a depth texture has no mipmaps");
 		return 0;
 	}
 

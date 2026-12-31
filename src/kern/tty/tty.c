@@ -529,6 +529,7 @@ static void tty_console_csi(unsigned vt);
 static void tty_console_text(unsigned vt, const char *bytes, unsigned length);
 static void tty_console_attributed_byte(char byte, uint8_t attribute);
 static int tty_render_is_text(unsigned char byte);
+static void tty_render_control(unsigned vt, unsigned char byte);
 static void tty_render(unsigned vt, const char *bytes, size_t length);
 static void tty_echo(struct tty *tty, const char *bytes, size_t length, int echo);
 static void tty_show_pending(void);
@@ -928,11 +929,14 @@ tty_console_input_event(
 		return;
 	}
 
-	/* Maps the key to a byte, applying the control modifier. */
+	/*
+	 * Maps the key to a byte, applying the control modifier.  Backspace
+	 * is DEL, the terminal's erase character; with control it is BS.
+	 */
 	if (key == INPUT_KEY_ENTER)
 		byte = '\n';
 	else if (key == INPUT_KEY_BACKSPACE)
-		byte = 8;
+		byte = (event & INPUT_KEY_CTRL) != 0 ? 8 : 127;
 	else if (key == INPUT_KEY_TAB)
 		byte = '\t';
 	else if (key > 0xffU)
@@ -4171,7 +4175,7 @@ tty_default_termios(
 	    ISIG;
 	termios->c_cc[VINTR] = 3;
 	termios->c_cc[VQUIT] = 28;
-	termios->c_cc[VERASE] = 8;
+	termios->c_cc[VERASE] = 127;
 	termios->c_cc[VKILL] = 21;
 	termios->c_cc[VEOF] = 4;
 	termios->c_cc[VSTART] = 17;
@@ -4290,12 +4294,18 @@ tty_console_csi(
 		(void)kern_text_set_cursor(row, column);
 		break;
 	case 'J':
-		/* Blanks the whole screen, which leaves only plain cells. */
+		/* Blanks the whole screen for 2, which leaves only plain cells, and from the cursor to the screen's end for none or 0. */
 		if (amount == 2U) {
 			for (row = 0; row < rows; row++)
 				tty_clear_span(row, 0U, columns);
 			(void)kern_text_set_cursor(0U, 0U);
 			console_attribute_marked[vt] = 0;
+		} else if (!amount_present || amount == 0U) {
+			tty_clear_span(state_row, state_column,
+				       columns - state_column);
+			for (row = state_row + 1U; row < rows; row++)
+				tty_clear_span(row, 0U, columns);
+			(void)kern_text_set_cursor(state_row, state_column);
 		}
 
 		break;
@@ -4449,25 +4459,43 @@ tty_console_attributed_byte(
 	kern_text_write(before_row, before_column, attribute, cell);
 }
 
-/* Tells whether a byte is shown as it is when no escape sequence is open. */
+/*
+ * Tells whether a byte goes to the display as it is when no escape sequence
+ * is open: a printable byte, and the four controls every display carries out.
+ */
 static int
 tty_render_is_text(
 	unsigned char byte)
 {
-	/* An escape starts a sequence. */
-	if (byte == 0x1bU)
-		return 0;
+	/* The display moves the cursor for these. */
+	if (byte == '\n' || byte == '\r' || byte == '\b' || byte == '\t')
+		return 1;
 
-	/* NUL is a fill character and shows nothing. */
-	if (byte == 0x00U)
-		return 0;
-
-	/* So is DEL. */
-	if (byte == 0x7fU)
+	/* Any other control byte would be drawn as a character. */
+	if (byte < 0x20U || byte == 0x7fU)
 		return 0;
 
 	/* Any other byte is shown. */
 	return 1;
+}
+
+/*
+ * Carries out a control byte the display does not know.
+ *
+ * A vertical tab and a form feed move down a row, as a line feed does.  The
+ * others (the bell, the fill characters and the rest) show nothing and leave
+ * the cursor where it is.
+ */
+static void
+tty_render_control(
+	unsigned vt,
+	unsigned char byte)
+{
+	static const char line_feed = '\n';
+
+	/* Only the two line movements have a meaning here. */
+	if (byte == 0x0bU || byte == 0x0cU)
+		tty_console_text(vt, &line_feed, 1U);
 }
 
 /*
@@ -4481,7 +4509,6 @@ tty_render(
 	const char *bytes,
 	size_t length)
 {
-	static const char escape = '\033';
 	struct tty_csi_parser *parser;
 	enum tty_csi_result meaning;
 	size_t index;
@@ -4526,15 +4553,6 @@ tty_render(
 			/* Stops at the end of the write. */
 			if (index == length)
 				break;
-
-			/*
-			 * A NUL or DEL shows nothing, as on a VT100, and is what the
-			 * fill characters of the output flags are made of.
-			 */
-			if (bytes[index] == 0x00 || bytes[index] == 0x7f) {
-				index++;
-				continue;
-			}
 		}
 
 		/* Feeds one byte of an escape sequence to the console's reader. */
@@ -4545,13 +4563,12 @@ tty_render(
 		/* Carries out what the byte meant to the reader. */
 		switch (meaning) {
 		case TTY_CSI_PLAIN:
-			/* Shows a text byte. */
-			tty_console_text(vt, &byte, 1U);
-			break;
-		case TTY_CSI_LITERAL:
-			/* Shows an escape that starts no control sequence, and the byte after it. */
-			tty_console_text(vt, &escape, 1U);
-			tty_console_text(vt, &byte, 1U);
+			/* The byte is part of no sequence: text, or a control. */
+			is_text = tty_render_is_text((unsigned char)byte);
+			if (is_text)
+				tty_console_text(vt, &byte, 1U);
+			else
+				tty_render_control(vt, (unsigned char)byte);
 			break;
 		case TTY_CSI_COMMAND:
 			/* Carries out the finished sequence. */
@@ -6880,8 +6897,7 @@ tty_input_unthrottle(
  * Gives the console's terminals the serial line they are shown on.
  *
  * The line's present settings are read once so that the terminals report
- * them, and a terminal whose erase character is still the default takes
- * DEL, which is what a serial terminal's Backspace key sends.
+ * them.
  */
 void
 tty_console_set_line(
@@ -6891,7 +6907,6 @@ tty_console_set_line(
 	struct tty_line_settings actual;
 	const struct tty_line_ops *registered;
 	unsigned long irq;
-	unsigned i;
 
 	/* Only one line is ever shown; a second registration is ignored. */
 	registered = tty_line_ops_get(&console_line);
@@ -6922,16 +6937,6 @@ tty_console_set_line(
 	console_line.actual = actual;
 
 	spin_unlock_irqrestore(&console_line.lock, irq);
-
-	/* Makes the terminals' erase character DEL where it is still the default BS. */
-	for (i = 0; i < TTY_VT_COUNT; i++) {
-		irq = spin_lock_irqsave(&console_ttys[i].lock);
-
-		if (console_ttys[i].termios.c_cc[VERASE] == 8)
-			console_ttys[i].termios.c_cc[VERASE] = 127;
-
-		spin_unlock_irqrestore(&console_ttys[i].lock, irq);
-	}
 
 	/* Publishes the operations last, so a reader that sees them sees the pointer above. */
 	__atomic_store_n(&console_line.ops, ops, __ATOMIC_RELEASE);

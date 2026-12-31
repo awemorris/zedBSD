@@ -164,6 +164,8 @@ static int grid_align_baselines(struct layout_box *box, struct grid_state *grid,
 static int grid_relays(const struct layout_box *box, const struct layout_box *item);
 static int grid_relay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, layout_unit height, int align);
 static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
+static layout_unit grid_keyword_height(const struct layout_box *item, layout_unit content, layout_unit own);
+static int grid_width_limit(struct layout_tree *tree, struct layout_box *item, const struct css_length *limit, layout_unit area, layout_unit *bound);
 static layout_unit grid_clamp_unit(int64_t value);
 static layout_unit grid_area_content(const struct layout_box *item, layout_unit area, layout_unit frame);
 static layout_unit grid_outer_height(const struct layout_box *item);
@@ -769,6 +771,7 @@ grid_layout(
 	layout_unit y;
 	layout_unit area_width;
 	layout_unit area_height;
+	layout_unit own_height;
 	layout_unit outer;
 	layout_unit outer_width;
 	layout_unit frame;
@@ -1281,11 +1284,14 @@ grid_layout(
 		if (align == CSS_ALIGN_STRETCH && child->style->height.unit == CSS_UNIT_AUTO &&
 		    child->style->display != CSS_DISPLAY_TABLE && child->style->display != CSS_DISPLAY_INLINE_TABLE &&
 		    (!grid_ratio_stretched(child, box, &ratio_fit) || !ratio_fit)) {
+			own_height = child->height;
 			child->height = grid_area_content(child, area_height, frame);
 			if (child->height < 0)
 				child->height = 0;
-			if (subgrid == 0)
+			if (subgrid == 0) {
 				child->height = grid_clamp_height(child, child->height, area_height, frame);
+				child->height = grid_keyword_height(child, child->height, own_height);
+			}
 		}
 
 		/* Its place, moved down by the room it leaves when it is at the end or the center. */
@@ -4767,6 +4773,58 @@ grid_item_bound(
 }
 
 /*
+ * Finds a minimum or a maximum width of an item as the width its box-sizing names, or -1 for none: a length, a percentage
+ * of its area (-1: not known yet), or a width of its content that a keyword stands for.  The item's box model is left
+ * resolved against the area.
+ */
+static int
+grid_width_limit(
+	struct layout_tree *tree,
+	struct layout_box *item,
+	const struct css_length *limit,
+	layout_unit area,
+	layout_unit *bound)
+{
+	layout_unit most;
+	layout_unit least;
+	layout_unit frame;
+	layout_unit room;
+	int keyword;
+	int error;
+
+	/* No keyword, or a picture, whose size its own layout limits. */
+	*bound = grid_item_bound(limit, area);
+	keyword = layout_length_keyword(limit);
+	if (!keyword || item->replaced || item->grid_orthogonal || item->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* The widths of the content. */
+	layout_box_model(item, area < 0 ? 0 : area);
+	error = layout_content_widths(tree, item, &most, &least);
+	if (error != 0)
+		return error;
+	layout_box_model(item, area < 0 ? 0 : area);
+	frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
+
+	/* The one the keyword stands for: fit-content is the room in the area, within the two. */
+	*bound = limit->unit == CSS_UNIT_MIN_CONTENT ? least : most;
+	if (limit->unit == CSS_UNIT_FIT_CONTENT && area >= 0) {
+		room = grid_clamp_unit((int64_t)area - item->margin[CSS_LEFT] - item->margin[CSS_RIGHT] - frame);
+		if (*bound > room)
+			*bound = room;
+		if (*bound < least)
+			*bound = least;
+	}
+
+	/* A border box holds the frame too. */
+	if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		*bound = grid_clamp_unit((int64_t)*bound + frame);
+
+	/* Succeeded: the limit is known. */
+	return 0;
+}
+
+/*
  * Measures what an item contributes to a column: its margin box's width
  * when its content is sized at its min-content or max-content width (or its
  * own width, when that is a length), held within its minimum and maximum
@@ -4792,6 +4850,7 @@ grid_column_item_contribution(
 	layout_unit bound;
 	layout_unit ratio_width;
 	layout_unit basis;
+	layout_unit limit_area;
 	layout_unit rows;
 	struct css_length saved_height;
 	int definite;
@@ -4799,6 +4858,7 @@ grid_column_item_contribution(
 	int item_rows;
 	int grows;
 	int basis_definite;
+	int keyword;
 
 	/* A percentage maximum depends on the area the contribution decides, so it counts as none; a percentage minimum counts as one of zero. */
 	item = grid_item->box;
@@ -4834,8 +4894,20 @@ grid_column_item_contribution(
 	/* The preferred width, when it is a length. */
 	definite = item->style->width.unit == CSS_UNIT_PX;
 
+	/* One that is the widest or the narrowest width of the content is that in every contribution. */
+	keyword = 0;
+	if (!item->replaced && !item->grid_orthogonal && item->physical_style == NULL && item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		if (item->style->width.unit == CSS_UNIT_MAX_CONTENT) {
+			kind = GRID_CONTRIBUTION_MAX_CONTENT;
+			keyword = 1;
+		} else if (item->style->width.unit == CSS_UNIT_MIN_CONTENT) {
+			kind = GRID_CONTRIBUTION_MIN_CONTENT;
+			keyword = 1;
+		}
+	}
+
 	/* The minimum contribution of an item with an auto width is its minimum width, when that is a length. */
-	if (kind == GRID_CONTRIBUTION_MINIMUM && !definite) {
+	if (kind == GRID_CONTRIBUTION_MINIMUM && !definite && !keyword) {
 		bound = grid_item_bound(&item->style->min_width, 0);
 		if (bound >= 0) {
 			if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
@@ -4952,8 +5024,13 @@ grid_column_item_contribution(
 			return error;
 	}
 
-	/* Held within the maximum and minimum widths. */
-	bound = grid_item_bound(&own->max_width, basis);
+	/* Held within the maximum and minimum widths; fit-content has no room for the narrowest one. */
+	limit_area = basis;
+	if (own->max_width.unit == CSS_UNIT_FIT_CONTENT && kind != GRID_CONTRIBUTION_MAX_CONTENT)
+		limit_area = 0;
+	error = grid_width_limit(tree, item, &own->max_width, limit_area, &bound);
+	if (error != 0)
+		return error;
 	if (bound >= 0) {
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			bound -= frame;
@@ -4961,6 +5038,12 @@ grid_column_item_contribution(
 			content = bound;
 	}
 	bound = grid_item_bound(&own->min_width, 0);
+	if (bound < 0) {
+		/* A minimum of fit-content is the narrowest width in no room, and the widest without a limit. */
+		error = grid_width_limit(tree, item, &own->min_width, kind == GRID_CONTRIBUTION_MAX_CONTENT ? -1 : 0, &bound);
+		if (error != 0)
+			return error;
+	}
 	if (bound >= 0) {
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			bound -= frame;
@@ -5540,11 +5623,12 @@ grid_lay_item(
 	layout_unit frame_y;
 	layout_unit sizing;
 	layout_unit sizing_y;
-	layout_unit bound;
 	layout_unit limit_h;
 	layout_unit transferred_max;
 	layout_unit transferred_min;
 	layout_unit ratio_height;
+	layout_unit most_width;
+	layout_unit least_width;
 	int floored;
 	struct css_length saved_height;
 	int left_auto;
@@ -5571,6 +5655,13 @@ grid_lay_item(
 		if (error != 0)
 			return error;
 	}
+
+	/* The most and the least its limits let it be. */
+	error = grid_width_limit(tree, item, &item->style->max_width, width, &most_width);
+	if (error == 0)
+		error = grid_width_limit(tree, item, &item->style->min_width, width, &least_width);
+	if (error != 0)
+		return error;
 
 	own = layout_style_w(tree, item);
 	if (own == NULL)
@@ -5692,12 +5783,10 @@ grid_lay_item(
 			content = transferred_min;
 	}
 
-	bound = grid_item_bound(&saved.max_width, width);
-	if (bound >= 0 && content > bound - sizing)
-		content = bound - sizing;
-	bound = grid_item_bound(&saved.min_width, width);
-	if (bound >= 0 && content < bound - sizing)
-		content = bound - sizing;
+	if (most_width >= 0 && content > most_width - sizing)
+		content = most_width - sizing;
+	if (least_width >= 0 && content < least_width - sizing)
+		content = least_width - sizing;
 	if (content < 0)
 		content = 0;
 
@@ -6466,8 +6555,10 @@ grid_relay_item(
 		content = 0;
 
 	/* The definite height keeps within the item's own maximum and minimum heights (a subgrid in rows fills the area). */
-	if (subgrid == 0)
+	if (subgrid == 0) {
 		content = grid_clamp_height(item, content, height, frame);
+		content = grid_keyword_height(item, content, item->height);
+	}
 
 	/* A box with a ratio that its area stretches is no narrower than its content's least width while it shows its overflow. */
 	fit = 0;
@@ -6833,6 +6924,29 @@ grid_clamp_height(
 		if (limit > content)
 			content = limit;
 	}
+	return content;
+}
+
+/* Holds a content height an item is given within the limits that are its content's height, which it was laid out with (own). */
+static layout_unit
+grid_keyword_height(
+	const struct layout_box *item,
+	layout_unit content,
+	layout_unit own)
+{
+	int limited;
+
+	/* No taller than a maximum. */
+	limited = layout_item_holds(item, &item->style->max_height);
+	if (limited && content > own)
+		return own;
+
+	/* No shorter than a minimum. */
+	limited = layout_item_holds(item, &item->style->min_height);
+	if (limited && content < own)
+		return own;
+
+	/* The height as it was given. */
 	return content;
 }
 

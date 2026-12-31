@@ -256,6 +256,8 @@ static struct service *add_desktop_wait_stop(struct service **getty);
 static void case_desktop_shown_greeter(void);
 static void case_desktop_shown_restart(void);
 static void case_desktop_shown_requires(void);
+static void case_last_round(void);
+static void case_last_replaced(void);
 
 /* Reads the host's monotonic clock, which the control socket's own waits use. */
 static uint64_t
@@ -860,6 +862,7 @@ reset(
 	memset(services, 0, sizeof(services));
 	deferred_count = 0;
 	login_first = 0;
+	last_round_begun = 0;
 	control_listener = LISTENER_DESCRIPTOR;
 
 	/* The pretended time and what is planned. */
@@ -1417,6 +1420,71 @@ case_replaced(
 	RUN(reap_children(), "replaced_action");
 	CHECK(fork_count == 0, "replaced_action: nothing started");
 	CHECK(getty->state == SERVICE_SKIPPED, "replaced_action: still held back");
+}
+
+/* The console's login is left out of the boot's rounds and started by its own. */
+static void
+case_last_round(
+	void)
+{
+	struct service *getty;
+	struct service *late;
+
+	reset();
+	getty = add_service("getty", 0);
+	getty->last = 1;
+	late = add_service("late", 0);
+	late->late = 1;
+	login_first = 1;
+	RUN(start_enabled_services(), "last_round");
+	CHECK(late->state == SERVICE_RUNNING, "last_round: the late service runs");
+	CHECK(getty->state == SERVICE_STOPPED, "last_round: the login waits");
+	CHECK(fork_count == 1, "last_round: one process");
+	last_round_begun = 1;
+	RUN(start_round(START_ROUND_LAST), "last_round");
+	CHECK(getty->state == SERVICE_RUNNING, "last_round: the login runs");
+	CHECK(fork_count == 2, "last_round: started once");
+}
+
+/* A greeter that gives up while the boot starts services gives the login its round; one still up keeps it back. */
+static void
+case_last_replaced(
+	void)
+{
+	struct service *greeter;
+	struct service *getty;
+	struct service *slow;
+
+	/* The greeter ends while a service comes up. */
+	reset();
+	greeter = add_service("greeter", 0);
+	strcpy(greeter->replaces, "getty");
+	getty = add_service("getty", 0);
+	getty->last = 1;
+	slow = add_service("slow", 1);
+	(void)add_running(greeter);
+	processes[0].ends_at = 500U;
+	RUN(start_enabled_services(), "last_replaced");
+	CHECK(slow->pid == 0, "last_replaced: the slow one gave up");
+	CHECK(greeter->pid == 0, "last_replaced: the greeter ended");
+	CHECK(getty->state == SERVICE_STOPPED, "last_replaced: the login waits");
+	last_round_begun = 1;
+	RUN(start_round(START_ROUND_LAST), "last_replaced");
+	CHECK(getty->state == SERVICE_RUNNING, "last_replaced: the login runs");
+
+	/* The greeter stays up through the last round and ends after it. */
+	reset();
+	greeter = add_service("greeter", 0);
+	strcpy(greeter->replaces, "getty");
+	getty = add_service("getty", 0);
+	getty->last = 1;
+	RUN(start_enabled_services(), "last_kept");
+	last_round_begun = 1;
+	RUN(start_round(START_ROUND_LAST), "last_kept");
+	CHECK(getty->state == SERVICE_SKIPPED, "last_kept: the login is stood in for");
+	processes[0].ends_at = now_ms;
+	RUN(reap_children(), "last_kept");
+	CHECK(getty->state == SERVICE_RUNNING, "last_kept: the login follows the greeter");
 }
 
 /* A start held behind the request is refused, and its client is told. */
@@ -2309,6 +2377,8 @@ main(
 	case_desktop_shown_greeter();
 	case_desktop_shown_restart();
 	case_desktop_shown_requires();
+	case_last_round();
+	case_last_replaced();
 	reset();
 
 	/* Reports the failed checks. */

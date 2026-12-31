@@ -120,6 +120,11 @@ The secret from which stable IPv6 identifiers are derived.
 .B /var/db/wifi-off
 Present while Wi-Fi was last turned off by request; Wi-Fi stays off at boot
 while it is there.
+.TP
+.B /var/log/messages
+What the daemon and the programs it runs report, through
+.BR syslogd (8);
+nothing of it is written to the console.
 .SH EXIT STATUS
 .B networkd
 runs until it is stopped.
@@ -131,4 +136,5 @@ socket.
 .BR route (8),
 .BR dhcpc (8),
 .BR wifi (8),
+.BR syslogd (8),
 .BR init (8)

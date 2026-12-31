@@ -216,6 +216,8 @@ webgl_copy_tex_image_2d(
 	int layered;
 	int failed;
 	int error;
+	int was_depth;
+	int is_depth;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -281,8 +283,14 @@ webgl_copy_tex_image_2d(
 	}
 
 	/* The level is the texture's, and what was copied stays in the recording until a submit. */
+	was_depth = webgl_texture_depth(texture);
 	webgl_texture_level_set(texture, target, level, width, height, internal_format, type);
 	webgl_texture_settle(context, texture);
+
+	/* A texture that was one of depth has the page's filters given again. */
+	is_depth = webgl_texture_depth(texture);
+	if (was_depth != is_depth)
+		webgl_texture_filters_give(texture);
 	kept = (uint64_t)width * (uint64_t)height * webgl_texel_kept(type);
 	webgl_context_spend(context, kept, 0U);
 }
@@ -314,6 +322,7 @@ webgl_copy_tex_sub_image_2d(
 	int begun;
 	int layered;
 	int failed;
+	int depth;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -349,6 +358,13 @@ webgl_copy_tex_sub_image_2d(
 	made = webgl_texture_level_find(texture, target, level);
 	if (made == NULL) {
 		webgl_error(context, "copyTexSubImage2D", GL_INVALID_OPERATION, "the level has no image");
+		return;
+	}
+
+	/* A depth level takes nothing from what is drawn to. */
+	depth = webgl_depth_format(made->format);
+	if (depth) {
+		webgl_error(context, "copyTexSubImage2D", GL_INVALID_OPERATION, "a depth level is not copied into");
 		return;
 	}
 	if ((int64_t)to_x + (int64_t)width > (int64_t)made->width || (int64_t)to_y + (int64_t)height > (int64_t)made->height) {

@@ -62,6 +62,7 @@ static void test_vertex_arrays(struct gpu_share *share);
 static void test_objects_gone(struct gpu_share *share);
 static void test_contexts_gone(struct gpu_share *share);
 static void test_defer(struct gpu_share *share);
+static void test_depth_textures(struct gpu_share *share);
 
 /* Runs the checks and prints the count of those that failed. */
 int
@@ -130,6 +131,7 @@ main(
 	test_vertex_arrays(share);
 	test_contexts_gone(share);
 	test_defer(share);
+	test_depth_textures(share);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -788,4 +790,42 @@ test_defer(
 	webgl_object_drop(texture);
 	page_close(session, context);
 	check(webgl_memory_held() == 0U, "nothing is left");
+}
+
+/* A depth level counts two bytes a texel of shorts and eight of the others, a small one twice. */
+static void
+test_depth_textures(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_object *texture;
+	struct webgl_bytes none;
+	int error;
+
+	error = page_open(share, 0, &session, &context);
+	if (error != 0)
+		return;
+	webgl_extension_enable(context, WEBGL_EXT_DEPTH_TEXTURE);
+	memset(&none, 0, sizeof(none));
+	texture = webgl_create_texture(context);
+	webgl_bind_texture(context, GL_TEXTURE_2D, texture);
+
+	/* 1024 by 1024 of each type. */
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 1024, 1024, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);
+	expect(context, GL_NO_ERROR, "a depth level of shorts");
+	check(webgl_memory_held() == PLAIN_BUFFER + 2U * MIB, "a 1024 depth texture of shorts counts 2 MiB");
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 1024, 1024, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &none);
+	check(webgl_memory_held() == PLAIN_BUFFER + 8U * MIB, "of integers 8 MiB");
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL, 1024, 1024, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, &none);
+	check(webgl_memory_held() == PLAIN_BUFFER + 8U * MIB, "with stencil 8 MiB");
+
+	/* A small level counts its copy too. */
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, 4, 4, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &none);
+	check(webgl_memory_held() == PLAIN_BUFFER + 4U * 4U * 2U * 2U, "a small depth level counts twice");
+	expect(context, GL_NO_ERROR, "the depth levels record nothing");
+
+	webgl_object_drop(texture);
+	page_close(session, context);
+	check(webgl_memory_held() == 0U, "depth textures go with their context");
 }

@@ -16,6 +16,7 @@
 		media_webm_stream_*;
 		media_writer_*;
 		media_codec_load;
+		media_codec_ask;
 		media_codec_reason;
 		media_codec_hardware;
 		media_decoder_*;
