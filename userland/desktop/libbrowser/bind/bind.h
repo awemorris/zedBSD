@@ -637,6 +637,8 @@ struct bind_tape_item {
 	unsigned char *bytes;
 	struct img_bitmap *bitmap;
 	int origin_clean;
+	/* An ImageBitmap made with premultiplyAlpha 'none' (struct bind_image_bitmap's straight). */
+	int straight;
 	uint64_t width;
 	uint64_t height;
 };

@@ -640,6 +640,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgl-state.c \
 	$(LIBBROWSER_DIR)/bind/webgl-buffer.c \
 	$(LIBBROWSER_DIR)/bind/webgl-texture.c \
+	$(LIBBROWSER_DIR)/bind/webgl-picture.c \
 	$(LIBBROWSER_DIR)/bind/webgl-framebuffer.c \
 	$(LIBBROWSER_DIR)/bind/webgl-program.c \
 	$(LIBBROWSER_DIR)/bind/webgl-uniform.c

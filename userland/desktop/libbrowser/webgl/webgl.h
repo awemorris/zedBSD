@@ -353,6 +353,27 @@ void webgl_tex_image_2d(struct webgl_context *context, GLenum target, GLint leve
 void webgl_tex_sub_image_2d(struct webgl_context *context, GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const struct webgl_bytes *bytes);
 void webgl_generate_mipmap(struct webgl_context *context, GLenum target);
 
+/*
+ * A picture to upload: 0xAARRGGBB pixels, the top row first, their colours
+ * not multiplied by alpha; pixels NULL is a transparent one.  settled is
+ * nonzero for a picture whose colours and rows the page settled when it made
+ * it: the unpack parameters are then not looked at, and multiplied says
+ * whether its colours are uploaded multiplied.
+ */
+struct webgl_picture {
+	const uint32_t *pixels;
+	GLsizei width;
+	GLsizei height;
+	int settled;
+	int multiplied;
+};
+
+void webgl_tex_image_picture(struct webgl_context *context, GLenum target, GLint level, GLint internal_format, GLenum format, GLenum type, const struct webgl_picture *picture);
+void webgl_tex_sub_image_picture(struct webgl_context *context, GLenum target, GLint level, GLint x, GLint y, GLenum format, GLenum type, const struct webgl_picture *picture);
+
+/* Records INVALID_VALUE for a source that has no picture now: function is the WebGL name the page called. */
+void webgl_refuse_picture(struct webgl_context *context, const char *function);
+
 /* compressedTexImage2D and compressedTexSubImage2D: no compressed format is offered, so every one is refused. */
 void webgl_compressed_refuse(struct webgl_context *context, const char *function, GLenum target);
 
