@@ -14,4 +14,4 @@ SERVICE_SOURCES := \
 	userland/base/service/zsv1-protocol.c \
 	userland/base/service/zsv1-client.c
 
-$(eval $(call USERLAND_PACKAGE,service,service,*,y,basic,$(SERVICE_SOURCES),y,base,,,0755,program,,,sbin))
+$(eval $(call USERLAND_PACKAGE,service,service,*,y,basic,$(SERVICE_SOURCES),y,base,,base/libedit,0755,program,,,sbin))
