@@ -2753,8 +2753,9 @@ canvas_native_op(
 }
 
 /*
- * The canvas's width or height was set (canvasReset): a context it has
- * starts again at the attributes' size, even when the size is the same.
+ * The canvas's width or height was set (canvasReset): a 2D context starts
+ * again at the attributes' size, even when the size is the same, and a WebGL
+ * context only when the size changes.
  */
 static int
 canvas_native_reset(
