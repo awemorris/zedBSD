@@ -47,7 +47,8 @@ enum module_section {
 	MODULE_SECTION_ELEMENT = 9,
 	MODULE_SECTION_CODE = 10,
 	MODULE_SECTION_DATA = 11,
-	MODULE_SECTION_DATA_COUNT = 12
+	MODULE_SECTION_DATA_COUNT = 12,
+	MODULE_SECTION_TAG = 13
 };
 
 /* What reading a module needs besides the module itself. */
@@ -68,7 +69,7 @@ struct module_name {
 };
 
 /* Where each section stands in the order of a module, by its number; the custom ones go anywhere. */
-static const uint8_t module_ranks[] = {0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 11U, 12U, 10U};
+static const uint8_t module_ranks[] = {0U, 1U, 2U, 3U, 4U, 5U, 7U, 8U, 9U, 10U, 12U, 13U, 11U, 6U};
 
 static int module_begin(struct wasm_reader *reader, const uint8_t *bytes, size_t size, struct wasm_error *error);
 static int module_read_header(struct wasm_reader *reader);
@@ -88,6 +89,8 @@ static int module_read_memory(struct module_parse *parse, struct wasm_reader *re
 static int module_read_memory_type(struct module_parse *parse, struct wasm_reader *reader);
 static int module_read_globals(struct module_parse *parse, struct wasm_reader *reader);
 static int module_read_global_type(struct wasm_reader *reader, struct wasm_global *global);
+static int module_read_tags(struct module_parse *parse, struct wasm_reader *reader);
+static int module_read_tag_type(struct module_parse *parse, struct wasm_reader *reader, struct wasm_tag *tag);
 static int module_read_exports(struct module_parse *parse, struct wasm_reader *reader);
 static int module_read_export(struct module_parse *parse, struct wasm_reader *reader, struct wasm_export *export);
 static int module_check_names(struct module_parse *parse, struct wasm_reader *reader);
@@ -211,6 +214,7 @@ wasm_module_free(
 	free(module->functions);
 	free(module->tables);
 	free(module->globals);
+	free(module->tags);
 	free(module->exports);
 	free(module->elements);
 	free(module->data);
@@ -389,6 +393,9 @@ module_read_section(
 		break;
 	case MODULE_SECTION_GLOBAL:
 		status = module_read_globals(parse, reader);
+		break;
+	case MODULE_SECTION_TAG:
+		status = module_read_tags(parse, reader);
 		break;
 	case MODULE_SECTION_EXPORT:
 		status = module_read_exports(parse, reader);
@@ -589,6 +596,11 @@ module_read_imports(
 	if (module->globals == NULL)
 		return ENOMEM;
 
+	/* Allocates the same room in the list of tags. */
+	module->tags = calloc(count, sizeof(*module->tags));
+	if (module->tags == NULL)
+		return ENOMEM;
+
 	/* Reads each import. */
 	for (index = 0U; index < count; index++) {
 		status = module_read_import(parse, reader, index);
@@ -601,6 +613,7 @@ module_read_imports(
 	module->imported_functions = module->function_count;
 	module->imported_tables = module->table_count;
 	module->imported_globals = module->global_count;
+	module->imported_tags = module->tag_count;
 
 	/* Succeeded: the imports are read. */
 	return 0;
@@ -617,6 +630,7 @@ module_read_import(
 	struct wasm_import *import;
 	struct wasm_function *function;
 	struct wasm_global *global;
+	struct wasm_tag *tag;
 	uint32_t start;
 	uint8_t kind;
 	int status;
@@ -679,6 +693,16 @@ module_read_import(
 		global->import = index;
 		import->index = module->global_count;
 		module->global_count++;
+		break;
+	case WASM_KIND_TAG:
+		tag = &module->tags[module->tag_count];
+		status = module_read_tag_type(parse, reader, tag);
+		if (status != 0)
+			return status;
+
+		tag->import = index;
+		import->index = module->tag_count;
+		module->tag_count++;
 		break;
 	default:
 		return wasm_reader_fail(reader, start, "unknown import kind 0x%02x", (unsigned)kind);
@@ -1031,6 +1055,85 @@ module_read_global_type(
 	return 0;
 }
 
+/* Reads the tag section: the tags the module defines. */
+static int
+module_read_tags(
+	struct module_parse *parse,
+	struct wasm_reader *reader)
+{
+	struct wasm_module *module;
+	struct wasm_tag *tags;
+	struct wasm_tag *tag;
+	uint32_t count;
+	uint32_t index;
+	int status;
+
+	/* Reads how many tags are defined. */
+	module = parse->module;
+	status = module_read_count(reader, WASM_MAX_TAGS - module->tag_count, "tags", &count);
+	if (status != 0)
+		return status;
+
+	if (count == 0U)
+		return 0;
+
+	/* Makes the list long enough for the imported and the defined ones. */
+	tags = realloc(module->tags, (size_t)(module->tag_count + count) * sizeof(*tags));
+	if (tags == NULL)
+		return ENOMEM;
+
+	module->tags = tags;
+
+	/* Reads each tag's type. */
+	for (index = 0U; index < count; index++) {
+		tag = &tags[module->tag_count];
+		memset(tag, 0, sizeof(*tag));
+		status = module_read_tag_type(parse, reader, tag);
+		if (status != 0)
+			return status;
+
+		tag->import = WASM_NONE;
+		module->tag_count++;
+	}
+
+	/* Succeeded: the tags are declared. */
+	return 0;
+}
+
+/* Reads a tag's type: the attribute of an exception (0), then the number of a function type with no results. */
+static int
+module_read_tag_type(
+	struct module_parse *parse,
+	struct wasm_reader *reader,
+	struct wasm_tag *tag)
+{
+	uint32_t start;
+	uint8_t attribute;
+	int status;
+
+	/* The only attribute the format has is an exception's. */
+	start = reader->at;
+	status = wasm_read_byte(reader, &attribute);
+	if (status != 0)
+		return status;
+
+	if (attribute != 0U)
+		return wasm_reader_fail(reader, start, "exception attribute %u not supported", (unsigned)attribute);
+
+	/* The type, which must be one of the module's. */
+	start = reader->at;
+	status = module_read_type_index(parse, reader, &tag->type);
+	if (status != 0)
+		return status;
+
+	/* A tag carries parameters, and gives nothing back. */
+	if (parse->module->types[tag->type].results != 0U)
+		return wasm_reader_fail(reader, start, "tag signature %u has non-void return", (unsigned)tag->type);
+
+	/* Succeeded: the type is read. */
+	return 0;
+}
+
 /* Reads the export section and checks that its names differ. */
 static int
 module_read_exports(
@@ -1112,6 +1215,9 @@ module_read_export(
 		break;
 	case WASM_KIND_GLOBAL:
 		bound = module->global_count;
+		break;
+	case WASM_KIND_TAG:
+		bound = module->tag_count;
 		break;
 	default:
 		return wasm_reader_fail(reader, start, "unknown export kind 0x%02x", (unsigned)kind);
