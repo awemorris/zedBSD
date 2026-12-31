@@ -302,7 +302,7 @@ webgl_renderbuffer_storage(
 	renderbuffer->width = width;
 	renderbuffer->height = height;
 	renderbuffer->bytes = wanted;
-	webgl_context_spend(context, renderbuffer->bytes);
+	webgl_context_spend(context, renderbuffer->bytes, 0U);
 }
 
 /*
