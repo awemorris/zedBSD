@@ -321,6 +321,7 @@ static int prelude_frame_time(struct vm_realm *realm, vm_value this_value, const
 static int prelude_animation_catch_up(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_timeline_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static float window_media_measure(void *context, int measure, int root);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_query_array(struct vm_realm *realm, const struct wb_units *written, const struct wb_vector *ends, vm_value *result);
@@ -8885,9 +8886,29 @@ bind_window_media_matches(
 
 	/* The list tested at the viewport, the resolution and the screen. */
 	bind_window_media_env(window, &env);
+	env.measure = window_media_measure;
+	env.measure_context = window;
 	status = css_media_text_matches(units.data, units.length, &env, matches);
 	wb_units_release(&units);
 	return status;
+}
+
+/* One font unit of a media query of a window, as its host measures it by the initial font (the em and rem forms are alike); negative without one. */
+static float
+window_media_measure(
+	void *context,
+	int measure,
+	int root)
+{
+	const struct bind_window *window;
+
+	UNUSED_PARAMETER(root);
+	window = context;
+	if (window->host.media_font_unit == NULL)
+		return -1.0f;
+
+	/* Succeeded: the host's answer. */
+	return window->host.media_font_unit(window->host.context, measure);
 }
 
 /*

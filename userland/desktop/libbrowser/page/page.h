@@ -2226,6 +2226,8 @@ int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_eng
 int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
 /* Gives an engine the measure of the digit 0 and forgets its styles when a width it kept changed (1; else 0).  context is the page. */
 int page_zero_refresh(void *context, struct css_engine *engine, struct dom_document *document);
+/* Gives one font unit of a media query of a script's by the initial font, the page laid out first (context is the page; geometry.c). */
+float page_media_font_unit(void *context, int measure);
 void page_svg_references_mark(struct page *page, struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
 /* Adds the inline svg elements of a document whose pictures what ids name may draw otherwise now (images.c). */
 int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
