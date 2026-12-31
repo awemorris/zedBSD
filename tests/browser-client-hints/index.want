@@ -1,0 +1,14 @@
+CH header sec-ch-ua: "Not:A-Brand";v="8", "Chromium";v="156"
+CH header sec-ch-ua-full-version-list: "Not:A-Brand";v="8.0.0.0", "Chromium";v="156.0.8078.73"
+CH header sec-ch-ua-full-version: "156.0.8078.73"
+CH script brands: "Not:A-Brand";v="8", "Chromium";v="156"
+CH script toJSON: "Not:A-Brand";v="8", "Chromium";v="156"
+CH script fullVersionList: "Not:A-Brand";v="8.0.0.0", "Chromium";v="156.0.8078.73"
+CH script uaFullVersion: "156.0.8078.73"
+CH same brands: true
+CH same full version list: true
+CH same full version: true
+CH same machine: true
+CH same platform: true
+CH user agent: Chrome/156.0.0.0 Safari/537.36 Mikuscape/1.0
+CH same user agent: true

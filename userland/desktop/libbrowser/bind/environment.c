@@ -3706,7 +3706,7 @@ environment_navigator_agent_data(
 	unsigned count,
 	vm_value *result)
 {
-	struct net_agent_brand brands[3];
+	struct net_agent_brand brands[NET_AGENT_BRANDS];
 	char text[512];
 	const char *family;
 	const char *bits;
@@ -3727,7 +3727,7 @@ environment_navigator_agent_data(
 	net_agent_platform_version(version, sizeof(version));
 
 	/* The fields, one string. */
-	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_OWN_MAJOR, WB_AGENT_OWN_FULL, family, bits, version, WB_AGENT_PLATFORM);
+	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_MAJOR, WB_AGENT_BUILD, family, bits, version, WB_AGENT_PLATFORM);
 	number = net_agent_brands(brands);
 	length += (size_t)snprintf(text + length, sizeof(text) - length, "|%u", (unsigned)number);
 	for (index = 0; index < number && length < sizeof(text); index++)
