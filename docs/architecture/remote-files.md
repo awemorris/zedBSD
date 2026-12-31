@@ -314,8 +314,11 @@ and without its extensions.
 `smb-write.c`) works on a signed-in connection (`smb-connect.h`); the server
 object is that connection's place.  Files can be opened to write or made,
 written, resized, flushed, given times and closed, folders made, and files,
-links and empty folders removed and renamed.  A mount takes no change yet: no
-child of the daemon gives it a place for what is not sent.  A status of the server
+links and empty folders removed and renamed.  The table says it may set times,
+flush and replace in one step (`RF_CAN_TIME`, `RF_CAN_FLUSH`,
+`RF_CAN_REPLACE`), and says read-only only when the share's maximal access
+gives neither writing a file's data nor adding to it.  A mount still takes no
+change: no child of the daemon gives it a place for what is not sent.  A status of the server
 becomes its errno by `smb_status_errno`, and its name goes into the call's
 detail.  Names are taken as case-insensitive (`RF_CAN_FOLD`), as SMB servers
 are as a rule, so the framework takes a name from the list of its folder.

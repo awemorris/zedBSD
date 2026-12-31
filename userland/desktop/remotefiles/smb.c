@@ -37,6 +37,10 @@
 #define SMB_MODE_FILE		0644U
 #define SMB_MODE_LOCKED		0444U
 
+/* The rights of a share to write the data of a file and to add to one. */
+#define SMB_SHARE_WRITE		0x00000002U
+#define SMB_SHARE_APPEND	0x00000004U
+
 /* One request other than a READ or a WRITE; a list's names are copied by the reply. */
 struct smb_ask {
 	struct rf_smb_ask ask;
@@ -421,14 +425,17 @@ smb_server_abilities(
 
 	rf_smb_unlock(place->smb);
 
-	/* The framework is not told yet that it may write; names that differ only in case are one. */
+	/* Names that differ only in case are one; a replacement is one step of the server. */
 	memset(abilities, 0, sizeof(*abilities));
-	abilities->can = RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE | RF_CAN_TIME | RF_CAN_FLUSH;
+	abilities->can = RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE | RF_CAN_TIME | RF_CAN_FLUSH | RF_CAN_REPLACE;
 	abilities->time_grain_ns = SMB_TIME_GRAIN_NS;
 	abilities->read_best = facts.read_max;
 	abilities->write_best = facts.write_max;
 	abilities->name_max = SMB_NAME_MOST;
-	abilities->read_only = 1;
+
+	/* Read only when the share says it gives no right to write. */
+	if (place->access != 0 && (place->access & (SMB_SHARE_WRITE | SMB_SHARE_APPEND)) == 0)
+		abilities->read_only = 1;
 }
 
 /* Tells each name of a folder. */

@@ -758,8 +758,8 @@ test_space(
 	(void)snprintf(context, sizeof(context), "%s", "abilities");
 	memset(&abilities, 0, sizeof(abilities));
 	rf_smb_backend.abilities(server, &abilities);
-	check(abilities.can == (RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE | RF_CAN_TIME | RF_CAN_FLUSH), "what it can");
-	check(abilities.read_only == 1 && abilities.time_grain_ns == 100 && abilities.name_max == 255, "the limits");
+	check(abilities.can == (RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE | RF_CAN_TIME | RF_CAN_FLUSH | RF_CAN_REPLACE), "what it can");
+	check(abilities.read_only == 0 && abilities.time_grain_ns == 100 && abilities.name_max == 255, "the limits");
 	check(abilities.read_best != 0 && abilities.read_best <= MIB && abilities.write_best != 0, "the sizes");
 
 	(void)snprintf(context, sizeof(context), "%s", "space");

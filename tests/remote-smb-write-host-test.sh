@@ -110,7 +110,7 @@ if [ -x /usr/sbin/smbd ] && [ -x /usr/bin/pdbedit ]; then
 		sh "$server" account "$run"
 		# The write bit of a file is shown as the read-only attribute.
 		printf '\tstore dos attributes = no\n\tmap readonly = yes\n\tstrict allocate = yes\n' >"$run/global"
-		: >"$run/shares"
+		printf '[ro]\n\tpath = %s/share\n\tread only = yes\n' "$run" >"$run/shares"
 		port=""
 		small=4m
 		for attempt in 1 2 3 4; do

@@ -776,27 +776,12 @@ relay_end(
 	free(relay);
 }
 
-/*
- * What the backend offers once it says it may be written: the contract runs
- * the changes only for such a backend.
- */
-static void
-offered_abilities(
-	void *server,
-	struct rf_abilities *abilities)
-{
-	rf_smb_backend.abilities(server, abilities);
-	abilities->read_only = 0;
-	abilities->can |= RF_CAN_REPLACE;
-}
-
 /* The contract of every backend, in an empty folder of the share. */
 static void
 row_contract(
 	unsigned port)
 {
 	static unsigned rounds;
-	static struct rf_backend offered;
 	struct rf_check contract;
 	struct rf_asker asker;
 	struct relay *relay;
@@ -807,9 +792,7 @@ row_contract(
 	(void)snprintf(folder, sizeof(folder), "contract-%ld-%u", (long)getpid(), rounds++);
 	make_disk_folder(folder, 0755);
 	memset(&contract, 0, sizeof(contract));
-	offered = rf_smb_backend;
-	offered.abilities = offered_abilities;
-	contract.backend = &offered;
+	contract.backend = &rf_smb_backend;
 	contract.target.host = "127.0.0.1";
 	contract.target.port = relay->port;
 	contract.target.user = account;
@@ -2148,6 +2131,34 @@ row_set_file(
 	row_end();
 }
 
+/* A share that gives no right to write says it is read only, and another does not. */
+static void
+row_read_only_share(
+	unsigned port)
+{
+	struct rf_abilities abilities;
+	struct rf_call call;
+	struct rf_file *file;
+	void *server;
+	int error;
+
+	row_begin("read-only-share");
+	make_text("read-only-kept", "r");
+	server = connect_share(port, "ro");
+	rf_smb_backend.abilities(server, &abilities);
+	check(abilities.read_only == 1, "the read only share");
+	error = open_as(server, &call, "read-only-kept", RF_OPEN_WRITE, &file);
+	check(error == EACCES && file == NULL, "nothing opens to write");
+	check_answer(remove_at(server, &call, "read-only-kept", 0), &call, EACCES, "nothing goes");
+	rf_smb_backend.close(server);
+	server = connect_share(port, "files");
+	rf_smb_backend.abilities(server, &abilities);
+	check(abilities.read_only == 0, "a share that may be written");
+	rf_smb_backend.close(server);
+	check(is_text("read-only-kept", "r") != 0, "the file stays");
+	row_end();
+}
+
 /* Files and folders go, and only the ones asked for. */
 static void
 row_remove(
@@ -2895,6 +2906,7 @@ run_samba(void)
 	row_close(samba_port);
 	row_full_samba(samba_port);
 	row_unsure_names_samba(samba_port);
+	row_read_only_share(samba_port);
 	row_contract(samba_port);
 }
 
