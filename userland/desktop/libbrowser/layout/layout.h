@@ -1017,6 +1017,14 @@ struct layout_box {
 	/* How far a sticky box is moved from where the flow put it (sticky.c). */
 	layout_unit sticky_dx;
 	layout_unit sticky_dy;
+	/*
+	 * What the box and all inside it cover, from its own corner, and the size of its border box then, while nothing in it
+	 * was laid out or moved since (cover_known; scroll.c).
+	 */
+	layout_unit cover[4];
+	layout_unit cover_width;
+	layout_unit cover_height;
+	int cover_known;
 	/* The pin of a fixed or sticky box of the tree whose build is pin_serial (an index in layout_tree.pins; 0: none). */
 	uint32_t pin;
 	uint64_t pin_serial;
@@ -2425,6 +2433,8 @@ int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
 int layout_sticky_apply(struct layout_tree *tree, layout_unit scroll_x, layout_unit scroll_y);
 layout_unit layout_pin_shift(const struct layout_pin *pin, layout_unit scroll_y);
+int layout_pins_follow(const struct layout_pin *painted, const struct layout_pin *now, uint32_t count, layout_unit painted_scroll, layout_unit scroll_y);
+int layout_sticky_scaled(const struct layout_tree *tree);
 void layout_pin_sticky(struct layout_pin *pin, layout_unit start, layout_unit end, layout_unit viewport_height,
     int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end);
 uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *box);
