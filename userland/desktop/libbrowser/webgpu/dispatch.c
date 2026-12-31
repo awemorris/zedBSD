@@ -56,6 +56,13 @@ static void webgpu_dispatch_resolve_queries(struct webgpu_session *session, void
 static void webgpu_dispatch_write_texture(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_compute_pipeline(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_pipeline_group_layout(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_pass(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_set_pipeline(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_set_group(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_set_immediates(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_dispatch(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_dispatch_indirect(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_compute_end(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -103,7 +110,14 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_write_texture), webgpu_dispatch_write_texture, (int)offsetof(struct webgpu_command_write_texture, data), 0},
 	{sizeof(struct webgpu_command_compute_pipeline), webgpu_dispatch_compute_pipeline, -1, 0},
 	{sizeof(struct webgpu_command_compute_pipeline), webgpu_dispatch_compute_pipeline, -1, 1},
-	{sizeof(struct webgpu_command_pipeline_group_layout), webgpu_dispatch_pipeline_group_layout, -1, 0}
+	{sizeof(struct webgpu_command_pipeline_group_layout), webgpu_dispatch_pipeline_group_layout, -1, 0},
+	{sizeof(struct webgpu_command_compute_pass), webgpu_dispatch_compute_pass, -1, 0},
+	{sizeof(struct webgpu_command_compute_pipeline_set), webgpu_dispatch_compute_set_pipeline, -1, 0},
+	{sizeof(struct webgpu_command_compute_group), webgpu_dispatch_compute_set_group, -1, 0},
+	{sizeof(struct webgpu_command_compute_immediates), webgpu_dispatch_compute_set_immediates, -1, 0},
+	{sizeof(struct webgpu_command_dispatch), webgpu_dispatch_dispatch, -1, 0},
+	{sizeof(struct webgpu_command_dispatch_indirect), webgpu_dispatch_dispatch_indirect, -1, 0},
+	{sizeof(struct webgpu_command_compute_end), webgpu_dispatch_compute_end, -1, 0}
 };
 
 /*
@@ -807,6 +821,111 @@ webgpu_dispatch_pipeline_group_layout(
 	/* The device layer fills the handle. */
 	get = command;
 	webgpu_pipeline_group_layout(get->pipeline, get->index, get->layout);
+}
+
+/* Begins a compute pass. */
+static void
+webgpu_dispatch_compute_pass(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_pass *begin;
+
+	UNUSED_PARAMETER(session);
+
+	/* The handle becomes a pass of the encoder. */
+	begin = command;
+	webgpu_compute_pass_begin(begin->encoder, begin->pass, begin->label, begin->timestamps);
+}
+
+/* Sets the pipeline of a compute pass. */
+static void
+webgpu_dispatch_compute_set_pipeline(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_pipeline_set *set;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pass checks it. */
+	set = command;
+	webgpu_compute_pass_set_pipeline(set->pass, set->pipeline);
+}
+
+/* Sets a bind group of a compute pass. */
+static void
+webgpu_dispatch_compute_set_group(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_group *set;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pass keeps it in the list of its encoder. */
+	set = command;
+	webgpu_binder_set(&set->pass->binder, &set->pass->recorder, &set->pass->encoder->steps, set->index, set->group, set->offsets, set->count);
+}
+
+/* Sets immediate data of a compute pass. */
+static void
+webgpu_dispatch_compute_set_immediates(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_immediates *set;
+
+	UNUSED_PARAMETER(session);
+
+	/* Only the range is checked. */
+	set = command;
+	webgpu_binder_immediates(&set->pass->recorder, set->offset, set->size);
+}
+
+/* Records a dispatch. */
+static void
+webgpu_dispatch_dispatch(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_dispatch *run;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pass checks and records it. */
+	run = command;
+	webgpu_compute_pass_dispatch(run->pass, run->count[0], run->count[1], run->count[2]);
+}
+
+/* Records a dispatch whose counts are in a buffer. */
+static void
+webgpu_dispatch_dispatch_indirect(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_dispatch_indirect *run;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pass checks and records it. */
+	run = command;
+	webgpu_compute_pass_dispatch_indirect(run->pass, run->buffer, run->offset);
+}
+
+/* Ends a compute pass. */
+static void
+webgpu_dispatch_compute_end(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_compute_end *end;
+
+	UNUSED_PARAMETER(session);
+
+	/* The encoder is unlocked. */
+	end = command;
+	webgpu_compute_pass_end(end->pass);
 }
 
 /* Frees the block of a command, if its operation has one. */

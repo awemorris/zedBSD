@@ -167,6 +167,7 @@ enum motion_field_kind {
 	MOTION_FIELD_LAYER_POS,
 	MOTION_FIELD_LAYER_SIZE,
 	MOTION_FIELD_MASK_REPEAT,
+	MOTION_FIELD_MASK_IMAGE,
 	MOTION_FIELD_ORIGIN,
 	MOTION_FIELD_OFFSET_ROTATE,
 	MOTION_FIELD_OFFSET_PATH,
@@ -208,6 +209,9 @@ enum motion_svg_which {
 	MOTION_SVG_FLOOD,
 	MOTION_SVG_LIGHTING
 };
+
+/* The keyword of a clip-path value that is a url(); above the kinds of offset-path, which motion_keep tells by the keyword. */
+#define MOTION_SHAPE_URL	16
 
 /* Which of the border image's longhands a field of MOTION_FIELD_BORDER_IMAGE is (its side). */
 enum motion_image_which {
@@ -291,6 +295,7 @@ static const struct motion_field motion_fields[] = {
 	{ "-webkit-mask-position-y", "mask mask-position -webkit-mask -webkit-mask-position mask-position-y", MOTION_FIELD_LAYER_POS, 1 },
 	{ "mask-size", "mask -webkit-mask -webkit-mask-size", MOTION_FIELD_LAYER_SIZE, 0 },
 	{ "mask-repeat", "mask -webkit-mask -webkit-mask-repeat", MOTION_FIELD_MASK_REPEAT, 0 },
+	{ "mask-image", "mask -webkit-mask -webkit-mask-image", MOTION_FIELD_MASK_IMAGE, 0 },
 	{ "background-position-x", "background background-position", MOTION_FIELD_LAYER_POS, 2 },
 	{ "background-position-y", "background background-position", MOTION_FIELD_LAYER_POS, 3 },
 	{ "background-size", "background", MOTION_FIELD_LAYER_SIZE, 1 },
@@ -559,7 +564,7 @@ struct motion_value {
 	struct css_offset_path offset_path;
 	/*
 	 * The basic shape of clip-path or shape-outside (an owned value's is one block with its points, commands and path() text),
-	 * and the url() of a clip-path (keyword 0 a shape, 1 none, -1 a url()).
+	 * and the url() of a clip-path (keyword 0 a shape, 1 none, MOTION_SHAPE_URL a url()).
 	 */
 	const struct css_shape *shape;
 	const struct vm_string *url;
@@ -818,8 +823,11 @@ static int motion_positions_alike(const struct motion_value *a, const struct mot
 static void motion_positions_mix(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static int motion_positions_put(struct css_intern *intern, struct css_style *style, int axis, const struct motion_value *value);
 static int motion_mask_store(struct css_intern *intern, struct css_style *style, const struct css_mask_more *more);
+static void motion_images_get(const struct css_style *style, struct motion_value *value);
+static int motion_images_put(struct css_intern *intern, struct css_style *style, const struct motion_value *value);
 static int motion_names_same(const struct css_name_lines *a, const struct css_name_lines *b);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
+static void motion_mix_offset_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
 static void motion_scale_length(struct css_length *length, float ratio, const struct css_length *near, struct css_calc_holder *holder);
 static void motion_mix_rotate(const struct motion_value *a, const struct motion_value *b, float t, struct motion_value *out);
@@ -1069,6 +1077,8 @@ motion_keep(
 	to->items = items;
 	to->shape = shape;
 	to->offset_path_ptr = NULL;
+	if (to->offset_path.kind == CSS_OFFSET_SHAPE)
+		to->offset_path.shape = to->shape;
 	if (to->keyword == CSS_OFFSET_PATH_DATA && to->item_size == 1U) {
 		memset(&to->offset_path, 0, sizeof(to->offset_path));
 		to->offset_path.kind = CSS_OFFSET_PATH_DATA;
@@ -1615,6 +1625,9 @@ motion_get(
 					value->keyword = 1;
 				}
 				break;
+			case MOTION_FIELD_MASK_IMAGE:
+				motion_images_get(style, value);
+				break;
 			case MOTION_FIELD_ORIGIN:
 				/* Two-axis position/origin, plus the z offset for transform-origin or keyword for offset-anchor/position. */
 				if (field->side == 0) {
@@ -1644,10 +1657,14 @@ motion_get(
 				}
 				break;
 			case MOTION_FIELD_SHAPE:
-				/* clip-path (side 0), whose url() is not a shape, or shape-outside (side 1). */
+				/* clip-path (side 0), which may be a url() in place of a shape, or shape-outside (side 1). */
 				value->shape = field->side == 0 ? style->clip_shape : style->shape_outside;
 				value->url = field->side == 0 ? style->clip_url : NULL;
-				value->keyword = value->url != NULL ? -1 : (value->shape == NULL ? 1 : 0);
+				value->keyword = value->shape == NULL ? 1 : 0;
+				if (value->url != NULL) {
+					value->shape = NULL;
+					value->keyword = MOTION_SHAPE_URL;
+				}
 				break;
 			case MOTION_FIELD_ROTATE:
 				if ((style->transform_own & CSS_OWN_ROTATE) != 0) {
@@ -1694,6 +1711,19 @@ motion_get(
 						value->offset_path.at[0] = style->offset_path->at[0];
 						value->offset_path.at[1] = style->offset_path->at[1];
 					}
+				} else if (style->offset_path->kind == CSS_OFFSET_SHAPE || style->offset_path->kind == CSS_OFFSET_BOX ||
+				    style->offset_path->kind == CSS_OFFSET_URL) {
+					/* A basic shape, a box alone or a url(), with the whole descriptor. */
+					value->keyword = style->offset_path->kind;
+					value->set = style->offset_path->box;
+					value->shape = style->offset_path->shape;
+					value->url = style->offset_path->url;
+					value->offset_path_ptr = style->offset_path;
+					memset(&value->offset_path, 0, sizeof(value->offset_path));
+					value->offset_path.kind = style->offset_path->kind;
+					value->offset_path.box = style->offset_path->box;
+					value->offset_path.shape = style->offset_path->shape;
+					value->offset_path.url = style->offset_path->url;
 				} else {
 					value->keyword = -1;
 				}
@@ -1876,11 +1906,12 @@ motion_put_offset_path(
 	const struct motion_value *value)
 {
 	const struct css_offset_path *kept;
+	const struct css_shape *kept_shape;
 	const char *kept_data;
 	struct css_offset_path path;
 	int error;
 
-	/* Only none, a path() and a ray() are the motions' to write. */
+	/* A value the motions do not hold is the cascade's. */
 	if (value->keyword < 0)
 		return 0;
 	if (value->keyword == 0) {
@@ -1917,7 +1948,15 @@ motion_put_offset_path(
 			path.at[0] = value->edges[0];
 			path.at[1] = value->edges[1];
 		}
-	} else {
+	} else if (value->keyword == CSS_OFFSET_SHAPE) {
+		/* The shape is kept first, as the descriptor points at it. */
+		error = css_intern_shape(intern, value->shape, &kept_shape);
+		if (error != 0)
+			return error;
+		path.shape = kept_shape;
+	} else if (value->keyword == CSS_OFFSET_URL) {
+		path.url = value->offset_path.url;
+	} else if (value->keyword != CSS_OFFSET_BOX) {
 		return 0;
 	}
 
@@ -2217,6 +2256,11 @@ motion_put(
 				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
 				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
 				break;
+			case MOTION_FIELD_MASK_IMAGE:
+				error = motion_images_put(intern, style, value);
+				if (error != 0)
+					return error;
+				break;
 			case MOTION_FIELD_ORIGIN:
 				if (field->side == 0) {
 					style->object_position[0] = value->edges[0];
@@ -2249,9 +2293,6 @@ motion_put(
 				}
 				break;
 			case MOTION_FIELD_SHAPE:
-				/* A url() is the cascade's. */
-				if (value->keyword < 0)
-					break;
 				kept_shape = value->keyword == 0 ? value->shape : NULL;
 				if (kept_shape != NULL && intern != NULL) {
 					error = css_intern_shape(intern, value->shape, &kept_shape);
@@ -2260,7 +2301,7 @@ motion_put(
 				}
 				if (field->side == 0) {
 					style->clip_shape = kept_shape;
-					style->clip_url = NULL;
+					style->clip_url = value->keyword == MOTION_SHAPE_URL ? (struct vm_string *)value->url : NULL;
 				} else {
 					style->shape_outside = kept_shape;
 				}
@@ -2470,6 +2511,12 @@ motion_equal(
 				return motion_filters_same(a->items, b->items, a->item_count, a->item_current);
 			return motion_shadows_same(a->items, b->items, a->item_count, a->item_current);
 		}
+		if (motion_field_kind(channel) == MOTION_FIELD_MASK_IMAGE) {
+			/* The URLs are atoms: the same address is the same pointer. */
+			if (a->keyword != b->keyword || a->item_count != b->item_count)
+				return 0;
+			return a->item_count == 0 || memcmp(a->items, b->items, (size_t)a->item_count * a->item_size) == 0;
+		}
 		if (motion_field_edges(channel) > 0) {
 			if (a->keyword != b->keyword)
 				return 0;
@@ -2498,6 +2545,14 @@ motion_equal(
 				same = css_offset_path_data_same(a->items, b->items);
 				return same;
 			}
+			if (a->keyword == CSS_OFFSET_SHAPE) {
+				same = css_shape_same(a->shape, b->shape);
+				return same;
+			}
+			if (a->keyword == CSS_OFFSET_BOX)
+				return 1;
+			if (a->keyword == CSS_OFFSET_URL)
+				return a->url == b->url;
 			if (a->number != b->number || a->own != b->own || a->current != b->current || a->whole != b->whole)
 				return 0;
 			if (a->whole != 0.0) {
@@ -2512,7 +2567,8 @@ motion_equal(
 		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
 			if (a->keyword != b->keyword)
 				return 0;
-			if (a->keyword < 0)
+			/* The URLs are atoms: the same address is the same pointer. */
+			if (a->keyword == MOTION_SHAPE_URL)
 				return a->url == b->url;
 			same = css_shape_same(a->shape, b->shape);
 			return same;
@@ -2945,6 +3001,91 @@ motion_mask_store(
 	return 0;
 }
 
+/*
+ * Takes the images of every layer of a style's mask as a value: their URLs (atoms, which live as long as the heap) or
+ * none.  A gradient or an image-set() is the engine's and does not outlive it, so a list with one is not held (keyword
+ * -1) and changes at once.
+ */
+static void
+motion_images_get(
+	const struct css_style *style,
+	struct motion_value *value)
+{
+	const struct css_mask_more *more;
+	int index;
+
+	/* A style without lists has one layer, in its own fields. */
+	value->keyword = -1;
+	more = style->mask_more;
+	if (more == NULL) {
+		if (style->mask_gradient != NULL || style->mask_image_set != NULL || style->mask_density != 1.0f)
+			return;
+		value->items = &style->mask_image;
+		value->item_count = 1;
+	} else {
+		for (index = 0; index < more->count[CSS_MASK_LIST_IMAGE]; index++) {
+			if (more->gradient[index] != NULL || more->image_set[index] != NULL || more->density[index] != 1.0f)
+				return;
+		}
+		value->items = more->image;
+		value->item_count = more->count[CSS_MASK_LIST_IMAGE];
+	}
+
+	/* Succeeded: every layer's image is held. */
+	value->item_size = sizeof(style->mask_image);
+	value->keyword = 1;
+}
+
+/*
+ * Writes the images of the layers of a value into a style's mask, leaving its other lists.  Returns 0, or ENOMEM,
+ * leaving the style as it was.
+ */
+static int
+motion_images_put(
+	struct css_intern *intern,
+	struct css_style *style,
+	const struct motion_value *value)
+{
+	struct vm_string *const *images;
+	struct css_mask_more more;
+	int index;
+	int error;
+
+	/* A list that was not held is the cascade's. */
+	if (value->keyword < 0 || value->item_count <= 0)
+		return 0;
+
+	/* One layer of a style without lists is its own field. */
+	images = value->items;
+	if (style->mask_more == NULL && value->item_count == 1) {
+		style->mask_image = images[0];
+		style->mask_gradient = NULL;
+		style->mask_image_set = NULL;
+		style->mask_density = 1.0f;
+		return 0;
+	}
+	if (intern == NULL)
+		return 0;
+
+	/* The image list is replaced; the slots past it are zero, as the cascade's lists are. */
+	css_mask_lists(style, &more);
+	for (index = 0; index < CSS_BACKGROUND_LAYERS; index++) {
+		more.image[index] = NULL;
+		more.density[index] = 0.0f;
+		more.gradient[index] = NULL;
+		more.image_set[index] = NULL;
+		if (index < value->item_count) {
+			more.image[index] = images[index];
+			more.density[index] = 1.0f;
+		}
+	}
+	more.count[CSS_MASK_LIST_IMAGE] = value->item_count;
+	error = motion_mask_store(intern, style, &more);
+
+	/* What the store reported. */
+	return error;
+}
+
 /* Whether a length of a track moves: one of pixels or a percentage (the pixels it adds too). */
 static int
 motion_track_length(
@@ -3016,6 +3157,10 @@ motion_interpolable(
 				return 0;
 			if (a->keyword == CSS_OFFSET_PATH_DATA)
 				return css_offset_path_data_compatible(a->items, b->items);
+			if (a->keyword == CSS_OFFSET_SHAPE) {
+				shared = css_shape_mixable(a->shape, b->shape, 0);
+				return shared;
+			}
 			if (a->keyword == CSS_OFFSET_RAY) {
 				if (a->own != b->own || a->current != b->current)
 					return 0;
@@ -3578,6 +3723,10 @@ motion_mix_offset_path(
 		out->item_size = 1U;
 		return;
 	}
+	if (a->keyword == CSS_OFFSET_SHAPE) {
+		motion_mix_offset_shape(a, b, t, holder, out, buffer);
+		return;
+	}
 	if (a->keyword != CSS_OFFSET_RAY)
 		return;
 
@@ -3609,6 +3758,36 @@ motion_mix_offset_path(
 			at_b = &b->edges[index];
 		out->edges[index] = css_motion_length_mix(at_a, at_b, t, holder);
 	}
+}
+
+/* Mixes two offset-paths of basic shapes at t into the buffer, as their shapes mix. */
+static void
+motion_mix_offset_shape(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out,
+	struct motion_buffer *buffer)
+{
+	const struct css_shape *end;
+
+	motion_mix_shape(a, b, t, holder, out, buffer);
+
+	/* At an end of the time "at" is written only as that end wrote it, as an animation writes it. */
+	if (out->shape == &buffer->shape && (t == 0.0f || t == 1.0f)) {
+		end = t == 0.0f ? a->shape : b->shape;
+		buffer->shape.at_given = end->at_given;
+	}
+
+	/* Succeeded: the value is a shape in the box both have. */
+	out->keyword = CSS_OFFSET_SHAPE;
+	out->set = a->set;
+	out->offset_path_ptr = NULL;
+	memset(&out->offset_path, 0, sizeof(out->offset_path));
+	out->offset_path.kind = CSS_OFFSET_SHAPE;
+	out->offset_path.box = a->set;
+	out->offset_path.shape = out->shape;
 }
 
 /* How many lengths motion_shape_length gives of a shape. */
@@ -4753,6 +4932,7 @@ motion_channel_apply(
 	buffer.path_data = NULL;
 	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
+	buffer.room.zoom = style->zoom_eff;
 	motion_get(style, kind, &base);
 
 	/* currentcolor is the element's color now, at either end of a transition and in the last value. */
@@ -4847,8 +5027,7 @@ motion_channel_apply(
 		    (smooth || (item->discrete && motion_field_kind(kind) != MOTION_FIELD_LAYER_SIZE &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_LAYER_POS && !motion_mask_axis(kind)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)) &&
-		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)) &&
-		     !(motion_field_kind(kind) == MOTION_FIELD_SHAPE && (from.keyword < 0 || base.keyword < 0)))) &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_IMAGE && (from.keyword < 0 || base.keyword < 0)))) &&
 		    (active_run == NULL || !motion_equal(kind, &from, &base))) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL) {
@@ -5211,7 +5390,9 @@ motion_scale(
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
-			/* Scales ray() at px on zoom change; path() data is scaled by layout, not here. */
+			/* Scales ray() at px and a shape on zoom change; path() data is scaled by layout, not here. */
+			if (value->keyword == CSS_OFFSET_SHAPE)
+				motion_scale_shape(value, ratio, near, holder);
 			if (value->keyword == CSS_OFFSET_RAY && value->whole != 0.0) {
 				for (index = 0; index < 2; index++) {
 					motion_scale_length(&value->edges[index], ratio,
@@ -8463,6 +8644,7 @@ css_motion_style_mix(
 	buffer.path_data = NULL;
 	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
+	buffer.room.zoom = a->zoom_eff;
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
 	motion_mix(channel, &left, &right, t, a->color, holder, &mixed, &buffer);

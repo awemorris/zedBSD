@@ -19257,7 +19257,7 @@ static const char prelude_source_66[] =
 	"      if (kind(element) !== type) throw new SAFE_DOM_EXCEPTION('The popover attribute changed while the element was being shown.', 'InvalidStateError');\n"
 	"      needShowable(element, doc);\n"
 	"      focused = native.focused();\n"
-	"      native.setPopover(element, true);\n"
+	"      native.setPopover(element, true, false, source || null);\n"
 	"      unwatch(element);\n"
 	"      unlist(element);\n"
 	"      // An auto popover shown in a hint is one of the hints, and the first hint is of the auto popover it is in.\n"

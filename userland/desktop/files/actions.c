@@ -111,6 +111,7 @@ static void actions_undo_item(struct fm_app *app, struct fm_undo_item *item, int
 static void actions_undo_replaced(struct fm_app *app, const struct fm_undo_item *item, int redo, const char *trash);
 static int actions_undo_possible(const struct fm_undo_item *item, int redo);
 static void actions_parent(const char *path, char *parent, size_t size);
+static void actions_mount_message(const struct fm_task *task, const char *name, char *out, size_t size);
 static void actions_format_path_message(char *out, size_t out_size, const char *prefix, const char *path, const char *suffix);
 static void actions_error(struct fm_app *app, const char *what, int error, const char *path);
 
@@ -1320,6 +1321,8 @@ actions_finish(
 			reason = kl_tr(strerror(task->error));
 			if (task->error_changed != 0)
 				reason = kl_tr("it changed while being copied");
+			else if (task->error_mount != 0)
+				reason = kl_tr("it is on another disk");
 			name = strrchr(task->error_path, '/');
 			if (name == NULL)
 				name = task->error_path;
@@ -1336,9 +1339,11 @@ actions_finish(
 			if (stranded_prefix[0] != '\0' && strlen(stranded_prefix) + 8U < message_limit)
 				message_limit -= strlen(stranded_prefix);
 
-			/* The words for one failure or several. */
+			/* The words for what is on another disk alone, for one failure or for several. */
 			snprintf(suffix, sizeof(suffix), ": %s%s", reason, stays);
-			if (task->error_count > 1U) {
+			if (task->mount_count == task->error_count) {
+				actions_mount_message(task, name, message, message_limit);
+			} else if (task->error_count > 1U) {
 				snprintf(count, sizeof(count), "%u", task->error_count);
 				(void)kl_tr_format(prefix, sizeof(prefix), kl_tr("Couldn't finish: {1} problems, first {2}"), count, "", (const char *)NULL);
 				actions_format_path_message(message, message_limit, prefix, name, suffix);
@@ -1933,6 +1938,47 @@ actions_message_limit(
 
 	/* Succeeded: the English line. */
 	return ACTIONS_ENGLISH_MESSAGE;
+}
+
+/*
+ * Writes which items an operation left because they are on another disk
+ * than the folder they are in: the first by its name (shortened in the
+ * middle when the line is full), and how many more there are.
+ */
+static void
+actions_mount_message(
+	const struct fm_task *task,
+	const char *name,
+	char *out,
+	size_t size)
+{
+	const char *pattern;
+	char shown[512];
+	char count[16];
+	size_t used;
+	int moved;
+
+	/* What was to be moved or trashed is where it was; anything else was to be deleted. */
+	moved = 0;
+	if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
+		moved = 1;
+
+	/* The words for one item or several. */
+	if (task->mount_count == 1U && moved != 0)
+		pattern = kl_tr("\"{1}\" is on another disk and is still in its old place.");
+	else if (task->mount_count == 1U)
+		pattern = kl_tr("\"{1}\" is on another disk and was not deleted.");
+	else if (moved != 0)
+		pattern = kl_tr("\"{1}\" and {2} more are on other disks and are still in their old places.");
+	else
+		pattern = kl_tr("\"{1}\" and {2} more are on other disks and were not deleted.");
+
+	/* The name takes the room the words leave. */
+	snprintf(count, sizeof(count), "%u", task->mount_count - 1U);
+	(void)kl_tr_format(out, size, pattern, "", count, (const char *)NULL);
+	used = strlen(out);
+	actions_format_path_message(shown, size - used, "", name, "");
+	(void)kl_tr_format(out, size, pattern, shown, count, (const char *)NULL);
 }
 
 /* Formats prefix + path + suffix into out, middle-truncating path with a UTF-8 ellipsis when needed. */

@@ -844,6 +844,11 @@ struct dom_element {
 	double marquee_time;
 	/* Whether a popover is showing (in the top layer). */
 	int popover_open;
+	/*
+	 * The element that showed this popover: a popovertarget or commandfor button, or the source of showPopover and
+	 * togglePopover.  NULL while it is not shown, or when none did.  Tab's order puts the popover after it.
+	 */
+	struct dom_element *popover_invoker;
 	/* The place the element took last in the top layer (a larger number is above), kept while a transition holds it there after it left. */
 	int top_place;
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
@@ -1077,6 +1082,8 @@ struct dom_document {
 	struct dom_element *modal;
 	uint32_t modal_generation;
 	int modal_known;
+	/* Whether a popover shown by an element may be in this document (0: none is looked for); a look that finds none clears it. */
+	int popover_invoked;
 	/*
 	 * Told of a node inserted into one of the document's trees, with what is below it, once its links are complete
 	 * (the page's; NULL: nobody).  It may not allocate, collect, run a script or change a tree.

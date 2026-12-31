@@ -254,6 +254,11 @@ msg	No folder at {1}	没有文件夹：{1}
 msg	The replaced item is in the Trash.	被替换的项目在废纸篓中。
 msg	{1} replaced items are in the Trash.	{1} 个被替换的项目在废纸篓中。
 msg	it changed while being copied	拷贝时文件被更改
+msg	it is on another disk	它在另一个磁盘上
+msg	"{1}" is on another disk and is still in its old place.	“{1}”在另一个磁盘上，仍在原位置。
+msg	"{1}" is on another disk and was not deleted.	“{1}”在另一个磁盘上，未被删除。
+msg	"{1}" and {2} more are on other disks and are still in their old places.	“{1}”和另外 {2} 项在其他磁盘上，仍在原位置。
+msg	"{1}" and {2} more are on other disks and were not deleted.	“{1}”和另外 {2} 项在其他磁盘上，未被删除。
 msg	. What was not moved is still in its old place	。未移动的项目仍在原位置
 msg	Couldn't finish: {1} problems, first {2}	未能完成：{1} 个问题，首先是 {2}
 msg	Added {1} to the sidebar	已将 {1} 项添加到边栏

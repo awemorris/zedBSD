@@ -42,7 +42,7 @@
 
 /* The display extensions. */
 #define EGL_DISPLAY_EXTENSIONS_STRING \
-	"EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context"
+	"EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_ZEDBSD_unwaited_swap"
 
 /* The name libGLESv2 is opened by (eglGetProcAddress); a build under another name of the library sets it. */
 #ifndef ZEGL_GLES_LIBRARY
@@ -645,6 +645,7 @@ timed_create_pbuffer_surface(
 	struct zegl_surface *surface;
 	EGLint width;
 	EGLint height;
+	EGLint unwaited;
 	EGLint error;
 	unsigned index;
 
@@ -668,14 +669,23 @@ timed_create_pbuffer_surface(
 		return EGL_NO_SURFACE;
 	}
 
-	/* The size asked for. */
+	/* The size asked for, and whether its swaps are waited for. */
 	width = 0;
 	height = 0;
+	unwaited = EGL_FALSE;
 	for (index = 0U; attrib_list != NULL && attrib_list[index] != EGL_NONE; index += 2U) {
 		if (attrib_list[index] == EGL_WIDTH)
 			width = attrib_list[index + 1U];
 		if (attrib_list[index] == EGL_HEIGHT)
 			height = attrib_list[index + 1U];
+		if (attrib_list[index] == EGL_UNWAITED_SWAP_ZEDBSD)
+			unwaited = attrib_list[index + 1U];
+	}
+
+	/* The unwaited swap is on or off. */
+	if (unwaited != EGL_TRUE && unwaited != EGL_FALSE) {
+		(void)egl_fail(EGL_BAD_ATTRIBUTE);
+		return EGL_NO_SURFACE;
 	}
 
 	/* A negative or too large size is refused. */
@@ -702,6 +712,8 @@ timed_create_pbuffer_surface(
 	surface->config = chosen;
 	surface->kind = EGL_PBUFFER_BIT;
 	surface->interval = 1;
+	if (unwaited == EGL_TRUE)
+		surface->unwaited = 1;
 
 	/* Its image and frame. */
 	error = zegl_pbuffer_open(surface, (uint32_t)width, (uint32_t)height);
@@ -794,6 +806,11 @@ eglQuerySurface(
 		break;
 	case EGL_MULTISAMPLE_RESOLVE:
 		*value = EGL_MULTISAMPLE_RESOLVE_DEFAULT;
+		break;
+	case EGL_UNWAITED_SWAP_ZEDBSD:
+		*value = EGL_FALSE;
+		if (queried->unwaited)
+			*value = EGL_TRUE;
 		break;
 	default:
 		return egl_fail(EGL_BAD_ATTRIBUTE);

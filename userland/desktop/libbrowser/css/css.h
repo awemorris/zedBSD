@@ -3374,12 +3374,16 @@ int css_offset_path_data_write(const char *data, int absolute, struct wb_units *
 int css_offset_path_data_compatible(const char *a, const char *b);
 int css_offset_path_data_same(const char *a, const char *b);
 int css_offset_path_data_mix(const char *a, const char *b, float share, char **out, size_t *out_length);
+/* Makes the commands of shape() a path() is, its numbers times scale; EINVAL for text that is not a path.  The commands are the caller's. */
+int css_offset_path_commands(const char *data, float scale, struct css_length *from, struct css_shape_command **commands, unsigned *count);
 
 /* Room a shape mixed by css_shape_mix borrows its points, commands and path() text from (zeroed before, freed after). */
 struct css_shape_room {
 	struct css_length (*points)[2];
 	struct css_shape_command *commands;
 	char *path_data;
+	/* The zoom a path()'s numbers are scaled by when it mixes with shape() (0 is 1); kept over css_shape_room_free. */
+	float zoom;
 };
 
 /* The mix and the sum of two lengths, a calculation among them kept as one (css/motion.c). */
@@ -4317,6 +4321,7 @@ void css_background_layer(const struct css_style *style, int index, struct css_b
 int css_mask_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's mask lists that belong to a layer (a list shorter than the layers repeats). */
 void css_mask_layer(const struct css_style *style, int index, struct css_mask_layer *layer);
+/* Gives the lists of a style's mask (of a style without lists, one entry of each, of its own fields). */
 void css_mask_lists(const struct css_style *style, struct css_mask_more *out);
 /* Whether some layer of a style's mask has an image or a gradient. */
 int css_style_masked(const struct css_style *style);
