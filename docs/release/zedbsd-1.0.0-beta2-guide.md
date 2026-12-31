@@ -227,9 +227,12 @@ security notes apply.
 
 ## Building it yourself
 
-The image is built from the source with `make menuconfig` (choose the CPU,
-the boot options and the programs, then **Build boot image**). The steps are
-in the [build-from-source guide](../howto/build-from-source.md). The menu
+The commands in this section are for the source of Beta 2. The current source
+tree is built differently: follow the
+[build guide](../howto/build-from-source.md) for it.
+
+The Beta 2 image is built from the source with `make menuconfig` (choose the
+CPU, the boot options and the programs, then **Build boot image**). The menu
 names the Base programs and libraries by their command and library names,
 and has a **Retro** menu, right after Base, for the X11 programs Xzed, zwm, zshell
 and zterm. Choosing the i386 CPU (with the PC-9800 or PC/AT board) leaves
