@@ -212,9 +212,11 @@ emit_whole_cases(void)
 	int count;
 	int index;
 
-	/* The features a source may require, and the loops' turns. */
+	/* The features a source may require, the loops' turns and a workgroup past 32 bits. */
 	whole_requires();
 	whole_loops();
+	emit_refused("whole-workgroup-too-large", "@compute @workgroup_size(2147483648u, 2u) fn main() { }", EINVAL,
+		     "the workgroup has more invocations than a u32 counts");
 
 	/* The collected sources. */
 	directory = getenv("WGSL_COLLECT_DIR");

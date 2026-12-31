@@ -19,6 +19,7 @@
 #include "wgsl/emit-internal.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 
 /* The name of the one function a module has. */
@@ -29,6 +30,9 @@
 
 /* The most values a built-in value of an array has. */
 #define STAGE_SAMPLE_WORDS	1U
+
+/* The text of the refusal of a workgroup of more invocations than 32 bits count. */
+#define STAGE_WORKGROUP_TOO_LARGE	"the workgroup has more invocations than a u32 counts"
 
 /* The SPIR-V built-in number of each built-in value; position is chosen by the stage. */
 static const uint32_t stage_builtins[WGSL_IO_COUNT] = {
@@ -626,6 +630,7 @@ stage_workgroup_size(
 {
 	const struct wgsl_entry *entry;
 	union wgsl_slot slot;
+	uint64_t invocations;
 	uint32_t node;
 	uint32_t number;
 	uint32_t index;
@@ -650,6 +655,13 @@ stage_workgroup_size(
 		}
 		emitter->size[index] = (uint32_t)slot.integer;
 	}
+
+	/* SPIR-V counts the invocations in 32 bits, far above any limit of WebGPU. */
+	invocations = (uint64_t)emitter->size[0] * emitter->size[1];
+	if (invocations <= UINT32_MAX)
+		invocations *= emitter->size[2];
+	if (invocations > UINT32_MAX)
+		wgsl_emit_refuse(emitter, EINVAL, STAGE_WORKGROUP_TOO_LARGE);
 }
 
 /* Writes one execution mode of main. */
