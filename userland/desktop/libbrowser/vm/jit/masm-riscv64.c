@@ -102,7 +102,10 @@
 #define RV_F3_SR	5U
 #define RV_F3_OR	6U
 #define RV_F3_AND	7U
+#define RV_F3_DIV	4U
+#define RV_F3_DIVU	5U
 #define RV_F3_REM	6U
+#define RV_F3_REMU	7U
 #define RV_F3_B		0U
 #define RV_F3_W		2U
 #define RV_F3_D		3U
@@ -218,6 +221,14 @@ static const unsigned char riscv_registers[VM_MASM_REG_COUNT] = {
 	RV_A0	/* VM_MASM_RET */
 };
 
+/* The funct3 of each division, in the order of enum vm_masm_division. */
+static const unsigned char riscv_divisions[VM_MASM_DIVISION_COUNT] = {
+	RV_F3_DIV,	/* VM_MASM_DIVS */
+	RV_F3_DIVU,	/* VM_MASM_DIVU */
+	RV_F3_REM,	/* VM_MASM_REMS */
+	RV_F3_REMU	/* VM_MASM_REMU */
+};
+
 /*
  * The branch of each comparison: its funct3, and whether its operands go
  * the other way round (riscv64 has no "greater" or "less or equal").
@@ -258,6 +269,7 @@ static void riscv_op(struct vm_masm *m, unsigned funct3, unsigned funct7, enum v
 static void riscv_op_imm(struct vm_masm *m, unsigned funct3, enum vm_masm_reg dst, enum vm_masm_reg a, int32_t value);
 static void riscv_shift_imm(struct vm_masm *m, unsigned funct3, int32_t kind, enum vm_masm_reg dst, enum vm_masm_reg a, unsigned count);
 static void riscv_zext(struct vm_masm *m, unsigned rd, unsigned rs);
+static void riscv_rotate(struct vm_masm *m, unsigned opcode, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
 static void riscv_op32(struct vm_masm *m, unsigned opcode, unsigned funct3, unsigned funct7, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
 static void riscv_overflow(struct vm_masm *m, unsigned funct7, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b, vm_masm_label label);
 static void riscv_jump_to(struct vm_masm *m, vm_masm_label label);
@@ -1033,6 +1045,71 @@ vm_masm_sari(
 }
 
 /*
+ * Multiplies a by b (mul).
+ */
+void
+vm_masm_mul(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg b)
+{
+	riscv_op(m, RV_F3_ADD, RV_F7_MULDIV, dst, a, b);
+}
+
+/*
+ * Shifts a left by count's low 6 bits (sll).
+ */
+void
+vm_masm_shl(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	riscv_op(m, RV_F3_SLL, 0, dst, a, count);
+}
+
+/*
+ * Shifts a right by count's low 6 bits, with zeros (srl).
+ */
+void
+vm_masm_shr(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	riscv_op(m, RV_F3_SR, 0, dst, a, count);
+}
+
+/*
+ * Shifts a right by count's low 6 bits, with the sign (sra).
+ */
+void
+vm_masm_sar(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	riscv_op(m, RV_F3_SR, RV_F7_SUB, dst, a, count);
+}
+
+/*
+ * Rotates a right by count's low 6 bits (no Zbb).
+ */
+void
+vm_masm_rotr(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	riscv_rotate(m, RV_OP_REG, dst, a, count);
+}
+
+/*
  * Adds two registers' low 32 bits (addw, then the high half cleared).
  */
 void
@@ -1134,6 +1211,32 @@ vm_masm_sar32(
 	enum vm_masm_reg count)
 {
 	riscv_op32(m, RV_OP_REG_32, RV_F3_SR, RV_F7_SUB, dst, a, count);
+}
+
+/*
+ * Multiplies a's low 32 bits by b's (mulw).
+ */
+void
+vm_masm_mul32(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg b)
+{
+	riscv_op32(m, RV_OP_REG_32, RV_F3_ADD, RV_F7_MULDIV, dst, a, b);
+}
+
+/*
+ * Rotates a's low 32 bits right by count's low 5 bits (no Zbb).
+ */
+void
+vm_masm_rotr32(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	riscv_rotate(m, RV_OP_REG_32, dst, a, count);
 }
 
 /*
@@ -1276,6 +1379,41 @@ vm_masm_srem32(
 	struct vm_masm *m)
 {
 	riscv_r(m, RV_OP_REG_32, RV_F3_REM, RV_F7_MULDIV, RV_T0, RV_T0, RV_T1);
+}
+
+/*
+ * Divides T0 by T1 and gives the quotient or the remainder in T0 (div, divu,
+ * rem and remu, or their W forms); T2 is not touched.
+ * Values referenced: The RISC-V Instruction Set Manual, Volume I, version
+ * 20240411 (M Extension: DIV 4, DIVU 5, REM 6, REMU 7 in funct3 with funct7 1;
+ * the W forms, the unsigned ones too, sign-extend their 32-bit result).
+ */
+void
+vm_masm_divide(
+	struct vm_masm *m,
+	enum vm_masm_division kind,
+	int wide)
+{
+	unsigned funct3;
+
+	/* A kind that is not one. */
+	if ((unsigned)kind >= (unsigned)VM_MASM_DIVISION_COUNT) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* The kind's funct3. */
+	funct3 = riscv_divisions[kind];
+
+	/* 64 bits: one instruction. */
+	if (wide != 0) {
+		riscv_r(m, RV_OP_REG, funct3, RV_F7_MULDIV, RV_T0, RV_T0, RV_T1);
+		return;
+	}
+
+	/* 32 bits: the W form, then the high half cleared. */
+	riscv_r(m, RV_OP_REG_32, funct3, RV_F7_MULDIV, RV_T0, RV_T0, RV_T1);
+	riscv_zext(m, RV_T0, RV_T0);
 }
 
 /*
@@ -2372,6 +2510,42 @@ riscv_zext(
 {
 	riscv_i(m, RV_OP_IMM, RV_F3_SLL, rd, rs, 32);
 	riscv_i(m, RV_OP_IMM, RV_F3_SR, rd, rd, 32);
+}
+
+/*
+ * Writes a rotation right of a by count's low 6 bits (RV_OP_REG) or of a's low
+ * 32 bits by the low 5 (RV_OP_REG_32), without Zbb: the value shifted left by
+ * the negated count (t6) or'ed with the value shifted right by the count (a4).
+ * The registers that dst, a and count may name (riscv_registers[]) are none of
+ * t6, a4 and a5, so they are read before dst is written.  A count of 0 shifts
+ * neither way, and the or of the two is the value.
+ */
+static void
+riscv_rotate(
+	struct vm_masm *m,
+	unsigned opcode,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg a,
+	enum vm_masm_reg count)
+{
+	unsigned d;
+	unsigned s;
+	unsigned c;
+
+	/* The physical registers. */
+	d = riscv_reg(m, dst);
+	s = riscv_reg(m, a);
+	c = riscv_reg(m, count);
+
+	/* sub t6, zero, count; sll t6, a, t6; srl a4, a, count; or dst, t6, a4. */
+	riscv_r(m, RV_OP_REG, RV_F3_ADD, RV_F7_SUB, RV_T6, RV_ZERO, c);
+	riscv_r(m, opcode, RV_F3_SLL, 0, RV_T6, s, RV_T6);
+	riscv_r(m, opcode, RV_F3_SR, 0, RV_A4, s, c);
+	riscv_r(m, RV_OP_REG, RV_F3_OR, 0, d, RV_T6, RV_A4);
+
+	/* The 32-bit shifts sign-extend their results: the high half cleared. */
+	if (opcode == RV_OP_REG_32)
+		riscv_zext(m, d, d);
 }
 
 /* Writes a 32-bit operation of two registers, whose result's high half is cleared. */
