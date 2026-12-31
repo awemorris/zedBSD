@@ -26,6 +26,9 @@
  *   short-slow       the same when each write takes seconds to find no memory
  *   short-once       one write short of memory, at each place, loses nothing
  *   short-reseal     memory short for the closed transaction alone
+ *   mount-fails      a mount that fails leaves no line behind
+ *   mount-fails-short  but for a want of memory
+ *   mount-fails-raw  and leaves what was there before it
  *
  * Build and run it with tests/ufs-umount-host-test.sh.  The last line of a
  * scenario that passes is "NAME: PASS".
@@ -53,6 +56,9 @@ static unsigned memory_said;
 /* Whether the volume stops as its inodes are let go, with new lines in the cache. */
 static int stop_late;
 
+/* The disk with a commit in its journal and not in its file system. */
+static uint8_t *sealed;
+
 /* What the page phase of a stopped volume answers, once, and how often it ran. */
 static int pages_answer;
 static unsigned pages_taken;
@@ -79,6 +85,9 @@ static void scenario_short_mixed(void);
 static void scenario_short_slow(void);
 static void scenario_short_once(void);
 static void scenario_short_reseal(void);
+static void scenario_mount_fails(void);
+static void scenario_mount_fails_short(void);
+static void scenario_mount_fails_raw(void);
 static void late_flush(void);
 static void read_log(const char *line);
 static int volume_mount_error(int flags);
@@ -87,6 +96,8 @@ static unsigned lines_there(unsigned count, uint8_t value);
 static void memory_short(int is);
 static void nothing_left(uint64_t clean);
 static void fail_commit(void);
+static void change_file_system(void);
+static void keep_sealed(const struct bio *bio, int error);
 void __real_inode_cache_purge_mount(struct mount *mountp);
 void __wrap_inode_cache_purge_mount(struct mount *mountp);
 static void volume_mount(int flags);
@@ -118,7 +129,10 @@ static const struct scenario scenarios[] = {
 	{ "short-mixed", scenario_short_mixed },
 	{ "short-slow", scenario_short_slow },
 	{ "short-once", scenario_short_once },
-	{ "short-reseal", scenario_short_reseal }
+	{ "short-reseal", scenario_short_reseal },
+	{ "mount-fails", scenario_mount_fails },
+	{ "mount-fails-short", scenario_mount_fails_short },
+	{ "mount-fails-raw", scenario_mount_fails_raw }
 };
 
 /* Runs the scenario its first argument names on the image its second names. */
@@ -629,6 +643,58 @@ scenario_short_reseal(void)
 	ANSWER(unmount("/vol", 0), 0);
 }
 
+/* A mount whose replay cannot be written leaves nothing of it; the disk that works again is mounted whole. */
+static void
+scenario_mount_fails(void)
+{
+	uint64_t clean;
+
+	clean = dirty_bytes();
+	change_file_system();
+	write_error = EIO;
+	CHECK(volume_mount_error(0) != 0);
+	CHECK(discarded_said == 1);
+	write_error = 0;
+	nothing_left(clean);
+	volume_mount(0);
+	CHECK(have_directory("kept"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* The same for want of memory gives up nothing, and the lines are written later. */
+static void
+scenario_mount_fails_short(void)
+{
+	uint64_t clean;
+
+	clean = dirty_bytes();
+	change_file_system();
+	memory_short(1);
+	CHECK(volume_mount_error(0) != 0);
+	CHECK(discarded_said == 0);
+	memory_short(0);
+	ANSWER(buf_sync(volume_disk), 0);
+	nothing_left(clean);
+	volume_mount(0);
+	CHECK(have_directory("kept"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* What somebody wrote to the disk itself, and it could not take, is not the failed mount's to give up. */
+static void
+scenario_mount_fails_raw(void)
+{
+	change_file_system();
+	dirty_lines(TEST_LINES, TEST_VALUE);
+	write_error = EIO;
+	CHECK(volume_mount_error(0) != 0);
+	CHECK(discarded_said == 0);
+	write_error = 0;
+	ticks += kern_ms_to_ticks(60000);
+	ANSWER(buf_sync(volume_disk), 0);
+	CHECK(lines_there(TEST_LINES, TEST_VALUE) == TEST_LINES);
+}
+
 /* Dirties lines beside the volume while its last flush runs. */
 static void
 late_flush(void)
@@ -880,4 +946,38 @@ fail_commit(void)
 	(void)mount_sync_backend(volume);
 	write_error = 0;
 	CHECK(stops_said == said + 1U);
+}
+
+/* Leaves a volume whose journal holds a directory its file system does not have yet. */
+static void
+change_file_system(void)
+{
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	make_directory("kept");
+	each_request = keep_sealed;
+	ANSWER(mount_sync_all(), 0);
+	each_request = NULL;
+	CHECK(sealed != NULL);
+	ANSWER(unmount("/vol", 0), 0);
+	ANSWER(buf_invalidate_disk(volume_disk, BUF_INVALIDATE_DISCARD), 0);
+	kern_memcpy(image, sealed, image_bytes);
+}
+
+/* Keeps the disk as it is after a commit's second flush, which makes its record durable. */
+static void
+keep_sealed(
+	const struct bio *bio,
+	int error)
+{
+	static unsigned done;
+
+	if (bio->b_op != BIO_FLUSH || error != 0)
+		return;
+	done++;
+	if (done != 2)
+		return;
+	sealed = malloc(image_bytes);
+	CHECK(sealed != NULL);
+	kern_memcpy(sealed, image, image_bytes);
 }
