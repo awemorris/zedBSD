@@ -50,6 +50,7 @@ static void vulkan_pbuffer_layouts(struct zegl_surface *surface);
 static EGLint vulkan_frame_objects(struct zegl_surface *surface);
 static EGLint vulkan_pass(struct zegl_surface *surface, VkFormat format, VkAttachmentLoadOp load, VkRenderPass *pass);
 static EGLint vulkan_submit(struct zegl_surface *surface, int present);
+static EGLint vulkan_wait(struct zegl_surface *surface);
 static void vulkan_slot_use(struct zegl_surface *surface, unsigned slot);
 static uint32_t vulkan_memory_type(struct zegl_display *display, uint32_t bits, VkMemoryPropertyFlags flags);
 static VkResult vulkan_report(const char *what, VkResult result);
@@ -381,6 +382,7 @@ zegl_vulkan_close(
 	display->physical = VK_NULL_HANDLE;
 	display->queue = VK_NULL_HANDLE;
 	display->es31 = 0;
+	display->lost = 0;
 }
 
 /*
@@ -562,6 +564,10 @@ zegl_surface_present(
 	if (context->gles.frame_closing != NULL)
 		context->gles.frame_closing(context);
 
+	/* A lost device shows nothing, and what GLES keeps for its frames may still be read by it. */
+	if (surface->display->lost)
+		return EGL_CONTEXT_LOST;
+
 	/*
 	 * A pbuffer shows nothing: what it drew is submitted and waited for
 	 * (an empty recording, after a readback submitted the rest, is
@@ -635,7 +641,8 @@ zegl_surface_present(
 /*
  * Opens a surface's frame unless it is open: a new swapchain when the
  * window was resized, the next image, and the command buffer recording.
- * Returns EGL_SUCCESS, or EGL_BAD_SURFACE when no image can be had.
+ * Returns EGL_SUCCESS, EGL_BAD_SURFACE when no image can be had, or
+ * EGL_CONTEXT_LOST.
  */
 EGLint
 zegl_frame_begin(
@@ -647,12 +654,16 @@ zegl_frame_begin(
 	VkResult result;
 	EGLint error;
 
+	/* A lost device may still run the command buffer. */
+	display = surface->display;
+	if (display->lost)
+		return EGL_CONTEXT_LOST;
+
 	/* An open frame goes on. */
 	if (surface->frame_open)
 		return EGL_SUCCESS;
 
 	/* A resized Wayland window gets a new swapchain first. */
-	display = surface->display;
 	if (surface->window != NULL && surface->window->generation != surface->window_generation)
 		surface->stale = 1;
 
@@ -1401,6 +1412,7 @@ vulkan_submit(
 	VkResult presented;
 	unsigned slot;
 	VkResult result;
+	EGLint error;
 
 	/* The recording ends outside any pass; nothing is recorded after it yet. */
 	display = surface->display;
@@ -1409,6 +1421,10 @@ vulkan_submit(
 	surface->frame_open = 0;
 	surface->recorded = 0;
 	if (result != VK_SUCCESS)
+		return EGL_CONTEXT_LOST;
+
+	/* Another surface's submission was lost meanwhile: this one is dropped. */
+	if (display->lost)
 		return EGL_CONTEXT_LOST;
 
 	/* The fence of this submission. */
@@ -1442,9 +1458,9 @@ vulkan_submit(
 
 	/* A flush is waited for; the fence signals after every earlier submission too, so nothing is in flight. */
 	if (!present) {
-		result = vulkan_report("vkWaitForFences", vkWaitForFences(display->device, 1U, &surface->fence, VK_TRUE, ZEGL_TIMEOUT));
-		if (result != VK_SUCCESS)
-			return EGL_CONTEXT_LOST;
+		error = vulkan_wait(surface);
+		if (error != EGL_SUCCESS)
+			return error;
 		for (slot = 0U; slot < ZEGL_SLOTS; slot++)
 			surface->pending[slot] = 0;
 		return EGL_SUCCESS;
@@ -1467,9 +1483,9 @@ vulkan_submit(
 	slot = (surface->slot + 1U) % ZEGL_SLOTS;
 	vulkan_slot_use(surface, slot);
 	if (surface->pending[slot]) {
-		result = vulkan_report("vkWaitForFences", vkWaitForFences(display->device, 1U, &surface->fence, VK_TRUE, ZEGL_TIMEOUT));
-		if (result != VK_SUCCESS)
-			return EGL_CONTEXT_LOST;
+		error = vulkan_wait(surface);
+		if (error != EGL_SUCCESS)
+			return error;
 		surface->pending[slot] = 0;
 	}
 
@@ -1478,6 +1494,30 @@ vulkan_submit(
 		return EGL_BAD_SURFACE;
 
 	/* Succeeded: the frames before the presented one are done. */
+	return EGL_SUCCESS;
+}
+
+/*
+ * Waits for the last submission of the slot the frame records in.  One that
+ * is not seen to end in time may still run, so the device counts as lost.
+ * Returns EGL_SUCCESS, or EGL_CONTEXT_LOST.
+ */
+static EGLint
+vulkan_wait(
+	struct zegl_surface *surface)
+{
+	struct zegl_display *display;
+	VkResult result;
+
+	/* The slot's fence. */
+	display = surface->display;
+	result = vulkan_report("vkWaitForFences", vkWaitForFences(display->device, 1U, &surface->fence, VK_TRUE, ZEGL_TIMEOUT));
+	if (result != VK_SUCCESS) {
+		display->lost = 1;
+		return EGL_CONTEXT_LOST;
+	}
+
+	/* Succeeded: the slot's objects are free. */
 	return EGL_SUCCESS;
 }
 
@@ -1507,6 +1547,10 @@ zegl_retire(
 	struct zegl_display *display)
 {
 	VkResult result;
+
+	/* A lost device is not waited for again. */
+	if (display->lost)
+		return EGL_CONTEXT_LOST;
 
 	/* The queue idle. */
 	result = vulkan_report("vkQueueWaitIdle", vkQueueWaitIdle(display->queue));
