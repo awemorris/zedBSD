@@ -155,6 +155,7 @@ static void test_alloc_estimate(void);
 #else
 static void test_order(void);
 static void test_every_change(void);
+static void test_aside_cut(void);
 static void test_same_hash(void);
 static void test_held_down(void);
 static void test_disk_full(void);
@@ -231,6 +232,7 @@ main(void)
 #else
 	test_order();
 	test_every_change();
+	test_aside_cut();
 	test_same_hash();
 	test_held_down();
 	test_disk_full();
@@ -1309,6 +1311,61 @@ test_every_change(void)
 			printf("every change: mode %u at %zu\n", mode, at - 1U);
 	}
 	printf("every change: %zu changes, 4 modes\n", changes);
+}
+
+/*
+ * A cut at every change of a set-aside's removal and of a site's, then C lost:
+ * what is rebuilt from the M records has each database whole or not at all.
+ */
+static void
+test_aside_cut(void)
+{
+	struct bench bench;
+	struct wb_idb_site *site;
+	struct wb_idb_database *database;
+	struct wb_idb_catalogue catalogue;
+	char c_name[WB_IDB_NAME_MAX];
+	uint64_t bytes;
+	size_t base;
+	size_t changes;
+	size_t at;
+	unsigned sites;
+	int present;
+
+	for (sites = 0; sites < 2U; sites++) {
+		bytes = sites != 0 ? EVERYTHING : 1U;
+		changes = 0;
+		for (at = 0; at <= changes && test_failures == 0; at++) {
+			build_pair(&bench);
+			site = open_site(&bench, SITE_E);
+			settle(&bench);
+			base = wb_crash_store_attempts(bench.disk);
+			if (at > 0)
+				wb_crash_store_stop_at(bench.disk, base + at - 1U);
+			(void)wb_idb_store_make_room(bench.store, site, bytes, (int)sites);
+			flush(&bench);
+			if (at == 0) {
+				changes = wb_crash_store_attempts(bench.disk) - base;
+				bench_stop(&bench);
+				continue;
+			}
+			wb_idb_catalogue_init(&catalogue);
+			CHECK(c_read(&bench, SITE_A, &catalogue, c_name) == 1);
+			wb_idb_catalogue_release(&catalogue);
+			wb_crash_store_take(bench.disk, BROWSER_STORAGE_INDEXED, c_name);
+			bench_restart(&bench);
+			site = open_site(&bench, SITE_A);
+			database = find_database(site, "x", &present);
+			if (present != 0)
+				CHECK(records_of(database) == 2);
+			CHECK(present != 0 || sites != 0);
+			database = find_database(site, "old", &present);
+			if (present != 0)
+				CHECK(records_of(database) == 1);
+			bench_stop(&bench);
+		}
+		printf("C lost: %zu changes cut\n", changes);
+	}
 }
 
 /* A site of the same hash: a site goes only while every C of the hash reads right. */
