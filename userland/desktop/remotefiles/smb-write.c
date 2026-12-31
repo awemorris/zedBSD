@@ -24,7 +24,7 @@
 /* The most WRITEs one write keeps under way. */
 #define SMB_WRITE_AHEAD		16U
 
-/* One past the last offset a file can have. */
+/* One past the last offset, and size, a file can have. */
 #define SMB_WRITE_LIMIT		((uint64_t)1 << 63)
 
 /* One WRITE under way; the client copies the bytes when it is queued. */
@@ -211,6 +211,53 @@ rf_smb_write(
 		return error;
 
 	/* Succeeded: every byte is on the server. */
+	return 0;
+}
+
+/*
+ * Gives a file a new size.
+ */
+int
+rf_smb_resize(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	uint64_t size)
+{
+	struct rf_smb_server *place;
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	struct smb_change change;
+	int error;
+
+	/* A size a file cannot have is refused here. */
+	if (size >= SMB_WRITE_LIMIT)
+		return EFBIG;
+
+	/* The size alone, never with times, so that a refused size leaves them as they were. */
+	place = server;
+	memset(&change, 0, sizeof(change));
+	change.set = SMB_SET_SIZE;
+	change.size = size;
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_SET;
+	request.handle = &file->handle;
+	request.change = &change;
+	request.changes = 1;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
+	if (error == 0)
+		error = rf_smb_status(call, reply.status, reply.error);
+	if (error != 0)
+		return error;
+
+	/* The size the reads of this file count from. */
+	rf_smb_lock(place->smb);
+
+	file->info.size = size;
+
+	rf_smb_unlock(place->smb);
+
+	/* Succeeded: the server holds the new size. */
 	return 0;
 }
 

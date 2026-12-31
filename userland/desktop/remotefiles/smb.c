@@ -56,7 +56,6 @@ static int smb_list(void *server, struct rf_call *call, const char *path, int (*
 static int smb_look(void *server, struct rf_call *call, const char *path, int follow, struct rf_info *info);
 static int smb_read_link(void *server, struct rf_call *call, const char *path, char *target, size_t size);
 static int smb_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
-static int smb_resize(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
 static int smb_flush(void *server, struct rf_call *call, struct rf_file *file);
 static int smb_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
 static int smb_set(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
@@ -84,7 +83,7 @@ const struct rf_backend rf_smb_backend = {
 	smb_open_file,
 	rf_smb_read,
 	rf_smb_write,
-	smb_resize,
+	rf_smb_resize,
 	smb_flush,
 	smb_close_file,
 	smb_set,
@@ -635,24 +634,6 @@ smb_open_file(
 	*info = made->info;
 	*file = made;
 	return 0;
-}
-
-/* Changes no size. */
-static int
-smb_resize(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	uint64_t size)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)size;
-
-	/* Reports that nothing may be changed. */
-	return EROFS;
 }
 
 /* A file that is only read has nothing to flush. */
