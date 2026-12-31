@@ -32537,6 +32537,7 @@ cascade_animation_compose(
 	float most;
 	int nonnegative;
 	int index;
+	int channel;
 
 	/* A logical side is its physical one. */
 	group = cascade_margin_property(group, value->writing_mode, value->direction, value->writing_sideways);
@@ -32584,10 +32585,9 @@ cascade_animation_compose(
 		    cascade_color_resolved(value->outline_color, value));
 		return;
 	case CSS_PROP_ROTATE_X:
-		if ((under->transform_own & CSS_OWN_ROTATE) == 0 || (value->transform_own & CSS_OWN_ROTATE) == 0 ||
-		    memcmp(under->rotate_own, value->rotate_own, 3U * sizeof(float)) != 0)
-			return;
-		value->rotate_own[3] += under->rotate_own[3];
+		/* The motions' table composes it: angles about one axis add, rotations about two multiply. */
+		channel = css_motion_channel("rotate");
+		(void)cascade_motion_style_compose(engine, channel, 0, under, value);
 		return;
 	case CSS_PROP_CLIP_PATH:
 		/* A basic shape adds to one of the same kind; a reference does not add. */
@@ -33079,8 +33079,9 @@ cascade_animation_mix(
 	uint32_t paint_b;
 	int nonnegative;
 	int index;
-	int turns_a;
-	int turns_b;
+	int channel;
+	int smooth;
+	int error;
 
 	/* A logical side is its physical one. */
 	group = cascade_margin_property(group, style->writing_mode, style->direction, style->writing_sideways);
@@ -33238,24 +33239,13 @@ cascade_animation_mix(
 		memcpy(style->clip_edges, edges, sizeof(style->clip_edges));
 		return 1;
 	case CSS_PROP_ROTATE_X:
-		turns_a = (from->transform_own & CSS_OWN_ROTATE) != 0;
-		turns_b = (to->transform_own & CSS_OWN_ROTATE) != 0;
-		if (!turns_a && turns_b) {
-			memcpy(from->rotate_own, to->rotate_own, 3U * sizeof(float));
-			from->rotate_own[3] = 0.0f;
-		}
-		if (turns_a && !turns_b) {
-			memcpy(to->rotate_own, from->rotate_own, 3U * sizeof(float));
-			to->rotate_own[3] = 0.0f;
-		}
-		if (memcmp(from->rotate_own, to->rotate_own, 3U * sizeof(float)) != 0)
+		/* The motions' table mixes it (the caller holds the engine's lock). */
+		channel = css_motion_channel("rotate");
+		smooth = css_motion_style_mixable(channel, from, to);
+		if (!smooth)
 			return 0;
-		memcpy(style->rotate_own, from->rotate_own, 3U * sizeof(float));
-		style->rotate_own[3] = from->rotate_own[3] + (to->rotate_own[3] - from->rotate_own[3]) * share;
-		style->transform_own &= ~CSS_OWN_ROTATE;
-		if (turns_a || turns_b)
-			style->transform_own |= CSS_OWN_ROTATE;
-		return 1;
+		error = css_motion_style_mix(channel, from, to, share, intern, holder, style);
+		return error == 0;
 	case CSS_PROP_OFFSET_ROTATE:
 		/* Mixes angles when both values share auto vs fixed. */
 		if (from->offset_rotate_fixed != to->offset_rotate_fixed)

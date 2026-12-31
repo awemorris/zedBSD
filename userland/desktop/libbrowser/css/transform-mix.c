@@ -76,6 +76,7 @@ static void transform_mix_quaternion(const double *axis, double angle, double *q
 static void transform_mix_slerp(const double *from, const double *to, double share, double *mixed);
 static void transform_mix_product(const double *left, const double *right, double *out);
 static void transform_mix_turn_from(const double *quaternion, float *out);
+static void transform_mix_upright(double *quaternion);
 
 /*
  * Mixes two transform lists at share into out, which has room for CSS_TRANSFORMS functions.
@@ -128,7 +129,9 @@ css_transform_list_accumulate(
  * Mixes two rotations at share, each an axis and an angle in degrees (four numbers).
  *
  * A rotation of no angle turns about the other's axis.  Rotations about one axis mix their angles, so that whole turns are
- * kept; others mix as quaternions along the shorter way round.  The axis of the result has length one.
+ * kept; others mix as quaternions along the shorter way round, and the angle of the result may be past a half turn.  At a
+ * share of 0 or 1 the result is that end's angle about its axis, unless it is a whole number of turns (no rotation).  The
+ * axis of the result has length one.
  */
 void
 css_rotation_mix(
@@ -175,9 +178,28 @@ css_rotation_mix(
 		return;
 	}
 
-	/* Two axes: the quaternions of both, along the shorter way round. */
+	/*
+	 * Two axes at an end: that end's turn as it is (a quaternion would turn an angle past a half turn round), but a whole
+	 * number of turns is no rotation.
+	 */
+	if (share == 0.0f && fmod(angle_a, 360.0) != 0.0) {
+		for (index = 0; index < 3; index++)
+			out[index] = (float)axis_a[index];
+		out[3] = (float)angle_a;
+		return;
+	}
+	if (share == 1.0f && fmod(angle_b, 360.0) != 0.0) {
+		for (index = 0; index < 3; index++)
+			out[index] = (float)axis_b[index];
+		out[3] = (float)angle_b;
+		return;
+	}
+
+	/* Two axes: the quaternions of both, each with a w not below zero (a whole turn is no turn), along the shorter way round. */
 	transform_mix_quaternion(axis_a, angle_a, from);
 	transform_mix_quaternion(axis_b, angle_b, to);
+	transform_mix_upright(from);
+	transform_mix_upright(to);
 	transform_mix_slerp(from, to, (double)share, mixed);
 	transform_mix_turn_from(mixed, out);
 }
@@ -234,6 +256,7 @@ css_rotation_add(
 	transform_mix_quaternion(axis_a, angle_a, below);
 	transform_mix_quaternion(axis_b, angle_b, above);
 	transform_mix_product(below, above, product);
+	transform_mix_upright(product);
 	transform_mix_turn_from(product, out);
 }
 
@@ -1156,7 +1179,7 @@ transform_mix_product(
 	out[3] = left[3] * right[3] - left[0] * right[0] - left[1] * right[1] - left[2] * right[2];
 }
 
-/* Gives a quaternion as an axis and an angle of at most a half turn either way of w; z and no angle when it turns nothing. */
+/* Gives a quaternion as an axis and an angle (past a half turn when w is below zero); z and no angle when it turns nothing. */
 static void
 transform_mix_turn_from(
 	const double *quaternion,
@@ -1167,10 +1190,8 @@ transform_mix_turn_from(
 	double half;
 	int index;
 
-	/* Of length one, with w not below zero (both signs are one rotation). */
+	/* Of length one. */
 	length = sqrt(quaternion[0] * quaternion[0] + quaternion[1] * quaternion[1] + quaternion[2] * quaternion[2] + quaternion[3] * quaternion[3]);
-	if (quaternion[3] < 0.0)
-		length = -length;
 	for (index = 0; index < 4; index++)
 		unit[index] = quaternion[index] / length;
 
@@ -1186,4 +1207,18 @@ transform_mix_turn_from(
 	for (index = 0; index < 3; index++)
 		out[index] = (float)(unit[index] / half);
 	out[3] = (float)(2.0 * atan2(half, unit[3]) * 180.0 / TRANSFORM_MIX_PI);
+}
+
+/* Turns a quaternion round to the one of the two forms of its rotation whose w is not below zero. */
+static void
+transform_mix_upright(
+	double *quaternion)
+{
+	int index;
+
+	/* Both signs are one rotation. */
+	if (quaternion[3] >= 0.0)
+		return;
+	for (index = 0; index < 4; index++)
+		quaternion[index] = -quaternion[index];
 }
