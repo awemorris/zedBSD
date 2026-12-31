@@ -508,6 +508,7 @@ vm_raw_vector_run(
 				registers[a] = 1U;
 			pc += 2U;
 			break;
+
 		/* The comparisons of the I8X16 lanes. */
 		VECTOR_COMPARE(VM_RAW_I8X16_EQ, b, 16U, uint8_t, ==);
 		VECTOR_COMPARE(VM_RAW_I8X16_NE, b, 16U, uint8_t, !=);
@@ -519,6 +520,7 @@ vm_raw_vector_run(
 		VECTOR_COMPARE(VM_RAW_I8X16_LE_U, b, 16U, uint8_t, <=);
 		VECTOR_COMPARE(VM_RAW_I8X16_GE_S, b, 16U, int8_t, >=);
 		VECTOR_COMPARE(VM_RAW_I8X16_GE_U, b, 16U, uint8_t, >=);
+
 		/* The comparisons of the I16X8 lanes. */
 		VECTOR_COMPARE(VM_RAW_I16X8_EQ, h, 8U, uint16_t, ==);
 		VECTOR_COMPARE(VM_RAW_I16X8_NE, h, 8U, uint16_t, !=);
@@ -530,6 +532,7 @@ vm_raw_vector_run(
 		VECTOR_COMPARE(VM_RAW_I16X8_LE_U, h, 8U, uint16_t, <=);
 		VECTOR_COMPARE(VM_RAW_I16X8_GE_S, h, 8U, int16_t, >=);
 		VECTOR_COMPARE(VM_RAW_I16X8_GE_U, h, 8U, uint16_t, >=);
+
 		/* The comparisons of the I32X4 lanes. */
 		VECTOR_COMPARE(VM_RAW_I32X4_EQ, w, 4U, uint32_t, ==);
 		VECTOR_COMPARE(VM_RAW_I32X4_NE, w, 4U, uint32_t, !=);
@@ -541,6 +544,7 @@ vm_raw_vector_run(
 		VECTOR_COMPARE(VM_RAW_I32X4_LE_U, w, 4U, uint32_t, <=);
 		VECTOR_COMPARE(VM_RAW_I32X4_GE_S, w, 4U, int32_t, >=);
 		VECTOR_COMPARE(VM_RAW_I32X4_GE_U, w, 4U, uint32_t, >=);
+
 		/* The comparisons of the i64 lanes, of which there are no unsigned ones. */
 		VECTOR_COMPARE_64(VM_RAW_I64X2_EQ, uint64_t, ==);
 		VECTOR_COMPARE_64(VM_RAW_I64X2_NE, uint64_t, !=);
@@ -548,6 +552,7 @@ vm_raw_vector_run(
 		VECTOR_COMPARE_64(VM_RAW_I64X2_GT_S, int64_t, >);
 		VECTOR_COMPARE_64(VM_RAW_I64X2_LE_S, int64_t, <=);
 		VECTOR_COMPARE_64(VM_RAW_I64X2_GE_S, int64_t, >=);
+
 		/* Addition, subtraction and multiplication, which wrap. */
 		VECTOR_BINARY(VM_RAW_I8X16_ADD, b, 16U, (uint8_t)(x.b[index] + y.b[index]));
 		VECTOR_BINARY(VM_RAW_I8X16_SUB, b, 16U, (uint8_t)(x.b[index] - y.b[index]));
@@ -560,6 +565,7 @@ vm_raw_vector_run(
 		VECTOR_BINARY(VM_RAW_I64X2_ADD, d, 2U, (x.d[index] + y.d[index]));
 		VECTOR_BINARY(VM_RAW_I64X2_SUB, d, 2U, (x.d[index] - y.d[index]));
 		VECTOR_BINARY(VM_RAW_I64X2_MUL, d, 2U, (x.d[index] * y.d[index]));
+
 		/* Saturating addition and subtraction: a signed one stops at the ends of the lane, an unsigned one at 0 and all ones. */
 		VECTOR_SIGNED_SATURATE(VM_RAW_I8X16_ADD_SAT_S, b, 16U, int8_t, +, -128, 127);
 		VECTOR_SIGNED_SATURATE(VM_RAW_I8X16_SUB_SAT_S, b, 16U, int8_t, -, -128, 127);
@@ -571,6 +577,7 @@ vm_raw_vector_run(
 		VECTOR_BINARY(VM_RAW_I16X8_ADD_SAT_U, h, 8U, vector_add_saturated_16(x.h[index], y.h[index]));
 		VECTOR_BINARY(VM_RAW_I16X8_SUB_SAT_U, h, 8U,
 		    (uint16_t)((x.h[index] - y.h[index]) & (0U - (uint32_t)(x.h[index] > y.h[index]))));
+
 		/* The smaller and the larger lane. */
 		VECTOR_PICK(VM_RAW_I8X16_MIN_S, b, 16U, int8_t, <);
 		VECTOR_PICK(VM_RAW_I8X16_MIN_U, b, 16U, uint8_t, <);
@@ -584,9 +591,11 @@ vm_raw_vector_run(
 		VECTOR_PICK(VM_RAW_I32X4_MIN_U, w, 4U, uint32_t, <);
 		VECTOR_PICK(VM_RAW_I32X4_MAX_S, w, 4U, int32_t, >);
 		VECTOR_PICK(VM_RAW_I32X4_MAX_U, w, 4U, uint32_t, >);
+
 		/* The average rounded up, computed wider than the lane. */
 		VECTOR_BINARY(VM_RAW_I8X16_AVGR_U, b, 16U, (uint8_t)(((uint32_t)x.b[index] + y.b[index] + 1U) >> 1));
 		VECTOR_BINARY(VM_RAW_I16X8_AVGR_U, h, 8U, (uint16_t)(((uint32_t)x.h[index] + y.h[index] + 1U) >> 1));
+
 		/* The absolute value and the negation; the most negative number stays itself. */
 		VECTOR_UNARY(VM_RAW_I8X16_ABS, b, 16U, (uint8_t)vector_choose(0U - (uint32_t)(x.b[index] >> 7), 0U - x.b[index], x.b[index]));
 		VECTOR_UNARY(VM_RAW_I16X8_ABS, h, 8U, (uint16_t)vector_choose(0U - (uint32_t)(x.h[index] >> 15), 0U - x.h[index], x.h[index]));
@@ -597,6 +606,7 @@ vm_raw_vector_run(
 		VECTOR_UNARY(VM_RAW_I32X4_NEG, w, 4U, 0U - x.w[index]);
 		VECTOR_UNARY(VM_RAW_I64X2_NEG, d, 2U, 0ULL - x.d[index]);
 		VECTOR_UNARY(VM_RAW_I8X16_POPCNT, b, 16U, (uint8_t)vector_ones(x.b[index]));
+
 		/* The shifts. */
 		VECTOR_SHIFT(VM_RAW_I8X16_SHL, b, 16U, 8U, (uint8_t)((uint32_t)x.b[index] << shift));
 		VECTOR_SHIFT(VM_RAW_I8X16_SHR_S, b, 16U, 8U, (uint8_t)((int32_t)(int8_t)x.b[index] >> shift));
@@ -610,6 +620,7 @@ vm_raw_vector_run(
 		VECTOR_SHIFT(VM_RAW_I64X2_SHL, d, 2U, 64U, x.d[index] << shift);
 		VECTOR_SHIFT(VM_RAW_I64X2_SHR_S, d, 2U, 64U, (uint64_t)((int64_t)x.d[index] >> shift));
 		VECTOR_SHIFT(VM_RAW_I64X2_SHR_U, d, 2U, 64U, x.d[index] >> shift);
+
 		/* Whether every lane is not zero, and the top bits of the lanes. */
 		VECTOR_ALL_TRUE(VM_RAW_I8X16_ALL_TRUE, b, 16U);
 		VECTOR_BITMASK(VM_RAW_I8X16_BITMASK, b, 16U, 7U);
@@ -619,11 +630,13 @@ vm_raw_vector_run(
 		VECTOR_BITMASK(VM_RAW_I32X4_BITMASK, w, 4U, 31U);
 		VECTOR_ALL_TRUE(VM_RAW_I64X2_ALL_TRUE, d, 2U);
 		VECTOR_BITMASK(VM_RAW_I64X2_BITMASK, d, 2U, 63U);
+
 		/* The signed lanes of two vectors, saturated to the narrower signed or unsigned range. */
 		VECTOR_NARROW(VM_RAW_I8X16_NARROW_I16X8_S, h, b, 8U, int16_t, -128, 127);
 		VECTOR_NARROW(VM_RAW_I8X16_NARROW_I16X8_U, h, b, 8U, int16_t, 0, 255);
 		VECTOR_NARROW(VM_RAW_I16X8_NARROW_I32X4_S, w, h, 4U, int32_t, -32768, 32767);
 		VECTOR_NARROW(VM_RAW_I16X8_NARROW_I32X4_U, w, h, 4U, int32_t, 0, 65535);
+
 		/* The low or high half of the lanes, widened to twice the width. */
 		VECTOR_EXTEND(VM_RAW_I16X8_EXTEND_LOW_I8X16_S, b, h, 8U, 0U, int8_t, uint16_t);
 		VECTOR_EXTEND(VM_RAW_I16X8_EXTEND_LOW_I8X16_U, b, h, 8U, 0U, uint8_t, uint16_t);
@@ -637,6 +650,7 @@ vm_raw_vector_run(
 		VECTOR_EXTEND(VM_RAW_I64X2_EXTEND_LOW_I32X4_U, w, d, 2U, 0U, uint32_t, uint64_t);
 		VECTOR_EXTEND(VM_RAW_I64X2_EXTEND_HIGH_I32X4_S, w, d, 2U, 2U, int32_t, uint64_t);
 		VECTOR_EXTEND(VM_RAW_I64X2_EXTEND_HIGH_I32X4_U, w, d, 2U, 2U, uint32_t, uint64_t);
+
 		/* The products of the low or high half of the lanes of two vectors, which do not overflow the wider lanes. */
 		VECTOR_EXTMUL(VM_RAW_I16X8_EXTMUL_LOW_I8X16_S, b, h, 8U, 0U, int8_t, int32_t, uint16_t);
 		VECTOR_EXTMUL(VM_RAW_I16X8_EXTMUL_LOW_I8X16_U, b, h, 8U, 0U, uint8_t, uint32_t, uint16_t);
@@ -650,6 +664,7 @@ vm_raw_vector_run(
 		VECTOR_EXTMUL(VM_RAW_I64X2_EXTMUL_LOW_I32X4_U, w, d, 2U, 0U, uint32_t, uint64_t, uint64_t);
 		VECTOR_EXTMUL(VM_RAW_I64X2_EXTMUL_HIGH_I32X4_S, w, d, 2U, 2U, int32_t, int64_t, uint64_t);
 		VECTOR_EXTMUL(VM_RAW_I64X2_EXTMUL_HIGH_I32X4_U, w, d, 2U, 2U, uint32_t, uint64_t, uint64_t);
+
 		/* The sums of adjacent lanes. */
 		VECTOR_EXTADD(VM_RAW_I16X8_EXTADD_PAIRWISE_I8X16_S, b, h, 8U, int8_t, uint16_t);
 		VECTOR_EXTADD(VM_RAW_I16X8_EXTADD_PAIRWISE_I8X16_U, b, h, 8U, uint8_t, uint16_t);
@@ -663,8 +678,11 @@ vm_raw_vector_run(
 				    (uint32_t)((int32_t)(int16_t)x.h[2U * index + 1U] * (int16_t)y.h[2U * index + 1U]);
 			}
 			VECTOR_WRITE(4U);
+
+		/* The product of two Q15 numbers, rounded, held within an i16: only -32768 by -32768 is past it. */
 		VECTOR_BINARY(VM_RAW_I16X8_Q15MULR_SAT_S, h, 8U,
 		    vector_clamp(((int32_t)(int16_t)x.h[index] * (int16_t)y.h[index] + 0x4000) >> 15, -32768, 32767));
+
 		/* The floating-point operations: each rounds once, and a NaN is the canonical one. */
 		VECTOR_ARITHMETIC(VM_RAW_F32X4_ADD, f, w, 4U, mask32, uint32_t, RAW_F32_CANONICAL, +);
 		VECTOR_ARITHMETIC(VM_RAW_F32X4_SUB, f, w, 4U, mask32, uint32_t, RAW_F32_CANONICAL, -);
@@ -674,11 +692,13 @@ vm_raw_vector_run(
 		VECTOR_ARITHMETIC(VM_RAW_F64X2_SUB, g, d, 2U, mask64, uint64_t, RAW_F64_CANONICAL, -);
 		VECTOR_ARITHMETIC(VM_RAW_F64X2_MUL, g, d, 2U, mask64, uint64_t, RAW_F64_CANONICAL, *);
 		VECTOR_ARITHMETIC(VM_RAW_F64X2_DIV, g, d, 2U, mask64, uint64_t, RAW_F64_CANONICAL, /);
+
 		/* min and max: a NaN is the canonical one, and -0 is below +0. */
 		VECTOR_BINARY(VM_RAW_F32X4_MIN, w, 4U, vector_f32_min(x.w[index], y.w[index], x.f[index], y.f[index]));
 		VECTOR_BINARY(VM_RAW_F32X4_MAX, w, 4U, vector_f32_max(x.w[index], y.w[index], x.f[index], y.f[index]));
 		VECTOR_BINARY(VM_RAW_F64X2_MIN, d, 2U, vector_f64_min(x.d[index], y.d[index], x.g[index], y.g[index]));
 		VECTOR_BINARY(VM_RAW_F64X2_MAX, d, 2U, vector_f64_max(x.d[index], y.d[index], x.g[index], y.g[index]));
+
 		/* pmin is y < x ? y : x, and pmax is x < y ? y : x, the bits of the one taken as they are. */
 		VECTOR_BINARY(VM_RAW_F32X4_PMIN, w, 4U,
 		    vector_choose(0U - (uint32_t)(y.f[index] < x.f[index]), y.w[index], x.w[index]));
@@ -688,11 +708,13 @@ vm_raw_vector_run(
 		    vector_choose_64(0ULL - (uint64_t)(y.g[index] < x.g[index]), y.d[index], x.d[index]));
 		VECTOR_BINARY(VM_RAW_F64X2_PMAX, d, 2U,
 		    vector_choose_64(0ULL - (uint64_t)(x.g[index] < y.g[index]), y.d[index], x.d[index]));
+
 		/* abs and neg touch the sign's bit only. */
 		VECTOR_UNARY(VM_RAW_F32X4_ABS, w, 4U, x.w[index] & ~RAW_F32_SIGN);
 		VECTOR_UNARY(VM_RAW_F64X2_ABS, d, 2U, x.d[index] & ~RAW_F64_SIGN);
 		VECTOR_UNARY(VM_RAW_F32X4_NEG, w, 4U, x.w[index] ^ RAW_F32_SIGN);
 		VECTOR_UNARY(VM_RAW_F64X2_NEG, d, 2U, x.d[index] ^ RAW_F64_SIGN);
+
 		/* The square root and the roundings, as the scalar operations. */
 		VECTOR_UNARY(VM_RAW_F32X4_SQRT, w, 4U, raw_f32_sqrt(x.w[index]));
 		VECTOR_UNARY(VM_RAW_F32X4_CEIL, w, 4U, raw_f32_ceil(x.w[index]));
@@ -704,6 +726,7 @@ vm_raw_vector_run(
 		VECTOR_UNARY(VM_RAW_F64X2_FLOOR, d, 2U, raw_f64_floor(x.d[index]));
 		VECTOR_UNARY(VM_RAW_F64X2_TRUNC, d, 2U, raw_f64_trunc(x.d[index]));
 		VECTOR_UNARY(VM_RAW_F64X2_NEAREST, d, 2U, raw_f64_nearest(x.d[index]));
+
 		/* The comparisons; with a NaN only ne holds. */
 		VECTOR_BINARY(VM_RAW_F32X4_EQ, w, 4U, 0U - (uint32_t)(x.f[index] == y.f[index]));
 		VECTOR_BINARY(VM_RAW_F64X2_EQ, d, 2U, 0ULL - (uint64_t)(x.g[index] == y.g[index]));
@@ -735,6 +758,8 @@ vm_raw_vector_run(
 				z.w[index + 2U] = 0U;
 			}
 			VECTOR_WRITE(4U);
+
+		/* An i32 to the nearest float, rounded once. */
 		VECTOR_UNARY(VM_RAW_F32X4_CONVERT_I32X4_S, w, 4U, raw_i32_to_f32(x.w[index], 1));
 		VECTOR_UNARY(VM_RAW_F32X4_CONVERT_I32X4_U, w, 4U, raw_i32_to_f32(x.w[index], 0));
 		case VM_RAW_F64X2_CONVERT_LOW_I32X4_S:
