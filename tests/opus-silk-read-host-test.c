@@ -14,6 +14,8 @@
  */
 
 #include "opus-vector.h"
+#include "userland/desktop/libmedia/opus/opus-packet.h"
+#include "userland/desktop/libmedia/opus/opus-silk-private.h"
 #include "userland/desktop/libmedia/opus/opus-silk-tables.h"
 
 #include <math.h>
@@ -24,9 +26,63 @@
 /* The most values of one row of a table. */
 #define TEST_ROW		129U
 
+/* The bytes of a frame built here, and the damaged copies tried. */
+#define TEST_FRAME		2048U
+#define TEST_DAMAGED		2000U
+
+/* The frames kept to damage, and the bytes of each. */
+#define TEST_KEPT		64U
+
+/* The blocks of the excitation of a frame built here. */
+#define TEST_BLOCKS		20U
+
+/* The fewest packets of the vectors that are compared. */
+#define TEST_PACKETS_LEAST	4000UL
+
+/* How one frame built here is coded: every symbol it has, as the test chooses it. */
+struct test_frame {
+	int active;
+	unsigned type;
+	int independent;
+	unsigned gain_high;
+	unsigned gain_low;
+	unsigned gain_delta[4];
+	unsigned lsf_first;
+	unsigned lsf_second[16];
+	unsigned lsf_extension[16];
+	unsigned interpolation;
+	int relative;
+	unsigned lag_delta;
+	unsigned lag_high;
+	unsigned lag_low;
+	unsigned contour;
+	unsigned periodicity;
+	unsigned filter[4];
+	int scaled;
+	unsigned scale;
+	unsigned seed;
+	unsigned rate_level;
+	unsigned lsbs[TEST_BLOCKS];
+	int raw[TEST_BLOCKS * 16U];
+};
+
+/* The width and length of the frames of one Opus frame. */
+struct test_shape {
+	unsigned rate;
+	unsigned subframes;
+};
+
 /* The checks made and the ones that failed. */
 static unsigned long test_checks;
 static unsigned long test_failures;
+
+/* The state of the random numbers, the same on every run. */
+static uint32_t test_seed = 20261231U;
+
+/* Good frames kept as the originals of the damaged copies. */
+static unsigned char test_kept[TEST_KEPT][TEST_FRAME];
+static size_t test_kept_size[TEST_KEPT];
+static unsigned test_kept_count;
 
 /*
  * The sum of each row of the tables of numbers, and the sum of each value
@@ -240,6 +296,26 @@ static void test_row(const char *what, unsigned row, const long *values, unsigne
 static void test_tail(const char *what, const unsigned char *tail, unsigned count);
 static void test_number_tables(void);
 static void test_probability_tables(void);
+static uint32_t test_random(void);
+static void test_keep(const unsigned char *data, size_t size);
+static void test_make(struct test_frame *frame, const struct test_shape *shape, int voiced, int independent);
+static void test_write_weights(struct opus_writer *writer, unsigned first, const unsigned *coarse, const unsigned *offset);
+static void test_write_split(struct opus_writer *writer, const int *magnitude, unsigned size);
+static void test_write_frame(struct opus_writer *writer, const struct test_shape *shape, const struct test_frame *frame);
+static void test_check_excitation(const struct media_opus_silk_frame *read, const struct test_shape *shape, const struct test_frame *written);
+static size_t test_finish(struct opus_writer *writer, unsigned char *bytes, uint32_t *range, int32_t *tell);
+static void test_decode(const unsigned char *bytes, size_t size, unsigned rate, unsigned channels, unsigned milliseconds, struct media_opus_silk_history *history, struct media_opus_silk_layer *layer, uint32_t range, int32_t tell, const char *what);
+static void test_check_layer(const struct media_opus_silk_layer *layer, unsigned rate, const char *what);
+static void test_mid_only(void);
+static void test_redundant(void);
+static void test_short_frames(void);
+static void test_block_edges(void);
+static void test_numbers(void);
+static void test_filter(unsigned order, const double *cosines, double *filter);
+static int test_modest(unsigned order, const double *filter);
+static void test_coefficients(void);
+static void test_damage(void);
+static void test_vectors(const char *directory);
 
 /* Checks the rows of one two-dimensional table of numbers. */
 #define TEST_TABLE_ROWS(table, number)						\
@@ -272,8 +348,25 @@ int
 main(
 	void)
 {
+	const char *directory;
+
 	test_number_tables();
 	test_probability_tables();
+	test_numbers();
+	test_coefficients();
+	test_mid_only();
+	test_redundant();
+	test_short_frames();
+	test_block_edges();
+
+	/* The vectors, when they are given. */
+	directory = getenv("OPUS_VECTORS");
+	if (directory == NULL) {
+		printf("vectors: skipped\n");
+	} else {
+		test_vectors(directory);
+	}
+	test_damage();
 
 	/* The verdict. */
 	if (test_failures != 0) {
@@ -477,4 +570,1102 @@ test_probability_tables(
 	TEST_TAILS(media_opus_silk_sign[1][1]);
 	TEST_TAILS(media_opus_silk_sign[2][0]);
 	TEST_TAILS(media_opus_silk_sign[2][1]);
+}
+
+/* A xorshift generator, so that every run reads the same streams. */
+static uint32_t
+test_random(
+	void)
+{
+	test_seed ^= test_seed << 13;
+	test_seed ^= test_seed >> 17;
+	test_seed ^= test_seed << 5;
+
+	return test_seed;
+}
+
+/* Keeps a frame as an original for the damaged copies. */
+static void
+test_keep(
+	const unsigned char *data,
+	size_t size)
+{
+	if (test_kept_count >= TEST_KEPT || size == 0 || size > TEST_FRAME)
+		return;
+	memcpy(test_kept[test_kept_count], data, size);
+	test_kept_size[test_kept_count] = size;
+	test_kept_count++;
+}
+
+/*
+ * Makes a frame with symbols chosen at random within what its kind has.  The
+ * excitation has a few pulses in each block, and no LSBs.
+ */
+static void
+test_make(
+	struct test_frame *frame,
+	const struct test_shape *shape,
+	int voiced,
+	int independent)
+{
+	unsigned samples;
+	unsigned blocks;
+	unsigned block;
+	unsigned pulse;
+	unsigned k;
+	unsigned at;
+
+	memset(frame, 0, sizeof(*frame));
+	frame->active = 1;
+	if (voiced != 0) {
+		frame->type = 4U + test_random() % 2U;
+	} else {
+		frame->type = 2U + test_random() % 2U;
+	}
+	frame->independent = independent;
+	frame->gain_high = 2U + test_random() % 4U;
+	frame->gain_low = test_random() % 8U;
+	for (k = 0; k < 4U; k++)
+		frame->gain_delta[k] = 2U + test_random() % 8U;
+	frame->lsf_first = test_random() % 32U;
+	for (k = 0; k < 16U; k++) {
+		frame->lsf_second[k] = 2U + test_random() % 5U;
+		if (test_random() % 16U == 0U)
+			frame->lsf_second[k] = 8U * (test_random() % 2U);
+		frame->lsf_extension[k] = test_random() % 7U;
+	}
+	frame->interpolation = test_random() % 5U;
+	frame->lag_delta = 1U + test_random() % 20U;
+	frame->lag_high = test_random() % 32U;
+	frame->lag_low = test_random() % (shape->rate / 2000U);
+	frame->contour = test_random() % 3U;
+	frame->periodicity = test_random() % 3U;
+	for (k = 0; k < 4U; k++)
+		frame->filter[k] = test_random() % 8U;
+	frame->scale = test_random() % 3U;
+	frame->seed = test_random() % 4U;
+	frame->rate_level = test_random() % 9U;
+
+	/* A few pulses in each block, signed. */
+	samples = (shape->rate / 1000U) * 5U * shape->subframes;
+	blocks = (samples + 15U) / 16U;
+	for (block = 0; block < blocks; block++) {
+		for (pulse = 0; pulse < test_random() % 5U; pulse++) {
+			at = block * 16U + test_random() % 16U;
+			if (test_random() % 2U == 0U) {
+				frame->raw[at]++;
+			} else if (frame->raw[at] > 0) {
+				frame->raw[at]++;
+			} else {
+				frame->raw[at]--;
+			}
+		}
+	}
+}
+
+/* Writes the stereo weights of an interval. */
+static void
+test_write_weights(
+	struct opus_writer *writer,
+	unsigned first,
+	const unsigned *coarse,
+	const unsigned *offset)
+{
+	unsigned which;
+
+	opus_writer_symbol(writer, media_opus_silk_stereo_first, 8, first);
+	for (which = 0; which < 2U; which++) {
+		opus_writer_symbol(writer, media_opus_silk_stereo_second, 8, coarse[which]);
+		opus_writer_symbol(writer, media_opus_silk_stereo_third, 8, offset[which]);
+	}
+}
+
+/* Writes the split of a partition's pulses between its halves. */
+static void
+test_write_split(
+	struct opus_writer *writer,
+	const int *magnitude,
+	unsigned size)
+{
+	const unsigned char *table;
+	unsigned pulses;
+	unsigned left;
+	unsigned index;
+
+	if (size == 1U)
+		return;
+	pulses = 0;
+	left = 0;
+	for (index = 0; index < size; index++) {
+		pulses += (unsigned)magnitude[index];
+		if (index < size / 2U)
+			left += (unsigned)magnitude[index];
+	}
+	if (pulses > 0U) {
+		if (size == 16U) {
+			table = media_opus_silk_split_16[pulses - 1U];
+		} else if (size == 8U) {
+			table = media_opus_silk_split_8[pulses - 1U];
+		} else if (size == 4U) {
+			table = media_opus_silk_split_4[pulses - 1U];
+		} else {
+			table = media_opus_silk_split_2[pulses - 1U];
+		}
+		opus_writer_symbol(writer, table, 8, left);
+	}
+	test_write_split(writer, magnitude, size / 2U);
+	test_write_split(writer, magnitude + size / 2U, size / 2U);
+}
+
+/* Writes a frame's symbols in the order of RFC 6716 Table 5. */
+static void
+test_write_frame(
+	struct opus_writer *writer,
+	const struct test_shape *shape,
+	const struct test_frame *frame)
+{
+	int shifted[16];
+	unsigned signal;
+	unsigned wide;
+	unsigned order;
+	unsigned book;
+	unsigned blocks;
+	unsigned block;
+	unsigned samples;
+	unsigned kind;
+	unsigned pulses;
+	unsigned level;
+	unsigned escape;
+	unsigned index;
+	unsigned magnitude;
+	unsigned column;
+	int bit;
+	unsigned k;
+
+	signal = frame->type / 2U;
+	if (frame->active != 0) {
+		opus_writer_symbol(writer, media_opus_silk_type_active, 8, frame->type - 2U);
+	} else {
+		opus_writer_symbol(writer, media_opus_silk_type_inactive, 8, frame->type);
+	}
+
+	/* The gains. */
+	for (k = 0; k < shape->subframes; k++) {
+		if (k == 0U && frame->independent != 0) {
+			opus_writer_symbol(writer, media_opus_silk_gain_high[signal], 8, frame->gain_high);
+			opus_writer_symbol(writer, media_opus_silk_gain_low, 8, frame->gain_low);
+		} else {
+			opus_writer_symbol(writer, media_opus_silk_gain_delta, 8, frame->gain_delta[k]);
+		}
+	}
+
+	/* The LSFs. */
+	wide = 0;
+	order = 10;
+	if (shape->rate == 16000U) {
+		wide = 1;
+		order = 16;
+	}
+	kind = 2U * wide;
+	if (signal == 2U)
+		kind++;
+	opus_writer_symbol(writer, media_opus_silk_lsf_first[kind], 8, frame->lsf_first);
+	for (k = 0; k < order; k++) {
+		if (wide != 0U) {
+			book = media_opus_silk_lsf_books_wb[frame->lsf_first][k];
+		} else {
+			book = media_opus_silk_lsf_books_nb[frame->lsf_first][k];
+		}
+		opus_writer_symbol(writer, media_opus_silk_lsf_second[wide][book], 8, frame->lsf_second[k]);
+		if (frame->lsf_second[k] == 0U || frame->lsf_second[k] == 8U)
+			opus_writer_symbol(writer, media_opus_silk_lsf_extension, 8, frame->lsf_extension[k]);
+	}
+	if (shape->subframes == 4U)
+		opus_writer_symbol(writer, media_opus_silk_lsf_interpolation, 8, frame->interpolation);
+
+	/* The pitch of a voiced frame. */
+	if (signal == 2U) {
+		if (frame->relative != 0)
+			opus_writer_symbol(writer, media_opus_silk_lag_change, 8, frame->lag_delta);
+		if (frame->relative == 0 || frame->lag_delta == 0U) {
+			opus_writer_symbol(writer, media_opus_silk_lag_high, 8, frame->lag_high);
+			if (shape->rate == 8000U) {
+				opus_writer_symbol(writer, media_opus_silk_lag_low_nb, 8, frame->lag_low);
+			} else if (shape->rate == 12000U) {
+				opus_writer_symbol(writer, media_opus_silk_lag_low_mb, 8, frame->lag_low);
+			} else {
+				opus_writer_symbol(writer, media_opus_silk_lag_low_wb, 8, frame->lag_low);
+			}
+		}
+		if (shape->rate == 8000U && shape->subframes == 4U) {
+			opus_writer_symbol(writer, media_opus_silk_contour_nb_20, 8, frame->contour);
+		} else if (shape->rate == 8000U) {
+			opus_writer_symbol(writer, media_opus_silk_contour_nb_10, 8, frame->contour);
+		} else if (shape->subframes == 4U) {
+			opus_writer_symbol(writer, media_opus_silk_contour_20, 8, frame->contour);
+		} else {
+			opus_writer_symbol(writer, media_opus_silk_contour_10, 8, frame->contour);
+		}
+		opus_writer_symbol(writer, media_opus_silk_periodicity, 8, frame->periodicity);
+		for (k = 0; k < shape->subframes; k++) {
+			if (frame->periodicity == 0U) {
+				opus_writer_symbol(writer, media_opus_silk_ltp_index_0, 8, frame->filter[k]);
+			} else if (frame->periodicity == 1U) {
+				opus_writer_symbol(writer, media_opus_silk_ltp_index_1, 8, frame->filter[k]);
+			} else {
+				opus_writer_symbol(writer, media_opus_silk_ltp_index_2, 8, frame->filter[k]);
+			}
+		}
+		if (frame->scaled != 0)
+			opus_writer_symbol(writer, media_opus_silk_ltp_scale, 8, frame->scale);
+	}
+	opus_writer_symbol(writer, media_opus_silk_seed, 8, frame->seed);
+
+	/* The excitation: the rate level, the counts, the places, the LSBs, the signs. */
+	kind = 0;
+	if (signal == 2U)
+		kind = 1;
+	opus_writer_symbol(writer, media_opus_silk_rate_level[kind], 8, frame->rate_level);
+	samples = (shape->rate / 1000U) * 5U * shape->subframes;
+	blocks = (samples + 15U) / 16U;
+	for (block = 0; block < blocks; block++) {
+		pulses = 0;
+		for (k = 0; k < 16U; k++) {
+			magnitude = (unsigned)abs(frame->raw[block * 16U + k]);
+			pulses += magnitude >> frame->lsbs[block];
+		}
+		level = frame->rate_level;
+		for (escape = 0; escape < frame->lsbs[block]; escape++) {
+			opus_writer_symbol(writer, media_opus_silk_pulse_count[level], 8, 17);
+			level = 9;
+			if (escape + 1U >= 10U)
+				level = 10;
+		}
+		opus_writer_symbol(writer, media_opus_silk_pulse_count[level], 8, pulses);
+	}
+	for (block = 0; block < blocks; block++) {
+		for (k = 0; k < 16U; k++)
+			shifted[k] = abs(frame->raw[block * 16U + k]) >> frame->lsbs[block];
+		test_write_split(writer, shifted, 16);
+	}
+	for (block = 0; block < blocks; block++) {
+		for (index = block * 16U; index < (block + 1U) * 16U; index++) {
+			for (bit = (int)frame->lsbs[block] - 1; bit >= 0; bit--)
+				opus_writer_symbol(writer, media_opus_silk_lsb, 8, (unsigned)(abs(frame->raw[index]) >> bit) & 1U);
+		}
+	}
+	for (block = 0; block < blocks; block++) {
+		column = 0;
+		for (k = 0; k < 16U; k++)
+			column += (unsigned)(abs(frame->raw[block * 16U + k]) >> frame->lsbs[block]);
+		if (column > 6U)
+			column = 6;
+		for (index = block * 16U; index < (block + 1U) * 16U; index++) {
+			if (frame->raw[index] > 0)
+				opus_writer_symbol(writer, media_opus_silk_sign[signal][frame->type % 2U][column], 8, 1);
+			if (frame->raw[index] < 0)
+				opus_writer_symbol(writer, media_opus_silk_sign[signal][frame->type % 2U][column], 8, 0);
+		}
+	}
+}
+
+/* Checks the excitation against RFC 6716 4.2.7.8.6 applied to the raw values written. */
+static void
+test_check_excitation(
+	const struct media_opus_silk_frame *read,
+	const struct test_shape *shape,
+	const struct test_frame *written)
+{
+	uint32_t seed;
+	long long value;
+	long long offset;
+	unsigned samples;
+	unsigned index;
+	int equal;
+
+	offset = media_opus_silk_quantization_offset[written->type / 2U][written->type % 2U];
+	samples = (shape->rate / 1000U) * 5U * shape->subframes;
+	seed = written->seed;
+	equal = 1;
+	for (index = 0; index < samples; index++) {
+		value = (long long)written->raw[index] * 256 + offset;
+		if (written->raw[index] > 0)
+			value -= 20;
+		if (written->raw[index] < 0)
+			value += 20;
+		seed = seed * 196314165U + 907633515U;
+		if ((seed & 0x80000000U) != 0U)
+			value = -value;
+		seed += (uint32_t)written->raw[index];
+		if (read->excitation[index] != value)
+			equal = 0;
+	}
+	for (index = samples; index < MEDIA_OPUS_SILK_SAMPLES; index++) {
+		if (read->excitation[index] != 0)
+			equal = 0;
+	}
+	test_check(equal != 0, "excitation", equal, 1);
+}
+
+/* Ends a frame, keeping the encoder's state after its last symbol. */
+static size_t
+test_finish(
+	struct opus_writer *writer,
+	unsigned char *bytes,
+	uint32_t *range,
+	int32_t *tell)
+{
+	size_t size;
+
+	*range = writer->range;
+	*tell = opus_writer_tell(writer);
+	size = opus_writer_finish(writer, bytes, TEST_FRAME);
+	test_check(size != 0, "finish", (long long)size, 1);
+
+	return size;
+}
+
+/* Reads a frame built here and checks that the decoder ends where the encoder did. */
+static void
+test_decode(
+	const unsigned char *bytes,
+	size_t size,
+	unsigned rate,
+	unsigned channels,
+	unsigned milliseconds,
+	struct media_opus_silk_history *history,
+	struct media_opus_silk_layer *layer,
+	uint32_t range,
+	int32_t tell,
+	const char *what)
+{
+	struct media_opus_range coder;
+	int32_t used;
+
+	media_opus_range_start(&coder, bytes, size);
+	media_opus_silk_read(&coder, rate, channels, milliseconds, history, layer);
+	used = media_opus_range_tell(&coder);
+	test_check(coder.range == range, what, coder.range, range);
+	test_check(used == tell, what, used, tell);
+	test_check_layer(layer, rate, what);
+}
+
+/* Checks that every value of a layer is within its range. */
+static void
+test_check_layer(
+	const struct media_opus_silk_layer *layer,
+	unsigned rate,
+	const char *what)
+{
+	const struct media_opus_silk_frame *frame;
+	unsigned interval;
+	unsigned channel;
+	unsigned subframe;
+	unsigned index;
+	int inside;
+
+	test_check(layer->intervals >= 1 && layer->intervals <= 3, what, layer->intervals, 1);
+	inside = 1;
+	for (interval = 0; interval < 3U; interval++) {
+		for (channel = 0; channel < 2U; channel++) {
+			frame = &layer->frame[interval][channel];
+			if (frame->coded == 0)
+				continue;
+			for (subframe = 0; subframe < frame->subframes; subframe++) {
+				if (frame->gain[subframe] <= 0)
+					inside = 0;
+				if (frame->voiced != 0 &&
+				    (frame->lag[subframe] < (int)(rate / 500U) || frame->lag[subframe] > (int)(rate * 18U / 1000U)))
+					inside = 0;
+				if (frame->voiced == 0 && frame->lag[subframe] != 0)
+					inside = 0;
+			}
+			if (frame->ltp_scale != 15565 && frame->ltp_scale != 12288 && frame->ltp_scale != 8192)
+				inside = 0;
+			for (index = 0; index < MEDIA_OPUS_SILK_SAMPLES; index++) {
+				if (frame->excitation[index] > (1 << 23) || frame->excitation[index] < -(1 << 23))
+					inside = 0;
+			}
+		}
+	}
+	test_check(inside != 0, what, inside, 1);
+}
+
+/*
+ * A 40 ms stereo frame whose first interval is mid-only: the side frame of
+ * the second is coded on its own, with no LTP scaling.  Then a mid-only 20 ms
+ * frame puts the side channel's history at its start.
+ */
+static void
+test_mid_only(
+	void)
+{
+	static struct opus_writer writer;
+	static unsigned char bytes[TEST_FRAME];
+	static struct media_opus_silk_layer layer;
+	struct media_opus_silk_history history[2];
+	struct media_opus_silk_history start;
+	struct test_frame frames[4];
+	struct test_shape shape;
+	uint32_t range;
+	int32_t tell;
+	unsigned coarse[2];
+	unsigned offset[2];
+	size_t size;
+	int same;
+	unsigned k;
+
+	shape.rate = 16000;
+	shape.subframes = 4;
+	coarse[0] = 1;
+	coarse[1] = 0;
+	offset[0] = 2;
+	offset[1] = 4;
+
+	/* mid VAD 1 1, mid LBRR 0, side VAD 0 1, side LBRR 0. */
+	opus_writer_start(&writer);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+	opus_writer_bit(&writer, 0, 1);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+
+	/* Interval 0: the weights, the mid-only flag set, the mid frame. */
+	test_write_weights(&writer, 12, coarse, offset);
+	opus_writer_symbol(&writer, media_opus_silk_mid_only, 8, 1);
+	test_make(&frames[0], &shape, 1, 1);
+	frames[0].scaled = 1;
+	test_write_frame(&writer, &shape, &frames[0]);
+
+	/* Interval 1: the weights, the mid frame against the one before, and the side frame on its own. */
+	test_write_weights(&writer, 3, coarse, offset);
+	test_make(&frames[1], &shape, 1, 0);
+	frames[1].relative = 1;
+	frames[1].lag_delta = 12;
+	test_write_frame(&writer, &shape, &frames[1]);
+	test_make(&frames[2], &shape, 1, 1);
+	frames[2].type = 4;
+	frames[2].gain_high = 2;
+	frames[2].gain_low = 4;
+	frames[2].lag_high = 10;
+	frames[2].lag_low = 3;
+	frames[2].contour = 0;
+	test_write_frame(&writer, &shape, &frames[2]);
+	size = test_finish(&writer, bytes, &range, &tell);
+	test_keep(bytes, size);
+
+	media_opus_silk_history_reset(&history[0]);
+	media_opus_silk_history_reset(&history[1]);
+	test_decode(bytes, size, 16000, 2, 40, history, &layer, range, tell, "mid-only 40 ms");
+	test_check(layer.intervals == 2, "intervals", layer.intervals, 2);
+	test_check(layer.frame[0][1].coded == 0, "side left out", layer.frame[0][1].coded, 0);
+	test_check(layer.frame[1][1].coded == 1, "side coded", layer.frame[1][1].coded, 1);
+	test_check(layer.frame[1][1].ltp_scale == 15565, "no scaling symbol", layer.frame[1][1].ltp_scale, 15565);
+
+	/* Gain index 20 (high 2, low 4), lag 10 * 8 + 3 + 32 with contour 0. */
+	test_check(layer.frame[1][1].gain[0] == 1925120, "side gain", layer.frame[1][1].gain[0], 1925120);
+	for (k = 0; k < 4U; k++)
+		test_check(layer.frame[1][1].lag[k] == 115, "side lag", layer.frame[1][1].lag[k], 115);
+
+	/* The weights by RFC 6716 4.2.7.1 with n = 12, i0 = 1, i1 = 2, i2 = 0, i3 = 4. */
+	test_check(layer.weight[0][0] == 1033, "w0", layer.weight[0][0], 1033);
+	test_check(layer.weight[0][1] == -1033, "w1", layer.weight[0][1], -1033);
+	test_check_excitation(&layer.frame[1][1], &shape, &frames[2]);
+	test_check_excitation(&layer.frame[0][0], &shape, &frames[0]);
+
+	/* A 20 ms frame with a voiced side frame, then a mid-only one. */
+	opus_writer_start(&writer);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+	test_write_weights(&writer, 7, coarse, offset);
+	test_make(&frames[0], &shape, 1, 1);
+	frames[0].scaled = 1;
+	test_write_frame(&writer, &shape, &frames[0]);
+	test_make(&frames[1], &shape, 1, 1);
+	frames[1].scaled = 1;
+	test_write_frame(&writer, &shape, &frames[1]);
+	size = test_finish(&writer, bytes, &range, &tell);
+	test_decode(bytes, size, 16000, 2, 20, history, &layer, range, tell, "side voiced");
+	test_check(history[1].first == 0 && history[1].voiced == 1, "side history read", history[1].voiced, 1);
+
+	opus_writer_start(&writer);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+	opus_writer_bit(&writer, 0, 1);
+	opus_writer_bit(&writer, 0, 1);
+	test_write_weights(&writer, 7, coarse, offset);
+	opus_writer_symbol(&writer, media_opus_silk_mid_only, 8, 1);
+	test_make(&frames[0], &shape, 0, 1);
+	test_write_frame(&writer, &shape, &frames[0]);
+	size = test_finish(&writer, bytes, &range, &tell);
+	test_decode(bytes, size, 16000, 2, 20, history, &layer, range, tell, "mid-only 20 ms");
+	media_opus_silk_history_reset(&start);
+	same = memcmp(&history[1], &start, sizeof(start)) == 0;
+	test_check(same != 0, "side history reset", same, 1);
+}
+
+/*
+ * A 40 ms stereo frame with LBRR frames, mid 0 and side 1 in the first
+ * interval, mid 1 and side 0 (with its mid-only flag) in the second: the
+ * regular frames read the same as without them, and the history too.
+ */
+static void
+test_redundant(
+	void)
+{
+	static struct opus_writer writer;
+	static unsigned char bytes[TEST_FRAME];
+	static unsigned char plain_bytes[TEST_FRAME];
+	static struct media_opus_silk_layer layer;
+	static struct media_opus_silk_layer plain;
+	struct media_opus_silk_history history[2];
+	struct media_opus_silk_history plain_history[2];
+	struct media_opus_silk_history saved[2];
+	struct test_frame regular[4];
+	struct test_frame lbrr[2];
+	struct test_shape shape;
+	uint32_t range;
+	uint32_t plain_range;
+	int32_t tell;
+	int32_t plain_tell;
+	unsigned coarse[2];
+	unsigned offset[2];
+	size_t size;
+	size_t plain_size;
+	int same;
+	unsigned interval;
+	unsigned redundant;
+
+	shape.rate = 16000;
+	shape.subframes = 4;
+	coarse[0] = 2;
+	coarse[1] = 1;
+	offset[0] = 1;
+	offset[1] = 3;
+
+	/* A first frame so that the history is not at its start. */
+	opus_writer_start(&writer);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+	test_write_weights(&writer, 8, coarse, offset);
+	test_make(&regular[0], &shape, 1, 1);
+	regular[0].scaled = 1;
+	test_write_frame(&writer, &shape, &regular[0]);
+	test_make(&regular[1], &shape, 1, 1);
+	regular[1].scaled = 1;
+	test_write_frame(&writer, &shape, &regular[1]);
+	size = test_finish(&writer, bytes, &range, &tell);
+	media_opus_silk_history_reset(&saved[0]);
+	media_opus_silk_history_reset(&saved[1]);
+	test_decode(bytes, size, 16000, 2, 40 / 2, saved, &layer, range, tell, "first frame");
+
+	/* The regular frames of the second Opus frame. */
+	for (interval = 0; interval < 2U; interval++) {
+		test_make(&regular[2U * interval], &shape, 1, interval == 0U);
+		test_make(&regular[2U * interval + 1U], &shape, 1, interval == 0U);
+		regular[2U * interval].scaled = interval == 0U;
+		regular[2U * interval + 1U].scaled = interval == 0U;
+		regular[2U * interval].relative = interval == 1U;
+		regular[2U * interval + 1U].relative = interval == 1U;
+		regular[2U * interval].interpolation = 2;
+		regular[2U * interval + 1U].interpolation = 1;
+	}
+	test_make(&lbrr[0], &shape, 1, 1);
+	lbrr[0].scaled = 1;
+	test_make(&lbrr[1], &shape, 1, 1);
+	lbrr[1].scaled = 1;
+
+	/* Without and with LBRR frames. */
+	for (redundant = 0; redundant < 2U; redundant++) {
+		opus_writer_start(&writer);
+		opus_writer_bit(&writer, 1, 1);
+		opus_writer_bit(&writer, 1, 1);
+		opus_writer_bit(&writer, (int)redundant, 1);
+		opus_writer_bit(&writer, 1, 1);
+		opus_writer_bit(&writer, 1, 1);
+		opus_writer_bit(&writer, (int)redundant, 1);
+		if (redundant != 0U) {
+			/* Mid's flags are 2 (interval 1), side's 1 (interval 0); a symbol is one less. */
+			opus_writer_symbol(&writer, media_opus_silk_lbrr_40, 8, 1);
+			opus_writer_symbol(&writer, media_opus_silk_lbrr_40, 8, 0);
+
+			/* Interval 0: the side LBRR frame only. */
+			test_write_frame(&writer, &shape, &lbrr[0]);
+
+			/* Interval 1: the mid one, with its weights and the mid-only flag. */
+			test_write_weights(&writer, 4, coarse, offset);
+			opus_writer_symbol(&writer, media_opus_silk_mid_only, 8, 1);
+			test_write_frame(&writer, &shape, &lbrr[1]);
+		}
+		for (interval = 0; interval < 2U; interval++) {
+			test_write_weights(&writer, 12U + interval, coarse, offset);
+			test_write_frame(&writer, &shape, &regular[2U * interval]);
+			test_write_frame(&writer, &shape, &regular[2U * interval + 1U]);
+		}
+		if (redundant == 0U) {
+			plain_size = test_finish(&writer, plain_bytes, &plain_range, &plain_tell);
+		} else {
+			size = test_finish(&writer, bytes, &range, &tell);
+		}
+	}
+	test_keep(bytes, size);
+	memcpy(history, saved, sizeof(history));
+	memcpy(plain_history, saved, sizeof(plain_history));
+	test_decode(plain_bytes, plain_size, 16000, 2, 40, plain_history, &plain, plain_range, plain_tell, "without LBRR");
+	test_decode(bytes, size, 16000, 2, 40, history, &layer, range, tell, "with LBRR");
+	same = memcmp(layer.frame, plain.frame, sizeof(layer.frame)) == 0 &&
+	    memcmp(layer.weight, plain.weight, sizeof(layer.weight)) == 0;
+	test_check(same != 0, "LBRR leaves the frames alone", same, 1);
+	same = memcmp(history, plain_history, sizeof(history)) == 0;
+	test_check(same != 0, "LBRR leaves the history alone", same, 1);
+	test_check(layer.frame[0][0].interpolated == 1, "interpolated after history", layer.frame[0][0].interpolated, 1);
+	test_check_excitation(&layer.frame[1][1], &shape, &regular[3]);
+}
+
+/*
+ * Two 10 ms mono frames read with the same history: the second frame's first
+ * gain is coded on its own, and limited by the last one of the first.
+ */
+static void
+test_short_frames(
+	void)
+{
+	static struct opus_writer writer;
+	static unsigned char bytes[TEST_FRAME];
+	static struct media_opus_silk_layer layer;
+	struct media_opus_silk_history history[2];
+	struct test_frame frame;
+	struct test_shape shape;
+	uint32_t range;
+	int32_t tell;
+	size_t size;
+
+	shape.rate = 8000;
+	shape.subframes = 2;
+	media_opus_silk_history_reset(&history[0]);
+	media_opus_silk_history_reset(&history[1]);
+
+	opus_writer_start(&writer);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+	test_make(&frame, &shape, 0, 1);
+	frame.gain_high = 4;
+	frame.gain_low = 3;
+	frame.gain_delta[1] = 4;
+	test_write_frame(&writer, &shape, &frame);
+	size = test_finish(&writer, bytes, &range, &tell);
+	test_keep(bytes, size);
+	test_decode(bytes, size, 8000, 1, 10, history, &layer, range, tell, "first 10 ms");
+	test_check(layer.frame[0][0].subframes == 2, "subframes", layer.frame[0][0].subframes, 2);
+	test_check(layer.frame[0][0].interpolated == 0, "10 ms is not interpolated", layer.frame[0][0].interpolated, 0);
+
+	/* Index 35 (high 4, low 3), then a change of 0. */
+	test_check(layer.frame[0][0].gain[0] == 20316160, "gain 35", layer.frame[0][0].gain[0], 20316160);
+	test_check(layer.frame[0][0].gain[1] == 20316160, "gain 35 again", layer.frame[0][0].gain[1], 20316160);
+
+	/* Index 10 (high 1, low 2) raised to 35 - 16 = 19. */
+	opus_writer_start(&writer);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+	test_make(&frame, &shape, 0, 1);
+	frame.gain_high = 1;
+	frame.gain_low = 2;
+	frame.gain_delta[1] = 4;
+	test_write_frame(&writer, &shape, &frame);
+	size = test_finish(&writer, bytes, &range, &tell);
+	test_decode(bytes, size, 8000, 1, 10, history, &layer, range, tell, "second 10 ms");
+	test_check(layer.frame[0][0].gain[0] == 1646592, "gain 19", layer.frame[0][0].gain[0], 1646592);
+	test_check_excitation(&layer.frame[0][0], &shape, &frame);
+}
+
+/*
+ * A 10 ms MB frame codes 128 samples and keeps 120; a block with 3 LSB bits
+ * and one with 10, which reads the last rate level.
+ */
+static void
+test_block_edges(
+	void)
+{
+	static struct opus_writer writer;
+	static unsigned char bytes[TEST_FRAME];
+	static struct media_opus_silk_layer layer;
+	struct media_opus_silk_history history[2];
+	struct test_frame frame;
+	struct test_shape shape;
+	uint32_t range;
+	int32_t tell;
+	size_t size;
+	unsigned index;
+
+	shape.rate = 12000;
+	shape.subframes = 2;
+	media_opus_silk_history_reset(&history[0]);
+
+	opus_writer_start(&writer);
+	opus_writer_bit(&writer, 1, 1);
+	opus_writer_bit(&writer, 0, 1);
+	test_make(&frame, &shape, 1, 1);
+	frame.scaled = 1;
+	memset(frame.raw, 0, sizeof(frame.raw));
+	for (index = 0; index < 16U; index++)
+		frame.raw[index] = (int)(index % 2U) * 2 - 1;
+	frame.lsbs[0] = 3;
+	for (index = 0; index < 16U; index++)
+		frame.raw[index] *= 8 + (int)(index % 8U);
+	for (index = 16; index < 32U; index++)
+		frame.raw[index] = 0;
+	frame.lsbs[1] = 10;
+	frame.raw[16] = 3 * 1024 + 517;
+	frame.raw[17] = -(2 * 1024 + 1);
+	frame.raw[31] = 5;
+	for (index = 112; index < 128U; index++)
+		frame.raw[index] = -1;
+	test_write_frame(&writer, &shape, &frame);
+	size = test_finish(&writer, bytes, &range, &tell);
+	test_keep(bytes, size);
+	test_decode(bytes, size, 12000, 1, 10, history, &layer, range, tell, "MB 10 ms");
+	test_check_excitation(&layer.frame[0][0], &shape, &frame);
+}
+
+/* Values that follow from the specification's text by hand. */
+static void
+test_numbers(
+	void)
+{
+	static const int32_t expected[10] = {
+		1536, 4480, 7680, 10624, 13824, 16896, 20096, 23040, 26368, 29184
+	};
+	int16_t lsf[16];
+	int32_t values[16];
+	int second[16];
+	const int16_t *spacing;
+	int32_t below;
+	int32_t above;
+	unsigned order;
+	unsigned round;
+	unsigned k;
+	int kept;
+
+	/* The first and last gain (RFC 6716 4.2.7.4). */
+	test_check(media_opus_silk_gain(0) == 81920, "gain 0", media_opus_silk_gain(0), 81920);
+	test_check(media_opus_silk_gain(63) == 1686110208, "gain 63", media_opus_silk_gain(63), 1686110208);
+
+	/* NB, first-stage vector 0 with no residual: the codebook times 128. */
+	memset(second, 0, sizeof(second));
+	media_opus_silk_lsf(10, 0, second, lsf);
+	for (k = 0; k < 10U; k++)
+		test_check(lsf[k] == expected[k], "LSF of the codebook", lsf[k], expected[k]);
+
+	/* An index of 4 at the end: it is past 32767 and moved back to 32768 - 461. */
+	second[9] = 4;
+	media_opus_silk_lsf(10, 0, second, lsf);
+	test_check(lsf[9] == 32307, "LSF 9 up", lsf[9], 32307);
+	test_check(lsf[8] == 29585, "LSF 8 up", lsf[8], 29585);
+	test_check(lsf[7] == 24956, "LSF 7 up", lsf[7], 24956);
+	test_check(lsf[0] == 1547, "LSF 0 up", lsf[0], 1547);
+
+	/* The same downward: the residual rounds down and the quotient toward 0. */
+	second[9] = -4;
+	media_opus_silk_lsf(10, 0, second, lsf);
+	test_check(lsf[9] == 24034, "LSF 9 down", lsf[9], 24034);
+	test_check(lsf[8] == 23144, "LSF 8 down", lsf[8], 23144);
+
+	/* Spaced LSFs keep their least distances whatever came in. */
+	for (round = 0; round < 4000U; round++) {
+		order = 10;
+		spacing = media_opus_silk_lsf_spacing_nb;
+		if (round % 2U != 0U) {
+			order = 16;
+			spacing = media_opus_silk_lsf_spacing_wb;
+		}
+		for (k = 0; k < order; k++) {
+			values[k] = (int32_t)(test_random() % 32768U);
+			if (round % 4U >= 2U)
+				values[k] = (int32_t)(test_random() % 200U);
+		}
+		media_opus_silk_stabilize(order, values);
+		kept = 1;
+		below = 0;
+		for (k = 0; k <= order; k++) {
+			above = 32768;
+			if (k < order)
+				above = values[k];
+			if (above - below < spacing[k])
+				kept = 0;
+			below = above;
+		}
+		test_check(kept != 0, "spacing kept", kept, 1);
+	}
+}
+
+/* The LPC filter, in double, of the polynomials of the cosines of the angles. */
+static void
+test_filter(
+	unsigned order,
+	const double *cosines,
+	double *filter)
+{
+	double p[20];
+	double q[20];
+	unsigned half;
+	unsigned degree;
+	unsigned k;
+	unsigned j;
+
+	/* P with the even cosines and (1 + 1/z), Q with the odd ones and (1 - 1/z). */
+	half = order / 2U;
+	memset(p, 0, sizeof(p));
+	memset(q, 0, sizeof(q));
+	p[0] = 1.0;
+	p[1] = 1.0;
+	q[0] = 1.0;
+	q[1] = -1.0;
+	degree = 1;
+	for (k = 0; k < half; k++) {
+		for (j = degree + 2U; j >= 1U; j--) {
+			p[j] += -2.0 * cosines[2U * k] * p[j - 1U];
+			q[j] += -2.0 * cosines[2U * k + 1U] * q[j - 1U];
+			if (j >= 2U) {
+				p[j] += p[j - 2U];
+				q[j] += q[j - 2U];
+			}
+		}
+		degree += 2U;
+	}
+	for (k = 0; k < order; k++)
+		filter[k] = -(p[k + 1U] + q[k + 1U]) / 2.0;
+}
+
+/* Says whether a filter would be left alone by the expansions: small, and of a modest gain. */
+static int
+test_modest(
+	unsigned order,
+	const double *filter)
+{
+	double row[16];
+	double next[16];
+	double reflection;
+	double inverse_gain;
+	double response;
+	double largest;
+	unsigned m;
+	unsigned n;
+	unsigned k;
+
+	largest = 0.0;
+	response = 0.0;
+	for (k = 0; k < order; k++) {
+		response += filter[k];
+		if (fabs(filter[k]) > largest)
+			largest = fabs(filter[k]);
+	}
+	if (largest * 4096.0 > 32000.0 || response > 0.99)
+		return 0;
+	memcpy(row, filter, order * sizeof(row[0]));
+	inverse_gain = 1.0;
+	for (m = order; m > 0U; m--) {
+		reflection = -row[m - 1U];
+		if (fabs(reflection) > 0.999)
+			return 0;
+		inverse_gain *= 1.0 - reflection * reflection;
+		for (n = 0; n + 1U < m; n++)
+			next[n] = (row[n] - row[m - n - 2U] * reflection) / (1.0 - reflection * reflection);
+		memcpy(row, next, sizeof(row));
+	}
+	if (inverse_gain < 0.001)
+		return 0;
+
+	return 1;
+}
+
+/*
+ * The LPC filter of LSFs against the polynomials in double, where no
+ * bandwidth expansion applies: with the cosine of RFC 6716 Table 28 and
+ * linear interpolation, to within rounding, and with the true cosine, to
+ * within what the table's interpolation allows.
+ */
+static void
+test_coefficients(
+	void)
+{
+	double cosines[16];
+	double table[16];
+	double filter[16];
+	double near[16];
+	double distance;
+	double worst;
+	double worst_table;
+	int16_t lsf[16];
+	int16_t lpc[16];
+	unsigned order;
+	unsigned round;
+	unsigned compared;
+	unsigned at;
+	unsigned k;
+	int step;
+	int modest;
+
+	compared = 0;
+	worst = 0.0;
+	worst_table = 0.0;
+	for (round = 0; round < 2000U; round++) {
+		order = 10;
+		if (round % 2U != 0U)
+			order = 16;
+		step = 32768 / (int)(order + 1U);
+		for (k = 0; k < order; k++)
+			lsf[k] = (int16_t)(step * (int)(k + 1U) + (int)(test_random() % (unsigned)(step * 6 / 10)) - step * 3 / 10);
+		for (k = 0; k < order; k++) {
+			cosines[k] = cos(3.14159265358979323846 * (double)lsf[k] / 32768.0);
+			at = (unsigned)lsf[k] >> 8;
+			table[k] = ((double)media_opus_silk_cosine[at] * (double)(256 - (lsf[k] & 255)) +
+			    (double)media_opus_silk_cosine[at + 1U] * (double)(lsf[k] & 255)) / (256.0 * 4096.0);
+		}
+		test_filter(order, cosines, filter);
+		test_filter(order, table, near);
+		modest = test_modest(order, filter);
+		if (modest == 0)
+			continue;
+
+		media_opus_silk_lpc(order, lsf, lpc);
+		for (k = 0; k < order; k++) {
+			distance = fabs((double)lpc[k] / 4096.0 - filter[k]) * 4096.0;
+			if (distance > worst)
+				worst = distance;
+			distance = fabs((double)lpc[k] / 4096.0 - near[k]) * 4096.0;
+			if (distance > worst_table)
+				worst_table = distance;
+		}
+		compared++;
+	}
+	printf("LPC against double: %u filters, worst %.2f of 1/4096, %.2f with the table's cosine\n", compared, worst, worst_table);
+	test_check(compared >= 200U, "filters compared", compared, 200);
+	test_check(worst <= 8.0, "LPC against the true cosine", (long long)(worst * 100.0), 800);
+	test_check(worst_table <= 2.0, "LPC against the table's cosine", (long long)(worst_table * 100.0), 200);
+}
+
+/* Frames with a byte changed or cut short read within every range. */
+static void
+test_damage(
+	void)
+{
+	static unsigned char bytes[TEST_FRAME];
+	static struct media_opus_silk_layer layer;
+	static const unsigned rates[3] = { 8000, 12000, 16000 };
+	static const unsigned lengths[4] = { 10, 20, 40, 60 };
+	struct media_opus_silk_history history[2];
+	struct media_opus_range coder;
+	unsigned which;
+	unsigned rate;
+	unsigned channels;
+	unsigned milliseconds;
+	unsigned round;
+	size_t size;
+	size_t at;
+
+	test_check(test_kept_count > 0, "frames to damage", test_kept_count, 1);
+	media_opus_silk_history_reset(&history[0]);
+	media_opus_silk_history_reset(&history[1]);
+	for (round = 0; round < TEST_DAMAGED; round++) {
+		which = test_random() % test_kept_count;
+		size = test_kept_size[which];
+		memcpy(bytes, test_kept[which], size);
+		if (round % 2U == 0U) {
+			at = test_random() % size;
+			bytes[at] ^= (unsigned char)(1U + test_random() % 255U);
+		} else {
+			size = test_random() % (size + 1U);
+		}
+		rate = rates[test_random() % 3U];
+		channels = 1U + test_random() % 2U;
+		milliseconds = lengths[test_random() % 4U];
+		media_opus_range_start(&coder, bytes, size);
+		media_opus_silk_read(&coder, rate, channels, milliseconds, history, &layer);
+		test_check_layer(&layer, rate, "damaged");
+	}
+}
+
+/*
+ * The SILK-only packets of the vectors: the range after the last frame's SILK
+ * layer is the packet's final range, except where a redundant frame follows.
+ */
+static void
+test_vectors(
+	const char *directory)
+{
+	static struct media_opus_silk_layer layer;
+	struct media_opus_silk_history history[2];
+	struct media_opus_packet packet;
+	struct media_opus_range coder;
+	struct opus_vector vector;
+	const unsigned char *data;
+	unsigned long packets;
+	unsigned long compared;
+	unsigned long excluded;
+	unsigned long mismatched;
+	uint32_t range;
+	uint32_t final;
+	unsigned number;
+	unsigned frame;
+	unsigned rate;
+	size_t size;
+	size_t length;
+	int32_t tell;
+	int redundant;
+
+	packets = 0;
+	compared = 0;
+	excluded = 0;
+	mismatched = 0;
+	for (number = 1; number <= 12U; number++) {
+		if (opus_vector_open(&vector, directory, number) != 0) {
+			test_check(0, "open vector", number, 0);
+			continue;
+		}
+		media_opus_silk_history_reset(&history[0]);
+		media_opus_silk_history_reset(&history[1]);
+		while (opus_vector_next(&vector, &data, &size, &range) != 0) {
+			if (media_opus_packet_read(data, size, &packet) != 0 || packet.mode != MEDIA_OPUS_SILK)
+				continue;
+			packets++;
+			rate = 8000;
+			if (packet.bandwidth == MEDIA_OPUS_MEDIUM)
+				rate = 12000;
+			if (packet.bandwidth == MEDIA_OPUS_WIDE)
+				rate = 16000;
+			final = 0;
+			redundant = 0;
+			for (frame = 0; frame < packet.count; frame++) {
+				length = packet.length[frame];
+				final = 0;
+				redundant = 0;
+				if (length <= 1U)
+					continue;
+				test_keep(data + packet.offset[frame], length);
+				media_opus_range_start(&coder, data + packet.offset[frame], length);
+				media_opus_silk_read(&coder, rate, packet.channels, packet.samples / 48U, history, &layer);
+				test_check_layer(&layer, rate, "vector");
+				tell = media_opus_range_tell(&coder);
+				final = coder.range;
+				if (tell + 17 <= (int32_t)(8U * length))
+					redundant = 1;
+			}
+			if (redundant != 0) {
+				excluded++;
+				continue;
+			}
+			compared++;
+			if (final != range)
+				mismatched++;
+		}
+		opus_vector_close(&vector);
+	}
+	printf("vectors: %lu SILK-only packets, %lu compared, %lu with a redundant frame, %lu differ\n", packets, compared, excluded, mismatched);
+	test_check(mismatched == 0, "final range", (long long)mismatched, 0);
+	test_check(compared >= TEST_PACKETS_LEAST, "packets compared", (long long)compared, (long long)TEST_PACKETS_LEAST);
 }

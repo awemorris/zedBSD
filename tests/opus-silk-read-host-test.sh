@@ -21,7 +21,7 @@ OUT=$(cd "$OUT" && pwd) || exit 2
 
 cd "$ROOT" || exit 2
 M=userland/desktop/libmedia
-sources="tests/opus-silk-read-host-test.c tests/opus-vector.c $M/opus/opus-range.c $M/opus/opus-packet.c $M/opus/opus-silk-tables.c"
+sources="tests/opus-silk-read-host-test.c tests/opus-vector.c $M/opus/opus-range.c $M/opus/opus-packet.c $M/opus/opus-silk-tables.c $M/opus/opus-silk-lpc.c $M/opus/opus-silk-read.c"
 "$CC" -std=gnu17 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -I. -I$M \
     $sources -lm -o "$OUT/$name" || { echo "$name: FAIL (build)"; exit 2; }

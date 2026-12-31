@@ -16,6 +16,8 @@
 #include "opus-silk-private.h"
 #include "opus-silk-tables.h"
 
+#include <string.h>
+
 /*
  * The quantization step of the second-stage residual, Q16, of NB and MB, and
  * of WB.
@@ -297,6 +299,7 @@ media_opus_silk_lpc(
 	half = order / 2U;
 
 	/* The cosines, Q17, by linear interpolation in the table. */
+	memset(cosines, 0, sizeof(cosines));
 	for (k = 0; k < order; k++) {
 		index = lsf[k] >> 8;
 		fraction = lsf[k] & 255;

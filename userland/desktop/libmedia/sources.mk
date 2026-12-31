@@ -72,4 +72,5 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/opus/opus-range.c userland/desktop/libmedia/opus/opus-packet.c \
 	userland/desktop/libmedia/opus/opus-silk-tables.c \
 	userland/desktop/libmedia/opus/opus-silk-lpc.c \
+	userland/desktop/libmedia/opus/opus-silk-read.c \
 	userland/desktop/libmedia/vp9/vp9-header.c userland/desktop/libmedia/vp9/vp9-references.c
