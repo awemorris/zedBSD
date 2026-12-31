@@ -16,7 +16,8 @@
  * calls and when both ask at once, and isolation across separate views; that a
  * page hears activation from the time it is shown (while another is loading,
  * or after going back to one), sticky activation across the history,
- * showPicker() and navigator.userActivation.
+ * showPicker() and navigator.userActivation; that one press of the mouse opens
+ * one window; and a local file asked for.
  *
  *   browser-remote-frame-activation-host-test MAIN_PORT FRAME_PORT THIRD_PORT
  */
@@ -43,6 +44,7 @@
 #define URL_MAX		512
 #define RACE_ROUNDS	400
 #define RACE_REST_MS	20.0
+#define HOLD_MS		150.0
 
 /* Per-view recorded console output and open_window requests. */
 struct view_state {
@@ -83,6 +85,7 @@ static int wait_log(struct view_state *state, size_t from, const char *needle, d
 static int wait_log_pair(struct view_state *first, struct view_state *second, struct view_state *target, size_t from, const char *needle, double timeout_ms);
 static void click_view(struct view_state *state, float x, float y);
 static void press_view(struct view_state *state, float x, float y);
+static void hold_view(struct view_state *state, float x, float y);
 static void send_key_view(struct view_state *state, const char *key, const char *code, const char *text);
 static void format_url(char *buffer, size_t size, unsigned port, const char *path);
 static void test_click_activates_top(void);
@@ -101,6 +104,10 @@ static void test_sticky_across_history(int clicked);
 static void test_both_ask_at_once(void);
 static void test_show_picker_after_use(void);
 static void test_user_activation_has_been_active(void);
+static void test_one_press_one_window_across_frame(void);
+static void test_one_press_one_window_in_top(void);
+static void test_local_file_uses_activation(void);
+static void test_local_file_from_frame(void);
 
 /*
  * Runs every cross-origin frame user activation host test against the three
@@ -161,6 +168,10 @@ main(
 	test_both_ask_at_once();
 	test_show_picker_after_use();
 	test_user_activation_has_been_active();
+	test_one_press_one_window_across_frame();
+	test_one_press_one_window_in_top();
+	test_local_file_uses_activation();
+	test_local_file_from_frame();
 
 	/* Prints the summary line expected by the wrapper script. */
 	printf("browser-remote-frame-activation-host-test: %s (%u of %u failed)\n",
@@ -434,6 +445,21 @@ press_view(
 	(void)browser_view_pointer_move(state->view, x, y, 0U);
 	(void)browser_view_pointer_button(state->view, x, y, 0, 1, 0U);
 	(void)browser_view_pointer_button(state->view, x, y, 0, 0, 0U);
+}
+
+/* Presses the primary button at (x, y), holds it for a while, then releases it and lets delivery settle. */
+static void
+hold_view(
+	struct view_state *state,
+	float x,
+	float y)
+{
+	/* The release comes well after what the press set going has been answered. */
+	(void)browser_view_pointer_move(state->view, x, y, 0U);
+	(void)browser_view_pointer_button(state->view, x, y, 0, 1, 0U);
+	pump_one(state, HOLD_MS);
+	(void)browser_view_pointer_button(state->view, x, y, 0, 0, 0U);
+	pump_one(state, REST_MS);
 }
 
 /* Presses and releases a key on the view. */
@@ -1083,5 +1109,146 @@ test_user_activation_has_been_active(void)
 
 	check_log(&state, "activation-before-false", "A1 BEFORE false");
 	check_log(&state, "activation-after-true", "A1 AFTER true");
+	state_close(&state);
+}
+
+/* Checks that a press on the iframe whose pointerdown has top open a window leaves none for the iframe's click. */
+static void
+test_one_press_one_window_across_frame(void)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	int ready;
+	int top_done;
+	int frame_done;
+	int error;
+
+	/* Loads the page whose iframe asks top at its pointerdown. */
+	error = state_open(&state);
+	check("down-view-create", error == 0);
+	if (error != 0)
+		return;
+	format_url(url, sizeof(url), main_port, "m1.html");
+	error = browser_view_load(state.view, url);
+	check("down-load", error == 0);
+	ready = wait_log(&state, 0U, "F READY", WAIT_MS);
+	check("down-frame-ready", ready);
+	pump_one(&state, REST_MS);
+
+	/* Presses on the iframe and lets go later; both report. */
+	hold_view(&state, 100.0f, 50.0f);
+	top_done = wait_log(&state, 0U, "DN TOP_DONE", WAIT_MS);
+	check("down-top-done", top_done);
+	frame_done = wait_log(&state, 0U, "DN FRAME_DONE", WAIT_MS);
+	check("down-frame-done", frame_done);
+	pump_one(&state, REST_MS);
+
+	/* Only top's window, asked at the pointerdown. */
+	check("down-open-count-one", state.open_count == 1U);
+	check_url(&state, "down-open-url-top", "from=downtop");
+	state_close(&state);
+}
+
+/* Checks that one press in top, asking at its pointerdown and at its click, opens one window. */
+static void
+test_one_press_one_window_in_top(void)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	int ready;
+	int down_done;
+	int click_done;
+	int error;
+
+	/* Loads the page whose button opens at pointerdown and at click. */
+	error = state_open(&state);
+	check("top-press-view-create", error == 0);
+	if (error != 0)
+		return;
+	format_url(url, sizeof(url), main_port, "m2.html");
+	error = browser_view_load(state.view, url);
+	check("top-press-load", error == 0);
+	ready = wait_log(&state, 0U, "PO READY", WAIT_MS);
+	check("top-press-ready", ready);
+	pump_one(&state, REST_MS);
+
+	/* Presses the button and lets go later; both listeners report. */
+	hold_view(&state, 100.0f, 50.0f);
+	down_done = wait_log(&state, 0U, "PO DOWN", WAIT_MS);
+	check("top-press-down-done", down_done);
+	click_done = wait_log(&state, 0U, "PO CLICK", WAIT_MS);
+	check("top-press-click-done", click_done);
+	pump_one(&state, REST_MS);
+
+	/* Only the window of the pointerdown. */
+	check("top-press-open-count-one", state.open_count == 1U);
+	check_url(&state, "top-press-open-url", "from=pointerdown");
+	state_close(&state);
+}
+
+/* Checks that a local file asked for opens nothing and uses the click's activation up. */
+static void
+test_local_file_uses_activation(void)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	int ready;
+	int done;
+	int error;
+
+	/* Loads the page whose button asks for a local file, then for a page. */
+	error = state_open(&state);
+	check("file-view-create", error == 0);
+	if (error != 0)
+		return;
+	format_url(url, sizeof(url), main_port, "lf.html");
+	error = browser_view_load(state.view, url);
+	check("file-load", error == 0);
+	ready = wait_log(&state, 0U, "LF READY", WAIT_MS);
+	check("file-ready", ready);
+	pump_one(&state, REST_MS);
+
+	/* Clicks and waits for the report. */
+	click_view(&state, 100.0f, 50.0f);
+	done = wait_log(&state, 0U, "LF DONE", WAIT_MS);
+	check("file-done", done);
+	pump_one(&state, REST_MS);
+
+	/* Nothing opened, and the click has no activation left. */
+	check_log(&state, "file-inactive", "LF ACTIVE false");
+	check("file-open-count-zero", state.open_count == 0U);
+	state_close(&state);
+}
+
+/* Checks that a local file an iframe asks for opens nothing and lets its script go on. */
+static void
+test_local_file_from_frame(void)
+{
+	struct view_state state;
+	char url[URL_MAX];
+	int ready;
+	int done;
+	int error;
+
+	/* Loads the page whose iframe asks for a local file. */
+	error = state_open(&state);
+	check("frame-file-view-create", error == 0);
+	if (error != 0)
+		return;
+	format_url(url, sizeof(url), main_port, "lff.html");
+	error = browser_view_load(state.view, url);
+	check("frame-file-load", error == 0);
+	ready = wait_log(&state, 0U, "F READY", WAIT_MS);
+	check("frame-file-ready", ready);
+	pump_one(&state, REST_MS);
+
+	/* Clicks the iframe and waits for the line after the request. */
+	click_view(&state, 100.0f, 50.0f);
+	done = wait_log(&state, 0U, "LF FRAME_AFTER", WAIT_MS);
+	check("frame-file-script-goes-on", done);
+	pump_one(&state, REST_MS);
+
+	/* Nothing opened. */
+	check("frame-file-open-count-zero", state.open_count == 0U);
 	state_close(&state);
 }

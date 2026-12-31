@@ -7,7 +7,9 @@
 # separate views.  Also that a page hears activation only from the time it is
 # shown (a page still loading, or one gone back to, takes none given before),
 # keeps its sticky activation when gone back to, and that showPicker() and
-# navigator.userActivation follow the shared activation.
+# navigator.userActivation follow the shared activation.  Also that one press of
+# the mouse, though it fires pointerdown and mousedown, opens one window, and that
+# a local file asked for opens nothing and lets the script go on.
 # Builds libbrowser for the Linux host (apps/browser/linux/Makefile) and runs
 # tests/browser-remote-frame-activation-host-test.c against it, from the top
 # of the tree.  Last line: browser-remote-frame-activation-host-test: PASS or FAIL.
@@ -165,6 +167,24 @@ if (mode === 'click') {
 		}
 		window.open(mainOrigin + '/popup.html?from=raceframe', '_blank', 'noopener');
 		console.log('R FRAME_DONE');
+	});
+	console.log('F READY');
+} else if (mode === 'down') {
+	b.addEventListener('pointerdown', function () {
+		parent.postMessage('down', '*');
+		var start = Date.now();
+		while (Date.now() - start < 30) {
+		}
+	});
+	b.addEventListener('click', function () {
+		window.open(mainOrigin + '/popup.html?from=downframe', '_blank', 'noopener');
+		console.log('DN FRAME_DONE');
+	});
+	console.log('F READY');
+} else if (mode === 'localfile') {
+	b.addEventListener('click', function () {
+		window.open('file:///nonexistent-page', '_blank', 'noopener');
+		console.log('LF FRAME_AFTER');
 	});
 	console.log('F READY');
 }
@@ -612,6 +632,55 @@ window.addEventListener('message', function (e) {
 });
 </script>
 """)
+
+# 17. The iframe asks top at its pointerdown and opens at its click: one press, one window.
+write_file('m1.html', """<body style="margin:0">
+<iframe id=f1 src="%s" style="position:absolute;left:0;top:0;width:200px;height:100px;border:0"></iframe>
+<script>
+window.addEventListener('message', function (e) {
+	if (e.data !== 'down')
+		return;
+	window.open('/popup.html?from=downtop', '_blank', 'noopener');
+	console.log('DN TOP_DONE');
+});
+</script>
+""" % url(frame_port, 'frame.html?mode=down&main=' + main_origin))
+
+# 18. Top alone opens at its button's pointerdown and at its click.
+write_file('m2.html', r"""<body style="margin:0">
+<button id=b style="position:absolute;left:0;top:0;width:200px;height:100px">open</button>
+<script>
+var b = document.getElementById('b');
+b.addEventListener('pointerdown', function () {
+	window.open('/popup.html?from=pointerdown', '_blank', 'noopener');
+	console.log('PO DOWN');
+});
+b.addEventListener('click', function () {
+	window.open('/popup.html?from=click', '_blank', 'noopener');
+	console.log('PO CLICK');
+});
+console.log('PO READY');
+</script>
+""")
+
+# 19. A local file asked for by top: nothing opens, and the click's activation is used up.
+write_file('lf.html', r"""<body style="margin:0">
+<button id=b style="position:absolute;left:0;top:0;width:200px;height:100px">open</button>
+<script>
+document.getElementById('b').addEventListener('click', function () {
+	window.open('file:///nonexistent-page', '_blank', 'noopener');
+	console.log('LF ACTIVE ' + navigator.userActivation.isActive);
+	window.open('/popup.html?from=afterfile', '_blank', 'noopener');
+	console.log('LF DONE');
+});
+console.log('LF READY');
+</script>
+""")
+
+# 20. A local file asked for by the iframe: nothing opens, and its script goes on.
+write_file('lff.html', """<body style="margin:0">
+<iframe id=f1 src="%s" style="position:absolute;left:0;top:0;width:200px;height:100px;border:0"></iframe>
+""" % url(frame_port, 'frame.html?mode=localfile'))
 
 result = subprocess.run([work + '/test', str(main_port), str(frame_port), str(third_port)],
 	timeout=300)
