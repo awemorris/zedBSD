@@ -355,6 +355,7 @@ enum vm_intrinsic {
 	VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE,
 	/* The host's function that reads the bytes of a response for WebAssembly: source, done, failed (NULL: the realm has no responses). */
 	VM_INTRINSIC_WASM_SOURCE,
+	VM_INTRINSIC_WEAK_REF_PROTOTYPE,
 	VM_INTRINSICS
 };
 
@@ -427,7 +428,8 @@ enum vm_object_kind {
 	VM_KIND_WEAK_SET,
 	VM_KIND_PROXY,
 	VM_KIND_ASYNC_GENERATOR,
-	VM_KIND_RAW_JSON
+	VM_KIND_RAW_JSON,
+	VM_KIND_WEAK_REF
 };
 
 /*
@@ -1855,6 +1857,15 @@ unsigned vm_script_depth(const struct vm_heap *heap);
 uint64_t vm_jobs_generation(const struct vm_heap *heap);
 void vm_jobs_retire(struct vm_realm *realm);
 void vm_jobs_clear(struct vm_heap *heap);
+/*
+ * Keeps a cell's value alive until the running job ends (the language's
+ * AddToKeptObjects).  *epoch is the holder's note of the job it last did so
+ * for, 0 at first: the same holder keeps its value once a job.  Returns 0 or
+ * ENOMEM.
+ */
+int vm_kept_add(struct vm_heap *heap, vm_value value, uint64_t *epoch);
+/* Forgets what the jobs before now kept (ClearKeptObjects). */
+void vm_kept_clear(struct vm_heap *heap);
 
 /* Numbers and their decimal text (number.c). */
 int vm_number_to_text(double number, int radix, struct wb_buffer *out);

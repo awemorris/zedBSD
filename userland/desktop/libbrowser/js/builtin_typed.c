@@ -301,21 +301,10 @@ static const char typed_prelude[] =
 	"  } }.from);\n"
 	"})";
 
-/*
- * WeakRef and FinalizationRegistry: the target is held strongly (nothing is collected early, so a deref never fails).
- * Their prototype's functions are methods, no constructors.
- */
+/* FinalizationRegistry, which calls nothing.  Its prototype's functions are methods, no constructors. */
 static const char typed_weak_prelude[] =
 	"(function (g, brand) {\n"
 	"  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }\n"
-	"  function WeakRef(target) {\n"
-	"    if (!new.target) throw new TypeError(\"Constructor WeakRef requires 'new'\");\n"
-	"    if ((typeof target !== 'object' && typeof target !== 'function') || target === null) throw new TypeError('WeakRef: invalid target');\n"
-	"    Object.defineProperty(this, '__target', { value: target });\n"
-	"    brand(this, 'WeakRef');\n"
-	"  }\n"
-	"  def(WeakRef.prototype, 'deref', { deref() { return this.__target; } }.deref);\n"
-	"  Object.defineProperty(WeakRef.prototype, Symbol.toStringTag, { value: 'WeakRef', configurable: true });\n"
 	"  function FinalizationRegistry(cleanup) {\n"
 	"    if (!new.target) throw new TypeError(\"Constructor FinalizationRegistry requires 'new'\");\n"
 	"    if (typeof cleanup !== 'function') throw new TypeError('FinalizationRegistry: cleanup must be callable');\n"
@@ -324,7 +313,6 @@ static const char typed_weak_prelude[] =
 	"  def(FinalizationRegistry.prototype, 'register', { register(target, heldValue) {} }.register);\n"
 	"  def(FinalizationRegistry.prototype, 'unregister', { unregister(token) { return false; } }.unregister);\n"
 	"  Object.defineProperty(FinalizationRegistry.prototype, Symbol.toStringTag, { value: 'FinalizationRegistry', configurable: true });\n"
-	"  def(g, 'WeakRef', WeakRef);\n"
 	"  def(g, 'FinalizationRegistry', FinalizationRegistry);\n"
 	"})";
 
@@ -4778,7 +4766,7 @@ js_builtin_install_typed(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* WeakRef and FinalizationRegistry on the global object. */
+	/* FinalizationRegistry on the global object. */
 	status = js_builtin_evaluate_static(realm, typed_weak_prelude, typed_weak_prelude, sizeof(typed_weak_prelude) - 1U, 0, &function);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);

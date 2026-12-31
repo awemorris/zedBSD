@@ -705,6 +705,13 @@ struct vm_heap {
 	uint64_t jobs_generation;
 
 	/*
+	 * The values the running job keeps (vm_kept_add), roots until it ends, and the number of the job, from 1: a
+	 * holder whose note says the same number has its value among them.
+	 */
+	struct wb_vector kept;
+	uint64_t kept_epoch;
+
+	/*
 	 * The state of the task whose script runs (VM_VALUE_UNDEFINED for none): a value the embedder puts and reads
 	 * (the scheduler's signal and priority).  A microtask takes the one of when it was asked for, and has it while it runs.
 	 */

@@ -396,6 +396,8 @@ vm_jobs_init(
 	heap->rejection_numbers = 0;
 	heap->jobs_running = 0;
 	heap->jobs_generation = 0;
+	wb_vector_init(&heap->kept, sizeof(vm_value));
+	heap->kept_epoch = 1;
 	heap->running = NULL;
 	heap->incumbent = NULL;
 	heap->incumbent_floor = NULL;
@@ -413,6 +415,47 @@ vm_jobs_release(
 	/* The buffers only: the cells they name belong to the heap. */
 	wb_vector_release(&heap->jobs);
 	wb_vector_release(&heap->rejecting);
+	wb_vector_release(&heap->kept);
+}
+
+/*
+ * Keeps a value alive until the running job ends, once for a holder whose
+ * note of the job it did so for is *epoch.
+ */
+int
+vm_kept_add(
+	struct vm_heap *heap,
+	vm_value value,
+	uint64_t *epoch)
+{
+	int error;
+
+	/* The holder's value is among those the job keeps already. */
+	if (*epoch == heap->kept_epoch)
+		return 0;
+
+	/* A root from now on (vm_jobs_trace), so no barrier is needed. */
+	error = wb_vector_push(&heap->kept, &value);
+	if (error != 0)
+		return error;
+
+	/* The holder asks no more in this job. */
+	*epoch = heap->kept_epoch;
+
+	/* Succeeded: no collection before the job ends takes the value. */
+	return 0;
+}
+
+/*
+ * Forgets what the jobs before now kept.
+ */
+void
+vm_kept_clear(
+	struct vm_heap *heap)
+{
+	/* The next number makes every holder's note one of a job that ended. */
+	wb_vector_clear(&heap->kept);
+	heap->kept_epoch++;
 }
 
 /*
@@ -426,6 +469,7 @@ vm_jobs_trace(
 	struct vm_incumbent_saved *saved;
 	struct vm_realm **listed;
 	struct vm_job *job;
+	vm_value *kept;
 	size_t index;
 
 	/* The microtasks waiting for a checkpoint, and the managed realms they run in. */
@@ -440,6 +484,12 @@ vm_jobs_trace(
 			vm_heap_mark(heap, &job->realm->cell);
 		if (job->incumbent != NULL && job->incumbent->managed)
 			vm_heap_mark(heap, &job->incumbent->cell);
+	}
+
+	/* What the running job has made a weak reference to, or read one of. */
+	for (index = 0; index < heap->kept.count; index++) {
+		kept = wb_vector_at(&heap->kept, index);
+		vm_heap_visit_value(heap, kept);
 	}
 
 	/* The state of the task that runs now. */
@@ -911,6 +961,12 @@ cleanup:
 	/* The next checkpoint may begin. */
 	heap->jobs_running = 0;
 	vm_pin_leave(heap, mark);
+
+	/* The job ends with its microtasks, unless a script that called this still runs: what it kept may die. */
+	if (heap->script_depth == 0U)
+		vm_kept_clear(heap);
+
+	/* Reports what ended the checkpoint before its queue was empty. */
 	if (status != 0)
 		return status;
 

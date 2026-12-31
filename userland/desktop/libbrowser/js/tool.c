@@ -45,6 +45,7 @@ static int tool_dump_unit(const struct vm_code *code, struct wb_buffer *out);
 static int tool_read(const char *path, struct wb_units *units);
 static int tool_define_hooks(struct vm_realm *realm);
 static int tool_hook_gc(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_clear_kept(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_stress(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_stats(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_verify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -425,7 +426,8 @@ tool_define_hook(
 }
 
 /*
- * Defines the functions a heap test script uses: gc() collects, gcstress(on)
+ * Defines the functions a heap test script uses: gc() collects, gcclearkept()
+ * lets go of what the running job keeps for its weak references, gcstress(on)
  * makes every allocation collect first, heapstats() reports the heap,
  * gcverify(mode) checks the write barrier at each collection, gcmove(on)
  * has every collection move what it may, gcminorgc() runs a minor
@@ -449,6 +451,8 @@ tool_define_hooks(
 
 	/* Each hook is a global function. */
 	error = tool_define_hook(realm, "gc", 0, tool_hook_gc);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcclearkept", 0, tool_hook_clear_kept);
 	if (error == 0)
 		error = tool_define_hook(realm, "gcstress", 1, tool_hook_stress);
 	if (error == 0)
@@ -629,6 +633,25 @@ tool_hook_gc(
 	/* A full collection, freeing dead fixed cells when the callers above are covered. */
 	cover = vm_cover_native(realm, tool_hook_gc);
 	vm_heap_collect_covered(realm->heap, cover);
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* gcclearkept(): ends the running job as far as what it keeps for its weak references goes, so that the next collection may take their targets. */
+static int
+tool_hook_clear_kept(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A script otherwise has to end for that. */
+	vm_kept_clear(realm->heap);
 	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
