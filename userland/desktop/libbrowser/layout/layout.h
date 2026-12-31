@@ -591,6 +591,20 @@ struct layout_math_glyph {
 };
 
 /*
+ * What an orthogonal subgrid's own layouts sized its tracks to before its
+ * parent gave it any, which the parent sizes its tracks by (in the tree's
+ * arena): by the subgrid's own axis (0 its rows, 1 its columns), what the
+ * last layout sized them to, and what the layouts with its lines broken
+ * wherever they may and with none broken did (NULL when not measured, else as
+ * many as the axis spans).
+ */
+struct layout_subgrid {
+	const layout_unit *own[2];
+	const layout_unit *least[2];
+	const layout_unit *most[2];
+};
+
+/*
  * What a box and the boxes below it hold that a walk over the tree after its
  * layout looks for (layout_box.within).  A walk passes by a box whose bits have
  * none of what it looks for.  LAYOUT_WITHIN_UNKNOWN is set where the bits may be
@@ -783,6 +797,8 @@ struct layout_box {
 	const layout_unit *subgrid_rows;
 	layout_unit subgrid_column_gap;
 	layout_unit subgrid_row_gap;
+	/* What an orthogonal subgrid sized its own tracks to (NULL for any other box). */
+	struct layout_subgrid *subgrid_sized;
 
 	/* The text of a text box, whitespace kept as it came (the lines collapse it). */
 	const uint16_t *text;
