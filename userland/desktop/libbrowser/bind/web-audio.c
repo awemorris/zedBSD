@@ -593,6 +593,35 @@ bind_web_audio_sounding(
 }
 
 /*
+ * Holds the AudioContexts of a page put away for the history (away nonzero),
+ * or lets those that ran go on as the page is shown again.
+ *
+ * Only the lives are held: what the entries say was asked of them stays, so
+ * the scripts see no change of state, and a context's time goes on from
+ * where it stood.  An offline rendering is not heard and goes on.
+ */
+void
+bind_web_audio_put_away(
+	void *host,
+	int away)
+{
+	struct web_audio_rendering *rendering;
+	int error;
+
+	/* Looks at each of the page's that was asked to play; one its scripts suspended stays held. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return;
+	for (rendering = web_audio_renderings; rendering != NULL; rendering = rendering->next) {
+		if (rendering->host != host || rendering->live == NULL)
+			continue;
+		if (rendering->running)
+			webaudio_live_run(rendering->live, away == 0);
+	}
+	wb_static_mutex_unlock(&web_audio_lock);
+}
+
+/*
  * Ends every audio context of a page that goes, without a wait.
  */
 void

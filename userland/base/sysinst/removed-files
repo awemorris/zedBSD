@@ -2,6 +2,7 @@
 # before those packages left the base system.
 # The libjpeg license files are as the releases that had them installed them.
 # The libwebp license files are as the releases that had them installed them.
+# Two versions of /usr/bin/emacs and the chromium license file are as the releases that had them installed them.
 # Files that an earlier release put in the root and the release no longer has.
 # Each line is a path, a space and the SHA-256 of one stock version of the
 # file, so `sysinst prune-moved` removes only a file that is still the one that
@@ -21,8 +22,10 @@
 /usr/bin/emacs 60c378f143b26c128bc39700ae5baa84d870c2c65147887ea828af703e0e4f81
 /usr/bin/emacs 6cfad5f98afd277d649bbb7d3a050777ead0c1309859d671c515b8581e1fa1a6
 /usr/bin/emacs 7c5314aebbf6cda8c94885d41353674858f2c3519e068aba2bc598667fd35f1a
+/usr/bin/emacs 9e394ff603cd1df200edf517db8a980079b895b5c915d63e96e0ab57d7f84b7d
 /usr/bin/emacs d79dbec6fe87ae547211eb851591df602d16493b296d4004b86d5d6ae761b5de
 /usr/bin/emacs f218833b27fe69e045f6dd59261e2188c55fb3049e6f699d1e23699d49d081f4
+/usr/bin/emacs f2b5268065708055ee4e03c0859c55cb4e9d9abc503ba5e8d1ac9c0ef5a516b9
 /usr/bin/emacs fa87ad8d4b17898eb1907524944221893bf7428a0222f9bcc4c159863ddce4f1
 /usr/bin/ld link:ld.lld
 /usr/bin/ld.lld 7680cf04f3006f3c2d77cbc0e99cd3f5e3a761ec984bc64a96855d92ab7d4c6c
@@ -6482,6 +6485,8 @@
 /usr/share/emacs/30.2/site-lisp/subdirs.el 5b89214564e996fd3a066148aaa37e58be56fb327d0f5918f2416c0fbdc08da9
 /usr/share/emacs/site-lisp dir
 /usr/share/emacs/site-lisp/subdirs.el 5b89214564e996fd3a066148aaa37e58be56fb327d0f5918f2416c0fbdc08da9
+/usr/share/licenses/chromium dir
+/usr/share/licenses/chromium/LICENSE 368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b
 /usr/share/licenses/clang dir
 /usr/share/licenses/clang/LICENSE.TXT 8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee
 /usr/share/licenses/emacs dir

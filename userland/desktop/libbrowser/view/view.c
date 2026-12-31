@@ -11655,6 +11655,9 @@ view_keep(
 	page_pointer_put_away(page);
 	page->put_away = 1;
 
+	/* Its sound stops where it is, its contexts' time with it. */
+	bind_web_audio_put_away(page, 1);
+
 	/* Room, made by letting the oldest go, and a page kept before for the same step goes too. */
 	for (slot = view->kept_count; slot > 0; slot--) {
 		if (view->kept[slot - 1U].index == index)
@@ -11828,6 +11831,9 @@ view_restore(
 
 	/* A page kept while the view's state was another takes the view's now, before it hears that it is shown. */
 	view_page_visible(view, view->page);
+
+	/* Its sound goes on from where it stopped. */
+	bind_web_audio_put_away(view->page, 0);
 
 	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
