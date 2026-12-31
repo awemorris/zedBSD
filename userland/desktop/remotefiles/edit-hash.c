@@ -216,6 +216,56 @@ rf_marks_close(
 	free(marks);
 }
 
+/*
+ * Makes the file of marks of change to a copy of that of change from: the
+ * header is written with to's number, and the entries as they are, their
+ * checksums holding only the unit's number.  A copy that fails leaves none.
+ */
+int
+rf_marks_copy(
+	const char *directory,
+	uint64_t from,
+	uint64_t to)
+{
+	struct rf_marks *source;
+	struct rf_marks *made;
+	uint64_t offset;
+	size_t got;
+	int error;
+
+	source = NULL;
+	error = rf_marks_open(directory, from, &source);
+	if (error != 0)
+		return error;
+	made = NULL;
+	error = rf_marks_make(directory, to, source->size, &made);
+	if (error != 0) {
+		rf_marks_close(source);
+		return error;
+	}
+	error = rf_marks_base(made, source->size, source->target);
+
+	/* The entries, up to one write's worth at a time, to the end of the file. */
+	for (offset = MARKS_HEADER; error == 0; offset += got) {
+		got = 0;
+		error = marks_read_at(source->descriptor, made->batch, sizeof(made->batch), offset, &got);
+		if (error != 0 || got == 0)
+			break;
+		error = marks_write_at(made->descriptor, made->batch, got, offset);
+	}
+	if (error == 0)
+		error = rf_marks_sync(made);
+	rf_marks_close(source);
+	rf_marks_close(made);
+	if (error != 0) {
+		(void)rf_marks_discard(directory, to);
+		return error;
+	}
+
+	/* Succeeded: to has what from had. */
+	return 0;
+}
+
 /* Takes away the file of marks of a change, and makes that durable. */
 int
 rf_marks_discard(

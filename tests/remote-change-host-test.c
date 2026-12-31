@@ -486,6 +486,10 @@ static void move_version_twice(void *server);
 static void move_version_always(void *server);
 static void late_write(void *server);
 static void resend_cut(void *server);
+static void table_hash(const unsigned char *bytes, size_t length, struct rf_unit_hash *hash);
+static void test_piece_own(void);
+static void test_size_own(void);
+static void test_marks_copy(void);
 static void test_cut_answer(void);
 static void test_cut_resaved(void);
 static void test_cut_part(void);
@@ -1159,6 +1163,9 @@ main(
 	test_late_flush_lost();
 	test_other_at_marks();
 	test_marks_batch();
+	test_marks_copy();
+	test_piece_own();
+	test_size_own();
 	test_stale_marks(1);
 	test_stale_marks(0);
 	test_write_error(EIO);
@@ -9548,4 +9555,157 @@ test_cut_random(
 	(void)pthread_mutex_unlock(&fault_lock);
 	printf("random (%s): %u sequences from seed %llu: %u sent, %u stopped at another's write, %u sent after another made it shorter, %u failed\n",
 	       kind->name, count, (unsigned long long)seed, counts.sent, counts.stopped, counts.shortened, counts.failed);
+}
+
+/* The hashes of length bytes of a unit, or not known. */
+static void
+table_hash(
+	const unsigned char *bytes,
+	size_t length,
+	struct rf_unit_hash *hash)
+{
+	if (length == RF_HASH_UNKNOWN) {
+		memset(hash, 0, sizeof(*hash));
+		hash->length = RF_HASH_UNKNOWN;
+		return;
+	}
+	rf_unit_hash_take(bytes, length, hash);
+}
+
+/*
+ * Which pieces of the server's file are the change's own: what was sent, the
+ * local bytes, or what was there before followed by local bytes or zeros.
+ */
+static void
+test_piece_own(void)
+{
+	static unsigned char old[65536];
+	static unsigned char new[65536];
+	static unsigned char local[65536];
+	static unsigned char server[65536];
+	static const struct {
+		const char *name;
+		size_t length;		/* of the server's piece */
+		size_t local_length;
+		size_t before;		/* of the unit; RF_HASH_UNKNOWN */
+		size_t after;
+		int make;		/* 0 after, 1 local, 2 before then local, 3 before then zeros */
+		size_t at;		/* where one byte is changed; SIZE_MAX: nowhere */
+		unsigned piece;
+		int own;
+	} cases[] = {
+		{ "what was sent", 20000, 0, RF_HASH_UNKNOWN, 20000, 0, SIZE_MAX, 0, 1 },
+		{ "the local bytes", 20000, 30000, RF_HASH_UNKNOWN, RF_HASH_UNKNOWN, 1, SIZE_MAX, 0, 1 },
+		{ "what was there", 20000, 0, 20000, RF_HASH_UNKNOWN, 2, SIZE_MAX, 0, 1 },
+		{ "what was there, then local", 20000, 20000, 5000, RF_HASH_UNKNOWN, 2, SIZE_MAX, 0, 1 },
+		{ "what was there, then zeros", 20000, 0, 5000, RF_HASH_UNKNOWN, 3, SIZE_MAX, 0, 1 },
+		{ "nothing there, zeros", 20000, 0, 0, RF_HASH_UNKNOWN, 3, SIZE_MAX, 0, 1 },
+		{ "a byte of another after what was there", 20000, 20000, 5000, RF_HASH_UNKNOWN, 2, 15000, 0, 0 },
+		{ "a byte of another in what was sent", 20000, 0, 20000, 20000, 0, 10, 0, 0 },
+		{ "what was there, not known", 20000, 0, RF_HASH_UNKNOWN, RF_HASH_UNKNOWN, 2, SIZE_MAX, 0, 0 },
+		{ "a byte of another in what was there", 20000, 20000, 5000, RF_HASH_UNKNOWN, 2, 10, 0, 0 },
+		{ "past the local bytes and not zeros", 20000, 10000, 5000, RF_HASH_UNKNOWN, 2, SIZE_MAX, 0, 0 },
+		{ "what was there where the write sent other", 20000, 0, RF_HASH_UNKNOWN, 20000, 2, SIZE_MAX, 0, 0 },
+		{ "what was sent of the second piece", 7232, 0, RF_HASH_UNKNOWN, 40000, 0, SIZE_MAX, 1, 1 },
+		{ "shorter than what was there", 100, 0, 20000, RF_HASH_UNKNOWN, 2, SIZE_MAX, 0, 0 },
+	};
+	struct rf_unit_marks marked;
+	size_t before;
+	size_t place;
+	unsigned which;
+	int own;
+
+	pattern(old, sizeof(old), 1);
+	pattern(new, sizeof(new), 2);
+	pattern(local, sizeof(local), 3);
+	for (which = 0; which < sizeof(cases) / sizeof(cases[0]); which++) {
+		table_hash(old, cases[which].before, &marked.before);
+		table_hash(new, cases[which].after, &marked.after);
+		place = (size_t)cases[which].piece * RF_PIECE;
+		before = cases[which].before == RF_HASH_UNKNOWN ? cases[which].length : cases[which].before;
+		memset(server, 0, sizeof(server));
+		if (cases[which].make == 0)
+			memcpy(server, new + place, cases[which].length);
+		else if (cases[which].make == 1)
+			memcpy(server, local + place, cases[which].length);
+		else if (cases[which].make == 2)
+			memcpy(server, local + place, cases[which].length);
+		if (cases[which].make >= 2)
+			memcpy(server, old + place, before < cases[which].length ? before : cases[which].length);
+		if (cases[which].at != SIZE_MAX)
+			server[cases[which].at] ^= 1U;
+		own = rf_change_piece_own(server, cases[which].length, local + place, cases[which].local_length, &marked, cases[which].piece);
+		CHECK(own == cases[which].own);
+		if (own != cases[which].own)
+			fprintf(stderr, "piece: %s: %d\n", cases[which].name, own);
+	}
+
+	/* A byte of the data that was there, now a zero, is another's even as zeros. */
+	table_hash(old, 20000, &marked.before);
+	table_hash(new, RF_HASH_UNKNOWN, &marked.after);
+	memcpy(server, old, 20000);
+	server[100] = 0;
+	CHECK(old[100] == 0 || rf_change_piece_own(server, 20000, local, 0, &marked, 0) == 0);
+	printf("pieces: what was sent, local, and what was there\n");
+}
+
+/* Which sizes of the server's file a round could have left. */
+static void
+test_size_own(void)
+{
+	static const struct {
+		uint64_t size;
+		uint64_t base;
+		uint64_t target;
+		int own;
+	} cases[] = {
+		{ 100, 100, 50, 1 }, { 50, 100, 50, 1 }, { 75, 100, 50, 0 }, { 40, 100, 50, 0 }, { 101, 100, 50, 0 },
+		{ 99, 100, 200, 0 }, { 100, 100, 200, 1 }, { 150, 100, 200, 1 }, { 200, 100, 200, 1 }, { 201, 100, 200, 0 },
+		{ 100, 100, 100, 1 }, { 0, 100, 0, 1 },
+	};
+	unsigned which;
+	int own;
+
+	for (which = 0; which < sizeof(cases) / sizeof(cases[0]); which++) {
+		own = rf_change_size_own(cases[which].size, cases[which].base, cases[which].target);
+		CHECK(own == cases[which].own);
+	}
+	printf("sizes: cut once, or grown up to the end\n");
+}
+
+/* The hashes of one change copied for another: sizes, entries and nothing left on a failure. */
+static void
+test_marks_copy(void)
+{
+	static struct rf_unit_marks entries[600];
+	static struct rf_unit_marks read_back[600];
+	unsigned char bytes[100];
+	struct rf_marks *marks;
+	char root[1100];
+	unsigned unit;
+
+	snprintf(root, sizeof(root), "%s/copy-XXXXXX", test_top);
+	CHECK(mkdtemp(root) != NULL);
+	CHECK(rf_marks_copy(root, 3, 9) == ENOENT);
+	CHECK(rf_marks_make(root, 3, 600U * (uint64_t)UNIT, &marks) == 0);
+	CHECK(rf_marks_base(marks, 600U * (uint64_t)UNIT, 700U * (uint64_t)UNIT) == 0);
+	pattern(bytes, sizeof(bytes), 5);
+	for (unit = 0; unit < 600U; unit++) {
+		memset(&entries[unit], 0, sizeof(entries[unit]));
+		rf_unit_hash_take(bytes, unit % 100U, &entries[unit].before);
+		entries[unit].after.length = RF_HASH_UNKNOWN;
+	}
+	CHECK(rf_marks_write(marks, 0, 600U, entries) == 0);
+	rf_marks_close(marks);
+	CHECK(rf_marks_copy(root, 3, 9) == 0);
+	marks = NULL;
+	CHECK(rf_marks_open(root, 9, &marks) == 0);
+	if (marks != NULL) {
+		CHECK(rf_marks_size(marks) == 600U * (uint64_t)UNIT);
+		CHECK(rf_marks_target(marks) == 700U * (uint64_t)UNIT);
+		CHECK(rf_marks_read(marks, 0, 600U, read_back) == 0);
+		CHECK(memcmp(entries, read_back, sizeof(entries)) == 0);
+		rf_marks_close(marks);
+	}
+	printf("hashes copied: sizes and every entry\n");
 }

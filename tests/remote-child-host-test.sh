@@ -32,7 +32,7 @@ DIR=$ROOT/userland/desktop/remotefiles
 SOURCES="$ROOT/tests/remote-child-host-test.c $ROOT/tests/remote-backend-fake.c $ROOT/tests/cloud-kernel-fake.c
 	$DIR/child.c $DIR/children.c $DIR/servers.c $DIR/wire.c $DIR/names.c $DIR/target.c $DIR/mount.c $DIR/folder.c
 	$DIR/server.c $DIR/work.c $DIR/node.c $DIR/call.c $DIR/content.c $DIR/cache.c $DIR/cache-map.c $DIR/units.c
-	$DIR/edit.c $DIR/change.c $DIR/change-send.c $DIR/change-file.c $DIR/change-units.c $DIR/edit-hash.c
+	$DIR/edit.c $DIR/change.c $DIR/change-send.c $DIR/change-file.c $DIR/change-units.c $DIR/change-reconcile.c $DIR/edit-hash.c
 	$ROOT/userland/base/libcrypto/cryc-sha2.c $ROOT/userland/base/libcrypto/cryc-util.c
 	$ROOT/userland/desktop/libonline/json.c $ROOT/userland/desktop/mediastorage/json.c"
 

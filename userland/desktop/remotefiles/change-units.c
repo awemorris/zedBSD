@@ -35,9 +35,7 @@ struct change_reading {
 };
 
 static uint64_t change_units_of(uint64_t size);
-static int change_pread(int descriptor, uint8_t *bytes, size_t size, uint64_t offset, size_t *got);
 static int change_take_bytes(void *context, uint64_t offset, const void *bytes, size_t size);
-static int change_read_server(struct change_sender *sender, struct rf_change *change, uint64_t offset, uint64_t length, uint64_t *reached);
 static int change_learn_run(struct change_sender *sender, struct rf_change *change, uint64_t first, unsigned count);
 static int change_send_edge(struct change_sender *sender, struct rf_change *change, uint64_t *offset, uint64_t end, int growing);
 static int change_write(struct change_sender *sender, struct rf_change *change, uint64_t first, unsigned count, const struct rf_unit_hash *batch, uint64_t target);
@@ -53,8 +51,8 @@ change_units_of(
 }
 
 /* Reads up to size bytes at offset; *got is less than size only at the end of the file. */
-static int
-change_pread(
+int
+rf_change_pread(
 	int descriptor,
 	uint8_t *bytes,
 	size_t size,
@@ -127,7 +125,7 @@ rf_change_hash_base(
 		length = RF_UNIT;
 		if (size - unit * RF_UNIT < RF_UNIT)
 			length = (size_t)(size - unit * RF_UNIT);
-		error = change_pread(change->descriptor, buffer, length, unit * RF_UNIT, &got);
+		error = rf_change_pread(change->descriptor, buffer, length, unit * RF_UNIT, &got);
 		if (error != 0 || got != length)
 			break;
 		rf_unit_hash_take(buffer, got, &change->units[unit]);
@@ -167,6 +165,7 @@ rf_change_forget(
 	change->cursor = 0;
 	change->gave_up = 0;
 	change->fresh = 0;
+	change->checked = 0;
 	if (change->units != NULL)
 		memset(change->units, 0, (size_t)change->unit_count * sizeof(*change->units));
 }
@@ -238,16 +237,19 @@ rf_change_send_units(
 		if (size - unit * RF_UNIT < RF_UNIT)
 			length = (size_t)(size - unit * RF_UNIT);
 		place = sender->buffer + (size_t)count * RF_UNIT;
-		error = change_pread(change->descriptor, place, length, unit * RF_UNIT, &got);
+		error = rf_change_pread(change->descriptor, place, length, unit * RF_UNIT, &got);
 		if (error != 0)
 			return EIO;
 		if (got == 0)
 			break;
 		rf_unit_hash_take(place, got, &hash);
 
-		/* What the server already has is passed over. */
+		/*
+		 * What the server already has is passed over, but nothing while a
+		 * flush is owed: what it shows may not be on its disk.
+		 */
 		same = 0;
-		if (unit < change->unit_count && change->units[unit].length == got) {
+		if (change->resend == 0 && unit < change->unit_count && change->units[unit].length == got) {
 			compared = memcmp(change->units[unit].pieces, hash.pieces, sizeof(hash.pieces));
 			same = compared == 0;
 		}
@@ -328,7 +330,7 @@ rf_change_send_grown(
 			if (left < RF_UNIT)
 				length = (size_t)left;
 			place = sender->buffer + (size_t)count * RF_UNIT;
-			error = change_pread(change->descriptor, place, length, offset + sent, &got);
+			error = rf_change_pread(change->descriptor, place, length, offset + sent, &got);
 			if (error != 0)
 				return EIO;
 			if (got == 0 || (growing != 0 && got != RF_UNIT))
@@ -456,7 +458,7 @@ rf_change_read_head(
 		return 0;
 	length = offset % RF_UNIT;
 	reached = 0;
-	error = change_read_server(sender, change, offset - length, length, &reached);
+	error = rf_change_read_server(sender, change, offset - length, length, &reached);
 	connection = rf_change_of_connection(error);
 	if (error != 0 && connection != 0)
 		return error;
@@ -585,8 +587,8 @@ change_take_bytes(
  * Reads length bytes of the server's file at offset into the start of the
  * buffer; *reached is how many came from the start without a gap.
  */
-static int
-change_read_server(
+int
+rf_change_read_server(
 	struct change_sender *sender,
 	struct rf_change *change,
 	uint64_t offset,
@@ -649,7 +651,7 @@ change_learn_run(
 	if (finish > change->size_low)
 		finish = change->size_low;
 	reached = 0;
-	error = change_read_server(sender, change, offset, finish - offset, &reached);
+	error = rf_change_read_server(sender, change, offset, finish - offset, &reached);
 	connection = rf_change_of_connection(error);
 	if (error != 0 && connection != 0)
 		return error;
@@ -729,7 +731,7 @@ change_send_edge(
 		length = (at / RF_PIECE + 1U) * RF_PIECE - at;
 		if (end - *offset < length)
 			length = end - *offset;
-		error = change_pread(change->descriptor, sender->buffer + at, (size_t)length, *offset, &got);
+		error = rf_change_pread(change->descriptor, sender->buffer + at, (size_t)length, *offset, &got);
 		if (error != 0)
 			return EIO;
 		if (got < length)

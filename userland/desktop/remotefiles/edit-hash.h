@@ -46,6 +46,7 @@ void rf_unit_hash_take(const uint8_t *bytes, size_t size, struct rf_unit_hash *h
 int rf_marks_make(const char *directory, uint64_t number, uint64_t size, struct rf_marks **marks);	/* empty, for a server's file of size bytes; replaces an older one */
 int rf_marks_open(const char *directory, uint64_t number, struct rf_marks **marks);	/* ENOENT; EINVAL: it cannot be understood */
 void rf_marks_close(struct rf_marks *marks);	/* NULL: nothing is done */
+int rf_marks_copy(const char *directory, uint64_t from, uint64_t to);	/* those of change from, sizes and all, as those of change to, durably; on a failure to has none */
 int rf_marks_discard(const char *directory, uint64_t number);	/* takes the file away, durably; 0 also when there is none */
 int rf_marks_drop(struct rf_marks *marks);	/* closes it and takes its file away, as rf_marks_discard */
 int rf_marks_base(struct rf_marks *marks, uint64_t size, uint64_t target);	/* the server's file is size bytes now, and the writes that follow leave it target bytes long; not durable */

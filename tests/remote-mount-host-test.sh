@@ -28,7 +28,7 @@ FLAGS="-std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -O1 -pthread -I$ROOT 
 DIR=$ROOT/userland/desktop/remotefiles
 SOURCES="$ROOT/tests/remote-mount-host-test.c $ROOT/tests/remote-backend-fake.c $ROOT/tests/cloud-kernel-fake.c
 	$DIR/mount.c $DIR/content.c $DIR/folder.c $DIR/server.c $DIR/work.c $DIR/node.c $DIR/cache.c $DIR/cache-map.c
-	$DIR/units.c $DIR/call.c $DIR/names.c $DIR/edit.c $DIR/change.c $DIR/change-send.c $DIR/change-file.c $DIR/change-units.c $DIR/edit-hash.c
+	$DIR/units.c $DIR/call.c $DIR/names.c $DIR/edit.c $DIR/change.c $DIR/change-send.c $DIR/change-file.c $DIR/change-units.c $DIR/change-reconcile.c $DIR/edit-hash.c
 	$ROOT/userland/base/libcrypto/cryc-sha2.c $ROOT/userland/base/libcrypto/cryc-util.c"
 
 # shellcheck disable=SC2086

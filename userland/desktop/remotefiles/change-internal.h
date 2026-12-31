@@ -6,9 +6,10 @@
  */
 
 /*
- * What change.c, change-send.c, change-file.c and change-units.c share: a
- * change, the changes of one mount, and the functions one of them calls in
- * another.  Only those four files include this.
+ * What change.c, change-send.c, change-file.c, change-units.c and
+ * change-reconcile.c share: a change, the changes of one mount, and the
+ * functions one of them calls in another.  Only those five files include
+ * this.
  *
  * One lock, changes->lock, guards the list of the changes and their flags; it
  * is the last lock taken, and nothing of the disk, the backend or a callback
@@ -158,6 +159,8 @@ struct rf_change {
 	uint64_t cursor;		/* the units before it the server has, as of cursor_epoch and cursor_asks */
 	uint64_t cursor_epoch;
 	uint64_t cursor_asks;
+	uint64_t checked;		/* the units before it were found the change's own at checked_seen, and units holds their hashes; 0: no comparing is under way */
+	struct rf_version checked_seen;
 	int64_t grow_due_ms;		/* when what the file grew by is sent next */
 	int grow_off;			/* the server's file is not the known one: nothing is sent while it grows */
 	int settled;			/* rf_changes_halt or close has seen it */
@@ -246,5 +249,12 @@ int rf_change_learn(struct change_sender *sender, struct rf_change *change, uint
 int rf_change_read_head(struct change_sender *sender, struct rf_change *change, uint64_t offset, int *known);	/* the server's bytes from the start of offset's unit to offset, to the start of the buffer; *known 0: it cannot be read; 0 or as rf_change_learn */
 void rf_change_keep_known(struct rf_change *change);	/* writes to marks the known units as what the server had */
 int rf_change_keep_after(struct rf_change *change, uint64_t first, unsigned count, const struct rf_unit_hash *after);	/* writes to marks what the units from first hold before and after a write or a cut; 0, or CHANGE_DISK_FULL: marks that failed could not be taken away */
+int rf_change_pread(int descriptor, uint8_t *bytes, size_t size, uint64_t offset, size_t *got);	/* up to size bytes; less only at the end of the file */
+int rf_change_read_server(struct change_sender *sender, struct rf_change *change, uint64_t offset, uint64_t length, uint64_t *reached);	/* the server's bytes to the start of the buffer; *reached: how many came from the start */
+
+/* change-reconcile.c: the comparing of the server's file after a round was cut off. */
+int rf_change_reconcile(struct change_sender *sender, struct rf_change *change, struct rf_info *info);	/* 0: seen and the hashes are of what is there; ESTALE: it is another's; else CHANGE_YIELD or an errno, and it is tried again */
+int rf_change_piece_own(const uint8_t *server, size_t length, const uint8_t *local, size_t local_length, const struct rf_unit_marks *marked, unsigned piece);	/* 1: a piece of the server's file is the change's own */
+int rf_change_size_own(uint64_t size, uint64_t base, uint64_t target);	/* 1: a round that found base bytes and leaves target could have left size */
 
 #endif
