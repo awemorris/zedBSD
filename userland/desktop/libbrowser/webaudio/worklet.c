@@ -13,8 +13,8 @@
  *
  * The node runs from its start.  Once the runner reports that it goes on
  * only while something active enters, it ends as a source does when nothing
- * active enters, and runs again when the runner asks to go on while something
- * does.  A new node holds up an offline computing until its processor was
+ * active enters, without being run again for that, and runs again when the
+ * runner asks to go on while something does.  A new node holds up an offline computing until its processor was
  * reported made, so that the processor is there before the first quantum.
  * The node listens: it is computed while anything enters it, heard or not.
  *
@@ -46,6 +46,7 @@ struct worklet_node {
 	float *params;				/* WEBAUDIO_QUANTUM for each parameter */
 	int *each_frame;			/* whether each parameter has a value for each frame */
 	int failed;				/* the runner failed it: silent and run no more */
+	int fed_only;				/* the last run went on only while something active enters */
 	int holds;				/* counted among the nodes that hold up the next quantum */
 };
 
@@ -155,6 +156,9 @@ worklet_open(
 		}
 	}
 
+	/* The number is there before another thread can find the node. */
+	node->tag = setting->tag;
+
 	/* The parameters of this node alone. */
 	error = webaudio_node_set_params(node, setting->params, setting->param_count);
 	if (error != 0)
@@ -253,15 +257,24 @@ worklet_process(
 	worklet = (struct worklet_node *)node;
 	worklet_compute_params(worklet, quantum);
 
-	/* A failed one is silent. */
+	/* A failed one is silent, and no longer active whatever feeds it. */
 	if (worklet->failed) {
 		worklet_silence(node);
+		node->active = 0;
 		return;
 	}
 
 	/* One that neither runs nor is fed by an active node has nothing to do. */
 	fed = worklet_fed(worklet);
 	if (!node->running && !fed) {
+		worklet_silence(node);
+		return;
+	}
+
+	/* One that went on only while fed ends, without a run, when nothing feeds it any more. */
+	if (!fed && worklet->fed_only) {
+		if (node->running)
+			webaudio_graph_finish(node);
 		worklet_silence(node);
 		return;
 	}
@@ -461,6 +474,7 @@ worklet_take(
 	if (result == WEBAUDIO_WORKLET_FAILED) {
 		worklet->failed = 1;
 		worklet_silence(node);
+		node->active = 0;
 		if (node->running)
 			webaudio_graph_finish(node);
 		return;
@@ -477,6 +491,7 @@ worklet_take(
 		worklet_give(worklet, index);
 
 	/* One that goes on only while fed ends when nothing feeds it; one that goes on runs, again if it had ended. */
+	worklet->fed_only = result == 0;
 	if (result == 0) {
 		fed = worklet_fed(worklet);
 		if (!fed && node->running)

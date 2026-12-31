@@ -758,12 +758,12 @@ worklet_add(
 
 	memset(&setting, 0, sizeof(setting));
 	setting.outputs = 1;
+	setting.tag = tag;
 	error = webaudio_node_make(graph, &webaudio_kind_worklet, 0, 1, &setting, &node);
 	if (error != 0) {
 		printf("FAIL worklet node %d\n", error);
 		exit(1);
 	}
-	node->tag = tag;
 	if (connected) {
 		error = webaudio_connect(node, 0, webaudio_graph_destination(graph), 0);
 		if (error != 0)

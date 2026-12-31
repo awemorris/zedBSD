@@ -51,6 +51,7 @@
 
 #include <errno.h>
 #include <float.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,6 +167,7 @@ static int graph_self_edge(const struct graph_record *record);
 static int graph_mix(struct webaudio_node *node);
 static uint32_t graph_input_channels(const struct webaudio_node *node, const struct webaudio_input *input);
 static int graph_node_active(const struct webaudio_node *node);
+static int graph_node_sounding(const struct webaudio_node *node);
 static void graph_mute(struct webaudio_node *node);
 static void graph_run_unheard(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void gain_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
@@ -311,13 +313,17 @@ webaudio_graph_destroy(
 		}
 	}
 
-	/* Closes and frees every node. */
+	/* Closes and frees every node, with the graph held, as a runner is told of a node's going. */
+	wb_mutex_lock(&graph->lock);
+
 	for (node = graph->first; node != NULL; node = next) {
 		next = node->next;
 		if (node->kind->close != NULL)
 			node->kind->close(node);
 		graph_node_free(node);
 	}
+
+	wb_mutex_unlock(&graph->lock);
 
 	/* The arrays of the walk, the mix, the lock and the graph. */
 	webaudio_bus_release(&graph->given);
@@ -442,6 +448,10 @@ webaudio_graph_render(
 		 */
 		if (node->kind->process != NULL)
 			node->kind->process(node, &quantum);
+
+		/* A delay on a cycle is active by what it gives alone, so that a cycle with nothing left in it ends. */
+		if (node->late)
+			node->active = graph_node_sounding(node);
 	}
 
 	/* What reached the destination; where it was mixed to another count, mixed to the graph's by the speakers rules. */
@@ -2402,6 +2412,32 @@ graph_node_active(
 	}
 
 	/* Nothing does. */
+	return 0;
+}
+
+/* Tells whether any output of a node holds a sample of at least the smallest normal magnitude, 2^-126. */
+static int
+graph_node_sounding(
+	const struct webaudio_node *node)
+{
+	const struct webaudio_bus *bus;
+	size_t samples;
+	size_t frame;
+	uint32_t index;
+
+	/* The first such sample of any output answers. */
+	for (index = 0; index < node->output_count; index++) {
+		bus = &node->outputs[index].bus;
+		if (bus->silent)
+			continue;
+		samples = (size_t)bus->channels * WEBAUDIO_QUANTUM;
+		for (frame = 0; frame < samples; frame++) {
+			if (bus->samples[frame] >= FLT_MIN || bus->samples[frame] <= -FLT_MIN)
+				return 1;
+		}
+	}
+
+	/* None has. */
 	return 0;
 }
 

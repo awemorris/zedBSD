@@ -12,6 +12,7 @@
  * Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
  */
 
+#include "webaudio/effect.h"
 #include "webaudio/graph.h"
 #include "webaudio/node.h"
 #include "webaudio/param.h"
@@ -174,6 +175,8 @@ static void during_write(void);
 static void during_read(void);
 static void during_ramp(void);
 static void check_param_during(void);
+static void check_cycle(void);
+static struct webaudio_node *cycle_new(struct webaudio_graph *graph, struct webaudio_node **delay);
 static uint32_t random_next(uint32_t *seed);
 static void pause_us(uint32_t microseconds);
 static int many_run(void *owner, const struct webaudio_worklet_call *call);
@@ -241,6 +244,7 @@ main(
 		check_memory();
 		check_start_during();
 		check_param_during();
+		check_cycle();
 	}
 
 	/* Reports the outcome. */
@@ -554,12 +558,12 @@ worklet_new(
 	setting.outputs = outputs;
 	setting.params = params;
 	setting.param_count = param_count;
+	setting.tag = tag;
 	error = webaudio_node_make(graph, &webaudio_kind_worklet, inputs, outputs, &setting, &node);
 	if (error != 0) {
 		printf("FAIL worklet %d\n", error);
 		exit(1);
 	}
-	node->tag = tag;
 	return node;
 }
 
@@ -928,31 +932,45 @@ check_going_on(
 	render(graph, out);
 	check(seen[1].calls == 5 && all_are(out[0], 5.0f) && !webaudio_graph_has_ended(graph), "row 9: going on while fed, its output is used and it is called again");
 
-	/* The source goes; the node is called once more, gives its output and ends. */
+	/* The source goes; the node is not called for that: it is silent and ends. */
 	(void)webaudio_disconnect(source, 0, worklet, 0);
 	(void)webaudio_source_stop(source, 0.0);
 	webaudio_node_release(source);
 	render(graph, out);
-	check(seen[1].calls == 6 && all_are(out[0], 3.0f), "row 10: with no active input its output is used");
+	check(seen[1].calls == 5 && all_are(out[0], 0.0f), "row 10: with no active input it is not called and is silent");
 	check(webaudio_graph_ended(graph) == worklet && !webaudio_graph_active(graph), "row 10: and it ends as a source does");
 	render(graph, out);
-	check(seen[1].calls == 6 && all_are(out[0], 0.0f), "row 10: an ended one is not called and is silent");
+	check(seen[1].calls == 5 && all_are(out[0], 0.0f), "row 10: an ended one is not called and is silent");
 
 	/* An active input calls it again; going on makes it a source once more. */
 	source = constant_new(graph, 1.0f);
 	join(source, worklet);
 	render(graph, out);
-	check(seen[1].calls == 7 && all_are(out[0], 5.0f), "row 11: an active input calls it again");
+	check(seen[1].calls == 6 && all_are(out[0], 5.0f), "row 11: an active input calls it again");
 	(void)webaudio_disconnect(source, 0, worklet, 0);
 	render(graph, out);
 	calls = seen[1].calls;
-	check(calls == 7 && all_are(out[0], 0.0f), "row 11: not a source again, it is silent without the input");
+	check(calls == 6 && all_are(out[0], 0.0f), "row 11: not a source again, it is silent without the input");
 	join(source, worklet);
 	result_of[1] = 1;
 	render(graph, out);
 	(void)webaudio_disconnect(source, 0, worklet, 0);
 	render(graph, out);
 	check(seen[1].calls == calls + 2 && all_are(out[0], 3.0f), "row 11: going on, it is a source again and runs with no input");
+	webaudio_graph_destroy(graph);
+	check(!gone_unlocked, "row 15: a node that goes with its graph is told with the lock held");
+
+	forget();
+	graph = graph_new(1);
+	worklet = worklet_new(graph, 1, 1, NULL, NULL, 0, 1);
+	webaudio_worklet_start(worklet);
+	into_destination(graph, worklet);
+	result_of[1] = 0;
+	bias_of[1] = 3.0f;
+	render(graph, out);
+	check(seen[1].calls == 1 && all_are(out[0], 3.0f), "row 10: a node never fed is run, and the output of that run is used");
+	render(graph, out);
+	check(seen[1].calls == 1 && all_are(out[0], 0.0f) && webaudio_graph_ended(graph) == worklet, "row 10: and it has ended");
 	webaudio_graph_destroy(graph);
 }
 
@@ -964,6 +982,7 @@ check_failed(
 	struct webaudio_graph *graph;
 	struct webaudio_node *source;
 	struct webaudio_node *worklet;
+	struct webaudio_node *after;
 	float out[2][WEBAUDIO_QUANTUM];
 
 	forget();
@@ -981,6 +1000,24 @@ check_failed(
 	result_of[1] = 1;
 	render(graph, out);
 	check(seen[1].calls == 1 && all_are(out[0], 0.0f), "row 12: it is called no more, though fed");
+	webaudio_graph_destroy(graph);
+
+	/* What a failed node feeds hears an input of no channel, though the failed one is fed. */
+	forget();
+	graph = graph_new(1);
+	source = constant_new(graph, 1.0f);
+	worklet = worklet_new(graph, 1, 1, NULL, NULL, 0, 1);
+	webaudio_worklet_start(worklet);
+	join(source, worklet);
+	after = worklet_new(graph, 1, 1, NULL, NULL, 0, 2);
+	webaudio_worklet_start(after);
+	join(worklet, after);
+	into_destination(graph, after);
+	result_of[1] = WEBAUDIO_WORKLET_FAILED;
+	render(graph, out);
+	check(seen[2].calls == 1 && seen[2].in_channels[0] == 0, "row 12: a node that fails feeds nothing active in that quantum");
+	render(graph, out);
+	check(seen[2].calls == 2 && seen[2].in_channels[0] == 0, "row 12: nor after, though it is still fed");
 	webaudio_graph_destroy(graph);
 }
 
@@ -1354,6 +1391,7 @@ check_errors(
 	setting.outputs = 1;
 	setting.params = NULL;
 	setting.param_count = 0;
+	setting.tag = 0;
 	error = webaudio_node_make(graph, &webaudio_kind_worklet, 1, 1, &setting, &node);
 	check(error == ERANGE, "errors: 33 channels of an output are refused");
 	setting.counts = one;
@@ -1394,6 +1432,7 @@ check_memory(
 	setting.outputs = 2;
 	setting.params = two_params;
 	setting.param_count = 2;
+	setting.tag = 1;
 	count = webaudio_graph_count(graph);
 	all = 1;
 	for (left = 0; left < 200; left++) {
@@ -1407,7 +1446,6 @@ check_memory(
 	}
 	check(all && left > 10 && left < 200, "memory: each failed allocation is ENOMEM and nothing is left");
 
-	node->tag = 1;
 	webaudio_worklet_start(node);
 	stereo = stereo_new(graph, 0.5f, 0.5f);
 	join(stereo, node);
@@ -1550,9 +1588,9 @@ many_mutate(
 					setting.counts = counts;
 				setting.params = two_params;
 				setting.param_count = random_next(&many->seed) % 3U;
+				setting.tag = tag;
 				error = webaudio_node_make(many->graph, &webaudio_kind_worklet, inputs, outputs, &setting, &node);
 				if (error == 0) {
-					node->tag = tag;
 					tag++;
 					if ((random_next(&many->seed) & 1U) != 0)
 						webaudio_worklet_start(node);
@@ -1657,6 +1695,7 @@ check_threads(
 	setting.outputs = 1;
 	setting.params = two_params;
 	setting.param_count = 2;
+	setting.tag = 0;
 	error = webaudio_node_make(many.graph, &webaudio_kind_worklet, 1, 1, &setting, &node);
 	check(error == 0, "rows 13, 14: a worklet for the thread check");
 	webaudio_worklet_start(node);
@@ -1665,6 +1704,8 @@ check_threads(
 	error = wb_thread_start("mutate", 512U * 1024U, many_mutate, &many, &thread);
 	check(error == 0, "rows 13, 14: the changing thread starts");
 	for (quantum = 0; quantum < QUANTA; quantum++) {
+		/* A report for no node reads every node's number while the other thread makes them. */
+		webaudio_worklet_made(many.graph, MANY_TAGS);
 		render(many.graph, out);
 		if ((quantum % 7U) == 0)
 			pause_us(20);
@@ -1862,4 +1903,135 @@ check_param_during(
 	webaudio_node_release(worklet);
 	webaudio_node_release(source);
 	webaudio_graph_destroy(graph);
+}
+
+/* Makes a started worklet node of a halving gain that goes on only while fed, in a cycle with a delay of 375 frames. */
+static struct webaudio_node *
+cycle_new(
+	struct webaudio_graph *graph,
+	struct webaudio_node **delay)
+{
+	static const double longest = 0.01;
+	struct webaudio_node *worklet;
+	int error;
+
+	worklet = worklet_new(graph, 1, 1, NULL, NULL, 0, 1);
+	webaudio_worklet_start(worklet);
+	error = webaudio_node_make(graph, &webaudio_kind_delay, 0, 0, &longest, delay);
+	if (error != 0) {
+		printf("FAIL delay %d\n", error);
+		exit(1);
+	}
+	(void)webaudio_param_write(webaudio_node_param(*delay, 0), 0.0078125f);
+	join(worklet, *delay);
+	join(*delay, worklet);
+	return worklet;
+}
+
+/* A cycle through a delay ends once nothing is left in it, and not while something is. */
+static void
+check_cycle(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_buffer *buffer;
+	struct webaudio_node *impulse;
+	struct webaudio_node *worklet;
+	struct webaudio_node *delay;
+	float out[2][WEBAUDIO_QUANTUM];
+	float expected;
+	float next;
+	uint32_t quantum;
+	uint32_t frame;
+	uint32_t position;
+	uint32_t echo;
+	int exact;
+	int calls;
+	int error;
+	int held;
+
+	/* A silent cycle let go of is run no more and goes. */
+	forget();
+	graph = graph_new(1);
+	worklet = cycle_new(graph, &delay);
+	gain_of[1] = 0.5f;
+	for (quantum = 0; quantum < 3U; quantum++)
+		render(graph, out);
+	result_of[1] = 0;
+	webaudio_node_release(worklet);
+	webaudio_node_release(delay);
+	seen[1].calls = 0;
+	for (quantum = 0; quantum < 100U; quantum++)
+		render(graph, out);
+	check(seen[1].calls <= 2 && !webaudio_graph_active(graph) && webaudio_graph_count(graph) == 1U, "row 10: a silent cycle through a delay ends and goes");
+	webaudio_graph_destroy(graph);
+
+	/*
+	 * An impulse comes back every 375 frames at half the height: held, the
+	 * cycle gives it down to the smallest the delay keeps; let go of, as
+	 * long as it can be heard, and then it goes.
+	 */
+	for (held = 0; held < 2; held++) {
+		forget();
+		graph = graph_new(1);
+		worklet = cycle_new(graph, &delay);
+		gain_of[1] = 0.5f;
+		result_of[1] = 0;
+		into_destination(graph, worklet);
+		error = webaudio_buffer_create(RATE, 1, 1, &buffer);
+		if (error != 0) {
+			printf("FAIL buffer %d\n", error);
+			exit(1);
+		}
+		buffer->samples[0][0] = 1.0f;
+		impulse = node_new(graph, &webaudio_kind_buffer_source);
+		webaudio_source_set_buffer(impulse, buffer);
+		webaudio_buffer_release(buffer);
+		join(impulse, worklet);
+		(void)webaudio_source_start(impulse, 0.0);
+		webaudio_node_release(impulse);
+		if (!held) {
+			webaudio_node_release(worklet);
+			webaudio_node_release(delay);
+		}
+
+		/* The first echo, at frame 0, is half the impulse. */
+		exact = 1;
+		echo = 0;
+		next = 0.5f;
+		position = 0;
+		for (quantum = 0; quantum < 400U; quantum++) {
+			render(graph, out);
+			for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++) {
+				expected = 0.0f;
+				if (position == echo * 375U) {
+					expected = next;
+					next *= 0.5f;
+					echo++;
+				}
+				position++;
+
+				/* Held, echoes down to 2^-91 are checked; let go of, those down to 2^-24. */
+				if (held && echo <= 91U && out[0][frame] != expected)
+					exact = 0;
+				if (!held && echo <= 24U && out[0][frame] != expected)
+					exact = 0;
+			}
+		}
+		if (held)
+			check(exact, "row 10: a held cycle gives every echo, down to the smallest");
+		else
+			check(exact, "row 10: a cycle let go of gives every echo while it can be heard");
+		calls = seen[1].calls;
+		for (quantum = 0; quantum < 40U; quantum++)
+			render(graph, out);
+		check(seen[1].calls == calls && all_are(out[0], 0.0f) && !webaudio_graph_active(graph), "row 10: and once nothing is left the node is run no more");
+		if (held) {
+			webaudio_node_release(worklet);
+			webaudio_node_release(delay);
+		}
+		render(graph, out);
+		render(graph, out);
+		webaudio_graph_destroy(graph);
+	}
 }

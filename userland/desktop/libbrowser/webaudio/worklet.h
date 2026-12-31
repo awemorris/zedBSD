@@ -33,6 +33,7 @@ struct webaudio_worklet_setting {
 	uint32_t outputs;			/* how many counts there are */
 	const struct webaudio_param_info *params;
 	uint32_t param_count;
+	uint32_t tag;				/* the node's number, by which its runner and webaudio_worklet_made name it */
 };
 
 /* One input or output of a call: channels arrays of WEBAUDIO_QUANTUM samples, one after another. */
