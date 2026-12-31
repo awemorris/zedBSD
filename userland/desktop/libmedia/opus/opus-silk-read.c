@@ -87,7 +87,7 @@ static void opus_silk_split(struct media_opus_range *coder, unsigned pulses, uns
 /*
  * Puts a channel's history at its start, as after a reset of the decoder.
  *
- * Procedure referenced: RFC 6716 sections 4.2.7.4 and 4.2.7.6.1
+ * Procedure referenced: RFC 6716 section 4.2.7.4 and Appendix A
  */
 void
 media_opus_silk_history_reset(
@@ -417,7 +417,7 @@ opus_silk_gain_read(
 {
 	int index;
 	int delta;
-	int floor;
+	int least;
 	unsigned high;
 	unsigned low;
 	unsigned subframe;
@@ -434,9 +434,9 @@ opus_silk_gain_read(
 			/* A change from the last one, a large one counting twice. */
 			delta = (int)media_opus_range_symbol(coder, media_opus_silk_gain_delta, 8);
 			index = history->gain + delta - 4;
-			floor = 2 * delta - 16;
-			if (floor > index)
-				index = floor;
+			least = 2 * delta - 16;
+			if (least > index)
+				index = least;
 			if (index < 0)
 				index = 0;
 			if (index > 63)
