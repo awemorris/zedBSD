@@ -1044,6 +1044,7 @@ webgl_object_make(
 		webgl->extensions[at] = VM_VALUE_UNDEFINED;
 	webgl->loss_task = VM_VALUE_UNDEFINED;
 	webgl->lost_operation = 0;
+	webgl->generation = 0U;
 	carrier = vm_object_of(object);
 	carrier->kind = VM_KIND_PLATFORM;
 #if VM_HEAP_NEW
@@ -1319,7 +1320,8 @@ webgl_record_restore(
 	wb_buffer_clear(&record->said);
 	webgl_context_report(context, webgl_report_call, record);
 
-	/* Every extension but WEBGL_lose_context is asked for anew. */
+	/* Every extension but WEBGL_lose_context is asked for anew, and the objects of before stop working. */
+	webgl->generation++;
 	for (at = 0U; at < WEBGL_EXTENSIONS; at++) {
 		if (at == WEBGL_EXT_LOSE)
 			continue;

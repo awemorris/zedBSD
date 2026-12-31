@@ -37,6 +37,7 @@ webgl_extension_offered(
 	case WEBGL_EXT_INDEX_UINT:
 	case WEBGL_EXT_DERIVATIVES:
 		return 1;
+	case WEBGL_EXT_INSTANCED:
 	case WEBGL_EXT_MINMAX:
 		return context->three;
 	default:
@@ -60,6 +61,9 @@ webgl_extension_enable(
 	case WEBGL_EXT_INDEX_UINT:
 		context->element_index_uint = 1;
 		break;
+	case WEBGL_EXT_INSTANCED:
+		context->instanced_arrays = 1;
+		break;
 	case WEBGL_EXT_DERIVATIVES:
 		context->shader_extensions |= GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD;
 		break;
@@ -69,6 +73,19 @@ webgl_extension_enable(
 	default:
 		break;
 	}
+}
+
+/*
+ * Refuses a call of an extension's object that a restore left behind: the
+ * context made anew has the extension off until it is asked for again.
+ */
+void
+webgl_extension_expired(
+	struct webgl_context *context,
+	const char *function)
+{
+	/* A lost context records nothing but its loss. */
+	webgl_error(context, function, GL_INVALID_OPERATION, "the extension was lost with the context");
 }
 
 /*

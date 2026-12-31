@@ -59,6 +59,7 @@ struct bind_webgl_extension {
 #endif
 	struct bind_webgl *webgl;	/* the context's body, traced */
 	size_t index;			/* which extension of webgl_extensions */
+	uint32_t generation;		/* the context's generation the object was given in */
 };
 
 #if VM_HEAP_NEW
@@ -75,7 +76,12 @@ static int webgl_extension_same(const struct wb_buffer *text, const char *name);
 static int webgl_extension_lose_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_restore_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_call(struct vm_realm *realm, vm_value this_value, size_t index, size_t method, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_draw_arrays(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_draw_elements(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_divisor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_lose_run(struct webgl_call *call, vm_value *result);
+static int webgl_instanced_run(struct webgl_call *call, vm_value *result);
+static int webgl_expired_run(struct webgl_call *call, vm_value *result);
 static int webgl_restore_run(struct webgl_call *call, vm_value *result);
 
 #if VM_HEAP_NEW
@@ -99,6 +105,21 @@ static const struct webgl_extension_method webgl_lose_context_methods[] = {
 	{ NULL, { NULL, NULL, 0, 0, NULL } }
 };
 
+/* What a method of ANGLE_instanced_arrays does (struct webgl_method's operation). */
+enum webgl_instanced_operation {
+	WEBGL_INSTANCED_ARRAYS,
+	WEBGL_INSTANCED_ELEMENTS,
+	WEBGL_INSTANCED_DIVISOR
+};
+
+/* ANGLE_instanced_arrays' methods. */
+static const struct webgl_extension_method webgl_instanced_methods[] = {
+	{ webgl_extension_draw_arrays, { "drawArraysInstancedANGLE", "eiii", WEBGL_DRAWS, WEBGL_INSTANCED_ARRAYS, webgl_instanced_run } },
+	{ webgl_extension_draw_elements, { "drawElementsInstancedANGLE", "eieli", WEBGL_DRAWS, WEBGL_INSTANCED_ELEMENTS, webgl_instanced_run } },
+	{ webgl_extension_divisor, { "vertexAttribDivisorANGLE", "ee", 0, WEBGL_INSTANCED_DIVISOR, webgl_instanced_run } },
+	{ NULL, { NULL, NULL, 0, 0, NULL } }
+};
+
 /* The methods of an extension that has none. */
 static const struct webgl_extension_method webgl_no_methods[] = {
 	{ NULL, { NULL, NULL, 0, 0, NULL } }
@@ -106,6 +127,10 @@ static const struct webgl_extension_method webgl_no_methods[] = {
 
 /* The constants of the extensions. */
 static const struct webgl_extension_constant webgl_no_constants[] = {
+	{ NULL, 0U }
+};
+static const struct webgl_extension_constant webgl_instanced_constants[] = {
+	{ "VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE", 0x88feU },
 	{ NULL, 0U }
 };
 static const struct webgl_extension_constant webgl_derivatives_constants[] = {
@@ -125,6 +150,7 @@ static const struct webgl_extension_constant webgl_minmax_constants[] = {
 static const struct webgl_extension_entry webgl_extensions[WEBGL_EXTENSIONS] = {
 	[WEBGL_EXT_LOSE] = { "WEBGL_lose_context", "WebGLLoseContext", webgl_no_constants, webgl_lose_context_methods },
 	[WEBGL_EXT_INDEX_UINT] = { "OES_element_index_uint", "OESElementIndexUint", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_INSTANCED] = { "ANGLE_instanced_arrays", "ANGLEInstancedArrays", webgl_instanced_constants, webgl_instanced_methods },
 	[WEBGL_EXT_DERIVATIVES] = { "OES_standard_derivatives", "OESStandardDerivatives", webgl_derivatives_constants, webgl_no_methods },
 	[WEBGL_EXT_MINMAX] = { "EXT_blend_minmax", "EXTBlendMinMax", webgl_minmax_constants, webgl_no_methods }
 };
@@ -292,6 +318,7 @@ webgl_extension_make(
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	body->webgl = webgl;
 	body->index = index;
+	body->generation = webgl->generation;
 	carrier = vm_object_of(object);
 	carrier->kind = VM_KIND_PLATFORM;
 #if VM_HEAP_NEW
@@ -430,6 +457,63 @@ webgl_extension_restore_context(
 	return 0;
 }
 
+/* drawArraysInstancedANGLE(): the function of ANGLE_instanced_arrays' first method. */
+static int
+webgl_extension_draw_arrays(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_INSTANCED, 0U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* drawElementsInstancedANGLE(): the function of ANGLE_instanced_arrays' second method. */
+static int
+webgl_extension_draw_elements(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_INSTANCED, 1U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* vertexAttribDivisorANGLE(): the function of ANGLE_instanced_arrays' third method. */
+static int
+webgl_extension_divisor(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_INSTANCED, 2U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
 /* Runs a method of an extension on its context; a receiver that is not the extension's object is illegal. */
 static int
 webgl_extension_call(
@@ -442,6 +526,7 @@ webgl_extension_call(
 	vm_value *result)
 {
 	const struct bind_webgl_extension *body;
+	struct webgl_method run;
 	struct vm_object *object;
 	struct vm_cell *cell;
 	int is_object;
@@ -472,8 +557,16 @@ webgl_extension_call(
 		return status;
 	}
 
-	/* The method on the context. */
-	status = bind_webgl_method_run(realm, body->webgl, &webgl_extensions[index].methods[method].method, args, count, result);
+	/*
+	 * The method on the context; an object of before a restore only refuses,
+	 * but WEBGL_lose_context's works on whichever context there is.
+	 */
+	run = webgl_extensions[index].methods[method].method;
+	if (index != WEBGL_EXT_LOSE && body->generation != body->webgl->generation) {
+		run.run = webgl_expired_run;
+		run.draws = 0;
+	}
+	status = bind_webgl_method_run(realm, body->webgl, &run, args, count, result);
 	if (status != 0)
 		return status;
 
@@ -530,5 +623,53 @@ webgl_restore_run(
 		call->webgl->lost_operation = 1;
 
 	/* Succeeded: asked, or refused. */
+	return 0;
+}
+
+/* The methods of ANGLE_instanced_arrays. */
+static int
+webgl_instanced_run(
+	struct webgl_call *call,
+	vm_value *result)
+{
+	/* A context the page left does nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	if (call->context == NULL)
+		return 0;
+
+	/* The layer's call of the method; a lost context does nothing there. */
+	switch (call->operation) {
+	case WEBGL_INSTANCED_ARRAYS:
+		webgl_draw_arrays_instanced(call->context, call->arguments[0].number, call->arguments[1].integer,
+		    call->arguments[2].integer, call->arguments[3].integer);
+		break;
+	case WEBGL_INSTANCED_ELEMENTS:
+		webgl_draw_elements_instanced(call->context, call->arguments[0].number, call->arguments[1].integer,
+		    call->arguments[2].number, call->arguments[3].offset, call->arguments[4].integer);
+		break;
+	case WEBGL_INSTANCED_DIVISOR:
+		webgl_vertex_attrib_divisor(call->context, call->arguments[0].number, call->arguments[1].number);
+		break;
+	default:
+		break;
+	}
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* A method of an extension's object that a restore left behind: nothing but its error. */
+static int
+webgl_expired_run(
+	struct webgl_call *call,
+	vm_value *result)
+{
+	/* A context the page left records nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	if (call->context == NULL)
+		return 0;
+
+	/* Succeeded: refused. */
+	webgl_extension_expired(call->context, call->name);
 	return 0;
 }

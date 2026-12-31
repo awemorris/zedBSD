@@ -96,6 +96,7 @@ struct bind_webgl {
 	vm_value extensions[WEBGL_EXTENSIONS];	/* each extension's object, undefined until the page asks for it */
 	vm_value loss_task;		/* the function of the task that restores and tells of losses, made with the context */
 	int lost_operation;		/* a loseContext or restoreContext refused: the next getError tells it */
+	uint32_t generation;		/* one more at each restore: an extension's object of before it does nothing */
 };
 
 /*

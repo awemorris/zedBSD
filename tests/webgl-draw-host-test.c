@@ -1294,7 +1294,8 @@ test_divisors(
 	error = page_open(share, 1U, 0, &page);
 	if (error != 0)
 		return;
-	page.context->instanced_arrays = 1;
+	check(webgl_extension_offered(page.context, WEBGL_EXT_INSTANCED), "instanced arrays are offered");
+	webgl_extension_enable(page.context, WEBGL_EXT_INSTANCED);
 	(void)program_tint(page.context);
 	(void)triangle_make(page.context);
 	for (index = 0U; index < 5U; index++)

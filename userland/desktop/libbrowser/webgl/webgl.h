@@ -131,6 +131,7 @@ void webgl_context_lose(struct webgl_context *context);
 /* Whether a context has an extension, and the page's turning it on (getExtension). */
 int webgl_extension_offered(const struct webgl_context *context, enum webgl_extension extension);
 void webgl_extension_enable(struct webgl_context *context, enum webgl_extension extension);
+void webgl_extension_expired(struct webgl_context *context, const char *function);
 
 /* The errors WebGL has and OpenGL ES has not. */
 #define WEBGL_CONTEXT_LOST_WEBGL	0x9242U
