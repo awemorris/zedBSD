@@ -34,6 +34,14 @@
 #include <string.h>
 
 /*
+ * How many subgrids orthogonal to their parents may be nested.  A parent lays
+ * such a subgrid out several times over to size its tracks, and each of those
+ * does the same to the ones inside, so the time multiplies with every level:
+ * one deeper than this has tracks of its own.
+ */
+#define GRID_ORTHOGONAL_SUBGRIDS 4
+
+/*
  * One item on its way through the algorithm: its box, and its area's
  * first column and row and how many of each it spans.
  */
@@ -126,6 +134,7 @@ static int grid_stretch_asked(const struct layout_box *item);
 static int grid_size_rows(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit *gap_io);
 static const struct css_style *grid_inner_style(const struct layout_box *box);
 static int grid_subgrid_orthogonal(const struct layout_box *sub);
+static int grid_subgrid_turns(const struct layout_box *sub);
 static int grid_subgrid_own_axis(const struct layout_box *sub, int columns);
 static int grid_subgrid_span(const struct layout_box *sub, int columns);
 static void grid_subgrid_spans(struct layout_box *child, const struct grid_item *item);
@@ -3450,6 +3459,53 @@ grid_subgrid_orthogonal(
 	return 0;
 }
 
+/*
+ * Counts the orthogonal subgrids a box is nested in, itself among them.  Only
+ * what the tree and its styles declare is read, so the answer is the same all
+ * through a layout.
+ */
+static int
+grid_subgrid_turns(
+	const struct layout_box *sub)
+{
+	const struct layout_box *box;
+	int display;
+	int outer_display;
+	int mode;
+	int outer_mode;
+	int horizontal;
+	int outer_horizontal;
+	int turns;
+
+	/* Each box from here up that is a grid in a grid and declares a subgrid. */
+	turns = 0;
+	for (box = sub; box->parent != NULL; box = box->parent) {
+		if (box->style->column_subgrid == NULL && box->style->row_subgrid == NULL)
+			continue;
+		display = box->style->display;
+		if (display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
+			continue;
+		outer_display = box->parent->style->display;
+		if (outer_display != CSS_DISPLAY_GRID && outer_display != CSS_DISPLAY_INLINE_GRID)
+			continue;
+
+		/* The writing modes the two were given, whichever coordinates they are laid out in now. */
+		mode = layout_physical_mode(box);
+		outer_mode = layout_physical_mode(box->parent);
+		horizontal = 0;
+		if (mode == CSS_WRITING_HORIZONTAL_TB)
+			horizontal = 1;
+		outer_horizontal = 0;
+		if (outer_mode == CSS_WRITING_HORIZONTAL_TB)
+			outer_horizontal = 1;
+		if (horizontal != outer_horizontal)
+			turns++;
+	}
+
+	/* Succeeded: the count. */
+	return turns;
+}
+
 /* Returns the subgrid's own axis that lies along an axis of its parent. */
 static int
 grid_subgrid_own_axis(
@@ -3574,6 +3630,7 @@ grid_subgrid_axis(
 	int columns)
 {
 	int orthogonal;
+	int turns;
 	int own;
 
 	/* Only an in-flow grid container. */
@@ -3586,10 +3643,15 @@ grid_subgrid_axis(
 	if ((layout_containment(box) & 6U) != 0)
 		return 0;
 
-	/* An orthogonal box that is laid out as one piece keeps tracks of its own. */
+	/* An orthogonal box that is laid out as one piece, or is nested too deep among such subgrids, keeps tracks of its own. */
 	orthogonal = grid_subgrid_orthogonal(box);
-	if (orthogonal && box->atomic)
-		return 0;
+	if (orthogonal) {
+		if (box->atomic)
+			return 0;
+		turns = grid_subgrid_turns(box);
+		if (turns > GRID_ORTHOGONAL_SUBGRIDS)
+			return 0;
+	}
 
 	/* The subgrid's axis along the grid's one, as declared. */
 	own = grid_subgrid_own_axis(box, columns);
