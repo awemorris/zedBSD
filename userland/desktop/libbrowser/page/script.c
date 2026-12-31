@@ -2259,6 +2259,7 @@ page_start_scripts(
 	host.script_animation_time = page_script_animation_time;
 	host.transition_change = page_transition_change;
 	host.import_module = page_import_module;
+	host.import_worklet = page_import_worklet;
 	host.textarea_wrapped_value = page_textarea_wrapped_value;
 	host.view_transition_pseudo_name = page_view_transition_pseudo_name;
 	host.view_transition_keyframes = page_view_transition_keyframes;

@@ -12,8 +12,9 @@
   // The URL class and its getters as they are before the page's scripts run.
   var WORKER_URL = g.URL, WORKER_URL_HREF = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(WORKER_URL.prototype, 'href').get),
       WORKER_URL_PROTOCOL = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(WORKER_URL.prototype, 'protocol').get);
-  // A worker's own global, when this window is one: its end of the pair, and that end's number.
-  var workerScopePort = null, workerScopeId = 0;
+  // A worker's own global, when this window is one: its end of the pair, that end's number, and the tag of the message
+  // that tells its owner of an uncaught error (an audio worklet's, audio-worklet.js, is another).
+  var workerScopePort = null, workerScopeId = 0, workerErrorTag = 1;
   var WORKER_PREVENTED = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SAFE_EVENT.prototype, 'defaultPrevented').get);
   function workerErrorEvent() { return new SAFE_EVENT('error', { __proto__: null, cancelable: true }); }
   // Lets go of a worker of this window: its end of the pair, and, when it may still run, the worker itself.
@@ -31,7 +32,7 @@
   }
   // Sends a worker's error to its owner (nothing when it cannot go).
   function workerTellOwner(message, filename, lineno, colno) {
-    try { native.portPost(workerScopeId, [1, message, filename, lineno, colno], undefined, null, 'DedicatedWorkerGlobalScope'); } catch (e) { /* the pair is gone */ }
+    try { native.portPost(workerScopeId, [workerErrorTag, message, filename, lineno, colno], undefined, null, 'DedicatedWorkerGlobalScope'); } catch (e) { /* the pair is gone */ }
   }
   // Fires an ErrorEvent of a worker's error at target: true when a listener canceled it.
   function workerErrorAt(target, data) {
@@ -179,8 +180,9 @@
   tag(Worker, 'Worker');
   if (native.workerShown()) def(g, 'Worker', Worker);
   // When the embedder makes this window a worker's global, scope(end, name, module) takes its end of the pair, gives the global its
-  // postMessage and close and makes it a worker's (worker-scope.js); open() lets the messages be delivered, after the worker's script; error() sends the owner an
-  // exception the global did not cancel.
+  // postMessage and close and makes it a worker's (worker-scope.js); worklet(end) makes it an audio worklet's (audio-worklet.js);
+  // open() lets the messages be delivered, after the worker's script; error() sends the owner an exception the global did not
+  // cancel.
   native.workerHooks({
     scope: function (id, name, module) {
       // The worker's owner and the owner's workers may name the object URLs made here.
@@ -203,6 +205,7 @@
       def(g, 'close', function close() { halted = true; native.workerClosing(); });
       makeWorkerScope(name, module);
     },
+    worklet: function (id) { makeWorkletScope(id); },
     open: function () { if (workerScopePort !== null) portStart(workerScopePort); },
     error: workerTellOwner
   });

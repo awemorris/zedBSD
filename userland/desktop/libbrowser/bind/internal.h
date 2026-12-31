@@ -1128,8 +1128,9 @@ struct bind_window {
 	 */
 	struct vm_cell *worker_hooks;
 	int worker;
-	/* Whether the worker is an audio worklet's scope (worker is 1 too). */
+	/* Whether the worker is an audio worklet's scope (worker is 1 too), and then the seat of its context (NULL otherwise). */
 	int worklet;
+	struct webaudio_seat *seat;
 	int scope_closed;
 	/* A worker's script's URL (NULL until the window is made a worker's global), freed with the window. */
 	char *worker_url;
@@ -1834,6 +1835,12 @@ int bind_remote_tape_take(struct vm_realm *realm, struct bind_tape *tape, vm_val
 int bind_remote_read(struct bind_window *window, struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Calls a hook the worker's prelude gave, reporting its exception (nothing when the window has none) (worker.c). */
+int bind_worker_hook(struct bind_window *window, const char *name, const vm_value *args, unsigned count);
+/* Gives a worker of the window the audio worklet of a seat, under the window's policies and origin; *started says whether it was taken (worker.c). */
+int bind_worker_start_worklet(struct bind_window *window, uint64_t number, struct webaudio_seat *seat, const char *url, int *started);
+/* The natives of an audio worklet's global (audio-worklet.c). */
+int bind_audio_worklet_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds scopeBase, a worker's script's URL, to the object the network prelude is given (worker.c). */
 int bind_worker_base_natives(struct vm_realm *realm, struct vm_object *natives);
 /*

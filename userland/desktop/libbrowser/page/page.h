@@ -46,6 +46,8 @@ struct page_paint_moved {
 
 /* The most bytes of live cells the heap of a worker may hold. */
 #define PAGE_WORKER_HEAP_LIMIT	((size_t)512U * 1024U * 1024U)
+/* The limit of an audio worklet's heap. */
+#define PAGE_WORKLET_HEAP_LIMIT	((size_t)128U * 1024U * 1024U)
 
 /*
  * Where a page's console lines go: a function of the embedder's with its

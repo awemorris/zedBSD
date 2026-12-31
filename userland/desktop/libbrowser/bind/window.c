@@ -26,6 +26,7 @@
 #include "base/os-time.h"
 #include "base/os-file.h"
 #include "userland/desktop/portable.h"
+#include "webaudio/seat.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -5827,6 +5828,7 @@ window_release(
 	free(window->declared_policy);
 	bind_window_release_text_target(window);
 	free(window->worker_url);
+	webaudio_seat_release(window->seat);
 	free(window->top_navigation);
 	free(window->top_navigation_post);
 	free(window->top_navigation_referrer);
