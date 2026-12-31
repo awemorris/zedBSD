@@ -420,6 +420,7 @@ page_vt_pseudo_style(
 	int siblings;
 	int count;
 	int changed;
+	int theirs;
 	int error;
 
 	page = page_of_document(context, element->node.document);
@@ -520,8 +521,16 @@ page_vt_pseudo_style(
 			style->mix_blend_mode = 1;
 	}
 
-	/* The UA's animations by the snapshots a name has: the group moves only between two, an image fades by its state, and a group's mix-blend-mode needs both. */
-	if (error == 0 && page->transition_on && style->animation_name != NULL && pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW) {
+	/*
+	 * The UA's animations by the snapshots a name has: the group moves only between two, an image fades by its state, and a
+	 * group's mix-blend-mode needs both.  An author's animation-name stands as it is.
+	 */
+	theirs = 0;
+	if (error == 0 && style->animation_name != NULL)
+		theirs = vm_string_equal_ascii(style->animation_name, "-ua-view-transition-group") ||
+		    vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-out") ||
+		    vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-in");
+	if (theirs && page->transition_on && pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW) {
 		entry = layout_transition_find(&page->transition, name);
 		if (entry != NULL) {
 			given = NULL;

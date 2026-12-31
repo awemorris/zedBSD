@@ -678,6 +678,10 @@ struct bind_window {
 	int unloading;
 	/* Set when a frame's window goes with its element or the page around it, not for another document: its history hands nothing over. */
 	int going;
+	/* Set when a frame's element left its document (not the page around it): its navigations under way are aborted. */
+	int removed;
+	/* Set when a frame's documents heard beforeunload for the navigation its script is about to make (bind_frame_navigate takes it). */
+	int unload_asked;
 	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */
 	int hidden;
 	/* Set from the page's pagehide until it is shown again (the document is left or kept for the history). */
@@ -762,6 +766,8 @@ struct bind_window {
 	 */
 	int custom_forms;
 	int custom_form_ids;
+	/* Whether a script's reset() resets a form now: its custom elements hear of it before that call returns. */
+	int reset_called;
 	/*
 	 * The prelude's function the page's parser calls to build a custom element (traced, NULL until the prelude sets it), and
 	 * how many of its constructors and first attribute callbacks run now: they may not write into the parser.
@@ -898,6 +904,8 @@ struct bind_window {
 	int top_navigation_foreign;
 	/* Whether a script asked for it without a user's activation (the request then carries no Sec-Fetch-User). */
 	int top_navigation_scripted;
+	/* Whether window.stop() was called and the program has not given up the load it may have started (bind_take_stop). */
+	int top_stop;
 	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
 	char *top_navigation_referrer;
 	/* The rules that go with the navigation, which its redirects are asked of (NULL: none). */

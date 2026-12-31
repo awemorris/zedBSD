@@ -351,6 +351,9 @@ static void expect_value(const char *name, const char *condition, const char *me
 static void test_constants(void);
 static void test_initializers(void);
 static void expect_active(const char *name, const struct glsl_program *program, const char *uniform, int active);
+static void test_invariance(void);
+static void test_member_precision(void);
+static void test_packing(void);
 
 int
 main(
@@ -410,6 +413,9 @@ main(
 	test_rules_qualifiers();
 	test_constants();
 	test_initializers();
+	test_invariance();
+	test_member_precision();
+	test_packing();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -4030,7 +4036,7 @@ test_struct_samplers(
 	};
 	static const struct struct_case others[] = {
 		{ "both stages", 1U,
-		  "struct Material { sampler2D map; vec3 color; };\nuniform Material m;\nattribute vec4 p;\nvarying vec4 v;\n"
+		  "struct Material { sampler2D map; mediump vec3 color; };\nuniform Material m;\nattribute vec4 p;\nvarying vec4 v;\n"
 		  "void main() { v = texture2DLod(m.map, p.xy, 0.0) * vec4(m.color, 1.0); gl_Position = p; }\n",
 		  "precision mediump float;\nstruct Material { sampler2D map; vec3 color; };\nuniform Material m;\nvarying vec4 v;\n"
 		  "void main() { gl_FragColor = texture2D(m.map, vec2(0.5)) * vec4(m.color, 1.0) + v; }\n",
@@ -5181,4 +5187,229 @@ test_initializers(
 	glsl_program_free(&program);
 }
 
+
+/*
+ * GLSL ES 1.00's invariance between the two stages of a web page's program:
+ * a varying both declare is invariant in both or in neither, the built-ins a
+ * fragment shader reads follow gl_Position and gl_PointSize, and "#pragma
+ * STDGL invariant(all)" makes every output of the vertex shader invariant.
+ */
+static void
+test_invariance(
+	void)
+{
+	static const char *vertex = "varying vec4 v;\nvoid main() { gl_PointSize = 1.0; gl_Position = v; }\n";
+	static const char *declared = "invariant varying vec4 v;\nvoid main() { gl_Position = v; }\n";
+	static const char *separate = "varying vec4 v;\ninvariant v;\nvoid main() { gl_Position = v; }\n";
+	static const char *everything = "#pragma STDGL invariant(all)\nvarying vec4 v;\nvoid main() { gl_Position = v; }\n";
+	static const char *after = "varying vec4 v;\nvoid main() { gl_Position = v; }\n#pragma STDGL invariant ( all )\n";
+	static const char *skipped = "#if 0\n#pragma STDGL invariant(all)\n#endif\nvarying vec4 v;\nvoid main() { gl_Position = v; }\n";
+	static const char *position = "invariant gl_Position;\nvoid main() { gl_Position = vec4(0.0); }\n";
+	static const char *point = "invariant gl_PointSize;\nvoid main() { gl_PointSize = 1.0; gl_Position = vec4(0.0); }\n";
+	static const char *read = FRAGMENT_HEADER "varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *read_invariant = FRAGMENT_HEADER "invariant varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *read_separate = FRAGMENT_HEADER "varying vec4 v;\ninvariant v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *read_global = "#pragma STDGL invariant(all)\n" FRAGMENT_HEADER
+		"varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *unused = FRAGMENT_HEADER "invariant varying vec4 v;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *coord = "invariant gl_FragCoord;\nvoid main() { gl_FragColor = gl_FragCoord; }\n";
+	static const char *coord_plain = "void main() { gl_FragColor = gl_FragCoord; }\n";
+	static const char *point_coord = "precision mediump float;\ninvariant gl_PointCoord;\n"
+		"void main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 0.0); }\n";
+	static const char *point_coord_plain = "precision mediump float;\nvoid main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 0.0); }\n";
+	static const char *only = "invariant gl_FrontFacing;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *attribute = "attribute vec4 a;\ninvariant a;\nvoid main() { gl_Position = a; }\n";
+	static const char *varying = "is invariant in one shader only";
+	static const char *needs = "is not invariant";
+	static const char *refused = "is not an output and cannot be invariant";
+
+	/* The fragment shader may call what it reads invariant; gl_FrontFacing and an attribute may not be. */
+	expect_rule("invariance: a fragment varying", 1U, GLSL_STAGE_FRAGMENT, read_separate, NULL);
+	expect_rule("invariance: gl_FragCoord", 1U, GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "invariant gl_FragCoord;\nvoid main() {}\n", NULL);
+	expect_rule("invariance: gl_FrontFacing", 1U, GLSL_STAGE_FRAGMENT, only, refused);
+	expect_rule("invariance: an attribute", 1U, GLSL_STAGE_VERTEX, attribute, refused);
+	expect_rule("invariance: desktop keeps the old rule", 0U, GLSL_STAGE_FRAGMENT,
+		    "#version 120\nvarying vec4 v;\ninvariant v;\nvoid main() { gl_FragColor = v; }\n", refused);
+	expect_rule("invariance: an undeclared name", 1U, GLSL_STAGE_VERTEX,
+		    "invariant v;\nvarying vec4 v;\nvoid main() { gl_Position = v; }\n", "'v' is not declared");
+
+	/* A varying of both is invariant in both or in neither. */
+	expect_program("invariance: both, declared", 1U, declared, 1U, read_invariant, NULL, 0U, NULL);
+	expect_program("invariance: both, separate", 1U, separate, 1U, read_separate, NULL, 0U, NULL);
+	expect_program("invariance: neither", 1U, vertex, 1U, read, NULL, 0U, NULL);
+	expect_program("invariance: fragment only", 1U, vertex, 1U, read_invariant, NULL, 0U, varying);
+	expect_program("invariance: vertex only", 1U, declared, 1U, read, NULL, 0U, varying);
+	expect_program("invariance: an unused fragment varying", 1U, vertex, 1U, unused, NULL, 0U, varying);
+
+	/* The pragma counts in a vertex shader, wherever it is, and not in a fragment shader or a skipped group. */
+	expect_program("invariance: the pragma and a plain fragment shader", 1U, everything, 1U, read, NULL, 0U, varying);
+	expect_program("invariance: the pragma and an invariant fragment shader", 1U, everything, 1U, read_invariant, NULL, 0U, NULL);
+	expect_program("invariance: the pragma after the declarations", 1U, after, 1U, read_invariant, NULL, 0U, NULL);
+	expect_program("invariance: the pragma in a skipped group", 1U, skipped, 1U, read_invariant, NULL, 0U, varying);
+	expect_program("invariance: the fragment shader's pragma does nothing", 1U, vertex, 1U, read_global, NULL, 0U, NULL);
+	expect_program("invariance: the pragma and the fragment shader's", 1U, declared, 1U, read_global, NULL, 0U, varying);
+	expect_program("invariance: the pragma makes gl_Position invariant", 1U, everything, 1U, coord, NULL, 0U, NULL);
+
+	/* The built-ins a fragment shader reads. */
+	expect_program("invariance: gl_FragCoord of an invariant gl_Position", 1U, position, 1U, coord, NULL, 0U, NULL);
+	expect_program("invariance: gl_FragCoord of a plain gl_Position", 1U, vertex, 1U, coord, NULL, 0U, needs);
+	expect_program("invariance: a plain gl_FragCoord", 1U, position, 1U, coord_plain, NULL, 0U, NULL);
+	expect_program("invariance: gl_PointCoord of an invariant gl_PointSize", 1U, point, 1U, point_coord, NULL, 0U, NULL);
+	expect_program("invariance: gl_PointCoord of a plain gl_PointSize", 1U, vertex, 1U, point_coord, NULL, 0U, needs);
+	expect_program("invariance: a plain gl_PointCoord", 1U, point, 1U, point_coord_plain, NULL, 0U, NULL);
+}
+
+/*
+ * A uniform struct of a web page's 1.00 program has members of the same
+ * precisions in both stages, nested structs and arrays too; a member
+ * without a qualifier takes the default where its struct is declared.
+ */
+static void
+test_member_precision(
+	void)
+{
+	static const char *vertex = "struct s { float a; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.a); }\n";
+	static const char *vertex_medium = "struct s { mediump float a; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.a); }\n";
+	static const char *fragment = FRAGMENT_HEADER "struct s { float a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *fragment_low = FRAGMENT_HEADER "struct s { lowp float a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *fragment_high = FRAGMENT_HEADER "struct s { highp float a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *whole = "struct s { int a; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.a); }\n";
+	static const char *whole_fragment = FRAGMENT_HEADER "struct s { int a; };\nuniform s u;\nvoid main() { gl_FragColor = vec4(u.a); }\n";
+	static const char *nested = "struct i { highp vec2 v; };\nstruct s { i inner[2]; };\nuniform s u;\n"
+		"void main() { gl_Position = vec4(u.inner[1].v, 0.0, 1.0); }\n";
+	static const char *nested_fragment = FRAGMENT_HEADER "struct i { mediump vec2 v; };\nstruct s { i inner[2]; };\nuniform s u;\n"
+		"void main() { gl_FragColor = vec4(u.inner[1].v, 0.0, 1.0); }\n";
+	static const char *boolean = "struct s { bool b; };\nuniform s u;\nvoid main() { gl_Position = vec4(u.b ? 1.0 : 0.0); }\n";
+	static const char *boolean_fragment = FRAGMENT_HEADER "struct s { bool b; };\nuniform s u;\n"
+		"void main() { gl_FragColor = vec4(u.b ? 1.0 : 0.0); }\n";
+	static const char *members = "has members of different precisions";
+
+	/* The default of each stage, or a qualifier. */
+	expect_program("member precision: highp and the fragment shader's mediump", 1U, vertex, 1U, fragment, NULL, 0U, members);
+	expect_program("member precision: both mediump", 1U, vertex_medium, 1U, fragment, NULL, 0U, NULL);
+	expect_program("member precision: mediump and lowp", 1U, vertex_medium, 1U, fragment_low, NULL, 0U, members);
+	expect_program("member precision: both highp", 1U, vertex, 1U, fragment_high, NULL, 0U, NULL);
+	expect_program("member precision: an int's default", 1U, whole, 1U, whole_fragment, NULL, 0U, members);
+	expect_program("member precision: a nested array of structs", 1U, nested, 1U, nested_fragment, NULL, 0U, members);
+	expect_program("member precision: a bool has none", 1U, boolean, 1U, boolean_fragment, NULL, 0U, NULL);
+}
+
+/*
+ * A web page's 1.00 program fits its uniforms, stage by stage, and its
+ * varyings into the vectors libGLESv2 reports, packed as GLSL ES 1.00
+ * packs them; an array counts whole however much of it is read.
+ */
+static void
+test_packing(
+	void)
+{
+	static const char *vertex_no = "the vertex shader's uniforms do not fit in 256 vectors";
+	static const char *fragment_no = "the fragment shader's uniforms do not fit in 256 vectors";
+	static const char *varyings_no = "the varyings do not fit in 15 vectors";
+	static const struct {
+		const char *name;
+		const char *vertex;
+		const char *fragment;
+		unsigned refusal;
+	} cases[] = {
+		{ "uniforms: 256 vec4s",
+		  "uniform vec4 a[256];\n" "void main() { gl_Position = a[0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: 257 vec4s",
+		  "uniform vec4 a[257];\n" "void main() { gl_Position = a[0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: 257 vec4s of a fragment shader",
+		  "void main() { gl_Position = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "uniform vec4 a[257];\n" "void main() { gl_FragColor = a[0]; }\n",
+		  2U },
+		{ "uniforms: an unused array",
+		  "uniform vec4 a[300];\n" "void main() { gl_Position = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: 64 mat4s",
+		  "uniform mat4 a[64];\n" "void main() { gl_Position = a[0][0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: 65 mat4s",
+		  "uniform mat4 a[65];\n" "void main() { gl_Position = a[0][0]; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: a float beside 256 vec3s",
+		  "uniform vec3 a[256];\nuniform float b;\n" "void main() { gl_Position = vec4(a[0], b); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: a vec2 beside 256 vec3s",
+		  "uniform vec3 a[256];\nuniform vec2 b;\n" "void main() { gl_Position = vec4(a[0], b.x); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: two vec2s share the last row",
+		  "uniform vec4 a[255];\nuniform vec2 b;\nuniform vec2 c;\n" "void main() { gl_Position = a[0] + vec4(b, c); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: a float past a full table",
+		  "uniform vec4 a[255];\nuniform vec2 b;\nuniform vec2 c;\nuniform float d;\n" "void main() { gl_Position = a[0] + vec4(b, c) * d; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: a struct array's members",
+		  "struct s { vec4 a; float b; };\nuniform s c[200];\n" "void main() { gl_Position = c[0].a * c[0].b; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  0U },
+		{ "uniforms: a struct array's members past the table",
+		  "struct s { vec4 a; float b; };\nuniform s c[210];\n" "void main() { gl_Position = c[0].a * c[0].b; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U },
+		{ "uniforms: a sampler takes a component",
+		  "void main() { gl_Position = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "uniform vec4 a[256];\nuniform sampler2D s;\n" "void main() { gl_FragColor = a[0] * texture2D(s, vec2(0.5)); }\n",
+		  2U },
+		{ "varyings: 15 vec4s",
+		  "varying vec4 v[15];\n" "void main() { gl_Position = vec4(0.0); v[0] = vec4(0.0); }\n",
+		  FRAGMENT_HEADER "varying vec4 v[15];\n" "void main() { gl_FragColor = v[0]; }\n",
+		  0U },
+		{ "varyings: a float past 15 vec4s",
+		  "varying vec4 v[15];\nvarying float w;\n" "void main() { gl_Position = vec4(0.0); v[0] = vec4(0.0); w = 0.0; }\n",
+		  FRAGMENT_HEADER "varying vec4 v[15];\nvarying float w;\n" "void main() { gl_FragColor = v[0] * w; }\n",
+		  3U },
+		{ "varyings: 7 mat2s",
+		  "varying mat2 m[7];\n" "void main() { gl_Position = vec4(0.0); m[0] = mat2(0.0); }\n",
+		  FRAGMENT_HEADER "varying mat2 m[7];\n" "void main() { gl_FragColor = vec4(m[0][0], m[0][1]); }\n",
+		  0U },
+		{ "varyings: 8 mat2s",
+		  "varying mat2 m[8];\n" "void main() { gl_Position = vec4(0.0); m[0] = mat2(0.0); }\n",
+		  FRAGMENT_HEADER "varying mat2 m[8];\n" "void main() { gl_FragColor = vec4(m[0][0], m[0][1]); }\n",
+		  3U },
+		{ "varyings: a float array beside 8 vec3s",
+		  "varying vec3 a[8];\nvarying float b[8];\n" "void main() { gl_Position = vec4(0.0); a[0] = vec3(0.0); b[0] = 0.0; }\n",
+		  FRAGMENT_HEADER "varying vec3 a[8];\nvarying float b[8];\n" "void main() { gl_FragColor = vec4(a[0], b[0]); }\n",
+		  0U },
+		{ "varyings: a vec2 array beside 8 vec3s",
+		  "varying vec3 a[8];\nvarying vec2 b[8];\n" "void main() { gl_Position = vec4(0.0); a[0] = vec3(0.0); b[0] = vec2(0.0); }\n",
+		  FRAGMENT_HEADER "varying vec3 a[8];\nvarying vec2 b[8];\n" "void main() { gl_FragColor = vec4(a[0], b[0].x); }\n",
+		  3U },
+		{ "varyings: two vec2 arrays side by side",
+		  "varying vec2 a[8];\nvarying vec2 b[8];\n" "void main() { gl_Position = vec4(0.0); a[0] = vec2(0.0); b[0] = vec2(0.0); }\n",
+		  FRAGMENT_HEADER "varying vec2 a[8];\nvarying vec2 b[8];\n" "void main() { gl_FragColor = vec4(a[0], b[0]); }\n",
+		  0U },
+	};
+	const char *messages[4];
+	unsigned index;
+
+	/* The message each refusal gives, by its number. */
+	messages[0] = NULL;
+	messages[1] = vertex_no;
+	messages[2] = fragment_no;
+	messages[3] = varyings_no;
+
+	/* Each program in a web page's 1.00 link. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		expect_program(cases[index].name, 1U, cases[index].vertex, 1U, cases[index].fragment, NULL, 0U,
+			       messages[cases[index].refusal]);
+	}
+
+	/* A desktop link keeps to its locations only. */
+	expect_program("packing: a desktop program", 0U, "uniform vec4 a[300];\nvoid main() { gl_Position = a[0]; }\n",
+		       0U, "void main() { gl_FragColor = vec4(0.0); }\n", NULL, 0U, NULL);
+}
 #endif

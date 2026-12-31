@@ -758,6 +758,8 @@ struct cascade_work {
 	int vt_class_count;
 	int vt_names;
 	int vt_siblings;
+	/* Whether a script set the time of its animations, which a paused one shows then too. */
+	int vt_timed;
 	/* The seconds the view transition's animations have run for the pseudo-element being styled (negative: no clock). */
 	float vt_elapsed;
 	/* The element being styled. */
@@ -1301,6 +1303,7 @@ struct cascade_container_font {
 	struct css_engine *engine;
 	const struct css_style *style;
 	float zoom;
+	const struct dom_element *container;
 };
 
 /*
@@ -1780,7 +1783,8 @@ static uint32_t cascade_calc_keep(struct css_engine *engine, const struct css_ca
 static struct css_length cascade_kept_length(uint32_t entry);
 static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static void cascade_container(struct css_engine *engine, unsigned axes, float *width, float *height);
-static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
+static float cascade_container_query_size(void *context, int vertical);
+static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct dom_element *beyond, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
 static int cascade_container_sized(struct css_engine *engine, struct dom_node *node, const struct css_style *style);
 static int cascade_container_has_axes(const struct css_style *style, unsigned axes);
 static void cascade_container_hide_axis(const struct css_style *style, float *width, float *height);
@@ -4697,8 +4701,11 @@ cascade_media_env(
 	env->lh = 0.0f;
 	env->rlh = 0.0f;
 	env->vertical = 0;
+	env->sizeless = 0;
 	env->measure = NULL;
 	env->measure_context = NULL;
+	env->query_size = NULL;
+	env->style = NULL;
 }
 
 /*
@@ -6709,6 +6716,7 @@ cascade_style_same_but_custom(
  * https://drafts.csswg.org/css-will-change-1/#will-change
  * https://drafts.csswg.org/css-contain-2/#containment-paint
  * https://drafts.csswg.org/css-position-3/#fixed-pos
+ * https://drafts.csswg.org/css-view-transitions-1/#named-and-transitioning
  */
 int
 css_style_makes_context(
@@ -6723,7 +6731,7 @@ css_style_makes_context(
 	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 ||
 	    style->offset_path != NULL ||
 	    style->isolation != 0 || style->mix_blend_mode != 0 ||
-	    style->perspective.unit != CSS_UNIT_NONE || style->transform_3d ||
+	    style->perspective.unit != CSS_UNIT_NONE || style->transform_3d || style->view_transition_name != NULL ||
 	    (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 || masked)
 		return 1;
 
@@ -6739,8 +6747,8 @@ css_style_makes_context(
  * Tells whether a style's transform-style keeps the depth of its children:
  * preserve-3d, and nothing that paints the element and its content as one
  * (opacity under one, an overflow other than visible, a filter, a clip-path,
- * a mask, isolation, a blend mode, or paint containment), which makes the
- * used value flat.
+ * a mask, isolation, a blend mode, a view transition's name, or paint
+ * containment), which makes the used value flat.
  * https://drafts.csswg.org/css-transforms-2/#grouping-property-values
  */
 int
@@ -6753,7 +6761,7 @@ css_style_preserves_3d(
 
 	/* The effects that group the painting of the element with its content. */
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->clip_url != NULL || style->clip_shape != NULL ||
-	    style->isolation != 0 || style->mix_blend_mode != 0 || css_style_masked(style))
+	    style->isolation != 0 || style->mix_blend_mode != 0 || style->view_transition_name != NULL || css_style_masked(style))
 		return 0;
 
 	/* Clipped or scrolled content. */
@@ -8135,7 +8143,8 @@ css_engine_compute_vt_pseudo(
 
 	/* The classes are the words of a list; the first four count. */
 	engine->work.vt_name = name;
-	engine->work.vt_siblings = siblings;
+	engine->work.vt_siblings = siblings & (CSS_VT_FIRST | CSS_VT_LAST);
+	engine->work.vt_timed = (siblings & CSS_VT_TIMED) != 0;
 	engine->work.vt_class_count = 0;
 	if (classes != NULL) {
 		length = classes->length;
@@ -8802,6 +8811,7 @@ cascade_compute(
 	int reverts;
 	int inside;
 	int input_type;
+	int list_rows;
 	int decorates;
 	int key;
 	const struct css_declaration *font_size;
@@ -9491,6 +9501,13 @@ cascade_compute(
 		if (style->native_look) {
 			decorates = cascade_author_decorates(style, matches, list.count);
 			if (decorates)
+				style->native_look = 0;
+		}
+
+		/* A drop-down shown as a menu's button is drawn from its own background and border. */
+		if (style->native_look && element->tag == DOM_TAG_SELECT && style->appearance == CSS_APPEARANCE_MENULIST_BUTTON) {
+			list_rows = dom_select_list_rows(element);
+			if (list_rows == 0)
 				style->native_look = 0;
 		}
 
@@ -20030,7 +20047,7 @@ cascade_container(
 	for (axis = CSS_CONTAINER_AXIS_INLINE; axis <= CSS_CONTAINER_AXIS_BLOCK; axis <<= 1) {
 		if ((axes & axis) == 0U)
 			continue;
-		cached = cascade_container_seek(engine, NULL, axis, 1, &container);
+		cached = cascade_container_seek(engine, NULL, NULL, axis, 1, &container);
 		cascade_container_note(engine, cached != NULL);
 		if (cached == NULL)
 			continue;
@@ -20054,12 +20071,14 @@ cascade_container(
  * of: the nearest ancestor in the flat tree (the element itself first for a
  * pseudo-element's) whose kept style is a container of the axes and has the
  * name (NULL for any name; no axes for any type), and when sized is set has
- * a size of its own (cascade_container_sized).  The record gets how many
+ * a size of its own (cascade_container_sized).  With beyond, a container
+ * found before, only those around it are asked.  The record gets how many
  * elements were looked at (all of them when none is found).
  */
 static struct cascade_cached *
 cascade_container_seek(
 	struct css_engine *engine,
+	const struct dom_element *beyond,
 	const struct vm_string *name,
 	unsigned axes,
 	int sized,
@@ -20082,6 +20101,11 @@ cascade_container_seek(
 	found = NULL;
 	for (; node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		passed++;
+		if (beyond != NULL) {
+			if (node == &beyond->node)
+				beyond = NULL;
+			continue;
+		}
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL)
 			continue;
@@ -20227,8 +20251,9 @@ cascade_container_note(
 
 /*
  * Tells whether size containment applies to an element's box, whose size its
- * content then does not make: not to a table, nor to an inline box or a part
- * of a table that nothing made a block.
+ * content then does not make: not to one that makes no box, to a table, to an
+ * inline box or a part of a table that nothing made a block, nor to an element
+ * inside an svg's picture.
  */
 static int
 cascade_container_sized(
@@ -20239,9 +20264,14 @@ cascade_container_sized(
 	const struct cascade_cached *above;
 	int display;
 
+	/* An element inside an svg has no box of CSS; the svg itself has. */
+	if (((struct dom_element *)node)->ns == DOM_NS_SVG && node->parent != NULL && node->parent->type == DOM_ELEMENT &&
+	    ((struct dom_element *)node->parent)->ns == DOM_NS_SVG)
+		return 0;
+
 	/* The displays that decide by themselves. */
 	display = style->display;
-	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_CONTENTS)
+	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_CONTENTS || display == CSS_DISPLAY_NONE)
 		return 0;
 	if (display != CSS_DISPLAY_INLINE && display != CSS_DISPLAY_TABLE_ROW && display != CSS_DISPLAY_TABLE_CELL &&
 	    display != CSS_DISPLAY_TABLE_ROW_GROUP && display != CSS_DISPLAY_TABLE_COLUMN)
@@ -20407,6 +20437,7 @@ cascade_container_layer_holds(
 	float zoom;
 	size_t index;
 	int known;
+	int sized;
 	int holds;
 
 	/* The queries in order, the first that holds is enough. */
@@ -20414,7 +20445,7 @@ cascade_container_layer_holds(
 		query = &layer->queries[index];
 		if (query->condition != NULL && query->condition->unknown)
 			continue;
-		cached = cascade_container_seek(engine, query->name, query->axes, 0, &container);
+		cached = cascade_container_seek(engine, NULL, query->name, query->axes, 0, &container);
 		cascade_container_note(engine, cached != NULL);
 		if (cached == NULL)
 			continue;
@@ -20422,13 +20453,12 @@ cascade_container_layer_holds(
 		/* A name alone is true of the container that has it; a size is unknown of one that has none of its own. */
 		if (query->condition == NULL)
 			return 1;
-		if (query->axes != 0U && !cascade_container_sized(engine, &container->node, cached->style))
-			continue;
+		sized = cascade_container_sized(engine, &container->node, cached->style);
 
 		/* A condition on styles alone needs no size. */
 		width = -1.0f;
 		height = -1.0f;
-		if (query->axes != 0U) {
+		if (query->axes != 0U && sized) {
 			known = cascade_container_size(engine, cached, container, &width, &height);
 			if (!known)
 				return 0;
@@ -20439,6 +20469,7 @@ cascade_container_layer_holds(
 		if (cached->style->zoom_eff > 0.0f)
 			zoom = cached->style->zoom_eff;
 		memset(&env, 0, sizeof(env));
+		env.sizeless = !sized;
 
 		/* An axis the container does not have stays -1. */
 		env.width = width;
@@ -20467,7 +20498,9 @@ cascade_container_layer_holds(
 		font.engine = engine;
 		font.style = cached->style;
 		font.zoom = zoom;
+		font.container = container;
 		env.measure = cascade_container_measure;
+		env.query_size = cascade_container_query_size;
 		env.measure_context = &font;
 		env.style = cascade_container_style;
 		holds = css_container_condition_holds(query->condition, &env);
@@ -20505,6 +20538,38 @@ cascade_container_measure(
 
 	/* Succeeded: the measure without the container's zoom. */
 	return measured / font->zoom;
+}
+
+/* One axis of what the container-relative units of a container condition are measured against (css_media_env's query_size). */
+static float
+cascade_container_query_size(
+	void *context,
+	int vertical)
+{
+	const struct cascade_container_font *font;
+	const struct cascade_cached *cached;
+	struct dom_element *container;
+	float width;
+	float height;
+	int known;
+
+	/* The nearest container of the axis around the condition's own. */
+	font = context;
+	cached = cascade_container_seek(font->engine, font->container, NULL, vertical ? CSS_CONTAINER_AXIS_BLOCK : CSS_CONTAINER_AXIS_INLINE, 1, &container);
+	known = 0;
+	if (cached != NULL)
+		known = cascade_container_size(font->engine, cached, container, &width, &height);
+
+	/* Without one, or without its size, the viewport's. */
+	if (!known)
+		return vertical ? font->engine->viewport_height : font->engine->viewport_width;
+	if (vertical)
+		width = height;
+	if (cached->style->zoom_eff > 0.0f)
+		width /= cached->style->zoom_eff;
+
+	/* Succeeded: the size without the container's zoom. */
+	return width;
 }
 
 /*
@@ -27272,8 +27337,12 @@ cascade_part_host(
 		if (host == NULL)
 			return NULL;
 
-		/* The host is in the sheet's tree: the names must all be among the visible ones. */
-		if (engine->work.scope_any || cascade_tree_scope(host) == engine->work.sheet_scope) {
+		/*
+		 * The host is in the sheet's tree, or the sheet is of the element's own tree (whose host only :host matches): the
+		 * names must all be among the visible ones.
+		 */
+		if (engine->work.scope_any || cascade_tree_scope(host) == engine->work.sheet_scope ||
+		    (depth == 0 && cascade_tree_scope(element) == engine->work.sheet_scope)) {
 			for (index = 0; index < wanted_count; index++) {
 				found = 0;
 				for (other = 0; other < visible_count; other++) {
@@ -27403,6 +27472,10 @@ cascade_shadow_matches(
 	/* The host the part belongs to, or the slot the element is assigned to. */
 	if (simple->kind == CSS_SIMPLE_PART) {
 		host = cascade_part_host(engine, element, simple->value);
+
+		/* Nothing written before it is any element, which the host of the sheet's own tree is not. */
+		if (part == 0U && !engine->work.scope_any && cascade_tree_scope(element) == engine->work.sheet_scope)
+			host = NULL;
 	} else {
 		/* A slot of a shadow tree gives its place to the nodes assigned to it, which go on to the slot it is assigned to. */
 		host = NULL;
@@ -31507,14 +31580,6 @@ cascade_animation_motion(
 	if (apply) {
 		share = cascade_interval_share(animation, &interval);
 
-		/* A share of one end of two lists of functions is that keyframe's list alone: lists that do not pair up mix as one matrix. */
-		if (channel == CSS_MOTION_TRANSFORM && from->transform_op_count != 0 && to->transform_op_count != 0) {
-			if (share == 1.0f)
-				*from = *to;
-			if (share == 0.0f)
-				*to = *from;
-		}
-
 		/* With no memory for the shared value the style keeps its own. */
 		(void)cascade_motion_style_mix(engine, channel, from, to, share, style);
 	}
@@ -32032,6 +32097,7 @@ cascade_animation_group(
 	case CSS_PROP_VIEW_TRANSITION_NAME:
 	case CSS_PROP_VIEW_TRANSITION_CLASS:
 	case CSS_PROP_CONTAINER_NAME:
+	case CSS_PROP_CONTAINER_TYPE:
 	case CSS_PROP_ANIMATION_NAME:
 	case CSS_PROP_ANIMATION_DURATION:
 	case CSS_PROP_ANIMATION_DELAY:
@@ -34258,6 +34324,7 @@ cascade_animation_one(
 	float *at)
 {
 	struct cascade_interval interval;
+	struct css_animation timed;
 	int ends;
 	const struct css_keyframe *frame;
 	struct css_style *scratch;
@@ -34297,7 +34364,10 @@ cascade_animation_one(
 	clocked = clocks && cascade_animation_clocked(engine, element, pseudo, style, parent, rule, animation, index_of, scratch, &progress, &got);
 	if (!clocked && engine->work.vt_names && engine->work.vt_elapsed >= 0.0f) {
 		/* A view transition's pseudo-element runs by the transition's clock (the group's UA transform is not yet known, so it is left). */
-		got = cascade_animation_timed(animation, engine->work.vt_elapsed, &progress);
+		timed = *animation;
+		if (engine->work.vt_timed)
+			timed.paused = 0;
+		got = cascade_animation_timed(&timed, engine->work.vt_elapsed, &progress);
 		if (got && !cascade_animation_vt(engine, style, parent, rule, animation, scratch, progress)) {
 			free(scratch);
 			return 0;
@@ -37432,6 +37502,10 @@ cascade_gradient(
 		}
 		if (stop->unit != CSS_GRADIENT_AT_LENGTH)
 			stop->position = cascade_gradient_held(stop->position);
+
+		/* The engine's copy of a color's space, the same one for equal contents, so that the bytes compare. */
+		if (stop->spaced != NULL)
+			stop->spaced = cascade_spaced_node(engine, stop->spaced, 0, NULL);
 	}
 
 	/* Each radius (a negative result of a calculation is zero). */

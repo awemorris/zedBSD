@@ -211,6 +211,7 @@
         hidden(this, '_to', to);
         hidden(this, '_c', deferred());
         hidden(this, '_f', deferred());
+        markHandled(this._c.promise);
         markHandled(this._f.promise);
       }
       get navigationType() { return this._type; }
@@ -237,13 +238,18 @@
 
     var TYPES = ['push', 'replace', 'reload', 'traverse'];
     // A navigate event's init and, for one the browser fired, its navigation's state are in private fields.
-    var navOf, setNav;
+    var navOf, setNav, changeEvent;
     class NavigateEvent extends Event {
       #i;
       #n = null;
       static {
         navOf = function (event) { return event.#n; };
         setNav = function (event, n) { event.#n = n; };
+        // What a redirect changes of what the event says of its navigation; undefined leaves a member as it is.
+        changeEvent = function (event, navigationType, info) {
+          if (navigationType !== undefined) event.#i.navigationType = navigationType;
+          if (info !== undefined) event.#i.info = info;
+        };
       }
       constructor(type, init) {
         if (arguments.length < 2) throw new TypeError("Failed to construct 'NavigateEvent': 2 arguments required.");
@@ -279,17 +285,25 @@
       get hasUAVisualTransition() { return this.#i.hasUAVisualTransition; }
       get sourceElement() { return this.#i.sourceElement; }
       intercept(options = undefined) {
-        var n = this.#n, handler, focusReset, scroll;
+        var n = this.#n, handler, precommitHandler, focusReset, scroll;
         options = dictionary(options, 'NavigationInterceptOptions');
         handler = options.handler;
         if (handler !== undefined && typeof handler !== 'function') throw new TypeError("Failed to execute 'intercept' on 'NavigateEvent': The handler is not a function.");
+        precommitHandler = options.precommitHandler;
+        if (precommitHandler !== undefined && typeof precommitHandler !== 'function')
+          throw new TypeError("Failed to execute 'intercept' on 'NavigateEvent': The precommitHandler is not a function.");
         focusReset = options.focusReset === undefined ? undefined : enumValue(options.focusReset, ['after-transition', 'manual'], 'NavigationFocusReset');
         scroll = options.scroll === undefined ? undefined : enumValue(options.scroll, ['after-transition', 'manual'], 'NavigationScrollBehavior');
         sharedChecks(this, 'intercept');
         if (!this.#i.canIntercept) throw domError('SecurityError', "Failed to execute 'intercept' on 'NavigateEvent': The navigation cannot be intercepted.");
         if (!n.dispatching) throw domError('InvalidStateError', "Failed to execute 'intercept' on 'NavigateEvent': intercept() may only be called while the navigate event is being dispatched.");
+        // A navigation that cannot be canceled cannot be held back before it commits.
+        if (precommitHandler !== undefined) {
+          if (!n.cancelable) throw domError('InvalidStateError', "Failed to execute 'intercept' on 'NavigateEvent': precommitHandler may only be given to a cancelable event.");
+          listAdd(n.precommit, precommitHandler);
+        }
         n.state = 'intercepted';
-        if (handler !== undefined) n.handlers.push(handler);
+        if (handler !== undefined) listAdd(n.handlers, handler);
         if (focusReset !== undefined) n.focusReset = focusReset;
         if (scroll !== undefined) n.scroll = scroll;
       }
@@ -306,6 +320,58 @@
       if (!active()) throw domError('InvalidStateError', "Failed to execute '" + method + "' on 'NavigateEvent': The document is not fully active.");
       if (event.defaultPrevented || n.canceled) throw domError('InvalidStateError', "Failed to execute '" + method + "' on 'NavigateEvent': The event was canceled.");
     }
+
+    // redirect() and addHandler() work only until their navigation commits.
+    function precommitChecks(event, method) {
+      sharedChecks(event, method);
+      if (navOf(event).state !== 'intercepted')
+        throw domError('InvalidStateError', "Failed to execute '" + method + "' on 'NavigationPrecommitController': The navigation has committed.");
+    }
+
+    // What a precommitHandler is given: it changes the navigation before it commits.
+    class NavigationPrecommitController {
+      #event;
+      constructor(key = undefined, event) {
+        if (key !== KEY) throw new TypeError('Illegal constructor');
+        BRAND_PLATFORM(this, 'NavigationPrecommitController');
+        this.#event = event;
+      }
+      // Sends a push or replace navigation to another URL of the document's, with another type, state or info.
+      redirect(url, options = undefined) {
+        var event = this.#event, n, history, info, state, u;
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'redirect' on 'NavigationPrecommitController': 1 argument required.");
+        precommitChecks(event, 'redirect');
+        n = navOf(event);
+        if (n.type !== 'push' && n.type !== 'replace')
+          throw domError('InvalidStateError', "Failed to execute 'redirect' on 'NavigationPrecommitController': Only a push or replace navigation can be redirected.");
+        options = dictionary(options, 'NavigationNavigateOptions');
+        history = options.history === undefined ? 'auto' : enumValue(options.history, ['auto', 'push', 'replace'], 'NavigationHistoryBehavior');
+        info = options.info;
+        state = options.state;
+        u = resolveURL(url);
+        if (u === null) throw domError('SyntaxError', "Failed to execute 'redirect' on 'NavigationPrecommitController': Invalid URL '" + String(url) + "'.");
+        if (!canRewrite(u)) throw domError('SecurityError', "Failed to execute 'redirect' on 'NavigationPrecommitController': The document cannot be given the URL '" + u + "'.");
+        // A state that cannot be copied is refused before anything changes.
+        if (state !== undefined) state = serialize(state);
+        if (history !== 'auto') n.type = history;
+        changeEvent(event, history === 'auto' ? undefined : history, info);
+        if (state !== undefined) {
+          n.navState = state;
+          n.destination.navState = state;
+          if (n.tracker) n.tracker.navState = state;
+        }
+        n.url = u;
+        n.destination.url = u;
+      }
+      // Adds a handler to run once the navigation has committed, after those intercept() was given.
+      addHandler(handler) {
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'addHandler' on 'NavigationPrecommitController': 1 argument required.");
+        precommitChecks(this.#event, 'addHandler');
+        if (typeof handler !== 'function') throw new TypeError("Failed to execute 'addHandler' on 'NavigationPrecommitController': The handler is not a function.");
+        listAdd(navOf(this.#event).handlers, handler);
+      }
+    }
+    tag(NavigationPrecommitController, 'NavigationPrecommitController');
 
     class NavigationCurrentEntryChangeEvent extends Event {
       constructor(type, init) {
@@ -329,7 +395,10 @@
     var ongoingTracker = null;
     var upcomingTracker = null;
     var upcomingTraverse = new SAFE_MAP();
+    var MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), MAP_CLEAR = UNCURRY(Map.prototype.clear);
     var transition = null;
+    // Runs the handlers of the intercepted navigation that is committing, once its current entry has changed.
+    var pendingHandlers = null;
     var focusChanged = false;
     var suppressScroll = false;
     function makeTracker(info, navState, key) {
@@ -357,14 +426,18 @@
     // The events the browser fires are trusted.  A browser error is the document's; a script error's script is not
     // known, so the document as it was loaded stands for it, at line 1 column 1 (the engine keeps no position for an Error).
     function fire(target, event, type) { return native.fire(target, event, type); }
-    // A browser error that a script's own call raised (called: window.stop()) has that script's place, too.
-    function fireError(e, called) {
-      var filename = (browserErrors.has(e) && !called) || loadedURL === null ? docURL() : loadedURL;
+    // A browser error that a script's own call raised (window.stop(), the removal of a frame) has that script's place.
+    function fireError(e) {
+      var caller, filename = loadedURL === null ? docURL() : loadedURL;
+      if (browserErrors.has(e)) {
+        caller = native.callerURL();
+        filename = caller !== undefined && native.ownsURL(caller) ? caller : docURL();
+      }
       fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { __proto__: null, error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
     }
 
     // Aborts the navigate event under way (a new navigation, window.stop(), a canceled event).
-    function abortOngoing(e, called) {
+    function abortOngoing(e) {
       var event = ongoingEvent, n = navOf(event);
       focusChanged = false;
       suppressScroll = false;
@@ -372,12 +445,32 @@
       if (n.dispatching) { n.canceled = true; if (event.cancelable) event.preventDefault(); }
       n.controller.abort(e);
       ongoingEvent = null;
-      fireError(e, called);
+      fireError(e);
       if (ongoingTracker) rejectFinished(ongoingTracker, e);
       if (transition) {
         transition._c.reject(e);
         transition._f.reject(e);
         transition = null;
+      }
+    }
+
+    // Aborts the navigations under way until none is left, as a new navigation does.  What is told of an abort may start
+    // another one, which is aborted as well; a page that does so every time would never let this end, so past
+    // ABORT_ROUNDS_MAX aborts (counted over the loops one inside another) what is started meanwhile is refused.
+    var ABORT_ROUNDS_MAX = 32;
+    var abortLoops = 0, abortRounds = 0, refusingNavigations = false;
+    function abortAll() {
+      abortLoops++;
+      try {
+        while (ongoingEvent) {
+          if (++abortRounds > ABORT_ROUNDS_MAX) refusingNavigations = true;
+          abortOngoing();
+        }
+      } finally {
+        if (--abortLoops === 0) {
+          abortRounds = 0;
+          refusingNavigations = false;
+        }
       }
     }
 
@@ -428,6 +521,9 @@
       }
       active = document.activeElement;
       if (active && active !== document.body && typeof active.blur === 'function') active.blur();
+      // The next Tab starts at the body, as a fragment navigation to it would leave it (native.focus: the fragment, without a scroll).
+      active = document.activeElement;
+      if (document.body && (!active || active === document.body)) native.focus(document.body, 8 | 256);
     }
     function finish(event, fulfilled) {
       var n = navOf(event);
@@ -467,21 +563,26 @@
       return disposed;
     }
     function entriesChanged(from, type, disposed) {
-      var i;
+      var i, run;
       if (ongoingTracker) notifyCommitted(ongoingTracker, nhe(entries[current]));
       if (transition) transition._c.resolve();
       // A frame still on its initial about:blank has entries and events disabled.
       if (!initialBlank()) fire(navigation, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: type, from: from }), 'currententrychange');
       for (i = 0; i < disposed.length; i++) fire(disposed[i], new SAFE_EVENT('dispose'), 'dispose');
+      // Taken before it is called: a handler may start the next navigation, which sets its own.
+      run = pendingHandlers;
+      pendingHandlers = null;
+      if (run) run();
     }
     function queueHashChange(oldURL, newURL) {
       SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { __proto__: null, oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
     }
-    // The URL and history update steps: pushState(), replaceState() and intercepted navigations.
-    function updateURLAndHistory(url, classic, handling) {
+    // The URL and history update steps: pushState(), replaceState() and intercepted navigations.  navState is the state a
+    // redirect gave the new entry (null or absent: none).
+    function updateURLAndHistory(url, classic, handling, navState) {
       var old = entries[current], from = nhe(old), entry, disposed;
       leave(old);
-      entry = makeEntry(url, null, classic !== null ? classic : old.classic, old);
+      entry = makeEntry(url, navState || null, classic !== null ? classic : old.classic, old);
       entry.rewritten = true;
       disposed = putEntry(entry, handling);
       nhe(entry);
@@ -532,6 +633,10 @@
     // document, such as 204, leaves it as it was, and a later navigation replaces the one under way); one that is still
     // on its initial about:blank has no navigate events, activation or entry state of its own.
     function active() { return native.fullyActive(); }
+    // The navigation API starts nothing while the document is being left (beforeunload, pagehide, visibilitychange, unload).
+    function leavingError(method) {
+      return domError('InvalidStateError', "Failed to execute '" + method + "' on 'Navigation': The document is being unloaded.");
+    }
     // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.
     function neverSettles() { return { committed: new SAFE_PROMISE(function () {}), finished: new SAFE_PROMISE(function () {}) }; }
     function initialBlank() { return native.initialBlank(); }
@@ -572,6 +677,9 @@
       // Read as the navigation's own members: a page's Object.prototype has no part in it.
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : null;
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : null;
+      // A refresh of the URL shown is a reload to its navigate event alone: the document is asked for as a replacement's,
+      // which sends no POST again.
+      if (OBJECT_HAS_OWN(o, 'refresh')) o = { __proto__: null, type: 'replace', url: o.url, navState: o.navState };
       // A submission's entries with no body to post (an address that is not posted to) load nothing: they may not go as a GET in its place.
       if (formData && !post) return false;
       // A download link loads no document: what it names is saved, unless the sandbox of this document keeps it from saving files.
@@ -603,6 +711,15 @@
       pendingJoint = null;
       return false;
     }
+    // The frame's element leaves the page: the navigation under way is aborted and the traversals still to be run are
+    // rejected, with no event of their own.
+    function abortForRemoval() {
+      var waiting = [];
+      if (ongoingEvent) abortOngoing();
+      MAP_FOR_EACH(upcomingTraverse, function (t) { listAdd(waiting, t); });
+      MAP_CLEAR(upcomingTraverse);
+      for (var i = 0; i < waiting.length; i++) rejectFinished(waiting[i], abortError());
+    }
     // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets a new entry, as for a
     // navigation of its own (the old document learns of it when it is paged out).
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
@@ -610,6 +727,12 @@
       var old, made;
       // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
       if (!native.eventTrusted(e)) return;
+      if (native.frameRemoved()) abortForRemoval();
+      // A navigation left under way for another document ends with this one, quietly.
+      if (ongoingEvent && navOf(ongoingEvent).leaving) {
+        ongoingEvent = null;
+        ongoingTracker = null;
+      }
       if (pendingJoint) { jointRecord(pendingJoint[0], pendingJoint[1]); pendingJoint = null; }
       if (e.persisted) return;
       if (!framed || native.handoverPending() || initialBlank()) return;
@@ -665,11 +788,69 @@
       return new NavigationActivation(KEY, fromEntry ? nhe(fromEntry) : null, nhe(entries[current]), type);
     }
 
+    // Commits an intercepted navigation: the URL and the entries change, and the handlers run as soon as the current entry
+    // has changed.  One aborted while its precommit handlers ran commits nothing.
+    function commitNavigation(event, o) {
+      var n = navOf(event), run;
+      if (!active() || n.controller.signal.aborted) return;
+      n.state = 'committed';
+      pendingHandlers = function () { runHandlers(event); };
+      if (n.type === 'push' || n.type === 'replace') updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState);
+      else if (n.type === 'reload') entriesChanged(nhe(entries[current]), 'reload', []);
+      else o.commit();
+      // A commit that did not reach the change of the current entry has not run them.
+      run = pendingHandlers;
+      pendingHandlers = null;
+      if (run) run();
+    }
+    // Runs a navigation's handlers, and settles it when what they return has.
+    function runHandlers(event) {
+      var n = navOf(event), promises = [], i, handler;
+      if (n.controller.signal.aborted) return;
+      for (i = 0; i < n.handlers.length; i++) {
+        handler = n.handlers[i];
+        try { listAdd(promises, PROMISE_RESOLVE(handler())); } catch (e) { listAdd(promises, PROMISE_REJECT(e)); }
+      }
+      if (!promises.length) listAdd(promises, PROMISE_RESOLVE());
+      waitForAll(promises, function () {
+        if (n.controller.signal.aborted || !active()) return;
+        if (ongoingEvent === event) ongoingEvent = null;
+        finish(event, true);
+        fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');
+        if (n.tracker) resolveFinished(n.tracker);
+        // The navigation's own transition: a listener of navigatesuccess may have started the next one.
+        if (n.transition) {
+          n.transition._f.resolve();
+          if (transition === n.transition) transition = null;
+        }
+      }, function (reason) { interceptFailed(event, reason); });
+    }
+    // One of an intercepted navigation's promises rejected, before it committed or after.
+    function interceptFailed(event, reason) {
+      var n = navOf(event);
+      if (n.controller.signal.aborted || !active()) return;
+      if (ongoingEvent === event) ongoingEvent = null;
+      n.controller.abort(reason);
+      // A navigation that has not committed moved neither the focus nor the scroll.
+      if (n.state === 'intercepted') n.state = 'finished';
+      else finish(event, false);
+      fireError(reason);
+      if (n.tracker) rejectFinished(n.tracker, reason);
+      if (n.transition) {
+        n.transition._c.reject(reason);
+        n.transition._f.reject(reason);
+        if (transition === n.transition) transition = null;
+      }
+    }
+
     // Fires the navigate event of a navigation; o has the navigation's type, url, destination entry (a traversal),
     // navigation API state, classic history state (pushState), sameDocument, hashChange, the source element and
     // commit(), which carries out a navigation of this document that no listener intercepted.
     function fireNavigate(o) {
-      var t, controller, event, n, dispatched, intercepted, from, promises, i, listed;
+      var t, controller, event, destination, cancelable, n, dispatched, intercepted, download, left, precommit, promises, i, handler, listed;
+      // Nothing is started while the aborts are being cut short: navigate() and reload() find their tracker untaken and
+      // reject with AbortError.
+      if (refusingNavigations) return;
       // A document with an opaque origin has no navigate events: a navigation is only carried out.
       if (native.isOpaque()) {
         upcomingTracker = null;
@@ -682,26 +863,30 @@
         if (o.type !== 'reload' && o.type !== 'traverse') leaveForDocument(o);
         return;
       }
-      // What is told of the abort may start another navigation, which this one ends as well.
-      while (ongoingEvent) abortOngoing();
+      // The tracker of this navigation is taken before the abort: a listener of the abort that calls navigate() sets the
+      // upcoming one for its own.
+      if (o.type !== 'traverse') {
+        t = upcomingTracker;
+        upcomingTracker = null;
+      }
+      abortAll();
       if (o.type === 'traverse') {
         t = MAP_GET(upcomingTraverse, o.entry.key) || null;
         if (t) MAP_DELETE(upcomingTraverse, o.entry.key);
-      } else {
-        t = upcomingTracker;
-        upcomingTracker = null;
       }
       ongoingTracker = t;
       // An entry that is not in the entries this document is shown (one past an entry of another origin) has no key, id or state here.
       listed = o.entry && apiIndex(o.entry) >= 0 ? o.entry : null;
       controller = new AbortController();
+      // The traversal of a frame is one of the whole page, which the page's own window alone may cancel.
+      cancelable = o.type !== 'traverse' || (o.sameDocument && !framed);
+      // What the event's destination reads: a redirect changes it.
+      destination = { url: o.url, entry: listed, navState: listed || o.type !== 'traverse' ? o.navState : null, sameDocument: o.sameDocument };
       event = new NavigateEvent('navigate', {
         __proto__: null,
-        // The traversal of a frame is one of the whole page, which the page's own window alone may cancel.
-        cancelable: o.type !== 'traverse' || (o.sameDocument && !framed),
+        cancelable: cancelable,
         navigationType: o.type,
-        destination: new NavigationDestination(KEY, { url: o.url, entry: listed,
-          navState: listed || o.type !== 'traverse' ? o.navState : null, sameDocument: o.sameDocument }),
+        destination: new NavigationDestination(KEY, destination),
         canIntercept: canRewrite(o.url) && (o.type !== 'traverse' || o.sameDocument),
         userInitiated: !!o.user,
         hashChange: !!o.hashChange,
@@ -711,7 +896,9 @@
         info: t ? t.info : undefined,
         sourceElement: o.sourceElement || null
       });
-      n = { state: 'none', handlers: [], focusReset: null, scroll: null, controller: controller, dispatching: true, canceled: false, type: o.type };
+      // url, type and navState are what the navigation commits with; leaving says it was left under way for another document.
+      n = { state: 'none', precommit: [], handlers: [], focusReset: null, scroll: null, controller: controller, dispatching: true, canceled: false,
+        cancelable: cancelable, type: o.type, url: o.url, navState: null, destination: destination, tracker: t, transition: null, leaving: false };
       setNav(event, n);
       ongoingEvent = event;
       focusChanged = false;
@@ -728,43 +915,45 @@
       intercepted = n.state !== 'none';
       if (!intercepted && !o.sameDocument) {
         // Another document: a frame loads it, and the document that comes carries on the entries; a top-level
-        // window asks the program to load it.
-        if (t) cleanUp(t);
-        leaveForDocument(o);
+        // window asks the program to load it.  The event and its tracker stay under way until this document is left, so
+        // that a navigation or window.stop() before then aborts them.
+        download = OBJECT_HAS_OWN(o, 'downloadRequest') && o.downloadRequest !== undefined && o.downloadRequest !== null;
+        // A frame's documents hear beforeunload now, as a script's navigation asks them at once; a link's or a form's wait
+        // for the load to start.  A listener may take the frame away or start another navigation.
+        if (!download && !o.attribute && o.type !== 'traverse' && !o.sourceElement && !o.formData && !o.post) {
+          native.askUnload(true);
+          if (!active() || controller.signal.aborted) return;
+        }
+        n.leaving = true;
+        left = leaveForDocument(o);
+        if (!left) native.askUnload(false);
+        // A download leaves nothing, nor does what could not start.
+        if ((download || !left) && ongoingEvent === event) {
+          ongoingEvent = null;
+          if (t) cleanUp(t);
+        }
         return;
       }
-      if (intercepted) {
-        from = nhe(entries[current]);
-        transition = new NavigationTransition(KEY, o.type, from, event.destination);
-        if (o.type === 'traverse') suppressScroll = true;
-        if (o.type === 'push' || o.type === 'replace') updateURLAndHistory(o.url, o.classic || serialize(null), o.type);
-        else if (o.type === 'reload') entriesChanged(from, 'reload', []);
-        else o.commit();
-        n.state = 'committed';
-      } else {
+      if (!intercepted) {
         o.commit();
+        runHandlers(event);
+        return;
       }
+      transition = new NavigationTransition(KEY, o.type, nhe(entries[current]), event.destination);
+      n.transition = transition;
+      if (o.type === 'traverse') suppressScroll = true;
+      if (!n.precommit.length) {
+        commitNavigation(event, o);
+        return;
+      }
+      // The navigation commits once every precommit handler is done; nothing of the entries changes before.
+      precommit = new NavigationPrecommitController(KEY, event);
       promises = [];
-      for (i = 0; i < n.handlers.length; i++) {
-        try { promises.push(PROMISE_RESOLVE(n.handlers[i]())); } catch (e) { promises.push(PROMISE_REJECT(e)); }
+      for (i = 0; i < n.precommit.length; i++) {
+        handler = n.precommit[i];
+        try { listAdd(promises, PROMISE_RESOLVE(handler(precommit))); } catch (e) { listAdd(promises, PROMISE_REJECT(e)); }
       }
-      if (!promises.length) promises.push(PROMISE_RESOLVE());
-      waitForAll(promises, function () {
-        if (controller.signal.aborted) return;
-        if (ongoingEvent === event) ongoingEvent = null;
-        finish(event, true);
-        fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');
-        if (t) resolveFinished(t);
-        if (transition) { transition._f.resolve(); transition = null; }
-      }, function (reason) {
-        if (controller.signal.aborted) return;
-        if (ongoingEvent === event) ongoingEvent = null;
-        controller.abort(reason);
-        finish(event, false);
-        fireError(reason);
-        if (t) rejectFinished(t, reason);
-        if (transition) { transition._f.reject(reason); transition = null; }
-      });
+      waitForAll(promises, function () { commitNavigation(event, o); }, function (reason) { interceptFailed(event, reason); });
     }
 
     // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
@@ -811,7 +1000,7 @@
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
-      var handling = o.history, now = docURL(), f, given, source, formData, post;
+      var handling = o.history, now = docURL(), f, given, source, formData, post, reload;
       // What a link or a form of another window sends here is kept by the native for the one navigation it makes (no page
       // reads or makes it); the caller's own members are read as its own, never through a prototype.
       given = native.takeNavigation();
@@ -821,12 +1010,16 @@
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : given ? given.formData : undefined;
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;
       if (REGEXP_TEST(/^javascript:/i, url)) { runJavascriptURL(url); return; }
+      // A document that is being left is not navigated.
+      if (native.leavingDocument()) return;
       // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
       // about:blank document is not one, though its parent may be.
       if (/^file:/i.test(url) && !native.navigatorLocal()) return;
       if (handling === 'auto') handling = url === now && !post ? 'replace' : 'push';
       if (handling === 'reload') {
-        fireNavigate({ type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: source });
+        reload = { type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: source };
+        if (OBJECT_HAS_OWN(o, 'refresh')) reload.refresh = true;
+        fireNavigate(reload);
         return;
       }
       f = frag(url);
@@ -931,7 +1124,11 @@
         SET_TIMEOUT(function () {
           if (native.refreshDropped()) return;
           refreshRevalidates = target === docURL() && STRING_INDEX_OF(target, '#') < 0;
-          try { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); } finally { refreshRevalidates = false; }
+          try {
+            // A refresh of the URL shown is a reload to the navigate event, as in other browsers.
+            if (refreshRevalidates && !initialBlank()) navigateTo(target, { history: 'reload', navState: entries[current].navState, refresh: true });
+            else locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh');
+          } finally { refreshRevalidates = false; }
         }, delay);
       }
       if (native.loadEnded()) startTimer();
@@ -954,9 +1151,22 @@
           leaveForDocument({ type: 'traverse', url: '', entry: entry, navState: null });
           return;
         }
+        // Another document: a frame's documents hear beforeunload before the navigate event.  A listener may take the frame
+        // away, or the entry out of the history.
+        if (!same) {
+          native.askUnload(true);
+          if (!active()) return;
+          if (entryIndex(entry) < 0) {
+            native.askUnload(false);
+            if (t && MAP_GET(upcomingTraverse, entry.key) === t) rejectFinished(t, domError('InvalidStateError', 'The entry to traverse to is no longer in the session history.'));
+            return;
+          }
+        }
         fireNavigate({ type: 'traverse', url: entry.url, entry: entry, navState: entry.navState, sameDocument: same,
           hashChange: same && noFrag(entry.url) === noFrag(docURL()) && frag(entry.url) !== frag(docURL()),
           commit: function () { commitTraverse(entry); } });
+        // A traversal that was not left to happen asks again next time.
+        if (!same && !(ongoingEvent && navOf(ongoingEvent).leaving)) native.askUnload(false);
       }, 0);
     }
     function traverseToKey(key, options) {
@@ -1034,7 +1244,8 @@
         for (i = r[0]; i <= r[1]; i++) listAdd(out, nhe(entries[i]));
         return out;
       }
-      get currentEntry() { return native.fullyActive() && !native.isOpaque() && !initialBlank() ? nhe(entries[current]) : null; }
+      // A frame that is being removed still reads it while its listeners are told of the abort.
+      get currentEntry() { return (native.fullyActive() || native.frameRemoved()) && !native.isOpaque() && !initialBlank() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
         if (native.isOpaque()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document has an opaque origin.");
@@ -1063,6 +1274,7 @@
           try { state = serialize(options.state); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'navigate' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('navigate'));
         // The initial about:blank document cannot get a new entry.
         if (handling === 'push' && initialBlank()) return earlyError(domError('NotSupportedError', "Failed to execute 'navigate' on 'Navigation': A push navigation is not possible from the initial about:blank document."));
         t = makeTracker(options.info, state, null);
@@ -1081,6 +1293,7 @@
           try { state = serialize(options.state); } catch (e) { return earlyError(e); }
         }
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'reload' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('reload'));
         t = makeTracker(options.info, state, null);
         upcomingTracker = t;
         navigateTo(docURL(), { history: 'reload', navState: state });
@@ -1093,6 +1306,7 @@
         key = String(key);
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('traverseTo'));
         if (!findShown(key)) return earlyError(domError('InvalidStateError', "Failed to execute 'traverseTo' on 'Navigation': Invalid key."));
         return traverseToKey(key, options);
       }
@@ -1100,6 +1314,7 @@
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('back'));
         if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', "Failed to execute 'back' on 'Navigation': Cannot go back."));
         return traverseToKey(entries[current - 1].key, options);
       }
@@ -1107,6 +1322,7 @@
         if (native.isOpaque()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document has an opaque origin."));
         options = dictionary(options, 'NavigationOptions');
         if (!active()) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': The document is not fully active."));
+        if (native.leavingDocument()) return earlyError(leavingError('forward'));
         if (shownRange()[1] <= current) return earlyError(domError('InvalidStateError', "Failed to execute 'forward' on 'Navigation': Cannot go forward."));
         return traverseToKey(entries[current + 1].key, options);
       }
@@ -2641,7 +2857,7 @@
       def(g.HTMLFormElement.prototype, 'reset', function reset() { native.resetForm(this); });
 
     // window.stop() aborts the navigation under way, then the loading of the document (its parser).
-    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(undefined, true); native.dropRefresh(refreshAccepted); native.stopLoading(); });
+    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.dropRefresh(refreshAccepted); native.stopLoading(); });
 
     // A frame's earlier document leaves its entries on the frame element for the one that replaces it.
     (function () {
@@ -2683,6 +2899,7 @@
     windowValue('history', new History(KEY));
     [['Navigation', Navigation], ['NavigationHistoryEntry', NavigationHistoryEntry], ['NavigationDestination', NavigationDestination],
       ['NavigationTransition', NavigationTransition], ['NavigationActivation', NavigationActivation], ['NavigateEvent', NavigateEvent],
+      ['NavigationPrecommitController', NavigationPrecommitController],
       ['NavigationCurrentEntryChangeEvent', NavigationCurrentEntryChangeEvent], ['History', History]].forEach(function (p) {
       def(g, p[0], p[1]);
     });

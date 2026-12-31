@@ -478,9 +478,6 @@ typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORD
 /* The slots of an empty table. */
 #define MOTION_SLOTS 64U
 
-/* Pi, as the angles' degrees need it. */
-#define MOTION_PI 3.14159265358979323846
-
 /*
  * How far a number scaled to another zoom may differ from the cascade's by its float's error, and be the same: device pixels, or
  * a part of a large number (a few roundings of a float, with room).
@@ -2568,9 +2565,11 @@ motion_mix_length_kept(
 	return out;
 }
 
-/* Mixes two lengths, a calculation among them as one that may be negative. */
-static struct css_length
-motion_mix_length(
+/*
+ * Mixes two lengths, a calculation among them as one that may be negative.
+ */
+struct css_length
+css_motion_length_mix(
 	const struct css_length *a,
 	const struct css_length *b,
 	float t,
@@ -2612,285 +2611,6 @@ motion_mix_color(
 
 	/* Reports the mixed color. */
 	return out;
-}
-
-/* Sets a function to the one of the same kind that does nothing (a translation in the units the other has). */
-static void
-motion_identity_op(
-	const struct css_transform_op *like,
-	struct css_transform_op *out)
-{
-	memset(out, 0, sizeof(*out));
-	out->kind = like->kind;
-	switch (like->kind) {
-	case CSS_TRANSFORM_TRANSLATE:
-		out->length[0].unit = like->length[0].unit;
-		out->length[1].unit = like->length[1].unit;
-		break;
-	case CSS_TRANSFORM_SCALE:
-		out->number[0] = 1.0f;
-		out->number[1] = 1.0f;
-		out->number[2] = 1.0f;
-		break;
-	case CSS_TRANSFORM_ROTATE3D:
-		out->number[0] = like->number[0];
-		out->number[1] = like->number[1];
-		out->number[2] = like->number[2];
-		break;
-	default:
-		break;
-	}
-}
-
-/* Whether two functions can be mixed by their numbers (the same kind; not a matrix, which is decomposed; a rotation about the same axis). */
-static int
-motion_op_match(
-	const struct css_transform_op *a,
-	const struct css_transform_op *b)
-{
-	if (a->kind != b->kind || a->kind == CSS_TRANSFORM_MATRIX)
-		return 0;
-	if (a->kind == CSS_TRANSFORM_ROTATE3D)
-		return a->number[0] == b->number[0] && a->number[1] == b->number[1] && a->number[2] == b->number[2];
-	return 1;
-}
-
-/* Mixes two functions of the same kind. */
-static void
-motion_mix_op(
-	const struct css_transform_op *a,
-	const struct css_transform_op *b,
-	float t,
-	struct css_calc_holder *holder,
-	struct css_transform_op *out)
-{
-	memset(out, 0, sizeof(*out));
-	out->kind = a->kind;
-	switch (a->kind) {
-	case CSS_TRANSFORM_TRANSLATE:
-		out->length[0] = motion_mix_length(&a->length[0], &b->length[0], t, holder);
-		out->length[1] = motion_mix_length(&a->length[1], &b->length[1], t, holder);
-		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
-		break;
-	case CSS_TRANSFORM_SCALE:
-		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
-		out->number[1] = motion_lerp(a->number[1], b->number[1], t);
-		out->number[2] = motion_lerp(a->number[2], b->number[2], t);
-		break;
-	case CSS_TRANSFORM_ROTATE3D:
-		out->number[0] = a->number[0];
-		out->number[1] = a->number[1];
-		out->number[2] = a->number[2];
-		out->number[3] = motion_lerp(a->number[3], b->number[3], t);
-		break;
-	case CSS_TRANSFORM_SKEW:
-		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
-		out->number[1] = motion_lerp(a->number[1], b->number[1], t);
-		break;
-	default:
-		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
-		break;
-	}
-}
-
-/* The parts of a plane matrix: the translation, the scales, the skew (a shear along x) and the angle in degrees. */
-struct motion_parts {
-	double translate[2];
-	double scale[2];
-	double skew;
-	double angle;
-};
-
-/* Takes a matrix apart; 0 when it has no inverse (it has no parts to move between). */
-static int
-motion_decompose(
-	const struct css_matrix *matrix,
-	struct motion_parts *parts)
-{
-	double a;
-	double b;
-	double c;
-	double d;
-	double ux;
-	double uy;
-	double vx;
-	double vy;
-	double scale_x;
-	double scale_y;
-	double skew;
-
-	a = matrix->a;
-	b = matrix->b;
-	c = matrix->c;
-	d = matrix->d;
-	if (fabs(a * d - b * c) < 1e-9)
-		return 0;
-
-	/* The first column gives the angle and the x scale; what the second has apart from it is the skew, and the rest the y scale. */
-	scale_x = sqrt(a * a + b * b);
-	ux = a / scale_x;
-	uy = b / scale_x;
-	skew = ux * c + uy * d;
-	vx = c - skew * ux;
-	vy = d - skew * uy;
-	scale_y = sqrt(vx * vx + vy * vy);
-	skew /= scale_y;
-
-	/* A flip turns the first column around and negates its scale. */
-	if (ux * vy - uy * vx < 0.0) {
-		scale_x = -scale_x;
-		ux = -ux;
-		uy = -uy;
-		skew = -skew;
-	}
-	parts->translate[0] = matrix->e;
-	parts->translate[1] = matrix->f;
-	parts->scale[0] = scale_x;
-	parts->scale[1] = scale_y;
-	parts->skew = skew;
-	parts->angle = atan2(uy, ux) * 180.0 / MOTION_PI;
-	return 1;
-}
-
-/* Whether a function list translates by a percentage or a kept calculation (which a matrix cannot keep: it is not known before the layout). */
-static int
-motion_has_percent(
-	const struct css_transform_op *ops,
-	int count)
-{
-	int index;
-
-	for (index = 0; index < count; index++) {
-		if (ops[index].kind != CSS_TRANSFORM_TRANSLATE)
-			continue;
-
-		/* The number of a kept calculation's entry is never zero. */
-		if ((css_length_relative(&ops[index].length[0]) && ops[index].length[0].value != 0.0f) ||
-		    (css_length_relative(&ops[index].length[1]) && ops[index].length[1].value != 0.0f))
-			return 1;
-	}
-	return 0;
-}
-
-/* Makes the functions the first of two lists is (taken at the start) or the second (at the end): one list, switched at the half. */
-static int
-motion_mix_discrete(
-	const struct motion_value *a,
-	const struct motion_value *b,
-	float t,
-	struct css_transform_op *out)
-{
-	const struct motion_value *chosen;
-
-	chosen = t < 0.5f ? a : b;
-	if (chosen->count > 0)
-		memcpy(out, chosen->ops, (size_t)chosen->count * sizeof(*out));
-	return chosen->count;
-}
-
-/*
- * Mixes two lists that are not the same functions in the same order as one matrix: the matrix of each is taken apart, the parts
- * are mixed (the angle by the shorter way) and put together again.  A list that translates by a percentage, or a matrix with no
- * inverse, is switched at the half instead.  Returns the number of functions it wrote to out.
- */
-static int
-motion_mix_matrix(
-	const struct motion_value *a,
-	const struct motion_value *b,
-	float t,
-	struct css_transform_op *out)
-{
-	struct css_matrix matrix_a;
-	struct css_matrix matrix_b;
-	struct motion_parts parts_a;
-	struct motion_parts parts_b;
-	double angle_a;
-	double angle_b;
-	double angle;
-	double sine;
-	double cosine;
-	double scale_x;
-	double scale_y;
-	double skew;
-
-	if (motion_has_percent(a->ops, a->count) || motion_has_percent(b->ops, b->count))
-		return motion_mix_discrete(a, b, t, out);
-	css_transform_list_matrix(a->ops, a->count, 0.0f, 0.0f, &matrix_a);
-	css_transform_list_matrix(b->ops, b->count, 0.0f, 0.0f, &matrix_b);
-	if (!motion_decompose(&matrix_a, &parts_a) || !motion_decompose(&matrix_b, &parts_b))
-		return motion_mix_discrete(a, b, t, out);
-
-	/* The shorter way round. */
-	angle_a = parts_a.angle;
-	angle_b = parts_b.angle;
-	if (fabs(angle_a - angle_b) > 180.0) {
-		if (angle_a > angle_b)
-			angle_a -= 360.0;
-		else
-			angle_a += 360.0;
-	}
-	angle = (angle_a + (angle_b - angle_a) * (double)t) * MOTION_PI / 180.0;
-	scale_x = parts_a.scale[0] + (parts_b.scale[0] - parts_a.scale[0]) * (double)t;
-	scale_y = parts_a.scale[1] + (parts_b.scale[1] - parts_a.scale[1]) * (double)t;
-	skew = parts_a.skew + (parts_b.skew - parts_a.skew) * (double)t;
-	sine = sin(angle);
-	cosine = cos(angle);
-
-	/* Rotation, then the shear along x, then the scales: the first column is the rotated x axis, the second the shear's. */
-	memset(out, 0, sizeof(*out));
-	out->kind = CSS_TRANSFORM_MATRIX;
-	out->number[0] = (float)(cosine * scale_x);
-	out->number[1] = (float)(sine * scale_x);
-	out->number[2] = (float)((cosine * skew - sine) * scale_y);
-	out->number[3] = (float)((sine * skew + cosine) * scale_y);
-	out->number[4] = (float)(parts_a.translate[0] + (parts_b.translate[0] - parts_a.translate[0]) * (double)t);
-	out->number[5] = (float)(parts_a.translate[1] + (parts_b.translate[1] - parts_a.translate[1]) * (double)t);
-	return 1;
-}
-
-/*
- * Mixes the functions of two transforms into out (CSS_TRANSFORMS of room): function by function when the lists are the same
- * kinds in the same order (none is a list of functions that do nothing, of the kinds of the other), as one matrix otherwise.
- * Returns how many functions it wrote.
- */
-static int
-motion_mix_ops(
-	const struct motion_value *a,
-	const struct motion_value *b,
-	float t,
-	struct css_calc_holder *holder,
-	struct css_transform_op *out)
-{
-	struct css_transform_op identity[CSS_TRANSFORMS];
-	const struct css_transform_op *left;
-	const struct css_transform_op *right;
-	int count;
-	int index;
-
-	if (a->count == 0 && b->count == 0)
-		return 0;
-	left = a->ops;
-	right = b->ops;
-	count = a->count;
-	if (a->count == 0) {
-		for (index = 0; index < b->count; index++)
-			motion_identity_op(&b->ops[index], &identity[index]);
-		left = identity;
-		count = b->count;
-	} else if (b->count == 0) {
-		for (index = 0; index < a->count; index++)
-			motion_identity_op(&a->ops[index], &identity[index]);
-		right = identity;
-	} else if (a->count != b->count) {
-		return motion_mix_matrix(a, b, t, out);
-	}
-	for (index = 0; index < count; index++) {
-		if (!motion_op_match(&left[index], &right[index]))
-			return motion_mix_matrix(a, b, t, out);
-	}
-	for (index = 0; index < count; index++)
-		motion_mix_op(&left[index], &right[index], t, holder, &out[index]);
-	return count;
 }
 
 /* Mixes a length of a track: one of pixels is never negative, past the ends of a timing function too. */
@@ -3185,7 +2905,7 @@ motion_mix_offset_path(
 		at_b = &center;
 		if (b->whole != 0.0)
 			at_b = &b->edges[index];
-		out->edges[index] = motion_mix_length(at_a, at_b, t, holder);
+		out->edges[index] = css_motion_length_mix(at_a, at_b, t, holder);
 	}
 }
 
@@ -3370,20 +3090,11 @@ motion_mix_rotate(
 {
 	double axis_a[3];
 	double axis_b[3];
-	double from[4];
-	double to[4];
-	double mixed[4];
 	double angle_a;
 	double angle_b;
 	double dot;
-	double theta;
-	double length;
-	double half;
-	double share_a;
-	double share_b;
 	int turns_a;
 	int turns_b;
-	int index;
 
 	/* The ends are the values as they are. */
 	if (t == 0.0f || t == 1.0f) {
@@ -3411,45 +3122,8 @@ motion_mix_rotate(
 		return;
 	}
 
-	/* Two axes: the quaternions of both, along the shorter way round. */
-	half = angle_a * MOTION_PI / 360.0;
-	for (index = 0; index < 3; index++)
-		from[index] = axis_a[index] * sin(half);
-	from[3] = cos(half);
-	half = angle_b * MOTION_PI / 360.0;
-	for (index = 0; index < 3; index++)
-		to[index] = axis_b[index] * sin(half);
-	to[3] = cos(half);
-	dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3];
-	if (dot < 0.0) {
-		dot = -dot;
-		for (index = 0; index < 4; index++)
-			to[index] = -to[index];
-	}
-	share_a = 1.0 - (double)t;
-	share_b = (double)t;
-	if (dot < 0.9995) {
-		theta = acos(dot);
-		share_a = sin((1.0 - (double)t) * theta) / sin(theta);
-		share_b = sin((double)t * theta) / sin(theta);
-	}
-	for (index = 0; index < 4; index++)
-		mixed[index] = share_a * from[index] + share_b * to[index];
-	length = sqrt(mixed[0] * mixed[0] + mixed[1] * mixed[1] + mixed[2] * mixed[2] + mixed[3] * mixed[3]);
-	if (mixed[3] < 0.0)
-		length = -length;
-	for (index = 0; index < 4; index++)
-		mixed[index] /= length;
-
-	/* Back to an axis and an angle. */
-	half = sqrt(mixed[0] * mixed[0] + mixed[1] * mixed[1] + mixed[2] * mixed[2]);
-	if (half < 1e-9) {
-		out->turn[2] = 1.0f;
-		return;
-	}
-	for (index = 0; index < 3; index++)
-		out->turn[index] = (float)(mixed[index] / half);
-	out->turn[3] = (float)(2.0 * atan2(half, mixed[3]) * 180.0 / MOTION_PI);
+	/* Two axes: both turn (one that did not took the other's axis), and mix as two rotations do. */
+	css_rotation_mix(a->turn, b->turn, t, out->turn);
 }
 
 /*
@@ -3477,14 +3151,14 @@ motion_mix(
 	out->translate[1].unit = CSS_UNIT_PX;
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
-		out->count = motion_mix_ops(a, b, t, holder, buffer->ops);
+		out->count = css_transform_list_mix(a->ops, a->count, b->ops, b->count, t, holder, buffer->ops);
 		out->ops = out->count > 0 ? buffer->ops : NULL;
 		out->set = a->set || b->set;
 		break;
 	case CSS_MOTION_TRANSLATE:
 		out->own = a->own | b->own;
-		out->translate[0] = motion_mix_length(&a->translate[0], &b->translate[0], t, holder);
-		out->translate[1] = motion_mix_length(&a->translate[1], &b->translate[1], t, holder);
+		out->translate[0] = css_motion_length_mix(&a->translate[0], &b->translate[0], t, holder);
+		out->translate[1] = css_motion_length_mix(&a->translate[1], &b->translate[1], t, holder);
 		out->translate_z = motion_lerp(a->translate_z, b->translate_z, t);
 		break;
 	case CSS_MOTION_SCALE:
@@ -3534,14 +3208,14 @@ motion_mix(
 				if (a->edges[index].unit == CSS_UNIT_AUTO || b->edges[index].unit == CSS_UNIT_AUTO)
 					out->edges[index] = t < 0.5f ? a->edges[index] : b->edges[index];
 				else
-					out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
+					out->edges[index] = css_motion_length_mix(&a->edges[index], &b->edges[index], t, holder);
 			}
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_RADIUS) {
 			/* Each radius as a length; one of pixels or of a percentage alone is held at 0 (a timing function may overshoot). */
 			for (index = 0; index < 2; index++) {
-				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
+				out->edges[index] = css_motion_length_mix(&a->edges[index], &b->edges[index], t, holder);
 				if (out->edges[index].value < 0.0f &&
 				    (out->edges[index].unit == CSS_UNIT_PX || out->edges[index].offset == 0.0f))
 					out->edges[index].value = 0.0f;
@@ -3549,7 +3223,7 @@ motion_mix(
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
-			out->length = motion_mix_length(&a->length, &b->length, t, holder);
+			out->length = css_motion_length_mix(&a->length, &b->length, t, holder);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_SIZE) {
@@ -3570,7 +3244,7 @@ motion_mix(
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN) {
 			for (index = 0; index < 2; index++)
-				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
+				out->edges[index] = css_motion_length_mix(&a->edges[index], &b->edges[index], t, holder);
 			out->number = motion_lerp(a->number, b->number, t);
 			break;
 		}
@@ -3602,7 +3276,7 @@ motion_mix(
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
-			out->length = motion_mix_length(&a->length, &b->length, t, holder);
+			out->length = css_motion_length_mix(&a->length, &b->length, t, holder);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -8131,9 +7805,12 @@ css_motion_style_mix(
 	return error;
 }
 
-/* The sum of two lengths: alike units add their numbers, a pixel length and a percentage give a percentage with the pixels in offset, a calculation among them gives a calculation. */
-static struct css_length
-motion_add_length(
+/*
+ * Adds two lengths: alike units add their numbers, a pixel length and a percentage give a percentage with the pixels in
+ * offset, a calculation among them gives a calculation.
+ */
+struct css_length
+css_motion_length_add(
 	const struct css_length *a,
 	const struct css_length *b,
 	struct css_calc_holder *holder)
@@ -8162,40 +7839,6 @@ motion_add_length(
 	return out;
 }
 
-/* Accumulates two functions of the same kind (motion_op_match): their numbers summed, a scale's as a + b - 1. */
-static void
-motion_accumulate_op(
-	const struct css_transform_op *a,
-	const struct css_transform_op *b,
-	struct css_calc_holder *holder,
-	struct css_transform_op *out)
-{
-	int index;
-
-	*out = *a;
-	switch (a->kind) {
-	case CSS_TRANSFORM_TRANSLATE:
-		out->length[0] = motion_add_length(&a->length[0], &b->length[0], holder);
-		out->length[1] = motion_add_length(&a->length[1], &b->length[1], holder);
-		out->number[0] = a->number[0] + b->number[0];
-		break;
-	case CSS_TRANSFORM_SCALE:
-		for (index = 0; index < 3; index++)
-			out->number[index] = a->number[index] + b->number[index] - 1.0f;
-		break;
-	case CSS_TRANSFORM_ROTATE3D:
-		out->number[3] = a->number[3] + b->number[3];
-		break;
-	case CSS_TRANSFORM_SKEW:
-		out->number[0] = a->number[0] + b->number[0];
-		out->number[1] = a->number[1] + b->number[1];
-		break;
-	default:
-		out->number[0] = a->number[0] + b->number[0];
-		break;
-	}
-}
-
 /*
  * Composites the value a keyframe gives a channel in a style onto the value under it (the style before the keyframe applied):
  * accumulate 0 adds (the functions of transform after the ones under them, translations summed, scales multiplied), 1 accumulates
@@ -8215,7 +7858,6 @@ css_motion_style_compose(
 	struct motion_value below;
 	struct motion_value above;
 	struct motion_value out;
-	int matching;
 	int index;
 
 	motion_get(under, channel, &below);
@@ -8223,13 +7865,9 @@ css_motion_style_compose(
 	out = above;
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
-		matching = accumulate && below.count == above.count;
-		for (index = 0; matching && index < below.count; index++)
-			matching = motion_op_match(&below.ops[index], &above.ops[index]);
-		if (matching) {
-			for (index = 0; index < below.count; index++)
-				motion_accumulate_op(&below.ops[index], &above.ops[index], holder, &buffer[index]);
-			out.count = below.count;
+		if (accumulate) {
+			/* The functions pair as for a mix, and each pair adds what the two do. */
+			out.count = css_transform_list_accumulate(below.ops, below.count, above.ops, above.count, holder, buffer);
 		} else {
 			if (below.count + above.count > CSS_TRANSFORMS)
 				return 0;
@@ -8244,8 +7882,8 @@ css_motion_style_compose(
 		break;
 	case CSS_MOTION_TRANSLATE:
 		out.own = below.own | above.own;
-		out.translate[0] = motion_add_length(&below.translate[0], &above.translate[0], holder);
-		out.translate[1] = motion_add_length(&below.translate[1], &above.translate[1], holder);
+		out.translate[0] = css_motion_length_add(&below.translate[0], &above.translate[0], holder);
+		out.translate[1] = css_motion_length_add(&below.translate[1], &above.translate[1], holder);
 		out.translate_z = below.translate_z + above.translate_z;
 		break;
 	case CSS_MOTION_SCALE:

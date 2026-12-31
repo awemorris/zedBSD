@@ -58,7 +58,7 @@ struct construct_shape {
 
 static void construct_gather(const struct wgsl_checker *checker, uint32_t node, struct construct_arguments *arguments);
 static int construct_load(struct wgsl_checker *checker, const struct construct_arguments *arguments);
-static void construct_shape_of(const struct wgsl_checker *checker, uint32_t type, struct construct_shape *shape);
+static void construct_shape_of(const struct wgsl_types *types, uint32_t type, struct construct_shape *shape);
 static int construct_argument_shape(struct wgsl_checker *checker, uint32_t argument, struct construct_shape *shape, uint32_t *type);
 static int construct_refuse(struct wgsl_checker *checker, uint32_t node, const char *text);
 static int construct_zero(struct wgsl_checker *checker, uint32_t node, uint32_t type);
@@ -230,14 +230,14 @@ construct_load(
 /* Reads what a type is made of. */
 static void
 construct_shape_of(
-	const struct wgsl_checker *checker,
+	const struct wgsl_types *types,
 	uint32_t type,
 	struct construct_shape *shape)
 {
 	const struct wgsl_type *found;
 
 	/* What is no scalar, vector or matrix has no kind. */
-	found = wgsl_type_at(&checker->checked->types, type);
+	found = wgsl_type_at(types, type);
 	shape->kind = 0;
 	shape->columns = 1;
 	shape->rows = 1;
@@ -279,7 +279,7 @@ construct_argument_shape(
 	status = wgsl_expression_value(checker, argument, type);
 	if (status != 0)
 		return status;
-	construct_shape_of(checker, *type, shape);
+	construct_shape_of(&checker->checked->types, *type, shape);
 
 	/* Succeeded: the shape is read. */
 	return 0;
@@ -333,17 +333,11 @@ construct_cast(
 	const struct construct_arguments *arguments,
 	uint32_t type)
 {
-	struct construct_shape from;
-	struct construct_shape to;
-	union wgsl_slot slots[CONSTRUCT_SLOTS];
-	union wgsl_slot slot;
 	const char *why;
 	uint32_t argument;
 	uint32_t taken;
 	uint32_t number;
 	uint32_t made;
-	uint32_t index;
-	uint32_t width;
 	int quiet;
 	int status;
 
@@ -366,26 +360,60 @@ construct_cast(
 	quiet = wgsl_expression_quiet(checker, node);
 	made = 0;
 	if (arguments->stage == WGSL_STAGE_CONST && quiet == 0 && number != 0U) {
-		if (taken == type) {
-			made = number;
-		} else {
-			/* Each component is converted as a scalar constructor converts it. */
-			construct_shape_of(checker, taken, &from);
-			construct_shape_of(checker, type, &to);
-			width = to.columns * to.rows;
-			why = NULL;
-			for (index = 0; index < width; index++) {
-				slot = wgsl_value_slot(&checker->checked->values, number, index);
-				status = wgsl_scalar_cast(from.kind, to.kind, slot, &slots[index], &why);
-				if (status != 0)
-					return wgsl_check_made(checker, node, status, why);
-			}
-			status = wgsl_value_make(&checker->checked->values, &checker->checked->types, type, slots, &made, &why);
-			if (status != 0)
-				return wgsl_check_made(checker, node, status, why);
-		}
+		why = NULL;
+		status = wgsl_construct_cast_value(&checker->checked->values, &checker->checked->types, number, type, &made, &why);
+		if (status != 0)
+			return wgsl_check_made(checker, node, status, why);
 	}
 	wgsl_expression_give(checker, node, type, (enum wgsl_stage)arguments->stage, made);
+
+	/* Succeeded: the converted value. */
+	return 0;
+}
+
+/*
+ * Makes the value of a scalar, vector or matrix converted component by
+ * component to a type, as a value constructor converts it; a value of the type
+ * already is itself.
+ */
+int
+wgsl_construct_cast_value(
+	struct wgsl_values *values,
+	const struct wgsl_types *types,
+	uint32_t argument,
+	uint32_t type,
+	uint32_t *number,
+	const char **why)
+{
+	const struct wgsl_value *value;
+	struct construct_shape from;
+	struct construct_shape to;
+	union wgsl_slot slots[CONSTRUCT_SLOTS];
+	union wgsl_slot slot;
+	uint32_t index;
+	uint32_t width;
+	int status;
+
+	/* The same type keeps the value. */
+	value = wgsl_value_at(values, argument);
+	if (value->type == type) {
+		*number = argument;
+		return 0;
+	}
+	construct_shape_of(types, value->type, &from);
+	construct_shape_of(types, type, &to);
+
+	/* Each component is converted as a scalar constructor converts it. */
+	width = to.columns * to.rows;
+	for (index = 0; index < width; index++) {
+		slot = wgsl_value_slot(values, argument, index);
+		status = wgsl_scalar_cast(from.kind, to.kind, slot, &slots[index], why);
+		if (status != 0)
+			return status;
+	}
+	status = wgsl_value_make(values, types, type, slots, number, why);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the converted value. */
 	return 0;

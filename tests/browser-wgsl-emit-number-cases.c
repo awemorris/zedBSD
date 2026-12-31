@@ -154,7 +154,7 @@ static void number_select_kind(unsigned kind);
 static void number_matrices(void);
 static void number_determinants(void);
 static void number_transposes(unsigned columns);
-static void number_later(void);
+static void number_textures(void);
 
 /* The functions of one component at a time, on ordinary values; the last of a set tries edge and domain ends. */
 static const struct number_case number_cases[] = {
@@ -267,7 +267,7 @@ emit_number_cases(void)
 	number_matrices();
 
 	/* What is not written yet is refused. */
-	number_later();
+	number_textures();
 }
 
 /* Adds text to the source. */
@@ -1805,19 +1805,21 @@ number_matrices(void)
 		number_transposes(columns);
 }
 
-/* The built-in functions of the later parts are refused as not translated yet. */
+/* A texture's load and dimensions in a compute shader are translated. */
 static void
-number_later(void)
+number_textures(void)
 {
 	/* Textures. */
-	emit_refused("number-texture-load",
+	emit_driver_refuses_by("nvrtx", "image or sampler access in a compute shader");
+	(void)emit_only("number-texture-load",
 		"@group(0) @binding(0) var t: texture_2d<u32>;\n"
 		"@group(0) @binding(1) var<storage, read_write> r: array<u32>;\n"
 		"@compute @workgroup_size(1) fn main() { r[0] = textureLoad(t, vec2i(0), 0).x; }\n",
-		ENOTSUP, WGSL_EMIT_LATER);
-	emit_refused("number-texture",
+		NULL);
+	emit_driver_refuses_by("nvrtx", "image or sampler access in a compute shader");
+	(void)emit_only("number-texture",
 		"@group(0) @binding(0) var t: texture_2d<f32>;\n"
 		"@group(0) @binding(1) var<storage, read_write> r: array<u32>;\n"
 		"@compute @workgroup_size(1) fn main() { r[0] = textureDimensions(t).x; }\n",
-		ENOTSUP, WGSL_EMIT_LATER);
+		NULL);
 }

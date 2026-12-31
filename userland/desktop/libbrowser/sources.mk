@@ -204,6 +204,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/emit-stage.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-expression.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-operator.c \
+	$(LIBBROWSER_DIR)/wgsl/override.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-builtin.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-pack.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-convert.c \
@@ -216,6 +217,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/emit-resource.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-sync.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-sample.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-texel.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-binding.c \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c
@@ -265,8 +267,12 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
+	$(LIBBROWSER_DIR)/webgpu/device.c \
+	$(LIBBROWSER_DIR)/webgpu/error.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
+	$(LIBBROWSER_DIR)/webgpu/object.c \
+	$(LIBBROWSER_DIR)/webgpu/session.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
@@ -323,6 +329,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/transform.c \
 	$(LIBBROWSER_DIR)/css/offset-path.c \
 	$(LIBBROWSER_DIR)/css/shape-mix.c \
+	$(LIBBROWSER_DIR)/css/transform-mix.c \
 	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/timing.c \

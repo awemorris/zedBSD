@@ -509,6 +509,12 @@ struct browser_view {
 	struct view_left pending_left;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
+	/*
+	 * The page_serial of the page shown while the navigation being started is one its script or a link of it asked for
+	 * (0: it is not), and that of the load in flight: a window.stop() of that page gives the load up.
+	 */
+	uint64_t navigation_starter;
+	uint64_t pending_starter;
 	/* navigation_scripted of the navigation started last, which marks the step it leaves once its page arrives. */
 	int leaving_scripted;
 	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
@@ -10042,6 +10048,7 @@ view_start_request(
 	view->pending_step = step;
 	view->pending_index = history_index;
 	view->pending_reload = view->navigation_reload;
+	view->pending_starter = view->navigation_starter;
 	view->pending_entry = view->navigation_entry;
 	view->pending_revalidate = view->navigation_revalidate;
 	if (view->callbacks.load != NULL)
@@ -15999,7 +16006,18 @@ view_script_navigation_of(
 	int foreign;
 	int scripted;
 	int reload;
+	int stopped;
 	int error;
+
+	/* A window.stop() of the page shown gives up the load its script or a link of it started. */
+	stopped = bind_take_stop(page->window);
+	if (stopped && page == view->page && view->pending_starter == view->page_serial) {
+		view_stop_load(view, 1);
+
+		/* The program may have let the page go when it heard of it. */
+		if (view->page != page)
+			return;
+	}
 
 	/* The request, if any, and the origin of another window whose script asked for it (asked before it is taken). */
 	wb_buffer_init(&given);
@@ -16019,7 +16037,9 @@ view_script_navigation_of(
 	if (!replace && page == view->page) {
 		view->navigation_scripted = scripted;
 		view->navigation_rules = rules;
+		view->navigation_starter = view->page_serial;
 		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started, post);
+		view->navigation_starter = 0;
 		view->navigation_rules = NULL;
 		view->navigation_scripted = 0;
 		free(rules);
@@ -16102,11 +16122,13 @@ view_script_navigation_of(
 			view->navigation_reload = page == view->page && replace == BIND_NAVIGATION_REVALIDATE;
 			if (page != view->page && replace == BIND_NAVIGATION_REVALIDATE)
 				view_left_fill(view, page, &view->navigation_left);
+			view->navigation_starter = page == view->page ? view->page_serial : 0;
 			if (held != NULL) {
 				(void)view_resend_post(view, wb_buffer_string(&path), step, history_index);
 			} else {
 				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referer, referrer_policy, started, post);
 			}
+			view->navigation_starter = 0;
 			view_left_drop(&view->navigation_left);
 			view->navigation_revalidate = 0;
 			view->navigation_reload = 0;
