@@ -95,6 +95,8 @@ struct webgpu_session {
 	struct webgpu_limits limits;
 	struct wb_vector devices;	/* struct webgpu_device *: those that are not over */
 	struct wb_vector waits;		/* struct webgpu_wait: what waits for a serial, in the order it was asked */
+	struct wb_vector shapes;	/* the group layout shapes in use, ordered (layout-shape.c) */
+	uint64_t next_shape;		/* the last shape number given out */
 	uint64_t next_id;
 	uint64_t completed;
 	uint8_t lost;

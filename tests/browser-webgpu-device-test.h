@@ -52,5 +52,6 @@ void test_forget_replies(struct test_fixture *fixture);
 /* The groups of checks. */
 void test_device_cases(void);
 void test_buffer_cases(void);
+void test_layout_cases(void);
 
 #endif
