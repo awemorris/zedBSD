@@ -45,6 +45,9 @@
  */
 enum val_open_kind {
 	VAL_OPEN_ARRAY,
+	/* The elements of an array that has other properties, then those. */
+	VAL_OPEN_NAMED_ELEMENTS,
+	VAL_OPEN_ARRAY_NAMES,
 	VAL_OPEN_OBJECT,
 	VAL_OPEN_MAP,
 	VAL_OPEN_SET,
@@ -207,8 +210,11 @@ static size_t val_view_elem_size(const struct wb_idb_value_item *item);
 static int val_geometry_valid(const struct wb_idb_value_item *item, uint64_t count);
 static int val_open_add_object(struct wb_idb_object_span **objects, size_t *count, size_t *capacity, uint32_t start, uint32_t *id_out);
 static int val_open_push_frame(struct val_open_frame **stack, size_t *count, size_t *capacity, uint32_t object_id, uint32_t remaining, unsigned char kind);
+static int val_tag_is_array(unsigned char tag);
+static int val_name_is_array_index(const struct wb_idb_value_item *item);
 static int val_name_compare(const void *left, const void *right);
 static int val_open_check_names(const struct wb_idb_value *value);
+static int val_open_read_property_count(struct wb_idb_value_reader *reader, size_t min_bytes, uint32_t *count_out);
 static int val_open_read_buffer_ref(struct wb_idb_value_reader *reader, struct wb_idb_object_span **objects, size_t *object_count, size_t *object_cap, size_t *buf_length);
 static int val_find_object_id(const struct wb_idb_value *value, size_t pos, uint32_t *id_out);
 static int val_tag_is_object(unsigned char tag);
@@ -590,7 +596,9 @@ wb_idb_value_open(
 	uint64_t bits;
 	uint32_t obj_id;
 	uint32_t geom_index;
+	uint32_t names;
 	unsigned char tag;
+	unsigned char kind;
 	int pushed_container;
 	int in_files;
 	int valid;
@@ -622,14 +630,26 @@ wb_idb_value_open(
 			goto fail;
 		}
 
-		/* Reads the property name before each object property value. */
-		if (stack_count > 0 && stack[stack_count - 1U].kind == VAL_OPEN_OBJECT) {
+		/* Reads the property name before each property value. */
+		kind = VAL_OPEN_ARRAY;
+		if (stack_count > 0)
+			kind = stack[stack_count - 1U].kind;
+		if (kind == VAL_OPEN_OBJECT || kind == VAL_OPEN_ARRAY_NAMES) {
 			error = wb_idb_value_reader_next(&reader, &item);
 			if (error != 0)
 				goto fail;
 			if (item.type != WB_IDB_ITEM_STRING) {
 				error = EINVAL;
 				goto fail;
+			}
+
+			/* An array's elements are not named again, nor is its length. */
+			if (kind == VAL_OPEN_ARRAY_NAMES) {
+				valid = !val_name_is_array_index(&item) && !val_item_equals_ascii(&item, "length");
+				if (!valid) {
+					error = EINVAL;
+					goto fail;
+				}
 			}
 
 			min_bytes--;
@@ -667,7 +687,9 @@ wb_idb_value_open(
 			break;
 
 		case 'h':
-			if (stack_count == 0 || stack[stack_count - 1U].kind != VAL_OPEN_ARRAY) {
+			if (stack_count == 0 ||
+			    (stack[stack_count - 1U].kind != VAL_OPEN_ARRAY &&
+			     stack[stack_count - 1U].kind != VAL_OPEN_NAMED_ELEMENTS)) {
 				error = EINVAL;
 				goto fail;
 			}
@@ -755,6 +777,44 @@ wb_idb_value_open(
 				pushed_container = 1;
 			}
 
+			break;
+
+		case 'A':
+			error = val_open_add_object(&objects, &object_count, &object_cap, (uint32_t)tag_pos, &obj_id);
+			if (error != 0)
+				goto fail;
+			error = wb_idb_value_reader_next(&reader, &item);
+			if (error != 0)
+				goto fail;
+			remaining_bytes = reader.length - reader.at;
+			error = val_item_as_uint(&item, (uint64_t)WB_IDB_VALUE_ITEMS_MAX, &count_u64);
+			if (error != 0)
+				goto fail;
+
+			/* After the elements come the count of the names and at least one name and value. */
+			if (remaining_bytes < min_bytes ||
+			    (size_t)count_u64 > remaining_bytes - min_bytes ||
+			    remaining_bytes - min_bytes - (size_t)count_u64 < 3U) {
+				error = EINVAL;
+				goto fail;
+			}
+
+			if (count_u64 == 0U) {
+				error = val_open_read_property_count(&reader, min_bytes, &names);
+				if (error != 0)
+					goto fail;
+				error = val_open_push_frame(&stack, &stack_count, &stack_cap, obj_id, names, VAL_OPEN_ARRAY_NAMES);
+				if (error != 0)
+					goto fail;
+				min_bytes += (size_t)names * 2U;
+			} else {
+				error = val_open_push_frame(&stack, &stack_count, &stack_cap, obj_id, (uint32_t)count_u64, VAL_OPEN_NAMED_ELEMENTS);
+				if (error != 0)
+					goto fail;
+				min_bytes += (size_t)count_u64 + 3U;
+			}
+
+			pushed_container = 1;
 			break;
 
 		case 'o':
@@ -1239,6 +1299,19 @@ wb_idb_value_open(
 			stack[stack_count - 1U].remaining--;
 			if (stack[stack_count - 1U].remaining > 0U)
 				break;
+
+			/* A named array's elements are followed by its other properties. */
+			if (stack[stack_count - 1U].kind == VAL_OPEN_NAMED_ELEMENTS) {
+				min_bytes -= 3U;
+				error = val_open_read_property_count(&reader, min_bytes, &names);
+				if (error != 0)
+					goto fail;
+				stack[stack_count - 1U].kind = VAL_OPEN_ARRAY_NAMES;
+				stack[stack_count - 1U].remaining = names;
+				min_bytes += (size_t)names * 2U;
+				break;
+			}
+
 			objects[stack[stack_count - 1U].object_id].end = (uint32_t)reader.at;
 			stack_count--;
 		}
@@ -1416,6 +1489,7 @@ wb_idb_value_keys(
 	struct val_eval_state state;
 	struct wb_idb_key_writer writer;
 	size_t index;
+	int is_array;
 	int found;
 	int key_status;
 	int error;
@@ -1531,7 +1605,8 @@ wb_idb_value_keys(
 	if (path->multi_entry) {
 		if (state.kind == VAL_EVAL_NODE) {
 			state.pos = val_resolve_ref(value, state.pos);
-			if (value->bytes[state.pos] == 'a') {
+			is_array = val_tag_is_array(value->bytes[state.pos]);
+			if (is_array) {
 				error = val_extract_multi(value, state.pos, NULL, out, result);
 				if (error != 0) {
 					wb_idb_key_list_release(out);
@@ -2302,6 +2377,47 @@ val_open_push_frame(
 	return 0;
 }
 
+/* Reports whether a tape letter is an array's, with other properties or without. */
+static int
+val_tag_is_array(
+	unsigned char tag)
+{
+	/* The two letters of an array. */
+	if (tag == 'a' || tag == 'A')
+		return 1;
+
+	/* Succeeded: it is no array. */
+	return 0;
+}
+
+/* Reports whether a name is an array index as a property: the decimal form of 0 to 2^32 - 2. */
+static int
+val_name_is_array_index(
+	const struct wb_idb_value_item *item)
+{
+	uint64_t value;
+	size_t index;
+
+	/* Digits are one byte each, and ten of them hold the largest index. */
+	if (item->width != 1U || item->length == 0U || item->length > 10U)
+		return 0;
+	if (item->bytes[0] == '0' && item->length > 1U)
+		return 0;
+	value = 0U;
+	for (index = 0; index < item->length; index++) {
+		if (item->bytes[index] < '0' || item->bytes[index] > '9')
+			return 0;
+		value = value * 10U + (uint64_t)(item->bytes[index] - '0');
+	}
+
+	/* The largest 32-bit number is a length, not an index. */
+	if (value >= UINT32_MAX)
+		return 0;
+
+	/* Succeeded: the name is an index. */
+	return 1;
+}
+
 /* Orders property names by width, length and bytes. */
 static int
 val_name_compare(
@@ -2342,6 +2458,7 @@ val_open_check_names(
 	size_t object;
 	size_t index;
 	size_t at;
+	unsigned char tag;
 	int cmp;
 	int error;
 
@@ -2350,11 +2467,20 @@ val_open_check_names(
 	error = 0;
 	for (object = 0; error == 0 && object < value->object_count; object++) {
 		at = (size_t)value->objects[object].start;
-		if (value->bytes[at] != 'o')
+		tag = value->bytes[at];
+		if (tag != 'o' && tag != 'A')
 			continue;
 
-		/* One property cannot repeat a name. */
+		/* A named array's names follow its elements. */
 		at++;
+		if (tag == 'A') {
+			(void)val_read_item_at(value->bytes, value->length, &at, &item);
+			count = (size_t)item.number;
+			for (index = 0; index < count; index++)
+				at = val_skip_node(value, at);
+		}
+
+		/* One property cannot repeat a name. */
 		(void)val_read_item_at(value->bytes, value->length, &at, &item);
 		count = (size_t)item.number;
 		if (count < 2U)
@@ -2396,6 +2522,40 @@ val_open_check_names(
 
 	/* Succeeded or not: error says which. */
 	return error;
+}
+
+/* Reads the count of an array's other properties: at least one, each a name and a value the bytes left can hold. */
+static int
+val_open_read_property_count(
+	struct wb_idb_value_reader *reader,
+	size_t min_bytes,
+	uint32_t *count_out)
+{
+	struct wb_idb_value_item item;
+	size_t remaining;
+	uint64_t count;
+	int error;
+
+	/* An array with no other property is written as 'a'. */
+	error = wb_idb_value_reader_next(reader, &item);
+	if (error != 0)
+		return error;
+	error = val_item_as_uint(&item, (uint64_t)WB_IDB_VALUE_ITEMS_MAX, &count);
+	if (error != 0)
+		return error;
+	if (count == 0U)
+		return EINVAL;
+
+	/* Each takes two items at least, beyond those already owed. */
+	remaining = reader->length - reader->at;
+	if (remaining < min_bytes ||
+	    (size_t)count > remaining / 2U ||
+	    (size_t)count * 2U > remaining - min_bytes)
+		return EINVAL;
+	*count_out = (uint32_t)count;
+
+	/* Succeeded: count_out holds the count. */
+	return 0;
 }
 
 /* Reads and validates the ArrayBuffer value ('X', 'Z' or 'r' to one of them) inside a 'V' or 'W' view. */
@@ -2628,7 +2788,7 @@ val_lookup_node_property(
 	tag = value->bytes[pos];
 	at = pos + 1U;
 
-	/* Resolves built-in properties and plain-object own properties. */
+	/* Resolves built-in properties and the own properties of plain objects and arrays. */
 	switch (tag) {
 	case 's':
 	case 'S':
@@ -2649,7 +2809,23 @@ val_lookup_node_property(
 		next->number = item.number;
 		return 1;
 
+	case 'A':
 	case 'o':
+		if (tag == 'A') {
+			(void)val_read_item_at(value->bytes, value->length, &at, &item);
+			matches = val_segment_equals_ascii(segment, "length");
+			if (matches) {
+				next->kind = VAL_EVAL_NUMBER;
+				next->number = item.number;
+				return 1;
+			}
+
+			/* The other names follow the elements. */
+			count = (uint64_t)item.number;
+			for (index = 0; index < count; index++)
+				at = val_skip_node(value, at);
+		}
+
 		(void)val_read_item_at(value->bytes, value->length, &at, &item);
 		count = (uint64_t)item.number;
 		found = 0;
@@ -3180,11 +3356,13 @@ val_write_node_key(
 	size_t at;
 	size_t ancestor;
 	uint32_t obj_id;
+	int is_array;
 	int error;
 
 	/* Handles non-array values without entering the array stack loop. */
 	target = val_resolve_ref(value, pos);
-	if (value->bytes[target] != 'a') {
+	is_array = val_tag_is_array(value->bytes[target]);
+	if (!is_array) {
 		error = val_write_scalar_node(value, target, writer, result);
 		if (error != 0)
 			return error;
@@ -3242,7 +3420,8 @@ val_write_node_key(
 		}
 
 		/* Opens a nested array after checking active ancestors for a cycle. */
-		if (value->bytes[target] == 'a') {
+		is_array = val_tag_is_array(value->bytes[target]);
+		if (is_array) {
 			(void)val_find_object_id(value, target, &obj_id);
 			for (ancestor = 0; ancestor < frame_count; ancestor++) {
 				if (frames[ancestor].object_id == obj_id) {

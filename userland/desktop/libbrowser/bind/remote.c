@@ -21,8 +21,8 @@
  * parent or its top, and as the source of a message, as the window itself.
  *
  * A message is written out of the sender's heap as a tape of plain items
- * (the structured clone's serialization: primitives, Arrays, plain
- * objects, Map, Set, Date, RegExp, the wrappers of primitives, Errors,
+ * (the structured clone's serialization: primitives, Arrays with their
+ * properties, plain objects, Map, Set, Date, RegExp, the wrappers of primitives, Errors,
  * ArrayBuffers and their views, the geometry types, references to an object met before), an
  * ArrayBuffer of the transfer list is copied and its sender's detached,
  * a MessagePort of the transfer list goes as the number of the end of a pair
@@ -223,7 +223,7 @@ static const char remote_source_head[] =
 	"    // ports is checked here and then goes as it is (the receiver sees what the sender changes afterwards).\n"
 	"    if (keep && ports.length !== 0 && (moving || ports.length === list.length) && !native.portsCross()) kept = true;\n"
 	"    function put(x) {\n"
-	"      var keys, i, n, is, name, s, v, p, info;\n"
+	"      var keys, i, n, is, name, s, v, p, info, m, tagAt, countAt;\n"
 	"      if (x === undefined) { push(tape, 'u'); return; }\n"
 	"      if (x === null) { push(tape, 'n'); return; }\n"
 	"      switch (typeof x) {\n"
@@ -247,8 +247,18 @@ static const char remote_source_head[] =
 	"      is = brand(x);\n"
 	"      if (is === ARRAY) {\n"
 	"        B.mapSet(seen, x, next++);\n"
-	"        n = x.length; push(tape, 'a', n);\n"
+	"        // The keys are taken before any element is read, so that a getter of one adds no property to the copy.\n"
+	"        keys = B.ObjectKeys(x);\n"
+	"        // The indices lead the keys and the other names follow the last of them; 4294967295 is such a name.\n"
+	"        for (m = keys.length; m > 0; m--) { i = index(keys[m - 1]); if (i >= 0 && i !== 4294967295) break; }\n"
+	"        n = x.length; tagAt = tape.length; push(tape, 'a', n);\n"
 	"        for (i = 0; i < n; i++) { if (B.hasOwn(x, i)) put(x[i]); else push(tape, 'h'); }\n"
+	"        if (m === keys.length) return;\n"
+	"        // An array with other properties is an 'A': the elements, the count of the names, and each name's value.\n"
+	"        countAt = tape.length; push(tape, 0); n = 0;\n"
+	"        for (i = m; i < keys.length; i++) { name = keys[i]; if (B.hasOwn(x, name)) { push(tape, name); put(x[name]); n++; } }\n"
+	"        if (n === 0) { tape.length = countAt; return; }\n"
+	"        tape[tagAt] = 'A'; tape[countAt] = n;\n"
 	"        return;\n"
 	"      }\n"
 	"      if (is === DATE) { B.mapSet(seen, x, next++); push(tape, 'D', B.dateGetTime(x)); return; }\n"
@@ -420,8 +430,11 @@ static const char remote_source_tail[] =
 	"      case 'h': return HOLE;\n"
 	"      case 'P': return ports[upTo(ports.length - 1)];\n"
 	"      case 'a':\n"
+	"      case 'A':\n"
 	"        n = upTo(tape.length - at); r = new B.Array(n); push(refs, r);\n"
 	"        for (i = 0; i < n; i++) { v = get(); if (v !== HOLE) own(r, i, v); }\n"
+	"        // The properties of an 'A' that are no elements become the array's own, past any setter.\n"
+	"        if (tag === 'A') { n = upTo(tape.length - at); for (i = 0; i < n; i++) { k = text(); own(r, k, get()); } }\n"
 	"        return r;\n"
 	"      case 'D': n = tape[at++]; if (typeof n !== 'number') throw fail('A message'); r = new B.Date(n); push(refs, r); return r;\n"
 	"      case 'R': name = text(); s = text(); r = new B.RegExp(name, s); push(refs, r); return r;\n"
