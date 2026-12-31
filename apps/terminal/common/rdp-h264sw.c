@@ -50,7 +50,7 @@ rdp_colour_choose(
 	int full_range,
 	struct rdp_colour *colour)
 {
-	/* BT.709 in full range, which is what an unmarked stream is. */
+	/* BT.709 in full range. */
 	colour->luma_offset = 0;
 	colour->luma = 65536;
 	colour->red_cr = 103206;
@@ -266,9 +266,13 @@ yuv420_to_argb(
 	    f->crop_y > f->height || src_h > f->height - f->crop_y)
 		return;
 
-	/* The stream's marks choose the factors; an unmarked stream is BT.709 in full range. */
-	matrix = 1U;
-	full_range = 1;
+	/*
+	 * The stream's marks choose the factors.  The servers this client can sign
+	 * in to are zedBSD's, and those that mark nothing send BT.601 in limited
+	 * range.
+	 */
+	matrix = 6U;
+	full_range = 0;
 	if (f->signal_present)
 		full_range = f->full_range;
 	if (f->colour_present)

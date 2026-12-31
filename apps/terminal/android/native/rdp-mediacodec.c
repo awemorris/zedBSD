@@ -96,8 +96,8 @@ mediacodec_create(
 	if (m == NULL)
 		return ENOMEM;
 
-	/* Until the decoder names a colour, the stream is BT.709 in full range. */
-	rdp_colour_choose(1U, 1, &m->colour);
+	/* Until the decoder names a colour, the stream is BT.601 in limited range. */
+	rdp_colour_choose(6U, 0, &m->colour);
 
 	m->codec = AMediaCodec_createDecoderByType("video/avc");
 	if (m->codec == NULL) {
@@ -427,14 +427,15 @@ mediacodec_read_output_format(
 	/*
 	 * The colour the decoder read from the stream, by the names older API
 	 * levels have no constants for: range 1 is full and 2 limited, standard 1
-	 * is BT.709, 2 and 4 are BT.601.  What is not named is BT.709 in full range.
+	 * is BT.709, 2 and 4 are BT.601.  What is not named is BT.601 in limited
+	 * range, as the streams without marks are.
 	 */
-	matrix = 1U;
-	full_range = 1;
-	if (AMediaFormat_getInt32(fmt, "color-range", &range) && range == 2)
-		full_range = 0;
-	if (AMediaFormat_getInt32(fmt, "color-standard", &standard) && (standard == 2 || standard == 4))
-		matrix = 6U;
+	matrix = 6U;
+	full_range = 0;
+	if (AMediaFormat_getInt32(fmt, "color-range", &range) && range == 1)
+		full_range = 1;
+	if (AMediaFormat_getInt32(fmt, "color-standard", &standard) && standard == 1)
+		matrix = 1U;
 	rdp_colour_choose(matrix, full_range, &m->colour);
 
 	m->has_crop = 0;

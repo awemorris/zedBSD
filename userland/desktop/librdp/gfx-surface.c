@@ -128,6 +128,11 @@ struct rdp_gfx {
 	uint32_t current_frame_id;
 	uint32_t total_frames_decoded;
 	uint64_t msg_pixels;
+	uint32_t surfaces_created;
+	uint32_t last_surface_width;
+	uint32_t last_surface_height;
+	uint64_t pictures[RDP_COUNT_CODECS];
+	uint64_t pixels[RDP_COUNT_CODECS];
 };
 
 static uint16_t read_u16_le(const uint8_t *p);
@@ -399,6 +404,44 @@ rdp_gfx_last_command(
 
 	/* Succeeded: returns the last command identifier. */
 	return gfx->last_command;
+}
+
+/*
+ * Adds this pipeline's frames, surfaces and codec counts to *statistics, and
+ * writes its capability version and its sizes where it has them.
+ *
+ * A NULL pipeline or result changes nothing.
+ */
+void
+rdp_gfx_statistics(
+	const struct rdp_gfx *gfx,
+	struct rdp_client_statistics *statistics)
+{
+	uint32_t codec;
+
+	/* Ignores a missing pipeline so that the caller can ask unconditionally. */
+	if (gfx == NULL || statistics == NULL)
+		return;
+
+	/* Adds what happens again on a new channel to what earlier ones counted. */
+	statistics->frames += gfx->total_frames_decoded;
+	statistics->surfaces_created += gfx->surfaces_created;
+	for (codec = 0U; codec < RDP_COUNT_CODECS; codec++) {
+		statistics->pictures[codec] += gfx->pictures[codec];
+		statistics->pixels[codec] += gfx->pixels[codec];
+	}
+
+	/* The agreed capabilities and the last sizes replace earlier ones. */
+	if (gfx->confirmed_version != 0U)
+		statistics->caps_version = gfx->confirmed_version;
+	if (gfx->output_width != 0U) {
+		statistics->output_width = gfx->output_width;
+		statistics->output_height = gfx->output_height;
+	}
+	if (gfx->surfaces_created != 0U) {
+		statistics->surface_width = gfx->last_surface_width;
+		statistics->surface_height = gfx->last_surface_height;
+	}
 }
 
 /* Reads a 16-bit little-endian unsigned integer. */
@@ -883,6 +926,7 @@ handle_wire_to_surface_1(
 	uint32_t x;
 	const uint8_t *src_px;
 	uint32_t *dst_row;
+	enum rdp_codec_count counted;
 	int error;
 
 	/* Requires surfaceId(2), codecId(2), format(1), destRect(8), length(4). */
@@ -921,6 +965,8 @@ handle_wire_to_surface_1(
 	/* Dispatches decoding by codec identifier. */
 	switch (codec_id) {
 	case GFX_CODEC_UNCOMPRESSED:
+		counted = RDP_COUNT_RAW;
+
 		/* Requires exactly width * height * 4 bytes (BGRX, tightly packed). */
 		if ((uint64_t)bmp_len != pixel_count * 4U)
 			return RDP_ERR_PROTO;
@@ -947,6 +993,8 @@ handle_wire_to_surface_1(
 		mark_surface_dirty(surface, left, top, right, bottom);
 		break;
 	case GFX_CODEC_CAVIDEO:
+		counted = RDP_COUNT_RFX;
+
 		/* Fails as unsupported when no RemoteFX decoder was supplied. */
 		if (gfx->codecs.rfx == NULL) {
 			gfx->unsupported_codec = (uint32_t)codec_id;
@@ -973,6 +1021,8 @@ handle_wire_to_surface_1(
 		mark_surface_dirty(surface, left, top, right, bottom);
 		break;
 	case GFX_CODEC_CLEARCODEC:
+		counted = RDP_COUNT_CLEAR;
+
 		/* Fails as unsupported when no ClearCodec decoder was supplied. */
 		if (gfx->codecs.clear == NULL) {
 			gfx->unsupported_codec = (uint32_t)codec_id;
@@ -999,6 +1049,8 @@ handle_wire_to_surface_1(
 		mark_surface_dirty(surface, left, top, right, bottom);
 		break;
 	case GFX_CODEC_PLANAR:
+		counted = RDP_COUNT_PLANAR;
+
 		/* Fails as unsupported when no Planar decoder was supplied. */
 		if (gfx->codecs.planar == NULL) {
 			gfx->unsupported_codec = (uint32_t)codec_id;
@@ -1024,6 +1076,8 @@ handle_wire_to_surface_1(
 		mark_surface_dirty(surface, left, top, right, bottom);
 		break;
 	case GFX_CODEC_AVC420:
+		counted = RDP_COUNT_AVC420;
+
 		/* Decodes the AVC420 stream via the scratch picture and region mask. */
 		error = decode_avc420(gfx, surface, bmp, (size_t)bmp_len);
 		if (error != RDP_OK)
@@ -1034,6 +1088,10 @@ handle_wire_to_surface_1(
 		gfx->unsupported_codec = (uint32_t)codec_id;
 		return RDP_ERR_UNSUPPORTED;
 	}
+
+	/* Counts the picture by codec and the pixels of its rectangle. */
+	gfx->pictures[counted]++;
+	gfx->pixels[counted] += pixel_count;
 
 	/* Succeeded: bitmap decoded into the target surface. */
 	return RDP_OK;
@@ -1699,6 +1757,11 @@ handle_create_surface(
 	surface->pixels = pixels;
 	surface->byte_size = new_bytes;
 	gfx->surface_bytes += new_bytes;
+
+	/* Counts the surface and keeps its size for the statistics. */
+	gfx->surfaces_created++;
+	gfx->last_surface_width = width;
+	gfx->last_surface_height = height;
 
 	/* Succeeded: surface created. */
 	return RDP_OK;
