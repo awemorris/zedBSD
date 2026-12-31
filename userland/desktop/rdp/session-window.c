@@ -20,6 +20,10 @@
  * The View menu's Full Screen (F11) makes the window fill the screen and
  * takes it back.  It is carried out by the window itself, so it works
  * whether the server answers or not.
+ *
+ * The keys the desktop keeps for itself (the Windows key, Alt+Tab, Alt+Space,
+ * Ctrl+Alt+Del) reach the server through the keys rdp_key_substitute gives,
+ * in a window and in full screen alike.
  */
 
 #include "app.h"
@@ -48,6 +52,17 @@
 #define SESSION_MENU_ACTION_FULLSCREEN	1U
 #define SESSION_KEY_F11			0xffc8U
 
+/* The scancodes of the held keys that choose a replaced key; Ctrl's and Alt's extended forms carry the flag above. */
+#define SESSION_SCAN_CTRL		0x1dU
+#define SESSION_SCAN_LEFT_ALT		0x38U
+#define SESSION_SCAN_LEFT_SHIFT		0x2aU
+#define SESSION_SCAN_RIGHT_SHIFT	0x36U
+
+/* The evdev keys of the replaced keys that are treated apart. */
+#define SESSION_KEY_HOME		102U
+#define SESSION_KEY_PAGE_UP		104U
+#define SESSION_KEY_PAGE_DOWN		109U
+
 /* How far a touch pad's fingers scroll for one notch of the server's wheel (logical pixels; the window does not follow the compositor's scale). */
 #define SESSION_NOTCH_PIXELS	60.0
 
@@ -69,6 +84,7 @@ struct rdp_session_window {
 	int menu;				/* The window shows the View menu. */
 	uint32_t held[SESSION_HELD_MAX];	/* The held keys' scancodes, with their flags above. */
 	unsigned held_count;
+	uint32_t replaced;			/* The key whose press was last replaced, while it may repeat; 0 else. */
 	double scroll_way;			/* The touch pad's fingers' way down not yet sent as a notch. */
 };
 
@@ -84,6 +100,7 @@ static void session_menu_state(struct rdp_session_window *w);
 static void session_fullscreen_toggle(struct rdp_session_window *w);
 static enum session_action session_draw(struct rdp_session_window *w);
 static void session_key(struct rdp_session_window *w, const struct kl_window_event *event);
+static int session_replace_key(struct rdp_session_window *w, const struct kl_window_event *event);
 static void session_pointer(struct rdp_session_window *w, const struct kl_window_event *event);
 static void session_wheel(struct rdp_session_window *w, int down, uint16_t x, uint16_t y);
 static void session_release_held(struct rdp_session_window *w);
@@ -711,8 +728,16 @@ session_key(
 	unsigned i;
 	int mapped;
 	int kept;
+	int replaced;
 
 	if (w->picture) {
+		/* A key the desktop keeps for itself goes as the keys that stand for it. */
+		if (event->pressed) {
+			replaced = session_replace_key(w, event);
+			if (replaced)
+				return;
+		}
+
 		mapped = rdp_evdev_to_scancode(event->code, &scan, &flags);
 		if (!mapped)
 			return;
@@ -755,6 +780,76 @@ session_key(
 	}
 	(void)kl_ui_window_input(w->ui, event);
 	w->dirty = 1;
+}
+
+/*
+ * Sends the keys that stand for a key the desktop keeps for itself and
+ * returns 1 when this press is taken; 0 when the key goes as it is.  The key
+ * itself is not held, so its release goes nowhere.
+ */
+static int
+session_replace_key(
+	struct rdp_session_window *w,
+	const struct kl_window_event *event)
+{
+	struct rdp_key_step steps[RDP_KEY_STEPS_MAX];
+	unsigned count;
+	unsigned kept;
+	unsigned i;
+	uint32_t scan;
+	int ctrl;
+	int alt;
+	int shift;
+
+	/* A new press ends the repeats of the key replaced before. */
+	if (!event->repeated)
+		w->replaced = 0U;
+
+	/* A held replaced key is sent once; only Alt+PageUp and Alt+PageDown go on, walking the windows. */
+	if (event->repeated &&
+	    event->code == w->replaced &&
+	    event->code != SESSION_KEY_PAGE_UP &&
+	    event->code != SESSION_KEY_PAGE_DOWN)
+		return 1;
+
+	/* What is held at the server: either Ctrl, the left Alt (the right one is AltGr), either Shift. */
+	ctrl = 0;
+	alt = 0;
+	shift = 0;
+	for (i = 0U; i < w->held_count; i++) {
+		scan = w->held[i] & 0xffffU;
+		if (scan == SESSION_SCAN_CTRL)
+			ctrl = 1;
+		if (w->held[i] == SESSION_SCAN_LEFT_ALT)
+			alt = 1;
+		if (w->held[i] == SESSION_SCAN_LEFT_SHIFT || w->held[i] == SESSION_SCAN_RIGHT_SHIFT)
+			shift = 1;
+	}
+
+	/* The keys that stand for this one, if it is one of them. */
+	count = rdp_key_substitute(event->code, ctrl, alt, shift, steps);
+	if (count == 0U)
+		return 0;
+
+	/* In order, as the server must see them. */
+	for (i = 0U; i < count; i++)
+		rdp_app_session_send_key(w->session, steps[i].scancode, steps[i].flags);
+	w->replaced = event->code;
+
+	/* Home's keys let go of the left Alt at the server, so its release is not sent again. */
+	if (event->code == SESSION_KEY_HOME) {
+		kept = 0U;
+		for (i = 0U; i < w->held_count; i++) {
+			if (w->held[i] == SESSION_SCAN_LEFT_ALT)
+				continue;
+			w->held[kept] = w->held[i];
+			kept++;
+		}
+		w->held_count = kept;
+	}
+
+	/* Succeeded: the press was replaced. */
+	return 1;
 }
 
 /* The pointer, to the server. */

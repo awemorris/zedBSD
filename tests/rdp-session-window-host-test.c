@@ -644,6 +644,133 @@ test_leave(void)
 	window_free();
 }
 
+/* Opens a window that shows the server's picture, with no key sent yet. */
+static void
+window_picture(void)
+{
+	reset();
+	window_open("secret");
+	picture_come();
+}
+
+/* The keys the desktop keeps for itself go as other keys, in a window and in full screen alike. */
+static void
+test_replaced(void)
+{
+	static const struct sent_key alt_tab[] = { { 0x38U, 0U }, { 0x0fU, 0U }, { 0x0fU, 1U }, { 0x38U, 1U } };
+	static const struct sent_key twice[] = { { 0x38U, 0U }, { 0x0fU, 0U }, { 0x0fU, 1U }, { 0x0fU, 0U }, { 0x0fU, 1U }, { 0x38U, 1U } };
+	static const struct sent_key back_tab[] = { { 0x38U, 0U }, { 0x2aU, 0U }, { 0x0fU, 0U }, { 0x0fU, 1U }, { 0x2aU, 1U },
+		{ 0x2aU, 0U }, { 0x0fU, 0U }, { 0x0fU, 1U }, { 0x2aU, 1U }, { 0x38U, 1U } };
+	static const struct sent_key windows_key[] = { { 0x38U, 0U }, { 0x1dU, 0U }, { 0x38U, 1U }, { 0x1dU, 1U }, { 0x5bU, 2U }, { 0x5bU, 3U } };
+	static const struct sent_key space[] = { { 0x38U, 0U }, { 0x39U, 0U }, { 0x39U, 1U }, { 0x38U, 1U } };
+	static const struct sent_key del[] = { { 0x1dU, 0U }, { 0x38U, 0U }, { 0x53U, 2U }, { 0x53U, 3U } };
+	static const struct sent_key released[] = { { 0x38U, 1U }, { 0x1dU, 1U } };
+	static const struct sent_key right_del[] = { { 0x1dU, 2U }, { 0x38U, 0U }, { 0x53U, 2U }, { 0x53U, 3U } };
+	static const struct sent_key right_released[] = { { 0x38U, 1U }, { 0x1dU, 3U } };
+	static const struct sent_key altgr[] = { { 0x38U, 2U }, { 0x47U, 2U }, { 0x47U, 3U }, { 0x38U, 3U } };
+	static const struct sent_key alt_shift_home[] = { { 0x2aU, 0U }, { 0x38U, 0U }, { 0x47U, 2U }, { 0x47U, 3U }, { 0x38U, 1U }, { 0x2aU, 1U } };
+	static const struct sent_key home[] = { { 0x47U, 2U }, { 0x47U, 2U }, { 0x47U, 3U } };
+
+	/* Alt+PageUp is Alt+Tab, and again while the key is held. */
+	window_picture();
+	down(KEY_ALT);
+	down(KEY_PAGE_UP);
+	up(KEY_PAGE_UP);
+	up(KEY_ALT);
+	check_sent(alt_tab, 4U, "Alt+PageUp");
+	down(KEY_ALT);
+	down(KEY_PAGE_UP);
+	repeat(KEY_PAGE_UP);
+	up(KEY_PAGE_UP);
+	up(KEY_ALT);
+	check_sent(twice, 6U, "Alt+PageUp held");
+
+	/* Alt+PageDown is Alt+Shift+Tab, and again while the key is held. */
+	down(KEY_ALT);
+	down(KEY_PAGE_DOWN);
+	repeat(KEY_PAGE_DOWN);
+	up(KEY_PAGE_DOWN);
+	up(KEY_ALT);
+	check_sent(back_tab, 10U, "Alt+PageDown held");
+
+	/* Alt+Home is the Windows key, once however long it is held; Alt's release is not sent again. */
+	down(KEY_ALT);
+	down(KEY_HOME);
+	repeat(KEY_HOME);
+	repeat(KEY_HOME);
+	up(KEY_HOME);
+	up(KEY_ALT);
+	check_sent(windows_key, 6U, "Alt+Home");
+
+	/* Alt+Delete is Alt+Space, once. */
+	down(KEY_ALT);
+	down(KEY_DELETE);
+	repeat(KEY_DELETE);
+	up(KEY_DELETE);
+	up(KEY_ALT);
+	check_sent(space, 4U, "Alt+Delete");
+
+	/* Ctrl+Alt+End is Ctrl+Alt+Del, with either Ctrl; only the keys held are released after. */
+	down(KEY_CTRL);
+	down(KEY_ALT);
+	down(KEY_END);
+	repeat(KEY_END);
+	check_sent(del, 4U, "Ctrl+Alt+End");
+	input(KL_WINDOW_FOCUS, 0U, 0, 0);
+	check_sent(released, 2U, "focus lost after Ctrl+Alt+End");
+	down(KEY_RIGHT_CTRL);
+	down(KEY_ALT);
+	down(KEY_END);
+	up(KEY_END);
+	check_sent(right_del, 4U, "Ctrl+Alt+End with the right Ctrl");
+	input(KL_WINDOW_FOCUS, 0U, 0, 0);
+	check_sent(right_released, 2U, "focus lost releases the right Ctrl");
+
+	/* The right Alt is AltGr and replaces nothing; neither does Alt with Shift before Home. */
+	down(KEY_RIGHT_ALT);
+	down(KEY_HOME);
+	up(KEY_HOME);
+	up(KEY_RIGHT_ALT);
+	check_sent(altgr, 4U, "AltGr+Home");
+	down(KEY_SHIFT);
+	down(KEY_ALT);
+	down(KEY_HOME);
+	up(KEY_HOME);
+	up(KEY_ALT);
+	up(KEY_SHIFT);
+	check_sent(alt_shift_home, 6U, "Alt+Shift+Home");
+
+	/* After a replaced Home, a Home on its own repeats as any key. */
+	down(KEY_ALT);
+	down(KEY_HOME);
+	up(KEY_HOME);
+	up(KEY_ALT);
+	seen.key_count = 0U;
+	down(KEY_HOME);
+	repeat(KEY_HOME);
+	up(KEY_HOME);
+	check_sent(home, 3U, "Home after Alt+Home");
+
+	/* Full screen changes nothing of it. */
+	configure(1, SCREEN_WIDTH, SCREEN_HEIGHT);
+	down(KEY_ALT);
+	down(KEY_PAGE_UP);
+	up(KEY_PAGE_UP);
+	up(KEY_ALT);
+	check_sent(alt_tab, 4U, "Alt+PageUp in full screen");
+	window_free();
+
+	/* A card sends nothing of it. */
+	reset();
+	window_open("secret");
+	down(KEY_ALT);
+	down(KEY_HOME);
+	up(KEY_HOME);
+	up(KEY_ALT);
+	check_sent(NULL, 0U, "a card sends no replacement");
+	window_free();
+}
+
 int
 main(void)
 {
@@ -651,6 +778,7 @@ main(void)
 	test_menu();
 	test_fullscreen();
 	test_leave();
+	test_replaced();
 
 	if (failures != 0) {
 		printf("rdp-session-window: FAIL (%d)\n", failures);
