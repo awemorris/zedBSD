@@ -280,6 +280,7 @@ drv_text_draw(
 	unsigned character;
 	unsigned colored;
 	unsigned glyph_width;
+	unsigned glyph_row;
 	unsigned line;
 	unsigned index;
 	unsigned point;
@@ -315,6 +316,8 @@ drv_text_draw(
 	line_start = (uint64_t)(layout->top + row * layout->cell_height) * surface->stride +
 	    layout->left + (uint64_t)column * layout->cell_width;
 	for (line = 0U; line < layout->cell_height; line++) {
+		/* The character's row this line of pixels shows. */
+		glyph_row = line / layout->scale;
 		place = line_start;
 		for (index = 0U; index < count; index++) {
 			character = cells[index] & 0xffU;
@@ -329,7 +332,7 @@ drv_text_draw(
 			}
 
 			/* Each point of the character's row, a run of the scale's pixels. */
-			bits = drv_text_glyph_line(layout, character, line / layout->scale);
+			bits = drv_text_glyph_line(layout, character, glyph_row);
 			for (point = 0U; point < glyph_width; point++) {
 				color = behind;
 				if ((bits & (0x8000U >> point)) != 0U)
