@@ -417,6 +417,7 @@ ntlm_users_scan(
 	int found;
 	int line_start;
 	int at_start;
+	int cut;
 
 	/* Opens the NTLM users file using a caller-owned stdio buffer that can be wiped. */
 	found = 0;
@@ -446,6 +447,11 @@ ntlm_users_scan(
 		if (!at_start)
 			continue;
 
+		/* A line that fills the buffer without its ending is cut. */
+		cut = 0;
+		if (!line_start && len == sizeof(line) - 1U)
+			cut = 1;
+
 		/* Drops the line ending. */
 		while (len > 0U && (line[len - 1U] == '\n' || line[len - 1U] == '\r'))
 			line[--len] = '\0';
@@ -473,6 +479,12 @@ ntlm_users_scan(
 			if (order != 0)
 				continue;
 		}
+
+		/* A cut line is unusable, not a shorter password: the wanted user has no entry, a probe goes on. */
+		if (cut && wanted_user != NULL)
+			break;
+		if (cut)
+			continue;
 
 		/* What starts with "ntlm:" is a hash; one that is not 32 hex digits is unusable, not a password. */
 		prefix = strncmp(val, "ntlm:", 5U);

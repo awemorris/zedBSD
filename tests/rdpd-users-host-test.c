@@ -478,6 +478,8 @@ test_long_lines_read(void)
 	size_t length;
 	int status;
 	int found;
+	int usable;
+	int wanted;
 
 	/* Every length about the buffer's and about twice it, for another user's line and for a comment. */
 	for (length = 500U; length <= 1030U; length++) {
@@ -503,6 +505,15 @@ test_long_lines_read(void)
 		put_file(RDPD_NTLM_USERS_PATH, text);
 		found = ntlm_users_scan(NULL, NULL);
 		check(!found, "long read", "the end of a comment is no usable entry");
+
+		/* A password whose line does not fit in the buffer is unusable, not cut to what fits. */
+		(void)snprintf(text, sizeof(text), "bob:%s\n", filler);
+		put_file(RDPD_NTLM_USERS_PATH, text);
+		found = signs_in("bob", filler);
+		usable = ntlm_users_scan(NULL, NULL);
+		wanted = length + 5U < 512U;
+		check(found == wanted, "long read", "a password is used only whole");
+		check(usable == wanted, "long read", "a cut password alone is no usable entry");
 	}
 }
 
