@@ -36,6 +36,7 @@ LIBGL_SOURCES := \
 	userland/desktop/libglesv2/gles.c \
 	userland/desktop/libglesv2/buffer.c \
 	userland/desktop/libglesv2/texture.c \
+	userland/desktop/libglesv2/texture-copy.c \
 	userland/desktop/libglesv2/spirv.c \
 	userland/desktop/libglesv2/program.c \
 	userland/desktop/libglesv2/draw.c \

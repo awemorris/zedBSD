@@ -16,11 +16,13 @@
 #include "webgpu/binder.h"
 #include "webgpu/buffer.h"
 #include "webgpu/device.h"
+#include "webgpu/draw.h"
 #include "webgpu/encoder.h"
 #include "webgpu/group.h"
 #include "webgpu/layout-object.h"
 #include "webgpu/module.h"
 #include "webgpu/pipeline.h"
+#include "webgpu/render-pass.h"
 #include "webgpu/sampler.h"
 #include "webgpu/session.h"
 #include "webgpu/texture-object.h"
@@ -60,10 +62,10 @@ static const struct webgpu_object_kind webgpu_object_kinds[WEBGPU_KIND_COUNT] = 
 	{sizeof(struct webgpu_render_pipeline), webgpu_render_pipeline_free, "RenderPipeline"},
 	{sizeof(struct webgpu_encoder), webgpu_encoder_free, "CommandEncoder"},
 	{sizeof(struct webgpu_compute_pass), webgpu_compute_pass_free, "ComputePassEncoder"},
-	{0, NULL, "RenderPassEncoder"},
+	{sizeof(struct webgpu_render_pass), webgpu_render_pass_free, "RenderPassEncoder"},
 	{sizeof(struct webgpu_commands), webgpu_commands_free, "CommandBuffer"},
-	{0, NULL, "RenderBundleEncoder"},
-	{0, NULL, "RenderBundle"}
+	{sizeof(struct webgpu_bundle_encoder), webgpu_bundle_encoder_free, "RenderBundleEncoder"},
+	{sizeof(struct webgpu_bundle), webgpu_bundle_free, "RenderBundle"}
 };
 
 static struct webgpu_session *webgpu_object_session(struct webgpu_object *object);

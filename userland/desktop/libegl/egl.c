@@ -1080,7 +1080,9 @@ timed_make_current(
 	struct zegl_display *display;
 	struct zegl_context *context;
 	struct zegl_surface *surface;
+	struct zegl_context *leaving;
 	struct egl_thread *thread;
+	int changes;
 
 	/* The calling thread's EGL state. */
 	thread = egl_thread();
@@ -1088,6 +1090,16 @@ timed_make_current(
 	/* The context current so far closes what GLES keeps open in its draw surface's frame (a framebuffer object's pass). */
 	if (thread->current != NULL && thread->current->gles.frame_closing != NULL)
 		thread->current->gles.frame_closing(thread->current);
+
+	/* What it recorded into a draw surface it leaves is handed on first, ahead of what the next one records. */
+	leaving = thread->current;
+	if (leaving != NULL && leaving->draw != NULL && leaving->gles.surface_leaving != NULL) {
+		changes = 0;
+		if (draw != (EGLSurface)leaving->draw)
+			changes = 1;
+		if (changes || ctx != (EGLContext)leaving)
+			leaving->gles.surface_leaving(leaving, changes);
+	}
 
 	/* Releasing: no context, no surfaces. */
 	if (ctx == EGL_NO_CONTEXT) {

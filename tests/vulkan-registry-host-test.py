@@ -6,7 +6,7 @@
 """Host verification of the registry-generated Vulkan API headers.
 
 Checks:
-  1. Regeneration byte-for-byte match against committed headers (13 files).
+  1. Regeneration byte-for-byte match against committed headers (15 files).
   2. Declaration-by-declaration token match between baseline and target headers
      (enums, structs, unions, typedefs, handles, PFNs, prototypes, static consts,
      forward declarations, preprocessor defines, includes, and beta guards).
@@ -40,6 +40,8 @@ GENERATED_HEADERS = [
     "vk_video/vulkan_video_codec_h264std_encode.h",
     "vk_video/vulkan_video_codec_h265std.h",
     "vk_video/vulkan_video_codec_h265std_decode.h",
+    "vk_video/vulkan_video_codec_vp9std.h",
+    "vk_video/vulkan_video_codec_vp9std_decode.h",
 ]
 
 SUPPORT_HEADERS = [
@@ -563,7 +565,7 @@ def compare_header_decls(relpath, base_decls, new_decls):
 
 
 def check_declarations(baseline_dir, target_dir):
-    """Run Check 2 across all 13 headers. Returns (diffs, parsed_all, fields_all, counts)."""
+    """Run Check 2 across all 15 headers. Returns (diffs, parsed_all, fields_all, counts)."""
     all_diffs = []
     parsed_target = {}
     fields_target = {}
@@ -738,7 +740,7 @@ def check_abi(baseline_dir, target_dir, parsed_all, fields_all, workdir):
 
 
 def check_regeneration(registry_dir, target_dir, workdir):
-    """Run Check 1: maintain-registry.py output matches committed 13 files byte-for-byte."""
+    """Run Check 1: maintain-registry.py output matches committed 15 files byte-for-byte."""
     out_dir = os.path.join(workdir, "regen")
     os.makedirs(out_dir, exist_ok=True)
     tool = os.path.join(TOP, "userland", "desktop", "libvulkan", "tools", "maintain-registry.py")
@@ -747,6 +749,8 @@ def check_regeneration(registry_dir, target_dir, workdir):
         "--registry-269", os.path.join(registry_dir, "vk-1.3.269.xml"),
         "--registry-309", os.path.join(registry_dir, "vk-1.4.309.xml"),
         "--video-309", os.path.join(registry_dir, "video-1.4.309.xml"),
+        "--registry-317", os.path.join(registry_dir, "vk-1.4.317.xml"),
+        "--video-317", os.path.join(registry_dir, "video-1.4.317.xml"),
         "--output", out_dir,
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -754,7 +758,7 @@ def check_regeneration(registry_dir, target_dir, workdir):
         return ["maintain-registry.py failed (rc=%d): %s" % (res.returncode, (res.stdout + res.stderr).strip())]
 
     errors = []
-    # Check byte-for-byte equality for all 13 files.
+    # Check byte-for-byte equality for all 15 files.
     for rel in GENERATED_HEADERS:
         gen_path = os.path.join(out_dir, rel)
         cur_path = os.path.join(target_dir, rel)
@@ -778,6 +782,8 @@ def check_regeneration(registry_dir, target_dir, workdir):
         "--registry-269", bad_xml,
         "--registry-309", os.path.join(registry_dir, "vk-1.4.309.xml"),
         "--video-309", os.path.join(registry_dir, "video-1.4.309.xml"),
+        "--registry-317", os.path.join(registry_dir, "vk-1.4.317.xml"),
+        "--video-317", os.path.join(registry_dir, "video-1.4.317.xml"),
         "--output", bad_dir,
     ]
     bad_res = subprocess.run(bad_cmd, capture_output=True, text=True, timeout=60)
@@ -817,7 +823,7 @@ def check_line_format(target_dir):
     """Run Check 5: verify line shapes required by the libvulkan maintenance tools."""
     errors = []
 
-    # General rules across all 13 generated headers.
+    # General rules across all 15 generated headers.
     for rel in GENERATED_HEADERS:
         p = os.path.join(target_dir, rel)
         text = open(p, "r", encoding="utf-8").read()
@@ -1058,7 +1064,7 @@ def check_line_format(target_dir):
 
 
 def copy_headers_dir(src_dir, dst_dir):
-    """Copy the 13 generated headers and 3 support headers into dst_dir."""
+    """Copy the 15 generated headers and 3 support headers into dst_dir."""
     os.makedirs(os.path.join(dst_dir, "vk_video"), exist_ok=True)
     for rel in GENERATED_HEADERS + SUPPORT_HEADERS:
         sp = os.path.join(src_dir, rel)
@@ -1151,7 +1157,7 @@ def main():
                 print("FAIL [1:regen] " + e)
             failures.extend(regen_errs)
         else:
-            print("PASS [1:regen] 13 headers byte-identical to maintain-registry.py output")
+            print("PASS [1:regen] 15 headers byte-identical to maintain-registry.py output")
 
     decl_diffs, parsed_target, fields_target, counts = check_declarations(args.baseline, args.target)
     if decl_diffs:

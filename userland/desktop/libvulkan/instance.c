@@ -649,6 +649,11 @@ vkEnumerateDeviceExtensionProperties(
 		available[count].specVersion = VK_KHR_VIDEO_DECODE_H265_SPEC_VERSION;
 		count++;
 	}
+	if (physical->supported_extensions & VULKAN_DEVICE_VIDEO_DECODE_VP9) {
+		strcpy(available[count].extensionName, VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME);
+		available[count].specVersion = VK_KHR_VIDEO_DECODE_VP9_SPEC_VERSION;
+		count++;
+	}
 	if (physical->supported_extensions & VULKAN_DEVICE_VIDEO_ENCODE_QUEUE) {
 		strcpy(available[count].extensionName, VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME);
 		available[count].specVersion = VK_KHR_VIDEO_ENCODE_QUEUE_SPEC_VERSION;
@@ -2152,6 +2157,7 @@ physical_load_video(
 	VkBool32 present;
 	VkBool32 h264;
 	VkBool32 h265;
+	VkBool32 vp9;
 	VkBool32 encode_h264;
 	uint32_t count;
 	uint32_t index;
@@ -2164,6 +2170,8 @@ physical_load_video(
 		promised |= VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR;
 	if (physical->object.context->video_h265)
 		promised |= VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR;
+	if (physical->object.context->video_vp9)
+		promised |= VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR;
 	if (physical->object.context->video_encode_h264)
 		promised |= VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR;
 	if (promised == 0)
@@ -2194,6 +2202,7 @@ physical_load_video(
 	 */
 	h264 = VK_FALSE;
 	h265 = VK_FALSE;
+	vp9 = VK_FALSE;
 	encode_h264 = VK_FALSE;
 	for (index = 0;
 	     index < count && reader.error == VK_SUCCESS;
@@ -2204,7 +2213,7 @@ physical_load_video(
 
 		/* A family without the video decode flag cannot run a decode. */
 		if ((physical->queue_families[index].queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) == 0)
-			operations &= ~(uint32_t)(VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR | VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR);
+			operations &= ~(uint32_t)(VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR | VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR | VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR);
 
 		/* A family without the video encode flag cannot run an encode. */
 		if ((physical->queue_families[index].queueFlags & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) == 0)
@@ -2216,6 +2225,8 @@ physical_load_video(
 			h264 = VK_TRUE;
 		if ((operations & VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR) != 0)
 			h265 = VK_TRUE;
+		if ((operations & VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR) != 0)
+			vp9 = VK_TRUE;
 		if ((operations & VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR) != 0)
 			encode_h264 = VK_TRUE;
 	}
@@ -2230,7 +2241,7 @@ physical_load_video(
 	 * codec.  The extensions stay unnamed and the video flags of every
 	 * family are withheld, as on a renderer without the promise.
 	 */
-	if (!h264 && !h265 && !encode_h264) {
+	if (!h264 && !h265 && !vp9 && !encode_h264) {
 		for (index = 0; index < physical->queue_family_count; index++) {
 			/* Keeps the graphics, compute and transfer flags of the same family. */
 			physical->queue_families[index].queueFlags &= ~(VkQueueFlags)VULKAN_VIDEO_QUEUE_FLAGS;
@@ -2246,12 +2257,14 @@ physical_load_video(
 	 */
 	physical->supported_extensions |= VULKAN_DEVICE_SYNCHRONIZATION2;
 	physical->supported_extensions |= VULKAN_DEVICE_VIDEO_QUEUE;
-	if (h264 || h265)
+	if (h264 || h265 || vp9)
 		physical->supported_extensions |= VULKAN_DEVICE_VIDEO_DECODE_QUEUE;
 	if (h264)
 		physical->supported_extensions |= VULKAN_DEVICE_VIDEO_DECODE_H264;
 	if (h265)
 		physical->supported_extensions |= VULKAN_DEVICE_VIDEO_DECODE_H265;
+	if (vp9)
+		physical->supported_extensions |= VULKAN_DEVICE_VIDEO_DECODE_VP9;
 	if (encode_h264) {
 		physical->supported_extensions |= VULKAN_DEVICE_VIDEO_ENCODE_QUEUE;
 		physical->supported_extensions |= VULKAN_DEVICE_VIDEO_ENCODE_H264;
@@ -2269,6 +2282,7 @@ physical_video_promised(
 	/* Any codec's bit in the native word is a promise of the video queue flags and features. */
 	if (physical->object.context->video_h264 ||
 	    physical->object.context->video_h265 ||
+	    physical->object.context->video_vp9 ||
 	    physical->object.context->video_encode_h264)
 		return VK_TRUE;
 

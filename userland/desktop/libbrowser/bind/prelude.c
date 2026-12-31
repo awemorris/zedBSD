@@ -256,6 +256,9 @@ static int prelude_frame_holds(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_frame_remote(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_window_made(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_take_text_directive(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_text_directive(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_same_origin_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_attribute_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_joint_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_page_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -367,9 +370,8 @@ static int prelude_rendering_hold(struct vm_realm *realm, vm_value this_value, c
 static int prelude_rendering_end(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_view_transition_duration(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_view_transition_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_view_transition_pseudo_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_transition_pseudo_string(struct vm_realm *realm, const struct bind_window *window, const struct dom_element *element, int pseudo, vm_value *result);
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_property_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5232,6 +5234,92 @@ prelude_set_attribute_navigator(
 		return vm_throw_type_error(realm, "setAttributeNavigator: parameter 1 is not a function.");
 	window = bind_window_of(realm);
 	window->attribute_navigator = vm_value_as_cell(navigator);
+	return 0;
+}
+
+/* takeTextDirective(): the fragment directive the window's document was loaded with, or null. */
+static int
+prelude_take_text_directive(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+	const char *directive;
+	struct vm_string *string;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_NULL;
+
+	/* A document that came with none. */
+	window = bind_window_of(realm);
+	if (window->text_target == NULL || window->text_target->arrived == NULL)
+		return 0;
+
+	/* The directive as a string. */
+	directive = window->text_target->arrived;
+	string = vm_string_from_utf8(realm->heap, directive, strlen(directive));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/* setTextDirective(value, allowed): the directive to be put to the window's document (null takes the marks away). */
+static int
+prelude_set_text_directive(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer directive;
+	int present;
+	int allowed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The directive, when a string. */
+	wb_buffer_init(&directive);
+	status = prelude_utf8_argument(args, count, 0, &directive, &present);
+
+	/* Whether it may scroll. */
+	allowed = js_argument(args, count, 1) == vm_value_boolean(1);
+	if (status == 0)
+		status = bind_window_set_text_directive(bind_window_of(realm), present ? wb_buffer_string(&directive) : NULL, allowed);
+	wb_buffer_release(&directive);
+	return status;
+}
+
+/* sameOriginNavigator(): whether the window whose script is navigating this one is of its document's origin. */
+static int
+prelude_same_origin_navigator(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int same;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Outside a navigation entry the window navigates itself. */
+	window = bind_window_of(realm);
+	same = 1;
+	if (window->navigation_depth != 0U)
+		same = prelude_navigator_of_origin(window, bind_window_origin(window));
+	*result = vm_value_boolean(same);
 	return 0;
 }
 
@@ -11179,35 +11267,6 @@ prelude_view_transition_active(
 	return 0;
 }
 
-/* viewTransitionDuration(): the milliseconds the shown transition's animations run in all (-1 when the layout does not tell them yet). */
-static int
-prelude_view_transition_duration(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_window *window;
-
-	UNUSED_PARAMETER(this_value);
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-	window = bind_window_of(realm);
-	*result = vm_value_number(0.0);
-	if (window->frame != NULL && window->host.view_transition_duration == NULL) {
-		struct bind_window *parent;
-
-		parent = window->frame->node.document->view;
-		if (parent != NULL && !parent->detached && parent->host.frame_view_transition_duration != NULL)
-			*result = vm_value_number(parent->host.frame_view_transition_duration(parent->host.context, window->frame));
-		return 0;
-	}
-	if (window->host.view_transition_duration != NULL)
-		*result = vm_value_number(window->host.view_transition_duration(window->host.context));
-	return 0;
-}
-
 /*
  * importModule(specifier, json, referrer): a promise of the namespace of the module the specifier names, for import().  The
  * specifier is resolved against the referrer (the base URL of the script or module the import() is in) or, when that is
@@ -11479,6 +11538,8 @@ prelude_css_animations(
 	size_t index;
 	int32_t out_index;
 	int play_state;
+	int kind;
+	vm_value pseudo_value;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -11504,6 +11565,7 @@ prelude_css_animations(
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &array);
 	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &pseudo_value);
 
 	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
 	if (array == VM_VALUE_EMPTY) {
@@ -11528,6 +11590,17 @@ prelude_css_animations(
 				continue;
 		}
 
+		/* A view transition's pseudo-element is named by its transition: one of none is not listed. */
+		kind = CSS_PSEUDO_KIND(items[index].pseudo);
+		pseudo_value = VM_VALUE_EMPTY;
+		if (kind >= CSS_PSEUDO_ELEMENT_VT_ROOT && kind <= CSS_PSEUDO_ELEMENT_VT_NEW) {
+			status = prelude_transition_pseudo_string(realm, window, items[index].element, items[index].pseudo, &pseudo_value);
+			if (status != 0)
+				goto cleanup;
+			if (pseudo_value == VM_VALUE_EMPTY)
+				continue;
+		}
+
 		/* 0: element */
 		status = bind_wrap(window, (struct dom_node *)&items[index].element->node, &value);
 		if (status != 0)
@@ -11540,7 +11613,9 @@ prelude_css_animations(
 
 		/* 1: pseudo */
 		pseudo_text = prelude_pseudo_name(items[index].pseudo);
-		if (pseudo_text != NULL) {
+		if (pseudo_value != VM_VALUE_EMPTY) {
+			value = pseudo_value;
+		} else if (pseudo_text != NULL) {
 			string = vm_string_from_utf8(realm->heap, pseudo_text, strlen(pseudo_text));
 			if (string == NULL) {
 				status = ENOMEM;
@@ -12191,79 +12266,73 @@ prelude_css_color(
 	return 0;
 }
 
-/* viewTransitionTime(ms): sets how long the shown transition's animations have run. */
+/* viewTransitionPseudoName(element, number): the text of the view transition's pseudo-element a number of the page's stands for, '' when none. */
 static int
-prelude_view_transition_time(
+prelude_view_transition_pseudo_name(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	double milliseconds;
+	const struct bind_window *window;
+	struct dom_node *node;
+	struct vm_string *empty;
+	uint32_t pseudo;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
-	*result = VM_VALUE_UNDEFINED;
-	if (count < 1U)
-		return 0;
-	window = bind_window_of(realm);
-	status = vm_to_number(realm, args[0], &milliseconds);
+	status = vm_to_uint32(realm, js_argument(args, count, 1), &pseudo);
 	if (status != 0)
 		return status;
-
-	/* With a pseudo-element's kind and name, only that one's animations. */
-	if (count >= 3U) {
-		struct vm_string *name;
-		uint32_t pseudo;
-
-		status = vm_to_uint32(realm, args[1], &pseudo);
+	node = bind_node_of(js_argument(args, count, 0));
+	*result = VM_VALUE_EMPTY;
+	if (node != NULL && node->type == DOM_ELEMENT) {
+		window = node->document != NULL && node->document->view != NULL ? node->document->view : bind_window_of(realm);
+		status = prelude_transition_pseudo_string(realm, window, (const struct dom_element *)node, (int)pseudo, result);
 		if (status != 0)
 			return status;
-		status = vm_to_string(realm, args[2], &name);
-		if (status != 0)
-			return status;
-		name = vm_atom(realm->heap, name);
-		if (name == NULL)
-			return ENOMEM;
-		if (window->host.view_transition_time_of != NULL)
-			window->host.view_transition_time_of(window->host.context, milliseconds, (int)pseudo, name);
-		return 0;
 	}
-	if (window->host.view_transition_time != NULL)
-		window->host.view_transition_time(window->host.context, milliseconds);
+	if (*result != VM_VALUE_EMPTY)
+		return 0;
+
+	/* None: the empty string. */
+	empty = vm_string_from_utf8(realm->heap, "", 0U);
+	if (empty == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(&empty->cell);
 	return 0;
 }
 
-/* viewTransitionNames(): the shown transition's names, "name flags" per line. */
+/*
+ * Makes the string of a view transition's pseudo-element by the number the motions keep it by, in an element's document, as
+ * the window's page names it; *result is left VM_VALUE_EMPTY when it has none.
+ */
 static int
-prelude_view_transition_names(
+prelude_transition_pseudo_string(
 	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
+	const struct bind_window *window,
+	const struct dom_element *element,
+	int pseudo,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct wb_units units;
 	struct vm_string *string;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
-	window = bind_window_of(realm);
+	*result = VM_VALUE_EMPTY;
+	if (window == NULL || window->host.view_transition_pseudo_name == NULL)
+		return 0;
 	wb_units_init(&units);
-	status = 0;
-	if (window->host.view_transition_names != NULL)
-		status = window->host.view_transition_names(window->host.context, &units);
+	status = window->host.view_transition_pseudo_name(window->host.context, element, pseudo, &units);
 	if (status == 0) {
 		string = vm_string_from_units(realm->heap, units.data, units.length);
 		if (string == NULL)
 			status = ENOMEM;
 		else
 			*result = vm_value_cell(&string->cell);
+	} else if (status == ENOENT) {
+		status = 0;
 	}
 	wb_units_release(&units);
 	return status;
@@ -17244,14 +17313,6 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssColor", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "viewTransitionTime", 3, prelude_view_transition_time, NULL, &function);
-	if (status == 0)
-		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionTime", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (status == 0)
-		status = js_builtin_function(realm, "viewTransitionNames", 0, prelude_view_transition_names, NULL, &function);
-	if (status == 0)
-		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionNames", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (status == 0)
 		status = js_builtin_function(realm, "scriptAnimation", 13, prelude_script_animation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -17403,6 +17464,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setAttributeNavigator", 1, prelude_set_attribute_navigator, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setAttributeNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "takeTextDirective", 0, prelude_take_text_directive, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "takeTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setTextDirective", 2, prelude_set_text_directive, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sameOriginNavigator", 0, prelude_same_origin_navigator, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "sameOriginNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameAttributeNavigate", 2, prelude_frame_attribute_navigate, NULL, &function);
 	if (status == 0)
@@ -17747,9 +17820,9 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionActive", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "viewTransitionDuration", 1, prelude_view_transition_duration, NULL, &function);
+		status = js_builtin_function(realm, "viewTransitionPseudoName", 2, prelude_view_transition_pseudo_name, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionDuration", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionPseudoName", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "entryListBusy", 1, prelude_entry_list_busy, NULL, &function);
 	if (status == 0)

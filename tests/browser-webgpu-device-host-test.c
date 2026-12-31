@@ -56,6 +56,8 @@ main(
 	test_compute_cases();
 	test_vertex_cases();
 	test_render_cases();
+	test_render_pass_cases();
+	test_draw_cases();
 
 	/* Reports the outcome. */
 	if (failures != 0) {

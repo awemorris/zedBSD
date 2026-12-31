@@ -1294,6 +1294,9 @@ static int environment_device_pixel_ratio(struct vm_realm *realm, vm_value this_
 static int environment_location_part(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_fragment_find(struct bind_window *window, const char *bytes, size_t length, struct dom_node **target);
 static int environment_reveal_target(struct bind_window *window, struct dom_node *target);
+static struct dom_node *environment_reveal_parent(const struct dom_node *node);
+static int environment_scroll_to_element(struct bind_window *window, const struct wb_buffer *fragment, int stay, int *found);
+static int environment_scroll_to_text(struct bind_window *window, int stay, int loading, int *shown);
 static int environment_hidden_until_found(const struct vm_string *value);
 static int environment_open_details(struct vm_realm *realm, struct dom_element *element);
 static int environment_image_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2095,15 +2098,56 @@ bind_location_part(
 }
 
 /*
- * Scrolls to the element a fragment names, revealing its hidden ancestors.
+ * Scrolls to what a navigation within the document names: the text of a
+ * waiting text directive, or else the element the fragment names, revealing
+ * its hidden ancestors.
  *
  * The fragment is UTF-8 text with or without its leading number sign; *found
  * says whether an element has the fragment, or else the decoded fragment, as
- * its id, or an a element as its name.  With stay, a frame's document is
- * scrolled and the documents above it are left where they are.
+ * its id, or an a element as its name, or whether text was scrolled to (or
+ * is still looked for).  With stay, a frame's document is scrolled and the
+ * documents above it are left where they are.
  */
 int
 bind_scroll_to_fragment(
+	struct bind_window *window,
+	const struct wb_buffer *fragment,
+	int stay,
+	int *found)
+{
+	int incomplete;
+	int shown;
+	int pending;
+	int error;
+
+	/* A later navigation takes over what the load would have scrolled to again. */
+	*found = 0;
+	if (window->text_target != NULL)
+		window->text_target->seek = 0;
+
+	/* The text a waiting directive names goes first; while it is still looked for, no element is scrolled to. */
+	incomplete = strcmp(window->ready_state, "complete");
+	error = environment_scroll_to_text(window, stay, incomplete != 0, &shown);
+	if (error != 0)
+		return error;
+	pending = window->text_target != NULL && window->text_target->pending;
+	if (shown || pending) {
+		*found = 1;
+		return 0;
+	}
+
+	/* The element the fragment names. */
+	error = environment_scroll_to_element(window, fragment, stay, found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the fragment is scrolled to, if anything is named. */
+	return 0;
+}
+
+/* Scrolls to the element a fragment names, revealing its hidden ancestors (bind_scroll_to_fragment tells how). */
+static int
+environment_scroll_to_element(
 	struct bind_window *window,
 	const struct wb_buffer *fragment,
 	int stay,
@@ -2289,14 +2333,16 @@ bind_fragment_match(
 }
 
 /*
- * Scrolls to the fragment of the document's URL, as a document that has just been parsed does: the element it names
- * becomes the target, is revealed and scrolled to; an empty fragment or "top" (ASCII case-insensitively, once
- * decoded) that names no element scrolls to the top.  *present says whether the URL has a fragment at all (one
- * without changes nothing).
+ * Scrolls to the fragment of the document's URL, as a document that has just been parsed does: the text its
+ * directive names, or else the element it names, which becomes the target, is revealed and scrolled to; an empty
+ * fragment or "top" (ASCII case-insensitively, once decoded) that names no element scrolls to the top.  Without
+ * `last`, a later call of the load follows: text not yet found is looked for again then, and until then nothing else
+ * is scrolled to.  *present says whether the URL has a fragment at all (one without changes nothing).
  */
 int
 bind_scroll_to_url_fragment(
 	struct bind_window *window,
+	int last,
 	int *present)
 {
 	struct wb_buffer text;
@@ -2304,6 +2350,8 @@ bind_scroll_to_url_fragment(
 	struct wb_buffer decoded;
 	struct net_url url;
 	int found;
+	int shown;
+	int pending;
 	int top;
 	int error;
 
@@ -2334,9 +2382,17 @@ bind_scroll_to_url_fragment(
 		return error;
 	}
 
+	/* The text a waiting directive names, or the one found at the first call of the load. */
+	error = environment_scroll_to_text(window, 1, !last, &shown);
+	pending = window->text_target != NULL && window->text_target->pending;
+	if (error != 0 || shown || pending) {
+		wb_buffer_release(&fragment);
+		return error;
+	}
+
 	/* The element it names becomes the target and is scrolled to. */
 	found = 0;
-	error = bind_scroll_to_fragment(window, &fragment, 1, &found);
+	error = environment_scroll_to_element(window, &fragment, 1, &found);
 	if (error != 0) {
 		wb_buffer_release(&fragment);
 		return error;
@@ -8827,10 +8883,11 @@ environment_reveal_target(
 	size_t rooted;
 	int error;
 	int canceled;
+	int connected;
 
 	/* Freeze the ancestor path before any event handler can reparent a node. */
 	count = 0U;
-	for (walk = target; walk != NULL && walk != &window->document->node; walk = walk->parent) {
+	for (walk = target; walk != NULL && walk != &window->document->node; walk = environment_reveal_parent(walk)) {
 		if (walk->type == DOM_ELEMENT)
 			count++;
 	}
@@ -8840,7 +8897,7 @@ environment_reveal_target(
 	if (entries == NULL)
 		return ENOMEM;
 	index = 0U;
-	for (walk = target; walk != NULL && walk != &window->document->node; walk = walk->parent) {
+	for (walk = target; walk != NULL && walk != &window->document->node; walk = environment_reveal_parent(walk)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
 		element = (struct dom_element *)walk;
@@ -8865,7 +8922,8 @@ environment_reveal_target(
 		if (!entries[index].details && !entries[index].hidden)
 			continue;
 		walk = (struct dom_node *)entries[index].node;
-		if (!dom_is_inclusive_ancestor(&window->document->node, walk))
+		connected = dom_is_connected(walk);
+		if (!connected || walk->document != window->document)
 			break;
 		element = (struct dom_element *)walk;
 		if (entries[index].details && dom_attribute_ascii(element, "open") == NULL) {
@@ -8883,7 +8941,8 @@ environment_reveal_target(
 			break;
 
 		/* Only a removal from the document aborts; a handler that revealed the element itself leaves nothing to remove. */
-		if (!dom_is_inclusive_ancestor(&window->document->node, walk))
+		connected = dom_is_connected(walk);
+		if (!connected || walk->document != window->document)
 			break;
 		if (!environment_hidden_until_found(dom_attribute_ascii(element, "hidden")))
 			continue;
@@ -8900,6 +8959,111 @@ environment_reveal_target(
 		vm_heap_remove_root(window->realm->heap, &entries[index - 1U].node);
 	free(entries);
 	return error;
+}
+
+/* Gives the node above a node for revealing: its parent, or past a shadow tree's root its host. */
+static struct dom_node *
+environment_reveal_parent(
+	const struct dom_node *node)
+{
+	struct dom_shadow_root *shadow;
+
+	/* The parent in its own tree. */
+	if (node->parent != NULL)
+		return node->parent;
+
+	/* A shadow tree goes on at its host. */
+	shadow = dom_shadow_of(node);
+	if (shadow == NULL)
+		return NULL;
+
+	/* Succeeded: the host. */
+	return &shadow->host->node;
+}
+
+/*
+ * Puts a waiting text directive to the document and, when its first place is
+ * to be scrolled to now (found now, or at the first call of the load), makes
+ * the element around the place the target, opens what hides it and scrolls
+ * it to the middle, and Tab goes on from there.  With loading, a later call
+ * of the load scrolls there again.  *shown says whether it scrolled.
+ */
+static int
+environment_scroll_to_text(
+	struct bind_window *window,
+	int stay,
+	int loading,
+	int *shown)
+{
+	struct bind_highlight_range range;
+	struct dom_node *common;
+	struct dom_node *holder;
+	struct vm_cell *holder_root;
+	int parsed;
+	int inside;
+	int scroll;
+	int found;
+	int moved;
+	int error;
+
+	/* The directive is put to the document; a parse that goes on looks again later. */
+	*shown = 0;
+	parsed = strcmp(window->ready_state, "loading") != 0;
+	error = bind_text_target_apply(window, parsed, &scroll);
+	if (error != 0)
+		return error;
+	if (!scroll && window->text_target != NULL)
+		scroll = window->text_target->seek;
+	if (!scroll)
+		return 0;
+	found = bind_text_target_range(window, 0U, &range);
+	if (!found)
+		return 0;
+
+	/* The first element that holds both ends becomes the document's target. */
+	inside = 0;
+	for (common = range.start; common != NULL; common = environment_reveal_parent(common)) {
+		inside = dom_shadow_including_ancestor(common, range.end);
+		if (inside && common->type == DOM_ELEMENT)
+			break;
+	}
+	if (common == NULL)
+		return 0;
+	moved = !stay || window->document->target != common;
+	if (window->document->target != common) {
+		window->document->target = common;
+		dom_note_change(&window->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
+	}
+
+	/* What hides the text is opened, but not while the parser still adds to it; the listeners may change the document. */
+	if (parsed) {
+		error = environment_reveal_target(window, range.start);
+		if (error != 0)
+			return error;
+		found = bind_text_target_range(window, 0U, &range);
+		if (!found)
+			return 0;
+	}
+	bind_scroll_range_into_view(window, range.start, range.start_offset, range.end, range.end_offset, stay);
+	window->text_target->seek = loading;
+	*shown = 1;
+
+	/* Tab goes on from the element around the start of the text. */
+	for (holder = range.start; holder != NULL && holder->type != DOM_ELEMENT; holder = dom_flat_parent(holder))
+		continue;
+	if (holder == NULL || !moved || window->host.focus == NULL)
+		return 0;
+	holder_root = &holder->cell;
+	error = vm_heap_add_root(window->realm->heap, &holder_root);
+	if (error != 0)
+		return error;
+	error = window->host.focus(window->host.context, (struct dom_element *)holder, BIND_FOCUS_START | BIND_FOCUS_KEEP_SCROLL);
+	vm_heap_remove_root(window->realm->heap, &holder_root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is shown. */
+	return 0;
 }
 
 /* Reports location.toString(): the whole URL. */

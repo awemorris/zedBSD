@@ -135,6 +135,8 @@ void opener_drop(struct view_openers *openers, uint64_t number);
 void opener_publish(struct view_openers *openers, void *context, const struct opener_arrival *arrival);
 void opener_shown(struct view_openers *openers, void *context);
 void opener_lost(struct view_openers *openers, void *context, int page_left);
+/* Tells whether no other window of the registry can reach the context's (it is alone in its group). */
+int opener_alone(struct view_openers *openers, void *context);
 
 /* Queues a post or pending navigation for another window in the same group, and takes the next deliverable item. */
 int opener_post(struct view_openers *openers, void *context, uint64_t number, struct opener_parcel *parcel);

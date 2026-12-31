@@ -14,6 +14,8 @@ Usage (from the repository root):
         --registry-269 <vk-1.3.269.xml> \
         --registry-309 <vk-1.4.309.xml> \
         --video-309 <video-1.4.309.xml> \
+        --registry-317 <vk-1.4.317.xml> \
+        --video-317 <video-1.4.317.xml> \
         --output <directory>
 """
 
@@ -29,6 +31,8 @@ EXPECTED_SHA256 = {
     "registry_269": "a6ddf1e499b7f72b9a5a8fc67cf8bbf20f8fbefe408f2d6942182cb98065a430",
     "registry_309": "1adbeb17c00be04771aac41bbb33850ff83c3503b42dcb2a25a96b4fd79c7e07",
     "video_309": "2b3958236872b5f29e257302653678b2c93d71e855bd89ccbc16b0a86acfc04c",
+    "registry_317": "2981b59a274eaa85adcb7deeeea52dae6af73c1f913e01e52f9ca62bf20bfc81",
+    "video_317": "6c2e54f08665e38101caeca53d95032657bb0f722c85693d8c406c14388114b4",
 }
 
 # ============================================================================
@@ -181,6 +185,11 @@ VIDEO_EXTENSIONS = [
     "VK_KHR_synchronization2",
 ]
 
+# Taken from vk.xml v1.4.317, which the older registry does not yet have.
+VIDEO_317_EXTENSIONS = [
+    "VK_KHR_video_decode_vp9",
+]
+
 VIDEO_EXTENSION_INCLUDES = {
     "VK_KHR_video_encode_h264": [
         '#include "vk_video/vulkan_video_codec_h264std.h"',
@@ -191,6 +200,9 @@ VIDEO_EXTENSION_INCLUDES = {
     ],
     "VK_KHR_video_decode_h265": [
         '#include "vk_video/vulkan_video_codec_h265std_decode.h"',
+    ],
+    "VK_KHR_video_decode_vp9": [
+        '#include "vk_video/vulkan_video_codec_vp9std_decode.h"',
     ],
 }
 
@@ -209,6 +221,12 @@ VIDEO_STD_HEADERS = [
     ("vk_video/vulkan_video_codec_h264std_encode.h", "vulkan_video_codec_h264std_encode", "VULKAN_VIDEO_CODEC_H264STD_ENCODE_H_"),
     ("vk_video/vulkan_video_codec_h265std.h", "vulkan_video_codec_h265std", "VULKAN_VIDEO_CODEC_H265STD_H_"),
     ("vk_video/vulkan_video_codec_h265std_decode.h", "vulkan_video_codec_h265std_decode", "VULKAN_VIDEO_CODEC_H265STD_DECODE_H_"),
+]
+
+# 9. vk_video/*.h of the VP9 decode headers (from video.xml v1.4.317).
+VIDEO_STD_HEADERS_317 = [
+    ("vk_video/vulkan_video_codec_vp9std.h", "vulkan_video_codec_vp9std", "VULKAN_VIDEO_CODEC_VP9STD_H_"),
+    ("vk_video/vulkan_video_codec_vp9std_decode.h", "vulkan_video_codec_vp9std_decode", "VULKAN_VIDEO_CODEC_VP9STD_DECODE_H_"),
 ]
 
 # Callback function pointer typedefs emitted across multiple lines.
@@ -301,6 +319,18 @@ VIDEO_ENCODE_COMPAT_ENUMS = """/* Video encode enumerants from Vulkan 1.4.309 ab
 #define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_QUALITY_LEVEL_PROPERTIES_KHR ((VkStructureType)1000038011)
 #define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_GET_INFO_KHR ((VkStructureType)1000038012)
 #define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_FEEDBACK_INFO_KHR ((VkStructureType)1000038013)
+#endif"""
+
+# The VP9 decode enumerants of vk.xml v1.4.317, which the older enumerations
+# that are generated above do not have.
+VIDEO_VP9_COMPAT_ENUMS = """/* VP9 decode enumerants from Vulkan 1.4.317 absent from the older enumerations above. */
+#ifndef VK_KHR_video_decode_vp9_ENUMS
+#define VK_KHR_video_decode_vp9_ENUMS 1
+#define VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR ((VkVideoCodecOperationFlagBitsKHR)0x00000008)
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_DECODE_VP9_FEATURES_KHR ((VkStructureType)1000514000)
+#define VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_CAPABILITIES_KHR ((VkStructureType)1000514001)
+#define VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PICTURE_INFO_KHR ((VkStructureType)1000514002)
+#define VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PROFILE_INFO_KHR ((VkStructureType)1000514003)
 #endif"""
 
 
@@ -1240,15 +1270,16 @@ def generate_vulkan_core_version(reg309, feature_name, guard_name, include_heade
     return "\n".join(out), emitted, emitted_consts
 
 
-def generate_vulkan_video(reg309, prior_types):
-    """Generate include/libc/vulkan/vulkan_video.h from vk.xml v1.4.309."""
+def generate_vulkan_video(reg309, reg317, prior_types):
+    """Generate include/libc/vulkan/vulkan_video.h from vk.xml v1.4.309 and v1.4.317."""
     emitted = set(prior_types)
     # Mark external std video types (defined by vk_video/*.h) as already present.
-    for tname, tel in reg309.types.items():
-        if tname.startswith("StdVideo") and tel.get("requires", "").startswith("vk_video/"):
-            emitted.add(tname)
+    for registry in (reg309, reg317):
+        for tname, tel in registry.types.items():
+            if tname.startswith("StdVideo") and tel.get("requires", "").startswith("vk_video/"):
+                emitted.add(tname)
 
-    out = [make_banner("vk.xml, v1.4.309", "2015-2025")]
+    out = [make_banner("vk.xml, v1.4.309 and v1.4.317", "2015-2025")]
     out.append(
         "#ifndef VULKAN_VIDEO_H_\n"
         "#define VULKAN_VIDEO_H_ 1\n"
@@ -1279,7 +1310,17 @@ def generate_vulkan_video(reg309, prior_types):
             extra_includes=VIDEO_EXTENSION_INCLUDES.get(ext_name),
         ))
 
+    for ext_name in VIDEO_317_EXTENSIONS:
+        out.append(emit_extension_block(
+            reg317,
+            ext_name,
+            emitted,
+            pad_col=44,
+            extra_includes=VIDEO_EXTENSION_INCLUDES.get(ext_name),
+        ))
+
     out.append(VIDEO_ENCODE_COMPAT_ENUMS + "\n")
+    out.append(VIDEO_VP9_COMPAT_ENUMS + "\n")
     out.append("#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
     return "\n".join(out), emitted
 
@@ -1306,10 +1347,10 @@ def generate_vulkan_display_control(reg309, prior_types):
     return "\n".join(out), emitted
 
 
-def generate_video_std_header(vreg, ext_name, guard_name, header_emitted):
-    """Generate one vk_video/*.h standard header from video.xml v1.4.309."""
+def generate_video_std_header(vreg, ext_name, guard_name, header_emitted, registry_label):
+    """Generate one vk_video/*.h standard header from the named video.xml."""
     ext = vreg.extensions[ext_name]
-    out = [make_banner("video.xml, v1.4.309", "2021-2025")]
+    out = [make_banner(registry_label, "2021-2025")]
     out.append(
         "#ifndef %s\n"
         "#define %s 1\n"
@@ -1379,6 +1420,8 @@ def main():
     parser.add_argument("--registry-269", required=True, help="Path to Vulkan-Headers v1.3.269 vk.xml")
     parser.add_argument("--registry-309", required=True, help="Path to Vulkan-Headers v1.4.309 vk.xml")
     parser.add_argument("--video-309", required=True, help="Path to Vulkan-Headers v1.4.309 video.xml")
+    parser.add_argument("--registry-317", required=True, help="Path to Vulkan-Headers v1.4.317 vk.xml")
+    parser.add_argument("--video-317", required=True, help="Path to Vulkan-Headers v1.4.317 video.xml")
     parser.add_argument("--output", required=True, help="Output directory (e.g. include/libc/vulkan)")
     args = parser.parse_args()
 
@@ -1386,6 +1429,8 @@ def main():
         "registry_269": args.registry_269,
         "registry_309": args.registry_309,
         "video_309": args.video_309,
+        "registry_317": args.registry_317,
+        "video_317": args.video_317,
     }
     if not verify_inputs(inputs):
         return 1
@@ -1393,6 +1438,8 @@ def main():
     reg269 = VkRegistry(args.registry_269)
     reg309 = VkRegistry(args.registry_309)
     vreg309 = VkRegistry(args.video_309)
+    reg317 = VkRegistry(args.registry_317)
+    vreg317 = VkRegistry(args.video_317)
 
     outputs = {}
 
@@ -1415,7 +1462,7 @@ def main():
     )
     outputs["vulkan_core12.h"] = core12_text
 
-    video_text, _ = generate_vulkan_video(reg309, ext_types)
+    video_text, _ = generate_vulkan_video(reg309, reg317, ext_types)
     outputs["vulkan_video.h"] = video_text
 
     disp_text, _ = generate_vulkan_display_control(reg309, ext_types)
@@ -1423,7 +1470,12 @@ def main():
 
     video_std_emitted = {}
     for relpath, ext_name, guard_name in VIDEO_STD_HEADERS:
-        outputs[relpath] = generate_video_std_header(vreg309, ext_name, guard_name, video_std_emitted)
+        outputs[relpath] = generate_video_std_header(vreg309, ext_name, guard_name, video_std_emitted,
+                                                     "video.xml, v1.4.309")
+    # The VP9 headers include the common header above, so they share the record.
+    for relpath, ext_name, guard_name in VIDEO_STD_HEADERS_317:
+        outputs[relpath] = generate_video_std_header(vreg317, ext_name, guard_name, video_std_emitted,
+                                                     "video.xml, v1.4.317")
 
     for relpath, text in outputs.items():
         write_text(os.path.join(args.output, relpath), text)

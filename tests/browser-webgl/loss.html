@@ -6,8 +6,8 @@
   WEBGL_lose_context and webglcontextlost: the extension's name and object,
   the loss of one context of two, the errors after it, the answers of a lost
   context, the event of an element's and of an OffscreenCanvas's context,
-  restoreContext and webglcontextrestored, and WebGLContextEvent made by
-  new.  Prints WEBGL PASS / WEBGL FAIL, and
+  restoreContext and webglcontextrestored, another extension's object while
+  lost and after a restore, and WebGLContextEvent made by new.  Prints WEBGL PASS / WEBGL FAIL, and
   WEBGL DONE.  With #hidden in the address the page checks that there is no
   WebGL at all.
 -->
@@ -91,13 +91,14 @@ async function run() {
 
   group = 'names';
   check('list', function () {
-    var names = gl.getSupportedExtensions();
-    return names.join(',') === 'WEBGL_lose_context' || names.join(',');
+    var names = gl.getSupportedExtensions().sort().join(',');
+    return names === 'ANGLE_instanced_arrays,EXT_blend_minmax,OES_element_index_uint,OES_standard_derivatives,WEBGL_lose_context' || names;
   });
   check('new array', function () {
     var names = gl.getSupportedExtensions();
+    var length = names.length;
     names.push('x');
-    return gl.getSupportedExtensions() !== names && gl.getSupportedExtensions().length === 1;
+    return gl.getSupportedExtensions() !== names && gl.getSupportedExtensions().length === length;
   });
 
   group = 'extension';
@@ -377,6 +378,55 @@ async function run() {
   await later();
   await later();
   check('not restored', function () { return back === 0 && deaf.isContextLost(); });
+
+  group = 'instanced';
+  var seventh = placed();
+  var kept = restoring(seventh);
+  var drawing = seventh.getContext('webgl');
+  var loose = drawing.getExtension('WEBGL_lose_context');
+  var instanced = drawing.getExtension('ANGLE_instanced_arrays');
+  check('object', function () {
+    return (Object.prototype.toString.call(instanced) === '[object ANGLEInstancedArrays]' && !('ANGLEInstancedArrays' in window) &&
+      instanced.VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE === 0x88fe) || Object.prototype.toString.call(instanced);
+  });
+  check('enabled', function () {
+    instanced.vertexAttribDivisorANGLE(1, 2);
+    return drawing.getVertexAttrib(1, 0x88fe) === 2 && error(drawing) === drawing.NO_ERROR;
+  });
+  loose.loseContext();
+  check('quiet while lost', function () {
+    instanced.drawArraysInstancedANGLE(drawing.TRIANGLES, 0, 3, 2);
+    instanced.drawElementsInstancedANGLE(drawing.TRIANGLES, 3, drawing.UNSIGNED_SHORT, 0, 2);
+    instanced.vertexAttribDivisorANGLE(1, 1);
+    var first = error(drawing);
+    var next = error(drawing);
+    return (first === drawing.CONTEXT_LOST_WEBGL && next === drawing.NO_ERROR) || first + ' ' + next;
+  });
+  await later();
+  loose.restoreContext();
+  await later();
+  await later();
+  check('restored', function () { return kept.restored.length === 1 && !drawing.isContextLost(); });
+  check('off until asked again', function () {
+    var value = drawing.getVertexAttrib(1, 0x88fe);
+    var code = error(drawing);
+    return (value === null && code === drawing.INVALID_ENUM) || value + ' ' + code;
+  });
+  check('old object refused', function () {
+    var codes = [];
+    instanced.drawArraysInstancedANGLE(drawing.TRIANGLES, 0, 3, 2);
+    codes.push(error(drawing));
+    instanced.drawElementsInstancedANGLE(drawing.TRIANGLES, 3, drawing.UNSIGNED_SHORT, 0, 2);
+    codes.push(error(drawing));
+    instanced.vertexAttribDivisorANGLE(1, 1);
+    codes.push(error(drawing));
+    return codes.every(function (code) { return code === drawing.INVALID_OPERATION; }) || codes.join(' ');
+  });
+  check('asked again', function () {
+    var again = drawing.getExtension('ANGLE_instanced_arrays');
+    again.vertexAttribDivisorANGLE(1, 3);
+    return again !== instanced && drawing.getVertexAttrib(1, 0x88fe) === 3 && error(drawing) === drawing.NO_ERROR;
+  });
 
   group = 'constructor';
   check('given', function () {

@@ -108,6 +108,14 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_VT_PAIR 6
 #define CSS_PSEUDO_ELEMENT_VT_OLD 7
 #define CSS_PSEUDO_ELEMENT_VT_NEW 8
+/*
+ * A view transition's pseudo-element of a name, as the motions know it: the kind (above) and the number of the name (0: ::view-transition),
+ * which is above the kind so that the animations of two names, and of two transitions, are apart.
+ */
+#define CSS_PSEUDO_NAMED(pseudo, serial)	((pseudo) | (int)((serial) << 8))
+#define CSS_PSEUDO_KIND(pseudo)		((pseudo) & 0xff)
+/* The largest number of a name (it and the kind are a part of an event's number, which is a 32-bit integer with 4 bits more). */
+#define CSS_PSEUDO_SERIAL_MAX		0x7ffffU
 /* The box around a details element's content (everything but its first summary). */
 #define CSS_PSEUDO_ELEMENT_DETAILS_CONTENT 9
 /* The first letter and the first formatted line of a block container. */
@@ -144,10 +152,9 @@ struct css_filter {
 #define CSS_HIGHLIGHT_SHADOW 0x08u
 #define CSS_HIGHLIGHT_STROKE 0x10u
 #define CSS_HIGHLIGHT_FILL 0x20u
-/* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child), and whether a script set the time of its animations. */
+/* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
 #define CSS_VT_LAST 2
-#define CSS_VT_TIMED 4
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 #define CSS_VT_TRANSLATE_PENDING (-12345.5f)
 
@@ -2140,6 +2147,119 @@ struct css_mask_layer {
 /* How many animations a style keeps (the entries of animation-name past this are left out). */
 #define CSS_ANIMATIONS	8
 
+/* What an entry of animation-timeline names: the document's timeline, none, a named one, or scroll() or view(). */
+enum css_timeline_kind {
+	CSS_TIMELINE_AUTO,
+	CSS_TIMELINE_NONE,
+	CSS_TIMELINE_NAME,
+	CSS_TIMELINE_SCROLL,
+	CSS_TIMELINE_VIEW
+};
+
+/* The axis of a scroll or view timeline, and the scroller of scroll(). */
+enum css_timeline_axis {
+	CSS_TIMELINE_BLOCK,
+	CSS_TIMELINE_INLINE,
+	CSS_TIMELINE_X,
+	CSS_TIMELINE_Y
+};
+enum css_timeline_scroller {
+	CSS_TIMELINE_NEAREST,
+	CSS_TIMELINE_ROOT,
+	CSS_TIMELINE_SELF
+};
+
+/* The name of an edge of animation-range: normal, an offset alone (PLAIN), or a range name. */
+enum css_range_name {
+	CSS_RANGE_NORMAL,
+	CSS_RANGE_PLAIN,
+	CSS_RANGE_COVER,
+	CSS_RANGE_CONTAIN,
+	CSS_RANGE_ENTRY,
+	CSS_RANGE_EXIT,
+	CSS_RANGE_ENTRY_CROSSING,
+	CSS_RANGE_EXIT_CROSSING,
+	CSS_RANGE_SCROLL
+};
+
+/* One entry of animation-timeline (name is an atom; scroller and axis of scroll(), axis and inset of view()). */
+struct css_timeline_use {
+	unsigned char kind;
+	unsigned char axis;
+	unsigned char scroller;
+	const struct vm_string *name;
+	struct css_length inset[2];
+};
+
+/* One entry of animation-range-start or -end (a css_range_name and its offset). */
+struct css_range_edge {
+	unsigned char name;
+	struct css_length offset;
+};
+
+/*
+ * The timelines an element's animations follow: the lists of animation-timeline and the range.  A count of 0 is
+ * the initial value.  tree is the root of the tree of the rule that wrote animation-timeline (NULL for the
+ * document), as css_style.animation_tree is.
+ */
+struct css_timeline_uses {
+	uint8_t timeline_count;
+	uint8_t start_count;
+	uint8_t end_count;
+	const struct dom_node *tree;
+	struct css_timeline_use timelines[CSS_ANIMATIONS];
+	struct css_range_edge start[CSS_ANIMATIONS];
+	struct css_range_edge end[CSS_ANIMATIONS];
+};
+
+/*
+ * The timelines an element names (scroll-timeline, view-timeline and timeline-scope).  A count of 0 is the initial
+ * value; a NULL name is none.
+ */
+struct css_timeline_names {
+	uint8_t scroll_count;
+	uint8_t scroll_axes;
+	uint8_t view_count;
+	uint8_t view_axes;
+	uint8_t insets;
+	uint8_t scope_count;
+	uint8_t scope_all;
+	const struct vm_string *scroll[CSS_ANIMATIONS];
+	const struct vm_string *view[CSS_ANIMATIONS];
+	const struct vm_string *scope[CSS_ANIMATIONS];
+	unsigned char scroll_axis[CSS_ANIMATIONS];
+	unsigned char view_axis[CSS_ANIMATIONS];
+	struct css_length inset[CSS_ANIMATIONS][2];
+};
+
+/* The text of a length or keyword of a timeline value, as its caller writes it. */
+struct css_timeline_text {
+	const uint16_t *units;
+	size_t length;
+};
+
+/* Whether the scroll timeline properties are known (BROWSER_SCROLL_TIMELINE=on, read once). */
+int css_timelines_enabled(void);
+/*
+ * Write one entry of the timeline values as computed and declared values show it: an entry of animation-timeline
+ * (kind, scroller, axis, name, and view()'s insets as texts), an entry of a range edge (start nonzero for the start),
+ * a view-timeline-inset, and an axis.
+ */
+int css_timeline_write_use(int kind, int scroller, int axis, const struct vm_string *name, const struct css_timeline_text *insets, struct wb_units *out);
+int css_timeline_write_edge(int name, const struct css_timeline_text *offset, int start, struct wb_units *out);
+int css_timeline_write_inset(const struct css_timeline_text *insets, struct wb_units *out);
+int css_timeline_write_axis(int axis, struct wb_units *out);
+/* Writes a declared value of a timeline property in its canonical form; *handled is 0 for another property or a value this does not read. */
+int css_timeline_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+/* The most longhands a scroll timeline shorthand has. */
+#define CSS_TIMELINE_LONGHANDS	3
+/*
+ * The longhand's part of a timeline shorthand's value (css_timeline_shorthand_part), and the shorthand's value made
+ * of its longhands' values (css_timeline_join, *found 0 when they cannot be written as one).
+ */
+int css_timeline_shorthand_part(struct vm_heap *heap, const struct vm_string *shorthand, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
+int css_timeline_join(struct vm_heap *heap, const char *shorthand, const struct css_timeline_text *values, unsigned count, struct wb_units *out, int *found);
+
 /* The lists of the animations (each longhand that lists a value for every animation has one). */
 enum {
 	CSS_ANIM_LIST_NAME,
@@ -2458,6 +2578,9 @@ struct css_style {
 	float zoom_base;
 	const struct css_anchor_names *anchor_scope;
 	int anchor_scope_all;
+	/* The timelines the element's animations follow, and those it names (NULL while all are initial). */
+	const struct css_timeline_uses *timelines;
+	const struct css_timeline_names *timeline_names;
 	/* position-area's keywords (css_position_area_parse packs them; -1 for none). */
 	int position_area;
 	/* position-try-fallbacks (NULL for none), position-try-order, and position-visibility's bits (css_position_visibility_parse). */
@@ -3915,6 +4038,15 @@ int css_motions_apply(struct css_motions *motions, struct css_intern *intern, st
     int starting, int *started);
 /* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
 void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
+/* Forgets every record of the view transition's pseudo-elements of an element (its transition ended); their cancels are told as any other's. */
+void css_motions_forget_transition(struct css_motions *motions, const struct dom_element *element);
+/*
+ * Has a table leave the elements alone as animations of view transition pseudo-elements run: the page's update of the transition lays its
+ * tree out again at every frame, so their marks would only lay the whole page out again.
+ */
+void css_motions_transition_framed(struct css_motions *motions);
+/* The time the first animation of an element's pseudo-element has run, in seconds; 0 (seconds untouched) when it has no clock. */
+int css_motions_pseudo_elapsed(const struct css_motions *motions, const struct dom_element *element, int pseudo, float *seconds);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
@@ -4336,7 +4468,14 @@ int css_engine_selection_seen(const struct css_engine *engine);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
-int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, float elapsed, const struct css_style *parent, struct css_style *style);
+/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
+int css_engine_pseudo_elapsed(const struct css_engine *engine, const struct dom_element *element, int pseudo, float *seconds);
+/*
+ * The style of a view transition's pseudo-element of an element (of a name and its classes, with the places it has among its siblings).
+ * serial is the name's number (0 for ::view-transition); its animations run by the motions' clocks, but with -1 (the tree is not shown,
+ * or the document is a frame's and the style is only asked for) no clock is made or read.
+ */
+int css_engine_compute_vt_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct vm_string *classes, int siblings, int serial, const struct css_style *parent, struct css_style *style);
 void css_initial_style(struct css_style *style);
 
 /* The matrices of transforms (css/transform.c); width and height are the border box in pixels, for the percentages. */

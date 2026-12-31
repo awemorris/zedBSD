@@ -67,6 +67,14 @@ _Static_assert(KERN_MOUNT_PATH_MAX <= KERN_MOUNT_INFO_PATH_MAX,
 #define MOUNT_NOEXEC		0x00000010U
 #define MOUNT_PRIVATE_INTERNAL	0x00000002U
 #define FILESYSTEM_NODEV	0x00000001U
+
+/*
+ * What the sync of a stopped file system does while an unmount writes what is
+ * left of it: nothing on the disk, or the closed transaction's seal once more.
+ */
+#define UNMOUNT_LAST_QUIET	1
+#define UNMOUNT_LAST_JOURNAL	2
+
 /*
  * The inodes of the filesystem are the files themselves: each one stays in
  * memory for as long as its file exists and is never evicted, so it takes no
@@ -134,6 +142,12 @@ struct filesystem_type {
 	 * the file system's locks.  NULL when the file system cannot stop.
 	 */
 	void (*stop)(struct mount *, const char *reason, int error);
+	/*
+	 * Optional: 1 when the volume was mounted to be written and has stopped
+	 * taking writes; a read-only mount has not stopped.  The caller holds
+	 * none of the file system's locks.
+	 */
+	int (*stopped)(struct mount *);
 	int (*statvfs)(struct mount *, struct statvfs *);
 	int (*quotactl)(struct mount *, struct quota_control *);
 	int (*snapshotctl)(struct mount *, struct snapshot_control *);
@@ -234,6 +248,12 @@ struct mount {
 
 	/* What a shutdown charged the volume for failing writes; the preparing thread's alone. */
 	struct shutdown_limit m_shutdown;
+
+	/* An unmount has said that the volume stopped, so the next one goes on. */
+	int m_unmount_told;
+
+	/* What a stopped volume's sync does for the unmount that runs it (UNMOUNT_LAST_*), or 0. */
+	int m_unmount_last;
 
 	char m_label[32];		/* the source shown for a mount without a disk; empty shows what it showed before */
 	uid_t m_owner_uid;		/* who may unmount it besides the superuser */
@@ -364,6 +384,9 @@ mount_is_private(
 /* Internal filesystem barrier: never reenters VM or consumes sync errors. */
 int mount_sync_backend(struct mount *mountp);
 int mount_sync_buffer(struct mount *mountp, void *scratch, size_t capacity);
+
+/* Tells whether a mounted volume has stopped taking writes. */
+int mount_stopped(struct mount *mountp);
 
 int
 mount_sync(

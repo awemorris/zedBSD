@@ -272,6 +272,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/client.c \
 	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pass.c \
+	$(LIBBROWSER_DIR)/webgpu/render-attachment.c \
+	$(LIBBROWSER_DIR)/webgpu/render-pass.c \
+	$(LIBBROWSER_DIR)/webgpu/draw.c \
+	$(LIBBROWSER_DIR)/webgpu/bundle.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-query.c \
@@ -349,6 +353,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/grid-text.c \
 	$(LIBBROWSER_DIR)/css/flex-text.c \
 	$(LIBBROWSER_DIR)/css/anchor.c \
+	$(LIBBROWSER_DIR)/css/timeline.c \
 	$(LIBBROWSER_DIR)/css/math-text.c \
 	$(LIBBROWSER_DIR)/css/gradient.c \
 	$(LIBBROWSER_DIR)/css/color-space.c \
@@ -443,6 +448,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/html-input.c \
 	$(LIBBROWSER_DIR)/bind/html-textarea.c \
 	$(LIBBROWSER_DIR)/bind/text.c \
+	$(LIBBROWSER_DIR)/bind/text-target.c \
 	$(LIBBROWSER_DIR)/bind/xml.c \
 	$(LIBBROWSER_DIR)/bind/document.c \
 	$(LIBBROWSER_DIR)/bind/implementation.c \
@@ -498,6 +504,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-io.c \
 	$(LIBBROWSER_DIR)/storage/indexed-tree.c \
 	$(LIBBROWSER_DIR)/storage/indexed-database.c \
+	$(LIBBROWSER_DIR)/storage/indexed-transaction.c \
+	$(LIBBROWSER_DIR)/storage/indexed-commit.c \
 	$(LIBBROWSER_DIR)/storage/indexed-catalogue.c \
 	$(LIBBROWSER_DIR)/storage/indexed-manifest.c \
 	$(LIBBROWSER_DIR)/storage/indexed-log.c \
@@ -547,6 +555,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/editing.c \
 	$(LIBBROWSER_DIR)/page/highlight.c \
 	$(LIBBROWSER_DIR)/page/find-text.c \
+	$(LIBBROWSER_DIR)/page/text-directive.c \
 	$(LIBBROWSER_DIR)/page/find-fold-table.c \
 	$(LIBBROWSER_DIR)/page/find.c \
 	$(LIBBROWSER_DIR)/page/history-edit.c \
@@ -676,13 +685,19 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/run.c \
 	$(LIBBROWSER_DIR)/webgpu/run-barrier.c \
 	$(LIBBROWSER_DIR)/webgpu/run-buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/run-copy.c \
 	$(LIBBROWSER_DIR)/webgpu/run-device.c \
 	$(LIBBROWSER_DIR)/webgpu/run-format.c \
 	$(LIBBROWSER_DIR)/webgpu/run-memory.c \
+	$(LIBBROWSER_DIR)/webgpu/run-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/run-retire.c \
+	$(LIBBROWSER_DIR)/webgpu/run-sampler.c \
 	$(LIBBROWSER_DIR)/webgpu/run-sets.c \
 	$(LIBBROWSER_DIR)/webgpu/run-staging.c \
+	$(LIBBROWSER_DIR)/webgpu/run-steps.c \
 	$(LIBBROWSER_DIR)/webgpu/run-submit.c \
+	$(LIBBROWSER_DIR)/webgpu/run-texture.c \
+	$(LIBBROWSER_DIR)/webgpu/run-write.c \
 	$(LIBBROWSER_DIR)/paint/shared-image.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
@@ -710,6 +725,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
 	$(LIBBROWSER_DIR)/webgl/state.c \
 	$(LIBBROWSER_DIR)/webgl/error.c \
+	$(LIBBROWSER_DIR)/webgl/extension.c \
 	$(LIBBROWSER_DIR)/webgl/object.c \
 	$(LIBBROWSER_DIR)/webgl/query.c \
 	$(LIBBROWSER_DIR)/webgl/present.c \
