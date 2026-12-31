@@ -591,6 +591,20 @@ struct layout_math_glyph {
 };
 
 /*
+ * What an orthogonal subgrid's own layouts sized its tracks to before its
+ * parent gave it any, which the parent sizes its tracks by (in the tree's
+ * arena): by the subgrid's own axis (0 its rows, 1 its columns), what the
+ * last layout sized them to, and what the layouts with its lines broken
+ * wherever they may and with none broken did (NULL when not measured, else as
+ * many as the axis spans).
+ */
+struct layout_subgrid {
+	const layout_unit *own[2];
+	const layout_unit *least[2];
+	const layout_unit *most[2];
+};
+
+/*
  * What a box and the boxes below it hold that a walk over the tree after its
  * layout looks for (layout_box.within).  A walk passes by a box whose bits have
  * none of what it looks for.  LAYOUT_WITHIN_UNKNOWN is set where the bits may be
@@ -783,6 +797,8 @@ struct layout_box {
 	const layout_unit *subgrid_rows;
 	layout_unit subgrid_column_gap;
 	layout_unit subgrid_row_gap;
+	/* What an orthogonal subgrid sized its own tracks to (NULL for any other box). */
+	struct layout_subgrid *subgrid_sized;
 
 	/* The text of a text box, whitespace kept as it came (the lines collapse it). */
 	const uint16_t *text;
@@ -1640,6 +1656,8 @@ struct layout_tree {
 	size_t sticky_count;
 	layout_unit sticky_scroll;
 	layout_unit sticky_scroll_x;
+	/* Set by the page before it paints: the display list is to say whether the pins may move its items (paint_list.pins_apart). */
+	int check_pins;
 	/* The pins of the sticky boxes (pins[0] none, pins[i + 1] the sticky[i]'s), the index of each one's nearest sticky box above it (-1: none), and why the drawing may not move them (LAYOUT_PIN_*).  Set together with sticky and sticky_count: pins and pin_up are not NULL while sticky_count is not 0. */
 	struct layout_pin *pins;
 	uint32_t pin_count;
@@ -2433,6 +2451,8 @@ int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
 int layout_sticky_apply(struct layout_tree *tree, layout_unit scroll_x, layout_unit scroll_y);
 layout_unit layout_pin_shift(const struct layout_pin *pin, layout_unit scroll_y);
+int layout_pins_follow(const struct layout_pin *painted, const struct layout_pin *now, uint32_t count, layout_unit painted_scroll, layout_unit scroll_y);
+int layout_sticky_scaled(const struct layout_tree *tree);
 void layout_pin_sticky(struct layout_pin *pin, layout_unit start, layout_unit end, layout_unit viewport_height,
     int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end);
 uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *box);

@@ -480,7 +480,7 @@ compare_group(
 	return NULL;
 }
 
-/* Names what two pins differ in. */
+/* Names what two pins differ in, apart from how far each had moved its box (the items are compared where they are drawn). */
 static const char *
 compare_pin(
 	const struct layout_pin *first,
@@ -501,8 +501,6 @@ compare_pin(
 		return "pin.low";
 	else if (first->high != second->high)
 		return "pin.high";
-	else if (first->baked != second->baked)
-		return "pin.baked";
 
 	/* Succeeded: the same pin. */
 	return NULL;

@@ -28,6 +28,7 @@
 #include "bind/webgl-internal.h"
 
 #include "base/thread.h"
+#include "bind/canvas-offscreen.h"
 #include "bind/surface.h"
 #include "js/builtin.h"
 #include "js/js.h"
@@ -1240,7 +1241,7 @@ webgl_extension_run(
 	return 0;
 }
 
-/* The canvas attribute: the element the context belongs to. */
+/* The canvas attribute: the element or the OffscreenCanvas the context belongs to. */
 static int
 webgl_canvas_run(
 	struct webgl_call *call,
@@ -1249,12 +1250,19 @@ webgl_canvas_run(
 	struct bind_window *window;
 	int status;
 
+	/* An OffscreenCanvas is its own object. */
+	if (call->webgl->offscreen != NULL) {
+		*result = vm_value_cell(call->webgl->offscreen->object);
+		return 0;
+	}
+
+	/* An element is wrapped. */
 	window = bind_window_of(call->realm);
 	status = bind_wrap(window, &call->webgl->element->node, result);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the element. */
+	/* Succeeded: the canvas. */
 	return 0;
 }
 

@@ -11,7 +11,9 @@
  * decoded at once, to 48 kHz stereo, and handed to the common converter
  * (audio/sound.c) in pieces.  The stream's header gain is applied; its
  * pre-skip is not: the reader already takes it off the times, and the
- * converter drops the samples before the start.
+ * converter drops the samples before the start.  The sound's time is the
+ * first packet's and the count after it, so where a packet's time is later
+ * than the count (packets lost), silence fills the gap.
  */
 
 #include "userland/desktop/libmedia/media-private.h"
@@ -34,6 +36,17 @@
 /* How far before a seek's target the decoding starts (RFC 7845 4.6). */
 #define OPUS_DECODER_PREROLL_US	80000
 
+/*
+ * How much later than the count a packet's time may be before silence fills the
+ * gap: WebM rounds times to milliseconds, and a shorter gap is not heard.  The
+ * longest gap filled is an hour.
+ */
+#define OPUS_DECODER_GAP_US		10000U
+#define OPUS_DECODER_GAP_MAX_US		3600000000ULL
+
+/* The silence a gap is filled with, one piece of it. */
+static const float opus_silence[OPUS_DECODER_PIECE * 2U];
+
 /* A parameter a back end's signature takes and does not read. */
 #define UNUSED_PARAMETER(name)	((void)(name))
 
@@ -41,6 +54,7 @@
  * The decoder: the Opus decoder, the last packet's sound and how much of it
  * the converter has (stereo[given..pending)), the header's gain, the time of
  * the first packet since the start or a seek and the samples given since,
+ * the samples of a gap still to be given as silence before the packet's sound,
  * the converter, and the state of the stream.
  */
 struct opus_decoder {
@@ -52,6 +66,7 @@ struct opus_decoder {
 	int64_t time_us;
 	int timed;
 	uint64_t emitted;
+	uint64_t silence;
 	struct media_pcm sound;
 	int draining;
 	int failed;
@@ -237,6 +252,8 @@ opus_send(
 	struct opus_decoder *decoder;
 	size_t samples;
 	size_t index;
+	uint64_t gap_us;
+	int64_t expected_us;
 	int error;
 
 	/* A failure stays until a flush. */
@@ -272,6 +289,20 @@ opus_send(
 		decoder->time_us = packet->pts_us;
 		decoder->timed = 1;
 	}
+
+	/* A packet later than the count (some lost before it) comes after silence, at its time. */
+	expected_us = decoder->time_us + (int64_t)(decoder->emitted * 1000000U / OPUS_DECODER_RATE);
+	gap_us = 0;
+	if (packet->pts_us > expected_us)
+		gap_us = (uint64_t)packet->pts_us - (uint64_t)expected_us;
+
+	/* No longer than the longest gap filled. */
+	if (gap_us > OPUS_DECODER_GAP_MAX_US)
+		gap_us = OPUS_DECODER_GAP_MAX_US;
+
+	/* A gap long enough to hear, before a packet with sound. */
+	if (gap_us > OPUS_DECODER_GAP_US && samples > 0U)
+		decoder->silence = gap_us * OPUS_DECODER_RATE / 1000000U;
 
 	/* The packet's sound waits for the converter. */
 	decoder->pending = samples;
@@ -378,6 +409,7 @@ opus_flush(
 	decoder->pending = 0;
 	decoder->given = 0;
 	decoder->emitted = 0;
+	decoder->silence = 0;
 	decoder->timed = 0;
 	media_opus_reset(decoder->opus);
 	media_pcm_reset(&decoder->sound);
@@ -427,9 +459,9 @@ opus_frame_us(
 }
 
 /*
- * Gives the converter the next piece of the packet's sound at the time the
- * count so far makes.  Returns 0, EAGAIN when it has no room, or another errno
- * value.
+ * Gives the converter the next piece of a gap's silence, else of the packet's
+ * sound, at the time the count so far makes.  Returns 0, EAGAIN when it has no
+ * room, or another errno value.
  */
 static int
 opus_give(
@@ -439,13 +471,34 @@ opus_give(
 	int64_t time_us;
 	int error;
 
-	/* At most one piece of what is left. */
+	/* At the run's time and the samples given before (the converter reads the first and counts after). */
+	time_us = decoder->time_us + (int64_t)(decoder->emitted * 1000000U / OPUS_DECODER_RATE);
+
+	/* A gap's silence comes before the sound of the packet after it. */
+	if (decoder->silence > 0U) {
+		count = OPUS_DECODER_PIECE;
+		if (decoder->silence < OPUS_DECODER_PIECE)
+			count = (size_t)decoder->silence;
+
+		/* The silence, at the run's time. */
+		error = media_pcm_push(&decoder->sound, opus_silence, count, time_us);
+		if (error != 0)
+			return error;
+
+		/* Counts the silence given, which moves the next piece's time. */
+		decoder->emitted += count;
+		decoder->silence -= count;
+
+		/* Succeeded: the converter has the silence. */
+		return 0;
+	}
+
+	/* The next piece of the packet's sound, at most one piece of what is left. */
 	count = decoder->pending - decoder->given;
 	if (count > OPUS_DECODER_PIECE)
 		count = OPUS_DECODER_PIECE;
 
-	/* At the run's time and the samples given before (the converter reads the first and counts after). */
-	time_us = decoder->time_us + (int64_t)(decoder->emitted * 1000000U / OPUS_DECODER_RATE);
+	/* The piece, at the run's time. */
 	error = media_pcm_push(&decoder->sound, decoder->stereo + decoder->given * 2U, count, time_us);
 	if (error != 0)
 		return error;

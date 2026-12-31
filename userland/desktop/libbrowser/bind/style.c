@@ -236,6 +236,7 @@ static int style_item(struct vm_realm *realm, vm_value this_value, const vm_valu
 static int style_get_property_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_get_property_priority(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_word_important(const struct vm_string *priority);
+static int style_declared(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, vm_value *result);
 static int style_set_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_remove_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
@@ -371,8 +372,6 @@ static void style_camel_case(const char *name, int capital, char out[STYLE_NAME_
 static int style_is_space(uint16_t unit);
 static int style_member_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_member_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int style_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int style_css_escape(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_number_maybe(const struct vm_string *name, const struct vm_string *value);
 static int style_integer_name(const struct vm_string *name, const char *ascii);
 static int style_zero_length_name(const struct vm_string *name, const char *ascii);
@@ -430,11 +429,6 @@ int
 bind_style_install(
 	struct bind_window *window)
 {
-	struct vm_object *made;
-	vm_value css;
-	vm_value existing;
-	vm_value key;
-	size_t mark;
 	int status;
 
 	/* The accessors, listed once and added at once. */
@@ -444,44 +438,8 @@ bind_style_install(
 	if (status != 0)
 		return status;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &css);
-	vm_pin_local(window->realm->heap, &existing);
-	css = VM_VALUE_EMPTY;
-
-	/* The prelude may have made the CSS namespace already (it adds methods written in the page's own language). */
-	key = vm_key_from_ascii(window->realm->heap, "CSS");
-	if (key != VM_VALUE_EMPTY) {
-		status = vm_object_get(window->realm->heap, window->realm->global, key, &existing);
-		if (status == 0 && vm_value_is_object(existing))
-			css = vm_value_cell(vm_object_of(existing));
-	}
-
-	/* The CSS namespace consults the same declaration parser as inline style. */
-	if (css == VM_VALUE_EMPTY) {
-		made = vm_object_create(window->realm->heap, window->realm->object_prototype);
-		if (made == NULL)
-			return vm_pin_return(window->realm->heap, mark, ENOMEM);
-		css = vm_value_cell(made);
-		status = js_builtin_value(window->realm, window->realm->global, "CSS", css, JS_BUILTIN_METHOD);
-		if (status != 0)
-			return vm_pin_return(window->realm->heap, mark, status);
-	}
-	status = bind_define_operation(window->realm, vm_object_of(css), "supports", 1, style_css_supports);
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-	status = bind_define_operation(window->realm, vm_object_of(css), "escape", 1, style_css_escape);
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-
-	/* The namespace names itself to Object.prototype.toString. */
-	status = bind_define_tag(window->realm, vm_object_of(css), "CSS");
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-
 	/* Succeeded: the prototype has the accessors. */
-	return vm_pin_return(window->realm->heap, mark, 0);
+	return 0;
 }
 
 /*
@@ -757,8 +715,8 @@ bind_element_style_put(
 }
 
 /* Answers CSS.supports for a property and a value, or for a condition as @supports takes it. */
-static int
-style_css_supports(
+int
+bind_css_supports(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -820,8 +778,8 @@ style_css_supports(
 }
 
 /* Answers CSS.escape: an identifier written as CSSOM serializes one. */
-static int
-style_css_escape(
+int
+bind_css_escape(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -3088,6 +3046,174 @@ bind_style_memo_release(
 {
 	free(window->style_memo);
 	window->style_memo = NULL;
+}
+
+/*
+ * Reads a property name from its UTF-16 units as the inline style does: the
+ * units are changed to the standard spelling (lower case, but a custom
+ * property's as it is; an alias becomes its standard name) and *name is its
+ * atom.
+ */
+int
+bind_style_property_name(
+	struct vm_realm *realm,
+	struct wb_units *units,
+	struct vm_string **name)
+{
+	int status;
+
+	/* The inline style's own reading. */
+	status = style_property_name(realm, units, name);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the name. */
+	return 0;
+}
+
+/* Tells whether the style engine reads a property with a value, outside quirks mode. */
+int
+bind_style_valid(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	const struct vm_string *value,
+	int *valid)
+{
+	int status;
+
+	/* The inline style's own check. */
+	status = style_valid(realm, name, value, 0, valid);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the answer is in *valid. */
+	return 0;
+}
+
+/* Reports a property's value in an element's declarations, or undefined when they do not declare it. */
+int
+bind_style_declared_text(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	struct vm_string *name,
+	vm_value *result)
+{
+	int status;
+
+	/* What getPropertyValue reads. */
+	status = style_declared(realm, element, name, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value, or undefined. */
+	return 0;
+}
+
+/*
+ * Declares a property of an element's style as setProperty does, without a
+ * priority.  The caller keeps the name and the value alive.
+ */
+int
+bind_style_put(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	struct vm_string *name,
+	struct vm_string *value)
+{
+	int status;
+
+	/* The name must be a property's as it is, or a custom property's of name characters. */
+	if (!style_name_settable(name))
+		return 0;
+
+	/* The inline style's own write. */
+	status = style_set(realm, element, name, value, 0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the property is set. */
+	return 0;
+}
+
+/* Takes a property's declarations off an element's style as removeProperty does. */
+int
+bind_style_take_off(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	struct vm_string *name)
+{
+	vm_value old_value;
+	size_t mark;
+	int status;
+
+	/* The old value, which the removal gives, is not used. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &old_value);
+	status = style_remove(realm, element, name, &old_value);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the property is gone. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Reports the names of an element's declarations in their order, in a new array. */
+int
+bind_style_names(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	vm_value *result)
+{
+	struct style_list list;
+	struct vm_object *array;
+	vm_value names;
+	size_t mark;
+	uint32_t index;
+	uint32_t length;
+	int status;
+
+	/* The declarations, and the array they are copied to, are read after calls that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
+	vm_pin_local(realm->heap, &names);
+	status = style_read(realm, element, &list, 0, NULL, NULL);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* A copy, so that the declarations' own array never leaves this file. */
+	status = bind_array_create(realm, &array);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	names = vm_value_cell(array);
+	length = vm_object_of(list.names)->length;
+	for (index = 0; index < length; index++) {
+		status = vm_object_define(realm->heap, vm_object_of(names), vm_value_int32((int32_t)index),
+					  vm_object_elements(vm_object_of(list.names))[index], VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* Succeeded: the names. */
+	*result = names;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Tells whether a property's name is a shorthand's. */
+int
+bind_style_is_shorthand(
+	const struct vm_string *name)
+{
+	const struct style_expansion *expansion;
+
+	/* The inline style's table of shorthands. */
+	expansion = style_expansion_of(name);
+	if (expansion == NULL)
+		return 0;
+
+	/* Succeeded: it is a shorthand. */
+	return 1;
 }
 
 /* Tells whether the style engine reads a property with a value. */
@@ -9948,14 +10074,9 @@ style_get_property_value(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct style_list list;
 	struct vm_string *name;
-	struct vm_string *value;
 	struct wb_units units;
 	vm_value held_name;
-	uint32_t index;
-	int present;
-	int important;
 	int computed;
 	int status;
 
@@ -9979,7 +10100,7 @@ style_get_property_value(
 		return 0;
 	}
 
-	/* The element, the name and the declarations. */
+	/* The element and the name. */
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
@@ -9990,11 +10111,51 @@ style_get_property_value(
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
+
+	/* What the declarations give it. */
+	status = style_declared(realm, element, name, result);
+	if (status != 0)
+		return status;
+
+	/* An absent declaration yields the ordinary empty string. */
+	if (*result == VM_VALUE_UNDEFINED) {
+		status = bind_string(realm, "", result);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the requested declaration view is available. */
+	return 0;
+}
+
+/*
+ * Reports a property's value as an element's declarations give it (a
+ * shorthand's from its longhands), or undefined when they do not declare it.
+ */
+static int
+style_declared(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	struct vm_string *name,
+	vm_value *result)
+{
+	struct style_list list;
+	struct vm_string *value;
+	vm_value held_name;
+	size_t mark;
+	uint32_t index;
+	int present;
+	int important;
+	int status;
+
+	/* A -webkit- mask longhand's declarations are under the standard name. */
+	*result = VM_VALUE_UNDEFINED;
 	status = style_mask_standard(realm, &name, NULL);
 	if (status != 0)
 		return status;
 
 	/* The name and the declarations are read after calls that may collect. */
+	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &held_name);
 	vm_keep(&held_name, name);
 	vm_pin_local(realm->heap, &list.names);
@@ -10002,43 +10163,34 @@ style_get_property_value(
 	vm_pin_local(realm->heap, &list.priorities);
 	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
-	/* A property not there is the empty string. */
+	/* A property not declared itself may be a shorthand, or a part of one kept whole. */
 	present = style_find(&list, name, &index);
 	if (!present) {
 		status = style_expansion_get(realm, &list, name, result, &present);
 		if (status == 0 && !present)
 			status = style_whole_part(realm, &list, name, result, &present, &important);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
+		if (!present)
+			*result = VM_VALUE_UNDEFINED;
 
-		/* A synthesized shorthand already supplied the public value. */
-		if (present)
-			return 0;
-	}
-
-	/* An absent declaration yields the ordinary empty string. */
-	if (!present) {
-		status = bind_string(realm, "", result);
-		if (status != 0)
-			return status;
-
-		/* Succeeded: the requested declaration view is available. */
-		return 0;
+		/* Succeeded: a synthesized shorthand supplied the value, or the property is absent. */
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* A canonical number view does not round the declaration used by later layout or CSSOM writes. */
 	value = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list.values))[index]);
 	if (value == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	status = style_canonical_factor(realm, name, value, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
-	/* Succeeded: the native declaration's public value is available. */
+	/* Succeeded: the declaration's public value. */
 	*result = vm_value_cell(value);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reports "important" for a property declared !important, or the empty string (getPropertyPriority). */

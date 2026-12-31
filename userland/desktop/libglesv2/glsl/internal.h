@@ -665,12 +665,21 @@ struct glsl_symbol {
 	struct glsl_constant *constant;
 	struct glsl_constant *initial;
 
+	/*
+	 * A web page's 1.00 global started from other globals or uniforms:
+	 * the expression, computed where main starts (NULL: none).
+	 */
+	struct glsl_node *initializer;
+
 	/* A function's overloads. */
 	struct glsl_function *functions;
 
 	/* Whether the code main reaches reads or writes it, and whether it is written. */
 	unsigned used;
 	unsigned written;
+
+	/* A parameter declared const, which the function cannot write. */
+	unsigned const_parameter;
 
 	/*
 	 * An array of uniform blocks: the elements the code main reaches
@@ -768,6 +777,9 @@ struct glsl_function {
 
 	/* The next overload of the name. */
 	struct glsl_function *next;
+
+	/* Whether a prototype (a declaration without a body) has been seen: OpenGL ES 1.00 takes one only. */
+	unsigned prototyped;
 
 	/* Whether it returns other than as its body's last statement (the emitter needs a loop to leave it). */
 	unsigned early_return;
@@ -1240,9 +1252,11 @@ void glsl_webgl_expanded(struct glsl_shader *shader, unsigned line);
 /*
  * limits.c: what OpenGL ES 2 lets a shader do in its loops and subscripts
  * (the GLSL ES 1.00 specification's Appendix A), which WebGL 1 makes the
- * most a page may do.  Called once a function's body is checked.
+ * most a page may do.  Called once a function's body is checked, and for a
+ * global's initializer that is computed where main starts.
  */
 void glsl_limits_function(struct glsl_shader *shader, struct glsl_function *function);
+void glsl_limits_expression(struct glsl_shader *shader, const struct glsl_node *expression);
 
 /* preprocess.c: the preprocessed tokens of a source. */
 void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned default_version);
@@ -1269,6 +1283,7 @@ const struct glsl_type *glsl_type_with_base(const struct glsl_type *type, unsign
 int glsl_type_equal(const struct glsl_type *left, const struct glsl_type *right);
 int glsl_type_numeric(const struct glsl_type *type);
 int glsl_type_contains_sampler(const struct glsl_type *type);
+int glsl_type_contains_array(const struct glsl_type *type);
 unsigned glsl_type_sampler_units(const struct glsl_type *type);
 int glsl_type_has_data(const struct glsl_type *type);
 unsigned glsl_type_member(const struct glsl_type *type, unsigned field);

@@ -52,6 +52,9 @@
 /* The most samples at 48 kHz an Opus packet holds (120 milliseconds). */
 #define OGG_OPUS_PACKET_SAMPLES	5760U
 
+/* The samples at 48 kHz an Opus decoder reads before the time a seek wants: 80 milliseconds (RFC 7845 4.6). */
+#define OGG_OPUS_PREROLL_SAMPLES	3840
+
 /* The largest packet put together (one larger is left out). */
 #define OGG_PACKET_MAX		(16U * 1024U * 1024U)
 
@@ -423,8 +426,14 @@ ogg_seek(
 		target += 1;
 	} else {
 		target = time_us / 1000000 * (int64_t)lead->rate + time_us % 1000000 * (int64_t)lead->rate / 1000000;
-		if (lead->kind == OGG_OPUS)
+
+		/* An Opus decoder starts that much earlier, and the sound before the time is dropped after it. */
+		if (lead->kind == OGG_OPUS) {
 			target += lead->preskip;
+			target -= OGG_OPUS_PREROLL_SAMPLES;
+			if (target < 0)
+				target = 0;
+		}
 	}
 
 	/* The last page of the lead that ends at or before the time; none: the start. */
@@ -1708,6 +1717,10 @@ find_length(
 			info->duration_us = length;
 		if (length > file->duration_us)
 			file->duration_us = length;
+
+		/* Opus's last granule position is where its sound ends: the rest of the last packet is dropped (RFC 7845 4.4). */
+		if (stream->kind == OGG_OPUS && length > info->end_us)
+			info->end_us = length;
 	}
 }
 

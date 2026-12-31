@@ -10,7 +10,8 @@
  * (sysctl_fdt_sanitize, sysctl_fdt_handoff) extracted from src/kern/sysctl.c.
  *
  * Tests index walks, disappearing disks mid-walk, partition parent transport
- * inheritance, missing/present cached identities, zeroed unused/padding bytes,
+ * inheritance, missing/present cached identities, the names of the hardware
+ * and the partition table's kind, zeroed unused/padding bytes,
  * complete removal of /chosen/rng-seed and /chosen/kaslr-seed bytes, and the
  * 1 MiB sysctl_fdt() handoff and sanitize size bound.
  */
@@ -63,6 +64,10 @@ struct disk {
 	int d_live;
 	int d_has_cached_id;
 	struct block_identity d_cached_id;
+	char d_vendor[12];
+	char d_model[48];
+	char d_serial[32];
+	char d_table[8];
 };
 
 #define kern_memset	memset
@@ -83,6 +88,8 @@ static struct disk *disk_at_generation(unsigned index, uint32_t *generation);
 static void disk_release(struct disk *disk);
 static int disk_block_info(struct disk *disk, struct kern_block_info *info);
 static int block_identity_get_cached(struct disk *disk, struct block_identity *identity);
+static void disk_copy_table(const struct disk *disk, char *table, size_t size);
+static void test_block_names(void);
 static void *hal_get_arch_handoff(const char *name);
 static void check(int condition, const char *what);
 static void put_be32(uint8_t *dst, uint32_t value);
@@ -158,6 +165,17 @@ block_identity_get_cached(
 		return ENOENT;
 	*identity = disk->d_cached_id;
 	return 0;
+}
+
+/* Mock disk_copy_table giving the partition table's kind of the disk. */
+static void
+disk_copy_table(
+	const struct disk *disk,
+	char *table,
+	size_t size)
+{
+	/* Copies the stored kind, which is always terminated here. */
+	snprintf(table, size, "%s", disk->d_table);
 }
 
 /* Mock hal_get_arch_handoff returning the active test handoff entry. */
@@ -267,7 +285,8 @@ test_block_table(void)
 		check(memcmp(resp.model, "\0\0\0\0", 4U) == 0, "model zeroed");
 		check(memcmp(resp.serial, "\0\0\0\0", 4U) == 0, "serial zeroed");
 		check(memcmp(resp.table, "\0\0\0\0", 4U) == 0, "table zeroed");
-		check(resp.reserved[0] == 0U && resp.reserved[3] == 0U, "reserved zeroed");
+		check(memcmp(resp.vendor, "\0\0\0\0", 4U) == 0, "vendor zeroed");
+		check(resp.reserved[0] == 0U, "reserved zeroed");
 		check(resp.info.reserved[0] == 0U && resp.info.reserved[3] == 0U, "info reserved zeroed");
 		check(resp.identity.reserved == 0U, "identity reserved zeroed");
 	}
@@ -308,12 +327,94 @@ test_block_table(void)
 	check(block_table_describe(&req, &resp) == EINVAL, "bad struct_size EINVAL");
 
 	req.struct_size = sizeof(req);
-	req.reserved[2] = 1U;
+	req.reserved[0] = 1U;
 	check(block_table_describe(&req, &resp) == EINVAL, "nonzero reserved EINVAL");
+
+	req.reserved[0] = 0U;
+	req.vendor[sizeof(req.vendor) - 1U] = 'x';
+	check(block_table_describe(&req, &resp) == EINVAL, "nonzero vendor in a request EINVAL");
 
 	/* Ensures all disk references were returned. */
 	for (i = 0U; i < 3U; i++)
 		check(mock_disks[i].d_refs == 0, "no disk reference leak");
+}
+
+/*
+ * Verifies the names of the hardware and the partition table's kind: blanks at
+ * both ends go, inner blanks stay, a byte that cannot be printed is '?', a NUL
+ * ends the name, and a partition has no name but takes its disk's table.
+ */
+static void
+test_block_names(void)
+{
+	static const char serial[7] = { 'L', 0x01, 0x7f, (char)0x80, '1', 0, '2' };
+	struct system_block_info req;
+	struct system_block_info resp;
+	struct disk *whole;
+	struct disk *part;
+	size_t i;
+	int error;
+
+	/* The offsets the older layout's reserved words leave. */
+	check(offsetof(struct system_block_info, vendor) == 480U, "vendor offset");
+	check(offsetof(struct system_block_info, reserved) == 492U, "reserved offset");
+	check(sizeof(struct system_block_info) == 496U, "record size");
+
+	/* One whole disk with names and a table, and its partition with neither. */
+	memset(mock_disks, 0, sizeof(mock_disks));
+	mock_disk_count = 2U;
+	whole = &mock_disks[0];
+	whole->d_dev = 10U;
+	snprintf(whole->d_name, sizeof(whole->d_name), "sda");
+	whole->d_block_size = 512U;
+	whole->d_block_count = 1000ULL;
+	whole->d_live = 1;
+	memcpy(whole->d_vendor, " SanDisk ", 9U);
+	memcpy(whole->d_model, "  Cruzer  Blade   ", 18U);
+	memcpy(whole->d_serial, serial, sizeof(serial));
+	snprintf(whole->d_table, sizeof(whole->d_table), "gpt");
+
+	part = &mock_disks[1];
+	part->d_dev = 11U;
+	snprintf(part->d_name, sizeof(part->d_name), "sda1");
+	part->d_flags = DISK_PARTITION;
+	part->d_block_size = 512U;
+	part->d_block_count = 100ULL;
+	part->d_parent = whole;
+	part->d_live = 1;
+
+	/* The whole disk shows its cleaned names. */
+	memset(&req, 0, sizeof(req));
+	req.version = KERN_SYSTEM_BLOCK_VERSION;
+	req.struct_size = sizeof(req);
+	memset(&resp, 0xa5, sizeof(resp));
+	error = block_table_describe(&req, &resp);
+	check(error == 0, "named disk described");
+	check(strcmp(resp.vendor, "SanDisk") == 0, "vendor trimmed");
+	check(strcmp(resp.model, "Cruzer  Blade") == 0, "inner blanks of the model stay");
+	check(strcmp(resp.serial, "L???1") == 0, "unprintable bytes replaced, NUL ends");
+	check(strcmp(resp.table, "gpt") == 0, "table of the disk");
+	for (i = strlen(resp.model); i < sizeof(resp.model); i++)
+		check(resp.model[i] == '\0', "bytes after the model are zero");
+
+	/* The partition has no names and takes its disk's table. */
+	req.index = 1U;
+	memset(&resp, 0xa5, sizeof(resp));
+	error = block_table_describe(&req, &resp);
+	check(error == 0, "partition described");
+	check(resp.vendor[0] == '\0' && resp.model[0] == '\0' && resp.serial[0] == '\0', "partition has no names");
+	check(strcmp(resp.table, "gpt") == 0, "partition takes its disk's table");
+
+	/* A name of only blanks is empty, and a field filled to its end is cut. */
+	req.index = 0U;
+	memset(whole->d_model, ' ', sizeof(whole->d_model));
+	memset(whole->d_vendor, 'A', sizeof(whole->d_vendor));
+	error = block_table_describe(&req, &resp);
+	check(error == 0 && resp.model[0] == '\0', "a name of blanks is empty");
+	check(strcmp(resp.vendor, "AAAAAAAAAAA") == 0, "an unterminated field is cut and terminated");
+
+	/* Ensures all disk references were returned. */
+	check(mock_disks[0].d_refs == 0 && mock_disks[1].d_refs == 0, "no disk reference leak in the names case");
 }
 
 /* Helpers for assembling an FDT blob with /chosen secrets. */
@@ -575,6 +676,7 @@ int
 main(void)
 {
 	test_block_table();
+	test_block_names();
 	test_fdt_seed_scrubbing();
 	test_fdt_handoff_limit();
 

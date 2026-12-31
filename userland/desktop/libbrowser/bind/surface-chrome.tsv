@@ -1634,6 +1634,8 @@ I	PeriodicWave	Object	1	new
 I	ScriptProcessorNode	AudioNode	0	illegal
 I	StereoPannerNode	AudioNode	1	new
 I	WaveShaperNode	AudioNode	1	new
+I	StylePropertyMapReadOnly	Object	0	illegal
+I	StylePropertyMap	StylePropertyMapReadOnly	0	illegal
 
 # Values referenced: the global names, their order and the members of
 # their prototypes as Chromium 156 (Linux, headless) reports them through
@@ -4070,6 +4072,21 @@ P	StereoPannerNode	constructor	op	1	-
 P	WaveShaperNode	curve	attr-rw	-	Float32Array?
 P	WaveShaperNode	oversample	attr-rw	-	OverSampleType
 P	WaveShaperNode	constructor	op	1	-
+P	StylePropertyMapReadOnly	size	attr	-	unsigned long
+P	StylePropertyMapReadOnly	get	op	1	-
+P	StylePropertyMapReadOnly	getAll	op	1	-
+P	StylePropertyMapReadOnly	has	op	1	-
+P	StylePropertyMapReadOnly	entries	op	0	-
+P	StylePropertyMapReadOnly	forEach	op	1	-
+P	StylePropertyMapReadOnly	keys	op	0	-
+P	StylePropertyMapReadOnly	values	op	0	-
+P	StylePropertyMapReadOnly	constructor	op	0	-
+P	StylePropertyMapReadOnly	@@iterator	op	0	-
+P	StylePropertyMap	append	op	1	-
+P	StylePropertyMap	clear	op	0	-
+P	StylePropertyMap	delete	op	1	-
+P	StylePropertyMap	set	op	1	-
+P	StylePropertyMap	constructor	op	0	-
 
 # Values referenced: the global names, their order and the members of
 # their prototypes as Chromium 156 (Linux, headless) reports them through

@@ -825,6 +825,10 @@ struct bind_window {
 	 */
 	struct vm_object **surface_groups;
 	struct vm_cell **surface_registries;
+
+	/* Array.prototype's entries, keys and forEach as they were before any script (surface.c puts them on value iterables). */
+	struct vm_object *surface_array_functions[3];
+
 	/*
 	 * Web Crypto (bind/subtle.c): the global crypto object, the one SubtleCrypto object, and the implementation the
 	 * "subtle" script group gave (an object of functions by interface and member).  NULL until made; traced.
@@ -949,6 +953,12 @@ struct bind_window {
 	struct vm_cell *selection_hook;
 	/* The prelude's function that edits an editing host (NULL until the prelude sets it). */
 	struct vm_cell *editing_hook;
+	/* The prelude's CSS.registerProperty and the getter of CSS.highlights, which the CSS namespace calls (NULL until the prelude keeps them). */
+	struct vm_cell *css_register_property;
+	struct vm_cell *css_highlights;
+	/* The prelude's function that gives a property's animated value and the object of the names it knows (NULL until it keeps them). */
+	struct vm_cell *css_animated_value;
+	struct vm_cell *css_animated_keys;
 	/* The prelude's function that hands the custom highlights over, and the engine's copy of them (highlight.c; NULL until one changes). */
 	struct vm_cell *highlight_hook;
 	struct bind_highlights *highlights;
@@ -1739,7 +1749,7 @@ struct bind_abort *bind_abort_of(struct vm_realm *realm, vm_value value);
 int bind_abort_watch(struct vm_heap *heap, struct bind_abort *state, struct bind_listeners *listeners);
 void bind_abort_unwatch(struct bind_abort *state, const struct bind_listeners *listeners);
 void bind_abort_listened(struct vm_heap *heap, struct bind_abort *state);
-int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
+int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape, struct wb_vector *blocks);
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 /* The same for a message between windows of one heap, which may be left to go as it is (*kept, the tape empty). */
 int bind_remote_write_or_keep(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape, int *kept);
@@ -2166,6 +2176,19 @@ int bind_trusted_property(struct vm_realm *realm, struct dom_element *element, i
 int bind_trusted_install(struct bind_window *window);
 /* The natives of the group "trusted-types" (trusted-types.c). */
 extern const struct bind_group_native bind_trusted_natives[];
+/* The natives of the group "typed-om" (typed-om.c). */
+extern const struct bind_group_native bind_typed_om_natives[];
+/* The natives of the group "typed-om-style" (typed-om.c). */
+extern const struct bind_group_native bind_typed_om_style_natives[];
+/* The natives of the group "typed-om-reify" (typed-om.c). */
+extern const struct bind_group_native bind_typed_om_reify_natives[];
+/* The natives of the group "typed-om-map", an element's attributeStyleMap, and the style rules' styleMap the prelude asks for (typed-om.c). */
+extern const struct bind_group_native bind_typed_om_map_natives[];
+int bind_typed_om_attribute_map(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_typed_om_install(struct vm_realm *realm, struct vm_object *natives);
+int bind_typed_om_computed_map(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_typed_om_factory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
 /* The natives of the group "url-pattern" (url-pattern.c). */
 extern const struct bind_group_native bind_url_pattern_natives[];
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
@@ -2245,6 +2268,19 @@ int bind_session_storage(struct vm_realm *realm, vm_value this_value, const vm_v
 
 /* The inline style (style.c). */
 int bind_style_install(struct bind_window *window);
+/* CSS.supports and CSS.escape, which the table of the CSS namespace names. */
+int bind_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_css_escape(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* CSS.registerProperty and CSS.highlights, whose functions the prelude keeps in the window (typed-om.c). */
+int bind_css_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_css_highlights(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_style_property_name(struct vm_realm *realm, struct wb_units *units, struct vm_string **name);
+int bind_style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
+int bind_style_is_shorthand(const struct vm_string *name);
+int bind_style_declared_text(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, vm_value *result);
+int bind_style_put(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, struct vm_string *value);
+int bind_style_take_off(struct vm_realm *realm, struct dom_element *element, struct vm_string *name);
+int bind_style_names(struct vm_realm *realm, struct dom_element *element, vm_value *result);
 
 /* The computed style (computed.c). */
 int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2252,6 +2288,9 @@ int bind_computed_element(vm_value value, struct dom_element **element);
 int bind_computed_font_size(struct bind_window *window, struct dom_element *element, double *size);
 int bind_computed_rendered(struct bind_window *window, struct dom_element *element, int *rendered);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
+/* For computedStyleMap: a value of the element's own style (computed with plain, resolved else), and the listed names. */
+int bind_computed_declared(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, int plain, vm_value *result);
+int bind_computed_names(struct vm_realm *realm, struct dom_element *element, vm_value *result);
 int bind_check_visibility(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
 void bind_computed_exact(int exact);

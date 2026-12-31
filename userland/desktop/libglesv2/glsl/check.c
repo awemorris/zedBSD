@@ -84,6 +84,10 @@ static void check_pop_scope(struct glsl_shader *shader);
 static struct glsl_symbol *check_lookup(struct glsl_shader *shader, const char *name);
 static struct glsl_symbol *check_lookup_local(struct glsl_shader *shader, const char *name);
 static int check_reserved_name(struct glsl_shader *shader, const char *name, unsigned line);
+static void check_fragment_colors(struct glsl_shader *shader);
+static void check_precision_type(struct glsl_shader *shader, unsigned precision, const struct glsl_type *type, unsigned line);
+static int check_es100(const struct glsl_shader *shader);
+static int check_es100_array(const struct glsl_shader *shader, const struct glsl_type *type);
 static void check_external(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_precision(struct glsl_shader *shader, struct glsl_node *node);
 static void check_invariant(struct glsl_shader *shader, struct glsl_node *node);
@@ -126,7 +130,7 @@ static unsigned check_where(struct glsl_shader *shader, struct glsl_node *type_n
 static void check_struct_io(struct glsl_shader *shader, const struct glsl_node *type_node, const struct glsl_type *type, unsigned storage, unsigned line);
 static void check_float_precision(struct glsl_shader *shader, unsigned precision, const struct glsl_type *type, unsigned line);
 static unsigned check_default_precision(const struct glsl_shader *shader, const struct glsl_type *type);
-static void check_initializer(struct glsl_shader *shader, struct glsl_symbol *symbol, struct glsl_node *variable, int global);
+static void check_initializer(struct glsl_shader *shader, struct glsl_symbol *symbol, struct glsl_node *variable, const struct glsl_type *type, int global);
 static void check_function(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static struct glsl_function *check_prototype(struct glsl_shader *shader, struct glsl_node *node);
 static struct glsl_symbol *check_parameter(struct glsl_shader *shader, struct glsl_node *parameter);
@@ -191,6 +195,9 @@ static int check_lvalue(struct glsl_shader *shader, struct glsl_node *node, cons
 static void check_type_error(struct glsl_shader *shader, unsigned line, const char *format, const struct glsl_type *first, const struct glsl_type *second);
 static void check_mark_side_effects(struct glsl_node *node);
 static void check_use(struct glsl_shader *shader, struct glsl_node *node);
+static void check_use_initializers(struct glsl_shader *shader);
+static int check_global_initializer(struct glsl_shader *shader, struct glsl_node *node);
+static int check_initializer_node(const struct glsl_node *node);
 static struct glsl_symbol *check_block_array(struct glsl_node *node);
 static uint32_t check_all_elements(const struct glsl_type *type);
 static void check_use_function(struct glsl_shader *shader, struct glsl_function *function, unsigned line);
@@ -250,6 +257,9 @@ glsl_check(
 	/* Succeeded: main. */
 	shader->main = function;
 
+	/* gl_FragColor and gl_FragData are not both written. */
+	check_fragment_colors(shader);
+
 	/* A compute shader says its workgroup size (ws101-p008). */
 	if (shader->stage == GLSL_STAGE_COMPUTE && shader->local_size[0] == 0U)
 		glsl_error(shader, 0U, "a compute shader needs its workgroup size ('layout(local_size_x = 64) in;')");
@@ -272,9 +282,11 @@ glsl_check(
 			glsl_error(shader, 0U, "a geometry shader with vertex streams other than 0 must output points");
 	}
 
-	/* The code main reaches: the globals it uses, and the functions it calls. */
-	if (shader->errors == 0U)
+	/* The code main reaches: the globals it uses, and the functions it calls, then what those globals start from. */
+	if (shader->errors == 0U) {
 		check_use_function(shader, function, function->line);
+		check_use_initializers(shader);
+	}
 }
 
 /*
@@ -449,6 +461,87 @@ check_reserved_name(
 	/* Such a name is refused. */
 	glsl_error(shader, line, "names starting with 'gl_' are reserved ('%s')", name);
 	return 1;
+}
+
+/*
+ * Reports an OpenGL ES fragment shader that writes both gl_FragColor and
+ * gl_FragData, anywhere in it (a function nothing calls counts).
+ */
+static void
+check_fragment_colors(
+	struct glsl_shader *shader)
+{
+	const struct glsl_symbol *color;
+	const struct glsl_symbol *data;
+
+	/* Only OpenGL ES fragment shaders have the rule here; the link holds the others to what main reaches. */
+	if (!shader->es || shader->stage != GLSL_STAGE_FRAGMENT)
+		return;
+
+	/* Both built-ins (3.00 has neither). */
+	color = check_lookup(shader, "gl_FragColor");
+	data = check_lookup(shader, "gl_FragData");
+	if (color == NULL || data == NULL)
+		return;
+
+	/* One of them is written, not both. */
+	if (color->written && data->written)
+		glsl_error(shader, 0U, "the fragment shader writes both gl_FragColor and gl_FragData");
+}
+
+/* Reports an OpenGL ES precision on a type that takes none: a bool or a vector of them (or an array of one), a struct or void. */
+static void
+check_precision_type(
+	struct glsl_shader *shader,
+	unsigned precision,
+	const struct glsl_type *type,
+	unsigned line)
+{
+	/* Only OpenGL ES refuses it, and only where one was written. */
+	if (!shader->es || precision == GLSL_PRECISION_NONE)
+		return;
+
+	/* An array's element. */
+	if (type->kind == GLSL_KIND_ARRAY)
+		type = type->element;
+
+	/* Bools, structs and void take none (a sampler takes one). */
+	if (type->base == GLSL_BASE_BOOL || type->kind == GLSL_KIND_STRUCT || type->kind == GLSL_KIND_VOID)
+		check_type_error(shader, line, "a precision qualifier does not apply to %s", type, NULL);
+}
+
+/* Reports whether the shader is OpenGL ES 1.00, whose rules are tighter than the later versions'. */
+static int
+check_es100(
+	const struct glsl_shader *shader)
+{
+	/* The ES profile, before 3.00. */
+	if (!shader->es || shader->version >= GLSL_VERSION_ES300)
+		return 0;
+
+	/* Succeeded: 1.00. */
+	return 1;
+}
+
+/* Reports whether an OpenGL ES 1.00 shader's type is an array or holds one, which it cannot compare, assign, choose or return. */
+static int
+check_es100_array(
+	const struct glsl_shader *shader,
+	const struct glsl_type *type)
+{
+	int es100;
+	int contains;
+
+	/* Only OpenGL ES 1.00 has the rule. */
+	es100 = check_es100(shader);
+	if (!es100)
+		return 0;
+
+	/* An array, or a struct with one in it. */
+	contains = glsl_type_contains_array(type);
+
+	/* Succeeded: whether it holds one. */
+	return contains;
 }
 
 /* Checks one external declaration. */
@@ -1783,6 +1876,7 @@ check_struct(
 	for (member = type_node->child[0]; member != NULL; member = member->next) {
 		member_type = check_type(shader, member->child[0]);
 		check_float_precision(shader, member->child[0]->precision, member_type, member->line);
+		check_precision_type(shader, member->child[0]->precision, member_type, member->line);
 		for (variable = member->child[1]; variable != NULL; variable = variable->next) {
 			field_type = member_type;
 			if ((variable->flags & GLSL_NODE_ARRAY) != 0U)
@@ -1961,13 +2055,13 @@ check_declaration(
 	/* The type (a struct definition declares its name here). */
 	type_node = node->child[0];
 	type = check_type(shader, type_node);
+	check_precision_type(shader, type_node->precision, type, node->line);
 
-	/* A struct alone declares nothing else, but qualifiers need a variable. */
+	/* A type alone declares nothing; qualifiers on it need a variable unless they qualify a struct's definition. */
 	if (node->child[1] == NULL) {
-		if (type_node->storage != GLSL_STORAGE_NONE || type_node->invariant || type_node->precise)
+		if ((type_node->flags & GLSL_NODE_STRUCT_DEFINITION) == 0U &&
+		    (type_node->storage != GLSL_STORAGE_NONE || type_node->invariant || type_node->precise))
 			glsl_error(shader, node->line, "qualifiers without a variable");
-		if ((type_node->flags & GLSL_NODE_STRUCT_DEFINITION) == 0U)
-			glsl_error(shader, node->line, "a declaration declares nothing");
 		return;
 	}
 
@@ -1988,6 +2082,7 @@ check_variable(
 	struct glsl_symbol *symbol;
 	const struct glsl_type *type;
 	const struct glsl_type *element;
+	const struct glsl_type *initializer_type;
 	unsigned where;
 	int arrayed;
 	int status;
@@ -2018,6 +2113,11 @@ check_variable(
 	/* Where it lives, as its qualifiers say (and whether they are allowed). */
 	where = check_where(shader, type_node, type, global, variable->line);
 	check_float_precision(shader, type_node->precision, type, variable->line);
+
+	/* The initializer is checked before the name is declared: the same name in it is one from an outer scope. */
+	initializer_type = NULL;
+	if (variable->child[1] != NULL)
+		initializer_type = check_expression(shader, variable->child[1]);
 
 	/* The symbol. */
 	symbol = glsl_declare(shader, variable->name, GLSL_SYMBOL_VARIABLE, variable->line);
@@ -2077,7 +2177,7 @@ check_variable(
 	}
 
 	/* The initializer, which also sizes an unsized array. */
-	check_initializer(shader, symbol, variable, global);
+	check_initializer(shader, symbol, variable, initializer_type, global);
 
 	/* An array still unsized is an error. */
 	if (symbol->type->kind == GLSL_KIND_ARRAY && symbol->type->length == 0U) {
@@ -2112,6 +2212,11 @@ check_where(
 	has_sampler = glsl_type_contains_sampler(type);
 	if (has_sampler && storage != GLSL_STORAGE_UNIFORM)
 		glsl_error(shader, line, "samplers must be uniforms");
+
+	/* OpenGL ES makes no attribute (3.00's vertex shader "in") or uniform invariant. */
+	if (shader->es && type_node->invariant &&
+	    (storage == GLSL_STORAGE_ATTRIBUTE || storage == GLSL_STORAGE_UNIFORM || (vertex && storage == GLSL_STORAGE_IN)))
+		glsl_error(shader, line, "attributes and uniforms cannot be invariant");
 
 	/* Interpolation and invariance are for varyings. */
 	if (type_node->interpolation != GLSL_INTERP_NONE || type_node->centroid) {
@@ -2375,17 +2480,18 @@ check_default_precision(
 	return GLSL_PRECISION_NONE;
 }
 
-/* Checks a variable's initializer against its qualifiers and type. */
+/* Checks a variable's initializer (checked already, of the type given) against its qualifiers and type. */
 static void
 check_initializer(
 	struct glsl_shader *shader,
 	struct glsl_symbol *symbol,
 	struct glsl_node *variable,
+	const struct glsl_type *type,
 	int global)
 {
 	struct glsl_node *initializer;
-	const struct glsl_type *type;
 	int same;
+	int allowed;
 
 	/* A const variable must have one. */
 	initializer = variable->child[1];
@@ -2395,8 +2501,7 @@ check_initializer(
 		return;
 	}
 
-	/* The expression. */
-	type = check_expression(shader, initializer);
+	/* An error in either is reported already. */
 	if (type->kind == GLSL_KIND_ERROR || symbol->type->kind == GLSL_KIND_ERROR)
 		return;
 
@@ -2434,6 +2539,28 @@ check_initializer(
 
 	/* The converted initializer replaces the original. */
 	variable->child[1] = initializer;
+
+	/*
+	 * A web page's 1.00 shader may start a global from other globals and
+	 * uniforms; the value is computed where main starts.
+	 */
+	if (symbol->where == GLSL_VAR_GLOBAL &&
+	    initializer->constant == NULL &&
+	    shader->webgl != 0U &&
+	    shader->version == GLSL_VERSION_ES100) {
+		allowed = check_global_initializer(shader, initializer);
+		if (!allowed) {
+			glsl_error(shader, variable->line, "the initializer of '%s' can read globals, uniforms and built-in functions other than texture lookups only", symbol->name);
+			return;
+		}
+
+		/* Its subscripts are held to what a function's are. */
+		glsl_limits_expression(shader, initializer);
+
+		/* The expression the global starts from. */
+		symbol->initializer = initializer;
+		return;
+	}
 
 	/* A const variable, a global and a uniform take a constant value. */
 	if (symbol->where == GLSL_VAR_CONST || global) {
@@ -2524,15 +2651,25 @@ check_prototype(
 	int differs;
 	int redefined;
 	int has_sampler;
+	int holds_array;
+	int es100;
 
 	/* The return type. */
 	return_type = check_type(shader, node->child[0]);
 	check_float_precision(shader, node->child[0]->precision, return_type, node->line);
+	check_precision_type(shader, node->child[0]->precision, return_type, node->line);
 	if (node->child[0]->storage != GLSL_STORAGE_NONE && node->child[0]->storage != GLSL_STORAGE_CONST)
 		glsl_error(shader, node->line, "a return type cannot have a storage qualifier");
 	has_sampler = glsl_type_contains_sampler(return_type);
 	if (has_sampler)
 		glsl_error(shader, node->line, "a function cannot return a sampler");
+
+	/* OpenGL ES 1.00 returns no array, nor a struct that holds one. */
+	holds_array = check_es100_array(shader, return_type);
+	if (holds_array)
+		glsl_error(shader, node->line, "a function cannot return an array or a struct that holds one");
+
+	/* The function's name. */
 	check_reserved_name(shader, node->name, node->line);
 
 	/* The parameters. */
@@ -2571,14 +2708,27 @@ check_prototype(
 		if (!same)
 			continue;
 
-		/* Its return type and qualifiers must be the same. */
+		/* Its return type and qualifiers must be the same (OpenGL ES holds const to the same as well). */
 		same = glsl_type_equal(existing->return_type, return_type);
 		if (!same)
 			glsl_error(shader, node->line, "function '%s' redeclared with another return type", node->name);
 		for (index = 0U; index < count; index++) {
+			differs = 0;
 			if (existing->parameters[index]->storage != parameters[index]->storage)
+				differs = 1;
+			if (shader->es && existing->parameters[index]->const_parameter != parameters[index]->const_parameter)
+				differs = 1;
+			if (differs)
 				glsl_error(shader, node->line, "function '%s' redeclared with other parameter qualifiers", node->name);
 			existing->parameters[index]->name = parameters[index]->name;
+		}
+
+		/* OpenGL ES 1.00 declares a function without its body once. */
+		es100 = check_es100(shader);
+		if (node->child[2] == NULL) {
+			if (es100 && existing->prototyped)
+				glsl_error(shader, node->line, "function '%s' is already declared", node->name);
+			existing->prototyped = 1U;
 		}
 
 		/* The definition's parameters are the ones used. */
@@ -2596,6 +2746,8 @@ check_prototype(
 	function->parameter_count = count;
 	function->next = symbol->functions;
 	symbol->functions = function;
+	if (node->child[2] == NULL)
+		function->prototyped = 1U;
 
 	/* main is void main(). */
 	differs = strcmp(node->name, "main");
@@ -2624,6 +2776,7 @@ check_parameter(
 	if ((parameter->flags & GLSL_NODE_ARRAY) != 0U)
 		type = check_array(shader, type, parameter, parameter->child[1], parameter->line);
 	check_float_precision(shader, type_node->precision, type, parameter->line);
+	check_precision_type(shader, type_node->precision, type, parameter->line);
 	if (type->kind == GLSL_KIND_VOID) {
 		glsl_error(shader, parameter->line, "a parameter of type void");
 		type = glsl_type_error();
@@ -2644,6 +2797,10 @@ check_parameter(
 		storage = GLSL_STORAGE_IN;
 	}
 
+	/* An OpenGL ES parameter's array has its size. */
+	if (shader->es && type->kind == GLSL_KIND_ARRAY && type->length == 0U)
+		glsl_error(shader, parameter->line, "an array parameter needs a size");
+
 	/* A sampler is only passed in. */
 	has_sampler = glsl_type_contains_sampler(type);
 	if (storage != GLSL_STORAGE_IN && has_sampler)
@@ -2660,6 +2817,8 @@ check_parameter(
 	symbol->where = GLSL_VAR_PARAMETER;
 	symbol->memory = type_node->memory;
 	symbol->explicit_location = GLSL_NO_LOCATION;
+	if (((type_node->flags | parameter->flags) & GLSL_NODE_CONST_PARAM) != 0U)
+		symbol->const_parameter = 1U;
 	if (parameter->name != NULL)
 		check_reserved_name(shader, parameter->name, parameter->line);
 
@@ -2970,6 +3129,8 @@ check_loop(
 	struct glsl_node *node,
 	struct check_breakables *breakables)
 {
+	int es100;
+
 	/* The loop is breakable while its body is checked. */
 	if (breakables->count == CHECK_MAX_BREAKABLE)
 		glsl_fatal(shader, node->line, "loops nested too deeply");
@@ -2984,7 +3145,14 @@ check_loop(
 		if (node->child[2] != NULL)
 			(void)check_expression(shader, node->child[2]);
 		breakables->kinds[breakables->count++] = CHECK_BREAKABLE_LOOP;
-		check_scoped(shader, node->child[3], breakables);
+
+		/* In OpenGL ES 1.00 the body's block opens no scope of its own, so it cannot declare the init's name again. */
+		es100 = check_es100(shader);
+		if (es100 && node->child[3]->kind == GLSL_N_BLOCK) {
+			check_block(shader, node->child[3], 0, breakables);
+		} else {
+			check_scoped(shader, node->child[3], breakables);
+		}
 	} else if (node->kind == GLSL_N_WHILE) {
 		check_condition(shader, node->child[0]);
 		breakables->kinds[breakables->count++] = CHECK_BREAKABLE_LOOP;
@@ -3509,6 +3677,7 @@ check_operator(
 	int same;
 	int has_sampler;
 	int arrays;
+	int holds_array;
 
 	/* The logical operators take bool scalars. */
 	version_130 = (unsigned)glsl_since(shader, GLSL_VERSION_130, GLSL_VERSION_ES300);
@@ -3565,6 +3734,13 @@ check_operator(
 		arrays = glsl_since(shader, GLSL_VERSION_120, GLSL_VERSION_ES300);
 		if (left_type->kind == GLSL_KIND_ARRAY && !arrays) {
 			glsl_error(shader, node->line, "comparing arrays needs GLSL 1.20");
+			return glsl_type_error();
+		}
+
+		/* Nor do structs that hold one in OpenGL ES 1.00. */
+		holds_array = check_es100_array(shader, left_type);
+		if (holds_array) {
+			glsl_error(shader, node->line, "comparing structs that hold arrays needs GLSL ES 3.00");
 			return glsl_type_error();
 		}
 
@@ -3746,6 +3922,7 @@ check_assign(
 	int same;
 	int has_sampler;
 	int arrays;
+	int holds_array;
 	int floating;
 
 	/* The two sides, the left one writable. */
@@ -3763,6 +3940,13 @@ check_assign(
 		arrays = glsl_since(shader, GLSL_VERSION_120, GLSL_VERSION_ES300);
 		if (left->kind == GLSL_KIND_ARRAY && !arrays) {
 			glsl_error(shader, node->line, "assigning arrays needs GLSL 1.20");
+			return glsl_type_error();
+		}
+
+		/* Nor can OpenGL ES 1.00 assign a struct that holds one. */
+		holds_array = check_es100_array(shader, left);
+		if (holds_array) {
+			glsl_error(shader, node->line, "assigning structs that hold arrays needs GLSL ES 3.00");
 			return glsl_type_error();
 		}
 
@@ -3856,6 +4040,7 @@ check_ternary(
 	const struct glsl_type *third;
 	int same;
 	int has_sampler;
+	int holds_array;
 
 	/* The condition and the two choices. */
 	check_condition(shader, node->child[0]);
@@ -3874,8 +4059,9 @@ check_ternary(
 		return glsl_type_error();
 	}
 
-	/* No arrays in OpenGL ES 1.00, no samplers anywhere. */
-	if (second->kind == GLSL_KIND_ARRAY && shader->es && shader->version < GLSL_VERSION_ES300) {
+	/* No arrays or structs holding them in OpenGL ES 1.00, no samplers anywhere. */
+	holds_array = check_es100_array(shader, second);
+	if (holds_array) {
 		glsl_error(shader, node->line, "'?:' cannot choose arrays in OpenGL ES");
 		return glsl_type_error();
 	}
@@ -5417,6 +5603,12 @@ check_lvalue(
 		return -1;
 	}
 
+	/* Nor is a parameter declared const. */
+	if (symbol->where == GLSL_VAR_PARAMETER && symbol->const_parameter) {
+		glsl_error(shader, node->line, "%s cannot write '%s', which is a const parameter", what, symbol->name);
+		return -1;
+	}
+
 	/* Nor are sampler parameters. */
 	if (symbol->where == GLSL_VAR_PARAMETER && symbol->type->kind == GLSL_KIND_SAMPLER) {
 		glsl_error(shader, node->line, "%s cannot write sampler '%s'", what, symbol->name);
@@ -5593,6 +5785,152 @@ check_use(
 			}
 		}
 	}
+}
+
+/*
+ * Marks what the initializers of the used globals read, from the last
+ * global to the first: an initializer reads only globals declared before
+ * its own, so one pass is enough.
+ */
+static void
+check_use_initializers(
+	struct glsl_shader *shader)
+{
+	struct glsl_symbol **globals;
+	struct glsl_symbol *symbol;
+	size_t count;
+	size_t index;
+
+	/* The globals, counted. */
+	count = 0U;
+	for (symbol = shader->globals; symbol != NULL; symbol = symbol->next_global)
+		count++;
+
+	/* The globals in declaration order. */
+	globals = glsl_alloc(&shader->arena, (count + 1U) * sizeof(*globals));
+	index = 0U;
+	for (symbol = shader->globals; symbol != NULL; symbol = symbol->next_global) {
+		globals[index] = symbol;
+		index++;
+	}
+
+	/* From the last: each used global's initializer. */
+	for (index = count; index > 0U; index--) {
+		symbol = globals[index - 1U];
+		if (symbol->used && symbol->initializer != NULL)
+			check_use(shader, symbol->initializer);
+	}
+}
+
+/*
+ * Reports whether a web page's 1.00 global initializer that is not constant
+ * reads only globals, uniforms and constants, writes nothing, and calls only
+ * constructors and built-in functions other than texture lookups.  The nodes
+ * still to read are kept on a stack of the walk's own, as a chain may be
+ * long.
+ */
+static int
+check_global_initializer(
+	struct glsl_shader *shader,
+	struct glsl_node *node)
+{
+	struct glsl_node *first[64];
+	struct glsl_node **stack;
+	struct glsl_node **grown;
+	struct glsl_node *child;
+	unsigned capacity;
+	unsigned depth;
+	unsigned index;
+	unsigned from;
+	int allowed;
+
+	/* The initializer alone, to start. */
+	stack = first;
+	capacity = 64U;
+	depth = 0U;
+	stack[depth] = node;
+	depth++;
+
+	/* Each node, then its children. */
+	while (depth > 0U) {
+		depth--;
+		node = stack[depth];
+		allowed = check_initializer_node(node);
+		if (!allowed)
+			return 0;
+
+		/* A call's first child names what it calls, which is judged above. */
+		from = 0U;
+		if (node->kind == GLSL_N_CALL)
+			from = 1U;
+
+		/* Each child and the rest of its list (a call's arguments). */
+		for (index = from; index < 4U; index++) {
+			for (child = node->child[index]; child != NULL; child = child->next) {
+				/* A larger stack when it is full. */
+				if (depth == capacity) {
+					grown = glsl_alloc(&shader->arena, (size_t)capacity * 2U * sizeof(*grown));
+					memcpy(grown, stack, depth * sizeof(*grown));
+					stack = grown;
+					capacity *= 2U;
+				}
+
+				/* The child on top. */
+				stack[depth] = child;
+				depth++;
+			}
+		}
+	}
+
+	/* Succeeded: nothing the initializer may not do. */
+	return 1;
+}
+
+/* Reports whether one node of a global initializer is allowed in it. */
+static int
+check_initializer_node(
+	const struct glsl_node *node)
+{
+	const struct glsl_node *argument;
+	int sampler;
+
+	/* What the node does. */
+	switch (node->kind) {
+	case GLSL_N_ASSIGN:
+	case GLSL_N_PREINC:
+	case GLSL_N_PREDEC:
+	case GLSL_N_POSTINC:
+	case GLSL_N_POSTDEC:
+		return 0;
+	case GLSL_N_IDENTIFIER:
+		/* A global, a constant or a uniform; not an input, an output or anything else. */
+		if (node->symbol == NULL)
+			return 1;
+		if (node->symbol->where == GLSL_VAR_GLOBAL)
+			return 1;
+		if (node->symbol->where == GLSL_VAR_CONST)
+			return 1;
+		if (node->symbol->where == GLSL_VAR_UNIFORM)
+			return 1;
+		return 0;
+	case GLSL_N_CALL:
+		/* A constructor or a built-in; not the shader's own function, nor a built-in that takes a sampler (a texture lookup). */
+		if ((node->flags & GLSL_NODE_CONSTRUCTOR) != 0U)
+			return 1;
+		if (node->function != NULL)
+			return 0;
+		for (argument = node->child[1]; argument != NULL; argument = argument->next) {
+			sampler = glsl_type_contains_sampler(argument->type);
+			if (sampler)
+				return 0;
+		}
+		return 1;
+	default:
+		break;
+	}
+
+	/* The other operators read their operands. */
+	return 1;
 }
 
 /* Returns the array of uniform blocks a subscript indexes (b[i] of uniform B { ... } b[N]), or NULL for any other node. */

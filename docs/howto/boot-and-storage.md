@@ -39,8 +39,10 @@ takes the same prefix. The BIOS loaders do not read UFS and stop on such a
 path. Remaining lines become kernel parameters. A missing configuration, an
 invalid kernel or an over-limit record is shown, and no other kernel is started
 by itself: a BIOS loader stops, and the amd64 UEFI loader uses the settings
-before the current ones (`zedbsd.bak`) when `zedbsd.cfg` cannot be used, and
-otherwise shows a [failure screen](#when-the-system-does-not-start). UEFI
+before the current ones (`zedbsd.bak`) when `zedbsd.cfg` cannot be used, or,
+when no settings on the boot volume can be used, the copy of them that a zedBSD
+partition keeps. Otherwise it shows a
+[failure screen](#when-the-system-does-not-start). UEFI
 LoadOptions does not replace the configuration file. See the exact
 [parameter contract](../specs/kernel-boot-parameters.md).
 
@@ -136,7 +138,10 @@ line, with no blanks and no comments. Copy it to `zedbsd.bak` first; the loader
 uses that file when `zedbsd.cfg` cannot be used. A `zedbsd.bad` there is a
 `zedbsd.cfg` that could not be used and was replaced. `/boot/zedbsd.cfg` on the
 root partition is a copy that `boot_confirm` keeps; editing it normally has no
-effect, as the loader reads the files on the boot volume.
+effect, as the loader reads the files on the boot volume. Only when none of
+them can be used does the loader start the copy, when exactly one zedBSD
+partition of the disk holds one that names it as the root (`rootpart=PARTUUID=`),
+and the screen says so.
 
 ## When the system does not start
 
@@ -153,13 +158,14 @@ Work down this list:
    the stop.
 4. Start the [recovery system](#recovery).
 
-When the loader itself cannot start the system (no usable settings, a missing
-kernel or root partition, a `video=` mode the screen does not have), it shows
-**zedBSD could not be started** with the reason and offers, where they exist,
-**Start the kernel before** and **Start with the settings before**, and always
-**Choose what to start**, **Recovery**, **Command line** and **Restart**. It
-waits there. When the start was the one-time `zedonce.cfg`, it restarts with
-the usual settings after 60 seconds unless a key is pressed.
+When the loader itself cannot start the system (no usable settings and no
+usable copy of them, a missing kernel or root partition, a `video=` mode the
+screen does not have), it shows **zedBSD could not be started** with the reason
+and offers, where they exist, **Start the kernel before** and **Start with the
+settings before**, and always **Choose what to start**, **Recovery**, **Command
+line** and **Restart**. It waits there. When the start was the one-time
+`zedonce.cfg`, it restarts with the usual settings after 60 seconds unless a
+key is pressed.
 
 For a shell in place of init for one start, type `boot init=/bin/sh` at the
 `ok` prompt. It asks for no password.
@@ -181,11 +187,21 @@ for:
 
 The two `VERSION` parts must be the same (`rootfs.img` with `vmunix` also
 counts, and `data-recovery.img` is taken before `data.img`). Prepare them on
-the build host. The image build's root file system is
-`build/x86_64/x86_64-native-root-SIZEm.ufs`, where `SIZE` is `ROOT_MIB`; make
-it small enough for the boot volume, whose whole size on an installed system is
-512 MiB. The data image holds the overlay's journal, so make it with the tool,
-not with `mkfs` alone:
+the build host after an image build. The image build's root file system is
+`build/x86_64/x86_64-native-root-SIZEm.ufs`, where `SIZE` is `ROOT_MIB`, and
+its kernel is `build/x86_64/vmunix`; copy them under the names above. The three
+files must fit on the boot volume: build with a small `ROOT_MIB`. The boot
+volume is the EFI partition, 512 MiB, on an installed system, and the `BOOT`
+partition, 256 MiB (`BOOT_MIB`), on a built image, which is too small for a
+large root tree.
+
+```sh
+cp build/x86_64/x86_64-native-root-SIZEm.ufs rootfs-VERSION.img
+cp build/x86_64/vmunix vmunix-VERSION
+```
+
+The data image holds the overlay's journal, so make it with the tool, not with
+`mkfs` alone:
 
 ```sh
 python3 mk/tools/make-data-image.py --backend build/x86_64/zedimage-host \
@@ -201,6 +217,11 @@ sync
 
 Choose **Recovery** and the system image in the menu. The loader does not start
 it by itself when the installed system fails.
+
+The recovery shell is the first program and no init runs, so `reboot` and
+`shutdown` do not work there. To leave it, run `sync`, then switch the machine
+off and on. The next start is the usual one. What was written in the recovery
+system stays in the data image for the next recovery start.
 
 ## Starting another system
 

@@ -1890,6 +1890,7 @@ static int cascade_paint_color(struct css_engine *engine, struct dom_element *el
 static int cascade_is_link(const struct css_engine *engine, const struct dom_element *element);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
+static int cascade_space_matches(int space, int space_class, const struct vm_string *space_uri, int ns, const struct vm_string *namespace_uri);
 static void cascade_query_cache_release(struct cascade_query_cache *cache);
 static void cascade_query_prepare(struct css_query *query);
 static const struct dom_attribute *cascade_query_find_attr(const struct dom_element *element, const struct vm_string *name);
@@ -21139,6 +21140,7 @@ cascade_query_prepare(
 			    picked == NULL &&
 			    simple->match == CSS_MATCH_EQUAL &&
 			    simple->any_namespace == 0 &&
+			    simple->space == CSS_NS_FREE &&
 			    simple->case_insensitive == 0 &&
 			    simple->case_sensitive == 0) {
 				is_type_attr = vm_string_equal_ascii(simple->name, "type");
@@ -21166,7 +21168,7 @@ cascade_query_prepare(
 		fast->exact = picked->exact;
 		fast->value = picked->value;
 		fast->simple = picked;
-		if (selector->count == 1U && compound->count == 1U)
+		if (selector->count == 1U && compound->count == 1U && picked->space == CSS_NS_FREE)
 			fast->standalone = 1U;
 	}
 
@@ -21330,6 +21332,7 @@ cascade_simple_matches(
 	int matches;
 	int insensitive;
 	int html_type;
+	int in_space;
 	int error;
 
 	/* The host of the sheet's tree is featureless: only :host, :scope, the lists that hold them, and their pseudo-elements can match it. */
@@ -21346,8 +21349,19 @@ cascade_simple_matches(
 	/* The kind of selector. */
 	switch (simple->kind) {
 	case CSS_SIMPLE_UNIVERSAL:
-		return 1;
+		/* Any element, unless a namespace is asked for (no call where none is: this is asked of most elements). */
+		if (simple->space == CSS_NS_FREE)
+			return 1;
+		in_space = cascade_space_matches(simple->space, simple->space_class, simple->space_uri, element->ns, element->namespace_uri);
+		return in_space;
 	case CSS_SIMPLE_TYPE:
+		/* An element of another namespace than the one asked for is ruled out before its name is read. */
+		if (simple->space != CSS_NS_FREE) {
+			in_space = cascade_space_matches(simple->space, simple->space_class, simple->space_uri, element->ns, element->namespace_uri);
+			if (!in_space)
+				return 0;
+		}
+
 		/* An XML document's names match the selector's name as written. */
 		if (cascade_names_exact(element))
 			return element->local_name == (simple->exact != NULL ? simple->exact : simple->name);
@@ -21386,8 +21400,8 @@ cascade_simple_matches(
 		if (cascade_type_folds(element))
 			return cascade_attribute_folded(element, simple);
 
-		/* With *| each attribute of the name is asked, whatever its namespace. */
-		if (simple->any_namespace)
+		/* With *|, or a declared prefix, each attribute of the name is asked, whatever namespace it is in. */
+		if (simple->any_namespace || simple->space == CSS_NS_ONE)
 			return cascade_attribute_any(element, simple);
 
 		/* An XML document's attribute names match the selector's name as written. */
@@ -21414,6 +21428,48 @@ cascade_simple_matches(
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Tells whether an element or attribute of a namespace (its DOM_NS_* class, and for DOM_NS_OTHER its URI) is in the one a
+ * selector asks for (CSS_NS_*, with the class and URI of CSS_NS_ONE).
+ */
+static int
+cascade_space_matches(
+	int space,
+	int space_class,
+	const struct vm_string *space_uri,
+	int ns,
+	const struct vm_string *namespace_uri)
+{
+	int same;
+
+	/* The selector asks for nothing. */
+	if (space == CSS_NS_FREE)
+		return 1;
+
+	/* |x asks for no namespace. */
+	if (space == CSS_NS_NONE) {
+		if (ns == DOM_NS_NONE)
+			return 1;
+		return 0;
+	}
+
+	/* A declared namespace is told by its class. */
+	if (ns != space_class)
+		return 0;
+	if (ns != DOM_NS_OTHER)
+		return 1;
+
+	/* Namespaces the classes do not tell apart are told by their URI. */
+	if (namespace_uri == NULL)
+		return 0;
+	same = vm_string_equal(namespace_uri, space_uri);
+	if (!same)
+		return 0;
+
+	/* The namespace asked for. */
+	return 1;
 }
 
 /* Finds the nearest declared HTML or namespaced XML language for this element. */
@@ -25049,7 +25105,7 @@ cascade_has_near(
 }
 
 /*
- * Tells whether an element has the attribute an attribute selector names, of no namespace (of any with *|), as the
+ * Tells whether an element has the attribute an attribute selector names, of no namespace (of any with *| or a prefix), as the
  * selectors look for one (an element whose names keep their case, and one asked with *|, is also asked with the case folded).
  */
 static int
@@ -25064,13 +25120,13 @@ cascade_has_attribute_present(
 	name = simple->name;
 	if (dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL)
 		return 1;
-	if (!simple->any_namespace && !cascade_type_folds(element) && !cascade_names_exact(element))
+	if (!simple->any_namespace && simple->space != CSS_NS_ONE && !cascade_type_folds(element) && !cascade_names_exact(element))
 		return 0;
 
-	/* Looks at each attribute of no namespace (of any with *|) with the name in any case. */
+	/* Looks at each attribute of no namespace (of any with *| or a prefix) with the name in any case. */
 	for (index = 0; index < element->attribute_count; index++) {
 		attribute = &element->attributes[index];
-		if (attribute->ns != DOM_NS_NONE && !simple->any_namespace)
+		if (attribute->ns != DOM_NS_NONE && !simple->any_namespace && simple->space != CSS_NS_ONE)
 			continue;
 		if (attribute->name == name || cascade_name_folded(attribute->name, name))
 			return 1;
@@ -25193,7 +25249,8 @@ cascade_has_lead_may_match(
 		matches = 1;
 		for (at = 0; at < lead->count && matches && !cascade_type_folds(element) && !cascade_names_exact(element); at++) {
 			simple = &lead->simples[at];
-			if (simple->kind != CSS_SIMPLE_ATTRIBUTE || simple->match != CSS_MATCH_EQUAL || simple->any_namespace)
+			if (simple->kind != CSS_SIMPLE_ATTRIBUTE || simple->match != CSS_MATCH_EQUAL || simple->any_namespace ||
+			    simple->space == CSS_NS_ONE)
 				continue;
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->name);
 			if (attribute != NULL && !cascade_attribute_matches(attribute->value, simple, 1))
@@ -26286,9 +26343,12 @@ cascade_share_begin(
 	else
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)above | ((uint64_t)1 << 63));
 
-	/* The namespace, the name and the id. */
+	/* The namespace, the name and the id (a namespace the classes do not tell apart by its URI too, which @namespace selectors read). */
+	room = CASCADE_SHARE_UNITS;
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)element->ns);
+	if (ok && element->ns == DOM_NS_OTHER && element->namespace_uri != NULL)
+		ok = cascade_share_put_string(&share->key, element->namespace_uri, &room);
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)element->local_name);
 	if (ok && cascade_name_atoms(engine, element, &id, &type) != 0)
@@ -26327,7 +26387,6 @@ cascade_share_begin(
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)atoms[index]);
 
 	/* The whole value of class and of id, each in its own place and told apart from none, when a selector reads it so. */
-	room = CASCADE_SHARE_UNITS;
 	if (ok && engine->share_class_value)
 		ok = cascade_share_put_value(&share->key, classes, &room);
 	if (ok && engine->share_id_value)
@@ -26350,6 +26409,8 @@ cascade_share_begin(
 		}
 		named++;
 		ok = cascade_share_put(&share->key, (uint64_t)attribute->ns);
+		if (ok && attribute->ns == DOM_NS_OTHER && attribute->namespace_uri != NULL)
+			ok = cascade_share_put_string(&share->key, attribute->namespace_uri, &room);
 		if (ok)
 			ok = cascade_share_put_name(&share->key, attribute->name, &room);
 		if (ok)
@@ -26818,12 +26879,18 @@ cascade_attribute_folded(
 	const struct dom_attribute *attribute;
 	size_t index;
 	int same;
+	int in_space;
 
-	/* Each attribute of no namespace (of any with *|) with the name in any case. */
+	/* Each attribute of no namespace (of any with *|, of the declared one with a prefix) with the name in any case. */
 	for (index = 0; index < element->attribute_count; index++) {
 		attribute = &element->attributes[index];
-		if (attribute->ns != DOM_NS_NONE && !simple->any_namespace)
+		if (simple->space == CSS_NS_ONE) {
+			in_space = cascade_space_matches(simple->space, simple->space_class, simple->space_uri, attribute->ns, attribute->namespace_uri);
+			if (!in_space)
+				continue;
+		} else if (attribute->ns != DOM_NS_NONE && !simple->any_namespace) {
 			continue;
+		}
 		same = attribute->name == simple->name || cascade_name_folded(attribute->name, simple->name);
 		if (!same)
 			continue;
@@ -26838,9 +26905,9 @@ cascade_attribute_folded(
 }
 
 /*
- * Tells whether an attribute selector with *| matches an element whose
- * attribute names are compared as they are: an attribute of any namespace
- * with the name has a value that matches.
+ * Tells whether an attribute selector with *| or a declared prefix matches an
+ * element whose attribute names are compared as they are: an attribute of any
+ * namespace (of the declared one) with the name has a value that matches.
  */
 static int
 cascade_attribute_any(
@@ -26852,17 +26919,23 @@ cascade_attribute_any(
 	size_t index;
 	int html_type;
 	int insensitive;
+	int in_space;
 
 	/* An XML document's attribute names match the selector's name as written. */
 	name = simple->name;
 	if (cascade_names_exact(element) && simple->exact != NULL)
 		name = simple->exact;
 
-	/* Each attribute with the name, whatever its namespace. */
+	/* Each attribute with the name, whatever its namespace (of the declared one with a prefix). */
 	for (index = 0; index < element->attribute_count; index++) {
 		attribute = &element->attributes[index];
 		if (attribute->name != name)
 			continue;
+		if (simple->space == CSS_NS_ONE) {
+			in_space = cascade_space_matches(simple->space, simple->space_class, simple->space_uri, attribute->ns, attribute->namespace_uri);
+			if (!in_space)
+				continue;
+		}
 
 		/* An HTML type of no namespace matches without case unless an explicit s flag overrides the host language. */
 		html_type = attribute->ns == DOM_NS_NONE && element->ns == DOM_NS_HTML &&

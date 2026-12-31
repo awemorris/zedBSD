@@ -290,6 +290,9 @@ drv_cdns_uart_start_input(
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name(port->irq, uart_interrupt, port, "cdns-uart");
+
 	/* Raises the receive interrupt at each byte, and at a byte that waits too long. */
 	write_register(port, CDNS_UART_RX_TRIGGER_LEVEL, CDNS_UART_TRIGGER_ONE_BYTE);
 	write_register(port, CDNS_UART_RX_TIMEOUT, CDNS_UART_TIMEOUT_DEFAULT);

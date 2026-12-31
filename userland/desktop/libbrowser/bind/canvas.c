@@ -786,6 +786,18 @@ bind_canvas_size(
 	*height = canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT);
 }
 
+/* The width and height of an OffscreenCanvas as a picture's. */
+void
+bind_canvas_offscreen_size(
+	const struct canvas_offscreen *offscreen,
+	int *width,
+	int *height)
+{
+	/* Each side, kept within an int. */
+	*width = canvas_offscreen_side(offscreen->width);
+	*height = canvas_offscreen_side(offscreen->height);
+}
+
 /*
  * Takes the picture an OffscreenCanvas with a context shows, held once more
  * (no pixels for a transparent one), with the size its canvas takes: the
@@ -803,6 +815,7 @@ bind_canvas_offscreen_snapshot(
 {
 	struct canvas_renderer *renderer;
 	struct canvas_context *context;
+	struct bind_webgl *webgl;
 	const struct img_bitmap *picture;
 	size_t pictures;
 	int drawn;
@@ -822,6 +835,18 @@ bind_canvas_offscreen_snapshot(
 			return 0;
 		*width = picture->width;
 		*height = picture->height;
+		status = canvas_hold_picture(picture, made);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
+	/* A WebGL context's drawing buffer, read back, which holds nothing of another origin; one that cannot be read is transparent. */
+	webgl = bind_webgl_of(offscreen->context);
+	if (webgl != NULL) {
+		picture = bind_webgl_picture(realm, webgl);
+		if (picture == NULL)
+			return 0;
 		status = canvas_hold_picture(picture, made);
 		if (status != 0)
 			return status;
@@ -881,11 +906,19 @@ bind_canvas_offscreen_resized(
 	struct canvas_offscreen *offscreen)
 {
 	struct canvas_context *context;
+	struct bind_webgl *webgl;
 	int note;
 
 	/* A canvas without a context has no picture to start again. */
 	if (offscreen->context == NULL)
 		return;
+
+	/* A WebGL context starts again at a new size only, and asks for a delivery then. */
+	webgl = bind_webgl_of(offscreen->context);
+	if (webgl != NULL) {
+		bind_webgl_reset(realm, webgl);
+		return;
+	}
 
 	/* A placeholder takes the new size at the next rendering update. */
 	bind_canvas_placeholder_note(realm, offscreen);
@@ -4327,6 +4360,7 @@ canvas_draw_offscreen(
 {
 	struct canvas_context *from;
 	struct canvas_renderer *renderer;
+	struct bind_webgl *webgl;
 	const struct img_bitmap *picture;
 	char message[200];
 	size_t pictures;
@@ -4349,6 +4383,15 @@ canvas_draw_offscreen(
 		*bitmap = bind_canvas_renderer_picture(renderer, &clean);
 		if (!clean)
 			*flags |= BIND_PICTURE_TAINTED;
+		if (*bitmap != NULL)
+			*skip = 0;
+		return 0;
+	}
+
+	/* A WebGL context's is its drawing buffer, read back; it holds nothing of another origin. */
+	webgl = bind_webgl_of(offscreen->context);
+	if (webgl != NULL) {
+		*bitmap = bind_webgl_picture(realm, webgl);
 		if (*bitmap != NULL)
 			*skip = 0;
 		return 0;
@@ -5248,6 +5291,7 @@ canvas_encode_offscreen(
 {
 	struct canvas_context *context;
 	struct canvas_renderer *renderer;
+	struct bind_webgl *webgl;
 	const struct img_bitmap *picture;
 	int origin_clean;
 	int width;
@@ -5263,9 +5307,11 @@ canvas_encode_offscreen(
 	/* Another origin's picture may not leave the page. */
 	context = NULL;
 	renderer = NULL;
+	webgl = NULL;
 	if (offscreen->context != NULL) {
 		context = canvas_context_2d(offscreen->context);
 		renderer = bind_canvas_renderer_of(offscreen->context);
+		webgl = bind_webgl_of(offscreen->context);
 	}
 	if (context != NULL && !context->surface.origin_clean) {
 		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'convertToBlob' on 'OffscreenCanvas': A tainted OffscreenCanvas cannot be exported, as it holds pixels of another origin.");
@@ -5284,9 +5330,14 @@ canvas_encode_offscreen(
 		return status;
 	}
 
-	/* The picture. */
-	if (renderer != NULL) {
+	/* The picture: one given to a bitmaprenderer or a WebGL context's drawing buffer, stretched over nothing, or a 2D context's. */
+	picture = NULL;
+	origin_clean = 1;
+	if (renderer != NULL)
 		picture = bind_canvas_renderer_picture(renderer, &origin_clean);
+	if (webgl != NULL)
+		picture = bind_webgl_picture(realm, webgl);
+	if (renderer != NULL || webgl != NULL) {
 		status = canvas_encode_stretched(realm, picture, origin_clean, width, height, kind, quality, "Failed to execute 'convertToBlob' on 'OffscreenCanvas': A tainted OffscreenCanvas cannot be exported, as it holds pixels of another origin.", result);
 	} else {
 		status = canvas_encode_picture(realm, context, width, height, kind, quality, result);

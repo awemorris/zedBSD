@@ -292,9 +292,13 @@ struct page_cache_counts {
 	/* The layouts compared with one made on one thread (BROWSER_LAYOUT_PARALLEL=verify), and the differences found. */
 	uint64_t parallel_verified;
 	uint64_t parallel_differ;
-	/* The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let through with a larger rectangle (paint_scene_differs). */
+	/*
+	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), the groups let through
+	 * with a larger rectangle and the items passed over at a fraction of a pixel (paint_scene_differs).
+	 */
 	uint64_t scenes;
 	uint64_t scene_grown;
+	uint64_t scene_skipped;
 	/*
 	 * The layouts of frames' documents, the ones compared with a whole one made apart (BROWSER_LAYOUT_CACHE=verify),
 	 * and the differences and kept styles of elements no longer in their document that those found.
@@ -1252,6 +1256,18 @@ struct page {
 	struct wb_vector containers;
 	struct paint_list paint;
 	int painted;
+	/* Whether the display list is kept when a scroll only moves the boxes that stay with the viewport (a view with a window asks: page_set_paint_follow). */
+	int paint_follow;
+	/*
+	 * What the list painted last stands for: why the drawing may not move its items (paint_list.pin_flags, pins_apart, and
+	 * an allocation that failed), the scroll its boxes were placed for, and their pins then (struct layout_pin, kept only
+	 * when paint_follow).
+	 */
+	unsigned painted_pin_flags;
+	int painted_apart;
+	layout_unit painted_scroll_x;
+	layout_unit painted_scroll_y;
+	struct wb_vector painted_pins;
 	/* The number of the display list painted last, which no other list of any page has (a view of its own threads takes each into a scene). */
 	uint64_t paint_generation;
 	/* Whether the display list painted last was taken into a scene (the page's list is empty until it paints again). */
@@ -3632,7 +3648,11 @@ int page_paint_moves(const struct page *page);
 int page_paint_moved_note(struct page *page, const struct layout_box *box, int turned);
 void page_paint_moved_clear(struct page *page);
 void page_paint_drop(struct page *page);
+void page_set_paint_follow(struct page *page, int follow);
+void page_paint_scrolled(struct page *page, int moved);
 int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
+int page_paint_verify_scene(struct page *page, const struct paint_scene *scene);
+int page_paint_verify_kept(struct page *page, const struct paint_scene *scene);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);

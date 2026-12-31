@@ -38,7 +38,8 @@ struct css_rule_model {
 	uint32_t next_id;
 };
 
-static int model_parse(struct css_rule_model *model, const uint16_t *units, size_t length, int strict);
+static int model_parse(struct css_rule_model *model, const struct css_rule_model *spaces, const uint16_t *units, size_t length, int strict);
+static int model_style_valid(struct vm_heap *heap, const struct css_rule_model *spaces, const uint16_t *units, size_t length, int *valid);
 static int model_next(const struct css_token *tokens, size_t count, size_t start, size_t *end, int *type, unsigned *closing, int *semicolon);
 static int model_at_type(const struct css_token *token);
 static int model_scope_valid(struct vm_heap *heap, const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length);
@@ -78,7 +79,7 @@ css_rule_model_create(
 	wb_vector_init(&made->entries, sizeof(struct model_source *));
 
 	/* Existing CSS tokenization and qualified-selector parsing decide source boundaries. */
-	status = model_parse(made, units, length, 0);
+	status = model_parse(made, made, units, length, 0);
 	if (status != 0) {
 		css_rule_model_destroy(made);
 		return status;
@@ -247,6 +248,68 @@ css_rule_model_text(
 }
 
 /*
+ * Appends the model's @namespace rules to a caller-owned buffer, each ended by its semicolon, so that a rule parsed alone
+ * reads its prefixes as it does in the sheet.  Only those the sheet begins with count, as for the rendering parser: @import
+ * rules and @layer statements may stand among them, and any other rule ends them.
+ */
+int
+css_rule_model_namespaces(
+	const struct css_rule_model *model,
+	struct wb_units *out)
+{
+	struct model_source *source;
+	size_t index;
+	uint16_t last;
+	int statement;
+	int status;
+
+	/* The rules the sheet begins with. */
+	for (index = 0; index < model->rules.count; index++) {
+		source = *(struct model_source **)wb_vector_at(&model->rules, index);
+
+		/* A rule that its semicolon or the end of the input ended has no block. */
+		last = 0;
+		if (source->units.length != 0)
+			last = source->units.data[source->units.length - 1U];
+		statement = 0;
+		if (source->closing == 0U && last != '}')
+			statement = 1;
+
+		/* @import rules and @layer statements may stand among them; any other rule ends them. */
+		if (source->type == 3)
+			continue;
+		if (source->type == 100 && statement)
+			continue;
+		if (source->type != 10)
+			break;
+
+		/* A @namespace with a block declares nothing and is left out. */
+		if (!statement)
+			continue;
+
+		/* Copies the declaration as it is written. */
+		status = wb_units_append(out, source->units.data, source->units.length);
+		if (status != 0)
+			return status;
+
+		/* The end of the input may have ended the rule, so the semicolon is written for it. */
+		if (last != ';') {
+			status = wb_units_append_code_point(out, ';');
+			if (status != 0)
+				return status;
+		}
+
+		/* One declaration a line. */
+		status = wb_units_append_code_point(out, '\n');
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the buffer holds the declarations, or nothing more than before. */
+	return 0;
+}
+
+/*
  * Inserts one valid ordinary style rule without changing current state on failure.
  */
 int
@@ -282,8 +345,8 @@ css_rule_model_insert(
 	wb_vector_init(&candidate->rules, sizeof(struct model_source *));
 	wb_vector_init(&candidate->entries, sizeof(struct model_source *));
 
-	/* Parse complete single-rule input before touching current model state. */
-	status = model_parse(candidate, units, length, 1);
+	/* Parse complete single-rule input, with the sheet's namespaces, before touching current model state. */
+	status = model_parse(candidate, model, units, length, 1);
 	if (status != 0) {
 		css_rule_model_destroy(candidate);
 		return status;
@@ -526,7 +589,7 @@ css_rule_model_rewrite_import(
 	candidate->next_id = 1;
 	wb_vector_init(&candidate->rules, sizeof(struct model_source *));
 	wb_vector_init(&candidate->entries, sizeof(struct model_source *));
-	status = model_parse(candidate, units, length, 1);
+	status = model_parse(candidate, candidate, units, length, 1);
 	if (status != 0) {
 		css_rule_model_destroy(candidate);
 		return status;
@@ -577,23 +640,25 @@ css_rule_model_rewrite_import(
 	return 0;
 }
 
-/* Parses rule boundaries with original source spans and existing qualified-rule validation. */
+/*
+ * Parses rule boundaries with original source spans and existing qualified-rule validation; a qualified rule reads the
+ * namespaces the model spaces declares.
+ */
 static int
 model_parse(
 	struct css_rule_model *model,
+	const struct css_rule_model *spaces,
 	const uint16_t *units,
 	size_t length,
 	int strict)
 {
 	struct wb_arena arena;
 	struct css_token *tokens;
-	struct css_sheet *parsed;
 	size_t count;
 	size_t index;
 	size_t end;
 	size_t start_offset;
 	size_t end_offset;
-	size_t qualified;
 	int type;
 	unsigned closing;
 	int semicolon;
@@ -657,22 +722,11 @@ model_parse(
 		/* Ordinary qualified-rule validity comes from the same parser used by rendering. */
 		valid = 0;
 		if (type == 1) {
-			parsed = NULL;
-			status = css_sheet_create(&parsed, model->heap, units + start_offset, end_offset - start_offset);
-			if (status == ENOMEM) {
+			status = model_style_valid(model->heap, spaces, units + start_offset, end_offset - start_offset, &valid);
+			if (status != 0) {
 				wb_arena_release(&arena);
 				return status;
 			}
-
-			/* A supported ordinary selector must survive the actual rendering parser. */
-			if (status == 0) {
-				qualified = css_sheet_rule_count(parsed);
-				if (qualified != 0)
-					valid = 1;
-			}
-
-			/* Only copied source text survives temporary qualified-rule validation. */
-			css_sheet_destroy(parsed);
 		} else if (type == 101) {
 			/* A container rule's prelude must read as queries of names and size conditions. */
 			status = model_container_valid(tokens, count, index, units, length, &valid);
@@ -753,6 +807,64 @@ model_parse(
 	return 0;
 }
 
+/*
+ * Tells whether a qualified rule survives the rendering parser, with the namespaces of the model spaces declared before it.
+ * Reports ENOMEM, or 0 with the answer in *valid.
+ */
+static int
+model_style_valid(
+	struct vm_heap *heap,
+	const struct css_rule_model *spaces,
+	const uint16_t *units,
+	size_t length,
+	int *valid)
+{
+	struct wb_units text;
+	struct css_sheet *parsed;
+	size_t count;
+	int status;
+
+	/* The declarations the rule reads its prefixes by. */
+	*valid = 0;
+	wb_units_init(&text);
+	status = css_rule_model_namespaces(spaces, &text);
+	if (status != 0) {
+		wb_units_release(&text);
+		return status;
+	}
+
+	/* A sheet without @namespace rules has the rule parsed as it stands, without a copy. */
+	if (text.length != 0) {
+		status = wb_units_append(&text, units, length);
+		if (status != 0) {
+			wb_units_release(&text);
+			return status;
+		}
+		units = text.data;
+		length = text.length;
+	}
+
+	/* A supported ordinary selector must survive the actual rendering parser. */
+	parsed = NULL;
+	status = css_sheet_create(&parsed, heap, units, length);
+	wb_units_release(&text);
+	if (status == ENOMEM)
+		return status;
+
+	/* Any other failure leaves the rule without a place in a sheet. */
+	count = 0;
+	if (status == 0)
+		count = css_sheet_rule_count(parsed);
+	if (count != 0)
+		*valid = 1;
+
+	/* Only the answer survives the temporary sheet. */
+	css_sheet_destroy(parsed);
+
+	/* Succeeded: *valid answers. */
+	return 0;
+}
+
 /* Finds one top-level block or semicolon boundary without interpreting token contents again. */
 static int
 model_next(
@@ -791,8 +903,8 @@ model_next(
 			if (!at_rule)
 				return EINVAL;
 
-			/* Only a recognized import permits its semicolon to be omitted at EOF. */
-			if (*type == 3) {
+			/* The end of the input ends an @import or an @namespace as its semicolon would. */
+			if (*type == 3 || *type == 10) {
 				*semicolon = 1;
 			} else {
 				*type = 0;

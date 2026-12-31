@@ -315,6 +315,9 @@ bcm2711_irq_install(
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name(line->irq, irq_handler, line, "videocore");
+
 	/* Marks the line as owned by the driver, so a later stage may unmask it. */
 	line->registered = true;
 	line->count = 0;

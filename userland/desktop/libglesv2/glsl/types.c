@@ -786,6 +786,33 @@ glsl_type_contains_sampler(
 }
 
 /*
+ * Reports whether a type is or contains an array.
+ */
+int
+glsl_type_contains_array(
+	const struct glsl_type *type)
+{
+	unsigned index;
+	int contains;
+
+	/* An array itself. */
+	if (type->kind == GLSL_KIND_ARRAY)
+		return 1;
+
+	/* A struct with a member containing one. */
+	if (type->kind == GLSL_KIND_STRUCT) {
+		for (index = 0U; index < type->field_count; index++) {
+			contains = glsl_type_contains_array(type->fields[index].type);
+			if (contains)
+				return 1;
+		}
+	}
+
+	/* Anything else has none. */
+	return 0;
+}
+
+/*
  * Returns how many texture units a uniform of a type takes: 1 for a
  * sampler, the length for an array of samplers (ws068-p004), 0 for any
  * other type (a struct with a sampler member is not supported).

@@ -343,6 +343,14 @@ static void test_line_directive(void);
 static void test_if_wraps(void);
 static void test_skipped_operands(void);
 static void test_macro_lines(void);
+static void expect_rule(const char *name, unsigned webgl, unsigned stage, const char *source, const char *message);
+static void test_rules_types(void);
+static void test_rules_declarations(void);
+static void test_rules_qualifiers(void);
+static void expect_value(const char *name, const char *condition, const char *message);
+static void test_constants(void);
+static void test_initializers(void);
+static void expect_active(const char *name, const struct glsl_program *program, const char *uniform, int active);
 
 int
 main(
@@ -397,6 +405,11 @@ main(
 	test_if_wraps();
 	test_skipped_operands();
 	test_macro_lines();
+	test_rules_types();
+	test_rules_declarations();
+	test_rules_qualifiers();
+	test_constants();
+	test_initializers();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -4607,6 +4620,565 @@ test_macro_lines(
 	expect_ok("macro again: the body spaced the same way", 1U, GLSL_STAGE_FRAGMENT, 0U, same_body);
 	expect_log("macro again: another parameter name", 1U, GLSL_STAGE_FRAGMENT, 0U, other_name, 0, "redefined differently");
 	expect_log("macro again: the body spaced otherwise", 1U, GLSL_STAGE_FRAGMENT, 0U, other_spacing, 0, "redefined differently");
+}
+
+/*
+ * A shader that must compile (message NULL) or must be refused with the
+ * message: a web page's of WebGL 1 or 2, or (webgl 0) a desktop 3.30 one.
+ */
+static void
+expect_rule(
+	const char *name,
+	unsigned webgl,
+	unsigned stage,
+	const char *source,
+	const char *message)
+{
+	struct glsl_shader *shader;
+	const char *found;
+	char *log;
+	int passed;
+
+	/* A desktop shader takes the version given. */
+	if (webgl == 0U) {
+		shader = glsl_compile(stage, source, 330U, &log);
+	} else {
+		shader = glsl_compile_webgl(stage, source, webgl, 0U, &log);
+	}
+
+	/* Compiled when no message is wanted; refused with it otherwise. */
+	passed = shader != NULL;
+	if (message != NULL) {
+		found = NULL;
+		if (log != NULL)
+			found = strstr(log, message);
+		passed = shader == NULL && found != NULL;
+	}
+	report(name, passed, log);
+	glsl_shader_free(shader);
+	free(log);
+}
+
+/*
+ * OpenGL ES 1.00 compares, assigns, chooses and returns no array and no
+ * struct that holds one; 3.00 does.  A const parameter is not written, a
+ * prototype's const matches its definition, a prototype is given once and a
+ * parameter's array has its size.
+ */
+static void
+test_rules_types(
+	void)
+{
+	static const char *head100 = FRAGMENT_HEADER "struct inner { float a[2]; };\n"
+		"struct outer { inner i; };\nstruct plain { vec2 v; };\n";
+	static const char *head300 = "#version 300 es\nprecision mediump float;\nstruct inner { float a[2]; };\n"
+		"struct outer { inner i; };\nstruct plain { vec2 v; };\n";
+	static const struct {
+		const char *name;
+		const char *body;
+		const char *message100;
+		const char *message300;
+	} cases[] = {
+		{ "compare: a struct holding an array",
+		  "bool f(outer a, outer b) { return a == b; }\n",
+		  "comparing structs that hold arrays needs GLSL ES 3.00", NULL },
+		{ "compare: unequal of a struct holding an array",
+		  "bool f(inner a, inner b) { return a != b; }\n",
+		  "comparing structs that hold arrays needs GLSL ES 3.00", NULL },
+		{ "compare: a struct of vectors",
+		  "bool f(plain a, plain b) { return a == b; }\n", NULL, NULL },
+		{ "assign: a struct holding an array",
+		  "void f(outer a) { outer b; b = a; }\n",
+		  "assigning structs that hold arrays needs GLSL ES 3.00", NULL },
+		{ "assign: a struct of vectors",
+		  "void f(plain a) { plain b; b = a; }\n", NULL, NULL },
+		{ "choose: a struct holding an array",
+		  "void f(bool c, inner a, inner b) { float x = (c ? a : b).a[0]; }\n",
+		  "'?:' cannot choose arrays in OpenGL ES", NULL },
+		{ "return: a struct holding an array",
+		  "outer f(outer a) { return a; }\n",
+		  "a function cannot return an array or a struct that holds one", NULL },
+		{ "return: a struct of vectors",
+		  "plain f(plain a) { return a; }\n", NULL, NULL },
+		{ "const parameter: assigned",
+		  "void f(const float a) { a = 1.0; }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: const in, incremented",
+		  "void f(const in int a) { a++; }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: a component",
+		  "void f(const vec2 a) { a.x = 1.0; }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: an element",
+		  "void f(const float a[2]) { a[0] = 1.0; }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: given as out",
+		  "void g(out float x) { x = 1.0; }\nvoid f(const float a) { g(a); }\n",
+		  "cannot write 'a', which is a const parameter", "cannot write 'a', which is a const parameter" },
+		{ "const parameter: read and copied",
+		  "float f(const float a) { float b = a; b += 1.0; return b; }\n", NULL, NULL },
+		{ "prototype: const differs",
+		  "void g(float x);\nvoid g(const float x) { }\n",
+		  "redeclared with other parameter qualifiers", "redeclared with other parameter qualifiers" },
+		{ "prototype: const alike",
+		  "void g(const float x);\nvoid g(const float y) { }\n", NULL, NULL },
+		{ "prototype: given twice",
+		  "void g(float x);\nvoid g(float x);\nvoid g(float x) { }\n",
+		  "function 'g' is already declared", NULL },
+		{ "prototype: once, then defined",
+		  "void g(float x);\nvoid g(float x) { }\n", NULL, NULL },
+		{ "prototype: after the definition",
+		  "void g(float x) { }\nvoid g(float x);\n", NULL, NULL },
+		{ "parameter: an array without a size",
+		  "void g(vec3 v[]);\n",
+		  "an array parameter needs a size", "an array parameter needs a size" },
+	};
+	struct source source;
+	char label[128];
+	size_t index;
+
+	/* Each case in 1.00, then in 3.00. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		source.length = 0U;
+		append(&source, head100);
+		append(&source, cases[index].body);
+		append(&source, "void main() { gl_FragColor = vec4(0.0); }\n");
+		snprintf(label, sizeof(label), "%s, 1.00", cases[index].name);
+		expect_rule(label, 1U, GLSL_STAGE_FRAGMENT, source.text, cases[index].message100);
+		free(source.text);
+
+		source.text = NULL;
+		source.length = 0U;
+		append(&source, head300);
+		append(&source, cases[index].body);
+		append(&source, "out vec4 color;\nvoid main() { color = vec4(0.0); }\n");
+		snprintf(label, sizeof(label), "%s, 3.00", cases[index].name);
+		expect_rule(label, 2U, GLSL_STAGE_FRAGMENT, source.text, cases[index].message300);
+		free(source.text);
+	}
+}
+
+/*
+ * Declarations and scopes: a struct is not defined inside a struct in
+ * OpenGL ES, a type alone declares nothing and may go before further
+ * names, an initializer names what is around its variable, a variable
+ * hides a struct's name, and a 1.00 loop's body does not declare its index
+ * again.
+ */
+static void
+test_rules_declarations(
+	void)
+{
+	static const char *embedded100 = FRAGMENT_HEADER "struct a { struct b { float x; } m; };\n"
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *embedded300 = "#version 300 es\nprecision mediump float;\n"
+		"struct a { struct b { float x; } m; };\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n";
+	static const char *embedded330 = "#version 330\nstruct a { struct b { float x; } m; };\n"
+		"out vec4 color;\nvoid main() { a v; v.m.x = 1.0; color = vec4(v.m.x); }\n";
+	static const char *empties = FRAGMENT_HEADER "float;\nfloat, first = 1.0;\nstruct s { float x; }, second;\n"
+		"const struct t { float x; };\n"
+		"void main() { int; int, third = 2; struct u { float y; }, fourth; const struct v { float y; };\n"
+		"gl_FragColor = vec4(first + second.x + float(third) + fourth.y); }\n";
+	static const char *empty_member = FRAGMENT_HEADER "struct s { float; float x; };\n"
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *empty_member_list = FRAGMENT_HEADER "struct s { float, x; };\n"
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *empty_qualified = FRAGMENT_HEADER "const float;\n"
+		"void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *outer_name = FRAGMENT_HEADER "float twice(float x) { return x * 2.0; }\n"
+		"void main() { float a = 1.0; { float a = a + 1.0; gl_FragColor = vec4(a); }\n"
+		"float twice = twice(a); gl_FragColor.x = twice; }\n";
+	static const char *own_name = FRAGMENT_HEADER "void main() { float x = x; gl_FragColor = vec4(x); }\n";
+	static const char *own_global = FRAGMENT_HEADER "float x = x;\nvoid main() { gl_FragColor = vec4(x); }\n";
+	static const char *hides = FRAGMENT_HEADER "struct S { int val; };\nint f(int S) { return S; }\n"
+		"void main() { S S = S(1); int T = S.val; gl_FragColor = vec4(float(f(T))); }\n";
+	static const char *hides_int = FRAGMENT_HEADER "struct S { int val; };\n"
+		"void main() { int S = S(2).val; S += 1; gl_FragColor = vec4(float(S)); }\n";
+	static const char *for100 = FRAGMENT_HEADER
+		"void main() { float s = 0.0; for (int i = 0; i < 4; i++) { int i = 1; s += float(i); } gl_FragColor = vec4(s); }\n";
+	static const char *for_nested = FRAGMENT_HEADER
+		"void main() { float s = 0.0; for (int i = 0; i < 4; i++) { { int i = 1; s += float(i); } } gl_FragColor = vec4(s); }\n";
+	static const char *for_outer = FRAGMENT_HEADER
+		"void main() { float a = 1.0; for (int i = 0; i < 4; i++) { float a = 2.0; a += float(i); } gl_FragColor = vec4(a); }\n";
+	static const char *for300 = "#version 300 es\nprecision mediump float;\nout vec4 color;\n"
+		"void main() { float s = 0.0; for (int i = 0; i < 4; i++) { int i = 1; s += float(i); } color = vec4(s); }\n";
+
+	/* A struct inside a struct. */
+	expect_rule("embedded struct, 1.00", 1U, GLSL_STAGE_FRAGMENT, embedded100, "a struct cannot be defined inside a struct");
+	expect_rule("embedded struct, 3.00", 2U, GLSL_STAGE_FRAGMENT, embedded300, "a struct cannot be defined inside a struct");
+	expect_rule("embedded struct, desktop 3.30", 0U, GLSL_STAGE_FRAGMENT, embedded330, NULL);
+
+	/* A type alone, before a comma, and not as a member. */
+	expect_rule("empty declarations", 1U, GLSL_STAGE_FRAGMENT, empties, NULL);
+	expect_rule("empty declaration in a struct", 1U, GLSL_STAGE_FRAGMENT, empty_member, "expected a member name");
+	expect_rule("empty declarator in a struct", 1U, GLSL_STAGE_FRAGMENT, empty_member_list, "expected a member name");
+	expect_rule("empty declaration with a qualifier", 1U, GLSL_STAGE_FRAGMENT, empty_qualified, "qualifiers without a variable");
+
+	/* A name in its own initializer. */
+	expect_rule("initializer names what is around", 1U, GLSL_STAGE_FRAGMENT, outer_name, NULL);
+	expect_rule("initializer names itself", 1U, GLSL_STAGE_FRAGMENT, own_name, "'x' is not declared");
+	expect_rule("initializer of a global names itself", 1U, GLSL_STAGE_FRAGMENT, own_global, "'x' is not declared");
+
+	/* A variable or a parameter that takes a struct's name. */
+	expect_rule("a variable and a parameter hide a struct's name", 1U, GLSL_STAGE_FRAGMENT, hides, NULL);
+	expect_rule("an int hides a struct's name after its initializer", 1U, GLSL_STAGE_FRAGMENT, hides_int, NULL);
+
+	/* A loop's body and its index. */
+	expect_rule("for: the body declares the index, 1.00", 1U, GLSL_STAGE_FRAGMENT, for100, "'i' is already declared");
+	expect_rule("for: a block in the body declares the index", 1U, GLSL_STAGE_FRAGMENT, for_nested, NULL);
+	expect_rule("for: the body hides an outer name", 1U, GLSL_STAGE_FRAGMENT, for_outer, NULL);
+	expect_rule("for: the body declares the index, 3.00", 2U, GLSL_STAGE_FRAGMENT, for300, NULL);
+}
+
+/*
+ * Qualifiers: gl_FragColor and gl_FragData are not both written anywhere,
+ * a bool, a struct and void take no precision, OpenGL ES 1.00 keeps the
+ * qualifiers' order, and an attribute or a uniform is not invariant.
+ */
+static void
+test_rules_qualifiers(
+	void)
+{
+	static const struct {
+		const char *name;
+		unsigned stage;
+		const char *head;
+		const char *body;
+		const char *message;
+	} cases[] = {
+		{ "colors: both written", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void main() { gl_FragColor = vec4(1.0); gl_FragData[0] = vec4(1.0); }\n",
+		  "writes both gl_FragColor and gl_FragData" },
+		{ "colors: one in a function nothing calls", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void unused() { gl_FragData[0] = vec4(1.0); }\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+		  "writes both gl_FragColor and gl_FragData" },
+		{ "colors: FragColor alone", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void main() { gl_FragColor = vec4(1.0); }\n", NULL },
+		{ "colors: FragData alone", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void main() { gl_FragData[0] = vec4(1.0); }\n", NULL },
+		{ "precision: a bool", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void main() { lowp bool b = true; gl_FragColor = vec4(b); }\n",
+		  "a precision qualifier does not apply to bool" },
+		{ "precision: a bool vector global", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "mediump bvec2 b;\nvoid main() { gl_FragColor = vec4(0.0); }\n",
+		  "a precision qualifier does not apply to bvec2" },
+		{ "precision: a parameter", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void f(highp bool b) { }\nvoid main() { gl_FragColor = vec4(0.0); }\n",
+		  "a precision qualifier does not apply to bool" },
+		{ "precision: a member", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "struct s { lowp bool b; };\nvoid main() { gl_FragColor = vec4(0.0); }\n",
+		  "a precision qualifier does not apply to bool" },
+		{ "precision: a struct", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "struct s { float x; };\nuniform mediump s u;\nvoid main() { gl_FragColor = vec4(u.x); }\n",
+		  "a precision qualifier does not apply to s" },
+		{ "precision: a return type", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "mediump void f() { }\nvoid main() { gl_FragColor = vec4(0.0); }\n",
+		  "a precision qualifier does not apply to void" },
+		{ "precision: a sampler and a float", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "uniform lowp sampler2D s;\nvoid main() { highp float x = 1.0; gl_FragColor = texture2D(s, vec2(x)); }\n",
+		  NULL },
+		{ "order: invariant, storage, precision", GLSL_STAGE_VERTEX, "",
+		  "invariant varying lowp float x;\nvoid f(const in mediump float a) { }\n"
+		  "void g(const mediump float a) { }\nvoid main() { x = 1.0; gl_Position = vec4(0.0); }\n",
+		  NULL },
+		{ "order: precision before storage", GLSL_STAGE_VERTEX, "",
+		  "lowp varying float x;\nvoid main() { x = 1.0; gl_Position = vec4(0.0); }\n",
+		  "'varying' is out of order" },
+		{ "order: invariant after storage", GLSL_STAGE_VERTEX, "",
+		  "varying invariant lowp float x;\nvoid main() { x = 1.0; gl_Position = vec4(0.0); }\n",
+		  "'invariant' is out of order" },
+		{ "order: precision before in", GLSL_STAGE_VERTEX, "",
+		  "void f(lowp in float a) { }\nvoid main() { gl_Position = vec4(0.0); }\n",
+		  "'in' is out of order" },
+		{ "order: precision before const", GLSL_STAGE_VERTEX, "",
+		  "void f(lowp const float a) { }\nvoid main() { gl_Position = vec4(0.0); }\n",
+		  "'const' is out of order" },
+		{ "invariant: an attribute", GLSL_STAGE_VERTEX, "",
+		  "invariant attribute float a;\nvoid main() { gl_Position = vec4(a); }\n",
+		  "attributes and uniforms cannot be invariant" },
+		{ "invariant: a uniform", GLSL_STAGE_VERTEX, "",
+		  "invariant uniform float a;\nvoid main() { gl_Position = vec4(a); }\n",
+		  "attributes and uniforms cannot be invariant" },
+	};
+	static const char *order300 = "#version 300 es\nprecision mediump float;\n"
+		"void f(mediump const in float a) { }\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n";
+	static const char *invariant300 = "#version 300 es\ninvariant in vec4 a;\n"
+		"void main() { gl_Position = a; }\n";
+	struct source source;
+	size_t index;
+
+	/* Each case in OpenGL ES 1.00. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		source.length = 0U;
+		append(&source, cases[index].head);
+		append(&source, cases[index].body);
+		expect_rule(cases[index].name, 1U, cases[index].stage, source.text, cases[index].message);
+		free(source.text);
+	}
+
+	/* 3.00 takes the qualifiers in any order, and keeps its attributes from invariance. */
+	expect_rule("order: any in 3.00", 2U, GLSL_STAGE_FRAGMENT, order300, NULL);
+	expect_rule("invariant: a 3.00 vertex input", 2U, GLSL_STAGE_VERTEX, invariant300, "attributes and uniforms cannot be invariant");
+}
+
+/*
+ * A constant condition of a 1.00 web fragment shader: the array it sizes is
+ * refused unless the condition folds to true.
+ */
+static void
+expect_value(
+	const char *name,
+	const char *condition,
+	const char *message)
+{
+	struct source source;
+
+	/* The condition sizes an array of 1, or of -1 when it is false. */
+	source.text = NULL;
+	source.length = 0U;
+	append(&source, FRAGMENT_HEADER "void main() { const bool right = (");
+	append(&source, condition);
+	append(&source, "); float probe[right ? 1 : -1]; probe[0] = 1.0; gl_FragColor = vec4(probe[0]); }\n");
+	expect_rule(name, 1U, GLSL_STAGE_FRAGMENT, source.text, message);
+	free(source.text);
+}
+
+/*
+ * The built-ins and the comma that constant expressions may use.  The
+ * expected values are the GLSL specification's definitions worked by hand.
+ */
+static void
+test_constants(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *condition;
+	} cases[] = {
+		{ "constant: reflect", "reflect(vec2(1.0, -1.0), vec2(0.0, 1.0)) == vec2(1.0, 1.0)" },
+		{ "constant: reflect of floats", "reflect(2.0, 1.0) == -2.0" },
+		{ "constant: refract along the normal", "refract(vec2(0.0, -1.0), vec2(0.0, 1.0), 0.5) == vec2(0.0, -1.0)" },
+		{ "constant: refract at a right angle", "refract(vec2(1.0, 0.0), vec2(0.0, 1.0), 0.5).x == 0.5" },
+		{ "constant: refract sends nothing through", "refract(vec2(1.0, 0.0), vec2(0.0, 1.0), 2.0) == vec2(0.0)" },
+		{ "constant: faceforward facing", "faceforward(vec2(1.0, 2.0), vec2(-1.0, 0.0), vec2(1.0, 0.0)) == vec2(1.0, 2.0)" },
+		{ "constant: faceforward turned", "faceforward(vec2(1.0, 2.0), vec2(1.0, 0.0), vec2(1.0, 0.0)) == vec2(-1.0, -2.0)" },
+		{ "constant: matrixCompMult",
+		  "matrixCompMult(mat2(1.0, 2.0, 3.0, 4.0), mat2(5.0, 6.0, 7.0, 8.0)) == mat2(5.0, 12.0, 21.0, 32.0)" },
+		{ "constant: lessThan", "lessThan(vec2(1.0, 3.0), vec2(2.0, 2.0)) == bvec2(true, false)" },
+		{ "constant: lessThanEqual of ints", "lessThanEqual(ivec2(-1, 2), ivec2(-1, 1)) == bvec2(true, false)" },
+		{ "constant: greaterThan", "greaterThan(vec3(1.0, 2.0, 3.0), vec3(2.0)) == bvec3(false, false, true)" },
+		{ "constant: greaterThanEqual", "greaterThanEqual(ivec3(1, 2, 3), ivec3(2)) == bvec3(false, true, true)" },
+		{ "constant: equal of bools", "equal(bvec2(true, false), bvec2(true, true)) == bvec2(true, false)" },
+		{ "constant: equal of floats", "equal(vec2(0.5), vec2(0.5, 1.0)) == bvec2(true, false)" },
+		{ "constant: notEqual", "notEqual(ivec2(1, 2), ivec2(1, 3)) == bvec2(false, true)" },
+		{ "constant: a comma's right operand", "(vec4(1.0), vec4(5.0)) == vec4(5.0)" }
+	};
+	static const char *comma_struct = FRAGMENT_HEADER "struct s { float f; };\n"
+		"void main() { const s v = (s(1.0), s(2.0)); float probe[v.f == 2.0 ? 1 : -1]; probe[0] = v.f; gl_FragColor = vec4(probe[0]); }\n";
+	static const char *comma_size = FRAGMENT_HEADER
+		"void main() { float a[(2, 3)]; a[2] = 1.0; gl_FragColor = vec4(a[2]); }\n";
+	static const char *comma_300 = "#version 300 es\nprecision mediump float;\nout vec4 color;\n"
+		"void main() { const float a = (0.0, 1.0); color = vec4(a); }\n";
+	static const char *comma_desktop = "#version 330\nout vec4 color;\n"
+		"void main() { const float a = (0.0, 1.0); color = vec4(a); }\n";
+	static const char *double_values = "#version 400\nout vec4 color;\n"
+		"void main() {\n"
+		"	const dvec2 r = reflect(dvec2(1.0lf, -1.0lf), dvec2(0.0lf, 1.0lf));\n"
+		"	const dvec2 t = refract(dvec2(0.0lf, -1.0lf), dvec2(0.0lf, 1.0lf), 0.5lf);\n"
+		"	const dvec2 f = faceforward(dvec2(1.0lf, 2.0lf), dvec2(1.0lf, 0.0lf), dvec2(1.0lf, 0.0lf));\n"
+		"	const dmat2 m = matrixCompMult(dmat2(2.0lf), dmat2(3.0lf));\n"
+		"	const bvec2 b = lessThan(dvec2(1.0lf, 3.0lf), dvec2(2.0lf));\n"
+		"	const bool right = r == dvec2(1.0lf) && t == dvec2(0.0lf, -1.0lf) && f == dvec2(-1.0lf, -2.0lf) &&\n"
+		"		m == dmat2(6.0lf) && b == bvec2(true, false);\n"
+		"	float probe[right ? 1 : -1];\n"
+		"	probe[0] = 1.0;\n"
+		"	color = vec4(probe[0]);\n"
+		"}\n";
+	size_t index;
+
+	/* A false condition is refused, so the checks below can fail. */
+	expect_value("constant: a false condition is refused", "reflect(2.0, 1.0) == 2.0", "an array size must be greater than 0");
+
+	/* Each built-in of constants. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++)
+		expect_value(cases[index].name, cases[index].condition, NULL);
+
+	/* A comma of a struct, and as an array's size; not constant in 3.00 or desktop GLSL. */
+	expect_rule("constant: a comma of structs", 1U, GLSL_STAGE_FRAGMENT, comma_struct, NULL);
+	expect_rule("constant: a comma sizes an array", 1U, GLSL_STAGE_FRAGMENT, comma_size, NULL);
+	expect_rule("constant: no comma in 3.00", 2U, GLSL_STAGE_FRAGMENT, comma_300, "must be a constant expression");
+	expect_rule("constant: no comma in desktop GLSL", 0U, GLSL_STAGE_FRAGMENT, comma_desktop, "must be a constant expression");
+
+	/* The doubles' built-ins. */
+	expect_rule("constant: built-ins of doubles", 0U, GLSL_STAGE_FRAGMENT, double_values, NULL);
+}
+
+/* Reports whether a uniform is among a program's active ones, as expected. */
+static void
+expect_active(
+	const char *name,
+	const struct glsl_program *program,
+	const char *uniform,
+	int active)
+{
+	unsigned index;
+	int found;
+	int differs;
+
+	/* The active uniforms by name. */
+	found = 0;
+	for (index = 0U; index < program->uniform_count; index++) {
+		differs = strcmp(program->uniforms[index].name, uniform);
+		if (differs == 0)
+			found = 1;
+	}
+	report(name, found == active, uniform);
+}
+
+/*
+ * A web page's 1.00 global may start from other globals and uniforms and
+ * from built-in functions, computed where main starts; not from inputs,
+ * outputs, texture lookups or the shader's functions, and it writes nothing.
+ */
+static void
+test_initializers(
+	void)
+{
+	static const char *refusal = "can read globals, uniforms and built-in functions other than texture lookups only";
+	static const struct {
+		const char *name;
+		unsigned stage;
+		const char *head;
+		int refused;
+	} cases[] = {
+		{ "initializer: a uniform", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "uniform float u;\nfloat f = u;\n", 0 },
+		{ "initializer: two steps", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "uniform float u;\nfloat a = u;\nfloat f = a + 1.0;\n", 0 },
+		{ "initializer: another global", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = c;\n", 0 },
+		{ "initializer: a built-in function", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = sin(c);\n", 0 },
+		{ "initializer: a ternary", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "uniform float u;\nfloat g = 1.0;\nfloat f = (u < 0.1) ? g : 0.0;\n", 0 },
+		{ "initializer: a constructor", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "uniform float u;\nvec4 v = vec4(u);\nfloat f = v.x;\n", 0 },
+		{ "initializer: a uniform struct", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "struct s { float z; int one; };\nuniform s u;\ns g = u;\nfloat f = g.z;\n", 0 },
+		{ "initializer: a comma of a global", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = (c, 2.0);\n", 0 },
+		{ "initializer: an attribute", GLSL_STAGE_VERTEX, "attribute vec4 p;\nfloat f = p.x;\n", 1 },
+		{ "initializer: a varying", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "varying float v;\nfloat f = v;\n", 1 },
+		{ "initializer: an output", GLSL_STAGE_VERTEX, "float f = gl_Position.x;\n", 1 },
+		{ "initializer: gl_FragCoord", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "vec4 v = gl_FragCoord;\nfloat f = v.x;\n", 1 },
+		{ "initializer: gl_FrontFacing", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "bool b = gl_FrontFacing;\nfloat f = float(b);\n", 1 },
+		{ "initializer: a texture lookup", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "uniform sampler2D t;\nfloat f = texture2D(t, vec2(0.5)).x;\n", 1 },
+		{ "initializer: a vertex texture lookup", GLSL_STAGE_VERTEX,
+		  "uniform sampler2D t;\nfloat f = texture2DLod(t, vec2(0.5), 0.0).x;\n", 1 },
+		{ "initializer: the shader's function", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float g() { return 1.0; }\nfloat f = g();\n", 1 },
+		{ "initializer: a function inside a built-in", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "float g() { return 1.0; }\nfloat f = sin(g());\n", 1 },
+		{ "initializer: a function inside a constructor", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "float g() { return 1.0; }\nvec2 v = vec2(g());\nfloat f = v.x;\n", 1 },
+		{ "initializer: an assignment", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = (c = 0.0);\n", 1 },
+		{ "initializer: a compound assignment", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = (c += 1.0);\n", 1 },
+		{ "initializer: an increment", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = (c++);\n", 1 },
+		{ "initializer: a decrement", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = --c;\n", 1 }
+	};
+	static const char *vertex_use = "void main() { gl_Position = vec4(f); }\n";
+	static const char *fragment_use = "void main() { gl_FragColor = vec4(f); }\n";
+	static const char *plain = "#version 100\nprecision mediump float;\nuniform float u;\nfloat f = u;\n"
+		"void main() { gl_FragColor = vec4(f); }\n";
+	static const char *es300 = "#version 300 es\nprecision mediump float;\nuniform float u;\nfloat f = u;\nout vec4 color;\n"
+		"void main() { color = vec4(f); }\n";
+	static const char *desktop = "#version 330\nuniform float u;\nfloat f = u;\nout vec4 color;\n"
+		"void main() { color = vec4(f); }\n";
+	static const char *constant = FRAGMENT_HEADER "uniform float u;\nconst float c = u;\nvoid main() { gl_FragColor = vec4(c); }\n";
+	static const char *draw_vertex =
+		"attribute vec4 p;\n"
+		"uniform float scale;\n"
+		"uniform float shift;\n"
+		"float s = scale * 2.0;\n"
+		"float t = s + shift;\n"
+		"void main() { gl_Position = p * t; }\n";
+	static const char *draw_fragment =
+		FRAGMENT_HEADER
+		"struct s { float zero; int one; };\n"
+		"uniform s us;\n"
+		"uniform float u_zero;\n"
+		"uniform float only_unused;\n"
+		"float green = 1.0 + u_zero;\n"
+		"float chosen = (u_zero < 0.1) ? green : 0.0;\n"
+		"s copy = us;\n"
+		"float unused = only_unused;\n"
+		"float sine = sin(chosen);\n"
+		"int most = gl_MaxFragmentUniformVectors;\n"
+		"void main() {\n"
+		"	float g = (copy.one == 1 && most > 0) ? chosen : 0.0;\n"
+		"	chosen = 0.0;\n"
+		"	gl_FragColor = vec4(chosen, g, copy.zero, sine);\n"
+		"}\n";
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	const uint32_t *words;
+	const char *refused;
+	const char *message;
+	unsigned stage;
+	size_t count;
+	size_t index;
+	int linked;
+
+	/* Each initializer in a web page's 1.00 shader. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		source.length = 0U;
+		append(&source, cases[index].head);
+		if (cases[index].stage == GLSL_STAGE_VERTEX)
+			append(&source, vertex_use);
+		else
+			append(&source, fragment_use);
+		message = NULL;
+		if (cases[index].refused)
+			message = refusal;
+		expect_rule(cases[index].name, 1U, cases[index].stage, source.text, message);
+		free(source.text);
+	}
+
+	/* A WebGL 2 context takes a 1.00 shader's too; anything else refuses it as before. */
+	expect_rule("initializer: a 1.00 shader of WebGL 2", 2U, GLSL_STAGE_FRAGMENT,
+		    FRAGMENT_HEADER "uniform float u;\nfloat f = u;\nvoid main() { gl_FragColor = vec4(f); }\n", NULL);
+	expect_rule("initializer: not a web page's", 0U, GLSL_STAGE_FRAGMENT, plain, "must be a constant expression");
+	expect_rule("initializer: a 3.00 shader", 2U, GLSL_STAGE_FRAGMENT, es300, "must be a constant expression");
+	expect_rule("initializer: desktop GLSL", 0U, GLSL_STAGE_FRAGMENT, desktop, "must be a constant expression");
+	expect_rule("initializer: a const global", 1U, GLSL_STAGE_FRAGMENT, constant, "must be a constant expression");
+
+	/* Its subscripts are held as a function's are: a vertex shader's uniforms take any integer, a fragment's constants. */
+	expect_rule("initializer: a vertex uniform at a computed subscript", 1U, GLSL_STAGE_VERTEX,
+		    "uniform float a[4];\nuniform int i;\nfloat f = a[i];\nvoid main() { gl_Position = vec4(f); }\n", NULL);
+	expect_rule("initializer: a fragment uniform at a computed subscript", 1U, GLSL_STAGE_FRAGMENT,
+		    FRAGMENT_HEADER "uniform float a[4];\nuniform int i;\nfloat f = a[i];\nvoid main() { gl_FragColor = vec4(f); }\n",
+		    "a subscript is built of constants and loop indices only");
+
+	/* A program of them, both modules as spirv-val and a driver read them. */
+	memset(&check, 0, sizeof(check));
+	check.name = "initializer program";
+	check.webgl = 1U;
+	check.vertex = draw_vertex;
+	check.fragment = draw_fragment;
+	linked = link_case(&check, &program);
+	if (!linked)
+		return;
+	for (stage = GLSL_STAGE_VERTEX; stage <= GLSL_STAGE_FRAGMENT; stage += GLSL_STAGE_FRAGMENT - GLSL_STAGE_VERTEX) {
+		words = program.code[stage];
+		count = program.words[stage];
+		write_module(check.name, stage, words, count);
+		refused = webgl_front_end(words, count, stage == GLSL_STAGE_FRAGMENT, 0);
+		report("initializer program: the drivers' parser takes the module", refused == NULL, refused);
+	}
+
+	/* What only a used global's initializer reads is active; what only an unused one reads is not. */
+	expect_active("initializer: a uniform only an initializer reads is active", &program, "scale", 1);
+	expect_active("initializer: the second of two steps is active", &program, "shift", 1);
+	expect_active("initializer: a uniform struct's member is active", &program, "us.one", 1);
+	expect_active("initializer: an unused global reads nothing", &program, "only_unused", 0);
+	glsl_program_free(&program);
 }
 
 #endif

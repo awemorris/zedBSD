@@ -101,6 +101,9 @@
 /* The longest model string IDENTIFY carries (words 27 to 46), plus NUL. */
 #define AHCI_MODEL_TEXT_SIZE		41U
 
+/* The longest serial number IDENTIFY carries (words 10 to 19), plus NUL. */
+#define AHCI_SERIAL_TEXT_SIZE		21U
+
 /*
  * One entry of the Intel RAID-mode table.
  *
@@ -143,6 +146,10 @@ struct ahci_port {
 	struct drv_dma_buffer table_dma;
 	struct drv_dma_buffer bounce_dma;
 	unsigned bounce_allocated;
+
+	/* The disk's model and serial number from IDENTIFY, for the log and the block table. */
+	char model[AHCI_MODEL_TEXT_SIZE];
+	char serial[AHCI_SERIAL_TEXT_SIZE];
 
 	/* Set once PxCLB and PxFB point at this port's memory; resume rewrites them. */
 	unsigned memory_installed;
@@ -2238,7 +2245,6 @@ ahci_port_identify(
 	struct ahci_port *port)
 {
 	uint16_t words[DRV_AHCI_IDENTIFY_SIZE / 2U];
-	char model[AHCI_MODEL_TEXT_SIZE];
 	const char *cache_text;
 	uint32_t reasons;
 	int retryable;
@@ -2271,7 +2277,8 @@ ahci_port_identify(
 	}
 
 	/* Decodes the addressing, the sector size and the cache. */
-	drv_ahci_identify_text(words, 27U, 20U, model, sizeof(model));
+	drv_ahci_identify_text(words, 27U, 20U, port->model, sizeof(port->model));
+	drv_ahci_identify_text(words, 10U, 10U, port->serial, sizeof(port->serial));
 	reasons = drv_ahci_identify_parse(words, &port->identity);
 
 	/* Refuses a disk this driver cannot address. */
@@ -2279,7 +2286,7 @@ ahci_port_identify(
 		kern_logf("ahci%u: port %u: %s not supported (%08x)\n",
 			  port->controller->index,
 			  port->number,
-			  model,
+			  port->model,
 			  reasons);
 		return EOPNOTSUPP;
 	}
@@ -2293,7 +2300,7 @@ ahci_port_identify(
 	kern_logf("ahci%u: port %u: %s sectors=%08x:%08x sector-size=%u%s\n",
 		  port->controller->index,
 		  port->number,
-		  model,
+		  port->model,
 		  (uint32_t)(port->identity.sector_count >> 32),
 		  (uint32_t)port->identity.sector_count,
 		  port->identity.sector_size,
@@ -2308,6 +2315,7 @@ static int
 ahci_port_publish(
 	struct ahci_port *port)
 {
+	struct disk_identity identity;
 	struct disk *disk;
 	int error;
 
@@ -2333,6 +2341,16 @@ ahci_port_publish(
 
 	/* hw.diskstats lists it as an ATA disk ("IDE", ws231 U4). */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_IDE);
+
+	/* Names the drive as IDENTIFY did; the vendor of a disk on this path is "ATA". */
+	kern_memset(&identity, 0, sizeof(identity));
+	identity.vendor = "ATA";
+	identity.vendor_length = 3U;
+	identity.model = port->model;
+	identity.model_length = kern_strlen(port->model);
+	identity.serial = port->serial;
+	identity.serial_length = kern_strlen(port->serial);
+	disk_set_identity(disk, &identity);
 
 	/* Makes the disk visible; the port is fully running by now. */
 	port->disk = disk;

@@ -3217,6 +3217,8 @@ size_t css_rule_model_count(const struct css_rule_model *model);
 uint32_t css_rule_model_id(const struct css_rule_model *model, size_t index);
 int css_rule_model_source(const struct css_rule_model *model, uint32_t id, const uint16_t **units, size_t *length, int *type, int *present);
 int css_rule_model_text(const struct css_rule_model *model, struct wb_units *units);
+/* Gives the @namespace rules of a model, joined, as the text to be put before a rule that is parsed alone (nothing when it has none). */
+int css_rule_model_namespaces(const struct css_rule_model *model, struct wb_units *out);
 int css_rule_model_insert(struct css_rule_model *model, const uint16_t *units, size_t length, size_t index);
 int css_rule_model_delete(struct css_rule_model *model, size_t index);
 unsigned css_rule_model_closing(const struct css_rule_model *model, uint32_t id);
