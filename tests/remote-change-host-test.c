@@ -19,7 +19,9 @@
  * written, and checks that the new bytes are on the server, or are whole in
  * the directory of the changes with the change waiting or blocked; that one
  * failure with the connection kept never stops a change for good; and that
- * what another client wrote is left as it is.
+ * what another client wrote is left as it is.  The checks of what another
+ * writes, and the sweep, are run with what three kinds of server tell of a
+ * file.
  *
  * fsync is wrapped (--wrap) for the failures of the disk, with open and close
  * for the disk that loses bytes (tests/remote-disk-fake.h), and pread to make
@@ -42,6 +44,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,7 +61,8 @@ enum spy_op {
 	SPY_RESIZE,
 	SPY_FLUSH,
 	SPY_CLOSE_FILE,
-	SPY_SET,
+	SPY_SET_FILE,
+	SPY_LOOK_FILE,
 	SPY_LOOK,
 	SPY_OPS
 };
@@ -76,7 +80,20 @@ enum spy_op {
 /* How long a thing that must happen is waited for. */
 #define LONG_MS		20000
 
+/* The most rounds of a change that a server which tells nothing of a close is opened for. */
+#define CHANGE_ROUNDS_MOST	5U
+
 #define CHECK(condition)	check((condition), #condition, __LINE__)
+
+/* What a server of one kind tells of a file, and how finely it keeps a time. */
+struct server_kind {
+	const char *name;
+	unsigned hide;			/* RF_INFO_* */
+	unsigned long grain_ns;
+};
+
+/* Something another client does right before the nth call of an operation; server is the connection's. */
+typedef void (*spy_action)(void *server);
 
 /* What the spy was told and what it saw; lock guards all of it. */
 struct spy {
@@ -96,6 +113,12 @@ struct spy {
 	size_t meddle_size;		/* somebody else writes this much after the next close */
 	int retry_after;		/* the connection is checked after this operation; SPY_OPS: none */
 	int replace_at_fault;		/* another client puts its file at the name when the fault first fires */
+	int before_op;			/* the action runs before the before_nth call of this */
+	unsigned before_nth;
+	spy_action before;
+	unsigned name_sets;		/* the calls that set attributes by a name, which nothing makes */
+	int close_silent;		/* a close tells nothing of the file it closed */
+	int look_file_error;		/* every look at an open file is refused with it */
 	struct rf_server *server;
 	char host[64];
 };
@@ -150,6 +173,15 @@ static const char *test_top;
 static int test_small;
 static unsigned world_count;
 
+/* The kinds of server: SFTP version 3 tells no change time, no identity and no count; SMB no count. */
+static const struct server_kind server_kinds[] = {
+	{ "all", 0U, 1UL },
+	{ "sftp", RF_INFO_CHANGED | RF_INFO_ID | RF_INFO_CHANGE, 1000000000UL },
+	{ "smb", RF_INFO_CHANGE, 100UL },
+};
+static const struct server_kind *kind = &server_kinds[0];
+static size_t theirs_size;	/* the bytes of the other client's file in the actions */
+
 /* The faults of fsync: the n-th from now on a directory or a file fails with fault_errno. */
 static pthread_mutex_t fault_lock = PTHREAD_MUTEX_INITIALIZER;
 static int fault_armed;
@@ -179,6 +211,8 @@ static void pause_ms(int ms);
 static void pattern(unsigned char *bytes, size_t size, unsigned seed);
 static void spy_setup(void);
 static void spy_reset(const char *host);
+static void server_plain(struct rf_fake_plan *plan);
+static void spy_before(int op, unsigned nth, spy_action action);
 static void spy_plan(int op, unsigned nth, int mode, int error, int persist);
 static unsigned spy_calls(int op);
 static unsigned spy_failed(void);
@@ -186,7 +220,7 @@ static void world_open(struct world *world, unsigned senders, int64_t retry_ms);
 static void world_start(struct world *world);
 static void world_stop(struct world *world);
 static void world_close(struct world *world);
-static int spy_step(int op, int *error);
+static int spy_step(int op, void *server, int *error);
 static void spy_meddle(void);
 static void spy_retry(int op);
 static void theirs_put(const char *host, const char *path, size_t size);
@@ -197,6 +231,8 @@ static int spy_resize(void *server, struct rf_call *call, struct rf_file *file, 
 static int spy_flush(void *server, struct rf_call *call, struct rf_file *file);
 static int spy_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
 static int spy_set(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
+static int spy_look_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
+static int spy_set_file(void *server, struct rf_call *call, struct rf_file *file, unsigned which, const struct rf_info *info);
 static int spy_look(void *server, struct rf_call *call, const char *path, int follow, struct rf_info *info);
 static void slow_change(struct world *world, struct content *content, unsigned char **bytes, size_t *size);
 static void held_begin(struct world *world, struct rf_change **change, int *descriptor);
@@ -265,6 +301,17 @@ static void test_fsync_at_the_end(void);
 static void slow_compare(struct world *world, struct content *content);
 static unsigned reads_so_far(void);
 static void test_long_compare(void);
+static void theirs_change(void *server, const char *path, uint64_t offset, size_t size, uint64_t cut);
+static void rename_as_theirs(void *server);
+static void write_as_theirs(void *server);
+static void test_other_appends(void);
+static void test_other_truncates(void);
+static void test_other_renames_in_round(void);
+static void test_other_at_the_time(void);
+static void test_other_unchanged(void);
+static void test_time_refused(void);
+static void test_partial_room(void);
+static void test_close_silent(void);
 static void test_disk_full(void);
 
 int
@@ -272,6 +319,8 @@ main(
 	int argc,
 	char **argv)
 {
+	unsigned index;
+
 	if (argc < 2) {
 		fprintf(stderr, "usage: remote-change-host-test DIR [--small]\n");
 		return 2;
@@ -293,12 +342,8 @@ main(
 	test_held_used();
 	test_held_halt();
 	test_join();
-	test_fsync();
-	test_no_flush();
-	test_fsync_times();
 	test_refused();
 	test_refused_release();
-	test_conflict();
 	test_retries();
 	test_sent();
 	test_halt();
@@ -312,15 +357,37 @@ main(
 	test_disk_newer();
 	test_left();
 	test_concurrent();
-	test_other_between_fsyncs();
-	test_other_after_close();
-	test_other_after_failure();
-	test_single_failures();
 	test_closed_unsure();
-	test_fsync_at_the_end();
 	test_long_compare();
 	test_disk_full();
-	test_sweep();
+
+	/* What another writes, and the sweep, with every kind of server; the thread sanitizer takes one. */
+	for (index = 0; index < sizeof(server_kinds) / sizeof(server_kinds[0]); index++) {
+		kind = &server_kinds[index];
+		if (test_small != 0 && strcmp(kind->name, "sftp") != 0)
+			continue;
+		printf("server: %s\n", kind->name);
+		test_fsync();
+		test_no_flush();
+		test_fsync_times();
+		test_fsync_at_the_end();
+		test_conflict();
+		test_other_between_fsyncs();
+		test_other_after_close();
+		test_other_after_failure();
+		test_other_appends();
+		test_other_truncates();
+		test_other_renames_in_round();
+		test_other_at_the_time();
+		test_other_unchanged();
+		test_time_refused();
+		test_partial_room();
+		test_single_failures();
+		test_sweep();
+	}
+	kind = &server_kinds[0];
+	test_close_silent();
+	CHECK(spy.name_sets == 0U);
 
 	printf("remote-change-host-test: %d failures\n", test_failures);
 	return test_failures != 0;
@@ -470,16 +537,23 @@ pattern(
 static int
 spy_step(
 	int op,
+	void *server,
 	int *error)
 {
+	spy_action action;
 	int mode;
 	int replace;
 
 	mode = SPY_PASS;
 	replace = 0;
+	action = NULL;
 	(void)pthread_mutex_lock(&spy.lock);
 
 	spy.counts[op]++;
+	if (spy.before != NULL && op == spy.before_op && spy.counts[op] == spy.before_nth) {
+		action = spy.before;
+		spy.before = NULL;
+	}
 	if (spy.mode != SPY_PASS && op == spy.op &&
 	    (spy.counts[op] == spy.nth || (spy.persist != 0 && spy.counts[op] > spy.nth))) {
 		mode = spy.mode;
@@ -490,6 +564,8 @@ spy_step(
 	}
 
 	(void)pthread_mutex_unlock(&spy.lock);
+	if (action != NULL)
+		action(server);
 	if (replace != 0) {
 		(void)rf_fake_take(spy.host, "a.txt");
 		theirs_put(spy.host, "a.txt", 3U * UNIT + 40000U);
@@ -511,7 +587,7 @@ spy_open_file(
 	int error;
 
 	error = 0;
-	what = spy_step(SPY_OPEN_FILE, &error);
+	what = spy_step(SPY_OPEN_FILE, server, &error);
 	if (what == SPY_ERRNO)
 		return error;
 	if (what == SPY_CUT_BEFORE)
@@ -544,7 +620,7 @@ spy_write(
 	int ended;
 
 	error = 0;
-	what = spy_step(SPY_WRITE, &error);
+	what = spy_step(SPY_WRITE, server, &error);
 	(void)pthread_mutex_lock(&spy.lock);
 	if (spy.writes < SPY_WRITES) {
 		spy.write_offset[spy.writes] = offset;
@@ -593,7 +669,7 @@ spy_resize(
 	int error;
 
 	error = 0;
-	what = spy_step(SPY_RESIZE, &error);
+	what = spy_step(SPY_RESIZE, server, &error);
 	if (what == SPY_ERRNO)
 		return error;
 	if (what == SPY_CUT_BEFORE)
@@ -617,7 +693,7 @@ spy_flush(
 	int error;
 
 	error = 0;
-	what = spy_step(SPY_FLUSH, &error);
+	what = spy_step(SPY_FLUSH, server, &error);
 	if (what == SPY_ERRNO)
 		return error;
 	if (what == SPY_CUT_BEFORE)
@@ -640,14 +716,20 @@ spy_close_file(
 	int what;
 	int error;
 	int closed;
+	int silent;
 
 	/* The handle is let go of whatever is answered. */
 	error = 0;
-	what = spy_step(SPY_CLOSE_FILE, &error);
+	what = spy_step(SPY_CLOSE_FILE, server, &error);
 	if (what == SPY_CUT_BEFORE)
 		rf_fake_cut(spy.host);
 	closed = spy_inner->close_file(server, call, file, info);
 	spy_retry(SPY_CLOSE_FILE);
+	(void)pthread_mutex_lock(&spy.lock);
+	silent = spy.close_silent;
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (silent != 0)
+		info->kind = RF_KIND_NONE;
 	if (what == SPY_ERRNO)
 		return error;
 	if (what == SPY_CUT_AFTER) {
@@ -668,14 +750,73 @@ spy_set(
 	int what;
 	int error;
 
+	/* Counted apart, and met by the faults of a setting of the time. */
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.name_sets++;
+	(void)pthread_mutex_unlock(&spy.lock);
 	spy_meddle();
 	error = 0;
-	what = spy_step(SPY_SET, &error);
+	what = spy_step(SPY_SET_FILE, server, &error);
 	if (what == SPY_ERRNO)
 		return error;
 	if (what == SPY_CUT_BEFORE)
 		rf_fake_cut(spy.host);
 	error = spy_inner->set(server, call, path, which, info);
+	if (what == SPY_CUT_AFTER && error == 0) {
+		rf_fake_cut(spy.host);
+		return ENOTCONN;
+	}
+	return error;
+}
+
+static int
+spy_set_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	unsigned which,
+	const struct rf_info *info)
+{
+	int what;
+	int error;
+
+	error = 0;
+	what = spy_step(SPY_SET_FILE, server, &error);
+	if (what == SPY_ERRNO)
+		return error;
+	if (what == SPY_CUT_BEFORE)
+		rf_fake_cut(spy.host);
+	error = spy_inner->set_file(server, call, file, which, info);
+	if (what == SPY_CUT_AFTER && error == 0) {
+		rf_fake_cut(spy.host);
+		return ENOTCONN;
+	}
+	return error;
+}
+
+static int
+spy_look_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	struct rf_info *info)
+{
+	int what;
+	int error;
+	int refused;
+
+	error = 0;
+	what = spy_step(SPY_LOOK_FILE, server, &error);
+	if (what == SPY_ERRNO)
+		return error;
+	(void)pthread_mutex_lock(&spy.lock);
+	refused = spy.look_file_error;
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (refused != 0)
+		return refused;
+	if (what == SPY_CUT_BEFORE)
+		rf_fake_cut(spy.host);
+	error = spy_inner->look_file(server, call, file, info);
 	if (what == SPY_CUT_AFTER && error == 0) {
 		rf_fake_cut(spy.host);
 		return ENOTCONN;
@@ -701,7 +842,7 @@ spy_look(
 
 	spy_meddle();
 	error = 0;
-	what = spy_step(SPY_LOOK, &error);
+	what = spy_step(SPY_LOOK, server, &error);
 	if (what == SPY_ERRNO)
 		return error;
 	if (what == SPY_CUT_BEFORE)
@@ -800,6 +941,8 @@ spy_setup(void)
 	spy_backend.flush = spy_flush;
 	spy_backend.close_file = spy_close_file;
 	spy_backend.set = spy_set;
+	spy_backend.set_file = spy_set_file;
+	spy_backend.look_file = spy_look_file;
 	spy_backend.look = spy_look;
 	(void)pthread_mutex_init(&spy.lock, NULL);
 }
@@ -822,6 +965,11 @@ spy_reset(
 	spy.meddle_size = 0;
 	spy.retry_after = SPY_OPS;
 	spy.replace_at_fault = 0;
+	spy.before_op = SPY_OPS;
+	spy.before_nth = 0;
+	spy.before = NULL;
+	spy.close_silent = 0;
+	spy.look_file_error = 0;
 	spy.server = NULL;
 	snprintf(spy.host, sizeof(spy.host), "%s", host);
 	(void)pthread_mutex_unlock(&spy.lock);
@@ -845,6 +993,30 @@ spy_plan(
 	spy.mode = mode;
 	spy.error = error;
 	spy.persist = persist;
+	(void)pthread_mutex_unlock(&spy.lock);
+}
+
+/* A server of the kind being tried: what it can do, what it tells and how finely it keeps a time. */
+static void
+server_plain(
+	struct rf_fake_plan *plan)
+{
+	rf_fake_plain(plan);
+	plan->hide = kind->hide;
+	plan->grain_ns = kind->grain_ns;
+}
+
+/* Has the action run once, right before the nth call of op from now on. */
+static void
+spy_before(
+	int op,
+	unsigned nth,
+	spy_action action)
+{
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.before_op = op;
+	spy.before_nth = nth;
+	spy.before = action;
 	(void)pthread_mutex_unlock(&spy.lock);
 }
 
@@ -878,6 +1050,7 @@ world_open(
 	unsigned senders,
 	int64_t retry_ms)
 {
+	struct rf_fake_plan plan;
 	char server[1100];
 
 	memset(world, 0, sizeof(*world));
@@ -902,6 +1075,8 @@ world_open(
 	(void)pthread_mutex_init(&world->lock, NULL);
 	(void)pthread_cond_init(&world->wake, NULL);
 	rf_fake_reset(world->host);
+	server_plain(&plan);
+	rf_fake_set(world->host, &plan);
 	spy_reset(world->host);
 	disk_fake_reset();
 	world_start(world);
@@ -1560,7 +1735,7 @@ test_read_only(void)
 	world_open(&world, 2, 20);
 	server_put(&world, "a.txt", 1000, 1);
 	content_open(&world, "a.txt", &content);
-	rf_fake_plain(&plan);
+	server_plain(&plan);
 	plan.read_only = 1;
 	rf_fake_set(world.host, &plan);
 	content_close(&content);
@@ -1612,7 +1787,7 @@ test_offline(void)
 	content_open(&world, "a.txt", &content);
 
 	/* The server goes away. */
-	rf_fake_plain(&plan);
+	server_plain(&plan);
 	plan.operation = "open";
 	plan.error = ECONNREFUSED;
 	rf_fake_set(world.host, &plan);
@@ -1640,7 +1815,7 @@ test_offline(void)
 	CHECK(local_holds(&world, bytes, size));
 	CHECK(ended_count(&world) == 0U);
 
-	rf_fake_plain(&plan);
+	server_plain(&plan);
 	rf_fake_set(world.host, &plan);
 	rf_server_retry(world.server);
 	CHECK(wait_ended(&world, 1, LONG_MS));
@@ -1935,7 +2110,7 @@ test_no_flush(void)
 
 	for (lie = 0; lie < 2; lie++) {
 		world_open(&world, 2, 20);
-		rf_fake_plain(&plan);
+		server_plain(&plan);
 		plan.can &= ~RF_CAN_FLUSH;
 		rf_fake_set(world.host, &plan);
 		world_stop(&world);
@@ -2723,7 +2898,7 @@ test_left(void)
 	pattern(original, sizeof(original), 1);
 
 	/* The server is away: one released, one still open when everything stops. */
-	rf_fake_plain(&plan);
+	server_plain(&plan);
 	plan.operation = "open_file";
 	plan.error = ENOTCONN;
 	rf_fake_set(world.host, &plan);
@@ -2737,7 +2912,7 @@ test_left(void)
 	content_write(&other, 10, 100, 3);
 	more = content_bytes(&other, &more_size);
 	world_stop(&world);
-	rf_fake_plain(&plan);
+	server_plain(&plan);
 	rf_fake_set(world.host, &plan);
 	spy_plan(0, 0, SPY_PASS, 0, 0);
 
@@ -3101,6 +3276,434 @@ test_other_after_failure(void)
 	printf("another after a failed write: found, not written over\n");
 }
 
+/*
+ * Another client opens the file through the connection, writes size bytes of
+ * its own at offset, cuts it to cut when that is not 0, and closes it.
+ */
+static void
+theirs_change(
+	void *server,
+	const char *path,
+	uint64_t offset,
+	size_t size,
+	uint64_t cut)
+{
+	struct rf_call call;
+	struct rf_info info;
+	struct rf_file *file;
+	unsigned char *bytes;
+	atomic_int given_up;
+
+	atomic_init(&given_up, 0);
+	bytes = malloc(size + 1U);
+	if (bytes == NULL)
+		exit(2);
+	pattern(bytes, size, 77);
+	rf_call_begin(&call, &given_up, 5000, 0);
+	if (rf_fake_backend.open_file(server, &call, path, RF_OPEN_WRITE, 0, &info, &file) != 0)
+		exit(2);
+	if (size != 0 && rf_fake_backend.write(server, &call, file, offset, bytes, size) != 0)
+		exit(2);
+	if (cut != 0 && rf_fake_backend.resize(server, &call, file, cut) != 0)
+		exit(2);
+	(void)rf_fake_backend.close_file(server, &call, file, &info);
+	free(bytes);
+}
+
+/* Another client renames a file of theirs_size bytes of its own over a.txt. */
+static void
+rename_as_theirs(
+	void *server)
+{
+	struct rf_call call;
+	atomic_int given_up;
+
+	atomic_init(&given_up, 0);
+	theirs_put(spy.host, "a.tmp", theirs_size);
+	rf_call_begin(&call, &given_up, 5000, 0);
+	if (rf_fake_backend.rename(server, &call, "a.tmp", "a.txt", RF_RENAME_REPLACE) != 0)
+		exit(2);
+}
+
+/* Another client writes theirs_size bytes into a.txt itself. */
+static void
+write_as_theirs(
+	void *server)
+{
+	(void)server;
+	theirs_put(spy.host, "a.txt", theirs_size);
+}
+
+/*
+ * Another client appends to the file while it is sent; the program saves
+ * again meanwhile, or does not.  The other's end of the file stays.
+ */
+static void
+test_other_appends(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct rf_turn turn;
+	unsigned char *mine;
+	unsigned char tail[5000];
+	unsigned char *there;
+	void *bytes;
+	size_t size;
+	size_t length;
+	int descriptor;
+	int saved;
+	int error;
+
+	for (saved = 0; saved < 2; saved++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", 40U * UNIT, 1);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		content_write(&content, 0, 40U * UNIT, 2);
+		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		(void)pthread_mutex_lock(&spy.lock);
+		spy.write_delay_ms = 300;
+		(void)pthread_mutex_unlock(&spy.lock);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		while (spy_calls(SPY_WRITE) < 2U)
+			pause_ms(2);
+		error = rf_server_enter(world.server, &turn, 5000, 5000, 0);
+		CHECK(error == 0);
+		theirs_change(turn.object, "a.txt", 40U * UNIT, sizeof(tail), 0);
+		rf_server_leave(world.server, &turn, 0);
+		if (saved != 0) {
+			CHECK(rf_changes_modify(world.changes, joined) == 0);
+			content_write(&content, 10, 100, 3);
+			rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+		} else {
+			rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+		}
+		mine = content_bytes(&content, &size);
+		CHECK(wait_blocked(&world, 1, LONG_MS));
+		CHECK(ended_count(&world) == 0U);
+		bytes = NULL;
+		length = 0;
+		CHECK(rf_fake_get(world.host, "a.txt", &bytes, &length) == 0);
+		there = bytes;
+		pattern(tail, sizeof(tail), 77);
+		CHECK(length == 40U * UNIT + sizeof(tail));
+		CHECK(length == 40U * UNIT + sizeof(tail) && memcmp(there + 40U * UNIT, tail, sizeof(tail)) == 0);
+		CHECK(local_holds(&world, mine, size));
+		free(bytes);
+		free(mine);
+		(void)close(descriptor);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("another appends while it is sent: found, its end left\n");
+}
+
+/* Another client cuts the file short while it is sent, before the last units are written. */
+static void
+test_other_truncates(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct rf_turn turn;
+	unsigned char *mine;
+	void *bytes;
+	size_t size;
+	size_t length;
+	int descriptor;
+	int error;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 40U * UNIT, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 0, 40U * UNIT, 2);
+	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 300;
+	(void)pthread_mutex_unlock(&spy.lock);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	while (spy_calls(SPY_WRITE) < 1U)
+		pause_ms(2);
+	error = rf_server_enter(world.server, &turn, 5000, 5000, 0);
+	CHECK(error == 0);
+	theirs_change(turn.object, "a.txt", 0, 0, 10U * UNIT);
+	rf_server_leave(world.server, &turn, 0);
+	CHECK(rf_changes_modify(world.changes, joined) == 0);
+	content_write(&content, 10, 100, 3);
+	mine = content_bytes(&content, &size);
+	rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(ended_count(&world) == 0U);
+	bytes = NULL;
+	length = 0;
+	CHECK(rf_fake_get(world.host, "a.txt", &bytes, &length) == 0);
+	CHECK(length < 40U * UNIT);
+	CHECK(local_holds(&world, mine, size));
+	free(bytes);
+	free(mine);
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	printf("another cuts the file while it is sent: found, not filled again\n");
+}
+
+/*
+ * Another client puts a file of the same size at the name between the flush and
+ * the look of an fsync; after a lost connection the next save finds it too.
+ */
+static void
+test_other_renames_in_round(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	unsigned char *mine;
+	size_t size;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 4U * UNIT, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 100, 2);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	theirs_size = 4U * UNIT;
+	spy_before(SPY_LOOK, 1, rename_as_theirs);
+	result_open(&result);
+	rf_changes_sync(world.changes, content.change, result_done, &result);
+	CHECK(result_wait(&result, LONG_MS) == EIO);
+	CHECK(theirs_is(&world, "a.txt", 4U * UNIT));
+	rf_fake_cut(world.host);
+	pause_ms(200);
+	wait_connected(&world);
+	content_write(&content, 2U * UNIT + 5U, 100, 3);
+	mine = content_bytes(&content, &size);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(theirs_is(&world, "a.txt", 4U * UNIT));
+	CHECK(local_holds(&world, mine, size));
+	CHECK(ended_count(&world) == 0U);
+	free(mine);
+	content_close(&content);
+	world_close(&world);
+	printf("another renames over it in an fsync: found, not written over\n");
+}
+
+/* Another client puts its file at the name right before the time of a save is set: neither it nor its time is touched. */
+static void
+test_other_at_the_time(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_info info;
+	unsigned char *mine;
+	size_t size;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 100, 2);
+	mine = content_bytes(&content, &size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	theirs_size = 100000;
+	spy_before(SPY_SET_FILE, 1, rename_as_theirs);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(theirs_is(&world, "a.txt", 100000));
+	server_look(&world, "a.txt", &info);
+	CHECK(info.modified.tv_sec == 2000000);
+	CHECK(local_holds(&world, mine, size));
+	CHECK(ended_count(&world) == 0U);
+	free(mine);
+	content_close(&content);
+	world_close(&world);
+	printf("another at the time of the setting: found, its time left alone\n");
+}
+
+/* A save that changed nothing while another wrote: no time is set on the other's file. */
+static void
+test_other_unchanged(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_info info;
+	unsigned char *mine;
+	size_t size;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	mine = content_bytes(&content, &size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	theirs_size = 100000;
+	spy_before(SPY_FLUSH, 1, write_as_theirs);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(theirs_is(&world, "a.txt", 100000));
+	server_look(&world, "a.txt", &info);
+	CHECK(info.modified.tv_sec == 2000000);
+	CHECK(spy_calls(SPY_SET_FILE) == 0U);
+	CHECK(local_holds(&world, mine, size));
+	CHECK(ended_count(&world) == 0U);
+	free(mine);
+	content_close(&content);
+	world_close(&world);
+	printf("unchanged while another wrote: found, its time left alone\n");
+}
+
+/* A server that refuses the time only: the save stands, with the time of the writing. */
+static void
+test_time_refused(void)
+{
+	static const int errors[] = { EACCES, ETIMEDOUT };
+	struct world world;
+	struct content content;
+	struct rf_info info;
+	unsigned char *mine;
+	size_t size;
+	unsigned waiting;
+	unsigned blocked;
+	unsigned which;
+
+	for (which = 0; which < sizeof(errors) / sizeof(errors[0]); which++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", 100000, 1);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		content_write(&content, 10, 100, 2);
+		mine = content_bytes(&content, &size);
+		spy_plan(SPY_SET_FILE, 1, SPY_ERRNO, errors[which], 1);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		CHECK(wait_ended(&world, 1, LONG_MS));
+		CHECK(server_is(&world, "a.txt", mine, size));
+		server_look(&world, "a.txt", &info);
+		CHECK(info.modified.tv_sec > 1000000000);
+		counts(&world, &waiting, &blocked);
+		CHECK(blocked == 0);
+		free(mine);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("the time refused: saved, with the time of the writing\n");
+}
+
+/* A write that fills the server writes a part of it: the file is still the change's own when room is made. */
+static void
+test_partial_room(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_fake_plan plan;
+	struct rf_info info;
+	unsigned char *mine;
+	void *bytes;
+	size_t size;
+	size_t length;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 2U * UNIT, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 2U * UNIT, 4U * UNIT, 2);
+	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+	server_plain(&plan);
+	plan.partial = 1;
+	plan.room = UNIT + 1000U;
+	rf_fake_set(world.host, &plan);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	bytes = NULL;
+	length = 0;
+	CHECK(rf_fake_get(world.host, "a.txt", &bytes, &length) == 0);
+	CHECK(length == 3U * UNIT + 1000U);
+	free(bytes);
+
+	/* Room is made and the program saves again. */
+	server_plain(&plan);
+	rf_fake_set(world.host, &plan);
+	CHECK(rf_changes_modify(world.changes, joined) == 0);
+	content_write(&content, 10, 100, 3);
+	mine = content_bytes(&content, &size);
+	rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(server_is(&world, "a.txt", mine, size));
+	free(mine);
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	printf("a write partly taken by a full server: sent whole when there is room\n");
+}
+
+/*
+ * A server that does not tell what a closed file is: the change is sent once
+ * and then blocked, not sent over and over; also one that refuses to tell what
+ * an open file is, with and without a byte changed.
+ */
+static void
+test_close_silent(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct fsync_result result;
+	unsigned char *mine;
+	size_t size;
+	unsigned waiting;
+	unsigned blocked;
+	unsigned opens;
+	int descriptor;
+	int which;
+	int error;
+
+	for (which = 0; which < 3; which++) {
+		world_open(&world, 2, 10);
+		server_put(&world, "a.txt", 100000, 1);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		if (which != 2)
+			content_write(&content, 10, 100, 2);
+		mine = content_bytes(&content, &size);
+		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		(void)pthread_mutex_lock(&spy.lock);
+		spy.close_silent = 1;
+		if (which != 0)
+			spy.look_file_error = EACCES;
+		(void)pthread_mutex_unlock(&spy.lock);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		CHECK(wait_blocked(&world, 1, LONG_MS));
+		opens = spy_calls(SPY_OPEN_FILE);
+		pause_ms(500);
+		CHECK(spy_calls(SPY_OPEN_FILE) == opens && opens <= CHANGE_ROUNDS_MOST);
+		counts(&world, &waiting, &blocked);
+		CHECK(waiting == 0 && blocked == 1);
+		CHECK(server_is(&world, "a.txt", mine, size));
+		CHECK(local_holds(&world, mine, size));
+		CHECK(ended_count(&world) == 0U);
+		result_open(&result);
+		rf_changes_sync(world.changes, joined, result_done, &result);
+		error = result_wait(&result, LONG_MS);
+		CHECK(error == (which == 2 ? EACCES : EIO));
+		rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+		(void)close(descriptor);
+		free(mine);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("a close that tells nothing: sent once, then blocked with the reason\n");
+}
+
 /* One failure with the connection kept, at a call after the first write: the change still reaches the server. */
 static void
 test_single_failures(void)
@@ -3118,7 +3721,7 @@ test_single_failures(void)
 		{ "close EIO", SPY_CLOSE_FILE, 1, SPY_ERRNO, EIO, SPY_OPS },
 		{ "first look ETIMEDOUT", SPY_LOOK, 1, SPY_ERRNO, ETIMEDOUT, SPY_OPS },
 		{ "second look ENOSPC", SPY_LOOK, 2, SPY_ERRNO, ENOSPC, SPY_OPS },
-		{ "set not answered", SPY_SET, 1, SPY_CUT_AFTER, 0, SPY_OPS },
+		{ "set not answered", SPY_SET_FILE, 1, SPY_CUT_AFTER, 0, SPY_OPS },
 		{ "check of the connection after the close", SPY_CLOSE_FILE, 1, SPY_PASS, 0, SPY_CLOSE_FILE },
 		{ "check of the connection at a failed write", SPY_WRITE, 2, SPY_ERRNO, ENOSPC, SPY_WRITE },
 	};
@@ -3434,7 +4037,7 @@ static void
 test_sweep(void)
 {
 	static const int errors[] = { EIO, ENOSPC, EACCES, EBUSY, ENOTCONN, ETIMEDOUT };
-	static const int ops[] = { SPY_OPEN_FILE, SPY_WRITE, SPY_RESIZE, SPY_FLUSH, SPY_CLOSE_FILE, SPY_SET, SPY_LOOK };
+	static const int ops[] = { SPY_OPEN_FILE, SPY_WRITE, SPY_RESIZE, SPY_FLUSH, SPY_CLOSE_FILE, SPY_SET_FILE, SPY_LOOK_FILE, SPY_LOOK };
 	unsigned points;
 	unsigned op;
 	unsigned which;
@@ -3478,5 +4081,5 @@ test_sweep(void)
 	(void)pthread_mutex_lock(&fault_lock);
 	fsync_quick = 0;
 	(void)pthread_mutex_unlock(&fault_lock);
-	printf("sweep: %u points\n", points);
+	printf("sweep (%s): %u points\n", kind->name, points);
 }
