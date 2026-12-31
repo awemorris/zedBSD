@@ -1,0 +1,33 @@
+#version 450
+// A loop each invocation runs its own number of times, beside the barriers.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+shared uint s[64];
+
+void sync()
+{
+	memoryBarrierShared();
+	barrier();
+}
+
+void main()
+{
+	uint l = gl_LocalInvocationIndex;
+	s[l] = l;
+	for (uint a = 0u; a < 3u; a++)
+	{
+		for (uint c = 0u; c < 3u; c++)
+		{
+			uint w = 0u;
+			for (uint x = 0u; x < (l & 7u); x++)
+				w += x;
+			sync();
+			uint q = s[(l + 1u) & 63u];
+			sync();
+			s[l] = q + w;
+		}
+	}
+	sync();
+	o[l] = s[l];
+}

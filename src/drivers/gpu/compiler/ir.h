@@ -682,7 +682,8 @@ enum drv_gpu_shader_ir_op {
 	 * (a workgroup execution barrier), after the fences `immediate` names
 	 * (DRV_GPU_IR_FENCE_*).  Every thread of the group must
 	 * reach it the same number of times: the parser refuses one after a
-	 * return and one in a loop not every invocation enters.
+	 * return, and one in loops it cannot tell the invocations of a group
+	 * all run the same number of times.
 	 */
 	DRV_GPU_IR_BARRIER,
 
