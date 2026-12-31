@@ -112,11 +112,14 @@
 #define CAL_MEMO_LEAST		60
 
 /*
- * The card of the day chosen: its header's height, the least height of the
- * card, and the middle and radius of the circle of the day's number.
+ * The card of the day chosen: its header's height, the height the memo leaves
+ * it, the least height it is drawn at (its first line under the header, and a
+ * little room below), and the middle and radius of the circle of the day's
+ * number.
  */
 #define CAL_DAY_HEADER		88
 #define CAL_DAY_MIN		(CAL_DAY_HEADER + 44)
+#define CAL_DAY_LEAST		(CAL_DAY_HEADER + 24)
 #define CAL_DAY_CIRCLE_X	42
 #define CAL_DAY_CIRCLE_Y	50
 #define CAL_DAY_CIRCLE_RADIUS	24
@@ -2116,7 +2119,7 @@ view_panel(
 	day.y = top + 12;
 	day.width = area->width - 28;
 	day.height = area->y + area->height - 14 - day.y;
-	if (day.height >= CAL_DAY_HEADER + 8) {
+	if (day.height >= CAL_DAY_LEAST) {
 		view->day_card = day;
 		view_chosen_day(view, ui, style, &day, now_us);
 	}

@@ -28505,7 +28505,8 @@ static const char prelude_source_97[] =
 	"    // ---- The body of a Response made of a stream: net.js reads it through native.shared.streamBody\n"
 	"    var TA_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get),\n"
 	"        TA_SET = UNCURRY(Uint8Array.prototype.set);\n"
-	"    // Reads every chunk of a stream (each a Uint8Array) and joins them into one new Uint8Array; a chunk of another kind errors the stream.\n"
+	"    // Reads every chunk of a stream (each a Uint8Array) and joins them into one new Uint8Array; a chunk of another kind errors the stream, and\n"
+	"    // a stream that is errored refuses with what it was errored with.\n"
 	"    function rsReadAllBytes(stream) {\n"
 	"      var reader, d = dNew(), chunks = [], total = 0, sync = false, more = false;\n"
 	"      try {\n"
@@ -28552,7 +28553,7 @@ static const char prelude_source_97[] =
 	"        if (sync) more = true;\n"
 	"        else step();\n"
 	"      }\n"
-	"      function onError() { dReject(d, new TypeError('Failed to fetch')); }\n"
+	"      function onError(e) { dReject(d, e); }\n"
 	"      step();\n"
 	"      return d.promise;\n"
 	"    }\n"
@@ -28698,10 +28699,10 @@ static const char prelude_source_97[] =
 	"    }\n"
 	"    native.streamsSupport({\n"
 	"      __proto__: null,\n"
-	"      Uint8Array: SAFE_UINT8,\n"
-	"      isStream: function (v) { return v instanceof ReadableStream; },\n"
-	"      callAs: native.callAs,\n";
+	"      Uint8Array: SAFE_UINT8,\n";
 static const char prelude_source_98[] =
+	"      isStream: function (v) { return v instanceof ReadableStream; },\n"
+	"      callAs: native.callAs,\n"
 	"      resolve: PROMISE_RESOLVE,\n"
 	"      then: function (promise, fulfilled, rejected) { return PROMISE_THEN(promise, fulfilled, rejected); },\n"
 	"      promise: function (executor) { return new SAFE_PROMISE(executor); },\n"
@@ -29014,11 +29015,11 @@ static const char prelude_source_98[] =
 	"  }\n"
 	"  OBJECT_DEFINE_PROPERTY(TimeRanges.prototype, 'length', { get: function () { return this._r.length / 2; }, enumerable: true, configurable: true });\n"
 	"  function mediaRangeIndex(ranges, args, which) {\n"
-	"    var index;\n"
+	"    var index;\n";
+static const char prelude_source_99[] =
 	"    if (args.length < 1) throw new TypeError(\"Failed to execute '\" + which + \"' on 'TimeRanges': 1 argument required, but only 0 present.\");\n"
 	"    index = Number(args[0]) >>> 0;\n"
-	"    if (index >= ranges._r.length / 2) {\n";
-static const char prelude_source_99[] =
+	"    if (index >= ranges._r.length / 2) {\n"
 	"      throw new DOMException(\"Failed to execute '\" + which + \"' on 'TimeRanges': There is no range at index \" + index + ', as the number of ranges is ' + ranges._r.length / 2 + '.', 'IndexSizeError');\n"
 	"    }\n"
 	"    return index;\n"
@@ -29271,12 +29272,12 @@ static const char prelude_source_99[] =
 	"    if (config.video !== undefined) { video = mediaCapVideo(config.video); copy.video = video; }\n"
 	"    if (config.audio !== undefined) { audio = mediaCapAudio(config.audio); copy.audio = audio; }\n"
 	"    if (type === 'webrtc' || config.keySystemConfiguration !== undefined) answer = 0;\n"
-	"    use = type === 'media-source' ? 1 : 0;\n"
+	"    use = type === 'media-source' ? 1 : 0;\n";
+static const char prelude_source_100[] =
 	"    if (answer !== 0 && video) answer &= native.mediaDecoding(video.contentType, use, 1, video.width, video.height, video.framerate);\n"
 	"    if (answer !== 0 && audio) answer &= native.mediaDecoding(audio.contentType, use, 2, 0, 0, 0);\n"
 	"    return {\n"
-	"      supported: (answer & 1) !== 0,\n";
-static const char prelude_source_100[] =
+	"      supported: (answer & 1) !== 0,\n"
 	"      smooth: (answer & 2) !== 0,\n"
 	"      powerEfficient: false,\n"
 	"      keySystemAccess: null,\n"
@@ -29585,12 +29586,12 @@ static const char prelude_source_100[] =
 	"    removeCue(cue) {\n"
 	"      var t = trackStateOf(this, trackStates), c;\n"
 	"      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to execute 'removeCue' on 'TextTrack': 1 argument required, but only 0 present.\");\n"
-	"      c = WEAK_MAP_GET(cueStates, cue);\n"
+	"      c = WEAK_MAP_GET(cueStates, cue);\n";
+static const char prelude_source_101[] =
 	"      if (c === undefined) throw trackNotOfType('removeCue', 'TextTrack', 'TextTrackCue');\n"
 	"      if (c.track !== this) {\n"
 	"        throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues.\", 'NotFoundError');\n"
-	"      }\n";
-static const char prelude_source_101[] =
+	"      }\n"
 	"      trackRemoveCue(this, cue);\n"
 	"      trackChanged(t);\n"
 	"    }\n"
@@ -29951,11 +29952,11 @@ static const char prelude_source_101[] =
 	"  }\n"
 	"  tag(TextTrack, 'TextTrack');\n"
 	"  tag(TextTrackList, 'TextTrackList');\n"
-	"  tag(TextTrackCue, 'TextTrackCue');\n"
+	"  tag(TextTrackCue, 'TextTrackCue');\n";
+static const char prelude_source_102[] =
 	"  tag(TextTrackCueList, 'TextTrackCueList');\n"
 	"  tag(VTTCue, 'VTTCue');\n"
-	"  OBJECT_DEFINE_PROPERTY(TextTrackList.prototype, Symbol.iterator, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });\n";
-static const char prelude_source_102[] =
+	"  OBJECT_DEFINE_PROPERTY(TextTrackList.prototype, Symbol.iterator, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });\n"
 	"  OBJECT_DEFINE_PROPERTY(TextTrackCueList.prototype, Symbol.iterator, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });\n"
 	"  def(g, 'TextTrack', TextTrack);\n"
 	"  def(g, 'TextTrackList', TextTrackList);\n"
@@ -30299,12 +30300,12 @@ static const char prelude_source_102[] =
 	"  }\n"
 	"  function cueTimeText(seconds) {\n"
 	"    var ms = MATH_ROUND(seconds * 1000), hours = (ms - ms % 3600000) / 3600000, rest = ms % 3600000;\n"
-	"    function two(n) { return n < 10 ? '0' + n : '' + n; }\n"
+	"    function two(n) { return n < 10 ? '0' + n : '' + n; }\n";
+static const char prelude_source_103[] =
 	"    return two(hours) + ':' + two((rest - rest % 60000) / 60000) + ':' + two((rest % 60000 - rest % 1000) / 1000) + '.' + STRING_SLICE('00' + rest % 1000, -3);\n"
 	"  }\n"
 	"  // The marks of a cue's text: { kind: 'text', text }, { kind: 'open', name, classes, annotation }, { kind: 'close', name } and\n"
-	"  // { kind: 'time', seconds }.\n";
-static const char prelude_source_103[] =
+	"  // { kind: 'time', seconds }.\n"
 	"  function cueParse(source) {\n"
 	"    var marks = nodeArray(), at = 0, text = '', length = source.length, ch, written;\n"
 	"    function flush() {\n"
@@ -30616,13 +30617,13 @@ static const char prelude_source_103[] =
 	"        if (operation.cancelled) return;\n"
 	"        EVENT_TARGET_DISPATCH(self, new mediaEvent('updateend'));\n"
 	"      });\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_104[] =
 	"    abort() {\n"
 	"      var ms = this._parent;\n"
 	"      if (this._id === 0 || ms === null || ms._state !== 'open') {\n"
 	"        throw mseDOM(\"Failed to execute 'abort' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source, or the media source is not open.\", 'InvalidStateError');\n"
-	"      }\n";
-static const char prelude_source_104[] =
+	"      }\n"
 	"      if (this._removing) throw mseDOM(\"Failed to execute 'abort' on 'SourceBuffer': The range removal is still running.\", 'InvalidStateError');\n"
 	"      if (this._updating) {\n"
 	"        this._operation.cancelled = true;\n"
@@ -30914,13 +30915,13 @@ static const char prelude_source_104[] =
 	"  // The members both kinds of options have, taken from the JSON to the options.\n"
 	"  function waCommonJSON(j, o) {\n"
 	"    o.challenge = waDecode(j.challenge, 'challenge');\n"
-	"    o.hints = j.hints === undefined ? [] : waList(j.hints, 'hints').map(waText);\n"
+	"    o.hints = j.hints === undefined ? [] : waList(j.hints, 'hints').map(waText);\n";
+static const char prelude_source_105[] =
 	"    if (j.timeout !== undefined) o.timeout = Number(j.timeout) >>> 0;\n"
 	"    if (j.extensions !== undefined) o.extensions = waExtensionsJSON(j.extensions);\n"
 	"    return o;\n"
 	"  }\n"
-	"  // The signal methods: the bytes the options name must be base64url, and the document must be allowed the relying party's ID.\n";
-static const char prelude_source_105[] =
+	"  // The signal methods: the bytes the options name must be base64url, and the document must be allowed the relying party's ID.\n"
 	"  function waSignal(options, type, names, coded) {\n"
 	"    var d, out = [], answer, i;\n"
 	"    try {\n"
@@ -31211,15 +31212,15 @@ static const char prelude_source_105[] =
 	"  function waCredential(create, clientData, items, extras) {\n"
 	"    var c = new PublicKeyCredential(WA_KEY), r, bits, attach;\n"
 	"    if (create) {\n"
-	"      r = new AuthenticatorAttestationResponse(WA_KEY);\n"
+	"      r = new AuthenticatorAttestationResponse(WA_KEY);\n";
+static const char prelude_source_106[] =
 	"      hidden(r, '_attestation', waBuffer(items[24]));\n"
 	"      hidden(r, '_authData', items[21]);\n"
 	"      hidden(r, '_transports', items[25] ? items[25][0] : 0);\n"
 	"    } else {\n"
 	"      r = new AuthenticatorAssertionResponse(WA_KEY);\n"
 	"      hidden(r, '_authData', waBuffer(items[21]));\n"
-	"      hidden(r, '_signature', waBuffer(items[22]));\n";
-static const char prelude_source_106[] =
+	"      hidden(r, '_signature', waBuffer(items[22]));\n"
 	"      hidden(r, '_userHandle', items[23] ? waBuffer(items[23]) : null);\n"
 	"    }\n"
 	"    hidden(r, '_clientData', clientData);\n"

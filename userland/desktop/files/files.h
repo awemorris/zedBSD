@@ -1614,6 +1614,9 @@ struct fm_app {
 	/* The threads that read folders for the window. */
 	struct fm_work_pool *work;
 
+	/* The thread that carries the operations out, apart from the readings. */
+	struct fm_work_pool *operations;
+
 	/* Which words about the shown folder's wait the last frame was asked for: 0 none, 1 loading, 2 still waiting. */
 	int waited_stage;
 

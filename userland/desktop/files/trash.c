@@ -251,7 +251,8 @@ fm_trash_info_write(
 	const char *original,
 	time_t deleted)
 {
-	struct tm *moment;
+	struct tm moment;
+	struct tm *told;
 	char escaped[FM_OPS_PATH_MAX * 3];
 	char text[FM_OPS_PATH_MAX * 3 + 128];
 	char date[64];
@@ -267,11 +268,11 @@ fm_trash_info_write(
 	int root;
 	int match;
 
-	/* The date in local time. */
-	moment = localtime(&deleted);
-	if (moment == NULL)
+	/* The date in local time, in this call's own record: the operations' thread writes it while the window formats its dates. */
+	told = localtime_r(&deleted, &moment);
+	if (told == NULL)
 		return EINVAL;
-	snprintf(date, sizeof(date), "%04d-%02d-%02dT%02d:%02d:%02d", moment->tm_year + 1900, moment->tm_mon + 1, moment->tm_mday, moment->tm_hour, moment->tm_min, moment->tm_sec);
+	snprintf(date, sizeof(date), "%04d-%02d-%02dT%02d:%02d:%02d", moment.tm_year + 1900, moment.tm_mon + 1, moment.tm_mday, moment.tm_hour, moment.tm_min, moment.tm_sec);
 
 	/*
 	 * A trash at the top of a volume records the path relative to that
