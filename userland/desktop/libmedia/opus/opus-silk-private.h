@@ -11,8 +11,8 @@
  * the reading that make the numbers of a frame from its indices
  * (opus-silk-lpc.c), the filters that make the sound of a frame
  * (opus-silk-synth.c) and the conversion to 48 kHz
- * (opus-silk-resample.c).  The numbers of a frame are exact integer
- * arithmetic; the sound is in floating point.
+ * (opus-silk-resample.c).  The numbers of a frame and its sound are exact
+ * integer arithmetic with fixed widths.
  */
 
 #ifndef LIBMEDIA_OPUS_SILK_PRIVATE_H
@@ -95,13 +95,13 @@ struct media_opus_silk_layer {
 };
 
 /*
- * What a channel's synthesis keeps of the frames before: the output, limited
- * to -1 to 1, that the LTP filter looks back over, and the last values of the
- * LPC filter before that limit.  Both are zero at the start.
+ * What a channel's synthesis keeps of the frames before.  All zero at the
+ * start.
  */
 struct media_opus_silk_synthesis {
-	float output[MEDIA_OPUS_SILK_PAST];
-	float filter[MEDIA_OPUS_SILK_ORDER_WIDE];
+	int16_t output[MEDIA_OPUS_SILK_PAST];		/* the output itself */
+	int32_t filter[MEDIA_OPUS_SILK_ORDER_WIDE];	/* the LPC filter's values, divided by gain, Q14 */
+	int32_t gain;					/* the last subframe's gain, Q16; 0 after a reset */
 };
 
 /*
@@ -147,9 +147,9 @@ void media_opus_silk_lpc(unsigned order, const int16_t *lsf, int16_t *lpc);
 
 /*
  * Makes the sound of a coded frame at rate (8000, 12000 or 16000): the
- * frame's samples (5 ms a subframe) in output, each -1 to 1.
+ * frame's samples (5 ms a subframe) in output, 16 bits each.
  */
-void media_opus_silk_synthesize(struct media_opus_silk_synthesis *past, unsigned rate, const struct media_opus_silk_frame *frame, float *output);
+void media_opus_silk_synthesize(struct media_opus_silk_synthesis *past, unsigned rate, const struct media_opus_silk_frame *frame, int16_t *output);
 
 /*
  * Converts count samples at rate (a whole number of milliseconds, 10 to 20)

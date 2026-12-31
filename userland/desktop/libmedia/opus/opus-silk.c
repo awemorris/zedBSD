@@ -49,6 +49,7 @@ static void opus_silk_channel_reset(struct media_opus_silk *silk, unsigned chann
 static void opus_silk_interval(struct media_opus_silk *silk, unsigned interval, unsigned rate, unsigned channels, unsigned samples, int both, float *stereo);
 static void opus_silk_unmix(struct media_opus_silk *silk, const int32_t *weight, unsigned rate, unsigned samples, const float *mid, const float *side, float *left, float *right);
 static float opus_silk_limit_sound(float value);
+static void opus_silk_float(const int16_t *input, unsigned samples, float *output);
 
 /*
  * Makes a decoder at its start.
@@ -201,13 +202,15 @@ opus_silk_interval(
 	float side[OPUS_SILK_ROOM];
 	float left[MEDIA_OPUS_SILK_SAMPLES];
 	float right[MEDIA_OPUS_SILK_SAMPLES];
+	int16_t sound[MEDIA_OPUS_SILK_SAMPLES];
 	const struct media_opus_silk_frame *frame;
 	unsigned outputs;
 	unsigned index;
 
 	/* The mid channel after its last two samples. */
 	memcpy(mid, silk->mid_past, sizeof(silk->mid_past));
-	media_opus_silk_synthesize(&silk->synthesis[0], rate, &silk->layer.frame[interval][0], mid + OPUS_SILK_KEPT);
+	media_opus_silk_synthesize(&silk->synthesis[0], rate, &silk->layer.frame[interval][0], sound);
+	opus_silk_float(sound, samples, mid + OPUS_SILK_KEPT);
 	memcpy(silk->mid_past, mid + samples, sizeof(silk->mid_past));
 
 	outputs = samples * 48U / (rate / 1000U);
@@ -227,7 +230,8 @@ opus_silk_interval(
 	memcpy(side, silk->side_past, sizeof(silk->side_past));
 	frame = &silk->layer.frame[interval][1];
 	if (frame->coded != 0) {
-		media_opus_silk_synthesize(&silk->synthesis[1], rate, frame, side + OPUS_SILK_KEPT);
+		media_opus_silk_synthesize(&silk->synthesis[1], rate, frame, sound);
+		opus_silk_float(sound, samples, side + OPUS_SILK_KEPT);
 	} else {
 		memset(&silk->synthesis[1], 0, sizeof(silk->synthesis[1]));
 		memset(side + OPUS_SILK_KEPT, 0, samples * sizeof(side[0]));
@@ -311,4 +315,17 @@ opus_silk_limit_sound(
 		return -1.0f;
 
 	return value;
+}
+
+/* Turns 16-bit samples into floating point, 32768 for one. */
+static void
+opus_silk_float(
+	const int16_t *input,
+	unsigned samples,
+	float *output)
+{
+	unsigned index;
+
+	for (index = 0; index < samples; index++)
+		output[index] = (float)input[index] / 32768.0f;
 }

@@ -7,64 +7,72 @@
 
 /*
  * The synthesis of a SILK frame of one channel (RFC 6716 4.2.7.9): the LTP
- * filter on the excitation of voiced frames, the gain, and the LPC filter.
- * The excitation and the LTP filter work on the residual of the LPC filter,
- * which is made again for each subframe from the past output with that
- * subframe's filter and gain.  The samples are floating point, about -1 to 1.
+ * filter on the excitation of voiced frames, the LPC filter and the gain.
+ *
+ * The encoder codes each frame against the samples that a decoder of the
+ * same rounding makes, so all of it is integer arithmetic with fixed widths.
+ * The LPC filter keeps its past divided by the gain, and the residual of the
+ * LTP filter is kept from subframe to subframe; a change of the gain between
+ * them is made up with the ratio of the two gains.  A right shift of a
+ * negative value and sums that a damaged stream could overflow go through
+ * the helpers at the end of the file.
  */
 
 #include "opus-silk-private.h"
 
 #include <string.h>
 
-/*
- * The largest value of the LPC filter before the limit of the output; a
- * stream made to pump the filter must not overflow to infinity.
- */
-#define OPUS_SILK_FILTER_MOST	65536.0f
-
-/* The Q14 value of the LTP scaling that the last subframes of an interpolated frame use. */
-#define OPUS_SILK_SCALE_ONE	16384
+/* The Q14 value of one, which a second half of an interpolated frame rebuilds with. */
+#define OPUS_SILK_ONE_Q16	65536
 
 /*
- * The buffers of one frame's synthesis.  Index 0 of output, filtered and
- * residual is the frame's first sample; the places before it hold the past.
+ * The buffers of one frame's synthesis.  Index 0 of the parts that output,
+ * residual and filtered point to is the frame's first sample; the places
+ * before it hold the past.  input holds what the LTP filter gives the LPC
+ * filter.
  */
 struct opus_silk_work {
-	float *output;
-	float *filtered;
-	float *residual;
-	float coefficient[MEDIA_OPUS_SILK_ORDER_WIDE];
+	int16_t *output;
+	int32_t *residual;
+	int32_t *filtered;
+	int32_t *input;
+	const int16_t *lpc;
 	unsigned order;
 	unsigned samples;
 };
 
+static void opus_silk_gain_change(struct opus_silk_work *work, struct media_opus_silk_synthesis *past, const struct media_opus_silk_frame *frame, unsigned subframe);
 static void opus_silk_rewhiten(struct opus_silk_work *work, const struct media_opus_silk_frame *frame, unsigned subframe);
 static void opus_silk_long_term(struct opus_silk_work *work, const struct media_opus_silk_frame *frame, unsigned subframe);
 static void opus_silk_short_term(struct opus_silk_work *work, const struct media_opus_silk_frame *frame, unsigned subframe);
-static float opus_silk_limit(float value, float most);
-static float opus_silk_prediction(const struct opus_silk_work *work, const float *samples, int place);
+static int32_t opus_silk_inverse(int32_t gain);
+static int32_t opus_silk_ratio(int32_t previous, int32_t gain);
+static unsigned opus_silk_headroom(int32_t value);
+static int32_t opus_silk_scaled(int64_t value, int places);
+static int32_t opus_silk_multiply(int32_t a, int32_t b);
+static int32_t opus_silk_low(int64_t value);
+static int64_t opus_silk_floor(int64_t value, unsigned places);
+static int16_t opus_silk_sample(int64_t value);
 
 /*
  * Makes the sound of a coded frame of one channel.
  *
- * Procedure referenced: RFC 6716 section 4.2.7.9
+ * Procedure referenced: RFC 6716 section 4.2.7.9 and Appendix A
  */
 void
 media_opus_silk_synthesize(
 	struct media_opus_silk_synthesis *past,
 	unsigned rate,
 	const struct media_opus_silk_frame *frame,
-	float *output)
+	int16_t *output)
 {
-	float limited[MEDIA_OPUS_SILK_PAST + MEDIA_OPUS_SILK_SAMPLES];
-	float filtered[MEDIA_OPUS_SILK_ORDER_WIDE + MEDIA_OPUS_SILK_SAMPLES];
-	float residual[MEDIA_OPUS_SILK_PAST + MEDIA_OPUS_SILK_SAMPLES];
+	int16_t samples_out[MEDIA_OPUS_SILK_PAST + MEDIA_OPUS_SILK_SAMPLES];
+	int32_t residual[MEDIA_OPUS_SILK_PAST + MEDIA_OPUS_SILK_SAMPLES];
+	int32_t filtered[MEDIA_OPUS_SILK_ORDER_WIDE + MEDIA_OPUS_SILK_SAMPLES];
+	int32_t input[MEDIA_OPUS_SILK_SAMPLES];
 	struct opus_silk_work work;
 	unsigned length;
 	unsigned subframe;
-	unsigned half;
-	unsigned k;
 
 	/* Five milliseconds a subframe, and the order of this width. */
 	work.samples = (rate / 1000U) * 5U;
@@ -73,44 +81,92 @@ media_opus_silk_synthesize(
 		work.order = MEDIA_OPUS_SILK_ORDER_WIDE;
 	length = work.samples * frame->subframes;
 
-	/* The past goes in front of the frame's own samples. */
-	memset(limited, 0, sizeof(limited));
-	memset(filtered, 0, sizeof(filtered));
+	/* The past goes in front of the frame's own samples; the residual starts empty. */
+	memset(samples_out, 0, sizeof(samples_out));
 	memset(residual, 0, sizeof(residual));
-	memcpy(limited, past->output, sizeof(past->output));
+	memset(filtered, 0, sizeof(filtered));
+	memcpy(samples_out, past->output, sizeof(past->output));
 	memcpy(filtered, past->filter, sizeof(past->filter));
-	work.output = limited + MEDIA_OPUS_SILK_PAST;
-	work.filtered = filtered + MEDIA_OPUS_SILK_ORDER_WIDE;
+	work.output = samples_out + MEDIA_OPUS_SILK_PAST;
 	work.residual = residual + MEDIA_OPUS_SILK_PAST;
+	work.filtered = filtered + MEDIA_OPUS_SILK_ORDER_WIDE;
+	work.input = input;
 
 	/* Each subframe in turn, since gain, filter and lag change between them. */
 	for (subframe = 0; subframe < frame->subframes; subframe++) {
 		/* The second half of the frame may use another LPC filter. */
-		half = 0;
+		work.lpc = frame->lpc[0];
 		if (subframe >= 2U)
-			half = 1;
-		for (k = 0; k < work.order; k++)
-			work.coefficient[k] = (float)frame->lpc[half][k] / 4096.0f;
+			work.lpc = frame->lpc[1];
 
-		/* A voiced frame needs the residual of the past for its LTP filter. */
-		if (frame->voiced != 0)
-			opus_silk_rewhiten(&work, frame, subframe);
+		/* The past takes on the new gain, then the subframe's filters run. */
+		opus_silk_gain_change(&work, past, frame, subframe);
 		opus_silk_long_term(&work, frame, subframe);
 		opus_silk_short_term(&work, frame, subframe);
 	}
 
 	/* The frame's output, and the ends of both as the next frame's past. */
 	memcpy(output, work.output, length * sizeof(output[0]));
-	memcpy(past->output, limited + length, sizeof(past->output));
+	memcpy(past->output, samples_out + length, sizeof(past->output));
 	memcpy(past->filter, filtered + length, sizeof(past->filter));
 }
 
 /*
- * Makes the residual of the samples before a voiced subframe that its LTP
- * filter reaches back over, from the past output and the past values of the
- * LPC filter with the subframe's filter and gain.
+ * Brings the past of a subframe to its gain: the LPC filter's values are
+ * scaled by the ratio of the two gains, and the residual that a voiced
+ * subframe's LTP filter looks back over is made again from the output at the
+ * start of a frame and of the second half of an interpolated frame, and is
+ * scaled by the same ratio otherwise.
  *
- * Procedure referenced: RFC 6716 section 4.2.7.9.1
+ * Procedure referenced: RFC 6716 section 4.2.7.9 and Appendix A
+ */
+static void
+opus_silk_gain_change(
+	struct opus_silk_work *work,
+	struct media_opus_silk_synthesis *past,
+	const struct media_opus_silk_frame *frame,
+	unsigned subframe)
+{
+	int32_t gain;
+	int32_t ratio;
+	int start;
+	int place;
+
+	/* The ratio of the last gain to this one; one when nothing changes. */
+	start = (int)(subframe * work->samples);
+	gain = frame->gain[subframe];
+	ratio = OPUS_SILK_ONE_Q16;
+	if (past->gain != 0 && past->gain != gain) {
+		ratio = opus_silk_ratio(past->gain, gain);
+		for (place = start - (int)MEDIA_OPUS_SILK_ORDER_WIDE; place < start; place++)
+			work->filtered[place] = opus_silk_multiply(work->filtered[place], ratio);
+	}
+	past->gain = gain;
+
+	/* Only a voiced frame's LTP filter needs the residual of the past. */
+	if (frame->voiced == 0)
+		return;
+
+	/* Made again from the output where the frame's filters begin. */
+	if (subframe == 0U || (subframe == 2U && frame->interpolated != 0)) {
+		opus_silk_rewhiten(work, frame, subframe);
+		return;
+	}
+
+	/* Otherwise it goes on, at the new gain. */
+	if (ratio != OPUS_SILK_ONE_Q16) {
+		for (place = start - frame->lag[subframe] - 2; place < start; place++)
+			work->residual[place] = opus_silk_multiply(work->residual[place], ratio);
+	}
+}
+
+/*
+ * Makes the residual of the samples before a voiced subframe that its LTP
+ * filter reaches back over, from the output with the subframe's LPC filter,
+ * divided by its gain.  The first subframe also scales it with the frame's
+ * LTP scaling.
+ *
+ * Procedure referenced: RFC 6716 section 4.2.7.9 and Appendix A
  */
 static void
 opus_silk_rewhiten(
@@ -118,51 +174,37 @@ opus_silk_rewhiten(
 	const struct media_opus_silk_frame *frame,
 	unsigned subframe)
 {
-	float gain;
-	float scaling;
-	float value;
-	float predicted;
-	int32_t scale;
+	int64_t sum;
+	int32_t factor;
+	int32_t whitened;
 	int start;
-	int end;
 	int place;
+	unsigned k;
 
-	/*
-	 * The subframe's first sample, and where the output part of the past
-	 * ends: at the frame's start, or for the third and fourth subframes of
-	 * an interpolated frame at the second half, without LTP scaling.
-	 */
+	/* The inverse of the gain, times four times the scaling at the start. */
 	start = (int)(subframe * work->samples);
-	scale = frame->ltp_scale;
-	end = 0;
-	if (subframe >= 2U && frame->interpolated != 0) {
-		end = (int)(2U * work->samples);
-		scale = OPUS_SILK_SCALE_ONE;
-	}
-	gain = (float)frame->gain[subframe] / 65536.0f;
-	scaling = 4.0f * (float)scale / (float)frame->gain[subframe];
-
-	/* The output part, rewhitened and scaled. */
-	for (place = start - frame->lag[subframe] - 2; place < end; place++) {
-		predicted = opus_silk_prediction(work, work->output, place);
-		value = opus_silk_limit(work->output[place] - predicted, 1.0f);
-		work->residual[place] = scaling * value;
+	factor = opus_silk_inverse(frame->gain[subframe]);
+	if (subframe == 0U) {
+		factor = opus_silk_multiply(factor, frame->ltp_scale);
+		factor = opus_silk_low((int64_t)factor * 4);
 	}
 
-	/* The part of this frame not yet covered, from the values before the limit. */
-	if (end < start - frame->lag[subframe] - 2)
-		end = start - frame->lag[subframe] - 2;
-	for (place = end; place < start; place++) {
-		predicted = opus_silk_prediction(work, work->filtered, place);
-		work->residual[place] = (work->filtered[place] - predicted) / gain;
+	/* Each sample the filter reaches, out of the output before it. */
+	for (place = start - frame->lag[subframe] - 2; place < start; place++) {
+		sum = (int64_t)work->output[place] * 4096;
+		for (k = 0; k < work->order; k++)
+			sum -= (int64_t)work->lpc[k] * work->output[place - (int)k - 1];
+		whitened = opus_silk_sample(opus_silk_floor(sum + 2048, 12));
+		work->residual[place] = opus_silk_multiply(factor, whitened);
 	}
 }
 
 /*
- * Makes the residual of a subframe: the excitation, plus the LTP filter of the
- * residual a lag back when the frame is voiced.
+ * Makes what a subframe's excitation and, when the frame is voiced, the LTP
+ * filter of the residual a lag back give the LPC filter; a voiced frame also
+ * keeps it as the residual.
  *
- * Procedure referenced: RFC 6716 section 4.2.7.9.1
+ * Procedure referenced: RFC 6716 section 4.2.7.9 and Appendix A
  */
 static void
 opus_silk_long_term(
@@ -170,35 +212,35 @@ opus_silk_long_term(
 	const struct media_opus_silk_frame *frame,
 	unsigned subframe)
 {
-	float taps[MEDIA_OPUS_SILK_TAPS];
-	float value;
+	int64_t predicted;
+	int64_t value;
 	int start;
 	int back;
 	int place;
 	unsigned k;
 
-	/* The subframe's filter; an unvoiced frame's taps are all 0. */
-	start = (int)(subframe * work->samples);
-	for (k = 0; k < MEDIA_OPUS_SILK_TAPS; k++)
-		taps[k] = (float)frame->ltp[subframe][k] / 128.0f;
-
 	/* Each sample in order, since the filter reads the ones just made. */
+	start = (int)(subframe * work->samples);
 	for (place = start; place < start + (int)work->samples; place++) {
-		value = (float)frame->excitation[place] / 8388608.0f;
+		value = (int64_t)frame->excitation[place] * 64;
 		if (frame->voiced != 0) {
 			back = place - frame->lag[subframe] + 2;
+			predicted = 2;
 			for (k = 0; k < MEDIA_OPUS_SILK_TAPS; k++)
-				value += work->residual[back - (int)k] * taps[k];
+				predicted += opus_silk_multiply(work->residual[back - (int)k], 128 * (int32_t)frame->ltp[subframe][k]);
+			value += 2 * (int64_t)opus_silk_low(predicted);
 		}
-		work->residual[place] = value;
+		work->input[place] = opus_silk_low(value);
+		if (frame->voiced != 0)
+			work->residual[place] = opus_silk_low((int64_t)work->input[place] * 2);
 	}
 }
 
 /*
- * Makes the output of a subframe: the residual times the gain through the
- * LPC filter, then limited to -1 to 1.
+ * Makes the output of a subframe: the LPC filter, then the gain, limited to
+ * 16 bits.
  *
- * Procedure referenced: RFC 6716 section 4.2.7.9.2
+ * Procedure referenced: RFC 6716 section 4.2.7.9 and Appendix A
  */
 static void
 opus_silk_short_term(
@@ -206,53 +248,162 @@ opus_silk_short_term(
 	const struct media_opus_silk_frame *frame,
 	unsigned subframe)
 {
-	float gain;
-	float predicted;
-	float value;
+	int64_t predicted;
+	int32_t gain;
+	int32_t scaled;
 	int start;
 	int place;
+	unsigned k;
 
+	/* The gain's top bits, which multiply the filter's values. */
 	start = (int)(subframe * work->samples);
-	gain = (float)frame->gain[subframe] / 65536.0f;
+	gain = frame->gain[subframe] / 64;
 
 	for (place = start; place < start + (int)work->samples; place++) {
-		/* The filter keeps the value before the limit; the output has it. */
-		predicted = opus_silk_prediction(work, work->filtered, place);
-		value = opus_silk_limit(gain * work->residual[place] + predicted, OPUS_SILK_FILTER_MOST);
-		work->filtered[place] = value;
-		work->output[place] = opus_silk_limit(value, 1.0f);
+		/* The prediction in Q10 from the values before, then this value in Q14. */
+		predicted = (int64_t)(work->order / 2U);
+		for (k = 0; k < work->order; k++)
+			predicted += opus_silk_multiply(work->filtered[place - (int)k - 1], work->lpc[k]);
+		work->filtered[place] = opus_silk_low((int64_t)work->input[place] + 16 * (int64_t)opus_silk_low(predicted));
+
+		/* The sample: the value times the gain, rounded and limited. */
+		scaled = opus_silk_multiply(work->filtered[place], gain);
+		work->output[place] = opus_silk_sample(opus_silk_floor((int64_t)scaled + 128, 8));
 	}
 }
 
-/* Keeps a value within -most to most. */
-static float
-opus_silk_limit(
-	float value,
-	float most)
+/* Gives the inverse of a Q16 gain, Q31. */
+static int32_t
+opus_silk_inverse(
+	int32_t gain)
 {
-	/* The two ends of the range. */
-	if (value > most)
-		return most;
-	if (value < -most)
-		return -most;
+	int64_t value;
+	int32_t normal;
+	int32_t quotient;
+	int32_t error;
+	unsigned headroom;
 
-	return value;
+	/* The gain moved up to 30 bits, a first quotient, and one step that corrects it. */
+	headroom = opus_silk_headroom(gain);
+	normal = opus_silk_low((int64_t)gain * ((int64_t)1 << headroom));
+	quotient = 536870911 / (normal / 65536);
+	error = opus_silk_low(((int64_t)536870912 - opus_silk_multiply(normal, quotient)) * 8);
+	value = (int64_t)quotient * 65536 + opus_silk_floor((int64_t)error * quotient, 16);
+
+	return opus_silk_scaled(value, 14 - (int)headroom);
 }
 
-/* Gives what the LPC filter predicts for a place from the samples before it. */
-static float
-opus_silk_prediction(
-	const struct opus_silk_work *work,
-	const float *samples,
-	int place)
+/* Gives the ratio of the previous Q16 gain to a new one, Q16. */
+static int32_t
+opus_silk_ratio(
+	int32_t previous,
+	int32_t gain)
 {
-	float predicted;
-	unsigned k;
+	int64_t value;
+	int32_t top;
+	int32_t bottom;
+	int32_t quotient;
+	int32_t first;
+	int32_t error;
+	unsigned top_headroom;
+	unsigned bottom_headroom;
+	int places;
 
-	/* One coefficient a sample back. */
-	predicted = 0.0f;
-	for (k = 0; k < work->order; k++)
-		predicted += samples[place - (int)k - 1] * work->coefficient[k];
+	/* Both moved up to 30 bits, a first quotient, and one step that corrects it. */
+	top_headroom = opus_silk_headroom(previous);
+	bottom_headroom = opus_silk_headroom(gain);
+	top = opus_silk_low((int64_t)previous * ((int64_t)1 << top_headroom));
+	bottom = opus_silk_low((int64_t)gain * ((int64_t)1 << bottom_headroom));
+	quotient = 536870911 / (bottom / 65536);
+	first = opus_silk_multiply(top, quotient);
+	error = opus_silk_low((int64_t)top - 8 * opus_silk_floor((int64_t)bottom * first, 32));
+	value = (int64_t)first + opus_silk_multiply(error, quotient);
 
-	return predicted;
+	/* Back to Q16; a ratio too small for 32 places is nothing. */
+	places = 13 + (int)top_headroom - (int)bottom_headroom;
+	if (places >= 32)
+		return 0;
+
+	return opus_silk_scaled(value, places);
+}
+
+/* Gives the free bits below the sign bit of a positive value. */
+static unsigned
+opus_silk_headroom(
+	int32_t value)
+{
+	unsigned places;
+
+	/* A gain is at least 1.25 in Q16, so this ends. */
+	places = 0;
+	while (value < (1 << 30)) {
+		value *= 2;
+		places++;
+	}
+
+	return places;
+}
+
+/* Gives value over 2 to places, or times it when places is negative, within 32 bits. */
+static int32_t
+opus_silk_scaled(
+	int64_t value,
+	int places)
+{
+	/* Down by a floor, or up. */
+	if (places > 0)
+		value = opus_silk_floor(value, (unsigned)places);
+	else
+		value *= (int64_t)1 << -places;
+
+	if (value > INT32_MAX)
+		return INT32_MAX;
+	if (value < INT32_MIN)
+		return INT32_MIN;
+
+	return (int32_t)value;
+}
+
+/* The product of two values over 65536, the low 32 bits of it. */
+static int32_t
+opus_silk_multiply(
+	int32_t a,
+	int32_t b)
+{
+	return (int32_t)(uint32_t)((uint64_t)((int64_t)a * b) >> 16);
+}
+
+/* The low 32 bits of a sum, as the filters keep it. */
+static int32_t
+opus_silk_low(
+	int64_t value)
+{
+	return (int32_t)(uint32_t)(uint64_t)value;
+}
+
+/* Divides by 2 to places, rounding down for negative values too. */
+static int64_t
+opus_silk_floor(
+	int64_t value,
+	unsigned places)
+{
+	/* A value of 0 or more shifts as it is. */
+	if (value >= 0)
+		return value >> places;
+
+	return -((-(value + 1)) >> places) - 1;
+}
+
+/* Keeps a sample within 16 bits. */
+static int16_t
+opus_silk_sample(
+	int64_t value)
+{
+	/* The two ends of the range. */
+	if (value > INT16_MAX)
+		return INT16_MAX;
+	if (value < INT16_MIN)
+		return INT16_MIN;
+
+	return (int16_t)value;
 }

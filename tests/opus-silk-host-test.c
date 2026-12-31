@@ -142,7 +142,7 @@ test_synthesis_unvoiced(
 {
 	static struct media_opus_silk_synthesis past;
 	static struct media_opus_silk_frame frame;
-	float output[MEDIA_OPUS_SILK_SAMPLES];
+	int16_t output[MEDIA_OPUS_SILK_SAMPLES];
 	unsigned index;
 	int exact;
 
@@ -160,11 +160,11 @@ test_synthesis_unvoiced(
 
 	exact = 1;
 	for (index = 0; index < 160U; index++) {
-		if (index != 7U && output[index] != 0.5f)
+		if (index != 7U && output[index] != 16384)
 			exact = 0;
 	}
-	test_check(exact != 0, "unvoiced samples", output[0], 0.5);
-	test_check(output[7] == 1.0f, "unvoiced limit", output[7], 1.0);
+	test_check(exact != 0, "unvoiced samples", output[0], 16384.0);
+	test_check(output[7] == 32767, "unvoiced limit", output[7], 32767.0);
 }
 
 /*
@@ -177,7 +177,7 @@ test_synthesis_filter(
 {
 	static struct media_opus_silk_synthesis past;
 	static struct media_opus_silk_frame frame;
-	float output[MEDIA_OPUS_SILK_SAMPLES];
+	int16_t output[MEDIA_OPUS_SILK_SAMPLES];
 	double want;
 	unsigned index;
 
@@ -194,15 +194,15 @@ test_synthesis_filter(
 
 	/* 2 subframes of 40 samples: the powers cross the subframe boundary. */
 	for (index = 0; index < 80U; index++) {
-		want = pow(0.5, (double)index + 1.0);
-		test_check(fabs(output[index] - want) <= want * 1e-5, "filter powers", output[index], want);
+		want = pow(0.5, (double)index + 1.0) * 32768.0;
+		test_check(fabs(output[index] - want) <= 1.0, "filter powers", output[index], want);
 	}
 
 	/* The next frame of no excitation goes on from the last value. */
 	frame.excitation[0] = 0;
 	media_opus_silk_synthesize(&past, 8000, &frame, output);
-	want = pow(0.5, 81.0);
-	test_check(fabs(output[0] - want) <= want * 1e-5, "filter next frame", output[0], want);
+	want = pow(0.5, 81.0) * 32768.0;
+	test_check(fabs(output[0] - want) <= 1.0, "filter next frame", output[0], want);
 }
 
 /*
@@ -216,7 +216,7 @@ test_synthesis_voiced(
 {
 	static struct media_opus_silk_synthesis past;
 	static struct media_opus_silk_frame frame;
-	float output[MEDIA_OPUS_SILK_SAMPLES];
+	int16_t output[MEDIA_OPUS_SILK_SAMPLES];
 	double want;
 	unsigned index;
 	unsigned k;
@@ -239,8 +239,8 @@ test_synthesis_voiced(
 	for (index = 0; index < 160U; index++) {
 		want = 0.0;
 		if (index % 16U == 0U)
-			want = pow(0.5, (double)(index / 16U) + 1.0);
-		test_check(fabs(output[index] - want) <= want * 1e-5, "pitch pulses", output[index], want);
+			want = pow(0.5, (double)(index / 16U) + 1.0) * 32768.0;
+		test_check(fabs(output[index] - want) <= 1.0, "pitch pulses", output[index], want);
 	}
 
 	/*
@@ -250,14 +250,14 @@ test_synthesis_voiced(
 	 */
 	frame.excitation[0] = 0;
 	media_opus_silk_synthesize(&past, 8000, &frame, output);
-	want = pow(0.5, 12.0);
-	test_check(fabs(output[0] - want) <= want * 1e-5, "scaled rewhitening", output[0], want);
-	want = pow(0.5, 13.0);
-	test_check(fabs(output[16] - want) <= want * 1e-5, "pulse of the scaled past", output[16], want);
+	want = pow(0.5, 12.0) * 32768.0;
+	test_check(fabs(output[0] - want) <= 1.0, "scaled rewhitening", output[0], want);
+	want = pow(0.5, 13.0) * 32768.0;
+	test_check(fabs(output[16] - want) <= 1.0, "pulse of the scaled past", output[16], want);
 
-	/* The second subframe takes this frame's values before the limit, unscaled. */
-	want = pow(0.5, 15.0);
-	test_check(fabs(output[48] - want) <= want * 1e-5, "unscaled subframe", output[48], want);
+	/* The second subframe goes on with this frame's residual, unscaled. */
+	want = pow(0.5, 15.0) * 32768.0;
+	test_check(fabs(output[48] - want) <= 1.0, "unscaled subframe", output[48], want);
 }
 
 /*
