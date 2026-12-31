@@ -522,12 +522,16 @@ context_egl_end(
 	context->egl = EGL_NO_CONTEXT;
 }
 
-/* Makes the OpenGL ES context: ES 3 when the session has it (WebGL 1 falls back to ES 2).  0, ENOTSUP, ENOMEM or EIO. */
+/*
+ * Makes the OpenGL ES context: ES 3 when the session has it (WebGL 1 falls back
+ * to ES 2).  It is made without client arrays, so OpenGL ES reads a page's
+ * vertices and indices from buffer objects alone.  0, ENOTSUP, ENOMEM or EIO.
+ */
 static int
 context_egl_make(
 	struct webgl_context *context)
 {
-	EGLint attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+	EGLint attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE, EGL_FALSE, EGL_NONE };
 	struct webgl_session *session;
 	EGLint error;
 

@@ -421,6 +421,7 @@ draw(
 	struct webgl_object *program)
 {
 	static const GLfloat corners[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+	GLuint buffer;
 	GLint location;
 
 	location = webgl_get_attrib_location(context, program, "position");
@@ -428,10 +429,17 @@ draw(
 		return;
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	glClear(GL_COLOR_BUFFER_BIT);
-	glVertexAttribPointer((GLuint)location, 2, GL_FLOAT, GL_FALSE, 0, corners);
+
+	/* The corners from a buffer: the context reads no client arrays. */
+	glGenBuffers(1, &buffer);
+	glBindBuffer(GL_ARRAY_BUFFER, buffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STREAM_DRAW);
+	glVertexAttribPointer((GLuint)location, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+	glBindBuffer(GL_ARRAY_BUFFER, 0U);
 	glEnableVertexAttribArray((GLuint)location);
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glDisableVertexAttribArray((GLuint)location);
+	glDeleteBuffers(1, &buffer);
 }
 
 /* Whether drawing with the program in use gives green. */

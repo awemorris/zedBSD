@@ -27,6 +27,9 @@
 #define DRAW_INDEX_COST		12U
 #define DRAW_SPREAD_COST	16U
 
+/* The most bytes one draw may have OpenGL ES spread the attributes' arrays into, at DRAW_SPREAD_COST an element. */
+#define DRAW_MOST_SPREAD	(UINT64_C(256) << 20)
+
 /* About how many pixels of work a vertex of an instance is. */
 #define DRAW_VERTEX_WORK	16U
 
@@ -59,7 +62,7 @@ static const struct webgl_range *draw_index_range(struct webgl_buffer *elements,
 static void draw_scan_indices(const unsigned char *bytes, uint32_t count, uint32_t width, int restarts, uint32_t restart, int *counted, uint32_t *largest);
 static int draw_check_ranges(struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs, uint32_t largest);
 static void draw_issue(const struct draw_call *call);
-static uint64_t draw_cost(const struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs, uint32_t largest);
+static uint64_t draw_spread_bytes(const struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs, uint32_t largest);
 static int draw_spreads(const struct webgl_vertex_attribute *attribute);
 static uint64_t draw_work(const struct webgl_context *context, const struct draw_call *call);
 static void draw_clip(const GLint box[4], int64_t *left, int64_t *bottom, int64_t *right, int64_t *top);
@@ -174,6 +177,7 @@ draw_submit(
 {
 	const struct webgl_inputs *inputs;
 	uint32_t largest;
+	uint64_t spread;
 	uint64_t cost;
 	uint64_t work;
 	int passed;
@@ -235,6 +239,13 @@ draw_submit(
 	if (!passed)
 		return;
 
+	/* What OpenGL ES would copy of those arrays is bounded before it is given any of the draw. */
+	spread = draw_spread_bytes(context, call, inputs, largest);
+	if (spread > DRAW_MOST_SPREAD) {
+		webgl_error(context, call->function, GL_OUT_OF_MEMORY, "the draw needs too much memory for its attributes");
+		return;
+	}
+
 	/* The textures the program samples, as WebGL lets a draw read them. */
 	passed = webgl_samplers_begin(context, call->function);
 	if (!passed)
@@ -249,7 +260,7 @@ draw_submit(
 		webgl_context_drawn(context);
 
 	/* What the draw leaves in the recording and gives the device to do, which may submit it. */
-	cost = draw_cost(context, call, inputs, largest);
+	cost = DRAW_COST + (uint64_t)call->count * DRAW_INDEX_COST + spread;
 	work = draw_work(context, call);
 	webgl_context_spend(context, cost, work);
 }
@@ -708,26 +719,30 @@ draw_issue(
 }
 
 /*
- * About how many bytes a draw leaves in the recording; largest is the largest
- * vertex it reaches.
+ * The most bytes OpenGL ES spreads a draw's arrays into the stream, largest
+ * being the largest vertex the draw reaches.  Whether a device fetches a
+ * format is not asked, so an array that may be spread is counted as spread,
+ * each element at the size of the largest.
  */
 static uint64_t
-draw_cost(
+draw_spread_bytes(
 	const struct webgl_context *context,
 	const struct draw_call *call,
 	const struct webgl_inputs *inputs,
 	uint32_t largest)
 {
 	const struct webgl_vertex_attribute *attribute;
-	uint64_t cost;
+	uint64_t bytes;
 	uint64_t elements;
 	unsigned index;
 	int spreads;
 
-	/* The draw and the list of indices a strip is turned into. */
-	cost = DRAW_COST + (uint64_t)call->count * DRAW_INDEX_COST;
-
-	/* An array that is spread has an element in the stream for every vertex up to the largest, or for every instance. */
+	/*
+	 * A spread array has an element in the stream for every vertex up to the
+	 * largest, or for every instance.  There are WEBGL_UNITS attributes of
+	 * 2^32 elements each at most, so the sum cannot wrap.
+	 */
+	bytes = 0U;
 	for (index = 0U; index < WEBGL_UNITS; index++) {
 		attribute = &context->arrays->attributes[index];
 		if (!inputs->used[index] || !attribute->enabled)
@@ -738,17 +753,17 @@ draw_cost(
 		elements = (uint64_t)largest + 1U;
 		if (attribute->divisor != 0U)
 			elements = (uint64_t)call->instances;
-		cost += elements * DRAW_SPREAD_COST;
+		bytes += elements * DRAW_SPREAD_COST;
 	}
 
-	/* Succeeded: the estimate. */
-	return cost;
+	/* Succeeded: the bytes. */
+	return bytes;
 }
 
 /*
  * Whether OpenGL ES may spread an attribute's array into the stream: with a
- * divisor above 1, or of a type that some devices do not fetch.  Every device
- * fetches numbers of 32 bits as they are.
+ * divisor above 1, or of a type that may be converted.  Every device fetches
+ * floats as they are.
  */
 static int
 draw_spreads(
@@ -758,11 +773,11 @@ draw_spreads(
 	if (attribute->divisor > 1U)
 		return 1;
 
-	/* The types every device fetches. */
-	if (attribute->type == GL_FLOAT || attribute->type == GL_INT || attribute->type == GL_UNSIGNED_INT)
+	/* The type every device fetches. */
+	if (attribute->type == GL_FLOAT)
 		return 0;
 
-	/* Succeeded: a type that may be spread. */
+	/* Succeeded: one that may be spread. */
 	return 1;
 }
 

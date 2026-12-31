@@ -103,6 +103,7 @@ static int context_new(struct gpu_share *share, const void *agent, const struct 
 static void context_end(struct webgl_session *session, struct webgl_context *context);
 static GLuint fill_program(void);
 static void fill_draw(GLuint program, float red, float green, float blue, float alpha);
+static GLuint corners_attribute(const GLfloat *corners, size_t bytes);
 static int pixel_read(GLint x, GLint y, unsigned char *pixel);
 static int pixel_is(const unsigned char *pixel, int red, int green, int blue, int alpha);
 static void test_first_contents(struct gpu_share *share);
@@ -593,7 +594,7 @@ fill_program(
 	return program;
 }
 
-/* Draws the triangle over everything, as a page would: its own program and array in client memory. */
+/* Draws the triangle over everything, as a page would: its own program and array. */
 static void
 fill_draw(
 	GLuint program,
@@ -603,15 +604,35 @@ fill_draw(
 	float alpha)
 {
 	static const GLfloat corners[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+	GLuint buffer;
 	GLint place;
 
 	glUseProgram(program);
 	place = glGetUniformLocation(program, "colour");
 	glUniform4f(place, red, green, blue, alpha);
-	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, corners);
-	glEnableVertexAttribArray(0U);
+	buffer = corners_attribute(corners, sizeof(corners));
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glDisableVertexAttribArray(0U);
+	glDeleteBuffers(1, &buffer);
+}
+
+/* Attribute 0 reading corners from a buffer (the context reads no client arrays), enabled; gives the buffer. */
+static GLuint
+corners_attribute(
+	const GLfloat *corners,
+	size_t bytes)
+{
+	GLuint buffer;
+
+	glGenBuffers(1, &buffer);
+	glBindBuffer(GL_ARRAY_BUFFER, buffer);
+	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, corners, GL_STREAM_DRAW);
+	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+	glBindBuffer(GL_ARRAY_BUFFER, 0U);
+	glEnableVertexAttribArray(0U);
+
+	/* Succeeded: the buffer it reads. */
+	return buffer;
 }
 
 /* Reads one pixel of the bound framebuffer; 0 when an error was recorded. */
@@ -1457,6 +1478,7 @@ test_antialias(
 	struct webgl_attributes wanted;
 	struct webgl_attributes given;
 	struct paint_shared_image *image;
+	GLuint buffer;
 	GLuint program;
 	GLint place;
 	GLenum recorded;
@@ -1478,10 +1500,10 @@ test_antialias(
 	glUseProgram(program);
 	place = glGetUniformLocation(program, "colour");
 	glUniform4f(place, 1.0f, 0.0f, 0.0f, 1.0f);
-	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, corners);
-	glEnableVertexAttribArray(0U);
+	buffer = corners_attribute(corners, sizeof(corners));
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glDisableVertexAttribArray(0U);
+	glDeleteBuffers(1, &buffer);
 	webgl_context_drawn(context);
 	between = 0U;
 	error = webgl_context_present(context, &image);

@@ -117,8 +117,9 @@ samplers_kinds(
 	unsigned index;
 	unsigned kind;
 	GLint element;
+	GLint unit;
 
-	/* Each sampler uniform, each of its elements; the uniform calls let only units there are into the table. */
+	/* Each sampler uniform, each of its elements. */
 	for (index = 0U; index < link->uniform_count; index++) {
 		uniform = &link->uniforms[index];
 		if (uniform->units == NULL)
@@ -126,8 +127,13 @@ samplers_kinds(
 		kind = SAMPLER_KIND_2D;
 		if (uniform->type == GL_SAMPLER_CUBE)
 			kind = SAMPLER_KIND_CUBE;
-		for (element = 0; element < uniform->size; element++)
-			kinds[uniform->units[element]] |= kind;
+		for (element = 0; element < uniform->size; element++) {
+			/* kinds has a place for each unit and no more. */
+			unit = uniform->units[element];
+			if (unit < 0 || unit >= WEBGL_UNITS)
+				continue;
+			kinds[unit] |= kind;
+		}
 	}
 }
 
