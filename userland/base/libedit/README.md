@@ -19,6 +19,10 @@ implementation.
   `k - j + G`, and `#`.  History search (`/ ? n N`), `f F t T ; ,`, `.`,
   `v` and completion are not implemented.
 
+A key the editor does not know (a function key, Insert, Page Up, a key with
+Ctrl or Shift) changes nothing: its escape sequence, `ESC [` up to the final
+byte or `ESC O` and one byte, is read to its end and dropped.
+
 The history keeps the last 32 lines the caller adds, or as many as the
 caller names with `stifle_history()` (`/bin/sh` passes `HISTSIZE`).
 
