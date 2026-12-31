@@ -1998,6 +1998,10 @@ draw_program(
 		return;
 	}
 
+	/* Textures changed since their images were written, copied before the pass is entered. */
+	if (state->updated != NULL)
+		gles_textures_update(state);
+
 	/* The frame, open and in the target's pass (the surface's or the framebuffer object's). */
 	status = gles_target_open(context, state, NULL, &target);
 	if (status != 0) {
@@ -4204,7 +4208,7 @@ gles_draw_descriptors(
 				if (status != 0)
 					return VK_NULL_HANDLE;
 			}
-			texture->used = state->frame;
+			gles_texture_used(state, texture);
 
 			/* A memory object's image is taken before it is sampled (a draw took it before its pass). */
 			status = gles_memory_acquire(state->context, texture);

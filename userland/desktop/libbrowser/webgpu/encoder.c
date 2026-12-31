@@ -17,6 +17,8 @@
 
 #include "webgpu/encoder.h"
 
+#include "webgpu/render-pass.h"
+
 #include <assert.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -169,7 +171,15 @@ webgpu_steps_release(
 	struct webgpu_steps *steps)
 {
 	struct webgpu_object **held;
+	struct webgpu_step *step;
 	size_t index;
+
+	/* A render pass's record is its step's. */
+	for (index = 0; index < steps->steps.count; index++) {
+		step = wb_vector_at(&steps->steps, index);
+		if (step->kind == WEBGPU_STEP_BEGIN_RENDER)
+			webgpu_pass_record_free(step->u.begin_render.record);
+	}
 
 	/* Gives up the hold of each object the list named. */
 	for (index = 0; index < steps->used.count; index++) {
@@ -181,6 +191,22 @@ webgpu_steps_release(
 	wb_vector_release(&steps->used);
 	wb_vector_release(&steps->steps);
 	wb_vector_release(&steps->words);
+}
+
+/*
+ * Frees what a render pass draws into, with the scope its end gave it; NULL is
+ * nothing.
+ */
+void
+webgpu_pass_record_free(
+	struct webgpu_pass_record *record)
+{
+	if (record == NULL)
+		return;
+
+	/* The views of the record are held by the list, not by the record. */
+	webgpu_scope_free(record->scope);
+	free(record);
 }
 
 /*

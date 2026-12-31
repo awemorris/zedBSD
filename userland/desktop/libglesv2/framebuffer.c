@@ -700,6 +700,7 @@ gles_texture_fetch(
 	unsigned index;
 	GLint image_level;
 	int written;
+	int status;
 	EGLint error;
 
 	/* A context with its state. */
@@ -718,6 +719,15 @@ gles_texture_fetch(
 	if (!written || texture->image == VK_NULL_HANDLE || texture->samples > 1U) {
 		memset(texture->gpu_levels, 0, sizeof(texture->gpu_levels));
 		return 0;
+	}
+
+	/* Changes not copied into the image yet go in first, so that what is read back has them. */
+	if (texture->partial && !texture->dirty) {
+		status = gles_texture_sync(state, texture);
+		if (status != 0) {
+			gles_error(context, GL_OUT_OF_MEMORY);
+			return -1;
+		}
 	}
 
 	/* The frame of the draw surface, which drew into it, with no pass open. */
@@ -758,7 +768,7 @@ gles_texture_fetch(
 
 		/* The level, which the image has from the base level on. */
 		level = &texture->levels[index];
-		image_level = (GLint)(index % GLES_LEVELS) - texture->base_level;
+		image_level = (GLint)(index % GLES_LEVELS) - (GLint)texture->image_base;
 		if (image_level < 0 || (uint32_t)image_level >= texture->level_count || level->format != format)
 			continue;
 
@@ -3322,14 +3332,14 @@ framebuffer_mark(
 
 		/* A memory object's image is written (glFlush submits it); it has no copy on the CPU. */
 		if (image->texture != NULL && image->texture->imported != NULL) {
-			image->texture->used = state->frame;
+			gles_texture_used(state, image->texture);
 			state->external_written = state->frame;
 			continue;
 		}
 
 		/* A texture's level on the CPU is older than the image from now on (a 3D slice's once it is copied back; every face of a layered cube map's). */
 		if (image->texture != NULL) {
-			image->texture->used = state->frame;
+			gles_texture_used(state, image->texture);
 			image->texture->gpu_levels[image->face] |= 1U << (unsigned)image->gl_level;
 			for (face = 0U; image->layered && image->texture->target == GL_TEXTURE_CUBE_MAP && face < GLES_FACES; face++)
 				image->texture->gpu_levels[face] |= 1U << (unsigned)image->gl_level;
@@ -3628,7 +3638,7 @@ framebuffer_slices_copy(
 		barriers[1].newLayout = flat_layouts[1];
 		vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
 				     0U, 0U, NULL, 0U, NULL, 2U, barriers);
-		texture->used = state->frame;
+		gles_texture_used(state, texture);
 	}
 }
 
@@ -4299,7 +4309,7 @@ framebuffer_resolve_depth(
 	if (side->renderbuffer != NULL)
 		side->renderbuffer->used = state->frame;
 	if (side->texture != NULL)
-		side->texture->used = state->frame;
+		gles_texture_used(state, side->texture);
 
 	/* Succeeded: the side is the resolved image. */
 	side->image = image;
@@ -4891,16 +4901,16 @@ framebuffer_blit(
 
 	/* What was read and written waits for the frame; a texture's level on the CPU is older than its image. */
 	if (source->texture != NULL)
-		source->texture->used = state->frame;
+		gles_texture_used(state, source->texture);
 	if (source->renderbuffer != NULL)
 		source->renderbuffer->used = state->frame;
 	if (target->renderbuffer != NULL)
 		target->renderbuffer->used = state->frame;
 	if (target->texture != NULL && target->texture->imported != NULL) {
-		target->texture->used = state->frame;
+		gles_texture_used(state, target->texture);
 		state->external_written = state->frame;
 	} else if (target->texture != NULL) {
-		target->texture->used = state->frame;
+		gles_texture_used(state, target->texture);
 		target->texture->gpu_levels[target->face] |= 1U << (unsigned)target->gl_level;
 	}
 }

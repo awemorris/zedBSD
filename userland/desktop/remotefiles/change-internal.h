@@ -62,6 +62,13 @@
 /* A record could not be saved, for want of room on this disk or for a failure that passes; the server's being full is ENOSPC. */
 #define CHANGE_DISK_FULL	(-3)
 
+/* The longest wait for a flush, and the bytes a second a slow server is trusted to put on its disk. */
+#define CHANGE_FLUSH_MOST_MS	600000
+#define CHANGE_FLUSH_RATE	(1024U * 1024U)
+
+/* A size that is not known. */
+#define CHANGE_UNKNOWN		UINT64_MAX
+
 /* What a sender does with a change. */
 enum change_job {
 	CHANGE_JOB_ROUND,	/* the disk's part, then a round of sending */
@@ -144,6 +151,8 @@ struct rf_change {
 	int known;			/* the hashes hold although sending is set: the handle was closed and told its version */
 	uint64_t size_low;		/* the server's file is at least this long, if only the change wrote it */
 	uint64_t size_high;		/* and at most this; the same as size_low: known */
+	uint64_t restore_size;		/* the server's file up to here is as it was before anything was sent, which was all of it; CHANGE_UNKNOWN */
+	uint64_t loose;			/* bytes written since a flush last went well */
 	int touched;			/* a call that changes the server's file was about to be made */
 	struct change_unit *units;
 	uint64_t unit_count;
@@ -203,7 +212,8 @@ int rf_change_put_away(struct rf_changes *changes, struct rf_change *change, str
 int rf_change_more_urgent(struct rf_changes *changes, struct rf_change *change);
 
 /* change-file.c: the server's file of a change: its handle, and the version that is the change's own. */
-int rf_change_enter(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int closing);
+int rf_change_enter(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int64_t patience_ms, int closing);
+int64_t rf_change_flush_ms(const struct rf_changes *changes, const struct rf_change *change);	/* for a flush, or a close that may wait for one */
 void rf_change_leave_call(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int error);
 int rf_change_mark_sending(struct rf_changes *changes, struct rf_change *change);
 unsigned rf_change_can(struct rf_changes *changes);
@@ -214,6 +224,7 @@ int rf_change_check_name(struct rf_changes *changes, struct rf_change *change, u
 int rf_change_look_handle(struct rf_changes *changes, struct rf_change *change);	/* asks the open file and takes its version when it is the change's own */
 int rf_change_close_file(struct rf_changes *changes, struct rf_change *change);	/* closes it and takes the version told, when it is the change's own */
 int rf_change_save_record(struct rf_changes *changes, struct rf_change *change);
+int rf_change_restore(struct rf_changes *changes, struct rf_change *change);	/* cuts off what the file grew by; 0: done, or nothing to do; ESTALE: it is another's */
 void rf_change_leave_file(struct rf_changes *changes, struct rf_change *change, int trusted);	/* no more is written through it; closed now when that needs no waiting */
 int rf_change_close_left(struct rf_changes *changes, struct rf_change *change);	/* 0: nothing is left open; CHANGE_LATER: not yet */
 void rf_change_inherit(struct rf_change *change);	/* takes over the open file of an older change it holds; the lock is held */
@@ -224,6 +235,6 @@ void rf_change_fit(struct rf_change *change, uint64_t size);
 void rf_change_forget(struct rf_change *change);
 void rf_change_forget_beyond(struct rf_change *change, uint64_t size);
 int rf_change_send_units(struct change_sender *sender, struct rf_change *change, uint64_t size);
-int rf_change_send_grown(struct change_sender *sender, struct rf_change *change, uint64_t first, uint64_t end);
+int rf_change_send_grown(struct change_sender *sender, struct rf_change *change, uint64_t from, uint64_t end, int growing);	/* bytes; growing: whole units only, and stops for an fsync and a release too */
 
 #endif

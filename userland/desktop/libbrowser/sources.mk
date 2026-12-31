@@ -272,6 +272,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/client.c \
 	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pass.c \
+	$(LIBBROWSER_DIR)/webgpu/render-attachment.c \
+	$(LIBBROWSER_DIR)/webgpu/render-pass.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-query.c \
@@ -443,6 +445,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/html-input.c \
 	$(LIBBROWSER_DIR)/bind/html-textarea.c \
 	$(LIBBROWSER_DIR)/bind/text.c \
+	$(LIBBROWSER_DIR)/bind/text-target.c \
 	$(LIBBROWSER_DIR)/bind/xml.c \
 	$(LIBBROWSER_DIR)/bind/document.c \
 	$(LIBBROWSER_DIR)/bind/implementation.c \
@@ -498,6 +501,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-io.c \
 	$(LIBBROWSER_DIR)/storage/indexed-tree.c \
 	$(LIBBROWSER_DIR)/storage/indexed-database.c \
+	$(LIBBROWSER_DIR)/storage/indexed-transaction.c \
+	$(LIBBROWSER_DIR)/storage/indexed-commit.c \
 	$(LIBBROWSER_DIR)/storage/indexed-catalogue.c \
 	$(LIBBROWSER_DIR)/storage/indexed-manifest.c \
 	$(LIBBROWSER_DIR)/storage/indexed-log.c \
@@ -716,6 +721,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
 	$(LIBBROWSER_DIR)/webgl/state.c \
 	$(LIBBROWSER_DIR)/webgl/error.c \
+	$(LIBBROWSER_DIR)/webgl/extension.c \
 	$(LIBBROWSER_DIR)/webgl/object.c \
 	$(LIBBROWSER_DIR)/webgl/query.c \
 	$(LIBBROWSER_DIR)/webgl/present.c \

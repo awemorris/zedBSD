@@ -58,6 +58,8 @@ $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
 $directory/webgpu/compute-pass.c
+$directory/webgpu/render-attachment.c
+$directory/webgpu/render-pass.c
 $directory/webgpu/compute-pipeline.c
 $directory/webgpu/render-pipeline.c
 $directory/webgpu/layout-default.c

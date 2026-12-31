@@ -51,6 +51,7 @@
  *                       two more requests where files are left to try
  *   slow-recovery-flush the same with the flush
  *   unmount-stuck       an unmount that never ends
+ *   unmount-stopped     the unmount of a stopped volume does not sync it under the policy
  *   unmount-in-sync     an unmount that writes its volume when the shutdown comes
  *   readers-stuck       the speculative readers cannot be stopped
  *   sync-only           sync(2) gives nothing up
@@ -472,6 +473,7 @@ static void shut_down_meanwhile(void);
 static int volume_mount(struct mount *mountp);
 static int volume_sync(struct mount *mountp);
 static void volume_stop(struct mount *mountp, const char *reason, int error);
+static int volume_stopped(struct mount *mountp);
 static int volume_writeback(struct file *file, off_t offset, size_t length);
 static int volume_wants_writer(struct mount *mountp);
 static void hand_to(int who);
@@ -486,7 +488,7 @@ static int pass(struct mount *mountp, int barrier);
 
 static const struct filesystem_type volume_type = {
 	.fs_name = "volume", .mount = volume_mount, .sync = volume_sync, .stop = volume_stop,
-	.writeback_range = volume_writeback, .writeback_default = volume_wants_writer
+	.stopped = volume_stopped, .writeback_range = volume_writeback, .writeback_default = volume_wants_writer
 };
 
 static const struct filesystem_type plain_type = {
@@ -854,6 +856,20 @@ unmount_stuck(void)
 
 	writeback_unmount_finish(&token, 0);
 	CHECK(system_shutdown_prepare() == 0);
+}
+
+/* The unmount of a stopped volume does not sync it while it holds the policy. */
+static void
+unmount_stopped(void)
+{
+	struct writeback_unmount token;
+
+	add(TEST_ONE, "one", 1);
+	volumes[TEST_ONE].stopped = 1;
+	kern_memset(&token, 0, sizeof(token));
+	CHECK(writeback_unmount_begin(roots[TEST_ONE].i_mount, &token) == 0);
+	CHECK(token.mount == roots[TEST_ONE].i_mount);
+	writeback_unmount_finish(&token, 0);
 }
 
 /*
@@ -2757,6 +2773,7 @@ static const struct scenario scenarios[] = {
 	{ "slow-recovery", slow_recovery, 1, 0 },
 	{ "slow-recovery-flush", slow_recovery_flush, 1, 0 },
 	{ "unmount-stuck", unmount_stuck, 1, 0 },
+	{ "unmount-stopped", unmount_stopped, 1, 0 },
 	{ "unmount-in-sync", unmount_in_sync, 1, 0 },
 	{ "readers-stuck", readers_stuck, 1, 0 },
 	{ "sync-only", sync_only, 1, 0 },
@@ -3642,6 +3659,13 @@ volume_stop(
 		pass_ms(volume->stop_ms);
 		shutdown_limit_request(started, EIO);
 	}
+}
+
+static int
+volume_stopped(
+	struct mount *mountp)
+{
+	return volumes[number_of(mountp)].stopped;
 }
 
 static int

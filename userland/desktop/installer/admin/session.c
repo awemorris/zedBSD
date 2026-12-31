@@ -225,6 +225,7 @@ static int session_install_release_root(struct session_installation *installatio
 static int session_install_esp(struct session_installation *installation);
 static int session_install_release_esp(struct session_installation *installation);
 static void session_install_boot_entry(struct session_installation *installation);
+static int session_unmount_given_up(const char *path);
 static void session_install_cleanup(struct session_installation *installation);
 
 /*
@@ -3178,6 +3179,27 @@ session_install_boot_entry(
 	session_say(installation->session, "STATE boot-entry %s\n", number);
 }
 
+/*
+ * Unmounts what a failed installation wrote.  A volume that stopped taking
+ * writes fails one unmount to say so and the next one goes on; the
+ * installation has failed already, so nothing more is lost by going on.
+ * Returns 0, or -1 with errno set.
+ */
+static int
+session_unmount_given_up(
+	const char *path)
+{
+	int status;
+
+	/* Unmounts it, and once more when the first one told of a stop. */
+	status = unmount(path, 0);
+	if (status != 0 && errno == EIO)
+		status = unmount(path, 0);
+
+	/* Reports the last answer. */
+	return status;
+}
+
 /* Leaves nothing of a failed installation open or mounted. */
 static void
 session_install_cleanup(
@@ -3200,7 +3222,7 @@ session_install_cleanup(
 	/* Writes out and unmounts the new root. */
 	if (installation->root_mounted) {
 		sync();
-		failed = unmount(SESSION_TARGET, 0);
+		failed = session_unmount_given_up(SESSION_TARGET);
 		if (failed == 0)
 			installation->root_mounted = 0;
 		else
@@ -3210,7 +3232,7 @@ session_install_cleanup(
 	/* The ESP. */
 	if (installation->esp_mounted) {
 		sync();
-		failed = unmount(SESSION_ESP, 0);
+		failed = session_unmount_given_up(SESSION_ESP);
 		if (failed == 0)
 			installation->esp_mounted = 0;
 		else

@@ -88,6 +88,38 @@ struct wb_idb_changes {
 	struct wb_vector stores;	/* struct wb_idb_store_changes, as the manifest lists them */
 };
 
+struct wb_idb_transaction;
+
+/* Where the writer of the log records of a commit is in the changes of its group. */
+struct wb_idb_commit_cursor {
+	struct wb_idb_transaction *transaction;	/* NULL: past the end */
+	size_t store;				/* of its changes */
+	unsigned part;				/* of the store's changes (storage/indexed-commit.c) */
+	size_t index;				/* of the store's indexes */
+	struct wb_idb_entry *entry;		/* the next of a table */
+};
+
+/*
+ * The commits of one database (storage/indexed-commit.c).  One log record of
+ * a database is written at a time, and the transactions that wait then are
+ * written together as the next group.  Every list runs through the next
+ * member of its transactions.
+ */
+struct wb_idb_commits {
+	struct wb_idb_transaction *waiting;	/* committed, in the order of the commits */
+	struct wb_idb_transaction *writing;	/* the group whose records are written */
+	struct wb_idb_transaction *discarded;	/* aborted, waiting for their V records' batch */
+	struct wb_idb_transaction *orphans;	/* failed: their V stay until a later record */
+	int failed_log;				/* a log record that failed may be on the disk */
+	struct wb_idb_commit_cursor cursor;
+	uint64_t number;			/* of the record being written */
+	uint64_t checksum;			/* of the record being written */
+	size_t length;				/* of the record being written */
+	size_t bytes;				/* of the records of the group written */
+	unsigned records;			/* of the group written */
+	enum wb_idb_result result;		/* of giving the record to the queue */
+};
+
 /* One open database. */
 struct wb_idb_database {
 	struct wb_idb_io *io;			/* NULL: memory only */
@@ -107,6 +139,7 @@ struct wb_idb_database {
 	unsigned log_count;
 	unsigned logs_dropped;			/* log records the open removed, for the console */
 	int lost;
+	struct wb_idb_commits commits;
 };
 
 /*
@@ -131,6 +164,22 @@ size_t wb_idb_changes_bytes(const struct wb_idb_changes *changes);
 
 /* Gives the changes of a store, NULL when the set has none of that id. */
 struct wb_idb_store_changes *wb_idb_changes_find(struct wb_idb_changes *changes, uint32_t store);
+
+/* Gives the mark of a value, making an empty one when there is none; NULL without memory. */
+struct wb_idb_value_mark *wb_idb_values_mark(struct wb_idb_values *values, uint64_t number);
+
+/* Gives the number of a value of an entry of a table of values. */
+uint64_t wb_idb_values_number(const struct wb_idb_entry *entry);
+
+/*
+ * Tells whether a database must stay in memory: a commit or an abort of it is
+ * not finished, or a log record that failed may be on the disk, or values of
+ * a failed commit still wait to be removed.
+ */
+int wb_idb_database_busy(const struct wb_idb_database *database);
+
+/* Frees the transactions of the database that are still committing or aborting; no done runs. */
+void wb_idb_database_release_commits(struct wb_idb_database *database);
 
 /*
  * Opens the database the name (h, k and database) tells of the storage key

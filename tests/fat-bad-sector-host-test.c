@@ -52,6 +52,7 @@
  *   fat-fsync-told     the next fsync of each open of a file tells a failed write of
  *                      it, once
  *   fat-too-long       a write past what FAT records is refused and told to no fsync
+ *   fat-told           the first unmount of a stopped volume fails, and no other
  *   fat-stopped-fsync  on a stopped volume of a broken disk, an fsync tells the loss
  *                      once and then answers EROFS without asking the disk; a
  *                      volume mounted read-only answers 0
@@ -118,6 +119,7 @@ static void scenario_fat_stop_call(void);
 static void scenario_fat_fsync_told(void);
 static void scenario_fat_too_long(void);
 static void scenario_fat_stopped_fsync(void);
+static void scenario_fat_told(void);
 static void scenario_fat_flush_lost(void);
 static void fsync_stopped_files(void);
 static void volume_mount_flags(int flags);
@@ -188,7 +190,8 @@ static const struct scenario scenarios[] = {
 	{ "fat-fsync-told", scenario_fat_fsync_told },
 	{ "fat-too-long", scenario_fat_too_long },
 	{ "fat-flush-lost", scenario_fat_flush_lost },
-	{ "fat-stopped-fsync", scenario_fat_stopped_fsync }
+	{ "fat-stopped-fsync", scenario_fat_stopped_fsync },
+	{ "fat-told", scenario_fat_told }
 };
 
 /*
@@ -1726,4 +1729,19 @@ scenario_fat_flush_lost(void)
 	mount_release(directory.p_mount);
 	ANSWER(mount_at("fat", &directory, "vol", 0, &args, &volume), EROFS);
 	path_release(&directory);
+}
+
+/* A sync told of the stop: one unmount says it again, and the next one ends.  A read-only mount has not stopped. */
+static void
+scenario_fat_told(void)
+{
+	volume_mount();
+	ANSWER(mount_sync_all(), 0);
+	volume->m_type->stop(volume, "a test", EIO);
+	(void)mount_sync_all();
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount_flags(MOUNT_READ_ONLY);
+	ANSWER(unmount("/vol", 0), 0);
 }
