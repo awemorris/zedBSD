@@ -8834,8 +8834,12 @@ list_fragment_marks(
 		/* A mark of this line may lie wholly beside the fragment, and a block caret must show at least a pixel. */
 		if (right <= area.x)
 			continue;
+
+		/* A block caret needs a pixel at least. */
 		if (mark->caret && right - area.x < LAYOUT_UNIT)
 			continue;
+
+		/* The part is as tall as the mark. */
 		area.y = mark->rect.y;
 		area.width = right - area.x;
 		area.height = mark->rect.height;
@@ -8851,8 +8855,12 @@ list_fragment_marks(
 		list_rect(walk, area.x, area.y, area.width, area.height, ground);
 		if (mark->caret)
 			walk->list->caret_blocked = 1;
+
+		/* A hidden fragment gets no glyphs. */
 		if (hidden)
 			continue;
+
+		/* Its glyphs again in the mark's ink, cut to the part. */
 		list_clip_rect(walk, &area);
 		marked = *item;
 		marked.image = NULL;
@@ -8860,6 +8868,8 @@ list_fragment_marks(
 		error = list_push_text(walk, &marked);
 		if (error != 0)
 			walk->error = error;
+
+		/* The cut ends. */
 		list_unclip(walk);
 	}
 }
@@ -12882,11 +12892,19 @@ list_control_text(
 		cell_left = caret_lead - lead;
 		if (rtl)
 			cell_left -= layout_from_px(font.size);
+
+		/* One character wide; narrower than a pixel keeps the line. */
 		cell_right = cell_left + layout_from_px(font.size);
-		blocked = cell_right - cell_left >= LAYOUT_UNIT;
+		blocked = 0;
+		if (cell_right - cell_left >= LAYOUT_UNIT)
+			blocked = 1;
 	} else if (blocked) {
 		list_caret_cell(walk, &ordered, &font, layout_shown_unit(&shown, control->caret), caret, &cell_left, &cell_right);
-		blocked = cell_right - cell_left >= LAYOUT_UNIT;
+
+		/* A cell narrower than a pixel keeps the line too. */
+		blocked = 0;
+		if (cell_right - cell_left >= LAYOUT_UNIT)
+			blocked = 1;
 	}
 
 	/* A line that starts at the left of its box keeps a pixel past it for the caret; an aligned or right-to-left one ends at the box. */
@@ -12938,8 +12956,12 @@ list_control_text(
 		list_compose_ground(walk, &ordered, control, &shown, left, top + ascent, 0, color);
 	else if (composing && !control->compose_bare)
 		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
+
+	/* A block over the line. */
 	if (blocked)
 		list_caret_block(walk, box, &ordered, &font, left, top + ascent, cell_left, cell_right, &clip);
+
+	/* The clip ends. */
 	list_unclip(walk);
 	layout_units_line_end(&ordered);
 	layout_shown_release(&shown);
@@ -13628,6 +13650,8 @@ list_textarea(
 				cell_left = caret_x - left;
 				if (rtl)
 					cell_left -= layout_from_px(font->size);
+
+				/* One character wide. */
 				cell_right = cell_left + layout_from_px(font->size);
 			} else if (blocked) {
 				list_caret_cell(walk, &ordered, font, caret, place, &cell_left, &cell_right);
@@ -13650,8 +13674,14 @@ list_textarea(
 			list_compose_ground(walk, &ordered, control, &shown, left, y + row_ascent, pitch, color);
 		else if (composing && !control->compose_bare)
 			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, color);
-		if (on && blocked && cell_right - cell_left >= LAYOUT_UNIT)
+
+		/* A block over the line, while the caret shows. */
+		if (on &&
+		    blocked &&
+		    cell_right - cell_left >= LAYOUT_UNIT)
 			list_caret_block(walk, box, &ordered, font, left, y + row_ascent, cell_left, cell_right, content);
+
+		/* The line is done with. */
 		layout_units_line_end(&ordered);
 
 		/* The next line below it. */
@@ -14166,6 +14196,8 @@ list_compose_ground(
 	/* The chosen part over it. */
 	if (control->compose_begin >= control->compose_cursor)
 		return;
+
+	/* The chosen part's units. */
 	begin = layout_shown_unit(shown, control->compose_start + control->compose_begin);
 	cursor = layout_shown_unit(shown, control->compose_start + control->compose_cursor);
 	list_compose_part(walk, line, begin, cursor, text_x, baseline, &band, colors->focus_ground, colors->focus_ink);
@@ -14195,12 +14227,17 @@ list_compose_part(
 
 	/* Run by run: the units may span runs of both directions. */
 	area = *band;
-	for (index = 0; index < line->count && walk->error == 0 && area.height > 0; index++) {
+	for (index = 0;
+	     index < line->count &&
+	     walk->error == 0 &&
+	     area.height > 0;
+	     index++) {
 		error = layout_units_run_span(line, index, start, end, &left, &right);
 		if (error != 0) {
 			walk->error = error;
 			return;
 		}
+
 		/* The run shows none of them. */
 		if (right <= left)
 			continue;
@@ -14371,7 +14408,9 @@ list_compose_caret(
 	int light;
 
 	/* None where the chosen part shows the place, or the input method shows no cursor. */
-	control->caret_off = control->compose_begin < control->compose_cursor || !control->compose_caret;
+	control->caret_off = 0;
+	if (control->compose_begin < control->compose_cursor || !control->compose_caret)
+		control->caret_off = 1;
 
 	/* The set the grounds are of. */
 	light = ka_compose_light(color);
@@ -14456,12 +14495,20 @@ list_caret_cell(
 				walk->error = error;
 				return;
 			}
+
+			/* A run showing none of the cluster adds nothing. */
 			if (to <= from)
 				continue;
+
+			/* The leftmost of what its runs show. */
 			if (!shown || from < *left)
 				*left = from;
+
+			/* And the rightmost. */
 			if (!shown || to > *right)
 				*right = to;
+
+			/* The cluster shows. */
 			shown = 1;
 		}
 
@@ -14472,13 +14519,19 @@ list_caret_cell(
 					unit = next;
 					continue;
 				}
+
+				/* A tab's block is one character, kept on the caret's side. */
 				if (line->rtl || caret >= *right - LAYOUT_UNIT)
 					*left = *right - em;
 				else
 					*right = *left + em;
 			}
+
+			/* The block covers the cluster. */
 			return;
 		}
+
+		/* On to the next cluster. */
 		unit = next;
 	}
 
@@ -14486,6 +14539,8 @@ list_caret_cell(
 	*left = caret;
 	if (line->rtl)
 		*left = caret - em;
+
+	/* One character wide. */
 	*right = *left + em;
 }
 
@@ -14520,6 +14575,8 @@ list_caret_block(
 		walk->error = error;
 		return;
 	}
+
+	/* Where the block stands. */
 	area.x = text_x + left;
 	area.width = right - left;
 	area.y = baseline - (layout_unit)metrics.ascent * LAYOUT_UNIT;
@@ -14530,6 +14587,8 @@ list_caret_block(
 	seen_right = area.x + area.width;
 	if (seen_right > clip->x + clip->width)
 		seen_right = clip->x + clip->width;
+
+	/* Less than a pixel is in sight. */
 	if (seen_right - seen_left < LAYOUT_UNIT)
 		return;
 
@@ -14559,6 +14618,8 @@ paint_contrast_ink(
 	lifted = luminance + 0.05;
 	if (lifted * lifted > 0.05 * 1.05)
 		return 0xff000000U;
+
+	/* Else white. */
 	return 0xffffffffU;
 }
 
@@ -14573,6 +14634,8 @@ list_linear_channel(
 	value = (double)channel / 255.0;
 	if (value <= 0.04045)
 		return value / 12.92;
+
+	/* The curve's power part. */
 	return pow((value + 0.055) / 1.055, 2.4);
 }
 
