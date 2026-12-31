@@ -1717,10 +1717,11 @@ paint_add_unclip(
 /*
  * Opens what a box's drawing over a list after everything painted so far
  * (box NULL: nothing) is drawn in, as the box's content is in the walk: the
- * box and each ancestor, the outermost first, turn it in a group or scale
- * it (paint_around_end), and cut it by their clip-path or clip: rect() (the
- * rectangle around a polygon) and when it is a clipping box around the box
+ * box and each ancestor, the outermost first, turn or filter it in a group or
+ * scale it (paint_around_end), and cut it by their clip-path or clip: rect()
+ * (the rectangle around a polygon) and when it is a clipping box around the box
  * that the box does not get out of, or the box itself when own and it clips.
+ * Their opacity fades it at the end.
  */
 int
 paint_around_begin(
@@ -1733,12 +1734,13 @@ paint_around_begin(
 	const struct layout_box *clips[LAYOUT_CLIP_DEPTH];
 	const struct layout_box *chain[PAINT_AROUND_DEPTH];
 	unsigned char cuts[PAINT_AROUND_DEPTH];
+	unsigned char filters[PAINT_AROUND_DEPTH];
 	unsigned char shapes[PAINT_AROUND_DEPTH];
 	struct paint_around_box *level;
 	struct layout_paint_map map;
 	const struct layout_box *up;
 	struct list_walk walk;
-	struct paint_item item;
+	struct paint_item *item;
 	size_t at;
 	int count;
 	int clip;
@@ -1746,12 +1748,23 @@ paint_around_begin(
 	int cut;
 	int mapped;
 	int shaped;
+	int filtered;
 	int error;
 
-	/* The box and its ancestors that cut or map it, the nearest first. */
+	/* Nothing is opened yet. */
 	around->count = 0;
+	around->first = list->items.count;
+	around->fade = 1.0f;
 	if (box == NULL)
 		return 0;
+
+	/* The opacity of the box and of its ancestors (a text's box, and a cut box's part between its blocks, are in a box of the same style). */
+	for (up = box; up != NULL; up = layout_map_above(up)) {
+		if (up->kind != LAYOUT_TEXT && up->split_part != 3)
+			around->fade *= up->style->opacity;
+	}
+
+	/* The box and its ancestors that cut, map or filter it, the nearest first. */
 	count = layout_layer_clips(box, clips, LAYOUT_CLIP_DEPTH);
 	clip = 0;
 	maps = 0;
@@ -1763,10 +1776,12 @@ paint_around_begin(
 
 		/* A text's box has the style of the element it is in, whose clip-path is the element's box's. */
 		shaped = up->kind != LAYOUT_TEXT && (up->style->clip_url != NULL || up->style->clip_shape != NULL || up->style->clip_rect);
-		if (!cut && !mapped && !shaped)
+		filtered = up->kind != LAYOUT_TEXT && up->split_part != 3 && list_filter_grouped(up);
+		if (!cut && !mapped && !shaped && !filtered)
 			continue;
 		maps += mapped;
 		chain[around->count] = up;
+		filters[around->count] = (unsigned char)filtered;
 		shapes[around->count] = (unsigned char)shaped;
 		cuts[around->count++] = (unsigned char)cut;
 	}
@@ -1781,25 +1796,30 @@ paint_around_begin(
 		memset(level, 0, sizeof(*level));
 		level->box = up;
 		level->start = list->items.count;
-		if (layout_paint_map(up, &map)) {
+		mapped = layout_paint_map(up, &map);
+		if (mapped)
 			level->scaled = (unsigned char)layout_paint_map_plain(up, &map);
-			if (!level->scaled) {
-				memset(&item, 0, sizeof(item));
-				item.kind = PAINT_GROUP;
-				item.x = up->x;
-				item.y = up->y;
-				item.width = up->border[CSS_LEFT] + up->padding[CSS_LEFT] + up->width + up->padding[CSS_RIGHT] + up->border[CSS_RIGHT];
-				item.height = up->border[CSS_TOP] + up->padding[CSS_TOP] + up->height + up->padding[CSS_BOTTOM] + up->border[CSS_BOTTOM];
-				item.transformed = 1;
-				list_group_map(&item, &map);
-				item.turned_by = up;
-				item.magnify = list_magnify(up);
-				item.pin = layout_pin_of(tree, up);
-				level->group = list->items.count;
-				error = wb_vector_push(&list->items, &item);
-				if (error != 0)
-					return error;
-				level->grouped = 1;
+		filtered = filters[around->count - 1 - count];
+		if (filtered || (mapped && !level->scaled)) {
+			/* The group, with the box's filters: one that filters is just as large as what is drawn in it (its picture is drawn apart). */
+			level->group = list->items.count;
+			list_filter_items(&walk, up, up->style->filters, filtered ? up->style->filter_count : 0, PAINT_GROUP);
+			if (walk.error != 0)
+				return walk.error;
+			level->grouped = 1;
+			item = wb_vector_at(&list->items, level->group);
+			item->pin = layout_pin_of(tree, up);
+			if (filtered) {
+				item->width = 0;
+				item->height = 0;
+			}
+
+			/* The map of a transform that turns. */
+			if (mapped && !level->scaled) {
+				item->transformed = 1;
+				list_group_map(item, &map);
+				item->turned_by = up;
+				item->magnify = list_magnify(up);
 			}
 		}
 		at = list->items.count;
@@ -1824,7 +1844,8 @@ paint_around_begin(
 /*
  * Ends what paint_around_begin opened, the innermost first, with the pin of
  * what was drawn inside: each clip ends, each group is fitted to what it
- * holds and ends, and each scale is done to what was added for its box.
+ * holds and ends, and each scale is done to what was added for its box.  What
+ * was drawn is then faded by the opacity of the boxes.
  */
 int
 paint_around_end(
@@ -1861,6 +1882,10 @@ paint_around_end(
 				return walk.error;
 		}
 	}
+
+	/* The opacity of the boxes, which nothing opened applied. */
+	if (around->fade < 1.0f)
+		list_fade(&walk, around->first, around->fade);
 
 	/* Succeeded: everything opened is ended. */
 	return 0;
