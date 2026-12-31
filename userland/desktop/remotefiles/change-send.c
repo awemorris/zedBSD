@@ -424,9 +424,9 @@ change_run(
 
 /*
  * Sends what a file still being written has grown past what the server has, up
- * to its last whole unit, without a flush, a close or a time.  A server's file that is
- * not the one known is left for the release to find.  The caller has the
- * change.
+ * to its last whole unit, without a flush, a close or a time.  A server's file
+ * that is not the one known is left for the release to find.  The caller has
+ * the change.
  */
 static void
 change_grow(
