@@ -1,0 +1,463 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The extensions of the WebGL context: getSupportedExtensions, getExtension
+ * and the objects of the extensions, WEBGL_lose_context's first.
+ *
+ * An extension's object is made when the page first asks for it and the
+ * context keeps it, so that every getExtension gives the same object.  Its
+ * body never moves and keeps the context's body: a page that holds only the
+ * extension keeps its context.  The interface of an extension has no name on
+ * the window; its prototype is made with the object.
+ */
+
+#include "bind/webgl-internal.h"
+
+#include "bind/internal.h"
+#include "js/builtin.h"
+#include "js/js.h"
+
+#include <errno.h>
+#include <stddef.h>
+#include <string.h>
+
+/* The place of WEBGL_lose_context in webgl_extensions. */
+#define WEBGL_LOSE_CONTEXT	0U
+
+/* One method of an extension: the function a script calls, and what it runs on the context. */
+struct webgl_extension_method {
+	vm_native native;
+	struct webgl_method method;
+};
+
+/* One extension: its name, the interface of its object and its methods, ending with a NULL native. */
+struct webgl_extension {
+	const char *name;
+	const char *interface;
+	const struct webgl_extension_method *methods;
+};
+
+/* The body of an extension's object. */
+struct bind_webgl_extension {
+	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
+	struct bind_webgl *webgl;	/* the context's body, traced */
+	size_t index;			/* which extension of webgl_extensions */
+};
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct bind_webgl_extension, cell) == offsetof(struct vm_native, cell),
+	       "bind_webgl_extension cell matches vm_native");
+_Static_assert(offsetof(struct bind_webgl_extension, native_object) == offsetof(struct vm_native, object),
+	       "bind_webgl_extension native_object matches vm_native");
+#endif
+
+static void webgl_extension_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static int webgl_extension_make(struct vm_realm *realm, struct bind_webgl *webgl, size_t index);
+static int webgl_extension_prototype(struct vm_realm *realm, const struct webgl_extension *extension, vm_value *prototype);
+static int webgl_extension_same(const struct wb_buffer *text, const char *name);
+static int webgl_extension_lose_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_restore_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_extension_call(struct vm_realm *realm, vm_value this_value, size_t index, size_t method, const vm_value *args, unsigned count, vm_value *result);
+static int webgl_lose_run(struct webgl_call *call, vm_value *result);
+static int webgl_restore_run(struct webgl_call *call, vm_value *result);
+
+#if VM_HEAP_NEW
+/* The class of an extension's body, which keeps the context's. */
+static const struct vm_native_class webgl_extension_class = {
+	{ "webgl-extension", webgl_extension_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+#else
+/* The body of an extension's object, which keeps the context's. */
+static const struct vm_cell_type webgl_extension_type = { "webgl-extension", webgl_extension_trace, NULL, VM_CELL_PRETENURE };
+#endif
+
+/* WEBGL_lose_context's methods, in the order of the table of the extensions' methods. */
+static const struct webgl_extension_method webgl_lose_context_methods[] = {
+	{ webgl_extension_lose_context, { "loseContext", "", 0, 0, webgl_lose_run } },
+	{ webgl_extension_restore_context, { "restoreContext", "", 0, 0, webgl_restore_run } },
+	{ NULL, { NULL, NULL, 0, 0, NULL } }
+};
+
+/* The extensions a context has.  The table is constant for the life of the program. */
+static const struct webgl_extension webgl_extensions[WEBGL_EXTENSIONS] = {
+	{ "WEBGL_lose_context", "WebGLLoseContext", webgl_lose_context_methods }
+};
+
+/*
+ * getSupportedExtensions(): a new array of the extensions' names, or null
+ * once the context is lost or left.
+ */
+int
+bind_webgl_extension_names(
+	struct webgl_call *call,
+	vm_value *result)
+{
+	struct vm_realm *realm;
+	struct vm_object *array;
+	vm_value made;
+	vm_value name;
+	size_t index;
+	size_t mark;
+	int lost;
+	int status;
+
+	/* Null once the context is lost or left. */
+	*result = VM_VALUE_NULL;
+	if (call->context == NULL)
+		return 0;
+	lost = webgl_context_lost(call->context);
+	if (lost)
+		return 0;
+
+	/* The array, kept in a slot while its names are defined. */
+	realm = call->realm;
+	mark = vm_pin_enter(realm->heap);
+	made = VM_VALUE_UNDEFINED;
+	name = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &name);
+	status = bind_array_create(realm, &array);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	made = vm_value_cell(array);
+
+	/* One name each extension. */
+	for (index = 0U; index < WEBGL_EXTENSIONS; index++) {
+		status = bind_string(realm, webgl_extensions[index].name, &name);
+		if (status == 0)
+			status = vm_object_define(realm->heap, vm_object_of(made), vm_value_int32((int32_t)index), name, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* Succeeded: the names. */
+	*result = made;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * getExtension(name): the context's object of the extension named, compared
+ * without regard to the case of ASCII letters; null for a name of none, and
+ * once the context is lost or left.
+ */
+int
+bind_webgl_extension_get(
+	struct webgl_call *call,
+	vm_value *result)
+{
+	size_t index;
+	int lost;
+	int same;
+	int status;
+
+	/* Null once the context is lost or left, whether or not the object was given before. */
+	*result = VM_VALUE_NULL;
+	if (call->context == NULL)
+		return 0;
+	lost = webgl_context_lost(call->context);
+	if (lost)
+		return 0;
+
+	/* The extension of the name; another name is of none. */
+	for (index = 0U; index < WEBGL_EXTENSIONS; index++) {
+		same = webgl_extension_same(&call->text, webgl_extensions[index].name);
+		if (same)
+			break;
+	}
+	if (index == WEBGL_EXTENSIONS)
+		return 0;
+
+	/* Its object, made at the first asking. */
+	if (call->webgl->extensions[index] == VM_VALUE_UNDEFINED) {
+		status = webgl_extension_make(call->realm, call->webgl, index);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the extension's object. */
+	*result = call->webgl->extensions[index];
+	return 0;
+}
+
+/* Marks the context's body an extension's body keeps. */
+static void
+webgl_extension_trace(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct bind_webgl_extension *body;
+
+	body = (struct bind_webgl_extension *)cell;
+	if (body->webgl != NULL)
+		vm_visit_fixed(visitor, &body->webgl->cell);
+}
+
+/* Makes the object of one of the context's extensions and keeps it on the context. */
+static int
+webgl_extension_make(
+	struct vm_realm *realm,
+	struct bind_webgl *webgl,
+	size_t index)
+{
+	struct bind_webgl_extension *body;
+	struct vm_object *carrier;
+	vm_value prototype;
+	vm_value object;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	prototype = VM_VALUE_UNDEFINED;
+	object = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &object);
+
+	/* The interface's prototype, and the object of it. */
+	status = webgl_extension_prototype(realm, &webgl_extensions[index], &prototype);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	object = vm_value_cell(vm_object_create(realm->heap, vm_object_of(prototype)));
+	if (object == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+
+	/* The body; nothing collects between its making and the object holding it. */
+#if VM_HEAP_NEW
+	body = (struct bind_webgl_extension *)(void *)vm_native_new(realm->heap, &webgl_extension_class, sizeof(*body));
+#else
+	body = vm_heap_alloc(realm->heap, &webgl_extension_type, sizeof(*body));
+#endif
+	if (body == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	body->webgl = webgl;
+	body->index = index;
+	carrier = vm_object_of(object);
+	carrier->kind = VM_KIND_PLATFORM;
+#if VM_HEAP_NEW
+	vm_write(realm->heap, carrier, &carrier->internal, vm_value_cell(body));
+#else
+	vm_heap_barrier(realm->heap, &body->cell, &webgl->cell);
+	carrier->internal = vm_value_cell(body);
+	vm_heap_barrier(realm->heap, &carrier->cell, body);
+#endif
+
+	/* The context keeps it. */
+	vm_write(realm->heap, &webgl->cell, &webgl->extensions[index], object);
+
+	/* Succeeded: the extension's object. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* The prototype of an extension's interface, with its methods and its name; *prototype is the caller's pinned slot. */
+static int
+webgl_extension_prototype(
+	struct vm_realm *realm,
+	const struct webgl_extension *extension,
+	vm_value *prototype)
+{
+	const struct webgl_extension_method *method;
+	struct vm_function *function;
+	vm_value made;
+	size_t mark;
+	int status;
+
+	/* An object that inherits from Object's prototype, named by the interface. */
+	*prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (*prototype == VM_VALUE_EMPTY)
+		return ENOMEM;
+	status = js_builtin_tag(realm, vm_object_of(*prototype), extension->interface);
+	if (status != 0)
+		return status;
+
+	/* Keeps in a slot each method's function while it is put on the prototype. */
+	mark = vm_pin_enter(realm->heap);
+	made = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &made);
+
+	/* Each method, enumerable as a method of an interface is. */
+	for (method = extension->methods; method->native != NULL; method++) {
+		status = js_builtin_function(realm, method->method.name, 0U, method->native, NULL, &function);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+		made = vm_value_cell(function);
+		status = js_builtin_value(realm, vm_object_of(*prototype), method->method.name, made, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* Succeeded: the prototype. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Tells whether a name the page gave is an extension's, the case of ASCII letters aside. */
+static int
+webgl_extension_same(
+	const struct wb_buffer *text,
+	const char *name)
+{
+	const unsigned char *given;
+	unsigned char left;
+	unsigned char right;
+	size_t length;
+	size_t at;
+
+	/* As long as the name. */
+	length = strlen(name);
+	if (text->length != length)
+		return 0;
+
+	/* Each byte, ASCII capitals as small letters. */
+	given = (const unsigned char *)text->data;
+	for (at = 0U; at < length; at++) {
+		left = given[at];
+		right = (unsigned char)name[at];
+		if (left >= 'A' && left <= 'Z')
+			left = (unsigned char)(left - 'A' + 'a');
+		if (right >= 'A' && right <= 'Z')
+			right = (unsigned char)(right - 'A' + 'a');
+		if (left != right)
+			return 0;
+	}
+
+	/* Succeeded: the same name. */
+	return 1;
+}
+
+/* loseContext(): the function of WEBGL_lose_context's first method. */
+static int
+webgl_extension_lose_context(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_LOSE_CONTEXT, 0U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* restoreContext(): the function of WEBGL_lose_context's second method. */
+static int
+webgl_extension_restore_context(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = webgl_extension_call(realm, this_value, WEBGL_LOSE_CONTEXT, 1U, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* Runs a method of an extension on its context; a receiver that is not the extension's object is illegal. */
+static int
+webgl_extension_call(
+	struct vm_realm *realm,
+	vm_value this_value,
+	size_t index,
+	size_t method,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_webgl_extension *body;
+	struct vm_object *object;
+	struct vm_cell *cell;
+	int is_object;
+	int is_cell;
+	int status;
+
+	/* A platform object whose internal cell is an extension's body. */
+	body = NULL;
+	is_object = vm_value_is_object(this_value);
+	if (is_object) {
+		object = vm_object_of(this_value);
+		is_cell = vm_value_is_cell(object->internal);
+		if (object->kind == VM_KIND_PLATFORM && is_cell) {
+			cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+			if (cell->type == &webgl_extension_class.cell)
+				body = (const struct bind_webgl_extension *)cell;
+#else
+			if (cell->type == &webgl_extension_type)
+				body = (const struct bind_webgl_extension *)cell;
+#endif
+		}
+	}
+
+	/* Of the extension the method is of. */
+	if (body == NULL || body->index != index) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The method on the context. */
+	status = bind_webgl_method_run(realm, body->webgl, &webgl_extensions[index].methods[method].method, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: it ran. */
+	return 0;
+}
+
+/* loseContext(): the context alone is lost; one lost already refuses it, as the next getError tells. */
+static int
+webgl_lose_run(
+	struct webgl_call *call,
+	vm_value *result)
+{
+	int lost;
+
+	/* A context the page left has nothing to lose. */
+	*result = VM_VALUE_UNDEFINED;
+	if (call->context == NULL)
+		return 0;
+
+	/* Lost already. */
+	lost = webgl_context_lost(call->context);
+	if (lost) {
+		call->webgl->lost_operation = 1;
+		return 0;
+	}
+
+	/* Succeeded: it is lost; the call's end tells the page. */
+	webgl_context_lose(call->context);
+	return 0;
+}
+
+/* restoreContext(): no context is restored; the next getError tells that it was refused. */
+static int
+webgl_restore_run(
+	struct webgl_call *call,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	call->webgl->lost_operation = 1;
+
+	/* Succeeded: refused. */
+	return 0;
+}
