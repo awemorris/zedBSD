@@ -16,7 +16,8 @@
  *
  * A function whose only return is its last statement is written straight.  One
  * that returns early is written inside a loop that runs once: a return stores
- * the result and leaves the loop, so no OpReturn stands inside it.
+ * the result and leaves the loop, so no OpReturn stands inside it.  A return
+ * inside the function's own loops leaves them one by one (emit-flow.c).
  *
  * A variable of a function, and a private one, is one variable of main for
  * each declaration, however often its function is written.  The statement that
@@ -145,6 +146,7 @@ wgsl_emit_body(
 			operands[1] = zero;
 			wgsl_emit_void(emitter, SPV_OP_STORE, operands, 2U);
 		}
+		wgsl_emit_frame_returned(emitter, &frame);
 		header = glsl_module_id(&emitter->module);
 		inside = glsl_module_id(&emitter->module);
 		again = glsl_module_id(&emitter->module);

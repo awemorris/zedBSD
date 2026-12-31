@@ -229,15 +229,25 @@ wgsl_emit_store(
 	const struct wgsl_path *path,
 	uint32_t id)
 {
+	enum wgsl_form form;
 	uint32_t operands[2];
+	uint32_t storage;
+	uint32_t guard;
 
 	/* A buffer is written a scalar or a vector at a time. */
 	path_check_value(emitter, path);
+
+	/* A discarded invocation writes no storage buffer. */
+	guard = 0U;
+	form = wgsl_emit_form(emitter, path->variable, &storage);
+	if (form == WGSL_FORM_STORAGE)
+		guard = wgsl_emit_guard(emitter);
 
 	/* The pointer, then the store. */
 	operands[0] = wgsl_emit_pointer(emitter, path);
 	operands[1] = id;
 	wgsl_emit_void(emitter, SPV_OP_STORE, operands, 2U);
+	wgsl_emit_guard_end(emitter, guard);
 }
 
 /*
