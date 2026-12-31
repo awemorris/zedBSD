@@ -126,6 +126,13 @@ struct rf_content {
 	int released;
 	int finishing;			/* the finish job was made */
 	int drop;			/* the copy is not kept */
+	struct rf_change *change;	/* its bytes are this change's, or NULL */
+	unsigned changing;		/* MODIFY and SYNC jobs under way */
+	int truncated;			/* it began with a truncating open */
+	int written;			/* a MODIFY was answered, or it began truncated */
+	uint32_t release_flags;		/* of the RELEASE */
+	struct timespec modified;	/* the times of the RELEASE */
+	struct timespec changed;
 	uint64_t read_end;		/* bytes: where the last FETCH ended */
 	uint64_t ahead_end;		/* bytes: up to where units are brought ahead of use */
 	uint64_t window;		/* bytes the reader is read ahead by; 0: not sequential */
@@ -155,7 +162,16 @@ struct content_request {
 	uint64_t number;		/* the folders' number of the file */
 	uint64_t content;		/* the kernel's content */
 	int error;
+	int truncate;			/* the open truncates */
 	struct rf_shown shown;
+};
+
+/* A MODIFY or a SYNC on its way to a worker. */
+struct content_ask {
+	struct rf_job job;		/* first: the job is the question */
+	struct rf_contents *contents;
+	struct rf_content *content;	/* held by its changing count */
+	struct userfs_call *call;
 };
 
 /* The bytes of one transfer as they come, in pieces in any order. */
@@ -176,6 +192,19 @@ static void content_wait_until(struct rf_contents *contents, int64_t until_ms);
 static int content_errno(int error);
 static struct rf_content *content_find(const struct rf_contents *contents, uint64_t number);
 static void content_opened(void *context, int error, const struct rf_shown *shown);
+static void content_join_run(struct rf_job *job);
+static int content_open_change(struct content_request *request, const struct rf_info *base, struct rf_change *joined, int joined_descriptor, struct rf_content **content, int *descriptor);
+static int content_open_truncate(struct content_request *request, struct rf_content **content, int *descriptor);
+static int content_truncate_change(struct content_request *request, const char *path, const struct rf_version *version, int joined_descriptor, struct rf_change **change, int *descriptor, struct rf_info *info);
+static int content_halted(struct rf_contents *contents);
+static void content_give_copy(struct rf_contents *contents, struct rf_content *content, int left);
+static void content_leave_change(struct rf_contents *contents, struct rf_content *content);
+static int content_ask(struct rf_contents *contents, struct userfs_call *call, uint64_t number, void (*run)(struct rf_job *job));
+static void content_asked(struct rf_contents *contents, struct rf_content *content);
+static void content_modify_run(struct rf_job *job);
+static int content_begin(struct rf_contents *contents, struct rf_content *content);
+static void content_sync_run(struct rf_job *job);
+static void content_synced(void *context, int error);
 static void content_open_run(struct rf_job *job);
 static int content_open_begin(struct content_request *request, struct rf_content **content, int *descriptor);
 static void content_open_answer(struct content_request *request, struct rf_content *content, int descriptor);
@@ -328,7 +357,6 @@ rf_contents_close(
 	struct rf_content *content;
 	struct rf_content *next;
 	struct content_wait *waiting;
-	int keep;
 	int left;
 
 	/* Gives back the copy of every content that is still there. */
@@ -338,9 +366,10 @@ rf_contents_close(
 		content_answer_error(waiting, ECANCELED);
 
 		/* A released one's finish job could not be made; the others are still in the kernel's hands. */
-		keep = content->drop == 0;
 		left = content->released == 0;
-		rf_cache_give(contents->options.cache, content->copy, keep, left);
+		if (left == 0)
+			content_leave_change(contents, content);
+		content_give_copy(contents, content, left);
 		free(content->path);
 		free(content);
 	}
@@ -351,7 +380,8 @@ rf_contents_close(
 }
 
 /*
- * Opens a file: asks the server what it is now, then answers with a copy of it.
+ * Opens a file: asks the server what it is now, then answers with a copy of it;
+ * a node with a change is answered with the change's bytes.
  */
 int
 rf_contents_start(
@@ -362,19 +392,17 @@ rf_contents_start(
 	uint32_t flags)
 {
 	struct content_request *request;
+	int truncate;
 	int halted;
+	int added;
 
-	/* Nothing is written through this mount. */
-	if ((flags & USERFS_OPEN_TRUNCATE) != 0U)
+	/* Without changes nothing is written through this mount. */
+	truncate = (flags & USERFS_OPEN_TRUNCATE) != 0U;
+	if (truncate != 0 && contents->options.changes == NULL)
 		return EROFS;
 
 	/* A halted mount opens nothing. */
-	(void)pthread_mutex_lock(&contents->lock);
-
-	halted = contents->halted;
-
-	(void)pthread_mutex_unlock(&contents->lock);
-
+	halted = content_halted(contents);
 	if (halted != 0)
 		return ECANCELED;
 
@@ -383,12 +411,27 @@ rf_contents_start(
 	if (request == NULL)
 		return EIO;
 
-	/* Asks the server what the file is now. */
 	request->contents = contents;
 	request->call = call;
 	request->number = number;
 	request->content = content;
-	rf_folders_fresh(contents->options.folders, number, content_opened, request);
+	request->truncate = truncate;
+
+	/* Asks the server what the file is now, when nothing is written through this mount. */
+	if (contents->options.changes == NULL) {
+		rf_folders_fresh(contents->options.folders, number, content_opened, request);
+		return 0;
+	}
+
+	/* A change may be waiting for its sender or the disk: a worker looks for it. */
+	request->job.run = content_join_run;
+	request->job.lane = RF_LANE_BULK;
+	added = rf_work_add(contents->options.work, &request->job);
+	if (added != 0) {
+		free(request);
+		added = content_errno(added);
+		return added;
+	}
 
 	/* Succeeded: the answer comes later. */
 	return 0;
@@ -504,12 +547,11 @@ void
 rf_contents_release(
 	struct rf_contents *contents,
 	uint64_t number,
-	uint32_t flags)
+	uint32_t flags,
+	const struct userfs_attr *attr)
 {
 	struct rf_content *content;
 	struct content_wait *waiting;
-
-	(void)flags;
 
 	(void)pthread_mutex_lock(&contents->lock);
 
@@ -518,6 +560,18 @@ rf_contents_release(
 	if (content == NULL || content->released != 0) {
 		(void)pthread_mutex_unlock(&contents->lock);
 		return;
+	}
+
+	/* What the kernel says of its end, which a change is told. */
+	content->release_flags |= flags;
+	if (attr != NULL) {
+		content->modified.tv_sec = (time_t)attr->mtime;
+		content->modified.tv_nsec = (long)attr->mtime_nsec;
+		content->changed = content->modified;
+		if (attr->ctime != 0) {
+			content->changed.tv_sec = (time_t)attr->ctime;
+			content->changed.tv_nsec = (long)attr->ctime_nsec;
+		}
 	}
 
 	/* Nobody reads it any more: nothing has to be brought for it. */
@@ -533,8 +587,65 @@ rf_contents_release(
 }
 
 /*
- * Tells what an open node looks like, so that its attributes stay those the
- * programs read.
+ * A program is about to write: the content becomes a change, on a worker.
+ */
+int
+rf_contents_modify(
+	struct rf_contents *contents,
+	struct userfs_call *call,
+	uint64_t number)
+{
+	int error;
+
+	/* Without changes nothing is written. */
+	if (contents->options.changes == NULL)
+		return EROFS;
+
+	error = content_ask(contents, call, number, content_modify_run);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer comes once the change is durable. */
+	return 0;
+}
+
+/*
+ * fsync: answered once the server has what the content wrote, or why not.
+ */
+int
+rf_contents_sync(
+	struct rf_contents *contents,
+	struct userfs_call *call,
+	uint64_t number)
+{
+	int error;
+
+	/* Without changes there is nothing to make durable. */
+	if (contents->options.changes == NULL)
+		return EROFS;
+
+	error = content_ask(contents, call, number, content_sync_run);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer comes from the changes. */
+	return 0;
+}
+
+/*
+ * The change of a node is gone: what held its node lets go.
+ */
+void
+rf_contents_let(
+	struct rf_contents *contents,
+	uint64_t number)
+{
+	rf_folders_unpin(contents->options.folders, number);
+}
+
+/*
+ * Tells what an open node, or one with a change, looks like, so that its
+ * attributes stay those the programs read and wrote.
  */
 int
 rf_contents_shown(
@@ -543,9 +654,14 @@ rf_contents_shown(
 	struct rf_shown *shown)
 {
 	const struct rf_content *content;
+	struct rf_info now;
+	int changing;
+	int changed;
 	int found;
+	int error;
 
 	found = 0;
+	changing = 0;
 
 	(void)pthread_mutex_lock(&contents->lock);
 
@@ -554,12 +670,38 @@ rf_contents_shown(
 		if (content->node == number && content->released == 0) {
 			shown->number = number;
 			shown->info = content->info;
+			changing = content->change != NULL;
 			found = 1;
 			break;
 		}
 	}
 
 	(void)pthread_mutex_unlock(&contents->lock);
+
+	/* A change is shown as it is on the disk, open or not. */
+	changed = 0;
+	if (contents->options.changes != NULL)
+		changed = rf_changes_shown(contents->options.changes, number, &now);
+	if (changed != 0) {
+		if (found == 0) {
+			error = rf_folders_kept(contents->options.folders, number, &shown->info);
+			if (error != 0)
+				return 0;
+		}
+
+		/* What the server told stays but what the change says. */
+		shown->number = number;
+		shown->info.kind = RF_KIND_FILE;
+		shown->info.size = now.size;
+		shown->info.modified = now.modified;
+		shown->info.changed = now.changed;
+		shown->info.known |= RF_INFO_MODIFIED | RF_INFO_CHANGED;
+		return 1;
+	}
+
+	/* An open file written before keeps the times of its writing. */
+	if (found != 0 && changing == 0)
+		rf_folders_show_times(contents->options.folders, number, &shown->info);
 
 	/* Succeeded: whether the node is open. */
 	return found;
@@ -811,13 +953,262 @@ content_open_run(
 	descriptor = -1;
 
 	/* Makes the content, or says why there is none. */
-	error = content_open_begin(request, &content, &descriptor);
+	if (request->truncate != 0)
+		error = content_open_truncate(request, &content, &descriptor);
+	else
+		error = content_open_begin(request, &content, &descriptor);
 	if (error != 0)
 		(void)userfs_answer_error(request->call, error);
 	else
 		content_open_answer(request, content, descriptor);
 
 	free(request);
+}
+
+/* Opens a node with a change from its bytes, else asks the server; on a worker. */
+static void
+content_join_run(
+	struct rf_job *job)
+{
+	struct content_request *request;
+	struct rf_contents *contents;
+	struct rf_content *content;
+	struct rf_change *joined;
+	struct rf_info shown;
+	struct rf_info base;
+	int descriptor;
+	int given;
+	int halted;
+	int error;
+
+	request = (struct content_request *)job;
+	contents = request->contents;
+	halted = content_halted(contents);
+	if (halted != 0) {
+		(void)userfs_answer_error(request->call, ECANCELED);
+		free(request);
+		return;
+	}
+
+	/* The content before this one has left its change. */
+	content_await_released(contents, request->number);
+
+	joined = NULL;
+	descriptor = -1;
+	error = rf_changes_join(contents->options.changes, request->number, &joined, &shown, &descriptor);
+	if (error == ENOENT) {
+		/* Nothing of it is unsent: the server says what it is. */
+		rf_folders_fresh(contents->options.folders, request->number, content_opened, request);
+		return;
+	}
+
+	/* The server's permissions and kind, with the change's size and times. */
+	content = NULL;
+	given = -1;
+	if (error == 0) {
+		error = rf_folders_kept(contents->options.folders, request->number, &base);
+		if (error != 0) {
+			(void)close(descriptor);
+			rf_changes_leave(contents->options.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+		} else {
+			base.kind = RF_KIND_FILE;
+			base.size = shown.size;
+			base.modified = shown.modified;
+			base.changed = shown.changed;
+			base.known |= RF_INFO_MODIFIED | RF_INFO_CHANGED;
+			error = content_open_change(request, &base, joined, descriptor, &content, &given);
+		}
+	}
+
+	if (error != 0)
+		(void)userfs_answer_error(request->call, content_errno(error));
+	else
+		content_open_answer(request, content, given);
+
+	free(request);
+}
+
+/*
+ * Makes the content of a node's change: the one joined, or for a truncating
+ * open a new empty one.  The joined use and its descriptor are taken, used or
+ * given back.  Returns the errno of the OPEN.
+ */
+static int
+content_open_change(
+	struct content_request *request,
+	const struct rf_info *base,
+	struct rf_change *joined,
+	int joined_descriptor,
+	struct rf_content **content,
+	int *descriptor)
+{
+	struct rf_contents *contents;
+	struct rf_change *change;
+	struct rf_content *made;
+	struct rf_copy *copy;
+	struct rf_info info;
+	struct rf_version version;
+	enum rf_change_end end;
+	char *path;
+	int opened;
+	int held;
+	int error;
+
+	contents = request->contents;
+	change = joined;
+	opened = joined_descriptor;
+	info = *base;
+	rf_version_of(&info, &version);
+	path = NULL;
+	copy = NULL;
+	made = NULL;
+	held = 0;
+	end = RF_CHANGE_SAME;
+
+	/* Keeps the node while the file is open, and learns its path. */
+	error = rf_folders_hold(contents->options.folders, request->number, &version, &path);
+	if (error == 0)
+		held = 1;
+
+	/* A truncating open begins a new change over what there was. */
+	if (error == 0 && request->truncate != 0) {
+		error = content_truncate_change(request, path, &version, joined_descriptor, &change, &opened, &info);
+		if (error == 0)
+			end = RF_CHANGE_UNUSED;
+	}
+
+	/* A copy whose every byte is there, over the change's file. */
+	if (error == 0) {
+		version.size = info.size;
+		error = rf_copy_whole(path, &version, &copy);
+		if (error == 0) {
+			made = calloc(1, sizeof(*made));
+			if (made == NULL)
+				error = ENOMEM;
+		}
+		if (error != 0)
+			error = EIO;
+	}
+
+	/* A failure gives back what was taken. */
+	if (error != 0) {
+		if (copy != NULL)
+			rf_copy_free(copy);
+		if (held != 0)
+			rf_folders_let(contents->options.folders, request->number);
+		free(path);
+		if (opened >= 0)
+			(void)close(opened);
+		if (change != NULL)
+			rf_changes_leave(contents->options.changes, change, end, NULL, NULL);
+		return error;
+	}
+
+	made->contents = contents;
+	made->number = request->content;
+	made->node = request->number;
+	made->path = path;
+	made->version = version;
+	made->info = info;
+	made->size = info.size;
+	made->copy = copy;
+	made->end_unit = copy->units.count;
+	made->change = change;
+	made->truncated = request->truncate;
+	made->written = request->truncate;
+
+	*content = made;
+	*descriptor = opened;
+
+	/* Succeeded: the content is made and not yet known to anybody. */
+	return 0;
+}
+
+/*
+ * Begins the empty change of a truncating open, which holds the node and the
+ * change joined before it, if any; that one's use ends here.  On failure
+ * *change and *descriptor stay the joined ones.  Returns the errno.
+ */
+static int
+content_truncate_change(
+	struct content_request *request,
+	const char *path,
+	const struct rf_version *version,
+	int joined_descriptor,
+	struct rf_change **change,
+	int *descriptor,
+	struct rf_info *info)
+{
+	struct rf_contents *contents;
+	struct rf_changes *changes;
+	struct rf_change *made;
+	struct rf_info now;
+	int opened;
+	int shown;
+	int error;
+
+	contents = request->contents;
+	changes = contents->options.changes;
+	error = rf_folders_pin(contents->options.folders, request->number);
+	if (error != 0)
+		return error;
+
+	made = NULL;
+	opened = -1;
+	error = rf_changes_begin_empty(changes, request->number, path, version, &made, &opened);
+	if (error != 0) {
+		rf_folders_unpin(contents->options.folders, request->number);
+		return error;
+	}
+
+	/* The older change is held by the new one; its use here ends. */
+	if (*change != NULL) {
+		(void)close(joined_descriptor);
+		rf_changes_leave(changes, *change, RF_CHANGE_SAME, NULL, NULL);
+	}
+	*change = made;
+	*descriptor = opened;
+
+	info->size = 0;
+	shown = rf_changes_shown(changes, request->number, &now);
+	if (shown != 0) {
+		info->modified = now.modified;
+		info->changed = now.changed;
+		info->known |= RF_INFO_MODIFIED | RF_INFO_CHANGED;
+	}
+
+	/* Succeeded: the file is empty and its change begun. */
+	return 0;
+}
+
+/* A truncating open of a node without a change; the server said what the file is.  On a worker. */
+static int
+content_open_truncate(
+	struct content_request *request,
+	struct rf_content **content,
+	int *descriptor)
+{
+	const struct rf_info *info;
+	int error;
+
+	/* The server's answer may be that there is no such file. */
+	if (request->error != 0)
+		return content_errno(request->error);
+
+	info = &request->shown.info;
+	if (info->kind == RF_KIND_FOLDER)
+		return EISDIR;
+
+	/* A link that leads nowhere useful is shown as a file of nothing with no permission. */
+	if ((info->known & RF_INFO_MODE) != 0 && info->mode == 0U && info->size == 0U)
+		return ENOENT;
+
+	error = content_open_change(request, info, NULL, -1, content, descriptor);
+	if (error != 0)
+		return content_errno(error);
+
+	/* Succeeded: the content is the new change's. */
+	return 0;
 }
 
 /* Takes a copy of the file to open; returns the errno of the OPEN.  *descriptor is the caller's. */
@@ -837,13 +1228,7 @@ content_open_begin(
 	int error;
 
 	contents = request->contents;
-
-	(void)pthread_mutex_lock(&contents->lock);
-
-	halted = contents->halted;
-
-	(void)pthread_mutex_unlock(&contents->lock);
-
+	halted = content_halted(contents);
 	if (halted != 0)
 		return ECANCELED;
 
@@ -921,6 +1306,7 @@ content_open_answer(
 	struct rf_contents *contents;
 	struct content_wait *waiting;
 	struct userfs_attr attr;
+	struct rf_shown shown;
 	uint64_t node;
 	uint32_t flags;
 	int present;
@@ -963,7 +1349,12 @@ content_open_answer(
 	if (node == contents->options.top)
 		node = USERFS_ROOT_NODE;
 
-	rf_contents_attributes(&request->shown, node, &attr);
+	/* A change has its own times; a file written before keeps those of its writing. */
+	shown.number = request->number;
+	shown.info = content->info;
+	if (content->change == NULL)
+		rf_folders_show_times(contents->options.folders, request->number, &shown.info);
+	rf_contents_attributes(&shown, node, &attr);
 	flags = 0U;
 	if (present != 0)
 		flags = USERFS_REPLY_PRESENT;
@@ -978,6 +1369,8 @@ content_open_answer(
 	content->answering = 0;
 	if (status != 0 && content->released == 0) {
 		content->released = 1;
+		if (content->truncated != 0)
+			content->release_flags |= USERFS_RELEASE_UNUSED;
 		content_cancel_all(contents, content);
 		waiting = content_take_all(content);
 	}
@@ -990,7 +1383,11 @@ content_open_answer(
 	content_answer_error(waiting, ECANCELED);
 }
 
-/* Waits, a few seconds at most, for an earlier content of a node that is released to be given back. */
+/*
+ * Waits, a few seconds at most, for the earlier content of a node to be given
+ * back.  With changes any content of the node is waited for: the kernel keeps
+ * one, and its RELEASE is on its way but may be seen late.
+ */
 static void
 content_await_released(
 	struct rf_contents *contents,
@@ -999,18 +1396,20 @@ content_await_released(
 	const struct rf_content *content;
 	int64_t until_ms;
 	int64_t now_ms;
+	int writing;
 	int found;
 
+	writing = contents->options.changes != NULL;
 	now_ms = content_now_ms();
 	until_ms = now_ms + CONTENTS_RELEASING_MS;
 
 	(void)pthread_mutex_lock(&contents->lock);
 
-	/* Sleeps while a released content of the node is in the list. */
+	/* Sleeps while a content of the node that is awaited is in the list. */
 	for (;;) {
 		found = 0;
 		for (content = contents->list; content != NULL; content = content->next) {
-			if (content->node == node && content->released != 0)
+			if (content->node == node && (content->released != 0 || writing != 0))
 				found = 1;
 		}
 
@@ -1035,9 +1434,73 @@ content_discard(
 	struct rf_content *content)
 {
 	rf_folders_let(contents->options.folders, content->node);
-	rf_cache_give(contents->options.cache, content->copy, 1, 0);
+	if (content->truncated != 0)
+		content->release_flags |= USERFS_RELEASE_UNUSED;
+	content_leave_change(contents, content);
+	content_give_copy(contents, content, 0);
 	free(content->path);
 	free(content);
+}
+
+/* Tells whether the contents were halted. */
+static int
+content_halted(
+	struct rf_contents *contents)
+{
+	int halted;
+
+	(void)pthread_mutex_lock(&contents->lock);
+
+	halted = contents->halted;
+
+	(void)pthread_mutex_unlock(&contents->lock);
+
+	return halted;
+}
+
+/*
+ * Gives a content's copy back to the cache, or only frees it when its file is
+ * a change's or left the cache.  left: the kernel may still use the file.
+ */
+static void
+content_give_copy(
+	struct rf_contents *contents,
+	struct rf_content *content,
+	int left)
+{
+	int keep;
+
+	if (content->copy->number == 0U) {
+		rf_copy_free(content->copy);
+		return;
+	}
+
+	keep = content->drop == 0;
+	rf_cache_give(contents->options.cache, content->copy, keep, left);
+}
+
+/* Tells a content's change that the content is done with it. */
+static void
+content_leave_change(
+	struct rf_contents *contents,
+	struct rf_content *content)
+{
+	enum rf_change_end end;
+
+	if (content->change == NULL)
+		return;
+
+	/* A truncating open nobody used ends unused; a MODIFY was a change. */
+	end = RF_CHANGE_SAME;
+	if (content->written != 0)
+		end = RF_CHANGE_CHANGED;
+	if ((content->release_flags & USERFS_RELEASE_UNUSED) != 0U)
+		end = RF_CHANGE_UNUSED;
+
+	if (end == RF_CHANGE_CHANGED)
+		rf_changes_leave(contents->options.changes, content->change, end, &content->modified, &content->changed);
+	else
+		rf_changes_leave(contents->options.changes, content->change, end, NULL, NULL);
 }
 
 /*
@@ -2168,6 +2631,209 @@ content_transfer_done(
 	free(transfer);
 }
 
+/* Hands a MODIFY or a SYNC of a content to a worker, which keeps it until it is done. */
+static int
+content_ask(
+	struct rf_contents *contents,
+	struct userfs_call *call,
+	uint64_t number,
+	void (*run)(struct rf_job *job))
+{
+	struct content_ask *ask;
+	struct rf_content *content;
+	int error;
+
+	ask = calloc(1, sizeof(*ask));
+	if (ask == NULL)
+		return EIO;
+
+	/* The content stays while the worker has it. */
+	error = 0;
+	(void)pthread_mutex_lock(&contents->lock);
+
+	content = content_find(contents, number);
+	if (contents->halted != 0)
+		error = ECANCELED;
+	else if (content == NULL || content->released != 0)
+		error = EIO;
+	else
+		content->changing++;
+
+	(void)pthread_mutex_unlock(&contents->lock);
+
+	if (error != 0) {
+		free(ask);
+		return error;
+	}
+
+	ask->job.run = run;
+	ask->job.lane = RF_LANE_BULK;
+	ask->contents = contents;
+	ask->content = content;
+	ask->call = call;
+	error = rf_work_add(contents->options.work, &ask->job);
+	if (error != 0) {
+		content_asked(contents, content);
+		free(ask);
+		error = content_errno(error);
+		return error;
+	}
+
+	/* Succeeded: the worker answers. */
+	return 0;
+}
+
+/* A MODIFY or a SYNC no longer keeps its content. */
+static void
+content_asked(
+	struct rf_contents *contents,
+	struct rf_content *content)
+{
+	(void)pthread_mutex_lock(&contents->lock);
+
+	content->changing--;
+	content_maybe_finish(contents, content);
+
+	(void)pthread_mutex_unlock(&contents->lock);
+}
+
+/* Answers a MODIFY once the content's change is durable; on a worker. */
+static void
+content_modify_run(
+	struct rf_job *job)
+{
+	struct content_ask *ask;
+	struct rf_contents *contents;
+	struct rf_content *content;
+	struct rf_change *change;
+	int error;
+
+	ask = (struct content_ask *)job;
+	contents = ask->contents;
+	content = ask->content;
+
+	(void)pthread_mutex_lock(&contents->lock);
+
+	change = content->change;
+
+	(void)pthread_mutex_unlock(&contents->lock);
+
+	if (change != NULL)
+		error = rf_changes_modify(contents->options.changes, change);
+	else
+		error = content_begin(contents, content);
+
+	if (error == 0) {
+		(void)pthread_mutex_lock(&contents->lock);
+
+		content->written = 1;
+
+		(void)pthread_mutex_unlock(&contents->lock);
+
+		(void)userfs_answer_done(ask->call);
+	} else {
+		(void)userfs_answer_error(ask->call, content_errno(error));
+	}
+
+	content_asked(contents, content);
+	free(ask);
+}
+
+/*
+ * Begins the change of a content about to be written: every byte is there,
+ * its node is pinned, and its file leaves the cache for the changes.  A file
+ * that left the cache without a change is only read on.  Returns the errno.
+ */
+static int
+content_begin(
+	struct rf_contents *contents,
+	struct rf_content *content)
+{
+	struct rf_change *change;
+	int present;
+	int error;
+
+	(void)pthread_mutex_lock(&contents->lock);
+
+	present = rf_units_there(&content->copy->units, 0, content->copy->units.count);
+	if (present != 0 && content->copy->number != 0U) {
+		/* Nothing more is brought of it. */
+		content->window = 0;
+		content->ahead_end = content->read_end;
+		content_cancel_all(contents, content);
+	}
+
+	(void)pthread_mutex_unlock(&contents->lock);
+
+	if (present == 0 || content->copy->number == 0U)
+		return EIO;
+
+	error = rf_folders_pin(contents->options.folders, content->node);
+	if (error != 0)
+		return error;
+
+	change = NULL;
+	error = rf_changes_begin(contents->options.changes, content->node, content->copy, &change);
+	if (error != 0) {
+		rf_folders_unpin(contents->options.folders, content->node);
+		return error;
+	}
+
+	(void)pthread_mutex_lock(&contents->lock);
+
+	content->change = change;
+
+	(void)pthread_mutex_unlock(&contents->lock);
+
+	/* Succeeded: what is written is the change's. */
+	return 0;
+}
+
+/* Has the changes send what a content wrote; on a worker. */
+static void
+content_sync_run(
+	struct rf_job *job)
+{
+	struct content_ask *ask;
+	struct rf_contents *contents;
+	struct rf_content *content;
+	struct rf_change *change;
+
+	ask = (struct content_ask *)job;
+	contents = ask->contents;
+	content = ask->content;
+
+	(void)pthread_mutex_lock(&contents->lock);
+
+	change = content->change;
+
+	(void)pthread_mutex_unlock(&contents->lock);
+
+	/* A content that wrote nothing has nothing to send. */
+	if (change == NULL)
+		(void)userfs_answer_done(ask->call);
+	else
+		rf_changes_sync(contents->options.changes, change, content_synced, ask->call);
+
+	content_asked(contents, content);
+	free(ask);
+}
+
+/* Answers a SYNC with what the changes said. */
+static void
+content_synced(
+	void *context,
+	int error)
+{
+	struct userfs_call *call;
+
+	call = context;
+	if (error == 0)
+		(void)userfs_answer_done(call);
+	else
+		(void)userfs_answer_error(call, content_errno(error));
+}
+
 /* Gives a released content to a worker once nothing runs for it; the lock is held. */
 static void
 content_maybe_finish(
@@ -2176,8 +2842,10 @@ content_maybe_finish(
 {
 	int error;
 
-	/* Not before the RELEASE, the answer to the OPEN and the last transfer. */
+	/* Not before the RELEASE, the answer to the OPEN, the last transfer and the last MODIFY or SYNC. */
 	if (content->released == 0 || content->running != 0U || content->answering != 0 || content->finishing != 0)
+		return;
+	if (content->changing != 0U)
 		return;
 
 	content->finishing = 1;
@@ -2200,20 +2868,18 @@ content_finish_run(
 	struct rf_content *content;
 	struct rf_contents *contents;
 	struct rf_content **at;
-	int keep;
 
 	finish = (struct content_finish *)job;
 	content = finish->content;
 	contents = content->contents;
 
-	(void)pthread_mutex_lock(&contents->lock);
-
-	keep = content->drop == 0;
-
-	(void)pthread_mutex_unlock(&contents->lock);
-
+	/*
+	 * Nothing else changes a released content with nothing running.  Its
+	 * change is left first: an open that waits for it off the list finds it.
+	 */
+	content_leave_change(contents, content);
 	rf_folders_let(contents->options.folders, content->node);
-	rf_cache_give(contents->options.cache, content->copy, keep, 0);
+	content_give_copy(contents, content, 0);
 
 	(void)pthread_mutex_lock(&contents->lock);
 

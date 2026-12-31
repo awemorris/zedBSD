@@ -74,6 +74,8 @@ uint64_t fake_size(const struct fake_file *file);
 int fake_descriptor(const struct fake_file *file);
 int fake_present(const struct fake_file *file);		/* 1: the OPEN said every byte is there */
 
+uint32_t fake_mount_flags(struct userfs_session *session);	/* the flags of its MOUNT */
+void fake_unused_next(struct userfs_session *session);	/* the next truncating open returns EINTR and releases its content unused */
 void fake_hold_releases(struct userfs_session *session);	/* RELEASE notices wait ... */
 void fake_deliver_releases(struct userfs_session *session);	/* ... until this */
 

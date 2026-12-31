@@ -114,8 +114,15 @@ struct rf_facts {
 	const struct rf_version *held;	/* the version of the files open on it, or NULL */
 	unsigned holds;			/* the opens that hold it */
 	int64_t held_ms;		/* when the version was taken */
-	struct rf_node *node;		/* the node, while held */
+	struct rf_node *node;		/* the node, while held or pinned */
 	struct rf_facts *held_next;	/* the facts that are held */
+	unsigned pinned;		/* the changes not sent that hold it */
+	struct rf_info kept;		/* what a pinned node is shown as while the server cannot be asked */
+	struct rf_facts *pinned_next;	/* the facts that are pinned */
+	int wrote;			/* what follows is filled */
+	struct rf_version wrote_version;	/* the version our own writing made */
+	struct timespec wrote_modified;	/* the times shown for that version */
+	struct timespec wrote_changed;
 };
 
 /* What somebody waits for. */
@@ -211,6 +218,7 @@ struct rf_folders {
 	struct rf_asking *askings;
 	struct rf_facts *lists;		/* the facts that hold a list */
 	struct rf_facts *held;		/* the facts of the nodes with open files */
+	struct rf_facts *pinned;	/* the facts of the nodes with changes not sent */
 };
 
 static int64_t folders_now_ms(void);
@@ -225,6 +233,10 @@ static struct rf_node *folders_node(struct rf_folders *folders, uint64_t number)
 static void folders_expire_folder(struct rf_node *folder);
 static void folders_note_link(struct rf_folders *folders, struct rf_node *node, int link);
 static void folders_unhold(struct rf_folders *folders, struct rf_facts *facts);
+static void folders_unpin_facts(struct rf_folders *folders, struct rf_facts *facts);
+static void folders_info_of(struct rf_node *node, struct rf_info *info);
+static int folders_pinned_below(const struct rf_folders *folders, const struct rf_node *node);
+static int folders_request_kept(struct rf_folders *folders, struct rf_waiter *waiter);
 static void folders_renew(struct rf_folders *folders, struct rf_node *node, const struct rf_info *info, int64_t began_ms);
 static void folders_renew_listed(struct rf_folders *folders, const struct rf_node *folder, const struct rf_names *names);
 static enum folders_known folders_cache(struct rf_folders *folders, struct rf_node *folder, const char *name, int64_t now_ms, int any, int64_t since_ms, struct rf_entry *found);
@@ -638,6 +650,219 @@ rf_folders_let(
 	(void)pthread_mutex_unlock(&folders->lock);
 }
 
+/*
+ * Keeps a file's node while it has changes that were not sent.
+ */
+int
+rf_folders_pin(
+	struct rf_folders *folders,
+	uint64_t number)
+{
+	struct rf_node *node;
+	struct rf_facts *facts;
+	int error;
+
+	(void)pthread_mutex_lock(&folders->lock);
+
+	/* Only a file that is still in the tree can be written. */
+	error = 0;
+	facts = NULL;
+	node = folders_node(folders, number);
+	if (node == NULL || node->kind != RF_KIND_FILE)
+		error = ESTALE;
+
+	/* The facts that keep the pin. */
+	if (error == 0) {
+		facts = folders_facts(folders, node);
+		if (facts == NULL)
+			error = EIO;
+	}
+
+	/* The first pin keeps what the node is shown as and puts it on the list. */
+	if (error == 0) {
+		if (facts->pinned == 0U) {
+			facts->node = node;
+			folders_info_of(node, &facts->kept);
+			facts->pinned_next = folders->pinned;
+			folders->pinned = facts;
+		}
+
+		facts->pinned++;
+		node->pinned++;
+	}
+
+	(void)pthread_mutex_unlock(&folders->lock);
+
+	/* Reports why it could not be held. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the node stays until it is unpinned. */
+	return 0;
+}
+
+/*
+ * Gives back a pin of rf_folders_pin.
+ */
+void
+rf_folders_unpin(
+	struct rf_folders *folders,
+	uint64_t number)
+{
+	struct rf_node *node;
+	struct rf_facts *facts;
+	int error;
+
+	(void)pthread_mutex_lock(&folders->lock);
+
+	/* A node taken out of the tree is still found by its number while pinned. */
+	facts = NULL;
+	error = rf_tree_find(folders->tree, number, &node);
+	if (error == 0)
+		facts = node->data;
+
+	/* The last pin takes it off the list. */
+	if (facts != NULL && facts->pinned > 0U) {
+		node->pinned--;
+		facts->pinned--;
+		if (facts->pinned == 0U)
+			folders_unpin_facts(folders, facts);
+	}
+
+	/* A node nothing holds any more may go now. */
+	rf_tree_settle(folders->tree);
+
+	(void)pthread_mutex_unlock(&folders->lock);
+}
+
+/*
+ * Takes the server's word of what our own writing made, and the times the
+ * programs go on seeing for it.
+ */
+void
+rf_folders_wrote(
+	struct rf_folders *folders,
+	uint64_t number,
+	const struct rf_info *info,
+	const struct timespec *modified,
+	const struct timespec *changed)
+{
+	struct rf_node *node;
+	struct rf_facts *facts;
+	struct rf_version version;
+	int64_t now_ms;
+	int error;
+
+	rf_version_of(info, &version);
+	now_ms = folders_now_ms();
+
+	(void)pthread_mutex_lock(&folders->lock);
+
+	/* A node let go of has nothing to remember. */
+	facts = NULL;
+	error = rf_tree_find(folders->tree, number, &node);
+	if (error == 0)
+		facts = folders_facts(folders, node);
+
+	if (facts != NULL) {
+		/* The answer is as new as can be, and newer than the lists. */
+		facts->info = *info;
+		facts->told = 1;
+		facts->began_ms = now_ms;
+		facts->until_ms = now_ms + folders->options.life_ms;
+		if (node->parent != NULL)
+			folders_expire_folder(node->parent);
+
+		/* The open files are of this version now. */
+		if (facts->held != NULL) {
+			*(struct rf_version *)facts->held = version;
+			facts->held_ms = now_ms;
+		}
+
+		/* The times of this version. */
+		facts->wrote = 1;
+		facts->wrote_version = version;
+		facts->wrote_modified = *modified;
+		facts->wrote_changed = *changed;
+		if (facts->pinned != 0U)
+			facts->kept = *info;
+	}
+
+	(void)pthread_mutex_unlock(&folders->lock);
+}
+
+/*
+ * Shows the times of our own writing while the server tells the version it
+ * made.
+ */
+void
+rf_folders_show_times(
+	struct rf_folders *folders,
+	uint64_t number,
+	struct rf_info *info)
+{
+	struct rf_node *node;
+	const struct rf_facts *facts;
+	struct rf_version version;
+	int same;
+	int error;
+
+	rf_version_of(info, &version);
+
+	(void)pthread_mutex_lock(&folders->lock);
+
+	/* Only a node that was written through this mount has times to show. */
+	facts = NULL;
+	error = rf_tree_find(folders->tree, number, &node);
+	if (error == 0)
+		facts = node->data;
+
+	if (facts != NULL && facts->wrote != 0) {
+		same = rf_version_same(&facts->wrote_version, &version);
+		if (same != 0) {
+			info->modified = facts->wrote_modified;
+			info->changed = facts->wrote_changed;
+			info->known |= RF_INFO_MODIFIED | RF_INFO_CHANGED;
+		}
+	}
+
+	(void)pthread_mutex_unlock(&folders->lock);
+}
+
+/*
+ * Gives what is known of a node without asking the server.
+ */
+int
+rf_folders_kept(
+	struct rf_folders *folders,
+	uint64_t number,
+	struct rf_info *info)
+{
+	struct rf_node *node;
+	const struct rf_facts *facts;
+	int error;
+
+	(void)pthread_mutex_lock(&folders->lock);
+
+	error = rf_tree_find(folders->tree, number, &node);
+	if (error == 0) {
+		facts = node->data;
+		if (facts != NULL && facts->pinned != 0U)
+			*info = facts->kept;
+		else
+			folders_info_of(node, info);
+	}
+
+	(void)pthread_mutex_unlock(&folders->lock);
+
+	/* Reports a node that is not there. */
+	if (error != 0)
+		return ESTALE;
+
+	/* Succeeded: info is what was last told. */
+	return 0;
+}
+
 /* Reads the monotonic clock in milliseconds. */
 static int64_t
 folders_now_ms(
@@ -697,9 +922,11 @@ folders_release(
 	facts = data;
 	folders_set_names(facts->folders, facts, NULL);
 
-	/* A held node's version goes with it. */
+	/* A held node's version goes with it, and a pinned node leaves the list. */
 	if (facts->held != NULL)
 		folders_unhold(facts->folders, facts);
+	if (facts->pinned != 0U)
+		folders_unpin_facts(facts->folders, facts);
 
 	free(facts);
 }
@@ -726,6 +953,131 @@ folders_unhold(
 	facts->holds = 0U;
 }
 
+/* Takes a node's facts off the list of the pinned; the lock is held. */
+static void
+folders_unpin_facts(
+	struct rf_folders *folders,
+	struct rf_facts *facts)
+{
+	struct rf_facts **at;
+
+	/* Unlinks them. */
+	for (at = &folders->pinned; *at != NULL; at = &(*at)->pinned_next) {
+		if (*at == facts) {
+			*at = facts->pinned_next;
+			break;
+		}
+	}
+
+	facts->pinned_next = NULL;
+	facts->pinned = 0U;
+}
+
+/*
+ * What is known of a node: its own word, else its folder's list's, else only
+ * its kind.  The lock is held.
+ */
+static void
+folders_info_of(
+	struct rf_node *node,
+	struct rf_info *info)
+{
+	const struct rf_facts *facts;
+	const struct rf_facts *above;
+	const struct rf_entry *entry;
+
+	/* What was told of the node itself. */
+	facts = node->data;
+	if (facts != NULL && facts->told != 0) {
+		*info = facts->info;
+		return;
+	}
+
+	/* What the list of its folder says. */
+	entry = NULL;
+	above = NULL;
+	if (node->parent != NULL)
+		above = node->parent->data;
+	if (above != NULL && above->names != NULL)
+		entry = folders_names_find(above->names, node->name);
+	if (entry != NULL && entry->known != 0) {
+		*info = entry->info;
+		return;
+	}
+
+	/* Only the kind is known. */
+	memset(info, 0, sizeof(*info));
+	info->kind = node->kind;
+}
+
+/* Tells whether a node is pinned or above a pinned one; the lock is held. */
+static int
+folders_pinned_below(
+	const struct rf_folders *folders,
+	const struct rf_node *node)
+{
+	const struct rf_facts *facts;
+	const struct rf_node *up;
+
+	/* The changes not sent are few; the way up from each is walked. */
+	for (facts = folders->pinned; facts != NULL; facts = facts->pinned_next) {
+		for (up = facts->node; up != NULL; up = up->parent) {
+			if (up == node)
+				return 1;
+		}
+	}
+
+	/* Nothing below it is held. */
+	return 0;
+}
+
+/*
+ * Answers a look or an attribute question from memory for a node that changes
+ * not sent keep, when the server cannot be asked.  Returns 1 when the waiter
+ * has its answer.  The lock is held.
+ */
+static int
+folders_request_kept(
+	struct rf_folders *folders,
+	struct rf_waiter *waiter)
+{
+	struct rf_node *node;
+	struct rf_node *child;
+	const struct rf_facts *facts;
+	int kept;
+
+	/* A list is not answered this way. */
+	if (folders->pinned == NULL || waiter->kind == FOLDERS_WAITER_LIST)
+		return 0;
+
+	/* The node asked about, or the name looked up in it. */
+	node = folders_node(folders, waiter->number);
+	if (node == NULL)
+		return 0;
+	if (waiter->kind == FOLDERS_WAITER_LOOK) {
+		child = rf_tree_child(folders->tree, node, waiter->name);
+		if (child == NULL)
+			return 0;
+		node = child;
+	}
+
+	/* Only what holds a change, or leads to one. */
+	kept = folders_pinned_below(folders, node);
+	if (kept == 0)
+		return 0;
+
+	facts = node->data;
+	if (facts != NULL && facts->pinned != 0U)
+		waiter->shown.info = facts->kept;
+	else
+		folders_info_of(node, &waiter->shown.info);
+	waiter->shown.number = node->number;
+	waiter->error = 0;
+
+	/* Succeeded: answered from memory. */
+	return 1;
+}
+
 /* Takes out of the tree a node with open files whose name tells another version now; the lock is held. */
 static void
 folders_renew(
@@ -741,6 +1093,10 @@ folders_renew(
 	/* Only a node with open files keeps what they read. */
 	facts = node->data;
 	if (facts == NULL || facts->held == NULL)
+		return;
+
+	/* What is not sent holds the node, whatever the server tells now. */
+	if (facts->pinned != 0U)
 		return;
 
 	/* What was asked before the open says nothing newer than the open saw. */
@@ -1079,6 +1435,7 @@ folders_request(
 	uint32_t name_max;
 	int connected;
 	int differ;
+	int settled;
 	int error;
 
 	/* A halted mount answers only ECANCELED. */
@@ -1136,8 +1493,15 @@ folders_request(
 		}
 	}
 
-	/* A server that cannot be reached or is silent answers nothing. */
+	/* A server that cannot be reached or is silent answers nothing, but what a change keeps. */
 	error = rf_server_ready(folders->options.server, &connected);
+	if (error != 0 || connected == 0) {
+		settled = folders_request_kept(folders, waiter);
+		if (settled != 0)
+			return 1;
+	}
+
+	/* Anything else waits for the server, or says why it cannot. */
 	if (error != 0) {
 		waiter->error = error;
 		return 1;
@@ -1538,6 +1902,7 @@ folders_ask_run(
 	int attempt;
 	int moved;
 	int settled;
+	int kept;
 	int halted;
 	int error;
 
@@ -1648,6 +2013,17 @@ folders_ask_run(
 	for (waiter = asking->waiters; waiter != NULL; waiter = next) {
 		next = waiter->next;
 		settled = 1;
+		kept = 0;
+		if (result.error == ENETUNREACH || result.error == ETIMEDOUT)
+			kept = folders_request_kept(folders, waiter);
+
+		/* A server that could not be reached leaves what a change keeps answered from memory. */
+		if (kept != 0) {
+			waiter->next = answers;
+			answers = waiter;
+			continue;
+		}
+
 		if (result.error != 0) {
 			waiter->error = result.error;
 
