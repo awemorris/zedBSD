@@ -9,7 +9,8 @@
  * Host tests for the "table NAME" write of /dev/acpi
  * (src/drivers/acpi/acpi-dev.c with acpi-text.c): the reads that follow
  * give the bytes of the firmware table of that signature, sixteen to a
- * line in hexadecimal.  A signature the firmware does not list gives an
+ * line in hexadecimal.  "table NAME N" asks for the Nth table of the
+ * signature.  A signature the firmware does not list gives an
  * error line, a name that is not four letters or digits is refused, a
  * text that does not fit in memory is refused whole, and a path written
  * is still evaluated.
@@ -91,9 +92,13 @@ static size_t fake_length;
 /* What the fake lookup answers when it is not zero, whatever is asked. */
 static int fake_lookup_error;
 
-/* How many times the table was looked up, and the signature asked last. */
+/* How many times a table was looked up, and the signature and the number asked last. */
 static unsigned fake_lookups;
 static char fake_asked[16];
+static unsigned fake_number;
+
+/* How many tables of the signature the fake firmware has, all of the same bytes. */
+static unsigned fake_count = 1;
 
 /* The largest block the interpreter's allocator gives; zero is no limit. */
 static size_t fake_alloc_limit;
@@ -202,19 +207,21 @@ drv_acpi_os_free(
 	free(pointer);
 }
 
-/* Lends the fake table when its signature is asked. */
+/* Lends the fake table when its signature and a number it has are asked. */
 int
-drv_acpi_table_lookup(
-	const char *signature,
+drv_acpi_table_numbered(
+	const char *name,
+	unsigned number,
 	const uint8_t **data,
 	size_t *length)
 {
 	fake_lookups++;
-	snprintf(fake_asked, sizeof(fake_asked), "%s", signature);
+	snprintf(fake_asked, sizeof(fake_asked), "%.4s", name);
+	fake_number = number;
 
 	if (fake_lookup_error != 0)
 		return fake_lookup_error;
-	if (strcmp(signature, fake_signature) != 0)
+	if (strncmp(name, fake_signature, 4) != 0 || number > fake_count)
 		return ENOENT;
 
 	*data = fake_bytes;
@@ -495,6 +502,30 @@ test_missing(
 	fake_lookup_error = 0;
 }
 
+/* A number after the signature asks for that table, and none asks for the first. */
+static void
+test_number(
+	struct file *file)
+{
+	static const uint8_t table[2] = { 0x55, 0xaa };
+	char expected[64];
+
+	set_table("SSDT", table, sizeof(table));
+	fake_count = 12;
+	expect_text(file, "table SSDT\n", "55 AA\n", 4096);
+	assert(strcmp(fake_asked, "SSDT") == 0 && fake_number == 1);
+	expect_text(file, "table SSDT 1\n", "55 AA\n", 4096);
+	assert(fake_number == 1);
+	expect_text(file, "table SSDT 12", "55 AA\n", 4096);
+	assert(fake_number == 12);
+
+	/* A number past the last gives an error line that names it. */
+	snprintf(expected, sizeof(expected), "table SSDT 13 = error %d\n", ENOENT);
+	expect_text(file, "table SSDT 13\n", expected, 4096);
+	assert(fake_number == 13);
+	fake_count = 1;
+}
+
 /* A name that is not four letters or digits is refused and looked up nowhere. */
 static void
 test_bad_name(
@@ -502,10 +533,13 @@ test_bad_name(
 {
 	static const char *const commands[] = {
 		"table ", "table \n", "table ABC\n", "table TPM2X\n", "table  TPM\n",
-		"table TP-2\n", "table TPM 2\n", "table \\_SB\n"
+		"table TP-2\n", "table TPM 2\n", "table \\_SB\n",
+		"table TPM2 0\n", "table TPM2  1\n", "table TPM2 -1\n", "table TPM2 1x\n",
+		"table TPM2 1 2\n", "table TPM2 1000\n", "table TPM2 4294967297\n", "table TPM2\t1\n"
 	};
 	static const uint8_t table[2] = { 0x12, 0x34 };
 	static const char with_nul[] = { 't', 'a', 'b', 'l', 'e', ' ', 'A', 'B', '\0', 'D' };
+	static const char nul_number[] = { 't', 'a', 'b', 'l', 'e', ' ', 'T', 'P', 'M', '2', ' ', '1', '\0', '2' };
 	static char output[OUTPUT_MAX];
 	unsigned lookups;
 	unsigned index;
@@ -522,6 +556,8 @@ test_bad_name(
 		assert(written == -EINVAL);
 	}
 	written = registered->write(file, with_nul, sizeof(with_nul));
+	assert(written == -EINVAL);
+	written = registered->write(file, nul_number, sizeof(nul_number));
 	assert(written == -EINVAL);
 	assert(fake_lookups == lookups);
 
@@ -602,6 +638,7 @@ main(void)
 	test_table(&file);
 	test_rewind(&file);
 	test_missing(&file);
+	test_number(&file);
 	test_bad_name(&file);
 	test_large(&file);
 	test_path(&file);
