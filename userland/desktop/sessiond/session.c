@@ -580,6 +580,7 @@ void
 sessiond_session_left(
 	void)
 {
+	struct sessiond_account account;
 	pid_t leader;
 	uid_t uid;
 	int matched;
@@ -622,6 +623,12 @@ sessiond_session_left(
 		sessiond_seat_keep_closed();
 	sessiond_log("SESSIOND SESSION left-over uid=%u pid=%ld leader=%d ended=%d at_ms=%lld", (unsigned)uid, (long)leader, matched, gone && ended,
 	    sessiond_milliseconds());
+
+	/* As at any end of a session: the record says it ended, and its saved networks are no longer joined. */
+	session_record(DEAD_PROCESS, leader, "");
+	memset(&account, 0, sizeof(account));
+	account.passwd.pw_uid = uid;
+	session_network_close(&account, -1, -1);
 
 	/* The record is done with. */
 	(void)unlink(KERN_SESSION_RUNNING);

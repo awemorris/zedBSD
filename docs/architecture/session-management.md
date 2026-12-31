@@ -223,7 +223,8 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      group's, and its user is the recorded one): `SIGTERM`, then after 20
      seconds `SIGKILL`, looked at again just before. The user's other processes
      are then ended as after a Log Out (not for root), whether or not the
-     leader still ran, and the record is removed.
+     leader still ran. The session is then recorded as ended in utmpx,
+     `networkd` is told that it closed, and the record is removed.
    - A `sessiond` told to stop meanwhile leaves the record for the next one.
 
 ---

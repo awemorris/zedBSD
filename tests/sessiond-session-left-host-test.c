@@ -15,7 +15,8 @@
  * The real session.c is included here.  Nothing the test runs reaches a
  * process of the host: kill only writes down what it was given, fork makes
  * no process (the child's side of a sweep is never run), and the list of
- * processes, the clock, the wait and the record's file are the test's own.
+ * processes, the clock, the wait, the record's file and utmpx are the test's
+ * own.
  *
  *   sh tests/sessiond-session-left-host-test.sh
  */
@@ -94,6 +95,11 @@ static long long test_changes_at;
 static long long test_stops_at;
 static int test_sweep_status;
 
+/* The utmpx records written: how many, and the last one's type and process. */
+static unsigned test_records;
+static int test_record_type;
+static pid_t test_record_pid;
+
 static int test_kill(pid_t pid, int signal_number);
 static pid_t test_fork(void);
 static pid_t test_waitpid(pid_t pid, int *status, int options);
@@ -102,6 +108,8 @@ static int test_ioctl(int descriptor, unsigned long request, void *argument);
 static int test_unlink(const char *path);
 static int test_nanosleep(const struct timespec *span, struct timespec *rest);
 static void test_syslog(int priority, const char *format, ...);
+static struct utmpx *test_pututxline(const struct utmpx *record);
+static int test_execv(const char *path, char *const *arguments);
 
 /*
  * From here to the end of the included source, the calls that could reach
@@ -117,6 +125,8 @@ int test_replaced_begin;
 #define unlink		test_unlink
 #define nanosleep	test_nanosleep
 #define syslog		test_syslog
+#define pututxline	test_pututxline
+#define execv		test_execv
 #include LEFT_SESSION_C
 #undef kill
 #undef fork
@@ -126,6 +136,8 @@ int test_replaced_begin;
 #undef unlink
 #undef nanosleep
 #undef syslog
+#undef pututxline
+#undef execv
 int test_replaced_end;
 
 volatile sig_atomic_t sessiond_stopping;
@@ -299,6 +311,27 @@ test_syslog(
 	(void)format;
 }
 
+static struct utmpx *
+test_pututxline(
+	const struct utmpx *record)
+{
+	test_records++;
+	test_record_type = record->ut_type;
+	test_record_pid = record->ut_pid;
+	return (struct utmpx *)record;
+}
+
+/* The command to networkd is run in a child, which the fake fork never makes. */
+static int
+test_execv(
+	const char *path,
+	char *const *arguments)
+{
+	(void)arguments;
+	printf("FAIL %s: ran %s\n", test_name, path);
+	exit(1);
+}
+
 static void
 test_check(
 	int condition,
@@ -372,6 +405,7 @@ test_start(
 	test_line_count = 0U;
 	test_time = 1000;
 	test_forks = 0U;
+	test_records = 0U;
 	test_kept_closed = 0U;
 	test_ends_on = SIGTERM;
 	test_changes_at = 0;
@@ -433,7 +467,9 @@ main(
 	sessiond_session_left();
 	test_check(test_sent(-TEST_LEADER, SIGTERM, NULL) == 1U && test_sent(TEST_LEADER, SIGTERM, NULL) == 1U, "the group and the leader are asked");
 	test_check(test_sent(TEST_LEADER, SIGKILL, NULL) == 0U, "nothing is killed");
-	test_check(test_forks == 1U && test_logged("leader=1 ended=1"), "the user's processes are swept, and all is gone");
+	test_check(test_forks == 2U && test_logged("leader=1 ended=1"), "the user's processes are swept, and all is gone");
+	test_check(test_logged("NETWORK session close uid=1001") && test_records == 1U && test_record_type == DEAD_PROCESS && test_record_pid == TEST_LEADER,
+	    "the session is recorded as ended and networkd told so");
 	test_check(test_kept_closed == 0U && !test_record_there(), "the record is removed");
 
 	/* A leader that stays: killed after its time, not before. */
@@ -459,19 +495,19 @@ main(
 		test_start(name, "500 1001\n", index == 1U ? 499 : TEST_LEADER, index == 2U ? 499 : TEST_LEADER, index == 0U ? TEST_OTHER : TEST_USER, 1);
 		sessiond_session_left();
 		test_check(test_call_count == 0U, "neither the process nor its group is signalled");
-		test_check(test_forks >= 1U && test_logged("leader=0") && !test_record_there(), "the user's processes are swept");
+		test_check(test_forks >= 2U && test_logged("leader=0") && !test_record_there(), "the user's processes are swept");
 	}
 
 	/* The leader has gone already: only the sweep. */
 	test_start("gone", "500 1001\n", TEST_LEADER, TEST_LEADER, TEST_USER, 0);
 	sessiond_session_left();
-	test_check(test_call_count == 0U && test_forks == 1U, "only the sweep");
+	test_check(test_call_count == 0U && test_forks == 2U, "only the sweep and the word to networkd");
 	test_check(test_logged("leader=0 ended=1") && !test_record_there(), "all is gone");
 
 	/* Root's session: its leader is ended, root's other processes are not swept. */
 	test_start("root", "500 0\n", TEST_LEADER, TEST_LEADER, 0U, 1);
 	sessiond_session_left();
-	test_check(test_sent(TEST_LEADER, SIGTERM, NULL) == 1U && test_forks == 0U, "no sweep of root's processes");
+	test_check(test_sent(TEST_LEADER, SIGTERM, NULL) == 1U && test_forks == 1U, "no sweep of root's processes, the word to networkd only");
 	test_check(!test_record_there(), "the record is removed");
 
 	/* The leader's user changes while it is waited for: no KILL reaches it. */
@@ -488,12 +524,13 @@ main(
 	sessiond_session_left();
 	test_check(test_time <= 1600 && test_sent(TEST_LEADER, SIGKILL, NULL) == 0U && test_forks == 0U, "the wait ends at once");
 	test_check(test_record_there() && test_kept_closed == 1U, "the record stays and the nodes are kept");
+	test_check(test_records == 0U && !test_logged("NETWORK session close"), "the session is not said ended");
 
 	/* A sweep that cannot say that none is left. */
 	test_start("unswept", "500 1001\n", TEST_LEADER, TEST_LEADER, TEST_USER, 1);
 	test_sweep_status = 1;
 	sessiond_session_left();
-	test_check(test_forks == 3U && test_logged("ended=0"), "three runs, and said not ended");
+	test_check(test_forks == 4U && test_logged("ended=0"), "three runs, and said not ended");
 	test_check(test_kept_closed == 1U && test_logged("SESSION left uid=1001"), "what is left is written down, the nodes kept");
 
 	/* The child of a sweep without a group looks at no group (kill(0, ...) would be its own). */
