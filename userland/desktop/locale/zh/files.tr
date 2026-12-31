@@ -74,6 +74,16 @@ msg	Search	搜索
 msg	Free Up Space on This Computer	释放此计算机上的空间
 # userland/desktop/files/ui-context.c:342
 msg	Sync Details...	同步详情…
+# userland/desktop/files/ui-context.c:495
+msg	Connect	连接
+# userland/desktop/files/ui-context.c:497
+msg	Disconnect	断开连接
+# userland/desktop/files/ui-context.c:500
+msg	Server Settings...	服务器设置...
+# userland/desktop/files/servers.c:767
+msg	Files on this server are open. Close them first.	此服务器上的文件已打开。请先关闭它们。
+# userland/desktop/files/servers.c:873
+msg	It could not be done: {1}	操作未能完成: {1}
 # userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	无法打开此文件夹。
 # userland/desktop/files/ui-grid.c:126

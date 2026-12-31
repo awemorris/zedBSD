@@ -2003,6 +2003,18 @@ test_changes(
 	begin(&call, 30000);
 	check_error(rf_sftp_backend.set(place, &call, "t", 0, &info), 0, "nothing to set");
 
+	/* An open file's times keep the same range. */
+	check_error(open_to(place, "t", RF_OPEN_WRITE, &file, &info), 0, "open t for its times");
+	if (file != NULL) {
+		info.modified.tv_sec = -1;
+		begin(&call, 30000);
+		check_error(rf_sftp_backend.set_file(place, &call, file, RF_SET_MODIFIED, &info), EINVAL, "an open file's time before 1970");
+		info.modified.tv_sec = (time_t)0x100000000LL;
+		begin(&call, 30000);
+		check_error(rf_sftp_backend.set_file(place, &call, file, RF_SET_MODIFIED, &info), EINVAL, "an open file's time past 32 bits");
+		check_error(close_in(place, file, &info), 0, "close t after its times");
+	}
+
 	/* The handle knows the size it wrote and resized. */
 	check_error(open_to(place, "t", RF_OPEN_READ | RF_OPEN_WRITE, &file, &info), 0, "open t");
 	if (file != NULL) {
@@ -2063,6 +2075,20 @@ test_write_broken(
 		check_error(close_in(place, file, &info), 0, "close it");
 	}
 	fake_all_closed("the writes");
+
+	/* A close the server says nothing about: a written file is not told as it was, a read one is. */
+	check_error(open_to(place, "closefstat", RF_OPEN_WRITE, &file, &info), 0, "open the file not told at its close");
+	if (file != NULL) {
+		check_error(write_in(place, file, 0, bytes, sizeof(bytes), NULL), 0, "write it");
+		check_error(close_in(place, file, &info), 0, "close the written one");
+		check(info.kind == RF_KIND_NONE, "a written file the server did not tell is RF_KIND_NONE");
+	}
+	check_error(open_in(place, "closefstat", &file, &info), 0, "open it to read");
+	if (file != NULL) {
+		check_error(close_in(place, file, &info), 0, "close the read one");
+		check(info.kind == RF_KIND_FILE && info.size == 100000, "a read file keeps what the open told");
+	}
+	fake_all_closed("the closes without a look");
 	check_error(open_to(place, "w-cut", RF_OPEN_WRITE, &file, &info), 0, "open the file whose server leaves");
 	if (file != NULL) {
 		check_error(write_in(place, file, 0, bytes, sizeof(bytes), &unsure), ENOTCONN, "the server leaves on a write");
@@ -2428,6 +2454,7 @@ main(
 	test_changes(&servers[1], 0);
 	test_contract(&servers[0]);
 	test_contract(&servers[1]);
+	test_contract(&servers[2]);
 	test_write_cut(&servers[0]);
 	test_close_full(&servers[0]);
 	test_left_open(&servers[0]);

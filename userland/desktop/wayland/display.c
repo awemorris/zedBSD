@@ -706,6 +706,9 @@ adopt_commit(
 		server->awaiting--;
 	}
 
+	/* The commit that answers the telling, for KWL PERF pace (awaited or not). */
+	kwl_compose_answered(server, surface);
+
 	/* A commit of anything but a cursor: its time, which Home's picture drawn in the quiet waits on (layer-cache.c). */
 	if (!surface->cursor_role)
 		server->commit_ms = kwl_milliseconds();
