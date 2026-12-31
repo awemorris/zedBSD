@@ -460,6 +460,8 @@ struct browser_view {
 	uint8_t history_marks[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
+	/* The view begins with about:blank for a page that reaches it, whose place the next document takes (until one did). */
+	int blank_begin;
 	/* How many times the view came to a new entry of its history (browser_view_visit). */
 	uint64_t visits;
 	layout_unit scroll_y;
@@ -888,6 +890,7 @@ static void view_script_navigation_of(struct browser_view *view, struct page *pa
 static void view_parse_navigation(struct browser_view *view);
 static void view_end_loader(struct browser_view *view);
 static void view_script_open(struct browser_view *view);
+static void view_blank_step(const struct browser_view *view, int *step, size_t *history_index);
 static void view_script_fullscreen(struct browser_view *view);
 static void view_fullscreen_left(struct browser_view *view);
 static int view_start_request(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const char *method, const char *content_type, const unsigned char *body, size_t body_length);
@@ -8564,6 +8567,17 @@ view_opener_settle(
 }
 
 /*
+ * Notes that the view was made for a page that reaches it by its number: it
+ * begins with about:blank, which gives its place to the next document.
+ */
+void
+view_opened(
+	struct browser_view *view)
+{
+	view->blank_begin = 1;
+}
+
+/*
  * Asks the program to close the view's window (the close_window callback),
  * on the thread that runs the view's scripts.  The program closes it later,
  * not inside the callback; one without the callback closes no window.
@@ -8916,6 +8930,9 @@ view_navigate(
 	int background;
 	int remote;
 	int error;
+
+	/* The document after the blank page a view begins with takes its place. */
+	view_blank_step(view, &step, &history_index);
 
 	/* A navigation begins: its marks start over. */
 	view_stats_navigation(&view->stats);
@@ -10073,6 +10090,13 @@ view_show_page(
 		view->history_index = history_index;
 	}
 
+	/* The blank page a view began with gave its place to this document, or a page that is not blank was added after it. */
+	if (step == VIEW_STEP_REPLACE) {
+		view->blank_begin = 0;
+	} else if (step == VIEW_STEP_NEW && !page->opener.blank) {
+		view->blank_begin = 0;
+	}
+
 	/*
 	 * A step with a document of its own anew is not yet left.  A step gone to keeps the mark it was left with, and its
 	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries;
@@ -10167,6 +10191,9 @@ view_start_request(
 	char *copy;
 	int web;
 	int error;
+
+	/* The document after the blank page a view begins with takes its place. */
+	view_blank_step(view, &step, &history_index);
 
 	/* One load at a time. */
 	view_stop_load(view, 0);
@@ -17818,4 +17845,24 @@ view_target(
 
 	/* Succeeded: the target describes a complete attachment. */
 	return 0;
+}
+
+/*
+ * Turns the new step that follows the blank page a view begins with (one made
+ * with a number) into one that replaces it.  Asked at a navigation's start,
+ * before its page reads how many entries there are.
+ */
+static void
+view_blank_step(
+	const struct browser_view *view,
+	int *step,
+	size_t *history_index)
+{
+	/* Only the next document after the blank page a view began with, while it is the one entry. */
+	if (!view->blank_begin || view->history_count != 1U || *step != VIEW_STEP_NEW)
+		return;
+
+	/* It takes the blank page's place. */
+	*step = VIEW_STEP_REPLACE;
+	*history_index = view->history_index;
 }

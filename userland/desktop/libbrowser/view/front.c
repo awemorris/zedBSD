@@ -164,7 +164,8 @@ enum front_note_kind {
 	FRONT_NOTE_ZOOM,
 	FRONT_NOTE_LIBRARY_ASK,
 	FRONT_NOTE_FIND,
-	FRONT_NOTE_FIND_ASK
+	FRONT_NOTE_FIND_ASK,
+	FRONT_NOTE_CLOSE
 };
 
 /*
@@ -355,6 +356,8 @@ struct view_front {
 	struct wb_vector notes;
 	size_t console_dropped;
 	int redraw_noted;
+	/* A page's asking to close its window waits for the program (under lock). */
+	int close_noted;
 	int wake_owed;
 	struct view_commit *latest;
 	int opportunity;
@@ -474,6 +477,7 @@ static void front_zoom(void *context, struct browser_view *view, int step);
 static void front_library_ask(void *context, struct browser_view *view, int what);
 static void front_find_told(void *context, struct browser_view *view, const struct browser_find *found);
 static void front_find_ask(void *context, struct browser_view *view, int step);
+static void front_close_window(void *context, struct browser_view *view);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -556,6 +560,8 @@ view_front_create(
 		front->inner.find_told = front_find_told;
 	if (front->program.find_ask != NULL)
 		front->inner.find_ask = front_find_ask;
+	if (front->program.close_window != NULL)
+		front->inner.close_window = front_close_window;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -2670,6 +2676,10 @@ front_run(
 			entered = opener_enter(instance->openers, front->options.window_number, front_opener_ring, front->frames);
 			if (entered != 0)
 				browser_open_drop(instance, front->options.window_number);
+
+			/* A view made with a number begins with a blank page that gives its place to the next document. */
+			if (front->options.window_number != 0U)
+				view_opened(view);
 			front_publish(front);
 		}
 
@@ -5182,6 +5192,45 @@ front_focus_left(
 	(void)front_note(context, &note);
 }
 
+/* A page asks to close its window (on the script thread): the program is told on its thread, once until it was. */
+static void
+front_close_window(
+	void *context,
+	struct browser_view *view)
+{
+	struct view_front *front;
+	struct front_note note;
+	int owed;
+	int error;
+
+	UNUSED_PARAMETER(view);
+
+	/* One asking waits for the program at a time. */
+	front = context;
+	wb_mutex_lock(&front->lock);
+
+	owed = front->close_noted;
+	front->close_noted = 1;
+
+	wb_mutex_unlock(&front->lock);
+
+	/* The notification. */
+	if (owed)
+		return;
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_CLOSE;
+	error = front_note(front, &note);
+	if (error == 0)
+		return;
+
+	/* One not queued for want of memory lets the next asking try. */
+	wb_mutex_lock(&front->lock);
+
+	front->close_noted = 0;
+
+	wb_mutex_unlock(&front->lock);
+}
+
 /*
  * The pointer drags the selected text out (on the script thread): the program
  * gets a copy of the forms on its thread; the page does not wait.
@@ -5569,6 +5618,16 @@ front_tell(
 		error = calls->open_window(calls->context, view, note->open);
 		if (error == 0)
 			note->ticket.number = 0U;
+		break;
+	case FRONT_NOTE_CLOSE:
+		/* An asking made from here on, the callback's included, is told anew. */
+		wb_mutex_lock(&front->lock);
+
+		front->close_noted = 0;
+
+		wb_mutex_unlock(&front->lock);
+		if (calls->close_window != NULL)
+			calls->close_window(calls->context, view);
 		break;
 	case FRONT_NOTE_FULLSCREEN:
 		if (calls->fullscreen == NULL)
