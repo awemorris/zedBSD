@@ -62,6 +62,7 @@ change_pread(
 	size_t done;
 	ssize_t read_here;
 
+	*got = 0;
 	for (done = 0; done < size; done += (size_t)read_here) {
 		read_here = pread(descriptor, bytes + done, size - done, (off_t)(offset + done));
 		if (read_here < 0 && errno == EINTR) {
@@ -273,6 +274,63 @@ rf_change_send_units(
 	}
 
 	/* Succeeded: the server has every unit that differed. */
+	return 0;
+}
+
+/*
+ * Writes the whole units from first to end of a file that is still being
+ * written, up to 1 MiB at a time; stops for a halt, a write, an fsync or a
+ * release.
+ */
+int
+rf_change_send_grown(
+	struct change_sender *sender,
+	struct rf_change *change,
+	uint64_t first,
+	uint64_t end)
+{
+	struct rf_changes *changes;
+	struct change_unit batch[CHANGE_BATCH];
+	uint8_t *place;
+	uint64_t unit;
+	size_t got;
+	unsigned count;
+	int stop;
+	int error;
+
+	changes = sender->changes;
+	for (unit = first; unit < end; unit += count) {
+		(void)pthread_mutex_lock(&changes->lock);
+
+		stop = changes->halting != 0 || change->wanted != 0 || change->waiters != NULL || change->modifiers == 0;
+
+		(void)pthread_mutex_unlock(&changes->lock);
+
+		if (stop != 0)
+			return CHANGE_YIELD;
+
+		/* A run of whole units. */
+		for (count = 0; count < CHANGE_BATCH && unit + count < end; count++) {
+			place = sender->buffer + (size_t)count * RF_UNIT;
+			error = change_pread(change->descriptor, place, RF_UNIT, (unit + count) * RF_UNIT, &got);
+			if (error != 0)
+				return EIO;
+			if (got != RF_UNIT)
+				break;
+			batch[count].length = (uint32_t)got;
+			change_hash(place, got, batch[count].hash);
+		}
+
+		/* A file cut meanwhile has no more whole units. */
+		if (count == 0)
+			break;
+
+		error = change_write(sender, change, unit, count, batch);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the server has what the file grew by. */
 	return 0;
 }
 

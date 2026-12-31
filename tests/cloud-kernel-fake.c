@@ -114,6 +114,8 @@ struct userfs_session {
 	struct userfs_call *held_first;	/* RELEASE notices not delivered yet */
 	struct userfs_call *held_last;
 	int hold;
+	int unused_next;		/* the next truncating OPEN's caller does not take the answer */
+	uint32_t flags;			/* of the MOUNT */
 	struct fake_content *contents;
 	uint64_t next_content;
 	int gone;
@@ -132,6 +134,8 @@ static struct userfs_session *fake_sessions;
 static unsigned fake_busy;
 
 static void fake_violation(const char *text);
+static int fake_take_unused(struct userfs_session *session);
+static void fake_release_unused(struct userfs_session *session, struct fake_content *content);
 static void fake_check_errno(int error);
 static struct userfs_call *fake_call_new(struct userfs_session *session, uint32_t kind);
 static void fake_call_free(struct userfs_call *call);
@@ -180,6 +184,7 @@ userfs_session_open(
 		return ENOMEM;
 	session->operations = *operations;
 	session->context = context;
+	session->flags = options->flags;
 	(void)pthread_mutex_init(&session->lock, NULL);
 	(void)pthread_cond_init(&session->queued, NULL);
 	session->next_content = 1U;
@@ -803,6 +808,12 @@ fake_open(
 	content->links = info.st_nlink;
 	fake_snapshot(content);
 	fake_call_free(call);
+	/* A caller that was interrupted leaves the content to be released unused. */
+	if ((flags & USERFS_OPEN_TRUNCATE) != 0U && fake_take_unused(session) != 0) {
+		fake_release_unused(session, content);
+		free(made);
+		return EINTR;
+	}
 	/* The answer to a truncating OPEN counts as MODIFY. */
 	if ((flags & USERFS_OPEN_TRUNCATE) != 0U) {
 		if (content->size != 0U)
@@ -922,7 +933,8 @@ fake_sync(
 	struct userfs_call *call;
 
 	fake_write_back(file->content);
-	if (file->content->modified == 0)
+	/* As the kernel: every fsync of a writable mount is asked, changed or not. */
+	if ((file->session->flags & USERFS_MOUNT_READONLY) != 0U)
 		return 0;
 	if (file->session->dead != 0)
 		return 0;
@@ -1185,6 +1197,55 @@ fake_present(
 	const struct fake_file *file)
 {
 	return file->content->present;
+}
+
+uint32_t
+fake_mount_flags(
+	struct userfs_session *session)
+{
+	return session->flags;
+}
+
+void
+fake_unused_next(
+	struct userfs_session *session)
+{
+	(void)pthread_mutex_lock(&session->lock);
+	session->unused_next = 1;
+	(void)pthread_mutex_unlock(&session->lock);
+}
+
+/* Takes the order of fake_unused_next; 1 when it was given. */
+static int
+fake_take_unused(
+	struct userfs_session *session)
+{
+	int given;
+
+	(void)pthread_mutex_lock(&session->lock);
+	given = session->unused_next;
+	session->unused_next = 0;
+	(void)pthread_mutex_unlock(&session->lock);
+	return given;
+}
+
+/* Releases a content that no program took, as the kernel does, and forgets it. */
+static void
+fake_release_unused(
+	struct userfs_session *session,
+	struct fake_content *content)
+{
+	struct userfs_call *call;
+
+	call = fake_call_new(session, USERFS_RELEASE);
+	call->node = content->node;
+	call->content = content->content;
+	call->flags = USERFS_RELEASE_UNUSED;
+	(void)close(content->descriptor);
+	free(content->shadow);
+	free(content->units);
+	free(content);
+	fake_queue(session, call);
 }
 
 void
@@ -1492,6 +1553,9 @@ fake_modify(
 	ssize_t got;
 	int error;
 
+	/* The kernel refuses a write on a read-only mount before it asks. */
+	if ((session->flags & USERFS_MOUNT_READONLY) != 0U)
+		return EROFS;
 	if (content->modified != 0)
 		return 0;
 	error = fake_fetch_range(session, content, 0U, content->size);

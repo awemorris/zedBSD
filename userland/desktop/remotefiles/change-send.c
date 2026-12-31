@@ -12,11 +12,14 @@
  * The server's file is written only while it is the version the change knows
  * (seen).  That version moves on only by the change's own writing: by what a
  * close of the handle that was written tells, or by a look at the name that
- * agrees with it.  A handle is kept from one round to the next only after a
- * flush that was followed by such a look, and the name is looked at again
- * before the handle is used; a round that stops for any reason closes it.  A
- * size or a version that cannot be the change's own blocks the change, and so
- * does a handle lost before it told what it held.
+ * agrees with it.  A handle is kept from one round to the next only after such
+ * a look (after a flush, or after the units a growing file got), and the name
+ * is looked at again before the handle is used; a round that stops for any
+ * reason closes it.  A size or a version that cannot be the change's own blocks
+ * the change, and so does a handle lost before it told what it held.
+ *
+ * A file that stays open and grows is sent every grow_ms, only the whole units
+ * past what the server has; it is never blocked by that.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"
@@ -31,8 +34,11 @@ static unsigned change_can(struct rf_changes *changes);
 static void change_back_off(struct rf_change *change, int64_t first_ms, int64_t most_ms);
 static int change_wants_send(const struct rf_change *change);
 static void change_drop_over(struct rf_change *change);
-static struct rf_change *change_pick(struct rf_changes *changes, int connected, int64_t now_ms, int64_t *wake_ms, int *put_away);
-static int change_run(struct change_sender *sender, struct rf_change *change, int put_away, int connected);
+static struct rf_change *change_pick(struct rf_changes *changes, int connected, int64_t now_ms, int64_t *wake_ms, int *put_away, int *grow);
+static int change_grows(const struct rf_changes *changes, const struct rf_change *change, int connected);
+static int change_run(struct change_sender *sender, struct rf_change *change, int put_away, int grow, int connected);
+static void change_grow(struct change_sender *sender, struct rf_change *change);
+static int change_grown(struct rf_changes *changes, struct rf_change *change);
 static int change_send(struct change_sender *sender, struct rf_change *change);
 static int change_open(struct rf_changes *changes, struct rf_change *change);
 static int change_resize(struct rf_changes *changes, struct rf_change *change, uint64_t size);
@@ -124,6 +130,7 @@ rf_change_sender_main(
 	int64_t poll_ms;
 	int connected;
 	int put_away;
+	int grow;
 	int freed;
 
 	sender = argument;
@@ -146,7 +153,7 @@ rf_change_sender_main(
 		/* Nothing to do: sleeps until a change does or a time comes. */
 		now_ms = rf_change_now_ms();
 		wake_ms = now_ms + poll_ms;
-		change = change_pick(changes, connected, now_ms, &wake_ms, &put_away);
+		change = change_pick(changes, connected, now_ms, &wake_ms, &put_away, &grow);
 		if (change == NULL) {
 			changes->idle++;
 			if (changes->list == NULL)
@@ -163,7 +170,7 @@ rf_change_sender_main(
 
 		(void)pthread_mutex_unlock(&changes->lock);
 
-		freed = change_run(sender, change, put_away, connected);
+		freed = change_run(sender, change, put_away, grow, connected);
 		if (freed == 0) {
 			(void)pthread_mutex_lock(&changes->lock);
 
@@ -183,8 +190,8 @@ rf_change_sender_main(
 
 /*
  * Chooses the change a sender takes next, an fsync's first and then the one
- * that waited longest; NULL when there is none, with *wake_ms made earlier
- * when one becomes due.  The lock is held.
+ * that waited longest, and last a growing file (*grow); NULL when there is
+ * none, with *wake_ms made earlier when one becomes due.  The lock is held.
  */
 static struct rf_change *
 change_pick(
@@ -192,9 +199,11 @@ change_pick(
 	int connected,
 	int64_t now_ms,
 	int64_t *wake_ms,
-	int *put_away)
+	int *put_away,
+	int *grow)
 {
 	struct rf_change *change;
+	struct rf_change *grower;
 	struct rf_change *best;
 	struct change_waiter *waiter;
 	int best_put_away;
@@ -202,9 +211,11 @@ change_pick(
 	int waiting;
 	int disk;
 	int net;
+	int growing;
 	int end;
 
 	best = NULL;
+	grower = NULL;
 	best_put_away = 0;
 	best_waiting = 0;
 	for (change = changes->list; change != NULL; change = change->next) {
@@ -213,6 +224,15 @@ change_pick(
 		if (connected != 0 && change->offline != 0) {
 			change->offline = 0;
 			change->due_ms = now_ms;
+		}
+
+		/* A file that stays open is sent as it grows, after everything else. */
+		growing = change_grows(changes, change, connected);
+		if (growing != 0 && change->grow_due_ms > now_ms) {
+			if (change->grow_due_ms < *wake_ms)
+				*wake_ms = change->grow_due_ms;
+		} else if (growing != 0 && (grower == NULL || change->grow_due_ms < grower->grow_due_ms)) {
+			grower = change;
 		}
 
 		/* What nobody uses and the server has, or nobody wants, is put away. */
@@ -262,9 +282,30 @@ change_pick(
 		best_put_away = end;
 	}
 	*put_away = best_put_away;
+	*grow = 0;
+	if (best == NULL && grower != NULL) {
+		best = grower;
+		*grow = 1;
+	}
 
 	/* Succeeded: the change, or NULL. */
 	return best;
+}
+
+/* Tells whether a change is of a file still being written that may be sent as it grows; the lock is held. */
+static int
+change_grows(
+	const struct rf_changes *changes,
+	const struct rf_change *change,
+	int connected)
+{
+	if (changes->options.grow_ms <= 0 || connected == 0 || change->grow_off != 0)
+		return 0;
+	if (change->modifiers == 0 || change->waiters != NULL)
+		return 0;
+
+	/* Not one that is blocked, held or done with. */
+	return change->blocked == 0 && change->unflushed == 0 && change->unwanted == 0 && change->sent == 0 && change->held_by == NULL;
 }
 
 /* Tells whether an fsync waits on a change no sender can take, so that this one gives way.  The lock is held. */
@@ -302,6 +343,7 @@ change_run(
 	struct change_sender *sender,
 	struct rf_change *change,
 	int put_away,
+	int grow,
 	int connected)
 {
 	struct rf_changes *changes;
@@ -313,6 +355,10 @@ change_run(
 	if (put_away != 0) {
 		freed = rf_change_put_away(changes, change, &sender->answers);
 		return freed;
+	}
+	if (grow != 0) {
+		change_grow(sender, change);
+		return 0;
 	}
 
 	error = rf_change_disk(changes, change, &sender->answers);
@@ -337,6 +383,114 @@ change_run(
 
 	freed = change_send(sender, change);
 	return freed;
+}
+
+/*
+ * Sends the whole units that a file still being written has grown past what
+ * the server has, without a flush, a close or a time.  A server's file that is
+ * not the one known is left for the release to find.  The caller has the
+ * change.
+ */
+static void
+change_grow(
+	struct change_sender *sender,
+	struct rf_change *change)
+{
+	struct rf_changes *changes;
+	struct stat status;
+	uint64_t size;
+	uint64_t first;
+	int looked;
+	int keep;
+	int taken;
+	int error;
+
+	changes = sender->changes;
+	(void)pthread_mutex_lock(&changes->lock);
+
+	change->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
+
+	(void)pthread_mutex_unlock(&changes->lock);
+
+	looked = fstat(change->descriptor, &status);
+	if (looked != 0)
+		return;
+	size = (uint64_t)status.st_size;
+
+	/* Nothing past what the server has is asked about nothing. */
+	if (change->server_size != CHANGE_UNKNOWN && size / RF_UNIT <= (change->server_size + RF_UNIT - 1U) / RF_UNIT)
+		return;
+
+	rf_change_fit(change, size);
+	error = change_open(changes, change);
+	if (error == 0) {
+		first = (change->server_size + RF_UNIT - 1U) / RF_UNIT;
+		error = rf_change_send_grown(sender, change, first, size / RF_UNIT);
+	}
+
+	/* What was written must be told by the name before the handle is kept. */
+	if (change->written != 0) {
+		taken = change_grown(changes, change);
+		if (taken != 0)
+			error = taken;
+	}
+	if (error == 0 || (error == CHANGE_YIELD && change->written == 0))
+		return;
+
+	/* Somebody else's file: nothing more until the next write; the release finds it. */
+	if (error == ESTALE) {
+		(void)pthread_mutex_lock(&changes->lock);
+
+		change->grow_off = 1;
+
+		(void)pthread_mutex_unlock(&changes->lock);
+	}
+	keep = error == CHANGE_YIELD || error == CHANGE_LATER;
+	change_drop_file(changes, change, keep);
+}
+
+/* Takes the version the name shows after a growing file got its units; returns 0 or why not. */
+static int
+change_grown(
+	struct rf_changes *changes,
+	struct rf_change *change)
+{
+	struct rf_info info;
+	struct rf_version version;
+	int other;
+	int error;
+
+	error = change_look(changes, change, &info);
+	if (error != 0)
+		return error;
+	if (info.kind != RF_KIND_FILE)
+		return EIO;
+
+	/*
+	 * Only the size the writes made is the change's own: another writer's
+	 * file is left, and its version is not taken for the change's, neither
+	 * here nor by the close.
+	 */
+	if (change->server_size != CHANGE_UNKNOWN && info.size != change->server_size) {
+		change->written = 0;
+		return ESTALE;
+	}
+
+	/* A name that leads to another file is another's. */
+	rf_version_of(&info, &version);
+	other = (version.known & change->edit->seen.known & RF_INFO_ID) != 0 && version.id != change->edit->seen.id;
+	if (other != 0)
+		return ESTALE;
+
+	change->edit->seen = version;
+	change->written = 0;
+	change->timed = 0;
+	error = change_save(changes, change);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the version is the change's own. */
+	return 0;
 }
 
 /*

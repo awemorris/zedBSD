@@ -6,22 +6,21 @@
  */
 
 /*
- * The touch of a view of editable text (ws090-p003, plan/ws090/design.md
- * section 6.1; the user's decision of 2026-09-29: in a text view one
- * finger selects and two fingers scroll).
+ * The touch of a view of editable text: one finger scrolls the text, a long
+ * press selects a word and goes on to drag its end, and the handles at a
+ * selection's ends move them.
  *
- * This file keeps the selection the fingers make: a tap puts the caret, a
- * double tap selects a word, one finger's drag selects from where it
- * touched, and a drag that starts on a handle moves that end.  Which
- * finger's gesture is which is kl_ui's (ui.c); the positions are the
- * view's (its three answers).  All points here are in the view's content
- * coordinates except the context menu's place, which is the window's.
+ * This file keeps the selection the fingers make: a tap puts the caret (or,
+ * inside a selection the fingers made, shows or hides the bar), a double tap
+ * selects a word, and a drag of a handle moves that end.  Which finger's
+ * gesture is which is kl_ui's (ui.c); the positions are the view's (its
+ * three answers).  All points here are in the view's content coordinates
+ * except the context menu's place, which is the window's.
  *
- * KL_VERSION 74 (ws190-p002, plan/ws190/phase001/phase.md section 2.1):
- * a selection the fingers made shows the bar of editing buttons (bar) when
- * the fingers are off it: after a double tap, and after a drag that left a
- * selection; a drag hides it while it lasts, a tap, the keys' selection and
- * a long press take it away.
+ * A selection the fingers made shows the bar of editing buttons (bar) when
+ * the fingers are off it: after a double tap, a long press on text, and
+ * after a drag that left a selection; a drag hides it while it lasts, and
+ * a tap outside the selection or a long press on empty space takes it away.
  */
 
 #include "internal.h"
@@ -29,7 +28,7 @@
 #include <math.h>
 #include <string.h>
 
-static int touch_near_handle(const struct kl_text_touch *touch, size_t position, double x, double y, unsigned scale);
+static int touch_near_handle(const struct kl_text_touch *touch, size_t position, double x, double y);
 static void touch_grip(struct kl_text_touch *touch, double x, double y);
 static double touch_edge_speed(double place, double size, unsigned scale);
 static void touch_set_bar(struct kl_text_touch *touch, int bar);
@@ -86,6 +85,20 @@ kl_text_touch_tap(
 	position = touch->view->position_at(touch->data, x, y);
 	touch->selecting = 0;
 	touch->handle = KL_TEXT_HANDLE_NONE;
+
+	/* Once inside a selection the fingers made: the bar comes or goes, the selection stays. */
+	if (!twice && touch->handles) {
+		start = touch->anchor;
+		end = touch->caret;
+		if (start > end) {
+			start = touch->caret;
+			end = touch->anchor;
+		}
+		if (position >= start && position <= end) {
+			kl_text_touch_toggle_bar(touch);
+			return;
+		}
+	}
 
 	/* Once: the caret there, nothing selected, no bar. */
 	if (!twice) {
@@ -208,29 +221,14 @@ kl_text_touch_long_press(
 
 /*
  * One finger's drag begins at a point: on a handle it moves that end,
- * anywhere else it selects from the point.
+ * anywhere else it selects from the point.  For a program that hands the
+ * fingers out on its own (kl_ui scrolls with one finger instead).
  */
 void
 kl_text_touch_drag_begin(
 	struct kl_text_touch *touch,
 	double x,
 	double y)
-{
-	/* Default scale (100 % / logical units). */
-	keiui_text_touch_drag_begin(touch, x, y, KL_SCALE_BASE);
-}
-
-/*
- * One finger's drag begins at a point: on a handle it moves that end,
- * anywhere else it selects from the point, with handle reach and knob
- * geometry scaled by scale (in 96ths).
- */
-void
-keiui_text_touch_drag_begin(
-	struct kl_text_touch *touch,
-	double x,
-	double y,
-	unsigned scale)
 {
 	size_t other;
 	int near;
@@ -248,7 +246,7 @@ keiui_text_touch_drag_begin(
 
 	/* A handle under the finger: the caret is always the end that moves, so the anchor is the other one. */
 	if (touch->handles) {
-		near = touch_near_handle(touch, touch->caret, x, y, scale);
+		near = touch_near_handle(touch, touch->caret, x, y);
 		if (near) {
 			touch->handle = KL_TEXT_HANDLE_CARET;
 			touch_grip(touch, x, y);
@@ -256,7 +254,7 @@ keiui_text_touch_drag_begin(
 		}
 
 		/* The anchor's handle: the ends change places. */
-		near = touch_near_handle(touch, touch->anchor, x, y, scale);
+		near = touch_near_handle(touch, touch->anchor, x, y);
 		if (near) {
 			other = touch->caret;
 			touch->caret = touch->anchor;
@@ -532,26 +530,21 @@ touch_near_handle(
 	const struct kl_text_touch *touch,
 	size_t position,
 	double x,
-	double y,
-	unsigned scale)
+	double y)
 {
 	struct kl_rect rect;
-	double factor;
 	double centre_x;
 	double centre_y;
 	double distance;
 
-	/* Scale factor from logical units to the touch view's coordinates. */
-	factor = (scale != 0U) ? (double)scale / (double)KL_SCALE_BASE : 1.0;
-
 	/* The knob's centre under the end's caret. */
 	touch->view->caret_rect(touch->data, position, &rect);
 	centre_x = (double)rect.x;
-	centre_y = (double)(rect.y + rect.height) + ((double)KL_TEXT_HANDLE / 2.0) * factor;
+	centre_y = (double)(rect.y + rect.height) + (double)KL_TEXT_HANDLE / 2.0;
 
 	/* Within the reach. */
 	distance = hypot(x - centre_x, y - centre_y);
-	if (distance > ((double)KL_TEXT_HANDLE_REACH / 2.0) * factor)
+	if (distance > (double)KL_TEXT_HANDLE_REACH / 2.0)
 		return 0;
 
 	/* Succeeded: the finger is on the handle. */
