@@ -816,7 +816,8 @@ rdp_gfx_decode_avc_pdu(
 			return error;
 
 		/* The chroma layer is the rest. */
-		error = decode_avc420_layer(r.data + r.pos, rdp_reader_rem(&r),
+		rest = rdp_reader_rem(&r);
+		error = decode_avc420_layer(r.data + r.pos, rest,
 					    &out->chroma, chroma_rects,
 					    chroma_quants, max_rects);
 		if (error != RDP_OK)
@@ -826,7 +827,8 @@ rdp_gfx_decode_avc_pdu(
 		return RDP_OK;
 	} else if (out->avc444_mode == RDP_AVC444_MODE_LUMA_ONLY) {
 		/* A luma layer alone. */
-		error = decode_avc420_layer(r.data + r.pos, rdp_reader_rem(&r),
+		rest = rdp_reader_rem(&r);
+		error = decode_avc420_layer(r.data + r.pos, rest,
 					    &out->luma, luma_rects,
 					    luma_quants, max_rects);
 		if (error != RDP_OK)
@@ -836,7 +838,8 @@ rdp_gfx_decode_avc_pdu(
 		return RDP_OK;
 	} else if (out->avc444_mode == RDP_AVC444_MODE_CHROMA_ONLY) {
 		/* A chroma layer alone. */
-		error = decode_avc420_layer(r.data + r.pos, rdp_reader_rem(&r),
+		rest = rdp_reader_rem(&r);
+		error = decode_avc420_layer(r.data + r.pos, rest,
 					    &out->chroma, chroma_rects,
 					    chroma_quants, max_rects);
 		if (error != RDP_OK)

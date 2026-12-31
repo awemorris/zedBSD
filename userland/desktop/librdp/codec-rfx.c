@@ -747,6 +747,8 @@ rfx_value_step(
 	uint32_t coded;
 	uint32_t first;
 	uint32_t second;
+	int32_t value;
+	unsigned needed;
 
 	/* Reads the code, which holds one value or the sum of two. */
 	coded = rfx_golomb(state);
@@ -756,7 +758,8 @@ rfx_value_step(
 			rfx_write(state, 0);
 			state->k = rfx_adapt(&state->kp, RFX_UQ_GR);
 		} else {
-			rfx_write(state, rfx_magnitude_sign(coded));
+			value = rfx_magnitude_sign(coded);
+			rfx_write(state, value);
 			state->k = rfx_adapt(&state->kp, -RFX_DQ_GR);
 		}
 
@@ -765,7 +768,8 @@ rfx_value_step(
 	}
 
 	/* Splits the sum: the first value takes as many bits as the sum needs. */
-	first = rfx_bits_take(&state->bits, rfx_bits_needed(coded));
+	needed = rfx_bits_needed(coded);
+	first = rfx_bits_take(&state->bits, needed);
 	second = coded - first;
 	if (first != 0U && second != 0U) {
 		state->k = rfx_adapt(&state->kp, -2 * RFX_DQ_GR);
@@ -774,8 +778,10 @@ rfx_value_step(
 	}
 
 	/* Writes both; the last one is dropped when only one coefficient is left. */
-	rfx_write(state, rfx_magnitude_sign(first));
-	rfx_write(state, rfx_magnitude_sign(second));
+	value = rfx_magnitude_sign(first);
+	rfx_write(state, value);
+	value = rfx_magnitude_sign(second);
+	rfx_write(state, value);
 }
 
 /* Reads one adaptive Golomb-Rice code and adapts its parameter. */
@@ -1178,6 +1184,7 @@ rfx_put_area(
 	int32_t luma;
 	int32_t cb;
 	int32_t cr;
+	int32_t clamped;
 	uint32_t red;
 	uint32_t green;
 	uint32_t blue;
@@ -1203,7 +1210,8 @@ rfx_put_area(
 			in_tile = (y - tile_top) * RFX_TILE + (x - tile_left);
 
 			/* Limits the components to 16 bits, then the lifted luma again. */
-			shifted = rfx_clamp16((int64_t)rfx_clamp16(ys[in_tile]) + 4096);
+			clamped = rfx_clamp16(ys[in_tile]);
+			shifted = rfx_clamp16((int64_t)clamped + 4096);
 			cb = rfx_clamp16(cbs[in_tile]);
 			cr = rfx_clamp16(crs[in_tile]);
 

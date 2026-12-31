@@ -52,11 +52,13 @@ static int tls_digest(SSL *ssl, char *fingerprint);
 SSL_CTX *
 rdp_tls_context_new(void)
 {
+	const SSL_METHOD *method;
 	SSL_CTX *context;
 	int result;
 
 	/* The client context. */
-	context = SSL_CTX_new(TLS_client_method());
+	method = TLS_client_method();
+	context = SSL_CTX_new(method);
 	if (context == NULL)
 		return NULL;
 
@@ -314,6 +316,7 @@ tls_digest(
 	static const char digits[] = "0123456789abcdef";
 	unsigned char bytes[TLS_DIGEST_BYTES];
 	unsigned int length;
+	const EVP_MD *md;
 	X509 *certificate;
 	size_t i;
 	int result;
@@ -325,7 +328,8 @@ tls_digest(
 
 	/* Its digest. */
 	length = 0U;
-	result = X509_digest(certificate, EVP_sha256(), bytes, &length);
+	md = EVP_sha256();
+	result = X509_digest(certificate, md, bytes, &length);
 	X509_free(certificate);
 	if (result != 1 || length != TLS_DIGEST_BYTES) {
 		ERR_clear_error();
