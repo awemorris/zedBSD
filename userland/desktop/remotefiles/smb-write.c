@@ -393,6 +393,73 @@ rf_smb_set(
 	return 0;
 }
 
+/*
+ * Makes a folder.  The server keeps no mode, so the one asked is of no use.
+ */
+int
+rf_smb_make_folder(
+	void *server,
+	struct rf_call *call,
+	const char *path,
+	unsigned mode)
+{
+	struct rf_smb_server *place;
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	struct smb_handle handle;
+	char full[RF_SMB_PATH_ROOM];
+	int error;
+
+	/* A connection that ended gets nothing. */
+	(void)mode;
+	place = server;
+	error = rf_smb_dead(place);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+
+	/* The folder's path under the share; the top is there. */
+	error = rf_smb_path(place, call, path, full, sizeof(full));
+	if (error != 0)
+		return error;
+	if (path[0] == '\0')
+		return EEXIST;
+
+	/* Makes it, which never takes a name that is there. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_OPEN;
+	request.path = full;
+	request.open = SMB_OPEN_READ | SMB_OPEN_NEW | SMB_OPEN_FOLDER;
+	request.changes = 1;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
+	if (error == 0)
+		error = rf_smb_status(call, reply.status, reply.error);
+	if (error != 0)
+		return error;
+	if (reply.has_handle == 0)
+		return 0;
+
+	/* Waits for the handle to be let go, so that a rename or a removal that follows does not find it open. */
+	handle = reply.handle;
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_CLOSE;
+	request.handle = &handle;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
+
+	/* The folder is made whatever the close said; a close that was never queued goes later. */
+	if (error != 0 && request.queued == 0) {
+		rf_smb_lock(place->smb);
+
+		rf_smb_drop(place->smb, &handle);
+
+		rf_smb_unlock(place->smb);
+	}
+
+	/* Succeeded: the folder is there. */
+	return 0;
+}
+
 /* Refuses a time the server cannot say. */
 static int
 smb_time_check(

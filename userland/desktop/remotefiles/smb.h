@@ -86,6 +86,7 @@ int rf_smb_write(void *server, struct rf_call *call, struct rf_file *file, uint6
 int rf_smb_resize(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
 int rf_smb_flush(void *server, struct rf_call *call, struct rf_file *file);
 int rf_smb_set(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
+int rf_smb_make_folder(void *server, struct rf_call *call, const char *path, unsigned mode);
 
 /* smb-read.c: the table's read. */
 int rf_smb_read(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, uint64_t length, int (*sink)(void *context, uint64_t offset, const void *bytes, size_t size), void *context, uint64_t *end);
