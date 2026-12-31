@@ -36,7 +36,8 @@ enum kwl_touchpad_action_kind {
 	KWL_TOUCHPAD_MOTION,
 	KWL_TOUCHPAD_BUTTON,
 	KWL_TOUCHPAD_SCROLL,
-	KWL_TOUCHPAD_GESTURE
+	KWL_TOUCHPAD_GESTURE,
+	KWL_TOUCHPAD_EDGE
 };
 
 /*
@@ -47,7 +48,8 @@ enum kwl_touchpad_action_kind {
  * fingers from the top edge down (TOP2: Wiseview; over a fullscreen window
  * either edge's docks it).  An edge's gesture needs one of the two fingers
  * in its band, or, beside the left, the right and the top edges, both of
- * them in a wider one.  SWIPE2 is no gesture of its own: its end says that
+ * them in a wider one.  BOTTOM2 and TOP2 need slow fingers: quick ones
+ * scroll.  SWIPE2 is no gesture of its own: its end says that
  * a touch of two fingers that rested on the pad or scrolled has lifted, so
  * that one swipe can be one step of Wiseview or the switcher and the
  * clients' scrolling ends.  DOWN2, two fingers moving down anywhere but
@@ -80,7 +82,9 @@ enum kwl_touchpad_phase {
  * press or release (button, pressed), or scrolling: the distance for the
  * clients and the wheel notches for the desktop (vertical positive down,
  * horizontal positive right, as the seat takes them), or the rest of two
- * fingers.  It lives in the caller's list.
+ * fingers.  An edge's asks nothing and is only for the log: a touch that
+ * went the way of BOTTOM2 or TOP2 was decided.  It lives in the caller's
+ * list.
  */
 struct kwl_touchpad_action {
 	enum kwl_touchpad_action_kind kind;
@@ -103,6 +107,9 @@ struct kwl_touchpad_action {
 	uint32_t phase;
 	int32_t travel_um;
 	int32_t speed;
+	/* An edge's decision (gesture: whose edge; travel_um and speed as they were then): the gesture the touch became, NONE for a scroll, and how long its travel was held back (ms). */
+	uint32_t became;
+	uint32_t held_ms;
 };
 
 /* The actions of one call, in order; the caller owns the storage. */
