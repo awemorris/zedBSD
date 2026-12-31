@@ -323,6 +323,12 @@ void view_opener_settle(struct browser_view *view);
  * first scripts.  NULL for any other.
  */
 struct view_openers *view_openers_for(struct browser_view *view, const struct bind_window *window);
+
+/*
+ * Tells the registry, before a message from window is sent, where the document shown is now, when window is its window: a
+ * script that changed the address (pushState) is then seen at the new one by whoever takes the message.
+ */
+void view_opener_place_sent(struct browser_view *view, const struct bind_window *window);
 /* Delivers what the windows of other views queued for the view's window (the view's script thread, its agent held). */
 void view_opener_deliver(struct browser_view *view);
 /* Tells a view it was made for a page that reaches it by its number: the blank page it begins with gives its place to the next one. */

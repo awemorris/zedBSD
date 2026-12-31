@@ -3360,11 +3360,6 @@ environment_install_window(
 	if (error != 0)
 		return vm_pin_return(window->realm->heap, mark, error);
 
-	/* Browsing-context relatives are live accessors on Window's prototype. */
-	error = bind_window_global_value(realm, "opener", VM_VALUE_NULL, VM_PROPERTY_CONFIGURABLE, 1);
-	if (error != 0)
-		return vm_pin_return(window->realm->heap, mark, error);
-
 	/* The count of the window's frames (length) is the prelude's: it counts the windows of the document's frames. */
 
 	/* The window's name is an accessor: a frame's is its element's. */
