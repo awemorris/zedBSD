@@ -210,6 +210,7 @@ static void pp_list_add(struct pp_state *state, struct pp_list *list, const stru
 static void pp_list_expanded(struct pp_state *state, struct pp_list *list, const struct glsl_token *token);
 static int pp_same_tokens(const struct glsl_token *left, unsigned left_count, const struct glsl_token *right, unsigned right_count);
 static int pp_reserved_name(const struct glsl_token *name);
+static int pp_webgl_prefix(const char *name);
 static int pp_keeping(const struct pp_state *state);
 
 /*
@@ -619,6 +620,7 @@ pp_define(
 	const char *name;
 	unsigned body_start;
 	int reserved;
+	int kept;
 	int status;
 	int same;
 
@@ -642,10 +644,16 @@ pp_define(
 	macro->length = line[0].length;
 	body_start = 1U;
 
-	/* A web page's shader may not define a name WebGL keeps to itself. */
+	/*
+	 * A web page's shader may not define a name starting with WebGL's
+	 * prefixes.  A macro's name may hold two underscores, which only the
+	 * names the shader declares may not.
+	 */
 	if (shader->webgl != 0U) {
 		name = glsl_strndup(&shader->arena, line[0].text, line[0].length);
-		glsl_webgl_name(shader, name, directive_line);
+		kept = pp_webgl_prefix(name);
+		if (kept)
+			glsl_webgl_name(shader, name, directive_line);
 	}
 
 	/* A ( right after the name (no space) makes it function-like, with parameters up to the ). */
@@ -2073,6 +2081,27 @@ pp_reserved_name(
 
 	/* The prefix. */
 	differs = memcmp(name->text, "GL_", 3U);
+	if (differs == 0)
+		return 1;
+
+	/* Any other name is the shader's. */
+	return 0;
+}
+
+/* Reports whether a name starts with one of the prefixes WebGL keeps to itself. */
+static int
+pp_webgl_prefix(
+	const char *name)
+{
+	int differs;
+
+	/* The webgl_ one. */
+	differs = strncmp(name, "webgl_", 6U);
+	if (differs == 0)
+		return 1;
+
+	/* The _webgl_ one. */
+	differs = strncmp(name, "_webgl_", 7U);
 	if (differs == 0)
 		return 1;
 

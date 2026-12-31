@@ -335,6 +335,9 @@ static void test_struct_samplers(void);
 static void test_struct_choices(void);
 static void test_deep_structs(void);
 static void deep_shader(struct source *source, unsigned depth, const char *function, const char *value, const char *members);
+static void test_comments(void);
+static void test_layout_name(void);
+static void test_underscores(void);
 
 int
 main(
@@ -381,6 +384,9 @@ main(
 	test_overloads();
 	test_draw_buffers();
 	test_struct_samplers();
+	test_comments();
+	test_layout_name();
+	test_underscores();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -4278,6 +4284,109 @@ deep_shader(
 		append_times(source, ".m", depth);
 	append(source, members);
 	append(source, "; }\n");
+}
+
+
+/*
+ * A block comment must be closed.  In OpenGL ES's language a backslash at
+ * the end of a // comment's line carries the comment on; desktop GLSL's
+ * comment ends at the line's end.
+ */
+static void
+test_comments(
+	void)
+{
+	static const char *closed =
+		FRAGMENT_HEADER "void main() { gl_FragColor = vec4(1.0); } /* **/ /**/\n";
+	static const char *open_end =
+		FRAGMENT_HEADER "void main() { gl_FragColor = vec4(1.0); }\n/*";
+	static const char *open_star =
+		FRAGMENT_HEADER "void main() { gl_FragColor = vec4(1.0); }\n/**";
+	static const char *open_skipped =
+		"#if 0\n/*\n#endif\n" FRAGMENT_HEADER "void main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *es_joined =
+		"#version 100\n" FRAGMENT_HEADER "// a \\\n@\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *es_joined_crlf =
+		FRAGMENT_HEADER "// a \\\r\n@\r\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *es300_joined =
+		"#version 300 es\nprecision mediump float;\n// a \\\n@\nout vec4 c;\nvoid main() { c = vec4(1.0); }\n";
+	static const char *desktop_joined =
+		"#version 110\n// a \\\n@\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *after_version =
+		"/* first */\n#version 100\n// a \\\n@\nprecision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *counted =
+		FRAGMENT_HEADER "// a \\\n@\n#error here\n";
+
+	expect_ok("comments: closed", 1U, GLSL_STAGE_FRAGMENT, 0U, closed);
+	expect_log("comments: unterminated", 1U, GLSL_STAGE_FRAGMENT, 0U, open_end, 0, "unterminated comment");
+	expect_log("comments: unterminated after a star", 1U, GLSL_STAGE_FRAGMENT, 0U, open_star, 0, "unterminated comment");
+	expect_log("comments: unterminated in a skipped group", 1U, GLSL_STAGE_FRAGMENT, 0U, open_skipped, 0, "unterminated comment");
+	expect_version("comments: unterminated, desktop", 110U, "void main() {} /* x", "unterminated comment");
+	expect_ok("comments: ES 1.00 continued line", 1U, GLSL_STAGE_FRAGMENT, 0U, es_joined);
+	expect_ok("comments: ES continued line with CR LF", 1U, GLSL_STAGE_FRAGMENT, 0U, es_joined_crlf);
+	expect_ok("comments: ES 3.00 continued line", 2U, GLSL_STAGE_FRAGMENT, 0U, es300_joined);
+	expect_version("comments: desktop line ends the comment", 110U, desktop_joined, "0:3: error");
+	expect_version("comments: ES #version after a comment", 110U, after_version, NULL);
+	expect_log("comments: a continued line is counted", 1U, GLSL_STAGE_FRAGMENT, 0U, counted, 0, "0:4: error: #error here");
+}
+
+/* "layout" is an ordinary name in GLSL ES 1.00, and stays a word of the language elsewhere. */
+static void
+test_layout_name(
+	void)
+{
+	static const char *named =
+		FRAGMENT_HEADER "void main() { float layout = 1.0; gl_FragColor = vec4(layout); }\n";
+	static const char *named300 =
+		"#version 300 es\nprecision mediump float;\nout vec4 c;\nvoid main() { float layout = 1.0; c = vec4(layout); }\n";
+	static const char *named110 =
+		"#version 110\nvoid main() { float layout = 1.0; gl_FragColor = vec4(layout); }\n";
+
+	expect_ok("layout: a name in WebGL 1", 1U, GLSL_STAGE_FRAGMENT, 0U, named);
+	expect_ok("layout: a name in WebGL 2's 1.00", 2U, GLSL_STAGE_FRAGMENT, 0U, named);
+	expect_version("layout: a name in ES 1.00", 100U, named, NULL);
+	expect_log("layout: a keyword in ES 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U, named300, 0, "error");
+	expect_version("layout: reserved in GLSL 1.10", 110U, named110, "error");
+}
+
+/* A web page's shader declares no name holding two underscores; a macro's name may. */
+static void
+test_underscores(
+	void)
+{
+	static const char *const forms[] = {
+		"void main() { float a__b = 1.0; gl_Position = vec4(a__b); }\n",
+		"void f__() {}\nvoid main() { gl_Position = vec4(0.0); }\n",
+		"float f(float __x) { return 1.0; }\nvoid main() { gl_Position = vec4(f(0.0)); }\n",
+		"struct __s { float x; };\nvoid main() { gl_Position = vec4(0.0); }\n",
+		"struct s { float y__; };\nvoid main() { gl_Position = vec4(0.0); }\n",
+		"attribute vec4 a__;\nvoid main() { gl_Position = a__; }\n",
+		"#version 300 es\nuniform b__ { float x; };\nvoid main() { gl_Position = vec4(0.0); }\n",
+	};
+	static const char *macros =
+		"#define __A 1\n#define a__b 2\n#ifdef __c\n#endif\n"
+		"void main() { gl_Position = vec4(float(__A + a__b)); }\n";
+	static const char *prefixed =
+		"#define webgl__x 1\nvoid main() { gl_Position = vec4(0.0); }\n";
+	char label[128];
+	unsigned webgl;
+	size_t form;
+
+	/* Every place a name is declared in. */
+	for (form = 0U; form < sizeof(forms) / sizeof(forms[0]); form++) {
+		webgl = 1U;
+		if (strncmp(forms[form], "#version 300", 12U) == 0)
+			webgl = 2U;
+		snprintf(label, sizeof(label), "underscores: declared, form %u", (unsigned)form);
+		expect_log(label, webgl, GLSL_STAGE_VERTEX, 0U, forms[form], 0, "names containing '__' are reserved");
+		snprintf(label, sizeof(label), "underscores: declared, form %u, not WebGL", (unsigned)form);
+		expect_old_ok(label, GLSL_STAGE_VERTEX, forms[form]);
+	}
+
+	expect_ok("underscores: macro names", 1U, GLSL_STAGE_VERTEX, 0U, macros);
+	expect_ok("underscores: macro names, WebGL 2", 2U, GLSL_STAGE_VERTEX, 0U, macros);
+	expect_log("underscores: a macro keeps WebGL's prefixes", 1U, GLSL_STAGE_VERTEX, 0U, prefixed, 0,
+		   "names starting with 'webgl_' are reserved");
 }
 
 #endif
