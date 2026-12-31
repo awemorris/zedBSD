@@ -3517,6 +3517,7 @@ canvas_font_set(
 	context->surface.state.font.weight = parsed->weight;
 	context->surface.state.font.italic = parsed->italic;
 	context->surface.state.font.monospace = parsed->monospace;
+	context->surface.state.font.small_caps = parsed->small_caps;
 	context->surface.state.font.family_count = parsed->family_count;
 	context->surface.state.font.family_generics = parsed->family_generics;
 	for (index = 0; index < CANVAS_FAMILIES_MAX; index++) {
@@ -4925,6 +4926,10 @@ canvas_text_font(
 	text_select_font(system, state->font.monospace, state->font.size, state->font.weight, font);
 	font->no_kern = state->font_kerning == CANVAS_FONT_KERNING_NONE;
 	font->caps = canvas_caps_bits[state->font_caps];
+
+	/* A normal fontVariantCaps leaves the small capitals the font itself asks for. */
+	if (state->font_caps == 0 && state->font.small_caps)
+		font->caps = TEXT_CAPS_LOWER;
 	font->trims = 1;
 
 	/* The web fonts of the named families draw before it, in the list's order; a generic family (NULL) is the default face in its place. */

@@ -4375,6 +4375,7 @@ struct css_canvas_font {
 	int weight;
 	int italic;
 	int monospace;
+	int small_caps;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
 	size_t family_count;
