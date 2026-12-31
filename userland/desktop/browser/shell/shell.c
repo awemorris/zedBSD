@@ -437,6 +437,9 @@ struct shell_state {
  * typed one (a later start's URL) is a location loaded as a tab's first page;
  * refused is the tabs of a window that could not take it (full, or going), for
  * the line said when no window of its own can be made either (0: none).
+ * window_number is the number of the window the request is for, which the view
+ * made for it takes (0: none, or taken), and instance is the one it is given
+ * back to when no view takes it.
  */
 struct shell_open {
 	struct shell_open *next;
@@ -459,6 +462,8 @@ struct shell_open {
 	int background;
 	int typed;
 	unsigned refused;
+	uint64_t window_number;
+	struct browser_instance *instance;
 };
 
 /*
@@ -558,14 +563,14 @@ static void shell_reload(struct shell_state *state);
 static void shell_follow(struct shell_state *state, const char *target);
 static void shell_follow_typed(struct shell_state *state, const char *typed);
 static int shell_instance(struct kl_app *app, struct shell_downloads *downloads, struct browser_instance **instance);
-static int shell_window_create(struct shell_program *program, const struct shell_open *open, struct shell_state **made);
+static int shell_window_create(struct shell_program *program, struct shell_open *open, struct shell_state **made);
 static void shell_abandon(struct shell_state *state);
-static int shell_tab_create(struct shell_state *state, const struct shell_open *open, struct shell_tab **made);
+static int shell_tab_create(struct shell_state *state, struct shell_open *open, struct shell_tab **made);
 static void shell_tab_destroy(struct shell_tab *tab);
 static void shell_tab_select(struct shell_state *state, struct shell_tab *tab);
 static int shell_tab_shown(const struct shell_tab *tab);
 static int shell_tab_load(struct shell_tab *tab, const struct shell_open *open);
-static int shell_tab_open(struct shell_state *state, const struct shell_open *open, struct shell_tab *after);
+static int shell_tab_open(struct shell_state *state, struct shell_open *open, struct shell_tab *after);
 static void shell_tab_new(struct shell_state *state);
 static void shell_tab_cycle(struct shell_state *state, int step);
 static void shell_tab_close(struct shell_state *state, struct shell_tab *tab);
@@ -647,7 +652,7 @@ static void shell_open_overflow(struct shell_state *state, const char *location)
 static void shell_open_rescue(struct shell_state *state);
 static char *shell_open_string(const char *string, int *failed);
 static void shell_open_pending(struct shell_program *program);
-static void shell_open_carry(struct shell_program *program, const struct shell_open *open);
+static void shell_open_carry(struct shell_program *program, struct shell_open *open);
 static void shell_popup_size(const struct shell_open *open, const struct shell_options *options, uint32_t *width, uint32_t *height);
 static uint32_t shell_popup_side(unsigned asked, uint32_t usual, uint32_t least, uint32_t most);
 static int shell_typed_location(struct shell_state *state, const char *typed, char **location);
@@ -811,7 +816,7 @@ shell_run(
 static int
 shell_window_create(
 	struct shell_program *program,
-	const struct shell_open *open,
+	struct shell_open *open,
 	struct shell_state **made)
 {
 	struct shell_state *state;
@@ -968,7 +973,7 @@ shell_window_create(
 static int
 shell_tab_create(
 	struct shell_state *state,
-	const struct shell_open *open,
+	struct shell_open *open,
 	struct shell_tab **made)
 {
 	struct shell_program *program;
@@ -1056,10 +1061,11 @@ shell_tab_create(
 	view_options.frame_wake = shell_frame_wake;
 	view_options.frame_wake_context = tab;
 
-	/* What a window a page asked for takes from the request: the name of its window, the sandbox, and the opener's sessionStorage. */
+	/* What a window a page asked for takes from the request: the name of its window, the sandbox, its number, and the opener's sessionStorage. */
 	if (open != NULL) {
 		view_options.window_name = open->name;
 		view_options.sandbox = open->sandbox;
+		view_options.window_number = open->window_number;
 		if (open->source != NULL) {
 			view_options.session_source = open->source->view;
 			view_options.session_origin = open->opener_origin;
@@ -1074,6 +1080,10 @@ shell_tab_create(
 		free(tab);
 		return error;
 	}
+
+	/* The view has the request's number now. */
+	if (open != NULL)
+		open->window_number = 0U;
 
 	/* The window's list, after its older tabs. */
 	for (link = &state->tabs; *link != NULL; link = &(*link)->next)
@@ -1255,7 +1265,7 @@ shell_tab_load(
 static int
 shell_tab_open(
 	struct shell_state *state,
-	const struct shell_open *open,
+	struct shell_open *open,
 	struct shell_tab *after)
 {
 	struct shell_tab *tab;
@@ -3947,6 +3957,9 @@ shell_open_free(
 {
 	if (open == NULL)
 		return;
+
+	/* A number no view took is given back to the instance it came from. */
+	browser_open_drop(open->instance, open->window_number);
 	free(open->url);
 	free(open->name);
 	free(open->referrer);
@@ -4255,7 +4268,7 @@ shell_open_pending(
 static void
 shell_open_carry(
 	struct shell_program *program,
-	const struct shell_open *open)
+	struct shell_open *open)
 {
 	struct shell_state *from;
 	struct shell_state *made;
@@ -4358,7 +4371,8 @@ shell_popup_side(
 /*
  * The view's callback: a page asks to open another (a tab, or a window of its
  * own for a popup).  The request is copied and kept, and carried out by the
- * loop once it is not walking its lists.  Returns 0, or ENOMEM.
+ * loop once it is not walking its lists.  Returns 0, ECANCELED when the
+ * program is ending, or ENOMEM.
  */
 static int
 shell_open_window(
@@ -4388,7 +4402,7 @@ shell_open_window(
 	state = tab->window;
 	program = state->program;
 	if (program->quitting)
-		return 0;
+		return ECANCELED;
 
 	/* The request, copied. */
 	open = calloc(1U, sizeof(*open));
@@ -4426,6 +4440,10 @@ shell_open_window(
 	open->background = request->background;
 	if (!request->noopener)
 		open->source = tab;
+
+	/* The request is taken from here on, and its number with it. */
+	open->window_number = request->window_number;
+	open->instance = program->instance;
 
 	/*
 	 * The line the tests read.  Written whole, the name and the referrer are

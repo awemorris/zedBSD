@@ -1467,6 +1467,7 @@ bind_window_request_open(
 		bind_open_request_release(window->open_request);
 		free(window->open_request);
 	}
+
 	/* The number goes with the copy kept. */
 	copy->ticket = request->ticket;
 	request->ticket.number = 0U;
@@ -1959,6 +1960,7 @@ prelude_open_window(
 		(void)bind_window_activation_take(window, 1);
 		*result = vm_value_boolean(1);
 	}
+
 	/* A number not passed on with the request is given back. */
 	bind_open_ticket_drop(&request.ticket);
 	free(request.source);
