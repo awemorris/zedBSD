@@ -6,12 +6,88 @@
  */
 
 /*
- * The varints of storage/indexed-bytes.h.
+ * The fixed numbers, varints and runs of storage/indexed-bytes.h.
  */
 
 #include "storage/indexed-bytes.h"
 
 #include <errno.h>
+
+/*
+ * Stores a 32-bit number, little-endian.
+ */
+void
+wb_idb_put_u32(
+	unsigned char *out,
+	uint32_t value)
+{
+	unsigned index;
+
+	/* Stores the bytes from the lowest. */
+	for (index = 0;
+	     index < 4;
+	     index++)
+		out[index] = (unsigned char)(value >> (8U * index));
+}
+
+/*
+ * Stores a 64-bit number, little-endian.
+ */
+void
+wb_idb_put_u64(
+	unsigned char *out,
+	uint64_t value)
+{
+	unsigned index;
+
+	/* Stores the bytes from the lowest. */
+	for (index = 0;
+	     index < 8;
+	     index++)
+		out[index] = (unsigned char)(value >> (8U * index));
+}
+
+/*
+ * Reads a little-endian 32-bit number byte by byte.
+ */
+uint32_t
+wb_idb_get_u32(
+	const unsigned char *in)
+{
+	uint32_t value;
+	unsigned index;
+
+	/* Builds the number from its bytes, whatever the address. */
+	value = 0;
+	for (index = 0;
+	     index < 4;
+	     index++)
+		value |= (uint32_t)in[index] << (8U * index);
+
+	/* Succeeded: the number. */
+	return value;
+}
+
+/*
+ * Reads a little-endian 64-bit number byte by byte.
+ */
+uint64_t
+wb_idb_get_u64(
+	const unsigned char *in)
+{
+	uint64_t value;
+	unsigned index;
+
+	/* Builds the number from its bytes, whatever the address. */
+	value = 0;
+	for (index = 0;
+	     index < 8;
+	     index++)
+		value |= (uint64_t)in[index] << (8U * index);
+
+	/* Succeeded: the number. */
+	return value;
+}
 
 /*
  * Writes a number as a varint.
@@ -62,6 +138,40 @@ wb_idb_varint_append(
 }
 
 /*
+ * Appends a run of bytes, its length first.
+ */
+int
+wb_idb_run_append(
+	struct wb_buffer *out,
+	const unsigned char *bytes,
+	size_t length)
+{
+	size_t before;
+	int error;
+
+	/* Refuses a missing buffer, or a run that says bytes and has none. */
+	if (out == NULL || (bytes == NULL && length != 0))
+		return EINVAL;
+
+	/* Appends the length, keeping where the buffer ended. */
+	before = out->length;
+	error = wb_idb_varint_append(out, (uint64_t)length);
+	if (error != 0)
+		return error;
+
+	/* Appends the bytes, taking the length back out when there is no room. */
+	error = wb_buffer_append(out, bytes, length);
+	if (error != 0) {
+		out->length = before;
+		out->data[before] = '\0';
+		return error;
+	}
+
+	/* Succeeded: the run is at the end. */
+	return 0;
+}
+
+/*
  * Reads a varint in its shortest form.
  */
 int
@@ -106,5 +216,33 @@ wb_idb_varint_read(
 
 	/* Succeeded: the number read. */
 	*value = result;
+	return 0;
+}
+
+/*
+ * Reads a varint length and the run of that many bytes after it.
+ */
+int
+wb_idb_run_read(
+	const unsigned char *bytes,
+	size_t length,
+	size_t *at,
+	const unsigned char **run,
+	size_t *run_length)
+{
+	uint64_t said;
+	int error;
+
+	/* Reads the length, which must fit in the bytes that remain. */
+	error = wb_idb_varint_read(bytes, length, at, &said);
+	if (error != 0)
+		return error;
+	if (said > (uint64_t)(length - *at))
+		return EINVAL;
+
+	/* Succeeded: the run lies here. */
+	*run = bytes + *at;
+	*run_length = (size_t)said;
+	*at += (size_t)said;
 	return 0;
 }

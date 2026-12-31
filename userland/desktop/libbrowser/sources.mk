@@ -466,6 +466,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
+	$(LIBBROWSER_DIR)/storage/indexed-log.c \
 	$(LIBBROWSER_DIR)/storage/indexed-table.c \
 	$(LIBBROWSER_DIR)/storage/indexed-name.c \
 	$(LIBBROWSER_DIR)/storage/indexed-back.c \
