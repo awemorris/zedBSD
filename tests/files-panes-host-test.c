@@ -609,6 +609,7 @@ void fm_action_collision_all(struct fm_app *a) { UNUSED_PARAMETER(a); }
 size_t fm_action_collision_left(const struct fm_app *a) { UNUSED_PARAMETER(a); return 0U; }
 void fm_action_remove_favorite(struct fm_app *a, int p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); }
 int fm_actions_tick(struct fm_app *a) { UNUSED_PARAMETER(a); return 0; }
+void fm_task_told(const struct fm_task *t, struct fm_task_progress *p) { UNUSED_PARAMETER(t); memset(p, 0, sizeof(*p)); }
 void fm_actions_release(struct fm_app *a) { UNUSED_PARAMETER(a); }
 void fm_extract_add(struct fm_app *a, const char *p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); }
 int fm_extract_tick(struct fm_app *a) { UNUSED_PARAMETER(a); return 0; }

@@ -31,7 +31,8 @@ ONLINE=$ROOT/userland/desktop/libonline
 INCLUDES="-I$ROOT -I$ROOT/apps/keiland/include"
 FLAGS="-std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -O1 -pthread"
 JSON="$ONLINE/json.c $ROOT/userland/desktop/mediastorage/json.c"
-COMMAND="$DIR/main.c $DIR/command.c $DIR/client.c $DIR/words.c $DIR/servers.c $DIR/names.c $DIR/target.c"
+COMMAND="$DIR/main.c $DIR/command.c $DIR/client.c $DIR/words.c $DIR/servers.c $DIR/names.c $DIR/target.c
+	$ROOT/tests/remotefiles-window-none.c"
 DAEMON="$DIR/daemon-main.c $DIR/daemon.c $DIR/children.c $DIR/requests.c $DIR/words.c $DIR/child.c
 	$DIR/servers.c $DIR/wire.c $DIR/names.c $DIR/target.c $DIR/mount.c $DIR/folder.c $DIR/server.c $DIR/work.c
 	$DIR/node.c $DIR/call.c $DIR/content.c $DIR/cache.c $DIR/cache-map.c $DIR/units.c"

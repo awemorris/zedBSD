@@ -76,7 +76,7 @@ struct frame_load {
 	int malformed;
 	/* Whether the response was a picture that cannot be shown: an embed hears error of it too. */
 	int picture_failed;
-	/* Whether the response is not to be shown, by its type or as an attachment: an embed hears nothing of it. */
+	/* Whether nothing is to be shown, by the response's type, as it is an attachment, or as the URL was refused before it was fetched: an embed hears nothing of it. */
 	int unshown;
 	/* The child document shown when a javascript: task was queued (rooted when asked_rooted is set; NULL for none). */
 	struct dom_document *asked_document;
@@ -2905,7 +2905,8 @@ release_urls:
 	if (blank || script || nothing) {
 		load->ready = 1;
 	} else if ((malformed || !permitted) && object) {
-		/* Nothing is fetched. */
+		/* Nothing is fetched: an object hears error, and an embed nothing of it. */
+		load->unshown = 1;
 		load->error = EINVAL;
 		load->ready = 1;
 	} else if (malformed || !permitted) {
@@ -4117,8 +4118,8 @@ frame_load_object_leave(
 
 /*
  * Fires error at an object whose data could not be loaded: its URL does not parse, the request failed, or the status is
- * not a success (an embed hears load, as other browsers give it, and hears nothing of a URL that does not parse; of a
- * picture that cannot be shown it hears error, as an object does), then ends the document it showed.  Data that loaded
+ * not a success (an embed hears load, as other browsers give it, and hears nothing of a URL that does not parse or that
+ * the policies refuse before it is fetched; of a picture that cannot be shown it hears error, as an object does), then ends the document it showed.  Data that loaded
  * but is not shown, by its type or as an attachment, is error for an object, which shows its fallback content, and
  * nothing for an embed.
  */
