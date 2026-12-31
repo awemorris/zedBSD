@@ -163,6 +163,7 @@ static struct dom_element *input_summary_of(struct dom_node *node);
 static int input_activate_summary(struct page *page, struct dom_element *summary);
 static const struct dom_node *input_box_node(const struct dom_element *element);
 static int input_tabindex(struct page *page, const struct dom_element *element, long *value);
+static int input_scope_negative(struct page *page, const struct dom_element *within, const struct dom_element *owner);
 static int input_has_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int input_equal_folded(const struct vm_string *string, const char *ascii);
 static int input_picker(const struct dom_element *element);
@@ -860,8 +861,9 @@ page_focus_pressed(
  * set, for a frame that hands the focus back to its parent), and the next move
  * starts again from that end.  The radio buttons of a group are one stop: the
  * others are passed by (input_radio_stops).  From a focused element with a
- * negative tabindex the move goes on from where it stands, in the tree's
- * order; forward with no stop after it, it goes round to the first one.
+ * negative tabindex, or inside a shadow host or a slot that has one, the move
+ * goes on from where it stands, in the tree's order; forward with no stop
+ * after it, it goes round to the first one.
  */
 int
 page_focus_move(
@@ -1024,8 +1026,9 @@ page_focus_move(
 			place = index;
 	}
 
-	/* A focused element with a negative tabindex is no stop: the order again, with it in its place in the tree. */
-	from_negative = current != NULL && index == count && input_focusable(page, current, &order) && order < 0;
+	/* A focused element with a negative tabindex, or in a scope whose owner has one, is no stop: the order again, with it in its place in the tree. */
+	from_negative = current != NULL && index == count && input_focusable(page, current, &order) &&
+	    (order < 0 || input_scope_negative(page, current, NULL));
 	if (from_negative) {
 		page->tab_start = current;
 		count = 0;
@@ -1200,6 +1203,37 @@ input_scope_owner(
 	return dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT);
 }
 
+/*
+ * Tells whether an element is in the scope of an owner with a negative tabindex:
+ * of the one given, or of any (NULL).
+ */
+static int
+input_scope_negative(
+	struct page *page,
+	const struct dom_element *within,
+	const struct dom_element *owner)
+{
+	const struct dom_element *element;
+	const struct dom_node *node;
+	long value;
+	int set;
+
+	/* The owners around it, from the inside out. */
+	for (node = dom_flat_parent(&within->node); node != NULL; node = dom_flat_parent(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)node;
+		if ((owner != NULL && element != owner) || !input_scope_owner(element))
+			continue;
+		set = input_tabindex(page, element, &value);
+		if (set == INPUT_TABINDEX_SET && value < 0)
+			return 1;
+	}
+
+	/* None of them has. */
+	return 0;
+}
+
 /* Finds the node after another in a scope's tree order, within a root: the subtrees of the scopes it owns are left out. */
 static struct dom_node *
 input_scope_next(
@@ -1331,10 +1365,11 @@ input_scope_gather(
 			stop = 1;
 		owner = input_scope_owner(element);
 
-		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too. */
+		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too, unless Tab starts inside. */
 		if (owner) {
 			set = input_tabindex(page, element, &value);
-			if (set == INPUT_TABINDEX_SET && value < 0)
+			if (set == INPUT_TABINDEX_SET && value < 0 &&
+			    (page->tab_start == NULL || !input_scope_negative(page, page->tab_start, element)))
 				continue;
 			if (!focusable)
 				order = set == INPUT_TABINDEX_SET ? value : 0;
@@ -1394,6 +1429,7 @@ input_scope_order(
 	size_t position;
 	size_t before;
 	int comparison;
+	int keeps;
 	int assigned;
 	int error;
 
@@ -1447,8 +1483,15 @@ input_scope_order(
 		return error;
 	}
 
+	/* A scope with a member of a negative tabindex, from which Tab starts, keeps its tree's order. */
+	keeps = page->tab_mark_tree;
+	for (index = 0; index < own_count; index++) {
+		if (own[index].order < 0)
+			keeps = 1;
+	}
+
 	/* The order: tabindex 1 and up first, in their order, then the others; ties in the scope's order. */
-	for (index = 1; index < own_count && page->tab_start == NULL && !page->tab_mark_tree; index++) {
+	for (index = 1; index < own_count && !keeps; index++) {
 		stop = own[index];
 
 		/* The element moves back past every one that goes after it. */
