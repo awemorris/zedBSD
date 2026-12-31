@@ -228,10 +228,9 @@ drv_gpu_vp9_entropy_end(
 	struct drv_gpu_vp9_probabilities *context;
 	bool adapts;
 
+	/* Refreshes the context: adapted, or with the header's changes only. */
 	context = &entropy->contexts[frame->context];
 	adapts = drv_gpu_vp9_entropy_adapts(picture);
-
-	/* Refreshes the context: adapted, or with the header's changes only. */
 	if (adapts) {
 		vp9_adapt(context, picture, frame, counts, entropy->last_key);
 	} else if ((picture->flags & DRV_GPU_VP9_REFRESH_CONTEXT) != 0U) {
@@ -274,6 +273,7 @@ vp9_prepare_contexts(
 	uint32_t all;
 	uint32_t index;
 
+	/* What decides which contexts are reset and which is used. */
 	key = picture->flags & DRV_GPU_VP9_KEY;
 	intra_only = picture->flags & DRV_GPU_VP9_INTRA_ONLY;
 	intra = picture->flags & (DRV_GPU_VP9_KEY | DRV_GPU_VP9_INTRA_ONLY);
@@ -343,14 +343,14 @@ vp9_bits_next(
 	uint32_t index;
 	uint32_t shift;
 
-	index = bits->at >> 3;
-
 	/* Nothing past the header is read. */
+	index = bits->at >> 3;
 	if (index >= bits->length) {
 		bits->failed = true;
 		return 0U;
 	}
 
+	/* Takes the bit, the most significant of a byte first. */
 	shift = 7U - (bits->at & 7U);
 	bits->at++;
 
@@ -541,9 +541,8 @@ vp9_read_inter(
 	struct drv_gpu_vp9_probabilities *probabilities;
 	uint32_t index;
 
-	probabilities = &frame->probabilities;
-
 	/* The inter modes. */
+	probabilities = &frame->probabilities;
 	for (index = 0U; index < 7U; index++)
 		vp9_read_deltas(bits, probabilities->inter_mode[index], 3U);
 
@@ -589,6 +588,7 @@ vp9_read_reference_mode(
 	uint32_t compound;
 	uint32_t select;
 
+	/* The sign of each reference. */
 	last = (picture->sign_bias >> VP9_REFERENCE_LAST) & 1U;
 	golden = (picture->sign_bias >> VP9_REFERENCE_GOLDEN) & 1U;
 	altref = (picture->sign_bias >> VP9_REFERENCE_ALTREF) & 1U;
@@ -633,6 +633,7 @@ vp9_read_motion(
 	uint32_t component;
 	uint32_t index;
 
+	/* Which parts of a vector are not zero. */
 	vp9_read_motion_values(bits, probabilities->motion_joint, 3U);
 
 	/* The sign, class and integer bits of the vertical then the horizontal part. */
@@ -726,6 +727,7 @@ vp9_remap(
 	uint32_t value;
 	uint32_t middle;
 
+	/* The change's value, and the old probability counted from 0. */
 	value = vp9_delta_values[delta];
 	middle = probability - 1U;
 
@@ -791,6 +793,7 @@ vp9_adapt(
 	uint32_t intra;
 	uint32_t factor;
 
+	/* Whether the frame is predicted from itself only. */
 	intra = picture->flags & (DRV_GPU_VP9_KEY | DRV_GPU_VP9_INTRA_ONLY);
 
 	/* An intra frame keeps the header's changes of the transform and skip probabilities. */
@@ -938,6 +941,7 @@ vp9_adapt_motion(
 	uint32_t component;
 	uint32_t index;
 
+	/* Which parts of a vector are not zero. */
 	vp9_merge_tree(context->motion_joint, counts->motion_joint, vp9_tree_four, 3U);
 
 	/* The two parts of a vector. */
@@ -983,9 +987,8 @@ vp9_merge(
 	uint32_t counted;
 	uint32_t weight;
 
-	total = count0 + count1;
-
 	/* The share of count0 as a probability of 1 to 255; even when nothing was counted. */
+	total = count0 + count1;
 	share = VP9_EVEN_PROBABILITY;
 	if (total != 0U)
 		share = (count0 * 256U + (total >> 1)) / total;
