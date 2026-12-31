@@ -353,6 +353,13 @@ struct cascade_kept {
 /* How many custom properties of its own an element's registered ones are given their computed values among without taking memory for the list. */
 #define CASCADE_CUSTOMS_COMPUTED 64
 
+/* The values the transitions of an element's registered custom properties show, which its cascade is made again with. */
+struct cascade_moved {
+	int count;
+	struct css_declaration declarations[CASCADE_ANIM_CUSTOMS];
+	struct css_token tokens[CASCADE_ANIM_CUSTOMS][CASCADE_ANIM_MIXED_TOKENS];
+};
+
 /* An @property rule of one of the engine's sheets (the sheet by its place in the engine's list, whose media lists it is under too). */
 struct cascade_registration {
 	const struct css_property_rule *rule;
@@ -846,6 +853,8 @@ struct cascade_work {
 	void *visited_read_context;
 	/* Where a lane's cascade leaves what it would have set outside the style (NULL while none runs). */
 	struct css_cascade_record *record;
+	/* The values the transitions of the element's registered custom properties show, while the cascade is made again with them. */
+	const struct cascade_moved *moved;
 	/*
 	 * Nonzero while the cascade is made again with the font size the element shows: font_shown, which the other lengths are
 	 * measured from, and font_start, the one it shows without its animations, which they start from.
@@ -1774,6 +1783,7 @@ static void cascade_custom_name_put(struct cascade_custom_name *names, size_t ma
 static const struct css_custom *cascade_custom_name_find(const struct cascade_custom_name *names, size_t mask, const struct vm_string *atom);
 static size_t cascade_custom_name_place(const struct vm_string *atom, size_t mask);
 static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
+static int cascade_custom_mix(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct css_property_rule *rule, struct vm_string *name, const struct css_declaration *from, const struct css_declaration *to, float share, int slot);
 static int cascade_custom_end(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct css_property_rule *rule, struct vm_string *name, const struct css_declaration *declaration, const struct css_token **tokens, size_t *count);
 static int cascade_registry_add(struct css_engine *engine);
 static size_t cascade_pointer_place(uintptr_t value, size_t capacity);
@@ -2186,7 +2196,10 @@ static void cascade_log_word(struct css_engine *engine, uint32_t value);
 static void cascade_log_entry(struct css_engine *engine, const struct dom_element *element, int outcome, unsigned calls, uint32_t retired, int contained);
 static void cascade_record_start(struct css_cascade_record *record);
 static int cascade_run(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, struct css_cascade_record *record);
-static int cascade_font_shown(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, float start);
+static int cascade_shown_again(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, float start, int font, const struct cascade_moved *moved);
+static int cascade_custom_after(struct css_engine *engine, const struct css_style *parent, const struct css_custom *list, const struct css_custom **after);
+static int cascade_custom_moves(struct css_engine *engine, struct dom_element *element, const struct css_style *style, const struct css_custom *after, const struct css_style *before, int ticked, struct cascade_moved **out, int *started);
+static const struct css_token *cascade_custom_value(const struct css_custom *list, const struct css_property_rule *rule, size_t *count);
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
 static void cascade_zero_key(const struct css_style *style, int measure, float size, struct css_zero_font *key);
@@ -5762,18 +5775,21 @@ css_engine_compute(
 }
 
 /*
- * Makes the cascade of an element again with the font size its style shows (an animation's or a transition's) in place of the
- * cascade's, for the lengths in font-relative units, and puts the values of the running transitions in it; its animations start
- * from start, the size it shows without them.  The style the cascade gave first stays the one the motions compared.  When the
- * cascade cannot be made again (no memory), the style is left.
+ * Makes the cascade of an element again with what its transitions show: with font, the font size its style shows (an animation's
+ * or a transition's) in place of the cascade's, for the lengths in font-relative units, its animations starting from start, the
+ * size it shows without them; with moved, the values of its registered custom properties that run.  The values of the running
+ * transitions are put in it.  The style the cascade gave first stays the one the motions compared.  When the cascade cannot be
+ * made again (no memory), the style is left.
  */
 static int
-cascade_font_shown(
+cascade_shown_again(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct css_style *parent,
 	struct css_style *style,
-	float start)
+	float start,
+	int font,
+	const struct cascade_moved *moved)
 {
 	struct css_cascade_record again_record;
 	struct cascade_share *share_rec;
@@ -5798,10 +5814,12 @@ cascade_font_shown(
 		engine->root_font = engine->work.root_kept_key;
 		engine->root_font_known = engine->work.root_kept_known;
 	}
-	engine->work.font_forced = 1;
+	engine->work.font_forced = font;
 	engine->work.font_shown = style->font_size;
 	engine->work.font_start = start;
+	engine->work.moved = moved;
 	error = cascade_run(engine, element, parent, again, &again_record);
+	engine->work.moved = NULL;
 	engine->work.font_forced = 0;
 	engine->work.share_rec = share_rec;
 	engine->work.share_taint = share_taint;
@@ -5809,7 +5827,8 @@ cascade_font_shown(
 	if (error == 0 && again_record.stop == CSS_STOP_NONE && !again_record.container_missed) {
 		if (engine->motions != NULL)
 			css_motions_keep_moved(engine->motions, element, style, again);
-		again->font_size = style->font_size;
+		if (font)
+			again->font_size = style->font_size;
 
 		/* What the text's transitions go to is measured from the size the element goes to, as the cascade gave it first. */
 		again->text_target = style->text_target;
@@ -5817,6 +5836,196 @@ cascade_font_shown(
 	}
 	free(again);
 	return error;
+}
+
+/* The computed tokens a list of custom properties gives a registered property (the initial value without one; NULL for none). */
+static const struct css_token *
+cascade_custom_value(
+	const struct css_custom *list,
+	const struct css_property_rule *rule,
+	size_t *count)
+{
+	const struct css_custom *node;
+
+	/* By its characters: a list kept from before may be of another engine's atoms. */
+	node = cascade_custom_lookup(list, rule->name);
+	if (node != NULL && !node->invalid) {
+		*count = node->count;
+		return node->tokens;
+	}
+
+	/* Succeeded: the initial value, or none. */
+	*count = rule->initial_count;
+	return rule->initial_count != 0 ? rule->initial : NULL;
+}
+
+/*
+ * Gives in after the custom properties an element goes to without running transitions: list (the ones the cascade gave), with
+ * each inherited registered property it takes from its parent at the parent's after-change value.  Returns 0 or ENOMEM.
+ */
+static int
+cascade_custom_after(
+	struct css_engine *engine,
+	const struct css_style *parent,
+	const struct css_custom *list,
+	const struct css_custom **after)
+{
+	const struct css_property_rule *rule;
+	const struct css_custom *node;
+	const struct css_custom *shown;
+	const struct css_custom *target;
+	struct css_custom draft;
+	size_t index;
+	int error;
+
+	*after = list;
+	if (parent == NULL || parent->custom_after == NULL)
+		return 0;
+	error = cascade_registry_make(engine);
+	if (error != 0)
+		return error;
+
+	/* Each inherited property whose node is the parent's own takes the node of the parent's after-change list. */
+	for (index = 0; index < engine->registered_count; index++) {
+		rule = engine->registered[index];
+		if (!rule->inherits)
+			continue;
+		node = cascade_custom_first(engine, list, rule->name);
+		shown = cascade_custom_first(engine, parent->custom, rule->name);
+		target = cascade_custom_first(engine, parent->custom_after, rule->name);
+		if (node == NULL || node != shown || target == NULL || target == node)
+			continue;
+		draft = *target;
+		draft.next = *after;
+		error = cascade_custom_intern(engine, &draft, after);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Starts, runs and ends the transitions of an element's registered custom properties, those its style's transitions name, to the
+ * values it goes to (after, cascade_custom_after) from the ones kept of the element, or else from those of the style before (NULL:
+ * none).  Gives in out what runs now, mixed, for the cascade to be made again with (NULL when nothing runs; the caller frees it);
+ * started tells whether one began.  Returns 0 or ENOMEM.
+ */
+static int
+cascade_custom_moves(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *style,
+	const struct css_custom *after,
+	const struct css_style *before,
+	int ticked,
+	struct cascade_moved **out,
+	int *started)
+{
+	struct css_motion_custom_shown shown[CASCADE_ANIM_CUSTOMS];
+	struct css_motion_custom *values;
+	struct css_motion_custom *value;
+	const struct css_property_rule *rule;
+	struct cascade_moved *moved;
+	struct css_declaration from;
+	struct css_declaration to;
+	size_t index;
+	int count;
+	int shown_count;
+	int has;
+	int named;
+	int mixed;
+	int slot;
+	int at;
+	int error;
+
+	*out = NULL;
+	*started = 0;
+
+	/* Only an element whose style asks for transitions, or that has something kept of them. */
+	has = css_motions_has_customs(engine->motions, element);
+	if (style->transition_duration == NULL && style->transition_delay == NULL && !has)
+		return 0;
+	error = cascade_registry_make(engine);
+	if (error != 0)
+		return error;
+	if (!has && engine->registered_count == 0)
+		return 0;
+
+	/* The values, now and before, of the registered properties whose syntax mixes and that a transition names. */
+	values = NULL;
+	count = 0;
+	memset(&from, 0, sizeof(from));
+	memset(&to, 0, sizeof(to));
+	for (index = 0; index < engine->registered_count; index++) {
+		rule = engine->registered[index];
+		if (rule->syntax == CSS_SYNTAX_ANY || rule->syntax >= CSS_SYNTAX_OTHER)
+			continue;
+		named = css_motions_custom_named(style, rule->name);
+		if (!named)
+			continue;
+		if (values == NULL) {
+			values = calloc(engine->registered_count, sizeof(*values));
+			if (values == NULL)
+				return ENOMEM;
+		}
+		value = &values[count];
+		value->name = rule->name;
+		value->syntax = rule->syntax;
+		value->tokens = cascade_custom_value(after, rule, &value->count);
+		if (value->tokens == NULL)
+			continue;
+
+		/* The value kept of the element (the style before may be an older one), or that style's when it showed the element. */
+		value->before = css_motions_custom_kept(engine->motions, element, rule->name, &value->before_count);
+		if (value->before == NULL && before != NULL && before->display != CSS_DISPLAY_NONE)
+			value->before = cascade_custom_value(before->custom, rule, &value->before_count);
+		value->mixable = 0;
+		if (value->before != NULL) {
+			from.raw = value->before;
+			from.raw_count = value->before_count;
+			to.raw = value->tokens;
+			to.raw_count = value->count;
+			value->mixable = cascade_custom_mix(engine, style, NULL, rule, rule->name, &from, &to, 0.5f, 0);
+		}
+		count++;
+	}
+	if (count == 0 && !has) {
+		free(values);
+		return 0;
+	}
+	error = css_motions_customs(engine->motions, element, style, values, count, ticked, shown, CASCADE_ANIM_CUSTOMS, &shown_count, started);
+	free(values);
+	if (error != 0 || shown_count == 0)
+		return error;
+
+	/* What runs, mixed at its share. */
+	moved = malloc(sizeof(*moved));
+	if (moved == NULL)
+		return ENOMEM;
+	moved->count = 0;
+	for (at = 0; at < shown_count; at++) {
+		rule = cascade_registration_find(engine, shown[at].name);
+		if (rule == NULL)
+			continue;
+		from.raw = shown[at].from;
+		from.raw_count = shown[at].from_count;
+		to.raw = shown[at].to;
+		to.raw_count = shown[at].to_count;
+		mixed = cascade_custom_mix(engine, style, NULL, rule, rule->name, &from, &to, shown[at].share, 0);
+		if (!mixed)
+			continue;
+		slot = moved->count;
+		moved->declarations[slot] = engine->work.anim_mixed[0];
+		memcpy(moved->tokens[slot], engine->work.anim_mixed_tokens[0], sizeof(moved->tokens[slot]));
+		moved->declarations[slot].raw = moved->tokens[slot];
+		moved->count++;
+	}
+	*out = moved;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -5946,6 +6155,9 @@ css_engine_commit(
 	int error;
 	int hidden;
 	int pseudo_takes;
+	int custom_started;
+	struct cascade_moved *moved;
+	const struct css_custom *after;
 	size_t at;
 
 	/* Only the thread that holds the lend computes styles. */
@@ -6024,14 +6236,35 @@ css_engine_commit(
 		}
 		cascade_style_hold(engine, style);
 
+		/*
+		 * The transitions of the registered custom properties, to the values the element goes to (a parent's running ones aside),
+		 * whose values now the cascade is made again with.
+		 */
+		moved = NULL;
+		custom_started = 0;
+		error = cascade_custom_after(engine, parent, style->custom, &after);
+		if (error == 0)
+			error = cascade_custom_moves(engine, element, style, after, before, ticked, &moved, &custom_started);
+		if (error != 0) {
+			free(starting);
+			return error;
+		}
+		transition_started |= custom_started;
+
 		/* A font size the animations or the transitions moved is the one the lengths in font-relative units are measured from. */
-		if (style->font_size != em_size) {
-			error = cascade_font_shown(engine, element, parent, style, record->font_animated > 0.0f ? record->font_animated : style->font_size);
+		if (style->font_size != em_size || moved != NULL) {
+			error = cascade_shown_again(engine, element, parent, style, record->font_animated > 0.0f ? record->font_animated : style->font_size,
+			    style->font_size != em_size, moved);
+			free(moved);
 			if (error != 0) {
 				free(starting);
 				return error;
 			}
 		}
+
+		/* The after-change list stays beside the shown one while they differ, for the children's transitions. */
+		same = cascade_customs_equal(after, style->custom);
+		style->custom_after = same ? NULL : after;
 	}
 	engine->work.root_kept = NULL;
 
@@ -6064,6 +6297,8 @@ css_engine_commit(
 			/* A list of custom properties is made once for its content, so it is the one kept already; the content is compared as well, to be sure. */
 			if (style->custom != cached->style->custom && cascade_customs_equal(style->custom, cached->style->custom))
 				style->custom = cached->style->custom;
+			if (style->custom_after != cached->style->custom_after && cascade_customs_equal(style->custom_after, cached->style->custom_after))
+				style->custom_after = cached->style->custom_after;
 			same = memcmp(cached->style, style, sizeof(*style)) == 0;
 			outcome = CASCADE_LOG_SAME;
 			if (!same && element->ns == DOM_NS_SVG)
@@ -6250,6 +6485,11 @@ css_engine_retires(
 		customs_equal = cascade_customs_equal(style->custom, cached->style->custom);
 		if (customs_equal)
 			style->custom = cached->style->custom;
+	}
+	if (style->custom_after != cached->style->custom_after) {
+		customs_equal = cascade_customs_equal(style->custom_after, cached->style->custom_after);
+		if (customs_equal)
+			style->custom_after = cached->style->custom_after;
 	}
 
 	/* The children inherit from the style, so any difference may retire what they kept. */
@@ -6837,8 +7077,8 @@ cascade_style_same_but_custom(
 	if (memcmp(kept, style, start) != 0)
 		return 0;
 
-	/* After it, if anything is. */
-	end = start + sizeof(style->custom);
+	/* After it (and the after-change list beside it), if anything is. */
+	end = offsetof(struct css_style, custom_after) + sizeof(style->custom_after);
 	if (end < sizeof(*style) && memcmp((const char *)kept + end, (const char *)style + end, sizeof(*style) - end) != 0)
 		return 0;
 	return 1;
@@ -7043,6 +7283,7 @@ css_style_paint_only(
 	mixed.shadow_count = kept->shadow_count;
 	mixed.opacity = kept->opacity;
 	mixed.custom = kept->custom;
+	mixed.custom_after = kept->custom_after;
 	mixed.font_size_target = kept->font_size_target;
 	mixed.color = kept->color;
 	mixed.color_target = kept->color_target;
@@ -16225,6 +16466,15 @@ cascade_customs_make(
 		if (held)
 			continue;
 		error = cascade_custom_declare(engine, style, inherited, drafts, owned, made, shown->custom_name, shown->raw, shown->raw_count, shown->base);
+		if (error != 0)
+			return error;
+	}
+
+	/* The values the element's transitions of registered custom properties show win over every declaration, !important ones too. */
+	for (index = 0; engine->work.moved != NULL && engine->work.pseudo_styled == CSS_PSEUDO_ELEMENT_NONE &&
+	    index < (size_t)engine->work.moved->count; index++) {
+		shown = &engine->work.moved->declarations[index];
+		error = cascade_custom_declare(engine, style, inherited, drafts, owned, made, shown->custom_name, shown->raw, shown->raw_count, NULL);
 		if (error != 0)
 			return error;
 	}
