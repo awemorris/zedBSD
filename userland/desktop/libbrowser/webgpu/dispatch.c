@@ -36,6 +36,9 @@ static void webgpu_dispatch_view(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_sampler(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_query_set(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_query_set_destroy(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_group_layout(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_pipeline_layout(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_group(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_encoder(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_encoder_finish(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_copy_buffer(struct webgpu_session *session, void *command);
@@ -78,6 +81,9 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_sampler), webgpu_dispatch_sampler, -1, 0},
 	{sizeof(struct webgpu_command_query_set), webgpu_dispatch_query_set, -1, 0},
 	{sizeof(struct webgpu_command_query_set_destroy), webgpu_dispatch_query_set_destroy, -1, 0},
+	{sizeof(struct webgpu_command_group_layout), webgpu_dispatch_group_layout, -1, 0},
+	{sizeof(struct webgpu_command_pipeline_layout), webgpu_dispatch_pipeline_layout, -1, 0},
+	{sizeof(struct webgpu_command_group), webgpu_dispatch_group, -1, 0},
 	{sizeof(struct webgpu_command_encoder), webgpu_dispatch_encoder, -1, 0},
 	{sizeof(struct webgpu_command_finish), webgpu_dispatch_encoder_finish, -1, 0},
 	{sizeof(struct webgpu_command_copy_buffer), webgpu_dispatch_copy_buffer, -1, 0},
@@ -490,6 +496,51 @@ webgpu_dispatch_query_set_destroy(
 	/* A second destroy does nothing. */
 	destroy = command;
 	webgpu_query_set_destroy(destroy->query_set);
+}
+
+/* createBindGroupLayout. */
+static void
+webgpu_dispatch_group_layout(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_group_layout *create;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device checks the entries and makes the layout. */
+	create = command;
+	webgpu_group_layout_create(create->device, create->layout, &create->descriptor);
+}
+
+/* createPipelineLayout. */
+static void
+webgpu_dispatch_pipeline_layout(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_pipeline_layout *create;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device checks the group layouts and makes the pipeline layout. */
+	create = command;
+	webgpu_pipeline_layout_create(create->device, create->layout, &create->descriptor);
+}
+
+/* createBindGroup. */
+static void
+webgpu_dispatch_group(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_group *create;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device checks each resource against its layout entry and makes the group. */
+	create = command;
+	webgpu_group_create(create->device, create->group, create->layout, create->values, create->count, create->label);
 }
 
 /* Makes a command encoder. */

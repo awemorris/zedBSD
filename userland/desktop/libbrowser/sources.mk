@@ -280,6 +280,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
 	$(LIBBROWSER_DIR)/webgpu/layout-object.c \
 	$(LIBBROWSER_DIR)/webgpu/layout-shape.c \
+	$(LIBBROWSER_DIR)/webgpu/group.c \
+	$(LIBBROWSER_DIR)/webgpu/group-uses.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
 	$(LIBBROWSER_DIR)/webgpu/module.c \
 	$(LIBBROWSER_DIR)/webgpu/module-needs.c \

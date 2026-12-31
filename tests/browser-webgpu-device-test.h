@@ -62,5 +62,6 @@ void test_texture_cases(void);
 void test_encoder_cases(void);
 void test_copy_cases(void);
 void test_layout_cases(void);
+void test_group_cases(void);
 
 #endif

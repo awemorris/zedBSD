@@ -42,6 +42,8 @@ $directory/webgpu/layout-object.c
 $directory/webgpu/layout-shape.c
 $directory/webgpu/module.c
 $directory/webgpu/module-needs.c
+$directory/webgpu/group.c
+$directory/webgpu/group-uses.c
 $directory/webgpu/object.c
 $directory/webgpu/device.c
 $directory/webgpu/error.c
@@ -124,6 +126,7 @@ tests/browser-webgpu-encoder-cases.c
 tests/browser-webgpu-module-cases.c
 userland/tests/browser-threads/threads-posix.c
 tests/browser-webgpu-copy-cases.c
+tests/browser-webgpu-group-cases.c
 "
 
 objects=""
