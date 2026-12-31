@@ -54,5 +54,7 @@ void test_device_cases(void);
 void test_buffer_cases(void);
 void test_client_cases(void);
 void test_layout_cases(void);
+void test_module_cases(void);
+void test_module_threads(void);
 
 #endif

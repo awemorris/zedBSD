@@ -23,6 +23,7 @@
 
 #include "webgpu/buffer.h"
 #include "webgpu/device.h"
+#include "webgpu/module.h"
 #include "webgpu/session.h"
 #include "webgpu/stream.h"
 
@@ -45,6 +46,8 @@ enum webgpu_op {
 	WEBGPU_OP_BUFFER_UNMAP,
 	WEBGPU_OP_BUFFER_DESTROY,
 	WEBGPU_OP_WRITE_BUFFER,
+	WEBGPU_OP_MODULE,
+	WEBGPU_OP_MODULE_INFO,
 	WEBGPU_OP_COUNT
 };
 
@@ -128,6 +131,20 @@ struct webgpu_command_write_buffer {
 	struct webgpu_buffer *buffer;
 	uint64_t offset;
 	struct webgpu_block data;
+};
+
+/* createShaderModule; the label is a tail, the source a block of the command which the module takes over. */
+struct webgpu_command_module {
+	struct webgpu_device *device;
+	struct webgpu_module *module;
+	const char *label;
+	struct webgpu_block source;
+};
+
+/* getCompilationInfo. */
+struct webgpu_command_module_info {
+	struct webgpu_module *module;
+	uint64_t promise;
 };
 
 /*
