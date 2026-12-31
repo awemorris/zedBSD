@@ -29,6 +29,7 @@
 #include "tests/browser-storage-crash.h"
 
 #include "base/base.h"
+#include "storage/indexed-checkpoint.h"
 #include "storage/indexed-database.h"
 #include "storage/indexed-disk.h"
 #include "storage/indexed-io.h"
@@ -70,6 +71,10 @@
 
 /* The records of a commit of two log records whose allocations fail one by one. */
 #define ALLOC_RECORDS	600U
+
+/* The records with the longest keys, and the units of the strings their keys hold. */
+#define LARGEST_RECORDS	8U
+#define LARGEST_UNITS	1000000U
 
 /* The length of a string that goes to V records. */
 #define LONG_LENGTH	40000U
@@ -174,6 +179,10 @@ static void test_commit_alloc_failures(void);
 static void test_split_alloc_failures(void);
 #else
 static void test_group(void);
+static void test_largest_changes(void);
+static void largest_key(struct wb_buffer *out, uint32_t number);
+static void largest_value(struct wb_buffer *out, uint32_t number);
+static void make_room(struct bench *bench);
 static void test_split_cut(void);
 static void test_failure_scenarios(void);
 static void test_split_failures(void);
@@ -236,6 +245,7 @@ main(void)
 	test_failure_scenarios();
 	test_placed_and_kept();
 	test_full_disk();
+	test_largest_changes();
 	test_split_cut();
 	test_split_failures();
 #endif
@@ -1054,6 +1064,22 @@ count_value(
 	return 0;
 }
 
+/* Moves the changes into leaves, so that the next commit finds empty tables. */
+static void
+make_room(
+	struct bench *bench)
+{
+	unsigned round;
+
+	wb_idb_checkpoint_start(bench->database[0]);
+	for (round = 0; round < 10000U && bench->database[0]->checkpoint != NULL; round++) {
+		rig_settle(&bench->rig);
+		wb_idb_database_run(bench->database[0]);
+	}
+	CHECK(bench->database[0]->checkpoint == NULL);
+	rig_settle(&bench->rig);
+}
+
 /*
  * A commit of 50 MiB of changes takes three log records or more, and with the
  * power cut at any of them it is wholly there or not at all.
@@ -1094,7 +1120,8 @@ test_split_cut(void)
 			printf("split commit: %zu log records\n", records);
 		}
 
-		/* The second version, the power cut at one of its records. */
+		/* The first version into leaves, then the second, the power cut at one of its records. */
+		make_room(&bench);
 		wb_crash_store_cut_any(bench.rig.store, 1U << BROWSER_STORAGE_INDEXED, at + 3U);
 		base = wb_crash_store_attempts(bench.rig.store);
 		wb_crash_store_stop_at(bench.rig.store, base + at);
@@ -1131,6 +1158,129 @@ test_split_cut(void)
 	CHECK(old > 0 && new > 0);
 }
 
+/* An array of -0 and a string of LARGEST_UNITS units that starts with the number. */
+static void
+largest_key(
+	struct wb_buffer *out,
+	uint32_t number)
+{
+	struct wb_idb_key_writer writer;
+	uint16_t *units;
+	size_t i;
+
+	units = malloc(LARGEST_UNITS * sizeof(*units));
+	CHECK(units != NULL);
+	for (i = 0; i < LARGEST_UNITS; i++)
+		units[i] = 'a';
+	units[0] = (uint16_t)('a' + number);
+	wb_buffer_init(out);
+	wb_idb_key_writer_begin(&writer);
+	CHECK(wb_idb_key_writer_array_open(&writer) == 0);
+	CHECK(wb_idb_key_writer_number(&writer, -0.0) == 0);
+	CHECK(wb_idb_key_writer_string(&writer, units, LARGEST_UNITS) == 0);
+	CHECK(wb_idb_key_writer_array_close(&writer) == 0);
+	CHECK(wb_idb_key_writer_end(&writer) == 0);
+	CHECK(wb_buffer_append(out, writer.key.data, writer.key.length) == 0);
+	wb_idb_key_writer_release(&writer);
+	free(units);
+}
+
+/* The record { m: [the same array as a key] } of a number. */
+static void
+largest_value(
+	struct wb_buffer *out,
+	uint32_t number)
+{
+	struct wb_idb_value_writer writer;
+	struct wb_idb_item item;
+	uint16_t *units;
+	size_t i;
+
+	units = malloc(LARGEST_UNITS * sizeof(*units));
+	CHECK(units != NULL);
+	for (i = 0; i < LARGEST_UNITS; i++)
+		units[i] = 'b';
+	units[0] = (uint16_t)('a' + number);
+	wb_buffer_init(out);
+	CHECK(wb_idb_value_begin(&writer, out) == 0);
+	put_ascii(out, "o");
+	put_number(out, 1.0);
+	put_ascii(out, "m");
+	put_ascii(out, "a");
+	put_number(out, 1.0);
+	put_ascii(out, "a");
+	put_number(out, 2.0);
+	put_ascii(out, "d");
+	put_number(out, -0.0);
+	put_ascii(out, "s");
+	memset(&item, 0, sizeof(item));
+	item.type = WB_IDB_ITEM_STRING;
+	item.units = units;
+	item.length = LARGEST_UNITS;
+	writer.out = out;
+	writer.items = 0;
+	CHECK(wb_idb_value_put(&writer, &item) == 0);
+	free(units);
+}
+
+/*
+ * The largest changes the interface can make (keys near their limit, all with a
+ * -0 to keep) go into several log records and come back after a restart.
+ */
+static void
+test_largest_changes(void)
+{
+	struct wb_idb_transaction *transaction;
+	struct wb_idb_tree data;
+	struct wb_idb_tree index;
+	struct wb_idb_put put;
+	struct wb_idb_seen seen;
+	struct answer answer;
+	struct bench bench;
+	struct wb_buffer key;
+	struct wb_buffer value;
+	uint32_t i;
+	int present;
+
+	bench_start(&bench, 1);
+	CHECK(wb_idb_transaction_open(bench.database[0], 1, &transaction) == WB_IDB_OK);
+	for (i = 0; i < LARGEST_RECORDS; i++) {
+		largest_key(&key, i);
+		largest_value(&value, i);
+		memset(&put, 0, sizeof(put));
+		put.store = 1;
+		put.key = key.data;
+		put.key_length = key.length;
+		put.value = value.data;
+		put.length = value.length;
+		CHECK(wb_idb_transaction_put(transaction, &put) == WB_IDB_OK);
+		wb_buffer_release(&value);
+		wb_buffer_release(&key);
+	}
+	memset(&answer, 0, sizeof(answer));
+	wb_idb_transaction_commit(transaction, commit_done, &answer);
+	rig_settle(&bench.rig);
+	CHECK(answer.told == 1 && answer.result == WB_IDB_OK);
+	CHECK(bench.database[0]->log_count >= 3U);
+	printf("largest changes: %zu log records, %llu bytes\n", (size_t)bench.database[0]->log_count, (unsigned long long)bench.database[0]->log_bytes);
+
+	bench_restart(&bench, 1, 1);
+	wb_idb_database_tree(bench.database[0], NULL, 1, WB_IDB_TREE_DATA, 0, &data);
+	wb_idb_database_tree(bench.database[0], NULL, 1, WB_IDB_TREE_INDEX, 1, &index);
+	CHECK(wb_idb_tree_count(&data) == LARGEST_RECORDS);
+	CHECK(wb_idb_tree_count(&index) == LARGEST_RECORDS);
+	memset(&seen, 0, sizeof(seen));
+	for (i = 0; i < LARGEST_RECORDS; i++) {
+		largest_key(&key, i);
+		present = 0;
+		CHECK(wb_idb_tree_find(&data, key.data, key.length, &seen, &present) == WB_IDB_OK);
+		CHECK(present == 1);
+		wb_buffer_release(&key);
+	}
+	wb_idb_seen_release(&seen);
+	bench_stop(&bench);
+}
+
 /* A split commit with one of its changes failing, then one that succeeds. */
 static void
 test_split_failures(void)
@@ -1153,6 +1303,7 @@ test_split_failures(void)
 			wb_idb_transaction_commit(transaction, commit_done, &answer);
 			rig_settle(&bench.rig);
 			CHECK(answer.told == 1 && answer.result == WB_IDB_OK);
+			make_room(&bench);
 
 			wb_crash_store_cut_any(bench.rig.store, 1U << BROWSER_STORAGE_INDEXED, at + 5U);
 			base = wb_crash_store_attempts(bench.rig.store);

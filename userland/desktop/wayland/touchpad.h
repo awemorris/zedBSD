@@ -48,12 +48,12 @@ enum kwl_touchpad_action_kind {
  * fingers from the top edge down (TOP2: Wiseview; over a fullscreen window
  * either edge's docks it).  An edge's gesture needs one of the two fingers
  * in its band, or, beside the left, the right and the top edges, both of
- * them in a wider one.  BOTTOM2 and TOP2 need slow fingers: quick ones
- * scroll.  SWIPE2 is no gesture of its own: its end says that
+ * them in a wider one.  BOTTOM2 and TOP2 need fingers that rested
+ * half a second where they landed: others scroll.  SWIPE2 is no gesture of its own: its end says that
  * a touch of two fingers that rested on the pad or scrolled has lifted, so
  * that one swipe can be one step of Wiseview or the switcher and the
- * clients' scrolling ends.  DOWN2, two fingers moving down anywhere but
- * from the top edge, is made only while the shell asks for it
+ * clients' scrolling ends.  DOWN2, two fingers moving down that are
+ * not TOP2, is made only while the shell asks for it
  * (kwl_touchpad_set_down: App Home shows, whose swipe down closes it);
  * otherwise they scroll.
  */
@@ -107,9 +107,9 @@ struct kwl_touchpad_action {
 	uint32_t phase;
 	int32_t travel_um;
 	int32_t speed;
-	/* An edge's decision (gesture: whose edge; travel_um and speed as they were then): the gesture the touch became, NONE for a scroll, and how long its travel was held back (ms). */
+	/* An edge's decision (gesture: whose edge; travel_um as it was then): the gesture the touch became, NONE for a scroll, and how long its fingers had rested (ms). */
 	uint32_t became;
-	uint32_t held_ms;
+	uint32_t rest_ms;
 };
 
 /* The actions of one call, in order; the caller owns the storage. */
@@ -213,6 +213,10 @@ struct kwl_touchpad {
 	uint32_t gathering;
 	uint64_t gather_from_ms;
 	uint64_t last_frame_ms;
+	/* When the fingers now on the pad came to their count, how long two of them rested at the bottom or the top edge, and whether that was long enough for the edge's gesture. */
+	uint64_t rest_from_ms;
+	uint32_t rest_ms;
+	uint32_t rested_at_edge;
 	int32_t natural_scroll;
 	int32_t acceleration;
 	/* The user's speed of the two fingers' scrolling, a percentage of the distance (25 to 300). */

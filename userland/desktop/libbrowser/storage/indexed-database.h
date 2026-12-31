@@ -88,6 +88,7 @@ struct wb_idb_changes {
 	struct wb_vector stores;	/* struct wb_idb_store_changes, as the manifest lists them */
 };
 
+struct wb_idb_checkpoint;
 struct wb_idb_transaction;
 
 /* Where the writer of the log records of a commit is in the changes of its group. */
@@ -140,6 +141,12 @@ struct wb_idb_database {
 	unsigned logs_dropped;			/* log records the open removed, for the console */
 	int lost;
 	struct wb_idb_commits commits;
+	struct wb_idb_checkpoint *checkpoint;	/* NULL while none runs (storage/indexed-checkpoint.c) */
+	uint64_t checkpoint_after;		/* no checkpoint before, after one failed */
+	uint32_t checkpoint_delay;		/* 0 after a checkpoint that succeeded */
+	uint64_t written_ms;			/* of the last commit */
+	int full;				/* the manifest would be too large for new items */
+	int held;				/* a commit waits for room in the tables */
 };
 
 /*
@@ -174,9 +181,12 @@ uint64_t wb_idb_values_number(const struct wb_idb_entry *entry);
 /*
  * Tells whether a database must stay in memory: a commit or an abort of it is
  * not finished, or a log record that failed may be on the disk, or values of
- * a failed commit still wait to be removed.
+ * a failed commit still wait to be removed, or a checkpoint runs.
  */
 int wb_idb_database_busy(const struct wb_idb_database *database);
+
+/* Starts the next group of commits when one is ready and there is room; the checkpoint calls it when it ends. */
+void wb_idb_database_commit_next(struct wb_idb_database *database);
 
 /* Frees the transactions of the database that are still committing or aborting; no done runs. */
 void wb_idb_database_release_commits(struct wb_idb_database *database);
