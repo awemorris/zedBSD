@@ -297,13 +297,15 @@ and without its extensions.
 
 ## The SMB backend
 
-**The table** (`smb.c`, the read in `smb-read.c`) works on a signed-in
-connection (`smb-connect.h`); the server object is that connection's place.  It
-is read-only: every function that changes the server, and an open to write or
-make a file, is `EROFS` and sends nothing.  A status of the server becomes its
-errno by `smb_status_errno`, and its name goes into the call's detail.  Names
-are taken as case-insensitive (`RF_CAN_FOLD`), as SMB servers are as a rule, so
-the framework takes a name from the list of its folder.
+**The table** (`smb.c`, the read in `smb-read.c`, the other changes in
+`smb-write.c`) works on a signed-in connection (`smb-connect.h`); the server
+object is that connection's place.  Files can be opened to write or made,
+written, resized, flushed, given times and closed, and folders made.  Removing
+and renaming are still `EROFS` and send nothing, and the table still says that
+it is read-only, so a mount offers no change yet.  A status of the server
+becomes its errno by `smb_status_errno`, and its name goes into the call's
+detail.  Names are taken as case-insensitive (`RF_CAN_FOLD`), as SMB servers
+are as a rule, so the framework takes a name from the list of its folder.
 
 - A path is the folder of the registration and the path under it, at most 4095
   bytes.  A registration that names no share has no files: every path is
@@ -319,16 +321,47 @@ the framework takes a name from the list of its folder.
   makes a tree without end for a program that walks it.
 - A list asks for the first names with the open of the folder and then page by
   page, gives each page before the next, and closes the folder without waiting.
-- An open is asked once more when the server says the name is not there, as a
-  name being replaced can be missing for a moment.
+- An open or a look is asked once more when the server says the name is not
+  there, as a name being replaced can be missing for a moment.  A name that is
+  being made is asked for once.
+- A change that was sent without an answer sets the call's `unsure`, whether
+  the connection ended, the time ran out or the call was given up; the server
+  may still carry it out.  A call that finds the connection already ended is
+  `ENOTCONN` and sends nothing.
+- A write keeps up to 16 `WRITE`s under way.  A server that takes less than it
+  was asked is sent the rest.  After a refusal no more is sent, the answers of
+  those under way are waited for, and the first refusal in the order of the
+  range is the answer.  A full disk (`ENOSPC`) or quota (`EDQUOT`) leaves what
+  was written before it; nothing is taken back.
+- A resize sends the size alone, never together with times, so a refused size
+  leaves the times as they were.
+- Times are kept to 100 ns, and one not given is left as it is.  A time before
+  the year 1601 or after 9999 is `EINVAL`, and the permission bits are
+  `EOPNOTSUPP`.  A time asked of a link or a junction is `EOPNOTSUPP`: the link
+  would keep it and not the file shown.
+- A read-only attribute is left as it is, and opening such a file to write is
+  `EACCES`.  A file another client holds without sharing writes is `EBUSY`.
+- A flush asks the server to put the file on its disk (`RF_CAN_FLUSH`).  A
+  server set up not to wait for its disk (Samba with `strict sync = no`)
+  answers success anyway, and nothing here can tell.
+- A folder is made with its handle closed, and the close awaited, before the
+  answer.
+- The version of a written file is what its close told.  A close the server
+  refuses or does not answer is its errno, and the file's facts are then not
+  told (`RF_KIND_NONE`).  Until a flush or a close the server may report an old
+  time for a written file, so another client's write of the same size is not
+  seen until it flushes or closes.  A file that another client removed or
+  replaced while it was open can still be written and closed with success; only
+  looking for its name shows that.
 - A read keeps up to 16 `READ`s of the server's size under way and gives the
   bytes in their order.  A piece made short, by the server or by a lack of
   credits, is asked again from where it stopped.  The file ends where the
   server says so; a range that starts past the size the open told ends at that
   size.
-- Closing takes the attributes from the close when the request is sent, and
-  succeeds also when it cannot be: the server closes the handle with the
-  connection.  Closing the server frees the files still open.
+- Closing a file that was only read takes the attributes from the close when
+  the request is sent, and succeeds also when it cannot be: the server closes
+  the handle with the connection.  Closing the server frees the files still
+  open.
 - Space is that of the share: its size, and what this account may still use.
 
 **The list of a host's shares** (`smb-browse.c`, the backend's `browse`, for a
@@ -342,10 +375,12 @@ share connected after its caller gave up is let go of when the answer comes.
 A server that refuses the pipe or the list gives that errno, `EACCES` as a
 rule.
 
-`tests/remote-smb-host-test.sh` checks the table against the fake server, under
-the several ways a server can sign, encrypt, limit and cut, and against a Samba
-of its own where there is one; `tests/remote-smb-browse-host-test.sh` checks
-the list of shares against the fake server.
+`tests/remote-smb-host-test.sh` checks the reading against the fake server,
+under the several ways a server can sign, encrypt, limit and cut, and against a
+Samba of its own where there is one; `tests/remote-smb-write-host-test.sh`
+checks the changes the same way, with the results read from the share's
+directory; `tests/remote-smb-browse-host-test.sh` checks the list of shares
+against the fake server.
 
 ## Names
 

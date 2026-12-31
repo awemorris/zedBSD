@@ -627,6 +627,10 @@ row_resize(
 		call_new(&call);
 		error = rf_smb_backend.read(server, &call, file, 0, 1000, read_end_sink, NULL, &end);
 		check(error == 0 && end == 50, "a read after it ends at the new size");
+		end = UINT64_MAX;
+		call_new(&call);
+		error = rf_smb_backend.read(server, &call, file, 1000, 1000, read_end_sink, NULL, &end);
+		check(error == 0 && end == 50, "a read past the new size ends at it");
 		check(resize_to(server, &call, file, 0) == 0, "emptied");
 		check(disk_is("resized", bytes, 0) != 0, "the disk is empty");
 		check(resize_to(server, &call, file, (uint64_t)1 << 63) == EFBIG, "a size too large");
@@ -1183,8 +1187,15 @@ unsure_case(
 	struct rf_info info;
 	void *server;
 	uint8_t bytes[100];
+	char file_name[64];
+	char made_name[64];
+	static unsigned cases;
 	int error;
 
+	/* Each case has names of its own: the share is one for every server. */
+	cases++;
+	(void)snprintf(file_name, sizeof(file_name), "unsure-file-%u", cases);
+	(void)snprintf(made_name, sizeof(made_name), "unsure-made-%u", cases);
 	(void)snprintf(context, sizeof(context), "fake unsure %s", fault);
 	arguments[0] = "--fault";
 	arguments[1] = fault;
@@ -1193,7 +1204,7 @@ unsure_case(
 	server = fake_connect(&fake, arguments);
 	file = NULL;
 	if (step != 0) {
-		file = open_new(server, "unsure-file");
+		file = open_new(server, file_name);
 		if (file == NULL) {
 			fake_end(&fake, server);
 			return;
@@ -1202,7 +1213,7 @@ unsure_case(
 
 	error = 0;
 	if (step == 0)
-		error = open_as(server, &call, "unsure-made", RF_OPEN_WRITE | RF_OPEN_NEW, &file);
+		error = open_as(server, &call, made_name, RF_OPEN_WRITE | RF_OPEN_NEW, &file);
 	if (step == 1)
 		error = write_at(server, &call, file, 0, bytes, sizeof(bytes));
 	if (step == 2)
@@ -1264,12 +1275,14 @@ unsure_stalled(
 	uint8_t bytes[100];
 	void *server;
 	int64_t began;
+	char name[64];
 	int error;
 
+	(void)snprintf(name, sizeof(name), "stall-file-%d", given);
 	(void)snprintf(context, sizeof(context), "fake unsure stall %d", given);
 	memset(bytes, 4, sizeof(bytes));
 	server = fake_connect(&fake, arguments);
-	file = open_new(server, "stall-file");
+	file = open_new(server, name);
 	if (file == NULL) {
 		fake_end(&fake, server);
 		return;
@@ -1293,7 +1306,7 @@ unsure_stalled(
 	if ((given != 0 && error != ECANCELED) || (given == 0 && error != ETIMEDOUT))
 		printf("  stall: %d (%s) unsure %d\n", error, strerror(error), call.unsure);
 	call_new(&call);
-	check(rf_smb_backend.look(server, &call, "stall-file", 0, &info) == 0, "the connection still works");
+	check(rf_smb_backend.look(server, &call, name, 0, &info) == 0, "the connection still works");
 	(void)close_file(server, file, NULL);
 	fake_end(&fake, server);
 }
