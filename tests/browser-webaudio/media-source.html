@@ -78,7 +78,7 @@ function tapAndForget(context, audio, analyser) {
 
 async function run() {
   if (typeof AudioContext === 'undefined') {
-    check('hidden', typeof MediaElementAudioSourceNode === 'undefined');
+    check('hidden MediaElementAudioSourceNode', typeof MediaElementAudioSourceNode === 'undefined');
     console.log('WEBAUDIO DONE');
     return;
   }
