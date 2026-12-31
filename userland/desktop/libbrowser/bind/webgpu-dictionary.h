@@ -86,6 +86,10 @@ struct gpu_entry {
  * inner->size, or that of one pointer where the row has no inner.  The
  * elements of a sequence are moved by their bytes as it grows, so a custom
  * one holds no address of itself.
+ *
+ * The value a custom function is given is a copy the collector does not
+ * write: a function that calls anything that may collect pins it first
+ * (vm_pin_argument).
  */
 struct gpu_member {
 	const char *name;
