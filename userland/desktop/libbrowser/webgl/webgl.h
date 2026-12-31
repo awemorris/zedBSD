@@ -356,6 +356,27 @@ void webgl_generate_mipmap(struct webgl_context *context, GLenum target);
 /* compressedTexImage2D and compressedTexSubImage2D: no compressed format is offered, so every one is refused. */
 void webgl_compressed_refuse(struct webgl_context *context, const char *function, GLenum target);
 
+/*
+ * Framebuffers and renderbuffers.  A lost context does nothing for any of them
+ * (those that give a value give NULL, 0 or nothing; checkFramebufferStatus
+ * gives FRAMEBUFFER_UNSUPPORTED).  A NULL framebuffer is the drawing buffer.
+ * A deleted texture or renderbuffer stays in the framebuffers not in use.
+ */
+struct webgl_object *webgl_create_framebuffer(struct webgl_context *context);
+void webgl_delete_framebuffer(struct webgl_context *context, struct webgl_object *framebuffer);
+int webgl_is_framebuffer(struct webgl_context *context, const struct webgl_object *framebuffer);
+void webgl_bind_framebuffer(struct webgl_context *context, GLenum target, struct webgl_object *framebuffer);
+GLenum webgl_check_framebuffer_status(struct webgl_context *context, GLenum target);
+void webgl_framebuffer_texture_2d(struct webgl_context *context, GLenum target, GLenum attachment, GLenum face, struct webgl_object *texture, GLint level);
+void webgl_framebuffer_renderbuffer(struct webgl_context *context, GLenum target, GLenum attachment, GLenum renderbuffer_target, struct webgl_object *renderbuffer);
+void webgl_get_framebuffer_attachment_parameter(struct webgl_context *context, GLenum target, GLenum attachment, GLenum parameter, struct webgl_value *value);
+struct webgl_object *webgl_create_renderbuffer(struct webgl_context *context);
+void webgl_delete_renderbuffer(struct webgl_context *context, struct webgl_object *renderbuffer);
+int webgl_is_renderbuffer(struct webgl_context *context, const struct webgl_object *renderbuffer);
+void webgl_bind_renderbuffer(struct webgl_context *context, GLenum target, struct webgl_object *renderbuffer);
+void webgl_renderbuffer_storage(struct webgl_context *context, GLenum target, GLenum internal_format, GLsizei width, GLsizei height);
+void webgl_get_renderbuffer_parameter(struct webgl_context *context, GLenum target, GLenum parameter, struct webgl_value *value);
+
 /* About how many bytes an object keeps outside the page's heap; 0 for one that keeps none (any more). */
 uint64_t webgl_object_bytes(const struct webgl_object *object);
 
