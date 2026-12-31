@@ -64,6 +64,14 @@ static void webgpu_dispatch_dispatch(struct webgpu_session *session, void *comma
 static void webgpu_dispatch_dispatch_indirect(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_compute_end(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_render_pipeline(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_render_pass(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_viewport(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_scissor(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_blend_constant(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_set_stencil_reference(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_begin_occlusion(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_end_occlusion(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_render_end(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -120,7 +128,15 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_dispatch_indirect), webgpu_dispatch_dispatch_indirect, -1, 0},
 	{sizeof(struct webgpu_command_compute_end), webgpu_dispatch_compute_end, -1, 0},
 	{sizeof(struct webgpu_command_render_pipeline), webgpu_dispatch_render_pipeline, -1, 0},
-	{sizeof(struct webgpu_command_render_pipeline), webgpu_dispatch_render_pipeline, -1, 1}
+	{sizeof(struct webgpu_command_render_pipeline), webgpu_dispatch_render_pipeline, -1, 1},
+	{sizeof(struct webgpu_command_render_pass), webgpu_dispatch_render_pass, -1, 0},
+	{sizeof(struct webgpu_command_viewport), webgpu_dispatch_set_viewport, -1, 0},
+	{sizeof(struct webgpu_command_scissor), webgpu_dispatch_set_scissor, -1, 0},
+	{sizeof(struct webgpu_command_blend_constant), webgpu_dispatch_set_blend_constant, -1, 0},
+	{sizeof(struct webgpu_command_render_value), webgpu_dispatch_set_stencil_reference, -1, 0},
+	{sizeof(struct webgpu_command_render_value), webgpu_dispatch_begin_occlusion, -1, 0},
+	{sizeof(struct webgpu_command_render_name), webgpu_dispatch_end_occlusion, -1, 0},
+	{sizeof(struct webgpu_command_render_name), webgpu_dispatch_render_end, -1, 0}
 };
 
 /*
@@ -949,6 +965,118 @@ webgpu_dispatch_compute_end(
 	/* The encoder is unlocked. */
 	end = command;
 	webgpu_compute_pass_end(end->pass);
+}
+
+/* Begins a render pass. */
+static void
+webgpu_dispatch_render_pass(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_pass *begin;
+
+	UNUSED_PARAMETER(session);
+
+	begin = command;
+	webgpu_render_pass_begin(begin->encoder, begin->pass, &begin->descriptor, begin->label);
+}
+
+/* Sets the viewport of a render pass. */
+static void
+webgpu_dispatch_set_viewport(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_viewport *set;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	webgpu_render_pass_set_viewport(set->pass, set->x, set->y, set->width, set->height, set->min_depth, set->max_depth);
+}
+
+/* Sets the scissor rectangle of a render pass. */
+static void
+webgpu_dispatch_set_scissor(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_scissor *set;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	webgpu_render_pass_set_scissor(set->pass, set->x, set->y, set->width, set->height);
+}
+
+/* Sets the blend constant of a render pass. */
+static void
+webgpu_dispatch_set_blend_constant(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_blend_constant *set;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	webgpu_render_pass_set_blend_constant(set->pass, set->color);
+}
+
+/* Sets the stencil reference of a render pass. */
+static void
+webgpu_dispatch_set_stencil_reference(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_value *set;
+
+	UNUSED_PARAMETER(session);
+
+	set = command;
+	webgpu_render_pass_set_stencil_reference(set->pass, set->value);
+}
+
+/* Begins an occlusion query. */
+static void
+webgpu_dispatch_begin_occlusion(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_value *begin;
+
+	UNUSED_PARAMETER(session);
+
+	begin = command;
+	webgpu_render_pass_begin_occlusion(begin->pass, begin->value);
+}
+
+/* Ends the open occlusion query. */
+static void
+webgpu_dispatch_end_occlusion(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_name *end;
+
+	UNUSED_PARAMETER(session);
+
+	end = command;
+	webgpu_render_pass_end_occlusion(end->pass);
+}
+
+/* Ends a render pass. */
+static void
+webgpu_dispatch_render_end(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_name *end;
+
+	UNUSED_PARAMETER(session);
+
+	end = command;
+	webgpu_render_pass_end(end->pass);
 }
 
 /* Frees the block of a command, if its operation has one. */
