@@ -95,7 +95,7 @@ heap's configuration directly with `vm_jit_heap_set_config`.
 | `BROWSER_JIT_SEAL_BYTES` | 16384 | Written code that is enough to seal it. |
 | `BROWSER_JIT_SEAL_MS` | 50 | Time after which written code is sealed. |
 | `BROWSER_JIT_SEAL_MISSES` | 512 | Attempts to run unsealed code after which it is sealed. |
-| `BROWSER_JIT_FLUSH_GAP_MS` | 1000 | Shortest time between flushes of a full region; it grows when flushes repeat. |
+| `BROWSER_JIT_FLUSH_GAP_MS` | 1000 | Shortest time between flushes of a full region; it grows when flushes repeat. 0 flushes a full region at the next chance, so that the flushes follow from the code written alone, not from the time it took. |
 | `BROWSER_JIT_WASM` | 0 | 1 compiles WebAssembly's functions too (see *WebAssembly's units*). |
 
 | Variable (mode 2) | Default | Meaning |
