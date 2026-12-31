@@ -1639,6 +1639,7 @@ test_thirty_days(void)
 	struct wb_idb_site *site;
 	struct wb_idb_database *database;
 	struct wb_idb_catalogue catalogue;
+	struct wb_units units;
 	struct ident old_a;
 	struct ident old_b;
 	struct ident old_c;
@@ -1648,6 +1649,7 @@ test_thirty_days(void)
 	size_t base;
 	size_t changes;
 	size_t at;
+	int present;
 
 	/* Nothing before a write; then A's alone. */
 	build_expiry(&bench, &old_a, &old_b, &old_c);
@@ -1684,8 +1686,6 @@ test_thirty_days(void)
 		CHECK(wb_idb_store_estimate(bench.store, (const unsigned char *)SITE_E, strlen(SITE_E), &usage, &quota) == WB_IDB_OK);
 		site = NULL;
 		if (wb_idb_site_open(bench.store, (const unsigned char *)SITE_E, strlen(SITE_E), &site) == WB_IDB_OK) {
-			struct wb_units units;
-
 			units_of(&units, "y");
 			database = NULL;
 			(void)wb_idb_site_new(site, &units, &database);
@@ -1710,6 +1710,32 @@ test_thirty_days(void)
 		bench_stop(&bench);
 	}
 	printf("thirty days: %zu changes cut\n", changes);
+
+	/* A cut removal, then C lost: what is rebuilt has "old" whole or not at all. */
+	for (at = 0; at < changes && test_failures == 0; at++) {
+		build_expiry(&bench, &old_a, &old_b, &old_c);
+		wb_idb_catalogue_init(&catalogue);
+		CHECK(c_read(&bench, SITE_A, &catalogue, name) == 1);
+		wb_idb_catalogue_release(&catalogue);
+		base = wb_crash_store_attempts(bench.disk);
+		wb_crash_store_stop_at(bench.disk, base + at);
+		CHECK(wb_idb_store_estimate(bench.store, (const unsigned char *)SITE_E, strlen(SITE_E), &usage, &quota) == WB_IDB_OK);
+		site = open_site(&bench, SITE_E);
+		database = NULL;
+		units_of(&units, "y");
+		(void)wb_idb_site_new(site, &units, &database);
+		wb_units_release(&units);
+		advance(&bench, 10000);
+		wb_crash_store_take(bench.disk, BROWSER_STORAGE_INDEXED, name);
+		bench_restart(&bench);
+		site = open_site(&bench, SITE_A);
+		database = open_database(site, "x");
+		CHECK(records_of(database) == 2);
+		database = find_database(site, "old", &present);
+		if (present != 0)
+			CHECK(records_of(database) == 1);
+		bench_stop(&bench);
+	}
 
 	/* A day that passes while the browser runs is seen when the site is read. */
 	build_expiry(&bench, &old_a, &old_b, &old_c);
