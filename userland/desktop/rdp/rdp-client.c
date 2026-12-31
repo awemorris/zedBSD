@@ -154,6 +154,10 @@ static int session_connect_tcp(struct rdp_app_session *s);
 static int session_send_bytes(void *user, const uint8_t *data, size_t len);
 static void session_on_tls(void *user);
 static void session_on_connected(void *user, uint32_t width, uint32_t height);
+static void decoder_take_pictures(struct media_decoder *decoder, struct media_frame **last);
+static struct media_frame *decoder_last_picture(struct media_decoder *decoder, const uint8_t *data, size_t len);
+static int session_grow_scratch(struct rdp_app_session *s, size_t need);
+static int session_store_frame(struct rdp_app_session *s, const uint32_t *pixels, size_t stride, uint32_t width, uint32_t height);
 static void session_on_avc_frame(void *user, uint32_t frame_id, uint16_t codec_id, const struct rdp_avc_stream *avc);
 static void session_on_resize(void *user, uint32_t width, uint32_t height);
 static void session_on_disconnect(void *user, uint32_t error_info);
@@ -1181,6 +1185,142 @@ session_on_connected(
 	s->deadline = 0;
 }
 
+/* Takes every picture the decoder has ready, keeping the last one in *last. */
+static void
+decoder_take_pictures(
+	struct media_decoder *decoder,
+	struct media_frame **last)
+{
+	struct media_frame *frame;
+	int64_t pts;
+	int more;
+
+	/* Frees each picture that a later one replaces. */
+	pts = 0;
+	for (;;) {
+		more = media_decoder_receive(decoder, &pts);
+		if (more <= 0)
+			break;
+		frame = media_decoder_picture(decoder);
+		if (frame != NULL) {
+			if (*last != NULL)
+				media_frame_free(last);
+			*last = frame;
+		}
+	}
+}
+
+/*
+ * Hands one H.264 picture to the decoder and returns the picture it gives,
+ * or NULL when it gives none.
+ */
+static struct media_frame *
+decoder_last_picture(
+	struct media_decoder *decoder,
+	const uint8_t *data,
+	size_t len)
+{
+	static const uint8_t aud_nal[6] = {
+		0x00U, 0x00U, 0x00U, 0x01U, 0x09U, 0xf0U
+	};
+	struct media_packet pkt;
+	struct media_packet aud_pkt;
+	struct media_frame *last;
+	int error;
+
+	/* A picture that the decoder refuses is not the end of the session. */
+	memset(&pkt, 0, sizeof(pkt));
+	pkt.data = data;
+	pkt.size = len;
+	pkt.keyframe = 1;
+	(void)media_decoder_send(decoder, &pkt);
+	last = NULL;
+	decoder_take_pictures(decoder, &last);
+	if (last != NULL)
+		return last;
+
+	/* An access unit delimiter makes a decoder that waits for the next unit give its picture. */
+	memset(&aud_pkt, 0, sizeof(aud_pkt));
+	aud_pkt.data = aud_nal;
+	aud_pkt.size = sizeof(aud_nal);
+	aud_pkt.keyframe = 0;
+	error = media_decoder_send(decoder, &aud_pkt);
+	if (error == 0)
+		decoder_take_pictures(decoder, &last);
+
+	/* Succeeded: the picture, or NULL. */
+	return last;
+}
+
+/* Grows the thread's picture buffer to hold need pixels. */
+static int
+session_grow_scratch(
+	struct rdp_app_session *s,
+	size_t need)
+{
+	uint32_t *grown;
+
+	/* The buffer is kept between pictures and only grows. */
+	if (need <= s->scratch_cap)
+		return 0;
+	if (need > SIZE_MAX / sizeof(*s->scratch))
+		return ENOMEM;
+	grown = (uint32_t *)realloc(s->scratch, need * sizeof(*s->scratch));
+	if (grown == NULL)
+		return ENOMEM;
+	s->scratch = grown;
+	s->scratch_cap = need;
+
+	/* Succeeded: the buffer holds need pixels. */
+	return 0;
+}
+
+/*
+ * Copies a whole picture, whose rows are stride pixels apart, into the frame
+ * that the window draws, and tells the window.
+ */
+static int
+session_store_frame(
+	struct rdp_app_session *s,
+	const uint32_t *pixels,
+	size_t stride,
+	uint32_t width,
+	uint32_t height)
+{
+	uint32_t *grown;
+	size_t need;
+	uint32_t y;
+
+	/* The frame buffer is shared with the UI thread. */
+	need = (size_t)width * (size_t)height;
+	kl_mutex_lock(&s->lock);
+	if (s->fb == NULL || s->fb_cap < need) {
+		grown = (uint32_t *)realloc(s->fb, need * sizeof(*s->fb));
+		if (grown != NULL) {
+			s->fb = grown;
+			s->fb_cap = need;
+		}
+	}
+	if (s->fb == NULL || s->fb_cap < need) {
+		kl_mutex_unlock(&s->lock);
+		return ENOMEM;
+	}
+
+	/* The rows of the source are not always next to each other. */
+	s->fb_w = width;
+	s->fb_h = height;
+	for (y = 0U; y < height; y++) {
+		memcpy(s->fb + (size_t)y * width,
+		       pixels + (size_t)y * stride,
+		       (size_t)width * sizeof(*s->fb));
+	}
+	kl_mutex_unlock(&s->lock);
+	(void)kl_app_post(s->app, RDP_APP_POST_FRAME, s);
+
+	/* Succeeded: the window has the new frame. */
+	return 0;
+}
+
 /* Decodes an incoming H.264 AVC frame via libmedia and notifies UI. */
 static void
 session_on_avc_frame(
@@ -1190,113 +1330,37 @@ session_on_avc_frame(
 	const struct rdp_avc_stream *avc)
 {
 	struct rdp_app_session *s;
-	struct media_packet pkt;
-	struct media_frame *frame;
 	struct media_frame *last;
-	int64_t pts;
 	uint32_t width;
 	uint32_t height;
 	size_t need;
-	size_t bytes;
-	uint32_t *nb;
-	uint32_t *dst;
-	int scaled;
-	int posted;
 	int valid;
-	int rc;
+	int error;
 
 	UNUSED_PARAMETER(codec_id);
 	s = (struct rdp_app_session *)user;
 	if (s->decoder == NULL || avc->luma.data == NULL ||
 	    avc->luma.data_len == 0U)
 		return;
-	memset(&pkt, 0, sizeof(pkt));
-	pkt.data = avc->luma.data;
-	pkt.size = avc->luma.data_len;
-	pkt.keyframe = 1;
-	(void)media_decoder_send(s->decoder, &pkt);
-	last = NULL;
-	pts = 0;
-	for (;;) {
-		rc = media_decoder_receive(s->decoder, &pts);
-		if (rc <= 0)
-			break;
-		frame = media_decoder_picture(s->decoder);
-		if (frame != NULL) {
-			if (last != NULL)
-				media_frame_free(&last);
-			last = frame;
-		}
-	}
-	if (last == NULL) {
-		static const uint8_t aud_nal[6] = {
-			0x00U, 0x00U, 0x00U, 0x01U, 0x09U, 0xf0U
-		};
-		struct media_packet aud_pkt;
 
-		memset(&aud_pkt, 0, sizeof(aud_pkt));
-		aud_pkt.data = aud_nal;
-		aud_pkt.size = sizeof(aud_nal);
-		aud_pkt.keyframe = 0;
-		if (media_decoder_send(s->decoder, &aud_pkt) == 0) {
-			for (;;) {
-				rc = media_decoder_receive(s->decoder, &pts);
-				if (rc <= 0)
-					break;
-				frame = media_decoder_picture(s->decoder);
-				if (frame != NULL) {
-					if (last != NULL)
-						media_frame_free(&last);
-					last = frame;
-				}
-			}
-		}
-	}
+	/* The picture is scaled to the desktop's size; a failure keeps the earlier frame. */
+	last = decoder_last_picture(s->decoder, avc->luma.data, avc->luma.data_len);
 	if (last != NULL) {
 		width = s->width;
 		height = s->height;
+		error = EINVAL;
 		valid = session_size_valid(width, height);
 		if (valid != 0) {
 			need = (size_t)width * (size_t)height;
-			if (need <= SIZE_MAX / sizeof(*s->scratch)) {
-				bytes = need * sizeof(*s->scratch);
-				if (need > s->scratch_cap) {
-					nb = (uint32_t *)realloc(s->scratch, bytes);
-					if (nb != NULL) {
-						s->scratch = nb;
-						s->scratch_cap = need;
-					}
-				}
-				if (s->scratch != NULL && s->scratch_cap >= need) {
-					scaled = media_frame_scale(last, &s->scaler,
-								   s->scratch,
-								   (size_t)width * sizeof(*s->scratch),
-								   (int)width,
-								   (int)height);
-					if (scaled == 0) {
-						posted = 0;
-						kl_mutex_lock(&s->lock);
-						if (s->fb == NULL || s->fb_cap < need) {
-							dst = (uint32_t *)realloc(s->fb, bytes);
-							if (dst != NULL) {
-								s->fb = dst;
-								s->fb_cap = need;
-							}
-						}
-						if (s->fb != NULL && s->fb_cap >= need) {
-							s->fb_w = width;
-							s->fb_h = height;
-							memcpy(s->fb, s->scratch, bytes);
-							posted = 1;
-						}
-
-						kl_mutex_unlock(&s->lock);
-						if (posted != 0)
-							(void)kl_app_post(s->app, RDP_APP_POST_FRAME, s);
-					}
-				}
-			}
+			error = session_grow_scratch(s, need);
 		}
+		if (error == 0) {
+			error = media_frame_scale(last, &s->scaler, s->scratch,
+						  (size_t)width * sizeof(*s->scratch),
+						  (int)width, (int)height);
+		}
+		if (error == 0)
+			(void)session_store_frame(s, s->scratch, width, width, height);
 		media_frame_free(&last);
 	}
 	(void)rdp_client_send_frame_ack(s->client, frame_id, 0U);
