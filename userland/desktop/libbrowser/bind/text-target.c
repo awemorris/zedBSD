@@ -8,15 +8,21 @@
 /*
  * The text fragment directive of a window's document (Scroll To Text Fragment,
  * https://wicg.github.io/scroll-to-text-fragment/): what the document came
- * with, what is to be put to it now, and whether it may scroll there.  A
- * window that never had a directive holds nothing.
+ * with, what is to be put to it now, and whether it may scroll there; then
+ * the live Ranges of the text it names, which the painting marks and no
+ * script sees.  A window that never had a directive holds nothing.
  */
 
 #include "bind/internal.h"
+#include "page/text-directive.h"
 
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int text_target_mark(struct bind_window *window, const struct wb_vector *places);
+static void text_target_unmark(struct bind_window *window);
+static void text_target_repaint(struct bind_window *window);
 
 /*
  * Gives the window the directive its document was loaded with and whether it
@@ -91,7 +97,9 @@ bind_window_set_text_directive(
 			return ENOMEM;
 	}
 
-	/* It waits to be put to the document. */
+	/* The marks of the last one are taken away, and this one waits to be put to the document. */
+	text_target_unmark(window);
+	target->seek = 0;
 	free(target->directive);
 	target->directive = copy;
 	target->pending = 1;
@@ -113,11 +121,130 @@ bind_window_release_text_target(
 	if (target == NULL)
 		return;
 
-	/* The record and its strings. */
+	/* The record, its Ranges and its strings. */
+	free(target->ranges);
 	free(target->arrived);
 	free(target->directive);
 	free(target);
 	window->text_target = NULL;
+}
+
+/*
+ * Puts a waiting directive to the window's document: finds the text it names
+ * and marks it, and *scroll says that the first place is to be scrolled to.
+ * A directive that may not scroll is dropped unsought, so that no page can
+ * tell that its text is there; one whose text is not found waits for the next
+ * call unless `last`.  Runs no script.  Returns 0 or ENOMEM.
+ */
+int
+bind_text_target_apply(
+	struct bind_window *window,
+	int last,
+	int *scroll)
+{
+	struct bind_text_target *target;
+	struct wb_vector directives;
+	struct wb_vector places;
+	int error;
+
+	/* Nothing waits. */
+	*scroll = 0;
+	target = window->text_target;
+	if (target == NULL || !target->pending)
+		return 0;
+	if (!target->allowed || target->directive == NULL || window->document == NULL || window->detached) {
+		target->pending = 0;
+		return 0;
+	}
+
+	/* The directive's text directives, looked for in the document. */
+	wb_vector_init(&directives, sizeof(struct text_directive));
+	wb_vector_init(&places, sizeof(struct text_directive_place));
+	error = text_directives_parse(target->directive, &directives);
+	if (error == 0)
+		error = text_directives_find(window, &directives, &places);
+	if (error == 0 && places.count != 0)
+		error = text_target_mark(window, &places);
+	text_directives_release(&directives);
+	wb_vector_release(&places);
+	if (error != 0)
+		return error;
+
+	/* Found text is marked and scrolled to; else the next call looks again, unless this is the last. */
+	if (target->range_count != 0) {
+		target->pending = 0;
+		*scroll = 1;
+		text_target_repaint(window);
+	} else if (last) {
+		target->pending = 0;
+	}
+
+	/* Succeeded: the directive is put as far as it can be. */
+	return 0;
+}
+
+/* Gives how many places of text the window's directive marked. */
+size_t
+bind_text_target_count(
+	const struct bind_window *window)
+{
+	/* A window without a directive marks none. */
+	if (window->text_target == NULL)
+		return 0;
+
+	/* Succeeded: its Ranges. */
+	return window->text_target->range_count;
+}
+
+/*
+ * Gives where the marked place of a number is now.  Returns 0 when there is
+ * no such place, or its text has gone from the document.
+ */
+int
+bind_text_target_range(
+	struct bind_window *window,
+	size_t index,
+	struct bind_highlight_range *out)
+{
+	const struct bind_text_target *target;
+	int found;
+	int connected;
+
+	/* A number past the places. */
+	target = window->text_target;
+	if (target == NULL || index >= target->range_count)
+		return 0;
+
+	/* A Range whose text was taken out closed up, and one in a removed tree shows nothing. */
+	found = bind_range_points(target->ranges[index], &out->start, &out->start_offset, &out->end, &out->end_offset);
+	if (!found || (out->start == out->end && out->start_offset == out->end_offset))
+		return 0;
+	connected = dom_is_connected(out->start);
+	if (!connected)
+		return 0;
+	connected = dom_is_connected(out->end);
+	if (!connected)
+		return 0;
+
+	/* Succeeded: the place. */
+	return 1;
+}
+
+/* Keeps the marked Ranges alive for the window's collector. */
+void
+bind_text_target_trace(
+	struct vm_heap *heap,
+	struct bind_window *window)
+{
+	struct bind_text_target *target;
+	size_t index;
+
+	/* A window without a directive holds none. */
+	target = window->text_target;
+	if (target == NULL)
+		return;
+	for (index = 0; index < target->range_count; index++)
+		vm_heap_visit(heap, &target->ranges[index]);
 }
 
 /*
@@ -171,4 +298,62 @@ bind_text_target_allowed(
 
 	/* Anything else is refused. */
 	return 0;
+}
+
+/* Makes a live Range of each place found, in the window's record, which traces each as it is made. */
+static int
+text_target_mark(
+	struct bind_window *window,
+	const struct wb_vector *places)
+{
+	struct bind_text_target *target;
+	const struct text_directive_place *place;
+	vm_value range;
+	size_t index;
+	int error;
+
+	/* Room for them all, filled one at a time. */
+	target = window->text_target;
+	target->ranges = calloc(places->count, sizeof(*target->ranges));
+	if (target->ranges == NULL)
+		return ENOMEM;
+	for (index = 0; index < places->count; index++) {
+		place = wb_vector_at(places, index);
+		error = bind_range_between(window, place->start, place->start_offset, place->end, place->end_offset, &range);
+		if (error != 0)
+			return error;
+		target->ranges[target->range_count] = vm_value_as_cell(range);
+		target->range_count++;
+	}
+
+	/* Succeeded: every place has its Range. */
+	return 0;
+}
+
+/* Takes the marks of the window's directive away. */
+static void
+text_target_unmark(
+	struct bind_window *window)
+{
+	struct bind_text_target *target;
+	size_t count;
+
+	/* The Ranges go, and the page is painted without them. */
+	target = window->text_target;
+	count = target->range_count;
+	free(target->ranges);
+	target->ranges = NULL;
+	target->range_count = 0;
+	if (count != 0)
+		text_target_repaint(window);
+}
+
+/* Has the page painted again, as a change of the selection does. */
+static void
+text_target_repaint(
+	struct bind_window *window)
+{
+	/* A host that paints. */
+	if (window->host.selection_changed != NULL)
+		window->host.selection_changed(window->host.context);
 }

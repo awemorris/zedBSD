@@ -53,6 +53,17 @@ function formTo(f, action, extra) {
 	await run("submit, then a fragment", src("b.html"), async f => { await rounds(3); formTo(f, "a.html").submit(); f.contentWindow.location = "b.html#x"; });
 	await run("two submits", blank, f => { const g = formTo(f, "a.html"); g.submit(); g.action = "b.html"; g.submit(); });
 	await run("two forms", blank, f => { formTo(f, "a.html").submit(); formTo(f, "b.html").submit(); });
+	const other = document.createElement("iframe");
+	other.name = "other";
+	document.body.append(other);
+	await run("one form, two frames", blank, f => { const g = formTo(f, "a.html"); g.submit(); g.target = "other"; g.submit(); });
+	await run("submit in a click, then the button to another frame", blank, f => {
+		const button = document.createElement("button");
+		const g = formTo(f, "a.html", button);
+		button.addEventListener("click", () => { g.submit(); g.target = "other"; });
+		button.click();
+	});
+	other.remove();
 	await run("submit, then the frame goes", blank, async f => { formTo(f, "a.html").submit(); f.remove(); await wait(0); document.body.append(f); });
 	await run("submit, then the form goes", blank, f => { const g = formTo(f, "a.html"); g.submit(); g.remove(); });
 	await run("submit, then an entry changes", blank, f => {

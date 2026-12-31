@@ -5918,6 +5918,7 @@ window_trace(
 	vm_heap_visit(heap, &window->selection_hook);
 	vm_heap_visit(heap, &window->highlight_hook);
 	bind_highlights_trace(heap, window);
+	bind_text_target_trace(heap, window);
 	vm_heap_visit(heap, &window->window_wrapper);
 	vm_heap_visit(heap, &window->frame_proxy_maker);
 	vm_heap_visit(heap, &window->attribute_navigator);

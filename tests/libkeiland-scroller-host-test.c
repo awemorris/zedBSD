@@ -44,7 +44,7 @@
 #define PAD_FROM	50000.0
 
 /* How far behind a finger on the screen the content stays (px). */
-#define TOUCH_STILL	1.0
+#define TOUCH_STILL	1.5
 
 /* The speeds of the table of a touch pad's distances, and the times after the lift. */
 #define PAD_SPEEDS	6U
@@ -549,7 +549,7 @@ static void
 touch_rest(
 	double factor)
 {
-	static const double trembles[] = { 0.6, -0.9, 0.2, 1.0, -1.0, 0.0, 1.0, -0.4 };
+	static const double trembles[] = { 0.9, -1.4, 0.3, 1.5, -1.5, 0.0, 1.5, -0.6 };
 	struct kl_scroller *scroller;
 	double still;
 	double held;

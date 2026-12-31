@@ -23,7 +23,7 @@
 #ifndef KEILAND_BROWSER_WEBGPU_RENDER_PASS_H
 #define KEILAND_BROWSER_WEBGPU_RENDER_PASS_H
 
-#include "webgpu/binder.h"
+#include "webgpu/draw.h"
 #include "webgpu/encoder.h"
 #include "webgpu/pipeline.h"
 #include "webgpu/sampler.h"
@@ -119,17 +119,15 @@ struct webgpu_pass_record {
 struct webgpu_render_pass {
 	struct webgpu_recorder recorder;
 	struct webgpu_encoder *encoder;			/* held */
-	struct webgpu_binder binder;
-	struct webgpu_scope *scope;			/* of the whole pass, until end gives it to the record */
+	struct webgpu_drawer drawer;			/* its scope is of the whole pass, until end gives it to the record */
 	struct webgpu_pass_record *record;		/* of the BEGIN_RENDER step; NULL for a pass that never began */
 	struct webgpu_target_layout targets;
 	struct webgpu_extent size;
-	uint64_t draws, most_draws;
+	uint64_t most_draws;				/* maxDrawCount */
 	struct webgpu_query_set *occlusion;		/* held; the list holds it too once a query begins */
 	uint8_t *queried;				/* a bit for each query of occlusion that the pass has begun */
 	uint32_t query;					/* the one that is open, when querying */
 	uint8_t querying;
-	uint8_t depth_read_only, stencil_read_only;
 };
 
 /* The attachments of beginRenderPass (render-attachment.c). */
