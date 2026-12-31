@@ -543,7 +543,10 @@ kwl_record_cancel(
 	record_stop_now(server, why);
 }
 
-/* Gives the number the count shows: 3, 2, 1 (it stays at 1 while the recorder is awaited), or 0 when nothing counts. */
+/*
+ * Gives the number the count shows: 3, 2, 1 (it stays at 1 while the recorder
+ * is awaited), or 0 when nothing counts.
+ */
 unsigned
 kwl_record_count(void)
 {
@@ -562,7 +565,9 @@ kwl_record_count(void)
 	return RECORD_COUNT_FROM - (unsigned)passed;
 }
 
-/* Tells where the recording is, as the person sees it. */
+/*
+ * Tells where the recording is, as the person sees it.
+ */
 unsigned
 kwl_record_phase(void)
 {
@@ -690,7 +695,9 @@ kwl_record_notice(
 	return 0;
 }
 
-/* Tells whether pictures are taken now (from READY to the stop). */
+/*
+ * Tells whether pictures are taken now (from READY to the stop).
+ */
 int
 kwl_record_active(void)
 {
@@ -702,7 +709,9 @@ kwl_record_active(void)
 	return 1;
 }
 
-/* Tells whether a recording is anywhere between its start and its end. */
+/*
+ * Tells whether a recording is anywhere between its start and its end.
+ */
 int
 kwl_record_busy(void)
 {
