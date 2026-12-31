@@ -70,14 +70,14 @@ se_system_poll(
 	if (status != 0)
 		se_log("SYSTEM dispatch errno=%d", status);
 
-	/* What the user has enrolled shows on the Users and Security Keys pages, drawn again while one of them is shown. */
+	/* What the user has enrolled shows on the Users and Sign-in pages, drawn again while one of them is shown. */
 	if ((app->system_changed & KL_SYSTEM_CHANGED_ENROLLED) != 0U) {
 		if (app->page == SE_PAGE_USERS || app->page == SE_PAGE_SECURITY_KEYS)
 			app->dirty = 1;
 		se_log("USERS enrolled changed");
 	}
 
-	/* A security key waits to be touched for the Security Keys page's addition. */
+	/* A security key waits to be touched for the Sign-in page's addition. */
 	if ((app->system_changed & KL_SYSTEM_CHANGED_TOUCH) != 0U)
 		se_keys_touched(app);
 

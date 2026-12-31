@@ -9,7 +9,9 @@
  * The window never waits for a slow folder: the calls on one folder of the
  * test's home are held back behind a gate, and the window's operations are
  * driven while they are held.  The window's thread must not make such a
- * call itself.
+ * call itself.  The reads of a file being copied from that folder can be
+ * held too, to stop, fail or close the window half way through a copy,
+ * where the source and what was being replaced must stay.
  *
  *   test FONT FALLBACK WORKDIR
  */
@@ -63,6 +65,21 @@ static int gate_items_left = -1;
 static char gate_slow[FM_PATH_MAX];
 static pthread_t gate_window_thread;
 
+/*
+ * The reads of the last file of the slow folder a thread other than the
+ * window's opened: how many are let through before one is held (-1: none is
+ * held), whether the held one then fails, and whether one is held now.  The
+ * gate's lock protects them.
+ */
+static int gate_read_fd = -1;
+static int gate_reads_let = -1;
+static int gate_read_fail;
+static int gate_read_held;
+
+/* The bytes of the large file copied, several of a copy's chunks, and of the small file it replaces. */
+#define TEST_BIG		(1024 * 1024)
+#define TEST_OLD		7
+
 /* The thumbnails' children started: how many, and whether each was given a time to take. */
 static unsigned test_made;
 static unsigned test_made_untimed;
@@ -104,6 +121,8 @@ int __real_lstat(const char *path, struct stat *status);
 int __wrap_lstat(const char *path, struct stat *status);
 int __real_open(const char *path, int flags, ...);
 int __wrap_open(const char *path, int flags, ...);
+ssize_t __real_read(int descriptor, void *buffer, size_t size);
+ssize_t __wrap_read(int descriptor, void *buffer, size_t size);
 
 static void check(const char *name, int condition);
 static void gate_pass(const char *path, int call);
@@ -165,6 +184,18 @@ static void settle_suggestions(struct fm_app *app);
 static void test_drops(struct fm_app *app);
 static void drop_one(struct fm_app *app, const char *source, const char *folder);
 static void test_start_paths(struct kl_text *text);
+static void gate_pass_window(int pass);
+static void test_drop_silent(struct fm_app *app);
+static void test_drop_stops(struct fm_app *app);
+static void test_release_copying(struct kl_text *text);
+static void test_noted_once(void);
+static void read_hold(int let);
+static void read_wait_held(void);
+static void read_let_go(int fail);
+static void *read_let_go_later(void *argument);
+static void drop_start(struct fm_app *app, const char *source, const char *folder);
+static void drop_finish(struct fm_app *app);
+static long file_size(const char *path);
 static void start_app(struct fm_app *app, struct kl_text *text, const char *start);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
@@ -253,6 +284,9 @@ main(
 	test_typed_moves(&app);
 	test_suggestions(&app);
 	test_drops(&app);
+	test_drop_silent(&app);
+	test_drop_stops(&app);
+	test_noted_once();
 
 	/* The window closes while a folder is being read; then the folder answers. */
 	go_folder(&app, test_fast);
@@ -265,6 +299,9 @@ main(
 
 	/* The first place a window is started on. */
 	test_start_paths(&text);
+
+	/* The window closes while an operation is at work. */
+	test_release_copying(&text);
 
 	/* The threads of any reading finish, and the fonts go. */
 	usleep(300000U);
@@ -1773,6 +1810,358 @@ test_drops(
 	fm_mounts_set(NULL, 0U);
 }
 
+/* Lets the window's own calls on the slow folder go on (and be counted) while the gate holds the others. */
+static void
+gate_pass_window(
+	int pass)
+{
+	pthread_mutex_lock(&gate_lock);
+	gate_window_passes = pass;
+	pthread_mutex_unlock(&gate_lock);
+}
+
+/*
+ * A drop from a folder that does not answer: what follows the drop is done
+ * away from the window, which asks the folder nothing while it waits.
+ */
+static void
+test_drop_silent(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char words[512];
+	char *paths[1];
+	struct fm_tab *tab;
+	int turn;
+
+	snprintf(source, sizeof(source), "%s/drop-s", gate_slow);
+	snprintf(here, sizeof(here), "%s/drop-silent", test_fast);
+	snprintf(made, sizeof(made), "%s/drop-s", here);
+	make_folder(here);
+	gate_open();
+	make_file(source);
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* The mounts untold, as for the desktop's icons: the operation learns the file systems itself.  The drop may ask. */
+	gate_close();
+	gate_pass_window(1);
+	paths[0] = source;
+	app->drop_operation = FM_TASK_MOVE;
+	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", here);
+	fm_drop_perform(app, paths, 1U);
+
+	/* The ticks that follow ask nothing of the folder, and the operation waits. */
+	gate_reset_calls();
+	for (turn = 0; turn < 5; turn++) {
+		tick(app, 200U);
+		usleep(20000U);
+	}
+	draw_window(app);
+	check("silent drop: the window's thread makes no call on the folder", gate_window_calls == 0U);
+	check("silent drop: the operation waits", app->task_count == 1);
+	words[0] = '\0';
+	if (app->task_count == 1)
+		fm_task_text(app->tasks[0], words, sizeof(words));
+	check("silent drop: the row says what it does", strstr(words, "Moving") != NULL);
+
+	/* The window goes on elsewhere while it waits. */
+	go_folder(app, here);
+	settle(app);
+	tab = fm_ui_tab(app);
+	check("silent drop: another folder is listed meanwhile", tab->listed && tab->listing.count == 0U);
+
+	/* The folder answers, and the file arrives. */
+	gate_pass_window(0);
+	gate_open();
+	for (turn = 0; turn < 200 && app->task_count > 0; turn++) {
+		tick(app, 1U);
+		usleep(2000U);
+	}
+	check("silent drop: the operation finished", app->task_count == 0);
+	check("silent drop: the file arrived", access(made, F_OK) == 0 && access(source, F_OK) != 0);
+	go_folder(app, test_fast);
+	settle(app);
+}
+
+/* Lets this many reads of the file copied from the slow folder through, then holds the next one. */
+static void
+read_hold(
+	int let)
+{
+	pthread_mutex_lock(&gate_lock);
+	gate_read_fd = -1;
+	gate_reads_let = let;
+	gate_read_fail = 0;
+	pthread_mutex_unlock(&gate_lock);
+}
+
+/* Waits until a read is held. */
+static void
+read_wait_held(void)
+{
+	struct timespec until;
+	int error;
+
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += 5;
+	pthread_mutex_lock(&gate_lock);
+	error = 0;
+	while (gate_read_held == 0 && error == 0)
+		error = pthread_cond_timedwait(&gate_change, &gate_lock, &until);
+	pthread_mutex_unlock(&gate_lock);
+	check("a copy stands at a held read", error == 0);
+}
+
+/* Lets the held read go on, or fail as when a server stops answering. */
+static void
+read_let_go(
+	int fail)
+{
+	pthread_mutex_lock(&gate_lock);
+	gate_read_fail = fail;
+	gate_reads_let = -1;
+	pthread_cond_broadcast(&gate_change);
+	pthread_mutex_unlock(&gate_lock);
+}
+
+/* Lets the held read go on after a moment, for a window that waits at it. */
+static void *
+read_let_go_later(
+	void *argument)
+{
+	UNUSED_PARAMETER(argument);
+
+	/* Long enough for the window to have told the operation to stop. */
+	usleep(300000U);
+	read_let_go(0);
+	return NULL;
+}
+
+/* Drops one path on a folder, as a move by default, without waiting for it. */
+static void
+drop_start(
+	struct fm_app *app,
+	const char *source,
+	const char *folder)
+{
+	char path[FM_PATH_MAX];
+	char *paths[1];
+
+	snprintf(path, sizeof(path), "%s", source);
+	paths[0] = path;
+	app->drop_operation = FM_TASK_MOVE;
+	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", folder);
+	fm_drop_perform(app, paths, 1U);
+}
+
+/* Ticks until every operation ended. */
+static void
+drop_finish(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 1000 && app->task_count > 0; turn++) {
+		tick(app, 1U);
+		usleep(2000U);
+	}
+	check("the operations finished", app->task_count == 0);
+}
+
+/* Returns a file's size, or -1 when it is not there; past the gate, so the test's own looks are not counted. */
+static long
+file_size(
+	const char *path)
+{
+	struct stat status;
+
+	if (__real_stat(path, &status) != 0)
+		return -1;
+	return (long)status.st_size;
+}
+
+/* A copy from a server stopped or failed half way leaves the source, and what it was replacing, as they were. */
+static void
+test_drop_stops(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char small[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char made_small[FM_PATH_MAX];
+	char up[FM_PATH_MAX];
+	char up_folder[FM_PATH_MAX];
+	int recorded;
+	long half;
+
+	snprintf(source, sizeof(source), "%s/stop-big", gate_slow);
+	snprintf(small, sizeof(small), "%s/stop-small", gate_slow);
+	snprintf(here, sizeof(here), "%s/stop-here", test_fast);
+	snprintf(made, sizeof(made), "%s/stop-big", here);
+	snprintf(made_small, sizeof(made_small), "%s/stop-small", here);
+	make_folder(here);
+	gate_open();
+	make_lines(source, TEST_BIG);
+	make_lines(small, TEST_OLD);
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* Cancelled while a read is held: the row stays until the call returns, then the half copy goes. */
+	read_hold(1);
+	drop_start(app, source, here);
+	tick(app, 1U);
+	read_wait_held();
+	half = file_size(made);
+	check("cancel: the copy is part way", half > 0 && half < TEST_BIG);
+	drop_start(app, small, here);
+	tick(app, 200U);
+	check("cancel: the second waits its turn", app->task_count == 2 && app->tasks[1]->work == NULL);
+	gate_reset_calls();
+	fm_action_cancel_task(app, 0);
+	tick(app, 200U);
+	check("cancel: the row stays while the call is out", app->task_count == 2);
+	usleep(100000U);
+	read_let_go(0);
+	drop_finish(app);
+	check("cancel: no half copy stays", file_size(made) == -1);
+	check("cancel: the source stays", file_size(source) == TEST_BIG);
+	check("cancel: the next operation runs after", file_size(made_small) == TEST_OLD);
+	check("cancel: the window's thread makes no call on the folder", gate_window_calls == 0U);
+
+	/* Replacing, then cancelled: the replaced item comes back. */
+	make_lines(made, TEST_OLD);
+	read_hold(1);
+	drop_start(app, source, here);
+	check("replace: asked about the taken name", app->dialog == FM_DIALOG_COLLISION);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	tick(app, 1U);
+	read_wait_held();
+	check("replace: the new copy is being made", file_size(made) != TEST_OLD);
+	gate_reset_calls();
+	fm_action_cancel_task(app, 0);
+	usleep(100000U);
+	read_let_go(0);
+	drop_finish(app);
+	check("replace: cancelled, the old item is back", file_size(made) == TEST_OLD);
+	check("replace: cancelled, the source stays", file_size(source) == TEST_BIG);
+	check("replace: cancelled without the window asking", gate_window_calls == 0U);
+
+	/* The server stops answering half way: the same. */
+	read_hold(1);
+	drop_start(app, source, here);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	tick(app, 1U);
+	read_wait_held();
+	read_let_go(1);
+	drop_finish(app);
+	check("failure: the old item is back", file_size(made) == TEST_OLD);
+	check("failure: the source stays", file_size(source) == TEST_BIG);
+
+	/* Carried through, the copy is recorded and Undo puts the replaced item back. */
+	recorded = app->undo.undo_count;
+	drop_start(app, source, here);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	drop_finish(app);
+	check("replace: the new item arrives", file_size(made) == TEST_BIG && file_size(source) == TEST_BIG);
+	check("replace: the copy can be undone", app->undo.undo_count == recorded + 1);
+	fm_action_undo(app, 0);
+	drop_finish(app);
+	check("replace: undone, the old item is back", file_size(made) == TEST_OLD);
+
+	/* To the server: whether the copy can be undone is asked by the job, not the window. */
+	snprintf(up, sizeof(up), "%s/stop-up", test_fast);
+	snprintf(up_folder, sizeof(up_folder), "%s/stop-up-in", gate_slow);
+	make_folder(up_folder);
+	make_lines(up, TEST_OLD);
+	recorded = app->undo.undo_count;
+	drop_start(app, up, up_folder);
+	gate_reset_calls();
+	drop_finish(app);
+	check("up: the window's thread makes no call on the folder", gate_window_calls == 0U);
+	check("up: the copy can be undone", app->undo.undo_count == recorded + 1);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Closing the window while a copy replaces an item: the operation is stopped and waited for, and the item comes back. */
+static void
+test_release_copying(
+	struct kl_text *text)
+{
+	static struct fm_app app;
+	char source[FM_PATH_MAX];
+	char small[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char made_small[FM_PATH_MAX];
+	pthread_t releaser;
+
+	snprintf(source, sizeof(source), "%s/close-big", gate_slow);
+	snprintf(small, sizeof(small), "%s/close-small", gate_slow);
+	snprintf(here, sizeof(here), "%s/close-here", test_fast);
+	snprintf(made, sizeof(made), "%s/close-big", here);
+	snprintf(made_small, sizeof(made_small), "%s/close-small", here);
+	make_folder(here);
+	gate_open();
+	make_lines(source, TEST_BIG);
+	make_lines(small, TEST_OLD);
+	make_lines(made, TEST_OLD);
+	mount_slow();
+	start_app(&app, text, test_fast);
+	settle(&app);
+
+	read_hold(1);
+	drop_start(&app, source, here);
+	fm_action_collision(&app, FM_COLLISION_REPLACE);
+	tick(&app, 1U);
+	read_wait_held();
+	drop_start(&app, small, here);
+	gate_reset_calls();
+	pthread_create(&releaser, NULL, read_let_go_later, NULL);
+	fm_app_release(&app);
+	pthread_join(releaser, NULL);
+	check("close: the old item is back", file_size(made) == TEST_OLD);
+	check("close: the source stays", file_size(source) == TEST_BIG);
+	check("close: the queued operation does not start", file_size(made_small) == -1 && file_size(small) == TEST_OLD);
+	check("close: the window's thread makes no call on the folder", gate_window_calls == 0U);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* What has no trash to undo into is noted once, as the task ends, and not again. */
+static void
+test_noted_once(void)
+{
+	struct fm_task *task;
+	unsigned char *noted;
+	char source[FM_PATH_MAX];
+	char folder[FM_PATH_MAX];
+	char *paths[1];
+
+	snprintf(source, sizeof(source), "%s/once", test_fast);
+	snprintf(folder, sizeof(folder), "%s/once-in", test_fast);
+	make_folder(folder);
+	make_file(source);
+	paths[0] = source;
+	task = fm_task_new(FM_TASK_COPY, paths, 1U, folder);
+	if (task == NULL)
+		exit(2);
+	while (fm_task_step(task, 50U) != 0)
+		continue;
+	noted = task->trashless;
+	check("noted: a copy that ended tells which results have no trash", noted != NULL && noted[0] == 0U);
+	fm_task_cancel(task);
+	(void)fm_task_step(task, 50U);
+	check("noted: noted once", task->trashless == noted);
+	fm_task_free(task);
+}
+
 /* Starts an app on a path, as files PATH does. */
 static void
 start_app(
@@ -1933,6 +2322,8 @@ __wrap_open(
 {
 	va_list arguments;
 	mode_t mode;
+	size_t length;
+	int descriptor;
 
 	gate_pass(path, 3);
 	mode = 0;
@@ -1941,7 +2332,51 @@ __wrap_open(
 		mode = (mode_t)va_arg(arguments, int);
 		va_end(arguments);
 	}
-	return __real_open(path, flags, mode);
+	descriptor = __real_open(path, flags, mode);
+
+	/* The file of the slow folder a job reads is the one whose reads can be held. */
+	length = strlen(gate_slow);
+	if (descriptor >= 0 &&
+	    (flags & O_ACCMODE) == O_RDONLY &&
+	    length != 0U &&
+	    strncmp(path, gate_slow, length) == 0 &&
+	    !pthread_equal(pthread_self(), gate_window_thread)) {
+		pthread_mutex_lock(&gate_lock);
+		gate_read_fd = descriptor;
+		pthread_mutex_unlock(&gate_lock);
+	}
+	return descriptor;
+}
+
+ssize_t
+__wrap_read(
+	int descriptor,
+	void *buffer,
+	size_t size)
+{
+	int failed;
+
+	failed = 0;
+	pthread_mutex_lock(&gate_lock);
+	if (descriptor == gate_read_fd && gate_reads_let >= 0) {
+		if (gate_reads_let == 0) {
+			gate_read_held = 1;
+			pthread_cond_broadcast(&gate_change);
+			while (gate_reads_let == 0)
+				pthread_cond_wait(&gate_change, &gate_lock);
+			gate_read_held = 0;
+			failed = gate_read_fail;
+		} else {
+			gate_reads_let--;
+		}
+	}
+	pthread_mutex_unlock(&gate_lock);
+
+	if (failed) {
+		errno = EIO;
+		return -1;
+	}
+	return __real_read(descriptor, buffer, size);
 }
 
 int

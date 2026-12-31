@@ -139,6 +139,7 @@ fm_tasks_draw(
 	int y)
 {
 	const struct fm_task *task;
+	struct fm_task_progress progress;
 	struct kl_rect cancel;
 	char text[512];
 	float fraction;
@@ -164,9 +165,10 @@ fm_tasks_draw(
 		(void)kl_text_draw_fit(app->text, canvas, left + 16, row + 22, text, 13U, 0, OVERLAY_TASKS_WIDTH - 64, FM_COLOR_TEXT);
 
 		/* The bar: the bytes and the items done over all of them. */
+		fm_task_told(task, &progress);
 		fraction = 0.0f;
-		if (task->bytes_total + task->files_total != 0U)
-			fraction = (float)(task->bytes_done + task->files_done * 4096U) / (float)(task->bytes_total + task->files_total * 4096U);
+		if (progress.bytes_total + progress.files_total != 0U)
+			fraction = (float)(progress.bytes_done + progress.files_done * 4096U) / (float)(progress.bytes_total + progress.files_total * 4096U);
 		if (fraction > 1.0f)
 			fraction = 1.0f;
 		kl_canvas_round(canvas, (float)left + 16.0f, (float)row + 34.0f, OVERLAY_TASKS_WIDTH - 64.0f, 6.0f, 3.0f, FM_COLOR_RAIL);
@@ -445,18 +447,22 @@ overlay_task_text(
 	char *text,
 	size_t size)
 {
+	struct fm_task_progress progress;
 	const char *verb;
 	char done[32];
 	char total[32];
 
+	/* How far it is; a task at work tells only that much. */
+	fm_task_told(task, &progress);
+
 	/* While fetching away cloud files, say so instead of copying bytes. */
-	if (task->cloud_fetching != 0 || (task->kind == FM_TASK_TRASH && task->has_away != 0 && task->state == FM_TASK_PLANNING)) {
+	if (progress.cloud_fetching != 0 || (progress.kind == FM_TASK_TRASH && progress.has_away != 0 && progress.state == FM_TASK_PLANNING)) {
 		snprintf(text, size, "%s", kl_tr("Fetching from the cloud..."));
 		return;
 	}
 
 	/* The verb of each kind, as the status says it. */
-	switch (task->kind) {
+	switch (progress.kind) {
 	case FM_TASK_COPY:
 		verb = "Copying";
 		break;
@@ -481,22 +487,22 @@ overlay_task_text(
 	}
 
 	/* While planning, only the verb; then how many items are done of how many. */
-	if (task->state == FM_TASK_PLANNING) {
+	if (progress.state == FM_TASK_PLANNING) {
 		snprintf(text, size, "%s...", kl_tr(verb));
 		return;
 	}
 
 	/* A large copy counts its bytes. */
-	if (task->bytes_total >= OVERLAY_BYTES_SHOWN) {
-		fm_dir_size_text(task->bytes_done, done, sizeof(done));
-		fm_dir_size_text(task->bytes_total, total, sizeof(total));
+	if (progress.bytes_total >= OVERLAY_BYTES_SHOWN) {
+		fm_dir_size_text(progress.bytes_done, done, sizeof(done));
+		fm_dir_size_text(progress.bytes_total, total, sizeof(total));
 		(void)kl_tr_format(text, size, kl_tr("{1} {2} of {3}"), kl_tr(verb), done, total, (const char *)NULL);
 		return;
 	}
 
 	/* Otherwise its items. */
-	fm_dir_items_text((long)task->files_total, total, sizeof(total));
-	snprintf(done, sizeof(done), "%llu", (unsigned long long)task->files_done);
+	fm_dir_items_text((long)progress.files_total, total, sizeof(total));
+	snprintf(done, sizeof(done), "%llu", (unsigned long long)progress.files_done);
 	(void)kl_tr_format(text, size, kl_tr("{1} {2} of {3}"), kl_tr(verb), done, total, (const char *)NULL);
 }
 

@@ -46,7 +46,7 @@ const struct se_page se_pages[SE_PAGES] = {
 	{ SE_PAGE_DATE_TIME, SE_GROUP_SYSTEM, SE_GLYPH_GLOBE, "Date & Time", "The time zone of this computer.", "date-time", "date time clock time zone timezone region city utc", se_date_time_draw, se_date_time_press, NULL, NULL },
 	{ SE_PAGE_USERS, SE_GROUP_SYSTEM, SE_GLYPH_PEOPLE, "Users", "Accounts on this computer.", "users", "users accounts people login password", se_users_draw, se_users_press, se_users_key, NULL },
 	{ SE_PAGE_CLOUD, SE_GROUP_SYSTEM, SE_GLYPH_CLOUD, "Online Accounts", "The accounts you use for mail, calendars and files.", "cloud", "cloud accounts microsoft outlook exchange google gmail apple icloud onedrive drive calendar mail sign in sync", se_cloud_draw, se_cloud_press, se_cloud_key, NULL },
-	{ SE_PAGE_SECURITY_KEYS, SE_GROUP_SYSTEM, SE_GLYPH_LOCK, "Security Keys", "The PIN and the security keys you sign in with.", "security-keys", "security keys key fido2 yubikey passkey pin software sign in login unlock", se_keys_draw, se_keys_press, NULL, NULL },
+	{ SE_PAGE_SECURITY_KEYS, SE_GROUP_SYSTEM, SE_GLYPH_LOCK, "Sign-in", "How you sign in to this computer and unlock it.", "security-keys", "security keys key fido2 yubikey passkey pin software sign in sign-in login unlock", se_keys_draw, se_keys_press, NULL, NULL },
 	{ SE_PAGE_UPDATES, SE_GROUP_SYSTEM, SE_GLYPH_REFRESH, "Updates", "Keep {1} up to date.", "updates", "updates upgrade version software", se_updates_draw, se_updates_press, NULL, NULL },
 	{ SE_PAGE_ABOUT, SE_GROUP_SYSTEM, SE_GLYPH_INFO, "About", "This computer and the version of {1}.", "about", "about version system computer " ZEDBSD_OS_ID " hardware welcome license licenses copyright open source", se_about_draw, se_about_press, se_licenses_key, NULL }
 };

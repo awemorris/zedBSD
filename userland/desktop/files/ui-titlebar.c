@@ -41,7 +41,7 @@ fm_ui_titlebar_state(
 {
 	static struct fm_crumb crumbs[FM_CRUMBS];
 	const struct fm_location *location;
-	const struct fm_task *task;
+	struct fm_task_progress progress;
 	struct fm_tab *tab;
 	uint64_t total;
 	uint64_t done;
@@ -78,9 +78,9 @@ fm_ui_titlebar_state(
 	/* The first operation's share of its bytes and items, while operations run. */
 	state->progress = FM_TITLEBAR_NO_PROGRESS;
 	if (app->task_count > 0) {
-		task = app->tasks[0];
-		total = task->bytes_total + task->files_total * 4096U;
-		done = task->bytes_done + task->files_done * 4096U;
+		fm_task_told(app->tasks[0], &progress);
+		total = progress.bytes_total + progress.files_total * 4096U;
+		done = progress.bytes_done + progress.files_done * 4096U;
 		state->progress = (int)KL_PROGRESS_UNKNOWN;
 		if (total != 0U && done >= total)
 			state->progress = 1000;

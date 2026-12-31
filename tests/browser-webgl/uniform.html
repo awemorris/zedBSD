@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: the uniforms.  A value set one by one or as a list reads back with
+  getUniform as its type has it, places are refused where WebGL says, and the
+  places, programs and a context whose frame went live and die in any order.
+  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><body>
+<script>
+var group = '';
+
+function check(name, run) {
+  var answer;
+  try {
+    answer = run();
+  } catch (error) {
+    answer = 'threw ' + error;
+  }
+  console.log(answer === true ? 'WEBGL PASS ' + group + ' ' + name : 'WEBGL FAIL ' + group + ' ' + name + ' ' + answer);
+}
+
+function throws(run, type, message) {
+  try {
+    run();
+  } catch (error) {
+    if (!(error instanceof type)) return String(error);
+    if (message !== undefined && error.message.indexOf(message) < 0) return error.message;
+    return true;
+  }
+  return 'no throw';
+}
+
+var gl = document.createElement('canvas').getContext('webgl');
+var other = document.createElement('canvas').getContext('webgl');
+
+var VERTEX = 'attribute vec2 position;\n' +
+  'void main() { gl_Position = vec4(position, 0.0, 1.0); }\n';
+var FRAGMENT = 'precision mediump float;\n' +
+  'uniform float u1f;\n' +
+  'uniform vec2 u2f;\n' +
+  'uniform vec3 u3f;\n' +
+  'uniform vec4 u4f;\n' +
+  'uniform int u1i;\n' +
+  'uniform ivec2 u2i;\n' +
+  'uniform ivec3 u3i;\n' +
+  'uniform ivec4 u4i;\n' +
+  'uniform mat2 um2;\n' +
+  'uniform mat3 um3;\n' +
+  'uniform mat4 um4;\n' +
+  'uniform bool ub;\n' +
+  'uniform bvec2 ub2;\n' +
+  'uniform sampler2D us;\n' +
+  'uniform float uarray[3];\n' +
+  'void main() {\n' +
+  '  float t = u1f + u2f.x + u3f.x + u4f.x + float(u1i + u2i.x + u3i.x + u4i.x);\n' +
+  '  t += um2[0][0] + um3[0][0] + um4[0][0] + uarray[0] + uarray[1] + uarray[2];\n' +
+  '  if (ub) t += 1.0;\n' +
+  '  if (ub2.x) t += 1.0;\n' +
+  '  gl_FragColor = vec4(t) + texture2D(us, vec2(0.0));\n' +
+  '}\n';
+
+function compiled(context, type, source) {
+  var shader = context.createShader(type);
+  context.shaderSource(shader, source);
+  context.compileShader(shader);
+  return shader;
+}
+
+function linked(context) {
+  var program = context.createProgram();
+  context.attachShader(program, compiled(context, context.VERTEX_SHADER, VERTEX));
+  context.attachShader(program, compiled(context, context.FRAGMENT_SHADER, FRAGMENT));
+  context.linkProgram(program);
+  return program;
+}
+
+var program = linked(gl);
+gl.useProgram(program);
+
+function at(name) {
+  return gl.getUniformLocation(program, name);
+}
+
+// Reads a uniform and tells whether it is the type and the values expected.
+function reads(name, expected, type) {
+  var got = gl.getUniform(program, at(name));
+  if (type === undefined) return got === expected || name + ' is ' + got;
+  if (!(got instanceof type) && !(type === Array && Array.isArray(got))) return name + ' is a ' + Object.prototype.toString.call(got);
+  if (got.length !== expected.length) return name + ' has ' + got.length;
+  for (var i = 0; i < expected.length; i++) if (got[i] !== expected[i]) return name + ' is ' + Array.prototype.join.call(got);
+  return true;
+}
+
+function quiet() {
+  var e = gl.getError();
+  return e === 0 || 'error ' + e;
+}
+
+group = 'uniform';
+check('linked', function () { return gl.getProgramParameter(program, gl.LINK_STATUS) === true || gl.getProgramInfoLog(program); });
+check('a place', function () {
+  var place = at('u1f');
+  return (place instanceof WebGLUniformLocation && Object.prototype.toString.call(place) === '[object WebGLUniformLocation]' &&
+    place !== at('u1f')) || String(place);
+});
+check('one by one floats', function () {
+  gl.uniform1f(at('u1f'), 1.5);
+  gl.uniform2f(at('u2f'), 1, 2);
+  gl.uniform3f(at('u3f'), 3, 4, 5);
+  gl.uniform4f(at('u4f'), 6, 7, 8, 9);
+  return quiet() === true && reads('u1f', 1.5) === true && reads('u2f', [1, 2], Float32Array) === true &&
+    reads('u3f', [3, 4, 5], Float32Array) === true && reads('u4f', [6, 7, 8, 9], Float32Array);
+});
+check('one by one integers', function () {
+  gl.uniform1i(at('u1i'), 7);
+  gl.uniform2i(at('u2i'), 1, -2);
+  gl.uniform3i(at('u3i'), 3, 4, 5);
+  gl.uniform4i(at('u4i'), 6, 7, 8, 9);
+  return quiet() === true && reads('u1i', 7) === true && reads('u2i', [1, -2], Int32Array) === true &&
+    reads('u3i', [3, 4, 5], Int32Array) === true && reads('u4i', [6, 7, 8, 9], Int32Array);
+});
+check('float lists', function () {
+  gl.uniform1fv(at('u1f'), new Float32Array([2.5]));
+  gl.uniform2fv(at('u2f'), [3, 4]);
+  gl.uniform3fv(at('u3f'), (function* () { yield 5; yield 6; yield 7; })());
+  gl.uniform4fv(at('u4f'), new Float32Array([1, 2, 3, 4]));
+  return quiet() === true && reads('u1f', 2.5) === true && reads('u2f', [3, 4], Float32Array) === true &&
+    reads('u3f', [5, 6, 7], Float32Array) === true && reads('u4f', [1, 2, 3, 4], Float32Array);
+});
+check('integer lists', function () {
+  gl.uniform1iv(at('u1i'), new Int32Array([9]));
+  gl.uniform2iv(at('u2i'), [1.7, -2.9]);
+  gl.uniform3iv(at('u3i'), (function* () { yield 1; yield 2; yield 3; })());
+  gl.uniform4iv(at('u4i'), new Uint32Array([4, 3, 2, 1]));
+  return quiet() === true && reads('u1i', 9) === true && reads('u2i', [1, -2], Int32Array) === true &&
+    reads('u3i', [1, 2, 3], Int32Array) === true && reads('u4i', [4, 3, 2, 1], Int32Array);
+});
+check('matrices', function () {
+  gl.uniformMatrix2fv(at('um2'), false, [1, 2, 3, 4]);
+  gl.uniformMatrix3fv(at('um3'), false, new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9]));
+  gl.uniformMatrix4fv(at('um4'), false, [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+  return quiet() === true && reads('um2', [1, 2, 3, 4], Float32Array) === true &&
+    reads('um3', [1, 2, 3, 4, 5, 6, 7, 8, 9], Float32Array) === true &&
+    reads('um4', [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1], Float32Array);
+});
+check('transpose refused', function () {
+  gl.uniformMatrix2fv(at('um2'), true, [1, 0, 0, 1]);
+  var e = gl.getError();
+  return (e === 1281 && reads('um2', [1, 2, 3, 4], Float32Array) === true) || e;
+});
+check('booleans', function () {
+  gl.uniform1i(at('ub'), 1);
+  var first = reads('ub', true);
+  gl.uniform1f(at('ub'), 0);
+  var second = reads('ub', false);
+  gl.uniform2f(at('ub2'), 0, 3.5);
+  return quiet() === true && first === true && second === true && reads('ub2', [false, true], Array);
+});
+check('a sampler', function () {
+  gl.uniform1i(at('us'), 3);
+  var good = quiet();
+  var got = reads('us', 3);
+  gl.uniform1i(at('us'), 1000);
+  var e = gl.getError();
+  return (good === true && got === true && e === 1281 && reads('us', 3) === true) || e;
+});
+check('an array', function () {
+  gl.uniform1fv(at('uarray'), [1, 2, 3, 4]);
+  var whole = quiet();
+  gl.uniform1f(at('uarray[1]'), 8);
+  return whole === true && quiet() === true && reads('uarray[0]', 1) === true && reads('uarray[1]', 8) === true &&
+    reads('uarray[2]', 3);
+});
+check('a wrong count', function () {
+  gl.uniform3fv(at('u3f'), [1, 2, 3, 4]);
+  var e = gl.getError();
+  gl.uniform2fv(at('u2f'), [1]);
+  var f = gl.getError();
+  return (e === 1281 && f === 1281) || e + ' ' + f;
+});
+check('a wrong type', function () {
+  gl.uniform1i(at('u1f'), 1);
+  var e = gl.getError();
+  gl.uniform1f(at('u1i'), 1);
+  var f = gl.getError();
+  return (e === 1282 && f === 1282) || e + ' ' + f;
+});
+check('no place', function () {
+  gl.uniform1f(null, 1);
+  gl.uniform2i(undefined, 1, 2);
+  gl.uniform3fv(null, [1, 2, 3]);
+  gl.uniform4iv(null, [1, 2, 3, 4]);
+  gl.uniformMatrix4fv(null, false, new Float32Array(16));
+  return quiet();
+});
+check('no place and no list', function () {
+  return throws(function () { gl.uniform2fv(null, 5); }, TypeError, "parameter 2 is not of type 'Float32List'") === true &&
+    throws(function () { gl.uniform2iv(null, 5); }, TypeError, "parameter 2 is not of type 'Int32List'");
+});
+check('not a place', function () {
+  return throws(function () { gl.uniform1f({}, 1); }, TypeError, "parameter 1 is not of type 'WebGLUniformLocation'") === true &&
+    throws(function () { gl.uniform1f(program, 1); }, TypeError) === true &&
+    throws(function () { gl.getUniform(program, null); }, TypeError);
+});
+check('a program without the place', function () {
+  var second = linked(gl);
+  var place = gl.getUniformLocation(second, 'u1f');
+  gl.uniform1f(place, 1);
+  var e = gl.getError();
+  var got = gl.getUniform(program, place);
+  var f = gl.getError();
+  return (e === 1282 && got === null && f === 1282) || e + ' ' + got + ' ' + f;
+});
+check('another context\'s place', function () {
+  var foreign = linked(other);
+  var place = other.getUniformLocation(foreign, 'u1f');
+  gl.uniform1f(place, 1);
+  var e = gl.getError();
+  return e === 1282 || e;
+});
+check('linked again', function () {
+  var place = at('u1f');
+  gl.linkProgram(program);
+  gl.uniform1f(place, 1);
+  var e = gl.getError();
+  var got = gl.getUniform(program, place);
+  var f = gl.getError();
+  return (e === 1282 && got === null && f === 1282) || e + ' ' + got + ' ' + f;
+});
+
+group = 'life';
+check('many places', function () {
+  for (var i = 0; i < 10000; i++) gl.getUniformLocation(program, 'u4f');
+  return quiet();
+});
+check('a place outlives its program', function () {
+  var held = (function () {
+    var p = linked(gl);
+    var place = gl.getUniformLocation(p, 'u1f');
+    gl.deleteProgram(p);
+    return place;
+  })();
+  for (var i = 0; i < 2000; i++) {
+    var junk = [new Array(100), gl.createProgram(), gl.createShader(gl.VERTEX_SHADER)];
+    gl.deleteProgram(junk[1]);
+    gl.deleteShader(junk[2]);
+  }
+  gl.uniform1f(held, 1);
+  var e = gl.getError();
+  return e === 1282 || e;
+});
+check('a deleted program in use', function () {
+  var p = linked(gl);
+  gl.useProgram(p);
+  var place = gl.getUniformLocation(p, 'u1f');
+  gl.deleteProgram(p);
+  gl.uniform1f(place, 2);
+  var held = quiet();
+  var value = gl.getUniform(p, place);
+  gl.useProgram(null);
+  gl.uniform1f(place, 3);
+  var e = gl.getError();
+  gl.useProgram(program);
+  return (held === true && value === 2 && e === 1282 && gl.isProgram(p) === false) || held + ' ' + value + ' ' + e;
+});
+
+var frame = document.createElement('iframe');
+document.body.appendChild(frame);
+var held = frame.contentDocument.createElement('canvas');
+frame.contentDocument.body.appendChild(held);
+var away = held.getContext('webgl');
+var awayShader = away.createShader(away.VERTEX_SHADER);
+var awayProgram = linked(away);
+var awayPlace = away.getUniformLocation(awayProgram, 'u1f');
+var awayInfo = away.getActiveUniform(awayProgram, 0);
+frame.remove();
+check('the calls of a context that went', function () {
+  away.attachShader(awayProgram, awayShader);
+  away.bindAttribLocation(awayProgram, 0, 'a\u0000');
+  away.compileShader(awayShader);
+  away.deleteProgram(awayProgram);
+  away.deleteShader(awayShader);
+  away.detachShader(awayProgram, awayShader);
+  away.linkProgram(awayProgram);
+  away.shaderSource(awayShader, 'x');
+  away.useProgram(awayProgram);
+  away.validateProgram(awayProgram);
+  away.uniform1f(awayPlace, 1);
+  away.uniform2f(awayPlace, 1, 2);
+  away.uniform3f(awayPlace, 1, 2, 3);
+  away.uniform4f(awayPlace, 1, 2, 3, 4);
+  away.uniform1i(awayPlace, 1);
+  away.uniform2i(awayPlace, 1, 2);
+  away.uniform3i(awayPlace, 1, 2, 3);
+  away.uniform4i(awayPlace, 1, 2, 3, 4);
+  away.uniform1fv(awayPlace, [1]);
+  away.uniform2fv(awayPlace, [1, 2]);
+  away.uniform3fv(awayPlace, [1, 2, 3]);
+  away.uniform4fv(awayPlace, [1, 2, 3, 4]);
+  away.uniform1iv(awayPlace, [1]);
+  away.uniform2iv(awayPlace, [1, 2]);
+  away.uniform3iv(awayPlace, [1, 2, 3]);
+  away.uniform4iv(awayPlace, [1, 2, 3, 4]);
+  away.uniformMatrix2fv(awayPlace, false, [1, 2, 3, 4]);
+  away.uniformMatrix3fv(awayPlace, false, new Float32Array(9));
+  away.uniformMatrix4fv(awayPlace, false, new Float32Array(16));
+  return true;
+});
+check('the answers of a context that went', function () {
+  var nulls = [away.createProgram(), away.createShader(away.VERTEX_SHADER), away.getActiveAttrib(awayProgram, 0),
+    away.getActiveUniform(awayProgram, 0), away.getAttachedShaders(awayProgram), away.getProgramInfoLog(awayProgram),
+    away.getProgramParameter(awayProgram, away.LINK_STATUS), away.getShaderInfoLog(awayShader),
+    away.getShaderParameter(awayShader, away.COMPILE_STATUS), away.getShaderPrecisionFormat(away.VERTEX_SHADER, away.HIGH_FLOAT),
+    away.getShaderSource(awayShader), away.getUniform(awayProgram, awayPlace), away.getUniformLocation(awayProgram, 'u1f')];
+  for (var i = 0; i < nulls.length; i++) if (nulls[i] !== null) return 'answer ' + i + ' is ' + nulls[i];
+  return (away.getAttribLocation(awayProgram, 'position') === -1 && away.isProgram(awayProgram) === false &&
+    away.isShader(awayShader) === false && awayInfo.name.length > 0) || 'place or flag';
+});
+
+console.log('WEBGL DONE');
+</script>
+</body></html>

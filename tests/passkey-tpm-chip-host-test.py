@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Zlib
 
-"""The sign-in and chip-state cases of passkey-tpm's helper, run by
+"""The sign-in, enrolment and chip-state cases of passkey-tpm's helper, run by
 tests/passkey-tpm-chip-host-test.sh with the program of
 tests/passkey-tpm-chip-host-test.c and a socket's path.
 
@@ -28,15 +28,16 @@ served = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(served)
 
 # The record kinds and the reasons of tpm.h.
-PARENT, SIGNED, STATE, FAIL, SIGNING = 1, 4, 5, 6, 7
+PARENT, MADE, SIGNED, STATE, FAIL, SIGNING = 1, 3, 4, 5, 6, 7
 BAD_SECRET, INTERNAL, CHIP_GONE, CHIP_CHANGED = 1, 2, 3, 4
-CHIP_LOCKED, CHIP_OWNED, DEVICE, AGAIN = 5, 6, 10, 12
+CHIP_LOCKED, CHIP_OWNED, CHIP_UNFIT, DEVICE, AGAIN = 5, 6, 7, 10, 12
 
 # The commands of the chip.
-CREATE_PRIMARY, LOAD, SIGN, FLUSH, START, CAPABILITY = 0x131, 0x157, 0x15d, 0x165, 0x176, 0x17a
+CREATE_PRIMARY, CREATE, LOAD, SIGN = 0x131, 0x153, 0x157, 0x15d
+FLUSH, START, CAPABILITY = 0x165, 0x176, 0x17a
 
 # The commands that carry anything that comes from the line or the PIN.
-SECRET_COMMANDS = (START, LOAD, SIGN)
+SECRET_COMMANDS = (START, CREATE, LOAD, SIGN)
 
 UID, PIN, VALUE = 1000, "1234", served.secret_value(1000, "1234")
 NOT_SIGNED = [(SIGNING, 0), (FAIL, INTERNAL)]
@@ -46,6 +47,8 @@ class Run:
     def __init__(self):
         self.records = []
         self.others = []
+        self.parent = None
+        self.made = None
         self.flushes = []
         self.status = None
 
@@ -65,14 +68,17 @@ class Test:
         chip.line = served.enrolled_line(chip, "alice", UID, PIN)
         return chip
 
-    def run(self, chip, value=VALUE, milliseconds=5000, close=False, order=False, kind="1", line=None):
+    def run(self, chip, value=VALUE, milliseconds=5000, close=False, order=False, enrol=None, kind="1", line=None):
         run = Run()
         self.server.chip = chip
         self.answered.clear()
         if order:
             # A flush that the chip sees before the answer arrived is noted as False.
             chip.hooks[FLUSH] = lambda: run.flushes.append(self.answered.wait(2.0))
-        arguments = [self.program, kind, value.hex(), line or chip.line, str(milliseconds)]
+        if enrol is None:
+            arguments = [self.program, kind, value.hex(), line or chip.line, str(milliseconds)]
+        else:
+            arguments = [self.program, "2", value.hex(), "-", str(milliseconds), enrol]
         if close:
             arguments.append("close")
         process = subprocess.Popen(arguments, stdout=subprocess.PIPE, text=True)
@@ -80,8 +86,17 @@ class Test:
             words = text.split()
             if words[0] == "record":
                 run.records.append((int(words[1]), int(words[2])))
-                if int(words[1]) in (SIGNED, FAIL, PARENT):
+                # A chip-state's parent record is its last; an enrolment's is not.
+                last = (MADE, SIGNED, FAIL, PARENT) if kind == "3" else (MADE, SIGNED, FAIL)
+                if int(words[1]) in last:
                     self.answered.set()
+            elif words[0] == "parent":
+                run.parent = bytes.fromhex(words[1])
+                # A chip-state's cases compare the digest with their other lines.
+                if kind == "3":
+                    run.others.append(text.strip())
+            elif words[0] == "made":
+                run.made = (bytes.fromhex(words[1]), bytes.fromhex(words[2]))
             else:
                 run.others.append(text.strip())
         run.status = process.wait(timeout=30)
@@ -89,17 +104,17 @@ class Test:
             run.others.append("claim not released")
         return run
 
-    def expect(self, label, chip, run, records, left=0, others=None, never=()):
+    def expect(self, label, chip, run, records, left=0, others=None, never=(), answered=True):
         """Notes what of a run is not as expected; left None is not looked at."""
         if others is None:
-            others = ["good"] if (SIGNED, 0) in records else []
+            others = ["good"] if (SIGNED, 0) in records or (MADE, 0) in records else []
         if run.records != records:
             self.problems.append("%s: records %r" % (label, run.records))
         if run.others != others or run.status != 0:
             self.problems.append("%s: output %r status %r" % (label, run.others, run.status))
         if records:
-            answers = [r for r in run.records if r[0] in (SIGNED, FAIL)]
-            if len(answers) != 1 or run.records[-1:] != answers:
+            answers = [r for r in run.records if r[0] in (MADE, SIGNED, FAIL)]
+            if len(answers) != (1 if answered else 0) or (answered and run.records[-1:] != answers):
                 self.problems.append("%s: not one answer at the end" % label)
                 self.every.append(self.problems[-1])
         if left is not None and chip.left != [left]:
@@ -272,6 +287,82 @@ def closed_pipe(test):
     test.row("the reading end closed before SIGNING: no record, no Sign, nothing left")
 
 
+def enrolled(test):
+    chip = test.chip()
+    run = test.run(chip, order=True, enrol="go")
+    test.expect("enrol", chip, run, [(PARENT, 0), (MADE, 0)])
+    test.check("parent %r" % run.parent, run.parent == chip.query("name")[2:])
+    test.check("tries %d" % chip.tries, chip.tries == 0)
+    test.check("flushes after the answer %r" % run.flushes, run.flushes == [True, True])
+    codes = [CAPABILITY, CAPABILITY, CREATE_PRIMARY, START, CREATE, LOAD, SIGN, FLUSH, FLUSH]
+    test.check("codes %r" % chip.codes, chip.codes == codes)
+
+    # The two parts are those of the chip's new key, opened by the value given.
+    public, private = run.made if run.made else (b"", b"")
+    made = chip.blobs.get(private[2:])
+    test.check("made key not the chip's", made is not None)
+    if made is not None:
+        test.check("made key's value", made[1] == VALUE)
+        test.check("made key's public part", public[2:] == made[2])
+        test.check("sizes", served.fake.sized(private[2:]) == private and served.fake.sized(public[2:]) == public)
+    test.row("enrolment: PARENT, then on the go MADE with a key of the value, signed, answered before unloading")
+
+
+def enrol_waits(test):
+    for word in ("stop", "other", "junk", "cut"):
+        chip = test.chip()
+        run = test.run(chip, enrol=word)
+        test.expect(word, chip, run, [(PARENT, 0)], never=(START, CREATE, LOAD, SIGN), answered=False)
+    chip = test.chip()
+    run = test.run(chip, enrol="close")
+    test.expect("closed", chip, run, [], never=(START, CREATE, LOAD, SIGN))
+    test.row("enrolment without the go: no further record, no session, Create or Sign, nothing left")
+
+
+def enrol_refused(test):
+    chip = test.chip()
+    chip.interval = 0
+    run = test.run(chip, enrol="go")
+    test.expect("interval 0", chip, run, [(FAIL, CHIP_UNFIT)])
+    test.check("codes %r" % chip.codes, chip.codes == [CAPABILITY, CAPABILITY])
+    chip = test.chip()
+    chip.tries = 24
+    run = test.run(chip, enrol="go")
+    test.expect("no try left", chip, run, [(FAIL, CHIP_LOCKED)])
+    test.check("codes %r" % chip.codes, chip.codes == [CAPABILITY, CAPABILITY])
+    chip = test.chip()
+    chip.mode = "owned-auth"
+    run = test.run(chip, enrol="go")
+    test.expect("owned", chip, run, [(FAIL, CHIP_OWNED)], never=(START, CREATE))
+    chip = test.chip()
+    chip.mode = "unfit"
+    run = test.run(chip, enrol="go")
+    test.expect("unfit", chip, run, [(PARENT, 0), (FAIL, CHIP_UNFIT)], never=(LOAD, SIGN))
+    test.row("enrolment refused: a weak or full count, an owner locked, a chip that cannot make the key")
+
+
+def enrol_broken(test):
+    chip = test.chip()
+    chip.mode = "public-bad"
+    run = test.run(chip, enrol="go")
+    test.expect("public", chip, run, [(PARENT, 0), (FAIL, DEVICE)], never=(LOAD, SIGN))
+    for code, left in ((CREATE, 0), (LOAD, 1), (SIGN, 0)):
+        chip = test.chip()
+        chip.hooks[code] = lambda chip=chip: setattr(chip, "mode", "hmac-bit")
+        run = test.run(chip, enrol="go")
+        test.expect("hmac 0x%x" % code, chip, run, [(PARENT, 0), (FAIL, DEVICE)], left=left)
+    chip = test.chip()
+    chip.errnos[SIGN] = [errno.EIO]
+    run = test.run(chip, enrol="go")
+    test.expect("Sign EIO", chip, run, [(PARENT, 0), (FAIL, DEVICE)])
+    for code in (CREATE, LOAD):
+        chip = test.chip()
+        chip.errnos[code] = [errno.EAGAIN]
+        run = test.run(chip, enrol="go")
+        test.expect("EAGAIN 0x%x" % code, chip, run, [(PARENT, 0), (FAIL, AGAIN)])
+    test.row("enrolment with a broken answer: FAIL device, or again after EAGAIN")
+
+
 # chip-state: the job has no value from a PIN, and a line only when a parent key is to be made.
 
 # The chip's count and settings as the new false chip has them: no wrong try, at
@@ -360,12 +451,12 @@ def state_failures(test):
 def main():
     test = Test(sys.argv[1], sys.argv[2])
     for case in (right_value, wrong_value, locked, changed, owned, gone, broken, again, no_time,
-                 after_sign, silent_before, closed_pipe):
+                 after_sign, silent_before, closed_pipe, enrolled, enrol_waits, enrol_refused, enrol_broken):
         case(test)
     for case in (state_numbers, state_parent, state_failures):
         case(test)
     test.problems = test.every
-    test.row("every case: one SIGNED or FAIL, last; nothing left loaded but by a silent chip or an unread handle")
+    test.row("every case: one MADE, SIGNED or FAIL, last; nothing left loaded but by a silent chip or an unread handle")
     if test.failed:
         print("passkey-tpm-chip-host-test: %d failed" % test.failed)
         return 1

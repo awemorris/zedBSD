@@ -376,8 +376,8 @@ platform).
 3. The swap image: `mk/tools/make-swapfile.py`.
 4. The boot configuration file: on x86 and PC-98, lines depending on `CONFIG_GRAPHICAL_LOGIN` and
    `CONFIG_QUIET_BOOT` (`login=graphical`, `kmsg=quiet`) are added to the `zedbsd.cfg` source. (With
-   `CONFIG_BOOT_SPLASH`, the x86_64 images that start by UEFI also get `logo=firmware` and `kmsg=quiet`, so the
-   firmware's logo stays on the screen under the turning dots; the other platforms ignore it.) On rpi4 and
+   `CONFIG_BOOT_SPLASH`, the x86_64 images that start by UEFI also get `logo=firmware`, `kmsg=quiet` and
+   `menu.wait=0`, so the firmware's logo stays on the screen under the turning dots; the other platforms ignore it.) On rpi4 and
    rpi5, `bootloader.mk` generates `cmdline.txt` and `config.txt`, and on vf2 and mp1 `image.mk` generates `zedbsd.cfg`. A file is
    replaced only when its contents change.
 5. The disk image itself, `$(BUILD)/hdd-image.img`: the platform's image tool is given the kernel, the bootloader and

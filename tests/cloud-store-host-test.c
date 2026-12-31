@@ -36,6 +36,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#define RESCUE_FILES	24U
+#define RESCUE_BYTES	200000U		/* more than one of the store's reads */
+#define RESCUE_FILE	0x100000001ULL	/* the first number a new account gives */
+
 #define CHECK(cond) do { \
 	if (!(cond)) { \
 		fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
@@ -99,6 +103,9 @@ struct model_entry {
 
 static int64_t g_test_clock = 1700000000LL;
 static int g_test_failures = 0;
+
+/* The folder the stores opened rescue into, as accounts of one service do; empty for one each. */
+static char g_shared_rescue[1024];
 
 #ifdef CL_STORE_TEST_HOOKS
 static char g_stop_tag[64];
@@ -1146,6 +1153,8 @@ acct_open(
 	(void)snprintf(acct->root, sizeof(acct->root), "%s", dir);
 	(void)snprintf(acct->db_path, sizeof(acct->db_path), "%s/data.db", dir);
 	(void)snprintf(acct->rescue_dir, sizeof(acct->rescue_dir), "%s/rescue", dir);
+	if (g_shared_rescue[0] != '\0')
+		(void)snprintf(acct->rescue_dir, sizeof(acct->rescue_dir), "%s", g_shared_rescue);
 	(void)snprintf(acct->boot, sizeof(acct->boot), "%s", boot);
 	acct->srv = srv;
 	acct->damaged = damaged;
@@ -2414,6 +2423,238 @@ child_open_damaged_fn(
 	acct_close(&acct);
 }
 
+/* Leaves a file without a record in the edit/ of an account not opened yet. */
+static void
+leave_stray(
+	const char *dir,
+	uint64_t file,
+	const void *bytes,
+	size_t len)
+{
+	char path[PATH_MAX];
+	int fd;
+
+	(void)snprintf(path, sizeof(path), "%s/edit", dir);
+	(void)mkdir(path, 0700);
+	(void)snprintf(path, sizeof(path), "%s/edit/%016llx", dir, (unsigned long long)file);
+	fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	CHECK(fd >= 0);
+	write_all_fd(fd, bytes, len);
+	(void)close(fd);
+}
+
+/* Counts the files of a folder, or those that hold just these bytes. */
+static int
+count_files(
+	const char *dir,
+	const void *bytes,
+	size_t len)
+{
+	struct dirent *entry;
+	DIR *directory;
+	char path[PATH_MAX];
+	int count;
+
+	count = 0;
+	directory = opendir(dir);
+	if (directory == NULL)
+		return 0;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+			continue;
+		(void)snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+		if (bytes == NULL || file_matches_bytes(path, bytes, len) != 0)
+			count++;
+	}
+	(void)closedir(directory);
+	return count;
+}
+
+/* Rescues every stray of one account, beside another thread that does the same. */
+static void *
+rescue_worker_fn(
+	void *argument)
+{
+	struct test_acct *acct;
+	unsigned moved;
+	int error;
+
+	acct = argument;
+	moved = 0U;
+	error = cl_store_rescue(acct->store, NULL, &moved);
+	if (error != 0 || moved != RESCUE_FILES)
+		printf("rescued %u of %u files, error %d\n", moved, RESCUE_FILES, error);
+	return NULL;
+}
+
+/* Opens two accounts, each with its files left without a record, that share the rescue folder. */
+static void
+open_rescue_pair(
+	const char *dir_a,
+	const char *dir_b,
+	struct fake_service *srv,
+	struct test_acct *a,
+	struct test_acct *b)
+{
+	int restored;
+
+	restored = 0;
+	acct_open(a, dir_a, srv, "boot1", 0U);
+	acct_open(b, dir_b, srv, "boot1", 0U);
+	CHECK(cl_store_recover(a->store, restored_cb, &restored) == 0);
+	CHECK(cl_store_recover(b->store, restored_cb, &restored) == 0);
+}
+
+/*
+ * Two accounts of one service rescue files of the same number into the one
+ * folder, where the user has things of that name too: every one is there after.
+ */
+static void
+test_rescue_names(
+	const char *base)
+{
+	char dir_a[512], dir_b[512], path[PATH_MAX];
+	struct fake_service srv;
+	struct test_acct a, b;
+	struct stat st;
+	unsigned moved;
+	int fd;
+
+	memset(&srv, 0, sizeof(srv));
+	make_fresh_dir(base, "resc_a", dir_a, sizeof(dir_a));
+	make_fresh_dir(base, "resc_b", dir_b, sizeof(dir_b));
+	(void)snprintf(g_shared_rescue, sizeof(g_shared_rescue), "%s/resc_out", base);
+	CHECK(mkdir(g_shared_rescue, 0700) == 0);
+
+	/* The user's own: a file at the name, and a link that leads nowhere at the next one. */
+	(void)snprintf(path, sizeof(path), "%s/%016llx", g_shared_rescue, RESCUE_FILE);
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	CHECK(write(fd, "of the user", 11U) == 11);
+	(void)close(fd);
+	(void)snprintf(path, sizeof(path), "%s/%016llx (2)", g_shared_rescue, RESCUE_FILE);
+	CHECK(symlink("nowhere", path) == 0);
+
+	leave_stray(dir_a, RESCUE_FILE, "account a", 9U);
+	leave_stray(dir_b, RESCUE_FILE, "account b", 9U);
+	open_rescue_pair(dir_a, dir_b, &srv, &a, &b);
+	CHECK(cl_store_rescue(a.store, NULL, &moved) == 0);
+	CHECK(moved == 1U);
+	CHECK(cl_store_rescue(b.store, NULL, &moved) == 0);
+	CHECK(moved == 1U);
+	printf("rescued beside the user's: %d files, user's %d, a's %d, b's %d\n",
+	       count_files(g_shared_rescue, NULL, 0U),
+	       count_files(g_shared_rescue, "of the user", 11U),
+	       count_files(g_shared_rescue, "account a", 9U),
+	       count_files(g_shared_rescue, "account b", 9U));
+	CHECK(count_files(g_shared_rescue, NULL, 0U) == 4);
+	CHECK(count_files(g_shared_rescue, "of the user", 11U) == 1);
+	CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
+	(void)snprintf(path, sizeof(path), "%s/%016llx (3)", g_shared_rescue, RESCUE_FILE);
+	CHECK(file_matches_bytes(path, "account a", 9U) != 0);
+	(void)snprintf(path, sizeof(path), "%s/%016llx (4)", g_shared_rescue, RESCUE_FILE);
+	CHECK(file_matches_bytes(path, "account b", 9U) != 0);
+	(void)snprintf(path, sizeof(path), "%s/edit/%016llx", dir_a, RESCUE_FILE);
+	CHECK(lstat(path, &st) != 0);
+	acct_close(&a);
+	acct_close(&b);
+	g_shared_rescue[0] = '\0';
+	srv_free(&srv);
+}
+
+/* A file that cannot get its name stays where it was, and nothing half made is left. */
+static void
+test_rescue_refused(
+	const char *base)
+{
+	char dir_a[512], dir_b[512], path[PATH_MAX];
+	struct fake_service srv;
+	struct test_acct a, b;
+	unsigned moved;
+
+	memset(&srv, 0, sizeof(srv));
+	make_fresh_dir(base, "resc_e", dir_a, sizeof(dir_a));
+	make_fresh_dir(base, "resc_f", dir_b, sizeof(dir_b));
+	(void)snprintf(g_shared_rescue, sizeof(g_shared_rescue), "%s/resc_refused", base);
+	leave_stray(dir_a, RESCUE_FILE, "account a", 9U);
+	open_rescue_pair(dir_a, dir_b, &srv, &a, &b);
+	(void)snprintf(path, sizeof(path), "%s/edit/%016llx", dir_a, RESCUE_FILE);
+
+	/* The name is refused for another reason than being taken. */
+	g_hook_link_fail = 1;
+	g_hook_link_errno = EIO;
+	CHECK(cl_store_rescue(a.store, NULL, &moved) == EIO);
+	CHECK(moved == 0U);
+	CHECK(count_files(g_shared_rescue, NULL, 0U) == 0);
+	CHECK(file_matches_bytes(path, "account a", 9U) != 0);
+
+	/* The folder cannot be flushed: the file's flush is let through, the folder's is not. */
+	g_hook_fsync_fail = 1;
+	g_hook_fsync_skip = 1;
+	g_hook_fsync_errno = EIO;
+	CHECK(cl_store_rescue(a.store, NULL, &moved) == EIO);
+	CHECK(moved == 0U);
+	CHECK(count_files(g_shared_rescue, NULL, 0U) == 0);
+	CHECK(file_matches_bytes(path, "account a", 9U) != 0);
+
+	/* Nothing in the way: the plain name. */
+	CHECK(cl_store_rescue(a.store, NULL, &moved) == 0);
+	CHECK(moved == 1U);
+	(void)snprintf(path, sizeof(path), "%s/%016llx", g_shared_rescue, RESCUE_FILE);
+	CHECK(file_matches_bytes(path, "account a", 9U) != 0);
+	CHECK(count_files(g_shared_rescue, NULL, 0U) == 1);
+	acct_close(&a);
+	acct_close(&b);
+	g_shared_rescue[0] = '\0';
+	srv_free(&srv);
+}
+
+/* Two accounts rescue files of the same numbers at the same time, as the daemon's threads do. */
+static void
+test_rescue_together(
+	const char *base)
+{
+	static char bytes[RESCUE_BYTES];
+	char dir_a[512], dir_b[512];
+	struct fake_service srv;
+	struct test_acct a, b;
+	pthread_t th_a, th_b;
+	unsigned i;
+	int whole;
+
+	memset(&srv, 0, sizeof(srv));
+	make_fresh_dir(base, "resc_c", dir_a, sizeof(dir_a));
+	make_fresh_dir(base, "resc_d", dir_b, sizeof(dir_b));
+	(void)snprintf(g_shared_rescue, sizeof(g_shared_rescue), "%s/resc_both", base);
+	for (i = 0U; i < RESCUE_FILES; i++) {
+		memset(bytes, (int)(1U + i), sizeof(bytes));
+		leave_stray(dir_a, RESCUE_FILE + i, bytes, sizeof(bytes));
+		memset(bytes, (int)(101U + i), sizeof(bytes));
+		leave_stray(dir_b, RESCUE_FILE + i, bytes, sizeof(bytes));
+	}
+	open_rescue_pair(dir_a, dir_b, &srv, &a, &b);
+	CHECK(pthread_create(&th_a, NULL, rescue_worker_fn, &a) == 0);
+	CHECK(pthread_create(&th_b, NULL, rescue_worker_fn, &b) == 0);
+	CHECK(pthread_join(th_a, NULL) == 0);
+	CHECK(pthread_join(th_b, NULL) == 0);
+	whole = 0;
+	for (i = 0U; i < RESCUE_FILES; i++) {
+		memset(bytes, (int)(1U + i), sizeof(bytes));
+		whole += count_files(g_shared_rescue, bytes, sizeof(bytes));
+		memset(bytes, (int)(101U + i), sizeof(bytes));
+		whole += count_files(g_shared_rescue, bytes, sizeof(bytes));
+	}
+	printf("rescued together: %d of %u files whole\n", whole, 2U * RESCUE_FILES);
+	CHECK(whole == 2 * (int)RESCUE_FILES);
+	CHECK(count_files(g_shared_rescue, NULL, 0U) == whole);
+	acct_close(&a);
+	acct_close(&b);
+	g_shared_rescue[0] = '\0';
+	srv_free(&srv);
+}
+
 /* Test 7: store_lost (damaged=1, truncated frames, kill mid-open), stray_stays, given_up. */
 static void
 test_store_lost_stray_given_up(
@@ -3272,7 +3513,7 @@ main(
 	const char *dir;
 
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s <all|tsan> <workdir>\n", argv[0]);
+		fprintf(stderr, "usage: %s <all|tsan|rescue-names|rescue-refused|rescue-together> <workdir>\n", argv[0]);
 		return 2;
 	}
 	mode = argv[1];
@@ -3286,6 +3527,17 @@ main(
 	}
 
 #ifndef TSAN_ONLY
+	/* The rescue's scenarios alone. */
+	if (strncmp(mode, "rescue-", 7U) == 0) {
+		if (strcmp(mode, "rescue-names") == 0)
+			test_rescue_names(dir);
+		if (strcmp(mode, "rescue-refused") == 0)
+			test_rescue_refused(dir);
+		if (strcmp(mode, "rescue-together") == 0)
+			test_rescue_together(dir);
+		printf("cloud-store: PASS (%s)\n", mode);
+		return 0;
+	}
 	test_crash_tables(dir);
 	test_no_space_at_each_step(dir);
 	test_same_mark_other_bytes(dir);
@@ -3293,6 +3545,9 @@ main(
 	test_power_lost_after_saved_by_rename(dir);
 	test_removed_there_while_writing_here(dir);
 	test_store_lost_stray_given_up(dir);
+	test_rescue_names(dir);
+	test_rescue_refused(dir);
+	test_rescue_together(dir);
 	test_random_and_eviction(dir);
 	test_finish_cancel_and_races(dir);
 	test_became_perf_tsan(dir, 0);

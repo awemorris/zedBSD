@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: what a page's triangles show on a white page.  The test reads the
+  picture's pixels.  The first canvas has a triangle with a colour at each
+  corner, the second a square drawn with indices and a colour from a uniform,
+  the third a triangle turned by a matrix a quarter turn each of three frames.
+  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><head><style>
+body { margin: 0; background: #fff; }
+canvas { position: absolute; }
+</style></head><body>
+<canvas id="corners" width="60" height="60" style="left:0;top:0"></canvas>
+<canvas id="square" width="60" height="60" style="left:70px;top:0"></canvas>
+<canvas id="turned" width="60" height="60" style="left:140px;top:0"></canvas>
+<script>
+var VERTEX = 'attribute vec2 position;\n' +
+  'attribute vec3 color;\n' +
+  'uniform mat2 u_turn;\n' +
+  'varying vec3 v_color;\n' +
+  'void main() {\n' +
+  '  v_color = color;\n' +
+  '  gl_Position = vec4(u_turn * position, 0.0, 1.0);\n' +
+  '}\n';
+var FRAGMENT = 'precision mediump float;\n' +
+  'uniform vec4 u_tint;\n' +
+  'varying vec3 v_color;\n' +
+  'void main() { gl_FragColor = vec4(v_color, 1.0) * u_tint; }\n';
+
+function fail(what) {
+  console.log('WEBGL FAIL draw ' + what);
+}
+
+function compiled(gl, type, source) {
+  var shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (gl.getShaderParameter(shader, gl.COMPILE_STATUS) !== true) fail(gl.getShaderInfoLog(shader));
+  return shader;
+}
+
+function linked(gl) {
+  var program = gl.createProgram();
+  gl.attachShader(program, compiled(gl, gl.VERTEX_SHADER, VERTEX));
+  gl.attachShader(program, compiled(gl, gl.FRAGMENT_SHADER, FRAGMENT));
+  gl.linkProgram(program);
+  if (gl.getProgramParameter(program, gl.LINK_STATUS) !== true) fail(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  return program;
+}
+
+// The vertices, each two numbers of its place and three of its colour.
+function vertices(gl, program, numbers) {
+  var buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(numbers), gl.STATIC_DRAW);
+  var position = gl.getAttribLocation(program, 'position');
+  var color = gl.getAttribLocation(program, 'color');
+  gl.enableVertexAttribArray(position);
+  gl.enableVertexAttribArray(color);
+  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 20, 0);
+  gl.vertexAttribPointer(color, 3, gl.FLOAT, false, 20, 8);
+}
+
+function prepare(id) {
+  var gl = document.getElementById(id).getContext('webgl');
+  if (gl === null) {
+    fail(id + ' no context');
+    return null;
+  }
+  var program = linked(gl);
+  gl.uniformMatrix2fv(gl.getUniformLocation(program, 'u_turn'), false, [1, 0, 0, 1]);
+  gl.uniform4f(gl.getUniformLocation(program, 'u_tint'), 1, 1, 1, 1);
+  gl.clearColor(0, 0, 0, 1);
+  return { gl: gl, program: program };
+}
+
+function checkError(gl, id) {
+  var e = gl.getError();
+  if (e !== 0) fail(id + ' error ' + e);
+}
+
+var corners = prepare('corners');
+var square = prepare('square');
+var turned = prepare('turned');
+
+function drawCorners() {
+  var gl = corners.gl;
+  vertices(gl, corners.program, [-1, -1, 1, 0, 0, 1, -1, 0, 1, 0, -1, 1, 0, 0, 1]);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  checkError(gl, 'corners');
+}
+
+function drawSquare() {
+  var gl = square.gl;
+  vertices(gl, square.program, [-0.5, -0.5, 1, 1, 1, 0.5, -0.5, 1, 1, 1, 0.5, 0.5, 1, 1, 1, -0.5, 0.5, 1, 1, 1]);
+  var indices = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
+  gl.uniform4f(gl.getUniformLocation(square.program, 'u_tint'), 0, 0, 1, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+  checkError(gl, 'square');
+}
+
+// A yellow triangle over the top, turned by quarter turns: (x, y) becomes (y, -x) each step.
+var turn = 0;
+var place = null;
+function drawTurned() {
+  var gl = turned.gl;
+  if (place === null) {
+    vertices(gl, turned.program, [-0.8, 0.2, 1, 1, 0, 0.8, 0.2, 1, 1, 0, 0, 0.9, 1, 1, 0]);
+    place = gl.getUniformLocation(turned.program, 'u_turn');
+  }
+  var matrix = [[1, 0, 0, 1], [0, -1, 1, 0], [-1, 0, 0, -1], [0, 1, -1, 0]][turn % 4];
+  gl.uniformMatrix2fv(place, false, matrix);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  checkError(gl, 'turned');
+}
+
+if (corners !== null && square !== null && turned !== null) {
+  drawCorners();
+  drawSquare();
+  drawTurned();
+  var frames = 0;
+  var step = function () {
+    frames++;
+    turn = frames;
+    drawCorners();
+    drawSquare();
+    drawTurned();
+    if (frames < 3) {
+      requestAnimationFrame(step);
+      return;
+    }
+    console.log('WEBGL PASS draw three frames');
+    console.log('WEBGL DONE');
+  };
+  requestAnimationFrame(step);
+}
+</script>
+</body></html>

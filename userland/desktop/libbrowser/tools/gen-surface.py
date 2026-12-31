@@ -70,8 +70,13 @@ EVENT_SLOTS = 4
 
 # The types bind/surface-event.c converts and gives a default for; an Element or another interface only when nullable.
 EVENT_TYPES = ("SURFACE_IDL_BOOLEAN", "SURFACE_IDL_DOMSTRING", "SURFACE_IDL_USVSTRING", "SURFACE_IDL_UNSIGNED_SHORT",
-               "SURFACE_IDL_TASK_PRIORITY", "SURFACE_IDL_ANY", "SURFACE_IDL_PROMISE", "SURFACE_IDL_AUDIO_BUFFER")
+               "SURFACE_IDL_TASK_PRIORITY", "SURFACE_IDL_ANY", "SURFACE_IDL_PROMISE", "SURFACE_IDL_AUDIO_BUFFER",
+               "SURFACE_IDL_DOUBLE")
 EVENT_NULLABLE_TYPES = ("SURFACE_IDL_ELEMENT", "SURFACE_IDL_OTHER")
+
+# The double attributes of events whose member of the init is a required one: bind/surface-event.c refuses an init
+# without a double and gives no default for one, so a double of an event is taken only when it is listed here.
+EVENT_REQUIRED_DOUBLES = (("AudioProcessingEvent", "playbackTime"),)
 
 # The bounds of the number of an interface and of a member in the data of a function: the upper and the lower half of an int32.
 INTERFACE_LIMIT = 0x8000
@@ -595,6 +600,8 @@ def build(bind_dir):
             idl, nullable = member[4], member[5]
             if idl not in EVENT_TYPES and not (idl in EVENT_NULLABLE_TYPES and nullable):
                 fail("surface-expose.tsv", "%s.%s has a type an event does not handle (rule 12)" % (entry["name"], member[0]))
+            if idl == "SURFACE_IDL_DOUBLE" and (entry["name"], member[0]) not in EVENT_REQUIRED_DOUBLES:
+                fail("surface-expose.tsv", "%s.%s is a double that is not listed as required (rule 12)" % (entry["name"], member[0]))
 
     # The numbers a function keeps (rule 13).
     if len(out_interfaces) > INTERFACE_LIMIT or any(len(entry["members"]) > MEMBER_LIMIT for entry in out_interfaces):

@@ -45,6 +45,12 @@
 /* The smallest size of any text. */
 #define TEXT_SMALLEST		16
 
+/* The base width is never less than this. */
+#define BASE_WIDTH_SMALLEST	1185U
+
+/* The greatest screen side the arithmetic takes. */
+#define SCREEN_SIDE_MOST	65535U
+
 /* The most bytes of a line that are measured to find where it breaks. */
 #define TEXT_MEASURED		1024U
 
@@ -201,6 +207,40 @@ static void mark_draw(struct zbl_canvas *canvas, const struct draw_sizes *sizes,
 static void console_draw(const struct zbl_menu *menu, const struct zbl_menu_page *page, const struct draw_sizes *sizes, const struct draw_layout *layout, struct zbl_canvas *canvas);
 static void bottom_draw(struct zbl_canvas *canvas, const struct draw_sizes *sizes, const struct draw_layout *layout, const struct draw_block *warning, const struct draw_block *line, const struct draw_block *note, const struct draw_key *keys);
 static void block_make(struct draw_block *block, const struct zbl_font *font, int pixels, int height, const char *text, int width, int by_word, unsigned most);
+
+/*
+ * Gives the pixels of a share of the base width.
+ *
+ * The share is in hundredths of a hundredth, so that 100 is one hundredth of
+ * the base width.  The base width is the smaller of the width and the height
+ * times 16 / 9, and at least 1,185.
+ */
+int
+zbl_menu_pixels(
+	uint32_t width,
+	uint32_t height,
+	unsigned hundredths)
+{
+	uint32_t base;
+	uint32_t tall;
+
+	/* Holds the sides so that the products stay in 32 bits. */
+	if (width > SCREEN_SIDE_MOST)
+		width = SCREEN_SIDE_MOST;
+	if (height > SCREEN_SIDE_MOST)
+		height = SCREEN_SIDE_MOST;
+
+	/* A wide screen is measured by its height, a tall one by its width. */
+	base = width;
+	tall = height * 16U / 9U;
+	if (tall < base)
+		base = tall;
+	if (base < BASE_WIDTH_SMALLEST)
+		base = BASE_WIDTH_SMALLEST;
+
+	/* The share, rounded. */
+	return (int)((base * hundredths + 5000U) / 10000U);
+}
 
 /*
  * Draws the menu's whole screen.

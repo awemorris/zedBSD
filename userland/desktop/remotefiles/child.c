@@ -84,6 +84,14 @@
 #define CHILD_SHARES_BYTES	32768U
 
 /*
+ * What the detail of a missing place says when it is the shared folder: the
+ * server's status for a name it does not share, and the start of our own words
+ * about a share that holds no files.
+ */
+#define CHILD_NO_SHARE		"STATUS_BAD_NETWORK_NAME"
+#define CHILD_SHARE_WORDS	"share: "
+
+/*
  * How long one try of the mount waits for the mount an earlier child left, and
  * how long until the next try while programs keep files of it open.
  */
@@ -260,7 +268,8 @@ static void child_keep_secrets(struct child_state *state);
 static void child_wipe_secrets(struct child_state *state);
 static void child_changed(void *context, enum rf_phase phase, int error, const char *detail);
 static void child_gone(void *context);
-static const char *child_word(int error, const char *detail, const char *place);
+static const char *child_word(int error, const char *detail, const struct rf_place *place);
+static const char *child_word_missing(const char *detail, const struct rf_place *place);
 static void child_clean(char *out, size_t size, const char *in);
 static size_t child_sequence(const unsigned char *text);
 static void child_wake(struct child_state *state);
@@ -1237,7 +1246,7 @@ child_test(
 	(void)pthread_mutex_lock(&state->lock);
 	word = "canceled";
 	if (done != 0) {
-		word = child_word(state->test_error, state->test_detail, state->entry.place.place);
+		word = child_word(state->test_error, state->test_detail, &state->entry.place);
 		if (state->test_error == EAGAIN)
 			word = "canceled";
 	}
@@ -1932,7 +1941,7 @@ child_tell(
 		if (state->phase == RF_PHASE_FAILED)
 			phase = "failed";
 		if (state->phase != RF_PHASE_CONNECTED) {
-			word = child_word(state->phase_error, state->phase_detail, state->entry.place.place);
+			word = child_word(state->phase_error, state->phase_detail, &state->entry.place);
 			(void)snprintf(now.detail, sizeof(now.detail), "%s", state->phase_detail);
 		}
 	}
@@ -2223,12 +2232,12 @@ child_gone(
 	child_wake(state);
 }
 
-/* The word of an error of the connection; place is the share, "" without one. */
+/* The word of an error of the connection to a place. */
 static const char *
 child_word(
 	int error,
 	const char *detail,
-	const char *place)
+	const struct rf_place *place)
 {
 	static const struct {
 		const char *start;
@@ -2240,6 +2249,7 @@ child_word(
 		{ "key-revoked: ", "key-changed" },
 		{ "guest: ", "guest" }
 	};
+	const char *missing;
 	size_t index;
 	size_t length;
 	int same;
@@ -2266,7 +2276,8 @@ child_word(
 		return "no-files";
 	case ENOENT:
 	case ENOTDIR:
-		return place[0] != '\0' ? "share" : "folder";
+		missing = child_word_missing(detail, place);
+		return missing;
 	case EACCES:
 		return "access";
 	case EPERM:
@@ -2282,6 +2293,32 @@ child_word(
 	default:
 		return "lost";
 	}
+}
+
+/* The word of a place that is not there: "share" when the shared folder itself is missing, "folder" when only the folder in it is. */
+static const char *
+child_word_missing(
+	const char *detail,
+	const struct rf_place *place)
+{
+	int same;
+
+	/* Without a share only a folder can be missing, and without a folder in it only the share. */
+	if (place->place[0] == '\0')
+		return "folder";
+	if (place->folder[0] == '\0')
+		return "share";
+
+	/* With both, the server's own words tell a share it does not have, or one that holds no files. */
+	same = strcmp(detail, CHILD_NO_SHARE);
+	if (same == 0)
+		return "share";
+	same = strncmp(detail, CHILD_SHARE_WORDS, sizeof(CHILD_SHARE_WORDS) - 1U);
+	if (same == 0)
+		return "share";
+
+	/* The share was found. */
+	return "folder";
 }
 
 /* Copies a server's words for the parent: UTF-8 only, no control characters, cut between characters. */

@@ -12,7 +12,8 @@
  * circuiting, the declarations that take a value, the types expressions are
  * taken as, the parts of values and of memory, what the statements ask of
  * their expressions, value constructors, bitcast and the calls of functions,
- * large sources on a 1 MiB stack, the failure of each allocation and mutated
+ * every built-in function over the kinds and shapes it takes, every texture
+ * function over every texture, large sources on a 1 MiB stack, the failure of each allocation and mutated
  * sources.
  *
  * Every expected type, value, place and text below is written by hand from the
@@ -99,6 +100,15 @@
 #define BITCAST_GIVES		"a bitcast gives an i32, a u32, an f32 or a vector of them"
 #define TEMPLATE_COUNT		"the wrong number of arguments in '<' and '>'"
 #define NOT_FINITE		"the value is not finite"
+#define NOT_FIT			"these arguments do not fit the function"
+#define DOMAIN			"the argument is outside what the function takes"
+#define LOW_HIGH		"the low bound is above the high bound"
+#define SAME_EDGES		"the edges are the same"
+#define OUTSIDE_BITS		"the bits asked for are outside the value"
+#define EXPONENT		"the exponent is too large"
+#define OFFSET_RANGE		"an offset must be from -8 to 7"
+#define COMPONENT_RANGE		"the component must be from 0 to 3"
+#define NESTED_DEEP		"the expression is nested more than 128 deep"
 
 /* A text being written. */
 struct text {
@@ -181,6 +191,19 @@ static const char every_call[] =
 	"\t_ = mat3x2(vec2(x), vec2f(), vec2(1, 2))[2]; _ = mat2x2f(m)[0][1];\n"
 	"}\n";
 
+/* A source with built-in calls of every family, which is accepted. */
+static const char every_builtin[] =
+	"@group(0) @binding(0) var t: texture_2d<f32>; @group(0) @binding(1) var s: sampler;\n"
+	"@group(0) @binding(2) var st: texture_storage_2d<rgba8unorm, write>; var<workgroup> a: atomic<u32>;\n"
+	"const k = max(1, abs(-2)); const r = frexp(1.5); const m = determinant(mat2x2(1, 2, 3, 4));\n"
+	"fn f(x: f32, v: vec3f) {\n"
+	"\tvar q = modf(v); let e = r.exp + frexp(x).exp; _ = array(r, frexp(x))[0].fract + q.whole.x;\n"
+	"\t_ = dot(v, cross(v, v)) * mix(x, 1.0, 0.5) + ldexp(x, 2); _ = pack4x8unorm(vec4f(x));\n"
+	"\t_ = textureSample(t, s, v.xy, vec2i(1, 2)) + textureGather(1, t, s, v.xy); textureStore(st, vec2u(), vec4f());\n"
+	"\tatomicStore(&a, 1); _ = atomicCompareExchangeWeak(&a, 1, 2).old_value; workgroupBarrier();\n"
+	"\t_ = select(vec2(1, 2), vec2(3, 4), x > 0.0); _ = countOneBits(7u); _ = transpose(mat2x3f());\n"
+	"}\n";
+
 static void check(int condition, const char *what, const char *detail);
 static void text_add(struct text *text, const char *bytes, size_t length);
 static void text_put(struct text *text, const char *string);
@@ -254,6 +277,20 @@ static void check_call_stages(void);
 static void check_call_values(void);
 static void check_forms(void);
 static void check_large_calls(void);
+struct builtin_case;
+static void check_builtin_forms(void);
+static void builtin_type(char *type, size_t size, char kind, char shape);
+static void builtin_write_call(char *call, size_t size, const struct builtin_case *row, char kind, char shape, int more);
+static void check_builtin_fixed(void);
+static void check_builtin_memory(void);
+static int texture_listed(const char *list, uint32_t number);
+static void texture_head(char *head, size_t size);
+static void check_refused_call(const char *label, const char *before, const char *at, const char *after);
+static void check_texture_table(void);
+static void check_texture_formats(void);
+static void check_builtin_examples(void);
+static void check_shaders(void);
+static void check_large_builtins(void);
 
 int
 main(
@@ -312,10 +349,20 @@ main(
 	check_call_values();
 	check_forms();
 
+	/* The built-in functions. */
+	check_builtin_forms();
+	check_builtin_fixed();
+	check_builtin_memory();
+	check_texture_table();
+	check_texture_formats();
+	check_builtin_examples();
+	check_shaders();
+
 	/* The large sources, the failures and the mutations. */
 	check_large();
 	check_large_parts();
 	check_large_calls();
+	check_large_builtins();
 	check_memory_failure();
 	check_mutations(MUTATIONS * times);
 
@@ -634,10 +681,6 @@ write_answer(
 	type = checked->node_uses[node];
 	if (type == 0U)
 		type = checked->node_types[node];
-	if (checked->node_stages[node] == WGSL_STAGE_UNKNOWN) {
-		text_put(text, "unknown");
-		return;
-	}
 	write_type(text, checked, type);
 	switch (checked->node_stages[node]) {
 	case WGSL_STAGE_CONST:
@@ -791,8 +834,6 @@ check_place(
 			stage = " override";
 		if (checked->node_stages[node] == WGSL_STAGE_RUNTIME)
 			stage = " runtime";
-		if (checked->node_stages[node] == WGSL_STAGE_UNKNOWN)
-			stage = " unknown";
 		text_put(&written, stage);
 	}
 	check(strcmp(written.bytes, wanted) == 0, label, source);
@@ -901,9 +942,9 @@ check_names(void)
 	check_value("2 type name", "alias a = ", "i32", ";", "i32 none");
 	check_value("2 untyped let", "fn f() { let x = 1; _ = ", "x", "; }", "i32 runtime");
 	check_place("2 untyped var", "fn f() { var x = 1; _ = ", "x", "; }", "ref<function,i32,read_write> runtime");
-	check_value("2 call", "const c = ", "abs(1)", ";", "unknown");
-	check_value("2 unknown const", "const a = abs(1); const c = ", "a", ";", "unknown");
-	check_value("2 unknown operand", "const c = ", "1 + abs(1)", ";", "unknown");
+	check_value("2 call", "const c = ", "abs(1)", ";", "AbstractInt = 1");
+	check_value("2 const of a call", "const a = abs(1); const c = ", "a", ";", "AbstractInt = 1");
+	check_value("2 call as an operand", "const c = ", "1 + abs(1)", ";", "AbstractInt = 2");
 }
 
 /* 3: values taken from references, and what is no value. */
@@ -1055,7 +1096,8 @@ check_short_circuit(void)
 	check_value("7 runtime", "fn f(x: bool) { _ = ", "false && x", "; }", "bool runtime");
 	check_value("7 runtime or", "fn f(x: bool) { _ = ", "true || x", "; }", "bool runtime");
 	check_value("7 runtime left", "fn f(x: bool) { _ = ", "x && false", "; }", "bool runtime");
-	check_value("7 unknown left", "const c = ", "all(true) && (1 == 1)", ";", "unknown");
+	check_value("7 call on the left", "const c = ", "all(true) && (1 == 1)", ";", "bool = true");
+	check_value("7 call on the left that decides", "const c = ", "all(false) && (1 / 0 == 1)", ";", "bool = false");
 }
 
 /* 8: a const takes a constant value, converted to its written type. */
@@ -1072,7 +1114,7 @@ check_constants(void)
 	check_split("8 override", "override o = 1; const c = ", "o", ";", NOT_CONST);
 	check_split("8 sampler", "const c: ", "sampler", " = 1;", "a constant must have a constructible type");
 	check_split("8 kind", "const c: u32 = ", "1i", ";", NOT_TYPE);
-	check_accepted("8 unknown", "const c: i32 = abs(1);");
+	check_accepted("8 call with a written type", "const c: i32 = abs(1);");
 }
 
 /* 9: an override takes a constant or an override value; without a type it takes the value's concrete one. */
@@ -1098,7 +1140,7 @@ check_assertions(void)
 	check_accepted("10 module", "const_assert 1 < 2;");
 	check_accepted("10 function", "const n = 2; fn f() { const_assert n == 2; }");
 	check_accepted("10 parenthesised", "const_assert(true || false);");
-	check_accepted("10 unknown", "const_assert all(true);");
+	check_accepted("10 call in an assert", "const_assert all(true);");
 	check_split("10 false", "", "const_assert 1 > 2", ";", ASSERTION);
 	check_split("10 function false", "fn f() { ", "const_assert false", "; }", ASSERTION);
 	check_split("10 type", "const_assert ", "1", ";", NOT_TYPE);
@@ -1138,7 +1180,9 @@ check_attributes(void)
 	check_split("12 zero", "struct S { @size(", "1 - 1", ") a: i32 }", POSITIVE);
 	check_split("12 negative", "struct S { @align(", "-4", ") a: i32 }", POSITIVE);
 	check_split("12 large", "struct S { @align(", "4294967295", ") a: i32 }", NOT_I32);
-	check_split("12 unknown", "struct S { @align(", "abs(16)", ") a: i32 }", NOT_CONST);
+	check_accepted("12 call as an alignment", "struct S { @align(abs(16)) a: i32 }");
+	check_split("12 call that is no constant", "fn f() -> i32 { return 16; } struct S { @align(", "f()", ") a: i32 }", NOT_CONST);
+	check_split("12 call that is no constant size", "var<storage> r: array<u32>; struct S { @size(", "arrayLength(&r)", ") a: i32 }", NOT_CONST);
 }
 
 /* The type an expression is taken as. */
@@ -2230,6 +2274,7 @@ check_memory_failure(void)
 	check_allocations("memory expressions", every_expression);
 	check_allocations("memory statements", every_statement);
 	check_allocations("memory calls", every_call);
+	check_allocations("memory built-ins", every_builtin);
 }
 
 /* Fails each allocation of the check of one source in turn. */
@@ -2384,6 +2429,7 @@ check_mutations(
 		every_expression,
 		every_statement,
 		every_call,
+		every_builtin,
 		"const n = (3 + 1) * 2; alias A = array<vec3f, n / 2>; const b = 1 < 2 && 3.0 == 3; const_assert b;",
 		"override o = 1; override p = o * 3 - 1; var<workgroup> w: array<i32, p>; const c = false && (1 / 1 == 1);",
 		"const u = ~0u >> 28; const i = -2147483647i - 1i; const f = 0.1f + 0.2f; const x = 1 << 2u;",
@@ -2419,6 +2465,1007 @@ check_mutations(
 	       wgsl_declare_fuzz_accepted);
 	check(wgsl_declare_fuzz_accepted > times / 100, "mutations", "at least one in a hundred is accepted");
 	check(wgsl_declare_fuzz_refused > times / 100, "mutations", "at least one in a hundred is refused by the declarations");
+}
+
+/* The parameters the built-in functions are called with: a scalar or vector of each kind, and each matrix. */
+#define BUILTIN_HEAD \
+	"fn g(f1: f32, f2: vec2f, f3: vec3f, f4: vec4f, i1: i32, i2: vec2i, i3: vec3i, i4: vec4i," \
+	" u1: u32, u2: vec2u, u3: vec3u, u4: vec4u, b1: bool, b2: vec2<bool>, b3: vec3<bool>, b4: vec4<bool>," \
+	" m22: mat2x2f, m23: mat2x3f, m24: mat2x4f, m32: mat3x2f, m33: mat3x3f, m34: mat3x4f," \
+	" m42: mat4x2f, m43: mat4x3f, m44: mat4x4f) { _ = "
+
+/*
+ * One row of the functions of numbers and truth values.  The arguments are a
+ * letter each: T the kind and shape under test, S a scalar of the kind, B a
+ * bool, C a bool of the shape, U a u32 and I an i32 of the shape.  The result
+ * is T, S, B (bool), I (an i32 of the shape) or R (a structure).
+ */
+struct builtin_case {
+	const char *name;
+	const char *kinds;	/* of f, i, u and b */
+	const char *shapes;	/* of 1 to 4 components */
+	const char *arguments;
+	char result;
+	int strict;		/* whether the other shapes must be refused */
+};
+
+/* Each function over the kinds and shapes the language gives it. */
+static const struct builtin_case builtin_cases[] = {
+	{ "abs", "fiu", "1234", "T", 'T', 1 },
+	{ "acos", "f", "1234", "T", 'T', 1 },
+	{ "acosh", "f", "1234", "T", 'T', 1 },
+	{ "asin", "f", "1234", "T", 'T', 1 },
+	{ "asinh", "f", "1234", "T", 'T', 1 },
+	{ "atan", "f", "1234", "T", 'T', 1 },
+	{ "atanh", "f", "1234", "T", 'T', 1 },
+	{ "atan2", "f", "1234", "TT", 'T', 1 },
+	{ "ceil", "f", "1234", "T", 'T', 1 },
+	{ "clamp", "fiu", "1234", "TTT", 'T', 1 },
+	{ "cos", "f", "1234", "T", 'T', 1 },
+	{ "cosh", "f", "1234", "T", 'T', 1 },
+	{ "countLeadingZeros", "iu", "1234", "T", 'T', 1 },
+	{ "countOneBits", "iu", "1234", "T", 'T', 1 },
+	{ "countTrailingZeros", "iu", "1234", "T", 'T', 1 },
+	{ "cross", "f", "3", "TT", 'T', 1 },
+	{ "degrees", "f", "1234", "T", 'T', 1 },
+	{ "distance", "f", "1234", "TT", 'S', 1 },
+	{ "dot", "fiu", "234", "TT", 'S', 1 },
+	{ "exp", "f", "1234", "T", 'T', 1 },
+	{ "exp2", "f", "1234", "T", 'T', 1 },
+	{ "extractBits", "iu", "1234", "TUU", 'T', 1 },
+	{ "faceForward", "f", "234", "TTT", 'T', 1 },
+	{ "firstLeadingBit", "iu", "1234", "T", 'T', 1 },
+	{ "firstTrailingBit", "iu", "1234", "T", 'T', 1 },
+	{ "floor", "f", "1234", "T", 'T', 1 },
+	{ "fma", "f", "1234", "TTT", 'T', 1 },
+	{ "fract", "f", "1234", "T", 'T', 1 },
+	{ "frexp", "f", "1234", "T", 'R', 1 },
+	{ "insertBits", "iu", "1234", "TTUU", 'T', 1 },
+	{ "inverseSqrt", "f", "1234", "T", 'T', 1 },
+	{ "ldexp", "f", "1234", "TI", 'T', 1 },
+	{ "length", "f", "1234", "T", 'S', 1 },
+	{ "log", "f", "1234", "T", 'T', 1 },
+	{ "log2", "f", "1234", "T", 'T', 1 },
+	{ "max", "fiu", "1234", "TT", 'T', 1 },
+	{ "min", "fiu", "1234", "TT", 'T', 1 },
+	{ "mix", "f", "1234", "TTT", 'T', 1 },
+	{ "mix", "f", "234", "TTS", 'T', 0 },
+	{ "modf", "f", "1234", "T", 'R', 1 },
+	{ "normalize", "f", "234", "T", 'T', 1 },
+	{ "pow", "f", "1234", "TT", 'T', 1 },
+	{ "quantizeToF16", "f", "1234", "T", 'T', 1 },
+	{ "radians", "f", "1234", "T", 'T', 1 },
+	{ "reflect", "f", "234", "TT", 'T', 1 },
+	{ "refract", "f", "234", "TTS", 'T', 1 },
+	{ "reverseBits", "iu", "1234", "T", 'T', 1 },
+	{ "round", "f", "1234", "T", 'T', 1 },
+	{ "saturate", "f", "1234", "T", 'T', 1 },
+	{ "select", "fiub", "1234", "TTB", 'T', 1 },
+	{ "select", "fiub", "234", "TTC", 'T', 0 },
+	{ "sign", "fi", "1234", "T", 'T', 1 },
+	{ "sin", "f", "1234", "T", 'T', 1 },
+	{ "sinh", "f", "1234", "T", 'T', 1 },
+	{ "smoothstep", "f", "1234", "TTT", 'T', 1 },
+	{ "sqrt", "f", "1234", "T", 'T', 1 },
+	{ "step", "f", "1234", "TT", 'T', 1 },
+	{ "tan", "f", "1234", "T", 'T', 1 },
+	{ "tanh", "f", "1234", "T", 'T', 1 },
+	{ "trunc", "f", "1234", "T", 'T', 1 },
+	{ "dpdx", "f", "1234", "T", 'T', 1 },
+	{ "dpdxCoarse", "f", "1234", "T", 'T', 1 },
+	{ "dpdxFine", "f", "1234", "T", 'T', 1 },
+	{ "dpdy", "f", "1234", "T", 'T', 1 },
+	{ "dpdyCoarse", "f", "1234", "T", 'T', 1 },
+	{ "dpdyFine", "f", "1234", "T", 'T', 1 },
+	{ "fwidth", "f", "1234", "T", 'T', 1 },
+	{ "fwidthCoarse", "f", "1234", "T", 'T', 1 },
+	{ "fwidthFine", "f", "1234", "T", 'T', 1 }
+};
+
+/* Writes the type of a scalar or vector of a kind. */
+static void
+builtin_type(
+	char *type,
+	size_t size,
+	char kind,
+	char shape)
+{
+	const char *scalar;
+
+	scalar = "bool";
+	if (kind == 'f')
+		scalar = "f32";
+	if (kind == 'i')
+		scalar = "i32";
+	if (kind == 'u')
+		scalar = "u32";
+	if (shape == '1')
+		snprintf(type, size, "%s", scalar);
+	else
+		snprintf(type, size, "vec%c<%s>", shape, scalar);
+}
+
+/* Writes a call of a row for a kind and a shape, with the last argument left out or given twice. */
+static void
+builtin_write_call(
+	char *call,
+	size_t size,
+	const struct builtin_case *row,
+	char kind,
+	char shape,
+	int more)
+{
+	char part[16];
+	size_t count;
+	size_t at;
+	char letter;
+
+	snprintf(call, size, "%s(", row->name);
+	count = strlen(row->arguments);
+	if (more < 0)
+		count--;
+	for (at = 0; at < count + (more > 0 ? 1U : 0U); at++) {
+		letter = row->arguments[at < count ? at : count - 1U];
+		if (at != 0)
+			strncat(call, ", ", size - strlen(call) - 1U);
+		switch (letter) {
+		case 'S':
+			snprintf(part, sizeof(part), "%c1", kind);
+			break;
+		case 'B':
+			snprintf(part, sizeof(part), "b1");
+			break;
+		case 'C':
+			snprintf(part, sizeof(part), "b%c", shape);
+			break;
+		case 'U':
+			snprintf(part, sizeof(part), "u1");
+			break;
+		case 'I':
+			snprintf(part, sizeof(part), "i%c", shape);
+			break;
+		default:
+			snprintf(part, sizeof(part), "%c%c", kind, shape);
+			break;
+		}
+		strncat(call, part, size - strlen(call) - 1U);
+	}
+	strncat(call, ")", size - strlen(call) - 1U);
+}
+
+/* Every function of numbers and truth values over every kind and shape, those it takes and those it refuses. */
+static void
+check_builtin_forms(void)
+{
+	static const char all_kinds[] = "fiub";
+	static const char all_shapes[] = "1234";
+	const struct builtin_case *row;
+	char call[256];
+	char type[64];
+	char wanted[96];
+	uint32_t index;
+	uint32_t kind;
+	uint32_t shape;
+	long before;
+
+	before = checks;
+	for (index = 0; index < sizeof(builtin_cases) / sizeof(builtin_cases[0]); index++) {
+		row = &builtin_cases[index];
+		for (kind = 0; row->kinds[kind] != '\0'; kind++) {
+			for (shape = 0; row->shapes[shape] != '\0'; shape++) {
+				builtin_write_call(call, sizeof(call), row, row->kinds[kind], row->shapes[shape], 0);
+				if (row->result == 'T')
+					builtin_type(type, sizeof(type), row->kinds[kind], row->shapes[shape]);
+				else if (row->result == 'S')
+					builtin_type(type, sizeof(type), row->kinds[kind], '1');
+				else
+					snprintf(type, sizeof(type), "struct");
+				snprintf(wanted, sizeof(wanted), "%s runtime", type);
+				check_value(row->name, BUILTIN_HEAD, call, "; }", wanted);
+				builtin_write_call(call, sizeof(call), row, row->kinds[kind], row->shapes[shape], -1);
+				check_split(row->name, BUILTIN_HEAD, call, "; }", WRONG_COUNT);
+				builtin_write_call(call, sizeof(call), row, row->kinds[kind], row->shapes[shape], 1);
+				check_split(row->name, BUILTIN_HEAD, call, "; }", WRONG_COUNT);
+			}
+		}
+		for (kind = 0; all_kinds[kind] != '\0'; kind++) {
+			if (strchr(row->kinds, all_kinds[kind]) != NULL)
+				continue;
+			builtin_write_call(call, sizeof(call), row, all_kinds[kind], row->shapes[0], 0);
+			check_split(row->name, BUILTIN_HEAD, call, "; }", NOT_FIT);
+		}
+		for (shape = 0; all_shapes[shape] != '\0' && row->strict != 0; shape++) {
+			if (strchr(row->shapes, all_shapes[shape]) != NULL)
+				continue;
+			builtin_write_call(call, sizeof(call), row, row->kinds[0], all_shapes[shape], 0);
+			check_split(row->name, BUILTIN_HEAD, call, "; }", NOT_FIT);
+		}
+	}
+	printf("built-in forms: %ld checks\n", checks - before);
+}
+
+/* One function of given types: the argument it takes and the type it gives. */
+struct fixed_case {
+	const char *name;
+	const char *argument;
+	const char *result;
+	int two;		/* whether it takes the argument twice */
+};
+
+/* The functions of packed words. */
+static const struct fixed_case fixed_cases[] = {
+	{ "dot4U8Packed", "u1", "u32", 1 },
+	{ "dot4I8Packed", "u1", "i32", 1 },
+	{ "pack4x8snorm", "f4", "u32", 0 },
+	{ "pack4x8unorm", "f4", "u32", 0 },
+	{ "pack4xI8", "i4", "u32", 0 },
+	{ "pack4xU8", "u4", "u32", 0 },
+	{ "pack4xI8Clamp", "i4", "u32", 0 },
+	{ "pack4xU8Clamp", "u4", "u32", 0 },
+	{ "pack2x16snorm", "f2", "u32", 0 },
+	{ "pack2x16unorm", "f2", "u32", 0 },
+	{ "pack2x16float", "f2", "u32", 0 },
+	{ "unpack4x8snorm", "u1", "vec4<f32>", 0 },
+	{ "unpack4x8unorm", "u1", "vec4<f32>", 0 },
+	{ "unpack4xI8", "u1", "vec4<i32>", 0 },
+	{ "unpack4xU8", "u1", "vec4<u32>", 0 },
+	{ "unpack2x16snorm", "u1", "vec2<f32>", 0 },
+	{ "unpack2x16unorm", "u1", "vec2<f32>", 0 },
+	{ "unpack2x16float", "u1", "vec2<f32>", 0 }
+};
+
+/* The functions of given types and of matrices, and all and any. */
+static void
+check_builtin_fixed(void)
+{
+	static const char *const parameters[] = {
+		"f1", "f2", "f3", "f4", "i1", "i2", "i3", "i4", "u1", "u2", "u3", "u4", "b1", "b2", "b3", "b4", "m44"
+	};
+	static const char *const sizes = "234";
+	const struct fixed_case *row;
+	char call[256];
+	char type[64];
+	uint32_t index;
+	uint32_t at;
+	uint32_t columns;
+	uint32_t rows;
+
+	for (index = 0; index < sizeof(fixed_cases) / sizeof(fixed_cases[0]); index++) {
+		row = &fixed_cases[index];
+		if (row->two != 0)
+			snprintf(call, sizeof(call), "%s(%s, %s)", row->name, row->argument, row->argument);
+		else
+			snprintf(call, sizeof(call), "%s(%s)", row->name, row->argument);
+		snprintf(type, sizeof(type), "%s runtime", row->result);
+		check_value(row->name, BUILTIN_HEAD, call, "; }", type);
+		for (at = 0; at < sizeof(parameters) / sizeof(parameters[0]); at++) {
+			if (strcmp(parameters[at], row->argument) == 0)
+				continue;
+			if (row->two != 0)
+				snprintf(call, sizeof(call), "%s(%s, %s)", row->name, parameters[at], parameters[at]);
+			else
+				snprintf(call, sizeof(call), "%s(%s)", row->name, parameters[at]);
+			check_split(row->name, BUILTIN_HEAD, call, "; }", NOT_FIT);
+		}
+		if (row->two != 0)
+			snprintf(call, sizeof(call), "%s(%s)", row->name, row->argument);
+		else
+			snprintf(call, sizeof(call), "%s()", row->name);
+		check_split(row->name, BUILTIN_HEAD, call, "; }", WRONG_COUNT);
+		if (row->two != 0)
+			snprintf(call, sizeof(call), "%s(%s, %s, %s)", row->name, row->argument, row->argument, row->argument);
+		else
+			snprintf(call, sizeof(call), "%s(%s, %s)", row->name, row->argument, row->argument);
+		check_split(row->name, BUILTIN_HEAD, call, "; }", WRONG_COUNT);
+	}
+
+	/* Every matrix is transposed; only the square ones have a determinant. */
+	for (columns = 0; columns < 3U; columns++) {
+		for (rows = 0; rows < 3U; rows++) {
+			snprintf(call, sizeof(call), "transpose(m%c%c)", sizes[columns], sizes[rows]);
+			snprintf(type, sizeof(type), "mat%cx%c<f32> runtime", sizes[rows], sizes[columns]);
+			check_value("transpose", BUILTIN_HEAD, call, "; }", type);
+			snprintf(call, sizeof(call), "determinant(m%c%c)", sizes[columns], sizes[rows]);
+			if (columns == rows)
+				check_value("determinant", BUILTIN_HEAD, call, "; }", "f32 runtime");
+			else
+				check_split("determinant", BUILTIN_HEAD, call, "; }", NOT_FIT);
+		}
+	}
+	check_split("transpose of a vector", BUILTIN_HEAD, "transpose(f2)", "; }", NOT_FIT);
+	check_split("determinant of a scalar", BUILTIN_HEAD, "determinant(f1)", "; }", NOT_FIT);
+	check_split("transpose of two", BUILTIN_HEAD, "transpose(m22, m22)", "; }", WRONG_COUNT);
+	check_split("determinant of none", BUILTIN_HEAD, "determinant()", "; }", WRONG_COUNT);
+
+	/* all and any take a bool or a vector of them. */
+	check_value("all", BUILTIN_HEAD, "all(b1)", "; }", "bool runtime");
+	check_value("all", BUILTIN_HEAD, "all(b2)", "; }", "bool runtime");
+	check_value("all", BUILTIN_HEAD, "all(b3)", "; }", "bool runtime");
+	check_value("all", BUILTIN_HEAD, "all(b4)", "; }", "bool runtime");
+	check_value("any", BUILTIN_HEAD, "any(b1)", "; }", "bool runtime");
+	check_value("any", BUILTIN_HEAD, "any(b4)", "; }", "bool runtime");
+	check_split("all of f32", BUILTIN_HEAD, "all(f1)", "; }", NOT_FIT);
+	check_split("any of i32", BUILTIN_HEAD, "any(i2)", "; }", NOT_FIT);
+	check_split("all of two", BUILTIN_HEAD, "all(b1, b1)", "; }", WRONG_COUNT);
+	check_split("any of none", BUILTIN_HEAD, "any()", "; }", WRONG_COUNT);
+
+	/* The members of the structures of frexp and modf, over every shape. */
+	check_value("frexp fract", BUILTIN_HEAD, "frexp(f1).fract", "; }", "f32 runtime");
+	check_value("frexp exp", BUILTIN_HEAD, "frexp(f1).exp", "; }", "i32 runtime");
+	check_value("frexp fract 2", BUILTIN_HEAD, "frexp(f2).fract", "; }", "vec2<f32> runtime");
+	check_value("frexp exp 3", BUILTIN_HEAD, "frexp(f3).exp", "; }", "vec3<i32> runtime");
+	check_value("frexp exp 4", BUILTIN_HEAD, "frexp(f4).exp", "; }", "vec4<i32> runtime");
+	check_value("modf fract", BUILTIN_HEAD, "modf(f1).fract", "; }", "f32 runtime");
+	check_value("modf whole", BUILTIN_HEAD, "modf(f3).whole", "; }", "vec3<f32> runtime");
+
+	/* Arguments of one T have one shape and one kind. */
+	check_split("two shapes", BUILTIN_HEAD, "max(f2, f3)", "; }", NOT_FIT);
+	check_split("scalar bounds", BUILTIN_HEAD, "clamp(f2, f1, f1)", "; }", NOT_FIT);
+	check_split("two kinds", BUILTIN_HEAD, "max(f1, i1)", "; }", NOT_FIT);
+	check_split("a bound of another kind", BUILTIN_HEAD, "clamp(u1, i1, u1)", "; }", NOT_FIT);
+	check_split("a vector selector of a scalar", BUILTIN_HEAD, "select(f1, f1, b2)", "; }", NOT_FIT);
+	check_split("a selector of another size", BUILTIN_HEAD, "select(f3, f3, b2)", "; }", NOT_FIT);
+	check_split("a scalar exponent of a vector", BUILTIN_HEAD, "ldexp(f2, i1)", "; }", NOT_FIT);
+	check_split("an unsigned exponent", BUILTIN_HEAD, "ldexp(f1, u1)", "; }", NOT_FIT);
+	check_split("a signed offset", BUILTIN_HEAD, "extractBits(u1, i1, u1)", "; }", NOT_FIT);
+}
+
+/* The memory the functions of memory are called on. */
+#define MEMORY_HEAD \
+	"var<storage, read_write> au: array<atomic<u32>, 4>; var<workgroup> ai: atomic<i32>;" \
+	" var<storage> rr: array<u32>; var<storage> fx: array<u32, 4>; var<workgroup> wa: array<f32, 4>;" \
+	" var<workgroup> ws: atomic<u32>; var<private> pv: u32; var<workgroup> wo: array<f32, 4>;" \
+	" fn g(u1: u32, i1: i32) { "
+
+/* arrayLength, the atomic functions, the barriers and workgroupUniformLoad. */
+static void
+check_builtin_memory(void)
+{
+	static const char *const updates[] = {
+		"atomicAdd", "atomicSub", "atomicMax", "atomicMin", "atomicAnd", "atomicOr", "atomicXor", "atomicExchange"
+	};
+	char call[TEXT_SIZE];
+	uint32_t index;
+
+	check_value("arrayLength", MEMORY_HEAD "_ = ", "arrayLength(&rr)", "; }", "u32 runtime");
+	check_split("arrayLength of a fixed array", MEMORY_HEAD "_ = ", "arrayLength(&fx)", "; }", NOT_FIT);
+	check_split("arrayLength of a private", MEMORY_HEAD "_ = ", "arrayLength(&pv)", "; }", NOT_FIT);
+	check_split("arrayLength of an array", MEMORY_HEAD "_ = ", "arrayLength(rr)", "; }", NOT_FIT);
+	check_split("arrayLength of none", MEMORY_HEAD "_ = ", "arrayLength()", "; }", WRONG_COUNT);
+
+	check_value("atomicLoad u32", MEMORY_HEAD "_ = ", "atomicLoad(&au[0])", "; }", "u32 runtime");
+	check_value("atomicLoad i32", MEMORY_HEAD "_ = ", "atomicLoad(&ai)", "; }", "i32 runtime");
+	check_split("atomicLoad of no atomic", MEMORY_HEAD "_ = ", "atomicLoad(&pv)", "; }", NOT_FIT);
+	check_split("atomicLoad of a value", MEMORY_HEAD "_ = ", "atomicLoad(u1)", "; }", NOT_FIT);
+	check_split("atomicLoad of none", MEMORY_HEAD "_ = ", "atomicLoad()", "; }", WRONG_COUNT);
+	check_accepted("atomicStore", MEMORY_HEAD "atomicStore(&au[0], 1); atomicStore(&ai, i1); }");
+	check_split("atomicStore has no value", MEMORY_HEAD "_ = ", "atomicStore(&au[0], 1)", "; }", NOT_VALUE);
+	check_split("atomicStore of another kind", MEMORY_HEAD "", "atomicStore(&au[0], i1)", "; }", NOT_FIT);
+	for (index = 0; index < sizeof(updates) / sizeof(updates[0]); index++) {
+		snprintf(call, sizeof(call), "%s(&au[0], 1)", updates[index]);
+		check_value(updates[index], MEMORY_HEAD "_ = ", call, "; }", "u32 runtime");
+		snprintf(call, sizeof(call), "%s(&ai, i1)", updates[index]);
+		check_value(updates[index], MEMORY_HEAD "_ = ", call, "; }", "i32 runtime");
+		snprintf(call, sizeof(call), "%s(&ai, u1)", updates[index]);
+		check_split(updates[index], MEMORY_HEAD "_ = ", call, "; }", NOT_FIT);
+		snprintf(call, sizeof(call), "%s(&ai)", updates[index]);
+		check_split(updates[index], MEMORY_HEAD "_ = ", call, "; }", WRONG_COUNT);
+		snprintf(call, sizeof(call), MEMORY_HEAD "%s(&au[0], 1); }", updates[index]);
+		check_accepted(updates[index], call);
+	}
+	check_split("an atomic value that does not fit", MEMORY_HEAD "_ = atomicAdd(&au[0], ", "-1", "); }", NOT_U32);
+	check_value("compare exchange old", MEMORY_HEAD "_ = ", "atomicCompareExchangeWeak(&au[0], 1, 2).old_value", "; }", "u32 runtime");
+	check_value("compare exchange done", MEMORY_HEAD "_ = ", "atomicCompareExchangeWeak(&ai, i1, 2).exchanged", "; }", "bool runtime");
+	check_value("compare exchange", MEMORY_HEAD "_ = ", "atomicCompareExchangeWeak(&au[0], u1, u1)", "; }", "struct runtime");
+	check_accepted("compare exchange alone", MEMORY_HEAD "atomicCompareExchangeWeak(&au[0], 1, 2); }");
+	check_split("compare exchange of two", MEMORY_HEAD "_ = ", "atomicCompareExchangeWeak(&au[0], 1)", "; }", WRONG_COUNT);
+
+	check_accepted("barriers", MEMORY_HEAD "storageBarrier(); textureBarrier(); workgroupBarrier(); }");
+	check_split("a barrier with an argument", MEMORY_HEAD "", "workgroupBarrier(1)", "; }", WRONG_COUNT);
+	check_split("a barrier has no value", MEMORY_HEAD "let x = ", "workgroupBarrier()", "; }", NOT_VALUE);
+	check_split("a barrier is no argument", MEMORY_HEAD "_ = abs(", "storageBarrier()", "); }", NOT_VALUE);
+
+	check_value("uniform load", MEMORY_HEAD "_ = ", "workgroupUniformLoad(&wa)", "; }", "array<f32,4> runtime");
+	check_value("uniform load of an atomic", MEMORY_HEAD "_ = ", "workgroupUniformLoad(&ws)", "; }", "u32 runtime");
+	check_split("uniform load of a private", MEMORY_HEAD "_ = ", "workgroupUniformLoad(&pv)", "; }", NOT_FIT);
+	check_split("uniform load of storage", MEMORY_HEAD "_ = ", "workgroupUniformLoad(&au[0])", "; }", NOT_FIT);
+	check_split("uniform load alone", MEMORY_HEAD "", "workgroupUniformLoad(&wa)", "; }", MUST_USE);
+}
+
+/* The textures, in the order the accepted calls name them: t0 to t20. */
+static const char *const texture_types[] = {
+	"texture_1d<f32>", "texture_2d<f32>", "texture_2d_array<f32>", "texture_3d<f32>", "texture_cube<f32>",
+	"texture_cube_array<f32>", "texture_multisampled_2d<f32>", "texture_depth_2d", "texture_depth_2d_array",
+	"texture_depth_cube", "texture_depth_cube_array", "texture_depth_multisampled_2d",
+	"texture_storage_1d<rgba8unorm, read>", "texture_storage_2d<rgba8unorm, read>",
+	"texture_storage_2d_array<rgba8unorm, read>", "texture_storage_3d<rgba8unorm, read>",
+	"texture_storage_1d<rgba8unorm, write>", "texture_storage_2d<rgba8unorm, write>",
+	"texture_storage_2d_array<rgba8unorm, write>", "texture_storage_3d<rgba8unorm, write>", "texture_external"
+};
+#define TEXTURE_COUNT	(sizeof(texture_types) / sizeof(texture_types[0]))
+
+/* A call a texture function takes for some textures. */
+struct texture_case {
+	const char *name;
+	const char *textures;	/* the numbers of the textures, apart by a space */
+	const char *before;	/* what comes before the texture */
+	const char *after;	/* what comes after it */
+	const char *result;	/* the type it gives, or NULL for none */
+};
+
+/* Every call of every texture function, from the language's table. */
+static const struct texture_case texture_cases[] = {
+	{ "textureDimensions", "0 12 16", "", "", "u32" },
+	{ "textureDimensions", "1 2 4 5 6 7 8 9 10 11 13 14 17 18 20", "", "", "vec2<u32>" },
+	{ "textureDimensions", "3 15 19", "", "", "vec3<u32>" },
+	{ "textureDimensions", "0", "", ", i1", "u32" },
+	{ "textureDimensions", "1 2 4 5 7 8 9 10", "", ", i1", "vec2<u32>" },
+	{ "textureDimensions", "3", "", ", i1", "vec3<u32>" },
+	{ "textureNumLayers", "2 5 8 10 14 18", "", "", "u32" },
+	{ "textureNumLevels", "0 1 2 3 4 5 7 8 9 10", "", "", "u32" },
+	{ "textureNumSamples", "6 11", "", "", "u32" },
+	{ "textureLoad", "0", "", ", i1, i1", "vec4<f32>" },
+	{ "textureLoad", "1 6", "", ", i2, i1", "vec4<f32>" },
+	{ "textureLoad", "2", "", ", i2, i1, i1", "vec4<f32>" },
+	{ "textureLoad", "3", "", ", i3, i1", "vec4<f32>" },
+	{ "textureLoad", "7 11", "", ", i2, i1", "f32" },
+	{ "textureLoad", "8", "", ", i2, i1, i1", "f32" },
+	{ "textureLoad", "20", "", ", i2", "vec4<f32>" },
+	{ "textureLoad", "12", "", ", i1", "vec4<f32>" },
+	{ "textureLoad", "13", "", ", i2", "vec4<f32>" },
+	{ "textureLoad", "14", "", ", i2, i1", "vec4<f32>" },
+	{ "textureLoad", "15", "", ", i3", "vec4<f32>" },
+	{ "textureStore", "16", "", ", i1, f4", NULL },
+	{ "textureStore", "17", "", ", i2, f4", NULL },
+	{ "textureStore", "18", "", ", i2, i1, f4", NULL },
+	{ "textureStore", "19", "", ", i3, f4", NULL },
+	{ "textureSample", "0", "", ", s, f1", "vec4<f32>" },
+	{ "textureSample", "1", "", ", s, f2", "vec4<f32>" },
+	{ "textureSample", "1", "", ", s, f2, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureSample", "2", "", ", s, f2, i1", "vec4<f32>" },
+	{ "textureSample", "2", "", ", s, f2, i1, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureSample", "3", "", ", s, f3", "vec4<f32>" },
+	{ "textureSample", "3", "", ", s, f3, vec3i(1, 2, 3)", "vec4<f32>" },
+	{ "textureSample", "4", "", ", s, f3", "vec4<f32>" },
+	{ "textureSample", "5", "", ", s, f3, i1", "vec4<f32>" },
+	{ "textureSample", "7", "", ", s, f2", "f32" },
+	{ "textureSample", "7", "", ", s, f2, vec2i(1, 2)", "f32" },
+	{ "textureSample", "8", "", ", s, f2, i1", "f32" },
+	{ "textureSample", "8", "", ", s, f2, i1, vec2i(1, 2)", "f32" },
+	{ "textureSample", "9", "", ", s, f3", "f32" },
+	{ "textureSample", "10", "", ", s, f3, i1", "f32" },
+	{ "textureSampleBias", "1", "", ", s, f2, f1", "vec4<f32>" },
+	{ "textureSampleBias", "1", "", ", s, f2, f1, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureSampleBias", "2", "", ", s, f2, i1, f1", "vec4<f32>" },
+	{ "textureSampleBias", "2", "", ", s, f2, i1, f1, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureSampleBias", "3", "", ", s, f3, f1", "vec4<f32>" },
+	{ "textureSampleBias", "3", "", ", s, f3, f1, vec3i(1, 2, 3)", "vec4<f32>" },
+	{ "textureSampleBias", "4", "", ", s, f3, f1", "vec4<f32>" },
+	{ "textureSampleBias", "5", "", ", s, f3, i1, f1", "vec4<f32>" },
+	{ "textureSampleGrad", "1", "", ", s, f2, f2, f2", "vec4<f32>" },
+	{ "textureSampleGrad", "1", "", ", s, f2, f2, f2, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureSampleGrad", "2", "", ", s, f2, i1, f2, f2", "vec4<f32>" },
+	{ "textureSampleGrad", "2", "", ", s, f2, i1, f2, f2, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureSampleGrad", "3", "", ", s, f3, f3, f3", "vec4<f32>" },
+	{ "textureSampleGrad", "3", "", ", s, f3, f3, f3, vec3i(1, 2, 3)", "vec4<f32>" },
+	{ "textureSampleGrad", "4", "", ", s, f3, f3, f3", "vec4<f32>" },
+	{ "textureSampleGrad", "5", "", ", s, f3, i1, f3, f3", "vec4<f32>" },
+	{ "textureSampleLevel", "0", "", ", s, f1, f1", "vec4<f32>" },
+	{ "textureSampleLevel", "1", "", ", s, f2, f1", "vec4<f32>" },
+	{ "textureSampleLevel", "1", "", ", s, f2, f1, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureSampleLevel", "2", "", ", s, f2, i1, f1", "vec4<f32>" },
+	{ "textureSampleLevel", "2", "", ", s, f2, i1, f1, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureSampleLevel", "3", "", ", s, f3, f1", "vec4<f32>" },
+	{ "textureSampleLevel", "3", "", ", s, f3, f1, vec3i(1, 2, 3)", "vec4<f32>" },
+	{ "textureSampleLevel", "4", "", ", s, f3, f1", "vec4<f32>" },
+	{ "textureSampleLevel", "5", "", ", s, f3, i1, f1", "vec4<f32>" },
+	{ "textureSampleLevel", "7", "", ", s, f2, i1", "f32" },
+	{ "textureSampleLevel", "7", "", ", s, f2, i1, vec2i(1, 2)", "f32" },
+	{ "textureSampleLevel", "8", "", ", s, f2, i1, i1", "f32" },
+	{ "textureSampleLevel", "8", "", ", s, f2, i1, i1, vec2i(1, 2)", "f32" },
+	{ "textureSampleLevel", "9", "", ", s, f3, i1", "f32" },
+	{ "textureSampleLevel", "10", "", ", s, f3, i1, i1", "f32" },
+	{ "textureSampleCompare", "7", "", ", sc, f2, f1", "f32" },
+	{ "textureSampleCompare", "7", "", ", sc, f2, f1, vec2i(1, 2)", "f32" },
+	{ "textureSampleCompare", "8", "", ", sc, f2, i1, f1", "f32" },
+	{ "textureSampleCompare", "8", "", ", sc, f2, i1, f1, vec2i(1, 2)", "f32" },
+	{ "textureSampleCompare", "9", "", ", sc, f3, f1", "f32" },
+	{ "textureSampleCompare", "10", "", ", sc, f3, i1, f1", "f32" },
+	{ "textureSampleCompareLevel", "7", "", ", sc, f2, f1", "f32" },
+	{ "textureSampleCompareLevel", "7", "", ", sc, f2, f1, vec2i(1, 2)", "f32" },
+	{ "textureSampleCompareLevel", "8", "", ", sc, f2, i1, f1", "f32" },
+	{ "textureSampleCompareLevel", "8", "", ", sc, f2, i1, f1, vec2i(1, 2)", "f32" },
+	{ "textureSampleCompareLevel", "9", "", ", sc, f3, f1", "f32" },
+	{ "textureSampleCompareLevel", "10", "", ", sc, f3, i1, f1", "f32" },
+	{ "textureGather", "1", "0, ", ", s, f2", "vec4<f32>" },
+	{ "textureGather", "1", "1, ", ", s, f2, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureGather", "2", "2, ", ", s, f2, i1", "vec4<f32>" },
+	{ "textureGather", "2", "3, ", ", s, f2, i1, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureGather", "4", "0u, ", ", s, f3", "vec4<f32>" },
+	{ "textureGather", "5", "3i, ", ", s, f3, i1", "vec4<f32>" },
+	{ "textureGather", "7", "", ", s, f2", "vec4<f32>" },
+	{ "textureGather", "7", "", ", s, f2, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureGather", "8", "", ", s, f2, i1", "vec4<f32>" },
+	{ "textureGather", "8", "", ", s, f2, i1, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureGather", "9", "", ", s, f3", "vec4<f32>" },
+	{ "textureGather", "10", "", ", s, f3, i1", "vec4<f32>" },
+	{ "textureGatherCompare", "7", "", ", sc, f2, f1", "vec4<f32>" },
+	{ "textureGatherCompare", "7", "", ", sc, f2, f1, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureGatherCompare", "8", "", ", sc, f2, i1, f1", "vec4<f32>" },
+	{ "textureGatherCompare", "8", "", ", sc, f2, i1, f1, vec2i(1, 2)", "vec4<f32>" },
+	{ "textureGatherCompare", "9", "", ", sc, f3, f1", "vec4<f32>" },
+	{ "textureGatherCompare", "10", "", ", sc, f3, i1, f1", "vec4<f32>" },
+	{ "textureSampleBaseClampToEdge", "1 20", "", ", s, f2", "vec4<f32>" }
+};
+#define TEXTURE_CASE_COUNT	(sizeof(texture_cases) / sizeof(texture_cases[0]))
+
+/* Whether the list of numbers has a number. */
+static int
+texture_listed(
+	const char *list,
+	uint32_t number)
+{
+	const char *at;
+	char *end;
+	unsigned long found;
+
+	for (at = list; *at != '\0'; at = end) {
+		found = strtoul(at, &end, 10);
+		if (found == number)
+			return 1;
+		if (end == at)
+			break;
+	}
+	return 0;
+}
+
+/* Writes the declarations of the textures and samplers, and the head of a function. */
+static void
+texture_head(
+	char *head,
+	size_t size)
+{
+	uint32_t index;
+	size_t length;
+
+	length = 0;
+	for (index = 0; index < TEXTURE_COUNT; index++)
+		length += (size_t)snprintf(head + length, size - length, "@group(0) @binding(%u) var t%u: %s;\n",
+					   index, index, texture_types[index]);
+	snprintf(head + length, size - length,
+		 "@group(1) @binding(0) var s: sampler; @group(1) @binding(1) var sc: sampler_comparison;\n"
+		 "fn g(f1: f32, f2: vec2f, f3: vec3f, f4: vec4f, i1: i32, i2: vec2i, i3: vec3i, u1: u32) { ");
+}
+
+/* Checks that a source is refused at its middle part, for its count or its types. */
+static void
+check_refused_call(
+	const char *label,
+	const char *before,
+	const char *at,
+	const char *after)
+{
+	static char source[TEXT_SIZE];
+	struct wgsl_module *module;
+	struct wgsl_checked *checked;
+	struct wgsl_error error;
+	int status;
+	int text;
+
+	snprintf(source, sizeof(source), "%s%s%s", before, at, after);
+	module = read_source(label, source);
+	if (module == NULL)
+		return;
+	checked = NULL;
+	memset(&error, 0, sizeof(error));
+	status = wgsl_module_check(module, &checked, &error);
+	if (status == 0) {
+		check(0, label, source);
+		printf("  '%s' was accepted\n", at);
+		wgsl_checked_free(checked);
+		wgsl_module_free(module);
+		return;
+	}
+	text = strcmp(error.text, NOT_FIT) == 0 || strcmp(error.text, WRONG_COUNT) == 0;
+	check(status == EINVAL && text && error.offset == strlen(before) && error.length == strlen(at), label, source);
+	if (!text || error.offset != strlen(before))
+		printf("  '%s' refused with '%s' at %u,%u\n", at, error.text, error.offset, error.length);
+	wgsl_module_free(module);
+}
+
+/* Every texture function over every texture, with the calls of the table and every other one refused. */
+static void
+check_texture_table(void)
+{
+	static char head[TEXT_SIZE];
+	static char statement[TEXT_SIZE];
+	const struct texture_case *row;
+	const struct texture_case *taken;
+	const char *lead;
+	char call[256];
+	char wanted[64];
+	uint32_t index;
+	uint32_t other;
+	uint32_t texture;
+	int accepted;
+	long before;
+
+	before = checks;
+	texture_head(head, sizeof(head));
+	for (index = 0; index < TEXTURE_CASE_COUNT; index++) {
+		row = &texture_cases[index];
+		lead = row->result == NULL ? "" : "_ = ";
+		snprintf(statement, sizeof(statement), "%s%s", head, lead);
+		for (texture = 0; texture < TEXTURE_COUNT; texture++) {
+			snprintf(call, sizeof(call), "%s(%st%u%s)", row->name, row->before, texture, row->after);
+			accepted = 0;
+			for (other = 0; other < TEXTURE_CASE_COUNT; other++) {
+				taken = &texture_cases[other];
+				if (strcmp(taken->name, row->name) == 0 && strcmp(taken->before, row->before) == 0 &&
+				    strcmp(taken->after, row->after) == 0 && texture_listed(taken->textures, texture))
+					break;
+			}
+			if (other < TEXTURE_CASE_COUNT)
+				accepted = 1;
+			if (accepted == 0) {
+				check_refused_call(row->name, statement, call, "; }");
+				continue;
+			}
+			if (taken->result == NULL) {
+				static char source[TEXT_SIZE];
+
+				snprintf(source, sizeof(source), "%s%s; }", statement, call);
+				check_accepted(row->name, source);
+				continue;
+			}
+			snprintf(wanted, sizeof(wanted), "%s runtime", taken->result);
+			check_value(row->name, statement, call, "; }", wanted);
+		}
+	}
+	printf("texture calls: %ld checks\n", checks - before);
+
+	/* A sampler of the other kind, and an offset where none is taken. */
+	snprintf(statement, sizeof(statement), "%s_ = ", head);
+	check_split("sample with a comparison sampler", statement, "textureSample(t1, sc, f2)", "; }", NOT_FIT);
+	check_split("compare with a sampler", statement, "textureSampleCompare(t7, s, f2, f1)", "; }", NOT_FIT);
+	check_split("gather with a comparison sampler", statement, "textureGather(0, t1, sc, f2)", "; }", NOT_FIT);
+	check_split("gather compare with a sampler", statement, "textureGatherCompare(t7, s, f2, f1)", "; }", NOT_FIT);
+	check_split("an offset on a cube", statement, "textureSample(t4, s, f3, vec3i(1, 2, 3))", "; }", WRONG_COUNT);
+	check_split("an offset on a cube array", statement, "textureSampleLevel(t5, s, f3, i1, f1, vec3i())", "; }", WRONG_COUNT);
+	check_split("an offset on a depth cube", statement, "textureGather(t9, s, f3, vec3i())", "; }", WRONG_COUNT);
+	check_split("an offset on 1d", statement, "textureSample(t0, s, f1, 1)", "; }", WRONG_COUNT);
+	check_split("an offset to base clamp", statement, "textureSampleBaseClampToEdge(t1, s, f2, vec2i())", "; }", WRONG_COUNT);
+	check_split("a gather of no component", statement, "textureGather(t1, s, f2)", "; }", NOT_FIT);
+	check_split("a depth gather with a component", statement, "textureGather(0, t7, s, f2)", "; }", NOT_FIT);
+}
+
+/* Storage textures of other formats store and load values of their format's kind. */
+static void
+check_texture_formats(void)
+{
+	check_accepted("uint store", "@group(0) @binding(0) var t: texture_storage_2d<rgba32uint, write>; fn g() { textureStore(t, vec2i(), vec4u()); }");
+	check_accepted("sint store", "@group(0) @binding(0) var t: texture_storage_1d<r32sint, write>; fn g() { textureStore(t, 0u, vec4(1, 2, 3, 4)); }");
+	check_accepted("unorm store", "@group(0) @binding(0) var t: texture_storage_2d<bgra8unorm, write>; fn g() { textureStore(t, vec2u(), vec4(0.5)); }");
+	check_split("a float to uint", "@group(0) @binding(0) var t: texture_storage_2d<rg32uint, write>; fn g() { ",
+		    "textureStore(t, vec2i(), vec4f())", "; }", NOT_FIT);
+	check_value("a read write load", "@group(0) @binding(0) var t: texture_storage_2d<r32uint, read_write>; fn g() { _ = ",
+		    "textureLoad(t, vec2i())", "; }", "vec4<u32> runtime");
+	check_value("a sint load", "@group(0) @binding(0) var t: texture_storage_3d<rg32sint, read>; fn g() { _ = ",
+		    "textureLoad(t, vec3u())", "; }", "vec4<i32> runtime");
+	check_value("an unsigned sample type", "@group(0) @binding(0) var t: texture_2d<u32>; fn g() { _ = ",
+		    "textureLoad(t, vec2u(1), 0i)", "; }", "vec4<u32> runtime");
+	check_value("an integer gather", "@group(0) @binding(0) var t: texture_2d<i32>; @group(0) @binding(1) var s: sampler; fn g() { _ = ",
+		    "textureGather(1, t, s, vec2f())", "; }", "vec4<i32> runtime");
+	check_split("sampling integers", "@group(0) @binding(0) var t: texture_2d<i32>; @group(0) @binding(1) var s: sampler; fn g() { _ = ",
+		    "textureSample(t, s, vec2f())", "; }", NOT_FIT);
+	check_value("a texture parameter", "@group(0) @binding(0) var s: sampler; fn g(t: texture_2d<f32>) { _ = ",
+		    "textureSample(t, s, vec2f())", "; }", "vec4<f32> runtime");
+}
+
+/* The declarations of the texture examples. */
+#define TEXTURE_PAIR \
+	"@group(0) @binding(0) var t: texture_2d<f32>; @group(0) @binding(1) var s: sampler;\n"
+
+/* The examples of the rules of the built-in functions, values worked out by hand. */
+static void
+check_builtin_examples(void)
+{
+	check_value("max abstract", "const c = ", "max(1, 2.5)", ";", "AbstractFloat = 0x1.4p+1");
+	check_value("max with f32", "fn f() { let x: f32 = 1.0; _ = ", "max(1, x)", "; }", "f32 runtime");
+	check_split("max of u32 and i32", "const c = ", "max(1u, 2i)", ";", NOT_FIT);
+	check_value("clamp abstract", "const c = ", "clamp(1, -5, 5)", ";", "AbstractInt = 1");
+	check_value("clamp in a let", "fn f() { let y = clamp(1, -5, 5); _ = ", "y", "; }", "i32 runtime");
+	check_value("sqrt", "const c = ", "sqrt(4)", ";", "AbstractFloat = 0x1p+1");
+	check_split("sign of u32", "const c = ", "sign(1u)", ";", NOT_FIT);
+	check_value("abs", "const c = ", "abs(-1)", ";", "AbstractInt = 1");
+	check_value("one bits", "const c: i32 = 1; const d = ", "countOneBits(7)", ";", "i32 = 3i");
+	check_value("dot", "const c = ", "dot(vec2(1, 2), vec2(3, 4))", ";", "AbstractInt = 11");
+	check_value("ldexp abstract", "const c = ", "ldexp(1, 2)", ";", "AbstractFloat = 0x1p+2");
+	check_value("ldexp f32", "const c = ", "ldexp(1f, 2)", ";", "f32 = 0x1p+2f");
+	check_taken("ldexp exponent", "const c = ldexp(1f, ", "2", ");", "AbstractInt", "i32");
+	check_value("ldexp concrete exponent", "const c = ", "ldexp(1, 2i)", ";", "f32 = 0x1p+2f");
+	check_value("mix by a scalar", "const c = ", "mix(vec2f(0), vec2f(1), 0.5)", ";", "vec2<f32> = (0x1p-1f, 0x1p-1f)");
+	check_split("mix of scalars by a vector", "const c = ", "mix(0.0, 1.0, vec2f(1))", ";", NOT_FIT);
+	check_value("select abstract", "const c = ", "select(1, 2.5, true)", ";", "AbstractFloat = 0x1.4p+1");
+	check_value("select vectors", "const c = ", "select(vec2f(), vec2f(), true)", ";", "vec2<f32> = (0x0p+0f, 0x0p+0f)");
+	check_split("select by a vector of scalars", "const c = ", "select(1, 2, vec2(true, false))", ";", NOT_FIT);
+
+	check_split("clamp bounds of a runtime value", "fn f(x: f32) { _ = ", "clamp(x, 2, 1)", "; }", LOW_HIGH);
+	check_split("bits of a runtime value", "fn f(x: i32) { _ = ", "extractBits(x, 30, 3)", "; }", OUTSIDE_BITS);
+	check_split("exponent of a runtime value", "fn f(x: f32) { _ = ", "ldexp(x, 200)", "; }", EXPONENT);
+	check_split("edges with a runtime value", "fn f(x: f32) { _ = ", "smoothstep(1, 1, x)", "; }", SAME_EDGES);
+	check_accepted("runtime bounds", "fn f(x: f32, y: f32) { _ = clamp(x, y, 1.0); _ = smoothstep(y, y, x); }");
+	check_accepted("a quiet call", "const c = false && (sqrt(-1.0) == 0.0);");
+
+	check_value("frexp fraction", "const c = ", "frexp(1.5).fract", ";", "AbstractFloat = 0x1.8p-1");
+	check_value("frexp exponent", "const c = ", "frexp(1.5).exp", ";", "AbstractInt = 1");
+	check_value("frexp in a let", "fn f() { let r = frexp(1.5); _ = ", "r", "; }", "struct runtime");
+	check_value("frexp let fraction", "fn f() { let r = frexp(1.5); _ = ", "r.fract", "; }", "f32 runtime");
+	check_value("frexp let exponent", "fn f() { let r = frexp(1.5); _ = ", "r.exp", "; }", "i32 runtime");
+	check_value("frexp of a vector", "const c = ", "frexp(vec2f(1, 2)).exp", ";", "vec2<i32> = (1i, 2i)");
+	check_value("modf of a parameter", "fn f(x: f32) { _ = ", "modf(x).whole", "; }", "f32 runtime");
+	check_value("modf fraction", "const c = ", "modf(2.5).fract", ";", "AbstractFloat = 0x1p-1");
+	check_value("modf whole", "const c = ", "modf(2.5).whole", ";", "AbstractFloat = 0x1p+1");
+	check_split("no member", "fn f() { _ = frexp(1.5).", "foo", "; }", NO_MEMBER);
+	check_split("no member of modf", "fn f() { _ = modf(1.5).", "exp", "; }", NO_MEMBER);
+	check_split("no member of exchange", "var<workgroup> a: atomic<u32>; fn f() { _ = atomicCompareExchangeWeak(&a, 1, 2).",
+		    "fract", "; }", NO_MEMBER);
+	check_value("abstract struct constant", "const c = frexp(1.5); const d = ", "c.fract", ";", "AbstractFloat = 0x1.8p-1");
+	check_value("struct in an array", "const c = ", "array(frexp(1.5))[0].fract", ";", "f32 = 0x1.8p-1f");
+	check_value("structs of two kinds in an array", "fn f(x: f32) { _ = ", "array(frexp(1.5), frexp(x))[0].exp", "; }",
+		    "i32 runtime");
+	check_accepted("struct in a var", "fn f(x: f32) { var r = frexp(1.5); r = frexp(x); _ = r.exp + 1i; }");
+	check_accepted("abstract struct assigned", "fn f() { var r = frexp(1.5); r = frexp(1.5); _ = r.fract + 1.0f; }");
+	check_accepted("struct thrown away", "fn f() { _ = frexp(1.5); _ = modf(vec3(1.5)); }");
+
+	check_taken("atomic value", "var<storage, read_write> a: array<atomic<u32>, 4>; fn f() { atomicAdd(&a[0], ", "1", "); }",
+		    "AbstractInt", "u32");
+	check_split("atomic load of no atomic", "var<private> v: u32; fn f() { _ = ", "atomicLoad(&v)", "; }", NOT_FIT);
+	check_taken("load coordinates", TEXTURE_PAIR "fn f() { _ = textureLoad(t, ", "vec2(1, 2)", ", 0); }",
+		    "vec2<AbstractInt>", "vec2<i32>");
+	check_accepted("coordinates and level of two kinds", TEXTURE_PAIR "fn f() { _ = textureLoad(t, vec2u(1), 0i); }");
+	check_accepted("unsigned level and layer",
+		       "@group(0) @binding(0) var t: texture_depth_2d_array; @group(0) @binding(1) var s: sampler;\n"
+		       "fn f(u: u32) { _ = textureDimensions(t, u); _ = textureSample(t, s, vec2f(), u); _ = textureSampleLevel(t, s, vec2f(), u, u); }");
+	check_taken("sample coordinates", TEXTURE_PAIR "fn f() { _ = textureSample(t, s, ", "vec2(0, 0)", "); }",
+		    "vec2<AbstractInt>", "vec2<f32>");
+	check_split("an offset outside", TEXTURE_PAIR "fn f(uv: vec2f) { _ = textureSample(t, s, uv, ", "vec2(1, 8)", "); }",
+		    OFFSET_RANGE);
+	check_split("an offset below", TEXTURE_PAIR "fn f(uv: vec2f) { _ = textureSample(t, s, uv, ", "vec2(-9, 0)", "); }",
+		    OFFSET_RANGE);
+	check_accepted("the offsets at the edges", TEXTURE_PAIR "fn f(uv: vec2f) { _ = textureSample(t, s, uv, vec2(-8, 7)); }");
+	check_split("a quiet offset", TEXTURE_PAIR "override o: i32 = 1; fn f(uv: vec2f) { _ = textureSample(t, s, uv, ",
+		    "vec2i(o, 0)", "); }", NOT_CONST);
+	check_split("textureStore has no value", "@group(0) @binding(0) var st: texture_storage_2d<rgba8unorm, write>; fn f() { _ = ",
+		    "textureStore(st, vec2i(), vec4f())", "; }", NOT_VALUE);
+	check_split("textureLoad alone", TEXTURE_PAIR "fn f() { ", "textureLoad(t, vec2i(), 0)", "; }", MUST_USE);
+	check_accepted("an atomic alone", "var<workgroup> a: atomic<u32>; fn f() { atomicAdd(&a, 1); }");
+	check_value("a module's own max", "fn max(a: i32, b: i32) -> bool { return true; } fn f() { _ = ", "max(1, 2)", "; }",
+		    "bool runtime");
+
+	check_split("too few", "const c = ", "max(1)", ";", WRONG_COUNT);
+	check_split("domain", "const c = ", "sqrt(-1)", ";", DOMAIN);
+	check_split("too large for f32", "const c = ", "exp(100f)", ";", NOT_F32);
+	check_split("low above high", "const c = ", "clamp(0, 2, 1)", ";", LOW_HIGH);
+	check_split("a derivative in a const", "const c: f32 = ", "dpdx(1.0)", ";", NOT_CONST);
+	check_split("a max thrown away", "fn f() { ", "max(1, 2)", "; }", MUST_USE);
+	check_split("a barrier's value", "fn f() { let x = ", "workgroupBarrier()", "; }", NOT_VALUE);
+	check_split("an offset that is no constant", TEXTURE_PAIR "fn f(o: vec2i) { _ = textureSample(t, s, vec2f(), ", "o", "); }",
+		    NOT_CONST);
+	check_split("a component outside", TEXTURE_PAIR "fn f() { _ = textureGather(", "4", ", t, s, vec2f()); }", COMPONENT_RANGE);
+	check_split("a component below", TEXTURE_PAIR "fn f() { _ = textureGather(", "-1", ", t, s, vec2f()); }", COMPONENT_RANGE);
+	check_split("a component that is no constant", TEXTURE_PAIR "fn f(c: i32) { _ = textureGather(", "c", ", t, s, vec2f()); }",
+		    NOT_CONST);
+	check_split("a load of a write only texture", "@group(0) @binding(0) var t: texture_storage_2d<rgba8unorm, write>; fn f() { _ = ",
+		    "textureLoad(t, vec2i())", "; }", NOT_FIT);
+
+	/* Values from the table of the functions' values. */
+	check_value("value abs", "const c = ", "abs(-7i)", ";", "i32 = 7i");
+	check_value("value clamp", "const c = ", "clamp(7, 1, 5)", ";", "AbstractInt = 5");
+	check_value("value leading zeros", "const c = ", "countLeadingZeros(0u)", ";", "u32 = 32u");
+	check_value("value leading bit", "const c = ", "firstLeadingBit(-1i)", ";", "i32 = -1i");
+	check_value("value trailing bit", "const c = ", "firstTrailingBit(0u)", ";", "u32 = 4294967295u");
+	check_value("value extract", "const c = ", "extractBits(0xf0u, 4u, 4u)", ";", "u32 = 15u");
+	check_value("value insert", "const c = ", "insertBits(0u, 15u, 4u, 4u)", ";", "u32 = 240u");
+	check_value("value reverse", "const c = ", "reverseBits(1u)", ";", "u32 = 2147483648u");
+	check_value("value round half even", "const c = ", "round(2.5)", ";", "AbstractFloat = 0x1p+1");
+	check_value("value round up", "const c = ", "round(3.5)", ";", "AbstractFloat = 0x1p+2");
+	check_value("value fract", "const c = ", "fract(-0.25)", ";", "AbstractFloat = 0x1.8p-1");
+	check_value("value dot", "const c = ", "dot(vec3(1, 2, 3), vec3(4, 5, 6))", ";", "AbstractInt = 32");
+	check_value("value cross", "const c = ", "cross(vec3(1, 0, 0), vec3(0, 1, 0))", ";",
+		    "vec3<AbstractFloat> = (0x0p+0, 0x0p+0, 0x1p+0)");
+	check_value("value determinant", "const c = ", "determinant(mat2x2(1, 2, 3, 4))", ";", "AbstractFloat = -0x1p+1");
+	check_value("value transpose", "const c = ", "transpose(mat2x3f(1, 2, 3, 4, 5, 6))", ";",
+		    "mat3x2<f32> = (0x1p+0f, 0x1p+2f, 0x1p+1f, 0x1.4p+2f, 0x1.8p+1f, 0x1.8p+2f)");
+	check_value("value pack", "const c = ", "pack4x8unorm(vec4f(1, 0, 0, 1))", ";", "u32 = 4278190335u");
+	check_value("value unpack", "const c = ", "unpack4x8unorm(0x000000ffu)", ";",
+		    "vec4<f32> = (0x1p+0f, 0x0p+0f, 0x0p+0f, 0x0p+0f)");
+	check_value("value sqrt f32", "const c = ", "sqrt(16.0f)", ";", "f32 = 0x1p+2f");
+	check_value("value pow", "const c = ", "pow(2.0, 10.0)", ";", "AbstractFloat = 0x1p+10");
+	check_value("value sign", "const c = ", "sign(-3)", ";", "AbstractInt = -1");
+	check_value("value step", "const c = ", "step(2.0, 1.0)", ";", "AbstractFloat = 0x0p+0");
+}
+
+/* The shaders pages often have, each written for this check. */
+static const char *const shaders[] = {
+	/* A triangle. */
+	"@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n"
+	"\tconst corners = array(vec2f(0.0, 0.5), vec2f(-0.5, -0.5), vec2f(0.5, -0.5));\n"
+	"\treturn vec4f(corners[i], 0.0, 1.0);\n"
+	"}\n"
+	"@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }\n",
+	/* Matrices of a uniform buffer and lighting. */
+	"struct Uniforms { mvp: mat4x4f, model: mat4x4f, light: vec3f, intensity: f32 }\n"
+	"@group(0) @binding(0) var<uniform> u: Uniforms;\n"
+	"struct Varying { @builtin(position) position: vec4f, @location(0) normal: vec3f }\n"
+	"@vertex fn vs(@location(0) position: vec3f, @location(1) normal: vec3f) -> Varying {\n"
+	"\tvar out: Varying;\n"
+	"\tout.position = u.mvp * vec4f(position, 1.0);\n"
+	"\tlet m = mat3x3f(u.model[0].xyz, u.model[1].xyz, u.model[2].xyz);\n"
+	"\tout.normal = normalize(transpose(m) * normal);\n"
+	"\treturn out;\n"
+	"}\n"
+	"@fragment fn fs(input: Varying) -> @location(0) vec4f {\n"
+	"\tlet l = normalize(u.light); let n = normalize(input.normal);\n"
+	"\tlet diffuse = max(dot(n, l), 0.0);\n"
+	"\tlet r = reflect(-l, n); let shine = pow(max(r.z, 0.0), 32.0);\n"
+	"\treturn vec4f(vec3f(0.1) + vec3f(diffuse) * u.intensity + vec3f(shine), 1.0);\n"
+	"}\n",
+	/* Particles moved by a compute shader. */
+	"struct Particle { position: vec2f, velocity: vec2f }\n"
+	"struct Parameters { dt: f32, count: u32 }\n"
+	"@group(0) @binding(0) var<uniform> parameters: Parameters;\n"
+	"@group(0) @binding(1) var<storage, read_write> particles: array<Particle>;\n"
+	"const gravity = vec2f(0.0, -9.8);\n"
+	"override bound: f32 = 1.0;\n"
+	"@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {\n"
+	"\tlet i = id.x;\n"
+	"\tif i >= min(parameters.count, arrayLength(&particles)) { return; }\n"
+	"\tvar p = particles[i];\n"
+	"\tp.velocity += gravity * parameters.dt;\n"
+	"\tp.position += p.velocity * parameters.dt;\n"
+	"\tif abs(p.position.y) > bound {\n"
+	"\t\tp.velocity.y = -p.velocity.y * 0.9;\n"
+	"\t\tp.position.y = clamp(p.position.y, -bound, bound);\n"
+	"\t}\n"
+	"\tparticles[i] = p;\n"
+	"}\n",
+	/* Textures and a sampler. */
+	"@group(0) @binding(0) var image: texture_2d<f32>; @group(0) @binding(1) var linear_sampler: sampler;\n"
+	"@group(0) @binding(2) var target_image: texture_storage_2d<rgba8unorm, write>;\n"
+	"@fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {\n"
+	"\tlet size = vec2f(textureDimensions(image)); let texel = 1.0 / size;\n"
+	"\tvar sum = textureSample(image, linear_sampler, uv);\n"
+	"\tfor (var i = -2; i <= 2; i++) {\n"
+	"\t\tsum += textureSampleLevel(image, linear_sampler, uv + vec2f(f32(i), 0.0) * texel, 0.0);\n"
+	"\t}\n"
+	"\tlet sharp = textureSampleGrad(image, linear_sampler, uv, dpdx(uv), dpdy(uv));\n"
+	"\treturn mix(sum / 6.0, sharp, smoothstep(0.0, 1.0, uv.x));\n"
+	"}\n"
+	"@compute @workgroup_size(8, 8) fn copy(@builtin(global_invocation_id) id: vec3u) {\n"
+	"\ttextureStore(target_image, id.xy, textureLoad(image, id.xy, 0));\n"
+	"}\n",
+	/* A workgroup sum with atomics and barriers. */
+	"var<workgroup> counter: atomic<u32>; var<workgroup> cache: array<f32, 64>;\n"
+	"@group(0) @binding(0) var<storage> values: array<f32>;\n"
+	"@group(0) @binding(1) var<storage, read_write> results: array<f32>;\n"
+	"@compute @workgroup_size(64) fn main(@builtin(local_invocation_index) index: u32, @builtin(workgroup_id) wid: vec3u) {\n"
+	"\tcache[index] = values[wid.x * 64u + index];\n"
+	"\tworkgroupBarrier();\n"
+	"\tatomicAdd(&counter, 1u);\n"
+	"\tlet seen = atomicLoad(&counter); var total = 0.0;\n"
+	"\tfor (var i = 0u; i < 64u; i++) { total += cache[i]; }\n"
+	"\tstorageBarrier();\n"
+	"\tresults[wid.x] = total / f32(max(seen, 1u));\n"
+	"\tlet last = workgroupUniformLoad(&cache);\n"
+	"\tresults[0] = last[63];\n"
+	"}\n"
+};
+
+/* Every value expression of the common shaders has a type and a stage. */
+static void
+check_shaders(void)
+{
+	struct wgsl_module *module;
+	struct wgsl_checked *checked;
+	const struct wgsl_node *node;
+	uint32_t index;
+	uint32_t at;
+	uint32_t values;
+	int typed;
+
+	for (index = 0; index < sizeof(shaders) / sizeof(shaders[0]); index++) {
+		checked = check_source("a shader", shaders[index], &module);
+		if (checked == NULL)
+			continue;
+		values = 0;
+		for (at = 1U; at < module->node_count; at++) {
+			node = &module->nodes[at];
+			typed = 1;
+			switch (node->kind) {
+			case WGSL_NODE_LITERAL:
+			case WGSL_NODE_UNARY:
+			case WGSL_NODE_BINARY:
+			case WGSL_NODE_INDEX:
+			case WGSL_NODE_ACCESS:
+				typed = checked->node_stages[at] != WGSL_STAGE_NONE && checked->node_types[at] != 0U;
+				values++;
+				break;
+			case WGSL_NODE_CALL:
+				if (checked->node_stages[at] != WGSL_STAGE_NONE)
+					typed = checked->node_types[at] != 0U;
+				values++;
+				break;
+			default:
+				break;
+			}
+			check(typed, "a shader", "every value has a type and a stage");
+		}
+		check(values > 0U, "a shader", "it has values");
+		wgsl_checked_free(checked);
+		wgsl_module_free(module);
+	}
+}
+
+/* The large sources of built-in calls. */
+static void
+check_large_builtins(void)
+{
+	static char buffer[LARGE_SIZE];
+	struct builder builder;
+	uint32_t count;
+	uint32_t index;
+	uint32_t round;
+	uint32_t depth;
+
+	builder.bytes = buffer;
+
+	/* Calls nested as deep as they may be, and past it. */
+	for (round = 0; round < 2U; round++) {
+		depth = round == 0U ? 127U : 200U;
+		builder.length = 0;
+		for (count = 0; build_room(&builder, 2000U); count++) {
+			build(&builder, "const a%u=", count);
+			for (index = 0; index < depth; index++)
+				build(&builder, "max(1,");
+			build(&builder, "1");
+			for (index = 0; index < depth; index++)
+				build(&builder, ")");
+			build(&builder, ";");
+		}
+		if (round == 0U)
+			check_large_source("nested max", &builder, 0, NULL);
+		else
+			check_large_source("nested max past the limit", &builder, EINVAL, NESTED_DEEP);
+	}
+
+	builder.length = 0;
+	build(&builder, "fn f() {");
+	for (count = 0; build_room(&builder, 32U); count++)
+		build(&builder, "_=sin(1);");
+	build(&builder, "}");
+	check_large_source("many sines", &builder, 0, NULL);
+
+	builder.length = 0;
+	build(&builder, "fn f() {");
+	for (count = 0; build_room(&builder, 96U); count++)
+		build(&builder, "_=determinant(mat4x4(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1));");
+	build(&builder, "}");
+	check_large_source("many determinants", &builder, 0, NULL);
+
+	builder.length = 0;
+	build(&builder, TEXTURE_PAIR "fn f(uv:vec2f){");
+	for (count = 0; build_room(&builder, 64U); count++)
+		build(&builder, "_=textureSample(t,s,uv,vec2i(1,2));");
+	build(&builder, "}");
+	check_large_source("many samples", &builder, 0, NULL);
+
+	builder.length = 0;
+	build(&builder, "fn f() {");
+	for (count = 0; build_room(&builder, 32U); count++)
+		build(&builder, "_=frexp(1.5).fract;");
+	build(&builder, "}");
+	check_large_source("many fractions", &builder, 0, NULL);
 }
 
 /* Checks an expression's type and stage, for a type written by the test. */
@@ -2707,7 +3754,7 @@ check_function_calls(void)
 	check_split("c16 bitcast", "fn g() { ", "bitcast<u32>(1)", "; }", MUST_USE);
 	check_split("c16 structure", "struct S { a: i32 } fn g() { ", "S(1)", "; }", MUST_USE);
 	check_split("c16 alias", "alias T = i32; fn g() { ", "T()", "; }", MUST_USE);
-	check_split("c16 unknown argument", "fn g() { ", "vec2f(abs(1), 2)", "; }", MUST_USE);
+	check_split("c16 built-in argument", "fn g() { ", "vec2f(abs(1), 2)", "; }", MUST_USE);
 	check_split("c16 must_use", "@must_use fn f() -> i32 { return 1; } fn g() { ", "f()", "; }", MUST_USE);
 	check_accepted("c16 result thrown away", "fn f() -> i32 { return 1; } fn g() { f(); }");
 	check_accepted("c16 no result", "fn f() {} fn g() { f(); }");

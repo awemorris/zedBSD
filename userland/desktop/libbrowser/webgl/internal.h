@@ -117,6 +117,34 @@ struct webgl_dead {
 	GLuint name;
 };
 
+/* The most levels a texture has (a side of 16384), and the faces. */
+#define WEBGL_LEVELS	15
+#define WEBGL_FACES	6
+
+/* What one level of a texture's face is, as the last call that made it left it; none while defined is 0. */
+struct webgl_texture_level {
+	int defined;
+	GLsizei width;
+	GLsizei height;
+	GLenum format;
+	GLenum type;
+};
+
+/*
+ * A texture.  The layer keeps the table of its levels, which WebGL's checks
+ * read, and the sampling the page set, so that neither is asked of OpenGL ES.
+ */
+struct webgl_texture {
+	struct webgl_object object;
+	GLenum target;		/* 0 until it is first bound */
+	GLint min_filter;
+	GLint mag_filter;
+	GLint wrap_s;
+	GLint wrap_t;
+	uint64_t bytes;		/* of all the levels, as OpenGL ES keeps them */
+	struct webgl_texture_level levels[WEBGL_FACES][WEBGL_LEVELS];	/* face 0 alone for a 2D one */
+};
+
 /* What a buffer may be bound to; its first binding settles it for good. */
 enum webgl_buffer_type {
 	WEBGL_BUFFER_UNDECIDED = 0,
@@ -452,6 +480,22 @@ int webgl_object_check(struct webgl_context *context, const struct webgl_object 
 
 /* Lets the GL names of the objects that went while the context was not in use go; webgl_context_begin calls it. */
 void webgl_object_collect(struct webgl_context *context);
+
+/*
+ * The textures (texture.c).  webgl_texture_image_target tells whether a
+ * target names one image (2D or a cube face); webgl_texture_bound gives the
+ * texture bound to a target, which may be a face, and records the error
+ * without one; webgl_texture_level_count and webgl_texture_image_check are
+ * the checks of a new image; the level calls read and write the table; and
+ * webgl_texture_power tells whether level 0 has sides of powers of two.
+ */
+int webgl_texture_image_target(GLenum target);
+struct webgl_texture *webgl_texture_bound(struct webgl_context *context, GLenum target, const char *function);
+GLint webgl_texture_level_count(const struct webgl_context *context, GLenum target);
+int webgl_texture_image_check(struct webgl_context *context, const char *function, GLenum target, GLint level, GLsizei width, GLsizei height, GLint border);
+const struct webgl_texture_level *webgl_texture_level_find(const struct webgl_texture *texture, GLenum target, GLint level);
+void webgl_texture_level_set(struct webgl_texture *texture, GLenum target, GLint level, GLsizei width, GLsizei height, GLenum format, GLenum type);
+int webgl_texture_power(const struct webgl_texture *texture);
 
 /* What a buffer does when its last hold goes (buffer.c). */
 void webgl_buffer_end(struct webgl_object *object);

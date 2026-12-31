@@ -15,12 +15,12 @@ password を外しても console・su・SSH は password で入れることを�
 
 ## 準備
 desktop に user で login 済み。root で `/etc/passkey` を `/tmp/aat-passkey.saved` に控える（無ければ空と記録）。
-Settings → Security Keys で Software Security Key の PIN `135790` を設定し、一度 password で lock を解いておく（PIN は password の後に出る）。
+Settings → Sign-in で PIN の card の PIN `135790` を設定し、一度 password で lock を解いておく（PIN は password の後に出る）。
 Settings の Users の頁を開く。
 
 ## 操作と確認
 1. 操作: Sign-in Methods の card を撮る。
-   確認事項: 3 つの switch。正解: Password・PIN (Software Security Key) は on、Security Key は off で灰色（「No key registered …」）。Password の下に「The password or a security key must stay on.」（鍵が無いので外せない、灰色）。確認方法: 撮影（人が見る）。
+   確認事項: 3 つの switch。正解: Password・PIN は on、Security Key は off で灰色（「No key registered …」）。Password の下に「The password or a security key must stay on.」（鍵が無いので外せない、灰色）。確認方法: 撮影（人が見る）。
 2. 操作: PIN の switch を押し、Step 1 of 1 を撮る → `user` → Change → Done。
    確認事項: password で確かめて PIN を外す。正解: log `ZSETTINGS USERS start flow=2 method=2`・`USERS methods request=N methods=5`・`USERS methods result request=N errno=0`、`/etc/passkey` に `user:1000:options:methods=password,fido2:key-pin=1:key-touch=1`、switch が off。確認方法: log、撮影、`/etc/passkey`。
 3. 操作: Super+L、下から上へドラッグして card を出す。撮る。

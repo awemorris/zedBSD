@@ -17,7 +17,7 @@
  * grey, Cancel alone pressable when the work can be cancelled.
  *
  * The popup only shows and takes input; its owner (a wizard, as the
- * Security Keys page's) decides the steps: it sets them with the
+ * Sign-in page's) decides the steps: it sets them with the
  * se_dialog_* calls and hears the buttons, Enter, Esc and the idle time
  * through its act function.  A step may name its Cancel otherwise
  * (Revert), may give that button an act of its own (Remove), and its

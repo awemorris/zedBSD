@@ -100,13 +100,9 @@ wgsl_operator_unary(
 	int quiet;
 	int status;
 
-	/* An operand that is not known makes the result unknown. */
+	/* The operand is loaded. */
 	expression = &checker->checked->module->nodes[node];
 	operand = expression->a;
-	if (checker->checked->node_stages[operand] == WGSL_STAGE_UNKNOWN) {
-		wgsl_expression_give(checker, node, 0U, WGSL_STAGE_UNKNOWN, 0U);
-		return 0;
-	}
 	status = wgsl_expression_value(checker, operand, &type);
 	if (status != 0)
 		return status;
@@ -175,15 +171,10 @@ wgsl_operator_binary(
 	int quiet;
 	int status;
 
-	/* A side that is not known makes the result unknown. */
+	/* Both sides are loaded. */
 	expression = &checker->checked->module->nodes[node];
 	left = expression->a;
 	right = expression->b;
-	if (checker->checked->node_stages[left] == WGSL_STAGE_UNKNOWN ||
-	    checker->checked->node_stages[right] == WGSL_STAGE_UNKNOWN) {
-		wgsl_expression_give(checker, node, 0U, WGSL_STAGE_UNKNOWN, 0U);
-		return 0;
-	}
 	status = wgsl_expression_value(checker, left, &left_type);
 	if (status != 0)
 		return status;
@@ -269,14 +260,12 @@ wgsl_operator_compound(
 	int quiet;
 	int status;
 
-	/* A right side that is not known leaves the operator unjudged. */
+	/* The right side is loaded. */
 	statement = &checker->checked->module->nodes[node];
 	right = statement->b;
 	status = wgsl_expression_value(checker, right, &right_type);
 	if (status != 0)
 		return status;
-	if (right_type == 0U)
-		return 0;
 
 	/* The sides fit as those of the operator alone would, the left one being no constant. */
 	operator = operator_of_assignment(statement->detail);

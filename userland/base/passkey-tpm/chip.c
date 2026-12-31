@@ -39,6 +39,7 @@ static int chip_errno_reason(int error);
 static int chip_result_reason(const struct chip_work *work, int result);
 static int chip_parent(struct chip_work *work);
 static int chip_session(struct chip_work *work);
+static int chip_wait_go(struct chip_work *work);
 static int chip_sign(struct chip_work *work);
 static int chip_enroll(struct chip_work *work);
 static int chip_state(struct chip_work *work);
@@ -228,6 +229,40 @@ chip_session(
 	return TPM_REASON_NONE;
 }
 
+/* Reads the root side's answer to the parent's digest: 1 for the go, 0 for anything else, the end of the pipe among it. */
+static int
+chip_wait_go(
+	struct chip_work *work)
+{
+	struct tpm_record record;
+	uint8_t bytes[TPM_RECORD_SIZE];
+	size_t used;
+	ssize_t got;
+	int error;
+
+	/* One whole record, past an interruption and a short read; the helper's alarm ends a wait without end. */
+	used = 0U;
+	while (used < sizeof(bytes)) {
+		got = read(work->from_main, bytes + used, sizeof(bytes) - used);
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got <= 0)
+			return 0;
+
+		used += (size_t)got;
+	}
+
+	/* Only a record that reads, and that is the go, goes on. */
+	error = tpm_record_read(bytes, &record);
+	if (error != 0)
+		return 0;
+	if (record.kind != TPM_RECORD_GO)
+		return 0;
+
+	/* Succeeded: the root side says go on. */
+	return 1;
+}
+
 /*
  * Signs the challenge with the line's key.  The order of the steps matters:
  * nothing of the line's key or of the PIN goes to the chip before the parent's
@@ -348,15 +383,131 @@ chip_sign(
 	return TPM_REASON_NONE;
 }
 
-/* Makes a new key for an enrolment.  Not implemented yet. */
+/*
+ * Makes a new key for an enrolment, which opens with the value made from the
+ * PIN, and signs the challenge with it.  The root side is told the parent's
+ * digest first and says go: until then nothing that comes from the PIN goes to
+ * the chip, so that another chip than the one it knows gets none of it.
+ */
 static int
 chip_enroll(
 	struct chip_work *work)
 {
-	(void)work;
+	struct tpm_job *job;
+	struct tpm2_public public_part;
+	struct tpm2_private private_part;
+	struct tpm2_signature signature;
+	struct tpm_record record;
+	struct pk_crypto_part part;
+	uint8_t hash[PK_SHA256_SIZE];
+	uint32_t tries_left;
+	int fits;
+	int go;
+	int result;
+	int reason;
+	int error;
 
-	/* The chip gets nothing. */
-	return TPM_REASON_DEVICE;
+	/* The job. */
+	job = work->job;
+
+	/* Reads the chip's count of wrong tries and its settings, which costs none. */
+	error = tpm2_lockout_read(&job->device, &work->lockout);
+	if (error != 0) {
+		reason = chip_errno_reason(error);
+		return reason;
+	}
+
+	/* A chip whose settings do not make a short number a defence gets no key. */
+	fits = tpm2_lockout_fit(&work->lockout);
+	if (!fits)
+		return TPM_REASON_CHIP_UNFIT;
+
+	/* Nor does one that takes no more tries from us. */
+	tries_left = tpm2_lockout_left(&work->lockout);
+	if (tries_left == 0U)
+		return TPM_REASON_CHIP_LOCKED;
+
+	/* Makes the parent key. */
+	reason = chip_parent(work);
+	if (reason != TPM_REASON_NONE)
+		return reason;
+
+	/* Tells the root side which chip this is, by the parent's digest; when it is gone, nothing more is done. */
+	memset(&record, 0, sizeof(record));
+	record.kind = TPM_RECORD_PARENT;
+	memcpy(record.parent, work->parent.public_part.name + 2, TPM_PARENT_SIZE);
+	error = chip_send(work, &record);
+	if (error != 0)
+		return TPM_REASON_NONE;
+
+	/* Without the go the job ends with nothing said. */
+	go = chip_wait_go(work);
+	if (!go)
+		return TPM_REASON_NONE;
+
+	/* Opens the session. */
+	reason = chip_session(work);
+	if (reason != TPM_REASON_NONE)
+		return reason;
+
+	/* Has the key made, which opens with the value made from the PIN. */
+	error = tpm2_key_create(&work->session, &job->device, &work->parent, job->secret, TPM_SECRET_SIZE, &public_part,
+	    &private_part, &result);
+	if (error != 0) {
+		reason = chip_errno_reason(error);
+		return reason;
+	}
+
+	/* A chip that makes no key. */
+	if (result != TPM2_RESULT_OK) {
+		reason = chip_result_reason(work, result);
+		return reason;
+	}
+
+	/* Loads the key, to see that it opens and signs. */
+	error = tpm2_key_load(&work->session, &job->device, &work->parent, &public_part, &private_part, &work->key, &result);
+	if (error != 0) {
+		reason = chip_errno_reason(error);
+		return reason;
+	}
+
+	/* A chip that refuses its own key. */
+	if (result != TPM2_RESULT_OK) {
+		reason = chip_result_reason(work, result);
+		return reason;
+	}
+
+	/* The key is in the chip until chip_close(). */
+	work->key_loaded = 1;
+
+	/* The hash of the challenge is what the key signs. */
+	part.data = job->challenge;
+	part.size = sizeof(job->challenge);
+	error = pk_crypto_sha256(&part, 1U, hash);
+	if (error != 0)
+		return TPM_REASON_DEVICE;
+
+	/* Asks for the signature, then forgets the value made from the PIN. */
+	error = tpm2_key_sign(&work->session, &job->device, &public_part, work->key, job->secret, TPM_SECRET_SIZE, hash,
+	    &signature, &result);
+	pk_crypto_wipe(job->secret, sizeof(job->secret));
+
+	/* A key just made that does not sign with its own value is a chip that does not work. */
+	if (error != 0 || result != TPM2_RESULT_OK)
+		return TPM_REASON_DEVICE;
+
+	/* Sends the two parts and the signature, which the root side checks itself. */
+	memset(&record, 0, sizeof(record));
+	record.kind = TPM_RECORD_MADE;
+	memcpy(record.public_part, public_part.bytes, public_part.size);
+	record.public_size = public_part.size;
+	memcpy(record.private_part, private_part.bytes, private_part.size);
+	record.private_size = private_part.size;
+	record.signature = signature;
+	(void)chip_send(work, &record);
+
+	/* Succeeded: the root side has the key. */
+	return TPM_REASON_NONE;
 }
 
 /*
