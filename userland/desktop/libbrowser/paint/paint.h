@@ -1117,11 +1117,15 @@ int paint_group_shows_layer(const struct paint_list *list, size_t start, size_t 
 const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
 int paint_group_draws(const struct paint_item *group);
 int paint_group_only_fades(const struct paint_item *group);
+/* Tells whether a group (start to end, its PAINT_GROUP_END) only masks and fades what it holds and holds a backdrop filter, which then works on the page under the group. */
+int paint_group_masks_backdrop(const struct paint_list *list, size_t start, size_t end);
 void paint_item_fade(struct paint_item *item, float opacity);
 size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);
 int paint_software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_software_blended(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_software_backdrop(const struct paint_list *list, struct text_system *text, size_t at, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
+/* Draws the page up to and with a group (start to end) inside its rectangle cut to the clip into an opaque picture, as paint_software_backdrop does a backdrop item. */
+int paint_software_page(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_write_ppm(const struct paint_bitmap *bitmap, const char *path);
 uint32_t paint_canvas_pixel(uint32_t color);
 
