@@ -48,6 +48,7 @@ sources="
 tests/browser-webgpu-run-host-test.c
 tests/browser-webgpu-run-submit-cases.c
 tests/browser-webgpu-run-thread-cases.c
+tests/browser-webgpu-run-sets-cases.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
@@ -170,7 +171,7 @@ userland/tests/browser-threads/threads-posix.c
 "
 
 # The calls the test refuses or watches.
-wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer -Wl,--wrap=vkCmdFillBuffer"
+wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer -Wl,--wrap=vkCmdFillBuffer -Wl,--wrap=vkAllocateDescriptorSets -Wl,--wrap=vkCreateDescriptorPool -Wl,--wrap=vkCreateDescriptorSetLayout -Wl,--wrap=vkCreatePipelineLayout"
 
 # The lists of sources and wraps are split into words on purpose.
 # shellcheck disable=SC2086
