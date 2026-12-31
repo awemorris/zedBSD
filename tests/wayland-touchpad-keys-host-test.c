@@ -57,8 +57,7 @@ static unsigned test_failures;
 int kwl_system_dialog_holds(struct kwl_server *server) { (void)server; return test_dialog; }
 int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; (void)y; return test_keyboard; }
 int kwl_menu_is_open(void) { return 0; }
-int kwl_status_panel_is_open(void) { return 0; }
-unsigned kwl_arrange_menu_open_output(void) { return KWL_PLANE_SLOTS; }
+unsigned kwl_bar_popups_open(void) { return 0U; }
 void kwl_seat_frame(struct kwl_server *server) { (void)server; }
 
 /* The seat's button: a press counts for the key under the pointer. */

@@ -80,8 +80,7 @@ static unsigned test_failures;
 int kwl_log_frames(struct kwl_server *server) { (void)server; return 0; }
 int kwl_system_dialog_holds(struct kwl_server *server) { (void)server; return test_dialog; }
 void kwl_seat_frame(struct kwl_server *server) { (void)server; }
-int kwl_status_panel_is_open(void) { return 0; }
-unsigned kwl_arrange_menu_open_output(void) { return KWL_PLANE_SLOTS; }
+unsigned kwl_bar_popups_open(void) { return 0U; }
 void kwl_seat_button(struct kwl_server *server, uint32_t time, uint32_t button, uint32_t state) { (void)server; (void)time; (void)button; (void)state; }
 void kwl_greeter_pad_scroll(struct kwl_server *server, int64_t down_um) { (void)server; (void)down_um; }
 void kwl_greeter_pad_end(struct kwl_server *server, int64_t gesture_up_um) { (void)server; (void)gesture_up_um; }

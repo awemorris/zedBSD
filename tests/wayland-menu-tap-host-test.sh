@@ -24,10 +24,22 @@ FLAGS="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
     -I. -Iuserland/desktop/wayland -Iapps/keiland/include"
 
+# The status panel's menus as they are, but for what the check fakes of them (their names set aside here).
+OBJECTS=
+for name in network bluetooth-bar cloud-bar volume power-menu; do
+	$CC $FLAGS -Wno-format-truncation \
+	    -Dkwl_volume_panel_state=real_volume_panel_state \
+	    -Dkwl_volume_panel_slide=real_volume_panel_slide \
+	    -Dkwl_bluetooth_bar_width=real_bluetooth_bar_width \
+	    -c "userland/desktop/wayland/$name.c" -o "$WORK/$name.o"
+	OBJECTS="$OBJECTS $WORK/$name.o"
+done
+
 # The rest of the compositor that input.c and menu-shell.c call is not reached by the check.
 $CC $FLAGS \
     -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-menu-tap-host-test.c \
     userland/desktop/wayland/touchpad.c userland/desktop/wayland/arrange.c \
+    $OBJECTS \
     -o "$WORK/menu-tap"
-timeout 120 "$WORK/menu-tap"
+HOME=$WORK timeout 120 "$WORK/menu-tap"
