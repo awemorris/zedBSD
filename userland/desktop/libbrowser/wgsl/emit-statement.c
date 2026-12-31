@@ -162,7 +162,7 @@ statement_one(
 		wgsl_emit_discard(emitter);
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 }
 

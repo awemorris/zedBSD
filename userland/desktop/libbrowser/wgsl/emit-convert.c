@@ -117,14 +117,14 @@ wgsl_emit_convert(
 			return id;
 		}
 		if (source != WGSL_TYPE_I32 && source != WGSL_TYPE_U32)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		id = wgsl_emit_op(emitter, SPV_OP_BITCAST, type_id, &value, 1U);
 		return id;
 	}
 
 	/* A float from an integer. */
 	if (target != WGSL_TYPE_F32 || (source != WGSL_TYPE_I32 && source != WGSL_TYPE_U32))
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	opcode = SPV_OP_CONVERT_U_TO_F;
 	if (source == WGSL_TYPE_I32)
 		opcode = SPV_OP_CONVERT_S_TO_F;
@@ -181,7 +181,7 @@ wgsl_emit_bitcast(
 	/* The one argument, taken as a number of the shape of the result. */
 	argument = emitter->tree->nodes[node].b;
 	if (argument == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	from = wgsl_emit_type_of(emitter, argument);
 	to = wgsl_emit_type_of(emitter, node);
 	value = wgsl_emit_value(emitter, argument);
@@ -215,7 +215,7 @@ convert_scalar(
 		return id;
 	}
 	if (emitter->tree->nodes[argument].next != 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The argument, then its conversion. */
 	taken = wgsl_emit_type_of(emitter, argument);
@@ -262,7 +262,7 @@ convert_vector(
 		if (part == 0U)
 			width++;
 		if (filled >= count)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		parts[filled] = wgsl_emit_value(emitter, argument);
 		filled++;
 	}
@@ -285,7 +285,7 @@ convert_vector(
 		taken = wgsl_emit_type_of(emitter, argument);
 		part = wgsl_emit_component_type(emitter, taken);
 		if (part != component)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 
 	/* One scalar is spread over the vector. */
@@ -296,7 +296,7 @@ convert_vector(
 
 	/* The components of the arguments make up the vector. */
 	if (width != count)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	type_id = wgsl_emit_type(emitter, type, WGSL_FORM_VALUE);
 	id = wgsl_emit_op(emitter, SPV_OP_COMPOSITE_CONSTRUCT, type_id, parts, filled);
 
@@ -334,7 +334,7 @@ convert_matrix(
 	taken = 0U;
 	for (argument = emitter->tree->nodes[node].b; argument != 0U; argument = emitter->tree->nodes[argument].next) {
 		if (count >= CONVERT_COMPONENTS * CONVERT_COMPONENTS)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		taken = wgsl_emit_type_of(emitter, argument);
 		parts[count] = wgsl_emit_value(emitter, argument);
 		count++;
@@ -350,7 +350,7 @@ convert_matrix(
 	if (count == 1U) {
 		taken_type = wgsl_type_at(&emitter->checked->types, taken);
 		if (taken_type->kind != WGSL_TYPE_MATRIX || taken != type)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		return parts[0];
 	}
 
@@ -363,7 +363,7 @@ convert_matrix(
 		for (column = 0U; column < found->count; column++)
 			columns[column] = parts[column];
 	} else {
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 
 	/* The matrix of its columns. */
@@ -419,7 +419,7 @@ convert_choice(
 	if (to == WGSL_TYPE_F32)
 		one = convert_bits(1.0f);
 	else if (to != WGSL_TYPE_I32 && to != WGSL_TYPE_U32)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* The choice between 1 and 0. */
 	operands[0] = value;
