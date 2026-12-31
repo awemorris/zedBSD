@@ -364,6 +364,8 @@ ssh_client_ask(
 		/* Asks once with the signals caught. */
 		for (index = 0; index < CLIENT_ASK_SIGNALS; index++)
 			client_ask_arrived[index] = 0;
+
+		/* Catches the signals for this round. */
 		client_ask_catch(saved, caught);
 		error = client_ask_once(descriptor, prompt, echo, out, capacity, &original, &quieted);
 		client_ask_release(saved, caught);
@@ -485,12 +487,14 @@ client_ask_once(
 {
 	struct termios quiet;
 	ssize_t written;
+	size_t length;
 	int status;
 	int error;
 
 	/* Shows the question. */
 	error = 0;
-	written = write(descriptor, prompt, strlen(prompt));
+	length = strlen(prompt);
+	written = write(descriptor, prompt, length);
 	if (written < 0)
 		error = errno;
 
@@ -499,6 +503,8 @@ client_ask_once(
 		status = 0;
 		if (!*quieted)
 			status = tcgetattr(descriptor, original);
+
+		/* Quiets a copy of them. */
 		if (status == 0) {
 			quiet = *original;
 			quiet.c_lflag &= ~(tcflag_t)ECHO;
@@ -571,6 +577,8 @@ client_ask_catch(
 		status = sigaction(client_ask_signals[index], NULL, &saved[index]);
 		if (status != 0 || saved[index].sa_handler == SIG_IGN)
 			continue;
+
+		/* Takes it. */
 		status = sigaction(client_ask_signals[index], &action, NULL);
 		if (status == 0)
 			caught[index] = 1;
@@ -656,6 +664,7 @@ client_read_line(
 			return EINTR;
 		}
 
+		/* Takes the next byte. */
 		count = read(descriptor, &byte, 1);
 
 		/* Takes a read a signal cut short again, from the check above; the end of input ends the line. */
