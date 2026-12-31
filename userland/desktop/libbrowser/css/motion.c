@@ -772,6 +772,8 @@ struct css_motions {
 	uint32_t cancels;
 	/* How many records are of pseudo-elements. */
 	size_t pseudo_count;
+	/* The page lays a view transition's tree out at every frame of its own: its pseudo-elements' animations mark no element. */
+	int transition_framed;
 	/* The names of the lists read lately, each in the slot of its hash (another name of the same slot takes it over). */
 	struct motion_named named[MOTION_NAMED];
 	/* The chunks of the table of kept calculations the values the table keeps may hold (they outlive the engines). */
@@ -837,6 +839,7 @@ static void motion_style_color_put(struct css_style *style, int which, const str
 static uint32_t motion_serial_next(void);
 static void motion_bump_revision(struct css_motions *motions);
 static void motion_count_cancels(struct css_motions *motions, const struct motion_record *record);
+static int motion_pseudo_transition(int pseudo);
 static int motion_channels_take(struct css_calc_holder *holder, struct motion_record *record, const struct css_style *before, const struct css_style *style, const struct motion_item *items, int ticked);
 static double motion_clock_span(const struct motion_clock *clock);
 static double motion_clock_end_time(const struct motion_clock *clock);
@@ -6171,6 +6174,9 @@ css_motions_mark(
 			else
 				running++;
 		}
+		/* A view transition's pseudo-element is shown by the page's next frame of its tree, which its animations need not ask for. */
+		if (touched && motions->transition_framed && motion_pseudo_transition(record->pseudo))
+			touched = 0;
 		if (touched)
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 
@@ -6379,6 +6385,84 @@ css_motions_forget_pseudo(
 		motion_remove_slot(motions, slot);
 		motion_bump_revision(motions);
 	}
+}
+
+/*
+ * Forgets every record of the view transition's pseudo-elements of an element, as its transition ends.
+ */
+void
+css_motions_forget_transition(
+	struct css_motions *motions,
+	const struct dom_element *element)
+{
+	struct motion_record **found;
+	struct motion_record *record;
+	size_t index;
+	size_t count;
+	size_t slot;
+
+	if (motions == NULL || motions->pseudo_count == 0U)
+		return;
+
+	/* The records first, as removing one moves others in the table. */
+	found = malloc(motions->count * sizeof(*found));
+	if (found == NULL)
+		return;
+	count = 0;
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record != NULL && record->element == element && motion_pseudo_transition(record->pseudo))
+			found[count++] = record;
+	}
+
+	/* Each goes, its live runs counted as cancelled. */
+	for (index = 0; index < count; index++) {
+		slot = motion_find_slot(motions, found[index]->element, found[index]->pseudo);
+		motion_count_cancels(motions, motions->slots[slot]);
+		motion_remove_slot(motions, slot);
+	}
+	if (count > 0U)
+		motion_bump_revision(motions);
+	free(found);
+}
+
+/* Has the animations of view transition pseudo-elements mark no element (the page's frames lay the tree out). */
+void
+css_motions_transition_framed(
+	struct css_motions *motions)
+{
+	motions->transition_framed = 1;
+}
+
+/*
+ * Gives the time the first animation of an element's pseudo-element has run by its clock, in seconds; 0 when it has none.
+ */
+int
+css_motions_pseudo_elapsed(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int pseudo,
+	float *seconds)
+{
+	const struct motion_record *record;
+	const struct motion_clock *clock;
+	int index;
+
+	if (motions == NULL)
+		return 0;
+	record = motion_find_pseudo(motions, element, pseudo);
+	if (record == NULL)
+		return 0;
+
+	/* The first name of its animation-name that has a clock. */
+	for (index = 0; index < record->anim_count; index++) {
+		clock = &record->anim[index];
+		if (clock->name == NULL || clock->cancelled)
+			continue;
+		*seconds = (float)motion_clock_elapsed(clock, motion_now(motions));
+		return 1;
+	}
+	return 0;
 }
 
 /* A layout begins: the records made from now on are of its epoch. */
@@ -7560,7 +7644,20 @@ motion_pseudo_rank(
 		return 2;
 	if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP)
 		return 3;
-	return 4 + pseudo;
+
+	/* The view transition's tree after those: ::view-transition, then the names in the order of their numbers, each's group, pair, old and new. */
+	return 4 + (pseudo >> 8) * 8 + CSS_PSEUDO_KIND(pseudo);
+}
+
+/* Whether a number of a record stands for a pseudo-element of the view transition's tree. */
+static int
+motion_pseudo_transition(
+	int pseudo)
+{
+	int kind;
+
+	kind = CSS_PSEUDO_KIND(pseudo);
+	return kind >= CSS_PSEUDO_ELEMENT_VT_ROOT && kind <= CSS_PSEUDO_ELEMENT_VT_NEW;
 }
 
 /* Compares two listed animations in composite order: transitions first, then CSS animations in tree order. */
@@ -7655,8 +7752,6 @@ css_motions_list(
 	for (index = 0; index < motions->capacity; index++) {
 		record = motions->slots[index];
 		if (record == NULL || record->element == NULL)
-			continue;
-		if (record->pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && record->pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW)
 			continue;
 		if (!motion_in_tree(root, &record->element->node))
 			continue;

@@ -1042,6 +1042,11 @@ struct bind_window {
 	 * the steps its frames record, a frame's traverses to an entry when the top-level window undoes or redoes a step.
 	 */
 	struct vm_cell *joint_hook;
+	/* The prelude's function of the events around a change of document (NULL until the prelude gives it). */
+	struct vm_cell *page_hook;
+	/* The document's pagereveal is still to fire at a rendering update, and the view holds it until it shows the page. */
+	int reveal_due;
+	int reveal_held;
 	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
 	struct vm_cell *event_is_trusted;
 	/* The document of the frame's session history this window's document is (0 until it takes the history). */
@@ -2211,6 +2216,9 @@ int bind_environment_rendering(struct bind_window *window);
 int bind_environment_rendering_covered(struct vm_cover cover, struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
 int bind_rendering_request(struct bind_window *window);
+void bind_window_reveal_request(struct bind_window *window);
+/* Tells whether the window has a listener or a handler of an event type (event.c). */
+int bind_window_listens(struct bind_window *window, const char *type);
 /* The same for a scroll: the update runs before the next present when none has run since the last (timer.c). */
 int bind_rendering_request_prompt(struct bind_window *window);
 /* Queues the task that tells the page whether the content of an element with content-visibility auto is skipped now (environment.c). */
@@ -2441,6 +2449,12 @@ int bind_document_create_event(struct vm_realm *realm, vm_value this_value, cons
 int bind_location_part(struct bind_window *window, int part, vm_value *value);
 int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *fragment, int stay, int *found);
 int bind_mark_fragment(struct bind_window *window, const struct wb_buffer *fragment, int *found);
+/* How a fragment names an element (bind_fragment_match). */
+#define BIND_FRAGMENT_NONE	0
+#define BIND_FRAGMENT_ID	1
+#define BIND_FRAGMENT_NAME	2
+int bind_fragment_target(struct bind_window *window, const struct wb_buffer *fragment, struct dom_node **target);
+int bind_fragment_match(const struct dom_element *element, const char *bytes, size_t length, int *match);
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);

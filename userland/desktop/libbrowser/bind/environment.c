@@ -472,6 +472,7 @@ struct environment_resize_sizes {
 };
 
 static void environment_source_changed(struct dom_element *element, const struct vm_string *name);
+static int environment_blocking_attribute(struct bind_window *window, const struct dom_element *element, const struct vm_string *name);
 static int environment_value_changed(const struct dom_element *element, const char *name, const struct vm_string *old_value);
 static void environment_layout_observer_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_intersection_entry_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -1291,7 +1292,7 @@ static int environment_name_get(struct vm_realm *realm, vm_value this_value, con
 static int environment_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_device_pixel_ratio(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_location_part(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_fragment_target(struct bind_window *window, const struct wb_buffer *fragment, struct dom_node **target);
+static int environment_fragment_find(struct bind_window *window, const char *bytes, size_t length, struct dom_node **target);
 static int environment_reveal_target(struct bind_window *window, struct dom_node *target);
 static int environment_hidden_until_found(const struct vm_string *value);
 static int environment_open_details(struct vm_realm *realm, struct dom_element *element);
@@ -1643,6 +1644,43 @@ environment_source_changed(
 	child->planned_form = 0;
 }
 
+/*
+ * Tells whether an attribute of an HTML element may change what holds the
+ * rendering back: a link's or a style's own attributes, and, while something
+ * is waited for, an id or a name a rel=expect link may name.
+ */
+static int
+environment_blocking_attribute(
+	struct bind_window *window,
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	int matched;
+	int blocked;
+
+	/* What a link says it is, and where from. */
+	if (element->tag == DOM_TAG_LINK) {
+		matched = vm_string_equal_ascii(name, "rel") || vm_string_equal_ascii(name, "href") ||
+		    vm_string_equal_ascii(name, "disabled");
+		if (matched)
+			return 1;
+	}
+
+	/* What either says of blocking, and for which media. */
+	if (element->tag == DOM_TAG_LINK || element->tag == DOM_TAG_STYLE) {
+		matched = vm_string_equal_ascii(name, "media") || vm_string_equal_ascii(name, "blocking");
+		if (matched)
+			return 1;
+	}
+
+	/* A name an expect link may wait for. */
+	matched = vm_string_equal_ascii(name, "id") || vm_string_equal_ascii(name, "name");
+	if (!matched || window->host.render_blocked == NULL)
+		return 0;
+	blocked = window->host.render_blocked(window->host.context);
+	return blocked;
+}
+
 /* Tells whether an attribute of an element (of no namespace) is now other than it was (old_value NULL: it was not there). */
 static int
 environment_value_changed(
@@ -1689,6 +1727,7 @@ bind_environment_attribute_mutation(
 	int reload;
 	int source;
 	int cross;
+	int blocks;
 	int status;
 
 	window = document->view;
@@ -1907,6 +1946,14 @@ bind_environment_attribute_mutation(
 		status = window->host.link_changed(window->host.context, element);
 		if (status != 0)
 			return status;
+	}
+
+	/* What an attribute changes of the rendering's blocking elements is judged again. */
+	if (window != NULL && !window->detached && ns == DOM_NS_NONE && window->host.blocking_changed != NULL &&
+	    element->ns == DOM_NS_HTML && dom_is_connected(&element->node)) {
+		blocks = environment_blocking_attribute(window, element, name);
+		if (blocks)
+			window->host.blocking_changed(window->host.context, element);
 	}
 
 	/* A script element whose src is set is prepared, through the insertion hook; one in a document without a window is only marked started, by the window the document is of. */
@@ -2131,7 +2178,7 @@ bind_mark_fragment(
 
 	/* The element the fragment names. */
 	*found = 0;
-	error = environment_fragment_target(window, fragment, &target);
+	error = bind_fragment_target(window, fragment, &target);
 	if (error != 0)
 		return error;
 
@@ -2144,6 +2191,100 @@ bind_mark_fragment(
 		*found = 1;
 
 	/* Succeeded: the target is the fragment's. */
+	return 0;
+}
+
+/*
+ * Finds the element a fragment names, with or without its leading number
+ * sign: as it is written first, then percent-decoded.  *target is NULL when
+ * it names none.
+ */
+int
+bind_fragment_target(
+	struct bind_window *window,
+	const struct wb_buffer *fragment,
+	struct dom_node **target)
+{
+	struct wb_buffer decoded;
+	const char *hash;
+	size_t length;
+	int error;
+
+	/* Nothing names nothing. */
+	*target = NULL;
+	if (window->document == NULL || fragment->length == 0U)
+		return 0;
+	hash = wb_buffer_string(fragment);
+	length = fragment->length;
+	if (hash[0] == '#') {
+		hash++;
+		length--;
+	}
+	if (length == 0U)
+		return 0;
+
+	/* As it is written. */
+	error = environment_fragment_find(window, hash, length, target);
+	if (error != 0 || *target != NULL)
+		return error;
+
+	/* Else decoded. */
+	wb_buffer_init(&decoded);
+	error = net_percent_decode(hash, length, &decoded);
+	if (error == 0)
+		error = environment_fragment_find(window, (const char *)decoded.data, decoded.length, target);
+	wb_buffer_release(&decoded);
+	return error;
+}
+
+/*
+ * Tells how a fragment's bytes name an element: by its id, by the name of an
+ * a element, or not at all (*match is a BIND_FRAGMENT_*).
+ */
+int
+bind_fragment_match(
+	const struct dom_element *element,
+	const char *bytes,
+	size_t length,
+	int *match)
+{
+	const struct vm_string *value;
+	struct wb_buffer text;
+	int same;
+	int error;
+
+	/* The id first. */
+	*match = BIND_FRAGMENT_NONE;
+	value = dom_attribute_ascii(element, "id");
+	if (value != NULL) {
+		wb_buffer_init(&text);
+		error = vm_string_to_utf8(value, &text);
+		same = error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0;
+		wb_buffer_release(&text);
+		if (error != 0)
+			return error;
+		if (same) {
+			*match = BIND_FRAGMENT_ID;
+			return 0;
+		}
+	}
+
+	/* Then an a element's name. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_A)
+		return 0;
+	value = dom_attribute_ascii(element, "name");
+	if (value == NULL)
+		return 0;
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(value, &text);
+	same = error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0;
+	wb_buffer_release(&text);
+	if (error != 0)
+		return error;
+	if (same)
+		*match = BIND_FRAGMENT_NAME;
+
+	/* Succeeded: *match says how it is named. */
 	return 0;
 }
 
@@ -8641,8 +8782,7 @@ environment_fragment_find(
 	struct dom_node *walk;
 	struct dom_node *named;
 	struct dom_element *element;
-	struct vm_string *value;
-	struct wb_buffer text;
+	int match;
 	int error;
 
 	*target = NULL;
@@ -8654,76 +8794,21 @@ environment_fragment_find(
 			continue;
 		element = (struct dom_element *)walk;
 
-		/* An id that is the fragment ends the search. */
-		value = dom_attribute_ascii(element, "id");
-		if (value != NULL) {
-			wb_buffer_init(&text);
-			error = vm_string_to_utf8(value, &text);
-			if (error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0)
-				*target = walk;
-			wb_buffer_release(&text);
-			if (error != 0)
-				return error;
-			if (*target != NULL)
-				return 0;
-		}
-
-		/* The first a element whose name is the fragment is kept in case no id is. */
-		if (named != NULL || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_A)
-			continue;
-		value = dom_attribute_ascii(element, "name");
-		if (value == NULL)
-			continue;
-		wb_buffer_init(&text);
-		error = vm_string_to_utf8(value, &text);
-		if (error == 0 && text.length == length && memcmp(text.data, bytes, length) == 0)
-			named = walk;
-		wb_buffer_release(&text);
+		/* An id that is the fragment ends the search; the first a element named by it is kept in case no id is. */
+		error = bind_fragment_match(element, bytes, length, &match);
 		if (error != 0)
 			return error;
+		if (match == BIND_FRAGMENT_ID) {
+			*target = walk;
+			return 0;
+		}
+		if (match == BIND_FRAGMENT_NAME && named == NULL)
+			named = walk;
 	}
 
 	/* Succeeded: the a element, or none. */
 	*target = named;
 	return 0;
-}
-
-/* Finds the element a fragment names: as it is written first, then percent-decoded. */
-static int
-environment_fragment_target(
-	struct bind_window *window,
-	const struct wb_buffer *fragment,
-	struct dom_node **target)
-{
-	struct wb_buffer decoded;
-	const char *hash;
-	size_t length;
-	int error;
-
-	*target = NULL;
-	if (window->document == NULL || fragment->length == 0U)
-		return 0;
-	hash = wb_buffer_string(fragment);
-	length = fragment->length;
-	if (hash[0] == '#') {
-		hash++;
-		length--;
-	}
-	if (length == 0U)
-		return 0;
-
-	/* As it is written. */
-	error = environment_fragment_find(window, hash, length, target);
-	if (error != 0 || *target != NULL)
-		return error;
-
-	/* Else decoded. */
-	wb_buffer_init(&decoded);
-	error = net_percent_decode(hash, length, &decoded);
-	if (error == 0)
-		error = environment_fragment_find(window, (const char *)decoded.data, decoded.length, target);
-	wb_buffer_release(&decoded);
-	return error;
 }
 
 /* Reveals the target's original ancestors from the target outward. */

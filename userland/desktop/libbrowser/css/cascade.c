@@ -44,7 +44,7 @@
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
 /* How many lengths of a style cascade_style_hold looks at. */
-#define CASCADE_HOLD_LENGTHS 44
+#define CASCADE_HOLD_LENGTHS 57
 
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
@@ -765,10 +765,8 @@ struct cascade_work {
 	int vt_class_count;
 	int vt_names;
 	int vt_siblings;
-	/* Whether a script set the time of its animations, which a paused one shows then too. */
-	int vt_timed;
-	/* The seconds the view transition's animations have run for the pseudo-element being styled (negative: no clock). */
-	float vt_elapsed;
+	/* The number of its name (0 for ::view-transition), by which its clocks are kept (-1: no clock is made or read). */
+	int vt_serial;
 	/* The element being styled. */
 	struct dom_element *current;
 	/* The @scope root :scope and & stand for while a scoped selector is matched (NULL: the root element). */
@@ -1236,6 +1234,8 @@ struct css_engine {
 	struct wb_vector layer_runs;
 	struct wb_vector layer_ranks;
 	int layers_valid;
+	/* How many places of the list of sheets hold a sheet with an @view-transition rule: 0 lets css_engine_navigation_transition answer at once. */
+	size_t transition_sheets;
 	/* The @property rules of the sheets, in the order of the sheets (struct cascade_registration; the last that holds of a name wins). */
 	struct wb_vector registry;
 	/* The list of sheets as css_engine_sheets_begin found it, for css_engine_sheets_end to compare with (empty otherwise). */
@@ -1846,6 +1846,8 @@ static int cascade_style_same_but_custom(const struct css_style *kept, const str
 static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
+static int cascade_motion_key(const struct css_engine *engine, int pseudo);
+static int cascade_translate_pending(const struct css_style *style);
 static void cascade_highlight_filter(struct css_engine *engine, struct wb_vector *list);
 static void cascade_letter_filter(struct wb_vector *list);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
@@ -2196,6 +2198,7 @@ static void cascade_node_flags(struct css_engine *engine, struct dom_node *node,
 static void cascade_work_init(struct cascade_work *work);
 static void cascade_work_release(struct cascade_work *work);
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
+static const struct css_sheet_transition *cascade_transition_rule(const struct css_engine *engine);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
 static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, const struct css_quotes *quotes);
@@ -3254,6 +3257,8 @@ css_engine_remove_scopes(
 
 		/* A removed sheet is let go and leaves no place. */
 		if (removed) {
+			if (sheets[index].sheet->transition_count != 0)
+				engine->transition_sheets--;
 			cascade_held_drop(engine, sheets[index].sheet);
 			continue;
 		}
@@ -3324,8 +3329,11 @@ css_engine_sheets_begin(
 	}
 
 	/* The author's sheets leave the list. */
-	for (index = agent; index < engine->sheets.count; index++)
+	for (index = agent; index < engine->sheets.count; index++) {
+		if (sheets[index].sheet->transition_count != 0)
+			engine->transition_sheets--;
 		cascade_held_drop(engine, sheets[index].sheet);
+	}
 	engine->sheets.count = agent;
 
 	/* So does what was noted of them: their @property rules (noted in the order of the sheets) and every sheet's layers. */
@@ -3892,6 +3900,10 @@ css_engine_add_layered(
 	if (error == 0)
 		cascade_held_take(engine, sheet);
 
+	/* The sheets whose @view-transition rules a navigation asks for are counted. */
+	if (error == 0 && sheet->transition_count != 0)
+		engine->transition_sheets++;
+
 	/* The class attributes split before are split again: a word no sheet named may be an atom of this one. */
 	if (error == 0)
 		cascade_classes_forget(engine);
@@ -4245,6 +4257,49 @@ cascade_rule_palette(
 
 	/* Succeeded: the palette's number. */
 	return number;
+}
+
+/*
+ * Reads what the last @view-transition rule of the document that applies says:
+ * nonzero when a navigation makes a transition (navigation: auto), with the
+ * first capacity of its types in types and their number in *count.  The rule
+ * is one of the document's sheets (not of a shadow tree's), whose media and
+ * @media hold, the strongest in the cascade layers' order and the last of
+ * those (https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule).
+ */
+int
+css_engine_navigation_transition(
+	struct css_engine *engine,
+	struct vm_string **types,
+	size_t capacity,
+	size_t *count)
+{
+	const struct css_sheet_transition *rule;
+	size_t index;
+	int error;
+
+	/* Most documents have no rule at all. */
+	*count = 0;
+	if (engine->transition_sheets == 0)
+		return 0;
+
+	/* The order of the layers, which the rules of a layer are ranked by. */
+	error = cascade_layers_order(engine);
+	if (error != 0)
+		return 0;
+
+	/* The rule that applies, if any does, and opts a navigation in. */
+	rule = cascade_transition_rule(engine);
+	if (rule == NULL || rule->navigation != CSS_VIEW_TRANSITION_AUTO)
+		return 0;
+
+	/* Its types, as many as the caller has room for. */
+	for (index = 0; index < rule->type_count && index < capacity; index++)
+		types[index] = rule->types[index];
+	*count = rule->type_count;
+
+	/* Succeeded: the document opts in. */
+	return 1;
 }
 
 /*
@@ -7439,16 +7494,39 @@ cascade_pseudo_boxes(
 
 /*
  * Tells whether the page's motions run the transitions and animations of a pseudo-element: a ::before, an ::after or a ::backdrop,
- * whose box the layout makes, while animations are not suppressed (a view transition's run by its own clock).
+ * whose box the layout makes, or a view transition's while its tree is shown, while animations are not suppressed.
  */
 static int
 cascade_pseudo_moves(
 	const struct css_engine *engine,
 	int pseudo)
 {
-	if (engine->motions == NULL || cascade_animation_suppressed || engine->work.vt_names)
+	if (engine->motions == NULL || cascade_animation_suppressed)
 		return 0;
+	if (engine->work.vt_names)
+		return engine->work.vt_serial >= 0 && pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW;
 	return pseudo == CSS_PSEUDO_ELEMENT_BEFORE || pseudo == CSS_PSEUDO_ELEMENT_AFTER || pseudo == CSS_PSEUDO_ELEMENT_BACKDROP;
+}
+
+/* Whether a style's transform is the translation a view transition group's starts with, which the layout places. */
+static int
+cascade_translate_pending(
+	const struct css_style *style)
+{
+	return style->transform_op_count == 1 && style->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
+	    (style->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING ||
+	    style->transform_ops[0].length[1].value == CSS_VT_TRANSLATE_PENDING);
+}
+
+/* The number the motions keep a pseudo-element's records under: a view transition's has its name's number (CSS_PSEUDO_NAMED). */
+static int
+cascade_motion_key(
+	const struct css_engine *engine,
+	int pseudo)
+{
+	if (engine->work.vt_names && pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW)
+		return CSS_PSEUDO_NAMED(pseudo, engine->work.vt_serial);
+	return pseudo;
 }
 
 /*
@@ -7841,6 +7919,7 @@ css_engine_compute_pseudo(
 	struct cascade_cached *cached;
 	int above;
 	int pseudo_moves;
+	int key;
 	int error;
 
 	/* Only the thread that holds the lend computes styles. */
@@ -7872,16 +7951,18 @@ css_engine_compute_pseudo(
 	 * makes no box (no content, or not in the top layer) has none: it has no style to change from when it makes one again.
 	 */
 	if (cascade_pseudo_moves(engine, pseudo)) {
-		if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP ? element->popover_open == 0 && element_style->overlay == 0 :
+		key = cascade_motion_key(engine, pseudo);
+		if (engine->work.vt_names ? style->display == CSS_DISPLAY_NONE :
+		    pseudo == CSS_PSEUDO_ELEMENT_BACKDROP ? element->popover_open == 0 && element_style->overlay == 0 :
 		    style->content_kind == CSS_CONTENT_NONE) {
-			css_motions_forget_pseudo(engine->motions, element, pseudo);
+			css_motions_forget_pseudo(engine->motions, element, key);
 		} else {
 			/* Checks whether the owning element or an ancestor is hidden or became displayed with this change. */
 			above = CSS_MOTION_SHOWN;
 			if (element_style->display == CSS_DISPLAY_NONE) {
 				above = CSS_MOTION_HIDDEN;
-			} else {
-				pseudo_moves = css_motions_pseudo_moves(engine->motions, element, pseudo);
+			} else if (!engine->work.vt_names) {
+				pseudo_moves = css_motions_pseudo_moves(engine->motions, element, key);
 				if (style->transition_duration != NULL || style->transition_delay != NULL || pseudo_moves != 0) {
 					above = cascade_shown_above(engine, element);
 					if (above == CSS_MOTION_SHOWN && cached != NULL && cached->element == element &&
@@ -7892,11 +7973,11 @@ css_engine_compute_pseudo(
 
 			/* Forgets stale pseudo-element motion state when the element or an ancestor is hidden or newly displayed. */
 			if (above != CSS_MOTION_SHOWN)
-				css_motions_forget_pseudo(engine->motions, element, pseudo);
+				css_motions_forget_pseudo(engine->motions, element, key);
 
 			/* Applies pseudo-element transitions only when the owning element and its ancestors are displayed. */
 			if (above != CSS_MOTION_HIDDEN) {
-				error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0, NULL);
+				error = css_motions_apply(engine->motions, engine->intern, element, key, NULL, style, 0, 0, NULL);
 				if (error != 0)
 					return error;
 				cascade_style_hold(engine, style);
@@ -8115,7 +8196,7 @@ css_engine_forget_pseudo(
 	if (engine->style_capacity != 0)
 		cached = cascade_style_slot(engine, element);
 	if (cached != NULL && cached->element == element)
-		cached->pseudo_takes &= ~(1 << pseudo);
+		cached->pseudo_takes &= ~(1 << CSS_PSEUDO_KIND(pseudo));
 
 	/* What ran of it. */
 	if (engine->motions != NULL)
@@ -8233,7 +8314,7 @@ css_engine_compute_vt_pseudo(
 	const struct vm_string *name,
 	const struct vm_string *classes,
 	int siblings,
-	float elapsed,
+	int serial,
 	const struct css_style *parent,
 	struct css_style *style)
 {
@@ -8249,7 +8330,6 @@ css_engine_compute_vt_pseudo(
 	/* The classes are the words of a list; the first four count. */
 	engine->work.vt_name = name;
 	engine->work.vt_siblings = siblings & (CSS_VT_FIRST | CSS_VT_LAST);
-	engine->work.vt_timed = (siblings & CSS_VT_TIMED) != 0;
 	engine->work.vt_class_count = 0;
 	if (classes != NULL) {
 		length = classes->length;
@@ -8269,11 +8349,24 @@ css_engine_compute_vt_pseudo(
 		}
 	}
 	engine->work.vt_names = 1;
-	engine->work.vt_elapsed = elapsed;
+	engine->work.vt_serial = serial;
 	error = css_engine_compute_pseudo(engine, element, pseudo, parent, style);
 	engine->work.vt_names = 0;
-	engine->work.vt_elapsed = -1.0f;
 	return error;
+}
+
+/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
+int
+css_engine_pseudo_elapsed(
+	const struct css_engine *engine,
+	const struct dom_element *element,
+	int pseudo,
+	float *seconds)
+{
+	int found;
+
+	found = css_motions_pseudo_elapsed(engine->motions, element, pseudo, seconds);
+	return found;
 }
 
 /*
@@ -20755,6 +20848,12 @@ cascade_style_hold(
 			lengths[count++] = &style->offset_path->at[side];
 	}
 	lengths[count++] = &style->offset_distance;
+	lengths[count++] = &style->stroke_width;
+	lengths[count++] = &style->stroke_dashoffset;
+	for (side = 0; side < 4; side++)
+		lengths[count++] = &style->scroll_padding[side];
+	for (side = 0; side < 7; side++)
+		lengths[count++] = &style->svg_geometry[side];
 
 	/* The ones that hold an entry. */
 	for (index = 0; index < count; index++) {
@@ -29852,10 +29951,10 @@ cascade_apply(
 		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_LIGHTING, value);
 		break;
 	case CSS_PROP_STROKE_WIDTH:
-		style->stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->stroke_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_STROKE_DASHOFFSET:
-		style->stroke_dashoffset = cascade_length(engine, value, style->font_size);
+		style->stroke_dashoffset = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_STROKE_DASHARRAY:
 		cascade_stroke_dasharray(engine, style, value);
@@ -29984,7 +30083,8 @@ cascade_apply(
 	case CSS_PROP_SCROLL_PADDING_RIGHT:
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
-		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_COLUMN_RULE_WIDTH:
 		/* The width with the zoom applied is snapped and held to 65535, as a border's is by other browsers; a none style does not zero it. */
@@ -30014,12 +30114,13 @@ cascade_apply(
 	case CSS_PROP_SVG_Y:
 	case CSS_PROP_SVG_CX:
 	case CSS_PROP_SVG_CY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length(engine, value, style->font_size);
+		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_SVG_R:
 	case CSS_PROP_SVG_RX:
 	case CSS_PROP_SVG_RY:
-		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->svg_geometry[property - CSS_PROP_SVG_X] =
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
@@ -31279,7 +31380,7 @@ cascade_stroke_dasharray(
 	if (count > sizeof(dashes) / sizeof(dashes[0]))
 		count = sizeof(dashes) / sizeof(dashes[0]);
 	for (index = 0U; index < count; index++)
-		dashes[index] = cascade_nonnegative(cascade_length(engine, &value->layers->items[index], style->font_size));
+		dashes[index] = cascade_nonnegative(cascade_length_on(engine, &value->layers->items[index], style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 	style->stroke_dashes = cascade_keep(engine, dashes, count * sizeof(*dashes));
 	if (style->stroke_dashes != NULL)
 		style->stroke_dash_count = (unsigned)count;
@@ -31871,55 +31972,6 @@ cascade_animation_settled(
 		at = 0.0f;
 		whole = 0;
 	} else {
-		whole = (long)at;
-		at -= (float)whole;
-	}
-	reverse = animation->direction == 1 || (animation->direction == 2 && (whole & 1) != 0) ||
-	    (animation->direction == 3 && (whole & 1) == 0);
-	*progress = reverse ? 1.0f - at : at;
-	return 1;
-}
-
-/*
- * The progress through the keyframes (0 to 1) of an animation that has run for some seconds by a clock of its own (a view
- * transition's, which holds a paused one at its start), with its delay, iterations, direction and fill.  Returns 0 when it has no
- * effect then.
- */
-static int
-cascade_animation_timed(
-	const struct css_animation *animation,
-	float seconds,
-	float *progress)
-{
-	float at;
-	long whole;
-	int reverse;
-
-	if (animation->paused)
-		seconds = 0.0f;
-	seconds -= animation->delay;
-	if (seconds < 0.0f) {
-		/* Before its delay. */
-		if (!animation->backwards)
-			return 0;
-		at = 0.0f;
-		whole = 0;
-	} else if (animation->iterations >= 0.0f &&
-	    (animation->duration <= 0.0f || seconds >= animation->duration * animation->iterations)) {
-		/* Ended: the end of the last iteration, or where a fractional count stops. */
-		if (!animation->forwards)
-			return 0;
-		at = animation->iterations;
-		whole = (long)at;
-		at -= (float)whole;
-		if (at == 0.0f && whole > 0) {
-			at = 1.0f;
-			whole--;
-		}
-	} else if (animation->duration <= 0.0f) {
-		return 0;
-	} else {
-		at = seconds / animation->duration;
 		whole = (long)at;
 		at -= (float)whole;
 	}
@@ -32662,6 +32714,7 @@ cascade_animation_clocked(
 	int moves;
 	int more;
 	int unfollowed;
+	int key;
 
 	/* The alternate cascade for a visited link is thrown away but its color, so it takes no part in the clock. */
 	*got = 0;
@@ -32670,13 +32723,17 @@ cascade_animation_clocked(
 	work = malloc(3U * sizeof(*work));
 	if (work == NULL)
 		return 0;
-	*got = css_motions_animation_progress(engine->motions, element, pseudo, index, animation, progress);
+	key = cascade_motion_key(engine, pseudo);
+	*got = css_motions_animation_progress(engine->motions, element, key, index, animation, progress);
 
 	/* Whether the opacity moves is read from the style before the keyframes change it. */
 	(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, -1, 0, 0.0f, &moves);
 	moves |= cascade_animation_paints(rule);
 	memset(&mask, 0, sizeof(mask));
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
+		/* A view transition group's transform that is the user agent's is placed by the layout, so no animation changes it until then. */
+		if (channel == CSS_MOTION_TRANSFORM && cascade_translate_pending(style))
+			continue;
 		if (cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, *got, *progress, &more) && *got)
 			css_motion_mask_add(&mask, channel);
 		moves |= more;
@@ -32685,13 +32742,13 @@ cascade_animation_clocked(
 		css_motion_mask_add(&mask, CSS_MOTION_OPACITY_CHANNEL);
 	if (*got)
 		cascade_animation_given_mask(engine, style, rule, &mask);
-	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
+	css_motions_animation_apply(engine->motions, element, key, index, &mask, (moves & 1) != 0 ? 1 : moves);
 
 	/* A pseudo-element's box takes a new transform and what is only painted without a layout, and nothing else. */
 	if (*got && pseudo != CSS_PSEUDO_ELEMENT_NONE) {
 		unfollowed = cascade_animation_unfollowed(rule);
 		if (unfollowed)
-			css_motions_animation_unfollowed(engine->motions, element, pseudo);
+			css_motions_animation_unfollowed(engine->motions, element, key);
 	}
 	free(work);
 	return 1;
@@ -35099,39 +35156,6 @@ cascade_animation_others(
 }
 
 /*
- * Applies the opacity, transform, translate and scale of an @keyframes animation of a view transition's pseudo-element at a
- * progress; a group's transform is left while it is the UA's that the layout places.  Returns 0 when it could not (no memory).
- */
-static int
-cascade_animation_vt(
-	struct css_engine *engine,
-	struct css_style *style,
-	const struct css_style *parent,
-	const struct css_keyframes_rule *rule,
-	const struct css_animation *animation,
-	struct css_style *scratch,
-	float progress)
-{
-	struct css_style *work;
-	int channel;
-	int more;
-
-	work = malloc(3U * sizeof(*work));
-	if (work == NULL)
-		return 0;
-	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
-		if (channel == CSS_MOTION_TRANSFORM && style->transform_op_count == 1 &&
-		    style->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
-		    style->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING)
-			continue;
-		(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, 1, progress, &more);
-	}
-	(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
-	free(work);
-	return 1;
-}
-
-/*
  * Applies an @keyframes animation (the index of its name): its opacity, transform, translate and scale by the clock of the page's
  * motions (where it has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and
  * grid tracks at the same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the
@@ -35153,7 +35177,6 @@ cascade_animation_one(
 	float *at)
 {
 	struct cascade_interval interval;
-	struct css_animation timed;
 	int ends;
 	const struct css_keyframe *frame;
 	struct css_style *scratch;
@@ -35191,17 +35214,7 @@ cascade_animation_one(
 	got = 0;
 	progress = 0.0f;
 	clocked = clocks && cascade_animation_clocked(engine, element, pseudo, style, parent, rule, animation, index_of, scratch, &progress, &got);
-	if (!clocked && engine->work.vt_names && engine->work.vt_elapsed >= 0.0f) {
-		/* A view transition's pseudo-element runs by the transition's clock (the group's UA transform is not yet known, so it is left). */
-		timed = *animation;
-		if (engine->work.vt_timed)
-			timed.paused = 0;
-		got = cascade_animation_timed(&timed, engine->work.vt_elapsed, &progress);
-		if (got && !cascade_animation_vt(engine, style, parent, rule, animation, scratch, progress)) {
-			free(scratch);
-			return 0;
-		}
-	} else if (!clocked) {
+	if (!clocked) {
 		got = cascade_animation_settled(animation, &progress);
 		if (got)
 			(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
@@ -36364,7 +36377,8 @@ cascade_animation(
 		cascade_stop(engine, CSS_STOP_CLOCK);
 		clocks = 0;
 	}
-	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, pseudo, names, count) != 0)
+	if (clocks && !engine->work.visited_pass &&
+	    css_motions_animation_names(engine->motions, element, cascade_motion_key(engine, pseudo), names, count) != 0)
 		clocks = 0;
 
 	/* Records pre-animation layer image counts before any animation modifies the style. */
@@ -36607,6 +36621,57 @@ cascade_try_rule(
 			best = rank;
 		}
 	}
+	return found;
+}
+
+/* Finds the @view-transition rule of the document that wins (NULL when none applies): by cascade layer, then by place. */
+static const struct css_sheet_transition *
+cascade_transition_rule(
+	const struct css_engine *engine)
+{
+	const struct cascade_sheet *entry;
+	const struct css_sheet_transition *found;
+	const struct css_sheet_transition *rule;
+	const int *ranks;
+	size_t sheet;
+	size_t number;
+	int counts;
+	int rank;
+	int best;
+
+	/* Each sheet's rules in order: a later one of the same layer wins. */
+	found = NULL;
+	best = 0;
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		entry = wb_vector_at(&engine->sheets, sheet);
+		if (entry->sheet->transition_count == 0)
+			continue;
+
+		/* The document's sheets alone, whose media hold. */
+		counts = css_engine_sheet_fonts(engine, sheet);
+		if (!counts)
+			continue;
+		ranks = cascade_layer_ranks(engine, entry);
+		for (number = 0; number < entry->sheet->transition_count; number++) {
+			rule = &entry->sheet->transitions[number];
+			counts = css_engine_media_holds(engine, rule->media);
+			if (!counts)
+				continue;
+
+			/* A rule in a later layer outranks one in an earlier one, and the unlayered outrank all. */
+			rank = 0;
+			if (ranks != NULL)
+				rank = ranks[rule->layer];
+			if (rank == 0)
+				rank = INT_MAX;
+			if (found != NULL && rank < best)
+				continue;
+			found = rule;
+			best = rank;
+		}
+	}
+
+	/* The winner, or none. */
 	return found;
 }
 

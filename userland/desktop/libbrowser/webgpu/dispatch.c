@@ -63,6 +63,7 @@ static void webgpu_dispatch_compute_set_immediates(struct webgpu_session *sessio
 static void webgpu_dispatch_dispatch(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_dispatch_indirect(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_compute_end(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_render_pipeline(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -117,7 +118,9 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_compute_immediates), webgpu_dispatch_compute_set_immediates, -1, 0},
 	{sizeof(struct webgpu_command_dispatch), webgpu_dispatch_dispatch, -1, 0},
 	{sizeof(struct webgpu_command_dispatch_indirect), webgpu_dispatch_dispatch_indirect, -1, 0},
-	{sizeof(struct webgpu_command_compute_end), webgpu_dispatch_compute_end, -1, 0}
+	{sizeof(struct webgpu_command_compute_end), webgpu_dispatch_compute_end, -1, 0},
+	{sizeof(struct webgpu_command_render_pipeline), webgpu_dispatch_render_pipeline, -1, 0},
+	{sizeof(struct webgpu_command_render_pipeline), webgpu_dispatch_render_pipeline, -1, 1}
 };
 
 /*
@@ -821,6 +824,26 @@ webgpu_dispatch_pipeline_group_layout(
 	/* The device layer fills the handle. */
 	get = command;
 	webgpu_pipeline_group_layout(get->pipeline, get->index, get->layout);
+}
+
+/* createRenderPipeline and createRenderPipelineAsync. */
+static void
+webgpu_dispatch_render_pipeline(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_render_pipeline *create;
+	const struct webgpu_stage_descriptor *fragment;
+
+	UNUSED_PARAMETER(session);
+
+	/* The pipeline is checked, translated and made, and answers its promise. */
+	create = command;
+	fragment = NULL;
+	if (create->descriptor.fragment_given != 0U)
+		fragment = &create->fragment;
+
+	webgpu_render_pipeline_create(create->device, create->pipeline, create->layout, &create->vertex, fragment, &create->descriptor, create->label, create->promise);
 }
 
 /* Begins a compute pass. */

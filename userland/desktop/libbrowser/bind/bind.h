@@ -1157,14 +1157,13 @@ struct bind_host {
 	int (*pseudo_box)(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 	/* Paints the document an <iframe> shows now and keeps it, to show while the frame holds its painting. */
 	int (*frame_capture)(void *context, struct dom_element *element);
-	/* A frame's document's view transition: view_transition's steps, and the milliseconds the animations of its shown tree run in all, for the <iframe> element holding it. */
+	/* A frame's document's view transition: view_transition's steps, for the <iframe> element holding it. */
 	int (*frame_view_transition)(void *context, struct dom_element *element, int step);
 	/*
 	 * An iframe element is leaving its document (before it is unlinked): the page forgets what it kept for it.  It
 	 * allocates no cell, collects nothing, runs no script and does not change the tree.
 	 */
 	void (*frame_removed)(void *context, struct dom_element *element);
-	double (*frame_view_transition_duration)(void *context, struct dom_element *element);
 	/*
 	 * An object URL of a window that names a Blob is about to be revoked: the page starts the loads of its frames
 	 * that point to it now, so that they read it as they were pointed to it.  It runs no script of the page.
@@ -1240,6 +1239,12 @@ struct bind_host {
 	void (*node_removed)(void *context, struct dom_node *node);
 	int (*style_changed)(void *context, struct dom_element *element, int prior_removed);
 	int (*link_changed)(void *context, struct dom_element *element);
+	/*
+	 * Whether the document's rendering is held back (no animation frame runs while it is; NULL: never), and what is
+	 * told after an attribute that may change that was changed (NULL: nothing).  A frame's window has neither.
+	 */
+	int (*render_blocked)(void *context);
+	void (*blocking_changed)(void *context, struct dom_element *element);
 	int (*links_before_meta)(void *context, struct dom_document *document, struct dom_element *meta);
 	/*
 	 * What the host does after a checkpoint.  The pieces of work it begins may get covers (vm/gc.h), so cells nothing has are
@@ -1380,12 +1385,6 @@ struct bind_host {
 	void (*view_transition_active)(void *context, int active, struct vm_string **types, size_t count);
 	/* A view transition's step: 1 captures the old state, 2 makes the new one and shows the tree, 0 ends it; returns whether it could be made. */
 	int (*view_transition)(void *context, int step);
-	/* The milliseconds the shown transition's animations run in all, as the last layout tells them; -1 when it does not tell them yet. */
-	double (*view_transition_duration)(void *context);
-	/* What a script's animation of a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) of a name gives now, as declarations (empty: nothing). */
-	/* Sets how long the shown transition's animations have run. */
-	void (*view_transition_time)(void *context, double milliseconds);
-	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 	/*
 	 * Notes the change of the elements with a running transition (the next frame computes their styles again); gives how many still
 	 * run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns; -1: all of
@@ -1425,8 +1424,12 @@ struct bind_host {
 	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
 	/* Writes a wrap=hard textarea's value with line feeds inserted at its visual soft wraps; sets *wrapped to 1 when a box was laid out. */
 	int (*textarea_wrapped_value)(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
-	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
-	int (*view_transition_names)(void *context, struct wb_units *units);
+	/*
+	 * Appends the text of a view transition's pseudo-element by the number the motions keep it by (CSS_PSEUDO_NAMED), in an element's
+	 * document: "::view-transition-group(name)".  ENOENT when no transition of it has the number.
+	 */
+	int (*view_transition_pseudo_name)(void *context, const struct dom_element *element, int pseudo, struct wb_units *units);
+	/* What a script's animation of a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) of a name gives now, as declarations (empty: nothing). */
 	void (*view_transition_style)(void *context, int pseudo, const struct vm_string *name, const char *text);
 	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */
 	int (*fonts_load)(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
@@ -1928,6 +1931,13 @@ int bind_window_set_hidden(struct bind_window *window, int hidden);
 int bind_window_set_background(struct bind_window *window, int background);
 /* The same for a window made while its view is not seen: its document is born hidden, and no event fires. */
 void bind_window_start_background(struct bind_window *window);
+/* pagereveal: the view holds it until it shows the page; show releases it; arm makes it due again after the back/forward cache. */
+void bind_window_reveal_hold(struct bind_window *window);
+void bind_window_reveal_show(struct bind_window *window);
+void bind_window_reveal_arm(struct bind_window *window);
+/* Fires pageswap at a window about to be left for next's document (session.c). */
+int bind_fire_page_swap(struct bind_window *window, struct bind_window *next, int type, int shared);
+int bind_fire_frame_page_swap(struct bind_window *window, const char *url, int shared);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);
 /* Fires pageshow (show) or pagehide, persisted as asked, at the documents of the frames below the window's document whose page is not showing or is (each before its own frames'). */

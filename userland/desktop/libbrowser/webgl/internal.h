@@ -381,6 +381,9 @@ struct webgl_context {
 	/* Whether WebGL 1's extension of indices of 32 bits is on. */
 	int element_index_uint;
 
+	/* Whether WebGL 1's extension of the minimum and maximum blend equations is on. */
+	int blend_minmax;
+
 	/* The units whose texture a draw has taken off OpenGL ES (samplers.c), a bit each; 0 between calls. */
 	uint32_t hidden_2d;
 	uint32_t hidden_cube;
@@ -536,6 +539,9 @@ void webgl_error(struct webgl_context *context, const char *function, GLenum err
 void webgl_error_gather(struct webgl_context *context);
 
 /* Makes an object of a kind (bytes: the size of the structure that starts with it) with one hold, for a GL name.  NULL without memory. */
+/* extension.c: what the page's extensions let the context do. */
+int webgl_derivative_hint_exists(const struct webgl_context *context);
+
 struct webgl_object *webgl_object_make(struct webgl_context *context, enum webgl_kind kind, size_t bytes, GLuint name);
 
 /* Whether a call may use the object: of the kind, this context's and not deleted.  Else reports INVALID_OPERATION. */

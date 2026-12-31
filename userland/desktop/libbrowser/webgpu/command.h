@@ -88,6 +88,8 @@ enum webgpu_op {
 	WEBGPU_OP_DISPATCH,
 	WEBGPU_OP_DISPATCH_INDIRECT,
 	WEBGPU_OP_COMPUTE_END,
+	WEBGPU_OP_RENDER_PIPELINE,
+	WEBGPU_OP_RENDER_PIPELINE_ASYNC,
 	WEBGPU_OP_COUNT
 };
 
@@ -341,6 +343,22 @@ struct webgpu_command_compute_pipeline {
 	struct webgpu_compute_pipeline *pipeline;
 	struct webgpu_pipeline_layout *layout;
 	struct webgpu_stage_descriptor stage;
+	uint64_t promise;
+	const char *label;
+};
+
+/*
+ * createRenderPipeline and createRenderPipelineAsync (promise 0 for the
+ * former); the stages' texts and constants, the descriptor's buffers and
+ * attributes and the label are tails.  layout is NULL for "auto"; the fragment
+ * stage is used when the descriptor's fragment_given is not 0.
+ */
+struct webgpu_command_render_pipeline {
+	struct webgpu_device *device;
+	struct webgpu_render_pipeline *pipeline;
+	struct webgpu_pipeline_layout *layout;
+	struct webgpu_stage_descriptor vertex, fragment;
+	struct webgpu_render_descriptor descriptor;
 	uint64_t promise;
 	const char *label;
 };

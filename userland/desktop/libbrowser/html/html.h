@@ -193,6 +193,13 @@ typedef int (*html_meta_hook)(void *context, struct dom_element *meta);
  */
 typedef int (*html_style_hook)(void *context, struct dom_element *style);
 
+/*
+ * What the parser calls when an element of a whole document's parse is closed
+ * (popped off the stack of open elements), its content complete: the page
+ * learns that what a <link rel=expect> names has been parsed.  Runs no script.
+ */
+typedef void (*html_close_hook)(void *context, struct dom_element *element);
+
 /* The input stream (input.c). */
 void html_input_init(struct html_input *input);
 int html_input_append(struct html_input *input, const uint16_t *units, size_t length);
@@ -220,6 +227,9 @@ void html_parser_set_script_hook(struct html_parser *parser, html_script_hook ho
 void html_parser_set_image_hook(struct html_parser *parser, html_image_hook hook, void *context);
 void html_parser_set_meta_hook(struct html_parser *parser, html_meta_hook hook, void *context);
 void html_parser_set_style_hook(struct html_parser *parser, html_style_hook hook, void *context);
+void html_parser_set_close_hook(struct html_parser *parser, html_close_hook hook, void *context);
+/* Tells whether an element is on the parser's stack of open elements (its end has not been parsed). */
+int html_parser_is_open(const struct html_parser *parser, const struct dom_element *element);
 /* Marks the input as markup the browser made itself, whose own style attributes no policy is asked about. */
 void html_parser_set_own_markup(struct html_parser *parser);
 void html_parser_set_shadow_roots(struct html_parser *parser, int allow);

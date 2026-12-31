@@ -4,6 +4,8 @@
 
   // Captured HTMLDialogElement.prototype.close for dialog form submission (set by dialog.js).
   var SUBMIT_DIALOG_CLOSE = null;
+  // Makes the NavigationActivation a pageswap tells of (view-transitions.js).
+  var PAGE_SWAP_ACTIVATION = null;
 
   // ---- Session history: History, Location's navigation and the Navigation API
   // (https://html.spec.whatwg.org/multipage/nav-history-apis.html).  Every entry is of this document: a navigation to
@@ -766,6 +768,24 @@
       return { url: r[1], key: r[2], id: r[3], navState: r[8], classic: r[7], scroll: null, scrollMode: r[5] ? 'manual' : 'auto', nhe: null,
         docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false, rewritten: r[10] };
     }
+    // The activation of the pageswap of the navigation of a type that goes to the document whose current entry is record
+    // (viewEntry's form; another document's); null where this document has none to tell.
+    PAGE_SWAP_ACTIVATION = function (record, type) {
+      var from, entry, found;
+      if (record === null || !active() || initialBlank() || ownOrigin() === 'null') return null;
+      from = nhe(entries[current]);
+      if (TYPES[type] === 'reload') return new NavigationActivation(KEY, from, from, 'reload');
+      found = TYPES[type] === 'traverse' ? findEntry(record[2]) : null;
+      if (found) {
+        entry = found;
+      } else {
+        entry = viewEntry(record);
+        entry.docId = uuid();
+        // A frame's replacement comes with no key: it keeps that of the entry it replaces.
+        if (entry.key === '') entry.key = entries[current].key;
+      }
+      return new NavigationActivation(KEY, from, nhe(entry), TYPES[type]);
+    };
     // An entry this document's URL cannot become without a load is another document's.
     function adoptSession(h) {
       var i, e, url, own, fromEntry = null, list = h[2], type = h[0], lo, hi;
@@ -1706,7 +1726,8 @@
     // traversed, whole, at) in that document, to take it (traversed: it is a step of the history gone to, not a reload;
     // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1), (12, frame, handle,
     // restrictions) in a top-level window for a frame's traversal to its entry (the answer is jointAsk()'s), (13, handle) in a
-    // frame whose forward steps a push of another window ended, to drop its entries after that one.
+    // frame whose forward steps a push of another window ended, to drop its entries after that one, (14) in a window that
+    // replaces another, for its current entry as the one replaced reads it.
     native.setJointHook(function (op, a, b, c, d) {
       var e, trims, disposed;
       if (op === 3) {
@@ -1746,6 +1767,12 @@
       }
       if (op === 7) return current + jointDone(true) + 1;
       if (op === 8) return entries[current].scrollMode === 'manual';
+      // (14) The current entry as the window this one replaces reads it, for its pageswap.
+      if (op === 14) {
+        e = entries[current];
+        if (initialBlank() || ownOrigin() === 'null') return null;
+        return [0, urlOf(e), e.key, e.id, 0, e.scrollMode === 'manual', e.noRef, e.classic, e.navState, ownOrigin(), e.rewritten];
+      }
       if (op === 9) return giveHistory(a === true, b);
       if (op === 11) {
         jointForget(a);
@@ -2127,8 +2154,13 @@
     tag(AnimationEvent, 'AnimationEvent');
     def(g, 'AnimationEvent', AnimationEvent);
   }
-  // The name of the pseudo-element a number of the page's stands for (css.h's: ::before and ::after), '' for the element itself.
-  function motionPseudoName(pseudo) { return pseudo === 1 ? '::before' : (pseudo === 2 ? '::after' : ''); }
+  // The name of the pseudo-element a number of the page's stands for (css.h's: ::before, ::after and the view transition's of a name), ''
+  // for the element itself.
+  function motionPseudoName(element, pseudo) {
+    if (pseudo === 1) return '::before';
+    if (pseudo === 2) return '::after';
+    return (pseudo & 255) >= 4 && (pseudo & 255) <= 8 ? native.viewTransitionPseudoName(element, pseudo) : '';
+  }
   (function () {
     var SAFE_ANIMATION_EVENT = g.AnimationEvent;
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), FLOOR = Math.floor;
@@ -2138,6 +2170,11 @@
     var active = new SAFE_MAP(), pass = 0, waits = 0;
     // An animation of an element's ::before or ::after has its events sent to the element, naming the pseudo-element (the state's).
     function fire(element, type, state, seconds) {
+      // While the rendering waits for a view transition's new state so do the events: a frame callback runs at the first update after.
+      if (renderingHeld) {
+        REQUEST_ANIMATION_FRAME(function () { fire(element, type, state, seconds); });
+        return;
+      }
       native.animationCatchUp();
       native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: state.name, elapsedTime: seconds,
         pseudoElement: state.pseudo }), type);
@@ -2356,7 +2393,7 @@
     native.setAnimationHook(function (op, element, name, delay, duration, iterations, serial) {
       var state, holder, key, prefix, n, flag, pseudo, paused;
       // The pseudo-element the animation is of stands above the op.
-      pseudo = motionPseudoName(op >> 4);
+      pseudo = element ? motionPseudoName(element, op >> 4) : '';
       op &= 15;
       paused = op >= 8;
       if (paused) op -= 8;

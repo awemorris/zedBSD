@@ -69,6 +69,7 @@ struct webgpu_device {
 	uint32_t features;
 	struct webgpu_limits limits;
 	struct wb_vector scopes;	/* struct webgpu_error_scope: the innermost last */
+	struct wb_vector forms;		/* struct webgpu_form *: the shapes of its pipelines' descriptors (set-form.c) */
 	uint8_t lost;
 };
 

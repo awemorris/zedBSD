@@ -349,6 +349,44 @@ html_parser_set_style_hook(
 }
 
 /*
+ * Sets what is told of each element the parser closes.
+ */
+void
+html_parser_set_close_hook(
+	struct html_parser *p,
+	html_close_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->close_hook = hook;
+	p->close_context = context;
+}
+
+/*
+ * Tells whether an element is on the stack of open elements.
+ */
+int
+html_parser_is_open(
+	const struct html_parser *p,
+	const struct dom_element *element)
+{
+	struct dom_element *open;
+	size_t index;
+
+	/* From the current node down, where a recent element is. */
+	index = p->open.count;
+	while (index != 0) {
+		index--;
+		open = tb_open_at(p, index);
+		if (open == element)
+			return 1;
+	}
+
+	/* Not open. */
+	return 0;
+}
+
+/*
  * Marks the parser's input as markup the browser made itself: the style attributes its elements come with are not asked of
  * the document's policy.  What scripts set later, or another parser makes, still is.
  */
@@ -1209,6 +1247,10 @@ tb_pop(
 
 	/* Notifies the host once a document-level style element closes with its text complete. */
 	parser_style_closed(p, current);
+
+	/* Tells of the closed element of a whole document's parse. */
+	if (p->close_hook != NULL && !p->own_markup && p->context == NULL)
+		p->close_hook(p->close_context, current);
 }
 
 /*

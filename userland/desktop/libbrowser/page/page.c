@@ -740,6 +740,7 @@ page_create_in(
 	page_images_init(created);
 	page_media_init(created);
 	page_sheets_init(created);
+	page_render_block_init(created);
 	page_fonts_init(created);
 	page_scripts_init(created);
 	page_modules_init(created);
@@ -1088,6 +1089,7 @@ page_destroy(
 	css_motions_destroy(page->motions);
 	page_box_index_release(page);
 	page_sheets_release(page);
+	page_render_block_release(page);
 	page_fonts_release(page);
 	page_frames_release(page);
 
@@ -2231,6 +2233,7 @@ page_parse_start(
 	html_parser_set_image_hook(parser, page_image_parsed, page);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
 	html_parser_set_style_hook(parser, page_style_parsed, page);
+	html_parser_set_close_hook(parser, page_render_block_closed, page);
 	page->parser = parser;
 
 	/* The markup the browser made around a picture or a media keeps its own style. */
@@ -2452,6 +2455,9 @@ page_parse_end(
 	page->parser = NULL;
 	html_parser_destroy(parser);
 
+	/* Nothing more of the document comes, so no rel=expect link waits on. */
+	page_render_block_parsed(page);
+
 	/* The time the parse ended, for the view's marks. */
 	page->parse_end_us = wb_stats_now_us();
 
@@ -2634,6 +2640,7 @@ page_load_abort(
 	if (page->parser != NULL) {
 		html_parser_destroy(page->parser);
 		page->parser = NULL;
+		page_render_block_parsed(page);
 	}
 	wb_buffer_release(&page->parse_source);
 }
@@ -6716,6 +6723,13 @@ page_animations_walk(
 				page_animations_name(scope, element, child->style, CSS_PSEUDO_ELEMENT_NONE);
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 				page_animations_svg(scope, element, depth + 1, found);
+		}
+
+		/* A view transition's box is the root element's, under the number of its pseudo-element. */
+		if (child->vt_tree && child->vt_pseudo != 0 && css_style_animates(child->style)) {
+			*found = 1;
+			if (scope->layout->root->node != NULL && scope->layout->root->node->type == DOM_ELEMENT)
+				page_animations_name(scope, (struct dom_element *)scope->layout->root->node, child->style, child->vt_pseudo);
 		}
 
 		/* A ::before or ::after box has no node: its animations and transitions are its element's. */
@@ -13766,7 +13780,7 @@ page_paint_patch_texts(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
+		if ((child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) || child->bidi_control) {
 			/* Its style has the element's color (box_anonymous_style), and so the marker and the ellipses of its lines. */
 			if (child->style->paint_color != from->paint_color || child->style->color != from->color) {
 				child->own_style->color = from->color;
@@ -14666,8 +14680,12 @@ page_gather_styles(
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {
-		if (css_motions_create(&page->motions) == 0)
+		if (css_motions_create(&page->motions) == 0) {
 			css_motions_set_clock(page->motions, page_motion_clock, page);
+
+			/* A view transition's tree is laid out at every frame by page_view_transition_tick. */
+			css_motions_transition_framed(page->motions);
+		}
 	}
 	css_engine_set_motions(page->css, page->motions);
 

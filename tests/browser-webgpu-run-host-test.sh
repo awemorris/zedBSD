@@ -49,11 +49,13 @@ tests/browser-webgpu-run-host-test.c
 tests/browser-webgpu-run-submit-cases.c
 tests/browser-webgpu-run-thread-cases.c
 $directory/webgpu/binder.c
+tests/browser-webgpu-run-sets-cases.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
 $directory/webgpu/compute-pass.c
 $directory/webgpu/compute-pipeline.c
+$directory/webgpu/render-pipeline.c
 $directory/webgpu/layout-default.c
 $directory/webgpu/stage.c
 $directory/webgpu/device.c
@@ -83,6 +85,9 @@ $directory/webgpu/copy-query.c
 $directory/webgpu/copy-texture.c
 $directory/webgpu/write-texture.c
 $directory/webgpu/submit.c
+$directory/webgpu/set-form.c
+$directory/webgpu/target.c
+$directory/webgpu/vertex.c
 $directory/wgsl/lexer.c
 $directory/wgsl/number.c
 $directory/wgsl/template.c
@@ -156,6 +161,7 @@ $directory/webgpu/run-device.c
 $directory/webgpu/run-format.c
 $directory/webgpu/run-memory.c
 $directory/webgpu/run-retire.c
+$directory/webgpu/run-sets.c
 $directory/webgpu/run-staging.c
 $directory/webgpu/run-submit.c
 $directory/webgpu/format.c
@@ -170,7 +176,7 @@ userland/tests/browser-threads/threads-posix.c
 "
 
 # The calls the test refuses or watches.
-wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer -Wl,--wrap=vkCmdFillBuffer"
+wraps="-Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkDestroyBuffer -Wl,--wrap=vkCmdFillBuffer -Wl,--wrap=vkAllocateDescriptorSets -Wl,--wrap=vkCreateDescriptorPool -Wl,--wrap=vkCreateDescriptorSetLayout -Wl,--wrap=vkCreatePipelineLayout"
 
 # The lists of sources and wraps are split into words on purpose.
 # shellcheck disable=SC2086

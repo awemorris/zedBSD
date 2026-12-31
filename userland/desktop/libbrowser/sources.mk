@@ -290,14 +290,18 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/module.c \
 	$(LIBBROWSER_DIR)/webgpu/module-needs.c \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
+	$(LIBBROWSER_DIR)/webgpu/render-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/sampler.c \
 	$(LIBBROWSER_DIR)/webgpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/set-form.c \
 	$(LIBBROWSER_DIR)/webgpu/stage.c \
 	$(LIBBROWSER_DIR)/webgpu/stream.c \
 	$(LIBBROWSER_DIR)/webgpu/submit.c \
+	$(LIBBROWSER_DIR)/webgpu/target.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
 	$(LIBBROWSER_DIR)/webgpu/texture-object.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
+	$(LIBBROWSER_DIR)/webgpu/vertex.c \
 	$(LIBBROWSER_DIR)/webgpu/wait.c \
 	$(LIBBROWSER_DIR)/webgpu/write-texture.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
@@ -493,6 +497,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
 	$(LIBBROWSER_DIR)/storage/indexed-io.c \
 	$(LIBBROWSER_DIR)/storage/indexed-tree.c \
+	$(LIBBROWSER_DIR)/storage/indexed-database.c \
 	$(LIBBROWSER_DIR)/storage/indexed-catalogue.c \
 	$(LIBBROWSER_DIR)/storage/indexed-manifest.c \
 	$(LIBBROWSER_DIR)/storage/indexed-log.c \
@@ -510,6 +515,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/frame-load.c \
 	$(LIBBROWSER_DIR)/page/frame-policy.c \
 	$(LIBBROWSER_DIR)/page/script.c \
+	$(LIBBROWSER_DIR)/page/render-block.c \
 	$(LIBBROWSER_DIR)/page/socket.c \
 	$(LIBBROWSER_DIR)/page/integrity.c \
 	$(LIBBROWSER_DIR)/page/module.c \
@@ -674,6 +680,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/run-format.c \
 	$(LIBBROWSER_DIR)/webgpu/run-memory.c \
 	$(LIBBROWSER_DIR)/webgpu/run-retire.c \
+	$(LIBBROWSER_DIR)/webgpu/run-sets.c \
 	$(LIBBROWSER_DIR)/webgpu/run-staging.c \
 	$(LIBBROWSER_DIR)/webgpu/run-submit.c \
 	$(LIBBROWSER_DIR)/paint/shared-image.c \
@@ -703,6 +710,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
 	$(LIBBROWSER_DIR)/webgl/state.c \
 	$(LIBBROWSER_DIR)/webgl/error.c \
+	$(LIBBROWSER_DIR)/webgl/extension.c \
 	$(LIBBROWSER_DIR)/webgl/object.c \
 	$(LIBBROWSER_DIR)/webgl/query.c \
 	$(LIBBROWSER_DIR)/webgl/present.c \
