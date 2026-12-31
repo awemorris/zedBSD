@@ -180,6 +180,7 @@ webgpu_vertex_count_check(
 	uint32_t slot;
 	size_t index;
 
+	/* The attributes of the buffers that are not null. */
 	total = 0;
 	for (slot = 0; slot < count; slot++) {
 		if (buffers[slot].used != 0U)
@@ -317,6 +318,7 @@ webgpu_vertex_inputs_check(
 	uint32_t wanted;
 	size_t index;
 
+	/* Each input of the shader at a location; the built-in values need no attribute. */
 	for (index = 0; index < inputs->count; index++) {
 		input = wb_vector_at(inputs, index);
 		if (input->location == WGSL_NO_LOCATION)
@@ -358,6 +360,7 @@ webgpu_vertex_find(
 	uint32_t slot;
 	uint32_t index;
 
+	/* The buffers that are not null, in their order. */
 	for (slot = 0; slot < count; slot++) {
 		if (buffers[slot].used == 0U)
 			continue;

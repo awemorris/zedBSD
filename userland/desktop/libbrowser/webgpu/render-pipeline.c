@@ -333,9 +333,11 @@ webgpu_render_outputs_check(
 	int compatibility;
 	int error;
 
+	/* Without a fragment stage nothing is written by one. */
 	if (descriptor->fragment_given == 0U)
 		return 0;
 
+	/* What the state has: a compatibility device, a depth aspect. */
 	compatibility = (device->features & WEBGPU_FEATURE_CORE) == 0U;
 	depth = 0;
 	if (descriptor->depth.format != WEBGPU_FORMAT_NONE) {
@@ -391,6 +393,7 @@ webgpu_render_coverage_check(
 	uint32_t abilities;
 	uint32_t format;
 
+	/* The rule is of alphaToCoverage alone. */
 	if (descriptor->alpha_to_coverage == 0U)
 		return 0;
 
@@ -676,10 +679,12 @@ webgpu_render_writes(
 	int front;
 	int back;
 
+	/* A pipeline without depthStencil writes neither. */
 	depth = &descriptor->depth;
 	if (depth->format == WEBGPU_FORMAT_NONE)
 		return;
 
+	/* depthWriteEnabled writes depth; a stencil mask of 0 writes no stencil. */
 	if (depth->write_given != 0U)
 		pipeline->writes_depth = depth->write;
 

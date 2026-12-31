@@ -53,6 +53,7 @@ webgpu_target_check(
 	size_t at;
 	int error;
 
+	/* A pipeline of no fragment stage draws into no color target. */
 	if (fragment == NULL)
 		return 0;
 
@@ -124,6 +125,7 @@ webgpu_depth_check(
 	int back;
 	int needs;
 
+	/* A pipeline without depthStencil. */
 	depth = &descriptor->depth;
 	if (depth->format == WEBGPU_FORMAT_NONE)
 		return 0;
@@ -212,6 +214,7 @@ webgpu_target_layout_make(
 	uint32_t count;
 	uint32_t index;
 
+	/* Only a fragment stage has color targets. */
 	memset(layout, 0, sizeof(*layout));
 	count = 0;
 	if (descriptor->fragment_given != 0U)
@@ -224,6 +227,7 @@ webgpu_target_layout_make(
 	while (count > 0U && descriptor->targets[count - 1U].format == WEBGPU_FORMAT_NONE)
 		count--;
 
+	/* The formats left, the nulls between them as they are. */
 	for (index = 0; index < count; index++)
 		layout->formats[index] = descriptor->targets[index].format;
 
@@ -453,6 +457,7 @@ webgpu_target_bytes(
 	uint64_t total;
 	uint32_t index;
 
+	/* Each target that is not null, in order. */
 	total = 0;
 	for (index = 0; index < count; index++) {
 		if (descriptor->targets[index].format == WEBGPU_FORMAT_NONE)
@@ -483,6 +488,7 @@ webgpu_target_alike_check(
 	int alpha;
 	int equal;
 
+	/* Each target that is not null against the first one. */
 	first = NULL;
 	for (index = 0; index < count; index++) {
 		target = &descriptor->targets[index];
