@@ -3070,6 +3070,11 @@ struct css_style {
 	 * computed the style lives.
 	 */
 	const struct css_custom *custom;
+	/*
+	 * The custom properties without the values running transitions show (the after-change values, which the transitions of the
+	 * element's children go to), while transitions of registered ones change custom; NULL when none does.
+	 */
+	const struct css_custom *custom_after;
 
 	/* The properties an !important declaration sets, one bit per property (by the cascade's number, a group by its first): animations leave them. */
 	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
@@ -3846,6 +3851,36 @@ void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *co
 int css_motions_begun(struct css_motions *motions, const struct dom_element *element);
 /* Ends the transitions of an element that is not shown, and forgets the values a change would start from. */
 void css_motions_unshown(struct css_motions *motions, struct dom_element *element);
+/*
+ * A registered custom property whose syntax mixes: its computed values (tokens) now and in the style the element had before (NULL:
+ * none), and whether the two mix.
+ */
+struct css_motion_custom {
+	struct vm_string *name;
+	int syntax;
+	const struct css_token *tokens;
+	size_t count;
+	const struct css_token *before;
+	size_t before_count;
+	int mixable;
+};
+
+/* What a running transition of a registered custom property shows: its ends and the share between them. */
+struct css_motion_custom_shown {
+	struct vm_string *name;
+	const struct css_token *from;
+	size_t from_count;
+	const struct css_token *to;
+	size_t to_count;
+	float share;
+};
+
+/* Starts, reverses and ends the transitions of an element's registered custom properties (motion.c). */
+int css_motions_customs(struct css_motions *motions, struct dom_element *element, const struct css_style *style,
+    const struct css_motion_custom *values, int count, int ticked, struct css_motion_custom_shown *shown, int size, int *shown_count,
+    int *started);
+int css_motions_has_customs(const struct css_motions *motions, const struct dom_element *element);
+
 /*
  * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
  * giving the values a first change starts from; gives ENOMEM when it cannot.  starting tells that before is the element's starting

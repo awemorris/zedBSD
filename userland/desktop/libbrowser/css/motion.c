@@ -693,6 +693,27 @@ struct motion_scripted {
 	struct motion_clock clock;
 };
 
+/* A run of tokens the table keeps a copy of: the tokens and the units of their texts, in one piece. */
+struct motion_tokens {
+	struct css_token *items;
+	size_t count;
+};
+
+/*
+ * A transition of a registered custom property that runs: its name (an atom), the syntax it mixes by, the computed values it moves
+ * between (the one before a change back, for the reversing shortening factor), its timing (a run whose own values are unused) and
+ * whether its time was over at a step of the table.
+ */
+struct motion_custom {
+	struct vm_string *name;
+	int syntax;
+	int ended;
+	struct motion_tokens from;
+	struct motion_tokens to;
+	struct motion_tokens back;
+	struct motion_run *run;
+};
+
 /*
  * The element's record.  The animations' clocks, one for each name of the style's animation-name (anim_count of them, in its order),
  * the channels any of them gives a value now (anim_mask), and whether the style asked for animations in the computation under way
@@ -736,6 +757,9 @@ struct motion_record {
 	int scripted_count;
 	const struct dom_document *document;
 	int held;
+	/* The transitions of registered custom properties that run. */
+	struct motion_custom *customs;
+	int custom_count;
 };
 
 /*
@@ -835,6 +859,16 @@ static void motion_style_color(int which, uint32_t color, int set, struct motion
 static void motion_style_color_get(const struct css_style *style, int which, struct motion_value *value);
 static void motion_style_color_put(struct css_style *style, int which, const struct motion_value *value);
 static uint32_t motion_serial_next(void);
+static float motion_run_eased(const struct motion_run *run, double now);
+static int motion_tokens_keep(struct motion_tokens *held, const struct css_token *tokens, size_t count);
+static int motion_tokens_same(const struct css_token *held, size_t held_count, const struct css_token *tokens, size_t count);
+static void motion_custom_clear(struct motion_custom *custom);
+static void motion_custom_remove(struct motion_record *record, int index);
+static void motion_customs_free(struct motion_record *record);
+static int motion_custom_find(const struct motion_record *record, const struct vm_string *name);
+static int motion_custom_over(const struct motion_run *run, double now);
+static struct motion_item motion_custom_item(const struct css_style *style, const struct vm_string *name);
+static int motion_custom_start(struct css_motions *motions, struct motion_record *record, int index, const struct css_motion_custom *value, const struct motion_item *item, const struct css_token *from, size_t from_count, double now);
 static void motion_bump_revision(struct css_motions *motions);
 static void motion_count_cancels(struct css_motions *motions, const struct motion_record *record);
 static int motion_channels_take(struct css_calc_holder *holder, struct motion_record *record, const struct css_style *before, const struct css_style *style, const struct motion_item *items, int ticked);
@@ -1207,6 +1241,7 @@ motion_record_free(
 	int index;
 
 	motion_channels_free(record);
+	motion_customs_free(record);
 	for (index = 0; index < record->anim_count; index++)
 		free(record->anim[index].name);
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
@@ -4370,6 +4405,266 @@ motion_items(
 	}
 }
 
+/* Keeps a copy of a run of tokens and of the units of their texts (their comments are let go); 0 when there is no memory. */
+static int
+motion_tokens_keep(
+	struct motion_tokens *held,
+	const struct css_token *tokens,
+	size_t count)
+{
+	struct css_token *items;
+	uint16_t *units;
+	size_t length;
+	size_t index;
+
+	/* One block for the tokens and the texts. */
+	length = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].text != NULL)
+			length += tokens[index].length;
+	}
+	items = malloc(count * sizeof(*items) + length * sizeof(*units) + 1U);
+	if (items == NULL)
+		return 0;
+
+	/* Copies each token, its text after the tokens. */
+	units = (uint16_t *)(items + count);
+	for (index = 0; index < count; index++) {
+		items[index] = tokens[index];
+		items[index].leading_comments = NULL;
+		items[index].leading_comments_length = 0;
+		if (tokens[index].text == NULL)
+			continue;
+		memcpy(units, tokens[index].text, tokens[index].length * sizeof(*units));
+		items[index].text = units;
+		units += tokens[index].length;
+	}
+	free(held->items);
+	held->items = items;
+	held->count = count;
+
+	/* Succeeded. */
+	return 1;
+}
+
+/* Whether two runs of tokens are the same value. */
+static int
+motion_tokens_same(
+	const struct css_token *held,
+	size_t held_count,
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	int differ;
+
+	if (held_count != count)
+		return 0;
+	for (index = 0; index < count; index++) {
+		if (held[index].type != tokens[index].type || held[index].number != tokens[index].number ||
+		    held[index].delim != tokens[index].delim)
+			return 0;
+		if (held[index].text == NULL || tokens[index].text == NULL) {
+			if (held[index].text != tokens[index].text)
+				return 0;
+			continue;
+		}
+		if (held[index].length != tokens[index].length)
+			return 0;
+		differ = memcmp(held[index].text, tokens[index].text, held[index].length * sizeof(uint16_t));
+		if (differ != 0)
+			return 0;
+	}
+
+	/* Succeeded: the same. */
+	return 1;
+}
+
+/* Frees what a custom property's transition holds. */
+static void
+motion_custom_clear(
+	struct motion_custom *custom)
+{
+	free(custom->from.items);
+	free(custom->to.items);
+	free(custom->back.items);
+	motion_run_free(custom->run);
+}
+
+/* Takes one of a record's custom property transitions away. */
+static void
+motion_custom_remove(
+	struct motion_record *record,
+	int index)
+{
+	motion_custom_clear(&record->customs[index]);
+	record->custom_count--;
+	memmove(&record->customs[index], &record->customs[index + 1],
+	    (size_t)(record->custom_count - index) * sizeof(*record->customs));
+}
+
+/* Frees all of a record's custom property transitions. */
+static void
+motion_customs_free(
+	struct motion_record *record)
+{
+	int index;
+
+	for (index = 0; index < record->custom_count; index++)
+		motion_custom_clear(&record->customs[index]);
+	free(record->customs);
+	record->customs = NULL;
+	record->custom_count = 0;
+}
+
+/* The index of a record's transition of a custom property; -1 for none. */
+static int
+motion_custom_find(
+	const struct motion_record *record,
+	const struct vm_string *name)
+{
+	int index;
+	int same;
+
+	for (index = 0; index < record->custom_count; index++) {
+		same = vm_string_equal(record->customs[index].name, name);
+		if (same)
+			return index;
+	}
+
+	/* None. */
+	return -1;
+}
+
+/* Whether a transition's time is over (one no frame has shown yet, or held by a script, is not). */
+static int
+motion_custom_over(
+	const struct motion_run *run,
+	double now)
+{
+	return !run->has_held && !run->pending && now - run->start - run->delay >= run->duration;
+}
+
+/*
+ * The item of a style's transition lists that is a custom property's: the last that names it (the case of its letters as written)
+ * or all, or the one item of a style with no list of properties.
+ */
+static struct motion_item
+motion_custom_item(
+	const struct css_style *style,
+	const struct vm_string *name)
+{
+	char properties[MOTION_ITEMS][MOTION_TEXT];
+	char durations[MOTION_ITEMS][MOTION_TEXT];
+	char delays[MOTION_ITEMS][MOTION_TEXT];
+	struct motion_item made;
+	size_t unit;
+	int property_count;
+	int duration_count;
+	int delay_count;
+	int named;
+	int index;
+
+	memset(&made, 0, sizeof(made));
+	if (style->transition_duration == NULL && style->transition_delay == NULL)
+		return made;
+	property_count = style->transition_property != NULL ? motion_split(style->transition_property, properties) : 1;
+	duration_count = motion_split(style->transition_duration, durations);
+	delay_count = motion_split(style->transition_delay, delays);
+
+	/* The last item that names it. */
+	for (index = property_count - 1; index >= 0; index--) {
+		named = style->transition_property == NULL || motion_name_matches(properties[index], "all");
+		if (!named && strlen(properties[index]) == name->length) {
+			for (unit = 0; unit < name->length; unit++) {
+				if ((uint16_t)(unsigned char)properties[index][unit] != vm_string_at(name, unit))
+					break;
+			}
+			named = unit == name->length;
+		}
+		if (!named)
+			continue;
+		made.found = 1;
+		made.duration = duration_count != 0 ? motion_time(durations[index % duration_count]) : 0.0;
+		made.delay = delay_count != 0 ? motion_time(delays[index % delay_count]) : 0.0;
+		made.timing = css_timing_item(style->transition_timing, (size_t)index);
+		break;
+	}
+
+	/* Succeeded: the item, or none. */
+	return made;
+}
+
+/*
+ * Starts a custom property's transition from a value (the one shown) to the one the cascade gives, in the place of the one that runs
+ * (index, -1 for none); a change back to the value that one left takes only the part of the time it had gone.  0 when there is no
+ * memory (the one that ran is then gone).
+ */
+static int
+motion_custom_start(
+	struct css_motions *motions,
+	struct motion_record *record,
+	int index,
+	const struct css_motion_custom *value,
+	const struct motion_item *item,
+	const struct css_token *from,
+	size_t from_count,
+	double now)
+{
+	struct motion_custom fresh;
+	struct motion_custom *customs;
+	const struct motion_custom *active;
+	const struct css_token *back;
+	size_t back_count;
+	double shorten;
+	int made;
+
+	/* The reversing shortening factor, when the value goes back to the one the running transition left. */
+	active = index >= 0 ? &record->customs[index] : NULL;
+	shorten = 1.0;
+	back = from;
+	back_count = from_count;
+	if (active != NULL && !motion_custom_over(active->run, now) &&
+	    motion_tokens_same(active->back.items, active->back.count, value->tokens, value->count)) {
+		shorten = fabs((double)motion_run_eased(active->run, now) * active->run->shorten + 1.0 - active->run->shorten);
+		if (shorten > 1.0)
+			shorten = 1.0;
+		back = active->to.items;
+		back_count = active->to.count;
+	}
+
+	/* The new transition, its values copied before the old one (which they may point into) goes. */
+	memset(&fresh, 0, sizeof(fresh));
+	fresh.name = value->name;
+	fresh.syntax = value->syntax;
+	fresh.run = calloc(1U, sizeof(*fresh.run));
+	made = fresh.run != NULL && motion_tokens_keep(&fresh.from, from, from_count) &&
+	    motion_tokens_keep(&fresh.to, value->tokens, value->count) && motion_tokens_keep(&fresh.back, back, back_count);
+	if (index >= 0)
+		motion_custom_remove(record, index);
+	customs = made ? realloc(record->customs, (size_t)(record->custom_count + 1) * sizeof(*customs)) : NULL;
+	if (customs == NULL) {
+		motion_custom_clear(&fresh);
+		motion_bump_revision(motions);
+		return 0;
+	}
+	fresh.run->shorten = shorten;
+	fresh.run->start = now;
+	fresh.run->pending = 1;
+	fresh.run->serial = motion_serial_next();
+	fresh.run->generation = motions->transition_generation;
+	fresh.run->duration = item->duration * shorten;
+	fresh.run->delay = item->delay < 0.0 ? item->delay * shorten : item->delay;
+	fresh.run->timing = item->timing;
+	record->customs = customs;
+	record->customs[record->custom_count] = fresh;
+	record->custom_count++;
+	motion_bump_revision(motions);
+
+	/* Succeeded: the transition runs. */
+	return 1;
+}
+
 /* The hash of an element's address and one of its pseudo-elements, in the slots of a table. */
 static size_t
 motion_slot_of(
@@ -5647,6 +5942,10 @@ css_motions_unshown(
 
 	/* Looks up the element's motion record. */
 	record = motion_find_pseudo(motions, element, CSS_PSEUDO_ELEMENT_NONE);
+	if (record != NULL && record->custom_count > 0) {
+		motion_customs_free(record);
+		motion_bump_revision(motions);
+	}
 	if (record == NULL || record->channel == NULL)
 		return;
 
@@ -5825,12 +6124,171 @@ css_motions_apply(
 		motion_bump_revision(motions);
 	}
 	if (!any && !record->anim_seen) {
-		if ((record->channel == NULL || idle) && !motion_script_live(record, now))
+		if ((record->channel == NULL || idle) && record->custom_count == 0 && !motion_script_live(record, now))
 			motion_remove_slot(motions, motion_find_slot(motions, element, pseudo));
 	} else {
 		record->anim_seen = 0;
 	}
 	return 0;
+}
+
+/*
+ * Notes the computed values an element's registered custom properties have now and before (values, those whose syntax mixes) and
+ * starts, reverses, retargets or ends their transitions as its style asks: a value that changed starts one from the value shown
+ * before, but in a step of the animations (ticked) a running one only goes on to the new value.  A property not among values, or
+ * one with no value before (hidden, or new), has none.  Gives in shown, at most size, the ends and the share of each that runs, and
+ * in started whether one began.  Returns 0 or ENOMEM.
+ */
+int
+css_motions_customs(
+	struct css_motions *motions,
+	struct dom_element *element,
+	const struct css_style *style,
+	const struct css_motion_custom *values,
+	int count,
+	int ticked,
+	struct css_motion_custom_shown *shown,
+	int size,
+	int *shown_count,
+	int *started)
+{
+	struct motion_record *record;
+	struct motion_custom *custom;
+	const struct css_motion_custom *value;
+	const struct css_token *from;
+	struct motion_item item;
+	size_t from_count;
+	double now;
+	int eligible;
+	int changed;
+	int over;
+	int index;
+	int at;
+	int made;
+	int same;
+
+	*shown_count = 0;
+	*started = 0;
+	record = motion_find_pseudo(motions, element, CSS_PSEUDO_ELEMENT_NONE);
+	now = motion_now(motions);
+
+	/* The transitions of properties that are no longer registered, mix no longer, or are of an element that is not shown. */
+	for (index = record != NULL ? record->custom_count - 1 : -1; index >= 0; index--) {
+		custom = &record->customs[index];
+		value = NULL;
+		for (at = 0; at < count && value == NULL; at++) {
+			same = vm_string_equal(values[at].name, custom->name);
+			if (same && values[at].syntax == custom->syntax && values[at].before != NULL && style->display != CSS_DISPLAY_NONE)
+				value = &values[at];
+		}
+		if (value != NULL)
+			continue;
+		motion_custom_remove(record, index);
+		motion_bump_revision(motions);
+	}
+
+	/* Each property's value against the one it goes to (the running transition's end, or the value before). */
+	for (at = 0; at < count; at++) {
+		value = &values[at];
+		if (value->before == NULL || style->display == CSS_DISPLAY_NONE)
+			continue;
+		index = record != NULL ? motion_custom_find(record, value->name) : -1;
+		custom = index >= 0 ? &record->customs[index] : NULL;
+		from = value->before;
+		from_count = value->before_count;
+		over = 0;
+		if (custom != NULL) {
+			if (custom->run->pending)
+				custom->run->start = now - custom->run->ahead;
+			over = motion_custom_over(custom->run, now);
+			changed = !motion_tokens_same(custom->to.items, custom->to.count, value->tokens, value->count);
+			if (over) {
+				from = custom->to.items;
+				from_count = custom->to.count;
+			}
+		} else {
+			changed = !motion_tokens_same(value->before, value->before_count, value->tokens, value->count);
+		}
+
+		/* One whose time is over with the value unchanged, or whose property asks for no transition now, goes. */
+		item = motion_custom_item(style, value->name);
+		eligible = item.found && item.duration >= 0.0 && item.duration + item.delay > 0.0;
+		if (custom != NULL && (!eligible || (over && !changed))) {
+			motion_custom_remove(record, index);
+			motion_bump_revision(motions);
+			if (!changed)
+				continue;
+			index = -1;
+			custom = NULL;
+		}
+		if (!changed)
+			continue;
+
+		/* A step of the animations starts none: a running one goes on to the new value. */
+		if (ticked || !eligible || !value->mixable) {
+			if (custom == NULL)
+				continue;
+			if (ticked && value->mixable && motion_tokens_keep(&custom->to, value->tokens, value->count))
+				continue;
+			motion_custom_remove(record, index);
+			motion_bump_revision(motions);
+			continue;
+		}
+
+		/* A value already shown (a change back before the transition moved) is no transition. */
+		same = motion_tokens_same(from, from_count, value->tokens, value->count);
+		if (same) {
+			if (custom != NULL)
+				motion_custom_remove(record, index);
+			motion_bump_revision(motions);
+			continue;
+		}
+		if (record == NULL) {
+			record = motion_add(motions, element, CSS_PSEUDO_ELEMENT_NONE);
+			if (record == NULL)
+				return ENOMEM;
+		}
+		made = motion_custom_start(motions, record, index, value, &item, from, from_count, now);
+		if (!made)
+			return ENOMEM;
+		*started = 1;
+	}
+
+	/* What runs now: its ends and share. */
+	for (index = 0; record != NULL && index < record->custom_count && *shown_count < size; index++) {
+		custom = &record->customs[index];
+		if (custom->run->pending)
+			custom->run->start = now - custom->run->ahead;
+		shown[*shown_count].name = custom->name;
+		shown[*shown_count].from = custom->from.items;
+		shown[*shown_count].from_count = custom->from.count;
+		shown[*shown_count].to = custom->to.items;
+		shown[*shown_count].to_count = custom->to.count;
+		shown[*shown_count].share = motion_run_eased(custom->run, now);
+		(*shown_count)++;
+	}
+
+	/* A record with nothing left goes. */
+	if (record != NULL && record->custom_count == 0 && record->channel == NULL && record->anim_count == 0 && !record->anim_seen &&
+	    record->scripted_count == 0 && !motion_script_live(record, now))
+		motion_remove_slot(motions, motion_find_slot(motions, element, CSS_PSEUDO_ELEMENT_NONE));
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Tells whether an element has a transition of a registered custom property; reads only. */
+int
+css_motions_has_customs(
+	const struct css_motions *motions,
+	const struct dom_element *element)
+{
+	const struct motion_record *record;
+
+	record = motion_find(motions, element);
+
+	/* Whether one runs. */
+	return record != NULL && record->custom_count > 0;
 }
 
 /*
@@ -5886,6 +6344,7 @@ motion_drop_slot(
 		return;
 	}
 	motion_channels_free(record);
+	motion_customs_free(record);
 	for (index = 0; index < record->anim_count; index++)
 		free(record->anim[index].name);
 	memset(record->anim, 0, sizeof(record->anim));
@@ -6107,6 +6566,17 @@ css_motions_mark(
 			if (!run->pending && now - run->start - run->delay >= run->duration) {
 				motion_run_free(run);
 				record->channel[kind].run = NULL;
+				changed = 1;
+			} else {
+				running++;
+			}
+		}
+		for (kind = 0; kind < record->custom_count; kind++) {
+			if (record->customs[kind].ended)
+				continue;
+			touched = 1;
+			if (motion_custom_over(record->customs[kind].run, now)) {
+				record->customs[kind].ended = 1;
 				changed = 1;
 			} else {
 				running++;
@@ -6829,6 +7299,10 @@ css_motions_running(
 		}
 		for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
 			if (record->channel[kind].run != NULL && !record->channel[kind].run->cancelled && !record->channel[kind].run->has_held)
+				return 1;
+		}
+		for (kind = 0; kind < record->custom_count; kind++) {
+			if (!record->customs[kind].ended)
 				return 1;
 		}
 		/* A change of a property the script moves waits for a frame to start its transition. */
@@ -8429,6 +8903,14 @@ css_motions_start_pending(
 				started = 1;
 				if (!run->has_held)
 					run->start = now - run->ahead;
+			}
+		}
+		for (kind = 0; kind < record->custom_count; kind++) {
+			run = record->customs[kind].run;
+			if (run->pending) {
+				run->pending = 0;
+				started = 1;
+				run->start = now - run->ahead;
 			}
 		}
 		for (kind = 0; kind < CSS_MOTION_SCRIPTS; kind++) {
