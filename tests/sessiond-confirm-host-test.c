@@ -126,6 +126,15 @@ static void test_enroll_fails(void);
 static void test_confirm_chip(void);
 static void test_confirm_chip_meanwhile(void);
 static void test_reasons(void);
+static void check_cleared(struct test_stage *stage, const char *what);
+static void greeter_says(struct test_stage *stage, const char *request, const char *secret_text, const char *wanted);
+static void unlock_recovery(struct test_stage *stage, const char *text, const char *wanted);
+static void test_no_password_styles(void);
+static void test_pin_wait(void);
+static void test_pin_past_five(void);
+static void test_recovery(void);
+static void test_confirm_pin_wait(void);
+static void test_no_password_chip(void);
 
 /* sessiond's own (main.c), for the test. */
 long long
@@ -194,6 +203,7 @@ main(void)
 		test_unlock_alongside, test_recent_unchanged, test_no_password, test_refusals, test_tries_kept,
 		test_chip_unjudged, test_chip_judged, test_chip_back, test_chip_accounts, test_secure_styles, test_secure_change,
 		test_enroll_fails, test_confirm_chip, test_confirm_chip_meanwhile, test_reasons,
+		test_no_password_styles, test_pin_wait, test_pin_past_five, test_recovery, test_confirm_pin_wait, test_no_password_chip,
 	};
 	struct passwd *found;
 	unsigned index;
@@ -781,7 +791,6 @@ test_secret_lines(void)
 {
 	static struct test_stage stage;
 	char line[SESSIOND_LINE_MAX];
-	int got;
 
 	stage_open(&stage);
 	say(&stage, "CHANGE - pin", 0, 1);
@@ -802,10 +811,6 @@ test_secret_lines(void)
 	check(sessiond_exchange_line(&stage.session, line) == 0, "SETPIN is no request");
 	snprintf(line, sizeof(line), "SETSECUREPIN pin");
 	check(sessiond_exchange_line(&stage.session, line) == 0, "SETSECUREPIN is no request");
-	snprintf(line, sizeof(line), "UNLOCK recovery");
-	check(sessiond_exchange_line(&stage.session, line) == 1, "UNLOCK recovery read");
-	got = channel_line(&stage, &stage.unlocks, line, sizeof(line), TEST_WAIT_MS);
-	check(got && strcmp(line, "ERROR") == 0, "UNLOCK recovery refused");
 }
 
 /* 8: one change at a time, and none while the screen is locked. */
@@ -1085,10 +1090,10 @@ test_no_password(void)
 		expect_clean(&stage);
 	}
 
-	/* A PIN it has confirms; the password is still left out. */
+	/* A PIN it has confirms, or the recovery code; the password is still left out. */
 	file_put(TEST_STYLES_PATH, "password,pin");
 	say(&stage, "CHANGE - pin", 0, 1);
-	expect_ask(&stage, "pin");
+	expect_ask(&stage, "pin recovery");
 	say(&stage, "CHANGE CANCEL", 0, 1);
 	expect_line(&stage, "CHANGE FAIL canceled");
 	settle(&stage);
@@ -1477,7 +1482,7 @@ test_secure_change(void)
 	/* An account without a password is asked for the PIN alone. */
 	test_shadow = "*passkey";
 	say(&stage, "CHANGE stale secure-pin-changed", 0, 1);
-	expect_ask(&stage, "pin");
+	expect_ask(&stage, "pin recovery");
 	confirm_with(&stage, "pin", "right-pin");
 	expect_need(&stage, "pin");
 	snprintf(line, sizeof(line), "GIVE %u account", stage.id);
@@ -1562,7 +1567,7 @@ test_confirm_chip_meanwhile(void)
 	test_shadow = "*passkey";
 	stage_open(&stage);
 	say(&stage, "CHANGE - pin", 0, 1);
-	expect_ask(&stage, "pin");
+	expect_ask(&stage, "pin recovery");
 	unlock_pin(&stage, "say-device", "FAIL device");
 	file_put(TEST_CALLS_PATH, "");
 	confirm_with(&stage, "pin", "right-pin");
@@ -1592,4 +1597,272 @@ test_reasons(void)
 	}
 	check(strcmp(sessiond_policy_reason("chip-owned"), "chip-gone") == 0, "a chip's word");
 	check(strcmp(sessiond_policy_reason("chip-none"), "chip-none") == 0, "an enrolment's word");
+}
+
+/* No failure is left, and the PIN's file names no account. */
+static void
+check_cleared(
+	struct test_stage *stage,
+	const char *what)
+{
+	check(stage->session.count != NULL && stage->session.count->wrong == 0U, what);
+	check(stage->session.count != NULL && stage->session.count->pin_wrong == 0U, what);
+	check(file_says(SESSIOND_PIN_TRIES_PATH, "# sessiond pin-tries 1\n"), what);
+}
+
+/* A request of the greeter's, by name, with its secret's line when it has one, and its answer. */
+static void
+greeter_says(
+	struct test_stage *stage,
+	const char *request,
+	const char *secret_text,
+	const char *wanted)
+{
+	static struct sessiond_exchange greeter;
+	static struct sessiond_account login;
+	static struct test_channel channel;
+	char line[SESSIOND_LINE_MAX];
+	int pair[2];
+	int got;
+
+	/* A greeter of its own for each request. */
+	memset(&channel, 0, sizeof(channel));
+	check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "socketpair");
+	(void)fcntl(pair[1], F_SETFL, O_NONBLOCK);
+	channel.peer = pair[1];
+	sessiond_exchange_init(&greeter, pair[0], NULL, &login);
+	snprintf(line, sizeof(line), "%s", request);
+	check(sessiond_exchange_line(&greeter, line) == 1, "the greeter's request taken");
+	if (secret_text != NULL) {
+		snprintf(line, sizeof(line), "%s", secret_text);
+		check(sessiond_exchange_line(&greeter, line) == 1, "the greeter's secret taken");
+	}
+
+	/* Run until the answer, held back or not, has gone out. */
+	while (sessiond_exchange_busy(&greeter)) {
+		sessiond_exchange_tick(&greeter);
+		pump(stage);
+	}
+	got = channel_line(stage, &channel, line, sizeof(line), TEST_WAIT_MS);
+	if (got && strcmp(line, wanted) == 0)
+		return;
+	printf("FAIL greeter \"%s\": \"%s\", wanted \"%s\"\n", request, got ? line : "(none)", wanted);
+	failures++;
+}
+
+/* The screen's recovery code and its answer. */
+static void
+unlock_recovery(
+	struct test_stage *stage,
+	const char *text,
+	const char *wanted)
+{
+	char line[SESSIOND_LINE_MAX];
+	int got;
+
+	snprintf(line, sizeof(line), "UNLOCK recovery");
+	check(sessiond_exchange_line(&stage->session, line) == 1, "UNLOCK recovery taken");
+	snprintf(line, sizeof(line), "%s", text);
+	check(sessiond_exchange_line(&stage->session, line) == 1, "the code's line taken");
+	got = channel_line(stage, &stage->unlocks, line, sizeof(line), TEST_WAIT_MS);
+	if (got && strcmp(line, wanted) == 0)
+		return;
+	printf("FAIL recovery answer \"%s\", wanted \"%s\"\n", got ? line : "(none)", wanted);
+	failures++;
+}
+
+/* 29: an account without a password is offered its recovery code first and never the password. */
+static void
+test_no_password_styles(void)
+{
+	static const struct {
+		const char *listed;
+		const char *told;
+	} cases[] = {
+		{ "password,pin,fido2", "STYLES recovery pin fido2" },
+		{ "secure:password,pin", "STYLES recovery secure-pin" },
+		{ "password,fido2", "STYLES recovery fido2" },
+		{ "password", "STYLES recovery" },
+		{ "", "STYLES recovery" },
+		{ "FAIL", "STYLES recovery" },
+	};
+	static struct test_stage stage;
+	char request[SESSIOND_LINE_MAX];
+	unsigned index;
+
+	test_shadow = "*passkey";
+	stage_open(&stage);
+
+	/* Without passkey at all, asked before anything else was. */
+	check(chmod(SESSIOND_PASSKEY, 0600) == 0, "passkey taken away");
+	session_styles(&stage, "STYLES recovery");
+	check(chmod(SESSIOND_PASSKEY, 0700) == 0, "passkey back");
+
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		file_put(TEST_STYLES_PATH, cases[index].listed);
+		session_styles(&stage, cases[index].told);
+	}
+
+	/* The greeter's, and a name of no account, which looks like an account with a password. */
+	file_put(TEST_STYLES_PATH, "password,pin");
+	snprintf(request, sizeof(request), "STYLES %s", test_owner.passwd.pw_name);
+	greeter_says(&stage, request, NULL, "STYLES recovery pin");
+	greeter_says(&stage, "STYLES nobody-of-this-test", NULL, "STYLES password");
+
+	/* An account with a password is as before. */
+	test_shadow = "$6$salt$hash";
+	session_styles(&stage, "STYLES password pin");
+	file_put(TEST_STYLES_PATH, "FAIL");
+	session_styles(&stage, "STYLES password");
+}
+
+/* 30: a PIN that waits for its next try is told pin-wait at once, counts nothing and stays offered. */
+static void
+test_pin_wait(void)
+{
+	static struct test_stage stage;
+	long long started;
+
+	test_shadow = "*passkey";
+	tries_seed();
+	stage_open(&stage);
+	started = sessiond_milliseconds();
+	unlock_pin(&stage, "say-pin-off", "FAIL pin-wait");
+	check(sessiond_milliseconds() - started < 1500LL, "a waiting PIN does not wait more");
+	check_counts(&stage, 0U, 2U, "the try is given back");
+	check(strstr(test_log, "in a row") == NULL, "no failure in a row");
+	session_styles(&stage, "STYLES recovery pin");
+
+	/* A password account is told pin-off and waits, as before. */
+	test_shadow = "$6$salt$hash";
+	started = sessiond_milliseconds();
+	unlock_pin(&stage, "say-pin-off", "FAIL pin-off");
+	check(sessiond_milliseconds() - started >= 2000LL, "a refused PIN waits");
+}
+
+/* 31: after five wrong PINs sessiond still asks passkey for an account without a password, and for none with one. */
+static void
+test_pin_past_five(void)
+{
+	static struct test_stage stage;
+	char text[128];
+
+	snprintf(text, sizeof(text), "# sessiond pin-tries 1\n%u 5\n", (unsigned)test_owner.passwd.pw_uid);
+	file_put(SESSIOND_PIN_TRIES_PATH, text);
+	stage_open(&stage);
+
+	/* With a password: not offered, and passkey not asked. */
+	session_styles(&stage, "STYLES password");
+	file_put(TEST_CALLS_PATH, "");
+	unlock_pin(&stage, "right-pin", "FAIL pin-off");
+	check(file_says(TEST_CALLS_PATH, ""), "passkey is not asked about a PIN that is off");
+
+	/* Without one: offered, and passkey's to judge. */
+	test_shadow = "*passkey";
+	session_styles(&stage, "STYLES recovery pin");
+	unlock_pin(&stage, "right-pin", "OK");
+	check_cleared(&stage, "a right PIN clears the counts");
+}
+
+/* 32: the recovery code signs in and unlocks, is delayed when wrong, and sets no PIN or key. */
+static void
+test_recovery(void)
+{
+	static struct test_stage stage;
+	char request[SESSIOND_LINE_MAX];
+	char line[SESSIOND_LINE_MAX];
+	long long started;
+	int got;
+
+	test_shadow = "*passkey";
+	tries_seed();
+	stage_open(&stage);
+
+	/* A wrong code waits and is no PIN's try. */
+	started = sessiond_milliseconds();
+	unlock_recovery(&stage, "wrong-code", "FAIL bad-secret");
+	check(sessiond_milliseconds() - started >= 2000LL, "a wrong code waits");
+	check_counts(&stage, 1U, 2U, "a wrong code counts only as a failure");
+
+	/* A right one unlocks, clears the counts and is a sign-in just made. */
+	unlock_recovery(&stage, "right-recovery", "OK");
+	check_cleared(&stage, "a right code clears the counts");
+	check(sessiond_recent(test_owner.passwd.pw_uid) != 0LL, "a sign-in just made");
+
+	/* The greeter's sign-in. */
+	snprintf(request, sizeof(request), "AUTH %s recovery", test_owner.passwd.pw_name);
+	greeter_says(&stage, request, "right-recovery", "OK");
+
+	/* No change names it. */
+	snprintf(line, sizeof(line), "ENROLL recovery");
+	check(sessiond_exchange_line(&stage.session, line) == 1, "ENROLL recovery read");
+	got = channel_line(&stage, &stage.unlocks, line, sizeof(line), TEST_WAIT_MS);
+	check(got && strcmp(line, "ERROR") == 0, "ENROLL recovery refused");
+	snprintf(line, sizeof(line), "REMOVE recovery");
+	check(sessiond_exchange_line(&stage.session, line) == 1, "REMOVE recovery read");
+	got = channel_line(&stage, &stage.unlocks, line, sizeof(line), TEST_WAIT_MS);
+	check(got && strcmp(line, "ERROR") == 0, "REMOVE recovery refused");
+
+	/* An account with a password, and a name of no account, are told a wrong secret after a wait. */
+	test_shadow = "$6$salt$hash";
+	started = sessiond_milliseconds();
+	unlock_recovery(&stage, "say-not-enrolled", "FAIL bad-secret");
+	check(sessiond_milliseconds() - started >= 2000LL, "a refused code waits");
+	started = sessiond_milliseconds();
+	greeter_says(&stage, "AUTH nobody-of-this-test recovery", "say-no-such-user", "FAIL bad-secret");
+	check(sessiond_milliseconds() - started >= 2000LL, "an unknown name waits");
+}
+
+/* 33: the card of a change hears pin-off for a waiting PIN, and the recovery code is left. */
+static void
+test_confirm_pin_wait(void)
+{
+	static struct test_stage stage;
+	long long started;
+
+	test_shadow = "*passkey";
+	stage_open(&stage);
+	say(&stage, "CHANGE - pin", 0, 1);
+	expect_ask(&stage, "pin recovery");
+	started = sessiond_milliseconds();
+	confirm_with(&stage, "pin", "say-pin-off");
+	expect_again(&stage, "pin-off", "recovery");
+	check(sessiond_milliseconds() - started < 1500LL, "a waiting PIN does not wait more");
+	check(stage.confirm.exchange.count != NULL && stage.confirm.exchange.count->pin_wrong == 0U, "nothing counted");
+	confirm_with(&stage, "pin", "right-pin");
+	expect_line(&stage, "CHANGE ERROR");
+	confirm_with(&stage, "recovery", "right-recovery");
+	expect_need(&stage, "account");
+	say(&stage, "CHANGE CANCEL", 0, 1);
+	expect_line(&stage, "CHANGE FAIL canceled");
+	expect_clean(&stage);
+}
+
+/*
+ * 34: while the chip cannot check the PIN of an account without a password,
+ * for a while or until a new one is set, the recovery code is still offered
+ * and the password never is.
+ */
+static void
+test_no_password_chip(void)
+{
+	static struct test_stage stage;
+
+	test_shadow = "*passkey";
+	file_put(TEST_STYLES_PATH, "secure:password,pin");
+	stage_open(&stage);
+
+	/* Away for a while. */
+	unlock_pin(&stage, "say-chip-locked", "FAIL chip-gone");
+	session_styles(&stage, "STYLES recovery");
+	wait_ms(&stage, SESSIOND_CHIP_WAIT_MS + 100LL);
+	session_styles(&stage, "STYLES recovery secure-pin");
+
+	/* Away until a new PIN is set, with a security key beside it. */
+	unlock_pin(&stage, "say-chip-changed", "FAIL chip-gone");
+	wait_ms(&stage, SESSIOND_CHIP_WAIT_MS + 100LL);
+	session_styles(&stage, "STYLES recovery");
+	file_put(TEST_STYLES_PATH, "secure:password,pin,fido2");
+	session_styles(&stage, "STYLES recovery fido2");
+	unlock_recovery(&stage, "right-recovery", "OK");
 }
