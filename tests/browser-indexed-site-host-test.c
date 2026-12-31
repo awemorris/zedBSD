@@ -62,7 +62,7 @@ enum failure {
 	FAIL_ONCE,		/* the N-th change fails */
 	FAIL_LASTING,		/* every change from the N-th on fails for a while */
 	FAIL_PLACED,		/* the N-th change happens and is told failed */
-	FAIL_PLACED_STOPPED	/* the same, and the engine stops before anything more is done */
+	FAIL_PLACED_STOPPED	/* the same, and the engine stops before it tries again */
 };
 
 /* The operations of the failure test. */
