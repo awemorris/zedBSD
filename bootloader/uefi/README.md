@@ -41,13 +41,25 @@ cannot be opened), the keys, and a row of dots that grows by one every 0.2 s.
 It waits `menu.wait=` seconds (0 to 30, 5 without the line; the line is not
 passed to the kernel), then blacks the screen, draws the logo and reads the
 kernel.  A boot that shows the kernel's messages (no `kmsg=quiet`) with no
-`logo=` and no `kmsg=console`, on a screen that holds at least 80 columns and
-24 rows of the characters, keeps the screen instead: only the cursor goes, and
-the loader leaves the characters in the bootstrap block, under which the
-kernel goes on writing.  The command line's rows stay the same way when what
-boots was typed there; a start from the menu's picture blacks the screen.  A
-start that still fails with such a screen up clears it before the firmware's
-text says why.
+`logo=`, on a screen that holds at least 80 columns and 24 rows of the
+characters, keeps the screen instead: only the cursor goes, and the loader
+leaves the characters in the bootstrap block, under which the kernel goes on
+writing.  The command line's rows stay the same way when what boots was typed
+there; a start from the menu's picture blacks the screen.  A start that still
+fails with such a screen up clears it before the firmware's text says why.
+
+With `kmsg=console` (written, or added by Ctrl) on such a boot, the loader's
+text kept back is written under the first screen's rows in the same characters,
+and its later text follows: a long line goes on in the next row, the bottom row
+moves everything up by one, and the mark goes when the rows first move.  The
+firmware's console would draw over that screen, so the loader does not call it
+there; it writes the same words to each serial console that is in the
+firmware's console list (a text output marked `ConsoleOutDevice` on a serial
+line), and a second screen shows none of this text.  When such a start fails,
+the screen is cleared and its rows are written again on the firmware's console
+before the reason (a serial console then has those lines twice).  Where the
+screen is not kept (a small screen, `menu.wait=0`, a `logo=`), or has no storage
+for a row, `kmsg=console` writes on the firmware's console over a black screen.
 Return ends the wait at once and starts, with or without a modifier,
 whose effect on the boot (below) stays.  A boot key first seen during the wait
 changes the line of what is started when the wait ends (Alt: the `.old`

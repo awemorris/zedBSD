@@ -26,8 +26,10 @@
  * warning, Ctrl or kmsg=console, or a machine without a screen.
  *
  * A boot that shows the kernel's messages under no logo (no kmsg=quiet, no
- * kmsg=console, no logo=) keeps the text screen on the display and leaves its
- * characters for the kernel, which goes on writing under them.
+ * logo=) keeps the text screen on the display and leaves its characters for
+ * the kernel, which goes on writing under them.  With kmsg=console the text
+ * kept back is written there too, and the loader's later text follows it; the
+ * firmware's serial consoles get the same words.
  */
 
 #include "include/uefi.h"
@@ -163,6 +165,14 @@
  */
 #define TEXT_SCREEN_MIN_ROWS		24U
 
+/* The most serial consoles that get the text written on the text screen. */
+#define CONSOLE_SERIAL_MAX		4U
+
+/* The device path nodes of a serial line (messaging, UART) and of a path's end. */
+#define DEVICE_PATH_MESSAGING		0x03U
+#define DEVICE_PATH_UART		0x0eU
+#define DEVICE_PATH_END_TYPE		0x7fU
+
 /*
  * What every step of the loader needs: the firmware's tables, whether the
  * progress text is kept back, the keyboard and the wait's length.
@@ -176,6 +186,17 @@ struct loader_context {
 
 	/* The progress text is kept back; console_flush() writes it out and lets it flow. */
 	int quiet_console;
+
+	/*
+	 * The text flows onto the loader's text screen, under what it shows,
+	 * instead of to the firmware's combined console, which would draw over
+	 * it; the serial consoles in that combined console are written
+	 * directly.  The view holds a row's storage while this is 1.
+	 */
+	int console_screen;
+	struct zbl_uefi_text_view console_view;
+	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *serial_consoles[CONSOLE_SERIAL_MAX];
+	unsigned serial_count;
 
 	/*
 	 * Text or the boot menu was drawn on the screen, so the picture the
@@ -507,6 +528,11 @@ static void byte_copy(void *destination, const void *source, UINTN size);
 static int guid_equal(const EFI_GUID *left, const EFI_GUID *right);
 static uint64_t find_acpi_rsdp(const EFI_SYSTEM_TABLE *system);
 static void console_ascii(struct loader_context *context, const char *string);
+static void console_output(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *output, const char *string);
+static int console_screen_open(struct loader_context *context, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
+static void console_screen_close(struct loader_context *context);
+static void console_serial_find(struct loader_context *context);
+static int console_path_is_serial(const EFI_DEVICE_PATH_PROTOCOL *path);
 static void console_hold(const char *string);
 static void console_flush(struct loader_context *context);
 static void console_clear_drawn(struct loader_context *context);
@@ -692,6 +718,8 @@ efi_main(
 	context.system = system;
 	context.boot = system->BootServices;
 	context.quiet_console = 1;
+	context.console_screen = 0;
+	context.serial_count = 0U;
 	context.screen_used = 0;
 	context.text_kept = 0;
 	context.text_record = 0;
@@ -1987,7 +2015,8 @@ usual_start(
  * Shows the logo, or the text, of the configuration to start, over a black
  * screen.  A screen nothing was drawn on keeps the firmware's picture when that
  * is the logo.  The text screen stays instead, without its cursor, when the
- * kernel can go on writing under it.
+ * kernel can go on writing under it; with kmsg=console the text kept back is
+ * written under it first.
  */
 static void
 show_chosen(
@@ -2002,10 +2031,21 @@ show_chosen(
 	int logo_shown;
 	int drawn;
 
+	console_asked = zbl_parameter_present(configuration->parameter_record.text,
+					      configuration->parameter_record.length,
+					      "kmsg=console");
+
 	/* A text screen the kernel goes on with is neither cleared nor covered. */
 	context->text_kept = text_screen_keep(context, configuration, gop, framebuffer_present ? framebuffer : 0);
-	if (context->text_kept)
-		return;
+	if (context->text_kept) {
+		if (!console_asked)
+			return;
+
+		/* kmsg=console goes on under it; without the storage it goes as below. */
+		if (console_screen_open(context, gop))
+			return;
+		context->text_kept = 0;
+	}
 	zbl_uefi_text_view_forget();
 
 	/* The first screen's or the menu's picture goes before the logo. */
@@ -2019,9 +2059,6 @@ show_chosen(
 		(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
 
 	/* kmsg=console without a logo to cover shows the text kept back. */
-	console_asked = zbl_parameter_present(configuration->parameter_record.text,
-					      configuration->parameter_record.length,
-					      "kmsg=console");
 	if (console_asked && !logo_shown)
 		console_flush(context);
 }
@@ -2029,10 +2066,9 @@ show_chosen(
 /*
  * Reports whether the text screen on the display is left for the kernel, and
  * takes its cursor away when it is.  That needs a boot that shows the kernel's
- * messages (no kmsg=quiet) with no logo= and no text of the loader's own
- * (kmsg=console), and a screen that still shows the text the loader drew, on a
- * grid the kernel draws the same characters on.  framebuffer is null on a boot
- * without one.
+ * messages (no kmsg=quiet) with no logo=, and a screen that still shows the
+ * text the loader drew, on a grid the kernel draws the same characters on.
+ * framebuffer is null on a boot without one.
  */
 static int
 text_screen_keep(
@@ -2044,7 +2080,6 @@ text_screen_keep(
 	const struct zbl_uefi_text_screen *screen;
 	char logo_path[ZBL_LOGO_PATH_MAX + 1U];
 	int quiet;
-	int console_asked;
 	int logo_named;
 	int hidden;
 
@@ -2066,13 +2101,6 @@ text_screen_keep(
 				      configuration->parameter_record.length,
 				      "kmsg=quiet");
 	if (quiet)
-		return 0;
-
-	/* kmsg=console writes the loader's own text over the display. */
-	console_asked = zbl_parameter_present(configuration->parameter_record.text,
-					      configuration->parameter_record.length,
-					      "kmsg=console");
-	if (console_asked)
 		return 0;
 
 	/* A logo that is named, readable or not, covers the screen. */
@@ -2522,6 +2550,7 @@ run_menu(
 	/* Text printed while the menu is up would draw over it. */
 	kept = context->quiet_console;
 	context->quiet_console = 1;
+	console_screen_close(context);
 
 	/* The menu's storage is taken with the first menu and kept; without it there is no menu. */
 	if (menu_storage == 0) {
@@ -3094,21 +3123,37 @@ find_acpi_rsdp(
 	return (uint64_t)(uintptr_t)acpi10;
 }
 
-/* Writes an ASCII string to the firmware console, or keeps it back. */
+/*
+ * Writes an ASCII string to the console, or keeps it back.  The console is the
+ * loader's text screen with the serial consoles while kmsg=console goes on
+ * under it, else the firmware's.
+ */
 static void
 console_ascii(
 	struct loader_context *context,
 	const char *string)
 {
-	CHAR16 buffer[128];
-	UINTN used;
-
-	used = 0;
+	unsigned index;
+	int written;
 
 	/* Kept back until something needs the text read. */
 	if (context->quiet_console) {
 		console_hold(string);
 		return;
+	}
+
+	if (context->console_screen) {
+		written = zbl_uefi_text_view_write(&context->console_view, string);
+		if (written) {
+			/* A serial console that fails or refuses the words is not retried. */
+			for (index = 0U; index < context->serial_count; index++)
+				console_output(context->serial_consoles[index], string);
+			context->screen_used = 1;
+			return;
+		}
+
+		/* A screen that cannot be written any more: the firmware's console takes over. */
+		console_screen_close(context);
 	}
 
 	/* A firmware without a text console shows nothing. */
@@ -3119,8 +3164,21 @@ console_ascii(
 	/* The text draws over what is on the screen. */
 	context->screen_used = 1;
 	zbl_uefi_text_view_forget();
+	console_output(context->system->ConOut, string);
+}
 
-	/* Converts the string to UTF-16 with CRLF line ends, writing out each full buffer. */
+/* Writes a string to one of the firmware's text outputs, in UTF-16 with CRLF line ends. */
+static void
+console_output(
+	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *output,
+	const char *string)
+{
+	CHAR16 buffer[128];
+	UINTN used;
+
+	used = 0;
+
+	/* Converts the string, writing out each full buffer. */
 	while (*string != 0) {
 		/* A line feed is preceded by a carriage return. */
 		if (*string == '\n' && used + 2U < 128U) {
@@ -3140,14 +3198,129 @@ console_ascii(
 		 */
 		if (used >= 126U) {
 			buffer[used] = 0;
-			context->system->ConOut->OutputString(context->system->ConOut, buffer);
+			output->OutputString(output, buffer);
 			used = 0;
 		}
 	}
 
 	/* Writes out the rest. */
 	buffer[used] = 0;
-	context->system->ConOut->OutputString(context->system->ConOut, buffer);
+	output->OutputString(output, buffer);
+}
+
+/*
+ * Turns the text to the loader's text screen, under what it shows, and writes
+ * out what was kept back.  Returns 0, changing nothing, when the screen cannot
+ * be written.
+ */
+static int
+console_screen_open(
+	struct loader_context *context,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
+{
+	int opened;
+
+	/* A row's storage, taken before the memory map so that it stays in it. */
+	opened = zbl_uefi_text_view_console(&context->console_view, context->boot, gop);
+	if (!opened)
+		return 0;
+
+	console_serial_find(context);
+	context->console_screen = 1;
+	console_flush(context);
+
+	/* Succeeded: the text goes on the screen. */
+	return 1;
+}
+
+/* Turns the text back to the firmware's console; the screen stays as it is. */
+static void
+console_screen_close(
+	struct loader_context *context)
+{
+	if (!context->console_screen)
+		return;
+
+	zbl_uefi_text_view_close(&context->console_view);
+	context->console_screen = 0;
+}
+
+/*
+ * Takes the serial consoles that the firmware's combined console writes to:
+ * the text outputs that carry its mark and sit on a serial line.  A firmware
+ * that marks none gets the text on the screen only.
+ */
+static void
+console_serial_find(
+	struct loader_context *context)
+{
+	EFI_BOOT_SERVICES *boot;
+	EFI_HANDLE *handles;
+	EFI_STATUS status;
+	void *interface;
+	UINTN count;
+	UINTN index;
+
+	boot = context->boot;
+	context->serial_count = 0U;
+
+	/* Every text output; without one, or without a way to ask, there is none. */
+	if (boot->LocateHandleBuffer == 0 || boot->HandleProtocol == 0)
+		return;
+	handles = 0;
+	count = 0U;
+	status = boot->LocateHandleBuffer(ByProtocol, &EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL_GUID, 0, &count, &handles);
+	if (EFI_ERROR(status) || handles == 0)
+		return;
+
+	for (index = 0U; index < count && context->serial_count < CONSOLE_SERIAL_MAX; index++) {
+		/* One the combined console does not write to is left alone. */
+		status = boot->HandleProtocol(handles[index], &EFI_CONSOLE_OUT_DEVICE_GUID, &interface);
+		if (EFI_ERROR(status))
+			continue;
+
+		/* A screen's console is not a serial line. */
+		status = boot->HandleProtocol(handles[index], &EFI_DEVICE_PATH_PROTOCOL_GUID, &interface);
+		if (EFI_ERROR(status) || !console_path_is_serial(interface))
+			continue;
+
+		status = boot->HandleProtocol(handles[index], &EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL_GUID, &interface);
+		if (EFI_ERROR(status) || interface == 0)
+			continue;
+		context->serial_consoles[context->serial_count] = interface;
+		context->serial_count++;
+	}
+
+	/* The list of handles is the loader's to give back. */
+	(void)boot->FreePool(handles);
+}
+
+/* Reports whether a device path goes through a serial line. */
+static int
+console_path_is_serial(
+	const EFI_DEVICE_PATH_PROTOCOL *path)
+{
+	const uint8_t *node;
+	UINTN length;
+	unsigned seen;
+
+	if (path == 0)
+		return 0;
+
+	/* Node by node to the end node; the count bounds a path that never ends. */
+	node = (const uint8_t *)path;
+	for (seen = 0U; seen < 32U; seen++) {
+		path = (const EFI_DEVICE_PATH_PROTOCOL *)(const void *)node;
+		if (path->Type == DEVICE_PATH_END_TYPE)
+			return 0;
+		if (path->Type == DEVICE_PATH_MESSAGING && path->SubType == DEVICE_PATH_UART)
+			return 1;
+		length = (UINTN)path->Length[0] | (UINTN)path->Length[1] << 8;
+		if (length < sizeof(*path))
+			return 0;
+		node += length;
+	}
+	return 0;
 }
 
 /* Keeps a string back, dropping the oldest bytes when there is no room. */
@@ -3198,13 +3371,20 @@ console_flush(
 /*
  * Clears the display for the firmware's text when the loader's own text screen
  * is on it, which the firmware would write over.  Text the firmware has already
- * written stays, and so does everything when it cannot clear.
+ * written stays, and so does everything when it cannot clear.  Where the
+ * loader's text was flowing on the screen, the rows it showed are written again
+ * on the firmware's console, so that what led to the failure can be read.
  */
 static void
 console_clear_drawn(
 	struct loader_context *context)
 {
 	const struct zbl_uefi_text_screen *screen;
+	char line[ZBL_TEXT_COLUMNS + 2U];
+	unsigned row;
+	unsigned column;
+	unsigned end;
+	unsigned rows;
 
 	/* Only the loader's text screen is in the way. */
 	screen = zbl_uefi_text_view_screen();
@@ -3218,6 +3398,31 @@ console_clear_drawn(
 	/* The result is not looked at: the text is written either way. */
 	(void)context->system->ConOut->ClearScreen(context->system->ConOut);
 	zbl_uefi_text_view_forget();
+	if (!context->console_screen)
+		return;
+	console_screen_close(context);
+
+	/* The rows down to the last one that holds a character. */
+	rows = 0U;
+	for (row = 0U; row < screen->layout.rows; row++) {
+		for (column = 0U; column < screen->layout.columns; column++) {
+			if (screen->text[row][column] != ' ')
+				rows = row + 1U;
+		}
+	}
+
+	/* Each row without the spaces at its end. */
+	for (row = 0U; row < rows; row++) {
+		end = 0U;
+		for (column = 0U; column < screen->layout.columns; column++) {
+			line[column] = (char)screen->text[row][column];
+			if (line[column] != ' ')
+				end = column + 1U;
+		}
+		line[end] = '\n';
+		line[end + 1U] = 0;
+		console_ascii(context, line);
+	}
 }
 
 /* Writes a label and a 64-bit value in hexadecimal on its own line. */
