@@ -659,7 +659,8 @@ A change keeps the whole file on the disk until the server has it:
    changes' directory, and only then is the request answered.  Any failure
    answers `ENOSPC` or `EIO` and changes nothing.  A server that only reads
    refuses with `EROFS`.  A truncating open begins an empty change and does not
-   touch the server; if its answer is not taken (`UNUSED`), the change goes.
+   touch the server; if its answer is not taken (`UNUSED`) and nothing of it
+   was sent yet, the change goes.
 2. **While a change is there**, the file is served from it: an open asks the
    server nothing, so it works while the connection is lost, and the name shows
    the change's size and times.  The name and the folders above it stay also
@@ -669,9 +670,12 @@ A change keeps the whole file on the disk until the server has it:
 3. **Release**: the bytes are flushed, the record says `CLOSED`, and one of two
    sender threads sends the file.  It writes into the server's file only while
    that file is the version the change began from, and only the units whose
-   hash differs, then the size and the flush, closes, sets the time, and takes
-   the version.  A version that is not the change's own blocks the change; so
-   do errors that would not go away (`EACCES`, `ENOSPC`, `ENOENT`, ...).  A
+   hash differs, then the size and the flush, sets the time on the open file,
+   and closes it.  The version becomes the change's own only from what the open
+   file tells, when the size is one the change's writing can have left; a look
+   at the name then checks that it shows that version.  A version that is not
+   the change's own blocks the change; so do errors that would not go away
+   (`EACCES`, `ENOSPC`, `ENOENT`, ...).  A
    lost connection is tried again, after 1 second and then less often, at most
    every 30 seconds.  A blocked change is tried again once when it is synced or
    changed and released again.

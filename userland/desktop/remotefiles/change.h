@@ -59,7 +59,7 @@ struct rf_change;		/* one changed file, from the MODIFY until the server has it 
 enum rf_change_end {
 	RF_CHANGE_SAME,			/* it did not change it */
 	RF_CHANGE_CHANGED,
-	RF_CHANGE_UNUSED		/* a truncating open that nobody used */
+	RF_CHANGE_UNUSED		/* a truncating open that nobody used; thrown away only while nothing of it was sent */
 };
 
 void rf_changes_defaults(struct rf_changes_options *options);	/* the numbers above; the rest zero */

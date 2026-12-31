@@ -182,6 +182,14 @@ static const struct server_kind server_kinds[] = {
 static const struct server_kind *kind = &server_kinds[0];
 static size_t theirs_size;	/* the bytes of the other client's file in the actions */
 
+/* A call of the backend held by the test. */
+static struct {
+	pthread_mutex_t lock;
+	pthread_cond_t wake;
+	int entered;
+	int released;
+} hold = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0 };
+
 /* The faults of fsync: the n-th from now on a directory or a file fails with fault_errno. */
 static pthread_mutex_t fault_lock = PTHREAD_MUTEX_INITIALIZER;
 static int fault_armed;
@@ -312,6 +320,8 @@ static void test_other_unchanged(void);
 static void test_time_refused(void);
 static void test_partial_room(void);
 static void test_close_silent(void);
+static void hold_call(void *server);
+static void test_emptying_unused(void);
 static void test_disk_full(void);
 
 int
@@ -358,6 +368,7 @@ main(
 	test_left();
 	test_concurrent();
 	test_closed_unsure();
+	test_emptying_unused();
 	test_long_compare();
 	test_disk_full();
 
@@ -3691,10 +3702,16 @@ test_close_silent(void)
 		CHECK(server_is(&world, "a.txt", mine, size));
 		CHECK(local_holds(&world, mine, size));
 		CHECK(ended_count(&world) == 0U);
+
+		/* Nothing changed: nothing was sent before it stopped. */
+		if (which == 2)
+			CHECK(spy.writes == 0U);
+
+		/* An fsync tries once more, and hears of it: the other version, or again a close that tells nothing. */
 		result_open(&result);
 		rf_changes_sync(world.changes, joined, result_done, &result);
 		error = result_wait(&result, LONG_MS);
-		CHECK(error == (which == 2 ? EACCES : EIO));
+		CHECK(error == EIO);
 		rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
 		(void)close(descriptor);
 		free(mine);
@@ -3702,6 +3719,66 @@ test_close_silent(void)
 		world_close(&world);
 	}
 	printf("a close that tells nothing: sent once, then blocked with the reason\n");
+}
+
+/* Holds the call it runs before until the test lets it go. */
+static void
+hold_call(
+	void *server)
+{
+	(void)server;
+	(void)pthread_mutex_lock(&hold.lock);
+	hold.entered = 1;
+	(void)pthread_cond_broadcast(&hold.wake);
+	while (hold.released == 0)
+		(void)pthread_cond_wait(&hold.wake, &hold.lock);
+	(void)pthread_mutex_unlock(&hold.lock);
+}
+
+/*
+ * A truncating open closed unused while the emptying of the server's file is
+ * under way: the server is being changed, so the change is not thrown away and
+ * the empty file is sent.
+ */
+static void
+test_emptying_unused(void)
+{
+	struct world world;
+	struct rf_change *change;
+	struct rf_version version;
+	struct rf_info info;
+	struct fsync_result result;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	server_look(&world, "a.txt", &info);
+	rf_version_of(&info, &version);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	(void)pthread_mutex_lock(&hold.lock);
+	hold.entered = 0;
+	hold.released = 0;
+	(void)pthread_mutex_unlock(&hold.lock);
+	spy_before(SPY_RESIZE, 1, hold_call);
+	CHECK(rf_changes_begin_empty(world.changes, NODE, "a.txt", &version, &change, &descriptor) == 0);
+	result_open(&result);
+	rf_changes_sync(world.changes, change, result_done, &result);
+	(void)pthread_mutex_lock(&hold.lock);
+	while (hold.entered == 0)
+		(void)pthread_cond_wait(&hold.wake, &hold.lock);
+	(void)pthread_mutex_unlock(&hold.lock);
+	rf_changes_leave(world.changes, change, RF_CHANGE_UNUSED, NULL, NULL);
+	(void)pthread_mutex_lock(&hold.lock);
+	hold.released = 1;
+	(void)pthread_cond_broadcast(&hold.wake);
+	(void)pthread_mutex_unlock(&hold.lock);
+	CHECK(result_wait(&result, LONG_MS) == 0);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	CHECK(server_is(&world, "a.txt", (const unsigned char *)"", 0));
+	CHECK(edit_files(&world) == 0U);
+	(void)close(descriptor);
+	world_close(&world);
+	printf("unused while the server is being emptied: kept, and the empty file sent\n");
 }
 
 /* One failure with the connection kept, at a call after the first write: the change still reaches the server. */

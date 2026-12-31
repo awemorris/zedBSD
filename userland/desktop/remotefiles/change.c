@@ -290,7 +290,8 @@ rf_changes_begin(
 	}
 
 	/* The server's file is the version of the copy, and its units are those hashes. */
-	made->server_size = made->edit->seen.size;
+	made->size_low = made->edit->seen.size;
+	made->size_high = made->edit->seen.size;
 	made->modified = made->edit->modified;
 	made->changed = made->edit->changed;
 	rf_change_hash_base(changes, made);
@@ -431,21 +432,20 @@ rf_changes_begin_empty(
 	}
 
 	/* A truncation is a change at this time, and an open with O_TRUNC counts as a MODIFY. */
-	made->server_size = version.size;
+	made->size_low = version.size;
+	made->size_high = version.size;
 	made->modified = made->edit->modified;
 	made->changed = made->edit->changed;
 	made->users = 1U;
 	made->modifiers = 1U;
 	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
 
-	/* The new one holds the older one, and accepts the time the older one asked for. */
+	/* The new one holds the older one. */
 	(void)pthread_mutex_lock(&changes->lock);
 
 	if (before != NULL) {
 		made->over = before;
 		before->held_by = made;
-		made->timed = before->timed;
-		made->timed_at = before->timed_at;
 		rf_change_give_back(changes, before);
 	}
 	change_link(changes, made);
@@ -646,8 +646,8 @@ rf_changes_leave(
 			change->changed = *changed;
 		change_release(change);
 	} else if (end == RF_CHANGE_UNUSED && change->empty != 0 && change->users == 0 &&
-		   change->epoch == 0 && change->unwanted == 0) {
-		/* A truncating open nobody used: the old contents stand. */
+		   change->epoch == 0 && change->unwanted == 0 && change->touched == 0) {
+		/* A truncating open nobody used, with the server untouched: the old contents stand. */
 		change_discard(changes, change, &answers);
 	}
 
@@ -1155,18 +1155,13 @@ change_discard(
 	change->over = NULL;
 	change->held_by = NULL;
 
-	/* The older one goes on; its fsyncs stay. */
-	if (older != NULL) {
-		if (newer == NULL)
-			older->due_ms = change->due_ms;
-		rf_change_move_waiters(change, older);
-
-		/* An older one whose disk may have lost bytes answers them at once. */
-		if (older->doubtful != 0)
-			rf_change_answer_all(older, EIO, answers);
-	} else {
-		rf_change_answer_all(change, 0, answers);
-	}
+	/*
+	 * The older one goes on, with its own fsyncs.  Those of the thrown one
+	 * waited for bytes that nobody keeps: they are not answered 0.
+	 */
+	if (older != NULL && newer == NULL)
+		older->due_ms = change->due_ms;
+	rf_change_answer_all(change, EIO, answers);
 	(void)pthread_cond_broadcast(&changes->wake);
 }
 
