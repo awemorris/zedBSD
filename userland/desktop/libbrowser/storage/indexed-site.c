@@ -821,6 +821,7 @@ wb_idb_store_make_room(
 {
 	enum wb_idb_result result;
 	uint64_t before;
+	uint64_t used;
 	int ready;
 	int enough;
 
@@ -857,10 +858,19 @@ wb_idb_store_make_room(
 	if (result == WB_IDB_OK)
 		result = site_room_asides(store, before, bytes, 1);
 
-	/* Whole sites, when asked and the limit was not held up to what they have. */
+	/*
+	 * Whole sites, when asked and the limit was not held up to what they have.
+	 * Sites with no database open leave memory first; what that changes in the
+	 * count is not freed.
+	 */
 	enough = site_room_enough(store, before, bytes);
-	if (result == WB_IDB_OK && sites != 0 && store->budget.held_down == 0 && enough == 0)
-		(void)site_room_sites(store, keep, before, bytes);
+	if (result == WB_IDB_OK && sites != 0 && store->budget.held_down == 0 && enough == 0) {
+		used = store->budget.used;
+		result = site_room_leave_memory(store, keep);
+		before = wb_idb_room_less(wb_idb_room_add(before, store->budget.used), used);
+		if (result == WB_IDB_OK)
+			(void)site_room_sites(store, keep, before, bytes);
+	}
 
 	/* Succeeded: what was freed, also when memory ran out on the way. */
 	return wb_idb_room_less(before, store->budget.used);
@@ -1401,7 +1411,7 @@ site_room_leave_memory(
 }
 
 /*
- * Removes whole sites not in memory, the one used longest ago first, until
+ * Removes whole sites of the ledger, the one used longest ago first, until
  * enough is free; keep is never taken.  Returns WB_IDB_OK or
  * WB_IDB_NO_MEMORY.
  */
@@ -1418,21 +1428,14 @@ site_room_sites(
 	struct site_room_row *oldest;
 	const struct wb_idb_ledger_site *row;
 	enum wb_idb_result result;
-	uint64_t used;
 	size_t i;
 	int same;
 	int enough;
 	int error;
 
-	/* Sites with no database open leave memory first, which frees nothing by itself. */
-	used = store->budget.used;
-	result = site_room_leave_memory(store, keep);
-	before = wb_idb_room_less(wb_idb_room_add(before, store->budget.used), used);
-	if (result != WB_IDB_OK)
-		return result;
-
 	/* The rows that keep bytes, but keep's. */
 	wb_vector_init(&rows, sizeof(struct site_room_row));
+	result = WB_IDB_OK;
 	for (i = 0; result == WB_IDB_OK && i < store->ledger.sites.count; i++) {
 		row = wb_vector_at(&store->ledger.sites, i);
 		if (row->used == 0)
