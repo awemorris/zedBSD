@@ -71,6 +71,8 @@ struct parser_state {
 	struct wb_vector font_faces;
 	/* The @font-palette-values rules (struct css_sheet_palette). */
 	struct wb_vector palettes;
+	/* The @view-transition rules (struct css_sheet_transition). */
+	struct wb_vector transitions;
 	struct wb_vector try_rules;
 	struct wb_vector keyframes;
 	struct wb_vector properties;
@@ -432,6 +434,11 @@ static int parser_font_width(struct css_parse *parse, const struct css_token *to
 static int parser_font_variations(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_keep_font_faces(struct parser_state *state);
 static int parser_keep_palettes(struct parser_state *state);
+static int parser_keep_transitions(struct parser_state *state);
+static int parser_transition_rule(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
+static int parser_transition_parse(struct vm_heap *heap, const struct css_token *body, size_t body_count, int *navigation, struct wb_vector *types, int *has_types);
+static int parser_transition_types(struct vm_heap *heap, struct token_range value, struct wb_vector *types, int *valid);
+static int parser_transition_word(const struct css_token *token);
 static int parser_palette_rule(struct parser_state *state, const struct css_token *name_tokens, size_t name_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
 static uint32_t parser_selector_depth(const struct css_selector *selector);
@@ -617,6 +624,7 @@ parser_sheet_back(
 	wb_vector_init(&state.import_starts, sizeof(size_t));
 	wb_vector_init(&state.font_faces, sizeof(struct css_font_face));
 	wb_vector_init(&state.palettes, sizeof(struct css_sheet_palette));
+	wb_vector_init(&state.transitions, sizeof(struct css_sheet_transition));
 	wb_vector_init(&state.try_rules, sizeof(struct css_try_rule));
 	wb_vector_init(&state.keyframes, sizeof(struct css_keyframes_rule));
 	wb_vector_init(&state.properties, sizeof(struct css_property_rule));
@@ -647,6 +655,8 @@ parser_sheet_back(
 		error = parser_keep_font_faces(&state);
 	if (error == 0)
 		error = parser_keep_palettes(&state);
+	if (error == 0)
+		error = parser_keep_transitions(&state);
 	if (error == 0 && state.try_rules.count != 0) {
 		sheet->try_rules = wb_arena_alloc(&sheet->arena, state.try_rules.count * sizeof(struct css_try_rule));
 		if (sheet->try_rules == NULL)
@@ -660,6 +670,7 @@ parser_sheet_back(
 	wb_vector_release(&state.import_starts);
 	wb_vector_release(&state.font_faces);
 	wb_vector_release(&state.palettes);
+	wb_vector_release(&state.transitions);
 	if (error == 0 && state.keyframes.count != 0) {
 		sheet->keyframes = wb_arena_alloc(&sheet->arena, state.keyframes.count * sizeof(struct css_keyframes_rule));
 		if (sheet->keyframes == NULL)
@@ -2476,6 +2487,7 @@ parser_at_rule(
 	int is_property;
 	int is_starting;
 	int is_palette;
+	int is_transition;
 	int is_kept;
 	int is_namespace;
 	int outer_starting;
@@ -2518,12 +2530,13 @@ parser_at_rule(
 	is_property = css_ident_equal(&tokens[0], "property");
 	is_starting = css_ident_equal(&tokens[0], "starting-style");
 	is_palette = css_ident_equal(&tokens[0], "font-palette-values");
+	is_transition = css_ident_equal(&tokens[0], "view-transition");
 
 	/* The rules the CSSOM keeps that are not acted on here: their block ends the place of an @import all the same. */
 	is_kept = css_ident_equal(&tokens[0], "page") || css_ident_equal(&tokens[0], "counter-style") ||
-	    css_ident_equal(&tokens[0], "font-feature-values") || css_ident_equal(&tokens[0], "view-transition");
+	    css_ident_equal(&tokens[0], "font-feature-values");
 	if (!is_media && !is_supports && !is_layer && !is_font_face && !is_scope && !is_container && !is_try && !is_keyframes &&
-	    !is_property && !is_starting && !is_palette && !is_kept)
+	    !is_property && !is_starting && !is_palette && !is_transition && !is_kept)
 		return 0;
 	open = 1;
 	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY) {
@@ -2550,7 +2563,7 @@ parser_at_rule(
 	}
 
 	/* In a style rule, and right in an @scope nested in one, only the blocks that group rules count. */
-	if ((state->style != NULL || state->rules_depth == state->scope_depth) && (is_font_face || is_keyframes || is_property || is_try || is_palette))
+	if ((state->style != NULL || state->rules_depth == state->scope_depth) && (is_font_face || is_keyframes || is_property || is_try || is_palette || is_transition))
 		return 0;
 
 	/* What is before the block.  An @layer block with a bad name is dropped, as if it were not there: an @import may still follow. */
@@ -2588,6 +2601,12 @@ parser_at_rule(
 	/* An @font-palette-values block's descriptors (kept with the media list it is nested in). */
 	if (is_palette) {
 		error = parser_palette_rule(state, tokens + 1, open - 1U, tokens + open + 1U, body_count, media);
+		return error;
+	}
+
+	/* An @view-transition block's descriptors (kept with the media list it is nested in and its layer). */
+	if (is_transition) {
+		error = parser_transition_rule(state, tokens + 1, open - 1U, tokens + open + 1U, body_count, media);
 		return error;
 	}
 
@@ -9467,6 +9486,254 @@ parser_palette_rule(
 	return 0;
 }
 
+/* Moves the @view-transition rules into the sheet's arena. */
+static int
+parser_keep_transitions(
+	struct parser_state *state)
+{
+	struct css_sheet *sheet;
+	size_t count;
+
+	/* A sheet without rules keeps nothing. */
+	sheet = state->sheet;
+	count = state->transitions.count;
+	if (count == 0)
+		return 0;
+
+	/* The rules. */
+	sheet->transitions = wb_arena_alloc(&sheet->arena, count * sizeof(struct css_sheet_transition));
+	if (sheet->transitions == NULL)
+		return ENOMEM;
+	memcpy(sheet->transitions, state->transitions.items, count * sizeof(struct css_sheet_transition));
+
+	/* Succeeded: the sheet has its rules. */
+	sheet->transition_count = count;
+	return 0;
+}
+
+/* Reads a sheet's @view-transition rule, which a prelude drops. */
+static int
+parser_transition_rule(
+	struct parser_state *state,
+	const struct css_token *prelude,
+	size_t prelude_count,
+	const struct css_token *body,
+	size_t body_count,
+	const struct css_media *media)
+{
+	struct css_sheet_transition transition;
+	struct token_range names;
+	struct wb_vector types;
+	int has_types;
+	int error;
+
+	/* The rule has no prelude. */
+	names.tokens = prelude;
+	names.count = prelude_count;
+	names = parser_trim(names);
+	if (names.count != 0U)
+		return 0;
+
+	/* What its descriptors say. */
+	memset(&transition, 0, sizeof(transition));
+	wb_vector_init(&types, sizeof(struct vm_string *));
+	error = parser_transition_parse(state->heap, body, body_count, &transition.navigation, &types, &has_types);
+	if (error == 0 && types.count != 0U) {
+		transition.types = wb_arena_alloc(&state->sheet->arena, types.count * sizeof(struct vm_string *));
+		if (transition.types == NULL) {
+			error = ENOMEM;
+		} else {
+			memcpy(transition.types, types.items, types.count * sizeof(struct vm_string *));
+			transition.type_count = types.count;
+		}
+	}
+	wb_vector_release(&types);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Kept with the @media around it and the layer it is in. */
+	transition.media = media;
+	transition.layer = state->layer;
+	error = wb_vector_push(&state->transitions, &transition);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Succeeded: the sheet has the rule. */
+	return 0;
+}
+
+/*
+ * Reads the descriptors of an @view-transition block: navigation (enum css_view_transition_navigation) and types (the atoms
+ * pushed to types, *has_types nonzero once one reads).  A descriptor that does not read, an !important one and a nested
+ * block are passed over, and the last one that reads wins.  Returns 0, or ENOMEM.
+ */
+static int
+parser_transition_parse(
+	struct vm_heap *heap,
+	const struct css_token *body,
+	size_t body_count,
+	int *navigation,
+	struct wb_vector *types,
+	int *has_types)
+{
+	struct token_range value;
+	struct wb_vector made;
+	size_t start;
+	size_t index;
+	size_t colon;
+	size_t at;
+	int block;
+	int is_important;
+	int is_word;
+	int taken;
+	int error;
+
+	/* Nothing is said until a descriptor reads. */
+	*navigation = CSS_VIEW_TRANSITION_UNSET;
+	*has_types = 0;
+
+	/* Each declaration runs to a semicolon outside blocks, and a {} block (a nested rule's) ends one too. */
+	start = 0U;
+	while (start < body_count) {
+		index = start;
+		block = 0;
+		while (index < body_count && body[index].type != CSS_TOKEN_SEMICOLON && !block) {
+			if (body[index].type == CSS_TOKEN_OPEN_CURLY)
+				block = 1;
+			if (body[index].type == CSS_TOKEN_FUNCTION || body[index].type == CSS_TOKEN_OPEN_PAREN ||
+			    body[index].type == CSS_TOKEN_OPEN_SQUARE || body[index].type == CSS_TOKEN_OPEN_CURLY)
+				index = parser_skip_block(body, body_count, index);
+			else
+				index++;
+		}
+		at = start;
+		while (at < index && body[at].type == CSS_TOKEN_WHITESPACE)
+			at++;
+		colon = at + 1U;
+		while (colon < index && body[colon].type == CSS_TOKEN_WHITESPACE)
+			colon++;
+
+		/* The next one starts after the semicolon, or right after a block. */
+		start = block ? index : index + 1U;
+		if (at >= index || body[at].type != CSS_TOKEN_IDENT || colon >= index || body[colon].type != CSS_TOKEN_COLON)
+			continue;
+
+		/* Its value, without the space around it; an empty one and an !important one are not valid. */
+		value.tokens = body + colon + 1U;
+		value.count = index - colon - 1U;
+		value = parser_trim(value);
+		if (value.count == 0U)
+			continue;
+		is_important = parser_descriptor_important(value);
+		if (is_important)
+			continue;
+
+		/* navigation: auto or none. */
+		is_word = css_ident_equal(&body[at], "navigation");
+		if (is_word) {
+			if (value.count != 1U || value.tokens[0].type != CSS_TOKEN_IDENT)
+				continue;
+			is_word = css_ident_equal(&value.tokens[0], "auto");
+			if (is_word) {
+				*navigation = CSS_VIEW_TRANSITION_AUTO;
+				continue;
+			}
+			is_word = css_ident_equal(&value.tokens[0], "none");
+			if (is_word)
+				*navigation = CSS_VIEW_TRANSITION_NONE;
+			continue;
+		}
+
+		/* types: none, or names of the types. */
+		is_word = css_ident_equal(&body[at], "types");
+		if (!is_word)
+			continue;
+		wb_vector_init(&made, sizeof(struct vm_string *));
+		error = parser_transition_types(heap, value, &made, &taken);
+		if (error == 0 && taken) {
+			wb_vector_clear(types);
+			for (at = 0U; error == 0 && at < made.count; at++)
+				error = wb_vector_push(types, wb_vector_at(&made, at));
+			*has_types = 1;
+		}
+		wb_vector_release(&made);
+		if (error != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: what the block says. */
+	return 0;
+}
+
+/*
+ * Reads types' value: none (no name), or names that are <custom-ident>s but none, default, the CSS-wide keywords and those
+ * that start with -ua-.  *valid is 0 when the value does not read.  Returns 0, or ENOMEM.
+ */
+static int
+parser_transition_types(
+	struct vm_heap *heap,
+	struct token_range value,
+	struct wb_vector *types,
+	int *valid)
+{
+	struct vm_string *name;
+	size_t index;
+	int is_none;
+	int word;
+	int error;
+
+	/* none alone: no types. */
+	*valid = 0;
+	is_none = css_ident_equal(&value.tokens[0], "none");
+	if (value.count == 1U && value.tokens[0].type == CSS_TOKEN_IDENT && is_none) {
+		*valid = 1;
+		return 0;
+	}
+
+	/* Names separated by spaces. */
+	for (index = 0U; index < value.count; index++) {
+		if (value.tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		word = parser_transition_word(&value.tokens[index]);
+		if (!word)
+			return 0;
+		name = css_atom_from_units(heap, value.tokens[index].text, value.tokens[index].length);
+		if (name == NULL)
+			return ENOMEM;
+		error = wb_vector_push(types, &name);
+		if (error != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the names. */
+	*valid = 1;
+	return 0;
+}
+
+/* Tells whether a token is a type name of a view transition. */
+static int
+parser_transition_word(
+	const struct css_token *token)
+{
+	int disallowed;
+	int is_none;
+
+	/* An identifier that is no reserved word. */
+	disallowed = parser_ident_disallowed_custom(token);
+	if (disallowed)
+		return 0;
+	is_none = css_ident_equal(token, "none");
+	if (is_none)
+		return 0;
+
+	/* The user agent's own names start with -ua- (only in lowercase). */
+	if (token->length >= 4U && token->text[0] == '-' && token->text[1] == 'u' && token->text[2] == 'a' && token->text[3] == '-')
+		return 0;
+
+	/* Succeeded: a name a page may give. */
+	return 1;
+}
+
 /* Finds the name of an @font-palette-values rule in its prelude: one <dashed-ident>, or NULL. */
 static const struct css_token *
 parser_palette_name(
@@ -9895,6 +10162,66 @@ css_palette_rule_parse(
 	error = parser_palette_parse(heap, arena, pre_tokens, pre_count, body_tokens, body_count, rule, valid);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: *valid says whether there is one. */
+	return 0;
+}
+
+/*
+ * Reads an @view-transition rule from its prelude and body text for the CSSOM: its navigation, and the atoms of its types
+ * (heap's), pushed to types.  *valid is 0 when the rule has a prelude; a bad descriptor is only dropped.
+ * Returns 0, or ENOMEM.
+ */
+int
+css_view_transition_rule_parse(
+	struct vm_heap *heap,
+	const uint16_t *prelude,
+	size_t prelude_length,
+	const uint16_t *body,
+	size_t body_length,
+	int *navigation,
+	struct wb_vector *types,
+	int *has_types,
+	int *valid)
+{
+	struct wb_arena arena;
+	struct css_token *pre_tokens;
+	struct css_token *body_tokens;
+	struct token_range names;
+	size_t pre_count;
+	size_t body_count;
+	int error;
+
+	/* The two texts as tokens, without their ends. */
+	*navigation = CSS_VIEW_TRANSITION_UNSET;
+	*has_types = 0;
+	*valid = 0;
+	wb_arena_init(&arena, 1024U);
+	pre_tokens = NULL;
+	body_tokens = NULL;
+	pre_count = 0U;
+	body_count = 0U;
+	error = css_tokenize(&arena, prelude, prelude_length, &pre_tokens, &pre_count);
+	if (error == 0)
+		error = css_tokenize(&arena, body, body_length, &body_tokens, &body_count);
+	if (error == 0) {
+		if (pre_count > 0U && pre_tokens[pre_count - 1U].type == CSS_TOKEN_EOF)
+			pre_count--;
+		if (body_count > 0U && body_tokens[body_count - 1U].type == CSS_TOKEN_EOF)
+			body_count--;
+
+		/* The rule has no prelude; its descriptors. */
+		names.tokens = pre_tokens;
+		names.count = pre_count;
+		names = parser_trim(names);
+		if (names.count == 0U) {
+			*valid = 1;
+			error = parser_transition_parse(heap, body_tokens, body_count, navigation, types, has_types);
+		}
+	}
+	wb_arena_release(&arena);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : 0;
 
 	/* Succeeded: *valid says whether there is one. */
 	return 0;

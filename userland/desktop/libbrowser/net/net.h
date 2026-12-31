@@ -422,9 +422,10 @@ typedef void (*net_request_progress)(void *context, struct net_request *request)
 struct net_progress {
 	int head;
 	int status;
-	/* With the head: the redirects followed, and how many of their responses had a Cross-Origin-Opener-Policy. */
+	/* With the head: the redirects followed, how many of their responses had a Cross-Origin-Opener-Policy, and how many went to another origin. */
 	int redirects;
 	int opener_policy_hops;
+	int origin_changes;
 	int sent_moved;
 	size_t sent;
 	struct wb_buffer headers;
