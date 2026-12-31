@@ -127,6 +127,9 @@ static void test_gfx_rect_bounds(void);
 static void test_server_dimension_bounds(void);
 static void test_security0_exact_bytes(void);
 static void test_client_description(void);
+static void test_general_set(const uint8_t *set, uint16_t extra_flags);
+static void test_demand_active_sets(void);
+static void test_server_order_and_input(const uint8_t *order, const uint8_t *input);
 static void test_core_protocol(uint32_t protocol);
 static void test_resize_before_display_control(void);
 static void test_license_refusals(void);
@@ -323,6 +326,7 @@ main(
 	/* Tests byte-identical TLS-only (security=0) output and NLA negotiation/MCS checks. */
 	test_security0_exact_bytes();
 	test_client_description();
+	test_demand_active_sets();
 	test_resize_before_display_control();
 	test_license_refusals();
 	test_reactivation();
@@ -3578,6 +3582,8 @@ test_confirm_active_sets(
 	uint16_t seen;
 	uint16_t set_type;
 	uint16_t set_len;
+	int has_general;
+	int has_bitmap;
 	int has_order;
 	int has_input;
 
@@ -3596,6 +3602,8 @@ test_confirm_active_sets(
 	assert(test_le16(p + 14) == end - 20U);
 
 	/* Walks every set to the end of the PDU. */
+	has_general = 0;
+	has_bitmap = 0;
 	has_order = 0;
 	has_input = 0;
 	seen = 0U;
@@ -3604,6 +3612,23 @@ test_confirm_active_sets(
 		set_len = test_le16(p + at + 2U);
 		assert(set_len >= 4U && set_len <= end - at);
 		assert(set_type != 0x001CU && set_type != 0x001EU);
+
+		/* The client takes Fast-Path output, which needs both flags, and no more. */
+		if (set_type == 0x0001U) {
+			assert(set_len == 24U);
+			test_general_set(p + at, 0x0005U);
+			has_general = 1;
+		}
+
+		/* The bitmap set takes several rectangles in an update. */
+		if (set_type == 0x0002U) {
+			assert(set_len == 28U);
+			assert(test_le16(p + at + 22U) == 0U);
+			assert(test_le16(p + at + 24U) == 1U);
+			has_bitmap = 1;
+		}
+
+		/* The order set takes no drawing order. */
 		if (set_type == 0x0003U) {
 			assert(set_len == 88U);
 			assert(test_le16(p + at + 24U) == 1U);
@@ -3630,8 +3655,110 @@ test_confirm_active_sets(
 	/* The sets fill the message exactly. */
 	assert(at == end);
 	assert(seen == count);
+	assert(has_general == 1 && has_bitmap == 1);
 	assert(has_order == 1 && has_input == 1);
 	rdp_buf_free(&out);
+}
+
+/*
+ * Every byte of a General Capability Set (MS-RDPBCGR 2.2.7.1.1): extraFlags is
+ * at 14, between the zero compressionTypes and updateCapabilityFlag.
+ */
+static void
+test_general_set(
+	const uint8_t *set,
+	uint16_t extra_flags)
+{
+	uint8_t want[24];
+
+	/* The type, the length, Windows NT and the protocol version, then zeros. */
+	memset(want, 0, sizeof(want));
+	want[0] = 1U;
+	want[2] = 24U;
+	want[4] = 1U;
+	want[6] = 3U;
+	want[9] = 2U;
+
+	/* The flags are the only other field that is not zero. */
+	want[14] = (uint8_t)(extra_flags & 0xFFU);
+	want[15] = (uint8_t)(extra_flags >> 8);
+	assert(memcmp(set, want, sizeof(want)) == 0);
+}
+
+/*
+ * The Demand Active of the server: the sets are counted, and they offer only
+ * what the server does.
+ */
+static void
+test_demand_active_sets(void)
+{
+	static const uint16_t lengths[][2] = {
+		{ 0x0001U, 24U },
+		{ 0x0002U, 28U },
+		{ 0x0003U, 88U },
+		{ 0x0008U, 10U },
+		{ 0x0009U, 8U },
+		{ 0x000DU, 88U },
+		{ 0x0014U, 12U },
+		{ 0x001CU, 12U },
+		{ 0x001AU, 8U },
+		{ 0x001EU, 8U }
+	};
+	const uint8_t *sets[10];
+	struct rdp_buf out;
+	size_t at;
+	size_t i;
+
+	/* Builds the Demand Active and reads its header. */
+	rdp_buf_init(&out);
+	assert(rdp_sec_encode_demand_active(&out, 0x000103EAU, 1280U, 720U, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	assert(test_le16(out.data) == out.len);
+	assert(test_le16(out.data + 18) == 10U);
+
+	/* Finds each set where the one before it ends. */
+	at = 22U;
+	for (i = 0U; i < 10U; i++) {
+		sets[i] = out.data + at;
+		assert(test_le16(sets[i]) == lengths[i][0]);
+		assert(test_le16(sets[i] + 2) == lengths[i][1]);
+		at += lengths[i][1];
+	}
+
+	/* The session ID is all that follows. */
+	assert(at + 4U == out.len);
+
+	/* The server sends no Fast-Path output, long logon information or cookie. */
+	test_general_set(sets[0], 0U);
+
+	/* The bitmap set takes several rectangles in an update. */
+	assert(test_le16(sets[1] + 12) == 1280U);
+	assert(test_le16(sets[1] + 14) == 720U);
+	assert(test_le16(sets[1] + 24) == 1U);
+
+	/* The orders and the input. */
+	test_server_order_and_input(sets[2], sets[5]);
+	rdp_buf_free(&out);
+}
+
+/* The server's order set negotiates and names no order; its input set offers only events it reads. */
+static void
+test_server_order_and_input(
+	const uint8_t *order,
+	const uint8_t *input)
+{
+	uint16_t flags;
+	size_t i;
+
+	/* No byte of orderSupport is set. */
+	assert(test_le16(order + 34) == 0x000AU);
+	for (i = 36U; i < 88U; i++)
+		assert(order[i] == 0U);
+
+	/* Scancodes, Unicode and Fast-Path input; the extended mouse event is not read. */
+	flags = test_le16(input + 4);
+	assert(flags == 0x0031U);
+	for (i = 6U; i < 88U; i++)
+		assert(input[i] == 0U);
 }
 
 /* The Client Core Data names the same keyboard as the input set. */
@@ -3768,9 +3895,9 @@ test_security0_exact_bytes(void)
 		0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x01U, 0xA9U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xEBU, 0x70U,
 		0x81U, 0x9AU, 0x9AU, 0x01U, 0x13U, 0x00U, 0xEAU, 0x03U, 0xEAU, 0x03U, 0x01U, 0x00U, 0xEAU, 0x03U, 0x04U, 0x00U,
 		0x86U, 0x01U, 0x52U, 0x44U, 0x50U, 0x00U, 0x0DU, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x18U, 0x00U, 0x01U, 0x00U,
-		0x03U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x1DU, 0x04U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x03U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x05U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
 		0x00U, 0x00U, 0x02U, 0x00U, 0x1CU, 0x00U, 0x20U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0x05U,
-		0xD0U, 0x02U, 0x00U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U,
+		0xD0U, 0x02U, 0x00U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U,
 		0x58U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
 		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x14U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U,
 		0x0AU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
@@ -3882,7 +4009,7 @@ test_security0_exact_bytes(void)
 	}
 
 	/* The server still sends the recorded bytes. */
-	assert(server_hash == 0x900261a14e323a7aULL);
+	assert(server_hash == 0x8849c3739c2644ccULL);
 	rdp_client_destroy(c);
 	rdp_server_destroy(s);
 	rdp_buf_free(&cp.tx);
@@ -4268,14 +4395,14 @@ test_no_clipboard_bytes(
 	pump_and_keep(c, &cp, s, &sp, &sent);
 	assert(cp.connected == 1);
 
-	/* The length and the FNV-1a hash of the bytes a client sent before channels could be asked. */
+	/* The length and the FNV-1a hash of the bytes a client that asks for no channel sends. */
 	hash = 0xcbf29ce484222325ULL;
 	for (i = 0U; i < sent.len; i++)
 		hash = (hash ^ sent.data[i]) * 0x100000001b3ULL;
 
 	/* The client still sends them. */
 	assert(sent.len == 1450U);
-	assert(hash == 0xb7eb1d74765adf60ULL);
+	assert(hash == 0x6e27626f38c21639ULL);
 
 	/* Releases both ends. */
 	rdp_client_destroy(c);
