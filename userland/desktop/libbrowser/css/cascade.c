@@ -2141,6 +2141,7 @@ static void cascade_mask_copy(struct css_mask_more *to, int to_slot, const struc
 static void cascade_mask_word_put(struct css_mask_more *more, int slot, int property, int word);
 static int cascade_mask_list(int property);
 static int cascade_mask_property(int property);
+static void cascade_animation_timelines(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *style, const struct vm_string *const *names, int count);
 static void cascade_animation_item(struct css_style *style, int property, const struct css_value *value);
 static void cascade_animation_list_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_animation_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
@@ -31263,6 +31264,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_ANIMATION_DURATION:
 		style->animation_duration = parent->animation_duration;
+		style->animation_timed = parent->animation_timed;
 		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANIMATION_DELAY:
@@ -37005,6 +37007,8 @@ cascade_animation(
 	if (clocks && !engine->work.visited_pass &&
 	    css_motions_animation_names(engine->motions, element, cascade_motion_key(engine, pseudo), names, count) != 0)
 		clocks = 0;
+	if (clocks && !engine->work.visited_pass)
+		cascade_animation_timelines(engine, element, pseudo, style, names, count);
 
 	/* Records pre-animation layer image counts before any animation modifies the style. */
 	anim_layers.bg_images = style->background_more != NULL ? style->background_more->count[CSS_BG_LIST_IMAGE] : 1;
@@ -38346,6 +38350,7 @@ cascade_animation_item(
 		break;
 	case CSS_PROP_ANIMATION_DURATION:
 		style->animation_duration = value->number;
+		style->animation_timed = value->kind == CSS_VALUE_NUMBER && value->keyword == 1;
 		break;
 	case CSS_PROP_ANIMATION_DELAY:
 		style->animation_delay = value->number;
@@ -38364,6 +38369,41 @@ cascade_animation_item(
 		break;
 	default:
 		break;
+	}
+}
+
+/*
+ * Tells the motions the timeline of each animation the element's clocks were
+ * made for; nothing while neither the style nor a clock has a timeline.
+ */
+static void
+cascade_animation_timelines(
+	struct css_engine *engine,
+	struct dom_element *element,
+	int pseudo,
+	const struct css_style *style,
+	const struct vm_string *const *names,
+	int count)
+{
+	const struct css_timeline_uses *uses;
+	const struct css_timeline_use *use;
+	int key;
+	int index;
+
+	/* A page with no timelines pays two comparisons. */
+	uses = style->timelines;
+	if (uses == NULL && css_motions_timelines(engine->motions) == 0U)
+		return;
+
+	/* The list of animation-timeline repeats, as the other animation lists do; none written is auto. */
+	key = cascade_motion_key(engine, pseudo);
+	for (index = 0; index < count; index++) {
+		if (names[index] == NULL)
+			continue;
+		use = NULL;
+		if (uses != NULL && uses->timeline_count != 0U)
+			use = &uses->timelines[index % uses->timeline_count];
+		css_motions_animation_timeline(engine->motions, element, key, index, use);
 	}
 }
 
@@ -38408,6 +38448,7 @@ cascade_animation_fields(
 		more->count[list] = 1;
 	more->name[0] = style->animation_name;
 	more->duration[0] = style->animation_duration;
+	more->timed[0] = style->animation_timed;
 	more->delay[0] = style->animation_delay;
 	more->paused[0] = style->animation_paused;
 	more->timing[0] = style->animation_timing;
@@ -38431,6 +38472,7 @@ cascade_animation_copy(
 		break;
 	case CSS_PROP_ANIMATION_DURATION:
 		to->duration[to_slot] = from->duration[from_slot];
+		to->timed[to_slot] = from->timed[from_slot];
 		break;
 	case CSS_PROP_ANIMATION_DELAY:
 		to->delay[to_slot] = from->delay[from_slot];
@@ -38629,6 +38671,7 @@ css_animation_at(
 	memset(out, 0, sizeof(*out));
 	out->name = style->animation_name;
 	out->duration = style->animation_duration;
+	out->timed = style->animation_timed;
 	out->delay = style->animation_delay;
 	out->paused = style->animation_paused;
 	out->timing = style->animation_timing;
@@ -38638,6 +38681,7 @@ css_animation_at(
 	if (more != NULL && index > 0) {
 		out->name = more->name[index % more->count[CSS_ANIM_LIST_NAME]];
 		out->duration = more->duration[index % more->count[CSS_ANIM_LIST_DURATION]];
+		out->timed = more->timed[index % more->count[CSS_ANIM_LIST_DURATION]];
 		out->delay = more->delay[index % more->count[CSS_ANIM_LIST_DELAY]];
 		out->paused = more->paused[index % more->count[CSS_ANIM_LIST_PLAY_STATE]];
 		out->timing = more->timing[index % more->count[CSS_ANIM_LIST_TIMING]];
@@ -42139,6 +42183,7 @@ cascade_style_passes_same(
 	mixed.animation_name = kept->animation_name;
 	mixed.animation_tree = kept->animation_tree;
 	mixed.animation_duration = kept->animation_duration;
+	mixed.animation_timed = kept->animation_timed;
 	mixed.animation_delay = kept->animation_delay;
 	mixed.animation_paused = kept->animation_paused;
 	mixed.animation_timing = kept->animation_timing;

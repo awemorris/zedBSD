@@ -4210,7 +4210,8 @@ bind_note_scroll(
 		(void)bind_intersection_frame_note(up, BIND_WATCH_FOREIGN);
 	if (window->host.frames_note != NULL)
 		window->host.frames_note(window->host.context, window, BIND_FRAMES_SCROLLED);
-	if (!geometry_scroll_wanted(window, target))
+	/* A scroll timeline moves with any scroll. */
+	if (window->timelines == 0U && !geometry_scroll_wanted(window, target))
 		return 0;
 	status = bind_rendering_request_prompt(window);
 	if (status != 0)
