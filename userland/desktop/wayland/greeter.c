@@ -58,6 +58,13 @@
  * (or any press without a keyboard) on the field, until a key is typed on a
  * keyboard.
  *
+ * An account without a password (docs/architecture/security.md "The
+ * recovery code") is offered its recovery code in the password's place: the
+ * field takes it as it is typed, hyphens, spaces and small letters and all,
+ * and passkey reads it.  After too many wrong PINs the screen says when the
+ * PIN may be tried again, and a Secure PIN that the security chip cannot
+ * check goes, leaving the recovery code.
+ *
  * The screen is the blurred wallpaper with the time, large, and the date
  * above the middle (ws187-p001, lock-clock.c: sized by the output's
  * shorter side, clear of the card, on a portrait output too), a frosted
@@ -123,8 +130,11 @@
 /* Marks a parameter a function does not use. */
 #define UNUSED_PARAMETER(name)	((void)(name))
 
-/* The styles the card may offer side by side (ws187-p003, ws172-p007): the password, the PIN and a security key. */
+/* The styles the card may offer side by side: the password or the recovery code, the PIN and a security key. */
 #define GREETER_STYLES		3U
+
+/* The styles there are in greeter_style_order; the password and the recovery code are never offered together. */
+#define GREETER_ORDERED		4U
 
 /* What the log has said of the keypad since the screen showed (greeter_keypad_logged). */
 #define GREETER_KEYPAD_UNSAID	0U
@@ -344,6 +354,19 @@ struct greeter_layout {
 	unsigned message_most;
 	int32_t restart[4];
 	int32_t poweroff[4];
+};
+
+/*
+ * The order the styles stand in: on the card's row, for the next one of the
+ * link and Tab, and for the first one offered.  The recovery code is in the
+ * password's place (greeter_styles_take offers one of the two), so at most
+ * GREETER_STYLES of these show.  Never changed.
+ */
+static const unsigned greeter_style_order[GREETER_ORDERED] = {
+	KL_BACKEND_STYLE_PASSWORD,
+	KL_BACKEND_STYLE_RECOVERY,
+	KL_BACKEND_STYLE_PIN,
+	KL_BACKEND_STYLE_KEY
 };
 
 /*
@@ -1900,6 +1923,8 @@ greeter_draw_card(
 		return;
 	next = greeter_next_style();
 	link = kl_tr("Use your password");
+	if (next == KL_BACKEND_STYLE_RECOVERY)
+		link = kl_tr("Use your recovery code");
 	if (next == KL_BACKEND_STYLE_PIN)
 		link = kl_tr("Use your PIN");
 	if (next == KL_BACKEND_STYLE_KEY)
@@ -1978,6 +2003,8 @@ greeter_draw_field(
 
 	/* The hint while it is empty: the style the field takes. */
 	hint_text = kl_tr("Password");
+	if (greeter_style == KL_BACKEND_STYLE_RECOVERY)
+		hint_text = kl_tr("Recovery code");
 	if (greeter_style == KL_BACKEND_STYLE_PIN)
 		hint_text = greeter_pin_name();
 	if (greeter_style == KL_BACKEND_STYLE_KEY)
@@ -2393,9 +2420,11 @@ greeter_submit(
 	if (attempting)
 		greeter_erase();
 
-	/* Enter with no PIN typed asks nothing and says nothing; an empty password goes, for the account that has one. */
+	/* Enter with no PIN or recovery code typed asks nothing and says nothing; an empty password goes, for the account that has one. */
 	if (greeter_password_length == 0U && !attempting) {
-		if (greeter_style == KL_BACKEND_STYLE_PIN || greeter_style == KL_BACKEND_STYLE_KEY)
+		if (greeter_style == KL_BACKEND_STYLE_PIN ||
+		    greeter_style == KL_BACKEND_STYLE_KEY ||
+		    greeter_style == KL_BACKEND_STYLE_RECOVERY)
 			return;
 	}
 
@@ -2853,6 +2882,17 @@ greeter_refused(
 		return;
 	}
 
+	/*
+	 * Too many wrong PINs of an account without a password: nothing was
+	 * checked, the PIN stays offered and the next try waits.  The words are
+	 * long, so they start with a new line, which greeter_message_break wraps.
+	 */
+	same = strcmp(reason, "pin-wait");
+	if (same == 0) {
+		snprintf(greeter_message, sizeof(greeter_message), "\n%s", kl_tr("Too many wrong PINs. Try again in 5 minutes."));
+		return;
+	}
+
 	/* A PIN the security chip did not judge (a Secure PIN): not the user's mistake either. */
 	if (greeter_style == KL_BACKEND_STYLE_PIN) {
 		worded = greeter_pin_refused(reason);
@@ -2895,6 +2935,12 @@ greeter_refused(
 		return;
 	}
 
+	/* A wrong recovery code, its words long enough to be wrapped. */
+	if (greeter_style == KL_BACKEND_STYLE_RECOVERY) {
+		snprintf(greeter_message, sizeof(greeter_message), "\n%s", kl_tr("That recovery code is wrong. Try again."));
+		return;
+	}
+
 	/* A wrong password. */
 	snprintf(greeter_message, sizeof(greeter_message), "%s", kl_tr("Wrong password. Try again."));
 }
@@ -2920,6 +2966,8 @@ greeter_pin_refused(
 	left = 0U;
 	if ((styles & KL_BACKEND_STYLE_PASSWORD) != 0U)
 		left |= KWL_PIN_LEFT_PASSWORD;
+	if ((styles & KL_BACKEND_STYLE_RECOVERY) != 0U)
+		left |= KWL_PIN_LEFT_RECOVERY;
 	if ((styles & KL_BACKEND_STYLE_KEY) != 0U)
 		left |= KWL_PIN_LEFT_OTHER;
 
@@ -2987,14 +3035,14 @@ greeter_styles_reset(
 	greeter_submit_pending = 0U;
 }
 
-/* Makes the field take a style, its keypad starting on the letters for the password and on the digits otherwise. */
+/* Makes the field take a style, its keypad starting on the letters for the password and the recovery code, on the digits otherwise. */
 static void
 greeter_style_take(
 	unsigned style)
 {
 	greeter_style = style;
 	kwl_keypad_reset(&greeter_keypad, 0U);
-	if (style == KL_BACKEND_STYLE_PASSWORD)
+	if (style == KL_BACKEND_STYLE_PASSWORD || style == KL_BACKEND_STYLE_RECOVERY)
 		greeter_keypad.face = KWL_KEYPAD_FACE_LETTERS;
 }
 
@@ -3022,7 +3070,7 @@ greeter_styles_ask(
 
 /*
  * Takes sessiond's styles: the PIN is offered (and taken first unless the
- * user chose the password) or not (the password then).
+ * user chose another way) or not (the password or the recovery code then).
  */
 static void
 greeter_styles_take(
@@ -3035,9 +3083,13 @@ greeter_styles_take(
 	 * turned off); none known, the password.
 	 */
 	styles = kl_backend_session_styles_get(server->backend);
-	greeter_styles = styles & (KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_KEY);
+	greeter_styles = styles & (KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_RECOVERY | KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_KEY);
 	if (greeter_styles == 0U)
 		greeter_styles = KL_BACKEND_STYLE_PASSWORD;
+
+	/* The recovery code stands in the password's place; offered both, the password stays and the row keeps to its places. */
+	if ((greeter_styles & KL_BACKEND_STYLE_PASSWORD) != 0U)
+		greeter_styles &= ~KL_BACKEND_STYLE_RECOVERY;
 	greeter_secure_pin = 0U;
 	if ((styles & KL_BACKEND_STYLE_SECURE_PIN) != 0U)
 		greeter_secure_pin = 1U;
@@ -3057,16 +3109,16 @@ greeter_styles_take(
 		greeter_style_take(greeter_first_style());
 	}
 
-	/* No PIN: the password (or the key the user chose). */
+	/* No PIN: the password or the recovery code (or the key the user chose). */
 	if ((greeter_styles & KL_BACKEND_STYLE_PIN) == 0U)
 		return;
 
-	/* The PIN first, while nothing is typed and the user did not choose the password. */
+	/* The PIN first, while nothing is typed and the user did not choose another way. */
 	if (!greeter_style_chosen && greeter_password_length == 0U)
 		greeter_style = KL_BACKEND_STYLE_PIN;
 }
 
-/* Switches the field to the next style the user has: the password, the PIN, a security key (the link under it). */
+/* Switches the field to the next style the user has: the password or the recovery code, the PIN, a security key (the link under it). */
 static void
 greeter_style_switch(
 	struct kwl_server *server)
@@ -3082,19 +3134,14 @@ greeter_style_switch(
 /*
  * Lays out the styles side by side in the link's line (ws187-p003 on the
  * lock screen, ws172-p007 on the login screen): those sessiond offers the
- * user now, in the order password, PIN, security key, each an equal part of
- * the line; none while only the password is offered.
+ * user now, in the order of greeter_style_order, each an equal part of the
+ * line; none while neither the PIN nor a security key is offered.
  */
 static void
 greeter_layout_styles(
 	struct kwl_server *server,
 	struct greeter_layout *layout)
 {
-	static const unsigned order[GREETER_STYLES] = {
-		KL_BACKEND_STYLE_PASSWORD,
-		KL_BACKEND_STYLE_PIN,
-		KL_BACKEND_STYLE_KEY
-	};
 	int32_t part;
 	unsigned index;
 	unsigned count;
@@ -3106,11 +3153,11 @@ greeter_layout_styles(
 	if ((greeter_styles & (KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_KEY)) == 0U)
 		return;
 
-	/* The styles offered, in their order. */
+	/* The styles offered, in their order; never more than the row's places. */
 	count = 0U;
-	for (index = 0U; index < GREETER_STYLES; index++) {
-		if ((greeter_styles & order[index]) != 0U) {
-			layout->style_bits[count] = order[index];
+	for (index = 0U; index < GREETER_ORDERED && count < GREETER_STYLES; index++) {
+		if ((greeter_styles & greeter_style_order[index]) != 0U) {
+			layout->style_bits[count] = greeter_style_order[index];
 			count++;
 		}
 	}
@@ -3164,6 +3211,8 @@ greeter_draw_styles(
 
 		/* Its name. */
 		label = kl_tr("Password");
+		if (layout->style_bits[index] == KL_BACKEND_STYLE_RECOVERY)
+			label = kl_tr("Recovery code");
 		if (layout->style_bits[index] == KL_BACKEND_STYLE_PIN)
 			label = greeter_pin_name();
 		if (layout->style_bits[index] == KL_BACKEND_STYLE_KEY)
@@ -3222,31 +3271,26 @@ greeter_erase(
 }
 
 /*
- * Gives the style after the field's in the order password, PIN, security
- * key, among those offered (the password always is).
+ * Gives the style after the field's in greeter_style_order, among those
+ * offered.
  */
 static unsigned
 greeter_next_style(void)
 {
-	static const unsigned order[GREETER_STYLES] = {
-		KL_BACKEND_STYLE_PASSWORD,
-		KL_BACKEND_STYLE_PIN,
-		KL_BACKEND_STYLE_KEY
-	};
 	unsigned at;
 	unsigned step;
 	unsigned next;
 
 	/* Where the field's style is in the order (the password when it is none of them). */
 	at = 0U;
-	for (step = 0U; step < GREETER_STYLES; step++) {
-		if (order[step] == greeter_style)
+	for (step = 0U; step < GREETER_ORDERED; step++) {
+		if (greeter_style_order[step] == greeter_style)
 			at = step;
 	}
 
 	/* The next one offered after it, around the order (WS200: the password may be off). */
-	for (step = 1U; step <= GREETER_STYLES; step++) {
-		next = order[(at + step) % GREETER_STYLES];
+	for (step = 1U; step <= GREETER_ORDERED; step++) {
+		next = greeter_style_order[(at + step) % GREETER_ORDERED];
 		if ((greeter_styles & next) != 0U)
 			return next;
 	}
@@ -3268,21 +3312,17 @@ greeter_pin_name(
 	return kl_tr("PIN");
 }
 
-/* Gives the first style offered in the order password, PIN, security key (the password when none is). */
+/* Gives the first style offered in greeter_style_order (the password when none is). */
 static unsigned
 greeter_first_style(void)
 {
-	/* The password. */
-	if ((greeter_styles & KL_BACKEND_STYLE_PASSWORD) != 0U)
-		return KL_BACKEND_STYLE_PASSWORD;
+	unsigned index;
 
-	/* The PIN. */
-	if ((greeter_styles & KL_BACKEND_STYLE_PIN) != 0U)
-		return KL_BACKEND_STYLE_PIN;
-
-	/* A security key. */
-	if ((greeter_styles & KL_BACKEND_STYLE_KEY) != 0U)
-		return KL_BACKEND_STYLE_KEY;
+	/* The first of the order the user has. */
+	for (index = 0U; index < GREETER_ORDERED; index++) {
+		if ((greeter_styles & greeter_style_order[index]) != 0U)
+			return greeter_style_order[index];
+	}
 
 	/* None offered: the password. */
 	return KL_BACKEND_STYLE_PASSWORD;
@@ -3328,8 +3368,9 @@ greeter_key_refused(
 
 /*
  * Tells whether the keypad shows under the field: while the field takes the
- * PIN or a security key's PIN, and while it takes the password where a
- * keyboard is not what types it, and nothing is starting or ending.
+ * PIN or a security key's PIN, and while it takes the password or the
+ * recovery code where a keyboard is not what types it, and nothing is
+ * starting or ending.
  */
 static int
 greeter_keypad_wanted(
@@ -3350,7 +3391,7 @@ greeter_keypad_wanted(
 	if (greeter_style == KL_BACKEND_STYLE_PIN || greeter_style == KL_BACKEND_STYLE_KEY)
 		return 1;
 
-	/* The password: a finger on the field asked for it. */
+	/* The password or the recovery code: a finger on the field asked for it. */
 	if (greeter_keypad_asked)
 		return 1;
 
@@ -3504,6 +3545,7 @@ greeter_key_owner_taken(
 	struct kwl_key_owner owner;
 	enum kwl_key_action action;
 	unsigned shown;
+	unsigned style;
 	int listening;
 	int user;
 
@@ -3546,8 +3588,11 @@ greeter_key_owner_taken(
 		snprintf(greeter_message, sizeof(greeter_message), "%s", kl_tr("This security key is not registered here."));
 		break;
 	case KWL_KEY_LEAVE:
-		/* The key went: the password again, with nothing typed. */
-		greeter_style_take(KL_BACKEND_STYLE_PASSWORD);
+		/* The key went: the password again, or the recovery code that stands in its place, with nothing typed. */
+		style = KL_BACKEND_STYLE_PASSWORD;
+		if ((greeter_styles & KL_BACKEND_STYLE_RECOVERY) != 0U)
+			style = KL_BACKEND_STYLE_RECOVERY;
+		greeter_style_take(style);
 		greeter_erase();
 		greeter_message[0] = '\0';
 		break;
