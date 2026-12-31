@@ -23,7 +23,8 @@
 // decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML
 // declaration, when the label names none) as [text, encodingNumber], integrityMatches(metadata, buffer) tells whether bytes
 // match integrity metadata, and
-// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).
+// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed),
+// and setWasmSource(function) keeps the function(source, done, failed) that reads a response for WebAssembly's streaming forms.
 // The native send drops the forbidden request-headers of Fetch from a script's lines and adds the Referer (the host adds the Origin).
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
 (function (native, g) {
@@ -861,6 +862,7 @@
   }
   // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.
   function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }
+  // The members that read a body, put on C's prototype; returns the function that takes the body of an object of C's.
   function bodyMixin(C) {
     var P = C.prototype;
     // The byte stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
@@ -951,13 +953,17 @@
         return fd;
       });
     });
+    return consume;
   }
 
   // ---- Response
+  // The Response objects made here (a brand the page cannot give another object).
+  var RESPONSES = new SAFE_WEAK_SET();
   class Response {
     constructor(body = undefined, init) {
       var b, stream = null, status, statusText, headers;
       BRAND_PLATFORM(this, 'Response');
+      WEAK_SET_ADD(RESPONSES, this);
       if (STREAMS && STREAMS.is(body)) {
         if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR("Failed to construct 'Response': Response body object should not be disturbed or locked");
         stream = body;
@@ -1030,10 +1036,30 @@
       return r;
     }
   }
-  bodyMixin(Response);
+  var consumeResponse = bodyMixin(Response);
+  var HEADERS_GET = UNCURRY(Headers.prototype.get);
   tag(Response, 'Response');
   def(g, 'Response', Response);
   def(g, 'Headers', Headers);
+
+  // The bytes of the response a script gives to WebAssembly.compileStreaming or instantiateStreaming: done(bytes, or null for no
+  // body) or failed(reason) is called once.  The response is read through its own fields, whatever a page put over its members.
+  native.setWasmSource(function (source, done, failed) {
+    var WHERE = "Failed to execute 'compile' on 'WebAssembly': ";
+    var bytes = PROMISE_THEN(PROMISE_RESOLVE(source), function (response) {
+      var type;
+      if (response === null || typeof response !== 'object' || !WEAK_SET_HAS(RESPONSES, response))
+        throw new SAFE_TYPE_ERROR(WHERE + 'An argument must be provided, which must be a Response or Promise<Response> object');
+      if (response._status < 200 || response._status > 299) throw new SAFE_TYPE_ERROR(WHERE + 'HTTP status code is not ok');
+      type = HEADERS_GET(response._headers, 'content-type');
+      if (type === null || lower(trimHTTP(type)) !== 'application/wasm')
+        throw new SAFE_TYPE_ERROR(WHERE + "Incorrect response MIME type. Expected 'application/wasm'.");
+      if (response._used || (response._stream && (response._stream.locked || response._stream._disturbed)))
+        throw new SAFE_TYPE_ERROR(WHERE + 'Cannot compile WebAssembly.Module from an already read Response');
+      return PROMISE_THEN(consumeResponse(response), function (src) { return typeof src === 'string' ? utf8Encode(src) : src; });
+    });
+    PROMISE_THEN(bytes, done, failed);
+  });
 
   // ---- Request
   var METHODS = { __proto__: null, DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };
