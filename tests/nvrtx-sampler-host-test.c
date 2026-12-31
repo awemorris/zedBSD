@@ -6,8 +6,9 @@
  */
 
 /*
- * Host test of the nvrtx Vulkan executor's anisotropic filter: the
- * sampler's eight words for each maximum anisotropy, linear and nearest.
+ * Host test of the nvrtx Vulkan executor's sampler: the eight words for each
+ * maximum anisotropy, linear and nearest, and for each bias of the level of
+ * detail.
  *
  * The expected words are the fields of NVB097_TEXSAMP (clb097tex.h) set as
  * Mesa 25.0.7 src/nouveau/vulkan/nvk_sampler.c sets them, not the
@@ -52,12 +53,28 @@ static const struct test_case test_cases[] = {
 	{ "NaN", 1U, 0x7fc00000U, 0U, 0U }
 };
 
+/* One mipLodBias: its float's bits and word 1's MIP_LOD_BIAS (24:12, signed 4.8) it gives. */
+struct test_bias {
+	const char *name;
+	uint32_t bits;
+	uint32_t field;
+};
+
+static const struct test_bias test_biases[] = {
+	{ "zero", 0U, 0U },
+	{ "-1.5", 0xbfc00000U, 0x1e80U },
+	{ "1.5", 0x3fc00000U, 0x0180U },
+	{ "40", 0x42200000U, 0x0fffU },
+	{ "-40", 0xc2200000U, 0x1000U }
+};
+
 /* The checks that failed. */
 static unsigned test_failures;
 
 static void test_sampler(const struct test_case *one, uint32_t filter);
+static void test_lod_bias(const struct test_bias *one);
 
-/* Runs every anisotropy, linear and nearest. */
+/* Runs every anisotropy, linear and nearest, then every bias. */
 int
 main(void)
 {
@@ -68,6 +85,10 @@ main(void)
 		test_sampler(&test_cases[index], VK_FILTER_LINEAR);
 		test_sampler(&test_cases[index], VK_FILTER_NEAREST);
 	}
+
+	/* The word of each bias. */
+	for (index = 0U; index < sizeof(test_biases) / sizeof(test_biases[0]); index++)
+		test_lod_bias(&test_biases[index]);
 
 	/* A failure is the exit status. */
 	if (test_failures != 0U) {
@@ -123,4 +144,28 @@ test_sampler(
 		printf("FAIL %s filter %u: word %u is 0x%08x, expected 0x%08x\n", one->name, filter, index, words[index], expected[index]);
 		test_failures++;
 	}
+}
+
+/* Checks word 1 of a nearest sampler with a bias: MAG and MIN filters point, mip points, the bias at 24:12. */
+static void
+test_lod_bias(
+	const struct test_bias *one)
+{
+	struct nvrtx_exec_sampler sampler;
+	uint32_t words[8];
+	uint32_t expected;
+
+	/* The sampler. */
+	kern_memset(&sampler, 0, sizeof(sampler));
+	sampler.mag_filter = VK_FILTER_NEAREST;
+	sampler.min_filter = VK_FILTER_NEAREST;
+	sampler.lod_bias = one->bits;
+	nvrtx_exec_sampler_words(words, &sampler);
+
+	/* Word 1. */
+	expected = TEST_WORD1_BASE | 1U | (1U << 4) | (one->field << 12);
+	if (words[1] == expected)
+		return;
+	printf("FAIL bias %s: word 1 is 0x%08x, expected 0x%08x\n", one->name, words[1], expected);
+	test_failures++;
 }

@@ -206,8 +206,9 @@ struct nvrtx_exec_draw_args {
 };
 
 /*
- * A sampler: the Vulkan filters, the mipmap mode and the levels' range
- * (float bits; both zero for level 0 alone), address modes, whether
+ * A sampler: the Vulkan filters, the mipmap mode, the levels' range
+ * (float bits; both zero for level 0 alone) and the bias added to the level
+ * of detail (mipLodBias, float bits), address modes, whether
  * coordinates are in pixels, whether a depth texture's reads compare
  * against a reference and the VkCompareOp they compare by, and the most
  * samples an anisotropic filter takes (a float's bits, read only when
@@ -219,6 +220,7 @@ struct nvrtx_exec_sampler {
 	uint32_t mipmap_mode;
 	uint32_t min_lod;
 	uint32_t max_lod;
+	uint32_t lod_bias;
 	uint32_t address_u;
 	uint32_t address_v;
 	uint32_t address_w;

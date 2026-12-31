@@ -14,7 +14,8 @@
  *
  * The expected words are the Vulkan conversion of a float to unorm, and
  * the expected offsets GFX10's linear mip chain (the smallest level first,
- * each row rounded up to 256 bytes), worked out here by hand.
+ * each level's stored sides halved and rounded up, each row rounded up to
+ * 256 bytes), worked out here by hand.
  *
  * Build and run:
  *   sh tests/amdrdna-clear-host-test.sh [WORKDIR]
@@ -65,6 +66,7 @@ static uint32_t test_colours_found(const uint32_t *colour);
 static void test_fill_is(const char *name, uint32_t index, uint64_t offset, uint32_t value, uint32_t bytes);
 static void test_narrow(void);
 static void test_drawn(void);
+static void test_row_widths(void);
 
 /* The executor's log and allocations, which the test does not look at. */
 void
@@ -181,6 +183,7 @@ main(void)
 
 	test_narrow();
 	test_drawn();
+	test_row_widths();
 
 	/* A failure is the exit status. */
 	if (test_failures != 0U) {
@@ -339,17 +342,17 @@ test_narrow(void)
 	static const uint32_t over[4] = { 0x40000000U, 0x80000000U, 0U, 0U };
 	struct amdrdna_vk_image image;
 
-	/* 5x3, 2x1 and 1x1 of two layers: a slice is 256 + 256 + 768 bytes. */
+	/* 5x3, 2x1 and 1x1 of two layers, stored 5x3, 3x2 and 2x1: a slice is 256 + 512 + 768 bytes. */
 	test_image(&image, VK_FORMAT_R8_UNORM, 1U, 5U, 3U, 3U, 2U);
 	test_clear("R8", &image, half);
 	test_check("R8", "fills", test_fill_count, 6U);
 	test_check("R8", "quads", test_execute.quads, 0U);
-	test_fill_is("R8", 0U, 512U, 0x80808080U, 768U);
-	test_fill_is("R8", 1U, 1280U + 512U, 0x80808080U, 768U);
-	test_fill_is("R8", 2U, 256U, 0x80808080U, 256U);
-	test_fill_is("R8", 3U, 1280U + 256U, 0x80808080U, 256U);
+	test_fill_is("R8", 0U, 768U, 0x80808080U, 768U);
+	test_fill_is("R8", 1U, 1536U + 768U, 0x80808080U, 768U);
+	test_fill_is("R8", 2U, 256U, 0x80808080U, 512U);
+	test_fill_is("R8", 3U, 1536U + 256U, 0x80808080U, 512U);
 	test_fill_is("R8", 4U, 0U, 0x80808080U, 256U);
-	test_fill_is("R8", 5U, 1280U, 0x80808080U, 256U);
+	test_fill_is("R8", 5U, 1536U, 0x80808080U, 256U);
 
 	/* A 3D image of 4x2x4 and 2x1x2: a slice of the chain is 256 + 512 bytes. */
 	test_image(&image, VK_FORMAT_R8G8_UNORM, 2U, 4U, 2U, 2U, 4U);
@@ -367,6 +370,29 @@ test_narrow(void)
 	test_fill_is("R8G8 outside", 0U, 0U, 0U, 256U);
 	test_clear("R8G8 over", &image, over);
 	test_fill_is("R8G8 over", 0U, 0U, 0x00ff00ffU, 256U);
+}
+
+/* A level drawn into is as wide as its rows, when its picture is narrower than what is stored. */
+static void
+test_row_widths(void)
+{
+	struct amdrdna_vk_image image;
+	struct amdrdna_vk_target target;
+	int error;
+
+	/* 129x129: level 1 is 64 wide but stored 65, on 512 bytes a row: 128 pixels. */
+	test_image(&image, VK_FORMAT_R8G8B8A8_UNORM, 4U, 129U, 129U, 8U, 1U);
+	error = execute_slice_target(&image, image.format, 1U, 0U, &target);
+	test_check("129x129 level 1", "error", (uint32_t)error, 0U);
+	test_check("129x129 level 1", "width", target.width, 128U);
+	test_check("129x129 level 1", "height", target.height, 64U);
+	error = execute_slice_target(&image, image.format, 0U, 0U, &target);
+	test_check("129x129 level 0", "width", target.width, 129U);
+
+	/* 256x256: the rows the widths give are the rows the levels have. */
+	test_image(&image, VK_FORMAT_R8G8B8A8_UNORM, 4U, 256U, 256U, 9U, 1U);
+	error = execute_slice_target(&image, image.format, 1U, 0U, &target);
+	test_check("256x256 level 1", "width", target.width, 128U);
 }
 
 /* The drawn formats: a quad a level and slice, the colour's words unchanged in each quad's table, no fill. */

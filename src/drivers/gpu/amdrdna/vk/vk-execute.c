@@ -486,6 +486,7 @@ static int execute_depth_target(const struct amdrdna_vk_image *image, struct amd
 static uint32_t execute_depth_program(const struct amdrdna_vk_image *image, uint32_t aspect);
 static uint32_t execute_aspect_bytes(const struct amdrdna_vk_image *image, uint32_t aspect);
 static int execute_quad(struct amdrdna_vk_execute *execute, const struct execute_quad *quad);
+static uint32_t execute_row_width(const struct amdrdna_vk_image *image);
 static int execute_image_target(const struct amdrdna_vk_image *image, uint32_t format, struct amdrdna_vk_target *target);
 static int execute_slice_target(const struct amdrdna_vk_image *image, uint32_t format, uint32_t level, uint32_t slice, struct amdrdna_vk_target *target);
 static int execute_resolve_images(struct amdrdna_vk_execute *execute, const struct amdrdna_vk_record *record);
@@ -3936,7 +3937,7 @@ execute_copy_images(
 			error = amdrdna_vk_image_address(&source_level, &quad.source, &cpu);
 		if (error != 0)
 			return error;
-		quad.source_width = source_level.width;
+		quad.source_width = execute_row_width(&source_level);
 		quad.source_height = source_level.height;
 		quad.source_format = source->format;
 
@@ -4082,7 +4083,7 @@ execute_buffer_image(
 			quad.x0 = 0;
 			quad.y0 = 0;
 			quad.source = image_va;
-			quad.source_width = image->width;
+			quad.source_width = execute_row_width(image);
 			quad.source_height = image->height;
 			quad.source_format = image->format;
 			quad.u0 = region->imageOffset.x;
@@ -5837,6 +5838,37 @@ execute_region_slice(
 }
 
 /*
+ * Reports the width the hardware is told an image's rows have.  It works a
+ * linear image's row bytes out from the width, rounded up to 256; a level
+ * of a mip chain may be stored with more (its stored width is rounded up,
+ * its picture's down), and then the whole row is the width.  What lies past
+ * the picture is the row's padding: a write or a read of it stays inside
+ * the row.  An image of samples is not linear and keeps its width.
+ *
+ * Procedure referenced: Mesa 25.0.7
+ * src/amd/addrlib/src/gfx10/gfx10addrlib.cpp
+ * (Gfx10Lib::HwlComputeSurfaceInfoLinear: a linear level's pitch).
+ */
+static uint32_t
+execute_row_width(
+	const struct amdrdna_vk_image *image)
+{
+	uint32_t pitch;
+
+	/* An image of samples is not linear. */
+	if (image->samples > 1U)
+		return image->width;
+
+	/* The row the width gives is the row the image has. */
+	pitch = (image->width * image->texel_bytes + AMDRDNA_VK_PITCH_ALIGN - 1U) & ~(AMDRDNA_VK_PITCH_ALIGN - 1U);
+	if (pitch == image->pitch)
+		return image->width;
+
+	/* Succeeded: the width that fills the row. */
+	return image->pitch / image->texel_bytes;
+}
+
+/*
  * Describes an image as a colour target in a format; EIO without storage,
  * EINVAL for a format the executor does not draw into.
  */
@@ -5859,8 +5891,8 @@ execute_image_target(
 	if (!amdrdna_vk_target_format(format, &layout))
 		return EINVAL;
 
-	/* Succeeded: the target is the image (a linear one of one sample). */
-	target->width = image->width;
+	/* Succeeded: the target is the image (a linear one of one sample), as wide as its rows say. */
+	target->width = execute_row_width(image);
 	target->height = image->height;
 	target->format = format;
 	target->samples = 1U;
