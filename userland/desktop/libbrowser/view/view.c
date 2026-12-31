@@ -13564,14 +13564,22 @@ view_update_location(
 	char *step;
 	size_t length;
 	size_t old_length;
+	uint32_t entries;
 	int differs;
 	int dropped;
+	int recounted;
 	int unchanged;
 
 	/* The entries the document has now, first: a push may leave the URL as it was. */
+	entries = 0U;
+	if (view->history_index < view->history_count)
+		entries = view->history_entries[view->history_index];
 	dropped = view_history_take(view);
+	recounted = dropped;
+	if (view->history_index < view->history_count && view->history_entries[view->history_index] != entries)
+		recounted = 1;
 
-	/* The same URL is no change; steps that were dropped are one the window registry hears of. */
+	/* The same URL is no change; entries that were added or dropped are what the window registry hears of. */
 	unchanged = 1;
 	if (view->page != NULL && view->page->base != NULL && view->path != NULL) {
 		differs = strcmp(view->page->base, view->path);
@@ -13579,7 +13587,7 @@ view_update_location(
 			unchanged = 0;
 	}
 	if (unchanged) {
-		if (dropped != 0)
+		if (recounted != 0)
 			view_opener_place(view);
 		return dropped;
 	}
@@ -13590,7 +13598,7 @@ view_update_location(
 	if (path == NULL || step == NULL) {
 		free(path);
 		free(step);
-		if (dropped != 0)
+		if (recounted != 0)
 			view_opener_place(view);
 		return dropped;
 	}

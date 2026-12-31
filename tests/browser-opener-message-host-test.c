@@ -178,6 +178,7 @@ static void test_navigation_refused(void);
 static void test_fragment_and_reload(void);
 static void test_close(void);
 static void test_close_refused(void);
+static void test_close_after_push(void);
 static void test_frame_of_window(void);
 
 /* The views the test made, so that every one of them is processed while it waits. */
@@ -231,6 +232,7 @@ main(
 	test_fragment_and_reload();
 	test_close();
 	test_close_refused();
+	test_close_after_push();
 	test_frame_of_window();
 
 	/* The instance ends once its views are gone. */
@@ -1693,6 +1695,29 @@ test_close_refused(void)
 	expect(a, "(function () { try { peer.opener = 1; return 'set'; } catch (e) { return e.name; } })()", "SecurityError", "only null is set");
 	expect(a, "(function () { try { peer.opener = null; return 'set'; } catch (e) { return e.name; } })()", "SecurityError", "the tie of a window that shows a document stays");
 	expect(a, "peer.opener === window", "true", "and the opener is still told");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* An entry a script adds to the history without changing the address counts for who may close the window. */
+static void
+test_close_after_push(void)
+{
+	struct probe *a;
+	struct probe *b;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/b.html");
+	give(b, "peer", opener_read(instance->openers, frames_of(b->view)));
+	run(a, "history.pushState(null, '', location.href);");
+	expect(a, "history.length", "2", "the history has two entries");
+	pump_all(200);
+	run(b, "peer.close();");
+	pump_all(200);
+	check(a->closes == 0U, "a window whose history grew is not closed", "asked to close");
+	check(b->refused == 1U, "the refusal is told", "no line");
 
 	view_gone(b);
 	view_gone(a);
