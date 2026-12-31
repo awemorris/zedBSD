@@ -30,6 +30,7 @@
 #include "bootloader/common/boot-config-edit.h"
 #include "bootloader/common/boot-list.h"
 #include "bootloader/common/menu-key.h"
+#include "bootloader/common/ok-device.h"
 
 /* The room of a row's name and of the text at its right, the NUL included. */
 #define ZBL_MENU_ROW_NAME_SIZE 128U
@@ -76,7 +77,11 @@ enum zbl_menu_action {
 	ZBL_MENU_POWER_OFF,
 	ZBL_MENU_LEAVE,
 	ZBL_MENU_START_OTHER,
-	ZBL_MENU_RUN
+	ZBL_MENU_RUN,
+
+	/* Read the disks; read one more name of a directory. */
+	ZBL_MENU_DISKS,
+	ZBL_MENU_DIRECTORY
 };
 
 /* The screens of the menu. */
@@ -123,6 +128,10 @@ struct zbl_menu_other {
  * itself was found to be.  The list is read by the menu only after
  * zbl_menu_listed(), and it must be sorted by then.
  *
+ * devices holds every disk and partition, which the loader fills when it is
+ * asked with ZBL_MENU_DISKS; its contents are read only after
+ * zbl_menu_disks_read().
+ *
  * boot_partition is the number of the partition the loader is on, 0 when it
  * is not known.  ok is the command line's storage; without it the command
  * line cannot be opened.  start holds the rows the command line starts with
@@ -150,6 +159,7 @@ struct zbl_menu_machine {
 	struct zbl_ok *ok;
 	const struct zbl_start_screen *start;
 	const struct zbl_start_screen *banner;
+	const struct zbl_ok_devices *devices;
 };
 
 /* What a row is. */
@@ -222,6 +232,9 @@ struct zbl_menu_choice {
 	enum zbl_menu_system_kind system;
 	unsigned partition;
 	char image[ZBL_BOOT_NAME_STORAGE];
+
+	/* The rootpart= value of a system on another disk, for ZBL_MENU_SYSTEM_OTHER. */
+	char other[9U + ZBL_OK_UUID_SIZE];
 
 	/* The chosen kernel: its partition's number (ZBL_BOOT_PLACE_FAT for the FAT volume) and name. */
 	int kernel_set;
@@ -329,6 +342,29 @@ struct zbl_menu {
 	uint16_t shown[ZBL_MENU_SHOWN_MAX];
 };
 
+/* Why the names of a directory ended, or that there are more. */
+enum zbl_menu_directory_end {
+	ZBL_MENU_DIRECTORY_MORE = 0,
+	ZBL_MENU_DIRECTORY_ALL,
+	ZBL_MENU_DIRECTORY_NOT_FOUND,
+	ZBL_MENU_DIRECTORY_NOT_DIRECTORY,
+	ZBL_MENU_DIRECTORY_NO_FILE_SYSTEM,
+	ZBL_MENU_DIRECTORY_IO
+};
+
+/*
+ * One name of a directory; ended says that there are no more, and why.  The
+ * name is read only when ended is ZBL_MENU_DIRECTORY_MORE; modified is in
+ * seconds since 1970 UTC.
+ */
+struct zbl_menu_directory_item {
+	enum zbl_menu_directory_end ended;
+	const char *name;
+	uint64_t size;
+	int64_t modified;
+	int is_directory;
+};
+
 _Static_assert(sizeof(struct zbl_menu) <= 65536U, "the menu fits the loader's static storage");
 
 void zbl_menu_init(struct zbl_menu *menu, const struct zbl_menu_machine *machine);
@@ -358,6 +394,18 @@ int zbl_menu_console_started(const struct zbl_menu *menu);
 
 /* Goes on with a command that is still running, after ZBL_MENU_RUN. */
 enum zbl_menu_action zbl_menu_run(struct zbl_menu *menu);
+
+/* Whether the disks are to be looked for anew, with a driver on every device, before they are read. */
+int zbl_menu_disks_probe(const struct zbl_menu *menu);
+
+/* Goes on after the disks were read, which the menu asked for with ZBL_MENU_DISKS. */
+enum zbl_menu_action zbl_menu_disks_read(struct zbl_menu *menu);
+
+/* Tells which directory is being listed: a partition of the disks and a path; returns 0 when none is. */
+int zbl_menu_directory(const struct zbl_menu *menu, unsigned *partition, struct zbl_ok_text *path);
+
+/* Takes one name, or the end; returns ZBL_MENU_DIRECTORY for the next one. */
+enum zbl_menu_action zbl_menu_directory_take(struct zbl_menu *menu, const struct zbl_menu_directory_item *item);
 
 /* Restarts the machine from an untouched menu when its seconds are over; for the screen of a failed start nobody may be at. */
 void zbl_menu_restart_count(struct zbl_menu *menu);

@@ -105,6 +105,9 @@ struct fake_disk {
 	uint64_t image_bytes;
 	int present;
 	int broken;
+
+	/* The disk of the device path, which a pull takes away whole. */
+	unsigned unit;
 };
 
 struct fake_entry {
@@ -136,6 +139,9 @@ struct scripted_key {
 
 	/* The disk that stops answering when this key is read; 0 is none. */
 	unsigned breaks;
+
+	/* A block device of the disk that is pulled out when this key is read; 0 is none. */
+	unsigned pulls;
 };
 
 /* The PARTUUIDs of the two root partitions and their texts, written by hand. */
@@ -205,6 +211,13 @@ static char reset_words[ZBL_MENU_TEXT_SIZE];
 static int watchdog_stops;
 static unsigned controller_connects;
 
+/* Whether the command line said it looks for the disks while they were read. */
+static int looking_seen;
+
+/* The whole disks' blocks: the first has no table, the second a GPT written here. */
+static uint8_t disk0_blocks[1024 * 1024];
+static uint8_t disk1_blocks[1024 * 1024];
+
 /* Memory. */
 static struct fake_record page_records[FAKE_RECORDS];
 static struct fake_record pool_records[FAKE_RECORDS];
@@ -226,6 +239,7 @@ static uint32_t closed_screen[SCREEN_PIXELS];
 
 /* The screen. */
 static uint32_t screen[SCREEN_PIXELS] __attribute__((aligned(4096)));
+static int screen_has(const uint32_t *pixels, const char *text);
 static uint32_t expected_screen[SCREEN_PIXELS];
 static unsigned screen_checks;
 static unsigned screen_mismatches;
@@ -554,16 +568,18 @@ make_device_path(uint8_t *path, unsigned disk, unsigned partition, const uint8_t
 	node[2] = 10;
 	node[4] = (uint8_t)disk;
 	node += 10;
-	node[0] = 4;
-	node[1] = 1;
-	node[2] = 42;
-	put_le(node + 4, partition, 4);
-	put_le(node + 8, 2048U * partition, 8);
-	put_le(node + 16, 32768U, 8);
-	memcpy(node + 24, signature, 16);
-	node[40] = gpt ? 2 : 1;
-	node[41] = gpt ? 2 : 1;
-	node += 42;
+	if (partition != 0U) {
+		node[0] = 4;
+		node[1] = 1;
+		node[2] = 42;
+		put_le(node + 4, partition, 4);
+		put_le(node + 8, 2048U * partition, 8);
+		put_le(node + 16, 32768U, 8);
+		memcpy(node + 24, signature, 16);
+		node[40] = gpt ? 2 : 1;
+		node[41] = gpt ? 2 : 1;
+		node += 42;
+	}
 	node[0] = 0x7f;
 	node[1] = 0xff;
 	node[2] = 4;
@@ -588,7 +604,16 @@ set_disk(unsigned index, uint8_t *image, uint64_t bytes, unsigned disk, unsigned
 	slot->block.ReadBlocks = fake_read_blocks;
 	slot->block.WriteBlocks = (void *)fake_forbidden;
 	slot->block.Reset = (void *)fake_forbidden;
+	slot->unit = disk;
 	make_device_path(slot->path, disk, partition, signature, gpt);
+}
+
+/* A whole disk, whose path names no partition. */
+static void
+set_whole_disk(unsigned index, uint8_t *image, uint64_t bytes, unsigned disk)
+{
+	set_disk(index, image, bytes, disk, 0, 0, 0);
+	disks[index].media.LogicalPartition = 0;
 }
 
 static EFI_STATUS EFIAPI
@@ -600,6 +625,9 @@ fake_locate_handle_buffer(int search, const EFI_GUID *protocol, void *key, UINTN
 	int filesystem;
 
 	(void)key;
+	if (search == ByProtocol && memcmp(protocol, &EFI_BLOCK_IO_PROTOCOL_GUID, sizeof(*protocol)) == 0 &&
+	    zbl_menu_console(&boot_menu) && screen_has(screen, "Looking for disks..."))
+		looking_seen = 1;
 	if (fake_allocate_pool(EfiLoaderData, FAKE_DISKS * sizeof(*list), (void **)&list) != EFI_SUCCESS)
 		return EFI_OUT_OF_RESOURCES;
 	filesystem = search == ByProtocol && memcmp(protocol, &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, sizeof(*protocol)) == 0;
@@ -723,16 +751,22 @@ fake_get_info(EFI_FILE_PROTOCOL *protocol, const EFI_GUID *type, UINTN *amount, 
 	struct fake_file *file;
 	UINTN required;
 
-	(void)type;
 	file = (struct fake_file *)protocol;
 	required = __builtin_offsetof(EFI_FILE_INFO, FileName) + sizeof(CHAR16);
-	if (file->entry == 0)
+	if (file->entry == 0 && memcmp(type, &EFI_FILE_INFO_ID, sizeof(*type)) != 0)
 		return EFI_UNSUPPORTED;
 	if (buffer == 0 || *amount < required) {
 		*amount = required;
 		return EFI_BUFFER_TOO_SMALL;
 	}
-	fill_information(file->entry, buffer, required);
+	/* The top of the volume is a directory. */
+	if (file->entry == 0) {
+		memset(buffer, 0, required);
+		((EFI_FILE_INFO *)buffer)->Size = required;
+		((EFI_FILE_INFO *)buffer)->Attribute = EFI_FILE_DIRECTORY;
+	} else {
+		fill_information(file->entry, buffer, required);
+	}
 	*amount = required;
 	return EFI_SUCCESS;
 }
@@ -957,6 +991,7 @@ key(unsigned at, CHAR16 character, uint16_t scan)
 	script[script_count].later = 0;
 	script[script_count].empties = 0;
 	script[script_count].breaks = 0;
+	script[script_count].pulls = 0;
 	script_count++;
 }
 
@@ -1003,6 +1038,20 @@ key_later(unsigned at, CHAR16 character)
 #define KEY_DOWN(at)	key((at), 0, 2)
 #define KEY_ESC(at)	key((at), 0, 0x17)
 
+/* Takes every block device of one block device's disk away. */
+static void
+pull_disk(unsigned index)
+{
+	unsigned at;
+	unsigned unit;
+
+	unit = disks[index].unit;
+	for (at = 0; at < FAKE_DISKS; at++) {
+		if (disks[at].present && disks[at].unit == unit)
+			disks[at].present = 0;
+	}
+}
+
 static EFI_STATUS EFIAPI
 fake_read_key_ex(EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *self, EFI_KEY_DATA *data)
 {
@@ -1014,6 +1063,8 @@ fake_read_key_ex(EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *self, EFI_KEY_DATA *data)
 	    (!script[script_next].later || input_emptied) && empty_reads >= script[script_next].empties) {
 		if (script[script_next].breaks != 0U)
 			disks[script[script_next].breaks].broken = 1;
+		if (script[script_next].pulls != 0U)
+			pull_disk(script[script_next].pulls);
 		data->Key.ScanCode = script[script_next].scan;
 		data->Key.UnicodeChar = script[script_next].character;
 		script_next++;
@@ -1207,6 +1258,8 @@ fake_handle_protocol(EFI_HANDLE handle, const EFI_GUID *protocol, void **interfa
 	if ((uintptr_t)handle < (uintptr_t)disks || (uintptr_t)handle >= (uintptr_t)(disks + FAKE_DISKS))
 		return EFI_UNSUPPORTED;
 	disk = handle;
+	if (!disk->present)
+		return EFI_UNSUPPORTED;
 	if (memcmp(protocol, &EFI_DEVICE_PATH_PROTOCOL_GUID, sizeof(*protocol)) == 0)
 		*interface = disk->path;
 	else if (memcmp(protocol, &EFI_BLOCK_IO_PROTOCOL_GUID, sizeof(*protocol)) == 0)
@@ -1495,6 +1548,7 @@ world_reset(void)
 	root_left_open = 0;
 	screen_checks = 0;
 	screen_mismatches = 0;
+	looking_seen = 0;
 	script_count = 0;
 	script_next = 0;
 	choose_mode(0);
@@ -2035,6 +2089,7 @@ test_pictures(void)
 	KEY_PLAIN(10);
 	run(5000);
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(console_text, "loader: no memory for the menu") != 0, "the reason is on the screen");
 	flusher.system = &system_table;
 	flusher.boot = &boot_services;
 	console_flush(&flusher);
@@ -3430,6 +3485,23 @@ test_command_line(void)
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
 	check(pictures_allocated == 0, "a control character opens nothing");
 
+	case_name = "Tab at the first screen";
+	world_reset();
+	key(10, '\t', 0);
+	run(200);
+	check(ran == RUN_GAVE_UP && !zbl_menu_console(&boot_menu), "the menu is up");
+	check(pictures_allocated != 0, "the menu was drawn");
+	check_clean();
+
+	case_name = "Control-I at the first screen";
+	world_reset();
+	modifiers_held = EFI_LEFT_CONTROL_PRESSED;
+	modifiers_until = 100;
+	key(10, '\t', 0);
+	run(5000);
+	check(ran == RUN_BOOTED, "the kernel was started");
+	check(pictures_allocated == 0, "a key with Ctrl opens nothing");
+
 	case_name = "the menu's Command line, without a first screen";
 	world_reset();
 	set_text("zedbsd.cfg", "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=0\nvideo=800x600\n");
@@ -3474,10 +3546,10 @@ test_command_line_memory(void)
 	run(5000);
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
 	check(pictures_allocated == 0, "no picture was taken");
+	check(strstr(console_text, "loader: no memory for the menu") != 0, "the reason is on the screen");
 	flusher.system = &system_table;
 	flusher.boot = &boot_services;
 	console_flush(&flusher);
-	check(strstr(console_text, "loader: no memory for the menu") != 0, "the reason is told");
 
 	case_name = "no memory for the command line's rows";
 	world_reset();
@@ -3486,8 +3558,207 @@ test_command_line_memory(void)
 	run(5000);
 	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
 	check(strips_held() == 0, "no row of a view is held");
+	check(strstr(console_text, "loader: no memory for the menu") != 0, "the reason is on the screen");
 	console_flush(&flusher);
 	check(strstr(console_text, "loader: no memory for the menu") != 0, "the reason is told");
+}
+
+/* The CRC the GPT uses, worked out bit by bit. */
+static uint32_t
+gpt_crc(const uint8_t *bytes, size_t size)
+{
+	uint32_t crc;
+	size_t at;
+	int bit;
+
+	crc = 0xffffffffU;
+	for (at = 0; at < size; at++) {
+		crc ^= bytes[at];
+		for (bit = 0; bit < 8; bit++)
+			crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
+	}
+	return ~crc;
+}
+
+/* The unique GUID of the second disk's partition and its text, written by hand. */
+static const uint8_t uuid_c[16] = { 0xc3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+#define TEXT_C "030201c3-0504-0706-0809-0a0b0c0d0e0f"
+
+/* Writes the second disk's primary GPT: one zedBSD UFS partition labelled "stick". */
+static void
+gpt_write(void)
+{
+	static const uint8_t ufs_type[16] = { 0xb6, 0x7c, 0x6e, 0x51, 0xcf, 0x6e, 0xd6, 0x11, 0x8f, 0xf8, 0x00, 0x02, 0x2d, 0x09, 0x71, 0x2b };
+	uint8_t *header;
+	uint8_t *table;
+	unsigned at;
+
+	memset(disk1_blocks, 0, sizeof(disk1_blocks));
+	table = disk1_blocks + 2U * 512U;
+	memcpy(table, ufs_type, 16);
+	memcpy(table + 16, uuid_c, 16);
+	put_le(table + 32, 2048U, 8);
+	put_le(table + 40, 2048U + 32767U, 8);
+	for (at = 0; "stick"[at] != '\0'; at++)
+		put_le(table + 56 + 2U * at, (uint8_t)"stick"[at], 2);
+
+	header = disk1_blocks + 512U;
+	memcpy(header, "EFI PART", 8);
+	put_le(header + 8, 0x00010000U, 4);
+	put_le(header + 12, 92U, 4);
+	put_le(header + 24, 1U, 8);
+	put_le(header + 32, sizeof(disk1_blocks) / 512U - 1U, 8);
+	put_le(header + 40, 34U, 8);
+	put_le(header + 48, sizeof(disk1_blocks) / 512U - 35U, 8);
+	put_le(header + 72, 2U, 8);
+	put_le(header + 80, 128U, 4);
+	put_le(header + 84, 128U, 4);
+	put_le(header + 88, gpt_crc(table, 128U * 128U), 4);
+	put_le(header + 16, gpt_crc(header, 92U), 4);
+}
+
+/* Adds the block devices of the two whole disks and the second disk's partition. */
+static void
+two_disks(void)
+{
+	gpt_write();
+	set_whole_disk(3, disk0_blocks, sizeof(disk0_blocks), 0);
+	set_whole_disk(4, disk1_blocks, sizeof(disk1_blocks), 1);
+	set_disk(5, image_b, image_b_bytes, 1, 1, uuid_c, 1);
+}
+
+/* Counts the command line's rows that hold the text. */
+static unsigned
+console_count(const char *text)
+{
+	struct zbl_text_layout layout;
+	struct zbl_ok_view view;
+	char row_text[ZBL_TEXT_COLUMNS + 1U];
+	unsigned row;
+	unsigned count;
+	size_t length;
+
+	zbl_text_layout_make(&layout, mode_info.HorizontalResolution, mode_info.VerticalResolution);
+	count = 0;
+	for (row = 0; row < layout.rows && row < ZBL_OK_ROWS_MAX; row++) {
+		zbl_menu_console_row(&boot_menu, row, &view);
+		length = view.length;
+		if (length > ZBL_TEXT_COLUMNS)
+			length = ZBL_TEXT_COLUMNS;
+		memcpy(row_text, view.text, length);
+		row_text[length] = '\0';
+		if (strstr(row_text, text) != 0)
+			count++;
+	}
+	return count;
+}
+
+/* Opens the command line from the first screen with two disks and types a line. */
+static unsigned
+disks_line(const char *line)
+{
+	world_reset();
+	two_disks();
+	KEY_ENTER(10);
+	return type_line(20, line);
+}
+
+/* The disks and partitions of the command line, the directories and a root on another disk. */
+static void
+test_disks(void)
+{
+	static char name[16];
+	unsigned connects;
+	unsigned files;
+	unsigned at;
+	int index;
+
+	case_name = "partitions reads the disks";
+	(void)disks_line("partitions");
+	run(300);
+	check(ran == RUN_GAVE_UP && zbl_menu_console(&boot_menu), "the command line is up");
+	check(looking_seen, "the looking was told while the disks were read");
+	check(console_count("disk0:2") == 1U, "the first disk's partitions");
+	check(console_count("disk1:1") == 1U, "the second disk's partition");
+	check(console_count("zedBSD UFS") == 1U, "the kind from the GPT");
+	check(console_count("stick") == 1U, "the label from the GPT");
+	check_clean();
+	connects = controller_connects;
+	files = (unsigned)open_files;
+
+	case_name = "probe-scsi connects every controller again";
+	(void)disks_line("probe-scsi");
+	run(300);
+	check(controller_connects == connects + 6U, "each handle was connected once more");
+	check(console_count("  Unit ") == 2U, "the two disks by controller");
+	check_clean();
+
+	case_name = "show-devs and devalias only read";
+	(void)disks_line("show-devs");
+	run(300);
+	check(controller_connects == connects, "show-devs connects nothing more");
+	(void)disks_line("devalias");
+	run(300);
+	check(controller_connects == connects, "devalias connects nothing more");
+	check(console_count("disk1") != 0U, "the short names are listed");
+	check_clean();
+
+	case_name = "a directory of the loader's volume stops at More";
+	(void)disks_line("dir disk0:1");
+	for (index = 0; index < 40; index++) {
+		(void)snprintf(name, sizeof(name), "many-%02d", index);
+		set_text(name, "x");
+	}
+	run(300);
+	check(console_count("More [<space>,<cr>,q] ?") == 1U, "a page is full");
+	check((unsigned)open_files == files + 1U, "the directory is open while it waits");
+	check_clean();
+
+	case_name = "q closes the directory";
+	at = disks_line("dir disk0:1");
+	for (index = 0; index < 40; index++) {
+		(void)snprintf(name, sizeof(name), "many-%02d", index);
+		set_text(name, "x");
+	}
+	key(at + 20U, 'q', 0);
+	run(300);
+	check(console_count("many-39") == 0U, "the listing stopped before its end");
+	check((unsigned)open_files == files, "the directory was closed");
+	check_clean();
+
+	case_name = "two listings on one line";
+	at = disks_line(": y dir disk0:1 ;");
+	(void)type_line(at, "y y");
+	run(400);
+	check(console_count("zedbsd.cfg") == 2U, "each listing gave the names");
+	check(console_count("No files.") == 0U, "no listing was empty");
+	check((unsigned)open_files == files, "the directories were closed");
+	check_clean();
+
+	case_name = "a directory of the other disk's UFS";
+	(void)disks_line("dir disk1:1,/boot");
+	run(300);
+	check(console_count("vmunix  ") != 0U, "the kernel is listed");
+	check((unsigned)open_files == files, "no file of the loader's volume stays open");
+	check_clean();
+
+	case_name = "boot the system of the other disk";
+	(void)disks_line("boot disk1:1");
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_C);
+	check(screen_has(closed_screen, "Boot device: disk1:1  File and args: disk0:1,/vmunix video=800x600"), "the other disk was named");
+
+	case_name = "a pulled disk";
+	at = disks_line("partitions");
+	key(at, 'd', 0);
+	script[script_count - 1U].pulls = 4;
+	at = type_line(at + 1U, "ir disk1:1");
+	at = type_line(at, "partitions");
+	(void)type_line(at, "partitions disk1");
+	run(600);
+	check(console_count("disk1:1 could not be read.") == 1U, "the read failed");
+	check(console_count("disk1: no such device.") == 1U, "the table read again has no disk");
+	check_clean();
 }
 
 static uint8_t *
@@ -3625,6 +3896,7 @@ main(int argc, char **argv)
 	test_no_menu();
 	test_command_line();
 	test_command_line_memory();
+	test_disks();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
 	if (checks_failed != 0) {
