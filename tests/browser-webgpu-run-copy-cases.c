@@ -681,15 +681,17 @@ test_partial(void)
 	if (!ready)
 		return;
 
-	/* 2 by 2 texels at (1, 1) of layer 1. */
+	/* 2 by 2 texels at the corner of layer 1 and at (2, 2) of it. */
 	texture = make_texture(WEBGPU_DIMENSION_2D, WEBGPU_FORMAT_RGBA8UNORM, 4U, 4U, 2U, 1U, 1U,
 			       WEBGPU_TEXTURE_COPY_SRC | WEBGPU_TEXTURE_COPY_DST, WEBGPU_FORMAT_NONE);
 	target = make_buffer(2048U, WEBGPU_BUFFER_MAP_READ | WEBGPU_BUFFER_COPY_DST);
 	fill(bytes, sizeof(bytes), 11U);
 	expect_done("the texture and buffer are made");
 	clears = page_run()->zero_clears;
-	spot = spot_of(texture, 0U, 1U, 1U, 1U);
+	spot = spot_of(texture, 0U, 0U, 0U, 1U);
 	write_texture(&spot, bytes, 16U, 0U, 8U, 2U, 2U, 2U, 1U);
+	spot = spot_of(texture, 0U, 2U, 2U, 1U);
+	write_texture(&spot, bytes + 16, 16U, 0U, 8U, 2U, 2U, 2U, 1U);
 	spot = spot_of(texture, 0U, 0U, 0U, 0U);
 	encoder = make_encoder();
 	run_put_texel(WEBGPU_OP_COPY_TEXTURE_BUFFER, encoder, target, 0U, 256U, 4U, &spot, 4U, 4U, 2U);
@@ -697,8 +699,10 @@ test_partial(void)
 	expect_done("a partial write and a read of the whole");
 	run_check(page_run()->zero_clears == clears + 2U, "the part written in part and the one only read are zeroed");
 	memset(expected, 0, sizeof(expected));
-	for (row = 0U; row < 2U; row++)
-		memcpy(expected + 256U * (4U + 1U + row) + 4U, bytes + 8U * row, 8U);
+	for (row = 0U; row < 2U; row++) {
+		memcpy(expected + 256U * (4U + row), bytes + 8U * row, 8U);
+		memcpy(expected + 256U * (4U + 2U + row) + 8U, bytes + 16U + 8U * row, 8U);
+	}
 	read = read_buffer(target, back_bytes);
 	wrong = 0U;
 	for (row = 0U; read && row < 8U; row++) {
