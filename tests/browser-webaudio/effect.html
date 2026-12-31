@@ -145,7 +145,7 @@ function biquad() {
   parameter('e6 detune', b.detune, 0, -153600, 153600);
   equal('e6 Q', b.Q.value, 1);
   equal('e6 gain', b.gain.value, 0);
-  equal('e6 gain most', b.gain.maxValue, 1541);
+  equal('e6 gain most', b.gain.maxValue, 1541.273681640625);
   b.type = 'notch';
   equal('e6 type set', b.type, 'notch');
   b.type = 'nothing';

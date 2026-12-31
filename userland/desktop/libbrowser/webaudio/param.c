@@ -1029,12 +1029,16 @@ param_segment_value(
 	double time)
 {
 	double fraction;
+	float value;
 
 	/* Each shape by its formula. */
 	switch (segment->shape) {
 	case PARAM_LINEAR:
 		fraction = (time - segment->begin_time) / (segment->end_time - segment->begin_time);
-		return segment->begin_value + (segment->end_value - segment->begin_value) * fraction;
+
+		/* The sum is of floats, as pages that work out a ramp's samples add them. */
+		value = (float)segment->begin_value + (float)((segment->end_value - segment->begin_value) * fraction);
+		return value;
 	case PARAM_EXPONENTIAL:
 		fraction = (time - segment->begin_time) / (segment->end_time - segment->begin_time);
 		return segment->begin_value * pow(segment->end_value / segment->begin_value, fraction);
