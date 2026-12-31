@@ -1654,6 +1654,8 @@ int bind_document_url(struct dom_document *document, int use_base, struct wb_buf
 int bind_inline_source(struct bind_window *window, vm_value *source);
 int bind_inline_source_flagged(struct bind_window *window, uint32_t flags, const char *base, vm_value *source);
 int bind_frame_location(struct bind_window *window, int part, struct wb_buffer *out);
+/* Appends one part (a BIND_LOCATION_) of an address. */
+int bind_location_text(const char *url, int part, struct wb_buffer *out);
 void bind_frame_name_start(struct dom_element *element);
 unsigned bind_frame_sandbox_flags(struct dom_element *element);
 int bind_document_scripting(const struct dom_document *document);

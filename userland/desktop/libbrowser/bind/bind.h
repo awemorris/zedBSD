@@ -683,6 +683,11 @@ int bind_tape_note_of(const struct bind_tape *tape);
 
 /* What a top-level window asks of those of other views (bind_remote_calls's opener). */
 #define BIND_OPENER_CLOSED	0	/* whether number is closed (*answer) */
+#define BIND_OPENER_MINE	1	/* whether from is the opener of number (*answer) */
+#define BIND_OPENER_READ	2	/* the number of from's opener, 0 for none (*answer) */
+#define BIND_OPENER_DISOWN	3	/* ends from's tie to its opener (number 0), or that of the window number to from */
+#define BIND_OPENER_CLOSE	4	/* asks that number close (0: from itself) */
+#define BIND_OPENER_URL		5	/* appends to text the address of number's document, of from's own origin */
 
 /* What a window asks of itself (bind_remote_calls's self). */
 #define BIND_REMOTE_SELF_FRAME	0	/* the number of the frame of another agent the window is in (0: the view's agent) */
@@ -815,7 +820,8 @@ void bind_lock_list_free(struct bind_lock_info *list, size_t count);
  * outcome) with the origin it may go to ("*", or one serialized: "null"
  * goes to no window) and the sender's, to the window kind says (BIND_REMOTE_OPENER:
  * the number is a window of another view, which only a top-level window reaches);
- * navigate points the window at a URL (resolved already); name tells
+ * navigate points the window at a URL (resolved already; 0, ENOENT, EACCES when
+ * the sender may not move it, ENOBUFS or ENOMEM); name tells
  * the embedder the name the top-level window of a frame of another agent gave itself (window.name), which
  * the frame's next documents keep (NULL: no such window); info
  * tells whether it is closed or how many frames it has.  The calls are

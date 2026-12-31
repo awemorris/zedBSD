@@ -9,7 +9,8 @@
  * The host check of the object by which a top-level window sees the one of
  * another view of its instance (libbrowser): the messages two views' pages
  * send each other through it, their sources and origins, what cannot be sent,
- * what a window gone answers, and the rest of its names.
+ * what a window gone answers, its location (read and moved), closing, its
+ * opener and the rest of its names.
  *
  *   browser-opener-message-host-test
  *
@@ -61,7 +62,7 @@
 #define HELD_MS		400
 
 /* The requests the server counts, by path. */
-#define PATHS		16U
+#define PATHS		64U
 
 /* What a job asks of a view's script thread. */
 enum job_kind {
@@ -98,6 +99,9 @@ struct probe {
 	unsigned failed;
 	unsigned closes;
 	unsigned dropped;
+	unsigned refused;
+	unsigned told;
+	unsigned told_at_close;
 	uint64_t number;
 	char lines[LINES][LINE];
 	unsigned count;
@@ -153,6 +157,10 @@ static int server_start(void);
 static void *server_accept(void *argument);
 static void *server_answer(void *argument);
 static void server_count(const char *path);
+static unsigned server_seen(const char *path);
+static void url_of(char *url, size_t size, unsigned origin, const char *path);
+static void view_arrives(struct probe *probe, unsigned origin, const char *path);
+static void wait_closes(struct probe *probe);
 static void test_round_trip(void);
 static void test_targets(void);
 static void test_moved_origin(void);
@@ -162,6 +170,15 @@ static void test_frame_sender(void);
 static void test_receiver_gone(void);
 static void test_queue_full(void);
 static void test_other_names(void);
+static void test_location_read(void);
+static void test_location_other_origin(void);
+static void test_location_alternating(void);
+static void test_navigation(void);
+static void test_navigation_refused(void);
+static void test_fragment_and_reload(void);
+static void test_close(void);
+static void test_close_refused(void);
+static void test_frame_of_window(void);
 
 /* The views the test made, so that every one of them is processed while it waits. */
 static struct probe *probes[16];
@@ -206,6 +223,15 @@ main(
 	test_receiver_gone();
 	test_queue_full();
 	test_other_names();
+	test_location_read();
+	test_location_other_origin();
+	test_location_alternating();
+	test_navigation();
+	test_navigation_refused();
+	test_fragment_and_reload();
+	test_close();
+	test_close_refused();
+	test_frame_of_window();
 
 	/* The instance ends once its views are gone. */
 	while (probe_count != 0U)
@@ -482,6 +508,8 @@ job_wait(
 		pthread_mutex_unlock(&job_lock);
 	}
 	check(done, "a job is done", "the script thread did not finish it");
+	if (error != 0 && job->text != NULL)
+		printf("the job that failed: %s\n", job->text);
 	check(error == 0, "a job runs without an error", strerror(error));
 	pthread_mutex_lock(&job_lock);
 
@@ -650,6 +678,7 @@ close_window(
 	UNUSED_PARAMETER(view);
 	probe = context;
 	probe->closes++;
+	probe->told_at_close = probe->told;
 }
 
 /* Keeps the last lines a page wrote to the console, and counts those of a message dropped. */
@@ -670,6 +699,10 @@ console(
 	if (length >= strlen("A message to another window was dropped") &&
 	    strncmp(text, "A message to another window was dropped", strlen("A message to another window was dropped")) == 0)
 		probe->dropped++;
+	if (length >= strlen("Scripts may close only") && strncmp(text, "Scripts may close only", strlen("Scripts may close only")) == 0)
+		probe->refused++;
+	if (length >= strlen("told:") && strncmp(text, "told:", strlen("told:")) == 0)
+		probe->told++;
 
 	/* The oldest line gives its place once the table is full. */
 	if (probe->count == LINES) {
@@ -914,6 +947,7 @@ server_answer(
 	char path[64];
 	const char *type;
 	const char *body;
+	const char *policy;
 	ssize_t got;
 	size_t length;
 	size_t sent;
@@ -940,6 +974,9 @@ server_answer(
 	/* The pages; the held style sheet comes late. */
 	type = "text/html";
 	body = page;
+	policy = "";
+	if (strncmp(path, "/sandbox.html", 13) == 0)
+		policy = "Content-Security-Policy: sandbox allow-scripts\r\n";
 	if (strncmp(path, "/slow.html", 10) == 0) {
 		body = slow;
 	} else if (strncmp(path, "/held.css", 9) == 0) {
@@ -948,8 +985,8 @@ server_answer(
 		body = "p { color: black; }";
 	}
 	written = snprintf(reply, sizeof(reply),
-	    "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n%s",
-	    type, strlen(body), body);
+	    "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%sContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n%s",
+	    type, policy, strlen(body), body);
 	for (sent = 0; written > 0 && sent < (size_t)written; sent += (size_t)got) {
 		got = write(client, reply + sent, (size_t)written - sent);
 		if (got <= 0)
@@ -1243,6 +1280,432 @@ test_other_names(void)
 	expect(a, "peer.length", "0", "it shows no frame to another window");
 	expect(a, "peer.document", "throws SecurityError", "its document cannot be read");
 	expect(a, "'postMessage' in peer && 'closed' in peer", "true", "it has its names");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* Reports how many requests of a path the server has had. */
+static unsigned
+server_seen(
+	const char *path)
+{
+	unsigned index;
+	unsigned seen;
+
+	seen = 0U;
+	pthread_mutex_lock(&server_lock);
+
+	for (index = 0; index < PATHS; index++) {
+		if (strcmp(path_names[index], path) == 0) {
+			seen = path_counts[index];
+			break;
+		}
+	}
+
+	pthread_mutex_unlock(&server_lock);
+	return seen;
+}
+
+/* Writes the URL of a path of the server's origin (0 or 1). */
+static void
+url_of(
+	char *url,
+	size_t size,
+	unsigned origin,
+	const char *path)
+{
+	snprintf(url, size, "http://127.0.0.1:%u%s", (unsigned)ports[origin], path);
+}
+
+/* Waits until a view's page is at a path of the server's origin (0 or 1). */
+static void
+view_arrives(
+	struct probe *probe,
+	unsigned origin,
+	const char *path)
+{
+	static char url[256];
+	static char expression[300];
+
+	url_of(url, sizeof(url), origin, path);
+	snprintf(expression, sizeof(expression), "location.href === '%s' && document.readyState === 'complete'", url);
+	await(probe, expression, "the view arrives");
+	pump_all(50);
+}
+
+/* Waits until a view's program was asked to close it. */
+static void
+wait_closes(
+	struct probe *probe)
+{
+	int64_t end;
+
+	end = now_ms() + STEP_MS;
+	while (probe->closes == 0U && now_ms() < end)
+		pump_all(2);
+	check(probe->closes != 0U, "the program is asked to close the view", "not asked");
+}
+
+/* A window's location as a window of the same origin reads it, from about:blank on. */
+static void
+test_location_read(void)
+{
+	struct probe *a;
+	struct probe *b;
+	struct probe *c;
+	static char script[512];
+	static char url[256];
+	static char expected[300];
+	uint64_t number;
+	int error;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+
+	/* A window that has shown no document of its own yet. */
+	error = opener_reserve(instance->openers, frames_of(a->view), &number);
+	check(error == 0, "a number is reserved", strerror(error));
+	give(a, "peer", number);
+	expect(a, "peer.location.href", "about:blank", "a window with no document yet is at about:blank");
+
+	b = view_make(number);
+	view_shows(b, 0U, "/x?q=1#h");
+	url_of(url, sizeof(url), 0U, "/x?q=1#h");
+	expect(a, "peer.location.href", url, "href");
+	url_of(expected, sizeof(expected), 0U, "");
+	expect(a, "peer.location.origin", expected, "origin");
+	expect(a, "peer.location.protocol", "http:", "protocol");
+	snprintf(expected, sizeof(expected), "127.0.0.1:%u", (unsigned)ports[0]);
+	expect(a, "peer.location.host", expected, "host");
+	expect(a, "peer.location.hostname", "127.0.0.1", "hostname");
+	snprintf(expected, sizeof(expected), "%u", (unsigned)ports[0]);
+	expect(a, "peer.location.port", expected, "port");
+	expect(a, "peer.location.pathname", "/x", "pathname");
+	expect(a, "peer.location.search", "?q=1", "search");
+	expect(a, "peer.location.hash", "#h", "hash");
+	expect(a, "String(peer.location)", url, "the location as a string");
+	expect(a, "'' + peer.location", url, "the location added to a string");
+	expect(a, "peer.location.toString()", url, "toString");
+	expect(a, "peer.location.valueOf() === peer.location", "true", "valueOf");
+	expect(a, "typeof peer.location.assign + typeof peer.location.reload + typeof peer.location.replace", "functionfunctionfunction", "the location's methods");
+	expect(a, "peer.location.assign === peer.location.assign && peer.location.assign.name", "assign", "a method is the same one each read");
+
+	/* The address a script of the window gave it. */
+	give(b, "peer", a->number != 0U ? a->number : opener_read(instance->openers, frames_of(b->view)));
+	run(b, "history.pushState({}, '', '/y'); setTimeout(function () { peer.postMessage('moved', '*'); }, 50);");
+	await(a, "got.length === 1", "the window tells it moved");
+	url_of(url, sizeof(url), 0U, "/y");
+	expect(a, "peer.location.href", url, "the address after a push of the history");
+
+	/* A user name and a password are not part of what is told. */
+	c = view_opened_by(a, 0U, "/c.html");
+	give(a, "other", c->number);
+	snprintf(script, sizeof(script), "http://name:secret@127.0.0.1:%u/u.html", (unsigned)ports[0]);
+	error = browser_view_load(c->view, script);
+	check(error == 0, "a page with a user name loads", strerror(error));
+	await(a, "other.location.pathname === '/u.html'", "the page with a user name is shown");
+	url_of(url, sizeof(url), 0U, "/u.html");
+	expect(a, "other.location.href", url, "no user name and no password in the address");
+
+	/* A window that went has no address. */
+	view_gone(c);
+	expect(a, "other.closed", "true", "the window went");
+	expect(a, "other.location.href", "", "a window that went has no address");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* A window of another origin tells nothing of its location but to be moved, and tells it again once it is back. */
+static void
+test_location_other_origin(void)
+{
+	struct probe *a;
+	struct probe *b;
+	static char url[256];
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 1U, "/b.html");
+	give(a, "peer", b->number);
+	run(a, "window.kinds = {}; window.texts = {}; ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'toString', 'valueOf', 'assign', 'reload', 'foo']"
+	    ".forEach(function (name) { try { peer.location[name]; kinds['read'] = 1; } catch (e) { kinds[e.name] = 1; texts[e.message] = 1; } });");
+	expect(a, "Object.keys(kinds).join()", "SecurityError", "every name of another origin's location throws");
+	expect(a, "Object.keys(texts).length", "1", "and throws the same message");
+	expect(a, "(function () { try { return String(peer.location); } catch (e) { return e.name; } })()", "SecurityError", "a string of it throws");
+	expect(a, "typeof peer.location.replace", "function", "replace is there");
+
+	/* It can be moved to the origin that reads it, and is readable then. */
+	url_of(url, sizeof(url), 0U, "/back.html");
+	run(a, "peer.location.href = '/back.html';");
+	view_arrives(b, 0U, "/back.html");
+	expect(a, "peer.location.href", url, "a window back at the origin is readable");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* Reads while a window moves between the two origins give the address of this one or throw. */
+static void
+test_location_alternating(void)
+{
+	struct probe *a;
+	struct probe *b;
+	static char url[256];
+	static char script[768];
+	unsigned round;
+	int error;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/b.html");
+	give(a, "peer", b->number);
+	url_of(url, sizeof(url), 0U, "/");
+	snprintf(script, sizeof(script),
+	    "window.reads = 0; window.bad = 0; window.seen = 0; window.refused = 0; window.round = function () { for (var i = 0; i < 200; i++) { reads++; try { var h = peer.location.href;"
+	    " if (h === 'about:blank' || h.indexOf('%s') === 0) seen++; else bad++; } catch (e) { if (e.name === 'SecurityError') refused++; else bad++; } } };", url);
+	run(a, script);
+	for (round = 0; round < 10U; round++) {
+		url_of(url, sizeof(url), (round & 1U) == 0U ? 1U : 0U, "/b.html");
+		error = browser_view_load(b->view, url);
+		check(error == 0, "the window moves", strerror(error));
+		run(a, "round();");
+		pump_all(30);
+		run(a, "");
+	}
+	expect(a, "reads", "2000", "every read was made");
+	expect(a, "bad", "0", "each read gave this origin's address or threw");
+	expect(a, "seen > 0 && refused > 0", "true", "reads of both origins were made");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* A window of another view is moved by the one that opened it, and moves that one. */
+static void
+test_navigation(void)
+{
+	struct probe *a;
+	struct probe *b;
+	static char url[256];
+	static char length[32];
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 1U, "/b.html");
+	give(a, "peer", b->number);
+
+	/* A URL resolved by the base of the one that asks, which is the referrer. */
+	run(a, "peer.location = '/n1';");
+	view_arrives(b, 0U, "/n1");
+	url_of(url, sizeof(url), 0U, "/a.html");
+	expect(b, "document.referrer", url, "the referrer is the asking page");
+	run(a, "peer.location.href = '/n3';");
+	view_arrives(b, 0U, "/n3");
+	run(a, "peer.location.assign('/n4');");
+	view_arrives(b, 0U, "/n4");
+	run(a, "peer.location.replace('/n5');");
+	view_arrives(b, 0U, "/n5");
+
+	/* The window that opened it, replaced in place. */
+	give(b, "peer", opener_read(instance->openers, frames_of(b->view)));
+	eval(a, "history.length", length, sizeof(length));
+	run(b, "peer.location.replace('/n2');");
+	view_arrives(a, 0U, "/n2");
+	expect(a, "history.length", length, "a replacing move adds no entry");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* A window that may not be moved throws, and a URL that does not navigate is ignored. */
+static void
+test_navigation_refused(void)
+{
+	struct probe *a;
+	struct probe *b;
+	struct probe *c;
+	struct probe *d;
+	static char url[256];
+	uint64_t number;
+	int error;
+
+	/* Two windows of one opener may not move each other. */
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/b.html");
+	c = view_opened_by(a, 0U, "/c.html");
+	give(b, "peer", c->number);
+	give(c, "peer", b->number);
+	expect(b, "(function () { try { peer.location = '/moved'; return 'moved'; } catch (e) { return e.name; } })()", "SecurityError", "a sibling is not moved");
+	expect(c, "(function () { try { peer.location.replace('/moved'); return 'moved'; } catch (e) { return e.name; } })()", "SecurityError", "nor the other way");
+	pump_all(200);
+	check(server_seen("/moved") == 0U, "a refused move loads nothing", "/moved was asked for");
+
+	/* Schemes a script may not navigate to. */
+	give(a, "peer", b->number);
+	expect(a, "(peer.location = 'javascript:1', peer.location.href = 'file:///etc/passwd', 'ignored')", "ignored", "no exception for a URL not navigated to");
+	pump_all(200);
+	url_of(url, sizeof(url), 0U, "/b.html");
+	expect(a, "peer.location.href", url, "the window stays");
+	view_gone(c);
+	view_gone(b);
+
+	/* A sandboxed page may not move its opener; its opener may move it. */
+	b = view_opened_by(a, 0U, "/sandbox.html");
+	give(a, "peer", b->number);
+	give(b, "peer", opener_read(instance->openers, frames_of(b->view)));
+	expect(b, "(function () { try { peer.location = '/moved'; return 'moved'; } catch (e) { return e.name; } })()", "SecurityError", "a sandboxed page does not move its opener");
+	run(a, "peer.location = '/s1';");
+	view_arrives(b, 0U, "/s1");
+	view_gone(b);
+
+	/* A window parted from its opener before its first document. */
+	error = opener_reserve(instance->openers, frames_of(a->view), &number);
+	check(error == 0, "a number is reserved", strerror(error));
+	give(a, "peer", number);
+	run(a, "peer.opener = null;");
+	d = view_make(number);
+	view_shows(d, 0U, "/b.html");
+	expect(a, "peer.opener", "null", "the tie is gone");
+	b = view_opened_by(a, 0U, "/b.html");
+	give(d, "peer", opener_read(instance->openers, frames_of(b->view)));
+	expect(d, "(function () { try { peer.location = '/moved'; return 'moved'; } catch (e) { return e.name; } })()", "SecurityError", "a parted window does not move the one that opened it");
+	pump_all(200);
+	check(server_seen("/moved") == 0U, "a parted window's move loads nothing", "/moved was asked for");
+	view_gone(b);
+	view_gone(d);
+
+	view_gone(a);
+}
+
+/* A move to a fragment stays in the document, and a reload asks for the document again. */
+static void
+test_fragment_and_reload(void)
+{
+	struct probe *a;
+	struct probe *b;
+	static char length[32];
+	unsigned seen;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/f.html");
+	give(a, "peer", b->number);
+	run(b, "window.hashes = 0; addEventListener('hashchange', function () { hashes++; });");
+	seen = server_seen("/f.html");
+	run(a, "peer.location = '/f.html#two';");
+	await(b, "hashes === 1", "the fragment is moved to");
+	pump_all(200);
+	check(server_seen("/f.html") == seen, "a move to a fragment asks nothing of the server", "a request was made");
+
+	/* Reload. */
+	run(b, "history.replaceState(null, '', '/r.html');");
+	await(a, "peer.location.pathname === '/r.html'", "the address is told");
+	eval(b, "history.length", length, sizeof(length));
+	seen = server_seen("/r.html");
+	run(a, "peer.location.reload();");
+	view_arrives(b, 0U, "/r.html");
+	check(server_seen("/r.html") == seen + 1U, "a reload asks the server again", "no second request");
+	expect(b, "history.length", length, "a reload adds no entry");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* A window is closed by the one that opened it, after what was sent to it. */
+static void
+test_close(void)
+{
+	struct probe *a;
+	struct probe *b;
+	struct probe *c;
+	struct probe *u;
+	uint64_t number;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/b.html");
+	give(a, "peer", b->number);
+	run(b, "addEventListener('message', function (e) { console.log('told:' + e.data); });");
+	expect(a, "(peer.postMessage(1, '*'), peer.postMessage(2, '*'), peer.postMessage(3, '*'), peer.close(), peer.closed)", "true", "a window asked to close is closed at once");
+	wait_closes(b);
+	pump_all(200);
+	check(b->closes == 1U, "the program is asked once", "asked again");
+	check(b->told_at_close == 3U, "the messages sent first arrive first", "fewer than three before the asking");
+	view_gone(b);
+
+	/* What it sends as it goes arrives. */
+	c = view_opened_by(a, 0U, "/c.html");
+	give(a, "peer", c->number);
+	give(c, "back", opener_read(instance->openers, frames_of(c->view)));
+	run(c, "addEventListener('unload', function () { back.postMessage('bye', '*'); });");
+	run(a, "got.length = 0; peer.close();");
+	wait_closes(c);
+	view_gone(c);
+	await(a, "got.indexOf('bye') >= 0", "a message sent while closing arrives");
+
+	/* A window of another group is closed to this one, which cannot close it. */
+	u = view_make(0U);
+	view_shows(u, 0U, "/u.html");
+	b = view_opened_by(u, 0U, "/b.html");
+	number = opener_read(instance->openers, frames_of(b->view));
+	give(a, "peer", number);
+	expect(a, "peer.closed", "true", "a window of another group reads closed");
+	run(a, "peer.close();");
+	pump_all(200);
+	check(u->closes == 0U, "a window of another group is not closed", "asked to close");
+
+	view_gone(b);
+	view_gone(u);
+	view_gone(a);
+}
+
+/* A window that may not be closed says so on the console of the asking page. */
+static void
+test_close_refused(void)
+{
+	struct probe *a;
+	struct probe *b;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	view_shows(a, 0U, "/a2.html");
+	b = view_opened_by(a, 0U, "/b.html");
+	give(b, "peer", opener_read(instance->openers, frames_of(b->view)));
+	run(b, "peer.close();");
+	pump_all(200);
+	check(a->closes == 0U, "a window with a history is not closed", "asked to close");
+	check(b->refused == 1U, "the refusal is told to the asking page's console", "no line");
+
+	/* The opener of a window it opened. */
+	give(a, "peer", b->number);
+	expect(a, "peer.opener === window", "true", "the opener of a window it opened is itself");
+	expect(a, "(function () { try { peer.opener = 1; return 'set'; } catch (e) { return e.name; } })()", "SecurityError", "only null is set");
+	expect(a, "(function () { try { peer.opener = null; return 'set'; } catch (e) { return e.name; } })()", "SecurityError", "the tie of a window that shows a document stays");
+	expect(a, "peer.opener === window", "true", "and the opener is still told");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* A frame of the page does nothing to the window of another view through the parent's object. */
+static void
+test_frame_of_window(void)
+{
+	struct probe *a;
+	struct probe *b;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/b.html");
+	give(a, "peer", b->number);
+	run(a, "var f = document.createElement('iframe'); f.srcdoc = \"<script>parent.peer.location = '/framed'; parent.peer.close(); parent.done = 'ok';</script>\"; document.body.appendChild(f);");
+	await(a, "window.done === 'ok'", "the frame's script ran");
+	pump_all(200);
+	check(server_seen("/framed") == 0U, "a frame does not move another view's window", "/framed was asked for");
+	check(b->closes == 0U, "a frame does not close another view's window", "asked to close");
 
 	view_gone(b);
 	view_gone(a);

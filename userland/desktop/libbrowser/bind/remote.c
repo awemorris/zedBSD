@@ -78,12 +78,19 @@
 /* What the sender's console says of a message a window of another view had no room for. */
 #define REMOTE_DROPPED		"A message to another window was dropped: too many are waiting there."
 
+/* What the console says of a window a script asks to close but may not. */
+#define REMOTE_UNCLOSABLE	"Scripts may close only the windows that were opened by them."
+
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_opener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_opener_call(struct bind_window *window, struct bind_window *sender, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
+static int remote_opener_flag(struct bind_window *window, struct bind_window *sender, int op, uint64_t number, int absent, vm_value *result);
+static int remote_opener_act(struct vm_realm *realm, struct bind_window *window, struct bind_window *sender, int op, uint64_t number);
+static int remote_opener_url(struct vm_realm *realm, struct bind_window *window, struct bind_window *sender, uint64_t number, vm_value part_value, vm_value *result);
 static int remote_frame_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -167,6 +174,8 @@ static const char remote_source_head[] =
 	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, OPENER = 5, known = {__proto__: null};\n"
 	"  // The windows of other views, whose numbers count apart from those of frames.\n"
 	"  var openers = {__proto__: null};\n"
+	"  // The names of a location that read one part of the address, by their BIND_LOCATION_ numbers.\n"
+	"  var PLACES = {__proto__: null, href: 0, origin: 1, protocol: 2, host: 3, hostname: 4, port: 5, pathname: 6, search: 7, hash: 8};\n"
 	"  var brand = native.brand, NONE = 0, ARRAY = 1, DATE = 2, REGEXP = 3, BOOLEAN = 4, NUMBER = 5,\n"
 	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14, WEBASSEMBLY = 24;\n"
 	"  var KEPT = {__proto__: null, ImageBitmap: true, OffscreenCanvas: true, CryptoKey: true,\n"
@@ -581,7 +590,14 @@ static const char remote_source_tail[] =
 	"      return windowOf(r, proxy);\n"
 	"    }\n"
 	"    function go(url, replacing, what) {\n"
-	"      if (kind === WINDOW || kind === OPENER) throw blocked();\n"
+	"      if (kind === WINDOW) throw blocked();\n"
+	"      // The window of another view: the registry judges who may move it.\n"
+	"      if (kind === OPENER) {\n"
+	"        var there = B.String(url);\n"
+	"        if (native.navigate(kind, frame, there, replacing) === false)\n"
+	"          throw new B.DOMException(what + \": The current window does not have permission to navigate the target frame to '\" + there + \"'.\", 'SecurityError');\n"
+	"        return;\n"
+	"      }\n"
 	"      // One string, read once: the refusal judges the place the navigation goes to.\n"
 	"      var place = B.String(url), refusal = native.navigationRefusal(kind, place);\n"
 	"      if (refusal) {\n"
@@ -613,11 +629,33 @@ static const char remote_source_tail[] =
 	"    replace = native.navigationEntry(function (url) { go(url, true, \"Failed to execute 'replace' on 'Location'\"); });\n"
 	"    B.ObjectDefineProperty(replace, 'name', { __proto__: null, value: 'replace', configurable: true });\n"
 	"    noop = { focus() {} }.focus;\n"
+	"    // The other names of the location of a window of another view, made the first time one is read.\n"
+	"    var members, close;\n"
+	"    if (kind === OPENER) close = { close() { native.opener(4, frame); } }.close;\n"
+	"    function placeOf(k) {\n"
+	"      var assign, reload;\n"
+	"      if (typeof k !== 'string') throw blocked();\n"
+	"      if (B.hasOwn(PLACES, k)) return native.opener(5, frame, PLACES[k]);\n"
+	"      if (k !== 'toString' && k !== 'valueOf' && k !== 'assign' && k !== 'reload') throw blocked();\n"
+	"      // A window of another origin is told nothing here either.\n"
+	"      native.opener(5, frame, 0);\n"
+	"      if (members === undefined) {\n"
+	"        assign = native.navigationEntry(function (url) { go(url, false, \"Failed to execute 'assign' on 'Location'\"); });\n"
+	"        reload = native.navigationEntry(function () { go(native.opener(5, frame, 0), 2, \"Failed to execute 'reload' on 'Location'\"); });\n"
+	"        B.ObjectDefineProperty(assign, 'name', { __proto__: null, value: 'assign', configurable: true });\n"
+	"        B.ObjectDefineProperty(reload, 'name', { __proto__: null, value: 'reload', configurable: true });\n"
+	"        members = { __proto__: null,\n"
+	"          toString: { toString() { return native.opener(5, frame, 0); } }.toString,\n"
+	"          valueOf: { valueOf() { return location; } }.valueOf, assign: assign, reload: reload };\n"
+	"      }\n"
+	"      return members[k];\n"
+	"    }\n"
 	"    location = new B.Proxy(B.ObjectCreate(null), {\n"
 	"      get: function (t, k) {\n"
 	"        if (k === 'replace') return replace;\n"
 	"        if (k === 'then' || k === B.symbolToPrimitive) return undefined;\n"
 	"        if (k === B.symbolToStringTag) return 'Location';\n"
+	"        if (kind === OPENER) return placeOf(k);\n"
 	"        throw blocked();\n"
 	"      },\n"
 	"      set: native.navigationEntry(function (t, k, v) { if (k === 'href') { go(v, false, \"Failed to set the 'href' property on 'Location'\"); return true; } throw blocked(); }),\n"
@@ -638,9 +676,10 @@ static const char remote_source_tail[] =
 	"        if (k === 'postMessage') return post;\n"
 	"        if (k === 'closed') return closed();\n"
 	"        if (k === 'length') return kind === OPENER ? 0 : native.info(kind, frame, 1);\n"
-	"        if (k === 'location') { if (kind === OPENER) throw blocked(); return location; }\n"
+	"        if (k === 'location') return location;\n"
 	"        if (k === 'parent' || k === 'top') return relative(k);\n"
-	"        if (k === 'opener') return null;\n"
+	"        if (k === 'opener') return kind === OPENER && native.opener(1, frame) ? g.top : null;\n"
+	"        if (k === 'close' && kind === OPENER) return close;\n"
 	"        if (k === 'focus' || k === 'blur' || k === 'close') return noop;\n"
 	"        if (k === 'then' || k === B.symbolToPrimitive) return undefined;\n"
 	"        if (k === B.symbolToStringTag) return 'Window';\n"
@@ -648,7 +687,11 @@ static const char remote_source_tail[] =
 	"        if (i >= 0) { r = nth(i); if (r !== undefined) return r; }\n"
 	"        throw blocked();\n"
 	"      },\n"
-	"      set: native.navigationEntry(function (t, k, v) { if (k === 'location') { go(v, false, \"Failed to set the 'location' property on 'Window'\"); return true; } throw blocked(); }),\n"
+	"      set: native.navigationEntry(function (t, k, v) {\n"
+	"        if (k === 'location') { go(v, false, \"Failed to set the 'location' property on 'Window'\"); return true; }\n"
+	"        if (kind === OPENER && k === 'opener' && v === null) { native.opener(3, frame); return true; }\n"
+	"        throw blocked();\n"
+	"      }),\n"
 	"      has: function (t, k) { return k === 'postMessage' || k === 'closed' || k === 'length' || k === 'location' || k === 'window' ||\n"
 	"        k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'focus' || k === 'blur' || k === 'close' ||\n"
 	"        (index(k) >= 0 && (kind === PARENT || kind === TOP) && index(k) < native.info(kind, frame, 1)); },\n"
@@ -1941,7 +1984,7 @@ bind_remote_ready(
 		{ "navigationEntry", 1, bind_navigation_entry },
 		{ "navigationRefusal", 2, bind_navigation_refusal },
 		{ "info", 3, remote_info },
-		{ "opener", 2, remote_opener },
+		{ "opener", 3, remote_opener },
 		{ "frameAt", 3, remote_frame_at },
 		{ "self", 1, remote_self },
 		{ "parent", 0, remote_parent },
@@ -2220,7 +2263,8 @@ remote_target_origin(
 /*
  * navigate(kind, frame, url, replace): the window pointed at a URL, resolved against the caller's document.  The caller is
  * the window whose script navigates (HTML's incumbent), which may be another window than the proxy's of the same origin:
- * its document's base URL is the base, and its origin is the navigation's initiator's.
+ * its document's base URL is the base, and its origin is the navigation's initiator's.  replace is a boolean, or 2 to
+ * ask for the same address again (a reload).  Gives false when the caller may not move that window.
  */
 static int
 remote_navigate(
@@ -2239,6 +2283,7 @@ remote_navigate(
 	struct net_url url;
 	double kind;
 	double frame;
+	double how;
 	int replace;
 	int status;
 
@@ -2253,9 +2298,15 @@ remote_navigate(
 	status = vm_to_number(realm, js_argument(args, count, 0), &kind);
 	if (status == 0)
 		status = vm_to_number(realm, js_argument(args, count, 1), &frame);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 3), &how);
 	if (status != 0)
 		return status;
+
+	/* Replacing the entry, or asking for it again. */
 	replace = js_argument(args, count, 3) == VM_VALUE_TRUE;
+	if (how == (double)BIND_NAVIGATION_REVALIDATE)
+		replace = BIND_NAVIGATION_REVALIDATE;
 
 	/* The URL against the caller's document's base URL (its first HTML <base href>, or its URL). */
 	wb_buffer_init(&text);
@@ -2285,6 +2336,18 @@ remote_navigate(
 		status = window->host.remote->navigate(window->host.remote_context, caller, (int)kind, (uint64_t)frame, wb_buffer_string(&href), replace);
 	if (status == ENOENT)
 		status = 0;
+
+	/* A window the caller may not move, which the script throws for. */
+	if (status == EACCES) {
+		*result = VM_VALUE_FALSE;
+		status = 0;
+	}
+
+	/* A window of another view with no room for the navigation, which the sender's console says. */
+	if (status == ENOBUFS && (int)kind == BIND_REMOTE_OPENER) {
+		bind_console(caller, BIND_CONSOLE_ERROR, REMOTE_DROPPED);
+		status = 0;
+	}
 
 done:
 	net_url_release(&url);
@@ -2328,7 +2391,12 @@ remote_info(
 	return 0;
 }
 
-/* opener(op, number): what the window asks of the top-level window of another view a number names (op, a BIND_OPENER_). */
+/*
+ * opener(op, number, part): what the window asks of the top-level window of another view a number names (op, a
+ * BIND_OPENER_).  CLOSED and MINE give a boolean; DISOWN throws a SecurityError when the tie cannot be ended;
+ * CLOSE tells a refusal to the console; URL gives one part (a BIND_LOCATION_) of the address of that window's
+ * document, the empty string for a window gone, and a SecurityError for one of another origin.
+ */
 static int
 remote_opener(
 	struct vm_realm *realm,
@@ -2339,7 +2407,6 @@ remote_opener(
 {
 	struct bind_window *window;
 	struct bind_window *sender;
-	uint64_t answer;
 	double op;
 	double number;
 	int status;
@@ -2358,23 +2425,176 @@ remote_opener(
 	if (status != 0)
 		return status;
 
-	/* A window that reaches none sees the other one closed. */
-	*result = VM_VALUE_TRUE;
+	/* The answer's kind follows what is asked. */
+	switch ((int)op) {
+	case BIND_OPENER_CLOSED:
+		status = remote_opener_flag(window, sender, (int)op, (uint64_t)number, 1, result);
+		return status;
+	case BIND_OPENER_MINE:
+		status = remote_opener_flag(window, sender, (int)op, (uint64_t)number, 0, result);
+		return status;
+	case BIND_OPENER_DISOWN:
+	case BIND_OPENER_CLOSE:
+		status = remote_opener_act(realm, window, sender, (int)op, (uint64_t)number);
+		return status;
+	case BIND_OPENER_URL:
+		status = remote_opener_url(realm, window, sender, (uint64_t)number, js_argument(args, count, 2), result);
+		return status;
+	default:
+		break;
+	}
+
+	/* Succeeded: nothing to tell. */
+	return 0;
+}
+
+/* Asks the embedder op of the window a number names; ENOENT when the window reaches none. */
+static int
+remote_opener_call(
+	struct bind_window *window,
+	struct bind_window *sender,
+	int op,
+	uint64_t number,
+	struct wb_buffer *text,
+	uint64_t *answer)
+{
+	int status;
+
+	/* A window that reaches no other view has no such window. */
 	if (window->host.remote == NULL || window->host.remote->opener == NULL || window->detached)
-		return 0;
+		return ENOENT;
 
 	/* The embedder's answer. */
-	answer = 0U;
-	status = window->host.remote->opener(window->host.remote_context, sender, (int)op, (uint64_t)number, NULL, &answer);
-	if (status == ENOENT)
-		return 0;
+	status = window->host.remote->opener(window->host.remote_context, sender, op, number, text, answer);
 	if (status != 0)
 		return status;
-	if (answer == 0U)
-		*result = VM_VALUE_FALSE;
 
-	/* Succeeded: whether it is closed. */
+	/* Succeeded: asked. */
 	return 0;
+}
+
+/* Gives a yes-or-no question's answer; absent is what a window there is none of is answered with. */
+static int
+remote_opener_flag(
+	struct bind_window *window,
+	struct bind_window *sender,
+	int op,
+	uint64_t number,
+	int absent,
+	vm_value *result)
+{
+	uint64_t answer;
+	int status;
+
+	/* The answer, or what none is taken for. */
+	answer = 0U;
+	status = remote_opener_call(window, sender, op, number, NULL, &answer);
+	if (status == ENOENT) {
+		answer = (uint64_t)absent;
+		status = 0;
+	}
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_FALSE;
+	if (answer != 0U)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: answered. */
+	return 0;
+}
+
+/* Ends an opener tie, or asks that a window close, telling the script or the console what was refused. */
+static int
+remote_opener_act(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	struct bind_window *sender,
+	int op,
+	uint64_t number)
+{
+	uint64_t answer;
+	int status;
+
+	/* A window there is none of has nothing to end. */
+	answer = 0U;
+	status = remote_opener_call(window, sender, op, number, NULL, &answer);
+	if (status == ENOENT)
+		return 0;
+
+	/* A tie that stays throws; a window that stays is told to the console. */
+	if (status == EACCES && op == BIND_OPENER_DISOWN) {
+		status = bind_throw_dom(realm, "SecurityError", REMOTE_BLOCKED);
+		return status;
+	}
+	if (status == EACCES) {
+		bind_console(sender, BIND_CONSOLE_WARN, REMOTE_UNCLOSABLE);
+		return 0;
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: done. */
+	return 0;
+}
+
+/* Gives one part of the address of the document of the window a number names, of the asking script's origin. */
+static int
+remote_opener_url(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	struct bind_window *sender,
+	uint64_t number,
+	vm_value part_value,
+	vm_value *result)
+{
+	struct wb_buffer address;
+	struct wb_buffer part_text;
+	struct vm_string *made;
+	uint64_t answer;
+	double part;
+	int status;
+
+	/* Only a part there is. */
+	status = vm_to_number(realm, part_value, &part);
+	if (status != 0)
+		return status;
+	if (!(part >= (double)BIND_LOCATION_HREF && part <= (double)BIND_LOCATION_HASH)) {
+		status = bind_throw_dom(realm, "SecurityError", REMOTE_BLOCKED);
+		return status;
+	}
+
+	/* The whole address, read once; a window gone has none, one of another origin none to read. */
+	wb_buffer_init(&address);
+	wb_buffer_init(&part_text);
+	answer = 0U;
+	status = remote_opener_call(window, sender, BIND_OPENER_URL, number, &address, &answer);
+	if (status == EACCES) {
+		status = bind_throw_dom(realm, "SecurityError", REMOTE_BLOCKED);
+		goto done;
+	}
+	if (status == ENOENT) {
+		status = 0;
+		wb_buffer_clear(&address);
+	}
+	if (status != 0)
+		goto done;
+
+	/* The part asked for, cut from it. */
+	if (address.length != 0U)
+		status = bind_location_text(wb_buffer_string(&address), (int)part, &part_text);
+	if (status != 0)
+		goto done;
+	made = vm_string_from_utf8(realm->heap, wb_buffer_string(&part_text), part_text.length);
+	if (made == NULL) {
+		status = ENOMEM;
+		goto done;
+	}
+	*result = vm_value_cell(made);
+
+done:
+	wb_buffer_release(&part_text);
+	wb_buffer_release(&address);
+	return status;
 }
 
 /*

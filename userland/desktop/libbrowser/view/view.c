@@ -8643,7 +8643,8 @@ view_openers_for(
  * as a task of the page shown, for at most 8 ms or 64 of them a round; the
  * rest is for the next round, which the view asks for itself.  Nothing is taken
  * while no page with a window is shown, or while the registry holds delivery
- * for a page to come.
+ * for a page to come.  A window asked to close is told to the program once
+ * what was queued before the asking has been taken.
  */
 void
 view_opener_deliver(
@@ -8656,6 +8657,7 @@ view_opener_deliver(
 	unsigned count;
 	int taken;
 	int full;
+	int asked;
 
 	/* Only own-thread views join the registry. */
 	if (view->front == NULL)
@@ -8685,8 +8687,15 @@ view_opener_deliver(
 	}
 
 	/* What is left does not ring again: the view wakes itself for it. */
-	if (full)
+	if (full) {
 		view_frames_ring(frames, NULL);
+		return;
+	}
+
+	/* A window asked to close, once nothing queued before the asking is left to take. */
+	asked = opener_close_asked(view->instance->openers, frames);
+	if (asked)
+		view_ask_close(view);
 }
 
 /*

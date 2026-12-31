@@ -838,7 +838,11 @@ static int remote_up_post(struct remote_up *up, const struct bind_post *post);
 static int remote_navigate_own(struct view_remote *remote, const char *url);
 static char *remote_strdup(const char *text, size_t length);
 static int remote_opener_post(struct view_remotes *remotes, struct bind_window *from, uint64_t number, struct bind_tape *tape, const char *target_origin, const char *origin);
+static int remote_navigation_fill(struct bind_window *from, const char *url, int replace, struct remote_up *up);
 static void remote_opener_free(void *payload);
+static int remote_opener_navigate(struct view_remotes *remotes, struct bind_window *from, uint64_t number, const char *url, int replace);
+static const char *remote_opener_origin(const struct bind_window *from);
+static int remote_opener_arrive(struct page *page, const struct remote_up *up);
 static size_t remote_tape_weight(const struct bind_tape *tape);
 static int remote_opener_ask(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
 static int remote_authenticator_available(void *context);
@@ -3572,7 +3576,10 @@ remote_post(
 	return error;
 }
 
-/* A window of the view's agent navigates the frame an iframe shows (its proxy's location): its parent loads the URL into the iframe. */
+/*
+ * A window of the view's agent navigates the frame an iframe shows (its proxy's location): its parent loads the URL into
+ * the iframe.  Or it navigates the window of another view.
+ */
 static int
 remote_navigate(
 	void *context,
@@ -3591,8 +3598,14 @@ remote_navigate(
 	char *rules;
 	int error;
 
-	/* The frame (the view's agent is held: its element and page are the caller's to read). */
+	/* A window of another view takes it through the instance's registry. */
 	remotes = view_frames_remotes(context);
+	if (kind == BIND_REMOTE_OPENER) {
+		error = remote_opener_navigate(remotes, from, frame, url, replace);
+		return error;
+	}
+
+	/* The frame (the view's agent is held: its element and page are the caller's to read). */
 	if (kind != BIND_REMOTE_CHILD)
 		return ENOENT;
 	wb_mutex_lock(&remotes->lock);
@@ -3847,10 +3860,7 @@ child_navigate(
 	int replace)
 {
 	struct view_remote *remote;
-	struct bind_post *post;
 	struct remote_up up;
-	struct wb_buffer referrer;
-	int ruled;
 	int error;
 
 	UNUSED_PARAMETER(frame);
@@ -3860,31 +3870,67 @@ child_navigate(
 	if (kind != BIND_REMOTE_PARENT && kind != BIND_REMOTE_TOP)
 		return ENOENT;
 
-	/* What a form posts now goes with it; a body that cannot be used navigates nowhere. */
-	if (!bind_form_post_take(from, url, &post))
+	/* What the entry carries of the navigation; a form's body that cannot be used navigates nowhere. */
+	error = remote_navigation_fill(from, url, replace, &up);
+	if (error == ECANCELED)
 		return 0;
-	memset(&up, 0, sizeof(up));
-	up.kind = REMOTE_UP_NAVIGATE;
+	if (error != 0)
+		return error;
+
+	/* Hands it to the view's queue. */
 	up.target = kind;
-	up.replace = replace;
-	bind_tape_init(&up.tape);
-	up.url = remote_strdup(url, strlen(url));
-	up.origin = remote_strdup(bind_window_origin(from)->text, strlen(bind_window_origin(from)->text));
+	return remote_up(remote, &up);
+}
+
+/*
+ * Fills an entry with a navigation a window asks another to make to url: the
+ * referrer, the initiator's origin, the rules it carries and what a form of
+ * the window's posts there (which is taken from it now).  Reports 0,
+ * ECANCELED when the form's post cannot go to url (nothing is navigated
+ * then), or ENOMEM; the entry holds nothing after either.
+ */
+static int
+remote_navigation_fill(
+	struct bind_window *from,
+	const char *url,
+	int replace,
+	struct remote_up *up)
+{
+	struct bind_post *post;
+	struct wb_buffer referrer;
+	int taken;
+	int ruled;
+	int error;
+
+	/* What a form posts now goes with it; a body that cannot be used navigates nowhere. */
+	memset(up, 0, sizeof(*up));
+	bind_tape_init(&up->tape);
+	taken = bind_form_post_take(from, url, &post);
+	if (!taken)
+		return ECANCELED;
+
+	/* The navigation: where it goes, and who asks. */
+	up->kind = REMOTE_UP_NAVIGATE;
+	up->replace = replace;
+	up->url = remote_strdup(url, strlen(url));
+	up->origin = remote_strdup(bind_window_origin(from)->text, strlen(bind_window_origin(from)->text));
 	wb_buffer_init(&referrer);
 	error = bind_window_referrer_url(from, &referrer);
-	up.referrer = error == 0 ? remote_strdup(wb_buffer_string(&referrer), referrer.length) : NULL;
+	up->referrer = error == 0 ? remote_strdup(wb_buffer_string(&referrer), referrer.length) : NULL;
 	wb_buffer_release(&referrer);
-	up.referrer_policy = from->navigation_referrer_policy != 0 ? from->navigation_referrer_policy : bind_window_referrer_policy(from);
+	up->referrer_policy = from->navigation_referrer_policy != 0 ? from->navigation_referrer_policy : bind_window_referrer_policy(from);
 
 	/* What it carries of the asking document, which the entry holds, and what it posts. */
-	ruled = bind_navigation_rules(from, url, &up.rules);
-	error = remote_up_post(&up, post);
+	ruled = bind_navigation_rules(from, url, &up->rules);
+	error = remote_up_post(up, post);
 	free(post);
-	if (error != 0 || ruled != 0 || up.url == NULL || up.origin == NULL || up.referrer == NULL) {
-		remote_up_free(&up);
+	if (error != 0 || ruled != 0 || up->url == NULL || up->origin == NULL || up->referrer == NULL) {
+		remote_up_free(up);
 		return ENOMEM;
 	}
-	return remote_up(remote, &up);
+
+	/* Succeeded: the entry holds the navigation. */
+	return 0;
 }
 
 /* A frame's window names itself (window.name): its element keeps the name, which the frame's next documents are given. */
@@ -9918,6 +9964,114 @@ remote_opener_post(
 	return 0;
 }
 
+/*
+ * A top-level window navigates the window of another view: the navigation, with what it carries of the asking document,
+ * is left in that window's row of the registry, which judges who may move it (a newer one replaces one not taken yet).
+ * Reports 0, ENOENT, EACCES, ENOBUFS or ENOMEM; a form's body that cannot go to url navigates nowhere (0).
+ */
+static int
+remote_opener_navigate(
+	struct view_remotes *remotes,
+	struct bind_window *from,
+	uint64_t number,
+	const char *url,
+	int replace)
+{
+	struct view_openers *openers;
+	struct remote_up *up;
+	struct opener_parcel parcel;
+	uint64_t bytes;
+	int error;
+
+	/* Only the view's own top-level window reaches the windows of other views. */
+	openers = view_openers_for(remotes->view, from);
+	if (openers == NULL)
+		return ENOENT;
+
+	/* The navigation, as the registry keeps it. */
+	up = calloc(1, sizeof(*up));
+	if (up == NULL)
+		return ENOMEM;
+	error = remote_navigation_fill(from, url, replace, up);
+	if (error != 0) {
+		free(up);
+		if (error == ECANCELED)
+			return 0;
+		return error;
+	}
+
+	/* What the registry counts of it, and whether its document may navigate no window but those it opened. */
+	bytes = (uint64_t)strlen(up->url) + (uint64_t)strlen(up->origin) + (uint64_t)strlen(up->referrer) + (uint64_t)up->body_length;
+	if (bytes > (uint64_t)SIZE_MAX)
+		bytes = (uint64_t)SIZE_MAX;
+	memset(&parcel, 0, sizeof(parcel));
+	parcel.bytes = (size_t)bytes;
+	parcel.confined = (from->sandbox & BIND_SANDBOX_NAVIGATION) != 0U;
+	parcel.payload = up;
+	parcel.release = remote_opener_free;
+
+	/* The registry owns the payload now, whether it takes it or not. */
+	error = opener_send(openers, remotes->frames, number, &parcel);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the navigation waits for the window. */
+	return 0;
+}
+
+/* The origin of a window as the registry compares it: a web origin's text, "file:", else an empty one (equal to none). */
+static const char *
+remote_opener_origin(
+	const struct bind_window *from)
+{
+	const struct bind_origin *origin;
+
+	/* The kind of the document's origin. */
+	origin = bind_window_origin(from);
+	if (origin->kind == BIND_ORIGIN_TUPLE)
+		return origin->text;
+	if (origin->kind == BIND_ORIGIN_FILE)
+		return "file:";
+
+	/* Succeeded: an opaque origin. */
+	return "";
+}
+
+/* Navigates the page's window as a navigation another view's window left says (the task of the page is running). */
+static int
+remote_opener_arrive(
+	struct page *page,
+	const struct remote_up *up)
+{
+	struct bind_origin initiator;
+	struct bind_post *post;
+	int done;
+	int error;
+
+	/* The asking document's origin, and what a form posts. */
+	remote_initiator(up->origin, &initiator);
+	post = NULL;
+	if (up->method != NULL) {
+		post = bind_post_create(up->content_type, up->body, up->body_length);
+		if (post == NULL)
+			return ENOMEM;
+	}
+
+	/* A move to a fragment of the document loads nothing. */
+	error = 0;
+	done = 0;
+	if (post == NULL)
+		done = remote_top_fragment(page->window, up, &error);
+	if (!done)
+		error = bind_window_request_navigation(page->window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, up->rules, post);
+	free(post);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window is on its way. */
+	return 0;
+}
+
 /* Lets go of a parcel's payload, a queued entry with no frame (any thread). */
 static void
 remote_opener_free(
@@ -9973,8 +10127,7 @@ remote_opener_ask(
 {
 	struct view_remotes *remotes;
 	struct view_openers *openers;
-
-	UNUSED_PARAMETER(text);
+	int error;
 
 	/* Only the view's own top-level window reaches them. */
 	remotes = view_frames_remotes(context);
@@ -9983,11 +10136,34 @@ remote_opener_ask(
 		return ENOENT;
 
 	/* The registry's answer. */
-	if (op != BIND_OPENER_CLOSED)
-		return ENOENT;
-	*answer = (uint64_t)opener_closed(openers, remotes->frames, number);
+	error = 0;
+	switch (op) {
+	case BIND_OPENER_CLOSED:
+		*answer = (uint64_t)opener_closed(openers, remotes->frames, number);
+		break;
+	case BIND_OPENER_MINE:
+		*answer = (uint64_t)opener_is_mine(openers, remotes->frames, number);
+		break;
+	case BIND_OPENER_READ:
+		*answer = opener_read(openers, remotes->frames);
+		break;
+	case BIND_OPENER_DISOWN:
+		error = opener_disown(openers, remotes->frames, number);
+		break;
+	case BIND_OPENER_CLOSE:
+		error = opener_close(openers, remotes->frames, number, remote_opener_origin(from));
+		break;
+	case BIND_OPENER_URL:
+		error = opener_url(openers, remotes->frames, number, remote_opener_origin(from), text);
+		break;
+	default:
+		error = ENOENT;
+		break;
+	}
+	if (error != 0)
+		return error;
 
-	/* Succeeded: whether it is closed. */
+	/* Succeeded: answered. */
 	return 0;
 }
 
@@ -10012,6 +10188,9 @@ view_remotes_opener(
 		source.kind = BIND_REMOTE_OPENER;
 		source.number = parcel->sender;
 		(void)bind_remote_deliver(page->window, &up->tape, up->origin, up->target_origin, &source);
+	} else {
+		/* A navigation another window left for this one (a failure leaves the window where it is). */
+		(void)remote_opener_arrive(page, up);
 	}
 
 	vm_agent_task_end(agent);
