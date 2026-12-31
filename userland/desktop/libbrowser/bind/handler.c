@@ -767,6 +767,112 @@ handler_target(
 	return 0;
 }
 
+/*
+ * Gives a target's handler of a type as its on attribute reads it: the
+ * callback of its handler listener (a content attribute not compiled yet is
+ * compiled now), or null.  The caller keeps the target alive.
+ */
+int
+bind_handler_value(
+	struct bind_window *window,
+	vm_value target,
+	struct vm_string *type,
+	vm_value *result)
+{
+	struct bind_listeners *listeners;
+	struct vm_heap *heap;
+	vm_value kept;
+	size_t index;
+	size_t mark;
+	int found;
+	int status;
+
+	/* Keeps in a slot the target, read after calls that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	kept = target;
+	vm_pin_argument(heap, &kept);
+
+	/* A content attribute not compiled yet is compiled now. */
+	*result = VM_VALUE_NULL;
+	status = bind_handler_prepare(window, kept, type);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The handler listener's callback. */
+	status = bind_listeners_of(window, kept, 0, &listeners);
+	if (status != 0 || listeners == NULL)
+		return vm_pin_return(heap, mark, status);
+	found = bind_listeners_find_handler(listeners, type, &index);
+	if (found)
+		*result = listeners->items[index].callback;
+
+	/* Succeeded: the handler (or null) is reported. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
+ * Sets a target's handler of a type as its on attribute does: a value that is
+ * not an object is null (onclick and the like), and a handler set again keeps
+ * its place among the listeners.  The caller keeps the target and the value
+ * alive.
+ */
+int
+bind_handler_put(
+	struct bind_window *window,
+	vm_value target,
+	struct vm_string *type,
+	vm_value value)
+{
+	struct bind_listeners *listeners;
+	struct vm_heap *heap;
+	vm_value kept;
+	vm_value handler;
+	size_t index;
+	size_t mark;
+	int found;
+	int status;
+
+	/* Keeps in slots the target and the value, read after calls that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	kept = target;
+	handler = vm_value_is_object(value) ? value : VM_VALUE_NULL;
+	vm_pin_argument(heap, &kept);
+	vm_pin_argument(heap, &handler);
+
+	/* The place of the handler among the target's listeners. */
+	status = handler_slot(window, kept, type, &listeners, &index, &found);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Null: no handler. */
+	if (handler == VM_VALUE_NULL) {
+		if (found) {
+			listeners->items[index].callback = VM_VALUE_NULL;
+			listeners->items[index].source = NULL;
+			listeners->items[index].inactive = 1;
+		}
+		return vm_pin_return(heap, mark, 0);
+	}
+
+	/* A handler with a place keeps it. */
+	if (found && !listeners->items[index].inactive) {
+		listeners->items[index].callback = handler;
+		listeners->items[index].source = NULL;
+		listeners->items[index].incumbent = vm_incumbent_realm(heap);
+		vm_heap_barrier_value(heap, &listeners->cell, handler);
+		vm_heap_barrier(heap, &listeners->cell, listeners->items[index].incumbent);
+		return vm_pin_return(heap, mark, 0);
+	}
+	if (found)
+		bind_listeners_remove(listeners, index);
+	status = handler_append(window, kept, type, handler, NULL, vm_incumbent_realm(heap));
+
+	/* Succeeded or not: the handler is appended. */
+	return vm_pin_return(heap, mark, status);
+}
+
 /* Reports a target's handler of the accessor's type, or null (onclick and the like). */
 static int
 handler_get(
@@ -777,12 +883,9 @@ handler_get(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct bind_listeners *listeners;
 	struct vm_string *type;
 	vm_value target;
 	size_t type_index;
-	size_t index;
-	int found;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -801,18 +904,10 @@ handler_get(
 	if (type == NULL)
 		return ENOMEM;
 
-	/* A content attribute not compiled yet is compiled now. */
-	status = bind_handler_prepare(window, target, type);
+	/* Its handler. */
+	status = bind_handler_value(window, target, type, result);
 	if (status != 0)
 		return status;
-
-	/* The handler listener's callback. */
-	status = bind_listeners_of(window, target, 0, &listeners);
-	if (status != 0 || listeners == NULL)
-		return status;
-	found = bind_listeners_find_handler(listeners, type, &index);
-	if (found)
-		*result = listeners->items[index].callback;
 
 	/* Succeeded: the handler (or null) is reported. */
 	return 0;
@@ -828,13 +923,9 @@ handler_set(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct bind_listeners *listeners;
 	struct vm_string *type;
 	vm_value target;
-	vm_value value;
 	size_t type_index;
-	size_t index;
-	int found;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -849,36 +940,13 @@ handler_set(
 	if (type == NULL)
 		return ENOMEM;
 
-	value = js_argument(args, count, 0);
-	if (!vm_value_is_object(value))
-		value = VM_VALUE_NULL;
-
-	status = handler_slot(window, target, type, &listeners, &index, &found);
+	/* The new handler. */
+	status = bind_handler_put(window, target, type, js_argument(args, count, 0));
 	if (status != 0)
 		return status;
 
-	/* Null: no handler. */
-	if (value == VM_VALUE_NULL) {
-		if (found) {
-			listeners->items[index].callback = VM_VALUE_NULL;
-			listeners->items[index].source = NULL;
-			listeners->items[index].inactive = 1;
-		}
-		return 0;
-	}
-
-	/* A handler with a place keeps it. */
-	if (found && !listeners->items[index].inactive) {
-		listeners->items[index].callback = value;
-		listeners->items[index].source = NULL;
-		listeners->items[index].incumbent = vm_incumbent_realm(realm->heap);
-		vm_heap_barrier_value(realm->heap, &listeners->cell, value);
-		vm_heap_barrier(realm->heap, &listeners->cell, listeners->items[index].incumbent);
-		return 0;
-	}
-	if (found)
-		bind_listeners_remove(listeners, index);
-	return handler_append(window, target, type, value, NULL, vm_incumbent_realm(realm->heap));
+	/* Succeeded: the handler is set. */
+	return 0;
 }
 
 /* Defines the accessor of one event handler (on and the type) on a target. */

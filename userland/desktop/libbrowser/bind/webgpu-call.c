@@ -36,6 +36,8 @@ static const struct gpu_native gpu_operations[] = {
 	{ "GPUBuffer", "unmap", gpu_buffer_unmap },
 	{ "GPUDevice", "createBuffer", gpu_create_buffer },
 	{ "GPUDevice", "destroy", gpu_device_destroy },
+	{ "GPUDevice", "popErrorScope", gpu_pop_error_scope },
+	{ "GPUDevice", "pushErrorScope", gpu_push_error_scope },
 	{ "GPUQueue", "onSubmittedWorkDone", gpu_queue_work_done },
 	{ "GPUQueue", "writeBuffer", gpu_queue_write_buffer_call },
 	{ "GPUSupportedFeatures", "entries", gpu_setlike_entries },
@@ -60,8 +62,10 @@ static const struct gpu_native gpu_getters[] = {
 	{ "GPUDevice", "label", gpu_device_label },
 	{ "GPUDevice", "limits", gpu_device_limits },
 	{ "GPUDevice", "lost", gpu_device_lost },
+	{ "GPUDevice", "onuncapturederror", gpu_uncaptured_handler },
 	{ "GPUDevice", "queue", gpu_device_queue },
 	{ "GPUDeviceLostInfo", NULL, gpu_lost_member },
+	{ "GPUError", "message", gpu_error_message },
 	{ "GPUQueue", "label", gpu_queue_label },
 	{ "GPUSupportedFeatures", "size", gpu_setlike_size },
 	{ "GPUSupportedLimits", NULL, gpu_limit_member },
@@ -72,6 +76,7 @@ static const struct gpu_native gpu_getters[] = {
 static const struct gpu_native gpu_setters[] = {
 	{ "GPUBuffer", "label", gpu_buffer_label_set },
 	{ "GPUDevice", "label", gpu_device_label_set },
+	{ "GPUDevice", "onuncapturederror", gpu_uncaptured_handler_set },
 	{ "GPUQueue", "label", gpu_queue_label_set },
 	{ NULL, NULL, NULL }
 };

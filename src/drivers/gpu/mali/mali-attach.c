@@ -462,7 +462,8 @@ late_bring_up(
 	}
 
 	/* The sections into memory; the file's copy is not needed after. */
-	kern_logf("mali: firmware %s, %llu bytes\n", path, (unsigned long long)size);
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: firmware %s, %llu bytes\n", path, (unsigned long long)size);
 	error = mali_csf_load(device, bytes, size);
 	kern_free(bytes);
 	if (error != 0)
@@ -478,7 +479,8 @@ late_bring_up(
 	if (error != 0)
 		return error;
 
-	kern_logf("mali: firmware answers; MCU enabled\n");
+	kern_logf_debug(KERN_LOG_CLASS_MALI,
+			"mali: firmware answers; MCU enabled\n");
 
 	/* The driver's own stream and its self-test; its failure leaves the firmware running. */
 	error = mali_queue_start(device);
@@ -571,7 +573,8 @@ watch(
 		/* The first job interrupt says the line works; later ones are routine. */
 		jobs = __atomic_exchange_n(&device->job_events, 0U, __ATOMIC_ACQ_REL);
 		if (jobs != 0U && !jobs_seen) {
-			kern_logf("mali: job interrupt %d works (status %08x)\n", device->irq_job, (unsigned)jobs);
+			kern_logf_debug(KERN_LOG_CLASS_MALI,
+					"mali: job interrupt %d works (status %08x)\n", device->irq_job, (unsigned)jobs);
 			jobs_seen = 1;
 		}
 

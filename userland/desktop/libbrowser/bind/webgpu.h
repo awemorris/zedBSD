@@ -9,8 +9,8 @@
  * WebGPU (navigator.gpu) as the rest of libbrowser sees it: the objects of a
  * page over the runs of webgpu/ that do their work on the GPU.  webgpu.c
  * keeps a record of each origin's run, webgpu-object.c the bodies of the
- * objects, webgpu-wait.c the promises, webgpu-call.c the operations and
- * webgpu-device.c the adapter; webgpu-none.c answers every call of this
+ * objects, webgpu-wait.c the promises, webgpu-call.c the operations,
+ * webgpu-device.c the adapter and webgpu-error.c the errors; webgpu-none.c answers every call of this
  * header in a build that has no WebGPU (the Windows port and the host tests
  * that link the engine's objects alone).  WebGPU is seen only with
  * BROWSER_WEBGPU=1 (or force) in a secure document.
@@ -45,5 +45,12 @@ void bind_webgpu_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_webgpu_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_webgpu_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_webgpu_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* new of GPUValidationError, GPUOutOfMemoryError and GPUInternalError. */
+int bind_webgpu_construct_validation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_webgpu_construct_memory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_webgpu_construct_internal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* Tells whether a value is a GPUError, as the init of an uncapturederror event must have one. */
+int bind_webgpu_is_error(vm_value value);
 
 #endif

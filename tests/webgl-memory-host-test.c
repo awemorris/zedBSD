@@ -54,6 +54,7 @@ static void upload(struct webgl_context *context, GLsizei side, const void *pixe
 static int attached_colour(struct webgl_context *context, struct webgl_object *texture, const unsigned char *wanted);
 static void test_drawbuffer(struct gpu_share *share);
 static void test_textures(struct gpu_share *share);
+static void test_float_textures(struct gpu_share *share);
 static void test_buffers(struct gpu_share *share);
 static void test_renderbuffers(struct gpu_share *share);
 static void test_mipmap(struct gpu_share *share);
@@ -121,6 +122,7 @@ main(
 	/* The cases. */
 	test_drawbuffer(share);
 	test_textures(share);
+	test_float_textures(share);
 	test_buffers(share);
 	test_renderbuffers(share);
 	test_mipmap(share);
@@ -440,6 +442,47 @@ test_textures(
 	webgl_object_drop(small);
 	page_close(session, context);
 	check(webgl_memory_held() == 0U, "textures go with their context");
+}
+
+/* A texel of floats counts sixteen bytes and one of half floats eight, chains and copies of small levels too. */
+static void
+test_float_textures(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_object *texture;
+	struct webgl_bytes none;
+	uint64_t held;
+	int error;
+
+	error = page_open(share, 0, &session, &context);
+	if (error != 0)
+		return;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	webgl_extension_enable(context, WEBGL_EXT_HALF_FLOAT);
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT_LINEAR);
+	memset(&none, 0, sizeof(none));
+	texture = webgl_create_texture(context);
+	webgl_bind_texture(context, GL_TEXTURE_2D, texture);
+
+	/* 512 by 512: 4 MiB of floats, 2 MiB of halves, given in place of each other. */
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 512, 512, 0, GL_RGBA, GL_FLOAT, &none);
+	check(webgl_memory_held() == PLAIN_BUFFER + 4U * MIB, "a 512 float level counts 4 MiB");
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGB, 512, 512, 0, GL_RGB, GL_HALF_FLOAT_OES, &none);
+	check(webgl_memory_held() == PLAIN_BUFFER + 2U * MIB, "a 512 half level counts 2 MiB, four channels whatever the format");
+
+	/* A float chain from 4 by 4: 16, 4 and 1 texels of 16 bytes, each small level kept twice. */
+	webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_LUMINANCE, 4, 4, 0, GL_LUMINANCE, GL_FLOAT, &none);
+	held = webgl_memory_held();
+	check(held == PLAIN_BUFFER + 16U * 16U * 2U, "a small float level counts twice");
+	webgl_generate_mipmap(context, GL_TEXTURE_2D);
+	check(webgl_memory_held() == PLAIN_BUFFER + (16U + 4U + 1U) * 16U * 2U, "a float chain counts its levels");
+	expect(context, GL_NO_ERROR, "the float levels record nothing");
+
+	webgl_object_drop(texture);
+	page_close(session, context);
+	check(webgl_memory_held() == 0U, "float textures go with their context");
 }
 
 /* A buffer past the ceiling keeps the old store; indices count their copy. */

@@ -341,6 +341,12 @@ P  SubNote  constructor  op  1  -
 	refuses("rule 12: a parent init that is not the parent", events_chrome, events.replace("event:Note", "event:Event"), "rule 12", internal=events_internal)
 	refuses("rule 12: parents that do not lead to an event", events_chrome.replace("I  Note", "I  Note").replace("I\tNote\tEvent", "I\tNote\tPerformanceEntry"),
 	        events.replace("event:Event", "event:PerformanceEntry").replace("BIND_EVENT\nM", "BIND_PERFORMANCE_ENTRY\nM"), "rule 12", internal=events_internal)
+	# Rule 12: a GPUError of an event's init is a type the generic constructor handles.
+	errored_chrome = events_chrome.replace("P\tNote\tabout\tattr\t-\tElement?\n", "P\tNote\tabout\tattr\t-\tElement?\nP\tNote\terror\tattr\t-\tGPUError\n")
+	errored = events + "M\tNote\terror\tnative:bind_surface_event_get\n"
+	inc = accepts("rule 12: a GPUError of an event", errored_chrome, errored, internal=events_internal)
+	check('"error", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_GPU_ERROR, 0, ' in inc,
+	      "a GPUError attribute is not written with its type")
 	# Rule 12: an event holds four values, of the types the generic constructor and getter handle.
 	wide_chrome = events_chrome.replace("P\tSubNote\tconstructor\top\t1\t-\n",
 	                                    "P\tSubNote\tconstructor\top\t1\t-\nP\tSubNote\tb\tattr\t-\tboolean\nP\tSubNote\tc\tattr\t-\tboolean\n"

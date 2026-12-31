@@ -31,6 +31,12 @@
 /* About the most work, in pixels drawn, left in the recording before it is submitted: within the time a device may take. */
 #define CONTEXT_MOST_WORK	(UINT64_C(1) << 26)
 
+/* A name of OpenGL ES's list that an extension of the page needs, and its bit of device_extensions. */
+struct context_device_name {
+	const char *name;
+	unsigned bit;
+};
+
 /* The uses of the process's contexts, which order them (webgl_context_used). */
 static uint64_t context_uses;
 
@@ -522,12 +528,16 @@ context_egl_end(
 	context->egl = EGL_NO_CONTEXT;
 }
 
-/* Makes the OpenGL ES context: ES 3 when the session has it (WebGL 1 falls back to ES 2).  0, ENOTSUP, ENOMEM or EIO. */
+/*
+ * Makes the OpenGL ES context: ES 3 when the session has it (WebGL 1 falls back
+ * to ES 2).  It is made without client arrays, so OpenGL ES reads a page's
+ * vertices and indices from buffer objects alone.  0, ENOTSUP, ENOMEM or EIO.
+ */
 static int
 context_egl_make(
 	struct webgl_context *context)
 {
-	EGLint attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+	EGLint attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE, EGL_FALSE, EGL_NONE };
 	struct webgl_session *session;
 	EGLint error;
 
@@ -664,17 +674,27 @@ static void
 context_device_ask(
 	struct webgl_context *context)
 {
+	static const struct context_device_name names[] = {
+		{ "GL_EXT_texture_filter_anisotropic", WEBGL_DEVICE_ANISOTROPY },
+		{ "GL_OES_texture_float", WEBGL_DEVICE_FLOAT },
+		{ "GL_OES_texture_float_linear", WEBGL_DEVICE_FLOAT_LINEAR },
+		{ "GL_OES_texture_half_float", WEBGL_DEVICE_HALF },
+		{ "GL_OES_texture_half_float_linear", WEBGL_DEVICE_HALF_LINEAR }
+	};
 	const char *extensions;
+	size_t index;
 	int listed;
 
 	/* The list of the current context. */
 	extensions = (const char *)glGetString(GL_EXTENSIONS);
 
-	/* Anisotropic filtering. */
+	/* The bit of each name it lists. */
 	context->device_extensions = 0U;
-	listed = context_extension_listed(extensions, "GL_EXT_texture_filter_anisotropic");
-	if (listed)
-		context->device_extensions |= WEBGL_DEVICE_ANISOTROPY;
+	for (index = 0U; index < sizeof(names) / sizeof(names[0]); index++) {
+		listed = context_extension_listed(extensions, names[index].name);
+		if (listed)
+			context->device_extensions |= names[index].bit;
+	}
 }
 
 /* Asks OpenGL ES for the limits once, holding the units and the attributes to what a page is told of. */

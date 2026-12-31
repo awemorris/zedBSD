@@ -266,6 +266,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/script.c \
+	$(LIBBROWSER_DIR)/webaudio/seat.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
@@ -768,7 +769,8 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-wait.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-call.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-device.c \
-	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c
+	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-error.c
 
 # The bindings of a build without WebGL or WebGPU, which answer that it has none: the Windows build takes them in
 # place of the list above.

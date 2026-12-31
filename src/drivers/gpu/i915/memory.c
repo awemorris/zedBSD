@@ -609,7 +609,7 @@ drv_i915_gem_bind_vm(
 	if (object->vm != NULL)
 		return EBUSY;
 
-	/* Reserves the object's own aligned range; ranges are never reused, and a held space gives none. */
+	/* Reserves the object's own aligned range; a held space gives none. */
 	error = drv_i915_ppgtt_va_alloc(vm, object->bytes, &va);
 	if (error != 0)
 		return error;
@@ -617,9 +617,11 @@ drv_i915_gem_bind_vm(
 	/* Maps the run, growing the page tables as needed to cover it. */
 	error = drv_i915_ppgtt_insert(vm, va, (uint64_t)object->run.paddr, object->pages);
 	if (error != 0) {
-		/* The rolled-back mapping may still be in use when the space is held. */
+		/* The rolled-back mapping may still be in use when the space is held; the range is given back otherwise. */
 		if (vm->held != 0U)
 			object->quarantined = 1U;
+		else
+			drv_i915_ppgtt_va_free(vm, va, object->bytes);
 		return error;
 	}
 
@@ -640,13 +642,18 @@ void
 drv_i915_gem_unbind_vm(
 	struct i915_gem_object *object)
 {
+	int error;
+
 	/* An object without a context mapping has nothing to clear. */
 	if (object->vm == NULL)
 		return;
 
-	/* Points the range back at scratch so a stale command reads zeros. */
-	if (drv_i915_ppgtt_clear(object->vm, object->va, object->pages) != 0)
+	/* Points the range back at scratch so a stale command reads zeros, and gives it back once no engine uses it. */
+	error = drv_i915_ppgtt_clear(object->vm, object->va, object->pages);
+	if (error != 0)
 		object->quarantined = 1U;
+	else
+		drv_i915_ppgtt_va_free(object->vm, object->va, object->bytes);
 	object->vm = NULL;
 	object->va = 0U;
 }

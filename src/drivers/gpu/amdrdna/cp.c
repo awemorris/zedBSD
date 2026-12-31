@@ -233,7 +233,7 @@ amdrdna_cp_settings(
 	settings_contexts(device);
 
 	/* Marks what the stage read. */
-	amdrdna_mark("A5 settings %u gb=0x%08x rb=0x%x cu=%u tcc_off=0x%x steering=0x%08x",
+	amdrdna_note("A5 settings %u gb=0x%08x rb=0x%x cu=%u tcc_off=0x%x steering=0x%08x",
 	    count,
 	    (unsigned)device->engines.address_config,
 	    (unsigned)device->engines.backends,
@@ -336,7 +336,7 @@ amdrdna_cp_run_list(
 	settings_harvest(device);
 
 	/* Marks the result. */
-	amdrdna_mark("A5 run list ready, clear state %u words at 0x%llx", engines->clear_state_words, (unsigned long long)address);
+	amdrdna_note("A5 run list ready, clear state %u words at 0x%llx", engines->clear_state_words, (unsigned long long)address);
 
 	/* Succeeded: the run-list controller has its clear state. */
 	return 0;
@@ -424,9 +424,9 @@ amdrdna_cp_start(
 
 	/* Marks the result. */
 	if (engines->direct) {
-		amdrdna_mark("A5 queues up: graphics ring direct, no compute queue");
+		amdrdna_note("A5 queues up: graphics ring direct, no compute queue");
 	} else {
-		amdrdna_mark("A5 queues up: scheduler, graphics, %u compute", engines->compute_count);
+		amdrdna_note("A5 queues up: scheduler, graphics, %u compute", engines->compute_count);
 	}
 
 	/* Succeeded: every queue runs commands. */
@@ -751,7 +751,7 @@ amdrdna_ring_test(
 	}
 
 	/* Marks the ring as running. */
-	amdrdna_mark("A5 %s ring test ok", ring->name);
+	amdrdna_note("A5 %s ring test ok", ring->name);
 
 	/* Succeeded: the ring runs commands. */
 	return 0;
@@ -1825,7 +1825,7 @@ amdrdna_cp_graphics_reset(
 
 	/* Succeeded: the queue takes work again; the steps' times are said. */
 	ring->up = true;
-	amdrdna_mark("graphics queue reset steps: reset %llums, attach %llums, test %llums, preamble %llums",
+	amdrdna_note("graphics queue reset steps: reset %llums, attach %llums, test %llums, preamble %llums",
 	    (unsigned long long)(step_ms[1] - step_ms[0]),
 	    (unsigned long long)(step_ms[2] - step_ms[1]),
 	    (unsigned long long)(step_ms[3] - step_ms[2]),
@@ -1958,7 +1958,7 @@ amdrdna_cp_compute_reset(
 
 	/* Succeeded: the queue takes work again; the steps' times are said. */
 	ring->up = true;
-	amdrdna_mark("compute queue %u reset steps: reset %llums, attach %llums, test %llums", index,
+	amdrdna_note("compute queue %u reset steps: reset %llums, attach %llums, test %llums", index,
 	    (unsigned long long)(step_ms[1] - step_ms[0]),
 	    (unsigned long long)(step_ms[2] - step_ms[1]),
 	    (unsigned long long)(step_ms[3] - step_ms[2]));

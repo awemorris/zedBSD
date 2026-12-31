@@ -45,7 +45,8 @@ static const char *const gpu_kind_names[GPU_OBJECT_KINDS] = {
 	"GPUDevice",
 	"GPUQueue",
 	"GPUDeviceLostInfo",
-	"GPUBuffer"
+	"GPUBuffer",
+	"GPUError"
 };
 
 /* What ends the C values of each kind, by enum gpu_object_kind; NULL for a kind that keeps none. */
@@ -59,7 +60,8 @@ static void (*const gpu_kind_ends[GPU_OBJECT_KINDS])(void *own) = {
 	free,		/* struct gpu_device */
 	NULL,		/* GPUQueue */
 	free,		/* struct gpu_lost */
-	free		/* struct gpu_buffer_values */
+	free,		/* struct gpu_buffer_values */
+	NULL		/* GPUError */
 };
 
 static void gpu_body_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -100,6 +102,23 @@ gpu_body_make(
 	struct gpu_body **made,
 	vm_value *result)
 {
+	return gpu_body_make_of(realm, kind, VM_VALUE_UNDEFINED, record, handle, made, result);
+}
+
+/*
+ * As gpu_body_make, with the prototype of the object, as new of an interface
+ * or of a class that extends it asks; undefined is the kind's own.
+ */
+int
+gpu_body_make_of(
+	struct vm_realm *realm,
+	enum gpu_object_kind kind,
+	vm_value chosen,
+	struct gpu_record *record,
+	struct webgpu_object *handle,
+	struct gpu_body **made,
+	vm_value *result)
+{
 	struct bind_window *window;
 	struct gpu_body *body;
 	struct bind_listeners *listeners;
@@ -117,10 +136,13 @@ gpu_body_make(
 	vm_pin_local(realm->heap, &prototype);
 	vm_pin_local(realm->heap, &object);
 
-	/* The script object, of the interface's prototype. */
-	status = gpu_prototype_of(realm, kind, &prototype);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
+	/* The script object, of the prototype asked for or of the interface's. */
+	prototype = chosen;
+	if (prototype == VM_VALUE_UNDEFINED) {
+		status = gpu_prototype_of(realm, kind, &prototype);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
 	object = vm_value_cell(vm_object_create(realm->heap, vm_object_of(prototype)));
 	if (object == VM_VALUE_EMPTY)
 		return vm_pin_return(realm->heap, mark, ENOMEM);

@@ -1419,7 +1419,7 @@ amdrdna_backing_create_system(
 	/* The first few runs say where they are (whether the GPU reads RAM above 4 GiB shows in their work). */
 	if (space_system_marks < SPACE_SYSTEM_MARKS) {
 		space_system_marks++;
-		amdrdna_mark("system run at physical 0x%llx, %llu KiB", (unsigned long long)backing->ram.paddr, (unsigned long long)(whole >> 10));
+		amdrdna_note("system run at physical 0x%llx, %llu KiB", (unsigned long long)backing->ram.paddr, (unsigned long long)(whole >> 10));
 	}
 
 	/* One holder: the caller. */

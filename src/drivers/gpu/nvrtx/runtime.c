@@ -363,7 +363,7 @@ nvrtx_runtime_stop(
 		kern_usleep_range(RUNTIME_REAPER_STOP_STEP_US, RUNTIME_REAPER_STOP_STEP_US * 2U);
 	}
 
-	nvrtx_stage_mark("unload shutdown: the renderer takes no more work");
+	nvrtx_stage_note("unload shutdown: the renderer takes no more work");
 }
 
 /*

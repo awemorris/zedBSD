@@ -331,7 +331,7 @@ nvrtx_rpc_wait_result(
 
 		/* The CPU sequencer is performed at once. */
 		if (got_function == NVRTX_EVENT_SEQUENCER) {
-			nvrtx_stage_mark("rpc: sequencer of %zu bytes", *length);
+			nvrtx_stage_note("rpc: sequencer of %zu bytes", *length);
 			error = rpc_sequencer(gpu, gpu->reply, *length);
 			if (error != 0)
 				return error;
@@ -398,7 +398,7 @@ nvrtx_rpc_wait_result(
 		}
 
 		/* Other events are reported and dropped. */
-		nvrtx_stage_mark("rpc: message %x (%zu bytes) while waiting for %x", (unsigned)got_function, *length, (unsigned)function);
+		nvrtx_stage_note("rpc: message %x (%zu bytes) while waiting for %x", (unsigned)got_function, *length, (unsigned)function);
 	}
 
 	/* The message never came. */
@@ -1040,7 +1040,7 @@ rpc_core_resume(
 	int error;
 
 	/* Puts the GSP's falcon back into its RISC-V mode and gives it the start page. */
-	nvrtx_stage_mark("sequencer: core resume");
+	nvrtx_stage_note("sequencer: core resume");
 	error = nvrtx_falcon_riscv_mode(gpu, &gpu->gsp_falcon);
 	if (error != 0)
 		return error;
@@ -1060,7 +1060,7 @@ rpc_core_resume(
 	/* The booter's result is in the secure processor's mailbox 0. */
 	result = nvrtx_rd32(gpu, RPC_SEC2_MAILBOX0);
 	if (result != 0U) {
-		nvrtx_stage_mark("sequencer: resume booter %08x", (unsigned)result);
+		nvrtx_stage_note("sequencer: resume booter %08x", (unsigned)result);
 		return EIO;
 	}
 
@@ -1126,7 +1126,8 @@ rpc_error_journal(
 		}
 		hex[(end - at) * 2U] = '\0';
 
-		kern_logf("nvrtx: channel-stop journal %04zx %s\n", at, hex);
+		kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+				"nvrtx: channel-stop journal %04zx %s\n", at, hex);
 	}
 }
 
@@ -1150,7 +1151,8 @@ rpc_show_event(
 	char c;
 
 	/* The event's number and length, and how much of it is shown. */
-	kern_logf("nvrtx: rpc event %x of %zu bytes\n", (unsigned)function, length);
+	kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+			"nvrtx: rpc event %x of %zu bytes\n", (unsigned)function, length);
 	shown = length;
 	if (shown > RPC_EVENT_SHOWN)
 		shown = RPC_EVENT_SHOWN;
@@ -1173,7 +1175,8 @@ rpc_show_event(
 		hex[(end - at) * 2U] = '\0';
 		text[end - at] = '\0';
 
-		kern_logf("nvrtx: rpc event %04zx %s %s\n", at, hex, text);
+		kern_logf_debug(KERN_LOG_CLASS_NVRTX,
+				"nvrtx: rpc event %04zx %s %s\n", at, hex, text);
 	}
 }
 

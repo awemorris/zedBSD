@@ -241,7 +241,7 @@ amdrdna_a8_register(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A8 begin");
+	amdrdna_note("A8 begin");
 	node = device->node;
 	display = &device->display;
 
@@ -625,7 +625,7 @@ present_claim(
 	mutex_unlock(&node->display_lock);
 
 	/* Succeeded: the session holds the display. */
-	amdrdna_mark("gpu device: display lease %llu claimed", (unsigned long long)request->lease);
+	amdrdna_note("gpu device: display lease %llu claimed", (unsigned long long)request->lease);
 	return 0;
 }
 
@@ -1522,7 +1522,7 @@ present_end_lease(
 		node->console_due = clock_ticks() + kern_ms_to_ticks(PRESENT_CONSOLE_REST_MS);
 
 	/* The lease is free. */
-	amdrdna_mark("gpu device: display lease %llu released after %llu frames", (unsigned long long)node->lease, (unsigned long long)node->sequence);
+	amdrdna_note("gpu device: display lease %llu released after %llu frames", (unsigned long long)node->lease, (unsigned long long)node->sequence);
 	node->owner = NULL;
 	node->lease = 0U;
 	node->sequence = 0U;
@@ -1830,7 +1830,7 @@ present_rest_watch(
 		if (node->stopped == 0 && node->owner == NULL && node->text_held != 0 && node->console_due != 0U &&
 		    now >= node->console_due) {
 			present_text_give_back(node);
-			amdrdna_mark("gpu device: the console draws again after %u ms without a lease", PRESENT_CONSOLE_REST_MS);
+			amdrdna_note("gpu device: the console draws again after %u ms without a lease", PRESENT_CONSOLE_REST_MS);
 		}
 
 		mutex_unlock(&node->display_lock);

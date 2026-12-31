@@ -105,7 +105,7 @@ nvrtx_perf_start(
 	if (error != 0) {
 		nvrtx_stage_mark("performance: no performance state (%d)", error);
 	} else {
-		nvrtx_stage_mark("performance: performance state P%u", (unsigned)state);
+		nvrtx_stage_note("performance: performance state P%u", (unsigned)state);
 	}
 
 	/* Leaves the choice to the resource manager unless the boot asks for the boost. */
@@ -128,7 +128,7 @@ nvrtx_perf_start(
 	}
 
 	/* Succeeded: the log says which state the boost brought. */
-	nvrtx_stage_mark("performance: boosted to performance state P%u", (unsigned)state);
+	nvrtx_stage_note("performance: boosted to performance state P%u", (unsigned)state);
 }
 
 /* Asks the resource manager for the current performance state's number. */

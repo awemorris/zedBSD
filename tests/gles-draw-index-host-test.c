@@ -98,7 +98,7 @@ static void check(const char *name, int condition);
 static void *vulkan_next(const char *name);
 static void open_display(void);
 static void close_display(const struct drawer *first, const struct drawer *second);
-static void open_drawer(struct drawer *drawer);
+static void open_drawer(struct drawer *drawer, const EGLint *attributes);
 static void use_drawer(const struct drawer *drawer);
 static GLuint shader(GLenum type, const char *source);
 static void fill(const struct drawer *drawer, unsigned color);
@@ -127,6 +127,7 @@ static void test_bases(GLuint vertex_buffer, GLuint element_buffer);
 static void test_changes(GLuint element_buffer);
 static void test_written(GLuint element_buffer);
 static void test_indices(void);
+static void test_no_client_arrays(const struct drawer *back);
 
 /*
  * Runs each case with one context, then the two contexts on the surface,
@@ -136,13 +137,14 @@ int
 main(
 	void)
 {
+	static const EGLint version[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
 	struct drawer first;
 	struct drawer second;
 
 	/* The surface, and two contexts that draw into it. */
 	open_display();
-	open_drawer(&second);
-	open_drawer(&first);
+	open_drawer(&second, version);
+	open_drawer(&first, version);
 
 	/* One context's state from draw to draw. */
 	test_boxes(&first);
@@ -158,6 +160,9 @@ main(
 	/* The indices, in the first context. */
 	use_drawer(&first);
 	test_indices();
+
+	/* A context that reads no client arrays. */
+	test_no_client_arrays(&first);
 	close_display(&first, &second);
 
 	/* Reports the cases that failed. */
@@ -324,9 +329,9 @@ close_display(
 /* Makes a context current with the program of one colour and depth, and its quad over the surface. */
 static void
 open_drawer(
-	struct drawer *drawer)
+	struct drawer *drawer,
+	const EGLint *attributes)
 {
-	static const EGLint version[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
 	static const float quad[] = { -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
 	static const char vertex[] =
 		"#version 300 es\n"
@@ -346,7 +351,7 @@ open_drawer(
 	GLint linked;
 
 	/* A context of its own. */
-	drawer->context = eglCreateContext(display, config, EGL_NO_CONTEXT, version);
+	drawer->context = eglCreateContext(display, config, EGL_NO_CONTEXT, attributes);
 	if (drawer->context == EGL_NO_CONTEXT) {
 		printf("FAIL: no context\n");
 		exit(1);
@@ -1430,4 +1435,84 @@ test_indices(
 	/* No error was left behind. */
 	error = glGetError();
 	check("no error in the index cases", error == GL_NO_ERROR);
+}
+
+/*
+ * A context made without client arrays (EGL_ANGLE_create_context_client_arrays)
+ * draws from buffer objects, and refuses a draw that would read the
+ * application's memory.  The context back is current again afterwards.
+ */
+static void
+test_no_client_arrays(
+	const struct drawer *back)
+{
+	static const EGLint bad[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE, 2, EGL_NONE };
+	static const EGLint off[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE, EGL_FALSE, EGL_NONE };
+	static const float quad[] = { -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
+	static const uint16_t corners[] = { 0U, 1U, 2U };
+	struct drawer drawer;
+	EGLContext refused;
+	const char *extensions;
+	const char *listed;
+	GLuint buffer;
+	GLuint elements;
+	GLenum error;
+	EGLint recorded;
+	int held;
+
+	/* The extension is listed, and a value that is no boolean is refused. */
+	extensions = eglQueryString(display, EGL_EXTENSIONS);
+	listed = NULL;
+	if (extensions != NULL)
+		listed = strstr(extensions, "EGL_ANGLE_create_context_client_arrays");
+	check("the client arrays extension is listed", listed != NULL);
+	refused = eglCreateContext(display, config, EGL_NO_CONTEXT, bad);
+	recorded = eglGetError();
+	check("a value that is no boolean is refused", refused == EGL_NO_CONTEXT && recorded == EGL_BAD_ATTRIBUTE);
+
+	/* A context without them draws its quad from a buffer object. */
+	open_drawer(&drawer, off);
+	glViewport(0, 0, SIDE, SIDE);
+	glUniform1f(drawer.depth, 0.0f);
+	fill(&drawer, 0x00ff00U);
+	error = glGetError();
+	held = pixel_is(SIDE / 2, SIDE / 2, 0x00ff00U);
+	check("a draw from a buffer object", error == GL_NO_ERROR && held);
+
+	/* Indices in the application's memory are refused, and draw nothing. */
+	glUniform4f(drawer.color, 1.0f, 0.0f, 0.0f, 1.0f);
+	glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, corners);
+	error = glGetError();
+	held = pixel_is(SIDE / 4, SIDE / 4, 0x00ff00U);
+	check("indices of the application's memory are refused", error == GL_INVALID_OPERATION && held);
+
+	/* The same indices from an element buffer draw. */
+	glGenBuffers(1, &elements);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, elements);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(corners), corners, GL_STATIC_DRAW);
+	glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, NULL);
+	error = glGetError();
+	held = pixel_is(SIDE / 4, SIDE / 4, 0x0000ffU);
+	check("indices of an element buffer draw", error == GL_NO_ERROR && held);
+
+	/* An array in the application's memory is refused. */
+	glGetVertexAttribiv(0U, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, (GLint *)&buffer);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, quad);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	error = glGetError();
+	check("an array of the application's memory is refused", error == GL_INVALID_OPERATION);
+
+	/* So is one whose buffer was deleted, though it keeps the offset it had there. */
+	glBindBuffer(GL_ARRAY_BUFFER, buffer);
+	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, (const void *)8);
+	glDeleteBuffers(1, &buffer);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	error = glGetError();
+	check("an array whose buffer was deleted is refused", error == GL_INVALID_OPERATION);
+
+	/* Back to the first context; this one goes. */
+	glDeleteBuffers(1, &elements);
+	use_drawer(back);
+	(void)eglDestroyContext(display, drawer.context);
 }

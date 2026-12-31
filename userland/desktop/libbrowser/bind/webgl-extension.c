@@ -170,6 +170,10 @@ static const struct webgl_extension_constant webgl_anisotropic_constants[] = {
 	{ "MAX_TEXTURE_MAX_ANISOTROPY_EXT", 0x84ffU },
 	{ NULL, 0U }
 };
+static const struct webgl_extension_constant webgl_half_float_constants[] = {
+	{ "HALF_FLOAT_OES", 0x8d61U },
+	{ NULL, 0U }
+};
 static const struct webgl_extension_constant webgl_renderer_info_constants[] = {
 	{ "UNMASKED_VENDOR_WEBGL", 0x9245U },
 	{ "UNMASKED_RENDERER_WEBGL", 0x9246U },
@@ -189,6 +193,10 @@ static const struct webgl_extension_entry webgl_extensions[WEBGL_EXTENSIONS] = {
 	[WEBGL_EXT_MINMAX] = { "EXT_blend_minmax", "EXTBlendMinMax", webgl_minmax_constants, webgl_no_methods },
 	[WEBGL_EXT_ANISOTROPIC] = { "EXT_texture_filter_anisotropic", "EXTTextureFilterAnisotropic", webgl_anisotropic_constants, webgl_no_methods },
 	[WEBGL_EXT_RENDERER_INFO] = { "WEBGL_debug_renderer_info", "WEBGLDebugRendererInfo", webgl_renderer_info_constants, webgl_no_methods },
+	[WEBGL_EXT_FLOAT] = { "OES_texture_float", "OESTextureFloat", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_FLOAT_LINEAR] = { "OES_texture_float_linear", "OESTextureFloatLinear", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_HALF_FLOAT] = { "OES_texture_half_float", "OESTextureHalfFloat", webgl_half_float_constants, webgl_no_methods },
+	[WEBGL_EXT_HALF_FLOAT_LINEAR] = { "OES_texture_half_float_linear", "OESTextureHalfFloatLinear", webgl_no_constants, webgl_no_methods },
 	[WEBGL_EXT_TEXTURE_LOD] = { "EXT_shader_texture_lod", "EXTShaderTextureLod", webgl_no_constants, webgl_no_methods },
 	[WEBGL_EXT_FRAG_DEPTH] = { "EXT_frag_depth", "EXTFragDepth", webgl_no_constants, webgl_no_methods }
 };

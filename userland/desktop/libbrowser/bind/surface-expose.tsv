@@ -1760,7 +1760,7 @@ M	GPUDevice	limits	native:bind_webgpu_get
 M	GPUDevice	adapterInfo	native:bind_webgpu_get
 M	GPUDevice	lost	native:bind_webgpu_get
 M	GPUDevice	queue	native:bind_webgpu_get
-M	GPUDevice	onuncapturederror	absent
+M	GPUDevice	onuncapturederror	native:bind_webgpu_get,bind_webgpu_set
 M	GPUDevice	label	native:bind_webgpu_get,bind_webgpu_set
 M	GPUDevice	createBindGroup	absent
 M	GPUDevice	createBindGroupLayout	absent
@@ -1778,8 +1778,23 @@ M	GPUDevice	createShaderModule	absent
 M	GPUDevice	createTexture	absent
 M	GPUDevice	destroy	native:bind_webgpu_call
 M	GPUDevice	importExternalTexture	absent
-M	GPUDevice	popErrorScope	absent
-M	GPUDevice	pushErrorScope	absent
+M	GPUDevice	popErrorScope	native:bind_webgpu_call
+M	GPUDevice	pushErrorScope	native:bind_webgpu_call
+X	GPUError	lazy	illegal	wrap
+R	GPUError	object
+M	GPUError	message	native:bind_webgpu_get
+X	GPUValidationError	lazy	native:bind_webgpu_construct_validation	wrap
+R	GPUValidationError	surface:GPUError
+X	GPUOutOfMemoryError	lazy	native:bind_webgpu_construct_memory	wrap
+R	GPUOutOfMemoryError	surface:GPUError
+X	GPUInternalError	lazy	native:bind_webgpu_construct_internal	wrap
+R	GPUInternalError	surface:GPUError
+X	GPUPipelineError	lazy	native:bind_gpu_pipeline_construct	wrap
+R	GPUPipelineError	bind:BIND_DOM_EXCEPTION
+M	GPUPipelineError	reason	native:bind_gpu_pipeline_reason
+X	GPUUncapturedErrorEvent	lazy	event:Event	wrap
+R	GPUUncapturedErrorEvent	bind:BIND_EVENT
+M	GPUUncapturedErrorEvent	error	native:bind_surface_event_get
 X	GPUDeviceLostInfo	lazy	illegal	wrap
 R	GPUDeviceLostInfo	object
 M	GPUDeviceLostInfo	reason	native:bind_webgpu_get

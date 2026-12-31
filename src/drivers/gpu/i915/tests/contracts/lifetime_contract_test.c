@@ -50,6 +50,9 @@
 #define SMALL_BYTES		8192U
 #define LARGE_BYTES		(4U * 1024U * 1024U)
 
+/* How often the objects are made and destroyed again. */
+#define ROUNDS			20U
+
 /* The timeline that names the render engine. */
 #define RENDER_TIMELINE		I915_TIMELINE_RCS0
 
@@ -935,6 +938,50 @@ check_stop(void)
 	world_end(&world);
 }
 
+/* Objects made and destroyed again and again leave no more page tables than those that lived together needed. */
+static void
+check_tables_kept(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *kept;
+	struct i915_gem_object *small;
+	struct i915_gem_object *large;
+	uint64_t small_va;
+	uint64_t large_va;
+	unsigned tables;
+	unsigned moved;
+	unsigned round;
+
+	world_start(&world, "objects made and destroyed again and again");
+	session = session_open(&world);
+	kept = object_create(&world, session, SMALL_BYTES, 1U);
+	small = object_create(&world, session, SMALL_BYTES, 2U);
+	large = object_create(&world, session, LARGE_BYTES, 3U);
+	small_va = small->va;
+	large_va = large->va;
+	tables = session->vm->page_count;
+
+	/* Each round gives both back and makes them again, the large one first. */
+	moved = 0U;
+	for (round = 0U; round < ROUNDS; round++) {
+		world.ops.resource_destroy(world.device, session, small);
+		world.ops.resource_destroy(world.device, session, large);
+		large = object_create(&world, session, LARGE_BYTES, 3U);
+		small = object_create(&world, session, SMALL_BYTES, 2U);
+		if (small->va != small_va || large->va != large_va)
+			moved++;
+	}
+	contract_check(session->vm->page_count == tables, "the address space has no more tables than at first");
+	contract_check(moved == 0U, "each object is given the range of its size again");
+	contract_check(kept->va != small->va && kept->va != large->va, "the object that stayed keeps its range alone");
+
+	/* One more object, while the others live, has a range of its own. */
+	kept = object_create(&world, session, SMALL_BYTES, 4U);
+	contract_check(kept->va != small->va, "a further object has a range of its own");
+	world_end(&world);
+}
+
 /*
  * Runs the lifetime contract checks.
  */
@@ -962,6 +1009,7 @@ main(void)
 	check_synchronous();
 	check_refused();
 	check_stop();
+	check_tables_kept();
 
 	status = contract_end();
 	return status;
