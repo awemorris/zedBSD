@@ -391,6 +391,28 @@ Positions are logical pixels unless a program says how much of its positions
 one logical pixel is (`kl_scroller_set_scale`, `kl_scroll_set_scale`,
 `KL_VERSION` 140): every speed and distance above is then measured with it.
 
+### Text under a finger
+
+A view of editable text (`kl_ui_text_region` with its `kl_text_touch`, which
+Text Editor's body uses) and the fields and text areas of `kl_ui` follow the
+same rules. A selection's handles are records of the frame (`UI_KIND_HANDLE`)
+in both, so a finger finds them the same way. A mouse and a touch pad are not
+changed by any of this.
+
+| # | What the finger does | What happens |
+| --- | --- | --- |
+| 1 | Drags over the text | The content follows it and flies on after the lift, stretching past an end and returning. The caret, the selection, its handles and the bar stay (they move with the text) |
+| 2 | Touches content that is flying | Only stops it, whether it lifts or stays 500 ms; a drag then scrolls. Every long press of `kl_ui` does the same |
+| 3 | Is held 500 ms on text | The word is selected, with a handle at each end and the bar |
+| 4 | Goes on to drag after that | The selection's end follows as if its handle were held; the lift shows the handles and the bar. Fields do the same |
+| 5 | Drags a handle | That end moves; near the top or bottom edge the content scrolls by itself |
+| 6 | Touches around a handle | A knob that shows is held from within 22 units of its centre (at the window's scale), within the area where handles show (the text and a knob's width beside and below it); of two knobs, the nearer; a hidden knob is not held |
+| 7 | Taps or holds a handle | Nothing |
+| 8 | Taps inside the selection | The bar is hidden or shown. A tap outside puts the caret, a double tap selects a word |
+
+A long press on empty space keeps its meaning (the context menu in Text
+Editor, the bar with Paste in a field), and a drag after it scrolls.
+
 ### The text of a field
 
 A `KL_WINDOW_CONTROL_TEXT` or `KL_WINDOW_CONTROL_DONE` input holds at most
