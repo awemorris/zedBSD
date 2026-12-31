@@ -74,21 +74,21 @@ zbl_uefi_directory_open(
 	directory->state = ZBL_UEFI_DIRECTORY_NOT_FOUND;
 	if (path.length >= ZBL_UEFI_DIRECTORY_PATH_SIZE)
 		return directory->state;
+	/* Every byte must be one a path can hold. */
 	for (index = 0U; index < path.length; index++) {
 		if (path.bytes[index] < 0x21 || path.bytes[index] > 0x7e)
 			return directory->state;
 	}
 
-	/* The firmware's file system is used when the partition has one. */
+	/* The firmware's file system is used when the partition has one, else the loader's UFS reader. */
 	volume = 0;
 	status = boot->HandleProtocol(partition, &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, (void **)&volume);
-	if (!EFI_ERROR(status) && volume != 0) {
+	if (!EFI_ERROR(status) && volume != 0)
 		directory->state = directory_open_fat(volume, path, directory);
-		return directory->state;
-	}
+	else
+		directory->state = directory_open_ufs(boot, partition, path, work, directory);
 
-	/* Any other partition is read with the loader's UFS reader. */
-	directory->state = directory_open_ufs(boot, partition, path, work, directory);
+	/* The result stays as the directory's state. */
 	return directory->state;
 }
 
@@ -181,9 +181,13 @@ directory_normalize(
 		to++;
 	}
 
-	/* Ends the text. */
+	/* Ends the text; the top has no component. */
 	normal[to] = '\0';
-	return to != 0U;
+	if (to == 0U)
+		return 0;
+
+	/* Succeeded: the path is below the top. */
+	return 1;
 }
 
 /* Opens a directory of a FAT volume through the firmware. */
@@ -213,6 +217,7 @@ directory_open_fat(
 	below = directory_normalize(path, '\\', normal);
 	file = root;
 	if (below) {
+		/* Widens the path to the firmware's characters. */
 		for (index = 0U; normal[index] != '\0'; index++)
 			wide[index] = (CHAR16)(unsigned char)normal[index];
 		wide[index] = 0U;
@@ -327,20 +332,26 @@ directory_next_fat(
 		if (dot)
 			continue;
 
-		/* The size, the kind and the date, which the zone moves to UTC. */
-		item->size = info->FileSize;
-		item->is_directory = (info->Attribute & EFI_FILE_DIRECTORY) != 0U;
-		time = &info->ModificationTime;
-		item->modified = zbl_boot_seconds(time->Year, time->Month, time->Day, time->Hour, time->Minute, time->Second);
-		if (time->TimeZone >= -DIRECTORY_ZONE_MAXIMUM && time->TimeZone <= DIRECTORY_ZONE_MAXIMUM)
-			item->modified += (int64_t)time->TimeZone * 60;
-
-		/* Succeeded: the item holds the entry. */
-		return ZBL_UEFI_DIRECTORY_OK;
+		/* The entry is one to show. */
+		break;
 	}
 
 	/* Too many entries without a name end the directory. */
-	return ZBL_UEFI_DIRECTORY_END;
+	if (passed == DIRECTORY_NAME_MAX)
+		return ZBL_UEFI_DIRECTORY_END;
+
+	/* The size, the kind and the date, which the zone moves to UTC. */
+	item->size = info->FileSize;
+	item->is_directory = 0;
+	if ((info->Attribute & EFI_FILE_DIRECTORY) != 0U)
+		item->is_directory = 1;
+	time = &info->ModificationTime;
+	item->modified = zbl_boot_seconds(time->Year, time->Month, time->Day, time->Hour, time->Minute, time->Second);
+	if (time->TimeZone >= -DIRECTORY_ZONE_MAXIMUM && time->TimeZone <= DIRECTORY_ZONE_MAXIMUM)
+		item->modified += (int64_t)time->TimeZone * 60;
+
+	/* Succeeded: the item holds the entry. */
+	return ZBL_UEFI_DIRECTORY_OK;
 }
 
 /* Reads the next name of a UFS directory. */
@@ -382,14 +393,18 @@ directory_next_ufs(
 	if (result != ZBL_UFS_OK) {
 		item->size = 0U;
 		item->modified = 0;
-		item->is_directory = entry.type == UFS_RECORD_DIRECTORY;
+		item->is_directory = 0;
+		if (entry.type == UFS_RECORD_DIRECTORY)
+			item->is_directory = 1;
 		return ZBL_UEFI_DIRECTORY_OK;
 	}
 
 	/* Succeeded: the item holds the inode's size, date and kind. */
 	item->size = information.size;
 	item->modified = information.modified;
-	item->is_directory = (information.mode & UFS_TYPE_MASK) == UFS_TYPE_DIRECTORY;
+	item->is_directory = 0;
+	if ((information.mode & UFS_TYPE_MASK) == UFS_TYPE_DIRECTORY)
+		item->is_directory = 1;
 	return ZBL_UEFI_DIRECTORY_OK;
 }
 
@@ -439,6 +454,10 @@ directory_is_dot(
 	if (name[1] == '\0')
 		return 1;
 
-	/* The second dot must end it. */
-	return name[1] == '.' && name[2] == '\0';
+	/* A second dot must end it. */
+	if (name[1] != '.' || name[2] != '\0')
+		return 0;
+
+	/* It is "..". */
+	return 1;
 }

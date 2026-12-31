@@ -195,8 +195,12 @@ disks_examine_disk(
 	candidate.block = block;
 	candidate.media_id = media->MediaId;
 	candidate.io_align = media->IoAlign;
-	candidate.removable = media->RemovableMedia != 0;
-	candidate.read_only = media->ReadOnly != 0;
+	candidate.removable = 0;
+	if (media->RemovableMedia)
+		candidate.removable = 1;
+	candidate.read_only = 0;
+	if (media->ReadOnly)
+		candidate.read_only = 1;
 
 	/* The loader's disk is the one its partition's path starts with. */
 	disks_path(boot, handle, &candidate);
@@ -299,17 +303,26 @@ disks_before(
 	if (left->own != right->own)
 		return left->own;
 
-	/* The paths are compared byte by byte. */
+	/* Finds the first byte in which the paths differ. */
 	shorter = left->length;
 	if (right->length < shorter)
 		shorter = right->length;
 	for (index = 0U; index < shorter; index++) {
 		if (left->path[index] != right->path[index])
-			return left->path[index] < right->path[index];
+			break;
 	}
 
-	/* A path that starts another comes before it. */
-	return left->length < right->length;
+	/* That byte decides; else a path that starts another comes before it. */
+	if (index < shorter) {
+		if (left->path[index] < right->path[index])
+			return 1;
+		return 0;
+	}
+	if (left->length < right->length)
+		return 1;
+
+	/* The other one comes first, or neither. */
+	return 0;
 }
 
 /* Writes the disk table from the workspace: sizes, paths and models. */
@@ -422,16 +435,17 @@ disks_disk_of(
 		if (candidate->length == 0U || candidate->length != path->disk_prefix_size)
 			continue;
 		same = disks_same(candidate->path, path->bytes, candidate->length);
-		if (same) {
-			*disk = index;
-
-			/* Succeeded: the disk is found. */
-			return 1;
-		}
+		if (same)
+			break;
 	}
 
 	/* No listed disk holds it. */
-	return 0;
+	if (index == disks_candidate_count)
+		return 0;
+
+	/* Succeeded: the disk is found. */
+	*disk = index;
+	return 1;
 }
 
 /*
@@ -841,6 +855,8 @@ disks_mbr_uuid(
 	width = 2U;
 	while (width < 8U && (number >> (4U * width)) != 0U)
 		width++;
+
+	/* Writes its digits, the highest first. */
 	for (index = width; index > 0U; index--) {
 		uuid[at] = digits[(number >> (4U * (index - 1U))) & 0xfU];
 		at++;

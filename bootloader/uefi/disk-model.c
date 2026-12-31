@@ -120,21 +120,13 @@ model_path(
 	if (EFI_ERROR(status) || found == 0)
 		return 0;
 
-	/* Walks the nodes up to the end of the whole path. */
+	/* Walks the nodes up to the first end node. */
 	path = (const uint8_t *)found;
 	offset = 0U;
 	*last = 0U;
 	while (offset + DEVICE_PATH_NODE_HEADER <= ZBL_UEFI_DEVICE_PATH_MAX_BYTES) {
-		/* An end node ends the walk; a path of several instances is no disk's. */
-		if (path[offset] == DEVICE_PATH_END) {
-			if (path[offset + 1U] != DEVICE_PATH_END_ENTIRE)
-				return 0;
-			*bytes = path;
-			*length = offset;
-
-			/* Succeeded: the path ends here. */
-			return 1;
-		}
+		if (path[offset] == DEVICE_PATH_END)
+			break;
 
 		/* A node shorter than its header, or past the bound, breaks the path. */
 		node = (size_t)path[offset + 2U] | ((size_t)path[offset + 3U] << 8);
@@ -144,8 +136,16 @@ model_path(
 		offset += node;
 	}
 
-	/* The path has no end within the bound. */
-	return 0;
+	/* A path with no end within the bound, or of several instances, is no disk's. */
+	if (offset + DEVICE_PATH_NODE_HEADER > ZBL_UEFI_DEVICE_PATH_MAX_BYTES)
+		return 0;
+	if (path[offset + 1U] != DEVICE_PATH_END_ENTIRE)
+		return 0;
+
+	/* Succeeded: the path ends here. */
+	*bytes = path;
+	*length = offset;
+	return 1;
 }
 
 /* Asks the controller of an NVM Express disk what it is. */
@@ -351,6 +351,8 @@ model_ata(
 	/* Puts the letters of each word back in order. */
 	for (index = 0U; index < ATA_MODEL_SIZE; index++)
 		model_field[index] = data[ATA_MODEL_OFFSET + (index ^ 1U)];
+
+	/* The revision's letters too. */
 	for (index = 0U; index < ATA_REVISION_SIZE; index++)
 		revision_field[index] = data[ATA_REVISION_OFFSET + (index ^ 1U)];
 
