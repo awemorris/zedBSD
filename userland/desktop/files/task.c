@@ -140,6 +140,7 @@ static char *task_join(const char *folder, const char *name);
 static const char *task_base(const char *path);
 static int task_nameless(const char *path);
 static int task_parent(const char *path, char *parent, size_t size);
+static int task_parent_device(const char *path, dev_t *device);
 static int task_same_folder(const char *left, const char *right);
 static int task_inside(const char *folder, const struct stat *item);
 static int task_in_trash(const char *path);
@@ -861,6 +862,7 @@ fm_task_can_merge(
 	struct stat status;
 	struct stat target_status;
 	char target[2 * FM_OPS_PATH_MAX + 32];
+	dev_t device;
 	int collides;
 	int written;
 	int error;
@@ -883,6 +885,13 @@ fm_task_can_merge(
 	folder = S_ISDIR(status.st_mode);
 	if (folder == 0)
 		return 0;
+
+	/* A move does not take a mount's contents away one by one (a drop from a mount copies them). */
+	if (task->kind == FM_TASK_MOVE && task->by_default == 0) {
+		error = task_parent_device(task->sources[index], &device);
+		if (error != 0 || device != status.st_dev)
+			return 0;
+	}
 
 	/* The item with its name is a folder too. */
 	written = snprintf(target, sizeof(target), "%s/%s", fm_task_folder(task, index), task_base(task->sources[index]));
@@ -1346,6 +1355,7 @@ task_plan_source(
 	const char *folder;
 	size_t owner;
 	time_t deleted;
+	dev_t device;
 	unsigned outcome;
 	int same_device;
 	int same_folder;
@@ -1573,6 +1583,13 @@ task_plan_source(
 		}
 		break;
 	case FM_TASK_DELETE:
+		/* A mount is not emptied: what is in it is another file system's. */
+		error = task_parent_device(source, &device);
+		if (error == 0 && device != status.st_dev)
+			error = EBUSY;
+		if (error != 0)
+			break;
+
 		/* The tree, children before their folders; a trashed item's record goes once all of it is gone. */
 		task->results[owner] = strdup(source);
 		error = task_plan_delete(task, source, NULL, &status, 0);
@@ -1773,6 +1790,7 @@ task_resolve(
 
 	task->replace_owner = owner;
 	task->replace_is_dir = S_ISDIR(status.st_mode) ? 1 : 0;
+	task->replace_device = status.st_dev;
 	task->replace_pending = 1;
 	task->replace_first = task->step_count;
 
@@ -1895,6 +1913,7 @@ task_plan_replace_finish(
 
 		/* Marks the deletion walk guarded so planning errors do not block the rename swap. */
 		task->walks[task->walk_count - 1U].guarded = 1;
+		task->walks[task->walk_count - 1U].device = task->replace_device;
 	}
 
 	/* Clears the staging metadata now that the finishing steps are planned. */
@@ -2124,10 +2143,12 @@ task_plan_walk(
 		return ENAMETOOLONG;
 	}
 
-	/* What the entry is, and its steps (a folder's contents are walked next, which may move the walks). */
+	/* What the entry is, and its steps (a folder's contents are walked next, which may move the walks); a removal leaves a mount alone. */
 	error = lstat(source, &status);
 	if (error != 0)
 		error = errno;
+	else if (walk->post_order != 0 && status.st_dev != walk->device)
+		error = EBUSY;
 	else if (walk->post_order != 0)
 		error = task_plan_delete(task, source, target, &status, walk->guarded);
 	else
@@ -2277,7 +2298,8 @@ task_plan_transfer(
  * last copied first (a folder's contents before the folder), once the
  * folders they copied into are on the disk.  Guarded removals follow a swap:
  * the folders were written before it, under names that are gone by then, and
- * nothing is removed once the source has failed.
+ * nothing is removed once the source has failed.  What was copied out of a
+ * mount is not removed there: the mount is told as a failure.
  */
 static int
 task_plan_removals(
@@ -2287,6 +2309,8 @@ task_plan_removals(
 {
 	struct fm_step *step;
 	const char *path;
+	const char *kept;
+	dev_t device;
 	size_t index;
 	unsigned kind;
 	unsigned removal;
@@ -2299,7 +2323,20 @@ task_plan_removals(
 	if (error != 0)
 		return error;
 
+	/* Nothing was copied. */
+	if (task->step_count == first)
+		return 0;
+
+	/* The file system the item itself is on, by the folder it is in. */
+	path = task->steps[first].source;
+	if (task->steps[first].link_source != NULL)
+		path = task->steps[first].link_source;
+	error = task_parent_device(path, &device);
+	if (error != 0)
+		return error;
+
 	/* Each copying step, from the last back to the first. */
+	kept = NULL;
 	for (index = task->step_count; index > first; index--) {
 		kind = task->steps[index - 1U].kind;
 		if (kind == FM_STEP_COPY) {
@@ -2319,6 +2356,12 @@ task_plan_removals(
 		if (path == NULL)
 			continue;
 
+		/* What is in a mount stays; the last one seen is the mount itself. */
+		if (task->steps[index - 1U].device != device) {
+			kept = path;
+			continue;
+		}
+
 		/* The copying step's source goes after it; the removal knows which step copied it. */
 		task->steps[index - 1U].moved = 1;
 		step = task_add(task, removal, path, NULL);
@@ -2327,6 +2370,10 @@ task_plan_removals(
 		step->copied = index;
 		step->guarded = guarded;
 	}
+
+	/* The mount is told, as an item that did not go. */
+	if (kept != NULL)
+		task_fail(task, task->owner, EBUSY, kept);
 
 	/* Succeeded: the removals are planned. */
 	return 0;
@@ -2417,6 +2464,7 @@ task_plan_copy(
 		step = task_add(task, FM_STEP_MKDIR, source, target);
 		if (step == NULL)
 			return ENOMEM;
+		step->device = status->st_dev;
 		step->mode = status->st_mode & 07777;
 		step->modified = status->st_mtime;
 		step->accessed = status->st_atime;
@@ -2443,6 +2491,7 @@ task_plan_copy(
 		step = task_add(task, FM_STEP_SYMLINK, link, target);
 		if (step == NULL)
 			return ENOMEM;
+		step->device = status->st_dev;
 		step->staged = task->replace_pending;
 		step->link_source = strdup(source);
 		if (step->link_source == NULL)
@@ -2459,6 +2508,7 @@ task_plan_copy(
 	step = task_add(task, FM_STEP_COPY, source, target);
 	if (step == NULL)
 		return ENOMEM;
+	step->device = status->st_dev;
 	step->size = (uint64_t)status->st_size;
 	step->mode = status->st_mode & 07777;
 	step->modified = status->st_mtime;
@@ -2490,9 +2540,11 @@ task_plan_delete(
 	folder = S_ISDIR(status->st_mode);
 	if (folder != 0) {
 		error = task_push_walk(task, source, target, 1);
-		if (error == 0 && guarded != 0)
-			task->walks[task->walk_count - 1U].guarded = 1;
-		return error;
+		if (error != 0)
+			return error;
+		task->walks[task->walk_count - 1U].guarded = guarded;
+		task->walks[task->walk_count - 1U].device = status->st_dev;
+		return 0;
 	}
 
 	/* Anything else is unlinked (at its moved-aside path when permanently replacing). */
@@ -3023,8 +3075,8 @@ task_remove_moved(
 		}
 		error = errno;
 
-		/* Left holding what failed, or else what came after the copy. */
-		if ((error == ENOTEMPTY || error == EEXIST) && task->failed[step->owner] != 0)
+		/* Left holding what failed (busy with a mount in it), or else what came after the copy. */
+		if ((error == ENOTEMPTY || error == EEXIST || error == EBUSY) && task->failed[step->owner] != 0)
 			return;
 		task_fail(task, step->owner, error, step->source);
 		return;
@@ -3590,6 +3642,29 @@ task_parent(
 		return error;
 
 	/* Succeeded: parent directory written. */
+	return 0;
+}
+
+/* Gives the file system of the folder an item is in: an item on another one is a mount.  Returns 0 or an errno value. */
+static int
+task_parent_device(
+	const char *path,
+	dev_t *device)
+{
+	struct stat status;
+	char parent[FM_OPS_PATH_MAX];
+	int error;
+
+	/* The folder the item is in, through a link too. */
+	error = task_parent(path, parent, sizeof(parent));
+	if (error != 0)
+		return error;
+	error = stat(parent, &status);
+	if (error != 0)
+		return errno;
+
+	/* Succeeded: its file system. */
+	*device = status.st_dev;
 	return 0;
 }
 

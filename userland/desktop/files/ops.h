@@ -130,7 +130,7 @@ struct fm_step {
 	/* The link a moved symbolic link's copy was read from (its source is the link's text). */
 	char *link_source;
 
-	/* A moved file as its copy started: which file, how long, and when it last changed. */
+	/* A moved file as its copy started: which file, how long, and when it last changed.  The device is any copied item's, from the plan on. */
 	dev_t device;
 	ino_t inode;
 	uint64_t started_size;
@@ -147,6 +147,9 @@ struct fm_walk {
 	char *target;
 	int post_order;
 	size_t owner;
+
+	/* The file system of a folder being removed: what is on another one is mounted there, and stays. */
+	dev_t device;
 
 	/* Not a folder to walk: the removals of a moved folder, planned once its copy is, of the steps from first on. */
 	int removal;
@@ -274,6 +277,7 @@ struct fm_task {
 	int replace_pending;
 	size_t replace_owner;
 	int replace_is_dir;
+	dev_t replace_device;
 	char *replace_target;
 	char *replace_staging;
 	char *replace_backup;

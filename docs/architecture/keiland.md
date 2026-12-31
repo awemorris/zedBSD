@@ -2822,6 +2822,19 @@ no copy: the source is renamed to the name at step 4 and is never under a hidden
 name. A copy that never takes the name is removed, only what the task itself
 made, so what another program put into its folder stays.
 
+## What a deletion does at a mount in Files
+
+No removal of `task.c` enters what is mounted in a folder (a server, a cloud
+folder, a disk). An item whose `st_dev` differs from that of the folder it is in
+is a mount: a deletion, the emptying of the Trash and the deletion of a replaced
+folder do not walk into it, tell it as `EBUSY`, and keep it and the folders above
+it. A move that has to copy copies what is in the mount too, but removes nothing
+there and tells the mount the same way. A move does not merge a mount into a
+folder of its name. This holds for a mount chosen itself as well; what is inside
+a mount, chosen by itself, is removed as anywhere else, and a link to a mount is
+only unlinked. A bind mount of the same file system has the same `st_dev` and is
+not told apart.
+
 ## Files and cloud storage badges
 
 Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously
