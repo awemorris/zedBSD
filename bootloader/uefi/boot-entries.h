@@ -33,15 +33,18 @@
 
 /*
  * What an offered entry starts, by which one start listed twice is told: its
- * HD() node and the file, in the compared form.  known is 0 for an entry that
- * names no partition or too long a file; named is 1 when the description gave
- * the entry's name rather than its number.
+ * HD() node, the file in the compared form, and the size and hash of the
+ * option's own data, which a start may take as its arguments.  known is 0 for
+ * an entry that names no partition or too long a file; named is 1 when the
+ * description gave the entry's name rather than its number.
  */
 struct zbl_uefi_entry_target {
 	int known;
 	int named;
 	uint8_t partition[ZBL_UEFI_HARD_DRIVE_NODE_SIZE];
 	CHAR16 file[ZBL_UEFI_ENTRY_FILE_MAX];
+	size_t data_size;
+	uint64_t data_hash;
 };
 
 /*

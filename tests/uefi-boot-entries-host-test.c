@@ -951,6 +951,20 @@ test_many(void)
 	check(entries.count == 32 && !entries.cut, "a hidden one does not count");
 }
 
+/* An entry of the name and the path with data of its own after the path. */
+static void
+data_entry(unsigned number, const char *description, const struct bytes *path, const char *data)
+{
+	static struct bytes option;
+	uint16_t text[256];
+
+	wide(description, text);
+	option_bytes(&option, 1U, text, path);
+	memcpy(option.data + option.size, data, strlen(data));
+	option.size += strlen(data);
+	entry_variable(number, option.data, option.size);
+}
+
 /* Reports the entries offered from two of them in that order. */
 static void
 find_two(const char *first, const struct bytes *first_path, const char *second, const struct bytes *second_path)
@@ -1029,6 +1043,32 @@ test_twice(void)
 	node_sata(&other, 1);
 	node_end(&other);
 	find_two("a", &other, "b", &other);
+	expect_list(both, 2);
+
+	short_path(&own_made, guid_two, "/efi/boot//bootx64.efi");
+
+	case_name = "data on one side only: a firmware's mark beside an entry without";
+	world();
+	data_entry(1, "", &made, "vendor mark");
+	entry(2, "zedBSD", &own_made);
+	order(both, 2);
+	find();
+	expect_list(second, 1);
+
+	case_name = "the same data on both";
+	world();
+	data_entry(1, "a", &made, "root=1");
+	data_entry(2, "b", &own_made, "root=1");
+	order(both, 2);
+	find();
+	expect_list(first, 1);
+
+	case_name = "data on both that differ: two starts";
+	world();
+	data_entry(1, "a", &made, "root=1");
+	data_entry(2, "b", &own_made, "root=2");
+	order(both, 2);
+	find();
 	expect_list(both, 2);
 
 	case_name = "a name takes the number's place in the list";

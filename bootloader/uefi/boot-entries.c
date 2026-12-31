@@ -16,7 +16,8 @@
  *
  * Entries of one partition and file, as a firmware makes beside an entry of
  * the system's own, are offered once: the first of them that has a name, else
- * the first.
+ * the first.  Two that both carry data of their own, and not the same, are two
+ * starts and both offered.
  *
  * Variables are data from outside: every length is checked before the bytes
  * it covers are read, and an entry that is not sound is passed over.
@@ -29,6 +30,8 @@
 
 #include "partitions.h"
 #include "volume-discovery.h"
+
+#include "bootloader/common/boot-choice.h"
 
 /* The sizes of a load option's parts before the description. */
 #define LOAD_OPTION_HEADER		6U
@@ -73,13 +76,18 @@ static CHAR16 order_name[] = { 'B', 'o', 'o', 't', 'O', 'r', 'd', 'e', 'r', 0 };
 static CHAR16 current_name[] = { 'B', 'o', 'o', 't', 'C', 'u', 'r', 'r', 'e', 'n', 't', 0 };
 static CHAR16 next_name[] = { 'B', 'o', 'o', 't', 'N', 'e', 'x', 't', 0 };
 
-/* A load option: its attributes, the units of its name and its first device path instance. */
+/*
+ * A load option: its attributes, the units of its name, its first device path
+ * instance, and the size and hash of the data after its paths.
+ */
 struct load_option {
 	uint32_t attributes;
 	const uint8_t *description;
 	size_t description_units;
 	const uint8_t *path;
 	size_t path_size;
+	size_t data_size;
+	uint64_t data_hash;
 };
 
 /*
@@ -107,8 +115,8 @@ static int partition_same(const uint8_t *left, const uint8_t *right);
 static int load_option_parse(const uint8_t *value, size_t size, struct load_option *option);
 static int number_listed(const struct zbl_uefi_entries *entries, size_t before, uint16_t number);
 static const uint8_t *entry_start(const struct load_option *option, CHAR16 *file);
-static unsigned entry_listed(const struct zbl_uefi_entries *entries, const uint8_t *partition);
-static void target_keep(struct zbl_uefi_entry_target *target, const uint8_t *partition, const CHAR16 *file, int named);
+static unsigned entry_listed(const struct zbl_uefi_entries *entries, const uint8_t *partition, const struct load_option *option);
+static void target_keep(struct zbl_uefi_entry_target *target, const uint8_t *partition, const CHAR16 *file, const struct load_option *option, int named);
 static int entry_name(const struct load_option *option, uint16_t number, char *name);
 static const char *entry_kind(const uint8_t *path, size_t size);
 static void number_name(uint16_t number, CHAR16 *name);
@@ -196,7 +204,7 @@ zbl_uefi_entries_find(
 		/* Looks for an entry kept before that starts the same thing. */
 		named = entry_name(&option, number, shown);
 		partition = entry_start(&option, entries->file);
-		place = entry_listed(entries, partition);
+		place = entry_listed(entries, partition, &option);
 
 		/* Such an entry gives way only to a name it lacks; a new one needs room. */
 		if (place != entries->count) {
@@ -214,7 +222,7 @@ zbl_uefi_entries_find(
 		for (at = 0U; at < ZBL_MENU_ROW_NAME_SIZE; at++)
 			other->name[at] = shown[at];
 		other->kind = entry_kind(option.path, option.path_size);
-		target_keep(&entries->targets[place], partition, entries->file, named);
+		target_keep(&entries->targets[place], partition, entries->file, &option, named);
 		if (place == entries->count)
 			entries->count++;
 	}
@@ -663,6 +671,10 @@ load_option_parse(
 	if (option->path_size == 0U)
 		return 0;
 
+	/* What follows all the paths is the data the started program is given. */
+	option->data_size = size - position - path_length;
+	option->data_hash = zbl_boot_hash(option->path + path_length, option->data_size);
+
 	/* Succeeded: the parts are sound. */
 	return 1;
 }
@@ -719,11 +731,15 @@ entry_start(
 	return partition;
 }
 
-/* Finds the kept entry of the partition and the file of entries->file, or gives entries->count. */
+/*
+ * Finds the kept entry of the partition, the file of entries->file and data
+ * that do not tell the two apart, or gives entries->count.
+ */
 static unsigned
 entry_listed(
 	const struct zbl_uefi_entries *entries,
-	const uint8_t *partition)
+	const uint8_t *partition,
+	const struct load_option *option)
 {
 	const struct zbl_uefi_entry_target *target;
 	unsigned place;
@@ -733,7 +749,7 @@ entry_listed(
 	if (partition == 0)
 		return entries->count;
 
-	/* Compares each kept entry's partition, then its file. */
+	/* Compares each kept entry's partition, then its file, then the data. */
 	for (place = 0U; place < entries->count; place++) {
 		target = &entries->targets[place];
 		if (!target->known)
@@ -742,8 +758,19 @@ entry_listed(
 		if (!same)
 			continue;
 		same = file_same(entries->file, target->file);
-		if (same)
-			return place;
+		if (!same)
+			continue;
+
+		/* Data of both that differ make two starts, as of one kernel with two command lines. */
+		if (option->data_size != 0U && target->data_size != 0U) {
+			if (option->data_size != target->data_size)
+				continue;
+			if (option->data_hash != target->data_hash)
+				continue;
+		}
+
+		/* Reports the one that starts the same. */
+		return place;
 	}
 
 	/* None starts it. */
@@ -756,12 +783,15 @@ target_keep(
 	struct zbl_uefi_entry_target *target,
 	const uint8_t *partition,
 	const CHAR16 *file,
+	const struct load_option *option,
 	int named)
 {
 	size_t index;
 
 	/* What the name is worth counts for every entry. */
 	target->named = named;
+	target->data_size = option->data_size;
+	target->data_hash = option->data_hash;
 	target->known = 0;
 	if (partition == 0)
 		return;
