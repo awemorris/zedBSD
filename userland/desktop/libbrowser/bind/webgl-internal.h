@@ -26,10 +26,6 @@
 /* The longest origin a session is kept for. */
 #define WEBGL_ORIGIN_TEXT	(BIND_ORIGIN_TEXT_MAX + 32)
 
-/* The extensions a context has (webgl-extension.c's table), and the place of WEBGL_lose_context in it. */
-#define WEBGL_EXTENSIONS	1U
-#define WEBGL_LOSE_CONTEXT	0U
-
 /* What a member does to the drawing buffer (struct webgl_method's draws); 0 is neither. */
 #define WEBGL_DRAWS		1	/* writes it: it is sized first and shown after */
 #define WEBGL_READS		2	/* reads it: it is sized first */

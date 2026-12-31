@@ -1321,7 +1321,7 @@ webgl_record_restore(
 
 	/* Every extension but WEBGL_lose_context is asked for anew. */
 	for (at = 0U; at < WEBGL_EXTENSIONS; at++) {
-		if (at == WEBGL_LOSE_CONTEXT)
+		if (at == WEBGL_EXT_LOSE)
 			continue;
 		vm_write(webgl->heap, &webgl->cell, &webgl->extensions[at], VM_VALUE_UNDEFINED);
 	}

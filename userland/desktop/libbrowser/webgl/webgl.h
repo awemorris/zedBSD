@@ -45,6 +45,20 @@ struct webgl_session;
 /* One canvas's context. */
 struct webgl_context;
 
+/*
+ * The extensions a context may have, in the order getSupportedExtensions
+ * names them; WEBGL_EXTENSIONS is their count.
+ */
+enum webgl_extension {
+	WEBGL_EXT_LOSE,
+	WEBGL_EXT_VERTEX_ARRAY,
+	WEBGL_EXT_INDEX_UINT,
+	WEBGL_EXT_INSTANCED,
+	WEBGL_EXT_DERIVATIVES,
+	WEBGL_EXT_MINMAX,
+	WEBGL_EXTENSIONS
+};
+
 /* What a page asks of its context, and what it was given. */
 struct webgl_attributes {
 	int alpha;
@@ -113,6 +127,10 @@ void webgl_context_taken(struct webgl_context *context);
 int webgl_context_lost(const struct webgl_context *context);
 int webgl_context_device_lost(const struct webgl_context *context);
 void webgl_context_lose(struct webgl_context *context);
+
+/* Whether a context has an extension, and the page's turning it on (getExtension). */
+int webgl_extension_offered(const struct webgl_context *context, enum webgl_extension extension);
+void webgl_extension_enable(struct webgl_context *context, enum webgl_extension extension);
 
 /* The errors WebGL has and OpenGL ES has not. */
 #define WEBGL_CONTEXT_LOST_WEBGL	0x9242U

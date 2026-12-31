@@ -7,7 +7,9 @@
 
 /*
  * The extensions of the WebGL context: getSupportedExtensions, getExtension
- * and the objects of the extensions, WEBGL_lose_context's first.
+ * and the objects of the extensions.  Which of them a context has, and what
+ * turning one on changes, is the layer's (webgl/extension.c); here are their
+ * names, their constants and their methods.
  *
  * An extension's object is made when the page first asks for it and the
  * context keeps it, so that every getExtension gives the same object.  Its
@@ -32,10 +34,20 @@ struct webgl_extension_method {
 	struct webgl_method method;
 };
 
-/* One extension: its name, the interface of its object and its methods, ending with a NULL native. */
-struct webgl_extension {
+/* One constant of an extension's object. */
+struct webgl_extension_constant {
+	const char *name;
+	uint32_t value;
+};
+
+/*
+ * One extension: its name, the interface of its object, its constants and its
+ * methods, each list ending with a NULL name or native.
+ */
+struct webgl_extension_entry {
 	const char *name;
 	const char *interface;
+	const struct webgl_extension_constant *constants;
 	const struct webgl_extension_method *methods;
 };
 
@@ -58,7 +70,7 @@ _Static_assert(offsetof(struct bind_webgl_extension, native_object) == offsetof(
 
 static void webgl_extension_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int webgl_extension_make(struct vm_realm *realm, struct bind_webgl *webgl, size_t index);
-static int webgl_extension_prototype(struct vm_realm *realm, const struct webgl_extension *extension, vm_value *prototype);
+static int webgl_extension_prototype(struct vm_realm *realm, const struct webgl_extension_entry *extension, vm_value *prototype);
 static int webgl_extension_same(const struct wb_buffer *text, const char *name);
 static int webgl_extension_lose_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int webgl_extension_restore_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -87,9 +99,34 @@ static const struct webgl_extension_method webgl_lose_context_methods[] = {
 	{ NULL, { NULL, NULL, 0, 0, NULL } }
 };
 
-/* The extensions a context has.  The table is constant for the life of the program. */
-static const struct webgl_extension webgl_extensions[WEBGL_EXTENSIONS] = {
-	{ "WEBGL_lose_context", "WebGLLoseContext", webgl_lose_context_methods }
+/* The methods of an extension that has none. */
+static const struct webgl_extension_method webgl_no_methods[] = {
+	{ NULL, { NULL, NULL, 0, 0, NULL } }
+};
+
+/* The constants of the extensions. */
+static const struct webgl_extension_constant webgl_no_constants[] = {
+	{ NULL, 0U }
+};
+static const struct webgl_extension_constant webgl_derivatives_constants[] = {
+	{ "FRAGMENT_SHADER_DERIVATIVE_HINT_OES", 0x8b8bU },
+	{ NULL, 0U }
+};
+static const struct webgl_extension_constant webgl_minmax_constants[] = {
+	{ "MIN_EXT", 0x8007U },
+	{ "MAX_EXT", 0x8008U },
+	{ NULL, 0U }
+};
+
+/*
+ * The extensions a context may have, in the order of enum webgl_extension.
+ * The table is constant for the life of the program.
+ */
+static const struct webgl_extension_entry webgl_extensions[WEBGL_EXTENSIONS] = {
+	[WEBGL_EXT_LOSE] = { "WEBGL_lose_context", "WebGLLoseContext", webgl_no_constants, webgl_lose_context_methods },
+	[WEBGL_EXT_INDEX_UINT] = { "OES_element_index_uint", "OESElementIndexUint", webgl_no_constants, webgl_no_methods },
+	[WEBGL_EXT_DERIVATIVES] = { "OES_standard_derivatives", "OESStandardDerivatives", webgl_derivatives_constants, webgl_no_methods },
+	[WEBGL_EXT_MINMAX] = { "EXT_blend_minmax", "EXTBlendMinMax", webgl_minmax_constants, webgl_no_methods }
 };
 
 /*
@@ -107,6 +144,8 @@ bind_webgl_extension_names(
 	vm_value name;
 	size_t index;
 	size_t mark;
+	int32_t count;
+	int offered;
 	int lost;
 	int status;
 
@@ -130,13 +169,18 @@ bind_webgl_extension_names(
 		return vm_pin_return(realm->heap, mark, status);
 	made = vm_value_cell(array);
 
-	/* One name each extension. */
+	/* One name each extension the context has. */
+	count = 0;
 	for (index = 0U; index < WEBGL_EXTENSIONS; index++) {
+		offered = webgl_extension_offered(call->context, (enum webgl_extension)index);
+		if (!offered)
+			continue;
 		status = bind_string(realm, webgl_extensions[index].name, &name);
 		if (status == 0)
-			status = vm_object_define(realm->heap, vm_object_of(made), vm_value_int32((int32_t)index), name, VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(made), vm_value_int32(count), name, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
+		count++;
 	}
 
 	/* Succeeded: the names. */
@@ -146,8 +190,9 @@ bind_webgl_extension_names(
 
 /*
  * getExtension(name): the context's object of the extension named, compared
- * without regard to the case of ASCII letters; null for a name of none, and
- * once the context is lost or left.
+ * without regard to the case of ASCII letters, which turns the extension on;
+ * null for a name of none the context has, and once the context is lost or
+ * left.
  */
 int
 bind_webgl_extension_get(
@@ -155,6 +200,7 @@ bind_webgl_extension_get(
 	vm_value *result)
 {
 	size_t index;
+	int offered;
 	int lost;
 	int same;
 	int status;
@@ -167,14 +213,20 @@ bind_webgl_extension_get(
 	if (lost)
 		return 0;
 
-	/* The extension of the name; another name is of none. */
+	/* The extension of the name among those the context has. */
 	for (index = 0U; index < WEBGL_EXTENSIONS; index++) {
+		offered = webgl_extension_offered(call->context, (enum webgl_extension)index);
+		if (!offered)
+			continue;
 		same = webgl_extension_same(&call->text, webgl_extensions[index].name);
 		if (same)
 			break;
 	}
 	if (index == WEBGL_EXTENSIONS)
 		return 0;
+
+	/* What it adds is allowed from now on. */
+	webgl_extension_enable(call->context, (enum webgl_extension)index);
 
 	/* Its object, made at the first asking. */
 	if (call->webgl->extensions[index] == VM_VALUE_UNDEFINED) {
@@ -257,13 +309,14 @@ webgl_extension_make(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* The prototype of an extension's interface, with its methods and its name; *prototype is the caller's pinned slot. */
+/* The prototype of an extension's interface, with its constants, methods and name; *prototype is the caller's pinned slot. */
 static int
 webgl_extension_prototype(
 	struct vm_realm *realm,
-	const struct webgl_extension *extension,
+	const struct webgl_extension_entry *extension,
 	vm_value *prototype)
 {
+	const struct webgl_extension_constant *constant;
 	const struct webgl_extension_method *method;
 	struct vm_function *function;
 	vm_value made;
@@ -282,6 +335,13 @@ webgl_extension_prototype(
 	mark = vm_pin_enter(realm->heap);
 	made = VM_VALUE_UNDEFINED;
 	vm_pin_local(realm->heap, &made);
+
+	/* Each constant, read only as a constant of an interface is. */
+	for (constant = extension->constants; constant->name != NULL; constant++) {
+		status = js_builtin_value(realm, vm_object_of(*prototype), constant->name, vm_value_int32((int32_t)constant->value), VM_PROPERTY_ENUMERABLE);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* Each method, enumerable as a method of an interface is. */
 	for (method = extension->methods; method->native != NULL; method++) {
@@ -343,7 +403,7 @@ webgl_extension_lose_context(
 {
 	int status;
 
-	status = webgl_extension_call(realm, this_value, WEBGL_LOSE_CONTEXT, 0U, args, count, result);
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_LOSE, 0U, args, count, result);
 	if (status != 0)
 		return status;
 
@@ -362,7 +422,7 @@ webgl_extension_restore_context(
 {
 	int status;
 
-	status = webgl_extension_call(realm, this_value, WEBGL_LOSE_CONTEXT, 1U, args, count, result);
+	status = webgl_extension_call(realm, this_value, WEBGL_EXT_LOSE, 1U, args, count, result);
 	if (status != 0)
 		return status;
 

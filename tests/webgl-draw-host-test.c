@@ -132,6 +132,7 @@ static void test_discard(struct gpu_share *share);
 static void test_submit(struct gpu_share *share);
 static void test_lost(struct gpu_share *share);
 static void test_initializers(struct gpu_share *share);
+static void test_extensions(struct gpu_share *share);
 static void uniform_float(struct webgl_context *context, struct webgl_object *program, const char *name, GLfloat value);
 static int uniform_is_active(struct webgl_context *context, struct webgl_object *program, const char *name);
 
@@ -275,6 +276,7 @@ main(
 	test_submit(share);
 	test_lost(share);
 	test_initializers(share);
+	test_extensions(share);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -1097,6 +1099,7 @@ test_indices(
 	static const uint16_t every[3] = { 0U, 1U, 0xffffU };
 	static const uint8_t past_bytes[3] = { 0U, 1U, 3U };
 	static const uint32_t past_words[3] = { 0U, 1U, 3U };
+	static const uint32_t words[4] = { 0U, 1U, 2U, 0U };
 	static const uint16_t split[4] = { 0U, 1U, 2U, 0xffffU };
 	static const uint16_t cuts[3] = { 0xffffU, 0xffffU, 0xffffU };
 	static const uint8_t split_bytes[4] = { 0U, 1U, 2U, 0xffU };
@@ -1118,7 +1121,19 @@ test_indices(
 	begin(&page);
 	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_BYTE, 0);
 	check(refused(&page, GL_INVALID_OPERATION), "the last byte index past the vertices");
-	page.context->element_index_uint = 1;
+	(void)elements_make(page.context, past_words, sizeof(past_words));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_INT, 0);
+	check(refused(&page, GL_INVALID_ENUM), "32-bit indices before the extension");
+	check(webgl_extension_offered(page.context, WEBGL_EXT_INDEX_UINT), "32-bit indices are offered");
+	webgl_extension_enable(page.context, WEBGL_EXT_INDEX_UINT);
+	(void)elements_make(page.context, words, sizeof(words));
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_INT, 0);
+	check(drew_green(&page), "32-bit indices");
+	begin(&page);
+	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_INT, 2);
+	check(refused(&page, GL_INVALID_OPERATION), "a 32-bit offset not of four bytes");
 	(void)elements_make(page.context, past_words, sizeof(past_words));
 	begin(&page);
 	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_INT, 0);
@@ -1133,6 +1148,7 @@ test_indices(
 	error = page_open(share, 2U, 0, &page);
 	if (error != 0)
 		return;
+	check(!webgl_extension_offered(page.context, WEBGL_EXT_INDEX_UINT), "WebGL 2 has 32-bit indices of its own");
 	(void)program_tint(page.context);
 	(void)triangle_make(page.context);
 	(void)elements_make(page.context, split, sizeof(split));
@@ -1742,5 +1758,67 @@ test_initializers(
 	if (passed)
 		passed = pixel_is(0, 128, 0, 255);
 	check(passed, "a global follows the uniform it starts from");
+	page_close(&page);
+}
+
+/* What an extension adds is refused until it is turned on: the minimum and maximum equations and the derivatives. */
+static void
+test_extensions(
+	struct gpu_share *share)
+{
+	static const char *const derivative_fragment =
+		"#extension GL_OES_standard_derivatives : enable\n"
+		"precision mediump float;\n"
+		"void main() { gl_FragColor = vec4(0.0, 1.0, fwidth(gl_FragCoord.x) - 1.0, 1.0); }\n";
+	static const char *const places[] = { "position", NULL };
+	struct webgl_object *shader;
+	struct webgl_value value;
+	struct page page;
+	int matched;
+	int error;
+
+	error = page_open(share, 1U, 0, &page);
+	if (error != 0)
+		return;
+
+	/* The minimum of red and green is black, the maximum yellow. */
+	(void)program_tint(page.context);
+	(void)triangle_make(page.context);
+	webgl_enable(page.context, GL_BLEND);
+	webgl_blend_equation(page.context, 0x8007U);
+	check(webgl_get_error(page.context) == GL_INVALID_ENUM, "MIN_EXT before the extension");
+	check(webgl_extension_offered(page.context, WEBGL_EXT_MINMAX), "the minimum and maximum are offered");
+	webgl_extension_enable(page.context, WEBGL_EXT_MINMAX);
+	webgl_blend_equation(page.context, 0x8007U);
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	matched = ran(&page);
+	if (matched)
+		matched = pixel_is(0, 0, 0, 255);
+	check(matched, "MIN_EXT");
+	webgl_blend_equation(page.context, 0x8008U);
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	matched = ran(&page);
+	if (matched)
+		matched = pixel_is(255, 255, 0, 255);
+	check(matched, "MAX_EXT");
+	webgl_disable(page.context, GL_BLEND);
+
+	/* The derivatives of a shader and their hint. */
+	shader = shader_make(page.context, GL_FRAGMENT_SHADER, derivative_fragment);
+	webgl_get_shader_parameter(page.context, shader, GL_COMPILE_STATUS, &value);
+	check(value.as.integers[0] == 0, "a shader of derivatives before the extension");
+	webgl_hint(page.context, 0x8b8bU, GL_NICEST);
+	check(webgl_get_error(page.context) == GL_INVALID_ENUM, "the derivative hint before the extension");
+	webgl_extension_enable(page.context, WEBGL_EXT_DERIVATIVES);
+	webgl_hint(page.context, 0x8b8bU, GL_NICEST);
+	webgl_get_parameter(page.context, 0x8b8bU, &value);
+	check(value.as.unsigneds[0] == GL_NICEST, "the derivative hint");
+	(void)program_make(page.context, "attribute vec2 position;\nvoid main() { gl_Position = vec4(position, 0.0, 1.0); }\n",
+	    derivative_fragment, places);
+	begin(&page);
+	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+	check(drew_green(&page), "fwidth");
 	page_close(&page);
 }
