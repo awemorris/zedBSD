@@ -9,10 +9,13 @@
  * The list of the servers (view-list.h): the panel's title, Add Server, and
  * a row for each server by its name, with its state under it, and a row for
  * the one being made.  The row chosen has a pale ground with a band of the
- * accent at its left.
+ * accent at its left.  When the daemon did not start, a line over the rows
+ * says so, as a narrow window shows the list alone.
  */
 
 #include "userland/desktop/remotefiles/view-list.h"
+
+#include "userland/desktop/remotefiles/view-text.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -135,6 +138,8 @@ rf_list_draw(
 	size_t index;
 	unsigned changes;
 	unsigned flags;
+	enum rf_client_state state;
+	int top;
 	int broken;
 	int pressed;
 	int baseline;
@@ -191,9 +196,17 @@ rf_list_draw(
 	rows_style = *style;
 	rows_style.theme = &theme;
 
+	/* Why no server can be connected, when the daemon did not start. */
+	top = button.y + button.height + LIST_GAP;
+	state = rf_client_state(client);
+	if (state == RF_CLIENT_ABSENT) {
+		top = rf_text_wrapped(style, button.x + 4, top, button.width - 4, kl_tr("Remote Files did not start."), LIST_TEXT_STATE, 0, style->theme->bad, 1);
+		top += LIST_GAP;
+	}
+
 	/* The rows, under the button to the foot of the panel. */
 	rows.x = place->x + LIST_PAD;
-	rows.y = button.y + button.height + LIST_GAP;
+	rows.y = top;
 	rows.width = place->width - 2 * LIST_PAD + LIST_GAP;
 	rows.height = place->y + place->height - LIST_PAD - rows.y;
 	if (rows.height < 0)
