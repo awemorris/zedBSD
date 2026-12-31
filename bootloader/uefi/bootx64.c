@@ -1445,11 +1445,10 @@ first_screen(
 		status = prepare_screen(context, discovered, configuration, gop, framebuffer, mapping);
 		if (EFI_ERROR(status))
 			fail_discovered(context, discovered, "Select configured video mode", status);
-
-		/* The rows the command line starts with name what is started now. */
-		if ((held & ZBL_BOOT_OVERRIDE_KMSG) != 0U)
-			first_screen_reword(context, discovered, configuration, gop);
 	}
+
+	/* The first screen, and the rows the command line starts with, name what is started now. */
+	first_screen_reword(context, discovered, configuration, gop);
 
 	/* Reports the modifiers the boot goes on with. */
 	return now;
@@ -1551,7 +1550,8 @@ first_screen_wait(
 
 /*
  * Words the first screen's rows again for the screen and the configuration as
- * they are now, keeping the row of the dots.
+ * they are now, keeping the row of the dots, and draws them again where the
+ * first screen is still on the display and no command line is to follow.
  */
 static void
 first_screen_reword(
@@ -1560,9 +1560,12 @@ first_screen_reword(
 	const struct zbl_uefi_kern_config *configuration,
 	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop)
 {
+	const struct zbl_uefi_text_screen *screen;
+	struct zbl_uefi_text_view view;
 	struct zbl_text_layout layout;
 	char dots[ZBL_TEXT_COLUMNS + 1U];
 	unsigned row;
+	int shown;
 
 	/* Rows that were never drawn are worded when the command line is made. */
 	if (!context->first_shown)
@@ -1574,6 +1577,18 @@ first_screen_reword(
 	first_screen_rows(context, discovered, configuration, layout.columns, 1);
 	row = first_rows.count - 1U;
 	byte_copy(first_rows.lines[row], dots, sizeof(dots));
+
+	/* The command line draws the rows itself, and a screen drawn over or cleared is left alone. */
+	screen = zbl_uefi_text_view_screen();
+	if (context->asked == ZBL_UEFI_START_COMMAND_LINE || screen == 0)
+		return;
+
+	/* The rows drawn on a white screen again, as a longer line can move those under it. */
+	shown = zbl_uefi_text_view_open(&view, context->boot, gop);
+	if (!shown)
+		return;
+	first_screen_draw(&view, 0U);
+	zbl_uefi_text_view_close(&view);
 }
 
 /*
