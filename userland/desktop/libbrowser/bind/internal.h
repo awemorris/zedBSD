@@ -2449,6 +2449,12 @@ int bind_document_create_event(struct vm_realm *realm, vm_value this_value, cons
 int bind_location_part(struct bind_window *window, int part, vm_value *value);
 int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *fragment, int stay, int *found);
 int bind_mark_fragment(struct bind_window *window, const struct wb_buffer *fragment, int *found);
+/* How a fragment names an element (bind_fragment_match). */
+#define BIND_FRAGMENT_NONE	0
+#define BIND_FRAGMENT_ID	1
+#define BIND_FRAGMENT_NAME	2
+int bind_fragment_target(struct bind_window *window, const struct wb_buffer *fragment, struct dom_node **target);
+int bind_fragment_match(const struct dom_element *element, const char *bytes, size_t length, int *match);
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);
