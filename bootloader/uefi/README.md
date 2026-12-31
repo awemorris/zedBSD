@@ -3,8 +3,11 @@
 `BOOTX64.EFI` is a freestanding fallback-path application.  It searches the
 FAT16/FAT32 filesystems on the physical disk from which firmware loaded it for
 root `/zedbsd.cfg`; the loaded filesystem is considered first and remaining
-handles retain firmware order.  No match is fatal.  Multiple matches produce
-a warning and use the first match.  Filesystems on other disks are ignored.
+handles retain firmware order.  Multiple matches produce a warning and use the
+first match.  Filesystems on other disks are ignored.  When there is no match
+(no `zedbsd.cfg`, and no confirmed trial or `zedbsd.bak` in its place), the
+filesystem the loader was loaded from is taken and the failure screen says
+that there is no `zedbsd.cfg`.
 
 The selected file uses the common bounded configuration grammar.  Its single
 `kernel=` value is a safe relative path on that same FAT; remaining lines form
@@ -12,6 +15,20 @@ the kernel-parameter record.  The loader synthesizes a missing `boot0=` from
 the selected FAT UUID and normalizes relative overlay/data/swap files.  It
 does not consume UEFI LoadOptions and has no fixed-kernel or embedded-parameter
 fallback.
+
+A boot that cannot go on for want of usable settings or a kernel (no usable
+configuration, a missing `video=` mode, a missing or unusable kernel or zedBSD
+partition) shows the failure screen: the boot menu with the reason at its top,
+from which another kernel or other settings can be started, or the machine
+restarted.  It waits for a choice, starts nothing by itself and writes
+nothing.  A start from it that fails shows it again.  Where the screen
+cannot be drawn (no GOP, a GOP smaller than 640x400 or without `Blt`, no
+memory), the loader stops with the name of the failed step and its status.
+A start of the one-time configuration (below) is the exception, as it may be
+tried from afar: when it fails, the failure screen counts down 60 seconds and
+restarts the machine, which then starts with the usual settings.  Any key
+ends the countdown for good.  Where the loader would stop, it restarts the
+machine after 60 seconds as well.
 
 Two tokens of the parameter lines are also the loader's.
 `logo=PATH` names a binary PPM (P6, maximum value 255, at most 4096 pixels a
@@ -59,11 +76,16 @@ panic.wait=0
 A rejected file shows `zedonce.cfg rejected: invalid-character (line N)` on
 the console and the screen is held for 10 s (`BootServices->Stall`) before
 `zedbsd.cfg` is booted, so the reason can be read.  A rejected `zedbsd.cfg`
-stops the boot, as before, and shows `zedbsd.cfg rejected: REASON (line N)`.
+is not booted; when no confirmed `zedtry.cfg` and no `zedbsd.bak` can take its
+place, the failure screen shows `zedbsd.cfg cannot be used: REASON, line N.`
 The next start, whether a reboot or a power cycle, reads `zedbsd.cfg` again, so a kernel tried this way that stops
 the machine is left by switching it off and on.  The loader prints
 `loader: zedonce.cfg is booted this time`, or the reason it was not used,
-on its console.  From zedBSD, the volume with `zedbsd.cfg` is mounted at
+on its console.  When the boot menu is opened at such a start, "Start zedBSD"
+and the end of its 60 seconds start the one-time configuration, and the menu
+says so; what is chosen in the menu is made from `zedbsd.cfg`.  Once the
+one-time configuration has failed, "Start zedBSD" and leaving the menu start `zedbsd.cfg`.  From zedBSD,
+the volume with `zedbsd.cfg` is mounted at
 `/boot/boot0`: `cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
 
 Two keys change one boot without editing the file.  The loader reads
@@ -90,9 +112,10 @@ that reports the held state or honours exposed modifiers.  See
 `docs/specs/kernel-boot-parameters.md`, section "Boot keys (amd64 UEFI)".
 
 The GOP mode is chosen once, after the boot keys, in this order.  A
-`video=WIDTHxHEIGHT` token names a mode that must exist (a missing one stops
-the boot).  Without it, a boot with Ctrl held wishes for 640x480.  Any other
-boot asks for the monitor's size: the loader reads the monitor's EDID from
+`video=WIDTHxHEIGHT` token names a mode that must exist.  When it does not,
+the current mode stays and the failure screen says so (a start chosen in the
+boot menu is refused, and the menu stays).  Without it, a boot with Ctrl held
+wishes for 640x480.  Any other boot asks for the monitor's size: the loader reads the monitor's EDID from
 `EFI_EDID_ACTIVE_PROTOCOL`, or `EFI_EDID_DISCOVERED_PROTOCOL` when there is no
 active one, on the GOP's handle (or the only EDID in the system, when the GOP
 is the console's and carries none), and takes the active size of its preferred

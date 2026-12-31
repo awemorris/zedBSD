@@ -8,7 +8,7 @@
 /*
  * What the files that check the declarations of a module (check.h) share
  * among themselves: one run over a module, the types its NAMEs name, the walk
- * over its expressions, the operators and the integer constants.
+ * over its expressions, the operators, the calls and the integer constants.
  *
  * Every function that returns an int and not a truth value gives 0, EINVAL
  * after writing the error, or ENOMEM.
@@ -29,6 +29,8 @@ struct wgsl_checker {
 	uint32_t *guards;		/* by node: the innermost && or || whose right side it is in, or 0 */
 	uint8_t *quiet;			/* by && or || node: whether its right side is not evaluated; 0 not known yet */
 	uint32_t result;		/* the type the function being checked returns, or 0 */
+	uint8_t *must_use;		/* by node: a FUNCTION whose value must be used */
+	struct wb_vector parts;		/* uint32_t: the values a constructor puts together */
 };
 
 /* The scalar kinds some arguments share, as the choice of one kind for all of them needs them. */
@@ -71,6 +73,14 @@ int wgsl_access_member(struct wgsl_checker *checker, uint32_t node);
 int wgsl_access_index(struct wgsl_checker *checker, uint32_t node);
 int wgsl_access_address(struct wgsl_checker *checker, uint32_t node);
 int wgsl_access_indirection(struct wgsl_checker *checker, uint32_t node);
+
+/* The calls (call.c): the constructors, bitcast and the functions of the module. */
+int wgsl_call_node(struct wgsl_checker *checker, uint32_t node);
+int wgsl_call_statement(struct wgsl_checker *checker, uint32_t node);
+
+/* The constructors (construct.c). */
+int wgsl_construct_typed(struct wgsl_checker *checker, uint32_t node, uint32_t type);
+int wgsl_construct_inferred(struct wgsl_checker *checker, uint32_t node, uint32_t generator);
 
 /* What the statements ask of their expressions (statement.c). */
 int wgsl_statement_node(struct wgsl_checker *checker, uint32_t node);

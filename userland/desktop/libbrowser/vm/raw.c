@@ -45,8 +45,10 @@ struct vm_raw_memory vm_raw_no_memory = { NULL, 0U };
  * The shapes of the loop's cases, which use the loop's own locals: an
  * operation of two registers with the i32s or the i64s in left and right, a
  * comparison of them that gives an i32, an operation of one register (value),
- * and a load or a store at the address of one register plus the offset, which
- * traps when the bytes are not all in the memory.
+ * a load or a store at the address of one register plus the offset, which
+ * traps when the bytes are not all in the memory, the same operation and
+ * comparison with the right value in the third word, and a branch on a
+ * comparison of two registers.
  */
 #define RAW_I32_BINARY(operation, expression) \
 	case operation: \
@@ -66,6 +68,39 @@ struct vm_raw_memory vm_raw_no_memory = { NULL, 0U };
 		if (condition) \
 			registers[a] = 1; \
 		pc += 2U; \
+		continue
+
+#define RAW_I32_IMMEDIATE(operation, expression) \
+	case operation: \
+		left32 = (uint32_t)registers[words[pc + 1U] & 0xFFFFU]; \
+		right32 = words[pc + 2U]; \
+		registers[a] = (uint32_t)(expression); \
+		pc += 3U; \
+		continue
+
+#define RAW_I32_IMMEDIATE_TEST(operation, condition) \
+	case operation: \
+		left32 = (uint32_t)registers[words[pc + 1U] & 0xFFFFU]; \
+		right32 = words[pc + 2U]; \
+		registers[a] = 0; \
+		if (condition) \
+			registers[a] = 1; \
+		pc += 3U; \
+		continue
+
+#define RAW_BRANCH_I32(operation, condition) \
+	case operation: \
+		left32 = (uint32_t)registers[a]; \
+		right32 = (uint32_t)registers[words[pc + 1U] & 0xFFFFU]; \
+		target = pc + 3U; \
+		if (condition) \
+			target = pc + words[pc + 2U]; \
+		if (target <= pc) { \
+			status = raw_look(run, agent, pc); \
+			if (status != 0) \
+				return status; \
+		} \
+		pc = target; \
 		continue
 
 #define RAW_I64_BINARY(operation, expression) \
@@ -447,6 +482,16 @@ vm_raw_run(
 				}
 				pc = target;
 				continue;
+			RAW_BRANCH_I32(VM_RAW_BR_I32_EQ, left32 == right32);
+			RAW_BRANCH_I32(VM_RAW_BR_I32_NE, left32 != right32);
+			RAW_BRANCH_I32(VM_RAW_BR_I32_LT_S, (int32_t)left32 < (int32_t)right32);
+			RAW_BRANCH_I32(VM_RAW_BR_I32_LT_U, left32 < right32);
+			RAW_BRANCH_I32(VM_RAW_BR_I32_GT_S, (int32_t)left32 > (int32_t)right32);
+			RAW_BRANCH_I32(VM_RAW_BR_I32_GT_U, left32 > right32);
+			RAW_BRANCH_I32(VM_RAW_BR_I32_LE_S, (int32_t)left32 <= (int32_t)right32);
+			RAW_BRANCH_I32(VM_RAW_BR_I32_LE_U, left32 <= right32);
+			RAW_BRANCH_I32(VM_RAW_BR_I32_GE_S, (int32_t)left32 >= (int32_t)right32);
+			RAW_BRANCH_I32(VM_RAW_BR_I32_GE_U, left32 >= right32);
 			case VM_RAW_BR_TABLE:
 				/* The target of the index, or the last one for every index past the count. */
 				count = words[pc + 1U];
@@ -597,6 +642,25 @@ vm_raw_run(
 			RAW_I32_TEST(VM_RAW_I32_LE_U, left32 <= right32);
 			RAW_I32_TEST(VM_RAW_I32_GE_S, (int32_t)left32 >= (int32_t)right32);
 			RAW_I32_TEST(VM_RAW_I32_GE_U, left32 >= right32);
+			RAW_I32_IMMEDIATE(VM_RAW_I32_ADD_IMM, left32 + right32);
+			RAW_I32_IMMEDIATE(VM_RAW_I32_MUL_IMM, left32 * right32);
+			RAW_I32_IMMEDIATE(VM_RAW_I32_AND_IMM, left32 & right32);
+			RAW_I32_IMMEDIATE(VM_RAW_I32_OR_IMM, left32 | right32);
+			RAW_I32_IMMEDIATE(VM_RAW_I32_XOR_IMM, left32 ^ right32);
+			RAW_I32_IMMEDIATE(VM_RAW_I32_SHL_IMM, left32 << (right32 & 31U));
+			RAW_I32_IMMEDIATE(VM_RAW_I32_SHR_S_IMM, (int32_t)left32 >> (right32 & 31U));
+			RAW_I32_IMMEDIATE(VM_RAW_I32_SHR_U_IMM, left32 >> (right32 & 31U));
+			RAW_I32_IMMEDIATE(VM_RAW_I32_ROTL_IMM, (left32 << (right32 & 31U)) | (left32 >> ((32U - right32) & 31U)));
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_EQ_IMM, left32 == right32);
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_NE_IMM, left32 != right32);
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_LT_S_IMM, (int32_t)left32 < (int32_t)right32);
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_LT_U_IMM, left32 < right32);
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_GT_S_IMM, (int32_t)left32 > (int32_t)right32);
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_GT_U_IMM, left32 > right32);
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_LE_S_IMM, (int32_t)left32 <= (int32_t)right32);
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_LE_U_IMM, left32 <= right32);
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_GE_S_IMM, (int32_t)left32 >= (int32_t)right32);
+			RAW_I32_IMMEDIATE_TEST(VM_RAW_I32_GE_U_IMM, left32 >= right32);
 			case VM_RAW_I32_DIV_S:
 			case VM_RAW_I32_DIV_U:
 			case VM_RAW_I32_REM_S:

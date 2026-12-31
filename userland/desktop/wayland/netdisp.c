@@ -15,6 +15,7 @@
 #include "kwl.h"
 #include "netdisp-send.h"
 #include "rdp-headless.h"
+#include "remote-encoder.h"
 #include "apps/terminal/common/netdisp-proto.h"
 #include "userland/desktop/librdp/rdp.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -77,10 +78,8 @@ struct kwl_rdp_ext {
 	uint32_t height;
 	int is_rgba;
 	uint8_t *cpu_bgra;
-	uint8_t *y_plane;
-	uint8_t *u_plane;
-	uint8_t *v_plane;
-	struct media_encoder *encoder;
+	/* The encoder of the picture and its NV12 copy, used by the encoder thread. */
+	struct kwl_remote_encoder remote;
 	pthread_mutex_t mu;
 	pthread_cond_t cond;
 	pthread_t thread;
@@ -158,79 +157,6 @@ find_mem_type(
 	return UINT32_MAX;
 }
 
-static void
-bgra_to_i420(
-	const uint8_t *bgra,
-	uint32_t width,
-	uint32_t height,
-	int is_rgba,
-	uint8_t *y_out,
-	uint8_t *u_out,
-	uint8_t *v_out)
-{
-	uint32_t y;
-	uint32_t x;
-	size_t stride = (size_t)width * 4U;
-	size_t r_off = is_rgba ? 0U : 2U;
-	size_t b_off = is_rgba ? 2U : 0U;
-
-	for (y = 0U; y < height; y++) {
-		const uint8_t *row = bgra + (size_t)y * stride;
-		uint8_t *yp = y_out + (size_t)y * (size_t)width;
-		for (x = 0U; x < width; x++) {
-			int b = row[x * 4U + b_off];
-			int g = row[x * 4U + 1U];
-			int r = row[x * 4U + r_off];
-			int yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-			if (yv < 0)
-				yv = 0;
-			if (yv > 255)
-				yv = 255;
-			yp[x] = (uint8_t)yv;
-		}
-	}
-	for (y = 0U; y < height; y += 2U) {
-		const uint8_t *r0 = bgra + (size_t)y * stride;
-		const uint8_t *r1 = bgra + (size_t)(y + 1U) * stride;
-		uint8_t *up = u_out + ((size_t)y / 2U) * ((size_t)width / 2U);
-		uint8_t *vp = v_out + ((size_t)y / 2U) * ((size_t)width / 2U);
-		for (x = 0U; x < width; x += 2U) {
-			size_t p0 = (size_t)x * 4U;
-			size_t p1 = p0 + 4U;
-			int b = (r0[p0 + b_off] + r0[p1 + b_off] + r1[p0 + b_off] + r1[p1 + b_off]) >> 2;
-			int g = (r0[p0 + 1U] + r0[p1 + 1U] + r1[p0 + 1U] + r1[p1 + 1U]) >> 2;
-			int r = (r0[p0 + r_off] + r0[p1 + r_off] + r1[p0 + r_off] + r1[p1 + r_off]) >> 2;
-			int uv = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-			int vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-			if (uv < 0)
-				uv = 0;
-			if (uv > 255)
-				uv = 255;
-			if (vv < 0)
-				vv = 0;
-			if (vv > 255)
-				vv = 255;
-			up[x / 2U] = (uint8_t)uv;
-			vp[x / 2U] = (uint8_t)vv;
-		}
-	}
-}
-
-static uint64_t
-frame_hash(
-	const uint8_t *y,
-	size_t y_len)
-{
-	uint64_t h = 14695981039346656037ULL;
-	size_t i;
-
-	for (i = 0U; i < y_len; i += 16U) {
-		h ^= (uint64_t)y[i];
-		h *= 1099511628211ULL;
-	}
-	return h;
-}
-
 static void *
 netdisp_encode_thread(
 	void *arg)
@@ -238,7 +164,6 @@ netdisp_encode_thread(
 	struct kwl_rdp_ext *ext = (struct kwl_rdp_ext *)arg;
 	size_t bgra_sz = (size_t)ext->width * (size_t)ext->height * 4U;
 	uint8_t *local_bgra = (uint8_t *)malloc(bgra_sz);
-	size_t y_len = (size_t)ext->width * (size_t)ext->height;
 	uint8_t *au_buf = NULL;
 	size_t au_cap = 0U;
 
@@ -248,12 +173,10 @@ netdisp_encode_thread(
 	for (;;) {
 		int key;
 		uint64_t hash;
-		struct media_encoder_picture pic;
 		struct media_encoded pkt;
 		uint8_t hdr[KWL_RDP_FRAME_HDR_SIZE];
 		uint32_t send_flags;
 		uint32_t out_flags;
-		int rc;
 		int err;
 
 		pthread_mutex_lock(&ext->mu);
@@ -269,28 +192,27 @@ netdisp_encode_thread(
 		ext->force_key = 0;
 		pthread_mutex_unlock(&ext->mu);
 
-		bgra_to_i420(local_bgra, ext->width, ext->height, ext->is_rgba,
-			     ext->y_plane, ext->u_plane, ext->v_plane);
-		hash = frame_hash(ext->y_plane, y_len);
+		/* Converts the picture, and leaves one that has not changed. */
+		kwl_remote_encoder_load(&ext->remote, local_bgra, ext->is_rgba);
+		hash = kwl_remote_encoder_hash(&ext->remote);
 		if (!key && hash == ext->last_hash)
 			continue;
 		ext->last_hash = hash;
 
-		memset(&pic, 0, sizeof(pic));
-		pic.plane[0] = ext->y_plane;
-		pic.plane[1] = ext->u_plane;
-		pic.plane[2] = ext->v_plane;
-		pic.stride[0] = ext->width;
-		pic.stride[1] = ext->width / 2U;
-		pic.stride[2] = ext->width / 2U;
-		send_flags = key ? MEDIA_ENCODE_FORCE_KEY : 0U;
-		if (media_encoder_send(ext->encoder, &pic,
-				       (int64_t)kwl_log_us(), send_flags) != 0)
+		/* Encodes it, as a key frame when one was asked. */
+		send_flags = 0U;
+		if (key)
+			send_flags = MEDIA_ENCODE_FORCE_KEY;
+		err = kwl_remote_encoder_encode(&ext->remote, (int64_t)kwl_log_us(), send_flags, &pkt);
+		if (err != 0) {
+			/* The picture was not sent, so the next one is a key frame even if it has not changed. */
+			pthread_mutex_lock(&ext->mu);
+
+			ext->force_key = 1;
+
+			pthread_mutex_unlock(&ext->mu);
 			continue;
-		memset(&pkt, 0, sizeof(pkt));
-		rc = media_encoder_receive(ext->encoder, 0U, &pkt);
-		if (rc != 0 || pkt.data == NULL || pkt.size == 0U)
-			continue;
+		}
 		if (pkt.size > au_cap) {
 			uint8_t *nb = (uint8_t *)realloc(au_buf, pkt.size);
 			if (nb != NULL) {
@@ -794,12 +716,12 @@ rdp_ext_create(
 	VkCommandPoolCreateInfo pool_info;
 	VkCommandBufferAllocateInfo cmd_info;
 	VkFenceCreateInfo fence_info;
-	struct media_encoder_config cfg;
 	uint32_t mem_type;
 	VkImage img = VK_NULL_HANDLE;
 	VkDeviceMemory img_mem = VK_NULL_HANDLE;
 	VkFormat img_fmt;
 	VkResult res;
+	int error;
 
 	img_fmt = compose->output.format != VK_FORMAT_UNDEFINED
 		? compose->output.format : VK_FORMAT_B8G8R8A8_UNORM;
@@ -892,27 +814,12 @@ rdp_ext_create(
 		goto fail;
 
 	ext->cpu_bgra = (uint8_t *)malloc(ext->staging_size);
-	ext->y_plane = (uint8_t *)malloc((size_t)width * (size_t)height);
-	ext->u_plane = (uint8_t *)malloc(((size_t)width / 2U) * ((size_t)height / 2U));
-	ext->v_plane = (uint8_t *)malloc(((size_t)width / 2U) * ((size_t)height / 2U));
-	if (ext->cpu_bgra == NULL || ext->y_plane == NULL ||
-	    ext->u_plane == NULL || ext->v_plane == NULL)
+	if (ext->cpu_bgra == NULL)
 		goto fail;
 
-	memset(&cfg, 0, sizeof(cfg));
-	cfg.codec = MEDIA_CODEC_H264;
-	cfg.profile = MEDIA_ENCODER_PROFILE_H264_CONSTRAINED_BASELINE;
-	cfg.width = width;
-	cfg.height = height;
-	cfg.rate_num = 60U;
-	cfg.rate_den = 1U;
-	cfg.input = MEDIA_ENCODER_INPUT_I420;
-	cfg.allow = MEDIA_ENCODER_SOFTWARE | MEDIA_ENCODER_HARDWARE;
-	cfg.purpose = MEDIA_ENCODER_LOW_LATENCY;
-	cfg.output = MEDIA_ENCODER_ANNEX_B;
-	cfg.rate_control = MEDIA_ENCODER_RATE_CQP;
-	cfg.qp = 26U;
-	if (media_encoder_create(&cfg, &ext->encoder) != 0)
+	/* Opens the encoder, the hardware one when the machine has one. */
+	error = kwl_remote_encoder_open(&ext->remote, "NETDISP", width, height);
+	if (error != 0)
 		goto fail;
 	ext->force_key = 1;
 
@@ -924,12 +831,8 @@ rdp_ext_create(
 	return ext;
 
 fail:
-	if (ext->encoder != NULL)
-		media_encoder_close(ext->encoder);
+	kwl_remote_encoder_close(&ext->remote);
 	free(ext->cpu_bgra);
-	free(ext->y_plane);
-	free(ext->u_plane);
-	free(ext->v_plane);
 	if (ext->copy_fence != VK_NULL_HANDLE)
 		vkDestroyFence(ext->device, ext->copy_fence, NULL);
 	if (ext->cmd_pool != VK_NULL_HANDLE)
@@ -969,12 +872,10 @@ rdp_ext_destroy(
 		(void)pthread_join(ext->thread, NULL);
 		ext->thread_running = 0;
 	}
-	if (ext->encoder != NULL)
-		media_encoder_close(ext->encoder);
+
+	/* The thread is gone, so the encoder has no user. */
+	kwl_remote_encoder_close(&ext->remote);
 	free(ext->cpu_bgra);
-	free(ext->y_plane);
-	free(ext->u_plane);
-	free(ext->v_plane);
 	if (ext->copy_fence != VK_NULL_HANDLE)
 		vkDestroyFence(ext->device, ext->copy_fence, NULL);
 	if (ext->cmd_pool != VK_NULL_HANDLE)

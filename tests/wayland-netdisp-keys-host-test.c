@@ -95,6 +95,14 @@ kwl_compose_forget(
 	(void)gone;
 }
 
+/* The encoder of the display that goes away: there is none. */
+void
+kwl_remote_encoder_close(
+	struct kwl_remote_encoder *remote)
+{
+	(void)remote;
+}
+
 /* Says a check that failed. */
 static void
 check(

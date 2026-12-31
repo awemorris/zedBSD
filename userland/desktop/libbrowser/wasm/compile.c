@@ -137,6 +137,7 @@ struct compile_state {
 	uint32_t result_word;		/* the word of the last instruction that names the register it wrote, or WASM_NONE */
 	uint32_t result_shift;		/* where in the word */
 	uint32_t result_value;		/* the place on the stack of the value it made */
+	int result_test;		/* that instruction is a comparison of i32s or eqz, its first word the result's */
 	struct compile_block *blocks;
 	uint32_t block_count;
 	uint32_t block_room;
@@ -212,6 +213,11 @@ static void compile_step(struct compile_state *state);
 static void compile_step_plain(struct compile_state *state);
 static int compile_classify(uint32_t code, uint32_t *operation);
 static void compile_numeric(struct compile_state *state, uint32_t operation);
+static uint32_t compile_immediate(uint32_t operation);
+static int compile_is_test(uint32_t operation);
+static uint32_t compile_made_test(const struct compile_state *state);
+static uint32_t compile_condition(struct compile_state *state, uint32_t made, uint32_t condition, int taken, uint32_t *from);
+static uint32_t compile_branch_operation(uint32_t comparison, int taken);
 static void compile_load(struct compile_state *state, uint32_t operation);
 static void compile_store(struct compile_state *state, uint32_t operation);
 static void compile_select(struct compile_state *state);
@@ -871,6 +877,7 @@ compile_result(
 	state->result_word = word;
 	state->result_shift = shift;
 	state->result_value = state->value_count - 1U;
+	state->result_test = 0;
 }
 
 /*
@@ -1375,6 +1382,8 @@ compile_open(
 	struct compile_block *block;
 	uint32_t code;
 	uint32_t condition;
+	uint32_t made;
+	uint32_t target;
 	uint32_t from;
 	int status;
 
@@ -1385,11 +1394,13 @@ compile_open(
 
 	/* The condition of an if is above what the block takes; its register is chosen first. */
 	condition = 0U;
+	made = WASM_NONE;
 	if (code == WASM_OP_IF) {
 		status = compile_require(state, takes.count + 1U);
 		if (status != 0)
 			return;
 
+		made = compile_made_test(state);
 		condition = compile_use(state, state->value_count - 1U);
 		compile_pop(state);
 	}
@@ -1410,9 +1421,9 @@ compile_open(
 	if (code != WASM_OP_IF)
 		return;
 
-	from = state->word_count;
-	compile_two(state, VM_RAW_BR_UNLESS, condition, 0U);
-	block->else_patch = compile_patch_new(state, from + 1U, from);
+	/* The branch past the first arm, taken when the condition is zero. */
+	target = compile_condition(state, made, condition, 0, &from);
+	block->else_patch = compile_patch_new(state, target, from);
 }
 
 /* else: the first arm jumps past the second, which starts with what the block takes. */
@@ -1554,6 +1565,8 @@ compile_branch_if(
 	struct compile_block *block;
 	struct compile_types types;
 	uint32_t condition;
+	uint32_t made;
+	uint32_t target;
 	uint32_t from;
 	uint32_t skip;
 	int copies;
@@ -1567,16 +1580,16 @@ compile_branch_if(
 	if (status != 0)
 		return;
 
+	made = compile_made_test(state);
 	condition = compile_use(state, state->value_count - 1U);
 	compile_pop(state);
 
 	/* A return, skipped when the condition is zero. */
-	from = state->word_count;
 	if (block == &state->blocks[0]) {
-		compile_two(state, VM_RAW_BR_UNLESS, condition, 0U);
+		target = compile_condition(state, made, condition, 0, &from);
 		compile_return(state);
-		if (from + 1U < state->word_count)
-			state->words[from + 1U] = state->word_count - from;
+		if (target < state->word_count)
+			state->words[target] = state->word_count - from;
 		return;
 	}
 
@@ -1587,18 +1600,18 @@ compile_branch_if(
 
 	copies = compile_needs_copies(state, block, types);
 	if (copies == 0) {
-		compile_two(state, VM_RAW_BR_IF, condition, 0U);
-		compile_target(state, block, from + 1U, from);
+		target = compile_condition(state, made, condition, 1, &from);
+		compile_target(state, block, target, from);
 		return;
 	}
 
-	compile_two(state, VM_RAW_BR_UNLESS, condition, 0U);
+	target = compile_condition(state, made, condition, 0, &from);
 	compile_copies(state, block, types);
 	skip = state->word_count;
 	compile_two(state, VM_RAW_JUMP, 0U, 0U);
 	compile_target(state, block, skip + 1U, skip);
-	if (from + 1U < state->word_count)
-		state->words[from + 1U] = state->word_count - from;
+	if (target < state->word_count)
+		state->words[target] = state->word_count - from;
 }
 
 /*
@@ -2058,13 +2071,20 @@ compile_classify(
 	return COMPILE_KIND_NONE;
 }
 
-/* An operation of one or two values that gives one, by the table of the module's instructions. */
+/*
+ * An operation of one or two values that gives one, by the table of the
+ * module's instructions.  An i32 operation whose right value is a constant
+ * takes it in the instruction, when there is such a form.
+ */
 static void
 compile_numeric(
 	struct compile_state *state,
 	uint32_t operation)
 {
+	const struct compile_value *value;
 	uint32_t operands;
+	uint32_t immediate;
+	uint32_t bits;
 	uint32_t left;
 	uint32_t right;
 	uint32_t dest;
@@ -2079,10 +2099,26 @@ compile_numeric(
 	if (status != 0)
 		return;
 
+	/* A constant on the right is taken before compile_use would write it to a register. */
+	immediate = WASM_NONE;
+	bits = 0U;
+	if (operands == 2U) {
+		value = &state->values[state->value_count - 1U];
+		if (value->place == COMPILE_CONSTANT) {
+			immediate = compile_immediate(operation);
+			bits = (uint32_t)value->value;
+
+			/* A subtraction is an addition of the negation, modulo 2 to the 32nd power. */
+			if (operation == VM_RAW_I32_SUB)
+				bits = 0U - bits;
+		}
+	}
+
 	left = compile_use(state, state->value_count - operands);
 	right = 0U;
 	if (operands == 2U) {
-		right = compile_use(state, state->value_count - 1U);
+		if (immediate == WASM_NONE)
+			right = compile_use(state, state->value_count - 1U);
 		compile_pop(state);
 	}
 
@@ -2093,11 +2129,244 @@ compile_numeric(
 
 	dest = compile_register(state, state->value_count - 1U);
 	start = state->word_count;
+	if (immediate != WASM_NONE) {
+		compile_three(state, immediate, dest, VM_RAW_WORD(left, 0U), bits);
+		compile_result(state, start, 16U);
+		return;
+	}
+
 	compile_two(state, operation, dest, VM_RAW_WORD(left, right));
 
 	/* memory.grow is the host's, which the loop does not run. */
-	if (operation != VM_RAW_MEMORY_GROW)
+	if (operation != VM_RAW_MEMORY_GROW) {
 		compile_result(state, start, 16U);
+		state->result_test = compile_is_test(operation);
+	}
+}
+
+/*
+ * The operation with an immediate on the right of an operation of two i32s,
+ * or WASM_NONE for one that has none.  A subtraction's is the addition: the
+ * caller negates the immediate.
+ */
+static uint32_t
+compile_immediate(
+	uint32_t operation)
+{
+	/* The operations that have the form; a division and rotr have none, as a division traps. */
+	switch (operation) {
+	case VM_RAW_I32_ADD:
+	case VM_RAW_I32_SUB:
+		return VM_RAW_I32_ADD_IMM;
+	case VM_RAW_I32_MUL:
+		return VM_RAW_I32_MUL_IMM;
+	case VM_RAW_I32_AND:
+		return VM_RAW_I32_AND_IMM;
+	case VM_RAW_I32_OR:
+		return VM_RAW_I32_OR_IMM;
+	case VM_RAW_I32_XOR:
+		return VM_RAW_I32_XOR_IMM;
+	case VM_RAW_I32_SHL:
+		return VM_RAW_I32_SHL_IMM;
+	case VM_RAW_I32_SHR_S:
+		return VM_RAW_I32_SHR_S_IMM;
+	case VM_RAW_I32_SHR_U:
+		return VM_RAW_I32_SHR_U_IMM;
+	case VM_RAW_I32_ROTL:
+		return VM_RAW_I32_ROTL_IMM;
+	case VM_RAW_I32_EQ:
+		return VM_RAW_I32_EQ_IMM;
+	case VM_RAW_I32_NE:
+		return VM_RAW_I32_NE_IMM;
+	case VM_RAW_I32_LT_S:
+		return VM_RAW_I32_LT_S_IMM;
+	case VM_RAW_I32_LT_U:
+		return VM_RAW_I32_LT_U_IMM;
+	case VM_RAW_I32_GT_S:
+		return VM_RAW_I32_GT_S_IMM;
+	case VM_RAW_I32_GT_U:
+		return VM_RAW_I32_GT_U_IMM;
+	case VM_RAW_I32_LE_S:
+		return VM_RAW_I32_LE_S_IMM;
+	case VM_RAW_I32_LE_U:
+		return VM_RAW_I32_LE_U_IMM;
+	case VM_RAW_I32_GE_S:
+		return VM_RAW_I32_GE_S_IMM;
+	case VM_RAW_I32_GE_U:
+		return VM_RAW_I32_GE_U_IMM;
+	default:
+		break;
+	}
+
+	/* No form with an immediate. */
+	return WASM_NONE;
+}
+
+/* Says whether an operation is one of the two-register i32 comparisons or eqz, which a branch may take in. */
+static int
+compile_is_test(
+	uint32_t operation)
+{
+	/* The ten comparisons and eqz. */
+	switch (operation) {
+	case VM_RAW_I32_EQ:
+	case VM_RAW_I32_NE:
+	case VM_RAW_I32_LT_S:
+	case VM_RAW_I32_LT_U:
+	case VM_RAW_I32_GT_S:
+	case VM_RAW_I32_GT_U:
+	case VM_RAW_I32_LE_S:
+	case VM_RAW_I32_LE_U:
+	case VM_RAW_I32_GE_S:
+	case VM_RAW_I32_GE_U:
+	case VM_RAW_I32_EQZ:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Anything else stays a value. */
+	return 0;
+}
+
+/*
+ * Where the instruction that made the value on top starts, when that value is
+ * the result of a comparison or eqz and is in its own register; else
+ * WASM_NONE.  Asked before the value is popped.
+ */
+static uint32_t
+compile_made_test(
+	const struct compile_state *state)
+{
+	/* A value that is a local or a constant has no instruction of its own. */
+	if (state->value_count == 0U || state->values[state->value_count - 1U].place != COMPILE_OWN)
+		return WASM_NONE;
+
+	/* The last result named must be this value's, of an instruction that tests. */
+	if (state->result_word >= state->word_count || state->result_value != state->value_count - 1U || state->result_test == 0)
+		return WASM_NONE;
+
+	/* Succeeded: the word the instruction starts at. */
+	return state->result_word;
+}
+
+/*
+ * Writes the start of the branch on a condition, taken when the condition is
+ * not zero if taken is set, when it is zero if not.  When made is the start of
+ * the comparison or eqz that gave the condition and nothing was written after
+ * it, the instruction is replaced by a branch that compares, or a test of
+ * eqz's operand.  *from is where the branch starts; the word of its target,
+ * to be filled in, is returned.
+ */
+static uint32_t
+compile_condition(
+	struct compile_state *state,
+	uint32_t made,
+	uint32_t condition,
+	int taken,
+	uint32_t *from)
+{
+	uint32_t branch;
+	uint32_t operation;
+	uint32_t operands;
+	uint32_t wanted;
+
+	/* A comparison whose result only the branch reads is taken in; no copy and no label came after it. */
+	if (made != WASM_NONE && made + 2U == state->word_count && state->error == 0) {
+		operation = state->words[made] & 0xFFFFU;
+		operands = state->words[made + 1U];
+		if (operation == VM_RAW_I32_EQZ) {
+			/* Zero is the true of eqz: the branch looks at its operand the other way round. */
+			state->word_count = made;
+			*from = made;
+			wanted = VM_RAW_BR_IF;
+			if (taken != 0)
+				wanted = VM_RAW_BR_UNLESS;
+			compile_two(state, wanted, operands & 0xFFFFU, 0U);
+			return made + 1U;
+		}
+
+		branch = compile_branch_operation(operation, taken);
+		if (branch != WASM_NONE) {
+			state->word_count = made;
+			*from = made;
+			compile_three(state, branch, operands & 0xFFFFU, VM_RAW_WORD(operands >> 16, 0U), 0U);
+			return made + 2U;
+		}
+	}
+
+	/* The condition's i32 in a register. */
+	*from = state->word_count;
+	wanted = VM_RAW_BR_UNLESS;
+	if (taken != 0)
+		wanted = VM_RAW_BR_IF;
+	compile_two(state, wanted, condition, 0U);
+	return *from + 1U;
+}
+
+/*
+ * The compare-and-branch of a comparison of two registers, taken when it holds
+ * if taken is set, when it does not if not (integers: the opposite comparison);
+ * WASM_NONE for an operation that is no such comparison.
+ */
+static uint32_t
+compile_branch_operation(
+	uint32_t comparison,
+	int taken)
+{
+	uint32_t holds;
+	uint32_t fails;
+
+	/* Each comparison with its branch and the branch of its opposite. */
+	switch (comparison) {
+	case VM_RAW_I32_EQ:
+		holds = VM_RAW_BR_I32_EQ;
+		fails = VM_RAW_BR_I32_NE;
+		break;
+	case VM_RAW_I32_NE:
+		holds = VM_RAW_BR_I32_NE;
+		fails = VM_RAW_BR_I32_EQ;
+		break;
+	case VM_RAW_I32_LT_S:
+		holds = VM_RAW_BR_I32_LT_S;
+		fails = VM_RAW_BR_I32_GE_S;
+		break;
+	case VM_RAW_I32_LT_U:
+		holds = VM_RAW_BR_I32_LT_U;
+		fails = VM_RAW_BR_I32_GE_U;
+		break;
+	case VM_RAW_I32_GT_S:
+		holds = VM_RAW_BR_I32_GT_S;
+		fails = VM_RAW_BR_I32_LE_S;
+		break;
+	case VM_RAW_I32_GT_U:
+		holds = VM_RAW_BR_I32_GT_U;
+		fails = VM_RAW_BR_I32_LE_U;
+		break;
+	case VM_RAW_I32_LE_S:
+		holds = VM_RAW_BR_I32_LE_S;
+		fails = VM_RAW_BR_I32_GT_S;
+		break;
+	case VM_RAW_I32_LE_U:
+		holds = VM_RAW_BR_I32_LE_U;
+		fails = VM_RAW_BR_I32_GT_U;
+		break;
+	case VM_RAW_I32_GE_S:
+		holds = VM_RAW_BR_I32_GE_S;
+		fails = VM_RAW_BR_I32_LT_S;
+		break;
+	case VM_RAW_I32_GE_U:
+		holds = VM_RAW_BR_I32_GE_U;
+		fails = VM_RAW_BR_I32_LT_U;
+		break;
+	default:
+		return WASM_NONE;
+	}
+
+	/* Succeeded: the branch of the way asked for. */
+	if (taken != 0)
+		return holds;
+	return fails;
 }
 
 /* A load: the value it reads is written to the register its address was in the place of. */

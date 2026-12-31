@@ -135,6 +135,7 @@ static void test_warnings(void);
 static void test_unmade(void);
 static void test_before(void);
 static void test_seconds(void);
+static void test_started(void);
 static void test_list_states(void);
 static void test_bounds(void);
 static uint32_t random_number(uint32_t bound);
@@ -190,6 +191,7 @@ main(void)
 	test_unmade();
 	test_before();
 	test_seconds();
+	test_started();
 	test_list_states();
 	test_bounds();
 	test_options_screen();
@@ -1550,6 +1552,59 @@ test_seconds(void)
 	start();
 	for (call = 0; call < 100; call++)
 		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "nothing saved");
+}
+
+/* Settings of one start: what an unchanged menu starts, and nothing else. */
+static void
+test_started(void)
+{
+	static const char once[] = "kernel=vmunix-UAT-34\nrootpart=PARTUUID=" ROOT_GUID "\n";
+	static struct zbl_config once_config;
+	struct zbl_menu_page page;
+	struct zbl_menu_row row;
+	unsigned call;
+
+	expect(zbl_config_load(&once_config, once, strlen(once)) == ZBL_CONFIG_OK, "load once");
+	for (call = 0; call < 2; call++) {
+		/* With saved settings, and with none. */
+		machine_reset(call == 0 ? PARTITION_CFG : NULL);
+		add_example();
+		machine.started = &once_config;
+		start();
+		zbl_menu_row(&menu, 0, &row);
+		expect(!row.off, "Start zedBSD can be taken");
+		expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_BOOT, "Start zedBSD boots");
+		expect(zbl_menu_result(&menu) == &once_config, "the settings of one start");
+		expect(menu.base.size == (call == 0 ? strlen(PARTITION_CFG) : 0U), "the base is the saved text");
+		expect(menu.saved_good == (call == 0), "what is saved is judged by itself");
+
+		/* The countdown goes to the same settings. */
+		start();
+		while (menu.seconds > 1U)
+			zbl_menu_second(&menu);
+		expect(zbl_menu_second(&menu) == ZBL_MENU_BOOT, "the sixtieth second boots");
+		expect(zbl_menu_result(&menu) == &once_config, "the settings of one start after the wait");
+	}
+
+	/* An untouched failure restarts the machine when asked to; a key ends that for good. */
+	for (call = 0; call < 2; call++) {
+		start();
+		zbl_menu_fail(&menu, "Why.", &once_config);
+		expect(menu.seconds == 0U, "a failure counts nothing by itself");
+		zbl_menu_restart_count(&menu);
+		zbl_menu_page(&menu, &page);
+		expect_text("restart", page.note, "This was a one-time start. The machine restarts with the usual settings in 60 seconds unless a key is pressed.");
+		while (menu.seconds > 1U)
+			expect(zbl_menu_second(&menu) != ZBL_MENU_RESTART, "not yet");
+		if (call == 0) {
+			expect(zbl_menu_second(&menu) == ZBL_MENU_RESTART, "the sixtieth second restarts");
+			continue;
+		}
+		expect(press(ZBL_MENU_KEY_OTHER) == ZBL_MENU_DRAW, "the note goes away");
+		zbl_menu_page(&menu, &page);
+		expect(page.note[0] == '\0', "no note");
+		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "never again");
+	}
 }
 
 /* The disk read once, and the lines a list without items shows. */

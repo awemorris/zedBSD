@@ -152,6 +152,12 @@ static const struct {
 	{ ML_FAILED_GET_LARGE, ENETUNREACH, "", "mail.example.jp から大きなメールを受信できません: ネットワークからサーバーに届きません" },
 	{ ML_FAILED_GET, EHOSTUNREACH, "", "mail.example.jp からメールを受信できません: ネットワークからサーバーに届きません" },
 	{ ML_FAILED_GET, ML_ERROR_NO_TLS, "", "mail.example.jp からメールを受信できません: サーバーが TLS に対応していないため、パスワードを送りませんでした" },
+	{ ML_FAILED_SEND, ML_ERROR_NO_TLS, "the server does not offer TLS (STARTTLS)", "mail.example.jp から送信できません: サーバーが TLS に対応していないため、パスワードを送りませんでした" },
+	{ ML_FAILED_GET, EPROTO, "handshake: failed (SSL error 5)", "mail.example.jp からメールを受信できません: TLS の接続を確立できません（failed (SSL error 5)）" },
+	{ ML_FAILED_SEND, EPROTO, "454 TLS not available", "mail.example.jp から送信できません: 454 TLS not available" },
+	{ ML_FAILED_SIGN_IN, EPROTO, "the server turned the connection away: * BYE Too many connections", "mail.example.jp にサインインできません: サーバーが接続を受け付けませんでした（* BYE Too many connections）" },
+	{ ML_FAILED_LOST, EPIPE, "the server ended the session:  Autologout; idle for too long", "mail.example.jp との接続が切れました: サーバーがセッションを終了しました（Autologout; idle for too long）" },
+	{ ML_FAILED_GET, EPROTONOSUPPORT, "cannot set up TLS", "mail.example.jp からメールを受信できません: TLS を準備できません" },
 	{ ML_FAILED_GET, EIO, "", "mail.example.jp からメールを受信できません: 失敗しました（5）" },
 	{ ML_FAILED_SIGN_IN, ML_ERROR_UNTRUSTED, "self signed certificate", "mail.example.jp にサインインできません: 証明書を信頼できません（self signed certificate）" },
 	{ ML_FAILED_SIGN_IN, EACCES, "NO [AUTHENTICATIONFAILED] Invalid credentials", "mail.example.jp にサインインできません: NO [AUTHENTICATIONFAILED] Invalid credentials" },
@@ -912,6 +918,14 @@ words_test_failed(void)
 	ml_failed_words(&result, words, sizeof(words));
 	differs = strcmp(words, "Cannot sign in to mail.example.jp: the server refused the connection.");
 	check("failed in English", differs == 0);
+
+	/* A server's own words stand in brackets after ours. */
+	result.what = ML_FAILED_LOST;
+	result.error = EPIPE;
+	(void)snprintf(result.said, sizeof(result.said), "the server ended the session:  Autologout");
+	ml_failed_words(&result, words, sizeof(words));
+	differs = strcmp(words, "Lost the connection to mail.example.jp: the server ended the session (Autologout).");
+	check("a goodbye in English", differs == 0);
 
 	/* In Japanese, each thing that fails and each reason. */
 	words_language("ja");
