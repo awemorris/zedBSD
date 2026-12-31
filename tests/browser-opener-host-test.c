@@ -132,6 +132,10 @@ struct test_view_row {
 	uint64_t number;
 	uint64_t group;
 	uint64_t creator;
+	char url[256];
+	char origin[OPENER_ORIGIN_MAX];
+	char coming_url[256];
+	char coming_origin[OPENER_ORIGIN_MAX];
 };
 
 /*
@@ -190,6 +194,8 @@ static void test_coop_cases(struct view_openers *openers, struct browser_view **
 static void test_coop_blank(struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes, unsigned short port, const char *name, const char *last, char expect);
 static void test_coop_at_once(struct browser_instance *instance, unsigned short port);
 static void test_view_policies(struct test_server *server, struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes);
+static void test_view_addressed(struct view_openers *openers, const char *name, const char *url, const char *origin, int passed);
+static void test_view_redirects(struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes, unsigned short port);
 
 /* Counts active rows in the instance's window registry under its lock (test-only static helper). */
 static size_t
@@ -435,6 +441,12 @@ test_view_row_at(
 		row->number = window->number;
 		row->group = window->group;
 		row->creator = window->creator;
+		if (window->url != NULL)
+			snprintf(row->url, sizeof(row->url), "%s", window->url);
+		snprintf(row->origin, sizeof(row->origin), "%s", window->shown.origin);
+		if (window->coming_url != NULL)
+			snprintf(row->coming_url, sizeof(row->coming_url), "%s", window->coming_url);
+		snprintf(row->coming_origin, sizeof(row->coming_origin), "%s", window->coming.origin);
 	}
 
 	wb_mutex_unlock(&openers->lock);
@@ -1348,6 +1360,94 @@ test_view_policies(
 	    test_view_openers_count(openers));
 }
 
+/* Records whether the second window's row holds an address and its origin. */
+static void
+test_view_addressed(
+	struct view_openers *openers,
+	const char *name,
+	const char *url,
+	const char *origin,
+	int passed)
+{
+	struct test_view_row row;
+	int same_url;
+	int same_origin;
+
+	test_view_row_at(openers, 1U, &row);
+	same_url = strcmp(row.url, url) == 0;
+	same_origin = strcmp(row.origin, origin) == 0;
+	test_view_check(passed && same_url && same_origin, name, "url=%s origin=%s", row.url, row.origin);
+}
+
+/*
+ * The address the registry holds for a window that a redirect took elsewhere: the final one of a fetched page,
+ * with its own origin, and no address of another origin for a page read at once and published with the URL asked for.
+ */
+static void
+test_view_redirects(
+	struct browser_instance *instance,
+	struct browser_view **views,
+	struct test_view_probe *probes,
+	unsigned short port)
+{
+	struct view_openers *openers;
+	struct test_view_row row;
+	char here[64];
+	char there[64];
+	char url[96];
+	char page[96];
+	int error;
+	int ok;
+	int same_url;
+	int same_origin;
+
+	openers = instance->openers;
+	snprintf(here, sizeof(here), "http://127.0.0.1:%u", (unsigned)port);
+	snprintf(there, sizeof(there), "http://localhost:%u", (unsigned)port);
+
+	/* A fetched page: the redirect within the origin, and the one to another. */
+	error = test_view_make(instance, &probes[0], &views[0]);
+	test_view_check(error == 0, "redirect: create view 0", "error=%d", error);
+	error = test_view_make(instance, &probes[1], &views[1]);
+	test_view_check(error == 0, "redirect: create view 1", "error=%d", error);
+	ok = test_view_go_commit(views, probes, port, "hop-same") && test_view_wait_held(openers, views, 0);
+	snprintf(url, sizeof(url), "%s/b.html", here);
+	test_view_addressed(openers, "redirect: fetched within an origin", url, here, ok);
+	ok = test_view_go_commit(views, probes, port, "hop-cross") && test_view_wait_held(openers, views, 0);
+	snprintf(url, sizeof(url), "%s/b.html", there);
+	test_view_addressed(openers, "redirect: fetched to another origin", url, there, ok);
+
+	/* Published and not shown yet, the address already is the final one, with the origin it goes with. */
+	error = test_view_go(views[1], port, "hop-hold");
+	ok = error == 0 && test_view_wait_held(openers, views, 1);
+	test_view_row_at(openers, 1U, &row);
+	snprintf(page, sizeof(page), "%s/hold-script.html", there);
+	same_url = strcmp(row.coming_url, page) == 0;
+	same_origin = strcmp(row.coming_origin, there) == 0;
+	test_view_check(ok && same_url && same_origin, "redirect: published with the final address",
+	    "url=%s origin=%s", row.coming_url, row.coming_origin);
+	ok = test_view_wait_held(openers, views, 0);
+	test_view_pump_ms(views[0], views[1], 60);
+	test_view_addressed(openers, "redirect: shown with the final address", page, there, ok);
+	browser_view_destroy(views[1]);
+
+	/* A page read at once is published with the URL asked for: within its origin it moves to the final one. */
+	error = test_view_make_fetching(instance, &probes[1], &views[1], BROWSER_FETCH_AT_ONCE);
+	test_view_check(error == 0, "redirect: create a view read at once", "error=%d", error);
+	ok = test_view_go_commit(views, probes, port, "hop-same") && test_view_wait_held(openers, views, 0);
+	snprintf(url, sizeof(url), "%s/b.html", here);
+	test_view_addressed(openers, "redirect: read at once within an origin", url, here, ok);
+	browser_view_destroy(views[1]);
+
+	/* Taken to another origin, its address is not told: the registry holds the origin of the URL asked for. */
+	error = test_view_make_fetching(instance, &probes[1], &views[1], BROWSER_FETCH_AT_ONCE);
+	test_view_check(error == 0, "redirect: create a second view read at once", "error=%d", error);
+	ok = test_view_go_commit(views, probes, port, "hop-cross") && test_view_wait_held(openers, views, 0);
+	test_view_addressed(openers, "redirect: read at once to another origin", "about:blank", here, ok);
+	browser_view_destroy(views[1]);
+	browser_view_destroy(views[0]);
+}
+
 /* Writes a complete HTTP response to a connected socket and ignores peer reset. */
 static void
 test_server_write_all(
@@ -1391,7 +1491,11 @@ test_server_handle(
 		"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nCache-Control: no-store\r\nContent-Length: 24\r\nConnection: close\r\n\r\n"
 		"PK\x03\x04 BROKEN-CONTENT-....";
 	char request[VIEW_SERVER_REQUEST_MAX];
+	char hop[VIEW_SERVER_REPLY_MAX];
 	const char *reply;
+	const char *found;
+	const char *host;
+	const char *target;
 	size_t length;
 	ssize_t got;
 	long long delay_ms;
@@ -1403,6 +1507,19 @@ test_server_handle(
 		return;
 	}
 	request[got] = '\0';
+
+	/* Redirects of one hop, to the same origin or to the other one, to a page or to one that waits for its script. */
+	found = strstr(request, "GET /hop-");
+	if (found != NULL) {
+		host = strncmp(found + 9, "cross", 5U) == 0 || strncmp(found + 9, "hold", 4U) == 0 ? "localhost" : "127.0.0.1";
+		target = strncmp(found + 9, "hold", 4U) == 0 ? "hold-script.html" : "b.html";
+		snprintf(hop, sizeof(hop),
+		    "HTTP/1.1 302 Found\r\nLocation: http://%s:%u/%s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+		    host, (unsigned)server->port, target);
+		test_server_write_all(client, hop, strlen(hop));
+		close(client);
+		return;
+	}
 
 	/* The pages of the policy checks are built from their query. */
 	if (strncmp(request, "GET /coop?", 10U) == 0) {
@@ -1635,6 +1752,9 @@ main(
 
 	/* The policies of the pages two windows show, and the numbers and groups they keep or lose. */
 	test_view_policies(&server, instance, views, probes);
+
+	/* The addresses the rows hold where redirects end. */
+	test_view_redirects(instance, views, probes, server.port);
 
 	/* Creates two own-thread views in the same instance. */
 	error = test_view_make(instance, &probes[0], &views[0]);
