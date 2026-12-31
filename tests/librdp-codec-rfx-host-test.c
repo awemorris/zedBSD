@@ -717,6 +717,7 @@ test_truncations(
 		if (cut == tileset_end || cut == len)
 			expected = RDP_OK;
 
+		/* Decodes the prefix and compares the answer. */
 		result = decode_exact(rfx, data, cut, &c);
 		if (result != expected) {
 			printf("FAIL: %s: cut at %zu gives %d\n", label, cut, result);
