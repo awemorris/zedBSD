@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 /* The longest path the test builds. */
@@ -62,6 +63,8 @@ static int exists(const char *directory, const char *name);
 static void test_flushes(const char *root);
 static void test_sweep(const char *root);
 static void test_space(const char *root);
+static void test_one_process(const char *root);
+static int open_child(const char *directory, int ready, int go);
 
 /*
  * Runs the tests in the directory given as the argument.
@@ -90,6 +93,7 @@ main(
 	test_flushes(argv[1]);
 	test_sweep(argv[1]);
 	test_space(argv[1]);
+	test_one_process(argv[1]);
 
 	/* Reports the outcome on the last line. */
 	if (test_failures != 0) {
@@ -99,6 +103,98 @@ main(
 
 	/* Succeeded: every check held. */
 	printf("browser-storage-files-host-test: PASS\n");
+	return 0;
+}
+
+/*
+ * One process writes a directory: a second open of it, in this process or in
+ * another, is EBUSY, and one after the first is closed succeeds.
+ */
+static void
+test_one_process(
+	const char *root)
+{
+	const struct browser_storage_calls *calls;
+	const struct browser_storage_calls *second;
+	char directory[TEST_PATH_MAX];
+	void *context;
+	void *other;
+	pid_t child;
+	int ready[2];
+	int go[2];
+	int status;
+	int error;
+	char byte;
+
+	snprintf(directory, sizeof(directory), "%s/one", root);
+
+	/* The child is made before the lock is held, so that it has no note of it in its own memory. */
+	if (pipe(ready) != 0 || pipe(go) != 0) {
+		printf("FAIL setup: pipe\n");
+		exit(1);
+	}
+	child = fork();
+	if (child < 0) {
+		printf("FAIL setup: fork\n");
+		exit(1);
+	}
+	if (child == 0)
+		_exit(open_child(directory, ready[0], go[1]));
+
+	/* The first open holds it. */
+	error = browser_storage_files_open(directory, &calls, &context);
+	check(error == 0, "first open of a directory", __LINE__);
+	second = NULL;
+	other = NULL;
+	error = browser_storage_files_open(directory, &second, &other);
+	check(error == EBUSY, "a second open in the same process: EBUSY", __LINE__);
+
+	/* The other process is refused while it is held. */
+	byte = 'r';
+	check(write(ready[1], &byte, 1) == 1, "tell the child", __LINE__);
+	check(read(go[0], &byte, 1) == 1 && byte == 'b', "another process: EBUSY", __LINE__);
+
+	/* After the close the other process gets it. */
+	calls->close(context);
+	byte = 'c';
+	check(write(ready[1], &byte, 1) == 1, "tell the child again", __LINE__);
+	status = 0;
+	check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0, "another process opens it after the close", __LINE__);
+	close(ready[0]);
+	close(ready[1]);
+	close(go[0]);
+	close(go[1]);
+}
+
+/* The other process of test_one_process: refused while the first holds the directory, then not.  Returns 0 when so. */
+static int
+open_child(
+	const char *directory,
+	int ready,
+	int go)
+{
+	const struct browser_storage_calls *calls;
+	void *context;
+	char byte;
+	int error;
+
+	/* Held by the first. */
+	if (read(ready, &byte, 1) != 1)
+		return 1;
+	error = browser_storage_files_open(directory, &calls, &context);
+	byte = 'n';
+	if (error == EBUSY)
+		byte = 'b';
+	if (write(go, &byte, 1) != 1)
+		return 1;
+
+	/* Free again. */
+	if (read(ready, &byte, 1) != 1)
+		return 1;
+	error = browser_storage_files_open(directory, &calls, &context);
+	if (error != 0)
+		return 1;
+	calls->close(context);
 	return 0;
 }
 
