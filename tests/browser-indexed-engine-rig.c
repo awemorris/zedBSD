@@ -20,6 +20,9 @@
 #include <string.h>
 #include <time.h>
 
+/* Set on a thread that is not a bench's owner once it read the clock. */
+static __thread int rig_engine_thread;
+
 static uint64_t rig_now(void *context);
 static int rig_random(void *context, void *bytes, size_t length);
 static int window_ring(void *context);
@@ -84,6 +87,30 @@ engine_rig_close(
 	rig->store = NULL;
 	pthread_cond_destroy(&rig->changed);
 	pthread_mutex_destroy(&rig->lock);
+}
+
+/*
+ * Moves the bench's clock on.
+ */
+void
+engine_rig_advance(
+	struct engine_rig *rig,
+	uint64_t ms)
+{
+	pthread_mutex_lock(&rig->lock);
+
+	rig->now_ms += ms;
+
+	pthread_mutex_unlock(&rig->lock);
+}
+
+/*
+ * Tells whether the calling thread is an engine's.
+ */
+int
+engine_rig_on_engine_thread(void)
+{
+	return rig_engine_thread;
 }
 
 /*
@@ -373,6 +400,7 @@ rig_now(
 
 	own = pthread_equal(pthread_self(), rig->owner);
 	if (own == 0) {
+		rig_engine_thread = 1;
 		rig->clock_reads++;
 		while (rig->gated != 0) {
 			rig->held = 1;
