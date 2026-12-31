@@ -54,6 +54,8 @@ main(
 	test_group_cases();
 	test_pipeline_cases();
 	test_compute_cases();
+	test_vertex_cases();
+	test_render_cases();
 
 	/* Reports the outcome. */
 	if (failures != 0) {

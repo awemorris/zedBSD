@@ -290,15 +290,18 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/module.c \
 	$(LIBBROWSER_DIR)/webgpu/module-needs.c \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
+	$(LIBBROWSER_DIR)/webgpu/render-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/sampler.c \
 	$(LIBBROWSER_DIR)/webgpu/session.c \
 	$(LIBBROWSER_DIR)/webgpu/set-form.c \
 	$(LIBBROWSER_DIR)/webgpu/stage.c \
 	$(LIBBROWSER_DIR)/webgpu/stream.c \
 	$(LIBBROWSER_DIR)/webgpu/submit.c \
+	$(LIBBROWSER_DIR)/webgpu/target.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
 	$(LIBBROWSER_DIR)/webgpu/texture-object.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
+	$(LIBBROWSER_DIR)/webgpu/vertex.c \
 	$(LIBBROWSER_DIR)/webgpu/wait.c \
 	$(LIBBROWSER_DIR)/webgpu/write-texture.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
