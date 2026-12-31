@@ -1,8 +1,9 @@
 #!/bin/sh
 # Builds and runs, under ASan and UBSan from the top of the tree, the whole of
-# /usr/libexec/passkey-tpm signing in (userland/base/passkey-tpm), run as a
-# program with the stand-ins of tests/passkey-tpm-host.{h,c} against the false
-# chip tests/passkey-tpm-chip.py, reached through tests/passkey-tpm-node.c.
+# /usr/libexec/passkey-tpm signing in and making a line
+# (userland/base/passkey-tpm), run as a program with the stand-ins of
+# tests/passkey-tpm-host.{h,c} against the false chip
+# tests/passkey-tpm-chip.py, reached through tests/passkey-tpm-node.c.
 # No chip and no device is used; the accounts and /etc/passkey are files of a
 # new directory of its own.  It needs /usr/bin/python3 with the cryptography
 # package.  The compiler is $CC, cc by default.  The last line is
@@ -69,7 +70,7 @@ build || { echo "passkey-tpm-host-test.sh: FAIL (build)"; exit 2; }
 # The program closes its standard error, so the sanitizers report into files of the test's directory.
 if ASAN_OPTIONS=detect_leaks=0:exitcode=99:log_path=$dir/sanitizer \
 	UBSAN_OPTIONS=exitcode=99:log_path=$dir/sanitizer \
-	timeout 240 /usr/bin/python3 -I -B tests/passkey-tpm-host-test.py "$out/test" "$dir"; then
+	timeout 300 /usr/bin/python3 -I -B tests/passkey-tpm-host-test.py "$out/test" "$dir"; then
 	echo "passkey-tpm-host-test.sh: PASS"
 else
 	echo "passkey-tpm-host-test.sh: FAIL"

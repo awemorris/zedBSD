@@ -3,21 +3,24 @@
 #
 # SPDX-License-Identifier: Zlib
 
-"""Signing in with /usr/libexec/passkey-tpm, the whole program, run by
-tests/passkey-tpm-host-test.sh with the program and its test directory.
+"""Signing in with /usr/libexec/passkey-tpm, and its make-line, the whole
+program, run by tests/passkey-tpm-host-test.sh with the program and its test
+directory.
 
 Every case serves a false chip (tests/passkey-tpm-chip.py) holding the key of
 an account's line on the socket "chip" of the directory, writes the accounts
 and /etc/passkey there, gives the program a request on its standard input and
 compares its one line of answer, its exit status, the time it took, the chip's
-claims and what the chip still held when each claim ended.  The expected
-answers are those of the description of the request.
+claims and what the chip still held when each claim ended.  Every make-line
+must also leave the two files as they were.  The expected answers are those of
+the description of the request.
 """
 
 import errno
 import glob
 import importlib.util
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -76,11 +79,28 @@ class Test:
         self.passkey(chip.line)
         return chip
 
+    def files(self):
+        """The two files as they are: mode, time, inode and, where the test may read it, text."""
+        found = []
+        for name in ("accounts", "passkey"):
+            path = os.path.join(self.directory, name)
+            status = os.stat(path)
+            text = None
+            if status.st_mode & 0o400:
+                with open(path, "rb") as file:
+                    text = file.read()
+            found.append((status.st_mode, status.st_mtime_ns, status.st_ino, text))
+        return found
+
     def run(self, request):
+        before = self.files()
         started = time.monotonic()
         process = subprocess.run([self.program], input=request.encode("ascii"), stdout=subprocess.PIPE,
-                                 timeout=30)
-        return process.stdout.decode("ascii", "replace"), process.returncode, time.monotonic() - started
+                                 timeout=45)
+        seconds = time.monotonic() - started
+        if request.startswith("make-line\n"):
+            self.check("make-line changed a file", self.files() == before)
+        return process.stdout.decode("ascii", "replace"), process.returncode, seconds
 
     def check(self, label, good):
         if not good:
@@ -304,11 +324,160 @@ def use_up(test):
     test.row("19: 24 wrong PINs, then chip-locked, the count still 24")
 
 
+def make_line(name="awe", uid="1000", secret=PIN):
+    return "make-line\n%s\n%s\n%s\n" % (name, uid, secret)
+
+
+def made(test, chip, request, uid, claims):
+    """Runs a make-line that should work and gives its line, or None."""
+    days = {time.strftime("%Y-%m-%d")}
+    output, code, seconds = test.run(request)
+    days.add(time.strftime("%Y-%m-%d"))
+    pattern = r"ok line=(awe:%s:tpm:1:o:([A-Za-z0-9_-]{43}):[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:(\d{4}-\d\d-\d\d))\n\Z" % uid
+    match = re.match(pattern, output)
+    test.check("answer %r status %d" % (output[:80], code), match is not None and code == 0)
+    test.check("took %.2f s" % seconds, seconds <= 8.0)
+    test.check("claim not released", test.server.settle(chip, chip.claims, 8.0))
+    test.check("claims %d" % chip.claims, chip.claims == claims)
+    test.check("left %r" % chip.left, chip.left == [0] * chip.claims)
+    if test.server.errors:
+        test.problems.append("server %r" % test.server.errors)
+        del test.server.errors[:]
+    if match is None:
+        return None
+    test.check("parent digest", match.group(2) == served._base64url(chip.query("name")[2:]))
+    test.check("date %s" % match.group(3), match.group(3) in days)
+    test.check("tries %d" % chip.tries, chip.tries == 0)
+    return match.group(1)
+
+
+def line_made(test):
+    # An account that this system does not have, beside another machine's line.
+    chip = test.chip()
+    other = served.enrolled_line(served.ServedChip(), "bob", 1001, PIN)
+    test.write("accounts", ACCOUNTS.replace("awe 1000 $6$salt$hash -1\n", ""))
+    test.passkey(other)
+    line = made(test, chip, make_line(), "1000", 1)
+    test.check("Create not sent", CREATE in chip.codes)
+    test.write("accounts", ACCOUNTS)
+
+    # Placed in the file, the line signs the account in.
+    if line is not None:
+        test.passkey(line)
+        test.expect("sign in", chip, auth(), OK, status=0, claims=2)
+
+    # The files are not looked at, so their mode does not matter.
+    chip = test.chip()
+    test.passkey(chip.line, mode=0o000)
+    made(test, chip, make_line(), "1000", 1)
+    test.passkey(chip.line)
+
+    # The largest user ID.
+    chip = test.chip()
+    made(test, chip, make_line(uid="4294967294"), "4294967294", 1)
+    test.row("make 1: the line of an account that is not here; placed in the file it signs in")
+
+
+def line_bad_name(test):
+    chip = test.chip()
+    for name in ("aw:e", "a we", ":awe", "awe "):
+        test.expect(repr(name), chip, make_line(name=name), fail("bad-request"), claims=0)
+    test.row("make 2: a name with ':' or a space: bad-request, no claim")
+
+
+def line_bad_uid(test):
+    chip = test.chip()
+    for uid in ("999", "0", "01000", "+1000", "-1", "1000x", " 1000", "4294967295", "4294967296",
+                "99999999999999999999", ""):
+        test.expect(repr(uid), chip, make_line(uid=uid), fail("bad-request"), claims=0)
+    test.row("make 3: a user ID that is none or a system's: bad-request, no claim")
+
+
+def line_bad_pin(test):
+    chip = test.chip()
+    for secret in ("123", "1234567", "12a4", ""):
+        test.expect(repr(secret), chip, make_line(secret=secret), fail("bad-request"), claims=0)
+    test.row("make 4: a PIN that is none: bad-request, no claim")
+
+
+def line_no_node(test):
+    chip = test.chip()
+    chip.claim_errnos = [errno.ENODEV]
+    test.expect("no node", chip, make_line(), fail("chip-none"), claims=0)
+    test.row("make 5: no node: chip-none")
+
+
+def line_busy(test):
+    chip = test.chip()
+    holder = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    holder.connect(os.path.join(test.directory, "chip"))
+    test.check("the test's own claim", struct.unpack(">I", holder.recv(4))[0] == 0)
+    output, code, seconds = test.run(make_line())
+    test.check("answer %r status %d" % (output, code), output == fail("busy") and code == 1)
+    test.check("took %.2f s" % seconds, 6.0 <= seconds <= 6.5)
+    holder.close()
+    test.check("claim not released", test.server.settle(chip, 1, 8.0))
+    test.check("claims %d" % chip.claims, chip.claims == 1)
+    test.row("make 6: another program holds the chip: busy after 6 to 6.5 s")
+
+
+def line_refused(test):
+    for label, interval, tries, mode, word in (("interval 0", 0, 0, "ok", "chip-unfit"),
+                                               ("no try left", 7200, 24, "ok", "chip-locked"),
+                                               ("owner", 7200, 0, "owned-auth", "chip-owned"),
+                                               ("unfit", 7200, 0, "unfit", "chip-unfit")):
+        chip = test.chip()
+        chip.interval = interval
+        chip.tries = tries
+        chip.mode = mode
+        test.expect(label, chip, make_line(), fail(word), claims=1)
+        if label in ("interval 0", "no try left"):
+            test.check("%s: codes %r" % (label, chip.codes), set(chip.codes) == {CAPABILITY})
+        test.check("%s: tries %d" % (label, chip.tries), chip.tries == tries)
+    test.row("make 7 to 10: a weak count, none left, an owner locked, a key that cannot be made")
+
+
+def line_broken(test):
+    chip = test.chip()
+    chip.mode = "public-bad"
+    test.expect("public", chip, make_line(), fail("device"), claims=1)
+    chip = test.chip()
+    chip.hooks[CREATE] = lambda: setattr(chip, "mode", "hmac-bit")
+    test.expect("hmac", chip, make_line(), fail("device"), claims=1)
+    chip = test.chip()
+    chip.silent.add(CREATE)
+    test.expect("silent", chip, make_line(), fail("device"), claims=1, left=False, least=28.5, most=31.0)
+    test.row("make 11: a public part of another form, a bad HMAC, no answer: device")
+
+
+def line_replayed(test):
+    chip = test.chip()
+    made(test, chip, make_line(), "1000", 1)
+    chip.replay = True
+    test.expect("replay", chip, make_line(), fail("device"), claims=2)
+    test.check("tries %d" % chip.tries, chip.tries == 0)
+    test.row("make 12: the made key's signature does not hold: device, not counted")
+
+
+def line_again(test):
+    for code in (CAPABILITY, CREATE_PRIMARY, START, CREATE, LOAD, SIGN):
+        chip = test.chip()
+        chip.errnos[code] = [errno.EAGAIN]
+        test.expect("0x%x" % code, chip, make_line(), fail("device"), claims=1)
+        test.check("tries %d" % chip.tries, chip.tries == 0)
+    chip = test.chip()
+    chip.claim_errnos = [errno.EAGAIN]
+    test.expect("claim", chip, make_line(), fail("device"), claims=0)
+    test.row("make 13: EAGAIN anywhere: device, not tried again")
+
+
 def main():
     test = Test(sys.argv[1], sys.argv[2])
     for case in (right_pin, wrong_pin, bad_request, no_user, locked_account, bad_file, not_enrolled,
                  bad_line, no_node, busy, chip_refuses, silent_before, silent_sign, once_more, twice,
-                 claim_again, replayed, not_root, use_up):
+                 claim_again, replayed, not_root, use_up, line_made, line_bad_name, line_bad_uid,
+                 line_bad_pin, line_no_node, line_busy, line_refused, line_broken, line_replayed,
+                 line_again):
         case(test)
     for report in glob.glob(os.path.join(test.directory, "sanitizer*")):
         with open(report) as file:
