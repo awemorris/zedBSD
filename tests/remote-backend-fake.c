@@ -175,6 +175,7 @@ static void fake_info(struct fake_store *store, const struct fake_entry *entry, 
 static struct timespec fake_now(const struct fake_store *store);
 static struct timespec fake_round(const struct fake_store *store, struct timespec time);
 static int fake_resize_entry(struct fake_store *store, struct fake_entry *entry, uint64_t size);
+static int fake_write_requests(struct fake_store *store, struct fake_entry *entry, uint64_t offset, const unsigned char *bytes, size_t size);
 static int fake_store_bytes(struct fake_entry *entry, size_t size);
 static void fake_changed(struct fake_store *store, struct fake_entry *entry);
 
@@ -1146,6 +1147,14 @@ fake_write(
 		error = EROFS;
 	if (error == 0 && (offset > FAKE_FILE_MOST || size > FAKE_FILE_MOST - offset))
 		error = EFBIG;
+
+	/* A write whose connection goes may have had only some of its requests done. */
+	if (error == 0 && after != 0 && fake->store->plan.request != 0) {
+		error = fake_write_requests(fake->store, entry, offset, bytes, size);
+		error = fake_leave(fake, call, error, after, 1);
+		return error;
+	}
+
 	if (error == 0 && offset + size > entry->size) {
 		error = fake_resize_entry(fake->store, entry, offset + size);
 
@@ -2180,6 +2189,46 @@ fake_resize_entry(
 	store->used -= entry->size;
 	entry->size = (size_t)size;
 
+	return 0;
+}
+
+/* Does the requests of a write that the plan marks, growing the file as far as each reaches. */
+static int
+fake_write_requests(
+	struct fake_store *store,
+	struct fake_entry *entry,
+	uint64_t offset,
+	const unsigned char *bytes,
+	size_t size)
+{
+	uint64_t at;
+	uint64_t length;
+	unsigned number;
+	int changed;
+	int error;
+
+	changed = 0;
+	for (number = 0; number < 64U; number++) {
+		at = (uint64_t)number * store->plan.request;
+		if (at >= size)
+			break;
+		if ((store->plan.requests >> number & 1U) == 0)
+			continue;
+		length = store->plan.request;
+		if (length > size - at)
+			length = size - at;
+		if (offset + at + length > entry->size) {
+			error = fake_resize_entry(store, entry, offset + at + length);
+			if (error != 0)
+				return error;
+		}
+		memcpy(entry->bytes + offset + at, bytes + at, (size_t)length);
+		changed = 1;
+	}
+	if (changed != 0)
+		fake_changed(store, entry);
+
+	/* Succeeded: the marked requests are done. */
 	return 0;
 }
 

@@ -36,6 +36,8 @@ struct rf_fake_plan {
 	uint64_t room;				/* bytes left on the server; UINT64_MAX: endless */
 	unsigned hide;				/* RF_INFO_* the server does not tell */
 	int partial;				/* a write without room for all of it writes what fits, then says ENOSPC */
+	uint64_t request;			/* a write cut after it (cut 2) goes as requests of this many bytes; 0: the whole write is done */
+	uint64_t requests;			/* of which the server does only these, bit n the nth; a gap before one done is zeros */
 };
 
 extern const struct rf_backend rf_fake_backend;	/* target->host names the store, which survives close and open */

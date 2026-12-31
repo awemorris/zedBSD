@@ -28,9 +28,11 @@
  * the comparing of a long file slow.
  *
  *   remote-change-host-test DIR [--small]
+ *   remote-change-host-test DIR --random SEED COUNT [all|sftp|smb]
  *
- * --small leaves out the file of 1 GiB.  Run through
- * tests/remote-change-host-test.sh.
+ * --small leaves out the file of 1 GiB.  --random runs only the random
+ * sequences of cuts, COUNT of them from SEED with each kind of server, or the
+ * one named.  Run through tests/remote-change-host-test.sh.
  */
 
 #include "userland/desktop/remotefiles/change.h"
@@ -76,6 +78,7 @@ enum spy_op {
 #define SPY_CUT_BEFORE	2
 #define SPY_CUT_AFTER	3
 #define SPY_STALL	4	/* a write: the server says nothing for a short while */
+#define SPY_PART	5	/* a write: only some of its requests are done, then the connection ends */
 #define STALL_SILENCE_MS 200
 
 #define SPY_WRITES	256U
@@ -84,6 +87,20 @@ enum spy_op {
 
 /* How long a thing that must happen is waited for. */
 #define LONG_MS		20000
+
+/* The most a scene of a cut waits for its change to end or stop. */
+#define SCENE_MS	30000
+
+/* The random sequences of the ordinary run with each kind of server, and the saves one keeps. */
+#define RANDOM_ORDINARY	100U
+#define RANDOM_VERSIONS	8U
+
+/* What another client does in a random sequence. */
+#define OTHER_NONE	0U
+#define OTHER_BYTE	1U
+#define OTHER_UNIT	2U
+#define OTHER_APPEND	3U
+#define OTHER_CUT	4U
 
 /* The most rounds of a change that a server which tells nothing of a close is opened for. */
 #define CHANGE_ROUNDS_MOST	5U
@@ -133,6 +150,11 @@ struct spy {
 	int delay_op;			/* the delay_nth call of this is answered delay_ms late */
 	unsigned delay_nth;
 	int delay_ms;
+	int away;			/* at the planned cut the server takes no new connection until the test lets it */
+	unsigned cuts;			/* the planned cuts made */
+	uint64_t part_request;		/* SPY_PART: the bytes of one request, and the marks of those done */
+	uint64_t part_requests;
+	unsigned read_fail_from;	/* the reads of the server's file from this one on fail with EIO; 0: none */
 	unsigned opened;		/* handles given and handles closed, not reset by a plan */
 	unsigned closed;
 	const struct rf_file *watched;	/* one handle whose closes are counted, until its place is given again */
@@ -194,6 +216,43 @@ struct content {
 	struct rf_change *change;
 };
 
+/* One scene of a cut: the world, the program's copy and the bytes it should end with. */
+struct scene {
+	struct world world;
+	struct content content;
+	struct rf_version seen;		/* of the server's file before anything */
+	unsigned char *mine;		/* the local bytes of the last save */
+	size_t size;
+};
+
+/* A generator of numbers that a seed repeats. */
+struct dice {
+	uint64_t state;
+};
+
+/* One random sequence: its scene, every save so far and another's write. */
+struct random_run {
+	struct dice dice;
+	struct scene scene;
+	size_t base;
+	unsigned char *original;
+	unsigned char *saved[RANDOM_VERSIONS];
+	size_t saved_size[RANDOM_VERSIONS];
+	unsigned versions;
+	unsigned other;			/* OTHER_* */
+	int written;			/* another wrote; snapshot is what it left */
+	unsigned char *snapshot;
+	size_t length;
+};
+
+/* How the sequences ended. */
+struct random_counts {
+	unsigned sent;
+	unsigned stopped;
+	unsigned shortened;
+	unsigned failed;
+};
+
 static const struct rf_backend *spy_inner = &rf_fake_backend;
 static struct rf_backend spy_backend;
 static struct spy spy;
@@ -213,6 +272,13 @@ static struct {
 	unsigned reads;			/* made by then */
 	unsigned writes;
 } marks_seen;
+/* The lost write that late_write does. */
+static struct {
+	const unsigned char *bytes;
+	uint64_t offset;
+	size_t length;
+} late;
+static struct random_run *random_run;	/* the sequence random_meanwhile writes in */
 static struct world *stall_world;	/* the world of a sweep point, and the thread of its stall */
 static pthread_t stall_thread;
 static int stalling;
@@ -287,6 +353,11 @@ static void pattern(unsigned char *bytes, size_t size, unsigned seed);
 static void spy_setup(void);
 static void spy_reset(const char *host);
 static void server_plain(struct rf_fake_plan *plan);
+static void server_refuse(const char *host);
+static void spy_go_away(void);
+static void spy_count_cut(void);
+static void spy_cut_connection(void);
+static int spy_write_part(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
 static void spy_before(int op, unsigned nth, spy_action action);
 static void spy_plan(int op, unsigned nth, int mode, int error, int persist);
 static unsigned spy_calls(int op);
@@ -389,6 +460,58 @@ static void test_other_at_marks(void);
 static void test_marks_batch(void);
 static void test_stale_marks(int removable);
 static void test_write_error(int error);
+static void scene_open(struct scene *scene, size_t base);
+static void scene_close(struct scene *scene);
+static void scene_write(int descriptor, size_t size, unsigned seed, int whole);
+static void scene_keep(struct scene *scene, int descriptor);
+static void scene_first(struct scene *scene, size_t size, unsigned seed, int whole);
+static void scene_whole(struct scene *scene, size_t size, unsigned seed);
+static int scene_again(struct scene *scene, size_t size, unsigned seed, int whole);
+static int scene_over(struct scene *scene, size_t size, unsigned seed);
+static void scene_cut(int op, unsigned nth, int mode);
+static void scene_cut_part(unsigned nth, uint64_t request, uint64_t requests);
+static int scene_offline(struct scene *scene);
+static void scene_back(struct scene *scene);
+static int scene_settle(struct scene *scene);
+static int scene_error(struct scene *scene);
+static void scene_done(struct scene *scene, const char *name);
+static void scene_blocked(struct scene *scene, const char *name, const unsigned char *there, size_t length);
+static unsigned char *scene_server(struct scene *scene, size_t *length);
+static void scene_theirs_put(struct scene *scene, const unsigned char *bytes, size_t length);
+static void scene_theirs_byte(struct scene *scene, size_t place);
+static void scene_theirs_size(struct scene *scene, size_t size);
+static void scene_marks_path(struct scene *scene, char *path, size_t size);
+static void move_version(void *server);
+static void move_version_twice(void *server);
+static void move_version_always(void *server);
+static void late_write(void *server);
+static void resend_cut(void *server);
+static void test_cut_answer(void);
+static void test_cut_resaved(void);
+static void test_cut_part(void);
+static void test_cut_other(void);
+static void test_cut_unknown(void);
+static void test_cut_marks(void);
+static void test_cut_unreadable(void);
+static void test_cut_moving(void);
+static void test_cut_resumed(void);
+static void test_cut_shrunk(void);
+static void test_cut_grown(void);
+static void test_cut_theirs_shrunk(void);
+static void test_cut_failing(void);
+static void test_cut_saved_sending(void);
+static void test_cut_resend(void);
+static void test_cut_sweep(void);
+static unsigned random_below(struct dice *dice, unsigned limit);
+static size_t random_size(struct dice *dice);
+static void random_cut(struct dice *dice);
+static void random_remember(struct random_run *run);
+static unsigned char random_strange(struct random_run *run, size_t place, unsigned char there);
+static void random_theirs(struct random_run *run);
+static void random_meanwhile(void *server);
+static void random_again(struct random_run *run);
+static int random_sequence(uint64_t seed, struct random_counts *counts);
+static void test_cut_random(uint64_t seed, unsigned count);
 static int spy_read(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, uint64_t length, int (*sink)(void *context, uint64_t offset, const void *bytes, size_t size), void *context, uint64_t *end);
 static void test_read_only(void);
 static void test_offline(void);
@@ -578,12 +701,51 @@ static void
 server_away(
 	struct world *world)
 {
+	server_refuse(world->host);
+}
+
+/* The server of a host takes no new connection. */
+static void
+server_refuse(
+	const char *host)
+{
 	struct rf_fake_plan plan;
 
 	server_plain(&plan);
 	plan.operation = "open";
 	plan.error = ECONNREFUSED;
-	rf_fake_set(world->host, &plan);
+	rf_fake_set(host, &plan);
+}
+
+/* Refuses new connections when the planned cut is to leave the server away. */
+static void
+spy_go_away(void)
+{
+	int away;
+
+	(void)pthread_mutex_lock(&spy.lock);
+	away = spy.away;
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (away != 0)
+		server_refuse(spy.host);
+}
+
+/* Counts a planned cut once it has been made. */
+static void
+spy_count_cut(void)
+{
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.cuts++;
+	(void)pthread_mutex_unlock(&spy.lock);
+}
+
+/* Cuts the connection for the spy. */
+static void
+spy_cut_connection(void)
+{
+	spy_go_away();
+	rf_fake_cut(spy.host);
+	spy_count_cut();
 }
 
 static void
@@ -958,6 +1120,18 @@ main(
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	spy_setup();
 
+	/* Only the random sequences, of the kind named or of all. */
+	if (argc > 4 && strcmp(argv[2], "--random") == 0) {
+		for (index = 0; index < sizeof(server_kinds) / sizeof(server_kinds[0]); index++) {
+			kind = &server_kinds[index];
+			if (argc > 5 && strcmp(argv[5], kind->name) != 0)
+				continue;
+			test_cut_random(strtoull(argv[3], NULL, 10), (unsigned)strtoul(argv[4], NULL, 10));
+		}
+		printf("remote-change-host-test: %d failures\n", test_failures);
+		return test_failures != 0;
+	}
+
 	test_release();
 	test_unchanged();
 	if (test_small == 0)
@@ -1070,6 +1244,23 @@ main(
 		test_taken_over_restore();
 		test_single_failures();
 		test_sweep();
+		test_cut_answer();
+		test_cut_resaved();
+		test_cut_part();
+		test_cut_other();
+		test_cut_unknown();
+		test_cut_marks();
+		test_cut_unreadable();
+		test_cut_moving();
+		test_cut_resumed();
+		test_cut_shrunk();
+		test_cut_grown();
+		test_cut_theirs_shrunk();
+		test_cut_failing();
+		test_cut_saved_sending();
+		test_cut_resend();
+		test_cut_sweep();
+		test_cut_random(1, RANDOM_ORDINARY);
 	}
 	kind = &server_kinds[0];
 	test_close_silent();
@@ -2424,7 +2615,7 @@ spy_open_file(
 	if (error != 0)
 		return error;
 	if (what == SPY_CUT_BEFORE)
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 	spy_changes_file();
 	error = spy_inner->open_file(server, call, path, flags, mode, info, file);
 	if (error == 0) {
@@ -2436,12 +2627,39 @@ spy_open_file(
 	}
 	if (what == SPY_CUT_AFTER && error == 0) {
 		/* The handle goes with the connection; the store lets it go at close. */
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 		call->unsure = 1;
 		(void)spy_inner->close_file(server, call, *file, info);
 		*file = NULL;
 		return ENOTCONN;
 	}
+	return error;
+}
+
+/* Has the server do only some requests of a write, and ends the connection. */
+static int
+spy_write_part(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	uint64_t offset,
+	const void *bytes,
+	size_t size)
+{
+	struct rf_fake_plan plan;
+	int error;
+
+	server_plain(&plan);
+	plan.operation = "write";
+	plan.cut = 2;
+	(void)pthread_mutex_lock(&spy.lock);
+	plan.request = spy.part_request;
+	plan.requests = spy.part_requests;
+	(void)pthread_mutex_unlock(&spy.lock);
+	rf_fake_set(spy.host, &plan);
+	error = spy_inner->write(server, call, file, offset, bytes, size);
+	spy_go_away();
+	spy_count_cut();
 	return error;
 }
 
@@ -2458,6 +2676,7 @@ spy_read(
 {
 	int what;
 	int error;
+	int failing;
 
 	error = 0;
 	what = spy_step(SPY_READ, server, &error);
@@ -2470,12 +2689,21 @@ spy_read(
 	(void)pthread_mutex_unlock(&spy.lock);
 	if (what == SPY_ERRNO)
 		return error;
+	(void)pthread_mutex_lock(&spy.lock);
+	failing = spy.read_fail_from != 0 && spy.counts[SPY_READ] >= spy.read_fail_from;
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (failing != 0)
+		return EIO;
 	error = spy_delay(SPY_READ, call);
 	if (error != 0)
 		return error;
 	if (what == SPY_CUT_BEFORE)
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 	error = spy_inner->read(server, call, file, offset, length, sink, context, end);
+	if (what == SPY_CUT_AFTER && error == 0) {
+		spy_cut_connection();
+		return ENOTCONN;
+	}
 	return error;
 }
 
@@ -2535,11 +2763,15 @@ spy_write(
 		spy_wrote_failed();
 		return error;
 	}
+	if (what == SPY_PART) {
+		error = spy_write_part(server, call, file, offset, bytes, size);
+		return error;
+	}
 	if (what == SPY_CUT_BEFORE)
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 	error = spy_inner->write(server, call, file, offset, bytes, size);
 	if (what == SPY_CUT_AFTER && error == 0) {
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 		call->unsure = 1;
 		return ENOTCONN;
 	}
@@ -2568,10 +2800,10 @@ spy_resize(
 	if (error != 0)
 		return error;
 	if (what == SPY_CUT_BEFORE)
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 	error = spy_inner->resize(server, call, file, size);
 	if (what == SPY_CUT_AFTER && error == 0) {
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 		call->unsure = 1;
 		return ENOTCONN;
 	}
@@ -2595,10 +2827,10 @@ spy_flush(
 	if (error != 0)
 		return error;
 	if (what == SPY_CUT_BEFORE)
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 	error = spy_inner->flush(server, call, file);
 	if (what == SPY_CUT_AFTER && error == 0) {
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 		return ENOTCONN;
 	}
 	return error;
@@ -2626,7 +2858,7 @@ spy_close_file(
 	(void)pthread_mutex_unlock(&spy.lock);
 	late = spy_delay(SPY_CLOSE_FILE, call);
 	if (what == SPY_CUT_BEFORE)
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 	closed = spy_inner->close_file(server, call, file, info);
 	if (late != 0)
 		closed = late;
@@ -2643,7 +2875,7 @@ spy_close_file(
 	if (what == SPY_ERRNO)
 		return error;
 	if (what == SPY_CUT_AFTER) {
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 		return ENOTCONN;
 	}
 	return closed;
@@ -2699,10 +2931,10 @@ spy_set_file(
 	if (error != 0)
 		return error;
 	if (what == SPY_CUT_BEFORE)
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 	error = spy_inner->set_file(server, call, file, which, info);
 	if (what == SPY_CUT_AFTER && error == 0) {
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 		return ENOTCONN;
 	}
 	return error;
@@ -2732,10 +2964,10 @@ spy_look_file(
 	if (error != 0)
 		return error;
 	if (what == SPY_CUT_BEFORE)
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 	error = spy_inner->look_file(server, call, file, info);
 	if (what == SPY_CUT_AFTER && error == 0) {
-		rf_fake_cut(spy.host);
+		spy_cut_connection();
 		return ENOTCONN;
 	}
 	return error;
@@ -2883,6 +3115,9 @@ spy_reset(
 	spy.writes = 0;
 	spy.reads = 0;
 	spy.deny_read = 0;
+	spy.away = 0;
+	spy.cuts = 0;
+	spy.read_fail_from = 0;
 	spy.refused_error = 0;
 	spy.write_delay_ms = 0;
 	spy.look_lie = 0;
@@ -2924,6 +3159,9 @@ spy_plan(
 	spy.failures = 0;
 	spy.writes = 0;
 	spy.reads = 0;
+	spy.away = 0;
+	spy.cuts = 0;
+	spy.read_fail_from = 0;
 	spy.op = op;
 	spy.nth = nth;
 	spy.mode = mode;
@@ -7900,4 +8138,1414 @@ test_flush_wait(void)
 	change.loose = 1024U * 1024U * 1024U;
 	CHECK(rf_change_flush_ms(&changes, &change) == 600000);
 	printf("a flush: longer for more bytes, at most ten minutes\n");
+}
+
+/*
+ * A change cut off while it is sent goes on when the connection comes back,
+ * if all the server has is the change's own; else it stops and leaves what
+ * another wrote.  A scene holds one such change and the bytes it should end
+ * with.
+ */
+
+/* Opens a world with a file of base bytes on the server, and the program's copy of it. */
+static void
+scene_open(
+	struct scene *scene,
+	size_t base)
+{
+	struct rf_info info;
+
+	memset(scene, 0, sizeof(*scene));
+	world_open(&scene->world, 2, 5);
+	server_put(&scene->world, "a.txt", base, 1);
+	server_look(&scene->world, "a.txt", &info);
+	rf_version_of(&info, &scene->seen);
+	content_open(&scene->world, "a.txt", &scene->content);
+}
+
+static void
+scene_close(
+	struct scene *scene)
+{
+	free(scene->mine);
+	content_close(&scene->content);
+	world_close(&scene->world);
+}
+
+/*
+ * Writes a save on a descriptor: the file becomes size bytes, what it grows by
+ * is of seed, and then all of it, or 100 bytes at three places, is of seed.
+ */
+static void
+scene_write(
+	int descriptor,
+	size_t size,
+	unsigned seed,
+	int whole)
+{
+	unsigned char *bytes;
+	struct stat status;
+	size_t places[3];
+	size_t length;
+	size_t old;
+	unsigned place;
+
+	if (fstat(descriptor, &status) != 0)
+		exit(2);
+	old = (size_t)status.st_size;
+	bytes = malloc(size + 1U);
+	if (bytes == NULL)
+		exit(2);
+	pattern(bytes, size, seed);
+	CHECK(ftruncate(descriptor, (off_t)size) == 0);
+	if (size > old)
+		CHECK(pwrite(descriptor, bytes + old, size - old, (off_t)old) == (ssize_t)(size - old));
+	if (whole != 0 && size != 0) {
+		CHECK(pwrite(descriptor, bytes, size, 0) == (ssize_t)size);
+	} else if (whole == 0) {
+		places[0] = 10;
+		places[1] = size / 2U;
+		places[2] = size > 200U ? size - 200U : 0;
+		for (place = 0; place < 3U; place++) {
+			if (places[place] >= size)
+				continue;
+			length = size - places[place] < 100U ? size - places[place] : 100U;
+			CHECK(pwrite(descriptor, bytes + places[place], length, (off_t)places[place]) == (ssize_t)length);
+		}
+	}
+	free(bytes);
+}
+
+/* The bytes of a descriptor become what the scene should end with. */
+static void
+scene_keep(
+	struct scene *scene,
+	int descriptor)
+{
+	struct content content;
+
+	content.descriptor = descriptor;
+	free(scene->mine);
+	scene->mine = content_bytes(&content, &scene->size);
+}
+
+/* The first save of the program's own copy, released. */
+static void
+scene_first(
+	struct scene *scene,
+	size_t size,
+	unsigned seed,
+	int whole)
+{
+	content_begin(&scene->world, &scene->content);
+	scene_write(scene->content.descriptor, size, seed, whole);
+	scene_keep(scene, scene->content.descriptor);
+	content_release(&scene->world, &scene->content, RF_CHANGE_CHANGED, 2000);
+}
+
+/* A first save that replaces the file: an open with O_TRUNC, written and released. */
+static void
+scene_whole(
+	struct scene *scene,
+	size_t size,
+	unsigned seed)
+{
+	struct rf_change *change;
+	int descriptor;
+
+	CHECK(rf_changes_begin_empty(scene->world.changes, NODE, "a.txt", &scene->seen, &change, &descriptor) == 0);
+	scene_write(descriptor, size, seed, 1);
+	scene_keep(scene, descriptor);
+	empty_release(&scene->world, change, descriptor);
+}
+
+/* Saves again in place; 0 when the change has ended. */
+static int
+scene_again(
+	struct scene *scene,
+	size_t size,
+	unsigned seed,
+	int whole)
+{
+	struct rf_change *joined;
+	struct rf_info info;
+	struct timespec modified;
+	int descriptor;
+	int error;
+
+	error = rf_changes_join(scene->world.changes, NODE, &joined, &info, &descriptor);
+	if (error != 0)
+		return 0;
+	CHECK(rf_changes_modify(scene->world.changes, joined) == 0);
+	scene_write(descriptor, size, seed, whole);
+	scene_keep(scene, descriptor);
+	modified.tv_sec = 4000;
+	modified.tv_nsec = 0;
+	rf_changes_leave(scene->world.changes, joined, RF_CHANGE_CHANGED, &modified, &modified);
+	(void)close(descriptor);
+	return 1;
+}
+
+/* Saves again with an open with O_TRUNC over the change there is; 0 when it has ended. */
+static int
+scene_over(
+	struct scene *scene,
+	size_t size,
+	unsigned seed)
+{
+	struct rf_change *joined;
+	struct rf_info info;
+	int descriptor;
+	int error;
+
+	/* Joined first, so that it cannot end while the new one begins. */
+	error = rf_changes_join(scene->world.changes, NODE, &joined, &info, &descriptor);
+	if (error != 0)
+		return 0;
+	scene_whole(scene, size, seed);
+	rf_changes_leave(scene->world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+	(void)close(descriptor);
+	return 1;
+}
+
+/* The next planned cut: the n-th call of an operation from now, leaving the server away. */
+static void
+scene_cut(
+	int op,
+	unsigned nth,
+	int mode)
+{
+	spy_plan(op, nth, mode, 0, 0);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.away = 1;
+	(void)pthread_mutex_unlock(&spy.lock);
+}
+
+/* A cut in the middle of a write: the requests of size request marked in requests are done. */
+static void
+scene_cut_part(
+	unsigned nth,
+	uint64_t request,
+	uint64_t requests)
+{
+	scene_cut(SPY_WRITE, nth, SPY_PART);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.part_request = request;
+	spy.part_requests = requests;
+	(void)pthread_mutex_unlock(&spy.lock);
+}
+
+/* Waits for the planned cut; 0 when the change ended or stopped without it. */
+static int
+scene_offline(
+	struct scene *scene)
+{
+	unsigned waiting;
+	unsigned blocked;
+	unsigned cuts;
+	int64_t until;
+
+	until = now_ms() + SCENE_MS;
+	while (now_ms() < until) {
+		(void)pthread_mutex_lock(&spy.lock);
+		cuts = spy.cuts;
+		(void)pthread_mutex_unlock(&spy.lock);
+		if (cuts != 0)
+			return 1;
+		counts(&scene->world, &waiting, &blocked);
+		if (blocked != 0 || edit_files(&scene->world) == 0U)
+			return 0;
+		pause_ms(2);
+	}
+	return 0;
+}
+
+/* The server comes back. */
+static void
+scene_back(
+	struct scene *scene)
+{
+	server_back(&scene->world);
+}
+
+/* Waits until the change is gone, 0, or stopped, 1; -1 when neither comes. */
+static int
+scene_settle(
+	struct scene *scene)
+{
+	unsigned waiting;
+	unsigned blocked;
+	int64_t until;
+
+	until = now_ms() + SCENE_MS;
+	for (;;) {
+		if (edit_files(&scene->world) == 0U)
+			return 0;
+		counts(&scene->world, &waiting, &blocked);
+		if (blocked != 0) {
+			pause_ms(100);
+			counts(&scene->world, &waiting, &blocked);
+			if (blocked != 0)
+				return 1;
+		}
+		if (now_ms() >= until)
+			return -1;
+		pause_ms(5);
+	}
+}
+
+/* The errno the change is stopped by; 0: none. */
+static int
+scene_error(
+	struct scene *scene)
+{
+	struct listed listed;
+	unsigned index;
+
+	list_changes(&scene->world, &listed);
+	for (index = 0; index < listed.count && index < 4U; index++) {
+		if (listed.states[index].error != 0)
+			return listed.states[index].error;
+	}
+	return 0;
+}
+
+/* The change ends, with the server holding the last save. */
+static void
+scene_done(
+	struct scene *scene,
+	const char *name)
+{
+	int settled;
+	int good;
+
+	settled = scene_settle(scene);
+	good = settled == 0 && server_is(&scene->world, "a.txt", scene->mine, scene->size);
+	CHECK(good);
+	if (good == 0)
+		fprintf(stderr, "cut: %s (%s): settled %d errno %d\n", name, kind->name, settled, settled == 0 ? 0 : scene_error(scene));
+}
+
+/* The change stops as another's writing, the server holding what there was before it came back. */
+static void
+scene_blocked(
+	struct scene *scene,
+	const char *name,
+	const unsigned char *there,
+	size_t length)
+{
+	int settled;
+	int good;
+
+	settled = scene_settle(scene);
+	good = settled == 1 && scene_error(scene) == ESTALE;
+	if (good != 0) {
+		pause_ms(100);
+		good = server_is(&scene->world, "a.txt", there, length) && local_holds(&scene->world, scene->mine, scene->size);
+	}
+	CHECK(good);
+	if (good == 0)
+		fprintf(stderr, "cut: %s (%s): settled %d errno %d\n", name, kind->name, settled, scene_error(scene));
+}
+
+/* The bytes of the server's file now; the caller frees them. */
+static unsigned char *
+scene_server(
+	struct scene *scene,
+	size_t *length)
+{
+	void *there;
+
+	there = NULL;
+	*length = 0;
+	CHECK(rf_fake_get(scene->world.host, "a.txt", &there, length) == 0);
+	return there;
+}
+
+/* Another client puts length bytes at the name. */
+static void
+scene_theirs_put(
+	struct scene *scene,
+	const unsigned char *bytes,
+	size_t length)
+{
+	static int64_t second = 2000000;
+
+	CHECK(rf_fake_put(scene->world.host, "a.txt", bytes, length, 0644, ++second) == 0);
+}
+
+/*
+ * Another client changes the byte at place to one that neither the server nor
+ * the local file has, nor the original.
+ */
+static void
+scene_theirs_byte(
+	struct scene *scene,
+	size_t place)
+{
+	unsigned char *bytes;
+	unsigned char *original;
+	unsigned value;
+	size_t length;
+
+	bytes = scene_server(scene, &length);
+	CHECK(place < length);
+	original = malloc(length + 1U);
+	if (original == NULL)
+		exit(2);
+	pattern(original, length, 1);
+	for (value = 1; value < 256U; value++) {
+		if (value != bytes[place] && value != original[place] && (place >= scene->size || value != scene->mine[place]))
+			break;
+	}
+	bytes[place] = (unsigned char)value;
+	scene_theirs_put(scene, bytes, length);
+	free(original);
+	free(bytes);
+}
+
+/* Another client makes the file size bytes long, appending bytes of its own. */
+static void
+scene_theirs_size(
+	struct scene *scene,
+	size_t size)
+{
+	unsigned char *bytes;
+	unsigned char *made;
+	size_t length;
+
+	bytes = scene_server(scene, &length);
+	made = malloc(size + 1U);
+	if (made == NULL)
+		exit(2);
+	pattern(made, size, 77);
+	memcpy(made, bytes, length < size ? length : size);
+	scene_theirs_put(scene, made, size);
+	free(made);
+	free(bytes);
+}
+
+/* Scenes 1 and 2: a lost answer, or a call that did not arrive. */
+static void
+test_cut_answer(void)
+{
+	static const struct {
+		const char *name;
+		size_t base;
+		size_t size;
+		int op;
+		unsigned nth;
+		int mode;
+	} cases[] = {
+		{ "answer of the second write", 40U * UNIT - 100U, 40U * UNIT - 100U, SPY_WRITE, 2, SPY_CUT_AFTER },
+		{ "second write not arrived", 40U * UNIT - 100U, 40U * UNIT - 100U, SPY_WRITE, 2, SPY_CUT_BEFORE },
+		{ "answer of the write of one unit", 60000U, 60000U, SPY_WRITE, 1, SPY_CUT_AFTER },
+		{ "answer of the flush", 100000U, 100000U, SPY_FLUSH, 1, SPY_CUT_AFTER },
+		{ "flush not arrived", 100000U, 100000U, SPY_FLUSH, 1, SPY_CUT_BEFORE },
+		{ "answer of the resize", 100U * 1024U, 90U * 1024U, SPY_RESIZE, 1, SPY_CUT_AFTER },
+		{ "answer of the time", 100000U, 100000U, SPY_SET_FILE, 1, SPY_CUT_AFTER },
+		{ "answer of the close", 100000U, 100000U, SPY_CLOSE_FILE, 1, SPY_CUT_AFTER },
+	};
+	struct scene scene;
+	unsigned which;
+
+	for (which = 0; which < sizeof(cases) / sizeof(cases[0]); which++) {
+		scene_open(&scene, cases[which].base);
+		scene_cut(cases[which].op, cases[which].nth, cases[which].mode);
+		scene_first(&scene, cases[which].size, 2, 1);
+		CHECK(scene_offline(&scene));
+		scene_back(&scene);
+		scene_done(&scene, cases[which].name);
+		scene_close(&scene);
+	}
+	printf("cut answers: the sending goes on\n");
+}
+
+/* Scene 3: saved again, in place or with O_TRUNC, before the server comes back. */
+static void
+test_cut_resaved(void)
+{
+	struct scene scene;
+	int over;
+
+	for (over = 0; over < 2; over++) {
+		scene_open(&scene, 40U * UNIT - 100U);
+		scene_cut(SPY_WRITE, 2, SPY_CUT_AFTER);
+		scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+		CHECK(scene_offline(&scene));
+		if (over != 0)
+			CHECK(scene_over(&scene, 5U * UNIT + 123U, 4));
+		else
+			CHECK(scene_again(&scene, 40U * UNIT - 5000U, 3, 0));
+		scene_back(&scene);
+		scene_done(&scene, over != 0 ? "saved over with O_TRUNC" : "saved again in place");
+		scene_close(&scene);
+	}
+	printf("cut, saved again: the new save arrives\n");
+}
+
+/* Scenes 4 and 5: a write done only in part, also with a hole of zeros. */
+static void
+test_cut_part(void)
+{
+	static const struct {
+		const char *name;
+		size_t base;
+		size_t size;
+		uint64_t request;
+		uint64_t requests;
+		unsigned nth;
+		int again;
+	} cases[] = {
+		{ "the first 32 KiB of a unit", 100000U, 100000U, 32768U, 1U, 1, 0 },
+		{ "the first 32 KiB, saved again", 100000U, 100000U, 32768U, 1U, 1, 1 },
+		{ "one request of 229376 bytes", 40U * UNIT - 100U, 40U * UNIT - 100U, 229376U, 1U, 1, 0 },
+		{ "scattered requests of 64 KiB", 40U * UNIT - 100U, 40U * UNIT - 100U, 65536U, 0x5aU, 2, 1 },
+		{ "a hole in what a file grew by", 40000U, 200000U, 32768U, 5U, 2, 0 },
+		{ "a hole, saved again", 40000U, 200000U, 32768U, 5U, 2, 1 },
+	};
+	struct scene scene;
+	unsigned which;
+
+	for (which = 0; which < sizeof(cases) / sizeof(cases[0]); which++) {
+		scene_open(&scene, cases[which].base);
+		scene_cut_part(cases[which].nth, cases[which].request, cases[which].requests);
+		scene_first(&scene, cases[which].size, 2, 1);
+		CHECK(scene_offline(&scene));
+		if (cases[which].again != 0)
+			CHECK(scene_again(&scene, cases[which].size, 3, 0));
+		scene_back(&scene);
+		scene_done(&scene, cases[which].name);
+		scene_close(&scene);
+	}
+	printf("cut writes done in part: the sending goes on\n");
+}
+
+/* Scenes 6, 7 and 8: another writes before the server comes back; it stays as written. */
+static void
+test_cut_other(void)
+{
+	static const char *const names[] = {
+		"a byte of a unit sent", "a byte of a unit not sent", "the last byte", "appended", "cut to a size of its own",
+		"another file at the name", "a unit the answer of which was lost", "a byte of one unit partly sent"
+	};
+	struct scene scene;
+	unsigned char *there;
+	unsigned char *other;
+	size_t length;
+	unsigned which;
+
+	for (which = 0; which < sizeof(names) / sizeof(names[0]); which++) {
+		scene_open(&scene, 40U * UNIT - 100U);
+		if (which == 7U)
+			scene_cut_part(1, 32768U, 1U);
+		else
+			scene_cut(SPY_WRITE, which == 6U ? 2U : 1U, SPY_CUT_AFTER);
+		scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+		CHECK(scene_offline(&scene));
+		switch (which) {
+		case 0:
+			scene_theirs_byte(&scene, 5);
+			break;
+		case 1:
+			scene_theirs_byte(&scene, 20U * UNIT + 7U);
+			break;
+		case 2:
+			scene_theirs_byte(&scene, 40U * UNIT - 101U);
+			break;
+		case 3:
+			scene_theirs_size(&scene, 40U * UNIT - 90U);
+			break;
+		case 4:
+			scene_theirs_size(&scene, 17U * UNIT + 3U);
+			break;
+		case 5:
+			(void)rf_fake_take(scene.world.host, "a.txt");
+			other = malloc(3U * UNIT + 40000U);
+			if (other == NULL)
+				exit(2);
+			pattern(other, 3U * UNIT + 40000U, 77);
+			scene_theirs_put(&scene, other, 3U * UNIT + 40000U);
+			free(other);
+			break;
+		case 6:
+			there = scene_server(&scene, &length);
+			pattern(there + 20U * UNIT, UNIT, 77);
+			scene_theirs_put(&scene, there, length);
+			free(there);
+			break;
+		default:
+			scene_theirs_byte(&scene, 40000);
+			break;
+		}
+		there = scene_server(&scene, &length);
+		scene_back(&scene);
+		scene_blocked(&scene, names[which], there, length);
+		free(there);
+		scene_close(&scene);
+	}
+	printf("cut, another wrote meanwhile: stops, its bytes kept\n");
+}
+
+/* Scene 9: an original unit nothing is known of stops the change. */
+static void
+test_cut_unknown(void)
+{
+	struct scene scene;
+	unsigned char *there;
+	size_t length;
+
+	scene_open(&scene, 40U * UNIT - 100U);
+	scene_cut(SPY_WRITE, 1, SPY_CUT_AFTER);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.read_fail_from = 2;
+	(void)pthread_mutex_unlock(&spy.lock);
+	scene_whole(&scene, 40U * UNIT - 100U, 4);
+	CHECK(scene_offline(&scene));
+	there = scene_server(&scene, &length);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	scene_back(&scene);
+	scene_blocked(&scene, "an original unit not read", there, length);
+	free(there);
+	scene_close(&scene);
+	printf("cut with a unit not read: stops\n");
+}
+
+/* The newest file of hashes of the edits. */
+static void
+scene_marks_path(
+	struct scene *scene,
+	char *path,
+	size_t size)
+{
+	DIR *directory;
+	struct dirent *item;
+	size_t name;
+
+	path[0] = '\0';
+	directory = opendir(scene->world.edit_dir);
+	CHECK(directory != NULL);
+	if (directory == NULL)
+		return;
+	while ((item = readdir(directory)) != NULL) {
+		name = strlen(item->d_name);
+		if (name == 21U && strcmp(item->d_name + 16, ".hash") == 0)
+			(void)snprintf(path, size, "%s/%s", scene->world.edit_dir, item->d_name);
+	}
+	(void)closedir(directory);
+}
+
+/* Scene 10: without the hashes, or with broken ones, the change stops. */
+static void
+test_cut_marks(void)
+{
+	struct scene scene;
+	unsigned char *there;
+	char path[1500];
+	char moved[1600];
+	size_t length;
+	int broken;
+	int descriptor;
+
+	for (broken = 0; broken < 2; broken++) {
+		scene_open(&scene, 100000U);
+		scene_cut(SPY_WRITE, 1, SPY_CUT_AFTER);
+		scene_first(&scene, 100000U, 2, 1);
+		CHECK(scene_offline(&scene));
+		scene_marks_path(&scene, path, sizeof(path));
+		if (broken != 0) {
+			descriptor = open(path, O_WRONLY);
+			CHECK(descriptor >= 0 && pwrite(descriptor, "XXXXXXXX", 8, 0) == 8);
+			(void)close(descriptor);
+		} else {
+			(void)snprintf(moved, sizeof(moved), "%s.gone", path);
+			CHECK(rename(path, moved) == 0);
+		}
+		there = scene_server(&scene, &length);
+		scene_back(&scene);
+		scene_blocked(&scene, broken != 0 ? "broken hashes" : "no hashes", there, length);
+		free(there);
+		scene_close(&scene);
+	}
+	printf("cut without hashes: stops\n");
+}
+
+/* Scene 11: a file that may only be written cannot be told, and stops. */
+static void
+test_cut_unreadable(void)
+{
+	struct scene scene;
+	unsigned char *there;
+	size_t length;
+
+	scene_open(&scene, 100000U);
+	scene_cut(SPY_WRITE, 1, SPY_CUT_AFTER);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.deny_read = 1;
+	(void)pthread_mutex_unlock(&spy.lock);
+	scene_first(&scene, 100000U, 2, 1);
+	CHECK(scene_offline(&scene));
+	there = scene_server(&scene, &length);
+	scene_back(&scene);
+	scene_blocked(&scene, "a file not read", there, length);
+	free(there);
+	scene_close(&scene);
+	printf("cut on a file only written: stops\n");
+}
+
+/* The server's version moves, its bytes as they were, as by the change's own write that arrives late. */
+static void
+move_version(
+	void *server)
+{
+	static int64_t second = 3000000;
+	void *there;
+	size_t length;
+
+	(void)server;
+	there = NULL;
+	length = 0;
+	CHECK(rf_fake_get(spy.host, "a.txt", &there, &length) == 0);
+	CHECK(rf_fake_put(spy.host, "a.txt", there, length, 0644, ++second) == 0);
+	free(there);
+}
+
+static void
+move_version_twice(
+	void *server)
+{
+	move_version(server);
+	spy_before(SPY_LOOK_FILE, spy_calls(SPY_LOOK_FILE) + 1U, move_version);
+}
+
+static void
+move_version_always(
+	void *server)
+{
+	move_version(server);
+	spy_before(SPY_LOOK_FILE, spy_calls(SPY_LOOK_FILE) + 1U, move_version_always);
+}
+
+/* The write that was lost arrives now, with the bytes and place it had. */
+static void
+late_write(
+	void *server)
+{
+	struct rf_call call;
+	struct rf_info info;
+	struct rf_file *file;
+	atomic_int given_up;
+
+	atomic_init(&given_up, 0);
+	rf_call_begin(&call, &given_up, 5000, 0);
+	CHECK(rf_fake_backend.open_file(server, &call, "a.txt", RF_OPEN_WRITE, 0, &info, &file) == 0);
+	CHECK(rf_fake_backend.write(server, &call, file, late.offset, late.bytes, late.length) == 0);
+	(void)rf_fake_backend.close_file(server, &call, file, &info);
+}
+
+/* Scenes 12 and 19: the version moves while it is compared, or right after. */
+static void
+test_cut_moving(void)
+{
+	static const spy_action actions[] = { move_version, move_version_twice };
+	struct scene scene;
+	unsigned char *there;
+	size_t length;
+	int settled;
+	int which;
+
+	/* Once or twice: compared again, and the sending ends. */
+	for (which = 0; which < 2; which++) {
+		scene_open(&scene, 3U * UNIT - 100U);
+		scene_cut(SPY_WRITE, 1, SPY_CUT_AFTER);
+		scene_first(&scene, 3U * UNIT - 100U, 2, 1);
+		CHECK(scene_offline(&scene));
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		spy_before(SPY_LOOK_FILE, 1, actions[which]);
+		scene_back(&scene);
+		scene_done(&scene, which != 0 ? "moved twice" : "moved once");
+		scene_close(&scene);
+	}
+
+	/* Every time: it stops after a few tries, and nothing is written. */
+	scene_open(&scene, 3U * UNIT - 100U);
+	scene_cut(SPY_WRITE, 1, SPY_CUT_AFTER);
+	scene_first(&scene, 3U * UNIT - 100U, 2, 1);
+	CHECK(scene_offline(&scene));
+	there = scene_server(&scene, &length);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_before(SPY_LOOK_FILE, 1, move_version_always);
+	scene_back(&scene);
+	settled = scene_settle(&scene);
+	CHECK(settled == 1 && scene_error(&scene) == EIO);
+	spy_before(SPY_OPS, 0, NULL);
+	CHECK(server_is(&scene.world, "a.txt", there, length));
+	free(there);
+	scene_close(&scene);
+
+	/* A lost write arrives after the comparing, before the first write: compared again. */
+	scene_open(&scene, 40U * UNIT - 100U);
+	scene_cut(SPY_WRITE, 2, SPY_CUT_BEFORE);
+	scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+	CHECK(scene_offline(&scene));
+	(void)pthread_mutex_lock(&spy.lock);
+	late.offset = spy.write_offset[1];
+	late.length = (size_t)spy.write_size[1];
+	(void)pthread_mutex_unlock(&spy.lock);
+	late.bytes = scene.mine + late.offset;
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_before(SPY_LOOK_FILE, 2, late_write);
+	scene_back(&scene);
+	scene_done(&scene, "a lost write after the comparing");
+	(void)pthread_mutex_lock(&spy.lock);
+	CHECK(spy.before == NULL);
+	(void)pthread_mutex_unlock(&spy.lock);
+	scene_close(&scene);
+	printf("cut, the version moving: compared again; always moving: stops\n");
+}
+
+/* Scene 13: a comparing cut off or given way goes on from where it was. */
+static void
+test_cut_resumed(void)
+{
+	struct scene scene;
+	uint64_t offset;
+
+	scene_open(&scene, 40U * UNIT - 100U);
+	scene_cut(SPY_WRITE, 2, SPY_CUT_AFTER);
+	scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+	CHECK(scene_offline(&scene));
+	scene_cut(SPY_READ, 2, SPY_CUT_BEFORE);
+	scene_back(&scene);
+	CHECK(scene_offline(&scene));
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	scene_back(&scene);
+	scene_done(&scene, "cut while compared");
+	(void)pthread_mutex_lock(&spy.lock);
+	offset = spy.reads != 0 ? spy.read_offset[0] : UINT64_MAX;
+	(void)pthread_mutex_unlock(&spy.lock);
+	CHECK(offset == 16U * UNIT);
+	scene_close(&scene);
+
+	/* A save while it is compared makes it give way. */
+	scene_open(&scene, 40U * UNIT - 100U);
+	scene_cut(SPY_WRITE, 2, SPY_CUT_AFTER);
+	scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+	CHECK(scene_offline(&scene));
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_delay_plan(SPY_READ, 2, 300);
+	scene_back(&scene);
+	wait_calls(SPY_READ, 2);
+	CHECK(scene_again(&scene, 40U * UNIT - 100U, 3, 0));
+	scene_done(&scene, "a save while compared");
+	scene_close(&scene);
+	printf("cut while compared: goes on from where it was\n");
+}
+
+/* Scenes 14 and 15: a shrinking change cut at the cut or a write, also saved again. */
+static void
+test_cut_shrunk(void)
+{
+	static const size_t sizes[2][2] = { { 20U * 1024U, 19U * 1024U }, { 100U * 1024U, 90U * 1024U } };
+	static const size_t resaved[] = { 95U * 1024U, 200U * 1024U, 0 };
+	static const struct {
+		const char *name;
+		int op;
+		int mode;
+	} cuts[] = {
+		{ "answer of the cut", SPY_RESIZE, SPY_CUT_AFTER },
+		{ "cut not arrived", SPY_RESIZE, SPY_CUT_BEFORE },
+		{ "write after the cut in part", SPY_WRITE, SPY_PART },
+		{ "answer of the write", SPY_WRITE, SPY_CUT_AFTER },
+	};
+	struct scene scene;
+	unsigned which;
+	unsigned cut;
+	unsigned save;
+
+	for (which = 0; which < 2U; which++) {
+		for (cut = 0; cut < sizeof(cuts) / sizeof(cuts[0]); cut++) {
+			scene_open(&scene, sizes[which][0]);
+			if (cuts[cut].mode == SPY_PART)
+				scene_cut_part(1, 32768U, 5U);
+			else
+				scene_cut(cuts[cut].op, 1, cuts[cut].mode);
+			scene_first(&scene, sizes[which][1], 2, 0);
+			CHECK(scene_offline(&scene));
+			scene_back(&scene);
+			scene_done(&scene, cuts[cut].name);
+			scene_close(&scene);
+		}
+	}
+	for (save = 0; save < 2U * sizeof(resaved) / sizeof(resaved[0]); save++) {
+		scene_open(&scene, 100U * 1024U);
+		scene_cut(SPY_WRITE, 1, SPY_CUT_AFTER);
+		scene_first(&scene, 90U * 1024U, 2, 0);
+		CHECK(scene_offline(&scene));
+		if (save % 2U != 0)
+			CHECK(scene_over(&scene, resaved[save / 2U], 3));
+		else
+			CHECK(scene_again(&scene, resaved[save / 2U], 3, 0));
+		scene_back(&scene);
+		scene_done(&scene, "shrunk, saved again");
+		scene_close(&scene);
+	}
+	printf("cut while shrinking: the sending goes on\n");
+}
+
+/* Scene 16: a growing change cut at its edge write, saved again. */
+static void
+test_cut_grown(void)
+{
+	static const int modes[] = { SPY_CUT_BEFORE, SPY_PART, SPY_CUT_AFTER };
+	struct scene scene;
+	unsigned which;
+	int over;
+
+	for (which = 0; which < sizeof(modes) / sizeof(modes[0]); which++) {
+		for (over = 0; over < 2; over++) {
+			scene_open(&scene, 40000U);
+			if (modes[which] == SPY_PART)
+				scene_cut_part(1, 1000U, 3U);
+			else
+				scene_cut(SPY_WRITE, 1, modes[which]);
+			scene_first(&scene, 200000U, 2, 0);
+			CHECK(scene_offline(&scene));
+			if (over != 0)
+				CHECK(scene_over(&scene, 3000U, 3));
+			else
+				CHECK(scene_again(&scene, 150000U, 3, 0));
+			scene_back(&scene);
+			scene_done(&scene, "grown, saved again");
+			scene_close(&scene);
+		}
+	}
+	printf("cut while growing: the sending goes on\n");
+}
+
+/* Scene 17: another cuts a shrinking file to a size of its own; it stays so. */
+static void
+test_cut_theirs_shrunk(void)
+{
+	struct scene scene;
+	unsigned char *there;
+	size_t length;
+	int after;
+
+	for (after = 0; after < 2; after++) {
+		scene_open(&scene, 1024U * 1024U);
+		scene_cut(SPY_RESIZE, 1, after != 0 ? SPY_CUT_AFTER : SPY_CUT_BEFORE);
+		scene_first(&scene, 100U * 1024U, 2, 0);
+		CHECK(scene_offline(&scene));
+		scene_theirs_size(&scene, 512U * 1024U);
+		there = scene_server(&scene, &length);
+		scene_back(&scene);
+		scene_blocked(&scene, "cut by another while shrinking", there, length);
+		CHECK(length == 512U * 1024U);
+		free(there);
+		scene_close(&scene);
+	}
+	printf("cut while shrinking, cut again by another: stops\n");
+}
+
+/* Scene 18: a read or a look that fails while comparing stops nothing. */
+static void
+test_cut_failing(void)
+{
+	static const int errors[] = { ETIMEDOUT, EBUSY, EIO };
+	static const int ops[] = { SPY_READ, SPY_LOOK_FILE };
+	struct scene scene;
+	unsigned which;
+	unsigned op;
+
+	for (op = 0; op < 2U; op++) {
+		for (which = 0; which < 3U; which++) {
+			scene_open(&scene, 3U * UNIT - 100U);
+			scene_cut(SPY_WRITE, 1, SPY_CUT_AFTER);
+			scene_first(&scene, 3U * UNIT - 100U, 2, 1);
+			CHECK(scene_offline(&scene));
+			spy_plan(ops[op], 1, SPY_ERRNO, errors[which], 0);
+			scene_back(&scene);
+			scene_done(&scene, "a failure while compared");
+			scene_close(&scene);
+		}
+	}
+	printf("cut, a failure while compared: tried again\n");
+}
+
+/* Scene 20: saved while it is sent, then cut once. */
+static void
+test_cut_saved_sending(void)
+{
+	struct scene scene;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct timespec modified;
+	int descriptor;
+
+	scene_open(&scene, 40U * UNIT - 100U);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 50;
+	(void)pthread_mutex_unlock(&spy.lock);
+	scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+	wait_calls(SPY_WRITE, 2);
+	CHECK(rf_changes_join(scene.world.changes, NODE, &joined, &info, &descriptor) == 0);
+	CHECK(rf_changes_modify(scene.world.changes, joined) == 0);
+	scene_write(descriptor, 40U * UNIT - 100U, 3, 0);
+	scene_keep(&scene, descriptor);
+	scene_cut(SPY_WRITE, 1, SPY_CUT_AFTER);
+	modified.tv_sec = 4000;
+	modified.tv_nsec = 0;
+	rf_changes_leave(scene.world.changes, joined, RF_CHANGE_CHANGED, &modified, &modified);
+	(void)close(descriptor);
+	CHECK(scene_offline(&scene));
+	scene_back(&scene);
+	scene_done(&scene, "saved while sent, then cut");
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 0;
+	(void)pthread_mutex_unlock(&spy.lock);
+	scene_close(&scene);
+	printf("saved while sent, then cut: the new save arrives\n");
+}
+
+/*
+ * A write the server refused, so that nothing is read back until a flush goes
+ * well, then a cut: the sending goes on, or stops with the server as the cut
+ * left it.
+ */
+static void
+resend_cut(
+	void *server)
+{
+	(void)server;
+	scene_cut(SPY_WRITE, 2, SPY_CUT_AFTER);
+}
+
+static void
+test_cut_resend(void)
+{
+	struct scene scene;
+	unsigned char *there;
+	size_t length;
+	uint64_t sent;
+	unsigned index;
+	int resaved;
+	int settled;
+	int good;
+
+	for (resaved = 0; resaved < 2; resaved++) {
+		scene_open(&scene, 40U * UNIT - 100U);
+		spy_plan(SPY_WRITE, 2, SPY_ERRNO, EIO, 0);
+		spy_before(SPY_OPEN_FILE, 2, resend_cut);
+		scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+		CHECK(scene_offline(&scene));
+		if (resaved != 0)
+			CHECK(scene_again(&scene, 40U * UNIT - 100U, 3, 0));
+		there = scene_server(&scene, &length);
+		scene_back(&scene);
+		settled = scene_settle(&scene);
+		if (resaved == 0)
+			good = settled == 0 && server_is(&scene.world, "a.txt", scene.mine, scene.size);
+		else
+			good = (settled == 0 && server_is(&scene.world, "a.txt", scene.mine, scene.size)) ||
+			       (settled == 1 && scene_error(&scene) == ESTALE && server_is(&scene.world, "a.txt", there, length));
+		CHECK(good);
+		printf("a refused write, then a cut%s (%s): %s\n", resaved != 0 ? ", saved again" : "", kind->name,
+		       settled == 0 ? "sent" : "stopped, the server as the cut left it");
+		free(there);
+		scene_close(&scene);
+	}
+
+	/* A cut at a flush: what the server shows may not be on its disk, so all of it is sent again. */
+	scene_open(&scene, 40U * UNIT - 100U);
+	scene_cut(SPY_FLUSH, 1, SPY_CUT_BEFORE);
+	scene_first(&scene, 40U * UNIT - 100U, 2, 1);
+	CHECK(scene_offline(&scene));
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	scene_back(&scene);
+	scene_done(&scene, "cut at the flush");
+	sent = 0;
+	(void)pthread_mutex_lock(&spy.lock);
+	for (index = 0; index < spy.writes; index++)
+		sent += spy.write_size[index];
+	(void)pthread_mutex_unlock(&spy.lock);
+	CHECK(sent >= scene.size);
+	scene_close(&scene);
+}
+
+/* Every call of each operation from the first write of a change cut before or after. */
+static void
+test_cut_sweep(void)
+{
+	static const struct {
+		const char *name;
+		size_t base;
+		size_t size;
+		int whole;
+		int over;
+	} shapes[] = {
+		{ "changed", 100000U, 100000U, 0, 0 },
+		{ "shrunk", 100U * 1024U, 90U * 1024U, 0, 0 },
+		{ "grown", 40000U, 200000U, 0, 0 },
+		{ "emptied", 20000U, 0, 0, 0 },
+		{ "replaced", 150000U, 70000U, 1, 1 },
+	};
+	static const int ops[] = { SPY_WRITE, SPY_RESIZE, SPY_FLUSH, SPY_SET_FILE, SPY_CLOSE_FILE, SPY_LOOK_FILE, SPY_READ };
+	static const int modes[] = { SPY_CUT_BEFORE, SPY_CUT_AFTER };
+	struct scene scene;
+	unsigned points;
+	unsigned shape;
+	unsigned op;
+	unsigned nth;
+	unsigned mode;
+	int reached;
+	int before;
+
+	points = 0;
+	(void)pthread_mutex_lock(&fault_lock);
+	fsync_quick = 1;
+	(void)pthread_mutex_unlock(&fault_lock);
+	for (shape = 0; shape < sizeof(shapes) / sizeof(shapes[0]); shape++) {
+		for (op = 0; op < sizeof(ops) / sizeof(ops[0]); op++) {
+			for (mode = 0; mode < 2U; mode++) {
+				for (nth = 1; nth <= 6U; nth++) {
+					before = test_failures;
+					scene_open(&scene, shapes[shape].base);
+					scene_cut(ops[op], nth, modes[mode]);
+					if (shapes[shape].over != 0)
+						scene_whole(&scene, shapes[shape].size, 2);
+					else
+						scene_first(&scene, shapes[shape].size, 2, shapes[shape].whole);
+					reached = scene_offline(&scene);
+					if (reached != 0) {
+						points++;
+						scene_back(&scene);
+					}
+					scene_done(&scene, shapes[shape].name);
+					scene_close(&scene);
+					if (test_failures != before)
+						fprintf(stderr, "cut sweep: shape %s op %d nth %u mode %d\n", shapes[shape].name, ops[op], nth, modes[mode]);
+					if (reached == 0)
+						break;
+				}
+			}
+		}
+	}
+	(void)pthread_mutex_lock(&fault_lock);
+	fsync_quick = 0;
+	(void)pthread_mutex_unlock(&fault_lock);
+	printf("cut sweep (%s): %u points\n", kind->name, points);
+}
+
+/*
+ * Random sequences of the sending of one change: sizes, a save that replaces
+ * or changes, one or two cuts, saves while it is sent or while the server is
+ * gone, and at times a write of another before the first write of a round.
+ * With nobody else writing, every sequence ends with the server holding the
+ * last save; after another's write it stops with that write kept, or, when the
+ * other only made the file shorter, may end with the save.
+ */
+
+/* The next number below limit, from a generator that a seed repeats. */
+static unsigned
+random_below(
+	struct dice *dice,
+	unsigned limit)
+{
+	dice->state ^= dice->state << 13;
+	dice->state ^= dice->state >> 7;
+	dice->state ^= dice->state << 17;
+	return (unsigned)(dice->state % limit);
+}
+
+/* A size of a file: up to five units, half of them on a multiple of RF_PIECE. */
+static size_t
+random_size(
+	struct dice *dice)
+{
+	if (random_below(dice, 2) != 0U)
+		return (size_t)random_below(dice, 11) * RF_PIECE;
+	return random_below(dice, 5U * UNIT + 1U);
+}
+
+/* The next cut: an operation and the call of it, before, after or, for a write, in part. */
+static void
+random_cut(
+	struct dice *dice)
+{
+	static const int ops[] = { SPY_WRITE, SPY_WRITE, SPY_WRITE, SPY_RESIZE, SPY_FLUSH, SPY_SET_FILE, SPY_CLOSE_FILE, SPY_LOOK_FILE, SPY_READ };
+	uint64_t request;
+	uint64_t requests;
+	unsigned nth;
+	int op;
+
+	op = ops[random_below(dice, sizeof(ops) / sizeof(ops[0]))];
+	nth = 1U + random_below(dice, 3);
+	if (op == SPY_WRITE && random_below(dice, 2) != 0U) {
+		request = random_below(dice, 3) == 0U ? 229376U : UINT64_C(32768) << random_below(dice, 3);
+		requests = random_below(dice, 256);
+		scene_cut_part(nth, request, requests);
+		return;
+	}
+	scene_cut(op, nth, random_below(dice, 2) != 0U ? SPY_CUT_AFTER : SPY_CUT_BEFORE);
+}
+
+/* The bytes of the save that is the last one now are kept for another's bytes to differ from. */
+static void
+random_remember(
+	struct random_run *run)
+{
+	if (run->versions >= RANDOM_VERSIONS)
+		return;
+	run->saved[run->versions] = malloc(run->scene.size + 1U);
+	if (run->saved[run->versions] == NULL)
+		exit(2);
+	memcpy(run->saved[run->versions], run->scene.mine, run->scene.size);
+	run->saved_size[run->versions] = run->scene.size;
+	run->versions++;
+}
+
+/* A byte for place that neither the server, the original, any save nor a hole has. */
+static unsigned char
+random_strange(
+	struct random_run *run,
+	size_t place,
+	unsigned char there)
+{
+	unsigned value;
+	unsigned version;
+	int taken;
+
+	for (value = 1U + random_below(&run->dice, 255); ; value = value % 255U + 1U) {
+		taken = value == there || (place < run->base && value == run->original[place]);
+		for (version = 0; version < run->versions; version++) {
+			if (place < run->saved_size[version] && value == run->saved[version][place])
+				taken = 1;
+		}
+		if (taken == 0)
+			return (unsigned char)value;
+	}
+}
+
+/* Another client writes: one byte, one unit, bytes at the end, or cuts the file. */
+static void
+random_theirs(
+	struct random_run *run)
+{
+	unsigned char *bytes;
+	unsigned char *made;
+	size_t length;
+	size_t size;
+	size_t start;
+	size_t finish;
+	size_t place;
+
+	bytes = scene_server(&run->scene, &length);
+	size = length;
+	if (run->other == OTHER_APPEND)
+		size = length + 1U + random_below(&run->dice, 70000);
+	made = malloc(size + 1U);
+	if (made == NULL)
+		exit(2);
+	memcpy(made, bytes, length);
+	start = 0;
+	finish = 0;
+	if (run->other == OTHER_BYTE && length != 0) {
+		start = random_below(&run->dice, (unsigned)length);
+		finish = start + 1U;
+	} else if (run->other == OTHER_UNIT && length != 0) {
+		start = (size_t)random_below(&run->dice, (unsigned)((length + UNIT - 1U) / UNIT)) * UNIT;
+		finish = start + UNIT < length ? start + UNIT : length;
+	} else if (run->other == OTHER_APPEND) {
+		start = length;
+		finish = size;
+	} else if (run->other == OTHER_CUT && length > 1U) {
+		size = 1U + random_below(&run->dice, (unsigned)length - 1U);
+	}
+
+	/* A file too short for it is left as it is. */
+	if (start != finish || size != length) {
+		for (place = start; place < finish; place++)
+			made[place] = random_strange(run, place, place < length ? bytes[place] : 0);
+		scene_theirs_put(&run->scene, made, size);
+		run->snapshot = made;
+		run->length = size;
+		made = NULL;
+		run->written = 1;
+	}
+	free(made);
+	free(bytes);
+}
+
+/* Another writes before the first write or cut of a round, while it compares or looks. */
+static void
+random_meanwhile(
+	void *server)
+{
+	unsigned writes;
+	unsigned resizes;
+	unsigned times;
+
+	(void)server;
+	(void)pthread_mutex_lock(&spy.lock);
+	writes = spy.writes;
+	resizes = spy.counts[SPY_RESIZE];
+	times = spy.counts[SPY_SET_FILE];
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (writes == 0U && resizes == 0U && times == 0U && random_run->written == 0)
+		random_theirs(random_run);
+}
+
+/* Saves again, in place or over, when the change has not ended. */
+static void
+random_again(
+	struct random_run *run)
+{
+	size_t size;
+	int saved;
+
+	size = random_size(&run->dice);
+	if (random_below(&run->dice, 2) != 0U)
+		saved = scene_over(&run->scene, size, 10U + run->versions);
+	else
+		saved = scene_again(&run->scene, size, 10U + run->versions, (int)random_below(&run->dice, 2));
+	if (saved != 0)
+		random_remember(run);
+}
+
+/* One sequence; returns 1 when it failed. */
+static int
+random_sequence(
+	uint64_t seed,
+	struct random_counts *counts)
+{
+	struct random_run run;
+	char host[64];
+	size_t size;
+	unsigned cuts;
+	unsigned saves;
+	unsigned version;
+	unsigned during;
+	int comparing;
+	int settled;
+	int done;
+	int held;
+	int good;
+
+	memset(&run, 0, sizeof(run));
+	run.dice.state = (seed + 1U) * UINT64_C(0x9e3779b97f4a7c15) | 1U;
+	random_run = &run;
+	run.base = random_size(&run.dice);
+	size = random_below(&run.dice, 7) == 0U ? 0 : random_size(&run.dice);
+	cuts = 1U + random_below(&run.dice, 2);
+	saves = random_below(&run.dice, 3);
+	run.other = random_below(&run.dice, 3) == 0U ? 1U + random_below(&run.dice, 4) : OTHER_NONE;
+	comparing = (int)random_below(&run.dice, 2);
+	run.original = malloc(run.base + 1U);
+	if (run.original == NULL)
+		exit(2);
+	pattern(run.original, run.base, 1);
+	scene_open(&run.scene, run.base);
+	(void)snprintf(host, sizeof(host), "%s", run.scene.world.host);
+
+	/* The first save, cut where the first cut says, and saves while it is sent. */
+	random_cut(&run.dice);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = saves != 0U ? 5 : 0;
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (random_below(&run.dice, 2) != 0U)
+		scene_whole(&run.scene, size, 2);
+	else
+		scene_first(&run.scene, size, 2, (int)random_below(&run.dice, 2));
+	random_remember(&run);
+	for (;;) {
+		during = saves != 0U && random_below(&run.dice, 2) != 0U;
+		if (during != 0U) {
+			pause_ms((int)random_below(&run.dice, 30));
+			random_again(&run);
+			saves--;
+		}
+		if (scene_offline(&run.scene) == 0)
+			break;
+		cuts--;
+
+		/* What happens while the server is gone. */
+		if (saves != 0U && random_below(&run.dice, 2) != 0U) {
+			random_again(&run);
+			saves--;
+		}
+		if (run.other != OTHER_NONE && comparing == 0 && run.written == 0)
+			random_theirs(&run);
+		if (cuts != 0U)
+			random_cut(&run.dice);
+		else
+			spy_plan(0, 0, SPY_PASS, 0, 0);
+		if (run.other != OTHER_NONE && comparing != 0 && run.written == 0)
+			spy_before(random_below(&run.dice, 2) != 0U ? SPY_READ : SPY_LOOK_FILE, 1, random_meanwhile);
+		scene_back(&run.scene);
+	}
+
+	settled = scene_settle(&run.scene);
+	spy_before(SPY_OPS, 0, NULL);
+	done = settled == 0 && server_is(&run.scene.world, "a.txt", run.scene.mine, run.scene.size);
+	held = settled == 1 && scene_error(&run.scene) == ESTALE && run.written != 0 &&
+	       server_is(&run.scene.world, "a.txt", run.snapshot, run.length);
+	if (run.written == 0)
+		good = done;
+	else if (run.other == OTHER_CUT)
+		good = done || held;
+	else
+		good = held;
+	if (good == 0) {
+		fprintf(stderr, "random: seed %llu (%s): settled %d errno %d other %u written %d base %zu size %zu\n",
+			(unsigned long long)seed, kind->name, settled, settled == 1 ? scene_error(&run.scene) : 0, run.other, run.written,
+			run.base, run.scene.size);
+		counts->failed++;
+	} else if (run.written == 0) {
+		counts->sent++;
+	} else if (held != 0) {
+		counts->stopped++;
+	} else {
+		counts->shortened++;
+	}
+
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.write_delay_ms = 0;
+	(void)pthread_mutex_unlock(&spy.lock);
+	scene_close(&run.scene);
+	rf_fake_reset(host);
+	for (version = 0; version < run.versions; version++)
+		free(run.saved[version]);
+	free(run.snapshot);
+	free(run.original);
+	random_run = NULL;
+	return good == 0;
+}
+
+/* count sequences from seed with the kind of server now set. */
+static void
+test_cut_random(
+	uint64_t seed,
+	unsigned count)
+{
+	struct random_counts counts;
+	unsigned index;
+	int failed;
+
+	memset(&counts, 0, sizeof(counts));
+	(void)pthread_mutex_lock(&fault_lock);
+	fsync_quick = 1;
+	(void)pthread_mutex_unlock(&fault_lock);
+	for (index = 0; index < count; index++) {
+		failed = random_sequence(seed + index, &counts);
+		CHECK(failed == 0);
+		if (index % 500U == 499U)
+			printf("random (%s): %u of %u done, %u failed\n", kind->name, index + 1U, count, counts.failed);
+	}
+	(void)pthread_mutex_lock(&fault_lock);
+	fsync_quick = 0;
+	(void)pthread_mutex_unlock(&fault_lock);
+	printf("random (%s): %u sequences from seed %llu: %u sent, %u stopped at another's write, %u sent after another made it shorter, %u failed\n",
+	       kind->name, count, (unsigned long long)seed, counts.sent, counts.stopped, counts.shortened, counts.failed);
 }
