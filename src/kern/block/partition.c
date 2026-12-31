@@ -84,6 +84,9 @@ partition_scan(
 	    capacity == 0)
 		return -EINVAL;
 
+	/* Forgets the kind of table of an earlier scan; a reader that finds one records it. */
+	disk_set_table(disk, "");
+
 	/* Delegates to the scheme. */
 	count = active_scheme->scan(active_scheme, disk, entries, capacity);
 

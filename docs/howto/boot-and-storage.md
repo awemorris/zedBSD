@@ -39,8 +39,10 @@ takes the same prefix. The BIOS loaders do not read UFS and stop on such a
 path. Remaining lines become kernel parameters. A missing configuration, an
 invalid kernel or an over-limit record is shown, and no other kernel is started
 by itself: a BIOS loader stops, and the amd64 UEFI loader uses the settings
-before the current ones (`zedbsd.bak`) when `zedbsd.cfg` cannot be used, and
-otherwise shows a [failure screen](#when-the-system-does-not-start). UEFI
+before the current ones (`zedbsd.bak`) when `zedbsd.cfg` cannot be used, or,
+when no settings on the boot volume can be used, the copy of them that a zedBSD
+partition keeps. Otherwise it shows a
+[failure screen](#when-the-system-does-not-start). UEFI
 LoadOptions does not replace the configuration file. See the exact
 [parameter contract](../specs/kernel-boot-parameters.md).
 
@@ -136,7 +138,10 @@ line, with no blanks and no comments. Copy it to `zedbsd.bak` first; the loader
 uses that file when `zedbsd.cfg` cannot be used. A `zedbsd.bad` there is a
 `zedbsd.cfg` that could not be used and was replaced. `/boot/zedbsd.cfg` on the
 root partition is a copy that `boot_confirm` keeps; editing it normally has no
-effect, as the loader reads the files on the boot volume.
+effect, as the loader reads the files on the boot volume. Only when none of
+them can be used does the loader start the copy, when exactly one zedBSD
+partition of the disk holds one that names it as the root (`rootpart=PARTUUID=`),
+and the screen says so.
 
 ## When the system does not start
 
@@ -153,13 +158,14 @@ Work down this list:
    the stop.
 4. Start the [recovery system](#recovery).
 
-When the loader itself cannot start the system (no usable settings, a missing
-kernel or root partition, a `video=` mode the screen does not have), it shows
-**zedBSD could not be started** with the reason and offers, where they exist,
-**Start the kernel before** and **Start with the settings before**, and always
-**Choose what to start**, **Recovery**, **Command line** and **Restart**. It
-waits there. When the start was the one-time `zedonce.cfg`, it restarts with
-the usual settings after 60 seconds unless a key is pressed.
+When the loader itself cannot start the system (no usable settings and no
+usable copy of them, a missing kernel or root partition, a `video=` mode the
+screen does not have), it shows **zedBSD could not be started** with the reason
+and offers, where they exist, **Start the kernel before** and **Start with the
+settings before**, and always **Choose what to start**, **Recovery**, **Command
+line** and **Restart**. It waits there. When the start was the one-time
+`zedonce.cfg`, it restarts with the usual settings after 60 seconds unless a
+key is pressed.
 
 For a shell in place of init for one start, type `boot init=/bin/sh` at the
 `ok` prompt. It asks for no password.

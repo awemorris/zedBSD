@@ -18,6 +18,15 @@ or else the saved settings once they are confirmed, or else
 or else, when that cannot be used,
 .IR zedbsd.bak ,
 the settings before it.
+When no file of that volume can be used, it starts the copy of the settings
+that
+.BR bootconfirm (8)
+keeps as
+.I /boot/zedbsd.cfg
+on a zedBSD partition of the disk, when exactly one partition holds a copy
+whose
+.B rootpart=PARTUUID=
+names that partition, and says so on the screen.
 The
 .B kernel=
 line names the kernel, and the other lines become the string of boot
@@ -238,6 +247,9 @@ Settings saved in the boot menu and not yet confirmed.
 .TP
 .I /boot/boot0/zedonce.cfg
 Settings for one start.
+.TP
+.I /boot/zedbsd.cfg
+The copy of the settings on the root partition.
 .TP
 .I /sbin/init
 The first program.

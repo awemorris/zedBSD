@@ -10,10 +10,11 @@
  * value: a constant where the check worked its value out, and otherwise the
  * instructions that compute it, the operands left to right.
  *
- * So far: names of values, reads of memory, parts of vectors, structures and
- * arrays, scalars, vectors and structures put together from their arguments,
- * the operators (emit-operator.c), the calls of the module's functions
- * (emit-call.c) and the built-in functions (emit-builtin.c).
+ * So far: names of values, reads of memory, parts of vectors, matrices,
+ * structures and arrays, the values put together from their arguments and
+ * bitcast (emit-convert.c), the operators (emit-operator.c), the calls of the
+ * module's functions (emit-call.c) and the built-in functions
+ * (emit-builtin.c).
  */
 
 #include "wgsl/emit-internal.h"
@@ -41,7 +42,7 @@ static uint32_t expression_element(struct wgsl_emitter *emitter, uint32_t node, 
 static uint32_t expression_kept(struct wgsl_emitter *emitter, uint32_t base_node, uint32_t base_type);
 static uint32_t expression_load(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t expression_call(struct wgsl_emitter *emitter, uint32_t node);
-static uint32_t expression_structure(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
+static uint32_t expression_composite(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
 
 /*
  * Gives the id of the value of an expression, of the type its parent takes it
@@ -523,8 +524,7 @@ expression_load(
 
 /*
  * A call of a function of the module or of a built-in one, or one that puts a
- * value together: a scalar, a vector or a structure.  Matrices and arrays are
- * not put together yet.
+ * value together: a scalar, a vector, a matrix, an array or a structure.
  */
 static uint32_t
 expression_call(
@@ -544,6 +544,10 @@ expression_call(
 	target = emitter->checked->names.targets[callee];
 	if ((target & WGSL_TARGET_PREDECLARED) != 0U) {
 		row = wgsl_predeclared_at(target & ~WGSL_TARGET_PREDECLARED);
+		if ((target & ~WGSL_TARGET_PREDECLARED) == WGSL_NAME_BITCAST) {
+			id = wgsl_emit_bitcast(emitter, node);
+			return id;
+		}
 		if (row->kind == WGSL_PREDECLARED_FUNCTION) {
 			id = wgsl_emit_builtin(emitter, node, target & ~WGSL_TARGET_PREDECLARED);
 			return id;
@@ -558,7 +562,7 @@ expression_call(
 			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 	}
 
-	/* Scalars, vectors and structures are put together from their arguments. */
+	/* A value is put together from its arguments. */
 	type = wgsl_emit_type_of(emitter, node);
 	found = wgsl_type_at(&emitter->checked->types, type);
 	switch (found->kind) {
@@ -567,10 +571,12 @@ expression_call(
 	case WGSL_TYPE_U32:
 	case WGSL_TYPE_F32:
 	case WGSL_TYPE_VECTOR:
+	case WGSL_TYPE_MATRIX:
 		id = wgsl_emit_construct(emitter, node, type);
 		break;
+	case WGSL_TYPE_ARRAY:
 	case WGSL_TYPE_STRUCT:
-		id = expression_structure(emitter, node, type);
+		id = expression_composite(emitter, node, type);
 		break;
 	default:
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
@@ -580,9 +586,9 @@ expression_call(
 	return id;
 }
 
-/* A structure of its members in order. */
+/* A structure of its members, or an array of its elements, in order. */
 static uint32_t
-expression_structure(
+expression_composite(
 	struct wgsl_emitter *emitter,
 	uint32_t node,
 	uint32_t type)
@@ -590,25 +596,30 @@ expression_structure(
 	const struct wgsl_type *found;
 	uint32_t *parts;
 	uint32_t argument;
+	uint32_t wanted;
 	uint32_t count;
 	uint32_t type_id;
 	uint32_t id;
 
-	/* One argument for each member. */
+	/* One argument for each member or element. */
 	found = wgsl_type_at(&emitter->checked->types, type);
-	parts = glsl_alloc(&emitter->arena, ((size_t)found->member_count + 1U) * sizeof(*parts));
+	if (found->kind == WGSL_TYPE_STRUCT)
+		wanted = found->member_count;
+	else
+		wanted = wgsl_emit_array_length(emitter, type);
+	parts = glsl_alloc(&emitter->arena, ((size_t)wanted + 1U) * sizeof(*parts));
 	count = 0U;
 	for (argument = emitter->tree->nodes[node].b; argument != 0U; argument = emitter->tree->nodes[argument].next) {
-		if (count >= found->member_count)
+		if (count >= wanted)
 			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 		parts[count] = wgsl_emit_value(emitter, argument);
 		count++;
 	}
 
-	/* The structure of them. */
+	/* The whole of them. */
 	type_id = wgsl_emit_type(emitter, type, WGSL_FORM_VALUE);
 	id = wgsl_emit_op(emitter, SPV_OP_COMPOSITE_CONSTRUCT, type_id, parts, count);
 
-	/* Succeeded: the structure. */
+	/* Succeeded: the value. */
 	return id;
 }

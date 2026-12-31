@@ -81,6 +81,9 @@ wgsl_emit_inputs(
 	size_t index;
 	int status;
 
+	/* What a discard of the run needs, before any statement. */
+	wgsl_emit_flow_start(emitter);
+
 	/* The values the entry point takes, in the order of its parameters and their members. */
 	entry = emitter->request->entry;
 	status = wgsl_entry_io(emitter->validated, entry, 0, &emitter->inputs);
@@ -128,6 +131,9 @@ wgsl_emit_outputs(
 	uint32_t id;
 	size_t index;
 	int status;
+
+	/* A fragment that discarded gives nothing. */
+	wgsl_emit_kill(emitter);
 
 	/* The values the entry point gives, in the order of its result's members. */
 	status = wgsl_entry_io(emitter->validated, emitter->request->entry, 1, &emitter->outputs);

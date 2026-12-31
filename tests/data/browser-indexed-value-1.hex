@@ -226,3 +226,26 @@ ff
 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62
 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62
 62 62 62 62
+#
+# A third value: the letters and the bytes item added after the first two
+# samples.  A resizable buffer (Z) that may grow to 8 bytes, a view of it by
+# reference, an Error with a cause (C), one that is its own cause, a FileList
+# (Y) that names one File twice, and buffers of one and of no bytes (07).
+@later-kinds
+01
+# root object, 7 properties
+6f 87
+# z: resizable buffer, at most 8, bytes 01 02
+7a 5a 88 07 02 01 02
+# v: Uint8Array of z (reference 1), offset 1, length 1
+76 56 05 0a 55 69 6e 74 38 41 72 72 61 79 72 81 81 81
+# c: Error "why" with the cause 5
+63 43 05 05 45 72 72 6f 72 05 03 77 68 79 64 85
+# s: TypeError "self" that is its own cause (reference 4)
+73 43 05 09 54 79 70 65 45 72 72 6f 72 05 04 73 65 6c 66 72 84
+# f: FileList of 2: the File "a", 7, "t/x", bytes 68 69; then it again (6)
+66 59 82 46 61 87 05 03 74 2f 78 07 02 68 69 72 86
+# x: fixed buffer of one byte
+78 58 07 01 09
+# e: fixed buffer of no bytes
+65 58 07 00

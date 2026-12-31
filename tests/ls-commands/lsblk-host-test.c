@@ -29,6 +29,7 @@
 
 /* The records of the list's fake devices are made by fake_device. */
 static void test_block_table_step3(void);
+static void test_hardware_names(void);
 
 /*
  * Makes a list of count all-zero records with no parent, as the header allows.
@@ -648,6 +649,86 @@ test_block_table_step3(void)
 }
 
 /*
+ * The names of the hardware are attached by name whatever step 2 answered;
+ * an entry with no name is skipped, and a string the kernel did not terminate
+ * is cut at the end of its field.
+ */
+static void
+test_hardware_names(void)
+{
+	struct lsblk_list list;
+	struct system_block_info entries[4];
+	size_t i;
+	int error;
+
+	/* A disk root could open, its partition, a disk the table lacks, one with full fields, and a nameless record. */
+	list = fake_list(5);
+	fake_device(&list, 0, "sda", LSBLK_KNOWN_NODE | LSBLK_KNOWN_GEOMETRY, LSBLK_TYPE_DISK, 1, 0, 0);
+	fake_device(&list, 1, "sda1", LSBLK_KNOWN_NODE, LSBLK_TYPE_UNKNOWN, 0, 0, 0);
+	fake_device(&list, 2, "nvme0n1", LSBLK_KNOWN_NODE, LSBLK_TYPE_UNKNOWN, 0, 0, 0);
+	fake_device(&list, 3, "sdb", LSBLK_KNOWN_NODE, LSBLK_TYPE_UNKNOWN, 0, 0, 0);
+	fake_device(&list, 4, "", LSBLK_KNOWN_NODE, LSBLK_TYPE_UNKNOWN, 0, 0, 0);
+	list.devices[1].refused = EACCES;
+
+	memset(entries, 0, sizeof(entries));
+	for (i = 0U; i < 4U; i++) {
+		entries[i].version = KERN_SYSTEM_BLOCK_VERSION;
+		entries[i].struct_size = sizeof(entries[i]);
+		entries[i].info.version = KERN_BLOCK_VERSION;
+		entries[i].info.struct_size = sizeof(entries[i].info);
+	}
+
+	snprintf(entries[0].info.name, sizeof(entries[0].info.name), "sda");
+	snprintf(entries[0].vendor, sizeof(entries[0].vendor), "SanDisk");
+	snprintf(entries[0].model, sizeof(entries[0].model), "Cruzer Blade");
+	snprintf(entries[0].serial, sizeof(entries[0].serial), "4C530001230101");
+	snprintf(entries[0].table, sizeof(entries[0].table), "dos");
+
+	snprintf(entries[1].info.name, sizeof(entries[1].info.name), "sda1");
+	snprintf(entries[1].table, sizeof(entries[1].table), "dos");
+
+	/* This one has no name, so it must match nothing, not even the record with none. */
+	snprintf(entries[2].model, sizeof(entries[2].model), "nameless");
+
+	snprintf(entries[3].info.name, sizeof(entries[3].info.name), "sdb");
+	memset(entries[3].vendor, 'V', sizeof(entries[3].vendor));
+	memset(entries[3].model, 'M', sizeof(entries[3].model));
+	memset(entries[3].serial, 'S', sizeof(entries[3].serial));
+	memset(entries[3].table, 'T', sizeof(entries[3].table));
+
+	error = lsblk_attach_hardware(&list, entries, 4);
+	CHECK_UNSIGNED(error, 0);
+
+	CHECK((list.devices[0].known & LSBLK_KNOWN_HARDWARE) != 0);
+	CHECK_STRING(list.devices[0].vendor, "SanDisk");
+	CHECK_STRING(list.devices[0].model, "Cruzer Blade");
+	CHECK_STRING(list.devices[0].serial, "4C530001230101");
+	CHECK_STRING(list.devices[0].table, "dos");
+	CHECK_UNSIGNED(list.devices[0].refused, 0);
+
+	CHECK((list.devices[1].known & LSBLK_KNOWN_HARDWARE) != 0);
+	CHECK_STRING(list.devices[1].model, "");
+	CHECK_STRING(list.devices[1].table, "dos");
+	CHECK_UNSIGNED(list.devices[1].refused, EACCES);
+
+	CHECK((list.devices[2].known & LSBLK_KNOWN_HARDWARE) == 0);
+	CHECK((list.devices[4].known & LSBLK_KNOWN_HARDWARE) == 0);
+
+	/* The full fields keep one byte for the end: 11, 47, 31 and 7 characters. */
+	CHECK_UNSIGNED(strlen(list.devices[3].vendor), 11);
+	CHECK_UNSIGNED(strlen(list.devices[3].model), 47);
+	CHECK_UNSIGNED(strlen(list.devices[3].serial), 31);
+	CHECK_UNSIGNED(strlen(list.devices[3].table), 7);
+
+	/* Arguments out of range. */
+	CHECK_UNSIGNED(lsblk_attach_hardware(NULL, entries, 4), EINVAL);
+	CHECK_UNSIGNED(lsblk_attach_hardware(&list, NULL, 4), EINVAL);
+	CHECK_UNSIGNED(lsblk_attach_hardware(&list, NULL, 0), 0);
+
+	lsblk_list_free(&list);
+}
+
+/*
  * Runs every group of checks.
  */
 int
@@ -668,6 +749,7 @@ main(
 	test_system_steps(argv[1]);
 	test_bad_input();
 	test_block_table_step3();
+	test_hardware_names();
 
 	/* Reports. */
 	return check_finish("lsblk");
