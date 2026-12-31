@@ -244,6 +244,11 @@ main(int argc, char **argv)
 		if (app.system != NULL)
 			se_system_poll(&app);
 		se_cloud_poll(&app);
+		/* A list of licenses or a text being read is taken before the next action. */
+		while (se_licenses_wait(&app) >= 0) {
+			(void)usleep(2000);
+			se_licenses_poll(&app);
+		}
 		if (app.dirty != 0)
 			se_ui_draw(&app, &canvas);
 		if (sscanf(argv[index], "move=%d,%d", &x, &y) == 2) {

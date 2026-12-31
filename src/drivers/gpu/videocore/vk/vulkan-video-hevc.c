@@ -327,6 +327,9 @@ struct video_command {
  * parameters object's to take, or freed with the chain.
  */
 struct video_chain {
+	/* The chain is a profile's own, which carries no profile list. */
+	bool of_profile;
+
 	bool has_h265_profile;
 	uint32_t profile_idc;
 	bool has_profile_list;
@@ -2123,7 +2126,6 @@ read_fields(
 	struct video_chain *chain,
 	uint32_t depth)
 {
-	struct video_chain nested;
 	uint64_t present;
 	uint64_t count;
 	uint64_t item;
@@ -2143,6 +2145,8 @@ read_fields(
 		break;
 	case VIDEO_TYPE_PROFILE_LIST:
 		/* [count][array]{profile}: every profile must be H.265 decode; the first refusal is kept. */
+		if (chain->of_profile)
+			reader->error = 1;
 		chain->has_profile_list = true;
 		(void)drv_i915_wire_read_u32(reader);
 		count = drv_i915_wire_read_u64(reader);
@@ -2168,9 +2172,7 @@ read_fields(
 			value = drv_i915_wire_read_u32(reader);
 			if (value != VIDEO_TYPE_H265_PARAMETERS_ADD)
 				reader->error = 1;
-			kern_memset(&nested, 0, sizeof(nested));
-			read_chain(reader, &nested, depth + 1U);
-			chain_free(&nested);
+			read_chain(reader, chain, depth + 1U);
 			read_add(reader, chain);
 		}
 
@@ -2227,6 +2229,7 @@ read_profile(
 
 	/* The type, then the chain that carries the H.265 profile, then the fields. */
 	kern_memset(&chain, 0, sizeof(chain));
+	chain.of_profile = true;
 	type = drv_i915_wire_read_u32(reader);
 	if (type != VIDEO_TYPE_PROFILE)
 		reader->error = 1;
