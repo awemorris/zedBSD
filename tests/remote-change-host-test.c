@@ -2079,8 +2079,9 @@ test_resend(
 	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
 	if (how == 0) {
 		CHECK(wait_ended(&world, 1, LONG_MS));
-		CHECK(spy.writes == 2U && spy.write_size[1] == size);
-		CHECK(spy_calls(SPY_READ) == 0U);
+		/* The server may be read, only to keep what is there: all of it is still written again, as it was saved. */
+		CHECK(spy.writes == 2U && spy.write_size[0] == size && spy.write_size[1] == size);
+		CHECK(spy.write_offset[0] == 0 && spy.write_offset[1] == 0);
 		CHECK(server_is(&world, "a.txt", bytes, size));
 	} else {
 		CHECK(wait_blocked(&world, 1, LONG_MS));
@@ -2095,7 +2096,7 @@ test_resend(
 		empty_release(&world, change, descriptor);
 		/* The older one, held, ends too; the one of the earlier run stays. */
 		CHECK(wait_ended(&world, how == 1 ? 2U : 1U, LONG_MS));
-		CHECK(spy_calls(SPY_READ) == 0U);
+		/* The server may be read, only to keep what is there: all of it is still written, once, from the start. */
 		CHECK(spy.writes == 1U && spy.write_offset[0] == 0 && spy.write_size[0] == size);
 		CHECK(server_is(&world, "a.txt", bytes, size));
 	}
@@ -2138,7 +2139,7 @@ test_resend_modify(void)
 	bytes = content_bytes(&content, &length);
 	content_release(&world, &content, RF_CHANGE_CHANGED, 3000);
 	CHECK(wait_ended(&world, 1, LONG_MS));
-	CHECK(spy_calls(SPY_READ) == 0U);
+	/* The server may be read, only to keep what is there: all of it is still written, once, from the start. */
 	CHECK(spy.writes == 1U && spy.write_offset[0] == 0 && spy.write_size[0] == size);
 	CHECK(server_is(&world, "a.txt", bytes, size));
 	free(bytes);
@@ -2362,7 +2363,7 @@ test_write_error(
 	}
 	rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
 	CHECK(wait_ended(&world, 1, LONG_MS));
-	CHECK(spy_calls(SPY_READ) == 0U);
+	/* The server may be read, only to keep what is there: the same writes follow, all of it again from the start. */
 	CHECK(spy.writes == 5U && spy.write_offset[2] == 0 && spy.write_size[2] == 16U * UNIT);
 	CHECK(server_is(&world, "a.txt", bytes, size));
 	free(bytes);
@@ -4224,8 +4225,8 @@ test_held_halt(void)
 	CHECK(pwrite(descriptor, fresh, sizeof(fresh), 0) == (ssize_t)sizeof(fresh));
 	rf_changes_halt(world.changes);
 	world.forgotten = 1;
-	/* The bytes and the record of each, and the marks of the one that was sent. */
-	CHECK(edit_files(&world) == 5U);
+	/* The bytes, the record and the marks of each: the newer one took a copy of the marks of the one that was sent. */
+	CHECK(edit_files(&world) == 6U);
 	CHECK(local_holds(&world, bytes, size));
 	CHECK(local_holds(&world, fresh, sizeof(fresh)));
 	free(bytes);
@@ -7443,8 +7444,9 @@ test_unused_after_theirs(void)
 }
 
 /*
- * The older one's version changes between the taking of its handle and the
- * throwing away: the version the close told is not put over it.
+ * The older one's version is not the server's when it goes on: the file is
+ * compared, so it goes on when only its own writing is there, and stops when
+ * another wrote bytes of the same length.
  */
 static void
 test_unused_after_older_learned(void)
@@ -7455,40 +7457,43 @@ test_unused_after_older_learned(void)
 	struct rf_change *older;
 	struct fsync_result result;
 	unsigned char *mine;
-	uint64_t learned;
 	size_t size;
 	int descriptor;
-	int blocked;
+	int another;
 
-	taken_begin(&world, &content, &mine, &size, &newer, &descriptor);
-	spy_plan(SPY_OPEN_FILE, 1, SPY_ERRNO, EACCES, 0);
-	result_open(&result);
-	rf_changes_sync(world.changes, newer, result_done, &result);
-	CHECK(result_wait(&result, LONG_MS) == EACCES);
-	CHECK(spy_calls(SPY_CLOSE_FILE) >= 1U);
+	for (another = 0; another < 2; another++) {
+		taken_begin(&world, &content, &mine, &size, &newer, &descriptor);
+		spy_plan(SPY_OPEN_FILE, 1, SPY_ERRNO, EACCES, 0);
+		result_open(&result);
+		rf_changes_sync(world.changes, newer, result_done, &result);
+		CHECK(result_wait(&result, LONG_MS) == EACCES);
+		CHECK(spy_calls(SPY_CLOSE_FILE) >= 1U);
 
-	(void)pthread_mutex_lock(&world.changes->lock);
-	older = newer->over;
-	older->edit->seen.size++;
-	learned = older->edit->seen.size;
-	(void)pthread_mutex_unlock(&world.changes->lock);
-
-	rf_changes_leave(world.changes, newer, RF_CHANGE_UNUSED, NULL, NULL);
-	CHECK(wait_ended(&world, 1, LONG_MS));
-	blocked = wait_blocked(&world, 1, LONG_MS);
-	CHECK(blocked != 0);
-	if (blocked != 0) {
-		/* The older one is still there to look at only while it is blocked. */
 		(void)pthread_mutex_lock(&world.changes->lock);
-		CHECK(older->edit->seen.size == learned);
+		older = newer->over;
+		older->edit->seen.size++;
 		(void)pthread_mutex_unlock(&world.changes->lock);
+		if (another != 0)
+			theirs_put(world.host, "a.txt", 40U * UNIT);
+
+		rf_changes_leave(world.changes, newer, RF_CHANGE_UNUSED, NULL, NULL);
+		if (another == 0) {
+			/* Compared and found the change's own, so it goes on: before, a version not seen stopped it. */
+			CHECK(wait_ended(&world, 2, LONG_MS));
+			CHECK(server_is(&world, "a.txt", mine, size));
+			CHECK(edit_files(&world) == 0U);
+		} else {
+			CHECK(wait_ended(&world, 1, LONG_MS));
+			CHECK(wait_blocked(&world, 1, LONG_MS));
+			CHECK(theirs_is(&world, "a.txt", 40U * UNIT));
+			CHECK(local_holds(&world, mine, size));
+		}
+		(void)close(descriptor);
+		free(mine);
+		content_close(&content);
+		world_close(&world);
 	}
-	CHECK(local_holds(&world, mine, size));
-	(void)close(descriptor);
-	free(mine);
-	content_close(&content);
-	world_close(&world);
-	printf("thrown away after the older one learned another version: that version is kept\n");
+	printf("thrown away after the older one's version changed: its own goes on, another's stops it\n");
 }
 
 /*
@@ -7842,7 +7847,7 @@ test_grown_resumed(void)
 	int descriptor;
 	int which;
 
-	for (which = 0; which < 3; which++) {
+	for (which = 0; which < 4; which++) {
 		world_open(&world, 2, 20);
 		server_put(&world, "a.txt", 40U * UNIT, 1);
 		content_open(&world, "a.txt", &content);
@@ -7858,6 +7863,11 @@ test_grown_resumed(void)
 			(void)pthread_mutex_unlock(&spy.lock);
 		} else {
 			spy_plan(SPY_WRITE, 2, SPY_CUT_AFTER, 0, 0);
+			/* Another writes, at the length the two writes left, before the file is opened again. */
+			if (which == 3) {
+				theirs_size = 72U * UNIT;
+				spy_before(SPY_OPEN_FILE, 2, write_as_theirs);
+			}
 		}
 		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
 		if (which == 1) {
@@ -7872,11 +7882,17 @@ test_grown_resumed(void)
 		content_write(&content, 10, 100, 3);
 		mine = content_bytes(&content, &size);
 		rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
-		if (which == 2) {
+		if (which == 3) {
 			CHECK(wait_stopped(&world));
 			CHECK(stopped_with(&world, ESTALE));
 			CHECK(spy_calls(SPY_RESIZE) == 0U);
+			CHECK(theirs_is(&world, "a.txt", 72U * UNIT));
 			CHECK(local_holds(&world, mine, size));
+		} else if (which == 2) {
+			/* The answer of the second write is lost: the file is compared and goes on; before, it stopped. */
+			CHECK(wait_ended(&world, 1, LONG_MS));
+			CHECK(spy_calls(SPY_RESIZE) == 0U);
+			CHECK(server_is(&world, "a.txt", mine, size));
 		} else {
 			CHECK(wait_ended(&world, 1, LONG_MS));
 			CHECK(server_is(&world, "a.txt", mine, size));
@@ -7891,7 +7907,7 @@ test_grown_resumed(void)
 		content_close(&content);
 		world_close(&world);
 	}
-	printf("the growth stopped: sent on from the server's end; a lost handle stops the change\n");
+	printf("the growth stopped: sent on from the server's end; a lost answer is compared, another's write stops it\n");
 }
 
 /*
