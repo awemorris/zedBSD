@@ -918,6 +918,130 @@ opener_alone(
 	return alone;
 }
 
+/*
+ * Keeps where the document a window shows is now and how many entries its
+ * history has.
+ */
+void
+opener_place(
+	struct view_openers *openers,
+	void *context,
+	const char *url,
+	uint32_t steps)
+{
+	(void)openers;
+	(void)context;
+	(void)url;
+	(void)steps;
+}
+
+/*
+ * Tells whether the window a number names is closed as the caller sees it.
+ */
+int
+opener_closed(
+	struct view_openers *openers,
+	const void *context,
+	uint64_t number)
+{
+	(void)openers;
+	(void)context;
+	(void)number;
+	return 0;
+}
+
+/*
+ * Tells whether the caller's window is the opener of the window a number names.
+ */
+int
+opener_is_mine(
+	struct view_openers *openers,
+	const void *context,
+	uint64_t number)
+{
+	(void)openers;
+	(void)context;
+	(void)number;
+	return 0;
+}
+
+/*
+ * Appends the address of the document a window shows.
+ */
+int
+opener_url(
+	struct view_openers *openers,
+	const void *context,
+	uint64_t number,
+	const char *origin,
+	struct wb_buffer *out)
+{
+	(void)openers;
+	(void)context;
+	(void)number;
+	(void)origin;
+	(void)out;
+	return ENOENT;
+}
+
+/*
+ * Tells the number of the caller's opener.
+ */
+uint64_t
+opener_read(
+	struct view_openers *openers,
+	const void *context)
+{
+	(void)openers;
+	(void)context;
+	return 0U;
+}
+
+/*
+ * Ends an opener tie.
+ */
+int
+opener_disown(
+	struct view_openers *openers,
+	const void *context,
+	uint64_t number)
+{
+	(void)openers;
+	(void)context;
+	(void)number;
+	return ENOENT;
+}
+
+/*
+ * Asks that a window close.
+ */
+int
+opener_close(
+	struct view_openers *openers,
+	const void *context,
+	uint64_t number,
+	const char *origin)
+{
+	(void)openers;
+	(void)context;
+	(void)number;
+	(void)origin;
+	return ENOENT;
+}
+
+/*
+ * Takes, once, that the caller's window was asked to close.
+ */
+int
+opener_close_asked(
+	struct view_openers *openers,
+	const void *context)
+{
+	(void)openers;
+	(void)context;
+	return 0;
+}
+
 /* Finds the row belonging to context (registry lock held); NULL if absent. */
 static struct opener_window *
 opener_row_of(

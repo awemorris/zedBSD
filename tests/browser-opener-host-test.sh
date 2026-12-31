@@ -18,7 +18,7 @@ mkdir -p "$work" || { echo "$name: FAIL (mkdir)"; exit 1; }
 
 cc_plain=${CC:-clang}
 cc_san=${SAN_CC:-gcc}
-sources="userland/desktop/libbrowser/view/opener.c userland/desktop/libbrowser/base/vector.c userland/desktop/libbrowser/base/thread.c userland/tests/browser-threads/threads-posix.c"
+sources="userland/desktop/libbrowser/view/opener.c userland/desktop/libbrowser/base/vector.c userland/desktop/libbrowser/base/buffer.c userland/desktop/libbrowser/base/utf.c userland/desktop/libbrowser/base/thread.c userland/tests/browser-threads/threads-posix.c"
 includes="-I. -Iapps/keiland/include -Iuserland/desktop/libbrowser"
 cflags="-std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror"
 failed=0
@@ -78,8 +78,8 @@ run_bin unit-tsan "$work/unit-tsan" ""
 
 # 5. Internal state checks (CLOSING + group-mismatch filtering + row count == 0) under ASan.
 "$cc_san" $cflags -fsanitize=address,undefined -fno-omit-frame-pointer -DOPENER_TEST_INTERNALS $includes \
-    tests/browser-opener-host-test.c userland/desktop/libbrowser/base/vector.c \
-    userland/desktop/libbrowser/base/thread.c userland/tests/browser-threads/threads-posix.c \
+    tests/browser-opener-host-test.c userland/desktop/libbrowser/base/vector.c userland/desktop/libbrowser/base/buffer.c \
+    userland/desktop/libbrowser/base/utf.c userland/desktop/libbrowser/base/thread.c userland/tests/browser-threads/threads-posix.c \
     -lpthread -o "$work/internals-asan" || {
 	echo "FAIL build-internals-asan"
 	exit 1
@@ -104,12 +104,16 @@ EOF
 "$cc_san" $cflags -fsanitize=address,undefined -fno-omit-frame-pointer $includes -include "$work/alloc-wrap.h" \
     -c userland/desktop/libbrowser/base/thread.c -o "$work/thread-alloc.o" &&
 "$cc_san" $cflags -fsanitize=address,undefined -fno-omit-frame-pointer $includes -include "$work/alloc-wrap.h" \
+    -c userland/desktop/libbrowser/base/buffer.c -o "$work/buffer-alloc.o" &&
+"$cc_san" $cflags -fsanitize=address,undefined -fno-omit-frame-pointer $includes -include "$work/alloc-wrap.h" \
+    -c userland/desktop/libbrowser/base/utf.c -o "$work/utf-alloc.o" &&
+"$cc_san" $cflags -fsanitize=address,undefined -fno-omit-frame-pointer $includes -include "$work/alloc-wrap.h" \
     -c userland/tests/browser-threads/threads-posix.c -o "$work/threads-posix-alloc.o" &&
 "$cc_san" $cflags -fsanitize=address,undefined -fno-omit-frame-pointer -DOPENER_TEST_ALLOC $includes \
     -c tests/browser-opener-host-test.c -o "$work/test-alloc.o" &&
 "$cc_san" $cflags -fsanitize=address,undefined -fno-omit-frame-pointer \
     "$work/test-alloc.o" "$work/opener-alloc.o" "$work/vector-alloc.o" \
-    "$work/thread-alloc.o" "$work/threads-posix-alloc.o" -lpthread -o "$work/alloc-asan" || {
+    "$work/buffer-alloc.o" "$work/utf-alloc.o" "$work/thread-alloc.o" "$work/threads-posix-alloc.o" -lpthread -o "$work/alloc-asan" || {
 	echo "FAIL build-alloc-asan"
 	exit 1
 }
