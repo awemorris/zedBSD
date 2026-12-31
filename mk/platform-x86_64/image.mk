@@ -74,8 +74,9 @@ ZEDBSD_CONFIG_SRC := mk/platform-x86_64/zedbsd.cfg
 
 # CONFIG_BOOT_SPLASH: an image that starts by UEFI keeps the firmware's logo
 # on the screen (logo=firmware) under a quiet boot's turning dots.  The
-# loader's first screen, which would draw over it, is not waited for
-# (menu.wait=0); a key typed by then still opens the boot menu.
+# loader shows no first screen, which would draw over it, and does not stop to
+# wait for a key (menu.wait=0); a key typed while it ran still opens the boot
+# menu.
 FIRMWARE_LOGO := $(if $(filter uefi native hybrid,$(VARIANT)),$(filter y,$(CONFIG_BOOT_SPLASH)))
 
 BOOT_CONFIG_STAMP := $(BUILD)/.boot-config-$(VARIANT)-splash_$(CONFIG_BOOT_SPLASH)-login_$(CONFIG_GRAPHICAL_LOGIN)-quiet_$(CONFIG_QUIET_BOOT)

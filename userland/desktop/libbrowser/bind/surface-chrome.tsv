@@ -5072,3 +5072,9 @@ P	WebGLShaderPrecisionFormat	rangeMin	attr	-	GLint
 P	WebGLShaderPrecisionFormat	rangeMax	attr	-	GLint
 P	WebGLShaderPrecisionFormat	precision	attr	-	GLint
 P	WebGLShaderPrecisionFormat	constructor	op	0	-
+I	WebGLTexture	WebGLObject	0	illegal
+P	WebGLTexture	constructor	op	0	-
+I	WebGLFramebuffer	WebGLObject	0	illegal
+P	WebGLFramebuffer	constructor	op	0	-
+I	WebGLRenderbuffer	WebGLObject	0	illegal
+P	WebGLRenderbuffer	constructor	op	0	-
