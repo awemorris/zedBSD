@@ -36,6 +36,7 @@ struct validate_severity {
 static int (*const validate_steps[])(struct wgsl_validator *) = {
 	wgsl_flow_validate,
 	wgsl_attributes_validate,
+	wgsl_entries_validate,
 	wgsl_uses_validate,
 	wgsl_memory_validate,
 	wgsl_handles_validate

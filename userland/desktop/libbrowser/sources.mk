@@ -188,6 +188,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/attribute-io.c \
 	$(LIBBROWSER_DIR)/wgsl/uses.c \
 	$(LIBBROWSER_DIR)/wgsl/shader-stage.c \
+	$(LIBBROWSER_DIR)/wgsl/entry.c \
 	$(LIBBROWSER_DIR)/wgsl/memory.c \
 	$(LIBBROWSER_DIR)/wgsl/handles.c
 
