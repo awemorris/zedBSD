@@ -392,6 +392,26 @@
 #define GEN12_VIDEO_VD_HEVC_COMMAND_FLUSH	(1U << 16)
 
 /*
+ * The HCP's VP9 decode: the opcodes of the picture and segment states,
+ * the codec in HCP_PIPE_MODE_SELECT dword 1, the first of the three
+ * reference surfaces' identities (last, golden, altref) and the dwords of
+ * HCP_PIPE_BUF_ADDR_STATE where the probability context, the segment map
+ * and the HVD line and tile row store buffers go.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/gen110.xml
+ * (HCP_VP9_PIC_STATE, HCP_VP9_SEGMENT_STATE), and Intel Tiger Lake PRM
+ * Volume 2a (HCP_SURFACE_STATE, HCP_PIPE_BUF_ADDR_STATE).
+ */
+#define GEN12_VIDEO_HCP_VP9_PIC_STATE		0x73b0U
+#define GEN12_VIDEO_HCP_VP9_SEGMENT_STATE	0x73b2U
+#define GEN12_VIDEO_HCP_PIPE_MODE_VP9		(1U << 5)
+#define GEN12_VIDEO_HCP_SURFACE_VP9_REFERENCES	2U
+#define GEN12_VIDEO_HCP_BUF_VP9_CONTEXT		83U
+#define GEN12_VIDEO_HCP_BUF_VP9_SEGMENT_MAP	86U
+#define GEN12_VIDEO_HCP_BUF_VP9_HVD_LINE	89U
+#define GEN12_VIDEO_HCP_BUF_VP9_HVD_TILE	92U
+
+/*
  * HCP_SURFACE_STATE: dword 1 the Surface Pitch less one (16:0) and the
  * Surface ID (31:28, the decoded picture 0, the reference pictures 5);
  * dword 2 the Y Offset for U(Cb) (14:0, the rows of the Y plane) and the

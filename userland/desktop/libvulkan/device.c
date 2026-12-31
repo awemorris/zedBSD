@@ -301,6 +301,7 @@ device_validate(
 	VkBool32 available[sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32)];
 	const VkDeviceQueueCreateInfo *queue;
 	const VkBaseInStructure *chain;
+	const VkPhysicalDeviceVideoDecodeVP9FeaturesKHR *vp9;
 	uint64_t bits;
 	uint32_t total;
 	uint32_t index;
@@ -413,6 +414,11 @@ device_validate(
 			bits |= VULKAN_DEVICE_VIDEO_DECODE_H265;
 			continue;
 		}
+		match = strcmp(info->ppEnabledExtensionNames[index], VK_KHR_VIDEO_DECODE_VP9_EXTENSION_NAME);
+		if (match == 0) {
+			bits |= VULKAN_DEVICE_VIDEO_DECODE_VP9;
+			continue;
+		}
 		match = strcmp(info->ppEnabledExtensionNames[index], VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME);
 		if (match == 0) {
 			bits |= VULKAN_DEVICE_VIDEO_ENCODE_QUEUE;
@@ -459,6 +465,16 @@ device_validate(
 	/* Enforces device support and instance-level WSI dependencies together. */
 	if ((bits & physical->supported_extensions) != bits)
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
+
+	/* The VP9 decode feature cannot be asked of a device that does not decode VP9. */
+	for (chain = info->pNext; chain != NULL; chain = chain->pNext) {
+		/* The other feature records are checked above or by the renderer. */
+		if (chain->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_DECODE_VP9_FEATURES_KHR)
+			continue;
+		vp9 = (const VkPhysicalDeviceVideoDecodeVP9FeaturesKHR *)chain;
+		if (vp9->videoDecodeVP9 && (physical->supported_extensions & VULKAN_DEVICE_VIDEO_DECODE_VP9) == 0)
+			return VK_ERROR_FEATURE_NOT_PRESENT;
+	}
 
 	/* A device swapchain cannot outlive an absent instance surface capability. */
 	if ((bits & VULKAN_DEVICE_SWAPCHAIN) && !(physical->instance->enabled_extensions & VULKAN_INSTANCE_SURFACE))
@@ -507,8 +523,8 @@ device_validate(
 	/*
 	 * Synchronization2 on a Vulkan 1.0 device depends on the instance's
 	 * extensible physical-device queries, and each video extension on the
-	 * one below it: decode H.264 or H.265, decode queue, video queue, then
-	 * synchronization2.
+	 * one below it: decode H.264, H.265 or VP9, decode queue, video queue,
+	 * then synchronization2.
 	 */
 	if ((bits & VULKAN_DEVICE_SYNCHRONIZATION2) && !(physical->instance->enabled_extensions & VULKAN_INSTANCE_PROPERTIES2))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
@@ -519,6 +535,8 @@ device_validate(
 	if ((bits & VULKAN_DEVICE_VIDEO_DECODE_H264) && !(bits & VULKAN_DEVICE_VIDEO_DECODE_QUEUE))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 	if ((bits & VULKAN_DEVICE_VIDEO_DECODE_H265) && !(bits & VULKAN_DEVICE_VIDEO_DECODE_QUEUE))
+		return VK_ERROR_EXTENSION_NOT_PRESENT;
+	if ((bits & VULKAN_DEVICE_VIDEO_DECODE_VP9) && !(bits & VULKAN_DEVICE_VIDEO_DECODE_QUEUE))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 	if ((bits & VULKAN_DEVICE_VIDEO_ENCODE_QUEUE) && !(bits & VULKAN_DEVICE_VIDEO_QUEUE))
 		return VK_ERROR_EXTENSION_NOT_PRESENT;

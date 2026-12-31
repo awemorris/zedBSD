@@ -3025,7 +3025,13 @@
       for (i = 0; i < list.length; i++) { e = list[i]; pairs[i] = [e[0], typeof e[1] === 'string' ? e[1] : e[1].name]; }
       return native.formQuery(form, pairs);
     }
-    function submitForm(form, submitter, user) {
+    // A submission through the form's submit event (a button, the keyboard, requestSubmit()) replaces what the form had
+    // planned, even for another window, as browsers do when a click's listener calls submit() before the button's own
+    // submission; submit() replaces only what was planned for the same window, so one form may send to several frames
+    // (https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm, the form's planned
+    // navigation).
+    var FORM_TURNS = new SAFE_WEAK_MAP();
+    function submitForm(form, submitter, user, evented = false) {
       function attr(name, own) {
         return submitter && SUBMIT_HAS_ATTRIBUTE(submitter, name) ? SUBMIT_GET_ATTRIBUTE(submitter, name) : SUBMIT_GET_ATTRIBUTE(form, own);
       }
@@ -3051,7 +3057,7 @@
         if (/^\s*_blank\s*$/i.test(target)) return null;
         return sameOriginWindow(namedFrame(target, { navigated: false }, null, null));
       }
-      var action, method, target, u, data, list, source, handling, post = null, rules, planWindow, plan = 0;
+      var action, method, target, u, data, list, source, handling, post = null, rules, planWindow, plan = 0, turn;
       if (native.entryListBusy(form)) return;
       action = attr('formaction', 'action');
       method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
@@ -3096,10 +3102,14 @@
       // A javascript: URL leaves no document, so it is planned for none.
       planWindow = /^\s*javascript:/i.test(u) ? null : plannedWindow();
       if (planWindow) plan = native.planForm(planWindow);
+      if (evented) WEAK_MAP_SET(FORM_TURNS, form, {});
+      turn = WEAK_MAP_GET(FORM_TURNS, form);
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
         SUBMIT_SET_TIMEOUT(function () {
+          // The window's plan is taken first, so that it does not stay planned when the form has since sent elsewhere.
           if (plan && !native.planTake(planWindow, plan)) return;
+          if (WEAK_MAP_GET(FORM_TURNS, form) !== turn) return;
           native.sendForm(form, rules, u, function () {
             navigateTarget(target, u, submitter || form, data, user === true,
                 { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
@@ -3111,6 +3121,7 @@
       handling = native.loadEnded() ? 'auto' : 'replace';
       SUBMIT_SET_TIMEOUT(function () {
         if (plan && !native.planTake(planWindow, plan)) return;
+        if (WEAK_MAP_GET(FORM_TURNS, form) !== turn) return;
         native.sendForm(form, rules, u, function () {
           navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true });
         });
@@ -3120,7 +3131,7 @@
     // Without a form it is a clicked button's: the place an image button was clicked at (user and y), or else its popover is
     // shown or hidden; or it is a popover whose attribute changed (user is false).
     native.setFormSubmitter(function (form, submitter, user, y) {
-      if (form !== null) submitForm(form, submitter, user);
+      if (form !== null) submitForm(form, submitter, user, true);
       else if (user === null) activateInvoker(submitter);
       else if (user === false) popoverChanged(submitter);
       else if (typeof shared.imageClicked === 'function') shared.imageClicked(submitter, user, y);

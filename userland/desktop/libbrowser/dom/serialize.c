@@ -36,6 +36,7 @@ static int serialize_children(const struct dom_node *node, int scripting, const 
 static int serialize_tree(const struct dom_node *root, int scripting, const struct dom_serialize_shadows *shadows, struct wb_units *out);
 static const struct dom_shadow_root *serialize_shadow_of(const struct dom_node *node, const struct dom_serialize_shadows *shadows);
 static int serialize_shadow_start(const struct dom_shadow_root *shadow, struct wb_units *out);
+static int serialize_registry_plain(const struct dom_shadow_root *shadow);
 static const struct dom_node *serialize_first_child(const struct dom_node *node);
 static const struct dom_node *serialize_parent(const struct dom_node *node, const struct dom_node *root);
 static int serialize_start(const struct dom_node *node, int scripting, struct wb_units *out);
@@ -325,6 +326,7 @@ serialize_shadow_start(
 	struct wb_units *out)
 {
 	int error;
+	int plain;
 
 	error = serialize_ascii(shadow->closed ? "<template shadowrootmode=\"closed\"" : "<template shadowrootmode=\"open\"", out);
 	if (error == 0 && shadow->delegates_focus)
@@ -335,9 +337,44 @@ serialize_shadow_start(
 		error = serialize_ascii(" shadowrootclonable=\"\"", out);
 	if (error == 0 && shadow->slot_manual)
 		error = serialize_ascii(" shadowrootslotassignment=\"manual\"", out);
+
+	/* A registry that a document read again would not give the root is named, last. */
+	if (error == 0) {
+		plain = serialize_registry_plain(shadow);
+		if (!plain)
+			error = serialize_ascii(" shadowrootcustomelementregistry=\"\"", out);
+	}
 	if (error == 0)
 		error = serialize_ascii(">", out);
 	return error;
+}
+
+/*
+ * Whether a shadow root's custom element registry is the one the document
+ * read again would give it: its document's and its own are both the null one,
+ * or both the window's global one.
+ */
+static int
+serialize_registry_plain(
+	const struct dom_shadow_root *shadow)
+{
+	const struct dom_document *document;
+	const struct vm_object *global;
+	const struct vm_object *of_document;
+	const struct vm_object *own;
+
+	/* The two registries, and the global one of the document's window when it has one. */
+	document = shadow->node.document;
+	of_document = dom_registry_of(&document->node);
+	own = dom_registry_of(&shadow->node);
+	global = NULL;
+	if (document->registry_global)
+		global = document->registry;
+
+	/* Both null, or both global. */
+	if (of_document == NULL && own == NULL)
+		return 1;
+	return global != NULL && of_document == global && own == global;
 }
 
 /*

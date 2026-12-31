@@ -77,6 +77,8 @@ struct find_matching {
 	size_t at;
 	size_t met;
 	int capped;
+	/* Whether places that overlap the one before are found too. */
+	int overlapping;
 };
 
 void find_keys_release(struct find_keys *keys);

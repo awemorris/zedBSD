@@ -39,6 +39,7 @@ static void window_touch_place(struct se_window *window, const struct kl_window_
 static void window_touch_button(struct se_window *window, const struct kl_window_event *event, int pressed);
 static uint32_t window_modifiers(unsigned modifiers);
 static int window_units(unsigned scale, double pixels);
+static double window_place(unsigned scale, double pixels);
 
 /*
  * Connects to the compositor and makes the window, configured.
@@ -515,6 +516,8 @@ window_touch_place(
 		return;
 	input->touch = 1;
 	input->touch_us = event->time_us;
+	input->touch_x = window_place(window->scale, event->x);
+	input->touch_y = window_place(window->scale, event->y);
 }
 
 /* Queues the left button pressed or let go by the finger taken as the pointer. */
@@ -534,6 +537,8 @@ window_touch_button(
 	input->pressed = pressed;
 	input->touch = 1;
 	input->touch_us = event->time_us;
+	input->touch_x = window_place(window->scale, event->x);
+	input->touch_y = window_place(window->scale, event->y);
 
 	/* A finger the compositor took away has no press of its own to name: the release says so. */
 	if (event->kind == KL_WINDOW_TOUCH_CANCEL) {
@@ -592,7 +597,7 @@ window_text(
 	input->code = event->code;
 }
 
-/* Turns pixels from the window into logical units at the window's scale. */
+/* Turns pixels from the window into whole logical units at the window's scale. */
 static int
 window_units(
 	unsigned scale,
@@ -603,8 +608,24 @@ window_units(
 	/* At 100 % the pixels are the units. */
 	if (scale == 0U || scale == KL_SCALE_BASE)
 		return (int)pixels;
-	units = pixels * (double)KL_SCALE_BASE / (double)scale;
+
+	/* The nearest whole unit. */
+	units = window_place(scale, pixels);
 	if (units >= 0.0)
 		return (int)(units + 0.5);
 	return (int)(units - 0.5);
+}
+
+/* Turns pixels from the window into logical units at the window's scale, the part of a unit kept. */
+static double
+window_place(
+	unsigned scale,
+	double pixels)
+{
+	/* A window that has no scale yet is at 100 %. */
+	if (scale == 0U)
+		return pixels;
+
+	/* The units. */
+	return pixels * (double)KL_SCALE_BASE / (double)scale;
 }

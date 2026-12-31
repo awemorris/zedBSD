@@ -108,6 +108,18 @@
 static struct gles_texture *texture_bound(struct zegl_context *context, GLenum target, unsigned takes, unsigned *face);
 static struct gles_texture *texture_changing(struct zegl_context *context, GLenum target, unsigned takes, unsigned *face);
 static struct gles_texture *texture_updating(struct zegl_context *context, GLenum target, unsigned takes, unsigned *face);
+static int texture_level_drawn(const struct gles_texture *texture, uint32_t face, uint32_t level);
+static int texture_drawn_besides(const struct gles_texture *texture, unsigned face, GLint level);
+static int texture_keep_drawn(struct zegl_context *context, struct gles_texture *texture, unsigned face, GLint level, int width, int height,
+			      int depth, const struct gles_format *format);
+static void texture_settle(struct zegl_context *context, struct gles_texture *texture);
+static int texture_level_pixels(struct zegl_context *context, struct gles_level *level);
+static int texture_copy_device(struct zegl_context *context, struct gles_texture *texture, unsigned face, GLint level, GLint xoffset,
+			       GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height, const struct gles_format *format,
+			       int respecify);
+static int texture_mipmaps_device(struct zegl_context *context, struct gles_texture *texture, GLint last);
+static void texture_level_on_device(struct gles_texture *texture, unsigned face, GLint level, int width, int height, int depth,
+				    const struct gles_format *format);
 static void texture_aspects(const struct gles_format *format, VkImageAspectFlags *copy, VkImageAspectFlags *whole);
 static VkCommandBuffer texture_command(struct gles_state *state, struct gles_texture *texture);
 static int texture_write(struct gles_state *state, struct gles_texture *texture);
@@ -174,6 +186,8 @@ gles_texture_sync(
 	VkImageViewCreateInfo view;
 	VkImageMemoryBarrier barrier;
 	VkBufferImageCopy copies[GLES_FACES * GLES_LEVELS * 2U];
+	VkImageCopy kept_copies[GLES_FACES * GLES_LEVELS];
+	struct zegl_surface *surface;
 	VkCommandBuffer command;
 	VkBuffer staging;
 	VkDeviceMemory staging_memory;
@@ -196,10 +210,14 @@ gles_texture_sync(
 	uint32_t level;
 	uint32_t face;
 	uint32_t count;
+	uint32_t kept;
+	uint32_t old_level;
 	uint32_t type;
 	uint32_t base;
 	unsigned shape;
 	VkResult result;
+	int drawn;
+	int in_frame;
 	int storage;
 	int sampled;
 	int unit_format;
@@ -227,6 +245,14 @@ gles_texture_sync(
 			return 0;
 		status = texture_write(state, texture);
 		return status;
+	}
+
+	/* Changes of levels newer on the device go into the image before them, which the new one takes those levels from. */
+	drawn = texture_drawn_besides(texture, GLES_FACES, 0);
+	if (drawn && texture->partial && texture->image != VK_NULL_HANDLE) {
+		status = texture_write(state, texture);
+		if (status != 0)
+			return -1;
 	}
 
 	/* The levels and faces the image has, their format, and the bytes they take (every slice of every level). */
@@ -408,6 +434,7 @@ gles_texture_sync(
 		texture->memory = memory;
 		texture->view = image_view;
 		texture->level_count = 1U;
+		texture->image_base = base;
 		texture->image_format = format;
 		texture->storage = storage;
 		texture->sampled = sampled;
@@ -421,14 +448,54 @@ gles_texture_sync(
 		return 0;
 	}
 
+	/* The levels newer on the device are copied from the image before, which has them at the levels it was made of. */
+	kept = 0U;
+	memset(kept_copies, 0, sizeof(kept_copies));
+	for (face = 0U; texture->image != VK_NULL_HANDLE && texture->image_format == format && face < faces; face++) {
+		for (level = 0U; level < levels; level++) {
+			drawn = texture_level_drawn(texture, face, base + level);
+			old_level = base + level - texture->image_base;
+			if (!drawn || base + level < texture->image_base || old_level >= texture->level_count)
+				continue;
+
+			/* The level's layers (a cube map's face, an array's) or slices, as they were. */
+			source = &texture->levels[face * GLES_LEVELS + base + level];
+			kept_copies[kept].srcSubresource.aspectMask = whole_aspect;
+			kept_copies[kept].srcSubresource.mipLevel = old_level;
+			kept_copies[kept].srcSubresource.baseArrayLayer = face;
+			kept_copies[kept].srcSubresource.layerCount = 1U;
+			if (shape == GLES_SHAPE_ARRAY || shape == GLES_SHAPE_CUBE_ARRAY)
+				kept_copies[kept].srcSubresource.layerCount = (uint32_t)source->depth;
+			kept_copies[kept].dstSubresource = kept_copies[kept].srcSubresource;
+			kept_copies[kept].dstSubresource.mipLevel = level;
+			kept_copies[kept].extent.width = (uint32_t)source->width;
+			kept_copies[kept].extent.height = (uint32_t)source->height;
+			kept_copies[kept].extent.depth = 1U;
+			if (shape == GLES_SHAPE_3D)
+				kept_copies[kept].extent.depth = (uint32_t)source->depth;
+			kept++;
+		}
+	}
+
 	/*
 	 * A new image of a texture that had one takes its texels in the frame's
-	 * prelude (nothing used the new image yet).  A texture's first image, and
-	 * any without a frame, is uploaded and waited for.
+	 * prelude (nothing used the new image yet), or in the frame itself when
+	 * it copies from the image before and the frame used that one.  A
+	 * texture's first image, and any without a frame, is uploaded and waited
+	 * for.
 	 */
 	command = VK_NULL_HANDLE;
-	if (texture->image != VK_NULL_HANDLE)
+	if (kept != 0U) {
+		command = texture_command(state, texture);
+	} else if (texture->image != VK_NULL_HANDLE) {
 		command = texture_command(state, NULL);
+	}
+
+	/* Whether it records in the frame itself, and whether it is uploaded and waited for. */
+	surface = state->context->draw;
+	in_frame = 0;
+	if (command != VK_NULL_HANDLE && surface != NULL && command == surface->command)
+		in_frame = 1;
 	upload = 0;
 	if (command == VK_NULL_HANDLE)
 		upload = 1;
@@ -462,7 +529,8 @@ gles_texture_sync(
 			bytes = (size_t)source->width * (size_t)source->height * (size_t)source->depth * format->bytes;
 
 			/* A level not specified yet (a cube map's later face) has no texels to copy: a region of no extent is invalid. */
-			if (bytes == 0U || source->pixels == NULL)
+			drawn = texture_level_drawn(texture, face, base + level);
+			if (bytes == 0U || source->pixels == NULL || drawn)
 				continue;
 
 			/* The texels as the copy reads them (a depth and stencil format's two aspects one after the other). */
@@ -519,6 +587,8 @@ gles_texture_sync(
 		vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 		if (count != 0U)
 			vkCmdCopyBufferToImage(command, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, copies);
+		if (kept != 0U)
+			gles_record_level_copies(command, texture->image, image, whole_aspect, kept, kept_copies);
 		texture_barrier(command, image, whole_aspect, 0);
 	}
 
@@ -543,6 +613,7 @@ gles_texture_sync(
 	texture->memory = memory;
 	texture->view = image_view;
 	texture->level_count = levels;
+	texture->image_base = base;
 	texture->image_format = format;
 	texture->storage = storage;
 	texture->sampled = sampled;
@@ -550,11 +621,13 @@ gles_texture_sync(
 	texture->image_usage = create.usage;
 	texture->dirty = 0;
 
-	/* The new image has every change, and nothing has used it. */
+	/* The new image has every change; nothing has used it but copies recorded in the frame, which later ones follow. */
 	texture_forget_changes(state, texture);
 	texture->use_surface = NULL;
 	texture->used = 0U;
 	texture->spread = 0U;
+	if (in_frame)
+		gles_texture_used(state, texture);
 
 	/* Succeeded: the image has the levels. */
 	return 0;
@@ -715,6 +788,438 @@ texture_updating(
 	return texture;
 }
 
+/* Reports whether a level of a face is newer on the device than on the CPU. */
+static int
+texture_level_drawn(
+	const struct gles_texture *texture,
+	uint32_t face,
+	uint32_t level)
+{
+	/* The face's bit of the level. */
+	if ((texture->gpu_levels[face] & (1U << level)) == 0U)
+		return 0;
+
+	/* Succeeded: the device drew it. */
+	return 1;
+}
+
+/* Reports whether a level other than one of a face is newer on the device (face GLES_FACES: whether any level is). */
+static int
+texture_drawn_besides(
+	const struct gles_texture *texture,
+	unsigned face,
+	GLint level)
+{
+	uint32_t bits;
+	unsigned other;
+
+	/* Each face's bits, without the level's own. */
+	for (other = 0U; other < GLES_FACES; other++) {
+		bits = texture->gpu_levels[other];
+		if (other == face)
+			bits &= ~(1U << (unsigned)level);
+		if (bits != 0U)
+			return 1;
+	}
+
+	/* Succeeded: none. */
+	return 0;
+}
+
+/*
+ * Reads back what the device drew into a texture's other levels before a
+ * level is specified again at another size or in another format, which may
+ * leave them out of the image made again.  Returns 0, or -1 with the error
+ * recorded.
+ */
+static int
+texture_keep_drawn(
+	struct zegl_context *context,
+	struct gles_texture *texture,
+	unsigned face,
+	GLint level,
+	int width,
+	int height,
+	int depth,
+	const struct gles_format *format)
+{
+	const struct gles_level *defined;
+	int others;
+	int status;
+
+	/* What the device drew into this level alone is replaced. */
+	others = texture_drawn_besides(texture, face, level);
+	if (!others)
+		return 0;
+
+	/* A level of the same size and format leaves the image's levels as they are. */
+	defined = &texture->levels[face * GLES_LEVELS + (unsigned)level];
+	if (defined->width == width && defined->height == height && defined->depth == depth && defined->format == format)
+		return 0;
+
+	/* Succeeded or not: the other levels on the CPU. */
+	status = gles_texture_fetch(context, texture);
+	return status;
+}
+
+/*
+ * Makes a texture's image again now when a specification left it stale
+ * while levels are newer on the device, which the new image copies from the
+ * one before, so that no draw has to make it.
+ */
+static void
+texture_settle(
+	struct zegl_context *context,
+	struct gles_texture *texture)
+{
+	struct gles_state *state;
+	int drawn;
+	int status;
+
+	/* A stale image with levels newer on the device. */
+	if (!texture->dirty || texture->image == VK_NULL_HANDLE)
+		return;
+	drawn = texture_drawn_besides(texture, GLES_FACES, 0);
+	if (!drawn)
+		return;
+
+	/* Made again. */
+	state = gles_state(context);
+	status = gles_texture_sync(state, texture);
+	if (status == 0)
+		return;
+
+	/* Without it the levels are read back, so that none is lost. */
+	gles_texture_fetch(context, texture);
+}
+
+/*
+ * Copies a rectangle of the read framebuffer into a level of a texture on
+ * the device, when the framebuffer object's image has the level's format;
+ * glCopyTexImage2D (respecify) makes the level of the rectangle's size and
+ * the format first.  Pixels outside the framebuffer are left.  Returns 1 when
+ * the level has them, 0 when the CPU is to copy them, -1 with the error
+ * recorded.
+ */
+static int
+texture_copy_device(
+	struct zegl_context *context,
+	struct gles_texture *texture,
+	unsigned face,
+	GLint level,
+	GLint xoffset,
+	GLint yoffset,
+	GLint x,
+	GLint y,
+	GLsizei width,
+	GLsizei height,
+	const struct gles_format *format,
+	int respecify)
+{
+	struct gles_state *state;
+	struct gles_read source;
+	const struct gles_level *destination;
+	unsigned char *zeros;
+	VkImageCopy region;
+	int64_t left;
+	int64_t bottom;
+	int64_t right;
+	int64_t top;
+	int inside;
+	int resize;
+	int in_place;
+	int status;
+
+	/* A framebuffer object is read (the surface's rows run the other way) into a colour texture of one sample, not another's. */
+	state = gles_state(context);
+	if (state == NULL ||
+	    state->read_framebuffer == 0U ||
+	    texture->imported != NULL ||
+	    texture->samples > 1U ||
+	    format->kind == GLES_TEXEL_DEPTH)
+		return 0;
+
+	/* A luminance or alpha level keeps its channels elsewhere. */
+	if (format->base == GL_ALPHA || format->base == GL_LUMINANCE || format->base == GL_LUMINANCE_ALPHA)
+		return 0;
+
+	/* The image read, in the level's format and components (not a memory object's). */
+	status = gles_read_source(context, state, &source);
+	if (status != 0)
+		return -1;
+	if (source.format->vk != format->vk ||
+	    source.format->base != format->base ||
+	    (source.texture != NULL && source.texture->imported != NULL))
+		return 0;
+
+	/* A level made again has a whole rectangle inside the framebuffer (the CPU gives zeros outside it). */
+	destination = &texture->levels[face * GLES_LEVELS + (unsigned)level];
+	inside = 0;
+	if (x >= 0 && y >= 0 && (int64_t)x + width <= (int64_t)source.extent.width && (int64_t)y + height <= (int64_t)source.extent.height)
+		inside = 1;
+	if (respecify && !inside)
+		return 0;
+	resize = 0;
+	if (respecify && (destination->width != width || destination->height != height || destination->format != format))
+		resize = 1;
+
+	/* A level is not read into itself, nor a texture made again while it is read. */
+	if (source.texture == texture &&
+	    (resize || (source.level == (uint32_t)level - texture->image_base && source.layer == face)))
+		return 0;
+
+	/* A level of another size or format, of zeros until the copy. */
+	if (resize) {
+		status = texture_keep_drawn(context, texture, face, level, width, height, 1, format);
+		if (status != 0)
+			return -1;
+		zeros = calloc((size_t)width * (size_t)height, format->bytes);
+		if (zeros == NULL) {
+			gles_error(context, GL_OUT_OF_MEMORY);
+			return -1;
+		}
+		gles_texture_define(texture, face, level, width, height, zeros, format);
+		texture_settle(context, texture);
+	}
+
+	/* The image with every change the CPU made, which takes the copy where it stands. */
+	if (texture->image == VK_NULL_HANDLE || texture->dirty || texture->partial) {
+		status = gles_texture_sync(state, texture);
+		if (status != 0)
+			return 0;
+	}
+	in_place = texture_in_place(state, texture, face, level);
+	if (!in_place)
+		return 0;
+
+	/* The read again, in the frame as it is now, with no pass open. */
+	status = gles_read_source(context, state, &source);
+	if (status != 0)
+		return -1;
+
+	/* The part of the rectangle inside the framebuffer. */
+	left = x;
+	if (left < 0)
+		left = 0;
+	bottom = y;
+	if (bottom < 0)
+		bottom = 0;
+	right = (int64_t)x + width;
+	if (right > (int64_t)source.extent.width)
+		right = source.extent.width;
+	top = (int64_t)y + height;
+	if (top > (int64_t)source.extent.height)
+		top = source.extent.height;
+	if (left >= right || bottom >= top)
+		return 1;
+
+	/* From the level and layer (or slice) read into the level and face, where the rectangle's part goes. */
+	memset(&region, 0, sizeof(region));
+	region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.srcSubresource.mipLevel = source.level;
+	region.srcSubresource.baseArrayLayer = source.layer;
+	region.srcSubresource.layerCount = 1U;
+	region.srcOffset.x = (int32_t)left;
+	region.srcOffset.y = (int32_t)bottom;
+	region.srcOffset.z = (int32_t)source.slice;
+	region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.dstSubresource.mipLevel = (uint32_t)level - texture->image_base;
+	region.dstSubresource.baseArrayLayer = face;
+	region.dstSubresource.layerCount = 1U;
+	region.dstOffset.x = (int32_t)(xoffset + (left - x));
+	region.dstOffset.y = (int32_t)(yoffset + (bottom - y));
+	region.extent.width = (uint32_t)(right - left);
+	region.extent.height = (uint32_t)(top - bottom);
+	region.extent.depth = 1U;
+	gles_record_copy(source.surface->command, &source, texture->image, &region);
+
+	/* The frame has a copy, which uses both textures; the level is newer on the device. */
+	source.surface->recorded = 1;
+	source.surface->copies = 1;
+	gles_texture_used(state, texture);
+	if (source.texture != NULL)
+		gles_texture_used(state, source.texture);
+	texture->gpu_levels[face] |= 1U << (unsigned)level;
+
+	/* Succeeded: the level has the pixels. */
+	return 1;
+}
+
+/*
+ * Makes every level below the base level on the device, each blitted from
+ * the one above it, when the image stands and its format can be blitted with
+ * a linear filter; they are newer on the device then.  Returns 1 when done, 0
+ * when the CPU is to make them.
+ */
+static int
+texture_mipmaps_device(
+	struct zegl_context *context,
+	struct gles_texture *texture,
+	GLint last)
+{
+	struct gles_state *state;
+	struct zegl_surface *surface;
+	const struct gles_level *base;
+	VkCommandBuffer command;
+	uint32_t features;
+	uint32_t needed;
+	uint32_t levels;
+	uint32_t layers;
+	uint32_t faces;
+	uint32_t face;
+	uint32_t index;
+	unsigned shape;
+	int width;
+	int height;
+	int depth;
+	int upload;
+	int status;
+
+	/* A standing image of one sample, not another's. */
+	state = gles_state(context);
+	if (state == NULL || texture->imported != NULL || texture->samples > 1U || texture->image == VK_NULL_HANDLE)
+		return 0;
+
+	/* A format the device blits from and into with a linear filter. */
+	base = &texture->levels[texture->base_level];
+	features = gles_image_features(state, base->format->vk);
+	needed = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+	if ((features & needed) != needed)
+		return 0;
+
+	/* A recording on another surface that may still use the image would run after the blits. */
+	surface = state->context->draw;
+	if (surface == NULL || (texture->use_surface != surface && texture->used > state->done) || texture->spread > state->done)
+		return 0;
+
+	/* The image with every change the CPU made. */
+	if (texture->dirty || texture->partial) {
+		status = gles_texture_sync(state, texture);
+		if (status != 0)
+			return 0;
+	}
+
+	/* Each level below the base one, halved, until 1x1 (and one slice in 3D) or the last one, is the device's to write. */
+	shape = texture_shape(texture);
+	faces = texture_faces(texture);
+	width = base->width;
+	height = base->height;
+	depth = base->depth;
+	for (levels = 1U; texture->base_level + (GLint)levels <= last; levels++) {
+		if (width == 1 && height == 1 && (shape != GLES_SHAPE_3D || depth == 1))
+			break;
+		if (width > 1)
+			width /= 2;
+		if (height > 1)
+			height /= 2;
+		if (shape == GLES_SHAPE_3D && depth > 1)
+			depth /= 2;
+		for (face = 0U; face < faces; face++)
+			texture_level_on_device(texture, face, texture->base_level + (GLint)levels, width, height, depth, base->format);
+	}
+
+	/* A base level with no levels below it. */
+	if (levels == 1U)
+		return 1;
+
+	/* An image without them is made again, which copies what the device drew from the one before. */
+	if (texture->level_count < levels) {
+		texture->dirty = 1;
+		status = gles_texture_sync(state, texture);
+		if (status != 0 || texture->level_count < levels) {
+			/* The levels are let go, for the CPU to make. */
+			for (face = 0U; face < faces; face++) {
+				for (index = 1U; index < levels; index++)
+					texture_level_set(texture, face, texture->base_level + (GLint)index, 0, 0, 0, NULL, NULL);
+			}
+			return 0;
+		}
+	}
+
+	/* The layers each level has: a cube map's faces, an array's layers. */
+	layers = faces;
+	depth = 1;
+	if (shape == GLES_SHAPE_ARRAY || shape == GLES_SHAPE_CUBE_ARRAY)
+		layers = (uint32_t)base->depth;
+	if (shape == GLES_SHAPE_3D)
+		depth = base->depth;
+
+	/* The frame's command buffer, else an upload's. */
+	upload = 0;
+	command = texture_command(state, texture);
+	if (command == VK_NULL_HANDLE) {
+		status = gles_upload_begin(state);
+		if (status != 0) {
+			gles_error(context, GL_OUT_OF_MEMORY);
+			return 1;
+		}
+		command = state->upload;
+		upload = 1;
+	}
+
+	/* Blitted. */
+	gles_record_mipmaps(command, texture->image, levels, layers, base->width, base->height, depth);
+	if (upload) {
+		status = gles_upload_end(state);
+		if (status != 0)
+			gles_error(context, GL_OUT_OF_MEMORY);
+	}
+
+	/* Succeeded: the chain is on the device. */
+	return 1;
+}
+
+/* Makes a level of a face one of a size the device is to write, newer there, with no texels on the CPU. */
+static void
+texture_level_on_device(
+	struct gles_texture *texture,
+	unsigned face,
+	GLint level,
+	int width,
+	int height,
+	int depth,
+	const struct gles_format *format)
+{
+	struct gles_level *defined;
+
+	/* The CPU's texels and changes go. */
+	defined = &texture->levels[face * GLES_LEVELS + (unsigned)level];
+	free(defined->pixels);
+	defined->pixels = NULL;
+	defined->width = width;
+	defined->height = height;
+	defined->depth = depth;
+	defined->format = format;
+	memset(&texture->boxes[face * GLES_LEVELS + (unsigned)level], 0, sizeof(texture->boxes[0]));
+
+	/* The device's are the newest. */
+	texture->gpu_levels[face] |= 1U << (unsigned)level;
+}
+
+/* Gives a level on the device only texels on the CPU, for a change of some of them; -1 with the error recorded when there is no memory. */
+static int
+texture_level_pixels(
+	struct zegl_context *context,
+	struct gles_level *level)
+{
+	size_t bytes;
+
+	/* One that has them. */
+	if (level->pixels != NULL)
+		return 0;
+
+	/* Zeros, which the changes are written over (only their box is copied). */
+	bytes = (size_t)level->width * (size_t)level->height * (size_t)level->depth * level->format->bytes;
+	level->pixels = calloc(1U, bytes + 1U);
+	if (level->pixels == NULL) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return -1;
+	}
+
+	/* Succeeded: the texels. */
+	return 0;
+}
+
 /* Gives the aspects a format's texels are copied into and those a barrier names (a depth format's depth, and its stencil). */
 static void
 texture_aspects(
@@ -822,7 +1327,7 @@ texture_write(
 	total = 0U;
 	for (index = 0U; index < GLES_FACES * GLES_LEVELS; index++) {
 		box = &texture->boxes[index];
-		image_level = index % GLES_LEVELS - (uint32_t)texture->base_level;
+		image_level = index % GLES_LEVELS - texture->image_base;
 		if (box->x0 >= box->x1 || image_level >= texture->level_count)
 			continue;
 		texels = (size_t)(box->x1 - box->x0) * (size_t)(box->y1 - box->y0) * (size_t)(box->z1 - box->z0);
@@ -875,7 +1380,7 @@ texture_write(
 	count = 0U;
 	for (index = 0U; index < GLES_FACES * GLES_LEVELS; index++) {
 		box = &texture->boxes[index];
-		image_level = index % GLES_LEVELS - (uint32_t)texture->base_level;
+		image_level = index % GLES_LEVELS - texture->image_base;
 		if (box->x0 >= box->x1 || image_level >= texture->level_count)
 			continue;
 		source = &texture->levels[index];
@@ -1046,6 +1551,7 @@ texture_in_place(
 {
 	const struct gles_level *defined;
 	const struct zegl_surface *surface;
+	int drawn;
 
 	/* An image made from the levels, of one sample, not another's. */
 	surface = state->context->draw;
@@ -1056,11 +1562,12 @@ texture_in_place(
 	    texture->samples > 1U)
 		return 0;
 
-	/* With this level, in the image's format, its texels on the CPU. */
+	/* With this level, in the image's format, its texels on the CPU or newer on the device. */
 	if (level < texture->base_level || (uint32_t)(level - texture->base_level) >= texture->level_count)
 		return 0;
 	defined = &texture->levels[face * GLES_LEVELS + (unsigned)level];
-	if (defined->pixels == NULL || defined->format != texture->image_format)
+	drawn = texture_level_drawn(texture, face, (uint32_t)level);
+	if ((defined->pixels == NULL && !drawn) || defined->format != texture->image_format)
 		return 0;
 
 	/* A copy recorded here would run ahead of a use still waiting on another surface. */
@@ -1719,6 +2226,7 @@ gles_texture_adopt(
 	texture->memory = VK_NULL_HANDLE;
 	texture->view = view;
 	texture->level_count = 1U;
+	texture->image_base = 0U;
 	texture->image_format = format;
 	texture->storage = 0;
 	texture->sampled = 1;
@@ -2271,10 +2779,11 @@ glTexImage2D(
 	struct gles_state *state;
 	struct gles_dirty box;
 	int same;
+	int status;
 
 	/* The bound texture (a cube map's face), a level and a size it can have. */
 	context = gles_context();
-	texture = texture_changing(context, target, TEXTURE_IMAGE_2D, &face);
+	texture = texture_updating(context, target, TEXTURE_IMAGE_2D, &face);
 	if (texture == NULL)
 		return;
 	if (level < 0 ||
@@ -2312,6 +2821,13 @@ glTexImage2D(
 	if (converted == NULL)
 		return;
 
+	/* What the device drew into other levels is read back first when this one may change the image's levels. */
+	status = texture_keep_drawn(context, texture, face, level, width, height, 1, storage);
+	if (status != 0) {
+		free(converted);
+		return;
+	}
+
 	/* The level, copied into the image when its size and format stay, which fails with an error when the device makes no such image. */
 	state = gles_state(context);
 	same = texture_same_level(state, texture, face, level, width, height, 1, storage);
@@ -2321,6 +2837,7 @@ glTexImage2D(
 		texture_box(&box, 0, 0, 0, width, height, 1);
 		gles_texture_touch(state, texture, face, (uint32_t)level, &box);
 	}
+	texture_settle(context, texture);
 	texture_check(context, texture, face, level);
 }
 
@@ -2394,6 +2911,13 @@ glTexSubImage2D(
 		}
 	}
 
+	/* A level on the device only takes the change in a copy of its own. */
+	status = texture_level_pixels(context, destination);
+	if (status != 0) {
+		free(converted);
+		return;
+	}
+
 	/* Each row into place. */
 	bytes = destination->format->bytes;
 	for (row = 0; row < height; row++) {
@@ -2430,10 +2954,12 @@ glCopyTexImage2D(
 	const struct gles_format *storage;
 	unsigned char *pixels;
 	unsigned face;
+	int copied;
+	int status;
 
 	/* The bound texture (a cube map's face), a level and a size. */
 	context = gles_context();
-	texture = texture_changing(context, target, TEXTURE_IMAGE_2D, &face);
+	texture = texture_updating(context, target, TEXTURE_IMAGE_2D, &face);
 	if (texture == NULL)
 		return;
 	if (level < 0 ||
@@ -2466,6 +2992,20 @@ glCopyTexImage2D(
 		return;
 	}
 
+	/* Copied on the device when the read framebuffer's image can be (nothing is waited for). */
+	copied = texture_copy_device(context, texture, face, level, 0, 0, x, y, width, height, storage, 1);
+	if (copied < 0)
+		return;
+	if (copied) {
+		texture_check(context, texture, face, level);
+		return;
+	}
+
+	/* What the device drew into other levels is read back first when this one may change the image's levels. */
+	status = texture_keep_drawn(context, texture, face, level, width, height, 1, storage);
+	if (status != 0)
+		return;
+
 	/* The framebuffer's pixels in the kept form. */
 	pixels = texture_from_framebuffer(context, storage, x, y, width, height);
 	if (pixels == NULL)
@@ -2473,6 +3013,7 @@ glCopyTexImage2D(
 
 	/* Succeeded: the level, which fails with an error when the device makes no such image. */
 	gles_texture_define(texture, face, level, width, height, pixels, storage);
+	texture_settle(context, texture);
 	texture_check(context, texture, face, level);
 }
 
@@ -2500,10 +3041,12 @@ glCopyTexSubImage2D(
 	GLsizei row;
 	int across;
 	int up;
+	int copied;
+	int status;
 
 	/* The bound texture (a cube map's face) and a rectangle inside a specified level. */
 	context = gles_context();
-	texture = texture_changing(context, target, TEXTURE_IMAGE_2D, &face);
+	texture = texture_updating(context, target, TEXTURE_IMAGE_2D, &face);
 	if (texture == NULL)
 		return;
 	if (level < 0 || level >= (GLint)GLES_LEVELS) {
@@ -2525,6 +3068,16 @@ glCopyTexSubImage2D(
 		gles_error(context, GL_INVALID_OPERATION);
 		return;
 	}
+
+	/* Copied on the device when the read framebuffer's image can be (nothing is waited for). */
+	copied = texture_copy_device(context, texture, face, level, xoffset, yoffset, x, y, width, height, destination->format, 0);
+	if (copied != 0)
+		return;
+
+	/* What the device drew into the texture, on the CPU before the change. */
+	status = gles_texture_fetch(context, texture);
+	if (status != 0)
+		return;
 
 	/* The framebuffer's pixels in the level's kept form. */
 	pixels = texture_from_framebuffer(context, destination->format, x, y, width, height);
@@ -2661,10 +3214,11 @@ glCompressedTexImage2D(
 	const struct gles_format *storage;
 	unsigned char *texels;
 	unsigned face;
+	int status;
 
 	/* The bound texture (a cube map's face; not a rectangle one), a level and a size it can have. */
 	context = gles_context();
-	texture = texture_changing(context, target, TEXTURE_IMAGE_2D, &face);
+	texture = texture_updating(context, target, TEXTURE_IMAGE_2D, &face);
 	if (texture == NULL)
 		return;
 	if (texture->target == GL_TEXTURE_RECTANGLE) {
@@ -2704,8 +3258,16 @@ glCompressedTexImage2D(
 	if (texels == NULL)
 		return;
 
+	/* What the device drew into other levels is read back first when this one may change the image's levels. */
+	status = texture_keep_drawn(context, texture, face, level, width, height, 1, storage);
+	if (status != 0) {
+		free(texels);
+		return;
+	}
+
 	/* Succeeded: the level, which fails with an error when the device makes no such image. */
 	gles_texture_define(texture, face, level, width, height, texels, storage);
+	texture_settle(context, texture);
 	texture_check(context, texture, face, level);
 }
 
@@ -2796,11 +3358,12 @@ glTexImage3D(
 	int fits;
 	struct gles_dirty box;
 	int same;
+	int status;
 
 	/* The bound 3D or 2D array texture, a level and a border of 0. */
 	context = gles_context();
 	state = gles_state(context);
-	texture = texture_changing(context, target, TEXTURE_IMAGE_3D, &face);
+	texture = texture_updating(context, target, TEXTURE_IMAGE_3D, &face);
 	if (texture == NULL)
 		return;
 	if (level < 0 || level >= (GLint)GLES_LEVELS || border != 0) {
@@ -2839,6 +3402,13 @@ glTexImage3D(
 	if (converted == NULL)
 		return;
 
+	/* What the device drew into other levels is read back first when this one may change the image's levels. */
+	status = texture_keep_drawn(context, texture, 0U, level, width, height, depth, storage);
+	if (status != 0) {
+		free(converted);
+		return;
+	}
+
 	/* The level, copied into the image when its size and format stay, which fails with an error when the device makes no such image. */
 	same = texture_same_level(state, texture, 0U, level, width, height, depth, storage);
 	gles_texture_define_volume(texture, level, width, height, depth, converted, storage);
@@ -2847,6 +3417,7 @@ glTexImage3D(
 		texture_box(&box, 0, 0, 0, width, height, depth);
 		gles_texture_touch(state, texture, 0U, (uint32_t)level, &box);
 	}
+	texture_settle(context, texture);
 	texture_check(context, texture, 0U, level);
 }
 
@@ -2920,6 +3491,13 @@ glTexSubImage3D(
 			free(converted);
 			return;
 		}
+	}
+
+	/* A level on the device only takes the change in a copy of its own. */
+	status = texture_level_pixels(context, destination);
+	if (status != 0) {
+		free(converted);
+		return;
 	}
 
 	/* Each row of each slice into place. */
@@ -3129,12 +3707,13 @@ glCompressedTexImage3D(
 	const struct gles_format *storage;
 	unsigned char *texels;
 	unsigned face;
+	int status;
 	int fits;
 
 	/* The bound 2D array texture (or 3D, which ETC2 does not take), a level and a border of 0. */
 	context = gles_context();
 	state = gles_state(context);
-	texture = texture_changing(context, target, TEXTURE_IMAGE_3D, &face);
+	texture = texture_updating(context, target, TEXTURE_IMAGE_3D, &face);
 	if (texture == NULL)
 		return;
 	if (level < 0 || level >= (GLint)GLES_LEVELS || border != 0) {
@@ -3169,8 +3748,16 @@ glCompressedTexImage3D(
 	if (texels == NULL)
 		return;
 
+	/* What the device drew into other levels is read back first when this one may change the image's levels. */
+	status = texture_keep_drawn(context, texture, 0U, level, width, height, depth, storage);
+	if (status != 0) {
+		free(texels);
+		return;
+	}
+
 	/* Succeeded: the level, which fails with an error when the device makes no such image. */
 	gles_texture_define_volume(texture, level, width, height, depth, texels, storage);
+	texture_settle(context, texture);
 	texture_check(context, texture, 0U, level);
 }
 
@@ -3567,10 +4154,11 @@ glGenerateMipmap(
 	GLint last;
 	int complete;
 	int status;
+	int made;
 
 	/* The bound texture (a cube map as a whole) with a base level. */
 	context = gles_context();
-	texture = texture_changing(context, target, TEXTURE_MIPMAPS, &face);
+	texture = texture_updating(context, target, TEXTURE_MIPMAPS, &face);
 	if (texture == NULL)
 		return;
 	format = texture->levels[texture->base_level].format;
@@ -3604,6 +4192,16 @@ glGenerateMipmap(
 		last = texture->max_level;
 	if (texture->immutable && texture->immutable_levels - 1 < last)
 		last = texture->immutable_levels - 1;
+
+	/* Blitted on the device when the image can be (nothing is waited for). */
+	made = texture_mipmaps_device(context, texture, last);
+	if (made)
+		return;
+
+	/* What the device drew into the texture, on the CPU before the levels are made. */
+	status = gles_texture_fetch(context, texture);
+	if (status != 0)
+		return;
 
 	/*
 	 * Each face's chain (the other shapes have one face): RGBA8 images
@@ -4192,6 +4790,10 @@ texture_level_set(
 	const struct gles_format *format)
 {
 	struct gles_level *defined;
+
+	/* The new texels are the newest, whatever the device drew there or was still to be copied. */
+	texture->gpu_levels[face] &= ~(1U << (unsigned)level);
+	memset(&texture->boxes[face * GLES_LEVELS + (unsigned)level], 0, sizeof(texture->boxes[0]));
 
 	/* The old pixels go; the image is stale. */
 	defined = &texture->levels[face * GLES_LEVELS + (unsigned)level];
@@ -5332,6 +5934,7 @@ texture_levels(
 	int depth;
 	int halve_depth;
 	int whole;
+	int drawn;
 
 	/* No more than the levels from the base to the most one. */
 	limit = GLES_LEVELS - (uint32_t)texture->base_level;
@@ -5366,10 +5969,11 @@ texture_levels(
 		whole = 1;
 		for (face = 0U; face < faces; face++) {
 			level = &texture->levels[face * GLES_LEVELS + (uint32_t)texture->base_level + levels];
+			drawn = texture_level_drawn(texture, face, (uint32_t)texture->base_level + levels);
 			if (level->width != width ||
 			    level->height != height ||
 			    level->depth != depth ||
-			    level->pixels == NULL ||
+			    (level->pixels == NULL && !drawn) ||
 			    level->format != base->format)
 				whole = 0;
 		}

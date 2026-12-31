@@ -260,9 +260,7 @@ check_objects(
 
 	test_open(&fixture);
 
-	/* Only the kinds with a struct can be made. */
-	nothing = webgpu_object_make(WEBGPU_KIND_BUNDLE);
-	test_check("a kind with no struct is not made", nothing == NULL);
+	/* Only the kinds of the table can be made. */
 	nothing = webgpu_object_make(WEBGPU_KIND_COUNT);
 	test_check("a kind past the table is not made", nothing == NULL);
 

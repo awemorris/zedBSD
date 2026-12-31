@@ -248,6 +248,10 @@ struct se_event {
 	int touch;
 	int cancelled;
 	uint64_t touch_us;
+
+	/* Where a finger that landed or moved is, x and y not rounded to whole units. */
+	double touch_x;
+	double touch_y;
 	unsigned source;
 	uint32_t axis_ms;
 	char text[SE_TEXT_INPUT_MAX];
@@ -1777,13 +1781,16 @@ struct se_kinetic {
  * A finger on the touch screen held on a pane (se_kinetic's), which a drag
  * of it scrolls: where it touched, and whether it has moved far enough to be
  * a scroll rather than a tap.  held is 0 when no finger is down (or the
- * finger is on a control it drags instead).
+ * finger is on a control it drags instead, which is then at drag_x, drag_y:
+ * the finger's place without its trembling).
  */
 struct se_touch_scroll {
 	int held;
 	int scrolling;
-	int start_x;
-	int start_y;
+	double start_x;
+	double start_y;
+	double drag_x;
+	double drag_y;
 };
 
 /*
