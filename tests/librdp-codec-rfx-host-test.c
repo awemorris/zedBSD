@@ -40,6 +40,10 @@
 #define FUZZ_ITERS		50000U
 #define FUZZ_SEED		0x5EED2026U
 
+/* The fuzzed picture cuts two tiles at its right and bottom edges, to keep the run short. */
+#define FUZZ_WIDTH		100U
+#define FUZZ_HEIGHT		40U
+
 /* Offsets in the made streams of the blocks and fields the error cases change. */
 #define AT_SYNC_MAGIC		6U
 #define AT_SYNC_VERSION		10U
@@ -87,6 +91,7 @@ static void canvas_fill_made(struct guarded_canvas *c);
 static void canvas_fill_value(struct guarded_canvas *c, uint32_t value);
 static int decode_exact(struct rdp_rfx *rfx, const uint8_t *data, size_t len, struct guarded_canvas *c);
 static uint32_t channel_diff(uint32_t a, uint32_t b, unsigned *count);
+static void test_entropy_variants(void);
 static void test_spec_example(struct rdp_rfx *rfx);
 static void test_made_streams(struct rdp_rfx *rfx);
 static void compare_made(struct rdp_rfx *rfx, const uint8_t *data, size_t len, uint32_t width, uint32_t height, const char *label);
@@ -112,7 +117,8 @@ main(
 		return 1;
 	}
 
-	/* Runs the pictures, the refusals, the truncations, and the random changes. */
+	/* Runs the coefficients, pictures, refusals, truncations, and random changes. */
+	test_entropy_variants();
 	test_spec_example(rfx);
 	test_made_streams(rfx);
 	test_without_region(rfx);
@@ -334,6 +340,39 @@ channel_diff(
 
 	/* Succeeded: the largest component difference. */
 	return largest;
+}
+
+/* The made streams carry the same coefficients, coded in RLGR1 and in RLGR3. */
+static void
+test_entropy_variants(
+	void)
+{
+	static int32_t one[RFX_VALUES];
+	static int32_t three[RFX_VALUES];
+	const uint8_t *tile_one;
+	const uint8_t *tile_three;
+	size_t at_one;
+	size_t at_three;
+	size_t len_one;
+	size_t len_three;
+	unsigned component;
+	int same;
+
+	/* Decodes Y, Cb, and Cr of each stream's first tile and compares them. */
+	tile_one = rfx_made_rlgr1 + AT_TILE;
+	tile_three = rfx_made_rlgr3 + AT_TILE;
+	at_one = RFX_TILE_HEAD;
+	at_three = RFX_TILE_HEAD;
+	for (component = 0U; component < 3U; component++) {
+		len_one = rfx_u16(tile_one + 13U + 2U * component);
+		len_three = rfx_u16(tile_three + 13U + 2U * component);
+		rfx_rlgr(tile_one + at_one, len_one, RFX_ENTROPY_RLGR1, one);
+		rfx_rlgr(tile_three + at_three, len_three, RFX_ENTROPY_RLGR3, three);
+		same = memcmp(one, three, sizeof(one));
+		check(same == 0, "rlgr1 and rlgr3 coefficients differ");
+		at_one += len_one;
+		at_three += len_three;
+	}
 }
 
 /* Decodes the specification's example and compares within one step per component. */
@@ -608,7 +647,7 @@ test_refusals(
 	expect_change(rfx, AT_TILE_QUANT, quant_index, 1U, MADE_WIDTH, MADE_HEIGHT, "quant index");
 	expect_change(rfx, AT_TILE_YLEN, ylen, 2U, MADE_WIDTH, MADE_HEIGHT, "tile length sum");
 
-	/* A 64 by 64 picture allows two tiles; the stream carries four. */
+	/* A 64 by 64 picture allows two tiles; the unchanged stream carries four. */
 	expect_change(rfx, 0U, rfx_made_rlgr3, 1U, SPEC_SIZE, SPEC_SIZE, "tile count limit");
 
 	/* Refuses block lengths below the header and past the end. */
@@ -707,7 +746,7 @@ test_fuzz(
 	int result;
 
 	/* Keeps one canvas for every iteration; the guards are checked at the end. */
-	error = canvas_init(&c, MADE_WIDTH, MADE_HEIGHT, STRIDE_PAD);
+	error = canvas_init(&c, FUZZ_WIDTH, FUZZ_HEIGHT, STRIDE_PAD);
 	if (error != 0) {
 		check(0, "fuzz: no memory");
 		return;

@@ -21,4 +21,5 @@ LIBRDP_SOURCES := userland/desktop/librdp/tpkt.c \
 	userland/desktop/librdp/zgfx.c \
 	userland/desktop/librdp/gfx-surface.c \
 	userland/desktop/librdp/codec-planar.c \
-	userland/desktop/librdp/codec-nsc.c
+	userland/desktop/librdp/codec-nsc.c \
+	userland/desktop/librdp/codec-rfx.c
