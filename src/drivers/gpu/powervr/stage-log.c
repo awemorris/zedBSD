@@ -63,7 +63,8 @@ powervr_stage_ok(
 
 	/* The line, outside the lock (a release image says only what failed). */
 	if (print && POWERVR_DEBUG)
-		kern_logf("%s\n", line);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"%s\n", line);
 }
 
 /* Notes that stage failed for reason, printing its line while under the limit. */

@@ -781,17 +781,18 @@ drv_powervr_dc_own_mode(
 	/* Records the outcome, which the screen shows when the loader's console draws on it. */
 	adoption->probed = 1;
 	if (POWERVR_DEBUG)
-		kern_logf("dc8200: own mode %ux%u@%u clock %u kHz model %x rev %x cid %x fb %llx/%u format %u\n",
-			  mode->width,
-			  mode->height,
-			  mode->refresh,
-			  mode->clock_khz,
-			  adoption->state.model,
-			  adoption->state.revision,
-			  adoption->state.customer,
-			  (unsigned long long)screen.physical,
-			  screen.pitch,
-			  format);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"dc8200: own mode %ux%u@%u clock %u kHz model %x rev %x cid %x fb %llx/%u format %u\n",
+				mode->width,
+				mode->height,
+				mode->refresh,
+				mode->clock_khz,
+				adoption->state.model,
+				adoption->state.revision,
+				adoption->state.customer,
+				(unsigned long long)screen.physical,
+				screen.pitch,
+				format);
 
 	/* Succeeded: the output runs at the mode and shows the framebuffer. */
 	return 0;
@@ -942,7 +943,8 @@ drv_powervr_dc_vblank_start(
 	 */
 	kern_irq_unmask(blanks->irq);
 	if (POWERVR_DEBUG)
-		kern_logf("dc8200: vblank interrupt %d unmasked\n", blanks->irq);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"dc8200: vblank interrupt %d unmasked\n", blanks->irq);
 	plic_report(blanks->irq, 1);
 
 	/* Lets the HDMI panel raise it, leaving the other panel's bit as it was. */
@@ -950,7 +952,8 @@ drv_powervr_dc_vblank_start(
 	enabled_panels |= 1U << DC_HDMI_PANEL;
 	write_control(adoption, DC_INTERRUPT_ENABLE, enabled_panels);
 	if (POWERVR_DEBUG)
-		kern_logf("dc8200: vblank interrupt %d on, panel %u\n", blanks->irq, DC_HDMI_PANEL);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"dc8200: vblank interrupt %d on, panel %u\n", blanks->irq, DC_HDMI_PANEL);
 
 	/* Succeeded: the panel's frames are counted from now on. */
 	return 0;
@@ -1287,12 +1290,13 @@ drv_powervr_dc_vblank_report(
 
 	spin_unlock_irqrestore(&blanks->lock, enabled);
 
-	kern_logf("dc8200: vblank %llu other %llu loc %x-%x newest %x\n",
-		  (unsigned long long)sequence,
-		  (unsigned long long)others,
-		  lowest,
-		  highest,
-		  newest);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"dc8200: vblank %llu other %llu loc %x-%x newest %x\n",
+			(unsigned long long)sequence,
+			(unsigned long long)others,
+			lowest,
+			highest,
+			newest);
 
 	/*
 	 * The PLIC's view of the source, the controller's interrupt enable and
@@ -1301,9 +1305,10 @@ drv_powervr_dc_vblank_report(
 	 * interrupt the handler waits for).
 	 */
 	plic_report(board_blanks.irq, 0);
-	kern_logf("dc8200: interrupt enable %x, panel config %x\n",
-		  read_control(&board_adoption, DC_INTERRUPT_ENABLE),
-		  read_display(&board_adoption, DC_PANEL_CONFIG + DC_UNIT_STEP * DC_HDMI_PANEL));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"dc8200: interrupt enable %x, panel config %x\n",
+			read_control(&board_adoption, DC_INTERRUPT_ENABLE),
+			read_display(&board_adoption, DC_PANEL_CONFIG + DC_UNIT_STEP * DC_HDMI_PANEL));
 }
 
 /*
@@ -1355,10 +1360,11 @@ plic_report(
 
 	/* One line: the priority, whether it is pending, and where it is enabled. */
 	if (POWERVR_DEBUG)
-		kern_logf("dc8200: plic source %u priority %u pending %u contexts %x\n", source,
-			  kern_mmio_read32(plic + source * 4U),
-			  (kern_mmio_read32(plic + 0x1000U + (source / 32U) * 4U) >> (source % 32U)) & 1U,
-			  enabled);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"dc8200: plic source %u priority %u pending %u contexts %x\n", source,
+				kern_mmio_read32(plic + source * 4U),
+				(kern_mmio_read32(plic + 0x1000U + (source / 32U) * 4U) >> (source % 32U)) & 1U,
+				enabled);
 }
 
 /* Reads one of the identity registers. */
@@ -1554,7 +1560,32 @@ log_outcome(
 	if (adoption->verdict == POWERVR_DC_GO)
 		outcome = "go";
 
-	if (POWERVR_DEBUG)
+	/* A refused takeover is a failure and stays on the screen; a taken one is a diagnostic. */
+	if (POWERVR_DEBUG && adoption->verdict == POWERVR_DC_GO) {
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"dc8200: %s (%s) model %x rev %x cid %x plane %u addr %x stride %u size %x cfg %x ex %x panel %x/%x loc %x %x-%x wraps %u reads %u commit %u fb %llx/%u\n",
+				outcome,
+				powervr_dc_verdict_name(adoption->verdict),
+				adoption->state.model,
+				adoption->state.revision,
+				adoption->state.customer,
+				shown,
+				plane->address,
+				plane->stride,
+				plane->size,
+				plane->config,
+				plane->extra,
+				adoption->panel_config,
+				adoption->panel_extra,
+				adoption->watch.first,
+				adoption->watch.lowest,
+				adoption->watch.highest,
+				adoption->watch.wraps,
+				adoption->watch.reads,
+				adoption->watch.commit_seen,
+				(unsigned long long)adoption->screen.physical,
+				adoption->screen.pitch);
+	} else if (POWERVR_DEBUG) {
 		kern_logf("dc8200: %s (%s) model %x rev %x cid %x plane %u addr %x stride %u size %x cfg %x ex %x panel %x/%x loc %x %x-%x wraps %u reads %u commit %u fb %llx/%u\n",
 			  outcome,
 			  powervr_dc_verdict_name(adoption->verdict),
@@ -1577,6 +1608,7 @@ log_outcome(
 			  adoption->watch.commit_seen,
 			  (unsigned long long)adoption->screen.physical,
 			  adoption->screen.pitch);
+	}
 }
 
 /* Writes one of the control window's registers. */
