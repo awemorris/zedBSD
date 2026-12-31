@@ -7,8 +7,9 @@
 
 /*
  * The baseline compiler's code for the units of WebAssembly (vm/raw.h): the
- * step of an instruction, which the interpreter's own code runs (vm_raw_one),
- * and the two functions the machine code calls for it.
+ * templates of the moves, the constants and the branches, the step of every
+ * other instruction, which the interpreter's own code runs (vm_raw_one), and
+ * the two functions the machine code calls for it.
  *
  * The meaning of every instruction is in one place, raw.c: the machine code
  * traps nothing itself, and whatever it does not write it has the
@@ -28,6 +29,15 @@
 
 #if VM_MASM_ARCH != VM_MASM_ARCH_NONE
 
+static void raw_move(struct vm_jit_bl *bl, const uint32_t *op);
+static void raw_constant(struct vm_jit_bl *bl, uint64_t value, uint32_t index);
+static void raw_branch_if(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+static void raw_branch_i32(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+static enum vm_masm_cond raw_condition(uint32_t operation);
+static enum vm_masm_cond raw_inverse(enum vm_masm_cond condition);
+static void raw_branch(struct vm_jit_bl *bl, enum vm_masm_cond condition, int zero, vm_masm_label label);
+static void raw_when(struct vm_jit_bl *bl, uint32_t pc, uint32_t target, enum vm_masm_cond condition, int zero);
+static void raw_goto(struct vm_jit_bl *bl, uint32_t pc, uint32_t target);
 static int raw_moves(uint32_t operation);
 
 /* Runs the instruction at run->pc, which goes on at the next one. */
@@ -73,12 +83,51 @@ vm_jit_raw_template(
 	uint32_t pc,
 	const uint32_t *op)
 {
-	UNUSED_PARAMETER(bl);
-	UNUSED_PARAMETER(pc);
-	UNUSED_PARAMETER(op);
+	uint32_t a;
+	uint64_t value;
 
-	/* Every instruction is the interpreter's. */
-	return VM_JIT_BL_STEP;
+	/* The first register the instruction names. */
+	a = op[0] >> 16;
+
+	/* The moves, the constants and the branches, none of which can trap. */
+	switch (op[0] & 0xFFFFU) {
+	case VM_RAW_MOVE:
+	case VM_RAW_REF_MOVE:
+		raw_move(bl, op);
+		break;
+	case VM_RAW_CONST32:
+		raw_constant(bl, (uint64_t)op[1], a);
+		break;
+	case VM_RAW_CONST64:
+		/* The low half, then the high one. */
+		value = (uint64_t)op[1] | ((uint64_t)op[2] << 32);
+		raw_constant(bl, value, a);
+		break;
+	case VM_RAW_JUMP:
+		raw_goto(bl, pc, pc + op[1]);
+		break;
+	case VM_RAW_BR_IF:
+	case VM_RAW_BR_UNLESS:
+		raw_branch_if(bl, pc, op);
+		break;
+	case VM_RAW_BR_I32_EQ:
+	case VM_RAW_BR_I32_NE:
+	case VM_RAW_BR_I32_LT_S:
+	case VM_RAW_BR_I32_LT_U:
+	case VM_RAW_BR_I32_GT_S:
+	case VM_RAW_BR_I32_GT_U:
+	case VM_RAW_BR_I32_LE_S:
+	case VM_RAW_BR_I32_LE_U:
+	case VM_RAW_BR_I32_GE_S:
+	case VM_RAW_BR_I32_GE_U:
+		raw_branch_i32(bl, pc, op);
+		break;
+	default:
+		return VM_JIT_BL_STEP;
+	}
+
+	/* The instruction is written. */
+	return VM_JIT_BL_DONE;
 }
 
 /*
@@ -132,6 +181,202 @@ vm_jit_raw_ends(
 	/* Succeeded: the others that move the run never do. */
 	moves = raw_moves(operation);
 	return moves;
+}
+
+/* Writes MOVE or REF_MOVE: one register to another, whatever it holds. */
+static void
+raw_move(
+	struct vm_jit_bl *bl,
+	const uint32_t *op)
+{
+	/* The frame holds both, so there is no barrier. */
+	vm_jit_bl_load(bl, VM_MASM_T0, op[1] & 0xFFFFU);
+	vm_jit_bl_store(bl, VM_MASM_T0, op[0] >> 16);
+}
+
+/* Writes a constant into a register. */
+static void
+raw_constant(
+	struct vm_jit_bl *bl,
+	uint64_t value,
+	uint32_t index)
+{
+	/* The bits as they are. */
+	vm_masm_mov_imm(&bl->masm, VM_MASM_T0, (int64_t)value);
+	vm_jit_bl_store(bl, VM_MASM_T0, index);
+}
+
+/* Writes BR_IF or BR_UNLESS: taken when the i32 is not zero, or is zero. */
+static void
+raw_branch_if(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	const uint32_t *op)
+{
+	enum vm_masm_cond condition;
+
+	/* The condition that takes the branch. */
+	condition = VM_MASM_NE;
+	if ((op[0] & 0xFFFFU) == VM_RAW_BR_UNLESS)
+		condition = VM_MASM_EQ;
+
+	/* The i32 is the register's low half. */
+	vm_masm_load32u(&bl->masm, VM_MASM_T0, VM_MASM_REGS, (int32_t)((op[0] >> 16) * 8U));
+	raw_when(bl, pc, pc + op[1], condition, 1);
+}
+
+/* Writes a branch on a comparison of two i32 registers. */
+static void
+raw_branch_i32(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	const uint32_t *op)
+{
+	enum vm_masm_cond condition;
+	uint32_t left;
+	uint32_t right;
+
+	/* The condition that takes the branch. */
+	condition = raw_condition(op[0] & 0xFFFFU);
+
+	/* The two i32s, the registers' low halves. */
+	left = op[0] >> 16;
+	right = op[1] & 0xFFFFU;
+	vm_masm_load32u(&bl->masm, VM_MASM_T0, VM_MASM_REGS, (int32_t)(left * 8U));
+	vm_masm_load32u(&bl->masm, VM_MASM_T1, VM_MASM_REGS, (int32_t)(right * 8U));
+	raw_when(bl, pc, pc + op[2], condition, 0);
+}
+
+/* The condition of a BR_I32 operation. */
+static enum vm_masm_cond
+raw_condition(
+	uint32_t operation)
+{
+	/* Signed or unsigned as the operation says. */
+	switch (operation) {
+	case VM_RAW_BR_I32_EQ:
+		return VM_MASM_EQ;
+	case VM_RAW_BR_I32_NE:
+		return VM_MASM_NE;
+	case VM_RAW_BR_I32_LT_S:
+		return VM_MASM_LTS;
+	case VM_RAW_BR_I32_LT_U:
+		return VM_MASM_LTU;
+	case VM_RAW_BR_I32_GT_S:
+		return VM_MASM_GTS;
+	case VM_RAW_BR_I32_GT_U:
+		return VM_MASM_GTU;
+	case VM_RAW_BR_I32_LE_S:
+		return VM_MASM_LES;
+	case VM_RAW_BR_I32_LE_U:
+		return VM_MASM_LEU;
+	case VM_RAW_BR_I32_GE_S:
+		return VM_MASM_GES;
+	default:
+		break;
+	}
+
+	/* What is left is GE_U. */
+	return VM_MASM_GEU;
+}
+
+/* The condition that holds when another does not. */
+static enum vm_masm_cond
+raw_inverse(
+	enum vm_masm_cond condition)
+{
+	/* Each with the one that divides the pairs the other way. */
+	switch (condition) {
+	case VM_MASM_EQ:
+		return VM_MASM_NE;
+	case VM_MASM_NE:
+		return VM_MASM_EQ;
+	case VM_MASM_LTS:
+		return VM_MASM_GES;
+	case VM_MASM_GES:
+		return VM_MASM_LTS;
+	case VM_MASM_LES:
+		return VM_MASM_GTS;
+	case VM_MASM_GTS:
+		return VM_MASM_LES;
+	case VM_MASM_LTU:
+		return VM_MASM_GEU;
+	case VM_MASM_GEU:
+		return VM_MASM_LTU;
+	case VM_MASM_LEU:
+		return VM_MASM_GTU;
+	default:
+		break;
+	}
+
+	/* What is left is GTU. */
+	return VM_MASM_LEU;
+}
+
+/* Branches to a label when T0 compares so with zero, or with T1. */
+static void
+raw_branch(
+	struct vm_jit_bl *bl,
+	enum vm_masm_cond condition,
+	int zero,
+	vm_masm_label label)
+{
+	/* The test against zero is a BR_IF's. */
+	if (zero) {
+		vm_masm_branch32_imm(&bl->masm, condition, VM_MASM_T0, 0, label);
+		return;
+	}
+	vm_masm_branch32(&bl->masm, condition, VM_MASM_T0, VM_MASM_T1, label);
+}
+
+/*
+ * Writes the taking of a conditional branch at pc: to the target's head when
+ * the condition holds, and on to the next instruction when it does not.
+ */
+static void
+raw_when(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	uint32_t target,
+	enum vm_masm_cond condition,
+	int zero)
+{
+	enum vm_masm_cond inverse;
+	vm_masm_label next;
+
+	/* A branch forwards goes there at once. */
+	if (target > pc) {
+		raw_branch(bl, condition, zero, bl->heads[target]);
+		return;
+	}
+
+	/* One backwards steps round the jump when it is not taken. */
+	inverse = raw_inverse(condition);
+	next = vm_masm_label_new(&bl->masm);
+	raw_branch(bl, inverse, zero, next);
+	raw_goto(bl, pc, target);
+	vm_masm_bind(&bl->masm, next);
+}
+
+/*
+ * Writes the jump of a branch at pc.  One backwards looks first for a task
+ * asked to end: its cold path has the interpreter redo the whole branch,
+ * which looks and leaves (T0 is lost).
+ */
+static void
+raw_goto(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	uint32_t target)
+{
+	vm_masm_label slow;
+
+	/* A loop's back edge. */
+	if (target <= pc) {
+		slow = vm_jit_bl_slow(bl, pc);
+		vm_jit_bl_branch_terminate(bl, slow);
+	}
+	vm_masm_jump(&bl->masm, bl->heads[target]);
 }
 
 /* Tells whether an instruction may go on anywhere but at the next one. */
