@@ -117,6 +117,9 @@ static void test_split(const char *what, const unsigned char *data, size_t size,
 static void test_broken(const char *what, const unsigned char *data, size_t size, unsigned samples_total);
 static void test_packets(void);
 static void test_refused(void);
+static void test_delimited(const char *what, const unsigned char *data, size_t size, unsigned count, const size_t *offsets, const size_t *lengths, size_t used, unsigned samples);
+static void test_delimited_broken(const char *what, const unsigned char *data, size_t size, unsigned samples_total);
+static void test_self_delimited(void);
 static void test_damage(void);
 static void test_vector_packets(const char *directory);
 static void test_noise(const short *clean, short *noisy, size_t frames, double snr);
@@ -139,6 +142,7 @@ main(
 	test_shorten();
 	test_packets();
 	test_refused();
+	test_self_delimited();
 	test_quality();
 
 	/* The vectors, when they are given. */
@@ -888,6 +892,166 @@ test_refused(
 	test_broken("last frame long", data, 3 + 1 + 1276, 1920);
 }
 
+/* Checks that a self-delimited packet splits into its frames and takes used bytes; three more bytes follow. */
+static void
+test_delimited(
+	const char *what,
+	const unsigned char *data,
+	size_t size,
+	unsigned count,
+	const size_t *offsets,
+	const size_t *lengths,
+	size_t used,
+	unsigned samples)
+{
+	struct media_opus_packet packet;
+	size_t taken;
+	unsigned index;
+	int error;
+
+	/* Reads the packet. */
+	error = media_opus_packet_delimited(data, size, &packet, &taken);
+	test_check(error == 0, what, error, 0);
+	test_check(packet.count == count, what, packet.count, count);
+	test_check(packet.samples == samples, what, packet.samples, samples);
+	test_check(packet.samples_total == samples * count, what, packet.samples_total, samples * count);
+	test_check(taken == used, what, (long long)taken, (long long)used);
+	if (error != 0 || packet.count != count)
+		return;
+
+	/* Each frame's place and length. */
+	for (index = 0; index < count; index++) {
+		test_check(packet.offset[index] == offsets[index], what, (long long)packet.offset[index], (long long)offsets[index]);
+		test_check(packet.length[index] == lengths[index], what, (long long)packet.length[index], (long long)lengths[index]);
+	}
+
+	/* Keeps it to damage. */
+	test_keep(data, size);
+}
+
+/* Checks that a self-delimited packet is refused, takes no byte, and how long its sound was to be. */
+static void
+test_delimited_broken(
+	const char *what,
+	const unsigned char *data,
+	size_t size,
+	unsigned samples_total)
+{
+	struct media_opus_packet packet;
+	size_t taken;
+	int error;
+
+	/* A refused packet holds no frame and takes nothing. */
+	error = media_opus_packet_delimited(data, size, &packet, &taken);
+	test_check(error == EINVAL, what, error, EINVAL);
+	test_check(packet.count == 0, what, packet.count, 0);
+	test_check(taken == 0, what, (long long)taken, 0);
+	test_check(packet.samples_total == samples_total, what, packet.samples_total, samples_total);
+}
+
+/*
+ * The self-delimited packings, each worked out by hand; three bytes after the
+ * packet belong to what follows it.
+ */
+static void
+test_self_delimited(
+	void)
+{
+	static unsigned char data[TEST_PACKET];
+	size_t offsets[MEDIA_OPUS_FRAMES];
+	size_t lengths[MEDIA_OPUS_FRAMES];
+	unsigned index;
+
+	/* Bytes of a known value for the packets made by hand. */
+	memset(data, 0x55, sizeof(data));
+
+	/* Code 0: one length, which may be nothing or two bytes (252, 1 is 256). */
+	data[0] = 9 << 3;
+	data[1] = 4;
+	offsets[0] = 2;
+	lengths[0] = 4;
+	test_delimited("delimited code 0", data, 9, 1, offsets, lengths, 6, 960);
+	data[1] = 0;
+	lengths[0] = 0;
+	test_delimited("delimited code 0 empty", data, 5, 1, offsets, lengths, 2, 960);
+	data[1] = 252;
+	data[2] = 1;
+	offsets[0] = 3;
+	lengths[0] = 256;
+	test_delimited("delimited code 0 two bytes", data, 262, 1, offsets, lengths, 259, 960);
+
+	/* Code 1: one length for both frames. */
+	data[0] = (29 << 3) | 1;
+	data[1] = 4;
+	offsets[0] = 2;
+	offsets[1] = 6;
+	lengths[0] = 4;
+	lengths[1] = 4;
+	test_delimited("delimited code 1", data, 13, 2, offsets, lengths, 10, 240);
+
+	/* Code 2: both lengths. */
+	data[0] = (15 << 3) | 4 | 2;
+	data[1] = 3;
+	data[2] = 2;
+	offsets[0] = 3;
+	offsets[1] = 6;
+	lengths[0] = 3;
+	lengths[1] = 2;
+	test_delimited("delimited code 2", data, 11, 2, offsets, lengths, 8, 960);
+
+	/* Code 3, one length for all four. */
+	data[0] = (31 << 3) | 4 | 3;
+	data[1] = 4;
+	data[2] = 5;
+	for (index = 0; index < 4U; index++) {
+		offsets[index] = 3 + 5 * index;
+		lengths[index] = 5;
+	}
+
+	/* Each frame has its place. */
+	test_delimited("delimited code 3 one length", data, 26, 4, offsets, lengths, 23, 960);
+
+	/* Code 3 with 2 bytes of padding, which the packet takes too. */
+	data[0] = (9 << 3) | 3;
+	data[1] = 0x41;
+	data[2] = 2;
+	data[3] = 3;
+	offsets[0] = 4;
+	lengths[0] = 3;
+	test_delimited("delimited code 3 padding of 2", data, 12, 1, offsets, lengths, 9, 960);
+
+	/* Code 3, different lengths and 254 + 2 = 256 bytes of padding. */
+	data[0] = (3 << 3) | 3;
+	data[1] = 0xc2;
+	data[2] = 255;
+	data[3] = 2;
+	data[4] = 3;
+	data[5] = 4;
+	offsets[0] = 6;
+	offsets[1] = 9;
+	lengths[0] = 3;
+	lengths[1] = 4;
+	test_delimited("delimited code 3 padding of 256", data, 272, 2, offsets, lengths, 269, 2880);
+
+	/* Refused: nothing, no length, a cut length, a length past the end. */
+	test_delimited_broken("delimited empty", data, 0, 0);
+	data[0] = 9 << 3;
+	test_delimited_broken("delimited no length", data, 1, 960);
+	data[1] = 252;
+	test_delimited_broken("delimited cut length", data, 2, 960);
+	data[1] = 5;
+	test_delimited_broken("delimited past the end", data, 6, 960);
+
+	/* No frames, and a length that the padding leaves no room for. */
+	data[0] = (9 << 3) | 3;
+	data[1] = 0;
+	test_delimited_broken("delimited no frames", data, 2, 0);
+	data[1] = 0x41;
+	data[2] = 2;
+	data[3] = 3;
+	test_delimited_broken("delimited length into the padding", data, 8, 960);
+}
+
 /*
  * Changes one byte of a good packet, or cuts it, TEST_DAMAGED times, in a
  * buffer of the packet's size; whatever is read, the frames stay inside it.
@@ -903,6 +1067,7 @@ test_damage(
 	unsigned index;
 	unsigned reach;
 	size_t size;
+	size_t taken;
 	int error;
 	int inside;
 
@@ -961,6 +1126,26 @@ test_damage(
 
 		/* The result. */
 		test_check(inside, "damaged packet", round, 0);
+
+		/* The same bytes as a self-delimited packet: it and its frames stay inside. */
+		error = media_opus_packet_delimited(copy, size, &packet, &taken);
+		inside = 1;
+		if (error != 0 && (packet.count != 0U || taken != 0U))
+			inside = 0;
+		if (error == 0 &&
+		    (packet.count == 0U || packet.count > MEDIA_OPUS_FRAMES || taken > size))
+			inside = 0;
+
+		/* Every frame ends within what the packet takes. */
+		for (index = 0; error == 0 && inside != 0 && index < packet.count; index++) {
+			if (packet.offset[index] > taken ||
+			    packet.length[index] > taken - packet.offset[index] ||
+			    packet.length[index] > 1275U)
+				inside = 0;
+		}
+
+		/* The result. */
+		test_check(inside, "damaged self-delimited packet", round, 0);
 		free(copy);
 	}
 }

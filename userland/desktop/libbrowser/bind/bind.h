@@ -2151,13 +2151,23 @@ void bind_document_set_last_modified(struct bind_window *window, int64_t seconds
 /* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
 void bind_window_set_response_status(struct bind_window *window, int status);
 /*
+ * The number reserved for a window a page asked for, with how to give it back.  One holder has it at a time: who passes it
+ * on sets its own number to 0.  drop may be called on any thread.
+ */
+struct bind_open_ticket {
+	uint64_t number;
+	void (*drop)(void *context, uint64_t number);
+	void *context;
+};
+void bind_open_ticket_drop(struct bind_open_ticket *ticket);
+/*
  * A new window a top-level window's script asked for: its location (resolved, absolute), its name ("" for _blank),
  * the location of the document that asked ("" for none, as for an opaque one: no Referer is sent from it) and the location
  * its permission to open local files is judged from (base; about:blank for none), that document's origin (as the program's storage names it),
  * the method ("POST" with a body and its content type, else NULL), the sandboxing flags the window is born in, whether
  * it has no opener, the referrer policy (a NET_REFERRER_*) the request was made under, whether window.open()'s features
- * ask for a popup window, the size of its page they ask for in CSS pixels (0 for none), and whether the person asked
- * for it in a window behind the page.
+ * ask for a popup window, the size of its page they ask for in CSS pixels (0 for none), whether the person asked
+ * for it in a window behind the page, and the number reserved for the window (none: 0).
  */
 struct bind_open_request {
 	char *url;
@@ -2176,6 +2186,7 @@ struct bind_open_request {
 	unsigned width;
 	unsigned height;
 	int background;
+	struct bind_open_ticket ticket;
 };
 int bind_take_open(struct bind_window *window, struct bind_open_request *request);
 /*
@@ -2198,7 +2209,8 @@ int bind_window_fullscreen_frame(struct dom_element *element, unsigned permissio
 /* Tells whether the window's request that waits for the program's answer is one of its frames'. */
 int bind_window_fullscreen_relayed(const struct bind_window *window);
 void bind_open_request_release(struct bind_open_request *request);
-int bind_window_request_open(struct bind_window *window, const struct bind_open_request *request);
+/* Keeps a copy of request on the top-level window; takes the request's ticket when it returns 0 and kept the request. */
+int bind_window_request_open(struct bind_window *window, struct bind_open_request *request);
 /* Fills the fields of request that come from the window asking: its document's locations (source and base), its origin and the sandboxing flags it passes on (the caller frees source, base and opener_origin). */
 int bind_open_request_fill(struct bind_window *requester, struct bind_open_request *request);
 /* Sets (on) or clears whether the window is running the listeners of its beforeunload event, in which it may open no windows. */
