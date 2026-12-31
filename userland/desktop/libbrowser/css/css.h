@@ -3728,6 +3728,10 @@ int css_engine_remove_scopes(struct css_engine *engine, const struct dom_node *c
 int css_engine_sheets_begin(struct css_engine *engine);
 unsigned css_engine_sheets_end(struct css_engine *engine, size_t *retired, size_t *styles);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
+
+/* Computes a view timeline's inset given as text with a subject's style, and tells whether a text is one (0, EINVAL or ENOMEM). */
+int css_engine_timeline_inset(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_style *style, struct css_length *inset);
+int css_timeline_inset_valid(struct vm_heap *heap, const uint16_t *units, size_t length);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
 int css_engine_media_holds(const struct css_engine *engine, const struct css_media *media);
 /* The pixels an em is worth where no element has one (the initial font size), as in a media query. */

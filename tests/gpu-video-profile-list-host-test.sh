@@ -31,16 +31,17 @@ run() {
 	ASAN_OPTIONS=detect_leaks=1 timeout 60 "$out/$name" || failed=1
 }
 
-# The parsers i915 and powervr keep in sources of their own.
+# The parsers the drivers keep in sources of their own.
 i915="src/drivers/gpu/i915/vk/vk-video-h265.c src/drivers/gpu/video/vp9-picture.c"
+vp9="src/drivers/gpu/video/vp9-picture.c"
 powervr="src/drivers/gpu/powervr/vk/vk-video-h265.c"
 
 run i915 src/drivers/gpu/i915/vk/vk-video.c 0 i915_video_ i915_video_chain '(void)chain' $i915
 run i915-h265 src/drivers/gpu/i915/vk/vk-video.c 1 i915_video_ i915_video_chain '(void)chain' $i915
-run amdrdna src/drivers/gpu/amdrdna/vk/vk-resource.c 0 video_ video_chain '(void)chain'
-run amdrdna-h265 src/drivers/gpu/amdrdna/vk/vk-resource.c 1 video_ video_chain '(void)chain'
-run nvrtx src/drivers/gpu/nvrtx/vk/vk-video.c 0 video_ video_chain '(void)chain'
-run nvrtx-h265 src/drivers/gpu/nvrtx/vk/vk-video.c 1 video_ video_chain '(void)chain'
+run amdrdna src/drivers/gpu/amdrdna/vk/vk-resource.c 0 video_ video_chain '(void)chain' $vp9
+run amdrdna-h265 src/drivers/gpu/amdrdna/vk/vk-resource.c 1 video_ video_chain '(void)chain' $vp9
+run nvrtx src/drivers/gpu/nvrtx/vk/vk-video.c 0 video_ video_chain '(void)chain' $vp9
+run nvrtx-h265 src/drivers/gpu/nvrtx/vk/vk-video.c 1 video_ video_chain '(void)chain' $vp9
 run powervr src/drivers/gpu/powervr/vk/vk-video.c 0 video_ video_chain '(chain)->operations = ~0U' $powervr
 run powervr-h265 src/drivers/gpu/powervr/vk/vk-video.c 1 video_ video_chain '(chain)->operations = ~0U' $powervr
 run videocore src/drivers/gpu/videocore/vk/vulkan-video.c 0 '' video_chain '(void)chain'

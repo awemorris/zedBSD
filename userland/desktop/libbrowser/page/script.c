@@ -2243,6 +2243,8 @@ page_start_scripts(
 	host.fonts_watch = page_fonts_watch;
 	host.animation_tick = page_animation_tick;
 	host.timeline_tick = page_timeline_tick;
+	host.script_timeline = page_timeline_script;
+	host.script_timeline_source = page_timeline_script_source;
 	host.animation_catch_up = page_animation_catch_up;
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;
@@ -9222,13 +9224,13 @@ page_fire_load_events(
 			error = bind_scroll_to_url_fragment(page->window, 1, &present);
 			if (error != 0)
 				return error;
-		} else {
-			/* The text a directive names is still marked, though the reader keeps the place. */
-			error = bind_text_target_apply(page->window, 1, &scroll);
-			if (error != 0)
-				return error;
 		}
 	}
+
+	/* The text a directive names is marked though nothing is scrolled to: the reader keeps the place, or the history put it back. */
+	error = bind_text_target_apply(page->window, 1, &scroll);
+	if (error != 0)
+		return error;
 
 	/* The document is complete, and the window's load fires. */
 	task = vm_cover_task_begin(page->heap);

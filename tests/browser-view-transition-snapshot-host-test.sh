@@ -6,8 +6,8 @@
 # events, their order, a paused one holding the transition open, none left after it) and that their events wait with the rendering; that a
 # box split into columns ends the transition, and that what it captured is not hit where it stands while its pictures are; that a blurred
 # inline box in a captured box is blurred in its picture; that a box under a scale, a turned one and one in perspective are captured flat
-# and shown by their group where they stood; that a group follows a turn made while it shows; and that a captured element stays flat and
-# shown once it has its name no longer.
+# and shown by their group where they stood, also in a group an author gives a border and a margin; that a group follows a turn made while
+# it shows; and that a captured element stays flat and shown once it has its name no longer.
 # Last line: browser-view-transition-snapshot-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-view-transition-snapshot-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -132,6 +132,10 @@ a.onanimationend = () => console.log("end held " + held); });</script>''', None,
     ('hit-root', 'html::view-transition, html::view-transition-group(*) { pointer-events: none; } html::view-transition-group(*) { animation-duration: 300s; }'
      + 'body { margin: 0; } div { width: 100px; height: 100px; }', '<div id=a></div>', '',
      'console.log("at " + document.elementFromPoint(20, 20).tagName);', [], 'at HTML'),
+    # A border and a margin an author gives the group of a scaled box grow the group about its middle and leave the picture in place.
+    ('origin', HOLD + '#a { position: absolute; left: 100px; top: 100px; width: 100px; height: 100px; background: #00f; transform: scale(2); view-transition-name: a; }'
+     + ' html::view-transition-group(a) { border: 10px solid #000; margin: -10px 0 0 -10px; }', '<div id=a></div>', '', '',
+     [(55, 150, '0000ff'), (245, 150, '0000ff'), (35, 150, '000000'), (265, 150, '000000'), (25, 150, 'ffffff'), (275, 150, 'ffffff')], ''),
 ]
 failed = 0
 for case, style, body, change, ready, points, line in CASES:

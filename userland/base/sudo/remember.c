@@ -49,7 +49,7 @@
 #define REMEMBER_NAME_MAX	32U
 
 /* The file's layout is its size: any other size is no record. */
-typedef char remember_record_size_check[sizeof(struct remember_record) == 32 ? 1 : -1];
+_Static_assert(sizeof(struct remember_record) == 32, "a record's size is its file's layout");
 
 static int remember_open_record(int directory, const struct remember_key *key, int flags);
 static int remember_file_good(int descriptor, struct stat *status);
@@ -73,11 +73,15 @@ remember_record_good(
 	/* Exactly one record. */
 	if (size != sizeof(record))
 		return 0;
+
+	/* A copy whose fields can be read. */
 	memcpy(&record, bytes, sizeof(record));
 
 	/* This layout, this caller, this kind and this place. */
 	if (record.magic != REMEMBER_MAGIC)
 		return 0;
+
+	/* Made for this caller at this place. */
 	if (record.uid != key->uid ||
 	    record.kind != key->kind ||
 	    record.terminal != key->terminal ||
@@ -87,6 +91,8 @@ remember_record_good(
 	/* A time not after now, and less than the timeout ago. */
 	if (record.when > now)
 		return 0;
+
+	/* Too old. */
 	if (now - record.when >= timeout)
 		return 0;
 
@@ -122,6 +128,8 @@ remember_valid(
 	(void)close(directory);
 	if (descriptor < 0)
 		return 0;
+
+	/* It must be root's own file. */
 	good = remember_file_good(descriptor, &status);
 	if (!good || status.st_size != (off_t)sizeof(struct remember_record)) {
 		(void)close(descriptor);
@@ -138,6 +146,8 @@ remember_valid(
 	error = remember_clock(&now);
 	if (error != 0)
 		return 0;
+
+	/* Judged against the key and the time. */
 	good = remember_record_good(bytes, (size_t)amount, key, now, timeout);
 
 	/* Succeeded: the answer is the record's. */
@@ -177,10 +187,14 @@ remember_store(
 	flags = O_WRONLY;
 	if (create)
 		flags |= O_CREAT;
+
+	/* The key's file, made only when asked. */
 	descriptor = remember_open_record(directory, key, flags);
 	(void)close(directory);
 	if (descriptor < 0)
 		return;
+
+	/* Only root's own file is written. */
 	good = remember_file_good(descriptor, &status);
 	if (!good) {
 		(void)close(descriptor);
@@ -198,6 +212,8 @@ remember_store(
 	error = ftruncate(descriptor, (off_t)sizeof(record));
 	if (error == 0)
 		(void)pwrite(descriptor, &record, sizeof(record), 0);
+
+	/* The record is written. */
 	(void)close(descriptor);
 }
 
@@ -222,6 +238,8 @@ remember_forget(
 	if (directory < 0) {
 		if (errno == ENOENT)
 			return 0;
+
+		/* Any other failure leaves a record that may be there. */
 		return errno;
 	}
 
@@ -231,10 +249,16 @@ remember_forget(
 	error = unlinkat(directory, name, 0);
 	if (error != 0 && errno != ENOENT)
 		failure = errno;
+
+	/* The directory is done with. */
 	(void)close(directory);
 
-	/* Succeeded or not: the failure says. */
-	return failure;
+	/* A record that may be left. */
+	if (failure != 0)
+		return failure;
+
+	/* Succeeded: no record of the key is left. */
+	return 0;
 }
 
 /*
@@ -259,14 +283,20 @@ remember_forget_all(
 	if (directory < 0) {
 		if (errno == ENOENT)
 			return 0;
+
+		/* Any other failure leaves records that may be there. */
 		return errno;
 	}
+
+	/* The directory read name by name. */
 	stream = fdopendir(directory);
 	if (stream == NULL) {
 		failure = errno;
 		(void)close(directory);
 		return failure;
 	}
+
+	/* The names of the user's records begin with the ID. */
 	(void)snprintf(prefix, sizeof(prefix), "%u.", (unsigned)uid);
 
 	/*
@@ -287,6 +317,8 @@ remember_forget_all(
 			owned = remember_owned_name(entry->d_name, prefix);
 			if (!owned)
 				continue;
+
+			/* A record that could not be removed is said at the end. */
 			error = unlinkat(directory, entry->d_name, 0);
 			if (error == 0)
 				removed = 1;
@@ -300,8 +332,12 @@ remember_forget_all(
 	} while (removed);
 	(void)closedir(stream);
 
-	/* Succeeded or not: the failure says. */
-	return failure;
+	/* Records that may be left. */
+	if (failure != 0)
+		return failure;
+
+	/* Succeeded: none of the user's records is left. */
+	return 0;
 }
 
 /*
@@ -320,10 +356,13 @@ remember_open_directory(
 	int descriptor;
 	int reason;
 	int error;
+	int is_directory;
 
 	/* Made private; a directory already there is judged as it is. */
 	if (create)
 		(void)mkdir(REMEMBER_DIRECTORY, 0700);
+
+	/* Opened without following a link; a missing one is said by errno. */
 	descriptor = open(REMEMBER_DIRECTORY, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (descriptor < 0 && errno != ELOOP && errno != ENOTDIR)
 		return -1;
@@ -333,14 +372,28 @@ remember_open_directory(
 	error = 1;
 	if (descriptor >= 0) {
 		error = fstat(descriptor, &status);
-		reason = error == 0 ? EPERM : errno;
+		reason = EPERM;
+		if (error != 0)
+			reason = errno;
 	}
-	if (error != 0 || !S_ISDIR(status.st_mode) || status.st_uid != (uid_t)REMEMBER_OWNER ||
+
+	/* What was opened must be a directory. */
+	is_directory = 0;
+	if (error == 0)
+		is_directory = S_ISDIR(status.st_mode);
+
+	/* Nothing but root's own directory is used. */
+	if (!is_directory ||
+	    status.st_uid != (uid_t)REMEMBER_OWNER ||
 	    (private && (status.st_mode & 077) != 0)) {
 		if (descriptor >= 0)
 			(void)close(descriptor);
+
+		/* Said once for each run. */
 		if (private && !reported)
 			syslog(LOG_NOTICE, "%s is not private; nothing is remembered", REMEMBER_DIRECTORY);
+
+		/* Nothing is said twice. */
 		reported = 1;
 		errno = reason;
 		return -1;
@@ -363,8 +416,10 @@ remember_open_record(
 	/* The name says whose, which kind and which place. */
 	remember_name(key, name, sizeof(name));
 	descriptor = openat(directory, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+	if (descriptor < 0)
+		return descriptor;
 
-	/* Succeeded or not: the descriptor says. */
+	/* Succeeded: the key's file. */
 	return descriptor;
 }
 
@@ -375,12 +430,16 @@ remember_file_good(
 	struct stat *status)
 {
 	int error;
+	int regular;
 
 	/* What was opened, not what the name says now. */
 	error = fstat(descriptor, status);
 	if (error != 0)
 		return 0;
-	if (!S_ISREG(status->st_mode) ||
+
+	/* A regular file. */
+	regular = S_ISREG(status->st_mode);
+	if (!regular ||
 	    status->st_uid != (uid_t)REMEMBER_OWNER ||
 	    status->st_nlink != 1 ||
 	    (status->st_mode & 077) != 0)
@@ -448,11 +507,15 @@ remember_owned_name(
 	cursor = name + length;
 	if ((cursor[0] != 't' && cursor[0] != 'p' && cursor[0] != 'u') || cursor[1] != '.')
 		return 0;
+
+	/* Past the kind's letter and its dot. */
 	cursor += 2;
 
 	/* A number, and nothing else. */
 	if (*cursor == '\0')
 		return 0;
+
+	/* Digits only. */
 	for (; *cursor != '\0'; cursor++) {
 		if (*cursor < '0' || *cursor > '9')
 			return 0;

@@ -125,6 +125,7 @@ static EGLBoolean timed_initialize(EGLDisplay dpy, EGLint *major, EGLint *minor)
 static EGLSurface timed_create_pbuffer_surface(EGLDisplay dpy, EGLConfig config, const EGLint *attrib_list);
 static EGLContext timed_create_context(EGLDisplay dpy, EGLConfig config, EGLContext share_context, const EGLint *attrib_list);
 static EGLBoolean timed_make_current(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx);
+static void egl_settle(struct zegl_context *context);
 static void egl_key_make(void);
 static void egl_thread_free(void *state);
 static EGLBoolean egl_fail(EGLint error);
@@ -739,6 +740,7 @@ eglDestroySurface(
 {
 	struct zegl_display *display;
 	struct zegl_surface *destroyed;
+	struct zegl_context *context;
 	struct egl_thread *thread;
 
 	/* The calling thread's EGL state. */
@@ -755,6 +757,12 @@ eglDestroySurface(
 	destroyed = (struct zegl_surface *)surface;
 	if (thread->current != NULL && (thread->current->draw == destroyed || thread->current->read == destroyed))
 		return egl_fail(EGL_BAD_ACCESS);
+
+	/* What a context left recorded there goes with it. */
+	for (context = display->contexts; context != NULL; context = context->next) {
+		if (context->left == destroyed)
+			context->left = NULL;
+	}
 
 	/* Succeeded: its Vulkan objects and the surface go. */
 	zegl_surface_close(destroyed);
@@ -1008,6 +1016,8 @@ timed_create_context(
 	context->display = display;
 	context->config = chosen;
 	context->version = version;
+	context->next = display->contexts;
+	display->contexts = context;
 	(void)egl_succeed();
 	return (EGLContext)context;
 }
@@ -1023,6 +1033,7 @@ eglDestroyContext(
 	struct egl_thread *thread;
 	struct zegl_display *display;
 	struct zegl_context *context;
+	struct zegl_context **link;
 
 	/* The calling thread's EGL state. */
 	thread = egl_thread();
@@ -1038,8 +1049,19 @@ eglDestroyContext(
 	if ((struct zegl_context *)ctx == thread->current)
 		return egl_fail(EGL_BAD_ACCESS);
 
-	/* libGLESv2's state goes first, then the context. */
+	/* What it recorded in a surface that stays is done while its objects live. */
 	context = (struct zegl_context *)ctx;
+	if (context->left != NULL)
+		egl_settle(context);
+
+	/* The display forgets it. */
+	link = &display->contexts;
+	while (*link != NULL && *link != context)
+		link = &(*link)->next;
+	if (*link != NULL)
+		*link = context->next;
+
+	/* libGLESv2's state goes first, then the context. */
 	if (context->gles.release != NULL)
 		context->gles.release(context);
 	free(context);
@@ -1098,7 +1120,12 @@ timed_make_current(
 		if (draw != (EGLSurface)leaving->draw)
 			changes = 1;
 		if (changes || ctx != (EGLContext)leaving)
-			leaving->gles.surface_leaving(leaving, changes);
+			leaving->gles.surface_leaving(leaving, changes, 0);
+
+		/* What is still not submitted waits for the context's next surface. */
+		leaving->left = NULL;
+		if (leaving->draw->recorded)
+			leaving->left = leaving->draw;
 	}
 
 	/* Releasing: no context, no surfaces. */
@@ -1123,6 +1150,11 @@ timed_make_current(
 	context = (struct zegl_context *)ctx;
 	if ((draw == EGL_NO_SURFACE) != (read == EGL_NO_SURFACE))
 		return egl_fail(EGL_BAD_MATCH);
+
+	/* What it left in another surface is done before it records here; in the same one it goes on. */
+	if (context->left != NULL && context->left != (struct zegl_surface *)draw)
+		egl_settle(context);
+	context->left = NULL;
 	context->draw = (struct zegl_surface *)draw;
 	context->read = (struct zegl_surface *)read;
 
@@ -1562,6 +1594,32 @@ egl_display_find(
 	display->next = egl_displays;
 	egl_displays = display;
 	return display;
+}
+
+/*
+ * Submits what a context recorded in the surface it left (context->left, not
+ * NULL) and waits for it.  The calling thread's current context may record
+ * in that surface too: it closes what it keeps open there first.
+ */
+static void
+egl_settle(
+	struct zegl_context *context)
+{
+	struct zegl_context *current;
+	struct zegl_surface *kept;
+
+	/* The surface's passes and queries end. */
+	current = egl_thread()->current;
+	if (current != NULL && current->draw == context->left && current->gles.frame_closing != NULL)
+		current->gles.frame_closing(current);
+
+	/* Handed on as the context's draw surface, which it is no more afterwards. */
+	kept = context->draw;
+	context->draw = context->left;
+	context->left = NULL;
+	if (context->gles.surface_leaving != NULL)
+		context->gles.surface_leaving(context, 1, 1);
+	context->draw = kept;
 }
 
 /* Returns a display handle as a display this library made, or NULL. */

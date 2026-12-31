@@ -146,6 +146,8 @@ mp3_synth_granule(
 		type = lines->side.block_type;
 		if (lines->side.mixed && subband < 2U)
 			type = 0U;
+
+		/* Its 36 samples. */
 		mp3_transform(synth, lines->lines + subband * MP3_SUBBAND_LINES, type, block);
 
 		/* The first half overlaps; the second is kept.  Odd samples of odd subbands change sign. */
@@ -182,10 +184,14 @@ mp3_synth_tables(
 			short_sine = 1.0;
 		else if (i >= 24U && i < 30U)
 			short_sine = sin(MP3_PI / 12.0 * ((double)(i - 18U) + 0.5));
+
+		/* The window's first half is the normal one. */
 		synth->window[1][i] = (float)short_sine;
 		if (i < 18U)
 			synth->window[1][i] = synth->window[0][i];
 	}
+
+	/* The stop window is the start window backwards. */
 	for (i = 0U; i < 36U; i++)
 		synth->window[3][i] = synth->window[1][35U - i];
 
@@ -198,6 +204,8 @@ mp3_synth_tables(
 		for (k = 0U; k < 18U; k++)
 			synth->long_cos[i][k] = (float)cos(MP3_PI / 72.0 * (2.0 * i + 1.0 + 18.0) * (2.0 * k + 1.0));
 	}
+
+	/* The cosines of the 12-point transforms. */
 	for (i = 0U; i < 12U; i++) {
 		for (k = 0U; k < 6U; k++)
 			synth->short_cos[i][k] = (float)cos(MP3_PI / 24.0 * (2.0 * i + 1.0 + 6.0) * (2.0 * k + 1.0));
@@ -244,6 +252,8 @@ mp3_reorder(
 	first = 0U;
 	if (lines->side.mixed)
 		first = 3U;
+
+	/* The lines as coded are kept aside while they are moved. */
 	memcpy(synth->reordered, lines->lines, sizeof(synth->reordered));
 	for (band = first; band < 13U; band++) {
 		width = (unsigned)(ends[band + 1U] - ends[band]);
@@ -253,6 +263,8 @@ mp3_reorder(
 				synth->reordered[start + 3U * j + window] = lines->lines[start + window * width + j];
 		}
 	}
+
+	/* The reordered lines replace them. */
 	memcpy(lines->lines, synth->reordered, sizeof(synth->reordered));
 }
 
@@ -312,8 +324,12 @@ mp3_transform(
 			sum = 0.0f;
 			for (k = 0U; k < 18U; k++)
 				sum += lines[k] * synth->long_cos[i][k];
+
+			/* The block's window. */
 			block[i] = sum * synth->window[type][i];
 		}
+
+		/* Succeeded: the long transform is made. */
 		return;
 	}
 
@@ -324,6 +340,8 @@ mp3_transform(
 			sum = 0.0f;
 			for (k = 0U; k < 6U; k++)
 				sum += lines[3U * k + window] * synth->short_cos[i][k];
+
+			/* Added under the short window at this window's place. */
 			block[6U + 6U * window + i] += sum * synth->short_window[i];
 		}
 	}
@@ -355,6 +373,8 @@ mp3_filter(
 		sum = 0.0f;
 		for (k = 0U; k < 32U; k++)
 			sum += subbands[k] * synth->matrix[i][k];
+
+		/* The new value in the ring. */
 		channel->history[(channel->head + i) % MP3_HISTORY] = sum;
 	}
 
@@ -365,8 +385,12 @@ mp3_filter(
 			at = 64U * part + j;
 			if ((part & 1U) != 0U)
 				at += 32U;
+
+			/* The part under its window. */
 			sum += channel->history[(channel->head + at) % MP3_HISTORY] * ((float)mp3_window[part * 32U + j] / 65536.0f);
 		}
+
+		/* The output sample. */
 		samples[(size_t)j * step] = sum;
 	}
 }

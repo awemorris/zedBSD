@@ -144,6 +144,8 @@ sudoers_parse(
 		failed = parse_logical(&parser, text, length, &position, &physical);
 		if (failed != 0)
 			return EINVAL;
+
+		/* Reads what the line says. */
 		parser.cursor = parse_line_text;
 		failed = parse_line(&parser);
 		if (failed != 0)
@@ -244,11 +246,17 @@ parse_logical(
 
 		/* Bytes a line of this file never holds. */
 		found = memchr(start, '\0', size);
-		if (found != NULL)
-			return parse_fail(parser, "the file holds a NUL byte");
+		if (found != NULL) {
+			failed = parse_fail(parser, "the file holds a NUL byte");
+			return failed;
+		}
+
+		/* Nor a carriage return. */
 		found = memchr(start, '\r', size);
-		if (found != NULL)
-			return parse_fail(parser, "expected a line without a carriage return");
+		if (found != NULL) {
+			failed = parse_fail(parser, "expected a line without a carriage return");
+			return failed;
+		}
 
 		/* A quoted string is read only in a Defaults line, where "#" in it is not a comment. */
 		if (used == 0U) {
@@ -256,10 +264,14 @@ parse_logical(
 				if (start[blank] != ' ' && start[blank] != '\t')
 					break;
 			}
+
+			/* Only the word Defaults, written whole, counts. */
 			defaults = 0;
 			differs = 1;
 			if (size - blank >= 8U)
 				differs = memcmp(start + blank, "Defaults", 8U);
+
+			/* The line is a Defaults line. */
 			if (differs == 0)
 				defaults = 1;
 		}
@@ -277,6 +289,8 @@ parse_logical(
 				if (start[size - slashes - 1U] != '\\')
 					break;
 			}
+
+			/* An odd number of backslashes at the end continues the line. */
 			if (slashes % 2U != 0U) {
 				piece = size - 1U;
 				continued = 1;
@@ -284,8 +298,12 @@ parse_logical(
 		}
 
 		/* The piece joins the line. */
-		if (piece > SUDOERS_FILE_MAX - used)
-			return parse_fail(parser, "the line is too long");
+		if (piece > SUDOERS_FILE_MAX - used) {
+			failed = parse_fail(parser, "the line is too long");
+			return failed;
+		}
+
+		/* It is added to what was read of the line. */
 		memcpy(parse_line_text + used, start, piece);
 		used += piece;
 
@@ -317,16 +335,24 @@ parse_comment(
 		if (*quoted) {
 			if (bytes[index] == '"')
 				*quoted = 0;
+
+			/* Nothing inside a string is a comment. */
 			continue;
 		}
+
+		/* A backslash takes the next byte with it. */
 		if (bytes[index] == '\\') {
 			index++;
 			continue;
 		}
+
+		/* A quote opens a string. */
 		if (bytes[index] == '"' && quoting) {
 			*quoted = 1;
 			continue;
 		}
+
+		/* The comment begins here. */
 		if (bytes[index] == '#')
 			return index;
 	}
@@ -351,6 +377,7 @@ parse_comment_check(
 	int first;
 	int include;
 	int directory;
+	int failed;
 
 	/* "#include" and "#includedir" as the first word of the line. */
 	word = piece + comment + 1U;
@@ -362,15 +389,21 @@ parse_comment_check(
 			if (word[length] == ' ' || word[length] == '\t')
 				break;
 		}
+
+		/* Either of the two directives is refused. */
 		include = parse_keyword_is(word, length, "include");
 		directory = parse_keyword_is(word, length, "includedir");
-		if (include || directory)
-			return parse_fail(parser, "include files are not supported");
+		if (include || directory) {
+			failed = parse_fail(parser, "include files are not supported");
+			return failed;
+		}
 	}
 
 	/* "#1000" is a user ID elsewhere. */
-	if (comment + 1U < size && word[0] >= '0' && word[0] <= '9')
-		return parse_fail(parser, "numeric IDs are not supported; put a space after # for a comment");
+	if (comment + 1U < size && word[0] >= '0' && word[0] <= '9') {
+		failed = parse_fail(parser, "numeric IDs are not supported; put a space after # for a comment");
+		return failed;
+	}
 
 	/* Succeeded: it is a comment. */
 	return 0;
@@ -418,8 +451,10 @@ parse_line(
 		length = parse_keyword(parser->cursor + 1);
 		include = parse_keyword_is(parser->cursor + 1, length, "include");
 		directory = parse_keyword_is(parser->cursor + 1, length, "includedir");
-		if (include || directory)
-			return parse_fail(parser, "include files are not supported");
+		if (include || directory) {
+			failed = parse_fail(parser, "include files are not supported");
+			return failed;
+		}
 	}
 
 	/* Settings, for everyone only. */
@@ -427,25 +462,39 @@ parse_line(
 	matches = parse_keyword_is(parser->cursor, length, "Defaults");
 	if (matches) {
 		next = parser->cursor[length];
-		if (next == ':' || next == '@' || next == '>' || next == '!')
-			return parse_fail(parser, "Defaults for a user, host or command are not supported");
+		if (next == ':' || next == '@' || next == '>' || next == '!') {
+			failed = parse_fail(parser, "Defaults for a user, host or command are not supported");
+			return failed;
+		}
+
+		/* Defaults alone: the settings follow. */
 		if (next == ' ' || next == '\t' || next == '\0') {
 			parser->cursor += length;
 			failed = parse_defaults(parser);
-			return failed;
+			if (failed != 0)
+				return failed;
+
+			/* Succeeded: the settings are taken. */
+			return 0;
 		}
 	}
 
 	/* The alias definitions of other systems. */
 	for (index = 0; index < sizeof(aliases) / sizeof(aliases[0]); index++) {
 		matches = parse_keyword_is(parser->cursor, length, aliases[index]);
-		if (matches)
-			return parse_fail(parser, "aliases are not supported");
+		if (matches) {
+			failed = parse_fail(parser, "aliases are not supported");
+			return failed;
+		}
 	}
 
 	/* Anything else is a rule. */
 	failed = parse_rule(parser);
-	return failed;
+	if (failed != 0)
+		return failed;
+
+	/* Succeeded: the rule is read. */
+	return 0;
 }
 
 /* Reads "userlist ALL = spec, ...". */
@@ -468,7 +517,11 @@ parse_rule(
 
 	/* What they may run. */
 	failed = parse_specs(parser, &users);
-	return failed;
+	if (failed != 0)
+		return failed;
+
+	/* Succeeded: the rule is read. */
+	return 0;
 }
 
 /* Reads "ALL =", the only host this sudo knows. */
@@ -480,12 +533,19 @@ parse_host(
 	const char *word;
 	size_t length;
 	int all;
+	int failed;
 
 	/* A host must be there. */
-	if (*parser->cursor == '!')
-		return parse_fail(parser, host_message);
-	if (*parser->cursor == '=' || *parser->cursor == '\0')
-		return parse_fail(parser, "expected a host (ALL) before '='");
+	if (*parser->cursor == '!') {
+		failed = parse_fail(parser, host_message);
+		return failed;
+	}
+
+	/* Nothing before the sign. */
+	if (*parser->cursor == '=' || *parser->cursor == '\0') {
+		failed = parse_fail(parser, "expected a host (ALL) before '='");
+		return failed;
+	}
 
 	/* The word up to a blank or a delimiter. */
 	word = parser->cursor;
@@ -493,17 +553,31 @@ parse_host(
 		if (word[length] == ' ' || word[length] == '\t' || word[length] == '=' || word[length] == ',' || word[length] == ':')
 			break;
 	}
+
+	/* Only ALL names a host. */
 	all = parse_keyword_is(word, length, "ALL");
-	if (!all)
-		return parse_fail(parser, host_message);
+	if (!all) {
+		failed = parse_fail(parser, host_message);
+		return failed;
+	}
+
+	/* Past the host. */
 	parser->cursor += length;
 
 	/* A list of hosts is refused the same way. */
 	parse_blanks(parser);
-	if (*parser->cursor == ',')
-		return parse_fail(parser, host_message);
-	if (*parser->cursor != '=')
-		return parse_fail(parser, "expected '=' after the host ALL");
+	if (*parser->cursor == ',') {
+		failed = parse_fail(parser, host_message);
+		return failed;
+	}
+
+	/* The specs follow the sign. */
+	if (*parser->cursor != '=') {
+		failed = parse_fail(parser, "expected '=' after the host ALL");
+		return failed;
+	}
+
+	/* Past the sign. */
 	parser->cursor++;
 
 	/* Succeeded: the host is ALL. */
@@ -534,18 +608,26 @@ parse_specs(
 			if (failed != 0)
 				return -1;
 		}
+
+		/* The tags before the command. */
 		failed = parse_tags(parser, &current);
 		if (failed != 0)
 			return -1;
 
 		/* Room for it. */
-		if (rules->spec_count == SUDOERS_SPECS_MAX)
-			return parse_fail(parser, "the file has too many commands");
+		if (rules->spec_count == SUDOERS_SPECS_MAX) {
+			failed = parse_fail(parser, "the file has too many commands");
+			return failed;
+		}
+
+		/* The spec starts from what the line holds so far. */
 		spec = &rules->specs[rules->spec_count];
 		*spec = current;
 		failed = parse_command(parser, spec);
 		if (failed != 0)
 			return -1;
+
+		/* The spec is kept. */
 		rules->spec_count++;
 
 		/* The next one, or the end of the line. */
@@ -554,13 +636,20 @@ parse_specs(
 			parser->cursor++;
 			continue;
 		}
+
+		/* The end of the line ends the rule. */
 		if (*parser->cursor == '\0')
 			break;
+
+		/* A colon starts what follows the last command. */
 		if (*parser->cursor == ':') {
 			failed = parse_colon(parser);
 			return failed;
 		}
-		return parse_fail(parser, "expected ',' or the end of the line");
+
+		/* Anything else does not belong here. */
+		failed = parse_fail(parser, "expected ',' or the end of the line");
+		return failed;
 	}
 
 	/* Succeeded: the rule is read. */
@@ -591,28 +680,47 @@ parse_list(
 		/* "%name" is a group among users. */
 		kind = SUDOERS_ITEM_NAME;
 		if (*parser->cursor == '%') {
-			if (group_list)
-				return parse_fail(parser, "expected a group name without %");
+			if (group_list) {
+				failed = parse_fail(parser, "expected a group name without %");
+				return failed;
+			}
+
+			/* Past the %, which makes the name a group. */
 			parser->cursor++;
 			kind = SUDOERS_ITEM_GROUP;
 		}
+
+		/* The name itself. */
 		failed = parse_word(parser, PARSE_NAME_STOP, PARSE_NAME_ESCAPES, &offset);
 		if (failed != 0)
 			return -1;
+
+		/* It must not be empty. */
 		name = parser->rules->text + offset;
 		length = strlen(name);
 		if (length == 0U) {
-			if (group_list)
-				return parse_fail(parser, "expected a group name");
-			return parse_fail(parser, "expected a user name");
+			if (group_list) {
+				failed = parse_fail(parser, "expected a group name");
+				return failed;
+			}
+
+			/* Else a user was expected. */
+			failed = parse_fail(parser, "expected a user name");
+			return failed;
 		}
 
 		/* A netgroup. */
-		if (name[0] == '+')
-			return parse_fail_name(parser, "%s is not supported", name, length);
+		if (name[0] == '+') {
+			failed = parse_fail_name(parser, "%s is not supported", name, length);
+			return failed;
+		}
+
+		/* ALL among users stands for everyone. */
 		matches = strcmp(name, "ALL");
 		if (kind == SUDOERS_ITEM_NAME && matches == 0)
 			kind = SUDOERS_ITEM_ALL;
+
+		/* The name joins the list. */
 		failed = parse_item_add(parser, kind, negated, offset);
 		if (failed != 0)
 			return -1;
@@ -621,6 +729,8 @@ parse_list(
 		parse_blanks(parser);
 		if (*parser->cursor != ',')
 			break;
+
+		/* Past the comma. */
 		parser->cursor++;
 	}
 
@@ -667,8 +777,12 @@ parse_runas(
 
 	/* The end of the lists. */
 	parse_blanks(parser);
-	if (*parser->cursor != ')')
-		return parse_fail(parser, "expected ')' after the run-as list");
+	if (*parser->cursor != ')') {
+		failed = parse_fail(parser, "expected ')' after the run-as list");
+		return failed;
+	}
+
+	/* Past the parenthesis. */
 	parser->cursor++;
 
 	/* Succeeded: the list is read. */
@@ -687,6 +801,7 @@ parse_tags(
 	size_t length;
 	size_t index;
 	int matches;
+	int failed;
 
 	/* Each word followed by a colon. */
 	for (;;) {
@@ -695,9 +810,13 @@ parse_tags(
 		length = parse_keyword(word);
 		if (length == 0U)
 			break;
+
+		/* Blanks may stand before the colon. */
 		after = word + length;
 		while (*after == ' ' || *after == '\t')
 			after++;
+
+		/* Only a word with a colon is a tag. */
 		if (*after != ':')
 			break;
 
@@ -705,6 +824,8 @@ parse_tags(
 		matches = parse_keyword_is(word, length, "ALL");
 		if (matches)
 			break;
+
+		/* NOPASSWD: and PASSWD: are the tags taken. */
 		matches = parse_keyword_is(word, length, "NOPASSWD");
 		if (matches) {
 			spec->tag_written = 1;
@@ -718,12 +839,19 @@ parse_tags(
 				/* A digest of the command, or a tag of other systems. */
 				for (index = 0; index < sizeof(digests) / sizeof(digests[0]); index++) {
 					matches = parse_keyword_is(word, length, digests[index]);
-					if (matches)
-						return parse_fail_name(parser, "%s is not supported", word, length);
+					if (matches) {
+						failed = parse_fail_name(parser, "%s is not supported", word, length);
+						return failed;
+					}
 				}
-				return parse_fail_name(parser, "the tag %s is not supported", word, length);
+
+				/* Any other tag. */
+				failed = parse_fail_name(parser, "the tag %s is not supported", word, length);
+				return failed;
 			}
 		}
+
+		/* Past the colon. */
 		parser->cursor = after + 1;
 	}
 
@@ -749,6 +877,8 @@ parse_command(
 	failed = parse_word(parser, PARSE_WORD_STOP, PARSE_WORD_ESCAPES, &offset);
 	if (failed != 0)
 		return -1;
+
+	/* ALL, or a path. */
 	word = parser->rules->text + offset;
 
 	/* ALL takes no arguments. */
@@ -757,8 +887,12 @@ parse_command(
 		spec->all = 1;
 		spec->arguments = SUDOERS_ARGUMENTS_ANY;
 		parse_blanks(parser);
-		if (*parser->cursor != '\0' && *parser->cursor != ',' && *parser->cursor != ':')
-			return parse_fail(parser, "expected ',' or the end of the line after ALL");
+		if (*parser->cursor != '\0' && *parser->cursor != ',' && *parser->cursor != ':') {
+			failed = parse_fail(parser, "expected ',' or the end of the line after ALL");
+			return failed;
+		}
+
+		/* Succeeded: the command is ALL. */
 		return 0;
 	}
 
@@ -766,10 +900,16 @@ parse_command(
 	failed = parse_command_check(parser, word);
 	if (failed != 0)
 		return -1;
+
+	/* The command is that file. */
 	spec->all = 0;
 	spec->path = offset;
 	failed = parse_arguments(parser, spec);
-	return failed;
+	if (failed != 0)
+		return failed;
+
+	/* Succeeded: the command and its arguments are read. */
+	return 0;
 }
 
 /* Refuses a command that is not an absolute path to one file. */
@@ -782,28 +922,41 @@ parse_command_check(
 	int edit;
 	int list;
 	int wild;
+	int failed;
 
 	/* Nothing at all. */
 	length = strlen(word);
-	if (length == 0U)
-		return parse_fail(parser, "expected a command: ALL or an absolute path");
+	if (length == 0U) {
+		failed = parse_fail(parser, "expected a command: ALL or an absolute path");
+		return failed;
+	}
 
 	/* The pseudo commands and netgroups of other systems. */
 	edit = strcmp(word, "sudoedit");
 	list = strcmp(word, "list");
-	if (edit == 0 || list == 0 || word[0] == '+')
-		return parse_fail_name(parser, "%s is not supported", word, length);
+	if (edit == 0 || list == 0 || word[0] == '+') {
+		failed = parse_fail_name(parser, "%s is not supported", word, length);
+		return failed;
+	}
 
 	/* A pattern. */
 	wild = parse_wild(word);
-	if (wild)
-		return parse_fail(parser, "wildcards and regular expressions are not supported");
+	if (wild) {
+		failed = parse_fail(parser, "wildcards and regular expressions are not supported");
+		return failed;
+	}
 
 	/* Only a file, by its absolute path. */
-	if (word[0] != '/')
-		return parse_fail(parser, "expected a command: ALL or an absolute path");
-	if (word[length - 1U] == '/')
-		return parse_fail(parser, "a directory is not supported as a command");
+	if (word[0] != '/') {
+		failed = parse_fail(parser, "expected a command: ALL or an absolute path");
+		return failed;
+	}
+
+	/* A directory would be every file in it. */
+	if (word[length - 1U] == '/') {
+		failed = parse_fail(parser, "a directory is not supported as a command");
+		return failed;
+	}
 
 	/* Succeeded: the command is one file. */
 	return 0;
@@ -832,30 +985,52 @@ parse_arguments(
 		parse_blanks(parser);
 		if (*parser->cursor == '\0' || *parser->cursor == ',' || *parser->cursor == ':')
 			break;
-		if (*parser->cursor == '=')
-			return parse_fail(parser, "expected \\= for '=' in a command");
+
+		/* A bare sign is refused. */
+		if (*parser->cursor == '=') {
+			failed = parse_fail(parser, "expected \\= for '=' in a command");
+			return failed;
+		}
+
+		/* The next word. */
 		failed = parse_word(parser, PARSE_WORD_STOP, PARSE_WORD_ESCAPES, &offset);
 		if (failed != 0)
 			return -1;
+
+		/* No pattern may stand as an argument. */
 		word = rules->text + offset;
 		wild = parse_wild(word);
-		if (wild)
-			return parse_fail(parser, "wildcards and regular expressions are not supported");
+		if (wild) {
+			failed = parse_fail(parser, "wildcards and regular expressions are not supported");
+			return failed;
+		}
 
 		/* "" alone means no arguments. */
 		matches = strcmp(word, "\"\"");
 		if (matches == 0) {
-			if (spec->arguments != SUDOERS_ARGUMENTS_ANY)
-				return parse_fail(parser, "expected \"\" alone");
+			if (spec->arguments != SUDOERS_ARGUMENTS_ANY) {
+				failed = parse_fail(parser, "expected \"\" alone");
+				return failed;
+			}
+
+			/* The arguments are none. */
 			spec->arguments = SUDOERS_ARGUMENTS_NONE;
 			continue;
 		}
-		if (spec->arguments == SUDOERS_ARGUMENTS_NONE)
-			return parse_fail(parser, "expected nothing after \"\"");
+
+		/* Nothing may follow "". */
+		if (spec->arguments == SUDOERS_ARGUMENTS_NONE) {
+			failed = parse_fail(parser, "expected nothing after \"\"");
+			return failed;
+		}
 
 		/* One more word. */
-		if (rules->word_count == SUDOERS_WORDS_MAX)
-			return parse_fail(parser, "the file is too large for sudo");
+		if (rules->word_count == SUDOERS_WORDS_MAX) {
+			failed = parse_fail(parser, "the file is too large for sudo");
+			return failed;
+		}
+
+		/* The word is kept. */
 		rules->words[rules->word_count] = offset;
 		rules->word_count++;
 		spec->arguments = SUDOERS_ARGUMENTS_LIST;
@@ -872,6 +1047,7 @@ parse_colon(
 	struct parser *parser)
 {
 	const char *cursor;
+	int failed;
 
 	/* A second host part has "=" after it. */
 	for (cursor = parser->cursor + 1; *cursor != '\0'; cursor++) {
@@ -879,12 +1055,17 @@ parse_colon(
 			cursor++;
 			continue;
 		}
-		if (*cursor == '=')
-			return parse_fail(parser, "only one host part is supported");
+
+		/* An "=" after it makes it a host part. */
+		if (*cursor == '=') {
+			failed = parse_fail(parser, "only one host part is supported");
+			return failed;
+		}
 	}
 
 	/* A colon in a command. */
-	return parse_fail(parser, "expected \\: for ':' in a command");
+	failed = parse_fail(parser, "expected \\: for ':' in a command");
+	return failed;
 }
 
 /* Reads the settings of a Defaults line, between commas. */
@@ -899,11 +1080,19 @@ parse_defaults(
 		failed = parse_setting(parser);
 		if (failed != 0)
 			return -1;
+
+		/* A comma leads to the next one. */
 		parse_blanks(parser);
 		if (*parser->cursor == '\0')
 			break;
-		if (*parser->cursor != ',')
-			return parse_fail(parser, "expected ',' or the end of the line");
+
+		/* Nothing else may follow a setting. */
+		if (*parser->cursor != ',') {
+			failed = parse_fail(parser, "expected ',' or the end of the line");
+			return failed;
+		}
+
+		/* Past the comma. */
 		parser->cursor++;
 	}
 
@@ -938,26 +1127,44 @@ parse_setting(
 		parser->cursor++;
 		parse_blanks(parser);
 	}
+
+	/* The name follows. */
 	name = parser->cursor;
 	length = parse_keyword(name);
-	if (length == 0U)
-		return parse_fail(parser, "expected a Defaults setting");
+	if (length == 0U) {
+		failed = parse_fail(parser, "expected a Defaults setting");
+		return failed;
+	}
+
+	/* Past the name and the blanks after it. */
 	parser->cursor += length;
 	parse_blanks(parser);
 
 	/* The switches: env_reset always holds, the other two are turned with "!". */
 	reset = parse_keyword_is(name, length, "env_reset");
-	if (reset && negated)
-		return parse_fail_name(parser, "!%s is not supported", name, length);
+	if (reset && negated) {
+		failed = parse_fail_name(parser, "!%s is not supported", name, length);
+		return failed;
+	}
+
+	/* The other two switches. */
 	tickets = parse_keyword_is(name, length, "tty_tickets");
 	authenticate = parse_keyword_is(name, length, "authenticate");
 	if (reset || tickets || authenticate) {
-		if (*parser->cursor == '=')
-			return parse_fail_name(parser, "expected no value for %s", name, length);
+		if (*parser->cursor == '=') {
+			failed = parse_fail_name(parser, "expected no value for %s", name, length);
+			return failed;
+		}
+
+		/* The switch takes its new state. */
 		if (tickets)
 			parser->rules->tty_tickets = !negated;
+
+		/* Or the other one. */
 		if (authenticate)
 			parser->rules->authenticate = !negated;
+
+		/* Succeeded: the switch is turned. */
 		return 0;
 	}
 
@@ -965,35 +1172,54 @@ parse_setting(
 	timeout = parse_keyword_is(name, length, "timestamp_timeout");
 	path = parse_keyword_is(name, length, "secure_path");
 	if (timeout && negated) {
-		if (*parser->cursor == '=')
-			return parse_fail_name(parser, "expected no value for !%s", name, length);
+		if (*parser->cursor == '=') {
+			failed = parse_fail_name(parser, "expected no value for !%s", name, length);
+			return failed;
+		}
+
+		/* Every run asks. */
 		parser->rules->timeout = 0;
 		return 0;
 	}
 
 	/* The two with a value. */
 	if (timeout || path) {
-		if (negated)
-			return parse_fail_name(parser, "!%s is not supported", name, length);
+		if (negated) {
+			failed = parse_fail_name(parser, "!%s is not supported", name, length);
+			return failed;
+		}
+
+		/* The value after the sign. */
 		failed = parse_value(parser, name, length, &offset);
 		if (failed != 0)
 			return -1;
+
+		/* Each of the two reads its own value. */
 		if (timeout)
 			failed = parse_timeout(parser, offset);
 		else
 			failed = parse_secure_path(parser, offset);
-		return failed;
+
+		/* A value the reader refused. */
+		if (failed != 0)
+			return failed;
+
+		/* Succeeded: the setting holds. */
+		return 0;
 	}
 
 	/* The environment lists of other systems. */
 	for (index = 0; index < sizeof(lists) / sizeof(lists[0]); index++) {
 		matches = parse_keyword_is(name, length, lists[index]);
-		if (matches)
-			return parse_fail_name(parser, "%s is not supported", name, length);
+		if (matches) {
+			failed = parse_fail_name(parser, "%s is not supported", name, length);
+			return failed;
+		}
 	}
 
 	/* A setting this sudo does not have. */
-	return parse_fail_name(parser, "the Defaults setting %s is not supported", name, length);
+	failed = parse_fail_name(parser, "the Defaults setting %s is not supported", name, length);
+	return failed;
 }
 
 /* Reads "= value" or '= "value"' after a setting's name into the text. */
@@ -1007,8 +1233,12 @@ parse_value(
 	int failed;
 
 	/* The equals sign. */
-	if (*parser->cursor != '=')
-		return parse_fail_name(parser, "expected '=' after %s", name, length);
+	if (*parser->cursor != '=') {
+		failed = parse_fail_name(parser, "expected '=' after %s", name, length);
+		return failed;
+	}
+
+	/* Past the sign. */
 	parser->cursor++;
 	parse_blanks(parser);
 
@@ -1017,23 +1247,43 @@ parse_value(
 		failed = parse_word(parser, PARSE_VALUE_STOP, PARSE_WORD_ESCAPES, offset);
 		if (failed != 0)
 			return -1;
-		if (*parser->cursor == '=')
-			return parse_fail_name(parser, "expected quotes around the value of %s", name, length);
+
+		/* A value with "=" in it needs quotes. */
+		if (*parser->cursor == '=') {
+			failed = parse_fail_name(parser, "expected quotes around the value of %s", name, length);
+			return failed;
+		}
+
+		/* Succeeded: the word is the value. */
 		return 0;
 	}
+
+	/* Past the opening quote. */
 	parser->cursor++;
 	*offset = parser->rules->text_used;
 	while (*parser->cursor != '"') {
-		if (*parser->cursor == '\0')
-			return parse_fail(parser, "expected '\"' at the end of the string");
+		if (*parser->cursor == '\0') {
+			failed = parse_fail(parser, "expected '\"' at the end of the string");
+			return failed;
+		}
+
+		/* Each byte as it is. */
 		failed = parse_text_add(parser, *parser->cursor);
 		if (failed != 0)
 			return -1;
+
+		/* Past it. */
 		parser->cursor++;
 	}
+
+	/* Past the closing quote. */
 	parser->cursor++;
 	failed = parse_text_add(parser, '\0');
-	return failed;
+	if (failed != 0)
+		return failed;
+
+	/* Succeeded: the quoted value is kept. */
+	return 0;
 }
 
 /*
@@ -1056,6 +1306,7 @@ parse_timeout(
 	int digits;
 	int nonzero;
 	int forever;
+	int failed;
 
 	/* The sign. */
 	cursor = parser->rules->text + offset;
@@ -1075,6 +1326,8 @@ parse_timeout(
 		digits = 1;
 		if (digit != 0U)
 			nonzero = 1;
+
+		/* The digit joins the number. */
 		whole = whole * 10U + digit;
 		if (whole > PARSE_MINUTES_MOST) {
 			forever = 1;
@@ -1092,18 +1345,24 @@ parse_timeout(
 			digits = 1;
 			if (digit != 0U)
 				nonzero = 1;
+
+			/* The digit adds its part of a minute. */
 			fraction += digit * scale;
 			scale /= 10U;
 		}
 	}
 
 	/* A number and nothing after it. */
-	if (!digits || *cursor != '\0')
-		return parse_fail(parser, message);
+	if (!digits || *cursor != '\0') {
+		failed = parse_fail(parser, message);
+		return failed;
+	}
 
 	/* Too large for the nanoseconds, or below zero, it does not end. */
 	if (whole > (UINT64_MAX - fraction) / PARSE_MINUTE)
 		forever = 1;
+
+	/* Both mean that the memory does not end. */
 	if (forever || (negative && nonzero)) {
 		parser->rules->timeout = SUDOERS_TIMEOUT_FOREVER;
 		return 0;
@@ -1125,12 +1384,15 @@ parse_secure_path(
 	const char *component;
 	const char *end;
 	size_t length;
+	int failed;
 
 	/* Each directory between the colons. */
 	element = parser->rules->text + offset;
 	for (;;) {
-		if (element[0] != '/')
-			return parse_fail(parser, message);
+		if (element[0] != '/') {
+			failed = parse_fail(parser, message);
+			return failed;
+		}
 
 		/* Each part of it between the slashes. */
 		component = element;
@@ -1139,17 +1401,29 @@ parse_secure_path(
 			end = component;
 			while (*end != '\0' && *end != '/' && *end != ':')
 				end++;
+
+			/* The length of the part. */
 			length = (size_t)(end - component);
-			if (length == 1U && component[0] == '.')
-				return parse_fail(parser, message);
-			if (length == 2U && component[0] == '.' && component[1] == '.')
-				return parse_fail(parser, message);
+			if (length == 1U && component[0] == '.') {
+				failed = parse_fail(parser, message);
+				return failed;
+			}
+
+			/* Nor "..". */
+			if (length == 2U && component[0] == '.' && component[1] == '.') {
+				failed = parse_fail(parser, message);
+				return failed;
+			}
+
+			/* On to the next part. */
 			component = end;
 		}
 
 		/* The next directory, or the end. */
 		if (*component == '\0')
 			break;
+
+		/* Past the colon. */
 		element = component + 1;
 	}
 
@@ -1178,6 +1452,8 @@ parse_word(
 		byte = *parser->cursor;
 		if (byte == '\0' || byte == ' ' || byte == '\t')
 			break;
+
+		/* Or a byte that ends a word here. */
 		ends = strchr(stop, byte);
 		if (ends != NULL)
 			break;
@@ -1188,19 +1464,33 @@ parse_word(
 			escaped = NULL;
 			if (byte != '\0')
 				escaped = strchr(escapable, byte);
-			if (escaped == NULL)
-				return parse_fail(parser, "expected , : = \\, a space or # after a backslash");
+
+			/* Only the bytes with a meaning may be quoted. */
+			if (escaped == NULL) {
+				failed = parse_fail(parser, "expected , : = \\, a space or # after a backslash");
+				return failed;
+			}
+
+			/* Past the backslash. */
 			parser->cursor++;
 		}
+
+		/* The byte joins the word. */
 		failed = parse_text_add(parser, byte);
 		if (failed != 0)
 			return -1;
+
+		/* Past it. */
 		parser->cursor++;
 	}
 
 	/* Succeeded: the word, which may be empty. */
 	failed = parse_text_add(parser, '\0');
-	return failed;
+	if (failed != 0)
+		return failed;
+
+	/* Succeeded: the word is kept. */
+	return 0;
 }
 
 /* Adds one byte to the text of the rules. */
@@ -1210,11 +1500,16 @@ parse_text_add(
 	char byte)
 {
 	struct sudoers *rules;
+	int failed;
 
 	/* Room for it. */
 	rules = parser->rules;
-	if (rules->text_used == SUDOERS_TEXT_MAX)
-		return parse_fail(parser, "the file is too large for sudo");
+	if (rules->text_used == SUDOERS_TEXT_MAX) {
+		failed = parse_fail(parser, "the file is too large for sudo");
+		return failed;
+	}
+
+	/* It goes at the end. */
 	rules->text[rules->text_used] = byte;
 	rules->text_used++;
 
@@ -1232,11 +1527,16 @@ parse_item_add(
 {
 	struct sudoers *rules;
 	struct sudoers_item *item;
+	int failed;
 
 	/* Room for it. */
 	rules = parser->rules;
-	if (rules->item_count == SUDOERS_ITEMS_MAX)
-		return parse_fail(parser, "the file is too large for sudo");
+	if (rules->item_count == SUDOERS_ITEMS_MAX) {
+		failed = parse_fail(parser, "the file is too large for sudo");
+		return failed;
+	}
+
+	/* The entry for the name. */
 	item = &rules->items[rules->item_count];
 	item->kind = kind;
 	item->negated = negated;
@@ -1289,12 +1589,20 @@ parse_keyword(
 		byte = text[length];
 		if (byte >= 'a' && byte <= 'z')
 			continue;
+
+		/* The upper case letters. */
 		if (byte >= 'A' && byte <= 'Z')
 			continue;
+
+		/* The digits. */
 		if (byte >= '0' && byte <= '9')
 			continue;
+
+		/* And "_". */
 		if (byte == '_')
 			continue;
+
+		/* Any other byte ends the word. */
 		break;
 	}
 
@@ -1316,6 +1624,8 @@ parse_keyword_is(
 	wanted = strlen(word);
 	if (length != wanted)
 		return 0;
+
+	/* The same bytes. */
 	differs = memcmp(text, word, wanted);
 	if (differs != 0)
 		return 0;
@@ -1335,6 +1645,8 @@ parse_wild(
 	found = strpbrk(word, "*?[");
 	if (found != NULL)
 		return 1;
+
+	/* A regular expression begins with "^". */
 	if (word[0] == '^')
 		return 1;
 

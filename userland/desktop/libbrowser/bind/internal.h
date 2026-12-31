@@ -434,9 +434,10 @@ struct bind_scroll_pending {
 /* The fragment directive of a window's document (text-target.c). */
 struct bind_text_target {
 	char *arrived;			/* what the document was loaded with (NULL: it came with none) */
+	int arrived_allowed;		/* whether that may be marked (a BIND_TEXT_* but refused), which its history entry keeps */
 	char *directive;		/* what is to be put to the document (NULL: the marks are taken away) */
 	int pending;			/* it has not been put to the document yet */
-	int allowed;			/* it may scroll to what it names */
+	int allowed;			/* what may be done with it (a BIND_TEXT_*) */
 	int seek;			/* the load's next search scrolls to the first range again */
 	struct vm_cell **ranges;	/* live Ranges of the text it named, in its order (the window traces them) */
 	size_t range_count;
@@ -506,6 +507,8 @@ struct bind_window {
 	struct bind_motions *motions_state;
 	/* How many animations run along scroll timelines: a scroll asks for an update only for them when not 0. */
 	unsigned timelines;
+	/* How many of those are timelines a script holds (ScrollTimeline and ViewTimeline objects whose time was read). */
+	unsigned script_timelines;
 	/* The caches it took the place of while a caller held styles of theirs (style_holds of them), destroyed when the last lets go. */
 	struct bind_style_context *style_retired;
 	unsigned style_holds;
@@ -919,6 +922,14 @@ struct bind_window {
 	int top_navigation_foreign;
 	/* Whether a script asked for it without a user's activation (the request then carries no Sec-Fetch-User). */
 	int top_navigation_scripted;
+	/*
+	 * Whether the load of the window's document had a user's activation that no navigation of it has handed on yet
+	 * (the next one may use a text directive with it), and whether the pending navigation has it.
+	 */
+	int text_token;
+	int top_navigation_token;
+	/* Whether the document's response asked for it to load at its top, with no scroll to a fragment or a place. */
+	int load_at_top;
 	/* Whether window.stop() was called and the program has not given up the load it may have started (bind_take_stop). */
 	int top_stop;
 	/* The fragment directive of the window's document (NULL: it never had one). */
@@ -931,6 +942,8 @@ struct bind_window {
 	struct bind_open_request *open_request;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *animation_hook;
+	/* The prelude's function that samples the scripts' scroll and view timelines at a frame (NULL until the prelude sets it). */
+	struct vm_cell *timeline_hook;
 	/* The prelude's function that starts and stops the transition events of the page's elements (NULL until the prelude sets it). */
 	struct vm_cell *transition_hook;
 	/* The number of the pass of the page's layouts the transition events are on, and whether the prelude has transitions running. */
@@ -2044,6 +2057,8 @@ void bind_window_motions_wake(struct bind_window *window);
 void bind_window_child_styles_settle(struct bind_window *window, const struct css_engine *engine);
 /* The animations' tick and catch-up of a window: a frame's own, else the page's (bind_host). */
 int bind_window_animation_tick(struct bind_window *window, int *rest);
+/* Samples the scroll and view timelines scripts hold (phase 0 before a frame's callbacks, 1 after a layout); 1 when one more layout is wanted. */
+int bind_timeline_sample(struct bind_window *window, int phase, uint32_t serial);
 void bind_window_animation_catch_up(struct bind_window *window);
 void bind_style_memo_release(struct bind_window *window);
 

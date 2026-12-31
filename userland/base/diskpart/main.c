@@ -672,16 +672,24 @@ batch_parse(
 			/* Reads delete-exact SLOT START COUNT PARTUUID. */
 			if (argc - index < 5)
 				return EINVAL;
+
+			/* The exact delete, on the slot given next. */
 			operation->kind = BATCH_DELETE_EXACT;
 			error = batch_slot(argv[index + 1], &operation->slot);
 			if (error != 0)
 				return EINVAL;
+
+			/* Its first sector. */
 			error = decimal(argv[index + 2], &operation->start);
 			if (error != 0)
 				return EINVAL;
+
+			/* Its sector count. */
 			error = decimal(argv[index + 3], &operation->count);
 			if (error != 0)
 				return EINVAL;
+
+			/* Its PARTUUID, checked with the others below. */
 			operation->uuid = argv[index + 4];
 			index += 5;
 		} else if (is_set == 0) {
@@ -719,7 +727,8 @@ batch_parse(
 		}
 
 		/* Refuses an empty addition, and an exact delete of an empty range. */
-		if ((operation->kind == BATCH_ADD || operation->kind == BATCH_DELETE_EXACT) &&
+		if ((operation->kind == BATCH_ADD ||
+		     operation->kind == BATCH_DELETE_EXACT) &&
 		    operation->count == 0)
 			return EINVAL;
 
@@ -893,8 +902,12 @@ batch_reserve_result(
 	if (error == EOPNOTSUPP)
 		return 0;
 
-	/* Reserved, or refused. */
-	return error;
+	/* Refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the disk is reserved. */
+	return 0;
 }
 
 /* Asks the kernel to reread the table of the disk whose descriptor context points to. */
@@ -933,11 +946,17 @@ batch_reload_written(
 		error = reload(context);
 		if (error != EBUSY || tries + 1U >= BATCH_RELOAD_TRIES)
 			break;
+
+		/* A moment before the next try. */
 		(void)nanosleep(&pause, NULL);
 	}
 
-	/* Reports the reload's answer. */
-	return error;
+	/* A reload that did not work is reported as its last answer. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the kernel uses the table. */
+	return 0;
 }
 
 /*
@@ -1077,6 +1096,8 @@ batch_disk(
 	reserved = ioctl(fd, BLKRESERVE, &info);
 	if (reserved < 0)
 		error = errno;
+
+	/* Judges what BLKRESERVE said. */
 	error = batch_reserve_result(error);
 	if (error != 0)
 		goto out;

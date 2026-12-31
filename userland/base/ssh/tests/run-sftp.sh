@@ -445,6 +445,15 @@ EOF
 	run -D "$server" "h:$S/nothing" "$S/dest/nothing"
 	expect 1 "a missing destination ($number)"
 	printed "File \"$S/nothing\" not found" "says why ($number)"
+	mkdir -p "$S/h[x]*/sub"
+	printf 'i' > "$S/h[x]*/sub/in"
+	(cd "$S/h[x]*" && printf 'pwd\n' | timeout 60 "$SFTP" -D "$server" h:sub) > "$log" 2>&1
+	status=$?
+	expect 0 "a directory under a home with wildcards in its name ($number)"
+	printed "Remote working directory: $S/h\[x\]\*/sub" "the session starts there ($number)"
+	run -r -D "$server" "h:$S/order" "$S/dest"
+	expect 0 "a directory with a local name ($number)"
+	same "$S/order/large" "$S/dest/order/large" "it is fetched ($number)"
 	printf 'pwd\n-cd /nothing\nfrob\nlmkdir %s/piped\n' "$S" | timeout 60 "$SFTP" -q -D "$server" > "$log" 2>&1
 	status=$?
 	expect 0 "commands from a pipe go on after failures ($number)"
@@ -575,6 +584,12 @@ EOF2
 	esac
 done
 
+# A starting directory that looks like a flag.
+printf '#!/bin/sh\nASAN_OPTIONS=detect_leaks=0:exitcode=99 exec "%s" realpath-dash x\n' "$bad" > "$work/dash-server"
+chmod 755 "$work/dash-server"
+run -D "$work/dash-server" h:f1 "$work/dash-got"
+expect 0 "a file under a starting directory that looks like a flag"
+
 # F5 and signals: a terminal with editing and history, ^C during a copy, and a signal in a batch.
 cat > "$work/terminal.py" <<'EOF2'
 import os, pty, select, signal, subprocess, sys, time
@@ -639,6 +654,68 @@ with open(os.path.join(local, "stopped"), "rb") as f:
 os.write(fd, b"\x04")
 _, status = os.waitpid(pid, 0)
 check("end of input ends with 0 (%d)" % status, status == 0)
+
+# One ^C ends a long rm, chmod or ls, and two give up a get that has no answer; the session goes on.
+def session(scenario):
+    server = os.path.join(work, scenario + "-server")
+    with open(server, "w") as f:
+        f.write('#!/bin/sh\nASAN_OPTIONS=detect_leaks=0 exec "%s" %s x\n' % (bad, scenario))
+    os.chmod(server, 0o755)
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ["TERM"] = "dumb"
+        os.environ["INPUTRC"] = "/dev/null"
+        os.environ["HOME"] = local
+        os.chdir(local)
+        os.execv(sftp, [sftp, "-D", server])
+    check(scenario + " prompt", until(fd, b"sftp> "))
+    return pid, fd
+
+def leave(name, pid, fd):
+    os.write(fd, b"\x04")
+    end = time.time() + 10
+    while time.time() < end:
+        try:
+            if select.select([fd], [], [], 0.1)[0]:
+                os.read(fd, 4096)
+        except OSError:
+            pass
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            check(name + " ends with 0 (%d)" % status, status == 0)
+            return
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    check(name + " ends", False)
+
+pid, fd = session("slow-change")
+for command, said in (("rm v/*", b"Removing "), ("chmod 600 v/*", b"Changing mode on ")):
+    start = len(seen)
+    os.write(fd, command.encode() + b"\r")
+    check(command, until(fd, said))
+    time.sleep(1.0)
+    os.write(fd, b"\x03")
+    check("prompt after ^C in " + command, until(fd, b"sftp> "))
+    count = seen[start:].count(said)
+    check("%s stopped (%d of 200)" % (command, count), 0 < count < 100)
+leave("slow-change", pid, fd)
+pid, fd = session("slow-list")
+for command in ("ls v", "ls v/n*"):
+    os.write(fd, command.encode() + b"\r")
+    time.sleep(1.0)
+    os.write(fd, b"\x03")
+    check("prompt after ^C in " + command, until(fd, b"sftp> ", 5))
+leave("slow-list", pid, fd)
+pid, fd = session("stall")
+os.write(fd, b"get f1 given-up\r")
+for count in range(2):
+    time.sleep(1.0)
+    os.write(fd, b"\x03")
+check("prompt after two ^C", until(fd, b"sftp> ", 2))
+for count in range(2):
+    os.write(fd, b"ls v\r")
+    check("ls after a get given up", until(fd, b"v/f1"))
+leave("stall", pid, fd)
 
 # A signal in a batch ends sftp with 1.
 with open(os.path.join(work, "signal.batch"), "w") as f:
