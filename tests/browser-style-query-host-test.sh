@@ -1,7 +1,10 @@
 #!/bin/sh
 # Checks what style() of a container condition and of if() answers: the value
 # the query asks for is computed where the property's value is asked and compared
-# with it (CSS Conditional 5, evaluating style features; CSS Values 5, if()).
+# with it (CSS Conditional 5, evaluating style features; CSS Values 5, if()), a
+# range compares the numbers its sides compute to (CSS Conditional 5,
+# <style-range>), a query that cannot be read leaves the whole condition
+# unknown, and conditionText writes the condition back (CSSOM).
 # Last line: browser-style-query-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-style-query-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -29,8 +32,8 @@ cat > "$work/test.html" <<'HTML'
 </style>
 <style id="rules"></style>
 <body>
-<div id="g"><div id="c"><div id="t"></div></div></div>
-<div id="p"><div id="e"></div></div>
+<div id="g"><div id="c" data-n="4"><div id="t" data-n="9"></div></div></div>
+<div id="p"><div id="e" data-n="7"></div></div>
 <div id="pp"><div id="pseudo"></div></div>
 <script>
 var g = document.getElementById('g');
@@ -69,6 +72,25 @@ function conditional(query, pStyle, eStyle, want) {
 	p.style.cssText = pStyle;
 	e.style.cssText = eStyle + '; --r: if(style(' + query + '): yes; else: no)';
 	check('if style(' + query + ') [' + pStyle + '|' + eStyle + ']', getComputedStyle(e).getPropertyValue('--r'), want ? 'yes' : 'no');
+}
+
+/* A condition with a query that cannot be read holds neither as it is nor negated. */
+function unknown(query, cStyle) {
+	c.style.cssText = cStyle;
+	rules.textContent = '@container style(' + query + ') { #t { --hit: yes } }';
+	var yes = getComputedStyle(t).getPropertyValue('--hit');
+	rules.textContent = '@container not style(' + query + ') { #t { --hit: yes } }';
+	var no = getComputedStyle(t).getPropertyValue('--hit');
+	rules.textContent = '';
+	check('unknown style(' + query + ') [' + cStyle + ']', yes + '/' + no, '/');
+}
+
+/* How a container condition is written back. */
+function serialized(prelude, want) {
+	rules.textContent = '@container ' + prelude + ' { }';
+	var rule = rules.sheet.cssRules[0];
+	check('conditionText of ' + prelude, rule ? rule.conditionText : 'no rule', want);
+	rules.textContent = '';
 }
 
 /* The value the element has: its own, else the registration's initial one, else none. */
@@ -182,6 +204,64 @@ check('color: inherit in ::before, of the element', getComputedStyle(pseudo, '::
 rules.textContent = '#pseudo::before { --x: b; ' + colored + ' }';
 check('color: inherit in ::before, another value', getComputedStyle(pseudo, '::before').color, red);
 rules.textContent = '';
+
+/* Ranges: each side's number, of one type on both sides of a comparison. */
+container('--x >= 3', '', '--x: 3', true);
+container('--x > 3', '', '--x: 3', false);
+container('3 < --x <= 5', '', '--x: 5', true);
+container('3 < --x < 5', '', '--x: 5', false);
+container('5 >= --x > 3', '', '--x: 4', true);
+container('0 = 0px', '', '', true);
+container('0 = 0deg', '', '', false);
+container('3px > 3', '', '', false);
+container('1px >= 1%', '', '', false);
+container('3turn > 3deg', '', '', true);
+container('1s <= 1000ms', '', '', true);
+container('3dppx > 96dpi', '', '', true);
+container('--x + 1 >= --y', '', '--x: 5; --y: 3', false);
+container('calc(var(--x) + 1) >= --y', '', '--x: 5; --y: 3', true);
+container('--x < initial', '', '--x: 1', false);
+container('--len < 20px', '', 'font-size: 20px; --len: 0.5em', true);
+container('1em > 15px', '', 'font-size: 20px', true);
+container('--col > 1', '', '', false);
+container('--nox >= 0', '', '', false);
+container('0px <= env(safe-area-inset-top)', '', '', true);
+container('(--x > 1) and (--x < 5)', '', '--x: 3', true);
+container('not (--x > 5)', '', '--x: 3', true);
+container('(--x: 3) or (--x > 9)', '', '--x: 3', true);
+
+/* attr() in a container condition reads the container's attribute, in if() the element's. */
+container('attr(data-n type(<number>)) = 4', '', '', true);
+container('--x: attr(data-n)', '', '--x: "4"', true);
+conditional('attr(data-n type(<number>)) = 7', '', '', true);
+
+/* Ranges in if(). */
+conditional('--x >= 3', '', '--x: 3', true);
+conditional('10px < --len', '', '--len: 20px', true);
+conditional('--x > 3', '', '--x: 3', false);
+conditional('5 > 3 !', '', '', false);
+conditional('(--x > 1) and (--x: 3)', '', '--x: 3', true);
+
+/* What cannot be read. */
+unknown('--x: a;', '--x: a');
+unknown('--x: a !', '--x: a');
+unknown('style(--x)', '--x: a');
+unknown('not style(--x)', '--x: a');
+unknown('color: red', '');
+unknown('(--x: a) or (color: red)', '--x: a');
+unknown('1px < 2px > 1px', '');
+unknown('< 3px', '');
+unknown('1px ! < 3px', '');
+unknown('1 = 1 = 1', '');
+
+/* Written back. */
+serialized('style(        --foo:bar)', 'style(--foo: bar)');
+serialized('STyle(--foo:    )', 'style(--foo: )');
+serialized('style(  ( --FOO: BAR) OR ( prop: val  ) )', 'style((--FOO: BAR) or ( prop: val  ))');
+serialized('style(100px  >= --a >10px)', 'style(100px >= --a > 10px)');
+serialized('style( not  ( (--a  <  1) ) )', 'style(not ((--a < 1)))');
+serialized('style(--x:2.100  )', 'style(--x: 2.100)');
+serialized('card style((--a) and (--b: c))', 'card style((--a) and (--b: c))');
 
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>

@@ -7,8 +7,9 @@
 
 /*
  * The inside of the part that runs WebGPU on Vulkan: the Vulkan device of one
- * session, what its GPU lets WebGPU be, and its memory.  Only the run*.c
- * files include this.
+ * session, what its GPU lets WebGPU be, its memory, the batches of commands it
+ * sends, the staging memory they copy from and what waits for them to be over
+ * before it is destroyed.  Only the run*.c files include this.
  *
  * The level of WebGPU a device offers ("core" or "compatibility") comes from
  * what the GPU can do, not from its name: every limit, feature and texture
@@ -23,6 +24,7 @@
 #ifndef KEILAND_BROWSER_WEBGPU_RUN_INTERNAL_H
 #define KEILAND_BROWSER_WEBGPU_RUN_INTERNAL_H
 
+#include "base/base.h"
 #include "gpu/share.h"
 #include "webgpu/format.h"
 #include "webgpu/limits.h"
@@ -30,6 +32,16 @@
 #include <vulkan/vulkan.h>
 
 #include <stdint.h>
+
+/* The most batches in flight at once, and their slots: one more holds the batch being recorded. */
+#define WEBGPU_RUN_IN_FLIGHT	8U
+#define WEBGPU_RUN_SLOTS	(WEBGPU_RUN_IN_FLIGHT + 1U)
+
+/* The milliseconds the run waits for the GPU before it takes the device as lost. */
+#define WEBGPU_RUN_WAIT_MOST	30000U
+
+/* The staging memory the unfinished batches hold together, but for one place larger than it. */
+#define WEBGPU_RUN_STAGING_MOST	((uint64_t)64U * 1024U * 1024U)
 
 /* How a run is opened. */
 struct webgpu_run_options {
@@ -89,6 +101,42 @@ struct webgpu_run_offer {
 };
 
 /*
+ * One batch of commands: a slot's command pool, its one command buffer and the
+ * fence its submit signals.  The slot is made at its first use and reused for
+ * the batches WEBGPU_RUN_SLOTS numbers later.
+ */
+struct webgpu_batch {
+	uint64_t serial;		/* the number of the batch it holds; 0 before its first */
+	VkCommandPool pool;
+	VkCommandBuffer command;
+	VkFence fence;
+};
+
+/* One place in the staging memory: what the host writes, and the batch copies from. */
+struct webgpu_staging {
+	VkBuffer buffer;
+	VkDeviceSize offset;		/* where the place begins in the buffer */
+	uint8_t *mapped;		/* the place's first byte */
+};
+
+/* One staging buffer (run-staging.c). */
+struct webgpu_chunk;
+
+/* The kinds of Vulkan objects that wait to be destroyed. */
+enum webgpu_retired {
+	WEBGPU_RETIRED_BUFFER,
+	WEBGPU_RETIRED_IMAGE,
+	WEBGPU_RETIRED_VIEW,
+	WEBGPU_RETIRED_SAMPLER,
+	WEBGPU_RETIRED_PIPELINE,
+	WEBGPU_RETIRED_PIPELINE_LAYOUT,
+	WEBGPU_RETIRED_SET_LAYOUT,
+	WEBGPU_RETIRED_SET,
+	WEBGPU_RETIRED_QUERY_POOL,
+	WEBGPU_RETIRED_MEMORY
+};
+
+/*
  * One session's Vulkan device.  The caller zeroes it before webgpu_run_device_open;
  * the parts above the device add their members here.
  */
@@ -112,6 +160,25 @@ struct webgpu_run {
 	struct webgpu_memory_block *blocks;
 	uint64_t memory_used;		/* the bytes of the pieces not given back */
 	uint32_t allocations;		/* the VkDeviceMemory objects that live */
+
+	/*
+	 * The batches (run-submit.c), numbered from 1.  Those from completed + 1
+	 * to submitted are in flight; the one numbered recording (submitted + 1)
+	 * is being recorded while open is set.
+	 */
+	struct webgpu_batch batches[WEBGPU_RUN_SLOTS];
+	uint64_t recording;
+	uint64_t submitted;
+	uint64_t completed;
+	uint8_t open;
+	uint8_t lost;			/* nothing more is recorded or sent; what was sent before may still run */
+
+	/* The staging buffers (run-staging.c), and the one the small places are cut from. */
+	struct webgpu_chunk *chunks;
+	struct webgpu_chunk *chunk;
+
+	/* What waits for its batch to be over (run-retire.c), in the order of the batches. */
+	struct wb_vector retired;
 };
 
 /* Opening and closing the device (run-device.c). */
@@ -128,5 +195,35 @@ VkFormat webgpu_run_format(const struct webgpu_run *run, enum webgpu_format form
 int webgpu_memory_take(struct webgpu_run *run, const VkMemoryRequirements *requirements, enum webgpu_memory_kind kind, struct webgpu_memory *memory);
 void webgpu_memory_give(struct webgpu_run *run, struct webgpu_memory *memory);
 void webgpu_memory_close(struct webgpu_run *run);
+
+/*
+ * The batches (run-submit.c).  webgpu_run_record gives the command buffer of
+ * the batch being recorded; a send, which the staging and the retiring may
+ * make, ends it, so it is asked for again after either.
+ */
+int webgpu_run_record(struct webgpu_run *run, VkCommandBuffer *command);
+int webgpu_run_send(struct webgpu_run *run);
+int webgpu_run_batch_wait(struct webgpu_run *run, uint64_t serial, uint32_t milliseconds);
+void webgpu_run_finished(struct webgpu_run *run, uint64_t serial);
+int webgpu_run_drain(struct webgpu_run *run, uint32_t milliseconds);
+int webgpu_run_result(struct webgpu_run *run, VkResult result);
+void webgpu_run_lose(struct webgpu_run *run);
+void webgpu_run_submit_close(struct webgpu_run *run);
+
+/*
+ * The staging memory (run-staging.c).  A place is written and its copy is
+ * recorded before the next place is asked for, or anything is retired or sent.
+ */
+int webgpu_run_staging(struct webgpu_run *run, VkDeviceSize size, VkDeviceSize alignment, struct webgpu_staging *place);
+int webgpu_run_staging_flush(struct webgpu_run *run);
+void webgpu_run_staging_reclaim(struct webgpu_run *run);
+uint64_t webgpu_run_staging_held(const struct webgpu_run *run);
+void webgpu_run_staging_close(struct webgpu_run *run);
+
+/* What waits to be destroyed (run-retire.c).  A handle is given as a uint64_t; the memory, when given, is taken over. */
+void webgpu_run_retire(struct webgpu_run *run, enum webgpu_retired kind, uint64_t handle, struct webgpu_memory *memory);
+void webgpu_run_retire_set(struct webgpu_run *run, VkDescriptorPool pool, VkDescriptorSet set);
+void webgpu_run_retire_reclaim(struct webgpu_run *run);
+void webgpu_run_retire_close(struct webgpu_run *run);
 
 #endif

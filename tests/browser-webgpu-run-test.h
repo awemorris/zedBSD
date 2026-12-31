@@ -15,4 +15,7 @@
 /* Counts a failed check and says which. */
 void run_check(int right, const char *what);
 
+/* The checks of the batches, the staging memory and the retiring (browser-webgpu-run-submit-cases.c). */
+void run_submit_checks(void);
+
 #endif

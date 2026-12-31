@@ -16,7 +16,9 @@
 #include "webgpu/buffer.h"
 #include "webgpu/device.h"
 #include "webgpu/encoder.h"
+#include "webgpu/group.h"
 #include "webgpu/layout-object.h"
+#include "webgpu/module.h"
 #include "webgpu/sampler.h"
 #include "webgpu/session.h"
 #include "webgpu/texture-object.h"
@@ -50,8 +52,8 @@ static const struct webgpu_object_kind webgpu_object_kinds[WEBGPU_KIND_COUNT] = 
 	{sizeof(struct webgpu_query_set), NULL, "QuerySet"},
 	{sizeof(struct webgpu_group_layout), webgpu_group_layout_free, "BindGroupLayout"},
 	{sizeof(struct webgpu_pipeline_layout), webgpu_pipeline_layout_free, "PipelineLayout"},
-	{0, NULL, "BindGroup"},
-	{0, NULL, "ShaderModule"},
+	{sizeof(struct webgpu_group), webgpu_group_free, "BindGroup"},
+	{sizeof(struct webgpu_module), webgpu_module_free, "ShaderModule"},
 	{0, NULL, "ComputePipeline"},
 	{0, NULL, "RenderPipeline"},
 	{sizeof(struct webgpu_encoder), webgpu_encoder_free, "CommandEncoder"},
