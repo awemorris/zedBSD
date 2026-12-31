@@ -1788,7 +1788,9 @@ test_expired(
 	struct webgl_attributes wanted;
 	struct paint_shared_image *image;
 	unsigned char pixel[4];
+	unsigned char *picture;
 	GLuint program;
+	GLenum reported;
 	unsigned index;
 	int error;
 	int lost;
@@ -1810,8 +1812,12 @@ test_expired(
 	wait_expires = 1;
 	webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel, sizeof(pixel), GL_UNSIGNED_BYTE);
 	check(!wait_expires && pixel[0] == 7U, "a reading whose wait runs out reads nothing");
+	lost = webgl_context_lost(context);
+	check(lost, "the context is lost as soon as the reading returns");
+	reported = webgl_get_error(context);
+	check(reported == WEBGL_CONTEXT_LOST_WEBGL, "and getError tells of the loss, not of a want of memory");
 
-	/* The page goes on: draws and readings, then the picture, which tells of the loss. */
+	/* The page goes on: draws and readings, then the picture, which is refused. */
 	for (index = 0U; index < 3U; index++) {
 		error = webgl_context_begin(context);
 		if (error != 0)
@@ -1824,6 +1830,23 @@ test_expired(
 	lost = webgl_context_lost(context);
 	check(error == EIO && image == NULL && lost, "the next picture is EIO and the context lost");
 	context_end(session, context);
+
+	/* The same of the browser's own reading of the whole picture. */
+	error = context_new(share, &wanted, LONG_SIDE, LONG_SIDE, &session, &context);
+	picture = malloc((size_t)LONG_SIDE * LONG_SIDE * 4U);
+	if (error == 0 && picture != NULL) {
+		program = fill_program();
+		fill_draw(program, 1.0f, 0.0f, 0.0f, 1.0f);
+		webgl_context_drawn(context);
+		wait_expires = 1;
+		error = webgl_read_picture(context, picture, (size_t)LONG_SIDE * LONG_SIDE * 4U);
+		lost = webgl_context_lost(context);
+		check(error == EIO && lost, "a picture whose wait runs out is EIO and the context lost");
+		context_end(session, context);
+	} else {
+		check(0, "a context whose picture is read");
+	}
+	free(picture);
 
 	/* A new session, whose device is made anew, draws. */
 	error = context_new(share, &wanted, 16U, 16U, &session, &context);

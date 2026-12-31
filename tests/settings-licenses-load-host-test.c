@@ -39,8 +39,11 @@
 static char *made[4096];
 static size_t made_count;
 
+/* The checks made and those that failed, over the whole run. */
 static int checks;
 static int failures;
+
+/* Whether the user can open every file, so that nothing is unreadable to it. */
 static int root_user;
 
 #define CHECK(condition) check((condition) != 0, __LINE__, #condition)
@@ -54,6 +57,7 @@ static int readdir_left = -1;
 static size_t realloc_fail_size;
 static const char *strdup_fail;
 
+/* The C library's own functions and their stand-ins, under the names ld --wrap gives them. */
 struct dirent *__real_readdir(DIR *directory);
 void *__real_realloc(void *memory, size_t size);
 char *__real_strdup(const char *string);
@@ -61,41 +65,163 @@ struct dirent *__wrap_readdir(DIR *directory);
 void *__wrap_realloc(void *memory, size_t size);
 char *__wrap_strdup(const char *string);
 
-/* Fails once with EIO after the names let through ("." and ".." are not counted). */
+static void check(int passed, int line, const char *text);
+static void die(const char *what);
+static const char *join(const char *directory, const char *name);
+static const char *make_directory(const char *parent, const char *name);
+static void put_bytes(const char *directory, const char *name, const char *bytes, size_t length);
+static void put(const char *directory, const char *name, const char *content);
+static void put_item(const char *root, const char *directory, const char *name, const char *version, const char *text, const char *extra);
+static void wait_job(struct se_license_job *job);
+static void read_list(const char *system_root, const char *added_root, struct se_license_list *list);
+static void read_text(const char *root, const char *directory, const char *name, struct se_license_text_read *text);
+static const struct se_license_row *row_named(const struct se_license_group *group, const char *name);
+static const struct se_license_file *file_named(const struct se_license_row *row, const char *name);
+static void test_list(const char *base);
+static void test_limits(const char *base);
+static void test_texts(const char *base);
+static void test_clean(void);
+static void put_big(const char *root, const char *directory, size_t length, char tail);
+static void test_partial(const char *base);
+static void test_merge_bytes(const char *base);
+static void test_roots(const char *base);
+static void test_names_and_others(const char *base);
+
+/*
+ * Makes the fixtures and runs every part of the test.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	char base[PATH_ROOM];
+	const char *made_base;
+	uid_t user;
+
+	/* A new directory of this run's own. */
+	if (argc != 2) {
+		fprintf(stderr, "usage: %s WORKDIR\n", argv[0]);
+		return 2;
+	}
+
+	/* Makes the directory of this run under the one given. */
+	(void)snprintf(base, sizeof(base), "%s/run-XXXXXX", argv[1]);
+	made_base = mkdtemp(base);
+	if (made_base == NULL)
+		die(base);
+
+	/* Whether this user can open every file. */
+	root_user = 0;
+	user = geteuid();
+	if (user == 0)
+		root_user = 1;
+
+	/* Runs every part. */
+	test_list(base);
+	test_limits(base);
+	test_texts(base);
+	test_clean();
+	test_partial(base);
+	test_merge_bytes(base);
+	test_roots(base);
+	test_names_and_others(base);
+
+	/* Frees the paths of the directories made. */
+	while (made_count != 0) {
+		made_count--;
+		free(made[made_count]);
+	}
+
+	/* The result. */
+	printf("%d checks, %d failed\n", checks, failures);
+	if (failures != 0) {
+		printf("settings-licenses-load-host-test: FAIL\n");
+		return 1;
+	}
+
+	/* Succeeded: every check holds. */
+	printf("settings-licenses-load-host-test: PASS\n");
+	return 0;
+}
+
+/*
+ * Stands for readdir (ld --wrap): fails once with EIO after the names let
+ * through ("." and ".." are not counted).
+ */
 struct dirent *
 __wrap_readdir(
 	DIR *directory)
 {
 	struct dirent *entry;
+	int itself;
+	int above;
 
+	/* Fails when the names let through have run out. */
 	if (readdir_left == 0) {
 		readdir_left = -1;
 		errno = EIO;
 		return NULL;
 	}
+
+	/* Reads the next name. */
 	entry = __real_readdir(directory);
-	if (entry != NULL && readdir_left > 0 && strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
-		readdir_left--;
+
+	/* Counts a name against those let through while a failure is to come. */
+	if (entry != NULL && readdir_left > 0) {
+		itself = strcmp(entry->d_name, ".");
+		above = strcmp(entry->d_name, "..");
+		if (itself != 0 && above != 0)
+			readdir_left--;
+	}
+
+	/* Reports what the C library gave. */
 	return entry;
 }
 
+/*
+ * Stands for realloc (ld --wrap): fails from the size set on purpose.
+ */
 void *
 __wrap_realloc(
 	void *memory,
 	size_t size)
 {
+	void *grown;
+
+	/* Gives NULL, keeping the old memory, when the size is to fail. */
 	if (realloc_fail_size != 0 && size >= realloc_fail_size)
 		return NULL;
-	return __real_realloc(memory, size);
+
+	/* Grows the memory. */
+	grown = __real_realloc(memory, size);
+
+	/* Reports what the C library gave. */
+	return grown;
 }
 
+/*
+ * Stands for strdup (ld --wrap): refuses the string set on purpose.
+ */
 char *
 __wrap_strdup(
 	const char *string)
 {
-	if (strdup_fail != NULL && strcmp(string, strdup_fail) == 0)
-		return NULL;
-	return __real_strdup(string);
+	char *copy;
+	int compared;
+
+	/* Gives NULL for the string to refuse. */
+	if (strdup_fail != NULL) {
+		compared = strcmp(string, strdup_fail);
+		if (compared == 0)
+			return NULL;
+	}
+
+	/* Copies the string. */
+	copy = __real_strdup(string);
+
+	/* Reports what the C library gave. */
+	return copy;
 }
 
 /* Counts a check and names the one that failed. */
@@ -136,6 +262,8 @@ join(
 	/* A few paths live at once. */
 	turn = (turn + 1U) % 8U;
 	(void)snprintf(paths[turn], PATH_ROOM, "%s/%s", directory, name);
+
+	/* Succeeded: the path lives until its turn comes again. */
 	return paths[turn];
 }
 
@@ -145,13 +273,30 @@ make_directory(
 	const char *parent,
 	const char *name)
 {
+	const char *joined;
 	char *path;
+	int failed;
 
-	path = strdup(join(parent, name));
-	if (path == NULL || mkdir(path, 0755) != 0 || made_count == sizeof(made) / sizeof(made[0]))
+	/* Keeps a copy of the path. */
+	joined = join(parent, name);
+	path = strdup(joined);
+	if (path == NULL)
 		die(name);
+
+	/* Makes the directory. */
+	failed = mkdir(path, 0755);
+	if (failed != 0)
+		die(name);
+
+	/* Remembers the path, to free it at the end. */
+	if (made_count == sizeof(made) / sizeof(made[0]))
+		die(name);
+
+	/* Remembers the path. */
 	made[made_count] = path;
 	made_count++;
+
+	/* Succeeded: the directory is made. */
 	return path;
 }
 
@@ -167,13 +312,18 @@ put_bytes(
 	const char *path;
 	size_t written;
 
+	/* Opens the file. */
 	path = join(directory, name);
 	file = fopen(path, "wb");
 	if (file == NULL)
 		die(name);
+
+	/* Writes the bytes. */
 	written = fwrite(bytes, 1, length, file);
 	if (written != length)
 		die(name);
+
+	/* Closes the file. */
 	(void)fclose(file);
 }
 
@@ -184,7 +334,11 @@ put(
 	const char *name,
 	const char *content)
 {
-	put_bytes(directory, name, content, strlen(content));
+	size_t length;
+
+	/* Writes the bytes of the string. */
+	length = strlen(content);
+	put_bytes(directory, name, content, length);
 }
 
 /* Writes a directory with a one-item index and its text. */
@@ -200,6 +354,7 @@ put_item(
 	const char *path;
 	char index[1024];
 
+	/* Makes the directory, its index and its text. */
 	path = make_directory(root, directory);
 	(void)snprintf(index, sizeof(index), "name=%s\nversion=%s\nlicense=MIT\nfiles=L\n%s", name, version, extra);
 	put(path, "+LICENSE", index);
@@ -222,8 +377,12 @@ wait_job(
 		done = se_license_job_done(job);
 		if (done)
 			return;
+
+		/* Waits a millisecond before the next look. */
 		(void)nanosleep(&pause, NULL);
 	}
+
+	/* A job that never ends stops the test. */
 	printf("FAIL a job never ended\n");
 	exit(1);
 }
@@ -238,10 +397,13 @@ read_list(
 	struct se_license_job *job;
 	int error;
 
+	/* Starts the reading. */
 	error = se_license_list_start(system_root, added_root, &job);
 	CHECK(error == 0);
 	if (error != 0)
 		exit(1);
+
+	/* Waits for it and takes the list. */
 	wait_job(job);
 	error = se_license_list_take(job, list);
 	CHECK(error == 0);
@@ -258,10 +420,13 @@ read_text(
 	struct se_license_job *job;
 	int error;
 
+	/* Starts the reading. */
 	error = se_license_text_start(root, directory, name, &job);
 	CHECK(error == 0);
 	if (error != 0)
 		exit(1);
+
+	/* Waits for it and takes the text. */
 	wait_job(job);
 	se_license_text_take(job, text);
 }
@@ -275,11 +440,14 @@ row_named(
 	size_t index;
 	int compared;
 
+	/* Looks at each row. */
 	for (index = 0; index < group->row_count; index++) {
 		compared = strcmp(group->rows[index].name, name);
 		if (compared == 0)
 			return &group->rows[index];
 	}
+
+	/* No row of the name. */
 	return NULL;
 }
 
@@ -289,14 +457,25 @@ file_named(
 	const struct se_license_row *row,
 	const char *name)
 {
+	const struct se_license_file *file;
+	size_t count;
 	size_t index;
 	int compared;
 
-	for (index = 0; row != NULL && index < se_license_row_file_count(row); index++) {
-		compared = strcmp(se_license_row_file(row, index)->name, name);
+	/* A row that is not there has no file. */
+	count = 0;
+	if (row != NULL)
+		count = se_license_row_file_count(row);
+
+	/* Looks at each file. */
+	for (index = 0; index < count; index++) {
+		file = se_license_row_file(row, index);
+		compared = strcmp(file->name, name);
 		if (compared == 0)
-			return se_license_row_file(row, index);
+			return file;
 	}
+
+	/* No file of the name. */
 	return NULL;
 }
 
@@ -316,6 +495,7 @@ test_list(
 	size_t index;
 	int error;
 
+	/* The two roots, with the system's own entry and two others. */
 	system_root = make_directory(base, "system");
 	added_root = make_directory(base, "added");
 	put_item(system_root, "zedbsd", "zedBSD", "", "Zlib\n", "");
@@ -348,10 +528,14 @@ test_list(
 	error = chmod(join(path, "secret"), 0000);
 	if (error != 0)
 		die("secret");
+
+	/* Puts a directory among the files. */
 	(void)make_directory(path, "sub");
 	error = symlink("/etc/passwd", join(path, "link"));
 	if (error != 0)
 		die("link");
+
+	/* Makes a fifo, which is no text. */
 	error = mkfifo(join(path, "pipe"), 0644);
 	if (error != 0)
 		die("pipe");
@@ -362,6 +546,8 @@ test_list(
 	error = chmod(path, 0000);
 	if (error != 0)
 		die("locked");
+
+	/* Puts a file in the root itself. */
 	put(system_root, "ROOTFILE", "root\n");
 	error = symlink("plain", join(system_root, "rootlink"));
 	if (error != 0)
@@ -375,6 +561,7 @@ test_list(
 	/* The same name in the added root is not merged with the system's. */
 	put_item(added_root, "same1", "Same", "1", "same text\n", "");
 
+	/* Reads both roots. */
 	read_list(system_root, added_root, &list);
 	group = &list.groups[SE_LICENSE_ROOT_SYSTEM];
 	CHECK(group->present == 1 && group->unreadable == 0 && group->errors == 1 && group->more == 0);
@@ -386,8 +573,12 @@ test_list(
 		error = strcmp(group->rows[index].name, order[index]);
 		if (error != 0)
 			printf("row %lu is %s\n", (unsigned long)index, group->rows[index].name);
+
+		/* Each row stands where the order says. */
 		CHECK(error == 0);
 	}
+
+	/* The wrong item is dropped, and the right one beside it says so. */
 	CHECK(row_named(group, "Never") == NULL);
 	row = row_named(group, "gone");
 	CHECK(row != NULL && row->errors == 1);
@@ -459,6 +650,8 @@ test_limits(
 		path = make_directory(many, name);
 		put(path, "LICENSE", "text");
 	}
+
+	/* Lists more directories than one root shows. */
 	read_list(many, NULL, &list);
 	CHECK(list.groups[0].row_count == 1024);
 	CHECK(list.groups[0].more == 6);
@@ -482,8 +675,12 @@ test_limits(
 		used = 0;
 		for (item = 0; item < 256; item++)
 			used += (size_t)snprintf(&index[used], sizeof(index) - used, "name=i%d-%03d\nlicense=MIT\nfiles=\n\n", directory, item);
+
+		/* Writes the directory of 256 items. */
 		put(path, "+LICENSE", index);
 	}
+
+	/* Lists more items than one root shows. */
 	read_list(items, NULL, &list);
 	CHECK(list.groups[0].row_count == 2048);
 	CHECK(list.groups[0].more == 256);
@@ -508,7 +705,9 @@ test_texts(
 	size_t length;
 	size_t index;
 	int error;
+	static const char *const names[] = { "link", "pipe", "sub", "missing" };
 
+	/* The directory the texts stand in. */
 	root = make_directory(base, "texts");
 	path = make_directory(root, "d");
 
@@ -517,6 +716,8 @@ test_texts(
 	big = malloc(length);
 	if (big == NULL)
 		die("big");
+
+	/* Fills the text with one letter. */
 	memset(big, 'x', length);
 	big[SE_LICENSE_FILE_BYTES - 1] = (char)0xc3;
 	big[SE_LICENSE_FILE_BYTES] = (char)0xa9;
@@ -558,13 +759,15 @@ test_texts(
 	error = symlink("latin", join(path, "link"));
 	if (error != 0)
 		die("link");
+
+	/* Makes a fifo, which is not read. */
 	error = mkfifo(join(path, "pipe"), 0644);
 	if (error != 0)
 		die("pipe");
+
+	/* Makes a directory, which is not read. */
 	(void)make_directory(path, "sub");
 	for (index = 0; index < 4; index++) {
-		static const char *const names[] = { "link", "pipe", "sub", "missing" };
-
 		read_text(root, "d", names[index], &text);
 		CHECK(text.error != 0 && text.text == NULL);
 		se_license_text_free(&text);
@@ -574,6 +777,8 @@ test_texts(
 	error = symlink("d", join(root, "e"));
 	if (error != 0)
 		die("e");
+
+	/* Reads through the link. */
 	read_text(root, "e", "latin", &text);
 	CHECK(text.error != 0 && text.text == NULL);
 	se_license_text_free(&text);
@@ -585,18 +790,27 @@ test_clean(void)
 {
 	char *cleaned;
 
+	/* Controls become spaces. */
 	cleaned = se_license_clean_line("a\nb\tc\x7f" "d", 100);
 	CHECK(cleaned != NULL && strcmp(cleaned, "a b c d") == 0);
 	free(cleaned);
+
+	/* So do the controls of direction and the C1 controls. */
 	cleaned = se_license_clean_line("x\xe2\x80\xaey\xe2\x81\xa6z\xc2\x85w", 100);
 	CHECK(cleaned != NULL && strcmp(cleaned, "x y z w") == 0);
 	free(cleaned);
+
+	/* Bytes that are not UTF-8 are read as ISO-8859-1. */
 	cleaned = se_license_clean_line("bad \xff\x80 end", 100);
 	CHECK(cleaned != NULL && strcmp(cleaned, "bad \xc3\xbf  end") == 0);
 	free(cleaned);
+
+	/* A string past the limit is cut with an ellipsis. */
 	cleaned = se_license_clean_line("abcdef", 4);
 	CHECK(cleaned != NULL && strcmp(cleaned, "abcd\xe2\x80\xa6") == 0);
 	free(cleaned);
+
+	/* A string at the limit stays whole. */
 	cleaned = se_license_clean_line("abcd", 4);
 	CHECK(cleaned != NULL && strcmp(cleaned, "abcd") == 0);
 	free(cleaned);
@@ -613,11 +827,15 @@ put_big(
 	const char *path;
 	char *bytes;
 
+
+	/* Writes the directory with its index. */
 	path = make_directory(root, directory);
 	put(path, "+LICENSE", "name=Same\nlicense=MIT\nfiles=L\n");
 	bytes = malloc(length);
 	if (bytes == NULL)
 		die("bytes");
+
+	/* Fills the text and puts the tail at its end. */
 	memset(bytes, 'x', length);
 	bytes[length - 1] = tail;
 	put_bytes(path, "L", bytes, length);
@@ -643,6 +861,8 @@ test_partial(
 		path = make_directory(root, name);
 		put(path, "COPYING", "x\n");
 	}
+
+	/* Fails the names of the root after five. */
 	readdir_left = 5;
 	read_list(root, NULL, &list);
 	readdir_left = -1;
@@ -697,6 +917,8 @@ test_merge_bytes(
 		(void)snprintf(name, sizeof(name), "d%02d", directory);
 		put_big(root, name, SE_LICENSE_FILE_BYTES, 'x');
 	}
+
+	/* Lists the root. */
 	read_list(root, NULL, &list);
 	CHECK(list.groups[0].row_count == 20 - 15);
 	CHECK(list.groups[0].row_count == 5 && strcmp(list.groups[0].rows[1].directory, "d16") == 0);
@@ -708,6 +930,8 @@ test_merge_bytes(
 		(void)snprintf(name, sizeof(name), "a%02d", directory);
 		put_big(root, name, SE_LICENSE_FILE_BYTES - 1U - (size_t)directory, 'x');
 	}
+
+	/* Adds two alike texts after them. */
 	put_big(root, "z1", SE_LICENSE_FILE_BYTES, 'x');
 	put_big(root, "z2", SE_LICENSE_FILE_BYTES, 'x');
 	read_list(root, NULL, &list);
@@ -740,6 +964,8 @@ test_roots(
 	const char *path;
 	const char *empty;
 
+
+	/* Makes a system root of two items and an added root whose name strdup refuses. */
 	system_root = make_directory(base, "lost-system");
 	put_item(system_root, "one", "One", "1", "1\n", "");
 	put_item(system_root, "two", "Two", "1", "2\n", "");
@@ -777,6 +1003,8 @@ test_names_and_others(
 	size_t index;
 	char name[16];
 
+
+	/* Makes directories and a file whose names cannot be seen. */
 	root = make_directory(base, "invisible");
 	path = make_directory(root, "   ");
 	put(path, "COPYING", "x\n");
@@ -806,6 +1034,8 @@ test_names_and_others(
 		(void)snprintf(name, sizeof(name), "o%lu", (unsigned long)index);
 		put(path, name, "x\n");
 	}
+
+	/* Lists them. */
 	read_list(root, NULL, &list);
 	group = &list.groups[SE_LICENSE_ROOT_SYSTEM];
 	CHECK(group->row_count == 3);
@@ -817,47 +1047,7 @@ test_names_and_others(
 		CHECK(strcmp(se_license_row_file(row, 0)->name, "L") == 0 && se_license_row_file(row, 0)->other == 0);
 		CHECK(se_license_row_file(row, 5)->other == 1 && strcmp(se_license_row_file(row, 5)->name, "o4") == 0);
 	}
+
+	/* Lists the root. */
 	se_license_list_free(&list);
-}
-
-int
-main(
-	int argc,
-	char **argv)
-{
-	char base[PATH_ROOM];
-	const char *made_base;
-
-	/* A new directory of this run's own. */
-	if (argc != 2) {
-		fprintf(stderr, "usage: %s WORKDIR\n", argv[0]);
-		return 2;
-	}
-	(void)snprintf(base, sizeof(base), "%s/run-XXXXXX", argv[1]);
-	made_base = mkdtemp(base);
-	if (made_base == NULL)
-		die(base);
-	root_user = geteuid() == 0;
-
-	test_list(base);
-	test_limits(base);
-	test_texts(base);
-	test_clean();
-	test_partial(base);
-	test_merge_bytes(base);
-	test_roots(base);
-	test_names_and_others(base);
-	while (made_count != 0) {
-		made_count--;
-		free(made[made_count]);
-	}
-
-	/* The result. */
-	printf("%d checks, %d failed\n", checks, failures);
-	if (failures != 0) {
-		printf("settings-licenses-load-host-test: FAIL\n");
-		return 1;
-	}
-	printf("settings-licenses-load-host-test: PASS\n");
-	return 0;
 }
