@@ -273,6 +273,8 @@ static int web_audio_context_rate(struct vm_realm *realm, vm_value this_value, c
 static int web_audio_context_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_context_number(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_context_destination(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_context_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_graph_owned(struct vm_realm *realm, vm_value context_value, struct webaudio_node *(*owned)(struct webaudio_graph *graph), vm_value *result);
 static int web_audio_node_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_node_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_node_new(struct vm_realm *realm, struct web_audio_handle *handle, const struct webaudio_kind *kind, uint32_t inputs, uint32_t outputs, const void *setting, vm_value *result);
@@ -369,6 +371,7 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "contextFrame", 1, web_audio_context_frame },
 	{ "contextNumber", 1, web_audio_context_number },
 	{ "contextDestination", 1, web_audio_context_destination },
+	{ "contextListener", 1, web_audio_context_listener },
 	{ "nodeOpen", 2, web_audio_node_open },
 	{ "nodeMake", 5, web_audio_node_make },
 	{ "biquadType", 2, web_audio_biquad_type },
@@ -749,7 +752,7 @@ static void
 web_audio_drop(
 	const struct web_audio_holds *holds)
 {
-	/* The destination is the graph's own; the graph refuses its release.  Each takes NULL. */
+	/* The destination and the listener are the graph's own; the graph refuses their release.  Each takes NULL. */
 	webaudio_node_release(holds->node);
 	web_audio_playing_free(holds->playing);
 	webaudio_context_release(holds->context);
@@ -1109,33 +1112,75 @@ web_audio_context_destination(
 	unsigned count,
 	vm_value *result)
 {
-	struct web_audio_handle *handle;
-	struct webaudio_context *context;
-	struct webaudio_node *destination;
-	struct web_audio_holds holds;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
-	*result = VM_VALUE_UNDEFINED;
 
-	/* The context's handle. */
-	handle = NULL;
-	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
-	if (status != 0)
-		return status;
-
-	/* A handle of the destination holds the context once more. */
-	context = webaudio_context_keep(handle->holds.context);
-	destination = webaudio_graph_destination(context->graph);
-	memset(&holds, 0, sizeof(holds));
-	holds.kind = WEB_AUDIO_HANDLE_NODE;
-	holds.context = context;
-	holds.node = destination;
-	status = web_audio_wrap(realm, &holds, result);
+	/* The graph holds its destination. */
+	status = web_audio_graph_owned(realm, js_argument(args, count, 0), webaudio_graph_destination, result);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the destination's handle. */
+	return 0;
+}
+
+/* contextListener(context): a handle of the listener the context's panners hear. */
+static int
+web_audio_context_listener(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The graph holds its listener. */
+	status = web_audio_graph_owned(realm, js_argument(args, count, 0), webaudio_graph_listener, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the listener's handle. */
+	return 0;
+}
+
+/* Gives a handle of a node the graph of a context holds itself, which owned reports. */
+static int
+web_audio_graph_owned(
+	struct vm_realm *realm,
+	vm_value context_value,
+	struct webaudio_node *(*owned)(struct webaudio_graph *graph),
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_context *context;
+	struct webaudio_node *node;
+	struct web_audio_holds holds;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, context_value, WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+
+	/* A handle of the node holds the context once more. */
+	context = webaudio_context_keep(handle->holds.context);
+	node = owned(context->graph);
+	memset(&holds, 0, sizeof(holds));
+	holds.kind = WEB_AUDIO_HANDLE_NODE;
+	holds.context = context;
+	holds.node = node;
+	status = web_audio_wrap(realm, &holds, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node's handle. */
 	return 0;
 }
 

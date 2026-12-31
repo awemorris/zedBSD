@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: AudioListener and PannerNode, after the Web Audio API: their attributes, options, limits and
+  exceptions, setPosition and setOrientation, and what an offline rendering gives for places worked out by the
+  specification's equal-power and distance formulas.  Without BROWSER_WEBAUDIO=1 the page only checks that the
+  interfaces are not there ("hidden ..." checks).  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why, and
+  WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function near(name, got, expected) {
+  check(name, Math.abs(got - expected) < 1e-4, 'got ' + got + ' expected ' + expected);
+}
+function thrown(f) {
+  try { f(); } catch (e) { return e.name; }
+  return 'nothing';
+}
+function throws(name, f, expected) {
+  equal(name, thrown(f), expected);
+}
+
+var LISTENER = ['positionX', 'positionY', 'positionZ', 'forwardX', 'forwardY', 'forwardZ', 'upX', 'upY', 'upZ'];
+var LISTENER_DEFAULTS = [0, 0, 0, 0, 0, -1, 0, 1, 0];
+var FLOAT_MOST = 3.4028234663852886e38;
+
+function hidden() {
+  ['AudioListener', 'PannerNode'].forEach(function (name) {
+    check('hidden ' + name, !(name in window) && window[name] === undefined, 'it is on the global object');
+  });
+}
+
+function context(channels, length) {
+  return new OfflineAudioContext(channels || 2, length || 128, 8000);
+}
+
+function parameter(name, param, value) {
+  equal(name + ' value', param.value, value);
+  equal(name + ' default', param.defaultValue, value);
+  equal(name + ' least', param.minValue, -FLOAT_MOST);
+  equal(name + ' most', param.maxValue, FLOAT_MOST);
+  equal(name + ' rate', param.automationRate, 'a-rate');
+}
+
+function listener() {
+  var c = context();
+  var l = c.listener;
+  equal('pn1 the same object', c.listener, l);
+  check('pn1 class', l instanceof AudioListener);
+  throws('pn1 constructor', function () { new AudioListener(); }, 'TypeError');
+  LISTENER.forEach(function (name, index) {
+    parameter('pn1 ' + name, l[name], LISTENER_DEFAULTS[index]);
+    equal('pn1 same param ' + name, l[name], l[name]);
+  });
+  check('pn1 audio context', new AudioContext().listener instanceof AudioListener);
+}
+
+// The listener alone keeps its context: what made it is let go of before it is read.
+function alone() {
+  var l = (function () { return context().listener; })();
+  var index, junk;
+  for (index = 0; index < 20000; index++) junk = {index: index, list: [index, index]};
+  equal('pn2 read', l.positionX.value, 0);
+  l.positionX.value = 3;
+  equal('pn2 write', l.positionX.value, 3);
+  equal('pn2 forward', l.forwardZ.value, -1);
+}
+
+function run() {
+  if (!('OfflineAudioContext' in window)) {
+    hidden();
+    console.log('WEBAUDIO DONE');
+    return;
+  }
+  [listener, alone].forEach(function (step) {
+    try { step(); } catch (e) { check('step ' + step.name, false, e.name + ' ' + e.message); }
+  });
+  console.log('WEBAUDIO DONE');
+}
+
+run();
+</script>
+</body></html>

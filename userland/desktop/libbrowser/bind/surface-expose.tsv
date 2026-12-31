@@ -1117,7 +1117,7 @@ R	BaseAudioContext	bind:BIND_EVENT_TARGET
 M	BaseAudioContext	destination	script:web-audio
 M	BaseAudioContext	sampleRate	script:web-audio
 M	BaseAudioContext	currentTime	script:web-audio
-M	BaseAudioContext	listener	absent
+M	BaseAudioContext	listener	script:web-audio
 M	BaseAudioContext	state	script:web-audio
 M	BaseAudioContext	onstatechange	script:web-audio
 M	BaseAudioContext	createAnalyser	script:web-audio
@@ -1191,6 +1191,19 @@ M	AudioParam	linearRampToValueAtTime	script:web-audio
 M	AudioParam	setTargetAtTime	script:web-audio
 M	AudioParam	setValueAtTime	script:web-audio
 M	AudioParam	setValueCurveAtTime	script:web-audio
+X	AudioListener	lazy	illegal	wrap
+R	AudioListener	object
+M	AudioListener	positionX	script:web-audio
+M	AudioListener	positionY	script:web-audio
+M	AudioListener	positionZ	script:web-audio
+M	AudioListener	forwardX	script:web-audio
+M	AudioListener	forwardY	script:web-audio
+M	AudioListener	forwardZ	script:web-audio
+M	AudioListener	upX	script:web-audio
+M	AudioListener	upY	script:web-audio
+M	AudioListener	upZ	script:web-audio
+M	AudioListener	setOrientation	absent
+M	AudioListener	setPosition	absent
 X	AudioDestinationNode	lazy	illegal	wrap
 R	AudioDestinationNode	surface:AudioNode
 M	AudioDestinationNode	maxChannelCount	script:web-audio

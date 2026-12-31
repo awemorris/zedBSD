@@ -1610,6 +1610,7 @@ I	AudioBuffer	Object	1	new
 I	AudioBufferSourceNode	AudioScheduledSourceNode	1	new
 I	AudioContext	BaseAudioContext	0	new
 I	AudioDestinationNode	AudioNode	0	illegal
+I	AudioListener	Object	0	illegal
 I	AudioNode	EventTarget	0	illegal
 I	AudioParam	Object	0	illegal
 I	AudioScheduledSourceNode	AudioNode	0	illegal
@@ -3927,6 +3928,18 @@ P	AudioContext	onsinkchange	attr-rw	-	EventHandler
 P	AudioContext	setSinkId	op	1	-
 P	AudioDestinationNode	maxChannelCount	attr	-	unsigned long
 P	AudioDestinationNode	constructor	op	0	-
+P	AudioListener	positionX	attr	-	AudioParam
+P	AudioListener	positionY	attr	-	AudioParam
+P	AudioListener	positionZ	attr	-	AudioParam
+P	AudioListener	forwardX	attr	-	AudioParam
+P	AudioListener	forwardY	attr	-	AudioParam
+P	AudioListener	forwardZ	attr	-	AudioParam
+P	AudioListener	upX	attr	-	AudioParam
+P	AudioListener	upY	attr	-	AudioParam
+P	AudioListener	upZ	attr	-	AudioParam
+P	AudioListener	setOrientation	op	6	-
+P	AudioListener	setPosition	op	3	-
+P	AudioListener	constructor	op	0	-
 P	AudioNode	context	attr	-	BaseAudioContext
 P	AudioNode	numberOfInputs	attr	-	unsigned long
 P	AudioNode	numberOfOutputs	attr	-	unsigned long

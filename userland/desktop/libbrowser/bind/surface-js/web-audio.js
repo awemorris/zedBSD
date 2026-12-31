@@ -70,6 +70,9 @@
   var CONVOLVER = 11;
   var COMPRESSOR = 12;
 
+  // The number of the listener's parameters: its position, the direction it looks and the direction up.
+  var LISTENER_PARAMS = 9;
+
   // The values of BiquadFilterType, with the numbers the graph has for them, and of OverSampleType, with how many
   // times the rate each is.
   var FILTERS = {
@@ -385,6 +388,7 @@
       handle: handle,
       object: object,
       destination: null,
+      listener: null,
       offline: offline,
       rate: asked.rate,
       channels: asked.channels,
@@ -420,6 +424,26 @@
     node.mode = 'explicit';
     context.destination = destination;
     return context;
+  }
+
+  // The listener's object of a context, made when it is first read: its record holds its handle and parameters.
+  function listenerOf(context) {
+    var object, listener, index;
+    if (context.listener !== null) return context.listener;
+    object = create(host.prototype('AudioListener'));
+    listener = {
+      __proto__: null,
+      kind: 'listener',
+      handle: host.contextListener(context.handle),
+      object: object,
+      context: context,
+      params: []
+    };
+    call(weakMapSet, records, object, listener);
+    host.brand(object, 'AudioListener');
+    for (index = 0; index < LISTENER_PARAMS; index++) addParam(listener);
+    context.listener = object;
+    return object;
   }
 
   // new OfflineAudioContext(channels, length, rate) or (options).
@@ -1782,6 +1806,7 @@
     },
     BaseAudioContext: {
       get_destination: function (receiver) { return need(receiver, 'context').destination; },
+      get_listener: function (receiver) { return listenerOf(need(receiver, 'context')); },
       get_sampleRate: function (receiver) { return need(receiver, 'context').rate; },
       get_currentTime: function (receiver) { return timeNow(need(receiver, 'context')); },
       get_state: function (receiver) {
@@ -1965,6 +1990,17 @@
       disconnect: function (receiver, first, second, third) {
         disconnect(receiver, arguments.length - 1, first, second, third);
       }
+    },
+    AudioListener: {
+      get_positionX: function (receiver) { return need(receiver, 'listener').params[0].object; },
+      get_positionY: function (receiver) { return need(receiver, 'listener').params[1].object; },
+      get_positionZ: function (receiver) { return need(receiver, 'listener').params[2].object; },
+      get_forwardX: function (receiver) { return need(receiver, 'listener').params[3].object; },
+      get_forwardY: function (receiver) { return need(receiver, 'listener').params[4].object; },
+      get_forwardZ: function (receiver) { return need(receiver, 'listener').params[5].object; },
+      get_upX: function (receiver) { return need(receiver, 'listener').params[6].object; },
+      get_upY: function (receiver) { return need(receiver, 'listener').params[7].object; },
+      get_upZ: function (receiver) { return need(receiver, 'listener').params[8].object; }
     },
     AudioDestinationNode: {
       get_maxChannelCount: function (receiver) { return needDestination(receiver).context.channels; }

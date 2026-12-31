@@ -6176,6 +6176,9 @@ static const char prelude_group_web_audio_0[] =
 	"  var CONVOLVER = 11;\n"
 	"  var COMPRESSOR = 12;\n"
 	"\n"
+	"  // The number of the listener's parameters: its position, the direction it looks and the direction up.\n"
+	"  var LISTENER_PARAMS = 9;\n"
+	"\n"
 	"  // The values of BiquadFilterType, with the numbers the graph has for them, and of OverSampleType, with how many\n"
 	"  // times the rate each is.\n"
 	"  var FILTERS = {\n"
@@ -6440,11 +6443,11 @@ static const char prelude_group_web_audio_0[] =
 	"    var told = \"Failed to construct 'ConstantSourceNode': \";\n"
 	"    var record = constructorArguments(given, context, options, told);\n"
 	"    var offset = floatMember(options, 'offset', told);\n"
-	"    var node = openConstant(object, record);\n"
+	"    var node = openConstant(object, record);\n";
+static const char prelude_group_web_audio_1[] =
 	"    if (offset !== undefined) host.paramWrite(node.handle, 0, offset);\n"
 	"  }\n"
-	"\n";
-static const char prelude_group_web_audio_1[] =
+	"\n"
 	"  // The members of OfflineAudioContextOptions and of AudioBufferOptions, read in the order of their names.\n"
 	"  function sizeOptions(value, dictionary, told) {\n"
 	"    var made = { __proto__: null, channels: 1, length: 0, rate: 0 };\n"
@@ -6492,6 +6495,7 @@ static const char prelude_group_web_audio_1[] =
 	"      handle: handle,\n"
 	"      object: object,\n"
 	"      destination: null,\n"
+	"      listener: null,\n"
 	"      offline: offline,\n"
 	"      rate: asked.rate,\n"
 	"      channels: asked.channels,\n"
@@ -6527,6 +6531,26 @@ static const char prelude_group_web_audio_1[] =
 	"    node.mode = 'explicit';\n"
 	"    context.destination = destination;\n"
 	"    return context;\n"
+	"  }\n"
+	"\n"
+	"  // The listener's object of a context, made when it is first read: its record holds its handle and parameters.\n"
+	"  function listenerOf(context) {\n"
+	"    var object, listener, index;\n"
+	"    if (context.listener !== null) return context.listener;\n"
+	"    object = create(host.prototype('AudioListener'));\n"
+	"    listener = {\n"
+	"      __proto__: null,\n"
+	"      kind: 'listener',\n"
+	"      handle: host.contextListener(context.handle),\n"
+	"      object: object,\n"
+	"      context: context,\n"
+	"      params: []\n"
+	"    };\n"
+	"    call(weakMapSet, records, object, listener);\n"
+	"    host.brand(object, 'AudioListener');\n"
+	"    for (index = 0; index < LISTENER_PARAMS; index++) addParam(listener);\n"
+	"    context.listener = object;\n"
+	"    return object;\n"
 	"  }\n"
 	"\n"
 	"  // new OfflineAudioContext(channels, length, rate) or (options).\n"
@@ -6788,7 +6812,8 @@ static const char prelude_group_web_audio_1[] =
 	"\n"
 	"  // A double of WebIDL: a finite number.\n"
 	"  function timeOf(value, told) {\n"
-	"    var number = +value;\n"
+	"    var number = +value;\n";
+static const char prelude_group_web_audio_2[] =
 	"    if (number - number !== 0) throw new TypeError(`${told}The provided double value is non-finite.`);\n"
 	"    return number;\n"
 	"  }\n"
@@ -6808,8 +6833,7 @@ static const char prelude_group_web_audio_1[] =
 	"  // The exception of the schedule's answer to a change, unless it was made.\n"
 	"  function answered(answer, told) {\n"
 	"    if (answer === 0) return;\n"
-	"    if (answer === 1) throw host.domException('NotSupportedError', `${told}The change overlaps a value curve.`);\n";
-static const char prelude_group_web_audio_2[] =
+	"    if (answer === 1) throw host.domException('NotSupportedError', `${told}The change overlaps a value curve.`);\n"
 	"    if (answer === 2) throw new RangeError(`${told}The value or time provided is out of range.`);\n"
 	"    throw new TypeError(`${told}The provided value is non-finite.`);\n"
 	"  }\n"
@@ -7155,7 +7179,8 @@ static const char prelude_group_web_audio_2[] =
 	"    return new support.Promise(function (resolve) {\n"
 	"      var told = \"Failed to execute 'resume' on 'OfflineAudioContext': \";\n"
 	"      var context = needOffline(receiver);\n"
-	"      if (!context.started || context.state === 'closed')\n"
+	"      if (!context.started || context.state === 'closed')\n";
+static const char prelude_group_web_audio_3[] =
 	"        throw host.domException('InvalidStateError', `${told}The context is not rendering.`);\n"
 	"      if (context.state !== 'suspended') {\n"
 	"        resolve();\n"
@@ -7177,8 +7202,7 @@ static const char prelude_group_web_audio_2[] =
 	"  // with its context, so that it is still there when it ends.\n"
 	"  function startSource(node, when, offset, duration, told) {\n"
 	"    var start = when === undefined ? 0 : timeOf(when, told);\n"
-	"    var from = offset === undefined ? 0 : timeOf(offset, told);\n";
-static const char prelude_group_web_audio_3[] =
+	"    var from = offset === undefined ? 0 : timeOf(offset, told);\n"
 	"    var span = duration === undefined ? -1 : timeOf(duration, told);\n"
 	"    if (start < 0) throw new RangeError(`${told}The start time provided (${start}) is negative.`);\n"
 	"    if (from < 0) throw new RangeError(`${told}The offset provided (${from}) is negative.`);\n"
@@ -7514,7 +7538,8 @@ static const char prelude_group_web_audio_3[] =
 	"    var node = openNode(object, context, 'StereoPannerNode', 'panner', STEREO_PANNER, 1, 1, 0);\n"
 	"    node.mode = 'clamped-max';\n"
 	"    node.limits = PANNER_LIMITS;\n"
-	"    addParam(node);\n"
+	"    addParam(node);\n";
+static const char prelude_group_web_audio_4[] =
 	"    return node;\n"
 	"  }\n"
 	"\n"
@@ -7534,8 +7559,7 @@ static const char prelude_group_web_audio_3[] =
 	"  // Makes a biquad filter's object: a lowpass whose frequency is up to half the rate.\n"
 	"  function openBiquad(object, context) {\n"
 	"    var node = openNode(object, context, 'BiquadFilterNode', 'biquad', BIQUAD, 1, 1, 0);\n"
-	"    addParam(node).most = host.single(context.rate / 2);\n";
-static const char prelude_group_web_audio_4[] =
+	"    addParam(node).most = host.single(context.rate / 2);\n"
 	"    addParam(node);\n"
 	"    addParam(node);\n"
 	"    addParam(node);\n"
@@ -7843,7 +7867,8 @@ static const char prelude_group_web_audio_4[] =
 	"    __decoded: function (number) {\n"
 	"      if (decodings[number] !== undefined) support.post(function () { decoded(number); });\n"
 	"    },\n"
-	"    AudioParam: {\n"
+	"    AudioParam: {\n";
+static const char prelude_group_web_audio_5[] =
 	"      get_value: function (receiver) {\n"
 	"        var param = need(receiver, 'param');\n"
 	"        return host.paramRead(param.node.handle, param.index);\n"
@@ -7860,8 +7885,7 @@ static const char prelude_group_web_audio_4[] =
 	"        var text = `${value}`;\n"
 	"        if (text !== 'a-rate' && text !== 'k-rate') return;\n"
 	"        if (param.fixedRate && text !== param.rate)\n"
-	"          throw host.domException('InvalidStateError',\n";
-static const char prelude_group_web_audio_5[] =
+	"          throw host.domException('InvalidStateError',\n"
 	"            \"Failed to set the 'automationRate' property on 'AudioParam': The rate of this AudioParam cannot be changed.\");\n"
 	"        host.paramRate(param.node.handle, param.index, text === 'a-rate' ? 1 : 0);\n"
 	"        param.rate = text;\n"
@@ -7893,6 +7917,7 @@ static const char prelude_group_web_audio_5[] =
 	"    },\n"
 	"    BaseAudioContext: {\n"
 	"      get_destination: function (receiver) { return need(receiver, 'context').destination; },\n"
+	"      get_listener: function (receiver) { return listenerOf(need(receiver, 'context')); },\n"
 	"      get_sampleRate: function (receiver) { return need(receiver, 'context').rate; },\n"
 	"      get_currentTime: function (receiver) { return timeNow(need(receiver, 'context')); },\n"
 	"      get_state: function (receiver) {\n"
@@ -8077,6 +8102,17 @@ static const char prelude_group_web_audio_5[] =
 	"        disconnect(receiver, arguments.length - 1, first, second, third);\n"
 	"      }\n"
 	"    },\n"
+	"    AudioListener: {\n"
+	"      get_positionX: function (receiver) { return need(receiver, 'listener').params[0].object; },\n"
+	"      get_positionY: function (receiver) { return need(receiver, 'listener').params[1].object; },\n"
+	"      get_positionZ: function (receiver) { return need(receiver, 'listener').params[2].object; },\n"
+	"      get_forwardX: function (receiver) { return need(receiver, 'listener').params[3].object; },\n"
+	"      get_forwardY: function (receiver) { return need(receiver, 'listener').params[4].object; },\n"
+	"      get_forwardZ: function (receiver) { return need(receiver, 'listener').params[5].object; },\n"
+	"      get_upX: function (receiver) { return need(receiver, 'listener').params[6].object; },\n"
+	"      get_upY: function (receiver) { return need(receiver, 'listener').params[7].object; },\n"
+	"      get_upZ: function (receiver) { return need(receiver, 'listener').params[8].object; }\n"
+	"    },\n"
 	"    AudioDestinationNode: {\n"
 	"      get_maxChannelCount: function (receiver) { return needDestination(receiver).context.channels; }\n"
 	"    },\n"
@@ -8153,7 +8189,8 @@ static const char prelude_group_web_audio_5[] =
 	"          throw host.domException('InvalidStateError',\n"
 	"            \"Failed to set the 'type' property on 'OscillatorNode': The type 'custom' is set with setPeriodicWave.\");\n"
 	"        setShape(node, text);\n"
-	"      },\n"
+	"      },\n";
+static const char prelude_group_web_audio_6[] =
 	"      get_frequency: function (receiver) { return needType(receiver, 'oscillator').params[0].object; },\n"
 	"      get_detune: function (receiver) { return needType(receiver, 'oscillator').params[1].object; },\n"
 	"      setPeriodicWave: function (receiver, value) {\n"
@@ -8187,8 +8224,7 @@ static const char prelude_group_web_audio_5[] =
 	"      construct: function (object, context, options) { newWave(object, arguments.length - 1, context, options); }\n"
 	"    },\n"
 	"    DelayNode: {\n"
-	"      construct: function (object, context, options) { newDelay(object, arguments.length - 1, context, options); },\n";
-static const char prelude_group_web_audio_6[] =
+	"      construct: function (object, context, options) { newDelay(object, arguments.length - 1, context, options); },\n"
 	"      get_delayTime: function (receiver) { return needType(receiver, 'delay').params[0].object; }\n"
 	"    },\n"
 	"    ChannelSplitterNode: {\n"
