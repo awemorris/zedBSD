@@ -21,6 +21,7 @@
 #include "storage/indexed-disk.h"
 #include "storage/indexed-key.h"
 #include "storage/indexed-name.h"
+#include "storage/indexed-upgrade.h"
 #include "storage/indexed-value.h"
 #include "storage/records.h"
 
@@ -72,6 +73,9 @@ static enum wb_idb_result transaction_index_changes(struct transaction_request *
 static enum wb_idb_result transaction_index_put(struct transaction_request *request, uint32_t index, const struct wb_idb_key_writer *key, const struct wb_idb_put *put, int was_there);
 static enum wb_idb_result transaction_index_remove(struct transaction_request *request, uint32_t index, const unsigned char *key, size_t length, const unsigned char *primary, size_t primary_length);
 static enum wb_idb_result transaction_delete_record(struct transaction_request *request, const struct wb_idb_seen *data, struct wb_buffer *back);
+static enum wb_idb_result transaction_index_record(struct wb_idb_transaction *transaction, uint32_t store, uint32_t index, const struct wb_idb_seen *data);
+static enum wb_idb_result transaction_index_one(struct transaction_request *request, struct wb_idb_manifest_index *index, const struct wb_idb_put *put, struct wb_idb_key_list *list);
+static enum wb_idb_result transaction_drop_back(struct transaction_request *request, const unsigned char *key, size_t length);
 static int transaction_join(struct wb_buffer *out, const unsigned char *first, size_t first_length, const unsigned char *second, size_t second_length);
 static int transaction_beyond(const struct wb_idb_range *range, const unsigned char *key, size_t length);
 
@@ -274,6 +278,84 @@ wb_idb_transaction_clear(
 }
 
 /*
+ * Puts a step of a store's records into a new index.
+ */
+enum wb_idb_result
+wb_idb_transaction_index_build(
+	struct wb_idb_transaction *transaction,
+	uint32_t store,
+	uint32_t index,
+	struct wb_buffer *after,
+	int *finished)
+{
+	const struct wb_idb_manifest_store *listed;
+	const struct wb_idb_manifest_index *found;
+	const struct wb_idb_manifest *shape;
+	struct wb_idb_database *database;
+	struct wb_idb_tree tree;
+	struct wb_idb_seen data;
+	enum wb_idb_result result;
+	uint64_t deadline;
+	uint64_t now;
+	unsigned count;
+	int present;
+	int including;
+	int error;
+
+	/* Only a writing transaction, and only an index of its shape. */
+	if (transaction == NULL || transaction->write == 0 || after == NULL || finished == NULL)
+		return WB_IDB_FAILED;
+	*finished = 0;
+	shape = wb_idb_transaction_shape(transaction);
+	listed = wb_idb_manifest_find_store(shape, store);
+	found = wb_idb_manifest_find_index(listed, index);
+	if (found == NULL)
+		return WB_IDB_FAILED;
+
+	/* A step on disk is also kept short in time. */
+	database = transaction->database;
+	deadline = 0;
+	if (database->io != NULL)
+		deadline = wb_idb_io_now_ms(database->io) + WB_IDB_UPGRADE_STEP_MS;
+
+	/* One record after the other, from the one after the last taken. */
+	memset(&data, 0, sizeof(data));
+	result = WB_IDB_OK;
+	for (count = 0; count < WB_IDB_UPGRADE_STEP_RECORDS; count++) {
+		wb_idb_transaction_tree(transaction, store, WB_IDB_TREE_DATA, 0, &tree);
+		including = after->length == 0;
+		present = 0;
+		result = wb_idb_tree_step(&tree, after->data, after->length, 0, including, &data, &present);
+		if (result != WB_IDB_OK)
+			break;
+		if (present == 0) {
+			*finished = 1;
+			break;
+		}
+		result = transaction_index_record(transaction, store, index, &data);
+		if (result != WB_IDB_OK)
+			break;
+
+		/* The next step goes on after this record. */
+		wb_buffer_clear(after);
+		error = wb_buffer_append(after, data.key.data, data.key.length);
+		if (error != 0) {
+			result = WB_IDB_NO_MEMORY;
+			break;
+		}
+		if (database->io != NULL) {
+			now = wb_idb_io_now_ms(database->io);
+			if (now >= deadline)
+				break;
+		}
+	}
+	wb_idb_seen_release(&data);
+
+	/* Succeeded or failed, as the records said. */
+	return result;
+}
+
+/*
  * Gives the next generated key of a store.
  */
 uint64_t
@@ -284,10 +366,12 @@ wb_idb_transaction_next_key(
 	struct wb_idb_database *database;
 	struct wb_idb_store_changes *changes;
 	const struct wb_idb_manifest_store *listed;
+	const struct wb_idb_manifest *shape;
 
 	/* The store the transaction and the database know. */
 	database = transaction->database;
-	listed = wb_idb_manifest_find_store(&database->manifest, store);
+	shape = wb_idb_transaction_shape(transaction);
+	listed = wb_idb_manifest_find_store(shape, store);
 	if (listed == NULL)
 		return 0;
 
@@ -364,6 +448,12 @@ wb_idb_transaction_abort(
 	if (transaction == NULL)
 		return;
 
+	/* A change of version takes its draft back first, then comes here again. */
+	if (transaction->upgrade != NULL) {
+		wb_idb_upgrade_abort(transaction);
+		return;
+	}
+
 	/* Without a batch nothing was written for it. */
 	if (transaction->batch == NULL) {
 		wb_idb_transaction_free(transaction);
@@ -389,6 +479,18 @@ void
 wb_idb_transaction_remove_values(
 	struct wb_idb_transaction *transaction)
 {
+	/* Those its changes mark. */
+	wb_idb_database_remove_values(transaction->database, &transaction->changes);
+}
+
+/*
+ * Removes the V records a set of changes marks as added.
+ */
+void
+wb_idb_database_remove_values(
+	struct wb_idb_database *database,
+	const struct wb_idb_changes *changes)
+{
 	const struct wb_idb_store_changes *store;
 	const struct wb_idb_value_mark *mark;
 	const struct wb_idb_entry *entry;
@@ -398,15 +500,15 @@ wb_idb_transaction_remove_values(
 	uint64_t at;
 	size_t i;
 
-	/* Only a transaction on disk made records. */
-	if (transaction->database->io == NULL)
+	/* Only a database on disk made records. */
+	if (database->io == NULL)
 		return;
-	name = transaction->database->name;
+	name = database->name;
 	name.kind = 'e';
 
 	/* Every value marked added, part by part. */
-	for (i = 0; i < transaction->changes.stores.count; i++) {
-		store = wb_vector_at(&transaction->changes.stores, i);
+	for (i = 0; i < changes->stores.count; i++) {
+		store = wb_vector_at(&changes->stores, i);
 		for (entry = wb_idb_table_first(&store->values.table); entry != NULL; entry = wb_idb_table_next(entry)) {
 			mark = entry->extra;
 			if (mark->added == 0)
@@ -416,7 +518,7 @@ wb_idb_transaction_remove_values(
 			for (at = 0; at < parts; at++) {
 				name.part = at;
 				wb_idb_name_write(&name, text);
-				wb_idb_io_remove(transaction->database->io, text);
+				wb_idb_io_remove(database->io, text);
 			}
 		}
 	}
@@ -445,6 +547,7 @@ transaction_start(
 	struct wb_idb_transaction *transaction,
 	uint32_t store)
 {
+	const struct wb_idb_manifest *shape;
 	enum wb_idb_result result;
 
 	/* Only a writing transaction changes. */
@@ -462,7 +565,8 @@ transaction_start(
 	memset(request, 0, sizeof(*request));
 	request->transaction = transaction;
 	request->store = wb_idb_changes_find(&transaction->changes, store);
-	request->listed = wb_idb_manifest_find_store(&transaction->database->manifest, store);
+	shape = wb_idb_transaction_shape(transaction);
+	request->listed = wb_idb_manifest_find_store(shape, store);
 	if (request->store == NULL || request->listed == NULL)
 		return WB_IDB_FAILED;
 	wb_vector_init(&request->changes, sizeof(struct transaction_change));
@@ -806,6 +910,13 @@ transaction_put_record(
 				result = WB_IDB_NO_MEMORY;
 			goto out;
 		}
+	}
+
+	/* The value of the back item that is replaced or removed goes with it. */
+	if (had_back != 0) {
+		result = transaction_drop_back(request, put->key, put->key_length);
+		if (result != WB_IDB_OK)
+			goto out;
 	}
 
 	/* The back item: the new keys, or none when the record has none now. */
@@ -1391,6 +1502,202 @@ transaction_delete_record(
 		result = transaction_drop(request, data->value_number);
 
 	/* Succeeded or failed, as the drop said. */
+	return result;
+}
+
+/* Puts one record that is there already into one index, and into its back item. */
+static enum wb_idb_result
+transaction_index_record(
+	struct wb_idb_transaction *transaction,
+	uint32_t store,
+	uint32_t index,
+	const struct wb_idb_seen *data)
+{
+	struct transaction_request request;
+	struct wb_idb_manifest_index *found;
+	struct wb_idb_manifest_store one;
+	struct wb_idb_key_list list;
+	const struct wb_idb_entry *own;
+	struct wb_idb_tree tree;
+	struct wb_idb_put put;
+	struct wb_buffer value;
+	enum wb_idb_result result;
+	int error;
+
+	/* The request of this record. */
+	result = transaction_start(&request, transaction, store);
+	if (result != WB_IDB_OK)
+		return result;
+	found = wb_idb_manifest_find_index(request.listed, index);
+	if (found == NULL) {
+		transaction_release(&request);
+		return WB_IDB_FAILED;
+	}
+
+	/* The record's value, from its V records when it lies outside. */
+	wb_buffer_init(&value);
+	wb_idb_key_list_init(&list);
+	result = WB_IDB_OK;
+	if (data->outside != 0) {
+		wb_idb_transaction_tree(transaction, store, WB_IDB_TREE_DATA, 0, &tree);
+		result = wb_idb_tree_value(&tree, data, &value);
+		if (result == WB_IDB_LOST) {
+			/* The transaction's own records may still be on their way. */
+			own = wb_idb_table_find(&tree.layers[0]->table, data->key.data, data->key.length);
+			if (own != NULL)
+				result = WB_IDB_UNREADABLE;
+		}
+	} else {
+		error = wb_buffer_append(&value, data->payload.data, data->payload.length);
+		if (error != 0)
+			result = WB_IDB_NO_MEMORY;
+	}
+	if (result != WB_IDB_OK)
+		goto out;
+
+	/* The record as a put of it would see it: its generated key, when it has one, at the store's key path. */
+	memset(&put, 0, sizeof(put));
+	put.store = store;
+	put.key = data->key.data;
+	put.key_length = data->key.length;
+	if (data->has_original != 0) {
+		put.original = data->original.data;
+		put.original_length = data->original.length;
+	}
+	put.value = value.data;
+	put.length = value.length;
+	put.inject = data->inject;
+
+	/* A store of this one index alone, borrowed from the shape. */
+	one = *request.listed;
+	one.indexes.items = found;
+	one.indexes.count = 1;
+	one.indexes.capacity = 1;
+	request.listed = &one;
+
+	/* Its keys; a value that cannot be walked cannot be read. */
+	result = transaction_keys(&one, &put, &list);
+	if (result == WB_IDB_FAILED)
+		result = WB_IDB_UNREADABLE;
+	if (result != WB_IDB_OK)
+		goto out;
+
+	/* The changes it takes, and they happen. */
+	result = transaction_index_one(&request, found, &put, &list);
+
+out:
+	wb_idb_key_list_release(&list);
+	wb_buffer_release(&value);
+	transaction_release(&request);
+
+	/* Succeeded or failed, as the steps said. */
+	return result;
+}
+
+/*
+ * Makes the changes of putting the keys of a record into a new index: the
+ * items of the index, and the back item with the new run at its end, the
+ * index's id being the largest.
+ */
+static enum wb_idb_result
+transaction_index_one(
+	struct transaction_request *request,
+	struct wb_idb_manifest_index *index,
+	const struct wb_idb_put *put,
+	struct wb_idb_key_list *list)
+{
+	struct wb_idb_back_run run;
+	struct wb_idb_leaf_item item;
+	struct wb_buffer back;
+	enum wb_idb_result result;
+	size_t n;
+	int had_back;
+	int error;
+
+	/* A value with no key of the index adds nothing. */
+	if (list->count == 0)
+		return WB_IDB_OK;
+
+	/* The record put after the index was made is in it already. */
+	wb_buffer_init(&back);
+	had_back = 0;
+	result = transaction_old_back(request, put->key, put->key_length, &back, &had_back);
+	if (result != WB_IDB_OK)
+		goto out;
+	memset(&run, 0, sizeof(run));
+	if (had_back != 0) {
+		result = transaction_old_run(&back, index->id, &run);
+		if (result != WB_IDB_OK)
+			goto out;
+	}
+	if (run.length != 0)
+		goto out;
+
+	/* No key of a unique index may be another record's. */
+	result = transaction_unique(request, put, list);
+	if (result != WB_IDB_OK)
+		goto out;
+	for (n = 0; n < list->count; n++) {
+		result = transaction_index_put(request, index->id, &list->items[n], put, 0);
+		if (result != WB_IDB_OK)
+			goto out;
+	}
+
+	/* The back item with the new run at its end, in the place of the old one. */
+	error = wb_idb_back_append(&back, index->id, list);
+	if (error != 0) {
+		result = WB_IDB_FAILED;
+		if (error == ENOMEM)
+			result = WB_IDB_NO_MEMORY;
+		goto out;
+	}
+	if (had_back != 0) {
+		result = transaction_drop_back(request, put->key, put->key_length);
+		if (result != WB_IDB_OK)
+			goto out;
+	}
+	memset(&item, 0, sizeof(item));
+	item.key = put->key;
+	item.key_length = put->key_length;
+	result = transaction_value(request, &item, back.data, back.length);
+	if (result != WB_IDB_OK)
+		goto out;
+	result = transaction_add(request, WB_IDB_TREE_BACK, 0, &item, 1, had_back);
+	if (result != WB_IDB_OK)
+		goto out;
+
+	/* The values are written while the bytes are still here. */
+	result = transaction_apply(request);
+
+out:
+	wb_buffer_release(&back);
+
+	/* Succeeded or failed, as the steps said. */
+	return result;
+}
+
+/* Drops the V records of the back item a request replaces or removes, when it lies outside. */
+static enum wb_idb_result
+transaction_drop_back(
+	struct transaction_request *request,
+	const unsigned char *key,
+	size_t length)
+{
+	struct wb_idb_tree tree;
+	struct wb_idb_seen seen;
+	enum wb_idb_result result;
+	int present;
+
+	/* The item as the transaction sees it now. */
+	memset(&seen, 0, sizeof(seen));
+	wb_idb_transaction_tree(request->transaction, request->store->id, WB_IDB_TREE_BACK, 0, &tree);
+	present = 0;
+	result = wb_idb_tree_find(&tree, key, length, &seen, &present);
+	if (result == WB_IDB_OK && present != 0 && seen.outside != 0)
+		result = transaction_drop(request, seen.value_number);
+	wb_idb_seen_release(&seen);
+
+	/* Succeeded or failed, as the item said. */
 	return result;
 }
 
