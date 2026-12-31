@@ -395,6 +395,7 @@
     var ongoingTracker = null;
     var upcomingTracker = null;
     var upcomingTraverse = new SAFE_MAP();
+    var MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), MAP_CLEAR = UNCURRY(Map.prototype.clear);
     var transition = null;
     // Runs the handlers of the intercepted navigation that is committing, once its current entry has changed.
     var pendingHandlers = null;
@@ -425,14 +426,18 @@
     // The events the browser fires are trusted.  A browser error is the document's; a script error's script is not
     // known, so the document as it was loaded stands for it, at line 1 column 1 (the engine keeps no position for an Error).
     function fire(target, event, type) { return native.fire(target, event, type); }
-    // A browser error that a script's own call raised (called: window.stop()) has that script's place, too.
-    function fireError(e, called) {
-      var filename = (browserErrors.has(e) && !called) || loadedURL === null ? docURL() : loadedURL;
+    // A browser error that a script's own call raised (window.stop(), the removal of a frame) has that script's place.
+    function fireError(e) {
+      var caller, filename = loadedURL === null ? docURL() : loadedURL;
+      if (browserErrors.has(e)) {
+        caller = native.callerURL();
+        filename = caller !== undefined && native.ownsURL(caller) ? caller : docURL();
+      }
       fire(navigation, new EVENT_INTERFACES.ErrorEvent('navigateerror', { __proto__: null, error: e, message: errorMessage(e), filename: filename, lineno: 1, colno: 1 }), 'navigateerror');
     }
 
     // Aborts the navigate event under way (a new navigation, window.stop(), a canceled event).
-    function abortOngoing(e, called) {
+    function abortOngoing(e) {
       var event = ongoingEvent, n = navOf(event);
       focusChanged = false;
       suppressScroll = false;
@@ -440,7 +445,7 @@
       if (n.dispatching) { n.canceled = true; if (event.cancelable) event.preventDefault(); }
       n.controller.abort(e);
       ongoingEvent = null;
-      fireError(e, called);
+      fireError(e);
       if (ongoingTracker) rejectFinished(ongoingTracker, e);
       if (transition) {
         transition._c.reject(e);
@@ -699,6 +704,15 @@
       pendingJoint = null;
       return false;
     }
+    // The frame's element leaves the page: the navigation under way is aborted and the traversals still to be run are
+    // rejected, with no event of their own.
+    function abortForRemoval() {
+      var waiting = [];
+      if (ongoingEvent) abortOngoing();
+      MAP_FOR_EACH(upcomingTraverse, function (t) { listAdd(waiting, t); });
+      MAP_CLEAR(upcomingTraverse);
+      for (var i = 0; i < waiting.length; i++) rejectFinished(waiting[i], abortError());
+    }
     // The frame's element sets another source (the src or srcdoc attribute): the document that loads there gets a new entry, as for a
     // navigation of its own (the old document learns of it when it is paged out).
     // A document put in the pages kept for the history (persisted) is not left: nothing is handed over.
@@ -706,6 +720,7 @@
       var old, made;
       // Only the browser's own pagehide leaves the document: one a page made and dispatched is no step and hands nothing over.
       if (!native.eventTrusted(e)) return;
+      if (native.frameRemoved()) abortForRemoval();
       // A navigation left under way for another document ends with this one, quietly.
       if (ongoingEvent && navOf(ongoingEvent).leaving) {
         ongoingEvent = null;
@@ -791,7 +806,7 @@
       }
       if (!promises.length) listAdd(promises, PROMISE_RESOLVE());
       waitForAll(promises, function () {
-        if (n.controller.signal.aborted) return;
+        if (n.controller.signal.aborted || !active()) return;
         if (ongoingEvent === event) ongoingEvent = null;
         finish(event, true);
         fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');
@@ -806,7 +821,7 @@
     // One of an intercepted navigation's promises rejected, before it committed or after.
     function interceptFailed(event, reason) {
       var n = navOf(event);
-      if (n.controller.signal.aborted) return;
+      if (n.controller.signal.aborted || !active()) return;
       if (ongoingEvent === event) ongoingEvent = null;
       n.controller.abort(reason);
       // A navigation that has not committed moved neither the focus nor the scroll.
@@ -1200,7 +1215,8 @@
         for (i = r[0]; i <= r[1]; i++) listAdd(out, nhe(entries[i]));
         return out;
       }
-      get currentEntry() { return native.fullyActive() && !native.isOpaque() && !initialBlank() ? nhe(entries[current]) : null; }
+      // A frame that is being removed still reads it while its listeners are told of the abort.
+      get currentEntry() { return (native.fullyActive() || native.frameRemoved()) && !native.isOpaque() && !initialBlank() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
         if (native.isOpaque()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document has an opaque origin.");
@@ -2807,7 +2823,7 @@
       def(g.HTMLFormElement.prototype, 'reset', function reset() { native.resetForm(this); });
 
     // window.stop() aborts the navigation under way, then the loading of the document (its parser).
-    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(undefined, true); native.dropRefresh(refreshAccepted); native.stopLoading(); });
+    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.dropRefresh(refreshAccepted); native.stopLoading(); });
 
     // A frame's earlier document leaves its entries on the frame element for the one that replaces it.
     (function () {

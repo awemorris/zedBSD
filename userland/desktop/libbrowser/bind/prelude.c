@@ -279,6 +279,8 @@ static int prelude_set_window_wrapper(struct vm_realm *realm, vm_value this_valu
 static int prelude_is_opaque(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_hides_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_secure_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_removed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_caller_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_owns_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sandbox_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -7617,6 +7619,46 @@ prelude_hides_url(
 	UNUSED_PARAMETER(count);
 	policy = bind_window_referrer_policy(bind_window_of(realm));
 	*result = vm_value_boolean(policy == NET_REFERRER_NO_REFERRER || policy == NET_REFERRER_ORIGIN);
+	return 0;
+}
+
+/* frameRemoved(): whether this window's frame element is leaving its document (the page around it stays), before the window goes. */
+static int
+prelude_frame_removed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->removed && !window->detached);
+	return 0;
+}
+
+/* callerURL(): the URL of the page's script whose call led here, on any realm's stack, or undefined for none. */
+static int
+prelude_caller_url(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_script_source *script;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	script = vm_script_source_of(vm_calling_source(realm->heap));
+	if (script != NULL && script->url != NULL)
+		*result = vm_value_cell(script->url);
 	return 0;
 }
 
@@ -17037,6 +17079,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameRemoved", 0, prelude_frame_removed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "frameRemoved", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "callerURL", 0, prelude_caller_url, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "callerURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "hidesURL", 0, prelude_hides_url, NULL, &function);
 	if (status == 0)

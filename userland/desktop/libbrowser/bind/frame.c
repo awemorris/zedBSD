@@ -2207,6 +2207,10 @@ bind_frames_unload(
 		/* The mark keeps the same window from hearing it twice.  Its frame goes, which is no step of the page's history. */
 		bind_window_set_unloading(list[index]);
 		list[index]->going = 1;
+
+		/* The element leaving the page (not the page being left) ends its navigations under way. */
+		if (root->type != DOM_DOCUMENT)
+			list[index]->removed = 1;
 		status = bind_fire_page_transition(list[index], "pagehide", 0);
 		if (status == 0)
 			status = bind_window_set_hidden(list[index], 1);
