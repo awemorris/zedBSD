@@ -43,6 +43,8 @@ static unsigned test_random(uint32_t *seed);
 static void test_relations(const struct media_opus_celt_frame *frame, int32_t tell8, unsigned long at);
 static int test_boosted(const unsigned char *bytes, const struct media_opus_celt_frame *asked, float energy[2][MEDIA_OPUS_BANDS]);
 static void test_frames(void);
+static void test_boundaries(void);
+static int32_t test_read(struct media_opus_celt_frame *frame, const unsigned char *bytes);
 static void test_golden_file(const char *directory, const char *name, unsigned long *lines);
 static void test_golden_line(char *line, unsigned long at);
 static unsigned test_bytes(const char *text, unsigned char *bytes);
@@ -67,13 +69,17 @@ main(void)
 		test_check(lines == 1033UL, "golden frame count", lines);
 	}
 
-	/* The relations that every frame holds. */
+	/* The relations that every frame holds, and the reserves at exactly one bit. */
 	test_frames();
+	test_boundaries();
 
+	/* The result of the run. */
 	if (test_failures != 0UL) {
 		printf("opus-celt-head-host-test: FAIL (%lu of %lu checks)\n", test_failures, test_checks);
 		return 1;
 	}
+
+	/* Every check held. */
 	printf("opus-celt-head-host-test: PASS (%lu checks)\n", test_checks);
 
 	return 0;
@@ -153,16 +159,23 @@ test_boosted(
 	struct media_opus_range coder;
 	struct media_opus_celt_frame frame;
 	struct opus_celt_allocation allocation;
+	int silent;
 	int intra;
 
+	/* The same steps as the head, up to the boosts. */
 	frame = *asked;
 	media_opus_range_start(&coder, bytes, frame.size);
 	opus_celt_clear(&frame);
-	if (opus_celt_read_silence(&coder, frame.size) != 0)
+	silent = opus_celt_read_silence(&coder, frame.size);
+	if (silent != 0)
 		return 0;
+
+	/* The flags before the energy. */
 	opus_celt_read_post_filter(&coder, &frame);
 	if (frame.shift > 0U)
 		frame.transient = opus_celt_read_rare(&coder, frame.size);
+
+	/* The energy, the changes, the spread and the boosts. */
 	intra = opus_celt_read_rare(&coder, frame.size);
 	opus_celt_read_coarse(&coder, &frame, intra, energy);
 	opus_celt_read_changes(&coder, &frame);
@@ -200,6 +213,8 @@ test_frames(void)
 		size = 2U + test_random(&seed) % (TEST_BYTES - 1U);
 		if ((at & 3U) == 0U)
 			size = 2U + test_random(&seed) % 40U;
+
+		/* The bytes. */
 		for (index = 0; index < size; index++)
 			bytes[index] = (unsigned char)test_random(&seed);
 
@@ -257,6 +272,73 @@ test_frames(void)
 	test_check(mono_boosted >= TEST_MONO_BOOSTED, "mono boosted frames", mono_boosted);
 }
 
+/*
+ * Checks the two reserves at exactly eight eighths, where "8 or more" and
+ * "more than 8" differ.  The numbers follow by hand from the rules once the
+ * bits left are known, and 64 * size - tell8 - 1 gives them: 8 before the
+ * first frame's reserves (boost and trim use 119 of its 128) and 35 before
+ * the second's (156 of 192).
+ */
+static void
+test_boundaries(void)
+{
+	static const unsigned char skipping[2] = { 0xf5, 0xac };
+	static const unsigned char stereo[3] = { 0xb1, 0x39, 0x3b };
+	struct media_opus_celt_frame frame;
+	int32_t tell8;
+
+	/*
+	 * A mono hybrid frame of 2.5 ms with 8 eighths left and band 18
+	 * boosted: the skip flag takes the 8 and gives them back when band 18
+	 * stays, so both bands are coded and the lower one gets the 8.
+	 */
+	memset(&frame, 0, sizeof(frame));
+	frame.size = sizeof(skipping);
+	frame.channels = 1U;
+	frame.start = 17U;
+	frame.end = 19U;
+	tell8 = test_read(&frame, skipping);
+	test_check(tell8 == 119, "skip reserve tell8", 0);
+	test_check(frame.coded == 19U, "skip reserve coded", 0);
+	test_check(frame.bits[17] == 8, "skip reserve bits 17", 0);
+	test_check(frame.bits[18] == 0, "skip reserve bits 18", 0);
+
+	/*
+	 * A stereo hybrid frame of 5 ms with 35 eighths left: 8 for the skip
+	 * flag and 19 for the intensity band leave 8, which hold the dual stereo
+	 * flag.  With the intensity band above 17 the flag is read: 156 eighths
+	 * before, 8 for one of two intensity bands and 8 for the flag.
+	 */
+	memset(&frame, 0, sizeof(frame));
+	frame.size = sizeof(stereo);
+	frame.shift = 1U;
+	frame.channels = 2U;
+	frame.start = 17U;
+	frame.end = 21U;
+	tell8 = test_read(&frame, stereo);
+	test_check(frame.coded == 18U, "dual reserve coded", 0);
+	test_check(frame.intensity == 18U, "dual reserve intensity", 0);
+	test_check(tell8 == 172, "dual reserve tell8", 0);
+}
+
+/* Reads the head of a frame from no last energy and gives the eighths it used. */
+static int32_t
+test_read(
+	struct media_opus_celt_frame *frame,
+	const unsigned char *bytes)
+{
+	struct media_opus_range coder;
+	float energy[2][MEDIA_OPUS_BANDS];
+	int32_t tell8;
+
+	memset(energy, 0, sizeof(energy));
+	media_opus_range_start(&coder, bytes, frame->size);
+	media_opus_celt_read_head(&coder, frame, energy);
+	tell8 = media_opus_range_tell8(&coder);
+
+	return tell8;
+}
+
 /* Reads one golden file, a frame on each line. */
 static void
 test_golden_file(
@@ -266,6 +348,7 @@ test_golden_file(
 {
 	static char line[TEST_LINE];
 	char path[1024];
+	char *read;
 	FILE *file;
 
 	snprintf(path, sizeof(path), "%s/%s", directory, name);
@@ -275,7 +358,11 @@ test_golden_file(
 		return;
 	}
 
-	while (fgets(line, sizeof(line), file) != NULL) {
+	/* One frame a line. */
+	for (;;) {
+		read = fgets(line, sizeof(line), file);
+		if (read == NULL)
+			break;
 		(*lines)++;
 		test_golden_line(line, *lines);
 	}
@@ -312,8 +399,12 @@ test_golden_line(
 		count++;
 		if (count == TEST_FIELDS)
 			break;
+
+		/* The next field. */
 		fields[count] = strtok(NULL, " \n");
 	}
+
+	/* A line of another shape is not a frame. */
 	if (count != TEST_FIELDS) {
 		test_check(0, "golden fields", at);
 		return;
@@ -386,14 +477,18 @@ test_bytes(
 {
 	unsigned count;
 	unsigned byte;
+	int scanned;
 
 	count = 0;
 	if (text[0] == '-')
 		return 0;
 
 	while (text[2U * count] != '\0' && count < TEST_BYTES * 2U) {
-		if (sscanf(text + 2U * count, "%2x", &byte) != 1)
+		scanned = sscanf(text + 2U * count, "%2x", &byte);
+		if (scanned != 1)
 			break;
+
+		/* One byte of two digits. */
 		bytes[count] = (unsigned char)byte;
 		count++;
 	}
@@ -416,6 +511,8 @@ test_list(
 		values[count] = strtod(text, &end);
 		if (end == text)
 			break;
+
+		/* Past the number and its comma. */
 		count++;
 		text = end;
 		if (*text == ',')
