@@ -241,8 +241,9 @@ media_opus_range_raw(
 	uint32_t taken;
 	uint32_t next;
 
-	/* Takes in bytes until there are enough bits; past the start of the frame they are zeros. */
+	/* Takes in bytes until there are enough bits. */
 	while (coder->raw_count < count) {
+		/* The next byte from the end, or zeros past the start of the frame. */
 		next = 0;
 		if (coder->back < coder->size) {
 			next = coder->data[coder->size - 1U - coder->back];
