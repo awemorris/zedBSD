@@ -53,6 +53,9 @@
  */
 #define MP4_SPREAD_US		200000U
 
+/* How far before a seek's time an Opus decoder reads: 80 milliseconds (RFC 7845 4.6). */
+#define MP4_OPUS_PREROLL_US	80000
+
 /* The samples a track's list first makes room for when fragments add to it. */
 #define MP4_SAMPLES_FIRST	256U
 
@@ -360,7 +363,8 @@ mp4_read(
 /*
  * Moves the first video track to its last sync sample at or before the
  * time, and every other track to its last sample that decodes no later
- * than that sync sample.
+ * than that sync sample.  An Opus track starts its pre-roll before that,
+ * for its decoder to settle; what comes before the time is dropped after it.
  */
 static int
 mp4_seek(
@@ -374,6 +378,7 @@ mp4_seek(
 	uint64_t i;
 	uint64_t chosen;
 	int64_t start_us;
+	int64_t wanted_us;
 	int64_t pts_us;
 	int64_t dts_us;
 	unsigned t;
@@ -389,8 +394,11 @@ mp4_seek(
 		}
 	}
 
-	/* Its last sync sample presented at or before the time (the first one when none is). */
+	/* Its last sync sample presented at or before the time (the first one when none is); Opus leading, its pre-roll before it. */
 	lead = &state->tracks[lead_index];
+	wanted_us = time_us;
+	if (file->tracks[lead_index].codec == MEDIA_CODEC_OPUS)
+		wanted_us = time_us - MP4_OPUS_PREROLL_US;
 	chosen = 0;
 	for (i = 0; i < lead->count; i++) {
 		/* A sync sample not after the time. */
@@ -399,7 +407,7 @@ mp4_seek(
 
 		/* Kept while it is not after the time. */
 		pts_us = sample_pts_us(lead, &lead->samples[i]);
-		if (pts_us <= time_us)
+		if (pts_us <= wanted_us)
 			chosen = i;
 	}
 
@@ -415,13 +423,16 @@ mp4_seek(
 		if (t == lead_index)
 			continue;
 
-		/* The last sample not after the start (the first when none is). */
+		/* The last sample not after the start (the first when none is), Opus's pre-roll before it. */
+		wanted_us = start_us;
+		if (file->tracks[t].codec == MEDIA_CODEC_OPUS)
+			wanted_us = start_us - MP4_OPUS_PREROLL_US;
 		track = &state->tracks[t];
 		track->next = 0;
 		for (i = 0; i < track->count; i++) {
 			/* Stops at the first sample past the start. */
 			dts_us = sample_dts_us(track, &track->samples[i]);
-			if (dts_us > start_us)
+			if (dts_us > wanted_us)
 				break;
 
 			/* Kept while it is not past the start. */
