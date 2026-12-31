@@ -136,6 +136,7 @@ static int userfs_content_accept(struct userfs_content *content, const struct us
 static void userfs_content_install(struct userfs_node *node, struct userfs_content *content);
 static int userfs_content_attach(struct file *file, struct userfs_content *content, int flags);
 static void userfs_content_release(struct userfs_content *content);
+static void userfs_content_drop(struct userfs_content *content, int unused);
 static void userfs_content_discard(struct userfs_content *content);
 static void userfs_content_refuse(struct userfs_content *content);
 static void userfs_content_late_open(struct userfs_connection *conn, struct userfs_pending *pending, int error, struct file *reply_file);
@@ -280,10 +281,14 @@ userfs_content_open(
 		}
 	}
 
-	/* Gives this open its own file of the local file. */
+	/*
+	 * Gives this open its own file of the local file.  When that fails for a
+	 * content this open made empty by O_TRUNC, the daemon is told it was not
+	 * used, so that it keeps the old bytes.
+	 */
 	error = userfs_content_attach(file, content, flags);
 	if (error != 0) {
-		userfs_content_release(content);
+		userfs_content_drop(content, truncated);
 		return error;
 	}
 
@@ -1102,6 +1107,7 @@ userfs_content_join(
 	if (content != NULL) {
 		irq = spin_lock_irqsave(&content->connection->lock);
 		content->refs++;
+		content->joined = 1;
 		spin_unlock_irqrestore(&content->connection->lock, irq);
 	}
 
@@ -1465,15 +1471,28 @@ userfs_content_attach(
 	return 0;
 }
 
+/* Drops one reference of a content that was used; see userfs_content_drop(). */
+static void
+userfs_content_release(
+	struct userfs_content *content)
+{
+	userfs_content_drop(content, 0);
+}
+
 /*
  * Drops one reference of a content, and ends it with the last one: the node
  * takes the local file's size and blocks, and its times when it was
  * modified, the local file is given up, and the RELEASE is queued before the
  * node may have a new content.
+ *
+ * A nonzero unused says that the caller's open made this content and never
+ * used it.  Unless somebody joined it meanwhile, the node keeps what it had
+ * and the RELEASE says UNUSED, with no times.
  */
 static void
-userfs_content_release(
-	struct userfs_content *content)
+userfs_content_drop(
+	struct userfs_content *content,
+	int unused)
 {
 	struct userfs_connection *conn;
 	struct userfs_content **link;
@@ -1486,6 +1505,7 @@ userfs_content_release(
 	uint32_t flags;
 	unsigned long irq;
 	int modified;
+	int discarded;
 	int last;
 	int error;
 
@@ -1498,11 +1518,14 @@ userfs_content_release(
 
 	sequence = 0U;
 	last = 0;
+	discarded = 0;
 	irq = spin_lock_irqsave(&conn->lock);
 
 	content->refs--;
 	if (content->refs == 0U) {
 		last = 1;
+		if (unused != 0 && content->joined == 0)
+			discarded = 1;
 		for (link = &conn->live; *link != NULL; link = &(*link)->next) {
 			if (*link == content) {
 				*link = content->next;
@@ -1524,20 +1547,25 @@ userfs_content_release(
 	/* The RELEASE may be finished at once, so keep the memory until the end of this. */
 	refcount_get(&content->mem_refs);
 
-	/* Copies the local file's figures into the node before the content goes. */
-	modified = userfs_content_modified(content);
+	/* Copies the local file's figures into the node before the content goes, unless it was never used. */
+	modified = 0;
 	figures = NULL;
 	kern_memset(&status, 0, sizeof(status));
-	error = inode_getattr(content->plain->f_inode, &status);
-	if (error == 0) {
-		userfs_node_take_local(inode, &status, modified, sequence);
-		figures = &status;
+	if (discarded == 0) {
+		modified = userfs_content_modified(content);
+		error = inode_getattr(content->plain->f_inode, &status);
+		if (error == 0) {
+			userfs_node_take_local(inode, &status, modified, sequence);
+			figures = &status;
+		}
 	}
 
 	/* Frees the local file for another content before the daemon hears of the end. */
 	userfs_backing_remove(content);
 	flags = 0U;
-	if (modified != 0)
+	if (discarded != 0)
+		flags = USERFS_RELEASE_UNUSED;
+	else if (modified != 0)
 		flags = USERFS_RELEASE_MODIFIED;
 	userfs_content_post_release(content, flags, figures);
 	node->content = NULL;
