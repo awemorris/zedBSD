@@ -453,12 +453,8 @@ modes_shadow_registry(
 	const struct tb_token *token)
 {
 	const struct html_token_attribute *attribute;
-	int wanted;
 
 	/* The attribute makes it null. */
-	wanted = dom_registry_wanted();
-	if (!wanted)
-		return;
 	attribute = tb_token_attribute(token, "shadowrootcustomelementregistry");
 	if (attribute != NULL)
 		dom_registry_set(&root->node, NULL, 1);

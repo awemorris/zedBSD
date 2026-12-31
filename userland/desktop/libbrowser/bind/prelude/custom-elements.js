@@ -8,9 +8,6 @@
   if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {
     var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';
     var observed = new SAFE_WEAK_MAP(), live = new SAFE_WEAK_MAP(), touched = null;
-    // Whether scripts are shown the members of scoped registries (new CustomElementRegistry() and the customElementRegistry
-    // members); every other way in this file is the same without them, for only they make such a registry.
-    var SCOPED = native.scopedRegistry();
     var MAP_GET_METHOD = SAFE_MAP.prototype.get;
     // What one registry keeps: its definitions by name (a table without a prototype, read at every createElement, and their
     // number) and by class, the promises of whenDefined, whether it is one a page made (scoped) and whether a define() of it
@@ -637,8 +634,6 @@
     // of this window or of another, and refuses another value.
     class CustomElementRegistry {
       constructor() {
-        // Scoped registries are shown only where every one of their members is.
-        if (!SCOPED) throw illegalConstructor('CustomElementRegistry', new.target);
         publishRegistry(registryState(true), this);
         AGENT.made = true;
         watchForScoped();
@@ -716,7 +711,7 @@
       try { needs(1, arguments.length, 'whenDefined'); } catch (e) { return PROMISE_REJECT(e); }
       return operations.whenDefined(name);
     } }.whenDefined);
-    if (SCOPED) def(CustomElementRegistry.prototype, 'initialize', { initialize(root) { var operations = registryOf(this); needs(1, arguments.length, 'initialize'); operations.initialize(root); } }.initialize);
+    def(CustomElementRegistry.prototype, 'initialize', { initialize(root) { var operations = registryOf(this); needs(1, arguments.length, 'initialize'); operations.initialize(root); } }.initialize);
     tag(CustomElementRegistry, 'CustomElementRegistry');
     def(g, 'CustomElementRegistry', CustomElementRegistry);
     var registry = OBJECT_CREATE(CustomElementRegistry.prototype);
@@ -727,13 +722,9 @@
     function registryGetter(P) {
       OBJECT_DEFINE_PROPERTY(P, 'customElementRegistry', { __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get customElementRegistry() { return native.customRegistry(this); } }, 'customElementRegistry').get, set: undefined, enumerable: true, configurable: true });
     }
-    // Without scoped registries, the template element does not show its shadow root's registry either.
-    if (!SCOPED && g.HTMLTemplateElement) delete g.HTMLTemplateElement.prototype.shadowRootCustomElementRegistry;
-    if (SCOPED) {
-      registryGetter(g.Document.prototype);
-      registryGetter(g.Element.prototype);
-      if (g.ShadowRoot) registryGetter(g.ShadowRoot.prototype);
-    }
+    registryGetter(g.Document.prototype);
+    registryGetter(g.Element.prototype);
+    if (g.ShadowRoot) registryGetter(g.ShadowRoot.prototype);
     // The nullable CustomElementRegistry member of a dictionary argument (ShadowRootInit / ElementCreationOptions), checked
     // and given back; undefined when the argument has none.
     function registryOption(options, method, iface, dict) {
@@ -749,8 +740,7 @@
       if (value !== null && value !== documentRegistry && !operationsOf(value).scoped)
         throw new SAFE_DOM_EXCEPTION("Failed to execute '" + method + "' on '" + iface + "': the registry is the global registry of another document", 'NotSupportedError');
     }
-    // createElement and createElementNS (named by method) of a document given an options object, when scoped registries are
-    // shown: the element has the registry the options name, or the document's, and is built by that registry's definition.
+    // createElement and createElementNS (named by method) of a document given an options object: the element has the registry the options name, or the document's, and is built by that registry's definition.
     function createWithOptions(doc, original, args, options, method) {
       var is = options.is, value = registryOption(options, method, 'Document', 'ElementCreationOptions');
       var documentRegistry, element, chosen, operations;
@@ -782,14 +772,13 @@
       // A call without an options argument, which most are, has nothing of it to look at.
       if (arguments.length >= 2) {
         options = arguments[1];
-        if (SCOPED && options !== null && (typeof options === 'object' || typeof options === 'function'))
+        if (options !== null && (typeof options === 'object' || typeof options === 'function'))
           return createWithOptions(this, createElementOriginal, arguments, options, 'createElement');
-        registryOption(options, 'createElement', 'Document', 'ElementCreationOptions');
       }
       element = REFLECT_APPLY(createElementOriginal, this, arguments);
       if (this === document) {
         if (element && globalState.byName[localNameGet(element)] !== undefined && namespaceGet(element) === NS && !element._ce) return make(globalState, element, 'createElement', document);
-      } else if (SCOPED) return builtElsewhere(this, element, 'createElement');
+      } else return builtElsewhere(this, element, 'createElement');
       return element;
     });
     def(g.Document.prototype, 'createElementNS', function createElementNS(ns, name) {
@@ -797,14 +786,13 @@
       // A call without an options argument, which most are, has nothing of it to look at.
       if (arguments.length >= 3) {
         options = arguments[2];
-        if (SCOPED && options !== null && (typeof options === 'object' || typeof options === 'function'))
+        if (options !== null && (typeof options === 'object' || typeof options === 'function'))
           return createWithOptions(this, createElementNSOriginal, arguments, options, 'createElementNS');
-        registryOption(options, 'createElementNS', 'Document', 'ElementCreationOptions');
       }
       element = REFLECT_APPLY(createElementNSOriginal, this, arguments);
       if (this === document) {
         if (element && ns === NS && globalState.byName[localNameGet(element)] !== undefined && !element._ce) return make(globalState, element, 'createElementNS', document);
-      } else if (SCOPED) return builtElsewhere(this, element, 'createElementNS');
+      } else return builtElsewhere(this, element, 'createElementNS');
       return element;
     });
     // importNode of this document builds its custom elements before it returns, in tree order (a template's content stamped into the page).
@@ -813,8 +801,8 @@
       var importNodeOriginal = importDescriptor.value;
       importDescriptor.value = { importNode: function importNode(node) {
         var options, value, selfOnly, imported;
-        // Where scoped registries are shown, an options object's members are read here; a boolean goes to the native as it is.
-        if (SCOPED && arguments.length >= 2 && arguments[1] !== null && (typeof arguments[1] === 'object' || typeof arguments[1] === 'function')) {
+        // An options object's members are read here; a boolean goes to the native as it is.
+        if (arguments.length >= 2 && arguments[1] !== null && (typeof arguments[1] === 'object' || typeof arguments[1] === 'function')) {
           options = arguments[1];
           selfOnly = !!options.selfOnly;
           value = registryOption(options, 'importNode', 'Document', 'ImportNodeOptions');
@@ -896,13 +884,13 @@
       var value = registryOption(init, 'attachShadow', 'Element', 'ShadowRootInit'), documentRegistry, had = false, root;
       // A shadow root has its document's registry, not its host's; a registry that is given replaces it, but not on a
       // declarative shadow root, which the call takes as it is.
-      if (SCOPED && value !== undefined) {
+      if (value !== undefined) {
         documentRegistry = native.customRegistry(REFLECT_APPLY(documentOf, this, []));
         refuseForeign(value, documentRegistry, 'attachShadow', 'Element');
         had = native.hasShadow(this);
       }
       root = REFLECT_APPLY(attach, this, arguments);
-      if (SCOPED && value !== undefined && !had && value !== documentRegistry) native.setCustomRegistry(root, value);
+      if (value !== undefined && !had && value !== documentRegistry) native.setCustomRegistry(root, value);
       if (AGENT.made) join(root);
       watch(root);
       if (AGENT.made && isConnectedGet(root)) place(root);

@@ -199,16 +199,12 @@ projection_registry(
 {
 	const struct vm_string *attribute;
 	int named;
-	int wanted;
 
 	/* Only an HTML element's attributes are looked at. */
 	named = 0;
 	if (element->ns == DOM_NS_HTML && element->attribute_count != 0U) {
-		wanted = dom_registry_wanted();
-		if (wanted) {
-			attribute = dom_attribute_ascii(element, "customelementregistry");
-			named = attribute != NULL;
-		}
+		attribute = dom_attribute_ascii(element, "customelementregistry");
+		named = attribute != NULL;
 	}
 
 	/* The registry of the place, unless the attribute names the null one. */

@@ -19,53 +19,6 @@
  */
 
 #include "dom/dom.h"
-#include "userland/desktop/portable.h"
-
-#include <stdlib.h>
-#include <string.h>
-
-/*
- * Whether the environment asks for the scoped registries: -1 until it is
- * first asked, then 0 or 1 for the life of the program.  Any thread may be
- * the first to ask, so it is read and written through portable_atomic.
- */
-static int registry_wanted = -1;
-
-/*
- * Tells whether the environment variable BROWSER_SCOPED_REGISTRY is 1,
- * which alone shows scripts the members of scoped custom element
- * registries: they stay hidden until all of them are there.  The
- * environment is read at the first call.
- */
-int
-dom_registry_wanted(
-	void)
-{
-	const char *text;
-	int wanted;
-	int differs;
-
-	/* Read once. */
-	wanted = portable_atomic_load(&registry_wanted, PORTABLE_RELAXED);
-	if (wanted >= 0)
-		return wanted;
-
-	/* Only the value 1 asks for it. */
-	wanted = 0;
-	text = getenv("BROWSER_SCOPED_REGISTRY");
-	if (text != NULL) {
-		/* Compares the value with the one that shows the members. */
-		differs = strcmp(text, "1");
-		if (differs == 0)
-			wanted = 1;
-	}
-
-	/* Keeps the answer. */
-	portable_atomic_store(&registry_wanted, wanted, PORTABLE_RELAXED);
-
-	/* Reports whether the members are shown. */
-	return wanted;
-}
 
 /*
  * Gives the custom element registry of a document, an element or a shadow

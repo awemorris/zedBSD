@@ -3524,13 +3524,9 @@ parser_registry_named(
 	const struct tb_token *token)
 {
 	const struct html_token_attribute *attribute;
-	int wanted;
 
 	/* A tag without attributes is the common case. */
 	if (token->raw == NULL || token->raw->attribute_count == 0)
-		return 0;
-	wanted = dom_registry_wanted();
-	if (!wanted)
 		return 0;
 
 	/* Looks for the attribute. */

@@ -1,10 +1,9 @@
 #!/bin/sh
-# Checks on the Linux host the scoped custom element registries, which the environment variable BROWSER_SCOPED_REGISTRY=1
-# shows scripts: making one, its definitions and upgrades, createElement(), createElementNS() and attachShadow() with a
-# registry, the customElementRegistry of documents, elements and shadow roots, a constructor that runs for one of several
-# registries, registries that live through collections, initialize(), the registries of adopted, cloned and imported
-# nodes, the order a scoped define() upgrades documents in, and the registries the parsers give (page, fragment, XML,
-# declarative shadow roots) and serializing names.  Without the variable it checks that none of that is there.
+# Checks on the Linux host the scoped custom element registries: making one, its definitions and upgrades,
+# createElement(), createElementNS() and attachShadow() with a registry, the customElementRegistry of documents, elements
+# and shadow roots, a constructor that runs for one of several registries, registries that live through collections,
+# initialize(), the registries of adopted, cloned and imported nodes, the order a scoped define() upgrades documents in,
+# and the registries the parsers give (page, fragment, XML, declarative shadow roots) and serializing names.
 # Last line: browser-custom-element-scoped-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-custom-element-scoped-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -455,31 +454,6 @@ console.log('DONE');
 </body>
 HTML
 
-cat > "$work/off.html" <<'HTML'
-<!DOCTYPE html><meta charset="utf-8"><title>no scoped custom element registries</title>
-<body>
-<script>
-function check(label, got, expected) {
-	console.log((got === expected ? 'PASS ' : 'FAIL ') + label + (got === expected ? '' : ': expected ' + expected + ', got ' + got));
-}
-function thrown(run) { try { run(); return 'none'; } catch (e) { return e.name; } }
-check('constructor', thrown(function () { new CustomElementRegistry(); }), 'TypeError');
-check('document', String('customElementRegistry' in document), 'false');
-check('element', String('customElementRegistry' in document.body), 'false');
-check('shadow', String('customElementRegistry' in document.createElement('div').attachShadow({ mode: 'open' })), 'false');
-var built = 0;
-customElements.define('a-b', class extends HTMLElement { constructor() { super(); built++; } });
-var made = document.createElement('a-b', { customElementRegistry: null });
-check('null-option', built + ' ' + (made instanceof customElements.get('a-b')), '1 true');
-check('initialize', String('initialize' in customElements), 'false');
-var tree = document.createElement('div');
-tree.appendChild(document.createElement('p'));
-check('import-object', String(document.importNode(tree, {}).childNodes.length), '1');
-console.log('DONE');
-</script>
-</body>
-HTML
-
 run() {
 	label=$1
 	page=$2
@@ -496,13 +470,12 @@ run() {
 	fi
 }
 
-run on on.html 47 BROWSER_SCOPED_REGISTRY=1
-run on-collected on.html 47 BROWSER_SCOPED_REGISTRY=1 VM_GC_MOVE=64 VM_GC_BODIES=1
-run tree tree.html 18 BROWSER_SCOPED_REGISTRY=1
-run tree-collected tree.html 18 BROWSER_SCOPED_REGISTRY=1 VM_GC_MOVE=64 VM_GC_BODIES=1
-run parse parse.html 30 BROWSER_SCOPED_REGISTRY=1
-run parse-collected parse.html 30 BROWSER_SCOPED_REGISTRY=1 VM_GC_MOVE=64 VM_GC_BODIES=1
-run off off.html 7 -u BROWSER_SCOPED_REGISTRY
+run on on.html 47
+run on-collected on.html 47 VM_GC_MOVE=64 VM_GC_BODIES=1
+run tree tree.html 18
+run tree-collected tree.html 18 VM_GC_MOVE=64 VM_GC_BODIES=1
+run parse parse.html 30
+run parse-collected parse.html 30 VM_GC_MOVE=64 VM_GC_BODIES=1
 
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"

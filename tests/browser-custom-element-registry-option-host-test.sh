@@ -2,8 +2,9 @@
 # Checks that Element.prototype.attachShadow() and Document.prototype.createElement()
 # (and createElementNS()) validate the nullable CustomElementRegistry dictionary
 # member: rejecting non-CustomElementRegistry objects and primitives with TypeError,
-# accepting null, undefined, and genuine CustomElementRegistry instances (including
-# cross-realm), and keeping legacy string options for createElement().
+# accepting null, undefined and the document's own registry, refusing another
+# window's global one with NotSupportedError, and keeping legacy string options
+# for createElement().
 # Last line: browser-custom-element-registry-option-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-custom-element-registry-option-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -74,15 +75,16 @@ check('create-str', tryCreate('x'), 'TypeError');
 check('create-fake-proto', tryCreate(fakeProto), 'TypeError');
 check('createNS-obj', tryCreateNS({}), 'TypeError');
 
-// Valid nullable interface values: null, undefined, own registry, cross-realm registry.
+// Valid nullable interface values: null, undefined, own registry.  Another window's global registry is neither a scoped
+// one nor the document's own.
 check('shadow-null', tryShadow(null), 'ok');
 check('shadow-undef', tryShadow(undefined), 'ok');
 check('shadow-own-reg', tryShadow(window.customElements), 'ok');
-check('shadow-other-reg', tryShadow(otherRegistry), 'ok');
+check('shadow-other-reg', tryShadow(otherRegistry), 'NotSupportedError');
 check('create-null', tryCreate(null), 'ok');
 check('create-undef', tryCreate(undefined), 'ok');
 check('create-own-reg', tryCreate(window.customElements), 'ok');
-check('create-other-reg', tryCreate(otherRegistry), 'ok');
+check('create-other-reg', tryCreate(otherRegistry), 'NotSupportedError');
 check('createNS-null', tryCreateNS(null), 'ok');
 
 // Legacy string second argument to createElement must still work.

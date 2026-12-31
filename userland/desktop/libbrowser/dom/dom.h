@@ -2111,7 +2111,6 @@ void dom_custom_count(struct dom_element *element, struct dom_document *document
 int dom_custom_waiting(const struct dom_document *document, struct vm_string *name);
 
 /* The custom element registries of nodes (registry.c). */
-int dom_registry_wanted(void);
 struct vm_object *dom_registry_of(const struct dom_node *node);
 void dom_registry_set(struct dom_node *node, struct vm_object *registry, int keep);
 void dom_registry_adopt(struct dom_node *node);
