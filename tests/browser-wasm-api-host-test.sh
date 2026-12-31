@@ -2,8 +2,8 @@
 # Checks the WebAssembly object of scripts (libbrowser/wasm/api.c and the
 # other api-*.c) on the Linux host: without BROWSER_WASM it is not there; with
 # BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js,
-# api-instance.js, api-async.js, api-memory.js, api-table.js and api-global.js
-# pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
+# api-instance.js, api-async.js, api-memory.js, api-table.js, api-global.js,
+# api-tag.js and api-exception.js pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
 # window, a Worker and a frame, served on 127.0.0.1.  tests/browser-wasm/clone.js
 # checks a Module's structured clone, whose memory is weighed last as well.  tests/browser-wasm/later.js
 # checks the compiling of a module away from the page's thread, and
@@ -76,6 +76,8 @@ script api-async.js 10 11 12 13 14 15 16 17 18 19
 script api-memory.js 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 share stale convert outlive many
 script api-table.js 1 2 3 4 5 6 7 8 9 10 11 12 13 call share during reenter keep subclass
 script api-global.js 14 15 16 17 18 19 20 21 22 23 24 25 share during reenter keep subclass
+script api-tag.js 1 2 3 4 5 6 7
+script api-exception.js 1 2 3 4 5 6 7 8 9
 
 # The memory of 2 GiB is checked unless the machine refuses it.
 if grep -q '^SKIP large' "$work/api-memory.log"; then
