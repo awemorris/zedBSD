@@ -1638,19 +1638,27 @@ bind_clone_module(
 	unsigned count,
 	vm_value *result)
 {
+#if VM_HEAP_NEW
 	struct wasm_shared_module *shared;
+#endif
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The module of the value, when it is a Module. */
+	/* The module of the value, when it is a Module; the older heap has none. */
 	*result = VM_VALUE_NULL;
+	status = 0;
+#if VM_HEAP_NEW
 	shared = wasm_api_module_of(js_argument(args, count, 0));
-	if (shared == NULL)
-		return 0;
 
 	/* The copy, of this realm's class; the value holds the module meanwhile. */
-	status = wasm_api_module_copy(realm, shared, result);
+	if (shared != NULL)
+		status = wasm_api_module_copy(realm, shared, result);
+#else
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+#endif
 
 	/* Succeeded, or the error of the making. */
 	return status;
@@ -3037,9 +3045,12 @@ remote_tape_held(
 {
 	struct bind_image_bitmap *image;
 	struct canvas_offscreen *offscreen;
+#if VM_HEAP_NEW
 	struct wasm_shared_module *shared;
+#endif
 	int status;
 
+#if VM_HEAP_NEW
 	/* A WebAssembly.Module: its module, in the item's own hold, and the origin of the window it is written in. */
 	shared = wasm_api_module_of(value);
 	if (shared != NULL) {
@@ -3052,6 +3063,7 @@ remote_tape_held(
 		item->module = shared;
 		return 0;
 	}
+#endif
 
 	/* An ImageBitmap: its picture, in the item's own hold. */
 	image = bind_image_bitmap_of(value);
@@ -3092,7 +3104,9 @@ remote_item_release(
 		img_bitmap_release(item->bitmap);
 		free(item->bitmap);
 	}
+#if VM_HEAP_NEW
 	wasm_shared_module_release(item->module);
+#endif
 	free(item->origin);
 }
 
@@ -3106,10 +3120,13 @@ remote_tape_object(
 	struct bind_image_bitmap held;
 	struct bind_image_bitmap *made;
 	struct img_bitmap copy;
+#if VM_HEAP_NEW
 	const struct bind_origin *reader;
 	int same;
+#endif
 	int status;
 
+#if VM_HEAP_NEW
 	/* A module is read only in the origin it was written in; the item goes on holding it. */
 	if (item->type == BIND_TAPE_MODULE) {
 		reader = bind_window_origin(bind_window_of(realm));
@@ -3119,6 +3136,11 @@ remote_tape_object(
 		status = wasm_api_module_copy(realm, item->module, value);
 		return status;
 	}
+#else
+	/* The older heap writes no module. */
+	if (item->type == BIND_TAPE_MODULE)
+		return EINVAL;
+#endif
 
 	/* An OffscreenCanvas of the size. */
 	if (item->type == BIND_TAPE_OFFSCREEN)
