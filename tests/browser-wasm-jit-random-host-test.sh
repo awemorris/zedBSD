@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks that the machine code of WebAssembly's functions gives what the
-# interpreter gives on random modules of integers, globals, memory, calls and
-# control (tests/wasm-jit-modules.py, run by tests/wasm-jit-run.c): the run with
+# interpreter gives on random modules of integers, floating-point numbers,
+# globals, memory, calls and control (tests/wasm-jit-modules.py, run by tests/wasm-jit-run.c): the run with
 # BROWSER_JIT_WASM=0 is compared byte for byte with the runs under four
 # settings (every unit compiled at its first call; the same with instructions
 # left to the step and entries refused; units compiled while their loops run; a
