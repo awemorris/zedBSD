@@ -64,8 +64,9 @@ with open(work + '/out.html', 'w') as out:
 keys = ('Tab,ArrowRight,Home,PageUp,Tab,ArrowDown,d,Home,Tab,Space,Tab,Space,Tab,Space,Enter,Tab,Space,Enter,'
 	'Tab,End,Tab,PageDown')
 
+# The settle's budget is of the page's whole life, not of each key: past it an animation frame is not waited for.
 def run(path):
-	result = subprocess.run([browser, '--run', '--threads', '--settle-ms=300', '--key=' + keys,
+	result = subprocess.run([browser, '--run', '--threads', '--settle-ms=5000', '--key=' + keys,
 		'http://127.0.0.1:%d/%s' % (page, path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
 	text = result.stdout.decode('utf-8', 'replace')
 	return [line[line.index('KEYS ') + 5:].strip() for line in text.splitlines() if 'KEYS ' in line]
