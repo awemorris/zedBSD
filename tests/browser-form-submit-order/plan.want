@@ -20,6 +20,8 @@ TT submit, then src: about:blank > b.html | +0
 TT submit, then a fragment: b.html > a.html? | +2
 TT two submits: about:blank > b.html? | +0
 TT two forms: about:blank > b.html? | +0
+TT one form, two frames: about:blank > a.html? | +0
+TT submit in a click, then the button to another frame: about:blank | +0
 TT submit, then the frame goes: about:blank > about:blank | +0
 TT submit, then the form goes: about:blank > a.html? | +0
 TT submit, then an entry changes: about:blank > a.html?n=1 | +0
