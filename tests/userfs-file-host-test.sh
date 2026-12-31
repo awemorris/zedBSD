@@ -102,6 +102,7 @@ build_and_run()
 	fi
 
 	if ! timeout 180 "$cc" $san -pthread -Wl,--gc-sections \
+	    -Wl,--wrap=file_open_resolved_class \
 	    $objects "$dir/stubs.o" -o "$dir/test" >>"$dir/build.log" 2>&1; then
 		echo "$tag: FAIL (link, see $dir/build.log)"
 		return 1
