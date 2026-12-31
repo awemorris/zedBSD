@@ -45,6 +45,9 @@ struct webgpu_compute_pipeline {
 	struct webgpu_requirement *requirements;	/* by group and place */
 	uint32_t requirement_count;
 	struct webgpu_form *form;	/* the shape of its descriptors; NULL until it is made */
+	struct webgpu_form *form;	/* the shape of its descriptors; NULL until it is made */
+	struct webgpu_requirement *requirements;	/* by group and place */
+	uint32_t requirement_count;
 	uint8_t automatic;	/* its layout is its own default one */
 };
 
