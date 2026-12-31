@@ -35,6 +35,10 @@
   // source's start() look at.  Its state, the promises of the call and statechange come together in one task, the event
   // after the promises' reactions.  While it runs and has a source that sounds, the busy of its own group holds it, so
   // that a page that forgot it still hears it; otherwise it goes with its wrapper.
+  // A context's audioWorklet is made when it is first read, with the page's end of a port whose other end goes to the
+  // worklet's scope.  The scope is made by the first addModule (host.workletOpen) and talked to over a hidden pair
+  // (support.workletLink); the sink of that pair holds only the addModule promises that wait, never the context, so
+  // that a context with nothing waiting goes with its wrapper and its scope with it.
   var call = host.call;
   var create = host.create;
   var weakMapGet = host.weakMapGet;
@@ -441,6 +445,8 @@
       waiting: [],
       turn: undefined,
       time: 0,
+      // Its audioWorklet and what stands for its scope, made when it is first read.
+      worklet: null,
       // The frame that made it, and the group's own table and helpers, which its events and tasks use.
       attached: host.attached,
       activated: host.activated,
@@ -569,6 +575,7 @@
         return;
       }
       context.running = true;
+      if (context.worklet !== null && context.worklet.seat !== null) host.workletLive(context.worklet.seat, context.handle);
     }
     waiting = context.waiting;
     context.waiting = [];
@@ -660,10 +667,198 @@
       if (context.closing) throw host.domException('InvalidStateError', `${told}Cannot close a closed AudioContext.`);
       context.closing = true;
       context.running = false;
+      endWorklet(context);
       waiting = context.waiting;
       context.waiting = [];
       host.liveClose(context.handle);
       context.support.post(function () { closed(context, resolve, waiting); });
+    });
+  }
+
+  // ---- A context's audio worklet.
+
+  // The values of the credentials of addModule.
+  var CREDENTIALS = { __proto__: null, 'omit': true, 'same-origin': true, 'include': true };
+
+  // The times a worklet that cannot be made now is tried again, 50 ms apart.
+  var WORKLET_TRIES = 20;
+
+  // The contexts with a scope, which a scope's sink finds by their numbers (weak, made with the first scope).
+  var workletContexts = null;
+
+  // context.audioWorklet: made when first read, the same object after.
+  function worklet(receiver) {
+    var context = need(receiver, 'context');
+    var object, ports;
+    if (context.worklet !== null) return context.worklet.object;
+    ports = support.channel();
+    object = create(host.prototype('AudioWorklet'));
+    keep(object, 'AudioWorklet', { __proto__: null, kind: 'worklet', context: context });
+    context.worklet = {
+      __proto__: null,
+      object: object,
+      // The page's end of the shared port, and the end that waits to go to the scope.
+      port: ports[0],
+      far: ports[1],
+      // Of the scope: its handle, the link to it, whether it is being made or has ended, and the addModule calls that
+      // wait, by number.
+      seat: null,
+      link: null,
+      opening: false,
+      ended: false,
+      adds: create(null),
+      serial: 0
+    };
+    return object;
+  }
+
+  // Rejects the addModule calls that wait.
+  function failAdds(adds) {
+    var id, add;
+    for (id in adds) {
+      add = adds[id];
+      delete adds[id];
+      add.reject(host.domException('AbortError', "Failed to execute 'addModule' on 'Worklet': The module could not be loaded."));
+    }
+  }
+
+  // The context of a number that has a scope, or null once it is gone.
+  function workletContext(number) {
+    var list = support.live(workletContexts);
+    var index;
+    for (index = 0; index < list.length; index++)
+      if (list[index].number === number) return list[index];
+    return null;
+  }
+
+  // What a scope's link hands to: it holds the waiting calls and the context's number, never the context.
+  function workletSink(adds, number) {
+    return {
+      __proto__: null,
+      message: function (data) {
+        var add;
+        if (data === null || typeof data !== 'object' || data[0] !== 11) return;
+        add = adds[data[1]];
+        if (add === undefined) return;
+        delete adds[data[1]];
+        if (data[2] === 0) add.resolve();
+        else if (data[2] === 1)
+          add.reject(host.domException('AbortError', "Failed to execute 'addModule' on 'Worklet': The module could not be loaded."));
+        else add.reject(data[3]);
+      },
+      failed: function () {},
+      // The scope ended or could not run: what waits is let go, and the next addModule makes another.
+      note: function () {
+        var context = workletContext(number);
+        if (context !== null) context.worklet.ended = true;
+        failAdds(adds);
+      }
+    };
+  }
+
+  // Asks a scope that is there for one addModule.
+  function askAdd(context, id) {
+    var add = context.worklet.adds[id];
+    context.worklet.link.post([1, id, add.url, add.credentials]);
+  }
+
+  // Makes the context's scope, trying again a while when none can be made now, and asks it for the calls that wait.
+  function openWorklet(context, tries) {
+    var scope = context.worklet;
+    var opened, id, ports;
+    if (context.closing || !context.attached()) {
+      scope.opening = false;
+      failAdds(scope.adds);
+      return;
+    }
+    opened = host.workletOpen(context.handle, context.offline);
+    if (opened === null) {
+      if (tries < WORKLET_TRIES) {
+        support.later(function () { openWorklet(context, tries + 1); }, 50);
+        return;
+      }
+      scope.opening = false;
+      failAdds(scope.adds);
+      return;
+    }
+    // A scope made again is given a port of its own, which is the worklet's from now on.
+    if (scope.far === null) {
+      ports = support.channel();
+      scope.port = ports[0];
+      scope.far = ports[1];
+    }
+    if (workletContexts === null) workletContexts = support.weakSet();
+    workletContexts.add(context);
+    scope.opening = false;
+    scope.ended = false;
+    scope.seat = opened[0];
+    scope.link = support.workletLink(opened[1], workletSink(scope.adds, context.number));
+    scope.link.post([5], [scope.far]);
+    scope.far = null;
+    if (context.running) host.workletLive(scope.seat, context.handle);
+    for (id in scope.adds) askAdd(context, +id);
+  }
+
+  // Ends the context's scope, when it has one, and lets go of the calls that wait.
+  function endWorklet(context) {
+    var scope = context.worklet;
+    if (scope === null) return;
+    if (scope.seat !== null) {
+      host.workletEnd(scope.seat);
+      scope.link.shut();
+      scope.seat = null;
+      scope.link = null;
+    }
+    scope.ended = true;
+    failAdds(scope.adds);
+  }
+
+  // The credentials of addModule's options.
+  function credentialsOf(options, told) {
+    var value, text;
+    if (options === undefined || options === null) return 'same-origin';
+    if (!isObject(options)) throw new TypeError(`${told}The provided value is not of type 'WorkletOptions'.`);
+    value = options.credentials;
+    if (value === undefined) return 'same-origin';
+    text = `${value}`;
+    if (CREDENTIALS[text] === undefined)
+      throw new TypeError(`${told}Failed to read the 'credentials' property from 'WorkletOptions': The provided value '${text}' is not a valid enum value of type RequestCredentials.`);
+    return text;
+  }
+
+  // worklet.addModule(moduleURL, options): the promise resolves once the module ran in the scope.
+  function addModule(receiver, given, moduleURL, options) {
+    return new support.Promise(function (resolve, reject) {
+      var told = "Failed to execute 'addModule' on 'Worklet': ";
+      var record = need(receiver, 'worklet');
+      var context = record.context;
+      var scope = context.worklet;
+      var url, credentials, id;
+      if (given < 1) throw new TypeError(`${told}1 argument required, but only 0 present.`);
+      url = `${moduleURL}`;
+      credentials = credentialsOf(options, told);
+      if (!context.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
+      url = support.url(url);
+      if (context.closing) throw host.domException('AbortError', `${told}The AudioContext was closed.`);
+      // The scope may name the object URLs made here.
+      support.share();
+      scope.serial += 1;
+      id = scope.serial;
+      scope.adds[id] = { __proto__: null, resolve: resolve, reject: reject, url: url, credentials: credentials, context: context };
+      if (scope.seat !== null && !scope.ended) {
+        askAdd(context, id);
+        return;
+      }
+      if (scope.opening) return;
+      // One that ended is let go before another is made.
+      if (scope.seat !== null) {
+        host.workletEnd(scope.seat);
+        scope.link.shut();
+        scope.seat = null;
+        scope.link = null;
+      }
+      scope.opening = true;
+      openWorklet(context, 0);
     });
   }
 
@@ -2177,10 +2372,17 @@
         return cancel(receiver, arguments.length - 1, 'cancelAndHoldAtTime', HOLD, time);
       }
     },
+    Worklet: {
+      addModule: function (receiver, moduleURL, options) { return addModule(receiver, arguments.length - 1, moduleURL, options); }
+    },
+    AudioWorklet: {
+      get_port: function (receiver) { return need(receiver, 'worklet').context.worklet.port; }
+    },
     BaseAudioContext: {
       get_destination: function (receiver) { return need(receiver, 'context').destination; },
       get_listener: function (receiver) { return listenerOf(need(receiver, 'context')); },
       get_sampleRate: function (receiver) { return need(receiver, 'context').rate; },
+      get_audioWorklet: function (receiver) { return worklet(receiver); },
       get_currentTime: function (receiver) { return timeNow(need(receiver, 'context')); },
       get_state: function (receiver) {
         var context = need(receiver, 'context');

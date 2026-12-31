@@ -97,6 +97,23 @@ nothing and stop.
 | `storage/indexed-transaction.c`, `indexed-commit.c` | transactions and commits |
 | `storage/indexed-database.c`, `indexed-checkpoint.c`, `indexed-upgrade.c` | opening, checkpoints, changes of version |
 | `storage/indexed-site.c`, `indexed-repair.c` | storage keys and their catalogues, sweep and rebuild |
+| `storage/indexed-message.c`, `indexed-engine.c` | requests and answers, and the engine's thread that takes them |
+| `storage/indexed-door.c` | the order of the opens and deletes of each database; opening at its version, closing, deleting and listing databases (no transaction and no change of version yet) |
+
+## The engine's doors
+
+The engine's thread keeps one door for each database that is being opened,
+deleted or used: a name of a storage key, in the disk's store or in the
+memory clients' store (the two never share a door). The opens and deletes of
+a door are carried out first come first, one at a time, so two windows that
+delete and open the same name never race. A connection keeps one use of its
+database until it is closed and has no transaction. A door is freed at the end
+of a round once it holds no request, connection or transaction.
+
+`databases()` does not wait at a door: it copies the names of the storage
+key's catalogue and reads the version of one database a round, so that a page
+with many databases does not hold up the others. A database that cannot be
+read now is left out.
 
 ## Testing
 

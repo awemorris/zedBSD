@@ -1,6 +1,6 @@
 #!/bin/sh
-# Checks WebAssembly in a window and in a Worker served on 127.0.0.1 (python3),
-# with BROWSER_WASM=1, on the Linux host.  Under each Content-Security-Policy,
+# Checks WebAssembly in a window and in a Worker served on 127.0.0.1 (python3)
+# on the Linux host.  Under each Content-Security-Policy,
 # tests/browser-wasm/web-csp.js checks which calls compile bytes, the
 # CompileError of a refused one, and the violation events; the console's line
 # of a violation is checked here.  tests/browser-wasm/web-stream.js checks
@@ -21,6 +21,7 @@ name=browser-wasm-web-host-test
 python=/usr/bin/python3
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
+unset BROWSER_WASM
 failures=0
 
 fail() {
@@ -157,7 +158,7 @@ run() {
 	shift 3
 	log=$work/$case_name-$page.log
 	[ "$script" = web-csp ] || log=$work/$script-$case_name-$page.log
-	BROWSER_WASM=1 BROWSER_WORKER=1 timeout 400 "$python" -I "$work/run.py" "$browser" \
+	BROWSER_WORKER=1 timeout 400 "$python" -I "$work/run.py" "$browser" \
 	    "$root/tests/browser-wasm/$script.js" "$page" "$case_name" "$@" >"$log" 2>&1
 	status=$?
 	fails=$(grep -c 'WASMWEB FAIL ' "$log")
@@ -218,7 +219,7 @@ run wasm w 3 "csp=script-src 'self' 'wasm-unsafe-eval'"
 
 # Without responses there are no streaming forms.
 printf 'print("compileStreaming" in WebAssembly, "instantiateStreaming" in WebAssembly);\n' >"$work/bare.js"
-got=$(BROWSER_WASM=1 timeout 300 "$browser" --js "$work/bare.js" 2>&1)
+got=$(timeout 300 "$browser" --js "$work/bare.js" 2>&1)
 if [ "$got" = "false false" ]; then
 	echo "ok: no streaming without responses"
 else

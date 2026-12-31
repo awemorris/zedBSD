@@ -228,8 +228,8 @@ wasm_api_instance_new(
 
 /*
  * Makes, the first time, the object scripts see of the body of a memory, a
- * table or a global, and reports the same one afterwards.  body is a slot the
- * collector knows.
+ * table, a global or a tag, and reports the same one afterwards.  body is a
+ * slot the collector knows.
  *
  * The prototype is the realm's of the kind.  Returns 0 with the object in
  * result, EINVAL for another body or a realm without the prototypes, or an
@@ -276,10 +276,6 @@ wasm_api_store_object(
 		return EINVAL;
 	}
 	prototype = realm->intrinsics[which];
-
-	/* A realm with no prototype of tags shows a tag by a plain object. */
-	if (prototype == NULL && tag != NULL)
-		prototype = realm->object_prototype;
 	if (prototype == NULL)
 		return EINVAL;
 

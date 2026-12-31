@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>back</title><script>
+// The page of the site the account's pages come back to.
+var tell = new URLSearchParams(location.search).get('tell');
+var about = ' opener=' + !!opener + ' name=' + name + ' length=' + history.length;
+if (tell === 'post') opener.postMessage({ url: location.search + about }, location.origin);
+</script>

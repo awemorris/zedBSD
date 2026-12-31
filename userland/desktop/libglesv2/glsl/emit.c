@@ -79,6 +79,8 @@ static unsigned emit_image_unit(const struct glsl_node *node);
 static struct glsl_symbol *emit_image_root(const struct glsl_node *node);
 static void emit_interface(struct emit_state *state, struct glsl_symbol *symbol);
 static void emit_interface_decorations(struct emit_state *state, struct glsl_symbol *symbol, uint32_t variable);
+static void emit_broadcast_output(struct emit_state *state, struct glsl_symbol *symbol);
+static void emit_broadcast(struct emit_state *state);
 static void emit_block_members(struct emit_state *state, const struct glsl_type *type);
 static void emit_per_vertex(struct emit_state *state, const struct glsl_type *type);
 static void emit_geometry_modes(struct emit_state *state, uint32_t main_id);
@@ -268,6 +270,7 @@ glsl_emit(
 
 	/* main ends with a return when its last block is still open, having captured its outputs. */
 	if (!state->terminated) {
+		emit_broadcast(state);
 		emit_capture(state);
 		glsl_words_add(module, &module->body, SPV_OP_RETURN, NULL, 0U);
 	}
@@ -1231,8 +1234,14 @@ emit_globals(
 			}
 			break;
 		case GLSL_VAR_INPUT:
-		case GLSL_VAR_OUTPUT:
 			emit_interface(state, symbol);
+			break;
+		case GLSL_VAR_OUTPUT:
+			if (symbol == state->shader->broadcast) {
+				emit_broadcast_output(state, symbol);
+			} else {
+				emit_interface(state, symbol);
+			}
 			break;
 		case GLSL_VAR_BLOCK:
 			emit_uniform_block(state, symbol);
@@ -1597,6 +1606,65 @@ emit_storage_image_type(
 
 	/* Succeeded: the image type. */
 	return id;
+}
+
+/* Declares the draw buffers a broadcasting gl_FragColor is copied to, and gl_FragColor as a variable of main. */
+static void
+emit_broadcast_output(
+	struct emit_state *state,
+	struct glsl_symbol *symbol)
+{
+	struct glsl_symbol buffers;
+	uint32_t operands[2];
+
+	/* gl_FragColor is main's, zero to start with. */
+	symbol->id = emit_variable(state, symbol->type);
+	symbol->id_storage = SPV_STORAGE_FUNCTION;
+	operands[0] = symbol->id;
+	operands[1] = emit_zero(state, symbol->type);
+	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+
+	/* The outputs, declared as gl_FragData is, at colour output 0 on. */
+	buffers = *symbol;
+	buffers.name = "gl_FragData";
+	buffers.builtin = GLSL_BUILTIN_FRAG_DATA;
+	buffers.type = glsl_type_array(&state->shader->arena, symbol->type, state->shader->draw_buffers);
+	emit_interface(state, &buffers);
+	state->broadcast_output = buffers.id;
+}
+
+/* Copies a broadcasting gl_FragColor to every draw buffer, where main ends. */
+static void
+emit_broadcast(
+	struct emit_state *state)
+{
+	struct glsl_symbol *symbol;
+	uint32_t operands[2];
+	uint32_t vector_type;
+	uint32_t pointer_type;
+	uint32_t color;
+	uint32_t element;
+	unsigned index;
+
+	/* Only a shader that broadcasts. */
+	if (state->broadcast_output == 0U)
+		return;
+
+	/* gl_FragColor's value now. */
+	symbol = state->shader->broadcast;
+	vector_type = glsl_emit_type(state, symbol->type);
+	color = glsl_emit_op(state, SPV_OP_LOAD, vector_type, &symbol->id, 1U);
+
+	/* Stored into each draw buffer. */
+	pointer_type = glsl_emit_pointer(state, SPV_STORAGE_OUTPUT, vector_type);
+	for (index = 0U; index < state->shader->draw_buffers; index++) {
+		operands[0] = state->broadcast_output;
+		operands[1] = glsl_emit_int(state, (int32_t)index);
+		element = glsl_emit_op(state, SPV_OP_ACCESS_CHAIN, pointer_type, operands, 2U);
+		operands[0] = element;
+		operands[1] = color;
+		glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+	}
 }
 
 /* Declares an input or an output (a built-in, or located and named). */
@@ -2741,6 +2809,7 @@ emit_return(
 	/* main returns, having captured its outputs. */
 	frame = state->frame;
 	if (frame == NULL) {
+		emit_broadcast(state);
 		emit_capture(state);
 		glsl_words_add(state->module, &state->module->body, SPV_OP_RETURN, NULL, 0U);
 		state->terminated = 1;

@@ -5,7 +5,9 @@
 <!--
   WebGL: each setter of the state, read back with getParameter, and the types
   the parameters come back as.  The numbers are those of the WebGL 1.0
-  specification.  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+  specification.  The float group draws into floats and halves with the float
+  target extensions and reads them back.  Prints WEBGL PASS / WEBGL FAIL, and
+  WEBGL DONE.
 -->
 <html><body>
 <script>
@@ -155,6 +157,121 @@ check('array of this realm', function () { return Object.getPrototypeOf(gl.getPa
 check('finish and flush', function () { gl.finish(); gl.flush(); return true; });
 check('no error', function () { var e = gl.getError(); return e === 0 || e; });
 check('unknown parameter', function () { var got = gl.getParameter(1); var e = gl.getError(); return (got === null && e === 1280) || got + ' ' + e; });
+group = 'float';
+var fl = document.createElement('canvas').getContext('webgl');
+
+function errorIs(name, expected) {
+  check(name, function () {
+    var got = fl.getError();
+    return got === expected || String(got);
+  });
+}
+
+function component(attachment) {
+  return fl.getFramebufferAttachmentParameter(fl.FRAMEBUFFER, attachment, 0x8211);
+}
+
+function answers(name, run, expected) {
+  check(name, function () {
+    var got = run();
+    return got === expected || String(got);
+  });
+}
+
+function pixel(name, expected) {
+  check(name, function () {
+    var got = new Float32Array(4);
+    fl.readPixels(0, 0, 1, 1, fl.RGBA, fl.FLOAT, got);
+    return got.join() === expected.join() || got.join() + ' ' + fl.getError();
+  });
+}
+
+var renderbuffer = fl.createRenderbuffer();
+var framebuffer = fl.createFramebuffer();
+fl.bindRenderbuffer(fl.RENDERBUFFER, renderbuffer);
+fl.bindFramebuffer(fl.FRAMEBUFFER, framebuffer);
+fl.renderbufferStorage(fl.RENDERBUFFER, fl.RGBA4, 1, 1);
+fl.framebufferRenderbuffer(fl.FRAMEBUFFER, fl.COLOR_ATTACHMENT0, fl.RENDERBUFFER, renderbuffer);
+answers('no component type before an extension', function () { return component(fl.COLOR_ATTACHMENT0); }, null);
+errorIs('which is an invalid enum', 1280);
+fl.renderbufferStorage(fl.RENDERBUFFER, 0x881A, 1, 1);
+errorIs('no RGBA16F before an extension', 1280);
+fl.renderbufferStorage(fl.RENDERBUFFER, 0x8814, 1, 1);
+errorIs('no RGBA32F before an extension', 1280);
+
+check('half floats alone', function () { return fl.getExtension('OES_texture_half_float') !== null; });
+fl.renderbufferStorage(fl.RENDERBUFFER, 0x881A, 1, 1);
+errorIs('which bring RGBA16F with them', 0);
+fl.renderbufferStorage(fl.RENDERBUFFER, 0x8814, 1, 1);
+errorIs('but not RGBA32F', 1280);
+answers('a half renderbuffer is FLOAT', function () { return component(fl.COLOR_ATTACHMENT0); }, 5126);
+fl.clearColor(4, -2, 0.25, 8);
+fl.clear(fl.COLOR_BUFFER_BIT);
+pixel('a half renderbuffer is read as floats', [4, -2, 0.25, 8]);
+
+check('floats', function () { return fl.getExtension('OES_texture_float') !== null; });
+fl.renderbufferStorage(fl.RENDERBUFFER, 0x8814, 1, 1);
+errorIs('which bring RGBA32F with them', 0);
+fl.renderbufferStorage(fl.RENDERBUFFER, fl.RGBA4, 1, 1);
+answers('RGBA4 is UNSIGNED_NORMALIZED', function () { return component(fl.COLOR_ATTACHMENT0); }, 35863);
+
+check('color float constants', function () {
+  var got = fl.getExtension('WEBGL_color_buffer_float');
+  return (got !== null && got.RGBA32F_EXT === 34836 && got.FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT === 33297 &&
+    got.UNSIGNED_NORMALIZED_EXT === 35863) || String(got);
+});
+check('color half float constants', function () {
+  var got = fl.getExtension('EXT_color_buffer_half_float');
+  return (got !== null && got.RGBA16F_EXT === 34842 && got.RGB16F_EXT === 34843 &&
+    got.FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT === 33297 && got.UNSIGNED_NORMALIZED_EXT === 35863) || String(got);
+});
+check('float blend object', function () { return fl.getExtension('EXT_float_blend') !== null; });
+
+var depth = fl.createRenderbuffer();
+fl.bindRenderbuffer(fl.RENDERBUFFER, depth);
+fl.renderbufferStorage(fl.RENDERBUFFER, fl.DEPTH_STENCIL, 1, 1);
+fl.framebufferRenderbuffer(fl.FRAMEBUFFER, fl.DEPTH_STENCIL_ATTACHMENT, fl.RENDERBUFFER, depth);
+answers('depth and stencil have no component type', function () { return component(fl.DEPTH_STENCIL_ATTACHMENT); }, null);
+errorIs('which is an invalid operation', 1282);
+fl.framebufferRenderbuffer(fl.FRAMEBUFFER, fl.DEPTH_STENCIL_ATTACHMENT, fl.RENDERBUFFER, null);
+
+var texture = fl.createTexture();
+fl.bindTexture(fl.TEXTURE_2D, texture);
+fl.texImage2D(fl.TEXTURE_2D, 0, fl.RGBA, 1, 1, 0, fl.RGBA, fl.FLOAT, null);
+fl.texParameteri(fl.TEXTURE_2D, fl.TEXTURE_MIN_FILTER, fl.NEAREST);
+fl.framebufferTexture2D(fl.FRAMEBUFFER, fl.COLOR_ATTACHMENT0, fl.TEXTURE_2D, texture, 0);
+answers('a float texture is drawn into', function () { return fl.checkFramebufferStatus(fl.FRAMEBUFFER); }, 36053);
+answers('and is FLOAT', function () { return component(fl.COLOR_ATTACHMENT0); }, 5126);
+answers('the read type is FLOAT', function () { return fl.getParameter(fl.IMPLEMENTATION_COLOR_READ_TYPE); }, 5126);
+fl.clear(fl.COLOR_BUFFER_BIT);
+pixel('the clear keeps its values', [4, -2, 0.25, 8]);
+
+var bytes = new Uint8Array(4);
+fl.readPixels(0, 0, 1, 1, fl.RGBA, fl.UNSIGNED_BYTE, bytes);
+errorIs('bytes are not read from floats', 1282);
+
+var program = fl.createProgram();
+[[fl.VERTEX_SHADER, 'void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); gl_PointSize = 1.0; }'],
+ [fl.FRAGMENT_SHADER, 'void main() { gl_FragColor = vec4(0.5, 0.5, 0.5, 0.5); }']].forEach(function (pair) {
+  var shader = fl.createShader(pair[0]);
+  fl.shaderSource(shader, pair[1]);
+  fl.compileShader(shader);
+  fl.attachShader(program, shader);
+});
+fl.linkProgram(program);
+fl.useProgram(program);
+fl.viewport(0, 0, 1, 1);
+fl.enable(fl.BLEND);
+fl.blendFunc(fl.ONE, fl.ONE);
+fl.drawArrays(fl.POINTS, 0, 1);
+errorIs('floats blend with the extension', 0);
+pixel('the blend adds past 1', [4.5, -1.5, 0.75, 8.5]);
+
+fl.bindFramebuffer(fl.FRAMEBUFFER, null);
+fl.readPixels(0, 0, 1, 1, fl.RGBA, fl.FLOAT, new Float32Array(4));
+errorIs('the drawing buffer is not read as floats', 1282);
+answers('and its read type is bytes', function () { return fl.getParameter(fl.IMPLEMENTATION_COLOR_READ_TYPE); }, 5121);
+errorIs('nothing else is recorded', 0);
 console.log('WEBGL DONE');
 </script>
 </body></html>

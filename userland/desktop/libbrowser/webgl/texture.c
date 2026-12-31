@@ -18,11 +18,6 @@
 
 #include <string.h>
 
-/*
- * About how many bytes OpenGL ES keeps for one texel: four, in the device's
- * image (its copy of its own is let go once the image has the level).
- */
-
 /* A level of fewer bytes than this keeps OpenGL ES's own copy too (libGLESv2's GLES_LEVEL_KEEP). */
 #define TEXTURE_LEVEL_KEPT	(64U * 1024U)
 

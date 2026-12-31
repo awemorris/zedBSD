@@ -48,6 +48,7 @@ static int context_check_sharing(const struct webgl_context *context);
 static int context_extension_listed(const char *extensions, const char *name);
 static void context_attributes_give(struct webgl_context *context, const struct webgl_attributes *wanted);
 static void context_device_ask(struct webgl_context *context);
+static void context_float_try(struct webgl_context *context);
 static void context_limits_ask(struct webgl_context *context);
 static GLint context_limit_most(GLint limit, GLint most);
 
@@ -111,6 +112,7 @@ webgl_context_create(
 	/* What it is given of what was asked, and a drawing buffer for it. */
 	context_attributes_give(made, wanted);
 	context_device_ask(made);
+	context_float_try(made);
 	context_limits_ask(made);
 	error = webgl_drawbuffer_make(made, width, height, &made->drawbuffer);
 	if (error != 0) {
@@ -679,7 +681,9 @@ context_device_ask(
 		{ "GL_OES_texture_float", WEBGL_DEVICE_FLOAT },
 		{ "GL_OES_texture_float_linear", WEBGL_DEVICE_FLOAT_LINEAR },
 		{ "GL_OES_texture_half_float", WEBGL_DEVICE_HALF },
-		{ "GL_OES_texture_half_float_linear", WEBGL_DEVICE_HALF_LINEAR }
+		{ "GL_OES_texture_half_float_linear", WEBGL_DEVICE_HALF_LINEAR },
+		{ "GL_EXT_color_buffer_half_float", WEBGL_DEVICE_COLOR_HALF },
+		{ "GL_EXT_float_blend", WEBGL_DEVICE_FLOAT_BLEND }
 	};
 	const char *extensions;
 	size_t index;
@@ -695,6 +699,47 @@ context_device_ask(
 		if (listed)
 			context->device_extensions |= names[index].bit;
 	}
+}
+
+/*
+ * Tries whether the device draws into floats: a texel of RGBA floats as the
+ * colour of a framebuffer of the layer's own.  OpenGL ES names no list entry
+ * that says it of this format alone.
+ */
+static void
+context_float_try(
+	struct webgl_context *context)
+{
+	GLuint texture;
+	GLuint framebuffer;
+	GLenum status;
+	int failed;
+
+	/* Without float textures there is nothing to try. */
+	if ((context->device_extensions & WEBGL_DEVICE_FLOAT) == 0U)
+		return;
+
+	/* A level of one texel of floats, in a framebuffer. */
+	texture = 0U;
+	framebuffer = 0U;
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_FLOAT, NULL);
+	glGenFramebuffers(1, &framebuffer);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+	status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+
+	/* Both objects go, the bindings are a new context's again and no error is left. */
+	glBindFramebuffer(GL_FRAMEBUFFER, 0U);
+	glBindTexture(GL_TEXTURE_2D, 0U);
+	glDeleteFramebuffers(1, &framebuffer);
+	glDeleteTextures(1, &texture);
+	failed = webgl_gl_failed();
+
+	/* A framebuffer that is complete takes floats. */
+	if (!failed && status == GL_FRAMEBUFFER_COMPLETE)
+		context->device_extensions |= WEBGL_DEVICE_COLOR_FLOAT;
 }
 
 /* Asks OpenGL ES for the limits once, holding the units and the attributes to what a page is told of. */
