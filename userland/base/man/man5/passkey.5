@@ -194,6 +194,11 @@ which uses a security key of this file in its place, when the account's
 methods include it, and follows its
 .B key\-pin
 choice; it always takes a touch.
+For an account without a password,
+.BR sudo (1)
+uses the PIN or a security key of this file, with or without
+.BR \-\-passkey ,
+and has no password to take instead.
 .SH FILES
 .TP
 .I /etc/passkey
