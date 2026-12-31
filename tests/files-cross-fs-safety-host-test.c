@@ -294,7 +294,11 @@ check_move(void)
 	fm_task_free(task);
 }
 
-/* A drop moves within a file system and copies to another one, also through a link and a folder merged. */
+/*
+ * A drop nobody chose moves within a file system and copies to another one,
+ * also through a link and a folder merged; one source of another file system,
+ * in any place, makes it all a copy.
+ */
 static void
 check_drop(void)
 {
@@ -336,6 +340,73 @@ check_drop(void)
 	expect(fm_task_merge(task, 0U, &added) == 0 && added == 0U, "merged");
 	run(task);
 	expect(task->kind == FM_TASK_COPY && exists(near_at("a/d")), "the merged folder stays");
+	fm_task_free(task);
+
+	/* One source on another file system than the folder, after one on it and before it: both are copied. */
+	begin("drop-mixed-near-first");
+	mkdir(near_at("in"), 0755);
+	mkdir(far_at("other"), 0755);
+	put(near_at("a/f"), "F");
+	put(far_at("other/g"), "G");
+	task = make_task(FM_TASK_DROP, near_at("a/f"), far_at("other/g"), near_at("in"));
+	run(task);
+	expect(task->kind == FM_TASK_COPY && task->error_count == 0U, "near first: it copied");
+	expect(holds(near_at("a/f"), "F") && holds(far_at("other/g"), "G"), "both sources stay");
+	expect(holds(near_at("in/f"), "F") && holds(near_at("in/g"), "G"), "both arrive");
+	fm_task_free(task);
+
+	begin("drop-mixed-far-first");
+	mkdir(near_at("in"), 0755);
+	mkdir(far_at("other"), 0755);
+	put(near_at("a/f"), "F");
+	put(far_at("other/g"), "G");
+	task = make_task(FM_TASK_DROP, far_at("other/g"), near_at("a/f"), near_at("in"));
+	run(task);
+	expect(task->kind == FM_TASK_COPY && task->error_count == 0U, "far first: it copied");
+	expect(holds(near_at("a/f"), "F") && holds(far_at("other/g"), "G"), "both sources stay");
+	fm_task_free(task);
+
+	/* A source that is gone (or under what is no folder) is left out of the decision, and fails as before. */
+	begin("drop-gone");
+	mkdir(near_at("in"), 0755);
+	put(near_at("a/f"), "F");
+	task = make_task(FM_TASK_DROP, near_at("a/gone"), near_at("a/f"), near_at("in"));
+	run(task);
+	expect(task->kind == FM_TASK_MOVE && task->error_count == 1U, "a gone source: a move, one failure");
+	expect(!exists(near_at("a/f")) && holds(near_at("in/f"), "F"), "the other moved");
+	fm_task_free(task);
+
+	begin("drop-gone-far");
+	mkdir(near_at("in"), 0755);
+	mkdir(far_at("other"), 0755);
+	put(near_at("a/file"), "F");
+	put(far_at("other/g"), "G");
+	task = make_task(FM_TASK_DROP, near_at("a/file/under"), far_at("other/g"), near_at("in"));
+	run(task);
+	expect(task->kind == FM_TASK_COPY && holds(far_at("other/g"), "G"), "a gone source first: the far one is copied");
+	fm_task_free(task);
+
+	/* A source that cannot be looked at for another reason: nothing is moved. */
+	begin("drop-shut");
+	mkdir(near_at("in"), 0755);
+	mkdir(near_at("a/shut"), 0755);
+	put(near_at("a/shut/x"), "X");
+	put(near_at("a/f"), "F");
+	chmod(near_at("a/shut"), 0);
+	task = make_task(FM_TASK_DROP, near_at("a/shut/x"), near_at("a/f"), near_at("in"));
+	run(task);
+	chmod(near_at("a/shut"), 0755);
+	expect(task->kind == FM_TASK_COPY, "an unknown source: a copy");
+	expect(holds(near_at("a/f"), "F") && holds(near_at("a/shut/x"), "X"), "the sources stay");
+	fm_task_free(task);
+
+	/* A folder dropped on that cannot be looked at: a move still, which the plan fails. */
+	begin("drop-nowhere");
+	put(near_at("a/f"), "F");
+	task = make_task(FM_TASK_DROP, near_at("a/f"), NULL, near_at("nowhere"));
+	run(task);
+	expect(task->kind == FM_TASK_MOVE && task->error_count != 0U, "no folder: a move that fails");
+	expect(holds(near_at("a/f"), "F"), "the source stays");
 	fm_task_free(task);
 }
 
