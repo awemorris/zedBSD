@@ -134,6 +134,12 @@ struct filesystem_type {
 	 * the file system's locks.  NULL when the file system cannot stop.
 	 */
 	void (*stop)(struct mount *, const char *reason, int error);
+	/*
+	 * Optional: 1 when the volume was mounted to be written and has stopped
+	 * taking writes; a read-only mount has not stopped.  The caller holds
+	 * none of the file system's locks.
+	 */
+	int (*stopped)(struct mount *);
 	int (*statvfs)(struct mount *, struct statvfs *);
 	int (*quotactl)(struct mount *, struct quota_control *);
 	int (*snapshotctl)(struct mount *, struct snapshot_control *);
@@ -234,6 +240,9 @@ struct mount {
 
 	/* What a shutdown charged the volume for failing writes; the preparing thread's alone. */
 	struct shutdown_limit m_shutdown;
+
+	/* An unmount has said that the volume stopped, so the next one goes on. */
+	int m_unmount_told;
 
 	char m_label[32];		/* the source shown for a mount without a disk; empty shows what it showed before */
 	uid_t m_owner_uid;		/* who may unmount it besides the superuser */
@@ -364,6 +373,9 @@ mount_is_private(
 /* Internal filesystem barrier: never reenters VM or consumes sync errors. */
 int mount_sync_backend(struct mount *mountp);
 int mount_sync_buffer(struct mount *mountp, void *scratch, size_t capacity);
+
+/* Tells whether a mounted volume has stopped taking writes. */
+int mount_stopped(struct mount *mountp);
 
 int
 mount_sync(

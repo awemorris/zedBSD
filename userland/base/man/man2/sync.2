@@ -31,6 +31,9 @@ reports the loss to every
 .BR sync ,
 unmount or shutdown that was under way when it happened, or else to the next
 one; those after it succeed.
+The first unmount after the stop fails in any case, even when a
+.B sync
+or a shutdown was told before.
 Since
 .B sync
 does not report failure, a program that has to know that its data is safe uses

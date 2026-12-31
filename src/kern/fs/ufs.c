@@ -1589,6 +1589,7 @@ static int ufs_write_beneath(struct disk *disk, uint64_t sector, uint32_t count,
 static uint32_t ufs_buf_prefetch(struct disk *disk, uint64_t sector, uint32_t count);
 static int ufs_sync(struct mount *mountp);
 static int ufs_sync_volume(struct mount *mountp, int tell_content);
+static int ufs_stopped(struct mount *mountp);
 static int ufs_sync_journal(struct ufs_mount_state *ms, struct mount *mountp);
 static int ufs_sync_commit(struct ufs_mount_state *ms, struct mount *mountp);
 static int journal_checkpoint_locked(struct mount *mountp);
@@ -2099,6 +2100,7 @@ const struct filesystem_type ufs_filesystem_type = {
 	.mount = ufs_mount_impl,
 	.sync = ufs_sync,
 	.stop = stop_writing,
+	.stopped = ufs_stopped,
 	.statvfs = ufs_statvfs,
 	.quotactl = ufs_quotactl,
 	.snapshotctl = ufs_snapshotctl,
@@ -29454,6 +29456,30 @@ j3_commit_now(
 
 	/* Succeeded: the transaction is committed. */
 	return 0;
+}
+
+/* Tells whether a volume mounted to be written has stopped taking writes. */
+static int
+ufs_stopped(
+	struct mount *mountp)
+{
+	struct ufs_mount_state *ms;
+
+	/* Takes the mount state this call runs against. */
+	ms = state(mountp);
+	if (ms == NULL)
+		return 0;
+
+	/* A read-only mount never took writes. */
+	if ((mountp->m_flags & MOUNT_READ_ONLY) != 0)
+		return 0;
+
+	/* A volume that still takes writes has not stopped. */
+	if (j3_writable(ms))
+		return 0;
+
+	/* It has stopped. */
+	return 1;
 }
 
 /* Reads whether the volume still takes writes, ordered after the stop that clears it. */
