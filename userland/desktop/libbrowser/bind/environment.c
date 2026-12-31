@@ -1687,6 +1687,8 @@ bind_environment_attribute_mutation(
 	int linked;
 	int named;
 	int reload;
+	int source;
+	int cross;
 	int status;
 
 	window = document->view;
@@ -1802,9 +1804,11 @@ bind_environment_attribute_mutation(
 	    (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO) &&
 	    window->host.media != NULL) {
 		reload = 0;
-		if (vm_string_equal_ascii(name, "src"))
+		source = vm_string_equal_ascii(name, "src");
+		cross = vm_string_equal_ascii(name, "crossorigin");
+		if (source)
 			reload = dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL;
-		else if (vm_string_equal_ascii(name, "crossorigin"))
+		else if (cross)
 			reload = environment_value_changed(element, "crossorigin", old_value);
 		if (reload) {
 			status = window->host.media(window->host.context, element, BIND_MEDIA_LOAD, -1.0, NULL);

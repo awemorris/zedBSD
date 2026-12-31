@@ -15,9 +15,10 @@
  * requests as the engine reads, the engine reading through the block
  * cache), and a server that ignores ranges is fetched whole; a data: URL is
  * decoded (and an http source without a loader fetched) at once, and the
- * engine reads those bytes from memory.  Each engine's sound is a source of
- * the process's mixer, its volume the source's gain.  Each engine's wake
- * wakes the page's thread (page_wake: the loader's own client, or the
+ * engine reads those bytes from memory.  With a crossorigin attribute the
+ * requests are CORS ones, and only answers the document may read are played.
+ * Each engine's sound is a source of the process's mixer, its volume the
+ * source's gain.  Each engine's wake wakes the page's thread (page_wake: the loader's own client, or the
  * frame's own thread), which then follows the engines (page_media_process,
  * from the view or the frame's round): the element's state is moved on,
  * when an engine opened the video's size lays the page out again, and when
@@ -2566,6 +2567,7 @@ media_fetch_start(
 			return 0;
 		}
 	}
+
 	/* An answer the crossorigin attribute does not let the document read is not played. */
 	refused = media_cors_refused(media, &response, error);
 	if (refused) {
