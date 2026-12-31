@@ -1481,6 +1481,11 @@ struct bind_host {
 	 */
 	int (*script_animation)(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
 	/*
+	 * Holds an element's script animation of a number at another time (seconds) of its progress timeline, which stands at its
+	 * boundary or not; nothing else of it changes.  Gives 1 when it shows another value (may be NULL).
+	 */
+	int (*script_animation_time)(void *context, struct dom_element *element, uint32_t id, double current, int edge);
+	/*
 	 * The last change the page's styles saw of a property the prelude moves (by its CSS name) of an element: 1 with a number that tells
 	 * it, the seconds its transition has run by the page's clock (0 until its first frame) and the value before it (units the page keeps
 	 * until the next change); 0 when none was seen; -1 when the page does not keep them (may be NULL).

@@ -392,6 +392,7 @@ static int prelude_palette_rule(struct vm_realm *realm, vm_value this_value, con
 static int prelude_palette_put(struct vm_realm *realm, vm_value *array, vm_value *item, uint32_t index, const uint16_t *units, size_t length);
 static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_script_animation_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_easing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_ease(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -13298,6 +13299,54 @@ prelude_script_animation(
 	return status;
 }
 
+/*
+ * scriptAnimationTime(element, id, current, edge): holds what an animation a script gave an element of a number shows at another time
+ * current (milliseconds), its progress timeline standing at its boundary (edge) or not; true when it shows another value.
+ */
+static int
+prelude_script_animation_time(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct dom_element *element;
+	double current;
+	uint32_t id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	if (count < 4U)
+		return 0;
+	node = bind_node_of(args[0]);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+
+	/* The window whose motions keep it, as scriptAnimation's. */
+	window = bind_window_of(realm);
+	if (node->document != NULL && node->document->view != NULL)
+		window = node->document->view;
+	if (window->host.script_animation_time == NULL)
+		window = prelude_top_window(realm, window);
+	if (window == NULL || window->host.script_animation_time == NULL || window->detached)
+		return 0;
+	status = vm_to_uint32(realm, args[1], &id);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, args[2], &current);
+	if (status != 0)
+		return status;
+	if (!isfinite(current))
+		return 0;
+	*result = vm_value_boolean(window->host.script_animation_time(window->host.context, element, id, current / 1000.0, vm_to_boolean(args[3])));
+	return 0;
+}
+
 /* easing(text): the computed text of an easing a script wrote (linear() with every point's position), or null when it is none. */
 static int
 prelude_easing(
@@ -18117,6 +18166,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "scriptAnimation", 13, prelude_script_animation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "scriptAnimationTime", 4, prelude_script_animation_time, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimationTime", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "easing", 1, prelude_easing, NULL, &function);
 	if (status == 0)

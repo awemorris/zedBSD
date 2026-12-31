@@ -2255,6 +2255,7 @@ page_start_scripts(
 	host.css_animation_range = page_css_animation_range;
 	host.css_transition_endpoints = page_css_transition_endpoints;
 	host.script_animation = page_script_animation;
+	host.script_animation_time = page_script_animation_time;
 	host.transition_change = page_transition_change;
 	host.import_module = page_import_module;
 	host.textarea_wrapped_value = page_textarea_wrapped_value;
