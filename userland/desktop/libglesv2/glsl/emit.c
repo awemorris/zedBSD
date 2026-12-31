@@ -5482,10 +5482,10 @@ emit_inline(
 		units = glsl_type_sampler_units(parameter->type);
 		holds = emit_holds_samplers(parameter->type);
 		if (units != 0U || parameter->type->kind == GLSL_KIND_SAMPLER) {
-			/* A sampler, or an array of them, is passed as the variable itself. */
+			/* A sampler, or an array of them, is passed as the variable itself; only a path too deep has none. */
 			status = emit_path(state, argument, &paths[count]);
 			if (status != 0)
-				paths[count].base = 0U;
+				glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);
 		} else if (holds) {
 			/* A struct with samplers: its data is copied, its samplers stay the argument's uniforms. */
 			status = emit_path(state, argument, &paths[count]);

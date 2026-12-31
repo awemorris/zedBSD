@@ -331,6 +331,8 @@ static unsigned sampler_variables(const uint32_t *words, size_t count, const cha
 static void check_struct_case(const struct struct_case *form);
 static void test_struct_samplers(void);
 static void test_struct_choices(void);
+static void test_deep_structs(void);
+static void deep_shader(struct source *source, unsigned depth, const char *function, const char *value, const char *members);
 
 int
 main(
@@ -4059,6 +4061,7 @@ test_struct_samplers(
 		       "#version 130\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nvoid main() { gl_FragColor = texture(lights[n].map, vec2(0.5)); }\n",
 		       "an array of samplers takes a constant index (GLSL 4.00");
 	test_struct_choices();
+	test_deep_structs();
 	expect_version("struct sampler: an image in a struct", 310U,
 		       "#version 310 es\nprecision highp float;\nstruct S { highp image2D img; };\nuniform S s;\nvoid main() { }\n",
 		       "images in structs are not supported");
@@ -4149,6 +4152,76 @@ test_struct_choices(
 		       "#version 130\n" CHOICE_LIGHT "vec4 f(Light l) { return texture(l.map, vec2(0.5)); }\n"
 		       "uniform int n;\nvoid main() { gl_FragColor = f(lights[n]); }\n",
 		       "an array of samplers takes a constant index (GLSL 4.00");
+}
+
+/*
+ * Structs nested past the 16 levels a member can be reached through (a web
+ * page's stop at 4), each with a sampler before its data: the link refuses
+ * them rather than read another member.
+ */
+static void
+test_deep_structs(
+	void)
+{
+	static const struct {
+		const char *name;
+		unsigned depth;
+		const char *function;
+		const char *value;
+		const char *members;
+		const char *message;
+	} cases[] = {
+		{ "a data member 16 levels down", 14U, "", "vec4(u", ".a)", NULL },
+		{ "a data member past 16 levels", 18U, "", "vec4(u", ".a)", "more than 16 levels" },
+		{ "a sampler past 16 levels", 18U, "", "texture2D(u", ".s, vec2(0.5))", "more than 16 levels" },
+		{ "a sampler argument past 16 levels", 18U, "vec4 g(sampler2D s) { return texture2D(s, vec2(0.5)); }\n", "g(u.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.s", ")", "more than 16 levels" },
+		{ "a parameter's data member past 16 levels", 18U, "vec4 f(S18 p) { return vec4(p.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.a); }\n", "f(u", ")", "more than 16 levels" },
+	};
+	struct source source;
+	size_t index;
+	char label[128];
+
+	/* Each case's program. */
+	memset(&source, 0, sizeof(source));
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.length = 0U;
+		deep_shader(&source, cases[index].depth, cases[index].function, cases[index].value, cases[index].members);
+		snprintf(label, sizeof(label), "struct sampler: %s", cases[index].name);
+		expect_program(label, 0U, CHOICE_VERTEX, 0U, source.text, NULL, 0U, cases[index].message);
+	}
+	free(source.text);
+}
+
+/* Writes a fragment shader whose uniform u is depth structs deep, reading value, u's members down, and members. */
+static void
+deep_shader(
+	struct source *source,
+	unsigned depth,
+	const char *function,
+	const char *value,
+	const char *members)
+{
+	char line[128];
+	unsigned level;
+
+	/* The structs, each holding the one before it. */
+	append(source, "#version 110\nstruct S0 { sampler2D s; float a; };\n");
+	for (level = 1U; level <= depth; level++) {
+		/* Samplers in the deepest three only, so that the stage's limit of 16 is not passed. */
+		snprintf(line, sizeof(line), "struct S%u { %sfloat a; S%u m; };\n", level, level < 3U ? "sampler2D s; " : "", level - 1U);
+		append(source, line);
+	}
+
+	/* The uniform, the function and main. */
+	snprintf(line, sizeof(line), "uniform S%u u;\n", depth);
+	append(source, line);
+	append(source, function);
+	append(source, "void main() { gl_FragColor = ");
+	append(source, value);
+	if (function[0] == '\0')
+		append_times(source, ".m", depth);
+	append(source, members);
+	append(source, "; }\n");
 }
 
 #endif
