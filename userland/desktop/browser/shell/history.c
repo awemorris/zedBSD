@@ -78,6 +78,8 @@ history_url_keep(
 	web = history_scheme_is(url, "http:");
 	if (!web)
 		web = history_scheme_is(url, "https:");
+
+	/* A file's URL is taken too. */
 	file = history_scheme_is(url, "file:");
 	if (!web && !file)
 		return ENOTSUP;
@@ -99,6 +101,8 @@ history_url_keep(
 			if (*scan == '@')
 				at = scan;
 		}
+
+		/* A name before the '@' is left out of what is kept. */
 		if (at != NULL) {
 			head = (size_t)(authority - url);
 			skip = (size_t)(at + 1 - authority);
@@ -109,6 +113,8 @@ history_url_keep(
 	copy = malloc(length - skip + 1U);
 	if (copy == NULL)
 		return ENOMEM;
+
+	/* The scheme and what follows the user's name. */
 	memcpy(copy, url, head);
 	memcpy(copy + head, url + head + skip, length - head - skip + 1U);
 
@@ -158,8 +164,12 @@ history_title_clean(
 		byte = (unsigned char)title[i];
 		if (byte < 0x20U || byte == 0x7fU)
 			byte = ' ';
+
+		/* Takes the byte, a control byte as a space. */
 		out[i] = (char)byte;
 	}
+
+	/* Ends the title. */
 	out[length] = '\0';
 }
 
@@ -189,6 +199,8 @@ history_line(
 	/* Only the two kinds of line, and only a moment from 1970 on. */
 	if (kind != 'V' && kind != 'T')
 		return EINVAL;
+
+	/* Refuses a moment before 1970. */
 	if (when_ms < 0)
 		return EINVAL;
 
@@ -197,6 +209,8 @@ history_line(
 	error = history_url_keep(url, &kept);
 	if (error != 0)
 		return error;
+
+	/* Writes the title as a line holds it. */
 	history_title_clean(title, cleaned, sizeof(cleaned));
 
 	/* The room of the kind, the three tabs, the fields and the newline. */
@@ -270,6 +284,8 @@ history_read_header(
 	/* The name the file begins with. */
 	if (length < HISTORY_MAGIC_LENGTH)
 		return 0;
+
+	/* Compares the name. */
 	same = memcmp(data, HISTORY_MAGIC, HISTORY_MAGIC_LENGTH);
 	if (same != 0)
 		return 0;
@@ -278,10 +294,14 @@ history_read_header(
 	within = length;
 	if (within > HISTORY_HEADER_MAX)
 		within = HISTORY_HEADER_MAX;
+
+	/* The version follows the name. */
 	start = data + HISTORY_MAGIC_LENGTH;
 	space = start;
 	while (space < data + within && *space != ' ' && *space != '\n')
 		space++;
+
+	/* Takes only the version this program writes. */
 	number = history_number(start, space, UINT64_MAX, &version);
 	if (!number || version != HISTORY_VERSION)
 		return ENOTSUP;
@@ -290,23 +310,33 @@ history_read_header(
 	newline = memchr(data, '\n', within);
 	if (newline == NULL)
 		return 0;
+
+	/* The lines begin after the header. */
 	*used = (size_t)(newline + 1 - data);
 
 	/* The generation; a header with numbers that cannot be read keeps its lines. */
 	if (space >= newline)
 		return 0;
+
+	/* Finds the end of the generation. */
 	start = space + 1;
 	space = start;
 	while (space < newline && *space != ' ')
 		space++;
+
+	/* A generation that cannot be read is left zero. */
 	number = history_number(start, space, UINT64_MAX, &made);
 	if (!number)
 		return 0;
+
+	/* The file's generation. */
 	*generation = made;
 
 	/* When it was last pruned. */
 	if (space >= newline)
 		return 0;
+
+	/* The moment of the last pruning. */
 	start = space + 1;
 	number = history_number(start, newline, INT64_MAX, &pruned);
 	if (number)
@@ -335,6 +365,8 @@ history_parse(
 	error = history_read_header(data, length, &list->generation, &list->pruned_ms, &used);
 	if (error != 0)
 		return error;
+
+	/* A header with no lines has nothing more to read. */
 	if (used == 0U)
 		return 0;
 
@@ -346,10 +378,14 @@ history_parse(
 			list->skipped++;
 			break;
 		}
+
+		/* Takes one line. */
 		line_length = (size_t)(newline - line);
 		error = history_parse_line(list, line, line_length);
 		if (error != 0)
 			return error;
+
+		/* Goes on to the next line. */
 		line = newline + 1;
 	}
 
@@ -383,6 +419,8 @@ history_text(
 	total = strlen(header);
 	for (i = 0U; i < list->count; i++)
 		total += history_line_room(&list->visits[i]);
+
+	/* Holds all the lines at once. */
 	out = malloc(total + 1U);
 	if (out == NULL)
 		return ENOMEM;
@@ -394,6 +432,8 @@ history_text(
 		written = snprintf(out + used, total + 1U - used, "V\t%lld\t%s\t%s\n", (long long)list->visits[i].when_ms, list->visits[i].url, list->visits[i].title);
 		used += (size_t)written;
 	}
+
+	/* Ends the bytes. */
 	out[used] = '\0';
 
 	/* Succeeded: the bytes are the caller's. */
@@ -423,11 +463,17 @@ history_host(
 	web = history_scheme_is(url, "http:");
 	if (!web)
 		web = history_scheme_is(url, "https:");
+
+	/* A file of this computer has no host. */
 	if (!web)
 		return 0U;
+
+	/* Finds the authority. */
 	authority = history_authority(url);
 	if (authority == NULL)
 		return 0U;
+
+	/* The authority ends where the path, the query or the fragment begins. */
 	end = authority + strcspn(authority, "/?#");
 
 	/* The user's name and password are not part of the host. */
@@ -441,6 +487,8 @@ history_host(
 		close = memchr(authority, ']', (size_t)(end - authority));
 		if (close == NULL)
 			return 0U;
+
+		/* An IPv6 address is the host without its brackets. */
 		*host = authority + 1;
 		return (size_t)(close - authority - 1);
 	}
@@ -474,6 +522,8 @@ history_matches(
 	/* The moment: from is taken and to is not. */
 	if (visit->when_ms < erase->from_ms)
 		return 0;
+
+	/* A visit at or after the end of the span stays. */
 	if (visit->when_ms >= erase->to_ms)
 		return 0;
 
@@ -490,6 +540,8 @@ history_matches(
 		wanted = strlen(erase->host);
 		if (length == 0U || length != wanted)
 			return 0;
+
+		/* Compares the two hosts, letter case apart. */
 		for (i = 0U; i < length; i++) {
 			first = history_lower(host[i]);
 			second = history_lower(erase->host[i]);
@@ -523,9 +575,13 @@ history_remove(
 			history_visit_release(&list->visits[i]);
 			continue;
 		}
+
+		/* Keeps the visit in its new place. */
 		list->visits[kept] = list->visits[i];
 		kept++;
 	}
+
+	/* Counts what went. */
 	removed = list->count - kept;
 	list->count = kept;
 
@@ -569,8 +625,12 @@ history_prune(
 	moments = malloc(list->count * sizeof(*moments));
 	if (moments == NULL)
 		return removed;
+
+	/* Takes every visit's moment. */
 	for (i = 0U; i < list->count; i++)
 		moments[i] = list->visits[i].when_ms;
+
+	/* Sorts them, the oldest first, and finds the moment of the oldest visit to keep. */
 	qsort(moments, list->count, sizeof(*moments), history_time_order);
 	excess = list->count - HISTORY_KEPT_VISITS;
 	boundary = moments[excess];
@@ -582,6 +642,8 @@ history_prune(
 		if (list->visits[i].when_ms < boundary)
 			older++;
 	}
+
+	/* What the moment itself still has to lose. */
 	excess -= older;
 	kept = 0U;
 	for (i = 0U; i < list->count; i++) {
@@ -592,14 +654,20 @@ history_prune(
 			go = 1;
 			excess--;
 		}
+
+		/* Removes the visit. */
 		if (go) {
 			history_visit_release(&list->visits[i]);
 			removed++;
 			continue;
 		}
+
+		/* Keeps the visit in its new place. */
 		list->visits[kept] = list->visits[i];
 		kept++;
 	}
+
+	/* What is left. */
 	list->count = kept;
 
 	/* Succeeded: how many went. */
@@ -618,6 +686,8 @@ history_release(
 	/* Frees each visit's texts, then the visits. */
 	for (i = 0U; i < list->count; i++)
 		history_visit_release(&list->visits[i]);
+
+	/* Frees the array and empties the list. */
 	free(list->visits);
 	memset(list, 0, sizeof(*list));
 }
@@ -631,6 +701,7 @@ history_lower(
 	if (byte >= 'A' && byte <= 'Z')
 		return (char)(byte - 'A' + 'a');
 
+	/* Any other byte stays as it is. */
 	return byte;
 }
 
@@ -721,9 +792,13 @@ history_number(
 	for (scan = start; scan < end; scan++) {
 		if (*scan < '0' || *scan > '9')
 			return 0;
+
+		/* Refuses a number above the most. */
 		digit = (uint64_t)(*scan - '0');
 		if (total > (most - digit) / 10U)
 			return 0;
+
+		/* Takes the digit in. */
 		total = total * 10U + digit;
 	}
 
@@ -744,6 +819,8 @@ history_copy(
 	copy = malloc(length + 1U);
 	if (copy == NULL)
 		return NULL;
+
+	/* Ends the copy. */
 	memcpy(copy, start, length);
 	copy[length] = '\0';
 
@@ -766,6 +843,8 @@ history_title_copy(
 	copy = history_copy(title, length);
 	if (copy == NULL)
 		return NULL;
+
+	/* Cleans it as a line holds it. */
 	history_title_clean(copy, cleaned, sizeof(cleaned));
 	free(copy);
 
@@ -773,6 +852,7 @@ history_title_copy(
 	cleaned_length = strlen(cleaned);
 	result = history_copy(cleaned, cleaned_length);
 
+	/* Succeeded: the caller's copy, or NULL without memory. */
 	return result;
 }
 
@@ -797,9 +877,13 @@ history_add(
 		room = list->room * 2U;
 		if (room == 0U)
 			room = HISTORY_ROOM_FIRST;
+
+		/* Takes a longer array. */
 		grown = realloc(list->visits, room * sizeof(*grown));
 		if (grown == NULL)
 			return ENOMEM;
+
+		/* The list's array from here on. */
 		list->visits = grown;
 		list->room = room;
 	}
@@ -808,6 +892,8 @@ history_add(
 	url_copy = history_copy(url, url_length);
 	if (url_copy == NULL)
 		return ENOMEM;
+
+	/* Copies the title as a line holds it. */
 	title_copy = history_title_copy(title, title_length);
 	if (title_copy == NULL) {
 		free(url_copy);
@@ -846,19 +932,29 @@ history_retitle(
 	first = 0U;
 	if (list->count > HISTORY_RETITLE_BACK)
 		first = list->count - HISTORY_RETITLE_BACK;
+
+	/* Looks from the newest visit back for the one of that moment and URL. */
 	for (i = list->count; i > first; i--) {
 		visit = &list->visits[i - 1U];
 		if (visit->when_ms != when_ms)
 			continue;
+
+		/* Takes a URL of the same length. */
 		length = strlen(visit->url);
 		if (length != url_length)
 			continue;
+
+		/* Takes a URL of the same bytes. */
 		same = memcmp(visit->url, url, length);
 		if (same != 0)
 			continue;
+
+		/* Puts the new title in the old one's place. */
 		title_copy = history_title_copy(title, title_length);
 		if (title_copy == NULL)
 			return ENOMEM;
+
+		/* Frees the old title. */
 		free(visit->title);
 		visit->title = title_copy;
 		break;
@@ -894,11 +990,15 @@ history_parse_line(
 		tab = memchr(start, '\t', (size_t)(end - start));
 		if (tab == NULL)
 			break;
+
+		/* Takes the field and goes past its tab. */
 		field[fields] = start;
 		size[fields] = (size_t)(tab - start);
 		fields++;
 		start = tab + 1;
 	}
+
+	/* The last field ends with the line. */
 	field[fields] = start;
 	size[fields] = (size_t)(end - start);
 	fields++;
@@ -923,8 +1023,12 @@ history_parse_line(
 	else
 		error = history_retitle(list, (int64_t)when, field[2], size[2], field[3], size[3]);
 
-	/* Succeeded or out of memory. */
-	return error;
+	/* Reports that there was no memory. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* The room a visit's line needs, without its end. */
@@ -942,6 +1046,7 @@ history_line_room(
 	url_length = strlen(visit->url);
 	title_length = strlen(visit->title);
 
+	/* Succeeded: the most bytes the visit's line takes. */
 	return 5U + (size_t)written + url_length + title_length;
 }
 
@@ -963,12 +1068,16 @@ history_time_order(
 	const int64_t *a;
 	const int64_t *b;
 
+	/* The two moments. */
 	a = first;
 	b = second;
 	if (*a < *b)
 		return -1;
+
+	/* The later moment sorts after. */
 	if (*a > *b)
 		return 1;
 
+	/* Equal moments. */
 	return 0;
 }

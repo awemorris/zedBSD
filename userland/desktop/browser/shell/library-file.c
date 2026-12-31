@@ -79,6 +79,8 @@ library_folder_make(
 	path = malloc(length + 1U);
 	if (path == NULL)
 		return ENOMEM;
+
+	/* Makes each folder of the path, one slash at a time. */
 	memcpy(path, folder, length + 1U);
 	error = 0;
 	slash = path;
@@ -86,6 +88,8 @@ library_folder_make(
 		slash = strchr(slash + 1, '/');
 		if (slash == NULL)
 			break;
+
+		/* Ends the path at this slash, makes that folder and puts the slash back. */
 		*slash = '\0';
 		error = library_folder_one(path);
 		*slash = '/';
@@ -94,9 +98,16 @@ library_folder_make(
 	/* Then the folder itself. */
 	if (error == 0)
 		error = library_folder_one(path);
+
+	/* The path is no longer needed. */
 	free(path);
 
-	return error;
+	/* Reports why the folder could not be made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -118,6 +129,8 @@ library_lock(
 	path = library_path(folder, "lock", "");
 	if (path == NULL)
 		return ENOMEM;
+
+	/* Opens the lock's file, making it when it is not there. */
 	descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC, LIBRARY_FILE_MODE);
 	error = errno;
 	free(path);
@@ -132,17 +145,25 @@ library_lock(
 		locked = flock(descriptor, LOCK_EX | LOCK_NB);
 		if (locked == 0)
 			break;
+
+		/* An interrupted try is made again. */
 		error = errno;
 		if (error == EINTR)
 			continue;
+
+		/* Any other failure but a held lock ends the taking. */
 		if (error != EWOULDBLOCK && error != EAGAIN) {
 			close(descriptor);
 			return error;
 		}
+
+		/* Gives up after the most waits. */
 		if (waits >= LIBRARY_LOCK_WAITS) {
 			close(descriptor);
 			return EBUSY;
 		}
+
+		/* Waits a moment and tries again. */
 		waits++;
 		nanosleep(&pause, NULL);
 	}
@@ -188,6 +209,8 @@ library_file_read(
 	path = library_path(folder, name, "");
 	if (path == NULL)
 		return ENOMEM;
+
+	/* Opens the file to read it. */
 	descriptor = open(path, O_RDONLY | O_CLOEXEC);
 	error = errno;
 	free(path);
@@ -201,6 +224,8 @@ library_file_read(
 		close(descriptor);
 		return error;
 	}
+
+	/* Refuses a file too large to be read. */
 	if (information.st_size < 0 || (uint64_t)information.st_size > (uint64_t)most) {
 		close(descriptor);
 		return EFBIG;
@@ -213,21 +238,31 @@ library_file_read(
 		close(descriptor);
 		return ENOMEM;
 	}
+
+	/* Reads the whole file. */
 	used = 0U;
 	while (used < size) {
 		got = read(descriptor, bytes + used, size - used);
 		if (got == 0)
 			break;
+
+		/* An interrupted read is made again. */
 		if (got < 0 && errno == EINTR)
 			continue;
+
+		/* A failed read gives nothing. */
 		if (got < 0) {
 			error = errno;
 			free(bytes);
 			close(descriptor);
 			return error;
 		}
+
+		/* Counts what arrived. */
 		used += (size_t)got;
 	}
+
+	/* Ends the bytes and closes the file. */
 	bytes[used] = '\0';
 	close(descriptor);
 
@@ -263,6 +298,8 @@ library_file_append(
 	path = library_path(folder, name, "");
 	if (path == NULL)
 		return ENOMEM;
+
+	/* Opens the file to add to it, making it when it is not there. */
 	descriptor = open(path, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, LIBRARY_FILE_MODE);
 	error = errno;
 	free(path);
@@ -276,6 +313,8 @@ library_file_append(
 		close(descriptor);
 		return error;
 	}
+
+	/* The size before the write, to which a failed write goes back. */
 	start = information.st_size;
 
 	/* A last line with no newline (a write cut short) is ended first. */
@@ -286,10 +325,14 @@ library_file_append(
 			error = EIO;
 			if (got < 0)
 				error = errno;
+
+			/* Closes the file that could not be checked. */
 			close(descriptor);
 			return error;
 		}
 	}
+
+	/* The bytes given are written as they are, unless a newline must go first. */
 	joined = NULL;
 	bytes = data;
 	total = length;
@@ -299,6 +342,8 @@ library_file_append(
 			close(descriptor);
 			return ENOMEM;
 		}
+
+		/* The newline, then the bytes. */
 		joined[0] = '\n';
 		memcpy(joined + 1, data, length);
 		bytes = joined;
@@ -309,12 +354,19 @@ library_file_append(
 	error = library_write_all(descriptor, bytes, total);
 	if (error != 0)
 		(void)ftruncate(descriptor, start);
+
+	/* Frees the joined bytes and closes the file. */
 	free(joined);
 	status = close(descriptor);
 	if (status != 0 && error == 0)
 		error = errno;
 
-	return error;
+	/* Reports why the bytes could not be added. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -347,6 +399,8 @@ library_file_replace(
 	descriptor = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, LIBRARY_FILE_MODE);
 	if (descriptor < 0)
 		error = errno;
+
+	/* Writes the temporary file and makes it durable. */
 	if (error == 0) {
 		error = library_write_all(descriptor, data, length);
 		if (error == 0) {
@@ -354,6 +408,8 @@ library_file_replace(
 			if (status != 0)
 				error = errno;
 		}
+
+		/* Closes it, keeping the first failure. */
 		status = close(descriptor);
 		if (status != 0 && error == 0)
 			error = errno;
@@ -365,6 +421,8 @@ library_file_replace(
 		if (status != 0)
 			error = errno;
 	}
+
+	/* The paths are no longer needed. */
 	free(path);
 	free(temporary);
 	if (error != 0)
@@ -399,6 +457,8 @@ library_path(
 	path = malloc(length);
 	if (path == NULL)
 		return NULL;
+
+	/* Writes folder/name and its ending. */
 	snprintf(path, length, "%s/%s%s", folder, name, suffix);
 
 	/* Succeeded: the path is the caller's. */
@@ -412,11 +472,14 @@ library_folder_one(
 {
 	struct stat information;
 	int status;
+	int is_folder;
 
 	/* Makes it for the user alone. */
 	status = mkdir(folder, LIBRARY_FOLDER_MODE);
 	if (status == 0)
 		return 0;
+
+	/* A failure other than a name already taken is reported. */
 	if (errno != EEXIST)
 		return errno;
 
@@ -424,7 +487,10 @@ library_folder_one(
 	status = stat(folder, &information);
 	if (status != 0)
 		return errno;
-	if (!S_ISDIR(information.st_mode))
+
+	/* Refuses a file standing where the folder should be. */
+	is_folder = S_ISDIR(information.st_mode);
+	if (!is_folder)
 		return ENOTDIR;
 
 	/* Succeeded: the folder is there. */
@@ -441,15 +507,22 @@ library_write_all(
 	size_t used;
 	ssize_t written;
 
+	/* Writes until every byte has gone. */
 	used = 0U;
 	while (used < length) {
 		written = write(descriptor, data + used, length - used);
 		if (written < 0 && errno == EINTR)
 			continue;
+
+		/* Another failure ends the writing. */
 		if (written < 0)
 			return errno;
+
+		/* A write that takes nothing would go on for ever. */
 		if (written == 0)
 			return EIO;
+
+		/* Counts what went. */
 		used += (size_t)written;
 	}
 

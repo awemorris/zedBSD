@@ -143,6 +143,8 @@ bookmark_html_read(
 	reader = calloc(1U, sizeof(*reader));
 	if (reader == NULL)
 		return ENOMEM;
+
+	/* What is read, and when. */
 	reader->data = data;
 	reader->length = length;
 	reader->now_ms = now_ms;
@@ -151,6 +153,8 @@ bookmark_html_read(
 	error = html_read_all(reader, folder);
 	if (error == 0 && reader->pages == 0U)
 		error = ENOENT;
+
+	/* The open folders are done with. */
 	free(reader->levels);
 	if (error != 0) {
 		bookmark_changes_free(reader->changes, reader->count);
@@ -180,6 +184,8 @@ bookmark_changes_free(
 		free((char *)changes[i].url);
 		free((char *)changes[i].title);
 	}
+
+	/* Frees the array. */
 	free(changes);
 }
 
@@ -235,21 +241,31 @@ html_put(
 		room = out->room;
 		if (room == 0U)
 			room = 4096U;
+
+		/* Grows until the bytes fit. */
 		while (length > room - out->length) {
 			if (room > SIZE_MAX / 2U) {
 				out->failed = 1;
 				return;
 			}
+
+			/* Doubles the room. */
 			room *= 2U;
 		}
+
+		/* Takes the longer buffer. */
 		grown = realloc(out->data, room);
 		if (grown == NULL) {
 			out->failed = 1;
 			return;
 		}
+
+		/* The buffer from here on. */
 		out->data = grown;
 		out->room = room;
 	}
+
+	/* Appends the bytes. */
 	memcpy(out->data + out->length, bytes, length);
 	out->length += length;
 }
@@ -262,6 +278,7 @@ html_word(
 {
 	size_t length;
 
+	/* Appends the word without its end. */
 	length = strlen(word);
 	html_put(out, word, length);
 }
@@ -297,6 +314,7 @@ html_indent(
 {
 	unsigned i;
 
+	/* Writes one indent for each level. */
 	for (i = 0U; i < depth; i++)
 		html_word(out, HTML_INDENT);
 }
@@ -309,6 +327,7 @@ html_date(
 {
 	char number[HTML_NUMBER_ROOM];
 
+	/* Writes the date in seconds. */
 	(void)snprintf(number, sizeof(number), "%lld", (long long)(added_ms / 1000));
 	html_word(out, " ADD_DATE=\"");
 	html_word(out, number);
@@ -331,6 +350,8 @@ html_folder(
 		item = &list->items[i];
 		if (item->parent != parent)
 			continue;
+
+		/* Indents the item's line. */
 		html_indent(out, depth);
 		if (item->url != NULL) {
 			html_word(out, "<DT><A HREF=\"");
@@ -342,6 +363,8 @@ html_folder(
 			html_word(out, "</A>\n");
 			continue;
 		}
+
+		/* A folder: its heading, then its list. */
 		html_word(out, "<DT><H3");
 		html_date(out, item->added_ms);
 		html_word(out, ">");
@@ -351,6 +374,8 @@ html_folder(
 		html_word(out, "<DL><p>\n");
 		if (depth < BOOKMARK_DEEPEST)
 			html_folder(out, list, item->id, depth + 1U);
+
+		/* Closes the folder's list. */
 		html_indent(out, depth);
 		html_word(out, "</DL><p>\n");
 	}
@@ -370,6 +395,8 @@ html_read_all(
 	error = html_add(reader, 0U, NULL, folder, reader->now_ms);
 	if (error != 0)
 		return error;
+
+	/* What follows goes into that folder. */
 	reader->folder.folder = 0U;
 	reader->folder.depth = 1U;
 
@@ -385,6 +412,8 @@ html_read_all(
 					return error;
 			}
 		}
+
+		/* The end of the file ends the reading. */
 		if (tag.kind == HTML_END)
 			break;
 
@@ -424,12 +453,16 @@ html_next(
 			reader->at++;
 			continue;
 		}
+
+		/* Reads the tag at this '<'; one that is no tag is text. */
 		mark = reader->at;
 		found = html_tag_at(reader, tag);
 		if (!found) {
 			reader->at = mark + 1U;
 			continue;
 		}
+
+		/* The text before the tag. */
 		reader->text = reader->data + start;
 		reader->text_length = mark - start;
 		return;
@@ -454,6 +487,7 @@ html_tag_at(
 	int closing;
 	int letter;
 	int comment;
+	int differs;
 	int whole;
 
 	/* A comment, to its end. */
@@ -461,8 +495,13 @@ html_tag_at(
 	length = reader->length;
 	at = reader->at + 1U;
 	comment = 0;
-	if (length - reader->at >= 4U)
-		comment = memcmp(data + reader->at, "<!--", 4U) == 0;
+	if (length - reader->at >= 4U) {
+		differs = memcmp(data + reader->at, "<!--", 4U);
+		if (differs == 0)
+			comment = 1;
+	}
+
+	/* A comment is skipped whole. */
 	if (comment) {
 		reader->at += 4U;
 		html_skip_past(reader, "-->");
@@ -484,18 +523,28 @@ html_tag_at(
 		closing = 1;
 		at++;
 	}
+
+	/* A '<' at the end is no tag. */
 	if (at >= length)
 		return 0;
+
+	/* A tag begins with a letter. */
 	letter = html_letter(data[at]);
 	if (!letter)
 		return 0;
+
+	/* Takes the name, letters and digits. */
 	name = at;
 	while (at < length) {
 		letter = html_letter(data[at]);
 		if (!letter && (data[at] < '0' || data[at] > '9'))
 			break;
+
+		/* Passes the byte between the attributes. */
 		at++;
 	}
+
+	/* The kind of the tag. */
 	tag->kind = html_kind_of(data + name, at - name, closing);
 	reader->at = at;
 
@@ -528,6 +577,7 @@ html_attributes(
 	int href;
 	int date;
 
+	/* The reader's data and place. */
 	data = reader->data;
 	length = reader->length;
 	at = reader->at;
@@ -537,10 +587,16 @@ html_attributes(
 			space = html_space(data[at]);
 			if (!space && data[at] != '/')
 				break;
+
+			/* Passes the name's byte. */
 			at++;
 		}
+
+		/* A tag cut off at the end of the file is none. */
 		if (at >= length)
 			return 0;
+
+		/* The '>' ends the tag. */
 		if (data[at] == '>')
 			break;
 
@@ -550,26 +606,42 @@ html_attributes(
 			space = html_space(data[at]);
 			if (space || data[at] == '=' || data[at] == '>' || data[at] == '/')
 				break;
+
+			/* Passes the space. */
 			at++;
 		}
+
+		/* The attribute's name, then the space after it. */
 		name_length = at - name;
 		while (at < length) {
 			space = html_space(data[at]);
 			if (!space)
 				break;
+
+			/* Passes the space. */
 			at++;
 		}
+
+		/* A tag cut off at the end of the file is none. */
 		if (at >= length)
 			return 0;
+
+		/* An attribute without a value. */
 		if (data[at] != '=')
 			continue;
+
+		/* Skips the space before the value. */
 		at++;
 		while (at < length) {
 			space = html_space(data[at]);
 			if (!space)
 				break;
+
+			/* Passes the closing quote. */
 			at++;
 		}
+
+		/* A tag cut off at the end of the file is none. */
 		if (at >= length)
 			return 0;
 
@@ -580,8 +652,12 @@ html_attributes(
 			value = at;
 			while (at < length && data[at] != quote)
 				at++;
+
+			/* A quote never closed ends the tag. */
 			if (at >= length)
 				return 0;
+
+			/* The value between the quotes. */
 			value_length = at - value;
 			at++;
 		} else {
@@ -590,8 +666,12 @@ html_attributes(
 				space = html_space(data[at]);
 				if (space || data[at] == '>')
 					break;
+
+				/* Passes the value's byte. */
 				at++;
 			}
+
+			/* The value up to the space. */
 			value_length = at - value;
 		}
 
@@ -629,8 +709,12 @@ html_skip_past(
 			reader->at += length;
 			return;
 		}
+
+		/* Goes on to the next byte. */
 		reader->at++;
 	}
+
+	/* Nothing matched: the rest is skipped. */
 	reader->at = reader->length;
 }
 
@@ -665,6 +749,8 @@ html_same(
 		byte = word[i];
 		if (byte >= 'A' && byte <= 'Z')
 			byte = (char)(byte - 'A' + 'a');
+
+		/* Compares letter case apart. */
 		if (name[i] == '\0' || byte != name[i])
 			return 0;
 	}
@@ -699,8 +785,12 @@ html_kind_of(
 		same = html_same(word, length, kinds[i].name);
 		if (!same)
 			continue;
+
+		/* The tag's kind, opening or closing. */
 		if (closing)
 			return kinds[i].closing;
+
+		/* The opening tag's kind. */
 		return kinds[i].opening;
 	}
 
@@ -716,10 +806,13 @@ html_collect(
 	size_t i;
 	char byte;
 
+	/* Gathers the title's bytes, a NUL as a space. */
 	for (i = 0U; i < reader->text_length && reader->title_length < sizeof(reader->title); i++) {
 		byte = reader->text[i];
 		if (byte == '\0')
 			byte = ' ';
+
+		/* Takes the byte. */
 		reader->title[reader->title_length] = byte;
 		reader->title_length++;
 	}
@@ -743,7 +836,12 @@ html_finish(
 	else
 		error = html_finish_page(reader, cleaned);
 
-	return error;
+	/* Reports why the item could not be made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Makes a folder, unless it would be too deep to hold anything; its list may follow. */
@@ -766,6 +864,8 @@ html_finish_folder(
 	error = html_add(reader, reader->folder.folder, NULL, title, when_ms);
 	if (error != 0)
 		return error;
+
+	/* The list that follows this heading is this folder's. */
 	reader->pending.folder = reader->count - 1U;
 	reader->pending.depth = reader->folder.depth + 1U;
 
@@ -795,6 +895,8 @@ html_finish_page(
 	length = reader->item.href_length;
 	if (href == NULL)
 		return 0;
+
+	/* A URL with a NUL is not taken. */
 	nul = memchr(href, '\0', length);
 	if (nul != NULL)
 		return 0;
@@ -803,19 +905,27 @@ html_finish_page(
 	address = malloc(length + 1U);
 	if (address == NULL)
 		return ENOMEM;
+
+	/* Decodes the references and trims the space after. */
 	length = html_decode(href, length, address);
 	while (length > 0U) {
 		space = html_space(address[length - 1U]);
 		if (!space)
 			break;
+
+		/* Drops the space at the end. */
 		length--;
 		address[length] = '\0';
 	}
+
+	/* Skips the space before. */
 	start = address;
 	while (*start != '\0') {
 		space = html_space(*start);
 		if (!space)
 			break;
+
+		/* Passes the space at the start. */
 		start++;
 	}
 
@@ -825,6 +935,8 @@ html_finish_page(
 	free(address);
 	if (error == ENOTSUP)
 		return 0;
+
+	/* Another failure ends the reading. */
 	if (error != 0)
 		return error;
 
@@ -834,6 +946,8 @@ html_finish_page(
 	free(kept);
 	if (error != 0)
 		return error;
+
+	/* Counts the page made. */
 	reader->pages++;
 
 	/* Succeeded: it is made. */
@@ -864,9 +978,13 @@ html_add(
 		room = reader->room * 2U;
 		if (room == 0U)
 			room = 64U;
+
+		/* Takes a longer array. */
 		grown = realloc(reader->changes, room * sizeof(*grown));
 		if (grown == NULL)
 			return ENOMEM;
+
+		/* The changes' array from here on. */
 		reader->changes = grown;
 		reader->room = room;
 	}
@@ -875,6 +993,8 @@ html_add(
 	title_copy = strdup(title);
 	if (title_copy == NULL)
 		return ENOMEM;
+
+	/* Copies a page's URL. */
 	url_copy = NULL;
 	if (url != NULL) {
 		url_copy = strdup(url);
@@ -891,6 +1011,8 @@ html_add(
 	change->parent = BOOKMARK_ROOT;
 	if (reader->count != 0U)
 		change->parent = BOOKMARK_MADE | (uint32_t)parent;
+
+	/* The item's moment, URL and title. */
 	change->when_ms = when_ms;
 	change->url = url_copy;
 	change->title = title_copy;
@@ -916,10 +1038,14 @@ html_moment(
 		byte = tag->date[i];
 		if (byte < '0' || byte > '9')
 			return reader->now_ms;
+
+		/* A date beyond the most is not taken. */
 		seconds = seconds * 10 + (byte - '0');
 		if (seconds > HTML_DATE_MOST)
 			return reader->now_ms;
 	}
+
+	/* A date of zero is none. */
 	if (seconds == 0)
 		return reader->now_ms;
 
@@ -940,16 +1066,24 @@ html_open(
 		room = reader->levels_room * 2U;
 		if (room == 0U)
 			room = 64U;
+
+		/* Takes a longer array. */
 		grown = realloc(reader->levels, room * sizeof(*grown));
 		if (grown == NULL)
 			return ENOMEM;
+
+		/* The levels' array from here on. */
 		reader->levels = grown;
 		reader->levels_room = room;
 	}
+
+	/* Keeps the folder around the list and goes into the heading's. */
 	reader->levels[reader->open] = reader->folder;
 	reader->open++;
 	if (reader->has_pending)
 		reader->folder = reader->pending;
+
+	/* The heading is used. */
 	reader->has_pending = 0;
 
 	/* Succeeded: the list's folder is set. */
@@ -964,6 +1098,8 @@ html_close(
 	reader->has_pending = 0;
 	if (reader->open == 0U)
 		return;
+
+	/* Goes back to the folder around. */
 	reader->open--;
 	reader->folder = reader->levels[reader->open];
 }
@@ -988,15 +1124,21 @@ html_decode(
 		written = 0U;
 		if (data[at] == '&')
 			taken = html_reference(data + at, length - at, out + used, &written);
+
+		/* A reference gives what it stands for. */
 		if (taken != 0U) {
 			at += taken;
 			used += written;
 			continue;
 		}
+
+		/* Takes the byte as it is. */
 		out[used] = data[at];
 		used++;
 		at++;
 	}
+
+	/* Ends the bytes. */
 	out[used] = '\0';
 
 	/* Succeeded: the bytes written, never more than were read. */
@@ -1034,9 +1176,13 @@ html_reference(
 		size = strlen(named[i].name);
 		if (length < size)
 			continue;
+
+		/* Compares the reference's name. */
 		differs = memcmp(data, named[i].name, size);
 		if (differs)
 			continue;
+
+		/* The character it stands for. */
 		out[0] = named[i].byte;
 		*written = 1U;
 		return size;
@@ -1045,12 +1191,16 @@ html_reference(
 	/* A number, in ten or in sixteen. */
 	if (length < 4U || data[1] != '#')
 		return 0U;
+
+	/* The base the digits are in. */
 	at = 2U;
 	base = 10U;
 	if (data[at] == 'x' || data[at] == 'X') {
 		base = 16U;
 		at++;
 	}
+
+	/* Reads the digits. */
 	code = 0U;
 	size = at;
 	for (; at < length && at < HTML_REFERENCE_MOST; at++) {
@@ -1062,18 +1212,26 @@ html_reference(
 			digit = (uint32_t)(byte - 'a') + 10U;
 		else if (byte >= 'A' && byte <= 'F')
 			digit = (uint32_t)(byte - 'A') + 10U;
+
+		/* A byte that is no digit ends the number. */
 		if (digit >= base)
 			break;
+
+		/* Takes the digit in, up to the last character. */
 		code = code * base + digit;
 		if (code > 0x10ffffU)
 			return 0U;
 	}
+
+	/* Refuses a reference without digits or its ';'. */
 	if (at == size || at >= length || data[at] != ';')
 		return 0U;
 
 	/* Not the NUL, nor the halves of a pair, which are no characters. */
 	if (code == 0U || (code >= 0xd800U && code <= 0xdfffU))
 		return 0U;
+
+	/* Writes the character in UTF-8. */
 	*written = html_utf8(code, out);
 
 	/* Succeeded: the reference and its ';'. */
@@ -1090,17 +1248,23 @@ html_utf8(
 		out[0] = (char)code;
 		return 1U;
 	}
+
+	/* Two bytes. */
 	if (code < 0x800U) {
 		out[0] = (char)(0xc0U | (code >> 6));
 		out[1] = (char)(0x80U | (code & 0x3fU));
 		return 2U;
 	}
+
+	/* Three bytes. */
 	if (code < 0x10000U) {
 		out[0] = (char)(0xe0U | (code >> 12));
 		out[1] = (char)(0x80U | ((code >> 6) & 0x3fU));
 		out[2] = (char)(0x80U | (code & 0x3fU));
 		return 3U;
 	}
+
+	/* Four bytes. */
 	out[0] = (char)(0xf0U | (code >> 18));
 	out[1] = (char)(0x80U | ((code >> 12) & 0x3fU));
 	out[2] = (char)(0x80U | ((code >> 6) & 0x3fU));
