@@ -4070,10 +4070,14 @@ canvas_draw_source(
 		return 0;
 	}
 
-	/* A WebGL context's picture is not read back yet: nothing is drawn. */
+	/* A WebGL context's is its drawing buffer, read back; it holds nothing of another origin. */
 	webgl = bind_webgl_of(element->canvas_context);
-	if (webgl != NULL)
+	if (webgl != NULL) {
+		*bitmap = bind_webgl_picture(realm, webgl);
+		if (*bitmap != NULL)
+			*skip = 0;
 		return 0;
+	}
 	from = canvas_context_2d(element->canvas_context);
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
@@ -4888,6 +4892,7 @@ canvas_native_encode(
 	struct canvas_context *context;
 	struct canvas_renderer *renderer;
 	struct canvas_placeholder *placeholder;
+	struct bind_webgl *webgl;
 	const struct img_bitmap *picture;
 	double kind;
 	int origin_clean;
@@ -4936,10 +4941,12 @@ canvas_native_encode(
 	context = NULL;
 	renderer = NULL;
 	placeholder = NULL;
+	webgl = NULL;
 	if (element->canvas_context != NULL) {
 		context = canvas_context_2d(element->canvas_context);
 		renderer = bind_canvas_renderer_of(element->canvas_context);
 		placeholder = bind_canvas_placeholder_of(element->canvas_context);
+		webgl = bind_webgl_of(element->canvas_context);
 	}
 	if (context != NULL) {
 		canvas_sync_size(context, 0, &note);
@@ -4958,14 +4965,16 @@ canvas_native_encode(
 	if (width <= 0 || height <= 0 || width > CANVAS_SIDE_MAX || height > CANVAS_SIDE_MAX || (size_t)width * (size_t)height > IMG_PIXELS_MAX)
 		return 0;
 
-	/* The picture: a 2D context's, or one given to the canvas, stretched over nothing. */
+	/* The picture: a 2D context's, a WebGL context's drawing buffer, or one given to the canvas, stretched over nothing. */
 	picture = NULL;
 	origin_clean = 1;
 	if (renderer != NULL)
 		picture = bind_canvas_renderer_picture(renderer, &origin_clean);
 	if (placeholder != NULL)
 		picture = bind_canvas_placeholder_picture(placeholder, &origin_clean);
-	if (renderer != NULL || placeholder != NULL)
+	if (webgl != NULL)
+		picture = bind_webgl_picture(realm, webgl);
+	if (renderer != NULL || placeholder != NULL || webgl != NULL)
 		status = canvas_encode_stretched(realm, picture, origin_clean, width, height, kind, quality, "Failed to execute 'toDataURL' on 'HTMLCanvasElement': A tainted canvas cannot be exported, as it holds pixels of another origin.", result);
 	else
 		status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
@@ -5112,7 +5121,7 @@ canvas_encode_picture(
 
 /*
  * Encodes a canvas of width by height that was given a picture (a
- * bitmaprenderer's or a placeholder's, NULL for none): the picture on a
+ * bitmaprenderer's, a placeholder's or a WebGL context's, NULL for none): the picture on a
  * transparent one of that size.  A picture of another origin throws a
  * SecurityError with the message given.
  */

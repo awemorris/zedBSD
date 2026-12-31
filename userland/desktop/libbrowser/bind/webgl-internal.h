@@ -75,6 +75,9 @@ struct bind_webgl {
 	struct webgl_record *record;	/* NULL once the context was closed */
 	struct img_bitmap shown;	/* the picture the page shows: a shared image, no pixels */
 	int has;
+	struct vm_heap *heap;		/* the heap the body is of */
+	struct img_bitmap picture;	/* the drawing buffer as read back for a script, until the next reading or change */
+	size_t told;			/* the bytes of picture the heap was told of (bind_external_tell) */
 	int desynchronized;		/* the attributes asked that the layer does not give back */
 	int fail_if_major_performance_caveat;
 	enum webgl_power power_preference;
