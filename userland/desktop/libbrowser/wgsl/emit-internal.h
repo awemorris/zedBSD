@@ -88,7 +88,7 @@ struct wgsl_target {
 	struct wgsl_target *outer;
 	uint32_t leave;			/* where a break goes */
 	uint32_t again;			/* where a continue goes; 0 for a switch */
-	uint64_t trips;			/* a loop's: the turns of it and of the loops around that count none, 1 when it counts turns */
+	uint64_t trips;			/* a loop's: the turns of it and of the loops around it, 0 when it takes turns from a count */
 };
 
 /* The function being written: the entry point's own body or a call written in its place. */

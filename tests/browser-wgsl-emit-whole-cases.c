@@ -17,7 +17,8 @@
  * (browser-wgsl-emit-whole-collect.c).
  *
  * The loops whose turns are known are translated without counting code, the
- * others with it, and each of them is run on lavapipe.  The four features a
+ * others and every loop inside one of them with it, and each of them is run on
+ * lavapipe.  The four features a
  * source may require are each translated, and run where buffers hold them.
  */
 
@@ -363,28 +364,65 @@ whole_loop_case(
 }
 
 /*
- * 32 turns of a loop that counts, each of 4,096 by 16 turns that do not: more
- * than 2,000,000 turns in all.  The sum of a ^ b over b < 16 is 16 (a & ~15) +
- * 120, so over a < 4,096 it is 134,184,960, and 32 times that 4,293,918,720.
+ * Loops in loops of known turns and in loops that count.  Outside any loop
+ * that counts, 32 calls of 4,096 by 16 turns take more than 2,000,000 turns
+ * with no counting code: the sum of a ^ b over b < 16 is 16 (a & ~15) + 120,
+ * so over a < 4,096 it is 134,184,960, and 32 times that 4,293,918,720.
+ * Inside a loop that counts, also across a call, every loop counts: each of
+ * the outer turns then takes 1 + 65,537, 15 of them 983,070, and the 16th one
+ * takes 1 and leaves 16,929 to the inner loop, so s is 15 * 65,536 + 16,929.
  */
 static void
 whole_loop_many(void)
 {
-	static const char *source =
+	static const char *head =
 		"@group(0) @binding(0) var<storage> zin: array<u32>;\n"
-		"@group(0) @binding(1) var<storage, read_write> zout: array<u32>;\n"
-		"@compute @workgroup_size(1) fn main() {\n"
-		"  var s = 0u; var n = 32u; var r = 0u;\n"
-		"  for (; r < n; r++) { for (var a = 0u; a < 4096u; a++) { for (var b = 0u; b < 16u; b++) { s += a ^ b; } } }\n"
-		"  zout[0] = s + zin[0]; zout[1] = r;\n"
+		"@group(0) @binding(1) var<storage, read_write> zout: array<u32>;\n";
+	static const char *nest =
+		"fn nest() -> u32 { var t = 0u;\n"
+		"  for (var a = 0u; a < 4096u; a++) { for (var b = 0u; b < 16u; b++) { t += a ^ b; } }\n"
+		"  return t; }\n"
+		"@compute @workgroup_size(1) fn main() { var s = 0u;\n";
+	static const char *inside =
+		"@compute @workgroup_size(1) fn main() { var s = 0u; var n = 32u;\n"
+		"  for (var r = 0u; r < n; r++) { for (var a = 0u; a < 65536u; a++) { s += 1u; } }\n"
+		"  zout[0] = s + zin[0];\n"
+		"}\n";
+	static const char *across =
+		"fn inner() -> u32 { var t = 0u; for (var a = 0u; a < 65536u; a++) { t += 1u; } return t; }\n"
+		"@compute @workgroup_size(1) fn main() { var s = 0u; var n = 32u;\n"
+		"  for (var r = 0u; r < n; r++) { s += inner(); }\n"
+		"  zout[0] = s + zin[0];\n"
 		"}\n";
 	static const uint32_t input[1] = { 0U };
-	static const uint32_t expected[2] = { 4293918720U, 32U };
+	static const uint32_t all = 4293918720U;
+	static const uint32_t counted = 999969U;
+	static char source[WHOLE_PIECE];
+	size_t length;
+	unsigned call;
 	int counts;
 
+	/* The calls one after another. */
+	(void)snprintf(source, sizeof(source), "%s%s", head, nest);
+	for (call = 0U; call < 32U; call++) {
+		length = strlen(source);
+		(void)snprintf(source + length, sizeof(source) - length, "  s += nest();\n");
+	}
+	length = strlen(source);
+	(void)snprintf(source + length, sizeof(source) - length, "  zout[0] = s + zin[0];\n}\n");
 	counts = whole_counts("whole-loop-many", source);
-	emit_check("whole-loop-many", counts == 1, "the outer loop does not count");
-	emit_run("whole-loop-many", source, input, 1U, expected, 2U);
+	emit_check("whole-loop-many", counts == 0, "counting code outside every loop that counts");
+	emit_run("whole-loop-many", source, input, 1U, &all, 1U);
+
+	/* The loop of known turns inside one that counts, written there or in a function called there. */
+	(void)snprintf(source, sizeof(source), "%s%s", head, inside);
+	counts = whole_counts("whole-loop-inside", source);
+	emit_check("whole-loop-inside", counts == 1, "no counting code");
+	emit_run("whole-loop-inside", source, input, 1U, &counted, 1U);
+	(void)snprintf(source, sizeof(source), "%s%s", head, across);
+	counts = whole_counts("whole-loop-across", source);
+	emit_check("whole-loop-across", counts == 1, "no counting code");
+	emit_run("whole-loop-across", source, input, 1U, &counted, 1U);
 }
 
 /* Whether a source's module has the constant counting code starts from. */

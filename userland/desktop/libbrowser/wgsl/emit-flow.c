@@ -18,8 +18,10 @@
  *
  * A for loop whose turns are known before it runs takes none: a variable of
  * i32 or u32 starting at a constant, compared with a constant, stepped by a
- * constant and written nowhere in the body, when those turns and the turns of
- * the loops around it that take none come to at most 65,536 together.
+ * constant and written nowhere in the body, when every loop around it takes
+ * none either and their turns come to at most 65,536 together.  Inside a loop
+ * that takes turns, also across the calls written in place, every loop takes
+ * them, so that the turns of a run stay within the 1,000,000.
  *
  * A return inside a loop writes the result, sets a flag of the function and
  * leaves that loop; after the loop the flag is looked at, and the return goes
@@ -520,9 +522,9 @@ flow_parts_of(
 }
 
 /*
- * Whether a loop takes no turn from a count, its turns being known and few
- * with those of the loops around it that take none; product gets what the
- * loops inside multiply their turns by.
+ * Whether a loop takes no turn from a count: its turns are known, no loop
+ * around it takes turns, and the turns of them all come to few.  product gets
+ * what the loops inside multiply their turns by, 0 when this loop takes turns.
  */
 static int
 flow_uncounted(
@@ -535,13 +537,13 @@ flow_uncounted(
 	uint64_t around;
 	int known;
 
-	/* A loop that counts its turns starts the product over. */
-	*product = 1U;
+	/* The turns must be known and few. */
+	*product = 0U;
 	known = flow_trips(emitter, parts, &trips);
 	if (!known || trips > FLOW_KNOWN_TURNS)
 		return 0;
 
-	/* The turns around: those of the nearest loop, across calls and switches. */
+	/* The turns around: those of the nearest loop, across calls and switches; one that counts has 0. */
 	around = 1U;
 	for (target = emitter->target; target != NULL; target = target->outer) {
 		if (target->again != 0U) {
@@ -549,7 +551,7 @@ flow_uncounted(
 			break;
 		}
 	}
-	if (around * trips > FLOW_KNOWN_TURNS)
+	if (around == 0U || around * trips > FLOW_KNOWN_TURNS)
 		return 0;
 
 	/* Succeeded: no turn is taken, and the loops inside count on from here. */
