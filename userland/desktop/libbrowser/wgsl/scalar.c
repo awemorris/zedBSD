@@ -283,13 +283,9 @@ wgsl_scalar_unary(
 			return 0;
 		}
 
-		/* The smallest abstract integer has no negation in 64 bits. */
+		/* The smallest abstract integer is its own negation too, as the language says of every integer. */
 		if (kind == WGSL_TYPE_ABSTRACT_INT) {
-			if (value.integer == INT64_MIN) {
-				status = scalar_refuse(why, SCALAR_NOT_64);
-				return status;
-			}
-			result->integer = -value.integer;
+			result->integer = scalar_signed(0U - (uint64_t)value.integer);
 			return 0;
 		}
 	}

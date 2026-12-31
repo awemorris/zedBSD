@@ -9,11 +9,12 @@
  * What the statements of a WGSL function ask of their expressions: the place
  * an assignment, a ++ or a -- writes to, the value it takes, the bool of a
  * condition, the one integer type of a switch and of its cases, whose values
- * are all different, and the value a return gives.
+ * are all different, the value a return gives, and whether a call may stand
+ * alone.
  *
- * Where a value is not known yet (a call, for now), what depends on it is not
- * judged.  Whether every way through a function returns, and what a statement
- * may follow, are not judged here.
+ * Where a value is not known yet (a call of a built-in function, for now),
+ * what depends on it is not judged.  Whether every way through a function
+ * returns, and what a statement may follow, are not judged here.
  */
 
 #include "wgsl/check-internal.h"
@@ -96,6 +97,9 @@ wgsl_statement_node(
 		break;
 	case WGSL_NODE_RETURN:
 		status = statement_return(checker, node);
+		break;
+	case WGSL_NODE_CALL_STATEMENT:
+		status = wgsl_call_statement(checker, node);
 		break;
 	default:
 		break;

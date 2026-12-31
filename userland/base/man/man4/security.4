@@ -27,8 +27,8 @@ table, and the device
 of the namespace says whether it is there.
 A chip with the FIFO interface (start method 6 of the table) or with the
 command and response buffer interface (start method 7) is attached.
-One whose commands are started through a firmware method (start methods 2 and 8)
-is named in the log and left alone.
+So is one whose commands are started through a firmware method (start methods 2
+and 8), when the firmware has that method.
 .PP
 Any number of opens may ask what the chip is.
 .B SECURITY_CLAIM
@@ -134,8 +134,16 @@ Mode 0600, owner root, group 0.
 The firmware describes a chip.
 A machine without the table says nothing.
 .TP
-.BI "tpm: start method " N " (command buffer) is not usable yet"
-The chip is started through a firmware method and is left alone.
+.BI "tpm: start method " N " needs a firmware method that is not there"
+The chip is started through a firmware method, and the device
+.B MSFT0101
+is missing or has no
+.B _DSM
+with it.
+The chip is left alone.
+.TP
+.BI "tpm: start method " N " has not been tried on a machine"
+The node of a chip that is started through a firmware method was published.
 .TP
 .BI "tpm: command buffer " 0x... + N ", response buffer " 0x... + N
 Where a chip with a command buffer interface says its two buffers are.
@@ -167,8 +175,9 @@ restart.
 .BI "security: /dev/security" N
 The node was published.
 .SH BUGS
-A chip that is started through a firmware method (start methods 2 and 8) is
-not driven.
+Start methods 2 and 8 have not been tried on a machine.
+The firmware's method of some machines returns only when the command has ended;
+a command cannot be cancelled there, and a sleep waits up to 3 seconds for it.
 The attachment of a chip that answers neither a command nor its cancelling
 takes about 5 seconds.
 .SH SEE ALSO
