@@ -628,7 +628,10 @@ check_rules(void)
 
 	/* 6: the initializer of a for is seen in the condition, the update and the body. */
 	check_names("6 for", "fn f() { for (var i = 0; i < 4; i++) { _ = i; } }", "i=1 i=1 i=1", "f");
-	check_error("6 same end", "fn f() { for (var i = 0; i < 4; i++) { let i = 1; } }", 43, 1,
+	check_names("6 body hides", "fn f() { for (var i = 0; i < 4; i++) { _ = i; var i = i; _ = i; } }",
+		    "i=1 i=1 i=1 i=1 i=2", "f");
+	check_names("6 body let", "fn f() { for (var i = 0; i < 4; i++) { let i = 1; } }", "i=1 i=1", "f");
+	check_error("6 body twice", "fn f() { for (;;) { let i = 1; let i = 2; } }", 35, 1,
 		    "the name is already declared in this scope");
 	check_error("6 after", "fn f() { for (var i = 0; i < 4; i++) {} _ = i; }", 44, 1, "this name is not declared");
 	check_error("6 itself", "fn f() { for (var i = i; ;) {} }", 22, 1, "this name is not declared");
