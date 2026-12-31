@@ -43,6 +43,8 @@
     var BLOCK_TAGS = { __proto__: null, p: 1, div: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, ul: 1, ol: 1, li: 1, blockquote: 1, pre: 1, table: 1, hr: 1, section: 1, article: 1, header: 1, footer: 1, nav: 1, aside: 1, main: 1, figure: 1, figcaption: 1, dl: 1, dt: 1, dd: 1, address: 1, form: 1, fieldset: 1, details: 1, summary: 1 };
     // The elements deleted whole, as one character is.
     var UNITS = { __proto__: null, 'br': 1, 'img': 1, 'input': 1, 'textarea': 1, 'select': 1, 'button': 1, 'video': 1, 'audio': 1, 'canvas': 1, 'iframe': 1, 'svg': 1, 'progress': 1, 'meter': 1, 'hr': 1 };
+    // The elements drawn by what they hold outside the document (a plugin's, a formula's), which are never empty.
+    var REPLACED = { __proto__: null, 'embed': 1, 'object': 1, 'math': 1 };
     // The elements a deletion that emptied them leaves in place, as they hold the shape of a table.
     var CELLS = { __proto__: null, 'table-cell': 1 };
     // A character with what joins it (marks, joiners, variation selectors, skin tones and tags), a flag being two of the regional
@@ -527,6 +529,32 @@
       }
       return point;
     }
+    // Takes out the inline element with nothing to show that stands just before a caret in an element (a <b></b>, a custom
+    // element with nothing in it), which Backspace removes before what is drawn; gives the caret's boundary then, or null when
+    // there is none.  What is drawn, a text, a line break, a picture, a block, what is not edited and what is deleted whole stay.
+    function takeEmpty(host, at) {
+      var node = at[0], offset = at[1], child;
+      if (!isElement(node) || offset < 1) return null;
+      child = childAt(node, offset - 1);
+      if (!child || !isElement(child) || !isEditable(child) || isUnit(child) || REPLACED[NAME(child)] === 1) return null;
+      // An empty element with a width of its own (its padding, its shadow tree) is drawn and stays.
+      if (style(child).display !== 'inline' || filled(child) || BOUNDS(child).width > 0) return null;
+      pull(child);
+      if (PARENT(child)) return null;
+      return [node, offset - 1];
+    }
+    // Before Backspace, takes out the empty inline elements just before the caret, and tells whether there were any.
+    function takeEmpties(host) {
+      var points = SELECTION.points(g.document), at, next, taken = false;
+      if (!points || points[0] !== points[2] || points[1] !== points[3] || !editableAt(host, points[0])) return false;
+      at = [points[0], points[1]];
+      while ((next = takeEmpty(host, at))) {
+        at = next;
+        taken = true;
+      }
+      if (taken) SELECTION.put(g.document, at[0], at[1]);
+      return taken;
+    }
     // A line that lost all it held keeps its height with a line break, as does the empty line after one.
     function holdLine(host, node, offset) {
       var block = isElement(node) ? node : PARENT(node), br, before, after, text = null;
@@ -904,7 +932,7 @@
     // Makes an edit: replaces what is selected (or what the key takes) with the text, or splits the paragraph or breaks the line
     // there (as a pasted line is split when pasted says so), keeps the line and places the caret; false when nothing changed.
     function apply(host, kind, text, pasted) {
-      var t, at, after, collapsed, wanted, split = kind === PARAGRAPH || kind === LINE_BREAK;
+      var t, at, after, collapsed, wanted, emptied = false, split = kind === PARAGRAPH || kind === LINE_BREAK;
       if (kind === INSERT_HTML) return insertHtml(host, text);
       if (kind === PASTE) return paste(host, text);
       if (kind === PASTE_HTML) return EDITING.pasteHtml ? EDITING.pasteHtml(host, text) : false;
@@ -915,16 +943,18 @@
         if (!t || !EDITING.format) return false;
         return EDITING.format(host, kind, t);
       }
+      // The empty inline elements before the caret go first, which is an edit whether or not Backspace then finds more.
+      if (kind === BACKWARD) emptied = takeEmpties(host);
       t = plan(host, kind);
       placed = null;
-      if (!t) return false;
+      if (!t) return emptied;
       collapsed = t[0] === t[2] && t[1] === t[3];
       if (collapsed && (kind === BACKWARD || kind === WORD_BACKWARD)) {
         // A join of lines takes no text whose format could be held, and lets go of what was held.
         if (EDITING.forget) EDITING.forget();
         at = EDITING.start(host, t[0], t[1]);
         if (at) SELECTION.put(g.document, at[0], at[1]);
-        return at !== undefined;
+        return emptied || at !== undefined;
       }
       if (collapsed && kind !== INSERT && !split) return false;
       if (collapsed && kind === INSERT && text === '') return false;
