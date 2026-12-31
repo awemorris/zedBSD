@@ -190,6 +190,7 @@ static void a64_index(struct vm_masm *m, uint32_t unscaled, enum vm_masm_reg reg
 static void a64_to_label(struct vm_masm *m, uint32_t opcode, uint32_t kind, vm_masm_label label);
 static void a64_jcc(struct vm_masm *m, enum vm_masm_cond cond, vm_masm_label label);
 static void a64_farith(struct vm_masm *m, uint32_t opcode, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+static void a64_fbranch(struct vm_masm *m, uint32_t opcode, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
 static void a64_arguments_move(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
 static int a64_reaches(uint64_t from, uint64_t to);
 static int a64_call_reaches(const struct vm_masm *m, uint64_t address);
@@ -1765,27 +1766,12 @@ vm_masm_fbranch(
 	enum vm_masm_freg b,
 	vm_masm_label label)
 {
-	unsigned s;
-	unsigned t;
-
-	/* The physical registers. */
-	s = a64_freg(m, a);
-	t = a64_freg(m, b);
-
-	/* Not a condition. */
-	if ((unsigned)cond >= (unsigned)VM_MASM_FCOND_COUNT) {
-		vm_masm_fail(m, EINVAL);
-		return;
-	}
-
 	/*
-	 * fcmp a, b; b.cond label.
+	 * fcmp a, b, of doubles.
 	 * Values referenced: Arm Architecture Reference Manual for A-profile
-	 * architecture (DDI 0487; FCMP, double-precision, 0x1e602000 with Rm at
-	 * bit 16, Rn at bit 5; the unordered result sets C and V).
+	 * architecture (DDI 0487; FCMP, double-precision, 0x1e602000).
 	 */
-	a64_emit(m, 0x1e602000U | (t << 16) | (s << 5));
-	a64_to_label(m, 0x54000000U | a64_fconditions[cond], A64_FIXUP_IMM19, label);
+	a64_fbranch(m, 0x1e602000U, cond, a, b, label);
 }
 
 /*
@@ -2493,6 +2479,42 @@ a64_farith(
 
 	/* op d, s, t. */
 	a64_emit(m, opcode | (t << 16) | (s << 5) | d);
+}
+
+/*
+ * Writes a comparison of two double registers by opcode (FCMP of doubles or of
+ * singles) and the branch of cond.
+ */
+static void
+a64_fbranch(
+	struct vm_masm *m,
+	uint32_t opcode,
+	enum vm_masm_fcond cond,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b,
+	vm_masm_label label)
+{
+	unsigned s;
+	unsigned t;
+
+	/* The physical registers. */
+	s = a64_freg(m, a);
+	t = a64_freg(m, b);
+
+	/* Not a condition. */
+	if ((unsigned)cond >= (unsigned)VM_MASM_FCOND_COUNT) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/*
+	 * fcmp a, b, by the opcode, then b.cond label.
+	 * Values referenced: Arm Architecture Reference Manual for A-profile
+	 * architecture (DDI 0487; FCMP with Rm at bit 16, Rn at bit 5; the
+	 * unordered result sets C and V).
+	 */
+	a64_emit(m, opcode | (t << 16) | (s << 5));
+	a64_to_label(m, 0x54000000U | a64_fconditions[cond], A64_FIXUP_IMM19, label);
 }
 
 /*

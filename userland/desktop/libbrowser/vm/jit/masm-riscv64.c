@@ -277,6 +277,7 @@ static int riscv_is_far(const struct vm_masm *m, vm_masm_label label);
 static void riscv_branch_to(struct vm_masm *m, unsigned funct3, unsigned rs1, unsigned rs2, vm_masm_label label);
 static void riscv_compare(struct vm_masm *m, enum vm_masm_cond cond, unsigned rs1, unsigned rs2, vm_masm_label label);
 static void riscv_farith(struct vm_masm *m, unsigned funct7, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+static void riscv_fbranch(struct vm_masm *m, unsigned funct7, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
 static int riscv_call_args(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
 static int riscv_pair_reaches(uint64_t from, uint64_t to);
 static void riscv_relay_entry(struct vm_masm *m, uint64_t place, uint64_t address, int use_far);
@@ -1728,50 +1729,7 @@ vm_masm_fbranch(
 	enum vm_masm_freg b,
 	vm_masm_label label)
 {
-	unsigned s;
-	unsigned t;
-	unsigned branch;
-
-	/* The physical registers. */
-	s = riscv_freg(m, a);
-	t = riscv_freg(m, b);
-
-	/* The comparison into t6, and whether the branch is on its being 1. */
-	branch = RV_F3_BNE;
-	switch (cond) {
-	case VM_MASM_FEQ:
-		riscv_r(m, RV_OP_FP, RV_F3_FEQ, RV_F7_FCMP, RV_T6, s, t);
-		break;
-	case VM_MASM_FNE:
-		riscv_r(m, RV_OP_FP, RV_F3_FEQ, RV_F7_FCMP, RV_T6, s, t);
-		branch = RV_F3_BEQ;
-		break;
-	case VM_MASM_FLT:
-		riscv_r(m, RV_OP_FP, RV_F3_FLT, RV_F7_FCMP, RV_T6, s, t);
-		break;
-	case VM_MASM_FLE:
-		riscv_r(m, RV_OP_FP, RV_F3_FLE, RV_F7_FCMP, RV_T6, s, t);
-		break;
-	case VM_MASM_FGT:
-		riscv_r(m, RV_OP_FP, RV_F3_FLT, RV_F7_FCMP, RV_T6, t, s);
-		break;
-	case VM_MASM_FGE:
-		riscv_r(m, RV_OP_FP, RV_F3_FLE, RV_F7_FCMP, RV_T6, t, s);
-		break;
-	case VM_MASM_FUNORD:
-		/* A double equals itself unless it is a NaN. */
-		riscv_r(m, RV_OP_FP, RV_F3_FEQ, RV_F7_FCMP, RV_T6, s, s);
-		riscv_r(m, RV_OP_FP, RV_F3_FEQ, RV_F7_FCMP, RV_A4, t, t);
-		riscv_r(m, RV_OP_REG, RV_F3_AND, 0, RV_T6, RV_T6, RV_A4);
-		branch = RV_F3_BEQ;
-		break;
-	default:
-		vm_masm_fail(m, EINVAL);
-		return;
-	}
-
-	/* bnez or beqz t6, label. */
-	riscv_branch_to(m, branch, RV_T6, RV_ZERO, label);
+	riscv_fbranch(m, RV_F7_FCMP, cond, a, b, label);
 }
 
 /*
@@ -2723,6 +2681,65 @@ riscv_farith(
 
 	/* f<op>.d dst, a, b. */
 	riscv_r(m, RV_OP_FP, RV_RM_DYNAMIC, funct7, d, s, t);
+}
+
+/*
+ * Writes a comparison of two double registers by funct7 (of doubles or of
+ * singles) into t6 and the branch of cond.
+ */
+static void
+riscv_fbranch(
+	struct vm_masm *m,
+	unsigned funct7,
+	enum vm_masm_fcond cond,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b,
+	vm_masm_label label)
+{
+	unsigned s;
+	unsigned t;
+	unsigned branch;
+
+	/* The physical registers. */
+	s = riscv_freg(m, a);
+	t = riscv_freg(m, b);
+
+	/* The comparison into t6, and whether the branch is on its being 1. */
+	branch = RV_F3_BNE;
+	switch (cond) {
+	case VM_MASM_FEQ:
+		riscv_r(m, RV_OP_FP, RV_F3_FEQ, funct7, RV_T6, s, t);
+		break;
+	case VM_MASM_FNE:
+		riscv_r(m, RV_OP_FP, RV_F3_FEQ, funct7, RV_T6, s, t);
+		branch = RV_F3_BEQ;
+		break;
+	case VM_MASM_FLT:
+		riscv_r(m, RV_OP_FP, RV_F3_FLT, funct7, RV_T6, s, t);
+		break;
+	case VM_MASM_FLE:
+		riscv_r(m, RV_OP_FP, RV_F3_FLE, funct7, RV_T6, s, t);
+		break;
+	case VM_MASM_FGT:
+		riscv_r(m, RV_OP_FP, RV_F3_FLT, funct7, RV_T6, t, s);
+		break;
+	case VM_MASM_FGE:
+		riscv_r(m, RV_OP_FP, RV_F3_FLE, funct7, RV_T6, t, s);
+		break;
+	case VM_MASM_FUNORD:
+		/* A value equals itself unless it is a NaN. */
+		riscv_r(m, RV_OP_FP, RV_F3_FEQ, funct7, RV_T6, s, s);
+		riscv_r(m, RV_OP_FP, RV_F3_FEQ, funct7, RV_A4, t, t);
+		riscv_r(m, RV_OP_REG, RV_F3_AND, 0, RV_T6, RV_T6, RV_A4);
+		branch = RV_F3_BEQ;
+		break;
+	default:
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* bnez or beqz t6, label. */
+	riscv_branch_to(m, branch, RV_T6, RV_ZERO, label);
 }
 
 /*

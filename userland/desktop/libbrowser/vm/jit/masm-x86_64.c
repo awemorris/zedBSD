@@ -237,6 +237,7 @@ static void x86_jcc(struct vm_masm *m, enum vm_masm_cond cond, vm_masm_label lab
 static void x86_sse(struct vm_masm *m, unsigned prefix, unsigned wide, unsigned opcode, unsigned reg, unsigned rm);
 static void x86_fmov(struct vm_masm *m, unsigned dst, unsigned src);
 static void x86_farith(struct vm_masm *m, unsigned opcode, int commutative, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+static void x86_fbranch(struct vm_masm *m, unsigned prefix, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
 static void x86_arguments_move(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
 static int x86_reaches(uint64_t from, uint64_t to);
 static int x86_call_reaches(const struct vm_masm *m, uint64_t address);
@@ -1926,48 +1927,7 @@ vm_masm_fbranch(
 	enum vm_masm_freg b,
 	vm_masm_label label)
 {
-	unsigned s;
-	unsigned t;
-
-	/* The physical registers, the other way round for "less". */
-	s = x86_freg(m, a);
-	t = x86_freg(m, b);
-	if (cond == VM_MASM_FLT || cond == VM_MASM_FLE) {
-		s = x86_freg(m, b);
-		t = x86_freg(m, a);
-	}
-
-	/* ucomisd s, t. */
-	x86_sse(m, X86_PREFIX_PACKED, 0, 0x0f2eU, s, t);
-
-	/* The branch or the two of them. */
-	switch (cond) {
-	case VM_MASM_FEQ:
-		/* jp over the 6 bytes of je label. */
-		vm_masm_put8(m, 0x7aU);
-		vm_masm_put8(m, 6U);
-		x86_jump_to(m, 0x0f84U, label);
-		break;
-	case VM_MASM_FNE:
-		x86_jump_to(m, 0x0f85U, label);
-		x86_jump_to(m, 0x0f8aU, label);
-		break;
-	case VM_MASM_FLT:
-	case VM_MASM_FGT:
-		x86_jump_to(m, 0x0f87U, label);
-		break;
-	case VM_MASM_FLE:
-	case VM_MASM_FGE:
-		x86_jump_to(m, 0x0f83U, label);
-		break;
-	case VM_MASM_FUNORD:
-		x86_jump_to(m, 0x0f8aU, label);
-		break;
-	default:
-		/* Not a condition. */
-		vm_masm_fail(m, EINVAL);
-		break;
-	}
+	x86_fbranch(m, X86_PREFIX_PACKED, cond, a, b, label);
 }
 
 /*
@@ -2774,6 +2734,66 @@ x86_farith(
 	/* a in dst: op dst, b. */
 	x86_fmov(m, d, s);
 	x86_sse(m, X86_PREFIX_SCALAR, 0, opcode, d, t);
+}
+
+/*
+ * Writes a comparison of two double registers, of doubles (the packed prefix)
+ * or of singles (no prefix), and the branch or branches of cond.
+ * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+ * Manual (325462-093US), Volume 2 (UCOMISD, 66 0F 2E /r; UCOMISS, 0F 2E /r;
+ * Jcc: JP rel8 7A cb, JP rel32 0F 8A cd, JE 84, JNE 85, JA 87, JAE 83).
+ */
+static void
+x86_fbranch(
+	struct vm_masm *m,
+	unsigned prefix,
+	enum vm_masm_fcond cond,
+	enum vm_masm_freg a,
+	enum vm_masm_freg b,
+	vm_masm_label label)
+{
+	unsigned s;
+	unsigned t;
+
+	/* The physical registers, the other way round for "less". */
+	s = x86_freg(m, a);
+	t = x86_freg(m, b);
+	if (cond == VM_MASM_FLT || cond == VM_MASM_FLE) {
+		s = x86_freg(m, b);
+		t = x86_freg(m, a);
+	}
+
+	/* ucomisd or ucomiss s, t, as the prefix says. */
+	x86_sse(m, prefix, 0, 0x0f2eU, s, t);
+
+	/* The branch or the two of them. */
+	switch (cond) {
+	case VM_MASM_FEQ:
+		/* jp over the 6 bytes of je label. */
+		vm_masm_put8(m, 0x7aU);
+		vm_masm_put8(m, 6U);
+		x86_jump_to(m, 0x0f84U, label);
+		break;
+	case VM_MASM_FNE:
+		x86_jump_to(m, 0x0f85U, label);
+		x86_jump_to(m, 0x0f8aU, label);
+		break;
+	case VM_MASM_FLT:
+	case VM_MASM_FGT:
+		x86_jump_to(m, 0x0f87U, label);
+		break;
+	case VM_MASM_FLE:
+	case VM_MASM_FGE:
+		x86_jump_to(m, 0x0f83U, label);
+		break;
+	case VM_MASM_FUNORD:
+		x86_jump_to(m, 0x0f8aU, label);
+		break;
+	default:
+		/* Not a condition. */
+		vm_masm_fail(m, EINVAL);
+		break;
+	}
 }
 
 /*
