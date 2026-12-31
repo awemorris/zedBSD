@@ -9,9 +9,10 @@
  * The statements of a translated shader, written in order into the current
  * block.
  *
- * So far: blocks, let (a value or a pointer), var, const and const_assert,
- * the assignments (plain, compound, discarding, ++ and --), if, the calls of
- * functions and return.  The loops and switches come later.
+ * Here: blocks, let (a value or a pointer), var, const and const_assert, the
+ * assignments (plain, compound, discarding, ++ and --), if, the calls of
+ * functions and return.  The loops, the switches, break, continue and discard
+ * are in emit-flow.c.
  *
  * A list stops at the first statement that cannot go on, which the check's
  * flows say, or once the block has ended: what follows is never run.
@@ -138,6 +139,26 @@ statement_one(
 		break;
 	case WGSL_NODE_RETURN:
 		statement_return(emitter, node);
+		break;
+	case WGSL_NODE_LOOP:
+	case WGSL_NODE_FOR:
+	case WGSL_NODE_WHILE:
+		wgsl_emit_loop(emitter, node);
+		break;
+	case WGSL_NODE_SWITCH:
+		wgsl_emit_switch(emitter, node);
+		break;
+	case WGSL_NODE_BREAK:
+		wgsl_emit_break(emitter);
+		break;
+	case WGSL_NODE_BREAK_IF:
+		/* The loop writes it as its way back to the header. */
+		break;
+	case WGSL_NODE_CONTINUE:
+		wgsl_emit_continue(emitter);
+		break;
+	case WGSL_NODE_DISCARD:
+		wgsl_emit_discard(emitter);
 		break;
 	default:
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
@@ -377,7 +398,7 @@ statement_block(
 
 /*
  * A return: the value the function gives, or for a function that returns early
- * the write of its result and the way out of its loop.
+ * the write of its result and the way out of its frame and its loops.
  */
 static void
 statement_return(
@@ -402,11 +423,11 @@ statement_return(
 		return;
 	}
 
-	/* An early return stores the result and leaves the loop. */
+	/* An early return stores the result and leaves the function. */
 	if (value != 0U) {
 		operands[0] = frame->result;
 		operands[1] = value;
 		wgsl_emit_void(emitter, SPV_OP_STORE, operands, 2U);
 	}
-	wgsl_emit_branch(emitter, frame->leave);
+	wgsl_emit_return(emitter);
 }

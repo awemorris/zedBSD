@@ -164,8 +164,9 @@ wgsl_emit_effects(
 	uint32_t node;
 	uint32_t right;
 
-	/* The translation's own marking first. */
+	/* The translation's own marking first, then the loops the flow cases mark. */
 	wgsl_emit_effects_real(emitter);
+	emit_flow_mark(emitter);
 
 	/* Each && and || of the module. */
 	nodes = emitter->tree->nodes;
