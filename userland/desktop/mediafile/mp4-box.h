@@ -194,12 +194,12 @@ int mf_mp4_media_header(const struct mf_box *mdia, uint32_t *timescale, struct m
  * info->private_data.
  *
  * An encrypted entry ("encv", "enca") is read like any other: its codec
- * stays MEDIA_CODEC_UNKNOWN, which the caller refuses.
+ * stays MEDIA_CODEC_UNKNOWN, which the caller refuses.  An Opus track whose
+ * dOps no OpusHead can be made of has MEDIA_CODEC_UNKNOWN too.
  *
  * Returns 0 (also when there is no description or the entry is too short:
  * the track then has only what was found), ENOMEM, or EINVAL for a
- * configuration larger than MF_PRIVATE_MAX or a dOps that no OpusHead can
- * be made of.
+ * configuration larger than MF_PRIVATE_MAX.
  *
  * Spec: ISO/IEC 14496-12:2015, 8.5.2 (stsd), 12.1.3 (VisualSampleEntry),
  * 12.2.3 (AudioSampleEntry), 12.1.4 (pasp), 12.1.5 (colr); ISO/IEC
