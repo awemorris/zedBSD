@@ -20,9 +20,17 @@ service \- control the services of the system
 .br
 \fBservice\fR \fBreload\fR
 .br
+\fBservice\fR \fBoption\fR \fIname\fR [\fBlist\fR]
+.br
+\fBservice\fR \fBoption\fR \fIname\fR \fBset\fR \fIoption\fR \fIvalue\fR...
+.br
+\fBservice\fR \fBoption\fR \fIname\fR \fBunset\fR \fIoption\fR
+.br
 \fBservice\fR
 .SH DESCRIPTION
 Show and control the services that \fBinit\fR manages, by sending requests to it. Without operands, the command reads commands, one per line, from standard input, as an interactive console.
+.PP
+\fBservice option\fR asks \fBinit\fR nothing: it reads and writes files only, so it works while \fBinit\fR does not answer. Listing options needs no privilege. Every other command, and the console, needs the superuser.
 .PP
 At a terminal the console edits the line as \fBsh\fR(1) does by default: the arrows, Home, End and Delete, backspace, and Ctrl-A, Ctrl-E, Ctrl-K, Ctrl-U and Ctrl-W. The up and down arrows call back the commands typed before. Ctrl-C drops the line, and Ctrl-D on an empty line, \fBexit\fR or \fBquit\fR leaves the console. From a pipe or a file each line is taken as it is.
 .SH OPTIONS
@@ -53,13 +61,24 @@ Disable a service in \fB/etc/rc.conf\fR.
 .TP
 \fBreload\fR
 Read the definitions and the configuration again.
+.TP
+\fBoption\fR \fIname\fR [\fBlist\fR]
+List the options that the definition of the service declares (see \fBservice.d\fR(5)), with the value of each, whether that value is set in \fB/etc/rc.conf\fR or is the default, and what the option does. A setting in \fB/etc/rc.conf\fR that no option declares, such as a misspelt name, is listed at the end.
+.TP
+\fBoption\fR \fIname\fR \fBset\fR \fIoption\fR \fIvalue\fR...
+Save the value in the settings of the service in \fB/etc/rc.conf\fR. Several words are joined by one space. A switch takes \fBon\fR, \fByes\fR, \fBtrue\fR, \fB1\fR, \fBoff\fR, \fBno\fR, \fBfalse\fR or \fB0\fR, and \fBon\fR or \fBoff\fR is saved. Only the line of that setting is written: comments and every other line stay as they are.
+.TP
+\fBoption\fR \fIname\fR \fBunset\fR \fIoption\fR
+Take the setting out of \fB/etc/rc.conf\fR, which puts the option back to its default. A setting that no option declares can be taken out too.
+.PP
+A setting that is changed takes effect the next time the service starts; \fBservice restart\fR \fIname\fR starts it again. The login of the text console, \fBgetty_console\fR, starts again after every logout, so it takes a new setting at the next login. Running \fBservice restart getty_console\fR on the console ends the login that runs it.
 .SH FILES
 .TP
 /etc/defaults/rc.conf
 The defaults of the release, read before \fB/etc/rc.conf\fR, which overrides them key by key.
 .TP
 /etc/rc.conf
-The enabled state of the services.
+The enabled state and the settings of the services.
 .TP
 /etc/service.d/
 The definitions of the services.
@@ -72,6 +91,15 @@ Restart the log daemon:
 service restart syslogd
 .EE
 .RE
+.PP
+Swap Caps Lock and the left Ctrl key on the text console from the next login on:
+.RS
+.EX
+service option getty_console set swap_ctrl_caps on
+.EE
+.RE
 .SH SEE ALSO
+.BR rc.conf (5),
+.BR service.d (5),
 .BR init (8),
 .BR syslogd (8)
