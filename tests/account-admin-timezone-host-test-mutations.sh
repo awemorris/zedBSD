@@ -68,7 +68,7 @@ mutate M6 main.c 's/(admin_write\(ADMIN_TIMEZONE_FILE, )0644/${1}0600/'
 # M7: the line has no line end.
 mutate M7 main.c 's/(char line\[80\];.*?)"%s\\n"/${1}"%s"/s'
 # M8: the request is not dispatched to the time zone's writer.
-mutate M8 main.c 's/if \(request->operation == ADMIN_SYSTEM_TIMEZONE\) \{\n\t\treason = admin_system_timezone\(request\);\n\t\treturn reason;\n\t\}//'
+mutate M8 main.c 's/if \(request->operation == ADMIN_SYSTEM_TIMEZONE\) \{\n\t\treason = admin_system_timezone\(request\);\n\t\taccount_files_unlock\(\);\n\t\treturn reason;\n\t\}//'
 # M9: root's request is read as the language.
 mutate M9 edit.c 's/request->operation = ADMIN_SYSTEM_TIMEZONE;/request->operation = ADMIN_SYSTEM_LANGUAGE;/'
 # M10: root's request takes more than one value.
