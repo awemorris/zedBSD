@@ -641,7 +641,13 @@ recovery` and `UNLOCK recovery`, then the code's line), and lists `recovery`
 first in the `STYLES` of an account without a password, never beside
 `password`. A wrong code is delayed as any wrong secret. The screens offer it
 in the password's place, as `Recovery code`, and send what is typed as it is.
-No program makes a code yet.
+
+Only the installer makes a code. A user set up with a Secure PIN and without a
+password is shown it once, to write down
+([the installer](../specs/installer.md)), and the installed `/etc/passkey` gets
+the line with its hash. Settings neither makes nor shows a code, so an account
+whose line was taken away, or that lost its code, gets no new one there; it
+can be given a password.
 
 The console `login` asks an account without a password for its PIN or its
 recovery code (`Secure PIN or recovery code:`): four to six digits are checked
@@ -816,9 +822,9 @@ wrong one of the lock screen does, and a Secure PIN the chip did not judge does
 not ([The Secure PIN](#the-secure-pin)). A security key does not
 confirm a change of the PIN yet.
 
-**Not implemented yet.** No program makes a recovery code yet, so an account
-that has no password and whose PIN is unset, or waits for its next try, cannot
-confirm a change.
+An account that has no password and whose PIN is unset, or waits for its next
+try, confirms with its [recovery code](#the-recovery-code); without one it
+cannot confirm a change.
 
 **The end.** The person's Cancel, a minute without a touch, the lock, a sleep,
 the power button, the program's window closing or five minutes in all end the
