@@ -172,11 +172,11 @@ async function at(id, scroll) {
 
 	/* The forms of a write, and what is none. */
 	four.rangeStart = '25%';
-	edge('an offset alone', four.rangeStart, 'null', 25, 'percent');
+	edge('an offset alone', four.rangeStart, 'none', 25, 'percent');
 	four.rangeStart = CSS.px(10);
-	edge('a numeric value', four.rangeStart, 'null', 10, 'px');
+	edge('a numeric value', four.rangeStart, 'none', 10, 'px');
 	four.rangeStart = { offset: CSS.percent(20) };
-	edge('an offset in an object', four.rangeStart, 'null', 20, 'percent');
+	edge('an offset in an object', four.rangeStart, 'none', 20, 'percent');
 	four.rangeStart = 'contain calc(10% + 5px)';
 	check('a calculation', four.rangeStart.offset instanceof CSSMathSum, true);
 	four.rangeStart = 'normal';
