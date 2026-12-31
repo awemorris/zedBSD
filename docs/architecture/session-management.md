@@ -139,6 +139,13 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      start, so they are so before `sessiond` runs and when a device is plugged
      in; `sessiond` opens them for the compositor that holds the seat and sets
      the same mode when it takes the seat.
+   - What was opened before is taken back: the device the login screen is given,
+     or a session that no login screen precedes (the automatic login, a session
+     started again after a crash), is made that compositor's only open
+     (`EVIOCREVOKEOTHERS`), so other processes that hold it open read nothing
+     more. A session started from the login screen is not, as the two read side
+     by side for a moment while the display is handed over; the login screen's
+     own hand-over already revoked the others.
 2. **Executing the Session Script**:
    - Switches UID, GID, and supplementary groups to the authenticated user.
    - Executes `/etc/keiland/session`, which starts `/usr/bin/wayland --session --control-fd=<fd>`

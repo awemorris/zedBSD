@@ -53,8 +53,13 @@
  * FAIL errno.  Only the compositor that holds the seat now (the greeter
  * while it runs, then the session, then the greeter a Log Out starts) has
  * its requests granted; the others hear FAIL EPERM.  A descriptor given
- * before stays with the compositor until it closes it or ends (the same
- * as a node opened before its owner changed).
+ * before stays with the compositor until it closes it or ends, or until the
+ * device is taken back for a new holder: the descriptor the login screen,
+ * or a session that no login screen precedes, is given is made the
+ * device's only open (EVIOCREVOKEOTHERS) before it is answered, so what
+ * other processes opened of that device before reads nothing more.  A
+ * session that starts from the login screen is not: the two read side by
+ * side for a moment while the display is handed over.
  *
  * At a Log Out the requests wait, unread on their sockets, until the
  * session before has ended and what it left is gone (session.c); they are
@@ -175,6 +180,9 @@ static struct rdp_control_slot seat_rdp_controls[SEAT_RDP_CONTROLS_MAX];
  */
 static int seat_holder = -1;
 
+/* Set when the holder is given each device as its only open (sessiond_seat_hold). */
+static int seat_alone;
+
 /*
  * Set from a Log Out until the session before is gone: the compositors'
  * seat sockets are then not read, so a request stays on its socket until
@@ -193,6 +201,7 @@ static void seat_events_fail(const char *what, int error);
 static void seat_socket_read(struct seat_socket *socket);
 static void seat_socket_close(struct seat_socket *socket);
 static void seat_request(struct seat_socket *socket, const char *line);
+static int seat_revoke_others(const char *name, int descriptor);
 static int seat_node_open(const char *name, int *descriptor);
 static void seat_answer(int socket, int error, int descriptor);
 static void seat_rdp_listen_open(void);
@@ -307,6 +316,7 @@ sessiond_seat_restore(
 
 	/* No compositor has the input devices opened for it any more. */
 	seat_holder = -1;
+	seat_alone = 0;
 }
 
 /*
@@ -470,15 +480,18 @@ sessiond_seat_socket(
 /*
  * Gives the seat's input devices to the compositor on a seat socket
  * (sessiond's end): its OPEN requests are granted from now on, and the
- * other compositors' refused.
+ * other compositors' refused.  With alone set, each device it is given is
+ * made its only open: the other opens of the device are revoked.
  */
 void
 sessiond_seat_hold(
-	int own)
+	int own,
+	int alone)
 {
 	/* The holder. */
 	seat_holder = own;
-	sessiond_log("SESSIOND SEAT holder socket=%d", own);
+	seat_alone = alone;
+	sessiond_log("SESSIOND SEAT holder socket=%d alone=%d", own, alone);
 }
 
 /*
@@ -766,8 +779,10 @@ seat_socket_close(
 	struct seat_socket *socket)
 {
 	/* The holder that ended holds nothing; the slot is free again. */
-	if (seat_holder == socket->descriptor)
+	if (seat_holder == socket->descriptor) {
 		seat_holder = -1;
+		seat_alone = 0;
+	}
 	(void)close(socket->descriptor);
 	if (socket->rdp_only && socket->rdp_owner_fd >= 0)
 		(void)close(socket->rdp_owner_fd);
@@ -829,6 +844,14 @@ seat_request(
 		descriptor = -1;
 		error = EPERM;
 		sessiond_log("SESSIOND SEAT open node=%.16s error=%d rdp_virtual=1", name, error);
+	} else if (error == 0 && !socket->rdp_only && seat_alone) {
+		/* The device becomes this holder's alone before it is given. */
+		error = seat_revoke_others(name, descriptor);
+		if (error != 0) {
+			(void)close(descriptor);
+			descriptor = -1;
+		}
+		sessiond_log("SESSIOND SEAT open node=%.16s error=%d holder=1", name, error);
 	} else {
 		sessiond_log("SESSIOND SEAT open node=%.16s error=%d holder=1", name, error);
 	}
@@ -837,6 +860,34 @@ seat_request(
 	seat_answer(socket->descriptor, error, descriptor);
 	if (descriptor >= 0)
 		(void)close(descriptor);
+}
+
+/*
+ * Makes the descriptor its device's only open (EVIOCREVOKEOTHERS).
+ *
+ * Reports 0 when the descriptor may be given, and ENODEV when the device
+ * went meanwhile.  Another failure is logged and reports 0: the holder is
+ * still given its device rather than left without input.
+ */
+static int
+seat_revoke_others(
+	const char *name,
+	int descriptor)
+{
+	int value;
+	int result;
+
+	/* Every other open of the device ends. */
+	value = 0;
+	result = ioctl(descriptor, EVIOCREVOKEOTHERS, &value);
+	if (result == 0)
+		return 0;
+	if (errno == ENODEV)
+		return ENODEV;
+	sessiond_log("SESSIOND SEAT revoke node=%.16s errno=%d", name, errno);
+
+	/* Succeeded: given as it is. */
+	return 0;
 }
 
 /*

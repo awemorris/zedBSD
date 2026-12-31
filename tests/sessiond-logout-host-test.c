@@ -196,6 +196,7 @@ int test_replaced_end;
 static long long test_clock(void);
 static void test_check(int condition, const char *name, const char *what);
 static int test_logged(const char *part);
+static const char *test_first_logged(const char *part);
 static void *test_watch(void *argument);
 static void test_write_script(const char *name, const char *body);
 static void test_write_input_node(void);
@@ -564,7 +565,7 @@ sessiond_greeter_prepare(
 	error = sessiond_seat_socket(&own, &child);
 	if (error != 0)
 		return error;
-	sessiond_seat_hold(own);
+	sessiond_seat_hold(own, 1);
 	written = write(child, "OPEN event9999\n", 15U);
 	if (written != 15)
 		return EIO;
@@ -922,6 +923,20 @@ test_check(
 	}
 }
 
+/* The first line logged that holds a text, NULL for none. */
+static const char *
+test_first_logged(
+	const char *part)
+{
+	unsigned index;
+
+	for (index = 0U; index < test_line_count; index++) {
+		if (strstr(test_lines[index], part) != NULL)
+			return test_lines[index];
+	}
+	return NULL;
+}
+
 /* Tells whether a line sessiond logged holds the words. */
 static int
 test_logged(
@@ -1131,6 +1146,7 @@ test_scenario(
 	char child_text[2048];
 	const char *prefix;
 	const char *child_part;
+	const char *holder;
 	int error;
 	int gone;
 
@@ -1220,6 +1236,11 @@ test_scenario(
 		test_stop_wanted = 1;
 		(void)snprintf(body, sizeof(body), "%s%s: > %s/running\n%s", head_text, child_part, test_directory, wait_bounded);
 	}
+	/* A sign-in from the login screen: it is still on the display when the session starts. */
+	if (strcmp(name, "signed") == 0) {
+		(void)snprintf(body, sizeof(body), "%s%sprintf 'RELEASED\\n' >&3\nexit 0\n", head_text, logout);
+		daemon.greeter_pid = 4;
+	}
 	test_write_script(name, body);
 	error = chdir(test_directory);
 	if (error != 0) {
@@ -1306,6 +1327,16 @@ test_scenario(
 		}
 		return (int)test_failures;
 	}
+
+	/*
+	 * The session's devices are made its own only when no login screen was
+	 * on the display as it started (the first holder named).
+	 */
+	holder = test_first_logged("SEAT holder ");
+	if (strcmp(name, "signed") == 0)
+		test_check(holder != NULL && strstr(holder, "alone=0") != NULL, name, "a session from the login screen reads side by side");
+	else
+		test_check(holder != NULL && strstr(holder, "alone=1") != NULL, name, "a session without a login screen is given its own");
 
 	/* What each scenario must show. */
 	error = strcmp(name, "crash");

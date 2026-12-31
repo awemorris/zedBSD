@@ -637,7 +637,7 @@ greeter_start(
 	(void)close(pair[1]);
 	if (seat_child >= 0) {
 		(void)close(seat_child);
-		sessiond_seat_hold(seat_own);
+		sessiond_seat_hold(seat_own, 1);
 	}
 	greeter->socket = pair[0];
 	(void)fcntl(greeter->socket, F_SETFD, FD_CLOEXEC);

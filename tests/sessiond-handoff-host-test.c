@@ -476,7 +476,7 @@ seat_session(
 
 	if (sessiond_seat_socket(&own, &child) != 0)
 		die("seat socket", 0);
-	sessiond_seat_hold(own);
+	sessiond_seat_hold(own, 1);
 	return child;
 }
 

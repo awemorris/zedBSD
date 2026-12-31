@@ -315,7 +315,8 @@ sessiond_session_run(
 	(void)close(pair[1]);
 	if (seat_child >= 0) {
 		(void)close(seat_child);
-		sessiond_seat_hold(seat_own);
+		/* Without a login screen on the display nothing else is to read them; with one, the two read side by side a moment. */
+		sessiond_seat_hold(seat_own, daemon->greeter_pid <= 0);
 	}
 	control = pair[0];
 	(void)fcntl(control, F_SETFD, FD_CLOEXEC);
