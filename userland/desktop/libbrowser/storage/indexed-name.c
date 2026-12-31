@@ -81,6 +81,7 @@ wb_idb_name_read(
 	int fields;
 	int error;
 
+	/* Refuses a missing argument. */
 	if (text == NULL || name == NULL)
 		return EINVAL;
 

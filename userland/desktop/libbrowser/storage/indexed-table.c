@@ -230,6 +230,7 @@ wb_idb_table_find(
 	if (entry == NULL)
 		return NULL;
 
+	/* Compares its key with the one asked for. */
 	order = wb_idb_key_compare(entry->key, entry->key_length, key, key_length);
 	if (order != 0)
 		return NULL;

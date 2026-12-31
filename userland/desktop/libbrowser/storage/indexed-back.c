@@ -18,6 +18,7 @@
 #include <errno.h>
 
 static int back_keys_check(const struct wb_idb_key_list *keys);
+static int back_run_write(struct wb_buffer *out, uint32_t index, const struct wb_idb_key_list *keys);
 static void back_take_back(struct wb_buffer *out, size_t start);
 static int back_run_keys_check(const struct wb_idb_back_run *run);
 
@@ -30,9 +31,7 @@ wb_idb_back_append(
 	uint32_t index,
 	const struct wb_idb_key_list *keys)
 {
-	const struct wb_buffer *key;
 	size_t start;
-	size_t at;
 	int error;
 
 	/* Index numbers start at 1. */
@@ -48,19 +47,9 @@ wb_idb_back_append(
 	if (error != 0)
 		return error;
 
-	/* The head of the run. */
+	/* Writes the run; a half-made one is taken out again. */
 	start = out->length;
-	error = wb_idb_varint_append(out, index);
-	if (error == 0)
-		error = wb_idb_varint_append(out, keys->count);
-
-	/* The keys one after another. */
-	for (at = 0; error == 0 && at < keys->count; at++) {
-		key = &keys->items[at].key;
-		error = wb_buffer_append(out, key->data, key->length);
-	}
-
-	/* A half-made run is taken out again. */
+	error = back_run_write(out, index, keys);
 	if (error != 0) {
 		back_take_back(out, start);
 		return error;
@@ -92,9 +81,12 @@ wb_idb_back_check(
 	at = 0;
 	previous = 0;
 	for (;;) {
+		/* Takes the next run, which measures its keys. */
 		error = wb_idb_back_next(bytes, length, &at, &run, &present);
 		if (error != 0)
 			return error;
+
+		/* The end of the list. */
 		if (!present)
 			break;
 
@@ -103,6 +95,7 @@ wb_idb_back_check(
 			return EINVAL;
 		previous = run.index;
 
+		/* The keys of the run ascend. */
 		error = back_run_keys_check(&run);
 		if (error != 0)
 			return error;
@@ -131,6 +124,7 @@ wb_idb_back_next(
 	size_t used;
 	int error;
 
+	/* Refuses a missing argument. */
 	if (at == NULL || run == NULL || present == NULL || (bytes == NULL && length != 0))
 		return EINVAL;
 	*present = 0;
@@ -189,6 +183,7 @@ wb_idb_back_key(
 	size_t used;
 	int error;
 
+	/* Refuses a missing argument. */
 	if (run == NULL || at == NULL || key == NULL || key_length == NULL || present == NULL)
 		return EINVAL;
 	*present = 0;
@@ -246,6 +241,39 @@ back_keys_check(
 	return 0;
 }
 
+/* Writes the head of a run and its keys one after another. */
+static int
+back_run_write(
+	struct wb_buffer *out,
+	uint32_t index,
+	const struct wb_idb_key_list *keys)
+{
+	const struct wb_buffer *key;
+	size_t at;
+	int error;
+
+	/* The index number. */
+	error = wb_idb_varint_append(out, index);
+	if (error != 0)
+		return error;
+
+	/* The count of keys. */
+	error = wb_idb_varint_append(out, keys->count);
+	if (error != 0)
+		return error;
+
+	/* The keys, which end by themselves. */
+	for (at = 0; at < keys->count; at++) {
+		key = &keys->items[at].key;
+		error = wb_buffer_append(out, key->data, key->length);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the run is written. */
+	return 0;
+}
+
 /* Cuts a buffer back to a length it had. */
 static void
 back_take_back(
@@ -276,9 +304,12 @@ back_run_keys_check(
 	before = NULL;
 	before_length = 0;
 	for (;;) {
+		/* Takes the next key. */
 		error = wb_idb_back_key(run, &at, &key, &key_length, &present);
 		if (error != 0)
 			return error;
+
+		/* The end of the run. */
 		if (!present)
 			break;
 
