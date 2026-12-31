@@ -283,6 +283,14 @@ struct input_absinfo {
 	_IOR(KERN_EVDEV_IOC_GROUP, 0x40 + (axis), struct input_absinfo)
 #define EVIOCGRAB _IOW(KERN_EVDEV_IOC_GROUP, 0x90, int)
 
+/*
+ * Makes this open the device's only one: every other open of it reads
+ * nothing more (ENODEV, and POLLERR with POLLHUP from poll) and is only to
+ * be closed.  Opens made later are not affected.  Only the superuser may;
+ * the argument points to 0.
+ */
+#define EVIOCREVOKEOTHERS _IOW(KERN_EVDEV_IOC_GROUP, 0x92, int)
+
 #ifdef __cplusplus
 }
 #endif
