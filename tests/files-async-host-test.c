@@ -85,6 +85,9 @@ static char test_fast[FM_PATH_MAX];
 static int test_stat_fails;
 static int test_open_error;
 
+/* A link that leads to what stands for another file system (empty for none). */
+static char test_far[FM_PATH_MAX];
+
 /* The checks made and failed. */
 static unsigned test_checks;
 static unsigned test_failures;
@@ -1751,6 +1754,20 @@ test_drops(
 	snprintf(made, sizeof(made), "%s/drop-d", here);
 	check("drop: on this computer's disk moves", access(source, F_OK) != 0 && access(made, F_OK) == 0);
 
+	/* On a link in the server's mount that leads to another file system: the mounts cannot tell, and the item is copied. */
+	snprintf(made, sizeof(made), "%s/drop-far", test_fast);
+	make_folder(made);
+	snprintf(test_far, sizeof(test_far), "%s/drop-link", gate_slow);
+	check("drop: a link to another file system", symlink(made, test_far) == 0);
+	check("drop: the mounts take the link for the server's", fm_mounts_same(gate_slow, test_far) == 1);
+	snprintf(source, sizeof(source), "%s/drop-e", gate_slow);
+	make_file(source);
+	drop_one(app, source, test_far);
+	snprintf(made, sizeof(made), "%s/drop-far/drop-e", test_fast);
+	check("drop: through a link to another file system arrives", access(made, F_OK) == 0);
+	check("drop: through a link to another file system copies", access(source, F_OK) == 0);
+	test_far[0] = '\0';
+
 	go_folder(app, test_fast);
 	settle(app);
 	fm_mounts_set(NULL, 0U);
@@ -1894,6 +1911,7 @@ __wrap_stat(
 	struct stat *status)
 {
 	size_t length;
+	int error;
 
 	gate_pass(path, 0);
 	length = strlen(gate_slow);
@@ -1901,7 +1919,10 @@ __wrap_stat(
 		errno = EIO;
 		return -1;
 	}
-	return __real_stat(path, status);
+	error = __real_stat(path, status);
+	if (error == 0 && test_far[0] != '\0' && strcmp(path, test_far) == 0)
+		status->st_dev += 1U;
+	return error;
 }
 
 int

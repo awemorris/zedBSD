@@ -2751,6 +2751,16 @@ still waiting. A mount whose server does not answer is told apart from a folder
 that cannot be opened. A folder already shown keeps its old items until the new
 reading is complete, and the desktop never shows a reading part way.
 
+## What a drop does in Files
+
+A drop without a key held moves the items within a file system and copies them
+to another one. The window decides as far as the names of the mounts tell
+(`fm_mounts_same`): different mounts, one of them a server's, make a copy.
+Where they do not tell, or one mount holds both paths, the drop asks for
+`FM_TASK_DROP`: a move whose plan first compares the file system of the first
+item with that of the folder, through a link too, and turns into a copy when
+they differ. The log and the Undo history name what the operation became.
+
 ## Files and cloud storage badges
 
 Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously
