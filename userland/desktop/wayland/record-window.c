@@ -54,13 +54,6 @@
 /* The longest side of a window's picture: what the recorder takes (the GPU's largest image may be less). */
 #define WINDOW_SIDE_MOST	16384U
 
-/* The most levels of sub-surfaces the picture's mark follows (subsurface.c's own limit). */
-#define WINDOW_DEPTH	16U
-
-/* The mark's start and step (FNV-1a, 64 bits). */
-#define MARK_START	0xcbf29ce484222325ULL
-#define MARK_PRIME	0x00000100000001b3ULL
-
 /* What a window's picture takes of the pointer. */
 #define WINDOW_POINTER_NONE	0U	/* nothing: it is not the window's, or its place tells a secret */
 #define WINDOW_POINTER_CURSOR	1U	/* the cursor and a drag's icon, as the frame draws them */
@@ -90,8 +83,6 @@ static void window_draw_surface(struct kwl_server *server, struct kwl_list *comm
 static int window_covered(struct kwl_server *server);
 static unsigned window_pointer(struct kwl_server *server, const struct kwl_object *window);
 static void window_draw_parts(struct kwl_server *server, struct kwl_list *command, struct kwl_object *window);
-static uint64_t mark_word(uint64_t mark, uint64_t word);
-static uint64_t mark_surface(uint64_t mark, const struct kwl_object *surface, int32_t x, int32_t y, unsigned depth);
 static uint64_t mark_pointer(struct kwl_server *server, uint64_t mark, const struct kwl_object *window, const VkRect2D *rect);
 static void window_pass(struct kwl_server *server, struct kwl_list *command, struct kwl_object *window, const VkRect2D *rect);
 static VkResult window_make_pass(struct kwl_compose *compose);
@@ -412,7 +403,7 @@ kwl_record_window_mark(
 	int error;
 
 	/* The ground's appearance, and the body's size and scale. */
-	mark = mark_word(MARK_START, server->dark);
+	mark = kwl_mark_word(KWL_MARK_START, server->dark);
 	window = record_window.window;
 	if (window == NULL)
 		return mark | 1U;
@@ -423,18 +414,18 @@ kwl_record_window_mark(
 		return mark | 1U;
 
 	/* The body's size and the scale. */
-	mark = mark_word(mark, rect.extent.width);
-	mark = mark_word(mark, rect.extent.height);
+	mark = kwl_mark_word(mark, rect.extent.width);
+	mark = kwl_mark_word(mark, rect.extent.height);
 	scale = window_scale(server, window);
-	mark = mark_word(mark, scale);
+	mark = kwl_mark_word(mark, scale);
 
 	/* The window and its sheets, from the body's corner: where the window lies on the desktop is not in the picture. */
 	window_origin(server, window, &x, &y);
-	mark = mark_surface(mark, window, x - rect.offset.x, y - rect.offset.y, 0U);
+	mark = kwl_subsurface_mark(mark, window, x - rect.offset.x, y - rect.offset.y);
 	count = window_sheets(server, window, sheets);
 	for (index = 0U; index < count; index++) {
 		window_origin(server, sheets[index], &x, &y);
-		mark = mark_surface(mark, sheets[index], x - rect.offset.x, y - rect.offset.y, 0U);
+		mark = kwl_subsurface_mark(mark, sheets[index], x - rect.offset.x, y - rect.offset.y);
 	}
 
 	/* The popups. */
@@ -446,7 +437,7 @@ kwl_record_window_mark(
 
 		/* At its place on the window. */
 		window_origin(server, root, &x, &y);
-		mark = mark_surface(mark, popups[index], x + left - rect.offset.x, y + top - rect.offset.y, 0U);
+		mark = kwl_subsurface_mark(mark, popups[index], x + left - rect.offset.x, y + top - rect.offset.y);
 	}
 
 	/* Succeeded: with the pointer over them. */
@@ -1364,62 +1355,6 @@ window_make_image(
 	return VK_SUCCESS;
 }
 
-/* Mixes one value into a mark. */
-static uint64_t
-mark_word(
-	uint64_t mark,
-	uint64_t word)
-{
-	unsigned index;
-
-	/* Byte by byte. */
-	for (index = 0U; index < 8U; index++) {
-		mark ^= (word >> (index * 8U)) & 0xffU;
-		mark *= MARK_PRIME;
-	}
-
-	/* Succeeded: the mark with it. */
-	return mark;
-}
-
-/* Mixes a surface drawn at a place, and its sub-surfaces at theirs, into a mark. */
-static uint64_t
-mark_surface(
-	uint64_t mark,
-	const struct kwl_object *surface,
-	int32_t x,
-	int32_t y,
-	unsigned depth)
-{
-	const struct kwl_object *child;
-	uint32_t width;
-	uint32_t height;
-
-	/* The surface, its latest commit, its place and size. */
-	kwl_surface_size(surface, &width, &height);
-	mark = mark_word(mark, (uint64_t)(uintptr_t)surface);
-	mark = mark_word(mark, surface->adoptions);
-	mark = mark_word(mark, (uint32_t)x);
-	mark = mark_word(mark, (uint32_t)y);
-	mark = mark_word(mark, width);
-	mark = mark_word(mark, height);
-	if (depth >= WINDOW_DEPTH)
-		return mark;
-
-	/* Its sub-surfaces in their order, each on its side. */
-	for (child = surface->sub_children; child != NULL; child = child->sub_next) {
-		if (child->dead || child->current == NULL)
-			continue;
-
-		/* Its side of the parent. */
-		mark = mark_word(mark, child->sub_above);
-		mark = mark_surface(mark, child, x + child->sub_x, y + child->sub_y, depth + 1U);
-	}
-
-	/* Succeeded: the mark with them. */
-	return mark;
-}
-
 /* Mixes what the picture takes of the pointer into a mark. */
 static uint64_t
 mark_pointer(
@@ -1433,44 +1368,44 @@ mark_pointer(
 
 	/* Nothing of a pointer the picture does not take: its moves elsewhere change nothing. */
 	pointer = window_pointer(server, window);
-	mark = mark_word(mark, pointer);
+	mark = kwl_mark_word(mark, pointer);
 	if (pointer == WINDOW_POINTER_NONE)
 		return mark;
 
 	/* Its place on the window. */
-	mark = mark_word(mark, (uint32_t)(server->pointer_x - rect->offset.x));
-	mark = mark_word(mark, (uint32_t)(server->pointer_y - rect->offset.y));
-	mark = mark_word(mark, server->pointer_unmoved);
+	mark = kwl_mark_word(mark, (uint32_t)(server->pointer_x - rect->offset.x));
+	mark = kwl_mark_word(mark, (uint32_t)(server->pointer_y - rect->offset.y));
+	mark = kwl_mark_word(mark, server->pointer_unmoved);
 	if (pointer == WINDOW_POINTER_ARROW)
 		return mark;
 
 	/* What the cursor looks like. */
-	mark = mark_word(mark, server->cursor_hidden);
-	mark = mark_word(mark, (uint64_t)(uintptr_t)server->cursor_client);
+	mark = kwl_mark_word(mark, server->cursor_hidden);
+	mark = kwl_mark_word(mark, (uint64_t)(uintptr_t)server->cursor_client);
 	surface = server->cursor_surface;
-	mark = mark_word(mark, (uint64_t)(uintptr_t)surface);
+	mark = kwl_mark_word(mark, (uint64_t)(uintptr_t)surface);
 	if (surface != NULL)
-		mark = mark_word(mark, surface->adoptions);
+		mark = kwl_mark_word(mark, surface->adoptions);
 
 	/* The hotspot, the shape and the frame's edges. */
-	mark = mark_word(mark, (uint32_t)server->cursor_hotspot_x);
-	mark = mark_word(mark, (uint32_t)server->cursor_hotspot_y);
-	mark = mark_word(mark, server->cursor_shape);
-	mark = mark_word(mark, server->frame_edges);
+	mark = kwl_mark_word(mark, (uint32_t)server->cursor_hotspot_x);
+	mark = kwl_mark_word(mark, (uint32_t)server->cursor_hotspot_y);
+	mark = kwl_mark_word(mark, server->cursor_shape);
+	mark = kwl_mark_word(mark, server->frame_edges);
 
 	/* The window's own drag: its icon and what the drop would do. */
-	mark = mark_word(mark, server->dnd_active);
+	mark = kwl_mark_word(mark, server->dnd_active);
 	if (!server->dnd_active)
 		return mark;
 
 	/* The drag's state and icon. */
-	mark = mark_word(mark, server->dnd_state);
+	mark = kwl_mark_word(mark, server->dnd_state);
 	surface = server->dnd_icon;
-	mark = mark_word(mark, (uint64_t)(uintptr_t)surface);
+	mark = kwl_mark_word(mark, (uint64_t)(uintptr_t)surface);
 	if (surface != NULL) {
-		mark = mark_word(mark, surface->adoptions);
-		mark = mark_word(mark, (uint32_t)surface->offset_x);
-		mark = mark_word(mark, (uint32_t)surface->offset_y);
+		mark = kwl_mark_word(mark, surface->adoptions);
+		mark = kwl_mark_word(mark, (uint32_t)surface->offset_x);
+		mark = kwl_mark_word(mark, (uint32_t)surface->offset_y);
 	}
 
 	/* Succeeded: the mark with the cursor. */

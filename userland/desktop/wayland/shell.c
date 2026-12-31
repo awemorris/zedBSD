@@ -4079,6 +4079,8 @@ draw_backdrop(
 	float position)
 {
 	struct glass_shape shape;
+	struct kwl_object *desktop;
+	uint64_t scene;
 	unsigned index;
 	int started;
 	int shown;
@@ -4096,20 +4098,25 @@ draw_backdrop(
 	shape.set = glass_wallpaper_set(server);
 	glass_shape_draw(server, command, &shape);
 
-	/* The desktop's icons on it (desktop.c). */
+	/* The desktop's icons on it (desktop.c); their surface's images are part of what the scene is made from. */
 	kwl_desktop_draw(server, command);
+	scene = KWL_MARK_START;
+	desktop = kwl_desktop_surface(server);
+	if (desktop != NULL)
+		scene = kwl_subsurface_mark(scene, desktop, desktop->x, desktop->y);
 
-	/* The windows below, as the blur will show them. */
+	/* The windows below, as the blur will show them, and their images. */
 	for (index = 0; index < below; index++) {
 		shown = window_shown(server, windows[index], 0.0f, position);
 		if (!shown)
 			continue;
 		window_layer(server, windows[index], 0.0f, position);
 		draw_window_blurred(server, command, windows[index]);
+		scene = kwl_subsurface_mark(scene, windows[index], windows[index]->x, windows[index]->y);
 	}
 
-	/* The output's pass again, and the scene blurred for the glass. */
-	kwl_backdrop_end(server, command);
+	/* The output's pass again, and the scene blurred for the glass (kept when it has not changed). */
+	kwl_backdrop_end(server, command, scene);
 }
 
 /*
