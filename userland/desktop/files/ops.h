@@ -44,7 +44,7 @@ enum fm_task_kind {
 	FM_TASK_DELETE,
 	FM_TASK_DUPLICATE,
 	FM_TASK_LINK,
-	FM_TASK_DROP		/* asked of fm_task_new alone: a move that becomes a copy when its first source is on another file system */
+	FM_TASK_DROP		/* asked of fm_task_new alone: a move that becomes a copy when any of its sources is on another file system */
 };
 
 /*
@@ -319,6 +319,9 @@ struct fm_task {
 	struct fm_task_progress progress;
 	int stop;
 
+	/* Cancelled after a permanent replacement's new item took its name: only the old item is still deleted. */
+	int clearing;
+
 	/* For a copy that ended, which results have no trash to undo into (NULL until then). */
 	unsigned char *trashless;
 
@@ -416,7 +419,7 @@ int fm_task_begin(struct fm_task *task, struct fm_work_pool *pool);
 int fm_task_go_on(struct fm_task *task, uint64_t budget_ms);
 /* Stops a task: at once without a job, else when the call it is in returns. */
 void fm_task_stop(struct fm_task *task);
-/* Waits, without a limit, until the task's job has ended.  Without a job it returns at once. */
+/* Waits, without a limit, until the task's job has ended.  Without a job only a cancelled task's deletion of an old item is done here. */
 void fm_task_wait(struct fm_task *task);
 /* Copies how far a task is. */
 void fm_task_told(const struct fm_task *task, struct fm_task_progress *progress);

@@ -2350,7 +2350,7 @@ int kl_backend_account_administer(const char *password, const char *operation, c
 #define KL_BACKEND_STYLE_PASSWORD	0x1U
 #define KL_BACKEND_STYLE_PIN		0x2U
 #define KL_BACKEND_STYLE_KEY		0x4U
-#define KL_BACKEND_STYLE_RECOVERY	0x8U	/* the recovery code of an account without a password; for kl_backend_session_confirm alone */
+#define KL_BACKEND_STYLE_RECOVERY	0x8U	/* the recovery code of an account without a password: to sign in, to unlock and to confirm */
 #define KL_BACKEND_STYLE_SECURE_PIN	0x10U	/* with KL_BACKEND_STYLE_PIN: the PIN the account has is its Secure PIN */
 
 /* What *pin of kl_backend_session_enrolled_get is. */

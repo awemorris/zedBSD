@@ -9,6 +9,9 @@
  * The touch screen of PDF Viewer: what the fingers do to the view, with
  * libkeiland's gestures and scroller (touch.h).
  *
+ * The sidebar's fingers go to touch-sidebar.c, which has a scroller of its
+ * own; the rest is the pages'.
+ *
  * The scroller owns the view from a touch until the content rests: each tick
  * sets scroll_x and scroll_y from it (past an end, as the rubber band shows
  * it), and a move made elsewhere in the meantime (a key, the wheel, an
@@ -44,7 +47,9 @@
 /* The share a swipe keeps of the finger's movement past the first and the last page (as the pointer's). */
 #define TOUCH_SWIPE_RESIST	3.0
 
-static int touch_for_pointer(const struct pv_app *app, const struct kl_window_event *event);
+static int touch_for_pointer(const struct pv_app *app);
+static int touch_over_sidebar(const struct pv_app *app, const struct kl_window_event *event);
+static int touch_pages_tick(struct pv_touch *touch, struct pv_app *app, uint64_t now);
 static void touch_pointer(struct pv_touch *touch, struct pv_app *app, const struct kl_window_event *event);
 static void touch_press(struct pv_touch *touch, struct pv_app *app, uint64_t now);
 static void touch_gestures(struct pv_touch *touch, struct pv_app *app, uint64_t now);
@@ -67,6 +72,8 @@ int
 pv_touch_open(
 	struct pv_touch *touch)
 {
+	int error;
+
 	/* Nothing held yet. */
 	memset(touch, 0, sizeof(*touch));
 
@@ -83,6 +90,16 @@ pv_touch_open(
 		return ENOMEM;
 	}
 
+	/* The sidebar's own. */
+	error = pv_sidebar_touch_open(&touch->sidebar);
+	if (error != 0) {
+		kl_scroller_destroy(touch->scroller);
+		touch->scroller = NULL;
+		kl_gesture_destroy(touch->gesture);
+		touch->gesture = NULL;
+		return error;
+	}
+
 	/* Succeeded: fingers can be taken. */
 	return 0;
 }
@@ -94,7 +111,8 @@ void
 pv_touch_close(
 	struct pv_touch *touch)
 {
-	/* Both, when they were made. */
+	/* All of them, when they were made. */
+	pv_sidebar_touch_close(&touch->sidebar);
 	if (touch->scroller != NULL)
 		kl_scroller_destroy(touch->scroller);
 	if (touch->gesture != NULL)
@@ -103,9 +121,10 @@ pv_touch_close(
 }
 
 /*
- * Takes one touch input of the window: a finger over the sidebar, the
- * password card or a window without a document plays the pointer; the pages'
- * fingers go to the gestures, and the first of them presses the scroller.
+ * Takes one touch input of the window: a first finger over the sidebar goes
+ * to it; one over the password card or a window without a document plays the
+ * pointer; the pages' fingers go to the gestures, and the first of them
+ * presses the scroller.
  */
 void
 pv_touch_event(
@@ -118,11 +137,18 @@ pv_touch_event(
 	int sidebar;
 	int error;
 	int for_pointer;
+	int over;
 	int held;
 
 	/* Nothing without the gestures. */
 	if (touch->gesture == NULL)
 		return;
+
+	/* The sidebar's finger keeps the input until it lifts. */
+	if (touch->sidebar.fingers > 0U) {
+		pv_sidebar_touch_event(&touch->sidebar, app, event);
+		return;
+	}
 
 	/* The finger that plays the pointer keeps it, and no other finger is taken meanwhile. */
 	if (touch->pointer) {
@@ -130,12 +156,22 @@ pv_touch_event(
 		return;
 	}
 
-	/* A first finger over the sidebar or the card starts playing the pointer. */
-	for_pointer = touch_for_pointer(app, event);
+	/* A first finger over the card, or without a document, starts playing the pointer. */
+	for_pointer = touch_for_pointer(app);
 	if (event->kind == KL_WINDOW_TOUCH_DOWN &&
 	    touch->fingers == 0U &&
 	    for_pointer) {
 		touch_pointer(touch, app, event);
+		return;
+	}
+
+	/* A first finger over the sidebar is the sidebar's (not while a handle of the selection is held). */
+	over = touch_over_sidebar(app, event);
+	if (event->kind == KL_WINDOW_TOUCH_DOWN &&
+	    touch->fingers == 0U &&
+	    touch->handle == 0 &&
+	    over) {
+		pv_sidebar_touch_event(&touch->sidebar, app, event);
 		return;
 	}
 
@@ -183,7 +219,9 @@ pv_touch_event(
  * wheel scrolls) at the compositor's time: libkeiland's scroller takes the
  * view at their first move (from where it is, unless it already owns it; a
  * glide is caught) and follows them, as a finger on the screen does.  Fingers
- * on the screen keep it from them.
+ * on the screen keep it from them.  With the pointer over the sidebar (or the
+ * column held already) they move the sidebar's column instead, and keep it
+ * until they lift.
  */
 void
 pv_touch_pad(
@@ -192,21 +230,34 @@ pv_touch_pad(
 	const struct kl_window_event *event)
 {
 	int holding;
+	int sidebar_holding;
+	int sidebar;
 	int caught;
 
 	/* Fingers on the screen, the pointer's finger, or no document. */
 	if (touch->gesture == NULL ||
 	    touch->fingers > 0U ||
+	    touch->sidebar.fingers > 0U ||
 	    touch->pointer ||
 	    !app->has_document)
 		return;
+
+	/* Fingers that hold the view or the column keep it; otherwise the pointer's place chooses. */
+	holding = kl_scroller_axis_holding(touch->scroller);
+	sidebar_holding = kl_scroller_axis_holding(touch->sidebar.scroller);
+	sidebar = pv_app_sidebar_width(app);
+	if (!holding &&
+	    (sidebar_holding ||
+	     (event->x < (double)sidebar && !app->asking_password))) {
+		pv_sidebar_touch_pad(&touch->sidebar, app, event);
+		return;
+	}
 
 	/* Fingers that have not moved only stop a view that glides; a view at rest is left alone. */
 	if (event->dx == 0.0 && event->dy == 0.0 && !touch->moving)
 		return;
 
 	/* The first move: the view's bounds, and its place unless the scroller owns it already. */
-	holding = kl_scroller_axis_holding(touch->scroller);
 	if (!holding) {
 		touch_bounds(touch, app);
 		if (!touch->moving)
@@ -224,8 +275,8 @@ pv_touch_pad(
 }
 
 /*
- * The touch pad's fingers lift: the view flies on at their velocity, as
- * libkeiland's scroller throws it.
+ * The touch pad's fingers lift: the view, or the sidebar's column when they
+ * held it, flies on at their velocity, as libkeiland's scroller throws it.
  */
 void
 pv_touch_pad_stop(
@@ -234,7 +285,15 @@ pv_touch_pad_stop(
 {
 	double vx;
 	double vy;
+	int holding;
 	int flung;
+
+	/* The column the fingers held, when they held the sidebar. */
+	holding = kl_scroller_axis_holding(touch->sidebar.scroller);
+	if (holding) {
+		pv_sidebar_touch_pad_stop(&touch->sidebar, event);
+		return;
+	}
 
 	/* The scroller throws the view the fingers held. */
 	flung = kl_scroller_axis_stop(touch->scroller, event->time_us, event->arrival_us, &vx, &vy);
@@ -243,15 +302,52 @@ pv_touch_pad_stop(
 }
 
 /*
- * Moves time on for the fingers: finds a long press, places the view at
- * the frame's time from the fingers (a drag, two fingers' zoom, a swipe) or
- * from the gliding content, and notices a move of the view made elsewhere.
+ * Moves time on for the fingers on the pages and on the sidebar.
  *
  * Returns how many milliseconds until the view should be placed again
  * (-1 when nothing moves and no finger is down).
  */
 int
 pv_touch_tick(
+	struct pv_touch *touch,
+	struct pv_app *app,
+	uint64_t now)
+{
+	int pages;
+	int sidebar;
+
+	/* Nothing without the gestures. */
+	if (touch->gesture == NULL)
+		return -1;
+
+	/* The pages, then the sidebar. */
+	pages = touch_pages_tick(touch, app, now);
+	sidebar = pv_sidebar_touch_tick(&touch->sidebar, app, now);
+
+	/* Fingers down or content that has not rested keep the viewer from drawing pages ahead. */
+	app->touching = 0;
+	if (touch->moving ||
+	    touch->fingers > 0U ||
+	    touch->sidebar.moving ||
+	    touch->sidebar.fingers > 0U)
+		app->touching = 1;
+
+	/* The sooner of the two. */
+	if (pages < 0)
+		return sidebar;
+	if (sidebar >= 0 && sidebar < pages)
+		return sidebar;
+	return pages;
+}
+
+/*
+ * Moves time on for the pages' fingers: finds a long press, places the view
+ * at the frame's time from the fingers (a drag, two fingers' zoom, a swipe) or
+ * from the gliding content, and notices a move of the view made elsewhere.
+ * Returns as pv_touch_tick does.
+ */
+static int
+touch_pages_tick(
 	struct pv_touch *touch,
 	struct pv_app *app,
 	uint64_t now)
@@ -264,20 +360,14 @@ pv_touch_tick(
 	int holding;
 	int error;
 
-	/* Nothing without the gestures. */
-	if (touch->gesture == NULL)
-		return -1;
-
 	/* The gestures found by now (a long press among them). */
 	touch_gestures(touch, app, now);
 
 	/* Nothing to do while nothing is touched or moving. */
 	if (!touch->pressed &&
 	    !touch->moving &&
-	    touch->fingers == 0U) {
-		app->touching = 0;
+	    touch->fingers == 0U)
 		return -1;
-	}
 
 	/* The document may have closed under the fingers: they have nothing to move. */
 	if (!app->has_document) {
@@ -287,11 +377,8 @@ pv_touch_tick(
 			touch_pinch_end(touch, app, now);
 
 		/* Fingers still down keep the ticks coming until they lift. */
-		app->touching = 0;
-		if (touch->fingers > 0U) {
-			app->touching = 1;
+		if (touch->fingers > 0U)
 			return TOUCH_TICK_MS;
-		}
 
 		/* No finger: no tick is due. */
 		return -1;
@@ -315,7 +402,6 @@ pv_touch_tick(
 	touch_pinch(touch, app, now);
 	if (touch->pinching) {
 		/* The zoom placed the view: the next tick is soon. */
-		app->touching = 1;
 		return TOUCH_TICK_MS;
 	}
 
@@ -324,7 +410,6 @@ pv_touch_tick(
 		touch_swipe(touch, app, now);
 
 		/* The swipe placed the page: the next tick is soon. */
-		app->touching = 1;
 		return TOUCH_TICK_MS;
 	}
 
@@ -363,12 +448,6 @@ pv_touch_tick(
 		pv_app_clamp(app);
 	}
 
-	/* Fingers down or content that has not rested keep the viewer from drawing pages ahead. */
-	app->touching = 0;
-	if (touch->moving ||
-	    touch->fingers > 0U)
-		app->touching = 1;
-
 	/* Fingers down (on the screen or a touch pad) or gliding content want the next tick soon. */
 	if (animating ||
 	    holding ||
@@ -379,25 +458,30 @@ pv_touch_tick(
 	return -1;
 }
 
-/* Tells whether a finger touches where the pointer's button is the way in: the card, the sidebar. */
+/* Tells whether the pointer's button is the way in: the card, or no document. */
 static int
 touch_for_pointer(
+	const struct pv_app *app)
+{
+	/* The password card, and a window without a document (its Open button), take every touch. */
+	if (app->asking_password || !app->has_document)
+		return 1;
+
+	/* The sidebar and the pages take the rest. */
+	return 0;
+}
+
+/* Tells whether a finger is over the sidebar. */
+static int
+touch_over_sidebar(
 	const struct pv_app *app,
 	const struct kl_window_event *event)
 {
 	int sidebar;
 
-	/* The password card, and a window without a document (its Open button), take every touch. */
-	if (app->asking_password || !app->has_document)
-		return 1;
-
-	/* So does the sidebar, where it is. */
+	/* Where the sidebar is, if shown. */
 	sidebar = pv_app_sidebar_width(app);
-	if (sidebar > 0 && event->x < (double)sidebar)
-		return 1;
-
-	/* The pages take the rest. */
-	return 0;
+	return sidebar > 0 && event->x < (double)sidebar;
 }
 
 /*

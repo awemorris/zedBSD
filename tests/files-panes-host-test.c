@@ -183,6 +183,7 @@ static void test_group4_touch(struct kl_text *text, const char *root, const char
 static void test_group5_rename_and_overlays(struct kl_text *text, const char *root, const char *folder);
 static void test_group6_guide_mode(struct kl_text *text, const char *root, const char *folder);
 static void test_group7_settings(struct kl_text *text, const char *root, const char *folder);
+static void test_group8_drop(struct kl_text *text, const char *root, const char *folder);
 
 /*
  * Host appearance stub returning the light appearance for deterministic rendering.
@@ -704,7 +705,7 @@ main(
 	}
 	fm_palette_set();
 
-	/* Runs all seven groups in order. */
+	/* Runs all eight groups in order. */
 	test_group1_pixels(&text, argv[3], folder);
 	test_group2_resize(&text, argv[3], folder);
 	test_group3_no_conflict(&text, argv[3], folder);
@@ -712,6 +713,7 @@ main(
 	test_group5_rename_and_overlays(&text, argv[3], folder);
 	test_group6_guide_mode(&text, argv[3], folder);
 	test_group7_settings(&text, argv[3], folder);
+	test_group8_drop(&text, argv[3], folder);
 
 	/* Releases the fonts and reports the final summary. */
 	kl_text_close(&text);
@@ -2739,4 +2741,51 @@ test_group7_settings(
 		check("g7_high_value_clamps_360", test_main_env.app.layout.sidebar.width == 360);
 		env_release(&test_main_env);
 	}
+}
+
+/*
+ * A drop on the folder shown: nobody chose an operation, so the drop is left
+ * to decide (FM_TASK_DROP); a copy the compositor chose stays a copy.
+ */
+static void
+test_group8_drop(
+	struct kl_text *text,
+	const char *root,
+	const char *folder)
+{
+	struct fm_event ev;
+	char home[FM_PATH_MAX];
+	int error;
+
+	snprintf(home, sizeof(home), "%s/home-g8", root);
+	(void)setup_home(home);
+	error = env_init(&test_main_env, text, folder, TEST_WIDTH, TEST_HEIGHT);
+	check("g8_env_init", error == 0);
+	if (error != 0)
+		return;
+	(void)env_draw(&test_main_env, 1000ULL, 5000ULL);
+
+	/* Dropped with no operation chosen. */
+	ev = make_drop_enter(400, 200, 1000ULL);
+	env_window_event(&test_main_env, &ev, 1);
+	check("g8_folder_target", test_main_env.app.drag_target == FM_DRAG_FOLDER);
+	memset(&ev, 0, sizeof(ev));
+	ev.type = FM_EVENT_DROP;
+	ev.time = 1010ULL;
+	env_window_event(&test_main_env, &ev, 1);
+	check("g8_drop_left_to_decide", test_main_env.app.request == FM_REQUEST_DROP && test_main_env.app.drop_operation == FM_TASK_DROP);
+
+	/* Dropped with the compositor's copy. */
+	ev = make_drop_enter(400, 200, 2000ULL);
+	env_window_event(&test_main_env, &ev, 1);
+	memset(&ev, 0, sizeof(ev));
+	ev.type = FM_EVENT_DROP_ACTION;
+	ev.action = FM_DND_COPY;
+	ev.time = 2010ULL;
+	env_window_event(&test_main_env, &ev, 1);
+	ev.type = FM_EVENT_DROP;
+	ev.time = 2020ULL;
+	env_window_event(&test_main_env, &ev, 1);
+	check("g8_drop_chosen_copy", test_main_env.app.drop_operation == FM_TASK_COPY);
+	env_release(&test_main_env);
 }

@@ -2102,6 +2102,7 @@ paint_add_select_picker(
 	layout_unit x;
 	layout_unit y;
 	uint32_t color;
+	long long position;
 	long index;
 	long shown;
 	int error;
@@ -2124,7 +2125,7 @@ paint_add_select_picker(
 	error = text_font_metrics(walk.text, &picker->plain, &metrics);
 	for (index = 0; index < picker->count && error == 0; index++) {
 		entry = &picker->rows[index];
-		top = inner.y + (layout_unit)index * picker->row;
+		top = inner.y + (layout_unit)index * picker->row - picker->offset;
 		color = 0xff000000U;
 		if (entry->active) {
 			list_rect(&walk, inner.x, top, inner.width - picker->thumb, picker->row, list_control_light.row_active);
@@ -2153,14 +2154,15 @@ paint_add_select_picker(
 			error = list_picker_aside(&walk, picker, entry, &inner, top, baseline);
 	}
 
-	/* The thumb, at the right, as far down as the first row is. */
-	shown = picker->count;
+	/* The thumb, at the right, as far down as the list is scrolled. */
+	shown = picker->shown;
 	if (picker->thumb > 0 && picker->total > shown && shown > 0) {
 		track = inner.height;
 		length = (layout_unit)((long long)track * shown / picker->total);
 		if (length < picker->row)
 			length = picker->row;
-		at = (layout_unit)((long long)(track - length) * picker->first / (picker->total - shown));
+		position = (long long)picker->first * picker->row + picker->offset;
+		at = (layout_unit)((long long)(track - length) * position / ((long long)(picker->total - shown) * picker->row));
 		list_rect(&walk, picker->x + picker->width - picker->border - picker->thumb, inner.y + at, picker->thumb, length, LIST_PICKER_THUMB);
 	}
 	list_unclip(&walk);

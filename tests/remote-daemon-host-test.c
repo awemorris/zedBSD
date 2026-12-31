@@ -20,6 +20,12 @@
  *   ask...       asks for a password after it connected (again when somebody
  *                starts answering); "askt" asks as a test does.
  *   bad...       fails with the word "password".
+ *   quit...      fails with the word "canceled", as one the user gave up.
+ *
+ * The desktop's stand-ins write every notification and every program started
+ * into the same file.  $HOME/language holds the screen's language (ui.language,
+ * 1 is Japanese), whose words are the English with "ja:" before it; while
+ * $HOME/click is there, one click on a notification is told once.
  *
  * Run through tests/remote-daemon-host-test.sh with a directory to work in.
  */
@@ -32,7 +38,9 @@
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/json.h"
 
+#include <keiland/keiland_settings.h>
 #include <keiland/keiland_system.h>
+#include <keiland/keiland_tr.h>
 #include <wayland-client.h>
 
 #include <errno.h>
@@ -96,6 +104,7 @@ static void unit_tests(const char *directory);
 static void daemon_tests(const char *directory);
 static void make_left(const char *directory, const char *id, const char *part);
 static void requests_tests(const char *directory);
+static void set_language(const char *home, int language);
 
 /*
  * The password of the test.  It reaches the parent and the client only in the
@@ -290,8 +299,106 @@ kl_system_notify(
 {
 	(void)system;
 	(void)request;
-	log_line("notify title=%s body=%s", notification->title, notification->body);
+	log_line("notify title=%s body=%s app=%s flags=%u", notification->title, notification->body, notification->app, notification->flags);
 	return 0;
+}
+
+int
+kl_system_take_notify_event(
+	struct kl_system *system,
+	struct kl_notify_event *event)
+{
+	static int told;
+	char path[PATH_MAX];
+	struct stat status;
+
+	/* The one click the test asks for. */
+	(void)system;
+	snprintf(path, sizeof(path), "%s/click", getenv("HOME"));
+	if (told != 0 || stat(path, &status) != 0)
+		return 0;
+	told = 1;
+	memset(event, 0, sizeof(*event));
+	event->kind = KL_NOTIFY_ACTIVATED;
+	return 1;
+}
+
+/* The program a click starts is written down, not run. */
+int __wrap_execvp(const char *program, char *const arguments[]);
+
+int
+__wrap_execvp(
+	const char *program,
+	char *const arguments[])
+{
+	log_line("spawn program=%s argument=%s", program, arguments[0]);
+	_exit(0);
+}
+
+/* The desktop's settings keep only the language, in $HOME/language. */
+struct kl_settings *kl_settings_open(struct wl_display *display, const char *app) { (void)display; (void)app; return (struct kl_settings *)&failures; }
+void kl_settings_close(struct kl_settings *settings) { (void)settings; }
+
+int
+kl_settings_get_int(
+	const struct kl_settings *settings,
+	const char *key,
+	int fallback)
+{
+	char path[PATH_MAX];
+	FILE *file;
+	int value;
+
+	(void)settings;
+	if (strcmp(key, "ui.language") != 0)
+		return fallback;
+	snprintf(path, sizeof(path), "%s/language", getenv("HOME"));
+	file = fopen(path, "r");
+	if (file == NULL)
+		return fallback;
+	if (fscanf(file, "%d", &value) != 1)
+		value = fallback;
+	fclose(file);
+	return value;
+}
+
+/* A translation that shows it was made: "ja:" before the English. */
+static char tr_language[8] = "en";
+
+const char *
+kl_tr_language_code(
+	int setting)
+{
+	if (setting == 0)
+		return "en";
+	if (setting == 1)
+		return "ja";
+	return NULL;
+}
+
+int
+kl_tr_open(
+	const char *domain,
+	const char *language)
+{
+	if (strcmp(domain, "remotefiles") != 0)
+		return EINVAL;
+	snprintf(tr_language, sizeof(tr_language), "%s", language);
+	return 0;
+}
+
+const char *
+kl_tr(
+	const char *english)
+{
+	static char words[4][600];
+	static int next;
+
+	if (strcmp(tr_language, "ja") != 0)
+		return english;
+	next = (next + 1) % 4;
+	snprintf(words[next], sizeof(words[next]), "ja:%s", english);
+	return words[next];
 }
 
 int
@@ -743,6 +850,8 @@ fake_child(
 		child_lock(id_copy);
 		if (strncmp(name_copy, "bad", 3) == 0)
 			child_phase(wire, "failed", "password");
+		else if (strncmp(name_copy, "quit", 4) == 0)
+			child_phase(wire, "failed", "canceled");
 		else
 			child_state(wire, name_copy, 500);
 		log_line("connected name=%s pid=%d", name_copy, (int)getpid());
@@ -770,7 +879,7 @@ fake_child(
 			return child_end(wire, 0);
 
 		/* A serving child keeps telling its space, and notices when nobody hears. */
-		if (strcmp(mode, "--serve") == 0 && parent_gone == 0 && waiting == 0 && strncmp(name_copy, "bad", 3) != 0 && now_ms() - last_state >= 50) {
+		if (strcmp(mode, "--serve") == 0 && parent_gone == 0 && waiting == 0 && strncmp(name_copy, "bad", 3) != 0 && strncmp(name_copy, "quit", 4) != 0 && now_ms() - last_state >= 50) {
 			last_state = now_ms();
 			left--;
 			child_state(wire, name_copy, left);
@@ -1375,6 +1484,23 @@ touch(
 	descriptor = open(path, O_WRONLY | O_CREAT, 0600);
 	if (descriptor >= 0)
 		close(descriptor);
+}
+
+/* Writes the screen's language, as Settings would keep it. */
+static void
+set_language(
+	const char *home,
+	int language)
+{
+	char path[PATH_MAX];
+	FILE *file;
+
+	snprintf(path, sizeof(path), "%s/language", home);
+	file = fopen(path, "w");
+	if (file == NULL)
+		return;
+	fprintf(file, "%d\n", language);
+	fclose(file);
 }
 
 /* Checks the arguments and the environment of a child: no password anywhere. */
@@ -2002,6 +2128,34 @@ requests_tests(
 	expect("asked once more", client_new_question(&a, "{\"answers\":true}", &number));
 	expect_text("answered ask2", client_ask(&a, RF_OP_ANSWER, answer_json(number)), "{}\n");
 	expect("ask2 connected", wait_phase(&a, id, "connected"));
+
+	/* A notification is in the language the screen shows when it is made. */
+	client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":false}");
+	set_language(home, 1);
+	client_save(&a, "ask3", last, sizeof(last));
+	client_ask(&a, RF_OP_CONNECT, id_json(last, ""));
+	expect("asked in its words", wait_log(log, "notify title=ask3 body=ja:Needs your password. app=ja:Remote Files flags=2", 1, 3000));
+	client_ask(&a, RF_OP_DISCONNECT, id_json(last, ",\"how\":\"now\""));
+	client_save(&a, "bad2", last, sizeof(last));
+	client_ask(&a, RF_OP_CONNECT, id_json(last, ""));
+	expect("the reason in its words", wait_log(log, "notify title=bad2 body=ja:The user name or the password is not right.", 1, 3000));
+	set_language(home, 0);
+
+	/* A connection the user gave up is not told. */
+	client_save(&a, "quit1", last, sizeof(last));
+	client_ask(&a, RF_OP_CONNECT, id_json(last, ""));
+	expect("given up", wait_phase(&a, last, "failed"));
+	pause_ms(300);
+	expect_number("not told", count_log(log, "notify title=quit1"), 0);
+
+	/* A click on a notification starts the window, once. */
+	snprintf(path, sizeof(path), "%s/click", home);
+	touch(path);
+	client_ask(&a, RF_OP_MOUNTS, "{}");
+	expect("the window is started", wait_log(log, "spawn program=/usr/bin/remotefiles argument=/usr/bin/remotefiles", 1, 3000));
+	pause_ms(200);
+	expect_number("one window", count_log(log, "spawn program="), 1);
+	client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true}");
 
 	/* A test's question is its asker's alone. */
 	answer = client_ask(&a, RF_OP_TEST, server_json("", "x", "", 1));

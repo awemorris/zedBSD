@@ -26,234 +26,294 @@ msg	Remote Desktop	远程桌面
 # userland/desktop/locale/wayland.keys:16
 msg	Terminal	终端
 # userland/desktop/locale/wayland.keys:17
-msg	Calculator	计算器
+msg	Remote Files	远程文件
 # userland/desktop/locale/wayland.keys:18
-msg	Image Viewer	图像查看器
+msg	Calculator	计算器
 # userland/desktop/locale/wayland.keys:19
-msg	Video Player	视频播放器
+msg	Image Viewer	图像查看器
 # userland/desktop/locale/wayland.keys:20
-msg	PDF Viewer	PDF 查看器
+msg	Video Player	视频播放器
 # userland/desktop/locale/wayland.keys:21
-msg	Installer	安装程序
+msg	PDF Viewer	PDF 查看器
 # userland/desktop/locale/wayland.keys:22
+msg	Installer	安装程序
+# userland/desktop/locale/wayland.keys:23
 msg	System Monitor	系统监视器
-# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1112
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/status-panel.c:1112
 msg	Network	网络
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1110
+# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1110
 msg	Wi-Fi	Wi-Fi
-# userland/desktop/locale/wayland.keys:27
-msg	Ethernet	以太网
 # userland/desktop/locale/wayland.keys:28
-msg	Interface	接口
+msg	Ethernet	以太网
 # userland/desktop/locale/wayland.keys:29
+msg	Interface	接口
+# userland/desktop/locale/wayland.keys:30
 msg	Status	状态
-# userland/desktop/locale/wayland.keys:30, userland/desktop/wayland/bluetooth-bar.c:970
+# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/bluetooth-bar.c:970
 msg	Connected	已连接
-# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/network.c:1362
+# userland/desktop/locale/wayland.keys:32, userland/desktop/wayland/network.c:1362
 msg	Not connected	未连接
-# userland/desktop/locale/wayland.keys:32
-msg	Network service not running	网络服务未运行
 # userland/desktop/locale/wayland.keys:33
-msg	IPv4 address	IPv4 地址
+msg	Network service not running	网络服务未运行
 # userland/desktop/locale/wayland.keys:34
-msg	Subnet mask	子网掩码
+msg	IPv4 address	IPv4 地址
 # userland/desktop/locale/wayland.keys:35
-msg	DNS	DNS
+msg	Subnet mask	子网掩码
 # userland/desktop/locale/wayland.keys:36
-msg	MAC address	MAC 地址
+msg	DNS	DNS
 # userland/desktop/locale/wayland.keys:37
-msg	MTU	MTU
+msg	MAC address	MAC 地址
 # userland/desktop/locale/wayland.keys:38
-msg	Signal	信号
+msg	MTU	MTU
 # userland/desktop/locale/wayland.keys:39
-msg	Received	已接收
+msg	Signal	信号
 # userland/desktop/locale/wayland.keys:40
+msg	Received	已接收
+# userland/desktop/locale/wayland.keys:41
 msg	Sent	已发送
-# userland/desktop/locale/wayland.keys:42
-msg	Looking for your security key...	正在查找您的安全密钥...
 # userland/desktop/locale/wayland.keys:43
-msg	Insert your key	请插入密钥
+msg	Looking for your security key...	正在查找您的安全密钥...
 # userland/desktop/locale/wayland.keys:44
-msg	Insert your key again	请重新插入密钥
+msg	Insert your key	请插入密钥
 # userland/desktop/locale/wayland.keys:45
-msg	Insert your security key into a USB port.	请将安全密钥插入 USB 端口。
+msg	Insert your key again	请重新插入密钥
 # userland/desktop/locale/wayland.keys:46
-msg	The key was removed. Insert it again to continue.	密钥已拔出。重新插入即可继续。
+msg	Insert your security key into a USB port.	请将安全密钥插入 USB 端口。
 # userland/desktop/locale/wayland.keys:47
-msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	已连接安全密钥，但您无权在此计算机上使用它。请联系管理员。
+msg	The key was removed. Insert it again to continue.	密钥已拔出。重新插入即可继续。
 # userland/desktop/locale/wayland.keys:48
-msg	Touch your key	请轻触密钥
+msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	已连接安全密钥，但您无权在此计算机上使用它。请联系管理员。
 # userland/desktop/locale/wayland.keys:49
-msg	Touch the key you want to use	请轻触要使用的密钥
+msg	Touch your key	请轻触密钥
 # userland/desktop/locale/wayland.keys:50
-msg	Put a finger on its metal part or button.	请用手指轻触金属部分或按钮。
+msg	Touch the key you want to use	请轻触要使用的密钥
 # userland/desktop/locale/wayland.keys:51
-msg	You may need to touch it twice.	可能需要轻触两次。
+msg	Put a finger on its metal part or button.	请用手指轻触金属部分或按钮。
 # userland/desktop/locale/wayland.keys:52
-msg	Enter your key's PIN	请输入密钥的 PIN
+msg	You may need to touch it twice.	可能需要轻触两次。
 # userland/desktop/locale/wayland.keys:53
-msg	Checking the PIN...	正在检查 PIN...
+msg	Enter your key's PIN	请输入密钥的 PIN
 # userland/desktop/locale/wayland.keys:54
-msg	Remove the key and insert it again	请拔出密钥后重新插入
+msg	Checking the PIN...	正在检查 PIN...
 # userland/desktop/locale/wayland.keys:55
-msg	Too many wrong PINs.	PIN 错误次数过多。
+msg	Remove the key and insert it again	请拔出密钥后重新插入
 # userland/desktop/locale/wayland.keys:56
-msg	Insert another key	请插入其他密钥
+msg	Too many wrong PINs.	PIN 错误次数过多。
 # userland/desktop/locale/wayland.keys:57
-msg	This key is not registered with this site.	此密钥未在此网站注册。
+msg	Insert another key	请插入其他密钥
 # userland/desktop/locale/wayland.keys:58
-msg	Choose an account. The names come from the key.	请选择账户。名称来自密钥。
+msg	This key is not registered with this site.	此密钥未在此网站注册。
 # userland/desktop/locale/wayland.keys:59
-msg	This key is already registered with this site.	此密钥已在此网站注册。
+msg	Choose an account. The names come from the key.	请选择账户。名称来自密钥。
 # userland/desktop/locale/wayland.keys:60
-msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	此密钥因 PIN 错误次数过多已被锁定。必须重置，重置会清除其中的注册信息。
+msg	This key is already registered with this site.	此密钥已在此网站注册。
 # userland/desktop/locale/wayland.keys:61
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请在“设置 > 登录”中设置。
+msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	此密钥因 PIN 错误次数过多已被锁定。必须重置，重置会清除其中的注册信息。
 # userland/desktop/locale/wayland.keys:62
-msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请使用“fidoctl set-pin”设置。
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请在“设置 > 登录”中设置。
 # userland/desktop/locale/wayland.keys:63
-msg	This key wants a new PIN before it can be used.	使用此密钥前需要设置新的 PIN。
+msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请使用“fidoctl set-pin”设置。
 # userland/desktop/locale/wayland.keys:64
-msg	This key cannot be used for this request.	此密钥无法用于此请求。
+msg	This key wants a new PIN before it can be used.	使用此密钥前需要设置新的 PIN。
 # userland/desktop/locale/wayland.keys:65
-msg	This key has no room for another registration.	此密钥没有空间保存新的注册。
+msg	This key cannot be used for this request.	此密钥无法用于此请求。
 # userland/desktop/locale/wayland.keys:66
+msg	This key has no room for another registration.	此密钥没有空间保存新的注册。
+# userland/desktop/locale/wayland.keys:67
 msg	The security key could not be used.	无法使用安全密钥。
-# userland/desktop/locale/wayland.keys:68
-msg	The service gave an unexpected reply.	服务返回了意外的应答。
 # userland/desktop/locale/wayland.keys:69
-msg	Check the details and try again.	请查看详情后重试。
+msg	The service gave an unexpected reply.	服务返回了意外的应答。
 # userland/desktop/locale/wayland.keys:70
-msg	This name cannot be used at the service.	服务上不能使用此名称。
+msg	Check the details and try again.	请查看详情后重试。
 # userland/desktop/locale/wayland.keys:71
-msg	Rename it.	请重命名。
+msg	This name cannot be used at the service.	服务上不能使用此名称。
 # userland/desktop/locale/wayland.keys:72
-msg	The folder path and name are too long.	文件夹路径和名称过长。
+msg	Rename it.	请重命名。
 # userland/desktop/locale/wayland.keys:73
-msg	Shorten the name or move it to a higher folder.	请缩短名称或移到上层文件夹。
+msg	The folder path and name are too long.	文件夹路径和名称过长。
 # userland/desktop/locale/wayland.keys:74
-msg	This is larger than the service allows.	超过了服务允许的大小。
+msg	Shorten the name or move it to a higher folder.	请缩短名称或移到上层文件夹。
 # userland/desktop/locale/wayland.keys:75
-msg	Split it or move it to a local folder.	请拆分或移到本地文件夹。
+msg	This is larger than the service allows.	超过了服务允许的大小。
 # userland/desktop/locale/wayland.keys:76
-msg	Changes cannot be saved in this location.	无法在此位置保存更改。
+msg	Split it or move it to a local folder.	请拆分或移到本地文件夹。
 # userland/desktop/locale/wayland.keys:77
-msg	Move it to another folder.	请移到其他文件夹。
+msg	Changes cannot be saved in this location.	无法在此位置保存更改。
 # userland/desktop/locale/wayland.keys:78
-msg	The destination folder was deleted at the service.	目标文件夹已在服务上删除。
+msg	Move it to another folder.	请移到其他文件夹。
 # userland/desktop/locale/wayland.keys:79
-msg	The file on this computer cannot be read.	无法读取此计算机上的文件。
+msg	The destination folder was deleted at the service.	目标文件夹已在服务上删除。
 # userland/desktop/locale/wayland.keys:80
-msg	Check the original file.	请检查原始文件。
+msg	The file on this computer cannot be read.	无法读取此计算机上的文件。
 # userland/desktop/locale/wayland.keys:81
-msg	This was also changed elsewhere.	此项在别处也被更改。
+msg	Check the original file.	请检查原始文件。
 # userland/desktop/locale/wayland.keys:82
-msg	Choose which version to keep.	请选择要保留的版本。
+msg	This was also changed elsewhere.	此项在别处也被更改。
 # userland/desktop/locale/wayland.keys:83
-msg	An earlier change this depends on was discarded.	它依赖的先前更改已被放弃。
+msg	Choose which version to keep.	请选择要保留的版本。
 # userland/desktop/locale/wayland.keys:84
-msg	Try again or discard this change.	请重试或放弃此更改。
+msg	An earlier change this depends on was discarded.	它依赖的先前更改已被放弃。
 # userland/desktop/locale/wayland.keys:85
-msg	This change was made while the account was removed.	此更改是在帐户被移除期间进行的。
+msg	Try again or discard this change.	请重试或放弃此更改。
 # userland/desktop/locale/wayland.keys:86
-msg	Choose whether to send or discard it.	请选择发送或放弃。
+msg	This change was made while the account was removed.	此更改是在帐户被移除期间进行的。
 # userland/desktop/locale/wayland.keys:87
-msg	It is not known whether it was sent.	不确定是否已发送。
+msg	Choose whether to send or discard it.	请选择发送或放弃。
 # userland/desktop/locale/wayland.keys:88
-msg	Check the service. Sending again may send it twice.	请查看服务。再次发送可能会重复。
+msg	It is not known whether it was sent.	不确定是否已发送。
 # userland/desktop/locale/wayland.keys:89
-msg	The saved record is damaged.	保存的记录已损坏。
+msg	Check the service. Sending again may send it twice.	请查看服务。再次发送可能会重复。
 # userland/desktop/locale/wayland.keys:90
-msg	Check the contents and save again.	请检查内容并重新保存。
+msg	The saved record is damaged.	保存的记录已损坏。
 # userland/desktop/locale/wayland.keys:91
-msg	The address was refused.	地址被拒绝。
+msg	Check the contents and save again.	请检查内容并重新保存。
 # userland/desktop/locale/wayland.keys:92
-msg	Check the address.	请检查地址。
+msg	The address was refused.	地址被拒绝。
 # userland/desktop/locale/wayland.keys:93
-msg	This occurrence cannot cross a neighboring one.	此次事件不能越过相邻的事件。
+msg	Check the address.	请检查地址。
 # userland/desktop/locale/wayland.keys:94
-msg	Choose another date or time.	请选择其他日期或时间。
+msg	This occurrence cannot cross a neighboring one.	此次事件不能越过相邻的事件。
 # userland/desktop/locale/wayland.keys:95
-msg	This repeat rule cannot be used at the service.	服务上不能使用此重复规则。
+msg	Choose another date or time.	请选择其他日期或时间。
 # userland/desktop/locale/wayland.keys:96
-msg	Change how it repeats.	请更改重复方式。
+msg	This repeat rule cannot be used at the service.	服务上不能使用此重复规则。
 # userland/desktop/locale/wayland.keys:97
-msg	You are not invited to this event.	您未受邀参加此活动。
+msg	Change how it repeats.	请更改重复方式。
 # userland/desktop/locale/wayland.keys:98
-msg	Check with the organizer.	请向组织者确认。
+msg	You are not invited to this event.	您未受邀参加此活动。
 # userland/desktop/locale/wayland.keys:99
-msg	The service will not share this file.	服务不提供此文件。
+msg	Check with the organizer.	请向组织者确认。
 # userland/desktop/locale/wayland.keys:100
-msg	Check it at the service.	请在服务上查看。
+msg	The service will not share this file.	服务不提供此文件。
 # userland/desktop/locale/wayland.keys:101
-msg	No progress for 5 minutes.	5 分钟没有进展。
+msg	Check it at the service.	请在服务上查看。
 # userland/desktop/locale/wayland.keys:102
-msg	Sync will try again automatically. You can also start over.	同步将自动重试。您也可以重新开始。
+msg	No progress for 5 minutes.	5 分钟没有进展。
 # userland/desktop/locale/wayland.keys:103
+msg	Sync will try again automatically. You can also start over.	同步将自动重试。您也可以重新开始。
+# userland/desktop/locale/wayland.keys:104
 msg	Failed repeatedly.	多次失败。
-# userland/desktop/locale/wayland.keys:104, userland/desktop/wayland/cloud-bar.c:2021
+# userland/desktop/locale/wayland.keys:105, userland/desktop/wayland/cloud-bar.c:2021
 msg	This item is still in use.	此项目仍在使用中。
-# userland/desktop/locale/wayland.keys:105
-msg	Close the application using it to sync.	要同步，请关闭正在使用它的应用。
 # userland/desktop/locale/wayland.keys:106
-msg	Another person has this open.	其他人正在打开此项。
+msg	Close the application using it to sync.	要同步，请关闭正在使用它的应用。
 # userland/desktop/locale/wayland.keys:107
+msg	Another person has this open.	其他人正在打开此项。
+# userland/desktop/locale/wayland.keys:108
 msg	Sync will continue automatically once it is closed.	关闭后同步将自动继续。
-# userland/desktop/locale/wayland.keys:108, userland/desktop/wayland/cloud-bar.c:2025
+# userland/desktop/locale/wayland.keys:109, userland/desktop/wayland/cloud-bar.c:2025
 msg	This computer is out of storage.	此计算机存储空间不足。
-# userland/desktop/locale/wayland.keys:109
-msg	Free up some space on this computer.	请释放此计算机的空间。
 # userland/desktop/locale/wayland.keys:110
-msg	The service is out of storage.	服务存储空间不足。
+msg	Free up some space on this computer.	请释放此计算机的空间。
 # userland/desktop/locale/wayland.keys:111
-msg	Free up some space.	请释放空间。
+msg	The service is out of storage.	服务存储空间不足。
 # userland/desktop/locale/wayland.keys:112
-msg	You need to sign in again.	需要重新登录。
+msg	Free up some space.	请释放空间。
 # userland/desktop/locale/wayland.keys:113
-msg	Sign in.	请登录。
+msg	You need to sign in again.	需要重新登录。
 # userland/desktop/locale/wayland.keys:114
-msg	This cannot be used with this account.	此帐户无法使用此功能。
+msg	Sign in.	请登录。
 # userland/desktop/locale/wayland.keys:115
-msg	Check with your administrator.	请联系管理员。
+msg	This cannot be used with this account.	此帐户无法使用此功能。
 # userland/desktop/locale/wayland.keys:116
-msg	Offline.	离线。
+msg	Check with your administrator.	请联系管理员。
 # userland/desktop/locale/wayland.keys:117
-msg	Sync will continue when connected.	连接后同步将继续。
+msg	Offline.	离线。
 # userland/desktop/locale/wayland.keys:118
-msg	This record was created by a newer version and cannot sync here.	此记录由较新版本创建，无法在此同步。
+msg	Sync will continue when connected.	连接后同步将继续。
 # userland/desktop/locale/wayland.keys:119
-msg	Update the system to continue. Nothing was erased.	请更新系统以继续。没有任何内容被删除。
+msg	This record was created by a newer version and cannot sync here.	此记录由较新版本创建，无法在此同步。
 # userland/desktop/locale/wayland.keys:120
-msg	A folder cannot be created in this location.	无法在此位置创建文件夹。
+msg	Update the system to continue. Nothing was erased.	请更新系统以继续。没有任何内容被删除。
 # userland/desktop/locale/wayland.keys:121
-msg	Check Settings.	请检查设置。
+msg	A folder cannot be created in this location.	无法在此位置创建文件夹。
 # userland/desktop/locale/wayland.keys:122
-msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud 是链接或文件，不是文件夹，因此无法显示云端文件。
+msg	Check Settings.	请检查设置。
 # userland/desktop/locale/wayland.keys:123
-msg	Rename it or move it to another folder.	请重命名，或将其移到其他文件夹。
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud 是链接或文件，不是文件夹，因此无法显示云端文件。
 # userland/desktop/locale/wayland.keys:124
-msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	无法创建或更改文件夹 ~/Cloud，因此无法显示云端文件。
+msg	Rename it or move it to another folder.	请重命名，或将其移到其他文件夹。
 # userland/desktop/locale/wayland.keys:125
-msg	Check the permissions of the home folder and of ~/Cloud.	请检查主文件夹和 ~/Cloud 的权限。
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	无法创建或更改文件夹 ~/Cloud，因此无法显示云端文件。
 # userland/desktop/locale/wayland.keys:126
-msg	There are too many files, so only some are shown.	文件过多，仅显示部分。
+msg	Check the permissions of the home folder and of ~/Cloud.	请检查主文件夹和 ~/Cloud 的权限。
 # userland/desktop/locale/wayland.keys:127
-msg	The service is having trouble.	服务出现问题。
+msg	There are too many files, so only some are shown.	文件过多，仅显示部分。
 # userland/desktop/locale/wayland.keys:128
+msg	The service is having trouble.	服务出现问题。
+# userland/desktop/locale/wayland.keys:129
 msg	Sync will try again automatically.	同步将自动重试。
+# userland/desktop/locale/wayland.keys:131
+msg	Confirm it is you	确认是您本人
+# userland/desktop/locale/wayland.keys:132
+msg	To change the PIN	将更改 PIN 码。
+# userland/desktop/locale/wayland.keys:133
+msg	To set the PIN	将设置 PIN 码。
+# userland/desktop/locale/wayland.keys:134
+msg	To change the Secure PIN	将更改 Secure PIN。
+# userland/desktop/locale/wayland.keys:135
+msg	To set up the Secure PIN	将设置 Secure PIN。
+# userland/desktop/locale/wayland.keys:136
+msg	Choose four to six digits.	请设置 4 到 6 位数字。
+# userland/desktop/locale/wayland.keys:137
+msg	Choose four to six digits.\nThey take the place of the PIN you have now.	请设置 4 到 6 位数字。\n它将代替您现在的 PIN 码。
+# userland/desktop/locale/wayland.keys:138
+msg	New PIN	新 PIN 码
+# userland/desktop/locale/wayland.keys:139
+msg	Type it once more.	请再输入一次。
+# userland/desktop/locale/wayland.keys:140
+msg	The same again	再次输入
+# userland/desktop/locale/wayland.keys:141
+msg	Choose a password. It is for SSH, the text screen, and when the PIN cannot be used.	请设置密码。它用于 SSH、文本界面以及无法使用 PIN 码时。
+# userland/desktop/locale/wayland.keys:142
+msg	New password	新密码
+# userland/desktop/locale/wayland.keys:143
+msg	Setting up the security chip. This can take a few seconds...	正在设置安全芯片，可能需要几秒钟...
+# userland/desktop/locale/wayland.keys:144
+msg	Setting the PIN...	正在设置 PIN 码...
+# userland/desktop/locale/wayland.keys:145
+msg	Recovery code	恢复代码
+# userland/desktop/locale/wayland.keys:146, userland/desktop/wayland/greeter.c:3265
+msg	Secure PIN	Secure PIN
+# userland/desktop/locale/wayland.keys:147
+msg	Set up the PIN	设置 PIN 码
+# userland/desktop/locale/wayland.keys:148
+msg	Set up the Secure PIN	设置 Secure PIN
+# userland/desktop/locale/wayland.keys:149
+msg	Too many wrong PINs. Use your password.	PIN 码错误次数过多，请使用密码。
+# userland/desktop/locale/wayland.keys:150
+msg	Too many wrong PINs. Try again in 5 minutes.	PIN 码错误次数过多，请在 5 分钟后重试。
+# userland/desktop/locale/wayland.keys:151
+msg	The Secure PIN cannot be used now. Use your password.	目前无法使用 Secure PIN。请使用密码。
+# userland/desktop/locale/wayland.keys:152
+msg	The Secure PIN cannot be used now. Use your recovery code.	目前无法使用 Secure PIN。请使用恢复代码。
+# userland/desktop/locale/wayland.keys:153
+msg	The Secure PIN cannot be used now. Use another way to sign in.	目前无法使用 Secure PIN。请使用其他方式登录。
+# userland/desktop/locale/wayland.keys:154, userland/desktop/wayland/system.c:1509
+msg	The Secure PIN was set	已设置 Secure PIN
+# userland/desktop/locale/wayland.keys:155
+msg	That did not work. Try again.	未能确认，请重试。
+# userland/desktop/locale/wayland.keys:156
+msg	That recovery code is wrong. Try again.	恢复代码错误，请重试。
+# userland/desktop/locale/wayland.keys:157
+msg	Use four to six digits.	请使用 4 到 6 位数字。
+# userland/desktop/locale/wayland.keys:158
+msg	The two do not match. Choose again.	两次输入不一致，请重新设置。
+# userland/desktop/locale/wayland.keys:159
+msg	Use at least 8 characters.	请至少使用 8 个字符。
 # userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	请重新登录 {1}
 # userland/desktop/wayland/accounts.c:239, userland/desktop/wayland/accounts.c:256
 msg	Synchronizing has stopped.	同步已停止。
 # userland/desktop/wayland/accounts.c:253
 msg	{1} accounts need you to sign in again	有 {1} 个账户需要重新登录
-# userland/desktop/wayland/admin-ask.c:996
+# userland/desktop/wayland/admin-ask.c:1001
 msg	Administrator permission	管理员权限
-# userland/desktop/wayland/admin-ask.c:1007, userland/desktop/wayland/bluetooth-ask.c:419, userland/desktop/wayland/key-ask-draw.c:361
+# userland/desktop/wayland/admin-ask.c:1012, userland/desktop/wayland/bluetooth-ask.c:419, userland/desktop/wayland/key-ask-draw.c:361
 msg	Asked by {1}	由 {1} 请求
-# userland/desktop/wayland/admin-ask.c:2013
+# userland/desktop/wayland/admin-ask.c:2022
 msg	Allow	允许
-# userland/desktop/wayland/admin-ask.c:2023, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
+# userland/desktop/wayland/admin-ask.c:2032, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
 msg	Cancel	取消
 # userland/desktop/wayland/bluetooth-ask.c:402
 msg	Pair with this device?	要与此设备配对吗？
@@ -367,85 +427,87 @@ msg	Sign in	登录
 msg	Settings	设置
 # userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
 msg	Offline	离线
-# userland/desktop/wayland/greeter.c:803, userland/desktop/wayland/greeter.c:1620, userland/desktop/wayland/power-dialog.c:632
+# userland/desktop/wayland/greeter.c:825, userland/desktop/wayland/greeter.c:1650, userland/desktop/wayland/power-dialog.c:632
 msg	Restart	重新启动
-# userland/desktop/wayland/greeter.c:804, userland/desktop/wayland/greeter.c:1623
+# userland/desktop/wayland/greeter.c:826, userland/desktop/wayland/greeter.c:1653
 msg	Shut Down	关机
-# userland/desktop/wayland/greeter.c:1837
+# userland/desktop/wayland/greeter.c:1873
 msg	Starting session...	正在启动会话...
-# userland/desktop/wayland/greeter.c:1839
+# userland/desktop/wayland/greeter.c:1875
 msg	Touch your security key.	请轻触您的安全密钥。
-# userland/desktop/wayland/greeter.c:1841, userland/desktop/wayland/greeter.c:1918
+# userland/desktop/wayland/greeter.c:1877, userland/desktop/wayland/greeter.c:1954
 msg	Checking...	正在检查...
-# userland/desktop/wayland/greeter.c:1844
+# userland/desktop/wayland/greeter.c:1880
 msg	Caps Lock is on.	大写锁定已开启。
-# userland/desktop/wayland/greeter.c:1866
+# userland/desktop/wayland/greeter.c:1902
 msg	Use your password	使用密码
-# userland/desktop/wayland/greeter.c:1868
+# userland/desktop/wayland/greeter.c:1927
+msg	Use your recovery code	使用恢复代码
+# userland/desktop/wayland/greeter.c:1904
 msg	Use your PIN	使用 PIN
-# userland/desktop/wayland/greeter.c:1870
+# userland/desktop/wayland/greeter.c:1906
 msg	Use a security key	使用安全密钥
-# userland/desktop/wayland/greeter.c:1911
+# userland/desktop/wayland/greeter.c:1947
 msg	Try again	重试
-# userland/desktop/wayland/greeter.c:1921
+# userland/desktop/wayland/greeter.c:1957
 msg	Checking your security key...	正在检查安全密钥...
-# userland/desktop/wayland/greeter.c:1923
+# userland/desktop/wayland/greeter.c:1959
 msg	Touch your security key	请轻触您的安全密钥
-# userland/desktop/wayland/greeter.c:1924
+# userland/desktop/wayland/greeter.c:1960
 msg	or hold it to the reader.	或将其靠近读卡器。
-# userland/desktop/wayland/greeter.c:1944, userland/desktop/wayland/greeter.c:3060
+# userland/desktop/wayland/greeter.c:1980, userland/desktop/wayland/greeter.c:3166
 msg	Password	密码
-# userland/desktop/wayland/greeter.c:1946, userland/desktop/wayland/greeter.c:3062
-msg	PIN	PIN 码
-# userland/desktop/wayland/greeter.c:1948, userland/desktop/wayland/key-ask-draw.c:925
+# userland/desktop/wayland/greeter.c:1984, userland/desktop/wayland/key-ask-draw.c:925
 msg	Security key PIN	安全密钥 PIN
-# userland/desktop/wayland/greeter.c:2179
+# userland/desktop/wayland/greeter.c:2215
 msg	Swipe up to unlock	向上滑动以解锁
-# userland/desktop/wayland/greeter.c:2368
+# userland/desktop/wayland/greeter.c:2404
 msg	A PIN has four to six digits.	PIN 码为 4 到 6 位数字。
-# userland/desktop/wayland/greeter.c:2375
+# userland/desktop/wayland/greeter.c:2411
 msg	A security key's PIN has at least four characters.	安全密钥 PIN 至少需要 4 个字符。
-# userland/desktop/wayland/greeter.c:2405, userland/desktop/wayland/greeter.c:2777, userland/desktop/wayland/greeter.c:2821
+# userland/desktop/wayland/greeter.c:2441, userland/desktop/wayland/greeter.c:2814, userland/desktop/wayland/greeter.c:2866
 msg	The login failed.	登录失败。
-# userland/desktop/wayland/greeter.c:2524
+# userland/desktop/wayland/greeter.c:2560
 msg	The computer could not be turned off.	无法关闭电脑。
-# userland/desktop/wayland/greeter.c:2527
+# userland/desktop/wayland/greeter.c:2563
 msg	The computer could not be restarted.	无法重新启动电脑。
-# userland/desktop/wayland/greeter.c:2535, userland/desktop/wayland/greeter.c:2775, userland/desktop/wayland/power-dialog.c:364
+# userland/desktop/wayland/greeter.c:2571, userland/desktop/wayland/greeter.c:2812, userland/desktop/wayland/power-dialog.c:364
 msg	Busy. Try again.	正忙，请重试。
-# userland/desktop/wayland/greeter.c:2538
+# userland/desktop/wayland/greeter.c:2574
 msg	To turn it off, press and hold the power button. Recent changes may be lost.	要关机，请长按电源键。最近的更改可能会丢失。
-# userland/desktop/wayland/greeter.c:2665
+# userland/desktop/wayland/greeter.c:2702
 msg	Shutting down...	正在关机...
-# userland/desktop/wayland/greeter.c:2668
+# userland/desktop/wayland/greeter.c:2705
 msg	Restarting...	正在重启...
-# userland/desktop/wayland/greeter.c:2799
+# userland/desktop/wayland/greeter.c:2837
 msg	Use your password.	请使用您的密码。
-# userland/desktop/wayland/greeter.c:2807, userland/desktop/wayland/greeter.c:2835
+# userland/desktop/wayland/greeter.c:2845, userland/desktop/wayland/greeter.c:2880
 msg	That way to sign in is turned off. Use another.	该登录方式已关闭，请使用其他方式。
-# userland/desktop/wayland/greeter.c:2814
+# userland/desktop/wayland/greeter.c:2852
 msg	This account is locked.	此账户已被锁定。
-# userland/desktop/wayland/greeter.c:2828
+# userland/desktop/wayland/greeter.c:2873
 msg	That took too long. Try again.	操作超时，请重试。
-# userland/desktop/wayland/greeter.c:2848
+# userland/desktop/wayland/greeter.c:2893
 msg	Wrong PIN. Try again.	PIN 码错误，请重试。
-# userland/desktop/wayland/greeter.c:2854
+# userland/desktop/wayland/greeter.c:2899
 msg	Wrong password. Try again.	密码错误，请重试。
-# userland/desktop/wayland/greeter.c:3064
+# userland/desktop/wayland/greeter.c:3170
 msg	Security Key	安全密钥
-# userland/desktop/wayland/greeter.c:3182
+# userland/desktop/wayland/greeter.c:3268
+msg	PIN	PIN 码
+# userland/desktop/wayland/greeter.c:3300
 msg	Wrong security key PIN. Try again.	安全密钥 PIN 错误，请重试。
-# userland/desktop/wayland/greeter.c:3185
+# userland/desktop/wayland/greeter.c:3303
 msg	No registered security key is plugged in.	未插入已注册的安全密钥。
-# userland/desktop/wayland/greeter.c:3190
+# userland/desktop/wayland/greeter.c:3308
 msg	The security key is locked.	安全密钥已被锁定。
-# userland/desktop/wayland/greeter.c:3195
+# userland/desktop/wayland/greeter.c:3313
 msg	The security key did not answer.	安全密钥未响应。
-# userland/desktop/wayland/greeter.c:3200
+# userland/desktop/wayland/greeter.c:3318
 msg	This security key cannot be used.	无法使用此安全密钥。
-# userland/desktop/wayland/greeter.c:3205
+# userland/desktop/wayland/greeter.c:3323
 msg	Enter your security key's PIN.	请输入您的安全密钥 PIN。
-# userland/desktop/wayland/greeter.c:3419
+# userland/desktop/wayland/greeter.c:3546
 msg	This security key is not registered here.	此安全密钥未在此处注册。
 # userland/desktop/wayland/home.c:3031
 msg	This app is not installed.	未安装此应用。
@@ -653,7 +715,7 @@ msg	No notifications	无通知
 msg	Clear all notifications	清除所有通知
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	系统
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/record-panel.c:991, userland/desktop/wayland/shell.c:4916
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/record-panel.c:1014, userland/desktop/wayland/shell.c:4918
 msg	Window	窗口
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} 没有响应
@@ -697,81 +759,81 @@ msg	Power Saving	省电
 msg	Balanced	平衡
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	性能
-# userland/desktop/wayland/record-panel.c:782, userland/desktop/wayland/record.c:1167, userland/desktop/wayland/record.c:1234
+# userland/desktop/wayland/record-panel.c:803, userland/desktop/wayland/record.c:1202, userland/desktop/wayland/record.c:1269
 msg	This display cannot be captured.	无法截取此显示器的画面。
-# userland/desktop/wayland/record-panel.c:784, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1520
+# userland/desktop/wayland/record-panel.c:805, userland/desktop/wayland/record.c:1209, userland/desktop/wayland/record.c:1560
 msg	Screen recording is not available on this device yet.	此设备暂不支持屏幕录制。
-# userland/desktop/wayland/record-panel.c:786, userland/desktop/wayland/record.c:1253
+# userland/desktop/wayland/record-panel.c:807, userland/desktop/wayland/record.c:1288
 msg	This window is too small to record.	此窗口太小，无法录制。
-# userland/desktop/wayland/record-panel.c, userland/desktop/wayland/record.c
+# userland/desktop/wayland/record-panel.c:809, userland/desktop/wayland/record.c:1292
 msg	This window is too large to record.	此窗口太大，无法录制。
-# userland/desktop/wayland/record-panel.c:798, userland/desktop/wayland/record-panel.c:1026
+# userland/desktop/wayland/record-panel.c:821, userland/desktop/wayland/record-panel.c:1049
 ctx	record	Start	开始
-# userland/desktop/wayland/record-panel.c:880
+# userland/desktop/wayland/record-panel.c:903
 msg	Full resolution ({1} × {2})	原始分辨率（{1} × {2}）
-# userland/desktop/wayland/record-panel.c:982, userland/desktop/wayland/status-panel.c:1178
+# userland/desktop/wayland/record-panel.c:1005, userland/desktop/wayland/status-panel.c:1178
 msg	Screen Recording	屏幕录制
-# userland/desktop/wayland/record-panel.c:1000
+# userland/desktop/wayland/record-panel.c:1023
 msg	System sound	系统声音
-# userland/desktop/wayland/record-panel.c:1002
+# userland/desktop/wayland/record-panel.c:1025
 msg	Microphone	麦克风
-# userland/desktop/wayland/record-panel.c:1129
+# userland/desktop/wayland/record-panel.c:1152
 ctx	record	Screen	屏幕
-# userland/desktop/wayland/record-panel.c:1130
+# userland/desktop/wayland/record-panel.c:1153
 ctx	record	Window	窗口
-# userland/desktop/wayland/record-panel.c:1131
+# userland/desktop/wayland/record-panel.c:1154
 ctx	record	Area	区域
-# userland/desktop/wayland/record.c:1167, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1234
+# userland/desktop/wayland/record.c:380, userland/desktop/wayland/record.c:1202, userland/desktop/wayland/record.c:1209
 msg	Recording not started	录制未开始
-# userland/desktop/wayland/record.c:1244, userland/desktop/wayland/record.c:2362
+# userland/desktop/wayland/record.c:380, userland/desktop/wayland/record.c:1279, userland/desktop/wayland/record.c:2405
 msg	The window was closed.	窗口已关闭。
-# userland/desktop/wayland/record.c:1904, userland/desktop/wayland/record.c:1997, userland/desktop/wayland/record.c:2188
+# userland/desktop/wayland/record.c:1947, userland/desktop/wayland/record.c:2040, userland/desktop/wayland/record.c:2231
 msg	The recording stopped.	录制已停止。
-# userland/desktop/wayland/record.c:2189, userland/desktop/wayland/record.c:2277, userland/desktop/wayland/record.c:2305
+# userland/desktop/wayland/record.c:2232, userland/desktop/wayland/record.c:2320, userland/desktop/wayland/record.c:2348
 msg	Recording not saved	录制未保存
-# userland/desktop/wayland/record.c:2276
+# userland/desktop/wayland/record.c:2319
 msg	The file was deleted while it was recorded.	录制期间文件已被删除。
-# userland/desktop/wayland/record.c:2283, userland/desktop/wayland/record.c:2286
+# userland/desktop/wayland/record.c:2326, userland/desktop/wayland/record.c:2329
 msg	The file was moved or renamed while it was recorded.	录制期间文件已被移动或重命名。
-# userland/desktop/wayland/record.c:2284, userland/desktop/wayland/record.c:2340
+# userland/desktop/wayland/record.c:2327, userland/desktop/wayland/record.c:2383
 msg	Recording saved	录制已保存
-# userland/desktop/wayland/record.c:2287, userland/desktop/wayland/record.c:2322
+# userland/desktop/wayland/record.c:2330, userland/desktop/wayland/record.c:2365
 msg	The recording stopped	录制已中断
-# userland/desktop/wayland/record.c:2296, userland/desktop/wayland/record.c:2358
+# userland/desktop/wayland/record.c:2339, userland/desktop/wayland/record.c:2401
 msg	The disk is almost full.	磁盘空间即将用尽。
-# userland/desktop/wayland/record.c:2317
-msg	The first {1} was saved.	已保存前 {1}。
-# userland/desktop/wayland/record.c:2333
-msg	The sound of this device is missing or incomplete.	本机声音缺失或不完整。
-# userland/desktop/wayland/record.c:2337
-msg	The microphone is missing or incomplete.	麦克风声音缺失或不完整。
-# userland/desktop/wayland/record.c:2350
-msg	The screen was locked.	屏幕已锁定。
-# userland/desktop/wayland/record.c:2352
-msg	The computer went to sleep.	计算机已进入睡眠。
-# userland/desktop/wayland/record.c:2354
-msg	The display changed.	显示器已更改。
-# userland/desktop/wayland/record.c:2356
-msg	The graphics device was reset.	图形设备已重置。
 # userland/desktop/wayland/record.c:2360
+msg	The first {1} was saved.	已保存前 {1}。
+# userland/desktop/wayland/record.c:2376
+msg	The sound of this device is missing or incomplete.	本机声音缺失或不完整。
+# userland/desktop/wayland/record.c:2380
+msg	The microphone is missing or incomplete.	麦克风声音缺失或不完整。
+# userland/desktop/wayland/record.c:2393
+msg	The screen was locked.	屏幕已锁定。
+# userland/desktop/wayland/record.c:2395
+msg	The computer went to sleep.	计算机已进入睡眠。
+# userland/desktop/wayland/record.c:2397
+msg	The display changed.	显示器已更改。
+# userland/desktop/wayland/record.c:2399
+msg	The graphics device was reset.	图形设备已重置。
+# userland/desktop/wayland/record.c:2403
 msg	The window changed its size.	窗口大小已改变。
-# userland/desktop/wayland/record.c:2414
+# userland/desktop/wayland/record.c:2457
 msg	The disk is almost full	磁盘空间即将用尽
-# userland/desktop/wayland/record.c:2414
+# userland/desktop/wayland/record.c:2457
 msg	The recording stops when 300 MB are left.	剩余 300 MB 时将停止录制。
-# userland/desktop/wayland/record.c:2503
+# userland/desktop/wayland/record.c:2546
 msg	The recording is not smooth	录制不流畅
-# userland/desktop/wayland/record.c:2503
+# userland/desktop/wayland/record.c:2546
 msg	This device cannot keep up with the screen.	此设备跟不上屏幕画面。
-# userland/desktop/wayland/record.c:2515
+# userland/desktop/wayland/record.c:2558
 msg	Nothing was recorded.	未录制到任何内容。
-# userland/desktop/wayland/record.c:2518, userland/desktop/wayland/screenshot.c:622
+# userland/desktop/wayland/record.c:2561, userland/desktop/wayland/screenshot.c:622
 msg	The disk is full.	磁盘已满。
-# userland/desktop/wayland/record.c:2520, userland/desktop/wayland/screenshot.c:625
+# userland/desktop/wayland/record.c:2563, userland/desktop/wayland/screenshot.c:625
 msg	The disk is read-only.	磁盘为只读。
-# userland/desktop/wayland/record.c:2522, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+# userland/desktop/wayland/record.c:2565, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
 msg	There is not enough memory.	内存不足。
-# userland/desktop/wayland/record.c:2524
+# userland/desktop/wayland/record.c:2567
 msg	The file reached the largest size this disk allows.	文件已达到此磁盘允许的最大大小。
 # userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1}副本位于 {2}。
@@ -785,39 +847,39 @@ msg	The Pictures folder cannot be written to.	无法写入图片文件夹。
 msg	Could not write the file ({1}).	无法写入文件（{1}）。
 # userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
 msg	The screen could not be read.	无法读取屏幕内容。
-# userland/desktop/wayland/shell.c:4920
+# userland/desktop/wayland/shell.c:4922
 msg	Administrator: {1}	管理员：{1}
-# userland/desktop/wayland/shell.c:4926
+# userland/desktop/wayland/shell.c:4928
 msg	{1} (not responding)	{1}（无响应）
-# userland/desktop/wayland/shell.c:9564
+# userland/desktop/wayland/shell.c:9597
 msg	No other windows	无其他窗口
-# userland/desktop/wayland/shell.c:9571
+# userland/desktop/wayland/shell.c:9604
 msg	Swipe left or right to choose · Swipe down to open	左右滑动选择 · 向下滑动打开
-# userland/desktop/wayland/sleep.c:732
-msg	This computer cannot sleep.	此计算机无法睡眠。
-# userland/desktop/wayland/sleep.c:735
-msg	Sleep was cancelled: Wi-Fi could not be turned off.	已取消睡眠：无法关闭 Wi-Fi。
 # userland/desktop/wayland/sleep.c:738
-msg	Sleep was cancelled: the disk was busy.	已取消睡眠：磁盘正忙。
+msg	This computer cannot sleep.	此计算机无法睡眠。
 # userland/desktop/wayland/sleep.c:741
-msg	Sleep was cancelled: a USB device was busy.	已取消睡眠：USB 设备正忙。
+msg	Sleep was cancelled: Wi-Fi could not be turned off.	已取消睡眠：无法关闭 Wi-Fi。
 # userland/desktop/wayland/sleep.c:744
-msg	Sleep was cancelled: the display was busy.	已取消睡眠：显示器正忙。
+msg	Sleep was cancelled: the disk was busy.	已取消睡眠：磁盘正忙。
 # userland/desktop/wayland/sleep.c:747
-msg	Sleep was cancelled: {1} was busy.	已取消睡眠：{1} 正忙。
+msg	Sleep was cancelled: a USB device was busy.	已取消睡眠：USB 设备正忙。
 # userland/desktop/wayland/sleep.c:750
+msg	Sleep was cancelled: the display was busy.	已取消睡眠：显示器正忙。
+# userland/desktop/wayland/sleep.c:753
+msg	Sleep was cancelled: {1} was busy.	已取消睡眠：{1} 正忙。
+# userland/desktop/wayland/sleep.c:756
 msg	Sleep was cancelled: {1} cannot sleep yet.	已取消睡眠：{1} 尚无法睡眠。
-# userland/desktop/wayland/sleep.c:754
+# userland/desktop/wayland/sleep.c:760
 msg	Sleep was cancelled ({1}, error {2}).	已取消睡眠（{1}，错误 {2}）。
-# userland/desktop/wayland/sleep.c:756, userland/desktop/wayland/sleep.c:772
+# userland/desktop/wayland/sleep.c:762, userland/desktop/wayland/sleep.c:778
 msg	Sleep was cancelled (error {1}).	已取消睡眠（错误 {1}）。
-# userland/desktop/wayland/sleep.c:763
-msg	A device did not come back after sleep (error {1}).	设备在睡眠后未能恢复（错误 {1}）。
-# userland/desktop/wayland/sleep.c:766
-msg	Sleep was cancelled: a network change is waiting to be confirmed.	已取消睡眠：有网络更改等待确认。
 # userland/desktop/wayland/sleep.c:769
+msg	A device did not come back after sleep (error {1}).	设备在睡眠后未能恢复（错误 {1}）。
+# userland/desktop/wayland/sleep.c:772
+msg	Sleep was cancelled: a network change is waiting to be confirmed.	已取消睡眠：有网络更改等待确认。
+# userland/desktop/wayland/sleep.c:775
 msg	Sleep was cancelled: Wi-Fi was busy.	已取消睡眠：Wi-Fi 正忙。
-# userland/desktop/wayland/sleep.c:794
+# userland/desktop/wayland/sleep.c:800
 msg	Sleep	睡眠
 # userland/desktop/wayland/status-panel.c:1118
 msg	Bluetooth	蓝牙
@@ -851,6 +913,10 @@ msg	Sound	声音
 msg	Muted	已静音
 # userland/desktop/wayland/status-panel.c:1268
 msg	No sound	无声音
+# userland/desktop/wayland/system.c:1507
+msg	The PIN was set	已设置 PIN 码
+# userland/desktop/wayland/system.c:1510
+msg	If this was not you, look at Sign-in in Settings.	如果不是您本人操作，请在“设置”的“登录方式”中查看。
 # userland/desktop/wayland/volume.c:748
 msg	Mute	静音
 # userland/desktop/wayland/volume.c:755, userland/desktop/wayland/volume.c:1556
@@ -861,38 +927,3 @@ msg	No sound output	无音频输出
 msg	Sound Settings...	声音设置...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	输出
-
-# Not asked for by the source any more (kept for a text that comes back):
-# msg	Record the Screen	录制屏幕
-# The dialog that confirms who the person is (confirm-form.c, confirm-draw.c, system.c).
-msg	Confirm it is you	确认是您本人
-msg	To change the PIN	将更改 PIN 码。
-msg	To set the PIN	将设置 PIN 码。
-msg	To change the Secure PIN	将更改 Secure PIN。
-msg	To set up the Secure PIN	将设置 Secure PIN。
-msg	Choose four to six digits.	请设置 4 到 6 位数字。
-msg	Choose four to six digits.\nThey take the place of the PIN you have now.	请设置 4 到 6 位数字。\n它将代替您现在的 PIN 码。
-msg	New PIN	新 PIN 码
-msg	Type it once more.	请再输入一次。
-msg	The same again	再次输入
-msg	Choose a password. It is for SSH, the text screen, and when the PIN cannot be used.	请设置密码。它用于 SSH、文本界面以及无法使用 PIN 码时。
-msg	New password	新密码
-msg	Setting up the security chip. This can take a few seconds...	正在设置安全芯片，可能需要几秒钟...
-msg	Setting the PIN...	正在设置 PIN 码...
-msg	Recovery code	恢复代码
-msg	Secure PIN	Secure PIN
-msg	Set up the PIN	设置 PIN 码
-msg	Set up the Secure PIN	设置 Secure PIN
-msg	Too many wrong PINs. Use your password.	PIN 码错误次数过多，请使用密码。
-msg	Too many wrong PINs. Try again in 5 minutes.	PIN 码错误次数过多，请在 5 分钟后重试。
-msg	That did not work. Try again.	未能确认，请重试。
-msg	That recovery code is wrong. Try again.	恢复代码错误，请重试。
-msg	Use four to six digits.	请使用 4 到 6 位数字。
-msg	The two do not match. Choose again.	两次输入不一致，请重新设置。
-msg	Use at least 8 characters.	请至少使用 8 个字符。
-msg	The PIN was set	已设置 PIN 码
-msg	The Secure PIN cannot be used now. Use your password.	目前无法使用 Secure PIN。请使用密码。
-msg	The Secure PIN cannot be used now. Use your recovery code.	目前无法使用 Secure PIN。请使用恢复代码。
-msg	The Secure PIN cannot be used now. Use another way to sign in.	目前无法使用 Secure PIN。请使用其他方式登录。
-msg	The Secure PIN was set	已设置 Secure PIN
-msg	If this was not you, look at Sign-in in Settings.	如果不是您本人操作，请在“设置”的“登录方式”中查看。

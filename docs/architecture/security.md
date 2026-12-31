@@ -639,8 +639,9 @@ last way in. `styles` and `enrolled` do not tell of it.
 `sessiond` takes the code from the login and lock screens (`AUTH name
 recovery` and `UNLOCK recovery`, then the code's line), and lists `recovery`
 first in the `STYLES` of an account without a password, never beside
-`password`. A wrong code is delayed as any wrong secret. No program makes a
-code yet, and the screens do not offer it yet.
+`password`. A wrong code is delayed as any wrong secret. The screens offer it
+in the password's place, as `Recovery code`, and send what is typed as it is.
+No program makes a code yet.
 
 The console `login` asks an account without a password for its PIN or its
 recovery code (`Secure PIN or recovery code:`): four to six digits are checked

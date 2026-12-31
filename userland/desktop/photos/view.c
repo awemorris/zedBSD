@@ -20,7 +20,8 @@
  * zooms twice about its place; 0 or a second double click fits it again,
  * and so does another photo or a turn.  Zoomed, it takes the window's
  * width and a drag moves it (fitted, a drag takes the photo out of the
- * window).  Two fingers pinch it, and one drags it while zoomed (main.c).
+ * window).  Two fingers pinch it, and one drags it while zoomed (main.c),
+ * a flick letting it glide on (pan.c).
  *
  * Several photos are selected (pick.c) with Ctrl+click, Shift+click,
  * Shift+arrows and Ctrl+A; a click in the empty part of the grid takes the
@@ -2466,6 +2467,7 @@ view_whole(
 	int clicked;
 	int right;
 	int place;
+	int twice;
 	double zoomed_left;
 	double zoomed_top;
 	double zoomed_width;
@@ -2576,8 +2578,16 @@ view_whole(
 			view->panning = 0;
 		}
 
+		/* A tap that only stopped a glide is no half of a double tap: neither it nor the next one. */
+		twice = 0;
+		if ((hit & KL_HIT_CLICKED) != 0U) {
+			if ((hit & KL_HIT_DOUBLE) != 0U && !view->tap_caught && !view->tap_spent)
+				twice = 1;
+			view->tap_spent = view->tap_caught;
+		}
+
 		/* A double click or tap: twice the size about that place, or back to fitted. */
-		if ((hit & KL_HIT_DOUBLE) != 0U) {
+		if (twice) {
 			kl_ui_pointer(ui, &pointer_x, &pointer_y);
 			if (view->zoom > 1.0)
 				ph_view_fit(view);
