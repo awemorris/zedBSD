@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 
+struct drv_text_layout;
 struct kern_boot_framebuffer;
 struct kern_text_range;
 
@@ -82,14 +83,16 @@ drv_boot_fb_fill(
 	uint32_t color);
 
 /*
- * Draws one 8x16 glyph (16 bytes, the leftmost pixel in the high bit) at
- * a pixel position, set bits in foreground and the others in background.
+ * Draws one character of the layout's font (drivers/generic/text-draw.h) in
+ * a cell whose top-left pixel is x, y: the set points in foreground and the
+ * others in background, both 0xRRGGBB.
  */
 void
 drv_boot_fb_glyph(
+	const struct drv_text_layout *layout,
 	unsigned x,
 	unsigned y,
-	const uint8_t *glyph,
+	unsigned character,
 	uint32_t foreground,
 	uint32_t background);
 

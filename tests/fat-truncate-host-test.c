@@ -47,7 +47,9 @@
  *
  * A name is also looked up, removed and renamed in other spellings than the
  * one it was made with, on a volume with two names that differ in case alone
- * too, where a third spelling must not reach either file.
+ * too, where a third spelling must not reach either file.  A rename that only
+ * changes the case gives a FAT32 name its new spelling, which is run on the
+ * failing disk and in the power cuts as well.
  *
  * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-truncate-host-test: ok".
@@ -154,6 +156,9 @@ static int verbose;
 /* What is tested now, and how many checks did not hold. */
 static const char *width;
 static unsigned failures;
+
+/* The listing of the root, which the renames on a failing disk look at too. */
+static unsigned listed(const char *name);
 
 /* Compares a number with the one it should be. */
 static void
@@ -1024,6 +1029,7 @@ enum rename_kind {
 	RENAME_OVER,
 	RENAME_OVER_FAR,
 	RENAME_DIRECTORY,
+	RENAME_CASE,
 };
 
 /* Makes a directory in the root. */
@@ -1135,6 +1141,8 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 
 	from = component(kind == RENAME_DIRECTORY ? "olddir" : "old.bin");
 	to = component(kind == RENAME_DIRECTORY ? "newdir" : "new.bin");
+	if (kind == RENAME_CASE)
+		to = component("OLD.bin");
 	probe = component("probe.bin");
 	memset(&request, 0, sizeof(request));
 	request.origin = INODE_CREATION_USER;
@@ -1182,8 +1190,14 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 				/* The new name is gone, or is the file it was. */
 				if (over && !stopped)
 					check_number("failing rename: target", stored_size("new.bin"), 2U * unit + 1U);
+
+				/* A new spelling that failed leaves the one name as it was spelled. */
+				if (kind == RENAME_CASE && !stopped) {
+					check_number("failing rename: old spelling", listed("old.bin"), 1);
+					check_number("failing rename: no new spelling", listed("OLD.bin"), 0);
+				}
 				error = 0;
-				if (kind != RENAME_DIRECTORY)
+				if (kind != RENAME_DIRECTORY && (kind != RENAME_CASE || stopped))
 					error = mounted->m_root->i_op->unlink(mounted->m_root, &to);
 				if (stopped) {
 					refused++;
@@ -1193,7 +1207,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 					check_number("failing rename: no new name", (uint64_t)error, ENOENT);
 				} else if (over) {
 					check_number("failing rename: unlink of the target", (uint64_t)error, 0);
-				} else {
+				} else if (kind == RENAME_DIRECTORY) {
 					check_number("failing rename: dot-dot", moved_directories(image, kept_length), 0);
 				}
 				error = fat_filesystem_type.sync(mounted);
@@ -1231,6 +1245,8 @@ test_failing_rename(const struct layout *layout)
 		failing_rename(layout, RENAME_OVER, lands);
 		failing_rename(layout, RENAME_OVER_FAR, lands);
 		failing_rename(layout, RENAME_DIRECTORY, lands);
+		if (layout->fat32)
+			failing_rename(layout, RENAME_CASE, lands);
 	}
 
 	/* The caller takes a mount down. */
@@ -1586,6 +1602,9 @@ static const struct cut_case cut_cases[] = {
 	{ "to a new name", CUT_RENAME, "o", "old.bin", "new.bin", 0, 0, 0, 0, 0, 1, 0 },
 	{ "to a new name in another directory", CUT_RENAME, "o", "old.bin", "new.bin", 0, 1, 0, 0, 0, 1, 0 },
 	{ "a directory to another one", CUT_RENAME, "o", "old", "new", 0, 1, 1, 0, 0, 1, 0 },
+	{ "only the case", CUT_RENAME, "o", "old.bin", "OLD.bin", 0, 0, 0, 1, 0, 1, 0 },
+	{ "only the case, long name in two sectors", CUT_RENAME, "fffffffo", "a longer name for old.bin", "A Longer Name for OLD.bin", 0, 0, 0, 1, 0, 1, 0 },
+	{ "only the case of a directory", CUT_RENAME, "o", "old", "OLD", 0, 0, 1, 1, 0, 1, 0 },
 	{ "unlink", CUT_UNLINK, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
 	{ "truncate to nothing", CUT_TRUNCATE, "on", "old.bin", "new.bin", 0, 0, 0, 0, 1, 0, 0 },
 };
@@ -1779,8 +1798,8 @@ check_cut(const struct layout *layout, const struct cut_case *cut, struct cut_co
 		counts->target_bad += !moved_there && !target_old;
 	counts->lost += !moved_there && !holds_moved(cut, old, moved);
 
-	/* The old name is written anew, as the next replacement does. */
-	if (cut->change == CUT_RENAME && !cut->directory && old != NULL && (moved_there || target_old)) {
+	/* The old name is written anew, as the next replacement does, unless both names are one record. */
+	if (cut->change == CUT_RENAME && !cut->directory && old != NULL && old != new && (moved_there || target_old)) {
 		memset(other, 0x5a, sizeof(other));
 		memset(&context, 0, sizeof(context));
 		file = open_inode(old);
@@ -1866,7 +1885,7 @@ cut_power(const struct layout *layout, const struct cut_case *cut)
 	}
 	if (cut->change == CUT_RENAME) {
 		must("rename", mounted->m_root->i_op->rename(cut_directory(cut->from_below), &from, cut_directory(cut->to_below), &to, 0));
-		if (target != NULL)
+		if (target != NULL && target != source)
 			target->i_op->reclaim(target);
 	} else if (cut->change == CUT_UNLINK) {
 		must("unlink", mounted->m_root->i_op->unlink(mounted->m_root, &from));
@@ -2005,9 +2024,9 @@ root_rename(const char *old_name, const char *new_name)
 	return root->i_op->rename(root, &from, root, &to, 0);
 }
 
-/* Counts the names the root lists that are spelled exactly like one. */
+/* Counts the names a directory lists that are spelled exactly like one. */
 static unsigned
-listed(const char *name)
+listed_in(struct inode *directory, const char *name)
 {
 	struct dirent entry;
 	struct file file;
@@ -2015,17 +2034,24 @@ listed(const char *name)
 	int end;
 
 	memset(&file, 0, sizeof(file));
-	file.f_inode = mounted->m_root;
+	file.f_inode = directory;
 	count = 0;
 	end = 0;
 	for (;;) {
-		must("readdir", mounted->m_root->i_fop->readdir(&file, &entry, &end));
+		must("readdir", directory->i_fop->readdir(&file, &entry, &end));
 		if (end)
 			break;
 		if (strcmp(entry.d_name, name) == 0)
 			count++;
 	}
 	return count;
+}
+
+/* Counts the names the root lists that are spelled exactly like one. */
+static unsigned
+listed(const char *name)
+{
+	return listed_in(mounted->m_root, name);
 }
 
 /* Makes a file of the root with the pattern in it. */
@@ -2077,9 +2103,15 @@ test_name_case(const struct layout *layout)
 	check_number("case: mkdir", (uint64_t)root_make("boot.bin", 1), EEXIST);
 	check_number("case: listed", listed(spelled), 1);
 
-	/* A rename to another spelling leaves the file under one name. */
+	/* A rename to another spelling leaves the file under one name, spelled anew. */
 	check_number("case: rename to itself", (uint64_t)root_rename("Boot.bin", "BOOT.BIN"), 0);
 	check_number("case: after it", stored_size("Boot.bin"), 100U);
+	remount_volume();
+	if (layout->fat32) {
+		check_number("case: old spelling is gone", listed("Boot.bin"), 0);
+		spelled = "BOOT.BIN";
+	}
+	check_number("case: new spelling", listed(spelled), 1);
 
 	/* A rename onto another spelling replaces the file, whose spelling stays. */
 	make_file("other.bin", 200U);
@@ -2120,6 +2152,140 @@ test_name_case(const struct layout *layout)
 	make_file("Last.bin", 100U);
 	check_number("case: unlink", (uint64_t)root_unlink("LAST.bin"), 0);
 	check_number("case: unlinked", (uint64_t)stored_name("Last.bin"), 0);
+}
+
+/*
+ * Takes the long name away from a file made "readme.txt", which leaves a
+ * record as another system writes a name that fits the short one.
+ */
+static void
+make_short_only(const struct layout *layout)
+{
+	uint8_t *record;
+	size_t offset;
+	unsigned found;
+
+	must("sync", fat_filesystem_type.sync(mounted));
+	unmount_volume(mounted);
+	found = 0;
+	for (offset = 32U; offset < (size_t)layout->sectors * 512U; offset += 32U) {
+		record = image + offset;
+		if (memcmp(record, "README~1TXT", 11) != 0)
+			continue;
+		memcpy(record, "README  TXT", 11);
+		record[-32] = 0xe5;
+		found++;
+	}
+	check_number("short only: made", found, 1);
+	mounted = mount_volume();
+}
+
+/*
+ * A rename that changes only the case of a name gives it the new spelling: of
+ * a file that is open, of a directory with an open file in it, of a name that
+ * had a short record only, and of one whose new records need a new cluster of
+ * the directory.  A FAT12 or FAT16 volume keeps no spelling and changes
+ * nothing.
+ */
+static void
+test_name_respelling(const struct layout *layout)
+{
+	struct componentname from;
+	struct componentname to;
+	struct inode *folder;
+	struct inode *inner;
+	struct inode *kept;
+	struct file *file;
+	char filler[16];
+	uint32_t free_before;
+	unsigned i;
+
+	/* An open file goes on with its record at the new spelling. */
+	format(layout);
+	mounted = mount_volume();
+	file = open_file("notes.txt", 1);
+	write_pattern(file, 100U);
+	must("sync", fat_filesystem_type.sync(mounted));
+	free_before = free_clusters(layout, 0);
+	check_number("respell: open file", (uint64_t)root_rename("notes.txt", "Notes.TXT"), 0);
+	check_number("respell: free clusters", free_clusters(layout, 0), free_before);
+	write_pattern(file, 300U);
+	close_file(file);
+	remount_volume();
+	check_number("respell: size", stored_size("notes.txt"), 300U);
+	check_number("respell: listed", listed(layout->fat32 ? "Notes.TXT" : "notes.txt"), 1);
+
+	/* The old name may be given in any spelling. */
+	check_number("respell: from a third spelling", (uint64_t)root_rename("NOTES.txt", "NOTES.TXT"), 0);
+	check_number("respell: listed from it", listed(layout->fat32 ? "NOTES.TXT" : "notes.txt"), 1);
+	check_number("respell: to the stored spelling", (uint64_t)root_rename("notes.TXT", "NOTES.TXT"), 0);
+	check_number("respell: listed still", listed(layout->fat32 ? "NOTES.TXT" : "notes.txt"), 1);
+
+	/* A directory takes the names below it along, open ones too. */
+	make_directory("Folder");
+	folder = find(mounted, "Folder");
+	inner = make_in(folder, "inner.bin", 0, 100U);
+	file = open_inode(inner);
+	check_number("respell: directory", (uint64_t)root_rename("Folder", "FOLDER"), 0);
+	write_pattern(file, 200U);
+	close_file(file);
+	kept = find_in(folder, "inner.bin");
+	check_number("respell: below the directory", kept != NULL, 1);
+	if (kept != NULL)
+		inode_release(kept);
+
+	/* "Folder" to "FOLDER/." is the same directory under another path. */
+	from = component("FOLDER");
+	to = component(".");
+	check_number("respell: onto its own dot", (uint64_t)mounted->m_root->i_op->rename(mounted->m_root, &from, folder, &to, 0), 0);
+	inode_release(folder);
+	remount_volume();
+	check_number("respell: directory listed", listed(layout->fat32 ? "FOLDER" : "folder"), 1);
+	check_number("respell: inner kept", (uint64_t)stored_below("FOLDER", "inner.bin"), 1);
+	folder = find(mounted, "FOLDER");
+	inner = find_in(folder, "inner.bin");
+	check_number("respell: inner size", inner == NULL ? 0U : size_of(inner), 200U);
+	if (inner != NULL)
+		inode_release(inner);
+	inode_release(folder);
+
+	/* The rest is about the records of long names. */
+	if (!layout->fat32)
+		return;
+
+	/* A name with a short record alone gets long ones. */
+	make_file("readme.txt", 100U);
+	make_short_only(layout);
+	check_number("short only: listed", listed("README.TXT"), 1);
+	check_number("short only: respell", (uint64_t)root_rename("README.TXT", "ReadMe.txt"), 0);
+	remount_volume();
+	check_number("short only: old", listed("README.TXT"), 0);
+	check_number("short only: new", listed("ReadMe.txt"), 1);
+	check_number("short only: size", stored_size("readme.txt"), 100U);
+
+	/* A directory with no record left takes another cluster for the new name. */
+	make_directory("full");
+	folder = find(mounted, "full");
+	inode_release(make_in(folder, "a rather long name of a file.bin", 0, 100U));
+	for (i = 0; i < 5U; i++) {
+		(void)snprintf(filler, sizeof(filler), "f%u.bin", i);
+		inode_release(make_in(folder, filler, 0, 0));
+	}
+	free_before = free_clusters(layout, 0);
+	from = component("a rather long name of a file.bin");
+	to = component("A Rather Long Name Of A File.bin");
+	check_number("respell: full directory", (uint64_t)folder->i_op->rename(folder, &from, folder, &to, 0), 0);
+	check_number("respell: a cluster more", free_clusters(layout, 0), free_before - 1U);
+	inode_release(folder);
+	remount_volume();
+	folder = find(mounted, "full");
+	check_number("respell: long old", listed_in(folder, from.cn_nameptr), 0);
+	check_number("respell: long new", listed_in(folder, to.cn_nameptr), 1);
+	inner = find_in(folder, to.cn_nameptr);
+	check_number("respell: long content", whole(inner, 100U), 1);
+	if (inner != NULL)
+		inode_release(inner);
+	inode_release(folder);
 }
 
 /* Checks that both files whose names differ in case alone are as they were made. */
@@ -2175,6 +2341,9 @@ test_name_case_twins(const struct layout *layout)
 	check_number("twins: rename of it", (uint64_t)root_rename("TWIN.BIN", "new.bin"), ENOENT);
 	check_number("twins: rename to it", (uint64_t)root_rename("free.bin", "TWIN.BIN"), EEXIST);
 	check_number("twins: rename of one to it", (uint64_t)root_rename("twin.bin", "TWIN.BIN"), EEXIST);
+	check_number("twins: respelling of one as neither", (uint64_t)root_rename("Twin.bin", "TWIN.BIN"), EEXIST);
+	check_number("twins: first listed", listed("Twin.bin"), 1);
+	check_number("twins: second listed", listed("twin.bin"), 1);
 	check_twins("twins: untouched");
 
 	/* A rename onto one replaces that one. */
@@ -2203,6 +2372,7 @@ main(int argc, char **argv)
 		test_rename_dotdot_stops,
 		test_power_cuts,
 		test_name_case,
+		test_name_respelling,
 		test_name_case_twins,
 	};
 	size_t i;

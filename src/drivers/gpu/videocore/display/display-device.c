@@ -747,7 +747,8 @@ output_claim(
 	 * against other drivers' lines (the firmware's video decoder)
 	 * can be read from the kernel log; leases change rarely.
 	 */
-	kern_logf("bcm2711: display lease %llu claimed\n", (unsigned long long)request->lease);
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+			"bcm2711: display lease %llu claimed\n", (unsigned long long)request->lease);
 
 	/* Succeeded: this open alone may submit or release this plane. */
 	return 0;
@@ -811,10 +812,11 @@ output_release(
 
 	/* The lease's end, with how long the console's return and its text took (see output_claim). */
 	finished = clock_ticks();
-	kern_logf("bcm2711: display lease %llu released restore_ms=%llu text_ms=%llu\n",
-		  (unsigned long long)request->lease,
-		  (unsigned long long)kern_ticks_to_ms(restored - started),
-		  (unsigned long long)kern_ticks_to_ms(finished - restored));
+	kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+			"bcm2711: display lease %llu released restore_ms=%llu text_ms=%llu\n",
+			(unsigned long long)request->lease,
+			(unsigned long long)kern_ticks_to_ms(restored - started),
+			(unsigned long long)kern_ticks_to_ms(finished - restored));
 
 	/* Succeeded: the native console is adopted and the lease is consumed. */
 	return 0;

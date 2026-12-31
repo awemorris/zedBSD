@@ -563,11 +563,11 @@ wait_queue(
 				/* Measure IRQ-to-worker delay without changing the event retirement rule. */
 				completion_delay = kern_ticks_to_ms(clock_ticks() - events.arrival_tick);
 				if (completion_delay >= 20U) {
-					kern_logf(
-						"v3d: completion delay ms=%llu event=%x/%x\n",
-						(unsigned long long)completion_delay,
-						queue->core_event,
-						queue->hub_event);
+					kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+							"v3d: completion delay ms=%llu event=%x/%x\n",
+							(unsigned long long)completion_delay,
+							queue->core_event,
+							queue->hub_event);
 				}
 
 				/* Succeeded: the required native event was observed. */

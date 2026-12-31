@@ -603,6 +603,19 @@ inode_rename(
 	const struct componentname *nn,
 	unsigned flags);
 
+/*
+ * Tells whether a rename only spells a name of its directory anew, which
+ * writes the directory although both names find one object.
+ */
+int
+inode_rename_respells(
+	const struct inode *od,
+	const struct componentname *on,
+	const struct inode *nd,
+	const struct componentname *nn,
+	const struct inode *source,
+	const struct inode *target);
+
 /* Caller holds the VFS transaction; malformed parent chains return EIO. */
 int
 inode_is_ancestor(

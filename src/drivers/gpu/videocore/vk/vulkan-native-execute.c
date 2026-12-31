@@ -119,14 +119,14 @@ bcm2711_vulkan_native_pass_start(
 	/* Identify expensive CPU clear without confusing it with native queue execution. */
 	elapsed = kern_ticks_to_ms(clock_ticks() - started);
 	if (elapsed >= 100U) {
-		kern_logf(
-			"v3d: CPU target ms=%llu size=%ux%u area=%ux%u targets=%u\n",
-			(unsigned long long)elapsed,
-			pass->state.width,
-			pass->state.height,
-			pass->area.extent.width,
-			pass->area.extent.height,
-			pass->state.targets);
+		kern_logf_debug(KERN_LOG_CLASS_VIDEOCORE,
+				"v3d: CPU target ms=%llu size=%ux%u area=%ux%u targets=%u\n",
+				(unsigned long long)elapsed,
+				pass->state.width,
+				pass->state.height,
+				pass->area.extent.width,
+				pass->area.extent.height,
+				pass->state.targets);
 	}
 
 	/* The single-use root and every coherent CPU write precede the native runner's supervised launch. */

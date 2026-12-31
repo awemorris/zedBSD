@@ -642,6 +642,18 @@ static const struct exec_vertex_format exec_vertex_formats[] = {
 #define TSC_LOD_MAX				0xfffU
 
 /*
+ * The bias of a sampler's level of detail: word 1's 24:12, signed 4.8, held
+ * between -16 and the largest the field holds.
+ *
+ * Values referenced: Mesa 25.0.7
+ * src/nouveau/headers/nvidia/classes/clb097tex.h
+ * (NVB097_TEXSAMP1_MIP_LOD_BIAS 24:12) and src/nouveau/vulkan/nvk_sampler.c.
+ */
+#define TSC_LOD_BIAS_MIN			(-4096)
+#define TSC_LOD_BIAS_MAX			4095
+#define TSC_LOD_BIAS_BITS			13U
+
+/*
  * The anisotropic filter's fields of a sampler: word 0's maximum
  * anisotropy (22:20; half the whole samples, then 6 from 12 and 7 from 16)
  * and word 1's trilinear optimization (30:26), by the maximum.  The float
@@ -713,6 +725,7 @@ static void exec_field(uint32_t *words, unsigned low, unsigned bits, uint32_t va
 static uint32_t exec_swizzle_source(uint32_t swizzle, const uint32_t *identity, uint32_t one);
 static uint32_t exec_texel_bytes(uint32_t format);
 static uint32_t exec_lod(uint32_t bits);
+static uint32_t exec_lod_bias(uint32_t bits);
 static uint32_t exec_whole_anisotropy(const struct nvrtx_exec_sampler *sampler);
 static uint32_t exec_unorm_bits(uint32_t format, uint32_t component);
 static uint32_t exec_snorm_bits(uint32_t format);
@@ -2894,8 +2907,8 @@ nvrtx_exec_texture_header_plane(
 /*
  * Writes a sampler: the address modes, the depth compare, the font filter
  * and sRGB border fields, the filters (nearest or linear, the mipmap mode),
- * the seamless cube setting, the coordinates' normalization, the levels'
- * range and the anisotropic filter.
+ * the seamless cube setting, the coordinates' normalization, the bias and
+ * the range of the levels and the anisotropic filter.
  *
  * Values referenced: Mesa 25.3.6 src/nouveau/vulkan/nvk_sampler.c
  * (nvk_sampler_get_header).
@@ -2951,6 +2964,7 @@ nvrtx_exec_sampler_words(
 	exec_field(words, 32U + 4U, 2U, min);
 	exec_field(words, 32U + 6U, 2U, mip);
 	exec_field(words, 32U + 8U, 2U, TSC_CUBE_AUTO_SPAN_SEAM);
+	exec_field(words, 32U + 12U, TSC_LOD_BIAS_BITS, exec_lod_bias(sampler->lod_bias));
 	if (sampler->unnormalized != 0U)
 		exec_field(words, 32U + 25U, 1U, TSC_FORCE_UNNORMALIZED);
 
@@ -2999,6 +3013,28 @@ exec_lod(
 		return TSC_LOD_MAX;
 
 	/* Succeeded: the level in fixed point. */
+	return (uint32_t)value;
+}
+
+/*
+ * Reports a bias of the level of detail (a float's bits) in signed 4.8 fixed
+ * point, truncated toward zero and held to the field's range; the field
+ * takes the low bits of its two's complement.
+ */
+static uint32_t
+exec_lod_bias(
+	uint32_t bits)
+{
+	int64_t value;
+
+	/* The value in fixed point, held to the field's range. */
+	value = nvrtx_exec_fixed(bits, 8U);
+	if (value < TSC_LOD_BIAS_MIN)
+		value = TSC_LOD_BIAS_MIN;
+	if (value > TSC_LOD_BIAS_MAX)
+		value = TSC_LOD_BIAS_MAX;
+
+	/* Succeeded: the bias. */
 	return (uint32_t)value;
 }
 
