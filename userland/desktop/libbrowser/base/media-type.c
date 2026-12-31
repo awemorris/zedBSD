@@ -30,6 +30,9 @@
 #define CONTAINER_AUDIO_WAV	5U	/* audio/wav, audio/wave, audio/x-wav, audio/vnd.wave */
 #define CONTAINER_AUDIO_MPEG	6U	/* audio/mpeg, audio/mp3, audio/x-mp3 */
 #define CONTAINER_AUDIO_FLAC	7U	/* audio/flac, audio/x-flac */
+#define CONTAINER_AUDIO_OGG	8U	/* audio/ogg */
+#define CONTAINER_AUDIO_WEBM	9U	/* audio/webm */
+#define CONTAINER_VIDEO_WEBM	10U	/* video/webm */
 
 /* What one codecs item is: the value media_classify_item reports. */
 #define ITEM_NO			0U	/* a codec that is not decoded */
@@ -87,7 +90,8 @@ static int media_read_quoted(struct media_cursor *cursor, char *out, size_t *out
 static int media_parse(const char *text, size_t length, unsigned *container, struct media_codecs *codecs);
 static unsigned media_container_of(const char *type, size_t type_length, const char *subtype, size_t subtype_length);
 static unsigned media_classify_item(const char *item, size_t length, unsigned *kind);
-static unsigned media_judge(unsigned container, const struct media_codecs *codecs, unsigned *kinds);
+static unsigned media_judge(unsigned container, const struct media_codecs *codecs, unsigned *kinds, int *opus);
+static int media_is_opus(const char *item, size_t length, unsigned container);
 
 /*
  * Answers a type for a use.
@@ -108,6 +112,8 @@ wb_media_type_check(
 	unsigned judged;
 	unsigned judged_kinds;
 	int parsed;
+	int opus;
+	int webm;
 
 	/* Refuses a question that cannot be answered at all. */
 	if (answer == NULL || kinds == NULL)
@@ -135,7 +141,8 @@ wb_media_type_check(
 
 	/* Judges the container and the codecs together. */
 	judged_kinds = 0U;
-	judged = media_judge(container, &codecs, &judged_kinds);
+	opus = 0;
+	judged = media_judge(container, &codecs, &judged_kinds, &opus);
 
 	/* Answers NO when the container or an item is not decoded. */
 	if (judged == MEDIA_TYPE_NO)
@@ -145,7 +152,12 @@ wb_media_type_check(
 	if (use == MEDIA_TYPE_MSE) {
 		if (judged != MEDIA_TYPE_PROBABLY)
 			return 0;
-		if (container != CONTAINER_VIDEO_MP4 && container != CONTAINER_AUDIO_MP4)
+		webm = container == CONTAINER_AUDIO_WEBM || container == CONTAINER_VIDEO_WEBM;
+		if (container != CONTAINER_VIDEO_MP4 && container != CONTAINER_AUDIO_MP4 && !webm)
+			return 0;
+
+		/* Opus is taken in a WebM stream only: the MP4 byte stream parser does not take it. */
+		if (opus != 0 && !webm)
 			return 0;
 	}
 
@@ -547,6 +559,9 @@ media_container_of(
 		same = media_equals_nocase(subtype, subtype_length, "x-matroska");
 		if (same != 0)
 			return CONTAINER_VIDEO_MKV;
+		same = media_equals_nocase(subtype, subtype_length, "webm");
+		if (same != 0)
+			return CONTAINER_VIDEO_WEBM;
 	}
 
 	/* Names the containers of an audio type. */
@@ -584,6 +599,12 @@ media_container_of(
 		same = media_equals_nocase(subtype, subtype_length, "x-flac");
 		if (same != 0)
 			return CONTAINER_AUDIO_FLAC;
+		same = media_equals_nocase(subtype, subtype_length, "ogg");
+		if (same != 0)
+			return CONTAINER_AUDIO_OGG;
+		same = media_equals_nocase(subtype, subtype_length, "webm");
+		if (same != 0)
+			return CONTAINER_AUDIO_WEBM;
 	}
 
 	/* Any other MIME type is not taken. */
@@ -694,13 +715,20 @@ media_classify_item(
  * Judges a container with the codecs a type names.
  *
  * Reports MEDIA_TYPE_NO, MAYBE or PROBABLY as the question of canPlayType
- * has it, and in kinds the kinds the type names; kinds is untouched for NO.
+ * has it, and in kinds the kinds the type names (with MEDIA_TYPE_WEBM for a
+ * WebM container); kinds is untouched for NO.  *opus is set to 1 when an
+ * item of the list is Opus.
+ *
+ * Of the Ogg and WebM containers only Opus sound is decoded, so every other
+ * codec is refused there; video/webm with no codecs is refused too, since a
+ * WebM video is normally VP8 or VP9.
  */
 static unsigned
 media_judge(
 	unsigned container,
 	const struct media_codecs *codecs,
-	unsigned *kinds)
+	unsigned *kinds,
+	int *opus)
 {
 	unsigned allowed;
 	unsigned major;
@@ -711,6 +739,9 @@ media_judge(
 	int ambiguous;
 	int ows;
 	int same;
+	int is_opus;
+	int webm;
+	int opus_only;
 	size_t item_start;
 	size_t item_end;
 	size_t position;
@@ -725,13 +756,25 @@ media_judge(
 		major = MEDIA_TYPE_VIDEO;
 	}
 
+	/* A WebM video holds sound and picture as a video container does. */
+	webm = container == CONTAINER_AUDIO_WEBM || container == CONTAINER_VIDEO_WEBM;
+	if (container == CONTAINER_VIDEO_WEBM) {
+		allowed = MEDIA_TYPE_VIDEO | MEDIA_TYPE_AUDIO;
+		major = MEDIA_TYPE_VIDEO;
+	}
+	opus_only = webm || container == CONTAINER_AUDIO_OGG;
+
 	/* Refuses a MIME type that is not a container. */
 	if (container == CONTAINER_NONE)
 		return MEDIA_TYPE_NO;
 
 	/* A type with no codecs is a maybe: the container is known and what is in it is not.  MPEG audio's and FLAC's types name their codec. */
 	if (codecs->length == 0U) {
+		if (container == CONTAINER_VIDEO_WEBM)
+			return MEDIA_TYPE_NO;
 		*kinds = major;
+		if (webm)
+			*kinds |= MEDIA_TYPE_WEBM;
 		if (container == CONTAINER_AUDIO_MPEG || container == CONTAINER_AUDIO_FLAC)
 			return MEDIA_TYPE_PROBABLY;
 		return MEDIA_TYPE_MAYBE;
@@ -796,7 +839,17 @@ media_judge(
 			kind = MEDIA_TYPE_AUDIO;
 			item_answer = ITEM_OK;
 		} else {
-			item_answer = media_classify_item(codecs->text + trim_start, trim_end - trim_start, &kind);
+			/* Opus is judged by itself; any other code is judged by the common rules, which Ogg and WebM do not take. */
+			is_opus = media_is_opus(codecs->text + trim_start, trim_end - trim_start, container);
+			if (is_opus != 0) {
+				*opus = 1;
+				kind = MEDIA_TYPE_AUDIO;
+				item_answer = ITEM_OK;
+			} else if (opus_only) {
+				return MEDIA_TYPE_NO;
+			} else {
+				item_answer = media_classify_item(codecs->text + trim_start, trim_end - trim_start, &kind);
+			}
 		}
 		if (item_answer == ITEM_NO)
 			return MEDIA_TYPE_NO;
@@ -816,6 +869,8 @@ media_judge(
 
 	/* Publishes the kinds of the items. */
 	*kinds = sum;
+	if (webm)
+		*kinds |= MEDIA_TYPE_WEBM;
 
 	/* An uncertain form makes the whole a maybe. */
 	if (ambiguous != 0)
@@ -823,4 +878,40 @@ media_judge(
 
 	/* Succeeded: every item is decoded. */
 	return MEDIA_TYPE_PROBABLY;
+}
+
+/*
+ * Tells whether a codecs item names Opus in a container that carries it:
+ * "opus" in Ogg, WebM, Matroska and MP4, and in MP4 also "Opus", the name
+ * of its sample entry.
+ */
+static int
+media_is_opus(
+	const char *item,
+	size_t length,
+	unsigned container)
+{
+	int mp4;
+	int same;
+
+	/* The containers that carry Opus. */
+	mp4 = container == CONTAINER_VIDEO_MP4 || container == CONTAINER_AUDIO_MP4;
+	if (!mp4 &&
+	    container != CONTAINER_VIDEO_MKV &&
+	    container != CONTAINER_AUDIO_OGG &&
+	    container != CONTAINER_AUDIO_WEBM &&
+	    container != CONTAINER_VIDEO_WEBM)
+		return 0;
+
+	/* The name every container uses. */
+	same = media_equals_exact(item, length, "opus");
+	if (same != 0)
+		return 1;
+
+	/* The name of MP4's sample entry. */
+	if (mp4)
+		return media_equals_exact(item, length, "Opus");
+
+	/* Not Opus. */
+	return 0;
 }
