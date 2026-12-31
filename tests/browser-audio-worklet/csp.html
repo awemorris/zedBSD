@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: a module is asked of the page's script-src, never of its worker-src. -->
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline'; worker-src 'none'">
+</head><body>
+<script src="helpers.js"></script>
+<script>
+var other = 'http://localhost:' + location.search.slice(1);
+run(async function () {
+  var c = offline(), w = c.audioWorklet;
+  is('row11 allowed by script-src', await outcome(w.addModule('ok.js')), 'resolved');
+  is('row11 refused by script-src', await outcome(w.addModule(other + '/cors.js')), 'AbortError DOMException');
+  is('row11 an import refused', await outcome(w.addModule('impcross.js')), 'AbortError DOMException');
+  is('row11 a data URL refused', await outcome(w.addModule('data:text/javascript,1')), 'AbortError DOMException');
+});
+</script>
+</body></html>

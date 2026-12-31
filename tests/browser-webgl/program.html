@@ -4,9 +4,10 @@
 <!-- SPDX-License-Identifier: Zlib -->
 <!--
   WebGL: shaders and programs.  The sources a page gives come back the same,
-  names are refused where WebGL says, the page's objects are told apart, and
+  names are refused where WebGL says, the page's objects are told apart,
   WebGLActiveInfo and WebGLShaderPrecisionFormat read as the specification
-  says.  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+  says, and the shaders of EXT_shader_texture_lod and EXT_frag_depth compile
+  once the page has asked for them.  Prints WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
 -->
 <html><body>
 <script>
@@ -357,6 +358,29 @@ check('a bad precision', function () {
   var p = gl.getShaderPrecisionFormat(gl.HIGH_INT, gl.VERTEX_SHADER);
   var e = gl.getError();
   return (p === null && e === 1280) || p + ' ' + e;
+});
+
+group = 'extensions';
+var LOD = '#extension GL_EXT_shader_texture_lod : require\n' +
+  'precision mediump float;\nuniform sampler2D t;\n' +
+  'void main() { gl_FragColor = texture2DLodEXT(t, vec2(0.5), 1.0); }\n';
+var DEPTH = '#extension GL_EXT_frag_depth : require\n' +
+  'precision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); gl_FragDepthEXT = 0.5; }\n';
+var fresh = document.createElement('canvas').getContext('webgl');
+function status(context, source) {
+  return context.getShaderParameter(compiled(context, context.FRAGMENT_SHADER, source), context.COMPILE_STATUS);
+}
+[['EXT_shader_texture_lod', 'EXTShaderTextureLod', LOD], ['EXT_frag_depth', 'EXTFragDepth', DEPTH]].forEach(function (entry) {
+  check(entry[0], function () {
+    var before = status(fresh, entry[2]);
+    var listed = fresh.getSupportedExtensions().indexOf(entry[0]) >= 0;
+    var extension = fresh.getExtension(entry[0]);
+    var name = Object.prototype.toString.call(extension);
+    var after = status(fresh, entry[2]);
+    var same = fresh.getExtension(entry[0]) === extension;
+    return (before === false && listed === true && name === '[object ' + entry[1] + ']' && after === true && same === true &&
+      fresh.getError() === 0) || before + ' ' + listed + ' ' + name + ' ' + after + ' ' + same;
+  });
 });
 
 console.log('WEBGL DONE');

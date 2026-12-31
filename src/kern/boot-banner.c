@@ -23,9 +23,8 @@
 #error ZEDBSD_VERSION is not defined
 #endif
 
-/* The years of the copyright, and who holds it. */
+/* The years of the copyright. */
 #define BOOT_BANNER_YEARS "2026-2027"
-#define BOOT_BANNER_HOLDER "Awe Morris"
 
 /* The most bytes of a release and of the whole banner, each with its NUL. */
 #define BOOT_BANNER_RELEASE_MAX 32U
@@ -51,7 +50,7 @@ kern_boot_banner(
 		kern_boot_banner_release(ZEDBSD_VERSION, release, sizeof(release));
 		(void)kern_snprintf(boot_banner, sizeof(boot_banner),
 		    "\n" ZEDBSD_OS_NAME " Release %s Version Generic [Compatible / IEEE Std 1003.1-2024]\n"
-		    "Copyright (c) " BOOT_BANNER_YEARS ", " BOOT_BANNER_HOLDER ".\n",
+		    "Copyright (c) " BOOT_BANNER_YEARS ", Awe Morris.\n",
 		    release);
 	}
 

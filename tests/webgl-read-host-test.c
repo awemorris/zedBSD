@@ -133,6 +133,8 @@ static void test_copy_formats(struct gpu_share *share);
 static void test_copy_places(struct gpu_share *share);
 static void test_copy_sub(struct gpu_share *share);
 static void test_picture(struct gpu_share *share);
+static void test_float_reads(struct gpu_share *share);
+static int floats_are(const float *got, float red, float green, float blue, float alpha);
 
 /* Runs the checks and prints the count of those that failed. */
 int
@@ -191,6 +193,7 @@ main(
 	test_copy_places(share);
 	test_copy_sub(share);
 	test_picture(share);
+	test_float_reads(share);
 	test_feedback(share);
 	test_units(share);
 	test_power(share);
@@ -1555,4 +1558,112 @@ test_mipmaps(
 	check(right, "a face of another size reads black");
 	expect(context, GL_NO_ERROR, "no error from the mipmaps");
 	page_close(&page);
+}
+
+/* readPixels and copies of targets of floats and halves. */
+static void
+test_float_reads(
+	struct gpu_share *share)
+{
+	static const GLenum types[2] = { GL_FLOAT, GL_HALF_FLOAT_OES };
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *source;
+	struct webgl_object *copy;
+	struct webgl_object *framebuffer;
+	const struct webgl_texture_level *level;
+	struct webgl_bytes none;
+	float numbers[32];
+	unsigned char bytes[64];
+	unsigned kind;
+	int untouched;
+	int right;
+	int error;
+
+	error = page_open(share, &page, 1, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_FLOAT);
+	webgl_extension_enable(context, WEBGL_EXT_HALF_FLOAT);
+	memset(&none, 0, sizeof(none));
+
+	for (kind = 0U; kind < 2U; kind++) {
+		/* A target of values past 0..1. */
+		source = keep(webgl_create_texture(context));
+		webgl_bind_texture(context, GL_TEXTURE_2D, source);
+		webgl_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, TEXELS, TEXELS, 0, GL_RGBA, types[kind], &none);
+		framebuffer = framebuffer_of(context, source);
+		clear_to(context, 4.0, -2.0, 0.25, 8.0);
+		expect(context, GL_NO_ERROR, "a target of floats or halves");
+
+		/* FLOAT alone reads it, into a view of floats that holds it. */
+		memset(bytes, (int)SENTINEL, sizeof(bytes));
+		webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, bytes, 4U, GL_UNSIGNED_BYTE);
+		expect(context, GL_INVALID_OPERATION, "bytes are not read from floats");
+		webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_FLOAT, bytes, 16U, GL_UNSIGNED_BYTE);
+		expect(context, GL_INVALID_OPERATION, "nor floats into bytes");
+		webgl_read_pixels(context, 0, 0, 2, 2, GL_RGBA, GL_FLOAT, numbers, 63U, GL_FLOAT);
+		expect(context, GL_INVALID_OPERATION, "a float view a byte short");
+		webgl_read_pixels(context, 0, 0, INT_MAX, INT_MAX, GL_RGBA, GL_FLOAT, numbers, sizeof(numbers), GL_FLOAT);
+		expect(context, GL_INVALID_OPERATION, "floats of the largest size");
+		memset(numbers, 0, sizeof(numbers));
+		webgl_read_pixels(context, -1, TEXELS - 1, 2, 2, GL_RGBA, GL_FLOAT, numbers, 64U, GL_FLOAT);
+		expect(context, GL_NO_ERROR, "a rectangle past the corner");
+		untouched = floats_are(numbers, 0.0f, 0.0f, 0.0f, 0.0f) && floats_are(numbers + 8, 0.0f, 0.0f, 0.0f, 0.0f) &&
+			floats_are(numbers + 12, 0.0f, 0.0f, 0.0f, 0.0f);
+		check(untouched, "pixels outside are left as they are");
+		right = floats_are(numbers + 4, 4.0f, -2.0f, 0.25f, 8.0f);
+		check(right, "the pixel inside is read in its place");
+
+		/* A copy makes a level of the target's type, keeping the values. */
+		copy = keep(webgl_create_texture(context));
+		webgl_bind_texture(context, GL_TEXTURE_2D, copy);
+		webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, TEXELS, TEXELS, 0);
+		expect(context, GL_NO_ERROR, "a copy of a float target");
+		level = webgl_texture_level_find((const struct webgl_texture *)copy, GL_TEXTURE_2D, 0);
+		check(level != NULL && level->type == types[kind] && level->format == GL_RGBA, "of its type");
+		webgl_copy_tex_sub_image_2d(context, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
+		expect(context, GL_NO_ERROR, "a sub copy into it");
+		webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, copy, 0);
+		memset(numbers, 0, sizeof(numbers));
+		webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_FLOAT, numbers, 16U, GL_FLOAT);
+		right = floats_are(numbers, 4.0f, -2.0f, 0.25f, 8.0f);
+		check(right, "the copy holds the values past 1");
+
+		/* A luminance copy and an empty one take the type too. */
+		webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+		webgl_bind_texture(context, GL_TEXTURE_2D, copy);
+		webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_LUMINANCE, 0, 0, TEXELS, TEXELS, 0);
+		level = webgl_texture_level_find((const struct webgl_texture *)copy, GL_TEXTURE_2D, 0);
+		check(level != NULL && level->type == types[kind] && level->format == GL_LUMINANCE, "a luminance copy too");
+		webgl_copy_tex_image_2d(context, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 0, 0, 0);
+		level = webgl_texture_level_find((const struct webgl_texture *)copy, GL_TEXTURE_2D, 0);
+		check(level != NULL && level->type == types[kind], "and an empty one");
+		expect(context, GL_NO_ERROR, "the copies record nothing");
+		(void)framebuffer;
+	}
+
+	/* The drawing buffer and a fixed target are not read as floats. */
+	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, NULL);
+	webgl_read_pixels(context, 0, 0, 1, 1, GL_RGBA, GL_FLOAT, numbers, 16U, GL_FLOAT);
+	expect(context, GL_INVALID_OPERATION, "the drawing buffer is not read as floats");
+	page_close(&page);
+}
+
+/* Whether four floats are a colour. */
+static int
+floats_are(
+	const float *got,
+	float red,
+	float green,
+	float blue,
+	float alpha)
+{
+	/* Each part. */
+	if (got[0] != red || got[1] != green || got[2] != blue || got[3] != alpha)
+		return 0;
+
+	/* Succeeded: it is. */
+	return 1;
 }

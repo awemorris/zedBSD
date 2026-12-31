@@ -28,4 +28,7 @@ int zbl_uefi_menu_keys_read(struct zbl_uefi_menu_keys *keys, struct zbl_menu_key
 /* Whether a key read is Control-C, with whatever else was held with it. */
 int zbl_uefi_menu_key_control_c(const struct zbl_menu_key *key);
 
+/* Whether a key read is Space with a modifier held, the tap that sends the boot keys. */
+int zbl_uefi_menu_key_boot_tap(const struct zbl_menu_key *key);
+
 #endif
