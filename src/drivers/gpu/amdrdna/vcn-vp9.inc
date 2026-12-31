@@ -84,8 +84,8 @@
  * of the three references, their sign biases, the bit depths, the place
  * of the uncompressed header and the bytes of the two headers.
  *
- * The flags' bit 0 and bit 14 (the firmware reads the uncompressed
- * header itself) stay clear: every field is given.
+ * Bits 0 and 14 of the flags stay clear.  Bit 14 would have the firmware
+ * read the uncompressed header itself, and every field is given.
  *
  * Values referenced: Mesa 26.3.1 src/amd/common/ac_vcn_dec.c
  * (build_vp9_msg: the header flags and the fields) and
