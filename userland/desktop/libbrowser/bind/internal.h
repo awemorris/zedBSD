@@ -1143,7 +1143,7 @@ struct bind_window {
 	 */
 	uint64_t activation_ns;
 	uint64_t activation_used_ns;
-	/* The engine's monotonic time when the window took its remote calls; earlier shared activations belong to a prior page. */
+	/* When the window's page was last shown (0: it is not); it hears the shared activations given after that. */
 	uint64_t activation_since_ns;
 	/* Greater than 0 while the window runs the listeners of its beforeunload event, in which it may open no windows. */
 	int dismissal;

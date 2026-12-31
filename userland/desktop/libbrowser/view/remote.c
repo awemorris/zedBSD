@@ -436,7 +436,7 @@ struct view_cluster {
  * documents (the pages it has shown) and text_done (the last text entry it
  * ran or dropped).  Under the frames' lock too: text (what the view's text
  * input is told of its field).  text_sent is the view's agent's holder's.
- * ending is set under the frames' lock (read through portable_atomic).
+ * ending is set under the frames' lock (read through portable_atomic, or plain under that lock).
  * unload_asked is the view's
  * agent's holder's; unload_answered is under its own lock, and answered is
  * broadcast with it when the frame answered a beforeunload.  refs counts the frame's holders
@@ -661,9 +661,9 @@ struct view_remotes {
 	uint64_t shown_frame;
 	uint32_t text_changes;
 	/*
-	 * Shared user activation timestamps on the monotonic clock, updated atomically
-	 * to keep the largest value (0: never): the latest activation given by a frame
-	 * of another agent, and the latest consumption by any window of this view.
+	 * Shared user activation timestamps on the monotonic clock, each only moving
+	 * forward (0: never, under lock): the latest activation given by a frame of
+	 * another agent, and the latest consumption by any window of this view.
 	 */
 	uint64_t activation_given_ns;
 	uint64_t activation_used_ns;
@@ -673,10 +673,9 @@ static int remote_post(void *context, struct bind_window *from, int kind, uint64
 static int remote_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 static int remote_info(void *context, int kind, uint64_t frame, int what);
 static int remote_history(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
-static void remote_atomic_max(uint64_t *slot, uint64_t now);
-static void remotes_activation(struct view_remotes *remotes, int op, uint64_t now, uint64_t *given, uint64_t *used);
-static void remote_activation(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
-static void child_activation(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
+static int remotes_activation(struct view_remotes *remotes, const struct view_remote *giver, int op, uint64_t now, uint64_t *given, uint64_t *used);
+static int remote_activation(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
+static int child_activation(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
 static uint64_t remote_frame_number(void *context, const struct dom_element *element);
 static int child_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int child_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
@@ -4364,56 +4363,55 @@ child_frame_number(
 	return 0;
 }
 
-/* Atomically replaces a shared monotonic timestamp with now when now is larger. */
-static void
-remote_atomic_max(
-	uint64_t *slot,
-	uint64_t now)
-{
-	uint64_t current;
-	int exchanged;
-
-	/* Keeps the larger timestamp across concurrent agents without taking a mutex. */
-	current = portable_atomic_load(slot, PORTABLE_ACQUIRE);
-	while (now > current) {
-		exchanged = portable_atomic_compare_exchange(slot,
-							     &current,
-							     now,
-							     1,
-							     PORTABLE_ACQ_REL,
-							     PORTABLE_ACQUIRE);
-		if (exchanged)
-			break;
-	}
-}
-
-/* Updates or queries the view's shared user activation timestamps across its agents. */
-static void
+/*
+ * Gives, reads or takes the view's shared user activation across its agents.  A frame that is ending (giver, NULL for
+ * the view's own agent) gives none.  USE takes the activation of the time *given, and returns 1 when the view has used
+ * up none at that time or later, 0 otherwise; GIVE and READ return 0.
+ */
+static int
 remotes_activation(
 	struct view_remotes *remotes,
+	const struct view_remote *giver,
 	int op,
 	uint64_t now,
 	uint64_t *given,
 	uint64_t *used)
 {
-	/* Performs the requested monotonic update or atomic read. */
-	if (op == BIND_REMOTE_ACTIVATION_GIVE) {
-		remote_atomic_max(&remotes->activation_given_ns, now);
-	} else if (op == BIND_REMOTE_ACTIVATION_USE) {
-		remote_atomic_max(&remotes->activation_used_ns, now);
-	} else if (op == BIND_REMOTE_ACTIVATION_READ) {
-		/* Returns the latest remote activation timestamp when requested. */
-		if (given != NULL)
-			*given = portable_atomic_load(&remotes->activation_given_ns, PORTABLE_ACQUIRE);
+	int taken;
 
-		/* Returns the latest view-wide consumption timestamp when requested. */
+	/* Changes or samples the two times as one step among the view's agents. */
+	wb_mutex_lock(&remotes->lock);
+
+	taken = 0;
+	if (op == BIND_REMOTE_ACTIVATION_GIVE) {
+		/* A frame that has ended tells nothing; its page is gone, or going. */
+		if (giver == NULL || !giver->ending) {
+			if (now > remotes->activation_given_ns)
+				remotes->activation_given_ns = now;
+		}
+	} else if (op == BIND_REMOTE_ACTIVATION_USE) {
+		/* Takes the activation unless the view used one up at its time or later. */
+		if (*given > remotes->activation_used_ns) {
+			taken = 1;
+			if (now > remotes->activation_used_ns)
+				remotes->activation_used_ns = now;
+		}
+	} else if (op == BIND_REMOTE_ACTIVATION_READ) {
+		/* Copies out what the caller asked for. */
+		if (given != NULL)
+			*given = remotes->activation_given_ns;
 		if (used != NULL)
-			*used = portable_atomic_load(&remotes->activation_used_ns, PORTABLE_ACQUIRE);
+			*used = remotes->activation_used_ns;
 	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* Succeeded: tells whether a USE took the activation. */
+	return taken;
 }
 
-/* Shares a view's user activation timestamps for windows of the view's agent. */
-static void
+/* Shares a view's user activation for windows of the view's agent. */
+static int
 remote_activation(
 	void *context,
 	int op,
@@ -4422,14 +4420,20 @@ remote_activation(
 	uint64_t *used)
 {
 	struct view_remotes *remotes;
+	int taken;
 
 	/* Resolves the view's remote registry from the view_frames context. */
 	remotes = view_frames_remotes(context);
-	remotes_activation(remotes, op, now, given, used);
+	if (remotes == NULL)
+		return 0;
+	taken = remotes_activation(remotes, NULL, op, now, given, used);
+
+	/* Succeeded: tells whether a USE took the activation. */
+	return taken;
 }
 
-/* Shares a view's user activation timestamps for a frame of another agent. */
-static void
+/* Shares a view's user activation for a frame of another agent. */
+static int
 child_activation(
 	void *context,
 	int op,
@@ -4438,10 +4442,14 @@ child_activation(
 	uint64_t *used)
 {
 	struct view_remote *remote;
+	int taken;
 
 	/* Resolves the view's remote registry from the child frame context. */
 	remote = context;
-	remotes_activation(remote->remotes, op, now, given, used);
+	taken = remotes_activation(remote->remotes, remote, op, now, given, used);
+
+	/* Succeeded: tells whether a USE took the activation. */
+	return taken;
 }
 
 /* Makes a pair of message ports' ends for a window of the view's agent or of a frame (the frames' lock taken here). */

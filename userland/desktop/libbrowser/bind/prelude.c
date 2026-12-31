@@ -1786,7 +1786,8 @@ prelude_open_tokens(
  * behind the page (the person's Control-click or middle click on a link).  What the asking window's own
  * state gives (its document's location and origin, the sandbox the new window is born in) is not the script's to
  * say.  A frame of another agent asks through its parent's agent.  Reports whether the request was made; a request
- * refused, or with no live user's activation, uses none up.
+ * refused before the activation is asked for, or with no live user's activation, uses none up.  Once it is taken it is
+ * used up, even when no window comes of it.
  */
 static int
 prelude_open_window(
@@ -1818,6 +1819,7 @@ prelude_open_window(
 	int noopener;
 	int noreferrer;
 	int blank;
+	int taken;
 	int script;
 	int refused;
 	int status;
@@ -1899,8 +1901,9 @@ prelude_open_window(
 	if (request.referrer_policy == 0)
 		request.referrer_policy = bind_window_referrer_policy(window);
 
-	/* A user's activation not used for a window yet is what lets a page open one. */
-	if (!bind_window_activation_take(window, 0))
+	/* A user's activation lets a page open one window, and is used up whether or not the program opens it. */
+	taken = bind_window_activation_take(window, 1);
+	if (!taken)
 		goto done;
 
 	/* What the asking window gives. */
@@ -1934,10 +1937,8 @@ prelude_open_window(
 		made = 1;
 		status = bind_window_request_open(top, &request);
 	}
-	if (status == 0 && made) {
-		(void)bind_window_activation_take(window, 1);
+	if (status == 0 && made)
 		*result = vm_value_boolean(1);
-	}
 	free(request.source);
 	free(request.base);
 	free(request.opener_origin);
@@ -7654,14 +7655,16 @@ prelude_activated(
 	vm_value *result)
 {
 	struct bind_window *window;
+	int activated;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* Succeeded: the window's flag is told. */
+	/* Succeeded: whether the window, or for the top-level window a frame of another agent, has had one. */
 	window = bind_window_of(realm);
-	*result = vm_value_boolean(window->activated);
+	activated = bind_window_activated(window);
+	*result = vm_value_boolean(activated);
 	return 0;
 }
 

@@ -1962,7 +1962,7 @@ event_window_mark(
 /*
  * Tells whether a window has ever had a user's activation (sticky activation),
  * including one given by a frame of another agent to the view's top-level window
- * after this window took its remote calls.
+ * while the window's page is shown.
  */
 int
 bind_window_activated(
@@ -1979,7 +1979,10 @@ bind_window_activated(
 	if (window->activated)
 		return 1;
 
-	/* Only the view's top-level window inherits activation from frames of other agents (intermediate remote frames do not). */
+	/*
+	 * Only the view's top-level window hears frames of other agents; a frame of another agent marks itself and its
+	 * same-agent parents, and an iframe of the top-level window's agent that holds such a frame is not marked.
+	 */
 	if (window->parent_global != NULL || window->remote_framed)
 		return 0;
 
@@ -1987,7 +1990,7 @@ bind_window_activated(
 	if (window->host.remote == NULL || window->host.remote->activation == NULL)
 		return 0;
 
-	/* Reads the shared activation timestamp and ignores activations from before this page. */
+	/* Reads the shared activation timestamp and takes only one given since this page was shown. */
 	given = 0U;
 	used = 0U;
 	window->host.remote->activation(window->host.remote_context,
@@ -1995,7 +1998,7 @@ bind_window_activated(
 					0U,
 					&given,
 					&used);
-	if (given > window->activation_since_ns)
+	if (window->activation_since_ns != 0U && given > window->activation_since_ns)
 		return 1;
 
 	/* Reports that no user activation has been recorded for this window. */
@@ -2003,8 +2006,39 @@ bind_window_activated(
 }
 
 /*
+ * Tells a top-level window that its page is shown (shown nonzero), from when on it hears the activations of frames of
+ * other agents, or put away.
+ */
+void
+bind_window_activation_hear(
+	struct bind_window *window,
+	int shown)
+{
+	int activated;
+
+	/* A page without a window hears nothing. */
+	if (window == NULL)
+		return;
+
+	/* What the frames of other agents give from now on is this page's. */
+	if (shown) {
+		window->activation_since_ns = wb_os_monotonic_ns();
+		return;
+	}
+
+	/* A page put away keeps, for when it is shown again, that it has had a user's activation. */
+	activated = bind_window_activated(window);
+	if (activated)
+		window->activated = 1;
+
+	/* It hears no more of them. */
+	window->activation_since_ns = 0U;
+}
+
+/*
  * Tells whether a window has transient activation: a user's activation in the last few seconds that no new window
- * has used up since.  With consume, one that it has is used up in the windows of this view.
+ * has used up since.  With consume, one that it has is used up in the windows of this view; of windows that ask at
+ * once, one gets it.
  */
 int
 bind_window_activation_take(
@@ -2021,6 +2055,7 @@ bind_window_activation_take(
 	uint64_t used_at;
 	int depth;
 	int status;
+	int taken;
 
 	/* Finds the outermost window this agent holds, which keeps when the tree's activation was last used. */
 	root = window;
@@ -2055,12 +2090,11 @@ bind_window_activation_take(
 		used = shared_used;
 
 	/*
-	 * Picks this window's latest activation timestamp.  Only the view's top-level window inherits
-	 * activation from frames of other agents (intermediate remote frames do not), and only after
-	 * this window took its remote calls so a previous page's activation does not carry over.
+	 * Picks this window's latest activation timestamp.  Only the view's top-level window hears frames of other agents
+	 * (an iframe of its agent that holds such a frame does not), and only activations given since its page was shown.
 	 */
 	activation = window->activation_ns;
-	if (window->parent_global == NULL && !window->remote_framed) {
+	if (window->parent_global == NULL && !window->remote_framed && window->activation_since_ns != 0U) {
 		if (shared_given > window->activation_since_ns && shared_given > activation)
 			activation = shared_given;
 	}
@@ -2085,18 +2119,20 @@ bind_window_activation_take(
 		if (activation > used_at)
 			used_at = activation;
 
+		/* Takes it for the view first: of windows that ask at once, one gets it. */
+		if (root->host.remote != NULL && root->host.remote->activation != NULL) {
+			taken = root->host.remote->activation(root->host.remote_context,
+							      BIND_REMOTE_ACTIVATION_USE,
+							      used_at,
+							      &activation,
+							      NULL);
+			if (!taken)
+				return 0;
+		}
+
 		/* Advances this agent's consumption timestamp. */
 		if (used_at > root->activation_used_ns)
 			root->activation_used_ns = used_at;
-
-		/* Publishes the consumption timestamp to the view's other agents. */
-		if (root->host.remote != NULL && root->host.remote->activation != NULL) {
-			root->host.remote->activation(root->host.remote_context,
-						      BIND_REMOTE_ACTIVATION_USE,
-						      used_at,
-						      NULL,
-						      NULL);
-		}
 	}
 
 	/* Succeeded: the window has live transient user activation. */
