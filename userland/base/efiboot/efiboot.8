@@ -43,6 +43,10 @@ Remove entries, with this label, whose partition no longer exists.
 .TP
 /dev/system
 The access to the firmware variables.
+.SH DIAGNOSTICS
+.TP
+\fBOperation not supported\fR
+The kernel cannot reach the firmware's variables. On a machine that UEFI started, \fBefiboot\fR adds that a boot loader that is too old does this: run \fBsysinst upgrade\fR as root and restart. The kernel's messages that begin with \fBuefi:\fR tell the reason, which may also be another: the firmware refusing the access, or \fBuefi\-runtime=off\fR given to the boot loader. A machine that BIOS started has no variables.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

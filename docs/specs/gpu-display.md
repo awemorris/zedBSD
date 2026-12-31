@@ -645,9 +645,9 @@ See [the device interface](gpu-interface.md) for the general rules.
   the display has been without one for two seconds, the kernel asks every display
   device whether the boot framebuffer is its own and shown again exactly as it
   was, with no other user of its memory. If exactly one device says so and the
-  screen it names is the boot framebuffer, the console maps it again, makes it
-  black, and draws the text and cursor it kept (a quiet console only the black;
-  the text appears when the console is revealed). A claim during the two seconds
+  screen it names is the boot framebuffer, the console maps it again, paints it
+  white (black for a quiet console), and draws the text and cursor it kept (a
+  quiet console only the black; the text appears when the console is revealed). A claim during the two seconds
   cancels the return, so handing the display from one client to the next does
   not show the console. `KERN_SYSTEM_SHOW_CONSOLE` asks for the return at once
   when no lease is held. If a device cannot say (it has no such operation; one

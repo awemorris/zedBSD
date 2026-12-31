@@ -1233,12 +1233,14 @@ text_console_start(
  * so the uncached mappings go before the new one comes, in this order:
  *   (a) the hardware layer's early console window, handed over by a map of
  *       exactly the framebuffer once the kernel prints, and removed;
- *   (b) the text console stops drawing (its cells are kept);
+ *   (b) the text console stops drawing (its cells are kept) and is left
+ *       without a mapping, so that even a fatal report draws nothing;
  *   (c) the kernel's uncached mapping is removed;
  *   (d) the write-combining mapping is made, the uncached one again when
  *       it fails;
  *   (e) the console is pointed at the new mapping;
- *   (f) the console draws the whole screen again.
+ *   (f) the console goes on drawing; the screen, which did not change,
+ *       already shows its cells.
  * Nothing is mapped or removed under the console's lock: a removal asks
  * every CPU to drop its translations, and one that spins on the lock with
  * interrupts off could not answer.  A line written during (b) to (f) is
@@ -1269,16 +1271,18 @@ linear_write_combine(
 	}
 	early_window_released = 1;
 
-	/* (b) The console keeps its cells and stops drawing. */
+	/* (b) The console keeps its cells, stops drawing and lets go of the mapping. */
 	drv_pcat_text_suspend();
+	previous = linear_pixels;
+	drv_pcat_text_retarget(previous, NULL);
 
 	/* (c) The uncached mapping goes. */
-	previous = linear_pixels;
 	error = kern_device_unmap((void *)(uintptr_t)previous, linear_bytes);
 	if (error != 0) {
 		/* Still mapped as it was: the console goes on with it. */
 		kern_logf("graphics: boot framebuffer stays uncached (its mapping cannot be removed, %d)\n", error);
-		drv_pcat_text_resume();
+		drv_pcat_text_retarget(NULL, previous);
+		drv_pcat_text_continue();
 		return;
 	}
 
@@ -1298,11 +1302,11 @@ linear_write_combine(
 	}
 
 	/* (e) The console draws through it. */
-	drv_pcat_text_retarget(previous, mapped);
+	drv_pcat_text_retarget(NULL, mapped);
 	linear_pixels = mapped;
 
-	/* (f) The whole screen again. */
-	drv_pcat_text_resume();
+	/* (f) The console goes on. */
+	drv_pcat_text_continue();
 	if (linear_policy == KERN_DEVICE_WRITECOMBINE) {
 		kern_logf("graphics: boot framebuffer %ux%u mapped write-combining\n", (unsigned)linear_framebuffer->width,
 			  (unsigned)linear_framebuffer->height);

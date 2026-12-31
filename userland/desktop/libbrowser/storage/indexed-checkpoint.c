@@ -1189,8 +1189,10 @@ wb_idb_checkpoint_due(
 	uint64_t now,
 	int closing)
 {
-	/* None for a database in memory or lost, one at a time, and not soon after a failure. */
+	/* None for a database in memory, lost or deleted, one at a time, and not soon after a failure. */
 	if (database->io == NULL || database->lost != 0 || database->checkpoint != NULL)
+		return 0;
+	if (database->removed != 0)
 		return 0;
 
 	/* None while the version changes: the change writes the whole database itself. */
@@ -1228,10 +1230,10 @@ wb_idb_checkpoint_start(
 	struct wb_idb_changes *sets[1];
 	enum wb_idb_result result;
 
-	/* One at a time, and none while the version changes. */
+	/* One at a time, and none while the version changes or after the database was deleted. */
 	if (database->io == NULL || database->lost != 0 || database->checkpoint != NULL)
 		return;
-	if (database->upgrade != NULL)
+	if (database->upgrade != NULL || database->removed != 0)
 		return;
 	run = calloc(1, sizeof(*run));
 	if (run == NULL) {
@@ -1355,7 +1357,7 @@ wb_idb_database_wait_ms(
 	}
 
 	/* A checkpoint to start later: after the delay, or once quiet. */
-	if (database->lost != 0)
+	if (database->lost != 0 || database->removed != 0)
 		return UINT32_MAX;
 	if (database->held == 0 && database->log_bytes < CHECKPOINT_QUIET_BYTES && database->log_count < CHECKPOINT_QUIET_COUNT)
 		return UINT32_MAX;
@@ -1376,8 +1378,8 @@ int
 wb_idb_checkpoint_waitable(
 	const struct wb_idb_database *database)
 {
-	/* One that runs makes room unless its M failed. */
-	if (database->lost != 0)
+	/* One that runs makes room unless its M failed; a deleted database gets none. */
+	if (database->lost != 0 || database->removed != 0)
 		return 0;
 	if (database->checkpoint != NULL)
 		return database->checkpoint->placed == 0;
@@ -1416,6 +1418,10 @@ wb_idb_checkpoint_flush(
 	rewriting = wb_idb_checkpoint_rewriting(database);
 	if (rewriting == 0)
 		return WB_IDB_OK;
+
+	/* A deleted database takes no M any more. */
+	if (database->removed != 0)
+		return WB_IDB_FAILED;
 
 	/* The same bytes again; a failure leaves it waiting as before. */
 	run = database->checkpoint;
@@ -1566,6 +1572,15 @@ checkpoint_write(
 
 	/* A copy, since the same bytes may have to be written again. */
 	run = database->checkpoint;
+
+	/*
+	 * A deleted database takes no M any more: the remove of its M was queued
+	 * after every M already given, and none may follow it.
+	 */
+	if (database->removed != 0) {
+		checkpoint_cancel(database, WB_IDB_FAILED);
+		return;
+	}
 	run->state = CHECKPOINT_MANIFEST;
 	wb_buffer_init(&copy);
 	error = wb_buffer_append(&copy, run->record.data, run->record.length);

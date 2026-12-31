@@ -27,6 +27,9 @@
 #define DRAW_INDEX_COST		12U
 #define DRAW_INSTANCE_COST	16U
 
+/* About how many pixels of work a vertex of an instance is. */
+#define DRAW_VERTEX_WORK	16U
+
 /*
  * One draw call of the page: the name for its reports and what it asked.  A
  * draw of arrays has an offset of 0, a draw of elements a first of 0, and a
@@ -52,10 +55,13 @@ static int draw_check_stencil(struct webgl_context *context, const struct draw_c
 static int draw_check_inputs(struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs);
 static int draw_check_extent(struct webgl_context *context, const struct draw_call *call);
 static int draw_largest_index(struct webgl_context *context, const struct draw_call *call, uint32_t *largest);
+static const struct webgl_range *draw_index_range(struct webgl_buffer *elements, const struct draw_call *call, int restarts);
 static void draw_scan_indices(const unsigned char *bytes, uint32_t count, uint32_t width, int restarts, uint32_t restart, int *counted, uint32_t *largest);
 static int draw_check_ranges(struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs, uint32_t largest);
 static void draw_issue(const struct draw_call *call);
 static uint64_t draw_cost(const struct webgl_context *context, const struct draw_call *call, const struct webgl_inputs *inputs);
+static uint64_t draw_work(const struct webgl_context *context, const struct draw_call *call);
+static void draw_clip(const GLint box[4], int64_t *left, int64_t *bottom, int64_t *right, int64_t *top);
 static uint32_t draw_index_width(GLenum type);
 static uint32_t draw_reference(GLint reference);
 
@@ -168,6 +174,7 @@ draw_submit(
 	const struct webgl_inputs *inputs;
 	uint32_t largest;
 	uint64_t cost;
+	uint64_t work;
 	int passed;
 	int lost;
 	int begun;
@@ -240,9 +247,10 @@ draw_submit(
 	if (context->bindings.framebuffer == NULL && !context->state.rasterizer_discard)
 		webgl_context_drawn(context);
 
-	/* What the draw leaves in the recording, which may submit it. */
+	/* What the draw leaves in the recording and gives the device to do, which may submit it. */
 	cost = draw_cost(context, call, inputs);
-	webgl_context_spend(context, cost);
+	work = draw_work(context, call);
+	webgl_context_spend(context, cost, work);
 }
 
 /* Whether the mode, the numbers and the indices of a call are ones there are; else records the error. */
@@ -484,9 +492,8 @@ draw_largest_index(
 	const struct draw_call *call,
 	uint32_t *largest)
 {
-	const struct webgl_buffer *elements;
-	uint32_t width;
-	uint32_t restart;
+	struct webgl_buffer *elements;
+	const struct webgl_range *range;
 	int restarts;
 	int counted;
 
@@ -497,16 +504,15 @@ draw_largest_index(
 		counted = 1;
 	} else {
 		/* The restart index of WebGL 2, always on, is the largest of the type and names no vertex. */
-		elements = (const struct webgl_buffer *)context->arrays->element_buffer;
-		width = draw_index_width(call->type);
+		elements = (struct webgl_buffer *)context->arrays->element_buffer;
 		restarts = 0;
 		if (context->version == 2U)
 			restarts = 1;
-		restart = UINT32_MAX;
-		if (width < 4U)
-			restart = (1U << (width * 8U)) - 1U;
-		counted = 0;
-		draw_scan_indices(elements->copy + call->offset, (uint32_t)call->count, width, restarts, restart, &counted, largest);
+		range = draw_index_range(elements, call, restarts);
+		*largest = range->largest;
+		counted = 1;
+		if (range->none)
+			counted = 0;
 	}
 
 	/* Nothing but restarts draws nothing. */
@@ -521,6 +527,62 @@ draw_largest_index(
 
 	/* Succeeded: the largest vertex. */
 	return 1;
+}
+
+/*
+ * Gives the largest index of a draw of elements' range: kept from a draw
+ * before, or read from the copy now and kept in place of the oldest range.
+ */
+static const struct webgl_range *
+draw_index_range(
+	struct webgl_buffer *elements,
+	const struct draw_call *call,
+	int restarts)
+{
+	struct webgl_range *range;
+	uint32_t width;
+	uint32_t restart;
+	uint32_t count;
+	uint64_t offset;
+	unsigned index;
+	int counted;
+
+	/* One drawn before, unchanged since. */
+	offset = (uint64_t)call->offset;
+	count = (uint32_t)call->count;
+	for (index = 0U; index < elements->range_count; index++) {
+		range = &elements->ranges[index];
+		if (range->type == call->type &&
+		    range->restarts == restarts &&
+		    range->offset == offset &&
+		    range->count == count)
+			return range;
+	}
+
+	/* The place of the oldest, or a free one. */
+	range = &elements->ranges[elements->range_next];
+	elements->range_next = (elements->range_next + 1U) % WEBGL_RANGES;
+	if (elements->range_count < WEBGL_RANGES)
+		elements->range_count++;
+	range->type = call->type;
+	range->restarts = restarts;
+	range->offset = offset;
+	range->count = count;
+	range->largest = 0U;
+
+	/* Read from the copy. */
+	width = draw_index_width(call->type);
+	restart = UINT32_MAX;
+	if (width < 4U)
+		restart = (1U << (width * 8U)) - 1U;
+	counted = 0;
+	draw_scan_indices(elements->copy + offset, count, width, restarts, restart, &counted, &range->largest);
+	range->none = 0;
+	if (!counted)
+		range->none = 1;
+
+	/* Succeeded: the range. */
+	return range;
 }
 
 /* Reads count indices of a width and keeps the largest of those that are not the restart index. */
@@ -669,6 +731,72 @@ draw_cost(
 
 	/* Succeeded: the estimate. */
 	return cost;
+}
+
+/*
+ * About how much work a draw gives the device, in pixels: the pixels it may
+ * write, counted once whatever its triangles, and its vertices.
+ */
+static uint64_t
+draw_work(
+	const struct webgl_context *context,
+	const struct draw_call *call)
+{
+	const struct webgl_state *state;
+	int64_t left;
+	int64_t bottom;
+	int64_t right;
+	int64_t top;
+	GLsizei width;
+	GLsizei height;
+	uint64_t pixels;
+	uint64_t vertices;
+
+	/* The whole of what is drawn to, narrowed by the viewport and by the scissor box when it is on. */
+	webgl_framebuffer_extent(context, &width, &height);
+	state = &context->state;
+	left = 0;
+	bottom = 0;
+	right = width;
+	top = height;
+	draw_clip(state->viewport, &left, &bottom, &right, &top);
+	if (state->scissor_test)
+		draw_clip(state->scissor, &left, &bottom, &right, &top);
+
+	/* Nothing is written outside the rectangle left. */
+	pixels = 0U;
+	if (right > left && top > bottom)
+		pixels = (uint64_t)(right - left) * (uint64_t)(top - bottom);
+
+	/* The checks of the draw keep the vertices of all instances within DRAW_MOST_VERTICES. */
+	vertices = (uint64_t)call->count * (uint64_t)call->instances;
+
+	/* Succeeded: the estimate. */
+	return pixels + vertices * DRAW_VERTEX_WORK;
+}
+
+/* Narrows a rectangle to a box of x, y, width and height, as the viewport and the scissor box are kept. */
+static void
+draw_clip(
+	const GLint box[4],
+	int64_t *left,
+	int64_t *bottom,
+	int64_t *right,
+	int64_t *top)
+{
+	int64_t edge;
+
+	/* Each side moves inwards only. */
+	if (box[0] > *left)
+		*left = box[0];
+	if (box[1] > *bottom)
+		*bottom = box[1];
+	edge = (int64_t)box[0] + box[2];
+	if (edge < *right)
+		*right = edge;
+	edge = (int64_t)box[1] + box[3];
+	if (edge < *top)
+		*top = edge;
 }
 
 /* The bytes of an index of a type, or 0 for a type that is not one. */

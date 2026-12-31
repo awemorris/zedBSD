@@ -2106,6 +2106,14 @@ struct page {
 	/* The shown tree cannot go on (a box it names was split into fragments), and the script side was told. */
 	int transition_broken;
 	/*
+	 * A transition carried from the document shown before (page_transition_arrive), until it ends: when pageswap was
+	 * about to be fired there (milliseconds of the monotonic clock) and the viewport its pictures were taken in.
+	 */
+	int transition_arrived;
+	uint64_t transition_began;
+	int transition_width;
+	int transition_height;
+	/*
 	 * Advanced whenever anything a layout reads of the view transition changes, before the next layout: a layout kept or
 	 * reused across the same generation relies on it.  What the clock moves of the shown tree (the elapsed time), and where
 	 * the named boxes of the new state are, are the exception: they advance transition_frame instead, which only the boxes
@@ -2861,8 +2869,13 @@ struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
-/* Fires pageswap before the page is left for next (session history type 0 push, 1 replace, 2 reload, 3 traverse; shared: same origin). */
-int page_page_swap(struct page *page, struct page *next, int type, int shared);
+/*
+ * Fires pageswap before the page is left for next (session history type 0 push, 1 replace, 2 reload, 3 traverse;
+ * shared: same origin).  With transition the event gives a view transition, and *live tells whether it was not skipped.
+ */
+int page_page_swap(struct page *page, struct page *next, int type, int shared, int transition, int *live);
+/* Settles the view transition pageswap gave, once the old state is taken (failed: it could not be). */
+int page_page_swap_done(struct page *page, int failed);
 int page_set_visible(struct page *page, int visible);
 void page_start_hidden(struct page *page);
 int page_unload(struct page *page);
@@ -3223,6 +3236,42 @@ int page_view_transition(void *context, int step);
 #define PAGE_TRANSITION_NAMES_MAX	256U
 #define PAGE_TRANSITION_BYTES_MAX	((size_t)64U << 20)
 int page_view_transition_capture(struct page *page, const struct layout_tree *tree, struct layout_transition *transition);
+/* The most milliseconds from pageswap to the reveal of a transition across documents (after them: it is skipped). */
+#define PAGE_TRANSITION_REVEAL_MS	4000U
+/* A name of a transition as it is carried across documents: the text of no heap, the old state's rectangle, map, declarations and picture. */
+struct page_carried_name {
+	uint16_t *name;
+	size_t name_length;
+	uint16_t *classes;
+	size_t classes_length;
+	int is_root;
+	struct layout_rect old_rect;
+	double old_map[9];
+	char *look;
+	char *old_backdrop;
+	struct paint_picture *old_image;
+};
+/* What a transition takes from the document left to the one shown after it, held by the view meanwhile. */
+struct page_transition_carried {
+	struct page_carried_name *names;
+	size_t count;
+	/* The viewport it was taken in, and when pageswap was about to be fired (milliseconds of the monotonic clock). */
+	int width;
+	int height;
+	uint64_t began;
+};
+/* Takes the page's transition (its old state taken) into *out and ends it: ENOENT when it has none, ENOMEM. */
+int page_transition_carry(struct page *page, struct page_transition_carried **out);
+/* Gives the page a carried transition, which is released whatever is returned (ENOMEM). */
+int page_transition_arrive(struct page *page, struct page_transition_carried *carried);
+void page_transition_carried_release(struct page_transition_carried *carried);
+/* Tells at the page's first rendering update whether its carried transition is revealed, with its types; if not, it ends (bind_host). */
+int page_transition_reveal(void *context, struct vm_string **types, size_t capacity, size_t *count);
+/* The milliseconds left until a carried transition not revealed yet is given up (0: due), or -1 with none; expire gives a due one up (1: it did). */
+int page_transition_timeout(const struct page *page);
+int page_transition_expire(struct page *page);
+/* Whether the document's @view-transition rule opts its navigations in, with its types (css_engine_navigation_transition). */
+int page_navigation_transition(struct page *page, struct vm_string **types, size_t capacity, size_t *count);
 int page_vt_pseudo_style(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 int page_view_transition_tick(struct page *page);
 int page_view_transition_follow(struct page *page);
@@ -3240,6 +3289,7 @@ int page_animation_elapsed(void *context, struct dom_element *element, int index
 int page_css_animations(void *context, const struct dom_node *root, struct wb_vector *out);
 int page_css_animation_sync(void *context, struct dom_node *root, uint32_t serial, uint32_t *revision, double *motion_time, struct css_motion_listed *out);
 int page_css_animation_control(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
+int page_css_animation_range(void *context, struct dom_element *element, uint32_t serial, int end, const uint16_t *units, size_t length);
 int page_css_transition_endpoints(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
@@ -3320,6 +3370,7 @@ const struct layout_box *page_layout_box(struct page *page, const struct dom_nod
 /* The scroll timelines (timeline.c). */
 void page_timeline_tick(void *context, struct bind_window *window);
 int page_timelines_settle(struct page *page);
+int page_timelines_settle_clocks(struct page *page, int phase);
 int page_child_timelines_settle(struct page *page, struct bind_window *window, const struct layout_tree *tree, double width, double height, double zoom);
 void page_timelines_changed(void *context, unsigned count);
 void page_child_timelines_changed(void *context, unsigned count);

@@ -235,7 +235,7 @@
       if (native.controlDisabled(this)) throw new SAFE_DOM_EXCEPTION(fail + 'cannot be used on immutable controls.', 'InvalidStateError');
       if (native.takeActivation(false) !== true) throw new SAFE_DOM_EXCEPTION(fail + 'requires user activation.', 'NotAllowedError');
       if (this.getClientRects().length === 0) throw new SAFE_DOM_EXCEPTION(fail + 'requires the select is rendered.', 'NotSupportedError');
-      native.takeActivation(true);
+      if (native.takeActivation(true) !== true) throw new SAFE_DOM_EXCEPTION(fail + 'requires user activation.', 'NotAllowedError');
       native.openPicker(this);
     });
     // An input's showPicker() uses up the user's activation too; the date and time types open the calendar the engine draws.
@@ -254,7 +254,9 @@
       }
       if (native.takeActivation(false) !== true) throw new SAFE_DOM_EXCEPTION(fail + 'requires user activation.', 'NotAllowedError');
       // A file input's picker uses it up itself.
-      if (type !== 'file') native.takeActivation(true);
+      if (type !== 'file' && native.takeActivation(true) !== true) {
+        throw new SAFE_DOM_EXCEPTION(fail + 'requires user activation.', 'NotAllowedError');
+      }
       native.openPicker(this);
     });
   })();

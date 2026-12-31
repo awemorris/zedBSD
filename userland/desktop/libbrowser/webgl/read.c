@@ -254,7 +254,7 @@ webgl_copy_tex_image_2d(
 	webgl_texture_level_set(texture, target, level, width, height, internal_format, GL_UNSIGNED_BYTE);
 	webgl_texture_settle(context, texture);
 	kept = (uint64_t)width * (uint64_t)height * READ_PIXEL_BYTES;
-	webgl_context_spend(context, kept);
+	webgl_context_spend(context, kept, 0U);
 }
 
 /*
@@ -354,7 +354,7 @@ webgl_copy_tex_sub_image_2d(
 	}
 
 	/* What was copied stays in the recording until a submit. */
-	webgl_context_spend(context, (uint64_t)area.width * (uint64_t)area.height * READ_PIXEL_BYTES);
+	webgl_context_spend(context, (uint64_t)area.width * (uint64_t)area.height * READ_PIXEL_BYTES, 0U);
 }
 
 /*

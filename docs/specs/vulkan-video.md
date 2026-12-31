@@ -31,7 +31,9 @@ sections below say so. A decoded picture is read back from memory by the program
 pictures can also be sampled or copied (section 1.5).
 
 Other GPU drivers (`amdrdna`, `nvrtx`, `powervr`) contain their own video
-paths behind the same extensions. Their limits are not described here.
+paths behind the same extensions. Their limits are not described here, except
+that `nvrtx` also decodes VP9 Profile 0 (8-bit 4:2:0): pictures of 128 x 128
+to 4096 x 4096, at most 16 DPB slots and 3 references.
 
 ### 1.1 Availability
 
@@ -384,10 +386,11 @@ Limits:
   in the middle is not taken, and FLAC in Ogg, Matroska or MP4 is not read. A
   damaged frame is left out.
 - Opus support is RFC 6716 in Ogg, Matroska, WebM and MP4, with the header of
-  RFC 7845: mapping family 0 only (one or two channels), with the header's
-  output gain. A lost or broken frame is filled in from the sound before it, and
-  the error correction a stream carries (LBRR) is read past and not used. The
-  browser's `canPlayType` does not answer yes for Opus yet.
+  RFC 7845 and its output gain: mapping families 0 and 1 (1 to 8 channels). The
+  channels are mixed to two, the LFE channel left out, with the gains FLAC and
+  PCM use; other mapping families are refused. A lost or broken frame is filled
+  in from the sound before it, and the error correction a stream carries (LBRR)
+  is read past and not used.
 - The MP4 reader applies edit-list start and end trimming. `iTunSMPB` metadata
   is not read.
 

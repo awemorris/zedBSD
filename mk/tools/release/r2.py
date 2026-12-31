@@ -23,6 +23,10 @@ PART_SIZE = 32 * 1024 * 1024
 # How many of the newest nightlies and of the newest UAT releases stay; the older ones are deleted.
 # A tag of another form (an official release) is never deleted.
 KEEP_PER_KIND = 2
+
+# Two releases can be made at the same time.  The files of the one that is still uploading are in the bucket
+# before releases.json names it, so files younger than this are left for a later run.
+PRUNE_MIN_AGE = datetime.timedelta(minutes=15)
 TAG_KINDS = (
     ("nightly", re.compile(r"nightly-[0-9]+")),
     ("uat", re.compile(r"r[0-9]+-uat-[0-9]+(-acc)?")),
@@ -117,9 +121,9 @@ class R2Client:
                 return None
             raise
 
-    def list_keys(self, prefix: str) -> list[str]:
-        """The keys of every object under a prefix."""
-        keys: list[str] = []
+    def list_objects(self, prefix: str) -> list[tuple[str, datetime.datetime]]:
+        """The key and the time of the upload of every object under a prefix."""
+        objects: list[tuple[str, datetime.datetime]] = []
         token = ""
         while True:
             # The signature wants the query's names in order.
@@ -129,9 +133,14 @@ class R2Client:
             _, _, data = self._request("GET", "", query=query)
             root = ET.fromstring(data)
             ns = root.tag.split("}", 1)[0] + "}" if root.tag.startswith("{") else ""
-            keys += [el.text for el in root.findall(f"{ns}Contents/{ns}Key") if el.text]
+            for el in root.findall(f"{ns}Contents"):
+                key = el.findtext(f"{ns}Key")
+                modified = el.findtext(f"{ns}LastModified")
+                if not key or not modified:
+                    raise RuntimeError("Missing Key or LastModified in a listing")
+                objects.append((key, datetime.datetime.fromisoformat(modified.replace("Z", "+00:00"))))
             if root.findtext(f"{ns}IsTruncated") != "true":
-                return keys
+                return objects
             token = root.findtext(f"{ns}NextContinuationToken") or ""
             if not token:
                 raise RuntimeError("Missing NextContinuationToken in a truncated listing")
@@ -253,16 +262,25 @@ def newest_releases(releases: list[dict], official: set[str]) -> list[dict]:
     return kept
 
 
-def old_release_keys(keys: list[str], releases: list[dict], official: set[str]) -> list[str]:
-    """The keys under releases/ of the nightlies and UAT releases that neither stay nor are official."""
+def old_release_keys(
+    objects: list[tuple[str, datetime.datetime]], releases: list[dict], official: set[str], now: datetime.datetime
+) -> list[str]:
+    """The keys under releases/ of the nightlies and UAT releases that neither stay nor are official.
+
+    The files of a release uploaded within PRUNE_MIN_AGE are not among them: it may not be in releases.json yet.
+    """
     named = {release.get("tag_name") for release in releases} | official
-    old = []
-    for key in keys:
+    unnamed: dict[str, list[tuple[str, datetime.datetime]]] = {}
+    for key, modified in objects:
         parts = key.split("/", 2)
         if len(parts) != 3 or parts[0] != "releases":
             continue
         if tag_kind(parts[1]) is not None and parts[1] not in named:
-            old.append(key)
+            unnamed.setdefault(parts[1], []).append((key, modified))
+    old = []
+    for files in unnamed.values():
+        if now - max(modified for _, modified in files) >= PRUNE_MIN_AGE:
+            old += [key for key, _ in files]
     return old
 
 
@@ -289,7 +307,8 @@ def cmd_prune(args: argparse.Namespace) -> int:
     releases = newest_releases(before, official)
     if not releases:
         raise SystemExit("error: releases.json names no release; nothing is deleted")
-    old = old_release_keys(client.list_keys("releases/"), releases, official)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    old = old_release_keys(client.list_objects("releases/"), releases, official, now)
     print("Keeping: " + " ".join(release["tag_name"] for release in releases))
     if args.dry_run:
         for key in old:

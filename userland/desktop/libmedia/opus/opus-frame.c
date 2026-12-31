@@ -201,9 +201,7 @@ media_opus_decode(
 	size_t *samples,
 	uint32_t *range)
 {
-	uint32_t last;
-	size_t at;
-	unsigned frame;
+	struct media_opus_packet packet;
 	int error;
 
 	/* Nothing is decoded yet. */
@@ -212,19 +210,46 @@ media_opus_decode(
 		*range = 0;
 
 	/* A broken packet is filled in for the time it was to last. */
-	error = media_opus_packet_read(data, size, &opus->packet);
+	error = media_opus_packet_read(data, size, &packet);
 	if (error != 0) {
-		if (opus->packet.samples_total == 0U)
+		if (packet.samples_total == 0U)
 			return error;
 
 		/* Fills the packet's time, which no extra frame follows. */
-		opus_frame_conceal(opus, stereo, opus->packet.samples_total);
-		opus->last_tail = 0;
-		*samples = opus->packet.samples_total;
+		media_opus_fill(opus, stereo, packet.samples_total);
+		*samples = packet.samples_total;
 
 		/* Succeeded: the packet's time is filled. */
 		return 0;
 	}
+
+	/* The frames of the packet. */
+	media_opus_decode_split(opus, data, &packet, stereo, range);
+	*samples = packet.samples_total;
+
+	/* Succeeded: the packet's sound. */
+	return 0;
+}
+
+/*
+ * Decodes the frames of a packet already split from data.
+ *
+ * Procedure referenced: RFC 6716 section 4.4
+ */
+void
+media_opus_decode_split(
+	struct media_opus *opus,
+	const unsigned char *data,
+	const struct media_opus_packet *packet,
+	float *stereo,
+	uint32_t *range)
+{
+	uint32_t last;
+	size_t at;
+	unsigned frame;
+
+	/* The frame decoder reads the packet it works on from the decoder. */
+	opus->packet = *packet;
 
 	/* The frames one after another. */
 	at = 0;
@@ -234,13 +259,25 @@ media_opus_decode(
 		at += opus->packet.samples;
 	}
 
-	/* Reports the samples and the last frame's final range. */
-	*samples = at;
+	/* Reports the last frame's final range. */
 	if (range != NULL)
 		*range = last;
+}
 
-	/* Succeeded: the packet's sound. */
-	return 0;
+/*
+ * Fills in a lost or broken packet from the sound before it.
+ *
+ * Procedure referenced: RFC 6716 section 3.4
+ */
+void
+media_opus_fill(
+	struct media_opus *opus,
+	float *stereo,
+	size_t samples)
+{
+	/* The sound before is carried on, and no extra frame follows it. */
+	opus_frame_conceal(opus, stereo, samples);
+	opus->last_tail = 0;
 }
 
 /*

@@ -20,7 +20,7 @@ OUT=$(cd "$OUT" && pwd) || exit 2
 
 cd "$ROOT" || exit 2
 M=userland/desktop/libmedia
-sources="tests/opus-decode-host-test.c tests/opus-vector.c $M/media-os-posix.c $(ls $M/opus/*.c | grep -v opus-decoder.c)"
+sources="tests/opus-decode-host-test.c tests/opus-vector.c $M/media-os-posix.c $(ls $M/opus/*.c | grep -v -e opus-decoder.c -e opus-streams.c)"
 "$CC" -std=gnu17 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -I. -I$M -I$M/opus \
     $sources -lm -ldl -lpthread -o "$OUT/$name" || { echo "$name: FAIL (build)"; exit 2; }

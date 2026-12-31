@@ -316,6 +316,10 @@ struct view_front *view_front_of(const struct browser_view *view);
 /* The instance a view belongs to, and what the window registry hears when a published page disappears. */
 struct browser_instance *view_instance_of(const struct browser_view *view);
 void view_opener_settle(struct browser_view *view);
+/* Tells a view it was made for a page that reaches it by its number: the blank page it begins with gives its place to the next one. */
+void view_opened(struct browser_view *view);
+/* Asks the program to close the view's window, on the thread that runs the view's scripts (nothing for a program that closes none). */
+void view_ask_close(struct browser_view *view);
 /* Collects the page's heap while the view waits at most wait_ms (negative: no bound), when its collection is due soon (vm_heap_idle_collect); whether it did. */
 int view_idle_collect(struct browser_view *view, int wait_ms);
 /* Finalizes the dead cells the last collection of the page's heap left, for about budget_us microseconds (vm_heap_idle_sweep); how many blocks wait still. */
@@ -335,6 +339,8 @@ void view_fill_answers(const struct browser_view *view, struct view_snapshot *sn
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
 /* Tells whether the page shown keeps its last picture while a view transition of it waits for the new state. */
 int view_picture_held(const struct browser_view *view);
+/* Whether the page shown holds the view transition of the document shown before it, not revealed yet. */
+int view_picture_carried(const struct browser_view *view);
 void view_frame_opportunity(struct browser_view *view);
 int view_animation_waiting(struct browser_view *view);
 int view_hidden(const struct browser_view *view);

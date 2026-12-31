@@ -3,7 +3,7 @@
  "directories": {
   "zedbsd": "zedBSD's own programs and libraries, installed by mk/rootfs.mk",
   "unicode": "Unicode data in the kernel's FAT file system, libc, the terminal, Calendar and unzip, installed by mk/rootfs.mk",
-  "gallant": "The Gallant 12x22 console font in the UEFI loader, installed by mk/rootfs.mk"
+  "gallant": "The Gallant 12x22 console font in the UEFI loader and the kernel, installed by mk/rootfs.mk"
  },
  "paths": {
   "src/kern/fs/fat.c": "unicode",

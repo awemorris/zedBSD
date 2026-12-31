@@ -225,8 +225,15 @@
       countedTimelines++;
       native.timelineCount(1);
     }
+    // The timelines of CSS animations (cssAnimation.timeline): their time is the sample of the animation's clock.
+    var cssTimelines = new SAFE_WEAK_SET(), cssTimelineNew = null;
+    function cssTimelineSample(t) {
+      var r = native.cssTimeline(t._cssElement, t._cssSerial);
+      return r === null || r[4] === null ? null : { __proto__: null, percent: r[4], start: r[5], end: r[6] };
+    }
     // The sample a script reads: null while inactive, else the frame's, taken now when there is none or it was inactive.
     function readSample(t) {
+      if (KE_HAS(cssTimelines, t)) return cssTimelineSample(t);
       var m = measureTimeline(t, true);
       keepTimeline(t);
       if (m === null) { t._sample = sampleOf(null, 0); return null; }
@@ -236,6 +243,7 @@
     function scrollTime(t) {
       var s = readSample(t);
       if (s === null) return null;
+      if (KE_HAS(cssTimelines, t)) return native.timelineUnit('percent', s.percent);
       var percent = (s.scroll - s.start) / (s.end - s.start) * 100;
       // A scroll timeline does not pass its ends; a view timeline's time does, outside its subject's range.
       if (!KE_HAS(viewTimelines, t)) percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
@@ -267,6 +275,7 @@
         native.timelineCount(live.length - countedTimelines);
         countedTimelines = live.length;
       }
+      cssProgressReady();
       return false;
     }
     var AXES = { __proto__: null, block: 0, inline: 1, x: 2, y: 3 };
@@ -335,8 +344,9 @@
         get axis() { return scrollBrand(this, scrollTimelines)._axisName; }
       }
       class ViewTimeline extends ScrollTimeline {
-        constructor(options = undefined) {
+        constructor(options = undefined, key = undefined) {
           super(undefined, ANIM);
+          if (key === ANIM) return;
           var o = timelineOptions(options, 'ViewTimeline');
           var axis = timelineAxis(o.axis, 'ViewTimeline'), inset = timelineInsets(o.inset), subject = o.subject;
           if (subject !== undefined && !isElement(subject)) throw new SAFE_TYPE_ERROR('ViewTimeline: the subject is not an Element');
@@ -358,6 +368,17 @@
       def(g, 'ScrollTimeline', ScrollTimeline);
       def(g, 'ViewTimeline', ViewTimeline);
       native.setTimelineHook(sampleTimelines);
+      // The one of a CSS animation's clock, from cssTimeline's answer; it is not sampled, nor counted, here.
+      cssTimelineNew = function (r, element, serial) {
+        var view = r[0] === 2, t = view ? new ViewTimeline(undefined, ANIM) : new ScrollTimeline(undefined, ANIM);
+        var source = r[2] === true ? native.timelineSource(null) : r[2];
+        setTimeline(t, view ? null : source, view ? r[3] : null, ['block', 'inline', 'x', 'y'][r[1]], view ? ['auto', 'auto'] : null);
+        if (view) KE_ADD(viewTimelines, t);
+        hidden(t, '_cssElement', element);
+        hidden(t, '_cssSerial', serial);
+        KE_ADD(cssTimelines, t);
+        return t;
+      };
     }
     var timelines = new SAFE_WEAK_MAP();
     function documentTimeline(doc) { var t = WEAK_MAP_GET(timelines, doc); if (!t) { t = new DocumentTimeline(); WEAK_MAP_SET(timelines, doc, t); } return t; }
@@ -469,7 +490,7 @@
         return this._finished.promise;
       }
       get startTime() {
-        if (this._cssKind >= 0) return cssAnimStartTime(this);
+        if (this._cssKind >= 0) return cssOut(this, cssAnimStartTime(this));
         return this._state === 'idle' ? null : this._start;
       }
       set startTime(v) {
@@ -511,7 +532,7 @@
         nativeSync(this);
       }
       get currentTime() {
-        if (this._cssKind >= 0) return cssAnimCurrentTime(this);
+        if (this._cssKind >= 0) return cssOut(this, cssAnimCurrentTime(this));
         if (this._state === 'idle') return null;
         if (this._hold !== null) return this._hold;
         if (this._start === null) return null;
@@ -532,14 +553,21 @@
         this._arm();
         nativeSync(this);
       }
-      // A CSS animation or transition (and one of a view transition) runs at 1 and takes no other rate.
-      get playbackRate() { return this._rate === undefined || this._cssKind >= 0 ? 1 : this._rate; }
+      // A CSS animation on a progress timeline takes a rate; any other one of the style's (and one of a view transition) runs at 1.
+      get playbackRate() {
+        if (cssProgress(this)) return this._cssRate;
+        return this._rate === undefined || this._cssKind >= 0 ? 1 : this._rate;
+      }
       set playbackRate(v) {
         v = +v;
         if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR('playbackRate must be finite');
-        if (this._rate !== undefined && !(this._cssKind >= 0)) setRate(this, v);
+        if (this._cssKind === 0) cssAnimSetRate(this, v);
+        else if (this._rate !== undefined && !(this._cssKind >= 0)) setRate(this, v);
       }
-      get timeline() { return this._timeline === undefined ? null : this._timeline; }
+      get timeline() {
+        if (this._cssKind === 0) return cssAnimTimeline(this);
+        return this._timeline === undefined ? null : this._timeline;
+      }
       play() {
         if (this._cssKind >= 0) cssAnimPlay(this);
         else playAnimation(this);
@@ -607,6 +635,7 @@
       // A play the other way: the rate turns at the next frame, and stays as it is when the play cannot be.
       reverse() {
         var was;
+        if (this._cssKind === 0) { cssAnimReverse(this); return; }
         if (this._cssKind >= 0) return;
         was = this._pendingRate;
         this._pendingRate = -rateOf(this);
@@ -620,6 +649,7 @@
       updatePlaybackRate(playbackRate) {
         var rate = +playbackRate;
         if (!NUMBER_IS_FINITE(rate)) throw new SAFE_TYPE_ERROR('playbackRate must be finite');
+        if (this._cssKind === 0) { cssAnimUpdateRate(this, rate); return; }
         if (this._cssKind >= 0) return;
         // One that runs or waits for a frame changes at the next one (its time runs on at the old rate until then).
         if (this._pending === 0 && this._state !== 'running') { setRate(this, rate); return; }
@@ -969,6 +999,11 @@
         }
         iters = nth(STYLE_VALUE(cs, 'animation-iteration-count'), i);
         dur = seconds(nth(STYLE_VALUE(cs, 'animation-duration'), i)) * 1000;
+        // An auto duration, which computes to 0s, stays auto on a progress timeline, whose range it fills.
+        if (cssProgress(a)) {
+          res = native.cssAnimationTiming(a._cssTarget, a._serial);
+          if (res !== null && !res[4]) dur = 'auto';
+        }
         delay = seconds(nth(STYLE_VALUE(cs, 'animation-delay'), i)) * 1000;
         dir = nth(STYLE_VALUE(cs, 'animation-direction'), i) || 'normal';
         fill = nth(STYLE_VALUE(cs, 'animation-fill-mode'), i) || 'none';
@@ -986,8 +1021,22 @@
         return res;
       }
       getComputedTiming() {
-        var t = this.getTiming(), d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0, a = this._cssAnim, local = a ? a.currentTime : null, p = null, it = null, r;
+        var a = this._cssAnim, progress = cssProgress(a), t = this.getTiming(), d, active, local, run = null, p = null, it = null, r;
+        // On a progress timeline the delay and duration are the ones the clock fits to the range.
+        if (progress) {
+          run = native.cssAnimationTiming(a._cssTarget, a._serial);
+          if (run === null) run = [a._cssDelay, a._cssDuration, t.iterations, a._cssDelay + a._cssDuration * t.iterations];
+          t.delay = run[0];
+          t.duration = run[1];
+        }
+        d = t.duration === 'auto' ? 0 : t.duration;
+        active = d > 0 ? d * t.iterations : 0;
+        local = progress ? cssAnimCurrentTime(a) : a.currentTime;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations === Infinity ? -1 : t.iterations, t.direction, t.fill, local);
+        // At a boundary of a progress timeline the very end still counts.
+        if (progress && p === null && local !== null && run[5] && local >= t.delay + active - 0.5 && local <= t.delay + active + 0.5) {
+          p = timingProgress(t.delay, d, t.iterations, t.direction, 'forwards', local);
+        }
         if (p !== null) {
           it = timingIteration(t.delay, d, t.iterations, local);
           p = ease(t.easing, p);
@@ -1000,6 +1049,13 @@
         r.localTime = local;
         r.progress = p;
         r.currentIteration = it;
+        if (progress) {
+          r.duration = cssOut(a, d);
+          r.delay = cssOut(a, t.delay);
+          r.endTime = cssOut(a, run[3]);
+          r.activeDuration = cssOut(a, active);
+          r.localTime = cssOut(a, local);
+        }
         return r;
       }
       getKeyframes() {
@@ -1083,7 +1139,7 @@
       obj._cssDelay = del;
       obj._cssDuration = dur;
       // An end told by the events' timer comes up to a frame before the frame's clock reaches it: the animation stays finished, and is asked again.
-      if (wasFinished && ps === 0 && ct >= cssAnimTotal(obj) - 35) { obj._cssSyncRev = 0; return; }
+      if (wasFinished && ps === 0 && !cssProgress(obj) && ct >= cssAnimTotal(obj) - 35) { obj._cssSyncRev = 0; return; }
       obj._cssCurrentTime = ct;
       obj._cssStartTime = st;
       obj._cssPending = !!pend;
@@ -1098,6 +1154,7 @@
         PROMISE_THEN(obj._ready.promise, undefined, function () {});
         cssScheduleReady(obj);
       } else if (!obj._cssPending && wasPending) {
+        cssTakeRate(obj);
         obj._ready.resolve(obj);
       }
       if (obj._cssState === 'running' && !skipArm && (isNew || wasFinished || obj._cssEndTimer === 0)) cssAnimArm(obj);
@@ -1125,6 +1182,7 @@
           return;
         }
         if (res.length > 9) self._cssIndex = res[9];
+        if (res.length > 10) self._cssTimelineNumber = res[10];
         cssAnimApplyState(self, res[3], res[4], res[5], res[6], res[7], res[8], false, skipArm);
       } finally {
         cssSyncing = false;
@@ -1153,14 +1211,172 @@
             cssAnimSettleGone(anim);
             return;
           }
+          // One whose progress timeline has no time yet waits for a sample that gives one.
+          if (live !== live) { cssProgressWait(anim); return; }
           if (typeof live === 'number') {
             anim._cssCurrentTime = live;
-            if (anim._cssState === 'running') anim._cssStartTime = timelineNow() - live;
+            if (anim._cssState === 'running' && !cssProgress(anim)) anim._cssStartTime = timelineNow() - live;
           }
         }
         anim._cssPending = false;
+        cssTakeRate(anim);
         anim._ready.resolve(anim);
       });
+    }
+    // The pending CSS animations on a progress timeline without a time, asked again after each sample of the timelines (the
+    // window counts them, so that the samples go on).
+    var cssProgressPending = new SAFE_SET();
+    function cssProgressWait(anim) {
+      if (SET_HAS(cssProgressPending, anim)) return;
+      SET_ADD(cssProgressPending, anim);
+      native.timelineCount(1);
+    }
+    // From the frame's hook: no script of the page runs; one that has a time (or is gone) is made ready at the next frame.
+    function cssProgressReady() {
+      var list = setValues(cssProgressPending), i, anim, live;
+      for (i = 0; i < list.length; i++) {
+        anim = list[i];
+        if (anim._cssPending && anim._cssState !== 'idle' && anim._serial !== 0) {
+          live = native.cssAnimationControl(anim._cssTarget, anim._serial, 0, 0);
+          if (live !== live) continue;
+        }
+        SET_DELETE(cssProgressPending, anim);
+        native.timelineCount(-1);
+        if (anim._cssPending) cssScheduleReady(anim);
+      }
+    }
+    // A CSS animation on a progress timeline (scroll() or view()): its times are percent, kept here in thousandths of one.
+    function cssProgress(anim) { return anim._cssKind === 0 && anim._cssTimelineNumber !== 0; }
+    // The playback rate on a progress timeline (on the document's a CSS animation keeps none).  The clock is written at once.
+    function cssRateWrite(anim, rate) {
+      if (anim._serial === 0 || typeof native.cssAnimationControl !== 'function') return;
+      if (native.cssAnimationControl(anim._cssTarget, anim._serial, 8, rate * 1000) < 0) return;
+      anim._cssRate = rate;
+      anim._cssSyncRev = 0;
+    }
+    function cssTakeRate(anim) {
+      var rate = anim._cssPendingRate;
+      if (rate === null) return;
+      anim._cssPendingRate = null;
+      cssRateWrite(anim, rate);
+    }
+    function cssAnimSetRate(anim, rate) {
+      cssAnimToldRun();
+      cssAnimSyncIfNeeded(anim);
+      if (!cssProgress(anim)) return;
+      anim._cssPendingRate = null;
+      cssRateWrite(anim, rate);
+      // Which way it runs decides whether it has finished.
+      cssAnimSyncIfNeeded(anim);
+    }
+    // One that runs or waits for a frame changes at the next one.
+    function cssAnimUpdateRate(anim, rate) {
+      cssAnimToldRun();
+      cssAnimSyncIfNeeded(anim);
+      if (!cssProgress(anim)) return;
+      if (anim._cssState !== 'running' && !anim._cssPending) { cssAnimSetRate(anim, rate); return; }
+      anim._cssPendingRate = rate;
+      if (!anim._cssPending) cssAnimWaitFrame(anim);
+    }
+    // A play the other way, which needs a timeline with a time.
+    function cssAnimReverse(anim) {
+      var timeline, rate;
+      cssAnimToldRun();
+      cssAnimSyncIfNeeded(anim);
+      if (!cssProgress(anim)) return;
+      timeline = cssAnimTimeline(anim);
+      if (timeline === null || timeline.currentTime === null) throw new SAFE_DOM_EXCEPTION('The timeline has no time', 'InvalidStateError');
+      rate = anim._cssPendingRate === null ? anim._cssRate : anim._cssPendingRate;
+      anim._cssPendingRate = -rate;
+      if (anim._cssState !== 'running' || anim._cssPending) { cssAnimPlay(anim); return; }
+      // One that runs follows its range again (a play), the new way from the next frame.
+      if (native.cssAnimationControl(anim._cssTarget, anim._serial, 2, 0) < 0) return;
+      anim._cssSyncRev = 0;
+      cssAnimWaitFrame(anim);
+    }
+    // A CSS animation waits for the next frame, with a new ready promise.
+    function cssAnimWaitFrame(anim) {
+      anim._ready = deferred();
+      PROMISE_THEN(anim._ready.promise, undefined, function () {});
+      anim._cssPending = true;
+      cssScheduleReady(anim);
+    }
+    function cssOut(anim, time) { return time === null || !cssProgress(anim) ? time : native.timelineUnit('percent', time / 1000); }
+    function cssEventTime(anim) { return cssProgress(anim) ? anim._cssCurrentTime : anim.currentTime; }
+    // A time a script writes, which on a progress timeline is a CSSUnitValue of percent only.
+    function cssIn(anim, v, name) {
+      var percent = null;
+      if (!cssProgress(anim)) {
+        v = +v;
+        if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR(name + ' must be finite');
+        return v;
+      }
+      if (v !== null && typeof v === 'object') percent = native.timelinePercent(v);
+      if (percent === null) throw new SAFE_TYPE_ERROR(name + ' must be a percentage on a scroll timeline');
+      return percent * 1000;
+    }
+    // The timeline object of a CSS animation: the document's, a ScrollTimeline or ViewTimeline of its own, or null (none).
+    function cssAnimTimeline(anim) {
+      var r;
+      cssAnimToldRun();
+      cssAnimSyncIfNeeded(anim);
+      if (anim._cssTimelineNumber === 0) return anim._timeline;
+      if (anim._cssTimelineNumber !== anim._cssTimelineId) {
+        r = anim._serial !== 0 ? native.cssTimeline(anim._cssTarget, anim._serial) : null;
+        if (r === null) return anim._cssTimeline;
+        anim._cssTimeline = r[0] === 0 || cssTimelineNew === null ? null : cssTimelineNew(r, anim._cssTarget, anim._serial);
+        anim._cssTimelineId = anim._cssTimelineNumber;
+      }
+      return anim._cssTimeline;
+    }
+    // animation-range as a script reads and writes it (https://drafts.csswg.org/scroll-animations-1/#named-range-get-animations):
+    // 'normal' or {rangeName, offset}; a write is a string, a CSSNumericValue or such an object, which the style then no longer changes.
+    function cssRangeDefine(proto) {
+      // The range names by css's numbers (1: an offset alone).
+      var NAMES = ['normal', null, 'cover', 'contain', 'entry', 'exit', 'entry-crossing', 'exit-crossing', 'scroll'];
+      function brand(anim) {
+        if (anim === null || anim === undefined || anim._cssKind !== 0) throw new SAFE_TYPE_ERROR('not a CSSAnimation');
+        return anim;
+      }
+      function read(anim, end) {
+        var r, offset;
+        cssAnimToldRun();
+        cssAnimSyncIfNeeded(anim);
+        r = anim._serial !== 0 ? native.cssAnimationRange(anim._cssTarget, anim._serial, end) : 'normal';
+        if (r === 'normal') return r;
+        // (CSSMathSum is made after the prelude runs: a calculation takes the global of this name.)
+        if (r[2] === 'calc') offset = new g.CSSMathSum(native.timelineUnit('percent', r[1]), native.timelineUnit('px', r[3]));
+        else offset = native.timelineUnit(r[2], r[1]);
+        return { rangeName: NAMES[r[0]], offset: offset };
+      }
+      // The text the value stands for (a CSSNumericValue gives its own), or null for an object with an offset that is not one.
+      function text(value) {
+        var name, offset, out;
+        if (value === null || typeof value !== 'object') return '' + value;
+        name = value.rangeName;
+        offset = value.offset;
+        if (name === undefined && offset === undefined) return '' + value;
+        out = name === undefined || name === null ? '' : '' + name;
+        if (offset !== undefined && offset !== null) {
+          if (typeof offset !== 'object') return null;
+          out += (out === '' ? '' : ' ') + offset;
+        }
+        return out === '' ? 'normal' : out;
+      }
+      function write(anim, end, value) {
+        var asked = text(value);
+        if (asked === null) throw new SAFE_TYPE_ERROR('not a range offset');
+        cssAnimToldRun();
+        cssAnimSyncIfNeeded(anim);
+        if (anim._serial === 0) return;
+        if (native.cssAnimationRange(anim._cssTarget, anim._serial, end, asked) === false) throw new SAFE_TYPE_ERROR('not a range offset');
+        anim._cssSyncRev = 0;
+        cssAnimSyncIfNeeded(anim);
+      }
+      OBJECT_DEFINE_PROPERTY(proto, 'rangeStart', { __proto__: null, enumerable: true, configurable: true,
+        get: function () { return read(brand(this), false); }, set: function (value) { write(brand(this), false, value); } });
+      OBJECT_DEFINE_PROPERTY(proto, 'rangeEnd', { __proto__: null, enumerable: true, configurable: true,
+        get: function () { return read(brand(this), true); }, set: function (value) { write(brand(this), true, value); } });
     }
     function cssAnimInit(self, kind) {
       hidden(self, '_serial', 0);
@@ -1187,6 +1403,13 @@
       hidden(self, '_cssLastAt', 0);
       hidden(self, '_cssSyncRev', 0);
       hidden(self, '_cssSyncTime', 0);
+      // The progress timeline the clock runs along (0: the document's), and the object made for that number.
+      hidden(self, '_cssTimelineNumber', 0);
+      hidden(self, '_cssTimelineId', 0);
+      hidden(self, '_cssTimeline', null);
+      // The playback rate on a progress timeline, and one that waits for the next frame (null: none).
+      hidden(self, '_cssRate', 1);
+      hidden(self, '_cssPendingRate', null);
     }
     function cssAnimClearTimer(self) {
       if (self._cssEndTimer) { CLEAR_TIMEOUT(self._cssEndTimer); self._cssEndTimer = 0; }
@@ -1197,6 +1420,11 @@
       return t.iterations === Infinity ? Infinity : MATH_MAX(0, t.delay + d * t.iterations);
     }
     function cssAnimTotal(self) {
+      var run;
+      if (cssProgress(self)) {
+        run = self._serial !== 0 ? native.cssAnimationTiming(self._cssTarget, self._serial) : null;
+        return run === null ? self._cssDelay + self._cssDuration : run[3];
+      }
       return cssAnimTotalFromTiming(cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING);
     }
     function cssAnimDisplayed(el) {
@@ -1218,6 +1446,7 @@
           return;
         }
       }
+      if (cssProgress(self)) { cssAnimSettleCancel(self); return; }
       total = cssAnimTotal(self);
       over = self._cssLastLive + PERFORMANCE_NOW() - self._cssLastAt >= total - 35;
       if (self._cssState === 'running' && NUMBER_IS_FINITE(total) && over && self._cssTarget && NODE_IS_CONNECTED(self._cssTarget) && cssAnimDisplayed(self._cssTarget)) cssAnimSettleFinish(self);
@@ -1259,7 +1488,8 @@
     function cssAnimArm(self) {
       var live, total, left;
       cssAnimClearTimer(self);
-      if (self._cssState !== 'running') return;
+      // A progress timeline ends by scrolling: the finish comes from the play state.
+      if (self._cssState !== 'running' || cssProgress(self)) return;
       if (!self._cssTarget || !NODE_IS_CONNECTED(self._cssTarget)) return;
       live = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 0, 0) : null;
       if (live === null) return;
@@ -1287,7 +1517,7 @@
       cssAnimToldRun();
       cssAnimSyncIfNeeded(self);
       if (self._cssState === 'idle' || self._cssState === 'paused' || self._cssPending) return null;
-      if (self._cssStartTime === null && self._serial !== 0 && typeof native.cssAnimationControl === 'function') {
+      if (self._cssStartTime === null && !cssProgress(self) && self._serial !== 0 && typeof native.cssAnimationControl === 'function') {
         live = native.cssAnimationControl(self._cssTarget, self._serial, 0, 0);
         if (live !== null && typeof live === 'number') {
           self._cssCurrentTime = live;
@@ -1299,6 +1529,7 @@
     function cssAnimSetStartTime(self, v) {
       var ct, r, total, wasFinished;
       cssAnimToldRun();
+      cssTakeRate(self);
       if (v === null || v === undefined) {
         if (self._cssState === 'idle') return;
         r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 6, 0) : 0;
@@ -1315,8 +1546,9 @@
         cssAnimControlled(self, 'paused', cssAnimLive(self));
         return;
       }
-      v = +v;
-      if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR('startTime must be finite or null');
+      cssAnimSyncIfNeeded(self);
+      v = cssIn(self, v, 'startTime');
+      if (cssProgress(self)) { cssAnimSetProgressStart(self, v); return; }
       ct = timelineNow() - v;
       r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 7, ct) : 0;
       if (r < 0) return;
@@ -1336,6 +1568,20 @@
       cssAnimArm(self);
       cssAnimControlled(self, self._cssState === 'paused' ? 'paused' : 'running', ct);
     }
+    // A start on a progress timeline is given to the clock as it is: its time may not be known.
+    function cssAnimSetProgressStart(self, v) {
+      var r = self._serial !== 0 ? native.cssAnimationControl(self._cssTarget, self._serial, 7, v) : 0;
+      if (r < 0) return;
+      if (self._cssState === 'idle' || self._cssState === 'finished') cssAnimLeaveFinished(self);
+      self._cssState = 'running';
+      self._cssStartTime = v;
+      self._cssSyncRev = 0;
+      if (self._cssPending) {
+        self._cssPending = false;
+        self._ready.resolve(self);
+      }
+      cssAnimControlled(self, 'running', cssAnimLive(self));
+    }
     function cssAnimCurrentTime(self) {
       var live;
       cssAnimToldRun();
@@ -1344,6 +1590,7 @@
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') {
         live = native.cssAnimationControl(self._cssTarget, self._serial, 0, 0);
         if (live !== null && typeof live === 'number') {
+          if (live !== live) return null;
           self._cssCurrentTime = live;
           return live;
         }
@@ -1353,16 +1600,33 @@
     function cssAnimSetCurrentTime(self, v) {
       var r, total;
       cssAnimToldRun();
+      cssTakeRate(self);
+      cssAnimSyncIfNeeded(self);
       if (v === null || v === undefined) {
+        if (cssProgress(self) && cssAnimCurrentTime(self) === null) return;
         if (self._cssState !== 'idle') throw new SAFE_TYPE_ERROR('currentTime cannot be set to null on an active animation');
         return;
       }
-      v = +v;
-      if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR('currentTime must be finite');
+      v = cssIn(self, v, 'currentTime');
       r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 3, v) : 0;
       if (r < 0) return;
       self._cssCurrentTime = v;
       self._cssSyncRev = 0;
+      if (cssProgress(self)) {
+        // The clock says where it stands then; an idle one is registered again, a pause it waited for is done.
+        if (self._cssState === 'idle' || self._cssState === 'finished') {
+          cssAnimLeaveFinished(self);
+          self._cssState = 'paused';
+          self._cssStartTime = null;
+        }
+        cssAnimSyncIfNeeded(self);
+        if (self._cssPending && self._cssState === 'paused') {
+          self._cssPending = false;
+          self._ready.resolve(self);
+        }
+        cssAnimControlled(self, self._cssState === 'paused' ? 'paused' : 'running', v);
+        return;
+      }
       if (self._cssState === 'idle') {
         self._cssState = 'paused';
         self._cssStartTime = null;
@@ -1396,7 +1660,7 @@
     }
     function cssAnimLive(self) {
       var live = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 0, 0) : null;
-      return typeof live === 'number' ? live : +self._cssCurrentTime;
+      return typeof live === 'number' && live === live ? live : +self._cssCurrentTime;
     }
     function cssAnimPause(self) {
       var r;
@@ -1454,16 +1718,18 @@
       if (self._cssState === 'idle' || self._cssState === 'finished') return;
       cssAnimCaptureEndpoints(self);
       cssAnimClearTimer(self);
+      cssTakeRate(self);
       r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 4, 0) : 0;
       if (r === -2) throw new SAFE_DOM_EXCEPTION('The animation has no end to finish at', 'InvalidStateError');
       t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING;
-      total = cssAnimTotalFromTiming(t);
+      // Running backwards on a progress timeline it finishes at 0.
+      total = cssProgress(self) && self._cssRate < 0 ? 0 : cssAnimTotal(self);
       self._cssCurrentTime = total;
-      self._cssStartTime = timelineNow() - total;
+      if (!cssProgress(self)) self._cssStartTime = timelineNow() - total;
       self._cssState = 'finished';
       self._cssPending = false;
       self._cssSyncRev = 0;
-      if (self._serial !== 0 && (self._cssKind === 1 || (t.fill !== 'forwards' && t.fill !== 'both'))) {
+      if (self._serial !== 0 && !cssProgress(self) && (self._cssKind === 1 || (t.fill !== 'forwards' && t.fill !== 'both'))) {
         cssAnimUnregister(self);
       } else if (self._serial !== 0) {
         MAP_DELETE(cssAnims, self._serial);
@@ -1472,7 +1738,7 @@
       self._finished.resolve(self);
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          firePlayback(self, 'finish', self.currentTime);
+          firePlayback(self, 'finish', cssEventTime(self));
         }, 0);
       });
       cssAnimControlled(self, 'running', total);
@@ -1483,6 +1749,7 @@
       if (self._cssState === 'idle') return;
       cssAnimCaptureEndpoints(self);
       cssAnimClearTimer(self);
+      cssTakeRate(self);
       before = cssAnimLive(self);
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._cssTarget, self._serial, 5, 0);
       if (self._cssPending) {
@@ -1517,6 +1784,7 @@
     }
     tag(CSSAnimation, 'CSSAnimation');
     def(g, 'CSSAnimation', CSSAnimation);
+    if (typeof native.timelinesEnabled === 'function' && native.timelinesEnabled()) cssRangeDefine(CSSAnimation.prototype);
     class CSSTransition extends Animation {
       constructor(key = undefined) {
         if (key !== ANIM) throw new SAFE_TYPE_ERROR('Illegal constructor');
@@ -1534,11 +1802,11 @@
       cssAnimClearTimer(self);
       t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING;
       total = cssAnimTotalFromTiming(t);
-      self._cssCurrentTime = NUMBER_IS_FINITE(total) ? total : self._cssCurrentTime;
+      if (!cssProgress(self)) self._cssCurrentTime = NUMBER_IS_FINITE(total) ? total : self._cssCurrentTime;
       self._cssState = 'finished';
       self._cssPending = false;
-      if (NUMBER_IS_FINITE(total)) self._cssStartTime = timelineNow() - total;
-      if (self._serial !== 0 && (self._cssKind === 1 || (t.fill !== 'forwards' && t.fill !== 'both'))) {
+      if (NUMBER_IS_FINITE(total) && !cssProgress(self)) self._cssStartTime = timelineNow() - total;
+      if (self._serial !== 0 && !cssProgress(self) && (self._cssKind === 1 || (t.fill !== 'forwards' && t.fill !== 'both'))) {
         cssAnimUnregister(self);
       } else if (self._serial !== 0) {
         MAP_DELETE(cssAnims, self._serial);
@@ -1547,7 +1815,7 @@
       self._finished.resolve(self);
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          firePlayback(self, 'finish', self.currentTime);
+          firePlayback(self, 'finish', cssEventTime(self));
         }, 0);
       });
     }
@@ -1615,14 +1883,14 @@
           if (live === null || !v._cssTarget || !NODE_IS_CONNECTED(v._cssTarget) || !cssAnimDisplayed(v._cssTarget)) cssAnimSettleCancel(v);
         } else if (op === 'end') {
           own = v._cssPseudo === null && v._cssKind === flag && (flag === 1 ? v._cssProp : v._cssName) === name;
-          if (!own || v._cssState !== 'running') continue;
+          if (!own || v._cssState !== 'running' || cssProgress(v)) continue;
           live = native.cssAnimationControl(v._cssTarget, v._serial, 0, 0);
           if (live === null) live = v._cssLastLive + PERFORMANCE_NOW() - v._cssLastAt;
           total = cssAnimTotal(v);
           if (NUMBER_IS_FINITE(total) && live >= total - 35) cssAnimSettleFinish(v);
         } else if (op === 'rearm') {
           // The events' end timer finishes it, so that the finish event comes after animationend or transitionend: its own comes later.
-          if (v._cssState !== 'running' || v._cssPseudo !== null || v._cssKind !== flag || (flag === 1 ? v._cssProp : v._cssName) !== name) continue;
+          if (v._cssState !== 'running' || v._cssPseudo !== null || v._cssKind !== flag || (flag === 1 ? v._cssProp : v._cssName) !== name || cssProgress(v)) continue;
           live = cssAnimLive(v);
           total = cssAnimTotal(v);
           if (!NUMBER_IS_FINITE(total)) continue;
@@ -1663,7 +1931,8 @@
       var t;
       if (self._cssState === 'running' || !cssAnimEffect(self)) return false;
       t = self._cssEffect.getTiming();
-      return t.fill !== 'forwards' && t.fill !== 'both' && self._cssCurrentTime >= cssAnimTotalFromTiming(t);
+      // At the very end of a progress timeline it still shows.
+      return t.fill !== 'forwards' && t.fill !== 'both' && self._cssCurrentTime >= (cssProgress(self) ? cssAnimTotal(self) + 0.5 : cssAnimTotalFromTiming(t));
     }
     function cssAnimationsList(root, subtree) {
       var raw, out = [], seen = new SAFE_SET(), seenEls = new SAFE_SET(), i, el, pseudo, kind, name, serial, ct, st, ps, pend, idx, del, dur, tim, obj, stale = [], bucket, isNew, rootType, stamp;
@@ -1671,7 +1940,7 @@
       cssAnimToldRun();
       raw = native.cssAnimations(root, subtree);
       stamp = typeof native.cssAnimationSync === 'function' ? native.cssAnimationSync(root, 0, 0, 0) : null;
-      for (i = 0; i + 12 < raw.length; i += 13) {
+      for (i = 0; i + 13 < raw.length; i += 14) {
         el = raw[i];
         pseudo = raw[i + 1];
         kind = raw[i + 2];
@@ -1701,6 +1970,7 @@
         else obj._cssName = name || '';
         obj._cssIndex = idx;
         obj._cssTiming = tim;
+        obj._cssTimelineNumber = raw[i + 13];
         cssAnimApplyState(obj, ct, st, ps, pend, del, dur, isNew);
         if (stamp !== null) {
           obj._cssSyncRev = stamp[0];

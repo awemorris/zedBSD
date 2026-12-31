@@ -2153,6 +2153,7 @@ static void cascade_animation_inherit(struct css_engine *engine, struct css_styl
 static void cascade_timeline_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_timeline_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_timeline_length(struct css_engine *engine, const struct css_value *value, float font_size, int share);
+static struct css_length cascade_timeline_length_on(struct css_engine *engine, const struct css_value *value, const struct css_style *style, int share);
 static float cascade_line_pixels(const struct css_style *style);
 static int cascade_timeline_inset_parse(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, struct css_value *value);
 static void cascade_timeline_uses_store(struct css_engine *engine, struct css_style *style, struct css_timeline_uses *uses);
@@ -4668,14 +4669,8 @@ css_engine_timeline_inset(
 	const struct css_style *style,
 	struct css_length *inset)
 {
-	struct dom_element *current;
-	const struct css_style *zero_style;
 	struct wb_arena arena;
 	struct css_value value;
-	unsigned share_taint;
-	float zoom_eff;
-	float line_px;
-	int vertical;
 	int error;
 
 	/* Reads the text as a declaration's value. */
@@ -4686,29 +4681,68 @@ css_engine_timeline_inset(
 		return error;
 	}
 
-	/* The subject's measures stand in for the styled element's while the length is computed. */
-	current = engine->work.current;
-	zero_style = engine->work.zero_style;
-	share_taint = engine->work.share_taint;
-	zoom_eff = engine->work.zoom_eff;
-	line_px = engine->work.line_px;
-	vertical = engine->work.vertical;
-	engine->work.current = NULL;
-	engine->work.zero_style = style;
-	engine->work.zoom_eff = style->zoom_eff;
-	engine->work.line_px = cascade_line_pixels(style);
-	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
-	*inset = cascade_timeline_length(engine, &value, style->font_size, -1);
-	engine->work.current = current;
-	engine->work.zero_style = zero_style;
-	engine->work.share_taint = share_taint;
-	engine->work.zoom_eff = zoom_eff;
-	engine->work.line_px = line_px;
-	engine->work.vertical = vertical;
+	*inset = cascade_timeline_length_on(engine, &value, style, -1);
 
 	/* Succeeded: the computed inset (a calculation that waits for the layout is kept by the engine). */
 	wb_arena_release(&arena);
 	return 0;
+}
+
+/*
+ * Computes an edge of animation-range (end nonzero: animation-range-end) from
+ * the text a script wrote, with the longhand's parser and an element's style.
+ */
+int
+css_engine_timeline_edge(
+	struct css_engine *engine,
+	const uint16_t *units,
+	size_t length,
+	const struct css_style *style,
+	int end,
+	struct css_range_edge *edge)
+{
+	const struct css_timeline_item *item;
+	struct css_token *tokens;
+	struct css_parse parse;
+	struct wb_arena arena;
+	struct css_value value;
+	size_t first;
+	size_t count;
+	int error;
+
+	/* The text's tokens, without the end-of-file one and the spaces around. */
+	wb_arena_init(&arena, 0U);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error != 0)
+		goto cleanup;
+	if (count > 0U)
+		count--;
+	first = 0U;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	while (count > first && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+
+	/* One entry of the longhand. */
+	memset(&parse, 0, sizeof(parse));
+	parse.heap = engine->heap;
+	parse.arena = &arena;
+	error = css_timeline_parse(&parse, end ? CSS_PROP_ANIMATION_RANGE_END : CSS_PROP_ANIMATION_RANGE_START, tokens + first, count - first, &value);
+	if (error != 0)
+		goto cleanup;
+	if (value.timeline->total != 1U) {
+		error = EINVAL;
+		goto cleanup;
+	}
+	item = &value.timeline->items[0];
+	memset(edge, 0, sizeof(*edge));
+	edge->name = item->kind;
+	if (item->kind != CSS_RANGE_NORMAL)
+		edge->offset = cascade_timeline_length_on(engine, &item->length[0], style, end ? 100 : 0);
+
+cleanup:
+	wb_arena_release(&arena);
+	return error;
 }
 
 /* Tells whether a text is one inset of a view timeline: 0, EINVAL or ENOMEM. */
@@ -30929,6 +30963,48 @@ cascade_timeline_length(
 
 	/* A length or a percentage, as the layout's are. */
 	length = cascade_length_on(engine, value, font_size, CASCADE_BASIS_LAYOUT);
+	return length;
+}
+
+/*
+ * Computes a length of a timeline value as cascade_timeline_length does, with
+ * the measures of an element's style in the styled element's place.
+ */
+static struct css_length
+cascade_timeline_length_on(
+	struct css_engine *engine,
+	const struct css_value *value,
+	const struct css_style *style,
+	int share)
+{
+	struct dom_element *current;
+	const struct css_style *zero_style;
+	struct css_length length;
+	unsigned share_taint;
+	float zoom_eff;
+	float line_px;
+	int vertical;
+
+	current = engine->work.current;
+	zero_style = engine->work.zero_style;
+	share_taint = engine->work.share_taint;
+	zoom_eff = engine->work.zoom_eff;
+	line_px = engine->work.line_px;
+	vertical = engine->work.vertical;
+	engine->work.current = NULL;
+	engine->work.zero_style = style;
+	engine->work.zoom_eff = style->zoom_eff;
+	engine->work.line_px = cascade_line_pixels(style);
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	length = cascade_timeline_length(engine, value, style->font_size, share);
+	engine->work.current = current;
+	engine->work.zero_style = zero_style;
+	engine->work.share_taint = share_taint;
+	engine->work.zoom_eff = zoom_eff;
+	engine->work.line_px = line_px;
+	engine->work.vertical = vertical;
+
+	/* Succeeded: the computed length. */
 	return length;
 }
 

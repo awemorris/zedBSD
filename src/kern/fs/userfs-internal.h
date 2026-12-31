@@ -177,6 +177,7 @@ struct userfs_content {
 	uint64_t id;			/* made by the kernel, never used again on the connection */
 	struct userfs_content *next;	/* in the connection's list of live contents */
 	unsigned refs;			/* the inner files, and an open or a FILL under way */
+	int joined;			/* under the connection's lock: nonzero once anyone joined the content after its first open */
 	refcount_t mem_refs;
 	struct file *plain;		/* read and write, no keeper; for the VM and FILL */
 	struct inode *backing;		/* plain's inode, while it is on the list of backings */

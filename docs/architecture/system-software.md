@@ -131,7 +131,11 @@ command).
   `EFI/ZEDBSD/BOOTX64.EFI` if that file is there, else to
   `EFI/BOOT/BOOTX64.EFI`, but only when that file holds the UTF-16LE text
   `\ZEDBSD.CFG` (the mark of zedBSD's loader), so another system's loader is
-  never replaced; sysinst never makes a loader that is not there. A file that
+  never replaced; sysinst never makes a loader that is not there. These names,
+  and those of the files beside the loader, are found whatever the case of
+  their ASCII letters and are used as they are on the disk, because another
+  system may have written them and the file system finds a name of FAT32 only
+  as it was written. A file that
   is the release's already is not written. A new file is written beside the old
   one as `BOOTX64.NEW`, flushed, read back and renamed over it. Before that, the
   loader being replaced is kept as `BOOTX64.OLD` (written as `BOOTX64.TMP`,
