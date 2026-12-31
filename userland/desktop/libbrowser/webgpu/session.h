@@ -28,6 +28,8 @@
 #include <stdint.h>
 
 struct webgpu_backend;
+struct webgpu_buffer;
+struct webgpu_device;
 
 /* What a reply answers. */
 enum webgpu_reply_kind {
@@ -65,6 +67,24 @@ struct webgpu_capabilities {
 	struct webgpu_limits limits;
 };
 
+/* What a wait is for. */
+enum webgpu_wait_kind {
+	WEBGPU_WAIT_MAP,
+	WEBGPU_WAIT_DONE
+};
+
+/*
+ * One promise that waits for the GPU to reach a serial.  It holds its device,
+ * and a map's wait its buffer, until it is answered or dropped.
+ */
+struct webgpu_wait {
+	uint64_t serial;
+	enum webgpu_wait_kind kind;
+	uint64_t promise;
+	struct webgpu_device *device;
+	struct webgpu_buffer *buffer;	/* NULL for DONE */
+};
+
 /* One run of the device timeline; it lives until webgpu_session_release. */
 struct webgpu_session {
 	const struct webgpu_backend *backend;
@@ -74,7 +94,7 @@ struct webgpu_session {
 	uint32_t features;		/* the adapter's */
 	struct webgpu_limits limits;
 	struct wb_vector devices;	/* struct webgpu_device *: those that are not over */
-	struct wb_vector waits;		/* what waits for a serial, in the order it was asked */
+	struct wb_vector waits;		/* struct webgpu_wait: what waits for a serial, in the order it was asked */
 	uint64_t next_id;
 	uint64_t completed;
 	uint8_t lost;
@@ -91,5 +111,13 @@ void webgpu_session_release(struct webgpu_session *session);
 void webgpu_session_lose(struct webgpu_session *session, const char *text);
 void webgpu_session_reply(struct webgpu_session *session, struct webgpu_reply *reply);
 void webgpu_session_forget(struct webgpu_session *session, const struct webgpu_device *device);
+
+/* The waits for the GPU (wait.c), and the queue's onSubmittedWorkDone. */
+int webgpu_session_wait(struct webgpu_session *session, const struct webgpu_wait *wait);
+void webgpu_session_complete(struct webgpu_session *session, uint64_t serial);
+void webgpu_session_unwait(struct webgpu_session *session, const struct webgpu_buffer *buffer);
+void webgpu_session_waits_lost(struct webgpu_session *session, struct webgpu_device *device);
+void webgpu_session_waits_drop(struct webgpu_session *session);
+void webgpu_queue_done(struct webgpu_device *device, uint64_t promise);
 
 #endif

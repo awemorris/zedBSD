@@ -12,13 +12,14 @@
 
 #include "browser-webgpu-null.h"
 
+#include "webgpu/buffer.h"
 #include "webgpu/object.h"
 
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* What is kept for one object: the contents written into it, as far as they go. */
+/* What is kept for one object: the contents of a buffer. */
 struct null_native {
 	unsigned char *data;
 	uint64_t size;
@@ -95,6 +96,7 @@ null_make(
 {
 	struct null_state *null;
 	struct null_native *kept;
+	struct webgpu_buffer *buffer;
 	int failed;
 
 	null = native;
@@ -110,6 +112,17 @@ null_make(
 	kept = calloc(1, sizeof(*kept));
 	if (kept == NULL)
 		return ENOMEM;
+
+	/* A buffer has its contents, all zero, from the start; one byte more so that an empty one has some. */
+	if (object->kind == WEBGPU_KIND_BUFFER) {
+		buffer = (struct webgpu_buffer *)object;
+		kept->size = buffer->size;
+		kept->data = calloc(1, (size_t)buffer->size + 1U);
+		if (kept->data == NULL) {
+			free(kept);
+			return ENOMEM;
+		}
+	}
 
 	object->native = kept;
 	null->alive++;
@@ -224,7 +237,7 @@ null_serial(
 	return null->serial;
 }
 
-/* Copies a buffer out; bytes never written are zero. */
+/* Copies a buffer out. */
 static int
 null_read(
 	void *native,
@@ -235,7 +248,6 @@ null_read(
 {
 	struct webgpu_object *object;
 	struct null_native *kept;
-	uint64_t held;
 	int error;
 
 	/* Fails when the test asked for it. */
@@ -248,15 +260,12 @@ null_read(
 	if (kept == NULL)
 		return ENOTSUP;
 
-	/* What was written, then zero for the rest. */
-	held = 0;
-	if (offset < kept->size)
-		held = kept->size - offset;
-	if (held > size)
-		held = size;
-	if (held != 0)
-		memcpy(bytes, kept->data + offset, (size_t)held);
-	memset((unsigned char *)bytes + held, 0, (size_t)(size - held));
+	/* A read past the end is a mistake of the test. */
+	if (offset > kept->size || size > kept->size - offset)
+		return ENOTSUP;
+
+	if (size != 0)
+		memcpy(bytes, kept->data + offset, (size_t)size);
 
 	/* Succeeded. */
 	return 0;
@@ -304,7 +313,7 @@ null_failing(
 	return null->error[operation];
 }
 
-/* Puts bytes into the contents of a buffer, growing them with zeros. */
+/* Puts bytes into the contents of a buffer. */
 static int
 null_put(
 	struct webgpu_buffer *buffer,
@@ -314,24 +323,14 @@ null_put(
 {
 	struct webgpu_object *object;
 	struct null_native *kept;
-	unsigned char *data;
 
-	/* A write to nothing that was made is a mistake of the test. */
+	/* A write to nothing that was made, or past the end, is a mistake of the test. */
 	object = (struct webgpu_object *)buffer;
 	kept = object->native;
 	if (kept == NULL)
 		return ENOTSUP;
-
-	/* Grows the contents to where the write ends. */
-	if (offset + size > kept->size) {
-		data = realloc(kept->data, (size_t)(offset + size));
-		if (data == NULL)
-			return ENOMEM;
-
-		memset(data + kept->size, 0, (size_t)(offset + size - kept->size));
-		kept->data = data;
-		kept->size = offset + size;
-	}
+	if (offset > kept->size || size > kept->size - offset)
+		return ENOTSUP;
 
 	if (size != 0)
 		memcpy(kept->data + offset, bytes, (size_t)size);

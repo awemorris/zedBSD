@@ -12,6 +12,7 @@
 
 #include "browser-webgpu-device-test.h"
 
+#include "webgpu/buffer.h"
 #include "webgpu/format.h"
 
 #include <errno.h>
@@ -132,7 +133,7 @@ release_device(
 	webgpu_object_release(&device->object);
 }
 
-/* Makes a buffer object of a device by hand, since the kind has no struct of its own yet. */
+/* Makes a buffer object of a device that no call has created, to check the common parts of an object. */
 static struct webgpu_object *
 make_child(
 	struct webgpu_device *device,
@@ -141,12 +142,10 @@ make_child(
 	struct webgpu_object *object;
 
 	/* A zeroed object with the one hold of the page. */
-	object = calloc(1, sizeof(*object));
+	object = webgpu_object_make(WEBGPU_KIND_BUFFER);
 	if (object == NULL)
 		return NULL;
 
-	object->kind = WEBGPU_KIND_BUFFER;
-	object->holds = 1;
 	webgpu_object_begin(object, device, label);
 
 	/* Succeeded. */
@@ -262,7 +261,7 @@ check_objects(
 	test_open(&fixture);
 
 	/* Only the kinds with a struct can be made. */
-	nothing = webgpu_object_make(WEBGPU_KIND_BUFFER);
+	nothing = webgpu_object_make(WEBGPU_KIND_BUNDLE);
 	test_check("a kind with no struct is not made", nothing == NULL);
 	nothing = webgpu_object_make(WEBGPU_KIND_COUNT);
 	test_check("a kind past the table is not made", nothing == NULL);
@@ -644,7 +643,7 @@ check_null(
 	void)
 {
 	struct null_state null;
-	struct webgpu_object object;
+	struct webgpu_buffer object;
 	struct webgpu_buffer *buffer;
 	const char *why;
 	unsigned char bytes[8];
@@ -652,11 +651,12 @@ check_null(
 
 	null_init(&null);
 	memset(&object, 0, sizeof(object));
-	object.kind = WEBGPU_KIND_BUFFER;
-	buffer = (struct webgpu_buffer *)&object;
+	object.object.kind = WEBGPU_KIND_BUFFER;
+	object.size = 8;
+	buffer = &object;
 
-	/* Writing then reading gives the bytes, and zero past them. */
-	error = null_backend.make(&null, &object, &why);
+	/* Writing then reading gives the bytes, and zero where nothing was written. */
+	error = null_backend.make(&null, &object.object, &why);
 	test_check("the null backend makes", error == 0 && null.alive == 1);
 	error = null_backend.write(&null, buffer, 2, "abc", 3);
 	test_check("the null backend writes", error == 0);
@@ -678,8 +678,8 @@ check_null(
 	test_check("the completion is noted", null.completed == 1);
 
 	/* Releasing twice frees once. */
-	null_backend.release(&null, &object);
-	null_backend.release(&null, &object);
+	null_backend.release(&null, &object.object);
+	null_backend.release(&null, &object.object);
 	test_check("released once", null.alive == 0 && null.releases == 2);
 }
 

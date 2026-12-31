@@ -1,6 +1,6 @@
 #!/bin/sh
-# Checks WebGPU's device layer (libbrowser/webgpu: objects, devices, errors and
-# the session) on a backend without a GPU, under ASan and UBSan, with each
+# Checks WebGPU's device layer (libbrowser/webgpu: objects, devices, errors,
+# the session, buffers and the waits for the GPU) on a backend without a GPU, under ASan and UBSan, with each
 # allocation made to fail in turn.
 # Last line: browser-webgpu-device-host-test: PASS or FAIL.
 #   sh tests/browser-webgpu-device-host-test.sh [WORK_DIR]
@@ -31,12 +31,16 @@ WRAP
 
 # The parts under test, one a line.
 parts="
+$directory/webgpu/buffer.c
 $directory/webgpu/object.c
 $directory/webgpu/device.c
 $directory/webgpu/error.c
 $directory/webgpu/session.c
 $directory/webgpu/limits.c
+$directory/webgpu/usage.c
+$directory/webgpu/wait.c
 $directory/base/vector.c
+$directory/base/hash.c
 tests/browser-webgpu-null.c
 "
 
@@ -44,6 +48,7 @@ tests/browser-webgpu-null.c
 checks="
 tests/browser-webgpu-device-host-test.c
 tests/browser-webgpu-device-cases.c
+tests/browser-webgpu-buffer-cases.c
 "
 
 objects=""
