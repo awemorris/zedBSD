@@ -56,6 +56,9 @@ struct img_bitmap;
 /* A custom element whose definition has a static formAssociated of true: a control of its form, listed, labelable and able to be disabled. */
 #define DOM_NODE_FORM_CUSTOM 0x2000000U
 
+/* A custom element whose definition's static disabledFeatures holds "shadow": no declarative shadow root is attached to it. */
+#define DOM_NODE_CUSTOM_NO_SHADOW 0x4000000U
+
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 
