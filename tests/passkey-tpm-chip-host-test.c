@@ -18,8 +18,10 @@
  * reading end of the helper's pipe is closed before the helper starts.
  *
  * Each record is printed at once, as "record KIND REASON R S"; then "good" or
- * "bad" for a signature checked against the line's public key.  "child N" or
- * "secret left" tells that the helper did not end as it should.
+ * "bad" for a signature checked against the line's public key,
+ * "state TRIES MAX INTERVAL OWNER-AUTH LOCKOUT-AUTH OWNER-ENABLED" for the
+ * chip's count and settings, or "parent DIGEST" for the parent key's digest.
+ * "child N" or "secret left" tells that the helper did not end as it should.
  *
  * Run by tests/passkey-tpm-chip-host-test.py.
  */
@@ -159,6 +161,16 @@ main(int argc, char **argv)
 				printf("good\n");
 			else
 				printf("bad\n");
+		}
+		if (record.kind == TPM_RECORD_STATE) {
+			printf("state %u %u %u %d %d %d\n", (unsigned)record.lockout.tries, (unsigned)record.lockout.max,
+			    (unsigned)record.lockout.interval, record.lockout.owner_auth, record.lockout.lockout_auth,
+			    record.lockout.owner_enabled);
+		}
+		if (record.kind == TPM_RECORD_PARENT) {
+			printf("parent ");
+			hex_print(record.parent, sizeof(record.parent));
+			printf("\n");
 		}
 		fflush(stdout);
 	}

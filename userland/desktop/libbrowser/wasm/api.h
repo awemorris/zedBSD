@@ -7,14 +7,15 @@
 
 /*
  * The WebAssembly object of scripts: its names, the Module, Instance, Table,
- * Memory and Global classes, WebAssembly.validate, compile and instantiate.
+ * Memory and Global classes, WebAssembly.validate, compile and instantiate,
+ * compileStreaming and instantiateStreaming.
  * api.c makes the object at the first read of its name and throws its errors;
  * api-module.c is the Module class and the reading of a module a script gives;
  * api-instance.c is the Instance class, the reading of its imports and its
  * exports; api-table.c, api-memory.c and api-global.c are the Table, Memory
- * and Global classes; api-async.c is compile and instantiate, which answer with
- * promises; api-function.c converts values and makes the functions that cross
- * between scripts and WebAssembly.
+ * and Global classes; api-async.c is compile and instantiate and their
+ * streaming forms, which answer with promises; api-function.c converts values
+ * and makes the functions that cross between scripts and WebAssembly.
  *
  * The object is hidden unless the environment variable BROWSER_WASM is 1.
  */
@@ -116,6 +117,9 @@ int wasm_api_install_instance(struct vm_realm *realm, const vm_value *space);
 
 /* Puts compile, validate and instantiate on the namespace object, a slot the collector knows: 0, or an errno value (api-async.c). */
 int wasm_api_install_async(struct vm_realm *realm, const vm_value *space);
+
+/* Puts compileStreaming and instantiateStreaming on the namespace object, a slot the collector knows, in a realm whose host reads responses: 0, or an errno value (api-async.c). */
+int wasm_api_install_streaming(struct vm_realm *realm, const vm_value *space);
 
 #if VM_HEAP_NEW
 

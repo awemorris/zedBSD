@@ -219,6 +219,7 @@ static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, co
 static int prelude_set_validator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_validate_submission(struct bind_window *window, struct dom_element *form, int *valid);
 static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_wasm_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_unchanged(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -4796,6 +4797,32 @@ prelude_set_refresh_hook(
 	/* Succeeded: the window keeps it (its trace marks it). */
 	window = bind_window_of(realm);
 	window->refresh_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* setWasmSource(function): the function that reads the bytes of a response for WebAssembly.compileStreaming and instantiateStreaming. */
+static int
+prelude_set_wasm_source(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value source;
+	int callable;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can read a response. */
+	*result = VM_VALUE_UNDEFINED;
+	source = js_argument(args, count, 0);
+	callable = vm_value_is_callable(source);
+	if (!callable)
+		return vm_throw_type_error(realm, "setWasmSource: parameter 1 is not a function.");
+
+	/* Succeeded: the realm keeps it (its trace marks it). */
+	realm->intrinsics[VM_INTRINSIC_WASM_SOURCE] = vm_object_of(args[0]);
 	return 0;
 }
 
@@ -17102,6 +17129,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setWasmSource", 1, prelude_set_wasm_source, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setWasmSource", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "syncGet", 1, prelude_sync_get, NULL, &function);
 	if (status == 0)
