@@ -3203,7 +3203,9 @@ mutation_record_publish(
 	if (status != 0)
 		return status;
 
-	if (observer->custom && vm_heap_in_native(owner->realm->heap)) {
+	/* A custom element hears of a change at the end of the call that made it, but of the reset a click made at the next checkpoint. */
+	if (observer->custom && vm_heap_in_native(owner->realm->heap) &&
+	    (record->kind != MUTATION_RECORD_RESET || owner->reset_called)) {
 		vm_heap_reactions_queued(owner->realm->heap);
 		if (observer->pending)
 			return 0;
@@ -4323,9 +4325,13 @@ mutation_reactions(
 
 	(void)context;
 	window = bind_window_of(realm);
-	if (window == NULL || window->mutation_agent == NULL)
+	if (window == NULL)
 		return vm_pin_return(realm->heap, mark, 0);
-	agent = window->mutation_agent;
+
+	/* A call made in a window that never needed the agent's storage delivers what it changed for the others. */
+	agent = mutation_agent_of(window);
+	if (agent == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	for (;;) {
 		observer = mutation_reactions_next(agent);
 		if (observer == NULL) {

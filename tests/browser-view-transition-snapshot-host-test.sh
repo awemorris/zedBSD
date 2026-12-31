@@ -1,0 +1,81 @@
+#!/bin/sh
+# Checks what a view transition shows and lists: a repeated gradient and a translucent box as they were captured, an animation of the
+# page's own at the time a script sets, the animations of all five pseudo-elements, and that a view transition's name makes a stacking
+# context and flattens preserve-3d; that the pictures are where the viewport is on a scrolled page and hold the frames' documents, and that
+# no animation frame runs while the update callback does.
+# Last line: browser-view-transition-snapshot-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-view-transition-snapshot-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+name=browser-view-transition-snapshot-host-test
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+[ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
+work=${1:-$root/build/tmp/browser-view-transition-snapshot}
+mkdir -p "$work" || exit 1
+if BROWSER="$browser" timeout 300 /usr/bin/python3 -I - "$work" <<'PY'
+import os, subprocess, sys
+
+work = sys.argv[1]
+browser = os.environ['BROWSER']
+START = '''<script>onload = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+let t = document.startViewTransition(() => { %s }); t.ready.then(() => { %s }); }));</script>'''
+HOLD = '''html::view-transition-group(*) { animation-duration: 300s; }
+html::view-transition-new(*) { animation: unset; opacity: 0; } html::view-transition-old(*) { animation: unset; opacity: 1; }'''
+# The page's name, its style, its body, what the change does, what is done at ready, the pixels looked at, and the line of the console.
+CASES = [
+    ('gradient', HOLD + 'html { overflow: hidden; background: #ffc0cb; } div { width: 400px; height: 400px; background: linear-gradient(45deg, transparent 75%, #000 75%) 0 0 / 200px 200px; }',
+     '<div></div>', '', '', [(110, 150, 'ffc0cb'), (160, 30, '000000'), (360, 230, '000000'), (310, 350, 'ffc0cb')], ''),
+    ('opacity', HOLD + '#a { position: absolute; left: 0; top: 0; width: 100px; height: 100px; background: #00f; opacity: 0.5; view-transition-name: a; } #b { height: 50px; background: #f00; }',
+     '<div id=a><div id=b></div></div>', '', '', [(50, 25, 'ff7f7f'), (50, 75, '7f7fff')], ''),
+    ('time', ''':root { view-transition-name: unset; } #a { position: absolute; left: 0; top: 0; width: 100px; height: 100px; background: #00f; view-transition-name: a; }
+html::view-transition-group(*) { animation: unset; } html::view-transition-old(*) { animation: unset; opacity: 0; } @keyframes move { from { transform: translate(400px); } }
+html::view-transition-new(a) { animation: move 1s linear paused; }''',
+     '<div id=a></div>', '', 'let l = document.getAnimations(); console.log("names " + l.map(a => a.animationName).join()); l.forEach(a => { a.currentTime = 500; });',
+     [(250, 50, '0000ff'), (450, 50, 'ffffff'), (50, 50, 'ffffff')], 'names move'),
+    ('list', ''':root::view-transition, :root::view-transition-group(root), :root::view-transition-image-pair(root), :root::view-transition-old(root),
+:root::view-transition-new(root) { animation: fade 300s; } @keyframes fade { to { opacity: 0; } }''',
+     '', '', 'console.log("count " + document.documentElement.getAnimations({ subtree: true }).length);', [], 'count 5'),
+    ('context', '#a { view-transition-name: a; } #a div, #b { position: absolute; left: 0; top: 0; width: 100px; height: 100px; } #a div { z-index: 5; background: #f00; } #b { z-index: 1; background: #0f0; }',
+     '<div id=a><div></div></div><div id=b></div>', None, '', [(50, 50, '00ff00')], ''),
+    ('flat', '''body { perspective: 1000px; height: 500px; } div { position: absolute; left: 0; top: 0; width: 100px; height: 100px; background: #f00; transform-style: preserve-3d; view-transition-name: a; }
+div div { background: #0f0; transform: translateZ(-500px); view-transition-name: none; }''',
+     '<div><div></div></div>', None, '', [(5, 5, '00ff00'), (95, 95, '00ff00'), (150, 110, 'ffffff')], ''),
+    ('scrolled', HOLD + 'body { height: 3000px; } #a { position: absolute; left: 0; top: 700px; width: 100px; height: 100px; background: #00f; view-transition-name: a; }',
+     '<div id=a></div><script>scrollTo(0, 500);</script>', '', '', [(50, 250, '0000ff'), (50, 190, 'ffffff'), (50, 310, 'ffffff')], ''),
+    ('frame', HOLD + 'iframe { position: absolute; left: 0; top: 0; width: 100px; height: 100px; border: 0; }',
+     '<iframe srcdoc="<style>html { background: #0f0; }</style>"></iframe>', 'document.querySelector("iframe").remove();', '',
+     [(50, 50, '00ff00'), (150, 50, 'ffffff')], ''),
+    ('waits', HOLD, '', 'requestAnimationFrame(() => console.log("frame " + window.isReady)); return new Promise(r => setTimeout(r, 100));',
+     'window.isReady = 1;', [], 'frame 1'),
+]
+failed = 0
+for case, style, body, change, ready, points, line in CASES:
+    page = os.path.join(work, case + '.html')
+    with open(page, 'w') as out:
+        out.write('<!DOCTYPE html><html><head><meta charset="utf-8"><style>body { margin: 0; } %s</style></head><body>%s%s</body></html>'
+                  % (style, body, '' if change is None else START % (change, ready)))
+    picture = os.path.join(work, case + '.ppm')
+    ran = subprocess.run([browser, '--run', '--settle-ms=400', '--width=800', '--height=600', '--output=' + picture, page],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, text=True)
+    if ran.returncode != 0 or line not in ran.stdout:
+        failed = 1
+        print('FAIL %s: status %d, %r' % (case, ran.returncode, ran.stdout[-300:]))
+        continue
+    with open(picture, 'rb') as data:
+        pixels = data.read()[-800 * 600 * 3:]
+    for x, y, want in points:
+        at = (y * 800 + x) * 3
+        got = pixels[at:at + 3]
+        if max(abs(a - b) for a, b in zip(got, bytes.fromhex(want))) > 2:
+            failed = 1
+            print('FAIL %s at %d,%d: %s, not %s' % (case, x, y, got.hex(), want))
+sys.exit(failed)
+PY
+then
+	echo "$name: PASS"
+	exit 0
+fi
+echo "$name: FAIL"
+exit 1

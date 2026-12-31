@@ -1679,7 +1679,7 @@ test_writer_refusals(void)
 		check(wb_idb_record_checksum(out.data, whole, &sum) == EINVAL, "no checksum of what is not a record");
 		check(wb_idb_leaf_end(&writer) == EINVAL, "writer ends once");
 		check(out.length == whole, "a whole record stays after a late failure");
-		check(wb_idb_record_begin(&out, 0x43U, &whole) == EINVAL, "a kind not known is not begun");
+		check(wb_idb_record_begin(&out, 0x5aU, &whole) == EINVAL, "a kind not known is not begun");
 	}
 
 	wb_idb_leaf_writer_release(&writer);

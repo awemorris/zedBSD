@@ -219,12 +219,13 @@ struct bind_box {
 	double padding_right;
 	double padding_bottom;
 	double padding_left;
-	/* scroll-margin and scroll-padding (top, right, bottom, left), and scroll-snap-align (block, inline: CSS_SNAP_ALIGN_*). */
+	/* scroll-margin and scroll-padding (top, right, bottom, left). */
 	double scroll_margin[4];
 	double scroll_padding[4];
-	unsigned char snap_align[2];
 	/* Whether scroll-behavior is smooth: a scroll that names no behavior moves by itself. */
 	unsigned char scroll_smooth;
+	/* Whether it is a table: its client area is the whole of its box, which holds its borders and captions. */
+	unsigned char table;
 	/* Whether the margins and paddings resolve to the style's values: the box is a row a control draws for an element of no box of its own. */
 	int spacing_styled;
 	/* Successful layout proved this node generates no box; zero also covers unavailable geometry. */
@@ -1293,6 +1294,11 @@ struct bind_host {
 	 * keeps when a width changed since they were computed (returns 1 then; may be NULL).  Called on the style thread.
 	 */
 	int (*zero_refresh)(void *context, struct css_engine *engine, struct dom_document *document);
+	/*
+	 * Gives one font unit (measure, CSS_FONT_MEASURE_*) of a media query in CSS pixels, by the initial font; negative where
+	 * no font tells it (may be NULL).
+	 */
+	float (*media_font_unit)(void *context, int measure);
 	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
@@ -1324,6 +1330,11 @@ struct bind_host {
 	 * *dropped is set when the document is parsed and its load has not come, which now never does.  0 or ENOMEM; NULL: none.
 	 */
 	int (*stop_loads)(void *context, struct bind_window *window, int *dropped);
+	/*
+	 * Fires beforeunload at the documents a frame's window would leave (its own and its frames'), for a navigation a
+	 * script of the window makes, while that script runs.  0 or ENOMEM; NULL: none.
+	 */
+	int (*before_unload)(void *context, struct bind_window *window);
 	/* Queues a javascript: URL task on an iframe whose src attribute was set without srcdoc (old_value is the prior src, or NULL); NULL: none. */
 	int (*frame_script)(void *context, struct dom_element *element, struct vm_string *old_value);
 	/* Replaces an iframe window's document with the HTML string a javascript: URL returned; NULL: none. */
@@ -2003,6 +2014,8 @@ struct bind_post {
 };
 struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
+/* Tells whether a top-level window's script called window.stop() since this was last asked (1, once), else 0: the program gives up the load it started. */
+int bind_take_stop(struct bind_window *window);
 /* The *replace it gives, instead of 1, for a replacement that asks the server again (a reload, or a declarative refresh of the location itself). */
 #define BIND_NAVIGATION_REVALIDATE	2
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */

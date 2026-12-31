@@ -2178,6 +2178,7 @@ page_start_scripts(
 	host.child_document_size = page_child_document_size;
 	host.child_containers_sync = page_child_containers_sync;
 	host.zero_refresh = page_zero_refresh;
+	host.media_font_unit = page_media_font_unit;
 	host.child_scroll_to = page_child_scroll_to;
 	host.child_motions = page_child_motions;
 	host.child_rendering = page_child_rendering;
@@ -2191,6 +2192,7 @@ page_start_scripts(
 	host.document_stream_end = script_document_stream_end;
 	host.stop_parser = script_stop_parser;
 	host.stop_loads = script_stop_loads;
+	host.before_unload = page_frame_before_unload;
 	host.frame_script = page_frame_script;
 	host.frame_made = page_frame_made;
 	host.media = page_media_host;
@@ -5566,8 +5568,17 @@ page_run_script_element(
 	int src_rooted;
 	int error;
 
-	/* The microtasks of what the parser put in run first; a callback may take the script out. */
+	/* The blank iframes before the script tell their load first. */
 	page = context;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+	if (error != 0)
+		return error;
+	error = page_frames_parsed(page, script->node.document);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
+	if (error != 0)
+		return error;
+
+	/* Then the microtasks of what the parser put in run; a callback may take the script out. */
 	error = bind_script_checkpoint(cover, page->window, script, &present);
 	if (error != 0)
 		return error;

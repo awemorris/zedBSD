@@ -67,6 +67,9 @@
 /* How many times more a layout is made at most for the query containers' sizes (nested containers settle one level a time). */
 #define PAGE_CONTAINER_PASSES	8
 
+/* The same for containers nested deeper than that, as long as each layout more settles the outermost ones that moved in the one before. */
+#define PAGE_CONTAINER_DEEP_PASSES	64
+
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
 
@@ -223,6 +226,7 @@ struct page_tree_lookups {
 	layout_frame_remote frame_remote;
 	layout_clip_lookup clip_lookup;
 	layout_clip_cover clip_cover;
+	layout_clip_outline clip_outline;
 	layout_filter_lookup filter_lookup;
 	layout_overlay_lookup overlay_lookup;
 	layout_caption_lookup caption_lookup;
@@ -240,6 +244,9 @@ struct page_sticky_args {
 	struct page *page;
 	layout_unit scroll_y;
 };
+
+/* What page_paint_reframe lends (defined with it). */
+struct page_reframe_args;
 
 static void page_choose_young(struct vm_heap *heap);
 static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t limit, int small);
@@ -447,6 +454,10 @@ static void page_tree_lookups_restore(struct layout_tree *tree, const struct pag
 static unsigned page_bits_count(unsigned bits);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
+static int page_paint_make(struct page *page);
+static layout_unit page_paint_whole_enter(struct page *page);
+static void page_paint_whole_leave(struct page *page, layout_unit scroll);
+static int page_reframe_make(struct page_reframe_args *args);
 static void page_paint_note(struct page *page);
 static int page_paint_verify_work(void *argument);
 static int page_paint_pins_held(const struct page *page);
@@ -487,6 +498,7 @@ static int page_link_visited(void *context, struct dom_element *element);
 static int page_tree_settle(struct page_tree_args *args, struct wb_vector *sizes);
 static int page_containers_note(struct wb_vector *sizes, const struct layout_tree *tree);
 static int page_containers_same(const struct wb_vector *first, const struct wb_vector *second);
+static size_t page_containers_depth(const struct wb_vector *before, const struct wb_vector *after);
 static int page_containers_walk(struct wb_vector *sizes, const struct layout_box *box, int depth);
 static int page_containers_order(const void *left, const void *right);
 static struct css_container_size *page_containers_find(struct page *page, const struct dom_element *element);
@@ -4975,6 +4987,9 @@ page_layout_work(
 	struct wb_vector before;
 	struct page *page;
 	size_t retired;
+	size_t deepest;
+	size_t depth;
+	int limit;
 	int aimable;
 	int aimed;
 	int missed;
@@ -5012,6 +5027,7 @@ page_layout_work(
 	page->layout.frame_remote = page_frame_remote;
 	page->layout.clip_lookup = page_svg_clip_shape;
 	page->layout.clip_cover = page_svg_clip_cover;
+	page->layout.clip_outline = page_svg_clip_outline;
 	page->layout.filter_lookup = page_svg_filter_lookup;
 	page->layout.overlay_lookup = page_media_overlay;
 	page->layout.caption_lookup = page_media_captions;
@@ -5039,7 +5055,9 @@ page_layout_work(
 	if (page->restyled && previous != NULL)
 		aimable = 1;
 	settled = 0;
-	for (pass = 0; pass < PAGE_CONTAINER_PASSES; pass++) {
+	limit = PAGE_CONTAINER_PASSES;
+	deepest = 0;
+	for (pass = 0; pass < limit; pass++) {
 		aimed = 0;
 		if (aimable && !css_engine_container_unkept(page->css))
 			aimed = 1;
@@ -5097,6 +5115,7 @@ page_layout_work(
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
 		page->layout.clip_cover = page_svg_clip_cover;
+		page->layout.clip_outline = page_svg_clip_outline;
 		page->layout.filter_lookup = page_svg_filter_lookup;
 		page->layout.overlay_lookup = page_media_overlay;
 		page->layout.caption_lookup = page_media_captions;
@@ -5111,6 +5130,14 @@ page_layout_work(
 		settled = 0;
 		if (error == 0)
 			settled = page_containers_same(&before, &page->containers);
+
+		/* The last layout goes on to another when the containers it moved are all deeper than those the one before moved. */
+		if (error == 0 && !settled && pass + 1 == limit && limit < PAGE_CONTAINER_DEEP_PASSES) {
+			depth = page_containers_depth(&before, &page->containers);
+			if (depth > deepest)
+				limit++;
+			deepest = depth;
+		}
 		wb_vector_release(&before);
 		if (error != 0)
 			return error;
@@ -5935,7 +5962,7 @@ page_layout_whole(
 	css_engine_set_container_lookup(fresh, page_container_size_in, given);
 	error = layout_build(whole, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
 	    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
-	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_PASSES; pass++) {
+	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_DEEP_PASSES; pass++) {
 		if (!css_engine_container_missed(fresh) && !page_containers_moved(fresh, whole))
 			break;
 		css_engine_set_container_lookup(fresh, page_container_size_in, whole);
@@ -5961,6 +5988,7 @@ page_layout_whole(
 	whole->frame_remote = page_frame_remote;
 	whole->clip_lookup = page_svg_clip_shape;
 	whole->clip_cover = page_svg_clip_cover;
+	whole->clip_outline = page_svg_clip_outline;
 	whole->filter_lookup = page_svg_filter_lookup;
 	whole->overlay_lookup = page_media_overlay;
 	whole->caption_lookup = page_media_captions;
@@ -6322,6 +6350,7 @@ page_tree_lookups_plain(
 	kept->frame_remote = tree->frame_remote;
 	kept->clip_lookup = tree->clip_lookup;
 	kept->clip_cover = tree->clip_cover;
+	kept->clip_outline = tree->clip_outline;
 	kept->filter_lookup = tree->filter_lookup;
 	kept->overlay_lookup = tree->overlay_lookup;
 	kept->caption_lookup = tree->caption_lookup;
@@ -6331,6 +6360,7 @@ page_tree_lookups_plain(
 	tree->frame_remote = NULL;
 	tree->clip_lookup = page_svg_clip_shape;
 	tree->clip_cover = page_svg_clip_cover;
+	tree->clip_outline = page_svg_clip_outline;
 	tree->filter_lookup = page_svg_filter_lookup;
 	tree->overlay_lookup = NULL;
 	tree->caption_lookup = NULL;
@@ -6348,6 +6378,7 @@ page_tree_lookups_restore(
 	tree->frame_remote = kept->frame_remote;
 	tree->clip_lookup = kept->clip_lookup;
 	tree->clip_cover = kept->clip_cover;
+	tree->clip_outline = kept->clip_outline;
 	tree->filter_lookup = kept->filter_lookup;
 	tree->overlay_lookup = kept->overlay_lookup;
 	tree->caption_lookup = kept->caption_lookup;
@@ -6418,6 +6449,9 @@ page_tree_settle(
 	struct wb_vector before;
 	uint32_t lookups;
 	size_t retired;
+	size_t deepest;
+	size_t depth;
+	int limit;
 	int pass;
 	int same;
 	int unkept;
@@ -6425,6 +6459,8 @@ page_tree_settle(
 	int error;
 
 	/* Until the sizes stand. */
+	limit = PAGE_CONTAINER_PASSES;
+	deepest = 0;
 	for (pass = 0; ; pass++) {
 		/* A frame none of whose styles ever asked for a query container stands as it is. */
 		lookups = css_engine_container_lookups(args->engine);
@@ -6438,13 +6474,19 @@ page_tree_settle(
 		same = 0;
 		if (error == 0 && pass != 0)
 			same = page_containers_same(&before, sizes);
+		if (error == 0 && !same && pass == limit && limit < PAGE_CONTAINER_DEEP_PASSES) {
+			depth = page_containers_depth(&before, sizes);
+			if (depth > deepest)
+				limit++;
+			deepest = depth;
+		}
 		wb_vector_release(&before);
 		if (error != 0)
 			return error;
 		error = css_engine_set_container_sizes(args->engine, sizes->items, sizes->count);
 		if (error != 0)
 			return error;
-		if (pass == PAGE_CONTAINER_PASSES)
+		if (pass == limit)
 			return 0;
 
 		/* What the styles that are not kept were made with is read before the retiring below forgets it. */
@@ -6691,7 +6733,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	107U
+#define PAGE_TRANSITION_ALL	110U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -6829,7 +6871,7 @@ page_transition_cache_of(
 		"overflow-y", "overlay", "text-underline-offset", "text-decoration-thickness", "stroke-dashoffset", "tab-size", "font-stretch",
 		"aspect-ratio", "border-spacing", "column-rule-width", "vertical-align", "caret-color", "accent-color", "-webkit-text-fill-color",
 		"-webkit-text-stroke-color", "column-rule-color", "offset-path", "offset-distance", "offset-rotate", "offset-anchor",
-		"offset-position", "clip-path", "shape-outside"
+		"offset-position", "clip-path", "shape-outside", "border-image-slice", "border-image-width", "border-image-outset"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -10730,6 +10772,24 @@ page_reframe_work(
 	void *argument)
 {
 	struct page_reframe_args *args;
+	layout_unit scroll;
+	int error;
+
+	/* The runs are painted where a whole paint would paint them, the boxes moved back after. */
+	args = argument;
+	scroll = page_paint_whole_enter(args->page);
+	error = page_reframe_make(args);
+	page_paint_whole_leave(args->page, scroll);
+
+	/* Succeeded or not: what making the scene gave. */
+	return error;
+}
+
+/* Makes the scene of page_reframe_work, the boxes placed for it. */
+static int
+page_reframe_make(
+	struct page_reframe_args *args)
+{
 	const struct paint_frame_slot *slot;
 	struct paint_frame **frames;
 	const struct layout_box *turned[PAGE_MOVED_MAX];
@@ -10742,13 +10802,11 @@ page_reframe_work(
 	size_t repaint_count;
 	size_t count;
 	size_t index;
-	uint32_t pin;
 	enum page_cache_mode mode;
 	int changed;
 	int regions_candidate;
 	int error;
 
-	args = argument;
 	wb_vector_init(&regions, sizeof(struct paint_region *));
 	page = args->page;
 	count = args->old->list.slots.count;
@@ -10797,12 +10855,6 @@ page_reframe_work(
 	repaint_count = 0;
 	for (index = 0; index < page->paint_moved_count; index++) {
 		moved = &page->paint_moved[index];
-
-		/* A box whose pin moved it since the list was painted is not where the list has it: the page is painted whole. */
-		pin = layout_pin_of(&page->layout, moved->box);
-		if (error == 0 && pin != 0 &&
-		    (pin >= args->old->list.pin_count || args->old->list.pins[pin].baked != page->layout.pins[pin].baked))
-			error = EAGAIN;
 		if (moved->turned)
 			turned[turned_count++] = moved->box;
 		else
@@ -10813,7 +10865,7 @@ page_reframe_work(
 
 	/* The scene with the new paintings, maps and runs (the scene holds what it keeps). */
 	if (error == 0 && (changed || page_paint_moves(page)))
-		error = paint_scene_reframe(args->old, &page->text, frames, turned, turned_count, &regions, &args->made);
+		error = paint_scene_reframe(args->old, &page->text, frames, turned, turned_count, &regions, &page->layout, &args->made);
 	for (index = 0; index < count; index++)
 		paint_frame_release(frames[index]);
 	free(frames);
@@ -10967,7 +11019,6 @@ page_paint_verify_scene(
 	layout_unit whole_baked;
 	size_t at;
 	size_t grown;
-	size_t skipped;
 	uint32_t pin;
 	int was_verifying;
 	int error;
@@ -10997,10 +11048,8 @@ page_paint_verify_scene(
 	scroll_y = page->layout.sticky_scroll;
 	painted_scroll = page->painted_scroll_y;
 	grown = 0;
-	skipped = 0;
-	name = paint_scene_differs(scene, &whole, scroll_y, painted_scroll, &at, &grown, &skipped);
+	name = paint_scene_differs(scene, &whole, scroll_y, &at, &grown);
 	page->cache.scene_grown += grown;
-	page->cache.scene_skipped += skipped;
 
 	/* The pin of the item that differs and how far each side had moved its box, for the line that tells it. */
 	pin = 0;
@@ -11061,11 +11110,14 @@ page_paint_verify_work(
 	void *argument)
 {
 	struct page_verify_args *args;
+	layout_unit scroll;
 	int error;
 
-	/* The comparison. */
+	/* The comparison, the boxes placed as a whole paint places them. */
 	args = argument;
+	scroll = page_paint_whole_enter(args->page);
 	error = page_paint_verify_scene(args->page, args->scene);
+	page_paint_whole_leave(args->page, scroll);
 	return error;
 }
 
@@ -11220,7 +11272,8 @@ page_set_paint_follow(
  * Takes a move of the boxes that stay with the viewport (moved says whether
  * the sticky pass moved any): the display list stands when the drawing can
  * move its items there by their pins, and is dropped to be painted again
- * when not.
+ * when not (a list painted again places its boxes at the whole scroll, so
+ * that a fraction of the scroll is left to the pins).
  */
 void
 page_paint_scrolled(
@@ -11320,24 +11373,109 @@ page_paint_follows(
 		return 0;
 
 	/* Each pin moves its box to where the tree has it now. */
-	follows = layout_pins_follow(page->painted_pins.items, page->layout.pins, page->layout.pin_count, page->painted_scroll_y,
-	    page->layout.sticky_scroll);
+	follows = layout_pins_follow(page->painted_pins.items, page->layout.pins, page->layout.pin_count, page->layout.sticky_scroll);
 	return follows;
 }
 
 /*
- * Builds the display list of the laid out page with its focus ring and
- * caret (a work lent by page_paint).
+ * Builds the display list of the laid out page (a work lent by page_paint).
+ * A list that may be kept over scrolls is painted with the boxes that stay
+ * with the viewport placed at the whole pixel at or above the scroll
+ * (layout_whole_scroll), so that what the painting puts on whole pixels
+ * stands as at a scroll of 0; the drawing moves them on by the fraction by
+ * their pins.  A list whose pins turn out not to move it is painted again
+ * with the boxes where they are.
  */
 static int
 page_paint_work(
 	void *argument)
 {
 	struct page *page;
+	layout_unit scroll;
+	layout_unit at;
+	int whole;
+	int shown;
+	int picker;
+	int bubble;
+	int error;
+
+	/* Whether the boxes are placed at a whole scroll to be painted: only for a list that may be moved by its pins. */
+	page = argument;
+	scroll = page->layout.sticky_scroll;
+	whole = 0;
+	if (page->paint_follow && page->layout.sticky_count != 0 && page->layout.pin_flags == 0U && !page->painted_apart &&
+	    scroll % LAYOUT_UNIT != 0) {
+		/* Not while a view transition, a select's picker or a validation bubble is drawn at the page's own scroll. */
+		shown = page->layout.transition != NULL && page->layout.transition->show;
+		picker = page_picker_shown(page);
+		bubble = page_bubble_shown(page);
+		whole = !shown && !picker && !bubble;
+	}
+
+	/* The painting, the boxes moved back after it whether it was made or not. */
+	if (whole) {
+		at = layout_whole_scroll(scroll);
+		(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, at);
+	}
+	error = page_paint_make(page);
+	if (!whole)
+		return error;
+	(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, scroll);
+
+	/* A list its pins may not move is painted again with the boxes where they are now. */
+	if (error == 0 && page->painted_apart) {
+		paint_release(&page->paint);
+		page->painted = 0;
+		error = page_paint_make(page);
+	}
+	return error;
+}
+
+/*
+ * Moves the boxes that stay with the viewport to the whole scroll to paint a
+ * part of a list that was painted so (one painted at the page's scroll has
+ * them stay), and gives the scroll they are moved back to
+ * (page_paint_whole_leave).
+ */
+static layout_unit
+page_paint_whole_enter(
+	struct page *page)
+{
+	layout_unit scroll;
+	layout_unit at;
+
+	/* The boxes of a list kept at another scroll. */
+	scroll = page->layout.sticky_scroll;
+	if (page->paint_follow && page->painted_scroll_y != scroll) {
+		at = layout_whole_scroll(scroll);
+		(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, at);
+	}
+
+	/* The scroll the boxes stood at. */
+	return scroll;
+}
+
+/* Moves the boxes back to the scroll page_paint_whole_enter found them at. */
+static void
+page_paint_whole_leave(
+	struct page *page,
+	layout_unit scroll)
+{
+	/* Nothing to move when they never left. */
+	(void)layout_sticky_apply(&page->layout, page->layout.sticky_scroll_x, scroll);
+}
+
+/*
+ * Walks the layout into a new list with its focus ring, caret and the marks
+ * over them, and notes it as the page's.
+ */
+static int
+page_paint_make(
+	struct page *page)
+{
 	int error;
 
 	/* Walks the layout into a new list. */
-	page = argument;
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	page_paint_states(page);
@@ -11623,6 +11761,52 @@ page_containers_same(
 
 	/* Succeeded: they are the same. */
 	return 1;
+}
+
+/*
+ * Tells how many nodes deep the outermost container is that two tables of
+ * containers' sizes, ordered by element, do not name at the same size
+ * (SIZE_MAX when they are the same).
+ */
+static size_t
+page_containers_depth(
+	const struct wb_vector *before,
+	const struct wb_vector *after)
+{
+	const struct css_container_size *one;
+	const struct css_container_size *other;
+	const struct dom_node *node;
+	size_t first;
+	size_t index;
+	size_t least;
+	size_t depth;
+
+	/* Each container of the second table, with the first's entry of the same element; one gone from the first moved nothing. */
+	least = SIZE_MAX;
+	first = 0;
+	for (index = 0; index < after->count; index++) {
+		other = wb_vector_at(after, index);
+		one = NULL;
+		while (first < before->count) {
+			one = wb_vector_at(before, first);
+			if ((uintptr_t)one->element >= (uintptr_t)other->element)
+				break;
+			one = NULL;
+			first++;
+		}
+		if (one != NULL && one->element == other->element && one->width == other->width && one->height == other->height)
+			continue;
+
+		/* How deep it is. */
+		depth = 0;
+		for (node = &other->element->node; node != NULL; node = dom_flat_parent(node))
+			depth++;
+		if (depth < least)
+			least = depth;
+	}
+
+	/* Reports the outermost's. */
+	return least;
 }
 
 /*
@@ -12143,14 +12327,14 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu scene_skipped=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
 	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
 	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ,
-	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown, (unsigned long long)page->cache.scene_skipped,
+	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown,
 	    (unsigned long long)page->cache.frames,
 	    (unsigned long long)wb_stats_get(WB_STAT_STYLE_FRAME_ENGINES_COUNT), (unsigned long long)page->cache.frame_verified,
 	    (unsigned long long)page->cache.frame_mismatches, (unsigned long long)page->cache.frame_gated, (unsigned long long)page->cache.frame_grafts,

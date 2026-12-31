@@ -20,6 +20,7 @@
 
 #include "gpu/share.h"
 #include "paint/shared-image.h"
+#include "userland/tests/browser-threads/threads-posix.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -133,6 +134,13 @@ main(
 	uint32_t count;
 	VkResult result;
 	int error;
+
+	/* The program's threads, with which the process's table of GPU sessions is locked. */
+	error = browser_threads_set(browser_threads_posix());
+	if (error != 0) {
+		printf("browser_threads_set: %s\n", strerror(error));
+		return 1;
+	}
 
 	/* The page's instance. */
 	memset(&application, 0, sizeof(application));
@@ -1542,11 +1550,13 @@ test_lost(
 	context = page.context;
 	texture = texture_make(context, GL_TEXTURE_2D);
 	bytes = bytes_none();
-	webgl_context_lose(context);
+	webgl_session_lose(context->session);
 
 	/* Every call is silent. */
 	none = webgl_create_texture(context);
-	check(none == NULL, "a lost context makes nothing");
+	check(none != NULL && none->name == 0U, "a lost context makes a texture of no GL name");
+	check(none != NULL && webgl_is_texture(context, none) == 0, "which is no texture");
+	webgl_object_drop(none);
 	upload(context, GL_TEXTURE_2D, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &bytes);
 	webgl_generate_mipmap(context, GL_TEXTURE_2D);
 	webgl_compressed_refuse(context, "compressedTexImage2D", GL_TEXTURE_2D);

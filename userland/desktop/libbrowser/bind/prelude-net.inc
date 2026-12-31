@@ -574,8 +574,11 @@ static const char prelude_net_source_2[] =
 	"    var p = PARENT_ELEMENT(o);\n"
 	"    return HAS_ATTRIBUTE(o, 'disabled') || (p !== null && isHTML(p, 'optgroup') && HAS_ATTRIBUTE(p, 'disabled'));\n"
 	"  }\n"
-	"  // An entry, added at the end of a list without the methods of Array.prototype.\n"
-	"  function add(list, name, value) { list[list.length] = [name, value]; }\n"
+	"  // A USVString: the value's string, its lone surrogates made U+FFFD.\n"
+	"  var WELL_FORMED = UNCURRY(String.prototype.toWellFormed);\n"
+	"  function usv(x) { return WELL_FORMED(`${x}`); }\n"
+	"  // An entry, added at the end of a list without the methods of Array.prototype: its name and a text value are USVStrings.\n"
+	"  function add(list, name, value) { list[list.length] = [usv(name), typeof value === 'string' ? usv(value) : value]; }\n"
 	"  // Where each image button was last clicked, [x, y] from its padding edge (none: at the origin).\n"
 	"  var imagePlaces = new WeakMap();\n"
 	"  native.shared.imageClicked = function (image, x, y) { WEAK_MAP_SET(imagePlaces, image, [x, y]); };\n"
@@ -730,15 +733,15 @@ static const char prelude_net_source_2[] =
 	"    }\n"
 	"    _make(name, value, filename) {\n"
 	"      if (value instanceof Blob) {\n"
-	"        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : String(filename), { type: value.type });\n"
-	"        return [String(name), value];\n"
+	"        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : usv(filename), { type: value.type });\n"
+	"        return [usv(name), value];\n"
 	"      }\n"
-	"      return [String(name), String(value)];\n"
+	"      return [usv(name), usv(value)];\n"
 	"    }\n"
 	"    append(name, value, filename = undefined) { this._entries.push(this._make(name, value, filename)); }\n"
-	"    delete(name) { name = String(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }\n"
-	"    get(name) { var i; name = String(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }\n"
-	"    getAll(name) { name = String(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }\n"
+	"    delete(name) { name = usv(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }\n"
+	"    get(name) { var i; name = usv(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }\n"
+	"    getAll(name) { name = usv(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }\n"
 	"    has(name) { return this.get(name) !== null; }\n"
 	"    set(name, value, filename = undefined) {\n"
 	"      var made = this._make(name, value, filename), i, out = [], done = false;\n"
@@ -795,13 +798,13 @@ static const char prelude_net_source_2[] =
 	"    parts.push(utf8Encode('--' + boundary + '--\\r\\n'));\n"
 	"    return concatBytes(parts);\n"
 	"  }\n"
-	"  function urlencoded(fd) {\n"
+	"  function urlencoded(fd) {\n";
+static const char prelude_net_source_3[] =
 	"    var p = new g.URLSearchParams();\n"
 	"    fd.forEach(function (v, k) { p.append(k, typeof v === 'string' ? v : v.name); });\n"
 	"    return p.toString();\n"
 	"  }\n"
-	"\n";
-static const char prelude_net_source_3[] =
+	"\n"
 	"  // ---- The body of a Request or a Response: its source (null, a string or a Uint8Array), and its Content-Type when none was given\n"
 	"  function extractBody(body) {\n"
 	"    var boundary;\n"
@@ -1086,10 +1089,10 @@ static const char prelude_net_source_3[] =
 	"      var src = input instanceof Request ? input : null, b, stream = null, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;\n"
 	"      var givenBody, givenCache, givenCredentials, givenDuplex, givenHeaders, givenIntegrity, givenKeepalive, givenMethod, givenMode, givenRedirect,\n"
 	"          givenReferrer, givenReferrerPolicy, givenSignal, baseSignal;\n"
-	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value is not of type 'RequestInit'.\");\n"
-	"      if (init === undefined || init === null) init = { __proto__: null };\n"
-	"      BRAND_PLATFORM(this, 'Request');\n";
+	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value is not of type 'RequestInit'.\");\n";
 static const char prelude_net_source_4[] =
+	"      if (init === undefined || init === null) init = { __proto__: null };\n"
+	"      BRAND_PLATFORM(this, 'Request');\n"
 	"      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));\n"
 	"      hidden(this, '_blob', REGEXP_TEST(/^blob:/i, this._url) ? (src ? src._blob : native.objectUrlRecord(this._url)) : null);\n"
 	"      // The members are read once each, in the order a dictionary is converted (that of their names), and a string is made of\n"
@@ -1328,11 +1331,11 @@ static const char prelude_net_source_4[] =
 	"        return r;\n"
 	"      }\n"
 	"      // A request that cannot start takes nothing of the limit.  One with integrity metadata is told of its end alone: its\n"
-	"      // response comes out once the whole body has been judged.\n"
+	"      // response comes out once the whole body has been judged.\n";
+static const char prelude_net_source_5[] =
 	"      try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {\n"
 	"        if (finished) return;\n"
-	"        finished = true;\n";
-static const char prelude_net_source_5[] =
+	"        finished = true;\n"
 	"        release();\n"
 	"        // The response was resolved at its head: its body ends (or fails) now.\n"
 	"        if (headed) {\n"
@@ -1669,14 +1672,14 @@ static const char prelude_net_source_5[] =
 	"        bytes = new NET_UINT8_ARRAY(a);\n"
 	"        fed += bytes.length;\n"
 	"        feed(s, c, bytes);\n"
-	"      }, undefined, false, false, /^blob:/i.test(s.url) ? native.objectUrlRecord(s.url) : null, true);\n"
+	"      }, undefined, false, false, /^blob:/i.test(s.url) ? native.objectUrlRecord(s.url) : null, true);\n";
+static const char prelude_net_source_6[] =
 	"      // A request that ended inside the call has its callback still to come; one refused at its head is cancelled.\n"
 	"      if (s.connection === c) s.id = id;\n"
 	"      else if (id !== undefined) native.cancel(id);\n"
 	"    }\n"
 	"    function EventSource(url) {\n"
-	"      var self, s, init, text, address, protocol;\n";
-static const char prelude_net_source_6[] =
+	"      var self, s, init, text, address, protocol;\n"
 	"      if (new.target === undefined) throw new SAFE_TYPE_ERROR(WHERE + \"Please use the 'new' operator, this DOM object constructor cannot be called as a function.\");\n"
 	"      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(WHERE + '1 argument required, but only 0 present.');\n"
 	"      text = SAFE_STRING(url);\n"
@@ -1965,14 +1968,14 @@ static const char prelude_net_source_6[] =
 	"  })();\n"
 	"\n"
 	"  // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)\n"
-	"  var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];\n"
+	"  var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];\n";
+static const char prelude_net_source_7[] =
 	"  // The bytes without the start of a UTF-8 character whose end is not in them (a body still coming may be cut inside one).\n"
 	"  function wholeUtf8(bytes) {\n"
 	"    var at = bytes.length - 1, back = 0, lead, need;\n"
 	"    while (at >= 0 && back < 3 && (bytes[at] & 0xC0) === 0x80) { at--; back++; }\n"
 	"    if (at < 0) return bytes;\n"
-	"    lead = bytes[at];\n";
-static const char prelude_net_source_7[] =
+	"    lead = bytes[at];\n"
 	"    need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;\n"
 	"    return need > back + 1 ? bytes.subarray(0, at) : bytes;\n"
 	"  }\n"
@@ -2250,7 +2253,8 @@ static const char prelude_net_source_7[] =
 	"      n = list.length;\n"
 	"      copy = OBJECT_CREATE(null);\n"
 	"      keys = OBJECT_CREATE(null);\n"
-	"      // Copies the header list and computes legacy-uppercased ASCII keys without mutating _list or calling prototype methods.\n"
+	"      // Copies the header list and computes legacy-uppercased ASCII keys without mutating _list or calling prototype methods.\n";
+static const char prelude_net_source_8[] =
 	"      for (i = 0; i < n; i++) {\n"
 	"        p = list[i];\n"
 	"        name = p[0];\n"
@@ -2264,8 +2268,7 @@ static const char prelude_net_source_7[] =
 	"      }\n"
 	"      for (i = 1; i < n; i++) {\n"
 	"        p = copy[i];\n"
-	"        key = keys[i];\n";
-static const char prelude_net_source_8[] =
+	"        key = keys[i];\n"
 	"        for (j = i - 1; j >= 0 && keys[j] > key; j--) {\n"
 	"          copy[j + 1] = copy[j];\n"
 	"          keys[j + 1] = keys[j];\n"

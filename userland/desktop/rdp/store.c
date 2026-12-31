@@ -58,6 +58,8 @@ rdp_store_folder(
 	/* Refuses a missing room; without a home there is nowhere to keep files. */
 	if (path == NULL || size == 0U)
 		return EINVAL;
+
+	/* A failure gives an empty path. */
 	path[0] = '\0';
 	home = getenv("HOME");
 	if (home == NULL || home[0] == '\0')
@@ -69,16 +71,22 @@ rdp_store_folder(
 		path[0] = '\0';
 		return ENAMETOOLONG;
 	}
+
+	/* Makes $HOME/.config when it is missing. */
 	error = store_make_folder(path);
 	if (error != 0) {
 		path[0] = '\0';
 		return error;
 	}
+
+	/* The desktop's own folder in it. */
 	length = snprintf(path, size, "%s/.config/keiland", home);
 	if (length < 0 || (size_t)length >= size) {
 		path[0] = '\0';
 		return ENAMETOOLONG;
 	}
+
+	/* Makes that one when it is missing. */
 	error = store_make_folder(path);
 	if (error != 0) {
 		path[0] = '\0';
@@ -101,16 +109,23 @@ rdp_store_hosts_load(
 	size_t size;
 	int error;
 
+	/* The list is the only answer. */
 	if (list == NULL)
 		return EINVAL;
+
+	/* Starts from an empty list. */
 	memset(list, 0, sizeof(*list));
 
+	/* Reads the whole file. */
 	error = store_read(folder, STORE_HOSTS_NAME, STORE_HOSTS_MAX, &text, &size);
 	if (error != 0)
 		return error;
+
+	/* A missing file reads as an empty list. */
 	if (text == NULL)
 		return 0;
 
+	/* Takes the blocks apart. */
 	error = rdp_hosts_parse(text, size, STORE_RDP_PORT, list);
 	free(text);
 	if (error != 0)
@@ -132,6 +147,7 @@ rdp_store_hosts_save(
 	size_t size;
 	int error;
 
+	/* There must be a list to write. */
 	if (list == NULL)
 		return EINVAL;
 
@@ -139,13 +155,18 @@ rdp_store_hosts_save(
 	if (list->dropped != 0U)
 		return E2BIG;
 
+	/* Makes the file's text. */
 	error = rdp_hosts_format(list, &text, &size);
 	if (error != 0)
 		return error;
+
+	/* A text over the file's limit would not read back. */
 	if (size > STORE_HOSTS_MAX) {
 		free(text);
 		return EFBIG;
 	}
+
+	/* Writes it in the old file's place. */
 	error = store_write(folder, STORE_HOSTS_NAME, text, size);
 	free(text);
 	if (error != 0)
@@ -170,16 +191,23 @@ rdp_store_known_load(
 	size_t text_size;
 	int error;
 
+	/* There must be room for a whole fingerprint. */
 	if (fingerprint == NULL || size < RDP_KNOWN_FINGERPRINT)
 		return EINVAL;
+
+	/* "" means not remembered. */
 	fingerprint[0] = '\0';
 
+	/* Reads the whole file. */
 	error = store_read(folder, STORE_KNOWN_NAME, RDP_KNOWN_FILE_MAX, &text, &text_size);
 	if (error != 0)
 		return error;
+
+	/* A missing file remembers no server. */
 	if (text == NULL)
 		return 0;
 
+	/* Looks for the server's line. */
 	error = rdp_known_find(text, text_size, host, port, fingerprint, size);
 	free(text);
 	if (error != 0)
@@ -206,6 +234,7 @@ rdp_store_known_save(
 	size_t made_size;
 	int error;
 
+	/* Reads the file as it is now. */
 	error = store_read(folder, STORE_KNOWN_NAME, RDP_KNOWN_FILE_MAX, &text, &text_size);
 	if (error != 0)
 		return error;
@@ -218,10 +247,13 @@ rdp_store_known_save(
 	} else {
 		error = rdp_known_set(text, text_size, host, port, fingerprint, &made, &made_size);
 	}
+
+	/* The old text is not needed once the new one is made. */
 	free(text);
 	if (error != 0)
 		return error;
 
+	/* Writes it in the old file's place. */
 	error = store_write(folder, STORE_KNOWN_NAME, made, made_size);
 	free(made);
 	if (error != 0)
@@ -239,9 +271,14 @@ store_make_folder(
 	struct stat status;
 	int result;
 
+	/* Makes it; a folder just made is what was asked. */
 	result = mkdir(path, 0700);
+
+	/* Succeeded: the folder was made. */
 	if (result == 0)
 		return 0;
+
+	/* Anything but "there already" is the failure. */
 	if (errno != EEXIST)
 		return errno;
 
@@ -249,6 +286,8 @@ store_make_folder(
 	result = stat(path, &status);
 	if (result != 0)
 		return errno;
+
+	/* A file in the folder's place is no folder. */
 	if (!S_ISDIR(status.st_mode))
 		return ENOTDIR;
 
@@ -267,8 +306,11 @@ store_path(
 {
 	int length;
 
+	/* Without a folder there is no file. */
 	if (folder == NULL || folder[0] == '\0')
 		return EINVAL;
+
+	/* The name, then the suffix of a new file. */
 	length = snprintf(path, size, "%s/%s%s", folder, name, suffix);
 	if (length < 0 || (size_t)length >= size)
 		return ENAMETOOLONG;
@@ -294,6 +336,7 @@ store_read(
 	int fd;
 	int error;
 
+	/* A failure and a missing file give no text. */
 	*text = NULL;
 	*text_size = 0U;
 	error = store_path(path, sizeof(path), folder, name, "");
@@ -305,9 +348,12 @@ store_read(
 	if (fd < 0) {
 		if (errno == ENOENT)
 			return 0;
+
+		/* Any other failure to open it is reported. */
 		return errno;
 	}
 
+	/* Reads it and closes it. */
 	error = store_read_file(fd, limit, text, text_size);
 	(void)close(fd);
 	if (error != 0)
@@ -331,11 +377,16 @@ store_read_file(
 	ssize_t got;
 	int result;
 
+	/* Looks at what was opened. */
 	result = fstat(fd, &status);
 	if (result != 0)
 		return errno;
+
+	/* A device or a pipe is not read. */
 	if (!S_ISREG(status.st_mode))
 		return EINVAL;
+
+	/* A file over the limit is not read. */
 	if (status.st_size < 0 || (uint64_t)status.st_size > (uint64_t)limit)
 		return EFBIG;
 
@@ -343,20 +394,30 @@ store_read_file(
 	buffer = malloc(limit + 1U);
 	if (buffer == NULL)
 		return ENOMEM;
+
+	/* Reads until the end of the file or past the limit. */
 	used = 0U;
 	while (used <= limit) {
 		got = read(fd, buffer + used, limit + 1U - used);
 		if (got < 0) {
 			if (errno == EINTR)
 				continue;
+
+			/* The reason is kept while the buffer is freed. */
 			result = errno;
 			free(buffer);
 			return result;
 		}
+
+		/* The file has ended. */
 		if (got == 0)
 			break;
+
+		/* Moves past what was read. */
 		used += (size_t)got;
 	}
+
+	/* A file that grew past the limit is refused. */
 	if (used > limit) {
 		free(buffer);
 		return EFBIG;
@@ -386,13 +447,17 @@ store_write(
 	int result;
 	int error;
 
+	/* The file, and the new file beside it. */
 	error = store_path(path, sizeof(path), folder, name, "");
 	if (error != 0)
 		return error;
+
+	/* The new file's name. */
 	error = store_path(fresh, sizeof(fresh), folder, name, ".new");
 	if (error != 0)
 		return error;
 
+	/* Opens the new file, not following a link put in its place. */
 	fd = open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
 	if (fd < 0)
 		return errno;
@@ -413,13 +478,19 @@ store_write(
 		if (result != 0)
 			error = errno;
 	}
+
+	/* Writes the whole text. */
 	if (error == 0)
 		error = store_write_all(fd, text, size);
+
+	/* The text must reach the disk before the rename. */
 	if (error == 0) {
 		result = fsync(fd);
 		if (result != 0)
 			error = errno;
 	}
+
+	/* A close can report a write that failed. */
 	result = close(fd);
 	if (result != 0 && error == 0)
 		error = errno;
@@ -430,11 +501,14 @@ store_write(
 		if (result != 0)
 			error = errno;
 	}
+
+	/* The old file stays, and the new one is removed. */
 	if (error != 0) {
 		(void)unlink(fresh);
 		return error;
 	}
 
+	/* The rename must survive a crash. */
 	error = store_sync_folder(folder);
 	if (error != 0)
 		return error;
@@ -453,14 +527,19 @@ store_write_all(
 	size_t done;
 	ssize_t put;
 
+	/* Writes until every byte is out. */
 	done = 0U;
 	while (done < size) {
 		put = write(fd, text + done, size - done);
 		if (put < 0) {
 			if (errno == EINTR)
 				continue;
+
+			/* Any other error is reported. */
 			return errno;
 		}
+
+		/* Moves past what was written. */
 		done += (size_t)put;
 	}
 
@@ -477,13 +556,18 @@ store_sync_folder(
 	int result;
 	int error;
 
+	/* Opens the folder itself. */
 	fd = open(folder, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return errno;
+
+	/* A folder that opens can be flushed. */
 	error = 0;
 	result = fsync(fd);
 	if (result != 0 && errno != EINVAL)
 		error = errno;
+
+	/* Closes the folder, whatever the flush said. */
 	(void)close(fd);
 	if (error != 0)
 		return error;

@@ -100,9 +100,15 @@ webgl_create_shader(
 	struct webgl_object *object;
 	struct webgl_shader *shader;
 	GLuint name;
+	int lost;
 	int begun;
 
-	/* A lost context makes nothing. */
+	/* A lost context gives an object OpenGL ES knows nothing of, whatever the type. */
+	lost = webgl_context_lost(context);
+	if (lost) {
+		object = webgl_context_lost_object(context, WEBGL_SHADER, sizeof(*shader));
+		return object;
+	}
 	begun = webgl_context_begin(context);
 	if (begun != 0)
 		return NULL;
@@ -414,9 +420,15 @@ webgl_create_program(
 {
 	struct webgl_object *object;
 	GLuint name;
+	int lost;
 	int begun;
 
-	/* A lost context makes nothing. */
+	/* A lost context gives an object OpenGL ES knows nothing of. */
+	lost = webgl_context_lost(context);
+	if (lost) {
+		object = webgl_context_lost_object(context, WEBGL_PROGRAM, sizeof(struct webgl_program));
+		return object;
+	}
 	begun = webgl_context_begin(context);
 	if (begun != 0)
 		return NULL;

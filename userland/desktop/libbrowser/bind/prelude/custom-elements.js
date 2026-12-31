@@ -22,8 +22,9 @@
     var SAFE_ARRAY = Array, ARRAY_IS_ARRAY = Array.isArray, ARRAY_FROM = Array.from;
     // What an element that failed to be made takes as its prototype, kept now (a page may remove the interface).
     var UNKNOWN_PROTOTYPE = typeof g.HTMLUnknownElement === 'function' ? g.HTMLUnknownElement.prototype : Native.prototype;
+    // A valid custom element name: a lower case letter, then anything but white space, "/", ">", U+0000 and upper case letters, with a "-".
     function validName(name) {
-      return /^[a-z][-.0-9_a-z]*-[-.0-9_a-z]*$/.test(name) &&
+      return /^[a-z][^\0\t\n\f\r />A-Z]*$/.test(name) && name.indexOf('-') > 0 &&
         ['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'].indexOf(name) < 0;
     }
     function report(e) {
@@ -48,7 +49,7 @@
       element = REFLECT_APPLY(createElementNS, document, [NS, definition.name]);
       OBJECT_SET_PROTOTYPE_OF(element, new.target.prototype);
       hidden(element, '_ce', definition);
-      native.setCustomState(element, true, WEAK_MAP_GET(CE_PRIVATE, definition).form);
+      native.setCustomState(element, true, WEAK_MAP_GET(CE_PRIVATE, definition).form, WEAK_MAP_GET(CE_PRIVATE, definition).noShadow);
       return element;
     }
     HTMLElementCtor.prototype = Native.prototype;
@@ -137,7 +138,7 @@
     function make(element, sync) {
       var definition = byName.get(localNameGet(element)), p = WEAK_MAP_GET(CE_PRIVATE, definition), stack = p.stack, made, error, threw = false, wrong = false, prefix, failed;
       hidden(element, '_ce', definition);
-      native.setCustomState(element, true, p.form);
+      native.setCustomState(element, true, p.form, p.noShadow);
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
       try { made = new definition.ctor(); } catch (e) { threw = true; error = e; }
       stack.length = stack.length - 1;
@@ -187,6 +188,8 @@
       }
       if (!ours(given)) return undefined;
       if (step === 1) {
+        // Its form attribute is on now: the form it names is looked for as the ids change.
+        if (WEAK_MAP_GET(CE_PRIVATE, given._ce).form) native.setCustomState(given, true, true);
         initial = observedAttributesOf(given._ce, given);
         for (i = 0; i < initial.length; i++) callback(given, 'attributeChangedCallback', initial[i]);
       } else if (isConnectedGet(given)) {
@@ -206,7 +209,7 @@
       p = WEAK_MAP_GET(CE_PRIVATE, definition);
       hidden(element, '_ce', FAILED);
       // It is a form-associated element from here, so that its constructor can give it a value and a validity.
-      native.setCustomState(element, false, p.form);
+      native.setCustomState(element, false, p.form, p.noShadow);
       initial = observedAttributesOf(definition, element);
       stack = p.stack;
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
@@ -351,16 +354,25 @@
         throw new SAFE_TYPE_ERROR("Failed to execute 'define' on 'CustomElementRegistry': The provided value cannot be converted to a sequence.");
       return attributeNames(v);
     }
+    // A callback of a definition's prototype: a function, or undefined for none.
+    function callbackOf(proto, name) {
+      var f = proto[name];
+      if (f !== undefined && typeof f !== 'function')
+        throw new SAFE_TYPE_ERROR("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a function');
+      return f;
+    }
     function define(name, ctor) {
       var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'connectedMoveCallback', 'adoptedCallback', 'attributeChangedCallback'], list, i, definition, found, grown = false, next, nextUnfiltered;
-      var features, form, formNames = ['formAssociatedCallback', 'formResetCallback', 'formDisabledCallback', 'formStateRestoreCallback'], f;
+      var features, form, formNames = ['formAssociatedCallback', 'formResetCallback', 'formDisabledCallback', 'formStateRestoreCallback'];
       name = String(name);
-      if (typeof ctor !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
+      if (!native.isConstructor(ctor)) throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
       if (!validName(name)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError');
       if (byName.has(name)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'define' on 'CustomElementRegistry': the name \"" + name + '" is defined already', 'NotSupportedError');
       if (byCtor.has(ctor)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'define' on 'CustomElementRegistry': this class is defined under a name already", 'NotSupportedError');
       proto = ctor.prototype;
-      for (i = 0; i < names.length; i++) callbacks[names[i]] = proto ? proto[names[i]] : undefined;
+      if (proto === null || (typeof proto !== 'object' && typeof proto !== 'function'))
+        throw new SAFE_TYPE_ERROR("Failed to execute 'define' on 'CustomElementRegistry': constructor prototype is not an object");
+      for (i = 0; i < names.length; i++) callbacks[names[i]] = callbackOf(proto, names[i]);
       list = ctor.observedAttributes;
       list = list && typeof callbacks.attributeChangedCallback === 'function' ? attributeNames(list) : [];
       features = ctor.disabledFeatures;
@@ -368,12 +380,7 @@
       // A form-associated definition keeps the form's callbacks too; each must be a function when it has one.
       form = !!ctor.formAssociated;
       if (form) {
-        for (i = 0; i < formNames.length; i++) {
-          f = proto ? proto[formNames[i]] : undefined;
-          if (f !== undefined && typeof f !== 'function')
-            throw new SAFE_TYPE_ERROR("Failed to execute 'define' on 'CustomElementRegistry': \"" + formNames[i] + '" is not a function');
-          callbacks[formNames[i]] = f;
-        }
+        for (i = 0; i < formNames.length; i++) callbacks[formNames[i]] = callbackOf(proto, formNames[i]);
       }
       // The observer hears of the longer list before anything is kept: a failure leaves the definitions and the list as they were.
       // The list is a new array the native reads by index (not by the iterator a page may replace), defined without the setters a
@@ -444,7 +451,8 @@
         }
         return entry.promise;
       },
-      upgrade: function (root) { if (root && root.nodeType) upgradeTree(root); }
+      // A tree of another document (a template's contents are one) has no definitions of this registry.
+      upgrade: function (root) { if ((nodeTypeGet(root) === 9 ? root : ownerDocumentGet(root)) === document) upgradeTree(root); }
     };
     def(CustomElementRegistry.prototype, 'define', { define(name, constructor) { var operations = registryOf(this); needs(2, arguments.length, 'define'); operations.define(name, constructor); } }.define);
     def(CustomElementRegistry.prototype, 'get', { get(name) { var operations = registryOf(this); needs(1, arguments.length, 'get'); return operations.get(name); } }.get);

@@ -798,8 +798,11 @@ zegl_frame_flush(
 	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	result = vulkan_report("vkBeginCommandBuffer (flush)", vkBeginCommandBuffer(surface->command, &begin));
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS) {
+		/* The rest of the frame has nowhere to be recorded. */
+		surface->display->lost = 1;
 		return EGL_CONTEXT_LOST;
+	}
 
 	/* Succeeded: the frame is open again. */
 	surface->frame_open = 1;
@@ -1413,6 +1416,7 @@ vulkan_submit(
 	unsigned slot;
 	VkResult result;
 	EGLint error;
+	int again;
 
 	/* The recording ends outside any pass; nothing is recorded after it yet. */
 	display = surface->display;
@@ -1420,8 +1424,11 @@ vulkan_submit(
 	result = vulkan_report("vkEndCommandBuffer", vkEndCommandBuffer(surface->command));
 	surface->frame_open = 0;
 	surface->recorded = 0;
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS) {
+		/* The recorded work is gone, so nothing later may show an image as if it were done. */
+		display->lost = 1;
 		return EGL_CONTEXT_LOST;
+	}
 
 	/* Another surface's submission was lost meanwhile: this one is dropped. */
 	if (display->lost)
@@ -1429,8 +1436,13 @@ vulkan_submit(
 
 	/* The fence of this submission. */
 	result = vulkan_report("vkResetFences", vkResetFences(display->device, 1U, &surface->fence));
-	if (result != VK_SUCCESS)
+	again = zegl_submit_again(display, result);
+	if (again)
+		result = vulkan_report("vkResetFences (again)", vkResetFences(display->device, 1U, &surface->fence));
+	if (result != VK_SUCCESS) {
+		display->lost = 1;
 		return EGL_CONTEXT_LOST;
+	}
 
 	/* The submission; the frame's first waits for the acquire before anything touches the image. */
 	stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -1453,8 +1465,14 @@ vulkan_submit(
 
 	/* Submitted. */
 	result = vulkan_report("vkQueueSubmit", vkQueueSubmit(display->queue, 1U, &submit, surface->fence));
-	if (result != VK_SUCCESS)
+	again = zegl_submit_again(display, result);
+	if (again)
+		result = vulkan_report("vkQueueSubmit (again)", vkQueueSubmit(display->queue, 1U, &submit, surface->fence));
+	if (result != VK_SUCCESS) {
+		/* A submission the queue refused twice, or for another reason, is lost work: the device counts as lost. */
+		display->lost = 1;
 		return EGL_CONTEXT_LOST;
+	}
 
 	/* A flush is waited for; the fence signals after every earlier submission too, so nothing is in flight. */
 	if (!present) {
@@ -1554,11 +1572,42 @@ zegl_retire(
 
 	/* The queue idle. */
 	result = vulkan_report("vkQueueWaitIdle", vkQueueWaitIdle(display->queue));
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS) {
+		/* A queue that does not come to rest is a lost device. */
+		display->lost = 1;
 		return EGL_CONTEXT_LOST;
+	}
 
 	/* Succeeded: nothing runs. */
 	return EGL_SUCCESS;
+}
+
+/*
+ * Tells whether a refused vkResetFences or vkQueueSubmit is to be made once
+ * more: only when the memory ran short, which leaves what the call took as
+ * it was, and the queue then came to rest; a queue that does not is a lost
+ * device.  Returns 1 or 0.
+ */
+int
+zegl_submit_again(
+	struct zegl_display *display,
+	VkResult result)
+{
+	VkResult idle;
+
+	/* Only a shortage of memory, which changes nothing, is tried again. */
+	if (result != VK_ERROR_OUT_OF_HOST_MEMORY && result != VK_ERROR_OUT_OF_DEVICE_MEMORY)
+		return 0;
+
+	/* What was submitted before runs to its end and gives its memory back. */
+	idle = vulkan_report("vkQueueWaitIdle (again)", vkQueueWaitIdle(display->queue));
+	if (idle != VK_SUCCESS) {
+		display->lost = 1;
+		return 0;
+	}
+
+	/* Succeeded: the call is made once more. */
+	return 1;
 }
 
 /*

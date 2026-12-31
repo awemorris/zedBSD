@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests storage/indexed-disk.[ch], the bytes of the IndexedDB records:
-#   1. Standalone binary (indexed-disk.c, indexed-key.c, records.c and base/)
+#   1. Standalone binary (indexed-disk.c, indexed-bytes.c, indexed-key.c,
+#      records.c and base/)
 #      built with ASan + UBSan and zero warnings: the frozen samples, every bit
 #      flip and truncation, records with rewritten checksums, 100,000 random
 #      damages, 2,000 random leaves against a plain array, the V records, keys
@@ -23,6 +24,7 @@ golden=$root/tests/data/browser-indexed-disk-1.hex
 
 LB=userland/desktop/libbrowser
 srcs="$LB/storage/indexed-disk.c \
+	$LB/storage/indexed-bytes.c \
 	$LB/storage/indexed-key.c \
 	$LB/storage/records.c \
 	$LB/base/buffer.c \

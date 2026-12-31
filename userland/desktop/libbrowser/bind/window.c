@@ -5887,6 +5887,7 @@ window_trace(
 	vm_heap_visit(heap, &window->transition_hook);
 	vm_heap_visit(heap, &window->media_hook);
 	vm_heap_visit(heap, &window->video_frame_hook);
+	vm_heap_visit(heap, &window->rendering_end);
 	vm_heap_visit(heap, &window->canvas_noted);
 	vm_heap_visit(heap, &window->canvas_hook);
 	vm_heap_visit(heap, &window->object_url_reader);

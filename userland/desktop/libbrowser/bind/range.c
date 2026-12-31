@@ -626,9 +626,11 @@ range_extract(
 		return status;
 	}
 
-	/* Only a complete Fragment gets wrapped and published in the actual owner realm. */
+	/* The custom elements in a complete Fragment are built before the call returns; it is wrapped in the actual owner realm. */
 	window = bind_window_of(realm);
-	status = bind_wrap(window, fragment, result);
+	status = bind_mutation_made(fragment);
+	if (status == 0)
+		status = bind_wrap(window, fragment, result);
 	vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
 	vm_heap_remove_root(realm->heap, &state_root);
 	if (status != 0)
@@ -1289,9 +1291,11 @@ range_clone_contents(
 		return status;
 	}
 
-	/* Wrapping chooses the Fragment's actual owner and retains it through wrapper allocation. */
+	/* The copied custom elements are built before the call returns; wrapping retains the Fragment through wrapper allocation. */
 	window = bind_window_of(realm);
-	status = bind_wrap(window, fragment, result);
+	status = bind_mutation_made(fragment);
+	if (status == 0)
+		status = bind_wrap(window, fragment, result);
 	vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
 	vm_heap_remove_root(realm->heap, &state_root);
 	if (status != 0)

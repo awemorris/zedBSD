@@ -90,7 +90,7 @@ static int timer_run(struct vm_cover cover, struct bind_window *window, const st
 static int timer_run_due(struct vm_cover cover, struct bind_window *window);
 static struct bind_window *timer_frame_root(struct bind_window *window);
 static void timer_frame_set(struct bind_window *window, struct bind_timer *timer);
-static int timer_video_frames(struct vm_cover cover, struct bind_window *window);
+static int timer_hook(struct vm_cover cover, struct bind_window *window, struct vm_cell *function, const char *what);
 static int timer_run_frame(struct vm_cover cover, struct bind_window *window, uint64_t limit, const struct bind_timer *first);
 static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
 static int timer_compare_sequence(const void *left, const void *right);
@@ -1950,6 +1950,7 @@ timer_run_frame(
 	int internal;
 	int eligible;
 	int stopped;
+	struct vm_cell *ending;
 	int kept_any;
 	int moving;
 	int waiting;
@@ -2088,7 +2089,7 @@ timer_run_frame(
 	if (window->video_frames && window->video_frame_hook != NULL && !window->detached) {
 		window->video_frames = 0;
 		unit = bind_unit_begin(window, 0);
-		status = timer_video_frames(cover, window);
+		status = timer_hook(cover, window, window->video_frame_hook, "a video frame callback");
 		bind_unit_end(unit);
 	}
 
@@ -2157,6 +2158,15 @@ timer_run_frame(
 		bind_unit_end(unit);
 	}
 
+	/* A view transition that waits for the end of an update captures what this one shows; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->rendering_end != NULL) {
+		unit = bind_unit_begin(window, 0);
+		ending = window->rendering_end;
+		window->rendering_end = NULL;
+		status = timer_hook(cover, window, ending, "a view transition");
+		bind_unit_end(unit);
+	}
+
 	/* The update is shown: the events that waited for it become their entries. */
 	if (status == 0 && !window->detached)
 		bind_performance_event_presented(window);
@@ -2181,14 +2191,18 @@ timer_run_frame(
 }
 
 /*
- * Calls the prelude's video frame hook with the frame's time, so that the
- * videos with a new picture call their requestVideoFrameCallback callbacks,
- * then runs the microtasks they queued.  Returns 0, ENOMEM or VM_TERMINATED.
+ * Calls a function of the prelude that waits for a rendering update with the
+ * update's time (the videos with a new picture call their
+ * requestVideoFrameCallback callbacks, a view transition captures the old
+ * state), then runs the microtasks it queued.  Returns 0, ENOMEM or
+ * VM_TERMINATED.
  */
 static int
-timer_video_frames(
+timer_hook(
 	struct vm_cover cover,
-	struct bind_window *window)
+	struct bind_window *window,
+	struct vm_cell *function,
+	const char *what)
 {
 	vm_value now;
 	vm_value returned;
@@ -2201,8 +2215,8 @@ timer_video_frames(
 
 	/* The call; an exception of the hook is reported like a callback's. */
 	now = vm_value_number(window->now);
-	status = vm_call(window->realm, vm_value_cell(window->video_frame_hook), VM_VALUE_UNDEFINED, &now, 1, &returned);
-	status = bind_callback_status(window, status, "a video frame callback");
+	status = vm_call(window->realm, vm_value_cell(function), VM_VALUE_UNDEFINED, &now, 1, &returned);
+	status = bind_callback_status(window, status, what);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
@@ -2211,7 +2225,7 @@ timer_video_frames(
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
-	/* Succeeded: the videos' callbacks have run. */
+	/* Succeeded: the function and what it queued have run. */
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -2261,7 +2275,7 @@ timer_find_due(
 	return 1;
 }
 
-/* Tells whether a timer is an animation frame that waits for a present still. */
+/* Tells whether a timer is an animation frame that waits still: for a present, or for the rendering of its window to go on. */
 static int
 timer_waits_frame(
 	const struct bind_window *window,
@@ -2269,6 +2283,10 @@ timer_waits_frame(
 {
 	uint64_t presented;
 	int counted;
+
+	/* A window whose rendering waits has no animation frame. */
+	if (timer->animation && window->frames_suppressed)
+		return 1;
 
 	/* Only an animation frame of presented frames waits. */
 	if (timer->frame == 0U || window->host.frame_count == NULL)

@@ -988,7 +988,7 @@ void paint_region_release(struct paint_region *region);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
 int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
 int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames,
-    const struct layout_box *const *boxes, size_t box_count, const struct wb_vector *regions, struct paint_scene **out);
+    const struct layout_box *const *boxes, size_t box_count, const struct wb_vector *regions, const struct layout_tree *tree, struct paint_scene **out);
 /*
  * How long the caller may wait before paint_scene_spare_sweep lets the rooms kept for the next scenes go (ms), or -1 for
  * none, and the sweep, both on the thread that makes the scenes (NULL is no scene).
@@ -1000,8 +1000,8 @@ void paint_scene_spare_sweep(const struct paint_scene *scene);
  * items may be gone (items.count 0) when no one draws that scene any longer: ask only for the cuts and the slots.
  */
 const struct paint_list *paint_scene_root(const struct paint_scene *scene);
-/* Gives groups the maps of the boxes that turn them; the items it changes are noted in edits (struct paint_edit), and the list's runs, when it has them, are to be those of its kinds of items. */
-int paint_list_remap(struct paint_list *list, const struct layout_box *const *boxes, size_t count, struct wb_vector *edits);
+/* Gives groups the maps of the boxes that turn them, at the list's places (tree is the one the boxes are in); the items it changes are noted in edits (struct paint_edit), and the list's runs, when it has them, are to be those of its kinds of items. */
+int paint_list_remap(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count, struct wb_vector *edits);
 /* Notes items of a scene being made that are changed (struct paint_edit).  0 or ENOMEM. */
 int paint_edit_add(struct wb_vector *edits, size_t first, size_t end, int slot);
 size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);
@@ -1010,13 +1010,11 @@ int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *sl
 int paint_spans_hold(const struct paint_list *list);
 /*
  * Names the first thing a scene made again differs in from the page painted whole, the item's index in *at (SIZE_MAX:
- * not an item), or NULL when they draw the same at scroll_y (the scene was painted at painted_scroll; items are
- * compared where their pins put them).  *grown counts the groups let through with a larger rectangle than the whole
- * painting gives (a map given again grows a group around it and never shrinks it), *skipped the scene's items of pins
- * passed over at a scroll of a fraction of a pixel.
+ * not an item), or NULL when they draw the same at scroll_y (items are compared where their pins put them).  *grown
+ * counts the groups let through with a larger rectangle than the whole painting gives (a map given again grows a group
+ * around it and never shrinks it).
  */
-const char *paint_scene_differs(const struct paint_scene *scene, const struct paint_list *whole, layout_unit scroll_y, layout_unit painted_scroll,
-    size_t *at, size_t *grown, size_t *skipped);
+const char *paint_scene_differs(const struct paint_scene *scene, const struct paint_list *whole, layout_unit scroll_y, size_t *at, size_t *grown);
 
 /* The comparison of lists (compare.c). */
 /* Names the first field two items differ in, or NULL when they draw the same.  same_tree: both were painted of one layout tree (the boxes they name are compared too). */
@@ -1119,11 +1117,15 @@ int paint_group_shows_layer(const struct paint_list *list, size_t start, size_t 
 const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
 int paint_group_draws(const struct paint_item *group);
 int paint_group_only_fades(const struct paint_item *group);
+/* Tells whether a group (start to end, its PAINT_GROUP_END) only masks and fades what it holds and holds a backdrop filter, which then works on the page under the group. */
+int paint_group_masks_backdrop(const struct paint_list *list, size_t start, size_t end);
 void paint_item_fade(struct paint_item *item, float opacity);
 size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);
 int paint_software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_software_blended(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_software_backdrop(const struct paint_list *list, struct text_system *text, size_t at, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
+/* Draws the page up to and with a group (start to end) inside its rectangle cut to the clip into an opaque picture, as paint_software_backdrop does a backdrop item. */
+int paint_software_page(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_write_ppm(const struct paint_bitmap *bitmap, const char *path);
 uint32_t paint_canvas_pixel(uint32_t color);
 

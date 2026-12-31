@@ -5095,3 +5095,6 @@ I	WebGLFramebuffer	WebGLObject	0	illegal
 P	WebGLFramebuffer	constructor	op	0	-
 I	WebGLRenderbuffer	WebGLObject	0	illegal
 P	WebGLRenderbuffer	constructor	op	0	-
+I	WebGLContextEvent	Event	1	new
+P	WebGLContextEvent	statusMessage	attr	-	DOMString
+P	WebGLContextEvent	constructor	op	1	-

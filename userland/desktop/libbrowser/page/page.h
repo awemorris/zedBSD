@@ -293,12 +293,11 @@ struct page_cache_counts {
 	uint64_t parallel_verified;
 	uint64_t parallel_differ;
 	/*
-	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), the groups let through
-	 * with a larger rectangle and the items passed over at a fraction of a pixel (paint_scene_differs).
+	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let
+	 * through with a larger rectangle (paint_scene_differs).
 	 */
 	uint64_t scenes;
 	uint64_t scene_grown;
-	uint64_t scene_skipped;
 	/*
 	 * The layouts of frames' documents, the ones compared with a whole one made apart (BROWSER_LAYOUT_CACHE=verify),
 	 * and the differences and kept styles of elements no longer in their document that those found.
@@ -1887,7 +1886,7 @@ struct page {
 	uint32_t painted_focus;
 	/* The last number given to a radio button that got the focus (struct dom_control radio_entered). */
 	uint64_t radio_entered;
-	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element with a negative tabindex (NULL otherwise). */
+	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element, no stop of the order itself (NULL otherwise). */
 	const struct dom_element *tab_start;
 	/*
 	 * While Tab's order is gathered for a starting point (input.c): the node
@@ -2063,13 +2062,12 @@ struct page {
 	uint32_t laid_out_transition;
 	/*
 	 * Advanced when only the time of the shown tree's animations, or a rectangle the tree follows, moved (only the boxes of
-	 * the tree change, and a layout may take the others from the last one), the count the last layout was made at, the
-	 * page's time the tree was shown at, and whether a script holds that time (it set it).
+	 * the tree change, and a layout may take the others from the last one), the count the last layout was made at,
+	 * and the page's time the tree was shown at.
 	 */
 	uint32_t transition_frame;
 	uint32_t laid_out_transition_frame;
 	double transition_shown;
-	int transition_held;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
 	int vt_active;
 	const struct vm_string *vt_types[8];
@@ -2227,6 +2225,8 @@ int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_eng
 int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
 /* Gives an engine the measure of the digit 0 and forgets its styles when a width it kept changed (1; else 0).  context is the page. */
 int page_zero_refresh(void *context, struct css_engine *engine, struct dom_document *document);
+/* Gives one font unit of a media query of a script's by the initial font, the page laid out first (context is the page; geometry.c). */
+float page_media_font_unit(void *context, int measure);
 void page_svg_references_mark(struct page *page, struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
 /* Adds the inline svg elements of a document whose pictures what ids name may draw otherwise now (images.c). */
 int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
@@ -2303,6 +2303,7 @@ struct page_image_marks;
 void page_frames_mark_images(struct page *page, struct page_image_marks *marks);
 void page_frames_prune(struct page *page);
 int page_frames_inserted(struct page *page, struct dom_node *node);
+int page_frames_parsed(struct page *page, struct dom_document *document);
 void page_frames_size(struct page *page);
 /* Tells each <object> and <embed> that shows an SVG document the size the document gives it now, and marks one whose size changed for a new layout. */
 void page_frame_shapes_sync(struct page *page);
@@ -2426,6 +2427,8 @@ void page_frames_stop(struct page *page, struct bind_window *window);
 int page_frame_script(void *context, struct dom_element *element, struct vm_string *old_value);
 /* Replaces a framed window's document with the HTML string a javascript: URL returned (frame-load.c). */
 int page_frame_made(void *context, struct bind_window *window, const uint16_t *units, size_t length);
+/* Fires beforeunload at the documents a frame's window leaves by a navigation its script makes (frame-load.c). */
+int page_frame_before_unload(void *context, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */
@@ -2628,6 +2631,7 @@ int page_key_letter(const char *key, const char *code);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
 /* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
 int page_input_disabled_around(const struct dom_node *node);
+int page_input_disabled_at(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, const struct page_pointer *pointer);
 int page_focus_pressed(struct page *page, const struct page_pointer *pointer);
@@ -3434,6 +3438,9 @@ int page_svg_clip_shape(void *context, const struct dom_element *element, const 
 /* Draws what of an area of a box the clipPath a url() names shows (layout_tree.clip_cover). */
 int page_svg_clip_cover(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
     const float area[4], int pixel_width, int pixel_height, uint32_t *pixels);
+/* The outline of the clipPath a url() names when it shows one path, polygon or polyline (layout_tree.clip_outline). */
+int page_svg_clip_outline(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
+    struct vec_lines *lines, int *evenodd, int *found);
 /* The program of a box's filter: url() (layout_filter_lookup; context is the struct page; page/svg-filter-read.c). */
 int page_svg_filter_lookup(void *context, const struct dom_element *element, const struct vm_string *url, const float box[4], const float view[2], float zoom, float scale_x, float scale_y, struct svg_filter_program **program);
 

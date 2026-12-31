@@ -10,6 +10,8 @@
   var closeGroups = [], closeAllowed = 1, closeNextActivationAllows = true, closeSeen = 0, closeHistorySeen = 0;
   var closeDialogs = [];   // the dialogs shown, in the order they were (dialog.js)
   var closePopoverCount = 0;   // how many auto and hint popovers popover.js lists as shown
+  // Assigned by dialog.js: watches the dialogs with closedby that an open attribute shows, not a call of theirs.
+  var closeAdopt = null;
   // Assigned by popover.js and dialog.js: what a press (up false) or a release (up true) on target closes.
   var lightDismissPopover = null, lightDismissDialog = null;
   var CLOSE_SPLICE = UNCURRY(Array.prototype.splice), CLOSE_SLICE = UNCURRY(Array.prototype.slice);
@@ -105,22 +107,14 @@
     closeNow(watcher);
     return true;
   }
-  // Whether any watcher of a group answers a close request.
-  function closeAnswers(group) {
-    var i;
-    for (i = 0; i < group.length; i++)
-      if (!group[i].enabled || group[i].enabled()) return true;
-    return false;
-  }
-  // Escape: closes the last group that answers, the last made first; true when the key was used.
+  // Escape: closes the last group, the last made first; true when the key was used.  A group none of which answers a close request
+  // (a dialog closedby none) keeps those under it open too.
   function closeProcess() {
     var i, group, processed = false;
     closeNoteActivation();
     closePrune();
-    for (i = closeGroups.length - 1; i >= 0; i--)
-      if (closeAnswers(closeGroups[i])) break;
-    if (i >= 0) {
-      group = CLOSE_SLICE(closeGroups[i]);
+    if (closeGroups.length) {
+      group = CLOSE_SLICE(closeGroups[closeGroups.length - 1]);
       for (i = group.length - 1; i >= 0; i--) {
         if (!group[i].active) continue;
         if (!group[i].enabled || group[i].enabled()) processed = true;
@@ -132,6 +126,7 @@
   }
   // The engine's calls: a close request (op 0), a pointerdown (op 1) or a pointerup (op 2) at target, whose place in its viewport is x, y.
   native.setCloseHook(function (op, target, x, y) {
+    if (op !== 2 && closeAdopt) closeAdopt();
     if (op === 0) return closeProcess();
     if (lightDismissPopover) lightDismissPopover(op === 2, target);
     if (lightDismissDialog) lightDismissDialog(op === 2, target, x, y);

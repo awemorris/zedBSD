@@ -267,10 +267,34 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
+	$(LIBBROWSER_DIR)/webgpu/buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/client.c \
+	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/copy-query.c \
+	$(LIBBROWSER_DIR)/webgpu/copy-texture.c \
+	$(LIBBROWSER_DIR)/webgpu/device.c \
+	$(LIBBROWSER_DIR)/webgpu/dispatch.c \
+	$(LIBBROWSER_DIR)/webgpu/encoder.c \
+	$(LIBBROWSER_DIR)/webgpu/error.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
+	$(LIBBROWSER_DIR)/webgpu/layout-object.c \
+	$(LIBBROWSER_DIR)/webgpu/layout-shape.c \
+	$(LIBBROWSER_DIR)/webgpu/group.c \
+	$(LIBBROWSER_DIR)/webgpu/group-uses.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
+	$(LIBBROWSER_DIR)/webgpu/module.c \
+	$(LIBBROWSER_DIR)/webgpu/module-needs.c \
+	$(LIBBROWSER_DIR)/webgpu/object.c \
+	$(LIBBROWSER_DIR)/webgpu/sampler.c \
+	$(LIBBROWSER_DIR)/webgpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/stream.c \
+	$(LIBBROWSER_DIR)/webgpu/submit.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
+	$(LIBBROWSER_DIR)/webgpu/texture-object.c \
 	$(LIBBROWSER_DIR)/webgpu/usage.c \
+	$(LIBBROWSER_DIR)/webgpu/wait.c \
+	$(LIBBROWSER_DIR)/webgpu/write-texture.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-text.c \
@@ -325,6 +349,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/transform.c \
 	$(LIBBROWSER_DIR)/css/offset-path.c \
 	$(LIBBROWSER_DIR)/css/shape-mix.c \
+	$(LIBBROWSER_DIR)/css/transform-mix.c \
 	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/timing.c \
@@ -459,6 +484,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
+	$(LIBBROWSER_DIR)/storage/indexed-catalogue.c \
+	$(LIBBROWSER_DIR)/storage/indexed-manifest.c \
+	$(LIBBROWSER_DIR)/storage/indexed-log.c \
+	$(LIBBROWSER_DIR)/storage/indexed-table.c \
+	$(LIBBROWSER_DIR)/storage/indexed-name.c \
+	$(LIBBROWSER_DIR)/storage/indexed-back.c \
+	$(LIBBROWSER_DIR)/storage/indexed-bytes.c \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
@@ -625,6 +657,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/svg/svg-bitmap.c \
 	$(LIBBROWSER_DIR)/gpu/share.c \
 	$(LIBBROWSER_DIR)/gpu/share-process.c \
+	$(LIBBROWSER_DIR)/gpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/run-device.c \
+	$(LIBBROWSER_DIR)/webgpu/run-format.c \
+	$(LIBBROWSER_DIR)/webgpu/run-memory.c \
+	$(LIBBROWSER_DIR)/webgpu/run-retire.c \
+	$(LIBBROWSER_DIR)/webgpu/run-staging.c \
+	$(LIBBROWSER_DIR)/webgpu/run-submit.c \
 	$(LIBBROWSER_DIR)/paint/shared-image.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
@@ -673,7 +712,9 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgl-picture.c \
 	$(LIBBROWSER_DIR)/bind/webgl-framebuffer.c \
 	$(LIBBROWSER_DIR)/bind/webgl-program.c \
-	$(LIBBROWSER_DIR)/bind/webgl-uniform.c
+	$(LIBBROWSER_DIR)/bind/webgl-uniform.c \
+	$(LIBBROWSER_DIR)/bind/webgl-extension.c \
+	$(LIBBROWSER_DIR)/bind/webgl-loss.c
 
 # The bindings of a build without WebGL, which answer that it has none: the Windows build takes it in place of the list above.
 LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c

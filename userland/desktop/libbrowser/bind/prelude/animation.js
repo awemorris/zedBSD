@@ -23,6 +23,7 @@
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     var COMPUTED_STYLE = g.getComputedStyle, STYLE_VALUE = UNCURRY(g.CSSStyleDeclaration.prototype.getPropertyValue);
     var STYLE_SET = UNCURRY(g.CSSStyleDeclaration.prototype.setProperty);
+    var ATTRIBUTE_GET = UNCURRY(g.Element.prototype.getAttribute), ATTRIBUTE_SET = UNCURRY(g.Element.prototype.setAttribute);
     var IS_ARRAY = Array.isArray, ARRAY_SORT = UNCURRY(Array.prototype.sort);
     var OBJECT_ASSIGN = Object.assign;
     var NUMBER_IS_FINITE = Number.isFinite, MATH_MAX = Math.max;
@@ -482,7 +483,7 @@
       }
       // Writes what the effect shows now into the target's style, so that it stays when the animation is gone.
       commitStyles() {
-        var target, computed, keys, values = [], style, i;
+        var target, computed, keys, values = [], style, before, i;
         if (this._cssKind >= 0) return;
         if (this._pseudo || effectPseudo(this) !== null) throw new DOMException('A pseudo-element has no style to set', 'NoModificationAllowedError');
         target = this._target;
@@ -494,7 +495,10 @@
         computed = REFLECT_APPLY(GET_COMPUTED_STYLE, g, [target]);
         keys = OBJECT_KEYS(animatedNames(this));
         for (i = 0; i < keys.length; i++) values[i] = computed.getPropertyValue(propertyName(keys[i]));
+        before = ATTRIBUTE_GET(target, 'style');
         for (i = 0; i < keys.length; i++) STYLE_SET(style, propertyName(keys[i]), values[i]);
+        // The attribute is written even when the values are the ones it had: its observers hear of it.
+        if (before !== null && ATTRIBUTE_GET(target, 'style') === before) ATTRIBUTE_SET(target, 'style', before);
       }
     }
     tag(Animation, 'Animation');
@@ -1817,8 +1821,8 @@
       return longest;
     };
 
-    // The UA's CSS animations of a view transition's pseudo-elements, as document.getAnimations() lists them: one per animation name the
-    // pseudo-element's computed style has.  Their time is the transition's (a script setting it moves them all).
+    // The CSS animations of a view transition's pseudo-elements (the UA's or the page's), as document.getAnimations() lists them: one per
+    // animation name the pseudo-element's computed style has.  Their time is the transition's (a script setting the root's moves them all).
     var vtTime = 0, vtMade = new Map();
     // The i-th of a comma list of times ("3s, 300ms") in milliseconds (the list repeats), or a keyword as it is.
     function vtTimeAt(list, i) {
@@ -1881,20 +1885,22 @@
       if (typeof native.viewTransitionNames !== 'function') return out;
       text = native.viewTransitionNames();
       if (!text) { vtMade.clear(); vtTime = 0; return out; }
+      function list(pseudo) {
+        var cs = REFLECT_APPLY(nativeGetComputedStyle, g, [document.documentElement, pseudo]), names = cs.animationName;
+        if (!names || names === 'none') return;
+        names.split(',').forEach(function (n, i) {
+          var key = pseudo + '#' + i + n.trim(), made = vtMade.get(key);
+          if (!made) { made = new ViewTransitionAnimation(ANIM, pseudo, n.trim(), cs); made._index = i; vtMade.set(key, made); }
+          keys.add(key);
+          out.push(made);
+        });
+      }
+      list('::view-transition');
       text.split('\n').forEach(function (line) {
         var sp = line.lastIndexOf(' '), name;
         if (!line || sp < 0) return;
         name = line.slice(0, sp);
-        ['group', 'image-pair', 'old', 'new'].forEach(function (kind) {
-          var pseudo = '::view-transition-' + kind + '(' + name + ')', cs = REFLECT_APPLY(nativeGetComputedStyle, g, [document.documentElement, pseudo]), names = cs.animationName;
-          if (!names || names === 'none') return;
-          names.split(',').forEach(function (n, i) {
-            var key = pseudo + '#' + i + n.trim(), made = vtMade.get(key);
-            if (!made) { made = new ViewTransitionAnimation(ANIM, pseudo, n.trim(), cs); made._index = i; vtMade.set(key, made); }
-            keys.add(key);
-            out.push(made);
-          });
-        });
+        ['group', 'image-pair', 'old', 'new'].forEach(function (kind) { list('::view-transition-' + kind + '(' + name + ')'); });
       });
       return out;
     }
@@ -2655,6 +2661,11 @@
       native.numberExact(1);
       try { return cs.getPropertyValue(prop); } finally { native.numberExact(0); }
     }
+    function scriptAnimated(el) {
+      var found = false;
+      SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null) found = true; });
+      return found;
+    }
     function animatedValue(el, prop, unused, cs) {
       var display = TYPE_OF[prop] === 'tracks' ? cs.getPropertyValue('display') : '', st, value, list = [], v, a, base, shown = null, moved = null, named, held, unshown = false, engine = false;
       // A grid container's tracks are the ones the layout gave them, which has the animations and the transitions in it.
@@ -2667,6 +2678,9 @@
       if (named) {
         if (ENGINE_ANIMATED[prop] === 1) shown = cs.getPropertyValue(prop);
         if (ENGINE_TRANSITIONED[prop] === 1) moved = cs.getPropertyValue(prop);
+        // The grid tracks have the engine's transitions too, but the engine does not compose a script's animations of them: its
+        // value is taken only where no script animation is of the element.
+        if (TYPE_OF[prop] === 'tracks' && !scriptAnimated(el)) moved = cs.getPropertyValue(prop);
         // An element whose display without the animations is none runs no CSS animation (the style engine gives it none either).
         unshown = cs.getPropertyValue('display') === 'none';
         native.animationOff(1);
@@ -2677,8 +2691,9 @@
       } else {
         base = baseValue(cs, prop);
       }
-      // The engine runs the transitions of the colors itself (the page tells none of their changes, and its value has them).
-      value = transitionValue(el, prop, base, st, cs);
+      // The engine runs the transitions of the colors itself (the page tells none of their changes, and its value has them), and
+      // every transition of the grid tracks.
+      value = TYPE_OF[prop] === 'tracks' ? base : transitionValue(el, prop, base, st, cs);
       // An !important declaration of the property comes after the animations in the cascade: they leave it (their clocks still run).
       held = (named || SET_SIZE(all) !== 0) && native.animationHeld(cs, prop);
       v = unshown ? null : shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);

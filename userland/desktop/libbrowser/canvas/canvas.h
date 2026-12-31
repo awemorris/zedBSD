@@ -171,6 +171,7 @@ struct canvas_font {
 	int weight;
 	int italic;
 	int monospace;
+	int small_caps;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
 	size_t family_count;
@@ -293,6 +294,8 @@ struct canvas_state {
 	int direction;
 	int text_rendering;
 	int font_kerning;
+	/* fontVariantCaps, as its place among the words (0 normal); setting the font makes it normal. */
+	int font_caps;
 	/* imageSmoothingEnabled, and imageSmoothingQuality (0 low, 1 medium, 2 high). */
 	int smoothing;
 	int smoothing_quality;

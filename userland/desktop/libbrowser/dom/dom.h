@@ -56,6 +56,9 @@ struct img_bitmap;
 /* A custom element whose definition has a static formAssociated of true: a control of its form, listed, labelable and able to be disabled. */
 #define DOM_NODE_FORM_CUSTOM 0x2000000U
 
+/* A custom element whose definition's static disabledFeatures holds "shadow": no declarative shadow root is attached to it. */
+#define DOM_NODE_CUSTOM_NO_SHADOW 0x4000000U
+
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 
@@ -727,6 +730,8 @@ struct dom_element {
 	/* The source attribute as the last scan saw it, and where a script in the child navigated it (until the attribute changes). */
 	struct vm_string *child_attribute;
 	struct vm_string *child_navigation;
+	/* Set when the documents that navigation leaves heard beforeunload already: the scan that starts it asks them no more. */
+	int child_unload_asked;
 	/*
 	 * An <object>'s data attribute as a fetch of it was first judged, and how many policies its window had then: the
 	 * ones its picture is asked of (page/images.c).  NULL before, and once it leaves its document.
@@ -1103,6 +1108,8 @@ struct dom_document {
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* A frame's blank document a navigation brought in place of another: it is not the frame's initial one. */
+	int blank_navigated;
 	/* The XML declaration's: the encoding it names (NULL: none) and standalone, and whether a script set the version of an HTML document. */
 	struct vm_string *xml_encoding;
 	int xml_standalone;

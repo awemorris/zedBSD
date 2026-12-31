@@ -36,6 +36,7 @@
         hidden(this, '_done', deferred());
         hidden(this, '_finished', deferred());
         hidden(this, '_phase', 'pending-capture');
+        hidden(this, '_held', false);
         hidden(this, '_types', new ViewTransitionTypeSet(VT));
         markHandled(this._ready.promise);
         markHandled(this._done.promise);
@@ -62,9 +63,16 @@
       }
       PROMISE_THEN(PROMISE_RESOLVE(result), function () { d.resolve(undefined); t._updateDone = 1; }, function (e) { d.reject(e); t._updateDone = 2; });
     }
+    // From the capture of the old state until the new one is made the page's rendering waits: no animation frame of it runs.
+    function hold(t, on) {
+      if (t._held === on) return;
+      t._held = on;
+      native.renderingHold(on ? 1 : 0);
+    }
     function skip(t, reason) {
       var wasPending = t._phase === 'pending-capture';
       t._phase = 'done';
+      hold(t, false);
       if (current === t) {
         current = null;
         native.viewTransition(0);
@@ -89,6 +97,7 @@
     function activate(t) {
       if (t._phase === 'done') return;
       t._phase = 'animating';
+      hold(t, false);
       if (!native.viewTransition(2)) {
         skip(t, new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError'));
         return;
@@ -135,28 +144,23 @@
       // A document in a frame keeps showing its old painting until the update callback is done.
       native.frameHold(1);
       PROMISE_THEN(t._done.promise, function () { native.frameHold(0); }, function () { native.frameHold(0); });
-      // The next rendering opportunity: the old state is captured, then the callback runs and the new state is made.
-      REQUEST_ANIMATION_FRAME(function () {
+      // The end of the rendering update that runs or comes next: the old state is captured, then the callback runs and the new state is made.
+      native.renderingEnd(function () {
         if (t._phase === 'done') return;
         if (!native.viewTransition(1)) {
           skip(t, new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError'));
           return;
         }
+        hold(t, true);
         SET_TIMEOUT(function () {
           if (t._phase === 'done') return;
-          // The new state is made before the page's own frame callbacks (the update callback's) run: this one is asked for first.
-          var fired = false, waiting = false;
-          REQUEST_ANIMATION_FRAME(function () {
-            fired = true;
-            if (t._phase === 'done') return;
-            if (t._updateDone === 1) activate(t); else waiting = true;
-          });
           callUpdate(t);
           // An update callback that has not settled in four seconds skips the transition.
           SET_TIMEOUT(function () {
             if (t._phase !== 'done' && t._updateDone === undefined) skip(t, new DOMException('the view transition timed out while the DOM was being updated', 'TimeoutError'));
           }, 4000);
-          PROMISE_THEN(t._done.promise, function () { if (fired && waiting) REQUEST_ANIMATION_FRAME(function () { activate(t); }); }, function (e) { skip(t, e); });
+          // The new state is made as soon as the callback has settled, before the frame callbacks it asked for run.
+          PROMISE_THEN(t._done.promise, function () { activate(t); }, function (e) { skip(t, e); });
         }, 0);
       });
       return t;

@@ -8,13 +8,16 @@
 /*
  * The bytes of the IndexedDB records on disk: the header every record has,
  * the leaf D (items in the order of their keys) and the value V (the bytes
- * of a large value, in parts).  All integers are little-endian.
+ * of a large value, in parts).  All integers are little-endian.  The other
+ * records use the header described here; their bodies are those of
+ * storage/indexed-log.h (L), storage/indexed-catalogue.h (C) and
+ * storage/indexed-manifest.h (M).
  *
  * The header, 32 bytes, the same in every version:
  *
  *	0	"KLIDB\r\n" and a zero, 8 bytes
- *	8	kind, 4 bytes: 'D' or 'V' ('C', 'M' and 'L' belong to records not written here)
- *	12	version, 4 bytes: each kind has its own, both 1
+ *	8	kind, 4 bytes: 'D', 'V', 'L', 'C' or 'M'
+ *	12	version, 4 bytes: each kind has its own, all 1
  *	16	length of the body, 8 bytes, the header not counted
  *	24	checksum, 8 bytes: the 64-bit FNV-1a of the whole record with this field zero
  *
@@ -73,12 +76,18 @@
 /* The bytes of the header. */
 #define WB_IDB_RECORD_HEADER	32U
 
-/* The kinds of record written here, the values of their letters. */
+/* The kinds of record written by the engine, the values of their letters. */
+#define WB_IDB_RECORD_CATALOGUE	0x43U	/* 'C' */
 #define WB_IDB_RECORD_LEAF	0x44U	/* 'D' */
+#define WB_IDB_RECORD_LOG	0x4cU	/* 'L' */
+#define WB_IDB_RECORD_MANIFEST	0x4dU	/* 'M' */
 #define WB_IDB_RECORD_VALUE	0x56U	/* 'V' */
 
 /* The version of each kind that this engine writes and reads. */
+#define WB_IDB_RECORD_CATALOGUE_VERSION	1U
 #define WB_IDB_RECORD_LEAF_VERSION	1U
+#define WB_IDB_RECORD_LOG_VERSION	1U
+#define WB_IDB_RECORD_MANIFEST_VERSION	1U
 #define WB_IDB_RECORD_VALUE_VERSION	1U
 
 /* A key is written whole every this many items of a leaf. */
@@ -86,6 +95,9 @@
 
 /* The most bytes one V record holds of its value. */
 #define WB_IDB_VALUE_PART	(16UL * 1024UL * 1024UL)
+
+/* The most bytes of a value that lie inside a change of the log; a longer one goes to V records. */
+#define WB_IDB_PAYLOAD_INSIDE_MAX	(32U * 1024U)
 
 /* The trees a leaf can belong to. */
 enum wb_idb_tree {
@@ -195,6 +207,13 @@ int wb_idb_record_check(const unsigned char *bytes, size_t length, uint32_t kind
  * (shorter than a header, or not starting as a record does).
  */
 int wb_idb_record_checksum(const unsigned char *bytes, size_t length, uint64_t *checksum);
+
+/*
+ * Checks one item against the rules of its tree, whatever comes before it: the
+ * shape of its keys, an original key, what a value may be.  Returns 0 or
+ * EINVAL.
+ */
+int wb_idb_item_check(uint32_t tree, const struct wb_idb_leaf_item *item);
 
 /*
  * The writer of a leaf; items come in ascending order of their keys.  Every

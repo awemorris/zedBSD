@@ -574,8 +574,11 @@
     var p = PARENT_ELEMENT(o);
     return HAS_ATTRIBUTE(o, 'disabled') || (p !== null && isHTML(p, 'optgroup') && HAS_ATTRIBUTE(p, 'disabled'));
   }
-  // An entry, added at the end of a list without the methods of Array.prototype.
-  function add(list, name, value) { list[list.length] = [name, value]; }
+  // A USVString: the value's string, its lone surrogates made U+FFFD.
+  var WELL_FORMED = UNCURRY(String.prototype.toWellFormed);
+  function usv(x) { return WELL_FORMED(`${x}`); }
+  // An entry, added at the end of a list without the methods of Array.prototype: its name and a text value are USVStrings.
+  function add(list, name, value) { list[list.length] = [usv(name), typeof value === 'string' ? usv(value) : value]; }
   // Where each image button was last clicked, [x, y] from its padding edge (none: at the origin).
   var imagePlaces = new WeakMap();
   native.shared.imageClicked = function (image, x, y) { WEAK_MAP_SET(imagePlaces, image, [x, y]); };
@@ -730,15 +733,15 @@
     }
     _make(name, value, filename) {
       if (value instanceof Blob) {
-        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : String(filename), { type: value.type });
-        return [String(name), value];
+        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : usv(filename), { type: value.type });
+        return [usv(name), value];
       }
-      return [String(name), String(value)];
+      return [usv(name), usv(value)];
     }
     append(name, value, filename = undefined) { this._entries.push(this._make(name, value, filename)); }
-    delete(name) { name = String(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
-    get(name) { var i; name = String(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
-    getAll(name) { name = String(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
+    delete(name) { name = usv(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
+    get(name) { var i; name = usv(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
+    getAll(name) { name = usv(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
     has(name) { return this.get(name) !== null; }
     set(name, value, filename = undefined) {
       var made = this._make(name, value, filename), i, out = [], done = false;

@@ -73,6 +73,10 @@ both("shadow", SHADOW, ATTACH % (button("a") + button("x", "tabindex=-1") + butt
 # done.
 both("shadow-last", SHADOW, ATTACH % (button("a") + button("x", "tabindex=-1")), "B2", "a")
 
+# From a button that is a stop of its own scope, in the shadow tree of a host with tabindex=-1 (out of the order with it).
+OUT = button("B1") + "<div id=h tabindex=-1></div>" + button("B2")
+both("shadow-out", OUT, ATTACH % (button("a") + button("x") + button("b")), "b B2", "a B1")
+
 # The same in an iframe.
 FRAME = button("B1") + "<iframe id=k srcdoc='%s<script>parent.hook(document)</script>'></iframe>" + button("B2")
 both("iframe", FRAME % (button("a") + button("x", "tabindex=-1") + button("b")), 'onload=function(){E("k").contentDocument.getElementById("x").focus()}', "b B2", "a B1")

@@ -77,13 +77,13 @@
 #define TEST_CUT_HEIGHT		240
 
 /*
- * The composition's push constants and vertex, as paint/layer.c's (16 and 4
+ * The composition's push constants and vertex, as paint/layer.c's (16 and 5
  * vectors), the bytes of a uniform block of eight functions of four vectors
  * each, and the frames drawn.
  */
 #define TEST_PUSH_BYTES		128U
 #define TEST_PUSH_FLOATS	(TEST_PUSH_BYTES / sizeof(float))
-#define TEST_VERTEX_FLOATS	16U
+#define TEST_VERTEX_FLOATS	20U
 #define TEST_BLOCK_FLOATS	128U
 #define TEST_BLOCK_BYTES	(TEST_BLOCK_FLOATS * sizeof(float))
 #define TEST_COMPOSITE_FRAMES	4
@@ -1562,7 +1562,7 @@ composite_pipeline(
 {
 	VkPipelineShaderStageCreateInfo stages[2];
 	VkVertexInputBindingDescription binding;
-	VkVertexInputAttributeDescription attributes[4];
+	VkVertexInputAttributeDescription attributes[5];
 	VkPipelineVertexInputStateCreateInfo input;
 	VkPipelineInputAssemblyStateCreateInfo assembly;
 	VkViewport viewport;
@@ -1588,11 +1588,11 @@ composite_pipeline(
 	stages[1].module = make_module(harness, fragment, fragment_size);
 	stages[1].pName = "main";
 
-	/* Four vectors a vertex, at locations 0 to 3. */
+	/* Five vectors a vertex, at locations 0 to 4. */
 	memset(&binding, 0, sizeof(binding));
 	binding.stride = TEST_VERTEX_FLOATS * (uint32_t)sizeof(float);
 	memset(attributes, 0, sizeof(attributes));
-	for (index = 0U; index < 4U; index++) {
+	for (index = 0U; index < 5U; index++) {
 		attributes[index].location = index;
 		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
 		attributes[index].offset = index * 4U * (uint32_t)sizeof(float);
@@ -1601,7 +1601,7 @@ composite_pipeline(
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 	input.vertexBindingDescriptionCount = 1U;
 	input.pVertexBindingDescriptions = &binding;
-	input.vertexAttributeDescriptionCount = 4U;
+	input.vertexAttributeDescriptionCount = 5U;
 	input.pVertexAttributeDescriptions = attributes;
 
 	/* The fixed state: triangles over the whole target, premultiplied over it. */
@@ -1804,7 +1804,7 @@ random_cell(
 		random_radii(radius_x, radius_y, clip[2] - clip[0], clip[3] - clip[1]);
 	}
 
-	/* The six vertices. */
+	/* The six vertices; the last vector is the corner's w, 1 where nothing is seen in perspective. */
 	vertex = (float *)composition->vertex_map + (size_t)index * GPU_CORNERS * TEST_VERTEX_FLOATS;
 	for (corner = 0; corner < (int)GPU_CORNERS; corner++) {
 		vertex[0] = rect[0] + corners[corner][0] * (rect[2] - rect[0]);
@@ -1814,6 +1814,8 @@ random_cell(
 		memcpy(vertex + 4, clip, sizeof(clip));
 		memcpy(vertex + 8, radius_x, sizeof(radius_x));
 		memcpy(vertex + 12, radius_y, sizeof(radius_y));
+		memset(vertex + 16, 0, 4U * sizeof(float));
+		vertex[16] = 1.0f;
 		vertex += TEST_VERTEX_FLOATS;
 	}
 

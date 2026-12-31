@@ -6082,11 +6082,18 @@ flex_align_of(
 	const struct layout_box *item)
 {
 	int align;
+	int flex;
+	int last;
 
 	/* auto defers to the container. */
 	align = item->style->align_self;
-	if (align == CSS_ALIGN_AUTO)
+	flex = (item->style->flex_keywords & 8u) != 0;
+	last = (item->style->last_baselines & 8u) != 0;
+	if (align == CSS_ALIGN_AUTO) {
 		align = box->style->align_items;
+		flex = (box->style->flex_keywords & 4u) != 0;
+		last = (box->style->last_baselines & 4u) != 0;
+	}
 	if (align == CSS_ALIGN_SELF_START || align == CSS_ALIGN_SELF_END) {
 		int reverse;
 
@@ -6111,6 +6118,14 @@ flex_align_of(
 			align = CSS_ALIGN_START;
 		else
 			align = CSS_ALIGN_END;
+	}
+
+	/* start and end (not flex-start, flex-end, nor the end a last baseline is kept as) follow the writing mode, which wrap-reverse turns around. */
+	if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE && !flex && !last) {
+		if (align == CSS_ALIGN_START)
+			align = CSS_ALIGN_END;
+		else if (align == CSS_ALIGN_END)
+			align = CSS_ALIGN_START;
 	}
 	if (align == CSS_ALIGN_NORMAL)
 		align = CSS_ALIGN_STRETCH;

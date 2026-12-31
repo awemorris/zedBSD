@@ -1452,6 +1452,9 @@ R	IIRFilterNode	surface:AudioNode
 M	IIRFilterNode	getFrequencyResponse	script:web-audio
 
 # WebGL (bind/webgl*.c): the context a canvas gives and the objects it makes.  The members not made yet are left out.
+X	WebGLContextEvent	lazy	event:Event	wrap
+R	WebGLContextEvent	bind:BIND_EVENT
+M	WebGLContextEvent	statusMessage	native:bind_surface_event_get
 X	WebGLRenderingContext	lazy	illegal	wrap
 R	WebGLRenderingContext	object
 X	WebGLObject	lazy	illegal	wrap
