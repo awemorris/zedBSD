@@ -115,7 +115,7 @@ var made = {
 	two: '<p id="a">alpha words</p><div style="height:1500px"></div><p id="c">charlie words</p>',
 	script: '<p id="n">needle here</p>', landed: '<p id="n">needle here</p>', removed: '<p id="n">needle here</p>',
 	collect: '<p id="n">needle here</p>', same: '<p id="n">needle here</p>', pushed: '<p id="n">needle here</p>',
-	plain: '<p id="n">needle here</p>'
+	plain: '<p id="n">needle here</p>', link: '<p><a id="n" href="#x">needle</a> here</p>'
 };
 box.innerHTML = made[which];
 if (which === 'dcl') addEventListener('DOMContentLoaded', function () { box.innerHTML = '<p id="n">needle here</p>'; });
@@ -124,6 +124,7 @@ onload = function () {
 	if (which === 'dcl') say('dcl ' + state('n'));
 	if (which === 'landed' || which === 'plain') say(which + ' ' + state());
 	if (which === 'details') say('details ' + document.getElementById('d').open + ' ' + state('n'));
+	if (which === 'link') say('link ' + (document.activeElement === document.body) + ' ' + state('n'));
 	if (which === 'until') say('until ' + document.getElementById('u').hasAttribute('hidden') + ' ' + state('n'));
 	if (which === 'none') say('none ' + state());
 	if (which === 'two') say('two ' + state('c'));
@@ -235,6 +236,8 @@ find_check find-collect 'collect#:~:text=needle' "" 'collected n scrolled true|m
 find_check find-same 'same' "" 'before - top|same n scrolled true|after n scrolled|marked'
 find_check find-pushed 'pushed#:~:text=needle' "" 'pushed|unmarked'
 find_check find-plain 'plain#n' "" 'plain n scrolled|unmarked'
+# Text inside a link: the link is not focused.
+find_check find-link 'link#:~:text=needle' "" 'link true n scrolled true|marked'
 
 # No request had a fragment or a directive in it.
 if [ -s "$work/server.log" ]; then echo "FAIL requests"; cat "$work/server.log"; failed=1; else echo "PASS requests"; fi

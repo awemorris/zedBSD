@@ -9057,7 +9057,7 @@ environment_scroll_to_text(
 	error = vm_heap_add_root(window->realm->heap, &holder_root);
 	if (error != 0)
 		return error;
-	error = window->host.focus(window->host.context, (struct dom_element *)holder, BIND_FOCUS_FRAGMENT | BIND_FOCUS_KEEP_SCROLL);
+	error = window->host.focus(window->host.context, (struct dom_element *)holder, BIND_FOCUS_START | BIND_FOCUS_KEEP_SCROLL);
 	vm_heap_remove_root(window->realm->heap, &holder_root);
 	if (error != 0)
 		return error;

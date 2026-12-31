@@ -946,6 +946,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_MOUSE	7
 /* Or the element a fragment navigation just reached: it takes the focus when it can, else the focus goes and Tab starts from it. */
 #define BIND_FOCUS_FRAGMENT	8
+/* Or the element around a text a URL names: only Tab's starting point moves there; the focus stays where it is. */
+#define BIND_FOCUS_START	9
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -1467,7 +1469,7 @@ struct bind_host {
 	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
 	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
 	 * document as its window's focus() does (BIND_FOCUS_WINDOW), or to where a fragment navigation went
-	 * (BIND_FOCUS_FRAGMENT).  Nothing happens for an element that cannot be
+	 * (BIND_FOCUS_FRAGMENT), or only moves Tab's starting point (BIND_FOCUS_START).  Nothing happens for an element that cannot be
 	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
