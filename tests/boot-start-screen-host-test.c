@@ -6,8 +6,9 @@
  */
 
 /*
- * Host test of the rows of the loader's first screen and of the reading of
- * the SMBIOS tables that fill them.
+ * Host test of the rows of the loader's first screen, of the reading of the
+ * SMBIOS tables that fill them and of what the UEFI loader asks of the
+ * firmware for them.
  *
  * The expected rows and facts are written out here from the form of the
  * screen and of the tables, not taken from the code under test.  A table is
@@ -15,22 +16,43 @@
  * read outside it is caught.
  */
 
+#define _GNU_SOURCE
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "bootloader/common/smbios.h"
 #include "bootloader/common/start-screen.h"
+#include "bootloader/uefi/machine-facts.h"
 
 /* The room of a table being made. */
 #define TABLE_SIZE	2048U
+
+/* The most fake network interfaces. */
+#define INTERFACES	8U
 
 /* A table being made, structure after structure. */
 struct table {
 	uint8_t bytes[TABLE_SIZE];
 	uint32_t length;
 };
+
+/* One fake network interface: whether the firmware gives its protocol. */
+struct fake_interface {
+	int given;
+	EFI_SIMPLE_NETWORK_PROTOCOL protocol;
+	EFI_SIMPLE_NETWORK_MODE mode;
+};
+
+/* The fake firmware's interfaces and what was asked of it. */
+static struct fake_interface interfaces[INTERFACES];
+static unsigned interface_count;
+static int locate_fails;
+static unsigned pool_freed;
+static EFI_HANDLE handle_list[INTERFACES];
 
 /* The failures of the run and the checks made. */
 static unsigned failures;
@@ -62,6 +84,12 @@ static void test_smbios_entry(void);
 static void test_smbios_names(void);
 static void test_smbios_broken(void);
 static void test_smbios_memory(void);
+static EFI_STATUS EFIAPI fake_locate(int search, const EFI_GUID *protocol, void *key, UINTN *count, EFI_HANDLE **handles);
+static EFI_STATUS EFIAPI fake_handle_protocol(EFI_HANDLE handle, const EFI_GUID *protocol, void **interface);
+static EFI_STATUS EFIAPI fake_free_pool(void *pool);
+static void fake_interface_set(unsigned index, unsigned size, unsigned type, const uint8_t *permanent);
+static void test_ethernet(void);
+static void test_facts_read(void);
 
 /* Runs the checks and reports PASS when all of them held. */
 int
@@ -80,6 +108,10 @@ main(void)
 	test_smbios_names();
 	test_smbios_broken();
 	test_smbios_memory();
+
+	/* What the loader asks the firmware for. */
+	test_ethernet();
+	test_facts_read();
 
 	/* Reports what failed. */
 	if (failures != 0U) {
@@ -890,4 +922,202 @@ test_smbios_memory(void)
 	table_end(&table);
 	table_read(&table, table.length, &facts);
 	check_number("kilobytes summed", facts.memory_megabytes, 1U);
+}
+
+/* Lists the handles of the fake interfaces, or fails as a firmware without the protocol. */
+static EFI_STATUS EFIAPI
+fake_locate(
+	int search,
+	const EFI_GUID *protocol,
+	void *key,
+	UINTN *count,
+	EFI_HANDLE **handles)
+{
+	unsigned index;
+
+	/* Only the network protocol is asked for. */
+	(void)search;
+	(void)key;
+	check_number("asked for the network protocol", protocol->Data1, 0xa19832b9U);
+	if (locate_fails)
+		return EFI_NOT_FOUND;
+	for (index = 0U; index < interface_count; index++)
+		handle_list[index] = (EFI_HANDLE)&interfaces[index];
+	*count = interface_count;
+	*handles = handle_list;
+	return EFI_SUCCESS;
+}
+
+/* Gives a fake interface's protocol, where it has one. */
+static EFI_STATUS EFIAPI
+fake_handle_protocol(
+	EFI_HANDLE handle,
+	const EFI_GUID *protocol,
+	void **interface)
+{
+	struct fake_interface *found;
+
+	/* A handle that answers with an error has no protocol to give. */
+	(void)protocol;
+	found = (struct fake_interface *)handle;
+	if (!found->given)
+		return EFI_UNSUPPORTED;
+	*interface = &found->protocol;
+	return EFI_SUCCESS;
+}
+
+/* Counts the list of handles given back. */
+static EFI_STATUS EFIAPI
+fake_free_pool(
+	void *pool)
+{
+	/* Only the list handed out is given back. */
+	check_text("freed the list", pool == (void *)handle_list ? "list" : "other", "list");
+	pool_freed++;
+	return EFI_SUCCESS;
+}
+
+/* Makes a fake interface of an address size, a type and a permanent address. */
+static void
+fake_interface_set(
+	unsigned index,
+	unsigned size,
+	unsigned type,
+	const uint8_t *permanent)
+{
+	struct fake_interface *found;
+
+	/* The protocol points at its mode. */
+	found = &interfaces[index];
+	memset(found, 0, sizeof(*found));
+	found->given = 1;
+	found->protocol.Mode = &found->mode;
+	found->mode.HwAddressSize = size;
+	found->mode.IfType = (uint8_t)type;
+	memcpy(found->mode.PermanentAddress.Addr, permanent, 6U);
+}
+
+/* The first Ethernet interface with an address, and nothing from the others. */
+static void
+test_ethernet(void)
+{
+	static const uint8_t good[6] = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x1a };
+	static const uint8_t later[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x09 };
+	static const uint8_t zeros[6] = { 0 };
+	static const uint8_t ones[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	struct zbl_uefi_machine_facts facts;
+	EFI_BOOT_SERVICES boot;
+	int same;
+
+	/* A firmware with only the services the reading uses. */
+	memset(&boot, 0, sizeof(boot));
+	boot.LocateHandleBuffer = fake_locate;
+	boot.HandleProtocol = fake_handle_protocol;
+	boot.FreePool = fake_free_pool;
+
+	/* No interface of the protocol at all. */
+	memset(&facts, 0, sizeof(facts));
+	facts.ethernet_known = 1;
+	locate_fails = 1;
+	pool_freed = 0U;
+	zbl_uefi_facts_ethernet(&boot, &facts);
+	check_number("no protocol", (unsigned long long)facts.ethernet_known, 0U);
+	check_number("no protocol pool", pool_freed, 0U);
+
+	/* The refused ones are passed over and the first good one is taken. */
+	locate_fails = 0;
+	fake_interface_set(0U, 6U, 1U, good);
+	interfaces[0].given = 0;
+	fake_interface_set(1U, 8U, 1U, good);
+	fake_interface_set(2U, 6U, 6U, good);
+	fake_interface_set(3U, 6U, 1U, zeros);
+	fake_interface_set(4U, 6U, 1U, ones);
+	fake_interface_set(5U, 6U, 1U, good);
+	interfaces[5].protocol.Mode = NULL;
+	fake_interface_set(6U, 6U, 1U, good);
+	fake_interface_set(7U, 6U, 1U, later);
+	interface_count = 8U;
+	pool_freed = 0U;
+	zbl_uefi_facts_ethernet(&boot, &facts);
+	check_number("found", (unsigned long long)facts.ethernet_known, 1U);
+	same = memcmp(facts.ethernet, good, 6U);
+	check_number("address", (unsigned long long)(same == 0), 1U);
+	check_number("found pool", pool_freed, 1U);
+
+	/* Only refused ones: nothing is known. */
+	interface_count = 5U;
+	pool_freed = 0U;
+	zbl_uefi_facts_ethernet(&boot, &facts);
+	check_number("none usable", (unsigned long long)facts.ethernet_known, 0U);
+	check_number("none usable pool", pool_freed, 1U);
+}
+
+/* The tables found among the configuration tables, 3.0 first, and the processor's name. */
+static void
+test_facts_read(void)
+{
+	static struct table table;
+	static struct table older;
+	static uint8_t entry_new[32];
+	static uint8_t entry_old[32];
+	struct zbl_uefi_machine_facts facts;
+	EFI_CONFIGURATION_TABLE entries[3];
+	EFI_SYSTEM_TABLE system;
+	uint8_t *low;
+	size_t length;
+	const char *mark;
+
+	/* A table for the newer entry, and one for the older one below 4 GiB. */
+	table.length = 0U;
+	table_system(&table, "Newer", "Entry", "1");
+	table_end(&table);
+	older.length = 0U;
+	table_system(&older, "Older", "Entry", "1");
+	table_memory(&older, 0x22U, 2048U, 0U);
+	table_end(&older);
+	low = mmap(NULL, TABLE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+	if (low == MAP_FAILED) {
+		printf("no memory below 4 GiB\nFAIL\n");
+		exit(1);
+	}
+	memcpy(low, older.bytes, older.length);
+	entry_three(entry_new, table.length, (uint64_t)(uintptr_t)table.bytes);
+	entry_two(entry_old, older.length, (uint32_t)(uintptr_t)low);
+
+	/* Both entries among other tables, the older one first in the list. */
+	memset(&system, 0, sizeof(system));
+	memset(entries, 0, sizeof(entries));
+	entries[0].VendorGuid = EFI_ACPI_20_TABLE_GUID;
+	entries[1].VendorGuid = EFI_SMBIOS_TABLE_GUID;
+	entries[1].VendorTable = entry_old;
+	entries[2].VendorGuid = EFI_SMBIOS3_TABLE_GUID;
+	entries[2].VendorTable = entry_new;
+	system.ConfigurationTable = entries;
+	system.NumberOfTableEntries = 3U;
+	memset(&facts, 'x', sizeof(facts));
+	zbl_uefi_facts_read(&system, &facts);
+	check_text("newer entry", facts.smbios.maker, "Newer");
+	check_number("newer entry memory", facts.smbios.memory_megabytes, 0U);
+	check_number("no interface yet", (unsigned long long)facts.ethernet_known, 0U);
+
+	/* The processor of the host: printable, no mark of trade and ended. */
+	length = strlen(facts.cpu);
+	check_number("cpu ended", (unsigned long long)(length <= 48U), 1U);
+	mark = strstr(facts.cpu, "(R)");
+	check_number("cpu marks", (unsigned long long)(mark == NULL), 1U);
+
+	/* A newer entry that does not hold gives way to the older one. */
+	entry_new[5] ^= 1U;
+	zbl_uefi_facts_read(&system, &facts);
+	check_text("older entry", facts.smbios.maker, "Older");
+	check_number("older entry memory", facts.smbios.memory_megabytes, 2048U);
+
+	/* No usable entry, and a list too long to be taken. */
+	system.NumberOfTableEntries = 1U;
+	zbl_uefi_facts_read(&system, &facts);
+	check_text("no entry", facts.smbios.maker, "");
+	system.NumberOfTableEntries = 1025U;
+	zbl_uefi_facts_read(&system, &facts);
+	check_text("unbounded list", facts.smbios.maker, "");
+	munmap(low, TABLE_SIZE);
 }

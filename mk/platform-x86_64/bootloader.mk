@@ -30,7 +30,8 @@ EFI_CFLAGS := \
 	-Os \
 	-Wall \
 	-Wextra \
-	-Werror -I.
+	-Werror -I. \
+	-DZEDBSD_VERSION=\"$(VERSION)\"
 
 .PHONY: bootloader-platform
 bootloader-platform: $(BUILD)/uefi/BOOTX64.EFI \
@@ -91,6 +92,7 @@ ZEFI_SOURCES := \
 	$(UEFI_LOADER)/menu-run.c \
 	$(UEFI_LOADER)/partitions.c \
 	$(UEFI_LOADER)/boot-entries.c \
+	$(UEFI_LOADER)/machine-facts.c \
 	$(UEFI_LOADER)/mem.c \
 	bootloader/common/logo-path.c \
 	bootloader/common/boot-override.c \
@@ -103,6 +105,8 @@ ZEFI_SOURCES := \
 	bootloader/common/gallant-font.c \
 	bootloader/common/boot-mark.c \
 	bootloader/common/text-screen.c \
+	bootloader/common/smbios.c \
+	bootloader/common/start-screen.c \
 	bootloader/common/menu-font.c \
 	bootloader/common/menu-font-data.c \
 	bootloader/common/boot-menu.c \
@@ -118,7 +122,8 @@ ZEFI_DIR     := $(BUILD)/uefi-zcc
 ZEFI_OBJECTS := $(patsubst %.c,$(ZEFI_DIR)/%.o,$(ZEFI_SOURCES)) $(ZEFI_DIR)/$(UEFI_LOADER)/transition.o
 ZEFI_TARGET  := --target=x86_64-unknown-zedbsd --sysroot=$(SYSROOT)
 ZEFI_CFLAGS  := $(ZEFI_TARGET) -nostdinc -Iinclude/libc -Iinclude -I. \
-		-std=c11 -fPIE -Os -Wall -Wextra -Werror
+		-std=c11 -fPIE -Os -Wall -Wextra -Werror \
+		-DZEDBSD_VERSION=\"$(VERSION)\"
 
 $(BUILD)/uefi/BOOTX64.EFI: $(ZEFI_DIR)/bootx64.elf $(ZCC_OBJCOPY) $(UEFI_TOOLCHAIN_STAMP)
 	@mkdir -p $(dir $@)
@@ -169,10 +174,13 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/menu-run.o \
 			   $(BUILD)/uefi/partitions.o \
 			   $(BUILD)/uefi/boot-entries.o \
+			   $(BUILD)/uefi/machine-facts.o \
 			   $(BUILD)/uefi/common-canvas.o \
 			   $(BUILD)/uefi/common-gallant-font.o \
 			   $(BUILD)/uefi/common-boot-mark.o \
 			   $(BUILD)/uefi/common-text-screen.o \
+			   $(BUILD)/uefi/common-smbios.o \
+			   $(BUILD)/uefi/common-start-screen.o \
 			   $(BUILD)/uefi/common-menu-font.o \
 			   $(BUILD)/uefi/common-menu-font-data.o \
 			   $(BUILD)/uefi/common-boot-menu.o \
@@ -322,6 +330,18 @@ $(BUILD)/uefi/common-boot-mark.o: bootloader/common/boot-mark.c
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
 $(BUILD)/uefi/common-text-screen.o: bootloader/common/text-screen.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/machine-facts.o: $(UEFI_LOADER)/machine-facts.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/common-smbios.o: bootloader/common/smbios.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-start-screen.o: bootloader/common/start-screen.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
