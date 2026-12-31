@@ -30,6 +30,7 @@
 #include "webgpu/format.h"
 #include "webgpu/limits.h"
 #include "webgpu/run.h"
+#include "webgpu/set-form.h"
 #include "webgpu/usage.h"
 
 #include <vulkan/vulkan.h>
@@ -121,6 +122,11 @@ struct webgpu_staging_chunk;
 /* One buffer the GPU has (run-buffer.c). */
 struct webgpu_run_buffer;
 
+/* The descriptor pools, the sets and the layouts of the shapes (run-sets.c). */
+struct webgpu_run_sets;
+
+struct webgpu_group;
+
 /* The kinds of Vulkan objects that wait to be destroyed. */
 enum webgpu_retired {
 	WEBGPU_RETIRED_BUFFER,
@@ -187,6 +193,9 @@ struct webgpu_run {
 	struct webgpu_run_buffer *buffers;
 	struct webgpu_scope *scope;
 	struct wb_vector barriers;	/* struct webgpu_barrier */
+
+	/* The descriptors (run-sets.c); NULL until the first is asked for. */
+	struct webgpu_run_sets *sets;
 };
 
 /* Opening and closing the device (run-device.c). */
@@ -241,6 +250,20 @@ void webgpu_run_retire_close(struct webgpu_run *run);
  */
 extern const struct webgpu_backend webgpu_run_backend;
 void webgpu_run_buffers_close(struct webgpu_run *run);
+VkBuffer webgpu_run_buffer_of(const struct webgpu_object *object);
+
+/*
+ * The descriptors (run-sets.c).  webgpu_run_form_native makes the layouts of a
+ * shape, ENOTSUP with *why when the GPU cannot bind it; webgpu_run_set gives
+ * the set of one set of a shape for the bind groups given by index.  The close
+ * comes after webgpu_run_submit_close.
+ */
+int webgpu_run_form_native(struct webgpu_run *run, struct webgpu_form *form, const char **why);
+VkPipelineLayout webgpu_run_form_layout(const struct webgpu_form *form);
+int webgpu_run_set(struct webgpu_run *run, struct webgpu_form *form, uint32_t set, struct webgpu_group *const *groups, VkDescriptorSet *made);
+void webgpu_run_group_release(struct webgpu_run *run, struct webgpu_object *object);
+void webgpu_run_set_freed(struct webgpu_run *run, VkDescriptorSet set);
+void webgpu_run_sets_close(struct webgpu_run *run);
 
 /* Records the barriers a scope asked for (run-barrier.c). */
 void webgpu_run_barriers(VkCommandBuffer command, const struct wb_vector *barriers);

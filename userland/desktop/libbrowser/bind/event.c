@@ -1122,6 +1122,39 @@ event_dispatch_run(
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
+/* Tells whether the window has a listener or a handler of an event type. */
+int
+bind_window_listens(
+	struct bind_window *window,
+	const char *type)
+{
+	struct bind_listeners *listeners;
+	const struct bind_listener *listener;
+	vm_value global;
+	size_t index;
+	int same;
+	int status;
+
+	/* The window's listeners, when it has any. */
+	global = vm_value_cell(window->realm->global);
+	status = bind_listeners_of(window, global, 0, &listeners);
+	if (status != 0 || listeners == NULL)
+		return 0;
+
+	/* A handler set to null is kept inactive and does not count. */
+	for (index = 0; index < listeners->count; index++) {
+		listener = &listeners->items[index];
+		if (listener->inactive)
+			continue;
+		same = vm_string_equal_ascii(listener->type, type);
+		if (same)
+			return 1;
+	}
+
+	/* Succeeded: nothing would hear the event. */
+	return 0;
+}
+
 /*
  * Finds the listeners of an event target, making the empty set when
  * create is set and there is none; *listeners is NULL for a target without

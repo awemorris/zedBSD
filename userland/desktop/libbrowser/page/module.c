@@ -705,8 +705,11 @@ module_add(
 		}
 
 		/* A src that does not resolve is no module to run. */
-		if (status == EINVAL || status == ENOENT || status == EACCES)
+		if (status == EINVAL || status == ENOENT || status == EACCES) {
+			if (!dynamic)
+				page_render_block_done(m->page, script);
 			return 0;
+		}
 		return status;
 	}
 	/* The inline source: the text given, or else the children's. */
@@ -730,6 +733,8 @@ module_add(
 		wb_buffer_release(&base_text);
 		wb_units_release(&entry->source);
 		free(entry);
+		if (!dynamic)
+			page_render_block_done(m->page, script);
 		return 0;
 	}
 
@@ -867,6 +872,9 @@ modules_run(
 			continue;
 		entry->ran = 1;
 		status = module_run_root(m, entry->url, entry->external ? entry->element : NULL);
+
+		/* It ran or failed: the rendering waits for it no more. */
+		page_render_block_done(m->page, entry->element);
 		if (status != 0)
 			break;
 	}

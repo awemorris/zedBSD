@@ -94,7 +94,7 @@ wgsl_emit_type(
 	case WGSL_TYPE_ATOMIC:
 		/* An atomic of a buffer or of the workgroup is its integer. */
 		if (form != WGSL_FORM_STORAGE && form != WGSL_FORM_WORKGROUP)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 		id = type_scalar(emitter, found->element);
 		break;
 	case WGSL_TYPE_VECTOR:
@@ -130,7 +130,7 @@ wgsl_emit_type(
 			id = type_laid_structure(emitter, type, form);
 		break;
 	default:
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	}
 	emitter->types[form][type] = id;
 	wgsl_emit_leave(emitter);
@@ -187,7 +187,7 @@ wgsl_emit_array_length(
 	if (found->kind == WGSL_TYPE_ARRAY && found->detail == WGSL_COUNT_OVERRIDE)
 		number = emitter->overridden.numbers[found->count];
 	if (number == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	slot = wgsl_value_slot(&emitter->overridden.values, number, 0U);
 
 	/* Succeeded: the count. */

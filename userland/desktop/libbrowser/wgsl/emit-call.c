@@ -70,7 +70,7 @@ wgsl_emit_call(
 	expression = &nodes[node];
 	function = emitter->checked->names.targets[expression->a];
 	if ((function & WGSL_TARGET_PREDECLARED) != 0U || nodes[function].kind != WGSL_NODE_FUNCTION)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* What the arguments of this call give, kept for the call node: no call is evaluated within itself. */
 	arguments = emitter->arguments[node];
@@ -336,17 +336,17 @@ wgsl_emit_handle(
 
 	/* A handle is only ever a name. */
 	if (emitter->tree->nodes[node].kind != WGSL_NODE_NAME)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 	target = emitter->checked->names.targets[node];
 	if ((target & WGSL_TARGET_PREDECLARED) != 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* A module variable is itself; a parameter is what its own caller gave. */
 	kind = emitter->tree->nodes[target].kind;
 	if (kind == WGSL_NODE_VAR)
 		return target;
 	if (kind != WGSL_NODE_PARAMETER || emitter->handles[target] == 0U)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_UNAVAILABLE);
 
 	/* Succeeded: the variable the caller's caller gave. */
 	return emitter->handles[target];
