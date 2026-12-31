@@ -13612,8 +13612,7 @@ static const char prelude_source_47[] =
 	"    g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions = undefined) {\n"
 	"      var t = new ViewTransition(VT), cb = callbackOptions, update = null, i, list;\n"
 	"      if (typeof cb === 'function') {\n"
-	"        update = cb;\n";
-static const char prelude_source_47[] =
+	"        update = cb;\n"
 	"      } else if (cb !== undefined && cb !== null) {\n"
 	"        if (typeof cb !== 'object') throw new TypeError(\"Failed to execute 'startViewTransition' on 'Document': The provided value is not of type 'StartViewTransitionOptions'.\");\n"
 	"        if (cb.update !== undefined && cb.update !== null) {\n"
