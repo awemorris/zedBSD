@@ -2449,6 +2449,10 @@ element_trace(
 	if (element->manual_slot != NULL)
 		vm_visit_fixed(visitor, &element->manual_slot->node.cell);
 
+	/* A popover shown keeps the element that showed it. */
+	if (element->popover_invoker != NULL)
+		vm_visit_fixed(visitor, &element->popover_invoker->node.cell);
+
 	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->controls_collection);
