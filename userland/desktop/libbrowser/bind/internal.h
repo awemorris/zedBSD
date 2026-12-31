@@ -1128,6 +1128,8 @@ struct bind_window {
 	 */
 	struct vm_cell *worker_hooks;
 	int worker;
+	/* Whether the worker is an audio worklet's scope (worker is 1 too). */
+	int worklet;
 	int scope_closed;
 	/* A worker's script's URL (NULL until the window is made a worker's global), freed with the window. */
 	char *worker_url;

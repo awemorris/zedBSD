@@ -2469,6 +2469,8 @@ int page_integrity_attribute(const struct dom_element *element, char **metadata)
  */
 int page_integrity_judge(struct bind_window *window, const char *metadata, int readable, const char *url, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
+/* An audio worklet's addModule(): the promise tells 0 when the module ran and 1 when it could not be fetched (module.c). */
+int page_import_worklet(void *context, struct bind_window *window, const char *url, int credentials, vm_value *promise);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
 /*
