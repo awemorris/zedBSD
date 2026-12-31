@@ -307,6 +307,7 @@ static void test_calls(void);
 static void expect_rule(const char *name, unsigned webgl, unsigned stage, const char *source, const char *message);
 static void test_rules_types(void);
 static void test_rules_declarations(void);
+static void test_rules_qualifiers(void);
 static void expect_macro_chain(unsigned levels, const char *message);
 static void expect_macro_body(const char *name, unsigned tokens, const char *message);
 static void test_macros(void);
@@ -386,6 +387,7 @@ main(
 	test_struct_samplers();
 	test_rules_types();
 	test_rules_declarations();
+	test_rules_qualifiers();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -4483,6 +4485,98 @@ test_rules_declarations(
 	expect_rule("for: a block in the body declares the index", 1U, GLSL_STAGE_FRAGMENT, for_nested, NULL);
 	expect_rule("for: the body hides an outer name", 1U, GLSL_STAGE_FRAGMENT, for_outer, NULL);
 	expect_rule("for: the body declares the index, 3.00", 2U, GLSL_STAGE_FRAGMENT, for300, NULL);
+}
+
+/*
+ * Qualifiers: gl_FragColor and gl_FragData are not both written anywhere,
+ * a bool, a struct and void take no precision, OpenGL ES 1.00 keeps the
+ * qualifiers' order, and an attribute or a uniform is not invariant.
+ */
+static void
+test_rules_qualifiers(
+	void)
+{
+	static const struct {
+		const char *name;
+		unsigned stage;
+		const char *head;
+		const char *body;
+		const char *message;
+	} cases[] = {
+		{ "colors: both written", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void main() { gl_FragColor = vec4(1.0); gl_FragData[0] = vec4(1.0); }\n",
+		  "writes both gl_FragColor and gl_FragData" },
+		{ "colors: one in a function nothing calls", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void unused() { gl_FragData[0] = vec4(1.0); }\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+		  "writes both gl_FragColor and gl_FragData" },
+		{ "colors: FragColor alone", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void main() { gl_FragColor = vec4(1.0); }\n", NULL },
+		{ "colors: FragData alone", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void main() { gl_FragData[0] = vec4(1.0); }\n", NULL },
+		{ "precision: a bool", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void main() { lowp bool b = true; gl_FragColor = vec4(b); }\n",
+		  "a precision qualifier does not apply to bool" },
+		{ "precision: a bool vector global", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "mediump bvec2 b;\nvoid main() { gl_FragColor = vec4(0.0); }\n",
+		  "a precision qualifier does not apply to bvec2" },
+		{ "precision: a parameter", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "void f(highp bool b) { }\nvoid main() { gl_FragColor = vec4(0.0); }\n",
+		  "a precision qualifier does not apply to bool" },
+		{ "precision: a member", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "struct s { lowp bool b; };\nvoid main() { gl_FragColor = vec4(0.0); }\n",
+		  "a precision qualifier does not apply to bool" },
+		{ "precision: a struct", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "struct s { float x; };\nuniform mediump s u;\nvoid main() { gl_FragColor = vec4(u.x); }\n",
+		  "a precision qualifier does not apply to s" },
+		{ "precision: a return type", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "mediump void f() { }\nvoid main() { gl_FragColor = vec4(0.0); }\n",
+		  "a precision qualifier does not apply to void" },
+		{ "precision: a sampler and a float", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER,
+		  "uniform lowp sampler2D s;\nvoid main() { highp float x = 1.0; gl_FragColor = texture2D(s, vec2(x)); }\n",
+		  NULL },
+		{ "order: invariant, storage, precision", GLSL_STAGE_VERTEX, "",
+		  "invariant varying lowp float x;\nvoid f(const in mediump float a) { }\n"
+		  "void g(const mediump float a) { }\nvoid main() { x = 1.0; gl_Position = vec4(0.0); }\n",
+		  NULL },
+		{ "order: precision before storage", GLSL_STAGE_VERTEX, "",
+		  "lowp varying float x;\nvoid main() { x = 1.0; gl_Position = vec4(0.0); }\n",
+		  "'varying' is out of order" },
+		{ "order: invariant after storage", GLSL_STAGE_VERTEX, "",
+		  "varying invariant lowp float x;\nvoid main() { x = 1.0; gl_Position = vec4(0.0); }\n",
+		  "'invariant' is out of order" },
+		{ "order: precision before in", GLSL_STAGE_VERTEX, "",
+		  "void f(lowp in float a) { }\nvoid main() { gl_Position = vec4(0.0); }\n",
+		  "'in' is out of order" },
+		{ "order: precision before const", GLSL_STAGE_VERTEX, "",
+		  "void f(lowp const float a) { }\nvoid main() { gl_Position = vec4(0.0); }\n",
+		  "'const' is out of order" },
+		{ "invariant: an attribute", GLSL_STAGE_VERTEX, "",
+		  "invariant attribute float a;\nvoid main() { gl_Position = vec4(a); }\n",
+		  "attributes and uniforms cannot be invariant" },
+		{ "invariant: a uniform", GLSL_STAGE_VERTEX, "",
+		  "invariant uniform float a;\nvoid main() { gl_Position = vec4(a); }\n",
+		  "attributes and uniforms cannot be invariant" },
+	};
+	static const char *order300 = "#version 300 es\nprecision mediump float;\n"
+		"void f(mediump const in float a) { }\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n";
+	static const char *invariant300 = "#version 300 es\ninvariant in vec4 a;\n"
+		"void main() { gl_Position = a; }\n";
+	struct source source;
+	size_t index;
+
+	/* Each case in OpenGL ES 1.00. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		source.length = 0U;
+		append(&source, cases[index].head);
+		append(&source, cases[index].body);
+		expect_rule(cases[index].name, 1U, cases[index].stage, source.text, cases[index].message);
+		free(source.text);
+	}
+
+	/* 3.00 takes the qualifiers in any order, and keeps its attributes from invariance. */
+	expect_rule("order: any in 3.00", 2U, GLSL_STAGE_FRAGMENT, order300, NULL);
+	expect_rule("invariant: a 3.00 vertex input", 2U, GLSL_STAGE_VERTEX, invariant300, "attributes and uniforms cannot be invariant");
 }
 
 #endif

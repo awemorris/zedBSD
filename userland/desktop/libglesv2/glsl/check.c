@@ -84,6 +84,8 @@ static void check_pop_scope(struct glsl_shader *shader);
 static struct glsl_symbol *check_lookup(struct glsl_shader *shader, const char *name);
 static struct glsl_symbol *check_lookup_local(struct glsl_shader *shader, const char *name);
 static int check_reserved_name(struct glsl_shader *shader, const char *name, unsigned line);
+static void check_fragment_colors(struct glsl_shader *shader);
+static void check_precision_type(struct glsl_shader *shader, unsigned precision, const struct glsl_type *type, unsigned line);
 static int check_es100(const struct glsl_shader *shader);
 static int check_es100_array(const struct glsl_shader *shader, const struct glsl_type *type);
 static void check_external(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
@@ -251,6 +253,9 @@ glsl_check(
 
 	/* Succeeded: main. */
 	shader->main = function;
+
+	/* gl_FragColor and gl_FragData are not both written. */
+	check_fragment_colors(shader);
 
 	/* A compute shader says its workgroup size (ws101-p008). */
 	if (shader->stage == GLSL_STAGE_COMPUTE && shader->local_size[0] == 0U)
@@ -451,6 +456,53 @@ check_reserved_name(
 	/* Such a name is refused. */
 	glsl_error(shader, line, "names starting with 'gl_' are reserved ('%s')", name);
 	return 1;
+}
+
+/*
+ * Reports an OpenGL ES fragment shader that writes both gl_FragColor and
+ * gl_FragData, anywhere in it (a function nothing calls counts).
+ */
+static void
+check_fragment_colors(
+	struct glsl_shader *shader)
+{
+	const struct glsl_symbol *color;
+	const struct glsl_symbol *data;
+
+	/* Only OpenGL ES fragment shaders have the rule here; the link holds the others to what main reaches. */
+	if (!shader->es || shader->stage != GLSL_STAGE_FRAGMENT)
+		return;
+
+	/* Both built-ins (3.00 has neither). */
+	color = check_lookup(shader, "gl_FragColor");
+	data = check_lookup(shader, "gl_FragData");
+	if (color == NULL || data == NULL)
+		return;
+
+	/* One of them is written, not both. */
+	if (color->written && data->written)
+		glsl_error(shader, 0U, "the fragment shader writes both gl_FragColor and gl_FragData");
+}
+
+/* Reports an OpenGL ES precision on a type that takes none: a bool or a vector of them (or an array of one), a struct or void. */
+static void
+check_precision_type(
+	struct glsl_shader *shader,
+	unsigned precision,
+	const struct glsl_type *type,
+	unsigned line)
+{
+	/* Only OpenGL ES refuses it, and only where one was written. */
+	if (!shader->es || precision == GLSL_PRECISION_NONE)
+		return;
+
+	/* An array's element. */
+	if (type->kind == GLSL_KIND_ARRAY)
+		type = type->element;
+
+	/* Bools, structs and void take none (a sampler takes one). */
+	if (type->base == GLSL_BASE_BOOL || type->kind == GLSL_KIND_STRUCT || type->kind == GLSL_KIND_VOID)
+		check_type_error(shader, line, "a precision qualifier does not apply to %s", type, NULL);
 }
 
 /* Reports whether the shader is OpenGL ES 1.00, whose rules are tighter than the later versions'. */
@@ -1819,6 +1871,7 @@ check_struct(
 	for (member = type_node->child[0]; member != NULL; member = member->next) {
 		member_type = check_type(shader, member->child[0]);
 		check_float_precision(shader, member->child[0]->precision, member_type, member->line);
+		check_precision_type(shader, member->child[0]->precision, member_type, member->line);
 		for (variable = member->child[1]; variable != NULL; variable = variable->next) {
 			field_type = member_type;
 			if ((variable->flags & GLSL_NODE_ARRAY) != 0U)
@@ -1997,6 +2050,7 @@ check_declaration(
 	/* The type (a struct definition declares its name here). */
 	type_node = node->child[0];
 	type = check_type(shader, type_node);
+	check_precision_type(shader, type_node->precision, type, node->line);
 
 	/* A type alone declares nothing; qualifiers on it need a variable unless they qualify a struct's definition. */
 	if (node->child[1] == NULL) {
@@ -2153,6 +2207,11 @@ check_where(
 	has_sampler = glsl_type_contains_sampler(type);
 	if (has_sampler && storage != GLSL_STORAGE_UNIFORM)
 		glsl_error(shader, line, "samplers must be uniforms");
+
+	/* OpenGL ES makes no attribute (3.00's vertex shader "in") or uniform invariant. */
+	if (shader->es && type_node->invariant &&
+	    (storage == GLSL_STORAGE_ATTRIBUTE || storage == GLSL_STORAGE_UNIFORM || (vertex && storage == GLSL_STORAGE_IN)))
+		glsl_error(shader, line, "attributes and uniforms cannot be invariant");
 
 	/* Interpolation and invariance are for varyings. */
 	if (type_node->interpolation != GLSL_INTERP_NONE || type_node->centroid) {
@@ -2570,6 +2629,7 @@ check_prototype(
 	/* The return type. */
 	return_type = check_type(shader, node->child[0]);
 	check_float_precision(shader, node->child[0]->precision, return_type, node->line);
+	check_precision_type(shader, node->child[0]->precision, return_type, node->line);
 	if (node->child[0]->storage != GLSL_STORAGE_NONE && node->child[0]->storage != GLSL_STORAGE_CONST)
 		glsl_error(shader, node->line, "a return type cannot have a storage qualifier");
 	has_sampler = glsl_type_contains_sampler(return_type);
@@ -2686,6 +2746,7 @@ check_parameter(
 	if ((parameter->flags & GLSL_NODE_ARRAY) != 0U)
 		type = check_array(shader, type, parameter, parameter->child[1], parameter->line);
 	check_float_precision(shader, type_node->precision, type, parameter->line);
+	check_precision_type(shader, type_node->precision, type, parameter->line);
 	if (type->kind == GLSL_KIND_VOID) {
 		glsl_error(shader, parameter->line, "a parameter of type void");
 		type = glsl_type_error();

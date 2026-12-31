@@ -33,6 +33,11 @@
 #define PARSE_LEVEL_ADD		10U
 #define PARSE_LEVEL_MULTIPLY	11U
 
+/* The places of the qualifiers in OpenGL ES 1.00's order (0: a qualifier with no place in it). */
+#define PARSE_ORDER_INVARIANT	1U
+#define PARSE_ORDER_STORAGE	2U
+#define PARSE_ORDER_PRECISION	3U
+
 /*
  * A keyword's spelling, its value and the versions it is a keyword in.
  */
@@ -983,12 +988,24 @@ parse_qualifiers(
 	struct glsl_token *token;
 	unsigned keyword;
 	unsigned storage;
+	unsigned order;
+	unsigned last;
+	int ordered;
 
-	/* Qualifiers in any order; the checker judges their combination. */
+	/*
+	 * Qualifiers in any order, but for OpenGL ES 1.00's invariant, storage
+	 * (a parameter's const, then in, out or inout) and precision; the
+	 * checker judges their combination.
+	 */
+	ordered = 0;
+	if (shader->es && shader->version < GLSL_VERSION_ES300)
+		ordered = 1;
+	last = 0U;
 	for (;;) {
 		token = parse_peek(shader, 0U);
 		keyword = parse_classify(shader, token);
 		storage = GLSL_STORAGE_NONE;
+		order = 0U;
 
 		/* The keyword's meaning. */
 		switch (keyword) {
@@ -1027,6 +1044,7 @@ parse_qualifiers(
 			break;
 		case GLSL_K_INVARIANT:
 			type->invariant = 1U;
+			order = PARSE_ORDER_INVARIANT;
 			break;
 		case GLSL_K_PRECISE:
 			/* The shader's operations are then not contracted. */
@@ -1035,12 +1053,15 @@ parse_qualifiers(
 			break;
 		case GLSL_K_LOWP:
 			type->precision = GLSL_PRECISION_LOW;
+			order = PARSE_ORDER_PRECISION;
 			break;
 		case GLSL_K_MEDIUMP:
 			type->precision = GLSL_PRECISION_MEDIUM;
+			order = PARSE_ORDER_PRECISION;
 			break;
 		case GLSL_K_HIGHP:
 			type->precision = GLSL_PRECISION_HIGH;
+			order = PARSE_ORDER_PRECISION;
 			break;
 		case GLSL_K_BUFFER:
 			storage = GLSL_STORAGE_BUFFER;
@@ -1072,6 +1093,14 @@ parse_qualifiers(
 		default:
 			return;
 		}
+
+		/* A qualifier before one of an earlier place is an error in OpenGL ES 1.00. */
+		if (storage != GLSL_STORAGE_NONE)
+			order = PARSE_ORDER_STORAGE;
+		if (ordered && order != 0U && order < last)
+			glsl_error(shader, token->line, "'%.*s' is out of order (invariant, storage, then precision)", (int)token->length, token->text);
+		if (order > last)
+			last = order;
 
 		/* A second storage qualifier (other than "const in") is an error. */
 		if (storage != GLSL_STORAGE_NONE) {
