@@ -145,8 +145,12 @@ read_open(
 	/* Refuses a direction that is not one. */
 	if (request->direction < WB_IDB_NEXT || request->direction > WB_IDB_PREV_UNIQUE)
 		return WB_IDB_FAILED;
+
+	/* The two directions that walk towards the lower end. */
 	if (request->direction == WB_IDB_PREV || request->direction == WB_IDB_PREV_UNIQUE)
 		walk->backward = 1;
+
+	/* The two directions that give one record of each key. */
 	if (request->direction == WB_IDB_NEXT_UNIQUE || request->direction == WB_IDB_PREV_UNIQUE)
 		walk->unique = 1;
 
@@ -191,7 +195,6 @@ read_bounds(
 	struct read_walk *walk)
 {
 	const struct wb_idb_request *request;
-	int past;
 	int error;
 
 	/* The lower bound, with the past byte when an index key is left out. */
@@ -200,9 +203,10 @@ read_bounds(
 		error = wb_buffer_append(&walk->lower, request->lower.data, request->lower.length);
 		if (error != 0)
 			return WB_IDB_NO_MEMORY;
-		walk->range.lower_including = request->lower_including != 0;
-		past = walk->index != 0 && request->lower_including == 0;
-		if (past != 0) {
+		walk->range.lower_including = request->lower_including;
+
+		/* An index key that is left out: starts past all its records. */
+		if (walk->index != 0 && request->lower_including == 0) {
 			error = wb_buffer_append_byte(&walk->lower, READ_PAST_BYTE);
 			if (error != 0)
 				return WB_IDB_NO_MEMORY;
@@ -217,9 +221,10 @@ read_bounds(
 		error = wb_buffer_append(&walk->upper, request->upper.data, request->upper.length);
 		if (error != 0)
 			return WB_IDB_NO_MEMORY;
-		walk->range.upper_including = request->upper_including != 0;
-		past = walk->index != 0 && request->upper_including != 0;
-		if (past != 0) {
+		walk->range.upper_including = request->upper_including;
+
+		/* An index key that counts: ends past all its records. */
+		if (walk->index != 0 && request->upper_including != 0) {
 			error = wb_buffer_append_byte(&walk->upper, READ_PAST_BYTE);
 			if (error != 0)
 				return WB_IDB_NO_MEMORY;
@@ -352,7 +357,6 @@ read_target(
 	struct read_walk *walk)
 {
 	const struct wb_idb_request *request;
-	int past;
 	int whole;
 	int error;
 
@@ -362,16 +366,17 @@ read_target(
 	if (error != 0)
 		return WB_IDB_NO_MEMORY;
 
-	/* Then the primary key, or the past byte to be past every record of the index key. */
+	/* A primary key counts only over an index walked record by record. */
 	whole = 0;
 	if (walk->index != 0 && walk->unique == 0 && request->target_primary.length != 0)
 		whole = 1;
-	past = walk->index != 0 && walk->backward != 0 && whole == 0;
+
+	/* Then the primary key, or backward the past byte to start past every record of the index key. */
 	if (whole != 0) {
 		error = wb_buffer_append(&walk->target, request->target_primary.data, request->target_primary.length);
 		if (error != 0)
 			return WB_IDB_NO_MEMORY;
-	} else if (past != 0) {
+	} else if (walk->index != 0 && walk->backward != 0) {
 		error = wb_buffer_append_byte(&walk->target, READ_PAST_BYTE);
 		if (error != 0)
 			return WB_IDB_NO_MEMORY;
@@ -445,10 +450,12 @@ read_farther(
 		return;
 	}
 
-	/* The farther of the two in the direction of the walk; of equal ones the one that leaves the key out. */
+	/* Orders the two along the walk. */
 	order = wb_idb_key_compare(key, length, start->key, start->length);
 	if (walk->backward != 0)
 		order = -order;
+
+	/* The farther of the two; of equal ones the one that leaves the key out. */
 	if (order > 0) {
 		start->key = key;
 		start->length = length;
@@ -474,18 +481,22 @@ read_step(
 	int beyond;
 	int found;
 
-	/* The bound of the range the walk begins at. */
+	/* With nothing given the walk starts at its end of the tree. */
 	*present = 0;
 	memset(&start, 0, sizeof(start));
 	start.including = 1;
+
+	/* The bound of the range the walk begins at: the lower one forward, the upper one backward. */
 	if (walk->backward == 0 && walk->range.lower != NULL)
 		read_farther(walk, &start, walk->range.lower, walk->range.lower_length, walk->range.lower_including);
-	if (walk->backward != 0 && walk->range.upper != NULL)
+	else if (walk->backward != 0 && walk->range.upper != NULL)
 		read_farther(walk, &start, walk->range.upper, walk->range.upper_length, walk->range.upper_including);
 
-	/* Past the place of the last record, and at the target or past it. */
+	/* Past the place of the last record. */
 	if (walk->position.length != 0)
 		read_farther(walk, &start, walk->position.data, walk->position.length, 0);
+
+	/* At the target or past it. */
 	if (first != 0 && walk->target.length != 0)
 		read_farther(walk, &start, walk->target.data, walk->target.length, 1);
 
