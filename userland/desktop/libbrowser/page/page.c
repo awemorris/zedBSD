@@ -13762,7 +13762,7 @@ page_paint_patch_texts(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
+		if ((child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) || child->bidi_control) {
 			/* Its style has the element's color (box_anonymous_style), and so the marker and the ellipses of its lines. */
 			if (child->style->paint_color != from->paint_color || child->style->color != from->color) {
 				child->own_style->color = from->color;

@@ -498,7 +498,7 @@ static void inline_resolve(const struct layout_line *line, unsigned char *kind, 
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, const unsigned char *bases, int isolates, unsigned char *before, unsigned char *after);
 static int inline_plaintext(const struct layout_box *box);
-static void inline_paragraph_bases(const struct inline_piece *pieces, size_t count, int base, unsigned char *bases);
+static void inline_paragraph_bases(const struct inline_piece *pieces, size_t count, unsigned char *bases);
 static int inline_first_strong(const uint16_t *text, size_t length);
 static int inline_line_rtl(const struct layout_box *box, const struct inline_bidi_context *bidi, size_t bidi_start);
 static int inline_holds_right(const struct layout_box *block);
@@ -4779,7 +4779,7 @@ inline_build_lines(
 		bidi_context.base = inline_reorders(box) ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
 		bidi_context.bases = NULL;
 		if (plaintext) {
-			inline_paragraph_bases(pieces, count, bidi_context.base, bidi_store + 2U * (count + 1U));
+			inline_paragraph_bases(pieces, count, bidi_store + 2U * (count + 1U));
 			bidi_context.bases = bidi_store + 2U * (count + 1U);
 		}
 		inline_bidi_fill(pieces, count, bidi_context.base, bidi_context.bases, isolates, bidi_store, bidi_store + count + 1U);
@@ -7372,13 +7372,13 @@ inline_plaintext(const struct layout_box *box)
 
 /*
  * Gives each piece, and the end, the direction of its paragraph (a forced break ends one): that of its first strong
- * character outside isolated inline boxes, else base (UAX #9 rules P2 and P3).
+ * character outside isolated inline boxes, and left-to-right when it has none, an empty one too (UAX #9 rules P2 and
+ * P3).
  */
 static void
 inline_paragraph_bases(
 	const struct inline_piece *pieces,
 	size_t count,
-	int base,
 	unsigned char *bases)
 {
 	const struct layout_box *up;
@@ -7403,7 +7403,7 @@ inline_paragraph_bases(
 
 		/* The paragraph ends here: its pieces, and the end after the last one, take its direction. */
 		for (; start <= index; start++)
-			bases[start] = (unsigned char)(found != INLINE_BIDI_NEUTRAL ? found : base);
+			bases[start] = (unsigned char)(found != INLINE_BIDI_NEUTRAL ? found : INLINE_BIDI_LEFT);
 		found = INLINE_BIDI_NEUTRAL;
 	}
 }
