@@ -1,21 +1,26 @@
 #!/usr/bin/python3
-# Writes random but valid WebAssembly modules of integers for the test of the
+# Writes random but valid WebAssembly modules of numbers for the test of the
 # machine code (tests/browser-wasm-jit-random-host-test.sh): a line for each,
 # "<seed> <the module's bytes in hex>".  The same seed gives the same bytes.
 #
-# Each module has eight functions f0..f7 of up to four i32 or i64 parameters
-# and one i32 or i64 result, a memory of one page (at most three) exported as
-# "mem", three mutable globals (the fuel, an i32 and an i64), a table of eight
-# items of which one is null, and the functions "reset" (the fuel to 20000),
-# "fuel", "g0" and "g1".  Every function and every loop takes one of the fuel
-# and traps when none is left, so every call ends.  No floating point.
+# Each module has eight functions f0..f7 of up to four i32, i64, f32 or f64
+# parameters and one result of one of the four, a memory of one page (at most
+# three) exported as "mem", five mutable globals (the fuel, an i32, an i64, an
+# f32 and an f64), a table of eight items of which one is null, and the
+# functions "reset" (the fuel to 20000), "fuel", "g0", "g1", "g2" and "g3".
+# Every function and every loop takes one of the fuel and traps when none is
+# left, so every call ends.  Half of the floating-point constants are those at
+# the edges of the formats and of the integer conversions, NaNs among them.
 #   wasm-jit-modules.py SEED COUNT OUT
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
+import math
 import random
+import struct
 import sys
 
-I32, I64, FUNCREF, EXTERNREF = 0x7f, 0x7e, 0x70, 0x6f
+I32, I64, F32, F64, FUNCREF, EXTERNREF = 0x7f, 0x7e, 0x7d, 0x7c, 0x70, 0x6f
+NUMBERS = [I32, I64, F32, F64]
 FUNCTIONS = 8
 FUEL = 20000
 MAXIMUM_DEPTH = 5
@@ -39,6 +44,53 @@ LOADS32 = [(0x28, 2), (0x2c, 0), (0x2d, 0), (0x2e, 1), (0x2f, 1)]
 LOADS64 = [(0x29, 3), (0x30, 0), (0x31, 0), (0x32, 1), (0x33, 1), (0x34, 2), (0x35, 2)]
 STORES32 = [(0x36, 2), (0x3a, 0), (0x3b, 1)]
 STORES64 = [(0x37, 3), (0x3c, 0), (0x3d, 1), (0x3e, 2)]
+
+# The floating-point operations: of one operand (abs, neg, ceil, floor, trunc,
+# nearest, sqrt), of two (add, sub, mul, div, min, max, copysign), the
+# comparisons, the loads and the stores.
+UNARY32F = [0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x91]
+UNARY64F = [0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f]
+BINARY32F = [0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98]
+BINARY64F = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6]
+COMPARE32F = [0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x60]
+COMPARE64F = [0x61, 0x62, 0x63, 0x64, 0x65, 0x66]
+LOADS32F = [(0x2a, 2)]
+LOADS64F = [(0x2b, 3)]
+STORES32F = [(0x38, 2)]
+STORES64F = [(0x39, 3)]
+
+
+def bits32(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def bits64(value):
+    return struct.unpack("<Q", struct.pack("<d", value))[0]
+
+
+def below32(value):
+    # The single just below a positive one.
+    return bits32(value) - 1
+
+
+# The bits of the floating-point constants at the edges: the zeros and the small
+# numbers, the powers of two where the integer conversions and the rounding
+# change, the greatest and the smallest, the infinities and four kinds of NaN.
+EDGES32F = [bits32(v) for v in (0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 2.5,
+                                2.0 ** 31, -(2.0 ** 31), 2.0 ** 23, -(2.0 ** 23),
+                                2.0 ** 24 - 1, 2.0 ** 32, 2.0 ** 63, -(2.0 ** 63),
+                                2.0 ** 64, float("inf"), float("-inf"),
+                                2.0 ** -126, 2.0 ** -149, (2.0 - 2.0 ** -23) * 2.0 ** 127)]
+EDGES32F += [below32(2.0 ** 31), below32(2.0 ** 32), below32(2.0 ** 63), below32(2.0 ** 64),
+             0x7fc00000, 0x7fc00001, 0x7f800001, 0xffc00000]
+EDGES64F = [bits64(v) for v in (0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 2.5,
+                                2.0 ** 31, -(2.0 ** 31), 2.0 ** 31 - 1, 2.0 ** 31 + 1,
+                                -(2.0 ** 31 + 1), 2.0 ** 32 - 1, 2.0 ** 32, 2.0 ** 52,
+                                -(2.0 ** 52), 2.0 ** 52 - 0.5, 2.0 ** 53, -(2.0 ** 53),
+                                2.0 ** 63, -(2.0 ** 63), math.nextafter(2.0 ** 63, 0.0),
+                                2.0 ** 64, math.nextafter(2.0 ** 64, 0.0), sys.float_info.max,
+                                sys.float_info.min, 5e-324, float("inf"), float("-inf"))]
+EDGES64F += [0x7ff8000000000000, 0x7ff8000000000001, 0x7ff0000000000001, 0xfff8000000000000]
 
 
 def u(value):
@@ -86,6 +138,12 @@ def const64(value):
     return b"\x42" + s(signed(value, 64))
 
 
+def constant_float(kind, bits):
+    if kind == F32:
+        return b"\x43" + struct.pack("<I", bits)
+    return b"\x44" + struct.pack("<Q", bits)
+
+
 def get(index):
     return b"\x20" + u(index)
 
@@ -120,11 +178,14 @@ class Function:
         self.locals32 = list(range(count, count + 3))
         self.locals64 = list(range(count + 3, count + 5))
         self.references = list(range(count + 5, count + 7))
+        self.locals32f = list(range(count + 7, count + 9))
+        self.locals64f = list(range(count + 9, count + 11))
         self.counters = 0
-        self.first_counter = count + 7
+        self.first_counter = count + 11
         self.nodes = 0
-        self.gets32 = self.locals32 + [i for i, t in enumerate(self.parameters) if t == I32]
-        self.gets64 = self.locals64 + [i for i, t in enumerate(self.parameters) if t == I64]
+        self.locals = {I32: self.locals32, I64: self.locals64, F32: self.locals32f, F64: self.locals64f}
+        self.gets = {kind: self.locals[kind] + [i for i, t in enumerate(self.parameters) if t == kind]
+                     for kind in NUMBERS}
 
     def leaf(self, depth):
         self.nodes += 1
@@ -145,13 +206,99 @@ class Function:
             return self.expression32(depth)
         if kind == I64:
             return self.expression64(depth)
+        if kind == F32 or kind == F64:
+            return self.expression_float(kind, depth)
         return self.reference(depth)
 
-    def local32(self):
-        return self.rng.choice(self.gets32)
+    def local(self, kind):
+        return self.rng.choice(self.gets[kind])
 
-    def local64(self):
-        return self.rng.choice(self.gets64)
+    def real_constant(self, kind):
+        rng = self.rng
+        choice = rng.random()
+        if choice < 0.5:
+            bits = rng.choice(EDGES32F if kind == F32 else EDGES64F)
+        elif choice < 0.75:
+            value = float(rng.randrange(-20, 200))
+            bits = bits32(value) if kind == F32 else bits64(value)
+        else:
+            bits = rng.getrandbits(32 if kind == F32 else 64)
+        return constant_float(kind, bits)
+
+    def real_leaf(self, kind):
+        choice = self.rng.randrange(3)
+        if choice == 0:
+            return self.real_constant(kind)
+        if choice == 1:
+            return global_get(3 if kind == F32 else 4)
+        return get(self.local(kind))
+
+    def compare_float(self, depth):
+        rng = self.rng
+        kind = rng.choice([F32, F64])
+        if rng.random() < 0.15:
+            # The same value on both sides, which random operands seldom give.
+            left = right = self.real_leaf(kind)
+        else:
+            left = self.expression_float(kind, depth + 1)
+            right = self.real_constant(kind) if rng.random() < 0.35 else self.expression_float(kind, depth + 1)
+        return left + right + bytes([rng.choice(COMPARE32F if kind == F32 else COMPARE64F)])
+
+    def saturating(self, wide, depth):
+        rng = self.rng
+        source = rng.choice([F32, F64])
+        number = (4 if wide else 0) + (2 if source == F64 else 0) + rng.randrange(2)
+        return self.expression_float(source, depth + 1) + b"\xfc" + u(number)
+
+    def trapping(self, wide, depth):
+        rng = self.rng
+        source = rng.choice([F32, F64])
+        opcode = (0xae if wide else 0xa8) + (2 if source == F64 else 0) + rng.randrange(2)
+        code = self.expression_float(source, depth + 1)
+        if rng.random() < 0.9:
+            # Held within a billion on each side, so that most conversions do not trap.
+            low, high = (bits32(-1e9), bits32(1e9)) if source == F32 else (bits64(-1e9), bits64(1e9))
+            minimum, maximum = (0x96, 0x97) if source == F32 else (0xa4, 0xa5)
+            code += constant_float(source, low) + bytes([maximum]) + constant_float(source, high) + bytes([minimum])
+        return code + bytes([opcode])
+
+    def reinterpret(self, wide, depth):
+        if wide:
+            return self.expression_float(F64, depth + 1) + b"\xbd"
+        return self.expression_float(F32, depth + 1) + b"\xbc"
+
+    def expression_float(self, kind, depth):
+        rng = self.rng
+        if self.leaf(depth):
+            return self.real_leaf(kind)
+        choice = rng.randrange(100)
+        if choice < 30:
+            left = self.expression_float(kind, depth + 1)
+            right = self.real_constant(kind) if rng.random() < 0.35 else self.expression_float(kind, depth + 1)
+            return left + right + bytes([rng.choice(BINARY32F if kind == F32 else BINARY64F)])
+        if choice < 48:
+            operand = self.expression_float(kind, depth + 1)
+            return operand + bytes([rng.choice(UNARY32F if kind == F32 else UNARY64F)])
+        if choice < 56:
+            return self.load(kind, depth)
+        if choice < 71:
+            return self.block_value(kind, depth)
+        if choice < 81:
+            code = self.call(kind, depth)
+            if code is not None:
+                return code
+        if choice < 87:
+            if kind == F32:
+                return self.expression32(depth + 1) + b"\xbe"
+            return self.expression64(depth + 1) + b"\xbf"
+        # A conversion from an integer of either width and sign, or from the other format.
+        number = rng.randrange(5)
+        if number == 4:
+            if kind == F32:
+                return self.expression_float(F64, depth + 1) + b"\xb6"
+            return self.expression_float(F32, depth + 1) + b"\xbb"
+        operand = self.expression32(depth + 1) if number < 2 else self.expression64(depth + 1)
+        return operand + bytes([(0xb2 if kind == F32 else 0xb7) + number])
 
     def reference(self, depth):
         rng = self.rng
@@ -180,7 +327,7 @@ class Function:
         return self.rng.choice(FAR_OFFSETS)
 
     def load(self, kind, depth):
-        opcode, alignment = self.rng.choice(LOADS32 if kind == I32 else LOADS64)
+        opcode, alignment = self.rng.choice({I32: LOADS32, I64: LOADS64, F32: LOADS32F, F64: LOADS64F}[kind])
         return self.address(depth) + bytes([opcode]) + u(self.rng.randrange(alignment + 1)) + u(self.offset())
 
     def block_value(self, kind, depth):
@@ -197,7 +344,7 @@ class Function:
         if choice == 2:
             return (self.expression(kind, inner) + self.expression(kind, inner) +
                     self.condition(inner) + b"\x1b")
-        local = rng.choice(self.locals32 if kind == I32 else self.locals64)
+        local = rng.choice(self.locals[kind])
         return self.expression(kind, inner) + tee(local)
 
     def call(self, result, depth):
@@ -244,6 +391,8 @@ class Function:
 
     def condition(self, depth):
         rng = self.rng
+        if rng.random() < 0.08:
+            return self.compare_float(depth)
         if rng.random() < 0.7:
             wide = rng.random() < 0.3
             if wide:
@@ -261,7 +410,17 @@ class Function:
                 return self.constant(False)
             if choice == 1:
                 return global_get(1)
-            return get(self.local32())
+            return get(self.local(I32))
+        # What takes floating-point values: 17 of 100.
+        choice = rng.randrange(100)
+        if choice < 8:
+            return self.compare_float(depth)
+        if choice < 12:
+            return self.saturating(False, depth)
+        if choice < 14:
+            return self.trapping(False, depth)
+        if choice < 17:
+            return self.reinterpret(False, depth)
         choice = rng.randrange(100)
         if choice < 30:
             return self.binary(False, rng.choice(BINARY32), depth)
@@ -290,7 +449,7 @@ class Function:
             code = self.call(I32, depth)
             if code is not None:
                 return code
-        return get(self.local32())
+        return get(self.local(I32))
 
     def expression64(self, depth):
         rng = self.rng
@@ -300,7 +459,15 @@ class Function:
                 return self.constant(True)
             if choice == 1:
                 return global_get(2)
-            return get(self.local64())
+            return get(self.local(I64))
+        # What takes floating-point values: 9 of 100.
+        choice = rng.randrange(100)
+        if choice < 4:
+            return self.saturating(True, depth)
+        if choice < 6:
+            return self.trapping(True, depth)
+        if choice < 9:
+            return self.reinterpret(True, depth)
         choice = rng.randrange(100)
         if choice < 35:
             return self.binary(True, rng.choice(BINARY64), depth)
@@ -316,7 +483,7 @@ class Function:
             code = self.call(I64, depth)
             if code is not None:
                 return code
-        return get(self.local64())
+        return get(self.local(I64))
 
     def fuel(self):
         return (global_get(0) + const32(1) + b"\x6b" + global_set(0) +
@@ -327,17 +494,17 @@ class Function:
         inner = depth + 1
         choice = rng.randrange(100)
         if choice < 14:
-            kind = rng.choice([I32, I64])
-            local = rng.choice(self.locals32 if kind == I32 else self.locals64)
+            kind = rng.choice(NUMBERS)
+            local = rng.choice(self.locals[kind])
             return self.expression(kind, inner) + put(local)
         if choice < 17:
             return self.reference(inner) + put(rng.choice(self.references))
         if choice < 25:
-            number = rng.choice([1, 2])
-            return self.expression(I32 if number == 1 else I64, inner) + global_set(number)
+            number = rng.choice([1, 2, 3, 4])
+            return self.expression(NUMBERS[number - 1], inner) + global_set(number)
         if choice < 34:
-            kind = rng.choice([I32, I64])
-            opcode, alignment = rng.choice(STORES32 if kind == I32 else STORES64)
+            kind = rng.choice(NUMBERS)
+            opcode, alignment = rng.choice({I32: STORES32, I64: STORES64, F32: STORES32F, F64: STORES64F}[kind])
             return (self.address(inner) + self.expression(kind, inner) + bytes([opcode]) +
                     u(rng.randrange(alignment + 1)) + u(self.offset()))
         if choice < 37:
@@ -380,11 +547,11 @@ class Function:
             return (self.condition(inner) + b"\x04\x40" + self.expression(self.result, inner) +
                     b"\x0f\x0b")
         if choice < 90:
-            result = rng.choice([I32, I64])
+            result = rng.choice(NUMBERS)
             code = self.call(result, inner)
             if code is not None:
                 return code + b"\x1a"
-        kind = rng.choice([I32, I64])
+        kind = rng.choice(NUMBERS)
         return self.expression(kind, inner) + b"\x1a"
 
     def statements(self, depth, most):
@@ -392,7 +559,8 @@ class Function:
 
     def body(self):
         code = self.fuel() + self.statements(0, 5) + self.expression(self.result, 0) + b"\x0b"
-        declared = [u(3) + bytes([I32]), u(2) + bytes([I64]), u(2) + bytes([FUNCREF])]
+        declared = [u(3) + bytes([I32]), u(2) + bytes([I64]), u(2) + bytes([FUNCREF]),
+                    u(2) + bytes([F32]), u(2) + bytes([F64])]
         if self.counters:
             declared.append(u(self.counters) + bytes([I32]))
         return vec(declared) + code
@@ -404,8 +572,8 @@ class Module:
         self.types = []
         self.signatures = []
         for _ in range(FUNCTIONS):
-            parameters = tuple(self.rng.choice([I32, I64]) for _ in range(self.rng.randrange(5)))
-            self.signatures.append((parameters, self.rng.choice([I32, I64])))
+            parameters = tuple(self.rng.choice(NUMBERS) for _ in range(self.rng.randrange(5)))
+            self.signatures.append((parameters, self.rng.choice(NUMBERS)))
         null = self.rng.randrange(FUNCTIONS)
         order = list(range(FUNCTIONS))
         self.rng.shuffle(order)
@@ -424,6 +592,8 @@ class Module:
             ("fuel", ((), I32), b"\x00" + global_get(0) + b"\x0b"),
             ("g0", ((), I32), b"\x00" + global_get(1) + b"\x0b"),
             ("g1", ((), I64), b"\x00" + global_get(2) + b"\x0b"),
+            ("g2", ((), F32), b"\x00" + global_get(3) + b"\x0b"),
+            ("g3", ((), F64), b"\x00" + global_get(4) + b"\x0b"),
         ]
         for _, signature, body in helpers:
             function_types.append(self.type_of(signature))
@@ -444,6 +614,8 @@ class Module:
             bytes([I32, 1]) + const32(FUEL) + b"\x0b",
             bytes([I32, 1]) + const32(rng.getrandbits(32)) + b"\x0b",
             bytes([I64, 1]) + const64(rng.getrandbits(64)) + b"\x0b",
+            bytes([F32, 1]) + constant_float(F32, rng.choice(EDGES32F)) + b"\x0b",
+            bytes([F64, 1]) + constant_float(F64, rng.choice(EDGES64F)) + b"\x0b",
         ]))
         exports = [string("f%d" % i) + b"\x00" + u(i) for i in range(FUNCTIONS)]
         exports += [string(name) + b"\x00" + u(FUNCTIONS + i) for i, (name, _, _) in enumerate(helpers)]

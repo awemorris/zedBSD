@@ -656,11 +656,15 @@ se_ui_titlebar_state(
 	if (app->history_index > 0)
 		state->can_back = 1;
 
-	/* A search shown can always go back to its page, and About's licenses to About. */
+	/* A search shown can always go back to its page. */
 	if (app->search.active != 0)
 		state->can_back = 1;
+
+	/* About's licenses can always go back to About. */
 	if (app->page == SE_PAGE_ABOUT && app->licenses.view != SE_LICENSES_ABOUT)
 		state->can_back = 1;
+
+	/* A step after, when the history has one. */
 	state->can_forward = 0;
 	if (app->history_index + 1 < app->history_count)
 		state->can_forward = 1;
@@ -756,10 +760,16 @@ se_ui_menu_state(
 	/* The history's steps, the list and the page. */
 	if (app->history_index > 0)
 		state->can_back = 1;
+
+	/* About's licenses can always go back to About. */
 	if (app->page == SE_PAGE_ABOUT && app->licenses.view != SE_LICENSES_ABOUT)
 		state->can_back = 1;
+
+	/* A step after, when the history has one. */
 	if (app->history_index + 1 < app->history_count)
 		state->can_forward = 1;
+
+	/* The list and the page. */
 	state->sidebar = app->show_sidebar;
 	state->page = app->page;
 }

@@ -776,7 +776,7 @@ Settings              compositor                    sessiond             passkey
 
 **What Settings and the screens are told.** Settings hears the state of the
 PIN (none, a PIN, or a Secure PIN) and whether the computer can hold a Secure
-PIN; the desktop tells it that it cannot until a screen offers to set one up.
+PIN, which is whether `/dev/security0` is there.
 The login screen, the lock screen and the card name a Secure PIN by its own
 name. When the chip does not judge it (`chip-gone`, `device`) they say that the
 Secure PIN cannot be used now, with what is left to sign in with (the password,
