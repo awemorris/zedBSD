@@ -372,8 +372,6 @@ static void style_camel_case(const char *name, int capital, char out[STYLE_NAME_
 static int style_is_space(uint16_t unit);
 static int style_member_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_member_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int style_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int style_css_escape(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_number_maybe(const struct vm_string *name, const struct vm_string *value);
 static int style_integer_name(const struct vm_string *name, const char *ascii);
 static int style_zero_length_name(const struct vm_string *name, const char *ascii);
@@ -431,11 +429,6 @@ int
 bind_style_install(
 	struct bind_window *window)
 {
-	struct vm_object *made;
-	vm_value css;
-	vm_value existing;
-	vm_value key;
-	size_t mark;
 	int status;
 
 	/* The accessors, listed once and added at once. */
@@ -445,44 +438,8 @@ bind_style_install(
 	if (status != 0)
 		return status;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &css);
-	vm_pin_local(window->realm->heap, &existing);
-	css = VM_VALUE_EMPTY;
-
-	/* The prelude may have made the CSS namespace already (it adds methods written in the page's own language). */
-	key = vm_key_from_ascii(window->realm->heap, "CSS");
-	if (key != VM_VALUE_EMPTY) {
-		status = vm_object_get(window->realm->heap, window->realm->global, key, &existing);
-		if (status == 0 && vm_value_is_object(existing))
-			css = vm_value_cell(vm_object_of(existing));
-	}
-
-	/* The CSS namespace consults the same declaration parser as inline style. */
-	if (css == VM_VALUE_EMPTY) {
-		made = vm_object_create(window->realm->heap, window->realm->object_prototype);
-		if (made == NULL)
-			return vm_pin_return(window->realm->heap, mark, ENOMEM);
-		css = vm_value_cell(made);
-		status = js_builtin_value(window->realm, window->realm->global, "CSS", css, JS_BUILTIN_METHOD);
-		if (status != 0)
-			return vm_pin_return(window->realm->heap, mark, status);
-	}
-	status = bind_define_operation(window->realm, vm_object_of(css), "supports", 1, style_css_supports);
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-	status = bind_define_operation(window->realm, vm_object_of(css), "escape", 1, style_css_escape);
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-
-	/* The namespace names itself to Object.prototype.toString. */
-	status = bind_define_tag(window->realm, vm_object_of(css), "CSS");
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-
 	/* Succeeded: the prototype has the accessors. */
-	return vm_pin_return(window->realm->heap, mark, 0);
+	return 0;
 }
 
 /*
@@ -758,8 +715,8 @@ bind_element_style_put(
 }
 
 /* Answers CSS.supports for a property and a value, or for a condition as @supports takes it. */
-static int
-style_css_supports(
+int
+bind_css_supports(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -821,8 +778,8 @@ style_css_supports(
 }
 
 /* Answers CSS.escape: an identifier written as CSSOM serializes one. */
-static int
-style_css_escape(
+int
+bind_css_escape(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,

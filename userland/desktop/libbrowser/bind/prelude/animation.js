@@ -2433,11 +2433,9 @@
       p = ease(t.easing, p);
       return framesValue(el, prop, frames, p, underlying, function (x) { return x; }, anim._composite || 'replace');
     }
-    // Whether an @supports condition holds.  CSS.supports is set up after the prelude runs, so it is taken at the first use.
-    var cssSupports = null;
+    // Whether an @supports condition holds, as CSS.supports says it, which a page cannot replace.
     function conditionSupported(text) {
-      if (!cssSupports && g.CSS) cssSupports = g.CSS.supports;
-      return !cssSupports || cssSupports(text);
+      return native.cssSupports(text);
     }
     // The keyframes of an @keyframes rule for one property: [{offset, value, easing, composite}], and the rule's other properties' names.
     var keyframesCache = new Map();
@@ -2701,24 +2699,21 @@
     // ---- registered custom properties (CSS.registerProperty): the engine keeps the registrations; the names are noted to refuse a second one.
     var registered = {};
     function domError(message, name) { return new DOMException(message, name); }
-    if (!g.CSS) def(g, 'CSS', {});
-    if (g.CSS && !g.CSS.registerProperty) {
-      def(g.CSS, 'registerProperty', function registerProperty(descriptor) {
-        var name, syntax, inherits, initial;
-        if (descriptor === null || typeof descriptor !== 'object') throw new TypeError('registerProperty needs a descriptor');
-        if (descriptor.inherits === undefined) throw new TypeError('inherits is required');
-        inherits = !!descriptor.inherits;
-        initial = descriptor.initialValue === undefined ? null : String(descriptor.initialValue);
-        if (descriptor.name === undefined) throw new TypeError('name is required');
-        name = String(descriptor.name);
-        syntax = descriptor.syntax === undefined ? '*' : String(descriptor.syntax);
-        if (name.length < 3 || name.charAt(0) !== '-' || name.charAt(1) !== '-') throw domError('The property name must start with --', 'SyntaxError');
-        if (OBJECT_HAS_OWN(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
-        if (typeof native.registerProperty === 'function' && !native.registerProperty(name, syntax, inherits, initial === null ? undefined : initial))
-          throw domError('The property registration is not valid', 'SyntaxError');
-        registered[name] = true;
-      });
-    }
+    native.keepCss('registerProperty', function registerProperty(descriptor) {
+      var name, syntax, inherits, initial;
+      if (descriptor === null || typeof descriptor !== 'object') throw new TypeError('registerProperty needs a descriptor');
+      if (descriptor.inherits === undefined) throw new TypeError('inherits is required');
+      inherits = !!descriptor.inherits;
+      initial = descriptor.initialValue === undefined ? null : String(descriptor.initialValue);
+      if (descriptor.name === undefined) throw new TypeError('name is required');
+      name = String(descriptor.name);
+      syntax = descriptor.syntax === undefined ? '*' : String(descriptor.syntax);
+      if (name.length < 3 || name.charAt(0) !== '-' || name.charAt(1) !== '-') throw domError('The property name must start with --', 'SyntaxError');
+      if (OBJECT_HAS_OWN(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
+      if (typeof native.registerProperty === 'function' && !native.registerProperty(name, syntax, inherits, initial === null ? undefined : initial))
+        throw domError('The property registration is not valid', 'SyntaxError');
+      registered[name] = true;
+    });
     var nativeGetComputedStyle = g.getComputedStyle;
     if (typeof nativeGetComputedStyle === 'function') {
       def(g, 'getComputedStyle', function getComputedStyle(element) {

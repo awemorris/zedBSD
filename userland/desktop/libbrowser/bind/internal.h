@@ -953,6 +953,9 @@ struct bind_window {
 	struct vm_cell *selection_hook;
 	/* The prelude's function that edits an editing host (NULL until the prelude sets it). */
 	struct vm_cell *editing_hook;
+	/* The prelude's CSS.registerProperty and the getter of CSS.highlights, which the CSS namespace calls (NULL until the prelude keeps them). */
+	struct vm_cell *css_register_property;
+	struct vm_cell *css_highlights;
 	/* The prelude's function that hands the custom highlights over, and the engine's copy of them (highlight.c; NULL until one changes). */
 	struct vm_cell *highlight_hook;
 	struct bind_highlights *highlights;
@@ -2260,6 +2263,12 @@ int bind_session_storage(struct vm_realm *realm, vm_value this_value, const vm_v
 
 /* The inline style (style.c). */
 int bind_style_install(struct bind_window *window);
+/* CSS.supports and CSS.escape, which the table of the CSS namespace names. */
+int bind_css_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_css_escape(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* CSS.registerProperty and CSS.highlights, whose functions the prelude keeps in the window (typed-om.c). */
+int bind_css_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_css_highlights(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_style_property_name(struct vm_realm *realm, struct wb_units *units, struct vm_string **name);
 int bind_style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
 int bind_style_is_shorthand(const struct vm_string *name);

@@ -156,6 +156,64 @@ bind_typed_om_install(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
+/* CSS.registerProperty: the function the prelude keeps in the window, called with the arguments as they are. */
+int
+bind_css_register_property(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A window whose prelude has not kept it has none. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->css_register_property == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	status = vm_call(realm, vm_value_cell(window->css_register_property), VM_VALUE_UNDEFINED, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the property is registered. */
+	return 0;
+}
+
+/* CSS.highlights: the getter the prelude keeps in the window. */
+int
+bind_css_highlights(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window whose prelude has not kept it has none. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->css_highlights == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	status = vm_call(realm, vm_value_cell(window->css_highlights), VM_VALUE_UNDEFINED, NULL, 0U, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the registry. */
+	return 0;
+}
+
 /*
  * number(value): a finite number with six significant digits, as a value's
  * text shows it ("0.333333", "1.23457e+06", "1e-07"; -0 is "0").  The

@@ -5898,6 +5898,8 @@ window_trace(
 	vm_heap_visit(heap, &window->fullscreen_asker);
 	vm_heap_visit(heap, &window->fullscreen_leaver);
 	vm_heap_visit(heap, &window->close_hook);
+	vm_heap_visit(heap, &window->css_register_property);
+	vm_heap_visit(heap, &window->css_highlights);
 	for (held = 0; held < window->fullscreen_elements.count; held++)
 		vm_heap_visit(heap, (struct vm_cell **)wb_vector_at(&window->fullscreen_elements, held));
 	vm_heap_visit(heap, &window->clipboard_hook);

@@ -148,6 +148,7 @@ static int prelude_popup_requested(int named, const int *state);
 static void prelude_open_tokens(const char *rel, const char *features, struct prelude_open_features *asked);
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_keep_css(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_sources(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -714,6 +715,43 @@ prelude_window_origin(
 {
 	/* The origin the window's document runs with, decided before the window's script does. */
 	return wb_buffer_append_string(origin, bind_window_origin(window)->text);
+}
+
+/* keepCss(name, function): keeps the function of the CSS namespace that the prelude writes, for the namespace's table to call. */
+static int
+prelude_keep_css(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_string *name;
+	struct bind_window *window;
+	vm_value given;
+	vm_value function;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The prelude passes the member's name and its function. */
+	given = js_argument(args, count, 0);
+	function = js_argument(args, count, 1);
+	if (!vm_value_is_string(given) || !vm_value_is_callable(function))
+		return EINVAL;
+	name = (const struct vm_string *)vm_value_as_cell(given);
+
+	/* Only the two members the engine cannot make. */
+	window = bind_window_of(realm);
+	if (vm_string_equal_ascii(name, "registerProperty"))
+		window->css_register_property = vm_value_as_cell(function);
+	else if (vm_string_equal_ascii(name, "highlights"))
+		window->css_highlights = vm_value_as_cell(function);
+	else
+		return EINVAL;
+
+	/* Succeeded: the window keeps it. */
+	return 0;
 }
 
 /* keepListeners(value): keeps a value of this window for the document that replaces its frame's initial about:blank one, with the window's origin. */
@@ -16217,6 +16255,14 @@ bind_install_prelude(
 		status = bind_typed_om_install(realm, vm_object_of(natives));
 	if (status == 0)
 		status = bind_abort_install(realm, vm_object_of(natives));
+	if (status == 0)
+		status = js_builtin_function(realm, "keepCss", 2, prelude_keep_css, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "keepCss", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cssSupports", 2, bind_css_supports, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssSupports", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)
