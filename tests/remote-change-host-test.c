@@ -129,6 +129,8 @@ struct spy {
 	unsigned closed;
 	const struct rf_file *watched;	/* one handle whose closes are counted, until its place is given again */
 	unsigned watched_closes;
+	const struct rf_file *last_file;	/* the one the last write went through */
+	unsigned closes_before_resize;	/* of the watched handle, when the file was last cut or lengthened */
 	int write_failed;		/* a write failed and its handle has not been closed yet */
 	unsigned used_after_failure;	/* calls that change a file, or an open, while write_failed */
 	struct rf_server *server;
@@ -306,7 +308,7 @@ static int spy_look(void *server, struct rf_call *call, const char *path, int fo
 static void slow_change(struct world *world, struct content *content, unsigned char **bytes, size_t *size);
 static void held_begin(struct world *world, struct rf_change **change, int *descriptor);
 static void *writer_main(void *argument);
-static int sweep_point(int op, unsigned nth, int mode, int error, int persist, int synced, int other);
+static int sweep_point(int op, unsigned nth, int mode, int error, int persist, int synced, int other, int grows);
 static void sweep_ask(struct world *world);
 static void on_stored(void *context, uint64_t node, const struct rf_info *info, const struct timespec *modified, const struct timespec *changed);
 static void on_ended(void *context, uint64_t node);
@@ -393,6 +395,22 @@ static void test_begin_together(void);
 static void grow_as_theirs(void *server);
 static void shrink_as_theirs(void *server);
 static void test_judged_handle(void);
+static int wait_stopped(struct world *world);
+static int stopped_with(struct world *world, int error);
+static size_t server_length(struct world *world, const char *path);
+static int server_starts(struct world *world, const char *path, const unsigned char *bytes, size_t size);
+static void append_far(void *server);
+static int tail_there(struct world *world, const char *path, size_t offset);
+static void test_no_room(void);
+static void test_no_room_appended(void);
+static void test_no_room_overwriting(void);
+static void test_grown_resumed(void);
+static void test_grown_refused(void);
+static void test_grown_eio(void);
+static void test_flush_late(void);
+static void test_shrink_appended(void);
+static void test_taken_over_restore(void);
+static void test_flush_wait(void);
 
 int
 main(
@@ -453,6 +471,7 @@ main(
 	test_begin_together();
 	test_long_compare();
 	test_disk_full();
+	test_flush_wait();
 
 	/* What another writes, and the sweep, with every kind of server; the thread sanitizer takes one. */
 	for (index = 0; index < sizeof(server_kinds) / sizeof(server_kinds[0]); index++) {
@@ -476,6 +495,15 @@ main(
 		test_judged_handle();
 		test_time_refused();
 		test_partial_room();
+		test_no_room();
+		test_no_room_appended();
+		test_no_room_overwriting();
+		test_grown_resumed();
+		test_grown_refused();
+		test_grown_eio();
+		test_flush_late();
+		test_shrink_appended();
+		test_taken_over_restore();
 		test_single_failures();
 		test_sweep();
 	}
@@ -730,6 +758,7 @@ spy_write(
 	if (what == SPY_STALL)
 		stall_start();
 	(void)pthread_mutex_lock(&spy.lock);
+	spy.last_file = file;
 	if (spy.writes < SPY_WRITES) {
 		spy.write_offset[spy.writes] = offset;
 		spy.write_size[spy.writes] = size;
@@ -788,6 +817,9 @@ spy_resize(
 
 	error = 0;
 	what = spy_step(SPY_RESIZE, server, &error);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.closes_before_resize = spy.watched_closes;
+	(void)pthread_mutex_unlock(&spy.lock);
 	spy_changes_file();
 	if (what == SPY_ERRNO)
 		return error;
@@ -1124,6 +1156,8 @@ spy_reset(
 	spy.closed = 0;
 	spy.watched = NULL;
 	spy.watched_closes = 0;
+	spy.last_file = NULL;
+	spy.closes_before_resize = 0;
 	spy.write_failed = 0;
 	spy.used_after_failure = 0;
 	spy.server = NULL;
@@ -3192,9 +3226,9 @@ sweep_ask(
 }
 
 /*
- * One point of the sweep: a change of three units and a shrink, with the
- * fault at the nth call of op.  synced: it is also synced while it is written,
- * twice.  other 1: another client puts its file at the name when the fault
+ * One point of the sweep: a change of three units and a shrink, or (grows) one
+ * that only adds three units to five, with the fault at the nth call of op.
+ * synced: it is also synced while it is written, twice.  other 1: another client puts its file at the name when the fault
  * fires; other 2: it writes into the file once the change is blocked.  Returns
  * 0 when the op was never called that often.
  */
@@ -3252,7 +3286,8 @@ sweep_point(
 	int error,
 	int persist,
 	int synced,
-	int other)
+	int other,
+	int grows)
 {
 	struct world world;
 	struct content content;
@@ -3280,7 +3315,10 @@ sweep_point(
 	server_put(&world, "a.txt", 5U * UNIT, 1);
 	content_open(&world, "a.txt", &content);
 	content_begin(&world, &content);
-	content_write(&content, 10, 100, 2);
+	if (grows != 0)
+		content_write(&content, 5U * UNIT, UNIT, 2);
+	else
+		content_write(&content, 10, 100, 2);
 	spy_plan(op, nth, mode, error, persist);
 	(void)pthread_mutex_lock(&spy.lock);
 	spy.replace_at_fault = other == 1;
@@ -3290,8 +3328,12 @@ sweep_point(
 		rf_changes_sync(world.changes, content.change, result_done, &first);
 		CHECK(result_wait(&first, LONG_MS) != -1);
 	}
-	content_write(&content, 2U * UNIT + 10U, 100, 2);
-	CHECK(ftruncate(content.descriptor, (off_t)(3U * UNIT + 40000U)) == 0);
+	if (grows != 0) {
+		content_write(&content, 6U * UNIT, 2U * UNIT, 2);
+	} else {
+		content_write(&content, 2U * UNIT + 10U, 100, 2);
+		CHECK(ftruncate(content.descriptor, (off_t)(3U * UNIT + 40000U)) == 0);
+	}
 	if (synced != 0) {
 		result_open(&second);
 		rf_changes_sync(world.changes, content.change, result_done, &second);
@@ -3361,6 +3403,14 @@ sweep_point(
 		if (single != 0)
 			CHECK(reached == 0);
 	}
+	/*
+	 * A server without room has the file as it was or as it was synced or
+	 * released, never a part of what it grew by.
+	 */
+	if (grows != 0 && persist != 0 && error == ENOSPC) {
+		CHECK(server_is(&world, "a.txt", bytes, 5U * UNIT) || server_is(&world, "a.txt", bytes, 6U * UNIT) ||
+		      server_is(&world, "a.txt", bytes, size));
+	}
 	/* A short silence stops nothing: all of it arrives. */
 	if (mode == SPY_STALL) {
 		CHECK(wait_ended(&world, 1, LONG_MS));
@@ -3370,7 +3420,7 @@ sweep_point(
 	}
 	stall_end();
 	if (test_failures != before)
-		fprintf(stderr, "sweep: op %d nth %u mode %d errno %d persist %d synced %d other %d\n", op, nth, mode, error, persist, synced, other);
+		fprintf(stderr, "sweep: op %d nth %u mode %d errno %d persist %d synced %d other %d grows %d\n", op, nth, mode, error, persist, synced, other, grows);
 
 	free(bytes);
 	content_close(&content);
@@ -3815,7 +3865,10 @@ test_time_refused(void)
 	printf("the time refused: saved, with the time of the writing\n");
 }
 
-/* A write that fills the server writes a part of it: the file is still the change's own when room is made. */
+/*
+ * A write that fills the server writes a part of it, which is cut off again:
+ * the file is still the change's own when room is made.
+ */
 static void
 test_partial_room(void)
 {
@@ -3842,11 +3895,11 @@ test_partial_room(void)
 	rf_fake_set(world.host, &plan);
 	spy_plan(0, 0, SPY_PASS, 0, 0);
 	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
-	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(wait_stopped(&world));
 	bytes = NULL;
 	length = 0;
 	CHECK(rf_fake_get(world.host, "a.txt", &bytes, &length) == 0);
-	CHECK(length == 3U * UNIT + 1000U);
+	CHECK(length == 2U * UNIT);
 	free(bytes);
 
 	/* Room is made and the program saves again. */
@@ -3862,7 +3915,7 @@ test_partial_room(void)
 	(void)close(descriptor);
 	content_close(&content);
 	world_close(&world);
-	printf("a write partly taken by a full server: sent whole when there is room\n");
+	printf("a write partly taken by a full server: cut off again, sent whole when there is room\n");
 }
 
 /*
@@ -4478,11 +4531,19 @@ test_sweep(void)
 					/* Another client's writing is tried with the single faults. */
 					for (other = 0; other < (persist ? 1 : 3); other++) {
 						for (nth = 1; nth <= 12U; nth++) {
-							reached = sweep_point(ops[op], nth, mode, error, persist, synced, other);
+							reached = sweep_point(ops[op], nth, mode, error, persist, synced, other, 0);
 							if (reached == 0)
 								break;
 							points++;
 						}
+					}
+
+					/* The growing file, without another client. */
+					for (nth = 1; nth <= 12U; nth++) {
+						reached = sweep_point(ops[op], nth, mode, error, persist, synced, 0, 1);
+						if (reached == 0)
+							break;
+						points++;
 					}
 				}
 			}
@@ -4491,7 +4552,13 @@ test_sweep(void)
 	/* The server falls silent for a short while in each write. */
 	for (synced = 0; synced < 2; synced++) {
 		for (nth = 1; nth <= 12U; nth++) {
-			reached = sweep_point(SPY_WRITE, nth, SPY_STALL, 0, 0, synced, 0);
+			reached = sweep_point(SPY_WRITE, nth, SPY_STALL, 0, 0, synced, 0, 0);
+			if (reached == 0)
+				break;
+			points++;
+		}
+		for (nth = 1; nth <= 12U; nth++) {
+			reached = sweep_point(SPY_WRITE, nth, SPY_STALL, 0, 0, synced, 0, 1);
 			if (reached == 0)
 				break;
 			points++;
@@ -5359,4 +5426,625 @@ test_silent_long(void)
 	free(mine);
 	content_close(&content);
 	world_close(&world);
+}
+
+/*
+ * Waits until a change is blocked and no sender has any, so that what its
+ * round did after blocking it is done.
+ */
+static int
+wait_stopped(
+	struct world *world)
+{
+	struct rf_change *change;
+	unsigned waiting;
+	unsigned blocked;
+	int64_t until;
+	int busy;
+
+	until = now_ms() + LONG_MS;
+	for (;;) {
+		counts(world, &waiting, &blocked);
+		busy = 0;
+		(void)pthread_mutex_lock(&world->changes->lock);
+		for (change = world->changes->list; change != NULL; change = change->next) {
+			if (change->busy != 0)
+				busy = 1;
+		}
+		(void)pthread_mutex_unlock(&world->changes->lock);
+		if (blocked != 0 && busy == 0)
+			return 1;
+		if (now_ms() >= until)
+			return 0;
+		pause_ms(2);
+	}
+}
+
+/* 1 when the change the node has is blocked with error. */
+static int
+stopped_with(
+	struct world *world,
+	int error)
+{
+	struct rf_change *change;
+	int found;
+
+	found = 0;
+	(void)pthread_mutex_lock(&world->changes->lock);
+	for (change = world->changes->list; change != NULL; change = change->next) {
+		if (change->held_by == NULL && change->blocked == error)
+			found = 1;
+	}
+	(void)pthread_mutex_unlock(&world->changes->lock);
+	return found;
+}
+
+static size_t
+server_length(
+	struct world *world,
+	const char *path)
+{
+	void *there;
+	size_t length;
+
+	there = NULL;
+	length = 0;
+	if (rf_fake_get(world->host, path, &there, &length) != 0)
+		return 0;
+	free(there);
+	return length;
+}
+
+/* 1 when the server's file begins with these bytes. */
+static int
+server_starts(
+	struct world *world,
+	const char *path,
+	const unsigned char *bytes,
+	size_t size)
+{
+	void *there;
+	size_t length;
+	int same;
+
+	there = NULL;
+	length = 0;
+	if (rf_fake_get(world->host, path, &there, &length) != 0)
+		return 0;
+	same = length >= size && memcmp(there, bytes, size) == 0;
+	free(there);
+	return same;
+}
+
+/* Another client appends 5000 bytes of its own far past the end. */
+static void
+append_far(
+	void *server)
+{
+	theirs_change(server, "a.txt", 100U * UNIT, 5000, 0);
+}
+
+/* 1 when the 5000 bytes another appended at offset are still there, and nothing was cut after them. */
+static int
+tail_there(
+	struct world *world,
+	const char *path,
+	size_t offset)
+{
+	unsigned char tail[5000];
+	unsigned char *there;
+	void *bytes;
+	size_t length;
+	int same;
+
+	bytes = NULL;
+	length = 0;
+	if (rf_fake_get(world->host, path, &bytes, &length) != 0)
+		return 0;
+	there = bytes;
+	pattern(tail, sizeof(tail), 77);
+	same = length == offset + sizeof(tail) && memcmp(there + offset, tail, sizeof(tail)) == 0;
+	free(bytes);
+	return same;
+}
+
+/*
+ * A file that grows past the room of the server: what the server had stays as
+ * it was, size too, and the whole new file stays here, until there is room.
+ */
+static void
+test_no_room(void)
+{
+	static const struct {
+		size_t old;
+		uint64_t room;
+		int partial;
+	} cases[] = {
+		{ 40U * UNIT, 0, 0 },
+		{ 40U * UNIT, 10U * UNIT, 1 },
+		{ 100000, 0, 0 },
+		{ 100000, 5U * UNIT, 1 },
+	};
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_fake_plan plan;
+	struct rf_info info;
+	struct fsync_result result;
+	unsigned char *old;
+	unsigned char *mine;
+	size_t size;
+	int descriptor;
+	unsigned which;
+
+	for (which = 0; which < sizeof(cases) / sizeof(cases[0]); which++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", cases[which].old, 1);
+		old = malloc(cases[which].old);
+		if (old == NULL)
+			exit(2);
+		pattern(old, cases[which].old, 1);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		content_write(&content, 0, 80U * UNIT, 2);
+		mine = content_bytes(&content, &size);
+		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+		server_plain(&plan);
+		plan.room = cases[which].room;
+		plan.partial = cases[which].partial;
+		rf_fake_set(world.host, &plan);
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		CHECK(wait_stopped(&world));
+		CHECK(stopped_with(&world, ENOSPC));
+		CHECK(server_is(&world, "a.txt", old, cases[which].old));
+		CHECK(record_says(&world, "sending 0"));
+		CHECK(local_holds(&world, mine, size));
+
+		/* Asked again with no more room, it stops the same way and leaves the same. */
+		result_open(&result);
+		rf_changes_sync(world.changes, joined, result_done, &result);
+		CHECK(result_wait(&result, LONG_MS) == ENOSPC);
+		CHECK(wait_stopped(&world));
+		CHECK(server_is(&world, "a.txt", old, cases[which].old));
+		CHECK(ended_count(&world) == 0U);
+		free(mine);
+
+		/* With room, the next save is sent whole. */
+		server_plain(&plan);
+		rf_fake_set(world.host, &plan);
+		CHECK(rf_changes_modify(world.changes, joined) == 0);
+		content_write(&content, 10, 100, 3);
+		mine = content_bytes(&content, &size);
+		rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+		CHECK(wait_ended(&world, 1, LONG_MS));
+		CHECK(server_is(&world, "a.txt", mine, size));
+		free(mine);
+		free(old);
+		(void)close(descriptor);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("no room for what a file grew by: the server's file as it was, then sent with room\n");
+}
+
+/*
+ * The room ends while another appended past what is sent, before the next
+ * write or before the server's file is asked about: nothing is cut off.
+ */
+static void
+test_no_room_appended(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	struct fsync_result result;
+	unsigned char *mine;
+	size_t size;
+	int descriptor;
+	int look;
+
+	for (look = 0; look < 2; look++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", 40U * UNIT, 1);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		content_write(&content, 0, 80U * UNIT, 2);
+		mine = content_bytes(&content, &size);
+		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+		spy_plan(SPY_WRITE, 2, SPY_ERRNO, ENOSPC, 0);
+		if (look != 0)
+			spy_before(SPY_LOOK_FILE, 1, append_far);
+		else
+			spy_before(SPY_WRITE, 2, append_far);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		CHECK(wait_stopped(&world));
+		CHECK(stopped_with(&world, ESTALE));
+		CHECK(spy_calls(SPY_RESIZE) == 0U);
+		CHECK(tail_there(&world, "a.txt", 100U * UNIT));
+		CHECK(record_says(&world, "sending 1"));
+		CHECK(local_holds(&world, mine, size));
+
+		/* Asked again, it is found to be another's. */
+		result_open(&result);
+		rf_changes_sync(world.changes, joined, result_done, &result);
+		CHECK(result_wait(&result, LONG_MS) == EIO);
+		CHECK(wait_stopped(&world));
+		CHECK(spy_calls(SPY_RESIZE) == 0U);
+		CHECK(tail_there(&world, "a.txt", 100U * UNIT));
+		rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
+		(void)close(descriptor);
+		free(mine);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("no room after another appended: nothing cut off\n");
+}
+
+/* The growth fits, and a write over what was there is refused: nothing is cut off, a part stays. */
+static void
+test_no_room_overwriting(void)
+{
+	struct world world;
+	struct content content;
+	unsigned char *old;
+	unsigned char *mine;
+	size_t size;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 40U * UNIT, 1);
+	old = malloc(40U * UNIT);
+	if (old == NULL)
+		exit(2);
+	pattern(old, 40U * UNIT, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 0, 80U * UNIT, 2);
+	mine = content_bytes(&content, &size);
+	spy_plan(SPY_WRITE, 4, SPY_ERRNO, ENOSPC, 0);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_stopped(&world));
+	CHECK(stopped_with(&world, ENOSPC));
+	CHECK(spy_calls(SPY_RESIZE) == 0U);
+	CHECK(server_length(&world, "a.txt") == 80U * UNIT);
+	CHECK(server_starts(&world, "a.txt", old, 40U * UNIT));
+	CHECK(record_says(&world, "sending 1"));
+	CHECK(local_holds(&world, mine, size));
+	free(mine);
+	free(old);
+	content_close(&content);
+	world_close(&world);
+	printf("no room over what was there: the grown file is left as it is\n");
+}
+
+/*
+ * The sending of the growth stopped goes on from what the server has: after a
+ * cut before anything arrived, and after giving way to a write.  A cut after
+ * bytes arrived loses the version told, and the change stops.
+ */
+static void
+test_grown_resumed(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	unsigned char *mine;
+	size_t size;
+	int descriptor;
+	int which;
+
+	for (which = 0; which < 3; which++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", 40U * UNIT, 1);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		content_write(&content, 0, 80U * UNIT, 2);
+		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		if (which == 0) {
+			spy_plan(SPY_WRITE, 1, SPY_CUT_BEFORE, 0, 0);
+		} else if (which == 1) {
+			(void)pthread_mutex_lock(&spy.lock);
+			spy.write_delay_ms = 300;
+			(void)pthread_mutex_unlock(&spy.lock);
+		} else {
+			spy_plan(SPY_WRITE, 2, SPY_CUT_AFTER, 0, 0);
+		}
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		if (which == 1) {
+			wait_calls(SPY_WRITE, 2);
+			CHECK(rf_changes_modify(world.changes, joined) == 0);
+			(void)pthread_mutex_lock(&spy.lock);
+			spy.write_delay_ms = 0;
+			(void)pthread_mutex_unlock(&spy.lock);
+		} else {
+			CHECK(rf_changes_modify(world.changes, joined) == 0);
+		}
+		content_write(&content, 10, 100, 3);
+		mine = content_bytes(&content, &size);
+		rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+		if (which == 2) {
+			CHECK(wait_stopped(&world));
+			CHECK(stopped_with(&world, ESTALE));
+			CHECK(spy_calls(SPY_RESIZE) == 0U);
+			CHECK(local_holds(&world, mine, size));
+		} else {
+			CHECK(wait_ended(&world, 1, LONG_MS));
+			CHECK(server_is(&world, "a.txt", mine, size));
+			(void)pthread_mutex_lock(&spy.lock);
+			CHECK(spy.write_offset[0] == 40U * UNIT);
+			CHECK(spy.write_offset[1] == (which == 0 ? 40U * UNIT : 56U * UNIT));
+			CHECK(which == 0 || spy.write_offset[2] == 56U * UNIT);
+			(void)pthread_mutex_unlock(&spy.lock);
+		}
+		(void)close(descriptor);
+		free(mine);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("the growth stopped: sent on from the server's end; a lost handle stops the change\n");
+}
+
+/*
+ * The room ends while a file is sent as it grows: once closed it stops, and the
+ * server has the file as it was before it grew.
+ */
+static void
+test_grown_refused(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_fake_plan plan;
+	unsigned char *old;
+	unsigned char *mine;
+	size_t size;
+
+	world_open(&world, 2, 20);
+	world_stop(&world);
+	world.grow_ms = 50;
+	world_start(&world);
+	server_put(&world, "a.txt", 40U * UNIT, 1);
+	old = malloc(40U * UNIT);
+	if (old == NULL)
+		exit(2);
+	pattern(old, 40U * UNIT, 1);
+	content_open(&world, "a.txt", &content);
+	server_plain(&plan);
+	plan.room = 10U * UNIT;
+	plan.partial = 1;
+	rf_fake_set(world.host, &plan);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	content_begin(&world, &content);
+	content_write(&content, 0, 80U * UNIT, 2);
+	mine = content_bytes(&content, &size);
+	wait_calls(SPY_WRITE, 2);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_stopped(&world));
+	CHECK(stopped_with(&world, ENOSPC));
+	CHECK(server_is(&world, "a.txt", old, 40U * UNIT));
+	CHECK(record_says(&world, "sending 0"));
+	CHECK(local_holds(&world, mine, size));
+	free(mine);
+	free(old);
+	content_close(&content);
+	world_close(&world);
+	printf("no room while a file grows: the server's file as it was before\n");
+}
+
+/* The growth is answered EIO every time: tried three times more, then stopped with the server as it was. */
+static void
+test_grown_eio(void)
+{
+	struct world world;
+	struct content content;
+	unsigned char *old;
+	unsigned char *mine;
+	size_t size;
+
+	world_open(&world, 2, 5);
+	server_put(&world, "a.txt", 40U * UNIT, 1);
+	old = malloc(40U * UNIT);
+	if (old == NULL)
+		exit(2);
+	pattern(old, 40U * UNIT, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 0, 80U * UNIT, 2);
+	mine = content_bytes(&content, &size);
+	spy_plan(SPY_WRITE, 2, SPY_ERRNO, EIO, 1);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_stopped(&world));
+	CHECK(stopped_with(&world, EIO));
+	CHECK(spy_calls(SPY_RESIZE) == 1U);
+	CHECK(server_is(&world, "a.txt", old, 40U * UNIT));
+	CHECK(record_says(&world, "sending 0"));
+	CHECK(local_holds(&world, mine, size));
+	free(mine);
+	free(old);
+	content_close(&content);
+	world_close(&world);
+	printf("EIO for the growth: tried again, then the server's file as it was\n");
+}
+
+/*
+ * A flush that is late does not send the bytes again; one that fails sends all
+ * of them again.
+ */
+static void
+test_flush_late(void)
+{
+	struct world world;
+	struct content content;
+	unsigned char *mine;
+	size_t size;
+	unsigned writes;
+	int failing;
+
+	for (failing = 0; failing < 2; failing++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", 4U * UNIT, 1);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		content_write(&content, 0, 4U * UNIT, 2);
+		mine = content_bytes(&content, &size);
+		if (failing != 0)
+			spy_plan(SPY_FLUSH, 1, SPY_ERRNO, EIO, 0);
+		else
+			spy_plan(SPY_FLUSH, 1, SPY_ERRNO, ETIMEDOUT, 1);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		if (failing != 0) {
+			CHECK(wait_ended(&world, 1, LONG_MS));
+			(void)pthread_mutex_lock(&spy.lock);
+			writes = spy.writes;
+			(void)pthread_mutex_unlock(&spy.lock);
+			CHECK(writes == 2U);
+		} else {
+			wait_calls(SPY_FLUSH, 3);
+			(void)pthread_mutex_lock(&spy.lock);
+			writes = spy.writes;
+			(void)pthread_mutex_unlock(&spy.lock);
+			CHECK(writes == 1U);
+			spy_plan(0, 0, SPY_PASS, 0, 0);
+			CHECK(wait_ended(&world, 1, LONG_MS));
+			(void)pthread_mutex_lock(&spy.lock);
+			writes = spy.writes;
+			(void)pthread_mutex_unlock(&spy.lock);
+			CHECK(writes == 0U);
+		}
+		CHECK(server_is(&world, "a.txt", mine, size));
+		free(mine);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("a late flush: asked again, the bytes not sent again; a failed one: all sent again\n");
+}
+
+/*
+ * A file that shrinks while another appends to the server's: the file is not
+ * cut, and the other's end stays.
+ */
+static void
+test_shrink_appended(void)
+{
+	struct world world;
+	struct content content;
+	unsigned char *mine;
+	size_t size;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 40U * UNIT, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 0, 20U * UNIT, 2);
+	CHECK(ftruncate(content.descriptor, (off_t)(20U * UNIT)) == 0);
+	mine = content_bytes(&content, &size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_before(SPY_WRITE, 1, append_far);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_stopped(&world));
+	CHECK(stopped_with(&world, ESTALE));
+	CHECK(spy_calls(SPY_RESIZE) == 0U);
+	CHECK(tail_there(&world, "a.txt", 100U * UNIT));
+	CHECK(local_holds(&world, mine, size));
+	free(mine);
+	content_close(&content);
+	world_close(&world);
+	printf("another appends while a file shrinks: not cut\n");
+}
+
+/*
+ * A truncating open takes over the handle of a growing file under way, and
+ * finds no room: the server's file is cut back through its own handle, opened
+ * after the one taken over was closed.  When another appended meanwhile,
+ * nothing is cut.
+ */
+static void
+test_taken_over_restore(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *newer;
+	struct rf_fake_plan plan;
+	struct rf_info info;
+	struct rf_version version;
+	unsigned char *old;
+	unsigned char *mine;
+	int descriptor;
+	int other;
+
+	for (other = 0; other < 2; other++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", 40U * UNIT, 1);
+		old = malloc(40U * UNIT);
+		mine = malloc(80U * UNIT);
+		if (old == NULL || mine == NULL)
+			exit(2);
+		pattern(old, 40U * UNIT, 1);
+		pattern(mine, 80U * UNIT, 3);
+		server_look(&world, "a.txt", &info);
+		rf_version_of(&info, &version);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		content_write(&content, 0, 80U * UNIT, 2);
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		(void)pthread_mutex_lock(&spy.lock);
+		spy.write_delay_ms = 300;
+		(void)pthread_mutex_unlock(&spy.lock);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		wait_calls(SPY_WRITE, 2);
+		(void)pthread_mutex_lock(&spy.lock);
+		spy.watched = spy.last_file;
+		spy.watched_closes = 0;
+		spy.write_delay_ms = 0;
+		(void)pthread_mutex_unlock(&spy.lock);
+		if (other != 0)
+			spy_before(SPY_CLOSE_FILE, 1, append_far);
+		CHECK(rf_changes_begin_empty(world.changes, NODE, "a.txt", &version, &newer, &descriptor) == 0);
+		CHECK(pwrite(descriptor, mine, 80U * UNIT, 0) == (ssize_t)(80U * UNIT));
+		/* Another's append needs room; without it the growth is refused. */
+		server_plain(&plan);
+		if (other == 0)
+			plan.room = 0;
+		rf_fake_set(world.host, &plan);
+		rf_changes_leave(world.changes, newer, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+		CHECK(wait_stopped(&world));
+		if (other != 0) {
+			CHECK(stopped_with(&world, ESTALE));
+			CHECK(spy_calls(SPY_RESIZE) == 0U);
+			CHECK(tail_there(&world, "a.txt", 100U * UNIT));
+		} else {
+			CHECK(stopped_with(&world, ENOSPC));
+			CHECK(spy_calls(SPY_RESIZE) == 1U);
+			(void)pthread_mutex_lock(&spy.lock);
+			CHECK(spy.closes_before_resize == 1U);
+			(void)pthread_mutex_unlock(&spy.lock);
+			CHECK(server_is(&world, "a.txt", old, 40U * UNIT));
+		}
+		CHECK(local_holds(&world, mine, 80U * UNIT));
+		(void)close(descriptor);
+		free(old);
+		free(mine);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("no room for a truncating open over a growing file: cut back only through its own handle\n");
+}
+
+/* A flush waits longer for more bytes, up to ten minutes. */
+static void
+test_flush_wait(void)
+{
+	static struct rf_changes changes;
+	static struct rf_change change;
+
+	changes.options.patience_ms = 20000;
+	change.loose = 0;
+	CHECK(rf_change_flush_ms(&changes, &change) == 20000);
+	change.loose = 5U * 1024U * 1024U + 512U * 1024U;
+	CHECK(rf_change_flush_ms(&changes, &change) == 25500);
+	change.loose = 1024U * 1024U * 1024U;
+	CHECK(rf_change_flush_ms(&changes, &change) == 600000);
+	printf("a flush: longer for more bytes, at most ten minutes\n");
 }
