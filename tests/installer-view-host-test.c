@@ -62,6 +62,9 @@
 
 void keiui_theme_set(unsigned appearance, unsigned accent);
 
+int __real_passkey_recovery_make(char *code);
+int __wrap_passkey_recovery_make(char *code);
+
 int __real_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
 int __wrap_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
 int __real_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
@@ -97,11 +100,15 @@ static char test_passkey_request[256];
 static unsigned test_passkey_count;
 static int test_passkey_error;
 
+/* The error the next recovery codes fail with (0 for the real ones). */
+static int test_recovery_error;
+
 static void test_node(int present);
 static void test_secure(void);
 static void test_secure_page(void);
 static void test_secure_choice(void);
 static void test_secure_code(void);
+static void test_secure_code_failed(void);
 static void test_secure_password(void);
 static void test_secure_failure(const char *answer, const char *reason);
 static void test_secure_refusals(void);
@@ -648,6 +655,7 @@ test_secure(void)
 	test_secure_page();
 	test_secure_choice();
 	test_secure_code();
+	test_secure_code_failed();
 	test_secure_password();
 	test_secure_refusals();
 	test_secure_plain();
@@ -839,6 +847,38 @@ test_secure_code(void)
 		test_expect(strstr(test_log, shown) == NULL, "log: no part of the code");
 	}
 	memset(code, 0, sizeof(code));
+}
+
+/* A code that cannot be made: the password's page takes a password instead. */
+static void
+test_secure_code_failed(void)
+{
+	const struct inst_logged *control;
+	const char *reason;
+
+	test_secure_start();
+	test_secure_make();
+	test_answer("ok line=" TEST_LINE);
+	test_recovery_error = EIO;
+	inst_next(&test_app);
+	test_recovery_error = 0;
+	test_expect(test_app.screen == INST_S7C, "no code: the password's page stays");
+	test_expect(test_app.no_password == 0, "no code: a password is wanted");
+	test_frame();
+	control = test_control("password");
+	test_expect(control != NULL, "no code: the field is drawn");
+	control = test_control("password-again");
+	test_expect(control != NULL, "no code: the second field is drawn");
+	reason = inst_next_refusal(&test_app);
+	test_expect(reason != NULL, "no code: Next waits for the password");
+
+	/* The password typed, the Secure PIN goes on to Confirm with it. */
+	kl_field_set(&test_app.password, "alice123");
+	kl_field_set(&test_app.password_again, "alice123");
+	inst_next(&test_app);
+	test_expect(test_app.screen == INST_S8, "no code: a password goes to Confirm");
+	test_expect(test_app.secure == 1, "no code: still a Secure PIN");
+	test_expect(test_zero(test_app.recovery, sizeof(test_app.recovery)), "no code: no code is kept");
 }
 
 /* A Secure PIN and a password: no code page, the words, the request. */
@@ -1519,6 +1559,19 @@ test_control(
 	}
 
 	return NULL;
+}
+
+/* Makes a recovery code, or fails when the test asks for it. */
+int
+__wrap_passkey_recovery_make(
+	char *code)
+{
+	if (test_recovery_error != 0) {
+		code[0] = '\0';
+		return test_recovery_error;
+	}
+
+	return __real_passkey_recovery_make(code);
 }
 
 /* Watches the texts drawn (the spaces left out). */

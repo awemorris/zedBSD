@@ -67,7 +67,7 @@ compile "-std=c11 -D_GNU_SOURCE -O1 -g -w -I$out/include -I. -I$desktop/libtruet
 
 # shellcheck disable=SC2086
 timeout 120 "$cc" $sanitize -o "$out/installer-view-host-test" $objects \
-	-Wl,--wrap=kl_text_draw -Wl,--wrap=kl_text_draw_fit -lpthread -lm -lcrypt || {
+	-Wl,--wrap=kl_text_draw -Wl,--wrap=kl_text_draw_fit -Wl,--wrap=passkey_recovery_make -lpthread -lm -lcrypt || {
 	echo "installer-view-host-test: build failed"
 	exit 2
 }
