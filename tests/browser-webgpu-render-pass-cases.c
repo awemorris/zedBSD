@@ -1315,8 +1315,20 @@ check_queries(
 		release_object(&encoder->recorder.object);
 	}
 
-	release_object(&texture->object);
+	/* The page may drop the set while the pass is open; the pass keeps it. */
+	encoder = make_encoder(device);
+	pass = begin_pass(encoder, &descriptor);
 	release_object(&queries->object);
+	webgpu_render_pass_begin_occlusion(pass, 8);
+	webgpu_render_pass_end_occlusion(pass);
+	webgpu_render_pass_end(pass);
+	commands = finish(encoder);
+	expect_commands("render pass: a set the page dropped", commands, NULL);
+	release_object(&commands->object);
+	release_object(&pass->recorder.object);
+	release_object(&encoder->recorder.object);
+
+	release_object(&texture->object);
 	release_object(&none->object);
 	release_object(&timestamps->object);
 	close_device(device);

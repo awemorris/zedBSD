@@ -360,10 +360,12 @@ webgpu_render_pass_free(
 	/* The object is the first member of the recorder, which is the first of the pass. */
 	pass = (struct webgpu_render_pass *)object;
 
-	/* The mistake, the scope end did not give away, the queries and the hold of the encoder; a pass never begun has none. */
+	/* The mistake, the scope end did not give away, the queries and their set, and the hold of the encoder; a pass never begun has none. */
 	free(pass->recorder.mistake);
 	webgpu_scope_free(pass->scope);
 	free(pass->queried);
+	if (pass->occlusion != NULL)
+		webgpu_object_release(&pass->occlusion->object);
 	if (pass->encoder != NULL)
 		webgpu_object_release(&pass->encoder->recorder.object);
 }
@@ -459,6 +461,11 @@ webgpu_render_pass_start(
 	pass->size = record->size;
 	pass->most_draws = descriptor->max_draws;
 	pass->occlusion = occlusion;
+
+	/* The page may drop the set while the pass is open; the list holds it only once a query begins. */
+	if (occlusion != NULL)
+		webgpu_object_hold(&occlusion->object);
+
 	pass->depth_read_only = descriptor->depth.view != NULL && descriptor->depth.depth_read_only != 0U;
 	pass->stencil_read_only = descriptor->depth.view != NULL && descriptor->depth.stencil_read_only != 0U;
 }

@@ -14,8 +14,8 @@
  * whose record keeps them; end appends END_RENDER and hands the record the
  * usage scope of the whole pass, which the backend reads for its barriers.
  * The pass records into the list of commands of its encoder, which also holds
- * the views, the textures they are made of and the query set; the pass holds
- * its encoder.
+ * the views, the textures they are made of and, once a query begins, the query
+ * set.  The pass holds its encoder and its occlusion query set.
  *
  * Only the thread that runs the device timeline touches any of them.
  */
@@ -125,7 +125,7 @@ struct webgpu_render_pass {
 	struct webgpu_target_layout targets;
 	struct webgpu_extent size;
 	uint64_t draws, most_draws;
-	struct webgpu_query_set *occlusion;		/* held through the list once a query begins */
+	struct webgpu_query_set *occlusion;		/* held; the list holds it too once a query begins */
 	uint8_t *queried;				/* a bit for each query of occlusion that the pass has begun */
 	uint32_t query;					/* the one that is open, when querying */
 	uint8_t querying;
