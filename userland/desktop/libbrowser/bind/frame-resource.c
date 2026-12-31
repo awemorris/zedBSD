@@ -230,6 +230,114 @@ bind_element_referrer_policy(
 }
 
 /*
+ * Notes the referrerpolicy an iframe has as a load of it begins.  What
+ * location.ancestorOrigins of the loaded document hides is read from this
+ * note, not from the attribute, which may change while the document loads.
+ * A note taken at the insertion (inserted) stands for the load that follows
+ * too, and that load takes none of its own.  Another element has none.
+ */
+void
+bind_frame_container_note(
+	struct dom_element *element,
+	int inserted)
+{
+	/* Only an iframe's referrerpolicy hides anything. */
+	if (element->tag != DOM_TAG_IFRAME) {
+		element->child_container_policy = 0;
+		element->child_container_noted = 0;
+		return;
+	}
+
+	/* The load the insertion started keeps what the insertion noted. */
+	if (!inserted && element->child_container_noted) {
+		element->child_container_noted = 0;
+		return;
+	}
+
+	/* The attribute as it is now. */
+	element->child_container_policy = bind_element_referrer_policy(element);
+	element->child_container_noted = inserted;
+}
+
+/*
+ * Writes the origins location.ancestorOrigins shows a document of an iframe.
+ *
+ * The parent's origin comes first, then the list the parent's own shows,
+ * each line ended by LF.  An iframe's referrerpolicy (as noted by
+ * bind_frame_container_note) hides the parent as "null", and with it the
+ * run of the parent's ancestors of the parent's origin: no-referrer always,
+ * same-origin only when the parent is not of the child's origin.  The list
+ * only tells the page; nothing is decided from it.  Returns 0 or ENOMEM.
+ */
+int
+bind_frame_ancestor_list(
+	const struct bind_window *parent,
+	const struct dom_element *element,
+	const struct bind_origin *child,
+	struct wb_buffer *out)
+{
+	const struct bind_origin *own;
+	const char *line;
+	const char *end;
+	const char *stop;
+	size_t own_length;
+	size_t length;
+	int policy;
+	int masked;
+	int same;
+	int error;
+
+	/* Whether the iframe hides its parent from a document of this origin. */
+	own = bind_window_origin(parent);
+	policy = element->tag == DOM_TAG_IFRAME ? element->child_container_policy : 0;
+	masked = 0;
+	if (policy == NET_REFERRER_NO_REFERRER) {
+		masked = 1;
+	} else if (policy == NET_REFERRER_SAME_ORIGIN) {
+		same = bind_origin_same(own, child);
+		masked = !same;
+	}
+
+	/* The parent, hidden or not. */
+	error = wb_buffer_append_string(out, masked ? "null" : own->text);
+	if (error == 0)
+		error = wb_buffer_append(out, "\n", 1);
+	if (error != 0)
+		return error;
+
+	/* Then those the parent's list shows; what hid the parent hides them while they are of its origin. */
+	own_length = strlen(own->text);
+	line = (const char *)parent->ancestor_list.data;
+	end = line;
+	if (parent->ancestor_list.length != 0)
+		end = line + parent->ancestor_list.length;
+	while (line < end) {
+		stop = memchr(line, '\n', (size_t)(end - line));
+		if (stop == NULL)
+			stop = end;
+		length = (size_t)(stop - line);
+
+		/* The first line of another origin ends the hiding.  Opaque origins are all "null", shown the same either way. */
+		if (masked && (length != own_length || memcmp(line, own->text, length) != 0))
+			masked = 0;
+		if (masked)
+			error = wb_buffer_append_string(out, "null");
+		else
+			error = wb_buffer_append(out, line, length);
+		if (error == 0)
+			error = wb_buffer_append(out, "\n", 1);
+		if (error != 0)
+			return error;
+		line = stop;
+		if (line < end)
+			line++;
+	}
+
+	/* Succeeded: out holds the list. */
+	return 0;
+}
+
+/*
  * Reads an attribute of an element as a referrer policy in a form
  * (NET_REFERRER_PARSE_*): the NET_REFERRER_* it names, 0 for none, or -1
  * when the element has no such attribute.  With form -1 it tells instead
@@ -764,6 +872,10 @@ bind_frame_install(
 		error = bind_csp_take(made, policies);
 	else if (error == 0 && initiator != NULL)
 		error = bind_csp_inherit(made, parent, parent->csp_count);
+
+	/* What location.ancestorOrigins of it shows is fixed here, from the parent as it is now. */
+	if (error == 0)
+		error = bind_frame_ancestor_list(parent, element, &origin, &made->ancestor_list);
 
 	/* A window the parent's scripts hold of the document shown goes on into one the parent cannot reach. */
 	previous = (struct vm_realm *)element->child_context;

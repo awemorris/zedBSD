@@ -129,6 +129,13 @@ void wb_idb_io_pump(struct wb_idb_io *io);
 /* How long until wb_idb_io_pump has something to do by the clock, in ms; 0 for now, UINT32_MAX for never. */
 uint32_t wb_idb_io_wait_ms(struct wb_idb_io *io);
 
+/*
+ * Asks the backend how many bytes the records may still grow by, after
+ * everything given to the queue, and waits for the answer.  Returns 0,
+ * ENOTSUP (it cannot say) or the backend's error.
+ */
+int wb_idb_io_space(struct wb_idb_io *io, uint64_t *free_bytes);
+
 /* The bytes not yet given to the queue. */
 size_t wb_idb_io_waiting(const struct wb_idb_io *io);
 
