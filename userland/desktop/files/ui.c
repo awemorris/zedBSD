@@ -1535,6 +1535,8 @@ ui_draw_sidebar(
 	int current;
 	int removable;
 	int hovered;
+	int mounted_server;
+	int badge_x;
 	int index;
 	int y;
 
@@ -1612,9 +1614,17 @@ ui_draw_sidebar(
 			fm_cloud_draw_icon(canvas, (float)row.x + 8.0f, (float)row.y + ((float)row.height - 18.0f) * 0.5f, 18.0f, cloud_ink);
 		}
 
-		/* The state of a cloud folder or a server, at the right. */
+		/* A mounted server has an eject button where a device has it. */
+		mounted_server = 0;
+		if (place->server != 0 && place->missing == 0)
+			mounted_server = 1;
+
+		/* The state of a cloud folder or a server, at the right, left of a server's button. */
+		badge_x = row.x + row.width - 24;
+		if (mounted_server != 0)
+			badge_x -= 24;
 		if (place->mark != FM_CLOUD_NONE)
-			fm_cloud_draw_badge(canvas, (float)(row.x + row.width - 24), (float)row.y + ((float)row.height - 16.0f) * 0.5f, 16.0f, place->mark);
+			fm_cloud_draw_badge(canvas, (float)badge_x, (float)row.y + ((float)row.height - 16.0f) * 0.5f, 16.0f, place->mark);
 
 		/* A press on the row goes to its place. */
 		fm_ui_hit(app, &row, FM_HIT_PLACE, index);
@@ -1640,8 +1650,8 @@ ui_draw_sidebar(
 		if (device != NULL && !app->device_rows_logged)
 			fm_log("DEVICE row id=%s x=%d y=%d width=%d height=%d", device->id, row.x, row.y, row.width, row.height);
 
-		/* A mounted device has an eject button at its right. */
-		if (device != NULL && device->mounted) {
+		/* A mounted device or server has an eject button at its right. */
+		if ((device != NULL && device->mounted) || mounted_server != 0) {
 			eject.x = row.x + row.width - 26;
 			eject.y = row.y + 5;
 			eject.width = 20;

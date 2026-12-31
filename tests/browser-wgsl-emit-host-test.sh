@@ -31,19 +31,22 @@ fail() {
 # translation, the builder, the entry points' inputs and outputs and the array they grow are compiled with the test's
 # allocator, so that each of a translation's allocations can be made to fail.
 directory=userland/desktop/libbrowser
-wrapped="wgsl/emit.c wgsl/emit-type.c wgsl/emit-stage.c wgsl/emit-expression.c wgsl/emit-statement.c wgsl/emit-path.c wgsl/emit-resource.c wgsl/entry.c base/vector.c"
+wrapped="wgsl/emit.c wgsl/emit-type.c wgsl/emit-stage.c wgsl/emit-expression.c wgsl/emit-statement.c wgsl/emit-path.c wgsl/emit-resource.c wgsl/emit-operator.c wgsl/emit-convert.c wgsl/entry.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/call.c wgsl/construct.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c wgsl/builtin.c wgsl/builtin-texture.c wgsl/evaluate.c wgsl/evaluate-math.c wgsl/evaluate-pack.c wgsl/validate.c wgsl/flow.c wgsl/attribute.c wgsl/attribute-io.c wgsl/uses.c wgsl/shader-stage.c wgsl/memory.c wgsl/handles.c wgsl/uniform.c wgsl/uniform-expression.c wgsl/uniform-statement.c wgsl/uniform-join.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
+# The effects' marking, which the test compiles under another name so that its cases can mark nodes of their own.
+effects=wgsl/emit-effect.c
 language="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -I. -I$directory"
 
 # The libFuzzer run: everything compiled for coverage, from a few shaders and a dictionary.
 if [ -n "$fuzz" ]; then
 	sources="$glsl/module.c $glsl/arena.c"
-	for source in $wrapped $plain; do
+	for source in $wrapped $effects $plain; do
 		sources="$sources $directory/$source"
 	done
 	tools=/usr/lib/x86_64-linux-gnu/libSPIRV-Tools.a
 	[ -f "$tools" ] || fail "no SPIRV-Tools library"
 	mkdir -p "$out/corpus" || fail "mkdir"
+	printf '@compute @workgroup_size(1) fn main() { let a = true; let n = 7i; let m = mat2x2f(1.0, 2.0, 3.0, 4.0); let v = vec2f(f32(n), 2.0); _ = (a && !a) || (bool(n / (n - 7i)) && v.x %% 0.5 > 0.0); _ = m * v; _ = v * m; _ = m * m - m; _ = vec2i(v) << vec2u(u32(n)); _ = vec2<bool>(v); }' > "$out/corpus/f"
 	printf '@vertex fn v(@location(0) p: vec4f, @builtin(vertex_index) i: u32) -> @builtin(position) @invariant vec4f { let k = p.xy * 2.0; return vec4f(k, p.z, p.w); }' > "$out/corpus/a"
 	printf 'struct V { @builtin(position) p: vec4f, @location(0) @interpolate(linear, centroid) a: vec3f, @location(1) @interpolate(flat) b: u32 } @vertex fn v() -> V { return V(vec4f(), vec3f(1.0), 4u); } @fragment fn f(v: V) -> @location(0) vec4f { _ = v.b; return vec4f(v.a, 1.0); }' > "$out/corpus/b"
 	printf 'struct S { c: vec2f, d: u32 } struct T { a: i32, b: S } @compute @workgroup_size(2) fn m(@builtin(global_invocation_id) g: vec3u) { let t = T(5, S(vec2f(0.0, 1.0), g.x)); let a = array<i32, 3>(1, 2, -1); let m = mat2x2f(1.0, 2.0, 3.0, 4.0); _ = -t.a * 2 + a[1]; _ = t.b.c.yx; }' > "$out/corpus/c"
@@ -56,7 +59,7 @@ if [ -n "$fuzz" ]; then
 		'@interpolate(flat)' '@interpolate(linear, sample)' '@invariant' 'fn f(' '-> ' 'struct S {' 'let x = ' 'const c = ' \
 		'return ' '_ = ' 'vec4f(' 'vec3u(' 'vec2i(' 'array<f32, 2>(' 'mat2x2f(' '.xyz' '.a' '[1]' 'f32' 'i32' 'u32' 'bool' 'true' \
 		'1.0' '4u' '-1' '0x1p-149f' ' + ' ' - ' ' * ' ' / ' '{' '}' '(' ')' ';' ':' ',' '=' \
-		'@group(0)' '@binding(0)' '@binding(1)' 'var<uniform> u: ' 'var<storage> r: ' 'var<storage, read_write> w: ' 'array<f32>' \
+		'&&' '||' '!' '~' '<<' '>>' '%' '==' '!=' '<=' 'bool(' 'i32(' 'u32(' 'vec2<bool>(' '@group(0)' '@binding(0)' '@binding(1)' 'var<uniform> u: ' 'var<storage> r: ' 'var<storage, read_write> w: ' 'array<f32>' \
 		'array<vec3f>' 'mat3x3f' 'let p = &' '(*p)' '[i]' '.xy' '&' '*'; do
 		printf '"%s"\n' "$word" >> "$out/dict"
 	done
@@ -185,6 +188,7 @@ done
 for source in $plain; do
 	compile "$directory/$source"
 done
+compile "$directory/$effects" -Dwgsl_emit_effects=wgsl_emit_effects_real
 
 # The test: warnings are errors.  A bundle adds its case file to this list.
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -DVM_HEAP_NEW=1 $sanitize -Wall -Wextra -Werror -I. -I$directory -o "$out/test" \
@@ -192,6 +196,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -DVM_HEAP_NEW=1 $sanitize -Wall -Wextra -Werr
 	tests/browser-wgsl-emit-tools-cases.c \
 	tests/browser-wgsl-emit-core-cases.c \
 	tests/browser-wgsl-emit-memory-cases.c \
+	tests/browser-wgsl-emit-operator-cases.c \
 	tests/browser-wgsl-emit-chain.c \
 	tests/browser-wgsl-emit-device.c \
 	$objects "$out"/objects/*.o -lvulkan -lm -pthread >> "$out/test-build.log" 2>&1 ||

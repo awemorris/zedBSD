@@ -79,5 +79,6 @@ int emit_draw(const char *name, const char *source, struct emit_picture *picture
 void emit_tools_cases(void);
 void emit_core_cases(void);
 void emit_memory_cases(void);
+void emit_operator_cases(void);
 
 #endif

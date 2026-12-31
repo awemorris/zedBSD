@@ -120,6 +120,12 @@ static void check_errors(struct checker *checker);
 static void check_reads(struct checker *checker);
 static void check_writes(struct checker *checker);
 static void check_attributes(struct checker *checker);
+static void check_look_file(struct checker *checker);
+static void check_set_file(struct checker *checker);
+static int look_open(struct checker *checker, struct rf_file *file, struct rf_info *info);
+static int set_open(struct checker *checker, struct rf_file *file, unsigned which, const struct rf_info *info);
+static int same_version(const struct rf_info *a, const struct rf_info *b);
+static void skip(const char *what, const char *reason);
 static void check_folders(struct checker *checker);
 static void check_renames(struct checker *checker);
 static void check_names(struct checker *checker);
@@ -158,6 +164,8 @@ rf_backend_check(
 			check_reads(&checker);
 			check_writes(&checker);
 			check_attributes(&checker);
+			check_look_file(&checker);
+			check_set_file(&checker);
 			check_folders(&checker);
 			check_renames(&checker);
 			check_names(&checker);
@@ -1043,6 +1051,290 @@ check_attributes(
 
 	error = remove_file(checker, "a");
 	expect_error(checker, "remove a", error, 0);
+}
+
+/* Checks that the open file is told as it is, also when its name leads elsewhere or nowhere. */
+static void
+check_look_file(
+	struct checker *checker)
+{
+	struct rf_info looked;
+	struct rf_info named;
+	struct rf_file *file;
+	int replaced;
+	int same;
+	int error;
+
+	/* After a write, the handle and the name tell the same version. */
+	error = put_file(checker, "o", "one", 3);
+	expect_error(checker, "make o", error, 0);
+	error = open_path(checker, "o", RF_OPEN_READ | RF_OPEN_WRITE, &file, &looked);
+	expect_error(checker, "open o", error, 0);
+	if (error == 0) {
+		error = write_at(checker, file, 3, "two", 3);
+		expect_error(checker, "write o", error, 0);
+		error = look_open(checker, file, &looked);
+		expect_error(checker, "look_file after write", error, 0);
+		expect_true(checker, "look_file tells the written size", looked.kind == RF_KIND_FILE && looked.size == 6);
+		error = look_at(checker, "o", &named);
+		expect_error(checker, "look o", error, 0);
+		same = same_version(&looked, &named);
+		expect_true(checker, "look_file tells the name's version", same != 0);
+		error = close_path(checker, file, &looked);
+		expect_error(checker, "close o", error, 0);
+	}
+	error = remove_file(checker, "o");
+	expect_error(checker, "remove o", error, 0);
+
+	/* A file opened to read is told the same way. */
+	error = put_file(checker, "r", "read", 4);
+	expect_error(checker, "make r", error, 0);
+	error = open_path(checker, "r", RF_OPEN_READ, &file, &looked);
+	expect_error(checker, "open r", error, 0);
+	if (error == 0) {
+		error = look_open(checker, file, &looked);
+		expect_error(checker, "look_file of a read file", error, 0);
+		expect_true(checker, "look_file tells the size read", looked.size == 4);
+		error = look_at(checker, "r", &named);
+		expect_error(checker, "look r", error, 0);
+		same = same_version(&looked, &named);
+		expect_true(checker, "look_file of a read file tells the name's version", same != 0);
+		error = close_path(checker, file, &looked);
+		expect_error(checker, "close r", error, 0);
+	}
+	error = remove_file(checker, "r");
+	expect_error(checker, "remove r", error, 0);
+
+	/* Another file takes the name over; the handle still tells the first. */
+	error = put_file(checker, "held", "held!", 5);
+	expect_error(checker, "make held", error, 0);
+	error = put_file(checker, "taker", "t", 1);
+	expect_error(checker, "make taker", error, 0);
+	error = open_path(checker, "held", RF_OPEN_READ, &file, &looked);
+	expect_error(checker, "open held", error, 0);
+	if (error == 0) {
+		replaced = 1;
+		if ((checker->abilities.can & RF_CAN_REPLACE) != 0) {
+			error = rename_to(checker, "taker", "held", RF_RENAME_REPLACE);
+			if (error == EBUSY) {
+				replaced = 0;
+				skip("look_file after the name was taken", "the server does not replace an open file");
+			} else {
+				expect_error(checker, "replace held", error, 0);
+			}
+		} else {
+			error = rename_to(checker, "held", "aside", 0);
+			expect_error(checker, "move held aside", error, 0);
+			error = rename_to(checker, "taker", "held", 0);
+			expect_error(checker, "give held to another", error, 0);
+		}
+		if (replaced != 0) {
+			error = look_open(checker, file, &looked);
+			expect_error(checker, "look_file after the name was taken", error, 0);
+			expect_true(checker, "look_file tells the open file, not the name's", looked.size == 5);
+			error = look_at(checker, "held", &named);
+			expect_error(checker, "look held", error, 0);
+			expect_true(checker, "the name leads to the other file", named.size == 1);
+			if ((looked.known & named.known & RF_INFO_ID) != 0)
+				expect_true(checker, "look_file keeps the open file's id", looked.id != named.id);
+		}
+		error = close_path(checker, file, &looked);
+		expect_error(checker, "close held", error, 0);
+	}
+	(void)remove_file(checker, "held");
+	(void)remove_file(checker, "aside");
+	(void)remove_file(checker, "taker");
+
+	/* A removed name leaves the open file to be told. */
+	error = put_file(checker, "gone", "gone", 4);
+	expect_error(checker, "make gone", error, 0);
+	error = open_path(checker, "gone", RF_OPEN_READ, &file, &looked);
+	expect_error(checker, "open gone", error, 0);
+	if (error != 0)
+		return;
+	replaced = 1;
+	error = remove_file(checker, "gone");
+	if (error == EBUSY || error == EACCES) {
+		replaced = 0;
+		skip("look_file after remove", "the server does not remove an open file");
+	} else {
+		expect_error(checker, "remove the open gone", error, 0);
+	}
+	if (replaced != 0) {
+		error = look_open(checker, file, &looked);
+		expect_error(checker, "look_file after remove", error, 0);
+		expect_true(checker, "look_file tells the removed file", looked.size == 4);
+	}
+	error = close_path(checker, file, &looked);
+	expect_error(checker, "close gone", error, 0);
+	if (replaced == 0) {
+		error = remove_file(checker, "gone");
+		expect_error(checker, "remove gone", error, 0);
+	}
+}
+
+/* Checks setting the mode and the time of an open file before it is closed. */
+static void
+check_set_file(
+	struct checker *checker)
+{
+	struct rf_info info;
+	struct rf_info before;
+	struct rf_info closed;
+	struct rf_info looked;
+	struct rf_file *file;
+	struct rf_call call;
+	int64_t want_ns;
+	int64_t got_ns;
+	int same;
+	int error;
+
+	error = put_file(checker, "s", "set", 3);
+	expect_error(checker, "make s", error, 0);
+
+	/* An access time of its own, so that keeping it can be seen. */
+	if ((checker->abilities.can & RF_CAN_TIME) != 0) {
+		memset(&info, 0, sizeof(info));
+		info.accessed.tv_sec = 900000000;
+		begin_call(&call);
+		error = checker->backend->set(checker->server, &call, "s", RF_SET_ACCESSED, &info);
+		expect_error(checker, "set access time", error, 0);
+	}
+
+	error = open_path(checker, "s", RF_OPEN_READ | RF_OPEN_WRITE, &file, &info);
+	expect_error(checker, "open s", error, 0);
+	if (error != 0)
+		return;
+	error = write_at(checker, file, 3, "x", 1);
+	expect_error(checker, "write s", error, 0);
+	error = look_at(checker, "s", &before);
+	expect_error(checker, "look s", error, 0);
+
+	/* Nothing to set changes nothing. */
+	memset(&info, 0, sizeof(info));
+	error = set_open(checker, file, 0, &info);
+	expect_error(checker, "set_file nothing", error, 0);
+	error = look_at(checker, "s", &looked);
+	expect_error(checker, "look s after set_file nothing", error, 0);
+	same = same_version(&before, &looked);
+	expect_true(checker, "set_file nothing changes nothing", same != 0);
+
+	if ((checker->abilities.can & RF_CAN_TIME) != 0) {
+		memset(&info, 0, sizeof(info));
+		info.modified.tv_sec = 1000000000;
+		info.modified.tv_nsec = 123456789;
+		error = set_open(checker, file, RF_SET_MODIFIED, &info);
+		expect_error(checker, "set_file time", error, 0);
+		error = close_path(checker, file, &closed);
+		expect_error(checker, "close after set_file time", error, 0);
+		error = look_at(checker, "s", &looked);
+		expect_error(checker, "look after set_file time", error, 0);
+		want_ns = (int64_t)1000000000 * 1000000000 + 123456789;
+		got_ns = (int64_t)closed.modified.tv_sec * 1000000000 + closed.modified.tv_nsec;
+		expect_true(checker, "close tells the time set within the grain",
+			    got_ns <= want_ns && want_ns - got_ns < (int64_t)checker->abilities.time_grain_ns);
+		got_ns = (int64_t)looked.modified.tv_sec * 1000000000 + looked.modified.tv_nsec;
+		expect_true(checker, "look tells the time set within the grain",
+			    got_ns <= want_ns && want_ns - got_ns < (int64_t)checker->abilities.time_grain_ns);
+		if ((before.known & looked.known & RF_INFO_ACCESSED) != 0)
+			expect_true(checker, "set_file of the modification time keeps the access time",
+				    looked.accessed.tv_sec == before.accessed.tv_sec && looked.accessed.tv_nsec == before.accessed.tv_nsec);
+	} else {
+		error = close_path(checker, file, &closed);
+		expect_error(checker, "close s", error, 0);
+	}
+
+	if ((checker->abilities.can & RF_CAN_MODE) != 0) {
+		error = open_path(checker, "s", RF_OPEN_WRITE, &file, &info);
+		expect_error(checker, "open s for the mode", error, 0);
+		if (error == 0) {
+			memset(&info, 0, sizeof(info));
+			info.mode = 0600;
+			error = set_open(checker, file, RF_SET_MODE, &info);
+			expect_error(checker, "set_file mode", error, 0);
+			error = close_path(checker, file, &closed);
+			expect_error(checker, "close after set_file mode", error, 0);
+			error = look_at(checker, "s", &looked);
+			expect_error(checker, "look after set_file mode", error, 0);
+			expect_true(checker, "set_file mode kept", (looked.mode & 0777) == 0600);
+		}
+	}
+
+	error = remove_file(checker, "s");
+	expect_error(checker, "remove s", error, 0);
+}
+
+/* Asks what an open file is now. */
+static int
+look_open(
+	struct checker *checker,
+	struct rf_file *file,
+	struct rf_info *info)
+{
+	struct rf_call call;
+	int error;
+
+	begin_call(&call);
+	memset(info, 0, sizeof(*info));
+	error = checker->backend->look_file(checker->server, &call, file, info);
+
+	if (error != 0)
+		return error;
+
+	return 0;
+}
+
+/* Sets the attributes of an open file. */
+static int
+set_open(
+	struct checker *checker,
+	struct rf_file *file,
+	unsigned which,
+	const struct rf_info *info)
+{
+	struct rf_call call;
+	int error;
+
+	begin_call(&call);
+	error = checker->backend->set_file(checker->server, &call, file, which, info);
+
+	if (error != 0)
+		return error;
+
+	return 0;
+}
+
+/* Tells whether two looks show one version: the size and what both know. */
+static int
+same_version(
+	const struct rf_info *a,
+	const struct rf_info *b)
+{
+	unsigned both;
+
+	if (a->kind != b->kind || a->size != b->size)
+		return 0;
+
+	both = a->known & b->known;
+	if ((both & RF_INFO_MODIFIED) != 0 && (a->modified.tv_sec != b->modified.tv_sec || a->modified.tv_nsec != b->modified.tv_nsec))
+		return 0;
+	if ((both & RF_INFO_CHANGED) != 0 && (a->changed.tv_sec != b->changed.tv_sec || a->changed.tv_nsec != b->changed.tv_nsec))
+		return 0;
+	if ((both & RF_INFO_CHANGE) != 0 && a->change != b->change)
+		return 0;
+	if ((both & RF_INFO_ID) != 0 && a->id != b->id)
+		return 0;
+
+	return 1;
+}
+
+/* Says which check could not be made against this server. */
+static void
+skip(
+	const char *what,
+	const char *reason)
+{
+	printf("SKIP %s: %s\n", what, reason);
 }
 
 /* Checks making and removing folders, and what each refusal says. */
