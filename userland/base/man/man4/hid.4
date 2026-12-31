@@ -316,8 +316,22 @@ published, held until its first key or pen report, or dropped.
 .BI "hid-input: " place " touch " screen|pad ": " n " slots"
 The touch device of an interface.
 .TP
+.BI "hid-input: " place " touch: " n " fingers down at once (of " m " slots)"
+More fingers are on the touch device than ever before.
+.TP
+.BI "hid-input: " place " main device published on its first " key|pen " report"
+A main event device that was held has been published.
+.TP
 .BI "hid-input: " place " is a touch screen's mouse emulation; it is not published"
 An interface that is the mouse emulation of a touch screen gets no event device.
+.PP
+The lines on the main device, the touch device and its fingers are
+diagnostic records of the class
+.BR input :
+the kernel's log always has them, and the console draws them only with
+.B kmsg.debug=input
+(see
+.BR zedbsd.cfg (5)).
 .SH BUGS
 The key repeat and LED requests of evdev are not provided.
 Events cannot be written to an event device.
