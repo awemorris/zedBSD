@@ -2640,6 +2640,8 @@ check_prototype(
 	holds_array = check_es100_array(shader, return_type);
 	if (holds_array)
 		glsl_error(shader, node->line, "a function cannot return an array or a struct that holds one");
+
+	/* The function's name. */
 	check_reserved_name(shader, node->name, node->line);
 
 	/* The parameters. */
