@@ -397,7 +397,9 @@ back is followed after three pixels. A filter over time is not used: it only
 makes the trembling smaller, lags behind a slow finger by more, and needs the
 frames' times. The gesture's points and the speed at the lift are left as the
 screen reported them, so writing, sliders and the dragging of files do not
-change. A touch pad's moves are followed whole.
+change; Settings holds the sliders and the display cards a finger drags on a
+slack string of the same length of its own (`ui_drag_place`). A touch pad's
+moves are followed whole.
 
 Positions are logical pixels unless a program says how much of its positions
 one logical pixel is (`kl_scroller_set_scale`, `kl_scroll_set_scale`,
