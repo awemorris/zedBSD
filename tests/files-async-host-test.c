@@ -182,6 +182,7 @@ static void type_path(struct fm_app *app, const char *path);
 static void titlebar_path(struct fm_app *app, unsigned kind, uint32_t detail, const char *text);
 static void settle_suggestions(struct fm_app *app);
 static void test_drops(struct fm_app *app);
+static void test_replace_server(void);
 static void drop_one(struct fm_app *app, const char *source, const char *folder);
 static void test_start_paths(struct kl_text *text);
 static void gate_pass_window(int pass);
@@ -295,6 +296,7 @@ main(
 	test_typed_moves(&app);
 	test_suggestions(&app);
 	test_drops(&app);
+	test_replace_server();
 	test_drop_silent(&app);
 	test_drop_stops(&app);
 	test_drop_names(&app);
@@ -1826,6 +1828,87 @@ test_drops(
 
 	go_folder(app, test_fast);
 	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/*
+ * A copy replacing an item on a server's mount for good (no trash), cancelled
+ * once the copy is made and before it takes the name: the old item stays and
+ * no part of the copy is left on the server.
+ */
+static void
+test_replace_server(void)
+{
+	struct fm_task *task;
+	DIR *directory;
+	struct dirent *entry;
+	const char *home;
+	const char *data;
+	char kept[FM_PATH_MAX];
+	char kept_data[FM_PATH_MAX];
+	char source[FM_PATH_MAX];
+	char folder[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char *paths[1];
+	size_t index;
+	int copied;
+	int entries;
+	int more;
+
+	/* The old item on the server, a new one of its name here. */
+	gate_open();
+	mount_slow();
+	snprintf(folder, sizeof(folder), "%s/replace-in", gate_slow);
+	make_folder(folder);
+	snprintf(made, sizeof(made), "%s/replace-f", folder);
+	make_lines(made, 100);
+	snprintf(source, sizeof(source), "%s/replace-f", test_fast);
+	make_file(source);
+
+	/* Without a trash (HOME leads nowhere) the item is replaced for good. */
+	home = getenv("HOME");
+	data = getenv("XDG_DATA_HOME");
+	snprintf(kept, sizeof(kept), "%s", home != NULL ? home : "");
+	snprintf(kept_data, sizeof(kept_data), "%s", data != NULL ? data : "");
+	setenv("HOME", "", 1);
+	unsetenv("XDG_DATA_HOME");
+	paths[0] = source;
+	task = fm_task_new(FM_TASK_COPY, paths, 1U, folder);
+	if (task == NULL)
+		exit(2);
+	task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+
+	/* Until the copy is made, and no step more. */
+	copied = 0;
+	more = 1;
+	while (more != 0 && copied == 0) {
+		more = fm_task_step(task, 0U);
+		for (index = 0; index < task->step_count; index++) {
+			if (task->steps[index].kind == FM_STEP_COPY && task->steps[index].done != 0)
+				copied = 1;
+		}
+	}
+	check("replace on a server: the copy is made", copied != 0 && more != 0);
+	fm_task_cancel(task);
+	setenv("HOME", kept, 1);
+	if (data != NULL)
+		setenv("XDG_DATA_HOME", kept_data, 1);
+
+	/* Only the old item is there. */
+	entries = 0;
+	directory = opendir(folder);
+	while (directory != NULL) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+			entries++;
+	}
+	if (directory != NULL)
+		closedir(directory);
+	check("replace on a server: the old item stays", file_size(made) == 100);
+	check("replace on a server: no part of the copy is left", entries == 1);
+	fm_task_free(task);
 	fm_mounts_set(NULL, 0U);
 }
 

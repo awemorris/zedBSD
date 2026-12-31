@@ -80,6 +80,7 @@ static void check_no_trash(void);
 static void check_replace_forever_file(void);
 static void check_replace_forever_folder(void);
 static void check_replace_forever_failures(void);
+static void check_replace_forever_cancel(int folder);
 static int count_entries(const char *name);
 
 /* The log is not read here. */
@@ -155,6 +156,8 @@ main(
 	check_replace_forever_file();
 	check_replace_forever_folder();
 	check_replace_forever_failures();
+	check_replace_forever_cancel(0);
+	check_replace_forever_cancel(1);
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -930,6 +933,67 @@ count_entries(
 	/* Reports how many there are. */
 	closedir(directory);
 	return count;
+}
+
+/*
+ * A permanent replacement within one file system, cancelled after each of its
+ * steps in turn: the name has the old item and the source is where it was, or
+ * it has the new one and at most the old one is aside.  The source is never
+ * moved to a hidden name, and a hidden file from before stays.
+ */
+static void
+check_replace_forever_cancel(
+	int folder)
+{
+	struct fm_task *task;
+	const char *source_file;
+	const char *target_file;
+	unsigned calls;
+	unsigned step;
+	int entries;
+	int more;
+
+	/* The content of a file, or of a folder's file. */
+	source_file = folder != 0 ? "a/n/x" : "a/n";
+	target_file = folder != 0 ? "dst/n/x" : "dst/n";
+
+	/* Until the task ends before it is cancelled. */
+	more = 1;
+	for (calls = 0U; more != 0 && calls < 64U; calls++) {
+		begin("replace-forever-cancel");
+		if (folder != 0) {
+			mkdir(at("a/n"), 0755);
+			mkdir(at("dst/n"), 0755);
+		}
+		put(source_file, "new same");
+		put(target_file, "old same");
+		put("dst/.n.12345678", "before");
+		setenv("HOME", "", 1);
+		task = make_task(FM_TASK_MOVE, "a/n", NULL, "dst");
+		task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+		plan(task);
+		for (step = 0U; step < calls && more != 0; step++)
+			more = fm_task_step(task, 0U);
+		fm_task_cancel(task);
+
+		entries = count_entries("dst");
+		expect(holds("dst/.n.12345678", "before"), "an older hidden file stays");
+		if (holds(target_file, "new same")) {
+			expect(!holds(source_file, "new same"), "the source moved");
+			expect(entries == 2 || (entries == 3 && more != 0), "only the old item may be aside");
+		} else {
+			expect(holds(target_file, "old same"), "the name keeps the old item");
+			expect(holds(source_file, "new same"), "the source stays where it was");
+			expect(entries == 2, "no hidden name is left");
+		}
+		/* A file aside is whole; a folder aside may be part deleted. */
+		if (entries == 3 && folder == 0)
+			survives("old same");
+		setenv("HOME", at("home"), 1);
+		fm_task_free(task);
+	}
+
+	expect(more == 0, "the task ends");
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it. */
