@@ -30,9 +30,13 @@ cflags="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fno-omit-frame-po
 # The sources under test and what they link, one a line.
 sources="
 tests/browser-webgpu-run-host-test.c
+tests/browser-webgpu-run-submit-cases.c
 $directory/webgpu/run-device.c
 $directory/webgpu/run-format.c
 $directory/webgpu/run-memory.c
+$directory/webgpu/run-retire.c
+$directory/webgpu/run-staging.c
+$directory/webgpu/run-submit.c
 $directory/webgpu/format.c
 $directory/webgpu/limits.c
 $directory/gpu/session.c
