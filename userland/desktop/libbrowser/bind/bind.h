@@ -1772,9 +1772,16 @@ struct bind_text_arrival {
 	int alone;			/* no other window can reach this one */
 	int scrollable_type;		/* text/html or text/plain */
 };
-/* Gives the window the directive its document was loaded with, before any script of it runs.  Returns 0 or ENOMEM. */
+/* What may be done with the text a directive names: nothing (it is not looked for), marks alone, or a scroll to it and marks. */
+#define BIND_TEXT_REFUSED	0
+#define BIND_TEXT_MARK		1
+#define BIND_TEXT_SCROLL	2
+/*
+ * Gives the window the directive its document was loaded with (NULL: none; the window still takes the user's activation
+ * the load had), before any script of it runs.  Returns 0 or ENOMEM.
+ */
 int bind_window_set_text_arrival(struct bind_window *window, const struct bind_text_arrival *arrival);
-/* Tells whether that directive may scroll the document to what it names. */
+/* Tells what may be done with that directive (a BIND_TEXT_*). */
 int bind_text_target_allowed(const struct bind_window *window, const struct bind_text_arrival *arrival);
 /* The sandboxing flags a list of sandbox tokens sets: a sandbox attribute's value, or a policy's sandbox directive's (frame.c). */
 unsigned bind_sandbox_tokens_flags(const char *text, size_t length);
@@ -2070,6 +2077,11 @@ int bind_take_stop(struct bind_window *window);
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */
 int bind_navigation_scripted(const struct bind_window *window);
+/*
+ * Tells whether that navigation may use a text directive though no activation stands behind it: the document that
+ * started it handed on the activation its own load had, which it does once.
+ */
+int bind_navigation_text_token(const struct bind_window *window);
 /* Tells whether it is the window's document's reload by a script, not another navigation (1), else 0. */
 int bind_navigation_reload(const struct bind_window *window);
 /* Appends the referrer URL given with that navigation (1; empty: none), else 0 (the window's own document's applies). */
@@ -2181,6 +2193,9 @@ int bind_window_history_land(struct bind_window *window, uint32_t entry);
 int bind_window_history_leave(struct bind_window *window);
 uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_window_history_manual(struct bind_window *window);
+/* Whether the document's response asked for it to load at its top (Document-Policy: force-load-at-top), and saying so. */
+int bind_window_loads_at_top(const struct bind_window *window);
+void bind_window_set_load_at_top(struct bind_window *window, int load_at_top);
 int bind_window_history_copy(struct bind_window *window, struct bind_history_copy **copy);
 int bind_window_history_copy_part(struct bind_window *window, int side, struct bind_history_copy **copy);
 uint32_t bind_history_copy_count(const struct bind_history_copy *copy);

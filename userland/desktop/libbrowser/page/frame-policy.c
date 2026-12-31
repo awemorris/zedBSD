@@ -53,6 +53,11 @@ static int policy_ancestors_match(const char *list, size_t list_length, const ch
 static int policy_check_csp(const char *headers, size_t headers_length, const char *ancestors, size_t ancestors_length, const struct net_url *self, const struct wb_buffer *origin, int *verdict, int *has_ancestors, struct wb_buffer *message);
 static int policy_xfo_scan(const char *headers, size_t headers_length, struct policy_xfo *scan);
 static int policy_check_xfo(const char *headers, size_t headers_length, const char *ancestors, size_t ancestors_length, const struct wb_buffer *origin, int *verdict, struct wb_buffer *message);
+static int policy_dictionary_flag(const char *at, const char *end, const char *name, int *flag);
+static int policy_sf_key(const char **at, const char *end, const char **key, size_t *length);
+static int policy_sf_bare(const char **at, const char *end, int *boolean);
+static int policy_sf_parameters(const char **at, const char *end);
+static int policy_sf_inner(const char **at, const char *end);
 
 /*
  * Checks whether a response may be shown in a frame of the given embedders.
@@ -644,6 +649,65 @@ page_policy_nosniff(
 }
 
 /*
+ * Tells whether a response's Document-Policy headers ask for the document to
+ * load at its top: the headers' values are one Structured Fields dictionary
+ * (RFC 8941), whose force-load-at-top member is true.  A value that does not
+ * parse as one is as none.
+ */
+int
+page_policy_load_at_top(
+	const char *headers,
+	size_t headers_length)
+{
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	struct wb_buffer joined;
+	size_t name_length;
+	size_t value_length;
+	int found;
+	int same;
+	int parsed;
+	int flag;
+	int error;
+
+	/* A response with no header asks for nothing. */
+	if (headers == NULL || headers_length == 0)
+		return 0;
+
+	/* The values of every Document-Policy header, joined. */
+	wb_buffer_init(&joined);
+	error = 0;
+	cursor = headers;
+	end = headers + headers_length;
+	while (error == 0) {
+		found = policy_header_next(&cursor, end, &name, &name_length, &value, &value_length);
+		if (!found)
+			break;
+		same = policy_equal(name, name_length, "document-policy");
+		if (!same)
+			continue;
+		if (joined.length != 0)
+			error = wb_buffer_append_string(&joined, ", ");
+		if (error == 0)
+			error = wb_buffer_append(&joined, value, value_length);
+	}
+
+	/* The member of the dictionary they make. */
+	flag = 0;
+	if (error == 0 && joined.length != 0) {
+		parsed = policy_dictionary_flag((const char *)joined.data, (const char *)joined.data + joined.length, "force-load-at-top", &flag);
+		if (!parsed)
+			flag = 0;
+	}
+	wb_buffer_release(&joined);
+
+	/* Succeeded: what the headers ask. */
+	return flag;
+}
+
+/*
  * Tells whether a response that forbids sniffing its type (X-Content-Type-Options: nosniff) is refused to a classic
  * script or a style sheet: one whose declared type is not a JavaScript one, or not CSS, or is none that can be read.
  * A request of another kind (a NET_FETCH_*) is never refused.  type is the whole Content-Type (type_length 0 when
@@ -779,6 +843,9 @@ page_policy_install(
 
 	/* Whether the parser may be chosen by the bytes. */
 	window->nosniff = page_policy_nosniff(headers, headers_length);
+
+	/* Whether the document loads at its top. */
+	bind_window_set_load_at_top(window, page_policy_load_at_top(headers, headers_length));
 
 	/* Goes header by header. */
 	referrer = 0;
@@ -1151,4 +1218,247 @@ release_scan:
 
 	/* Succeeded: verdict is the answer. */
 	return 0;
+}
+
+/*
+ * Reads a Structured Fields dictionary and gives in *flag whether its member
+ * `name` is the boolean true (the last member of a name counts).  Returns 0
+ * when the text is not a dictionary.
+ */
+static int
+policy_dictionary_flag(
+	const char *at,
+	const char *end,
+	const char *name,
+	int *flag)
+{
+	const char *key;
+	size_t length;
+	int boolean;
+	int good;
+	int same;
+
+	/* Spaces around the whole are no part of it. */
+	*flag = 0;
+	policy_trim(&at, &end, 0);
+
+	/* Member by member, parted by commas. */
+	while (at < end) {
+		good = policy_sf_key(&at, end, &key, &length);
+		if (!good)
+			return 0;
+
+		/* A member without a value is true; one with a value is that value, a list none of the two booleans. */
+		boolean = 1;
+		if (at < end && *at == '=') {
+			at++;
+			boolean = -1;
+			if (at < end && *at == '(')
+				good = policy_sf_inner(&at, end);
+			else
+				good = policy_sf_bare(&at, end, &boolean);
+			if (!good)
+				return 0;
+		}
+		good = policy_sf_parameters(&at, end);
+		if (!good)
+			return 0;
+
+		/* A member of the name asked for. */
+		same = length == strlen(name) && memcmp(key, name, length) == 0;
+		if (same)
+			*flag = boolean == 1;
+
+		/* The end, or a comma with a member after it. */
+		while (at < end && (*at == ' ' || *at == '\t'))
+			at++;
+		if (at == end)
+			break;
+		if (*at != ',')
+			return 0;
+		at++;
+		while (at < end && (*at == ' ' || *at == '\t'))
+			at++;
+		if (at == end)
+			return 0;
+	}
+
+	/* Succeeded: the text is a dictionary. */
+	return 1;
+}
+
+/* Reads a key of a dictionary or of parameters (0: none is here). */
+static int
+policy_sf_key(
+	const char **at,
+	const char *end,
+	const char **key,
+	size_t *length)
+{
+	const char *next;
+
+	/* A small letter or "*" begins it. */
+	next = *at;
+	if (next >= end || !((*next >= 'a' && *next <= 'z') || *next == '*'))
+		return 0;
+
+	/* Then small letters, digits and a few marks. */
+	while (next < end && ((*next >= 'a' && *next <= 'z') || (*next >= '0' && *next <= '9') || *next == '_' || *next == '-' || *next == '.' || *next == '*'))
+		next++;
+	*key = *at;
+	*length = (size_t)(next - *at);
+	*at = next;
+
+	/* Succeeded: a key. */
+	return 1;
+}
+
+/* Reads one bare item; *boolean is 0 or 1 for a boolean, else -1 (0: none is here). */
+static int
+policy_sf_bare(
+	const char **at,
+	const char *end,
+	int *boolean)
+{
+	const char *next;
+	const char *digits;
+	int first;
+
+	*boolean = -1;
+	next = *at;
+	if (next >= end)
+		return 0;
+	first = (unsigned char)*next;
+
+	/* A boolean: "?0" or "?1". */
+	if (first == '?') {
+		if (end - next < 2 || (next[1] != '0' && next[1] != '1'))
+			return 0;
+		*boolean = next[1] == '1';
+		*at = next + 2;
+		return 1;
+	}
+
+	/* A string, with "\\" before a quote or a backslash in it. */
+	if (first == '"') {
+		for (next++; next < end && *next != '"'; next++) {
+			if (*next == '\\') {
+				next++;
+				if (next >= end || (*next != '"' && *next != '\\'))
+					return 0;
+			} else if ((unsigned char)*next < 0x20 || (unsigned char)*next > 0x7e) {
+				return 0;
+			}
+		}
+		if (next >= end)
+			return 0;
+		*at = next + 1;
+		return 1;
+	}
+
+	/* A byte sequence, between colons. */
+	if (first == ':') {
+		next = memchr(next + 1, ':', (size_t)(end - next - 1));
+		if (next == NULL)
+			return 0;
+		*at = next + 1;
+		return 1;
+	}
+
+	/* An integer, a decimal, or a date ("@" and an integer). */
+	if (first == '@' || first == '-' || (first >= '0' && first <= '9')) {
+		if (first == '@')
+			next++;
+		if (next < end && *next == '-')
+			next++;
+		digits = next;
+		while (next < end && *next >= '0' && *next <= '9')
+			next++;
+		if (next == digits)
+			return 0;
+		if (first != '@' && next < end && *next == '.') {
+			next++;
+			digits = next;
+			while (next < end && *next >= '0' && *next <= '9')
+				next++;
+			if (next == digits)
+				return 0;
+		}
+		*at = next;
+		return 1;
+	}
+
+	/* A token: a letter or "*" and then the characters of a header's token, ":" and "/". */
+	if (!((policy_lower(first) >= 'a' && policy_lower(first) <= 'z') || first == '*'))
+		return 0;
+	for (next++; next < end; next++) {
+		first = (unsigned char)*next;
+		if (first <= 0x20 || first >= 0x7f || strchr("\"(),;<=>?@[\\]{}", first) != NULL)
+			break;
+	}
+	*at = next;
+
+	/* Succeeded: an item. */
+	return 1;
+}
+
+/* Reads the parameters that follow an item or an inner list, which may be none (0: they do not parse). */
+static int
+policy_sf_parameters(
+	const char **at,
+	const char *end)
+{
+	const char *key;
+	size_t length;
+	int boolean;
+	int good;
+
+	/* Each begins with ";". */
+	while (*at < end && **at == ';') {
+		(*at)++;
+		while (*at < end && **at == ' ')
+			(*at)++;
+		good = policy_sf_key(at, end, &key, &length);
+		if (!good)
+			return 0;
+		if (*at < end && **at == '=') {
+			(*at)++;
+			good = policy_sf_bare(at, end, &boolean);
+			if (!good)
+				return 0;
+		}
+	}
+
+	/* Succeeded: no more. */
+	return 1;
+}
+
+/* Reads an inner list, from its "(" to its ")" (0: it does not parse). */
+static int
+policy_sf_inner(
+	const char **at,
+	const char *end)
+{
+	int boolean;
+	int good;
+
+	/* Items parted by spaces. */
+	(*at)++;
+	for (;;) {
+		while (*at < end && **at == ' ')
+			(*at)++;
+		if (*at >= end)
+			return 0;
+		if (**at == ')')
+			break;
+		good = policy_sf_bare(at, end, &boolean);
+		if (good)
+			good = policy_sf_parameters(at, end);
+		if (!good || *at >= end || (**at != ' ' && **at != ')'))
+			return 0;
+	}
+	(*at)++;
+
+	/* Succeeded: the list is read. */
+	return 1;
 }

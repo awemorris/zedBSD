@@ -514,6 +514,8 @@ struct browser_view {
 	struct view_left pending_left;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
+	/* Whether such a navigation may still use a text directive (bind_navigation_text_token). */
+	int navigation_token;
 	/* Whether it is the program's own (a location typed, a bookmark), and how the load in flight was started, for its directive. */
 	int navigation_program;
 	struct page_text_arrival pending_text_arrival;
@@ -13323,7 +13325,7 @@ view_url_plain(
 /*
  * Notes how a load is started, for the directive of the document it brings:
  * the URL may scroll that document only when the program or a user's
- * activation stands behind it.
+ * activation stands behind it, or one the starting document hands on.
  */
 static void
 view_note_text_arrival(
@@ -13340,7 +13342,7 @@ view_note_text_arrival(
 	}
 
 	/* A script without a user's activation has none; the program's own has all; a step gone to or a reload only marks. */
-	arrival->user = !view->navigation_scripted;
+	arrival->user = !view->navigation_scripted || view->navigation_token;
 	arrival->program = view->navigation_program;
 	arrival->history = (step != VIEW_STEP_NEW && step != VIEW_STEP_REPLACE) || view->navigation_reload;
 }
@@ -16234,6 +16236,7 @@ view_script_navigation_of(
 	int referrer_policy;
 	int foreign;
 	int scripted;
+	int token;
 	int reload;
 	int stopped;
 	int error;
@@ -16251,6 +16254,7 @@ view_script_navigation_of(
 	/* The request, if any, and the origin of another window whose script asked for it (asked before it is taken). */
 	wb_buffer_init(&given);
 	scripted = bind_navigation_scripted(page->window);
+	token = bind_navigation_text_token(page->window);
 	reload = bind_navigation_reload(page->window);
 	foreign = bind_navigation_referrer(page->window, &given);
 	started = NULL;
@@ -16265,12 +16269,14 @@ view_script_navigation_of(
 	/* A new step from the page shown is followed like a link, which the program hears of. */
 	if (!replace && page == view->page) {
 		view->navigation_scripted = scripted;
+		view->navigation_token = token;
 		view->navigation_rules = rules;
 		view->navigation_starter = view->page_serial;
 		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started, post);
 		view->navigation_starter = 0;
 		view->navigation_rules = NULL;
 		view->navigation_scripted = 0;
+		view->navigation_token = 0;
 		free(rules);
 		free(post);
 		free(location);
@@ -16346,6 +16352,7 @@ view_script_navigation_of(
 			if (page == view->page)
 				view_before_unload(view);
 			view->navigation_scripted = scripted;
+			view->navigation_token = token;
 			view->navigation_rules = rules;
 			view->navigation_revalidate = replace == BIND_NAVIGATION_REVALIDATE;
 			view->navigation_reload = page == view->page && replace == BIND_NAVIGATION_REVALIDATE;
@@ -16363,6 +16370,7 @@ view_script_navigation_of(
 			view->navigation_reload = 0;
 			view->navigation_rules = NULL;
 			view->navigation_scripted = 0;
+			view->navigation_token = 0;
 		}
 		wb_buffer_release(&referrer);
 	}
