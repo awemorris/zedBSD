@@ -23,6 +23,7 @@
 
 #include "webgpu/buffer.h"
 #include "webgpu/device.h"
+#include "webgpu/group.h"
 #include "webgpu/layout-object.h"
 #include "webgpu/sampler.h"
 #include "webgpu/session.h"
@@ -56,6 +57,7 @@ enum webgpu_op {
 	WEBGPU_OP_QUERY_SET_DESTROY,
 	WEBGPU_OP_GROUP_LAYOUT,
 	WEBGPU_OP_PIPELINE_LAYOUT,
+	WEBGPU_OP_GROUP,
 	WEBGPU_OP_COUNT
 };
 
@@ -191,6 +193,19 @@ struct webgpu_command_pipeline_layout {
 	struct webgpu_device *device;
 	struct webgpu_pipeline_layout *layout;
 	struct webgpu_pipeline_layout_descriptor descriptor;
+};
+
+/*
+ * createBindGroup; the values, which the putter bounds and which hold the
+ * handles of the resources, and the label are tails.
+ */
+struct webgpu_command_group {
+	struct webgpu_device *device;
+	struct webgpu_group *group;
+	struct webgpu_group_layout *layout;
+	const struct webgpu_binding_value *values;
+	uint32_t count;
+	const char *label;
 };
 
 /*

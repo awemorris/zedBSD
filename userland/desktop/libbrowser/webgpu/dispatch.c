@@ -38,6 +38,7 @@ static void webgpu_dispatch_query_set(struct webgpu_session *session, void *comm
 static void webgpu_dispatch_query_set_destroy(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_group_layout(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_pipeline_layout(struct webgpu_session *session, void *command);
+static void webgpu_dispatch_group(struct webgpu_session *session, void *command);
 static void webgpu_dispatch_free_block(const struct webgpu_command_info *info, const void *command);
 
 /*
@@ -66,7 +67,8 @@ static const struct webgpu_command_info webgpu_command_table[WEBGPU_OP_COUNT] = 
 	{sizeof(struct webgpu_command_query_set), webgpu_dispatch_query_set, -1, 0},
 	{sizeof(struct webgpu_command_query_set_destroy), webgpu_dispatch_query_set_destroy, -1, 0},
 	{sizeof(struct webgpu_command_group_layout), webgpu_dispatch_group_layout, -1, 0},
-	{sizeof(struct webgpu_command_pipeline_layout), webgpu_dispatch_pipeline_layout, -1, 0}
+	{sizeof(struct webgpu_command_pipeline_layout), webgpu_dispatch_pipeline_layout, -1, 0},
+	{sizeof(struct webgpu_command_group), webgpu_dispatch_group, -1, 0}
 };
 
 /*
@@ -483,6 +485,21 @@ webgpu_dispatch_pipeline_layout(
 	/* The device checks the group layouts and makes the pipeline layout. */
 	create = command;
 	webgpu_pipeline_layout_create(create->device, create->layout, &create->descriptor);
+}
+
+/* createBindGroup. */
+static void
+webgpu_dispatch_group(
+	struct webgpu_session *session,
+	void *command)
+{
+	struct webgpu_command_group *create;
+
+	UNUSED_PARAMETER(session);
+
+	/* The device checks each resource against its layout entry and makes the group. */
+	create = command;
+	webgpu_group_create(create->device, create->group, create->layout, create->values, create->count, create->label);
 }
 
 /* Frees the block of a command, if its operation has one. */

@@ -35,6 +35,7 @@ main(void)
 	test_client_cases();
 	test_texture_cases();
 	test_layout_cases();
+	test_group_cases();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
