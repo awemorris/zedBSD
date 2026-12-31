@@ -845,6 +845,7 @@ static int list_push_text(struct list_walk *walk, const struct paint_item *item)
 static void list_text_ink(struct list_walk *walk, struct paint_item *item, int face);
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
+static void list_combined(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit y);
 static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
 static uint32_t list_glyphs_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, const struct paint_item *marks, int hidden, float opacity);
 static uint32_t list_faded_color(uint32_t color, float opacity);
@@ -6602,6 +6603,7 @@ list_line_fragment(
 	float opacity;
 	int vertical;
 	int drawn;
+	int combined;
 
 	/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
 	if (fragment->box->atomic) {
@@ -6651,7 +6653,92 @@ list_line_fragment(
 		if (drawn)
 			return;
 	}
+
+	/* Text combined upright stands side by side across the vertical line. */
+	combined = 0;
+	if (vertical == 1 && fragment->text != NULL && fragment->edge == 0)
+		combined = layout_combines(fragment->box);
+	if (combined) {
+		list_combined(walk, fragment, x, y);
+		return;
+	}
 	list_fragment(walk, fragment, x, y, vertical);
+}
+
+/*
+ * Draws a fragment combined upright: its characters set side by side as on a
+ * horizontal line, in the middle of the vertical line's band (x is the line's
+ * baseline, y where the fragment starts along the line), and narrowed to the
+ * width they are shown in when they are wider.
+ * https://drafts.csswg.org/css-writing-modes-4/#text-combine-upright
+ */
+static void
+list_combined(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	layout_unit y)
+{
+	struct layout_fragment copy;
+	struct paint_item group;
+	struct paint_item end;
+	layout_unit natural;
+	layout_unit shown;
+	layout_unit middle;
+	layout_unit left;
+	layout_unit base;
+	size_t start;
+	int narrowed;
+	int error;
+
+	/* How wide the characters are, and how wide they show. */
+	error = layout_combined_width(walk->text, fragment, &natural, &shown);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+
+	/* The line's middle across is the font's own, its ascent toward the right; the em's middle along it holds the baseline alike. */
+	middle = list_pen_add(x, (fragment->ascent - fragment->descent) / 2);
+	left = list_pen_sub(middle, shown / 2);
+	base = list_pen_add(y, list_pen_add(fragment->width / 2, (fragment->ascent - fragment->descent) / 2));
+
+	/* A copy with no decoration lines: they are not drawn along a horizontal text in a vertical line. */
+	copy = *fragment;
+	copy.underline = 0;
+	copy.width = natural;
+
+	/* Characters wider than the room are narrowed by a group about their left end. */
+	narrowed = natural > shown;
+	start = walk->list->items.count;
+	if (narrowed) {
+		memset(&group, 0, sizeof(group));
+		group.kind = PAINT_GROUP;
+		group.x = left;
+		group.y = base;
+		group.transformed = 1;
+		group.map[0] = (float)shown / (float)natural;
+		group.map[3] = 1.0f;
+		group.map_x = left;
+		group.map_y = base;
+		group.magnify = 1.0f;
+		error = wb_vector_push(&walk->list->items, &group);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+	}
+	list_fragment(walk, &copy, left, base, 0);
+	if (!narrowed || walk->error != 0)
+		return;
+
+	/* The group is fitted to what it holds, and ends. */
+	list_group_fit(walk, start, walk->list->items.count);
+	memset(&end, 0, sizeof(end));
+	end.kind = PAINT_GROUP_END;
+	error = wb_vector_push(&walk->list->items, &end);
+	if (error != 0)
+		walk->error = error;
 }
 
 /*
@@ -8283,6 +8370,7 @@ list_fragment(
 	int more;
 	int hidden;
 	int colored;
+	int combined;
 	int error;
 
 	/* A fragment of a hidden box paints nothing. */
@@ -8341,6 +8429,12 @@ list_fragment(
 	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
+	combined = layout_combines(fragment->box);
+	if (combined) {
+		/* Characters combined upright take no spacing between them. */
+		letter = 0;
+		word = 0;
+	}
 	after = 0;
 	count = 0;
 	pen = 0;
