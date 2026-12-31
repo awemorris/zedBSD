@@ -115,6 +115,11 @@ static int pool_refused;
 static unsigned set_mode_calls;
 static unsigned file_opens;
 
+/* The monitor's EDID, offered by the fake firmware when monitor_present is 1. */
+static uint8_t monitor_bytes[128];
+static EFI_EDID_PROTOCOL monitor_edid;
+static int monitor_present;
+
 static char console_text[CONSOLE_BYTES];
 static size_t console_used;
 static unsigned console_calls;
@@ -447,8 +452,11 @@ fake_handle_protocol(
 	void **interface)
 {
 	(void)handle;
-	(void)protocol;
-	(void)interface;
+	if (monitor_present &&
+	    memcmp(protocol, &EFI_EDID_ACTIVE_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
+		*interface = &monitor_edid;
+		return EFI_SUCCESS;
+	}
 	return EFI_UNSUPPORTED;
 }
 
@@ -460,12 +468,55 @@ fake_locate_handle_buffer(
 	UINTN *count,
 	EFI_HANDLE **handles)
 {
+	EFI_STATUS status;
+
 	(void)search;
-	(void)protocol;
 	(void)key;
-	(void)count;
-	(void)handles;
-	return EFI_NOT_FOUND;
+	if (!monitor_present ||
+	    memcmp(protocol, &EFI_EDID_ACTIVE_PROTOCOL_GUID, sizeof(*protocol)) != 0)
+		return EFI_NOT_FOUND;
+	status = boot_services.AllocatePool(EfiLoaderData, sizeof(**handles), (void **)handles);
+	if (status != EFI_SUCCESS)
+		return status;
+	(*handles)[0] = (EFI_HANDLE)&monitor_edid;
+	*count = 1U;
+	return EFI_SUCCESS;
+}
+
+/* Plugs in a monitor whose EDID names 1920x1080 as its preferred timing. */
+static void
+plug_monitor(
+	void)
+{
+	static const uint8_t header[8] = { 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00 };
+	uint8_t *timing;
+	unsigned sum;
+	unsigned index;
+
+	/* The base block: the fixed header and EDID 1.4. */
+	memset(monitor_bytes, 0, sizeof(monitor_bytes));
+	memcpy(monitor_bytes, header, sizeof(header));
+	monitor_bytes[0x12] = 1U;
+	monitor_bytes[0x13] = 4U;
+
+	/* The first descriptor: a 148.5 MHz timing of 1920x1080. */
+	timing = monitor_bytes + 0x36;
+	timing[0] = 0x02U;
+	timing[1] = 0x3aU;
+	timing[2] = 0x80U;
+	timing[4] = 0x70U;
+	timing[5] = 0x38U;
+	timing[7] = 0x40U;
+
+	/* The checksum: the block's bytes sum to 0 modulo 256. */
+	sum = 0U;
+	for (index = 0; index < 127U; index++)
+		sum += monitor_bytes[index];
+	monitor_bytes[127] = (uint8_t)(256U - (sum & 0xffU));
+
+	monitor_edid.SizeOfEdid = sizeof(monitor_bytes);
+	monitor_edid.Edid = monitor_bytes;
+	monitor_present = 1;
 }
 
 /* The volume of zbl_uefi_settings_read: up to two files by name. */
@@ -631,6 +682,7 @@ reset(
 	snapshot_taken = 0;
 	pool_refused = 0;
 	set_mode_calls = 0;
+	monitor_present = 0;
 	file_opens = 0;
 	console_used = 0;
 	console_calls = 0;
@@ -996,7 +1048,6 @@ show_first_screen(
 	int typed)
 {
 	byte_copy(&unchanged, &config, sizeof(config));
-	loader.mode_before_keys = gop.Mode->Mode;
 	return first_screen(&loader, &volume, &config, &unchanged, output, framebuffer, mapping, held, typed);
 }
 
@@ -1019,10 +1070,9 @@ run_start(
 	held = loader.keys.held;
 	if (typed)
 		held &= ~(unsigned)ZBL_BOOT_OVERRIDE_KMSG;
-	loader.mode_before_keys = gop.Mode->Mode;
 	byte_copy(&unchanged, &config, sizeof(config));
 	check(apply_boot_keys(&loader, &config, held) == EFI_SUCCESS, "keys", "apply");
-	prepare_screen(&loader, &volume, &config, &gop, framebuffer, &mapping, held);
+	prepare_screen(&loader, &volume, &config, &gop, framebuffer, &mapping);
 	held = first_screen(&loader, &volume, &config, &unchanged, &gop, framebuffer, &mapping, held, typed);
 	if (loader.asked != ZBL_UEFI_START_COMMAND_LINE)
 		show_chosen(&loader, &volume, &config, &gop, framebuffer, 1);
@@ -1088,7 +1138,7 @@ test_modifiers(void)
 			check(occurrences(text, "kmsg=console") <= 1U, "modifiers", "kmsg once");
 			check((strstr(text, "login=console") != 0) == shift, "modifiers", "login");
 			check(strcmp(config.kernel_path, alt ? "vmunix.old" : "vmunix") == 0, "modifiers", "kernel");
-			check(mode_info.HorizontalResolution == (control ? 640U : 1920U), "modifiers", "mode");
+			check(mode_info.HorizontalResolution == 1920U && set_mode_calls == 0U, "modifiers", "the mode stays");
 			check(framebuffer.width == mode_info.HorizontalResolution, "modifiers", "framebuffer follows the mode");
 			check(stall_calls == 50U, "modifiers", "the wait is one second");
 			check(screen_is_black(), "modifiers", "the first screen is gone");
@@ -1118,12 +1168,36 @@ test_modifiers(void)
 	check(strstr(config.parameter_record.text, "login=console") != 0, "modifier at the end", "counts");
 	check(stall_calls == 50U, "modifier at the end", "after the whole wait");
 
-	/* Ctrl appearing on a screen already 640x480 still clears it. */
+	/* Ctrl appearing on a screen clears it though the mode stays. */
 	reset(MODE_VGA);
 	hold_from = 10U;
 	hold_shift = EFI_LEFT_CONTROL_PRESSED;
 	(void)run_start(BASE_TEXT, &framebuffer);
 	check(screen_is_black(), "Ctrl on 640x480", "the first screen is cleared");
+	check(set_mode_calls == 0U && mode_info.HorizontalResolution == 640U, "Ctrl on 640x480", "no other mode");
+
+	/*
+	 * Ctrl chooses the mode as any boot does: a 640x480 screen with a
+	 * 1920x1080 monitor goes to the monitor's size.
+	 */
+	reset(MODE_VGA);
+	plug_monitor();
+	hold_from = 1U;
+	hold_shift = EFI_LEFT_CONTROL_PRESSED;
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(strstr(config.parameter_record.text, "kmsg=console") != 0, "Ctrl with a monitor", "kmsg");
+	check(mode_info.HorizontalResolution == 1920U && framebuffer.width == 1920U, "Ctrl with a monitor", "the monitor's size");
+	check(set_mode_calls == 1U, "Ctrl with a monitor", "set once");
+
+	/* Control-C takes the Ctrl back, and the mode is not set again. */
+	reset(MODE_VGA);
+	plug_monitor();
+	hold_from = 1U;
+	hold_shift = EFI_LEFT_CONTROL_PRESSED;
+	add_character(10U, 'c', EFI_LEFT_CONTROL_PRESSED);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_COMMAND_LINE, "Ctrl then Control-C with a monitor", "the command line");
+	check(set_mode_calls == 1U && mode_info.HorizontalResolution == 1920U, "Ctrl then Control-C with a monitor", "set once");
 }
 
 /* The first screen of a usual boot: the banner, what is started and the keys. */
@@ -1266,7 +1340,7 @@ test_first_screen(void)
 	add_character(13U, '\r', EFI_LEFT_CONTROL_PRESSED);
 	(void)run_start(BASE_TEXT, &framebuffer);
 	check(loader.asked == ZBL_UEFI_START_NOW && stall_calls == 9U, "Return and Ctrl", "starts at once");
-	check(strstr(config.parameter_record.text, "kmsg=console") != 0 && mode_info.HorizontalResolution == 640U,
+	check(strstr(config.parameter_record.text, "kmsg=console") != 0 && mode_info.HorizontalResolution == 1920U,
 	      "Return and Ctrl", "the kernel messages");
 
 	/* A letter and a modifier before the screen change nothing but what the modifier does. */
@@ -1278,8 +1352,8 @@ test_first_screen(void)
 	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "key and modifier before", "waits");
 
 	/*
-	 * Ctrl seen before the screen chose 640x480 and kmsg=console; Control-C
-	 * takes both back and keeps the other modifiers.
+	 * Ctrl seen before the screen chose kmsg=console; Control-C takes it
+	 * back and keeps the other modifiers.
 	 */
 	reset(MODE_FULL);
 	hold_from = 1U;
@@ -1520,7 +1594,7 @@ draw_logo(
 	usable = framebuffer_from_gop(&gop, framebuffer, &mapping);
 	check(usable == 1, "framebuffer", "usable");
 	paint_picture();
-	check(prepare_screen(&loader, &volume, &config, &gop, framebuffer, &mapping, 0U) == EFI_SUCCESS, "screen", "set");
+	check(prepare_screen(&loader, &volume, &config, &gop, framebuffer, &mapping) == EFI_SUCCESS, "screen", "set");
 	return show_logo(&loader, &volume, &config, framebuffer);
 }
 
