@@ -2,7 +2,8 @@
 # Checks, under ASan and UBSan, that libmedia reads how an MP4's track header
 # turns a video and gives its pictures turned: the turn of whole, fragmented
 # and pushed files, the matrices that are no turn, and the pictures' size,
-# aspect, planes, scaled pixels, corners and the engine's status.
+# aspect, planes, scaled pixels, corners and the engine's status, and the
+# pictures of the applications' decoder adapter with a software decoder.
 # Needs ffmpeg.
 # Last line: media-turn-host-test: PASS or FAIL.
 #   sh tests/media-turn-host-test.sh [OUT]
@@ -51,12 +52,13 @@ fi
 sources=$(cd "$ROOT" && printf 'include userland/desktop/libmedia/sources.mk\nall:\n\t@echo $(LIBMEDIA_SOURCES)\n' | make -s -f -)
 [ -n "$sources" ] || { echo "$name: FAIL (sources)"; exit 1; }
 
-# The test linked with the whole of libmedia.
+# The test linked with the whole of libmedia and the applications' decoder
+# adapter, whose libavcodec add-in the test stands in for.
 # shellcheck disable=SC2086
 if ! (cd "$ROOT" && "$CC" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I. -I"$OUT/include" -idirafter include \
-    tests/media-turn-host-test.c $sources -lm -lpthread -ldl -o "$OUT/$name"); then
+    tests/media-turn-host-test.c userland/desktop/media-app/decoder.c $sources -lm -lpthread -ldl -o "$OUT/$name"); then
 	echo "$name: FAIL (build)"
 	exit 1
 fi

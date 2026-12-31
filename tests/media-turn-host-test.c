@@ -10,7 +10,8 @@
  * header): the turn read from whole and fragmented files and by the push
  * parser, the matrices that are not turns, and the pictures libmedia gives
  * of a turned track (their size, aspect, planes, scaled pixels, corners and
- * the engine's status).
+ * the engine's status), and the pictures of the applications' decoder adapter
+ * with a software decoder of its own (libavcodec's place, made here).
  *
  * Usage:
  *   media-turn-host-test DIRECTORY
@@ -24,6 +25,7 @@
 
 #include "userland/desktop/libmedia/media.h"
 #include "userland/desktop/libmedia/media-decoder.h"
+#include "userland/desktop/media-app/private.h"
 #include "userland/desktop/mediafile/fragments.h"
 #include "userland/desktop/mediafile/mp4-box.h"
 
@@ -59,6 +61,11 @@ static const struct test_rotation rotations[4] = {
 	{ 90, 3U, "000 001 111 100" },
 };
 
+/* The application's software decoder's state: whether its one picture is still to come. */
+struct test_fallback {
+	int waiting;
+};
+
 /* What the push parser told of its initialization segment. */
 struct test_push {
 	int called;
@@ -82,6 +89,48 @@ static void check_aspect(const char *directory, const char *name, int num, int d
 static void check_turn_pixels(unsigned turn);
 static void check_corners(unsigned turn);
 static void check_engine(const char *directory, const struct test_rotation *rotation);
+static void check_fallback(const struct test_rotation *rotation);
+static void check_fallback_scaled(const struct app_frame *frame, int width, int height, const struct test_rotation *rotation);
+static int fallback_load(void);
+static const char *fallback_reason(void);
+static int fallback_open(const struct media_track *track, void **state);
+static const char *fallback_name(const void *state);
+static int fallback_send(void *state, const struct media_packet *packet);
+static int fallback_receive(void *state, int64_t *time_us);
+static void *fallback_picture(void *state);
+static size_t fallback_sound(void *state, int16_t *samples, size_t capacity, uint32_t rate);
+static void fallback_flush(void *state);
+static void fallback_close(void *state);
+static void fallback_picture_free(void *picture);
+static void fallback_picture_size(const void *picture, int *width, int *height);
+static int fallback_picture_scale(const void *picture, void **scaler, uint32_t *pixels, size_t stride, int width, int height);
+static void fallback_scaler_free(void *scaler);
+
+/*
+ * The software decoder the applications' adapter falls back to, in place of
+ * the libavcodec add-in: it takes VP9, which libmedia has no decoder of, and
+ * gives one picture, the fixtures' corners painted as stored.
+ */
+const struct app_decoder_ops app_avcodec_ops = {
+	"fallback",
+	fallback_load,
+	fallback_reason,
+	fallback_open,
+	fallback_name,
+	fallback_send,
+	fallback_receive,
+	fallback_picture,
+	fallback_sound,
+	fallback_flush,
+	fallback_close,
+	fallback_picture_free,
+	fallback_picture_size,
+	fallback_picture_scale,
+	fallback_scaler_free,
+	NULL,
+	NULL,
+	NULL
+};
 
 /*
  * Runs every check of a turned video and reports the failures.
@@ -114,6 +163,7 @@ main(
 		check_push(argv[1], &rotations[index]);
 		check_picture(argv[1], &rotations[index]);
 		check_engine(argv[1], &rotations[index]);
+		check_fallback(&rotations[index]);
 	}
 
 	/* The samples' aspect is exchanged by a quarter turn. */
@@ -792,4 +842,310 @@ check_engine(
 	}
 	free(pixels);
 	media_engine_close(engine);
+}
+
+/* Checks the size and pixels of a turned track decoded by the applications' software decoder. */
+static void
+check_fallback(
+	const struct test_rotation *rotation)
+{
+	struct media_track track;
+	struct media_packet packet;
+	struct app_decoder *decoder;
+	struct app_frame *frame;
+	int64_t time_us;
+	int width;
+	int height;
+	int shown_width;
+	int shown_height;
+	int status;
+
+	/* A VP9 track, which libmedia leaves to the application's decoder. */
+	memset(&track, 0, sizeof(track));
+	track.kind = MEDIA_TRACK_VIDEO;
+	track.codec = MEDIA_CODEC_VP9;
+	track.width = TEST_WIDTH;
+	track.height = TEST_HEIGHT;
+	track.turn = rotation->turn;
+	status = app_decoder_open(&track, &decoder);
+	check(status == 0, "the application's decoder opens", rotation->degrees);
+	if (status != 0)
+		return;
+
+	/* Its picture. */
+	memset(&packet, 0, sizeof(packet));
+	status = app_decoder_send(decoder, &packet);
+	check(status == 0, "a packet is sent", rotation->degrees);
+	status = app_decoder_receive(decoder, &time_us);
+	frame = NULL;
+	if (status == 1)
+		frame = app_decoder_picture(decoder);
+	check(frame != NULL, "the application's decoder gives a picture", rotation->degrees);
+	app_decoder_close(decoder);
+	if (frame == NULL)
+		return;
+
+	/* Its shown size and pixels, at that size and at half of it. */
+	shown_width = TEST_WIDTH;
+	shown_height = TEST_HEIGHT;
+	if ((rotation->turn & 1U) != 0U) {
+		shown_width = TEST_HEIGHT;
+		shown_height = TEST_WIDTH;
+	}
+	app_frame_size(frame, &width, &height);
+	check(width == shown_width && height == shown_height, "the software picture's shown size", rotation->degrees);
+	check_fallback_scaled(frame, shown_width, shown_height, rotation);
+	check_fallback_scaled(frame, shown_width / 2 + 1, shown_height / 2 + 1, rotation);
+	app_frame_free(&frame);
+}
+
+/* Scales a software picture into rows longer than it and checks its corners and the guard past each row. */
+static void
+check_fallback_scaled(
+	const struct app_frame *frame,
+	int width,
+	int height,
+	const struct test_rotation *rotation)
+{
+	struct app_scaler *scaler;
+	uint32_t *pixels;
+	char text[32];
+	size_t pitch;
+	size_t index;
+	int kept;
+	int row;
+	int status;
+
+	/* The rows, with three guard pixels past each. */
+	pitch = (size_t)width + 3U;
+	pixels = malloc(pitch * (size_t)height * sizeof(pixels[0]));
+	if (pixels == NULL) {
+		check(0, "memory", rotation->degrees);
+		return;
+	}
+	for (index = 0U; index < pitch * (size_t)height; index++)
+		pixels[index] = TEST_GUARD;
+
+	/* The picture and its corners. */
+	scaler = NULL;
+	status = app_frame_scale(frame, &scaler, pixels, pitch * sizeof(pixels[0]), width, height);
+	check(status == 0, "the software picture scales", rotation->degrees);
+	if (status == 0) {
+		corners_of(pixels, pitch, width, height, text);
+		check(strcmp(text, rotation->corners) == 0, "the software picture's corners", rotation->degrees);
+		if (strcmp(text, rotation->corners) != 0)
+			printf("  %dx%d: %s, expected %s\n", width, height, text, rotation->corners);
+	}
+
+	/* Nothing past a row is written. */
+	kept = 1;
+	for (row = 0; row < height; row++) {
+		for (index = (size_t)width; index < pitch; index++) {
+			if (pixels[(size_t)row * pitch + index] != TEST_GUARD)
+				kept = 0;
+		}
+	}
+	check(kept, "nothing is written past a software picture's row", rotation->degrees);
+	app_scaler_free(scaler);
+	free(pixels);
+}
+
+/* The software decoder needs nothing loaded. */
+static int
+fallback_load(void)
+{
+	/* Succeeded: it is ready. */
+	return 0;
+}
+
+/* The software decoder refuses nothing. */
+static const char *
+fallback_reason(void)
+{
+	/* No reason to give. */
+	return "";
+}
+
+/* Opens the software decoder for VP9. */
+static int
+fallback_open(
+	const struct media_track *track,
+	void **state)
+{
+	struct test_fallback *fallback;
+
+	/* Only VP9. */
+	if (track->codec != MEDIA_CODEC_VP9)
+		return MEDIA_PROBLEM_FORMAT;
+
+	/* Its one picture to come. */
+	fallback = calloc(1U, sizeof(*fallback));
+	if (fallback == NULL)
+		return ENOMEM;
+	fallback->waiting = 1;
+	*state = fallback;
+
+	/* Succeeded: the decoder. */
+	return 0;
+}
+
+/* The software decoder's codec name. */
+static const char *
+fallback_name(
+	const void *state)
+{
+	(void)state;
+
+	/* The codec it takes. */
+	return "vp9";
+}
+
+/* Takes any packet. */
+static int
+fallback_send(
+	void *state,
+	const struct media_packet *packet)
+{
+	(void)state;
+	(void)packet;
+
+	/* Succeeded: it is taken. */
+	return 0;
+}
+
+/* Receives the one picture. */
+static int
+fallback_receive(
+	void *state,
+	int64_t *time_us)
+{
+	struct test_fallback *fallback;
+
+	/* One picture at the start, then nothing. */
+	fallback = state;
+	if (!fallback->waiting)
+		return 0;
+	fallback->waiting = 0;
+	*time_us = 0;
+
+	/* Succeeded: a picture. */
+	return 1;
+}
+
+/* Gives the picture, which needs nothing kept. */
+static void *
+fallback_picture(
+	void *state)
+{
+	int *picture;
+
+	(void)state;
+	picture = malloc(sizeof(*picture));
+
+	/* Succeeded: the picture, or NULL when it cannot be kept. */
+	return picture;
+}
+
+/* The software decoder has no sound. */
+static size_t
+fallback_sound(
+	void *state,
+	int16_t *samples,
+	size_t capacity,
+	uint32_t rate)
+{
+	(void)state;
+	(void)samples;
+	(void)capacity;
+	(void)rate;
+
+	/* Nothing. */
+	return 0U;
+}
+
+/* Nothing to flush. */
+static void
+fallback_flush(
+	void *state)
+{
+	(void)state;
+}
+
+/* Frees the decoder's state. */
+static void
+fallback_close(
+	void *state)
+{
+	free(state);
+}
+
+/* Frees the picture. */
+static void
+fallback_picture_free(
+	void *picture)
+{
+	free(picture);
+}
+
+/* The picture's stored size. */
+static void
+fallback_picture_size(
+	const void *picture,
+	int *width,
+	int *height)
+{
+	(void)picture;
+	*width = TEST_WIDTH;
+	*height = TEST_HEIGHT;
+}
+
+/* Paints the stored picture's corners at a size: red top left, green top right, blue bottom right, white bottom left. */
+static int
+fallback_picture_scale(
+	const void *picture,
+	void **scaler,
+	uint32_t *pixels,
+	size_t stride,
+	int width,
+	int height)
+{
+	uint32_t *row;
+	uint32_t colour;
+	int stored_x;
+	int stored_y;
+	int x;
+	int y;
+
+	(void)picture;
+	(void)scaler;
+
+	/* Each pixel from the stored picture's place it covers. */
+	for (y = 0; y < height; y++) {
+		row = (uint32_t *)((unsigned char *)pixels + (size_t)y * stride);
+		for (x = 0; x < width; x++) {
+			stored_x = x * TEST_WIDTH / width;
+			stored_y = y * TEST_HEIGHT / height;
+			colour = 0xff000000U;
+			if (stored_x < 80 && stored_y < 45)
+				colour = 0xffff0000U;
+			if (stored_x >= 240 && stored_y < 45)
+				colour = 0xff008000U;
+			if (stored_x >= 240 && stored_y >= 135)
+				colour = 0xff0000ffU;
+			if (stored_x < 80 && stored_y >= 135)
+				colour = 0xffffffffU;
+			row[x] = colour;
+		}
+	}
+
+	/* Succeeded: the picture is painted. */
+	return 0;
+}
+
+/* The software decoder keeps no scaler. */
+static void
+fallback_scaler_free(
+	void *scaler)
+{
+	(void)scaler;
 }
