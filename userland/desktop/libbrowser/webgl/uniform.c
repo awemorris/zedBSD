@@ -80,6 +80,7 @@ static const struct uniform_type uniform_types[] = {
 static const struct webgl_uniform *uniform_target(struct webgl_context *context, const char *function, const struct webgl_uniform_location *location);
 static int uniform_count_check(struct webgl_context *context, const char *function, unsigned per, int one, size_t count);
 static GLsizei uniform_elements(struct webgl_context *context, const char *function, const struct webgl_uniform *uniform, const struct webgl_uniform_location *location, size_t elements);
+static GLint *uniform_units_copy(struct webgl_context *context, const char *function, const GLint *values, size_t count, GLsizei elements);
 static const struct uniform_type *uniform_type_find(GLenum type);
 static int uniform_name_split(const char *name, size_t *length, GLint *element, int *indexed);
 static void uniform_answer(struct webgl_value *value, const struct uniform_type *type, const GLint *integers, const GLfloat *floats);
@@ -303,9 +304,10 @@ webgl_uniform_integers(
 {
 	const struct webgl_uniform *uniform;
 	const struct uniform_type *type;
+	const GLint *given;
+	GLint *units;
 	GLsizei elements;
 	GLint place;
-	size_t index;
 	int counted;
 	int begun;
 
@@ -332,39 +334,42 @@ webgl_uniform_integers(
 	if (elements == 0)
 		return;
 
-	/* A sampler's units must be units; none is written when one is not. */
+	/* A sampler's units must be units; none is written when one is not, and the copy checked is what is written. */
+	units = NULL;
+	given = values;
 	if (type->base == UNIFORM_SAMPLER) {
-		for (index = 0U; index < count; index++) {
-			if (values[index] < 0 || values[index] >= context->limits.combined_units) {
-				webgl_error(context, function, GL_INVALID_VALUE, "no such texture unit");
-				return;
-			}
-		}
+		units = uniform_units_copy(context, function, values, count, elements);
+		if (units == NULL)
+			return;
+		given = units;
 	}
 	begun = webgl_context_begin(context);
-	if (begun != 0)
+	if (begun != 0) {
+		free(units);
 		return;
+	}
 
 	/* The call of the size. */
 	place = uniform->location + location->element;
 	switch (components) {
 	case 1U:
-		glUniform1iv(place, elements, values);
+		glUniform1iv(place, elements, given);
 		break;
 	case 2U:
-		glUniform2iv(place, elements, values);
+		glUniform2iv(place, elements, given);
 		break;
 	case 3U:
-		glUniform3iv(place, elements, values);
+		glUniform3iv(place, elements, given);
 		break;
 	default:
-		glUniform4iv(place, elements, values);
+		glUniform4iv(place, elements, given);
 		break;
 	}
 
 	/* A sampler's units are kept for the checks of the draws. */
 	if (uniform->units != NULL)
-		memcpy(uniform->units + location->element, values, (size_t)elements * sizeof(*values));
+		memcpy(uniform->units + location->element, given, (size_t)elements * sizeof(*given));
+	free(units);
 }
 
 /*
@@ -580,6 +585,53 @@ uniform_elements(
 
 	/* Succeeded: what to write. */
 	return (GLsizei)elements;
+}
+
+/*
+ * A copy of the units a sampler's call gives: every one of the count given must
+ * be a unit, and the first elements of them, which are those of the uniform's
+ * array, are copied first and checked in the copy, so that the units checked
+ * are the units written.  NULL with INVALID_VALUE when one is no unit, or with
+ * OUT_OF_MEMORY.
+ */
+static GLint *
+uniform_units_copy(
+	struct webgl_context *context,
+	const char *function,
+	const GLint *values,
+	size_t count,
+	GLsizei elements)
+{
+	GLint *units;
+	GLint unit;
+	size_t index;
+
+	/* A place for each element that is written. */
+	units = malloc((size_t)elements * sizeof(*units));
+	if (units == NULL) {
+		webgl_error(context, function, GL_OUT_OF_MEMORY, "no memory for the texture units");
+		return NULL;
+	}
+
+	/* The elements that are written, taken from the caller's memory in one copy. */
+	memcpy(units, values, (size_t)elements * sizeof(*units));
+
+	/* Each one, those past the array's end too, which are not written. */
+	for (index = 0U; index < count; index++) {
+		if (index < (size_t)elements) {
+			unit = units[index];
+		} else {
+			unit = values[index];
+		}
+		if (unit < 0 || unit >= context->limits.combined_units) {
+			free(units);
+			webgl_error(context, function, GL_INVALID_VALUE, "no such texture unit");
+			return NULL;
+		}
+	}
+
+	/* Succeeded: the units. */
+	return units;
 }
 
 /* What a GL type is, or NULL for a type WebGL 1 has not. */

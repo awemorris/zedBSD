@@ -896,6 +896,7 @@ test_clears(
 	struct webgl_context *context;
 	struct webgl_attributes wanted;
 	struct paint_shared_image *image;
+	GLuint buffer;
 	GLuint program;
 	GLuint vertex;
 	GLuint fragment;
@@ -971,11 +972,16 @@ test_clears(
 	glBindAttribLocation(program, 0U, "position");
 	glLinkProgram(program);
 	glUseProgram(program);
-	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, corners);
+	glGenBuffers(1, &buffer);
+	glBindBuffer(GL_ARRAY_BUFFER, buffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STREAM_DRAW);
+	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+	glBindBuffer(GL_ARRAY_BUFFER, 0U);
 	glEnableVertexAttribArray(0U);
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	check(pixel_is(3, 3, 255, 0, 0, 255), "nor is a draw");
 	glDisableVertexAttribArray(0U);
+	glDeleteBuffers(1, &buffer);
 	glDeleteShader(vertex);
 	glDeleteShader(fragment);
 	glDeleteProgram(program);

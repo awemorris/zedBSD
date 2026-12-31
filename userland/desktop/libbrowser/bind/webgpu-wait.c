@@ -13,7 +13,8 @@
  * A window keeps the waits that have no answer yet and the ones whose answer
  * came, in order.  Each answer asks for one timer of the browser's own, which
  * settles the first of the queue; a wait that needs no answer (a request
- * refused before it reaches the GPU) goes to the queue at once.  A promise of
+ * refused before it reaches the GPU) goes to the queue at once, and so does an
+ * event that answers no promise (an uncaptured error), in the order it came.  A promise of
  * an event that may never come (a device's loss) is kept in a row apart, and
  * goes to the queue when it comes.  An unmap or a destroy takes a map's wait
  * off either list and rejects its promise at once.  A window that goes
@@ -266,6 +267,54 @@ gpu_wait_row_arrive(
 		}
 	}
 	wb_static_mutex_unlock(&webgpu_lock);
+}
+
+/*
+ * Puts a task of an event that answers no promise at the end of a window's
+ * queue, with the event's text and data, which are taken also when this fails.
+ * A window that went, or one whose queue is full, drops it.  0 or ENOMEM.
+ */
+int
+gpu_wait_post(
+	struct gpu_window *held,
+	vm_value subject,
+	gpu_wait_function *settle,
+	struct webgpu_event *event)
+{
+	struct gpu_wait *wait;
+	int full;
+	int error;
+
+	/* Nothing to do in a window that went, and no more than a window may wait for. */
+	full = gpu_wait_full(held);
+	if (held->forgotten || full) {
+		free(event->text);
+		free(event->data);
+		return 0;
+	}
+
+	/* The wait, which the window's trace reads from here on; the round asks for its task. */
+	wait = calloc(1U, sizeof(*wait));
+	if (wait == NULL) {
+		free(event->text);
+		free(event->data);
+		return ENOMEM;
+	}
+	wait->settle = settle;
+	wait->promise = VM_VALUE_UNDEFINED;
+	wait->subject = subject;
+	wait->event = *event;
+	wait->has_event = 1U;
+	error = wb_static_mutex_lock(&webgpu_lock);
+	if (error != 0) {
+		gpu_wait_free(wait);
+		return ENOMEM;
+	}
+	gpu_waits_append(&held->arrived, wait);
+	wb_static_mutex_unlock(&webgpu_lock);
+
+	/* Succeeded: the task is to come. */
+	return 0;
 }
 
 /*
