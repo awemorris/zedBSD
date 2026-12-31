@@ -89,6 +89,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-raw.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-raw-memory.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-raw-number.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-build.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-ops.c \
@@ -203,9 +204,11 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/emit-expression.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-operator.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-builtin.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-pack.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-convert.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-effect.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-statement.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-call.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-path.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-resource.c \
 	userland/desktop/libglesv2/glsl/module.c \

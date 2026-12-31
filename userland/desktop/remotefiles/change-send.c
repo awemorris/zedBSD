@@ -20,6 +20,9 @@
  *
  * A file that stays open and grows is sent every grow_ms, only the whole units
  * past what the server has; it is never blocked by that.
+ *
+ * A change whose bytes the disk here may have lost is never sent again.  The
+ * bytes are flushed before they are sent, the units of a growing file too.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"
@@ -38,6 +41,7 @@ static struct rf_change *change_pick(struct rf_changes *changes, int connected, 
 static int change_grows(const struct rf_changes *changes, const struct rf_change *change, int connected);
 static int change_run(struct change_sender *sender, struct rf_change *change, int put_away, int grow, int connected);
 static void change_grow(struct change_sender *sender, struct rf_change *change);
+static int change_flush(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 static int change_grown(struct rf_changes *changes, struct rf_change *change);
 static int change_send(struct change_sender *sender, struct rf_change *change);
 static int change_open(struct rf_changes *changes, struct rf_change *change);
@@ -90,6 +94,10 @@ change_wants_send(
 	const struct rf_change *change)
 {
 	if (change->held_by != NULL || change->unwanted != 0 || change->sent != 0 || change->blocked != 0)
+		return 0;
+
+	/* Nothing of a disk that may have lost bytes goes to the server. */
+	if (change->doubtful != 0)
 		return 0;
 
 	/* An fsync's bytes, or a release's. */
@@ -248,7 +256,7 @@ change_pick(
 		net = 0;
 		waiting = 0;
 		if (end == 0) {
-			if (change->unwanted != 0 || change->sent != 0 || change->unflushed != 0)
+			if (change->unwanted != 0 || change->sent != 0 || change->unflushed != 0 || change->doubtful != 0)
 				continue;
 
 			/* The disk's part needs no connection and waits for no time. */
@@ -302,6 +310,10 @@ change_grows(
 	if (changes->options.grow_ms <= 0 || connected == 0 || change->grow_off != 0)
 		return 0;
 	if (change->modifiers == 0 || change->waiters != NULL)
+		return 0;
+
+	/* Nothing of a disk that may have lost bytes goes to the server. */
+	if (change->doubtful != 0)
 		return 0;
 
 	/* Not one that is blocked, held or done with. */
@@ -421,6 +433,11 @@ change_grow(
 	if (change->server_size != CHANGE_UNKNOWN && size / RF_UNIT <= (change->server_size + RF_UNIT - 1U) / RF_UNIT)
 		return;
 
+	/* Only bytes on the disk are sent: what was not written back may be lost before it is read. */
+	error = change_flush(changes, change, &sender->answers);
+	if (error != 0)
+		return;
+
 	rf_change_fit(change, size);
 	error = change_open(changes, change);
 	if (error == 0) {
@@ -447,6 +464,41 @@ change_grow(
 	}
 	keep = error == CHANGE_YIELD || error == CHANGE_LATER;
 	change_drop_file(changes, change, keep);
+}
+
+/*
+ * Flushes the bytes of a change the caller has.  A failure that may have lost
+ * bytes makes the change doubtful for good and answers its fsyncs with EIO; one
+ * that passes changes nothing.  Returns the errno.
+ */
+static int
+change_flush(
+	struct rf_changes *changes,
+	struct rf_change *change,
+	struct change_waiter **answers)
+{
+	int passing;
+	int error;
+
+	error = rf_edits_sync(change->descriptor);
+	if (error == 0)
+		return 0;
+
+	/* Nothing was lost by one that passes: the caller tries again later. */
+	passing = rf_change_passes(error);
+	if (passing != 0)
+		return error;
+
+	/* Bytes may be lost: the record stays OPEN, and nothing is sent again. */
+	(void)pthread_mutex_lock(&changes->lock);
+
+	change->doubtful = 1;
+	change->blocked = EIO;
+	rf_change_answer_all(change, EIO, answers);
+
+	(void)pthread_mutex_unlock(&changes->lock);
+
+	return EIO;
 }
 
 /* Takes the version the name shows after a growing file got its units; returns 0 or why not. */
@@ -496,8 +548,9 @@ change_grown(
 /*
  * The disk's part of a change the caller has: the bytes are flushed for the
  * fsyncs, and, once released, the record says CLOSED, only after the flush
- * went well.  A CLOSED change discards what it holds.  Returns the errno that
- * blocked it.
+ * went well.  A CLOSED change discards what it holds.  A flush that fails in a
+ * way that may lose bytes makes the change doubtful for good.  Returns the
+ * errno that stopped it.
  */
 int
 rf_change_disk(
@@ -512,10 +565,26 @@ rf_change_disk(
 	int closing;
 	int flushing;
 	int unflushed;
+	int passing;
 	int error;
 
 	/* What there is to do, and the fsyncs that are waiting for it. */
 	(void)pthread_mutex_lock(&changes->lock);
+
+	/* Nothing of a disk that may have lost bytes is flushed, saved or called whole again. */
+	if (change->doubtful != 0) {
+		change->blocked = EIO;
+		rf_change_answer_all(change, EIO, answers);
+		(void)pthread_mutex_unlock(&changes->lock);
+
+		return EIO;
+	}
+
+	/* A release that the record already calls whole is on the disk, whatever a flush would say now. */
+	if (change->modifiers == 0 && change->closed_epoch == change->epoch) {
+		for (waiter = change->waiters; waiter != NULL; waiter = waiter->next)
+			waiter->durable = 1;
+	}
 
 	closing = change->modifiers == 0 && change->epoch != change->closed_epoch && change->unwanted == 0 && change->sent == 0;
 	flushing = closing;
@@ -534,22 +603,19 @@ rf_change_disk(
 	if (flushing == 0 || unflushed != 0)
 		return 0;
 
-	error = rf_edits_sync(changes->options.edits, change->edit);
-	if (error != 0) {
-		/* The record stays OPEN; the fsync that waits, or the next one, is told. */
-		error = EIO;
+	error = change_flush(changes, change, answers);
+	passing = rf_change_passes(error);
+	if (passing != 0) {
+		/* Nothing was lost: it is tried again in a while, and the fsyncs wait their time. */
 		(void)pthread_mutex_lock(&changes->lock);
 
-		change->blocked = error;
-		change->unflushed = 1;
-		if (change->waiters == NULL)
-			change->latched = error;
-		rf_change_answer_all(change, error, answers);
+		change_back_off(change, changes->options.retry_ms, changes->options.retry_ms * CHANGE_BACKOFF_MOST);
+		change->disk_due_ms = change->due_ms;
 
 		(void)pthread_mutex_unlock(&changes->lock);
-
-		return error;
 	}
+	if (error != 0)
+		return error;
 
 	/* The bytes of the fsyncs that were there are on the disk now. */
 	(void)pthread_mutex_lock(&changes->lock);
@@ -571,14 +637,17 @@ rf_change_disk(
 	error = rf_edits_save(changes->options.edits, change->edit);
 	if (error != 0) {
 		change->edit->phase = RF_EDIT_OPEN;
+		passing = rf_change_passes(error);
+		if (error == ENOSPC || error == EDQUOT)
+			passing = 1;
 		error = rf_change_modify_error(error);
 		(void)pthread_mutex_lock(&changes->lock);
 
 		/* The record on the disk may say CLOSED: it is made to say OPEN before any write. */
 		change->record_unsure = 1;
 
-		/* Without room it is tried again in a while; anything else waits to be asked. */
-		if (error == ENOSPC) {
+		/* Without room, or after a failure that passes, it is tried again in a while; anything else waits to be asked. */
+		if (passing != 0) {
 			change_back_off(change, changes->options.retry_ms, changes->options.retry_ms * CHANGE_BACKOFF_MOST);
 			change->disk_due_ms = change->due_ms;
 		} else {
@@ -1134,10 +1203,16 @@ change_save(
 	struct rf_changes *changes,
 	struct rf_change *change)
 {
+	int passing;
 	int error;
 
 	error = rf_edits_save(changes->options.edits, change->edit);
 	if (error == ENOSPC || error == EDQUOT)
+		return CHANGE_DISK_FULL;
+
+	/* A failure that passes is waited out as the want of room is. */
+	passing = rf_change_passes(error);
+	if (passing != 0)
 		return CHANGE_DISK_FULL;
 	if (error != 0)
 		return rf_change_modify_error(error);

@@ -11,6 +11,7 @@
 
 #include "userland/desktop/librdp/cliprdr.h"
 #include "userland/desktop/librdp/rdp-internal.h"
+#include "userland/desktop/librdp/rdpsnd.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,10 @@ static void clip_ignore_ready(void *ctx);
 static void clip_ignore_offer(void *ctx, int has_text);
 static void clip_ignore_text(void *ctx, const char *text, size_t len);
 static void clip_ignore_request(void *ctx);
+static void fuzz_sound(struct rdp_snd *snd, const uint8_t *data, size_t len, uint32_t rng);
+static void snd_ignore_format(void *ctx, uint32_t rate, uint32_t channels);
+static void snd_ignore_data(void *ctx, const uint8_t *pcm, size_t len, uint16_t stamp, uint8_t block);
+static void snd_ignore_close(void *ctx);
 
 /*
  * Exercises all librdp decoders against mutated and malformed inputs.
@@ -42,9 +47,16 @@ main(
 		clip_ignore_text, clip_ignore_request
 	};
 	struct rdp_clip clip;
+	static const struct rdp_snd_ops snd_ops = {
+		clip_discard_send, snd_ignore_format, snd_ignore_data, snd_ignore_close
+	};
+	struct rdp_snd snd;
 
 	/* One clipboard for every input, so that its state is walked too. */
 	rdp_clip_init(&clip, &clip_ops, NULL);
+
+	/* One sound too. */
+	rdp_snd_init(&snd, &snd_ops, NULL);
 
 	/* Deterministic PRNG fuzzing across 20,000 malformed/mutated inputs. */
 	rng = 0x12345678U;
@@ -67,7 +79,9 @@ main(
 		/* Feeds the mutated buffer into all parsers. */
 		fuzz_one_input(buf, len);
 		fuzz_clipboard(&clip, buf, len, rng);
+		fuzz_sound(&snd, buf, len, rng);
 	}
+	rdp_snd_close(&snd);
 
 	/* Reports successful completion of all iterations. */
 	printf("librdp-fuzz-test: 20000 iterations passed without crash\n");
@@ -236,6 +250,89 @@ clip_ignore_text(
 
 static void
 clip_ignore_request(
+	void *ctx)
+{
+	UNUSED_PARAMETER(ctx);
+}
+
+/*
+ * Feeds the sound the input as it is, then with a type and a BodySize that
+ * fit, from a copy of its exact length so that a read past it is caught.
+ */
+static void
+fuzz_sound(
+	struct rdp_snd *snd,
+	const uint8_t *data,
+	size_t len,
+	uint32_t rng)
+{
+	static const uint8_t types[6] = { 0x01U, 0x02U, 0x06U, 0x07U, 0x0DU, 0x0EU };
+	uint8_t *copy;
+
+	copy = (uint8_t *)malloc(len > 0U ? len : 1U);
+	if (copy == NULL)
+		return;
+	memcpy(copy, data, len);
+	(void)rdp_snd_feed(snd, copy, len);
+
+	/* A header that names a known type and holds what follows it. */
+	if (len >= 4U) {
+		copy[0] = types[(rng >> 8) % 6U];
+		if ((rng & 1U) != 0U) {
+			copy[2] = (uint8_t)((len - 4U) & 0xFFU);
+			copy[3] = (uint8_t)((len - 4U) >> 8);
+		}
+		(void)rdp_snd_feed(snd, copy, len);
+	}
+
+	/* Formats of PCM, so that the waves reach the delivery. */
+	if ((rng & 15U) == 0U && len >= 4U + 20U + 18U) {
+		copy[0] = 0x07U;
+		copy[2] = (uint8_t)((len - 4U) & 0xFFU);
+		copy[3] = (uint8_t)((len - 4U) >> 8);
+		copy[18] = 1U;
+		copy[19] = 0U;
+		memcpy(copy + 24, "\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0\0\0", 18U);
+		(void)rdp_snd_feed(snd, copy, len);
+	}
+	free(copy);
+}
+
+/* The owner of the fuzzed sound does nothing with what it is told. */
+static void
+snd_ignore_format(
+	void *ctx,
+	uint32_t rate,
+	uint32_t channels)
+{
+	UNUSED_PARAMETER(ctx);
+	UNUSED_PARAMETER(rate);
+	UNUSED_PARAMETER(channels);
+}
+
+/* Reads every byte of a block, so that a bad length is caught. */
+static void
+snd_ignore_data(
+	void *ctx,
+	const uint8_t *pcm,
+	size_t len,
+	uint16_t stamp,
+	uint8_t block)
+{
+	volatile uint8_t sink;
+	size_t i;
+
+	UNUSED_PARAMETER(ctx);
+	UNUSED_PARAMETER(stamp);
+	UNUSED_PARAMETER(block);
+	for (i = 0U; i < len; i++)
+		sink = pcm[i];
+	UNUSED_PARAMETER(sink);
+}
+
+/* Ignores the end of the sound. */
+static void
+snd_ignore_close(
 	void *ctx)
 {
 	UNUSED_PARAMETER(ctx);

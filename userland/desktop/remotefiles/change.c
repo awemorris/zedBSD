@@ -16,7 +16,9 @@
  * server is known to have (change-units.c).  A change ends only when the
  * server has it, and a record says so before the bytes leave the directory;
  * every failure leaves the bytes and the record, and the change waits to be
- * tried again or stays blocked.
+ * tried again or stays blocked.  After a failure of the disk here that may
+ * have lost bytes, the change is never sent again: it stays blocked until the
+ * file is saved again from empty.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"
@@ -30,6 +32,7 @@
 
 static int change_make_wake(pthread_cond_t *wake);
 static int change_read_only(struct rf_changes *changes);
+static int change_comparable(const struct rf_version *version);
 static struct rf_change *change_new(uint64_t node);
 static struct rf_change *change_lookup(struct rf_changes *changes, uint64_t node);
 static void change_link(struct rf_changes *changes, struct rf_change *change);
@@ -234,11 +237,17 @@ rf_changes_begin(
 	struct rf_change *there;
 	int halting;
 	int read_only;
+	int compared;
 	int error;
 
 	/* A server that takes no changes refuses at once. */
 	read_only = change_read_only(changes);
 	if (read_only != 0)
+		return EROFS;
+
+	/* Without a time or a count of changes, another's write could not be told from ours. */
+	compared = change_comparable(&copy->version);
+	if (compared == 0)
 		return EROFS;
 
 	/* The change is made before anything moves. */
@@ -320,11 +329,17 @@ rf_changes_begin_empty(
 	struct rf_version version;
 	int opened;
 	int read_only;
+	int compared;
 	int error;
 
 	/* A server that takes no changes refuses at once. */
 	read_only = change_read_only(changes);
 	if (read_only != 0)
+		return EROFS;
+
+	/* Without a time or a count of changes, another's write could not be told from ours. */
+	compared = change_comparable(seen);
+	if (compared == 0)
 		return EROFS;
 
 	/* The change is made before anything is touched. */
@@ -648,7 +663,9 @@ rf_changes_leave(
 }
 
 /*
- * Waits, through done, until the server has a change.
+ * Waits, through done, until the server has a change.  After a failure of the
+ * disk here that may have lost bytes, the answer is EIO until the file is saved
+ * again from empty.
  */
 void
 rf_changes_sync(
@@ -680,14 +697,9 @@ rf_changes_sync(
 		error = ECANCELED;
 	} else if (change->unwanted != 0) {
 		error = EIO;
-	} else if (change->latched != 0) {
-		/* A flush of the bytes that failed is told once, and tried again. */
-		error = change->latched;
-		change->latched = 0;
-		change->blocked = 0;
-		change->unflushed = 0;
-		change->due_ms = rf_change_now_ms();
-		(void)pthread_cond_broadcast(&changes->wake);
+	} else if (change->doubtful != 0) {
+		/* The disk may have lost bytes, so nothing of them is ever called whole. */
+		error = EIO;
 	} else if (change->sent == 0) {
 		answered = 0;
 	}
@@ -864,6 +876,22 @@ change_read_only(
 	return abilities.read_only;
 }
 
+/* Tells whether a version of a file can be told from another one of the same size. */
+static int
+change_comparable(
+	const struct rf_version *version)
+{
+	unsigned told;
+
+	/* A time of the bytes, a time of the file or the server's own count. */
+	told = version->known & (RF_INFO_MODIFIED | RF_INFO_CHANGED | RF_INFO_CHANGE);
+	if (told == 0)
+		return 0;
+
+	/* Succeeded: a change by another can be seen. */
+	return 1;
+}
+
 /* The errno a MODIFY or a truncating open answers for a failure of the disk. */
 int
 rf_change_modify_error(
@@ -877,6 +905,24 @@ rf_change_modify_error(
 
 	/* Anything else is a failure of the disk. */
 	return EIO;
+}
+
+/*
+ * Tells whether a failure of the disk loses nothing and passes by itself: the
+ * system keeps the unwritten bytes, and the same call is made again later.
+ * Any other failure of a flush may have thrown bytes away.
+ */
+int
+rf_change_passes(
+	int error)
+{
+	if (error == ENOMEM || error == EINTR)
+		return 1;
+	if (error == EBUSY || error == EAGAIN)
+		return 1;
+
+	/* The failure stands. */
+	return 0;
 }
 
 /* Makes a change in no list. */
@@ -1068,8 +1114,11 @@ change_release(
 	change->epoch++;
 	change->sent = 0;
 
-	/* A blocked or waiting change is tried again at once. */
-	change->blocked = 0;
+	/* A blocked or waiting change is tried again at once; a disk that lost bytes keeps it stopped. */
+	if (change->doubtful != 0)
+		change->blocked = EIO;
+	else
+		change->blocked = 0;
 	change->unflushed = 0;
 	change->interval_ms = 0;
 	change->eio_tries = 0;
@@ -1110,6 +1159,10 @@ change_discard(
 		if (newer == NULL)
 			older->due_ms = change->due_ms;
 		rf_change_move_waiters(change, older);
+
+		/* An older one whose disk may have lost bytes answers them at once. */
+		if (older->doubtful != 0)
+			rf_change_answer_all(older, EIO, answers);
 	} else {
 		rf_change_answer_all(change, 0, answers);
 	}

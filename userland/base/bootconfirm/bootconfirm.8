@@ -10,7 +10,7 @@ bootconfirm \- make the settings saved in the start menu the usual ones once the
 .SH DESCRIPTION
 The boot loader's start menu saves changed settings as \fBzedtry.cfg\fR on the FAT volume of the configuration (\fB/boot/boot0\fR) and starts with them once. The service \fBboot_confirm\fR runs \fBbootconfirm\fR at every start. When the settings being tried reach the login, \fBbootconfirm\fR makes them the usual ones: it copies \fBzedbsd.cfg\fR to \fBzedbsd.bak\fR, writes the mark \fBzedtry.ok\fR, copies \fBzedtry.cfg\fR to \fBzedbsd.cfg\fR, and removes the mark and the trial. Settings that did not start the system are removed, and the usual ones are kept. A start with nothing to confirm and nothing to copy (see below) writes nothing and ends at once.
 .PP
-The mark is the commit: a power cut before it leaves the old settings, one after it the new ones, and the next start finishes the work. Every file is written in place, without a rename, and read back.
+The mark is the commit: a power cut before it leaves the old settings, one after it the new ones, and the next start finishes the work. Every file is read back after it is written. \fBzedbsd.bak\fR is written as \fBzedbak.tmp\fR and renamed, so a copy that fails, as on a full volume, keeps the one of before; the other files are written in place.
 A \fBzedbsd.cfg\fR that cannot be used is copied to \fBzedbsd.bad\fR before the settings replace it; the loader never reads that file, and a copy that cannot be made is only written to the system log.
 .PP
 The service also keeps a copy of \fBzedbsd.cfg\fR on the root partition, as \fB/boot/zedbsd.cfg\fR, so that the settings are still there when the files on the boot volume are lost. Once a start has reached the login, the copy is replaced when it differs. This is done only when \fBzedbsd.cfg\fR is valid and names the root with \fBrootpart=PARTUUID=\fR, no settings are being tried, and \fB/boot\fR is on a UFS root file system. The copy is written as \fB/boot/zedbsd.cfg.new\fR, read back and renamed, so it is never half written. A failure is written to the system log and changes nothing else. \fB\-y\fR and \fB\-n\fR do not copy; the next start does.
@@ -45,6 +45,9 @@ The usual configuration.
 .TP
 /boot/boot0/zedbsd.bak
 The one before it.
+.TP
+/boot/boot0/zedbak.tmp
+The new \fBzedbsd.bak\fR while it is written; one left behind is written over.
 .TP
 /boot/boot0/zedtry.cfg
 The settings being tried.

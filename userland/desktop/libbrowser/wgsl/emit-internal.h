@@ -67,9 +67,20 @@ struct wgsl_path {
 #define WGSL_EFFECT_SAMPLE	0x04U	/* it reads a texture */
 #define WGSL_EFFECT_BARRIER	0x08U	/* it, or a function it calls, waits for the workgroup */
 
-/* The function being written, and the innermost loop or switch; the bundles that write them declare them. */
-struct wgsl_frame;
+/* The innermost loop or switch, which the bundle that writes them declares, and what a call's argument gives (emit-call.c). */
 struct wgsl_target;
+struct wgsl_argument;
+
+/* The function being written: the entry point's own body or a call written in its place. */
+struct wgsl_frame {
+	struct wgsl_frame *outer;
+	uint32_t function;		/* the FUNCTION node */
+	uint32_t result;		/* the variable of the result, or 0 */
+	uint32_t returned;		/* the variable that says it returned, or 0 when no loop needs it */
+	uint32_t leave;			/* where a return goes, or 0 when only the last statement returns */
+	uint32_t value;			/* the result's id when nothing returns early */
+	struct wgsl_target *target;	/* the loop or switch that was open at the call */
+};
 
 /* The state of one translation, from wgsl_emit until it returns. */
 struct wgsl_emitter {
@@ -89,8 +100,9 @@ struct wgsl_emitter {
 	uint32_t *values;		/* by LET, PARAMETER node: its value's id in the call being written */
 	struct wgsl_path **paths;	/* by LET, PARAMETER node: where a pointer points */
 	uint32_t *handles;		/* by PARAMETER node: the VAR node of a texture or a sampler */
+	struct wgsl_argument **arguments;	/* by CALL node of a function: what its arguments give, made at its first call */
 	uint8_t *effects;		/* by node: WGSL_EFFECT_* of the expression or the statement and all below it */
-	struct wgsl_frame *frame;	/* the function being written (e) */
+	struct wgsl_frame *frame;	/* the function being written */
 	struct wgsl_target *target;	/* the innermost loop or switch (f) */
 	struct glsl_words interface;	/* the ids OpEntryPoint lists */
 
@@ -106,10 +118,8 @@ struct wgsl_emitter {
 	/* The variable of the point's size of a vertex shader that draws points, or 0. */
 	uint32_t point_size;
 
-	/* The id of main, the value it returns (0 for none) and whether it has returned. */
+	/* The id of main. */
 	uint32_t main_id;
-	uint32_t result;
-	uint32_t returned;
 
 	/* By value number: the id of the constant written for it, or 0. */
 	uint32_t *constants;
@@ -177,14 +187,28 @@ uint32_t wgsl_emit_type_of(struct wgsl_emitter *emitter, uint32_t node);
 uint32_t wgsl_emit_component_type(struct wgsl_emitter *emitter, uint32_t type);
 uint32_t wgsl_emit_component_count(struct wgsl_emitter *emitter, uint32_t type);
 void wgsl_emit_statements(struct wgsl_emitter *emitter, uint32_t first);
+void wgsl_emit_choice(struct wgsl_emitter *emitter, uint32_t condition, uint32_t then, uint32_t other);
+
+/*
+ * The calls of the module's functions, the bodies written in place and the
+ * variables of the functions (emit-call.c).
+ */
+uint32_t wgsl_emit_call(struct wgsl_emitter *emitter, uint32_t node);
+uint32_t wgsl_emit_body(struct wgsl_emitter *emitter, uint32_t function);
+void wgsl_emit_variable(struct wgsl_emitter *emitter, uint32_t node);
+void wgsl_emit_privates(struct wgsl_emitter *emitter);
 
 /* The operators on values of whole scalars and vectors (emit-operator.c), used again by the built-in functions. */
 uint32_t wgsl_emit_operator(struct wgsl_emitter *emitter, uint32_t node);
 uint32_t wgsl_emit_unary(struct wgsl_emitter *emitter, uint32_t operator, uint32_t type, uint32_t value);
 uint32_t wgsl_emit_binary(struct wgsl_emitter *emitter, uint32_t operator, uint32_t type, uint32_t left, uint32_t right, int safe);
+uint32_t wgsl_emit_compound(struct wgsl_emitter *emitter, uint32_t node, uint32_t type, uint32_t left);
 
 /* The calls of the built-in functions (emit-builtin.c). */
 uint32_t wgsl_emit_builtin(struct wgsl_emitter *emitter, uint32_t node, uint32_t name);
+
+/* The calls of the built-in functions of bits, packed words, values in two parts and derivatives (emit-pack.c). */
+uint32_t wgsl_emit_bits(struct wgsl_emitter *emitter, uint32_t node, uint32_t name, const uint32_t *arguments);
 
 /* The conversions and the constructors of scalars and vectors (emit-convert.c). */
 uint32_t wgsl_emit_filled(struct wgsl_emitter *emitter, uint32_t component, uint32_t count, uint32_t bits);

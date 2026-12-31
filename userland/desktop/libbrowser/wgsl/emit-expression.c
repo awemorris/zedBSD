@@ -12,12 +12,13 @@
  *
  * So far: names of values, reads of memory, parts of vectors, structures and
  * arrays, scalars, vectors and structures put together from their arguments,
- * the operators (emit-operator.c) and the built-in functions
- * (emit-builtin.c).
+ * the operators (emit-operator.c), the calls of the module's functions
+ * (emit-call.c) and the built-in functions (emit-builtin.c).
  */
 
 #include "wgsl/emit-internal.h"
 
+#include "wgsl/builtin.h"
 #include "wgsl/names.h"
 
 #include <errno.h>
@@ -33,6 +34,7 @@ static uint32_t expression_constant(struct wgsl_emitter *emitter, uint32_t numbe
 static uint32_t expression_name(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t expression_access(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t expression_member(struct wgsl_emitter *emitter, uint32_t node, uint32_t base_type, uint32_t base);
+static uint32_t expression_member_index(struct wgsl_emitter *emitter, uint32_t node, uint32_t type);
 static uint32_t expression_swizzle(struct wgsl_emitter *emitter, uint32_t node, uint32_t base);
 static uint32_t expression_index(struct wgsl_emitter *emitter, uint32_t node);
 static uint32_t expression_element(struct wgsl_emitter *emitter, uint32_t node, uint32_t base_type, uint32_t count);
@@ -259,27 +261,16 @@ expression_member(
 	uint32_t base)
 {
 	const struct wgsl_type *found;
-	const struct wgsl_member *member;
 	uint32_t operands[2];
-	uint32_t name;
 	uint32_t index;
 	uint32_t type;
 	uint32_t type_id;
 	uint32_t id;
 
-	/* A structure a built-in function gives names its members by words, which is not translated yet. */
+	/* Which member the name says. */
 	found = wgsl_type_at(&emitter->checked->types, base_type);
-	if (found->count >= emitter->tree->node_count)
-		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
-
-	/* Members are known by the numbers of their names. */
-	name = emitter->checked->names.symbols[emitter->tree->nodes[node].token];
-	for (index = 0U; index < found->member_count; index++) {
-		member = wgsl_member_at(&emitter->checked->types, base_type, index);
-		if (member->name == name)
-			break;
-	}
-	if (index == found->member_count)
+	index = expression_member_index(emitter, node, base_type);
+	if (index >= found->member_count)
 		wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 
 	/* The member is extracted from the value. */
@@ -291,6 +282,48 @@ expression_member(
 
 	/* Succeeded: the member. */
 	return id;
+}
+
+/*
+ * The number of the member of a structure that the name after '.' says, or how
+ * many members it has when none does.
+ */
+static uint32_t
+expression_member_index(
+	struct wgsl_emitter *emitter,
+	uint32_t node,
+	uint32_t type)
+{
+	const struct wgsl_type *found;
+	const struct wgsl_member *member;
+	const char *text;
+	size_t length;
+	uint32_t token;
+	uint32_t name;
+	uint32_t index;
+	int known;
+
+	/* A structure a built-in function gives names its members by words. */
+	found = wgsl_type_at(&emitter->checked->types, type);
+	token = emitter->tree->nodes[node].token;
+	if (found->count >= WGSL_BUILTIN_RESULT_NAME) {
+		text = wgsl_module_text(emitter->tree, token, &length);
+		known = wgsl_builtin_member(found->count, text, length, &index);
+		if (known == 0)
+			index = found->member_count;
+		return index;
+	}
+
+	/* A declared structure's members are known by the numbers of their names. */
+	name = emitter->checked->names.symbols[token];
+	for (index = 0U; index < found->member_count; index++) {
+		member = wgsl_member_at(&emitter->checked->types, type, index);
+		if (member->name == name)
+			break;
+	}
+
+	/* Succeeded: the member, or the count of them. */
+	return index;
 }
 
 /* The components of a vector's value that the letters name. */
@@ -489,9 +522,9 @@ expression_load(
 }
 
 /*
- * A call of a built-in function, or one that puts a value together: a scalar, a
- * vector or a structure.  Calls of functions, matrices and arrays are not
- * translated yet.
+ * A call of a function of the module or of a built-in one, or one that puts a
+ * value together: a scalar, a vector or a structure.  Matrices and arrays are
+ * not put together yet.
  */
 static uint32_t
 expression_call(
@@ -517,6 +550,10 @@ expression_call(
 		}
 	} else {
 		kind = emitter->tree->nodes[target].kind;
+		if (kind == WGSL_NODE_FUNCTION) {
+			id = wgsl_emit_call(emitter, node);
+			return id;
+		}
 		if (kind != WGSL_NODE_STRUCT && kind != WGSL_NODE_ALIAS)
 			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
 	}

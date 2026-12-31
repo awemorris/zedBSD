@@ -89,7 +89,7 @@ struct opening {
 static int request_check(struct smb_client *client, uint32_t tree);
 static int opening_make(struct opening *opening, struct smb_message *message, const char *path, uint32_t access, uint32_t options);
 static void closing_make(uint8_t *body, struct smb_message *message);
-static void query_make(uint8_t *body, struct smb_message *message, uint8_t type, uint8_t class_, uint32_t length);
+static void query_make(uint8_t *body, struct smb_message *message, uint8_t type, uint8_t class_, uint32_t length, const uint8_t *file_id);
 static void listing_make(uint8_t *body, struct smb_message *message, const struct smb_client *client, uint8_t flags, const uint8_t *file_id);
 static void times_read(const uint8_t *bytes, struct smb_info *info);
 static int info_answer(struct smb_group *group, const struct smb_pending *pending, const uint8_t *message, size_t size, uint32_t *status);
@@ -133,11 +133,45 @@ smb_client_look(
 		return error;
 
 	/* Its facts, then its reparse tag, then the CLOSE. */
-	query_make(all, &messages[1], INFO_FILE, CLASS_ALL, ALL_LENGTH);
-	query_make(tag, &messages[2], INFO_FILE, CLASS_ATTRIBUTE_TAG, TAG_LENGTH);
+	query_make(all, &messages[1], INFO_FILE, CLASS_ALL, ALL_LENGTH, NULL);
+	query_make(tag, &messages[2], INFO_FILE, CLASS_ATTRIBUTE_TAG, TAG_LENGTH, NULL);
 	closing_make(closing, &messages[3]);
 	error = smb_engine_send(client, messages, 4U, SMB_REPLY_LOOK, tree, id);
 	free(opening.name);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Asks for the facts of an open file, which stay told when its name is gone.
+ * The reparse tag is not asked for.
+ */
+int
+smb_client_look_handle(
+	struct smb_client *client,
+	const struct smb_handle *handle,
+	uint32_t *id)
+{
+	uint8_t all[QUERY_INFO_BODY];
+	struct smb_message message;
+	int error;
+
+	/* The caller gives a handle and takes the id. */
+	if (handle == NULL || id == NULL)
+		return EINVAL;
+
+	/* Only in a tree of a ready connection. */
+	error = request_check(client, handle->tree);
+	if (error != 0)
+		return error;
+
+	/* One QUERY_INFO, on the handle given. */
+	memset(&message, 0, sizeof(message));
+	query_make(all, &message, INFO_FILE, CLASS_ALL, ALL_LENGTH, handle->id);
+	error = smb_engine_send(client, &message, 1U, SMB_REPLY_LOOK, handle->tree, id);
 	if (error != 0)
 		return error;
 
@@ -406,7 +440,7 @@ smb_client_space(
 		return error;
 
 	/* The room of its file system (FileFsFullSizeInformation), then the CLOSE. */
-	query_make(query, &messages[1], INFO_FILE_SYSTEM, CLASS_FS_FULL_SIZE, SPACE_LENGTH);
+	query_make(query, &messages[1], INFO_FILE_SYSTEM, CLASS_FS_FULL_SIZE, SPACE_LENGTH, NULL);
 	closing_make(closing, &messages[2]);
 	error = smb_engine_send(client, messages, 3U, SMB_REPLY_SPACE, tree, id);
 	free(opening.name);
@@ -720,14 +754,15 @@ closing_make(
 	message->head_size = SMB_CLOSE_BODY;
 }
 
-/* Fills a QUERY_INFO of a compound, on the handle of the CREATE (2.2.37). */
+/* Fills a QUERY_INFO, on the handle given or, with NULL, that of the message before in a compound (2.2.37). */
 static void
 query_make(
 	uint8_t *body,
 	struct smb_message *message,
 	uint8_t type,
 	uint8_t class_,
-	uint32_t length)
+	uint32_t length,
+	const uint8_t *file_id)
 {
 	/* What is asked and how much of it. */
 	memset(body, 0, QUERY_INFO_BODY);
@@ -735,7 +770,10 @@ query_make(
 	body[2] = type;
 	body[3] = class_;
 	smb_put32(body + 4, length);
-	memset(body + 24, 0xff, 16U);
+	if (file_id == NULL)
+		memset(body + 24, 0xff, 16U);
+	else
+		memcpy(body + 24, file_id, 16U);
 
 	/* The message, which keeps the length for the check of the answer. */
 	message->command = SMB_COMMAND_QUERY_INFO;
@@ -821,8 +859,8 @@ info_answer(
 	int all;
 	int error;
 
-	/* The facts of a look, its tag, or the room of a share. */
-	all = group->reply.type == SMB_REPLY_LOOK && pending->part == 1U;
+	/* The facts of a look (of a handle: the only part), its tag, or the room of a share. */
+	all = group->reply.type == SMB_REPLY_LOOK && (group->parts == 1U || pending->part == 1U);
 	tag = group->reply.type == SMB_REPLY_LOOK && pending->part == 2U;
 
 	/* The tag only adds to what is known: without it the facts stand as they are. */

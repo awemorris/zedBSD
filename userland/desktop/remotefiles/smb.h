@@ -45,16 +45,22 @@ enum rf_smb_request_kind {
 	RF_SMB_FLUSH,		/* handle */
 	RF_SMB_SET,		/* handle, change */
 	RF_SMB_SET_PATH,	/* path, change: of a link the link itself */
-	RF_SMB_LOOK		/* path: the name itself; a link is not followed */
+	RF_SMB_LOOK,		/* path: the name itself; a link is not followed */
+	RF_SMB_REMOVE,		/* path, folder: the name itself */
+	RF_SMB_RENAME,		/* path, to, replace: the name itself */
+	RF_SMB_LOOK_FILE	/* handle: the open file, also when its name is gone */
 };
 
 /* One request other than a READ or a WRITE: what to ask, and whether it went. */
 struct rf_smb_request {
 	enum rf_smb_request_kind kind;
 	const char *path;		/* under the share */
+	const char *to;			/* under the share */
 	const struct smb_handle *handle;
 	const struct smb_change *change;
 	unsigned open;			/* SMB_OPEN_* */
+	int folder;			/* what is removed must be a folder; else it must not */
+	int replace;			/* a file or an empty folder at to goes away */
 	int changes;			/* it changes the server: without an answer call->unsure is set */
 	int queued;			/* out: it went to the client, which answers or gives it up */
 };
@@ -70,6 +76,8 @@ int rf_smb_status(struct rf_call *call, uint32_t status, int error);
  * is NULL for the others.
  */
 int rf_smb_request(struct rf_smb_server *server, struct rf_call *call, struct rf_smb_request *request, struct smb_client_reply *reply, uint8_t **data);
+/* smb.c: what the open file is now, for the table's look_file. */
+int rf_smb_look_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
 /* smb.c: ENOTCONN once the connection has ended, else 0; without the lock. */
 int rf_smb_dead(struct rf_smb_server *server);
 /* smb.c: the errno of a request that could not be queued: one the client gave up for is ENOTCONN. */
@@ -83,8 +91,12 @@ void rf_smb_lost_words(struct rf_call *call);
 int rf_smb_write(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
 int rf_smb_resize(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
 int rf_smb_flush(void *server, struct rf_call *call, struct rf_file *file);
+int rf_smb_set_file(void *server, struct rf_call *call, struct rf_file *file, unsigned which, const struct rf_info *info);
 int rf_smb_set(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
 int rf_smb_make_folder(void *server, struct rf_call *call, const char *path, unsigned mode);
+int rf_smb_remove_file(void *server, struct rf_call *call, const char *path);
+int rf_smb_remove_folder(void *server, struct rf_call *call, const char *path);
+int rf_smb_rename(void *server, struct rf_call *call, const char *from, const char *to, unsigned flags);
 
 /* smb-read.c: the table's read. */
 int rf_smb_read(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, uint64_t length, int (*sink)(void *context, uint64_t offset, const void *bytes, size_t size), void *context, uint64_t *end);

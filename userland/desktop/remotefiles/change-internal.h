@@ -60,7 +60,7 @@
 #define CHANGE_YIELD		(-1)
 #define CHANGE_LATER		(-2)
 
-/* A record could not be saved for want of room on this disk; the server's being full is ENOSPC. */
+/* A record could not be saved, for want of room on this disk or for a failure that passes; the server's being full is ENOSPC. */
 #define CHANGE_DISK_FULL	(-3)
 
 /* What the server is known to have of one unit: length bytes of this hash; a length of 0 is not known. */
@@ -107,8 +107,8 @@ struct rf_change {
 	int unwanted;			/* nobody wants it: only to be put away */
 	int sent;			/* the server has all of it */
 	int blocked;			/* the errno that stops the sending; 0: none */
-	int unflushed;			/* the bytes or the record could not be made durable */
-	int latched;			/* a failed flush of the bytes that no fsync was told yet */
+	int unflushed;			/* the record could not be made durable */
+	int doubtful;			/* the disk may have lost bytes: never sent, nor called whole */
 	int record_unsure;		/* the record on the disk may say SENT */
 	int busy;			/* a thread has the record, the hashes and the server's file */
 	int ending;			/* the busy thread frees it */
@@ -173,6 +173,7 @@ struct rf_changes {
 int64_t rf_change_now_ms(void);
 void rf_change_wait(struct rf_changes *changes, int64_t until_ms);
 int rf_change_modify_error(int error);
+int rf_change_passes(int error);	/* 1: a failure of the disk that loses nothing and passes */
 void rf_change_give_back(struct rf_changes *changes, struct rf_change *change);
 void rf_change_unlink(struct rf_changes *changes, struct rf_change *change);
 void rf_change_free(struct rf_change *change);

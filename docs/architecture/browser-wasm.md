@@ -1,8 +1,9 @@
 # The browser's WebAssembly
 
 Status: WebAssembly is **hidden by default**. Scripts see the `WebAssembly`
-object only when the browser runs with `BROWSER_WASM=1`. Code runs in an
-interpreter only; no part of the just-in-time compiler translates it.
+object only when the browser runs with `BROWSER_WASM=1`. Code runs in the
+interpreter. With `BROWSER_JIT_WASM=1` the baseline compiler makes machine code
+of it (browser-jit.md); it is off by default.
 
 This document is for anyone about to change the WebAssembly support of the
 browser engine. It says what the engine runs, how a module goes from bytes to
@@ -14,7 +15,10 @@ keep. All paths are relative to `userland/desktop/libbrowser/`.
 WebAssembly 2.0 without SIMD: the integer and floating-point instructions,
 multiple results, sign extension, saturating truncation, bulk memory and
 reference types (`funcref` and `externref`, several tables). A module may have
-at most one memory.
+at most one memory. An operation on floating-point values that gives a NaN
+(arithmetic, roundings, `min`, `max`, `promote`, `demote`) gives the canonical
+one with the sign clear, while `abs`, `neg`, `copysign`, reinterpretations,
+loads and stores keep a NaN's bits.
 
 There are no threads and shared memories, no SIMD, no 64-bit memories, no
 exceptions, no tail calls and no types of the garbage-collection proposal.

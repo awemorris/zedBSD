@@ -6,8 +6,8 @@
  */
 
 /*
- * The Remote Desktop client's session: input mapping and the background
- * protocol and media-decoder thread.
+ * The Remote Desktop client's session: input mapping, the background
+ * protocol and media-decoder thread, and the text clipboard shared with it.
  */
 
 #ifndef ZEDBSD_RDP_CLIENT_H
@@ -27,6 +27,11 @@
  */
 #define RDP_APP_POST_FRAME	0x72647066U
 #define RDP_APP_POST_END	0x72647065U
+#define RDP_APP_POST_CLIP	0x72647063U	/* rdp_app_session_clip_take has something */
+
+/* What rdp_app_session_clip_take found. */
+#define RDP_APP_CLIP_TEXT	1U	/* *text is the server's text: wipe and free it */
+#define RDP_APP_CLIP_WANTED	2U	/* the server asks for this side's text */
 
 /* Why a session ended: the first cause found. */
 enum rdp_end_reason {
@@ -132,5 +137,15 @@ int rdp_app_session_take_frame(struct rdp_app_session *session,
 			       struct kl_rect *part);
 int rdp_app_session_frame_size(struct rdp_app_session *session,
 			       uint32_t *width, uint32_t *height);
+
+/*
+ * The text clipboard of a connection the user chose.  The window tells the
+ * session whether this side holds text; after RDP_APP_POST_CLIP it takes the
+ * server's text or its wish for this side's text, which it answers with give
+ * (NULL: there is none).  Texts are UTF-8 with \n line ends.
+ */
+void rdp_app_session_clip_offer(struct rdp_app_session *session, int has_text);
+unsigned rdp_app_session_clip_take(struct rdp_app_session *session, char **text, size_t *len);
+void rdp_app_session_clip_give(struct rdp_app_session *session, const char *text, size_t len);
 
 #endif

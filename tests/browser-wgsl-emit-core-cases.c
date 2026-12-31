@@ -964,13 +964,10 @@ core_ids(void)
 static void
 core_refusals(void)
 {
-	static const char *sources[8] = {
-		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { var v = p; return v; }\n",
-		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { if p.x > 0.0 { return p; } return p; }\n",
+	static const char *sources[5] = {
 		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { loop { break; } return p; }\n",
-		"fn f(a: f32) -> f32 { return a; }\n@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { return vec4f(f(p.x)); }\n",
 		"override o: f32 = 1.0;\n@fragment fn fs() -> @location(0) vec4f { return vec4f(o); }\n",
-		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { return dpdx(p); }\n",
+		"@group(0) @binding(0) var t: texture_2d<f32>;\n@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { return vec4f(f32(textureDimensions(t).x)); }\n",
 		"@fragment fn fs(@location(0) p: vec4f) -> @location(0) vec4f { let m = mat2x2f(p.x, p.y, p.z, p.w); return p; }\n",
 		"override n: u32 = 4u;\n@compute @workgroup_size(n) fn main() {}\n"
 	};
@@ -978,7 +975,7 @@ core_refusals(void)
 	uint32_t index;
 
 	/* Each with the text that says so. */
-	for (index = 0U; index < 8U; index++) {
+	for (index = 0U; index < 5U; index++) {
 		(void)snprintf(name, sizeof(name), "later-%u", index);
 		emit_refused(name, sources[index], ENOTSUP, WGSL_EMIT_LATER);
 	}

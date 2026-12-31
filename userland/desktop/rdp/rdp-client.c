@@ -15,6 +15,12 @@
  * other connections (Display Sink) receive one H.264 stream of the whole
  * desktop, scaled to the desktop's size.
  *
+ * A connection the user chose also shares the text clipboard.  The window's
+ * thread and this one pass the texts through the session under its lock, and
+ * every copy of them is erased before it is freed.  It also plays the
+ * server's sound: this thread hands it to rdp-audio.c, which plays it on a
+ * stream of its own and confirms what was played.
+ *
  * With KEILAND_RDP_LOG set to 1 the thread writes lines about the
  * connection's progress to stderr: stages and numbers only, never a name, an
  * address, a certificate, a password or anything of the screen.
@@ -27,6 +33,7 @@
  */
 
 #include "rdp-client.h"
+#include "rdp-audio.h"
 
 #include "userland/desktop/libmedia/media-decoder.h"
 #include "userland/desktop/librdp/rdp.h"
@@ -148,6 +155,7 @@ struct rdp_app_session {
 	SSL *ssl;
 	int tls_active;
 	struct rdp_client *client;
+	struct rdp_audio *audio;	/* The thread's: the server's sound, of a connection with a PIN; NULL without. */
 	struct media_decoder *decoder;	/* Of a Display Sink connection. */
 	struct media_scaler *scaler;
 	struct surface_decoder surfaces[RDP_SURFACE_DECODERS];	/* The thread's. */
@@ -174,6 +182,14 @@ struct rdp_app_session {
 	uint32_t wanted_h;
 	int wanted_resize;
 	uint32_t keyboard_layout;	/* Of the language shown; 0 for the usual one. */
+	int clip_offer_set;		/* Under lock: what this side's clipboard holds is to be told. */
+	int clip_offer_text;		/* Under lock: it holds text. */
+	char *clip_in;			/* Under lock: the server's text not taken yet, or NULL. */
+	size_t clip_in_len;
+	int clip_wanted;		/* Under lock: the server asks for this side's text, not taken yet. */
+	int clip_out_set;		/* Under lock: an answer to that is to be sent. */
+	char *clip_out;			/* Under lock: the text of the answer, or NULL for none. */
+	size_t clip_out_len;
 	uint32_t resize_w;		/* The thread's: the size waiting to be asked. */
 	uint32_t resize_h;
 	int64_t resize_due;		/* The thread's: when it is asked, or 0. */
@@ -225,7 +241,17 @@ static struct surface_decoder *session_surface_decoder(struct rdp_app_session *s
 static void session_close_surface(struct surface_decoder *slot);
 static void session_on_resize(void *user, uint32_t width, uint32_t height);
 static void session_on_disconnect(void *user, uint32_t error_info);
+static void session_on_clip_offer(void *user, int has_text);
+static void session_on_clip_text(void *user, const char *text, size_t len);
+static void session_on_clip_request(void *user);
+static void session_on_audio_format(void *user, uint32_t rate, uint32_t channels);
+static void session_on_audio_data(void *user, const uint8_t *pcm, size_t len, uint16_t stamp, uint8_t block);
+static void session_on_audio_close(void *user);
+static void session_audio_confirm(void *user, uint16_t stamp, uint8_t block);
 static void session_drain_inputs(struct rdp_app_session *s);
+static void session_drain_clip(struct rdp_app_session *s);
+static char *session_clip_copy(const char *text, size_t len);
+static void session_clip_wipe(char *text, size_t len);
 static void queue_input(struct rdp_app_session *s, unsigned kind, uint16_t code, uint16_t flags, uint16_t x, uint16_t y);
 static int session_size_valid(uint32_t width, uint32_t height);
 
@@ -333,6 +359,8 @@ rdp_app_session_stop(
 	kl_mutex_destroy(&session->lock);
 	free(session->fb);
 	free(session->scratch);
+	session_clip_wipe(session->clip_in, session->clip_in_len);
+	session_clip_wipe(session->clip_out, session->clip_out_len);
 	OPENSSL_cleanse(session->target.password, sizeof(session->target.password));
 	free(session);
 }
@@ -616,6 +644,105 @@ rdp_app_session_frame_size(
 	return ready;
 }
 
+/*
+ * Tells whether this side's clipboard holds text.  The session's thread offers
+ * it to the server, which asks for the text only when it pastes.
+ */
+void
+rdp_app_session_clip_offer(
+	struct rdp_app_session *session,
+	int has_text)
+{
+	if (session == NULL)
+		return;
+
+	/* The latest answer is the one told. */
+	kl_mutex_lock(&session->lock);
+	session->clip_offer_set = 1;
+	session->clip_offer_text = has_text;
+	kl_mutex_unlock(&session->lock);
+	kl_socket_waker_ring(session->waker);
+}
+
+/*
+ * Takes what RDP_APP_POST_CLIP told of: the server's text, its wish for this
+ * side's text, both, or nothing.  Returns RDP_APP_CLIP_* bits; with
+ * RDP_APP_CLIP_TEXT, *text is the text of *len bytes, ended by a NUL, which the
+ * caller erases and frees.  Each is taken once.
+ */
+unsigned
+rdp_app_session_clip_take(
+	struct rdp_app_session *session,
+	char **text,
+	size_t *len)
+{
+	unsigned found;
+
+	*text = NULL;
+	*len = 0U;
+	found = 0U;
+	if (session == NULL)
+		return found;
+
+	/* The text and the wish move out together. */
+	kl_mutex_lock(&session->lock);
+	if (session->clip_in != NULL) {
+		*text = session->clip_in;
+		*len = session->clip_in_len;
+		session->clip_in = NULL;
+		session->clip_in_len = 0U;
+		found |= RDP_APP_CLIP_TEXT;
+	}
+	if (session->clip_wanted != 0) {
+		session->clip_wanted = 0;
+		found |= RDP_APP_CLIP_WANTED;
+	}
+	kl_mutex_unlock(&session->lock);
+
+	/* Succeeded: what there was. */
+	return found;
+}
+
+/*
+ * Answers the server's wish for this side's text with len bytes of UTF-8; NULL,
+ * too long a text, or one that cannot be kept says there is none.  The text is
+ * copied, and one answer serves every wish waiting.
+ */
+void
+rdp_app_session_clip_give(
+	struct rdp_app_session *session,
+	const char *text,
+	size_t len)
+{
+	char *copy;
+	char *old;
+	size_t old_len;
+	size_t kept;
+
+	if (session == NULL)
+		return;
+
+	/* A copy of the session's own: the caller lets its text go at once. */
+	copy = NULL;
+	kept = 0U;
+	if (text != NULL && len <= RDP_CLIP_TEXT_MAX) {
+		copy = session_clip_copy(text, len);
+		if (copy != NULL)
+			kept = len;
+	}
+
+	/* The newest answer takes the place of one not sent yet. */
+	kl_mutex_lock(&session->lock);
+	old = session->clip_out;
+	old_len = session->clip_out_len;
+	session->clip_out = copy;
+	session->clip_out_len = kept;
+	session->clip_out_set = 1;
+	kl_mutex_unlock(&session->lock);
+	session_clip_wipe(old, old_len);
+	kl_socket_waker_ring(session->waker);
+}
+
 /* Worker thread entry point: runs the session, then tells the program. */
 static void
 rdp_thread_entry(
@@ -632,6 +759,10 @@ rdp_thread_entry(
 	 * while the client can still count what it saw.
 	 */
 	session_end(s, RDP_END_PROTOCOL, 0U, NULL);
+
+	/* The sound's stream closes before the client, so no confirmation follows its end. */
+	rdp_audio_destroy(s->audio);
+	s->audio = NULL;
 
 	/* Leaves the protocol; the client erases its copy of the password. */
 	if (s->client != NULL) {
@@ -787,6 +918,8 @@ session_run(
 	struct kl_socket_wait waits[2];
 	size_t ready;
 	int64_t left;
+	int64_t now;
+	int audio_wait;
 	int timeout;
 	int stopping;
 	int error;
@@ -831,6 +964,17 @@ session_run(
 		cb.on_gfx_avc = session_on_gfx_avc;
 		cb.on_gfx_avc_release = session_on_gfx_avc_release;
 		cb.on_gfx_frame = session_on_gfx_frame;
+		cb.on_clip_offer = session_on_clip_offer;
+		cb.on_clip_text = session_on_clip_text;
+		cb.on_clip_request = session_on_clip_request;
+
+		/* The server's sound plays here; without memory for it the connection is silent. */
+		s->audio = rdp_audio_create(session_audio_confirm, s);
+		if (s->audio != NULL) {
+			cb.on_audio_format = session_on_audio_format;
+			cb.on_audio_data = session_on_audio_data;
+			cb.on_audio_close = session_on_audio_close;
+		}
 	} else {
 		cb.on_avc_frame = session_on_avc_frame;
 	}
@@ -852,6 +996,9 @@ session_run(
 	if (s->target.verify == RDP_VERIFY_PIN) {
 		cfg.security = RDP_SECURITY_NLA_OR_TLS;
 		cfg.server_name = s->target.host;
+		cfg.channels = RDP_CHANNEL_CLIPBOARD;
+		if (s->audio != NULL)
+			cfg.channels |= RDP_CHANNEL_AUDIO;
 	} else {
 		cfg.security = RDP_SECURITY_TLS;
 		cfg.server_name = NULL;
@@ -871,6 +1018,15 @@ session_run(
 		if (stopping != 0 || s->disconnected != 0)
 			break;
 		session_drain_inputs(s);
+		if (s->disconnected != 0)
+			break;
+		session_drain_clip(s);
+		if (s->disconnected != 0)
+			break;
+
+		/* Plays the sound that is due; a confirmation that cannot be sent ends the session. */
+		now = session_now();
+		audio_wait = rdp_audio_run(s->audio, now);
 		if (s->disconnected != 0)
 			break;
 		session_log_progress(s);
@@ -895,6 +1051,10 @@ session_run(
 			if (left < timeout)
 				timeout = (int)left;
 		}
+
+		/* Sound that waits to start or to be confirmed wakes it too. */
+		if (audio_wait >= 0 && audio_wait < timeout)
+			timeout = audio_wait;
 
 		memset(waits, 0, sizeof(waits));
 		waits[0].socket = s->sock;
@@ -972,6 +1132,10 @@ session_receive(
 		session_watch_reactivation(s);
 		session_watch_graphics(s);
 		session_log_progress(s);
+
+		/* Sound starts and is confirmed even while the server keeps sending. */
+		now = session_now();
+		(void)rdp_audio_run(s->audio, now);
 
 		/* Records once credentials have been handed to the transport. */
 		sent = rdp_client_credentials_sent(s->client);
@@ -2063,6 +2227,122 @@ session_on_disconnect(
 	s->disconnected = 1;
 }
 
+/* The server's clipboard changed: its text is asked for at once. */
+static void
+session_on_clip_offer(
+	void *user,
+	int has_text)
+{
+	struct rdp_app_session *s;
+
+	s = (struct rdp_app_session *)user;
+	if (has_text == 0)
+		return;
+
+	/* A send that fails ends the session by itself. */
+	(void)rdp_client_clip_request(s->client);
+}
+
+/* The server's text arrived: it waits for the window, which is told. */
+static void
+session_on_clip_text(
+	void *user,
+	const char *text,
+	size_t len)
+{
+	struct rdp_app_session *s;
+	char *copy;
+	char *old;
+	size_t old_len;
+
+	/* A refused request leaves this side as it was. */
+	s = (struct rdp_app_session *)user;
+	if (text == NULL)
+		return;
+	copy = session_clip_copy(text, len);
+	if (copy == NULL)
+		return;
+
+	/* A text the window did not take gives way to the newer one. */
+	kl_mutex_lock(&s->lock);
+	old = s->clip_in;
+	old_len = s->clip_in_len;
+	s->clip_in = copy;
+	s->clip_in_len = len;
+	kl_mutex_unlock(&s->lock);
+	session_clip_wipe(old, old_len);
+	(void)kl_app_post(s->app, RDP_APP_POST_CLIP, s);
+}
+
+/* The server pastes this side's text: the window is asked for it. */
+static void
+session_on_clip_request(
+	void *user)
+{
+	struct rdp_app_session *s;
+
+	s = (struct rdp_app_session *)user;
+	kl_mutex_lock(&s->lock);
+	s->clip_wanted = 1;
+	kl_mutex_unlock(&s->lock);
+	(void)kl_app_post(s->app, RDP_APP_POST_CLIP, s);
+}
+
+/* The server's sound starts in this format. */
+static void
+session_on_audio_format(
+	void *user,
+	uint32_t rate,
+	uint32_t channels)
+{
+	struct rdp_app_session *s;
+
+	s = (struct rdp_app_session *)user;
+	rdp_audio_format(s->audio, rate, channels);
+}
+
+/* A block of the server's sound, stamped with when it came. */
+static void
+session_on_audio_data(
+	void *user,
+	const uint8_t *pcm,
+	size_t len,
+	uint16_t stamp,
+	uint8_t block)
+{
+	struct rdp_app_session *s;
+	int64_t now;
+
+	s = (struct rdp_app_session *)user;
+	now = session_now();
+	rdp_audio_data(s->audio, pcm, len, stamp, block, now);
+}
+
+/* The server's sound ends; what is written plays out. */
+static void
+session_on_audio_close(
+	void *user)
+{
+	struct rdp_app_session *s;
+
+	s = (struct rdp_app_session *)user;
+	rdp_audio_close(s->audio);
+}
+
+/* Tells the server a block of its sound was played. */
+static void
+session_audio_confirm(
+	void *user,
+	uint16_t stamp,
+	uint8_t block)
+{
+	struct rdp_app_session *s;
+
+	/* A send that fails ends the session by itself. */
+	s = (struct rdp_app_session *)user;
+	(void)rdp_client_audio_confirm(s->client, stamp, block);
+}
+
 /* Drains queued input and resize events to librdp. */
 static void
 session_drain_inputs(
@@ -2112,6 +2392,72 @@ session_drain_inputs(
 		s->resize_due = 0;
 		(void)rdp_client_request_resize(s->client, s->resize_w, s->resize_h);
 	}
+}
+
+/* Sends what the window said of the clipboard: whether it holds text, and an answer. */
+static void
+session_drain_clip(
+	struct rdp_app_session *s)
+{
+	char *out;
+	size_t out_len;
+	int offer_set;
+	int offer_text;
+	int out_set;
+
+	/* Takes both under the lock, and sends outside it. */
+	kl_mutex_lock(&s->lock);
+	offer_set = s->clip_offer_set;
+	offer_text = s->clip_offer_text;
+	s->clip_offer_set = 0;
+	out_set = s->clip_out_set;
+	out = s->clip_out;
+	out_len = s->clip_out_len;
+	s->clip_out_set = 0;
+	s->clip_out = NULL;
+	s->clip_out_len = 0U;
+
+	/* The answer serves every wish so far, one the window has not taken too. */
+	if (out_set != 0)
+		s->clip_wanted = 0;
+	kl_mutex_unlock(&s->lock);
+
+	/* A send that fails ends the session by itself. */
+	if (offer_set != 0)
+		(void)rdp_client_clip_offer(s->client, offer_text);
+	if (out_set != 0)
+		(void)rdp_client_clip_send(s->client, out, out_len);
+	session_clip_wipe(out, out_len);
+}
+
+/* Copies a text of the clipboard, ending it with a NUL; NULL without memory. */
+static char *
+session_clip_copy(
+	const char *text,
+	size_t len)
+{
+	char *copy;
+
+	copy = (char *)malloc(len + 1U);
+	if (copy == NULL)
+		return NULL;
+	memcpy(copy, text, len);
+	copy[len] = '\0';
+
+	/* Succeeded: the copy is the caller's. */
+	return copy;
+}
+
+/* Erases and frees a text of the clipboard; NULL is nothing. */
+static void
+session_clip_wipe(
+	char *text,
+	size_t len)
+{
+	if (text == NULL)
+		return;
+	OPENSSL_cleanse(text, len);
+	free(text);
 }
 
 /* Appends one input event to the bounded queue and wakes the RDP thread. */

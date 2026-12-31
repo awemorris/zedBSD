@@ -497,6 +497,7 @@ msg	No such file or directory	No existe el archivo o el directorio
 msg	Permission denied	Permiso denegado
 msg	No space left on device	No queda espacio en el dispositivo
 msg	Read-only file system	Sistema de archivos de solo lectura
+msg	Device or resource busy	Dispositivo o recurso en uso
 msg	Input/output error	Error de entrada/salida
 msg	File exists	El archivo ya existe
 msg	Is a directory	Es un directorio

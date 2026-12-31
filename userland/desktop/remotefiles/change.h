@@ -15,6 +15,9 @@
  *
  * A change that the server refused, or that the server's file no longer
  * matches, stays on the disk until an fsync or a further change asks again.
+ * After a failure of the disk here that may have lost bytes of a change, it is
+ * never sent, and its fsyncs fail with EIO, until the file is saved again from
+ * empty.
  * Changes left by an earlier run are not sent; they are only counted as
  * waiting.
  */
@@ -67,9 +70,10 @@ void rf_changes_close(struct rf_changes *changes);	/* after rf_changes_halt and 
 /*
  * MODIFY of a copy in use, all of it there.  0: durable, and the caller uses
  * the change.  Waits for the disk.  ENOSPC or EIO, or EROFS from a read-only
- * server.  A copy whose number is 0 after a failure has left the cache for
- * the directory of the changes: the caller reads on with its descriptor and
- * does not give the copy back.
+ * server, or one that tells neither a time nor a count of changes (a truncating
+ * open answers the same).  A copy whose number is 0 after a failure has left
+ * the cache for the directory of the changes: the caller reads on with its
+ * descriptor and does not give the copy back.
  */
 int rf_changes_begin(struct rf_changes *changes, uint64_t node, struct rf_copy *copy, struct rf_change **change);
 /*
