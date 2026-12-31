@@ -192,6 +192,7 @@ static void test_cli_commands(void);
 static void test_cli_names(void);
 static void test_cli_pages(void);
 static void test_cli_boot(void);
+static void test_cli_boot_console(void);
 static void test_cli_equals_screens(void);
 static void test_list_once(void);
 static void test_others(void);
@@ -233,6 +234,7 @@ main(void)
 	test_cli_names();
 	test_cli_pages();
 	test_cli_boot();
+	test_cli_boot_console();
 	test_cli_equals_screens();
 	test_list_once();
 	test_others();
@@ -3073,8 +3075,9 @@ test_failed(void)
 
 /* What the command line's help writes. */
 #define HELP_TEXT \
-	"boot [DEVICE] [FILE] [NAME=VALUE ...]\n" \
+	"boot [DEVICE] [FILE] [console] [NAME=VALUE ...]\n" \
 	"                      start zedBSD, with changes for this start only\n" \
+	"                      console: log in on the console\n" \
 	"printenv [NAME]       show the settings\n" \
 	"setenv NAME VALUE     change a setting for this start\n" \
 	"unsetenv NAME         take a setting away\n" \
@@ -3470,8 +3473,9 @@ test_cli_commands(void)
 	zbl_menu_console_size(&menu, 80, 34);
 	expect_output("help", HELP_TEXT);
 	expect_output("help boot",
-		      "boot [DEVICE] [FILE] [NAME=VALUE ...]\n"
+		      "boot [DEVICE] [FILE] [console] [NAME=VALUE ...]\n"
 		      "                      start zedBSD, with changes for this start only\n"
+		      "                      console: log in on the console\n"
 		      "DEVICE is a name of partitions, as disk0:3, or disk0:1,IMAGE.  FILE is a kernel: vmunix.old, /boot/vmunix.old or disk0:1,NAME.\n");
 	expect_output("help setenv",
 		      "setenv NAME VALUE     change a setting for this start\n"
@@ -3958,6 +3962,68 @@ test_cli_boot(void)
 		      "\n"
 		      "Can't open boot device\n"
 		      "\n");
+}
+
+/* The made text with the login on the console in place of the saved one. */
+#define CONSOLE_CFG "kernel=rootpart:/boot/vmunix\n" ROOT_LINE SWAP_LINE "login=console\n"
+
+/* Starts the saved settings over, types one boot and compares the made text. */
+static void
+expect_boot_made(const char *line, const char *wanted)
+{
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	expect(command(line) == ZBL_MENU_BOOT, line);
+	expect_made(line, wanted);
+}
+
+/* The word "console" of boot: a login on the console for that start only. */
+static void
+test_cli_boot_console(void)
+{
+	static const char failure[] = "The loader could not start it.\n\nCan't open boot file";
+
+	/* Alone, before and after a file, and with a line by name. */
+	expect_boot_made("boot console", CONSOLE_CFG);
+	expect_text("its line", output_after("boot console"),
+		    folded("Boot device: disk0:2  File and args: /boot/vmunix " SWAP_ARG " login=console\n", 80));
+	expect_boot_made("boot vmunix.old console", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=console\n");
+	expect_boot_made("boot console vmunix.old", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=console\n");
+	expect_boot_made("boot console disk0:2 vmunix.old", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=console\n");
+	expect_boot_made("boot console kmsg=console", CONSOLE_CFG "kmsg=console\n");
+	expect_boot_made("boot kmsg=console console", CONSOLE_CFG "kmsg=console\n");
+	expect_boot_made("boot console console", CONSOLE_CFG);
+
+	/* Of the word and login=, the later one wins. */
+	expect_boot_made("boot console login=graphical", PARTITION_CFG);
+	expect_boot_made("boot login=graphical console", CONSOLE_CFG);
+
+	/* A word with '/' is a file, also one named console. */
+	expect_boot_made("boot /boot/console", "kernel=rootpart:/boot/console\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+
+	/* The word takes no room from the device and the file. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	expect_output("boot a b console c", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n");
+	expect_output("boot kmsg=console vmunix console", "Usage: boot [DEVICE] [FILE] [NAME=VALUE ...]\n");
+	expect_output("boot vmunix.new console",
+		      "Boot device: disk0:2  File and args: vmunix.new console\n"
+		      "The kernel /boot/vmunix.new was not found on disk0:2.\n"
+		      "\n"
+		      "Can't open boot file\n"
+		      "\n");
+	expect_made("none of it kept", PARTITION_CFG);
+
+	/* A start that failed leaves nothing of the word to the next boot. */
+	expect(command("boot console") == ZBL_MENU_BOOT, "asked");
+	zbl_menu_fail(&menu, failure, zbl_menu_result(&menu));
+	expect_made("as before", PARTITION_CFG);
+	expect(command("boot") == ZBL_MENU_BOOT, "plain");
+	expect_made("the saved login", PARTITION_CFG);
 }
 
 /* The new commands make the same text as the commands before them did. */

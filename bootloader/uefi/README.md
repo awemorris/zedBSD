@@ -69,8 +69,11 @@ commands are `boot`, `printenv`, `setenv`, `unsetenv`, `set-default`,
 `set-defaults`, `before`, `save`, `dir`, `probe-scsi`, `probe-scsi-all`,
 `partitions`, `show-disks`, `devalias`, `show-devs`, `banner`, `menu`,
 `reset-all`, `power-off`, `words` and `help`.  `boot [DEVICE] [FILE]
-[NAME=VALUE ...]` starts with changes for that start only, a device being
-`diskK:N`, an image `disk0:E,NAME` or a device path of `show-devs`.  A long
+[console] [NAME=VALUE ...]` starts with changes for that start only, a device
+being `diskK:N`, an image `disk0:E,NAME` or a device path of `show-devs`.  The
+word `console`, which may stand anywhere, logs in on the console
+(`login=console`); of it and a typed `login=` the later one wins, and a file of
+that name is typed with its path, as `/boot/console`.  A long
 answer stops at each page (`More`), Escape stops a command that runs, and the
 line is edited with the Control letters as well as the arrow keys; `menu`, or
 Escape at the prompt, goes to the menu, and the output and the typed line are

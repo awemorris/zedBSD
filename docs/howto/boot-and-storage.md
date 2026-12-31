@@ -115,8 +115,11 @@ For **one start**, open **Choose what to start**, change what you want and take
 **Start once**. At the `ok` prompt, `boot` takes the same changes:
 
 ```text
-boot login=console kmsg=console
+boot console kmsg=console
 ```
+
+`console` is short for `login=console`, a login on the console, and may stand
+anywhere on the line.
 
 For **good**, make the changes, take **Save and start** and confirm it. At the
 prompt, use `setenv NAME VALUE` and then `save`. The loader writes `zedtry.cfg`

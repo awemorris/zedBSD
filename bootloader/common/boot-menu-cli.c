@@ -61,6 +61,10 @@
 #define TEXT_SECONDS_HEAD "zedBSD starts in "
 #define TEXT_SECONDS_TAIL " seconds unless a key is pressed."
 
+/* The word of boot for a login on the console, and the line it stands for. */
+#define TEXT_BOOT_CONSOLE "console"
+#define BOOT_CONSOLE_LINE "login=console"
+
 /* The line above the first prompt after Control-C, and its two halves for a narrow screen. */
 #define TEXT_HINT_HEAD "Type \"menu\" for the boot menu,"
 #define TEXT_HINT_TAIL "\"help\" for the commands."
@@ -125,8 +129,9 @@ struct ok_help {
 
 /* The help, in the order it is listed. */
 static const struct ok_help ok_help_lines[] = {
-	{ "boot", "boot [DEVICE] [FILE] [NAME=VALUE ...]" },
+	{ "boot", "boot [DEVICE] [FILE] [console] [NAME=VALUE ...]" },
 	{ "boot", "                      start zedBSD, with changes for this start only" },
+	{ "boot", "                      console: log in on the console" },
 	{ "printenv", "printenv [NAME]       show the settings" },
 	{ "setenv", "setenv NAME VALUE     change a setting for this start" },
 	{ "unsetenv", "unsetenv NAME         take a setting away" },
@@ -170,7 +175,8 @@ static void command_list(struct zbl_menu *menu, enum zbl_ok_list list);
 static void command_partitions(struct zbl_menu *menu, struct zbl_ok_text argument);
 static void command_dir(struct zbl_menu *menu, struct zbl_ok_text argument);
 static enum zbl_menu_action ok_choose_key(struct zbl_menu *menu, const struct zbl_menu_key *key);
-static int boot_words(struct zbl_ok_text argument, struct zbl_ok_text words[2], unsigned *count, size_t *options);
+static int boot_words(struct zbl_ok_text argument, struct zbl_ok_text words[2], unsigned *count);
+static void boot_added(struct zbl_ok_text argument, char *added, size_t size);
 static void boot_keep(struct zbl_menu *menu);
 static int boot_startable(const struct zbl_menu *menu);
 static void loader_word(const struct zbl_menu *menu, struct menu_text *text);
@@ -1237,7 +1243,6 @@ command_wants_disks(
 	struct zbl_ok_text name;
 	struct zbl_ok_text value;
 	size_t position;
-	size_t options;
 	unsigned count;
 	unsigned index;
 	int split;
@@ -1278,7 +1283,7 @@ command_wants_disks(
 	}
 
 	if (command == OK_COMMAND_BOOT) {
-		split = boot_words(argument, words, &count, &options);
+		split = boot_words(argument, words, &count);
 		if (!split)
 			return 0;
 
@@ -1438,7 +1443,7 @@ ok_choose_key(
 	return action;
 }
 
-/* boot [DEVICE] [FILE] [NAME=VALUE ...]: starts once, with changes for this start only. */
+/* boot [DEVICE] [FILE] [console] [NAME=VALUE ...]: starts once, with changes for this start only. */
 static void
 command_boot(
 	struct zbl_menu *menu,
@@ -1451,7 +1456,6 @@ command_boot(
 	struct zbl_ok_text device_part;
 	struct zbl_ok_text file_value;
 	struct zbl_ok_text file_part;
-	struct zbl_ok_text rest;
 	struct zbl_ok_text option;
 	struct zbl_ok_text normal;
 	struct menu_system system;
@@ -1462,11 +1466,12 @@ command_boot(
 	char device[ZBL_OK_LINE_MAX + 1U];
 	char file[ZBL_OK_LINE_MAX + 1U];
 	char room[ZBL_OK_LINE_MAX + 1U];
-	const char *args;
+	char args[ZBL_OK_LINE_MAX + 1U];
 	size_t position;
-	size_t options;
 	unsigned count;
 	int startable;
+	int console;
+	int has_equal;
 	int split;
 	int more;
 	int done;
@@ -1476,13 +1481,14 @@ command_boot(
 
 	/* Splits the words. */
 	ok = menu->machine->ok;
-	split = boot_words(argument, words, &count, &options);
+	split = boot_words(argument, words, &count);
 	if (!split) {
 		out_line(ok, TEXT_BOOT_USAGE);
 		return;
 	}
 
-	args = argument.bytes + options;
+	/* What the line adds to the start, as the line of a refused start shows it. */
+	boot_added(argument, args, sizeof(args));
 
 	/* Keeps the settings as they are, to take back when the start does not happen. */
 	boot_keep(menu);
@@ -1562,14 +1568,27 @@ command_boot(
 		return;
 	}
 
-	/* Then the lines given by name; a refusal of one says why and no more. */
+	/*
+	 * Then the lines given by name and the word for the console, in the
+	 * order typed, so that the later one of a name wins; a refusal of one
+	 * says why and no more.
+	 */
 	position = 0U;
-	rest.bytes = args;
-	rest.length = argument.length - options;
 	for (;;) {
-		more = word_next(rest, &position, &option);
+		more = word_next(argument, &position, &option);
 		if (!more)
 			break;
+
+		console = word_is(option, TEXT_BOOT_CONSOLE);
+		if (console) {
+			option.bytes = BOOT_CONSOLE_LINE;
+			option.length = sizeof(BOOT_CONSOLE_LINE) - 1U;
+		}
+
+		/* A word without '=' is the device or the file, taken above. */
+		has_equal = word_has_equal(option);
+		if (!has_equal)
+			continue;
 
 		done = menu_env_option(menu, option.bytes, option.length, &why);
 		if (!done) {
@@ -1678,30 +1697,34 @@ command_boot_failed(
 
 /*
  * Splits the words of boot: at most two before the first "name=value", and
- * only those after it, which start at options; returns 0 for another form.
+ * only those after it; "console" may stand anywhere and is none of them.
+ * Returns 0 for another form.
  */
 static int
 boot_words(
 	struct zbl_ok_text argument,
 	struct zbl_ok_text words[2],
-	unsigned *count,
-	size_t *options)
+	unsigned *count)
 {
 	struct zbl_ok_text word;
 	size_t position;
 	int option_seen;
 	int has_equal;
+	int console;
 	int more;
 
 	/* Takes each word in turn. */
 	position = 0U;
-	*options = argument.length;
 	*count = 0U;
 	option_seen = 0;
 	for (;;) {
 		more = word_next(argument, &position, &word);
 		if (!more)
 			break;
+
+		console = word_is(word, TEXT_BOOT_CONSOLE);
+		if (console)
+			continue;
 
 		has_equal = word_has_equal(word);
 		if (!option_seen && !has_equal && *count < 2U) {
@@ -1713,14 +1736,48 @@ boot_words(
 		if (!has_equal)
 			return 0;
 
-		if (!option_seen) {
-			*options = (size_t)(word.bytes - argument.bytes);
-			option_seen = 1;
-		}
+		option_seen = 1;
 	}
 
 	/* Succeeded: the words are split. */
 	return 1;
+}
+
+/*
+ * Writes the words of boot that are neither a device nor a file, "console"
+ * and "name=value", as typed and a space apart.
+ */
+static void
+boot_added(
+	struct zbl_ok_text argument,
+	char *added,
+	size_t size)
+{
+	struct zbl_ok_text word;
+	struct menu_text text;
+	size_t position;
+	int has_equal;
+	int console;
+	int more;
+
+	/* Takes each word in turn. */
+	menu_text_start(&text, added, size);
+	position = 0U;
+	for (;;) {
+		more = word_next(argument, &position, &word);
+		if (!more)
+			break;
+
+		console = word_is(word, TEXT_BOOT_CONSOLE);
+		has_equal = word_has_equal(word);
+		if (!console && !has_equal)
+			continue;
+
+		if (text.length != 0U)
+			menu_text(&text, " ");
+
+		menu_text_bytes(&text, word.bytes, word.length);
+	}
 }
 
 /* Keeps the choices and the lines changed by hand as they are, for ok_restore. */
