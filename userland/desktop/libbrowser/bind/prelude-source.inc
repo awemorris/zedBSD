@@ -3710,8 +3710,9 @@ static const char prelude_source_12[] =
 	"  // The URL class and its getters as they are before the page's scripts run.\n"
 	"  var WORKER_URL = g.URL, WORKER_URL_HREF = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(WORKER_URL.prototype, 'href').get),\n"
 	"      WORKER_URL_PROTOCOL = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(WORKER_URL.prototype, 'protocol').get);\n"
-	"  // A worker's own global, when this window is one: its end of the pair, and that end's number.\n"
-	"  var workerScopePort = null, workerScopeId = 0;\n"
+	"  // A worker's own global, when this window is one: its end of the pair, that end's number, and the tag of the message\n"
+	"  // that tells its owner of an uncaught error (an audio worklet's, audio-worklet.js, is another).\n"
+	"  var workerScopePort = null, workerScopeId = 0, workerErrorTag = 1;\n"
 	"  var WORKER_PREVENTED = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SAFE_EVENT.prototype, 'defaultPrevented').get);\n"
 	"  function workerErrorEvent() { return new SAFE_EVENT('error', { __proto__: null, cancelable: true }); }\n"
 	"  // Lets go of a worker of this window: its end of the pair, and, when it may still run, the worker itself.\n"
@@ -3729,7 +3730,7 @@ static const char prelude_source_12[] =
 	"  }\n"
 	"  // Sends a worker's error to its owner (nothing when it cannot go).\n"
 	"  function workerTellOwner(message, filename, lineno, colno) {\n"
-	"    try { native.portPost(workerScopeId, [1, message, filename, lineno, colno], undefined, null, 'DedicatedWorkerGlobalScope'); } catch (e) { /* the pair is gone */ }\n"
+	"    try { native.portPost(workerScopeId, [workerErrorTag, message, filename, lineno, colno], undefined, null, 'DedicatedWorkerGlobalScope'); } catch (e) { /* the pair is gone */ }\n"
 	"  }\n"
 	"  // Fires an ErrorEvent of a worker's error at target: true when a listener canceled it.\n"
 	"  function workerErrorAt(target, data) {\n"
@@ -3775,11 +3776,11 @@ static const char prelude_source_12[] =
 	"      throw new SAFE_TYPE_ERROR(\"Failed to construct 'Worker': The provided value is not of type 'WorkerOptions'.\");\n"
 	"    read.credentials = workerEnum(options.credentials, ['same-origin', 'omit', 'include'], 'credentials', 'RequestCredentials');\n"
 	"    value = options.name;\n"
-	"    if (value !== undefined) read.name = SAFE_STRING(value);\n"
+	"    if (value !== undefined) read.name = SAFE_STRING(value);\n";
+static const char prelude_source_13[] =
 	"    read.type = workerEnum(options.type, ['classic', 'module'], 'type', 'WorkerType');\n"
 	"    return read;\n"
-	"  }\n";
-static const char prelude_source_13[] =
+	"  }\n"
 	"  // The script's address, against the document's base or a worker's script's URL; one the window may not run is refused here.\n"
 	"  function workerAddress(text) {\n"
 	"    var href, protocol, record = null, own;\n"
@@ -3878,8 +3879,9 @@ static const char prelude_source_13[] =
 	"  tag(Worker, 'Worker');\n"
 	"  if (native.workerShown()) def(g, 'Worker', Worker);\n"
 	"  // When the embedder makes this window a worker's global, scope(end, name, module) takes its end of the pair, gives the global its\n"
-	"  // postMessage and close and makes it a worker's (worker-scope.js); open() lets the messages be delivered, after the worker's script; error() sends the owner an\n"
-	"  // exception the global did not cancel.\n"
+	"  // postMessage and close and makes it a worker's (worker-scope.js); worklet(end) makes it an audio worklet's (audio-worklet.js);\n"
+	"  // open() lets the messages be delivered, after the worker's script; error() sends the owner an exception the global did not\n"
+	"  // cancel.\n"
 	"  native.workerHooks({\n"
 	"    scope: function (id, name, module) {\n"
 	"      // The worker's owner and the owner's workers may name the object URLs made here.\n"
@@ -3902,6 +3904,7 @@ static const char prelude_source_13[] =
 	"      def(g, 'close', function close() { halted = true; native.workerClosing(); });\n"
 	"      makeWorkerScope(name, module);\n"
 	"    },\n"
+	"    worklet: function (id) { makeWorkletScope(id); },\n"
 	"    open: function () { if (workerScopePort !== null) portStart(workerScopePort); },\n"
 	"    error: workerTellOwner\n"
 	"  });\n"
@@ -3970,9 +3973,10 @@ static const char prelude_source_13[] =
 	"  var WORKER_NAVIGATOR_NAMES =\n"
 	"    'appCodeName appName appVersion connection deviceMemory hardwareConcurrency language languages locks mediaCapabilities onLine ' +\n"
 	"    'permissions platform product storage userAgent userAgentData';\n"
-	"  // Takes the names a worker does not have off the global: a property the engine would not let a script delete is stripped by the embedder.\n"
-	"  function workerNarrowNames() {\n"
-	"    var keep = OBJECT_CREATE(null), words = STRING_SPLIT(WORKER_NAMES, ' '), names, i;\n"
+	"  // Takes the names not in the list (words parted by spaces) off a worker's global: a property the engine would not let a script\n"
+	"  // delete is stripped by the embedder.\n"
+	"  function workerNarrowNames(list) {\n"
+	"    var keep = OBJECT_CREATE(null), words = STRING_SPLIT(list, ' '), names, i;\n"
 	"    for (i = 0; i < words.length; i++) keep[words[i]] = true;\n"
 	"    names = WORKER_OWN_NAMES(g);\n"
 	"    for (i = 0; i < names.length; i++)\n"
@@ -3990,15 +3994,15 @@ static const char prelude_source_13[] =
 	"  }\n"
 	"  // The objects that are a worker's navigator and location, the URL each location reads.\n"
 	"  var WORKER_NAVIGATORS = new SAFE_WEAK_MAP(), WORKER_LOCATIONS = new SAFE_WEAK_MAP();\n"
-	"  class WorkerNavigator {\n"
+	"  class WorkerNavigator {\n";
+static const char prelude_source_14[] =
 	"    constructor() {\n"
 	"      if (arguments[0] !== KEY) throw illegalConstructor('WorkerNavigator', new.target);\n"
 	"      WEAK_MAP_SET(WORKER_NAVIGATORS, this, arguments[1]);\n"
 	"    }\n"
 	"  }\n"
 	"  class WorkerLocation {\n"
-	"    constructor() {\n";
-static const char prelude_source_14[] =
+	"    constructor() {\n"
 	"      if (arguments[0] !== KEY) throw illegalConstructor('WorkerLocation', new.target);\n"
 	"      WEAK_MAP_SET(WORKER_LOCATIONS, this, new WORKER_URL(arguments[1]));\n"
 	"    }\n"
@@ -4063,7 +4067,7 @@ static const char prelude_source_14[] =
 	"    workerDocument = g.document;\n"
 	"    navigatorValue = new WorkerNavigator(KEY, pageNavigator);\n"
 	"    locationValue = new WorkerLocation(KEY, native.scopeBase());\n"
-	"    workerNarrowNames();\n"
+	"    workerNarrowNames(WORKER_NAMES);\n"
 	"    workerNarrowMembers();\n"
 	"    WORKER_SET_PROTOTYPE_OF(g, DedicatedWorkerGlobalScope.prototype);\n"
 	"    REFLECT_DEFINE_PROPERTY(WorkerGlobalScope.prototype, 'location', { __proto__: null, get: function () { return locationValue; }, set: undefined, enumerable: true, configurable: true });\n"
@@ -4078,6 +4082,82 @@ static const char prelude_source_14[] =
 	"    def(g, 'WorkerLocation', WorkerLocation);\n"
 	"    def(g, 'importScripts', importScripts);\n"
 	"    OBJECT_DEFINE_PROPERTY(g, 'name', { __proto__: null, value: name, writable: true, enumerable: true, configurable: true });\n"
+	"    publishMembers();\n"
+	"  }\n"
+	"  // ---- The global of an audio worklet\n"
+	"  // A worklet's window is a worker's (worker.js) whose global has the JavaScript names and a few of its own.  The page and\n"
+	"  // the scope talk over the worker's hidden pair of ports: toward the scope [5] with a port (the one the two sides share)\n"
+	"  // and [1, id, url, credentials] for addModule, and toward the page [11, id, kind, error] (kind 0: it ran, 1: it could not\n"
+	"  // be fetched, 2: it is rejected with error) and [13, message, filename, lineno, colno] for an uncaught error.\n"
+	"  var WORKLET_THEN = UNCURRY(Promise.prototype.then);\n"
+	"  // The names an audio worklet's global keeps.\n"
+	"  var WORKLET_NAMES =\n"
+	"    'AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt BigInt64Array BigUint64Array Boolean DataView Date ' +\n"
+	"    'DisposableStack Error EvalError FinalizationRegistry Float16Array Float32Array Float64Array Function Infinity Int16Array ' +\n"
+	"    'Int32Array Int8Array Intl Iterator JSON Map Math NaN Number Object Promise Proxy RangeError ReferenceError Reflect RegExp ' +\n"
+	"    'Set String SuppressedError Symbol SyntaxError Temporal TypeError URIError Uint16Array Uint32Array Uint8Array ' +\n"
+	"    'Uint8ClampedArray WeakMap WeakRef WeakSet WebAssembly decodeURI decodeURIComponent encodeURI encodeURIComponent escape ' +\n"
+	"    'eval globalThis isFinite isNaN parseFloat parseInt undefined unescape MessagePort console WorkletGlobalScope ' +\n"
+	"    'AudioWorkletGlobalScope';\n"
+	"  // The port shared with the page, once it came.\n"
+	"  var workletShared = null;\n"
+	"  // Answers one addModule of the page's; an error that cannot be sent is told as one that could not be fetched.\n"
+	"  function workletReply(id, kind, error) {\n"
+	"    try {\n"
+	"      native.portPost(workerScopeId, [11, id, kind, error], undefined, null, 'AudioWorkletGlobalScope');\n"
+	"    } catch (e) {\n"
+	"      if (kind === 2) workletReply(id, 1, null);\n"
+	"    }\n"
+	"  }\n"
+	"  // Loads and runs one module the page asked for.\n"
+	"  function workletAdd(id, url, credentials) {\n"
+	"    var added;\n"
+	"    try {\n"
+	"      added = native.workletImport(url, credentials);\n"
+	"    } catch (e) {\n"
+	"      workletReply(id, 2, e);\n"
+	"      return;\n"
+	"    }\n"
+	"    WORKLET_THEN(added, function (kind) { workletReply(id, kind, null); }, function (error) { workletReply(id, 2, error); });\n"
+	"  }\n"
+	"  // A read-only attribute of the worklet's global.\n"
+	"  function workletAttribute(name, get) {\n"
+	"    OBJECT_DEFINE_PROPERTY(g, name, { __proto__: null, get: get, set: undefined, enumerable: true, configurable: true });\n"
+	"  }\n"
+	"  // Makes the window an audio worklet's global, whose end of the worker's pair is id.\n"
+	"  function makeWorkletScope(id) {\n"
+	"    // The modules may be named by the page's object URLs, and name their own.\n"
+	"    shareObjectUrls();\n"
+	"    workerScopeId = id;\n"
+	"    workerErrorTag = 13;\n"
+	"    workerScopePort = portAdopt(id);\n"
+	"    stateOf(workerScopePort).sink = {\n"
+	"      message: function (data, ports) {\n"
+	"        if (data === null || typeof data !== 'object') return;\n"
+	"        if (data[0] === 5) workletShared = ports[0];\n"
+	"        else if (data[0] === 1) workletAdd(data[1], data[2], data[3]);\n"
+	"      },\n"
+	"      failed: function () {},\n"
+	"      note: function () {}\n"
+	"    };\n"
+	"    class WorkletGlobalScope {\n"
+	"      constructor() { throw illegalConstructor('WorkletGlobalScope', new.target); }\n"
+	"    }\n"
+	"    class AudioWorkletGlobalScope extends WorkletGlobalScope {\n"
+	"      constructor() { throw illegalConstructor('AudioWorkletGlobalScope', new.target); }\n"
+	"    }\n"
+	"    var rate = native.workletRate();\n"
+	"    workerNarrowNames(WORKLET_NAMES);\n"
+	"    WORKER_SET_PROTOTYPE_OF(g, AudioWorkletGlobalScope.prototype);\n"
+	"    tag(WorkletGlobalScope, 'WorkletGlobalScope');\n"
+	"    tag(AudioWorkletGlobalScope, 'AudioWorkletGlobalScope');\n"
+	"    def(g, 'WorkletGlobalScope', WorkletGlobalScope);\n"
+	"    def(g, 'AudioWorkletGlobalScope', AudioWorkletGlobalScope);\n"
+	"    workletAttribute('sampleRate', function () { return rate; });\n"
+	"    workletAttribute('currentFrame', function () { return native.workletFrame(); });\n"
+	"    workletAttribute('currentTime', function () { return native.workletFrame() / rate; });\n"
+	"    workletAttribute('renderQuantumSize', function () { return 128; });\n"
+	"    workletAttribute('port', function () { return workletShared; });\n"
 	"    publishMembers();\n"
 	"  }\n"
 	"  // ---- matchMedia, MediaQueryList, MediaQueryListEvent\n"
@@ -4208,7 +4288,8 @@ static const char prelude_source_14[] =
 	"      var hash = STRING_INDEX_OF(url, '#'), mark;\n"
 	"      if (hash < 0) return [url, null];\n"
 	"      mark = STRING_INDEX_OF(url, ':~:', hash + 1);\n"
-	"      if (mark < 0) return [url, null];\n"
+	"      if (mark < 0) return [url, null];\n";
+static const char prelude_source_15[] =
 	"      return [STRING_SLICE(url, 0, mark), mark + 3 < url.length ? STRING_SLICE(url, mark + 3) : null];\n"
 	"    }\n"
 	"    // The URL with a directive put back, for the request that leaves this document.\n"
@@ -4281,8 +4362,7 @@ static const char prelude_source_14[] =
 	"    // An event handler IDL attribute (onnavigate and the like) over one listener.\n"
 	"    function handlerAttribute(proto, type) {\n"
 	"      OBJECT_DEFINE_PROPERTY(proto, 'on' + type, { __proto__: null,\n"
-	"        get: function () { var all = WEAK_MAP_GET(HANDLER_TABLES, this), h = all && all[type]; return h ? h.f : null; },\n";
-static const char prelude_source_15[] =
+	"        get: function () { var all = WEAK_MAP_GET(HANDLER_TABLES, this), h = all && all[type]; return h ? h.f : null; },\n"
 	"        set: function (v) {\n"
 	"          var self = this, h, all = WEAK_MAP_GET(HANDLER_TABLES, this);\n"
 	"          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(HANDLER_TABLES, this, all); }\n"
@@ -4493,7 +4573,8 @@ static const char prelude_source_15[] =
 	"          hashChange: !!init.hashChange,\n"
 	"          signal: init.signal,\n"
 	"          formData: init.formData === undefined ? null : init.formData,\n"
-	"          downloadRequest: init.downloadRequest === undefined || init.downloadRequest === null ? null : String(init.downloadRequest),\n"
+	"          downloadRequest: init.downloadRequest === undefined || init.downloadRequest === null ? null : String(init.downloadRequest),\n";
+static const char prelude_source_16[] =
 	"          info: init.info,\n"
 	"          hasUAVisualTransition: !!init.hasUAVisualTransition,\n"
 	"          sourceElement: init.sourceElement === undefined ? null : init.sourceElement\n"
@@ -4561,8 +4642,7 @@ static const char prelude_source_15[] =
 	"        if (key !== KEY) throw new TypeError('Illegal constructor');\n"
 	"        BRAND_PLATFORM(this, 'NavigationPrecommitController');\n"
 	"        this.#event = event;\n"
-	"      }\n";
-static const char prelude_source_16[] =
+	"      }\n"
 	"      // Sends a push or replace navigation to another URL of the document's, with another type, state or info.\n"
 	"      redirect(url, options = undefined) {\n"
 	"        var event = this.#event, n, history, info, state, u;\n"
@@ -4773,7 +4853,8 @@ static const char prelude_source_16[] =
 	"      if (isTopLevel()) return jointPush({ frame: null, prev: prev, key: key });\n"
 	"      native.jointRecord(prev, key);\n"
 	"      return null;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_17[] =
 	"    function isTopLevel() { return !framed; }\n"
 	"    // The entries after the one at index are dropped from the session history; gives the objects to dispose of.\n"
 	"    function dropEntriesAfter(index) {\n"
@@ -4850,8 +4931,7 @@ static const char prelude_source_16[] =
 	"      classicState = null;\n"
 	"      native.setURL(url);\n"
 	"      applyDirective(entry, allowed);\n"
-	"      entriesChanged(from, handling, disposed);\n";
-static const char prelude_source_17[] =
+	"      entriesChanged(from, handling, disposed);\n"
 	"      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');\n"
 	"      scrollToFragment(url, false);\n"
 	"      if (frag(oldURL) !== frag(url)) queueHashChange(oldURL, url);\n"
@@ -5029,7 +5109,8 @@ static const char prelude_source_17[] =
 	"      return new NavigationActivation(KEY, from, nhe(entry), TYPES[type]);\n"
 	"    };\n"
 	"    // An entry this document's URL cannot become without a load is another document's.\n"
-	"    function adoptSession(h) {\n"
+	"    function adoptSession(h) {\n";
+static const char prelude_source_18[] =
 	"      var i, e, url, own, fromEntry = null, list = h[2], type = h[0], lo, hi;\n"
 	"      // The entries are empty here (its callers have just made them so).\n"
 	"      for (i = 0; i < list.length; i++) listAdd(entries, viewEntry(list[i]));\n"
@@ -5108,8 +5189,7 @@ static const char prelude_source_17[] =
 	"    // One of an intercepted navigation's promises rejected, before it committed or after.\n"
 	"    function interceptFailed(event, reason) {\n"
 	"      var n = navOf(event);\n"
-	"      if (n.controller.signal.aborted || !active()) return;\n";
-static const char prelude_source_18[] =
+	"      if (n.controller.signal.aborted || !active()) return;\n"
 	"      if (ongoingEvent === event) ongoingEvent = null;\n"
 	"      n.controller.abort(reason);\n"
 	"      // A navigation that has not committed moved neither the focus nor the scroll.\n"
@@ -5313,7 +5393,8 @@ static const char prelude_source_18[] =
 	"      f = frag(url);\n"
 	"      if (f !== null && !post && noFrag(url) === noFrag(now)) {\n"
 	"        allowed = directive !== null && native.sameOriginNavigator();\n"
-	"        fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now), directive: directive,\n"
+	"        fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now), directive: directive,\n";
+static const char prelude_source_19[] =
 	"          sourceElement: source, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState, directive, allowed); } });\n"
 	"        return;\n"
 	"      }\n"
@@ -5379,8 +5460,7 @@ static const char prelude_source_18[] =
 	"        if (at(i) === ';' || at(i) === ',') i++;\n"
 	"        skipSpace();\n"
 	"      }\n"
-	"      // The URL: \"url =\" before it is dropped, and one pair of quotes; anything short of \"url =\" is part of the URL, as it is.\n";
-static const char prelude_source_19[] =
+	"      // The URL: \"url =\" before it is dropped, and one pair of quotes; anything short of \"url =\" is part of the URL, as it is.\n"
 	"      if (i < content.length) {\n"
 	"        quoted = true;\n"
 	"        if (at(i) === 'u' || at(i) === 'U') {\n"
@@ -5598,7 +5678,8 @@ static const char prelude_source_19[] =
 	"      }\n"
 	"      get transition() { return transition; }\n"
 	"      get activation() { return native.isOpaque() ? null : activation; }\n"
-	"      get canGoBack() { return native.fullyActive() && !native.isOpaque() && shownRange()[0] < current; }\n"
+	"      get canGoBack() { return native.fullyActive() && !native.isOpaque() && shownRange()[0] < current; }\n";
+static const char prelude_source_20[] =
 	"      get canGoForward() { return native.fullyActive() && !native.isOpaque() && shownRange()[1] > current; }\n"
 	"      navigate(url, options = undefined) {\n"
 	"        var handling, u, state = null, t;\n"
@@ -5653,8 +5734,7 @@ static const char prelude_source_19[] =
 	"        options = dictionary(options, 'NavigationOptions');\n"
 	"        if (!active()) return earlyError(domError('InvalidStateError', \"Failed to execute 'back' on 'Navigation': The document is not fully active.\"));\n"
 	"        if (native.leavingDocument()) return earlyError(leavingError('back'));\n"
-	"        if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', \"Failed to execute 'back' on 'Navigation': Cannot go back.\"));\n";
-static const char prelude_source_20[] =
+	"        if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', \"Failed to execute 'back' on 'Navigation': Cannot go back.\"));\n"
 	"        return traverseToKey(entries[current - 1].key, options);\n"
 	"      }\n"
 	"      forward(options = undefined) {\n"
@@ -5859,7 +5939,8 @@ static const char prelude_source_20[] =
 	"    function jointTraverseLater(frame, key) {\n"
 	"      SET_TIMEOUT(function () { native.jointTraverse(frame, key); }, 0);\n"
 	"    }\n"
-	"    // Steps this window's joint session history by delta: |delta| steps are undone (or done again), each frame going to the entry\n"
+	"    // Steps this window's joint session history by delta: |delta| steps are undone (or done again), each frame going to the entry\n";
+static const char prelude_source_21[] =
 	"    // before the oldest of its steps undone (or to that of the newest of its steps done again), and the page itself by as many of\n"
 	"    // its own entries as its steps among them and those beyond the steps kept.  A delta past the first or the last entry of\n"
 	"    // this document moves nothing here: the top-level page asks the program's history to go to another document, unless\n"
@@ -5931,8 +6012,7 @@ static const char prelude_source_20[] =
 	"      if (!side && current >= LENGTH_MAX) from = current - (LENGTH_MAX - 1);\n"
 	"      if (to - from > LENGTH_MAX) to = from + LENGTH_MAX;\n"
 	"      for (i = from; i < to; i++) {\n"
-	"        e = entries[i];\n";
-static const char prelude_source_21[] =
+	"        e = entries[i];\n"
 	"        listAdd(list, [urlOf(e), e.key, e.id, states ? e.classic : null, states ? e.navState : null, e.scrollMode === 'manual', e.noRef,\n"
 	"          e.rewritten, e.scroll, e.atTarget === true, dirOf(e).value]);\n"
 	"      }\n"
@@ -6157,7 +6237,8 @@ static const char prelude_source_21[] =
 	"    function invalid(u) { return domError('SyntaxError', \"'\" + u + \"' is not a valid URL.\"); }\n"
 	"    locationSetter('href', setHref);\n"
 	"    locationSetter('hash', function (v) {\n"
-	"      var u, now = docURL();\n"
+	"      var u, now = docURL();\n";
+static const char prelude_source_22[] =
 	"      if (v.charAt(0) === '#') v = v.slice(1);\n"
 	"      u = resolveURL(noFrag(now) + '#' + v);\n"
 	"      if (u === null || frag(u) === frag(now)) return;\n"
@@ -6231,8 +6312,7 @@ static const char prelude_source_21[] =
 	"    }\n"
 	"    // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).  A POST's body goes with\n"
 	"    // that through the native that holds it for the length of the call (postThrough).\n"
-	"    function otherOrigin(w, u, post) {\n";
-static const char prelude_source_22[] =
+	"    function otherOrigin(w, u, post) {\n"
 	"      var done = false;\n"
 	"      function send() { try { w.location.href = u; done = true; } catch (e) { /* refused */ } }\n"
 	"      if (!w || w === g) return null;\n"
@@ -6408,7 +6488,8 @@ static const char prelude_source_22[] =
 	"            popupRefused(\"the frame that asked is sandboxed without 'allow-popups'\", u);\n"
 	"          else if (native.canOpenWindow())\n"
 	"            native.openWindow(u, name === undefined ? '' : OPEN_STRING(name), true, null, null, list);\n"
-	"        }\n"
+	"        }\n";
+static const char prelude_source_23[] =
 	"        return typeof nativeOpen === 'function' ? REFLECT_APPLY(nativeOpen, this, arguments) : null;\n"
 	"      });\n"
 	"    })();\n"
@@ -6486,8 +6567,7 @@ static const char prelude_source_22[] =
 	"        hidden(this, '_elapsed', init.elapsedTime === undefined ? 0 : +init.elapsedTime);\n"
 	"        hidden(this, '_pseudo', init.pseudoElement === undefined ? '' : String(init.pseudoElement));\n"
 	"      }\n"
-	"      get animationName() { return this._name; }\n";
-static const char prelude_source_23[] =
+	"      get animationName() { return this._name; }\n"
 	"      get elapsedTime() { return this._elapsed; }\n"
 	"      get pseudoElement() { return this._pseudo; }\n"
 	"    }\n"
@@ -6686,7 +6766,8 @@ static const char prelude_source_23[] =
 	"    function stepLater(state) {\n"
 	"      state.stepping = true;\n"
 	"      SET_TIMEOUT(function () { state.stepping = false; decide(state); }, 0);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_24[] =
 	"    function begin(element, holder, key, name, delay, duration, iterations, paused, serial, pseudo) {\n"
 	"      var state = { name: name, pseudo: pseudo, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,\n"
 	"        delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1, wait: 0,\n"
@@ -6773,8 +6854,7 @@ static const char prelude_source_23[] =
 	"      // A sample of a progress timeline gave one (its serial is in delay) another phase (in duration) or iteration.\n"
 	"      if (op === 7) {\n"
 	"        holder = WEAK_MAP_GET(motionStates, element);\n"
-	"        state = holder ? MAP_GET(holder, delay) : undefined;\n";
-static const char prelude_source_24[] =
+	"        state = holder ? MAP_GET(holder, delay) : undefined;\n"
 	"        if (!state || !state.progress) return;\n"
 	"        state.nextPhase = duration;\n"
 	"        state.nextIter = iterations;\n"
@@ -6983,7 +7063,8 @@ static const char prelude_source_24[] =
 	"      if (states) MAP_FOR_EACH(states, function (other) { if (other.number === number && other.off) MAP_DELETE(states, other.serial); });\n"
 	"      motionKnow(element, state, serial);\n"
 	"      if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }\n"
-	"      MAP_SET(properties, number, state);\n"
+	"      MAP_SET(properties, number, state);\n";
+static const char prelude_source_25[] =
 	"      runningCount++;\n"
 	"      if (runningCount === 1) setLive();\n"
 	"      state.run = SET_TIMEOUT(function () { if (state.phase === 0) state.phase = 1; fire(element, 'transitionrun', state, initial); }, 0);\n"
@@ -7058,8 +7139,7 @@ static const char prelude_source_24[] =
 	"    function viewNamed(k) {\n"
 	"      return k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||\n"
 	"        k === 'focus' || k === 'blur' || k === 'close' || k === 'location';\n"
-	"    }\n";
-static const char prelude_source_25[] =
+	"    }\n"
 	"    function viewShown(w, k) { return viewIndex(w, k) || viewNamed(k); }\n"
 	"    function viewBlocked() { return new SAFE_DOM_EXCEPTION('A frame may not reach into a cross-origin frame.', 'SecurityError'); }\n"
 	"    function viewNoop() {}\n"
@@ -7254,7 +7334,8 @@ static const char prelude_source_25[] =
 	"      }\n"
 	"      native.setWindowWrapper(wrap);\n"
 	"      if (!('origin' in g)) OBJECT_DEFINE_PROPERTY(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });\n"
-	"    })();\n"
+	"    })();\n";
+static const char prelude_source_26[] =
 	"    // Whether a link with the download attribute to u is saved: only where the browser saves files, and only a blob: or data: URL\n"
 	"    // or one of the document's own origin (a link to another origin is followed as any link).\n"
 	"    var LINK_HAS_ATTRIBUTE = UNCURRY(Element.prototype.hasAttribute), LINK_GET_ATTRIBUTE = UNCURRY(Element.prototype.getAttribute);\n"
@@ -7316,8 +7397,7 @@ static const char prelude_source_25[] =
 	"    var SUBMIT_REPLACE = SUBMIT_UNCURRY(String.prototype.replace);\n"
 	"    var SUBMIT_INDEX_OF = SUBMIT_UNCURRY(String.prototype.indexOf), SUBMIT_SLICE = SUBMIT_UNCURRY(String.prototype.slice);\n"
 	"    var SUBMIT_SET_TIMEOUT = SET_TIMEOUT;\n"
-	"    var shared = native.shared;\n";
-static const char prelude_source_26[] =
+	"    var shared = native.shared;\n"
 	"    // The entries of a form submitted with a submitter (an array of [name, string or File]); null when the form's entry list is\n"
 	"    // being built already, which ends the submission.\n"
 	"    function formEntries(form, submitter) {\n"
@@ -7506,7 +7586,8 @@ static const char prelude_source_26[] =
 	"    noteHistory(false);\n"
 	"    native.setAttributeNavigator(attributeNavigate);\n"
 	"    windowValue('navigation', navigation);\n"
-	"    windowValue('history', new History(KEY));\n"
+	"    windowValue('history', new History(KEY));\n";
+static const char prelude_source_27[] =
 	"    [['Navigation', Navigation], ['NavigationHistoryEntry', NavigationHistoryEntry], ['NavigationDestination', NavigationDestination],\n"
 	"      ['NavigationTransition', NavigationTransition], ['NavigationActivation', NavigationActivation], ['NavigateEvent', NavigateEvent],\n"
 	"      ['NavigationPrecommitController', NavigationPrecommitController],\n"
@@ -7585,8 +7666,7 @@ static const char prelude_source_26[] =
 	"          asked = Array.from(hints, String);\n"
 	"          for (i = 0; i < order.length; i++) {\n"
 	"            if (order[i] === 'brands' || order[i] === 'mobile' || order[i] === 'platform' || asked.indexOf(order[i]) >= 0) out[order[i]] = values[order[i]]();\n"
-	"          }\n";
-static const char prelude_source_27[] =
+	"          }\n"
 	"          // The answer comes after the calls that fail, as a browser's does (it asks its process for the values).\n"
 	"          return new SAFE_PROMISE(function (resolve) { QUEUE_MICROTASK(function () { resolve(out); }); });\n"
 	"        } catch (e) {\n"
@@ -7788,7 +7868,8 @@ static const char prelude_source_27[] =
 	"    var Plugin = interfaceObject('Plugin', pluginMembers, true);\n"
 	"    var MimeType = interfaceObject('MimeType', {\n"
 	"      get type() { return state(this, 'MimeType').type; },\n"
-	"      get suffixes() { state(this, 'MimeType'); return 'pdf'; },\n"
+	"      get suffixes() { state(this, 'MimeType'); return 'pdf'; },\n";
+static const char prelude_source_28[] =
 	"      get description() { state(this, 'MimeType'); return PDF_DESCRIPTION; },\n"
 	"      get enabledPlugin() { return state(this, 'MimeType').plugin; }\n"
 	"    }, false);\n"
@@ -7853,8 +7934,7 @@ static const char prelude_source_27[] =
 	"    class ScreenOrientation extends EventTarget {\n"
 	"      constructor() {\n"
 	"        if (arguments[0] !== KEY) throw illegalConstructor('ScreenOrientation', new.target);\n"
-	"        super();\n";
-static const char prelude_source_28[] =
+	"        super();\n"
 	"        WEAK_MAP_SET(REGISTRY, this, { kind: 'ScreenOrientation', type: type });\n"
 	"      }\n"
 	"      get angle() { state(this, 'ScreenOrientation'); return 0; }\n"
@@ -8011,7 +8091,8 @@ static const char prelude_source_28[] =
 	"      return {\n"
 	"        requestTime: start, startLoadTime: start, commitLoadTime: start, finishDocumentLoadTime: seconds(parsed), finishLoadTime: seconds(loaded),\n"
 	"        firstPaintTime: seconds(parsed), firstPaintAfterLoadTime: 0, navigationType: 'Other', wasFetchedViaSpdy: false,\n"
-	"        wasNpnNegotiated: protocol === 'https:', npnNegotiatedProtocol: protocol === 'https:' ? 'http/1.1' : '',\n"
+	"        wasNpnNegotiated: protocol === 'https:', npnNegotiatedProtocol: protocol === 'https:' ? 'http/1.1' : '',\n";
+static const char prelude_source_29[] =
 	"        wasAlternateProtocolAvailable: false, connectionInfo: web ? 'http/1.1' : 'unknown'\n"
 	"      };\n"
 	"    }][0];\n"
@@ -8078,8 +8159,7 @@ static const char prelude_source_28[] =
 	"      return label;\n"
 	"    }\n"
 	"    var methods = {\n"
-	"      dir(...data) { write(LOG, [data[0]]); },\n";
-static const char prelude_source_29[] =
+	"      dir(...data) { write(LOG, [data[0]]); },\n"
 	"      dirxml(...data) { write(LOG, data); },\n"
 	"      table(...data) { write(LOG, [data[0]]); },\n"
 	"      trace(...data) { write(LOG, data.length > 0 ? data : ['console.trace']); },\n"
@@ -8310,7 +8390,8 @@ static const char prelude_source_29[] =
 	"    function text(element, attribute) {\n"
 	"      var v = GET_NS(element, null, attribute);\n"
 	"      return v === null ? '' : v;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_30[] =
 	"    // A member of an element of the local name that reads and writes the attribute as it is.\n"
 	"    function stringMember(C, element, name, attribute) {\n"
 	"      member(C, name, function () { return text(svgOf(this, element), attribute); },\n"
@@ -8394,8 +8475,7 @@ static const char prelude_source_29[] =
 	"    }\n"
 	"    if (!('method' in P)) enumerated('method', 'method', ['get', 'post', 'dialog'], 'get');\n"
 	"    if (!('enctype' in P)) enumerated('enctype', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded');\n"
-	"    // encoding reflects the same attribute with accessors of its own (named after encoding).\n";
-static const char prelude_source_30[] =
+	"    // encoding reflects the same attribute with accessors of its own (named after encoding).\n"
 	"    if (!('encoding' in P)) enumerated('encoding', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded');\n"
 	"    if (!('target' in P)) reflect('target', 'target', '');\n"
 	"    if (!('name' in P)) reflect('name', 'name', '');\n"
@@ -8560,7 +8640,8 @@ static const char prelude_source_30[] =
 	"    function clamp(n, least, most) { return n > most ? most : n > least ? n : least; }\n"
 	"    function maximum(el) { var n = number(el, 'max', 1); return n > 0 ? n : 1; }\n"
 	"    function current(el) { return clamp(number(el, 'value', 0), 0, maximum(el)); }\n"
-	"    accessor(R, 'value', function () { return current(this); }, function (v) { v = finite('HTMLProgressElement', 'value', v); this.setAttribute('value', String(v > 0 ? v : 0)); });\n"
+	"    accessor(R, 'value', function () { return current(this); }, function (v) { v = finite('HTMLProgressElement', 'value', v); this.setAttribute('value', String(v > 0 ? v : 0)); });\n";
+static const char prelude_source_31[] =
 	"    accessor(R, 'max', function () { return maximum(this); }, function (v) { v = finite('HTMLProgressElement', 'max', v); if (v > 0) this.setAttribute('max', String(v)); });\n"
 	"    accessor(R, 'position', function () { return this.hasAttribute('value') ? current(this) / maximum(this) : -1; });\n"
 	"    // meter's numbers, each kept between the ones before it: min (0 without one), max (1), value (0), low (min), high (max) and optimum\n"
@@ -8616,8 +8697,7 @@ static const char prelude_source_30[] =
 	"      native.openPicker(this);\n"
 	"    });\n"
 	"  })();\n"
-	"  // ---- Constraint validation: ValidityState, willValidate, validationMessage, checkValidity, reportValidity and setCustomValidity on\n";
-static const char prelude_source_31[] =
+	"  // ---- Constraint validation: ValidityState, willValidate, validationMessage, checkValidity, reportValidity and setCustomValidity on\n"
 	"  // the listed form controls, checkValidity and reportValidity on forms, and the reflected constraint attributes.\n"
 	"  (function () {\n"
 	"    var STATE = new SAFE_WEAK_MAP(), OWNER = new SAFE_WEAK_MAP(), PATTERNS = new SAFE_MAP();\n"
@@ -8829,7 +8909,8 @@ static const char prelude_source_31[] =
 	"        if (type === 'radio') return 'Please select one of these options.';\n"
 	"        if (type === 'file') return 'Please select a file.';\n"
 	"        return 'Please fill out this field.';\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_32[] =
 	"      if (f.typeMismatch) return type === 'email' ? 'Please enter an email address.' : 'Please enter a URL.';\n"
 	"      if (f.patternMismatch) return 'Please match the requested format.';\n"
 	"      v = el.value;\n"
@@ -8903,8 +8984,7 @@ static const char prelude_source_31[] =
 	"      var list = FORM_ELEMENTS(form), bad = [], unhandled = [], i, el;\n"
 	"      for (i = 0; i < list.length; i++) {\n"
 	"        el = list[i];\n"
-	"        if (/^(fieldset|output|object)$/.test(local(el))) continue;\n";
-static const char prelude_source_32[] =
+	"        if (/^(fieldset|output|object)$/.test(local(el))) continue;\n"
 	"        if (candidate(el) && !valid(el)) bad[bad.length] = el;\n"
 	"      }\n"
 	"      for (i = 0; i < bad.length; i++)\n"
@@ -9107,7 +9187,8 @@ static const char prelude_source_32[] =
 	"    var docBodyDesc = docProto && REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(docProto, 'body');\n"
 	"    var DOCUMENT_HIDDEN = docHiddenDesc && docHiddenDesc.get ? UNCURRY(docHiddenDesc.get) : function () { return false; };\n"
 	"    var DOCUMENT_BODY = docBodyDesc && docBodyDesc.get ? UNCURRY(docBodyDesc.get) : function (d) { return d.body; };\n"
-	"    var DOCUMENT_BY_TAG = docProto && docProto.getElementsByTagName ? UNCURRY(docProto.getElementsByTagName) : function (d, t) { return d.getElementsByTagName(t); };\n"
+	"    var DOCUMENT_BY_TAG = docProto && docProto.getElementsByTagName ? UNCURRY(docProto.getElementsByTagName) : function (d, t) { return d.getElementsByTagName(t); };\n";
+static const char prelude_source_33[] =
 	"    var DOCUMENT_TREE_WALKER = docProto && docProto.createTreeWalker ? UNCURRY(docProto.createTreeWalker) : function (d, r, w) { return d.createTreeWalker(r, w); };\n"
 	"    var elProto = g.Element && g.Element.prototype;\n"
 	"    var ELEMENT_GET_ATTR = elProto && elProto.getAttribute ? UNCURRY(elProto.getAttribute) : function (e, a) { return e.getAttribute(a); };\n"
@@ -9180,8 +9261,7 @@ static const char prelude_source_32[] =
 	"      for (i = 0; i < a.length; i++) ARRAY_PUSH(out, a[i]);\n"
 	"      for (i = 0; i < b.length; i++) ARRAY_PUSH(out, b[i]);\n"
 	"      return out;\n"
-	"    }\n";
-static const char prelude_source_33[] =
+	"    }\n"
 	"    function list(entries) {\n"
 	"      var l = OBJECT_CREATE(EntryListProto);\n"
 	"      hidden(l, 'getEntries', function getEntries() {\n"
@@ -9392,7 +9472,8 @@ static const char prelude_source_33[] =
 	"    }\n"
 	"    function scan() {\n"
 	"      scheduled = false;\n"
-	"      if (ended) return;\n"
+	"      if (ended) return;\n";
+static const char prelude_source_34[] =
 	"      if (DOCUMENT_HIDDEN(document)) {\n"
 	"        watchVisible();\n"
 	"        return;\n"
@@ -9484,8 +9565,7 @@ static const char prelude_source_33[] =
 	"      var x1 = MATH_MIN(r[0] + r[2], INNER_WIDTH(g)), y1 = MATH_MIN(r[1] + r[3], INNER_HEIGHT(g));\n"
 	"      return x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null;\n"
 	"    }\n"
-	"    function image(candidates, element, url, source) {\n";
-static const char prelude_source_34[] =
+	"    function image(candidates, element, url, source) {\n"
 	"      var r = element.namespaceURI === 'http://www.w3.org/2000/svg' ? svgRect(element, source) : native.nodeRect(element);\n"
 	"      var v = clip(r);\n"
 	"      if (!r || !v) return;\n"
@@ -9667,7 +9747,8 @@ static const char prelude_source_34[] =
 	"    var SAFE_ARRAY = Array, ARRAY_IS_ARRAY = Array.isArray, ARRAY_FROM = Array.from;\n"
 	"    // What an element that failed to be made takes as its prototype, kept now (a page may remove the interface).\n"
 	"    var UNKNOWN_PROTOTYPE = typeof g.HTMLUnknownElement === 'function' ? g.HTMLUnknownElement.prototype : Native.prototype;\n"
-	"    // A valid custom element name: a lower case letter, then anything but white space, \"/\", \">\", U+0000 and upper case letters, with a \"-\".\n"
+	"    // A valid custom element name: a lower case letter, then anything but white space, \"/\", \">\", U+0000 and upper case letters, with a \"-\".\n";
+static const char prelude_source_35[] =
 	"    function validName(name) {\n"
 	"      return /^[a-z][^\\0\\t\\n\\f\\r />A-Z]*$/.test(name) && name.indexOf('-') > 0 &&\n"
 	"        ['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'].indexOf(name) < 0;\n"
@@ -9743,8 +9824,7 @@ static const char prelude_source_34[] =
 	"\n"
 	"    // What a definition keeps out of the page's reach (the page can reach the definition by the element's _ce): the callbacks and the\n"
 	"    // token of the script that defined it (native.incumbent()). An _ce the page made up is not in it, and runs nothing.\n"
-	"    var CE_PRIVATE = new SAFE_WEAK_MAP();\n";
-static const char prelude_source_35[] =
+	"    var CE_PRIVATE = new SAFE_WEAK_MAP();\n"
 	"    // The definition of an element whose construction failed (not in CE_PRIVATE, so it runs nothing).\n"
 	"    var FAILED = {};\n"
 	"    // The definition an element is being upgraded with while its constructor runs (its _ce is FAILED until it succeeds).\n"
@@ -9919,7 +9999,8 @@ static const char prelude_source_35[] =
 	"      for (i = 0; i < initial.length; i++) callback(element, 'attributeChangedCallback', initial[i]);\n"
 	"      if (isConnectedGet(element)) connect(element);\n"
 	"      formNewsBuilt(element, p);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_36[] =
 	"    // The elements of root (when an element) and its shadow-including descendants a definition concerns (native.customTree), in\n"
 	"    // shadow-including tree order, closed shadow trees too.  With sweep, each shadow root met is watched first.\n"
 	"    function concerned(root, name, sweep) {\n"
@@ -10009,8 +10090,7 @@ static const char prelude_source_35[] =
 	"      walk(root, function (e) {\n"
 	"        var operations;\n"
 	"        if (!isConnectedGet(e)) return;\n"
-	"        operations = place(e);\n";
-static const char prelude_source_36[] =
+	"        operations = place(e);\n"
 	"        if (operations === null) return;\n"
 	"        watchDocument(ownerDocumentGet(e));\n"
 	"        operations.tryUpgrade(e);\n"
@@ -10178,7 +10258,8 @@ static const char prelude_source_36[] =
 	"      nextUnfiltered = unfiltered;\n"
 	"      for (i = 0; i < list.length && !nextUnfiltered; i++) {\n"
 	"        if (listed(next, list[i])) continue;\n"
-	"        if (next.length >= FILTER_MAX) nextUnfiltered = true;\n"
+	"        if (next.length >= FILTER_MAX) nextUnfiltered = true;\n";
+static const char prelude_source_37[] =
 	"        else REFLECT_DEFINE_PROPERTY(next, next.length, { __proto__: null, value: list[i], writable: true, enumerable: true, configurable: true });\n"
 	"        grown = true;\n"
 	"      }\n"
@@ -10263,8 +10344,7 @@ static const char prelude_source_36[] =
 	"      }\n"
 	"    }\n"
 	"    function operationsOf(value) {\n"
-	"      var state = WEAK_MAP_GET(REGISTRY, value);\n";
-static const char prelude_source_37[] =
+	"      var state = WEAK_MAP_GET(REGISTRY, value);\n"
 	"      return state === undefined || !OBJECT_HAS_OWN(state, 'customElements') ? null : state.customElements;\n"
 	"    }\n"
 	"    function registryOf(value) {\n"
@@ -10425,7 +10505,8 @@ static const char prelude_source_37[] =
 	"      var importNodeOriginal = importDescriptor.value;\n"
 	"      importDescriptor.value = { importNode: function importNode(node) {\n"
 	"        var options, value, selfOnly, imported;\n"
-	"        // An options object's members are read here; a boolean goes to the native as it is.\n"
+	"        // An options object's members are read here; a boolean goes to the native as it is.\n";
+static const char prelude_source_38[] =
 	"        if (arguments.length >= 2 && arguments[1] !== null && (typeof arguments[1] === 'object' || typeof arguments[1] === 'function')) {\n"
 	"          options = arguments[1];\n"
 	"          selfOnly = !!options.selfOnly;\n"
@@ -10489,8 +10570,7 @@ static const char prelude_source_37[] =
 	"      } }.setHTMLUnsafe);\n"
 	"    }\n"
 	"    var shadowPrototype = g.ShadowRoot ? g.ShadowRoot.prototype : null, insertAdjacentHTMLOriginal = g.Element.prototype.insertAdjacentHTML;\n"
-	"    parsingSetter(g.Element.prototype, 'innerHTML', 'inner');\n";
-static const char prelude_source_38[] =
+	"    parsingSetter(g.Element.prototype, 'innerHTML', 'inner');\n"
 	"    parsingSetter(shadowPrototype, 'innerHTML', 'inner');\n"
 	"    parsingSetter(g.Element.prototype, 'outerHTML', 'outer');\n"
 	"    parsingHTMLUnsafe(g.Element.prototype);\n"
@@ -10672,7 +10752,8 @@ static const char prelude_source_38[] =
 	"    class ElementInternals {\n"
 	"      constructor(token = undefined) {\n"
 	"        if (token !== KEY) throw illegalConstructor('ElementInternals', new.target);\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_39[] =
 	"      get shadowRoot() { return native.internalsShadow(stateOf(this).element); }\n"
 	"      get states() {\n"
 	"        var own = stateOf(this);\n"
@@ -10738,8 +10819,7 @@ static const char prelude_source_38[] =
 	"      if (definition === undefined) throw new SAFE_DOM_EXCEPTION(refused + 'Unable to attach ElementInternals to non-custom elements.', 'NotSupportedError');\n"
 	"      if (definition.noInternals) throw new SAFE_DOM_EXCEPTION(refused + 'ElementInternals is disabled by disabledFeature static field.', 'NotSupportedError');\n"
 	"      if (WEAK_MAP_GET(ATTACHED, this) !== undefined) throw new SAFE_DOM_EXCEPTION(refused + 'ElementInternals for the specified element was already attached.', 'NotSupportedError');\n"
-	"      internals = new ElementInternals(KEY);\n";
-static const char prelude_source_39[] =
+	"      internals = new ElementInternals(KEY);\n"
 	"      WEAK_MAP_SET(INTERNALS, internals, { __proto__: null, element: this, definition: definition, aria: OBJECT_CREATE(null), states: null });\n"
 	"      WEAK_MAP_SET(ATTACHED, this, { __proto__: null, value: null, message: '', anchor: null });\n"
 	"      return internals;\n"
@@ -10905,7 +10985,8 @@ static const char prelude_source_39[] =
 	"    d.value = { createEvent(name) {\n"
 	"      var text, key, event;\n"
 	"      if (arguments.length < 1 || !isDocument(this)) return REFLECT_APPLY(CREATE, this, arguments);\n"
-	"      // The names match ASCII case-insensitively, so a name with any other character is none of them.\n"
+	"      // The names match ASCII case-insensitively, so a name with any other character is none of them.\n";
+static const char prelude_source_40[] =
 	"      text = `${name}`;\n"
 	"      key = REGEXP_TEST(/[^\\x00-\\x7f]/, text) ? undefined : NAMES[STRING_TO_LOWER_CASE(text)];\n"
 	"      if (key === undefined || EVENT_INTERFACES[key] === undefined) return REFLECT_APPLY(CREATE, this, [text]);\n"
@@ -10978,8 +11059,7 @@ static const char prelude_source_39[] =
 	"      return fail(operation, \"Failed to read the '\" + member + \"' property from '\" + dictionary + \"': \" + message);\n"
 	"    }\n"
 	"    function isDictionary(x) { return x === undefined || x === null || typeof x === 'object' || typeof x === 'function'; }\n"
-	"    function member(dictionary, name) { return dictionary === undefined || dictionary === null ? undefined : dictionary[name]; }\n";
-static const char prelude_source_40[] =
+	"    function member(dictionary, name) { return dictionary === undefined || dictionary === null ? undefined : dictionary[name]; }\n"
 	"    function push(list, value) { REFLECT_DEFINE_PROPERTY(list, list.length, { __proto__: null, value: value, writable: true, enumerable: true, configurable: true }); }\n"
 	"    // The length of a string in UTF-8 (a surrogate pair takes four bytes).\n"
 	"    function utf8Length(s) {\n"
@@ -11192,7 +11272,8 @@ static const char prelude_source_40[] =
 	"      if (malformed(name) || malformed(value) || malformed(path) || (domain !== null && malformed(domain)) ||\n"
 	"          (name === '' && (startsWith(value, '__secure-') || startsWith(value, '__host-'))) ||\n"
 	"          utf8Length(name) + utf8Length(value) > 4096 || utf8Length(path) > 1024 || (domain !== null && utf8Length(domain) > 1024)) {\n"
-	"        throw fail(operation, 'Cookie was malformed and could not be stored, due to problem(s) while parsing.');\n"
+	"        throw fail(operation, 'Cookie was malformed and could not be stored, due to problem(s) while parsing.');\n";
+static const char prelude_source_41[] =
 	"      }\n"
 	"      cookie.name = name;\n"
 	"      cookie.value = value;\n"
@@ -11299,8 +11380,7 @@ static const char prelude_source_40[] =
 	"        var options = arguments[1], deleted, changed;\n"
 	"        if (arguments.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to construct 'CookieChangeEvent': 1 argument required, but only 0 present.\");\n"
 	"        if (!isDictionary(options)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'CookieChangeEvent': The provided value is not of type 'CookieChangeEventInit'.\");\n"
-	"        super(type, options);\n";
-static const char prelude_source_41[] =
+	"        super(type, options);\n"
 	"        changed = itemList(member(options, 'changed'));\n"
 	"        deleted = itemList(member(options, 'deleted'));\n"
 	"        WEAK_MAP_SET(eventStates, this, { changed: OBJECT_FREEZE(changed), deleted: OBJECT_FREEZE(deleted) });\n"
@@ -11470,7 +11550,8 @@ static const char prelude_source_41[] =
 	"    var FONT_DISPLAY_KW = { __proto__: null, auto: 1, block: 1, swap: 1, fallback: 1, optional: 1 };\n"
 	"    var FONT_STRETCH_KW = {\n"
 	"      __proto__: null,\n"
-	"      auto: 1, normal: 1, 'ultra-condensed': 1, 'extra-condensed': 1, condensed: 1,\n"
+	"      auto: 1, normal: 1, 'ultra-condensed': 1, 'extra-condensed': 1, condensed: 1,\n";
+static const char prelude_source_42[] =
 	"      'semi-condensed': 1, 'semi-expanded': 1, expanded: 1, 'extra-expanded': 1, 'ultra-expanded': 1\n"
 	"    };\n"
 	"    var FONT_STYLE_KW = { __proto__: null, auto: 1, normal: 1, italic: 1, oblique: 1 };\n"
@@ -11575,8 +11656,7 @@ static const char prelude_source_41[] =
 	"              fmt = ' format(' + quoteCssString(fStr) + ')';\n"
 	"            } else if (RE_TEST(/^[a-z0-9-]+$/i, inner)) {\n"
 	"              fLow = STR_LOWER(inner);\n"
-	"              if (!FONT_FORMAT_KW[fLow]) continue;\n";
-static const char prelude_source_42[] =
+	"              if (!FONT_FORMAT_KW[fLow]) continue;\n"
 	"              fmt = ' format(' + quoteCssString(fLow) + ')';\n"
 	"            } else {\n"
 	"              continue;\n"
@@ -11858,7 +11938,8 @@ static const char prelude_source_42[] =
 	"      if (c === '-') {\n"
 	"        j++;\n"
 	"        if (j >= n) return -1;\n"
-	"        c = s[j];\n"
+	"        c = s[j];\n";
+static const char prelude_source_43[] =
 	"        if (c !== '-' && !RE_TEST(/^(?:[A-Za-z_]|[^\\x00-\\x7f])/, c) &&\n"
 	"            !(c === '\\\\' && j + 1 < n && s[j + 1] !== '\\n' && s[j + 1] !== '\\r' && s[j + 1] !== '\\f'))\n"
 	"          return -1;\n"
@@ -11961,8 +12042,7 @@ static const char prelude_source_42[] =
 	"        else if (c === ']' && bracket > 0) bracket--;\n"
 	"        out += bracket === 0 && c === '&' ? ':is(*)' : c;\n"
 	"        i++;\n"
-	"      }\n";
-static const char prelude_source_43[] =
+	"      }\n"
 	"      return out;\n"
 	"    }\n"
 	"    // A copy of a selector for Element.matches to judge, which knows no @namespace: each declared prefix becomes *|, which is\n"
@@ -12199,7 +12279,8 @@ static const char prelude_source_43[] =
 	"    }\n"
 	"    ['STYLE_RULE:1', 'CHARSET_RULE:2', 'IMPORT_RULE:3', 'MEDIA_RULE:4', 'FONT_FACE_RULE:5', 'PAGE_RULE:6', 'MARGIN_RULE:9', 'NAMESPACE_RULE:10',\n"
 	"      'KEYFRAMES_RULE:7', 'KEYFRAME_RULE:8', 'COUNTER_STYLE_RULE:11', 'FONT_FEATURE_VALUES_RULE:14', 'SUPPORTS_RULE:12'].forEach(function (p) {\n"
-	"      var kv = p.split(':');\n"
+	"      var kv = p.split(':');\n";
+static const char prelude_source_44[] =
 	"      OBJECT_DEFINE_PROPERTY(CSSRule, kv[0], { value: +kv[1], enumerable: true });\n"
 	"      OBJECT_DEFINE_PROPERTY(CSSRule.prototype, kv[0], { value: +kv[1], enumerable: true });\n"
 	"    });\n"
@@ -12297,8 +12378,7 @@ static const char prelude_source_43[] =
 	"        return this._list;\n"
 	"      }\n"
 	"      insertRule(text, index = undefined) {\n"
-	"        var n = this._children.length, inStyle = false, inScope = false, p = this, r, j, end, rule;\n";
-static const char prelude_source_44[] =
+	"        var n = this._children.length, inStyle = false, inScope = false, p = this, r, j, end, rule;\n"
 	"        index = index === undefined ? 0 : index >>> 0;\n"
 	"        if (index > n) throw new SAFE_DOM_EXCEPTION('The index is outside the rule list.', 'IndexSizeError');\n"
 	"        text = trim(SAFE_STRING(text));\n"
@@ -12502,7 +12582,8 @@ static const char prelude_source_44[] =
 	"    }\n"
 	"    delete CSSFontFaceRule.prototype.constructor;\n"
 	"    OBJECT_DEFINE_PROPERTY(CSSFontFaceRule.prototype, 'constructor', { __proto__: null, value: CSSFontFaceRule, writable: true, enumerable: false, configurable: true });\n"
-	"    tag(CSSFontFaceRule, 'CSSFontFaceRule');\n"
+	"    tag(CSSFontFaceRule, 'CSSFontFaceRule');\n";
+static const char prelude_source_45[] =
 	"    // Checks that rule is a genuine CSSPropertyRule instance and returns its parsed descriptor array.\n"
 	"    function propertyDataOf(rule) {\n"
 	"      var data = rule && typeof rule === 'object' ? WEAK_MAP_GET(propertyRuleData, rule) : undefined;\n"
@@ -12582,8 +12663,7 @@ static const char prelude_source_44[] =
 	"    function keyList(text) {\n"
 	"      var rest = withoutComments(text), out = '', pos = 0, comma, item, low, n, named, space, name, percent;\n"
 	"      var ranged = typeof native.timelinesEnabled === 'function' && native.timelinesEnabled();\n"
-	"      do {\n";
-static const char prelude_source_45[] =
+	"      do {\n"
 	"        comma = STRING_INDEX_OF(rest, ',', pos);\n"
 	"        item = trim(comma < 0 ? STR_SLICE(rest, pos) : STR_SLICE(rest, pos, comma));\n"
 	"        pos = comma + 1;\n"
@@ -12815,7 +12895,8 @@ static const char prelude_source_45[] =
 	"    if (CSS_DECL_PROTO) {\n"
 	"      OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors.prototype, CSS_DECL_PROTO);\n"
 	"      OBJECT_SET_PROTOTYPE_OF(CSSPositionTryDescriptors, g.CSSStyleDeclaration);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_46[] =
 	"    // The engine's accessors of the other properties do not take these objects: such a name is a plain property here. Done when the first one is made.\n"
 	"    var nativeCovered = !CSS_DECL_PROTO;\n"
 	"    function coverNativeNames() {\n"
@@ -12906,8 +12987,7 @@ static const char prelude_source_45[] =
 	"      }\n"
 	"      if (name === 'font-display') {\n"
 	"        low = STR_LOWER(value);\n"
-	"        return FONT_DISPLAY_KW[low] ? low : null;\n";
-static const char prelude_source_46[] =
+	"        return FONT_DISPLAY_KW[low] ? low : null;\n"
 	"      }\n"
 	"      if (name === 'font-style') {\n"
 	"        parts = splitSpaces(value);\n"
@@ -13186,7 +13266,8 @@ static const char prelude_source_46[] =
 	"          }\n"
 	"          return '';\n"
 	"        }\n"
-	"        function setProperty(n, val, priority) {\n"
+	"        function setProperty(n, val, priority) {\n";
+static const char prelude_source_47[] =
 	"          var i, v, imp, norm;\n"
 	"          n = STR_LOWER(SAFE_STRING(n));\n"
 	"          v = trim(SAFE_STRING(val === undefined ? '' : val));\n"
@@ -13296,8 +13377,7 @@ static const char prelude_source_46[] =
 	"      }\n"
 	"    }\n"
 	"    function newRule(C) { var r = new C(RK); return r; }\n"
-	"\n";
-static const char prelude_source_47[] =
+	"\n"
 	"    // The rules of @font-palette-values and @font-feature-values are objects of the surface table's interfaces, whose members the\n"
 	"    // script group \"fontrules\" gives; here a sheet's text is read into what those members and the rule's text show.\n"
 	"    var FONT_AT = { __proto__: null, 'font-palette-values': 'CSSFontPaletteValuesRule', 'font-feature-values': 'CSSFontFeatureValuesRule' };\n"
@@ -13526,7 +13606,8 @@ static const char prelude_source_47[] =
 	"        syncIndexes(rule);\n"
 	"      } else if (C === CSSNamespaceRule || C === CSSImportRule || C === CSSLayerStatementRule || C === CSSRule) {\n"
 	"        // Kept as written.\n"
-	"      } else if (C === CSSFontFaceRule) {\n"
+	"      } else if (C === CSSFontFaceRule) {\n";
+static const char prelude_source_48[] =
 	"        hidden(rule, '_rawList', r.body === null ? [] : fontFaceDecls(r.body));\n"
 	"      } else if (C === CSSPropertyRule) {\n"
 	"        var propData = r.body === null || typeof native.propertyRule !== 'function' ? null : native.propertyRule(r.prelude, r.body);\n"
@@ -13610,8 +13691,7 @@ static const char prelude_source_47[] =
 	"        case 'media': case 'supports': case 'container': case 'scope': case 'starting-style': case 'keyframes': case '-webkit-keyframes':\n"
 	"          head = '@' + kind;\n"
 	"          if (kind === 'media' || kind === 'container') {\n"
-	"            var queries = kind === 'media' ? rule.media.mediaText : rule.conditionText;\n";
-static const char prelude_source_48[] =
+	"            var queries = kind === 'media' ? rule.media.mediaText : rule.conditionText;\n"
 	"            if (queries !== '') head += ' ' + (closedMedia(queries) || 'not all');\n"
 	"          } else if (kind === 'scope') {\n"
 	"            head += (rule._scope[0] !== null ? ' (' + rule._scope[0] + ')' : '') + (rule._scope[1] !== null ? ' to (' + rule._scope[1] + ')' : '');\n"
@@ -13807,7 +13887,8 @@ static const char prelude_source_48[] =
 	"    OBJECT_DEFINE_PROPERTY(SS.prototype, 'media', {\n"
 	"      get: function () {\n"
 	"        var sheet = this, rule;\n"
-	"        native.sheetMedia(sheet);\n"
+	"        native.sheetMedia(sheet);\n";
+static const char prelude_source_49[] =
 	"        // An @import's sheet has its rule's media list.\n"
 	"        rule = WEAK_MAP_GET(importRules, sheet);\n"
 	"        if (rule) return rule.media;\n"
@@ -13884,8 +13965,7 @@ static const char prelude_source_48[] =
 	"    // It inherits from StyleSheet as the constructor it replaces does.\n"
 	"    OBJECT_SET_PROTOTYPE_OF(C, REFLECT_GET_PROTOTYPE_OF(NativeSheet));\n"
 	"    OBJECT_DEFINE_PROPERTY(C, 'prototype', { value: proto, writable: false, enumerable: false, configurable: false });\n"
-	"    OBJECT_DEFINE_PROPERTY(proto, 'constructor', { value: C, writable: true, configurable: true, enumerable: false });\n";
-static const char prelude_source_49[] =
+	"    OBJECT_DEFINE_PROPERTY(proto, 'constructor', { value: C, writable: true, configurable: true, enumerable: false });\n"
 	"    def(g, 'CSSStyleSheet', C);\n"
 	"    function replaceSync(text) {\n"
 	"      var tmp, ts, n, i, info, a, b;\n"
@@ -14086,7 +14166,8 @@ static const char prelude_source_49[] =
 	"  }\n"
 	"  function asciiLower(v) {\n"
 	"    return v.replace(/[A-Z]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 32); });\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_source_50[] =
 	"  // Whether an HTML element is editable or an editing host: the nearest of it and its ancestors with a state of its own\n"
 	"  // decides, and the walk ends (not editable) at a parent that is not an HTML element (an SVG or MathML element, a\n"
 	"  // shadow root, a fragment or the document, which is editable as a whole in designMode).\n"
@@ -14167,8 +14248,7 @@ static const char prelude_source_49[] =
 	"        }\n"
 	"        if ((name === 'audio' || name === 'video') && el.hasAttribute('controls')) return true;\n"
 	"        if (name === 'iframe') return true;\n"
-	"        if (name === 'summary' && isDetailsSummary(el)) return true;\n";
-static const char prelude_source_50[] =
+	"        if (name === 'summary' && isDetailsSummary(el)) return true;\n"
 	"        if (name === 'dialog') return el.hasAttribute('open');\n"
 	"        return isEditingHost(el);\n"
 	"      }\n"
@@ -14382,7 +14462,8 @@ static const char prelude_source_50[] =
 	"    tag(ViewTransitionTypeSet, 'ViewTransitionTypeSet');\n"
 	"    class ViewTransition {\n"
 	"      constructor(key = undefined) {\n"
-	"        if (key !== VT) throw new TypeError('Illegal constructor');\n"
+	"        if (key !== VT) throw new TypeError('Illegal constructor');\n";
+static const char prelude_source_51[] =
 	"        hidden(this, '_ready', deferred());\n"
 	"        hidden(this, '_done', deferred());\n"
 	"        hidden(this, '_finished', deferred());\n"
@@ -14487,8 +14568,7 @@ static const char prelude_source_50[] =
 	"        update = cb;\n"
 	"      } else if (cb !== undefined && cb !== null) {\n"
 	"        if (typeof cb !== 'object') throw new TypeError(\"Failed to execute 'startViewTransition' on 'Document': The provided value is not of type 'StartViewTransitionOptions'.\");\n"
-	"        if (cb.update !== undefined && cb.update !== null) {\n";
-static const char prelude_source_51[] =
+	"        if (cb.update !== undefined && cb.update !== null) {\n"
 	"          if (typeof cb.update !== 'function') throw new TypeError(\"Failed to execute 'startViewTransition' on 'Document': The provided callback is not a function.\");\n"
 	"          update = cb.update;\n"
 	"        }\n"
@@ -14688,7 +14768,8 @@ static const char prelude_source_51[] =
 	"    var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;\n"
 	"    var COMPUTED_STYLE = g.getComputedStyle, STYLE_VALUE = UNCURRY(g.CSSStyleDeclaration.prototype.getPropertyValue);\n"
 	"    var STYLE_SET = UNCURRY(g.CSSStyleDeclaration.prototype.setProperty);\n"
-	"    var ATTRIBUTE_GET = UNCURRY(g.Element.prototype.getAttribute), ATTRIBUTE_SET = UNCURRY(g.Element.prototype.setAttribute);\n"
+	"    var ATTRIBUTE_GET = UNCURRY(g.Element.prototype.getAttribute), ATTRIBUTE_SET = UNCURRY(g.Element.prototype.setAttribute);\n";
+static const char prelude_source_52[] =
 	"    var IS_ARRAY = Array.isArray, ARRAY_SORT = UNCURRY(Array.prototype.sort);\n"
 	"    var OBJECT_ASSIGN = Object.assign;\n"
 	"    var NUMBER_IS_FINITE = Number.isFinite, MATH_MAX = Math.max, MATH_MIN = Math.min;\n"
@@ -14767,8 +14848,7 @@ static const char prelude_source_51[] =
 	"      if (text === null) throw new SAFE_TYPE_ERROR('The easing is not valid');\n"
 	"      return text;\n"
 	"    }\n"
-	"    // ---- keyframe offsets with a timeline range name (https://drafts.csswg.org/scroll-animations-1/#named-range-keyframes):\n";
-static const char prelude_source_52[] =
+	"    // ---- keyframe offsets with a timeline range name (https://drafts.csswg.org/scroll-animations-1/#named-range-keyframes):\n"
 	"    // the list keeps one as a record of the name and the fraction of that part, marked here; the others are numbers.\n"
 	"    var rangedOffsets = new SAFE_WEAK_SET();\n"
 	"    function timelinesOn() { return typeof native.timelinesEnabled === 'function' && native.timelinesEnabled(); }\n"
@@ -14984,7 +15064,8 @@ static const char prelude_source_52[] =
 	"    }\n"
 	"    tag(KeyframeEffect, 'KeyframeEffect');\n"
 	"    def(g, 'AnimationEffect', AnimationEffect);\n"
-	"    def(g, 'KeyframeEffect', KeyframeEffect);\n"
+	"    def(g, 'KeyframeEffect', KeyframeEffect);\n";
+static const char prelude_source_53[] =
 	"    // The time of the document's timelines: the last frame's (it stands still in a task), as the page's animations run by.\n"
 	"    function timelineNow() { return typeof native.timelineTime === 'function' ? native.timelineTime() : PERFORMANCE_NOW(); }\n"
 	"    // The document's timeline: its time is the timelines' time less its origin.\n"
@@ -15063,8 +15144,7 @@ static const char prelude_source_52[] =
 	"      if (!KE_HAS(viewTimelines, t)) percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;\n"
 	"      return percent;\n"
 	"    }\n"
-	"    // At a frame (phase 0) the sample is taken without a layout, only the offset when the layout is the sample's; after a layout\n";
-static const char prelude_source_53[] =
+	"    // At a frame (phase 0) the sample is taken without a layout, only the offset when the layout is the sample's; after a layout\n"
 	"    // (phase 1) it is taken again when the range or activity changed.  A serial of 0 is a layout that is measured every time.\n"
 	"    function frameSample(t, phase, serial) {\n"
 	"      var old = t._sample;\n"
@@ -15274,7 +15354,8 @@ static const char prelude_source_53[] =
 	"    function rangeEdge(name, text) {\n"
 	"      var value = numericOf(text), percent = native.timelinePercent(value), px = null;\n"
 	"      if (percent === null && value instanceof g.CSSUnitValue && value.unit === 'px') px = value.value;\n"
-	"      return { __proto__: null, name: name, text: text, percent: percent, px: px };\n"
+	"      return { __proto__: null, name: name, text: text, percent: percent, px: px };\n";
+static const char prelude_source_54[] =
 	"    }\n"
 	"    // The edge a script's value stands for (end: of rangeEnd): a string, a CSSNumericValue or {rangeName, offset}.\n"
 	"    function rangeIn(v, end) {\n"
@@ -15349,8 +15430,7 @@ static const char prelude_source_53[] =
 	"    // Takes an animation's range on its timeline, in thousandths of a percent of it; a start time aligned with the range\n"
 	"    // follows one that moved.  The sample it was taken on is kept, so that it is not computed again at every read.\n"
 	"    function rangeRefresh(anim) {\n"
-	"      var rs = 0, re = PROGRESS_END, s = null, low, high;\n";
-static const char prelude_source_54[] =
+	"      var rs = 0, re = PROGRESS_END, s = null, low, high;\n"
 	"      if (anim._rangeStart !== null || anim._rangeEnd !== null) {\n"
 	"        s = rangeSample(anim._timeline);\n"
 	"        if (s === null || s === anim._rangeSample) return;\n"
@@ -15597,7 +15677,8 @@ static const char prelude_source_54[] =
 	"      if (time !== null && (from || scroll)) time = length > 0 ? time / length * anim._total() : 0;\n"
 	"      held = anim._state !== 'running' || (!scroll && anim._hold !== null);\n"
 	"      anim._auto = false;\n"
-	"      if (held) {\n"
+	"      if (held) {\n";
+static const char prelude_source_55[] =
 	"        anim._start = null;\n"
 	"        anim._hold = time !== null || scroll ? time : 0;\n"
 	"        // A pause that never had a time gets one from the range.\n"
@@ -15709,8 +15790,7 @@ static const char prelude_source_54[] =
 	"    OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'timeline', {\n"
 	"      __proto__: null, configurable: true, enumerable: true,\n"
 	"      get: function () { return documentTimeline(this); }\n"
-	"    });\n";
-static const char prelude_source_55[] =
+	"    });\n"
 	"    // An animation (https://drafts.csswg.org/web-animations-1/#the-animation-interface): idle until it plays; what it animates is its effect's.\n"
 	"    class Animation extends EventTarget {\n"
 	"      constructor(effect = undefined, timeline) {\n"
@@ -15959,7 +16039,8 @@ static const char prelude_source_55[] =
 	"        if (this._cssKind >= 0) { cssAnimFinish(this); return; }\n"
 	"        if (isProgress(this)) { finishProgress(this); return; }\n"
 	"        if (this._state === 'idle' || this._state === 'finished') return;\n"
-	"        rate = rateOf(this);\n"
+	"        rate = rateOf(this);\n";
+static const char prelude_source_56[] =
 	"        if (rate === 0 || (rate > 0 && !isFinite(this._total()))) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');\n"
 	"        takeRate(this);\n"
 	"        now = timeNow(this);\n"
@@ -16050,8 +16131,7 @@ static const char prelude_source_55[] =
 	"        if (target === null || !NODE_IS_CONNECTED(target) || !cssAnimDisplayed(target))\n"
 	"          throw new DOMException('The target is not rendered', 'InvalidStateError');\n"
 	"        style = target.style;\n"
-	"        if (!style) throw new DOMException('The target has no style to set', 'NoModificationAllowedError');\n";
-static const char prelude_source_56[] =
+	"        if (!style) throw new DOMException('The target has no style to set', 'NoModificationAllowedError');\n"
 	"        // Every value is read before the first is written: a written one would change what the others read.\n"
 	"        computed = REFLECT_APPLY(GET_COMPUTED_STYLE, g, [target]);\n"
 	"        keys = OBJECT_KEYS(animatedNames(this));\n"
@@ -16263,7 +16343,8 @@ static const char prelude_source_56[] =
 	"    // The pending play or pause is done: the ready promise resolves.\n"
 	"    function settlePending(anim) { anim._pending = 0; anim._ready.resolve(anim); }\n"
 	"    function setEffect(anim, e) {\n"
-	"      if (e !== null && !isKeyframeEffect(e)) throw new TypeError('The effect is not a KeyframeEffect');\n"
+	"      if (e !== null && !isKeyframeEffect(e)) throw new TypeError('The effect is not a KeyframeEffect');\n";
+static const char prelude_source_57[] =
 	"      if (e === anim._effect) return;\n"
 	"      if (e && isProgress(anim)) checkProgressTiming(null, e._timing);\n"
 	"      if (anim._effect) anim._effect._anim = null;\n"
@@ -16340,8 +16421,7 @@ static const char prelude_source_56[] =
 	"        if (anim._sentEdge) native.scriptAnimationTime(target, anim._nid, current, true);\n"
 	"      }\n"
 	"    }\n"
-	"    // As nativeSync; in the frame's hook, one on a progress timeline that the styles have only writes its time, when it\n";
-static const char prelude_source_57[] =
+	"    // As nativeSync; in the frame's hook, one on a progress timeline that the styles have only writes its time, when it\n"
 	"    // changed (the keyframes and timing are not made again).\n"
 	"    function nativeShow(anim) {\n"
 	"      var target = anim._target, current, edge;\n"
@@ -16564,7 +16644,8 @@ static const char prelude_source_57[] =
 	"    // and composite are one, at the last one's place; the others go in order of offset, with a neutral keyframe at 0 and 1\n"
 	"    // for each property no keyframe reaches that end with; then the range names', in the order written.\n"
 	"    function cssRangedKeyframes(a, cs, frames, cssNames, defaultEasing) {\n"
-	"      var merged = [], plain = [], named = [], seen = { __proto__: null }, low = { __proto__: null }, high = { __proto__: null };\n"
+	"      var merged = [], plain = [], named = [], seen = { __proto__: null }, low = { __proto__: null }, high = { __proto__: null };\n";
+static const char prelude_source_58[] =
 	"      var i, j, f, o, key, keys, first, start, end, at, value, started = false, ended = false;\n"
 	"      for (i = frames.length - 1; i >= 0; i--) {\n"
 	"        f = frames[i];\n"
@@ -16663,8 +16744,7 @@ static const char prelude_source_57[] =
 	"      } else if (!obj._cssPending && wasPending) {\n"
 	"        cssTakeRate(obj);\n"
 	"        obj._ready.resolve(obj);\n"
-	"      }\n";
-static const char prelude_source_58[] =
+	"      }\n"
 	"      if (obj._cssState === 'running' && !skipArm && (isNew || wasFinished || obj._cssEndTimer === 0)) cssAnimArm(obj);\n"
 	"      else if (obj._cssState === 'paused') cssAnimClearTimer(obj);\n"
 	"    }\n"
@@ -16902,7 +16982,8 @@ static const char prelude_source_58[] =
 	"    function cssAnimClearTimer(self) {\n"
 	"      if (self._cssEndTimer) { CLEAR_TIMEOUT(self._cssEndTimer); self._cssEndTimer = 0; }\n"
 	"    }\n"
-	"    function cssAnimTotalFromTiming(t) {\n"
+	"    function cssAnimTotalFromTiming(t) {\n";
+static const char prelude_source_59[] =
 	"      var d = t.duration === 'auto' ? 0 : +t.duration;\n"
 	"      if (d <= 0) return MATH_MAX(0, t.delay);\n"
 	"      return t.iterations === Infinity ? Infinity : MATH_MAX(0, t.delay + d * t.iterations);\n"
@@ -16997,8 +17078,7 @@ static const char prelude_source_58[] =
 	"      self._cssEndTimer = SET_PAGE_TIMEOUT(function () { cssAnimOnTimer(self); }, wait);\n"
 	"    }\n"
 	"    function cssAnimEffect(self) {\n"
-	"      if (self._cssEffect === null && self._cssTarget !== null) self._cssEffect = new CSSKeyframeEffect(self);\n";
-static const char prelude_source_59[] =
+	"      if (self._cssEffect === null && self._cssTarget !== null) self._cssEffect = new CSSKeyframeEffect(self);\n"
 	"      return self._cssEffect;\n"
 	"    }\n"
 	"    function cssAnimStartTime(self) {\n"
@@ -17262,7 +17342,8 @@ static const char prelude_source_59[] =
 	"        }, 0);\n"
 	"      });\n"
 	"      cssAnimControlled(self, 'idle', before);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_60[] =
 	"    class CSSAnimation extends Animation {\n"
 	"      constructor(key = undefined) {\n"
 	"        if (key !== ANIM) throw new SAFE_TYPE_ERROR('Illegal constructor');\n"
@@ -17353,8 +17434,7 @@ static const char prelude_source_59[] =
 	"      cssTold = null;\n"
 	"      for (; note !== null; note = note.next) cssAnimTell(note.element, note.op, note.flag, note.name);\n"
 	"    }\n"
-	"    function cssAnimTell(element, op, flag, name) {\n";
-static const char prelude_source_60[] =
+	"    function cssAnimTell(element, op, flag, name) {\n"
 	"      var bucket = WEAK_MAP_GET(cssAnimsByEl, element), list = [], i, v, live, own, total;\n"
 	"      if (!bucket) return;\n"
 	"      MAP_FOR_EACH(bucket, function (obj) { list[list.length] = obj; });\n"
@@ -17597,7 +17677,8 @@ static const char prelude_source_60[] =
 	"      }\n"
 	"      if (cur) out.push(cur);\n"
 	"      return out;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_61[] =
 	"    function fmt(n) { return (Math.round(n * 10000) / 10000) + ''; }\n"
 	"    // A track list as { tracks: [word], lines: [[name]] } (lines has one more entry than tracks), or null for none and other values.\n"
 	"    function parseTracks(text) {\n"
@@ -17674,8 +17755,7 @@ static const char prelude_source_60[] =
 	"      return m && m[2] !== '' ? { kind: VT_KINDS[m[1]], name: m[2] } : null;\n"
 	"    }\n"
 	"    // The progress an animation is at now (0 to 1 over one iteration, eased), or null when its effect is not in force.\n"
-	"    function effectProgress(anim) {\n";
-static const char prelude_source_61[] =
+	"    function effectProgress(anim) {\n"
 	"      var t = effectiveTiming(anim), d = t.duration === 'auto' ? 0 : +t.duration, time = currentOf(anim), local, iteration, p;\n"
 	"      if (time === null || anim._state === 'idle') return null;\n"
 	"      local = time - t.delay;\n"
@@ -17883,7 +17963,8 @@ static const char prelude_source_61[] =
 	"      if (v.t === 'fn') return v.name + '(' + v.args.map(breadthText).join(', ') + ')';\n"
 	"      return v.s;\n"
 	"    }\n"
-	"    function parseValue(type, text) {\n"
+	"    function parseValue(type, text) {\n";
+static const char prelude_source_62[] =
 	"      var list, tracks, i, t, filters;\n"
 	"      text = String(text).trim();\n"
 	"      if (type === 'number' || type === 'number+' || type === 'integer') return numRe().test(text) ? { t: 'num', v: +text } : null;\n"
@@ -17967,8 +18048,7 @@ static const char prelude_source_61[] =
 	"        for (i = 0; i < a.args.length; i++) {\n"
 	"          r = mixValues(a.args[i], b.args[i], p);\n"
 	"          items.push(r === null ? (p < 0.5 ? a.args[i] : b.args[i]) : r);\n"
-	"        }\n";
-static const char prelude_source_62[] =
+	"        }\n"
 	"        return { t: 'fn', name: a.name, args: items };\n"
 	"      }\n"
 	"      if (a.t === 'repeat') {\n"
@@ -18192,7 +18272,8 @@ static const char prelude_source_62[] =
 	"    }\n"
 	"    function firstOf(list) { return String(list).split(',')[0].trim(); }\n"
 	"    // The i-th item of a computed list (repeated as needed); a comma inside parentheses, as in cubic-bezier(), does not separate.\n"
-	"    function nth(list, i) { var items = String(list).split(/,(?![^(]*\\))/); return items[i % items.length].trim(); }\n"
+	"    function nth(list, i) { var items = String(list).split(/,(?![^(]*\\))/); return items[i % items.length].trim(); }\n";
+static const char prelude_source_63[] =
 	"    function seconds(text) { var m = /^(-?[\\d.]+(?:[eE][-+]?\\d+)?)(ms|s)$/.exec(text.trim()); return m ? (m[2] === 'ms' ? +m[1] / 1000 : +m[1]) : 0; }\n"
 	"    // The value a blend between two keyframe values gives at an eased progress, with a discrete flip at the halfway when they do not blend.\n"
 	"    var canonCache = new Map();\n"
@@ -18269,8 +18350,7 @@ static const char prelude_source_62[] =
 	"      var list = propertyFrames(anim, camel), i, out = [], src;\n"
 	"      // propertyFrames keeps every keyframe; the ones without the property are neutral and kept only when an end is needed.\n"
 	"      for (i = 0; i < list.length; i++) {\n"
-	"        src = list[i].src;\n";
-static const char prelude_source_63[] =
+	"        src = list[i].src;\n"
 	"        if (src[camel] === undefined) continue;\n"
 	"        out.push({ offset: list[i].offset, value: String(src[camel]), easing: src.easing && src.easing !== 'linear' ? src.easing : null, composite: src.composite && src.composite !== 'auto' ? src.composite : null });\n"
 	"      }\n"
@@ -18466,7 +18546,8 @@ static const char prelude_source_63[] =
 	"          if (current === null) { delete st.trans[prop]; tr = null; current = base; }\n"
 	"        }\n"
 	"      }\n"
-	"      if (last !== undefined && last !== base && !tr) {\n"
+	"      if (last !== undefined && last !== base && !tr) {\n";
+static const char prelude_source_64[] =
 	"        props = cs.getPropertyValue('transition-property').split(',').map(function (s) { return s.trim(); });\n"
 	"        index = -1;\n"
 	"        for (i = 0, n = props.length; i < n; i++) if (transitionNames(props[i], prop)) index = i;\n"
@@ -18533,8 +18614,7 @@ static const char prelude_source_63[] =
 	"        // value is taken only where no script animation is of the element.\n"
 	"        if (TYPE_OF[prop] === 'tracks' && !scriptAnimated(el)) moved = cs.getPropertyValue(prop);\n"
 	"        // An element whose display without the animations is none runs no CSS animation (the style engine gives it none either).\n"
-	"        unshown = cs.getPropertyValue('display') === 'none';\n";
-static const char prelude_source_64[] =
+	"        unshown = cs.getPropertyValue('display') === 'none';\n"
 	"        native.animationOff(1);\n"
 	"        base = baseValue(cs, prop);\n"
 	"        if (unshown) unshown = cs.getPropertyValue('display') === 'none';\n"
@@ -18707,7 +18787,8 @@ static const char prelude_source_64[] =
 	"        if (!(first <= last && last <= 0x10FFFF)) return null;\n"
 	"        out += (out === '' ? '' : ', ') + 'U+' + hex(first) + (last !== first ? '-' + hex(last) : '');\n"
 	"        at = item.lastIndex;\n"
-	"        if (m[3] !== ',') return out;\n"
+	"        if (m[3] !== ',') return out;\n";
+static const char prelude_source_65[] =
 	"      }\n"
 	"    }\n"
 	"    function replaceAll(text, from, to) {\n"
@@ -18810,8 +18891,7 @@ static const char prelude_source_64[] =
 	"        m = REGEXP_EXEC(item, text);\n"
 	"        if (m === null) return null;\n"
 	"        if (m[1] !== undefined) {\n"
-	"          url = unescaped(m[1]);\n";
-static const char prelude_source_65[] =
+	"          url = unescaped(m[1]);\n"
 	"          if (url !== '' && !REGEXP_TEST(/^data:/i, url)) {\n"
 	"            parsed = parseURL(url, base);\n"
 	"            if (parsed) url = parsed[0];\n"
@@ -19073,7 +19153,8 @@ static const char prelude_source_65[] =
 	"        return s.loaded;\n"
 	"      }\n"
 	"    }\n"
-	"    function illegal() { return new SAFE_TYPE_ERROR('Illegal invocation'); }\n"
+	"    function illegal() { return new SAFE_TYPE_ERROR('Illegal invocation'); }\n";
+static const char prelude_source_66[] =
 	"    // An accessor of the face's state: the getter, and the setter when the attribute takes one.\n"
 	"    function faceAttribute(name, get, set) {\n"
 	"      OBJECT_DEFINE_PROPERTY(FontFace.prototype, name, {\n"
@@ -19169,8 +19250,7 @@ static const char prelude_source_65[] =
 	"      }\n"
 	"    }\n"
 	"    function fontSetHandler(type) {\n"
-	"      OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, 'on' + type, {\n";
-static const char prelude_source_66[] =
+	"      OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, 'on' + type, {\n"
 	"        __proto__: null,\n"
 	"        get: function () {\n"
 	"          var st = fontSetState(this), all, h;\n"
@@ -19415,7 +19495,8 @@ static const char prelude_source_66[] =
 	"            s.loaded = new SAFE_PROMISE(function (resolve, reject) { s.resolve = resolve; s.reject = reject; });\n"
 	"            PROMISE_THEN(s.loaded, undefined, function () {});\n"
 	"            WEAK_MAP_SET(REGISTRY, face, { __proto__: null, fontFace: s });\n"
-	"            MAP_SET(sheetFaces, id, s);\n"
+	"            MAP_SET(sheetFaces, id, s);\n";
+static const char prelude_source_67[] =
 	"            applyCssState(s, state);\n"
 	"            return face;\n"
 	"          };\n"
@@ -19506,8 +19587,7 @@ static const char prelude_source_66[] =
 	"                return;\n"
 	"              }\n"
 	"              // Else the events come first, in a task, and then ready.\n"
-	"              SET_TIMEOUT(done, 0);\n";
-static const char prelude_source_67[] =
+	"              SET_TIMEOUT(done, 0);\n"
 	"            });\n"
 	"          };\n"
 	"          // Fires one of the set's events with the faces it tells of.  The event is made as a FontFaceSetLoadEvent without running\n"
@@ -19741,7 +19821,8 @@ static const char prelude_source_67[] =
 	"        if (to > from) add(node, from, to);\n"
 	"      }\n"
 	"      return out;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_68[] =
 	"    def(g.Range.prototype, 'getClientRects', function getClientRects() { return native.rectList ? native.rectList(rects(this)) : rects(this); });\n"
 	"    def(g.Range.prototype, 'getBoundingClientRect', function getBoundingClientRect() {\n"
 	"      var list = rects(this), x0 = 0, y0 = 0, x1 = 0, y1 = 0, i;\n"
@@ -19805,8 +19886,7 @@ static const char prelude_source_67[] =
 	"    OBJECT_DEFINE_PROPERTY(CaretPosition.prototype, 'offsetNode', { get: function () { return this._node; }, configurable: true, enumerable: true });\n"
 	"    OBJECT_DEFINE_PROPERTY(CaretPosition.prototype, 'offset', { get: function () { return this._offset; }, configurable: true, enumerable: true });\n"
 	"    OBJECT_DEFINE_PROPERTY(CaretPosition.prototype, Symbol.toStringTag, { value: 'CaretPosition', configurable: true });\n"
-	"    def(CaretPosition.prototype, 'getClientRect', function getClientRect() {\n";
-static const char prelude_source_68[] =
+	"    def(CaretPosition.prototype, 'getClientRect', function getClientRect() {\n"
 	"      var range = document.createRange(), r, c = native.caretRect ? native.caretRect(this._node, this._offset) : null;\n"
 	"      if (c) return new g.DOMRect(c[0], c[1], c[3], c[2]);\n"
 	"      range.setStart(this._node, this._offset);\n"
@@ -19976,7 +20056,8 @@ static const char prelude_source_68[] =
 	"      if (START_NODE(r) === an && START_OFFSET(r) === ao) return [r, false];\n"
 	"      SET_END(f, an, ao);\n"
 	"      return [f, true];\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_69[] =
 	"    function offset(v) { return v === undefined ? 0 : v >>> 0; }\n"
 	"    // A node of any window (the getter of Node refuses everything else).\n"
 	"    function isNode(v) { try { NODE_TYPE(v); } catch (e) { return false; } return true; }\n"
@@ -20044,8 +20125,7 @@ static const char prelude_source_68[] =
 	"      var st = state(sel), r = live(st);\n"
 	"      if (!r) throw new SAFE_DOM_EXCEPTION(\"Failed to execute '\" + name + \"' on 'Selection': there is no selection.\", 'InvalidStateError');\n"
 	"      set(st, start ? point(st, START_NODE(r), START_OFFSET(r)) : point(st, END_NODE(r), END_OFFSET(r)), false);\n"
-	"    }\n";
-static const char prelude_source_69[] =
+	"    }\n"
 	"    def(Selection.prototype, 'collapseToStart', function collapseToStart() { toEdge(this, true, 'collapseToStart'); });\n"
 	"    def(Selection.prototype, 'collapseToEnd', function collapseToEnd() { toEdge(this, false, 'collapseToEnd'); });\n"
 	"    def(Selection.prototype, 'extend', function extend(node, off = undefined) {\n"
@@ -20220,7 +20300,8 @@ static const char prelude_source_69[] =
 	"      st = state(s);\n"
 	"      r = live(st);\n"
 	"      host = r ? hostOf(START_NODE(r)) : null;\n"
-	"      // A selection outside every editing host, in a shadow tree, takes that tree.\n"
+	"      // A selection outside every editing host, in a shadow tree, takes that tree.\n";
+static const char prelude_source_70[] =
 	"      if (r && !host && NODE_TYPE(ROOT(START_NODE(r))) === 11) body = ROOT(START_NODE(r));\n"
 	"      r = CREATE_RANGE(doc);\n"
 	"      SELECT_CONTENTS(r, host || body);\n"
@@ -20300,8 +20381,7 @@ static const char prelude_source_69[] =
 	"      }\n"
 	"      return REFLECT_APPLY(native.getHTML, undefined, list);\n"
 	"    }\n"
-	"    if (typeof g.Element === 'function') def(g.Element.prototype, 'getHTML', function getHTML() { return serialize(this, 'Element', arguments[0]); });\n";
-static const char prelude_source_70[] =
+	"    if (typeof g.Element === 'function') def(g.Element.prototype, 'getHTML', function getHTML() { return serialize(this, 'Element', arguments[0]); });\n"
 	"    if (typeof g.ShadowRoot === 'function') def(g.ShadowRoot.prototype, 'getHTML', function getHTML() { return serialize(this, 'ShadowRoot', arguments[0]); });\n"
 	"  })();\n"
 	"  // ---- An iframe's src or srcdoc set from a script: the attribute is set, then the frame's own navigate event fires, and may cancel the load.\n"
@@ -20508,7 +20588,8 @@ static const char prelude_source_70[] =
 	"  }\n"
 	"  // ---- Close requests (Escape) and light dismiss (a press outside), and CloseWatcher.\n"
 	"  // A window keeps its close watchers in groups: a close request (Escape) closes the last group, the last made first, and one\n"
-	"  // activation of the user lets one more group be made (a watcher made past what is allowed joins the group before it, so that a\n"
+	"  // activation of the user lets one more group be made (a watcher made past what is allowed joins the group before it, so that a\n";
+static const char prelude_source_71[] =
 	"  // page cannot keep the user in by making watchers of its own).  CloseWatcher, a modal or closedby dialog and an auto or hint\n"
 	"  // popover each are one.  A press outside an auto popover or a dialog closedby any closes it (popover.js, dialog.js).\n"
 	"  var closeGroups = [], closeAllowed = 1, closeNextActivationAllows = true, closeSeen = 0, closeHistorySeen = 0;\n"
@@ -20596,8 +20677,7 @@ static const char prelude_source_70[] =
 	"    if (!watcher.active || watcher.running) return true;\n"
 	"    if (watcher.enabled && !watcher.enabled()) return true;\n"
 	"    closeNoteActivation();\n"
-	"    if (needActivation)\n";
-static const char prelude_source_71[] =
+	"    if (needActivation)\n"
 	"      cancelable = closeGroups.length < closeAllowed && closeSeen !== 0 && closeSeen !== closeHistorySeen;\n"
 	"    watcher.running = true;\n"
 	"    try {\n"
@@ -20808,7 +20888,8 @@ static const char prelude_source_71[] =
 	"    }\n"
 	"    // A popover shown is one a close request hides.\n"
 	"    function watch(element) {\n"
-	"      WEAK_MAP_SET(CLOSE_OF, element, closeWatch(function () { return true; }, function () { hideWithSource(element, null); }, null,\n"
+	"      WEAK_MAP_SET(CLOSE_OF, element, closeWatch(function () { return true; }, function () { hideWithSource(element, null); }, null,\n";
+static const char prelude_source_72[] =
 	"          function () { return element.isConnected && open(element); }));\n"
 	"    }\n"
 	"    // The nearest open auto or hint popover around node in the flat tree, or null; and the one a button around it shows.\n"
@@ -20891,8 +20972,7 @@ static const char prelude_source_71[] =
 	"      if (open(element)) return;\n"
 	"      needShowable(element, null);\n"
 	"      if (hiding) throw new SAFE_DOM_EXCEPTION('A popover is being hidden.', 'InvalidStateError');\n"
-	"      if (!fireOwn(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'closed', newState: 'open', source: source || null, cancelable: true }), 'beforetoggle')) return;\n";
-static const char prelude_source_72[] =
+	"      if (!fireOwn(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'closed', newState: 'open', source: source || null, cancelable: true }), 'beforetoggle')) return;\n"
 	"      // The listener of that event may have opened it, or taken it away; so may those of what is hidden for it.\n"
 	"      if (open(element)) return;\n"
 	"      if (kind(element) === type) needShowable(element, doc);\n"
@@ -21111,7 +21191,8 @@ static const char prelude_source_72[] =
 	"  // ---- document.scrollingElement: the root element, or in quirks mode the body, unless it scrolls by itself (then none)\n"
 	"  if (typeof g.Document === 'function' && !('scrollingElement' in g.Document.prototype)) {\n"
 	"    (function () {\n"
-	"      var STYLE = g.getComputedStyle;\n"
+	"      var STYLE = g.getComputedStyle;\n";
+static const char prelude_source_73[] =
 	"      var own = function (value) { return value !== 'visible' && value !== 'clip' && value !== ''; };\n"
 	"      var scrolls = function (element) { var style = STYLE(element); return own(style.overflowX) || own(style.overflowY); };\n"
 	"      OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'scrollingElement', {\n"
@@ -21177,8 +21258,7 @@ static const char prelude_source_72[] =
 	"    };\n"
 	"    u(g.Element, ['after', 'append', 'before', 'prepend', 'remove', 'replaceChildren', 'replaceWith', 'slot']);\n"
 	"    u(g.Document, ['append', 'fullscreen', 'prepend', 'replaceChildren']);\n"
-	"    u(g.DocumentFragment, ['append', 'prepend', 'replaceChildren']);\n";
-static const char prelude_source_73[] =
+	"    u(g.DocumentFragment, ['append', 'prepend', 'replaceChildren']);\n"
 	"    u(g.CharacterData, ['after', 'before', 'remove', 'replaceWith']);\n"
 	"    u(g.DocumentType, ['after', 'before', 'remove', 'replaceWith']);\n"
 	"  })();\n"
@@ -21419,7 +21499,8 @@ static const char prelude_source_73[] =
 	"      function parsePath() {\n"
 	"        var t = peek(), steps = [], filter = null;\n"
 	"        if (isOp(t, '/')) {\n"
-	"          pos++;\n"
+	"          pos++;\n";
+static const char prelude_source_74[] =
 	"          if (startsStep(peek())) parseSteps(steps);\n"
 	"          return { t: 'path', abs: true, filter: null, steps: fuse(steps) };\n"
 	"        }\n"
@@ -21524,8 +21605,7 @@ static const char prelude_source_73[] =
 	"    }\n"
 	"    function nextInOrder(n, root) {\n"
 	"      var c = firstKid(n), s;\n"
-	"      if (c) return c;\n";
-static const char prelude_source_74[] =
+	"      if (c) return c;\n"
 	"      while (n !== root) {\n"
 	"        s = n.nextSibling;\n"
 	"        while (s && s.nodeType === 10) s = s.nextSibling;\n"
@@ -21802,7 +21882,8 @@ static const char prelude_source_74[] =
 	"    class XPathResult {\n"
 	"      constructor(key = undefined, type, value, root) {\n"
 	"        if (key !== KEY) throw new TypeError('Illegal constructor');\n"
-	"        hidden(this, '_t', type);\n"
+	"        hidden(this, '_t', type);\n";
+static const char prelude_source_75[] =
 	"        hidden(this, '_v', value);\n"
 	"        hidden(this, '_i', 0);\n"
 	"        hidden(this, '_o', null);\n"
@@ -21884,8 +21965,7 @@ static const char prelude_source_74[] =
 	"    }\n"
 	"    function evaluate(expression, contextNode, resolver = undefined, type, result) {\n"
 	"      if (arguments.length < 2) throw new TypeError(\"Failed to execute 'evaluate': 2 arguments required, but only \" + arguments.length + ' present.');\n"
-	"      checkNode(contextNode, 'Document');\n";
-static const char prelude_source_75[] =
+	"      checkNode(contextNode, 'Document');\n"
 	"      return run(parse(String(expression), resolver), contextNode, typeArg(type));\n"
 	"    }\n"
 	"    class XPathEvaluator {\n"
@@ -22086,7 +22166,8 @@ static const char prelude_source_75[] =
 	"      return false;\n"
 	"    };\n"
 	"    var cellOnly = { 'table-cell': 1 }, rowOnly = { 'table-row': 1 };\n"
-	"    // Whether a row follows the element in its table.\n"
+	"    // Whether a row follows the element in its table.\n";
+static const char prelude_source_76[] =
 	"    var rowFollows = function (element, cache) {\n"
 	"      for (var n = element; n && NODE_KIND(n) === 1; n = NODE_PARENT(n)) {\n"
 	"        var d = styleOf(n, cache).display;\n"
@@ -22163,8 +22244,7 @@ static const char prelude_source_75[] =
 	"        }\n"
 	"        return;\n"
 	"      }\n"
-	"      if (limits && f.openBoundaryIdx >= 0 && !f.hasContent && name !== 'hr' && items[f.openBoundaryIdx] && items[f.openBoundaryIdx].openBoundary) {\n";
-static const char prelude_source_76[] =
+	"      if (limits && f.openBoundaryIdx >= 0 && !f.hasContent && name !== 'hr' && items[f.openBoundaryIdx] && items[f.openBoundaryIdx].openBoundary) {\n"
 	"        items[f.openBoundaryIdx] = { __proto__: null, crossedBlock: true };\n"
 	"      }\n"
 	"      if (d === 'table-cell') {\n"
@@ -22370,7 +22450,8 @@ static const char prelude_source_76[] =
 	"          continue;\n"
 	"        }\n"
 	"        if (limits && node === limits.stop) {\n"
-	"          limits.done = true;\n"
+	"          limits.done = true;\n";
+static const char prelude_source_77[] =
 	"          if (node !== limits.endNode) {\n"
 	"            if (NODE_KIND(node) === 1 && NODE_PARENT(node) === limits.endNode && !SET_HAS(limits.startAncestors, node)) {\n"
 	"              var stopD = styleOf(node, cache).display;\n"
@@ -22446,8 +22527,7 @@ static const char prelude_source_76[] =
 	"            } else if (f.d === 'table-cell') {\n"
 	"              f.endedWithBr = true;\n"
 	"            }\n"
-	"          } else {\n";
-static const char prelude_source_77[] =
+	"          } else {\n"
 	"            items[items.length] = { __proto__: null, text: '\\n', collapsible: false, br: true };\n"
 	"          }\n"
 	"        }\n"
@@ -22680,7 +22760,8 @@ static const char prelude_source_77[] =
 	"      } else if (NODE_KIND(en) === 1) {\n"
 	"        if (!childrenHidden(en)) {\n"
 	"          if (isClosedDetails(en)) {\n"
-	"            sum = firstSummary(en);\n"
+	"            sum = firstSummary(en);\n";
+static const char prelude_source_78[] =
 	"            for (c = childAt(en, eo); c; c = NEXT_SIBLING(c)) if (c === sum) stack[stack.length] = c;\n"
 	"          } else {\n"
 	"            for (c = childAt(en, eo); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;\n"
@@ -22753,8 +22834,7 @@ static const char prelude_source_77[] =
 	"      }\n"
 	"      if (!childrenHidden(element) && !skips(element, cache)) collectChildren(element, items, cache, limits);\n"
 	"      if (limits && (((limits.stop === null && limits.endNode === element) || limits.endAtBlockTail) || !hasSelectableAtEnd(limits.endNode, limits.endOffset, cache, element))) {\n"
-	"        if (!hasRenderedAfter(limits.endNode, limits.endOffset, cache)) {\n";
-static const char prelude_source_78[] =
+	"        if (!hasRenderedAfter(limits.endNode, limits.endOffset, cache)) {\n"
 	"          while (items.length > 0 && items[items.length - 1] && ((items[items.length - 1].collapsible && items[items.length - 1].text === ' ') || items[items.length - 1].crossedBlock || items[items.length - 1].visualOnly)) {\n"
 	"            items.length--;\n"
 	"          }\n"
@@ -22943,7 +23023,8 @@ static const char prelude_source_78[] =
 	"    function isText(node) { var k = NODE_KIND(node); return k === 3 || k === 4; }\n"
 	"    function isElement(node) { return !!node && NODE_KIND(node) === 1; }\n"
 	"    function name(element) { return ELEMENT_LOCAL_NAME(element); }\n"
-	"    function styleOf(element) { return REFLECT_APPLY(STYLE, g, [element]); }\n"
+	"    function styleOf(element) { return REFLECT_APPLY(STYLE, g, [element]); }\n";
+static const char prelude_source_79[] =
 	"    function childAt(node, offset) {\n"
 	"      var c = FIRST(node), i;\n"
 	"      for (i = 0; c && i < offset; i++) c = NEXT(c);\n"
@@ -23018,8 +23099,7 @@ static const char prelude_source_78[] =
 	"        out += (out === '' ? '' : ' ') + PROPERTIES[i] + ': ' + v + ';';\n"
 	"      }\n"
 	"      return out;\n"
-	"    }\n";
-static const char prelude_source_79[] =
+	"    }\n"
 	"    // Adds what the elements around an outermost one give it that does not inherit: their background and their underlines.\n"
 	"    function surround(values, from) {\n"
 	"      var e, around;\n"
@@ -23212,7 +23292,8 @@ static const char prelude_source_79[] =
 	"    // What a word of letters and digits starts with (else it is a run of other marks), and white space.\n"
 	"    var LETTERS = /^[\\p{L}\\p{N}\\p{M}_\\u00AD]/u, WHITE = /\\s/;\n"
 	"    // Text that has white space after or before a character that is not (a point has passed a word there), a character that\n"
-	"    // is not white space, and one that joins what is before it (a mark or the second half of a pair).\n"
+	"    // is not white space, and one that joins what is before it (a mark or the second half of a pair).\n";
+static const char prelude_source_80[] =
 	"    var WORD_THEN_WHITE = /\\S\\s/, WHITE_THEN_WORD = /\\s\\S/, NOT_WHITE = /\\S/, JOINED = /[\\p{M}\\uDC00-\\uDFFF]/u;\n"
 	"    // What may end a sentence: its stop, what closes after it, and the white space; or a line break.\n"
 	"    var STOP = /[.!?。！？]+[\"'”’)\\]]*\\s*|\\n/g;\n"
@@ -23280,8 +23361,7 @@ static const char prelude_source_79[] =
 	"      // (Collapsed white space has no width in a horizontal line and no height in a vertical one.)\n"
 	"      for (i = 0; list && i + 3 < list.length; i += 4) if (list[i + 2] > 0 && list[i + 3] > 0) return true;\n"
 	"      return false;\n"
-	"    }\n";
-static const char prelude_source_80[] =
+	"    }\n"
 	"    // The node after or before one in document order within the root, not entering what has no places.\n"
 	"    function following(v, node) {\n"
 	"      if (open(v, node) && FIRST(node)) return FIRST(node);\n"
@@ -23522,7 +23602,8 @@ static const char prelude_source_80[] =
 	"    }\n"
 	"    // Where the sentences of a paragraph start.\n"
 	"    function stops(text) {\n"
-	"      var out = [0], m;\n"
+	"      var out = [0], m;\n";
+static const char prelude_source_81[] =
 	"      STOP.lastIndex = 0;\n"
 	"      while ((m = REGEXP_EXEC(STOP, text)) !== null) if (STOP.lastIndex < text.length && ending(text, m.index, m[0])) out[out.length] = STOP.lastIndex;\n"
 	"      return out;\n"
@@ -23600,8 +23681,7 @@ static const char prelude_source_80[] =
 	"    function beyond(v, all, leaf, block, forward, narrow) {\n"
 	"      var n = forward ? following(all, leaf) : preceding(all, leaf), name;\n"
 	"      while (n && !reached(all, n)) {\n"
-	"        name = narrow && KIND(n) === 1 ? NAME(n) : '';\n";
-static const char prelude_source_81[] =
+	"        name = narrow && KIND(n) === 1 ? NAME(n) : '';\n"
 	"        if ((name === 'img' || name === 'input') && styleOf(v, n).display !== 'none' && shown(v, n)) return false;\n"
 	"        n = forward ? following(all, n) : preceding(all, n);\n"
 	"      }\n"
@@ -23823,7 +23903,8 @@ static const char prelude_source_81[] =
 	"    // Where modify() takes a selection's focus: {forward, anchor, focus, column} (focus is null when it does not move), or\n"
 	"    // null without a place.  The column is the document's x a move by lines or paragraphs keeps: the one given (null: none\n"
 	"    // is kept), else the focus's.  A move by pages is given none.\n"
-	"    SELECTION.modify = function (doc, anchorNode, anchorOffset, focusNode, focusOffset, direction, granularity, column) {\n"
+	"    SELECTION.modify = function (doc, anchorNode, anchorOffset, focusNode, focusOffset, direction, granularity, column) {\n";
+static const char prelude_source_82[] =
 	"      var v = view(doc, focusNode), p, from, shift = 0, to = null, forward;\n"
 	"      if (!v.root) return null;\n"
 	"      p = placeOf(v, focusNode, focusOffset);\n"
@@ -23871,8 +23952,7 @@ static const char prelude_source_81[] =
 	"    // What a drag took from the selection here, as a live range so that the page's changes move it along (null: none).\n"
 	"    var dragged = null;\n"
 	"    // Whether a node is still in the document, in its own tree or in one of its shadow trees.\n"
-	"    function connected(node) { return ROOT(node, COMPOSED) === g.document; }\n";
-static const char prelude_source_82[] =
+	"    function connected(node) { return ROOT(node, COMPOSED) === g.document; }\n"
 	"    // Whether a node is in the tree root or in a shadow tree inside it.\n"
 	"    function within(node, root) {\n"
 	"      var own = ROOT(node);\n"
@@ -24094,7 +24174,8 @@ static const char prelude_source_82[] =
 	"    };\n"
 	"  })();\n"
 	"  // ---- Editing an editing host (contenteditable): what a key or an input method's composition and commit reach and change in the\n"
-	"  // DOM, and StaticRange, the target of an edit.  The engine fires the composition events, beforeinput, textInput and input around\n"
+	"  // DOM, and StaticRange, the target of an edit.  The engine fires the composition events, beforeinput, textInput and input around\n";
+static const char prelude_source_83[] =
 	"  // the change (page/editing.c); this part says what an edit reaches and makes it, with the built-ins taken before any script of\n"
 	"  // the page ran.\n"
 	"  // What the parts that split and join blocks (editing-blocks) and this part give each other; this part is read first, so they\n"
@@ -24136,8 +24217,7 @@ static const char prelude_source_82[] =
 	"    var EDIT_COMPOSE = 10, EDIT_AROUND = 11;\n"
 	"    // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a\n"
 	"    // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.\n"
-	"    var TABLE = 1, UNIT = 2;\n";
-static const char prelude_source_83[] =
+	"    var TABLE = 1, UNIT = 2;\n"
 	"    // The displays of the blocks: a deletion at one's edge joins the lines.\n"
 	"    var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };\n"
 	"    // Block-level HTML tag names recognized on detached parsed fragments.\n"
@@ -24349,7 +24429,8 @@ static const char prelude_source_83[] =
 	"    // after, or in the block beside it.\n"
 	"    function canonical(host, node, offset) {\n"
 	"      var near, before;\n"
-	"      // White space that is not drawn (the indentation of the markup) holds no caret: the boundary there does.\n"
+	"      // White space that is not drawn (the indentation of the markup) holds no caret: the boundary there does.\n";
+static const char prelude_source_84[] =
 	"      if (isText(node) && !drawn(node) && !REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) {\n"
 	"        offset = index(node) + (offset > 0 ? 1 : 0);\n"
 	"        node = PARENT(node);\n"
@@ -24429,8 +24510,7 @@ static const char prelude_source_83[] =
 	"      out = r.lead || r.trail ? '' : ' ';\n"
 	"      if (STRING_SLICE(DATA(node), r.s, r.e) === out) return;\n"
 	"      write(node, r.s, r.e - r.s, out);\n"
-	"      for (k = 0; k < t.length && k < 4; k += 2) {\n";
-static const char prelude_source_84[] =
+	"      for (k = 0; k < t.length && k < 4; k += 2) {\n"
 	"        if (t[k] === node && t[k + 1] > r.s) t[k + 1] = t[k + 1] >= r.e ? t[k + 1] - (r.e - r.s) + out.length : r.s + out.length;\n"
 	"      }\n"
 	"    }\n"
@@ -24633,7 +24713,8 @@ static const char prelude_source_84[] =
 	"      return point;\n"
 	"    }\n"
 	"    // Takes out the inline element with nothing to show that stands just before a caret in an element (a <b></b>, a custom\n"
-	"    // element with nothing in it), which Backspace removes before what is drawn; gives the caret's boundary then, or null when\n"
+	"    // element with nothing in it), which Backspace removes before what is drawn; gives the caret's boundary then, or null when\n";
+static const char prelude_source_85[] =
 	"    // there is none.  What is drawn, a text, a line break, a picture, a block, what is not edited and what is deleted whole stay.\n"
 	"    function takeEmpty(host, at) {\n"
 	"      var node = at[0], offset = at[1], child;\n"
@@ -24715,8 +24796,7 @@ static const char prelude_source_84[] =
 	"        last = !near || isBreak(near) || (isText(near) && DATA(near)[0] === ' ');\n"
 	"      }\n"
 	"      for (k = 0; k < count; k++) out += k % 2 === 0 ? NBSP : ' ';\n"
-	"      if (count === 1 && !first && !last) out = ' ';\n";
-static const char prelude_source_85[] =
+	"      if (count === 1 && !first && !last) out = ' ';\n"
 	"      if (last) out = STRING_SLICE(out, 0, count - 1) + NBSP;\n"
 	"      if (out !== STRING_SLICE(data, a, b)) write(node, a, count, out);\n"
 	"    }\n"
@@ -24965,7 +25045,8 @@ static const char prelude_source_85[] =
 	"      if (!collapsed) erase(host, t, !FIRST(box));\n"
 	"      at = held(host, t[0], t[1]);\n"
 	"      if (!at) return true;\n"
-	"      if (!FIRST(box)) {\n"
+	"      if (!FIRST(box)) {\n";
+static const char prelude_source_86[] =
 	"        if (!collapsed) at = tidy(host, at[0], at[1]);\n"
 	"        if (at) SELECTION.put(g.document, at[0], at[1]);\n"
 	"        return true;\n"
@@ -25056,8 +25137,7 @@ static const char prelude_source_85[] =
 	"      if (collapsed && (kind === BACKWARD || kind === WORD_BACKWARD)) {\n"
 	"        // A join of lines takes no text whose format could be held, and lets go of what was held.\n"
 	"        if (EDITING.forget) EDITING.forget();\n"
-	"        at = EDITING.start(host, t[0], t[1]);\n";
-static const char prelude_source_86[] =
+	"        at = EDITING.start(host, t[0], t[1]);\n"
 	"        if (at) SELECTION.put(g.document, at[0], at[1]);\n"
 	"        return emptied || at !== undefined;\n"
 	"      }\n"
@@ -25296,7 +25376,8 @@ static const char prelude_source_86[] =
 	"        else if (what === COMPOSE) UNDO.end(frame, EDIT_COMPOSE, data, extra === undefined || data === '');\n"
 	"        else UNDO.end(frame, EDIT_AROUND, '', extra);\n"
 	"      }\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_87[] =
 	"    // Makes a move of the selection for a key; one that moved closes the history's open entry.\n"
 	"    function moved(host, kind, extend) {\n"
 	"      var from = SELECTION.ends(g.document), to, result;\n"
@@ -25353,8 +25434,7 @@ static const char prelude_source_86[] =
 	"  // ---- The blocks of an editing host: what Enter splits into paragraphs and list items and what Shift+Enter breaks into lines,\n"
 	"  // and how the lines around a deletion join.  editing.js calls these through EDITING and gives them what they use of it.  The\n"
 	"  // DOM is changed only through put, pull and write; a new element is put into the document empty and filled there, as an\n"
-	"  // element outside it has no style and cannot be edited; the walks are collected before anything moves, and each move is\n";
-static const char prelude_source_87[] =
+	"  // element outside it has no style and cannot be edited; the walks are collected before anything moves, and each move is\n"
 	"  // checked, as a custom element's callback runs in between.\n"
 	"  if (EDITING.put) (function () {\n"
 	"    var isText = EDITING.isText, isElement = EDITING.isElement, isBlock = EDITING.isBlock, isUnit = EDITING.isUnit,\n"
@@ -25578,7 +25658,8 @@ static const char prelude_source_87[] =
 	"      }\n"
 	"      br = CREATE_ELEMENT(OWNER(host), 'br');\n"
 	"      put(made, br, null);\n"
-	"      if (rest.length) {\n"
+	"      if (rest.length) {\n";
+static const char prelude_source_88[] =
 	"        copy = shell(list, false);\n"
 	"        if (nested) put(made, copy, null);\n"
 	"        else put(PARENT(made), copy, NEXT(made));\n"
@@ -25668,8 +25749,7 @@ static const char prelude_source_87[] =
 	"      var block = blockOf(host, node), t = [node, offset, node, offset], item, unit, last, d, near, caret;\n"
 	"      squeeze(host, t, 0);\n"
 	"      offset = t[1];\n"
-	"      if (plain(host)) return lineBreak(host, node, offset);\n";
-static const char prelude_source_88[] =
+	"      if (plain(host)) return lineBreak(host, node, offset);\n"
 	"      if ((block === host && !isBlock(host)) || WHOLE_BLOCKS[NAME(block)] === 1 || STRING_INDEX_OF(style(block).display, 'table') === 0)\n"
 	"        return lineBreak(host, node, offset, true);\n"
 	"      item = paste ? null : itemOf(host, node);\n"
@@ -25918,7 +25998,8 @@ static const char prelude_source_88[] =
 	"      else for (prior = FIRST(a); prior && NEXT(prior); prior = NEXT(prior));\n"
 	"      for (i = 0; i < moves.length; i++) if (!carry(host, moves[i], a, before)) break;\n"
 	"      if (!within(host, t[0])) return;\n"
-	"      clearEnd(host, within(host, last) ? last : b, t[0]);\n"
+	"      clearEnd(host, within(host, last) ? last : b, t[0]);\n";
+static const char prelude_source_89[] =
 	"      clearEnd(host, b, t[0]);\n"
 	"      var movedShown = false;\n"
 	"      for (i = 0; i < moves.length; i++) if (shows(moves[i])) { movedShown = true; break; }\n"
@@ -26003,8 +26084,7 @@ static const char prelude_source_88[] =
 	"  })();\n"
 	"  // ---- The undo and redo of the user's edits of a text control or an editing host, kept for the window: one history of both.  The\n"
 	"  // engine records each edit of a control as it makes it (page/form.c), editing.js the changes it makes to the DOM of a host,\n"
-	"  // the engine asks which element's edit comes next (page/history-edit.c) and has it taken back or made again.  Only the\n";
-static const char prelude_source_89[] =
+	"  // the engine asks which element's edit comes next (page/history-edit.c) and has it taken back or made again.  Only the\n"
 	"  // built-ins taken before any script of the page ran are used.  record is what editing.js tells each change of the DOM to\n"
 	"  // while a host's edit is being made, else null; hold keeps the moves of the selection editing makes itself from closing an\n"
 	"  // entry, and moved closes the host's one when the selection moves otherwise.\n"
@@ -26236,7 +26316,8 @@ static const char prelude_source_89[] =
 	"    };\n"
 	"    UNDO.hold = function (step) { inside += step; };\n"
 	"    UNDO.moved = function () {\n"
-	"      if (inside !== 0 || applying !== 0) return;\n"
+	"      if (inside !== 0 || applying !== 0) return;\n";
+static const char prelude_source_90[] =
 	"      if (opened !== null && opened.host) opened = null;\n"
 	"      // A format held for the caret (editing-format, read after this part) goes with the move.\n"
 	"      if (EDITING.forget) EDITING.forget();\n"
@@ -26326,8 +26407,7 @@ static const char prelude_source_89[] =
 	"      } else if (redo) {\n"
 	"        caret = s.at + s.ins.length;\n"
 	"        native.controlRestore(element, s.at, s.del.length, s.ins, caret, caret, false, s.serial);\n"
-	"      } else {\n";
-static const char prelude_source_90[] =
+	"      } else {\n"
 	"        native.controlRestore(element, s.at, s.ins.length, s.del, s.start, s.end, s.backward, s.serial);\n"
 	"      }\n"
 	"      return element;\n"
@@ -26549,7 +26629,8 @@ static const char prelude_source_90[] =
 	"    // Whether an inline element holds no other shown text than the listed ones from at on: the place in the list after the\n"
 	"    // ones it holds, else -1.\n"
 	"    function whole(host, element, list, at) {\n"
-	"      var node;\n"
+	"      var node;\n";
+static const char prelude_source_91[] =
 	"      if (isBlock(element) || style(element).display === 'none' || !editableAt(host, element)) return -1;\n"
 	"      for (node = follow(element, element); node; node = follow(element, node)) {\n"
 	"        if (isText(node)) {\n"
@@ -26638,8 +26719,7 @@ static const char prelude_source_90[] =
 	"          SET_PROPERTY(HTML_STYLE(wrapper), f.property, 'normal', '');\n"
 	"        }\n"
 	"        put(PARENT(run.from), wrapper, run.from);\n"
-	"        for (node = run.from; node; node = next) {\n";
-static const char prelude_source_91[] =
+	"        for (node = run.from; node; node = next) {\n"
 	"          next = NEXT(node);\n"
 	"          if (!put(wrapper, node, null) || node === run.to) break;\n"
 	"        }\n"
@@ -26839,7 +26919,8 @@ static const char prelude_source_91[] =
 	"        'text-decoration-line', 'text-decoration-style', 'text-decoration-color', 'letter-spacing', 'word-spacing',\n"
 	"        'text-transform', 'white-space'];\n"
 	"    // The properties a copy writes on an element that are looked at where it arrives, and the ones of them that are inherited.\n"
-	"    var INHERITED_NAMES = ['color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-variant',\n"
+	"    var INHERITED_NAMES = ['color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-variant',\n";
+static const char prelude_source_92[] =
 	"        'font-variant-caps', 'font-variant-ligatures', 'font-variant-numeric', 'font-variant-east-asian', 'font-variant-alternates',\n"
 	"        'font-variant-position', 'font-variant-emoji', 'font-kerning', 'font-size-adjust', 'font-feature-settings',\n"
 	"        'font-variation-settings', 'font-optical-sizing', 'font-language-override', 'line-height', 'letter-spacing', 'word-spacing',\n"
@@ -26899,8 +26980,7 @@ static const char prelude_source_91[] =
 	"    }\n"
 	"    // A text of CSS with its escapes read, in lower case.\n"
 	"    function unescaped(text) {\n"
-	"      var out = '', i, c, hex, code;\n";
-static const char prelude_source_92[] =
+	"      var out = '', i, c, hex, code;\n"
 	"      if (STRING_INDEX_OF(text, '\\\\') < 0) return STRING_TO_LOWER_CASE(text);\n"
 	"      for (i = 0; i < text.length; i++) {\n"
 	"        c = text[i];\n"
@@ -27152,7 +27232,8 @@ static const char prelude_source_92[] =
 	"          budget.written += all.length;\n"
 	"          if (budget.written > WRITTEN_LIMIT) return false;\n"
 	"          wrap = span(OWNER(element), all);\n"
-	"          put(element, wrap, c);\n"
+	"          put(element, wrap, c);\n";
+static const char prelude_source_93[] =
 	"          put(wrap, c, null);\n"
 	"        }\n"
 	"      }\n"
@@ -27247,8 +27328,7 @@ static const char prelude_source_92[] =
 	"        if (blockish(c)) {\n"
 	"          run = null;\n"
 	"          put(parent, c, inline);\n"
-	"          wrapInside(inline, c, used);\n";
-static const char prelude_source_93[] =
+	"          wrapInside(inline, c, used);\n"
 	"        } else {\n"
 	"          if (!run) {\n"
 	"            run = EDITING.shell(inline, used.count++ === 0);\n"
@@ -27518,7 +27598,8 @@ static const char prelude_source_93[] =
 	"      if (item && EDITING.leaves(host, item)) {\n"
 	"        intoList(state, host, item, node, offset, units);\n"
 	"        return;\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_94[] =
 	"      if (EDITING.vacant(block)) {\n"
 	"        // A paragraph is replaced; an empty div keeps what goes in.\n"
 	"        if (splittable && name !== 'div') {\n"
@@ -27607,8 +27688,7 @@ static const char prelude_source_93[] =
 	"        given.values[given.names.length] = value;\n"
 	"        given.priorities[given.names.length] = PRIORITY(declared, CHECKED[i]);\n"
 	"        given.names[given.names.length] = CHECKED[i];\n"
-	"      }\n";
-static const char prelude_source_94[] =
+	"      }\n"
 	"      return given;\n"
 	"    }\n"
 	"    // Takes off the declarations that leave an element as it would be without them.  last is the last node put in; gives the node\n"
@@ -27831,7 +27911,8 @@ static const char prelude_source_94[] =
 	"      return UNCURRY(found.get);\n"
 	"    }\n"
 	"    var LIVE_START = getter(g.Range, 'startContainer');\n"
-	"    var LIVE_START_OFFSET = getter(g.Range, 'startOffset'), LIVE_END = getter(g.Range, 'endContainer'), LIVE_END_OFFSET = getter(g.Range, 'endOffset');\n"
+	"    var LIVE_START_OFFSET = getter(g.Range, 'startOffset'), LIVE_END = getter(g.Range, 'endContainer'), LIVE_END_OFFSET = getter(g.Range, 'endOffset');\n";
+static const char prelude_source_95[] =
 	"    var STATIC_START = getter(g.StaticRange, 'startContainer'), STATIC_START_OFFSET = getter(g.StaticRange, 'startOffset'),\n"
 	"        STATIC_END = getter(g.StaticRange, 'endContainer'), STATIC_END_OFFSET = getter(g.StaticRange, 'endOffset');\n"
 	"    var CREATE_RANGE = UNCURRY(g.Document.prototype.createRange), SET_START = UNCURRY(g.Range.prototype.setStart), SET_END = UNCURRY(g.Range.prototype.setEnd);\n"
@@ -27911,8 +27992,7 @@ static const char prelude_source_94[] =
 	"        SET_FOR_EACH(set, function (range) { REFLECT_APPLY(callback, thisArg, [range, range, self]); });\n"
 	"      }\n"
 	"    }\n"
-	"    def(Highlight.prototype, 'keys', Highlight.prototype.values);\n";
-static const char prelude_source_95[] =
+	"    def(Highlight.prototype, 'keys', Highlight.prototype.values);\n"
 	"    def(Highlight.prototype, Symbol.iterator, Highlight.prototype.values);\n"
 	"    tag(Highlight, 'Highlight');\n"
 	"\n"
@@ -28122,7 +28202,8 @@ static const char prelude_source_95[] =
 	"    var IMG_TA_BYTE_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(IMG_TA_PROTO, 'byteLength').get);\n"
 	"    var IMG_AB_SLICE = UNCURRY(ArrayBuffer.prototype.slice);\n"
 	"    var PIXEL_BYTES_MAX = 2147483647;\n"
-	"    function canvasDOM(message, name) { return new DOMException(message, name); }\n"
+	"    function canvasDOM(message, name) { return new DOMException(message, name); }\n";
+static const char prelude_source_96[] =
 	"    // A [EnforceRange] long (or unsigned long) argument: a number that is whole after truncation and in range, else a TypeError.\n"
 	"    function enforce(value, low, high, owner, method, index) {\n"
 	"      var n = Number(value);\n"
@@ -28177,8 +28258,7 @@ static const char prelude_source_95[] =
 	"          if (third !== undefined) height = plainULong(third);\n"
 	"          settings = fourth;\n"
 	"          space = settingsSpace(settings, 'ImageData', 'constructor');\n"
-	"          if (data.length === 0 || data.length % 4 !== 0) throw canvasDOM(\"Failed to construct 'ImageData': The input data length is not a multiple of 4.\", 'InvalidStateError');\n";
-static const char prelude_source_96[] =
+	"          if (data.length === 0 || data.length % 4 !== 0) throw canvasDOM(\"Failed to construct 'ImageData': The input data length is not a multiple of 4.\", 'InvalidStateError');\n"
 	"          if (width === 0) throw canvasDOM(\"Failed to construct 'ImageData': The source width is zero or not a number.\", 'IndexSizeError');\n"
 	"          if ((data.length / 4) % width !== 0) throw canvasDOM(\"Failed to construct 'ImageData': The input data length is not a multiple of (4 * width).\", 'IndexSizeError');\n"
 	"          if (height !== undefined && height !== data.length / 4 / width) throw canvasDOM(\"Failed to construct 'ImageData': The input data length is not equal to (4 * width * height).\", 'IndexSizeError');\n"
@@ -28356,7 +28436,8 @@ static const char prelude_source_96[] =
 	"        first = init === undefined || init === null ? undefined : init[names[i][0]];\n"
 	"        second = init === undefined || init === null ? undefined : init[names[i][1]];\n"
 	"        if (first !== undefined) first = Number(first);\n"
-	"        if (second !== undefined) second = Number(second);\n"
+	"        if (second !== undefined) second = Number(second);\n";
+static const char prelude_source_97[] =
 	"        if (first !== undefined && second !== undefined && !Object.is(first, second)) throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': The \" + names[i][0] + \" and \" + names[i][1] + \" members are both present and not the same.\");\n"
 	"        list[i] = first !== undefined ? first : second !== undefined ? second : names[i][2];\n"
 	"      }\n"
@@ -28415,8 +28496,7 @@ static const char prelude_source_96[] =
 	"          check(this);\n"
 	"          if (arguments.length < 4) throw argumentsRequired('roundRect', 4, arguments.length, owner);\n"
 	"          var v = numbers(arguments, 4), list, r = [], i, item, rx, ry;\n"
-	"          // One radius or a list of one to four, each a number or a {x, y} point.\n";
-static const char prelude_source_97[] =
+	"          // One radius or a list of one to four, each a number or a {x, y} point.\n"
 	"          if (radii !== null && typeof radii === 'object' && typeof radii[Symbol.iterator] === 'function' && typeof radii !== 'string') list = Array.from(radii);\n"
 	"          else list = [radii];\n"
 	"          for (i = 0; i < list.length; i++) {\n"
@@ -28616,7 +28696,8 @@ static const char prelude_source_97[] =
 	"\n"
 	"    // The compositing of a drawing on what the canvas holds (globalCompositeOperation): the names in the order of the numbers the canvas keeps.  normal is source-over, and another value is ignored.  The shadow's blur and offsets are numbers; one that is none, or a blur below zero, is ignored.\n"
 	"    var EFFECT = { composite: 0, shadowBlur: 1, shadowX: 2, shadowY: 3 };\n"
-	"    function effectGet(context, member) { native.canvasAttributes(context); return native.canvasOp(context, OP.effectGet, member); }\n"
+	"    function effectGet(context, member) { native.canvasAttributes(context); return native.canvasOp(context, OP.effectGet, member); }\n";
+static const char prelude_source_98[] =
 	"    function effectSet(context, member, value) { native.canvasAttributes(context); call(context, OP.effectSet, [member, value]); }\n"
 	"    var COMPOSITES = ['source-over', 'source-in', 'source-out', 'source-atop', 'destination-over', 'destination-in', 'destination-out', 'destination-atop', 'lighter', 'copy', 'xor', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity', 'clear'];\n"
 	"    var effectAttributes = {\n"
@@ -28667,8 +28748,7 @@ static const char prelude_source_97[] =
 	"  // Standard, \"ImageBitmap\").  The picture is made by native.bitmapMake (bind/image-bitmap.c); every error rejects the promise.\n"
 	"  if (typeof g.ImageBitmap === 'function') (function () {\n"
 	"    var O = \"Failed to execute 'createImageBitmap' on 'Window': \";\n"
-	"    var COLOR_SPACES = ['default', 'none'], ORIENTATIONS = ['from-image', 'flipY', 'none'], ALPHAS = ['default', 'premultiply', 'none'];\n";
-static const char prelude_source_98[] =
+	"    var COLOR_SPACES = ['default', 'none'], ORIENTATIONS = ['from-image', 'flipY', 'none'], ALPHAS = ['default', 'premultiply', 'none'];\n"
 	"    var QUALITIES = ['pixelated', 'low', 'medium', 'high'];\n"
 	"    function fail(name, message) { return new SAFE_DOM_EXCEPTION(O + message, name); }\n"
 	"    // A member of an enumeration: its text, which has to be one of the words.\n"
@@ -28875,7 +28955,8 @@ static const char prelude_source_98[] =
 	"      native.focus(this, 4);\n"
 	"    });\n"
 	"    // showModal(), from a button's command when source is that button.\n"
-	"    function showModalFrom(d, source) {\n"
+	"    function showModalFrom(d, source) {\n";
+static const char prelude_source_99[] =
 	"      if (ELEMENT_MATCHES(d, ':popover-open')) throw new DOMException(\"Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is showing as a popover, and cannot be made modal while it is.\", 'InvalidStateError');\n"
 	"      if (isOpen(d)) {\n"
 	"        if (modal(d)) return;\n"
@@ -28956,8 +29037,7 @@ static const char prelude_source_98[] =
 	"  // ---- Fullscreen: requestFullscreen() and exitFullscreen(), document.fullscreenElement, and the change and error events.\n"
 	"  // The fullscreen elements of the document are a stack the script keeps, the innermost last.  Only the first element going\n"
 	"  // in and the last one coming out ask the program for the window (askFullscreen); the program answers with the window's\n"
-	"  // state through the hook, at a rendering update, before the resize event, and the events follow the resize.  An element\n";
-static const char prelude_source_99[] =
+	"  // state through the hook, at a rendering update, before the resize event, and the events follow the resize.  An element\n"
 	"  // that went in by a webkit spelling has its events by the webkit names, whichever way it comes out.\n"
 	"  if (typeof g.Element === 'function' && typeof g.Document === 'function' && typeof g.ShadowRoot === 'function') (function () {\n"
 	"    var NODE_CONNECTED = UNCURRY(Object.getOwnPropertyDescriptor(g.Node.prototype, 'isConnected').get),\n"
@@ -29178,7 +29258,8 @@ static const char prelude_source_99[] =
 	"    var E = g.Element.prototype, D = g.Document.prototype;\n"
 	"    // lenient: assigning does nothing, also in strict code, where a missing setter would throw.\n"
 	"    function getter(P, name, get, lenient) {\n"
-	"      var set = lenient ? { set (value) { } }.set : undefined;\n"
+	"      var set = lenient ? { set (value) { } }.set : undefined;\n";
+static const char prelude_source_100[] =
 	"      if (set) OBJECT_DEFINE_PROPERTY(set, 'name', { __proto__: null, value: 'set ' + name, configurable: true });\n"
 	"      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, configurable: true, enumerable: true });\n"
 	"    }\n"
@@ -29220,8 +29301,7 @@ static const char prelude_source_99[] =
 	"    var CLIPS = new SAFE_WEAK_MAP(), DRAGS = new SAFE_WEAK_MAP(), FILES = new SAFE_WEAK_MAP();\n"
 	"    var MOUSE_EVENT = g.MouseEvent, SAFE_EVENT_TARGET = EventTarget;\n"
 	"    // The operations of a drag as effectAllowed and dropEffect name them, and their bits: 1 copy, 2 move, 4 link.\n"
-	"    var EFFECT_BITS = { __proto__: null, none: 0, copy: 1, move: 2, link: 4, copyLink: 5, copyMove: 3, linkMove: 6, all: 7, uninitialized: 7 };\n";
-static const char prelude_source_100[] =
+	"    var EFFECT_BITS = { __proto__: null, none: 0, copy: 1, move: 2, link: 4, copyLink: 5, copyMove: 3, linkMove: 6, all: 7, uninitialized: 7 };\n"
 	"    var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);\n"
 	"    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, ITERATOR = Symbol.iterator, IS_VIEW = ArrayBuffer.isView;\n"
 	"    // What decodes the picture of an image/png that clipboard.write is given.\n"
@@ -29414,7 +29494,8 @@ static const char prelude_source_100[] =
 	"      var s = of(TRANSFERS, this);\n"
 	"      v = `${v}`;\n"
 	"      if (writable(s) && REGEXP_TEST(/^(none|copy|copyLink|copyMove|link|linkMove|move|all|uninitialized)$/, v)) s.allowed = v;\n"
-	"    });\n"
+	"    });\n";
+static const char prelude_source_101[] =
 	"    accessor(DataTransfer, 'items', function () {\n"
 	"      var s = of(TRANSFERS, this);\n"
 	"      if (!s.list) { s.list = OBJECT_CREATE(DataTransferItemList.prototype); WEAK_MAP_SET(LISTS, s.list, s); changed(s); }\n"
@@ -29498,8 +29579,7 @@ static const char prelude_source_100[] =
 	"    def(DataTransferItem.prototype, 'webkitGetAsEntry', function webkitGetAsEntry() { of(ITEMS, this); return null; });\n"
 	"    tag(DataTransferItem, 'DataTransferItem');\n"
 	"    def(g, 'DataTransferItem', DataTransferItem);\n"
-	"\n";
-static const char prelude_source_101[] =
+	"\n"
 	"    function DataTransferItemList() { throw illegalConstructor('DataTransferItemList', new.target); }\n"
 	"    accessor(DataTransferItemList, 'length', function () { return of(LISTS, this).entries.length; }, undefined);\n"
 	"    def(DataTransferItemList.prototype, 'add', function add(data, type = undefined) {\n"
@@ -29694,7 +29774,8 @@ static const char prelude_source_101[] =
 	"    // ---- ClipboardItem: what clipboard.write takes.  Its types are kept as they were given, in their order; which of them can be\n"
 	"    // written is write's to say.  A value is a promise of a Blob or of a string.\n"
 	"    function supported(type) {\n"
-	"      if (type === 'text/plain' || type === 'text/html' || type === 'image/png' || type === 'image/svg+xml') return true;\n"
+	"      if (type === 'text/plain' || type === 'text/html' || type === 'image/png' || type === 'image/svg+xml') return true;\n";
+static const char prelude_source_102[] =
 	"      return REGEXP_TEST(/^web [!#$%&'*+\\-.^_`|~0-9A-Za-z]+\\/[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, type);\n"
 	"    }\n"
 	"    function ignore() { }\n"
@@ -29754,8 +29835,7 @@ static const char prelude_source_101[] =
 	"    var DROPPED = { __proto__: null, script: 1, noscript: 1, object: 1, embed: 1, base: 1, link: 1, meta: 1, title: 1, template: 1 };\n"
 	"    var URL_ATTRIBUTES = { __proto__: null, href: 1, 'xlink:href': 1, action: 1, formaction: 1, src: 1 };\n"
 	"    // The SVG elements that set another element's attribute over time: one that sets a link's URL goes.\n"
-	"    var SETTERS = { __proto__: null, animate: 1, animatemotion: 1, animatetransform: 1, set: 1 };\n";
-static const char prelude_source_102[] =
+	"    var SETTERS = { __proto__: null, animate: 1, animatemotion: 1, animatetransform: 1, set: 1 };\n"
 	"    // The elements whose content a parse reads as text: inside math or svg, one whose text holds \"<\" goes, for another parse may read\n"
 	"    // it as elements.  A comment inside math or svg goes too, for such an element may end inside it.\n"
 	"    var TEXT_ELEMENTS = { __proto__: null, style: 1, xmp: 1, noembed: 1, noframes: 1, iframe: 1 };\n"
@@ -29972,7 +30052,8 @@ static const char prelude_source_102[] =
 	"        push(items, state);\n"
 	"      }\n"
 	"      return items;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_103[] =
 	"    // A MIME type without its parameters and without \"web \", in lower case: what an item's type and its Blob's type are compared by.\n"
 	"    function essence(type) {\n"
 	"      var i = STRING_INDEX_OF(type, ';');\n"
@@ -30040,8 +30121,7 @@ static const char prelude_source_102[] =
 	"    // The values are waited for; the first that is refused refuses the write with its reason.\n"
 	"    function writeItem(item, resolve, reject) {\n"
 	"      var values = [], left = item.types.length, i;\n"
-	"      function take(at) {\n";
-static const char prelude_source_103[] =
+	"      function take(at) {\n"
 	"        PROMISE_THEN(item.values[at], function (v) {\n"
 	"          REFLECT_DEFINE_PROPERTY(values, at, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });\n"
 	"          if (--left === 0) { try { writeChecked(item.types, values, resolve, reject); } catch (e) { reject(e); } }\n"
@@ -30279,7 +30359,8 @@ static const char prelude_source_103[] =
 	"    }\n"
 	"    function rcClose(c) {\n"
 	"      if (!rcCanCloseOrEnqueue(c)) return;\n"
-	"      c._closeRequested = true;\n"
+	"      c._closeRequested = true;\n";
+static const char prelude_source_104[] =
 	"      if (c._queue.length === 0) rsClose(c._stream);\n"
 	"    }\n"
 	"    function rcError(c, e) {\n"
@@ -30357,8 +30438,7 @@ static const char prelude_source_103[] =
 	"    def(g, 'ReadableStreamDefaultReader', ReadableStreamDefaultReader);\n"
 	"\n"
 	"    class ReadableStream {\n"
-	"      constructor(underlyingSource = undefined, strategy) {\n";
-static const char prelude_source_104[] =
+	"      constructor(underlyingSource = undefined, strategy) {\n"
 	"        var source = underlyingSource === undefined || underlyingSource === null ? {} : underlyingSource, c, start, pull, cancel, hwm = 1, size, by,\n"
 	"            type, isByte = false, autoAllocate;\n"
 	"        if (typeof source !== 'object' && typeof source !== 'function') throw new TypeError(\"Failed to construct 'ReadableStream': The underlying source is not an object\");\n"
@@ -30573,7 +30653,8 @@ static const char prelude_source_104[] =
 	"        c._queue.push({ value: chunk, size: size });\n"
 	"        c._queueTotalSize += size;\n"
 	"      } catch (e) { wcErrorIfNeeded(c, e); return; }\n"
-	"      if (!wsCloseQueuedOrInFlight(s) && s._state === 'writable') wsUpdateBackpressure(s, wcBackpressure(c));\n"
+	"      if (!wsCloseQueuedOrInFlight(s) && s._state === 'writable') wsUpdateBackpressure(s, wcBackpressure(c));\n";
+static const char prelude_source_105[] =
 	"      wcAdvance(c);\n"
 	"    }\n"
 	"    function rejectedD(e) { var d = dNew(); dRejectHandled(d, e); return d; }\n"
@@ -30657,8 +30738,7 @@ static const char prelude_source_104[] =
 	"      if (wsCloseQueuedOrInFlight(s) || state === 'closed') return rsReject(new TypeError('Failed to write to a writable stream: The stream is closing or closed'));\n"
 	"      if (state === 'erroring') return rsReject(s._storedError);\n"
 	"      d = dNew();\n"
-	"      s._writeRequests.push(d);\n";
-static const char prelude_source_105[] =
+	"      s._writeRequests.push(d);\n"
 	"      wcWrite(c, chunk, size);\n"
 	"      return d.promise;\n"
 	"    }\n"
@@ -30911,7 +30991,8 @@ static const char prelude_source_105[] =
 	"        tsErrorWritable(s, new TypeError('TransformStream terminated'));\n"
 	"      }\n"
 	"    }\n"
-	"    tag(TransformStreamDefaultController, 'TransformStreamDefaultController');\n"
+	"    tag(TransformStreamDefaultController, 'TransformStreamDefaultController');\n";
+static const char prelude_source_106[] =
 	"    def(g, 'TransformStreamDefaultController', TransformStreamDefaultController);\n"
 	"\n"
 	"    class TransformStream {\n"
@@ -30975,8 +31056,7 @@ static const char prelude_source_105[] =
 	"          currentWrite = PROMISE_RESOLVE(undefined), signal = o.signal, onAbort, rclosed = reader._closedPromise, wclosed = writer._closed.promise;\n"
 	"      source._disturbed = true;\n"
 	"      function finalize(isError, error) {\n"
-	"        wrRelease(writer);\n";
-static const char prelude_source_106[] =
+	"        wrRelease(writer);\n"
 	"        rsReleaseReader(reader);\n"
 	"        if (signal) EVENT_TARGET_REMOVE(signal, 'abort', onAbort);\n"
 	"        if (isError) dReject(d, error);\n"
@@ -31238,7 +31318,8 @@ static const char prelude_source_106[] =
 	"          reject(e);\n"
 	"        });\n"
 	"      });\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_107[] =
 	"    function iterReturnSteps(st, value) {\n"
 	"      var reader = st.reader, result;\n"
 	"      if (st.finished) return PROMISE_RESOLVE(undefined);\n"
@@ -31302,8 +31383,7 @@ static const char prelude_source_106[] =
 	"        TA_TAG = UNCURRY(Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, SYMBOL_TO_STRING_TAG).get),\n"
 	"        TA_OFFSET = UNCURRY(Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, 'byteOffset').get),\n"
 	"        TA_BYTES = UNCURRY(Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, 'byteLength').get),\n"
-	"        DV_OFFSET = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset').get),\n";
-static const char prelude_source_107[] =
+	"        DV_OFFSET = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset').get),\n"
 	"        DV_BYTES = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get),\n"
 	"        AB_DETACHED = UNCURRY(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get),\n"
 	"        AB_TRANSFER = UNCURRY(ArrayBuffer.prototype.transfer),\n"
@@ -31517,7 +31597,8 @@ static const char prelude_source_107[] =
 	"  // events of the script's side of the same step.\n"
 	"  var mediaHeld = null;\n"
 	"  var mediaObjectSelect = null;\n"
-	"  var mediaDetach = null;\n"
+	"  var mediaDetach = null;\n";
+static const char prelude_source_108[] =
 	"  var mediaRangesToken = {};\n"
 	"  var mediaErrorToken = {};\n"
 	"  var mediaQualityToken = {};\n"
@@ -31611,8 +31692,7 @@ static const char prelude_source_107[] =
 	"    frames.running = running;\n"
 	"    for (i = 0; i < running.length; i++) {\n"
 	"      if (running[i].callback === null) continue;\n"
-	"      metadata = { presentationTime: state[20], expectedDisplayTime: now, width: state[14], height: state[15], mediaTime: state[19],\n";
-static const char prelude_source_108[] =
+	"      metadata = { presentationTime: state[20], expectedDisplayTime: now, width: state[14], height: state[15], mediaTime: state[19],\n"
 	"        presentedFrames: state[18], processingDuration: 0 };\n"
 	"      try {\n"
 	"        // As an IDL callback given no this value: undefined.\n"
@@ -31809,7 +31889,8 @@ static const char prelude_source_108[] =
 	"      if (!SET_HAS(videoFramesWaiting, element)) {\n"
 	"        native.mediaCall(element, MEDIA_FRAMES, 1);\n"
 	"        state = native.mediaState(element);\n"
-	"        frames.presented = state[18];\n"
+	"        frames.presented = state[18];\n";
+static const char prelude_source_109[] =
 	"        frames.seen = state[20];\n"
 	"        SET_ADD(videoFramesWaiting, element);\n"
 	"      }\n"
@@ -31882,8 +31963,7 @@ static const char prelude_source_108[] =
 	"    copy.height = mediaCapUnsigned(mediaCapRequired(video, 'height', 'VideoConfiguration'), 32);\n"
 	"    copy.bitrate = mediaCapUnsigned(mediaCapRequired(video, 'bitrate', 'VideoConfiguration'), 64);\n"
 	"    copy.framerate = Number(mediaCapRequired(video, 'framerate', 'VideoConfiguration'));\n"
-	"    if (!isFinite(copy.framerate) || copy.framerate <= 0) {\n";
-static const char prelude_source_109[] =
+	"    if (!isFinite(copy.framerate) || copy.framerate <= 0) {\n"
 	"      throw new TypeError(\"Failed to execute 'decodingInfo' on 'MediaCapabilities': The framerate is not a finite number above 0.\");\n"
 	"    }\n"
 	"    mediaCapType(copy.contentType, ['video', 'application'], 'video');\n"
@@ -32110,7 +32190,8 @@ static const char prelude_source_109[] =
 	"  var TRACK_LOCAL_NAME = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'localName').get),\n"
 	"      TRACK_NAMESPACE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'namespaceURI').get),\n"
 	"      TRACK_GET = UNCURRY(g.Element.prototype.getAttribute), TRACK_HAS = UNCURRY(g.Element.prototype.hasAttribute),\n"
-	"      TRACK_SET = UNCURRY(g.Element.prototype.setAttribute), TRACK_UNSET = UNCURRY(g.Element.prototype.removeAttribute),\n"
+	"      TRACK_SET = UNCURRY(g.Element.prototype.setAttribute), TRACK_UNSET = UNCURRY(g.Element.prototype.removeAttribute),\n";
+static const char prelude_source_110[] =
 	"      TRACK_FIRST = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'firstElementChild').get),\n"
 	"      TRACK_NEXT = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'nextElementSibling').get),\n"
 	"      TRACK_BASE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'baseURI').get),\n"
@@ -32183,8 +32264,7 @@ static const char prelude_source_109[] =
 	"      super();\n"
 	"      WEAK_MAP_SET(trackStates, this, { kind: kind, label: label, language: language, id: '', mode: 'disabled', cues: nodeArray(), active: nodeArray(),\n"
 	"        cueList: new TextTrackCueList(trackToken), activeList: new TextTrackCueList(trackToken), list: null,\n"
-	"        element: element === null ? null : new SAFE_WEAK_REF(element),\n";
-static const char prelude_source_110[] =
+	"        element: element === null ? null : new SAFE_WEAK_REF(element),\n"
 	"        // A <track>'s track: its element, its readyState, the URL last read, the number of that read and whether one waits to begin.\n"
 	"        source: null, ready: 0, url: null, serial: 0, queued: false });\n"
 	"    }\n"
@@ -32464,7 +32544,8 @@ static const char prelude_source_110[] =
 	"    numberedSync(t.cueList, t.cues, at);\n"
 	"    c.start = start;\n"
 	"    c.end = end;\n"
-	"    trackInsertCue(t, cue, c);\n"
+	"    trackInsertCue(t, cue, c);\n";
+static const char prelude_source_111[] =
 	"    trackChanged(t);\n"
 	"  }\n"
 	"  function VTTCue(startTime, endTime, text) {\n"
@@ -32544,8 +32625,7 @@ static const char prelude_source_110[] =
 	"    if (element !== undefined) captionsQueue(element);\n"
 	"  }\n"
 	"  // Passes a video's captions to the host in a task of their own, once for all the changes before it.\n"
-	"  function captionsQueue(element) {\n";
-static const char prelude_source_111[] =
+	"  function captionsQueue(element) {\n"
 	"    if (WEAK_MAP_GET(captionQueued, element) === true) return;\n"
 	"    WEAK_MAP_SET(captionQueued, element, true);\n"
 	"    trackTask(function () {\n"
@@ -32805,7 +32885,8 @@ static const char prelude_source_111[] =
 	"  }\n"
 	"  // Reads a track's file in a task, when the track is in a list and not disabled and its URL changed since it was last read.\n"
 	"  function trackLoadSoon(track) {\n"
-	"    var t = WEAK_MAP_GET(trackStates, track);\n"
+	"    var t = WEAK_MAP_GET(trackStates, track);\n";
+static const char prelude_source_112[] =
 	"    if (t.source === null || t.queued || t.element === null || t.mode === 'disabled') return;\n"
 	"    t.queued = true;\n"
 	"    trackTask(function () {\n"
@@ -32904,8 +32985,7 @@ static const char prelude_source_111[] =
 	"    reflect('label');\n"
 	"    mediaAccessor(P, 'default',\n"
 	"      function () { return TRACK_HAS(receiver(this), 'default'); },\n"
-	"      function (value) { if (value) TRACK_SET(receiver(this), 'default', ''); else TRACK_UNSET(receiver(this), 'default'); });\n";
-static const char prelude_source_112[] =
+	"      function (value) { if (value) TRACK_SET(receiver(this), 'default', ''); else TRACK_UNSET(receiver(this), 'default'); });\n"
 	"    mediaAccessor(P, 'readyState', function () { return WEAK_MAP_GET(trackStates, elementTrack(receiver(this))).ready; });\n"
 	"    mediaAccessor(P, 'track', function () { return elementTrack(receiver(this)); });\n"
 	"  })();\n"
@@ -33144,7 +33224,8 @@ static const char prelude_source_112[] =
 	"    }\n"
 	"    get appendWindowStart() { return this._windowStart; }\n"
 	"    set appendWindowStart(value) {\n"
-	"      var start = Number(value);\n"
+	"      var start = Number(value);\n";
+static const char prelude_source_113[] =
 	"      if (!isFinite(start) || start < 0 || start >= this._windowEnd) {\n"
 	"        throw new TypeError(\"Failed to set the 'appendWindowStart' property on 'SourceBuffer': The provided value is not a finite number from 0 up to the append window's end.\");\n"
 	"      }\n"
@@ -33216,8 +33297,7 @@ static const char prelude_source_112[] =
 	"      });\n"
 	"    }\n"
 	"    remove(start, end) {\n"
-	"      var self = this, ms = this._parent, begin, finish, duration, operation, held, i;\n";
-static const char prelude_source_113[] =
+	"      var self = this, ms = this._parent, begin, finish, duration, operation, held, i;\n"
 	"      if (arguments.length < 2) throw new TypeError(\"Failed to execute 'remove' on 'SourceBuffer': 2 arguments required, but only \" + arguments.length + ' present.');\n"
 	"      begin = Number(start);\n"
 	"      if (!isFinite(begin)) throw new TypeError(\"Failed to execute 'remove' on 'SourceBuffer': The provided double value is non-finite.\");\n"
@@ -33437,7 +33517,8 @@ static const char prelude_source_113[] =
 	"  function waAvailable() { return secureContext() && !!native.webauthnAvailable(); }\n"
 	"  function waError(name, message) { return new DOMException(message, name); }\n"
 	"\n"
-	"  // The bytes of a BufferSource (a copy), or a TypeError.\n"
+	"  // The bytes of a BufferSource (a copy), or a TypeError.\n";
+static const char prelude_source_114[] =
 	"  function waBytes(v, what) {\n"
 	"    if (v instanceof ArrayBuffer) return new Uint8Array(v.slice(0));\n"
 	"    if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));\n"
@@ -33514,8 +33595,7 @@ static const char prelude_source_113[] =
 	"      if (v < 0) throw waError('InvalidCharacterError', 'The string is not correctly base64url encoded.');\n"
 	"      bits = (bits << 6) | v; count += 6;\n"
 	"      if (count >= 8) { count -= 8; out.push((bits >> count) & 255); bits &= (1 << count) - 1; }\n"
-	"    }\n";
-static const char prelude_source_114[] =
+	"    }\n"
 	"    return new Uint8Array(out);\n"
 	"  }\n"
 	"\n"
@@ -33746,7 +33826,8 @@ static const char prelude_source_114[] =
 	"      }\n"
 	"      return { alg: alg, key: new Uint8Array(spki) };\n"
 	"    } catch (e) {\n"
-	"      return { alg: -7, key: null };\n"
+	"      return { alg: -7, key: null };\n";
+static const char prelude_source_115[] =
 	"    }\n"
 	"  }\n"
 	"\n"
@@ -33821,8 +33902,7 @@ static const char prelude_source_114[] =
 	"        signalUnknownCredential: false, 'extension:appid': true, 'extension:credProps': true });\n"
 	"    }\n"
 	"    static parseCreationOptionsFromJSON(json) {\n"
-	"      var j = waRequire(json, 'PublicKeyCredentialCreationOptionsJSON', ['challenge', 'pubKeyCredParams', 'rp', 'user']);\n";
-static const char prelude_source_115[] =
+	"      var j = waRequire(json, 'PublicKeyCredentialCreationOptionsJSON', ['challenge', 'pubKeyCredParams', 'rp', 'user']);\n"
 	"      var rp = waRequire(j.rp, 'PublicKeyCredentialRpEntity', ['name']), o = { rp: { name: waText(rp.name) } };\n"
 	"      var user = waRequire(j.user, 'PublicKeyCredentialUserEntityJSON', ['displayName', 'id', 'name']);\n"
 	"      if (rp.id !== undefined) o.rp.id = waText(rp.id);\n"
@@ -34037,9 +34117,52 @@ static const char prelude_source_115[] =
 	"    statechange: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onstatechange'),\n"
 	"    complete: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'oncomplete'),\n"
 	"    ended: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onended'),\n"
-	"    error: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onerror'),\n"
+	"    error: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onerror'),\n";
+static const char prelude_source_116[] =
 	"    audioprocess: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_AUDIO_HOLDER, 'onaudioprocess')\n"
 	"  };\n"
+	"  // For an audio worklet (the script group \"web-audio\"): a channel's ports, weak sets and their live members, a URL read\n"
+	"  // against the document's base, and the hidden pair to its scope.\n"
+	"  var SCHEDULER_WEAK_SET = WeakSet, SCHEDULER_WEAK_ADD = UNCURRY(WeakSet.prototype.add);\n"
+	"  var SCHEDULER_DOCUMENT = g.document;\n"
+	"  function schedulerChannel() {\n"
+	"    var channel = new MessageChannel(), ports = portsOf(channel);\n"
+	"    return [ports[0], ports[1]];\n"
+	"  }\n"
+	"  function schedulerWeakSet() {\n"
+	"    var set = new SCHEDULER_WEAK_SET();\n"
+	"    return { __proto__: null, set: set, add: function (value) { SCHEDULER_WEAK_ADD(set, value); } };\n"
+	"  }\n"
+	"  function schedulerURL(text) {\n"
+	"    try {\n"
+	"      return WORKER_URL_HREF(new WORKER_URL(text, native.documentBase(SCHEDULER_DOCUMENT)));\n"
+	"    } catch (e) {\n"
+	"      throw new SAFE_DOM_EXCEPTION(\"'\" + text + \"' is not a valid URL.\", 'SyntaxError');\n"
+	"    }\n"
+	"  }\n"
+	"  // The pair to a scope that stands at the end stay: an uncaught error of the scope's ([13, message, filename, lineno,\n"
+	"  // colno]) is told on the console, the other messages and the failures go to sink, and its end closes the port.\n"
+	"  function schedulerWorkletLink(stay, sink) {\n"
+	"    var port = portAdopt(stay);\n"
+	"    stateOf(port).sink = {\n"
+	"      message: function (data, ports) {\n"
+	"        if (data !== null && typeof data === 'object' && data[0] === 13)\n"
+	"          native.workerReport(data[2] === '' ? data[1] : data[1] + ' (at ' + data[2] + ':' + data[3] + ':' + data[4] + ')');\n"
+	"        else sink.message(data, ports);\n"
+	"      },\n"
+	"      failed: function () { sink.failed(); },\n"
+	"      note: function (what) {\n"
+	"        sink.note(what);\n"
+	"        shut(port);\n"
+	"      }\n"
+	"    };\n"
+	"    portStart(port);\n"
+	"    return {\n"
+	"      __proto__: null,\n"
+	"      post: function (message, transfer) { native.portPost(stay, message, transfer, null, 'AudioWorklet'); },\n"
+	"      shut: function () { shut(port); }\n"
+	"    };\n"
+	"  }\n"
 	"  native.schedulerSupport({\n"
 	"    __proto__: null,\n"
 	"    Promise: SCHEDULER_PROMISE,\n"
@@ -34073,7 +34196,13 @@ static const char prelude_source_115[] =
 	"    handlers: SCHEDULER_AUDIO_HANDLERS,\n"
 	"    fireAt: function (target, event, type) { fireOwn(target, event, type); },\n"
 	"    makeEvent: function (type) { return new SAFE_EVENT(type); },\n"
-	"    post: function (f) { SET_TIMEOUT(f, 0); }\n"
+	"    post: function (f) { SET_TIMEOUT(f, 0); },\n"
+	"    workletLink: schedulerWorkletLink,\n"
+	"    channel: schedulerChannel,\n"
+	"    weakSet: schedulerWeakSet,\n"
+	"    live: function (holder) { return native.timelineLive(holder.set); },\n"
+	"    url: schedulerURL,\n"
+	"    share: function () { shareObjectUrls(); }\n"
 	"  });\n"
 	"  publishMembers();\n"
 	"})\n"
@@ -34195,4 +34324,5 @@ static const struct prelude_piece prelude_source[] = {
 	{ prelude_source_113, sizeof(prelude_source_113) - 1U },
 	{ prelude_source_114, sizeof(prelude_source_114) - 1U },
 	{ prelude_source_115, sizeof(prelude_source_115) - 1U },
+	{ prelude_source_116, sizeof(prelude_source_116) - 1U },
 };

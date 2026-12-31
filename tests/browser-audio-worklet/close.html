@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: close() ends the scope, even one whose script never ends.  Seventy of those are more than a page may have. -->
+<html><head><meta charset="utf-8"></head><body>
+<script src="helpers.js"></script>
+<script>
+run(async function () {
+  var c = new AudioContext();
+  var pending = c.audioWorklet.addModule('slow.js');
+  await c.close();
+  is('row16 a waiting addModule', await outcome(pending), 'AbortError DOMException');
+  is('row16 addModule after close', await outcome(c.audioWorklet.addModule('ok.js')), 'AbortError DOMException');
+  var looped = 0;
+  for (var i = 0; i < 70; i++) {
+    var live = new AudioContext(), next = inbox(live);
+    var added = outcome(live.audioWorklet.addModule('loop.js'), 20000);
+    if (await next() !== 'looping') break;
+    live.close();
+    if (await added !== 'AbortError DOMException') break;
+    looped++;
+  }
+  is('row16 endless loops stopped', looped, 70);
+});
+</script>
+</body></html>

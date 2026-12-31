@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: without BROWSER_AUDIOWORKLET none of its names are seen. -->
+<html><body>
+<script>
+var c = new OfflineAudioContext(1, 128, 48000);
+var found = ['audioWorklet' in AudioContext.prototype, 'audioWorklet' in c, typeof AudioWorklet, typeof Worklet].join();
+console.log(found === 'false,false,undefined,undefined' ? 'RES PASS hidden none of the names' : 'RES FAIL hidden ' + found);
+console.log('RES DONE');
+</script>
+</body></html>
