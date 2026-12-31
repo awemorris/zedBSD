@@ -9,7 +9,8 @@
  * The buffers and the workgroup variables a translated entry point uses: for
  * each uniform and storage variable its shader reaches, a block and a variable
  * of the Uniform class at the set and binding the caller gave; for each
- * workgroup variable, a variable of the Workgroup class.
+ * workgroup variable, a variable of the Workgroup class.  The variables of
+ * its textures are declared by emit-sample.c.
  */
 
 #include "wgsl/emit-internal.h"
@@ -75,6 +76,9 @@ wgsl_emit_resources(
 			continue;
 		resource_buffer(emitter, node);
 	}
+
+	/* The textures, each with its sampler. */
+	wgsl_emit_pictures(emitter);
 }
 
 /* Declares one workgroup variable and counts its bytes. */
