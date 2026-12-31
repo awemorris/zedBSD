@@ -69,6 +69,9 @@ KERN_SOURCES += \
 	src/hal/arm64/gic.c \
 	src/hal/arm64/clock.c \
 	src/hal/arm64/font.c \
+	bootloader/common/gallant-font.c \
+	src/drivers/generic/text-draw.c \
+	src/drivers/platform/pcat/graphics/vgafont.c \
 	src/hal/arm64/led.c \
 	src/hal/arm64/bsp-rpi4/uart.c \
 	src/hal/arm64/bsp-rpi4/fdt.c \

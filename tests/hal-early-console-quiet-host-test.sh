@@ -34,6 +34,9 @@ copy src/hal/riscv64/fbcons.c riscv64
 copy src/hal/riscv64/bootinfo.c riscv64
 copy src/hal/riscv64/font.c riscv64
 
+# The text drawing and its fonts, which both architectures and the test use.
+SHARED="$ROOT/src/drivers/generic/text-draw.c $ROOT/src/drivers/platform/pcat/graphics/vgafont.c $ROOT/bootloader/common/gallant-font.c"
+
 # The riscv64 console's lock, without the processor's instructions.
 cat >"$WORK/riscv64/spin.h" <<'EOF'
 #include <hal/hal.h>
@@ -43,10 +46,11 @@ EOF
 
 # shellcheck disable=SC2086
 if ! timeout 300 "$CC" $FLAGS -DTEST_ARM64 -DARM64_SERIAL_CONSOLE \
-    -I"$WORK/arm64" -I"$ROOT/include" -I"$ROOT" -I"$ROOT/src/hal/arm64" \
+    -I"$WORK/arm64" -I"$ROOT/src" -I"$ROOT/include" -I"$ROOT" -I"$ROOT/src/hal/arm64" \
     -I"$ROOT/src/hal/arm64/bsp-rpi5" -I"$ROOT/src/hal/arm64/bsp-rpi-common" \
     "$ROOT/tests/hal-early-console-quiet-host-test.c" \
     "$WORK/arm64/cons.c" "$WORK/arm64/framebuffer.c" "$WORK/arm64/boot.c" "$WORK/arm64/font.c" \
+    $SHARED \
     -o "$WORK/arm64/test"; then
 	echo "early-console: FAIL (arm64 did not build)"
 	exit 1
@@ -54,9 +58,10 @@ fi
 
 # shellcheck disable=SC2086
 if ! timeout 300 "$CC" $FLAGS -DTEST_RISCV64 \
-    -I"$WORK/riscv64" -I"$ROOT/include" -I"$ROOT" -I"$ROOT/src/hal/riscv64" \
+    -I"$WORK/riscv64" -I"$ROOT/src" -I"$ROOT/include" -I"$ROOT" -I"$ROOT/src/hal/riscv64" \
     "$ROOT/tests/hal-early-console-quiet-host-test.c" \
     "$WORK/riscv64/cons.c" "$WORK/riscv64/fbcons.c" "$WORK/riscv64/bootinfo.c" "$WORK/riscv64/font.c" \
+    $SHARED \
     -o "$WORK/riscv64/test"; then
 	echo "early-console: FAIL (riscv64 did not build)"
 	exit 1
@@ -64,8 +69,11 @@ fi
 
 status=0
 run() {
-	if ! UBSAN_OPTIONS=halt_on_error=1 timeout 300 "$WORK/$1/test" "$2" ${3+"$3"}; then
-		echo "FAIL $*"
+	program="$WORK/$1/test"
+	label="$*"
+	shift
+	if ! UBSAN_OPTIONS=halt_on_error=1 timeout 300 "$program" "$@"; then
+		echo "FAIL $label"
 		status=$((status + 1))
 	fi
 }
@@ -79,6 +87,20 @@ for arch in arm64 riscv64; do
 	run "$arch" reveal
 	run "$arch" handed
 done
+
+# The new look: several screen sizes in both pixel orders, the lines written
+# before the screen, and the stall report's cells.
+for arch in arm64; do
+	for size in "640 480" "1280 720" "1920 1080" "2560 1440"; do
+		for order in bgrx rgbx; do
+			# shellcheck disable=SC2086
+			run "$arch" look $size $order
+		done
+	done
+	run "$arch" early 3
+	run "$arch" early 60
+done
+run arm64 watch
 
 if [ "$status" = 0 ]; then
 	echo "early-console: PASS"

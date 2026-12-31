@@ -19,6 +19,8 @@
 
 #include <hal/types.h>
 
+struct drv_text_layout;
+
 int arm64_framebuffer_adopt(uint64_t phys, uint64_t size, uint32_t pixel_width, uint32_t pixel_height, uint32_t row_pitch, uint32_t pixel_order, uint32_t opaque_bits);
 int arm64_framebuffer_ready(void);
 int arm64_framebuffer_extent(uint64_t *phys, uint64_t *size);
@@ -26,7 +28,8 @@ void arm64_framebuffer_move(volatile uint8_t *address, int cached);
 void arm64_framebuffer_forget(void);
 int arm64_framebuffer_given_up(uint64_t phys, uint64_t size);
 void arm64_framebuffer_describe(void);
-void arm64_framebuffer_cell(unsigned row, unsigned column, int character, uint8_t attribute);
-void arm64_framebuffer_cursor(unsigned row, unsigned column, int visible);
+void arm64_framebuffer_cell(unsigned row, unsigned column, int character, uint8_t attribute, int cursor);
+void arm64_framebuffer_clear(uint32_t color);
+const struct drv_text_layout *arm64_framebuffer_layout(void);
 
 #endif
