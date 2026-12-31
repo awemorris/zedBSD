@@ -67,6 +67,14 @@ _Static_assert(KERN_MOUNT_PATH_MAX <= KERN_MOUNT_INFO_PATH_MAX,
 #define MOUNT_NOEXEC		0x00000010U
 #define MOUNT_PRIVATE_INTERNAL	0x00000002U
 #define FILESYSTEM_NODEV	0x00000001U
+
+/*
+ * What the sync of a stopped file system does while an unmount writes what is
+ * left of it: nothing on the disk, or the closed transaction's seal once more.
+ */
+#define UNMOUNT_LAST_QUIET	1
+#define UNMOUNT_LAST_JOURNAL	2
+
 /*
  * The inodes of the filesystem are the files themselves: each one stays in
  * memory for as long as its file exists and is never evicted, so it takes no
@@ -243,6 +251,9 @@ struct mount {
 
 	/* An unmount has said that the volume stopped, so the next one goes on. */
 	int m_unmount_told;
+
+	/* What a stopped volume's sync does for the unmount that runs it (UNMOUNT_LAST_*), or 0. */
+	int m_unmount_last;
 
 	char m_label[32];		/* the source shown for a mount without a disk; empty shows what it showed before */
 	uid_t m_owner_uid;		/* who may unmount it besides the superuser */
