@@ -218,7 +218,7 @@ $(BUILD)/packages/calendar/.stamp:    $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/calendarsync/.stamp: $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/cloudsync/.stamp:    $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/remotefilesd/.stamp: $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libcrypto/.stamp
-$(BUILD)/packages/remotefiles/.stamp:  $(BUILD)/packages/libkeiland/.stamp
+$(BUILD)/packages/remotefiles/.stamp:  $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/mailer/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/mailsync/.stamp:    $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/monitor/.stamp:     $(KEILAND_COMMON_DEPS)
