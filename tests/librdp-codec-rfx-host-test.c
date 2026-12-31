@@ -300,6 +300,7 @@ decode_exact(
 		return RDP_ERR_NOMEM;
 	}
 
+	/* Fills the copy. */
 	memcpy(copy, data, len);
 
 	/* Decodes the copy and releases it. */
@@ -337,6 +338,8 @@ channel_diff(
 		/* Counts a differing component and keeps the largest difference. */
 		if (diff != 0U)
 			(*count)++;
+
+		/* Keeps the largest difference. */
 		if (diff > largest)
 			largest = diff;
 	}
@@ -399,6 +402,7 @@ test_spec_example(
 		return;
 	}
 
+	/* Starts from a black picture. */
 	canvas_fill_value(&c, 0U);
 	result = decode_exact(rfx, rfx_spec_tileset, sizeof(rfx_spec_tileset), &c);
 	check(result == RDP_OK, "spec: decode");
@@ -411,6 +415,8 @@ test_spec_example(
 			diff = channel_diff(c.pixels[y * c.stride + x], rfx_spec_pixels[y * SPEC_SIZE + x], &count);
 			if (diff > largest)
 				largest = diff;
+
+			/* Every pixel is opaque. */
 			check((c.pixels[y * c.stride + x] >> 24) == 0xFFU, "spec: alpha");
 		}
 	}
@@ -446,6 +452,7 @@ compare_made(
 		return;
 	}
 
+	/* Starts from the made pattern. */
 	canvas_fill_made(&c);
 	result = decode_exact(rfx, data, len, &c);
 	check(result == RDP_OK, label);
@@ -462,6 +469,8 @@ compare_made(
 	/* Requires an exact match and untouched surroundings. */
 	if (count != 0U)
 		printf("%s: %u pixels differ\n", label, count);
+
+	/* Requires the surroundings untouched. */
 	check(count == 0U, label);
 	canvas_check_guards(&c, label);
 	canvas_free(&c);
@@ -505,6 +514,7 @@ test_without_region(
 		return;
 	}
 
+	/* Takes the blocks before the region and the tileset after it. */
 	memcpy(data, rfx_made_rlgr3, AT_REGION);
 	memcpy(data + AT_REGION, rfx_made_rlgr3 + AT_TILESET, sizeof(rfx_made_rlgr3) - AT_TILESET);
 
@@ -522,6 +532,7 @@ test_without_region(
 			}
 		}
 
+		/* No pixel may be left as it started. */
 		check(unwritten == 0U, "no region: a pixel was left unwritten");
 		canvas_check_guards(&c, "no region");
 		canvas_free(&c);
@@ -539,18 +550,24 @@ test_without_region(
 				inside = 0;
 				if (x < 128U && y < 64U)
 					inside = 1;
+
+				/* The third tile's place. */
 				if (x >= 128U && x < 192U && y >= 64U)
 					inside = 1;
+
+				/* A pixel is written exactly when a tile covers it. */
 				if (inside != (c.pixels[(size_t)y * c.stride + x] != 0U))
 					wrong++;
 			}
 		}
 
+		/* Reports any pixel that differs. */
 		check(wrong == 0U, "no region: written pixels differ from the tiles");
 		canvas_check_guards(&c, "no region at made size");
 		canvas_free(&c);
 	}
 
+	/* Frees the cut stream. */
 	free(data);
 }
 
@@ -601,6 +618,7 @@ decode_rects(
 			at[j * 2U + 1U] = (uint8_t)(rects[i % count][j] >> 8);
 		}
 
+		/* Moves past the rectangle. */
 		at += 8U;
 	}
 
@@ -618,6 +636,7 @@ decode_rects(
 		canvas_free(&c);
 	}
 
+	/* Frees the stream. */
 	free(data);
 	return result;
 }
@@ -673,6 +692,7 @@ expect_change(
 		return;
 	}
 
+	/* Takes the made stream and spoils it. */
 	memcpy(data, rfx_made_rlgr3, sizeof(rfx_made_rlgr3));
 	memcpy(data + at, bytes, count);
 
@@ -682,11 +702,14 @@ expect_change(
 		result = decode_exact(rfx, data, sizeof(rfx_made_rlgr3), &c);
 		if (result != RDP_ERR_PROTO)
 			printf("refusal %s: result %d\n", label, result);
+
+		/* Requires the surroundings untouched. */
 		check(result == RDP_ERR_PROTO, label);
 		canvas_check_guards(&c, label);
 		canvas_free(&c);
 	}
 
+	/* Frees the spoiled copy. */
 	free(data);
 }
 
@@ -760,6 +783,7 @@ test_refusals(
 		return;
 	}
 
+	/* Each call passes one bad argument. */
 	memset(pixel, 0, sizeof(pixel));
 	result = rdp_rfx_decode(NULL, rfx_made_rlgr3, sizeof(rfx_made_rlgr3), 4U, 1U, pixel, 4U);
 	check(result == RDP_ERR_PROTO, "null decoder");
@@ -813,6 +837,7 @@ test_truncations(
 				expected = RDP_OK;
 		}
 
+		/* A cut between blocks, or no cut, is a whole stream. */
 		if (cut == tileset_end || cut == len)
 			expected = RDP_OK;
 
@@ -825,6 +850,7 @@ test_truncations(
 		}
 	}
 
+	/* Requires the surroundings untouched. */
 	canvas_check_guards(&c, label);
 	canvas_free(&c);
 }
@@ -852,6 +878,7 @@ test_fuzz(
 		return;
 	}
 
+	/* Allocates the copy that each round changes. */
 	data = (uint8_t *)malloc(sizeof(rfx_made_rlgr3));
 	if (data == NULL) {
 		check(0, "fuzz: no memory");
@@ -885,6 +912,7 @@ test_fuzz(
 		}
 	}
 
+	/* Requires the surroundings untouched. */
 	canvas_check_guards(&c, "fuzz");
 	canvas_free(&c);
 	free(data);

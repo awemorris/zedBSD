@@ -1656,6 +1656,8 @@ struct layout_tree {
 	size_t sticky_count;
 	layout_unit sticky_scroll;
 	layout_unit sticky_scroll_x;
+	/* Set by the page before it paints: the display list is to say whether the pins may move its items (paint_list.pins_apart). */
+	int check_pins;
 	/* The pins of the sticky boxes (pins[0] none, pins[i + 1] the sticky[i]'s), the index of each one's nearest sticky box above it (-1: none), and why the drawing may not move them (LAYOUT_PIN_*).  Set together with sticky and sticky_count: pins and pin_up are not NULL while sticky_count is not 0. */
 	struct layout_pin *pins;
 	uint32_t pin_count;

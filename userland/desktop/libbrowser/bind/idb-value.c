@@ -81,7 +81,8 @@ bind_idb_value_write(
  * tape is initialized and empty, and is left so after a failure.  The bytes of
  * a bytes item are copied into memory the tape owns.  The value's grammar is
  * not checked here (wb_idb_value_open checks it).  EINVAL for bytes that are no
- * items, E2BIG for a value past the format's limits, or ENOMEM.
+ * items, ENOTSUP for a format version this does not know, E2BIG for a value
+ * past the format's limits, or ENOMEM.
  */
 int
 bind_idb_value_read(

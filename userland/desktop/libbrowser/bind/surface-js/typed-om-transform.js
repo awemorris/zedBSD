@@ -18,6 +18,7 @@
   var handlerOf = core.handlerOf;
   var sequence = core.sequence;
   var append = core.append;
+  var units = core.units;
   var unitValue = core.unitValue;
   var typeOf = core.typeOf;
   var literal = core.literal;
@@ -34,6 +35,10 @@
 
   // The kinds of records, with the values the group "typed-om" gives them.
   var UNIT = 1;
+  var SUM = 2;
+  var PRODUCT = 4;
+  var NEGATE = 8;
+  var INVERT = 16;
   var NUMERIC = 255;
   var KEYWORD = 512;
   var POSITION = 16384;
@@ -43,6 +48,9 @@
   // The interface of each type of component.
   var names = { __proto__: null, translate: 'CSSTranslate', rotate: 'CSSRotate', scale: 'CSSScale', skew: 'CSSSkew',
     skewX: 'CSSSkewX', skewY: 'CSSSkewY', perspective: 'CSSPerspective', matrix: 'CSSMatrixComponent' };
+
+  // The functions the other math values are written as, by kind.
+  var functions = { __proto__: null, 32: 'min', 64: 'max', 128: 'clamp' };
 
   // The base types of a numeric value's type, as the values' group names them.
   var BASES = ['length', 'angle', 'time', 'frequency', 'resolution', 'flex', 'percent'];
@@ -151,9 +159,62 @@
 
   // ---- The texts.
 
-  // The text of a value that a component or a position holds.
+  // Adds the terms of a sum, or the factors of a product, to the list of their key in groups.  A sum in a sum and a
+  // product in a product give theirs, and what is taken away from a sum changes its sign.  The keys are in the order
+  // the terms are written in: numbers, percentages, dimensions by the canonical unit's name, then the rest.
+  function collect(object, kind, negative, groups, keys) {
+    var record = rec(object), unit = units[record.unit], name, key, i;
+    if (record.kind === kind) {
+      for (i = 0; i < record.values.length; i++) collect(record.values[i], kind, negative, groups, keys);
+      return;
+    }
+    if (record.kind === NEGATE && kind === SUM) return collect(record.values[0], kind, !negative, groups, keys);
+    name = unit === undefined ? null : unit.to;
+    key = name === null ? '3' : name === 'number' ? '0' : name === 'percent' ? '1' : `2${name}`;
+    if (groups[key] === undefined) {
+      groups[key] = [];
+      append(keys, key);
+      for (i = keys.length - 1; i > 0 && key < keys[i - 1]; i--) keys[i] = keys[i - 1];
+      keys[i] = key;
+    }
+    append(groups[key], name === null ? { __proto__: null, object: object, value: negative ? -1 : 1 } :
+      { __proto__: null, object: null, value: record.value * (negative ? -unit.factor : unit.factor), unit: name });
+  }
+  // The text of a math value between open and close, as a property's value has it: the terms and factors in order.
+  function ordered(object, open, close) {
+    var record = rec(object), kind = record.kind, groups = { __proto__: null }, keys = [], list = [], body = '';
+    var item, minus, operator, written, i, j;
+    if (functions[kind] !== undefined) {
+      for (i = 0; i < record.values.length; i++) body = `${body}${i === 0 ? '' : ', '}${ordered(record.values[i], '', '')}`;
+      return `${functions[kind]}(${body})`;
+    }
+    if (kind === INVERT) return `${open}1 / ${ordered(record.values[0], '(', ')')}${close}`;
+    collect(object, kind === PRODUCT ? PRODUCT : SUM, false, groups, keys);
+    for (i = 0; i < keys.length; i++) for (j = 0; j < groups[keys[i]].length; j++) append(list, groups[keys[i]][j]);
+    item = list[0];
+    if (list.length === 1 && item.object !== null)
+      return item.value > 0 ? ordered(item.object, open, close) : `${open}-1 * ${ordered(item.object, '(', ')')}${close}`;
+    if (list.length === 1 && open === '(') return literal(item.value, item.unit, false);
+    for (i = 0; i < list.length; i++) {
+      item = list[i];
+      minus = kind !== PRODUCT && item.value < 0;
+      operator = i === 0 ? '' : kind === PRODUCT ? ' * ' : minus ? ' - ' : ' + ';
+      if (item.object === null) {
+        written = literal(minus && i > 0 ? -item.value : item.value, item.unit, false);
+      } else if (kind === PRODUCT && i > 0 && rec(item.object).kind === INVERT) {
+        operator = ' / ';
+        written = ordered(rec(item.object).values[0], '(', ')');
+      } else {
+        written = ordered(item.object, '(', ')');
+        if (minus && i === 0) written = `(-1 * ${written})`;
+      }
+      body = `${body}${operator}${written}`;
+    }
+    return `${open}${body}${close}`;
+  }
+  // The text of a value that a component or a position holds.  The style engine puts an exact one in order itself.
   function held(value, exact) {
-    return core.text(value, 0, exact);
+    return exact || rec(value).kind === UNIT ? core.text(value, 0, exact) : ordered(value, 'calc(', ')');
   }
   function entry(value, exact) {
     return literal(value, 'number', exact);

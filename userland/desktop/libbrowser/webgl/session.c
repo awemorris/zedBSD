@@ -7,7 +7,7 @@
 
 /*
  * The sessions of WebGL's layer: the table of the process (one per origin and
- * thread), each with an EGL display of its own key, so that each has a Vulkan
+ * agent), each with an EGL display of its own key, so that each has a Vulkan
  * device of its own; which context is current; and the loss of a session.
  */
 
@@ -31,20 +31,21 @@ static pthread_mutex_t sessions_lock = PTHREAD_MUTEX_INITIALIZER;
  */
 static struct webgl_session *sessions[WEBGL_SESSIONS];
 
-static struct webgl_session *session_find(const char *origin);
-static int session_reserve(struct gpu_share *share, const char *origin, struct webgl_session **session);
+static struct webgl_session *session_find(const void *agent, const char *origin);
+static int session_reserve(struct gpu_share *share, const void *agent, const char *origin, struct webgl_session **session);
 static int session_start(struct webgl_session *session);
 static int session_choose_config(struct webgl_session *session);
 static int session_egl_error(void);
 static void session_end(struct webgl_session *session);
 
 /*
- * Opens the session of an origin on the calling thread, or takes one more
- * hold of the one that is open.
+ * Opens the session of an origin for an agent, or takes one more hold of the
+ * one that is open.
  */
 int
 webgl_session_open(
 	struct gpu_share *share,
+	const void *agent,
 	const char *origin,
 	struct webgl_session **session)
 {
@@ -58,16 +59,16 @@ webgl_session_open(
 	if (share == NULL)
 		return ENOTSUP;
 
-	/* The one this origin already has on this thread takes one more hold; else a free place is reserved. */
+	/* The one this origin already has for this agent takes one more hold; else a free place is reserved. */
 	pthread_mutex_lock(&sessions_lock);
 
 	error = 0;
 	made = NULL;
-	found = session_find(origin);
+	found = session_find(agent, origin);
 	if (found != NULL)
 		found->holds++;
 	else
-		error = session_reserve(share, origin, &made);
+		error = session_reserve(share, agent, origin, &made);
 
 	pthread_mutex_unlock(&sessions_lock);
 
@@ -79,7 +80,7 @@ webgl_session_open(
 	if (error != 0)
 		return error;
 
-	/* Its display, config and surface, made outside the lock: only this thread finds the place. */
+	/* Its display, config and surface, made outside the lock: only this agent's thread finds the place. */
 	error = session_start(made);
 	if (error != 0) {
 		session_end(made);
@@ -232,25 +233,22 @@ webgl_context_lose(
 	context->session->lost = 1;
 }
 
-/* Returns this thread's open session of an origin, or NULL; called with the lock held. */
+/* Returns the agent's open session of an origin, or NULL; called with the lock held. */
 static struct webgl_session *
 session_find(
+	const void *agent,
 	const char *origin)
 {
 	struct webgl_session *session;
-	pthread_t self;
 	unsigned slot;
-	int same;
 	int differs;
 
-	/* Another thread's session is looked at no further than its thread and origin, which never change. */
-	self = pthread_self();
+	/* Another agent's session is looked at no further than its agent and origin, which never change. */
 	for (slot = 0U; slot < WEBGL_SESSIONS; slot++) {
 		session = sessions[slot];
 		if (session == NULL)
 			continue;
-		same = pthread_equal(session->thread, self);
-		if (!same)
+		if (session->agent != agent)
 			continue;
 		differs = strcmp(session->origin, origin);
 		if (differs != 0)
@@ -272,6 +270,7 @@ session_find(
 static int
 session_reserve(
 	struct gpu_share *share,
+	const void *agent,
 	const char *origin,
 	struct webgl_session **session)
 {
@@ -298,7 +297,7 @@ session_reserve(
 
 	/* What it is from the start. */
 	made->share = share;
-	made->thread = pthread_self();
+	made->agent = agent;
 	made->slot = slot;
 	made->holds = 1U;
 	made->display = EGL_NO_DISPLAY;
