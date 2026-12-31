@@ -13,10 +13,11 @@
  *
  * The hardware layer's early console draws a grid of 80 columns in the
  * middle of the firmware framebuffer, as the loader's text screen lays it
- * (drivers/generic/text-draw.h).  It keeps what it drew in a record, which the kernel reads once through the architecture handoff
- * "pcat.early-screen", so that its own console goes on from the same cells
- * and does not clear the screen.  The record keeps changing while the early
- * console prints; a reader takes a consistent copy through its sequence.
+ * (drivers/generic/text-draw.h).  It keeps what it drew in a record, which
+ * the kernel reads once through the architecture handoff "pcat.early-screen",
+ * so that its own console goes on from the same cells and does not clear the
+ * screen.  The record keeps changing while the early console prints; a reader
+ * takes a consistent copy through its sequence.
  * The record belongs to the hardware layer; the kernel only reads it.
  * Pure code, shared with the host test.
  */
