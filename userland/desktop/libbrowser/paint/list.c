@@ -4236,6 +4236,7 @@ list_clip_path(
 	struct list_walk *walk,
 	const struct layout_box *box)
 {
+	const struct layout_tree *tree;
 	struct layout_clip_shape shape;
 	struct layout_rect rect;
 	struct list_area area;
@@ -4258,7 +4259,18 @@ list_clip_path(
 	/* The shape url() names, a circle, an ellipse, inset(), the reference box, or the rectangle around a polygon. */
 	if (box->style->clip_url != NULL)
 		walk->url_clips = 1;
-	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
+	if (walk->error != 0)
+		return 0;
+
+	/* An inline box's stands over its spans on the page. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	if (box->kind == LAYOUT_INLINE) {
+		cut = layout_inline_clip_shape(tree, NULL, box, &shape);
+		if (cut)
+			list_clip_push(walk, &shape, 0, 0);
+		return cut;
+	}
+	if (!layout_clip_path_shape(tree, box, &shape))
 		return 0;
 
 	/* A shape the group's mask draws has its edges there: the rectangle only holds the whole pixels of it (as the mask's does), so that no edge is thinned twice. */
@@ -20405,7 +20417,9 @@ list_layer_clips(
  * layer up to top (NULL: up to the root), each scaled as the content of its
  * box is, and reports how many were added: they cut all that is inside the
  * box, wherever its containing block is.  Those of the boxes around that of
- * an open group were added before that group.
+ * an open group were added before that group.  The lines of a block add those
+ * of their inline boxes to what they paint: they are left out for a layer of a
+ * line, and added in the group of an inline box.
  * https://drafts.fxtf.org/css-masking-1/#the-clip-path
  */
 static int
@@ -20418,13 +20432,25 @@ list_layer_cuts(
 	const struct layout_box *up;
 	size_t at;
 	int count;
+	int lines;
+	int past;
 
-	/* Each box up to that of the open group or the top; an inline box's clip-path cuts what is in its lines alone. */
+	/* Each box up to that of the open group or the top, and past an inline box's group the inline boxes around it. */
 	grouped = list_group_open(walk);
 	count = 0;
-	for (up = layer; up != NULL && up != grouped && up != top;) {
+	past = 0;
+	lines = layer->kind == LAYOUT_INLINE || layer->kind == LAYOUT_REPLACED;
+	for (up = layer; up != NULL && up != top;) {
+		if (up == grouped)
+			past = 1;
 		up = layout_above(up);
-		if (up == NULL || up->kind == LAYOUT_INLINE || (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect))
+		if (up == NULL)
+			break;
+		if (up->kind != LAYOUT_INLINE)
+			lines = 0;
+		if (past && up->kind != LAYOUT_INLINE)
+			break;
+		if (lines || (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect))
 			continue;
 		list_pin_box(walk, up);
 		at = walk->list->items.count;
