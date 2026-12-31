@@ -16,6 +16,10 @@
  * is trusted and passed to the session, once frames arrive, and when the
  * window closes.  A window closed while its session runs keeps its record
  * until the session's last post.
+ *
+ * The View menu's Full Screen (F11) makes the window fill the screen and
+ * takes it back.  It is carried out by the window itself, so it works
+ * whether the server answers or not.
  */
 
 #include "app.h"
@@ -38,6 +42,12 @@
 /* The keys held down that are told apart. */
 #define SESSION_HELD_MAX	32U
 
+/* The window's menu: View and, in it, Full Screen, with the action it sends and its shortcut F11 (an XKB keysym). */
+#define SESSION_MENU_VIEW		1U
+#define SESSION_MENU_FULLSCREEN		2U
+#define SESSION_MENU_ACTION_FULLSCREEN	1U
+#define SESSION_KEY_F11			0xffc8U
+
 /* How far a touch pad's fingers scroll for one notch of the server's wheel (logical pixels; the window does not follow the compositor's scale). */
 #define SESSION_NOTCH_PIXELS	60.0
 
@@ -56,6 +66,7 @@ struct rdp_session_window {
 	uint32_t height;
 	int picture;				/* The server's picture is shown instead of a card. */
 	int dirty;				/* The window must be drawn. */
+	int menu;				/* The window shows the View menu. */
 	uint32_t held[SESSION_HELD_MAX];	/* The held keys' scancodes, with their flags above. */
 	unsigned held_count;
 	double scroll_way;			/* The touch pad's fingers' way down not yet sent as a notch. */
@@ -68,6 +79,9 @@ static void session_connect(struct rdp_session_window *w);
 static void session_act(struct rdp_session_window *w, enum session_action action);
 static void session_ended(struct rdp_session_window *w);
 static void session_resize(struct rdp_session_window *w);
+static void session_menu(struct rdp_session_window *w);
+static void session_menu_state(struct rdp_session_window *w);
+static void session_fullscreen_toggle(struct rdp_session_window *w);
 static enum session_action session_draw(struct rdp_session_window *w);
 static void session_key(struct rdp_session_window *w, const struct kl_window_event *event);
 static void session_pointer(struct rdp_session_window *w, const struct kl_window_event *event);
@@ -122,6 +136,7 @@ rdp_session_window_open(
 		session_free(w);
 		return error;
 	}
+	session_menu(w);
 	w->width = w->target.width;
 	w->height = w->target.height;
 	session_resize(w);
@@ -212,10 +227,19 @@ rdp_session_window_event(
 		session_close(w);
 		return;
 	}
+
+	/* The menu's Full Screen (F11 is its shortcut), on a card as over the picture. */
+	if (event->kind == KL_WINDOW_ACTION && event->code == SESSION_MENU_ACTION_FULLSCREEN) {
+		session_fullscreen_toggle(w);
+		return;
+	}
+
+	/* A new size, also the compositor's own leaving of full screen; the menu shows which it is. */
 	if (event->kind == KL_WINDOW_RESIZE) {
 		session_resize(w);
 		if (w->session != NULL)
 			rdp_app_session_request_resize(w->session, w->width, w->height);
+		session_menu_state(w);
 		w->dirty = 1;
 		return;
 	}
@@ -271,8 +295,13 @@ rdp_session_windows_mark(
 	unsigned slot;
 
 	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
-		if (app->sessions[slot] != NULL)
-			app->sessions[slot]->dirty = 1;
+		if (app->sessions[slot] == NULL)
+			continue;
+		app->sessions[slot]->dirty = 1;
+
+		/* The menu's words are in the display language too. */
+		if (app->sessions[slot]->window != NULL)
+			session_menu(app->sessions[slot]);
 	}
 }
 
@@ -552,6 +581,72 @@ session_resize(
 	}
 	w->width = width;
 	w->height = height;
+}
+
+/* Gives the window its View menu, in the display language; without the System Menu it has none and works as before. */
+static void
+session_menu(
+	struct rdp_session_window *w)
+{
+	struct kl_menu_entry entries[2];
+	int error;
+
+	/* The View menu. */
+	memset(entries, 0, sizeof(entries));
+	entries[0].id = SESSION_MENU_VIEW;
+	entries[0].parent = KL_MENU_ROOT;
+	entries[0].type = KL_MENU_ITEM_SUBMENU;
+	entries[0].label = kl_tr("View");
+	entries[0].role = KL_MENU_ROLE_NONE;
+
+	/* Full Screen, with F11, checked while the window fills the screen. */
+	entries[1].id = SESSION_MENU_FULLSCREEN;
+	entries[1].parent = SESSION_MENU_VIEW;
+	entries[1].type = KL_MENU_ITEM_CHECKBOX;
+	entries[1].label = kl_tr("Full Screen");
+	entries[1].action = SESSION_MENU_ACTION_FULLSCREEN;
+	entries[1].role = KL_MENU_ROLE_FULLSCREEN;
+	entries[1].keysym = SESSION_KEY_F11;
+
+	/* A compositor without the System Menu shows none. */
+	error = kl_window_set_menu(w->window, entries, sizeof(entries) / sizeof(entries[0]));
+	if (error != 0)
+		return;
+
+	w->menu = 1;
+	session_menu_state(w);
+}
+
+/* Checks the menu's Full Screen as the window is now. */
+static void
+session_menu_state(
+	struct rdp_session_window *w)
+{
+	unsigned state;
+	int fullscreen;
+
+	/* Nothing to show without a menu. */
+	if (!w->menu)
+		return;
+
+	/* The state the compositor configured last, never one remembered here. */
+	state = 0U;
+	fullscreen = kl_window_fullscreen(w->window);
+	if (fullscreen)
+		state = KL_ACTION_CHECKED;
+	(void)kl_window_set_action_state(w->window, SESSION_MENU_ACTION_FULLSCREEN, state);
+}
+
+/* Makes the window fill the screen, or takes it back to a window; the server is not waited for. */
+static void
+session_fullscreen_toggle(
+	struct rdp_session_window *w)
+{
+	int fullscreen;
+
+	/* Asks for the other state; the compositor's answer comes as a new size. */
+	fullscreen = kl_window_fullscreen(w->window);
+	kl_window_set_fullscreen(w->window, !fullscreen);
 }
 
 /* Draws the picture or the card; returns what the card was told. */

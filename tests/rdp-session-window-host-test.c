@@ -532,10 +532,125 @@ test_keys(void)
 	window_free();
 }
 
+/* Gives the window the menu's Full Screen choice (F11 comes so too). */
+static void
+choose_fullscreen(void)
+{
+	input(KL_WINDOW_ACTION, SESSION_MENU_ACTION_FULLSCREEN, 0, 0);
+}
+
+/* The compositor configures the window at a size, full screen or not. */
+static void
+configure(int fullscreen, uint32_t width, uint32_t height)
+{
+	seen.fullscreen = fullscreen;
+	seen.width = width;
+	seen.height = height;
+	input(KL_WINDOW_RESIZE, 0U, 0, 0);
+}
+
+/* The window's menu: View with Full Screen, sent once, and again with the language. */
+static void
+test_menu(void)
+{
+	reset();
+	window_open("secret");
+	check(seen.menus == 1U, "a window gets its menu once");
+	check(seen.menu_count == 2U, "two entries");
+	check(seen.menu[0].parent == KL_MENU_ROOT && seen.menu[0].type == KL_MENU_ITEM_SUBMENU, "a submenu");
+	check(strcmp(seen.menu[0].label, "View") == 0, "View");
+	check(seen.menu[1].parent == seen.menu[0].id && seen.menu[1].type == KL_MENU_ITEM_CHECKBOX, "a checkbox in it");
+	check(strcmp(seen.menu[1].label, "Full Screen") == 0, "Full Screen");
+	check(seen.menu[1].role == KL_MENU_ROLE_FULLSCREEN, "its role");
+	check(seen.menu[1].keysym == 0xffc8U && seen.menu[1].modifiers == 0U, "F11");
+	check(seen.action_states == 1U && seen.action_state == 0U, "unchecked at first");
+	rdp_session_windows_mark(&app);
+	check(seen.menus == 2U && seen.action_states == 2U, "sent again when the words change");
+	window_free();
+
+	/* Without the System Menu the window opens as before. */
+	reset();
+	seen.menu_error = ENOTSUP;
+	window_open("secret");
+	check(current != NULL && seen.started == 1U, "a window without a menu connects");
+	configure(0, 1000U, 700U);
+	check(seen.action_states == 0U, "no state without a menu");
+	rdp_session_windows_mark(&app);
+	check(seen.action_states == 0U, "still no state");
+	window_free();
+}
+
+/* Full Screen by the menu: the request, the check mark, the server told the new size. */
+static void
+test_fullscreen(void)
+{
+	reset();
+	window_open("secret");
+	picture_come();
+
+	choose_fullscreen();
+	check(seen.fullscreen_asked == 1U && seen.fullscreen_wanted == 1, "asks for full screen");
+	configure(1, SCREEN_WIDTH, SCREEN_HEIGHT);
+	check(seen.action == SESSION_MENU_ACTION_FULLSCREEN && seen.action_state == KL_ACTION_CHECKED, "checked");
+	check(seen.resizes == 1U && seen.resize_width == SCREEN_WIDTH && seen.resize_height == SCREEN_HEIGHT, "the server is asked for the screen's size once");
+
+	choose_fullscreen();
+	check(seen.fullscreen_asked == 2U && seen.fullscreen_wanted == 0, "asks for a window again");
+	configure(0, 1280U, 720U);
+	check(seen.action_state == 0U, "unchecked");
+
+	/* The compositor takes the window out of full screen itself. */
+	choose_fullscreen();
+	configure(1, SCREEN_WIDTH, SCREEN_HEIGHT);
+	configure(0, 1280U, 720U);
+	check(seen.action_state == 0U, "unchecked after the compositor's leaving");
+	choose_fullscreen();
+	check(seen.fullscreen_wanted == 1, "and full screen is asked again");
+	window_free();
+}
+
+/* Leaving full screen never waits for the server: on a card, while connecting, and when it went silent. */
+static void
+test_leave(void)
+{
+	/* The password card: there is no session at all. */
+	reset();
+	window_open("");
+	check(seen.started == 0U, "the card connects nothing");
+	seen.fullscreen = 1;
+	choose_fullscreen();
+	check(seen.fullscreen_asked == 1U && seen.fullscreen_wanted == 0, "leaves from the card");
+	check(seen.stopped == 0U && seen.cancelled == 0U, "without a session to stop");
+	window_free();
+
+	/* Connecting, with nothing arriving. */
+	reset();
+	window_open("secret");
+	seen.fullscreen = 1;
+	choose_fullscreen();
+	check(seen.fullscreen_asked == 1U && seen.fullscreen_wanted == 0, "leaves while connecting");
+	check(seen.stopped == 0U && seen.cancelled == 0U, "the session is left running");
+	window_free();
+
+	/* The picture came and then the server went silent. */
+	reset();
+	window_open("secret");
+	picture_come();
+	seen.fullscreen = 1;
+	choose_fullscreen();
+	check(seen.fullscreen_asked == 1U && seen.fullscreen_wanted == 0, "leaves a silent server");
+	check(seen.stopped == 0U && seen.cancelled == 0U, "the session is left as it is");
+	check_sent(NULL, 0U, "no key is sent for the menu");
+	window_free();
+}
+
 int
 main(void)
 {
 	test_keys();
+	test_menu();
+	test_fullscreen();
+	test_leave();
 
 	if (failures != 0) {
 		printf("rdp-session-window: FAIL (%d)\n", failures);
