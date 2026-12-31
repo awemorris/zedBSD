@@ -272,6 +272,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/client.c \
 	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pass.c \
+	$(LIBBROWSER_DIR)/webgpu/render-attachment.c \
+	$(LIBBROWSER_DIR)/webgpu/render-pass.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-query.c \
@@ -681,9 +683,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/run-device.c \
 	$(LIBBROWSER_DIR)/webgpu/run-format.c \
 	$(LIBBROWSER_DIR)/webgpu/run-memory.c \
+	$(LIBBROWSER_DIR)/webgpu/run-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/run-retire.c \
 	$(LIBBROWSER_DIR)/webgpu/run-sets.c \
 	$(LIBBROWSER_DIR)/webgpu/run-staging.c \
+	$(LIBBROWSER_DIR)/webgpu/run-steps.c \
 	$(LIBBROWSER_DIR)/webgpu/run-submit.c \
 	$(LIBBROWSER_DIR)/paint/shared-image.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
@@ -712,6 +716,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
 	$(LIBBROWSER_DIR)/webgl/state.c \
 	$(LIBBROWSER_DIR)/webgl/error.c \
+	$(LIBBROWSER_DIR)/webgl/extension.c \
 	$(LIBBROWSER_DIR)/webgl/object.c \
 	$(LIBBROWSER_DIR)/webgl/query.c \
 	$(LIBBROWSER_DIR)/webgl/present.c \

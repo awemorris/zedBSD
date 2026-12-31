@@ -9784,6 +9784,9 @@ frame_view_transition_held(
 				page_frames_settle(page, entry->document);
 				entry->document = NULL;
 			}
+			window = bind_frame_child(&element->node);
+			if (window != NULL && window->motions_state != NULL)
+				page_view_transition_forget(window->motions_state->motions, window->document);
 			layout_transition_release(&entry->transition);
 			entry->on = 0;
 			entry->generation++;
@@ -9813,6 +9816,7 @@ frame_view_transition_held(
 		entry->on = 1;
 		entry->transition.framed = 1;
 		entry->transition.heap = page->heap;
+		entry->transition.serials = &page->transition_serial;
 		error = layout_transition_measure(tree, &entry->transition, 1);
 		for (index = 0; error == 0 && index < entry->transition.count; index++) {
 			name = &entry->transition.names[index];
@@ -9876,40 +9880,22 @@ page_frame_view_transition(
 	return result;
 }
 
-/* The milliseconds the animations of a frame's shown transition tree run in all, the cache held. */
-static double
-frame_view_transition_duration_held(
+/* The view transition of a frame's document (NULL: it has none, or the document is no frame's). */
+const struct layout_transition *
+page_frame_transition(
 	struct page *page,
-	struct dom_element *element)
+	const struct dom_document *document)
 {
+	struct bind_window *window;
 	struct frame_cache_entry *entry;
-	struct page_child_tree *record;
-	double longest;
 
-	entry = frame_cache_find(page, element);
-	if (entry == NULL || !entry->on || entry->epoch != element->child_loaded_epoch)
-		return 0.0;
-	if (frame_tree(page, element, 0, 0, 0.0f, &entry->transition, 0, &record) != 0 || record == NULL)
-		return 0.0;
-	longest = record->tree.root != NULL ? page_transition_longest(record->tree.root, 0) * 1000.0 : 0.0;
-	page_child_tree_unref(record);
-	return longest;
-}
-
-/* The milliseconds the animations of a frame's shown transition tree run in all. */
-double
-page_frame_view_transition_duration(
-	void *context,
-	struct dom_element *element)
-{
-	struct page *page;
-	double result;
-
-	page = context;
-	page->frame_cache_busy++;
-	result = frame_view_transition_duration_held(page, element);
-	page->frame_cache_busy--;
-	return result;
+	window = page_frame_window(document);
+	if (window == NULL || window->frame == NULL)
+		return NULL;
+	entry = frame_cache_find(page, window->frame);
+	if (entry == NULL || !entry->on)
+		return NULL;
+	return &entry->transition;
 }
 
 /* Tells whether the page holds no frame at all (none of its own agent's, none of another's), so that nothing below it needs a look. */

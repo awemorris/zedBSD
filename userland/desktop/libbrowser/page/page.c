@@ -6728,6 +6728,13 @@ page_animations_walk(
 				page_animations_svg(scope, element, depth + 1, found);
 		}
 
+		/* A view transition's box is the root element's, under the number of its pseudo-element. */
+		if (child->vt_tree && child->vt_pseudo != 0 && css_style_animates(child->style)) {
+			*found = 1;
+			if (scope->layout->root->node != NULL && scope->layout->root->node->type == DOM_ELEMENT)
+				page_animations_name(scope, (struct dom_element *)scope->layout->root->node, child->style, child->vt_pseudo);
+		}
+
 		/* A ::before or ::after box has no node: its animations and transitions are its element's. */
 		if (child->node == NULL) {
 			element = page_box_pseudo_owner(child);
@@ -14762,8 +14769,12 @@ page_gather_styles(
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {
-		if (css_motions_create(&page->motions) == 0)
+		if (css_motions_create(&page->motions) == 0) {
 			css_motions_set_clock(page->motions, page_motion_clock, page);
+
+			/* A view transition's tree is laid out at every frame by page_view_transition_tick. */
+			css_motions_transition_framed(page->motions);
+		}
 	}
 	css_engine_set_motions(page->css, page->motions);
 

@@ -22,7 +22,9 @@
  * over an earlier one of its phase, the content that overflows a block
  * included; a layered box is searched only in its own layer.  A box with
  * pointer-events: none or visibility: hidden is never the one hit (what is
- * under it is), though its descendants may be.  A block that clips its
+ * under it is), though its descendants may be.  While a view transition is
+ * shown, the boxes it captured (and what is in them) are painted only by its
+ * images, so they are not hit where they stand; the images are.  A block that clips its
  * overflow has its content hit only inside its padding box (its border is
  * the box's own).  A fragment moved by relatively
  * positioned inline boxes is hit where it is painted.
@@ -158,6 +160,7 @@ static int hit_item_covers(const struct layout_tree *tree, const struct layout_b
 static const struct layout_box *hit_inline_floats(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_tree *tree, const struct layout_box *box);
+static int hit_captured(const struct layout_tree *tree, const struct layout_box *box);
 static int hit_unclipped(const struct layout_tree *tree, const struct layout_box *layer, layout_unit x, layout_unit y);
 static int hit_clipped_out(const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y);
@@ -2848,6 +2851,10 @@ hit_target(
 	if (box->style->pointer_events == CSS_POINTER_NONE || box->style->visibility != 0 || box->style->inert != 0)
 		return 0;
 
+	/* What a shown view transition captured is not in its place (the pseudo-elements that stand for it are). */
+	if (tree->transition != NULL && tree->transition->show && hit_captured(tree, box))
+		return 0;
+
 	/* Nothing blocks the document. */
 	if (tree->modal == NULL)
 		return 1;
@@ -2860,6 +2867,43 @@ hit_target(
 
 	/* Outside it. */
 	return 0;
+}
+
+/*
+ * Tells whether a box is painted by a shown view transition's images and not
+ * where it stands: a box the transition has a name of, or one inside it, or any
+ * box but the root element's when the root itself is captured.  The boxes of
+ * the transition's own tree are never that.
+ */
+static int
+hit_captured(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_transition *transition;
+	const struct layout_transition_name *entry;
+	const struct layout_box *around;
+	int named;
+	int covered;
+
+	/* Up to the root element's box, which stands for the page even when it is captured. */
+	transition = tree->transition;
+	for (around = box; around->parent != NULL; around = around->parent) {
+		if (around->vt_tree)
+			return 0;
+		named = layout_transition_named(around);
+		if (!named)
+			continue;
+		entry = layout_transition_find(transition, layout_transition_name_of(transition, around));
+		if (entry != NULL)
+			return 1;
+	}
+	if (box->parent == NULL)
+		return 0;
+
+	/* Everything else is part of the root's image when the root is captured. */
+	covered = layout_transition_covers(transition);
+	return covered;
 }
 
 /* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting, and what the clip-paths and clip: rect()s around it leave. */
