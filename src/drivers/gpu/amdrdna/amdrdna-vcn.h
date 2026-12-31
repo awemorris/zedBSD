@@ -484,7 +484,7 @@ struct amdrdna_vcn_frame {
  * The GPU addresses of the buffers one decode names: the session
  * context, the message, the hidden DPB, the decoder's context, the
  * bitstream (its first slice), the target, the feedback and the scaling
- * table.
+ * table, or a VP9 picture's table.
  */
 struct amdrdna_vcn_buffers {
 	uint64_t session_context;
@@ -714,6 +714,11 @@ amdrdna_vcn_create_run(
 
 unsigned
 amdrdna_vcn_decode_run(
+	uint32_t *words,
+	const struct amdrdna_vcn_buffers *buffers);
+
+unsigned
+amdrdna_vcn_decode_run_probabilities(
 	uint32_t *words,
 	const struct amdrdna_vcn_buffers *buffers);
 

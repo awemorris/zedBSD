@@ -260,11 +260,16 @@
  * RDECODE_VCN2_ENGINE_CNTL) and src/amd/vulkan/radv_video.c (send_cmd,
  * radv_vcn_decode_video: the order of the buffers and the engine's start
  * of 1).
+ *
+ * The table of probabilities, which a VP9 picture names in the place of
+ * the scaling table:
+ * Mesa 26.3.1 src/amd/common/ac_vcn_dec.h (RDECODE_CMD_PROB_TBL_BUFFER).
  */
 #define FORMAT_BUFFER_MESSAGE		0x000U
 #define FORMAT_BUFFER_DPB		0x001U
 #define FORMAT_BUFFER_TARGET		0x002U
 #define FORMAT_BUFFER_FEEDBACK		0x003U
+#define FORMAT_BUFFER_PROBABILITIES	0x004U
 #define FORMAT_BUFFER_SESSION_CONTEXT	0x005U
 #define FORMAT_BUFFER_BITSTREAM		0x100U
 #define FORMAT_BUFFER_SCALING		0x204U
@@ -273,9 +278,10 @@
 #define FORMAT_ENGINE_START		1U
 
 /*
- * A decode message: the header's two index entries (the decode body's in
- * the header, the codec body's after it), the decode body at byte 56 and
- * the codec body after it; the message kind, and the index kinds of the
+ * A decode message: the header's index entries (the first in the header,
+ * the others after it, 16 bytes each), then the bodies; for two bodies
+ * the decode body is at byte 56 and the codec body after it; the message
+ * kind, and the index kinds of the
  * decode body and of an H.264 body; the H.264 stream kind of the fast
  * path the drivers use.
  *
@@ -290,10 +296,7 @@
 #define FORMAT_MESSAGE_DECODE		0x00000001U
 #define FORMAT_INDEX_DECODE		0x00000002U
 #define FORMAT_INDEX_H264		0x00000006U
-#define FORMAT_CODEC_INDEX_KIND_AT	0x28U
-#define FORMAT_CODEC_INDEX_START_AT	0x2cU
-#define FORMAT_CODEC_INDEX_BYTES_AT	0x30U
-#define FORMAT_CODEC_INDEX_FILLED_AT	0x34U
+#define FORMAT_INDEX_ENTRY_BYTES	16U
 #define FORMAT_DECODE_AT		56U
 #define FORMAT_DECODE_BYTES		188U
 #define FORMAT_CODEC_AT			(FORMAT_DECODE_AT + FORMAT_DECODE_BYTES)
@@ -369,6 +372,10 @@ static unsigned format_buffer(uint32_t *words, uint32_t kind, uint64_t address);
 static void format_put16(uint8_t *bytes, size_t at, uint32_t value);
 static uint32_t format_get32(const uint8_t *bytes, size_t at);
 static int format_message_decode(uint8_t *message, size_t bytes, const struct amdrdna_vcn_frame *frame, uint32_t stream, uint32_t index_kind, uint32_t codec_bytes);
+static void format_message_head(uint8_t *message, size_t bytes, uint32_t total, uint32_t bodies, const struct amdrdna_vcn_frame *frame);
+static void format_message_index(uint8_t *message, uint32_t entry, uint32_t kind, uint32_t at, uint32_t body_bytes);
+static void format_message_body(uint8_t *body, const struct amdrdna_vcn_frame *frame, uint32_t stream, uint32_t flags, uint32_t pitch, uint32_t height);
+static unsigned format_decode_run(uint32_t *words, const struct amdrdna_vcn_buffers *buffers, uint32_t table);
 static void format_dpg_put(struct format_dpg *table, uint32_t offset, uint32_t value);
 
 /*
@@ -1100,23 +1107,27 @@ amdrdna_vcn_decode_run(
 {
 	unsigned count;
 
-	/* The session context and the message, the DPB and the decoder's context. */
-	count = format_buffer(words, FORMAT_BUFFER_SESSION_CONTEXT, buffers->session_context);
-	count += format_buffer(words + count, FORMAT_BUFFER_MESSAGE, buffers->message);
-	count += format_buffer(words + count, FORMAT_BUFFER_DPB, buffers->dpb);
-	count += format_buffer(words + count, FORMAT_BUFFER_CONTEXT, buffers->context);
+	/* The last buffer is the scaling table. */
+	count = format_decode_run(words, buffers, FORMAT_BUFFER_SCALING);
 
-	/* The bitstream, the target, the feedback and the scaling table. */
-	count += format_buffer(words + count, FORMAT_BUFFER_BITSTREAM, buffers->bitstream);
-	count += format_buffer(words + count, FORMAT_BUFFER_TARGET, buffers->target);
-	count += format_buffer(words + count, FORMAT_BUFFER_FEEDBACK, buffers->feedback);
-	count += format_buffer(words + count, FORMAT_BUFFER_SCALING, buffers->scaling);
+	/* Succeeded: the words written. */
+	return count;
+}
 
-	/* The engine starts on what it was given. */
-	count += format_register(words + count, FORMAT_REG_ENGINE_CONTROL, FORMAT_ENGINE_START);
+/*
+ * Writes the indirect buffer that decodes one VP9 picture: as
+ * amdrdna_vcn_decode_run(), with the last buffer (buffers->scaling) named
+ * as the picture's table of probabilities; returns the words written.
+ */
+unsigned
+amdrdna_vcn_decode_run_probabilities(
+	uint32_t *words,
+	const struct amdrdna_vcn_buffers *buffers)
+{
+	unsigned count;
 
-	/* The rest of the step does nothing. */
-	count = amdrdna_vcn_decode_pad(words, count);
+	/* The last buffer is the picture's table. */
+	count = format_decode_run(words, buffers, FORMAT_BUFFER_PROBABILITIES);
 
 	/* Succeeded: the words written. */
 	return count;
@@ -1171,57 +1182,110 @@ format_message_decode(
 	uint32_t total;
 	uint32_t dpb_pitch;
 	uint32_t dpb_height;
-	size_t at;
 
 	/* Refuses a buffer smaller than the message. */
 	total = FORMAT_CODEC_AT + codec_bytes;
 	if (bytes < total)
 		return EINVAL;
 
-	/* Zeroes the whole buffer, so no stale byte follows the message. */
+	/* The header of two bodies, then the entries of the decode body and the codec body. */
+	format_message_head(message, bytes, total, 2U, frame);
+	format_message_index(message, 0U, FORMAT_INDEX_DECODE, FORMAT_DECODE_AT, FORMAT_DECODE_BYTES);
+	format_message_index(message, 1U, index_kind, FORMAT_CODEC_AT, codec_bytes);
+
+	/* The hidden DPB laid out for the session's largest picture. */
+	dpb_pitch = (frame->max_width + FORMAT_DPB_ALIGN - 1U) & ~(FORMAT_DPB_ALIGN - 1U);
+	dpb_height = (frame->max_height + FORMAT_DPB_ALIGN - 1U) & ~(FORMAT_DPB_ALIGN - 1U);
+
+	/* The decode body, with no flags. */
+	format_message_body(message + FORMAT_DECODE_AT, frame, stream, 0U, dpb_pitch, dpb_height);
+
+	/* Succeeded: the header and the decode body are written. */
+	return 0;
+}
+
+/*
+ * Zeroes a decode message's whole buffer, so no stale byte follows the
+ * message, and writes the header of a message of total bytes with bodies
+ * bodies.
+ */
+static void
+format_message_head(
+	uint8_t *message,
+	size_t bytes,
+	uint32_t total,
+	uint32_t bodies,
+	const struct amdrdna_vcn_frame *frame)
+{
+	size_t at;
+
+	/* The whole buffer zeroed. */
 	for (at = 0U; at < bytes; at++)
 		message[at] = 0U;
 
-	/* The header: its size, the whole message's, two bodies, a decode, the handle, the picture's number. */
+	/* The header: its size, the whole message's, the bodies, a decode, the handle, the picture's number. */
 	format_put32(message, FORMAT_MESSAGE_HEADER_BYTES_AT, FORMAT_MESSAGE_HEADER_BYTES);
 	format_put32(message, FORMAT_MESSAGE_TOTAL_BYTES_AT, total);
-	format_put32(message, FORMAT_MESSAGE_BUFFERS_AT, 2U);
+	format_put32(message, FORMAT_MESSAGE_BUFFERS_AT, bodies);
 	format_put32(message, FORMAT_MESSAGE_KIND_AT, FORMAT_MESSAGE_DECODE);
 	format_put32(message, FORMAT_MESSAGE_HANDLE_AT, frame->handle);
 	format_put32(message, FORMAT_MESSAGE_FEEDBACK_AT, frame->serial);
+}
 
-	/* The decode body's index entry. */
-	format_put32(message, FORMAT_MESSAGE_INDEX_KIND_AT, FORMAT_INDEX_DECODE);
-	format_put32(message, FORMAT_MESSAGE_INDEX_START_AT, FORMAT_DECODE_AT);
-	format_put32(message, FORMAT_MESSAGE_INDEX_BYTES_AT, FORMAT_DECODE_BYTES);
-	format_put32(message, FORMAT_MESSAGE_INDEX_FILLED_AT, 0U);
+/* Writes the index entry numbered entry (from 0): the body's kind, where it starts and its size. */
+static void
+format_message_index(
+	uint8_t *message,
+	uint32_t entry,
+	uint32_t kind,
+	uint32_t at,
+	uint32_t body_bytes)
+{
+	size_t place;
 
-	/* The codec body's index entry. */
-	format_put32(message, FORMAT_CODEC_INDEX_KIND_AT, index_kind);
-	format_put32(message, FORMAT_CODEC_INDEX_START_AT, FORMAT_CODEC_AT);
-	format_put32(message, FORMAT_CODEC_INDEX_BYTES_AT, codec_bytes);
-	format_put32(message, FORMAT_CODEC_INDEX_FILLED_AT, 0U);
+	/* The entry's place, the first one inside the header. */
+	place = (size_t)entry * FORMAT_INDEX_ENTRY_BYTES;
 
-	/* The stream's kind, no flags, the picture's size. */
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_STREAM_AT, stream);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_FLAGS_AT, 0U);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_WIDTH_AT, frame->width);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_HEIGHT_AT, frame->height);
+	/* The four words; the body is not marked as filled. */
+	format_put32(message, FORMAT_MESSAGE_INDEX_KIND_AT + place, kind);
+	format_put32(message, FORMAT_MESSAGE_INDEX_START_AT + place, at);
+	format_put32(message, FORMAT_MESSAGE_INDEX_BYTES_AT + place, body_bytes);
+	format_put32(message, FORMAT_MESSAGE_INDEX_FILLED_AT + place, 0U);
+}
+
+/*
+ * Writes the decode body (body is its first byte, already zero) of a
+ * stream kind with flags, for a hidden DPB of pitch by height samples:
+ * the picture's size, the buffers' sizes, the DPB's layout and the
+ * target's.
+ */
+static void
+format_message_body(
+	uint8_t *body,
+	const struct amdrdna_vcn_frame *frame,
+	uint32_t stream,
+	uint32_t flags,
+	uint32_t pitch,
+	uint32_t height)
+{
+	/* The stream's kind, the flags, the picture's size. */
+	format_put32(body, FORMAT_DECODE_STREAM_AT, stream);
+	format_put32(body, FORMAT_DECODE_FLAGS_AT, flags);
+	format_put32(body, FORMAT_DECODE_WIDTH_AT, frame->width);
+	format_put32(body, FORMAT_DECODE_HEIGHT_AT, frame->height);
 
 	/* The buffers' sizes: the bitstream, the DPB, the target, the decoder's context, the session context. */
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_BITSTREAM_BYTES_AT, frame->bitstream_bytes);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_DPB_BYTES_AT, frame->dpb_bytes);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_TARGET_BYTES_AT, frame->target_bytes);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_CONTEXT_BYTES_AT, frame->context_bytes);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_SESSION_BYTES_AT, AMDRDNA_VCN_SESSION_CONTEXT_BYTES);
+	format_put32(body, FORMAT_DECODE_BITSTREAM_BYTES_AT, frame->bitstream_bytes);
+	format_put32(body, FORMAT_DECODE_DPB_BYTES_AT, frame->dpb_bytes);
+	format_put32(body, FORMAT_DECODE_TARGET_BYTES_AT, frame->target_bytes);
+	format_put32(body, FORMAT_DECODE_CONTEXT_BYTES_AT, frame->context_bytes);
+	format_put32(body, FORMAT_DECODE_SESSION_BYTES_AT, AMDRDNA_VCN_SESSION_CONTEXT_BYTES);
 
-	/* The hidden DPB laid out for the session's largest picture, linear. */
-	dpb_pitch = (frame->max_width + FORMAT_DPB_ALIGN - 1U) & ~(FORMAT_DPB_ALIGN - 1U);
-	dpb_height = (frame->max_height + FORMAT_DPB_ALIGN - 1U) & ~(FORMAT_DPB_ALIGN - 1U);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_DPB_PITCH_AT, dpb_pitch);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_DPB_HEIGHT_AT, dpb_height);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_DPB_SWIZZLE_AT, FORMAT_LINEAR);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_DPB_ARRAY_AT, FORMAT_LINEAR);
+	/* The hidden DPB, linear. */
+	format_put32(body, FORMAT_DECODE_DPB_PITCH_AT, pitch);
+	format_put32(body, FORMAT_DECODE_DPB_HEIGHT_AT, height);
+	format_put32(body, FORMAT_DECODE_DPB_SWIZZLE_AT, FORMAT_LINEAR);
+	format_put32(body, FORMAT_DECODE_DPB_ARRAY_AT, FORMAT_LINEAR);
 
 	/*
 	 * The target, linear and progressive: the luma pitch in bytes (one
@@ -1229,18 +1293,50 @@ format_message_decode(
 	 * plane at its start and the chroma plane after it, the bottom
 	 * field's planes where the top field's are.
 	 */
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_PITCH_AT, frame->pitch);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_CHROMA_PITCH_AT, frame->pitch / 2U);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_SWIZZLE_AT, FORMAT_LINEAR);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_ARRAY_AT, FORMAT_LINEAR);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_FIELD_AT, 0U);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_LUMA_TOP_AT, 0U);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_LUMA_BOTTOM_AT, 0U);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_CHROMA_TOP_AT, frame->chroma_offset);
-	format_put32(message, FORMAT_DECODE_AT + FORMAT_DECODE_CHROMA_BOTTOM_AT, frame->chroma_offset);
+	format_put32(body, FORMAT_DECODE_PITCH_AT, frame->pitch);
+	format_put32(body, FORMAT_DECODE_CHROMA_PITCH_AT, frame->pitch / 2U);
+	format_put32(body, FORMAT_DECODE_SWIZZLE_AT, FORMAT_LINEAR);
+	format_put32(body, FORMAT_DECODE_ARRAY_AT, FORMAT_LINEAR);
+	format_put32(body, FORMAT_DECODE_FIELD_AT, 0U);
+	format_put32(body, FORMAT_DECODE_LUMA_TOP_AT, 0U);
+	format_put32(body, FORMAT_DECODE_LUMA_BOTTOM_AT, 0U);
+	format_put32(body, FORMAT_DECODE_CHROMA_TOP_AT, frame->chroma_offset);
+	format_put32(body, FORMAT_DECODE_CHROMA_BOTTOM_AT, frame->chroma_offset);
+}
 
-	/* Succeeded: the header and the decode body are written. */
-	return 0;
+/*
+ * Writes the indirect buffer of one decode whose last buffer is of the
+ * kind table (its address is buffers->scaling); returns the words
+ * written.
+ */
+static unsigned
+format_decode_run(
+	uint32_t *words,
+	const struct amdrdna_vcn_buffers *buffers,
+	uint32_t table)
+{
+	unsigned count;
+
+	/* The session context and the message, the DPB and the decoder's context. */
+	count = format_buffer(words, FORMAT_BUFFER_SESSION_CONTEXT, buffers->session_context);
+	count += format_buffer(words + count, FORMAT_BUFFER_MESSAGE, buffers->message);
+	count += format_buffer(words + count, FORMAT_BUFFER_DPB, buffers->dpb);
+	count += format_buffer(words + count, FORMAT_BUFFER_CONTEXT, buffers->context);
+
+	/* The bitstream, the target, the feedback and the table. */
+	count += format_buffer(words + count, FORMAT_BUFFER_BITSTREAM, buffers->bitstream);
+	count += format_buffer(words + count, FORMAT_BUFFER_TARGET, buffers->target);
+	count += format_buffer(words + count, FORMAT_BUFFER_FEEDBACK, buffers->feedback);
+	count += format_buffer(words + count, table, buffers->scaling);
+
+	/* The engine starts on what it was given. */
+	count += format_register(words + count, FORMAT_REG_ENGINE_CONTROL, FORMAT_ENGINE_START);
+
+	/* The rest of the step does nothing. */
+	count = amdrdna_vcn_decode_pad(words, count);
+
+	/* Succeeded: the words written. */
+	return count;
 }
 
 /* Writes the naming of one buffer to the firmware (6 words): its address in the data words, then its kind. */
