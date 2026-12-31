@@ -10,6 +10,7 @@
  */
 
 #include <hal/hal.h>
+#include <kern/boot-banner.h>
 #include "asm.h"
 #include "bsp.h"
 #include "defs.h"
@@ -50,6 +51,9 @@ arm64_cmain(
 	prekern_bsp_cons_init();
 	arm64_led_init();
 	arm64_led_stage(1);
+
+	/* The banner is the first thing the kernel says on the console. */
+	hal_puts(kern_boot_banner_for_hal());
 	hal_puts("hal: starting the HAL\n");
 
 	/* The kernel runs at EL1; locore.S has left EL2 if it entered there. */

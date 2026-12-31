@@ -93,7 +93,8 @@ disk again.
    Gestalt model, 0x62 on a Quadra 630 / LC 630), the processor, the memory
    banks it found, the kernel's size and entry, and `entering the kernel`.
 2. Three seconds later the kernel clears the screen and prints its messages,
-   up to `zedBSD 1.0.0`.
+   up to `zedBSD Release 1.0 Version Generic [Compatible / IEEE Std
+   1003.1-2024]` and the copyright line under it.
 
 For now the kernel stops after that with
 `VFS initialization failed (12); entering idle`: it has no SCSI driver to
