@@ -70,6 +70,10 @@ check('deref of no WeakRef: ' + constructed, constructed === 'TypeError');
 	check(pair[0] + ' inherits', Object.getPrototypeOf(own) === (parent === null ? Function.prototype : parent));
 	check(pair[0] + '.prototype inherits', Object.getPrototypeOf(own.prototype) === (parent === null ? Object.prototype : parent.prototype));
 });
+// NodeFilter, a callback interface with constants, is a function that cannot be called and has no prototype.
+check('NodeFilter', typeof NodeFilter === 'function' && NodeFilter.name === 'NodeFilter' && NodeFilter.length === 0 && !OWN.call(NodeFilter, 'prototype') && NodeFilter.SHOW_ELEMENT === 1 && NodeFilter.FILTER_SKIP === 3);
+try { NodeFilter(); constructed = 'made'; } catch (error) { constructed = error.name; }
+check('NodeFilter(): ' + constructed, constructed === 'TypeError');
 var heard = 0;
 navigator.clipboard.addEventListener('probe', function () { heard++; });
 navigator.clipboard.dispatchEvent(new Event('probe'));
