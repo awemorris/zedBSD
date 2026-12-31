@@ -2138,6 +2138,11 @@ static int cascade_mask_property(int property);
 static void cascade_animation_item(struct css_style *style, int property, const struct css_value *value);
 static void cascade_animation_list_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_animation_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
+static void cascade_timeline_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
+static void cascade_timeline_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
+static struct css_length cascade_timeline_length(struct css_engine *engine, const struct css_value *value, float font_size, int share);
+static void cascade_timeline_uses_store(struct css_engine *engine, struct css_style *style, struct css_timeline_uses *uses);
+static void cascade_timeline_names_store(struct css_engine *engine, struct css_style *style, const struct css_timeline_names *names);
 static void cascade_animation_flush(struct css_engine *engine, struct css_style *style);
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
@@ -29200,6 +29205,17 @@ cascade_apply(
 	case CSS_PROP_POSITION_VISIBILITY:
 		style->position_visibility = (int)value->number;
 		break;
+	case CSS_PROP_ANIMATION_TIMELINE:
+	case CSS_PROP_ANIMATION_RANGE_START:
+	case CSS_PROP_ANIMATION_RANGE_END:
+	case CSS_PROP_SCROLL_TIMELINE_NAME:
+	case CSS_PROP_SCROLL_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_NAME:
+	case CSS_PROP_VIEW_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_INSET:
+	case CSS_PROP_TIMELINE_SCOPE:
+		cascade_timeline_apply(engine, style, property, value);
+		break;
 	case CSS_PROP_ANCHOR_NAME:
 		style->anchor_names = NULL;
 		style->anchor_names_tree = engine->work.apply_tree;
@@ -30462,6 +30478,279 @@ cascade_apply(
 }
 
 /*
+ * Puts a declared list of a scroll timeline longhand into the style's
+ * timelines (those the element follows, or those it names), leaving them NULL
+ * while every one is initial.
+ */
+static void
+cascade_timeline_apply(
+	struct css_engine *engine,
+	struct css_style *style,
+	int property,
+	const struct css_value *value)
+{
+	const struct css_timeline_list *list;
+	const struct css_timeline_item *item;
+	struct css_timeline_uses uses;
+	struct css_timeline_names names;
+	struct css_timeline_use *use;
+	struct css_range_edge *edge;
+	unsigned count;
+	unsigned at;
+	int slot;
+
+	/* The list (none for the shorthand's reset to the initial value). */
+	list = value->kind == CSS_VALUE_TIMELINE ? value->timeline : NULL;
+	count = list != NULL ? list->count : 0U;
+
+	/* The style's structs as they are (zeros for the initial ones). */
+	memset(&uses, 0, sizeof(uses));
+	if (style->timelines != NULL)
+		memcpy(&uses, style->timelines, sizeof(uses));
+	memset(&names, 0, sizeof(names));
+	if (style->timeline_names != NULL)
+		memcpy(&names, style->timeline_names, sizeof(names));
+
+	switch (property) {
+	case CSS_PROP_ANIMATION_TIMELINE:
+		/* Each entry; a lone auto is the initial value. */
+		memset(uses.timelines, 0, sizeof(uses.timelines));
+		for (at = 0; at < count; at++) {
+			item = &list->items[at];
+			use = &uses.timelines[at];
+			use->kind = item->kind;
+			use->axis = item->axis;
+			use->scroller = item->scroller;
+			use->name = item->name;
+			if (item->kind == CSS_TIMELINE_VIEW) {
+				for (slot = 0; slot < 2; slot++)
+					use->inset[slot] = cascade_timeline_length(engine, &item->length[slot], style->font_size, -1);
+			}
+		}
+		if (count == 1U && uses.timelines[0].kind == CSS_TIMELINE_AUTO)
+			count = 0;
+		uses.timeline_count = (uint8_t)count;
+		uses.tree = count != 0U ? engine->work.apply_tree : NULL;
+		cascade_timeline_uses_store(engine, style, &uses);
+		return;
+	case CSS_PROP_ANIMATION_RANGE_START:
+	case CSS_PROP_ANIMATION_RANGE_END:
+		/* Each edge; a lone normal is the initial value. */
+		edge = property == CSS_PROP_ANIMATION_RANGE_START ? uses.start : uses.end;
+		memset(edge, 0, sizeof(uses.start));
+		for (at = 0; at < count; at++) {
+			item = &list->items[at];
+			edge[at].name = item->kind;
+			if (item->kind != CSS_RANGE_NORMAL)
+				edge[at].offset = cascade_timeline_length(engine, &item->length[0], style->font_size,
+				    property == CSS_PROP_ANIMATION_RANGE_START ? 0 : 100);
+		}
+		if (count == 1U && edge[0].name == CSS_RANGE_NORMAL)
+			count = 0;
+		if (property == CSS_PROP_ANIMATION_RANGE_START)
+			uses.start_count = (uint8_t)count;
+		else
+			uses.end_count = (uint8_t)count;
+		cascade_timeline_uses_store(engine, style, &uses);
+		return;
+	case CSS_PROP_SCROLL_TIMELINE_NAME:
+	case CSS_PROP_VIEW_TIMELINE_NAME:
+		/* Each name; a lone none is the initial value. */
+		if (count == 1U && list->items[0].name == NULL)
+			count = 0;
+		if (property == CSS_PROP_SCROLL_TIMELINE_NAME) {
+			memset(names.scroll, 0, sizeof(names.scroll));
+			for (at = 0; at < count; at++)
+				names.scroll[at] = list->items[at].name;
+			names.scroll_count = (uint8_t)count;
+		} else {
+			memset(names.view, 0, sizeof(names.view));
+			for (at = 0; at < count; at++)
+				names.view[at] = list->items[at].name;
+			names.view_count = (uint8_t)count;
+		}
+		break;
+	case CSS_PROP_SCROLL_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_AXIS:
+		/* Each axis; a lone block is the initial value. */
+		if (count == 1U && list->items[0].kind == CSS_TIMELINE_BLOCK)
+			count = 0;
+		if (property == CSS_PROP_SCROLL_TIMELINE_AXIS) {
+			memset(names.scroll_axis, 0, sizeof(names.scroll_axis));
+			for (at = 0; at < count; at++)
+				names.scroll_axis[at] = list->items[at].kind;
+			names.scroll_axes = (uint8_t)count;
+		} else {
+			memset(names.view_axis, 0, sizeof(names.view_axis));
+			for (at = 0; at < count; at++)
+				names.view_axis[at] = list->items[at].kind;
+			names.view_axes = (uint8_t)count;
+		}
+		break;
+	case CSS_PROP_VIEW_TIMELINE_INSET:
+		/* Each pair; a lone auto is the initial value. */
+		memset(names.inset, 0, sizeof(names.inset));
+		for (at = 0; at < count; at++) {
+			for (slot = 0; slot < 2; slot++)
+				names.inset[at][slot] = cascade_timeline_length(engine, &list->items[at].length[slot], style->font_size, -1);
+		}
+		if (count == 1U && names.inset[0][0].unit == CSS_UNIT_AUTO && names.inset[0][1].unit == CSS_UNIT_AUTO) {
+			memset(names.inset, 0, sizeof(names.inset));
+			count = 0;
+		}
+		names.insets = (uint8_t)count;
+		break;
+	default:
+		/* timeline-scope: all, or its names. */
+		memset(names.scope, 0, sizeof(names.scope));
+		for (at = 0; at < count; at++)
+			names.scope[at] = list->items[at].name;
+		names.scope_count = (uint8_t)count;
+		names.scope_all = list != NULL ? list->all : 0U;
+		break;
+	}
+
+	/* The names the element gives its timelines. */
+	cascade_timeline_names_store(engine, style, &names);
+}
+
+/* Takes a scroll timeline longhand from another style (the parent's, or the initial one). */
+static void
+cascade_timeline_inherit(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	int property)
+{
+	static const struct css_timeline_uses no_uses;
+	static const struct css_timeline_names no_names;
+	const struct css_timeline_uses *from_uses;
+	const struct css_timeline_names *from_names;
+	struct css_timeline_uses uses;
+	struct css_timeline_names names;
+
+	/* The two structs of the other style and this one (zeros for the initial ones). */
+	from_uses = parent->timelines != NULL ? parent->timelines : &no_uses;
+	from_names = parent->timeline_names != NULL ? parent->timeline_names : &no_names;
+	memset(&uses, 0, sizeof(uses));
+	if (style->timelines != NULL)
+		memcpy(&uses, style->timelines, sizeof(uses));
+	memset(&names, 0, sizeof(names));
+	if (style->timeline_names != NULL)
+		memcpy(&names, style->timeline_names, sizeof(names));
+
+	switch (property) {
+	case CSS_PROP_ANIMATION_TIMELINE:
+		memcpy(uses.timelines, from_uses->timelines, sizeof(uses.timelines));
+		uses.timeline_count = from_uses->timeline_count;
+		uses.tree = from_uses->tree;
+		break;
+	case CSS_PROP_ANIMATION_RANGE_START:
+		memcpy(uses.start, from_uses->start, sizeof(uses.start));
+		uses.start_count = from_uses->start_count;
+		break;
+	case CSS_PROP_ANIMATION_RANGE_END:
+		memcpy(uses.end, from_uses->end, sizeof(uses.end));
+		uses.end_count = from_uses->end_count;
+		break;
+	case CSS_PROP_SCROLL_TIMELINE_NAME:
+		memcpy(names.scroll, from_names->scroll, sizeof(names.scroll));
+		names.scroll_count = from_names->scroll_count;
+		break;
+	case CSS_PROP_SCROLL_TIMELINE_AXIS:
+		memcpy(names.scroll_axis, from_names->scroll_axis, sizeof(names.scroll_axis));
+		names.scroll_axes = from_names->scroll_axes;
+		break;
+	case CSS_PROP_VIEW_TIMELINE_NAME:
+		memcpy(names.view, from_names->view, sizeof(names.view));
+		names.view_count = from_names->view_count;
+		break;
+	case CSS_PROP_VIEW_TIMELINE_AXIS:
+		memcpy(names.view_axis, from_names->view_axis, sizeof(names.view_axis));
+		names.view_axes = from_names->view_axes;
+		break;
+	case CSS_PROP_VIEW_TIMELINE_INSET:
+		memcpy(names.inset, from_names->inset, sizeof(names.inset));
+		names.insets = from_names->insets;
+		break;
+	default:
+		memcpy(names.scope, from_names->scope, sizeof(names.scope));
+		names.scope_count = from_names->scope_count;
+		names.scope_all = from_names->scope_all;
+		break;
+	}
+
+	/* Each struct the property is in. */
+	if (property <= CSS_PROP_ANIMATION_RANGE_END)
+		cascade_timeline_uses_store(engine, style, &uses);
+	else
+		cascade_timeline_names_store(engine, style, &names);
+}
+
+/*
+ * Computes one length of a timeline value: auto, a length or a percentage;
+ * one not written (a range name without an offset) is share percent.
+ */
+static struct css_length
+cascade_timeline_length(
+	struct css_engine *engine,
+	const struct css_value *value,
+	float font_size,
+	int share)
+{
+	struct css_length length;
+
+	/* auto, or an offset left to the name. */
+	if (value->kind == CSS_VALUE_KEYWORD) {
+		memset(&length, 0, sizeof(length));
+		if (value->keyword == CSS_UNIT_AUTO) {
+			length.unit = CSS_UNIT_AUTO;
+		} else {
+			length.unit = CSS_UNIT_PERCENT;
+			length.value = (float)share;
+		}
+		return length;
+	}
+
+	/* A length or a percentage, as the layout's are. */
+	length = cascade_length_on(engine, value, font_size, CASCADE_BASIS_LAYOUT);
+	return length;
+}
+
+/* Keeps the timelines an element follows, NULL when every one is initial. */
+static void
+cascade_timeline_uses_store(
+	struct css_engine *engine,
+	struct css_style *style,
+	struct css_timeline_uses *uses)
+{
+	/* Only the initial value has no lists. */
+	if (uses->timeline_count == 0U)
+		uses->tree = NULL;
+	if (uses->timeline_count == 0U && uses->start_count == 0U && uses->end_count == 0U) {
+		style->timelines = NULL;
+		return;
+	}
+	style->timelines = cascade_keep(engine, uses, sizeof(*uses));
+}
+
+/* Keeps the names an element gives its timelines, NULL when every one is initial. */
+static void
+cascade_timeline_names_store(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_timeline_names *names)
+{
+	/* Only the initial value has no lists. */
+	if (names->scroll_count == 0U && names->scroll_axes == 0U && names->view_count == 0U && names->view_axes == 0U &&
+	    names->insets == 0U && names->scope_count == 0U && names->scope_all == 0U) {
+		style->timeline_names = NULL;
+		return;
+	}
+	style->timeline_names = cascade_keep(engine, names, sizeof(*names));
+}
+
+/*
  * Finds or adds a list of filters as a shared value, with the drop shadows whose bits are in current (the ones that were
  * currentcolor where the list came from) currentcolor again: the element resolves them against its own color.
  */
@@ -30841,6 +31130,17 @@ cascade_inherit(
 	case CSS_PROP_LEFT:
 		style->offset[property - CSS_PROP_TOP] = parent->offset[property - CSS_PROP_TOP];
 		style->anchor[property - CSS_PROP_TOP] = parent->anchor[property - CSS_PROP_TOP];
+		break;
+	case CSS_PROP_ANIMATION_TIMELINE:
+	case CSS_PROP_ANIMATION_RANGE_START:
+	case CSS_PROP_ANIMATION_RANGE_END:
+	case CSS_PROP_SCROLL_TIMELINE_NAME:
+	case CSS_PROP_SCROLL_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_NAME:
+	case CSS_PROP_VIEW_TIMELINE_AXIS:
+	case CSS_PROP_VIEW_TIMELINE_INSET:
+	case CSS_PROP_TIMELINE_SCOPE:
+		cascade_timeline_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANCHOR_NAME:
 		style->anchor_names = parent->anchor_names;
