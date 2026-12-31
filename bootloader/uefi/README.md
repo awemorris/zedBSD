@@ -45,9 +45,13 @@ kernel.  A boot that shows the kernel's messages (no `kmsg=quiet`) with no
 24 rows of the characters, keeps the screen instead: only the cursor goes, and
 the loader leaves the characters in the bootstrap block, under which the
 kernel goes on writing.  The command line's rows stay the same way when what
-boots was typed there; a start from the menu's picture blacks the screen.
+boots was typed there; a start from the menu's picture blacks the screen.  A
+start that still fails with such a screen up clears it before the firmware's
+text says why.
 Return ends the wait at once and starts, with or without a modifier,
-whose effect on the boot (below) stays.  Control-C opens the command line, from
+whose effect on the boot (below) stays.  A boot key first seen during the wait
+changes the line of what is started when the wait ends (Alt: the `.old`
+kernel).  Control-C opens the command line, from
 which `menu` shows the boot menu.  Every other key does nothing, and the wait is
 as long.  Return counts from the moment the loader begins to draw the screen,
 before the line that names the keys is up; one typed earlier is dropped, as it
