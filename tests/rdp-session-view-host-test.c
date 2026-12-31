@@ -113,6 +113,7 @@ struct scene {
 	int no_user;
 };
 
+/* Every card, with the end that shows it. */
 static const struct scene scenes[] = {
 	{ "connecting", SESSION_CARD_CONNECTING, RDP_END_NONE, 0U, 0, 0, 0, 0, 0 },
 	{ "sign-in", SESSION_CARD_SIGN_IN, RDP_END_NONE, 0U, 0, 0, 0, 0, 0 },
@@ -151,31 +152,655 @@ static const struct scene scenes[] = {
 };
 #define SCENES (sizeof(scenes) / sizeof(scenes[0]))
 
-/* The host has no compositor: the light appearance. */
-unsigned kl_appearance_get(const struct kl_appearance *appearance);
-
+/* The text, widgets, canvas and style the cards are drawn with, and the frame's pixels. */
 static struct kl_text text;
 static struct kl_ui *ui;
 static struct kl_canvas canvas;
 static struct kl_style style;
 static uint32_t pixels[640 * 640];
+
+/* The computer of the cards, the folder of the pictures and the checks that failed. */
 static struct rdp_host_entry target;
 static const char *out_dir;
 static int failures;
 
+static void check(int ok, const char *what, const char *detail);
+static void write_catalogs(const char *directory);
+static void write_picture(const char *name, int width, int height);
+static void check_card(const struct session_view *view, int width, int height, const char *name);
+static void scene_show(struct session_view *view, const struct scene *scene, uint64_t now);
+static enum session_action draw(struct session_view *view, int width, int height, uint64_t now);
+static void test_pictures(const char *catalogs);
+static const struct scene *scene_named(const char *name);
+static void test_keys(void);
+static enum session_action press(struct session_view *view, uint32_t key, uint64_t now);
+static enum session_action click(struct session_view *view, int x, int y, uint64_t now);
+static void test_widgets(void);
+static int bytes_all_zero(const void *ptr, size_t len);
+static void test_session_window_policy(void);
+
+/*
+ * The host has no compositor: the light appearance.
+ */
+unsigned
+kl_appearance_get(
+	const struct kl_appearance *appearance)
+{
+	(void)appearance;
+	return KL_APPEARANCE_LIGHT;
+}
+
+/* The stand-in window and session of the password tests: only their addresses are used. */
+static char sw_win_storage;
+static char sw_sess_storage;
+
+/* The sessions started, the end the next session reports, the password given and whether the picture came. */
+static unsigned sw_session_starts;
+static struct rdp_app_end sw_next_end;
+static char sw_last_start_password[128];
+static int sw_frame_ready;
+
+/*
+ * Stands in for a new window.
+ */
+struct kl_window *
+kl_app_window_create(
+	struct kl_app *app,
+	const struct kl_window_options *options)
+{
+	(void)app;
+	(void)options;
+	return (struct kl_window *)(void *)&sw_win_storage;
+}
+
+/*
+ * Stands in: nothing is closed.
+ */
+void
+kl_window_close(
+	struct kl_window *window)
+{
+	(void)window;
+}
+
+/*
+ * Stands in: the size does not change.
+ */
+int
+kl_window_present_resize(
+	struct kl_window *window,
+	uint32_t *width,
+	uint32_t *height)
+{
+	(void)window;
+	(void)width;
+	(void)height;
+	return 0;
+}
+
+/*
+ * Stands in: nothing is shown.
+ */
+int
+kl_window_present(
+	struct kl_window *window,
+	const uint32_t *pixels_in,
+	size_t stride)
+{
+	(void)window;
+	(void)pixels_in;
+	(void)stride;
+	return 0;
+}
+
+/*
+ * Stands in: nothing is shown.
+ */
+int
+kl_window_present_parts(
+	struct kl_window *window,
+	const uint32_t *pixels_in,
+	size_t stride,
+	const struct kl_rect *parts,
+	unsigned count)
+{
+	(void)window;
+	(void)pixels_in;
+	(void)stride;
+	(void)parts;
+	(void)count;
+	return 0;
+}
+
+/*
+ * Stands in: text input is not looked at.
+ */
+void
+kl_window_text_input(
+	struct kl_window *window,
+	int enabled)
+{
+	(void)window;
+	(void)enabled;
+}
+
+/*
+ * Stands in: the widgets take no window input.
+ */
+int
+kl_ui_window_input(
+	struct kl_ui *u,
+	const struct kl_window_event *event)
+{
+	(void)u;
+	(void)event;
+	return 0;
+}
+
+/*
+ * Stands in: no text input is under way.
+ */
+void
+kl_ui_window_text(
+	struct kl_ui *u,
+	struct kl_window *window)
+{
+	(void)u;
+	(void)window;
+}
+
+/*
+ * Stands in: no computer has a known certificate.
+ */
+int
+rdp_store_known_load(
+	const char *folder,
+	const char *host,
+	uint16_t port,
+	char *fingerprint,
+	size_t size)
+{
+	(void)folder;
+	(void)host;
+	(void)port;
+	if (size > 0U)
+		fingerprint[0] = '\0';
+
+	/* No fingerprint. */
+	return 0;
+}
+
+/*
+ * Stands in: nothing is kept.
+ */
+int
+rdp_store_known_save(
+	const char *folder,
+	const char *host,
+	uint16_t port,
+	const char *fingerprint)
+{
+	(void)folder;
+	(void)host;
+	(void)port;
+	(void)fingerprint;
+	return 0;
+}
+
+/*
+ * Stands in: full screen is not looked at.
+ */
+void
+kl_window_set_fullscreen(
+	struct kl_window *window,
+	int fullscreen)
+{
+	(void)window;
+	(void)fullscreen;
+}
+
+/*
+ * Stands in: the window is not full screen.
+ */
+int
+kl_window_fullscreen(
+	const struct kl_window *window)
+{
+	(void)window;
+	return 0;
+}
+
+/*
+ * Stands in: the menu is not looked at.
+ */
+int
+kl_window_set_menu(
+	struct kl_window *window,
+	const struct kl_menu_entry *entries,
+	size_t count)
+{
+	(void)window;
+	(void)entries;
+	(void)count;
+	return 0;
+}
+
+/*
+ * Stands in: the action's state is not looked at.
+ */
+int
+kl_window_set_action_state(
+	struct kl_window *window,
+	uint32_t action,
+	unsigned state)
+{
+	(void)window;
+	(void)action;
+	(void)state;
+	return 0;
+}
+
+/*
+ * Stands in: no key is replaced.
+ */
+unsigned
+rdp_key_substitute(
+	uint32_t evdev_code,
+	int ctrl,
+	int alt,
+	int shift,
+	struct rdp_key_step steps[RDP_KEY_STEPS_MAX])
+{
+	(void)evdev_code;
+	(void)ctrl;
+	(void)alt;
+	(void)shift;
+	(void)steps;
+	return 0U;
+}
+
+/*
+ * Stands in: no key has a scancode.
+ */
+int
+rdp_evdev_to_scancode(
+	uint32_t evdev_code,
+	uint16_t *scancode,
+	uint16_t *flags)
+{
+	(void)evdev_code;
+	*scancode = 0U;
+	*flags = 0U;
+	return 0;
+}
+
+/*
+ * Stands in for a new session and records the password given.
+ */
+int
+rdp_app_session_start(
+	struct kl_app *app,
+	struct kl_window *window,
+	const struct rdp_app_target *t,
+	struct rdp_app_session **out)
+{
+	(void)app;
+	(void)window;
+	sw_session_starts++;
+	(void)snprintf(sw_last_start_password, sizeof(sw_last_start_password), "%s", t->password);
+	*out = (struct rdp_app_session *)(void *)&sw_sess_storage;
+	return 0;
+}
+
+/*
+ * Stands in: nothing to stop.
+ */
+void
+rdp_app_session_stop(
+	struct rdp_app_session *session)
+{
+	(void)session;
+}
+
+/*
+ * Stands in: nothing to cancel.
+ */
+void
+rdp_app_session_cancel(
+	struct rdp_app_session *session)
+{
+	(void)session;
+}
+
+/*
+ * Answers with the end the test set.
+ */
+int
+rdp_app_session_end(
+	struct rdp_app_session *session,
+	struct rdp_app_end *end)
+{
+	(void)session;
+	*end = sw_next_end;
+	return 1;
+}
+
+/*
+ * Stands in: the connection is not reported.
+ */
+int
+rdp_app_session_connected(
+	struct rdp_app_session *session)
+{
+	(void)session;
+	return 0;
+}
+
+/*
+ * Stands in: no key is sent.
+ */
+void
+rdp_app_session_send_key(
+	struct rdp_app_session *session,
+	uint16_t scancode,
+	uint16_t flags)
+{
+	(void)session;
+	(void)scancode;
+	(void)flags;
+}
+
+/*
+ * Stands in: the pointer is not sent.
+ */
+void
+rdp_app_session_send_mouse(
+	struct rdp_app_session *session,
+	uint16_t flags,
+	uint16_t x,
+	uint16_t y)
+{
+	(void)session;
+	(void)flags;
+	(void)x;
+	(void)y;
+}
+
+/*
+ * Stands in: no size is asked.
+ */
+void
+rdp_app_session_request_resize(
+	struct rdp_app_session *session,
+	uint32_t width,
+	uint32_t height)
+{
+	(void)session;
+	(void)width;
+	(void)height;
+}
+
+/*
+ * Stands in: no picture is taken.
+ */
+int
+rdp_app_session_take_frame(
+	struct rdp_app_session *session,
+	uint32_t *dst,
+	uint32_t width,
+	uint32_t height,
+	int whole,
+	struct kl_rect *part)
+{
+	(void)session;
+	(void)dst;
+	(void)width;
+	(void)height;
+	(void)whole;
+	(void)part;
+	return RDP_APP_FRAME_NONE;
+}
+
+/*
+ * Answers whether the test's picture has come, and its size.
+ */
+int
+rdp_app_session_frame_size(
+	struct rdp_app_session *session,
+	uint32_t *width,
+	uint32_t *height)
+{
+	(void)session;
+	if (width != NULL)
+		*width = 640U;
+
+	/* And its height. */
+	if (height != NULL)
+		*height = 480U;
+
+	/* The frame's size, and whether it has come. */
+	return sw_frame_ready;
+}
+
+/*
+ * The clipboard of the desktop and of the session, which these cases do not use.
+ */
+int
+kl_window_post(
+	struct kl_window *window,
+	uint32_t code,
+	void *data)
+{
+	(void)window;
+	(void)code;
+	(void)data;
+	return 0;
+}
+
+/*
+ * Stands in: the window holds no text of its own.
+ */
+int
+kl_window_selection_own(
+	const struct kl_window *window,
+	unsigned which)
+{
+	(void)window;
+	(void)which;
+	return 0;
+}
+
+/*
+ * Stands in: the clipboard holds no text.
+ */
+int
+kl_window_can_paste(
+	const struct kl_window *window)
+{
+	(void)window;
+	return 0;
+}
+
+/*
+ * Stands in: nothing is kept.
+ */
+int
+kl_window_copy_items(
+	struct kl_window *window,
+	const struct kl_drag_data *items,
+	size_t count,
+	unsigned flags)
+{
+	(void)window;
+	(void)items;
+	(void)count;
+	(void)flags;
+	return 0;
+}
+
+/*
+ * Stands in: there is nothing to read.
+ */
+int
+kl_window_paste_start(
+	struct kl_window *window,
+	unsigned selection,
+	const char *type,
+	size_t limit,
+	int32_t *number)
+{
+	(void)window;
+	(void)selection;
+	(void)type;
+	(void)limit;
+	(void)number;
+	return ENOENT;
+}
+
+/*
+ * Stands in: there is nothing read.
+ */
+int
+kl_window_paste_data(
+	const struct kl_window *window,
+	int32_t number,
+	const void **data,
+	size_t *length)
+{
+	(void)window;
+	(void)number;
+	(void)data;
+	(void)length;
+	return ENOENT;
+}
+
+/*
+ * Stands in: nothing to let go.
+ */
+void
+kl_window_paste_end(
+	struct kl_window *window,
+	int32_t number)
+{
+	(void)window;
+	(void)number;
+}
+
+/*
+ * Stands in: the server is not told.
+ */
+void
+rdp_app_session_clip_offer(
+	struct rdp_app_session *session,
+	int has_text)
+{
+	(void)session;
+	(void)has_text;
+}
+
+/*
+ * Stands in: the server's clipboard brought nothing.
+ */
+unsigned
+rdp_app_session_clip_take(
+	struct rdp_app_session *session,
+	char **text,
+	size_t *len)
+{
+	(void)session;
+	*text = NULL;
+	*len = 0U;
+	return 0U;
+}
+
+/*
+ * Stands in: nothing is given.
+ */
+void
+rdp_app_session_clip_give(
+	struct rdp_app_session *session,
+	const char *text,
+	size_t len)
+{
+	(void)session;
+	(void)text;
+	(void)len;
+}
+
+#include "userland/desktop/rdp/session-window.c"
+
+/*
+ * Draws the pictures and runs the checks.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	char catalogs[1024];
+	int error;
+
+	/* The pictures' folder and the two fonts. */
+	if (argc != 4) {
+		fprintf(stderr, "usage: rdp-session-view-host-test OUTDIR FONT FALLBACK\n");
+		return 2;
+	}
+
+	/* The catalogs of the other languages. */
+	out_dir = argv[1];
+	(void)snprintf(catalogs, sizeof(catalogs), "%s/tr", out_dir);
+	write_catalogs(catalogs);
+
+	/* The text, widgets and style the cards are drawn with, and the computer. */
+	error = kl_text_open(&text, argv[2], argv[3]);
+	assert(error == 0);
+	ui = kl_ui_create();
+	assert(ui != NULL);
+	style.text = &text;
+	style.theme = kl_theme_default();
+	style.glass = 0;
+	error = rdp_hosts_parse_target("awe@desk.example:3390", 3389U, &target);
+	assert(error == 0);
+
+	/* The cards as pictures, then the keys, the clicks and the password. */
+	test_pictures(catalogs);
+	test_keys();
+	test_widgets();
+	test_session_window_policy();
+
+	/* Let go of what was made. */
+	kl_canvas_release(&canvas);
+	kl_ui_destroy(ui);
+	kl_text_close(&text);
+	if (failures != 0) {
+		printf("rdp-session-view: FAIL (%d)\n", failures);
+		return 1;
+	}
+
+	/* Succeeded. */
+	printf("rdp-session-view: PASS\n");
+	return 0;
+}
+
 /* Records a check that did not hold. */
 static void
-check(int ok, const char *what, const char *detail)
+check(
+	int ok,
+	const char *what,
+	const char *detail)
 {
 	if (ok)
 		return;
+
+	/* Say which check it was. */
 	printf("FAIL: %s: %s\n", what, detail);
 	failures++;
 }
 
 /* Writes the Japanese catalog and a long one, DIRECTORY/LANGUAGE/rdp.tr. */
 static void
-write_catalogs(const char *directory)
+write_catalogs(
+	const char *directory)
 {
 	char path[2048];
 	FILE *file;
@@ -183,6 +808,7 @@ write_catalogs(const char *directory)
 	size_t language;
 	static const char *const names[] = { "ja", "xx" };
 
+	/* A folder for each language, each with its catalog. */
 	(void)mkdir(directory, 0700);
 	for (language = 0; language < 2; language++) {
 		(void)snprintf(path, sizeof(path), "%s/%s", directory, names[language]);
@@ -191,19 +817,24 @@ write_catalogs(const char *directory)
 		file = fopen(path, "w");
 		assert(file != NULL);
 		for (index = 0; index < TEXTS; index++) {
-			if (language == 0)
+			if (language == 0) {
 				fprintf(file, "msg\t%s\t%s\n", texts[index][0], texts[index][1]);
-			else
+			} else {
 				fprintf(file, "msg\t%s\t%s Überlangewortzusammensetzungohnejedeleerstelle %s\n",
 				    texts[index][0], texts[index][0], texts[index][0]);
+			}
 		}
+
 		assert(fclose(file) == 0);
 	}
 }
 
 /* Writes the canvas as a PPM picture. */
 static void
-write_picture(const char *name, int width, int height)
+write_picture(
+	const char *name,
+	int width,
+	int height)
 {
 	char path[2048];
 	FILE *file;
@@ -211,6 +842,7 @@ write_picture(const char *name, int width, int height)
 	int x;
 	int y;
 
+	/* The size line, then the pixels as red, green and blue. */
 	(void)snprintf(path, sizeof(path), "%s/%s.ppm", out_dir, name);
 	file = fopen(path, "wb");
 	assert(file != NULL);
@@ -223,12 +855,17 @@ write_picture(const char *name, int width, int height)
 			fputc((int)(pixel & 0xffU), file);
 		}
 	}
+
 	assert(fclose(file) == 0);
 }
 
 /* Nothing outside the card, and the card's margins are its ground. */
 static void
-check_card(const struct session_view *view, int width, int height, const char *name)
+check_card(
+	const struct session_view *view,
+	int width,
+	int height,
+	const char *name)
 {
 	const struct kl_rect *panel;
 	uint32_t ground;
@@ -238,6 +875,7 @@ check_card(const struct session_view *view, int width, int height, const char *n
 	int x;
 	int y;
 
+	/* The card inside the window's width. */
 	panel = &view->panel;
 	check(panel->x >= 0 && panel->x + panel->width <= width, "card inside the window's width", name);
 	ground = style.theme->panel;
@@ -249,8 +887,11 @@ check_card(const struct session_view *view, int width, int height, const char *n
 			if (x < panel->x || x >= panel->x + panel->width || y < panel->y || y >= panel->y + panel->height) {
 				if (pixel != GROUND)
 					outside++;
+
 				continue;
 			}
+
+			/* Inside the card: the margins must be ground. */
 			if (y >= panel->y + 16 && y < panel->y + panel->height - 16 &&
 			    (x < panel->x + 8 || x >= panel->x + panel->width - 8) && pixel != ground)
 				margin++;
@@ -259,21 +900,29 @@ check_card(const struct session_view *view, int width, int height, const char *n
 				margin++;
 		}
 	}
+
+	/* Report what was outside and in the margins. */
 	check(outside == 0, "nothing outside the card", name);
 	check(margin == 0, "nothing in the card's margins", name);
 }
 
 /* Sets a view up for a scene and shows it at now. */
 static void
-scene_show(struct session_view *view, const struct scene *scene, uint64_t now)
+scene_show(
+	struct session_view *view,
+	const struct scene *scene,
+	uint64_t now)
 {
 	static struct rdp_host_entry shown;
 	static const char *const old_print = "3f9a21c477e05b1d90ac4e62d81307bfa65c12e98d40f37b6620c95e1ba874d1";
 	static const char *const new_print = "c07e88b24f16a93d111122223333444455556666777788889999aaaa50e72b9c";
 
+	/* The scene's computer, without a user when the scene asks. */
 	shown = target;
 	if (scene->no_user)
 		shown.user[0] = '\0';
+
+	/* The end the card shows. */
 	memset(view, 0, sizeof(*view));
 	view->target = &shown;
 	view->end.reason = scene->reason;
@@ -284,10 +933,14 @@ scene_show(struct session_view *view, const struct scene *scene, uint64_t now)
 	view->store_error = scene->store_error;
 	if (scene->card == SESSION_CARD_CERT_NEW)
 		(void)snprintf(view->end.fingerprint, sizeof(view->end.fingerprint), "%s", old_print);
+
+	/* A changed certificate shows the fingerprint before and after. */
 	if (scene->card == SESSION_CARD_CERT_CHANGED) {
 		(void)snprintf(view->known, sizeof(view->known), "%s", old_print);
 		(void)snprintf(view->end.fingerprint, sizeof(view->end.fingerprint), "%s", new_print);
 	}
+
+	/* Fresh widgets, and the card shown. */
 	kl_ui_destroy(ui);
 	ui = kl_ui_create();
 	assert(ui != NULL);
@@ -296,7 +949,11 @@ scene_show(struct session_view *view, const struct scene *scene, uint64_t now)
 
 /* Draws one frame at a size. */
 static enum session_action
-draw(struct session_view *view, int width, int height, uint64_t now)
+draw(
+	struct session_view *view,
+	int width,
+	int height,
+	uint64_t now)
 {
 	kl_canvas_release(&canvas);
 	assert(kl_canvas_init(&canvas, pixels, (size_t)width, width, height) == 0);
@@ -306,7 +963,8 @@ draw(struct session_view *view, int width, int height, uint64_t now)
 
 /* Every card in every language and size. */
 static void
-test_pictures(const char *catalogs)
+test_pictures(
+	const char *catalogs)
 {
 	static const char *const languages[] = { "en", "ja", "xx" };
 	static const int sizes[][2] = { { 640, 420 }, { 360, 640 } };
@@ -318,6 +976,7 @@ test_pictures(const char *catalogs)
 	int width;
 	int height;
 
+	/* Every language, at every size. */
 	for (language = 0; language < 3; language++) {
 		if (language == 0) {
 			kl_tr_close();
@@ -325,6 +984,8 @@ test_pictures(const char *catalogs)
 			assert(kl_tr_open_directory(catalogs, "rdp", languages[language]) == 0);
 			assert(strcmp(kl_tr("Password"), "Password") != 0);
 		}
+
+		/* Both window sizes. */
 		for (size = 0; size < 2; size++) {
 			width = sizes[size][0];
 			height = sizes[size][1];
@@ -338,34 +999,46 @@ test_pictures(const char *catalogs)
 					check(view.panel.y + view.panel.height <= height, "card fits the window", name);
 				else if (view.panel.y + view.panel.height > height)
 					printf("note: %s: the card is taller than the window\n", name);
+
+				/* Keep the picture to look at. */
 				write_picture(name, width, height);
 			}
 		}
 	}
+
+	/* Back to English. */
 	kl_tr_close();
 }
 
 /* The scene of a name. */
 static const struct scene *
-scene_named(const char *name)
+scene_named(
+	const char *name)
 {
 	size_t index;
+	int compared;
 
+	/* Look the name up; every name asked for is in the table. */
 	for (index = 0; index < SCENES; index++) {
-		if (strcmp(scenes[index].name, name) == 0)
+		compared = strcmp(scenes[index].name, name);
+		if (compared == 0)
 			return &scenes[index];
 	}
+
+	/* Not found: a mistake of the test. */
 	assert(0);
 	return NULL;
 }
 
 /* What the keys choose on their own, and which of them the widgets may see. */
 static void
-test_keys(void)
+test_keys(
+	void)
 {
 	struct session_view view;
 	uint64_t shown;
 
+	/* A changed certificate: Enter does not connect, and no key works at first. */
 	shown = 5000000U;
 	scene_show(&view, scene_named("cert-changed"), shown);
 	check(session_view_key(&view, KL_KEY_ENTER, 0, shown + GUARD) == SESSION_ACTION_CLOSE, "Enter does not connect", "changed");
@@ -379,17 +1052,20 @@ test_keys(void)
 	check(session_view_holds(&view, KL_KEY_ENTER, 0, shown + GUARD) == 1, "Enter is the view's", "changed");
 	check(session_view_holds(&view, KL_KEY_SPACE, 1, shown + GUARD) == 1, "repeated Space held", "changed");
 
+	/* A new certificate: Enter remembers it. */
 	scene_show(&view, scene_named("cert-new"), shown);
 	check(session_view_key(&view, KL_KEY_ENTER, 0, shown + GUARD) == SESSION_ACTION_TRUST, "Enter remembers", "new");
 	check(session_view_key(&view, KL_KEY_ESC, 0, shown + GUARD) == SESSION_ACTION_CLOSE, "Esc closes", "new");
 	check(session_view_key(&view, KL_KEY_ENTER, 1, shown + GUARD) == SESSION_ACTION_NONE, "no repeated Enter", "new");
 	check(session_view_key(&view, 30U, 0, shown + GUARD) == SESSION_ACTION_NONE, "a letter chooses nothing", "new");
 
+	/* Enter cancels a connection and retries an ended one. */
 	scene_show(&view, scene_named("connecting"), shown);
 	check(session_view_key(&view, KL_KEY_ENTER, 0, shown + GUARD) == SESSION_ACTION_CLOSE, "Enter cancels", "connecting");
 	scene_show(&view, scene_named("refused"), shown);
 	check(session_view_key(&view, KL_KEY_ENTER, 0, shown + GUARD) == SESSION_ACTION_RETRY, "Enter retries", "ended");
 
+	/* On the sign-in card Enter is the field's. */
 	scene_show(&view, scene_named("sign-in"), shown);
 	check(session_view_key(&view, KL_KEY_ENTER, 0, shown + GUARD) == SESSION_ACTION_NONE, "sign-in Enter is the field's", "sign-in");
 	check(session_view_holds(&view, KL_KEY_ENTER, 0, shown + GUARD) == 0, "sign-in Enter reaches the field", "sign-in");
@@ -399,7 +1075,10 @@ test_keys(void)
 
 /* Presses a key into the widgets and draws the frame that answers it. */
 static enum session_action
-press(struct session_view *view, uint32_t key, uint64_t now)
+press(
+	struct session_view *view,
+	uint32_t key,
+	uint64_t now)
 {
 	(void)kl_ui_key(ui, key, 1, 0U);
 	(void)kl_ui_key(ui, key, 0, 0U);
@@ -408,7 +1087,11 @@ press(struct session_view *view, uint32_t key, uint64_t now)
 
 /* Clicks a point and draws the frame that answers it. */
 static enum session_action
-click(struct session_view *view, int x, int y, uint64_t now)
+click(
+	struct session_view *view,
+	int x,
+	int y,
+	uint64_t now)
 {
 	(void)kl_ui_pointer_motion(ui, x, y);
 	(void)kl_ui_pointer_button(ui, 1, now);
@@ -418,7 +1101,8 @@ click(struct session_view *view, int x, int y, uint64_t now)
 
 /* The fields, the focused button and clicks. */
 static void
-test_widgets(void)
+test_widgets(
+	void)
 {
 	struct session_view view;
 	const unsigned char *bytes;
@@ -431,6 +1115,7 @@ test_widgets(void)
 	int x;
 	int y;
 
+	/* The cards are shown at 5 s; later is after the guard. */
 	shown = 5000000U;
 	later = shown + 2U * GUARD;
 
@@ -450,6 +1135,8 @@ test_widgets(void)
 		if (bytes[index] != 0U)
 			break;
 	}
+
+	/* No byte of the field is left. */
 	check(index == sizeof(view.password), "wiped field is zero", "sign-in");
 
 	/* With no user the name's field comes first. */
@@ -483,6 +1170,8 @@ test_widgets(void)
 	right_width = kl_button_width(&style, "Do Not Connect");
 	if (right_width < BUTTON_MIN)
 		right_width = BUTTON_MIN;
+
+	/* The button at the bottom right. */
 	x = view.panel.x + view.panel.width - PADDING - 10;
 	y = view.panel.y + view.panel.height - PADDING - 10;
 	check(click(&view, x, y, shown + 1000U) == SESSION_ACTION_NONE, "no click within 500 ms", "changed");
@@ -492,354 +1181,35 @@ test_widgets(void)
 		y -= style.theme->control_height + BUTTON_GAP;
 	else
 		x -= right_width + BUTTON_GAP;
+
+	/* The other button, left of it or above it. */
 	check(click(&view, x, y, later + 1000000U) == SESSION_ACTION_TRUST, "Remember the New Certificate clicked", "changed");
 }
 
-unsigned
-kl_appearance_get(const struct kl_appearance *appearance)
-{
-	(void)appearance;
-	return KL_APPEARANCE_LIGHT;
-}
-
-/* Stand-ins for session-window.c state and password-wipe tests. */
-static char sw_win_storage;
-static char sw_sess_storage;
-static unsigned sw_session_starts;
-static struct rdp_app_end sw_next_end;
-static char sw_last_start_password[128];
-static int sw_frame_ready;
-
-struct kl_window *
-kl_app_window_create(struct kl_app *app, const struct kl_window_options *options)
-{
-	(void)app;
-	(void)options;
-	return (struct kl_window *)(void *)&sw_win_storage;
-}
-
-void
-kl_window_close(struct kl_window *window)
-{
-	(void)window;
-}
-
-int
-kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height)
-{
-	(void)window;
-	(void)width;
-	(void)height;
-	return 0;
-}
-
-int
-kl_window_present(struct kl_window *window, const uint32_t *pixels_in, size_t stride)
-{
-	(void)window;
-	(void)pixels_in;
-	(void)stride;
-	return 0;
-}
-
-int
-kl_window_present_parts(struct kl_window *window, const uint32_t *pixels_in, size_t stride, const struct kl_rect *parts, unsigned count)
-{
-	(void)window;
-	(void)pixels_in;
-	(void)stride;
-	(void)parts;
-	(void)count;
-	return 0;
-}
-
-void
-kl_window_text_input(struct kl_window *window, int enabled)
-{
-	(void)window;
-	(void)enabled;
-}
-
-int
-kl_ui_window_input(struct kl_ui *u, const struct kl_window_event *event)
-{
-	(void)u;
-	(void)event;
-	return 0;
-}
-
-void
-kl_ui_window_text(struct kl_ui *u, struct kl_window *window)
-{
-	(void)u;
-	(void)window;
-}
-
-int
-rdp_store_known_load(const char *folder, const char *host, uint16_t port, char *fingerprint, size_t size)
-{
-	(void)folder;
-	(void)host;
-	(void)port;
-	if (size > 0U)
-		fingerprint[0] = '\0';
-	return 0;
-}
-
-int
-rdp_store_known_save(const char *folder, const char *host, uint16_t port, const char *fingerprint)
-{
-	(void)folder;
-	(void)host;
-	(void)port;
-	(void)fingerprint;
-	return 0;
-}
-
-void
-kl_window_set_fullscreen(struct kl_window *window, int fullscreen)
-{
-	(void)window;
-	(void)fullscreen;
-}
-
-int
-kl_window_fullscreen(const struct kl_window *window)
-{
-	(void)window;
-	return 0;
-}
-
-int
-kl_window_set_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count)
-{
-	(void)window;
-	(void)entries;
-	(void)count;
-	return 0;
-}
-
-int
-kl_window_set_action_state(struct kl_window *window, uint32_t action, unsigned state)
-{
-	(void)window;
-	(void)action;
-	(void)state;
-	return 0;
-}
-
-unsigned
-rdp_key_substitute(uint32_t evdev_code, int ctrl, int alt, int shift, struct rdp_key_step steps[RDP_KEY_STEPS_MAX])
-{
-	(void)evdev_code;
-	(void)ctrl;
-	(void)alt;
-	(void)shift;
-	(void)steps;
-	return 0U;
-}
-
-int
-rdp_evdev_to_scancode(uint32_t evdev_code, uint16_t *scancode, uint16_t *flags)
-{
-	(void)evdev_code;
-	*scancode = 0U;
-	*flags = 0U;
-	return 0;
-}
-
-int
-rdp_app_session_start(struct kl_app *app, struct kl_window *window, const struct rdp_app_target *t, struct rdp_app_session **out)
-{
-	(void)app;
-	(void)window;
-	sw_session_starts++;
-	(void)snprintf(sw_last_start_password, sizeof(sw_last_start_password), "%s", t->password);
-	*out = (struct rdp_app_session *)(void *)&sw_sess_storage;
-	return 0;
-}
-
-void
-rdp_app_session_stop(struct rdp_app_session *session)
-{
-	(void)session;
-}
-
-void
-rdp_app_session_cancel(struct rdp_app_session *session)
-{
-	(void)session;
-}
-
-int
-rdp_app_session_end(struct rdp_app_session *session, struct rdp_app_end *end)
-{
-	(void)session;
-	*end = sw_next_end;
-	return 1;
-}
-
-int
-rdp_app_session_connected(struct rdp_app_session *session)
-{
-	(void)session;
-	return 0;
-}
-
-void
-rdp_app_session_send_key(struct rdp_app_session *session, uint16_t scancode, uint16_t flags)
-{
-	(void)session;
-	(void)scancode;
-	(void)flags;
-}
-
-void
-rdp_app_session_send_mouse(struct rdp_app_session *session, uint16_t flags, uint16_t x, uint16_t y)
-{
-	(void)session;
-	(void)flags;
-	(void)x;
-	(void)y;
-}
-
-void
-rdp_app_session_request_resize(struct rdp_app_session *session, uint32_t width, uint32_t height)
-{
-	(void)session;
-	(void)width;
-	(void)height;
-}
-
-int
-rdp_app_session_take_frame(struct rdp_app_session *session, uint32_t *dst, uint32_t width, uint32_t height, int whole, struct kl_rect *part)
-{
-	(void)session;
-	(void)dst;
-	(void)width;
-	(void)height;
-	(void)whole;
-	(void)part;
-	return RDP_APP_FRAME_NONE;
-}
-
-int
-rdp_app_session_frame_size(struct rdp_app_session *session, uint32_t *width, uint32_t *height)
-{
-	(void)session;
-	if (width != NULL)
-		*width = 640U;
-	if (height != NULL)
-		*height = 480U;
-	return sw_frame_ready;
-}
-
-/* The clipboard of the desktop and of the session, which these cases do not use. */
-int
-kl_window_post(struct kl_window *window, uint32_t code, void *data)
-{
-	(void)window;
-	(void)code;
-	(void)data;
-	return 0;
-}
-
-int
-kl_window_selection_own(const struct kl_window *window, unsigned which)
-{
-	(void)window;
-	(void)which;
-	return 0;
-}
-
-int
-kl_window_can_paste(const struct kl_window *window)
-{
-	(void)window;
-	return 0;
-}
-
-int
-kl_window_copy_items(struct kl_window *window, const struct kl_drag_data *items, size_t count, unsigned flags)
-{
-	(void)window;
-	(void)items;
-	(void)count;
-	(void)flags;
-	return 0;
-}
-
-int
-kl_window_paste_start(struct kl_window *window, unsigned selection, const char *type, size_t limit, int32_t *number)
-{
-	(void)window;
-	(void)selection;
-	(void)type;
-	(void)limit;
-	(void)number;
-	return ENOENT;
-}
-
-int
-kl_window_paste_data(const struct kl_window *window, int32_t number, const void **data, size_t *length)
-{
-	(void)window;
-	(void)number;
-	(void)data;
-	(void)length;
-	return ENOENT;
-}
-
-void
-kl_window_paste_end(struct kl_window *window, int32_t number)
-{
-	(void)window;
-	(void)number;
-}
-
-void
-rdp_app_session_clip_offer(struct rdp_app_session *session, int has_text)
-{
-	(void)session;
-	(void)has_text;
-}
-
-unsigned
-rdp_app_session_clip_take(struct rdp_app_session *session, char **text, size_t *len)
-{
-	(void)session;
-	*text = NULL;
-	*len = 0U;
-	return 0U;
-}
-
-void
-rdp_app_session_clip_give(struct rdp_app_session *session, const char *text, size_t len)
-{
-	(void)session;
-	(void)text;
-	(void)len;
-}
-
-#include "userland/desktop/rdp/session-window.c"
-
+/* Answers whether every byte is zero. */
 static int
-bytes_all_zero(const void *ptr, size_t len)
+bytes_all_zero(
+	const void *ptr,
+	size_t len)
 {
 	const unsigned char *p;
 	size_t i;
 
+	/* Look for a byte that is not zero. */
 	p = (const unsigned char *)ptr;
 	for (i = 0U; i < len; i++) {
 		if (p[i] != 0U)
 			return 0;
 	}
+
+	/* Every byte is zero. */
 	return 1;
 }
 
 /* Verifies that session-window wipes password and routes Try Again to SIGN_IN on all non-cert ends. */
 static void
-test_session_window_policy(void)
+test_session_window_policy(
+	void)
 {
 	static const struct {
 		const char *name;
@@ -862,6 +1232,7 @@ test_session_window_policy(void)
 	unsigned starts_before;
 	size_t i;
 
+	/* Each end of the list on a window of its own. */
 	memset(&app, 0, sizeof(app));
 	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		entry = target;
@@ -879,6 +1250,7 @@ test_session_window_policy(void)
 		sw_next_end.credentials_sent = cases[i].sent;
 		rdp_session_window_post(&app, RDP_APP_POST_END, w->session);
 
+		/* The card shows the end, and the password is gone. */
 		check(w->view.card == SESSION_CARD_ENDED, "ended card shown", cases[i].name);
 		check(bytes_all_zero(w->target.password, sizeof(w->target.password)) == 1,
 		      "window password wiped", cases[i].name);
@@ -939,44 +1311,4 @@ test_session_window_policy(void)
 	rdp_session_window_post(&app, RDP_APP_POST_END, w->session);
 	check(app.sessions[0] == NULL, "window freed after frame test", "frame-wipe");
 	OPENSSL_cleanse(sw_last_start_password, sizeof(sw_last_start_password));
-}
-
-int
-main(int argc, char **argv)
-{
-	char catalogs[1024];
-	int error;
-
-	if (argc != 4) {
-		fprintf(stderr, "usage: rdp-session-view-host-test OUTDIR FONT FALLBACK\n");
-		return 2;
-	}
-	out_dir = argv[1];
-	(void)snprintf(catalogs, sizeof(catalogs), "%s/tr", out_dir);
-	write_catalogs(catalogs);
-
-	error = kl_text_open(&text, argv[2], argv[3]);
-	assert(error == 0);
-	ui = kl_ui_create();
-	assert(ui != NULL);
-	style.text = &text;
-	style.theme = kl_theme_default();
-	style.glass = 0;
-	error = rdp_hosts_parse_target("awe@desk.example:3390", 3389U, &target);
-	assert(error == 0);
-
-	test_pictures(catalogs);
-	test_keys();
-	test_widgets();
-	test_session_window_policy();
-
-	kl_canvas_release(&canvas);
-	kl_ui_destroy(ui);
-	kl_text_close(&text);
-	if (failures != 0) {
-		printf("rdp-session-view: FAIL (%d)\n", failures);
-		return 1;
-	}
-	printf("rdp-session-view: PASS\n");
-	return 0;
 }
