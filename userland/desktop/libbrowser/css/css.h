@@ -145,6 +145,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_HIGHLIGHT 26
 /* The selected text (::selection), which makes no box: a paint asks for its style, as a highlight's. */
 #define CSS_PSEUDO_ELEMENT_SELECTION 27
+/* The text a URL names (::target-text), which makes no box: a paint asks for its style, as a highlight's. */
+#define CSS_PSEUDO_ELEMENT_TARGET_TEXT 28
 /* What a highlight's style was given by its rules (css_style.highlight_declared). */
 #define CSS_HIGHLIGHT_COLOR 0x01u
 #define CSS_HIGHLIGHT_BACKGROUND 0x02u
@@ -152,6 +154,8 @@ struct css_filter {
 #define CSS_HIGHLIGHT_SHADOW 0x08u
 #define CSS_HIGHLIGHT_STROKE 0x10u
 #define CSS_HIGHLIGHT_FILL 0x20u
+/* The color given is currentcolor, with no color of a highlight above: the paint takes that of the layer below. */
+#define CSS_HIGHLIGHT_COLOR_CURRENT 0x40u
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
 #define CSS_VT_LAST 2
@@ -3009,6 +3013,8 @@ struct css_style {
 	uint32_t pseudo_rules;
 	/* The part of pseudo_rules of ::selection rules, which change no box. */
 	uint32_t selection_rules;
+	/* The part of pseudo_rules of ::target-text rules, which change no box either. */
+	uint32_t target_rules;
 
 	/* Flexible boxes: the container's, then the item's. */
 	int flex_direction;
@@ -4302,15 +4308,24 @@ int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *ele
 /* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
 /*
- * Computes the style of an element's ::highlight() of a name from the rules for it, or with no name (NULL) that of its
- * ::selection.  It inherits from the same highlight of the
- * element above (parent_highlight, NULL for none); custom properties are the element's.  Only the properties a highlight takes
- * apply, and highlight_declared tells which the style was given.  0, ENOMEM or another error of the cascade.
+ * Computes the style of an element's highlight pseudo-element from the rules for it: pseudo is CSS_PSEUDO_ELEMENT_HIGHLIGHT
+ * (::highlight(), with its name), _SELECTION (::selection) or _TARGET_TEXT (::target-text), the last two with no name (NULL).
+ * It inherits from the same highlight of the element above (parent_highlight, NULL for none); custom properties are the
+ * element's.  Only the properties a highlight takes apply, and highlight_declared tells which the style was given.  0, ENOMEM
+ * or another error of the cascade.
  */
-int css_engine_compute_highlight(struct css_engine *engine, struct dom_element *element, const struct vm_string *name, const struct css_style *element_style, const struct css_style *parent_highlight, struct css_style *style);
+int css_engine_compute_highlight(struct css_engine *engine, struct dom_element *element, int pseudo, const struct vm_string *name, const struct css_style *element_style, const struct css_style *parent_highlight, struct css_style *style);
+
+/* Tells whether a pseudo-element is one of the highlights (::highlight(), ::selection, ::target-text). */
+int css_pseudo_is_highlight(int pseudo);
 
 /* Tells whether a ::selection rule has matched an element the engine styled: without one a painting has no style to ask for. */
 int css_engine_selection_seen(const struct css_engine *engine);
+/*
+ * Tells the engine whether a painting shows any text a URL names: while none does, a change of the ::target-text rules alone
+ * shows nothing, and the engine tells nobody of it.
+ */
+void css_engine_target_marked(struct css_engine *engine, int marked);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);
