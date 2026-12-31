@@ -2752,6 +2752,8 @@ int bind_surface_event_attach(struct bind_window *window, uint32_t number, vm_va
 int bind_fire_visibility_event(struct vm_cover cover, struct bind_window *window, vm_value target, int skipped);
 /* Makes a trusted PromiseRejectionEvent of the window; the caller has pinned *value's slot. */
 int bind_surface_rejection_event(struct bind_window *window, const char *type, int cancelable, vm_value promise, vm_value reason, vm_value *value, struct bind_event **event);
+/* Makes a trusted WebGLContextEvent of the window; the caller has pinned *value's slot. */
+int bind_surface_webgl_event(struct bind_window *window, const char *type, int cancelable, const char *message, vm_value *value, struct bind_event **event);
 struct dom_node *bind_surface_event_source(const struct bind_event *event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
 void bind_event_set_mouse(const struct bind_window *window, struct bind_event *event, const struct bind_mouse *mouse);

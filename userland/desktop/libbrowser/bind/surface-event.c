@@ -468,6 +468,63 @@ bind_surface_rejection_event(
 }
 
 /*
+ * Makes a trusted WebGLContextEvent of a window, webglcontextlost or the
+ * others by its type, with its status message.  It does not bubble.  The
+ * caller keeps the slot of *value the event is put in alive (pinned); *event
+ * is the event's state, good while the value is.  Nothing is dispatched.
+ */
+int
+bind_surface_webgl_event(
+	struct bind_window *window,
+	const char *type,
+	int cancelable,
+	const char *message,
+	vm_value *value,
+	struct bind_event **event)
+{
+	struct vm_string *atom;
+	struct vm_heap *heap;
+	vm_value text;
+	uint32_t number;
+	size_t mark;
+	int status;
+
+	/* Keeps in a slot the message, read after calls that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	text = VM_VALUE_UNDEFINED;
+	vm_pin_local(heap, &text);
+
+	/* The interface the event is of, and its type. */
+	status = bind_surface_number("WebGLContextEvent", &number);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	atom = vm_atom_from_ascii(heap, type);
+	if (atom == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* The Event the binding makes, then of the table's interface. */
+	status = bind_event_create(window, BIND_EVENT, atom, value, event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	(*event)->trusted = 1;
+	(*event)->cancelable = cancelable;
+	status = bind_surface_event_attach(window, number, *value, *event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The status message. */
+	status = bind_string(window->realm, message, &text);
+	if (status == 0)
+		status = surface_event_put(window, *event, "statusMessage", text);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the event is made. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
  * Fires contentvisibilityautostatechange, a ContentVisibilityAutoStateChangeEvent that bubbles, at an element's wrapper:
  * skipped says whether the element's content is skipped now.  The caller keeps the wrapper alive.
  */
