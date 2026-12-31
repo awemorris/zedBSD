@@ -6,8 +6,8 @@
  */
 
 /*
- * The WebGL context (WebGLRenderingContext) of a canvas element, as the rest
- * of libbrowser's bindings see it.  webgl.c is the context, webgl-call.c the
+ * The WebGL context (WebGLRenderingContext) of a canvas element or an
+ * OffscreenCanvas, as the rest of libbrowser's bindings see it.  webgl.c is the context, webgl-call.c the
  * conversion of a page's arguments, webgl-state.c, webgl-buffer.c,
  * webgl-texture.c, webgl-framebuffer.c, webgl-program.c and webgl-uniform.c
  * its operations and webgl-object.c the page's objects; webgl-none.c answers every call of this header in a build
@@ -22,6 +22,9 @@
 
 /* The state behind a WebGLRenderingContext: a body that never moves. */
 struct bind_webgl;
+
+/* An OffscreenCanvas (bind/canvas-offscreen.h). */
+struct canvas_offscreen;
 
 /* Tells whether BROWSER_WEBGL asks for WebGL; the environment is read once in the process. */
 int bind_webgl_shown(void);
@@ -39,6 +42,14 @@ struct bind_webgl *bind_webgl_of(const struct vm_object *context);
  * which.  May run script.  0, ENOMEM or VM_THROWN.
  */
 int bind_webgl_make(struct vm_realm *realm, struct dom_element *element, vm_value options, struct vm_object **made);
+
+/*
+ * Makes the context of an OffscreenCanvas that has none, and attaches it, as
+ * bind_webgl_make does.  *made stays NULL also when a script made a context
+ * or transferred the canvas while the attributes were read; the canvas tells
+ * which.  May run script.  0, ENOMEM or VM_THROWN.
+ */
+int bind_webgl_offscreen_make(struct vm_realm *realm, struct canvas_offscreen *offscreen, vm_value options, struct vm_object **made);
 
 /* The picture as the page shows it, of the natural size width by height; NULL for none. */
 const struct img_bitmap *bind_webgl_shown_picture(struct bind_webgl *webgl, int width, int height);

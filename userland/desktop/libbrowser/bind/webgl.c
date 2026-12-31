@@ -6,9 +6,10 @@
  */
 
 /*
- * The WebGL context of a canvas element (WebGLRenderingContext), over the
- * layer of webgl/webgl.h: getContext, the picture the page shows, the picture
- * a script takes of the canvas and the closing.
+ * The WebGL context of a canvas element or an OffscreenCanvas
+ * (WebGLRenderingContext), over the layer of webgl/webgl.h: getContext, the
+ * picture the page shows, the picture a script takes of the canvas and the
+ * closing.
  *
  * The context's object has a body that never moves, which keeps its canvas
  * and the picture the page shows of it.  What the layer gave (the context,
@@ -19,6 +20,10 @@
  * that goes closes its records at once.  A context that drew gives the page
  * its picture at the next rendering update, as a shared image the canvas
  * shows without its pixels passing through the processor.
+ *
+ * An OffscreenCanvas is not composited: its drawing buffer goes on as it is,
+ * and only one with a placeholder gives it away at a rendering update
+ * (canvas-placeholder.c).
  *
  * A script that takes the canvas as a picture (toDataURL, drawImage and the
  * like) is given the drawing buffer read back into pixels, which the body
@@ -208,6 +213,27 @@ bind_webgl_make(
 
 	/* The context of an element. */
 	status = webgl_context_make(realm, element, NULL, options, made);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the context, or none. */
+	return 0;
+}
+
+/*
+ * Makes the context of an OffscreenCanvas that has none.
+ */
+int
+bind_webgl_offscreen_make(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen,
+	vm_value options,
+	struct vm_object **made)
+{
+	int status;
+
+	/* The context of an OffscreenCanvas. */
+	status = webgl_context_make(realm, NULL, offscreen, options, made);
 	if (status != 0)
 		return status;
 

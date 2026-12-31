@@ -71,6 +71,25 @@ bind_webgl_make(
 }
 
 /*
+ * Makes no context.
+ */
+int
+bind_webgl_offscreen_make(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen,
+	vm_value options,
+	struct vm_object **made)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(offscreen);
+	UNUSED_PARAMETER(options);
+
+	/* Succeeded: none is made. */
+	*made = NULL;
+	return 0;
+}
+
+/*
  * Gives no picture.
  */
 const struct img_bitmap *
