@@ -12,8 +12,11 @@
  *
  * /dev/graphics owns the display, so character output lives here beside the
  * graphics backend rather than in the HAL. This layer owns the cell array,
- * the cursor, scrolling and glyph drawing; /dev/console owns the terminal
- * discipline above it.
+ * the cursor and scrolling; /dev/console owns the terminal discipline above
+ * it.  On a framebuffer the screen looks as the loader's text screen does,
+ * a grid of characters in the middle of a white screen
+ * (drivers/generic/text-draw.h), and goes on from the hardware layer's early
+ * console; without a framebuffer the VGA text memory holds the cells.
  */
 
 #include <uapi/errno.h>
@@ -31,9 +34,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "drivers/generic/text-draw.h"
 #include "backend.h"
 #include "early-screen.h"
-#include "font.h"
 #include "splash.h"
 #include "text.h"
 #include "../serial-mirror.h"
@@ -41,9 +44,6 @@
 #ifdef KERN_TEST_TEXT_END_SECONDS
 #include <drivers/kapi/platform.h>
 #endif
-
-#define TEXT_GLYPH_WIDTH	8U
-#define TEXT_GLYPH_HEIGHT	16U
 
 /*
  * How often the splash's spinner is looked at while no line comes, and how
@@ -53,10 +53,6 @@
  */
 #define TEXT_SPLASH_TICK_MS	25U
 #define TEXT_SPLASH_TICKS_MAX	4800U
-
-/* Bounds the static cell array; 1920x1080 needs 240x67. */
-#define TEXT_MAX_COLUMNS	240U
-#define TEXT_MAX_ROWS		68U
 
 /* How many times a fatal stop tries text_lock before it draws without it. */
 #define TEXT_FATAL_LOCK_SPINS	50000000U
@@ -79,6 +75,8 @@
 #define TEXT_VGA_OFFSET		0x00018000U
 #define TEXT_VGA_COLUMNS	80U
 #define TEXT_VGA_ROWS		25U
+#define TEXT_VGA_CELL_WIDTH	8U
+#define TEXT_VGA_CELL_HEIGHT	16U
 #define TEXT_VGA_CRTC_INDEX	0x03d4U
 #define TEXT_VGA_CRTC_DATA	0x03d5U
 #define TEXT_VGA_CURSOR_HIGH	0x0eU
@@ -95,7 +93,7 @@ enum text_surface {
 };
 
 /* One VGA text cell: character in the low byte, attribute in the high byte. */
-static uint16_t text_cells[TEXT_MAX_ROWS * TEXT_MAX_COLUMNS];
+static uint16_t text_cells[DRV_TEXT_ROWS * DRV_TEXT_COLUMNS];
 
 /*
  * The scratch the early console's cells are copied into before they are
@@ -106,16 +104,19 @@ static uint16_t text_cells[TEXT_MAX_ROWS * TEXT_MAX_COLUMNS];
 static struct pcat_early_screen_copy text_early_copy;
 
 static struct spinlock text_lock;
-static volatile uint32_t *text_pixels;
-static unsigned text_stride;
-static unsigned text_origin_x;
-static unsigned text_origin_y;
+
+/*
+ * Where the grid stands on the screen and the memory it is drawn into (no
+ * pixels for text memory, or while the framebuffer is not mapped); the
+ * columns and rows of the grid.
+ */
+static struct drv_text_layout text_layout;
+static struct drv_text_surface text_target;
 static unsigned text_columns;
 static unsigned text_rows;
 static unsigned text_cursor_row;
 static unsigned text_cursor_column;
 static int text_cursor_visible = 1;
-static int text_rgbx;
 static int text_ready;
 static enum text_surface text_surface;
 static volatile uint16_t *text_vram;
@@ -124,11 +125,15 @@ static volatile uint16_t *text_vram;
  * A quiet console (the boot parameter kmsg=quiet): the cells
  * are kept but not drawn, so the boot logo stays on the screen, until the
  * console is revealed (a reader on it, a diagnostic that bypasses the log).
- * The framebuffer's height is kept to clear the logo then.  Protected by
- * text_lock.
+ * Protected by text_lock.
  */
 static int text_hidden;
-static unsigned text_framebuffer_height;
+
+/*
+ * Whether the console was hidden when it was suspended: one revealed while
+ * it could not draw has to be drawn when it goes on.  Protected by text_lock.
+ */
+static int text_hidden_at_suspend;
 
 /*
  * Whether the splash's spinner has ended for good (a display was taken
@@ -176,17 +181,9 @@ static volatile int text_end_test_done;
 static int text_end_test_started;
 #endif
 
-/* The standard VGA palette the attribute byte indexes. */
-static const uint32_t text_palette[16] = {
-	0x000000U, 0x0000aaU, 0x00aa00U, 0x00aaaaU,
-	0xaa0000U, 0xaa00aaU, 0xaa5500U, 0xaaaaaaU,
-	0x555555U, 0x5555ffU, 0x55ff55U, 0x55ffffU,
-	0xff5555U, 0xff55ffU, 0xffff55U, 0xffffffU
-};
-
-static uint32_t text_color(unsigned index);
 static void draw_cell_locked(unsigned row, unsigned column, int cursor);
 static void redraw_locked(void);
+static void paint_locked(void);
 static void scroll_locked(void);
 static void putc_locked(int character);
 static void screen_putc_locked(int character);
@@ -208,24 +205,23 @@ static void text_end_test(void *argument);
 /*
  * Renders retained text cells into an independent RAM image without reading display memory.
  *
- * The existing cell and glyph renderer is serialized while only its destination changes.
- * Cursor, cell contents, live surface and output readiness are restored before unlocking.
+ * The image is the whole screen, its margins white, at half its size when the
+ * characters are drawn at twice their size; a quiet console's image is black.
+ * Only the image is drawn into, under the text lock.
  */
 int
 drv_pcat_text_snapshot(
 	struct kern_text_snapshot *snapshot)
 {
-	volatile uint32_t *previous_pixels;
-	enum text_surface previous_surface;
-	unsigned previous_stride;
-	unsigned previous_origin_x;
-	unsigned previous_origin_y;
+	struct drv_text_surface surface;
+	struct drv_text_layout layout;
+	uint32_t letter;
+	uint32_t paper;
 	unsigned long irq;
 	size_t required;
-	size_t index;
-	int previous_rgbx;
-	int previous_ready;
-	int previous_hidden;
+	unsigned scale;
+	unsigned row;
+	unsigned index;
 
 	/* Rejects an absent request before acquiring the renderer's state lock. */
 	if (snapshot == NULL)
@@ -242,10 +238,12 @@ drv_pcat_text_snapshot(
 		return ENODEV;
 	}
 
-	/* The fixed cell-array limits bound these products below eight megabytes. */
-	snapshot->width = text_columns * TEXT_GLYPH_WIDTH;
-	snapshot->height = text_rows * TEXT_GLYPH_HEIGHT;
+	/* The screen's size bounds these products; the grid's rows end at text_bottom. */
+	scale = text_layout.scale;
+	snapshot->width = text_target.width / scale;
+	snapshot->height = text_target.height / scale;
 	snapshot->stride = snapshot->width * sizeof(uint32_t);
+	snapshot->text_bottom = text_layout.top / scale + text_rows * (text_layout.cell_height / scale);
 	required = (size_t)snapshot->stride * snapshot->height;
 
 	/* Geometry queries never touch a pixel destination. */
@@ -262,76 +260,47 @@ drv_pcat_text_snapshot(
 		return ENOSPC;
 	}
 
+	/* The image as a surface of its own, tightly packed BGRA8888. */
+	surface.pixels = snapshot->pixels;
+	surface.width = snapshot->width;
+	surface.height = snapshot->height;
+	surface.stride = snapshot->width;
+	surface.count = (uint64_t)snapshot->width * snapshot->height;
+	surface.rgbx = 0;
+
 	/*
 	 * A quiet console shows none of its text: its image is
 	 * black, so a display given back to the console between two graphical
 	 * owners (the greeter and the session) stays dark until it is revealed.
 	 */
 	if (text_hidden) {
-		for (index = 0; index < required / sizeof(uint32_t); index++)
-			snapshot->pixels[index] = 0U;
+		drv_text_fill(&surface, 0U, 0U, surface.width, surface.height, 0U);
 		spin_unlock_irqrestore(&text_lock, irq);
 		return 0;
 	}
 
-	/* Saves the live destination while preserving all authoritative character and cursor state. */
-	previous_pixels = text_pixels;
-	previous_surface = text_surface;
-	previous_stride = text_stride;
-	previous_origin_x = text_origin_x;
-	previous_origin_y = text_origin_y;
-	previous_rgbx = text_rgbx;
-	previous_ready = text_ready;
-	previous_hidden = text_hidden;
+	/* The grid at the image's size. */
+	layout = text_layout;
+	layout.scale = 1U;
+	layout.cell_width /= scale;
+	layout.cell_height /= scale;
+	layout.left /= scale;
+	layout.top /= scale;
 
-	/* Redirects the already initialized glyph renderer to tightly packed BGRA8888 RAM. */
-	text_pixels = snapshot->pixels;
-	text_surface = TEXT_SURFACE_FRAMEBUFFER;
-	text_stride = snapshot->width;
-	text_origin_x = 0U;
-	text_origin_y = 0U;
-	text_rgbx = 0;
-	text_ready = 1;
-	text_hidden = 0;
-	redraw_locked();
-	draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
-
-	/* Restores every temporary target field before other console writers can enter. */
-	text_pixels = previous_pixels;
-	text_surface = previous_surface;
-	text_stride = previous_stride;
-	text_origin_x = previous_origin_x;
-	text_origin_y = previous_origin_y;
-	text_rgbx = previous_rgbx;
-	text_ready = previous_ready;
-	text_hidden = previous_hidden;
+	/* White paper, the rows of cells, and the cursor. */
+	drv_text_colors(DRV_PCAT_TEXT_ATTRIB_NORMAL, 0, &letter, &paper);
+	drv_text_fill(&surface, 0U, 0U, surface.width, surface.height, paper);
+	for (row = 0; row < text_rows; row++)
+		drv_text_draw(&surface, &layout, row, 0U, &text_cells[row * text_columns], text_columns, 0);
+	if (text_cursor_row < text_rows && text_cursor_column < text_columns) {
+		index = text_cursor_row * text_columns + text_cursor_column;
+		drv_text_draw(&surface, &layout, text_cursor_row, text_cursor_column, &text_cells[index], 1U, text_cursor_visible);
+	}
 
 	spin_unlock_irqrestore(&text_lock, irq);
 
 	/* Succeeded: the independent snapshot contains all retained cells and the current cursor. */
 	return 0;
-}
-
-/*
- * Converts one palette index to the framebuffer pixel format.
- */
-static uint32_t
-text_color(
-	unsigned index)
-{
-	uint32_t rgb;
-
-	/* Selects the palette entry for this attribute nibble. */
-	rgb = text_palette[index & 15U];
-
-	/* Swaps the red and blue channels for an RGBX framebuffer. */
-	if (text_rgbx) {
-		return ((rgb & 0x00ff0000U) >> 16) | (rgb & 0x0000ff00U) |
-		    ((rgb & 0x000000ffU) << 16);
-	}
-
-	/* Reports the native BGRX value. */
-	return rgb;
 }
 
 /*
@@ -343,18 +312,7 @@ draw_cell_locked(
 	unsigned column,
 	int cursor)
 {
-	uint8_t glyph[32];
-	unsigned glyph_width;
-	unsigned glyph_height;
-	unsigned first_x;
-	unsigned first_y;
-	unsigned line;
-	unsigned dot;
-	uint16_t cell;
-	uint8_t attribute;
-	uint32_t foreground;
-	uint32_t background;
-	uint32_t pixel;
+	uint16_t *cell;
 
 	/* Rejects a cell outside the live geometry. */
 	if (!text_ready || row >= text_rows || column >= text_columns)
@@ -364,60 +322,18 @@ draw_cell_locked(
 	if (text_hidden)
 		return;
 
-	/* Decodes the stored character and attribute. */
-	cell = text_cells[row * text_columns + column];
-	attribute = (uint8_t)(cell >> 8);
+	cell = &text_cells[row * text_columns + column];
 
 	/*
 	 * Text memory takes the cell word as it stands. The cursor is the
 	 * CRTC's own, so this surface never inverts a cell to show it.
 	 */
 	if (text_surface == TEXT_SURFACE_VGA_TEXT) {
-		text_vram[row * text_columns + column] = cell;
+		text_vram[row * text_columns + column] = *cell;
 		return;
 	}
 
-	/* Inverts the cell colours while drawing the cursor. */
-	if (cursor)
-		attribute = (uint8_t)((attribute << 4) | (attribute >> 4));
-	foreground = text_color(attribute & 15U);
-	background = text_color((attribute >> 4) & 15U);
-
-	/*
-	 * Falls back to a blank cell when the font has no such glyph. The
-	 * font reports success as 1.
-	 */
-	if (!drv_pcat_font_get_glyph((uint8_t)cell, glyph, &glyph_width,
-				     &glyph_height)) {
-		glyph_width = TEXT_GLYPH_WIDTH;
-		glyph_height = TEXT_GLYPH_HEIGHT;
-		for (line = 0; line < TEXT_GLYPH_HEIGHT; line++)
-			glyph[line] = 0;
-	}
-
-	/* Clamps a font whose cell exceeds this layer's fixed geometry. */
-	if (glyph_width > TEXT_GLYPH_WIDTH)
-		glyph_width = TEXT_GLYPH_WIDTH;
-	if (glyph_height > TEXT_GLYPH_HEIGHT)
-		glyph_height = TEXT_GLYPH_HEIGHT;
-
-	/* Computes the pixel origin of this cell. */
-	first_x = text_origin_x + column * TEXT_GLYPH_WIDTH;
-	first_y = text_origin_y + row * TEXT_GLYPH_HEIGHT;
-
-	/* Paints every dot of the cell. */
-	for (line = 0; line < TEXT_GLYPH_HEIGHT; line++) {
-		for (dot = 0; dot < TEXT_GLYPH_WIDTH; dot++) {
-			pixel = background;
-
-			/* Selects the foreground for a set glyph dot. */
-			if (line < glyph_height && dot < glyph_width &&
-			    (glyph[line] & (0x80U >> dot)) != 0)
-				pixel = foreground;
-			text_pixels[(size_t)(first_y + line) * text_stride +
-			    first_x + dot] = pixel;
-		}
-	}
+	drv_text_draw(&text_target, &text_layout, row, column, cell, 1U, cursor);
 }
 
 /*
@@ -430,11 +346,47 @@ redraw_locked(
 	unsigned row;
 	unsigned column;
 
-	/* Paints the complete grid. */
-	for (row = 0; row < text_rows; row++) {
-		for (column = 0; column < text_columns; column++)
-			draw_cell_locked(row, column, 0);
+	/* Nothing is drawn while the console is off the screen. */
+	if (!text_ready || text_hidden)
+		return;
+
+	/* Text memory takes the cells one by one. */
+	if (text_surface == TEXT_SURFACE_VGA_TEXT) {
+		for (row = 0; row < text_rows; row++) {
+			for (column = 0; column < text_columns; column++)
+				draw_cell_locked(row, column, 0);
+		}
+		return;
 	}
+
+	/* A framebuffer takes each row of cells at once. */
+	for (row = 0; row < text_rows; row++)
+		drv_text_draw(&text_target, &text_layout, row, 0U, &text_cells[row * text_columns], text_columns, 0);
+}
+
+/*
+ * Paints the whole framebuffer with the paper, the margins around the grid
+ * too, then draws the cells and the cursor.  What cannot be drawn is left.
+ */
+static void
+paint_locked(
+	void)
+{
+	uint32_t letter;
+	uint32_t paper;
+
+	/* The paper under the grid and around it. */
+	if (text_ready && !text_hidden && text_surface == TEXT_SURFACE_FRAMEBUFFER) {
+		drv_text_colors(DRV_PCAT_TEXT_ATTRIB_NORMAL, 0, &letter, &paper);
+		drv_text_fill(&text_target, 0U, 0U, text_target.width, text_target.height, paper);
+	}
+
+	redraw_locked();
+	draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
+	vga_cursor_locked();
+
+	/* Pushes the write-combined stores out to the display. */
+	kern_io_write_barrier();
 }
 
 /*
@@ -452,6 +404,7 @@ static void
 scroll_locked(
 	void)
 {
+	const struct drv_text_surface *surface;
 	unsigned row;
 	unsigned column;
 	uint16_t blank;
@@ -461,23 +414,31 @@ scroll_locked(
 	blank = (uint16_t)((text_cells[text_cursor_row * text_columns] &
 	    0xff00U) | (uint16_t)' ');
 
-	/* Shifts the stored rows up by one, drawing the cells that changed. */
-	for (row = 1; row < text_rows; row++) {
-		for (column = 0; column < text_columns; column++) {
-			value = text_cells[row * text_columns + column];
-			if (text_cells[(row - 1U) * text_columns + column] == value)
-				continue;
-			text_cells[(row - 1U) * text_columns + column] = value;
-			draw_cell_locked(row - 1U, column, 0);
+	if (text_surface == TEXT_SURFACE_VGA_TEXT) {
+		/* Shifts the stored rows up by one, drawing the cells that changed. */
+		for (row = 1; row < text_rows; row++) {
+			for (column = 0; column < text_columns; column++) {
+				value = text_cells[row * text_columns + column];
+				if (text_cells[(row - 1U) * text_columns + column] == value)
+					continue;
+				text_cells[(row - 1U) * text_columns + column] = value;
+				draw_cell_locked(row - 1U, column, 0);
+			}
 		}
-	}
 
-	/* Empties the last row, drawing the cells that were not blank already. */
-	for (column = 0; column < text_columns; column++) {
-		if (text_cells[(text_rows - 1U) * text_columns + column] == blank)
-			continue;
-		text_cells[(text_rows - 1U) * text_columns + column] = blank;
-		draw_cell_locked(text_rows - 1U, column, 0);
+		/* Empties the last row, drawing the cells that were not blank already. */
+		for (column = 0; column < text_columns; column++) {
+			if (text_cells[(text_rows - 1U) * text_columns + column] == blank)
+				continue;
+			text_cells[(text_rows - 1U) * text_columns + column] = blank;
+			draw_cell_locked(text_rows - 1U, column, 0);
+		}
+	} else {
+		/* Only the cells move while nothing can be drawn. */
+		surface = NULL;
+		if (text_ready && !text_hidden)
+			surface = &text_target;
+		drv_text_scroll(surface, &text_layout, text_cells, blank);
 	}
 
 	/* The cell under the cursor is drawn without the cursor's image whatever it held. */
@@ -610,10 +571,15 @@ drv_pcat_text_init(
 {
 	struct pcat_early_screen_target target;
 	enum pcat_early_screen_result result;
+	struct drv_text_layout layout;
+	volatile uint32_t *pixels;
 	const char *early_reason;
 	uint64_t physical;
 	unsigned width;
 	unsigned height;
+	unsigned stride;
+	int rgbx;
+	int laid;
 	unsigned index;
 	unsigned row;
 	unsigned column;
@@ -632,28 +598,25 @@ drv_pcat_text_init(
 	early_kept = 0;
 	row = 0;
 	column = 0;
-	if (drv_pcat_graphics_backend_get_framebuffer(&text_pixels, &width,
-						      &height, &text_stride,
-						      &text_rgbx)) {
+	laid = 0;
+	if (drv_pcat_graphics_backend_get_framebuffer(&pixels, &width,
+						      &height, &stride,
+						      &rgbx))
+		laid = drv_text_layout_make(&layout, width, height);
+	if (laid) {
 		irq = spin_lock_irqsave(&text_lock);
 		text_surface = TEXT_SURFACE_FRAMEBUFFER;
 
-		/* Derives the grid from the framebuffer and cell size. */
-		text_framebuffer_height = height;
-		text_columns = width / TEXT_GLYPH_WIDTH;
-		text_rows = height / TEXT_GLYPH_HEIGHT;
-		if (text_columns > TEXT_MAX_COLUMNS)
-			text_columns = TEXT_MAX_COLUMNS;
-		if (text_rows > TEXT_MAX_ROWS)
-			text_rows = TEXT_MAX_ROWS;
-
-		/*
-		 * The grid starts at the top left, where the early console drew,
-		 * so that the screen goes on without a jump; what does not fill a
-		 * whole cell stays black at the right and the bottom.
-		 */
-		text_origin_x = 0U;
-		text_origin_y = 0U;
+		/* The loader's grid on the framebuffer, where the early console drew. */
+		text_layout = layout;
+		text_columns = layout.columns;
+		text_rows = layout.rows;
+		text_target.pixels = pixels;
+		text_target.width = width;
+		text_target.height = height;
+		text_target.stride = stride;
+		text_target.count = (uint64_t)stride * height;
+		text_target.rgbx = rgbx;
 	} else {
 		irq = spin_lock_irqsave(&text_lock);
 
@@ -678,7 +641,7 @@ drv_pcat_text_init(
 	 */
 	text_hidden = kern_log_quiet();
 	if (text_hidden && text_surface == TEXT_SURFACE_FRAMEBUFFER)
-		drv_pcat_splash_retarget(text_pixels);
+		drv_pcat_splash_retarget(text_target.pixels);
 
 	/*
 	 * A loud boot goes on from what the early console drew: its cells and
@@ -693,14 +656,14 @@ drv_pcat_text_init(
 		early_reason = "absent";
 	} else {
 		target.physical = physical;
-		target.width = width;
-		target.height = height;
-		target.stride = text_stride;
-		target.rgbx = text_rgbx;
-		target.origin_x = 0U;
-		target.origin_y = 0U;
-		target.cell_width = TEXT_GLYPH_WIDTH;
-		target.cell_height = TEXT_GLYPH_HEIGHT;
+		target.width = text_target.width;
+		target.height = text_target.height;
+		target.stride = text_target.stride;
+		target.rgbx = text_target.rgbx;
+		target.origin_x = text_layout.left;
+		target.origin_y = text_layout.top;
+		target.cell_width = text_layout.cell_width;
+		target.cell_height = text_layout.cell_height;
 		target.columns = text_columns;
 		target.rows = text_rows;
 		target.cells = text_cells;
@@ -719,10 +682,12 @@ drv_pcat_text_init(
 		}
 	}
 
-	/* Draws the empty grid unless the early console's screen was kept. */
-	if (!early_kept)
-		redraw_locked();
-	vga_cursor_locked();
+	/* Paints the screen and the empty grid unless the early console's screen was kept. */
+	if (early_kept) {
+		vga_cursor_locked();
+	} else {
+		paint_locked();
+	}
 	spin_unlock_irqrestore(&text_lock, irq);
 
 	/* Says, outside the lock, what became of the early console's screen. */
@@ -768,8 +733,22 @@ vga_text_attach_locked(
 	text_surface = TEXT_SURFACE_VGA_TEXT;
 	text_columns = TEXT_VGA_COLUMNS;
 	text_rows = TEXT_VGA_ROWS;
-	text_origin_x = 0;
-	text_origin_y = 0;
+
+	/* The text memory's 8x16 cells, for a snapshot of them; no pixels to draw on. */
+	text_layout.gallant = 0;
+	text_layout.scale = 1U;
+	text_layout.columns = TEXT_VGA_COLUMNS;
+	text_layout.rows = TEXT_VGA_ROWS;
+	text_layout.cell_width = TEXT_VGA_CELL_WIDTH;
+	text_layout.cell_height = TEXT_VGA_CELL_HEIGHT;
+	text_layout.left = 0U;
+	text_layout.top = 0U;
+	text_target.pixels = NULL;
+	text_target.width = TEXT_VGA_COLUMNS * TEXT_VGA_CELL_WIDTH;
+	text_target.height = TEXT_VGA_ROWS * TEXT_VGA_CELL_HEIGHT;
+	text_target.stride = text_target.width;
+	text_target.count = 0U;
+	text_target.rgbx = 0;
 
 	/* Reports an attached surface. */
 	return 1;
@@ -1065,11 +1044,12 @@ drv_pcat_text_suspend(
 
 	/* Holds the cell array but stops painting. */
 	text_ready = 0;
+	text_hidden_at_suspend = text_hidden;
 	spin_unlock_irqrestore(&text_lock, irq);
 }
 
 /*
- * Restores text rendering and repaints the retained screen.
+ * Restores text rendering and repaints the retained screen, the margins too.
  */
 void
 drv_pcat_text_resume(
@@ -1082,11 +1062,33 @@ drv_pcat_text_resume(
 	if (!text_ended && text_surface != TEXT_SURFACE_NONE && text_columns != 0 &&
 	    text_rows != 0) {
 		text_ready = 1;
-		redraw_locked();
-		draw_cell_locked(text_cursor_row, text_cursor_column,
-				 text_cursor_visible);
-		vga_cursor_locked();
-		kern_io_write_barrier();
+		paint_locked();
+	}
+	spin_unlock_irqrestore(&text_lock, irq);
+}
+
+/*
+ * Draws again after a suspend during which nothing else drew on the screen
+ * (only its mapping changed): the screen already shows the cells, so nothing
+ * is painted, unless the console was revealed while it could not draw.
+ */
+void
+drv_pcat_text_continue(
+	void)
+{
+	unsigned long irq;
+
+	/* On the same conditions as a resume. */
+	irq = spin_lock_irqsave(&text_lock);
+	if (!text_ended && text_surface != TEXT_SURFACE_NONE && text_columns != 0 &&
+	    text_rows != 0) {
+		text_ready = 1;
+		if (text_hidden != text_hidden_at_suspend) {
+			paint_locked();
+		} else {
+			vga_cursor_locked();
+			kern_io_write_barrier();
+		}
 	}
 	spin_unlock_irqrestore(&text_lock, irq);
 }
@@ -1123,41 +1125,27 @@ drv_pcat_text_progress(
 }
 
 /*
- * Shows a quiet console: the screen is cleared (the boot logo goes) and the
- * retained cells and the cursor are drawn.
+ * Shows a quiet console: the screen is painted white (the boot logo goes) and
+ * the retained cells and the cursor are drawn.
  */
 void
 drv_pcat_text_reveal(
 	void)
 {
-	volatile uint32_t *pixels;
 	unsigned long irq;
-	size_t count;
-	size_t index;
 
-	/* Clears the logo and draws the retained text, once. */
+	/* Paints over the logo and draws the retained text, once. */
 	irq = spin_lock_irqsave(&text_lock);
 
 	/* A console already shown is left as it is. */
 	if (text_hidden) {
 		text_hidden = 0;
 
-		/* The splash goes with the clear, and its spinner stops. */
+		/* The splash goes with the painting, and its spinner stops. */
 		drv_pcat_splash_stop();
 
-		/* The whole framebuffer black, then the text, while the surface is drawn to. */
-		if (text_ready && text_surface == TEXT_SURFACE_FRAMEBUFFER && text_pixels != NULL) {
-			pixels = text_pixels;
-			count = (size_t)text_stride * text_framebuffer_height;
-			for (index = 0; index < count; index++)
-				pixels[index] = 0U;
-		}
-
-		/* The cells, the cursor, and the hardware cursor of text memory. */
-		redraw_locked();
-		draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
-		vga_cursor_locked();
-		kern_io_write_barrier();
+		/* The whole screen, while the surface is drawn to. */
+		paint_locked();
 	}
 
 	/* Lets the other console writers draw again. */
@@ -1227,9 +1215,6 @@ void
 drv_pcat_text_reveal_fatal(
 	void)
 {
-	volatile uint32_t *pixels;
-	size_t count;
-	size_t index;
 	int locked;
 
 	/* Takes text_lock unless this CPU holds it already or another holds it too long. */
@@ -1252,22 +1237,13 @@ drv_pcat_text_reveal_fatal(
 	    text_rows != 0)
 		text_ready = 1;
 
-	/* The whole framebuffer black, so the graphics under the text go. */
-	if (text_ready && text_surface == TEXT_SURFACE_FRAMEBUFFER &&
-	    text_pixels != NULL) {
-		pixels = text_pixels;
-		count = (size_t)text_stride * text_framebuffer_height;
-		for (index = 0; index < count; index++)
-			pixels[index] = 0U;
-	}
-
-	/* The cells, the cursor, and the hardware cursor of text memory. */
-	redraw_locked();
-	draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
-	vga_cursor_locked();
-
-	/* The write-combined stores reach the display before the stop goes on. */
-	kern_io_write_barrier();
+	/*
+	 * The whole framebuffer white, so the graphics under the text go, then
+	 * the cells and the cursor; whatever the screen showed, nothing of it is
+	 * taken to be the cells.  The painting pushes the write-combined stores
+	 * to the display before the stop goes on.
+	 */
+	paint_locked();
 
 	/* Gives the lock back when it was taken. */
 	if (locked)
@@ -1466,28 +1442,29 @@ drv_pcat_text_end(
  * boot framebuffer back.
  *
  * The surface must be the one the console drew on (the backend compares it).
- * The new mapping is made black before anything draws on it, outside the
- * text lock, because the fill of a whole screen takes long and the lock
+ * The new mapping is painted whole before anything else draws on it, outside
+ * the text lock, because the fill of a whole screen takes long and the lock
  * keeps interrupts off; no writer draws on it while text_ended is set.  The
  * lock then covers only the switch to the mapping and the redraw of the
- * cells.  A quiet console draws nothing (the cells wait for a reveal), the
- * splash and the graphics paths stay ended.  Returns 0 (also for a console
- * that never left), ENOTSUP when this surface cannot come back, or what the
- * backend returns.  Thread context; it may sleep.
+ * cells.  The paper is white, or black for a quiet console, which draws
+ * nothing else (the cells wait for a reveal); the splash and the graphics
+ * paths stay ended.  Returns 0 (also for a console that never left), ENOTSUP
+ * when this surface cannot come back, or what the backend returns.  Thread
+ * context; it may sleep.
  */
 int
 drv_pcat_text_restart(
 	const struct kern_boot_framebuffer *surface)
 {
+	struct drv_text_surface target;
 	volatile uint32_t *mapped;
 	unsigned long irq;
-	unsigned height;
-	unsigned stride;
-	size_t count;
-	size_t index;
+	uint32_t letter;
+	uint32_t paper;
+	int hidden;
 	int error;
 
-	/* Reads what the black fill needs, and refuses a surface that is not pixels. */
+	/* Reads what the fill needs, and refuses a surface that is not pixels. */
 	irq = spin_lock_irqsave(&text_lock);
 
 	/* A console that has not left draws already. */
@@ -1502,8 +1479,8 @@ drv_pcat_text_restart(
 		return ENOTSUP;
 	}
 
-	stride = text_stride;
-	height = text_framebuffer_height;
+	target = text_target;
+	hidden = text_hidden;
 
 	spin_unlock_irqrestore(&text_lock, irq);
 
@@ -1512,10 +1489,12 @@ drv_pcat_text_restart(
 	if (error != 0)
 		return error;
 
-	/* The whole screen black, in the mapping nobody draws on yet. */
-	count = (size_t)stride * height;
-	for (index = 0; index < count; index++)
-		mapped[index] = 0U;
+	/* The whole screen in the paper's colour, in the mapping nobody draws on yet. */
+	paper = 0U;
+	if (!hidden)
+		drv_text_colors(DRV_PCAT_TEXT_ATTRIB_NORMAL, 0, &letter, &paper);
+	target.pixels = mapped;
+	drv_text_fill(&target, 0U, 0U, target.width, target.height, paper);
 
 	/* Switches to the new mapping, then draws the cells again. */
 	irq = spin_lock_irqsave(&text_lock);
@@ -1524,14 +1503,18 @@ drv_pcat_text_restart(
 	 * The mapping is in place before the mark that lets a fatal stop draw
 	 * (it reads the mark first, then the mapping).
 	 */
-	text_pixels = mapped;
+	text_target.pixels = mapped;
 	__atomic_store_n(&text_ended, 0, __ATOMIC_RELEASE);
 	text_ready = 1;
 
-	/* The cells and the cursor; a quiet console draws nothing here. */
-	redraw_locked();
-	draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
-	kern_io_write_barrier();
+	/* A console revealed during the fill paints again; else the cells and the cursor, nothing while quiet. */
+	if (text_hidden != hidden) {
+		paint_locked();
+	} else {
+		redraw_locked();
+		draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
+		kern_io_write_barrier();
+	}
 
 	spin_unlock_irqrestore(&text_lock, irq);
 
@@ -1671,10 +1654,10 @@ drv_pcat_text_retarget(
 {
 	unsigned long irq;
 
-	/* Only the mapping the console draws through now changes. */
+	/* Only the mapping the console draws through now changes; with none, nothing is drawn. */
 	irq = spin_lock_irqsave(&text_lock);
-	if (text_pixels == from) {
-		text_pixels = to;
+	if (text_target.pixels == from) {
+		text_target.pixels = to;
 		drv_pcat_splash_retarget(to);
 	}
 
