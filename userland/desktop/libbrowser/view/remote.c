@@ -10215,6 +10215,16 @@ remote_opener_unreserve(
 	browser_open_drop(context, number);
 }
 
+/* How many bridges to other views' message ports the view has. */
+size_t
+view_remotes_bridges_count(
+	struct view_frames *frames)
+{
+	/* None yet. */
+	(void)frames;
+	return 0;
+}
+
 /* Runs one parcel of the registry as a task of the page. */
 void
 view_remotes_opener(

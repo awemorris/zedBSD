@@ -125,6 +125,9 @@ void view_remotes_deliver(struct view_remotes *remotes, void *runner);
 /* Runs one parcel of the registry, a message or a navigation, as a task of the page. */
 void view_remotes_opener(struct page *page, struct opener_parcel *parcel);
 
+/* How many bridges to other views' message ports the view has (from any thread). */
+size_t view_remotes_bridges_count(struct view_frames *frames);
+
 /* Wakes the frames' threads out of the requests they wait for and asks their tasks to end (the view navigates or ends; any thread). */
 void view_remotes_abort(struct view_remotes *remotes);
 
