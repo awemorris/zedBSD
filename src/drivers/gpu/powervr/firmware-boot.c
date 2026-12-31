@@ -1014,7 +1014,8 @@ fill_records(
 	powervr_object_put32(&firmware->system_data, POWERVR_SYSTEM_DATA_FLAGS, flags);
 	powervr_object_put32(&firmware->os_data, POWERVR_OS_DATA_CONFIG_FLAGS, os_flags);
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: firmware: system flags 0x%08x, os flags 0x%08x, core clock %u Hz\n", (unsigned)flags, (unsigned)os_flags, (unsigned)core->core_rate);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: firmware: system flags 0x%08x, os flags 0x%08x, core clock %u Hz\n", (unsigned)flags, (unsigned)os_flags, (unsigned)core->core_rate);
 
 	/*
 	 * The runtime configuration: the core clock's real rate, every
@@ -1226,11 +1227,18 @@ start_processor(
 	 * 0x0130, RGX_CR_EVENT_CLEAR 0x0138, POWER_COMPLETE_EN 0x00000400.
 	 */
 	if (DUST_POWER_BY_HOST) {
-		kern_logf("powervr: firmware: start: dust power up\n");
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: firmware: start: dust power up\n");
 		powervr_write32(core, DUST_POWER_EVENT, DUST_POWER_EVENT_UP_ALL);
 		error = wait_register(core, DUST_EVENT_STATUS, DUST_EVENT_POWER_COMPLETE, DUST_EVENT_POWER_COMPLETE, 0);
-		kern_logf("powervr: firmware: start: dust power up %s (event status 0x%x)\n",
-			  error == 0 ? "complete" : "timed out", (unsigned)powervr_read32(core, DUST_EVENT_STATUS));
+		if (error == 0) {
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: firmware: start: dust power up %s (event status 0x%x)\n",
+					"complete", (unsigned)powervr_read32(core, DUST_EVENT_STATUS));
+		} else {
+			kern_logf("powervr: firmware: start: dust power up %s (event status 0x%x)\n",
+				  "timed out", (unsigned)powervr_read32(core, DUST_EVENT_STATUS));
+		}
 		powervr_write32(core, DUST_POWER_EVENT, 0);
 		powervr_write32(core, DUST_EVENT_CLEAR, DUST_EVENT_POWER_COMPLETE | DUST_EVENT_POWER_ABORT);
 	}
@@ -1249,7 +1257,8 @@ start_processor(
 
 	/* Sets up the system level cache, the MIPS wrapper and the bus attributes. */
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: firmware: start: out of reset but the Garten; cache\n");
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: firmware: start: out of reset but the Garten; cache\n");
 	init_cache(core);
 
 	/* The diagnostics: the registers' values after the cache is set up. */
@@ -1257,21 +1266,25 @@ start_processor(
 		register_check(core);
 
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: firmware: start: MIPS wrapper\n");
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: firmware: start: MIPS wrapper\n");
 	init_wrapper(core);
 	powervr_write64(core, POWERVR_AXI_ACE_LITE, POWERVR_AXI_ACE_LITE_VALUE);
 
 	/* The events cleared before the processor runs, when asked; the status said once before and after. */
 	if (POWERVR_CLEAR_EVENTS_AT_START) {
-		kern_logf("powervr: firmware: start: event status 0x%x before the clear\n", (unsigned)powervr_read32(core, EVENT_STATUS_REGISTER));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: firmware: start: event status 0x%x before the clear\n", (unsigned)powervr_read32(core, EVENT_STATUS_REGISTER));
 		powervr_write32(core, DUST_EVENT_CLEAR, EVENT_CLEAR_ALL);
-		kern_logf("powervr: firmware: start: event status 0x%x after the clear\n", (unsigned)powervr_read32(core, EVENT_STATUS_REGISTER));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: firmware: start: event status 0x%x after the clear\n", (unsigned)powervr_read32(core, EVENT_STATUS_REGISTER));
 	}
 
 	/* Lets the processor out of reset with a pause on each side. */
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: firmware: start: processor out of reset (started flag before 0x%x)\n",
-			  (unsigned)powervr_object_get32(&core->firmware.system_init, POWERVR_SYSTEM_INIT_STARTED));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: firmware: start: processor out of reset (started flag before 0x%x)\n",
+				(unsigned)powervr_object_get32(&core->firmware.system_init, POWERVR_SYSTEM_INIT_STARTED));
 	kern_usleep_range(RELEASE_PAUSE_US, RELEASE_PAUSE_US * 2U);
 	powervr_write64(core, POWERVR_SOFT_RESET, 0);
 	(void)powervr_read64(core, POWERVR_SOFT_RESET);
@@ -1418,14 +1431,15 @@ wait_started(
 
 	/* What the firmware wrote at its start: the flag, its time, and the identities it filled. */
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: firmware: boot: started 0x%x at %u, marker %u, hardware identity %u/0x%x, firmware identity %u/0x%x\n",
-			  (unsigned)started,
-			  (unsigned)powervr_object_get32(&core->firmware.system_init, DUMP_SYSTEM_INIT_STARTED_TIME),
-			  (unsigned)powervr_object_get32(&core->firmware.system_init, POWERVR_SYSTEM_INIT_MARKER),
-			  (unsigned)powervr_object_get32(&core->firmware.os_init, POWERVR_OS_INIT_HW_IDENTITY),
-			  (unsigned)powervr_object_get32(&core->firmware.os_init, POWERVR_OS_INIT_HW_IDENTITY + 8U),
-			  (unsigned)powervr_object_get32(&core->firmware.os_init, POWERVR_OS_INIT_FW_IDENTITY),
-			  (unsigned)powervr_object_get32(&core->firmware.os_init, POWERVR_OS_INIT_FW_IDENTITY + 8U));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: firmware: boot: started 0x%x at %u, marker %u, hardware identity %u/0x%x, firmware identity %u/0x%x\n",
+				(unsigned)started,
+				(unsigned)powervr_object_get32(&core->firmware.system_init, DUMP_SYSTEM_INIT_STARTED_TIME),
+				(unsigned)powervr_object_get32(&core->firmware.system_init, POWERVR_SYSTEM_INIT_MARKER),
+				(unsigned)powervr_object_get32(&core->firmware.os_init, POWERVR_OS_INIT_HW_IDENTITY),
+				(unsigned)powervr_object_get32(&core->firmware.os_init, POWERVR_OS_INIT_HW_IDENTITY + 8U),
+				(unsigned)powervr_object_get32(&core->firmware.os_init, POWERVR_OS_INIT_FW_IDENTITY),
+				(unsigned)powervr_object_get32(&core->firmware.os_init, POWERVR_OS_INIT_FW_IDENTITY + 8U));
 
 	/* Succeeded: the firmware runs. */
 	return 0;
@@ -1700,9 +1714,10 @@ measure_core_clock(
 	rate = 0;
 	if (microseconds != 0U)
 		rate = (last - first) * CORE_TIMER_CYCLES * 1000000U / microseconds;
-	kern_logf("powervr: core clock measured %llu Hz (timer %llu over %llu us)\n",
-		  (unsigned long long)rate, (unsigned long long)(last - first),
-		  (unsigned long long)microseconds);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: core clock measured %llu Hz (timer %llu over %llu us)\n",
+			(unsigned long long)rate, (unsigned long long)(last - first),
+			(unsigned long long)microseconds);
 }
 
 /* Notes that a step of the later stage begins, on one line. */
@@ -1714,7 +1729,8 @@ step_start(
 	__atomic_store_n(&step_began, clock_ticks(), __ATOMIC_RELEASE);
 	__atomic_store_n(&step_name, name, __ATOMIC_RELEASE);
 	if (POWERVR_DEBUG)
-		kern_logf("powervr: firmware: %s start\n", name);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: firmware: %s start\n", name);
 }
 
 /* Notes that a step ended, with how long it took and how it went, on one line. */
@@ -1734,7 +1750,8 @@ step_done(
 	/* Done, or failed with its error. */
 	if (error == 0) {
 		if (POWERVR_DEBUG)
-			kern_logf("powervr: firmware: %s done (%u ms)\n", name, milliseconds);
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: firmware: %s done (%u ms)\n", name, milliseconds);
 	} else {
 		kern_logf("powervr: firmware: %s failed (%d) after %u ms\n", name, error, milliseconds);
 	}
@@ -1805,64 +1822,70 @@ powervr_firmware_dump(
 
 	/* The command buffers' controls. */
 	firmware = &core->firmware;
-	kern_logf("powervr: dump: kccb control at 0x%x: write %u read %u wrap 0x%x size %u; fwccb control at 0x%x: write %u read %u\n",
-		  (unsigned)powervr_object_address(&firmware->kccb_control, 0),
-		  (unsigned)powervr_object_get32(&firmware->kccb_control, POWERVR_CCB_WRITE),
-		  (unsigned)powervr_object_get32(&firmware->kccb_control, POWERVR_CCB_READ),
-		  (unsigned)powervr_object_get32(&firmware->kccb_control, POWERVR_CCB_WRAP_MASK),
-		  (unsigned)powervr_object_get32(&firmware->kccb_control, POWERVR_CCB_COMMAND_BYTES),
-		  (unsigned)powervr_object_address(&firmware->fwccb_control, 0),
-		  (unsigned)powervr_object_get32(&firmware->fwccb_control, POWERVR_CCB_WRITE),
-		  (unsigned)powervr_object_get32(&firmware->fwccb_control, POWERVR_CCB_READ));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: dump: kccb control at 0x%x: write %u read %u wrap 0x%x size %u; fwccb control at 0x%x: write %u read %u\n",
+			(unsigned)powervr_object_address(&firmware->kccb_control, 0),
+			(unsigned)powervr_object_get32(&firmware->kccb_control, POWERVR_CCB_WRITE),
+			(unsigned)powervr_object_get32(&firmware->kccb_control, POWERVR_CCB_READ),
+			(unsigned)powervr_object_get32(&firmware->kccb_control, POWERVR_CCB_WRAP_MASK),
+			(unsigned)powervr_object_get32(&firmware->kccb_control, POWERVR_CCB_COMMAND_BYTES),
+			(unsigned)powervr_object_address(&firmware->fwccb_control, 0),
+			(unsigned)powervr_object_get32(&firmware->fwccb_control, POWERVR_CCB_WRITE),
+			(unsigned)powervr_object_get32(&firmware->fwccb_control, POWERVR_CCB_READ));
 
 	/* The command in its slot and its return slot, when one is named. */
 	if (slot < POWERVR_KERNEL_CCB_SLOTS) {
-		kern_logf("powervr: dump: slot %u at 0x%x: 0x%x 0x%x 0x%x 0x%x; return at 0x%x: 0x%x\n",
-		  (unsigned)slot,
-		  (unsigned)powervr_object_address(&firmware->kccb, slot * POWERVR_COMMAND_BYTES),
-		  (unsigned)powervr_object_get32(&firmware->kccb, slot * POWERVR_COMMAND_BYTES),
-		  (unsigned)powervr_object_get32(&firmware->kccb, slot * POWERVR_COMMAND_BYTES + 4U),
-		  (unsigned)powervr_object_get32(&firmware->kccb, slot * POWERVR_COMMAND_BYTES + 8U),
-		  (unsigned)powervr_object_get32(&firmware->kccb, slot * POWERVR_COMMAND_BYTES + 12U),
-		  (unsigned)powervr_object_address(&firmware->kccb_returns, slot * 4U),
-		  (unsigned)powervr_object_get32(&firmware->kccb_returns, slot * 4U));
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: dump: slot %u at 0x%x: 0x%x 0x%x 0x%x 0x%x; return at 0x%x: 0x%x\n",
+				(unsigned)slot,
+				(unsigned)powervr_object_address(&firmware->kccb, slot * POWERVR_COMMAND_BYTES),
+				(unsigned)powervr_object_get32(&firmware->kccb, slot * POWERVR_COMMAND_BYTES),
+				(unsigned)powervr_object_get32(&firmware->kccb, slot * POWERVR_COMMAND_BYTES + 4U),
+				(unsigned)powervr_object_get32(&firmware->kccb, slot * POWERVR_COMMAND_BYTES + 8U),
+				(unsigned)powervr_object_get32(&firmware->kccb, slot * POWERVR_COMMAND_BYTES + 12U),
+				(unsigned)powervr_object_address(&firmware->kccb_returns, slot * 4U),
+				(unsigned)powervr_object_get32(&firmware->kccb_returns, slot * 4U));
 	}
 
 	/* The first four return slots, in case the firmware wrote another than the one waited on. */
-	kern_logf("powervr: dump: returns 0..3: 0x%x 0x%x 0x%x 0x%x; returns physical 0x%llx\n",
-		  (unsigned)powervr_object_get32(&firmware->kccb_returns, 0U),
-		  (unsigned)powervr_object_get32(&firmware->kccb_returns, 4U),
-		  (unsigned)powervr_object_get32(&firmware->kccb_returns, 8U),
-		  (unsigned)powervr_object_get32(&firmware->kccb_returns, 12U),
-		  (unsigned long long)powervr_object_physical(&firmware->kccb_returns, 0));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: dump: returns 0..3: 0x%x 0x%x 0x%x 0x%x; returns physical 0x%llx\n",
+			(unsigned)powervr_object_get32(&firmware->kccb_returns, 0U),
+			(unsigned)powervr_object_get32(&firmware->kccb_returns, 4U),
+			(unsigned)powervr_object_get32(&firmware->kccb_returns, 8U),
+			(unsigned)powervr_object_get32(&firmware->kccb_returns, 12U),
+			(unsigned long long)powervr_object_physical(&firmware->kccb_returns, 0));
 
 	/* The records' firmware addresses as the per-OS record names them. */
-	kern_logf("powervr: dump: os init at 0x%x names kccb control 0x%x kccb 0x%x returns 0x%x fwccb control 0x%x os data 0x%x\n",
-		  (unsigned)powervr_object_address(&firmware->os_init, 0),
-		  (unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_KCCB_CONTROL),
-		  (unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_KCCB),
-		  (unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_KCCB_RETURNS),
-		  (unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_FWCCB_CONTROL),
-		  (unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_OS_DATA));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: dump: os init at 0x%x names kccb control 0x%x kccb 0x%x returns 0x%x fwccb control 0x%x os data 0x%x\n",
+			(unsigned)powervr_object_address(&firmware->os_init, 0),
+			(unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_KCCB_CONTROL),
+			(unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_KCCB),
+			(unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_KCCB_RETURNS),
+			(unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_FWCCB_CONTROL),
+			(unsigned)powervr_object_get32(&firmware->os_init, POWERVR_OS_INIT_OS_DATA));
 
 	/* The scheduler's and the processor's registers. */
-	kern_logf("powervr: dump: mts schedule 0x%x interrupt assoc 0x%x background assoc 0x%x; soft reset 0x%llx; mips wrapper 0x%x garten 0x%llx; mips irq status 0x%x\n",
-		  (unsigned)powervr_read32(core, POWERVR_MTS_SCHEDULE),
-		  (unsigned)powervr_read32(core, POWERVR_MTS_INTERRUPT_ASSOC),
-		  (unsigned)powervr_read32(core, POWERVR_MTS_BACKGROUND_ASSOC),
-		  (unsigned long long)powervr_read64(core, POWERVR_SOFT_RESET),
-		  (unsigned)powervr_read32(core, POWERVR_MIPS_WRAPPER),
-		  (unsigned long long)powervr_read64(core, POWERVR_GARTEN_WRAPPER),
-		  (unsigned)powervr_read32(core, POWERVR_MIPS_IRQ_STATUS));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: dump: mts schedule 0x%x interrupt assoc 0x%x background assoc 0x%x; soft reset 0x%llx; mips wrapper 0x%x garten 0x%llx; mips irq status 0x%x\n",
+			(unsigned)powervr_read32(core, POWERVR_MTS_SCHEDULE),
+			(unsigned)powervr_read32(core, POWERVR_MTS_INTERRUPT_ASSOC),
+			(unsigned)powervr_read32(core, POWERVR_MTS_BACKGROUND_ASSOC),
+			(unsigned long long)powervr_read64(core, POWERVR_SOFT_RESET),
+			(unsigned)powervr_read32(core, POWERVR_MIPS_WRAPPER),
+			(unsigned long long)powervr_read64(core, POWERVR_GARTEN_WRAPPER),
+			(unsigned)powervr_read32(core, POWERVR_MIPS_IRQ_STATUS));
 
 	/* The interrupts the host took and the firmware's own counts and power state. */
-	kern_logf("powervr: dump: host interrupts %u; firmware interrupts %u, kccb executed %u, power state %u; started 0x%x at %u\n",
-		  (unsigned)firmware->interrupts,
-		  (unsigned)powervr_object_get32(&firmware->os_data, DUMP_OS_DATA_INTERRUPTS),
-		  (unsigned)powervr_object_get32(&firmware->os_data, POWERVR_OS_DATA_KCCB_EXECUTED),
-		  (unsigned)powervr_object_get32(&firmware->system_data, DUMP_SYSTEM_DATA_POWER),
-		  (unsigned)powervr_object_get32(&firmware->system_init, POWERVR_SYSTEM_INIT_STARTED),
-		  (unsigned)powervr_object_get32(&firmware->system_init, DUMP_SYSTEM_INIT_STARTED_TIME));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: dump: host interrupts %u; firmware interrupts %u, kccb executed %u, power state %u; started 0x%x at %u\n",
+			(unsigned)firmware->interrupts,
+			(unsigned)powervr_object_get32(&firmware->os_data, DUMP_OS_DATA_INTERRUPTS),
+			(unsigned)powervr_object_get32(&firmware->os_data, POWERVR_OS_DATA_KCCB_EXECUTED),
+			(unsigned)powervr_object_get32(&firmware->system_data, DUMP_SYSTEM_DATA_POWER),
+			(unsigned)powervr_object_get32(&firmware->system_init, POWERVR_SYSTEM_INIT_STARTED),
+			(unsigned)powervr_object_get32(&firmware->system_init, DUMP_SYSTEM_INIT_STARTED_TIME));
 
 	/* An assertion the firmware left: its file, its text and its line. */
 	trace = &firmware->trace_control;
@@ -1883,9 +1906,10 @@ powervr_firmware_dump(
 	if (!POWERVR_DEBUG)
 		return;
 	pointer = powervr_object_get32(trace, DUMP_TRACE_POINTER);
-	kern_logf("powervr: dump: trace log type 0x%x, pointer %u of %u, mark %u\n",
-		  (unsigned)powervr_object_get32(trace, POWERVR_TRACE_LOG_TYPE), (unsigned)pointer, (unsigned)POWERVR_TRACE_WORDS,
-		  (unsigned)trace_mark);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: dump: trace log type 0x%x, pointer %u of %u, mark %u\n",
+			(unsigned)powervr_object_get32(trace, POWERVR_TRACE_LOG_TYPE), (unsigned)pointer, (unsigned)POWERVR_TRACE_WORDS,
+			(unsigned)trace_mark);
 	if (pointer >= POWERVR_TRACE_WORDS)
 		pointer = 0;
 	if (trace_marked) {
@@ -1895,7 +1919,8 @@ powervr_firmware_dump(
 			dump_trace(firmware, trace_mark, count);
 		} else {
 			dump_trace(firmware, trace_mark, DUMP_TRACE_HEAD_WORDS);
-			kern_logf("powervr: dump: trace ... %u words left out\n", (unsigned)(count - DUMP_TRACE_HEAD_WORDS - DUMP_TRACE_LAST_WORDS));
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: dump: trace ... %u words left out\n", (unsigned)(count - DUMP_TRACE_HEAD_WORDS - DUMP_TRACE_LAST_WORDS));
 			dump_trace(firmware, (pointer + POWERVR_TRACE_WORDS - DUMP_TRACE_LAST_WORDS) % POWERVR_TRACE_WORDS, DUMP_TRACE_LAST_WORDS);
 		}
 	} else {
@@ -1982,29 +2007,31 @@ powervr_firmware_return_probe(
 	entry = table[page];
 	entry_physical = ((uint64_t)(entry & PROBE_FRAME_MASK) >> PROBE_FRAME_SHIFT) << PROBE_PAGE_SHIFT;
 	physical = powervr_object_physical(&firmware->kccb_returns, 0);
-	kern_logf("powervr: probe: returns at 0x%x (heap offset 0x%x): entry 0x%x names 0x%llx; host page 0x%llx, alias %p\n",
-		  (unsigned)powervr_object_address(&firmware->kccb_returns, 0),
-		  (unsigned)firmware->kccb_returns.heap_offset,
-		  (unsigned)entry,
-		  (unsigned long long)entry_physical,
-		  (unsigned long long)physical,
-		  (const void *)firmware->kccb_returns.view);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: probe: returns at 0x%x (heap offset 0x%x): entry 0x%x names 0x%llx; host page 0x%llx, alias %p\n",
+			(unsigned)powervr_object_address(&firmware->kccb_returns, 0),
+			(unsigned)firmware->kccb_returns.heap_offset,
+			(unsigned)entry,
+			(unsigned long long)entry_physical,
+			(unsigned long long)physical,
+			(const void *)firmware->kccb_returns.view);
 
 	/* The first slots through the alias and through the cached view, its lines dropped first. */
 	cached = kern_pmem_to_kernel((kern_physaddr_t)physical);
 	if (cached != NULL)
 		kern_dcache_invalidate_range((const void *)cached, POWERVR_MIPS_PAGE_BYTES);
 	for (index = 0; index < 8U; index += 4U) {
-		kern_logf("powervr: probe: slots %u..%u alias %x %x %x %x cached %x %x %x %x\n",
-			  (unsigned)index, (unsigned)(index + 3U),
-			  (unsigned)powervr_object_get32(&firmware->kccb_returns, index * 4U),
-			  (unsigned)powervr_object_get32(&firmware->kccb_returns, (index + 1U) * 4U),
-			  (unsigned)powervr_object_get32(&firmware->kccb_returns, (index + 2U) * 4U),
-			  (unsigned)powervr_object_get32(&firmware->kccb_returns, (index + 3U) * 4U),
-			  cached != NULL ? (unsigned)cached[index] : 0U,
-			  cached != NULL ? (unsigned)cached[index + 1U] : 0U,
-			  cached != NULL ? (unsigned)cached[index + 2U] : 0U,
-			  cached != NULL ? (unsigned)cached[index + 3U] : 0U);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: probe: slots %u..%u alias %x %x %x %x cached %x %x %x %x\n",
+				(unsigned)index, (unsigned)(index + 3U),
+				(unsigned)powervr_object_get32(&firmware->kccb_returns, index * 4U),
+				(unsigned)powervr_object_get32(&firmware->kccb_returns, (index + 1U) * 4U),
+				(unsigned)powervr_object_get32(&firmware->kccb_returns, (index + 2U) * 4U),
+				(unsigned)powervr_object_get32(&firmware->kccb_returns, (index + 3U) * 4U),
+				cached != NULL ? (unsigned)cached[index] : 0U,
+				cached != NULL ? (unsigned)cached[index + 1U] : 0U,
+				cached != NULL ? (unsigned)cached[index + 2U] : 0U,
+				cached != NULL ? (unsigned)cached[index + 3U] : 0U);
 	}
 
 	/* Every mapped page of the heap whose word at the slot's offset reads as executed. */
@@ -2021,15 +2048,17 @@ powervr_firmware_return_probe(
 		kern_dcache_invalidate_range((const void *)cached, POWERVR_MIPS_PAGE_BYTES);
 		if (cached[slot % (POWERVR_MIPS_PAGE_BYTES / 4U)] != POWERVR_RETURN_EXECUTED)
 			continue;
-		kern_logf("powervr: probe: heap page 0x%x (firmware 0x%x, physical 0x%llx, %s) holds 1 at slot %u\n",
-			  (unsigned)(page * POWERVR_MIPS_PAGE_BYTES),
-			  (unsigned)powervr_mips_address(page * POWERVR_MIPS_PAGE_BYTES),
-			  (unsigned long long)entry_physical,
-			  probe_owner(firmware, page * POWERVR_MIPS_PAGE_BYTES),
-			  (unsigned)slot);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: probe: heap page 0x%x (firmware 0x%x, physical 0x%llx, %s) holds 1 at slot %u\n",
+				(unsigned)(page * POWERVR_MIPS_PAGE_BYTES),
+				(unsigned)powervr_mips_address(page * POWERVR_MIPS_PAGE_BYTES),
+				(unsigned long long)entry_physical,
+				probe_owner(firmware, page * POWERVR_MIPS_PAGE_BYTES),
+				(unsigned)slot);
 		found++;
 	}
-	kern_logf("powervr: probe: %u heap pages hold 1 at slot %u\n", (unsigned)found, (unsigned)slot);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: probe: %u heap pages hold 1 at slot %u\n", (unsigned)found, (unsigned)slot);
 }
 
 /* Notes where the firmware's trace is, so a dump shows what followed. */
@@ -2064,7 +2093,8 @@ powervr_firmware_trace_since_mark(
 	count = (pointer + POWERVR_TRACE_WORDS - trace_mark) % POWERVR_TRACE_WORDS;
 	if (count > TRACE_SINCE_MARK_WORDS)
 		count = TRACE_SINCE_MARK_WORDS;
-	kern_logf("powervr: dump: trace since the mark, %u words from %u\n", (unsigned)count, (unsigned)trace_mark);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: dump: trace since the mark, %u words from %u\n", (unsigned)count, (unsigned)trace_mark);
 	dump_trace(&core->firmware, trace_mark, count);
 }
 
@@ -2078,8 +2108,9 @@ dump_boot_trace(
 
 	pointer = powervr_object_get32(&core->firmware.trace_control, DUMP_TRACE_POINTER) % POWERVR_TRACE_WORDS;
 	count = pointer < BOOT_TRACE_WORDS ? pointer : BOOT_TRACE_WORDS;
-	kern_logf("powervr: boot trace: log type 0x%x, pointer %u, %u words from 0\n",
-		  (unsigned)powervr_object_get32(&core->firmware.trace_control, POWERVR_TRACE_LOG_TYPE), (unsigned)pointer, (unsigned)count);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: boot trace: log type 0x%x, pointer %u, %u words from 0\n",
+			(unsigned)powervr_object_get32(&core->firmware.trace_control, POWERVR_TRACE_LOG_TYPE), (unsigned)pointer, (unsigned)count);
 	dump_trace(&core->firmware, 0, count);
 }
 
@@ -2101,10 +2132,11 @@ dump_trace(
 			if (done + index < count)
 				words[index] = powervr_object_get32(&firmware->trace_buffer, ((first + done + index) % POWERVR_TRACE_WORDS) * 4U);
 		}
-		kern_logf("powervr: dump: trace %5u: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-			  (unsigned)((first + done) % POWERVR_TRACE_WORDS),
-			  (unsigned)words[0], (unsigned)words[1], (unsigned)words[2], (unsigned)words[3],
-			  (unsigned)words[4], (unsigned)words[5], (unsigned)words[6], (unsigned)words[7]);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: dump: trace %5u: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+				(unsigned)((first + done) % POWERVR_TRACE_WORDS),
+				(unsigned)words[0], (unsigned)words[1], (unsigned)words[2], (unsigned)words[3],
+				(unsigned)words[4], (unsigned)words[5], (unsigned)words[6], (unsigned)words[7]);
 	}
 }
 
@@ -2135,19 +2167,21 @@ register_check(
 
 	/* The clocks' control and status and the soft reset as they stand. */
 	clock_control = powervr_read64(core, REGISTER_CHECK_CLOCK_CONTROL);
-	kern_logf("powervr: firmware: start: register check: window 0x%llx bytes, clock control 0x%llx, clock status 0x%llx, soft reset 0x%llx\n",
-		  (unsigned long long)core->description.register_size,
-		  (unsigned long long)clock_control,
-		  (unsigned long long)powervr_read64(core, REGISTER_CHECK_CLOCK_STATUS),
-		  (unsigned long long)powervr_read64(core, POWERVR_SOFT_RESET));
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: firmware: start: register check: window 0x%llx bytes, clock control 0x%llx, clock status 0x%llx, soft reset 0x%llx\n",
+			(unsigned long long)core->description.register_size,
+			(unsigned long long)clock_control,
+			(unsigned long long)powervr_read64(core, REGISTER_CHECK_CLOCK_STATUS),
+			(unsigned long long)powervr_read64(core, POWERVR_SOFT_RESET));
 
 	/* The cache control as written just before, and the catalogue base written and read back. */
 	control = powervr_read32(core, POWERVR_SLC_CONTROL);
 	powervr_write64(core, REGISTER_CHECK_CATALOGUE, REGISTER_CHECK_PATTERN);
 	catalogue = powervr_read64(core, REGISTER_CHECK_CATALOGUE);
 	powervr_write64(core, REGISTER_CHECK_CATALOGUE, 0);
-	kern_logf("powervr: firmware: start: register check: slc control 0x%x, catalogue base 7 wrote 0x%llx read 0x%llx\n",
-		  (unsigned)control, (unsigned long long)REGISTER_CHECK_PATTERN, (unsigned long long)catalogue);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: firmware: start: register check: slc control 0x%x, catalogue base 7 wrote 0x%llx read 0x%llx\n",
+			(unsigned)control, (unsigned long long)REGISTER_CHECK_PATTERN, (unsigned long long)catalogue);
 
 	/* The same with every clock forced on, then the clocks' control as it was. */
 	powervr_write64(core, REGISTER_CHECK_CLOCK_CONTROL, REGISTER_CHECK_ALL_ON);
@@ -2156,10 +2190,11 @@ register_check(
 	catalogue = powervr_read64(core, REGISTER_CHECK_CATALOGUE);
 	powervr_write64(core, REGISTER_CHECK_CATALOGUE, 0);
 	forced = powervr_read64(core, REGISTER_CHECK_CLOCK_CONTROL);
-	kern_logf("powervr: firmware: start: register check: clocks forced on (control reads 0x%llx, status 0x%llx): slc control 0x%x, catalogue base 7 read 0x%llx\n",
-		  (unsigned long long)forced,
-		  (unsigned long long)powervr_read64(core, REGISTER_CHECK_CLOCK_STATUS),
-		  (unsigned)powervr_read32(core, POWERVR_SLC_CONTROL), (unsigned long long)catalogue);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: firmware: start: register check: clocks forced on (control reads 0x%llx, status 0x%llx): slc control 0x%x, catalogue base 7 read 0x%llx\n",
+			(unsigned long long)forced,
+			(unsigned long long)powervr_read64(core, REGISTER_CHECK_CLOCK_STATUS),
+			(unsigned)powervr_read32(core, POWERVR_SLC_CONTROL), (unsigned long long)catalogue);
 	powervr_write64(core, REGISTER_CHECK_CLOCK_CONTROL, clock_control);
 
 	/* The bus's secure protection, and the catalogue base and the clocks' control written as two 32-bit halves, low then high and high then low. */
@@ -2174,9 +2209,10 @@ register_check(
 	powervr_write32(core, REGISTER_CHECK_CLOCK_CONTROL + 4U, (uint32_t)(REGISTER_CHECK_ALL_ON >> 32));
 	forced = powervr_read64(core, REGISTER_CHECK_CLOCK_CONTROL);
 	powervr_write64(core, REGISTER_CHECK_CLOCK_CONTROL, clock_control);
-	kern_logf("powervr: firmware: start: register check: bus secure 0x%x; 32-bit halves: catalogue low first 0x%llx, high first 0x%llx, clock control 0x%llx\n",
-		  (unsigned)powervr_read32(core, POWERVR_SYSTEM_BUS_SECURE),
-		  (unsigned long long)low_first, (unsigned long long)high_first, (unsigned long long)forced);
+	kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+			"powervr: firmware: start: register check: bus secure 0x%x; 32-bit halves: catalogue low first 0x%llx, high first 0x%llx, clock control 0x%llx\n",
+			(unsigned)powervr_read32(core, POWERVR_SYSTEM_BUS_SECURE),
+			(unsigned long long)low_first, (unsigned long long)high_first, (unsigned long long)forced);
 
 	/* A map of the registers that read other than 0, band by band, four to a line. */
 	register_map(core);
@@ -2214,14 +2250,17 @@ register_map(
 			values[count] = value;
 			count++;
 			if (count == 4U) {
-				kern_logf("powervr: map: %04x=%llx %04x=%llx %04x=%llx %04x=%llx\n",
-					  (unsigned)offsets[0], (unsigned long long)values[0], (unsigned)offsets[1], (unsigned long long)values[1],
-					  (unsigned)offsets[2], (unsigned long long)values[2], (unsigned)offsets[3], (unsigned long long)values[3]);
+				kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+						"powervr: map: %04x=%llx %04x=%llx %04x=%llx %04x=%llx\n",
+						(unsigned)offsets[0], (unsigned long long)values[0], (unsigned)offsets[1], (unsigned long long)values[1],
+						(unsigned)offsets[2], (unsigned long long)values[2], (unsigned)offsets[3], (unsigned long long)values[3]);
 				count = 0;
 			}
 		}
 		for (index = 0; index < count; index++)
-			kern_logf("powervr: map: %04x=%llx\n", (unsigned)offsets[index], (unsigned long long)values[index]);
-		kern_logf("powervr: map: band %04x-%04x: %u read 0\n", (unsigned)bands[band][0], (unsigned)bands[band][1], zeros);
+			kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+					"powervr: map: %04x=%llx\n", (unsigned)offsets[index], (unsigned long long)values[index]);
+		kern_logf_debug(KERN_LOG_CLASS_POWERVR,
+				"powervr: map: band %04x-%04x: %u read 0\n", (unsigned)bands[band][0], (unsigned)bands[band][1], zeros);
 	}
 }

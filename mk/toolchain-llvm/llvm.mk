@@ -87,6 +87,21 @@ LLVM_SOURCE := $(REPO_ROOT)/build/llvm-source
 LLVM_BUILD := $(REPO_ROOT)/build/llvm-build
 LLVM_INSTALL := $(REPO_ROOT)/build/llvm
 
+# The path a name leads to, with its symbolic links followed.  A name that does
+# not exist yet is taken below its nearest directory that does.
+llvm_real_path = $(or $(realpath $(1)),$(patsubst %/,%,$(call \
+	llvm_real_path,$(dir $(patsubst %/,%,$(1)))))/$(notdir $(patsubst %/,%,$(1))))
+
+# The toolchain's directories hold no build: they may be links to ones that
+# other source trees share, so a BUILD in one of them stops here, before any
+# rule writes to it.
+ifneq ($(strip $(BUILD)),)
+LLVM_REAL_DIRS := $(foreach directory,$(LLVM_INSTALL) $(LLVM_SOURCE) $(LLVM_BUILD),$(call llvm_real_path,$(directory)))
+ifneq ($(filter $(LLVM_REAL_DIRS) $(addsuffix /%,$(LLVM_REAL_DIRS)),$(call llvm_real_path,$(BUILD))),)
+$(error BUILD=$(BUILD) is in a directory of the LLVM toolchain ($(call llvm_real_path,$(BUILD))); name another one)
+endif
+endif
+
 LLVM_CACHE_URL ?= https://pub-963f6fc4b65f454bbbe43eb2389d3a1b.r2.dev/cache/$(ZEDBSD_LLVM_CACHE_ASSET)
 LLVM_CACHE_ARCHIVE := $(REPO_ROOT)/build/releases/$(ZEDBSD_LLVM_CACHE_ASSET)
 

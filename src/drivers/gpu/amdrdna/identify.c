@@ -78,7 +78,7 @@ amdrdna_a0_identify(
 	int error;
 
 	/* Says which function the stage looks at. */
-	amdrdna_mark("A0 begin %04x:%04x rev %02x sub %04x:%04x at %02x:%02x.%u",
+	amdrdna_note("A0 begin %04x:%04x rev %02x sub %04x:%04x at %02x:%02x.%u",
 	    (unsigned)AMDRDNA_PCI_VENDOR,
 	    (unsigned)device->product,
 	    (unsigned)device->revision,
@@ -239,7 +239,7 @@ identify_bars(
 	device->register_bytes = bar.size;
 
 	/* Marks the windows. */
-	amdrdna_mark("A0 bar0 %lluMiB at 0x%llx, bar2 %lluKiB, bar5 %lluKiB",
+	amdrdna_note("A0 bar0 %lluMiB at 0x%llx, bar2 %lluKiB, bar5 %lluKiB",
 	    (unsigned long long)(device->vram_window_bytes >> 20),
 	    (unsigned long long)device->vram_bus,
 	    (unsigned long long)(device->doorbell_bytes >> 10),
@@ -568,7 +568,7 @@ identify_boot_database(
 
 	/* Marks what the database says, when there is one. */
 	if (device->boot_database.present) {
-		amdrdna_mark("A0 boot database v0x%04x entries=%u config=%u bits=0x%08x",
+		amdrdna_note("A0 boot database v0x%04x entries=%u config=%u bits=0x%08x",
 		    (unsigned)device->boot_database.version,
 		    (unsigned)device->boot_database.entries,
 		    device->boot_database.has_config ? 1U : 0U,
@@ -586,7 +586,7 @@ identify_mark_blocks(
 
 	/* The blocks the later stages start. */
 	blocks = device->blocks.blocks;
-	amdrdna_mark("A0 blocks %u: psp %u.%u.%u smu %u.%u.%u sdma %u.%u.%u ih %u.%u.%u nbio %u.%u.%u hdp %u.%u.%u mmhub %u.%u.%u dcn %u.%u.%u",
+	amdrdna_note("A0 blocks %u: psp %u.%u.%u smu %u.%u.%u sdma %u.%u.%u ih %u.%u.%u nbio %u.%u.%u hdp %u.%u.%u mmhub %u.%u.%u dcn %u.%u.%u",
 	    device->blocks.listed,
 	    (unsigned)blocks[AMDRDNA_BLOCK_PSP].major, (unsigned)blocks[AMDRDNA_BLOCK_PSP].minor, (unsigned)blocks[AMDRDNA_BLOCK_PSP].step,
 	    (unsigned)blocks[AMDRDNA_BLOCK_SMU].major, (unsigned)blocks[AMDRDNA_BLOCK_SMU].minor, (unsigned)blocks[AMDRDNA_BLOCK_SMU].step,
@@ -600,7 +600,7 @@ identify_mark_blocks(
 	/* The graphics shape, when the table carries one. */
 	if (device->blocks.has_shape) {
 		shape = &device->blocks.shape;
-		amdrdna_mark("A0 shape se=%u sa=%u cu/sa=%u rb/se=%u l2=%u wave=%u waves/simd=%u",
+		amdrdna_note("A0 shape se=%u sa=%u cu/sa=%u rb/se=%u l2=%u wave=%u waves/simd=%u",
 		    (unsigned)shape->engines,
 		    (unsigned)shape->arrays_per_engine,
 		    (unsigned)(shape->pairs_per_array * 2U),

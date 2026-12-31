@@ -203,6 +203,7 @@
 
 static const char *stage_command_line(void);
 static bool stage_token_present(const char *token);
+static bool stage_line(char *line, const char *format, va_list arguments) __attribute__((format(printf, 2, 0)));
 
 /*
  * Reports whether the boot asked the driver to stay out entirely (nvrtx.off=1 or nvrtx=off).
@@ -708,7 +709,8 @@ nvrtx_stage_fail_wanted(
 }
 
 /*
- * Writes one stage-mark line to the console and the kernel log.
+ * Writes one stage-mark line to the console and the kernel log: a failure,
+ * a warning, a stage given up or the answer to a boot parameter.
  *
  * The line reads "nvrtx: <text>".  Whatever does not fit in
  * NVRTX_STAGE_LINE_COLUMNS columns is dropped, so one mark never wraps and
@@ -721,23 +723,45 @@ nvrtx_stage_mark(
 {
 	char line[NVRTX_STAGE_LINE_COLUMNS + 1U];
 	va_list arguments;
-	int prefix;
+	bool formatted;
 
-	/* Writes the driver's prefix. */
-	prefix = kern_snprintf(line, sizeof(line), "nvrtx: ");
-	if (prefix < 0)
-		return;
-
-	/* Writes the text after the prefix; the formatter cuts what does not fit. */
+	/* Spells the line. */
 	va_start(arguments, format);
-	(void)kern_vsnprintf(line + prefix, sizeof(line) - (size_t)prefix, format, arguments);
+	formatted = stage_line(line, format, arguments);
 	va_end(arguments);
+	if (!formatted)
+		return;
 
 	/* Publishes the line to the console and the kernel log. */
 	kern_logf("%s\n", line);
 
 	/* Succeeded: the stage diagnostic has reached the kernel log. */
 	return;
+}
+
+/*
+ * Writes one stage-mark line of a boot that goes well as a diagnostic: the
+ * same line as nvrtx_stage_mark, in the kernel log, and on the screen only
+ * when the boot asks for the driver's diagnostics.
+ */
+void
+nvrtx_stage_note(
+	const char *format,
+	...)
+{
+	char line[NVRTX_STAGE_LINE_COLUMNS + 1U];
+	va_list arguments;
+	bool formatted;
+
+	/* Spells the line. */
+	va_start(arguments, format);
+	formatted = stage_line(line, format, arguments);
+	va_end(arguments);
+	if (!formatted)
+		return;
+
+	/* Publishes the line to the kernel log, and to the console when asked. */
+	kern_logf_debug(KERN_LOG_CLASS_NVRTX, "%s\n", line);
 }
 
 /*
@@ -764,6 +788,27 @@ nvrtx_stage_value(
 
 	/* The line has no such parameter. */
 	return false;
+}
+
+/* Spells one mark, "nvrtx: <text>", cut at the line's columns; false when it cannot be spelled. */
+static bool
+stage_line(
+	char *line,
+	const char *format,
+	va_list arguments)
+{
+	int prefix;
+
+	/* Writes the driver's prefix. */
+	prefix = kern_snprintf(line, NVRTX_STAGE_LINE_COLUMNS + 1U, "nvrtx: ");
+	if (prefix < 0)
+		return false;
+
+	/* Writes the text after the prefix; the formatter cuts what does not fit. */
+	(void)kern_vsnprintf(line + prefix, NVRTX_STAGE_LINE_COLUMNS + 1U - (size_t)prefix, format, arguments);
+
+	/* Succeeded: the line is spelled. */
+	return true;
 }
 
 /* Finds the raw boot command line, or NULL when the boot gave none. */

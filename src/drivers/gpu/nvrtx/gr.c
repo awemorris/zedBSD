@@ -120,7 +120,7 @@ nvrtx_gr_start(
 	int error;
 
 	/* Reads the buffers' sizes and lays the arena out. */
-	nvrtx_stage_mark("golden-context begin");
+	nvrtx_stage_note("golden-context begin");
 	error = gr_buffers_info(gpu);
 	if (error != 0)
 		return error;
@@ -135,7 +135,7 @@ nvrtx_gr_start(
 	if (error != 0)
 		return error;
 
-	nvrtx_stage_mark("golden-context ok: golden context");
+	nvrtx_stage_note("golden-context ok: golden context");
 
 	/* Only TU102, TU104 and TU106 need the scrubber. */
 	if (!scrubber)
@@ -147,7 +147,7 @@ nvrtx_gr_start(
 		return error;
 
 	/* Succeeded: graphics channels may be made from here. */
-	nvrtx_stage_mark("golden-context ok: scrubber");
+	nvrtx_stage_note("golden-context ok: scrubber");
 	return 0;
 }
 
@@ -283,7 +283,7 @@ gr_buffers_info(
 	total = 0U;
 	for (index = 0U; index < gr->buffer_count; index++)
 		total += gr->buffers[index].size;
-	nvrtx_stage_mark("golden-context ctxbufs: %u buffers, %u KiB", (unsigned)gr->buffer_count, (unsigned)(total / 1024U));
+	nvrtx_stage_note("golden-context ctxbufs: %u buffers, %u KiB", (unsigned)gr->buffer_count, (unsigned)(total / 1024U));
 
 	/* Succeeded: the buffers are known. */
 	return 0;
@@ -359,7 +359,7 @@ gr_layout(
 	}
 
 	/* Succeeded: the arena is laid out. */
-	nvrtx_stage_mark("golden-context arena at %llx, buffers %llx bytes", (unsigned long long)gr->arena, (unsigned long long)(physical - GR_BUFFERS_AT));
+	nvrtx_stage_note("golden-context arena at %llx, buffers %llx bytes", (unsigned long long)gr->arena, (unsigned long long)(physical - GR_BUFFERS_AT));
 	return 0;
 }
 

@@ -728,10 +728,21 @@ nvrtx_stage_fail_wanted(
 	const char *point);
 
 /*
- * Writes one stage-mark line to the console and the kernel log.
+ * Writes one stage-mark line to the console and the kernel log: a failure,
+ * a warning, a stage given up or the answer to a boot parameter.
  */
 void
 nvrtx_stage_mark(
+	const char *format,
+	...) __attribute__((format(printf, 1, 2)));
+
+/*
+ * Writes one stage-mark line of a boot that goes well (a stage begun or
+ * done, a value read) as a diagnostic: into the kernel log, and on the
+ * screen only when the boot asks for the driver's diagnostics.
+ */
+void
+nvrtx_stage_note(
 	const char *format,
 	...) __attribute__((format(printf, 1, 2)));
 

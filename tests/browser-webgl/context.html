@@ -179,8 +179,8 @@ function shown(gl, first) {
   check('not lost', function () { return gl.isContextLost() === false; });
 
   group = 's11';
-  check('extensions', function () { var list = gl.getSupportedExtensions(); return (Array.isArray(list) && list.slice().sort().join(',') === 'ANGLE_instanced_arrays,EXT_blend_minmax,EXT_texture_filter_anisotropic,OES_element_index_uint,OES_standard_derivatives,OES_vertex_array_object,WEBGL_debug_renderer_info,WEBGL_lose_context') || String(list); });
-  check('extension', function () { return gl.getExtension('OES_texture_float') === null; });
+  check('extensions', function () { var list = gl.getSupportedExtensions(); return (Array.isArray(list) && list.slice().sort().join(',') === 'ANGLE_instanced_arrays,EXT_blend_minmax,EXT_texture_filter_anisotropic,OES_element_index_uint,OES_standard_derivatives,OES_texture_float,OES_texture_float_linear,OES_texture_half_float,OES_texture_half_float_linear,OES_vertex_array_object,WEBGL_debug_renderer_info,WEBGL_lose_context') || String(list); });
+  check('extension', function () { return gl.getExtension('WEBGL_no_such_extension') === null; });
   check('extension no argument', function () { return throws(function () { gl.getExtension(); }, TypeError); });
 
   group = 's12';

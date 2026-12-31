@@ -255,7 +255,7 @@ nvrtx_work_start(
 	bool timed;
 	int error;
 
-	nvrtx_stage_mark("work-channel begin");
+	nvrtx_stage_note("work-channel begin");
 
 	/* The driver's channel is the one the work space holds. */
 	driver = &gpu->work.driver;
@@ -316,7 +316,7 @@ nvrtx_work_start(
 	if (error != 0)
 		return error;
 
-	nvrtx_stage_mark("work-channel ok: work channel %u on runlist %u", (unsigned)WORK_CHID, (unsigned)gpu->engine.pick.graphics_runlist);
+	nvrtx_stage_note("work-channel ok: work channel %u on runlist %u", (unsigned)WORK_CHID, (unsigned)gpu->engine.pick.graphics_runlist);
 
 	/* The classes on their subchannels, and the first fence. */
 	error = work_first(gpu, driver, true);
@@ -479,7 +479,7 @@ nvrtx_work_channel_open(
 	}
 
 	/* Succeeded: the channel takes the session's work. */
-	nvrtx_stage_mark("channel %u: session channel on runlist %u", (unsigned)chid, (unsigned)gpu->engine.pick.graphics_runlist);
+	nvrtx_stage_note("channel %u: session channel on runlist %u", (unsigned)chid, (unsigned)gpu->engine.pick.graphics_runlist);
 	return 0;
 }
 
@@ -1331,7 +1331,7 @@ work_arena(
 	}
 
 	/* Succeeded: the arena is laid out. */
-	nvrtx_stage_mark("work-channel arena at %llx, own buffers %llx bytes", (unsigned long long)work->arena.vram, (unsigned long long)(at - WORK_BUFFERS_AT));
+	nvrtx_stage_note("work-channel arena at %llx, own buffers %llx bytes", (unsigned long long)work->arena.vram, (unsigned long long)(at - WORK_BUFFERS_AT));
 	return 0;
 }
 
@@ -1466,7 +1466,7 @@ work_tables(
 	nvrtx_heap_init(&work->space.va, NVRTX_WORK_VA_USER, NVRTX_WORK_VA_TOP);
 
 	/* Succeeded: the tables are in the VRAM. */
-	nvrtx_stage_mark("work-channel page tables at %llx", (unsigned long long)(work->arena.vram + WORK_TABLES_AT));
+	nvrtx_stage_note("work-channel page tables at %llx", (unsigned long long)(work->arena.vram + WORK_TABLES_AT));
 	return 0;
 }
 
@@ -1508,7 +1508,7 @@ work_space(
 		return error;
 
 	/* Succeeded: the space maps the range. */
-	nvrtx_stage_mark("work-channel ok: vaspace");
+	nvrtx_stage_note("work-channel ok: vaspace");
 	return 0;
 }
 
@@ -1905,7 +1905,7 @@ work_copy_object(
 
 	/* The free takes it before the compute object. */
 	channel->copy_made = 1;
-	nvrtx_stage_mark("channel %u: copy object on engine %x", (unsigned)channel->chid, (unsigned)engine);
+	nvrtx_stage_note("channel %u: copy object on engine %x", (unsigned)channel->chid, (unsigned)engine);
 }
 
 /*
@@ -1979,7 +1979,7 @@ work_first(
 
 	/* Succeeded: the channel ran its first work. */
 	waited = nvrtx_now_us() - start;
-	nvrtx_stage_mark("work-channel ok: channel %u fence %u after %u us", (unsigned)channel->chid, (unsigned)fence, (unsigned)waited);
+	nvrtx_stage_note("work-channel ok: channel %u fence %u after %u us", (unsigned)channel->chid, (unsigned)fence, (unsigned)waited);
 	return 0;
 }
 

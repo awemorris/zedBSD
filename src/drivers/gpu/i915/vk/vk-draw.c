@@ -560,10 +560,21 @@ drv_i915_gfx_op_end(
 	if (error == 0 && work->cursor.overflow != 0)
 		error = ENOSPC;
 
-	/* Takes a failed operation back out of the batch. */
+	/* Takes a failed operation back out of the batch; the state it set there is set again by the next one. */
 	if (error != 0) {
 		work->cursor.count = work->op_start;
 		work->cursor.overflow = 0;
+		work->last_pipeline = NULL;
+		work->last_framebuffer = NULL;
+		work->last_surf_base = 0U;
+		work->last_dyn_base = 0U;
+		work->last_urb_entry_size = 0U;
+		work->last_width = 0U;
+		work->last_height = 0U;
+		work->last_vb_valid = 0;
+		work->last_ib_valid = 0;
+		work->last_surf_valid = 0;
+		work->last_dyn_valid = 0;
 		return error;
 	}
 
@@ -677,9 +688,11 @@ drv_i915_gfx_flush(
 	work->last_inst_base = 0U;
 	work->last_gen_base = 0U;
 
-	/* Reports a batch that failed on the GPU. */
+	/* Reports a batch that failed on the GPU, never as EINVAL or ENOTSUP, which a caller takes for a draw's refusal. */
 	if (error != 0) {
 		kern_logf("i915: vk: batch failed on the GPU: error %d\n", error);
+		if (error == EINVAL || error == ENOTSUP)
+			error = EIO;
 		return error;
 	}
 

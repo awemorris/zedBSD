@@ -847,13 +847,15 @@ framebuffer_image(
 	int cube;
 	int fits;
 
-	/* A texture is colour of RGB or RGBA; a face of a cube map needs all six alike. */
+	/* A texture is colour of RGB or RGBA, of bytes or packed shorts; a face of a cube map needs all six alike. */
 	if (attachment->object->kind == WEBGL_TEXTURE) {
 		if (place != WEBGL_PLACE_COLOR)
 			return 0;
 		texture = (const struct webgl_texture *)attachment->object;
 		level = webgl_texture_level_find(texture, attachment->face, attachment->level);
 		if (level == NULL || (level->format != GL_RGB && level->format != GL_RGBA))
+			return 0;
+		if (level->type == GL_FLOAT || level->type == GL_HALF_FLOAT_OES)
 			return 0;
 		if (attachment->face != GL_TEXTURE_2D) {
 			cube = framebuffer_cube_complete(texture);

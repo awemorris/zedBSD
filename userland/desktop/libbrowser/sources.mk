@@ -222,10 +222,11 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c
 
-# The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
+# The memories, tables, globals and tags of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
 LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/table.c \
+	$(LIBBROWSER_DIR)/wasm/tag.c \
 	$(LIBBROWSER_DIR)/wasm/instance.c \
 	$(LIBBROWSER_DIR)/wasm/host.c \
 	$(LIBBROWSER_DIR)/wasm/errors.c \
@@ -265,6 +266,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/script.c \
+	$(LIBBROWSER_DIR)/webaudio/seat.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
@@ -766,7 +768,8 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-object.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-wait.c \
 	$(LIBBROWSER_DIR)/bind/webgpu-call.c \
-	$(LIBBROWSER_DIR)/bind/webgpu-device.c
+	$(LIBBROWSER_DIR)/bind/webgpu-device.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-buffer.c
 
 # The bindings of a build without WebGL or WebGPU, which answer that it has none: the Windows build takes them in
 # place of the list above.

@@ -547,7 +547,7 @@ reset_mode1(
 	(void)drv_pci_device_set_bus_master(device->pci, false);
 
 	/* The reset, and the time it takes. */
-	amdrdna_mark("reset: mode1 now");
+	amdrdna_note("reset: mode1 now");
 	reset_mailbox_write(device, AMDRDNA_PSP_REG_RING_CONTROL, RESET_MODE1_COMMAND);
 	kern_usleep_range(RESET_MODE1_US, RESET_MODE1_US + RESET_MODE1_US / 8U);
 
@@ -593,7 +593,7 @@ reset_mode1(
 	device->psp.booted = false;
 
 	/* Marks the reset. */
-	amdrdna_mark("reset: mode1 done, boot=0x%08x vram=%uMiB resizable=%u",
+	amdrdna_note("reset: mode1 done, boot=0x%08x vram=%uMiB resizable=%u",
 	    (unsigned)reset_mailbox_read(device, AMDRDNA_PSP_REG_BOOT_COMMAND),
 	    (unsigned)word,
 	    device->reset.resize_count);
@@ -669,7 +669,7 @@ reset_resize_restore(
 
 		/* Writes the kept word back and says so. */
 		(void)drv_pci_device_config_write32(device->pci, offset, device->reset.resize_controls[entry]);
-		amdrdna_mark("reset: resizable bar %u control 0x%08x -> 0x%08x", entry, (unsigned)control,
+		amdrdna_note("reset: resizable bar %u control 0x%08x -> 0x%08x", entry, (unsigned)control,
 		    (unsigned)device->reset.resize_controls[entry]);
 	}
 }
@@ -745,7 +745,7 @@ reset_post(
 		device->posted = true;
 
 	/* Marks the post. */
-	amdrdna_mark("reset: post ok in %llums, steps=%u engine=%uMHz memory=%uMHz posted=%u scratch7=0x%08x",
+	amdrdna_note("reset: post ok in %llums, steps=%u engine=%uMHz memory=%uMHz posted=%u scratch7=0x%08x",
 	    (unsigned long long)((ended_us - started_us) / 1000U),
 	    (unsigned)steps,
 	    (unsigned)(engine / 100U),
@@ -799,7 +799,7 @@ reset_stages(
 
 	/* Memory training is not run again; the post initialized the memory. */
 	if (reached >= AMDRDNA_STAGE_A3T)
-		amdrdna_mark("reset: A3t not run again (the post trained the memory)");
+		amdrdna_note("reset: A3t not run again (the post trained the memory)");
 
 	/* The secure OS and its programs. */
 	if (reached >= AMDRDNA_STAGE_A3) {

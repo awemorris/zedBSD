@@ -256,6 +256,15 @@ _Static_assert(GEN12_PIPELINE_SELECT_DWORD(2U) == 0x69041312U,
 #define GEN12_CLIP_NON_PERSPECTIVE_BARYCENTRIC	(1U << 8)
 
 /*
+ * 3DSTATE_CLIP dword 2 bit 28, Viewport XY Clip Test Enable: a primitive is
+ * tested against the viewport's sides, a point by its centre.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/genxml/gen80.xml (3DSTATE_CLIP
+ * Viewport XY Clip Test Enable).
+ */
+#define GEN12_CLIP_VIEWPORT_XY_TEST		(1U << 28)
+
+/*
  * 3DSTATE_CLIP dword 3 bit 5, Force Zero RTA Index Enable: every primitive
  * goes to render target array index 0.  It is set unless the last vertex
  * processing stage writes the layer.

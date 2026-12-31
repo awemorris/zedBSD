@@ -353,6 +353,8 @@ enum vm_intrinsic {
 	VM_INTRINSIC_WASM_MEMORY_PROTOTYPE,
 	VM_INTRINSIC_WASM_TABLE_PROTOTYPE,
 	VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE,
+	VM_INTRINSIC_WASM_TAG_PROTOTYPE,
+	VM_INTRINSIC_WASM_EXCEPTION_PROTOTYPE,
 	/* The host's function that reads the bytes of a response for WebAssembly: source, done, failed (NULL: the realm has no responses). */
 	VM_INTRINSIC_WASM_SOURCE,
 	VM_INTRINSICS

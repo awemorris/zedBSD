@@ -122,7 +122,7 @@ amdrdna_a5s_sessions(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A5s begin");
+	amdrdna_note("A5s begin");
 	kern_memset(&result, 0, sizeof(result));
 
 	/* The graphics ring run without the scheduler stays stopped by stage A5's fault check. */
@@ -174,7 +174,7 @@ amdrdna_a5s_sessions(
 	}
 
 	/* Marks the result. */
-	amdrdna_mark("A5s ok sessions spaces=%u contexts=%u flushes=%llu takeovers=%llu dispatch=%u fault=%s space=%u gpu device %s",
+	amdrdna_note("A5s ok sessions spaces=%u contexts=%u flushes=%llu takeovers=%llu dispatch=%u fault=%s space=%u gpu device %s",
 	    SESSIONS_CONTEXT_CHECKS + 2U,
 	    amdrdna_context_free_count(&device->spaces.pool),
 	    (unsigned long long)result.flushes,
@@ -312,7 +312,7 @@ sessions_dispatch(
 
 	/* Records and marks the result. */
 	result->dispatch_words = output_words;
-	amdrdna_mark("A5s session run ok at 0x%llx: written, moved, dispatch %u words", (unsigned long long)va, (unsigned)output_words);
+	amdrdna_note("A5s session run ok at 0x%llx: written, moved, dispatch %u words", (unsigned long long)va, (unsigned)output_words);
 
 	/* Succeeded: the session's space runs work. */
 	return 0;
@@ -432,7 +432,7 @@ sessions_contexts(
 	/* Records and marks the result; other counts than the expected ones are only marked. */
 	result->flushes = flushes;
 	result->takeovers = takeovers;
-	amdrdna_mark("A5s contexts ok: %u sessions, %u runs, drops %llu (17 expected), changes of hands %llu (2 expected)",
+	amdrdna_note("A5s contexts ok: %u sessions, %u runs, drops %llu (17 expected), changes of hands %llu (2 expected)",
 	    SESSIONS_CONTEXT_CHECKS,
 	    SESSIONS_CONTEXT_CHECKS + 2U,
 	    (unsigned long long)flushes,
@@ -523,7 +523,8 @@ sessions_fault(
 		seen = "named the space";
 	result->fault_named = lost;
 	result->fault_space = space_id;
-	amdrdna_mark("A5s vm fault check: space %u wrote to 0x%llx from compute %u, run %d, fault %s",
+	amdrdna_mark_if(!lost,
+	    "A5s vm fault check: space %u wrote to 0x%llx from compute %u, run %d, fault %s",
 	    (unsigned)space_id,
 	    (unsigned long long)SESSIONS_FAULT_ADDRESS,
 	    SESSIONS_FAULT_QUEUE,

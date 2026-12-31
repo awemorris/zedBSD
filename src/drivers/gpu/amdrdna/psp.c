@@ -193,7 +193,7 @@ amdrdna_a3_psp(
 	int error;
 
 	/* Says the stage starts. */
-	amdrdna_mark("A3 begin");
+	amdrdna_note("A3 begin");
 	psp = &device->psp;
 
 	/* A secure OS left by an earlier driver takes no other; only a cold power cycle removes it. */
@@ -229,7 +229,7 @@ amdrdna_a3_psp(
 	/* Turns the interrupt ring on, and the hubs' fault interrupts with it. */
 	amdrdna_ih_enable(device);
 	amdrdna_fault_interrupts(device, true);
-	amdrdna_mark("A3 ih on, fault interrupts on, signals so far %llu", (unsigned long long)device->interrupts.signals);
+	amdrdna_note("A3 ih on, fault interrupts on, signals so far %llu", (unsigned long long)device->interrupts.signals);
 
 	/* Boots the secure OS and has it load every program. */
 	error = psp_start(device, files);
@@ -244,7 +244,7 @@ amdrdna_a3_psp(
 	}
 
 	/* Marks the result. */
-	amdrdna_mark("A3 ok ih=ring0 msi=%llu sos=0x%08x tmr=%uKiB fw=%u asd=%u warnings=%u",
+	amdrdna_note("A3 ok ih=ring0 msi=%llu sos=0x%08x tmr=%uKiB fw=%u asd=%u warnings=%u",
 	    (unsigned long long)device->interrupts.signals,
 	    (unsigned)psp->secure_os_version,
 	    (unsigned)(psp->region_bytes >> 10),
@@ -307,7 +307,7 @@ amdrdna_psp_stop(
 		answer = "not acknowledged";
 
 	/* Marks the undo, for the log. */
-	amdrdna_mark("psp stopped: asd unloaded, tmr destroyed, ring %s; the secure OS stays until a cold power cycle", answer);
+	amdrdna_mark_if(error != 0, "psp stopped: asd unloaded, tmr destroyed, ring %s; the secure OS stays until a cold power cycle", answer);
 }
 
 /* Reads every firmware file of the chip and cuts each into its pieces. */
@@ -342,7 +342,7 @@ psp_read_files(
 
 	/* Records the secure OS's version, and says what was read. */
 	device->psp.secure_os_version = files->layouts[PSP_FILE_SECURE].version;
-	amdrdna_mark("A3 firmware %u files sos=0x%08x kdb=%uB sysdrv=%uB sos=%uB toc=%uB",
+	amdrdna_note("A3 firmware %u files sos=0x%08x kdb=%uB sysdrv=%uB sos=%uB toc=%uB",
 	    PSP_FILES,
 	    (unsigned)files->layouts[PSP_FILE_SECURE].version,
 	    (unsigned)files->layouts[PSP_FILE_SECURE].pieces[AMDRDNA_SECURE_KEYS].bytes,
@@ -432,7 +432,7 @@ psp_video_read(
 	amdrdna_firmware_free(&blob);
 
 	/* Marks what was read. */
-	amdrdna_mark("A3 vcn firmware %s %uB version 0x%08x (enc %u.%u dec %u vep %u rev %u)",
+	amdrdna_note("A3 vcn firmware %s %uB version 0x%08x (enc %u.%u dec %u vep %u rev %u)",
 	    name,
 	    (unsigned)vcn->firmware.file_bytes,
 	    (unsigned)vcn->firmware.version_word,
@@ -489,7 +489,7 @@ psp_video_load(
 	/* Keeps the place; stage A5 points the engine at it. */
 	vcn->place = reply.place;
 	vcn->loaded = true;
-	amdrdna_mark("A3 vcn loaded at 0x%llx", (unsigned long long)vcn->place);
+	amdrdna_note("A3 vcn loaded at 0x%llx", (unsigned long long)vcn->place);
 }
 
 /*
@@ -654,7 +654,7 @@ psp_buffers(
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 
 	/* Marks where the buffers are. */
-	amdrdna_mark("A3 buffers private=0x%llx ring=0x%llx fence=0x%llx command=0x%llx programs=%u",
+	amdrdna_note("A3 buffers private=0x%llx ring=0x%llx fence=0x%llx command=0x%llx programs=%u",
 	    (unsigned long long)psp->private_buffer.gpu_address,
 	    (unsigned long long)psp_vram_address(device, psp->ring_vram),
 	    (unsigned long long)psp_vram_address(device, psp->ring_vram + PSP_FENCE_PAGE),
@@ -786,7 +786,7 @@ psp_boot(
 	}
 
 	/* Marks the secure OS's sign of life. */
-	amdrdna_mark("A3 sos alive 0x%08x", (unsigned)word);
+	amdrdna_note("A3 sos alive 0x%08x", (unsigned)word);
 
 	/* Succeeded: the secure OS runs. */
 	return 0;
@@ -836,7 +836,7 @@ psp_boot_piece(
 	}
 
 	/* Marks the piece. */
-	amdrdna_mark("A3 boot %s %uB ok", name, (unsigned)length);
+	amdrdna_note("A3 boot %s %uB ok", name, (unsigned)length);
 
 	/* Succeeded: the loader took the piece. */
 	return 0;
@@ -890,7 +890,7 @@ psp_open_ring(
 	/* The ring is up; the stop destroys it. */
 	psp->ring_up = true;
 	psp->fence_sequence = 0U;
-	amdrdna_mark("A3 ring 0x%llx %uB", (unsigned long long)ring, (unsigned)AMDRDNA_PSP_RING_BYTES);
+	amdrdna_note("A3 ring 0x%llx %uB", (unsigned long long)ring, (unsigned)AMDRDNA_PSP_RING_BYTES);
 
 	/* Succeeded: commands go through the ring from now on. */
 	return 0;
@@ -949,7 +949,7 @@ psp_region(
 	}
 
 	/* Marks the region. */
-	amdrdna_mark("A3 toc tmr=%uKiB at 0x%llx",
+	amdrdna_note("A3 toc tmr=%uKiB at 0x%llx",
 	    (unsigned)(psp->region_bytes >> 10),
 	    (unsigned long long)psp_vram_address(device, psp->region_vram));
 
@@ -1185,7 +1185,7 @@ psp_submit(
 		psp->warnings++;
 		amdrdna_mark("psp %s: status 0x%x", name, (unsigned)reply->status);
 	} else {
-		amdrdna_mark("psp %s ok", name);
+		amdrdna_note("psp %s ok", name);
 	}
 
 	/* Succeeded: the command ran and its reply is read. */
