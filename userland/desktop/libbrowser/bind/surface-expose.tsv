@@ -1135,7 +1135,7 @@ M	BaseAudioContext	createIIRFilter	script:web-audio
 M	BaseAudioContext	createOscillator	script:web-audio
 M	BaseAudioContext	createPanner	script:web-audio
 M	BaseAudioContext	createPeriodicWave	script:web-audio
-M	BaseAudioContext	createScriptProcessor	absent
+M	BaseAudioContext	createScriptProcessor	script:web-audio
 M	BaseAudioContext	createStereoPanner	script:web-audio
 M	BaseAudioContext	createWaveShaper	script:web-audio
 M	BaseAudioContext	decodeAudioData	script:web-audio
@@ -1296,6 +1296,10 @@ M	PannerNode	setPosition	script:web-audio
 X	MediaElementAudioSourceNode	lazy	script:web-audio	wrap
 R	MediaElementAudioSourceNode	surface:AudioNode
 M	MediaElementAudioSourceNode	mediaElement	script:web-audio
+X	ScriptProcessorNode	lazy	illegal	wrap
+R	ScriptProcessorNode	surface:AudioNode
+M	ScriptProcessorNode	onaudioprocess	script:web-audio
+M	ScriptProcessorNode	bufferSize	script:web-audio
 X	StereoPannerNode	lazy	script:web-audio	wrap
 R	StereoPannerNode	surface:AudioNode
 M	StereoPannerNode	pan	script:web-audio

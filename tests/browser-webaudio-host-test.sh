@@ -140,12 +140,13 @@ page=$root/tests/browser-webaudio/processor.html
 (cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=processor-hidden.ppm \
 	--width=200 --height=200 "$page" >/dev/null 2>processor-hidden.log)
 judge processor-hidden $? hidden
-(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=20000 \
+(cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 timeout 120 "$browser" --render --settle-ms=20000 \
 	--output=processor.ppm --width=200 --height=200 "$page" >/dev/null 2>processor.log)
-judge processor $? "e1" "e2"
-(cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render --settle-ms=60000 \
-	--output=processor-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>processor-moving.log)
-judge processor-moving $? "e1" "e2"
+judge processor $? "e1" "e2" "p1" "p2" "p3" "p4" "p5" "p6" "p7" "p8"
+(cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render \
+	--settle-ms=60000 --output=processor-moving.ppm --width=200 --height=200 "$page" >/dev/null \
+	2>processor-moving.log)
+judge processor-moving $? "e1" "e2" "p1" "p2" "p3" "p4" "p5" "p6" "p7" "p8"
 
 # The offline renderings: as the collector usually runs, and as it moves.
 page=$root/tests/browser-webaudio/offline.html

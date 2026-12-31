@@ -25,6 +25,8 @@
   // node's options are checked before its node is made.
   // A media element's sound goes into an AudioContext's graph with host.mediaMake, once for each element; the record of
   // its node is kept while the element lasts, so that a node the page let go goes on playing it.
+  // A script processor runs while it has a connection, and its context keeps it then, so that one the page let go goes
+  // on; the engine's news of its blocks become tasks that hand each block to its script (audioprocess) and answer it.
   // A context's listener is the graph's, made a page's object when it is first read; its record is like a node's where
   // its parameters need it.  A panner's settings are kept in its record and given to the engine all at once
   // (host.pannerSet).
@@ -248,6 +250,9 @@
   // Throws unless a node of limits may have these channel settings.
   function checkChannels(limits, count, mode, how, told) {
     if (limits === null) return;
+    if (limits.fixed !== undefined && (count !== limits.fixed || mode !== 'explicit'))
+      throw host.domException('NotSupportedError',
+        `${told}The channel count and its mode of this node cannot be changed from ${limits.fixed} and 'explicit'.`);
     if (limits.count !== undefined && count !== limits.count)
       throw host.domException('InvalidStateError', `${told}The channel count of this node cannot be changed from ${limits.count}.`);
     if (limits.mode !== undefined && mode !== limits.mode)
@@ -422,6 +427,9 @@
       rendered: null,
       stops: create(null),
       sounding: create(null),
+      // What the news told that waits for the script processors' blocks, and whether a task will go on with it.
+      kept: 0,
+      posted: false,
       shapes: create(null),
       // Of an AudioContext: whether the page wants it to play, was closed (asked) or cannot play; whether its live
       // was asked to run; the resume() promises that wait; and currentTime as the turn it was read in had it.
@@ -688,10 +696,13 @@
     to = call(weakMapGet, records, target);
     if (to !== undefined && to.kind === 'node') {
       refused(host.connect(from.handle, output >>> 0, to.handle, input >>> 0), told);
+      runScript(from);
+      runScript(to);
       return target;
     }
     if (to !== undefined && to.kind === 'param') {
       refused(host.connectParam(from.handle, output >>> 0, to.node.handle, to.index), told);
+      runScript(from);
       return undefined;
     }
     throw new TypeError(`${told}Overload resolution failed.`);
@@ -1027,7 +1038,8 @@
     support.fireAt(context.object, support.makeEvent(type), type);
   }
 
-  // Ends the sources that ended, in their order; one that has ended no longer stays with its context.
+  // Ends the sources that ended, in their order; one that has ended no longer stays with its context.  A script
+  // processor ends when it has no connection left, silently, and stays if one was made again meanwhile.
   function endSources(context) {
     var tag, node;
     for (;;) {
@@ -1035,6 +1047,10 @@
       if (tag === 0) break;
       node = context.sounding[tag];
       if (node === undefined) continue;
+      if (node.type === 'script') {
+        if (host.scriptStart(node.handle) === 0) delete context.sounding[tag];
+        continue;
+      }
       delete context.sounding[tag];
       support.fireAt(node.object, support.makeEvent('ended'), 'ended');
     }
@@ -1064,13 +1080,127 @@
     support.fireAt(context.object, host.completionEvent({ __proto__: null, renderedBuffer: object }), 'complete');
   }
 
-  // A task of the engine's news of a context: the sources' ends first, then a stop or the end.
+  // A task of the engine's news of a context: the sources' ends first, then the blocks of the script processors, then
+  // a stop or the end, which wait while a block still waits.
   function deliver(context, bits) {
     context.turn = undefined;
     endSources(context);
+    if (deliverBlocks(context)) {
+      deliverLater(context, bits);
+      hold(context);
+      return;
+    }
     if (bits & NEWS_SUSPENDED) deliverStop(context);
     if (bits & NEWS_COMPLETE) deliverEnd(context);
     hold(context);
+  }
+
+  // ---- The script processors.
+
+  // Makes a script processor's object over a new node: blocks of size frames, so many channels in and out.
+  function openScript(object, context, size, inputs, outputs) {
+    var handle = host.scriptMake(context.handle, size, inputs, outputs, context.offline ? 1 : 0);
+    var node = keepNode(object, 'ScriptProcessorNode', context, handle, 'script', 1, 1);
+    node.count = inputs === 0 ? 1 : inputs;
+    node.mode = 'explicit';
+    node.limits = { __proto__: null, fixed: node.count };
+    node.size = size;
+    node.scriptInputs = inputs;
+    node.scriptOutputs = outputs;
+    node.tag = host.nodeTag(handle);
+    node.input = null;
+    node.output = null;
+  }
+
+  // context.createScriptProcessor(size, inputs, outputs): a size of 0 is the engine's own of 2048.
+  function createScriptProcessor(receiver, size, inputs, outputs) {
+    var told = "Failed to execute 'createScriptProcessor' on 'BaseAudioContext': ";
+    var context = need(receiver, 'context');
+    var block = size === undefined ? 0 : size >>> 0;
+    var into = inputs === undefined ? 2 : inputs >>> 0;
+    var out = outputs === undefined ? 2 : outputs >>> 0;
+    var object;
+    if (block === 0) block = 2048;
+    if (block < 256 || block > 16384 || (block & (block - 1)) !== 0)
+      throw host.domException('IndexSizeError', `${told}The buffer size (${block}) is not a power of two from 256 to 16384.`);
+    if (into === 0 && out === 0)
+      throw host.domException('IndexSizeError', `${told}The number of input channels and of output channels cannot both be 0.`);
+    if (into > 32 || out > 32)
+      throw host.domException('NotSupportedError', `${told}The number of channels (${into} in, ${out} out) is greater than the maximum (32).`);
+    object = create(host.prototype('ScriptProcessorNode'));
+    openScript(object, context, block, into, out);
+    return object;
+  }
+
+  // Runs a script processor that has a connection, which its context keeps from then on, so that a page that lets it
+  // go still hears it.
+  function runScript(node) {
+    var context;
+    if (node.type !== 'script' || host.scriptStart(node.handle) !== 1) return;
+    context = node.context;
+    context.sounding[node.tag] = node;
+    if (context.offline) return;
+    host.liveStir(context.handle);
+    hold(context);
+  }
+
+  // The buffer of one side of a processor's blocks, one channel where it has none; a new one when the page took the
+  // bytes of the last one away.
+  function blockBuffer(node, held, channels) {
+    var told = "Failed to run 'audioprocess': ";
+    var object;
+    if (held !== null && !transferredAway(held.record)) return held;
+    object = create(host.prototype('AudioBuffer'));
+    openBuffer(object, { __proto__: null, channels: channels === 0 ? 1 : channels, length: node.size, rate: node.context.rate }, told);
+    return { __proto__: null, object: object, record: call(weakMapGet, records, object) };
+  }
+
+  // Hands one waiting block of a processor to its script and gives its answer, silence where the script wrote
+  // nothing.  A block taken is always answered.
+  function deliverBlock(node) {
+    var block;
+    node.input = blockBuffer(node, node.input, node.scriptInputs);
+    node.output = blockBuffer(node, node.output, node.scriptOutputs);
+    block = host.scriptTake(node.handle, node.input.record.handle, node.output.record.handle);
+    if (block === null) return;
+    try {
+      support.fireAt(node.object, host.processingEvent({ __proto__: null, playbackTime: block[1],
+        inputBuffer: node.input.object, outputBuffer: node.output.object }), 'audioprocess');
+    } finally {
+      host.scriptAnswer(node.handle, block[0], node.output.record.handle);
+    }
+  }
+
+  // Hands the waiting blocks to their scripts, the earliest due first, at most as many as there are processors, so
+  // that a slow script leaves the page its other tasks; says whether blocks still wait.  A context closed hands none.
+  function deliverBlocks(context) {
+    var count = 0;
+    var tag, node;
+    if (!context.offline && (context.closing || context.state === 'closed')) return false;
+    for (tag in context.sounding)
+      if (context.sounding[tag].type === 'script') count++;
+    if (count === 0) return false;
+    for (; count > 0; count--) {
+      tag = host.scriptWaiting(context.handle);
+      if (tag === 0) return false;
+      node = context.sounding[tag];
+      if (node === undefined) return false;
+      deliverBlock(node);
+    }
+    return host.scriptWaiting(context.handle) !== 0;
+  }
+
+  // A later task that goes on with the blocks and with what waits for them; only one is waiting at a time.
+  function deliverLater(context, bits) {
+    context.kept |= bits;
+    if (context.posted) return;
+    context.posted = true;
+    context.support.post(function () {
+      var kept = context.kept;
+      context.posted = false;
+      context.kept = 0;
+      deliver(context, kept);
+    });
   }
 
   // context.startRendering(): the context's frames computed on a thread of the engine's into a new buffer, which the
@@ -2075,6 +2205,9 @@
         openGain(object, context);
         return object;
       },
+      createScriptProcessor: function (receiver, size, inputs, outputs) {
+        return createScriptProcessor(receiver, size, inputs, outputs);
+      },
       createDelay: function (receiver, longest) {
         var told = "Failed to execute 'createDelay' on 'BaseAudioContext': ";
         var context = need(receiver, 'context');
@@ -2248,6 +2381,17 @@
     MediaElementAudioSourceNode: {
       construct: function (object, context, options) { newMedia(object, arguments.length - 1, context, options); },
       get_mediaElement: function (receiver) { return needType(receiver, 'media').element; }
+    },
+    ScriptProcessorNode: {
+      get_bufferSize: function (receiver) { return needType(receiver, 'script').size; },
+      get_onaudioprocess: function (receiver) {
+        needType(receiver, 'script');
+        return call(support.handlers.audioprocess.get, receiver);
+      },
+      set_onaudioprocess: function (receiver, value) {
+        needType(receiver, 'script');
+        call(support.handlers.audioprocess.set, receiver, value);
+      }
     },
     GainNode: {
       construct: function (object, context, options) { newGain(object, arguments.length - 1, context, options); },

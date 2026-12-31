@@ -1631,6 +1631,7 @@ I	OfflineAudioContext	BaseAudioContext	1	new
 I	OscillatorNode	AudioScheduledSourceNode	1	new
 I	PannerNode	AudioNode	1	new
 I	PeriodicWave	Object	1	new
+I	ScriptProcessorNode	AudioNode	0	illegal
 I	StereoPannerNode	AudioNode	1	new
 I	WaveShaperNode	AudioNode	1	new
 
@@ -4061,6 +4062,9 @@ P	PannerNode	setOrientation	op	3	-
 P	PannerNode	setPosition	op	3	-
 P	PannerNode	constructor	op	1	-
 P	PeriodicWave	constructor	op	1	-
+P	ScriptProcessorNode	onaudioprocess	attr-rw	-	EventHandler
+P	ScriptProcessorNode	bufferSize	attr	-	long
+P	ScriptProcessorNode	constructor	op	0	-
 P	StereoPannerNode	pan	attr	-	AudioParam
 P	StereoPannerNode	constructor	op	1	-
 P	WaveShaperNode	curve	attr-rw	-	Float32Array?
