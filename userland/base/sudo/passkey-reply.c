@@ -218,9 +218,11 @@ passkey_reply_pin(
 	if (differs != 0)
 		return 0;
 
-	/* The account's PIN, set: "1" and nothing else. */
+	/* The account's PIN, set: "1", or "3" for a Secure PIN, and nothing else. */
 	found = reply_field(line, "pin=", &value, &length);
-	if (!found || length != 1U || value[0] != '1')
+	if (!found || length != 1U)
+		return 0;
+	if (value[0] != '1' && value[0] != '3')
 		return 0;
 
 	/* The PIN among the account's sign-in methods. */

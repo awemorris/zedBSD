@@ -325,9 +325,9 @@ overlay_collision(
 	else
 		folder++;
 
-	/* The words: permanent delete confirmation, or normal collision question. */
-	merge = fm_task_can_merge(task, app->collision_index);
-	doubled = fm_task_doubled(task, app->collision_index);
+	/* The words: permanent delete confirmation, or normal collision question (as the look found them; drawing asks no file system). */
+	merge = app->collision_merge;
+	doubled = app->collision_doubled;
 	if (app->collision_forever != 0) {
 		(void)kl_tr_format(title, sizeof(title), kl_tr("\"{1}\" can't be moved to the Trash"), name, (const char *)NULL);
 		snprintf(where, sizeof(where), "%s", kl_tr("The disk it is on has no Trash. Replacing it deletes it now."));
