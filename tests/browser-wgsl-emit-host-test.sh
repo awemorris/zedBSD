@@ -63,7 +63,8 @@ if [ -n "$fuzz" ]; then
 		'1.0' '4u' '-1' '0x1p-149f' ' + ' ' - ' ' * ' ' / ' '{' '}' '(' ')' ';' ':' ',' '=' \
 		'&&' '||' '!' '~' '<<' '>>' '%' '==' '!=' '<=' 'bool(' 'i32(' 'u32(' 'vec2<bool>(' '@group(0)' '@binding(0)' '@binding(1)' 'var<uniform> u: ' 'var<storage> r: ' 'var<storage, read_write> w: ' 'array<f32>' \
 		'abs(' 'acos(' 'all(' 'any(' 'select(' 'clamp(' 'smoothstep(' 'mix(' 'fma(' 'dot(' 'cross(' 'length(' 'distance(' 'normalize(' 'reflect(' 'refract(' 'faceForward(' 'determinant(' 'transpose(' 'sign(' 'min(' 'max(' 'round(' 'step(' 'atan2(' 'pow(' 'saturate(' 'inverseSqrt(' \
-		'array<vec3f>' 'mat3x3f' 'let p = &' '(*p)' '[i]' '.xy' '&' '*'; do
+		'array<vec3f>' 'mat3x3f' 'let p = &' '(*p)' '[i]' '.xy' '&' '*' \
+		'countOneBits(' 'reverseBits(' 'countLeadingZeros(' 'firstLeadingBit(' 'extractBits(' 'insertBits(' 'dot4I8Packed(' 'pack4x8snorm(' 'pack4xI8Clamp(' 'unpack4xI8(' 'quantizeToF16(' 'frexp(' 'modf(' 'ldexp(' 'dpdx(' 'fwidthFine(' '.fract' '.exp' '.whole'; do
 		printf '"%s"\n' "$word" >> "$out/dict"
 	done
 	${CC:-clang} $language -O1 -g -Wall -Wextra -Werror -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
