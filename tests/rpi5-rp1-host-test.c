@@ -242,6 +242,22 @@ kern_logf(
 	va_end(arguments);
 }
 
+/* A diagnostic record is printed as any other line. */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	(void)log_class;
+	va_start(arguments, format);
+	printf("  log: ");
+	vprintf(format, arguments);
+	va_end(arguments);
+}
+
 /* Any line can be edge triggered. */
 int
 kern_irq_set_mode(

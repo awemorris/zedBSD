@@ -1601,20 +1601,22 @@ usb_hid_activate_start(
 	/* The worker takes the reports from now on. */
 	thread_start(worker);
 	if (hid->drain) {
-		kern_logf("usb-hid: drained vendor interface usb%u device=%u interface=%u endpoint=%02x report-bytes=%u\n",
-			  drv_usb_bus_number(drv_usb_device_bus(hid->device)),
-			  drv_usb_device_address(hid->device),
-			  drv_usb_interface_number(hid->interface),
-			  drv_usb_endpoint_address(hid->endpoint),
-			  (unsigned)hid->buffer_size);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb-hid: drained vendor interface usb%u device=%u interface=%u endpoint=%02x report-bytes=%u\n",
+				drv_usb_bus_number(drv_usb_device_bus(hid->device)),
+				drv_usb_device_address(hid->device),
+				drv_usb_interface_number(hid->interface),
+				drv_usb_endpoint_address(hid->endpoint),
+				(unsigned)hid->buffer_size);
 		return 0;
 	}
-	kern_logf("usb-hid: event device usb%u device=%u interface=%u endpoint=%02x report-bytes=%u\n",
-		  drv_usb_bus_number(drv_usb_device_bus(hid->device)),
-		  drv_usb_device_address(hid->device),
-		  drv_usb_interface_number(hid->interface),
-		  drv_usb_endpoint_address(hid->endpoint),
-		  (unsigned)hid->buffer_size);
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb-hid: event device usb%u device=%u interface=%u endpoint=%02x report-bytes=%u\n",
+			drv_usb_bus_number(drv_usb_device_bus(hid->device)),
+			drv_usb_device_address(hid->device),
+			drv_usb_interface_number(hid->interface),
+			drv_usb_endpoint_address(hid->endpoint),
+			(unsigned)hid->buffer_size);
 
 	/* Succeeded: the interface is in service. */
 	return 0;

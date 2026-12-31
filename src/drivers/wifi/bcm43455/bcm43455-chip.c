@@ -98,7 +98,8 @@ bcm43455_chip_identify(
 	chip->id = (uint16_t)(identity & BCM43455_CHIP_ID_MASK);
 	chip->revision = (identity >> BCM43455_CHIP_REVISION_SHIFT) & BCM43455_CHIP_REVISION_MASK;
 	bus = (identity >> BCM43455_CHIP_BUS_SHIFT) & BCM43455_CHIP_BUS_MASK;
-	kern_logf("bcm43455: chip %04x revision %u bus type %u\n", (unsigned)chip->id, chip->revision, bus);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: chip %04x revision %u bus type %u\n", (unsigned)chip->id, chip->revision, bus);
 
 	/* Refuses any chip but a 43455 on an AXI backplane. */
 	if (chip->id != BCM43455_CHIP_ID ||
@@ -113,7 +114,8 @@ bcm43455_chip_identify(
 	error = bcm43455_chip_read32(chip, BCM43455_CHIPCOMMON_BASE + BCM43455_CHIPCOMMON_CAPABILITY_EXT, &chip->capability_ext);
 	if (error != 0)
 		return error;
-	kern_logf("bcm43455: capabilities %08x, extended %08x\n", chip->capability, chip->capability_ext);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: capabilities %08x, extended %08x\n", chip->capability, chip->capability_ext);
 
 	/* Finds the cores in the enumeration ROM. */
 	error = bcm43455_chip_read32(chip, BCM43455_CHIPCOMMON_BASE + BCM43455_CHIPCOMMON_EROM, &erom);
@@ -127,14 +129,14 @@ bcm43455_chip_identify(
 	error = read_ram_size(chip);
 	if (error != 0)
 		return error;
-	kern_logf(
-		"bcm43455: SDIO core %08x, ARM CR4 %08x (wrapper %08x), D11 wrapper %08x, RAM %06x + %06x\n",
-		chip->sdio.base,
-		chip->cr4.base,
-		chip->cr4.wrapper,
-		chip->d11.wrapper,
-		chip->ram_base,
-		chip->ram_size);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: SDIO core %08x, ARM CR4 %08x (wrapper %08x), D11 wrapper %08x, RAM %06x + %06x\n",
+			chip->sdio.base,
+			chip->cr4.base,
+			chip->cr4.wrapper,
+			chip->d11.wrapper,
+			chip->ram_base,
+			chip->ram_size);
 
 	/*
 	 * Halts the ARM core and the radio, so nothing runs from RAM until the
@@ -327,12 +329,12 @@ bcm43455_chip_download(
 	error = verify_memory(chip, nvram_address, nvram, nvram_length);
 	if (error != 0)
 		return error;
-	kern_logf(
-		"bcm43455: firmware %u bytes at %06x, NVRAM %u bytes at %06x\n",
-		(unsigned)firmware_length,
-		chip->ram_base,
-		(unsigned)nvram_length,
-		nvram_address);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: firmware %u bytes at %06x, NVRAM %u bytes at %06x\n",
+			(unsigned)firmware_length,
+			chip->ram_base,
+			(unsigned)nvram_length,
+			nvram_address);
 
 	/* Clears the SDIO core's interrupt state left from before. */
 	error = bcm43455_chip_write32(chip, chip->sdio.base + BCM43455_SDIO_CORE_INTERRUPTS, 0xffffffffU);
@@ -1152,11 +1154,11 @@ read_power_unit(
 	}
 
 	/* Succeeded: logs what the board's first bring-up must confirm. */
-	kern_logf(
-		"bcm43455: PMU at %08x revision %u, save-restore %u\n",
-		chip->pmu_base,
-		chip->pmu_revision,
-		chip->save_restore);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"bcm43455: PMU at %08x revision %u, save-restore %u\n",
+			chip->pmu_base,
+			chip->pmu_revision,
+			chip->save_restore);
 	return 0;
 }
 

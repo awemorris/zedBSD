@@ -990,8 +990,9 @@ start_clock(
 		return 0;
 
 	/* Stops it, sets the divider to one and the crystal as its source, and starts it. */
-	kern_logf("rpi5-fan: PWM clock was control %08x divider %u.%08x; now the crystal\n",
-	    (unsigned)control, (unsigned)divider, (unsigned)fraction);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-fan: PWM clock was control %08x divider %u.%08x; now the crystal\n",
+			(unsigned)control, (unsigned)divider, (unsigned)fraction);
 	control &= ~RP1_CLK_CTRL_ENABLE;
 	kern_mmio_write32(clocks + control_offset, control);
 	kern_mmio_write32(clocks + control_offset + RP1_CLK_DIV_INT, 1U);
@@ -1274,8 +1275,9 @@ log_change(
 		return;
 
 	/* Says the level, the duty it is set at, and why. */
-	kern_logf("rpi5-fan: %s, level %u to %u (duty %u of %u)\n", why, change->from, change->to,
-	    (unsigned)duty_count(change->to), (unsigned)rpi5_fan.range);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi5-fan: %s, level %u to %u (duty %u of %u)\n", why, change->from, change->to,
+			(unsigned)duty_count(change->to), (unsigned)rpi5_fan.range);
 }
 
 /* Reads the temperature once, pushes it, and sets the fan from it. */
@@ -1341,7 +1343,8 @@ poll_once(
 	/* Says a new level, and the speed once it has settled. */
 	log_change(&change, "temperature");
 	if (settled)
-		kern_logf("rpi5-fan: %d mC, level %u at %u rpm\n", (int)milli_celsius, change.to, (unsigned)rpm);
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi5-fan: %d mC, level %u at %u rpm\n", (int)milli_celsius, change.to, (unsigned)rpm);
 }
 
 /* Reads the sensor and sets the fan every polling period, for as long as the kernel runs. */

@@ -531,7 +531,8 @@ drv_usb_init(
 		return error;
 	}
 	thread_start(usb_timeout_thread);
-	kern_logf("usb: transfer time limits served by the core thread\n");
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb: transfer time limits served by the core thread\n");
 
 	/* Seeds the random limits of the test and says that they are on. */
 	if (usb_timeout_test != 0U) {
@@ -540,7 +541,8 @@ drv_usb_init(
 	}
 
 	usb_initialized = true;
-	kern_logf("usb: URB completion contract q009-release-acquire-v1\n");
+	kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb: URB completion contract q009-release-acquire-v1\n");
 
 	/* Succeeded. */
 	return 0;
@@ -5055,8 +5057,9 @@ drv_usb_dump(
 
 	/* Process each linked entry. */
 	for (b = usb_buses; b; b = b->next) {
-		kern_logf("usb%u: hcd=%s ports=%u\n", b->number, b->hcd->name,
-			   b->hcd->root_port_count);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb%u: hcd=%s ports=%u\n", b->number, b->hcd->name,
+				b->hcd->root_port_count);
 	}
 }
 
@@ -7835,28 +7838,30 @@ interface_report_probe(
 	/* Checks the operation status. */
 	if (error == 0) {
 		driver = interface->driver;
-		kern_logf("usb%u: device %u interface %u class %02x/%02x/%02x "
-			   "driver=%s\n",
-			   bus, address, descriptor->interface_number,
-			   descriptor->interface_class,
-			   descriptor->interface_subclass,
-			   descriptor->interface_protocol,
-			   driver != NULL ? driver->name : "unknown");
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb%u: device %u interface %u class %02x/%02x/%02x "
+				"driver=%s\n",
+				bus, address, descriptor->interface_number,
+				descriptor->interface_class,
+				descriptor->interface_subclass,
+				descriptor->interface_protocol,
+				driver != NULL ? driver->name : "unknown");
 	} else if (error == EBUSY && owner != NULL) {
 		owner_descriptor = drv_usb_interface_descriptor(owner);
 
 		/* Reports the outcome in the form the failure calls for. */
 		driver = owner->driver;
-		kern_logf("usb%u: device %u interface %u class %02x/%02x/%02x "
-			   "claimed-by=%u driver=%s\n",
-			   bus, address, descriptor->interface_number,
-			   descriptor->interface_class,
-			   descriptor->interface_subclass,
-			   descriptor->interface_protocol,
-			   owner_descriptor != NULL
-				   ? owner_descriptor->interface_number
-				   : 0,
-			   driver != NULL ? driver->name : "unknown");
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb%u: device %u interface %u class %02x/%02x/%02x "
+				"claimed-by=%u driver=%s\n",
+				bus, address, descriptor->interface_number,
+				descriptor->interface_class,
+				descriptor->interface_subclass,
+				descriptor->interface_protocol,
+				owner_descriptor != NULL
+					? owner_descriptor->interface_number
+					: 0,
+				driver != NULL ? driver->name : "unknown");
 	} else if (error == ENODEV && matched_driver == NULL) {
 		kern_logf("usb%u: device %u interface %u class %02x/%02x/%02x "
 			   "no-driver\n",
@@ -9739,11 +9744,12 @@ device_tt_clear(
 
 	/* Reports a success, the first few times and then now and again. */
 	if (cleared_count < 16U || cleared_count % 64U == 0) {
-		kern_logf("usb%u: hub %u TT %u cleared for device %u "
-			  "(wire %u) endpoint %02x\n",
-			  device->bus->number, tt_hub->address,
-			  (unsigned)tt_index, device->address, wire_address,
-			  endpoint_address);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+				"usb%u: hub %u TT %u cleared for device %u "
+				"(wire %u) endpoint %02x\n",
+				device->bus->number, tt_hub->address,
+				(unsigned)tt_index, device->address, wire_address,
+				endpoint_address);
 	}
 	cleared_count++;
 }

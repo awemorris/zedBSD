@@ -195,11 +195,12 @@ drv_rp1_irq_init(
 	kern_mmio_write32(rp1_irq.mip + MIP_INT_MASKH_HOST, 0);
 
 	/* Reports the path. */
-	kern_logf("rp1: interrupts through the MIP at %llx, lines %u-%u, %u vectors\n",
-		  (unsigned long long)rp1_irq.doorbell,
-		  rp1_irq.first_line,
-		  rp1_irq.first_line + rp1_irq.line_count - 1U,
-		  rp1_irq.table_size);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rp1: interrupts through the MIP at %llx, lines %u-%u, %u vectors\n",
+			(unsigned long long)rp1_irq.doorbell,
+			rp1_irq.first_line,
+			rp1_irq.first_line + rp1_irq.line_count - 1U,
+			rp1_irq.table_size);
 
 	/* Prepares the lock of the MIP lines handed out. */
 	spin_init(&rp1_irq.lock, LOCK_RANK_DEVICE, "RP1 interrupts");
@@ -346,7 +347,8 @@ drv_rp1_irq_establish(
 	kern_irq_unmask(irq);
 
 	/* Reports the route. */
-	kern_logf("rp1: vector %u (%s) on line %d\n", vector, slot->level ? "level" : "edge", irq);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rp1: vector %u (%s) on line %d\n", vector, slot->level ? "level" : "edge", irq);
 
 	/* Succeeded: the vector interrupts the handler. */
 	return 0;

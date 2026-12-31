@@ -3985,7 +3985,8 @@ rtl_open(
 	}
 
 	/* Reads the link as it is now. */
-	kern_logf("usb-rtl815x: %s up, mtu %u\n", device->name, device->mtu);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-rtl815x: %s up, mtu %u\n", device->name, device->mtu);
 	rtl_request(adapter, RTL_WORK_LINK);
 
 	/* Succeeded: the interface carries traffic once it has a link. */
@@ -5442,7 +5443,8 @@ rtl_attach(
 
 	/* Logs the chip that is being attached. */
 	chip_name = drv_usb_rtl815x_chip_name(adapter->chip);
-	kern_logf("usb-rtl815x: attaching %s version 0x%04x\n", chip_name, adapter->version);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-rtl815x: attaching %s version 0x%04x\n", chip_name, adapter->version);
 	error = drv_usb_rtl815x_format_for(adapter->chip, &adapter->format);
 	if (error != 0) {
 		kern_logf("usb-rtl815x: chip %s (version 0x%04x) is not driven in vendor mode; "

@@ -575,7 +575,8 @@ read_controller_clock(
 
 	/* Succeeded: the host divides this clock. */
 	wifi->base_clock_hz = values[1];
-	kern_logf("rpi4-wifi: EMMC clock %u Hz\n", wifi->base_clock_hz);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-wifi: EMMC clock %u Hz\n", wifi->base_clock_hz);
 	return 0;
 }
 
@@ -598,12 +599,12 @@ report_power_line(void)
 	direction_error = drv_rpi4_firmware_get_gpio_direction(DRV_RPI4_FIRMWARE_GPIO_WL_ON, &direction);
 
 	/* Records both answers, or why they are missing. */
-	kern_logf(
-		"rpi4-wifi: WL_ON was level %d (%d), direction %s (%d)\n",
-		level,
-		level_error,
-		direction == DRV_RPI4_FIRMWARE_GPIO_OUTPUT ? "output" : "input",
-		direction_error);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-wifi: WL_ON was level %d (%d), direction %s (%d)\n",
+			level,
+			level_error,
+			direction == DRV_RPI4_FIRMWARE_GPIO_OUTPUT ? "output" : "input",
+			direction_error);
 }
 
 /*
@@ -641,12 +642,12 @@ route_pins(
 			return error;
 
 		/* Records the change for the first bring-up on a board. */
-		kern_logf(
-			"rpi4-wifi: GPIO %u function %u -> %u, pull %u\n",
-			pin,
-			(unsigned)before,
-			(unsigned)wifi->slot.function,
-			(unsigned)wifi->slot.pulls[i]);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+				"rpi4-wifi: GPIO %u function %u -> %u, pull %u\n",
+				pin,
+				(unsigned)before,
+				(unsigned)wifi->slot.function,
+				(unsigned)wifi->slot.pulls[i]);
 	}
 
 	/* Succeeded: the bus reaches the chip. */
@@ -731,10 +732,10 @@ prepare_functions(
 	}
 
 	/* Records the functions' state. */
-	kern_logf(
-		"rpi4-wifi: F1 enabled; block sizes F1 %u, F2 %u\n",
-		wifi->card.block_size[FUNCTION_BACKPLANE],
-		wifi->card.block_size[FUNCTION_FRAMES]);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-wifi: F1 enabled; block sizes F1 %u, F2 %u\n",
+			wifi->card.block_size[FUNCTION_BACKPLANE],
+			wifi->card.block_size[FUNCTION_FRAMES]);
 
 	/* Succeeded: the backplane can be reached. */
 	return 0;
@@ -750,31 +751,31 @@ report_card(
 	card = &wifi->card;
 
 	/* The answer to CMD5 and the address. */
-	kern_logf(
-		"rpi4-wifi: SDIO card: %u functions, OCR %06x, memory %u, RCA %04x\n",
-		card->ocr.function_count,
-		card->ocr.voltages,
-		card->ocr.memory_present,
-		card->rca);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-wifi: SDIO card: %u functions, OCR %06x, memory %u, RCA %04x\n",
+			card->ocr.function_count,
+			card->ocr.voltages,
+			card->ocr.memory_present,
+			card->rca);
 
 	/* The common registers and the CIS. */
-	kern_logf(
-		"rpi4-wifi: CCCR %u, SDIO %u, capability %02x, CIS at %06x: manufacturer %04x (%u), card %04x, F0 block %u, speed %02x\n",
-		card->cccr_revision,
-		card->sdio_revision,
-		card->capability,
-		card->cis_pointer,
-		card->cis.manufacturer,
-		card->cis.has_manufacturer,
-		card->cis.card,
-		card->cis.function0_block_max,
-		card->cis.speed_code);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-wifi: CCCR %u, SDIO %u, capability %02x, CIS at %06x: manufacturer %04x (%u), card %04x, F0 block %u, speed %02x\n",
+			card->cccr_revision,
+			card->sdio_revision,
+			card->capability,
+			card->cis_pointer,
+			card->cis.manufacturer,
+			card->cis.has_manufacturer,
+			card->cis.card,
+			card->cis.function0_block_max,
+			card->cis.speed_code);
 
 	/* The bus the card now runs on. */
-	kern_logf(
-		"rpi4-wifi: bus %u lines at %u Hz\n",
-		wifi->host.bus_width,
-		wifi->host.card_clock_hz);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-wifi: bus %u lines at %u Hz\n",
+			wifi->host.bus_width,
+			wifi->host.card_clock_hz);
 }
 
 /*
@@ -808,7 +809,8 @@ give_back(
 		if (error != 0)
 			kern_logf("rpi4-wifi: WL_ON not driven low at the end (%d)\n", error);
 		else
-			kern_logf("rpi4-wifi: chip powered down\n");
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+					"rpi4-wifi: chip powered down\n");
 		wifi->power_touched = 0;
 	}
 }
