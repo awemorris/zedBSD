@@ -38,6 +38,9 @@
 /* The length of a SHA-256 digest, in bytes. */
 #define RDPD_DIGEST_BYTES	32U
 
+/* The longest password --add-user takes, in bytes. */
+#define RDPD_PASSWORD_MAX	255U
+
 /* Marks a parameter a callback's shape gives and this server has no use for. */
 #define UNUSED_PARAMETER(name)	((void)(name))
 
@@ -76,6 +79,7 @@ struct rdpd_client_ctx {
  */
 static volatile sig_atomic_t rdpd_stop;
 
+static int accept_client(int listen_fd);
 static void on_sig(int sig);
 static int cb_send_bytes(void *user, const uint8_t *data, size_t len);
 static int hex_nibble(char c);
@@ -260,7 +264,7 @@ main(
 		}
 
 		/* Accepts the next client connection; a signal only rechecks the stop flag. */
-		client_fd = accept(listen_fd, NULL, NULL);
+		client_fd = accept_client(listen_fd);
 		if (client_fd < 0) {
 			if (errno == EINTR)
 				continue;
@@ -289,6 +293,25 @@ main(
 
 	/* Succeeded: the server was stopped. */
 	return 0;
+}
+
+/* Accepts one connection, whose socket the programs a session starts do not get.  Returns -1 with errno when it cannot. */
+static int
+accept_client(
+	int listen_fd)
+{
+	int client_fd;
+
+	/* Waits for the connection. */
+	client_fd = accept(listen_fd, NULL, NULL);
+	if (client_fd < 0)
+		return -1;
+
+	/* The compositor and what it starts must not hold the connection. */
+	(void)fcntl(client_fd, F_SETFD, FD_CLOEXEC);
+
+	/* Succeeded: the caller closes the socket. */
+	return client_fd;
 }
 
 /* Records shutdown signal receipt for the accept/client loops. */
@@ -392,6 +415,9 @@ ntlm_users_scan(
 	int lo;
 	int ok;
 	int found;
+	int line_start;
+	int at_start;
+	int cut;
 
 	/* Opens the NTLM users file using a caller-owned stdio buffer that can be wiped. */
 	found = 0;
@@ -403,14 +429,30 @@ ntlm_users_scan(
 	(void)setvbuf(fp, fbuf, _IOFBF, sizeof(fbuf));
 
 	/* Reads user:password or user:ntlm:<hex32> lines until a matching usable entry is found. */
+	line_start = 1;
 	for (;;) {
 		/* The end of the file ends the search. */
 		got = fgets(line, (int)sizeof(line), fp);
 		if (got == NULL)
 			break;
 
-		/* Drops the line ending. */
+		/* A piece starts a line only when the one before it ended its own. */
+		at_start = line_start;
 		len = strlen(line);
+		line_start = 0;
+		if (len > 0U && line[len - 1U] == '\n')
+			line_start = 1;
+
+		/* The rest of a line longer than the buffer is no line. */
+		if (!at_start)
+			continue;
+
+		/* A line that fills the buffer without its ending is cut. */
+		cut = 0;
+		if (!line_start && len == sizeof(line) - 1U)
+			cut = 1;
+
+		/* Drops the line ending. */
 		while (len > 0U && (line[len - 1U] == '\n' || line[len - 1U] == '\r'))
 			line[--len] = '\0';
 
@@ -437,6 +479,12 @@ ntlm_users_scan(
 			if (order != 0)
 				continue;
 		}
+
+		/* A cut line is unusable, not a shorter password: the wanted user has no entry, a probe goes on. */
+		if (cut && wanted_user != NULL)
+			break;
+		if (cut)
+			continue;
 
 		/* What starts with "ntlm:" is a hash; one that is not 32 hex digits is unusable, not a password. */
 		prefix = strncmp(val, "ntlm:", 5U);
@@ -1467,6 +1515,8 @@ cmd_has_user(
 	int valid;
 	int order;
 	int found;
+	int line_start;
+	int at_start;
 
 	/* A name the file cannot hold is not in it. */
 	valid = valid_ntlm_username(username);
@@ -1481,14 +1531,25 @@ cmd_has_user(
 
 	/* Looks for a line that starts with the name and a colon. */
 	found = 0;
+	line_start = 1;
 	for (;;) {
 		/* The end of the file ends the search. */
 		got = fgets(line, sizeof(line), fp);
 		if (got == NULL)
 			break;
 
-		/* Drops the line ending. */
+		/* A piece starts a line only when the one before it ended its own. */
+		at_start = line_start;
 		len = strlen(line);
+		line_start = 0;
+		if (len > 0U && line[len - 1U] == '\n')
+			line_start = 1;
+
+		/* The rest of a line longer than the buffer is no line. */
+		if (!at_start)
+			continue;
+
+		/* Drops the line ending. */
 		while (len > 0U && (line[len - 1U] == '\n' || line[len - 1U] == '\r'))
 			line[--len] = '\0';
 
@@ -1523,7 +1584,7 @@ static int
 cmd_add_user(
 	const char *username)
 {
-	char password[256];
+	char password[RDPD_PASSWORD_MAX + 3U];
 	uint8_t nt_hash[16];
 	char hex[33];
 	char tmp_path[256];
@@ -1540,6 +1601,7 @@ cmd_add_user(
 	int valid;
 	int order;
 	int put;
+	int too_long;
 	int line_start;
 	int left_out;
 	int failed;
@@ -1561,14 +1623,26 @@ cmd_add_user(
 	if (got == NULL)
 		return 1;
 
-	/* Drops the line ending. */
+	/* A line that did not end in the buffer is too long, whatever it ends with there. */
 	plen = strlen(password);
+	too_long = 0;
+	if (plen == sizeof(password) - 1U && password[plen - 1U] != '\n')
+		too_long = 1;
+
+	/* Drops the line ending. */
 	while (plen > 0U && (password[plen - 1U] == '\n' || password[plen - 1U] == '\r'))
 		password[--plen] = '\0';
 
 	/* An empty line is no password, and the user's old entry stays. */
 	if (plen == 0U) {
 		fprintf(stderr, "rdpd: the password is empty\n");
+		return 1;
+	}
+
+	/* A longer password is refused, never cut, and the user's old entry stays. */
+	if (too_long || plen > RDPD_PASSWORD_MAX) {
+		OPENSSL_cleanse(password, sizeof(password));
+		fprintf(stderr, "rdpd: the password is longer than %u bytes\n", RDPD_PASSWORD_MAX);
 		return 1;
 	}
 
