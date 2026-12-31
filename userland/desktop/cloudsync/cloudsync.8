@@ -12,7 +12,7 @@ The files window marks what is on its way and what could not be sent, and the li
 .PP
 What could not be sent may also be renamed, when the service does not take its name, given up, or moved to this computer. Moving puts the newest content in \fI~/Documents/Files Moved from <service>\fR, named in the screen's language, with the folders it was in under \fI~/Cloud/<service>\fR; it never replaces a file there, and adds a number to the name instead. Giving up discards the changes that were not sent, and the service's version shows again under \fI~/Cloud/<service>\fR. Neither is done while a program is writing the file.
 .PP
-A file that was written but not yet stored when the machine lost power is kept and sent again. Bytes found without a record are copied into \fI~/Documents/<service> Recovered Files\fR, named in the screen's language.
+A file that was written but not yet stored when the machine lost power is kept and sent again. Bytes found without a record are copied into \fI~/Documents/<service> Recovered Files\fR, named in the screen's language. They never replace a file there: when the name is taken, by a file of yours or of another account of the service, a number is added to it.
 .PP
 The daemon writes to the system log. It puts no file name, path, address or token there.
 .SH FILES
