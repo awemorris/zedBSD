@@ -43,6 +43,7 @@
 #define MIB		(1024ULL * 1024ULL)
 #define KIB		1024ULL
 #define CHUNK		(128U * 1024U)
+#define SLOW_SIZE	(32U * MIB)	/* of each of the six files over the slow line */
 #define OLD_TIME	1700000000
 #define BOOT_A		"0123456789abcdef0123456789abcdef"
 #define BOOT_B		"fedcba9876543210fedcba9876543210"
@@ -1180,7 +1181,13 @@ test_stall(
 	rig_close(&rig);
 }
 
-/* Six files read at once over a slow line all go on. */
+/*
+ * Six files read at once over a slow line all go on.  The check compares how
+ * far the readers are, so a file is long: with 8 MiB, a loaded machine could
+ * end one before another, which gets its first MiB in small steps, had it.
+ * The price: a first MiB held back by about 8 MiB of reading, but by less than
+ * a whole file, passes.
+ */
 static void
 test_slow(
 	void)
@@ -1196,7 +1203,7 @@ test_slow(
 	rf_fake_reset("slow");
 	for (index = 0; index < 6U; index++) {
 		(void)snprintf(path, sizeof(path), "w%u", index);
-		put_pattern("slow", path, 8U * MIB, index, OLD_TIME);
+		put_pattern("slow", path, SLOW_SIZE, index, OLD_TIME);
 	}
 	rig_start(&rig, "slow", "cache-slow", BOOT_A);
 
@@ -1204,7 +1211,7 @@ test_slow(
 	for (index = 0; index < 6U; index++) {
 		memset(&whole[index], 0, sizeof(whole[index]));
 		whole[index].rig = &rig;
-		whole[index].size = 8U * MIB;
+		whole[index].size = SLOW_SIZE;
 		whole[index].seed = index;
 		(void)snprintf(whole[index].path, sizeof(whole[index].path), "w%u", index);
 		(void)pthread_create(&whole[index].thread, NULL, whole_main, &whole[index]);
