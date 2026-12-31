@@ -14,6 +14,7 @@
 
 #include "browser-webgpu-device-test.h"
 
+#include "webgpu/command.h"
 #include "webgpu/sampler.h"
 #include "webgpu/texture-object.h"
 
@@ -70,6 +71,9 @@ static void check_query_sets(void);
 static void check_make_failures(void);
 static void check_memory(void);
 static void run_scenario(void);
+static void check_commands(void);
+static void put_command(struct webgpu_stream *stream, enum webgpu_op op, const void *command, size_t size, const struct webgpu_tail *tails, uint32_t count);
+static void run_commands(struct webgpu_stream *stream);
 
 /*
  * Runs the checks of the textures, samplers and query sets.
@@ -91,6 +95,7 @@ test_texture_cases(
 	check_query_sets();
 	check_make_failures();
 	check_memory();
+	check_commands();
 }
 
 /* Opens a device of the fixture's session with features, the token being the one its errors carry; NULL without memory. */
@@ -1088,4 +1093,151 @@ run_scenario(
 	}
 
 	webgpu_object_release(&device->object);
+}
+
+/* Puts one command into the stream of a check. */
+static void
+put_command(
+	struct webgpu_stream *stream,
+	enum webgpu_op op,
+	const void *command,
+	size_t size,
+	const struct webgpu_tail *tails,
+	uint32_t count)
+{
+	struct webgpu_chunk *chunk;
+	int error;
+
+	error = webgpu_stream_put(stream, (uint32_t)op, command, size, tails, count, &chunk);
+	test_check("a command goes into the stream", error == 0);
+}
+
+/* Runs every chunk of the stream of a check. */
+static void
+run_commands(
+	struct webgpu_stream *stream)
+{
+	struct webgpu_chunk *chunk;
+	struct webgpu_chunk *next;
+
+	for (chunk = webgpu_stream_take(stream); chunk != NULL; chunk = next) {
+		next = chunk->next;
+		webgpu_dispatch(&fixture.session, chunk);
+	}
+}
+
+/*
+ * Checks the commands of textures, views, samplers and query sets: what the
+ * page's memory holds is copied into the stream, so changing it before the
+ * commands run changes nothing.
+ */
+static void
+check_commands(
+	void)
+{
+	struct webgpu_command_texture texture_command;
+	struct webgpu_command_texture_destroy texture_destroy;
+	struct webgpu_command_view view_command;
+	struct webgpu_command_sampler sampler_command;
+	struct webgpu_command_query_set query_command;
+	struct webgpu_command_query_set_destroy query_destroy;
+	struct webgpu_command_release release;
+	struct webgpu_stream stream;
+	struct webgpu_tail tails[2];
+	struct webgpu_device *device;
+	struct webgpu_texture *texture;
+	struct webgpu_view *view;
+	struct webgpu_sampler *sampler;
+	struct webgpu_query_set *query_set;
+	struct webgpu_object *handles[4];
+	enum webgpu_format formats[1];
+	char label[8];
+	uint32_t index;
+	int same;
+
+	test_open(&fixture);
+	device = open_device(0, 0, 1);
+	if (device == NULL)
+		return;
+
+	handles[0] = webgpu_object_make(WEBGPU_KIND_TEXTURE);
+	handles[1] = webgpu_object_make(WEBGPU_KIND_VIEW);
+	handles[2] = webgpu_object_make(WEBGPU_KIND_SAMPLER);
+	handles[3] = webgpu_object_make(WEBGPU_KIND_QUERY_SET);
+	for (index = 0; index < 4; index++) {
+		if (handles[index] == NULL)
+			return;
+	}
+
+	texture = (struct webgpu_texture *)handles[0];
+	view = (struct webgpu_view *)handles[1];
+	sampler = (struct webgpu_sampler *)handles[2];
+	query_set = (struct webgpu_query_set *)handles[3];
+	webgpu_stream_init(&stream);
+
+	/* createTexture with view formats and a label, both in memory the page then changes. */
+	formats[0] = WEBGPU_FORMAT_RGBA8UNORM_SRGB;
+	memcpy(label, "stream", 7);
+	memset(&texture_command, 0, sizeof(texture_command));
+	texture_command.device = device;
+	texture_command.texture = texture;
+	texture_command.descriptor = describe(WEBGPU_DIMENSION_2D, WEBGPU_FORMAT_RGBA8UNORM, 8, 8, 1, BINDING);
+	texture_command.descriptor.shape.view_formats = formats;
+	texture_command.descriptor.shape.view_format_count = 1;
+	texture_command.descriptor.label = label;
+	tails[0].bytes = formats;
+	tails[0].size = sizeof(formats);
+	tails[0].place = (uint32_t)(offsetof(struct webgpu_command_texture, descriptor) + offsetof(struct webgpu_texture_descriptor, shape) + offsetof(struct webgpu_texture_shape, view_formats));
+	tails[1].bytes = label;
+	tails[1].size = 7;
+	tails[1].place = (uint32_t)(offsetof(struct webgpu_command_texture, descriptor) + offsetof(struct webgpu_texture_descriptor, label));
+	put_command(&stream, WEBGPU_OP_TEXTURE, &texture_command, sizeof(texture_command), tails, 2);
+
+	memset(&view_command, 0, sizeof(view_command));
+	view_command.texture = texture;
+	view_command.view = view;
+	view_command.descriptor = describe_view();
+	view_command.descriptor.shape.format = WEBGPU_FORMAT_RGBA8UNORM_SRGB;
+	put_command(&stream, WEBGPU_OP_VIEW, &view_command, sizeof(view_command), NULL, 0);
+
+	memset(&sampler_command, 0, sizeof(sampler_command));
+	sampler_command.device = device;
+	sampler_command.sampler = sampler;
+	sampler_command.descriptor.values.max_anisotropy = 1;
+	put_command(&stream, WEBGPU_OP_SAMPLER, &sampler_command, sizeof(sampler_command), NULL, 0);
+
+	memset(&query_command, 0, sizeof(query_command));
+	query_command.device = device;
+	query_command.query_set = query_set;
+	query_command.descriptor.count = 2;
+	put_command(&stream, WEBGPU_OP_QUERY_SET, &query_command, sizeof(query_command), NULL, 0);
+
+	formats[0] = WEBGPU_FORMAT_BGRA8UNORM;
+	memset(label, 0, sizeof(label));
+	run_commands(&stream);
+	test_check("the commands raise nothing", fixture.reply_count == 0 && fixture.null.alive == 4);
+	test_check("all four are made", texture->object.invalid == 0 && view->object.invalid == 0 && sampler->object.invalid == 0 && query_set->object.invalid == 0);
+	same = 0;
+	if (texture->object.label != NULL && strcmp(texture->object.label, "stream") == 0 &&
+	    texture->shape.view_format_count == 1 && texture->shape.view_formats[0] == WEBGPU_FORMAT_RGBA8UNORM_SRGB)
+		same = 1;
+	test_check("the texture has what the page gave when it asked", same == 1);
+
+	/* destroy of the texture and of the query set, then the page's holds. */
+	texture_destroy.texture = texture;
+	put_command(&stream, WEBGPU_OP_TEXTURE_DESTROY, &texture_destroy, sizeof(texture_destroy), NULL, 0);
+	query_destroy.query_set = query_set;
+	put_command(&stream, WEBGPU_OP_QUERY_SET_DESTROY, &query_destroy, sizeof(query_destroy), NULL, 0);
+	run_commands(&stream);
+	test_check("both are destroyed", texture->object.destroyed != 0 && query_set->object.destroyed != 0 && fixture.null.alive == 2);
+
+	for (index = 0; index < 4; index++) {
+		release.object = handles[index];
+		put_command(&stream, WEBGPU_OP_RELEASE, &release, sizeof(release), NULL, 0);
+	}
+
+	run_commands(&stream);
+	test_check("the releases leave nothing", fixture.null.alive == 0 && fixture.reply_count == 0);
+	webgpu_object_release(&device->object);
+	test_close(&fixture);
 }
