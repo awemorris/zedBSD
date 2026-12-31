@@ -22,7 +22,10 @@
  *
  * A fence sync is the frame being recorded when it was made: it is
  * signalled once that frame is done (state->frame has moved past it);
- * waiting on it submits the frame so far and waits for it.
+ * waiting on it submits the frame so far and waits for it.  On a surface
+ * of unwaited swaps, whose submissions do not move the frame on, it also
+ * names the submission that carries what came before it, and is signalled
+ * once that one's fence is, without submitting anything.
  *
  * Desktop GL 3.3's timer queries (libGL) are timestamps the frame's
  * command buffer writes into a second pool, in or out of a pass:
@@ -81,7 +84,7 @@ struct gles_queries {
 	VkQueryPool pools[QUERY_POOLS];
 	unsigned char used[QUERY_POOLS][QUERY_SLOTS];
 
-	/* The last frame that wrote each slot: a slot given back is taken again once that frame is done (ws068-p009). */
+	/* The last frame that wrote each slot: a slot given back is taken again once that frame is done. */
 	uint64_t written[QUERY_POOLS][QUERY_SLOTS];
 	struct gles_query *occlusion;
 	struct gles_query *feedback[GLES_VERTEX_STREAMS];
@@ -218,6 +221,61 @@ gles_frame_wait(
 		return -1;
 
 	/* Succeeded: it is done. */
+	return 0;
+}
+
+/*
+ * Ends the passes and submits what the draw surface's frame recorded: with
+ * wait it is waited for and GLES's frame is done; without, it is left to
+ * run (a surface of unwaited swaps) and GLES's frame goes on, so that what
+ * it used stays until the frame is done.  Returns 0, or -1 with the error
+ * recorded.
+ */
+int
+gles_frame_cut(
+	struct zegl_context *context,
+	struct gles_state *state,
+	int wait)
+{
+	struct zegl_surface *surface;
+	EGLint error;
+	int status;
+
+	/* flight names one surface: a submission left running on another is waited for before this one is left running. */
+	surface = context->draw;
+	if (!wait && state->flight != NULL && state->flight != surface) {
+		status = gles_frame_retire(context, state);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The passes end, and the memory objects' images the recording took go back outside with it. */
+	gles_queries_suspend(state);
+	gles_target_close(state);
+	zegl_frame_leave_pass(surface);
+	gles_memory_release(state);
+
+	/* What was recorded is submitted, waited for or not. */
+	surface->recorded = 1;
+	if (wait) {
+		error = zegl_frame_flush(surface);
+	} else {
+		error = zegl_frame_submit(surface);
+	}
+	if (error != EGL_SUCCESS) {
+		gles_error(context, GL_OUT_OF_MEMORY);
+		return -1;
+	}
+
+	/* Waited for: everything recorded before is done, and the frame's resources are free again. */
+	if (wait) {
+		gles_frame_finished(state, 1);
+		return 0;
+	}
+
+	/* Succeeded: it runs, on this surface, while the frame goes on. */
+	state->flight = surface;
+	state->flushed_frame = state->frame;
 	return 0;
 }
 
@@ -1004,6 +1062,7 @@ glFenceSync(
 	struct gles_state *state;
 	struct gles_queries *queries;
 	struct gles_sync *sync;
+	struct zegl_surface *surface;
 
 	/* A context with the queries' state, the one condition and no flags. */
 	context = gles_context();
@@ -1031,6 +1090,19 @@ glFenceSync(
 
 	/* The frame it waits for, in the context's list. */
 	sync->frame = state->frame;
+
+	/* On a surface of unwaited swaps, the submission that carries what is recorded (the next one), or the last made. */
+	surface = context->draw;
+	if (surface != NULL && surface->unwaited) {
+		sync->surface = surface;
+		sync->submit = surface->submits;
+
+		/* What is recorded and not submitted goes with the next one. */
+		if (surface->frame_open && surface->recorded)
+			sync->submit++;
+	}
+
+	/* Into the context's list. */
 	sync->next = queries->syncs;
 	queries->syncs = sync;
 
@@ -1133,9 +1205,11 @@ glClientWaitSync(
 		return GL_WAIT_FAILED;
 	}
 
-	/* Signalled already. */
+	/* Signalled already; a lost device ends a poll too, which the next swap reports. */
 	signalled = query_signalled(context, state, fence);
-	if (signalled)
+	if (signalled > 0)
+		return GL_ALREADY_SIGNALED;
+	if (signalled < 0 && timeout == 0U)
 		return GL_ALREADY_SIGNALED;
 
 	/* No time to wait. */
@@ -1554,8 +1628,10 @@ query_slots_free(
 /*
  * Makes sure a frame is done: the frame being recorded is submitted and
  * waited for when it is that frame and has commands; a frame in flight
- * (ws068-p009) is waited for; an earlier frame is done already.  Returns
- * 0, or -1 with the error recorded.
+ * is waited for; an earlier frame is done already.  A surface
+ * of unwaited swaps may still run what the current frame did when nothing
+ * is left to submit, which is waited for too.  Returns 0, or -1 with the
+ * error recorded.
  */
 static int
 query_finish(
@@ -1564,7 +1640,8 @@ query_finish(
 	uint64_t frame)
 {
 	struct zegl_surface *surface;
-	EGLint error;
+	int running;
+	int settled;
 	int status;
 
 	/* A frame known to be done. */
@@ -1577,27 +1654,35 @@ query_finish(
 		return status;
 	}
 
-	/* Nothing recorded to submit. */
+	/* Nothing to submit, but a glFlush of this frame, or an unwaited swap of the draw surface, may still run. */
 	surface = context->draw;
-	if (surface == NULL || !surface->frame_open)
-		return 0;
+	if (surface == NULL || !surface->frame_open) {
+		running = 0;
 
-	/* The passes end, and what was recorded is submitted and waited for. */
-	gles_queries_suspend(state);
-	gles_target_close(state);
-	zegl_frame_leave_pass(surface);
+		/* A glFlush of this frame left a submission running. */
+		if (state->flushed_frame == state->frame)
+			running = 1;
 
-	/* The memory objects' images the recording took go back outside with it. */
-	gles_memory_release(state);
-	surface->recorded = 1;
-	error = zegl_frame_flush(surface);
-	if (error != EGL_SUCCESS) {
-		gles_error(context, GL_OUT_OF_MEMORY);
-		return -1;
+		/* An unwaited swap of the draw surface may have left one. */
+		if (surface != NULL && surface->unwaited) {
+			settled = zegl_surface_settled(surface);
+			if (!settled)
+				running = 1;
+		}
+
+		/* Nothing runs: the frame is done as far as it went. */
+		if (!running)
+			return 0;
+
+		/* Everything submitted is waited for. */
+		status = gles_frame_retire(context, state);
+		return status;
 	}
 
-	/* Everything recorded before is done: the frame's resources are free again. */
-	gles_frame_finished(state, 1);
+	/* What was recorded is submitted and waited for. */
+	status = gles_frame_cut(context, state, 1);
+	if (status != 0)
+		return -1;
 
 	/* Succeeded: the frame is done. */
 	return 0;
@@ -2058,7 +2143,11 @@ query_sync(
 	return NULL;
 }
 
-/* Reports whether a fence sync is signalled: its frame is done, or nothing of it waits to be submitted. */
+/*
+ * Tells whether a fence sync is signalled, without waiting: its frame is
+ * done, or nothing of it waits to be submitted.  Returns 1 or 0, or -1
+ * when the device is lost (which ends a wait).
+ */
 static int
 query_signalled(
 	struct zegl_context *context,
@@ -2067,13 +2156,27 @@ query_signalled(
 {
 	struct zegl_surface *surface;
 	int settled;
+	int status;
 
 	/* A frame known to be done. */
 	if (fence->frame <= state->done)
 		return 1;
 
-	/* A frame in flight (ws068-p009) is done once the surface that presented it has none left; the done frame moves on then. */
+	/* A sync of an unwaited surface is answered by its submission's fence; on another surface, only once nothing of it runs. */
 	surface = context->draw;
+	if (fence->surface != NULL) {
+		/* On its own surface the fence of its submission says. */
+		if (surface == fence->surface) {
+			status = zegl_submission_done(surface, fence->submit);
+			return status;
+		}
+
+		/* A submission left running on another surface may be its own. */
+		if (state->flight != NULL && state->flight != surface)
+			return 0;
+	}
+
+	/* A frame in flight is done once the surface that presented it has none left; the done frame moves on then. */
 	if (fence->frame < state->frame) {
 		settled = 0;
 		if (surface != NULL && surface == state->flight)

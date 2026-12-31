@@ -42,6 +42,8 @@ static const char *offset_skip_space(const char *at);
 static const char *offset_number(const char *at, double *number);
 static const char *offset_after_argument(const char *at);
 static int offset_command_arguments(char letter);
+static struct css_length offset_pixels(double number);
+static void offset_shape_command(char letter, const double *args, float scale, struct css_shape_command *command);
 
 /* Initializes a path data cursor at the first non-whitespace character. */
 static void
@@ -413,6 +415,73 @@ css_offset_path_data_write(
 }
 
 /*
+ * Makes the commands of shape() a path() is, its numbers times scale (shape() lengths are computed pixels, path() numbers
+ * are not zoomed): the first move is the start, a lowercase command is by, an uppercase one is to.  The commands are the
+ * caller's to free.  Returns 0; EINVAL for text that is not a path; ENOMEM.
+ */
+int
+css_offset_path_commands(
+	const char *data,
+	float scale,
+	struct css_length *from,
+	struct css_shape_command **commands,
+	unsigned *count)
+{
+	struct offset_path_cursor cursor;
+	struct css_shape_command *list;
+	struct css_shape_command *grown;
+	double args[OFFSET_ARGUMENTS];
+	unsigned used;
+	unsigned room;
+	char letter;
+	int need;
+	int step;
+
+	*commands = NULL;
+	*count = 0U;
+	if (data == NULL)
+		return EINVAL;
+
+	/* The first command moves to the start (the cursor takes no other first one). */
+	offset_cursor_init(&cursor, data);
+	step = offset_cursor_next(&cursor, 0, &letter, args, &need);
+	if (step <= 0)
+		return EINVAL;
+	from[0] = offset_pixels(args[0] * scale);
+	from[1] = offset_pixels(args[1] * scale);
+
+	/* Each command after it. */
+	list = NULL;
+	used = 0U;
+	room = 0U;
+	for (;;) {
+		step = offset_cursor_next(&cursor, 0, &letter, args, &need);
+		if (step < 0) {
+			free(list);
+			return EINVAL;
+		}
+		if (step == 0)
+			break;
+		if (used == room) {
+			room = room == 0U ? 16U : room * 2U;
+			grown = realloc(list, (size_t)room * sizeof(*list));
+			if (grown == NULL) {
+				free(list);
+				return ENOMEM;
+			}
+			list = grown;
+		}
+		offset_shape_command(letter, args, scale, &list[used]);
+		used++;
+	}
+
+	/* Succeeded: the caller holds the commands. */
+	*commands = list;
+	*count = used;
+	return 0;
+}
+
+/*
  * Reports whether two path() data strings have the same command count and
  * matching command types (ignoring case) so they can be interpolated.
  */
@@ -561,8 +630,14 @@ css_offset_path_data_mix(
 		}
 		for (index = 0; index < need_a && error == 0; index++) {
 			value = args_a[index] + (args_b[index] - args_a[index]) * (double)share;
-			if (cmd_a == 'A' && (index == 3 || index == 4))
-				value = value >= 0.5 ? 1.0 : 0.0;
+			if (cmd_a == 'A' && (index == 3 || index == 4)) {
+				/* An arc's flags: the ends' own at the ends and past them, set if either is set between them. */
+				value = args_a[index] != 0.0 || args_b[index] != 0.0 ? 1.0 : 0.0;
+				if (share <= 0.0f)
+					value = args_a[index];
+				if (share >= 1.0f)
+					value = args_b[index];
+			}
 			error = offset_chars_put(&buf, &length, &capacity, " ", 1U);
 			if (error == 0)
 				error = offset_chars_put_number(&buf, &length, &capacity, value);
@@ -1251,4 +1326,105 @@ cleanup:
 	wb_arena_release(&arena);
 	wb_units_release(&text);
 	return error;
+}
+
+/* A length of so many pixels. */
+static struct css_length
+offset_pixels(
+	double number)
+{
+	struct css_length length;
+
+	length.value = (float)number;
+	length.unit = CSS_UNIT_PX;
+	length.offset = 0.0f;
+	return length;
+}
+
+/*
+ * Makes one command of shape() of a path's command letter and its arguments, its lengths times scale.  A control point is
+ * relative to what shape() takes it from when it writes none: the start of a by command, the origin of a to one.
+ */
+static void
+offset_shape_command(
+	char letter,
+	const double *args,
+	float scale,
+	struct css_shape_command *command)
+{
+	const double *point;
+	unsigned control;
+
+	/* Zeroed first, for the comparison of kept commands. */
+	memset(command, 0, sizeof(*command));
+	command->by = letter >= 'a';
+
+	/* The command's kind, its control points and where its end point is. */
+	point = args;
+	switch (letter) {
+	case 'M':
+	case 'm':
+		command->kind = CSS_SHAPE_MOVE;
+		break;
+	case 'L':
+	case 'l':
+		command->kind = CSS_SHAPE_LINE;
+		break;
+	case 'H':
+	case 'h':
+		command->kind = CSS_SHAPE_HLINE;
+		command->point[0] = offset_pixels(args[0] * scale);
+		return;
+	case 'V':
+	case 'v':
+		command->kind = CSS_SHAPE_VLINE;
+		command->point[0] = offset_pixels(args[0] * scale);
+		return;
+	case 'C':
+	case 'c':
+		command->kind = CSS_SHAPE_CURVE;
+		command->controls = 2U;
+		point = args + 4;
+		break;
+	case 'S':
+	case 's':
+		command->kind = CSS_SHAPE_SMOOTH;
+		command->controls = 1U;
+		point = args + 2;
+		break;
+	case 'Q':
+	case 'q':
+		command->kind = CSS_SHAPE_CURVE;
+		command->controls = 1U;
+		point = args + 2;
+		break;
+	case 'T':
+	case 't':
+		command->kind = CSS_SHAPE_SMOOTH;
+		break;
+	case 'A':
+	case 'a':
+		/* rx, ry, the x-axis rotation, the large-arc and sweep flags, then the end. */
+		command->kind = CSS_SHAPE_ARC;
+		command->radii = 2U;
+		command->radius[0] = offset_pixels(args[0] * scale);
+		command->radius[1] = offset_pixels(args[1] * scale);
+		command->rotate = (float)args[2];
+		command->large = args[3] != 0.0;
+		command->sweep = args[4] != 0.0;
+		point = args + 5;
+		break;
+	default:
+		command->kind = CSS_SHAPE_CLOSE;
+		return;
+	}
+
+	/* The control points, which come first among the arguments, and the end point. */
+	for (control = 0U; control < command->controls; control++) {
+		command->control[control][0] = offset_pixels(args[control * 2U] * scale);
+		command->control[control][1] = offset_pixels(args[control * 2U + 1U] * scale);
+		command->anchor[control] = command->by ? CSS_SHAPE_FROM_START : CSS_SHAPE_FROM_ORIGIN;
+	}
+	command->point[0] = offset_pixels(point[0] * scale);
+	command->point[1] = offset_pixels(point[1] * scale);
 }

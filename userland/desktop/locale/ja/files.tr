@@ -254,6 +254,11 @@ msg	No folder at {1}	フォルダがありません: {1}
 msg	The replaced item is in the Trash.	置き換えた項目はゴミ箱にあります。
 msg	{1} replaced items are in the Trash.	置き換えた {1} 項目はゴミ箱にあります。
 msg	it changed while being copied	コピー中に変更されました
+msg	it is on another disk	別のディスクにあります
+msg	"{1}" is on another disk and is still in its old place.	「{1}」は別のディスクなので、元の場所に残しました。
+msg	"{1}" is on another disk and was not deleted.	「{1}」は別のディスクなので消しませんでした。
+msg	"{1}" and {2} more are on other disks and are still in their old places.	「{1}」とほか {2} 項目は別のディスクなので、元の場所に残しました。
+msg	"{1}" and {2} more are on other disks and were not deleted.	「{1}」とほか {2} 項目は別のディスクなので消しませんでした。
 msg	. What was not moved is still in its old place	。移動しなかった項目は元の場所にあります
 msg	Couldn't finish: {1} problems, first {2}	完了できませんでした（問題 {1} 件）。最初: {2}
 msg	Added {1} to the sidebar	サイドバーに {1} 項目を追加しました

@@ -39,7 +39,7 @@ static struct rf_change *change_lookup(struct rf_changes *changes, uint64_t node
 static int change_path_taken(struct rf_changes *changes, uint64_t node, const char *path);
 static void change_link(struct rf_changes *changes, struct rf_change *change);
 static int change_take(struct rf_changes *changes, struct rf_change *change, int64_t timeout_ms);
-static void change_give_up_write(struct rf_changes *changes, struct rf_change *change);
+static void change_give_up_call(struct rf_changes *changes, struct rf_change *change);
 static void change_release(struct rf_change *change);
 static void change_discard(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 static int change_record_open(struct rf_changes *changes, struct rf_change *change);
@@ -304,13 +304,27 @@ rf_changes_begin(
 	made->modifiers = 1U;
 	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
 
-	/* Joins the list. */
+	/* Joins the list, unless another of the node or the path joined it meanwhile. */
 	(void)pthread_mutex_lock(&changes->lock);
 
-	change_link(changes, made);
-	(void)pthread_cond_broadcast(&changes->wake);
+	there = change_lookup(changes, node);
+	taken = change_path_taken(changes, node, made->edit->path);
+	if (there == NULL && taken == 0) {
+		change_link(changes, made);
+		(void)pthread_cond_broadcast(&changes->wake);
+	}
 
 	(void)pthread_mutex_unlock(&changes->lock);
+
+	/* Nothing was written: the bytes become the copy of the version again. */
+	if (there != NULL || taken != 0) {
+		(void)rf_edits_end(changes->options.edits, made->edit, &made->edit->seen);
+		made->edit = NULL;
+		rf_change_free(made);
+		if (there != NULL)
+			return EIO;
+		return EBUSY;
+	}
 
 	/* Succeeded: the caller uses the change. */
 	*change = made;
@@ -333,6 +347,7 @@ rf_changes_begin_empty(
 {
 	struct rf_change *made;
 	struct rf_change *before;
+	struct rf_change *there;
 	struct rf_version version;
 	int opened;
 	int read_only;
@@ -453,18 +468,37 @@ rf_changes_begin_empty(
 	made->modifiers = 1U;
 	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
 
-	/* The new one holds the older one. */
+	/*
+	 * Joins the list and holds the older one, unless another change of the
+	 * path, or of the node, joined it meanwhile.
+	 */
 	(void)pthread_mutex_lock(&changes->lock);
 
-	if (before != NULL) {
-		made->over = before;
-		before->held_by = made;
-		rf_change_give_back(changes, before);
+	taken = change_path_taken(changes, node, path);
+	there = change_lookup(changes, node);
+	if (there != before)
+		taken = 1;
+	if (taken == 0) {
+		if (before != NULL) {
+			made->over = before;
+			before->held_by = made;
+		}
+		change_link(changes, made);
 	}
-	change_link(changes, made);
+	if (before != NULL)
+		rf_change_give_back(changes, before);
 	(void)pthread_cond_broadcast(&changes->wake);
 
 	(void)pthread_mutex_unlock(&changes->lock);
+
+	/* The empty file nobody was given goes. */
+	if (taken != 0) {
+		(void)rf_edits_end(changes->options.edits, made->edit, NULL);
+		made->edit = NULL;
+		(void)close(opened);
+		rf_change_free(made);
+		return EBUSY;
+	}
 
 	/* Succeeded: the caller uses the change and owns the descriptor. */
 	*change = made;
@@ -1031,9 +1065,12 @@ rf_change_unlink(
 {
 	struct rf_change **link;
 
-	/* Closes the chain over it. */
-	if (change->held_by != NULL)
+	/* Closes the chain over it; what was taken over from it is given back to no other. */
+	if (change->held_by != NULL) {
 		change->held_by->over = change->over;
+		change->held_by->borrowed = 0;
+		change->held_by->owed = 0;
+	}
 	if (change->over != NULL)
 		change->over->held_by = change->held_by;
 	change->held_by = NULL;
@@ -1049,8 +1086,8 @@ rf_change_unlink(
 }
 
 /*
- * Waits for a change a sender has and takes it, having its write given up so
- * that it lets go soon.  The lock is held.  The caller checked that the
+ * Waits for a change a sender has and takes it, having its call of the server
+ * given up, unless it is a close, so that it lets go soon.  The lock is held.  The caller checked that the
  * change is not ending, and a wanted change does not start to.
  */
 static int
@@ -1063,7 +1100,7 @@ change_take(
 
 	until_ms = rf_change_now_ms() + timeout_ms;
 	change->wanted++;
-	change_give_up_write(changes, change);
+	change_give_up_call(changes, change);
 	(void)pthread_cond_broadcast(&changes->wake);
 
 	/* Sleeps while somebody else has it. */
@@ -1091,13 +1128,13 @@ rf_change_give_back(
 	(void)pthread_cond_broadcast(&changes->wake);
 }
 
-/* Makes the write a sender is in end soon; the lock is held. */
+/* Makes the call a sender is in end soon, but not a close; the lock is held. */
 static void
-change_give_up_write(
+change_give_up_call(
 	struct rf_changes *changes,
 	struct rf_change *change)
 {
-	if (change->turn != NULL && change->writing != 0)
+	if (change->turn != NULL && change->closing == 0)
 		rf_server_give_up(changes->options.server, change->turn);
 }
 
@@ -1180,17 +1217,51 @@ change_discard(
 {
 	struct rf_change *older;
 	struct rf_change *newer;
+	int same;
 
 	older = change->over;
 	newer = change->held_by;
 	change->unwanted = 1;
 	change->due_ms = rf_change_now_ms();
 
+	/*
+	 * It may have taken over the older one's handle, and by closing it the
+	 * version of the older one's writing, without changing the server's file
+	 * itself.  That version goes back to the older one, while the older one
+	 * still knows what it knew when the handle was taken; a handle not yet
+	 * closed goes back too.  While a sender has either of them nothing is
+	 * given back, and the older one finds the server's file not the one it
+	 * knows.
+	 */
+	same = 0;
+	if (older != NULL && change->busy == 0 && older->busy == 0 && (change->owed != 0 || change->borrowed != 0))
+		same = rf_version_same(&older->edit->seen, &change->older_seen);
+	if (same != 0 && change->owed != 0)
+		older->edit->seen = change->owed_seen;
+	if (same != 0 && older->file == NULL && change->file != NULL && change->borrowed != 0 && change->written != 0) {
+		older->file = change->file;
+		older->generation = change->generation;
+		older->written = change->written;
+		older->size_low = change->size_low;
+		older->size_high = change->size_high;
+		older->leaving = 1;
+		older->trusted = 0;
+		older->leave_due_ms = 0;
+		change->file = NULL;
+		change->leaving = 0;
+		change->borrowed = 0;
+	}
+
 	/* Closes the chain over it. */
 	if (older != NULL)
 		older->held_by = newer;
-	if (newer != NULL)
+	if (newer != NULL) {
 		newer->over = older;
+
+		/* What it took over was this one's, which is gone: it gives nothing back. */
+		newer->borrowed = 0;
+		newer->owed = 0;
+	}
 	change->over = NULL;
 	change->held_by = NULL;
 

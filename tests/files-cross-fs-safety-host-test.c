@@ -576,6 +576,7 @@ check_mount_deleted(void)
 	expect(holds(near_at("a/d/sub/m/x"), "X") && holds(near_at("a/d/sub/m/in/y"), "Y"), "delete: what is in the mount stays");
 	expect(task->error_count == 1U && task->error == EBUSY, "delete: the mount is told once");
 	expect(strcmp(task->error_path, near_at("a/d/sub/m")) == 0, "delete: by its path");
+	expect(task->mount_count == 1U && task->error_mount != 0, "delete: as a mount");
 	expect(!exists(near_at("a/d/f")), "delete: the rest goes");
 	fm_task_free(task);
 
@@ -585,6 +586,7 @@ check_mount_deleted(void)
 	run(task);
 	expect(holds(near_at("a/d/sub/m/x"), "X") && holds(near_at("a/d/sub/m/in/y"), "Y"), "delete: a mount asked for stays whole");
 	expect(task->error_count == 1U && task->error == EBUSY, "delete: it is told");
+	expect(task->mount_count == 1U && task->error_mount != 0, "delete: it is told as a mount");
 	expect(!exists(near_at("a/other")), "delete: the other item goes");
 	fm_task_free(task);
 
@@ -619,6 +621,7 @@ check_mount_moved(
 	expect(holds(far_at("dst/d/m/x"), "X") && holds(far_at("dst/d/m/in/y"), "Y"), "move: what is in the mount stays");
 	expect(task->error_count == 1U && task->error == EBUSY, "move: the mount is told");
 	expect(strcmp(task->error_path, far_at("dst/d/m")) == 0, "move: by its path");
+	expect(task->mount_count == 1U && task->error_mount != 0, "move: as a mount");
 	expect(!exists(far_at("dst/d/f")), "move: the rest goes");
 	survives("F");
 	fm_task_free(task);
@@ -657,6 +660,7 @@ check_mount_replaced(
 	task = replace_task(FM_TASK_MOVE, "a/n");
 	run(task);
 	expect(task->error_count >= 1U && task->error == EBUSY, "replace: the mount is told");
+	expect(task->mount_count == 1U && task->error_mount != 0, "replace: as a mount");
 	if (in_source != 0) {
 		expect(holds(near_at("a/n/m/s"), "S") && holds(near_at("a/n/x"), "NEW"), "replace: the source stays whole");
 		expect(holds(far_at("dst/n/p"), "OLD") && count_in(far_at("dst")) == 1, "replace: the old folder stays, no copy is left");
@@ -978,6 +982,7 @@ check_replace_changed(void)
 	append(near_at("a/f"), "MORE");
 	run(task);
 	expect(task->error_count == 1U && task->error_changed != 0, "the change is told");
+	expect(task->mount_count == 0U && task->error_mount == 0, "not as a mount");
 	expect(holds(near_at("a/f"), "NEWMORE"), "the source stays");
 	expect(holds(far_at("dst/f"), "NEW") && count_in(far_at("dst")) == 1, "the copy replaced the old item");
 	fm_task_free(task);
@@ -1150,6 +1155,7 @@ check_appended(void)
 	append(near_at("a/d/f"), "def");
 	run(task);
 	expect(task->error_count == 1U && task->error_changed != 0, "the change is told");
+	expect(task->mount_count == 0U && task->error_mount == 0, "not as a mount");
 	expect(holds(near_at("a/d/f"), "abcdef"), "the file stays with what was written");
 	expect(holds(far_at("dst/d/f"), "abc"), "the copy is there");
 	fm_task_free(task);

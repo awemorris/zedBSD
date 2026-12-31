@@ -124,6 +124,7 @@ int webgpu_group_layout_make(struct webgpu_device *device, struct webgpu_group_l
 void webgpu_group_layout_free(struct webgpu_object *object);
 const struct webgpu_layout_entry *webgpu_layout_find(const struct webgpu_group_layout *layout, uint32_t binding);
 void webgpu_pipeline_layout_create(struct webgpu_device *device, struct webgpu_pipeline_layout *layout, const struct webgpu_pipeline_layout_descriptor *descriptor);
+int webgpu_pipeline_layout_make(struct webgpu_device *device, struct webgpu_pipeline_layout *layout, const struct webgpu_pipeline_layout_descriptor *descriptor, uint64_t exclusive, char *text, size_t room);
 void webgpu_pipeline_layout_free(struct webgpu_object *object);
 
 /* The shape numbers of the group layouts of a session (layout-shape.c). */
