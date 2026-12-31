@@ -369,6 +369,32 @@ function presented() {
   });
 }
 
+function uploaded(gl, source) {
+  var texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  var first = new Uint8Array(4);
+  var last = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, first);
+  gl.readPixels(3, 3, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, last);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return first.join(',') + ' ' + last.join(',') + ' ' + gl.getError();
+}
+
+function textures() {
+  var from = webgl(4, 4);
+  var into = webgl(4, 4);
+  halves(from);
+  halves(into);
+  group = 'texture';
+  check('of another context', function () { var found = uploaded(into, from.canvas); return found === '255,0,0,255 0,255,0,255 0' || found; });
+  check('leaves the other alone', function () { return from.getParameter(from.TEXTURE_BINDING_2D) === null && from.getError() === 0; });
+  check('of its own canvas', function () { var found = uploaded(into, into.canvas); return found === '255,0,0,255 0,255,0,255 0' || found; });
+}
+
+textures();
 blobs().then(bitmaps).then(presented).then(function () {
   console.log('WEBGL DONE');
 }, function (error) {

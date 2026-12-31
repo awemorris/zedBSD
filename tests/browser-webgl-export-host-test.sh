@@ -79,7 +79,7 @@ for gc in usual moving; do
 		cd "$work" && timeout 600 "$browser" --render-gpu --gpu-first --settle-ms=1000 --output="export-$gc.ppm" --width=200 --height=120 \
 			"$root/tests/browser-webgl/export.html" >"export-$gc.out" 2>"export-$gc.log"
 	)
-	judge export-$gc $? picture alpha state task present
+	judge export-$gc $? picture alpha state texture task present
 	shown export-$gc || failures=$((failures + 1))
 done
 
