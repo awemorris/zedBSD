@@ -197,7 +197,8 @@ struct shell_state;
  *
  * label is the name the row of tabs shows for the page, and marks the
  * marks of its navigation the counters wrote (stats.c).  close_asked says
- * the tab is to be closed once no switch of tabs is under way.  typed is
+ * the tab is to be closed once no switch of tabs is under way, and page_close
+ * that the page asked for it to be closed, which the loop does.  typed is
  * what was typed into the location's field and left there, not opened.
  * opener is the tab whose page asked for this one behind it (NULL for a tab
  * opened otherwise, or once that one closed), which keeps its tabs in the
@@ -234,6 +235,7 @@ struct shell_tab {
 	char label[SHELL_TABS_LABEL_MAX];
 	struct shell_marks marks;
 	int close_asked;
+	int page_close;
 	struct shell_typed typed;
 	struct shell_tab *opener;
 	unsigned zoom;
@@ -545,6 +547,7 @@ static void shell_drag_answered(void *context, struct browser_view *view, unsign
 static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
 static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void shell_find_asked(void *context, struct browser_view *view, int step);
+static void shell_close_window(void *context, struct browser_view *view);
 static void shell_find_result(void *context, struct browser_view *view, const struct browser_find *found);
 static void shell_find_follow(struct shell_state *state);
 static int shell_find_state(struct shell_state *state);
@@ -584,6 +587,7 @@ static int shell_downloads_card_look(struct shell_state *state);
 static struct kl_text *shell_card_text(struct shell_state *state);
 static int shell_quit_ask(struct shell_program *program, struct shell_state *state);
 static void shell_close_ask(struct shell_program *program);
+static void shell_pages_close(struct shell_program *program);
 static void shell_tab_switch(struct shell_state *state, struct shell_tab *tab);
 static void shell_tab_leave(struct shell_state *state);
 static void shell_tab_enter(struct shell_state *state, struct shell_tab *tab);
@@ -1027,6 +1031,7 @@ shell_tab_create(
 	callbacks.drag_answer = shell_drag_answered;
 	callbacks.context_menu = shell_context_menu;
 	callbacks.find_ask = shell_find_asked;
+	callbacks.close_window = shell_close_window;
 	callbacks.find_told = shell_find_result;
 	callbacks.zoom = shell_zoom_asked;
 	callbacks.library_ask = shell_library_asked;
@@ -2872,6 +2877,9 @@ shell_loop(
 		/* What pages and later starts asked to open is opened now that no list is walked (a tab of the asking window, or a window of its own), and the closed windows are taken down. */
 		shell_open_pending(program);
 
+		/* The tabs whose pages asked to be closed go, after what they asked to open before. */
+		shell_pages_close(program);
+
 		/* The last window the person closed stays for the question while downloads still go. */
 		shell_close_ask(program);
 		for (state = program->windows; state != NULL; state = next) {
@@ -3148,6 +3156,40 @@ shell_quit_ask(
 
 	/* Succeeded: asked. */
 	return 1;
+}
+
+/*
+ * Closes the tabs whose pages asked for it, as the person closing them would:
+ * the front one shows a neighbor first, and the last one closes its window.
+ */
+static void
+shell_pages_close(
+	struct shell_program *program)
+{
+	struct shell_state *state;
+	struct shell_tab *tab;
+
+	/* A program that is ending closes all anyway. */
+	if (program->quitting)
+		return;
+
+	/* Each window's marked tabs, one at a time, each looked for anew since a close changes the list. */
+	for (state = program->windows; state != NULL; state = state->next) {
+		while (!state->window.closed) {
+			for (tab = state->tabs; tab != NULL; tab = tab->next) {
+				if (tab->page_close)
+					break;
+			}
+
+			/* None is left in this window. */
+			if (tab == NULL)
+				break;
+
+			/* The mark is taken before the close, which may only be promised while the tabs switch. */
+			tab->page_close = 0;
+			shell_tab_close(state, tab);
+		}
+	}
 }
 
 /* Keeps the last window the person closed open, while downloads still go, and asks there whether to quit. */
@@ -7600,6 +7642,19 @@ shell_find_asked(
 
 	/* The bar keeps what was asked; the round does it. */
 	shell_find_ask(&state->find, step);
+}
+
+/* The view's callback: its page asks to be closed.  The tab is only marked, since the loop closes it once no list is walked. */
+static void
+shell_close_window(
+	void *context,
+	struct browser_view *view)
+{
+	struct shell_tab *tab;
+
+	UNUSED_PARAMETER(view);
+	tab = context;
+	tab->page_close = 1;
 }
 
 /* What a tab's search has found (browser_view's find_told), for its bar. */

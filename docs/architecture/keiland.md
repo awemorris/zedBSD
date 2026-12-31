@@ -1975,7 +1975,9 @@ a popup (or when that window is gone), a window of its own at the size asked
 of the program opens in a new tab of the window it is handed to, or in a window
 of its own when that window holds its 32 tabs or is closing.  The request carries
 the number the page reaches the new window by, which the program gives to the
-view it makes or gives back.
+view it makes or gives back.  A page's request to close its window
+(`close_window`) closes its tab as the person would, once the loop walks no
+list.
 
 ## The Browser App's library
 
