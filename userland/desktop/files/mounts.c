@@ -17,6 +17,10 @@
  * asks about cloud drives and walks the mounts too.  One lock protects what
  * is known: every function of the interface takes it, and a walk goes over
  * a copy of its own.
+ *
+ * The daemon of Remote Files tells its mounted servers (servers.c puts them
+ * here), which count as served from another machine from that moment, before
+ * the desktop's next answer lists them.
  */
 
 #include "mounts.h"
@@ -52,7 +56,7 @@ struct fm_mounts {
 	size_t at;
 };
 
-/* Protects the mounts and the cloud drives known, when they came and whether a new reading is wanted. */
+/* Protects the mounts, the cloud drives and the servers known, when the mounts came and whether a new reading is wanted. */
 static pthread_mutex_t mounts_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /*
@@ -63,6 +67,15 @@ static struct kl_machine_mount mounts_known[KL_MACHINE_MOUNTS_MAX];
 static size_t mounts_known_count;
 static char mounts_cloud[MOUNTS_CLOUD_MAX][MOUNTS_CLOUD_PATH_MAX];
 static size_t mounts_cloud_count;
+
+/*
+ * The paths of the mounted servers of Remote Files and whether each takes
+ * changes, as its daemon last told them, and how many; all are replaced at
+ * once by fm_mounts_set_servers and empty (count 0) until the first.
+ */
+static char mounts_server_paths[FM_MOUNTS_SERVERS][MOUNTS_CLOUD_PATH_MAX];
+static int mounts_server_writable[FM_MOUNTS_SERVERS];
+static size_t mounts_server_count;
 
 /*
  * When the mounts known came (CLOCK_MONOTONIC, ms; 0: none yet), and
@@ -79,6 +92,8 @@ static uint64_t mounts_now(void);
 static int mounts_is_served(const char *path);
 static const char *mounts_holding(const char *path, size_t *length, const char **type);
 static size_t mounts_covers(const char *mount, const char *path);
+static int mounts_server_side(const char *path);
+static int mounts_has_dots(const char *path);
 
 /*
  * Updates known cloud mount prefixes so Trash skips scanning or creating
@@ -156,8 +171,83 @@ fm_mounts_is_cloud(
 }
 
 /*
+ * Puts the mounted servers of Remote Files in place of those known.  Only an
+ * absolute path below the root that fits is kept; it takes the writability
+ * it is given.
+ */
+void
+fm_mounts_set_servers(
+	const struct fm_mounts_server *servers,
+	size_t count)
+{
+	size_t index;
+	size_t length;
+
+	pthread_mutex_lock(&mounts_lock);
+
+	/* Forgets the servers known before; no list brings none. */
+	mounts_server_count = 0U;
+	if (servers == NULL)
+		count = 0U;
+
+	/* Keeps each path that can name a mount, up to the most there may be. */
+	for (index = 0U; index < count && mounts_server_count < FM_MOUNTS_SERVERS; index++) {
+		/* A missing or relative path, or the root itself, is no server's mount. */
+		if (servers[index].path == NULL || servers[index].path[0] != '/')
+			continue;
+		if (servers[index].path[1] == '\0')
+			continue;
+
+		/* A path too long to keep whole is not kept cut. */
+		length = strlen(servers[index].path);
+		if (length >= MOUNTS_CLOUD_PATH_MAX)
+			continue;
+
+		/* The mount and whether it takes changes. */
+		memcpy(mounts_server_paths[mounts_server_count], servers[index].path, length + 1U);
+		mounts_server_writable[mounts_server_count] = servers[index].writable;
+		mounts_server_count++;
+	}
+
+	pthread_mutex_unlock(&mounts_lock);
+}
+
+/*
+ * Tells whether a path is a mounted server's, and whether it takes changes
+ * (enum fm_mounts_side).
+ *
+ * Only the text of the path is compared with what was told, so no file system
+ * is asked; a path whose text could lead elsewhere is not judged.
+ */
+int
+fm_mounts_server(
+	const char *path)
+{
+	int dots;
+	int side;
+
+	/* A missing or relative path names no place to judge. */
+	if (path == NULL || path[0] != '/')
+		return FM_SIDE_ELSEWHERE;
+
+	/* "." and ".." could leave the mount the letters of the path are in. */
+	dots = mounts_has_dots(path);
+	if (dots != 0)
+		return FM_SIDE_ELSEWHERE;
+
+	pthread_mutex_lock(&mounts_lock);
+
+	side = mounts_server_side(path);
+
+	pthread_mutex_unlock(&mounts_lock);
+
+	/* Succeeded: what the path is to the servers. */
+	return side;
+}
+
+/*
  * Writes the path of the mount that holds a path: the deepest of the mounts
- * known and of the cloud drives, never the root.
+ * known, of the servers and of the cloud drives, never the root.
  *
  * An empty path is written when no mount holds it, or when the mount does
  * not fit in the room.
@@ -447,10 +537,11 @@ mounts_is_served(
 }
 
 /*
- * The deepest of the mounts known and of the cloud drives that holds a path
- * (NULL when the computer's own disk does), with the length of its path and
- * its type (NULL for a cloud drive, which wins over a mount at the same
- * depth).  Under the lock: what it gives points into the tables.
+ * The deepest of the mounts known, of the servers and of the cloud drives
+ * that holds a path (NULL when the computer's own disk does), with the length
+ * of its path and its type: a server's is "userfs" and a cloud drive's NULL,
+ * each winning over a mount at the same depth.  Under the lock: what it gives
+ * points into the tables.
  */
 static const char *
 mounts_holding(
@@ -473,6 +564,16 @@ mounts_holding(
 			longest = covered;
 			held = mounts_known[index].path;
 			*type = mounts_known[index].type;
+		}
+	}
+
+	/* A server as deep or deeper wins, also before the desktop lists it. */
+	for (index = 0U; index < mounts_server_count; index++) {
+		covered = mounts_covers(mounts_server_paths[index], path);
+		if (covered != 0U && covered >= longest) {
+			longest = covered;
+			held = mounts_server_paths[index];
+			*type = "userfs";
 		}
 	}
 
@@ -519,6 +620,91 @@ mounts_covers(
 
 	/* Another name that only starts the same. */
 	return 0U;
+}
+
+/*
+ * What an absolute path without "." and ".." is to the servers (enum
+ * fm_mounts_side); under the lock.
+ */
+static int
+mounts_server_side(
+	const char *path)
+{
+	const char *type;
+	const char *rest;
+	size_t deepest;
+	size_t longest;
+	size_t covered;
+	size_t index;
+	size_t holder;
+
+	/* Before the desktop's first answer another mount inside a server's could not be seen. */
+	if (mounts_known_ms == 0U)
+		return FM_SIDE_ELSEWHERE;
+
+	/* The deepest server's mount that holds the path. */
+	deepest = 0U;
+	holder = 0U;
+	for (index = 0U; index < mounts_server_count; index++) {
+		covered = mounts_covers(mounts_server_paths[index], path);
+		if (covered > deepest) {
+			deepest = covered;
+			holder = index;
+		}
+	}
+
+	/* No server's mount holds it. */
+	if (deepest == 0U)
+		return FM_SIDE_ELSEWHERE;
+
+	/* Another mount inside the server's holds the path: it is that one's, not the server's. */
+	(void)mounts_holding(path, &longest, &type);
+	if (longest > deepest)
+		return FM_SIDE_ELSEWHERE;
+
+	/* The mount itself, perhaps with slashes after its name. */
+	rest = path + deepest;
+	while (*rest == '/')
+		rest++;
+	if (*rest == '\0')
+		return FM_SIDE_MOUNT;
+
+	/* Something in it, which takes changes only when the daemon said so. */
+	if (mounts_server_writable[holder] != 0)
+		return FM_SIDE_WRITABLE;
+
+	/* Succeeded: in a server's mount that takes no change. */
+	return FM_SIDE_READ_ONLY;
+}
+
+/* Tells whether a path has a "." or ".." part between its slashes. */
+static int
+mounts_has_dots(
+	const char *path)
+{
+	const char *part;
+	size_t length;
+
+	/* Each part of the path, slashes passed over one at a time. */
+	for (part = path; *part != '\0'; part += length) {
+		/* A slash separates the parts. */
+		if (*part == '/') {
+			length = 1U;
+			continue;
+		}
+
+		/* The part's length up to the next slash. */
+		length = strcspn(part, "/");
+
+		/* The folder itself, or the one above it. */
+		if (length == 1U && part[0] == '.')
+			return 1;
+		if (length == 2U && part[0] == '.' && part[1] == '.')
+			return 1;
+	}
+
+	/* No part is either. */
+	return 0;
 }
 
 /* Reads the monotonic clock in milliseconds (0 when it cannot be read). */

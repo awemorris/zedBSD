@@ -633,13 +633,21 @@ static int32_t shell_status_logged[3];
 /*
  * The bottom edge's swipe over a fullscreen window: whether a contact that
  * began in the bottom edge holds it (until its release, even once the
- * window has left fullscreen), where it began, and whether it has taken the
- * window back already.  Only the event loop touches it.
+ * window has left fullscreen), whether it has moved away from where it
+ * began (until then it is a press of the window, given to it by
+ * unfullscreen_give), and whether it has taken the window back already;
+ * where it began, whether a finger or the pointer made it, and the
+ * fullscreen window it began over, which is only compared.  Only the event
+ * loop touches it.
  */
 static struct {
 	int pressing;
+	int moved;
 	int done;
+	int32_t start_x;
 	int32_t start_y;
+	enum kwl_contact_source source;
+	struct kwl_object *window;
 } unfullscreen_swipe;
 
 /*
@@ -664,6 +672,7 @@ static struct kwl_object *fullscreen_top(struct kwl_server *server);
 static int fullscreen_whole(struct kwl_server *server, float home);
 static int unfullscreen_press(struct kwl_server *server, uint32_t button, uint32_t state);
 static int unfullscreen_motion(struct kwl_server *server);
+static int unfullscreen_give(struct kwl_server *server, int lifted);
 static float desktop_position(struct kwl_server *server);
 static void desktop_turn(struct kwl_server *server, int target, const char *via);
 static void desktop_release(struct kwl_server *server);
@@ -1565,7 +1574,7 @@ kwl_glass_edge_button(
 	if (server->greeter)
 		return 0;
 
-	/* The bottom edge's swipe holds its contact until the release, also once the window has left fullscreen. */
+	/* The bottom edge's swipe holds its contact until the release or until it is no swipe, also once the window has left fullscreen. */
 	if (unfullscreen_swipe.pressing) {
 		pressed = unfullscreen_press(server, button, state);
 		return pressed;
@@ -1803,8 +1812,9 @@ fullscreen_whole(
 
 /*
  * Starts and ends the bottom edge's swipe over a fullscreen window: a left
- * press in the bottom edge starts it, the release ends it.  Returns 1 when
- * the button was the swipe's.
+ * press in the bottom edge starts it, the release ends it.  A press that was
+ * no swipe is a click of the window, which hears both.  Returns 1 when the
+ * button was the swipe's.
  */
 static int
 unfullscreen_press(
@@ -1812,6 +1822,8 @@ unfullscreen_press(
 	uint32_t button,
 	uint32_t state)
 {
+	int given;
+
 	/* Another button while the swipe holds its contact is the swipe's too. */
 	if (button != KWL_BUTTON_LEFT)
 		return unfullscreen_swipe.pressing;
@@ -1822,8 +1834,18 @@ unfullscreen_press(
 			return 0;
 		unfullscreen_swipe.pressing = 0;
 		printf("KWL GLASS unfullscreen-swipe end done=%d\n", unfullscreen_swipe.done);
-		return 1;
+
+		/* One that moved was a swipe, finished or given up: the window hears nothing of it. */
+		if (unfullscreen_swipe.moved)
+			return 1;
+
+		/* Otherwise it was a click: the window hears the press now, and the pointer's release goes on to it. */
+		given = unfullscreen_give(server, 1);
+		return !given;
 	}
+
+	/* A new press takes the place of one whose release went elsewhere (a dialog's, the lock screen's). */
+	unfullscreen_swipe.pressing = 0;
 
 	/* Only a press in the bottom edge starts it: a stroke that starts above it is the window's. */
 	if (server->pointer_y < (int32_t)server->height - WISEVIEW_EDGE)
@@ -1831,8 +1853,12 @@ unfullscreen_press(
 
 	/* The contact is the swipe's from now on. */
 	unfullscreen_swipe.pressing = 1;
+	unfullscreen_swipe.moved = 0;
 	unfullscreen_swipe.done = 0;
+	unfullscreen_swipe.start_x = server->pointer_x;
 	unfullscreen_swipe.start_y = server->pointer_y;
+	unfullscreen_swipe.source = server->shell_source;
+	unfullscreen_swipe.window = fullscreen_top(server);
 	printf("KWL GLASS unfullscreen-swipe start y=%d source=%d\n", server->pointer_y, (int)server->shell_source);
 
 	/* Succeeded: the press is the swipe's. */
@@ -1842,14 +1868,19 @@ unfullscreen_press(
 /*
  * Follows the bottom edge's swipe: once its contact has moved up
  * UNFULLSCREEN_DISTANCE, the fullscreen window goes back to a window, where
- * kwl_window_leave_fullscreen puts it (BUG-114's rule).  Returns 1 while the
- * swipe holds the contact.
+ * kwl_window_leave_fullscreen puts it.  A contact that goes across or down
+ * first is no swipe but the window's drag, which it hears from its press on.
+ * Returns 1 while the swipe holds the contact.
  */
 static int
 unfullscreen_motion(
 	struct kwl_server *server)
 {
 	struct kwl_object *top;
+	int32_t dx;
+	int32_t dy;
+	unsigned axis;
+	int given;
 	int error;
 
 	/* No swipe, or one that has done its work already. */
@@ -1857,6 +1888,26 @@ unfullscreen_motion(
 		return 0;
 	if (unfullscreen_swipe.done)
 		return 1;
+
+	/* The release went elsewhere (a dialog's, the lock screen's): nothing is held any more. */
+	if ((server->buttons_down & 1U) == 0U) {
+		unfullscreen_swipe.pressing = 0;
+		return 0;
+	}
+
+	/* The first way it goes tells what it is: up the swipe, across or down the window's drag. */
+	if (!unfullscreen_swipe.moved) {
+		dx = server->pointer_x - unfullscreen_swipe.start_x;
+		dy = server->pointer_y - unfullscreen_swipe.start_y;
+		if (kwl_edge_distance(dx, dy) < KWL_EDGE_BAND_START)
+			return 1;
+		unfullscreen_swipe.moved = 1;
+		axis = kwl_edge_drag_axis(dx, dy);
+		if (axis != KWL_EDGE_DRAG_NONE) {
+			given = unfullscreen_give(server, 0);
+			return !given;
+		}
+	}
 
 	/* Not far enough up yet. */
 	if (unfullscreen_swipe.start_y - server->pointer_y < UNFULLSCREEN_DISTANCE)
@@ -1873,6 +1924,49 @@ unfullscreen_motion(
 	printf("KWL GLASS unfullscreen surface=%u via=swipe errno=%d at_ms=%llu client=%llu\n", top->id, error, (unsigned long long)kwl_milliseconds(), (unsigned long long)top->client->number);
 
 	/* Succeeded: the contact stays the swipe's until its release. */
+	return 1;
+}
+
+/*
+ * Gives a contact held in the bottom edge that is no swipe to the
+ * fullscreen window it began over, as a press at the point where it began.
+ * A finger is given whole (touch.c), its lift too when it has lifted; for
+ * the pointer the event in hand, the release or the motion, is to go on to
+ * the window.  Returns 1 when it is, 0 when the event ends here.
+ */
+static int
+unfullscreen_give(
+	struct kwl_server *server,
+	int lifted)
+{
+	struct kwl_object *top;
+	int32_t x;
+	int32_t y;
+
+	/* Another window, or none, is fullscreen on top by now: nobody hears the contact, held until its release. */
+	top = fullscreen_top(server);
+	if (top == NULL || top != unfullscreen_swipe.window)
+		return 0;
+	unfullscreen_swipe.pressing = 0;
+	printf("KWL GLASS unfullscreen-swipe give lifted=%d source=%d\n", lifted, (int)unfullscreen_swipe.source);
+
+	/* A finger, by its own events. */
+	if (unfullscreen_swipe.source == KWL_CONTACT_TOUCH) {
+		(void)kwl_touch_shell_handback(server, unfullscreen_swipe.start_x, unfullscreen_swipe.start_y, server->input_time, lifted);
+		return 0;
+	}
+
+	/* The pointer's press, at the point where it was made, in a group of events of its own. */
+	x = server->pointer_x;
+	y = server->pointer_y;
+	server->pointer_x = unfullscreen_swipe.start_x;
+	server->pointer_y = unfullscreen_swipe.start_y;
+	kwl_seat_button_deliver(server, server->input_time, KWL_BUTTON_LEFT, 1U);
+	kwl_seat_frame(server);
+	server->pointer_x = x;
+	server->pointer_y = y;
+
+	/* Succeeded: the event in hand is the window's. */
 	return 1;
 }
 
@@ -4079,6 +4173,8 @@ draw_backdrop(
 	float position)
 {
 	struct glass_shape shape;
+	struct kwl_object *desktop;
+	uint64_t scene;
 	unsigned index;
 	int started;
 	int shown;
@@ -4096,20 +4192,25 @@ draw_backdrop(
 	shape.set = glass_wallpaper_set(server);
 	glass_shape_draw(server, command, &shape);
 
-	/* The desktop's icons on it (desktop.c). */
+	/* The desktop's icons on it (desktop.c); their surface's images are part of what the scene is made from. */
 	kwl_desktop_draw(server, command);
+	scene = KWL_MARK_START;
+	desktop = kwl_desktop_surface(server);
+	if (desktop != NULL)
+		scene = kwl_subsurface_mark(scene, desktop, desktop->x, desktop->y);
 
-	/* The windows below, as the blur will show them. */
+	/* The windows below, as the blur will show them, and their images. */
 	for (index = 0; index < below; index++) {
 		shown = window_shown(server, windows[index], 0.0f, position);
 		if (!shown)
 			continue;
 		window_layer(server, windows[index], 0.0f, position);
 		draw_window_blurred(server, command, windows[index]);
+		scene = kwl_subsurface_mark(scene, windows[index], windows[index]->x, windows[index]->y);
 	}
 
-	/* The output's pass again, and the scene blurred for the glass. */
-	kwl_backdrop_end(server, command);
+	/* The output's pass again, and the scene blurred for the glass (kept when it has not changed). */
+	kwl_backdrop_end(server, command, scene);
 }
 
 /*

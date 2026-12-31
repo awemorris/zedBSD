@@ -256,6 +256,13 @@ enum masm_check_op {
 	CHECK_SHL32,
 	CHECK_SHR32,
 	CHECK_SAR32,
+	CHECK_MUL32,
+	CHECK_MUL,
+	CHECK_SHL,
+	CHECK_SHR,
+	CHECK_SAR,
+	CHECK_ROTR32,
+	CHECK_ROTR,
 	CHECK_ADDI,
 	CHECK_ANDI,
 	CHECK_ORI,
@@ -279,6 +286,7 @@ enum masm_check_op {
 
 	/* Those on their own. */
 	CHECK_REMAINDER,
+	CHECK_DIVIDE,		/* a division, whose kind and width are the constant */
 	CHECK_LOOP_BRANCH,	/* a conditional branch back */
 	CHECK_LOOP_JUMP,	/* a jump back, left by a branch forward */
 	CHECK_MANY_LABELS,	/* more labels and waiting places than the first tables hold */
@@ -404,7 +412,7 @@ typedef void (*check_shift)(struct vm_masm *m, enum vm_masm_reg dst, enum vm_mas
 typedef void (*check_load)(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
 typedef void (*check_double)(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 
-/* The operations on two registers, from CHECK_ADD to CHECK_SAR32. */
+/* The operations on two registers, from CHECK_ADD to CHECK_ROTR. */
 static const check_three check_threes[] = {
 	vm_masm_add,
 	vm_masm_sub,
@@ -418,7 +426,14 @@ static const check_three check_threes[] = {
 	vm_masm_xor32,
 	vm_masm_shl32,
 	vm_masm_shr32,
-	vm_masm_sar32
+	vm_masm_sar32,
+	vm_masm_mul32,
+	vm_masm_mul,
+	vm_masm_shl,
+	vm_masm_shr,
+	vm_masm_sar,
+	vm_masm_rotr32,
+	vm_masm_rotr
 };
 
 /* The operations on a register and a constant, from CHECK_ADDI to CHECK_XORI. */
@@ -760,6 +775,7 @@ static uint64_t *check_table(struct masm_check *check, const struct masm_check_c
 static void check_set_inputs(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
 static void check_set_address(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
 static void check_set_doubles(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
+static void check_set_division(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
 static uint32_t check_model(struct masm_check *check, const struct masm_check_case *c);
 static uint32_t check_model_branching(struct masm_check *check, const struct masm_check_case *c);
 static uint32_t check_model_far(struct masm_check *check, const struct masm_check_case *c);
@@ -771,6 +787,7 @@ static void check_model_double(struct masm_check *check, const struct masm_check
 static double check_arithmetic(enum masm_check_op op, double a, double b);
 static int check_seen_arguments(struct masm_check *check, const struct masm_check_case *c);
 static uint64_t check_result(const struct masm_check_case *c, uint64_t a, uint64_t b);
+static uint64_t check_quotient(const struct masm_check_case *c, uint64_t a, uint64_t b);
 static int check_condition(enum vm_masm_cond cond, uint64_t a, uint64_t b);
 static int check_fcondition(enum vm_masm_fcond cond, uint64_t a, uint64_t b);
 static int check_is_nan(uint64_t bits);
@@ -1953,7 +1970,7 @@ check_registers(
 	int failed;
 
 	/* Each operation with every result and every pair of inputs. */
-	for (op = (unsigned)CHECK_ADD; op <= (unsigned)CHECK_SAR32; op++) {
+	for (op = (unsigned)CHECK_ADD; op <= (unsigned)CHECK_ROTR; op++) {
 		for (dst = (unsigned)VM_MASM_T0; dst <= (unsigned)VM_MASM_RET; dst++) {
 			for (a = 0; a < (unsigned)VM_MASM_REG_COUNT; a++) {
 				for (b = 0; b < (unsigned)VM_MASM_REG_COUNT; b++) {
@@ -2159,12 +2176,13 @@ check_far_branches(
 	return failed;
 }
 
-/* Tests the remainder, whose registers are fixed, with many values: 0, or 1 with the detail set. */
+/* Tests the remainder and the divisions, whose registers are fixed, with many values: 0, or 1 with the detail set. */
 static int
 check_remainder(
 	struct masm_check *check)
 {
 	struct masm_check_case c;
+	unsigned i;
 	int failed;
 
 	/* The one function. */
@@ -2172,6 +2190,16 @@ check_remainder(
 	failed = check_add(check, &c);
 	if (failed != 0)
 		return failed;
+
+	/* Each kind of division, of 32 bits and of 64: the constant is the kind and 4 times the width. */
+	for (i = 0; i < 2U * (unsigned)VM_MASM_DIVISION_COUNT; i++) {
+		check_case_init(&c, CHECK_DIVIDE, 1000U);
+		c.value = i;
+		c.number = i;
+		failed = check_add(check, &c);
+		if (failed != 0)
+			return failed;
+	}
 
 	/* Its runs. */
 	failed = check_run_all(check);
@@ -3129,7 +3157,7 @@ check_write_operation(
 		vm_masm_mov_imm(m, c->dst, c->value);
 	} else if (c->op == CHECK_MOV_IMM32) {
 		vm_masm_mov_imm32(m, c->dst, (int32_t)c->value);
-	} else if (c->op <= CHECK_SAR32) {
+	} else if (c->op <= CHECK_ROTR) {
 		check_threes[c->op - CHECK_ADD](m, c->dst, c->a, c->b);
 	} else if (c->op <= CHECK_XORI) {
 		check_constants[c->op - CHECK_ADDI](m, c->dst, c->a, (int32_t)c->value);
@@ -3141,6 +3169,8 @@ check_write_operation(
 		check_write_branching(m, c);
 	} else if (c->op == CHECK_REMAINDER) {
 		vm_masm_srem32(m);
+	} else if (c->op == CHECK_DIVIDE) {
+		vm_masm_divide(m, (enum vm_masm_division)(c->value % VM_MASM_DIVISION_COUNT), (int)(c->value / VM_MASM_DIVISION_COUNT));
 	} else if (c->op <= CHECK_MANY_LABELS) {
 		check_write_control(m, c);
 	} else if (c->op <= CHECK_FAR_JUMP) {
@@ -3883,7 +3913,7 @@ check_set_inputs(
 	}
 
 	/* What the operation's kind asks for. */
-	if ((c->op >= CHECK_ADD && c->op <= CHECK_SAR32) ||
+	if ((c->op >= CHECK_ADD && c->op <= CHECK_ROTR) ||
 	    (c->op >= CHECK_ADD32_OVF && c->op <= CHECK_BRANCH32 && c->op != CHECK_ADD32I_OVF)) {
 		/* Two inputs that are equal, or equal but for the high half, in some of the runs. */
 		is_free = check_is_free(c->b);
@@ -3909,6 +3939,8 @@ check_set_inputs(
 		if ((uint32_t)value == 0U)
 			value |= 3U;
 		check_set(check, VM_MASM_T1, value);
+	} else if (c->op == CHECK_DIVIDE) {
+		check_set_division(check, c, input);
 	} else if (c->op == CHECK_LOOP_BRANCH || c->op == CHECK_LOOP_JUMP) {
 		/* The loop's count, at least 1. */
 		value = check_random(check);
@@ -3987,6 +4019,55 @@ check_set_doubles(
 		bits = check_pick_double(check);
 		check->far_consts[c->entry] = bits;
 	}
+}
+
+/*
+ * Gives a division's T0 and T1 the values its caller promises: T1 is not 0 in
+ * the width divided, and for the signed kinds not -1; in one run of four T0 is
+ * the width's smallest signed number.  A 32-bit division keeps the random high
+ * halves, which it is not to read.
+ */
+static void
+check_set_division(
+	struct masm_check *check,
+	const struct masm_check_case *c,
+	uint32_t input)
+{
+	uint64_t dividend;
+	uint64_t divisor;
+	uint64_t mask;
+	uint64_t smallest;
+	enum vm_masm_division kind;
+	int is_signed;
+
+	/* The kind, and the bits and smallest number of the width. */
+	kind = (enum vm_masm_division)(c->value % VM_MASM_DIVISION_COUNT);
+	mask = UINT64_C(0xffffffff);
+	smallest = UINT64_C(0x80000000);
+	if (c->value >= VM_MASM_DIVISION_COUNT) {
+		mask = UINT64_C(0xffffffffffffffff);
+		smallest = UINT64_C(0x8000000000000000);
+	}
+
+	/* Whether the kind reads its operands as signed. */
+	is_signed = 0;
+	if (kind == VM_MASM_DIVS || kind == VM_MASM_REMS)
+		is_signed = 1;
+
+	/* A divisor the caller could give. */
+	divisor = check_get(check, VM_MASM_T1);
+	if ((divisor & mask) == 0U)
+		divisor |= 3U;
+	if (is_signed != 0 && (divisor & mask) == mask)
+		divisor &= ~UINT64_C(1);
+	check_set(check, VM_MASM_T1, divisor);
+
+	/* The smallest number to divide, in some of the runs. */
+	if (input % 4U != 0U)
+		return;
+	dividend = check_get(check, VM_MASM_T0);
+	dividend = (dividend & ~mask) | smallest;
+	check_set(check, VM_MASM_T0, dividend);
 }
 
 /*
@@ -4092,6 +4173,13 @@ check_model(
 		a = check_get(check, VM_MASM_T0);
 		b = check_get(check, VM_MASM_T1);
 		check_set(check, VM_MASM_T0, (uint32_t)a % (uint32_t)b);
+		undefined = 1U << (unsigned)VM_MASM_T2;
+	} else if (c->op == CHECK_DIVIDE) {
+		/* T0 by T1; T2 is lost. */
+		a = check_get(check, VM_MASM_T0);
+		b = check_get(check, VM_MASM_T1);
+		result = check_quotient(c, a, b);
+		check_set(check, VM_MASM_T0, result);
 		undefined = 1U << (unsigned)VM_MASM_T2;
 	} else if (c->op <= CHECK_LOOP_JUMP) {
 		/* 3 for each count, which ends at 0. */
@@ -4602,11 +4690,13 @@ check_result(
 	uint64_t result;
 	uint32_t low;
 	unsigned count;
+	unsigned long_count;
 
-	/* The constant sign-extended, the low half of a, and a register's shift count. */
+	/* The constant sign-extended, the low half of a, and a register's shift counts of 32 bits and of 64. */
 	constant = (uint64_t)c->value;
 	low = (uint32_t)a;
 	count = (unsigned)(b & 31U);
+	long_count = (unsigned)(b & 63U);
 	result = 0;
 
 	/* The operation; those of 32 bits give no high half. */
@@ -4658,6 +4748,35 @@ check_result(
 		/* The sign-extended value's low half after the shift. */
 		result = (check_extend(a) >> count) & UINT64_C(0xffffffff);
 		break;
+	case CHECK_MUL32:
+		result = (a * b) & UINT64_C(0xffffffff);
+		break;
+	case CHECK_MUL:
+		result = a * b;
+		break;
+	case CHECK_SHL:
+		result = a << long_count;
+		break;
+	case CHECK_SHR:
+		result = a >> long_count;
+		break;
+	case CHECK_SAR:
+		/* A negative value's complement takes zeros in, which are ones again. */
+		result = a >> long_count;
+		if ((a >> 63) != 0U)
+			result = ~(~a >> long_count);
+		break;
+	case CHECK_ROTR32:
+		/* A count of 0 moves no bit, and a shift by 32 is not one. */
+		result = low;
+		if (count != 0U)
+			result = ((low >> count) | (low << (32U - count))) & UINT64_C(0xffffffff);
+		break;
+	case CHECK_ROTR:
+		result = a;
+		if (long_count != 0U)
+			result = (a >> long_count) | (a << (64U - long_count));
+		break;
 	case CHECK_ADDI:
 		result = a + constant;
 		break;
@@ -4695,6 +4814,62 @@ check_result(
 	}
 
 	/* What dst is to hold. */
+	return result;
+}
+
+/* Gives in C the result of a division of a by b, whose kind and width are the case's constant. */
+static uint64_t
+check_quotient(
+	const struct masm_check_case *c,
+	uint64_t a,
+	uint64_t b)
+{
+	enum vm_masm_division kind;
+	uint64_t result;
+	int wide;
+	int is_signed;
+
+	/* The kind and the width the constant names. */
+	kind = (enum vm_masm_division)(c->value % VM_MASM_DIVISION_COUNT);
+	wide = 0;
+	if (c->value >= VM_MASM_DIVISION_COUNT)
+		wide = 1;
+	is_signed = 0;
+	if (kind == VM_MASM_DIVS || kind == VM_MASM_REMS)
+		is_signed = 1;
+
+	/* The operands of 32 bits, extended to 64 with their signs or with zeros. */
+	if (wide == 0 && is_signed != 0) {
+		a = check_extend(a);
+		b = check_extend(b);
+	} else if (wide == 0) {
+		a &= UINT64_C(0xffffffff);
+		b &= UINT64_C(0xffffffff);
+	}
+
+	/* The division; the signed kinds never divide the smallest number by -1 here. */
+	result = 0;
+	switch (kind) {
+	case VM_MASM_DIVS:
+		result = (uint64_t)((int64_t)a / (int64_t)b);
+		break;
+	case VM_MASM_DIVU:
+		result = a / b;
+		break;
+	case VM_MASM_REMS:
+		result = (uint64_t)((int64_t)a % (int64_t)b);
+		break;
+	default:
+		/* VM_MASM_REMU. */
+		result = a % b;
+		break;
+	}
+
+	/* A 32-bit result has no high half. */
+	if (wide == 0)
+		result &= UINT64_C(0xffffffff);
+
+	/* What T0 is to hold. */
 	return result;
 }
 
