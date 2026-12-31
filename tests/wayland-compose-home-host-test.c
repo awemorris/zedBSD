@@ -40,6 +40,7 @@ static unsigned test_failed;
 static void test_check(int good, const char *name);
 static void test_kana(char *text, unsigned characters);
 static void test_block(void);
+static void test_shared_picture(void);
 static const struct test_call *test_focus(void);
 
 int
@@ -85,6 +86,7 @@ main(void)
 	test_check(test_focus() == NULL && test_count == 2U, "home: the pill and the search only");
 
 	test_block();
+	test_shared_picture();
 
 	printf("wayland-compose-home: %u checks, %u failures\n", test_checks, test_failed);
 	if (test_failed != 0U) {
@@ -172,6 +174,30 @@ test_block(void)
 	home_draw_search(&test_server, NULL, 1.0f);
 	test_check(test_count == 2U, "home: an empty search draws no block");
 	test_server.ime = NULL;
+}
+
+/* Whose window an application ID names, when Files and Remote Files share a picture. */
+static void
+test_shared_picture(void)
+{
+	unsigned count;
+
+	/* A list of three, the third started through another program. */
+	count = home_app_count;
+	(void)snprintf(home_apps[0].command, sizeof(home_apps[0].command), "/usr/bin/files");
+	(void)snprintf(home_apps[1].command, sizeof(home_apps[1].command), "/usr/bin/remotefiles");
+	(void)snprintf(home_apps[2].command, sizeof(home_apps[2].command), "/usr/bin/klsudo -n installer");
+	home_app_count = 3U;
+
+	/* Each one's window is its own and the other's is not. */
+	test_check(!home_window_is_other(0U, "files"), "home: files is Files'");
+	test_check(home_window_is_other(1U, "files"), "home: files is not Remote Files'");
+	test_check(!home_window_is_other(1U, "remotefiles"), "home: remotefiles is Remote Files'");
+	test_check(home_window_is_other(0U, "remotefiles"), "home: remotefiles is not Files'");
+
+	/* An ID that names no program is left to the picture. */
+	test_check(!home_window_is_other(2U, "installer"), "home: installer is told by its picture");
+	home_app_count = count;
 }
 
 static void
