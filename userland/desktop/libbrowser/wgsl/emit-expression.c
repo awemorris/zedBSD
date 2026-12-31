@@ -12,7 +12,8 @@
  *
  * So far: names of values, reads of memory, parts of vectors, structures and
  * arrays, scalars, vectors and structures put together from their arguments,
- * and the operators (emit-operator.c).
+ * the operators (emit-operator.c) and the built-in functions
+ * (emit-builtin.c).
  */
 
 #include "wgsl/emit-internal.h"
@@ -488,8 +489,9 @@ expression_load(
 }
 
 /*
- * A call that puts a value together: a scalar, a vector or a structure.  Calls
- * of functions, built-in functions, matrices and arrays are not translated yet.
+ * A call of a built-in function, or one that puts a value together: a scalar, a
+ * vector or a structure.  Calls of functions, matrices and arrays are not
+ * translated yet.
  */
 static uint32_t
 expression_call(
@@ -509,8 +511,10 @@ expression_call(
 	target = emitter->checked->names.targets[callee];
 	if ((target & WGSL_TARGET_PREDECLARED) != 0U) {
 		row = wgsl_predeclared_at(target & ~WGSL_TARGET_PREDECLARED);
-		if (row->kind == WGSL_PREDECLARED_FUNCTION)
-			wgsl_emit_refuse(emitter, ENOTSUP, WGSL_EMIT_LATER);
+		if (row->kind == WGSL_PREDECLARED_FUNCTION) {
+			id = wgsl_emit_builtin(emitter, node, target & ~WGSL_TARGET_PREDECLARED);
+			return id;
+		}
 	} else {
 		kind = emitter->tree->nodes[target].kind;
 		if (kind != WGSL_NODE_STRUCT && kind != WGSL_NODE_ALIAS)
