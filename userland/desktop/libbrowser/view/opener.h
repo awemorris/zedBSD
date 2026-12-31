@@ -79,7 +79,9 @@ struct wb_buffer;
 /* Kind of item queued in a window's row of the registry. */
 enum opener_parcel_kind {
 	OPENER_PARCEL_POST,
-	OPENER_PARCEL_NAVIGATE
+	OPENER_PARCEL_NAVIGATE,
+	/* A message for a bridge between message ports, which a new document does not drop. */
+	OPENER_PARCEL_PORT
 };
 
 /* What a document's Cross-Origin-Opener-Policy says of the windows it may share a group with. */
@@ -155,7 +157,13 @@ void opener_lost(struct view_openers *openers, void *context, int page_left);
 /* Tells whether no other window of the registry can reach the context's (it is alone in its group). */
 int opener_alone(struct view_openers *openers, void *context);
 
-/* Queues a post or pending navigation for another window in the same group, and takes the next deliverable item. */
+/* A number no other bridge between two windows' message ports of the instance ever has. */
+uint64_t opener_bridge(struct view_openers *openers);
+
+/*
+ * Queues a post (or, when parcel's kind is OPENER_PARCEL_PORT, a bridge's message) or a pending navigation for another
+ * window in the same group, and takes the next deliverable item.
+ */
 int opener_post(struct view_openers *openers, void *context, uint64_t number, struct opener_parcel *parcel);
 int opener_send(struct view_openers *openers, void *context, uint64_t number, struct opener_parcel *parcel);
 int opener_take(struct view_openers *openers, void *context, struct opener_parcel *parcel);
