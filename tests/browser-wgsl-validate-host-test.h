@@ -46,6 +46,7 @@ void validate_uses_cases(void);
 void validate_entry_cases(void);
 void validate_alias_cases(void);
 void validate_uniform_cases(void);
+void validate_uniform_flow_cases(void);
 
 /* Failing the allocation so many allocations ahead (0 for none). */
 void validate_fail_allocation(long which);
