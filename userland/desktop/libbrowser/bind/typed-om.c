@@ -6,10 +6,12 @@
  */
 
 /*
- * The natives of the script group "typed-om" (bind/surface-js/typed-om.js):
- * the values of CSS Typed OM.  The script holds the types, their arithmetic
- * and their serialization; it takes from here the short form of a number
- * that a value's text shows and the serialization of an identifier.
+ * The natives of the script groups of CSS Typed OM: "typed-om"
+ * (bind/surface-js/typed-om.js), the numeric values, and "typed-om-style"
+ * (bind/surface-js/typed-om-style.js), the keywords and the unparsed values.
+ * The scripts hold the types, their arithmetic and their serialization; they
+ * take from here the short form of a number that a value's text shows and the
+ * serialization of an identifier.
  */
 
 #include "bind/internal.h"
@@ -22,9 +24,14 @@
 static int typed_om_number(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int typed_om_ident(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
-/* The natives the script's host has besides the common ones.  Constant for the life of the program. */
+/* The natives the values' script has besides the common ones.  Constant for the life of the program. */
 const struct bind_group_native bind_typed_om_natives[] = {
 	{ "number", 1, typed_om_number },
+	{ NULL, 0, NULL }
+};
+
+/* The natives the keywords' script has besides the common ones.  Constant for the life of the program. */
+const struct bind_group_native bind_typed_om_style_natives[] = {
 	{ "ident", 1, typed_om_ident },
 	{ NULL, 0, NULL }
 };

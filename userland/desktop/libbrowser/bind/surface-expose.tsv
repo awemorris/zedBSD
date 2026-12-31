@@ -1088,7 +1088,8 @@ R	TrustedHTML	object
 M	TrustedHTML	toJSON	script:trusted-types
 M	TrustedHTML	toString	script:trusted-types
 
-# CSS Typed OM: the values are made by the script group "typed-om", CSSNumericValue.parse by "typed-om-parse"
+# CSS Typed OM: the numeric values are made by the script group "typed-om", CSSNumericValue.parse by "typed-om-parse",
+# the conversions by "typed-om-convert", and the keyword, variable reference and unparsed values by "typed-om-style"
 # (parse and parseAll of CSSStyleValue are absent for now).
 X	CSSStyleValue	lazy	illegal	wrap
 X	CSSNumericValue	lazy	illegal	wrap
@@ -1102,6 +1103,10 @@ X	CSSMathMin	lazy	script:typed-om	wrap
 X	CSSMathMax	lazy	script:typed-om	wrap
 X	CSSMathClamp	lazy	script:typed-om	wrap
 X	CSSNumericArray	lazy	illegal	wrap
+X	CSSKeywordValue	lazy	script:typed-om-style	wrap
+X	CSSUnparsedValue	lazy	script:typed-om-style	wrap
+X	CSSVariableReferenceValue	lazy	script:typed-om-style	wrap
+X	CSSImageValue	lazy	illegal	wrap
 R	CSSStyleValue	object
 R	CSSNumericValue	surface:CSSStyleValue
 R	CSSUnitValue	surface:CSSNumericValue
@@ -1114,6 +1119,10 @@ R	CSSMathMin	surface:CSSMathValue
 R	CSSMathMax	surface:CSSMathValue
 R	CSSMathClamp	surface:CSSMathValue
 R	CSSNumericArray	object
+R	CSSKeywordValue	surface:CSSStyleValue
+R	CSSUnparsedValue	surface:CSSStyleValue
+R	CSSVariableReferenceValue	object
+R	CSSImageValue	surface:CSSStyleValue
 M	CSSStyleValue	toString	script:typed-om
 M	CSSStyleValue	parse	absent
 M	CSSStyleValue	parseAll	absent
@@ -1146,6 +1155,15 @@ M	CSSNumericArray	values	array
 M	CSSNumericArray	forEach	array
 M	CSSNumericArray	length	script:typed-om
 M	CSSNumericArray	@@iterator	array
+M	CSSKeywordValue	value	script:typed-om-style
+M	CSSVariableReferenceValue	variable	script:typed-om-style
+M	CSSVariableReferenceValue	fallback	script:typed-om-style
+M	CSSUnparsedValue	entries	array
+M	CSSUnparsedValue	keys	array
+M	CSSUnparsedValue	values	array
+M	CSSUnparsedValue	forEach	array
+M	CSSUnparsedValue	length	script:typed-om-style
+M	CSSUnparsedValue	@@iterator	array
 
 # URLPattern: the script group "url-pattern" (bind/surface-js/url-pattern.js).
 X	URLPattern	lazy	script:url-pattern	wrap

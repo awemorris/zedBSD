@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The values of CSS Typed OM that are not numbers: CSSKeywordValue, CSSVariableReferenceValue,
+  CSSUnparsedValue (its texts, with a comment where two tokens would read as one, and its indexes) and
+  CSSImageValue.  The expected values are those of the specification and of CSS Syntax 3, worked out
+  by hand, and the messages are those of the other browsers.  Prints SURFACE PASS name / SURFACE FAIL
+  name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<iframe id="first" srcdoc="<p>first</p>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why === undefined ? '' : why)); }
+}
+// Checks that run gives expected (compared as JSON).
+function is(name, run, expected) {
+  var got;
+  try { got = run(); } catch (e) { check(name, false, 'threw ' + e); return; }
+  check(name, JSON.stringify(got) === JSON.stringify(expected), JSON.stringify(got) + ' is not ' + JSON.stringify(expected));
+}
+// Checks that run throws an error of the kind type, with the message.
+function throws(name, run, type, message) {
+  try { run(); } catch (e) {
+    check(name, e instanceof type && (message === undefined || e.message === message), e.name + ': ' + e.message);
+    return;
+  }
+  check(name, false, 'did not throw');
+}
+
+// The first use of a typed value on this page is a keyword, which makes the values' group and then its own.
+is('first-use', function () { var k = new CSSKeywordValue('a'); return [String(k), k.toString(), k.value, k instanceof CSSStyleValue]; },
+  ['a', 'a', 'a', true]);
+
+var F = document.getElementById('first').contentWindow;
+var K = function (v) { return new CSSKeywordValue(v); };
+var V = function (n, f) { return new CSSVariableReferenceValue(n, f); };
+var P = function (list) { return new CSSUnparsedValue(list); };
+var S = function (list) { return String(P(list)); };
+var KF = "Failed to construct 'CSSKeywordValue': ";
+var KS = "Failed to set the 'value' property on 'CSSKeywordValue': ";
+var VF = "Failed to construct 'CSSVariableReferenceValue': ";
+var VS = "Failed to set the 'variable' property on 'CSSVariableReferenceValue': ";
+var UF = "Failed to construct 'CSSUnparsedValue': ";
+var UI = function (i) { return "Failed to set an indexed property [" + i + "] on 'CSSUnparsedValue': "; };
+var range = function (i, n) { return UI(i) + 'The index provided (' + i + ') is outside the range [0, ' + n + '].'; };
+
+// Keywords.
+is('keyword', function () { var k = K('Auto'); return [k.value, String(k), Object.prototype.toString.call(k)]; },
+  ['Auto', 'Auto', '[object CSSKeywordValue]']);
+is('keyword-escaped', function () { return [String(K('a b')), String(K('1a')), String(K('1')), K('a b').value]; },
+  ['a\\ b', '\\31 a', '\\31 ', 'a b']);
+is('keyword-set', function () { var k = K('a'); k.value = 'b c'; return [k.value, String(k)]; }, ['b c', 'b\\ c']);
+throws('keyword-empty', function () { K(''); }, TypeError, KF + 'CSSKeywordValue does not support empty strings');
+throws('keyword-set-empty', function () { K('a').value = ''; }, TypeError, KS + 'CSSKeywordValue does not support empty strings');
+throws('keyword-none', function () { new CSSKeywordValue(); }, TypeError, KF + '1 argument required, but only 0 present.');
+throws('keyword-symbol', function () { K(Symbol('a')); }, TypeError);
+throws('keyword-receiver', function () { Object.getOwnPropertyDescriptor(CSSKeywordValue.prototype, 'value').get.call({}); }, TypeError);
+throws('keyword-called', function () { CSSKeywordValue('a'); }, TypeError);
+is('keyword-derived', function () {
+  class Mine extends CSSKeywordValue {}
+  var k = new Mine('x');
+  return [k instanceof Mine, k.value, String(k)];
+}, [true, 'x', 'x']);
+
+// Variable references.
+is('variable', function () { var v = V('--a'); return [v.variable, v.fallback, String(v)]; },
+  ['--a', null, '[object CSSVariableReferenceValue]']);
+is('variable-dashes', function () { return V('--').variable; }, '--');
+is('variable-fallback', function () {
+  var list = P(['x']), v = V('--a', list);
+  return [v.fallback === list, v.fallback === v.fallback, String(v.fallback), V('--a', null).fallback, V('--a', undefined).fallback];
+}, [true, true, 'x', null, null]);
+is('variable-set', function () { var v = V('--a'); v.variable = '--b'; return v.variable; }, '--b');
+throws('variable-name', function () { V('a'); }, TypeError, VF + 'Invalid custom property name');
+throws('variable-one-dash', function () { V('-'); }, TypeError, VF + 'Invalid custom property name');
+throws('variable-set-name', function () { V('--a').variable = 'b'; }, TypeError, VS + 'Invalid custom property name');
+throws('variable-fallback-type', function () { V('--a', 3); }, TypeError, VF + "parameter 2 is not of type 'CSSUnparsedValue'.");
+throws('variable-fallback-first', function () { V('a', 3); }, TypeError, VF + "parameter 2 is not of type 'CSSUnparsedValue'.");
+throws('variable-none', function () { new CSSVariableReferenceValue(); }, TypeError, VF + '1 argument required, but only 0 present.');
+throws('variable-not-a-value', function () { CSSStyleValue.prototype.toString.call(V('--a')); }, TypeError, 'Illegal invocation');
+is('variable-is-no-style-value', function () { return V('--a') instanceof CSSStyleValue; }, false);
+
+// The texts of unparsed values.  A comment goes where two tokens would otherwise be read as one.
+is('text-empty', function () { return [S([]), S(['']), S(['a', '', 'b'])]; }, ['', '', 'a/**/b']);
+is('text-after-ident', function () {
+  return [S(['a', 'b']), S(['a', '-']), S(['a', '1']), S(['a', '-->']), S(['a', '(']), S(['a', 'f(b)']), S(['a', 'url(b)']), S(['a', '1px'])];
+}, ['a/**/b', 'a/**/-', 'a/**/1', 'a/**/-->', 'a/**/(', 'a/**/f(b)', 'a/**/url(b)', 'a/**/1px']);
+is('text-after-ident-not', function () {
+  return [S(['a', ' b']), S(['a', ',']), S(['a', '%']), S(['a', '"b"']), S(['a', '#b'])];
+}, ['a b', 'a,', 'a%', 'a"b"', 'a#b']);
+is('text-after-at-hash-dimension', function () {
+  return [S(['@a', 'b']), S(['@a', '-->']), S(['#a', 'b']), S(['#a', '-']), S(['1px', '2']), S(['1px', '-']), S(['1px', '-->']), S(['#', 'a']),
+    S(['#', '-']), S(['#', '-->']), S(['-', 'a']), S(['-', '1']), S(['-', '-']), S(['-', '-->'])];
+}, ['@a/**/b', '@a/**/-->', '#a/**/b', '#a/**/-', '1px/**/2', '1px/**/-', '1px/**/-->', '#/**/a',
+  '#/**/-', '#/**/-->', '-/**/a', '-/**/1', '-/**/-', '-/**/-->']);
+is('text-after-at-hash-dimension-not', function () { return [S(['1px', '(']), S(['a', '@b', 'c']), S(['#', '('])]; },
+  ['1px(', 'a@b/**/c', '#(']);
+is('text-after-number', function () { return [S(['1', 'a']), S(['1', '2']), S(['1', '-->']), S(['1', '%']), S(['1', 'e3']), S(['1', '1%'])]; },
+  ['1/**/a', '1/**/2', '1/**/-->', '1/**/%', '1/**/e3', '1/**/1%']);
+is('text-after-number-not', function () { return [S(['1', '-']), S(['1', '(']), S(['1%', 'a']), S(['1%', '2'])]; },
+  ['1-', '1(', '1%a', '1%2']);
+is('text-after-at-delim', function () { return [S(['@', 'a']), S(['@', '-']), S(['@', '-->']), S(['@', '1'])]; },
+  ['@/**/a', '@/**/-', '@/**/-->', '@1']);
+is('text-after-dot-plus', function () { return [S(['.', '1']), S(['+', '1']), S(['.', 'a']), S(['+', 'a'])]; },
+  ['./**/1', '+/**/1', '.a', '+a']);
+is('text-after-slash', function () { return [S(['/', '*']), S(['/', 'a'])]; }, ['//**/*', '/a']);
+is('text-after-others', function () { return [S(['f(b)', 'c']), S(['-->', 'a']), S(['$', '=']), S(['|', '|'])]; },
+  ['f(b)c', '-->a', '$=', '||']);
+is('text-comments', function () { return [S(['a/**/', 'b']), S(['/**/', 'b']), S(['a', '/*x*/b']), S(['a', '/*x*/', 'b'])]; },
+  ['a/**/b', 'b', 'a/**/b', 'a/**/b']);
+is('text-strings', function () { return [S([null, undefined, {}]), P([3])[0]]; },
+  ['null/**/undefined[object Object]', '3']);
+is('text-variables', function () {
+  return [S([V('--a'), V('--b')]), S([V('--a'), 'b']), S(['1', V('--v')]), S(['a', V('--v', P([' q'])), 'b']),
+    S([V('--a', P([]))]), S([V('--a', P(['x', 'y']))])];
+}, ['var(--a)var(--b)', 'var(--a)b', '1/**/var(--v)', 'a/**/var(--v, q)b', 'var(--a,)', 'var(--a,x/**/y)']);
+is('text-to-string', function () { return [P(['a', 'b']).toString(), CSSStyleValue.prototype.toString.call(P(['c']))]; },
+  ['a/**/b', 'c']);
+
+// The indexes.
+is('index-read', function () {
+  var u = P(['a', 'b']);
+  return [u.length, u[0], u[1], u[2] === undefined, 0 in u, 2 in u, Object.keys(u), Array.from(u)];
+}, [2, 'a', 'b', true, true, false, ['0', '1'], ['a', 'b']]);
+is('index-descriptor', function () { return Object.getOwnPropertyDescriptor(P(['a']), 0); },
+  { value: 'a', writable: true, enumerable: true, configurable: true });
+is('index-replace-append', function () {
+  var u = P(['a']);
+  u[0] = 'x';
+  u[u.length] = 'y';
+  return [u.length, u[0], u[1], String(u)];
+}, [2, 'x', 'y', 'x/**/y']);
+is('index-value-kinds', function () {
+  var u = P(['a']), v = V('--q');
+  u[0] = v;
+  u[1] = null;
+  return [u[0] === v, u[0] instanceof CSSVariableReferenceValue, u[1], String(u)];
+}, [true, true, 'null', 'var(--q)null']);
+throws('index-outside', function () { P(['a'])[3] = 'z'; }, RangeError, range(3, 1));
+throws('index-outside-strict', function () { 'use strict'; P(['a'])[3] = 'z'; }, RangeError, range(3, 1));
+is('index-converted-first', function () {
+  var u = P(['a']), calls = 0, error = '';
+  try { u[5] = { toString: function () { calls++; return 'x'; } }; } catch (e) { error = e.name; }
+  return [calls, error, u.length];
+}, [1, 'RangeError', 1]);
+throws('index-symbol', function () { P(['a'])[0] = Symbol(); }, TypeError);
+is('index-define', function () { var u = P(['a']); Object.defineProperty(u, '0', { value: 'b' }); return String(u); }, 'b');
+throws('index-define-outside', function () { Object.defineProperty(P(['a']), '3', { value: 'b' }); }, RangeError, range(3, 1));
+throws('index-accessor', function () { Object.defineProperty(P(['a']), '0', { get: function () { return 'b'; } }); }, TypeError,
+  UI(0) + 'Accessor properties are not allowed.');
+is('index-delete', function () { var u = P(['a']); return [delete u[0], delete u[1], u.length, u[0]]; }, [false, true, 1, 'a']);
+is('index-inherited', function () {
+  var u = P(['a']), child = Object.create(u);
+  child[0] = 'z';
+  return [u[0], child[0], Object.getOwnPropertyDescriptor(child, '0').value];
+}, ['a', 'z', 'z']);
+is('index-other-properties', function () { var u = P(['a']); u.foo = 3; return [u.foo, Object.keys(u)]; }, [3, ['0', 'foo']]);
+is('index-iterable', function () {
+  var u = P(['a', 'b']), seen = [];
+  u.forEach(function (value, index, list) { seen.push(value, index, String(list)); });
+  return [seen, Array.from(u.entries()), Array.from(u.keys()), Array.from(u.values()),
+    u[Symbol.iterator] === Array.prototype[Symbol.iterator]];
+}, [['a', 0, 'a/**/b', 'b', 1, 'a/**/b'], [[0, 'a'], [1, 'b']], [0, 1], ['a', 'b'], true]);
+
+// The constructor's argument is a sequence, read through its own iterator.
+is('sequence-iterator', function () {
+  var calls = 0;
+  var list = { [Symbol.iterator]: function () {
+    var at = 0;
+    return { next: function () { calls++; return at < 2 ? { value: 'n' + at++, done: false } : { done: true }; } };
+  } };
+  return [S(list), calls];
+}, ['n0/**/n1', 3]);
+throws('sequence-string', function () { P('ab'); }, TypeError, UF + 'The provided value cannot be converted to a sequence.');
+throws('sequence-number', function () { P(5); }, TypeError, UF + 'The provided value cannot be converted to a sequence.');
+throws('sequence-null', function () { P(null); }, TypeError, UF + 'The provided value cannot be converted to a sequence.');
+throws('sequence-no-iterator', function () { P({}); }, TypeError, UF + 'The object must have a callable @@iterator property.');
+throws('sequence-none', function () { new CSSUnparsedValue(); }, TypeError, UF + '1 argument required, but only 0 present.');
+throws('sequence-symbol', function () { P([Symbol('a')]); }, TypeError);
+is('unparsed-derived', function () {
+  class Mine extends CSSUnparsedValue {}
+  var u = new Mine(['a']);
+  u[1] = 'b';
+  return [u instanceof Mine, u.length, String(u), Object.prototype.toString.call(u)];
+}, [true, 2, 'a/**/b', '[object CSSUnparsedValue]']);
+
+// The values of another frame.
+is('iframe-variable', function () {
+  var u = P([new F.CSSVariableReferenceValue('--a')]), v = V('--a', new F.CSSUnparsedValue(['x']));
+  return [String(u), String(v.fallback), v.fallback instanceof F.CSSUnparsedValue, S([v])];
+}, ['var(--a)', 'x', true, 'var(--a,x)']);
+
+// An image value can only be named.
+throws('image', function () { new CSSImageValue(); }, TypeError);
+is('image-named', function () { return [typeof CSSImageValue, CSSImageValue.prototype instanceof CSSStyleValue]; }, ['function', true]);
+
+// Many values, so the collector runs.
+is('many', function () {
+  var list = [], i, last = null;
+  for (i = 0; i < 2000; i++) {
+    last = P(['a' + i, V('--v', P(['b']))]);
+    list.push(last);
+  }
+  return [String(list[0]), String(last)];
+}, ['a0/**/var(--v,b)', 'a1999/**/var(--v,b)']);
+
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

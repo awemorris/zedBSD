@@ -2172,6 +2172,8 @@ int bind_trusted_install(struct bind_window *window);
 extern const struct bind_group_native bind_trusted_natives[];
 /* The natives of the group "typed-om" (typed-om.c). */
 extern const struct bind_group_native bind_typed_om_natives[];
+/* The natives of the group "typed-om-style" (typed-om.c). */
+extern const struct bind_group_native bind_typed_om_style_natives[];
 
 /* The natives of the group "url-pattern" (url-pattern.c). */
 extern const struct bind_group_native bind_url_pattern_natives[];
