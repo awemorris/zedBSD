@@ -297,7 +297,7 @@ The user-visible interface is in [Serial ports](../specs/control-devices.md#seri
   4. **Summary:** one to three lines for each device at its start (what was recognized, the display mode, the result). `kern_logf()`.
   5. **Diagnostic:** all the rest: the progress that succeeded, values read from hardware, register and trace dumps, firmware that loaded, the successful runtime events (jobs, frames, pipeline compiles, suspend and resume). `kern_logf_debug()`.
 
-  When one call logs both a success and a failure and the failure is told elsewhere, the call is a diagnostic; when it is not told elsewhere, the call is split into `kern_logf()` for the failure and `kern_logf_debug()` for the success. A line that cannot be told from a failure is a warning. A new class is added with a line in the class enum of `klog.h`, in the name table of `klog.c`, and in the table of [kernel boot parameters](../specs/kernel-boot-parameters.md).
+  When one call logs both a success and a failure and the failure is told elsewhere, the call is a diagnostic; when it is not told elsewhere, the call is split into `kern_logf()` for the failure and `kern_logf_debug()` for the success. A line that cannot be told from a failure is a warning. A new class is added with a row of [klog-classes.def](../../include/kern/klog-classes.def), its bit in the groups of `klog.c`, a column of the report `klog.c` writes of the console's cost, and a line of the table in [kernel boot parameters](../specs/kernel-boot-parameters.md).
 
 ---
 
