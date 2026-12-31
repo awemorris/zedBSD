@@ -54,6 +54,7 @@ static void test_textures(struct gpu_share *share);
 static void test_buffers(struct gpu_share *share);
 static void test_renderbuffers(struct gpu_share *share);
 static void test_mipmap(struct gpu_share *share);
+static void test_vertex_arrays(struct gpu_share *share);
 static void test_objects_gone(struct gpu_share *share);
 static void test_contexts_gone(struct gpu_share *share);
 static void test_defer(struct gpu_share *share);
@@ -121,6 +122,7 @@ main(
 	test_renderbuffers(share);
 	test_mipmap(share);
 	test_objects_gone(share);
+	test_vertex_arrays(share);
 	test_contexts_gone(share);
 	test_defer(share);
 
@@ -589,6 +591,51 @@ test_objects_gone(
 	webgl_object_drop(texture);
 	page_close(session, context);
 	check(webgl_memory_held() == 0U, "a name still waiting goes with the context");
+}
+
+/* A deleted buffer a vertex array keeps counts until the array lets it go, whether the page deletes the array or only drops it. */
+static void
+test_vertex_arrays(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_object *array;
+	struct webgl_object *buffer;
+	unsigned pass;
+	int error;
+
+	error = page_open(share, 0, &session, &context);
+	if (error != 0)
+		return;
+	webgl_extension_enable(context, WEBGL_EXT_VERTEX_ARRAY);
+
+	/* Once with a delete of the array, once with the page only letting go of it. */
+	for (pass = 0U; pass < 2U; pass++) {
+		array = webgl_create_vertex_array(context);
+		webgl_bind_vertex_array(context, array);
+		buffer = webgl_create_buffer(context);
+		webgl_bind_buffer(context, GL_ARRAY_BUFFER, buffer);
+		webgl_buffer_data_size(context, GL_ARRAY_BUFFER, (int64_t)MIB, GL_STATIC_DRAW);
+		webgl_vertex_attrib_pointer(context, 0U, 4, GL_FLOAT, GL_FALSE, 0, 0);
+		webgl_bind_buffer(context, GL_ARRAY_BUFFER, NULL);
+		webgl_bind_vertex_array(context, NULL);
+		expect(context, GL_NO_ERROR, "a buffer is attached to a vertex array");
+
+		webgl_delete_buffer(context, buffer);
+		webgl_object_drop(buffer);
+		(void)webgl_context_begin(context);
+		check(webgl_memory_held() == PLAIN_BUFFER + 2U * MIB, "a deleted buffer a vertex array keeps still counts");
+
+		if (pass == 0U)
+			webgl_delete_vertex_array(context, array);
+		webgl_object_drop(array);
+		(void)webgl_context_begin(context);
+		check(webgl_memory_held() == PLAIN_BUFFER, "the array lets it go and it counts no more");
+	}
+
+	page_close(session, context);
+	check(webgl_memory_held() == 0U, "nothing of the vertex arrays is left");
 }
 
 /* A context lost by the page or by its device gives back everything once. */

@@ -569,6 +569,9 @@ webgl_argument_read(
 	case 'R':
 		status = webgl_object_read(call, at, WEBGL_RENDERBUFFER, 1);
 		break;
+	case 'O':
+		status = webgl_object_read(call, at, WEBGL_VERTEX_ARRAY, 1);
+		break;
 	case 'V':
 		status = webgl_view_read(call, at, 0);
 		break;
@@ -707,7 +710,7 @@ webgl_object_read(
 	enum webgl_kind kind,
 	int nullable)
 {
-	static const char *const names[] = { "", "WebGLBuffer", "WebGLShader", "WebGLProgram", "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer" };
+	static const char *const names[] = { "", "WebGLBuffer", "WebGLShader", "WebGLProgram", "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer", "WebGLVertexArrayObjectOES" };
 	struct webgl_object *object;
 	int found;
 	int status;

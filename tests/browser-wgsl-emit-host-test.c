@@ -60,7 +60,8 @@ static void (*const host_cases[])(void) = {
 	emit_sync_cases,
 	emit_sample_cases,
 	emit_texel_cases,
-	emit_override_cases
+	emit_override_cases,
+	emit_whole_cases
 };
 
 /* The directory of the modules kept for spirv-val and the one of glslc's, from the command line. */
@@ -210,14 +211,42 @@ emit_module(
 	size_t count,
 	int stage)
 {
-	char path[HOST_PATH];
 	char check[HOST_PATH];
 	char detail[HOST_PATH];
 	const char *driver;
 	const char *reason;
+	int status;
+
+	/* The file spirv-val reads at the end. */
+	emit_keep(name, words, count);
+
+	/* The front ends. */
+	driver = NULL;
+	reason = NULL;
+	status = emit_front_read(words, count, stage, &driver, &reason);
+	(void)snprintf(check, sizeof(check), "%s passes the drivers", name);
+	(void)snprintf(detail, sizeof(detail), "%s: %s", driver != NULL ? driver : "-", reason != NULL ? reason : "-");
+	emit_check(check, status == 0, detail);
+	if (status != 0)
+		return 0;
+
+	/* Succeeded: every driver takes it. */
+	return 1;
+}
+
+/*
+ * Keeps a module in the directory spirv-val reads.
+ */
+void
+emit_keep(
+	const char *name,
+	const uint32_t *words,
+	size_t count)
+{
+	char path[HOST_PATH];
+	char check[HOST_PATH];
 	FILE *file;
 	size_t written;
-	int status;
 	int closed;
 
 	/* The file spirv-val reads at the end. */
@@ -233,19 +262,6 @@ emit_module(
 	}
 	(void)snprintf(check, sizeof(check), "%s is kept", name);
 	emit_check(check, written == count, path);
-
-	/* The front ends. */
-	driver = NULL;
-	reason = NULL;
-	status = emit_front_read(words, count, stage, &driver, &reason);
-	(void)snprintf(check, sizeof(check), "%s passes the drivers", name);
-	(void)snprintf(detail, sizeof(detail), "%s: %s", driver != NULL ? driver : "-", reason != NULL ? reason : "-");
-	emit_check(check, status == 0, detail);
-	if (status != 0)
-		return 0;
-
-	/* Succeeded: every driver takes it. */
-	return 1;
 }
 
 /*

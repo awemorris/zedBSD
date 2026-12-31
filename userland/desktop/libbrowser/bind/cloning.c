@@ -23,6 +23,8 @@ struct clone_frame {
 	int content_pending;
 	/* The source's shadow tree is followed once, after its children and its template contents. */
 	int shadow_pending;
+	/* What the nodes copied into destination with the null custom element registry get (NULL: nothing is passed). */
+	const struct clone_registry *registry;
 };
 
 /* Fixed DOM nodes kept alive across allocations while copying a node graph. */
@@ -32,10 +34,15 @@ struct clone_roots {
 	struct dom_node *pending;
 };
 
-static int clone_shallow(struct dom_document *document, struct dom_node *source, struct dom_node **pending, struct dom_node **created);
-static int clone_descendants(struct dom_node *source, struct dom_node *copy, struct dom_node **pending, int deep);
+static int clone_shallow(struct dom_document *document, struct dom_node *source, struct dom_node **pending, const struct clone_registry *registry, struct dom_node **created);
+static void clone_element_registry(struct dom_node *source, struct dom_node *copy, const struct clone_registry *registry);
+static int clone_keeps_null(const struct dom_node *source);
+static int clone_descendants(struct dom_node *source, struct dom_node *copy, struct dom_node **pending, int deep, const struct clone_registry *registry);
 static int clone_shadow(struct dom_node *source, struct dom_node *copy, struct dom_node **destination, struct dom_node **first);
 static void clone_visit(struct vm_visitor *visitor, void *context);
+
+/* What the descendants of an element that keeps the null registry are given: the null one.  It never changes. */
+static const struct clone_registry clone_kept_null = { VM_VALUE_NULL, 1 };
 
 /*
  * Copies a supported node and optionally its complete ordinary and template subtrees.
@@ -43,6 +50,10 @@ static void clone_visit(struct vm_visitor *visitor, void *context);
  *
  * The copy is made in the given document: the root there, each descendant in the document of the place it goes
  * (a template's contents are of their own).  The caller receives a native node only after every checked allocation succeeds.
+ *
+ * Each element keeps the custom element registry of its source, as DOM's
+ * cloning steps give it: registry (NULL: none) is what those with the null
+ * registry get.
  */
 int
 bind_clone_node(
@@ -50,12 +61,16 @@ bind_clone_node(
 	struct dom_document *document,
 	struct dom_node *source,
 	int deep,
+	const struct clone_registry *registry,
 	struct dom_node **created)
 {
 	struct dom_node *copy;
 	struct clone_roots roots;
 	struct dom_element *element;
+	struct clone_registry passed;
+	size_t mark;
 	int descend;
+	int kept;
 	int error;
 
 	/* Invalid embedding arguments cannot allocate or publish a partial copy. */
@@ -68,19 +83,27 @@ bind_clone_node(
 	if (document == NULL || source->document == NULL || source->document->heap != realm->heap || document->heap != realm->heap)
 		return EINVAL;
 
+	/* The registry object passed stays where the copy reads it, however the copy's allocations move it. */
+	mark = vm_pin_enter(realm->heap);
+	passed.fallback = VM_VALUE_NULL;
+	passed.given = 0;
+	if (registry != NULL)
+		passed = *registry;
+	vm_pin_argument(realm->heap, &passed.fallback);
+
 	/* Source, linked copy and pending unlinked copy survive every native allocation. */
 	roots.source = source;
 	roots.copy = NULL;
 	roots.pending = NULL;
 	error = vm_root_add(realm->heap, clone_visit, &roots, VM_ROOT_FIXED_ONLY);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The first complete node becomes the strongly traced root of the destination graph. */
-	error = clone_shallow(document, source, &roots.pending, &copy);
+	error = clone_shallow(document, source, &roots.pending, &passed, &copy);
 	if (error != 0) {
 		vm_root_remove(realm->heap, clone_visit, &roots);
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The top copy now traces every child linked during descent. */
@@ -95,10 +118,12 @@ bind_clone_node(
 
 	/* Iterative descent cannot silently omit a deep suffix or overflow the C call stack. */
 	if (descend) {
-		error = clone_descendants(source, copy, &roots.pending, deep);
+		/* The descendants of an element that keeps the null registry get the null one. */
+		kept = clone_keeps_null(source);
+		error = clone_descendants(source, copy, &roots.pending, deep, kept ? &clone_kept_null : &passed);
 		if (error != 0) {
 			vm_root_remove(realm->heap, clone_visit, &roots);
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 		}
 	}
 
@@ -107,7 +132,7 @@ bind_clone_node(
 	vm_root_remove(realm->heap, clone_visit, &roots);
 
 	/* Succeeded: ownership passes to the caller without an intervening allocation. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Copies one native node, retaining it before attribute or form-state initialization. */
@@ -116,6 +141,7 @@ clone_shallow(
 	struct dom_document *document,
 	struct dom_node *source,
 	struct dom_node **pending,
+	const struct clone_registry *registry,
 	struct dom_node **created)
 {
 	struct dom_element *element;
@@ -140,6 +166,9 @@ clone_shallow(
 		copy = &copy_element->node;
 		*pending = copy;
 		copy_element->namespace_uri = element->namespace_uri;
+
+		/* The copy takes its source's custom element registry, or the one passed. */
+		clone_element_registry(source, copy, registry);
 
 		/* A script copy keeps whether the script has started, so a copy of a run or inert script never runs. */
 		if (dom_element_is(source, DOM_NS_HTML, DOM_TAG_SCRIPT) || dom_element_is(source, DOM_NS_SVG, DOM_TAG_SCRIPT)) {
@@ -252,13 +281,96 @@ clone_shallow(
 	return 0;
 }
 
+/*
+ * Gives a copy of an element the custom element registry DOM's cloning steps
+ * give it.  A scoped one, and a kept null one, go with it.  The global one is
+ * the copy's document's.  An element with the null registry takes the one
+ * passed; one that holds none in a document without a window (a template's
+ * contents) takes it too, and without one passed stays as it is, which gives
+ * it the global registry of a window document it is copied into.
+ */
+static void
+clone_element_registry(
+	struct dom_node *source,
+	struct dom_node *copy,
+	const struct clone_registry *registry)
+{
+	const struct dom_element *element;
+	struct dom_document *document;
+	struct vm_object *own;
+	struct vm_object *fallback;
+	vm_value standing;
+	uint32_t flags;
+	int given;
+	int same;
+	int is_object;
+
+	/* The registry a copy of nothing special takes is its document's global one, or null, which element creation gave it. */
+	document = copy->document;
+	standing = VM_VALUE_NULL;
+	if (document->registry_global && document->registry != NULL)
+		standing = vm_value_cell(document->registry);
+	given = registry != NULL && registry->given;
+	same = 1;
+	if (given)
+		same = vm_same_object(registry->fallback, standing);
+	flags = source->flags | document->node.flags;
+	if ((flags & DOM_NODE_REGISTRY_OWN) == 0U && same)
+		return;
+
+	/* The registry passed, when it is an object. */
+	fallback = NULL;
+	is_object = given && vm_value_is_object(registry->fallback);
+	if (is_object)
+		fallback = vm_object_of(registry->fallback);
+
+	/* A registry of the source's own: a scoped or kept null one goes with the copy. */
+	element = (const struct dom_element *)source;
+	if ((source->flags & DOM_NODE_REGISTRY_OWN) != 0U) {
+		own = element->registry;
+		if (own != NULL || (source->flags & DOM_NODE_REGISTRY_KEEP) != 0U) {
+			dom_registry_set(copy, own, (source->flags & DOM_NODE_REGISTRY_KEEP) != 0U);
+			return;
+		}
+
+		/* Its null registry gives way to the one passed. */
+		dom_registry_set(copy, fallback, 0);
+		return;
+	}
+
+	/* The global registry is the copy's document's one, never its scoped one. */
+	if (source->document->registry_global) {
+		if ((document->node.flags & DOM_NODE_REGISTRY_OWN) != 0U)
+			dom_registry_set(copy, NULL, 0);
+		return;
+	}
+
+	/* The null registry of an element of a document without a window. */
+	if (given || (document->node.flags & DOM_NODE_REGISTRY_OWN) != 0U)
+		dom_registry_set(copy, fallback, 0);
+}
+
+/* Reports whether an element keeps the null registry, which its copy's descendants then get too. */
+static int
+clone_keeps_null(
+	const struct dom_node *source)
+{
+	/* Only an element is given the flag. */
+	if (source->type != DOM_ELEMENT)
+		return 0;
+
+	/* Reports whether it has it. */
+	return (source->flags & DOM_NODE_REGISTRY_KEEP) != 0U;
+}
+
 /* Descends complete subtrees with checked frames instead of a recursive depth cutoff. */
 static int
 clone_descendants(
 	struct dom_node *source,
 	struct dom_node *copy,
 	struct dom_node **pending,
-	int deep)
+	int deep,
+	const struct clone_registry *registry)
 {
 	struct wb_vector frames;
 	struct clone_frame initial;
@@ -270,6 +382,7 @@ clone_descendants(
 	struct dom_node *shadow_destination;
 	struct dom_node *shadow_first;
 	struct dom_element *element;
+	int kept;
 	int error;
 
 	/* The first frame owns ordinary traversal followed by any separate template contents. */
@@ -280,6 +393,7 @@ clone_descendants(
 	initial.next = source->first_child;
 	initial.content_pending = 1;
 	initial.shadow_pending = 1;
+	initial.registry = registry;
 
 	/* A shallow copy takes only the shadow tree of the node. */
 	if (!deep) {
@@ -315,9 +429,10 @@ clone_descendants(
 						return error;
 					}
 
-					/* The copy element traces its newly installed template fragment. */
+					/* The copy element traces its newly installed template fragment, whose nodes are passed no registry. */
 					frame->destination = contents;
 					frame->next = element->content->first_child;
+					frame->registry = NULL;
 					continue;
 				}
 			}
@@ -332,10 +447,11 @@ clone_descendants(
 				return error;
 			}
 
-			/* The copy's new shadow root is filled from the source's. */
+			/* The copy's new shadow root is filled from the source's, whose nodes are passed no registry. */
 			if (shadow_destination != NULL) {
 				frame->destination = shadow_destination;
 				frame->next = shadow_first;
+				frame->registry = NULL;
 				continue;
 			}
 		}
@@ -348,7 +464,7 @@ clone_descendants(
 
 		/* Prepare the following sibling before another frame can move vector storage. */
 		frame->next = child->next;
-		error = clone_shallow(frame->destination->document, child, pending, &child_copy);
+		error = clone_shallow(frame->destination->document, child, pending, frame->registry, &child_copy);
 		if (error != 0) {
 			wb_vector_release(&frames);
 			return error;
@@ -364,6 +480,8 @@ clone_descendants(
 		child_frame.next = child->first_child;
 		child_frame.content_pending = 1;
 		child_frame.shadow_pending = 1;
+		kept = clone_keeps_null(child);
+		child_frame.registry = kept ? &clone_kept_null : frame->registry;
 
 		/* A checked push preserves every remaining subtree across vector growth. */
 		error = wb_vector_push(&frames, &child_frame);
@@ -417,6 +535,14 @@ clone_shadow(
 	made->serializable = root->serializable;
 	made->slot_manual = root->slot_manual;
 	made->declarative = root->declarative;
+
+	/*
+	 * A scoped or null registry of the source's root goes with it.  A template's declarative root holds none: by the
+	 * standard its copy would have the null registry, but it is left with its document's global one here, so that the
+	 * parts in it work.
+	 */
+	if ((root->node.flags & DOM_NODE_REGISTRY_OWN) != 0U)
+		dom_registry_set(&made->node, root->registry, (root->node.flags & DOM_NODE_REGISTRY_KEEP) != 0U);
 
 	/* Succeeded: the children of the source's root are to be copied into it. */
 	*destination = &made->node;

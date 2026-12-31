@@ -707,6 +707,7 @@ webgl_hint(
 	GLenum mode)
 {
 	GLenum *kept;
+	int derivatives;
 	int ready;
 	int lost;
 
@@ -715,11 +716,12 @@ webgl_hint(
 	if (lost)
 		return;
 
-	/* The mipmap hint, and in WebGL 2 the derivative hint. */
+	/* The mipmap hint, and in WebGL 2 or with the extension the derivative hint. */
+	derivatives = webgl_derivative_hint_exists(context);
 	kept = NULL;
 	if (target == GL_GENERATE_MIPMAP_HINT)
 		kept = &context->state.generate_mipmap_hint;
-	else if (target == GL_FRAGMENT_SHADER_DERIVATIVE_HINT && context->version == 2U)
+	else if (target == GL_FRAGMENT_SHADER_DERIVATIVE_HINT && derivatives)
 		kept = &context->state.fragment_derivative_hint;
 	if (kept == NULL) {
 		webgl_error(context, "hint", GL_INVALID_ENUM, "target is not a hint");
@@ -1101,14 +1103,16 @@ static void
 state_restore_bindings(
 	struct webgl_context *context)
 {
+	GLuint vertices;
 	GLuint array;
 	GLuint program;
 	GLuint texture;
 	GLuint renderbuffer;
 	GLuint framebuffer;
 
-	/* The vertex array, which the layer's copy uses its own of. */
-	glBindVertexArray(0U);
+	/* The page's vertex array, which the layer's copy uses its own of. */
+	vertices = webgl_vertex_array_name(context);
+	glBindVertexArray(vertices);
 
 	/* The page's program, or none when it has none that can draw. */
 	program = webgl_program_name_in_use(context);
@@ -1122,7 +1126,7 @@ state_restore_bindings(
 	glBindTexture(GL_TEXTURE_2D, texture);
 	glActiveTexture(context->state.active_texture);
 
-	/* The page's array buffer (the vertex array 0 keeps the rest of its arrays), or none. */
+	/* The page's array buffer (its vertex array keeps the rest of its arrays), or none. */
 	array = 0U;
 	if (context->bindings.array_buffer != NULL)
 		array = context->bindings.array_buffer->name;
@@ -1496,7 +1500,7 @@ state_stencil_operation(
 	return 0;
 }
 
-/* Whether a name is a blend equation: the minimum and maximum are WebGL 2's. */
+/* Whether a name is a blend equation: the minimum and maximum are WebGL 2's and EXT_blend_minmax's. */
 static int
 state_blend_mode(
 	const struct webgl_context *context,
@@ -1509,7 +1513,7 @@ state_blend_mode(
 		return 1;
 
 	/* The two WebGL 2 adds. */
-	if (context->version == 2U && (mode == GL_MIN || mode == GL_MAX))
+	if ((context->version == 2U || context->blend_minmax) && (mode == GL_MIN || mode == GL_MAX))
 		return 1;
 
 	/* No equation. */

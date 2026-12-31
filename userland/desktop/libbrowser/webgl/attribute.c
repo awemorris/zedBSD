@@ -343,27 +343,40 @@ void
 webgl_arrays_init(
 	struct webgl_context *context)
 {
-	struct webgl_vertex_attribute *attribute;
 	unsigned index;
 
-	memset(&context->default_arrays, 0, sizeof(context->default_arrays));
+	webgl_arrays_default(&context->default_arrays);
 	context->arrays = &context->default_arrays;
 
-	/* Four floats packed close, off, with a current value of 0, 0, 0, 1. */
+	/* A current value of 0, 0, 0, 1 for each attribute. */
 	for (index = 0U; index < WEBGL_UNITS; index++) {
-		attribute = &context->default_arrays.attributes[index];
-		attribute->size = 4;
-		attribute->type = GL_FLOAT;
-		attribute->bytes = 4U * (uint32_t)sizeof(GLfloat);
-		attribute->step = attribute->bytes;
-		attribute->base = GL_FLOAT;
-
-		/* The current value. */
 		context->current[index][0] = 0.0f;
 		context->current[index][1] = 0.0f;
 		context->current[index][2] = 0.0f;
 		context->current[index][3] = 1.0f;
 		context->current_base[index] = GL_FLOAT;
+	}
+}
+
+/*
+ * Gives a set of arrays the values a new vertex array of OpenGL ES has: four
+ * floats packed close, each attribute off and reading no buffer.
+ */
+void
+webgl_arrays_default(
+	struct webgl_vertex_array *arrays)
+{
+	struct webgl_vertex_attribute *attribute;
+	unsigned index;
+
+	memset(arrays, 0, sizeof(*arrays));
+	for (index = 0U; index < WEBGL_UNITS; index++) {
+		attribute = &arrays->attributes[index];
+		attribute->size = 4;
+		attribute->type = GL_FLOAT;
+		attribute->bytes = 4U * (uint32_t)sizeof(GLfloat);
+		attribute->step = attribute->bytes;
+		attribute->base = GL_FLOAT;
 	}
 }
 

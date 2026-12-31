@@ -384,7 +384,7 @@ text_system_open_with(
 	system->select_serial = font_generation_next();
 	system->prepare_serial = system->select_serial;
 
-	/* Glyphs stand on whole pixels unless the environment (or the default) asks for quarters of one. */
+	/* Glyphs stand on quarters of a pixel (TEXT_PHASE_DEFAULT) unless BROWSER_TEXT_PHASE is 0, which asks for whole ones. */
 	phases = getenv("BROWSER_TEXT_PHASE");
 	system->phases = TEXT_PHASE_DEFAULT;
 	if (phases != NULL)

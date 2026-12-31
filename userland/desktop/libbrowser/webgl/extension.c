@@ -1,0 +1,113 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The extensions of a context: which of them it has, and what turning one on
+ * changes.  What an extension adds is refused until the page asks for the
+ * extension with getExtension, as if the context did not have it.  A context
+ * made anew after a loss has every extension off.
+ */
+
+#include "webgl/internal.h"
+
+/*
+ * Whether a context has an extension.  Those of WebGL 1 beside
+ * WEBGL_lose_context are part of WebGL 2's own interface; some of them need
+ * OpenGL ES 3 underneath.
+ */
+int
+webgl_extension_offered(
+	const struct webgl_context *context,
+	enum webgl_extension extension)
+{
+	/* Every context can be lost by the page. */
+	if (extension == WEBGL_EXT_LOSE)
+		return 1;
+
+	/* The others are WebGL 1's. */
+	if (context->version != 1U)
+		return 0;
+
+	/* What each needs of OpenGL ES. */
+	switch (extension) {
+	case WEBGL_EXT_INDEX_UINT:
+	case WEBGL_EXT_DERIVATIVES:
+		return 1;
+	case WEBGL_EXT_VERTEX_ARRAY:
+	case WEBGL_EXT_INSTANCED:
+	case WEBGL_EXT_MINMAX:
+		return context->three;
+	default:
+		break;
+	}
+
+	/* Succeeded: the context does not have the others. */
+	return 0;
+}
+
+/*
+ * Turns on an extension the context has; asked again, it stays on.
+ */
+void
+webgl_extension_enable(
+	struct webgl_context *context,
+	enum webgl_extension extension)
+{
+	/* What the page may do from now on. */
+	switch (extension) {
+	case WEBGL_EXT_VERTEX_ARRAY:
+		context->vertex_arrays = 1;
+		break;
+	case WEBGL_EXT_INDEX_UINT:
+		context->element_index_uint = 1;
+		break;
+	case WEBGL_EXT_INSTANCED:
+		context->instanced_arrays = 1;
+		break;
+	case WEBGL_EXT_DERIVATIVES:
+		context->shader_extensions |= GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD;
+		break;
+	case WEBGL_EXT_MINMAX:
+		context->blend_minmax = 1;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Refuses a call of an extension's object that a restore left behind: the
+ * context made anew has the extension off until it is asked for again.
+ */
+void
+webgl_extension_expired(
+	struct webgl_context *context,
+	const char *function)
+{
+	/* A lost context records nothing but its loss. */
+	webgl_error(context, function, GL_INVALID_OPERATION, "the extension was lost with the context");
+}
+
+/*
+ * Whether hint and getParameter take the derivative hint: WebGL 2's own, or
+ * OES_standard_derivatives turned on.
+ */
+int
+webgl_derivative_hint_exists(
+	const struct webgl_context *context)
+{
+	/* WebGL 2 has it without asking. */
+	if (context->version == 2U)
+		return 1;
+
+	/* WebGL 1 after the extension. */
+	if ((context->shader_extensions & GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD) != 0U)
+		return 1;
+
+	/* Succeeded: no such hint. */
+	return 0;
+}

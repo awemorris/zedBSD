@@ -26,10 +26,6 @@
 /* The longest origin a session is kept for. */
 #define WEBGL_ORIGIN_TEXT	(BIND_ORIGIN_TEXT_MAX + 32)
 
-/* The extensions a context has (webgl-extension.c's table), and the place of WEBGL_lose_context in it. */
-#define WEBGL_EXTENSIONS	1U
-#define WEBGL_LOSE_CONTEXT	0U
-
 /* What a member does to the drawing buffer (struct webgl_method's draws); 0 is neither. */
 #define WEBGL_DRAWS		1	/* writes it: it is sized first and shown after */
 #define WEBGL_READS		2	/* reads it: it is sized first */
@@ -101,6 +97,8 @@ struct bind_webgl {
 	vm_value extensions[WEBGL_EXTENSIONS];	/* each extension's object, undefined until the page asks for it */
 	vm_value loss_task;		/* the function of the task that restores and tells of losses, made with the context */
 	int lost_operation;		/* a loseContext or restoreContext refused: the next getError tells it */
+	uint32_t generation;		/* one more at each restore: an extension's object of before it does nothing */
+	vm_value vertex_array_prototype;	/* of the context's WebGLVertexArrayObjectOES, undefined until one is wrapped */
 };
 
 /*
@@ -206,6 +204,9 @@ struct bind_webgl_object;
 
 /* The page's object for one of the layer's: the one it has, or a new one that takes the caller's hold (taken nonzero) or one of its own.  NULL gives null. */
 int bind_webgl_wrap(struct vm_realm *realm, struct webgl_object *object, int taken, vm_value *result);
+
+/* bind_webgl_wrap for a vertex array, whose interface has no name on the window. */
+int bind_webgl_wrap_vertex_array(struct webgl_call *call, struct webgl_object *array, int taken, vm_value *result);
 
 /* The layer's object behind a value of the kind; 0 when the value is another. */
 int bind_webgl_unwrap(vm_value value, enum webgl_kind kind, struct webgl_object **object);

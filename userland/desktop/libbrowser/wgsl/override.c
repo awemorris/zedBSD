@@ -111,7 +111,7 @@ static union wgsl_slot *override_room(union wgsl_slot *stack, uint32_t width);
 static int override_make(struct override_state *state, uint32_t type, const union wgsl_slot *slots, uint32_t *number);
 static int override_refuse(struct override_state *state, const char *why);
 static int override_refuse_status(struct override_state *state, int status, const char *why);
-static int override_later(struct override_state *state);
+static int override_unavailable(struct override_state *state);
 
 /*
  * Works out the values the overrides of a request's entry point make.
@@ -348,7 +348,7 @@ override_setting(
 		}
 		break;
 	default:
-		status = override_later(state);
+		status = override_unavailable(state);
 		return status;
 	}
 	status = override_make(state, state->checked->node_types[node], &slot, &state->overridden->numbers[node]);
@@ -943,7 +943,7 @@ override_compute(
 		status = override_call(state, node, number);
 		break;
 	default:
-		status = override_later(state);
+		status = override_unavailable(state);
 		break;
 	}
 	if (status != 0)
@@ -1020,7 +1020,7 @@ override_name(
 	/* Only an override is a name whose value the module does not have. */
 	target = state->checked->names.targets[node];
 	if ((target & WGSL_TARGET_PREDECLARED) != 0U || state->module->nodes[target].kind != WGSL_NODE_OVERRIDE) {
-		status = override_later(state);
+		status = override_unavailable(state);
 		return status;
 	}
 	*number = state->overridden->numbers[target];
@@ -1186,7 +1186,7 @@ override_access(
 	if (found->kind == WGSL_TYPE_STRUCT) {
 		index = override_member(state, node, type);
 		if (index >= found->member_count) {
-			status = override_later(state);
+			status = override_unavailable(state);
 			return status;
 		}
 		status = override_part(state, base, index, number);
@@ -1198,13 +1198,13 @@ override_access(
 	/* A vector's components by their letters. */
 	text = wgsl_module_text(state->module, expression->token, &length);
 	if (found->kind != WGSL_TYPE_VECTOR || length > OVERRIDE_SET) {
-		status = override_later(state);
+		status = override_unavailable(state);
 		return status;
 	}
 	for (index = 0U; index < length; index++) {
 		at = strchr(OVERRIDE_LETTERS, text[index]);
 		if (at == NULL) {
-			status = override_later(state);
+			status = override_unavailable(state);
 			return status;
 		}
 		slots[index] = wgsl_value_slot(&state->overridden->values, base, (uint32_t)(at - OVERRIDE_LETTERS) % OVERRIDE_SET);
@@ -1430,7 +1430,7 @@ override_join(
 	if (status == 0)
 		status = override_width(state, type, &width);
 	if (status == 0 && total != width)
-		status = override_later(state);
+		status = override_unavailable(state);
 
 	/* Joined as a constant expression joins them. */
 	why = NULL;
@@ -1471,7 +1471,7 @@ override_builtin(
 	count = 0U;
 	for (argument = state->module->nodes[node].b; argument != 0U; argument = state->module->nodes[argument].next) {
 		if (count >= OVERRIDE_ARGUMENTS) {
-			status = override_later(state);
+			status = override_unavailable(state);
 			return status;
 		}
 		status = override_value(state, argument, &value);
@@ -1525,7 +1525,7 @@ override_bitcast(
 	override_shape(state, type, &from);
 	override_shape(state, state->checked->node_types[node], &to);
 	if (from.rows != to.rows) {
-		status = override_later(state);
+		status = override_unavailable(state);
 		return status;
 	}
 	why = NULL;
@@ -1698,13 +1698,13 @@ override_refuse_status(
 	return status;
 }
 
-/* What no override expression should be; this browser does not translate it. */
+/* What no override expression should be; refused as a feature not available. */
 static int
-override_later(
+override_unavailable(
 	struct override_state *state)
 {
 	/* The same text as the translation's. */
-	state->why = WGSL_EMIT_LATER;
+	state->why = WGSL_EMIT_UNAVAILABLE;
 
 	/* Succeeded: the refusal. */
 	return ENOTSUP;
