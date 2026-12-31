@@ -19,6 +19,13 @@
  * Closing a threaded live only marks it, and the thread takes it apart at
  * its next turn.
  *
+ * Taking over.  A taker (webaudio_live_take) turns a threaded live in place
+ * of the thread, which passes over it on its list.  The thread may still be
+ * turning it when it is taken; the taker's turns do nothing until that turn
+ * is over.  A live that is closed while held (webaudio_live_keep) and not
+ * taken is taken off the list by the thread, its source held, and the last
+ * drop takes it apart: no thread turns it any more by then.
+ *
  * Writing.  A turn computes quanta until the source holds its target of
  * frames the mixer has not taken; the target grows when the source ran
  * empty.  When nothing has run for a second the live rests: it holds and
@@ -56,7 +63,7 @@
 #define LIVE_WAIT_REST_MS	50U
 
 /* A wait that has no end: nothing asks for a turn until it is stirred. */
-#define LIVE_WAIT_NONE		UINT32_MAX
+#define LIVE_WAIT_NONE		WEBAUDIO_LIVE_NEVER
 
 /* The frames of the mixer's rate in a millisecond. */
 #define LIVE_FRAMES_PER_MS	(WB_AUDIO_RATE / 1000U)
@@ -66,8 +73,8 @@
 
 /*
  * A context played into a source of a mixer.  It lives from
- * webaudio_live_open until the thread that turns it took it apart after
- * webaudio_live_close.
+ * webaudio_live_open until, after webaudio_live_close, the thread that turns
+ * it took it apart, or the last drop of its holds did.
  */
 struct webaudio_live {
 	struct webaudio_live *next;		/* the threaded lives */
@@ -82,6 +89,12 @@ struct webaudio_live {
 	int quiet;				/* nothing ran at the last turn, since quiet_since_ns */
 	int writing;				/* the last turn left the source written and playing */
 	int told;				/* the news of an ended source was told in this turn */
+	int taken;				/* turned by its taker, not by the engine's thread */
+	int turning;				/* a turn is under way, on either thread */
+	int retired;				/* closed while held: off the list, and the last drop takes it apart */
+	uint32_t holds;				/* the holds of webaudio_live_keep */
+	void (*wake)(void *owner);		/* asks the taker for a turn; NULL when not taken */
+	void *owner;				/* what the wake is given */
 	uint64_t now_ns;			/* the time of the last turn; never goes back */
 	uint64_t quiet_since_ns;
 	uint64_t rest_since_ns;
@@ -116,7 +129,7 @@ static struct wb_thread live_thread;
 static int live_thread_started;
 
 /*
- * The threaded lives, newest first.  Only the thread takes one off; open puts
+ * The threaded lives, newest first, taken ones too.  Only the thread takes one off; open puts
  * new ones at the head, so a walk that lets the lock go may go on from its
  * live's next.
  */
@@ -129,6 +142,7 @@ static int live_thread_ready(void);
 static void live_thread_run(void *argument);
 static uint32_t live_turns(void);
 static void live_unlink(const struct webaudio_live *live);
+static void live_leave(struct webaudio_live *live);
 static void live_destroy(struct webaudio_live *live);
 static uint32_t live_turn(struct webaudio_live *live, uint64_t now_ns);
 static void live_hold(struct webaudio_live *live);
@@ -358,6 +372,145 @@ webaudio_live_close(
 }
 
 /*
+ * Holds a threaded live.
+ */
+int
+webaudio_live_keep(
+	struct webaudio_live *live)
+{
+	/* One without a thread is taken apart by its close at once. */
+	if (live == NULL || (live->flags & WEBAUDIO_LIVE_THREADED) == 0)
+		return EINVAL;
+
+	(void)wb_static_mutex_lock(&live_lock);
+
+	live->holds++;
+
+	wb_static_mutex_unlock(&live_lock);
+
+	/* Succeeded: it stays until the drop. */
+	return 0;
+}
+
+/*
+ * Lets a hold of a live go; the last one of a closed live that the thread has
+ * left takes it apart.
+ */
+void
+webaudio_live_drop(
+	struct webaudio_live *live)
+{
+	int last;
+
+	/* Nothing held. */
+	if (live == NULL)
+		return;
+
+	(void)wb_static_mutex_lock(&live_lock);
+
+	/*
+	 * One still on the list is the thread's to take apart; one it left has
+	 * no turn under way and no taker, so nothing else reaches it.
+	 */
+	live->holds--;
+	last = 0;
+	if (live->holds == 0 && live->retired)
+		last = 1;
+
+	/* A closing one still on the list is looked at again, now that nothing holds it. */
+	if (live->holds == 0 && live->closing && !live->retired)
+		live_stir_locked(live);
+
+	wb_static_mutex_unlock(&live_lock);
+
+	/* Closing the source and the context, with no lock held. */
+	if (last)
+		live_destroy(live);
+}
+
+/*
+ * Takes a threaded live over from the engine's thread.
+ */
+int
+webaudio_live_take(
+	struct webaudio_live *live,
+	void (*wake)(void *owner),
+	void *owner)
+{
+	/* Only a live with a thread is taken: one without is turned by its owner already. */
+	if (live == NULL || wake == NULL || (live->flags & WEBAUDIO_LIVE_THREADED) == 0)
+		return EINVAL;
+
+	(void)wb_static_mutex_lock(&live_lock);
+
+	/* One taker at a time. */
+	if (live->taken) {
+		wb_static_mutex_unlock(&live_lock);
+		return EBUSY;
+	}
+
+	/* The thread passes over it from its next walk on. */
+	live->taken = 1;
+	live->wake = wake;
+	live->owner = owner;
+
+	wb_static_mutex_unlock(&live_lock);
+
+	/* Succeeded: the caller turns it. */
+	return 0;
+}
+
+/*
+ * Gives a live taken one turn at a monotonic time.
+ */
+uint32_t
+webaudio_live_turn(
+	struct webaudio_live *live,
+	uint64_t now_ns)
+{
+	uint32_t wait;
+
+	(void)wb_static_mutex_lock(&live_lock);
+
+	/*
+	 * A closed one is given back; one the engine's thread is still turning
+	 * is asked again shortly; else it has the thread's work.
+	 */
+	if (live->closing) {
+		wait = WEBAUDIO_LIVE_OVER;
+	} else if (live->turning) {
+		wait = LIVE_WAIT_MIN_MS;
+	} else {
+		live->turning = 1;
+		wait = live_turn(live, now_ns);
+		live->turning = 0;
+	}
+
+	wb_static_mutex_unlock(&live_lock);
+
+	/* Reports when the next turn is wanted. */
+	return wait;
+}
+
+/*
+ * Gives a live taken back to the engine's thread.
+ */
+void
+webaudio_live_give(
+	struct webaudio_live *live)
+{
+	(void)wb_static_mutex_lock(&live_lock);
+
+	/* The thread goes on with it, or takes it apart when it was closed. */
+	live->taken = 0;
+	live->wake = NULL;
+	live->owner = NULL;
+	live_stir_locked(live);
+
+	wb_static_mutex_unlock(&live_lock);
+}
+
+/*
  * Gives a live without a thread one turn at a monotonic time.
  */
 void
@@ -445,6 +598,20 @@ live_turns(
 
 	/* Walks the list, which only this thread takes lives from. */
 	for (live = live_list; live != NULL; live = next) {
+		/* One taken over is its taker's to turn, and stays here until given back. */
+		if (live->taken) {
+			next = live->next;
+			continue;
+		}
+
+		/* A closed one that is held is left to the last drop. */
+		if (live->closing && live->holds != 0) {
+			next = live->next;
+			live_leave(live);
+			continue;
+		}
+
+		/* A closed one that nothing holds is taken apart. */
 		if (live->closing) {
 			next = live->next;
 			live_unlink(live);
@@ -458,7 +625,9 @@ live_turns(
 
 		/* Gives it its turn and keeps the soonest wait asked. */
 		now = wb_os_monotonic_ns();
+		live->turning = 1;
 		one = live_turn(live, now);
+		live->turning = 0;
 		if (one < wait)
 			wait = one;
 		next = live->next;
@@ -481,6 +650,16 @@ live_unlink(
 		link = &(*link)->next;
 	if (*link == live)
 		*link = live->next;
+}
+
+/* Takes a closed live that is held off the list, its source held; the lock is held. */
+static void
+live_leave(
+	struct webaudio_live *live)
+{
+	live_hold(live);
+	live_unlink(live);
+	live->retired = 1;
 }
 
 /* Closes a live's source, lets its context go and frees it; nothing else reaches it. */
@@ -875,6 +1054,12 @@ live_stir_locked(
 	/* A live without a thread is turned by its owner. */
 	if ((live->flags & WEBAUDIO_LIVE_THREADED) == 0)
 		return;
+
+	/* One taken over is turned by its taker. */
+	if (live->taken) {
+		live->wake(live->owner);
+		return;
+	}
 
 	live_stirred = 1;
 	wb_cond_signal(&live_wake);
