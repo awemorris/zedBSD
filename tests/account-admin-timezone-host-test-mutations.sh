@@ -36,6 +36,7 @@ mutate() {
 	fi
 	if ! (cd "$dir" && cc -std=gnu11 -D_GNU_SOURCE -O1 -Wall -Wextra \
 	    -I. -I"$ROOT/include" -Iuserland/base \
+	    -DACCOUNT_SHADOW_LOCK="\"$dir/shadow.lock\"" \
 	    userland/base/account-admin/edit.c userland/base/common/account.c \
 	    userland/base/login/verify.c userland/base/passkey/record.c \
 	    tests/account-admin-timezone-host-test.c -o test -lcrypt) >"$dir/build.log" 2>&1; then
