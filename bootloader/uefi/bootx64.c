@@ -1275,7 +1275,8 @@ efi_main(
 /*
  * Reads the keys typed so far, gathering the modifiers held.  Reports
  * TYPED_ANY when there was a key and TYPED_CONTROL_C when Control-C was among
- * them.  A modifier held alone is no key.
+ * them.  A modifier held alone is no key, and nor is the tap of Space with one
+ * that only carries it.
  */
 static unsigned
 read_typed_keys(
@@ -1286,6 +1287,7 @@ read_typed_keys(
 	unsigned count;
 	int interrupted;
 	int got;
+	int tap;
 
 	/* Empties the queue, a bounded number of keys at most. */
 	typed = 0U;
@@ -1293,6 +1295,10 @@ read_typed_keys(
 		got = zbl_uefi_menu_keys_read(&context->menu_keys, &key);
 		if (!got)
 			break;
+
+		tap = zbl_uefi_menu_key_boot_tap(&key);
+		if (tap)
+			continue;
 
 		typed |= TYPED_ANY;
 		interrupted = zbl_uefi_menu_key_control_c(&key);

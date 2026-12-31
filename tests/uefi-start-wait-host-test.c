@@ -950,6 +950,7 @@ test_wait(void)
 		{ '\r', 0U, 0U, "Return" },
 		{ '\r', 0U, EFI_LEFT_SHIFT_PRESSED, "Return with Shift" },
 		{ 0x03U, 0U, 0U, "0x03 alone" },
+		{ ' ', 0U, 0U, "Space" },
 		{ 'c', 0U, EFI_LEFT_CONTROL_PRESSED, "c with Control" },
 		{ 0x1bU, 0U, 0U, "Escape as a character" },
 		{ 0U, 0x17U, 0U, "Escape" },
@@ -997,6 +998,17 @@ test_wait(void)
 	add_character(25U, 0U, EFI_LEFT_CONTROL_PRESSED);
 	ended = run_wait(1U);
 	check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "modifier event", "waits to the end");
+
+	/* Space with a modifier only carries a boot key: the wait goes on. */
+	for (index = 0; index < 3U; index++) {
+		static const UINT32 taps[3] = { EFI_LEFT_CONTROL_PRESSED, EFI_RIGHT_SHIFT_PRESSED, EFI_LEFT_ALT_PRESSED };
+
+		reset(MODE_FULL);
+		add_character(25U, ' ', taps[index]);
+		add_character(26U, ' ', taps[index]);
+		ended = run_wait(1U);
+		check(ended == ZBL_UEFI_START_TIME && stall_calls == 50U, "Space with a modifier", "waits to the end");
+	}
 
 	/* A firmware without the extended input, as a serial console gives its bytes. */
 	reset(MODE_FULL);
@@ -1405,6 +1417,29 @@ test_first_screen(void)
 	add_character(53U, 'q', 0U);
 	(void)run_start(BASE_TEXT, &framebuffer);
 	check(loader.asked == ZBL_UEFI_START_KEY && stall_calls == 50U, "key at the end", "counts");
+
+	/*
+	 * Space with a modifier in the wait, or at its end, is a boot key and no
+	 * more: the start goes on with what the modifier does.
+	 */
+	reset(MODE_FULL);
+	add_character(10U, ' ', EFI_LEFT_SHIFT_PRESSED);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Shift and Space", "starts");
+	check(strstr(config.parameter_record.text, "login=console") != 0, "Shift and Space", "the console login");
+
+	reset(MODE_FULL);
+	add_character(53U, ' ', EFI_LEFT_CONTROL_PRESSED);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_TIME && stall_calls == 50U, "Ctrl and Space at the end", "starts");
+	check(strstr(config.parameter_record.text, "kmsg=console") != 0, "Ctrl and Space at the end", "the kernel messages");
+
+	/* A later key still opens the command line. */
+	reset(MODE_FULL);
+	add_character(10U, ' ', EFI_LEFT_CONTROL_PRESSED);
+	add_character(20U, ' ', 0U);
+	(void)run_start(BASE_TEXT, &framebuffer);
+	check(loader.asked == ZBL_UEFI_START_KEY, "Space after Ctrl and Space", "the command line");
 
 	/* The modifiers of the key that opens the command line are no boot keys. */
 	reset(MODE_FULL);

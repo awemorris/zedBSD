@@ -45,7 +45,8 @@ root's copy, and a boot key that changed something.
 It waits `menu.wait=` seconds (0 to 30, 5 without the line; the line is not
 passed to the kernel).  Any key in the wait, a byte of a serial console too,
 opens the command line under an empty row, at the prompt `ok`; the key is not
-typed there.  A modifier held alone is no key.  Every key typed before the
+typed there.  A modifier held alone is no key, and nor is Space with a modifier
+held, which only carries the boot keys (below).  Every key typed before the
 screen is drawn whole is dropped, as it may be left from the firmware's own
 menu; the modifiers held then are still boot keys (below), and the modifiers of
 the key that opens the command line are not.

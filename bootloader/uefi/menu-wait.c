@@ -10,7 +10,8 @@
  *
  * A wait is turns of 20 ms: each reads one key and, when there is none,
  * stalls, so fifty stalls are a second whatever the keyboard does.  The first
- * screen's wait shows nothing of the time passing, and any key ends it.
+ * screen's wait shows nothing of the time passing, and any key ends it but the
+ * tap of Space that carries a boot key.
  */
 
 #include "menu-wait.h"
@@ -62,8 +63,9 @@ zbl_uefi_wait_turn(
  * Waits the seconds for a key.
  *
  * Any key read ends the wait, with or without a modifier; a modifier alone is
- * no key, as the keyboard does not give one.  Without a key the wait lasts the
- * seconds, in whole turns of 20 ms.
+ * no key, as the keyboard does not give one.  Space with a modifier held is
+ * read and waited past: it only carries the modifier as a boot key.  Without
+ * another key the wait lasts the seconds, in whole turns of 20 ms.
  */
 enum zbl_uefi_start_end
 zbl_uefi_start_wait(
@@ -74,6 +76,7 @@ zbl_uefi_start_wait(
 	enum zbl_uefi_wait_event event;
 	unsigned whole;
 	unsigned done;
+	int tap;
 
 	whole = seconds * ZBL_UEFI_WAIT_TURNS_PER_SECOND;
 	done = 0U;
@@ -82,8 +85,12 @@ zbl_uefi_start_wait(
 	/* Reads keys and stalls until the time is up or a key comes. */
 	while (done < whole) {
 		event = zbl_uefi_wait_turn(wait, &key);
-		if (event == ZBL_UEFI_WAIT_KEY)
+		if (event == ZBL_UEFI_WAIT_KEY) {
+			tap = zbl_uefi_menu_key_boot_tap(&key);
+			if (tap)
+				continue;
 			return ZBL_UEFI_START_KEY;
+		}
 		done++;
 	}
 

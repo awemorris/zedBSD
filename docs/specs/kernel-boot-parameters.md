@@ -465,7 +465,8 @@ loaders do not read these keys.
 **The first screen.** Before it reads the kernel the amd64 UEFI loader shows
 what it is about to start and waits for a key. Any key in the wait, a byte of a
 serial console too, opens the loader's command line, where `menu` shows the boot
-menu; a modifier alone is no key, and the key is not typed there. Every key
+menu; a modifier alone is no key, nor is Space with a modifier held, which only
+carries the boot keys, and the key is not typed there. Every key
 typed before the screen is drawn whole is dropped. The modifiers held before the
 wait stay boot keys; those of the key that opens the command line are not. When
 the time runs out, the row under the screen's lines says the start,

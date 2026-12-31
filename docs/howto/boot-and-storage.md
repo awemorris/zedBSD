@@ -92,7 +92,8 @@ that is not usual (one-time settings, a trial, the settings before, a boot key)
 names the kernel and the parameters. Press nothing and the system starts after 5
 seconds, saying `Evaluating: boot` first. **Any key** opens the command line (the
 `ok` prompt), where `menu` shows the boot menu; a key typed before the screen is
-up does nothing. `menu.wait=N` in `zedbsd.cfg` sets 0 to 30 seconds. With
+up does nothing. Space with Ctrl, Shift or Alt held does not open it: that is how
+the keys below are pressed. `menu.wait=N` in `zedbsd.cfg` sets 0 to 30 seconds. With
 `menu.wait=0` the screen is shown and the system starts at once (with
 `logo=firmware` nothing is shown): press Control-C while the loader starts, just
 after the machine is turned on, for the command line.
