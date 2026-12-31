@@ -26,9 +26,12 @@
  *
  * A decode that passes every check is resolved -- its sets, its picture,
  * the GPU addresses of its output, references, bitstream and session
- * memory -- and the MFX commands of the picture (vk-video-mfx.c) are written
+ * memory -- and the MFX commands of the picture (vk-video-mfx.c), or the
+ * HCP commands of an H.265 or a VP9 picture (vk-video-hcp.c), are written
  * into the session's own batch, which runs to its end on VCS0 before the
- * next operation.
+ * next operation.  A VP9 session also keeps state between pictures, which
+ * the CPU prepares before a run and moves on after it (vp9-hcp.h); a
+ * skipped or failed picture loses it.
  */
 
 #include "vk-video.h"
@@ -62,6 +65,7 @@
 #include <stdint.h>
 
 #include "../intel/genxml.h"
+#include "../intel/genxml-video.h"
 
 #ifdef I915_TEST_VIDEO_HANG_AT
 #include "../intel/commands.h"
@@ -124,6 +128,17 @@
 
 /* The bytes of an H.265 session's batch: I915_VIDEO_HCP_MAX_DWORDS and the batch's end, in whole pages. */
 #define I915_VIDEO_H265_BATCH_BYTES	(((I915_VIDEO_HCP_MAX_DWORDS + 2U) * 4U + 4095U) & ~4095U)
+
+/* The bytes of a VP9 session's batch: I915_VIDEO_HCP_VP9_MAX_DWORDS and the batch's end. */
+#define I915_VIDEO_VP9_BATCH_BYTES	4096U
+
+_Static_assert((I915_VIDEO_HCP_VP9_MAX_DWORDS + 2U) * 4U <= I915_VIDEO_VP9_BATCH_BYTES, "a VP9 decode fits the session's batch");
+
+/* The longest bitstream range of a VP9 decode: its data's start, counted from the range's page, is a field of the decoder's mask. */
+#define I915_VIDEO_VP9_MAX_RANGE	(GEN12_VIDEO_HCP_BSD_START_MASK - (I915_VIDEO_ALIGN - 1U))
+
+/* The bytes of the four frame contexts of a VP9 session. */
+#define I915_VIDEO_VP9_CONTEXTS_BYTES	(4U * DRV_GPU_VP9_HCP_CONTEXT_STRIDE)
 
 /* The deepest chain a structure may carry. */
 #define I915_VIDEO_MAX_CHAIN		8U
@@ -672,6 +687,12 @@ static int i915_video_batch_open(struct i915_render_session *session, struct i91
 static int i915_video_batch_close(struct i915_video_session *video);
 static void i915_video_scratch_free(struct i915_video_session *video);
 static int i915_video_decode_write(struct i915_render_session *session, const struct i915_video_command *command, const struct i915_video_command *begin, struct i915_video_session *video, struct i915_video_mfx_decode *decode, int *skipped);
+static const char *i915_video_vp9_prepare(struct i915_render_session *session, const struct i915_video_command *command, const struct i915_video_command *begin, struct i915_video_session *video);
+static int i915_video_vp9_write(struct i915_render_session *session, struct i915_video_session *video);
+static void i915_video_vp9_finish(const struct i915_video_command *command, struct i915_video_session *video, int error);
+static int32_t i915_video_setup_slot(const struct i915_video_command *command);
+static const struct i915_video_slot_info *i915_video_decode_reference(const struct i915_video_command *command, int32_t index);
+static uint8_t *i915_video_bind_cpu(struct i915_render_session *session, const struct i915_video_session *video, uint32_t index, uint64_t bytes);
 #ifdef I915_TEST_VIDEO_HANG_AT
 static void i915_video_test_hang(struct i915_gfx_batch *batch, uint64_t batch_va);
 #endif
@@ -3481,10 +3502,12 @@ i915_video_simulate(
 					state->reset_done = 1;
 				}
 
-				/* Running, the session takes the reset. */
+				/* Running, the session takes the reset; a VP9 session forgets everything it kept. */
 				if (apply) {
 					kern_memcpy(state->session->slots, state->slots, sizeof(state->slots));
 					state->session->reset_done = state->reset_done;
+					if ((command->flags & I915_VIDEO_CONTROL_RESET) != 0U && state->session->codec == I915_VIDEO_CODEC_VP9)
+						drv_gpu_vp9_hcp_reset(&state->session->vp9->state);
 				}
 				break;
 			case I915_GFX_OP_VIDEO_DECODE:
@@ -3516,6 +3539,8 @@ i915_video_simulate(
 
 					/* Runs what the decode wrote on VCS0; a hang loses the submission. */
 					error = i915_video_run(session, state->session);
+					if (state->session->codec == I915_VIDEO_CODEC_VP9 && skipped == 0)
+						i915_video_vp9_finish(command, state->session, error);
 					if (error != 0)
 						return error;
 				}
@@ -3584,6 +3609,25 @@ i915_video_decode_write(
 	int error;
 
 	*skipped = 0;
+
+	/* A VP9 session's decode: a picture that is skipped or not written loses what the session kept. */
+	if (video->codec == I915_VIDEO_CODEC_VP9) {
+		reason = i915_video_vp9_prepare(session, command, begin, video);
+		if (reason != NULL) {
+			i915_video_skip(reason);
+			drv_gpu_vp9_hcp_lost(&video->vp9->state, i915_video_setup_slot(command));
+			*skipped = 1;
+			return 0;
+		}
+		error = i915_video_vp9_write(session, video);
+		if (error != 0) {
+			drv_gpu_vp9_hcp_lost(&video->vp9->state, i915_video_setup_slot(command));
+			return error;
+		}
+
+		/* Succeeded: the batch holds the decode. */
+		return 0;
+	}
 
 	/* An H.265 session's decode. */
 	if (video->codec == I915_VIDEO_CODEC_H265) {
@@ -4645,6 +4689,280 @@ i915_video_h265_write(
 
 	/* Succeeded: the batch holds the decode. */
 	return 0;
+}
+
+/*
+ * Checks a VP9 decode against what the decoder takes and resolves it into
+ * the session's VP9 decode: returns NULL when it can be decoded, or why it
+ * is skipped.
+ *
+ * The bitstream range must lie in its buffer, the picture information pass
+ * the check every driver shares (the frame, its headers, its references as
+ * the session's slots record them), the output and the references be NV12
+ * pictures, none of them the output, and the session's bindings have
+ * storage.  Nothing of the session's state or memory is written until every
+ * check has passed; then its frame contexts (and, when the picture asks, its
+ * segment map) are made ready.
+ */
+static const char *
+i915_video_vp9_prepare(
+	struct i915_render_session *session,
+	const struct i915_video_command *command,
+	const struct i915_video_command *begin,
+	struct i915_video_session *video)
+{
+	struct i915_video_vp9 *vp9;
+	struct i915_video_hcp_vp9_decode *decode;
+	struct drv_gpu_vp9_picture *picture;
+	struct drv_gpu_vp9_reference *reference;
+	struct i915_video_hcp_vp9_surface *surface;
+	struct drv_gpu_vp9_limits limits;
+	const struct i915_video_slot_info *slot;
+	const struct i915_video_slot_info *bound;
+	const struct i915_gfx_image *destination;
+	const struct i915_gfx_image *image;
+	const uint8_t *bytes;
+	const char *reason;
+	uint32_t intra;
+	uint32_t index;
+	int same;
+
+	vp9 = video->vp9;
+	decode = &vp9->decode;
+	picture = &decode->picture;
+
+	/* The picture information, as the command carried it: the check corrects the copy. */
+	if (!command->has_vp9_picture)
+		return "no VP9 picture information";
+	kern_memset(decode, 0, sizeof(*decode));
+	*picture = command->vp9_picture;
+
+	/* The range in its buffer and its addresses, short enough for the data's start. */
+	reason = i915_video_check_range(session, command, &bytes, &decode->bitstream_base, &decode->skew, &decode->bitstream_end);
+	if (reason != NULL)
+		return reason;
+	if (command->range > I915_VIDEO_VP9_MAX_RANGE)
+		return "bitstream range too long for the decoder";
+
+	/* The frame the command names, the output image and the slot the picture goes into. */
+	destination = i915_video_view_image(session, command->destination.view);
+	if (destination == NULL || destination->memory == NULL)
+		return "picture without a bound image";
+	picture->width = command->destination.width;
+	picture->height = command->destination.height;
+	picture->image_width = destination->width;
+	picture->image_height = destination->height;
+	picture->setup = i915_video_setup_slot(command);
+	picture->range_bytes = (uint32_t)command->range;
+
+	/*
+	 * An inter picture's three references: each slot the picture names must be
+	 * one of the decode's references, bound to the same picture by the scope.
+	 * An intra picture names none.
+	 */
+	intra = picture->flags & (DRV_GPU_VP9_KEY | DRV_GPU_VP9_INTRA_ONLY);
+	for (index = 0U; index < DRV_GPU_VP9_REFERENCES; index++) {
+		reference = &picture->reference[index];
+		if (intra != 0U) {
+			reference->slot = -1;
+			continue;
+		}
+		slot = i915_video_decode_reference(command, reference->slot);
+		if (slot == NULL)
+			return "VP9 reference not among the decode's references";
+		bound = i915_video_begin_slot(begin, reference->slot);
+		if (!slot->has_picture || bound == NULL || !bound->has_picture)
+			return "reference not bound";
+		same = i915_video_same_picture(&slot->picture, &bound->picture);
+		if (!same)
+			return "reference bound to another picture";
+		image = i915_video_view_image(session, slot->picture.view);
+		if (image == NULL || image->memory == NULL)
+			return "reference picture without an image";
+		reference->width = slot->picture.width;
+		reference->height = slot->picture.height;
+		reference->image_width = image->width;
+		reference->image_height = image->height;
+	}
+
+	/* The picture against the session and what its slots hold. */
+	limits.min_width = I915_VIDEO_VP9_MIN_EXTENT;
+	limits.min_height = I915_VIDEO_VP9_MIN_EXTENT;
+	limits.session_width = video->width;
+	limits.session_height = video->height;
+	limits.slots = video->max_dpb_slots;
+	reason = drv_gpu_vp9_picture_check(picture, &limits, vp9->state.slots);
+	if (reason != NULL)
+		return reason;
+
+	/* The output must hold the picture, in the tiles the decoder writes. */
+	reason = i915_video_check_picture(session, &command->destination, i915_video_mbs(picture->width), i915_video_mbs(picture->height), NULL);
+	if (reason != NULL)
+		return reason;
+	if (destination->linear != 0U)
+		return "picture not in Y tiles";
+	decode->output.address = i915_video_picture_address(session, command->destination.view);
+	decode->output.pitch = destination->pitch;
+	decode->output.chroma_rows = destination->chroma_rows;
+
+	/*
+	 * The references the check left (it may have replaced one with another),
+	 * each with its own layout; a picture the decoder writes is never read.
+	 */
+	for (index = 0U; index < DRV_GPU_VP9_REFERENCES && intra == 0U; index++) {
+		reference = &picture->reference[index];
+		bound = i915_video_begin_slot(begin, reference->slot);
+		if (bound == NULL)
+			return "reference not bound";
+		reason = i915_video_check_picture(session, &bound->picture, i915_video_mbs(reference->width), i915_video_mbs(reference->height), NULL);
+		if (reason != NULL)
+			return reason;
+		image = i915_video_view_image(session, bound->picture.view);
+		if (image->linear != 0U)
+			return "reference not in Y tiles";
+		surface = &decode->references[index];
+		surface->address = i915_video_picture_address(session, bound->picture.view);
+		surface->pitch = image->pitch;
+		surface->chroma_rows = image->chroma_rows;
+		if (surface->address == decode->output.address)
+			return "reference picture is the output picture";
+	}
+
+	/* The session's bindings must be page-aligned addresses. */
+	reason = i915_video_check_binds(session, video);
+	if (reason != NULL)
+		return reason;
+	for (index = 0U; index < DRV_GPU_VP9_HCP_BINDINGS; index++)
+		decode->buffers[index] = i915_video_bind_address(session, video, index);
+
+	/* Every buffer is uncached, as the executor's surfaces are. */
+	decode->mocs = GEN12_MOCS(I915_MOCS_UNCACHED_INDEX);
+
+	/* The CPU's view of the contexts and the segment map, which the decoder shares with the driver. */
+	vp9->map_bytes = (size_t)drv_gpu_vp9_hcp_bytes(DRV_GPU_VP9_HCP_SEGMENT_MAP, video->width, video->height);
+	vp9->contexts = i915_video_bind_cpu(session, video, DRV_GPU_VP9_HCP_CONTEXTS, I915_VIDEO_VP9_CONTEXTS_BYTES);
+	vp9->map = i915_video_bind_cpu(session, video, DRV_GPU_VP9_HCP_SEGMENT_MAP, vp9->map_bytes);
+	if (vp9->contexts == NULL || vp9->map == NULL)
+		return "session memory without storage";
+
+	/* Makes the contexts ready, as the last decode left them in memory, and the segment map when it must be zero. */
+	drv_i915_gt_clflush(vp9->contexts, I915_VIDEO_VP9_CONTEXTS_BYTES);
+	drv_gpu_vp9_hcp_begin(&vp9->state, picture, vp9->contexts, &decode->frame);
+	drv_i915_gt_clflush(vp9->contexts, I915_VIDEO_VP9_CONTEXTS_BYTES);
+	if (decode->frame.clear_map != 0U) {
+		kern_memset(vp9->map, 0, vp9->map_bytes);
+		drv_i915_gt_clflush(vp9->map, vp9->map_bytes);
+	}
+
+	/* Succeeded: the decoder takes the picture. */
+	return NULL;
+}
+
+/*
+ * Writes the HCP commands of the session's resolved VP9 decode into its
+ * batch, made on the session's first decode.  Returns as
+ * i915_video_h265_write does.
+ */
+static int
+i915_video_vp9_write(
+	struct i915_render_session *session,
+	struct i915_video_session *video)
+{
+	int error;
+
+	/* The batch, emptied: each decode runs before the next is written. */
+	error = i915_video_batch_open(session, video, I915_VIDEO_VP9_BATCH_BYTES);
+	if (error != 0)
+		return error;
+
+	/* The decode's commands from the batch's start. */
+	drv_i915_video_hcp_vp9_build(&video->cursor, &video->vp9->decode);
+
+	/* A decode that did not fit is not run. */
+	error = i915_video_batch_close(video);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the batch holds the decode. */
+	return 0;
+}
+
+/*
+ * Records what a VP9 session keeps after the run of a decode it wrote: a
+ * success moves its state on (and puts back what an intra picture replaced
+ * in the first context), a failure loses it.
+ */
+static void
+i915_video_vp9_finish(
+	const struct i915_video_command *command,
+	struct i915_video_session *video,
+	int error)
+{
+	struct i915_video_vp9 *vp9;
+
+	vp9 = video->vp9;
+
+	/* A run that failed leaves nothing to trust. */
+	if (error != 0) {
+		drv_gpu_vp9_hcp_lost(&vp9->state, i915_video_setup_slot(command));
+		return;
+	}
+
+	/* The first context as the decoder left it, before the state moves on. */
+	drv_i915_gt_clflush(vp9->contexts, DRV_GPU_VP9_HCP_CONTEXT_BYTES);
+	drv_gpu_vp9_hcp_end(&vp9->state, &vp9->decode.picture, &vp9->decode.frame, vp9->contexts);
+	if (vp9->decode.frame.intra != 0U)
+		drv_i915_gt_clflush(vp9->contexts, DRV_GPU_VP9_HCP_CONTEXT_BYTES);
+}
+
+/* Reports the DPB slot a decode writes its picture into, or -1 without one. */
+static int32_t
+i915_video_setup_slot(
+	const struct i915_video_command *command)
+{
+	/* A decode without a setup slot names none. */
+	if (!command->has_setup)
+		return -1;
+
+	/* Succeeded: reports the slot. */
+	return command->setup.index;
+}
+
+/* Finds the reference slot of an index among a decode's references, or NULL. */
+static const struct i915_video_slot_info *
+i915_video_decode_reference(
+	const struct i915_video_command *command,
+	int32_t index)
+{
+	uint32_t item;
+
+	/* The decode's references. */
+	for (item = 0U; item < command->reference_count; item++) {
+		if (command->references[item].index == index)
+			return &command->references[item];
+	}
+
+	/* The decode does not name the slot. */
+	return NULL;
+}
+
+/* Reports the CPU's view of a binding's first `bytes`, or NULL without storage for them. */
+static uint8_t *
+i915_video_bind_cpu(
+	struct i915_render_session *session,
+	const struct i915_video_session *video,
+	uint32_t index,
+	uint64_t bytes)
+{
+	struct i915_gfx_memory *memory;
+	uint8_t *view;
+
+	/* The binding's memory, looked up by its identity, then the range at the binding's offset. */
+	memory = drv_i915_object_lookup(session, I915_VK_OBJ_MEMORY, video->binds[index].memory);
+	view = drv_i915_gfx_memory_cpu(memory, video->binds[index].offset, bytes);
+
+	/* Succeeded: reports the view. */
+	return view;
 }
 
 #ifdef I915_TEST_VIDEO_HANG_AT
