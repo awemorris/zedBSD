@@ -56,4 +56,11 @@ struct console_write_at {
 #define KERN_CONSOLE_WRITE_AT		_IOW(KERN_CONSOLE_IOC_GROUP, 8, struct console_write_at)
 #define KERN_CONSOLE_ISATTY		_IO(KERN_CONSOLE_IOC_GROUP, 13)
 
+/* The keys the text console swaps, as bits. */
+#define KERN_CONSOLE_SWAP_CTRL_CAPS	0x00000001U	/* left Ctrl and Caps Lock */
+#define KERN_CONSOLE_SWAP_ALT_SUPER	0x00000002U	/* Alt and Super, on each side */
+
+#define KERN_CONSOLE_GET_KEY_SWAPS	_IOR(KERN_CONSOLE_IOC_GROUP, 14, uint32_t)
+#define KERN_CONSOLE_SET_KEY_SWAPS	_IOW(KERN_CONSOLE_IOC_GROUP, 15, uint32_t)
+
 #endif
