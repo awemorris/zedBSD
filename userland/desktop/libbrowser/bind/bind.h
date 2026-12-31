@@ -2003,6 +2003,8 @@ struct bind_post {
 };
 struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
+/* Tells whether a top-level window's script called window.stop() since this was last asked (1, once), else 0: the program gives up the load it started. */
+int bind_take_stop(struct bind_window *window);
 /* The *replace it gives, instead of 1, for a replacement that asks the server again (a reload, or a declarative refresh of the location itself). */
 #define BIND_NAVIGATION_REVALIDATE	2
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
