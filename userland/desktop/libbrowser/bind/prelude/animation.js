@@ -1817,8 +1817,8 @@
       return longest;
     };
 
-    // The UA's CSS animations of a view transition's pseudo-elements, as document.getAnimations() lists them: one per animation name the
-    // pseudo-element's computed style has.  Their time is the transition's (a script setting it moves them all).
+    // The CSS animations of a view transition's pseudo-elements (the UA's or the page's), as document.getAnimations() lists them: one per
+    // animation name the pseudo-element's computed style has.  Their time is the transition's (a script setting the root's moves them all).
     var vtTime = 0, vtMade = new Map();
     // The i-th of a comma list of times ("3s, 300ms") in milliseconds (the list repeats), or a keyword as it is.
     function vtTimeAt(list, i) {
@@ -1881,20 +1881,22 @@
       if (typeof native.viewTransitionNames !== 'function') return out;
       text = native.viewTransitionNames();
       if (!text) { vtMade.clear(); vtTime = 0; return out; }
+      function list(pseudo) {
+        var cs = REFLECT_APPLY(nativeGetComputedStyle, g, [document.documentElement, pseudo]), names = cs.animationName;
+        if (!names || names === 'none') return;
+        names.split(',').forEach(function (n, i) {
+          var key = pseudo + '#' + i + n.trim(), made = vtMade.get(key);
+          if (!made) { made = new ViewTransitionAnimation(ANIM, pseudo, n.trim(), cs); made._index = i; vtMade.set(key, made); }
+          keys.add(key);
+          out.push(made);
+        });
+      }
+      list('::view-transition');
       text.split('\n').forEach(function (line) {
         var sp = line.lastIndexOf(' '), name;
         if (!line || sp < 0) return;
         name = line.slice(0, sp);
-        ['group', 'image-pair', 'old', 'new'].forEach(function (kind) {
-          var pseudo = '::view-transition-' + kind + '(' + name + ')', cs = REFLECT_APPLY(nativeGetComputedStyle, g, [document.documentElement, pseudo]), names = cs.animationName;
-          if (!names || names === 'none') return;
-          names.split(',').forEach(function (n, i) {
-            var key = pseudo + '#' + i + n.trim(), made = vtMade.get(key);
-            if (!made) { made = new ViewTransitionAnimation(ANIM, pseudo, n.trim(), cs); made._index = i; vtMade.set(key, made); }
-            keys.add(key);
-            out.push(made);
-          });
-        });
+        ['group', 'image-pair', 'old', 'new'].forEach(function (kind) { list('::view-transition-' + kind + '(' + name + ')'); });
       });
       return out;
     }
