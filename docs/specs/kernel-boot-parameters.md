@@ -450,7 +450,10 @@ loaders do not read these keys.
   failure screen (section 9).
 - The loader prints `Boot: kernel messages (Ctrl)`, `Boot: console login
   (Shift)`, `Boot: previous kernel (Alt)` and
-  `loader: parameter override <record>` to the firmware console;
+  `loader: parameter override <record>` with its other progress text, which
+  Ctrl's `kmsg=console` writes under its first screen (and to the serial
+  consoles) or, where that screen is not kept, to the firmware console
+  ([the UEFI loader](../../bootloader/uefi/README.md));
   on screen these are best effort. `dmesg` keeps the record the
   kernel received.
 - The keys need the firmware's extended text input (UEFI 2.1 and later);

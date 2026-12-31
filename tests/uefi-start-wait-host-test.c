@@ -7,9 +7,10 @@
 
 /*
  * The host test of the UEFI loader's first screen and its wait for a key, of
- * logo=firmware, which keeps the picture the firmware left on the screen, and
- * of the record of the text screen the loader leaves for the kernel, checked
- * with the HAL's own validation and drawing.
+ * logo=firmware, which keeps the picture the firmware left on the screen, of
+ * the record of the text screen the loader leaves for the kernel, checked
+ * with the HAL's own validation and drawing, and of the text kmsg=console
+ * writes on that screen and on the serial consoles.
  *
  * It builds bootloader/uefi/bootx64.c into the program and gives it a fake
  * firmware: a screen in memory that Blt and the framebuffer share, a key
@@ -138,6 +139,36 @@ static int monitor_present;
 static char console_text[CONSOLE_BYTES];
 static size_t console_used;
 static unsigned console_calls;
+
+/*
+ * The text outputs the firmware lists besides its combined one, by handle:
+ * the combined one itself, a screen's, a serial line the combined console
+ * writes to, and a serial line it does not.
+ */
+#define OUTPUT_COUNT		4U
+#define OUTPUT_COMBINED		0U
+#define OUTPUT_SCREEN		1U
+#define OUTPUT_SERIAL		2U
+#define OUTPUT_UNUSED		3U
+
+static struct {
+	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL protocol;
+	char text[16384];
+	unsigned used;
+} outputs[OUTPUT_COUNT];
+
+/* The firmware lists those outputs. */
+static int outputs_listed;
+
+/* The times ClearScreen was asked for. */
+static unsigned clear_calls;
+
+/* A serial line's path: a UART messaging node and the end node. */
+static const uint8_t serial_path[] = { 0x03, 0x0e, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0xc2, 1, 0, 0, 0, 0, 8, 1,
+				       0x7f, 0xff, 4, 0 };
+
+/* A screen's path: an ACPI node and the end node. */
+static const uint8_t screen_path[] = { 0x02, 0x01, 12, 0, 0xd0, 0x41, 0x03, 0x0a, 0, 0, 0, 0, 0x7f, 0xff, 4, 0 };
 
 static EFI_BOOT_SERVICES boot_services;
 static EFI_SYSTEM_TABLE system_table;
@@ -433,6 +464,37 @@ pools_held(void)
 }
 
 static EFI_STATUS EFIAPI
+fake_clear_screen(
+	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *self)
+{
+	(void)self;
+	clear_calls++;
+	memset(screen, 0, sizeof(screen));
+	return EFI_SUCCESS;
+}
+
+/* Keeps what one of the listed outputs is given. */
+static EFI_STATUS EFIAPI
+fake_line_string(
+	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *self,
+	const CHAR16 *string)
+{
+	unsigned index;
+
+	for (index = 0; index < OUTPUT_COUNT; index++) {
+		if (self != &outputs[index].protocol)
+			continue;
+		while (*string != 0 && outputs[index].used + 1U < sizeof(outputs[index].text)) {
+			outputs[index].text[outputs[index].used] = (char)*string;
+			outputs[index].used++;
+			string++;
+		}
+		outputs[index].text[outputs[index].used] = 0;
+	}
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
 fake_output_string(
 	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *self,
 	const CHAR16 *string)
@@ -468,7 +530,27 @@ fake_handle_protocol(
 	const EFI_GUID *protocol,
 	void **interface)
 {
-	(void)handle;
+	unsigned index;
+
+	for (index = 0; outputs_listed && index < OUTPUT_COUNT; index++) {
+		if (handle != (EFI_HANDLE)&outputs[index])
+			continue;
+		if (memcmp(protocol, &EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
+			*interface = &outputs[index].protocol;
+			return EFI_SUCCESS;
+		}
+		if (memcmp(protocol, &EFI_CONSOLE_OUT_DEVICE_GUID, sizeof(*protocol)) == 0 &&
+		    (index == OUTPUT_SCREEN || index == OUTPUT_SERIAL)) {
+			*interface = 0;
+			return EFI_SUCCESS;
+		}
+		if (memcmp(protocol, &EFI_DEVICE_PATH_PROTOCOL_GUID, sizeof(*protocol)) == 0 &&
+		    index != OUTPUT_COMBINED) {
+			*interface = (void *)(uintptr_t)(index == OUTPUT_SCREEN ? screen_path : serial_path);
+			return EFI_SUCCESS;
+		}
+		return EFI_UNSUPPORTED;
+	}
 	if (monitor_present &&
 	    memcmp(protocol, &EFI_EDID_ACTIVE_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
 		*interface = &monitor_edid;
@@ -486,9 +568,20 @@ fake_locate_handle_buffer(
 	EFI_HANDLE **handles)
 {
 	EFI_STATUS status;
+	unsigned index;
 
 	(void)search;
 	(void)key;
+	if (outputs_listed &&
+	    memcmp(protocol, &EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
+		status = boot_services.AllocatePool(EfiLoaderData, OUTPUT_COUNT * sizeof(**handles), (void **)handles);
+		if (status != EFI_SUCCESS)
+			return status;
+		for (index = 0; index < OUTPUT_COUNT; index++)
+			(*handles)[index] = (EFI_HANDLE)&outputs[index];
+		*count = OUTPUT_COUNT;
+		return EFI_SUCCESS;
+	}
 	if (!monitor_present ||
 	    memcmp(protocol, &EFI_EDID_ACTIVE_PROTOCOL_GUID, sizeof(*protocol)) != 0)
 		return EFI_NOT_FOUND;
@@ -706,6 +799,14 @@ reset(
 	console_used = 0;
 	console_calls = 0;
 	console_text[0] = 0;
+	outputs_listed = 0;
+	clear_calls = 0;
+	text_output.ClearScreen = fake_clear_screen;
+	system_table.ConsoleOutHandle = (EFI_HANDLE)&outputs[OUTPUT_COMBINED];
+	for (index = 0; index < OUTPUT_COUNT; index++) {
+		memset(&outputs[index], 0, sizeof(outputs[index]));
+		outputs[index].protocol.OutputString = fake_line_string;
+	}
 	held_start = 0;
 	held_length = 0;
 	fake_usual.present = 0;
@@ -1118,6 +1219,29 @@ occurrences(
 
 #define BASE_TEXT "kernel=vmunix\nkmsg=quiet\nlogin=graphics\n"
 
+/* The rows of the loader's text screen that hold a word; none when the display is not the screen's. */
+static unsigned
+rows_holding(
+	const char *word)
+{
+	const struct zbl_uefi_text_screen *screen_text;
+	char line[ZBL_TEXT_COLUMNS + 1U];
+	unsigned row;
+	unsigned count;
+
+	screen_text = zbl_uefi_text_view_screen();
+	if (screen_text == 0)
+		return 0;
+	count = 0;
+	for (row = 0; row < screen_text->layout.rows; row++) {
+		memcpy(line, screen_text->text[row], screen_text->layout.columns);
+		line[screen_text->layout.columns] = 0;
+		if (strstr(line, word) != 0)
+			count++;
+	}
+	return count;
+}
+
 /* (c) Modifiers seen before and during the wait give the same boot. */
 static void
 test_modifiers(void)
@@ -1160,9 +1284,9 @@ test_modifiers(void)
 			check(mode_info.HorizontalResolution == 1920U && set_mode_calls == 0U, "modifiers", "the mode stays");
 			check(framebuffer.width == mode_info.HorizontalResolution, "modifiers", "framebuffer follows the mode");
 			check(stall_calls == 50U, "modifiers", "the wait is one second");
-			check(screen_is_black(), "modifiers", "the first screen is gone");
-			check(occurrences(console_text, "Boot: kernel messages (Ctrl)") == (control ? 1U : 0U), "modifiers", "the notice once");
-			check((console_calls != 0U) == control, "modifiers", "text flows with Ctrl only");
+			check(screen_is_black() == !control, "modifiers", "the text screen stays with Ctrl only");
+			check(rows_holding("Boot: kernel messages (Ctrl)") == (control ? 1U : 0U), "modifiers", "the notice once");
+			check(console_calls == 0U, "modifiers", "the firmware's console draws nothing");
 
 			if (late == 0U) {
 				snprintf(first_text, sizeof(first_text), "%s", text);
@@ -1490,7 +1614,10 @@ test_first_screen(void)
 	check(console_calls == 0U && snapshot_taken && row_shows(snapshot, ROW_HINT, KEY_HINT, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
 	      "kmsg=console", "the screen, no text");
 	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 1);
-	check(console_calls != 0U && screen_is_black(), "kmsg=console", "black, then the text");
+	check(console_calls == 0U && !screen_is_black() &&
+	      row_shows(screen, ROW_HINT, KEY_HINT, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_DOTS + 1U, "loader: kept", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "kmsg=console", "the kept text under the first screen");
 
 	/* A notice stands before what is started and lengthens the wait to ten seconds. */
 	reset(MODE_FULL);
@@ -1916,10 +2043,21 @@ test_record_not_written(void)
 	check_no_record(&framebuffer, "logo file");
 	check(screen_is_black(), "logo file", "black");
 
-	reset(MODE_FULL);
+	/* kmsg=console where the screen is not kept writes on the firmware's console. */
+	reset(MODE_VGA);
 	(void)run_start("kernel=vmunix\nkmsg=console\n", &framebuffer);
-	check_no_record(&framebuffer, "kmsg=console");
-	check(console_calls != 0U, "kmsg=console", "the text is written");
+	check_no_record(&framebuffer, "kmsg=console on 640x480");
+	check(console_calls != 0U && screen_is_black(), "kmsg=console on 640x480", "black, then the text");
+
+	reset(MODE_FULL);
+	loader.wait_seconds = 0U;
+	(void)run_start("kernel=vmunix\nkmsg=console\n", &framebuffer);
+	check_no_record(&framebuffer, "kmsg=console without a first screen");
+	check(console_calls != 0U, "kmsg=console without a first screen", "the text is written");
+
+	reset(MODE_FULL);
+	(void)run_start("kernel=vmunix\nkmsg=console\nlogo=firmware\n", &framebuffer);
+	check_no_record(&framebuffer, "kmsg=console and a logo");
 
 	/* No wait, no first screen, no text on the display. */
 	reset(MODE_FULL);
@@ -1966,6 +2104,136 @@ test_record_not_written(void)
 	console_ascii(&loader, "warning\n");
 	write_record(&framebuffer);
 	check(no_record(), "text written after", "no record");
+}
+
+/* Starts kmsg=console on 1920x1080 with the listed outputs, as efi_main() does. */
+static void
+kmsg_start(
+	struct zbl6_framebuffer *framebuffer)
+{
+	reset(MODE_FULL);
+	outputs_listed = 1;
+	(void)run_start("kernel=vmunix\nkmsg=console\n", framebuffer);
+}
+
+/* Calls fail_status(), which stops the machine, and comes back. */
+static void
+stop_with_failure(void)
+{
+	struct sigaction action;
+	struct sigaction previous;
+
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_halt;
+	action.sa_flags = SA_NODEFER;
+	sigaction(SIGSEGV, &action, &previous);
+	if (sigsetjmp(halted, 1) == 0)
+		fail_status(&loader, "the step", EFI_DEVICE_ERROR);
+	sigaction(SIGSEGV, &previous, 0);
+}
+
+/*
+ * (h) kmsg=console writes the loader's text under its first screen and the
+ * kernel goes on under it; the serial console the firmware writes to gets the
+ * same words once.
+ */
+static void
+test_console_screen(void)
+{
+	struct zbl6_framebuffer framebuffer;
+	struct zbl_uefi_framebuffer_mapping mapping;
+	const struct zbl6_text_screen *record = record_place();
+	char text[128];
+	const char *earlier;
+	const char *reason;
+	unsigned index;
+	unsigned used;
+
+	/* The text kept back, under the row of the dots. */
+	kmsg_start(&framebuffer);
+	check(loader.text_kept == 1 && loader.console_screen == 1 && console_calls == 0U, "console", "on the screen");
+	check(row_shows(screen, ROW_DOTS, ".....", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_DOTS + 1U, "loader: starting the UEFI loader", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "console", "under the first screen");
+	check(strcmp(outputs[OUTPUT_SERIAL].text, "loader: starting the UEFI loader\r\n") == 0, "console", "the serial line once");
+	check(outputs[OUTPUT_COMBINED].used == 0U && outputs[OUTPUT_SCREEN].used == 0U && outputs[OUTPUT_UNUSED].used == 0U,
+	      "console", "no other output");
+	check(pools_held() == 1U, "console", "one row's storage");
+	write_record(&framebuffer);
+	check(record_taken(&framebuffer) && record_drawn_is_screen(&framebuffer), "console", "the kernel draws the same screen");
+	check(record_row_is(ROW_DOTS + 1U, 0U, "loader: starting the UEFI loader"), "console", "the record's text");
+	check(record->cursor_row == ROW_DOTS + 2U && record->cursor_column == 0U, "console", "the record's cursor");
+
+	/* A line longer than 80 columns goes on in the next row. */
+	memset(text, 'a', 80U);
+	memset(text + 80, 'b', 20U);
+	strcpy(text + 100, "\n");
+	console_ascii(&loader, text);
+	text[80] = 0;
+	check(row_shows(screen, ROW_DOTS + 2U, text, ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, ROW_DOTS + 3U, "bbbbbbbbbbbbbbbbbbbb", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "console", "wrapped");
+
+	/*
+	 * Forty more lines from row 12 on, after the kept one in row 11: the last
+	 * belongs 51 rows down, 18 below the bottom row, 33, so the screen moved
+	 * up 18 rows and its top row is what stood in row 18, the seventh line.
+	 */
+	kmsg_start(&framebuffer);
+	for (index = 0; index < 40U; index++) {
+		snprintf(text, sizeof(text), "line %02u\n", index);
+		console_ascii(&loader, text);
+	}
+	check(row_shows(screen, 0U, "line 06", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, 1U, "line 07", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, 33U, "line 39", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "console", "scrolled, without the mark");
+	/* The record is made of a screen with its bottom row free for the kernel. */
+	write_record(&framebuffer);
+	check(row_shows(screen, 0U, "line 07", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, 32U, "line 39", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, 33U, "", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "console scrolled", "a free row for the kernel");
+	check(record_taken(&framebuffer) && record_drawn_is_screen(&framebuffer), "console scrolled", "the kernel draws the same screen");
+	check(record->cursor_row == 33U && record->cursor_column == 0U, "console scrolled", "the record's cursor");
+
+	/* A failure clears the screen and writes its rows again on the firmware's console, before the reason. */
+	kmsg_start(&framebuffer);
+	used = outputs[OUTPUT_SERIAL].used;
+	stop_with_failure();
+	earlier = strstr(console_text, "loader: starting the UEFI loader\r\n");
+	reason = strstr(console_text, "the step: 0x8000000000000007");
+	check(clear_calls == 1U && loader.console_screen == 0 && pools_held() == 0U, "console failure", "cleared");
+	check(strstr(console_text, ".....\r\n") != 0 && earlier != 0 && reason != 0 && earlier < reason,
+	      "console failure", "the rows, then the reason");
+	check(outputs[OUTPUT_SERIAL].used == used, "console failure", "the serial line has it from the combined console");
+
+	/* A firmware that cannot clear gets the reason on the screen. */
+	kmsg_start(&framebuffer);
+	text_output.ClearScreen = 0;
+	stop_with_failure();
+	check(console_calls == 0U && rows_holding("the step: 0x8000000000000007") == 1U, "failure without ClearScreen", "on the screen");
+	check(strstr(outputs[OUTPUT_SERIAL].text, "the step: 0x8000000000000007") != 0, "failure without ClearScreen", "and the serial line");
+
+	/* A screen that stops taking rows: the firmware's console takes over. */
+	kmsg_start(&framebuffer);
+	blt_fails = 1;
+	console_ascii(&loader, "later\n");
+	check(strcmp(console_text, "later\r\n") == 0 && loader.console_screen == 0 && pools_held() == 0U,
+	      "console without Blt", "the firmware's console");
+	write_record(&framebuffer);
+	check(no_record(), "console without Blt", "no record");
+
+	/* No storage for a row: as before kmsg=console went on the screen. */
+	reset(MODE_FULL);
+	take_configuration("kernel=vmunix\nkmsg=console\n");
+	console_ascii(&loader, "loader: kept\n");
+	(void)framebuffer_from_gop(&gop, &framebuffer, &mapping);
+	(void)show_first_screen(&framebuffer, &mapping, &gop, 0U, 0);
+	pool_refused = 1;
+	show_chosen(&loader, &volume, &config, &gop, &framebuffer, 1);
+	check(loader.text_kept == 0 && loader.console_screen == 0 && screen_is_black() &&
+	      strcmp(console_text, "loader: kept\r\n") == 0, "no storage", "black, then the firmware's console");
 }
 
 static void
@@ -2058,6 +2326,7 @@ main(void)
 	boot_services.LocateHandleBuffer = fake_locate_handle_buffer;
 	boot_services.HandleProtocol = fake_handle_protocol;
 	text_output.OutputString = fake_output_string;
+	text_output.ClearScreen = fake_clear_screen;
 	system_table.ConOut = &text_output;
 	system_table.BootServices = &boot_services;
 	input_ex.ReadKeyStrokeEx = fake_read_key_ex;
@@ -2072,6 +2341,7 @@ main(void)
 	test_text();
 	test_record_written();
 	test_record_not_written();
+	test_console_screen();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
 	if (checks_failed != 0) {
