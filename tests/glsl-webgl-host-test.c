@@ -340,6 +340,7 @@ static void test_layout_name(void);
 static void test_underscores(void);
 static void test_directive_tails(void);
 static void test_line_directive(void);
+static void test_if_wraps(void);
 static void test_skipped_operands(void);
 static void test_macro_lines(void);
 
@@ -393,6 +394,7 @@ main(
 	test_underscores();
 	test_directive_tails();
 	test_line_directive();
+	test_if_wraps();
 	test_skipped_operands();
 	test_macro_lines();
 
@@ -4458,6 +4460,8 @@ test_line_directive(
 		{ "a macro", INDEXED("#define A 10\n#line 234 A\n", "(__LINE__ - 234) + (__FILE__ - 10) * 100") },
 		{ "the source string is kept", INDEXED("#line 5 7\n#line 30\n", "(__LINE__ - 30) + (__FILE__ - 7) * 100") },
 		{ "no #line", INDEXED("", "__FILE__ + (__LINE__ - 3)") },
+		{ "past the largest int", INDEXED("#line 2147483647\n\n#line 7\n", "__LINE__ - 7") },
+		{ "past the largest 64-bit number", INDEXED("#line (1 << 63) - 1\n\n\n#line 7\n", "__LINE__ - 7") },
 	};
 	static const struct {
 		const char *name;
@@ -4488,8 +4492,42 @@ test_line_directive(
 	expect_log("#line: ES 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U, "#version 300 es\n#line 100\n#error x\n", 0, "0:100: error");
 	expect_version("#line: GLSL 1.10", 110U, "#version 110\n#line 100\n#error x\n", "0:101: error");
 	expect_version("#line: GLSL 3.30", 330U, "#version 330\n#line 100\n#error x\n", "0:100: error");
+	expect_log("#line: the largest int", 1U, GLSL_STAGE_FRAGMENT, 0U, "#line 2147483647\n#error x\n" MAIN_END, 0,
+		   "0:2147483647: error");
+	expect_log("#line: past the largest int", 1U, GLSL_STAGE_FRAGMENT, 0U, "#line 2147483647\n\n#error x\n" MAIN_END, 0,
+		   "0:2147483648: error");
+	expect_log("#line: text past the largest int", 1U, GLSL_STAGE_FRAGMENT, 0U, "#line 2147483647\n\n?\n" MAIN_END, 0,
+		   "0:2147483648: error");
 	expect_log("#line: after a comment over lines", 1U, GLSL_STAGE_FRAGMENT, 0U, "#line 100 /*\n*/\n#error x\n" MAIN_END, 0,
 		   "0:100: error");
+}
+
+/* The numbers of #if are of 64 bits and wrap: a page's shader can name any of them. */
+static void
+test_if_wraps(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *condition;
+	} conditions[] = {
+		{ "a sum", "((1 << 63) - 1) + 1 == (1 << 63)" },
+		{ "a difference", "(1 << 63) - 1 > 0" },
+		{ "a product", "(1 << 62) * 4 == 0" },
+		{ "a negation", "-(1 << 63) == (1 << 63)" },
+		{ "a quotient", "(1 << 63) / -1 == (1 << 63)" },
+		{ "a remainder", "(1 << 63) % -1 == 0" },
+	};
+	char source[512];
+	char label[128];
+	size_t index;
+
+	/* A condition that does not hold leaves the shader without its main function. */
+	for (index = 0U; index < sizeof(conditions) / sizeof(conditions[0]); index++) {
+		snprintf(source, sizeof(source), "%s#if %s\n%s\n#endif\n", FRAGMENT_HEADER, conditions[index].condition, MAIN_END);
+		snprintf(label, sizeof(label), "#if past 64 bits: %s", conditions[index].name);
+		expect_ok(label, 1U, GLSL_STAGE_FRAGMENT, 0U, source);
+	}
 }
 
 /* The side of || and && the other side decides is read but not evaluated. */
