@@ -226,8 +226,14 @@ se_license_text_start(
 
 	/* Its own copies of where the file is. */
 	started->roots[SE_LICENSE_ROOT_SYSTEM] = strdup(root);
+	if (started->roots[SE_LICENSE_ROOT_SYSTEM] == NULL) {
+		load_job_free(started);
+		return ENOMEM;
+	}
+
+	/* And of the file's name. */
 	started->name = strdup(name);
-	if (started->roots[SE_LICENSE_ROOT_SYSTEM] == NULL || started->name == NULL) {
+	if (started->name == NULL) {
 		load_job_free(started);
 		return ENOMEM;
 	}
@@ -265,7 +271,7 @@ se_license_job_done(
 
 	kl_mutex_unlock(&job->lock);
 
-	/* Reports it. */
+	/* Reports whether the reading has ended. */
 	return done;
 }
 
@@ -282,6 +288,8 @@ se_license_list_take(
 	/* The thread ends before its result is taken. */
 	if (job->thread != NULL)
 		(void)kl_thread_join(job->thread);
+
+	/* Forgets the thread that has been joined. */
 	job->thread = NULL;
 
 	/* The result moves to the caller, the job keeping nothing of it. */
@@ -311,6 +319,8 @@ se_license_text_take(
 	/* The thread ends before its result is taken. */
 	if (job->thread != NULL)
 		(void)kl_thread_join(job->thread);
+
+	/* Forgets the thread that has been joined. */
 	job->thread = NULL;
 
 	/* The result moves to the caller. */
@@ -374,6 +384,8 @@ se_license_job_end(
 	/* It ends, and the job goes with what it read. */
 	if (job->thread != NULL)
 		(void)kl_thread_join(job->thread);
+
+	/* Forgets the thread that has been joined. */
 	job->thread = NULL;
 	load_job_free(job);
 }
@@ -469,6 +481,8 @@ se_license_clean_line(
 	room = max;
 	if (length < room)
 		room = length;
+
+	/* Allocates the copy. */
 	out = malloc(room * 4U + 4U);
 	if (out == NULL)
 		return NULL;
@@ -491,6 +505,8 @@ se_license_clean_line(
 		unsafe = load_unsafe(codepoint);
 		if (unsafe)
 			codepoint = ' ';
+
+		/* Writes the character into the copy. */
 		used += load_encode(codepoint, &out[used]);
 		count++;
 	}
@@ -557,6 +573,8 @@ se_license_clean_text(
 				free(out);
 				return ENOMEM;
 			}
+
+			/* Takes the larger buffer. */
 			out = grown;
 		}
 
@@ -564,7 +582,9 @@ se_license_clean_text(
 		codepoint = load_decode(bytes, length, utf8, &index);
 
 		/* A CR before an LF goes; the LF ends the line. */
-		if (codepoint == '\r' && index < length && bytes[index] == '\n')
+		if (codepoint == '\r' &&
+		    index < length &&
+		    bytes[index] == '\n')
 			continue;
 
 		/* A line's end is kept and starts a new column. */
@@ -588,6 +608,8 @@ se_license_clean_text(
 		unsafe = load_unsafe(codepoint);
 		if (unsafe)
 			codepoint = ' ';
+
+		/* Writes the character into the copy. */
 		used += load_encode(codepoint, &out[used]);
 		column++;
 	}
@@ -652,9 +674,11 @@ load_job_new(
 		return error;
 	}
 
-	/* Succeeded: the job is ready to be filled. */
+	/* Hands the job to the caller. */
 	made->is_text = is_text;
 	*job = made;
+
+	/* Succeeded: the job is ready to be filled. */
 	return 0;
 }
 
@@ -668,6 +692,8 @@ load_job_free(
 	/* What it was asked. */
 	for (root = 0; root < SE_LICENSE_ROOTS; root++)
 		free(job->roots[root]);
+
+	/* Frees the names of the file to read. */
 	free(job->directory);
 	free(job->name);
 
@@ -717,7 +743,7 @@ load_stopped(
 
 	kl_mutex_unlock(&job->lock);
 
-	/* Reports it. */
+	/* Reports whether the reading is to stop. */
 	return stop;
 }
 
@@ -728,6 +754,7 @@ load_list(
 {
 	struct load_root root;
 	unsigned index;
+	int added;
 	int error;
 
 	/* Each root that is given, into its group. */
@@ -740,7 +767,12 @@ load_list(
 		root.job = job;
 		root.group = &job->list.groups[index];
 		root.descriptor = -1;
-		error = load_root(&root, job->roots[index], index == SE_LICENSE_ROOT_ADDED);
+		added = 0;
+		if (index == SE_LICENSE_ROOT_ADDED)
+			added = 1;
+
+		/* Reads the root, then frees what its reading used. */
+		error = load_root(&root, job->roots[index], added);
 		load_root_free(&root);
 
 		/* A job asked to stop ends at once. */
@@ -776,6 +808,8 @@ load_root(
 	if (root->descriptor < 0) {
 		if (added && errno == ENOENT)
 			return 0;
+
+		/* Says that the root is there and cannot be read. */
 		root->group->present = 1;
 		root->group->unreadable = 1;
 		return 0;
@@ -796,6 +830,8 @@ load_root(
 	error = load_root_entries(root, directory);
 	if (error == 0)
 		error = load_merge(root);
+
+	/* Drops the rows merged away and orders the rest. */
 	if (error == 0) {
 		load_compact(root);
 
@@ -841,6 +877,8 @@ load_root_entries(
 	root->group->more += names.more;
 	if (names.partial)
 		root->group->partial = 1;
+
+	/* Takes no more names than a root shows. */
 	taken = names.count;
 	if (taken > SE_LICENSE_DIRECTORY_MAX) {
 		root->group->more += taken - SE_LICENSE_DIRECTORY_MAX;
@@ -888,8 +926,12 @@ load_root_free(
 	for (row = 0; root->states != NULL && row < root->group->row_room; row++) {
 		if (root->states[row].texts == NULL)
 			continue;
+
+		/* Frees the bytes of each text read. */
 		for (text = 0; text < root->states[row].item->file_count; text++)
 			free((char *)root->states[row].texts[text].bytes);
+
+		/* Frees the array of the texts. */
 		free(root->states[row].texts);
 	}
 
@@ -897,6 +939,8 @@ load_root_free(
 	free(root->states);
 	for (table = 0; table < root->table_count; table++)
 		se_license_table_free(&root->tables[table]);
+
+	/* Frees the array of the tables. */
 	free(root->tables);
 }
 
@@ -926,21 +970,29 @@ load_group_clear(
 	/* The rows. */
 	for (index = 0; index < group->row_count; index++)
 		load_row_free(&group->rows[index]);
+
+	/* Empties the array of rows. */
 	free(group->rows);
 	group->rows = NULL;
 	group->row_count = 0;
 	group->row_room = 0;
 
 	/* The tables of the other files, one for each directory that had some. */
-	for (files = group->shared; files != NULL; files = next) {
+	for (files = group->shared;
+	     files != NULL;
+	     files = next) {
 		next = files->next;
 		for (index = 0; index < files->count; index++) {
 			free(files->files[index].name);
 			free(files->files[index].shown);
 		}
+
+		/* Frees the table of files. */
 		free(files->files);
 		free(files);
 	}
+
+	/* Leaves the group with no table. */
 	group->shared = NULL;
 }
 
@@ -956,7 +1008,7 @@ load_read_names(
 	char *copy;
 	size_t room;
 	int compared;
-	int parent;
+	int parent_compared;
 
 	/* Each name of the directory. */
 	for (;;) {
@@ -966,13 +1018,15 @@ load_read_names(
 		if (entry == NULL) {
 			if (errno != 0)
 				names->partial = 1;
+
+			/* Stops at the end of the names. */
 			break;
 		}
 
 		/* The directory itself and the one above are not names of it. */
 		compared = strcmp(entry->d_name, ".");
-		parent = strcmp(entry->d_name, "..");
-		if (compared == 0 || parent == 0)
+		parent_compared = strcmp(entry->d_name, "..");
+		if (compared == 0 || parent_compared == 0)
 			continue;
 
 		/* Beyond the limit, only counted. */
@@ -987,6 +1041,8 @@ load_read_names(
 			grown = realloc(names->names, room * sizeof(*grown));
 			if (grown == NULL)
 				return ENOMEM;
+
+			/* Takes the longer list. */
 			names->names = grown;
 			names->room = room;
 		}
@@ -995,6 +1051,8 @@ load_read_names(
 		copy = strdup(entry->d_name);
 		if (copy == NULL)
 			return ENOMEM;
+
+		/* Adds the copy to the list. */
 		names->names[names->count] = copy;
 		names->count++;
 	}
@@ -1017,6 +1075,8 @@ load_names_free(
 	/* Each name, then the list. */
 	for (index = 0; index < names->count; index++)
 		free(names->names[index]);
+
+	/* Frees the array of names. */
 	free(names->names);
 }
 
@@ -1053,10 +1113,16 @@ load_kind(
 	error = fstatat(directory, name, &status, AT_SYMLINK_NOFOLLOW);
 	if (error != 0)
 		return SE_LICENSE_UNREADABLE;
+
+	/* A link is not followed. */
 	if (S_ISLNK(status.st_mode))
 		return SE_LICENSE_LINK;
+
+	/* A directory is read on its own. */
 	if (S_ISDIR(status.st_mode))
 		return SE_LICENSE_DIRECTORY;
+
+	/* A fifo, a socket or a device is not a text. */
 	if (!S_ISREG(status.st_mode))
 		return SE_LICENSE_SPECIAL;
 
@@ -1064,6 +1130,8 @@ load_kind(
 	error = load_open_file(directory, name, &file);
 	if (error != 0)
 		return SE_LICENSE_UNREADABLE;
+
+	/* Closes the file opened only to try it. */
 	(void)close(file);
 
 	/* Succeeded: a file that can be read. */
@@ -1108,8 +1176,10 @@ load_open_file(
 		return EINVAL;
 	}
 
-	/* Succeeded: the caller closes it. */
+	/* Hands the file to the caller. */
 	*file = descriptor;
+
+	/* Succeeded: the caller closes it. */
 	return 0;
 }
 
@@ -1130,8 +1200,10 @@ load_open_directory(
 	if (opened < 0)
 		return errno;
 
-	/* Succeeded: the caller closes it. */
+	/* Hands the directory to the caller. */
 	*descriptor = opened;
+
+	/* Succeeded: the caller closes it. */
 	return 0;
 }
 
@@ -1184,6 +1256,8 @@ load_read_bytes(
 				error = ENOMEM;
 				break;
 			}
+
+			/* Takes the larger buffer. */
 			buffer = grown;
 		}
 
@@ -1191,9 +1265,13 @@ load_read_bytes(
 		wanted = room - used;
 		if (wanted > max + 1U - used)
 			wanted = max + 1U - used;
+
+		/* Reads the next bytes. */
 		taken = read(file, &buffer[used], wanted);
 		if (taken < 0 && errno == EINTR)
 			continue;
+
+		/* Stops the reading at a failure. */
 		if (taken < 0) {
 			error = errno;
 			break;
@@ -1202,6 +1280,8 @@ load_read_bytes(
 		/* The end of the file. */
 		if (taken == 0)
 			break;
+
+		/* Counts the bytes read. */
 		used += (size_t)taken;
 	}
 
@@ -1218,10 +1298,12 @@ load_read_bytes(
 		*truncated = 1;
 	}
 
-	/* Succeeded: the caller owns the bytes. */
+	/* Ends the bytes as a string and hands them to the caller. */
 	buffer[used] = '\0';
 	*bytes = buffer;
 	*length = used;
+
+	/* Succeeded: the caller owns the bytes. */
 	return 0;
 }
 
@@ -1298,7 +1380,9 @@ load_directory_names(
 	partial = names.partial;
 
 	/* A directory known to hold nothing has nothing to show, and no row. */
-	if (names.count == 0 && names.more == 0 && !partial) {
+	if (names.count == 0 &&
+	    names.more == 0 &&
+	    !partial) {
 		load_names_free(&names);
 		return 0;
 	}
@@ -1310,6 +1394,8 @@ load_directory_names(
 		load_names_free(&names);
 		return ENOMEM;
 	}
+
+	/* Starts with no index read. */
 	index = NULL;
 	index_length = 0;
 	for (entry = 0; entry < names.count; entry++) {
@@ -1333,6 +1419,8 @@ load_directory_names(
 			load_names_free(&names);
 			return ENOMEM;
 		}
+
+		/* Takes the longer array of tables. */
 		root->tables = tables;
 		root->table_room = room;
 	}
@@ -1345,6 +1433,8 @@ load_directory_names(
 	load_names_free(&names);
 	if (error != 0)
 		return error;
+
+	/* Counts the table. */
 	root->table_count++;
 
 	/* A wrong item of an index is remembered for the group. */
@@ -1391,13 +1481,21 @@ load_table_rows(
 		error = load_add_row(root, name, name, &row);
 		if (error != 0)
 			return error;
+
+		/* A full list has only counted the row. */
 		if (row == NULL)
 			return 0;
+
+		/* Remembers a wrong item of the index. */
 		if (table->dropped_count != 0U)
 			row->errors = 1;
+
+		/* Gives the row every file of the directory. */
 		error = load_add_files(&row->files, &row->file_count, table->others, table->other_count, 1);
 		if (error != 0)
 			return error;
+
+		/* Succeeded: the directory has its row. */
 		return 0;
 	}
 
@@ -1441,20 +1539,36 @@ load_item_row(
 	error = load_add_row(root, item->name, name, &row);
 	if (error != 0)
 		return error;
+
+	/* A full list has only counted the row. */
 	if (row == NULL)
 		return 0;
 
-	/* The values the index gives, made safe. */
+	/* The version the index gives, made safe. */
 	free(row->version);
 	row->version = se_license_clean_line(item->version, LOAD_VERSION_SHOWN);
+	if (row->version == NULL)
+		return ENOMEM;
+
+	/* The license expression, made safe. */
 	free(row->license);
 	row->license = se_license_clean_line(item->license, LOAD_LICENSE_SHOWN);
+	if (row->license == NULL)
+		return ENOMEM;
+
+	/* The page of the origin, made safe. */
 	free(row->www);
 	row->www = se_license_clean_line(item->www, LOAD_WWW_SHOWN);
+	if (row->www == NULL)
+		return ENOMEM;
+
+	/* The sentence the license requires, made safe. */
 	free(row->note);
 	row->note = se_license_clean_line(item->note, LOAD_NOTE_SHOWN);
-	if (row->version == NULL || row->license == NULL || row->www == NULL || row->note == NULL)
+	if (row->note == NULL)
 		return ENOMEM;
+
+	/* Remembers a wrong item of the index. */
 	if (table->dropped_count != 0U)
 		row->errors = 1;
 
@@ -1462,9 +1576,13 @@ load_item_row(
 	error = load_add_files(&row->files, &row->file_count, item->files, item->file_count, 0);
 	if (error != 0)
 		return error;
+
+	/* Adds the files beside the texts. */
 	error = load_add_files(&row->files, &row->file_count, item->extras, item->extra_count, 1);
 	if (error != 0)
 		return error;
+
+	/* Points the row to the directory's other files. */
 	row->others = others;
 
 	/* What merging needs, beside the row. */
@@ -1492,6 +1610,8 @@ load_unread_row(
 	error = load_add_row(root, name, name, &row);
 	if (error != 0)
 		return error;
+
+	/* Marks the row unreadable unless the list is full. */
 	if (row != NULL)
 		row->unreadable = 1;
 
@@ -1514,8 +1634,12 @@ load_file_row(
 	error = load_add_row(root, name, NULL, &row);
 	if (error != 0)
 		return error;
+
+	/* A full list has only counted the row. */
 	if (row == NULL)
 		return 0;
+
+	/* Describes the file as the only name of the row. */
 	entry.name = name;
 	entry.kind = kind;
 	error = load_add_files(&row->files, &row->file_count, &entry, 1U, 0);
@@ -1559,10 +1683,16 @@ load_add_row(
 		rows = realloc(group->rows, room * sizeof(*rows));
 		if (rows == NULL)
 			return ENOMEM;
+
+		/* Takes the longer array of rows. */
 		group->rows = rows;
+
+		/* Grows the states beside the rows. */
 		states = realloc(root->states, room * sizeof(*states));
 		if (states == NULL)
 			return ENOMEM;
+
+		/* Zeroes the new states and takes the longer array. */
 		memset(&states[group->row_room], 0, (room - group->row_room) * sizeof(*states));
 		root->states = states;
 		group->row_room = room;
@@ -1574,13 +1704,29 @@ load_add_row(
 	root->states[group->row_count].item = NULL;
 	group->row_count++;
 
-	/* Its name, made safe and visible, and empty values. */
+	/* Its name, made safe and visible. */
 	made->name = load_row_name(name, directory);
+	if (made->name == NULL)
+		return ENOMEM;
+
+	/* An empty version. */
 	made->version = strdup("");
+	if (made->version == NULL)
+		return ENOMEM;
+
+	/* An empty license. */
 	made->license = strdup("");
+	if (made->license == NULL)
+		return ENOMEM;
+
+	/* An empty page of origin. */
 	made->www = strdup("");
+	if (made->www == NULL)
+		return ENOMEM;
+
+	/* An empty note. */
 	made->note = strdup("");
-	if (made->name == NULL || made->version == NULL || made->license == NULL || made->www == NULL || made->note == NULL)
+	if (made->note == NULL)
 		return ENOMEM;
 
 	/* Its directory, as it is, to open its files; the system's own entry comes first. */
@@ -1588,13 +1734,17 @@ load_add_row(
 		made->directory = strdup(directory);
 		if (made->directory == NULL)
 			return ENOMEM;
+
+		/* Finds the system's own entry by its directory's name. */
 		compared = strcmp(directory, "zedbsd");
 		if (compared == 0 && group == &root->job->list.groups[SE_LICENSE_ROOT_SYSTEM])
 			made->first = 1;
 	}
 
-	/* Succeeded: the row is in the group. */
+	/* Hands the row to the caller. */
 	*row = made;
+
+	/* Succeeded: the row is in the group. */
 	return 0;
 }
 
@@ -1616,6 +1766,8 @@ load_add_shared(
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
+
+	/* Puts the table first in the group's list. */
 	made->next = root->group->shared;
 	root->group->shared = made;
 
@@ -1624,8 +1776,10 @@ load_add_shared(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the rows may point to it. */
+	/* Hands the table to the caller. */
 	*shared = made;
+
+	/* Succeeded: the rows may point to it. */
 	return 0;
 }
 
@@ -1650,17 +1804,28 @@ load_add_files(
 	grown = realloc(*files, (*file_count + count) * sizeof(*grown));
 	if (grown == NULL)
 		return ENOMEM;
+
+	/* Takes the longer array of files. */
 	*files = grown;
 
 	/* Each name, as it is and as it is shown. */
 	for (index = 0; index < count; index++) {
+		/* Counted at once, with no strings yet, so that a failure below still frees them. */
 		file = &grown[*file_count];
-		file->name = strdup(entries[index].name);
-		file->shown = load_file_shown(entries[index].name);
+		file->name = NULL;
+		file->shown = NULL;
 		file->kind = entries[index].kind;
 		file->other = other;
 		(*file_count)++;
-		if (file->name == NULL || file->shown == NULL)
+
+		/* The name as the directory has it. */
+		file->name = strdup(entries[index].name);
+		if (file->name == NULL)
+			return ENOMEM;
+
+		/* The name as it is shown. */
+		file->shown = load_file_shown(entries[index].name);
+		if (file->shown == NULL)
 			return ENOMEM;
 	}
 
@@ -1769,6 +1934,8 @@ load_blank(
 	unsafe = load_unsafe(codepoint);
 	if (unsafe)
 		return 1;
+
+	/* The spaces leave no mark. */
 	if (codepoint == ' ' ||
 	    codepoint == 0xa0U ||
 	    codepoint == 0x1680U ||
@@ -1782,8 +1949,12 @@ load_blank(
 		return 1;
 	if (codepoint >= 0x2000U && codepoint <= 0x200fU)
 		return 1;
+
+	/* The separators, the embeddings of direction and the narrow space. */
 	if (codepoint >= 0x2028U && codepoint <= 0x202fU)
 		return 1;
+
+	/* The invisible operators and isolates. */
 	if (codepoint >= 0x205fU && codepoint <= 0x206fU)
 		return 1;
 
@@ -1795,9 +1966,11 @@ load_blank(
 	if (codepoint == 0x3164U || codepoint == 0xffa0U)
 		return 1;
 
-	/* The variation selectors and the tags. */
+	/* The variation selectors of the basic plane. */
 	if (codepoint >= 0xfe00U && codepoint <= 0xfe0fU)
 		return 1;
+
+	/* The tags and the selectors above the basic planes. */
 	if (codepoint >= 0xe0000U && codepoint <= 0xe0fffU)
 		return 1;
 
@@ -1824,6 +1997,8 @@ load_bytes_line(
 	shown = length;
 	if (shown > max / 4U)
 		shown = max / 4U;
+
+	/* Allocates the copy. */
 	out = malloc(shown * 4U + 4U);
 	if (out == NULL)
 		return NULL;
@@ -1842,6 +2017,8 @@ load_bytes_line(
 	/* What was left out is marked. */
 	if (shown < length)
 		used += load_encode(0x2026U, &out[used]);
+
+	/* Ends the string. */
 	out[used] = '\0';
 
 	/* Succeeded: the caller owns it. */
@@ -1895,6 +2072,8 @@ load_merge(
 			error = load_item_sizes(root, earlier);
 			if (error != 0)
 				break;
+
+			/* Finds the sizes of the later row's texts. */
 			error = load_item_sizes(root, later);
 			if (error != 0)
 				break;
@@ -1908,6 +2087,8 @@ load_merge(
 			error = load_item_texts(root, earlier);
 			if (error != 0)
 				break;
+
+			/* Reads the later row's texts. */
 			error = load_item_texts(root, later);
 			if (error != 0)
 				break;
@@ -1923,6 +2104,8 @@ load_merge(
 		/* Without memory the merging stops here: the rows stay apart. */
 		if (error == ENOMEM)
 			return 0;
+
+		/* A failure other than memory goes to the caller. */
 		if (error != 0)
 			return error;
 	}
@@ -1955,6 +2138,8 @@ load_item_sizes(
 	state->texts = calloc(item->file_count + 1U, sizeof(*state->texts));
 	if (state->texts == NULL)
 		return ENOMEM;
+
+	/* Remembers that the row has been looked at. */
 	state->sized = 1;
 
 	/* The item's directory; one that cannot be opened leaves the row uncomparable. */
@@ -1969,13 +2154,19 @@ load_item_sizes(
 			state->comparable = 0;
 			break;
 		}
+
+		/* Looks at the text without following a link. */
 		failed = fstatat(directory, item->files[file].name, &status, AT_SYMLINK_NOFOLLOW);
+
+		/* Only a whole plain file within the limit is compared. */
 		if (failed != 0 ||
 		    !S_ISREG(status.st_mode) ||
 		    status.st_size > SE_LICENSE_FILE_BYTES) {
 			state->comparable = 0;
 			break;
 		}
+
+		/* Keeps the text's size and adds it to the row's. */
 		state->texts[file].length = (size_t)status.st_size;
 		state->bytes += (size_t)status.st_size;
 	}
@@ -1998,8 +2189,12 @@ load_sizes_alike(
 	/* Both comparable, with no extra files and as many texts. */
 	if (!first->comparable || !second->comparable)
 		return 0;
+
+	/* An item with extra files is never merged. */
 	if (first->item->extra_count != 0U || second->item->extra_count != 0U)
 		return 0;
+
+	/* The items must have as many texts. */
 	if (first->item->file_count != second->item->file_count)
 		return 0;
 
@@ -2040,6 +2235,8 @@ load_item_texts(
 	/* Past the bytes a list compares, nothing more is read. */
 	if (state->bytes > SE_LICENSE_MERGE_BYTES - root->job->compared)
 		return 0;
+
+	/* Remembers that the texts have been read. */
 	state->texts_read = 1;
 
 	/* The item's directory. */
@@ -2069,6 +2266,8 @@ load_item_texts(
 		shrunk = realloc(bytes, length + 1U);
 		if (shrunk != NULL)
 			bytes = shrunk;
+
+		/* Keeps the text and counts its bytes against the list's. */
 		state->texts[file].bytes = bytes;
 		root->job->compared += length;
 	}
@@ -2097,6 +2296,8 @@ load_compact(
 			load_row_free(&group->rows[row]);
 			continue;
 		}
+
+		/* Moves the row up. */
 		group->rows[kept] = group->rows[row];
 		kept++;
 	}
@@ -2127,6 +2328,8 @@ load_compare_rows(
 	compared = load_compare_folded(first->name, second->name);
 	if (compared != 0)
 		return compared;
+
+	/* Then by the bytes of the name. */
 	compared = strcmp(first->name, second->name);
 	if (compared != 0)
 		return compared;
@@ -2135,9 +2338,13 @@ load_compare_rows(
 	first_directory = "";
 	if (first->directory != NULL)
 		first_directory = first->directory;
+
+	/* Takes the second row's directory, "" for a file in the root. */
 	second_directory = "";
 	if (second->directory != NULL)
 		second_directory = second->directory;
+
+	/* Compares the directories. */
 	compared = strcmp(first_directory, second_directory);
 
 	/* Reports which comes first. */
@@ -2159,10 +2366,16 @@ load_compare_folded(
 		second = (unsigned char)*right;
 		if (first >= 'A' && first <= 'Z')
 			first += 'a' - 'A';
+
+		/* Folds the second letter too. */
 		if (second >= 'A' && second <= 'Z')
 			second += 'a' - 'A';
+
+		/* Stops at the first difference or the end. */
 		if (first != second || first == 0U)
 			break;
+
+		/* Goes to the next byte. */
 		left++;
 		right++;
 	}
@@ -2183,6 +2396,8 @@ load_row_free(
 		free(row->files[file].name);
 		free(row->files[file].shown);
 	}
+
+	/* Frees the array of files. */
 	free(row->files);
 
 	/* The values. */
@@ -2228,6 +2443,8 @@ load_text(
 	error = load_read_bytes(directory, job->name, SE_LICENSE_FILE_BYTES, &bytes, &length, &truncated);
 	if (directory != root)
 		(void)close(directory);
+
+	/* Closes the root. */
 	(void)close(root);
 	if (error != 0) {
 		job->text.error = error;
@@ -2245,6 +2462,8 @@ load_text(
 		job->text.error = error;
 		return;
 	}
+
+	/* Says whether the file was cut. */
 	job->text.truncated = truncated;
 }
 
@@ -2260,10 +2479,17 @@ load_trim_cut(
 
 	/* The last character's first byte, at most four back. */
 	start = length;
-	while (start > 0U && length - start < 3U && ((unsigned char)bytes[start - 1U] & 0xc0U) == 0x80U)
+	while (start > 0U &&
+	       length - start < 3U &&
+	       ((unsigned char)bytes[start - 1U] & 0xc0U) == 0x80U) {
 		start--;
+	}
+
+	/* Bytes that are all continuations are left as they are. */
 	if (start == 0U)
 		return length;
+
+	/* Stands on the lead byte. */
 	start--;
 
 	/* How many bytes its lead byte asks for. */
@@ -2271,8 +2497,12 @@ load_trim_cut(
 	need = 1U;
 	if (lead >= 0xc0U)
 		need = 2U;
+
+	/* A lead byte from 0xe0 asks for three. */
 	if (lead >= 0xe0U)
 		need = 3U;
+
+	/* A lead byte from 0xf0 asks for four. */
 	if (lead >= 0xf0U)
 		need = 4U;
 
@@ -2316,29 +2546,39 @@ load_utf8_valid(
 			follow = 2;
 			if (lead == 0xe0U)
 				low = 0xa0;
+
+			/* After 0xed, a second byte above 0x9f would name a surrogate. */
 			if (lead == 0xedU)
 				high = 0x9f;
 		} else if (lead >= 0xf0U && lead <= 0xf4U) {
 			follow = 3;
 			if (lead == 0xf0U)
 				low = 0x90;
+
+			/* After 0xf4, a second byte above 0x8f would pass U+10FFFF. */
 			if (lead == 0xf4U)
 				high = 0x8f;
 		} else {
 			return 0;
 		}
 
-		/* A character cut short, or a second byte outside its range. */
+		/* A character cut short by the end of the bytes is wrong. */
 		if (end - next < follow)
 			return 0;
+
+		/* Refuses a second byte outside its range. */
 		if (*next < low || *next > high)
 			return 0;
+
+		/* Goes past the second byte. */
 		next++;
 
 		/* The rest are plain continuation bytes. */
 		for (step = 1; step < follow; step++) {
 			if ((*next & 0xc0U) != 0x80U)
 				return 0;
+
+			/* Goes past the continuation byte. */
 			next++;
 		}
 	}
@@ -2393,22 +2633,32 @@ static int
 load_unsafe(
 	uint32_t codepoint)
 {
-	/* The controls of ASCII and of ISO-8859-1. */
+	/* The controls of ASCII. */
 	if (codepoint < 0x20U)
 		return 1;
+
+	/* The delete character and the C1 controls. */
 	if (codepoint >= 0x7fU && codepoint <= 0x9fU)
 		return 1;
 
-	/* The marks and embeddings of direction. */
-	if (codepoint == 0x061cU || codepoint == 0x200eU || codepoint == 0x200fU)
+	/* The marks of direction. */
+	if (codepoint == 0x061cU ||
+	    codepoint == 0x200eU ||
+	    codepoint == 0x200fU)
 		return 1;
+
+	/* The embeddings and overrides of direction. */
 	if (codepoint >= 0x202aU && codepoint <= 0x202eU)
 		return 1;
+
+	/* The isolates of direction. */
 	if (codepoint >= 0x2066U && codepoint <= 0x2069U)
 		return 1;
 
 	/* The separators of lines and paragraphs, and the byte order mark. */
-	if (codepoint == 0x2028U || codepoint == 0x2029U || codepoint == 0xfeffU)
+	if (codepoint == 0x2028U ||
+	    codepoint == 0x2029U ||
+	    codepoint == 0xfeffU)
 		return 1;
 
 	/* Succeeded: a character that may be drawn. */

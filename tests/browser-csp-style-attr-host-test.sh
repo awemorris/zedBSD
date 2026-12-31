@@ -7,8 +7,8 @@
 # The expected results of the paths page are what Chromium 156 printed for it,
 # with these differences: a copy of a refused element reads its attribute even
 # when the source's style was read before the copy (and the source stays
-# refused after it); there is no attributeStyleMap; an element of another
-# namespace, which this engine styles, is asked of the policy too.
+# refused after it); an element of another namespace, which this engine
+# styles, is asked of the policy too.
 # Last line: browser-csp-style-attr-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-csp-style-attr-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
