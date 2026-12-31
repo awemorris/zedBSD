@@ -30,9 +30,11 @@ function loaded(frame) { loads[frame.id] = (loads[frame.id] || 0) + 1; }
 <iframe id=missing src="/missing.png" style="left:200px" onload="loaded(this)"></iframe>
 <iframe id=big src="/big.png" style="left:300px" onload="loaded(this)"></iframe>
 <iframe id=bad src="/bad.png" style="left:400px" onload="loaded(this)"></iframe>
-<iframe id=other style="left:0;top:100px" onload="loaded(this)"></iframe>
+<iframe id=other style="left:0;top:100px"></iframe>
 <iframe id=empty src="/empty.png" style="left:100px;top:100px"></iframe>
 <script>
+// The blank document the frame started with told its load before this script.
+document.getElementById('other').onload = function () { loaded(this); };
 document.getElementById('other').src = 'http://localhost:' + location.port + '/other.png';
 var turns = 0;
 function report() {

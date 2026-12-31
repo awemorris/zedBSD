@@ -268,6 +268,8 @@ static int prelude_history_around(struct vm_realm *realm, vm_value this_value, c
 static int prelude_history_note(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_history_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_joint_traverse_to(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_inside(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_storage_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_storage_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -352,6 +354,7 @@ static void prelude_fullscreen_tell_tree(struct bind_window *window, int state);
 static int prelude_fullscreen_leave_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fullscreen_call(struct vm_cover cover, struct bind_window *window, int op, int state);
 static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_dialog_open(const struct bind_window *window);
 static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_activation_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5591,9 +5594,10 @@ prelude_joint_go(
 }
 
 /*
- * jointTraverse(element, handle): has the window of the document an <iframe> element of this window's document shows, of any
+ * jointTraverse(element, handle, trim): has the window of the document an <iframe> element of this window's document shows, of any
  * origin, traverse to its entry of handle (a step of this top-level window's joint session history undone or done again), through that window's
- * joint hook.  The element's window must have this window as its top; false says nothing was asked.
+ * joint hook; or, with trim true, drop its entries after that one (steps a push ended; a frame of another agent is left
+ * as it is).  The element's window must have this window as its top; false says nothing was asked.
  */
 static int
 prelude_joint_traverse(
@@ -5611,10 +5615,12 @@ prelude_joint_traverse(
 	vm_value returned;
 	uint64_t frame;
 	uint32_t handle;
+	int trim;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_FALSE;
+	trim = vm_to_boolean(js_argument(args, count, 2));
 	window = bind_window_of(realm);
 	node = bind_node_of(js_argument(args, count, 0));
 	if (window == NULL || node == NULL || node->type != DOM_ELEMENT || node->document != window->document ||
@@ -5625,6 +5631,8 @@ prelude_joint_traverse(
 
 	/* An iframe that shows a frame of another agent: that frame's thread traverses, through the embedder's queue. */
 	if (child == NULL && ((struct dom_element *)node)->frame_remote != NULL) {
+		if (trim)
+			return 0;
 		if (window->detached || window->host.remote == NULL || window->host.remote->history == NULL ||
 		    !prelude_joint_number(js_argument(args, count, 1), &handle))
 			return 0;
@@ -5644,8 +5652,8 @@ prelude_joint_traverse(
 	vm_pin_local_values(realm->heap, arguments, 2U);
 	vm_pin_local(realm->heap, &returned);
 
-	/* The frame's hook traverses: (1, key); an exception it throws is the frame's own. */
-	arguments[0] = vm_value_int32(1);
+	/* The frame's hook traverses, (1, key), or drops the entries after it, (13, key); an exception it throws is the frame's own. */
+	arguments[0] = vm_value_int32(trim ? 13 : 1);
 	arguments[1] = js_argument(args, count, 1);
 	status = vm_call(realm, vm_value_cell(child->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
 	if (status == VM_THROWN) {
@@ -5654,6 +5662,111 @@ prelude_joint_traverse(
 	}
 	*result = vm_value_boolean(status == 0);
 	return status;
+}
+
+/*
+ * jointTraverseTo(handle): has this frame's top-level window go to the step at which this frame shows its entry of
+ * handle, its sandbox's restrictions told (bit 1: it may not navigate other windows; bit 2: nor leave the top-level
+ * document).  Gives what that window's joint hook answers (1 refused, 2 canceled by the page, 3 done for the rest of the
+ * page), or undefined where there is nothing to ask (a top-level window, a frame of another agent, no such step).
+ */
+static int
+prelude_joint_traverse_to(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+	vm_value arguments[4];
+	vm_value returned;
+	uint32_t handle;
+	int restrictions;
+	int held;
+	size_t slot;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL || window->frame == NULL || window->detached || window->top_global == NULL ||
+	    !prelude_joint_number(js_argument(args, count, 0), &handle))
+		return 0;
+	status = bind_window_of_global(realm, vm_value_cell(window->top_global), &top);
+	if (status != 0)
+		return status;
+	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)
+		return 0;
+
+	/* What the sandbox keeps the frame from, asked of the window itself. */
+	restrictions = 0;
+	if ((window->sandbox & BIND_SANDBOX_NAVIGATION) != 0U)
+		restrictions = 1;
+	held = prelude_history_held(window);
+	if (held)
+		restrictions += 2;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	for (slot = 0; slot < 4U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 4U);
+	vm_pin_local(realm->heap, &returned);
+
+	/* The top-level window's hook: (12, the frame's element, handle, restrictions). */
+	arguments[0] = vm_value_int32(12);
+	status = bind_wrap(window, &window->frame->node, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = vm_value_number((double)handle);
+	arguments[3] = vm_value_int32(restrictions);
+	status = vm_call(realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	if (status != 0)
+		return status;
+	if (vm_value_is_number(returned))
+		*result = returned;
+	return 0;
+}
+
+/* frameInside(outer, inner): whether the document an iframe element shows holds another iframe element, at any depth. */
+static int
+prelude_frame_inside(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *outer;
+	struct dom_node *inner;
+	struct bind_window *view;
+	unsigned depth;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_FALSE;
+	outer = bind_node_of(js_argument(args, count, 0));
+	inner = bind_node_of(js_argument(args, count, 1));
+	if (outer == NULL || inner == NULL)
+		return 0;
+
+	/* Up through the frame elements of the documents that hold inner. */
+	for (depth = 0; depth < 64U; depth++) {
+		view = inner->document->view;
+		if (view == NULL || view->frame == NULL)
+			break;
+		inner = &view->frame->node;
+		if (inner == outer) {
+			*result = VM_VALUE_TRUE;
+			break;
+		}
+	}
+	return 0;
 }
 
 /*
@@ -5887,7 +6000,7 @@ bind_joint_record_frame(
 	uint32_t prev,
 	uint32_t key)
 {
-	vm_value arguments[4];
+	vm_value arguments[5];
 	vm_value returned;
 	size_t mark;
 	size_t slot;
@@ -5895,9 +6008,9 @@ bind_joint_record_frame(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(element->node.document->heap);
-	for (slot = 0; slot < 4U; slot++)
+	for (slot = 0; slot < 5U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(element->node.document->heap, arguments, 4U);
+	vm_pin_local_values(element->node.document->heap, arguments, 5U);
 	vm_pin_local(element->node.document->heap, &returned);
 
 	if (top == NULL || top->detached || top->frame != NULL || top->remote_framed || top->joint_hook == NULL ||
@@ -5909,7 +6022,8 @@ bind_joint_record_frame(
 		return vm_pin_return(element->node.document->heap, mark, status);
 	arguments[2] = vm_value_number((double)prev);
 	arguments[3] = vm_value_number((double)key);
-	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
+	arguments[4] = VM_VALUE_TRUE;
+	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 5, &returned);
 	if (status == VM_THROWN) {
 		top->realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
@@ -10190,8 +10304,47 @@ bind_close_needs(
 	if (window->detached || window->close_hook == NULL)
 		return 0U;
 
+	/* A dialog shown by its open attribute alone is one the prelude learns of when it is asked. */
+	if ((window->close_needs & BIND_CLOSE_PRESS) == 0U && prelude_dialog_open(window))
+		return window->close_needs | BIND_CLOSE_REQUEST | BIND_CLOSE_PRESS;
+
 	/* Succeeded: what the prelude said it has. */
 	return window->close_needs;
+}
+
+/* Tells whether the window's document has a dialog with both an open and a closedby attribute (asked once a press or an Escape). */
+static int
+prelude_dialog_open(
+	const struct bind_window *window)
+{
+	const struct dom_element *element;
+	const struct dom_node *root;
+	const struct dom_node *node;
+
+	/* Every element, in tree order. */
+	root = &window->document->node;
+	node = root->first_child;
+	while (node != NULL) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_DIALOG)) {
+			element = (const struct dom_element *)node;
+			if (dom_attribute_ascii(element, "open") != NULL && dom_attribute_ascii(element, "closedby") != NULL)
+				return 1;
+		}
+
+		/* The next one: a child, else the next sibling of the nearest ancestor that has one. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /*
@@ -17117,6 +17270,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "jointGo", 1, prelude_joint_go, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "jointGo", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "jointTraverseTo", 1, prelude_joint_traverse_to, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "jointTraverseTo", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameInside", 2, prelude_frame_inside, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "frameInside", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "historyAround", 0, prelude_history_around, NULL, &function);
 	if (status == 0)

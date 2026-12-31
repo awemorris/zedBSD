@@ -1011,7 +1011,8 @@ static int list_large_text_push(struct list_walk *walk, const struct paint_item 
 static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
-static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top, int push);
+static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top);
+static int list_layer_cuts(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top);
 static void list_clip_scale(struct list_walk *walk, size_t at, const struct layout_box *box, const struct layout_box *top);
 static void list_pin_set(struct list_walk *walk, uint32_t pin);
 static void list_pin_box(struct list_walk *walk, const struct layout_box *box);
@@ -1170,7 +1171,7 @@ paint_build_items(
 				if (!held)
 					fade *= up->style->opacity;
 			}
-			clips = list_layer_clips(&walk, layer, NULL, 1);
+			clips = list_layer_clips(&walk, layer, NULL);
 			first = list->items.count;
 
 			list_layer_turn(&walk, turn);
@@ -1304,7 +1305,7 @@ list_turn_paint(
 	/* The groups and clips around it, and the pin that moves it; a group applies its box's opacity when it ends. */
 	list_layer_groups(walk, layer);
 	fade = list_layer_opacity(walk, layer, NULL);
-	clips = list_layer_clips(walk, layer, NULL, 1);
+	clips = list_layer_clips(walk, layer, NULL);
 	list_pin_box(walk, layer);
 
 	/* The turn, scaled and faded as the boxes around it are. */
@@ -3169,6 +3170,10 @@ list_backdrop_before(
 	turns = list_box_turns(box);
 	if (turns)
 		return 0;
+
+	/* So does a mask's group that only masks and fades: it is drawn onto the page, and its backdrop is masked there. */
+	if (!list_filter_grouped(box) && !(walk->blends != 0 && list_box_blends(box)) && !list_box_isolates(walk, box) && list_mask_grouped(walk, box))
+		return 0;
 	return 1;
 }
 
@@ -3207,7 +3212,7 @@ list_group_backdrop(
 		fade = list_layer_opacity(walk, box, NULL);
 		if (fade <= LIST_OPACITY_NONE)
 			return;
-		clips = list_layer_clips(walk, box, NULL, 1);
+		clips = list_layer_clips(walk, box, NULL);
 		list_pin_box(walk, box);
 	}
 
@@ -4156,7 +4161,7 @@ list_layer_groups(
 			list_group_backdrop(walk, chain[count], 1);
 
 		/* A group is cut by the clips around its box after it is filtered or turned: they start before it (those not already around a group open). */
-		walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL, 1);
+		walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL);
 		list_pin_box(walk, chain[count]);
 		walk->group_items[walk->group_depth] = walk->list->items.count;
 		walk->group_placed[walk->group_depth] = 0;
@@ -16119,6 +16124,10 @@ list_mask_solid(
 	if (box->style->mask_more != NULL)
 		return 0;
 
+	/* A backdrop filter is masked too, which only the mask of a group does. */
+	if (box->style->backdrop_filter_count != 0)
+		return 0;
+
 	/* A <mask> element's drawing covers more than the color (it is not tiled into it). */
 	if ((box->mask_elements & 1U) != 0U)
 		return 0;
@@ -20302,16 +20311,15 @@ _Static_assert(LAYOUT_CLIP_DEPTH == PAINT_CLIP_DEPTH, "a layer keeps the clips t
  * fixed one up to the box that contains it, or all of them in the viewport, and a box
  * inside one escapes what it escapes),
  * the outermost first, each scaled as the content of its box is (up to top,
- * as list_layer_scale), and reports how many were added (push zero only
- * counts them).  Those around the box of an open group were added before
+ * as list_layer_scale), then those of the clip-paths around it, which none
+ * escapes, and reports how many were added.  Those around the box of an open group were added before
  * that group (list_layer_groups) and are left out.
  */
 static int
 list_layer_clips(
 	struct list_walk *walk,
 	const struct layout_box *layer,
-	const struct layout_box *top,
-	int push)
+	const struct layout_box *top)
 {
 	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
 	const struct layout_box *grouped;
@@ -20319,6 +20327,7 @@ list_layer_clips(
 	size_t at;
 	int count;
 	int clips;
+	int cuts;
 
 	/* The clipping ancestors it does not escape, nearest first, up to the box of the innermost open group (its own clip is inside the group). */
 	count = layout_layer_clips(layer, around, LAYOUT_CLIP_DEPTH);
@@ -20334,14 +20343,51 @@ list_layer_clips(
 	}
 
 	/* The clips, the outermost first, each moved as the box of the clip is. */
-	for (clips = count; push && clips > 0; clips--) {
+	for (clips = count; clips > 0; clips--) {
 		list_pin_box(walk, around[clips - 1]);
 		at = walk->list->items.count;
 		list_clip(walk, around[clips - 1]);
 		list_clip_scale(walk, at, around[clips - 1], top);
 	}
 
+	/* The clip-paths. */
+	cuts = list_layer_cuts(walk, layer, top);
+
 	/* Reports how many there are. */
+	return count + cuts;
+}
+
+/*
+ * Adds the clips of the clip-paths and the clip: rect() of the boxes around a
+ * layer up to top (NULL: up to the root), each scaled as the content of its
+ * box is, and reports how many were added: they cut all that is inside the
+ * box, wherever its containing block is.  Those of the boxes around that of
+ * an open group were added before that group.
+ * https://drafts.fxtf.org/css-masking-1/#the-clip-path
+ */
+static int
+list_layer_cuts(
+	struct list_walk *walk,
+	const struct layout_box *layer,
+	const struct layout_box *top)
+{
+	const struct layout_box *grouped;
+	const struct layout_box *up;
+	size_t at;
+	int count;
+
+	/* Each box up to that of the open group or the top; an inline box's clip-path cuts what is in its lines alone. */
+	grouped = list_group_open(walk);
+	count = 0;
+	for (up = layer; up != NULL && up != grouped && up != top;) {
+		up = layout_above(up);
+		if (up == NULL || up->kind == LAYOUT_INLINE || (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect))
+			continue;
+		list_pin_box(walk, up);
+		at = walk->list->items.count;
+		count += list_clip_path(walk, up);
+		list_clip_scale(walk, at, up, top);
+	}
 	return count;
 }
 
@@ -20709,7 +20755,7 @@ list_vt_paint(
 			fade = list_layer_opacity(&sub, layer, NULL);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
-			clips = list_layer_clips(&sub, layer, NULL, 1);
+			clips = list_layer_clips(&sub, layer, NULL);
 			first = sub.list->items.count;
 			list_layer_turn(&sub, turn);
 			list_layer_scale(&sub, first, layer, NULL);
@@ -20759,7 +20805,7 @@ list_vt_paint(
 			fade = list_layer_opacity(&sub, layer, capture);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
-			clips = list_layer_clips(&sub, layer, capture, 1);
+			clips = list_layer_clips(&sub, layer, capture);
 			first = sub.list->items.count;
 			if (layer->kind == LAYOUT_INLINE || layer->kind == LAYOUT_REPLACED)
 				list_layer_turn(&sub, turn);

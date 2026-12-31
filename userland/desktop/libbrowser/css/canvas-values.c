@@ -520,8 +520,8 @@ canvas_font_size(
  * shorthand: [italic | oblique [angle]] [small-caps] [weight] [stretch] size
  * [/ line-height] family[, family...], with white space allowed around it.
  * The line height and the stretch a canvas does not use are read and
- * dropped (small-caps is kept in the reading but not drawn with).  relative is what an em of the size stands for (the canvas's
- * own font size), root what a rem stands for.
+ * dropped.  relative is what an em of the size stands for (the canvas's own
+ * font size), root what a rem stands for.
  *
  * Returns 0 with the font, or EINVAL for text that is not a font, or
  * ENOMEM.
@@ -556,11 +556,9 @@ css_canvas_font(
 	int faced;
 	int pieces;
 	int ignored;
-	int small_caps;
 	int error;
 
 	/* The text as tokens, without the end that every list has. */
-	small_caps = 0;
 	wb_arena_init(&arena, 0);
 	error = css_tokenize(&arena, units, length, &tokens, &count);
 	if (error != 0) {
@@ -609,7 +607,7 @@ css_canvas_font(
 				ignored = 1;
 		}
 		if (canvas_token_is(token, "small-caps"))
-			small_caps = 1;
+			made.small_caps = 1;
 		if (!ignored)
 			break;
 		index++;
@@ -641,7 +639,7 @@ css_canvas_font(
 	prefix[0] = '\0';
 	if (made.italic)
 		strcat(prefix, "italic ");
-	if (small_caps)
+	if (made.small_caps)
 		strcat(prefix, "small-caps ");
 	if (made.weight == 700)
 		strcat(prefix, "bold ");
