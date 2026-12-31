@@ -1,0 +1,201 @@
+# The remotefiles domain's texts in zh (mk/tools/tr.py update).
+# userland/desktop/locale/remotefiles.keys:3
+msg	The server "{1}" could not be found.	找不到服务器“{1}”。
+# userland/desktop/locale/remotefiles.keys:4
+msg	"{1}" does not accept connections on port {2}.	“{1}”不接受端口 {2} 上的连接。
+# userland/desktop/locale/remotefiles.keys:5
+msg	"{1}" cannot be reached. Check the network.	无法到达“{1}”，请检查网络。
+# userland/desktop/locale/remotefiles.keys:6
+msg	"{1}" is not answering.	“{1}”没有响应。
+# userland/desktop/locale/remotefiles.keys:7
+msg	The user name or the password is not right.	用户名或密码不正确。
+# userland/desktop/locale/remotefiles.keys:8
+msg	"{1}" does not offer a way to sign in that this computer knows.	“{1}”没有提供本机支持的登录方式。
+# userland/desktop/locale/remotefiles.keys:9
+msg	The key of "{1}" is not the one seen before. Someone may be posing as it, or it was set up again.	“{1}”的密钥与以前不同。可能有人冒充它，也可能它被重新设置过。
+# userland/desktop/locale/remotefiles.keys:10
+msg	"{1}" has no shared folder named "{2}".	“{1}”没有名为“{2}”的共享文件夹。
+# userland/desktop/locale/remotefiles.keys:11
+msg	"{1}" and this computer have no way to connect in common.	“{1}”与本机没有共同的连接方式。
+# userland/desktop/locale/remotefiles.keys:12
+msg	"{1}" is too old. SMB 2.1 or later is needed.	“{1}”太旧，需要 SMB 2.1 或更高版本。
+# userland/desktop/locale/remotefiles.keys:13
+msg	The folder is not there.	该文件夹不存在。
+# userland/desktop/locale/remotefiles.keys:14
+msg	{1} does not know the name "{2}", but it lets guests in.	{1} 不认识名称“{2}”，但允许访客连接。
+# userland/desktop/locale/remotefiles.keys:15
+msg	The server does not let you open this folder.	服务器不允许你打开此文件夹。
+# userland/desktop/locale/remotefiles.keys:16
+msg	"{1}" is not empty, so the server cannot be shown there.	“{1}”不为空，无法在那里显示服务器。
+# userland/desktop/locale/remotefiles.keys:17
+msg	Too many servers are connected already.	已连接的服务器过多。
+# userland/desktop/locale/remotefiles.keys:18
+msg	"{1}" does not offer its files over SFTP.	“{1}”不通过 SFTP 提供文件。
+# userland/desktop/locale/remotefiles.keys:19
+msg	The connection to "{1}" ended.	与“{1}”的连接已结束。
+# userland/desktop/locale/remotefiles.keys:20
+msg	The server could not be shown as a folder.	无法将服务器显示为文件夹。
+# userland/desktop/locale/remotefiles.keys:21
+msg	The connection did not work.	连接未成功。
+# userland/desktop/locale/remotefiles.keys:23
+msg	Needs your password.	需要你的密码。
+# userland/desktop/locale/remotefiles.keys:24
+msg	The server's key is new. Check it before connecting.	服务器的密钥是新的，请在连接前确认。
+# userland/desktop/remotefiles/act.c:362, userland/desktop/remotefiles/form.c:608, userland/desktop/remotefiles/view-detail.c:241
+msg	Remote Files did not start.	远程文件未能启动。
+# userland/desktop/remotefiles/act.c:368, userland/desktop/remotefiles/form.c:618, userland/desktop/remotefiles/form.c:2259
+msg	It could not be done: {1}	操作未能完成: {1}
+# userland/desktop/remotefiles/ask.c:214
+msg	Unlock the key {1}	解锁密钥 {1}
+# userland/desktop/remotefiles/ask.c:216
+msg	{1} is new to this computer	本机首次连接 {1}
+# userland/desktop/remotefiles/ask.c:218
+msg	Sign in to {1}	登录到 {1}
+# userland/desktop/remotefiles/ask.c:225
+msg	Check that this is its key:	请确认这是它的密钥：
+# userland/desktop/remotefiles/ask.c:235
+msg	Passphrase	密码短语
+# userland/desktop/remotefiles/ask.c:236
+msg	The passphrase was not right. Try again.	密码短语不正确，请重试。
+# userland/desktop/remotefiles/ask.c:238, userland/desktop/remotefiles/form.c:798, userland/desktop/remotefiles/form.c:1513
+msg	Password	密码
+# userland/desktop/remotefiles/ask.c:239
+msg	The password was not right. Try again.	密码不正确，请重试。
+# userland/desktop/remotefiles/ask.c:319, userland/desktop/remotefiles/ask.c:347, userland/desktop/remotefiles/form.c:1384
+msg	Cancel	取消
+# userland/desktop/remotefiles/ask.c:322, userland/desktop/remotefiles/ask.c:350, userland/desktop/remotefiles/form.c:1398
+msg	Connect	连接
+# userland/desktop/remotefiles/form.c:610
+msg	Another server has this name.	已有同名的服务器。
+# userland/desktop/remotefiles/form.c:613
+msg	No more than {1} servers can be kept.	最多可保存 {1} 个服务器。
+# userland/desktop/remotefiles/form.c:659, userland/desktop/remotefiles/form.c:2195
+msg	This server does not show its shared folders. Type the name.	此服务器不显示其共享文件夹，请输入名称。
+# userland/desktop/remotefiles/form.c:781, userland/desktop/remotefiles/view-list.c:209
+msg	New Server	新服务器
+# userland/desktop/remotefiles/form.c:783
+msg	Edit Server	编辑服务器
+# userland/desktop/remotefiles/form.c:791
+msg	Enter the server, or paste an address such as sftp://user@host/folder.	输入服务器，或粘贴 sftp://user@host/folder 这样的地址。
+# userland/desktop/remotefiles/form.c:796, userland/desktop/remotefiles/form.c:1511
+msg	Server	服务器
+# userland/desktop/remotefiles/form.c:797, userland/desktop/remotefiles/form.c:1512
+msg	User Name	用户名
+# userland/desktop/remotefiles/form.c:798
+msg	Asked when connecting	连接时询问
+# userland/desktop/remotefiles/form.c:803, userland/desktop/remotefiles/form.c:1519
+msg	Shared Folder	共享文件夹
+# userland/desktop/remotefiles/form.c:803
+msg	Choose after signing in	登录后选择
+# userland/desktop/remotefiles/form.c:806, userland/desktop/remotefiles/form.c:830, userland/desktop/remotefiles/form.c:1515
+msg	Folder	文件夹
+# userland/desktop/remotefiles/form.c:806
+msg	Home folder	主文件夹
+# userland/desktop/remotefiles/form.c:811, userland/desktop/remotefiles/form.c:1514
+msg	Name	名称
+# userland/desktop/remotefiles/form.c:814
+msg	More Options	更多选项
+# userland/desktop/remotefiles/form.c:826, userland/desktop/remotefiles/form.c:1516
+msg	Port	端口
+# userland/desktop/remotefiles/form.c:828, userland/desktop/remotefiles/form.c:1520
+msg	Domain	域
+# userland/desktop/remotefiles/form.c:832, userland/desktop/remotefiles/form.c:1517
+msg	Key File	密钥文件
+# userland/desktop/remotefiles/form.c:832
+msg	The usual keys in ~/.ssh	~/.ssh 中的常用密钥
+# userland/desktop/remotefiles/form.c:838, userland/desktop/remotefiles/view-detail.c:923
+msg	Connect when I log in	登录时连接
+# userland/desktop/remotefiles/form.c:839, userland/desktop/remotefiles/view-detail.c:925
+msg	Remember the password	记住密码
+# userland/desktop/remotefiles/form.c:867, userland/desktop/remotefiles/form.c:870, userland/desktop/remotefiles/form.c:1510
+msg	Type	类型
+# userland/desktop/remotefiles/form.c:1149
+msg	Not all shared folders are shown.	未显示全部共享文件夹。
+# userland/desktop/remotefiles/form.c:1315, userland/desktop/remotefiles/view-detail.c:500, userland/desktop/remotefiles/view-list.c:304
+msg	Connecting...	正在连接...
+# userland/desktop/remotefiles/form.c:1328, userland/desktop/remotefiles/view-detail.c:649
+msg	What is sent and received as a guest is not protected.	以访客身份收发的内容不受保护。
+# userland/desktop/remotefiles/form.c:1334, userland/desktop/remotefiles/view-detail.c:698
+msg	Details	详情
+# userland/desktop/remotefiles/form.c:1390
+msg	Save	保存
+# userland/desktop/remotefiles/form.c:1400, userland/desktop/remotefiles/view-detail.c:653
+msg	Connect as Guest	以访客身份连接
+# userland/desktop/remotefiles/form.c:1555
+msg	Discard	放弃
+# userland/desktop/remotefiles/form.c:1557
+msg	Discard the changes?	要放弃更改吗？
+# userland/desktop/remotefiles/form.c:1680, userland/desktop/remotefiles/form.c:1696, userland/desktop/remotefiles/form.c:1784
+msg	This server's name cannot be used.	不能使用此服务器名称。
+# userland/desktop/remotefiles/form.c:1777
+msg	Enter a server.	请输入服务器。
+# userland/desktop/remotefiles/form.c:1793, userland/desktop/remotefiles/form.c:1805, userland/desktop/remotefiles/form.c:2219
+msg	This user name cannot be used.	不能使用此用户名。
+# userland/desktop/remotefiles/form.c:1814
+msg	Enter the shared folder.	请输入共享文件夹。
+# userland/desktop/remotefiles/form.c:1821, userland/desktop/remotefiles/form.c:2231, userland/desktop/remotefiles/form.c:2236
+msg	This folder cannot be used.	不能使用此文件夹。
+# userland/desktop/remotefiles/form.c:1835, userland/desktop/remotefiles/form.c:2248
+msg	Enter a port from 1 to 65535.	请输入 1 到 65535 之间的端口。
+# userland/desktop/remotefiles/form.c:1845, userland/desktop/remotefiles/form.c:2243
+msg	Enter the key file's full path.	请输入密钥文件的完整路径。
+# userland/desktop/remotefiles/form.c:1855, userland/desktop/remotefiles/form.c:2253
+msg	This name cannot be used.	不能使用此名称。
+# userland/desktop/remotefiles/view-detail.c:233
+msg	The list of servers cannot be read, so it is left as it is.	无法读取服务器列表，因此未作更改。
+# userland/desktop/remotefiles/view-detail.c:243, userland/desktop/remotefiles/view-detail.c:788
+msg	Try Again	重试
+# userland/desktop/remotefiles/view-detail.c:255, userland/desktop/remotefiles/view-detail.c:489, userland/desktop/remotefiles/view-list.c:293
+msg	Starting...	正在启动...
+# userland/desktop/remotefiles/view-detail.c:258
+msg	No servers yet	还没有服务器
+# userland/desktop/remotefiles/view-detail.c:258
+msg	Add a server to open its files like a folder of this computer.	添加服务器后，可以像打开本机文件夹一样打开其中的文件。
+# userland/desktop/remotefiles/view-detail.c:260, userland/desktop/remotefiles/view-list.c:166
+msg	Add Server	添加服务器
+# userland/desktop/remotefiles/view-detail.c:496, userland/desktop/remotefiles/view-list.c:300
+msg	Connected	已连接
+# userland/desktop/remotefiles/view-detail.c:503, userland/desktop/remotefiles/view-list.c:307
+msg	Offline	离线
+# userland/desktop/remotefiles/view-detail.c:509, userland/desktop/remotefiles/view-list.c:313
+msg	Needs an answer	需要你回答
+# userland/desktop/remotefiles/view-detail.c:518, userland/desktop/remotefiles/view-list.c:322
+msg	Could not connect	无法连接
+# userland/desktop/remotefiles/view-detail.c:524, userland/desktop/remotefiles/view-list.c:328
+msg	Not connected	未连接
+# userland/desktop/remotefiles/view-detail.c:616
+msg	Trying again by itself.	正在自动重试。
+# userland/desktop/remotefiles/view-detail.c:779
+msg	Open in Files	在文件中打开
+# userland/desktop/remotefiles/view-detail.c:781, userland/desktop/remotefiles/view-detail.c:790
+msg	Disconnect	断开连接
+# userland/desktop/remotefiles/view-detail.c:836
+msg	Address	地址
+# userland/desktop/remotefiles/view-detail.c:837
+msg	On This Computer	在本机上的位置
+# userland/desktop/remotefiles/view-detail.c:838
+msg	Free Space	可用空间
+# userland/desktop/remotefiles/view-detail.c:856
+msg	{1} free of {2}	共 {2}，可用 {1}
+# userland/desktop/remotefiles/view-detail.c:861
+msg	The files can be read, but not changed.	文件只能读取，不能更改。
+# userland/desktop/remotefiles/view-detail.c:1020
+msg	Edit	编辑
+# userland/desktop/remotefiles/view-detail.c:1024, userland/desktop/remotefiles/view.c:886
+msg	Remove	移除
+# userland/desktop/remotefiles/view-detail.c:1030
+msg	Disconnect first to change the address or the name.	要更改地址或名称，请先断开连接。
+# userland/desktop/remotefiles/view-list.c:155
+msg	Servers	服务器
+# userland/desktop/remotefiles/view.c:884
+msg	Remove {1}?	要移除 {1} 吗？
+# userland/desktop/remotefiles/view.c:885
+msg	The files on the server stay as they are. The saved password and the copies on this computer are removed.	服务器上的文件保持不变，将移除保存的密码和本机上的副本。
+# userland/desktop/remotefiles/view.c:890
+msg	Disconnect {1}?	要断开 {1} 吗？
+# userland/desktop/remotefiles/view.c:891
+plural	{1} file is open. The program that uses it will get errors.	{1} files are open. The programs that use them will get errors.	有 {1} 个文件处于打开状态，使用它们的程序会出错。
+# userland/desktop/remotefiles/view.c:894
+msg	Disconnect Anyway	仍然断开
+# userland/desktop/remotefiles/window.c:235, userland/desktop/remotefiles/window.c:450
+msg	Remote Files	远程文件

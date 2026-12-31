@@ -2166,7 +2166,7 @@ field.
 
 Mail (`folders`, `messages`), Calendar (`calendars`, right-hand `panel`), Music
 (`albums`), Photos (`lists`), Phone (`contacts`), Calculator (right-hand
-`history`), and Files (`places`, pointer
+`history`), Remote Files (`servers`), and Files (`places`, pointer
 and touch only) let the user resize their side panes by dragging the gaps
 between cards, double-clicking or double-tapping a gap to return to the
 default, or moving a focused gap with the keyboard.

@@ -482,6 +482,10 @@ test_without(void)
 	check(shows("Remote Files did not start.") && button("Try Again") != NULL && button("Connect") == NULL, "absent");
 	check(press("Try Again") && strcmp(last_request(), "need") == 0, "absent: Try Again");
 
+	/* A narrow window shows the list alone, which says why too. */
+	start(340, TALLEST, LOOK_LIGHT);
+	check(button("Try Again") == NULL && shows("Remote Files did not start."), "absent, narrow: the list says why");
+
 	fake_reset();
 	fake_client.broken = 1;
 	start(860, TALLEST, LOOK_LIGHT);

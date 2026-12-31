@@ -43,6 +43,7 @@
 /* What the parent does for the requests. */
 struct rf_requests_calls {
 	void (*notify)(void *context, const char *title, const char *body);
+	const char *(*words)(void *context, const char *english);	/* a notification's words in the user's language; NULL: English */
 	void (*hold)(void *context);	/* a registration is there: keep the held marker */
 	void *context;
 };
