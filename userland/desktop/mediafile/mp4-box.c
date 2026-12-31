@@ -842,8 +842,12 @@ read_audio_entry(
 		compared = memcmp(child.type, "dOps", 4);
 		if (compared == 0) {
 			error = keep_opus_head(&child, info);
-			if (error != 0)
+			if (error == ENOMEM)
 				return error;
+
+			/* A damaged header leaves the sound without a codec; the file's other tracks still play. */
+			if (error != 0)
+				info->codec = MEDIA_CODEC_UNKNOWN;
 
 			/* Succeeded: the dOps is the last box read. */
 			return 0;

@@ -159,7 +159,7 @@ static void test_colour_case(int has_matrix, unsigned matrix, int has_range, uns
 static void test_encoded(void);
 static void mp4_build(struct test_buffer *file, const char *handler, const char *entry, const struct test_buffer *entry_body);
 static void test_dops(void);
-static void test_dops_case(const char *what, const unsigned char *dops, size_t size, int want_error, const unsigned char *head, size_t head_size);
+static void test_dops_case(const char *what, const unsigned char *dops, size_t size, unsigned want_codec, const unsigned char *head, size_t head_size);
 static void test_vpcc(void);
 static void test_vpcc_case(const char *what, const char *colr, unsigned colr_size, int colr_first, unsigned vpcc_version, unsigned vpcc_matrix, unsigned vpcc_range, int want_present, unsigned want_matrix, int want_full);
 static void test_edges(void);
@@ -1244,13 +1244,13 @@ mp4_build(
 	buffer_free(&ftyp);
 }
 
-/* One dOps box and the header the track then keeps. */
+/* One dOps box, the codec the track then has and the header it keeps (none for a damaged box). */
 static void
 test_dops_case(
 	const char *what,
 	const unsigned char *dops,
 	size_t size,
-	int want_error,
+	unsigned want_codec,
 	const unsigned char *head,
 	size_t head_size)
 {
@@ -1275,13 +1275,14 @@ test_dops_case(
 	memset(&built, 0, sizeof(built));
 	mp4_build(&built, "soun", "Opus", &body);
 
-	/* What the reader makes of it. */
+	/* The file opens whatever the box holds. */
 	error = open_memory(&memory, built.data, built.length, &file);
-	test_check(error == want_error, what, error, want_error);
+	test_check(error == 0, what, error, 0);
 	if (error == 0) {
 		track = media_file_track(file, 0U);
+		test_check((unsigned)track->codec == want_codec, what, (long long)track->codec, (long long)want_codec);
 		test_check(track->private_size == head_size, what, (long long)track->private_size, (long long)head_size);
-		if (track->private_size == head_size) {
+		if (track->private_size == head_size && head_size != 0U) {
 			compared = memcmp(track->private_data, head, head_size);
 			test_check(compared == 0, what, compared, 0);
 		}
@@ -1306,22 +1307,22 @@ test_dops(void)
 	unsigned char bad[19];
 
 	/* Mono or stereo of family 0, a negative gain, and six channels of family 1. */
-	test_dops_case("dOps stereo", stereo, sizeof(stereo), 0, stereo_head, sizeof(stereo_head));
-	test_dops_case("dOps negative gain", negative, sizeof(negative), 0, negative_head, sizeof(negative_head));
-	test_dops_case("dOps six channels", six, sizeof(six), 0, six_head, sizeof(six_head));
+	test_dops_case("dOps stereo", stereo, sizeof(stereo), MEDIA_CODEC_OPUS, stereo_head, sizeof(stereo_head));
+	test_dops_case("dOps negative gain", negative, sizeof(negative), MEDIA_CODEC_OPUS, negative_head, sizeof(negative_head));
+	test_dops_case("dOps six channels", six, sizeof(six), MEDIA_CODEC_OPUS, six_head, sizeof(six_head));
 
-	/* Refused: a version, a count of channels, a short box, a short mapping. */
+	/* A sound of no codec: a version, a count of channels, a short box, a short mapping. */
 	memcpy(bad, stereo, sizeof(stereo));
 	bad[0] = 1;
-	test_dops_case("dOps version", bad, sizeof(stereo), EINVAL, NULL, 0U);
+	test_dops_case("dOps version", bad, sizeof(stereo), MEDIA_CODEC_UNKNOWN, NULL, 0U);
 	memcpy(bad, stereo, sizeof(stereo));
 	bad[1] = 3;
-	test_dops_case("dOps three channels of family 0", bad, sizeof(stereo), EINVAL, NULL, 0U);
+	test_dops_case("dOps three channels of family 0", bad, sizeof(stereo), MEDIA_CODEC_UNKNOWN, NULL, 0U);
 	memcpy(bad, stereo, sizeof(stereo));
 	bad[1] = 0;
-	test_dops_case("dOps no channels", bad, sizeof(stereo), EINVAL, NULL, 0U);
-	test_dops_case("dOps short", stereo, 10U, EINVAL, NULL, 0U);
-	test_dops_case("dOps short mapping", six, sizeof(six) - 1U, EINVAL, NULL, 0U);
+	test_dops_case("dOps no channels", bad, sizeof(stereo), MEDIA_CODEC_UNKNOWN, NULL, 0U);
+	test_dops_case("dOps short", stereo, 10U, MEDIA_CODEC_UNKNOWN, NULL, 0U);
+	test_dops_case("dOps short mapping", six, sizeof(six) - 1U, MEDIA_CODEC_UNKNOWN, NULL, 0U);
 }
 
 /* One VP9 sample entry and what the track then says of its colour. */
