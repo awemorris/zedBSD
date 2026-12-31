@@ -100,7 +100,7 @@
 #define CHECK_GROUP_CALLS	8	/* the scratch slots and the C calls */
 #define CHECK_GROUP_NESTED	9	/* machine code called from machine code: the registers the exit gives back */
 
-#define CHECK_GROUP_DOUBLES	10	/* the operations on doubles */
+#define CHECK_GROUP_DOUBLES	10	/* the operations on doubles and singles */
 
 /* The words of the block the functions work in, and where in it REGS and CONSTS point. */
 #define CHECK_WORDS		128U
@@ -4768,6 +4768,8 @@ check_model_double(
 	uint32_t single;
 	float first;
 	float second;
+	uint64_t first_bits;
+	uint64_t second_bits;
 	double value;
 	int32_t whole;
 	unsigned f;
@@ -4826,7 +4828,9 @@ check_model_double(
 		/* A double holds every single exactly, a NaN as a NaN. */
 		first = check_float_of((uint32_t)a);
 		second = check_float_of((uint32_t)b);
-		holds = check_fcondition(c->fcond, check_double_bits((double)first), check_double_bits((double)second));
+		first_bits = check_double_bits((double)first);
+		second_bits = check_double_bits((double)second);
+		holds = check_fcondition(c->fcond, first_bits, second_bits);
 		flag = CHECK_NOT_TAKEN;
 		if (holds != 0)
 			flag = CHECK_TAKEN;
