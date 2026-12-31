@@ -324,9 +324,13 @@ not a diagnostic record and is drawn as before.
 | `mali` | the Arm Mali GPU driver |
 | `ghci` | the GHCI GPU driver |
 | `venus` | the virtio-gpu Venus driver |
-| `boot` | what the log measured of the boot (see below) |
+| `boot` | the steps of the boot with their times, and what the log measured of it (see below) |
 | `hal` | what the HAL read and measured while it brought the machine up (see below) |
 | `ucsi` | the UCSI (USB Type-C) driver |
+| `platform` | the Raspberry Pi's board, SoC and PCIe drivers |
+| `storage` | the SD card controller drivers |
+| `usb` | the USB host controller, core and class drivers |
+| `net` | the Ethernet, Wi-Fi and Bluetooth chip drivers, USB ones included |
 | `gpu` | the nine GPU drivers above (not `boot`) |
 | `all` | every class |
 | `off` | no class (it adds nothing to a list) |
@@ -369,7 +373,7 @@ not a diagnostic record and is drawn as before.
   class `boot` (it is drawn only with `kmsg.debug=boot` or `all`):
 
   ```text
-  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0); 0 records not timed
+  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0, platform 0, storage 0, usb 0, net 0); 0 records not timed
   ```
 
   The counts are totals since the log started. The first two numbers are the
