@@ -163,7 +163,7 @@ static int hit_clipped_out(const struct layout_box *box, layout_unit x, layout_u
 static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_clip_path_out(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_shape_out(const struct layout_clip_shape *shape, layout_unit origin_x, layout_unit origin_y, layout_unit x, layout_unit y);
-static int hit_outline_out(const struct layout_box *box, float x, float y);
+static int hit_outline_out(const struct layout_tree *tree, const struct layout_box *box, float x, float y);
 static int hit_inline_clip_out(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *from, layout_unit x, layout_unit y, int whole);
 static int hit_piece_holds(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *piece, layout_unit x, layout_unit y);
 static int hit_inline_reach(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *node, layout_unit *top, layout_unit *bottom);
@@ -1073,12 +1073,13 @@ hit_clip_path_out(
 		return 0;
 	if (hit_shape_out(&shape, box->x, box->y, x, y))
 		return 1;
-	return hit_outline_out(box, layout_to_px(x - box->x), layout_to_px(y - box->y));
+	return hit_outline_out(tree, box, layout_to_px(x - box->x), layout_to_px(y - box->y));
 }
 
-/* Tells whether a point (in pixels from a box's border box's top left) is outside the outline of its polygon(), path() or shape(). */
+/* Tells whether a point (in pixels from a box's border box's top left) is outside the outline its clip-path clips to. */
 static int
 hit_outline_out(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	float x,
 	float y)
@@ -1099,7 +1100,7 @@ hit_outline_out(
 	/* An outline that cannot be had (or none) leaves the rectangle's answer. */
 	vec_lines_init(&lines);
 	out = 0;
-	if (layout_clip_path_outline(box, &lines, &evenodd, &found) != 0 || !found) {
+	if (layout_clip_path_outline(tree, box, &lines, &evenodd, &found) != 0 || !found) {
 		vec_lines_release(&lines);
 		return 0;
 	}

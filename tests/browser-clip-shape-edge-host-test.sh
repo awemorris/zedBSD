@@ -33,7 +33,7 @@ for name, clip in (
     data = open(picture, 'rb').read()
     pixels = data[-120 * 120 * 3:]
     got = [pixels[(y * 120 + x) * 3] for x, y in ((10, 30), (60, 30), (30, 10), (30, 60), (30, 30), (9, 30), (61, 30))]
-    good = all(100 <= one <= 155 for one in got[:4]) and got[4:] == [0, 255, 255]
+    good = all(120 <= one <= 135 for one in got[:4]) and got[4:] == [0, 255, 255]
     print('%s %s %s' % ('PASS' if good else 'FAIL', name, got))
     failed += not good
 sys.exit(failed != 0)

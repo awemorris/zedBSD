@@ -167,6 +167,9 @@ webgpu_device_lose(
 		reply.state = 1;
 	reply.text = webgpu_text_copy(text, WEBGPU_ERROR_ROOM - 1U);
 	webgpu_session_reply(session, &reply);
+
+	/* What waited for the device is over; this may give up its last hold. */
+	webgpu_session_waits_lost(session, device);
 }
 
 /*

@@ -7,8 +7,9 @@
 
 /*
  * A backend of the WebGPU device layer that touches no GPU: a buffer's
- * contents are kept in memory and really written and read, a submit only moves
- * the serial on, and any operation can be made to fail.
+ * contents are kept in memory of the buffer's size, zero at first, and really
+ * written and read, a submit only moves the serial on, and any operation can be
+ * made to fail.
  */
 
 #ifndef BROWSER_WEBGPU_NULL_H

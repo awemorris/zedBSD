@@ -31,6 +31,7 @@ main(void)
 {
 	/* Each group of checks in turn. */
 	test_device_cases();
+	test_buffer_cases();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
