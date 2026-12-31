@@ -160,6 +160,8 @@ struct vm_raw_host {
  * The memory, the globals, the functions and the tables belong to the host,
  * whose class traces the functions and the tables; the loop reads the memory
  * and its size again after every call of the host and of another function.
+ * The memory and the places of the globals are set before a function of the
+ * instance runs and never change, so the machine code keeps their addresses.
  */
 struct vm_raw_instance {
 #if VM_HEAP_NEW

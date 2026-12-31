@@ -247,6 +247,8 @@ struct vm_jit_bl {
 	uint32_t unwind;		/* vm_masm_unwind's, once the code is written */
 	uint8_t no_fuse;		/* a comparison does not jump on through the conditional jump after it (the optimizing compiler's) */
 	uint8_t raw;			/* a unit of WebAssembly's: its words are vm/raw-ops.inc's */
+	const struct vm_raw_instance *instance;	/* the raw unit's, while it is compiled: only addresses that never change are taken from it */
+	uint32_t raw_memory;		/* the constant table's entry of its memory (0 until one is asked for) */
 	const struct vm_jit_feedback *feedback;	/* the unit's table to record into, or NULL when the code records nothing */
 };
 
@@ -341,6 +343,9 @@ const void *VM_JIT_ABI vm_jit_return(struct interpreter *run, uint64_t *out, con
 int vm_jit_raw_template(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 void vm_jit_raw_step(struct vm_jit_bl *bl, uint32_t pc);
 int vm_jit_raw_ends(uint32_t operation);
+
+/* The templates of the memory's instructions and of the globals (baseline-raw-memory.c): as vm_jit_raw_template. */
+int vm_jit_raw_memory(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 
 /* The C functions their machine code calls: the instruction at run->pc, which goes on at the next one, or wherever the run is then (INTERPRETER_AGAIN). */
 int VM_JIT_ABI vm_jit_raw_next(struct interpreter *run);

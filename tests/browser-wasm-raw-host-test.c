@@ -15,8 +15,10 @@
  * with 128-bit numbers and bit by bit), throws and traps through several
  * frames, a request to end, and the collector keeping and following what a
  * reference register holds; and, where the heap compiles these units to
- * machine code, that a loop's unit is compiled, traps the same compiled, and
- * that the collector follows a reference a compiled call passes.
+ * machine code, that a loop's unit is compiled, traps the same compiled, that
+ * the collector follows a reference a compiled call passes, and that the
+ * machine code of the comparisons, the shifts and the operations with an
+ * immediate answers as the interpreter does.
  */
 
 #include "vm/vm.h"
@@ -223,6 +225,8 @@ static void test_young_object(struct vm_weak *weak, const char *tag);
 static void test_collecting(void);
 static int test_compiled_tier(const vm_value *function);
 static void test_compiled(void);
+static void test_templates(void);
+static void test_template(uint32_t op, uint32_t width, int immediate, uint32_t destination);
 static void test_recursion(void);
 static void test_exits(void);
 static void test_mutant(const struct vm_code *model, unsigned *made, unsigned *other);
@@ -331,6 +335,8 @@ main(
 	/* Every group, each under an alarm; the compiled units first, while the code region has room. */
 	alarm(TEST_CASE_SECONDS);
 	test_compiled();
+	alarm(TEST_CASE_SECONDS);
+	test_templates();
 	alarm(TEST_CASE_SECONDS);
 	test_checking();
 	alarm(TEST_CASE_SECONDS);
@@ -2634,8 +2640,12 @@ test_memory_case(
 	status = test_run(*function, args, 0, results, 1);
 	test_check(status == 0 && results[0] == 2, "memory.size", "two pages of 64 KiB are 2");
 
-	/* An instance without a memory has none of any byte. */
+	/* An instance without a memory has none of any byte; a unit keeps the memory its instance was made with. */
 	test_instance->raw.memory = &vm_raw_no_memory;
+	test_begin();
+	test_one(VM_RAW_MEMORY_SIZE, 0);
+	test_return(0);
+	function = test_make_numbers(1, 0, 1);
 	status = test_run(*function, args, 0, results, 1);
 	test_check(status == 0 && results[0] == 0, "no memory", "its size is 0");
 	test_begin();
@@ -4041,6 +4051,157 @@ test_compiled(
 	test_results[0] = VM_VALUE_NULL;
 	vm_weak_remove(test_heap, &kept);
 	test_row("compiled", "machine code of a loop, of a division's traps and of a call that collects");
+}
+
+/*
+ * One operation of two registers (or of one register and an immediate) as
+ * machine code against the interpreter's loop, over every pair of edge
+ * values: r2 = r0 op r1, or r0 = r0 op r1 when the destination is the left
+ * register.  The interpreter's answer is that of the same unit run with no
+ * unit counted, which is never compiled.
+ */
+static void
+test_template(
+	uint32_t op,
+	uint32_t width,
+	int immediate,
+	uint32_t destination)
+{
+	static const uint64_t edges32[] = {
+		0, 1, 0xFFFFFFFFULL, 0x7FFFFFFFULL, 0x80000000ULL, 31, 32, 33, 0x12345678ULL, 0x80000001ULL
+	};
+	static const uint64_t edges64[] = {
+		0, 1, 0xFFFFFFFFFFFFFFFFULL, 0x8000000000000000ULL, 0x7FFFFFFFFFFFFFFFULL, 0x80000000ULL, 0xFFFFFFFFULL,
+		32, 33, 0x100000000ULL
+	};
+	const uint64_t *edges;
+	uint64_t args[2];
+	uint64_t results[1];
+	uint64_t interpreted[1];
+	uint64_t high;
+	uint32_t wasm;
+	uint32_t index;
+	uint32_t other;
+	vm_value *compiled[10];
+	vm_value *plain[10];
+	vm_value *function;
+	vm_value *reference;
+	char what[128];
+	int status;
+	int tier;
+	int compiled_now;
+	unsigned warm;
+	unsigned wrong;
+	unsigned slot_mark;
+
+	/* The edges of the width, and the garbage above an i32's low half. */
+	edges = edges32;
+	high = 0x5A5A5A5A00000000ULL;
+	if (width == 64U) {
+		edges = edges64;
+		high = 0;
+	}
+
+	/* One unit for both, or one for each immediate. */
+	slot_mark = test_slot_count;
+	wasm = test_heap->jit.wasm;
+	for (other = 0; other < 10U; other++) {
+		if (immediate == 0 && other > 0U) {
+			compiled[other] = compiled[0];
+			plain[other] = plain[0];
+			continue;
+		}
+		test_begin();
+		if (immediate != 0) {
+			test_three(op, destination, VM_RAW_WORD(0, 0), (uint32_t)edges[other]);
+		} else {
+			test_binary(op, destination, 0, 1);
+		}
+		test_return(destination);
+		compiled[other] = test_make_in(&test_instance_slot, 3, 3, TEST_NUMBERS(2, 1), 0);
+		plain[other] = test_make_in(&test_instance_slot, 3, 3, TEST_NUMBERS(2, 1), 0);
+	}
+
+	/* Every pair of edges, the unit compiled by enough calls. */
+	wrong = 0;
+	tier = 1;
+	for (other = 0; other < 10U; other++) {
+		function = compiled[other];
+		reference = plain[other];
+		args[0] = high | edges[0];
+		args[1] = high | edges[other];
+		for (warm = 0; warm < 120U; warm++)
+			(void)test_run(*function, args, 2, results, 1);
+		compiled_now = test_compiled_tier(function);
+		if (!compiled_now)
+			tier = 0;
+		for (index = 0; index < 10U; index++) {
+			args[0] = high | edges[index];
+			args[1] = high | edges[other];
+			results[0] = 0xABABABABABABABABULL;
+			interpreted[0] = 0xCDCDCDCDCDCDCDCDULL;
+			status = test_run(*function, args, 2, results, 1);
+			test_heap->jit.wasm = 0;
+			if (status == 0)
+				status = test_run(*reference, args, 2, interpreted, 1);
+			test_heap->jit.wasm = wasm;
+			if (status != 0 || results[0] != interpreted[0]) {
+				if (wrong == 0)
+					printf("op %u: %llx %llx gave %llx (%d), not %llx\n", (unsigned)op,
+					    (unsigned long long)edges[index], (unsigned long long)edges[other],
+					    (unsigned long long)results[0], status, (unsigned long long)interpreted[0]);
+				wrong++;
+			}
+		}
+	}
+	snprintf(what, sizeof(what), "%s into r%u over every pair of edges", vm_raw_ops[op].name, (unsigned)destination);
+	test_check(wrong == 0, "templates", what);
+	test_check(tier, "templates", "the units have machine code");
+	test_slot_count = slot_mark;
+}
+
+/* The comparisons, the shifts and the operations with an immediate, compiled. */
+static void
+test_templates(
+	void)
+{
+	static const uint32_t binary32[] = {
+		VM_RAW_I32_ADD, VM_RAW_I32_SUB, VM_RAW_I32_AND, VM_RAW_I32_OR, VM_RAW_I32_XOR,
+		VM_RAW_I32_SHL, VM_RAW_I32_SHR_S, VM_RAW_I32_SHR_U, VM_RAW_I32_EQ, VM_RAW_I32_NE,
+		VM_RAW_I32_LT_S, VM_RAW_I32_LT_U, VM_RAW_I32_GT_S, VM_RAW_I32_GT_U, VM_RAW_I32_LE_S,
+		VM_RAW_I32_LE_U, VM_RAW_I32_GE_S, VM_RAW_I32_GE_U
+	};
+	static const uint32_t immediate32[] = {
+		VM_RAW_I32_ADD_IMM, VM_RAW_I32_AND_IMM, VM_RAW_I32_OR_IMM, VM_RAW_I32_XOR_IMM, VM_RAW_I32_SHL_IMM,
+		VM_RAW_I32_SHR_S_IMM, VM_RAW_I32_SHR_U_IMM, VM_RAW_I32_EQ_IMM, VM_RAW_I32_NE_IMM,
+		VM_RAW_I32_LT_S_IMM, VM_RAW_I32_LT_U_IMM, VM_RAW_I32_GT_S_IMM, VM_RAW_I32_GT_U_IMM,
+		VM_RAW_I32_LE_S_IMM, VM_RAW_I32_LE_U_IMM, VM_RAW_I32_GE_S_IMM, VM_RAW_I32_GE_U_IMM
+	};
+	static const uint32_t binary64[] = {
+		VM_RAW_I64_ADD, VM_RAW_I64_SUB, VM_RAW_I64_AND, VM_RAW_I64_OR, VM_RAW_I64_XOR,
+		VM_RAW_I64_EQ, VM_RAW_I64_NE, VM_RAW_I64_LT_S, VM_RAW_I64_LT_U, VM_RAW_I64_GT_S,
+		VM_RAW_I64_GT_U, VM_RAW_I64_LE_S, VM_RAW_I64_LE_U, VM_RAW_I64_GE_S, VM_RAW_I64_GE_U
+	};
+	uint32_t index;
+
+	/* Without compiled units there is nothing to compare. */
+	if (test_heap->jit.wasm == 0U)
+		return;
+
+	/* The two-register forms, into a third register and into the left one. */
+	for (index = 0; index < sizeof(binary32) / sizeof(binary32[0]); index++) {
+		test_template(binary32[index], 32, 0, 2);
+		test_template(binary32[index], 32, 0, 0);
+	}
+	for (index = 0; index < sizeof(binary64) / sizeof(binary64[0]); index++) {
+		test_template(binary64[index], 64, 0, 2);
+		test_template(binary64[index], 64, 0, 0);
+	}
+
+	/* The immediate forms. */
+	for (index = 0; index < sizeof(immediate32) / sizeof(immediate32[0]); index++)
+		test_template(immediate32[index], 32, 1, 2);
+	test_row("templates", "the machine code of the comparisons, the shifts and the immediates answers as the loop");
 }
 
 /*
