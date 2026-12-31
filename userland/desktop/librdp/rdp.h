@@ -207,6 +207,36 @@ struct rdp_server_config {
 struct rdp_client;
 struct rdp_server;
 
+/* The bitmap codecs that rdp_client_statistics counts. */
+enum rdp_codec_count {
+	RDP_COUNT_RAW,
+	RDP_COUNT_RFX,
+	RDP_COUNT_CLEAR,
+	RDP_COUNT_PLANAR,
+	RDP_COUNT_AVC420,
+	RDP_COUNT_CODECS
+};
+
+/* Numbers that describe a client's connection; none of them comes from a name or a picture. */
+struct rdp_client_statistics {
+	uint32_t credssp_version;	/* the server's, or 0 without NLA */
+	uint32_t caps_version;		/* of the graphics, or 0 */
+	uint32_t output_width;
+	uint32_t output_height;
+	uint32_t surface_width;		/* of the surface created last */
+	uint32_t surface_height;
+	uint32_t surfaces_created;
+	uint32_t channels_opened;
+	uint32_t channels_refused;
+	uint64_t frames;
+	uint64_t pictures[RDP_COUNT_CODECS];
+	uint64_t pixels[RDP_COUNT_CODECS];
+};
+
+/* Fills in the numbers of the connection so far. */
+void rdp_client_statistics(const struct rdp_client *client,
+			   struct rdp_client_statistics *statistics);
+
 /* Client lifecycle and I/O entry points. */
 struct rdp_client *rdp_client_create(const struct rdp_callbacks *cb,
 				     void *user);
