@@ -4905,7 +4905,8 @@ ml_failed_words(
 /*
  * Says why something failed, as the thread does in English: the server's or
  * the TLS library's words when there are any (ours of them translated), else
- * the failure's meaning.
+ * the failure's meaning.  TLS that is not offered or cannot be set up is
+ * always the meaning: the words said of it are ours, in English.
  */
 static void
 ml_failed_reason(
@@ -4916,9 +4917,11 @@ ml_failed_reason(
 {
 	const char *meaning;
 	const char *translated;
+	const char *detail;
 	char cut[124];
 	char number[16];
 	int differs;
+	int own;
 
 	/* An untrusted certificate, with the TLS library's words. */
 	if (error == ML_ERROR_UNTRUSTED) {
@@ -4927,8 +4930,23 @@ ml_failed_reason(
 		return;
 	}
 
-	/* The words said: a server's stay as they are. */
-	if (said[0] != '\0') {
+	/* A connection whose TLS did not start (tls.c's word before the colon is ours), with the TLS library's words. */
+	detail = NULL;
+	differs = strncmp(said, "handshake: ", 11U);
+	if (differs == 0)
+		detail = said + 11;
+	differs = strncmp(said, "setup: ", 7U);
+	if (differs == 0)
+		detail = said + 7;
+	if (error == EPROTO && detail != NULL) {
+		(void)snprintf(cut, sizeof(cut), "%.120s", detail);
+		(void)kl_tr_format(reason, size, kl_tr("the TLS connection could not be made ({1})"), cut, (const char *)NULL);
+		return;
+	}
+
+	/* The words said, unless the failure's meaning says them: a server's stay as they are. */
+	own = error == ML_ERROR_NO_TLS || error == EPROTONOSUPPORT;
+	if (said[0] != '\0' && !own) {
 		translated = kl_tr(said);
 		differs = strcmp(translated, said);
 		if (differs == 0)
