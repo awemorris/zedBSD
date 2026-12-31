@@ -141,7 +141,8 @@ struct klog_class_name {
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_PLATFORM) | \
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_STORAGE) | \
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_USB) | \
-			  KLOG_CLASS_BIT(KERN_LOG_CLASS_NET))
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_NET) | \
+			  KLOG_CLASS_BIT(KERN_LOG_CLASS_INPUT))
 
 /*
  * The names kmsg.debug= knows.  Adding a class adds a row to
@@ -659,7 +660,7 @@ kern_log_console_report(
 	    "kept off the console %u records, %llu bytes "
 	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, videocore %u, powervr %u, "
 	    "mali %u, ghci %u, venus %u, boot %u, hal %u, ucsi %u, "
-	    "platform %u, storage %u, usb %u, net %u); "
+	    "platform %u, storage %u, usb %u, net %u, input %u); "
 	    "%u records not timed\n",
 	    step,
 	    cost.drawn_records,
@@ -685,6 +686,7 @@ kern_log_console_report(
 	    cost.hidden_records[KERN_LOG_CLASS_STORAGE],
 	    cost.hidden_records[KERN_LOG_CLASS_USB],
 	    cost.hidden_records[KERN_LOG_CLASS_NET],
+	    cost.hidden_records[KERN_LOG_CLASS_INPUT],
 	    untimed);
 #else
 	/* The cost without times, which this platform does not count. */
@@ -694,7 +696,7 @@ kern_log_console_report(
 	    "kept off the console %u records, %llu bytes "
 	    "(i915 %u, xe %u, nvrtx %u, amdrdna %u, videocore %u, powervr %u, "
 	    "mali %u, ghci %u, venus %u, boot %u, hal %u, ucsi %u, "
-	    "platform %u, storage %u, usb %u, net %u)\n",
+	    "platform %u, storage %u, usb %u, net %u, input %u)\n",
 	    step,
 	    cost.drawn_records,
 	    (unsigned long long)cost.drawn_bytes,
@@ -715,7 +717,8 @@ kern_log_console_report(
 	    cost.hidden_records[KERN_LOG_CLASS_PLATFORM],
 	    cost.hidden_records[KERN_LOG_CLASS_STORAGE],
 	    cost.hidden_records[KERN_LOG_CLASS_USB],
-	    cost.hidden_records[KERN_LOG_CLASS_NET]);
+	    cost.hidden_records[KERN_LOG_CLASS_NET],
+	    cost.hidden_records[KERN_LOG_CLASS_INPUT]);
 #endif
 }
 

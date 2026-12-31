@@ -218,6 +218,7 @@ static double time_translation(const struct wasm_module *module);
 static void test_time(void);
 static void test_memory_failure(void);
 static void test_specification(void);
+static void test_exceptions(void);
 
 /* The host of this test's instances. */
 static const struct vm_raw_host test_host = { test_trap, test_function, test_ready, test_operation };
@@ -296,6 +297,7 @@ main(
 
 	/* The rest. */
 	test_limits();
+	test_exceptions();
 	test_time();
 	test_memory_failure();
 	test_mutants();
@@ -3490,6 +3492,190 @@ test_memory_failure(
 
 	printf("  %ld allocations failed one at a time\n", last);
 	check("memory failure: every allocation", good != 0 && last > 8 && which < 10000);
+	wasm_module_free(module);
+}
+
+/*
+ * try, catch, catch_all, rethrow, delegate and throw in a function with
+ * locals of both kinds, so that the reference registers are moved past the
+ * number registers: each word after an exception instruction is read and each
+ * reference register it names looked at, the unit is checked, and each
+ * allocation of the translation is made to fail, the list of handlers growing
+ * more than once.
+ */
+static void
+test_exceptions(
+	void)
+{
+	/* Types [externref] -> [externref] and [i32, externref] -> []; one function of the first; a tag of the second. */
+	static const uint8_t header[] = {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+	static const uint8_t types[] = {0x60, 0x01, 0x6f, 0x01, 0x6f, 0x60, 0x02, 0x7f, 0x6f, 0x00};
+	static const uint8_t functions[] = {0x00};
+	static const uint8_t tags[] = {0x00, 0x01};
+	/* A try that delegates to its try, whose catch and catch_all take and rethrow the exception. */
+	static const uint8_t nest[] = {
+		0x06, 0x40, 0x06, 0x40, 0x20, 0x01, 0x41, 0x01, 0x6a, 0x21, 0x01, 0x18, 0x00,
+		0x07, 0x00, 0x21, 0x02, 0x21, 0x01, 0x19, 0x09, 0x00, 0x0b
+	};
+	/* A throw caught by its tag, then a delegation out of the function, then the result. */
+	static const uint8_t tail[] = {
+		0x06, 0x40, 0x41, 0x07, 0x20, 0x02, 0x08, 0x00, 0x07, 0x00, 0x21, 0x02, 0x1a, 0x0b,
+		0x06, 0x40, 0x20, 0x01, 0x41, 0x01, 0x6a, 0x21, 0x01, 0x18, 0x00,
+		0x20, 0x00, 0x0b
+	};
+	static const uint32_t type_ids[TEST_TYPES];
+	struct vm_raw_instance instance;
+	struct wasm_module *module;
+	struct wasm_error error;
+	struct vm_code model;
+	struct blob body;
+	struct blob code;
+	struct blob bytes;
+	struct blob section;
+	uint32_t index;
+	uint32_t offset;
+	uint32_t next;
+	uint32_t operation;
+	uint32_t length;
+	uint32_t tests;
+	uint32_t takes;
+	uint32_t throws;
+	uint32_t again;
+	uint32_t bad;
+	uint32_t reference;
+	long which;
+	long last;
+	int status;
+	int good;
+
+	/* The body: the locals i32 and externref, a hundred nests and the rest. */
+	memset(&body, 0, sizeof(body));
+	blob_byte(&body, 2U);
+	blob_byte(&body, 1U);
+	blob_byte(&body, 0x7fU);
+	blob_byte(&body, 1U);
+	blob_byte(&body, 0x6fU);
+	for (index = 0U; index < 100U; index++)
+		blob_bytes(&body, nest, sizeof(nest));
+	blob_bytes(&body, tail, sizeof(tail));
+	memset(&code, 0, sizeof(code));
+	blob_unsigned(&code, body.size);
+	blob_bytes(&code, body.data, body.size);
+
+	memset(&bytes, 0, sizeof(bytes));
+	blob_bytes(&bytes, header, sizeof(header));
+	memset(&section, 0, sizeof(section));
+	blob_bytes(&section, types, sizeof(types));
+	blob_section(&bytes, 1U, 2U, &section);
+	section.size = 0U;
+	blob_bytes(&section, functions, sizeof(functions));
+	blob_section(&bytes, 3U, 1U, &section);
+	section.size = 0U;
+	blob_bytes(&section, tags, sizeof(tags));
+	blob_section(&bytes, 13U, 1U, &section);
+	blob_section(&bytes, 10U, 1U, &code);
+
+	module = NULL;
+	status = wasm_module_read(bytes.data, bytes.size, &module, &error);
+	if (status == 0)
+		status = wasm_module_check(module, &error);
+	free(body.data);
+	free(code.data);
+	free(section.data);
+	free(bytes.data);
+	if (status != 0) {
+		printf("  exceptions: %s\n", error.text);
+		check("exceptions: the module", 0);
+		return;
+	}
+
+	status = wasm_function_compile(module, 0U, type_ids, &model);
+	check("exceptions: translated", status == 0);
+	if (status != 0) {
+		wasm_module_free(module);
+		return;
+	}
+
+	/* Each instruction of exceptions, its operands and what comes after it. */
+	tests = 0U;
+	takes = 0U;
+	throws = 0U;
+	again = 0U;
+	good = 1;
+	for (offset = 0U; offset < model.word_count; offset += length) {
+		operation = model.words[offset] & 0xFFFFU;
+		length = vm_raw_ops[operation].words;
+		if (operation == VM_RAW_BR_TABLE)
+			length = model.words[offset + 1U] + 3U;
+		if (operation == VM_RAW_TAG_TEST) {
+			/* The exception is a reference register, and a branch on the answer follows. */
+			tests++;
+			next = offset + length;
+			reference = model.words[offset + 1U] & 0xFFFFU;
+			if (reference < model.raw_numbers || reference >= model.register_count || model.words[offset + 2U] != 0U)
+				good = 0;
+			if ((model.words[next] & 0xFFFFU) != VM_RAW_BR_UNLESS || (model.words[next] >> 16) != (model.words[offset] >> 16))
+				good = 0;
+		} else if (operation == VM_RAW_TAG_TAKE) {
+			takes++;
+			reference = model.words[offset + 2U] & 0xFFFFU;
+			if (reference < model.raw_numbers || reference >= model.register_count)
+				good = 0;
+			reference = model.words[offset + 2U] >> 16;
+			if (reference < model.raw_numbers || reference >= model.register_count)
+				good = 0;
+		} else if (operation == VM_RAW_THROW) {
+			throws++;
+			reference = model.words[offset + 2U];
+			if (reference < model.raw_numbers || reference >= model.register_count)
+				good = 0;
+		} else if (operation == VM_RAW_THROW_REF) {
+			again++;
+			reference = model.words[offset] >> 16;
+			if (reference < model.raw_numbers || reference >= model.register_count)
+				good = 0;
+		}
+	}
+
+	/* A hundred nests of a test, a take and a rethrow; then a throw, its catch with its own throw again, and the pad at the end. */
+	check("exceptions: operands", good != 0);
+	check("exceptions: instructions", tests == 101U && takes == 101U && throws == 1U && again == 102U);
+
+	/* A range for each try's body and for each delegating one. */
+	check("exceptions: handlers", model.handler_count == 202U);
+	memset(&instance, 0, sizeof(instance));
+	instance.function_count = module->function_count;
+	instance.tag_count = module->tag_count;
+	bad = 0U;
+	status = vm_raw_check(&model, &instance, &bad);
+	if (status != 0)
+		printf("  exceptions: refused at word %u of %u\n", (unsigned)bad, (unsigned)model.word_count);
+	check("exceptions: the unit", status == 0);
+	wasm_compiled_free(&model);
+
+	/* Each allocation fails in turn. */
+	good = 1;
+	last = 0;
+	for (which = 1; which < 10000; which++) {
+		test_countdown = which;
+		memset(&model, 0xff, sizeof(model));
+		status = wasm_function_compile(module, 0U, type_ids, &model);
+		if (test_countdown != 0) {
+			/* No allocation failed: the translation must succeed. */
+			test_countdown = 0;
+			if (status != 0)
+				good = 0;
+			wasm_compiled_free(&model);
+			break;
+		}
+
+		last = which;
+		if (status != ENOMEM || model.words != NULL || model.handlers != NULL)
+			good = 0;
+	}
+
+	printf("  %ld allocations of a try's translation failed one at a time\n", last);
+	check("exceptions: every allocation", good != 0 && last > 8 && which < 10000);
 	wasm_module_free(module);
 }
 

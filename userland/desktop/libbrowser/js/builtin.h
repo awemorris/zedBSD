@@ -107,6 +107,9 @@ int js_typed_elements(vm_value value, enum js_typed_element type, const void **e
 int js_typed_from_elements(struct vm_realm *realm, enum js_typed_element type, const void *elements, size_t count, vm_value *result);
 int js_builtin_install_iterator(struct vm_realm *realm);
 int js_builtin_install_collection(struct vm_realm *realm);
+/* Tells whether a value may be held weakly (CanBeHeldWeakly): an object, or a symbol that Symbol.for did not make (builtin_collection.c). */
+int js_can_be_held_weakly(vm_value value);
+int js_builtin_install_weakref(struct vm_realm *realm);
 int js_builtin_install_uri(struct vm_realm *realm);
 int js_builtin_install_iterator_helpers(struct vm_realm *realm);
 int js_builtin_install_resource(struct vm_realm *realm);

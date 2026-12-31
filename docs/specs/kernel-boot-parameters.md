@@ -333,6 +333,7 @@ not a diagnostic record and is drawn as before.
 | `storage` | the SD card controller drivers |
 | `usb` | the USB host controller, core and class drivers |
 | `net` | the Ethernet, Wi-Fi and Bluetooth chip drivers, USB ones included |
+| `input` | the HID input glue, HID over I2C and the input bridge: the fingers and slots of a touch pad or screen, how it is read (the USB HID driver is of `usb`) |
 | `gpu` | the nine GPU drivers above (not `boot`) |
 | `all` | every class |
 | `off` | no class (it adds nothing to a list) |
@@ -375,7 +376,7 @@ not a diagnostic record and is drawn as before.
   class `boot` (it is drawn only with `kmsg.debug=boot` or `all`):
 
   ```text
-  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0, platform 0, storage 0, usb 0, net 0); 0 records not timed
+  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0, platform 0, storage 0, usb 0, net 0, input 0); 0 records not timed
   ```
 
   The counts are totals since the log started. The first two numbers are the
@@ -463,19 +464,21 @@ loaders do not read these keys.
   a key is held from power-on; tapping Space after POST avoids both.
 
 **The first screen.** Before it reads the kernel the amd64 UEFI loader shows
-what it is about to start and waits for a key. Return starts at once, with or
-without a modifier, whose effect stays. Control-C opens the loader's command
-line, where `menu` shows the boot menu; its Ctrl is not the Ctrl boot key, and
-what it changed is taken back. Every other key does nothing. Return counts from
-the moment the loader begins to draw the screen; one typed earlier is dropped.
-Control-C counts whenever it is typed while the loader runs, and typed before
-the screen it opens the command line without it. The wait is `menu.wait=N`
-seconds in the configuration, 0 to 30 and 5 when the line is absent. With 0
-there is no first screen and the loader does not stop to wait for a key: it
-boots, and the command line opens only when Control-C was typed while the loader
-ran. A `menu.` line is read by the loader alone and is not passed to the kernel.
-A notice on the screen (`zedbsd.bak` is booted, or `zedonce.cfg` is rejected)
-makes the wait at least 10 s. The screen
+what it is about to start and waits for a key. Any key in the wait, a byte of a
+serial console too, opens the loader's command line, where `menu` shows the boot
+menu; a modifier alone is no key, nor is Space with a modifier held, which only
+carries the boot keys, and the key is not typed there. Every key
+typed before the screen is drawn whole is dropped. The modifiers held before the
+wait stay boot keys; those of the key that opens the command line are not. When
+the time runs out, the row under the screen's lines says the start,
+`Evaluating: boot` with the words that differ from the settings, and it starts.
+The wait is `menu.wait=N` seconds in the configuration, 0 to 30 and 5 when the
+line is absent. With 0 the screen is drawn with that row and the start goes on
+at once; with `logo=firmware` nothing is drawn. The loader does not stop to wait
+for a key, and the command line opens only when Control-C was typed while the
+loader ran, whose Ctrl is then no boot key. A `menu.` line is read by the loader
+alone and is not passed to the kernel. A notice on the screen (`zedbsd.bak` is
+booted, or `zedonce.cfg` is rejected) makes the wait at least 10 s. The screen
 is described in [`bootloader/uefi/README.md`](../../bootloader/uefi/README.md).
 
 ## 9. Loader configuration and handoff

@@ -645,7 +645,7 @@ struct browser_authenticator_result {
  *
  * - url: the location to open, absolute.
  * - name, referrer, opener_origin: NULL is the same as "".
- * - name: the new window's name (window.name of its first document); ""
+ * - name: the new window's name (window.name, which its documents keep); ""
  *   when the target was _blank.
  * - referrer: the Referer the first request carries, made from the location
  *   of the document that asked under the referrer policy the request was
@@ -1107,9 +1107,10 @@ struct browser_gpu_failure {
  * _image_at report ENOTSUP, and browser_view_timeout reports -1.
  *
  * A view opened for a page's request (the open_window callback) is made
- * with the request's window_name (the name of the window of its first
- * document; NULL or "" for none) and sandbox (the sandboxing flags its
- * documents are born in, as the request gave them; 0 for none).
+ * with the request's window_name (the window's name, which its documents
+ * keep as a window keeps its name; NULL or "" for none) and sandbox (the
+ * sandboxing flags its documents are born in, as the request gave them; 0
+ * for none).
  * session_source, a view of the same instance made on the same thread as
  * this one (NULL for none), gives it a copy of its sessionStorage as it is
  * now: that of the origin session_origin names (as struct

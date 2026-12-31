@@ -1295,6 +1295,7 @@ static int environment_name_get(struct vm_realm *realm, vm_value this_value, con
 static int environment_name_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_device_pixel_ratio(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_location_part(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_location_ancestors(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_fragment_find(struct bind_window *window, const char *bytes, size_t length, struct dom_node **target);
 static int environment_reveal_target(struct bind_window *window, struct dom_node *target);
 static struct dom_node *environment_reveal_parent(const struct dom_node *node);
@@ -2676,6 +2677,11 @@ environment_install_location(
 		if (error != 0)
 			return vm_pin_return(window->realm->heap, mark, error);
 	}
+
+	/* location.ancestorOrigins, a list the window keeps once made. */
+	error = environment_part_accessor(realm, vm_object_of(prototype), "ancestorOrigins", environment_location_ancestors, NULL, 0);
+	if (error != 0)
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The window's location, which document.location reports as well. */
 	error = environment_instance(window, BIND_LOCATION, "location", 0, &window->location);
@@ -8864,6 +8870,56 @@ environment_location_part(
 		return error;
 
 	/* Succeeded: the part is reported. */
+	return 0;
+}
+
+/*
+ * Reports location.ancestorOrigins: the DOMStringList of the list the window
+ * was given, the same object at each read, or an empty one once the window
+ * is detached.
+ */
+static int
+environment_location_ancestors(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	const char *lines;
+	size_t length;
+	vm_value list;
+	int gone;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The list made before is the answer while the window is as it was then. */
+	window = bind_window_of(realm);
+	gone = window->detached;
+	if (window->ancestor_strings != NULL && window->ancestor_strings_gone == gone) {
+		*result = vm_value_cell(window->ancestor_strings);
+		return 0;
+	}
+
+	/* A detached window's documents are around nothing any more. */
+	lines = (const char *)window->ancestor_list.data;
+	length = window->ancestor_list.length;
+	if (gone)
+		length = 0;
+
+	/* Makes the list, which the window keeps (no call that may collect comes between). */
+	error = bind_surface_string_list(realm, lines, length, &list);
+	if (error != 0)
+		return error;
+	window->ancestor_strings = vm_object_of(list);
+	window->ancestor_strings_gone = gone;
+
+	/* Succeeded: the list is reported. */
+	*result = list;
 	return 0;
 }
 

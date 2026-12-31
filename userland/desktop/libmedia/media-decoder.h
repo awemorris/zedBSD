@@ -116,12 +116,31 @@ struct media_gpu_scanout {
 int media_codec_load(void);
 const char *media_codec_reason(void);
 /*
- * Whether the hardware decodes codec (only MEDIA_CODEC_VP9 can be asked
- * about) and the largest coded size it takes; returns 0, a problem
- * (MEDIA_PROBLEM_*) or an errno value.  A Vulkan instance and device are
- * made, so it may take tens to hundreds of milliseconds: do not call it on
- * the thread that draws.  The answer is not kept, and it does not say
- * whether a video session is free.
+ * What the system can decode a video codec with: the caller sets codec
+ * (MEDIA_CODEC_H264, _HEVC or _VP9), media_codec_ask answers the rest.
+ */
+struct media_codec_support {
+	unsigned codec;		/* the codec asked about, set by the caller */
+	int problem;		/* 0: the hardware decodes it; else why not (MEDIA_PROBLEM_* or an errno value) */
+	uint32_t width;		/* the largest coded size the hardware takes; 0 with a problem */
+	uint32_t height;
+	int software;		/* 1 when libmedia has a software decoder of the codec */
+};
+
+/*
+ * Answers count rows of codecs: what the hardware decodes and whether there
+ * is a software decoder.  A row of another codec gets problem ENOTSUP.
+ * Returns 0 with every row answered (hardware that is not there is an answer
+ * too), or EINVAL for NULL or a count of 0.  A Vulkan instance is made, so
+ * it may take tens to hundreds of milliseconds: do not call it on the thread
+ * that draws.  The answer is not kept, and it does not say whether a video
+ * session is free.
+ */
+int media_codec_ask(struct media_codec_support *codecs, size_t count);
+
+/*
+ * media_codec_ask of one codec's hardware: returns 0 with the largest coded
+ * size, or the row's problem or EINVAL with both sizes 0.
  */
 int media_codec_hardware(unsigned codec, uint32_t *width, uint32_t *height);
 

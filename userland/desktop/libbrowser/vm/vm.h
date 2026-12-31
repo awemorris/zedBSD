@@ -357,6 +357,8 @@ enum vm_intrinsic {
 	VM_INTRINSIC_WASM_EXCEPTION_PROTOTYPE,
 	/* The host's function that reads the bytes of a response for WebAssembly: source, done, failed (NULL: the realm has no responses). */
 	VM_INTRINSIC_WASM_SOURCE,
+	VM_INTRINSIC_WEAK_REF_PROTOTYPE,
+	VM_INTRINSIC_FINALIZATION_REGISTRY_PROTOTYPE,
 	VM_INTRINSICS
 };
 
@@ -429,7 +431,9 @@ enum vm_object_kind {
 	VM_KIND_WEAK_SET,
 	VM_KIND_PROXY,
 	VM_KIND_ASYNC_GENERATOR,
-	VM_KIND_RAW_JSON
+	VM_KIND_RAW_JSON,
+	VM_KIND_WEAK_REF,
+	VM_KIND_FINALIZATION_REGISTRY
 };
 
 /*
@@ -1443,6 +1447,29 @@ struct vm_job {
 };
 
 /*
+ * What the heap knows of a FinalizationRegistry's state, a cell that is never
+ * moved and begins with this (js/builtin_weakref.c has the rest).  It is in
+ * one of the heap's two lists from when it is made until its finalize: among
+ * those that wait for their calls, which are roots, or among the others.
+ */
+struct vm_finalization {
+#if VM_HEAP_NEW
+	struct vm_weak_table table;
+#else
+	struct vm_cell cell;
+#endif
+	/* Its neighbours in the list it is in. */
+	struct vm_finalization *next;
+	struct vm_finalization *previous;
+	/* The realm its calls run in, the one of its cleanup function; NULL once that was retired, when no call is made any more. */
+	struct vm_realm *realm;
+	/* The incumbent when it was made, which is its calls' too; NULL for none. */
+	struct vm_realm *incumbent;
+	/* It is among those that wait. */
+	int waits;
+};
+
+/*
  * What a microtask checkpoint does with an exception a job threw: the
  * embedder reports it (the console's "Uncaught ...") and the checkpoint
  * goes on with the next job.
@@ -1857,6 +1884,29 @@ unsigned vm_script_depth(const struct vm_heap *heap);
 uint64_t vm_jobs_generation(const struct vm_heap *heap);
 void vm_jobs_retire(struct vm_realm *realm);
 void vm_jobs_clear(struct vm_heap *heap);
+/*
+ * Keeps a cell's value alive until the running job ends (the language's
+ * AddToKeptObjects).  *epoch is the holder's note of the job it last did so
+ * for, 0 at first: the same holder keeps its value once a job.  Returns 0 or
+ * ENOMEM.
+ */
+int vm_kept_add(struct vm_heap *heap, vm_value value, uint64_t *epoch);
+/* Forgets what the jobs before now kept (ClearKeptObjects). */
+void vm_kept_clear(struct vm_heap *heap);
+
+/*
+ * The states of the heap's FinalizationRegistry objects.  vm_finalization_add
+ * puts a new one among them, for the realm of its cleanup function (realm when
+ * that has none).  vm_finalization_wait puts one last among those that wait for
+ * their calls, which a collection may do; vm_finalization_rest takes it back.
+ * Its finalize takes it off the lists with vm_finalization_remove.
+ */
+void vm_finalization_add(struct vm_heap *heap, struct vm_finalization *made, vm_value cleanup, struct vm_realm *realm);
+void vm_finalization_wait(struct vm_heap *heap, struct vm_finalization *finalization);
+void vm_finalization_rest(struct vm_heap *heap, struct vm_finalization *finalization);
+void vm_finalization_remove(struct vm_heap *heap, struct vm_finalization *finalization);
+/* The one that has waited longest for calls in a realm, or NULL. */
+struct vm_finalization *vm_finalization_first(const struct vm_realm *realm);
 
 /* Numbers and their decimal text (number.c). */
 int vm_number_to_text(double number, int radix, struct wb_buffer *out);

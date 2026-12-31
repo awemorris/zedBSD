@@ -196,7 +196,6 @@ static int collection_iterator(struct vm_realm *realm, vm_value this_value, uint
 static int collection_this(struct vm_realm *realm, vm_value value, uint32_t kinds, struct collection_table **table);
 static uint32_t collection_bits(const struct vm_realm *realm);
 static int collection_define(struct vm_realm *realm, struct vm_object *object, const char *name, unsigned length, vm_native native, uint32_t bit, struct vm_function **function);
-static int collection_weak_key(vm_value key);
 static vm_value collection_normalize(vm_value key);
 static uint32_t collection_hash(struct vm_heap *heap, vm_value key);
 static int collection_same(vm_value left, vm_value right);
@@ -330,6 +329,35 @@ js_collection_step(
 		table->holds--;
 
 	/* Reports that no more entries remain. */
+	return 0;
+}
+
+/*
+ * Tells whether a value may be held weakly: a weak collection's key, or what
+ * a WeakRef or a FinalizationRegistry is given.
+ */
+int
+js_can_be_held_weakly(
+	vm_value value)
+{
+	struct vm_cell *cell;
+	int is_object;
+	int is_cell;
+
+	/* An object. */
+	is_object = vm_value_is_object(value);
+	if (is_object)
+		return 1;
+
+	/* A symbol that Symbol.for did not make. */
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell)
+		return 0;
+	cell = vm_value_as_cell(value);
+	if (cell->type == &vm_symbol_type && !((struct vm_symbol *)cell)->registered)
+		return 1;
+
+	/* Anything else. */
 	return 0;
 }
 
@@ -921,7 +949,7 @@ collection_set(
 
 	/* A WeakMap's key must be one that can be held weakly. */
 	key = js_argument(args, count, 0);
-	weak_key = collection_weak_key(key);
+	weak_key = js_can_be_held_weakly(key);
 	object = vm_object_of(this_value);
 	if (object->kind == VM_KIND_WEAK_MAP && !weak_key) {
 		status = vm_throw_type_error(realm, "A WeakMap key has to be an object or an unregistered symbol");
@@ -965,7 +993,7 @@ collection_add(
 
 	/* A WeakSet's value must be one that can be held weakly. */
 	key = js_argument(args, count, 0);
-	weak_key = collection_weak_key(key);
+	weak_key = js_can_be_held_weakly(key);
 	object = vm_object_of(this_value);
 	if (object->kind == VM_KIND_WEAK_SET && !weak_key) {
 		status = vm_throw_type_error(realm, "A WeakSet holds only objects and unregistered symbols");
@@ -1374,32 +1402,6 @@ collection_define(
 	/* Succeeded: the method is defined. */
 	*function = vm_function_of(method);
 	return vm_pin_return(realm->heap, mark, 0);
-}
-
-/* Tells whether a value can be a weak collection's key: an object, or a symbol not in the registry. */
-static int
-collection_weak_key(
-	vm_value key)
-{
-	struct vm_cell *cell;
-	int is_object;
-	int is_cell;
-
-	/* An object. */
-	is_object = vm_value_is_object(key);
-	if (is_object)
-		return 1;
-
-	/* A symbol that Symbol.for did not make. */
-	is_cell = vm_value_is_cell(key);
-	if (!is_cell)
-		return 0;
-	cell = vm_value_as_cell(key);
-	if (cell->type == &vm_symbol_type && !((struct vm_symbol *)cell)->registered)
-		return 1;
-
-	/* Anything else. */
-	return 0;
 }
 
 /* Makes a key's one form: a number as an int32 when it is one, -0 as 0. */

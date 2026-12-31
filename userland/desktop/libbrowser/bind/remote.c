@@ -873,6 +873,33 @@ bind_window_set_embedder_origins(
 	return 0;
 }
 
+/*
+ * Gives a window of a frame of another agent the list its
+ * location.ancestorOrigins shows, which was made on its parent's side.  An
+ * empty list (list may be NULL then) leaves it empty.  Returns 0 or ENOMEM.
+ */
+int
+bind_window_set_ancestor_list(
+	struct bind_window *window,
+	const char *list,
+	size_t length)
+{
+	int error;
+
+	/* Starts from an empty list. */
+	wb_buffer_clear(&window->ancestor_list);
+	if (length == 0)
+		return 0;
+
+	/* Keeps a copy of the lines. */
+	error = wb_buffer_append(&window->ancestor_list, list, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window shows the list. */
+	return 0;
+}
+
 /* Marks what the remote prelude left in a window. */
 void
 bind_remote_trace(
@@ -1713,6 +1740,8 @@ bind_clone_brand(
 		brand = BIND_BRAND_SET;
 		break;
 	case VM_KIND_PLATFORM:
+	case VM_KIND_WEAK_REF:
+	case VM_KIND_FINALIZATION_REGISTRY:
 		brand = BIND_BRAND_PLATFORM;
 		break;
 	case VM_KIND_FUNCTION:
@@ -1829,6 +1858,10 @@ bind_clone_platform(
 			name = "Window";
 		} else if (wasm_name != NULL) {
 			name = wasm_name;
+		} else if (object->kind == VM_KIND_WEAK_REF) {
+			name = "WeakRef";
+		} else if (object->kind == VM_KIND_FINALIZATION_REGISTRY) {
+			name = "FinalizationRegistry";
 		} else if (object->kind == VM_KIND_PLATFORM) {
 			if (bind_image_bitmap_of(value) != NULL) {
 				name = "ImageBitmap";

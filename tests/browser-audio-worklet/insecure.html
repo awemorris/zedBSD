@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: a page that is not secure has none of its names. -->
+<html><body>
+<script>
+var c = new OfflineAudioContext(1, 128, 48000);
+var found = ['audioWorklet' in c, 'audioWorklet' in AudioContext.prototype, typeof AudioWorklet, typeof Worklet,
+  typeof AudioWorkletNode, isSecureContext].join();
+console.log(found === 'false,false,undefined,undefined,undefined,false' ? 'RES PASS row15 none of the names'
+  : 'RES FAIL row15 ' + found);
+console.log('RES DONE');
+</script>
+</body></html>

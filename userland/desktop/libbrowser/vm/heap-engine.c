@@ -413,6 +413,9 @@ vm_pin_round_end(
 	if (!between)
 		return;
 
+	/* A job that ended without a checkpoint keeps nothing any more either. */
+	vm_kept_clear(heap);
+
 	/* No function holds the address of the memory that waits. */
 	engine_later_free(heap);
 

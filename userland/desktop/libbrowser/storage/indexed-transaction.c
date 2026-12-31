@@ -13,6 +13,11 @@
  * trees, the values it drops and the V records it makes are collected, their
  * size is checked, the V records are given to the batch, and only then are
  * the changes put into the layers, which cannot fail.
+ *
+ * A put (and a step of an index build) takes the bytes it adds from the
+ * database's room before it gives a V record to the batch; the transaction
+ * gives them back when it is freed, unless its commit moved them into the
+ * settled bytes first.  A delete or a clear takes nothing.
  */
 
 #include "storage/indexed-transaction.h"
@@ -21,6 +26,7 @@
 #include "storage/indexed-disk.h"
 #include "storage/indexed-key.h"
 #include "storage/indexed-name.h"
+#include "storage/indexed-room.h"
 #include "storage/indexed-upgrade.h"
 #include "storage/indexed-value.h"
 #include "storage/records.h"
@@ -52,6 +58,8 @@ struct transaction_request {
 	struct wb_vector drops;		/* struct wb_idb_value_mark * */
 	struct wb_vector values;	/* struct transaction_value */
 	size_t bytes;			/* of the entries of the changes */
+	int adds;			/* a put or an index build: its bytes are taken from the room */
+	uint64_t handed;		/* of the values whose V records went to the batch */
 };
 
 static enum wb_idb_result transaction_start(struct transaction_request *request, struct wb_idb_transaction *transaction, uint32_t store);
@@ -59,6 +67,7 @@ static enum wb_idb_result transaction_add(struct transaction_request *request, u
 static enum wb_idb_result transaction_drop(struct transaction_request *request, uint64_t number);
 static enum wb_idb_result transaction_value(struct transaction_request *request, struct wb_idb_leaf_item *item, const unsigned char *bytes, size_t length);
 static enum wb_idb_result transaction_apply(struct transaction_request *request);
+static enum wb_idb_result transaction_take(struct transaction_request *request, uint64_t *taken);
 static enum wb_idb_result transaction_write_values(struct transaction_request *request);
 static enum wb_idb_result transaction_write_value(struct transaction_request *request, const struct transaction_value *value);
 static void transaction_release(struct transaction_request *request);
@@ -150,6 +159,7 @@ wb_idb_transaction_put(
 	result = transaction_start(&request, transaction, put->store);
 	if (result != WB_IDB_OK)
 		return result;
+	request.adds = 1;
 
 	/* One key list an index of the store. */
 	lists = NULL;
@@ -272,6 +282,9 @@ wb_idb_transaction_clear(
 			mark->dropped = 1;
 	}
 	changes->values.cleared = 1;
+
+	/* Its commit may make room. */
+	transaction->shrinks = 1;
 
 	/* Succeeded: nothing of the store is left, and its generator stays. */
 	return WB_IDB_OK;
@@ -535,6 +548,10 @@ wb_idb_transaction_free(
 	if (transaction == NULL)
 		return;
 
+	/* What a commit did not move into the settled bytes is open no more. */
+	if (transaction->taken != 0 && transaction->database->room != NULL)
+		wb_idb_room_give(transaction->database->room, transaction->taken);
+
 	/* Frees the changes and the transaction. */
 	wb_idb_changes_release(&transaction->changes);
 	free(transaction);
@@ -673,7 +690,7 @@ transaction_value(
 	return WB_IDB_OK;
 }
 
-/* Lets a whole request happen: the size, the V records, then the changes, which cannot fail. */
+/* Lets a whole request happen: the size, the room, the V records, then the changes, which cannot fail. */
 static enum wb_idb_result
 transaction_apply(
 	struct transaction_request *request)
@@ -681,6 +698,7 @@ transaction_apply(
 	struct wb_idb_value_mark **drop;
 	struct transaction_change *change;
 	enum wb_idb_result result;
+	uint64_t taken;
 	size_t bytes;
 	size_t i;
 
@@ -689,10 +707,21 @@ transaction_apply(
 	if (bytes > WB_IDB_TRANSACTION_BYTES_MAX || request->bytes > WB_IDB_TRANSACTION_BYTES_MAX - bytes)
 		return WB_IDB_FULL;
 
-	/* The V records are given to the batch. */
-	result = transaction_write_values(request);
+	/* What it adds is taken from the site's room before anything goes to the disk. */
+	result = transaction_take(request, &taken);
 	if (result != WB_IDB_OK)
 		return result;
+
+	/* The V records are given to the batch; a request that fails keeps only the bytes handed to it. */
+	result = transaction_write_values(request);
+	if (result != WB_IDB_OK) {
+		if (taken != 0) {
+			taken = wb_idb_room_less(taken, request->handed);
+			wb_idb_room_give(request->transaction->database->room, taken);
+			request->transaction->taken = wb_idb_room_less(request->transaction->taken, taken);
+		}
+		return result;
+	}
 
 	/* The values the request drops. */
 	for (i = 0; i < request->drops.count; i++) {
@@ -707,7 +736,53 @@ transaction_apply(
 		change->entry = NULL;
 	}
 
+	/* A removal that happened may make room once it is committed. */
+	if (request->adds == 0 && request->changes.count != 0)
+		request->transaction->shrinks = 1;
+
 	/* Succeeded: the request happened. */
+	return WB_IDB_OK;
+}
+
+/*
+ * Takes the bytes a put adds from the database's room into the transaction:
+ * its changes and its long values.  *taken is what was taken.  A refusal marks
+ * the database so that the next checkpoint does not wait.
+ */
+static enum wb_idb_result
+transaction_take(
+	struct transaction_request *request,
+	uint64_t *taken)
+{
+	const struct transaction_value *value;
+	struct wb_idb_database *database;
+	uint64_t bytes;
+	size_t i;
+	int result;
+
+	/* Only a put, and only of a database with a room, is counted. */
+	*taken = 0;
+	database = request->transaction->database;
+	if (request->adds == 0 || database->room == NULL)
+		return WB_IDB_OK;
+
+	/* The entries of the changes and the values that go to V records. */
+	bytes = request->bytes;
+	for (i = 0; i < request->values.count; i++) {
+		value = wb_vector_at(&request->values, i);
+		bytes = wb_idb_room_add(bytes, value->length);
+	}
+
+	/* The room refuses past a limit; a checkpoint may give room back. */
+	result = wb_idb_room_take(database->room, bytes);
+	if (result != WB_IDB_OK) {
+		database->pressed = 1;
+		return result;
+	}
+	request->transaction->taken = wb_idb_room_add(request->transaction->taken, bytes);
+	*taken = bytes;
+
+	/* Succeeded: the bytes are the transaction's. */
 	return WB_IDB_OK;
 }
 
@@ -789,6 +864,10 @@ transaction_write_value(
 		result = wb_idb_batch_write(request->transaction->batch, text, &record);
 		if (result != WB_IDB_OK)
 			return result;
+
+		/* Once its first record is handed over, the value may reach the disk. */
+		if (at == 0)
+			request->handed = wb_idb_room_add(request->handed, value->length);
 	}
 
 	/* Succeeded: every part is on its way. */
@@ -1528,6 +1607,7 @@ transaction_index_record(
 	result = transaction_start(&request, transaction, store);
 	if (result != WB_IDB_OK)
 		return result;
+	request.adds = 1;
 	found = wb_idb_manifest_find_index(request.listed, index);
 	if (found == NULL) {
 		transaction_release(&request);
