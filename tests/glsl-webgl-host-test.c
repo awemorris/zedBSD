@@ -259,6 +259,7 @@ static void test_long_chains(void);
 static void expect_program(const char *name, unsigned vertex_webgl, const char *vertex, unsigned fragment_webgl, const char *fragment, const struct glsl_binding *bindings, unsigned binding_count, const char *message);
 static void test_program_rules(void);
 static void test_early_returns(void);
+static void test_switch_continue(void);
 static void test_give_up(void);
 static void check_tables(const char *name, const char *vertex, const char *fragment);
 static void expect_interface(const char *name, const char *vertex, const char *fragment, unsigned count);
@@ -323,6 +324,7 @@ main(
 	test_long_chains();
 	test_program_rules();
 	test_early_returns();
+	test_switch_continue();
 	test_give_up();
 	test_tables();
 	test_paths();
@@ -2058,6 +2060,38 @@ test_early_returns(
 		}
 		free(source.text);
 	}
+}
+
+/* A continue inside a switch: one and two switches deep, in each kind of loop, and with no loop around it. */
+static void
+test_switch_continue(
+	void)
+{
+	static const char *head = "#version 300 es\nprecision highp float;\nuniform int n;\nout vec4 color;\n";
+	static const char *bodies[] = {
+		"void main() { float s = 0.0; for (int i = 0; i < 4; i++) { switch (n) { case 1: continue; default: s += 1.0; } s += 2.0; } color = vec4(s); }\n",
+		"void main() { float s = 0.0; int i = 0; do { i++; switch (n) { case 1: switch (i) { case 2: continue; } s += 1.0; } s += 2.0; } while (i < 4); color = vec4(s); }\n",
+		"float f() { int i = 0; while (i < 4) { i++; switch (n) { case 1: continue; case 2: return 1.0; } } return 0.0; }\nvoid main() { color = vec4(f() + f()); }\n"
+	};
+	struct source source;
+	char label[128];
+	unsigned index;
+
+	/* Each is a valid module the GPU drivers' parser takes. */
+	memset(&source, 0, sizeof(source));
+	for (index = 0U; index < sizeof(bodies) / sizeof(bodies[0]); index++) {
+		source.length = 0U;
+		append(&source, head);
+		append(&source, bodies[index]);
+		snprintf(label, sizeof(label), "continue in a switch: %u", index);
+		check_module(label, 2U, source.text);
+	}
+	free(source.text);
+
+	/* A switch is no loop. */
+	expect_log("continue in a switch outside a loop", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision highp float;\nuniform int n;\nvoid main() { switch (n) { case 1: continue; } }\n",
+		   0, "continue outside a loop");
 }
 
 /*

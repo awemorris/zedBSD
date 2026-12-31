@@ -70,10 +70,11 @@ struct check_candidate {
 
 /*
  * The loops and switches around the statement being checked, innermost
- * last (a continue needs a loop; one inside a switch is not supported).
+ * last, and the node of each switch (a continue marks those it leaves).
  */
 struct check_breakables {
 	unsigned kinds[CHECK_MAX_BREAKABLE];
+	struct glsl_node *switches[CHECK_MAX_BREAKABLE];
 	unsigned count;
 };
 
@@ -3014,6 +3015,7 @@ check_switch(
 	/* The body, a scope whose first statement is a label. */
 	if (breakables->count == CHECK_MAX_BREAKABLE)
 		glsl_fatal(shader, node->line, "switches nested too deeply");
+	breakables->switches[breakables->count] = node;
 	breakables->kinds[breakables->count++] = CHECK_BREAKABLE_SWITCH;
 	check_push_scope(shader);
 	defaults = 0U;
@@ -3070,6 +3072,8 @@ check_jump(
 	struct glsl_node *node,
 	struct check_breakables *breakables)
 {
+	unsigned index;
+
 	/* discard only in fragment shaders. */
 	if (node->kind == GLSL_N_DISCARD) {
 		if (shader->stage != GLSL_STAGE_FRAGMENT)
@@ -3084,15 +3088,16 @@ check_jump(
 		return;
 	}
 
-	/* continue needs a loop, and this compiler does not take one from inside a switch. */
-	if (breakables->count == 0U) {
-		glsl_error(shader, node->line, "continue outside a loop");
-		return;
+	/* continue leaves the switches between it and the innermost loop. */
+	for (index = breakables->count; index > 0U; index--) {
+		if (breakables->kinds[index - 1U] == CHECK_BREAKABLE_LOOP)
+			break;
+		breakables->switches[index - 1U]->flags |= GLSL_NODE_CONTINUED;
 	}
 
-	/* A continue from inside a switch would need a flag to leave it (not supported). */
-	if (breakables->kinds[breakables->count - 1U] == CHECK_BREAKABLE_SWITCH)
-		glsl_error(shader, node->line, "continue inside a switch is not supported");
+	/* It needs that loop. */
+	if (index == 0U)
+		glsl_error(shader, node->line, "continue outside a loop");
 }
 
 /* Checks a return against the function's return type. */

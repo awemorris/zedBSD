@@ -92,6 +92,8 @@ static uint32_t emit_capture_number(struct emit_state *state, const struct glsl_
 static void emit_capture_set(struct emit_state *state, uint32_t variable, uint32_t value);
 static void emit_push_target(struct emit_state *state, unsigned kind, uint32_t merge, uint32_t continue_label);
 static void emit_pop_target(struct emit_state *state);
+static void emit_continue(struct emit_state *state);
+static void emit_continued_check(struct emit_state *state, uint32_t continued);
 static void emit_returned_check(struct emit_state *state);
 static int emit_path(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
 static void emit_path_component(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
@@ -2068,8 +2070,7 @@ emit_statement_node(
 		emit_branch(state, state->targets[state->target_count - 1U].merge);
 		break;
 	case GLSL_N_CONTINUE:
-		/* The innermost loop's continue block (the checker allows no switch in between). */
-		emit_branch(state, state->targets[state->target_count - 1U].continue_label);
+		emit_continue(state);
 		break;
 	case GLSL_N_DISCARD:
 		glsl_words_add(state->module, &state->module->body, SPV_OP_KILL, NULL, 0U);
@@ -2297,7 +2298,8 @@ emit_loop(
 /*
  * Emits a switch as a loop that runs once: each group of labels guards
  * its statements with "fallen through or matched", and break leaves the
- * loop (no OpSwitch, which i915's compiler lacks).
+ * loop (no OpSwitch, which i915's compiler lacks).  A continue inside it
+ * leaves it too, with a flag set that is tested after it.
  */
 static void
 emit_switch(
@@ -2314,6 +2316,7 @@ emit_switch(
 	uint32_t continue_label;
 	uint32_t merge;
 	uint32_t fallen;
+	uint32_t continued;
 	uint32_t matched_any;
 	uint32_t condition;
 	uint32_t run;
@@ -2327,6 +2330,14 @@ emit_switch(
 	operands[0] = fallen;
 	operands[1] = glsl_module_bool(state->module, glsl_emit_type(state, bool_type), 0);
 	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+
+	/* The flag that a continue left the switch, cleared each time the switch runs. */
+	continued = 0U;
+	if ((node->flags & GLSL_NODE_CONTINUED) != 0U) {
+		continued = emit_variable(state, bool_type);
+		operands[0] = continued;
+		glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+	}
 
 	/* Whether any case label matches (the default runs otherwise). */
 	matched_any = glsl_module_bool(state->module, glsl_emit_type(state, bool_type), 0);
@@ -2351,7 +2362,7 @@ emit_switch(
 	emit_loop_merge(state, merge, continue_label);
 	emit_branch(state, body_label);
 	emit_label(state, body_label);
-	emit_push_target(state, EMIT_TARGET_SWITCH, merge, continue_label);
+	emit_push_target(state, EMIT_TARGET_SWITCH, merge, continued);
 
 	/* Each group: its labels, then its statements up to the next label. */
 	statement = node->child[1]->child[0];
@@ -2395,9 +2406,10 @@ emit_switch(
 	emit_label(state, continue_label);
 	emit_branch(state, header);
 
-	/* The merge block; an inlined function that returned inside the switch goes on out. */
+	/* The merge block; an inlined function that returned inside the switch goes on out, and so does a continue. */
 	emit_label(state, merge);
 	emit_returned_check(state);
+	emit_continued_check(state, continued);
 }
 
 /* Returns the condition one label adds: the selector equals the case, or (default) nothing matched; or fallen through. */
@@ -3002,7 +3014,11 @@ emit_capture_value(
 	(*offset)++;
 }
 
-/* Pushes a break target (a loop, a switch, or an inlined function's once-loop). */
+/*
+ * Pushes a break target (a loop, a switch, or an inlined function's
+ * once-loop).  For a switch, continue_label is the flag a continue inside
+ * it sets instead of a block (0 without one).
+ */
 static void
 emit_push_target(
 	struct emit_state *state,
@@ -3033,10 +3049,6 @@ emit_push_target(
 	target->merge = merge;
 	target->continue_label = continue_label;
 	target->frame = state->frame;
-
-	/* A continue inside a switch goes to the loop around it (never used: the checker refuses it). */
-	if (kind == EMIT_TARGET_SWITCH && state->target_count > 1U)
-		target->continue_label = state->targets[state->target_count - 2U].continue_label;
 }
 
 /* Pops the innermost break target. */
@@ -3047,6 +3059,53 @@ emit_pop_target(
 	/* The one below becomes the innermost. */
 	if (state->target_count > 0U)
 		state->target_count--;
+}
+
+/* Emits a continue: to the innermost loop's continue block, or out of the switch it is in with that switch's flag set. */
+static void
+emit_continue(
+	struct emit_state *state)
+{
+	struct emit_target *target;
+	uint32_t operands[2];
+
+	/* A loop's continue block is reached directly. */
+	target = &state->targets[state->target_count - 1U];
+	if (target->kind != EMIT_TARGET_SWITCH) {
+		emit_branch(state, target->continue_label);
+		return;
+	}
+
+	/* A switch is left first; what follows it goes on to the loop. */
+	operands[0] = target->continue_label;
+	operands[1] = glsl_module_bool(state->module, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), 1);
+	glsl_words_add(state->module, &state->module->body, SPV_OP_STORE, operands, 2U);
+	emit_branch(state, target->merge);
+}
+
+/* After a switch: when a continue left it (its flag, 0 without one, is set), continues the loop around it. */
+static void
+emit_continued_check(
+	struct emit_state *state,
+	uint32_t continued)
+{
+	uint32_t condition;
+	uint32_t leave;
+	uint32_t stay;
+
+	/* Only for a switch with a continue inside it. */
+	if (continued == 0U)
+		return;
+
+	/* if (continued) continue. */
+	condition = glsl_emit_op(state, SPV_OP_LOAD, glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_BOOL)), &continued, 1U);
+	leave = glsl_module_id(state->module);
+	stay = glsl_module_id(state->module);
+	emit_selection_merge(state, stay);
+	emit_conditional(state, condition, leave, stay);
+	emit_label(state, leave);
+	emit_continue(state);
+	emit_label(state, stay);
 }
 
 /*
