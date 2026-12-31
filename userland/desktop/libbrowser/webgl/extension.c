@@ -77,6 +77,7 @@ webgl_extension_offered(
 	case WEBGL_EXT_MINMAX:
 	case WEBGL_EXT_TEXTURE_LOD:
 	case WEBGL_EXT_FRAG_DEPTH:
+	case WEBGL_EXT_DEPTH_TEXTURE:
 		return context->three;
 	default:
 		break;
@@ -149,6 +150,9 @@ webgl_extension_enable(
 		break;
 	case WEBGL_EXT_FLOAT_BLEND:
 		context->float_blend = 1;
+		break;
+	case WEBGL_EXT_DEPTH_TEXTURE:
+		context->depth_textures = 1;
 		break;
 	default:
 		break;

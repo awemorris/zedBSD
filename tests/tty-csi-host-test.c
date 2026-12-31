@@ -6,7 +6,7 @@
  */
 
 /*
- * Runs the virtual console's escape-sequence reader on the host (ws228-p004).
+ * Runs the virtual console's escape-sequence reader on the host.
  *
  * It checks the cursor position with a row and a column, the graphic
  * rendition and the attribute byte it makes, that the one-parameter
@@ -45,6 +45,8 @@ static void test_plain_and_literal(void);
 static void test_position(void);
 static void test_one_parameter(void);
 static void test_discarded(void);
+static void test_shown(const char *text, const char *expected);
+static void test_strings(void);
 static void test_rendition(void);
 static void test_parameter_bounds(void);
 
@@ -60,6 +62,7 @@ main(
 	test_position();
 	test_one_parameter();
 	test_discarded();
+	test_strings();
 	test_rendition();
 	test_parameter_bounds();
 
@@ -124,10 +127,23 @@ test_plain_and_literal(
 	meaning = tty_csi_feed(&parser, 0x1bU);
 	test_expect(meaning == TTY_CSI_PENDING, "an escape is pending");
 
-	/* An escape followed by another letter is shown as it always was. */
+	/* An escape followed by another letter is dropped with it. */
 	meaning = tty_csi_feed(&parser, 'c');
-	test_expect(meaning == TTY_CSI_LITERAL, "ESC c is shown literally");
+	test_expect(meaning == TTY_CSI_DISCARDED, "ESC c is dropped");
 	test_expect(parser.state == TTY_CSI_GROUND, "ESC c returns to text");
+
+	/* So is one with an intermediate byte before the last. */
+	meaning = test_feed(&parser, "\033(");
+	test_expect(meaning == TTY_CSI_PENDING, "ESC ( waits for its last byte");
+	meaning = tty_csi_feed(&parser, 'B');
+	test_expect(meaning == TTY_CSI_DISCARDED, "ESC ( B is dropped");
+
+	/* A second escape starts over, and a control byte after an escape stands alone. */
+	meaning = test_feed(&parser, "\033\033[K");
+	test_expect(meaning == TTY_CSI_COMMAND && parser.command == 'K', "ESC ESC [ K is ESC [ K");
+	meaning = test_feed(&parser, "\033\n");
+	test_expect(meaning == TTY_CSI_PLAIN, "a newline after an escape is plain");
+	test_expect(parser.state == TTY_CSI_GROUND, "a newline after an escape returns to text");
 
 	/* A reset in the middle of a sequence returns to text. */
 	(void)test_feed(&parser, "\033[12");
@@ -263,6 +279,78 @@ test_discarded(
 	/* A fresh sequence after a dropped one is read normally. */
 	meaning = test_feed(&parser, "\033[1;1H");
 	test_expect(meaning == TTY_CSI_COMMAND, "a sequence after a dropped one is a command");
+}
+
+/* Feeds a string to a fresh reader and compares the bytes it leaves to the console with the expected ones. */
+static void
+test_shown(
+	const char *text,
+	const char *expected)
+{
+	struct tty_csi_parser parser;
+	enum tty_csi_result meaning;
+	char shown[128];
+	size_t index;
+	size_t length;
+	size_t used;
+	int differs;
+
+	/* Keeps the bytes that are part of no sequence. */
+	tty_csi_reset(&parser);
+	used = 0;
+	length = strlen(text);
+	for (index = 0; index < length; index++) {
+		meaning = tty_csi_feed(&parser, (unsigned char)text[index]);
+		if (meaning == TTY_CSI_PLAIN && used < sizeof(shown) - 1U) {
+			shown[used] = text[index];
+			used++;
+		}
+	}
+	shown[used] = '\0';
+
+	/* Compares them with what the case names. */
+	differs = strcmp(shown, expected);
+	test_expect(!differs, expected);
+}
+
+/* Checks that the strings a terminal is sent are dropped, and that none of them can silence the console for good. */
+static void
+test_strings(
+	void)
+{
+	struct tty_csi_parser parser;
+	enum tty_csi_result meaning;
+
+	/* A window title ends at a bell or at ESC backslash, and may hold any character. */
+	test_shown("a\033]0;title\007b1", "ab1");
+	test_shown("a\033]2;title\033\\b2", "ab2");
+	test_shown("a\033]0;\xe3\x81\x82\xe3\x82\x9c\007b3", "ab3");
+
+	/* The other kinds of string: DCS, SOS, PM and APC. */
+	test_shown("a\033P1$r0m\033\\b4", "ab4");
+	test_shown("a\033Xtext\033\\b5", "ab5");
+	test_shown("a\033^text\033\\b6", "ab6");
+	test_shown("a\033_Gf=24;AAAA\033\\b7", "ab7");
+
+	/* CAN and SUB give a string up. */
+	test_shown("a\033]0;ti\030b8", "ab8");
+	test_shown("a\033]0;ti\032b9", "ab9");
+
+	/* The end of the line ends a string that has no end, and still ends the line. */
+	test_shown("a\033]0;title\r\nc1", "a\r\nc1");
+	test_shown("a\033]0;title\nc2", "a\nc2");
+
+	/* So does another sequence, which is carried out. */
+	tty_csi_reset(&parser);
+	meaning = test_feed(&parser, "\033]0;title\033[2J");
+	test_expect(meaning == TTY_CSI_COMMAND && parser.command == 'J', "a sequence ends a string without an end");
+
+	/* A string split between two writes is read as one. */
+	(void)test_feed(&parser, "\033]0;ti");
+	meaning = test_feed(&parser, "tle");
+	test_expect(meaning == TTY_CSI_PENDING, "a split string waits");
+	meaning = tty_csi_feed(&parser, 0x07U);
+	test_expect(meaning == TTY_CSI_DISCARDED, "a split string finishes");
 }
 
 /* Checks the graphic rendition and the attribute byte it makes. */

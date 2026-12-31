@@ -2272,6 +2272,12 @@ block_width(
 	/* A percentage of the room a max-content width is measured in has no basis: the width is auto, and there are no limits. */
 	cyclic = containing_width >= LAYOUT_MEASURE_ROOM;
 
+	/* Neither has a maximum in the no room a narrowest width is measured in: a width the box has of its own is not cut by it. */
+	if (tree->narrowest_level != 0 && tree->measuring == tree->narrowest_level && containing_width == 0 &&
+	    (box->style->width.unit == CSS_UNIT_PX || layout_length_keyword(&box->style->width)) &&
+	    (css_length_relative(&box->style->max_width) || box->style->max_width.unit == CSS_UNIT_STRETCH))
+		unlimited = 1;
+
 	/* The borders and paddings around the content. */
 	frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 

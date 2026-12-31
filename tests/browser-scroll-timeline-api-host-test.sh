@@ -212,7 +212,7 @@ failed=0
 
 BROWSER_SCROLL_TIMELINE=on timeout 60 "$browser" --run --stats --settle-ms=4000 "file://$work/api.html" > "$work/api.out" 2>&1
 grep -q 'RESULT PASS' "$work/api.out" || { grep 'FAIL\|RESULT\|rror' "$work/api.out" | head -40; failed=1; }
-env -u BROWSER_SCROLL_TIMELINE timeout 60 "$browser" --run --settle-ms=2000 "file://$work/off.html" > "$work/off.out" 2>&1
+BROWSER_SCROLL_TIMELINE=off timeout 60 "$browser" --run --settle-ms=2000 "file://$work/off.html" > "$work/off.out" 2>&1
 grep -q 'RESULT PASS' "$work/off.out" || { echo "off: classes without the switch"; failed=1; }
 
 # The count of the timelines the window samples, read through the engine's objects.

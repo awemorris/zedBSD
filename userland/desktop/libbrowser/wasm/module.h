@@ -58,8 +58,8 @@ enum wasm_type {
 	WASM_TYPE_F64 = 0x7c,
 	WASM_TYPE_FUNCREF = 0x70,
 	WASM_TYPE_EXTERNREF = 0x6f,
-	/* Only a tag a script makes has these: the reader takes neither yet. */
 	WASM_TYPE_EXNREF = 0x69,
+	/* Only a tag a script makes has this: the reader does not take it yet. */
 	WASM_TYPE_V128 = 0x7b
 };
 

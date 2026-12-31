@@ -7810,6 +7810,9 @@ service_wifi_wait(
 	int retained;
 	uint64_t cleanup_deadline;
 
+	/* A child that runs beside the work is not held up by a full pipe. */
+	child_output_pass();
+
 	/*
 	 * The watchers hear a state the running work reached (connecting, while
 	 * it joins), not only the one it ends in (BUG-185: the desktop never
@@ -11449,6 +11452,8 @@ run_command_status(
 		return -1;
 	}
 	while (!child_done) {
+		/* The child may write more than the pipe holds before it ends. */
+		child_output_pass();
 		if (wifi_wait_pump != NULL)
 			child_error = wifi_wait_pump();
 		if (child_error == 0 && netutil_monotonic_us() >= deadline)
@@ -12217,6 +12222,10 @@ child_output_pass(
 {
 	char bytes[512];
 	ssize_t count;
+
+	/* The children kept the streams networkd was started with. */
+	if (child_output < 0)
+		return;
 
 	/* Until the pipe is empty. */
 	for (;;) {
