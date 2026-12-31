@@ -537,6 +537,9 @@ attach(
 	if (error != 0)
 		return error;
 
+	/* Names the line for lsirq. */
+	kern_irq_name((int)config->irq, audio_interrupt, audio, "audio");
+
 	/* The backend. */
 	audio->ops.playback = 1U;
 	audio->ops.capture = 0U;

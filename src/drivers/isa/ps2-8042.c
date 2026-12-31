@@ -1475,6 +1475,9 @@ drv_isa_ps2_8042_init(
 		if (error != 0)
 			return EBUSY;
 		mouse_irq_taken = 1;
+
+		/* Names the line for lsirq. */
+		kern_irq_name(i8042_mouse_irq, mouse_interrupt, NULL, "i8042-aux");
 	}
 
 	/* Publishes the mouse channel. */
@@ -1501,6 +1504,9 @@ drv_isa_ps2_8042_init(
 			goto fail;
 		}
 		keyboard_irq_taken = 1;
+
+		/* Names the line for lsirq. */
+		kern_irq_name(i8042_keyboard_irq, keyboard_interrupt, NULL, "i8042-kbd");
 	}
 
 	/* Publishes the keyboard. */

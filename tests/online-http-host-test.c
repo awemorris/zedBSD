@@ -625,6 +625,15 @@ scenario_roundtrip(
 	CHECK(error == 0 && reply.status == 200 && strcmp(reply.body, "12345") == 0);
 	ol_reply_clear(&reply);
 
+	/* The same length said twice is refused where the caller asks for one only. */
+	ol_request_init(&req);
+	req.method = "GET";
+	req.url = url;
+	req.one_length = 1;
+	error = ol_http_exchange(http, &req, &reply);
+	CHECK(error == EPROTO && reply.sent == 1 && reply.status == 200 && reply.cut == 0);
+	ol_reply_clear(&reply);
+
 	ol_request_init(&req);
 	(void)snprintf(url, sizeof(url), "https://127.0.0.1:%u/dup-cl-diff", port);
 	req.method = "GET";
@@ -1003,6 +1012,12 @@ scenario_sent(
 	struct ol_request req;
 	struct ol_reply reply;
 	char url[256];
+	static const char *const places[5] = {
+		"length", "chunk-line", "chunk-data", "chunk-crlf", "trailer"
+	};
+	static const char *const ends[2] = { "reset", "clean" };
+	size_t where;
+	size_t how;
 	int error;
 
 	http = NULL;
@@ -1037,7 +1052,7 @@ scenario_sent(
 	req.method = "GET";
 	req.url = url;
 	error = ol_http_exchange(http, &req, &reply);
-	CHECK(error == EPROTO && reply.sent == 1 && reply.status == 200);
+	CHECK(error == EPROTO && reply.sent == 1 && reply.status == 200 && reply.cut == 1);
 	ol_reply_clear(&reply);
 
 	/* 4d. Server cuts mid-body after 502: EPROTO, sent == 1, status == 502. */
@@ -1046,7 +1061,57 @@ scenario_sent(
 	req.method = "POST";
 	req.url = url;
 	error = ol_http_exchange(http, &req, &reply);
-	CHECK(error == EPROTO && reply.sent == 1 && reply.status == 502);
+	CHECK(error == EPROTO && reply.sent == 1 && reply.status == 502 && reply.cut == 1);
+	ol_reply_clear(&reply);
+
+	/*
+	 * 4e. Every place of a body where the connection can end, by a reset and
+	 * by a clean close: the reply says that it was cut.
+	 */
+	for (where = 0U; where < 5U; where++) {
+		for (how = 0U; how < 2U; how++) {
+			ol_request_init(&req);
+			(void)snprintf(url, sizeof(url), "https://127.0.0.1:%u/cut/%s/%s", port, places[where], ends[how]);
+			req.method = "GET";
+			req.url = url;
+			error = ol_http_exchange(http, &req, &reply);
+			CHECK(error == EPROTO && reply.sent == 1 && reply.status == 200 && reply.cut == 1);
+			ol_reply_clear(&reply);
+		}
+	}
+
+	/* 4f. A close-delimited body that ends without close_notify was cut. */
+	ol_request_init(&req);
+	(void)snprintf(url, sizeof(url), "https://127.0.0.1:%u/bad-unclean-eof", port);
+	req.method = "GET";
+	req.url = url;
+	error = ol_http_exchange(http, &req, &reply);
+	CHECK(error == EPROTO && reply.status == 200 && reply.cut == 1);
+	ol_reply_clear(&reply);
+
+	/* 4g. A whole reply and a malformed one were not cut. */
+	ol_request_init(&req);
+	(void)snprintf(url, sizeof(url), "https://127.0.0.1:%u/ok-cl", port);
+	req.method = "GET";
+	req.url = url;
+	error = ol_http_exchange(http, &req, &reply);
+	CHECK(error == 0 && reply.status == 200 && reply.cut == 0);
+	ol_reply_clear(&reply);
+
+	ol_request_init(&req);
+	(void)snprintf(url, sizeof(url), "https://127.0.0.1:%u/cl-and-chunked", port);
+	req.method = "GET";
+	req.url = url;
+	error = ol_http_exchange(http, &req, &reply);
+	CHECK(error == EPROTO && reply.cut == 0);
+	ol_reply_clear(&reply);
+
+	ol_request_init(&req);
+	(void)snprintf(url, sizeof(url), "https://127.0.0.1:%u/chunk-overflow", port);
+	req.method = "GET";
+	req.url = url;
+	error = ol_http_exchange(http, &req, &reply);
+	CHECK(error == EMSGSIZE && reply.cut == 0);
 	ol_reply_clear(&reply);
 
 	ol_http_close(http);
@@ -1422,7 +1487,7 @@ scenario_redirect(
 	req.method = "GET";
 	req.url = url;
 	error = ol_http_exchange(http, &req, &reply);
-	CHECK(error == EPROTO && reply.sent == 1 && reply.status == 302);
+	CHECK(error == EPROTO && reply.sent == 1 && reply.status == 302 && reply.cut == 0);
 	ol_reply_clear(&reply);
 
 	/* 7e. Range and If-Range continue across GET redirects. */
@@ -1435,6 +1500,22 @@ scenario_redirect(
 	req.if_range = "\"r-etag\"";
 	error = ol_http_exchange(http, &req, &reply);
 	CHECK(error == 0 && reply.status == 206 && reply.content_start == 10 && reply.length == 10U);
+	ol_reply_clear(&reply);
+
+	/* 7g. A GET that asks to stay gets the redirect itself as its answer. */
+	ol_request_init(&req);
+	(void)snprintf(url, sizeof(url), "https://127.0.0.1:%u/redir-stay", port);
+	req.method = "GET";
+	req.url = url;
+	req.stay = 1;
+	req.hosts = hosts;
+	req.host_count = 1U;
+	req.auth = OL_AUTH_BEARER;
+	req.secret = "secret-cross-host";
+	error = ol_http_exchange(http, &req, &reply);
+	CHECK(error == 0 && reply.status == 302 && reply.location != NULL && reply.cut == 0);
+	if (reply.location != NULL)
+		CHECK(strstr(reply.location, "/redir-stay-land") != NULL);
 	ol_reply_clear(&reply);
 
 	/* 7f. POST does not follow 302 redirect; returns 302 with Location populated. */

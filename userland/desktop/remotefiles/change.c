@@ -13,12 +13,13 @@
  * threads (change-send.c) take one change at a time, make what was released
  * durable (CLOSED), compare the server's file with the version the change
  * knows, and write the units of 64 KiB whose hash differs from what the
- * server is known to have (change-units.c).  A change ends only when the
- * server has it, and a record says so before the bytes leave the directory;
- * every failure leaves the bytes and the record, and the change waits to be
- * tried again or stays blocked.  After a failure of the disk here that may
- * have lost bytes, the change is never sent again: it stays blocked until the
- * file is saved again from empty.
+ * server is known to have (change-units.c), through the handle and the
+ * version of change-file.c.  A change ends only when the server has it, and a
+ * record says so before the bytes leave the directory; every failure leaves
+ * the bytes and the record, and the change waits to be tried again or stays
+ * blocked.  After a failure of the disk here that may have lost bytes, the
+ * change is never sent again: it stays blocked until the file is saved again
+ * from empty.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"
@@ -35,6 +36,7 @@ static int change_read_only(struct rf_changes *changes);
 static int change_comparable(const struct rf_version *version);
 static struct rf_change *change_new(uint64_t node);
 static struct rf_change *change_lookup(struct rf_changes *changes, uint64_t node);
+static int change_path_taken(struct rf_changes *changes, uint64_t node, const char *path);
 static void change_link(struct rf_changes *changes, struct rf_change *change);
 static int change_take(struct rf_changes *changes, struct rf_change *change, int64_t timeout_ms);
 static void change_give_up_write(struct rf_changes *changes, struct rf_change *change);
@@ -238,6 +240,7 @@ rf_changes_begin(
 	int halting;
 	int read_only;
 	int compared;
+	int taken;
 	int error;
 
 	/* A server that takes no changes refuses at once. */
@@ -260,14 +263,17 @@ rf_changes_begin(
 
 	halting = changes->halting;
 	there = change_lookup(changes, node);
+	taken = change_path_taken(changes, node, copy->path);
 
 	(void)pthread_mutex_unlock(&changes->lock);
 
-	if (halting != 0 || there != NULL) {
+	if (halting != 0 || there != NULL || taken != 0) {
 		rf_change_free(made);
 		if (halting != 0)
 			return ECANCELED;
-		return EIO;
+		if (there != NULL)
+			return EIO;
+		return EBUSY;
 	}
 
 	/* The record, then the bytes leave the cache. */
@@ -289,7 +295,8 @@ rf_changes_begin(
 	}
 
 	/* The server's file is the version of the copy, and its units are those hashes. */
-	made->server_size = made->edit->seen.size;
+	made->size_low = made->edit->seen.size;
+	made->size_high = made->edit->seen.size;
 	made->modified = made->edit->modified;
 	made->changed = made->edit->changed;
 	rf_change_hash_base(changes, made);
@@ -330,6 +337,7 @@ rf_changes_begin_empty(
 	int opened;
 	int read_only;
 	int compared;
+	int taken;
 	int error;
 
 	/* A server that takes no changes refuses at once. */
@@ -356,6 +364,13 @@ rf_changes_begin_empty(
 	for (;;) {
 		if (changes->halting != 0) {
 			error = ECANCELED;
+			break;
+		}
+
+		/* Two changes of one path would send over each other's bytes. */
+		taken = change_path_taken(changes, node, path);
+		if (taken != 0) {
+			error = EBUSY;
 			break;
 		}
 		before = change_lookup(changes, node);
@@ -430,21 +445,20 @@ rf_changes_begin_empty(
 	}
 
 	/* A truncation is a change at this time, and an open with O_TRUNC counts as a MODIFY. */
-	made->server_size = version.size;
+	made->size_low = version.size;
+	made->size_high = version.size;
 	made->modified = made->edit->modified;
 	made->changed = made->edit->changed;
 	made->users = 1U;
 	made->modifiers = 1U;
 	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
 
-	/* The new one holds the older one, and accepts the time the older one asked for. */
+	/* The new one holds the older one. */
 	(void)pthread_mutex_lock(&changes->lock);
 
 	if (before != NULL) {
 		made->over = before;
 		before->held_by = made;
-		made->timed = before->timed;
-		made->timed_at = before->timed_at;
 		rf_change_give_back(changes, before);
 	}
 	change_link(changes, made);
@@ -645,8 +659,8 @@ rf_changes_leave(
 			change->changed = *changed;
 		change_release(change);
 	} else if (end == RF_CHANGE_UNUSED && change->empty != 0 && change->users == 0 &&
-		   change->epoch == 0 && change->unwanted == 0) {
-		/* A truncating open nobody used: the old contents stand. */
+		   change->epoch == 0 && change->unwanted == 0 && change->touched == 0) {
+		/* A truncating open nobody used, with the server untouched: the old contents stand. */
 		change_discard(changes, change, &answers);
 	}
 
@@ -973,6 +987,32 @@ change_lookup(
 	return NULL;
 }
 
+/*
+ * Whether another node has a change of the path.  A name whose kind changed
+ * may get a new node while the change of the old one is there.  The lock is
+ * held.
+ */
+static int
+change_path_taken(
+	struct rf_changes *changes,
+	uint64_t node,
+	const char *path)
+{
+	struct rf_change *change;
+	int order;
+
+	for (change = changes->list; change != NULL; change = change->next) {
+		if (change->node == node || change->unwanted != 0 || change->held_by != NULL || change->ending != 0)
+			continue;
+		order = strcmp(change->edit->path, path);
+		if (order == 0)
+			return 1;
+	}
+
+	/* No other node has one. */
+	return 0;
+}
+
 /* Puts a change at the head of the list; the lock is held. */
 static void
 change_link(
@@ -1154,18 +1194,13 @@ change_discard(
 	change->over = NULL;
 	change->held_by = NULL;
 
-	/* The older one goes on; its fsyncs stay. */
-	if (older != NULL) {
-		if (newer == NULL)
-			older->due_ms = change->due_ms;
-		rf_change_move_waiters(change, older);
-
-		/* An older one whose disk may have lost bytes answers them at once. */
-		if (older->doubtful != 0)
-			rf_change_answer_all(older, EIO, answers);
-	} else {
-		rf_change_answer_all(change, 0, answers);
-	}
+	/*
+	 * The older one goes on, with its own fsyncs.  Those of the thrown one
+	 * waited for bytes that nobody keeps: they are not answered 0.
+	 */
+	if (older != NULL && newer == NULL)
+		older->due_ms = change->due_ms;
+	rf_change_answer_all(change, EIO, answers);
 	(void)pthread_cond_broadcast(&changes->wake);
 }
 

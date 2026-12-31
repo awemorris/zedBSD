@@ -293,6 +293,10 @@ not promised as a stable ABI across releases.
 | --- | --- | --- | --- |
 | `KERN_SYSTEM_GET_INTERRUPT` | 26 | `lsirq` | Any user |
 
+A driver that registers its interrupt line with `kern_irq_register()` directly
+names it with `kern_irq_name()`, so that `lsirq` can show which driver serves the
+line; a line nobody named is listed as `-`.
+
 - `KERN_SYSTEM_GET_PROCESS_FILE` and `KERN_SYSTEM_GET_PROCESS_LOCK` expose a
   process's open descriptors, working/root directories, file-backed mappings,
   and held record locks for base inspection utilities (`lsof`, `lsfd`,
