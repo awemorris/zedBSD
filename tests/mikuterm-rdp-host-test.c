@@ -32,6 +32,7 @@ static void test_rdp_tab_view(void);
 static void test_rdp_h264sw_decoder(void);
 static void test_rdp_colour_factors(void);
 static void test_rdp_colour_stream(void);
+static void test_rdp_colour_unmarked(void);
 static int colour_near(uint32_t pixel, uint32_t wanted);
 static int fake_query(unsigned codec, struct media_encoder_info *infos, unsigned capacity, unsigned *count);
 static int fake_open(const struct media_encoder_config *config, void **state);
@@ -99,6 +100,7 @@ main(
 	test_rdp_h264sw_decoder();
 	test_rdp_colour_factors();
 	test_rdp_colour_stream();
+	test_rdp_colour_unmarked();
 	test_rdp_launch_screen();
 	printf("mikuterm-rdp-host-test: all tests passed\n");
 	return 0;
@@ -276,7 +278,7 @@ test_rdp_colour_factors(
 	struct rdp_colour colour;
 	uint32_t pixel;
 
-	/* BT.709 full range, the reading of an unmarked stream. */
+	/* BT.709 full range. */
 	rdp_colour_choose(1U, 1, &colour);
 	assert(colour.luma_offset == 0 && colour.luma == 65536);
 	assert(colour.red_cr == 103206 && colour.green_cb == -12276);
@@ -371,6 +373,74 @@ test_rdp_colour_stream(
 	}
 	rdp_h264sw_decoder_ops.destroy(ctx);
 	kwl_remote_encoder_close(&remote);
+}
+
+/* A stream that marks no colour is read as BT.601 in limited range. */
+static void
+test_rdp_colour_unmarked(
+	void)
+{
+	static uint8_t luma[64U * 64U];
+	static uint8_t chroma[64U * 32U];
+	static uint32_t pixels[64U * 64U];
+	struct media_encoder_config config;
+	struct media_encoder_picture picture;
+	struct media_encoder *encoder;
+	struct media_encoded packet;
+	void *ctx;
+	uint32_t dw;
+	uint32_t dh;
+	unsigned x;
+	int near;
+	int rc;
+
+	/* Pure red in BT.601 limited range, as NV12. */
+	memset(luma, 81, sizeof(luma));
+	for (x = 0U; x < sizeof(chroma); x += 2U) {
+		chroma[x] = 90U;
+		chroma[x + 1U] = 240U;
+	}
+	memset(&picture, 0, sizeof(picture));
+	picture.plane[0] = luma;
+	picture.plane[1] = chroma;
+	picture.stride[0] = 64U;
+	picture.stride[1] = 64U;
+
+	/* An encoder whose configuration has no colour description signals none. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.profile = MEDIA_ENCODER_PROFILE_H264_CONSTRAINED_BASELINE;
+	config.width = 64U;
+	config.height = 64U;
+	config.rate_num = 60U;
+	config.rate_den = 1U;
+	config.input = MEDIA_ENCODER_INPUT_NV12;
+	config.allow = MEDIA_ENCODER_SOFTWARE;
+	config.purpose = MEDIA_ENCODER_LOW_LATENCY;
+	config.output = MEDIA_ENCODER_ANNEX_B;
+	config.rate_control = MEDIA_ENCODER_RATE_CQP;
+	config.qp = 10U;
+	encoder = NULL;
+	rc = media_encoder_create(&config, &encoder);
+	assert(rc == 0);
+	rc = media_encoder_send(encoder, &picture, 1000, MEDIA_ENCODE_FORCE_KEY);
+	assert(rc == 0);
+	memset(&packet, 0, sizeof(packet));
+	rc = media_encoder_receive(encoder, 0U, &packet);
+	assert(rc == 0);
+
+	/* The decoder gives the red back. */
+	ctx = NULL;
+	rc = rdp_h264sw_decoder_ops.create(&ctx);
+	assert(rc == 0);
+	dw = 0U;
+	dh = 0U;
+	rc = rdp_h264sw_decoder_ops.decode(ctx, packet.data, packet.size, pixels, 64U, 64U, &dw, &dh);
+	assert(rc == 0 && dw == 64U && dh == 64U);
+	near = colour_near(pixels[32U * 64U + 32U], 0xFFFF0000U);
+	assert(near != 0);
+	rdp_h264sw_decoder_ops.destroy(ctx);
+	media_encoder_close(encoder);
 }
 
 /* Reports whether each channel of pixel is within 3 of the wanted one. */
