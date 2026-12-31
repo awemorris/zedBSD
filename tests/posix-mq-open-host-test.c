@@ -16,10 +16,11 @@
  * can change the name table between the lookup and the binding to model a
  * racing creator or unlinker.
  *
- * cc -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude -Isrc \
- *    -fsanitize=address,undefined -fno-sanitize-recover=all \
- *    src/kern/ipc/ipc-logic.c src/kern/ipc/posix-mq-logic.c \
- *    tests/posix-mq-open-host-test.c -o <out> && <out>
+ * The longest name, "/" and KERN_POSIX_MQ_NAME_MAX characters, is checked
+ * for a caller that is not the superuser, and a longer one is refused.
+ *
+ * Build and run from the top of the tree with
+ * tests/posix-mq-open-host-test.sh.
  *
  * -DMQ_TEST_SOURCE=\"path\" tests another copy of posix-mq.c (mutations).
  */
@@ -499,6 +500,43 @@ test_cases(void)
 	test_expect_int((intptr_t)test_allocs, (intptr_t)test_frees, "every allocation was freed");
 }
 
+/*
+ * The longest name, "/" and 255 characters, names one queue that can be
+ * opened again and unlinked; one character more is refused.  The caller is
+ * not the superuser.
+ */
+static void
+test_long_name(void)
+{
+	static char longest[KERN_POSIX_MQ_NAME_MAX + 2U];
+	static char longer[KERN_POSIX_MQ_NAME_MAX + 3U];
+	intptr_t result;
+
+	memset(longest, 'a', sizeof(longest) - 1U);
+	longest[0] = '/';
+	memset(longer, 'a', sizeof(longer) - 1U);
+	longer[0] = '/';
+
+	result = test_open(longest, O_RDWR | O_CREAT | O_EXCL, NULL);
+	test_expect(result >= 0, "longest name: created");
+	test_close_committed();
+	result = test_open(longest, O_RDWR, NULL);
+	test_expect(result >= 0, "longest name: opens again");
+	test_close_committed();
+	result = test_open(longest, O_RDWR | O_CREAT | O_EXCL, NULL);
+	test_expect_int(result, -EEXIST, "longest name: exists");
+	result = test_unlink(longest);
+	test_expect_int(result, 0, "longest name: unlinked");
+	result = test_open(longest, O_RDWR, NULL);
+	test_expect_int(result, -ENOENT, "longest name: gone");
+
+	result = test_open(longer, O_RDWR | O_CREAT, NULL);
+	test_expect_int(result, -ENAMETOOLONG, "longer name: refused");
+	result = test_unlink(longer);
+	test_expect_int(result, -ENAMETOOLONG, "longer name: unlink refused");
+	test_clean("long names");
+}
+
 int
 main(void)
 {
@@ -510,6 +548,7 @@ main(void)
 	test_cred.egid = 1000;
 
 	test_cases();
+	test_long_name();
 	if (test_failures != 0U) {
 		printf("posix-mq-open-host-test: FAIL %u/%u\n", test_failures, test_total);
 		return 1;

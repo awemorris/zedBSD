@@ -88,7 +88,7 @@ struct posix_mq_frame {
  * unlink) and each open file; the queue is released with the last one.
  */
 struct posix_mq {
-	char name[KERN_POSIX_MQ_NAME_MAX + 1U];
+	char name[KERN_POSIX_MQ_NAME_MAX + 2U];	/* "/", the longest name, NUL */
 	uint32_t uid, gid, mode;
 	int64_t maxmsg, msgsize;
 	uint64_t reserve;
