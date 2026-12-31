@@ -117,6 +117,7 @@ static void test_gfx_rect_bounds(void);
 static void test_server_dimension_bounds(void);
 static void test_security0_exact_bytes(void);
 static void test_client_description(void);
+static void test_core_protocol(uint32_t protocol);
 static void test_resize_before_display_control(void);
 static void test_license_refusals(void);
 static void test_reactivation(void);
@@ -3138,6 +3139,27 @@ test_core_keyboard(
 	rdp_buf_free(&out);
 }
 
+/* The Client Core Data names the protocol the server selected (MS-RDPBCGR 2.2.1.3.2). */
+static void
+test_core_protocol(
+	uint32_t protocol)
+{
+	struct rdp_buf out;
+	size_t at;
+
+	rdp_buf_init(&out);
+	assert(rdp_mcs_encode_connect_initial(&out, 1280U, 720U, 1, protocol, 0U) == RDP_OK);
+
+	/* Finds the Client Core Data block; serverSelectedProtocol is its last field. */
+	for (at = 0U; at + 216U <= out.len; at++) {
+		if (test_le16(out.data + at) == 0xC001U && test_le16(out.data + at + 2U) == 216U)
+			break;
+	}
+	assert(at + 216U <= out.len);
+	assert(test_le32(out.data + at + 212U) == protocol);
+	rdp_buf_free(&out);
+}
+
 /* The capability sets and keyboard the client describes. */
 static void
 test_client_description(void)
@@ -3147,6 +3169,9 @@ test_client_description(void)
 	test_confirm_active_sets(0x40CU, 0x40CU, 4U, 0U);
 	test_core_keyboard(0U, 0x409U, 4U, 0U);
 	test_core_keyboard(0x411U, 0x411U, 7U, 2U);
+	test_core_protocol(RDP_NEG_PROTO_SSL);
+	test_core_protocol(RDP_NEG_PROTO_HYBRID);
+	test_core_protocol(RDP_NEG_PROTO_HYBRID_EX);
 }
 
 /*
