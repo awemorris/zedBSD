@@ -293,6 +293,8 @@ struct canvas_state {
 	int direction;
 	int text_rendering;
 	int font_kerning;
+	/* fontVariantCaps, as its place among the words (0 normal); setting the font makes it normal. */
+	int font_caps;
 	/* imageSmoothingEnabled, and imageSmoothingQuality (0 low, 1 medium, 2 high). */
 	int smoothing;
 	int smoothing_quality;
