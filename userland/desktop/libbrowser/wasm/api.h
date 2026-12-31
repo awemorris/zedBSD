@@ -110,6 +110,9 @@ int wasm_api_module_new(struct vm_realm *realm, struct wasm_shared_module *share
 /* Reports the module of a Module object, or NULL (api-module.c). */
 struct wasm_shared_module *wasm_api_module_of(vm_value value);
 
+/* A new Module object of the realm's own class, which shares the module of another (a slot): 0 or an errno value (api-module.c). */
+int wasm_api_module_copy(struct vm_realm *realm, struct wasm_shared_module *shared, vm_value *result);
+
 /* Throws an error of a kind of the engine's (enum vm_error_kind) with "<who>: <text>": VM_THROWN or ENOMEM (api.c). */
 int wasm_api_throw(struct vm_realm *realm, int kind, const char *who, const char *text);
 

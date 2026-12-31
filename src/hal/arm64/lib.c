@@ -335,6 +335,9 @@ fatal_stop(
 		break;
 	}
 
+	/* A quiet start shows the screen's text again, so the stop can be read. */
+	arm64_cons_reveal_fatal();
+
 	/* Prints the site and the message where the console can. */
 	hal_printf("%s: %s:%u: %s\n", assertion ? "assert" : "fatal", file, (uint32_t)line, message);
 

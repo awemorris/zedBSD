@@ -220,12 +220,12 @@ drv_rpi_sdio_host_init(
 
 	/* Records what the controller says of itself, for the first bring-up on a board. */
 	capabilities = read_register(host, REG_CAPABILITIES);
-	kern_logf(
-		"rpi4-sdio: host specification %u, capabilities %08x (%u MHz), firmware clock %u Hz\n",
-		host->specification,
-		capabilities,
-		(capabilities >> CAPABILITIES_BASE_SHIFT) & CAPABILITIES_BASE_MASK,
-		base_clock_hz);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+			"rpi4-sdio: host specification %u, capabilities %08x (%u MHz), firmware clock %u Hz\n",
+			host->specification,
+			capabilities,
+			(capabilities >> CAPABILITIES_BASE_SHIFT) & CAPABILITIES_BASE_MASK,
+			base_clock_hz);
 
 	/* Resets the controller and powers the bus at the enumeration clock. */
 	error = drv_rpi_sdio_host_reset(host);

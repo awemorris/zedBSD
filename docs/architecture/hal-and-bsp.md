@@ -100,6 +100,11 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   The kernel's own records
   and text that is not the HAL's (a fatal stop's text, a terminal's output with
   no screen) draw through the same routine without being recorded again.
+  On arm64 and riscv64 a quiet boot (`kmsg=quiet`) keeps the early console off
+  the framebuffer from the moment it has one: the screen stays black while the
+  serial line and the console's grid of cells go on, and a HAL stop before the
+  kernel's console is published paints the whole grid first, so that the stop
+  and the lines before it can be read.
   On the PC/AT, what the early console printed before the handover is kept in a
   copy that the kernel adds to the log once (`hal_get_arch_handoff("pcat.console-log")`).
   On the PC/AT, `hal_get_arch_handoff("uefi.runtime-status")` is a 64-bit word that says why the kernel has no UEFI runtime services, and is returned whether or not it has them: the loader's status in the low 32 bits, why the HAL dropped runtime services the loader had moved in bits 32 to 39, and the top bit set when the boot carried a runtime part at all. The kernel turns it into a sentence in its log.

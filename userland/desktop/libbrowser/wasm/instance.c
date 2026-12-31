@@ -115,6 +115,18 @@ wasm_module_share(
 }
 
 /*
+ * Takes one more use of a shared module, for a holder of its own, which gives
+ * it up with wasm_shared_module_release.  Any thread may take one.
+ */
+void
+wasm_shared_module_keep(
+	struct wasm_shared_module *shared)
+{
+	/* The caller's own use keeps the module alive meanwhile. */
+	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+}
+
+/*
  * Gives up one use of a shared module, and frees it and the module with the
  * last.  NULL does nothing.
  */
@@ -746,7 +758,7 @@ instance_allocate(
 
 	/* The module, one more user of it. */
 	module = shared->module;
-	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+	wasm_shared_module_keep(shared);
 	instance->shared = shared;
 
 	/* The functions, all empty. */

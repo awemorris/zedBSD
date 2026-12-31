@@ -392,7 +392,7 @@ instance_construct(
 	prototype_value = vm_value_cell(prototype);
 
 	/* A use of the module of its own while scripts run, given back at the end. */
-	portable_atomic_fetch_add(&shared->uses, 1, PORTABLE_RELAXED);
+	wasm_shared_module_keep(shared);
 	status = wasm_api_read_imports(realm, instance_who, shared, object, &imports);
 	if (status == 0)
 		status = wasm_api_instance_new(realm, instance_who, shared, &imports, vm_object_of(prototype_value), result);

@@ -24,4 +24,8 @@ void
 riscv64_cons_detach_screen(
 	void);
 
+void
+riscv64_cons_reveal_fatal(
+	void);
+
 #endif

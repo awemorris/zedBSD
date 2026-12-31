@@ -194,7 +194,8 @@ load_usb_firmware(
 	}
 
 	/* Gives the controller time to start and places its BARs again. */
-	kern_logf("pcie: VL805 firmware loaded\n");
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"pcie: VL805 firmware loaded\n");
 	kern_usleep_range(RPI4_VL805_START_US, RPI4_VL805_START_MAX_US);
 	error = drv_pci_brcmstb_reassign(host);
 	if (error != 0)

@@ -105,7 +105,8 @@ static int remote_write(struct vm_realm *caller, struct bind_window *window, con
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
 static void remote_blocks_release(struct wb_vector *blocks);
 static int remote_tape_array(struct vm_realm *realm, const struct bind_tape *tape, struct bind_tape *taken, vm_value *array);
-static int remote_tape_picture(struct vm_realm *realm, vm_value value, struct bind_tape_item *item);
+static int remote_tape_held(struct vm_realm *realm, vm_value value, struct bind_tape_item *item);
+static void remote_item_release(struct bind_tape_item *item);
 static int remote_tape_object(struct vm_realm *realm, const struct bind_tape_item *item, vm_value *value);
 static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
@@ -388,8 +389,13 @@ static const char remote_source_head[] =
 	"        }\n"
 	"        throw fail(name ? name + ' object' : '#<Object>');\n"
 	"      }\n"
-	"      // An object of WebAssembly's holds what a copy cannot carry, and is refused rather than copied empty.\n"
-	"      if (is === WEBASSEMBLY) throw fail('#<' + native.platform(x) + '>');\n"
+	"      // A WebAssembly.Module goes as it is, and its module is shared; any other object of WebAssembly's holds what a\n"
+	"      // copy cannot carry, and is refused rather than copied empty.\n"
+	"      if (is === WEBASSEMBLY) {\n"
+	"        name = native.platform(x);\n"
+	"        if (name !== 'Module') throw fail('#<' + name + '>');\n"
+	"        B.mapSet(seen, x, next++); push(tape, 'K', x); return;\n"
+	"      }\n"
 	"      if (is !== NONE) throw fail('#<Object>');\n"
 	"      B.mapSet(seen, x, next++);\n"
 	"      keys = B.ObjectKeys(x);\n"
@@ -476,7 +482,7 @@ static const char remote_source_tail[] =
 	"        if (n < B.taLength(u)) throw fail('A message');\n"
 	"        b = new B.ArrayBuffer(B.taLength(u), { __proto__: null, maxByteLength: n }); B.taSet(new B.Uint8Array(b), u);\n"
 	"        push(refs, b); return b;\n"
-	"      // A picture the tape's array already holds as this heap's object.\n"
+	"      // A picture or a module the tape's array already holds as this heap's object.\n"
 	"      case 'K':\n"
 	"        r = tape[at++]; if (typeof r !== 'object' || r === null) throw fail('A message');\n"
 	"        push(refs, r); return r;\n"
@@ -718,7 +724,7 @@ bind_tape_init(
 	wb_vector_init(&tape->items, sizeof(struct bind_tape_item));
 }
 
-/* Lets go of a tape's items and their strings, pictures and bytes. */
+/* Lets go of a tape's items and their strings, pictures, modules and bytes. */
 void
 bind_tape_release(
 	struct bind_tape *tape)
@@ -726,17 +732,32 @@ bind_tape_release(
 	struct bind_tape_item *item;
 	size_t index;
 
-	/* Each string, block and picture, then the list. */
+	/* Each string, block, picture and module, then the list. */
 	for (index = 0; index < tape->items.count; index++) {
 		item = wb_vector_at(&tape->items, index);
-		free(item->units);
 		free(item->bytes);
-		if (item->bitmap != NULL) {
-			img_bitmap_release(item->bitmap);
-			free(item->bitmap);
-		}
+		remote_item_release(item);
 	}
 	wb_vector_release(&tape->items);
+}
+
+/* Tells whether a tape may be stored: 0 for one that holds a WebAssembly.Module. */
+int
+bind_tape_stored(
+	const struct bind_tape *tape)
+{
+	const struct bind_tape_item *item;
+	size_t index;
+
+	/* A module's item anywhere keeps the tape out of storage. */
+	for (index = 0; index < tape->items.count; index++) {
+		item = wb_vector_at(&tape->items, index);
+		if (item->type == BIND_TAPE_MODULE)
+			return 0;
+	}
+
+	/* Succeeded: it holds only what storage may. */
+	return 1;
 }
 
 /* Lists the ids of the message ports a tape's head carries (up to max); reports how many it counts. */
@@ -1703,6 +1724,41 @@ bind_clone_brand(
 	/* Succeeded: reports the object's brand. */
 	*result = vm_value_int32(brand);
 	return 0;
+}
+
+/* copyModule(value): a new Module object sharing a Module's module, or null for any other value. */
+int
+bind_clone_module(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+#if VM_HEAP_NEW
+	struct wasm_shared_module *shared;
+#endif
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The module of the value, when it is a Module; the older heap has none. */
+	*result = VM_VALUE_NULL;
+	status = 0;
+#if VM_HEAP_NEW
+	shared = wasm_api_module_of(js_argument(args, count, 0));
+
+	/* The copy, of this realm's class; the value holds the module meanwhile. */
+	if (shared != NULL)
+		status = wasm_api_module_copy(realm, shared, result);
+#else
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+#endif
+
+	/* Succeeded, or the error of the making. */
+	return status;
 }
 
 /*
@@ -3004,17 +3060,16 @@ bind_remote_tape_write(
 			for (at = 0; at < item.length; at++)
 				item.units[at] = vm_string_at(string, at);
 		} else {
-			status = remote_tape_picture(realm, value, &item);
+			status = remote_tape_held(realm, value, &item);
 			if (status != 0)
 				return vm_pin_return(realm->heap, mark, status);
 		}
 		status = wb_vector_push(&tape->items, &item);
 		if (status != 0) {
-			free(item.units);
-			if (item.bitmap != NULL) {
-				img_bitmap_release(item.bitmap);
-				free(item.bitmap);
-			}
+			/* A block's bytes stay the list's; the rest of the item goes here. */
+			if (block == NULL)
+				free(item.bytes);
+			remote_item_release(&item);
 			return vm_pin_return(realm->heap, mark, status);
 		}
 
@@ -3299,6 +3354,7 @@ remote_tape_array(
 			break;
 		case BIND_TAPE_BITMAP:
 		case BIND_TAPE_OFFSCREEN:
+		case BIND_TAPE_MODULE:
 			status = remote_tape_object(realm, item, &value);
 			if (status != 0)
 				return vm_pin_return(realm->heap, mark, status);
@@ -3317,19 +3373,38 @@ remote_tape_array(
 }
 
 /*
- * Makes a tape's item of the picture the writer put in its array: an
- * ImageBitmap's picture, held once more, or an OffscreenCanvas's size.
- * Returns 0, EINVAL for any other value, or ENOMEM.
+ * Makes a tape's item of the object the writer put in its array: an
+ * ImageBitmap's picture or a WebAssembly.Module's module, held once more, or
+ * an OffscreenCanvas's size.  Returns 0, EINVAL for any other value, or
+ * ENOMEM.
  */
 static int
-remote_tape_picture(
+remote_tape_held(
 	struct vm_realm *realm,
 	vm_value value,
 	struct bind_tape_item *item)
 {
 	struct bind_image_bitmap *image;
 	struct canvas_offscreen *offscreen;
+#if VM_HEAP_NEW
+	struct wasm_shared_module *shared;
+#endif
 	int status;
+
+#if VM_HEAP_NEW
+	/* A WebAssembly.Module: its module, in the item's own hold, and the origin of the window it is written in. */
+	shared = wasm_api_module_of(value);
+	if (shared != NULL) {
+		item->type = BIND_TAPE_MODULE;
+		item->origin = malloc(sizeof(*item->origin));
+		if (item->origin == NULL)
+			return ENOMEM;
+		*item->origin = *bind_window_origin(bind_window_of(realm));
+		wasm_shared_module_keep(shared);
+		item->module = shared;
+		return 0;
+	}
+#endif
 
 	/* An ImageBitmap: its picture, in the item's own hold. */
 	image = bind_image_bitmap_of(value);
@@ -3359,7 +3434,24 @@ remote_tape_picture(
 	return 0;
 }
 
-/* Makes the object a tape's picture item stands for in a window's heap. */
+/* Lets go of an item's string, picture and module; its bytes are its owner's to free. */
+static void
+remote_item_release(
+	struct bind_tape_item *item)
+{
+	/* The string, the picture, the module's use and its origin. */
+	free(item->units);
+	if (item->bitmap != NULL) {
+		img_bitmap_release(item->bitmap);
+		free(item->bitmap);
+	}
+#if VM_HEAP_NEW
+	wasm_shared_module_release(item->module);
+#endif
+	free(item->origin);
+}
+
+/* Makes the object a tape's picture or module item stands for in a window's heap: 0, EINVAL for a module of another origin, or why not. */
 static int
 remote_tape_object(
 	struct vm_realm *realm,
@@ -3369,7 +3461,27 @@ remote_tape_object(
 	struct bind_image_bitmap held;
 	struct bind_image_bitmap *made;
 	struct img_bitmap copy;
+#if VM_HEAP_NEW
+	const struct bind_origin *reader;
+	int same;
+#endif
 	int status;
+
+#if VM_HEAP_NEW
+	/* A module is read only in the origin it was written in; the item goes on holding it. */
+	if (item->type == BIND_TAPE_MODULE) {
+		reader = bind_window_origin(bind_window_of(realm));
+		same = bind_origin_same(item->origin, reader);
+		if (!same)
+			return EINVAL;
+		status = wasm_api_module_copy(realm, item->module, value);
+		return status;
+	}
+#else
+	/* The older heap writes no module. */
+	if (item->type == BIND_TAPE_MODULE)
+		return EINVAL;
+#endif
 
 	/* An OffscreenCanvas of the size. */
 	if (item->type == BIND_TAPE_OFFSCREEN)

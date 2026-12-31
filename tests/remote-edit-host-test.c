@@ -26,6 +26,7 @@
  */
 
 #include "userland/desktop/remotefiles/edit.h"
+#include "userland/desktop/remotefiles/edit-hash.h"
 #include "userland/desktop/remotefiles/names.h"
 #include "userland/desktop/remotefiles/requests.h"
 
@@ -191,6 +192,7 @@ static void test_sync_failure(int error);
 static void test_new_directory(void);
 static void test_two_of_one_path(void);
 static void test_threads(void);
+static void test_marks(void);
 
 /*
  * Runs the checks.
@@ -238,10 +240,134 @@ main(
 	test_new_directory();
 	test_two_of_one_path();
 	test_threads();
+	test_marks();
 
 	/* The script reads the exit status. */
 	printf("remote-edit-host-test: %d failures\n", test_failures);
 	return test_failures != 0;
+}
+
+/*
+ * The hashes beside a change: what is written is read back, also by a later
+ * opening; a damaged or missing entry is not known, but for a unit past the
+ * size, where nothing was; a damaged header is refused; the hashes go with
+ * their change, and those of no change go when the directory is opened.
+ */
+static void
+test_marks(void)
+{
+	struct world world;
+	struct rf_edit *edit;
+	struct rf_marks *marks;
+	struct rf_version seen;
+	struct rf_unit_marks units[4];
+	struct rf_unit_marks got[4];
+	uint8_t bytes[RF_UNIT];
+	char path[1400];
+	uint64_t number;
+	size_t index;
+	int descriptor;
+	int opened;
+
+	world_new(&world, "marks");
+	CHECK(rf_edits_directory(world.edits) != NULL && strcmp(rf_edits_directory(world.edits), world.edit) == 0);
+	for (index = 0; index < sizeof(bytes); index++)
+		bytes[index] = (uint8_t)(index * 13U + index / 251U);
+
+	/* A hash has one value for each piece begun, and the rest are zero. */
+	memset(units, 0, sizeof(units));
+	rf_unit_hash_take(bytes, RF_UNIT, &units[0].before);
+	rf_unit_hash_take(bytes, 100, &units[0].after);
+	CHECK(units[0].before.length == RF_UNIT && units[0].after.length == 100U);
+	CHECK(memcmp(units[0].before.pieces[0], units[0].after.pieces[0], RF_HASH_SIZE) != 0);
+	for (index = 0; index < RF_HASH_SIZE; index++)
+		CHECK(units[0].after.pieces[1][index] == 0);
+	rf_unit_hash_take(bytes, RF_PIECE + 5U, &units[1].before);
+	CHECK(memcmp(units[1].before.pieces[0], units[0].before.pieces[0], RF_HASH_SIZE) == 0);
+	CHECK(memcmp(units[1].before.pieces[1], units[0].before.pieces[1], RF_HASH_SIZE) != 0);
+	units[1].after.length = RF_HASH_UNKNOWN;
+
+	/* Made for a server's file of 2 units and a bit: entries written are read back, and by a later opening. */
+	seen = version_of(SIZE, 1000);
+	CHECK(rf_edits_make(world.edits, "m", &seen, &edit, &descriptor) == 0);
+	close(descriptor);
+	number = edit->number;
+	CHECK(rf_marks_open(world.edit, number, &marks) == ENOENT);
+	CHECK(rf_marks_make(world.edit, number, 2U * RF_UNIT + 10U, &marks) == 0);
+	CHECK(rf_marks_size(marks) == 2U * RF_UNIT + 10U);
+	CHECK(rf_marks_write(marks, 0, 2, units) == 0);
+	CHECK(rf_marks_sync(marks) == 0);
+	rf_marks_close(marks);
+	CHECK(rf_marks_open(world.edit, number, &marks) == 0);
+	CHECK(rf_marks_size(marks) == 2U * RF_UNIT + 10U);
+	CHECK(rf_marks_read(marks, 0, 4, got) == 0);
+	CHECK(memcmp(&got[0], &units[0], sizeof(got[0])) == 0);
+	CHECK(memcmp(&got[1], &units[1], sizeof(got[1])) == 0);
+
+	/* Units never written: below the size not known, past it nothing was there. */
+	CHECK(got[2].before.length == RF_HASH_UNKNOWN && got[2].after.length == RF_HASH_UNKNOWN);
+	CHECK(got[3].before.length == 0U && got[3].after.length == RF_HASH_UNKNOWN);
+	CHECK(rf_marks_target(marks) == 2U * RF_UNIT + 10U);
+	rf_marks_close(marks);
+
+	/* The base moves as the server's file is cut: a unit that begins past it held nothing, whatever its entry says. */
+	CHECK(rf_marks_open(world.edit, number, &marks) == 0);
+	CHECK(rf_marks_base(marks, 10, 5U * RF_UNIT) == 0);
+	CHECK(rf_marks_sync(marks) == 0);
+	rf_marks_close(marks);
+	CHECK(rf_marks_open(world.edit, number, &marks) == 0);
+	CHECK(rf_marks_size(marks) == 10U && rf_marks_target(marks) == 5U * RF_UNIT);
+	CHECK(rf_marks_read(marks, 0, 2, got) == 0);
+	CHECK(memcmp(&got[0], &units[0], sizeof(got[0])) == 0);
+	CHECK(got[1].before.length == 0U);
+	CHECK(memcmp(&got[1].after, &units[1].after, sizeof(got[1].after)) == 0);
+	CHECK(rf_marks_base(marks, 2U * RF_UNIT + 10U, 2U * RF_UNIT + 10U) == 0);
+	rf_marks_close(marks);
+
+	/* One damaged byte of an entry makes it not known, and leaves the others. */
+	name_path(path, sizeof(path), world.edit, number, ".hash");
+	opened = __real_open(path, O_RDWR);
+	CHECK(opened >= 0);
+	CHECK(pwrite(opened, "!", 1, 64 + 80 + 9) == 1);
+	close(opened);
+	CHECK(rf_marks_open(world.edit, number, &marks) == 0);
+	CHECK(rf_marks_read(marks, 0, 2, got) == 0);
+	CHECK(memcmp(&got[0], &units[0], sizeof(got[0])) == 0);
+	CHECK(got[1].before.length == RF_HASH_UNKNOWN && got[1].after.length == RF_HASH_UNKNOWN);
+	rf_marks_close(marks);
+
+	/* A damaged header is not understood, nor is a file cut short. */
+	opened = __real_open(path, O_RDWR);
+	CHECK(opened >= 0);
+	CHECK(pwrite(opened, "!", 1, 25) == 1);
+	close(opened);
+	CHECK(rf_marks_open(world.edit, number, &marks) == EINVAL);
+	name_write(world.edit, number, ".hash", "RFMARKS1", 8);
+	CHECK(rf_marks_open(world.edit, number, &marks) == EINVAL);
+
+	/* A new making replaces the older file. */
+	CHECK(rf_marks_make(world.edit, number, 5, &marks) == 0);
+	rf_marks_close(marks);
+	CHECK(rf_marks_open(world.edit, number, &marks) == 0);
+	CHECK(rf_marks_size(marks) == 5U);
+	rf_marks_close(marks);
+
+	/* The hashes of a change that is left stay, and they go with it. */
+	world_again(&world, BOOT_ONE);
+	CHECK(name_there(world.edit, number, ".hash"));
+	edit = rf_edits_left(world.edits);
+	CHECK(edit != NULL && edit->number == number);
+	CHECK(edit != NULL && rf_edits_end(world.edits, edit, NULL) == 0);
+	CHECK(!name_there(world.edit, number, ".hash"));
+	CHECK(names_in(world.edit) == 0);
+
+	/* The hashes of no record and no bytes are cleared when the directory is opened. */
+	name_write(world.edit, 0x99, ".hash", "RFMARKS1", 8);
+	world_again(&world, BOOT_ONE);
+	CHECK(!name_there(world.edit, 0x99, ".hash"));
+	CHECK(names_in(world.edit) == 0);
+	world_close(&world);
+	printf("marks: written and read, doubt not known, gone with their change\n");
 }
 
 /* Opens through the fault. */

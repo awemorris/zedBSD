@@ -55,7 +55,7 @@ KERN_LOG_CLASS_ROW(GHCI, "ghci", 1)
 /* "venus": the virtio-gpu Venus driver. */
 KERN_LOG_CLASS_ROW(VENUS, "venus", 1)
 
-/* "boot": what the log measured of the boot (kern_log_console_report()). */
+/* "boot": the steps of the boot with their times, and what the log measured of it. */
 KERN_LOG_CLASS_ROW(BOOT, "boot", 0)
 
 /* "hal": what the HAL measured and found while it brought the machine up. */
@@ -63,6 +63,18 @@ KERN_LOG_CLASS_ROW(HAL, "hal", 0)
 
 /* "ucsi": the UCSI (USB Type-C) driver. */
 KERN_LOG_CLASS_ROW(UCSI, "ucsi", 0)
+
+/* "platform": the Raspberry Pi's board, SoC and PCIe drivers. */
+KERN_LOG_CLASS_ROW(PLATFORM, "platform", 0)
+
+/* "storage": the SD card controller drivers. */
+KERN_LOG_CLASS_ROW(STORAGE, "storage", 1)
+
+/* "usb": the USB host controller, core and class drivers. */
+KERN_LOG_CLASS_ROW(USB, "usb", 1)
+
+/* "net": the Ethernet, Wi-Fi and Bluetooth chip drivers. */
+KERN_LOG_CLASS_ROW(NET, "net", 1)
 
 KERN_LOG_CLASS_GROUP("gpu", KLOG_CLASSES_GPU, 1)
 KERN_LOG_CLASS_GROUP("all", KLOG_CLASSES_ALL, 1)

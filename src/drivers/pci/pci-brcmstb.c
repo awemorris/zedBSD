@@ -610,7 +610,8 @@ drv_pci_brcmstb_start(
 
 	/* Names the mapped controller without reading its reset-gated registers. */
 	host->registers = registers;
-	kern_logf("pcie: brcmstb resetting at %llx\n", (unsigned long long)config->register_base);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"pcie: brcmstb resetting at %llx\n", (unsigned long long)config->register_base);
 
 	/* Runs the start sequence; a failure leaves the endpoint in reset. */
 	error = bring_up(host);
@@ -1285,7 +1286,8 @@ bring_up(
 
 	/* Reads the revision only after the bridge and SerDes are awake. */
 	revision = register_read(host, BRCMSTB_REVISION);
-	kern_logf("pcie: brcmstb at %llx revision %x\n", (unsigned long long)host->config.register_base, revision);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"pcie: brcmstb at %llx revision %x\n", (unsigned long long)host->config.register_base, revision);
 
 	/* Opens the inbound window and quiets the controller's own interrupts. */
 	error = set_inbound_window(host);
@@ -1341,7 +1343,8 @@ bring_up_bcm2712(
 
 	/* Reads the revision now that the bridge and SerDes are awake. */
 	revision = register_read(host, BRCMSTB_REVISION);
-	kern_logf("pcie: brcmstb at %llx revision %x (BCM2712)\n", (unsigned long long)host->config.register_base, revision);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"pcie: brcmstb at %llx revision %x (BCM2712)\n", (unsigned long long)host->config.register_base, revision);
 
 	/* Opens system-bus access, all-ones for absent functions, 512-byte bursts and the completion boundaries. */
 	register_update(host,
@@ -1558,11 +1561,12 @@ set_inbound_windows_bcm2712(
 		register_write(host, BCM2712_UBUS_REMAP_HI + offset, (uint32_t)(window->cpu_base >> 32));
 
 		/* Exposes the window for diagnosis on the board. */
-		kern_logf("pcie: brcmstb inbound %u PCI %llx CPU %llx size %llx\n",
-			  index + 1U,
-			  (unsigned long long)window->pci_base,
-			  (unsigned long long)window->cpu_base,
-			  (unsigned long long)window->size);
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"pcie: brcmstb inbound %u PCI %llx CPU %llx size %llx\n",
+				index + 1U,
+				(unsigned long long)window->pci_base,
+				(unsigned long long)window->cpu_base,
+				(unsigned long long)window->size);
 	}
 
 	/* Succeeded: devices can reach the system bus once the link is up. */
@@ -1982,11 +1986,12 @@ set_inbound_window(
 	register_write(host, BRCMSTB_INTR2_CLEAR, 0xffffffffU);
 
 	/* Exposes the firmware-selected DMA alias for physical diagnosis. */
-	kern_logf("pcie: brcmstb DMA PCI %llx CPU %llx size %llx window %llx\n",
-		  (unsigned long long)host->config.inbound_pci_base,
-		  (unsigned long long)host->config.inbound_cpu_base,
-		  (unsigned long long)host->config.inbound_size,
-		  (unsigned long long)window);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"pcie: brcmstb DMA PCI %llx CPU %llx size %llx window %llx\n",
+			(unsigned long long)host->config.inbound_pci_base,
+			(unsigned long long)host->config.inbound_cpu_base,
+			(unsigned long long)host->config.inbound_size,
+			(unsigned long long)window);
 
 	/* Succeeded: devices can reach system memory once the link is up. */
 	return 0;
@@ -2527,9 +2532,10 @@ assign_bar(
 
 	/* Records the space as used. */
 	host->window_next = placed + size;
-	kern_logf("pcie: brcmstb %02x:%02x.%u BAR%u at %llx (%llu bytes)\n",
-		  address->bus, address->device, address->function, index,
-		  (unsigned long long)placed, (unsigned long long)size);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"pcie: brcmstb %02x:%02x.%u BAR%u at %llx (%llu bytes)\n",
+			address->bus, address->device, address->function, index,
+			(unsigned long long)placed, (unsigned long long)size);
 
 	/* Succeeded: the BAR decodes its place in the window. */
 	return 0;

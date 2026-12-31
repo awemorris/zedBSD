@@ -652,9 +652,10 @@ drv_rpi4_firmware_core_clock(
 
 	/* The firmware runs the rate now; a change is logged with the floors that made it (they change seldom). */
 	if (rate != core_rate) {
-		kern_logf("rpi4-firmware: core clock %u Hz (display %u, video %u)\n", (unsigned)rate,
-			  (unsigned)core_floors[DRV_RPI4_FIRMWARE_CORE_DISPLAY],
-			  (unsigned)core_floors[DRV_RPI4_FIRMWARE_CORE_VIDEO]);
+		kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+				"rpi4-firmware: core clock %u Hz (display %u, video %u)\n", (unsigned)rate,
+				(unsigned)core_floors[DRV_RPI4_FIRMWARE_CORE_DISPLAY],
+				(unsigned)core_floors[DRV_RPI4_FIRMWARE_CORE_VIDEO]);
 	}
 
 	/* The rate asked from now on, published with the turn. */
@@ -828,7 +829,8 @@ read_core_limits(void)
 	/* Both known: the rate now is the one the firmware was last asked for. */
 	core_rate = core_base;
 	core_maximum = values[1];
-	kern_logf("rpi4-firmware: core clock %u Hz, highest %u Hz\n", (unsigned)core_base, (unsigned)core_maximum);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-firmware: core clock %u Hz, highest %u Hz\n", (unsigned)core_base, (unsigned)core_maximum);
 
 	/* Succeeded: the limits are known for good. */
 	return 0;
@@ -1136,7 +1138,8 @@ set_gpio_output(
 		return EIO;
 	}
 
-	kern_logf("rpi4-firmware: GPIO %u made an output at level %d\n", gpio, state);
+	kern_logf_debug(KERN_LOG_CLASS_PLATFORM,
+			"rpi4-firmware: GPIO %u made an output at level %d\n", gpio, state);
 
 	/* Succeeded: the line is an output at the level. */
 	return 0;

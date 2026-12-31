@@ -6,9 +6,9 @@
  */
 
 /*
- * What cache.c, cache-map.c and edit.c share: the names of a copy's files, the
- * record beside its bytes, and the lines both kinds of record are made of.
- * Only those three files include this.
+ * What cache.c, cache-map.c, edit.c and edit-hash.c share: the names of a
+ * copy's files, the record beside its bytes, and the lines both kinds of record
+ * are made of.  Only those four files include this.
  */
 
 #ifndef REMOTEFILES_CACHE_INTERNAL_H
