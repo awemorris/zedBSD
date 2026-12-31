@@ -29,7 +29,9 @@
  * A call into the output that waits (open, start, stop, close) is bracketed
  * by the sources' call_on: their heard positions then run on at the
  * monotonic clock's pace, up to what was written, and the frames so heard
- * are passed over unmixed afterwards.  When the stream starts, what the
+ * are passed over unmixed afterwards.  A source whose sound has yet to
+ * begin stands still first, for up to WB_AUDIO_HOLD_MS a call, so that its
+ * first frames are not among those.  When the stream starts, what the
  * virtual output mixed ahead and dropped is mixed again for the device.
  *
  * A diverted source is read by its owner (wb_audio_source_take), not mixed:
@@ -128,7 +130,9 @@ struct wb_audio_source {
 
 	/*
 	 * While a call into the output waits (call_on): the heard position and
-	 * the time it runs on from, at the clock's pace.
+	 * the time it runs on from, at the clock's pace.  The time is later than
+	 * the call's beginning for a source whose sound has yet to begin: its
+	 * heard position stands still until then.
 	 */
 	int call_on;
 	uint64_t call_h0;
@@ -234,6 +238,8 @@ static void source_cut(struct wb_audio_source *source, uint64_t value);
 static void source_add_anchor(struct wb_audio_source *source, uint64_t out, uint64_t from, uint64_t count);
 static void source_trim(struct wb_audio_source *source, uint64_t heard_g);
 static void source_capture_call(struct wb_audio_source *source, uint64_t now_ns);
+static int source_call_holds(struct wb_audio_source *source, uint64_t value);
+static void source_restart_call(struct wb_audio_source *source);
 static void source_finish_call(struct wb_audio_source *source, uint64_t now_ns);
 static int source_audible(struct wb_audio_source *source);
 static uint64_t source_taken_value(struct wb_audio_source *source);
@@ -722,7 +728,7 @@ wb_audio_source_flush(
 
 	/* While a call waits, what is written next runs on from here. */
 	if (source->call_on)
-		source->call_t0_ns = mixer_clock(source->mixer);
+		source_restart_call(source);
 
 	wb_mutex_unlock(&source->lock);
 }
@@ -749,7 +755,7 @@ wb_audio_source_play(
 	if (playing != 0 && !now_playing) {
 		/* Plays: the next sum reads from the held position; a call that waits runs it on from now. */
 		if (source->call_on)
-			source->call_t0_ns = mixer_clock(mixer);
+			source_restart_call(source);
 
 		/* A diverted source's reader has a while to take from it before the clock moves it on. */
 		source->pulled_ns = mixer_clock(mixer);
@@ -1292,6 +1298,7 @@ source_capture_call(
 {
 	uint64_t position;
 	uint64_t value;
+	int holds;
 
 	position = source_position(source->mixer);
 
@@ -1308,7 +1315,56 @@ source_capture_call(
 	source->call_t0_ns = now_ns;
 	source->call_on = 1;
 
+	/* A sound that has yet to begin waits for the output, for a while, so that its first frames are heard. */
+	holds = source_call_holds(source, value);
+	if (holds)
+		source->call_t0_ns = now_ns + WB_AUDIO_HOLD_MS * NS_PER_MS;
+
 	wb_mutex_unlock(&source->lock);
+}
+
+/*
+ * Tells whether a source with the heard position value stands still as a
+ * call into the output begins to wait: its sound has yet to begin, as at
+ * its start or after a hold or a flush.  The source's lock is held.
+ */
+static int
+source_call_holds(
+	struct wb_audio_source *source,
+	uint64_t value)
+{
+	float gain;
+	int playing;
+
+	/* Frames mixed and not yet heard are on their way: the source's clock is running, and it goes on. */
+	if (source->mixed > value)
+		return 0;
+
+	/* A held source may begin to play while the call waits. */
+	playing = portable_atomic_load(&source->playing, PORTABLE_ACQUIRE);
+	if (!playing)
+		return 1;
+
+	/* A muted one loses no sound, so its clock need not wait. */
+	gain = gain_value(source);
+	if (!(gain > 0.0f))
+		return 0;
+
+	/* Its next frame is the first to be heard. */
+	return 1;
+}
+
+/* Has a source's heard position run on from now while a call waits, or later if it still stands still; the source's lock is held. */
+static void
+source_restart_call(
+	struct wb_audio_source *source)
+{
+	uint64_t now;
+
+	/* The later of the two times. */
+	now = mixer_clock(source->mixer);
+	if (source->call_t0_ns < now)
+		source->call_t0_ns = now;
 }
 
 /*
