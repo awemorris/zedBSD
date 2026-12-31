@@ -97,6 +97,7 @@ nothing and stop.
 | `storage/indexed-transaction.c`, `indexed-commit.c` | transactions and commits |
 | `storage/indexed-database.c`, `indexed-checkpoint.c`, `indexed-upgrade.c` | opening, checkpoints, changes of version |
 | `storage/indexed-site.c`, `indexed-repair.c` | storage keys and their catalogues, sweep and rebuild |
+| `storage/indexed-message.c`, `indexed-engine.c` | requests and answers, and the engine's thread that takes them (no request is carried out yet) |
 
 ## Testing
 
