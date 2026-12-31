@@ -323,6 +323,7 @@ static void test_partial_room(void);
 static void test_close_silent(void);
 static void hold_call(void *server);
 static void test_emptying_unused(void);
+static void test_same_path(void);
 static void test_disk_full(void);
 
 int
@@ -370,6 +371,7 @@ main(
 	test_concurrent();
 	test_closed_unsure();
 	test_emptying_unused();
+	test_same_path();
 	test_long_compare();
 	test_disk_full();
 
@@ -3780,6 +3782,51 @@ test_emptying_unused(void)
 	(void)close(descriptor);
 	world_close(&world);
 	printf("unused while the server is being emptied: kept, and the empty file sent\n");
+}
+
+/*
+ * A second change of the same path, through another node, is refused while the
+ * first is there; once it ended, one is taken.
+ */
+static void
+test_same_path(void)
+{
+	struct world world;
+	struct content content;
+	struct content second;
+	struct rf_change *change;
+	struct rf_version version;
+	struct rf_info info;
+	unsigned char *bytes;
+	size_t size;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	content_open(&world, "a.txt", &second);
+	server_look(&world, "a.txt", &info);
+	rf_version_of(&info, &version);
+	content_begin(&world, &content);
+	CHECK(rf_changes_begin(world.changes, NODE + 1U, second.copy, &change) == EBUSY);
+	CHECK(second.copy->number != 0);
+	CHECK(rf_changes_begin_empty(world.changes, NODE + 1U, "a.txt", &version, &change, &descriptor) == EBUSY);
+	CHECK(edit_files(&world) == 2U);
+	content_write(&content, 10, 100, 2);
+	bytes = content_bytes(&content, &size);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+
+	/* The older version the second one holds never goes over the first one's bytes. */
+	CHECK(rf_changes_begin(world.changes, NODE + 1U, second.copy, &second.change) == 0);
+	rf_changes_leave(world.changes, second.change, RF_CHANGE_SAME, NULL, NULL);
+	pause_ms(300);
+	CHECK(server_is(&world, "a.txt", bytes, size));
+	free(bytes);
+	content_close(&content);
+	content_close(&second);
+	world_close(&world);
+	printf("another node of a changed path: EBUSY while the change is there\n");
 }
 
 /*

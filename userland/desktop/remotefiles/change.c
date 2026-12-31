@@ -36,6 +36,7 @@ static int change_read_only(struct rf_changes *changes);
 static int change_comparable(const struct rf_version *version);
 static struct rf_change *change_new(uint64_t node);
 static struct rf_change *change_lookup(struct rf_changes *changes, uint64_t node);
+static int change_path_taken(struct rf_changes *changes, uint64_t node, const char *path);
 static void change_link(struct rf_changes *changes, struct rf_change *change);
 static int change_take(struct rf_changes *changes, struct rf_change *change, int64_t timeout_ms);
 static void change_give_up_write(struct rf_changes *changes, struct rf_change *change);
@@ -239,6 +240,7 @@ rf_changes_begin(
 	int halting;
 	int read_only;
 	int compared;
+	int taken;
 	int error;
 
 	/* A server that takes no changes refuses at once. */
@@ -261,14 +263,17 @@ rf_changes_begin(
 
 	halting = changes->halting;
 	there = change_lookup(changes, node);
+	taken = change_path_taken(changes, node, copy->path);
 
 	(void)pthread_mutex_unlock(&changes->lock);
 
-	if (halting != 0 || there != NULL) {
+	if (halting != 0 || there != NULL || taken != 0) {
 		rf_change_free(made);
 		if (halting != 0)
 			return ECANCELED;
-		return EIO;
+		if (there != NULL)
+			return EIO;
+		return EBUSY;
 	}
 
 	/* The record, then the bytes leave the cache. */
@@ -332,6 +337,7 @@ rf_changes_begin_empty(
 	int opened;
 	int read_only;
 	int compared;
+	int taken;
 	int error;
 
 	/* A server that takes no changes refuses at once. */
@@ -358,6 +364,13 @@ rf_changes_begin_empty(
 	for (;;) {
 		if (changes->halting != 0) {
 			error = ECANCELED;
+			break;
+		}
+
+		/* Two changes of one path would send over each other's bytes. */
+		taken = change_path_taken(changes, node, path);
+		if (taken != 0) {
+			error = EBUSY;
 			break;
 		}
 		before = change_lookup(changes, node);
@@ -972,6 +985,32 @@ change_lookup(
 
 	/* The node has none. */
 	return NULL;
+}
+
+/*
+ * Whether another node has a change of the path.  A name whose kind changed
+ * may get a new node while the change of the old one is there.  The lock is
+ * held.
+ */
+static int
+change_path_taken(
+	struct rf_changes *changes,
+	uint64_t node,
+	const char *path)
+{
+	struct rf_change *change;
+	int order;
+
+	for (change = changes->list; change != NULL; change = change->next) {
+		if (change->node == node || change->unwanted != 0 || change->held_by != NULL || change->ending != 0)
+			continue;
+		order = strcmp(change->edit->path, path);
+		if (order == 0)
+			return 1;
+	}
+
+	/* No other node has one. */
+	return 0;
 }
 
 /* Puts a change at the head of the list; the lock is held. */
