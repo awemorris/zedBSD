@@ -6,8 +6,8 @@
  */
 
 /*
- * The loader's waits for a key: the first screen's wait before a usual boot,
- * counted in turns of 20 ms.
+ * The loader's waits for a key: the first screen's wait before a usual boot
+ * and the menu's, counted in turns of 20 ms.
  */
 
 #ifndef KERN_BOOTLOADER_UEFI_MENU_WAIT_H
@@ -15,7 +15,6 @@
 
 #include "include/uefi.h"
 #include "menu-keys.h"
-#include "text-view.h"
 
 /* The length of one turn of a wait, and the turns of a second. */
 #define ZBL_UEFI_WAIT_TURN_MICROSECONDS 20000U
@@ -28,11 +27,10 @@ enum zbl_uefi_wait_event {
 	ZBL_UEFI_WAIT_SECOND
 };
 
-/* How the first screen's wait ended. */
+/* How the first screen's wait ended: the time ran out, or a key asked for the command line. */
 enum zbl_uefi_start_end {
 	ZBL_UEFI_START_TIME = 0,
-	ZBL_UEFI_START_NOW,
-	ZBL_UEFI_START_COMMAND_LINE
+	ZBL_UEFI_START_KEY
 };
 
 /* A wait that counts seconds between keys; the caller keeps it. */
@@ -42,15 +40,12 @@ struct zbl_uefi_wait {
 	unsigned turns;
 };
 
-/* How many dots the first screen's wait has shown, on a row of the columns. */
-unsigned zbl_uefi_start_dots(const struct zbl_uefi_wait *wait, unsigned columns);
-
 void zbl_uefi_wait_open(struct zbl_uefi_wait *wait, EFI_BOOT_SERVICES *boot, struct zbl_uefi_menu_keys *keys);
 
 /* Reads one key, or stalls 20 ms when there is none; every 50th stall is a second. */
 enum zbl_uefi_wait_event zbl_uefi_wait_turn(struct zbl_uefi_wait *wait, struct zbl_menu_key *key);
 
-/* Waits the seconds for Return or Control-C, adding a dot to the row every 0.2 seconds; view may be NULL, which shows nothing. */
-enum zbl_uefi_start_end zbl_uefi_start_wait(struct zbl_uefi_wait *wait, struct zbl_uefi_text_view *view, unsigned row, unsigned seconds);
+/* Waits the seconds for any key; reports which ended the wait. */
+enum zbl_uefi_start_end zbl_uefi_start_wait(struct zbl_uefi_wait *wait, unsigned seconds);
 
 #endif

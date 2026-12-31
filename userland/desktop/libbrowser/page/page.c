@@ -9339,7 +9339,7 @@ page_script_animation(
 	if (length != 0U)
 		memcpy(units + count, keyframes, length * sizeof(*units));
 	units[count + length] = '}';
-	error = css_sheet_create(&sheet, page->heap, units, count + length + 1U);
+	error = css_sheet_create_script(&sheet, page->heap, units, count + length + 1U);
 	free(units);
 	if (error != 0)
 		return error == ENOMEM ? error : 0;

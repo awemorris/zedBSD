@@ -57,6 +57,11 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $heap_flags \
 	$objects $libraries -lpthread -o "$out/test" ||
 	{ echo "$name: FAIL (build)"; exit 1; }
 
-# Nothing of the user's home is touched, and the pages come from the test's own server on the loopback.
-HOME="$out/home" XDG_DATA_HOME="$out/home" XDG_CONFIG_HOME="$out/home" XDG_CACHE_HOME="$out/home" \
-	XDG_RUNTIME_DIR="$out/home" timeout 300 "$out/test"
+# Nothing of the user's home is touched, and the pages come from the test's own server on the loopback.  The second run
+# turns off the pages' reach of other windows.
+export HOME="$out/home" XDG_DATA_HOME="$out/home" XDG_CONFIG_HOME="$out/home" XDG_CACHE_HOME="$out/home" \
+	XDG_RUNTIME_DIR="$out/home"
+BROWSER_POPUP_OPENER=0 timeout 60 "$out/test" >"$out/off.log" 2>&1 ||
+	{ cat "$out/off.log"; echo "$name: FAIL (switch off)"; exit 1; }
+unset BROWSER_POPUP_OPENER
+timeout 600 "$out/test"

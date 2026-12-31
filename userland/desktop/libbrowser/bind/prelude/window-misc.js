@@ -521,7 +521,19 @@
     if (!('chrome' in g)) def(g, 'chrome', { loadTimes: loadTimes, csi: csi, app: app });
   })();
   if (!g.open) def(g, 'open', function open() { return null; });
-  if (!g.close) def(g, 'close', function close() {});
+  // close() asks to close the window of the page, which the host may refuse.
+  if (!g.close) def(g, 'close', function close() { native.openerLeave(1); });
+  // window.opener: the window that opened this one, until a script sets it to null; any other value takes its place as a plain property.
+  (function () {
+    var d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({
+      get opener() { return native.openerWindow(); },
+      set opener(value) {
+        if (value === null) native.openerLeave(0);
+        else OBJECT_DEFINE_PROPERTY(g, 'opener', { __proto__: null, value: value, writable: true, enumerable: true, configurable: true });
+      }
+    }, 'opener');
+    OBJECT_DEFINE_PROPERTY(g, 'opener', { __proto__: null, get: d.get, set: d.set, enumerable: true, configurable: true });
+  })();
   if (!g.focus) {
     // focus() gives the keys to the window's document, which its root element stands for (6: BIND_FOCUS_WINDOW); blur() does nothing, as in Chromium.
     var DOCUMENT_ROOT = g.Document ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'documentElement').get) : null;

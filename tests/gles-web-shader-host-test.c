@@ -8,7 +8,9 @@
 /*
  * Host test of zedBSD's libGLESv2 for a web page's shaders: compiling them
  * with glCompileWebShaderZEDBSD (GL_ZEDBSD_web_shader), names of 256
- * characters, many bound attribute names, and arrays of one element.  It
+ * characters, many bound attribute names, arrays of one element, and the
+ * extensions of a page's shaders that pick a level of a texture, write
+ * the depth and write every draw buffer.  It
  * runs on the host's Vulkan (lavapipe) and prints one line a case.
  */
 
@@ -96,6 +98,48 @@ static const char *const array_fragment_source =
 	"out vec4 colour;\n"
 	"void main() { colour = vec4(one[0], plain, lights[0].power, held[0]) + texture(textures[0], vec2(0.5)); }\n";
 
+/* Fragment shaders of a page's extensions: a level named (1, then 2 by a projection), a level from gradients, the depth written. */
+static const char *const level_source =
+	"#extension GL_EXT_shader_texture_lod : require\n"
+	"precision mediump float;\n"
+	"uniform sampler2D tex;\n"
+	"void main() { gl_FragColor = texture2DLodEXT(tex, vec2(0.5), 1.0); }\n";
+static const char *const projected_level_source =
+	"#extension GL_EXT_shader_texture_lod : require\n"
+	"precision mediump float;\n"
+	"uniform sampler2D tex;\n"
+	"void main() { gl_FragColor = texture2DProjLodEXT(tex, vec3(1.0, 1.0, 2.0), 2.0); }\n";
+static const char *const gradient_source =
+	"#extension GL_EXT_shader_texture_lod : require\n"
+	"precision mediump float;\n"
+	"uniform sampler2D tex;\n"
+	"void main() { gl_FragColor = texture2DGradEXT(tex, vec2(0.5), vec2(0.5, 0.0), vec2(0.0, 0.5)); }\n";
+static const char *const depth_source =
+	"#extension GL_EXT_frag_depth : require\n"
+	"precision mediump float;\n"
+	"uniform float depth;\n"
+	"void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); gl_FragDepthEXT = depth; }\n";
+
+/* Fragment shaders of a page's draw buffers: green, returning early (stop 1), discarding (stop 2) or going on to blue. */
+#define COLOUR_BODY \
+	"precision mediump float;\n" \
+	"uniform float stop;\n" \
+	"void main() {\n" \
+	"	gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);\n" \
+	"	if (stop > 1.5) discard;\n" \
+	"	if (stop > 0.5) return;\n" \
+	"	gl_FragColor = vec4(0.0, 0.0, 1.0, 1.0);\n" \
+	"}\n"
+static const char *const broadcast_source =
+	"#extension GL_EXT_draw_buffers : require\n"
+	COLOUR_BODY;
+static const char *const single_source =
+	COLOUR_BODY;
+static const char *const elements_source =
+	"#extension GL_EXT_draw_buffers : require\n"
+	"precision mediump float;\n"
+	"void main() { gl_FragData[0] = vec4(0.0, 1.0, 0.0, 1.0); gl_FragData[2] = vec4(0.0, 0.0, 1.0, 1.0); }\n";
+
 /* How many cases failed. */
 static int failures;
 
@@ -115,6 +159,12 @@ static void test_drawing(void);
 static void test_long_names(void);
 static void test_bound_names(void);
 static void test_arrays(void);
+static void test_texture_level(void);
+static void test_depth_written(void);
+static void test_draw_buffers(void);
+static int buffers_are(const unsigned char first[4], const unsigned char others[4]);
+static int pixel_is(unsigned buffer, const unsigned char wanted[4]);
+static void draw_level(struct session *session, const char *name, const char *source, const unsigned char wanted[4]);
 static void name_of(char *name, char letter, int length, char last);
 static int uniform_listed(GLuint program, const char *wanted, GLint size);
 
@@ -145,6 +195,11 @@ main(void)
 
 	/* Arrays of one element. */
 	test_arrays();
+
+	/* The extensions of a page's shaders. */
+	test_texture_level();
+	test_depth_written();
+	test_draw_buffers();
 
 	/* A case that failed fails the run. */
 	if (failures != 0)
@@ -428,7 +483,7 @@ test_arguments(void)
 	check("version 0 is refused", error_is(GL_INVALID_VALUE));
 	compile_web(shader, 3U, 0U);
 	check("version 3 is refused", error_is(GL_INVALID_VALUE));
-	compile_web(shader, 1U, 0x2U);
+	compile_web(shader, 1U, 0x10U);
 	check("an unknown extension bit is refused", error_is(GL_INVALID_VALUE));
 	compile_web(shader + 1000U, 1U, 0U);
 	check("a name of nothing is refused", error_is(GL_INVALID_VALUE));
@@ -795,5 +850,268 @@ test_arrays(void)
 	check("the resource name has [0]", differs == 0);
 	check("no error", error_is(GL_NO_ERROR));
 	glDeleteProgram(program);
+	session_close(&session);
+}
+
+/* Draws with a program of one fragment shader of a page's texture lookups and checks the colour. */
+static void
+draw_level(
+	struct session *session,
+	const char *name,
+	const char *source,
+	const unsigned char wanted[4])
+{
+	GLuint vertex;
+	GLuint fragment;
+	GLuint program;
+	int drawn;
+
+	/* The program, its sampler on unit 0. */
+	vertex = shader_compile(GL_VERTEX_SHADER, vertex_source, 1U, 0U);
+	fragment = shader_compile(GL_FRAGMENT_SHADER, source, 1U, GL_WEB_SHADER_TEXTURE_LOD_BIT_ZEDBSD);
+	program = program_link(vertex, fragment);
+	drawn = 0;
+	if (program != 0U)
+		drawn = draws(session, program, "position", wanted);
+	check(name, drawn);
+	if (program != 0U)
+		glDeleteProgram(program);
+}
+
+/* EXT_shader_texture_lod picks the level named, or the one the gradients give. */
+static void
+test_texture_level(void)
+{
+	static const unsigned char green[4] = { 0, 255, 0, 255 };
+	static const unsigned char blue[4] = { 0, 0, 255, 255 };
+	unsigned char texels[16 * 4];
+	struct session session;
+	GLuint texture;
+	unsigned index;
+	int status;
+
+	/* An OpenGL ES 2 context, as WebGL 1.0 has. */
+	status = session_open(&session, 2);
+	check("level session", status == 0);
+	if (status != 0)
+		return;
+
+	/* A texture of three levels, each of one colour: red, green, blue. */
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	memset(texels, 0, sizeof(texels));
+	for (index = 0U; index < 16U; index++) {
+		texels[index * 4U] = 255U;
+		texels[index * 4U + 3U] = 255U;
+	}
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	memset(texels, 0, sizeof(texels));
+	for (index = 0U; index < 4U; index++) {
+		texels[index * 4U + 1U] = 255U;
+		texels[index * 4U + 3U] = 255U;
+	}
+	glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	memset(texels, 0, sizeof(texels));
+	texels[2] = 255U;
+	texels[3] = 255U;
+	glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+	/* Level 1 by name, level 2 by a projected coordinate, and level 1 by gradients of half a 4x4 texture a pixel. */
+	draw_level(&session, "texture2DLodEXT reads level 1", level_source, green);
+	draw_level(&session, "texture2DProjLodEXT reads level 2", projected_level_source, blue);
+	draw_level(&session, "texture2DGradEXT reads the gradients' level", gradient_source, green);
+	glDeleteTextures(1, &texture);
+	check("level: no error", error_is(GL_NO_ERROR));
+	session_close(&session);
+}
+
+/* EXT_frag_depth's depth is the one the test compares, not the triangle's (0.5). */
+static void
+test_depth_written(void)
+{
+	static const unsigned char red[4] = { 255, 0, 0, 255 };
+	static const unsigned char black[4] = { 0, 0, 0, 255 };
+	struct session session;
+	GLuint depth_buffer;
+	GLuint vertex;
+	GLuint fragment;
+	GLuint program;
+	GLint location;
+	GLenum complete;
+	int status;
+
+	/* An OpenGL ES 2 context with a depth buffer cleared to 0.5. */
+	status = session_open(&session, 2);
+	check("depth session", status == 0);
+	if (status != 0)
+		return;
+	glGenRenderbuffers(1, &depth_buffer);
+	glBindRenderbuffer(GL_RENDERBUFFER, depth_buffer);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, SIDE, SIDE);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_buffer);
+	complete = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+	check("depth: the framebuffer is complete", complete == GL_FRAMEBUFFER_COMPLETE);
+	glEnable(GL_DEPTH_TEST);
+	glClearDepthf(0.5f);
+
+	/* The program. */
+	vertex = shader_compile(GL_VERTEX_SHADER, vertex_source, 1U, 0U);
+	fragment = shader_compile(GL_FRAGMENT_SHADER, depth_source, 1U, GL_WEB_SHADER_FRAG_DEPTH_BIT_ZEDBSD);
+	program = program_link(vertex, fragment);
+	check("a program writing gl_FragDepthEXT links", program != 0U);
+	if (program != 0U) {
+		glUseProgram(program);
+		location = glGetUniformLocation(program, "depth");
+		glUniform1f(location, 0.25f);
+		glClear(GL_DEPTH_BUFFER_BIT);
+		check("a nearer depth is drawn", draws(&session, program, "position", red));
+		glUniform1f(location, 0.75f);
+		glClear(GL_DEPTH_BUFFER_BIT);
+		check("a farther depth is not", draws(&session, program, "position", black));
+		glDeleteProgram(program);
+	}
+	glDeleteRenderbuffers(1, &depth_buffer);
+	check("depth: no error", error_is(GL_NO_ERROR));
+	session_close(&session);
+}
+
+/* Reports whether the middle pixel of a colour attachment has the colour wanted. */
+static int
+pixel_is(
+	unsigned buffer,
+	const unsigned char wanted[4])
+{
+	unsigned char pixel[4];
+	int differs;
+
+	/* The pixel of the attachment. */
+	memset(pixel, 0x7f, sizeof(pixel));
+	glReadBuffer(GL_COLOR_ATTACHMENT0 + buffer);
+	glReadPixels(SIDE / 2, SIDE / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+	glReadBuffer(GL_COLOR_ATTACHMENT0);
+
+	/* The colour exactly: the colours are whole. */
+	differs = memcmp(pixel, wanted, sizeof(pixel));
+	if (differs != 0) {
+		printf("  buffer %u: %u %u %u %u\n", buffer, pixel[0], pixel[1], pixel[2], pixel[3]);
+		return 0;
+	}
+
+	/* Succeeded: the pixel has the colour. */
+	return 1;
+}
+
+/* Reports whether the first colour attachment has one colour and the three others another. */
+static int
+buffers_are(
+	const unsigned char first[4],
+	const unsigned char others[4])
+{
+	unsigned buffer;
+	int matched;
+	int same;
+
+	/* Each of the four. */
+	matched = pixel_is(0U, first);
+	for (buffer = 1U; buffer < 4U; buffer++) {
+		same = pixel_is(buffer, others);
+		if (!same)
+			matched = 0;
+	}
+
+	/* Succeeded: whether all matched. */
+	return matched;
+}
+
+/*
+ * EXT_draw_buffers: gl_FragColor goes to all four draw buffers where main
+ * ends or returns, to none when the shader discards, and to the first only
+ * without #extension; the program says which draw buffers it writes.
+ */
+static void
+test_draw_buffers(void)
+{
+	static const GLenum all[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
+	static const unsigned char green[4] = { 0, 255, 0, 255 };
+	static const unsigned char blue[4] = { 0, 0, 255, 255 };
+	static const unsigned char black[4] = { 0, 0, 0, 255 };
+	struct session session;
+	GLuint textures[3];
+	GLuint vertex;
+	GLuint fragment;
+	GLuint program;
+	GLint outputs;
+	GLint location;
+	unsigned index;
+	int status;
+
+	/* An OpenGL ES 3 context, as the browser's WebGL draws with, and four colour attachments. */
+	status = session_open(&session, 3);
+	check("draw buffers session", status == 0);
+	if (status != 0)
+		return;
+	glGenTextures(3, textures);
+	for (index = 0U; index < 3U; index++) {
+		glBindTexture(GL_TEXTURE_2D, textures[index]);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, SIDE, SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1 + index, GL_TEXTURE_2D, textures[index], 0);
+	}
+	glDrawBuffers(4, all);
+	check("draw buffers: four attachments", glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+	/* Broadcast, returning early, going on, and discarding. */
+	vertex = shader_compile(GL_VERTEX_SHADER, vertex_source, 1U, 0U);
+	fragment = shader_compile(GL_FRAGMENT_SHADER, broadcast_source, 1U, GL_WEB_SHADER_DRAW_BUFFERS_BIT_ZEDBSD);
+	program = program_link(vertex, fragment);
+	check("a broadcasting program links", program != 0U);
+	if (program != 0U) {
+		outputs = 0;
+		glGetProgramiv(program, GL_PROGRAM_DRAW_OUTPUTS_ZEDBSD, &outputs);
+		check("broadcast: it writes all four", outputs == 0xf);
+		glUseProgram(program);
+		location = glGetUniformLocation(program, "stop");
+		glUniform1f(location, 1.0f);
+		check("broadcast: the first drawn", draws(&session, program, "position", green));
+		check("broadcast: every buffer at an early return", buffers_are(green, green));
+		glUniform1f(location, 0.0f);
+		check("broadcast: the first at main's end", draws(&session, program, "position", blue));
+		check("broadcast: every buffer at main's end", buffers_are(blue, blue));
+		glUniform1f(location, 2.0f);
+		check("broadcast: discarded", draws(&session, program, "position", black));
+		check("broadcast: no buffer written by a discard", buffers_are(black, black));
+		glDeleteProgram(program);
+	}
+
+	/* Without #extension, only draw buffer 0 is written (the others' values are not defined). */
+	vertex = shader_compile(GL_VERTEX_SHADER, vertex_source, 1U, 0U);
+	fragment = shader_compile(GL_FRAGMENT_SHADER, single_source, 1U, GL_WEB_SHADER_DRAW_BUFFERS_BIT_ZEDBSD);
+	program = program_link(vertex, fragment);
+	check("a program without #extension links", program != 0U);
+	if (program != 0U) {
+		outputs = 0;
+		glGetProgramiv(program, GL_PROGRAM_DRAW_OUTPUTS_ZEDBSD, &outputs);
+		check("no #extension: it writes the first only", outputs == 0x1);
+		check("no #extension: the first drawn", draws(&session, program, "position", blue));
+		glDeleteProgram(program);
+	}
+
+	/* gl_FragData's elements, each to its buffer. */
+	vertex = shader_compile(GL_VERTEX_SHADER, vertex_source, 1U, 0U);
+	fragment = shader_compile(GL_FRAGMENT_SHADER, elements_source, 1U, GL_WEB_SHADER_DRAW_BUFFERS_BIT_ZEDBSD);
+	program = program_link(vertex, fragment);
+	check("a program writing two elements links", program != 0U);
+	if (program != 0U) {
+		outputs = 0;
+		glGetProgramiv(program, GL_PROGRAM_DRAW_OUTPUTS_ZEDBSD, &outputs);
+		check("gl_FragData: it writes elements 0 and 2", outputs == 0x5);
+		check("gl_FragData: the first drawn", draws(&session, program, "position", green));
+		check("gl_FragData: the third drawn", pixel_is(2U, blue));
+		glDeleteProgram(program);
+	}
+
+	glDeleteTextures(3, textures);
+	check("draw buffers: no error", error_is(GL_NO_ERROR));
 	session_close(&session);
 }

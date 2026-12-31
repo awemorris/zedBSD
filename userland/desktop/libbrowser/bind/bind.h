@@ -721,6 +721,12 @@ struct bind_remote_source {
  * scroller of a ScrollTimeline (source) or the subject of a ViewTimeline
  * (subject, source NULL), the axis (CSS_TIMELINE_BLOCK ...), a view
  * timeline's two insets as text, and whether to lay the document out first.
+ *
+ * With length_text not NULL nothing of the timeline is measured: what is
+ * asked is the length that text (an offset of animation-range) stands for in
+ * the style of the subject, or of the source without one, its percentage of
+ * length_basis CSS pixels.  The caller owns the text, which the host only
+ * reads during the call.
  */
 struct bind_timeline_query {
 	struct dom_element *source;
@@ -729,6 +735,9 @@ struct bind_timeline_query {
 	const uint16_t *inset[2];
 	size_t inset_length[2];
 	int layout;
+	const uint16_t *length_text;
+	size_t length_text_length;
+	double length_basis;
 };
 
 /*
@@ -737,7 +746,11 @@ struct bind_timeline_query {
  * a view timeline, where its subject enters and leaves and is contained; a
  * scroll timeline runs from 0 to edge[3]), in CSS pixels, with the scroller
  * (NULL: the document's), whether the axis is horizontal and its direction
- * (-1: the offset grows below 0).
+ * (-1: the offset grows below 0).  scroll_length is how far a view
+ * timeline's source scrolls in all, in CSS pixels (the range named scroll; 0
+ * for a scroll timeline).  For a query of a length, only length is set: the
+ * pixels of the text.  An inactive answer (an element with no box, as under
+ * display: none, or a text that is not an offset) leaves it unset.
  */
 struct bind_timeline_measure {
 	double scroll;
@@ -745,6 +758,8 @@ struct bind_timeline_measure {
 	struct dom_element *scroller;
 	int horizontal;
 	int direction;
+	double scroll_length;
+	double length;
 };
 
 /* What a frame's window or the page's asks of the other through bind_remote_calls's history: a step recorded, a history.go() (up to the top-level window), a traversal (down to the frame). */
@@ -812,6 +827,8 @@ struct bind_lock_calls {
 /* Writes the note of a request's news into an empty tape; lets a list query() gave go. */
 int bind_lock_note(struct bind_tape *tape, uint64_t serial, int kind);
 void bind_lock_list_free(struct bind_lock_info *list, size_t count);
+
+struct bind_open_ticket;
 
 /*
  * How a window reaches windows of other agents, the embedder's: a frame
@@ -894,6 +911,11 @@ struct bind_remote_calls {
 	 * such window for it), EACCES or ENOMEM.  NULL: it reaches none.
 	 */
 	int (*opener)(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
+	/*
+	 * Reserves a number for a new window from, a top-level window, opens and reaches; *ticket has it, with how to give it back.
+	 * 0, ENOENT (from has no such windows), EAGAIN (too many wait to open) or ENOMEM.  NULL: ENOENT.
+	 */
+	int (*reserve)(void *context, struct bind_window *from, struct bind_open_ticket *ticket);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */

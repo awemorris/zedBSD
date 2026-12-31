@@ -37,6 +37,7 @@
     var nativeTypes = ARRAY_SLICE(Native.supportedEntryTypes);
     var NATIVE_OBSERVE = UNCURRY(Native.prototype.observe);
     var NATIVE_DISCONNECT = UNCURRY(Native.prototype.disconnect);
+    var NATIVE_TAKE = UNCURRY(Native.prototype.takeRecords);
     var perfProto = g.Performance && g.Performance.prototype;
     var PERF_BY_NAME = perfProto && perfProto.getEntriesByName ? UNCURRY(perfProto.getEntriesByName) : null;
     var PERF = g.performance;
@@ -47,9 +48,11 @@
     // dispatched input event): no candidate is looked for after it.
     var ended = false;
     var reported = new SAFE_WEAK_MAP(), loads = new SAFE_WEAK_MAP(), pictures = new SAFE_MAP();
-    // The callback of each observer: { f: the function, t: native.incumbent() of the script that made the observer }, the
-    // realm of that script being the incumbent while f runs (HTML's callback context).
-    var CALLBACKS = new SAFE_WEAK_MAP();
+    // The state of each observer: f is its callback and t native.incumbent() of the script that made the observer, the
+    // realm of that script being the incumbent while f runs (HTML's callback context); inner is the native observer that does
+    // the work (PerformanceObserver inherits from nothing); pending, queued and wanted are the entries of this type not
+    // delivered yet, whether their delivery is queued and whether the observer asked for them.
+    var STATES = new SAFE_WEAK_MAP();
     var ENTRY_FIELDS = new SAFE_WEAK_MAP();
     if (Entry) {
       var entryProps = ['name', 'entryType', 'startTime', 'duration', 'navigationId'];
@@ -85,7 +88,10 @@
           paintTime: this.paintTime, presentationTime: this.presentationTime };
       }
     }
-    if (Entry) OBJECT_SET_PROTOTYPE_OF(LargestContentfulPaint.prototype, Entry.prototype);
+    if (Entry) {
+      OBJECT_SET_PROTOTYPE_OF(LargestContentfulPaint.prototype, Entry.prototype);
+      OBJECT_SET_PROTOTYPE_OF(LargestContentfulPaint, Entry);
+    }
     tag(LargestContentfulPaint, 'LargestContentfulPaint');
     function joinEntries(a, b) {
       var out = [], i;
@@ -115,15 +121,15 @@
       return l;
     }
     function deliver(o) {
-      if (o._lcpQueued) return;
-      o._lcpQueued = true;
+      var state = WEAK_MAP_GET(STATES, o);
+      if (state.queued) return;
+      state.queued = true;
       SET_TIMEOUT(function () {
-        o._lcpQueued = false;
-        var entries = o._lcpPending;
-        o._lcpPending = [];
-        var c = WEAK_MAP_GET(CALLBACKS, o);
-        if (!entries.length || !SET_HAS(observers, o) || !c) return;
-        native.callAs(c.t, c.f, o, list(entries), o);
+        state.queued = false;
+        var entries = state.pending;
+        state.pending = [];
+        if (!entries.length || !SET_HAS(observers, o)) return;
+        native.callAs(state.t, state.f, o, list(entries), o);
       }, 0);
     }
     // The rectangle a node paints in the viewport, clipped to it, or null.
@@ -371,7 +377,10 @@
         WEAK_MAP_SET(ENTRY_FIELDS, e, { __proto__: null, name: '', entryType: TYPE, startTime: renderTime, duration: 0,
           navigationId: painted.length ? painted[0].navigationId : 0 });
         if (buffer.length < 150) ARRAY_PUSH(buffer, e);
-        SET_FOR_EACH(observers, function (o) { if (o._lcpWanted) { ARRAY_PUSH(o._lcpPending, e); deliver(o); } });
+        SET_FOR_EACH(observers, function (o) {
+          var state = WEAK_MAP_GET(STATES, o);
+          if (state.wanted) { ARRAY_PUSH(state.pending, e); deliver(o); }
+        });
       }
     }
     // An SVG <image> has no box of its own: its place is its x, y, width and height (its natural size by default)
@@ -461,21 +470,25 @@
       return init;
     }
     var supportedTypes = OBJECT_FREEZE(ARRAY_FILTER(ARRAY_CONCAT(nativeTypes, [TYPE]), function (t, i, a) { return ARRAY_INDEX_OF(a, t) === i; }).sort());
-    class PerformanceObserver extends Native {
+    class PerformanceObserver {
       constructor(callback) {
-        super(callback);
-        WEAK_MAP_SET(CALLBACKS, this, { f: callback, t: native.incumbent() });
-        hidden(this, '_lcpPending', []);
-        hidden(this, '_lcpQueued', false);
-        hidden(this, '_lcpWanted', false);
+        var observer = this, incumbent = native.incumbent(), inner;
+        // The native observer calls its callback with itself, so this one's is called with this observer in its place. A
+        // callback that is no function goes to the native, which refuses it.
+        inner = new Native(typeof callback !== 'function' ? callback : function (entries, given, options) {
+          native.callAs(incumbent, callback, observer, entries, observer, options);
+        });
+        WEAK_MAP_SET(STATES, this, { __proto__: null, f: callback, t: incumbent, inner: inner, pending: [], queued: false, wanted: false });
+        BRAND_PLATFORM(this, 'PerformanceObserver');
       }
       observe(options = undefined) {
+        var state = WEAK_MAP_GET(STATES, this);
         // A receiver that is no observer and options that are no object are the native's to refuse.
-        if (WEAK_MAP_GET(CALLBACKS, this) === undefined || options === null || (typeof options !== 'object' && typeof options !== 'function'))
-          return super.observe(options);
+        if (state === undefined || options === null || (typeof options !== 'object' && typeof options !== 'function'))
+          return NATIVE_OBSERVE(state === undefined ? this : state.inner, options);
         options = readOptions(options);
         // The native checks the options and the mode, and leaves out the types it does not have.
-        super.observe(options);
+        NATIVE_OBSERVE(state.inner, options);
         // A worker paints nothing.
         if (workerDocument !== null) return;
         if (options.type !== undefined) {
@@ -489,24 +502,37 @@
           if (!hasLcp && !hasNative) return;
           if (!hasLcp) {
             SET_DELETE(observers, this);
-            this._lcpPending = [];
-            this._lcpWanted = false;
+            state.pending = [];
+            state.wanted = false;
             return;
           }
-          if (!hasNative) super.disconnect();
+          if (!hasNative) NATIVE_DISCONNECT(state.inner);
         }
         var fresh = !SET_HAS(observers, this);
         SET_ADD(observers, this);
-        this._lcpWanted = true;
+        state.wanted = true;
         if (options.buffered) hadBuffered = true;
         if (fresh && options.buffered && buffer.length) {
-          for (var bi = 0; bi < buffer.length; bi++) ARRAY_PUSH(this._lcpPending, buffer[bi]);
+          for (var bi = 0; bi < buffer.length; bi++) ARRAY_PUSH(state.pending, buffer[bi]);
           deliver(this);
         }
         start();
       }
-      disconnect() { SET_DELETE(observers, this); this._lcpPending = []; this._lcpWanted = false; return super.disconnect(); }
-      takeRecords() { var mine = this._lcpPending; this._lcpPending = []; return joinEntries(super.takeRecords(), mine); }
+      disconnect() {
+        var state = WEAK_MAP_GET(STATES, this);
+        if (state === undefined) return NATIVE_DISCONNECT(this);
+        SET_DELETE(observers, this);
+        state.pending = [];
+        state.wanted = false;
+        return NATIVE_DISCONNECT(state.inner);
+      }
+      takeRecords() {
+        var state = WEAK_MAP_GET(STATES, this), mine;
+        if (state === undefined) return NATIVE_TAKE(this);
+        mine = state.pending;
+        state.pending = [];
+        return joinEntries(NATIVE_TAKE(state.inner), mine);
+      }
       static get supportedEntryTypes() { return supportedTypes; }
     }
     tag(PerformanceObserver, 'PerformanceObserver');

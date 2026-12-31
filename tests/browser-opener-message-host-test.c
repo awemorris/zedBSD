@@ -10,7 +10,8 @@
  * another view of its instance (libbrowser): the messages two views' pages
  * send each other through it, their sources and origins, what cannot be sent,
  * what a window gone answers, its location (read and moved), closing, its
- * opener and the rest of its names.
+ * opener and the rest of its names; and a page's own window.opener and
+ * window.close().
  *
  *   browser-opener-message-host-test
  *
@@ -124,6 +125,9 @@ static unsigned path_counts[PATHS];
 /* The next mark of an evaluation's answer. */
 static unsigned marks;
 
+/* The name the next view's window is made with (NULL: none). */
+static const char *next_name;
+
 void __real_view_opener_settle(struct browser_view *view);
 void __wrap_view_opener_settle(struct browser_view *view);
 
@@ -180,6 +184,12 @@ static void test_close(void);
 static void test_close_refused(void);
 static void test_close_after_push(void);
 static void test_frame_of_window(void);
+static void test_own_opener(void);
+static void test_own_opener_set(void);
+static void test_own_close(void);
+static void test_own_close_refused(void);
+static void test_parted_name(void);
+static void test_opener_off(void);
 
 /* The views the test made, so that every one of them is processed while it waits. */
 static struct probe *probes[16];
@@ -190,6 +200,8 @@ main(
 	void)
 {
 	struct browser_instance_options options;
+	const char *setting;
+	int off;
 	int error;
 
 	/* A reply written to a connection the other side closed is an error of the write, not a signal. */
@@ -214,7 +226,15 @@ main(
 		return 2;
 	}
 
-	/* The cases. */
+	/* With the switch off, only that the pages reach no other window; else the cases. */
+	setting = getenv("BROWSER_POPUP_OPENER");
+	off = 0;
+	if (setting != NULL && strcmp(setting, "0") == 0)
+		off = 1;
+	if (off) {
+		test_opener_off();
+		goto done;
+	}
 	test_round_trip();
 	test_targets();
 	test_moved_origin();
@@ -234,8 +254,14 @@ main(
 	test_close_refused();
 	test_close_after_push();
 	test_frame_of_window();
+	test_own_opener();
+	test_own_opener_set();
+	test_own_close();
+	test_own_close_refused();
+	test_parted_name();
 
 	/* The instance ends once its views are gone. */
+done:
 	while (probe_count != 0U)
 		view_gone(probes[0]);
 	error = browser_instance_destroy(instance);
@@ -782,6 +808,7 @@ view_make(
 	options.wake = wake;
 	options.threading = BROWSER_THREADING_OWN;
 	options.window_number = number;
+	options.window_name = next_name;
 	error = browser_view_create(&options, &probe->view);
 	if (error != 0) {
 		printf("FAIL: no view (%d)\n", error);
@@ -979,6 +1006,10 @@ server_answer(
 	policy = "";
 	if (strncmp(path, "/sandbox.html", 13) == 0)
 		policy = "Content-Security-Policy: sandbox allow-scripts\r\n";
+	if (strncmp(path, "/coop.html", 10) == 0)
+		policy = "Cross-Origin-Opener-Policy: same-origin\r\n";
+	if (strncmp(path, "/var.html", 9) == 0)
+		body = "<!doctype html><title>var</title><script>var opener = 7;</script><p>var</p>";
 	if (strncmp(path, "/slow.html", 10) == 0) {
 		body = slow;
 	} else if (strncmp(path, "/held.css", 9) == 0) {
@@ -1739,6 +1770,179 @@ test_frame_of_window(void)
 	pump_all(200);
 	check(server_seen("/framed") == 0U, "a frame does not move another view's window", "/framed was asked for");
 	check(b->closes == 0U, "a frame does not close another view's window", "asked to close");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* A page's own window.opener is the object of the window that opened it, which messages come from and go to. */
+static void
+test_own_opener(void)
+{
+	struct probe *a;
+	struct probe *b;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/b.html");
+	expect(a, "window.opener", "null", "a window no page opened has no opener");
+	expect(b, "'opener' in window && typeof window.opener", "object", "an opened window has its opener");
+	expect(b, "(function () { var d = Object.getOwnPropertyDescriptor(window, 'opener'); return [typeof d.get, typeof d.set, d.enumerable, d.configurable, d.get.name].join(); })()",
+	    "function,function,true,true,get opener", "opener is an accessor of the window");
+
+	/* A message to the opener and its answer. */
+	run(b, "opener.postMessage('x', '*');");
+	await(a, "got.length === 1", "the opener receives a message");
+	run(a, "events[0].source.postMessage('y', '*');");
+	await(b, "got.length === 1", "the answer comes back");
+	expect(b, "events[0].source === opener", "true", "the answer's source is the opener");
+
+	/* A frame of the page has none. */
+	run(b, "var f = document.createElement('iframe'); document.body.appendChild(f); window.kid = f;");
+	await(b, "kid.contentWindow !== null && kid.contentWindow.opener === null", "a frame has no opener");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* window.opener set to null lets go of the opener for the window itself; any other value is kept as a property. */
+static void
+test_own_opener_set(void)
+{
+	struct probe *a;
+	struct probe *b;
+	struct probe *c;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/b.html");
+	give(a, "peer", b->number);
+	run(b, "opener = null;");
+	expect(b, "window.opener", "null", "the window let go of its opener");
+	expect(a, "peer.closed", "false", "the window it was opened by still sees it open");
+	run(a, "peer.location = '/moved2';");
+	view_arrives(b, 0U, "/moved2");
+	view_gone(b);
+
+	/* Another value takes the property's place, from a script or a declaration of the page. */
+	b = view_opened_by(a, 0U, "/b.html");
+	run(b, "window.opener = 7;");
+	expect(b, "opener", "7", "another value is read back");
+	c = view_opened_by(a, 0U, "/var.html");
+	expect(c, "opener", "7", "a declaration of the page is read back");
+
+	view_gone(c);
+	view_gone(b);
+	view_gone(a);
+}
+
+/* A window a script opened closes itself, after what it sent. */
+static void
+test_own_close(void)
+{
+	struct probe *a;
+	struct probe *b;
+	struct probe *c;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/b.html");
+	give(a, "peer", b->number);
+	expect(b, "window.closed", "false", "an open window");
+	run(b, "opener.postMessage('bye', '*'); close(); window.gone = window.closed;");
+	await(a, "got.indexOf('bye') >= 0", "what it sent before closing arrives");
+	expect(a, "events[events.length - 1].source === peer", "true", "and comes from the window");
+	expect(b, "gone", "true", "a window asked to close is closed at once");
+	wait_closes(b);
+	pump_all(200);
+	check(b->closes == 1U, "the program is asked to close it once", "asked again");
+	view_gone(b);
+
+	/* A frame of the page does not close its window. */
+	c = view_opened_by(a, 0U, "/c.html");
+	run(c, "var f = document.createElement('iframe'); f.srcdoc = \"<script>close(); parent.done = 'ok';</script>\"; document.body.appendChild(f);");
+	await(c, "window.done === 'ok'", "the frame's script ran");
+	pump_all(200);
+	check(c->closes == 0U, "a frame's close() closes nothing", "asked to close");
+	expect(c, "closed", "false", "and the window stays open");
+
+	view_gone(c);
+	view_gone(a);
+}
+
+/* A window with a history the user went through is not closed by its own script, which the console says. */
+static void
+test_own_close_refused(void)
+{
+	struct probe *a;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	view_shows(a, 0U, "/a2.html");
+	run(a, "close(); window.gone = window.closed;");
+	expect(a, "gone", "false", "the window stays open");
+	pump_all(200);
+	check(a->closes == 0U, "the program is not asked", "asked to close");
+	check(a->refused == 1U, "the console says why", "no line");
+
+	view_gone(a);
+}
+
+/* A window parted from the others by a page's policy keeps neither its name nor its opener; one not parted keeps both. */
+static void
+test_parted_name(void)
+{
+	struct probe *a;
+	struct probe *b;
+	uint64_t number;
+	int error;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	error = opener_reserve(instance->openers, frames_of(a->view), &number);
+	check(error == 0, "a number is reserved", strerror(error));
+	next_name = "kept";
+	b = view_make(number);
+	next_name = NULL;
+	view_shows(b, 0U, "/coop.html");
+	give(a, "peer", number);
+	expect(b, "window.name + '|' + window.opener", "|null", "a parted window has no name and no opener");
+	expect(a, "peer.closed", "true", "and the window that opened it sees it closed");
+	view_gone(b);
+
+	error = opener_reserve(instance->openers, frames_of(a->view), &number);
+	check(error == 0, "a number is reserved", strerror(error));
+	next_name = "kept";
+	b = view_make(number);
+	next_name = NULL;
+	view_shows(b, 0U, "/b.html");
+	expect(b, "window.name", "kept", "a window not parted keeps its name");
+	expect(b, "window.opener !== null", "true", "and its opener");
+
+	view_gone(b);
+	view_gone(a);
+}
+
+/* With the switch off, a page sees no opener and closes nothing. */
+static void
+test_opener_off(void)
+{
+	struct probe *a;
+	struct probe *b;
+	uint64_t number;
+	int error;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	error = opener_reserve(instance->openers, frames_of(a->view), &number);
+	check(error == 0, "a number is reserved", strerror(error));
+	b = view_make(number);
+	view_shows(b, 0U, "/b.html");
+	expect(b, "window.opener", "null", "no opener with the switch off");
+	run(b, "close();");
+	pump_all(200);
+	check(b->closes == 0U, "close() does nothing with the switch off", "asked to close");
+	expect(b, "closed", "false", "and the window stays open");
 
 	view_gone(b);
 	view_gone(a);

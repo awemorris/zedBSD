@@ -1451,6 +1451,9 @@ struct gles_program {
 	GLint output_indexes[GLES_DRAW_BUFFERS];
 	unsigned output_count;
 
+	/* The draw buffers the fragment shader writes (bit i draw buffer i), for a program linked from GLSL; 0 otherwise. */
+	unsigned draw_outputs;
+
 	/* The uniforms and the locations of their elements. */
 	struct gles_uniform *uniforms;
 	unsigned uniform_count;

@@ -70,6 +70,7 @@ static void test_banner_lines(void);
 static void test_narrow_screen(void);
 static void test_notices(void);
 static void test_boot_line(void);
+static void test_evaluating(void);
 static void test_cpu_shorten(void);
 static uint8_t *table_add(struct table *table, unsigned type, unsigned size);
 static void table_strings(struct table *table, const char *const *strings, unsigned count);
@@ -101,6 +102,7 @@ main(void)
 	test_narrow_screen();
 	test_notices();
 	test_boot_line();
+	test_evaluating();
 	test_cpu_shorten();
 
 	/* The tables the machine's facts come from. */
@@ -204,10 +206,7 @@ test_full_screen(void)
 		"        Ethernet address 0:0:5e:0:53:1a.",
 		"",
 		"",
-		"Boot device: disk0:3  File and args: /boot/vmunix login=graphical",
-		"",
-		"Return: start now    Control-C: command line",
-		""
+		"Boot device: disk0:3  File and args: /boot/vmunix login=graphical"
 	};
 	struct zbl_start_screen screen;
 	struct zbl_start_facts facts;
@@ -216,7 +215,15 @@ test_full_screen(void)
 	facts_full(&facts);
 	memset(&screen, 'x', sizeof(screen));
 	zbl_start_screen_make(&screen, &facts, 80U);
-	check_screen("full", &screen, want, 11U);
+	check_screen("full", &screen, want, 8U);
+
+	/* A usual start names no file and no parameters. */
+	facts.file = NULL;
+	facts.args = NULL;
+	memset(&screen, 'x', sizeof(screen));
+	zbl_start_screen_make(&screen, &facts, 80U);
+	check_number("usual count", screen.count, 8U);
+	check_text("usual line", screen.lines[7], "Boot device: disk0:3  File and args:");
 
 	/* Without a device only the banner and the empty rows are made. */
 	facts.device = NULL;
@@ -238,10 +245,7 @@ test_banner_lines(void)
 		"",
 		"",
 		"",
-		"Boot device: disk0:3  File and args: /boot/vmunix login=graphical",
-		"",
-		"Return: start now    Control-C: command line",
-		""
+		"Boot device: disk0:3  File and args: /boot/vmunix login=graphical"
 	};
 	static const uint8_t other[6] = { 0xaa, 0x01, 0x10, 0x0f, 0xff, 0x00 };
 	struct zbl_start_screen screen;
@@ -286,7 +290,7 @@ test_banner_lines(void)
 	facts.cpu = NULL;
 	memset(&screen, 'x', sizeof(screen));
 	zbl_start_screen_make(&screen, &facts, 80U);
-	check_screen("no machine", &screen, no_machine, 11U);
+	check_screen("no machine", &screen, no_machine, 8U);
 
 	/* The memory, the version and both not known. */
 	facts_full(&facts);
@@ -329,10 +333,7 @@ test_narrow_screen(void)
 		"",
 		"",
 		"Boot device: disk0:3  File and args: /boot/vmunix log",
-		"in=graphical",
-		"",
-		"Return: start now    Control-C: command line",
-		""
+		"in=graphical"
 	};
 	struct zbl_start_screen screen;
 	struct zbl_start_facts facts;
@@ -341,20 +342,19 @@ test_narrow_screen(void)
 	facts_full(&facts);
 	memset(&screen, 'x', sizeof(screen));
 	zbl_start_screen_make(&screen, &facts, 53U);
-	check_screen("narrow", &screen, want, 12U);
+	check_screen("narrow", &screen, want, 9U);
 
 	/* A boot line that fills two rows exactly gets no dots. */
 	facts.args = "aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=456789";
 	zbl_start_screen_make(&screen, &facts, 53U);
 	check_text("two rows exactly first", screen.lines[7], "Boot device: disk0:3  File and args: /boot/vmunix aaa");
 	check_text("two rows exactly second", screen.lines[8], "aaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=456789");
-	check_number("two rows exactly count", screen.count, 12U);
+	check_number("two rows exactly count", screen.count, 9U);
 
 	/* One character more ends the second row with dots. */
 	facts.args = "aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=4567890";
 	zbl_start_screen_make(&screen, &facts, 53U);
 	check_text("too long second", screen.lines[8], "aaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=456...");
-	check_text("too long hint", screen.lines[10], "Return: start now    Control-C: command line");
 }
 
 /* One and two notices, each wrapped at spaces into at most two rows. */
@@ -371,10 +371,7 @@ test_notices(void)
 		"",
 		"zedonce.cfg could not be used.",
 		"",
-		"Boot device: disk0:3  File and args: /boot/vmunix login=graphical",
-		"",
-		"Return: start now    Control-C: command line",
-		""
+		"Boot device: disk0:3  File and args: /boot/vmunix login=graphical"
 	};
 	static const char *const two[] = {
 		"",
@@ -390,10 +387,7 @@ test_notices(void)
 		"are used for this start.",
 		"",
 		"Boot device: disk0:3  File and args: /boot/vmunix log",
-		"in=graphical aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=...",
-		"",
-		"Return: start now    Control-C: command line",
-		""
+		"in=graphical aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=..."
 	};
 	struct zbl_start_screen screen;
 	struct zbl_start_facts facts;
@@ -403,13 +397,13 @@ test_notices(void)
 	facts.notices[0] = "zedonce.cfg could not be used.";
 	memset(&screen, 'x', sizeof(screen));
 	zbl_start_screen_make(&screen, &facts, 80U);
-	check_screen("one notice", &screen, one, 13U);
+	check_screen("one notice", &screen, one, 10U);
 
 	/* The second notice alone takes the same place. */
 	facts.notices[0] = NULL;
 	facts.notices[1] = "zedonce.cfg could not be used.";
 	zbl_start_screen_make(&screen, &facts, 80U);
-	check_screen("second notice alone", &screen, one, 13U);
+	check_screen("second notice alone", &screen, one, 10U);
 
 	/* The most rows: two notices of two rows and a boot line of two rows. */
 	facts_full(&facts);
@@ -418,7 +412,31 @@ test_notices(void)
 	facts.args = "rootpart=PARTUUID=0123 login=graphical boot0=1234-ABCD aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=4 eeeeeeeeee=5";
 	memset(&screen, 'x', sizeof(screen));
 	zbl_start_screen_make(&screen, &facts, 53U);
-	check_screen("most rows", &screen, two, 17U);
+	check_screen("most rows", &screen, two, 14U);
+
+	/* The row added under the most rows still fits, and a full screen takes no more. */
+	zbl_start_screen_add(&screen, "Evaluating: boot", 53U);
+	check_number("added count", screen.count, 15U);
+	check_text("added row", screen.lines[14], "Evaluating: boot");
+	zbl_start_screen_add(&screen, "more", 53U);
+	check_number("full count", screen.count, 15U);
+
+	/* A line added is cut at the screen's columns, at most the 80 of the grid. */
+	{
+		static const unsigned widths[3] = { 53U, 80U, 100U };
+		static const unsigned kept[3] = { 53U, 80U, 80U };
+		char wide[121];
+		unsigned index;
+
+		memset(wide, 'w', 120U);
+		wide[120] = '\0';
+		for (index = 0U; index < 3U; index++) {
+			facts_full(&facts);
+			zbl_start_screen_make(&screen, &facts, widths[index]);
+			zbl_start_screen_add(&screen, wide, widths[index]);
+			check_number("added at a width", (unsigned long long)strlen(screen.lines[screen.count - 1U]), kept[index]);
+		}
+	}
 
 	/* A notice longer than two rows is cut after the second. */
 	facts_full(&facts);
@@ -458,6 +476,57 @@ test_boot_line(void)
 	/* Cut to the size given. */
 	zbl_start_boot_line(line, 20U, "disk0:3", "/boot/vmunix", "quiet");
 	check_text("cut to size", line, "Boot device: disk0:");
+}
+
+/*
+ * The line said when the time runs out: the command line's boot that would
+ * start the same, where a plain boot starts the usual settings.
+ */
+static void
+test_evaluating(void)
+{
+	static const struct {
+		const char *file;
+		const char *args;
+		const char *usual_file;
+		const char *usual_args;
+		const char *want;
+		const char *name;
+	} cases[] = {
+		{ "boot/vmunix", "boot0=1234-ABCD login=graphical rootpart=PARTUUID=0123",
+		  "boot/vmunix", "boot0=1234-ABCD login=graphical rootpart=PARTUUID=0123",
+		  "Evaluating: boot", "usual start" },
+		{ "vmunix", "", "vmunix", "", "Evaluating: boot", "no words" },
+		{ "boot/vmunix", "login=console", "boot/vmunix", "login=graphical",
+		  "Evaluating: boot console", "console login" },
+		{ "boot/vmunix", "login=console", "boot/vmunix", "login=console",
+		  "Evaluating: boot", "console login already usual" },
+		{ "boot/vmunix.old", "login=graphical", "boot/vmunix", "login=graphical",
+		  "Evaluating: boot vmunix.old", "kernel before" },
+		{ "/boot/vmunix", "", "boot/vmunix", "", "Evaluating: boot", "a slash before the path" },
+		{ "kernels/vmunix-1.2", "", "boot/vmunix", "", "Evaluating: boot /kernels/vmunix-1.2", "another directory" },
+		{ "vmunix.old", "", "vmunix", "", "Evaluating: boot vmunix.old", "kernel on the loader's volume" },
+		{ "boot/vmunix.old", "login=console kmsg=console", "boot/vmunix", "login=graphical",
+		  "Evaluating: boot vmunix.old console kmsg=console", "the order of the command" },
+		{ "boot/vmunix", "swap0=a login=graphical panic.action=halt kmsg=console",
+		  "boot/vmunix", "swap0=a login=graphical kmsg=quiet logo=x",
+		  "Evaluating: boot panic.action=halt kmsg=console", "parameters added" },
+		{ "boot/vmunix", "swap0=ab", "boot/vmunix", "swap0=a", "Evaluating: boot swap0=ab", "a longer word" },
+		{ "boot/vmunix", "boot0=9999 rootpart=x init=/bin/sh", "boot/vmunix", "boot0=1",
+		  "Evaluating: boot init=/bin/sh", "volumes left to the start line" }
+	};
+	char line[128];
+	unsigned index;
+
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		zbl_start_evaluating_line(line, sizeof(line), cases[index].file, cases[index].args,
+					  cases[index].usual_file, cases[index].usual_args);
+		check_text(cases[index].name, line, cases[index].want);
+	}
+
+	/* Cut to the size given. */
+	zbl_start_evaluating_line(line, 20U, "boot/vmunix.old", "", "boot/vmunix", "");
+	check_text("evaluating cut to size", line, "Evaluating: boot vm");
 }
 
 /* The processor's name without marks of trade, clock and spaces in a row. */

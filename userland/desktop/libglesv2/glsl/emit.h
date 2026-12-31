@@ -217,6 +217,9 @@ struct emit_state {
 	/* Whether the shader writes gl_FragDepth. */
 	unsigned depth_written;
 
+	/* The draw buffers a broadcasting gl_FragColor is copied to where main ends (0: none). */
+	uint32_t broadcast_output;
+
 	/*
 	 * The outputs a vertex shader captures (none: 0), the words of a
 	 * vertex's record, the storage buffer they go into, and the vertex's

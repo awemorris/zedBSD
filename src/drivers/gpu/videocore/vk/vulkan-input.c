@@ -19,7 +19,7 @@
 /* Only device-independent generated record decoding is reused; native payload construction is separate. */
 #include "drivers/gpu/i915/vk/vk-codec.inc"
 
-/* Copied SPIR-V cannot consume the whole per-command arena or create unbounded retained source storage. */
+/* The largest module kept, so that the retained source storage is bounded. */
 #define VULKAN_MODULE_BYTES (128U << 10)
 
 /* One transient standard record is decoded only for its selected typed input and never stored in a published payload. */
@@ -107,7 +107,14 @@ bcm2711_vulkan_input_dispatch(
 	return 0;
 }
 
-/* Decodes a complete selected standard record and publishes its independently owned immutable payload. */
+/*
+ * Decodes a complete selected standard record and publishes its
+ * independently owned immutable payload.  A module's words are decoded in
+ * room of their own, as large as what remains of the stream, because the
+ * session's arena is smaller than a large module: one larger than the
+ * executor accepts is then answered as out of memory, which leaves the
+ * session usable.
+ */
 static int
 create_input(
 	struct bcm2711_vulkan_session *session,
@@ -116,6 +123,8 @@ create_input(
 	struct i915_wire_writer *reply)
 {
 	union vulkan_input_record info;
+	struct i915_wire_arena room;
+	struct i915_wire_arena *arena;
 	struct bcm2711_vulkan_object *device;
 	struct bcm2711_vulkan_object *object;
 	struct bcm2711_vulkan_input_owner *payload;
@@ -134,13 +143,24 @@ create_input(
 	error = record_prefix(reader, kind);
 	if (error != 0)
 		return error;
+
+	/* Takes room for a module's words: no more of them than the bytes that remain of the stream. */
+	kern_memset(&room, 0, sizeof(room));
+	arena = &session->arena;
+	if (kind == I915_VK_OBJ_SHADER_MODULE) {
+		room.size = (reader->size - reader->offset + 7U) & ~(size_t)7U;
+		room.base = kern_calloc(1, room.size);
+		if (room.base == NULL)
+			return ENOMEM;
+		arena = &room;
+	}
 	kern_memset(&info, 0, sizeof(info));
 	if (kind == I915_VK_OBJ_IMAGE_VIEW)
 		i915_vkc_dec_VkImageViewCreateInfo(reader, &session->arena, &info.view);
 	else if (kind == I915_VK_OBJ_SAMPLER)
 		i915_vkc_dec_VkSamplerCreateInfo(reader, &session->arena, &info.sampler);
 	else
-		i915_vkc_dec_VkShaderModuleCreateInfo(reader, &session->arena, &info.module);
+		i915_vkc_dec_VkShaderModuleCreateInfo(reader, arena, &info.module);
 
 	/* Consume every creation field before any ordinary OOM result can leave the decoder at the next command. */
 	allocator = drv_i915_wire_read_u64(reader);
@@ -149,14 +169,20 @@ create_input(
 	if (reader->error != 0 ||
 	    allocator != 0 ||
 	    present != 1 ||
-	    identity == 0)
+	    identity == 0) {
+		kern_free(room.base);
 		return EINVAL;
+	}
 	device = bcm2711_vulkan_object_find(session, I915_VK_OBJ_DEVICE, device_id);
-	if (device == NULL)
+	if (device == NULL) {
+		kern_free(room.base);
 		return EINVAL;
+	}
 	object = bcm2711_vulkan_object_find(session, kind, identity);
-	if (object != NULL)
+	if (object != NULL) {
+		kern_free(room.base);
 		return EEXIST;
+	}
 
 	/* Builders copy generated-arena data and acquire any independent image parent before returning their payload. */
 	payload = NULL;
@@ -166,6 +192,9 @@ create_input(
 		error = build_sampler(&info.sampler, &payload);
 	else
 		error = build_module(&info.module, &payload);
+
+	/* The decoded module words are not needed any more (nothing was taken for another kind). */
+	kern_free(room.base);
 	if (error != 0) {
 		if (error == ENOMEM) {
 			input_reply(reply, VK_ERROR_OUT_OF_HOST_MEMORY, 0);
@@ -276,14 +305,13 @@ record_prefix(
 	if (kind != I915_VK_OBJ_SHADER_MODULE)
 		return 0;
 
-	/* Source byte extent and encoded word count must describe the same complete bounded SPIR-V module. */
+	/* Source byte extent and encoded word count must describe the same complete SPIR-V module; the builder bounds its size. */
 	flags = drv_i915_wire_read_u32(&checked);
 	bytes = drv_i915_wire_read_u64(&checked);
 	count = drv_i915_wire_read_u64(&checked);
 	if (checked.error != 0 ||
 	    flags != 0 ||
 	    bytes < 20 ||
-	    bytes > VULKAN_MODULE_BYTES ||
 	    (bytes & 3U) != 0 ||
 	    count != bytes / 4U)
 		return ENOTSUP;
@@ -585,6 +613,10 @@ build_module(
 	    info->pCode[3] == 0 ||
 	    info->pCode[4] != 0)
 		return ENOTSUP;
+
+	/* A module larger than the executor accepts is not made. */
+	if (info->codeSize > VULKAN_MODULE_BYTES)
+		return ENOMEM;
 	count = (uint32_t)(info->codeSize / 4U);
 	module = kern_calloc(1, sizeof(*module) + (size_t)(count - 1U) * sizeof(uint32_t));
 	if (module == NULL)
