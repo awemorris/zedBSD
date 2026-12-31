@@ -375,6 +375,7 @@ draw_preedit(
 	unsigned cells;
 	unsigned used;
 	int baseline;
+	int light;
 	int x;
 
 	/* The baseline in the row. */
@@ -383,7 +384,8 @@ draw_preedit(
 	/* The segment being converted, and the set that suits the body's text. */
 	length = strlen(app->preedit);
 	ka_compose_range_of(app->preedit, length, app->preedit_begin, app->preedit_end, &range);
-	colors = ka_compose_colors_of(ka_compose_light(DRAW_TEXT));
+	light = ka_compose_light(DRAW_TEXT);
+	colors = ka_compose_colors_of(light);
 
 	/* Each character of the composed text, in the cells it takes after the ones before it. */
 	used = 0;
@@ -397,7 +399,9 @@ draw_preedit(
 		/* The ground and the ink: the segment being converted's, or the rest's. */
 		ground = colors->ground;
 		ink = colors->ink;
-		if (range.focused && before >= range.begin && before < range.end) {
+		if (range.focused &&
+		    before >= range.begin &&
+		    before < range.end) {
 			ground = colors->focus_ground;
 			ink = colors->focus_ink;
 		}
@@ -409,6 +413,8 @@ draw_preedit(
 		/* The character over its ground, and the cells used. */
 		if (!range.bare)
 			te_canvas_fill(canvas, x, top, (int)cells * app->cell, app->row_height, ground);
+
+		/* The character over it. */
 		draw_glyph(app, canvas, x, baseline, codepoint, cells, ink);
 		used += cells;
 	}
@@ -524,6 +530,7 @@ draw_cursor(
 	int top;
 	int x;
 	int drawn;
+	int light;
 
 	/* No cursor without the keyboard, or under a dialog or the chooser. */
 	if (!app->focused || app->dialog != TE_DIALOG_NONE || app->choosing)
@@ -548,12 +555,18 @@ draw_cursor(
 		ka_compose_range_of(app->preedit, length, app->preedit_begin, app->preedit_end, &range);
 		if (!range.caret)
 			return;
+
+		/* Moves to the composed text's cursor. */
 		cells = te_app_preedit_cells(app, (unsigned)column, range.begin);
 		x += (int)cells * app->cell;
 		column += cells;
 		composed = app->preedit + range.begin;
-		if (!range.bare)
-			color = ka_compose_colors_of(ka_compose_light(DRAW_TEXT))->ink;
+
+		/* The bar in the composed text's ink, on a ground. */
+		if (!range.bare) {
+			light = ka_compose_light(DRAW_TEXT);
+			color = ka_compose_colors_of(light)->ink;
+		}
 	}
 
 	/* The cursor, in the shown half of the blink. */
@@ -568,6 +581,7 @@ draw_cursor(
 			return;
 	}
 
+	/* The bar. */
 	width = te_app_px(app, DRAW_CURSOR_WIDTH);
 	room = te_app_px(app, DRAW_CURSOR_ROOM);
 	te_canvas_fill(canvas, x - width / 2, top + room, width, app->row_height - 2 * room, color);
@@ -625,6 +639,7 @@ draw_block(
 		cells = te_layout_cells(codepoint, column, app->layout.tab);
 	}
 
+	/* A tab counts two cells at most. */
 	if (codepoint == '\t' && cells > 2U)
 		cells = 2U;
 

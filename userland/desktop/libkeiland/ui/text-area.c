@@ -176,6 +176,7 @@ kl_text_area(
 	int caret_x;
 	int caret_shown;
 	int cell;
+	int light;
 	int taken;
 	int focused;
 	int holding;
@@ -344,8 +345,12 @@ kl_text_area(
 		/* One that ends at a line's start ends on the line before. */
 		if (focus_line > 0U && layout.starts[focus_line] == focus_end)
 			focus_line--;
+
+		/* Down, when its line ends below the area. */
 		if ((int)focus_line * AREA_LINE + AREA_LINE + 2 * AREA_TOP - area->scroll > rect->height)
 			area->scroll = (int)focus_line * AREA_LINE + AREA_LINE + 2 * AREA_TOP - rect->height;
+
+		/* Or up, when it starts above the area. */
 		if ((int)focus_line * AREA_LINE < area->scroll)
 			area->scroll = (int)focus_line * AREA_LINE;
 	}
@@ -396,7 +401,8 @@ kl_text_area(
 	}
 
 	/* Each line in sight: the selection's part of it, its text, and the text being composed on its ground. */
-	colors = ka_compose_colors_of(ka_compose_light(theme->text));
+	light = ka_compose_light(theme->text);
+	colors = ka_compose_colors_of(light);
 	for (line = 0; line < layout.count; line++) {
 		y = top + (int)line * AREA_LINE;
 		if (y + AREA_LINE < rect->y || y > rect->y + rect->height)
@@ -430,22 +436,30 @@ kl_text_area(
 			to = layout.ends[line];
 		if (from >= to)
 			continue;
-		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline,
-		    y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->ground, colors->ink, AREA_TEXT);
+
+		/* The composed text's ground and ink. */
+		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline, y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->ground, colors->ink, AREA_TEXT);
 
 		/* The segment being converted, on the deeper ground. */
 		if (!range.focused)
 			continue;
+
+		/* The part of the segment on this line. */
 		from = area->caret + range.begin;
 		to = area->caret + range.end;
 		if (from < layout.starts[line])
 			from = layout.starts[line];
+
+		/* Cut at the line's end. */
 		if (to > layout.ends[line])
 			to = layout.ends[line];
+
+		/* None of it is on this line. */
 		if (from >= to)
 			continue;
-		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline,
-		    y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->focus_ground, colors->focus_ink, AREA_TEXT);
+
+		/* The segment over the composed text's ground. */
+		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline, y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->focus_ground, colors->focus_ink, AREA_TEXT);
 	}
 
 	/*
@@ -456,7 +470,9 @@ kl_text_area(
 	caret_x = area_x_of(&layout, style, caret_line, caret_offset);
 	y = top + (int)caret_line * AREA_LINE;
 	cell = 0;
-	if (focused && (preedit != NULL ? range.caret : area->caret == area->anchor))
+	if (focused &&
+	    ((preedit != NULL && range.caret) ||
+	     (preedit == NULL && area->caret == area->anchor)))
 		cell = area_caret_block(ui, style, &layout, caret_line, caret_offset);
 	if (cell > 0) {
 		block.x = rect->x + AREA_SIDE + caret_x;
@@ -464,17 +480,20 @@ kl_text_area(
 		block.width = cell;
 		block.height = AREA_LINE - 4;
 		baseline = kl_text_center(AREA_TEXT, y, AREA_LINE);
-		if (area->length == 0U && preedit == NULL && placeholder != NULL)
+		if (area->length == 0U &&
+		    preedit == NULL &&
+		    placeholder != NULL)
 			keiui_caret_block_draw(style, &block, placeholder, strlen(placeholder), rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
 		else
-			keiui_caret_block_draw(style, &block, layout.shown + layout.starts[caret_line], layout.ends[caret_line] - layout.starts[caret_line],
-			    rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
+			keiui_caret_block_draw(style, &block, layout.shown + layout.starts[caret_line], layout.ends[caret_line] - layout.starts[caret_line], rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
 	}
 
 	/* The bar, while it has the keyboard and the input method does not hide it (in the composed text's ink over its ground). */
 	bar = theme->accent;
 	if (preedit != NULL && !range.bare)
 		bar = colors->ink;
+
+	/* Draws it. */
 	if (caret_shown && cell == 0)
 		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)y + 2.0f, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)(y + AREA_LINE) - 2.0f, 1.5f, bar);
 
