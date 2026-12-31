@@ -10,6 +10,8 @@
  * 48 kHz: a short delay, doubling the rate with two chains of first-order
  * all-pass filters, and an 8-tap interpolator from the doubled rate.  The
  * delay of the whole is near what the format gives each rate (RFC 6716 4.2.9).
+ * The arithmetic is integer with 16-bit samples, as the synthesis's; only the
+ * 48 kHz output is floating point.
  */
 
 #include "opus-silk-private.h"
@@ -28,9 +30,9 @@
  *
  * Values referenced: RFC 6716 Appendix A silk/resampler_rom.c (silk_resampler_up2_hq_0, silk_resampler_up2_hq_1)
  */
-static const float opus_silk_all_pass[2][MEDIA_OPUS_SILK_STAGES] = {
-	{ 1746.0f, 14986.0f, 39083.0f },
-	{ 6854.0f, 25769.0f, 55542.0f }
+static const int32_t opus_silk_all_pass[2][MEDIA_OPUS_SILK_STAGES] = {
+	{ 1746, 14986, 39083 },
+	{ 6854, 25769, 55542 }
 };
 
 /*
@@ -40,23 +42,23 @@ static const float opus_silk_all_pass[2][MEDIA_OPUS_SILK_STAGES] = {
  *
  * Values referenced: RFC 6716 Appendix A silk/resampler_rom.c (silk_resampler_frac_FIR_12)
  */
-static const float opus_silk_interpolator[OPUS_SILK_PHASES][4] = {
-	{ 189.0f, -600.0f, 617.0f, 30567.0f },
-	{ 117.0f, -159.0f, -1070.0f, 29704.0f },
-	{ 52.0f, 221.0f, -2392.0f, 28276.0f },
-	{ -4.0f, 529.0f, -3350.0f, 26341.0f },
-	{ -48.0f, 758.0f, -3956.0f, 23973.0f },
-	{ -80.0f, 905.0f, -4235.0f, 21254.0f },
-	{ -99.0f, 972.0f, -4222.0f, 18278.0f },
-	{ -107.0f, 967.0f, -3957.0f, 15143.0f },
-	{ -103.0f, 896.0f, -3487.0f, 11950.0f },
-	{ -91.0f, 773.0f, -2865.0f, 8798.0f },
-	{ -71.0f, 611.0f, -2143.0f, 5784.0f },
-	{ -46.0f, 425.0f, -1375.0f, 2996.0f }
+static const int16_t opus_silk_interpolator[OPUS_SILK_PHASES][4] = {
+	{ 189, -600, 617, 30567 },
+	{ 117, -159, -1070, 29704 },
+	{ 52, 221, -2392, 28276 },
+	{ -4, 529, -3350, 26341 },
+	{ -48, 758, -3956, 23973 },
+	{ -80, 905, -4235, 21254 },
+	{ -99, 972, -4222, 18278 },
+	{ -107, 967, -3957, 15143 },
+	{ -103, 896, -3487, 11950 },
+	{ -91, 773, -2865, 8798 },
+	{ -71, 611, -2143, 5784 },
+	{ -46, 425, -1375, 2996 }
 };
 
-static void opus_silk_delayed(struct media_opus_silk_resampler *resampler, unsigned rate, const float *input, unsigned count, float *delayed);
-static float opus_silk_all_pass_chain(float *state, const float *coefficient, float value);
+static void opus_silk_delayed(struct media_opus_silk_resampler *resampler, unsigned rate, const int16_t *input, unsigned count, int16_t *delayed);
+static int16_t opus_silk_all_pass_chain(int32_t *state, const int32_t *coefficient, int16_t sample);
 
 /*
  * Converts one channel's frame to 48 kHz.
@@ -67,14 +69,15 @@ void
 media_opus_silk_resample(
 	struct media_opus_silk_resampler *resampler,
 	unsigned rate,
-	const float *input,
+	const int16_t *input,
 	unsigned count,
 	float *output,
 	unsigned stride)
 {
-	float delayed[OPUS_SILK_RESAMPLE_MOST];
-	float doubled[MEDIA_OPUS_SILK_TAIL + 2U * OPUS_SILK_RESAMPLE_MOST];
-	float value;
+	int16_t delayed[OPUS_SILK_RESAMPLE_MOST];
+	int16_t doubled[MEDIA_OPUS_SILK_TAIL + 2U * OPUS_SILK_RESAMPLE_MOST];
+	int32_t sum;
+	int16_t sample;
 	unsigned step;
 	unsigned position;
 	unsigned place;
@@ -101,12 +104,13 @@ media_opus_silk_resample(
 		position = index * step;
 		place = position / OPUS_SILK_PHASES;
 		phase = position % OPUS_SILK_PHASES;
-		value = 0.0f;
+		sum = 0;
 		for (k = 0; k < 4U; k++) {
-			value += doubled[place + k] * opus_silk_interpolator[phase][k];
-			value += doubled[place + 4U + k] * opus_silk_interpolator[OPUS_SILK_PHASES - 1U - phase][3U - k];
+			sum += (int32_t)doubled[place + k] * opus_silk_interpolator[phase][k];
+			sum += (int32_t)doubled[place + 4U + k] * opus_silk_interpolator[OPUS_SILK_PHASES - 1U - phase][3U - k];
 		}
-		output[index * stride] = value / 32768.0f;
+		sample = media_opus_silk_sample(media_opus_silk_floor((int64_t)sum + 16384, 15));
+		output[index * stride] = (float)sample / 32768.0f;
 	}
 }
 
@@ -119,9 +123,9 @@ static void
 opus_silk_delayed(
 	struct media_opus_silk_resampler *resampler,
 	unsigned rate,
-	const float *input,
+	const int16_t *input,
 	unsigned count,
-	float *delayed)
+	int16_t *delayed)
 {
 	unsigned length;
 
@@ -138,24 +142,29 @@ opus_silk_delayed(
 	memcpy(resampler->delay, input + count - length, length * sizeof(delayed[0]));
 }
 
-/* Passes one value through a chain of first-order all-pass filters. */
-static float
+/*
+ * Passes one sample through a chain of first-order all-pass filters in Q10
+ * and rounds what comes out to 16 bits.
+ */
+static int16_t
 opus_silk_all_pass_chain(
-	float *state,
-	const float *coefficient,
-	float value)
+	int32_t *state,
+	const int32_t *coefficient,
+	int16_t sample)
 {
-	float change;
-	float out;
+	int32_t value;
+	int32_t change;
+	int32_t out;
 	unsigned stage;
 
 	/* Each stage feeds the next. */
+	value = (int32_t)sample * 1024;
 	for (stage = 0; stage < MEDIA_OPUS_SILK_STAGES; stage++) {
-		change = coefficient[stage] / 65536.0f * (value - state[stage]);
+		change = media_opus_silk_multiply(value - state[stage], coefficient[stage]);
 		out = state[stage] + change;
 		state[stage] = value + change;
 		value = out;
 	}
 
-	return value;
+	return media_opus_silk_sample(media_opus_silk_floor((int64_t)value + 512, 10));
 }

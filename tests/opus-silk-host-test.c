@@ -38,14 +38,10 @@
 
 /*
  * The least quality of the sound against each of the vectors of SILK alone, 02,
- * 03 and 04.  The format passes a decoder at 0 and recommends 90 at 48 kHz.
- * The reference decodes in fixed point and this decoder in floating point, and
- * the differences seen, below one step of 16 bits at low frequencies, appear
- * to be that rounding; these vectors are held to 85.
+ * 03 and 04.  The format passes a decoder at 0; this decoder's integer
+ * arithmetic also gives every sample of their decoded sound.
  */
-#define TEST_QUALITY_LEAST_02	85.0
-#define TEST_QUALITY_LEAST_03	85.0
-#define TEST_QUALITY_LEAST_04	85.0
+#define TEST_QUALITY_LEAST	99.9
 
 /* The samples of time shift tried on each side when the sound is aligned. */
 #define TEST_SHIFT		4
@@ -62,6 +58,7 @@ static uint32_t test_random(void);
 static void test_synthesis_unvoiced(void);
 static void test_synthesis_filter(void);
 static void test_synthesis_voiced(void);
+static void test_synthesis_extreme(void);
 static void test_resampler(void);
 static void test_states(void);
 static void test_decode_random(struct media_opus_silk *silk, unsigned rate, unsigned channels, unsigned milliseconds, float *stereo);
@@ -83,6 +80,7 @@ main(
 	test_synthesis_unvoiced();
 	test_synthesis_filter();
 	test_synthesis_voiced();
+	test_synthesis_extreme();
 	test_resampler();
 	test_states();
 
@@ -91,9 +89,9 @@ main(
 	if (directory == NULL) {
 		printf("vectors: skipped\n");
 	} else {
-		test_vector(directory, 2, TEST_QUALITY_LEAST_02);
-		test_vector(directory, 3, TEST_QUALITY_LEAST_03);
-		test_vector(directory, 4, TEST_QUALITY_LEAST_04);
+		test_vector(directory, 2, TEST_QUALITY_LEAST);
+		test_vector(directory, 3, TEST_QUALITY_LEAST);
+		test_vector(directory, 4, TEST_QUALITY_LEAST);
 	}
 	test_damage(directory);
 
@@ -142,7 +140,7 @@ test_synthesis_unvoiced(
 {
 	static struct media_opus_silk_synthesis past;
 	static struct media_opus_silk_frame frame;
-	float output[MEDIA_OPUS_SILK_SAMPLES];
+	int16_t output[MEDIA_OPUS_SILK_SAMPLES];
 	unsigned index;
 	int exact;
 
@@ -160,11 +158,11 @@ test_synthesis_unvoiced(
 
 	exact = 1;
 	for (index = 0; index < 160U; index++) {
-		if (index != 7U && output[index] != 0.5f)
+		if (index != 7U && output[index] != 16384)
 			exact = 0;
 	}
-	test_check(exact != 0, "unvoiced samples", output[0], 0.5);
-	test_check(output[7] == 1.0f, "unvoiced limit", output[7], 1.0);
+	test_check(exact != 0, "unvoiced samples", output[0], 16384.0);
+	test_check(output[7] == 32767, "unvoiced limit", output[7], 32767.0);
 }
 
 /*
@@ -177,7 +175,7 @@ test_synthesis_filter(
 {
 	static struct media_opus_silk_synthesis past;
 	static struct media_opus_silk_frame frame;
-	float output[MEDIA_OPUS_SILK_SAMPLES];
+	int16_t output[MEDIA_OPUS_SILK_SAMPLES];
 	double want;
 	unsigned index;
 
@@ -194,15 +192,15 @@ test_synthesis_filter(
 
 	/* 2 subframes of 40 samples: the powers cross the subframe boundary. */
 	for (index = 0; index < 80U; index++) {
-		want = pow(0.5, (double)index + 1.0);
-		test_check(fabs(output[index] - want) <= want * 1e-5, "filter powers", output[index], want);
+		want = pow(0.5, (double)index + 1.0) * 32768.0;
+		test_check(fabs(output[index] - want) <= 1.0, "filter powers", output[index], want);
 	}
 
 	/* The next frame of no excitation goes on from the last value. */
 	frame.excitation[0] = 0;
 	media_opus_silk_synthesize(&past, 8000, &frame, output);
-	want = pow(0.5, 81.0);
-	test_check(fabs(output[0] - want) <= want * 1e-5, "filter next frame", output[0], want);
+	want = pow(0.5, 81.0) * 32768.0;
+	test_check(fabs(output[0] - want) <= 1.0, "filter next frame", output[0], want);
 }
 
 /*
@@ -216,7 +214,7 @@ test_synthesis_voiced(
 {
 	static struct media_opus_silk_synthesis past;
 	static struct media_opus_silk_frame frame;
-	float output[MEDIA_OPUS_SILK_SAMPLES];
+	int16_t output[MEDIA_OPUS_SILK_SAMPLES];
 	double want;
 	unsigned index;
 	unsigned k;
@@ -239,8 +237,8 @@ test_synthesis_voiced(
 	for (index = 0; index < 160U; index++) {
 		want = 0.0;
 		if (index % 16U == 0U)
-			want = pow(0.5, (double)(index / 16U) + 1.0);
-		test_check(fabs(output[index] - want) <= want * 1e-5, "pitch pulses", output[index], want);
+			want = pow(0.5, (double)(index / 16U) + 1.0) * 32768.0;
+		test_check(fabs(output[index] - want) <= 1.0, "pitch pulses", output[index], want);
 	}
 
 	/*
@@ -250,18 +248,67 @@ test_synthesis_voiced(
 	 */
 	frame.excitation[0] = 0;
 	media_opus_silk_synthesize(&past, 8000, &frame, output);
-	want = pow(0.5, 12.0);
-	test_check(fabs(output[0] - want) <= want * 1e-5, "scaled rewhitening", output[0], want);
-	want = pow(0.5, 13.0);
-	test_check(fabs(output[16] - want) <= want * 1e-5, "pulse of the scaled past", output[16], want);
+	want = pow(0.5, 12.0) * 32768.0;
+	test_check(fabs(output[0] - want) <= 1.0, "scaled rewhitening", output[0], want);
+	want = pow(0.5, 13.0) * 32768.0;
+	test_check(fabs(output[16] - want) <= 1.0, "pulse of the scaled past", output[16], want);
 
-	/* The second subframe takes this frame's values before the limit, unscaled. */
-	want = pow(0.5, 15.0);
-	test_check(fabs(output[48] - want) <= want * 1e-5, "unscaled subframe", output[48], want);
+	/* The second subframe goes on with this frame's residual, unscaled. */
+	want = pow(0.5, 15.0) * 32768.0;
+	test_check(fabs(output[48] - want) <= 1.0, "unscaled subframe", output[48], want);
 }
 
 /*
- * The conversion to 48 kHz keeps a constant of 1 at 1, a tone of 1 kHz at its
+ * Frames of the largest values there are, voiced and unvoiced, with a gain
+ * that jumps between the least and the most from subframe to subframe: no
+ * sum may overflow (the sanitizer stops the test at one that does).
+ */
+static void
+test_synthesis_extreme(
+	void)
+{
+	static struct media_opus_silk_synthesis past;
+	static struct media_opus_silk_frame frame;
+	static const unsigned rates[TEST_RATES] = { 8000, 12000, 16000 };
+	int16_t output[MEDIA_OPUS_SILK_SAMPLES];
+	unsigned which;
+	unsigned round;
+	unsigned k;
+	unsigned n;
+
+	memset(&past, 0, sizeof(past));
+	memset(&frame, 0, sizeof(frame));
+	frame.coded = 1;
+	frame.subframes = 4;
+	frame.ltp_scale = 15565;
+	for (k = 0; k < MEDIA_OPUS_SILK_SAMPLES; k++)
+		frame.excitation[k] = (k % 3U == 0U) ? INT32_MIN : INT32_MAX;
+	for (k = 0; k < MEDIA_OPUS_SILK_ORDER_WIDE; k++) {
+		frame.lpc[0][k] = 32767;
+		frame.lpc[1][k] = (k % 2U == 0U) ? -32767 : 32767;
+	}
+	for (k = 0; k < MEDIA_OPUS_SILK_SUBFRAMES; k++) {
+		frame.gain[k] = media_opus_silk_gain((k % 2U == 0U) ? 0U : 63U);
+		for (n = 0; n < MEDIA_OPUS_SILK_TAPS; n++)
+			frame.ltp[k][n] = 127;
+	}
+
+	/* Each rate, a few frames with its shortest and longest lag, voiced or not. */
+	for (which = 0; which < TEST_RATES; which++) {
+		memset(&past, 0, sizeof(past));
+		for (round = 0; round < 8U; round++) {
+			frame.voiced = (round % 4U != 3U);
+			frame.interpolated = (round % 2U != 0U);
+			for (k = 0; k < MEDIA_OPUS_SILK_SUBFRAMES; k++)
+				frame.lag[k] = (int)((round % 3U == 0U) ? rates[which] / 500U : rates[which] * 18U / 1000U);
+			media_opus_silk_synthesize(&past, rates[which], &frame, output);
+		}
+		test_check(past.gain == frame.gain[3], "extreme frames", past.gain, frame.gain[3]);
+	}
+}
+
+/*
+ * The conversion to 48 kHz keeps a full constant full, a tone of 1 kHz at its
  * level, and delays it by about what the format gives the rate.
  */
 static void
@@ -269,7 +316,7 @@ test_resampler(
 	void)
 {
 	static struct media_opus_silk_resampler resampler;
-	static float input[MEDIA_OPUS_SILK_SAMPLES];
+	static int16_t input[MEDIA_OPUS_SILK_SAMPLES];
 	static float output[TEST_BLOCKS * 960U];
 	static const unsigned rates[TEST_RATES] = { 8000, 12000, 16000 };
 	static const double delays[TEST_RATES] = { 0.538, 0.692, 0.706 };
@@ -294,10 +341,10 @@ test_resampler(
 		rate = rates[which];
 		samples = rate / 50U;
 
-		/* A constant of 1, over the last blocks. */
+		/* A constant of a full step, over the last blocks. */
 		memset(&resampler, 0, sizeof(resampler));
 		for (index = 0; index < samples; index++)
-			input[index] = 1.0f;
+			input[index] = INT16_MAX;
 		for (block = 0; block < TEST_BLOCKS; block++)
 			media_opus_silk_resample(&resampler, rate, input, samples, output + block * 960U, 1);
 		least = 2.0;
@@ -310,12 +357,12 @@ test_resampler(
 		}
 		test_check(least >= 0.99 && most <= 1.01, "constant level", most, 1.0);
 
-		/* A tone of 1 kHz. */
+		/* A tone of 1 kHz at half of a full step. */
 		memset(&resampler, 0, sizeof(resampler));
 		place = 0;
 		for (block = 0; block < TEST_BLOCKS; block++) {
 			for (index = 0; index < samples; index++) {
-				input[index] = (float)sin(2.0 * TEST_PI * 1000.0 * (double)place / (double)rate);
+				input[index] = (int16_t)lround(16384.0 * sin(2.0 * TEST_PI * 1000.0 * (double)place / (double)rate));
 				place++;
 			}
 			media_opus_silk_resample(&resampler, rate, input, samples, output + block * 960U, 1);
@@ -330,7 +377,7 @@ test_resampler(
 			in_phase += output[index] * sin(angle);
 			quadrature += output[index] * cos(angle);
 		}
-		level = 2.0 * sqrt(in_phase * in_phase + quadrature * quadrature) / (double)window;
+		level = 2.0 * sqrt(in_phase * in_phase + quadrature * quadrature) / (double)window / 0.5;
 		decibel = 20.0 * log10(level);
 		delay = atan2(-quadrature, in_phase) * 48000.0 / (2.0 * TEST_PI * 1000.0);
 		if (delay < 0.0)
@@ -470,6 +517,7 @@ test_vector(
 	int read;
 	int last_redundant;
 	int shift;
+	size_t different;
 
 	opened = opus_vector_open(&vector, directory, number);
 	test_check(opened == 0, "vector opens", number, 0);
@@ -524,11 +572,17 @@ test_vector(
 	}
 
 	quality = opus_vector_quality(vector.reference, mine, vector.frames);
-	printf("vector %02u: quality %.2f, %lu packets, %lu frames with redundancy\n", number, quality, packets, redundant);
+	different = 0;
+	for (index = 0; index < vector.frames * 2U; index++) {
+		if (mine[index] != vector.reference[index])
+			different++;
+	}
+	printf("vector %02u: quality %.2f, %zu samples differ, %lu packets, %lu frames with redundancy\n", number, quality, different, packets, redundant);
 	test_check(other == 0, "packets of SILK alone", (double)other, 0);
 	test_check(frames == vector.frames, "samples", (double)frames, (double)vector.frames);
 	test_check(ranges == 0, "final ranges", (double)ranges, 0);
 	test_check(quality >= least, "quality", quality, least);
+	test_check(different == 0, "samples of the decoded sound", (double)different, 0);
 	shift = test_shift(vector.reference, mine, vector.frames);
 	test_check(shift == 0, "time shift", shift, 0);
 

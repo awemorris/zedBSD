@@ -42,4 +42,11 @@ void media_opus_celt_decode(struct media_opus_celt *celt, struct media_opus_rang
 /* Makes a silent frame of 120 << shift samples: what the decoder carried over dies away. */
 void media_opus_celt_silence(struct media_opus_celt *celt, unsigned shift, float *stereo);
 
+/*
+ * The rising half of the transform's window, 120 samples whose squares and
+ * the squares of the reversed half add to one: the cross-fades between Opus's
+ * layers use it.  Valid once a decoder was made.
+ */
+const float *media_opus_celt_window(void);
+
 #endif

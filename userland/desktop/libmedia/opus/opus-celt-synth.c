@@ -15,6 +15,7 @@
  */
 
 #include "opus-celt-private.h"
+#include "opus-celt.h"
 
 #include "userland/desktop/libmedia/media-os.h"
 
@@ -88,6 +89,17 @@ media_opus_celt_synth_prepare(
 
 	/* Succeeded: the tables are ready. */
 	return 0;
+}
+
+/*
+ * Gives the rising half of the window.
+ */
+const float *
+media_opus_celt_window(
+	void)
+{
+	/* The table that prepare built. */
+	return opus_celt_window;
 }
 
 /*
