@@ -590,6 +590,9 @@ struct page_link_event {
 	char *nonce;
 };
 
+/* What page_load_begin's *finish says when the parser waits for a script: the parse goes on as a document fed in pieces does. */
+#define PAGE_LOAD_PARSING 2
+
 /* How long after a document began its render-blocking elements are waited for at most (render-block.c). */
 #define PAGE_RENDER_WAIT_MS 30000.0
 
@@ -2565,13 +2568,17 @@ void page_sheets_release(struct page *page);
 void page_render_block_init(struct page *page);
 void page_render_block_release(struct page *page);
 int page_render_blocked(const struct page *page);
-void page_render_block_script(struct page *page, struct dom_element *script);
+void page_render_block_script(struct page *page, struct dom_element *script, int implicit);
 void page_render_block_judge(struct page *page, struct dom_element *element);
 void page_render_block_closed(void *context, struct dom_element *element);
 void page_render_block_inserted(struct page *page, struct dom_node *root);
 void page_render_block_removed(struct page *page, const struct dom_node *root);
 void page_render_block_done(struct page *page, const struct dom_element *element);
 void page_render_block_parsed(struct page *page);
+
+/* The page's own parser waiting for a script (script.c). */
+int page_parse_blocked(const struct page *page);
+int page_scripts_wait_parser(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);

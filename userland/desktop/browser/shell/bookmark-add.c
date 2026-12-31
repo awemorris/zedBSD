@@ -47,6 +47,8 @@ shell_bookmark_add(
 	/* Nothing to bookmark, or one still on its way or being said. */
 	if (url == NULL || mark->adding || mark->removing)
 		return;
+
+	/* A card already asking is left as it is. */
 	if (mark->prompt->shown && mark->prompt->kind == SHELL_PROMPT_BOOKMARK)
 		return;
 
@@ -54,6 +56,8 @@ shell_bookmark_add(
 	error = history_url_keep(url, &kept);
 	if (error == ENOMEM)
 		bookmark_failed(mark, error, now_ms);
+
+	/* A page that cannot be bookmarked is left alone. */
 	if (error != 0)
 		return;
 
@@ -104,12 +108,16 @@ shell_bookmark_added(
 		mark->removing = 0;
 		if (error != 0 && error != ENOENT)
 			bookmark_failed(mark, error, now_ms);
+
+		/* The removal is answered. */
 		return;
 	}
 
 	/* An answer to nothing this window added. */
 	if (!mark->adding)
 		return;
+
+	/* The addition is answered. */
 	mark->adding = 0;
 
 	/* The card says what happened. */
@@ -117,6 +125,8 @@ shell_bookmark_added(
 		bookmark_failed(mark, error, now_ms);
 		return;
 	}
+
+	/* Shows the card of the bookmark made. */
 	bookmark_card(mark, made, 0, now_ms);
 }
 
@@ -136,6 +146,8 @@ bookmark_card(
 	found = bookmark_find(mark->bookmarks, id);
 	if (found == NULL || found->url == NULL)
 		return;
+
+	/* The card names the page by its title, or by its URL without one. */
 	name = found->title;
 	if (name == NULL || name[0] == '\0')
 		name = found->url;

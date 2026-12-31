@@ -164,6 +164,8 @@ library_view_init(
 	error = kl_list_init(&view->list);
 	if (error != 0)
 		return error;
+
+	/* The list of the move sheet. */
 	error = kl_list_init(&view->move_list);
 	if (error != 0) {
 		kl_list_release(&view->list);
@@ -177,6 +179,8 @@ library_view_init(
 		kl_list_release(&view->list);
 		return error;
 	}
+
+	/* The panes: the sidebar and the list. */
 	error = pn_init(&view->panes, view_pane_specs, 1U, LIBRARY_MAIN_LEAST, LIBRARY_ID_PANES);
 	if (error != 0) {
 		kl_scroll_release(&view->side_scroll);
@@ -264,6 +268,8 @@ library_view_take(
 	view->loading = 0;
 	if (view->reading_after)
 		view->busy = 0;
+
+	/* Builds the rows again. */
 	view->redraw = 1;
 	view->now_ms = now_ms;
 	failed = library_rows_build(&view->rows, visits, words);
@@ -279,11 +285,15 @@ library_view_take(
 		row = &view->rows.rows[index];
 		if (row->heading != heading || row->from_ms != from)
 			continue;
+
+		/* A page is matched by its URL. */
 		if (!heading) {
 			same = strcmp(visits->visits[row->visit].url, url);
 			if (same != 0)
 				continue;
 		}
+
+		/* This row is the one that was chosen. */
 		selected = (long)index;
 		found = 0;
 	}
@@ -296,9 +306,13 @@ library_view_take(
 	if (!history) {
 		if (view->reading_after)
 			view->erased_row = -1;
+
+		/* The read after a removal has come. */
 		view->reading_after = 0;
 		return;
 	}
+
+	/* The chosen row follows. */
 	view->list.selected = selected;
 
 	/* After a removal the row at the same place is chosen instead. */
@@ -335,11 +349,15 @@ library_view_bookmarks(
 	failed = library_side_build(view);
 	if (failed != 0)
 		view->bookmarks_error = failed;
+
+	/* A sheet whose item is gone closes. */
 	view_target_check(view);
 
 	/* The history keeps its rows; the bookmarks are listed again. */
 	if (view->place == LIBRARY_PLACE_HISTORY)
 		return;
+
+	/* Lists the folder again. */
 	failed = view_shown_build(view);
 	if (failed != 0)
 		view->bookmarks_error = failed;
@@ -403,9 +421,11 @@ library_view_row_url(
 {
 	const struct library_row *entry;
 	const struct bookmark *item;
+	size_t count;
 
 	/* A row there is. */
-	if (row < 0 || (size_t)row >= view_count(view))
+	count = view_count(view);
+	if (row < 0 || (size_t)row >= count)
 		return NULL;
 
 	/* A bookmark's URL; a folder has none. */
@@ -454,18 +474,26 @@ library_view_draw(
 	view->compact = 0;
 	if (width < LIBRARY_COMPACT)
 		view->compact = 1;
+
+	/* The panes are apart on glass. */
 	gap = 0;
 	if (style->glass)
 		gap = LIBRARY_GLASS_GAP;
+
+	/* The sidebar's width, and none in a narrow window. */
 	normal = LIBRARY_SIDE_DEFAULT;
 	shown = 1U;
 	if (view->compact)
 		shown = 0U;
+
+	/* Lays the panes out. */
 	pn_layout(&view->panes, width - 2 * LIBRARY_MARGIN, gap, &normal, shown);
 
 	/* The keyboard goes where the last change asked. */
 	if (view->focus_wanted != 0U)
 		kl_ui_set_focus(ui, view->focus_wanted, 0U);
+
+	/* The focus asked for is given once. */
 	view->focus_wanted = 0U;
 	view_to_list(view, ui, now_us);
 
@@ -474,11 +502,14 @@ library_view_draw(
 		view_change(view, act);
 	else if (view->opening != LIBRARY_ACT_NONE)
 		view_act(view, view->list.selected, view->opening, act);
+
+	/* The list's act is taken once. */
 	view->opening = LIBRARY_ACT_NONE;
 
 	/* A menu asked for is the row's under its point. */
 	view_context_take(view, ui, style, width, height, act);
 
+	/* Begins the widgets' frame. */
 	kl_ui_begin(ui, now_us);
 
 	/* The window's ground: clear on glass, else the theme's. */
@@ -512,6 +543,8 @@ library_view_draw(
 			view_clear_button(view, ui, style, &layout.button);
 		else
 			view_folder_button(view, ui, style, &layout.button);
+
+		/* Bookmarks have the menu of import and export. */
 		if (view->place != LIBRARY_PLACE_HISTORY)
 			view_more_button(view, ui, style, &layout.more, act);
 
@@ -566,8 +599,12 @@ library_view_key(
 	if (view->sheet != LIBRARY_SHEET_NONE) {
 		if (event->kind != KL_EVENT_KEY || event->code != KL_KEY_ESC || event->modifiers != 0U)
 			return 0;
+
+		/* A sheet waiting for its answer stays. */
 		if (!view->sheet_sent)
 			library_sheet_close(view);
+
+		/* The key is taken. */
 		return 1;
 	}
 
@@ -586,6 +623,8 @@ library_view_key(
 		item = view_chosen(view);
 		if (!view->on_list || item == NULL)
 			return 0;
+
+		/* Removes the chosen item. */
 		view_remove(view, item->id, view->list.selected);
 		return 1;
 	}
@@ -600,6 +639,8 @@ library_view_key(
 	if (event->code == KL_KEY_DELETE && event->modifiers == 0U) {
 		if (view->typing || view->on_clear || view->list.selected < 0)
 			return 0;
+
+		/* Removes the chosen row. */
 		view->opening = LIBRARY_ACT_ERASE;
 		view->redraw = 1;
 		return 1;
@@ -610,6 +651,8 @@ library_view_key(
 		item = view_chosen(view);
 		if (!view->on_list || item == NULL)
 			return 0;
+
+		/* Edits the chosen item. */
 		library_sheet_edit(view, item->id);
 		return 1;
 	}
@@ -619,6 +662,8 @@ library_view_key(
 		first = view_first_page(view);
 		if (first < 0)
 			return 0;
+
+		/* Down from the search goes to the first page. */
 		view->to_list = 1;
 		view->redraw = 1;
 		return 1;
@@ -636,10 +681,16 @@ library_view_key(
 	/* Enter with Control asks for the page behind; the list does not take it. */
 	if (event->code != KL_KEY_ENTER && event->code != KL_KEY_KPENTER)
 		return 0;
+
+	/* Only Control opens behind. */
 	if ((event->modifiers & KL_MOD_CTRL) == 0U)
 		return 0;
+
+	/* A search and no row open nothing. */
 	if (view->typing || view->list.selected < 0)
 		return 0;
+
+	/* Opens the chosen page behind. */
 	view->opening = LIBRARY_ACT_OPEN_BEHIND;
 	view->redraw = 1;
 	return 1;
@@ -672,6 +723,8 @@ library_view_row_at(
 	view_layout(view, style, width, height, &layout);
 	if (x < layout.list.x || x >= layout.list.x + layout.list.width - LIBRARY_ROW_BAR)
 		return -1;
+
+	/* A point above or below the list is on no row. */
 	if (y < layout.list.y || y >= layout.list.y + layout.list.height)
 		return -1;
 
@@ -746,9 +799,13 @@ library_view_answer(
 	if (error == ENOENT) {
 		if (sent)
 			library_sheet_close(view);
+
+		/* The sheet's item has gone. */
 		(void)snprintf(view->message, sizeof(view->message), "%s", kl_tr("The bookmark is no longer there."));
 		return;
 	}
+
+	/* Any other failure is said. */
 	if (error != 0) {
 		(void)snprintf(view->message, sizeof(view->message), "%s", kl_tr("The bookmark could not be saved."));
 		return;
@@ -757,13 +814,19 @@ library_view_answer(
 	/* Made: the sheet goes, and what was added is chosen, or the row where the item taken out was. */
 	if (sent)
 		library_sheet_close(view);
+
+	/* The row where the item was taken out, or the last, is chosen. */
 	if (view->removed_row >= 0 && view->shown_count > 0U) {
 		view->list.selected = view->removed_row;
 		if ((size_t)view->list.selected >= view->shown_count)
 			view->list.selected = (long)view->shown_count - 1L;
+
+		/* Remembers the item chosen. */
 		view->chosen_id = view_item(view, view->list.selected)->id;
 		view->focus_wanted = LIBRARY_ID_LIST;
 	}
+
+	/* Looks for the item made. */
 	view->removed_row = -1;
 	for (index = 0U; index < view->shown_count && id != 0U; index++) {
 		item = view_item(view, (long)index);
@@ -802,6 +865,8 @@ library_view_imported(
 		failed = kl_tr_format(view->notice, sizeof(view->notice), words, number, (const char *)NULL);
 		if (failed != 0)
 			(void)snprintf(view->notice, sizeof(view->notice), "%s bookmarks were imported.", number);
+
+		/* The count is said. */
 		return;
 	}
 
@@ -809,10 +874,16 @@ library_view_imported(
 	words = kl_tr("The bookmarks could not be imported.");
 	if (outcome == BOOKMARK_IMPORT_TOO_MANY)
 		words = kl_tr("There are too many bookmarks in this file.");
+
+	/* A file without bookmarks. */
 	if (outcome == BOOKMARK_IMPORT_NONE)
 		words = kl_tr("No bookmarks were found in this file.");
+
+	/* A file that could not be read. */
 	if (outcome == BOOKMARK_IMPORT_UNREADABLE)
 		words = kl_tr("The file could not be read.");
+
+	/* Says why. */
 	(void)snprintf(view->message, sizeof(view->message), "%s", words);
 }
 
@@ -842,6 +913,8 @@ library_view_quiet(
 	/* Nothing said. */
 	if (view->message[0] == '\0' && view->notice[0] == '\0')
 		return;
+
+	/* Takes what was said away. */
 	view->message[0] = '\0';
 	view->notice[0] = '\0';
 	view->redraw = 1;
@@ -882,21 +955,31 @@ library_view_menu_rows(
 	/* A menu needs a row and the room for its rows. */
 	if (capacity < LIBRARY_MENU_ROWS)
 		return 0U;
+
+	/* The menu of import and export. */
 	if (view->menu_more) {
 		view_menu_row(rows, 0U, KL_MENU_ITEM_NORMAL, kl_tr("Import..."), LIBRARY_MENU_IMPORT);
 		view_menu_row(rows, 1U, KL_MENU_ITEM_NORMAL, kl_tr("Export..."), LIBRARY_MENU_EXPORT);
 		return 2U;
 	}
+
+	/* The menu of a folder of the sidebar. */
 	if (view->menu_side) {
 		count = view_menu_folder(view, rows);
 		return count;
 	}
+
+	/* The menu of a bookmark. */
 	if (view->place != LIBRARY_PLACE_HISTORY) {
 		count = view_menu_bookmark(view, rows);
 		return count;
 	}
+
+	/* No row chosen has no menu. */
 	if (view->list.selected < 0 || (size_t)view->list.selected >= view->rows.count)
 		return 0U;
+
+	/* The chosen row of the history. */
 	entry = &view->rows.rows[view->list.selected];
 
 	/* A day is removed; a page is opened, copied and removed. */
@@ -907,19 +990,27 @@ library_view_menu_rows(
 		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Copy Link"), LIBRARY_MENU_COPY);
 		view_menu_row(rows, count++, KL_MENU_ITEM_SEPARATOR, "", 0U);
 	}
+
+	/* Every row can be removed. */
 	view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Remove"), LIBRARY_MENU_REMOVE);
 
 	/* A page of a host also offers to remove all of the host. */
 	length = library_view_site(view, &host);
 	if (length == 0U)
 		return count;
+
+	/* Keeps the host to the room of the name. */
 	if (length >= sizeof(name))
 		length = sizeof(name) - 1U;
+
+	/* Copies the host. */
 	memcpy(name, host, length);
 	name[length] = '\0';
 	failed = kl_tr_format(view->menu_label, sizeof(view->menu_label), kl_tr("Remove All from {1}"), name, (const char *)NULL);
 	if (failed != 0)
 		(void)snprintf(view->menu_label, sizeof(view->menu_label), "Remove All from %s", name);
+
+	/* Adds the row that removes the whole host. */
 	view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, view->menu_label, LIBRARY_MENU_REMOVE_SITE);
 
 	/* Succeeded: how many rows. */
@@ -943,6 +1034,7 @@ library_view_menu(
 	if (view->sheet != LIBRARY_SHEET_NONE)
 		return;
 
+	/* Does what the menu's row says. */
 	switch (item) {
 	case LIBRARY_MENU_OPEN:
 		view_act(view, view->list.selected, LIBRARY_ACT_OPEN, act);
@@ -965,12 +1057,15 @@ library_view_menu(
 		marked = view_chosen(view);
 		if (marked == NULL)
 			break;
+
+		/* Edits, moves or removes the chosen bookmark. */
 		if (item == LIBRARY_MENU_EDIT)
 			library_sheet_edit(view, marked->id);
 		else if (item == LIBRARY_MENU_MOVE)
 			library_sheet_move(view, marked->id);
 		else
 			view_remove(view, marked->id, view->list.selected);
+
 		break;
 	case LIBRARY_MENU_IMPORT:
 		act->kind = LIBRARY_ACT_IMPORT;
@@ -1002,6 +1097,8 @@ library_view_site(
 	/* Only a page of the history has one. */
 	if (view->place != LIBRARY_PLACE_HISTORY || view->list.selected < 0 || (size_t)view->list.selected >= view->rows.count)
 		return 0U;
+
+	/* The chosen row. */
 	entry = &view->rows.rows[view->list.selected];
 	if (entry->heading)
 		return 0U;
@@ -1035,6 +1132,8 @@ library_view_panels(
 		cards[count] = side;
 		count++;
 	}
+
+	/* The list's panel comes last. */
 	cards[count] = panel;
 	count++;
 	if (count > capacity)
@@ -1085,6 +1184,8 @@ view_columns(
 	panel->x = LIBRARY_MARGIN;
 	if (share > 0)
 		panel->x += share + gap;
+
+	/* The list takes the rest of the window. */
 	panel->y = LIBRARY_MARGIN;
 	panel->width = width - LIBRARY_MARGIN - panel->x;
 	panel->height = side->height;
@@ -1109,6 +1210,8 @@ view_layout(
 	gap = 0;
 	if (style->glass)
 		gap = LIBRARY_GLASS_GAP;
+
+	/* The two columns, and the list's inner edges. */
 	view_columns(view, width, height, gap, &side, &layout->panel);
 	inner = layout->panel.width - 2 * LIBRARY_PADDING;
 	left = layout->panel.x + LIBRARY_PADDING;
@@ -1132,6 +1235,8 @@ view_layout(
 		layout->more.width = style->theme->control_height;
 		right -= layout->more.width;
 	}
+
+	/* Places the menu button. */
 	layout->more.x = right;
 	if (view->place != LIBRARY_PLACE_HISTORY)
 		right -= LIBRARY_GAP;
@@ -1143,6 +1248,8 @@ view_layout(
 		layout->button.width = kl_button_width(style, kl_tr("Clear History..."));
 	else
 		layout->button.width = kl_button_width(style, kl_tr("New Folder"));
+
+	/* Puts the button before the menu button. */
 	layout->button.x = right - layout->button.width;
 	right = layout->button.x - LIBRARY_GAP;
 
@@ -1157,6 +1264,8 @@ view_layout(
 	layout->list.y = layout->search.y + layout->search.height + LIBRARY_GAP;
 	if (view->message[0] != '\0' || view->notice[0] != '\0')
 		layout->list.y += style->theme->row_height;
+
+	/* The list reaches into the margin for its scroll bar. */
 	layout->list.width = inner + LIBRARY_ROW_BAR;
 	layout->list.height = layout->panel.y + layout->panel.height - LIBRARY_PADDING - layout->list.y;
 	if (layout->list.height < 0)
@@ -1181,6 +1290,8 @@ view_side(
 	gap = 0;
 	if (style->glass)
 		gap = LIBRARY_GLASS_GAP;
+
+	/* Draws the sidebar's column. */
 	view_columns(view, width, height, gap, &side, &panel);
 	if (side.width == 0)
 		return;
@@ -1214,6 +1325,8 @@ view_toggle(
 		icon = KL_ICON_RECENTS;
 		place = LIBRARY_PLACE_HISTORY;
 	}
+
+	/* Draws the button that changes the place. */
 	pressed = kl_icon_button(ui, style, LIBRARY_ID_PLACE, 0U, rect, icon, LIBRARY_ICON_SIZE, 0U);
 	if (pressed)
 		library_view_go(view, place);
@@ -1226,11 +1339,13 @@ view_searching(
 {
 	size_t i;
 
+	/* Looks for a byte other than a space. */
 	for (i = 0U; view->search.text[i] != '\0'; i++) {
 		if (view->search.text[i] != ' ')
 			return 1;
 	}
 
+	/* Nothing typed is no search. */
 	return 0;
 }
 
@@ -1242,6 +1357,7 @@ view_count(
 	if (view->place == LIBRARY_PLACE_HISTORY)
 		return view->rows.count;
 
+	/* Succeeded: the folder's items. */
 	return view->shown_count;
 }
 
@@ -1292,17 +1408,23 @@ view_shown_build(
 			url = "";
 			if (item->url != NULL)
 				url = item->url;
+
+			/* A search looks at every bookmark's name and URL. */
 			matches = library_words_match(view->search.text, item->title, url);
 		} else {
 			matches = 0;
 			if (item->parent == (uint32_t)view->place)
 				matches = 1;
 		}
+
+		/* Keeps the item. */
 		if (matches) {
 			shown[count] = i;
 			count++;
 		}
 	}
+
+	/* The view's items are the ones kept. */
 	view->shown = shown;
 	view->shown_count = count;
 
@@ -1335,6 +1457,8 @@ view_clear_button(
 	flags = 0U;
 	if (view->loading || view->busy || view->visits.count == 0U)
 		flags = KL_BUTTON_DISABLED;
+
+	/* Draws the button and asks which span when pressed. */
 	pressed = kl_button(ui, style, LIBRARY_ID_CLEAR_OPEN, rect, kl_tr("Clear History..."), flags);
 	if (!pressed)
 		return;
@@ -1354,9 +1478,12 @@ view_folder_button(
 	unsigned flags;
 	int pressed;
 
+	/* Nothing to add to without bookmarks or while a change runs. */
 	flags = 0U;
 	if (view->bookmarks == NULL || view->changing)
 		flags = KL_BUTTON_DISABLED;
+
+	/* Draws the button. */
 	pressed = kl_button(ui, style, LIBRARY_ID_NEW_FOLDER, rect, kl_tr("New Folder"), flags);
 	if (!pressed)
 		return;
@@ -1383,9 +1510,12 @@ view_message_line(
 		words = view->notice;
 		ink = style->theme->text_secondary;
 	}
+
+	/* Nothing to say. */
 	if (words[0] == '\0')
 		return;
 
+	/* The line below the search field. */
 	area = layout->search;
 	area.y += layout->search.height + LIBRARY_GAP;
 	area.height = style->theme->row_height;
@@ -1409,6 +1539,8 @@ view_more_button(
 	flags = 0U;
 	if (view->bookmarks == NULL || view->changing || view->choosing)
 		flags = KL_BUTTON_DISABLED;
+
+	/* Draws the button and opens its menu when pressed. */
 	pressed = kl_icon_button(ui, style, LIBRARY_ID_MORE, 0U, rect, KL_ICON_DOWN, LIBRARY_ICON_SIZE, flags);
 	if (!pressed)
 		return;
@@ -1431,12 +1563,17 @@ view_target_check(
 	/* Only a sheet of the bookmarks, not one whose own change is awaited. */
 	if (view->sheet == LIBRARY_SHEET_NONE || view->sheet == LIBRARY_SHEET_CLEAR || view->sheet_sent)
 		return;
+
+	/* The bookmarks' root is always there. */
 	if (view->target == BOOKMARK_ROOT && view->bookmarks != NULL)
 		return;
 
+	/* Finds the folder the sheet is about. */
 	target = NULL;
 	if (view->bookmarks != NULL)
 		target = bookmark_find(view->bookmarks, view->target);
+
+	/* One still there keeps the sheet. */
 	if (target != NULL)
 		return;
 
@@ -1452,11 +1589,15 @@ view_list_focused(
 {
 	int focused;
 
+	/* The list has the keyboard when it or its rows have it. */
 	focused = kl_ui_has_focus(ui, LIBRARY_ID_LIST, LIBRARY_LIST_SELF);
 	if (focused)
 		return 1;
+
+	/* The list itself. */
 	focused = kl_ui_has_focus(ui, LIBRARY_ID_LIST, 0U);
 
+	/* Succeeded: whether it has it. */
 	return focused;
 }
 
@@ -1472,6 +1613,8 @@ view_menu_bookmark(
 	/* A row chosen. */
 	if (view->list.selected < 0 || (size_t)view->list.selected >= view->shown_count)
 		return 0U;
+
+	/* The chosen bookmark. */
 	item = view_item(view, view->list.selected);
 
 	/* A bookmark is opened and copied; both are edited. */
@@ -1482,6 +1625,8 @@ view_menu_bookmark(
 		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Copy Link"), LIBRARY_MENU_COPY);
 		view_menu_row(rows, count++, KL_MENU_ITEM_SEPARATOR, "", 0U);
 	}
+
+	/* Both are edited, moved and deleted. */
 	view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Edit..."), LIBRARY_MENU_EDIT);
 	view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Move To..."), LIBRARY_MENU_MOVE);
 	view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Delete"), LIBRARY_MENU_DELETE);
@@ -1498,11 +1643,14 @@ view_menu_folder(
 {
 	size_t count;
 
+	/* A folder is renamed and deleted; the root is not. */
 	count = 0U;
 	if (view->side_menu != BOOKMARK_ROOT) {
 		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Rename..."), LIBRARY_MENU_FOLDER_RENAME);
 		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Delete"), LIBRARY_MENU_FOLDER_DELETE);
 	}
+
+	/* A folder can be made in any. */
 	view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("New Folder"), LIBRARY_MENU_FOLDER_NEW);
 
 	/* Succeeded: how many rows. */
@@ -1519,8 +1667,12 @@ view_menu_side(
 		library_sheet_folder(view, view->side_menu);
 		return;
 	}
+
+	/* The root cannot be renamed or deleted. */
 	if (view->side_menu == BOOKMARK_ROOT)
 		return;
+
+	/* Renames or deletes the folder. */
 	if (item == LIBRARY_MENU_FOLDER_RENAME)
 		library_sheet_edit(view, view->side_menu);
 	else
@@ -1534,12 +1686,18 @@ view_chosen(
 {
 	const struct bookmark *item;
 
+	/* Only the bookmarks' list has a chosen item. */
 	if (view->place == LIBRARY_PLACE_HISTORY || view->bookmarks == NULL)
 		return NULL;
+
+	/* Nothing is chosen. */
 	if (view->list.selected < 0 || (size_t)view->list.selected >= view->shown_count)
 		return NULL;
+
+	/* The item of the chosen row. */
 	item = view_item(view, view->list.selected);
 
+	/* Succeeded: the item. */
 	return item;
 }
 
@@ -1561,6 +1719,8 @@ view_remove(
 	/* One change at a time, of one still there. */
 	if (view->changing || view->bookmarks == NULL)
 		return;
+
+	/* Finds the item to delete. */
 	item = bookmark_find(view->bookmarks, id);
 	if (item == NULL)
 		return;
@@ -1574,6 +1734,8 @@ view_remove(
 			break;
 		}
 	}
+
+	/* A folder holding things asks first. */
 	if (holds) {
 		library_sheet_delete(view, id);
 		return;
@@ -1609,18 +1771,25 @@ view_step(
 	before = row - 1L;
 	if (down)
 		before = row + 2L;
+
+	/* A move off either end, or while a change runs, is not made. */
 	if (before < 0 || (down && (size_t)(row + 1L) >= view->shown_count) || view->changing)
 		return 1;
+
+	/* Builds the move by one place. */
 	memset(&view->wanted, 0, sizeof(view->wanted));
 	view->wanted.kind = BOOKMARK_MOVE;
 	view->wanted.id = item->id;
 	view->wanted.parent = item->parent;
 	if ((size_t)before < view->shown_count)
 		view->wanted.before = view_item(view, before)->id;
+
+	/* The move keeps no removed row. */
 	view->removed_row = -1;
 	view->opening = LIBRARY_ACT_CHANGE;
 	view->redraw = 1;
 
+	/* Succeeded: the key was taken. */
 	return 1;
 }
 
@@ -1632,6 +1801,8 @@ view_change(
 {
 	if (view->changing)
 		return;
+
+	/* Takes the wanted change. */
 	act->kind = LIBRARY_ACT_CHANGE;
 	act->change = view->wanted;
 	view->changing = 1;
@@ -1656,6 +1827,8 @@ view_search(
 	words = kl_tr("Search history");
 	if (view->place != LIBRARY_PLACE_HISTORY)
 		words = kl_tr("Search bookmarks");
+
+	/* Draws the search field and takes what was typed in it. */
 	changes = kl_field(ui, style, LIBRARY_ID_SEARCH, rect, &view->search, words);
 
 	/* Esc takes the words out; an empty field has none to take. */
@@ -1692,6 +1865,8 @@ view_rebuild(
 		failed = view_shown_build(view);
 		if (failed != 0)
 			view->bookmarks_error = failed;
+
+		/* The list begins at its top. */
 		view->list.selected = -1;
 		kl_scroll_move_to(&view->list.scroll, 0.0, 0.0, 0, now_us);
 		return;
@@ -1720,6 +1895,8 @@ view_first_page(
 	if (view->place != LIBRARY_PLACE_HISTORY) {
 		if (view->shown_count == 0U)
 			return -1;
+
+		/* A folder's first row is its first item. */
 		return 0;
 	}
 
@@ -1749,12 +1926,16 @@ view_to_list(
 	/* Nothing asked for it. */
 	if (!view->to_list)
 		return;
+
+	/* Asked once. */
 	view->to_list = 0;
 
 	/* The first page, at the top of the list. */
 	first = view_first_page(view);
 	if (first < 0)
 		return;
+
+	/* Chooses the first page and gives the list the keyboard. */
 	view->list.selected = first;
 	kl_scroll_move_to(&view->list.scroll, 0.0, 0.0, 0, now_us);
 	kl_ui_set_focus(ui, LIBRARY_ID_LIST, 0U);
@@ -1790,32 +1971,46 @@ view_list(
 	activated = -1;
 	if ((changes & KL_LIST_ACTIVATED) != 0U)
 		activated = view->list.selected;
+
+	/* Draws the rows on screen. */
 	for (index = first; index < last; index++) {
 		row_changes = kl_list_row(ui, style, LIBRARY_ID_LIST, rect, &view->list, index, &row, &ink);
 		if ((row_changes & (KL_LIST_ACTIVATED | KL_LIST_TOUCHED)) != 0U)
 			activated = (long)index;
+
+		/* Marks the chosen row. */
 		selected = 0;
 		if ((long)index == view->list.selected)
 			selected = 1;
+
+		/* A bookmark's row. */
 		if (view->place != LIBRARY_PLACE_HISTORY) {
 			item = view_item(view, (long)index);
 			view_row_bookmark(style, item, &row, inner, ink, selected);
 			continue;
 		}
+
+		/* A heading or a page of the history. */
 		entry = &view->rows.rows[index];
 		if (entry->heading)
 			view_row_heading(view, style, entry, &row, ink, selected);
 		else
 			view_row_page(view, style, entry, &row, inner, ink, selected);
 	}
+
+	/* Ends the list. */
 	kl_list_end(ui, style, rect, &view->list);
 
 	/* A page activated is opened, behind with Control held. */
 	if (activated < 0)
 		return;
+
+	/* Opens it, behind with Control held. */
 	kind = LIBRARY_ACT_OPEN;
 	if (view->control)
 		kind = LIBRARY_ACT_OPEN_BEHIND;
+
+	/* The act is the view's. */
 	view_act(view, activated, kind, act);
 }
 
@@ -1898,6 +2093,8 @@ view_row_page(
 	title = visit->title;
 	if (title[0] == '\0')
 		title = visit->url;
+
+	/* Draws the title where there is room. */
 	baseline = kl_text_center(LIBRARY_TEXT_TITLE, row->y, row->height);
 	if (end > x)
 		(void)kl_text_draw_fit(style->text, style->canvas, x, baseline, title, LIBRARY_TEXT_TITLE, 0, end - x, ink);
@@ -1930,6 +2127,8 @@ view_row_bookmark(
 	icon = KL_ICON_GLOBE;
 	if (item->url == NULL)
 		icon = KL_ICON_FOLDER_LINE;
+
+	/* Draws the icon. */
 	x = row->x + LIBRARY_ROW_PAD;
 	top = (float)row->y + (float)(row->height - LIBRARY_ICON_SIZE) * 0.5f;
 	kl_icon_draw(style->canvas, icon, (float)x, top, (float)LIBRARY_ICON_SIZE, second);
@@ -1945,6 +2144,8 @@ view_row_bookmark(
 	title = item->title;
 	if (title[0] == '\0' && item->url != NULL)
 		title = item->url;
+
+	/* Draws the title where there is room. */
 	baseline = kl_text_center(LIBRARY_TEXT_TITLE, row->y, row->height);
 	if (end > x)
 		(void)kl_text_draw_fit(style->text, style->canvas, x, baseline, title, LIBRARY_TEXT_TITLE, 0, end - x, ink);
@@ -1970,8 +2171,12 @@ view_row_host(
 	length = history_host(url, &host);
 	if (inner < LIBRARY_HOST_ROOM || length == 0U)
 		return end;
+
+	/* Keeps the host to the room of the name. */
 	if (length >= sizeof(name))
 		length = sizeof(name) - 1U;
+
+	/* Copies the host. */
 	memcpy(name, host, length);
 	name[length] = '\0';
 
@@ -1980,6 +2185,8 @@ view_row_host(
 	width = kl_text_width(style->text, name, length, LIBRARY_TEXT_SMALL, 0);
 	if (width > most)
 		width = most;
+
+	/* Draws the host at the row's end. */
 	(void)kl_text_draw_fit(style->text, style->canvas, end - width, baseline, name, LIBRARY_TEXT_SMALL, 0, width, color);
 
 	/* Succeeded: what is left of the row ends before it. */
@@ -1997,13 +2204,21 @@ view_status(
 	if (view->place != LIBRARY_PLACE_HISTORY) {
 		if (view->shown_count > 0U)
 			return NULL;
+
+		/* The bookmarks could not be read. */
 		if (view->bookmarks_error != 0)
 			return kl_tr("Bookmarks cannot be read.");
+
+		/* They are not read yet. */
 		if (view->bookmarks == NULL)
 			return kl_tr("Loading...");
+
+		/* A search that finds nothing. */
 		searching = view_searching(view);
 		if (searching)
 			return kl_tr("Nothing found");
+
+		/* An empty folder. */
 		return kl_tr("No bookmarks here");
 	}
 
@@ -2018,8 +2233,12 @@ view_status(
 	/* Why there are none. */
 	if (view->error != 0)
 		return kl_tr("History cannot be read.");
+
+	/* No page visited yet. */
 	if (view->visits.count == 0U)
 		return kl_tr("No pages yet");
+
+	/* A search that finds nothing. */
 	return kl_tr("Nothing found");
 }
 
@@ -2038,6 +2257,8 @@ view_message(
 	width = kl_text_width(style->text, message, strlen(message), LIBRARY_TEXT_TITLE, 0);
 	if (width > area->width)
 		width = area->width;
+
+	/* Draws it in the middle of the area. */
 	x = area->x + (area->width - width) / 2;
 	baseline = kl_text_center(LIBRARY_TEXT_TITLE, area->y, area->height);
 	(void)kl_text_draw_fit(style->text, style->canvas, x, baseline, message, LIBRARY_TEXT_TITLE, 0, width, style->theme->text_secondary);
@@ -2069,6 +2290,8 @@ view_day_words(
 		(void)snprintf(out, size, "%s", kl_tr("Today"));
 		return;
 	}
+
+	/* The day before is yesterday. */
 	library_day(today - 1, &yesterday, &unused);
 	if (day_ms == yesterday) {
 		(void)snprintf(out, size, "%s", kl_tr("Yesterday"));
@@ -2081,11 +2304,15 @@ view_day_words(
 	local = localtime(&seconds);
 	if (local == NULL)
 		return;
+
+	/* Keeps this year, to leave it off a day of this year. */
 	this_year = local->tm_year;
 	seconds = (time_t)(day_ms / 1000);
 	local = localtime(&seconds);
 	if (local == NULL)
 		return;
+
+	/* The month's name and the day. */
 	day = *local;
 	month = kl_trc("month", view_months[day.tm_mon]);
 	(void)snprintf(date, sizeof(date), "%d", day.tm_mday);
@@ -2096,8 +2323,12 @@ view_day_words(
 		failed = kl_tr_format(out, size, kl_trc("date", "{1} {2}"), month, date, (const char *)NULL);
 		if (failed != 0)
 			(void)snprintf(out, size, "%s %s", month, date);
+
+		/* The year is this one. */
 		return;
 	}
+
+	/* A day of another year names it. */
 	failed = kl_tr_format(out, size, kl_trc("date", "{1} {2}, {3}"), month, date, year, (const char *)NULL);
 	if (failed != 0)
 		(void)snprintf(out, size, "%s %s, %s", month, date, year);
@@ -2119,6 +2350,8 @@ view_clock_words(
 	local = localtime(&seconds);
 	if (local == NULL)
 		return;
+
+	/* The time of day. */
 	(void)snprintf(out, size, "%02d:%02d", local->tm_hour, local->tm_min);
 }
 
@@ -2145,14 +2378,22 @@ view_act(
 		if (item->url == NULL) {
 			if (kind == LIBRARY_ACT_OPEN || kind == LIBRARY_ACT_OPEN_BEHIND)
 				library_view_go(view, (int)item->id);
+
+			/* A folder is only opened. */
 			return;
 		}
+
+		/* A bookmark is opened or copied; it is removed elsewhere. */
 		if (kind != LIBRARY_ACT_ERASE) {
 			act->kind = kind;
 			act->url = item->url;
 		}
+
+		/* The bookmark's act is done. */
 		return;
 	}
+
+	/* A row of the history is removed. */
 	if (kind == LIBRARY_ACT_ERASE) {
 		view_erase(view, index, act);
 		return;
@@ -2162,6 +2403,8 @@ view_act(
 	entry = &view->rows.rows[index];
 	if (entry->heading)
 		return;
+
+	/* The page's act. */
 	act->kind = kind;
 	act->url = view->visits.visits[entry->visit].url;
 }
@@ -2178,6 +2421,8 @@ view_erase(
 	/* One removal at a time. */
 	if (view->busy)
 		return;
+
+	/* The row removed. */
 	entry = &view->rows.rows[index];
 	act->kind = LIBRARY_ACT_ERASE;
 	act->erase.from_ms = entry->from_ms;
@@ -2186,6 +2431,8 @@ view_erase(
 	act->erase.host = NULL;
 	if (!entry->heading)
 		act->erase.url = view->visits.visits[entry->visit].url;
+
+	/* The view waits for the removal. */
 	library_view_erasing(view, index);
 }
 
@@ -2201,12 +2448,17 @@ view_erase_site(
 	/* One removal at a time, of a host there is. */
 	if (view->busy)
 		return;
+
+	/* The host of the chosen row. */
 	length = library_view_site(view, &host);
 	if (length == 0U || length >= sizeof(view->erase_host))
 		return;
+
+	/* Keeps the host until the erasing is done. */
 	memcpy(view->erase_host, host, length);
 	view->erase_host[length] = '\0';
 
+	/* Asks to erase every visit of the host. */
 	act->kind = LIBRARY_ACT_ERASE;
 	act->erase.from_ms = INT64_MIN;
 	act->erase.to_ms = INT64_MAX;
@@ -2223,6 +2475,7 @@ view_select_after(
 	long selected;
 	long count;
 
+	/* The removal is done. */
 	view->reading_after = 0;
 	view->busy = 0;
 
@@ -2240,6 +2493,8 @@ view_select_after(
 		else
 			selected--;
 	}
+
+	/* The chosen row. */
 	view->list.selected = selected;
 }
 
@@ -2262,6 +2517,8 @@ view_context_take(
 	/* Nothing asked. */
 	if (!view->menu_wanted)
 		return;
+
+	/* Asked once. */
 	view->menu_wanted = 0;
 	if (view->sheet != LIBRARY_SHEET_NONE)
 		return;
@@ -2270,6 +2527,8 @@ view_context_take(
 	gap = 0;
 	if (style->glass)
 		gap = LIBRARY_GLASS_GAP;
+
+	/* The two columns. */
 	view_columns(view, width, height, gap, &side, &panel);
 	view->menu_side = 0;
 	view->menu_more = 0;
@@ -2277,6 +2536,8 @@ view_context_take(
 		found = library_side_row_at(view, style, &side, view->menu_x, view->menu_y, &view->side_menu);
 		if (!found)
 			return;
+
+		/* A menu of the folder under the point. */
 		view->menu_side = 1;
 		act->kind = LIBRARY_ACT_MENU;
 		act->x = view->menu_x;
@@ -2288,6 +2549,8 @@ view_context_take(
 	row = library_view_row_at(view, style, width, height, view->menu_x, view->menu_y);
 	if (row < 0)
 		return;
+
+	/* The menu is the row's. */
 	view->list.selected = row;
 	kl_ui_set_focus(ui, LIBRARY_ID_LIST, 0U);
 	act->kind = LIBRARY_ACT_MENU;
