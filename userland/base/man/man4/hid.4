@@ -69,6 +69,16 @@ reports
 while an event waits, and
 .B POLLHUP
 when the device is gone.
+An open that another one revoked (see
+.B EVIOCREVOKEOTHERS
+below) reads nothing more: the read fails with
+.BR ENODEV ,
+and
+.BR poll (2)
+reports
+.B POLLERR
+and
+.BR POLLHUP .
 .PP
 The kernel keeps the last 256 events of a device.
 A program that falls behind further than that first receives an
@@ -206,6 +216,29 @@ Taking it while another open holds it fails with
 .BR EBUSY ,
 and giving back what this open does not hold fails with
 .BR EINVAL .
+.TP
+.B EVIOCREVOKEOTHERS
+Make this open the device's only one (the argument points to 0).
+Every other open of the device, with the descriptors that share it through
+.BR dup (2),
+.BR fork (2)
+or a descriptor passed over a socket, is revoked: its reads and its other
+requests fail with
+.BR ENODEV ,
+its polls report
+.B POLLERR
+and
+.BR POLLHUP ,
+a grab it held ends, and only
+.BR close (2)
+is of use to it.
+Opens made later are not affected.
+Only the superuser may; others get
+.BR EPERM .
+The login screen and a session that no login screen precedes are given their
+input devices this way, so a program that reads an event node then, such as a
+diagnostic run by root, ends with
+.BR ENODEV .
 .PP
 Every other request fails with
 .BR ENOTTY ,
@@ -260,7 +293,8 @@ and any request on a device that is gone fails with
 .SH FILES
 .TP
 .BI /dev/input/event N
-Mode 0640, owner root, group 0.
+Owner root, group 0; the mode follows the way of logging in (see
+.BR devfs (4)).
 .TP
 .BI /dev/input/hidraw N
 Mode 0600, owner root, group 0.

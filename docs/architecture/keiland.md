@@ -1362,6 +1362,17 @@ only, so a mark of U+08D3 to U+08FF, a left-to-right or right-to-left mark or a
 soft hyphen between two letters parts them; mark positions are approximate (GPOS
 is not read); there is no Nastaliq face.
 
+## libbrowser: where glyphs stand
+
+The layout places each glyph of a line in 1/64 pixels. A horizontal run's
+glyph is drawn on the nearest quarter of a pixel, as Chromium on Linux does:
+its outline is moved right by the quarter (`truetype_set_shift`) and its
+picture is cached apart for each of the four quarters (`text_glyph_at` in
+`text/font.c`; the CPU and GPU painters both take it). The baseline, a
+vertical run, a colour glyph and canvas and SVG text stand on whole pixels.
+`BROWSER_TEXT_PHASE=0` puts every glyph on the nearest whole pixel instead
+(`TEXT_PHASE_DEFAULT` in `text/text.h`).
+
 ## libbrowser: line breaks in Thai and Lao
 
 Thai and Lao write no spaces between words. The browser holds no dictionary:
@@ -2888,6 +2899,12 @@ folder of its name. This holds for a mount chosen itself as well; what is inside
 a mount, chosen by itself, is removed as anywhere else, and a link to a mount is
 only unlinked. A bind mount of the same file system has the same `st_dev` and is
 not told apart.
+
+The task also counts these failures apart from other `EBUSY` ones (`mount_count`,
+`error_mount`), so that the message says which item is on another disk and that
+it was not deleted or is still in its old place, with how many more there are.
+When other things failed too, the message is the general one, with this reason
+when the first failure was a mount.
 
 ## Files and cloud storage badges
 

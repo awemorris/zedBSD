@@ -222,6 +222,34 @@ gpu_session_refused(
 }
 
 /*
+ * Tells whether a site is refused for the rest of the process.
+ */
+int
+gpu_session_banned(
+	const char *origin)
+{
+	const struct session_refusal *refusal;
+	int banned;
+	int error;
+
+	/* Without the lock no site was ever recorded. */
+	error = wb_static_mutex_lock(&session_lock);
+	if (error != 0)
+		return 0;
+
+	/* Two losses are never forgiven. */
+	banned = 0;
+	refusal = session_refusal_find(origin);
+	if (refusal != NULL && refusal->losses >= 2U)
+		banned = 1;
+
+	wb_static_mutex_unlock(&session_lock);
+
+	/* The answer. */
+	return banned;
+}
+
+/*
  * Bounds the GPU memory of all sessions by the largest heap of a device.
  */
 void

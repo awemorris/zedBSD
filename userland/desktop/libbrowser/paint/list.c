@@ -888,7 +888,7 @@ static void list_deco_column(struct list_walk *walk, const struct list_deco *dec
 static void list_deco_fade(struct list_walk *walk, const struct list_deco *deco, layout_unit x, layout_unit width, float row, float cover, uint32_t color);
 static void list_deco_line(struct list_walk *walk, const struct list_deco *deco, layout_unit left, layout_unit right, layout_unit edge, int away);
 static int list_ink_kept(uint32_t code_point);
-static int list_glyph_ink(struct text_system *text, const struct text_font *font, uint32_t code_point, float top, float bottom, int *left, int *right);
+static int list_glyph_ink(struct text_system *text, const struct text_font *font, uint32_t code_point, int64_t pen, int across, float top, float bottom, int *left, int *right);
 static void list_deco_skipping(struct list_walk *walk, const struct list_deco *deco, const struct layout_fragment *fragment,
     const struct paint_glyph *glyphs, size_t count, layout_unit x, layout_unit baseline, layout_unit edge, int away);
 static void list_text_decoration(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_glyph *glyphs, size_t count,
@@ -1716,7 +1716,8 @@ paint_add_unclip(
  * Opens what a box's drawing over a list after everything painted so far
  * (box NULL: nothing) is drawn in, as the box's content is in the walk: the
  * box and each ancestor, the outermost first, turn it in a group or scale
- * it (paint_around_end), and cut it when it is a clipping box around the box
+ * it (paint_around_end), and cut it by their clip-path or clip: rect() (the
+ * rectangle around a polygon) and when it is a clipping box around the box
  * that the box does not get out of, or the box itself when own and it clips.
  */
 int
@@ -1730,15 +1731,19 @@ paint_around_begin(
 	const struct layout_box *clips[LAYOUT_CLIP_DEPTH];
 	const struct layout_box *chain[PAINT_AROUND_DEPTH];
 	unsigned char cuts[PAINT_AROUND_DEPTH];
+	unsigned char shapes[PAINT_AROUND_DEPTH];
 	struct paint_around_box *level;
 	struct layout_paint_map map;
 	const struct layout_box *up;
+	struct list_walk walk;
 	struct paint_item item;
+	size_t at;
 	int count;
 	int clip;
 	int maps;
 	int cut;
 	int mapped;
+	int shaped;
 	int error;
 
 	/* The box and its ancestors that cut or map it, the nearest first. */
@@ -1753,14 +1758,21 @@ paint_around_begin(
 		if (up != box && cut)
 			clip++;
 		mapped = maps < 16 && layout_paint_map(up, &map);
-		if (!cut && !mapped)
+
+		/* A text's box has the style of the element it is in, whose clip-path is the element's box's. */
+		shaped = up->kind != LAYOUT_TEXT && (up->style->clip_url != NULL || up->style->clip_shape != NULL || up->style->clip_rect);
+		if (!cut && !mapped && !shaped)
 			continue;
 		maps += mapped;
 		chain[around->count] = up;
+		shapes[around->count] = (unsigned char)shaped;
 		cuts[around->count++] = (unsigned char)cut;
 	}
 
-	/* Each, the outermost first: its group or its scale, then its clip inside. */
+	/* Each, the outermost first: its group or its scale, then its clips inside. */
+	memset(&walk, 0, sizeof(walk));
+	walk.list = list;
+	walk.source = tree;
 	for (count = 0; count < around->count; count++) {
 		up = chain[around->count - 1 - count];
 		level = &around->boxes[count];
@@ -1788,11 +1800,18 @@ paint_around_begin(
 				level->grouped = 1;
 			}
 		}
+		at = list->items.count;
+		if (shapes[around->count - 1 - count])
+			level->clipped = (unsigned char)list_clip_path(&walk, up);
+		if (walk.error != 0)
+			return walk.error;
+		if (level->clipped)
+			paint_pin_items(list, at, layout_pin_of(tree, up));
 		if (cuts[around->count - 1 - count]) {
 			error = paint_add_box_clip(list, tree, up);
 			if (error != 0)
 				return error;
-			level->clipped = 1;
+			level->clipped++;
 		}
 	}
 
@@ -1820,7 +1839,7 @@ paint_around_end(
 	walk.list = list;
 	while (around->count > 0) {
 		level = &around->boxes[--around->count];
-		if (level->clipped) {
+		for (; level->clipped > 0; level->clipped--) {
 			error = paint_add_unclip(list, pin);
 			if (error != 0)
 				return error;
@@ -4236,6 +4255,7 @@ list_clip_path(
 	struct list_walk *walk,
 	const struct layout_box *box)
 {
+	const struct layout_tree *tree;
 	struct layout_clip_shape shape;
 	struct layout_rect rect;
 	struct list_area area;
@@ -4258,7 +4278,18 @@ list_clip_path(
 	/* The shape url() names, a circle, an ellipse, inset(), the reference box, or the rectangle around a polygon. */
 	if (box->style->clip_url != NULL)
 		walk->url_clips = 1;
-	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
+	if (walk->error != 0)
+		return 0;
+
+	/* An inline box's stands over its spans on the page. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	if (box->kind == LAYOUT_INLINE) {
+		cut = layout_inline_clip_shape(tree, NULL, box, &shape);
+		if (cut)
+			list_clip_push(walk, &shape, 0, 0);
+		return cut;
+	}
+	if (!layout_clip_path_shape(tree, box, &shape))
 		return 0;
 
 	/* A shape the group's mask draws has its edges there: the rectangle only holds the whole pixels of it (as the mask's does), so that no edge is thinned twice. */
@@ -10326,9 +10357,10 @@ list_ink_kept(
 
 /*
  * Finds where a glyph's ink crosses a band of rows, top to bottom in
- * pixels down from the baseline's pixel row: its leftmost pixel with ink
- * and the pixel past its rightmost, from the pen's pixel, as the renderers
- * place its bitmap.  1 when it crosses, 0 when it does not, else an error
+ * pixels down from the baseline's pixel row: its leftmost pixel column with
+ * ink and the column past its rightmost, as the renderers place its bitmap
+ * for a pen at pen (across: a horizontal line's, placed as text_glyph_at
+ * places it; else on a whole pixel).  1 when it crosses, 0 when it does not, else an error
  * (an error number below 0).  Only a glyph whose box reaches the band has
  * its bitmap drawn.
  */
@@ -10337,6 +10369,8 @@ list_glyph_ink(
 	struct text_system *text,
 	const struct text_font *font,
 	uint32_t code_point,
+	int64_t pen,
+	int across,
 	float top,
 	float bottom,
 	int *left,
@@ -10345,6 +10379,7 @@ list_glyph_ink(
 	struct text_glyph glyph;
 	struct text_font run;
 	const uint8_t *pixels;
+	int pixel;
 	int first;
 	int last;
 	int row;
@@ -10352,7 +10387,11 @@ list_glyph_ink(
 	int error;
 
 	/* The glyph's rows the band covers; a glyph without ink, or whose box misses the band, crosses nothing. */
-	error = text_glyph(text, font, code_point, 0, &glyph);
+	pixel = (int)floorf(layout_to_px((layout_unit)pen) + 0.5f);
+	if (across)
+		error = text_glyph_at(text, font, code_point, pen, 0, &glyph, &pixel);
+	else
+		error = text_glyph(text, font, code_point, 0, &glyph);
 	if (error != 0)
 		return -error;
 	if (glyph.width <= 0 || glyph.height <= 0)
@@ -10379,7 +10418,10 @@ list_glyph_ink(
 		run.palette = glyph.palette;
 		run.composite = 0;
 	}
-	error = text_glyph(text, &run, code_point, 1, &glyph);
+	if (across)
+		error = text_glyph_at(text, &run, code_point, pen, 1, &glyph, &pixel);
+	else
+		error = text_glyph(text, &run, code_point, 1, &glyph);
 	if (error != 0)
 		return -error;
 	if (glyph.bitmap == NULL)
@@ -10405,8 +10447,8 @@ list_glyph_ink(
 	}
 	if (*right < *left)
 		return 0;
-	*left += glyph.left;
-	*right += glyph.left + 1;
+	*left += pixel + glyph.left;
+	*right += pixel + glyph.left + 1;
 	return 1;
 }
 
@@ -10442,7 +10484,7 @@ list_deco_skipping(
 	float top;
 	float bottom;
 	float margin;
-	float pen;
+	int64_t pen;
 	size_t index;
 	int all;
 	int ink_left;
@@ -10488,16 +10530,16 @@ list_deco_skipping(
 			continue;
 		if (!all && list_ink_kept(glyphs[index].code_point))
 			continue;
-		crossed = list_glyph_ink(walk->text, &fragment->font, glyphs[index].code_point, top, bottom, &ink_left, &ink_right);
+		pen = (int64_t)x + (int64_t)glyphs[index].x;
+		crossed = list_glyph_ink(walk->text, &fragment->font, glyphs[index].code_point, pen, deco->turn == 0, top, bottom, &ink_left, &ink_right);
 		if (crossed < 0) {
 			walk->error = -crossed;
 			return;
 		}
 		if (crossed == 0)
 			continue;
-		pen = floorf(layout_to_px(x + glyphs[index].x) + 0.5f);
-		cut_left = layout_from_px(floorf(pen + (float)ink_left - margin + 0.5f));
-		cut_right = layout_from_px(floorf(pen + (float)ink_right + margin + 0.5f));
+		cut_left = layout_from_px(floorf((float)ink_left - margin + 0.5f));
+		cut_right = layout_from_px(floorf((float)ink_right + margin + 0.5f));
 		if (pending && cut_left <= gap_right) {
 			gap_left = cut_left < gap_left ? cut_left : gap_left;
 			gap_right = cut_right > gap_right ? cut_right : gap_right;
@@ -20405,7 +20447,9 @@ list_layer_clips(
  * layer up to top (NULL: up to the root), each scaled as the content of its
  * box is, and reports how many were added: they cut all that is inside the
  * box, wherever its containing block is.  Those of the boxes around that of
- * an open group were added before that group.
+ * an open group were added before that group.  The lines of a block add those
+ * of their inline boxes to what they paint: they are left out for a layer of a
+ * line, and added in the group of an inline box.
  * https://drafts.fxtf.org/css-masking-1/#the-clip-path
  */
 static int
@@ -20418,13 +20462,25 @@ list_layer_cuts(
 	const struct layout_box *up;
 	size_t at;
 	int count;
+	int lines;
+	int past;
 
-	/* Each box up to that of the open group or the top; an inline box's clip-path cuts what is in its lines alone. */
+	/* Each box up to that of the open group or the top, and past an inline box's group the inline boxes around it. */
 	grouped = list_group_open(walk);
 	count = 0;
-	for (up = layer; up != NULL && up != grouped && up != top;) {
+	past = 0;
+	lines = layer->kind == LAYOUT_INLINE || layer->kind == LAYOUT_REPLACED;
+	for (up = layer; up != NULL && up != top;) {
+		if (up == grouped)
+			past = 1;
 		up = layout_above(up);
-		if (up == NULL || up->kind == LAYOUT_INLINE || (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect))
+		if (up == NULL)
+			break;
+		if (up->kind != LAYOUT_INLINE)
+			lines = 0;
+		if (past && up->kind != LAYOUT_INLINE)
+			break;
+		if (lines || (up->style->clip_url == NULL && up->style->clip_shape == NULL && !up->style->clip_rect))
 			continue;
 		list_pin_box(walk, up);
 		at = walk->list->items.count;
