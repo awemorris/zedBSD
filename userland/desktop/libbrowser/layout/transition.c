@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int transition_collect(const struct layout_box *box, struct layout_transition *transition, int old_state, layout_unit viewport_width, layout_unit viewport_height, int depth);
+static int transition_collect(const struct layout_tree *tree, const struct layout_box *box, struct layout_transition *transition, int old_state, int depth);
 static struct layout_transition_name *transition_add(struct layout_transition *transition, struct vm_string *name);
 static void transition_rect(const struct layout_box *box, struct layout_rect *rect);
 static float transition_ease(float progress, const struct vm_string *timing);
@@ -262,17 +262,36 @@ layout_transition_box_rect(
 	return 1;
 }
 
+/* A named box's border box in the viewport the tree was laid out at (the groups of the transition are in it, and stay with it); 0 when it has none. */
+int
+layout_transition_view_rect(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_rect *rect)
+{
+	int found;
+
+	/* Where it is in the document. */
+	found = layout_transition_box_rect(box, rect);
+	if (!found)
+		return 0;
+
+	/* Found: from the corner the page is scrolled to. */
+	rect->x -= tree->scroll_x;
+	rect->y -= tree->scroll_y;
+	return 1;
+}
+
 /*
  * Finds the boxes with a view-transition-name below a box, in tree order, and records each in the transition:
  * the old state makes entries, the new one marks them.  A name two boxes share makes the transition fail.
  */
 static int
 transition_collect(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	struct layout_transition *transition,
 	int old_state,
-	layout_unit viewport_width,
-	layout_unit viewport_height,
 	int depth)
 {
 	const struct layout_box *child;
@@ -287,15 +306,15 @@ transition_collect(
 		return 0;
 	if ((box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE) && box->node != NULL &&
 	    box->style->view_transition_name != NULL && box->style->display != CSS_DISPLAY_NONE && !box->fragmented &&
-	    layout_transition_box_rect(box, &rect)) {
+	    layout_transition_view_rect(tree, box, &rect)) {
 		name = layout_transition_name_of(transition, box);
 		entry = layout_transition_find(transition, name);
 		if (box->parent == NULL) {
 			/* The root is the whole viewport. */
 			rect.x = 0;
 			rect.y = 0;
-			rect.width = viewport_width;
-			rect.height = viewport_height;
+			rect.width = tree->viewport_width;
+			rect.height = tree->viewport_height;
 		}
 		if (old_state) {
 			if (entry != NULL && entry->has_old)
@@ -321,7 +340,7 @@ transition_collect(
 		}
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		error = transition_collect(child, transition, old_state, viewport_width, viewport_height, depth + 1);
+		error = transition_collect(tree, child, transition, old_state, depth + 1);
 		if (error != 0)
 			return error;
 	}
@@ -348,7 +367,7 @@ layout_transition_measure(
 		for (index = 0; index < transition->count; index++)
 			transition->names[index].has_new = 0;
 	}
-	error = transition_collect(tree->root, transition, old_state, tree->viewport_width, tree->viewport_height, 0);
+	error = transition_collect(tree, tree->root, transition, old_state, 0);
 	if (error != 0)
 		return error;
 	transition_sort(tree, transition);
@@ -437,15 +456,18 @@ transition_ease(
 	return css_timing_apply(css_timing_item(timing, 0), progress);
 }
 
-/* The seconds the animations of a name's pseudo-element (0 group, 1 pair, 2 old, 3 new) have run. */
+/* The seconds the animations of a name's pseudo-element (0 group, 1 pair, 2 old, 3 new) have run: none for a paused one (of a style that is known) no script has moved. */
 float
 layout_transition_elapsed(
 	const struct layout_transition *transition,
 	const struct layout_transition_name *name,
-	int kind)
+	int kind,
+	const struct css_style *style)
 {
 	if (name != NULL && kind >= 0 && kind < 4 && name->elapsed_set[kind] != 0)
 		return name->elapsed[kind];
+	if (style != NULL && style->animation_paused && !transition->held)
+		return 0.0f;
 	return transition->elapsed;
 }
 

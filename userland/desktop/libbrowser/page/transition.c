@@ -140,7 +140,7 @@ page_view_transition(
 	page->transition.show = 1;
 	page->transition.elapsed = 0.0f;
 	page->transition_shown = page->now;
-	page->transition_held = 0;
+	page->transition.held = 0;
 	page->transition_generation++;
 	return 1;
 }
@@ -219,7 +219,7 @@ page_view_transition_time(
 	if (!page->transition_on)
 		return;
 	page->transition.elapsed = (float)(milliseconds / 1000.0);
-	page->transition_held = 1;
+	page->transition.held = 1;
 	page->transition_generation++;
 }
 
@@ -333,7 +333,7 @@ page_view_transition_tick(
 
 	if (!page->transition_on || !page->transition.show)
 		return 0;
-	if (page->transition_held)
+	if (page->transition.held)
 		return 1;
 	elapsed = (float)((page->now - page->transition_shown) / 1000.0);
 	if (elapsed < 0.0f)
@@ -375,7 +375,7 @@ page_view_transition_follow(
 		if (!entry->has_new || entry->is_root)
 			continue;
 		box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
-		if (box == NULL || box->fragmented || !layout_transition_box_rect(box, &rect))
+		if (box == NULL || box->fragmented || !layout_transition_view_rect(&page->layout, box, &rect))
 			continue;
 		if (rect.x == entry->new_rect.x && rect.y == entry->new_rect.y &&
 		    rect.width == entry->new_rect.width && rect.height == entry->new_rect.height)

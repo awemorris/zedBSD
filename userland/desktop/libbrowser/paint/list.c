@@ -20627,7 +20627,7 @@ list_vt_paint(
 	}
 	if (capture == NULL) {
 		sub.canvas_box = list_canvas(walk->tree, &color);
-		list_rect(&sub, 0, 0, walk->tree->viewport_width, walk->tree->viewport_height, color);
+		list_rect(&sub, walk->tree->scroll_x, walk->tree->scroll_y, walk->tree->viewport_width, walk->tree->viewport_height, color);
 		list_canvas_background(&sub, walk->tree);
 		for (index = 0; index < order.count; index++) {
 			if (index == flow_index)
@@ -20887,8 +20887,8 @@ list_vt_image(
 		from.width = snapshot->width;
 		from.height = snapshot->height;
 	} else if (entry->is_root) {
-		from.x = 0;
-		from.y = 0;
+		from.x = walk->tree->scroll_x;
+		from.y = walk->tree->scroll_y;
 		from.width = walk->tree->viewport_width;
 		from.height = walk->tree->viewport_height;
 	} else {
@@ -21215,8 +21215,8 @@ paint_transition_capture(
 		return error;
 	}
 	if (box == NULL) {
-		snapshot->x = 0;
-		snapshot->y = 0;
+		snapshot->x = tree->scroll_x;
+		snapshot->y = tree->scroll_y;
 		snapshot->width = tree->viewport_width;
 		snapshot->height = tree->viewport_height;
 	} else {

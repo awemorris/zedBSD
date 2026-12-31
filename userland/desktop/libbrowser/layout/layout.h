@@ -1327,8 +1327,9 @@ struct layout_transition {
 	int show;
 	/* The heap the generated names (match-element's) are atoms of. */
 	struct vm_heap *heap;
-	/* The seconds the animations of the pseudo-elements have run (they start when the tree is shown). */
+	/* The seconds the animations of the pseudo-elements have run (they start when the tree is shown), and whether a script set them (a paused one is at them too then). */
 	float elapsed;
+	int held;
 };
 
 /*
@@ -2344,8 +2345,9 @@ const struct layout_box *layout_transition_box(const struct layout_transition *t
 struct vm_string *layout_transition_name_of(const struct layout_transition *transition, const struct layout_box *box);
 void layout_transition_release(struct layout_transition *transition);
 float layout_transition_progress(const struct css_style *style, float elapsed);
-float layout_transition_elapsed(const struct layout_transition *transition, const struct layout_transition_name *name, int kind);
+float layout_transition_elapsed(const struct layout_transition *transition, const struct layout_transition_name *name, int kind, const struct css_style *style);
 int layout_transition_box_rect(const struct layout_box *box, struct layout_rect *rect);
+int layout_transition_view_rect(const struct layout_tree *tree, const struct layout_box *box, struct layout_rect *rect);
 int layout_transition_group_rect(const struct layout_transition_name *name, const struct css_style *style, float elapsed, struct layout_rect *rect);
 
 /*
