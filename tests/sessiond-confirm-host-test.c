@@ -126,6 +126,7 @@ static void test_enroll_fails(void);
 static void test_confirm_chip(void);
 static void test_confirm_chip_meanwhile(void);
 static void test_reasons(void);
+static void check_cleared(struct test_stage *stage, const char *what);
 static void greeter_says(struct test_stage *stage, const char *request, const char *secret_text, const char *wanted);
 static void unlock_recovery(struct test_stage *stage, const char *text, const char *wanted);
 static void test_no_password_styles(void);
@@ -1597,6 +1598,17 @@ test_reasons(void)
 	check(strcmp(sessiond_policy_reason("chip-none"), "chip-none") == 0, "an enrolment's word");
 }
 
+/* No failure is left, and the PIN's file names no account. */
+static void
+check_cleared(
+	struct test_stage *stage,
+	const char *what)
+{
+	check(stage->session.count != NULL && stage->session.count->wrong == 0U, what);
+	check(stage->session.count != NULL && stage->session.count->pin_wrong == 0U, what);
+	check(file_says(SESSIOND_PIN_TRIES_PATH, "# sessiond pin-tries 1\n"), what);
+}
+
 /* A request of the greeter's, by name, with its secret's line when it has one, and its answer. */
 static void
 greeter_says(
@@ -1694,7 +1706,7 @@ test_no_password_styles(void)
 	file_put(TEST_STYLES_PATH, "password,pin");
 	snprintf(request, sizeof(request), "STYLES %s", test_owner.passwd.pw_name);
 	greeter_says(&stage, request, NULL, "STYLES recovery pin");
-	greeter_says(&stage, "STYLES nobody-of-this-test", NULL, "STYLES password pin");
+	greeter_says(&stage, "STYLES nobody-of-this-test", NULL, "STYLES password");
 
 	/* An account with a password is as before. */
 	test_shadow = "$6$salt$hash";
@@ -1748,7 +1760,7 @@ test_pin_past_five(void)
 	test_shadow = "*passkey";
 	session_styles(&stage, "STYLES recovery pin");
 	unlock_pin(&stage, "right-pin", "OK");
-	check_counts(&stage, 0U, 0U, "a right PIN clears the counts");
+	check_cleared(&stage, "a right PIN clears the counts");
 }
 
 /* 32: the recovery code signs in and unlocks, is delayed when wrong, and sets no PIN or key. */
@@ -1773,7 +1785,7 @@ test_recovery(void)
 
 	/* A right one unlocks, clears the counts and is a sign-in just made. */
 	unlock_recovery(&stage, "right-recovery", "OK");
-	check_counts(&stage, 0U, 0U, "a right code clears the counts");
+	check_cleared(&stage, "a right code clears the counts");
 	check(sessiond_recent(test_owner.passwd.pw_uid) != 0LL, "a sign-in just made");
 
 	/* The greeter's sign-in. */

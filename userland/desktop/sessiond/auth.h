@@ -64,7 +64,7 @@
 #define SESSIOND_STYLE_PASSWORD		0
 #define SESSIOND_STYLE_PIN		1
 #define SESSIOND_STYLE_FIDO2		2
-#define SESSIOND_STYLE_RECOVERY		3	/* a change's confirmation alone; no line of the greeter or the session names it */
+#define SESSIOND_STYLE_RECOVERY		3	/* the recovery code of an account without a password */
 
 /* The requests of the greeter and the session that are about credentials. */
 enum sessiond_command {
@@ -115,7 +115,8 @@ enum sessiond_chip {
  * entry): the failures in a row of every style, and those of the PIN (kept
  * in SESSIOND_PIN_TRIES_PATH too, so that a restart gives no new tries), and
  * when a PIN the chip could not check may be tried again (kept in memory
- * only, so that a restart asks the chip anew).
+ * only, so that a restart asks the chip anew).  Whether the account has no
+ * password is looked up anew at each request.
  */
 struct sessiond_count {
 	uid_t uid;
@@ -124,6 +125,8 @@ struct sessiond_count {
 	unsigned pin_wrong;
 	/* When a PIN the chip could not check may be tried again (monotonic milliseconds; 0 now, -1 not until a new PIN). */
 	long long pin_back_ms;
+	/* 1 when the account has *passkey for a password: it signs in with its recovery code, and passkey makes its PIN wait. */
+	int no_password;
 };
 
 /* Every account's counts, for sessiond's life. */
@@ -218,5 +221,8 @@ void sessiond_exchange_cancel(struct sessiond_exchange *exchange);
  */
 long long sessiond_recent(uid_t uid);
 void sessiond_recent_forget(void);
+
+/* Tells 0 for an account whose password is *passkey, 1 for every other, also one whose shadow line cannot be read. */
+int sessiond_account_password(const char *name);
 
 #endif
