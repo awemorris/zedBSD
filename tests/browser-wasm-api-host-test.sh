@@ -101,7 +101,7 @@ fi
 cat >"$work/run.py" <<'PY'
 import functools, http.server, subprocess, sys, threading
 
-browser, pages, page = sys.argv[1], sys.argv[2], sys.argv[3]
+browser, pages, page, more = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
@@ -115,7 +115,7 @@ class Server(http.server.ThreadingHTTPServer):
 server = Server(('127.0.0.1', 0), functools.partial(Handler, directory=pages))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 url = 'http://127.0.0.1:%d/%s' % (server.server_address[1], page)
-run = subprocess.run([browser, '--run', '--settle-ms=60000', '--threads', url], capture_output=True, text=True, errors='replace', timeout=600)
+run = subprocess.run([browser, '--run', '--settle-ms=60000', '--threads'] + more + [url], capture_output=True, text=True, errors='replace', timeout=600)
 sys.stdout.write(run.stdout)
 sys.stderr.write(run.stderr)
 sys.exit(run.returncode)
@@ -141,7 +141,7 @@ page() {
 env -u BROWSER_WASM timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
 page hidden 3 $?
 BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 59 $?
+page shown 74 $?
 
 # Judges a run of a page of later.js or later-end.js: its log, the prefix of its lines, the status of the run and the
 # number of checks that must pass.
@@ -168,9 +168,13 @@ status=$?
 later "$work/later.log" WASMLATER "$status" 40
 
 # What waits for a module that compiles is ended again and again (later-end.js): a frame removed, a Worker ended by
-# its owner and by itself, and the page leaving for another address.
+# its owner and by itself, and the page leaving for another address.  The rounds of frames take close to a minute when
+# the collector moves things on a loaded machine, past the longest settle limit there is (60 s): shown again at the
+# scale it has (--rescale=1), the page settles until twice that limit.
 for way in frame:3 terminate:1 close:1; do
-	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?${way%:*}" \
+	more=
+	[ "${way%:*}" = frame ] && more=--rescale=1
+	BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" "later-end.html?${way%:*}" $more \
 	    >"$work/later-${way%:*}.log" 2>"$work/later-${way%:*}.err"
 	status=$?
 	later "$work/later-${way%:*}.log" WASMEND "$status" "${way#*:}"
