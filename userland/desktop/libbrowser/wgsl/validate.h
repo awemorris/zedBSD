@@ -133,6 +133,22 @@ struct wgsl_io_attributes {
 	uint8_t invariant;
 };
 
+/* One value an entry point takes or gives. */
+struct wgsl_io {
+	uint32_t node;			/* the PARAMETER, the RESULT or the MEMBER */
+	uint32_t type;
+	uint32_t parameter;		/* the place of the parameter it is in, from 0; 0 for an output */
+	uint32_t member;		/* the place of the member, from 0, or WGSL_NO_MEMBER */
+	uint32_t location;		/* WGSL_NO_LOCATION for a built-in value */
+	uint8_t builtin;		/* enum wgsl_builtin_value */
+	uint8_t interpolation;		/* what holds after the defaults; NONE where nothing is interpolated */
+	uint8_t sampling;
+	uint8_t invariant;
+};
+
+/* The place of a value that is no member of a structure. */
+#define WGSL_NO_MEMBER		0xffffffffU
+
 /* Where a statement writes a variable of the function or what a parameter points at. */
 struct wgsl_write {
 	uint32_t node;
@@ -181,5 +197,21 @@ struct wgsl_validated {
 /* Validating a checked module (validate.c). */
 int wgsl_module_validate(const struct wgsl_checked *checked, struct wgsl_validated **validated, struct wgsl_error *error);
 void wgsl_validated_free(struct wgsl_validated *validated);
+
+/* What the attributes of a PARAMETER, a RESULT or a MEMBER say, or NULL when it has none of input and output (attribute-io.c). */
+const struct wgsl_io_attributes *wgsl_io_attributes_of(const struct wgsl_validated *validated, uint32_t node);
+
+/* The inputs or the outputs of an entry point, struct wgsl_io, added to the vector in the order they are written: 0 or ENOMEM (entry.c). */
+int wgsl_entry_io(const struct wgsl_validated *validated, const struct wgsl_entry *entry, int outputs, struct wb_vector *io);
+
+/*
+ * The variables and overrides an entry point's shader uses, the nodes of their
+ * declarations, uint32_t, added to the vector in the order of the source: 0 or
+ * ENOMEM (uses.c).
+ */
+int wgsl_entry_interface(const struct wgsl_validated *validated, const struct wgsl_entry *entry, struct wb_vector *declarations);
+
+/* The pairs of an entry point: both sides are variables of the module (handles.c). */
+const struct wgsl_pair *wgsl_entry_pairs(const struct wgsl_validated *validated, const struct wgsl_entry *entry, uint32_t *count);
 
 #endif

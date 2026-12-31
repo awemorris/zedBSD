@@ -2237,6 +2237,25 @@ A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
 two fingers' on a touch pad, where two fingers up from the bottom edge open App
 Home.
 
+**On a touch pad these two swipes are slow ones.** A scroll often begins at the
+bottom or the top edge and goes the same way as the swipe, so only its speed
+tells them apart. The first 4 mm of the two fingers are held back, and decide:
+at most 60 mm/s is the swipe, faster is a scroll, which then gets the held-back
+travel too, with the time it took. The decision holds until the fingers lift. The speed is the one over the
+last 30 ms before the decision, not the mean of the 4 mm: fingers start from
+rest, often after lying on the pad a while, so the mean of a quick scroll is
+slow. The left and the right edges' swipes, three fingers and the touch screen
+have no such limit (`touchpad.c`).
+
+- On App Home two quick fingers down from the top edge close it following them,
+  as two fingers down from anywhere else on the pad do; up from the bottom edge
+  they turn its pages, as anywhere else.
+- On Wiseview quick fingers down choose the current tile, as slow ones do; up
+  from the bottom edge they do nothing, where slow ones close it.
+- With `--log-frames` the compositor writes a `KWL PAD edge=` line for each
+  such decision: the edge, `swipe` or `scroll`, the speed (micrometres a
+  second), the travel and the time it was held back.
+
 **App Home and Wiseview do not lead to each other by a swipe.** While App Home
 covers the desktop, the swipe down from the top edge does not open Wiseview,
 and while Wiseview does, the swipe up from the bottom edge does not open App

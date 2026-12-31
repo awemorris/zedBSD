@@ -19,9 +19,9 @@ struct rf_form;
 int rf_form_open(struct rf_form **form);
 void rf_form_close(struct rf_form *form);
 void rf_form_show(struct rf_form *form, const struct rf_registration *entry);	/* NULL: a new one */
-/* window: the whole window, for its question.  Returns 1 when the form may go: it was cancelled, or its changes were given up. */
+/* window: the whole window, for its question.  Returns 0 for nothing, 1 when the form may go (it was cancelled, or its changes were given up), 2 when the user kept it after being asked (the view forgets where they were going). */
 int rf_form_draw(struct rf_form *form, struct rf_draw *draw, const struct kl_rect *place, const struct kl_rect *window, struct rf_view_wish *wish);
-int rf_form_leave(struct rf_form *form);		/* 1: nothing would be lost; 0: it asks, and rf_form_draw tells the answer */
+int rf_form_leave(struct rf_form *form);		/* 1: nothing would be lost; 0: it asks, and rf_form_draw tells the answer (1 or 2) */
 void rf_form_busy(struct rf_form *form, int busy);	/* its Connect or Save is under way */
 void rf_form_failed(struct rf_form *form, const struct rf_client_result *result);	/* a test's word, a wrong field, or an errno */
 void rf_form_shares(struct rf_form *form, const struct rf_client_share *shares, size_t count, int more);	/* copied */

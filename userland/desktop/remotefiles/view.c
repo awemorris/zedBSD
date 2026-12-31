@@ -15,7 +15,8 @@
  * The server chosen is kept by its id.  A new one that is not in the list
  * yet stays chosen; one that left the list gives its place to the next in
  * the order of the names.  Leaving a form with changes is asked about by the
- * form; where the user was going is kept until the form may go.
+ * form; where the user was going is kept until the form may go, and
+ * forgotten when the user keeps the form.
  */
 
 #include "userland/desktop/remotefiles/view.h"
@@ -351,12 +352,19 @@ rf_view_draw(
 		if (server != NULL) {
 			rf_form_show(view->form, &server->entry);
 			view->form_open = VIEW_FORM_EDIT;
+			view->detail_shown = 1;
 			view->stale = 1;
 		}
 	}
 
+	/* A form the user kept after being asked forgets where they were going, the window's close too. */
+	if (form_done == 2) {
+		view->leaving = VIEW_TO_NOWHERE;
+		view->leaving_id[0] = '\0';
+	}
+
 	/* A form that may go lets the user get where they were going, else back. */
-	if (form_done && view->form_open != VIEW_FORM_NONE) {
+	if (form_done == 1 && view->form_open != VIEW_FORM_NONE) {
 		if (view->leaving != VIEW_TO_NOWHERE) {
 			view_apply(view, view->leaving, view->leaving_id);
 		} else {
@@ -710,8 +718,8 @@ view_rects(
 
 /*
  * Draws the second panel: the back button of a narrow window, then the form
- * or the details.  Returns what the details chose; *form_done is set when the
- * form may go.
+ * or the details.  Returns what the details chose; *form_done gets what the
+ * form said: 1 when it may go, 2 when it was kept after being asked.
  */
 static int
 view_second(
@@ -817,13 +825,28 @@ view_question_words(
 	char *body,
 	const char **agree)
 {
-	/* The words of removing and of disconnecting with files open are not written yet. */
+	const char *pattern;
+	char number[16];
+
+	/* Each question has its title, its body and the word that agrees to it. */
 	title[0] = '\0';
 	body[0] = '\0';
 	*agree = NULL;
 	switch (view->asking) {
 	case RF_VIEW_ASKS_REMOVE:
+		/* What stays on the server and what is taken from this computer. */
+		(void)kl_tr_format(title, VIEW_QUESTION_TITLE, kl_tr("Remove {1}?"), view->asking_name, (const char *)NULL);
+		(void)snprintf(body, VIEW_QUESTION_BODY, "%s", kl_tr("The files on the server stay as they are. The saved password and the copies on this computer are removed."));
+		*agree = kl_tr("Remove");
+		return 1;
 	case RF_VIEW_ASKS_BUSY:
+		/* The files open, in the language's form for their number. */
+		(void)kl_tr_format(title, VIEW_QUESTION_TITLE, kl_tr("Disconnect {1}?"), view->asking_name, (const char *)NULL);
+		pattern = kl_trn("{1} file is open. The program that uses it will get errors.", "{1} files are open. The programs that use them will get errors.", (unsigned long)view->asking_count);
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)view->asking_count);
+		(void)kl_tr_format(body, VIEW_QUESTION_BODY, pattern, number, (const char *)NULL);
+		*agree = kl_tr("Disconnect Anyway");
+		return 1;
 	case RF_VIEW_ASKS_NOTHING:
 	default:
 		break;

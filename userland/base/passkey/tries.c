@@ -87,6 +87,24 @@ passkey_tries_end(
 	(void)close(descriptor);
 }
 
+/* Ends a try that nobody judged: the count goes back one, and the lock is let go. */
+void
+passkey_tries_undo(
+	int descriptor)
+{
+	unsigned tries;
+	int error;
+
+	/* The count as the try wrote it; one that cannot be read or written stays as counted, which is the careful side. */
+	tries = 0U;
+	error = tries_read(descriptor, &tries);
+	if (error == 0 && tries > 0U)
+		(void)tries_write(descriptor, tries - 1U);
+
+	/* The close lets the lock go. */
+	(void)close(descriptor);
+}
+
 /* Starts an account's count again, when it has one. */
 void
 passkey_tries_clear(

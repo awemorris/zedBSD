@@ -188,6 +188,17 @@ static void gate_pass_window(int pass);
 static void test_drop_silent(struct fm_app *app);
 static void test_drop_stops(struct fm_app *app);
 static void test_release_copying(struct kl_text *text);
+static void test_drop_names(struct fm_app *app);
+static void test_names_merge(struct fm_app *app);
+static void test_cut_names(struct fm_app *app);
+static void test_cut_twice(struct fm_app *app);
+static void clipboard_put(unsigned mode, const char *source);
+static int clipboard_holds(unsigned mode, const char *source);
+static void test_release_looking(struct kl_text *text);
+static void *gate_open_soon(void *argument);
+static int wait_question(struct fm_app *app);
+static int asked_about(const struct fm_app *app, const char *name);
+static uint64_t milliseconds(void);
 static void test_noted_once(void);
 static void read_hold(int let);
 static void read_wait_held(void);
@@ -286,6 +297,10 @@ main(
 	test_drops(&app);
 	test_drop_silent(&app);
 	test_drop_stops(&app);
+	test_drop_names(&app);
+	test_names_merge(&app);
+	test_cut_names(&app);
+	test_cut_twice(&app);
 	test_noted_once();
 
 	/* The window closes while a folder is being read; then the folder answers. */
@@ -302,6 +317,9 @@ main(
 
 	/* The window closes while an operation is at work. */
 	test_release_copying(&text);
+
+	/* The window closes while the names are being looked at. */
+	test_release_looking(&text);
 
 	/* The threads of any reading finish, and the fonts go. */
 	usleep(300000U);
@@ -744,6 +762,7 @@ setup_home(
 	setenv("XDG_DATA_HOME", path, 1);
 	snprintf(path, sizeof(path), "%s/.cache", home);
 	setenv("XDG_CACHE_HOME", path, 1);
+	setenv("XDG_RUNTIME_DIR", home, 1);
 }
 
 /* Makes a folder, which may be there already. */
@@ -1734,11 +1753,11 @@ drop_one(
 	app->drop_operation = FM_TASK_MOVE;
 	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", folder);
 	fm_drop_perform(app, paths, 1U);
-	for (turn = 0; turn < 200 && app->task_count > 0; turn++) {
+	for (turn = 0; turn < 200 && (app->task_count > 0 || app->collision_task != NULL); turn++) {
 		tick(app, 1U);
 		usleep(2000U);
 	}
-	check("drop: the operation finished", app->task_count == 0);
+	check("drop: the operation finished", app->task_count == 0 && app->collision_task == NULL);
 }
 
 /* A drop between a server's mount and this computer copies; inside one mount it moves. */
@@ -1861,10 +1880,10 @@ test_drop_silent(
 	}
 	draw_window(app);
 	check("silent drop: the window's thread makes no call on the folder", gate_window_calls == 0U);
-	check("silent drop: the operation waits", app->task_count == 1);
+	check("silent drop: the operation waits for its names", app->task_count == 0 && app->collision_look != NULL && app->dialog == FM_DIALOG_NONE);
 	words[0] = '\0';
-	if (app->task_count == 1)
-		fm_task_text(app->tasks[0], words, sizeof(words));
+	if (app->collision_task != NULL)
+		fm_task_text(app->collision_task, words, sizeof(words));
 	check("silent drop: the row says what it does", strstr(words, "Moving") != NULL);
 
 	/* The window goes on elsewhere while it waits. */
@@ -1876,11 +1895,11 @@ test_drop_silent(
 	/* The folder answers, and the file arrives. */
 	gate_pass_window(0);
 	gate_open();
-	for (turn = 0; turn < 200 && app->task_count > 0; turn++) {
+	for (turn = 0; turn < 200 && (app->task_count > 0 || app->collision_task != NULL); turn++) {
 		tick(app, 1U);
 		usleep(2000U);
 	}
-	check("silent drop: the operation finished", app->task_count == 0);
+	check("silent drop: the operation finished", app->task_count == 0 && app->collision_task == NULL);
 	check("silent drop: the file arrived", access(made, F_OK) == 0 && access(source, F_OK) != 0);
 	go_folder(app, test_fast);
 	settle(app);
@@ -1964,11 +1983,11 @@ drop_finish(
 {
 	int turn;
 
-	for (turn = 0; turn < 1000 && app->task_count > 0; turn++) {
+	for (turn = 0; turn < 1000 && (app->task_count > 0 || app->collision_task != NULL); turn++) {
 		tick(app, 1U);
 		usleep(2000U);
 	}
-	check("the operations finished", app->task_count == 0);
+	check("the operations finished", app->task_count == 0 && app->collision_task == NULL);
 }
 
 /* Returns a file's size, or -1 when it is not there; past the gate, so the test's own looks are not counted. */
@@ -2131,6 +2150,450 @@ test_release_copying(
 	check("close: the source stays", file_size(source) == TEST_BIG);
 	check("close: the queued operation does not start", file_size(made_small) == -1 && file_size(small) == TEST_OLD);
 	check("close: the window's thread makes no call on the folder", gate_window_calls == 0U);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Gives the time in milliseconds, to see how long the window was held. */
+static uint64_t
+milliseconds(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+}
+
+/* Ticks until the question about a taken name is shown; 1 when it came. */
+static int
+wait_question(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 500; turn++) {
+		tick(app, 1U);
+		if (app->dialog == FM_DIALOG_COLLISION)
+			return 1;
+		usleep(2000U);
+	}
+	return 0;
+}
+
+/* Tells whether the question shown is about the source of a name. */
+static int
+asked_about(
+	const struct fm_app *app,
+	const char *name)
+{
+	const char *slash;
+
+	if (app->dialog != FM_DIALOG_COLLISION || app->collision_task == NULL)
+		return 0;
+	slash = strrchr(app->collision_task->sources[app->collision_index], '/');
+	return slash != NULL && strcmp(slash + 1, name) == 0;
+}
+
+/*
+ * A drop from a folder that does not answer onto one that has the same
+ * names: the names are looked at away from the window, which asks the folder
+ * nothing, and the question comes once the folder answers.  A second drop
+ * made meanwhile is asked about after it.
+ */
+static void
+test_drop_names(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char second[FM_PATH_MAX];
+	char third[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char made_second[FM_PATH_MAX];
+	char made_third[FM_PATH_MAX];
+	uint64_t began;
+	uint64_t spent;
+	int came;
+	int turn;
+
+	snprintf(source, sizeof(source), "%s/names-a", gate_slow);
+	snprintf(second, sizeof(second), "%s/names-b", gate_slow);
+	snprintf(third, sizeof(third), "%s/names-c", gate_slow);
+	snprintf(here, sizeof(here), "%s/names-here", test_fast);
+	snprintf(made, sizeof(made), "%s/names-a", here);
+	snprintf(made_second, sizeof(made_second), "%s/names-b", here);
+	snprintf(made_third, sizeof(made_third), "%s/names-c", here);
+	make_folder(here);
+	gate_open();
+	make_lines(source, TEST_BIG);
+	make_lines(second, TEST_BIG);
+	make_lines(third, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	make_lines(made_second, TEST_OLD);
+	make_lines(made_third, TEST_OLD);
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+	tick(app, 20000U);
+	settle(app);
+
+	/* The drop returns at once, and the second one is taken while the first is looked at. */
+	gate_close();
+	gate_reset_calls();
+	began = milliseconds();
+	drop_start(app, source, here);
+	spent = milliseconds() - began;
+	check("names drop: the drop returns at once", spent < 100U);
+	check("names drop: no question while the folder is silent", app->dialog == FM_DIALOG_NONE);
+	drop_start(app, second, here);
+	for (turn = 0; turn < 5; turn++) {
+		tick(app, 20U);
+		usleep(10000U);
+	}
+	draw_window(app);
+	check("names drop: the status says what it does", drawn_contains("Copying") || drawn_contains("Moving"));
+	check("names drop: the window's thread makes no call on the folder", gate_window_calls == 0U);
+	check("names drop: still no question", app->dialog == FM_DIALOG_NONE);
+
+	/* The folder answers: the first is asked about, and its card is drawn without asking it. */
+	gate_open();
+	came = wait_question(app);
+	check("names drop: the question comes", came && asked_about(app, "names-a"));
+	gate_close();
+	gate_reset_calls();
+	draw_window(app);
+	check("names drop: the card names the item", drawn_contains("names-a"));
+	check("names drop: the card is drawn without the folder", gate_window_calls == 0U);
+
+	/* Another operation while the question is up is refused. */
+	drop_start(app, third, here);
+	check("names drop: an operation during the question is refused", asked_about(app, "names-a") && strstr(app->message, "Answer the question") != NULL);
+
+	/* Answered while the folder is silent again: the card closes at once. */
+	began = milliseconds();
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	spent = milliseconds() - began;
+	check("names drop: the answer returns at once", spent < 100U);
+	check("names drop: the answer is made without the window asking", gate_window_calls == 0U);
+
+	/* The second is asked about after the first. */
+	gate_open();
+	came = wait_question(app);
+	check("names drop: the second is asked about in turn", came && asked_about(app, "names-b"));
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	drop_finish(app);
+	check("names drop: the first arrives", file_size(made) == TEST_BIG);
+	check("names drop: the second arrives", file_size(made_second) == TEST_BIG);
+	check("names drop: the refused one is left alone", file_size(made_third) == TEST_OLD && file_size(third) == TEST_BIG);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Two folders of one name merged: the folder's names are read away from the window, then asked about in turn. */
+static void
+test_names_merge(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char inner[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char folder[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	uint64_t began;
+	uint64_t spent;
+	int came;
+
+	snprintf(source, sizeof(source), "%s/names-dir", gate_slow);
+	snprintf(inner, sizeof(inner), "%s/names-dir/inner", gate_slow);
+	snprintf(here, sizeof(here), "%s/names-merge", test_fast);
+	snprintf(folder, sizeof(folder), "%s/names-merge/names-dir", test_fast);
+	snprintf(made, sizeof(made), "%s/names-merge/names-dir/inner", test_fast);
+	make_folder(here);
+	make_folder(folder);
+	gate_open();
+	make_folder(source);
+	make_lines(inner, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+
+	drop_start(app, source, here);
+	came = wait_question(app);
+	check("merge: the folder is asked about", came && asked_about(app, "names-dir"));
+
+	gate_close();
+	gate_reset_calls();
+	began = milliseconds();
+	fm_action_collision(app, FM_COLLISION_MERGE);
+	spent = milliseconds() - began;
+	check("merge: the answer returns at once", spent < 100U);
+	check("merge: the card closes meanwhile", app->dialog == FM_DIALOG_NONE);
+	check("merge: the folder is read without the window asking", gate_window_calls == 0U);
+
+	gate_open();
+	came = wait_question(app);
+	check("merge: the name inside is asked about", came && asked_about(app, "inner"));
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	drop_finish(app);
+	check("merge: the item inside arrives", file_size(made) == TEST_BIG);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* A cut pasted onto a taken name: Esc keeps the clipboard, an answer empties it. */
+static void
+test_cut_names(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char *paths[1];
+	char **kept;
+	unsigned mode;
+	size_t count;
+	int came;
+	int error;
+
+	snprintf(source, sizeof(source), "%s/names-cut", gate_slow);
+	snprintf(here, sizeof(here), "%s/names-paste", test_fast);
+	snprintf(made, sizeof(made), "%s/names-paste/names-cut", test_fast);
+	make_folder(here);
+	gate_open();
+	make_lines(source, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	mount_slow();
+	go_folder(app, here);
+	settle(app);
+	paths[0] = source;
+
+	error = fm_clip_set(FM_CLIP_CUT, paths, 1U);
+	check("cut: on the clipboard", error == 0);
+	fm_action_paste(app);
+	came = wait_question(app);
+	check("cut: asked about the taken name", came && asked_about(app, "names-cut"));
+	fm_action_collision_cancel(app);
+	error = fm_clip_get(&mode, &kept, &count);
+	check("cut: Esc keeps the clipboard", error == 0 && mode == FM_CLIP_CUT && count == 1U);
+	fm_paths_free(kept, count);
+
+	fm_action_paste(app);
+	came = wait_question(app);
+	check("cut: asked again", came);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	drop_finish(app);
+	error = fm_clip_get(&mode, &kept, &count);
+	check("cut: the clipboard is emptied once queued", error == 0 && mode == FM_CLIP_NONE);
+	fm_paths_free(kept, count);
+	check("cut: the item arrives", file_size(made) == TEST_BIG);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Puts one path on the clipboard, to be copied or cut. */
+static void
+clipboard_put(
+	unsigned mode,
+	const char *source)
+{
+	char path[FM_PATH_MAX];
+	char *paths[1];
+	int error;
+
+	snprintf(path, sizeof(path), "%s", source);
+	paths[0] = path;
+	error = fm_clip_set(mode, paths, 1U);
+	check("clipboard: written", error == 0);
+}
+
+/* Tells whether the clipboard holds one path, in a mode. */
+static int
+clipboard_holds(
+	unsigned mode,
+	const char *source)
+{
+	char **kept;
+	unsigned read;
+	size_t count;
+	int error;
+	int holds;
+
+	error = fm_clip_get(&read, &kept, &count);
+	holds = error == 0 && read == mode && count == 1U && strcmp(kept[0], source) == 0;
+	fm_paths_free(kept, count);
+	return holds;
+}
+
+/*
+ * A cut pasted while its folder is silent, then pasted again: the second
+ * paste is refused whether the first is looked at, waits its turn or asks,
+ * and the clipboard is emptied only while it still holds that cut.
+ */
+static void
+test_cut_twice(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char waiting[FM_PATH_MAX];
+	char asked[FM_PATH_MAX];
+	char copied[FM_PATH_MAX];
+	char other[FM_PATH_MAX];
+	char later[FM_PATH_MAX];
+	char dropped[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char made_waiting[FM_PATH_MAX];
+	char made_asked[FM_PATH_MAX];
+	int recorded;
+	int came;
+
+	snprintf(source, sizeof(source), "%s/twice-cut", gate_slow);
+	snprintf(waiting, sizeof(waiting), "%s/twice-wait", gate_slow);
+	snprintf(asked, sizeof(asked), "%s/twice-ask", gate_slow);
+	snprintf(dropped, sizeof(dropped), "%s/twice-drop", gate_slow);
+	snprintf(copied, sizeof(copied), "%s/a.txt", test_fast);
+	snprintf(here, sizeof(here), "%s/twice-in", test_fast);
+	snprintf(made, sizeof(made), "%s/twice-cut", here);
+	snprintf(made_waiting, sizeof(made_waiting), "%s/twice-wait", here);
+	snprintf(made_asked, sizeof(made_asked), "%s/twice-ask", here);
+	make_folder(here);
+	gate_open();
+	make_lines(source, TEST_BIG);
+	make_lines(waiting, TEST_BIG);
+	make_lines(asked, TEST_BIG);
+	make_lines(dropped, TEST_BIG);
+	mount_slow();
+	go_folder(app, here);
+	settle(app);
+
+	/* Pasted again while the first is looked at. */
+	recorded = app->undo.undo_count;
+	clipboard_put(FM_CLIP_CUT, source);
+	gate_close();
+	fm_action_paste(app);
+	app->message[0] = '\0';
+	fm_action_paste(app);
+	check("twice: a paste while the first is looked at is refused", app->task_count == 0 && app->collision_task != NULL && strstr(app->message, "already being moved") != NULL);
+	app->message[0] = '\0';
+	gate_open();
+	drop_finish(app);
+	check("twice: moved once", file_size(made) == TEST_BIG && file_size(source) == -1 && app->undo.undo_count == recorded + 1);
+	check("twice: nothing failed", strstr(app->message, "Couldn't") == NULL);
+	check("twice: the clipboard is emptied", !clipboard_holds(FM_CLIP_CUT, source));
+
+	/* Pasted again while it waits its turn behind a drop being looked at. */
+	gate_close();
+	drop_start(app, dropped, here);
+	clipboard_put(FM_CLIP_CUT, waiting);
+	fm_action_paste(app);
+	app->message[0] = '\0';
+	fm_action_paste(app);
+	check("twice: a paste while the first waits its turn is refused", app->task_count == 1 && strstr(app->message, "already being moved") != NULL);
+	app->message[0] = '\0';
+	gate_open();
+	drop_finish(app);
+	check("twice: the waiting one is moved once", file_size(made_waiting) == TEST_BIG && file_size(waiting) == -1);
+	check("twice: nothing failed after the wait", strstr(app->message, "Couldn't") == NULL);
+
+	/* Pasted again while the card asks; after Esc the paste is taken again. */
+	make_lines(made_asked, TEST_OLD);
+	clipboard_put(FM_CLIP_CUT, asked);
+	fm_action_paste(app);
+	came = wait_question(app);
+	check("twice: asked about the taken name", came && asked_about(app, "twice-ask"));
+	app->message[0] = '\0';
+	fm_action_paste(app);
+	check("twice: a paste while the card asks is refused", asked_about(app, "twice-ask") && strstr(app->message, "already being moved") != NULL);
+	fm_action_collision_cancel(app);
+	fm_action_paste(app);
+	came = wait_question(app);
+	check("twice: after Esc the paste is taken again", came && asked_about(app, "twice-ask"));
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	drop_finish(app);
+	check("twice: the asked one arrives", file_size(made_asked) == TEST_BIG);
+
+	/* Something else copied while the names are looked at stays on the clipboard. */
+	snprintf(other, sizeof(other), "%s/twice-copy-while", gate_slow);
+	gate_open();
+	make_lines(other, TEST_BIG);
+	clipboard_put(FM_CLIP_CUT, other);
+	gate_close();
+	fm_action_paste(app);
+	clipboard_put(FM_CLIP_COPY, copied);
+	gate_open();
+	drop_finish(app);
+	check("copy while looked at: the clipboard keeps the copy", clipboard_holds(FM_CLIP_COPY, copied));
+
+	/* Another cut made while the names are looked at stays on the clipboard. */
+	snprintf(later, sizeof(later), "%s/twice-cut-while", gate_slow);
+	gate_open();
+	make_lines(later, TEST_BIG);
+	clipboard_put(FM_CLIP_CUT, later);
+	gate_close();
+	fm_action_paste(app);
+	clipboard_put(FM_CLIP_CUT, copied);
+	gate_open();
+	drop_finish(app);
+	check("cut while looked at: the clipboard keeps the other cut", clipboard_holds(FM_CLIP_CUT, copied));
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Lets the held calls go on after a moment, for a window that waits for them. */
+static void *
+gate_open_soon(
+	void *argument)
+{
+	UNUSED_PARAMETER(argument);
+
+	usleep(300000U);
+	gate_open();
+	return NULL;
+}
+
+/* Closing the window while the names are looked at: nothing is moved, and nothing is left behind. */
+static void
+test_release_looking(
+	struct kl_text *text)
+{
+	static struct fm_app app;
+	char source[FM_PATH_MAX];
+	char second[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	pthread_t opener;
+
+	snprintf(source, sizeof(source), "%s/names-x", gate_slow);
+	snprintf(second, sizeof(second), "%s/names-y", gate_slow);
+	snprintf(here, sizeof(here), "%s/names-close", test_fast);
+	snprintf(made, sizeof(made), "%s/names-close/names-x", test_fast);
+	make_folder(here);
+	gate_open();
+	make_lines(source, TEST_BIG);
+	make_lines(second, TEST_BIG);
+	make_lines(made, TEST_OLD);
+	mount_slow();
+	start_app(&app, text, test_fast);
+	settle(&app);
+
+	gate_close();
+	drop_start(&app, source, here);
+	drop_start(&app, second, here);
+	gate_reset_calls();
+	pthread_create(&opener, NULL, gate_open_soon, NULL);
+	fm_app_release(&app);
+	pthread_join(opener, NULL);
+	check("close looking: the old item stays", file_size(made) == TEST_OLD);
+	check("close looking: the sources stay", file_size(source) == TEST_BIG && file_size(second) == TEST_BIG);
+	check("close looking: the window's thread makes no call on the folder", gate_window_calls == 0U);
 	fm_mounts_set(NULL, 0U);
 }
 
