@@ -61,7 +61,8 @@
  *
  * entries are the latest initialization segment's tracks as matroska.c
  * reads them, and tracks the same as the callbacks give them; their private
- * data is the same copy, freed once.  tracks_copy is the Tracks element's
+ * data is the same copy, freed once.  has_tick and tick are the time of each
+ * track's latest block in the cluster.  tracks_copy is the Tracks element's
  * data, to compare the next with.  While reading_init is set, an
  * initialization segment is being read into new_scale and
  * new_duration_us.  failed is set by any error and cleared by a reset.
@@ -103,8 +104,8 @@ struct media_webm_stream {
 	uint64_t cluster_left;
 	int has_time;
 	int64_t cluster_time;
-	int has_tick;
-	int64_t tick;
+	int has_tick[MEDIA_FRAGMENTS_TRACK_MAX];
+	int64_t tick[MEDIA_FRAGMENTS_TRACK_MAX];
 
 	struct mf_mkv_block block;
 };
@@ -249,7 +250,7 @@ media_webm_stream_reset(
 	parser->segment_known = 0;
 	parser->cluster_known = 0;
 	parser->has_time = 0;
-	parser->has_tick = 0;
+	memset(parser->has_tick, 0, sizeof(parser->has_tick));
 
 	/* A cluster may follow when there are tracks; else an EBML header. */
 	parser->level = WEBM_TOP;
@@ -624,7 +625,7 @@ webm_open_cluster(
 		parser->cluster_left = size;
 	}
 	parser->has_time = 0;
-	parser->has_tick = 0;
+	memset(parser->has_tick, 0, sizeof(parser->has_tick));
 	parser->level = WEBM_CLUSTER;
 
 	/* An empty cluster ends at once. */
@@ -1099,12 +1100,16 @@ webm_block(
 	if (slot == parser->track_count)
 		return 0;
 
-	/* The cluster's blocks come in the order of their times. */
+	/*
+	 * A track's blocks come in the order of their times.  The order between
+	 * tracks is not looked at: muxers may put a block of one track a
+	 * millisecond or so before an earlier one of another.
+	 */
 	tick = mf_mkv_add(parser->cluster_time, block->relative);
-	if (parser->has_tick && tick < parser->tick)
+	if (parser->has_tick[slot] && tick < parser->tick[slot])
 		return EINVAL;
-	parser->has_tick = 1;
-	parser->tick = tick;
+	parser->has_tick[slot] = 1;
+	parser->tick[slot] = tick;
 	error = mf_mkv_block_time(parser->scale, parser->cluster_time, block->relative, &time_us);
 	if (error != 0)
 		return EINVAL;

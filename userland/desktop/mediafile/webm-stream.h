@@ -96,8 +96,9 @@ int media_webm_stream_create(struct media_webm_stream **parser);
  *   segment is read; in a cluster of known size one of the elements that
  *   end a cluster of unknown size; a block before the cluster's Timecode,
  *   a Timecode of more than eight bytes, a damaged block, a block earlier
- *   than the cluster's previous one or a time past what 64 bits of
- *   microseconds hold.
+ *   than the previous one of its track in the cluster (blocks of different
+ *   tracks may be out of order: muxers may put one a millisecond or so
+ *   early) or a time past what 64 bits of microseconds hold.
  * - ENOTSUP: an initialization segment with more than
  *   MEDIA_FRAGMENTS_TRACK_MAX video and sound tracks, or none.
  * - EFBIG: an element to be kept larger than MEDIA_FRAGMENTS_BOX_MAX.
