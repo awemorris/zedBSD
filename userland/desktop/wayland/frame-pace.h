@@ -46,13 +46,16 @@ struct kwl_frame_pace {
 /*
  * A report window's counts (KWL PERF pace): the answers shown, those late by
  * the order of the frames, those late by their time, the times three of the
- * last eight were slow, and the sums of the answers' and the frames' times.
+ * last eight were slow, the tellings forgotten before an answer could be
+ * measured against them (compose.c), and the sums of the answers' and the
+ * frames' times.
  */
 struct kwl_frame_pace_counts {
 	uint32_t samples;
 	uint32_t queued;
 	uint32_t slow;
 	uint32_t entered;
+	uint32_t lost;
 	uint64_t app_us;
 	uint64_t cpu_us;
 	uint64_t frame_us;

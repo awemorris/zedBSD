@@ -6472,12 +6472,19 @@ compose_tell(
 		}
 
 		/*
-		 * The frame that sends the window's newest callbacks tells it:
-		 * a telling not yet answered is forgotten (KWL PERF pace).
+		 * The frame that sends the window's newest callbacks tells it (KWL
+		 * PERF pace).  A telling still to be made is replaced.  One not yet
+		 * answered is forgotten, unless the commit that answers it still
+		 * waits for its image (ready).  The forgotten ones are counted.
 		 */
 		if (windows[index]->committed_callbacks != NULL) {
+			if (windows[index]->pace_number != 0U)
+				server->perf.pace.lost++;
 			windows[index]->pace_number = job->number;
-			windows[index]->pace_told_us = 0U;
+			if (windows[index]->pace_told_us != 0U && !windows[index]->ready) {
+				server->perf.pace.lost++;
+				windows[index]->pace_told_us = 0U;
+			}
 		}
 
 		/* Its frame callbacks wait for the frame, in request order. */
@@ -7107,8 +7114,16 @@ compose_windows_told(
 		for (surface = client->objects; surface != NULL; surface = surface->next) {
 			if (surface->kind != KWL_SURFACE || surface->dead || surface->pace_number != number)
 				continue;
-			surface->pace_told_us = now_us;
 			surface->pace_number = 0U;
+
+			/* An answer still awaited keeps its own telling: this one is forgotten. */
+			if (surface->pace_told_us != 0U) {
+				server->perf.pace.lost++;
+				continue;
+			}
+
+			/* Told now. */
+			surface->pace_told_us = now_us;
 		}
 	}
 }

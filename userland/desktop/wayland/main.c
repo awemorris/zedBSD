@@ -2589,14 +2589,15 @@ kwl_perf_report(
 
 	/* The windows' answers to the frame callbacks, with the averages of their times (frame-pace.h). */
 	if (perf->pace.samples != 0) {
-		printf("KWL PERF pace samples=%u queued=%u slow=%u enter=%u app_ms=%.1f cpu_ms=%.1f frame_ms=%.1f\n",
+		printf("KWL PERF pace samples=%u queued=%u slow=%u enter=%u app_ms=%.1f cpu_ms=%.1f frame_ms=%.1f lost=%u\n",
 		    perf->pace.samples,
 		    perf->pace.queued,
 		    perf->pace.slow,
 		    perf->pace.entered,
 		    (double)perf->pace.app_us / 1000.0 / (double)perf->pace.samples,
 		    (double)perf->pace.cpu_us / 1000.0 / (double)perf->pace.samples,
-		    (double)perf->pace.frame_us / 1000.0 / (double)perf->pace.samples);
+		    (double)perf->pace.frame_us / 1000.0 / (double)perf->pace.samples,
+		    perf->pace.lost);
 	}
 
 	/* The glass's backdrops: blurred anew, or kept as the scene under the window had not changed. */
