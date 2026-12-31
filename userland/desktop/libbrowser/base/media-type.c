@@ -13,13 +13,19 @@
  * (RFC 6381) is split into items and each item is judged.  Nothing is
  * allocated; the one copy made is the unescaped codecs value, which lives in
  * a buffer on the caller's stack.
+ *
+ * Whether VP9 is taken is one value of the process, which the page's side
+ * sets once it has asked the hardware; this file does not ask it.
  */
 
 #include "base/base.h"
 #include "base/media-type.h"
 
+#include "userland/desktop/portable.h"
+
 #include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* The container a MIME type names: the value media_container_of reports. */
 #define CONTAINER_NONE		0U	/* a MIME type that is not taken */
@@ -46,6 +52,13 @@
 
 /* The highest H.264 level (level_idc) decoded: 5.1. */
 #define AVC_LEVEL_MAX		0x33U
+
+/* The largest width or height of a VP9 picture that is kept: each takes 16 bits of the value. */
+#define VP9_SIZE_MAX		0xffffU
+
+/* The fields a vp09 codecs item may have after "vp09": the profile, level and bit depth are required, five more are optional. */
+#define VP9_FIELDS_MIN		3U
+#define VP9_FIELDS_MAX		8U
 
 /*
  * Where a type's parse stands.
@@ -79,6 +92,9 @@ struct media_codecs {
  */
 static const char media_token_symbols[] = "!#$%&'*+-.^_`|~";
 
+/* The largest VP9 picture the hardware decodes, the width in the high 16 bits and the height in the low ones; 0 while VP9 is not taken. */
+static uint32_t media_vp9_size;
+
 static int media_is_token_char(unsigned char byte);
 static int media_is_ows(unsigned char byte);
 static int media_hex_value(unsigned char byte);
@@ -90,7 +106,8 @@ static int media_read_quoted(struct media_cursor *cursor, char *out, size_t *out
 static int media_parse(const char *text, size_t length, unsigned *container, struct media_codecs *codecs);
 static unsigned media_container_of(const char *type, size_t type_length, const char *subtype, size_t subtype_length);
 static unsigned media_classify_item(const char *item, size_t length, unsigned *kind);
-static unsigned media_judge(unsigned container, const struct media_codecs *codecs, unsigned *kinds, int *opus);
+static unsigned media_judge(unsigned container, const struct media_codecs *codecs, int vp9, unsigned *kinds, int *opus);
+static int media_is_vp9(const char *item, size_t length);
 static int media_is_opus(const char *item, size_t length, unsigned container);
 
 /*
@@ -111,9 +128,12 @@ wb_media_type_check(
 	unsigned container;
 	unsigned judged;
 	unsigned judged_kinds;
+	uint32_t vp9_width;
+	uint32_t vp9_height;
 	int parsed;
 	int opus;
 	int webm;
+	int vp9;
 
 	/* Refuses a question that cannot be answered at all. */
 	if (answer == NULL || kinds == NULL)
@@ -139,10 +159,11 @@ wb_media_type_check(
 	if (parsed == 0)
 		return 0;
 
-	/* Judges the container and the codecs together. */
+	/* Judges the container and the codecs together, VP9 by what the process knows at this moment. */
 	judged_kinds = 0U;
 	opus = 0;
-	judged = media_judge(container, &codecs, &judged_kinds, &opus);
+	vp9 = wb_media_type_vp9(&vp9_width, &vp9_height);
+	judged = media_judge(container, &codecs, vp9, &judged_kinds, &opus);
 
 	/* Answers NO when the container or an item is not decoded. */
 	if (judged == MEDIA_TYPE_NO)
@@ -167,6 +188,53 @@ wb_media_type_check(
 
 	/* Succeeded: the type is answered. */
 	return 0;
+}
+
+/*
+ * Keeps the largest VP9 picture the hardware decodes; a zero side takes VP9
+ * back.
+ */
+void
+wb_media_type_vp9_set(
+	uint32_t width,
+	uint32_t height)
+{
+	uint32_t size;
+
+	/* Each side within its 16 bits. */
+	if (width > VP9_SIZE_MAX)
+		width = VP9_SIZE_MAX;
+	if (height > VP9_SIZE_MAX)
+		height = VP9_SIZE_MAX;
+
+	/* One value of both sides, or 0 when either is 0. */
+	size = 0U;
+	if (width != 0U && height != 0U)
+		size = (width << 16) | height;
+	portable_atomic_store(&media_vp9_size, size, PORTABLE_RELEASE);
+}
+
+/*
+ * Reports the largest VP9 picture, and whether VP9 is taken.
+ */
+int
+wb_media_type_vp9(
+	uint32_t *width,
+	uint32_t *height)
+{
+	uint32_t size;
+
+	/* Both sides from one read, so that they are of one answer. */
+	size = portable_atomic_load(&media_vp9_size, PORTABLE_ACQUIRE);
+	*width = size >> 16;
+	*height = size & VP9_SIZE_MAX;
+
+	/* Not taken. */
+	if (size == 0U)
+		return 0;
+
+	/* Taken. */
+	return 1;
 }
 
 /*
@@ -735,14 +803,16 @@ media_classify_item(
  * WebM container); kinds is untouched for NO.  *opus is set to 1 when an
  * item of the list is Opus.
  *
- * Of the Ogg and WebM containers only Opus sound is decoded, so every other
- * codec is refused there; video/webm with no codecs is refused too, since a
- * WebM video is normally VP8 or VP9.
+ * Of the Ogg and WebM containers Opus sound is decoded, and in video/webm
+ * VP9 pictures while vp9 is 1; every other codec is refused there.
+ * video/webm with no codecs is refused while vp9 is 0, since a WebM video is
+ * normally VP8 or VP9.
  */
 static unsigned
 media_judge(
 	unsigned container,
 	const struct media_codecs *codecs,
+	int vp9,
 	unsigned *kinds,
 	int *opus)
 {
@@ -756,6 +826,7 @@ media_judge(
 	int ows;
 	int same;
 	int is_opus;
+	int is_vp9;
 	int webm;
 	int opus_only;
 	size_t item_start;
@@ -786,7 +857,7 @@ media_judge(
 
 	/* A type with no codecs is a maybe: the container is known and what is in it is not.  MPEG audio's and FLAC's types name their codec. */
 	if (codecs->length == 0U) {
-		if (container == CONTAINER_VIDEO_WEBM)
+		if (container == CONTAINER_VIDEO_WEBM && vp9 == 0)
 			return MEDIA_TYPE_NO;
 		*kinds = major;
 		if (webm)
@@ -865,11 +936,17 @@ media_judge(
 			kind = MEDIA_TYPE_AUDIO;
 			item_answer = ITEM_OK;
 		} else {
-			/* Opus is judged by itself; any other code is judged by the common rules, which Ogg and WebM do not take. */
+			/* Opus and, in video/webm, VP9 are judged by themselves; any other code by the common rules, which Ogg and WebM do not take. */
 			is_opus = media_is_opus(codecs->text + trim_start, trim_end - trim_start, container);
+			is_vp9 = 0;
+			if (container == CONTAINER_VIDEO_WEBM && vp9 != 0)
+				is_vp9 = media_is_vp9(codecs->text + trim_start, trim_end - trim_start);
 			if (is_opus != 0) {
 				*opus = 1;
 				kind = MEDIA_TYPE_AUDIO;
+				item_answer = ITEM_OK;
+			} else if (is_vp9 != 0) {
+				kind = MEDIA_TYPE_VIDEO;
 				item_answer = ITEM_OK;
 			} else if (opus_only) {
 				return MEDIA_TYPE_NO;
@@ -940,4 +1017,94 @@ media_is_opus(
 
 	/* Not Opus. */
 	return 0;
+}
+
+/*
+ * Tells whether a codecs item names VP9 that is decoded: "vp9" or "vp9.0",
+ * or the long form "vp09.PP.LL.DD" with up to five more fields, each two
+ * decimal digits: profile 0, a level up to 5.1, 8 bits, chroma 4:2:0 (00 or
+ * 01), not the transfer of HDR (16 and 18) and not the RGB matrix (00); the
+ * primaries and the range are only read.
+ */
+static int
+media_is_vp9(
+	const char *item,
+	size_t length)
+{
+	static const unsigned levels[] = { 10U, 11U, 20U, 21U, 30U, 31U, 40U, 41U, 50U, 51U };
+	size_t fields;
+	size_t field;
+	size_t level;
+	const char *part;
+	unsigned value;
+	int same;
+	int listed;
+
+	/* The short names. */
+	same = media_equals_exact(item, length, "vp9");
+	if (same == 0)
+		same = media_equals_exact(item, length, "vp9.0");
+	if (same != 0)
+		return 1;
+
+	/* The long form: "vp09" and whole fields of three bytes. */
+	if (length < 4U || (length - 4U) % 3U != 0U)
+		return 0;
+	same = media_equals_exact(item, 4U, "vp09");
+	if (same == 0)
+		return 0;
+	fields = (length - 4U) / 3U;
+	if (fields < VP9_FIELDS_MIN || fields > VP9_FIELDS_MAX)
+		return 0;
+
+	/* Every field is a dot and two digits, and takes its own values. */
+	for (field = 0U; field < fields; field++) {
+		part = item + 4U + field * 3U;
+		if (part[0] != '.' || part[1] < '0' || part[1] > '9' || part[2] < '0' || part[2] > '9')
+			return 0;
+		value = (unsigned)(part[1] - '0') * 10U + (unsigned)(part[2] - '0');
+		switch (field) {
+		case 0U:
+			/* The profile. */
+			if (value != 0U)
+				return 0;
+			break;
+		case 1U:
+			/* The level. */
+			listed = 0;
+			for (level = 0U; level < sizeof(levels) / sizeof(levels[0]); level++) {
+				if (levels[level] == value)
+					listed = 1;
+			}
+			if (listed == 0)
+				return 0;
+			break;
+		case 2U:
+			/* The bit depth. */
+			if (value != 8U)
+				return 0;
+			break;
+		case 3U:
+			/* The chroma subsampling. */
+			if (value > 1U)
+				return 0;
+			break;
+		case 5U:
+			/* The transfer characteristics. */
+			if (value == 16U || value == 18U)
+				return 0;
+			break;
+		case 6U:
+			/* The matrix coefficients. */
+			if (value == 0U)
+				return 0;
+			break;
+		default:
+			/* The primaries and the range. */
+			break;
+		}
+	}
+
+	/* Succeeded: VP9 of a kind that is decoded. */
+	return 1;
 }
