@@ -11376,6 +11376,9 @@ view_restore(
 	if (view->page != NULL)
 		page_files_abandon(view->page);
 	view_history_mark(view, 0);
+
+	/* A page kept for back and forward comes without a redirect this time, which the pageswap of the page left goes by. */
+	kept.page->opener.cross_redirected = 0;
 	view_page_swap(view, kept.page, VIEW_SWAP_TRAVERSE);
 	view_keep(view, view->page, view->history_index);
 
@@ -11388,7 +11391,6 @@ view_restore(
 	/* A page kept for back and forward comes without a redirect this time. */
 	kept.page->opener.redirected = 0;
 	kept.page->opener.hop_policy = 0;
-	kept.page->opener.cross_redirected = 0;
 	view_opener_publish(view, kept.page);
 	view_opener_shown(view);
 	view_clipboard_shown(&view->clipboard);

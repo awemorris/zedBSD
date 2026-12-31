@@ -145,6 +145,7 @@ static void session_make_keys(struct bind_session *session);
 static void session_take_keys(struct bind_session *session, struct session_entry *entry);
 static int session_pending_record(struct bind_window *window, struct bind_session *session, int kind, const char *url, vm_value *record);
 static int session_swap_heard(struct bind_window *window);
+static int session_current_tape(struct bind_window *window, struct bind_tape *tape, int *has);
 static int session_swap_fire(struct bind_window *window, vm_value record, int type);
 
 static void
@@ -2196,9 +2197,7 @@ bind_fire_page_swap(
 	int shared)
 {
 	struct bind_tape tape;
-	vm_value operation;
 	vm_value record;
-	vm_value copy;
 	size_t mark;
 	int heard;
 	int has;
@@ -2209,34 +2208,65 @@ bind_fire_page_swap(
 	if (!heard)
 		return 0;
 
+	/* The new document's current entry, written out of its heap when it may be told. */
+	has = 0;
+	status = 0;
+	if (shared && next != NULL)
+		status = session_current_tape(next, &tape, &has);
+	if (status != 0)
+		return status;
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &record);
-	vm_pin_local(window->realm->heap, &copy);
 	record = VM_VALUE_NULL;
 
-	/* The new document's current entry (its joint hook as (14)), copied into this window's heap. */
-	has = 0;
-	status = 0;
-	if (shared && next != NULL && !next->detached && next->joint_hook != NULL) {
-		operation = vm_value_int32(14);
-		status = vm_call(next->realm, vm_value_cell(next->joint_hook), VM_VALUE_UNDEFINED, &operation, 1, &copy);
-		if (status == VM_THROWN) {
-			next->realm->exception = VM_VALUE_UNDEFINED;
-			copy = VM_VALUE_NULL;
-			status = 0;
-		}
-		if (status == 0)
-			status = session_tape_of(next->realm, next, copy, &tape, &has);
-		if (status == 0 && has) {
-			status = session_value_of(window->realm, window, 1, &tape, &record);
-			bind_tape_release(&tape);
-		}
+	/* The entry read back into this window's heap, then the event. */
+	if (has) {
+		status = session_value_of(window->realm, window, 1, &tape, &record);
+		bind_tape_release(&tape);
 	}
-
-	/* The event. */
 	if (status == 0)
 		status = session_swap_fire(window, record, type);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * Writes a window's current entry (its joint hook as (14)) into tape, which is
+ * to be released when *has is nonzero: a window that is gone or has no hook,
+ * and an entry it cannot give, write none.  Returns 0, or ENOMEM.
+ */
+static int
+session_current_tape(
+	struct bind_window *window,
+	struct bind_tape *tape,
+	int *has)
+{
+	vm_value operation;
+	vm_value record;
+	size_t mark;
+	int status;
+
+	*has = 0;
+	if (window->detached || window->joint_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &record);
+
+	/* An exception of the prelude's is its own, and then nothing is written. */
+	operation = vm_value_int32(14);
+	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, &operation, 1, &record);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		record = VM_VALUE_NULL;
+		status = 0;
+	}
+	if (status == 0)
+		status = session_tape_of(window->realm, window, record, tape, has);
 
 	/* Gives the answer back. */
 	return vm_pin_return(window->realm->heap, mark, status);
