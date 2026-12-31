@@ -453,12 +453,6 @@ page_view_transition_rules(
 		error = transition_rules_selector(&out, "group", entry->name);
 		if (error == 0)
 			error = transition_rules_place(&out, rect, map);
-		/*
-		 * A matrix of more than a move is about the top left.  With moves alone, the group keeps the initial
-		 * transform-origin, which an author's transform turns about.
-		 */
-		if (error == 0 && ((entry->has_old && !transition_map_moves(entry->old_map)) || (entry->has_new && !transition_map_moves(entry->new_map))))
-			error = transition_rules_ascii(&out, " transform-origin: 0 0;");
 		if (error == 0)
 			error = transition_rules_ascii(&out, " ");
 		if (error == 0 && entry->look != NULL)
@@ -713,7 +707,11 @@ transition_rules_selector(
 	return error;
 }
 
-/* Appends the declarations of a group's size and place: the matrix that puts its border box where it is seen. */
+/*
+ * Appends the declarations of a group's size and place: the matrix that puts its border box where it is seen.  The map is from the
+ * box's top left; the matrix written is that about the middle of the box, which the initial transform-origin is, so that the group
+ * keeps that origin (an author's transform turns about it, and an author's margin and border leave the captured box where it is).
+ */
 static int
 transition_rules_place(
 	struct wb_units *out,
@@ -722,12 +720,33 @@ transition_rules_place(
 {
 	char text[512];
 	double m[9];
+	double half_x;
+	double half_y;
 	int index;
+	int row;
+	int column;
 	int error;
 
+	/* The middle of the box, from its top left. */
+	half_x = (double)layout_to_px(rect->width) / 2.0;
+	half_y = (double)layout_to_px(rect->height) / 2.0;
+
+	/* The map of a point measured from the middle: the middle is added before it, */
+	memcpy(m, map, sizeof(m));
+	for (row = 0; row < 3; row++)
+		m[row * 3 + 2] += half_x * m[row * 3] + half_y * m[row * 3 + 1];
+
+	/* and taken off after it (by the divisor's share, where there is a perspective). */
+	for (column = 0; column < 3; column++) {
+		m[column] -= half_x * m[6 + column];
+		m[3 + column] -= half_y * m[6 + column];
+	}
+
 	/* Roundings of the arithmetic are none. */
-	for (index = 0; index < 9; index++)
-		m[index] = fabs(map[index]) < 1e-7 ? 0.0 : map[index];
+	for (index = 0; index < 9; index++) {
+		if (fabs(m[index]) < 1e-7)
+			m[index] = 0.0;
+	}
 
 	/* A move or a matrix in the plane is matrix(); a perspective needs matrix3d(), flat in depth. */
 	if (transition_map_moves(map)) {
