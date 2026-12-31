@@ -1220,6 +1220,26 @@ change_discard(
 	change->unwanted = 1;
 	change->due_ms = rf_change_now_ms();
 
+	/*
+	 * It may have taken the older one's handle, and by its close the version
+	 * of the older one's writing, without changing the server's file: that
+	 * version is the older one's, and a handle not yet closed goes back.
+	 */
+	if (older != NULL && change->busy == 0 && older->busy == 0)
+		older->edit->seen = change->edit->seen;
+	if (older != NULL && older->file == NULL && change->busy == 0 && change->file != NULL && change->written != 0) {
+		older->file = change->file;
+		older->generation = change->generation;
+		older->written = change->written;
+		older->size_low = change->size_low;
+		older->size_high = change->size_high;
+		older->leaving = 1;
+		older->trusted = 0;
+		older->leave_due_ms = 0;
+		change->file = NULL;
+		change->leaving = 0;
+	}
+
 	/* Closes the chain over it. */
 	if (older != NULL)
 		older->held_by = newer;
