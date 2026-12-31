@@ -1,0 +1,390 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The bodies behind the objects of WebGPU.
+ *
+ * A page's object is a script object with a body that never moves.  A body of
+ * a record is on the record's list from its making; at its end it takes itself
+ * off and leaves its handle on the record's dead list, which the page's thread
+ * releases in bind_webgpu_process.  A body whose window went is a husk: it has
+ * no record and no handle, and its end touches no list.
+ *
+ * A device is an EventTarget, so its body is the payload of its listeners
+ * instead of tied to its object; gpu_body_of looks at both.
+ */
+
+#include "bind/webgpu-internal.h"
+
+#include "bind/surface.h"
+
+#include <assert.h>
+#include <errno.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct gpu_body, cell) == offsetof(struct vm_native, cell), "gpu_body cell matches vm_native");
+_Static_assert(offsetof(struct gpu_body, native_object) == offsetof(struct vm_native, object), "gpu_body native_object matches vm_native");
+#endif
+
+/* The interface of each kind, by enum gpu_object_kind, constant for the life of the program. */
+static const char *const gpu_kind_names[GPU_OBJECT_KINDS] = {
+	"GPU",
+	"WGSLLanguageFeatures",
+	"GPUAdapter"
+};
+
+/* What ends the C values of each kind, by enum gpu_object_kind; NULL for a kind that keeps none. */
+static void (*const gpu_kind_ends[GPU_OBJECT_KINDS])(void *own) = {
+	NULL,
+	NULL,
+	free
+};
+
+static void gpu_body_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void gpu_body_end(struct gpu_body *body);
+#if VM_HEAP_NEW
+static void gpu_body_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
+static void gpu_body_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
+static int gpu_prototype_of(struct vm_realm *realm, enum gpu_object_kind kind, vm_value *prototype);
+static void gpu_body_link(struct gpu_body *body, struct gpu_record *record);
+
+#if VM_HEAP_NEW
+/* The shared native body class of every object of WebGPU. */
+static const struct vm_native_class gpu_body_class = {
+	{ "webgpu-object", gpu_body_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	gpu_body_finalize_native,
+	NULL,
+	0U
+};
+#else
+/* The cell type of every object of WebGPU: made old and never moved, as the records' lists keep its address. */
+static const struct vm_cell_type gpu_body_type = { "webgpu-object", gpu_body_trace, gpu_body_finalize, VM_CELL_PRETENURE };
+#endif
+
+/*
+ * Makes an object of a kind, with the handle of the record it is of (both may
+ * be NULL for an object of no run); the body takes the handle.  0, ENOMEM or
+ * VM_THROWN.
+ */
+int
+gpu_body_make(
+	struct vm_realm *realm,
+	enum gpu_object_kind kind,
+	struct gpu_record *record,
+	struct webgpu_object *handle,
+	struct gpu_body **made,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct gpu_body *body;
+	struct vm_object *carrier;
+	vm_value prototype;
+	vm_value object;
+	size_t mark;
+	size_t index;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	prototype = VM_VALUE_UNDEFINED;
+	object = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &object);
+
+	/* The script object, of the interface's prototype. */
+	status = gpu_prototype_of(realm, kind, &prototype);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	object = vm_value_cell(vm_object_create(realm->heap, vm_object_of(prototype)));
+	if (object == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+
+	/* The body; nothing collects between its making and the object holding it. */
+#if VM_HEAP_NEW
+	body = (struct gpu_body *)(void *)vm_native_new(realm->heap, &gpu_body_class, sizeof(*body));
+#else
+	body = vm_heap_alloc(realm->heap, &gpu_body_type, sizeof(*body));
+#endif
+	if (body == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	window = bind_window_of(realm);
+	body->kind = kind;
+	body->record = NULL;
+	body->record_number = 0U;
+	body->window = window->detached ? NULL : window;
+	body->next = NULL;
+	body->previous = NULL;
+	body->handle = handle;
+	body->device = VM_VALUE_UNDEFINED;
+	for (index = 0; index < GPU_BODY_PARTS; index++)
+		body->parts[index] = VM_VALUE_UNDEFINED;
+	body->label = VM_VALUE_UNDEFINED;
+	body->own = NULL;
+	carrier = vm_object_of(object);
+	carrier->kind = VM_KIND_PLATFORM;
+#if VM_HEAP_NEW
+	vm_native_tie(realm->heap, (struct vm_native *)(void *)body, &carrier->cell);
+#else
+	body->native_object = object;
+	vm_heap_barrier(realm->heap, &body->cell, carrier);
+	carrier->internal = vm_value_cell(body);
+	vm_heap_barrier(realm->heap, &carrier->cell, body);
+#endif
+
+	/* Onto the record's list, once the object holds the body. */
+	if (record != NULL)
+		gpu_body_link(body, record);
+
+	/* Succeeded: the object and its body. */
+	*made = body;
+	*result = object;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Gives the body of a value when it is an object of WebGPU of the kind,
+ * whether tied to its object or the payload of its listeners; NULL otherwise.
+ */
+struct gpu_body *
+gpu_body_of(
+	vm_value value,
+	enum gpu_object_kind kind)
+{
+	struct gpu_body *body;
+	struct vm_cell *cell;
+#if VM_HEAP_NEW
+	struct vm_native *native;
+#else
+	struct vm_object *object;
+	struct vm_cell *internal;
+#endif
+	int is_object;
+
+	/* Only an object has a body. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return NULL;
+
+	/* The body tied to the object. */
+	cell = NULL;
+#if VM_HEAP_NEW
+	native = vm_native_of(value, &gpu_body_class);
+	if (native != NULL)
+		cell = &native->cell;
+	if (cell == NULL)
+		cell = bind_event_target_payload(value, &gpu_body_class.cell);
+#else
+	object = vm_object_of(value);
+	if (object->kind == VM_KIND_PLATFORM && vm_value_is_cell(object->internal)) {
+		internal = vm_value_as_cell(object->internal);
+		if (internal->type == &gpu_body_type)
+			cell = internal;
+	}
+	if (cell == NULL)
+		cell = bind_event_target_payload(value, &gpu_body_type);
+#endif
+	if (cell == NULL)
+		return NULL;
+
+	/* Of the kind asked for. */
+	body = (struct gpu_body *)(void *)cell;
+	if (body->kind != kind)
+		return NULL;
+
+	/* Succeeded: the body. */
+	return body;
+}
+
+/*
+ * Moves a body to another record, as a request is asked of a new run; the
+ * body has no handle yet.
+ */
+void
+gpu_body_move(
+	struct gpu_body *body,
+	struct gpu_record *record)
+{
+	int error;
+
+	/* Off the old list and onto the new one. */
+	error = wb_static_mutex_lock(&webgpu_lock);
+	if (error != 0)
+		return;
+	gpu_body_unlink(body);
+	wb_static_mutex_unlock(&webgpu_lock);
+	gpu_body_link(body, record);
+}
+
+/*
+ * Takes a body off its record's list, leaving its handle on the dead list;
+ * the caller holds the lock.
+ */
+void
+gpu_body_unlink(
+	struct gpu_body *body)
+{
+	struct gpu_record *record;
+
+	/* A body of no record is on no list. */
+	record = body->record;
+	if (record == NULL)
+		return;
+
+	/* Off the list. */
+	if (body->previous != NULL)
+		body->previous->next = body->next;
+	else
+		record->bodies = body->next;
+	if (body->next != NULL)
+		body->next->previous = body->previous;
+	body->next = NULL;
+	body->previous = NULL;
+	body->record = NULL;
+	record->body_count--;
+
+	/* Its handle waits for the page's thread to release it. */
+	if (body->handle != NULL) {
+		body->handle->orphan_next = record->dead;
+		record->dead = body->handle;
+		body->handle = NULL;
+	}
+}
+
+/* Puts a body on a record's list. */
+static void
+gpu_body_link(
+	struct gpu_body *body,
+	struct gpu_record *record)
+{
+	int error;
+
+	/* At the head, under the lock. */
+	error = wb_static_mutex_lock(&webgpu_lock);
+	if (error != 0)
+		return;
+	body->record = record;
+	body->record_number = record->number;
+	body->previous = NULL;
+	body->next = record->bodies;
+	if (record->bodies != NULL)
+		record->bodies->previous = body;
+	record->bodies = body;
+	record->body_count++;
+	wb_static_mutex_unlock(&webgpu_lock);
+}
+
+/* Gives the prototype of a kind's interface in a realm's window. */
+static int
+gpu_prototype_of(
+	struct vm_realm *realm,
+	enum gpu_object_kind kind,
+	vm_value *prototype)
+{
+	struct bind_window *window;
+	struct vm_object *found;
+	uint32_t number;
+	int error;
+
+	/* The features of the language are made outside the surface table, and the window keeps their prototype. */
+	window = bind_window_of(realm);
+	if (kind == GPU_OBJECT_LANGUAGE) {
+		if (window->webgpu == NULL || window->webgpu->language_prototype == VM_VALUE_UNDEFINED)
+			return EINVAL;
+		*prototype = window->webgpu->language_prototype;
+		return 0;
+	}
+
+	/* The surface table's, whatever the page did with the global name. */
+	error = bind_surface_number(gpu_kind_names[kind], &number);
+	if (error != 0)
+		return error;
+	found = NULL;
+	error = bind_surface_prototype(window, number, &found);
+	if (error != 0)
+		return error;
+	*prototype = vm_value_cell(found);
+
+	/* Succeeded: the prototype. */
+	return 0;
+}
+
+/* Marks the values a body keeps; a tied body's object is the collector's own to keep. */
+static void
+gpu_body_trace(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct gpu_body *body;
+	size_t index;
+
+	/* The device, the parts and the label. */
+	body = (struct gpu_body *)(void *)cell;
+#if !VM_HEAP_NEW
+	vm_visit_value(visitor, &body->native_object);
+#endif
+	vm_visit_value(visitor, &body->device);
+	for (index = 0; index < GPU_BODY_PARTS; index++)
+		vm_visit_value(visitor, &body->parts[index]);
+	vm_visit_value(visitor, &body->label);
+}
+
+/*
+ * Ends a body that is dead: off its record's list, its handle on the dead
+ * list, and its C values freed.  It allocates nothing in the heap and calls no
+ * client.
+ */
+static void
+gpu_body_end(
+	struct gpu_body *body)
+{
+	int error;
+
+	/* Off the list; a husk has neither a record nor a handle. */
+	error = wb_static_mutex_lock(&webgpu_lock);
+	if (error != 0)
+		return;
+	if (body->record != NULL)
+		gpu_body_unlink(body);
+	else
+		assert(body->handle == NULL);
+	wb_static_mutex_unlock(&webgpu_lock);
+
+	/* The kind's C values. */
+	if (body->own != NULL && gpu_kind_ends[body->kind] != NULL)
+		gpu_kind_ends[body->kind](body->own);
+	body->own = NULL;
+}
+
+#if VM_HEAP_NEW
+/* The end of a dead native body. */
+static void
+gpu_body_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	UNUSED_PARAMETER(heap);
+
+	gpu_body_end((struct gpu_body *)(void *)native);
+}
+#else
+/* The end of a dead body. */
+static void
+gpu_body_finalize(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	UNUSED_PARAMETER(heap);
+
+	gpu_body_end((struct gpu_body *)(void *)cell);
+}
+#endif

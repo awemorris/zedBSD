@@ -30,6 +30,7 @@
 #include "bind/internal.h"
 #include "bind/surface.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "base/thread.h"
 
 #include <errno.h>
@@ -953,10 +954,12 @@ surface_define_operation(
 	/*
 	 * A member keyed by a symbol.  Iteration's function is the same object as
 	 * another: the realm's Array.prototype.values for an interface that
-	 * iterates its indexed values (it has a length), else the interface's
-	 * entries (a map-like interface, whose entries the table puts before the
-	 * symbol-keyed members), else Array.prototype.values.  A new function is
-	 * made only when there is none of these.
+	 * iterates its indexed values (it has a length), else for one with
+	 * entries, its entries when it has a get (a map-like or pair-iterable
+	 * interface) and its values when it has none (a set-like one), else
+	 * Array.prototype.values.  The table puts an interface's operations before
+	 * its symbol-keyed members.  A new function is made only when there is
+	 * none of these.
 	 */
 	name = "[Symbol.asyncIterator]";
 	symbol = VM_SYMBOL_ASYNC_ITERATOR;
@@ -965,8 +968,9 @@ surface_define_operation(
 		symbol = VM_SYMBOL_ITERATOR;
 		name = "values";
 		if (!surface_has_member(entry, "length") && surface_has_member(entry, "entries")) {
-			name = "entries";
-			key = vm_key_from_ascii(realm->heap, "entries");
+			if (surface_has_member(entry, "get"))
+				name = "entries";
+			key = vm_key_from_ascii(realm->heap, name);
 			if (key == VM_VALUE_EMPTY)
 				return vm_pin_return(realm->heap, mark, ENOMEM);
 			if (vm_object_get_own_ordinary(vm_object_of(target_value), key, &property) > 0 && vm_value_is_object(*property.value))
@@ -1415,7 +1419,7 @@ surface_order_install(
 	return 0;
 }
 
-/* Whether a name of the table is kept off the global object for now: an interface of WebGL or of Web Audio that is not shown. */
+/* Whether a name of the table is kept off the global object for now: an interface of WebGL, WebGPU or Web Audio that is not shown. */
 static int
 surface_hidden(
 	const struct surface_interface *entry)
@@ -1430,6 +1434,14 @@ surface_hidden(
 	differs = strncmp(entry->name, "WebGL", 5);
 	if (differs == 0) {
 		shown = bind_webgl_shown();
+		if (!shown)
+			return 1;
+	}
+
+	/* The names of WebGPU too (bind/webgpu.c): three letters are compared first, as most names are none of them. */
+	differs = strncmp(entry->name, "GPU", 3);
+	if (differs == 0) {
+		shown = bind_webgpu_shown();
 		if (!shown)
 			return 1;
 	}
