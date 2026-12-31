@@ -187,6 +187,17 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      still finds one or cannot be taken. When none of the runs is confirmed, the
      log says how many processes are left.
    - The input devices are then opened for the greeter.
+6. **Stop** (`service stop greeter`, a shutdown or a reboot: `init` sends
+   `SIGTERM` and, 5 seconds later, `SIGKILL`):
+   - No more input devices are opened. In a session, the session is sent
+     `SIGTERM`; one that has not ended after 2.5 seconds is killed and waited for
+     0.5 seconds more. What it left is then ended by one run of the sweep that
+     kills at once, at most 1 second, confirmed by the count as at a Log Out.
+   - The devices go back to the console. The event nodes become 0640 again only
+     when nothing of a session before is left; otherwise they stay 0600 and the
+     log says so. A `sessiond` killed before it could finish (a process stuck in
+     the kernel) leaves them 0600.
+   - On the login screen the devices go back before the greeter is ended.
 
 ---
 

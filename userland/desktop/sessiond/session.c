@@ -166,6 +166,19 @@
 /* How long a killed sweep child is given to be collected, in milliseconds. */
 #define SESSION_SWEEP_REAP_MS		1000LL
 
+/*
+ * A sessiond told to stop is killed by init after 5 seconds (init's
+ * STOP_GRACE_MS), and within them the session ends, what it left is swept
+ * and the input nodes go back to the console: the session has
+ * SESSION_STOP_END_MS after SIGTERM, then SIGKILL and SESSION_STOP_KILL_MS
+ * more, and the sweep one run of SESSION_STOP_SWEEP_MS that kills at once;
+ * 4 seconds together, the rest for the other cleaning up.  When a process
+ * is still left then, the nodes stay root's.
+ */
+#define SESSION_STOP_END_MS		2500LL
+#define SESSION_STOP_KILL_MS		500LL
+#define SESSION_STOP_SWEEP_MS		1000LL
+
 /* The states of KERN_SYSTEM_GET_PROCESS for a process that no longer runs (enum process_state in the kernel). */
 #define SESSION_PROCESS_ZOMBIE		4U
 #define SESSION_PROCESS_DEAD		5U
@@ -221,6 +234,8 @@ sessiond_session_run(
 	pid_t waited;
 	long long start_ms;
 	long long now_ms;
+	long long stop_ms;
+	int stop_killed;
 	int pair[2];
 	int seat_own;
 	int seat_child;
@@ -337,6 +352,8 @@ sessiond_session_run(
 	status = 0;
 	leaving = 0;
 	hung = 0;
+	stop_ms = 0;
+	stop_killed = 0;
 	memset(&leave, 0, sizeof(leave));
 	for (;;) {
 		/* The greeter still ending after the sign in is reaped here, a second at most after its end. */
@@ -349,14 +366,27 @@ sessiond_session_run(
 		if (waited < 0 && errno != EINTR)
 			break;
 
-		/* sessiond is being stopped: the session goes first. */
-		if (sessiond_stopping) {
+		/* sessiond is being stopped: no more input devices are opened, and the session is told to end. */
+		now_ms = sessiond_milliseconds();
+		if (sessiond_stopping && stop_ms == 0) {
+			stop_ms = now_ms;
+			sessiond_seat_wait(1);
 			(void)kill(-child, SIGTERM);
 			(void)kill(child, SIGTERM);
 		}
 
+		/* One that does not end in time is killed, and in the end left behind: init waits no longer. */
+		if (stop_ms != 0 && !stop_killed && now_ms - stop_ms >= SESSION_STOP_END_MS) {
+			sessiond_log("SESSIOND SESSION stop kill pid=%ld waited_ms=%lld", (long)child, now_ms - stop_ms);
+			(void)kill(-child, SIGKILL);
+			(void)kill(child, SIGKILL);
+			stop_killed = 1;
+		} else if (stop_ms != 0 && now_ms - stop_ms >= SESSION_STOP_END_MS + SESSION_STOP_KILL_MS) {
+			sessiond_log("SESSIOND SESSION stop given up pid=%ld waited_ms=%lld", (long)child, now_ms - stop_ms);
+			break;
+		}
+
 		/* An automatic login's session that has not taken the display in time hangs in its start: it is ended. */
-		now_ms = sessiond_milliseconds();
 		if (daemon->session_bounded &&
 		    !daemon->session_ready &&
 		    !hung &&
@@ -433,8 +463,8 @@ sessiond_session_run(
 		if (busy || changing)
 			timeout = SESSIOND_EXCHANGE_TICK_MS;
 
-		/* The end of a session that is leaving is looked for often: the greeter's devices wait for it. */
-		if (leaving)
+		/* The end of a session that is leaving, or stopped, is looked for often: the devices wait for it. */
+		if (leaving || stop_ms != 0)
 			timeout = (int)SESSIOND_SWEEP_STEP_MS;
 		ready = poll(entry, entries, timeout);
 		if (ready > 0 && entry[0].revents != 0) {
@@ -475,16 +505,17 @@ sessiond_session_run(
 			sessiond_admin_tick();
 		}
 
-		/* A device that came is the user's too, until the session hands the seat to the greeter. */
-		if (plugged && !leaving)
+		/* A device that came is the user's too, until the session hands the seat to the greeter or is stopped. */
+		if (plugged && !leaving && stop_ms == 0)
 			sessiond_seat_give(account->passwd.pw_uid, account->passwd.pw_gid, 1);
 	}
 
 	/* The session has ended and shows nothing more (a Log Out's greeter may). */
 	sessiond_login_gone(daemon);
 
-	/* A greeter still ending after the sign in is waited for before anything else is done. */
-	sessiond_greeter_left_finish(daemon);
+	/* A greeter still ending after the sign in is waited for before anything else is done; at a stop, after the sweep. */
+	if (!sessiond_stopping)
+		sessiond_greeter_left_finish(daemon);
 
 	/* What is left of it goes, and the record says so.  The next person signs in anew. */
 	sessiond_exchange_stop(&exchange);
@@ -1454,9 +1485,10 @@ session_sweep(
 	gone = session_sweep_user(account->passwd.pw_uid, leader);
 	(void)kill(-leader, SIGKILL);
 
-	/* Processes that could not be confirmed gone are written down. */
+	/* Processes that could not be confirmed gone are written down, and the input nodes stay root's. */
 	if (!gone) {
 		session_left(account->passwd.pw_uid);
+		sessiond_seat_keep_closed();
 		return 0;
 	}
 
@@ -1474,7 +1506,8 @@ struct session_sweep_state {
  * child that has become that user (sweep-rules.c decides how long to wait).
  * The child runs as the user, so its word alone is not taken: when it says
  * that none is left, root counts the user's processes too.  The child runs
- * again when it does not say so or root still counts one.
+ * again when it does not say so or root still counts one; a sessiond that
+ * is stopping runs it once, killing at once, and gives it less time.
  *
  * Reports 1 when a child and the count agreed that none is left, 0 when they
  * never did.
@@ -1499,6 +1532,14 @@ session_sweep_user(
 		if (attempt > 0U) {
 			kill_now = 1;
 			limit_ms = SESSION_SWEEP_KILL_WAIT_MS;
+		}
+
+		/* A stopping sessiond has time for one short run only. */
+		if (sessiond_stopping) {
+			if (attempt > 0U)
+				break;
+			kill_now = 1;
+			limit_ms = SESSION_STOP_SWEEP_MS;
 		}
 
 		/* A run that could not be started counts as one. */

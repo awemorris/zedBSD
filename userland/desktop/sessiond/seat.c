@@ -59,6 +59,10 @@
  * At a Log Out the requests wait, unread on their sockets, until the
  * session before has ended and what it left is gone (session.c); they are
  * answered then, not refused.
+ *
+ * The console gets the input nodes back (0640) only when sessiond has seen
+ * the processes of the sessions before gone; when one of them could not be
+ * confirmed gone, the nodes stay root's until sessiond runs again.
  */
 
 #include "sessiond.h"
@@ -179,6 +183,9 @@ static int seat_holder = -1;
  */
 static int seat_waiting;
 
+/* Set once a session's processes could not be confirmed gone: the input nodes are not given back to the console. */
+static int seat_closed;
+
 static void seat_set(const char *path, uid_t uid, gid_t gid, mode_t mode);
 static void seat_input(const char *prefix, uid_t uid, gid_t gid, mode_t mode);
 static void seat_cameras(uid_t uid, gid_t gid);
@@ -248,6 +255,18 @@ sessiond_seat_give(
 }
 
 /*
+ * Keeps the input nodes root's from here on: processes of a session before
+ * could not be confirmed gone, and sessiond_seat_restore does not give the
+ * nodes back to the console.
+ */
+void
+sessiond_seat_keep_closed(
+	void)
+{
+	seat_closed = 1;
+}
+
+/*
  * Gives the seat's devices back to root with devfs's modes, for the console
  * to take the screen back; the input devices are wheel's to read again.
  */
@@ -264,8 +283,11 @@ sessiond_seat_restore(
 		seat_set(path, 0, GPU_NODE_GROUP, SEAT_GPU_MODE);
 	}
 
-	/* Every input device, wheel's to read again. */
-	seat_input("event", 0, SEAT_WHEEL_GID, SEAT_EVENT_CONSOLE_MODE);
+	/* Every input device, wheel's to read again, unless processes of a session before are left. */
+	if (seat_closed)
+		sessiond_log("SESSIOND SEAT input stays root's: processes of a session are left");
+	else
+		seat_input("event", 0, SEAT_WHEEL_GID, SEAT_EVENT_CONSOLE_MODE);
 
 	/* Every security key's raw node, root's alone. */
 	seat_input("hidraw", 0, SEAT_WHEEL_GID, SEAT_KEY_MODE);

@@ -172,6 +172,7 @@ long long sessiond_milliseconds(void);
 int sessiond_session_run(struct sessiond *daemon, struct sessiond_account *account);
 void sessiond_seat_give(uid_t uid, gid_t gid, int keys);
 void sessiond_seat_restore(void);
+void sessiond_seat_keep_closed(void);
 
 /* The system's events of the seat's devices: a device that comes is given at once (seat.c). */
 void sessiond_seat_events_open(void);

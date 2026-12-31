@@ -93,7 +93,7 @@ if ! timeout 180 sh -c '
 	bin=$1
 	dir=$2
 	status=0
-	for scenario in quick stubborn child twice chatter crash nostart stopped left still late unlisted; do
+	for scenario in quick stubborn child twice chatter crash nostart stopped left still late unlisted stop stopdeaf stopchild stopleft; do
 		"$bin" "$scenario" "$dir" > "$dir/$scenario.log" 2>&1 || status=1
 		cat "$dir/$scenario.log"
 	done

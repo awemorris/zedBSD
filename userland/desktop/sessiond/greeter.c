@@ -169,9 +169,15 @@ sessiond_greeter_run(
 	/* Its requests, until it logs a user in or goes. */
 	closed = 0;
 	while (!closed) {
-		/* sessiond is being stopped: the greeter (and an attempt under way) goes first. */
+		/*
+		 * sessiond is being stopped: the greeter (and an attempt under
+		 * way) goes, and the devices go back to root first, since a
+		 * greeter slow to end could outlast init's grace; it is no
+		 * user's process.
+		 */
 		if (sessiond_stopping) {
 			sessiond_exchange_stop(&greeter.exchange);
+			sessiond_seat_restore();
 			greeter_kill(&greeter);
 			return SESSIOND_GREETER_STOP;
 		}

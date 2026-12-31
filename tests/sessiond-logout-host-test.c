@@ -108,6 +108,16 @@ static int test_stop_first_sweeper;
 static int test_report_left;
 static int test_list;
 
+/*
+ * A stop of sessiond: the pipe that wakes the loop, when it was asked (the
+ * session's script says when by making a file), and how often a node of the
+ * fake input directory was given back to the console.
+ */
+static int test_stop_wanted;
+static volatile long long test_stop_at;
+static int test_stop_pipe[2] = { -1, -1 };
+static unsigned test_console_nodes;
+
 /* The descriptor that stands for the system's device, and how often its list was read. */
 static int test_system = -1;
 static unsigned test_listings;
@@ -143,6 +153,8 @@ static int test_chown(const char *path, uid_t owner, gid_t group);
 static int test_chmod(const char *path, mode_t mode);
 static int test_open(const char *path, int flags, ...);
 static int test_ioctl(int descriptor, unsigned long request, void *argument);
+static DIR *test_opendir(const char *path);
+static int test_stat(const char *path, struct stat *status);
 
 /*
  * From here to the end of the included sources, the calls that could reach
@@ -158,7 +170,12 @@ int test_replaced_begin;
 #define execv		test_execv
 #define chown		test_chown
 #define chmod		test_chmod
+/* The seat's input nodes are the test's: the host's are not looked at. */
+#define opendir(path)		test_opendir(path)
+#define stat(path, status)	test_stat(path, status)
 #include LOGOUT_SEAT_C
+#undef opendir
+#undef stat
 /* The sweep's count reads the system's list of processes, which the test stands in for. */
 #define open		test_open
 #define ioctl		test_ioctl
@@ -181,6 +198,7 @@ static void test_check(int condition, const char *name, const char *what);
 static int test_logged(const char *part);
 static void *test_watch(void *argument);
 static void test_write_script(const char *name, const char *body);
+static void test_write_input_node(void);
 static int test_group_gone(long long limit_ms);
 static void test_answer_greeter(void);
 static int test_scenario(const char *name);
@@ -353,8 +371,45 @@ test_chmod(
 	const char *path,
 	mode_t mode)
 {
-	(void)path;
-	(void)mode;
+	int match;
+
+	/* Which input node is given back to the console. */
+	match = strncmp(path, "/dev/input/event", 16);
+	if (match == 0 && mode == 0640)
+		test_console_nodes++;
+	return 0;
+}
+
+/* The input devices' directory is one of the test's own, holding one node. */
+static DIR *
+test_opendir(
+	const char *path)
+{
+	char fake[600];
+	int match;
+
+	/* Only the input directory is replaced. */
+	match = strcmp(path, "/dev/input");
+	if (match != 0)
+		return opendir(path);
+	(void)snprintf(fake, sizeof(fake), "%s/input", test_directory);
+	return opendir(fake);
+}
+
+/* A node of the input directory is root's alone, as devfs makes it when the machine boots into the graphical login. */
+static int
+test_stat(
+	const char *path,
+	struct stat *status)
+{
+	int match;
+
+	/* Other paths are the host's. */
+	match = strncmp(path, "/dev/input/", 11);
+	if (match != 0)
+		return stat(path, status);
+	memset(status, 0, sizeof(*status));
+	status->st_mode = S_IFCHR | 0600;
 	return 0;
 }
 
@@ -583,7 +638,7 @@ int
 sessiond_stop_fd(
 	void)
 {
-	return -1;
+	return test_stop_pipe[0];
 }
 
 int
@@ -933,6 +988,17 @@ test_watch(
 			(void)nanosleep(&span, NULL);
 		}
 
+		/* sessiond is stopped once the session's script says it runs. */
+		if (test_stop_wanted && !sessiond_stopping) {
+			ready = access("running", F_OK);
+			if (ready == 0) {
+				test_stop_at = test_clock();
+				sessiond_stopping = 1;
+				count = write(test_stop_pipe[1], "s", 1U);
+				(void)count;
+			}
+		}
+
 		/* A scenario that does not end has its processes ended. */
 		now_ms = test_clock();
 		if (now_ms - started >= TEST_SCENARIO_MS && !test_done) {
@@ -969,6 +1035,23 @@ test_write_script(
 	}
 	fprintf(file, "%s", body);
 	(void)fclose(file);
+}
+
+/* Makes the fake input directory with its one node. */
+static void
+test_write_input_node(
+	void)
+{
+	FILE *file;
+	char path[600];
+
+	/* The directory, then the node's name in it. */
+	(void)snprintf(path, sizeof(path), "%s/input", test_directory);
+	(void)mkdir(path, 0700);
+	(void)snprintf(path, sizeof(path), "%s/input/event0", test_directory);
+	file = fopen(path, "w");
+	if (file != NULL)
+		(void)fclose(file);
 }
 
 /* Waits until no process is left in the session's group, within a limit. */
@@ -1041,11 +1124,13 @@ test_scenario(
 	pthread_t watcher;
 	long long started;
 	long long total;
+	long long stopped_ms;
 	char script[600];
 	char body[4096];
 	char head_text[512];
 	char child_text[2048];
 	const char *prefix;
+	const char *child_part;
 	int error;
 	int gone;
 
@@ -1065,7 +1150,7 @@ test_scenario(
 	/* The session that ignores SIGTERM does so from the start. */
 	prefix = "";
 	error = strcmp(name, "stubborn");
-	if (error == 0)
+	if (error == 0 || strcmp(name, "stopdeaf") == 0)
 		prefix = "trap '' TERM\n";
 	(void)snprintf(head_text, sizeof(head_text), head, prefix);
 
@@ -1125,6 +1210,16 @@ test_scenario(
 		test_list = TEST_LIST_FAILS;
 		(void)snprintf(body, sizeof(body), "%s%sprintf 'RELEASED\\n' >&3\nexit 0\n", head_text, logout);
 	}
+	/* The scenarios of a stop: the script says it runs, then waits (the stop's signal ends it, or not). */
+	if (strncmp(name, "stop", 4) == 0 && strcmp(name, "stopped") != 0) {
+		child_part = "";
+		if (strcmp(name, "stopchild") == 0)
+			child_part = child_text;
+		if (strcmp(name, "stopleft") == 0)
+			test_list = TEST_LIST_ONE;
+		test_stop_wanted = 1;
+		(void)snprintf(body, sizeof(body), "%s%s: > %s/running\n%s", head_text, child_part, test_directory, wait_bounded);
+	}
 	test_write_script(name, body);
 	error = chdir(test_directory);
 	if (error != 0) {
@@ -1135,6 +1230,14 @@ test_scenario(
 	daemon.session = script;
 	daemon.greeter_socket = -1;
 
+	/* The fake input directory, with one node. */
+	test_write_input_node();
+	error = pipe(test_stop_pipe);
+	if (error != 0) {
+		printf("FAIL no stop pipe\n");
+		return 1;
+	}
+
 	/* The run, watched. */
 	(void)signal(SIGPIPE, SIG_IGN);
 	error = pthread_create(&watcher, NULL, test_watch, NULL);
@@ -1143,6 +1246,7 @@ test_scenario(
 		return 1;
 	}
 	started = test_clock();
+	stopped_ms = 0;
 	(void)sessiond_session_run(&daemon, &account);
 	total = test_clock() - started;
 
@@ -1160,6 +1264,11 @@ test_scenario(
 		error = sessiond_greeter_prepare(&daemon);
 		test_check(error == 0, name, "the next greeter asks for its input");
 	}
+	/* A stopped sessiond: how long the session's end took, then the devices go back as main does. */
+	if (test_stop_wanted) {
+		stopped_ms = test_clock() - test_stop_at;
+		sessiond_seat_restore();
+	}
 	test_answer_greeter();
 
 	/* No process of the session stays behind. */
@@ -1172,6 +1281,31 @@ test_scenario(
 	printf("    %s: total %lld ms, hand-over %lld ms, answer %lld ms\n", name, total,
 	    test_seen.go_ms != 0 ? test_seen.go_ms - test_seen.prepared_ms : 0LL,
 	    test_seen.answered_ms - test_seen.prepared_ms);
+
+	/* A stop: within init's grace, the nodes back to the console only when nothing is left. */
+	if (test_stop_wanted) {
+		printf("    %s: stop to end %lld ms, nodes given back %u\n", name, stopped_ms, test_console_nodes);
+		test_check(test_logged("SEAT waiting=1"), name, "no more devices are opened");
+		test_check(stopped_ms <= 4000, name, "over within 4 s of the stop");
+		if (strcmp(name, "stopleft") == 0) {
+			test_check(test_logged("gone=0"), name, "what is left is not confirmed gone");
+			test_check(test_logged("input stays root's"), name, "the log says the nodes stay");
+			test_check(test_console_nodes == 0U, name, "no node is given back to the console");
+			test_check(test_listings == 2U, name, "one run is checked, and what is left is counted");
+			return (int)test_failures;
+		}
+		test_check(test_logged("gone=1"), name, "the sweep confirms");
+		test_check(test_console_nodes == 1U, name, "the node is given back to the console");
+		test_check(!test_logged("input stays root's"), name, "nothing keeps the nodes");
+		if (strcmp(name, "stopdeaf") == 0) {
+			test_check(test_logged("stop kill"), name, "the session is killed");
+			test_check(stopped_ms >= 2500, name, "after its time");
+		} else {
+			test_check(!test_logged("stop kill"), name, "the session is not killed");
+			test_check(stopped_ms <= 1500, name, "over within 1.5 s of the stop");
+		}
+		return (int)test_failures;
+	}
 
 	/* What each scenario must show. */
 	error = strcmp(name, "crash");

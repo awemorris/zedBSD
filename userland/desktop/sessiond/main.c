@@ -348,10 +348,10 @@ main(
 		memset(&account, 0, sizeof(account));
 	}
 
-	/* Stopped: a greeter a Log Out left goes, and the devices go back to root. */
+	/* Stopped: the devices go back to root first, within init's grace, then a greeter a Log Out left goes. */
+	sessiond_seat_restore();
 	sessiond_greeter_finish(&daemon);
 	sessiond_login_gone(NULL);
-	sessiond_seat_restore();
 	sessiond_log("SESSIOND STOP");
 
 	/* Succeeded: sessiond ended its greeter or session. */
