@@ -3117,13 +3117,13 @@ list_filter_grouped(const struct layout_box *box)
 	return box->style->filter_count != 0 && box->parent != NULL;
 }
 
-/* Tells whether a box's opacity makes a group of its painting (not the root's, nor in a capture of a view transition, whose loop makes no groups). */
+/* Tells whether a box's opacity makes a group of its painting (not the root's; in a capture of a view transition, whose loop makes no groups, the box's own painting makes it). */
 static int
 list_opacity_grouped(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	return walk->loop_groups && box->style->opacity < 1.0f && box->parent != NULL;
+	return (walk->loop_groups || walk->vt_capturing) && box->style->opacity < 1.0f && box->parent != NULL;
 }
 
 /* Tells whether the loop over the layers has a box's group open: the group applies the box's opacity when it ends. */
@@ -20904,6 +20904,10 @@ snapshot_image(
 	own->view_ratio = bitmap->view_ratio;
 	own->vector = bitmap->vector;
 	own->layer = bitmap->layer;
+
+	/* How its pixels are read: a gradient's ramp, and the rows of a cover's front picture. */
+	own->ramp = bitmap->ramp;
+	own->front_row = bitmap->front_row;
 	return 0;
 }
 
