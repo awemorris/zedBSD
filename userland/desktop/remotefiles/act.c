@@ -15,20 +15,35 @@
  * user before it ends one that has some.  Removing a server is asked about,
  * then disconnects a server that is shown here, waits until it is not, and
  * removes it.
+ *
+ * The form's Connect and Save go through their steps (apply.h).  The
+ * questions of those steps are answered or given up there first; the others
+ * are the user's, whose answer in the card (ask.h) is sent from here.  Once
+ * the connection a form asked for is made or fails, the password the form
+ * held is wiped.
  */
 
 #include "userland/desktop/remotefiles/act.h"
+
+#include "userland/desktop/remotefiles/apply.h"
+#include "userland/desktop/remotefiles/ask.h"
+#include "userland/desktop/remotefiles/form.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The most requests remembered at once, as many as the client queues. */
 #define ACT_WAITING_MOST	16U
 
 /* The room of a line of trouble. */
 #define ACT_TEXT		256U
+
+/* How many answered questions are remembered, and how long a form's connection is watched. */
+#define ACT_ANSWERED		16U
+#define ACT_CONNECTING_MS	300000
 
 /* The file manager that shows a connected folder. */
 #define ACT_FILES		"/usr/bin/files"
@@ -49,6 +64,10 @@ struct act_wait {
  * What the window asked for and has not heard back about; the disconnection
  * whose open files the user is asked about, and whether it was for a removal;
  * and the server to remove once it is not shown here any more ("" for none).
+ * Also the way of the form's Connect or Save, the questions answered or given
+ * up already, and the server whose connection a form asked for and is watched
+ * ("" for none): whether it was seen under way, whether it stood at a failure
+ * before, and since when.
  */
 struct rf_act {
 	struct kl_app *app;
@@ -57,6 +76,14 @@ struct rf_act {
 	char busy_id[RF_SERVER_ID_SIZE];
 	int busy_removes;
 	char leaving_id[RF_SERVER_ID_SIZE];
+	struct rf_apply *apply;
+	int connects;
+	uint32_t answered[ACT_ANSWERED];
+	size_t answered_next;
+	char connecting_id[RF_SERVER_ID_SIZE];
+	int connecting_seen;
+	int connecting_failed_before;
+	int64_t connecting_ms;
 };
 
 static struct act_wait *act_waits(struct rf_act *act, struct rf_view *view, int error, uint32_t ticket, enum rf_view_action action, const char *id);
@@ -68,6 +95,17 @@ static void act_remove(struct rf_act *act, struct rf_view *view, struct rf_clien
 static void act_leaving(struct rf_act *act, struct rf_view *view, struct rf_client *client);
 static const struct rf_client_server *act_find(struct rf_client *client, const char *id);
 static void act_open_folder(struct rf_act *act, struct rf_view *view, struct rf_client *client, const char *id, struct kl_window *from);
+static void act_form(struct rf_act *act, struct rf_view *view, struct rf_client *client, const struct rf_view_wish *wish, int connect);
+static void act_answer(struct rf_act *act, struct rf_view *view, struct rf_client *client, uint32_t number);
+static void act_refuse(struct rf_act *act, struct rf_view *view, struct rf_client *client, uint32_t number);
+static void act_give_up(struct rf_act *act, struct rf_client *client, const char *id);
+static void act_applied(struct rf_act *act, struct rf_view *view, struct rf_client *client, int step, const struct rf_client_result *failed, const char *id);
+static void act_close_form(struct rf_view *view, const char *id);
+static void act_questions(struct rf_act *act, struct rf_view *view, struct rf_client *client);
+static int act_answered(const struct rf_act *act, uint32_t number);
+static void act_remember(struct rf_act *act, struct rf_view *view, uint32_t number);
+static void act_connecting(struct rf_act *act, struct rf_client *client);
+static int64_t act_now_ms(void);
 
 /*
  * Makes the record of the requests.
@@ -78,13 +116,22 @@ rf_act_open(
 	struct rf_act **act)
 {
 	struct rf_act *made;
+	int error;
 
 	/* Nothing is waited for at the start. */
+	*act = NULL;
 	made = calloc(1U, sizeof(*made));
-	*act = made;
 	if (made == NULL)
 		return ENOMEM;
 	made->app = app;
+
+	/* The way of the form. */
+	error = rf_apply_open(&made->apply);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
+	*act = made;
 
 	/* Succeeded. */
 	return 0;
@@ -97,7 +144,12 @@ void
 rf_act_close(
 	struct rf_act *act)
 {
-	/* It holds nothing else. */
+	/* Nothing was made. */
+	if (act == NULL)
+		return;
+
+	/* The way of the form wipes its secrets. */
+	rf_apply_close(act->apply);
 	free(act);
 }
 
@@ -129,6 +181,7 @@ rf_act_do(
 		(void)act_waits(act, view, error, ticket, wish->action, wish->id);
 		break;
 	case RF_VIEW_GIVE_UP:
+		act_give_up(act, client, wish->id);
 		error = rf_client_disconnect(client, wish->id, "now", &ticket);
 		(void)act_waits(act, view, error, ticket, wish->action, wish->id);
 		break;
@@ -137,10 +190,12 @@ rf_act_do(
 		(void)act_waits(act, view, error, ticket, wish->action, wish->entry.id);
 		break;
 	case RF_VIEW_DISCONNECT:
+		act_give_up(act, client, wish->id);
 		act_disconnect(act, view, client, wish->id, "ask", 0);
 		break;
 	case RF_VIEW_REMOVE:
 		/* The user is asked first. */
+		act_give_up(act, client, wish->id);
 		server = act_find(client, wish->id);
 		if (server != NULL)
 			rf_view_ask(view, RF_VIEW_ASKS_REMOVE, wish->id, server->entry.name, 0U);
@@ -150,6 +205,22 @@ rf_act_do(
 		break;
 	case RF_VIEW_OPEN:
 		act_open_folder(act, view, client, wish->id, from);
+		break;
+	case RF_VIEW_FORM_SAVE:
+		act_form(act, view, client, wish, 0);
+		break;
+	case RF_VIEW_FORM_CONNECT:
+		act_form(act, view, client, wish, 1);
+		break;
+	case RF_VIEW_FORM_STOP:
+		rf_apply_stop(act->apply, client);
+		rf_form_busy(rf_view_form(view), 0);
+		break;
+	case RF_VIEW_ANSWER:
+		act_answer(act, view, client, wish->question);
+		break;
+	case RF_VIEW_REFUSE:
+		act_refuse(act, view, client, wish->question);
 		break;
 	default:
 		break;
@@ -204,7 +275,8 @@ rf_act_sure(
 }
 
 /*
- * Takes the results the daemon sent.
+ * Takes the results the daemon sent and the questions it holds, and watches
+ * the connection a form asked for.
  */
 void
 rf_act_step(
@@ -214,16 +286,28 @@ rf_act_step(
 	unsigned changed)
 {
 	struct rf_client_result result;
+	struct rf_client_result failed;
+	char id[RF_SERVER_ID_SIZE];
 	int taken;
+	int step;
 
-	/* Every result that came, whatever else changed. */
+	/* Every result that came, whatever else changed; the form's steps first. */
 	(void)changed;
 	for (;;) {
 		taken = rf_client_take(client, &result);
 		if (!taken)
 			break;
-		act_result(act, view, client, &result);
+		step = rf_apply_result(act->apply, client, &result, &failed, id);
+		if (step == 0) {
+			act_result(act, view, client, &result);
+		} else {
+			act_applied(act, view, client, step, &failed, id);
+		}
 	}
+
+	/* The questions, and the connection a form asked for. */
+	act_questions(act, view, client);
+	act_connecting(act, client);
 
 	/* A removal waits for its server to be gone from here. */
 	act_leaving(act, view, client);
@@ -518,4 +602,323 @@ act_open_folder(
 	error = kl_launch(act->app, &options);
 	if (error != 0)
 		act_report(view, id, error);
+}
+
+/* Starts the form's Connect or Save with its password, wiping the copy taken. */
+static void
+act_form(
+	struct rf_act *act,
+	struct rf_view *view,
+	struct rf_client *client,
+	const struct rf_view_wish *wish,
+	int connect)
+{
+	struct rf_form *form;
+	struct rf_client_result failed;
+	char password[KL_FIELD_MAX];
+	const char *given;
+	int typed;
+	int tested;
+	int error;
+
+	/* What the form holds: the password, and whether a test listed the folders already. */
+	form = rf_view_form(view);
+	typed = rf_form_take_password(form, password, sizeof(password));
+	tested = rf_form_signed_in(form);
+	given = NULL;
+	if (typed)
+		given = password;
+	act->connecting_id[0] = '\0';
+	error = rf_apply_start(act->apply, client, &wish->entry, given, connect, tested);
+	explicit_bzero(password, sizeof(password));
+
+	/* A first request not taken is said at the form. */
+	if (error != 0) {
+		memset(&failed, 0, sizeof(failed));
+		failed.error = error;
+		rf_form_failed(form, &failed);
+		return;
+	}
+	act->connects = connect;
+	rf_form_busy(form, 1);
+}
+
+/* Sends what was typed into the card of a question. */
+static void
+act_answer(
+	struct rf_act *act,
+	struct rf_view *view,
+	struct rf_client *client,
+	uint32_t number)
+{
+	const struct rf_client_question *questions;
+	struct rf_client_question question;
+	struct rf_ask *card;
+	const char *secret;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* The question, which may have gone meanwhile. */
+	card = rf_view_card(view);
+	questions = rf_client_questions(client, &count);
+	for (index = 0U; index < count; index++) {
+		if (questions[index].number == number)
+			break;
+	}
+	if (index >= count) {
+		rf_ask_wipe(card);
+		return;
+	}
+	question = questions[index];
+
+	/* A new key is accepted without a secret; a test's answer serves the connection after it too. */
+	secret = NULL;
+	if (question.kind != RF_ASK_NEW_KEY) {
+		secret = rf_ask_secret(card);
+		rf_apply_typed(act->apply, &question, secret);
+	}
+	error = rf_client_answer(client, number, NULL, secret, question.remember);
+	rf_ask_wipe(card);
+
+	/* Answered, or gone already; one not sent is asked again when the daemon is back. */
+	if (error == 0 || error == ENOENT) {
+		act_remember(act, view, number);
+	} else if (error != ENOTCONN) {
+		act_report(view, question.id, error);
+	}
+}
+
+/* Gives up the question of a card. */
+static void
+act_refuse(
+	struct rf_act *act,
+	struct rf_view *view,
+	struct rf_client *client,
+	uint32_t number)
+{
+	/* What was typed goes with it. */
+	(void)rf_client_cancel(client, number);
+	rf_ask_wipe(rf_view_card(view));
+	act_remember(act, view, number);
+}
+
+/* Stops watching and answering for a connection the user ends. */
+static void
+act_give_up(
+	struct rf_act *act,
+	struct rf_client *client,
+	const char *id)
+{
+	int same;
+
+	/* Only the one a form asked for. */
+	same = strcmp(act->connecting_id, id);
+	if (same != 0 || act->connecting_id[0] == '\0')
+		return;
+	act->connecting_id[0] = '\0';
+	rf_apply_stop(act->apply, client);
+}
+
+/* Shows what a step of the form's Connect or Save came to. */
+static void
+act_applied(
+	struct rf_act *act,
+	struct rf_view *view,
+	struct rf_client *client,
+	int step,
+	const struct rf_client_result *failed,
+	const char *id)
+{
+	const struct rf_client_share *shares;
+	const struct rf_client_server *server;
+	size_t count;
+	int more;
+	int same;
+
+	/* The shared folders a test listed, for the user to choose one. */
+	if (step == 4) {
+		shares = rf_client_shares(client, &count, &more);
+		rf_form_shares(rf_view_form(view), shares, count, more);
+		return;
+	}
+
+	/* A failure is said at the form, or, once the server was saved, in its details. */
+	if (step == 2) {
+		if (id[0] == '\0') {
+			rf_form_failed(rf_view_form(view), failed);
+			return;
+		}
+		act_close_form(view, id);
+		act_report(view, id, failed->error);
+		return;
+	}
+	if (step != 3)
+		return;
+
+	/* Saved: its details, and the connection watched when one was asked for. */
+	act_close_form(view, id);
+	if (!act->connects)
+		return;
+	(void)snprintf(act->connecting_id, sizeof(act->connecting_id), "%s", id);
+	act->connecting_seen = 0;
+	act->connecting_failed_before = 0;
+	server = act_find(client, id);
+	if (server != NULL) {
+		same = strcmp(server->now.phase, "failed");
+		if (same == 0)
+			act->connecting_failed_before = 1;
+	}
+	act->connecting_ms = act_now_ms();
+}
+
+/* Leaves the form, which is saved, for the details of its server. */
+static void
+act_close_form(
+	struct rf_view *view,
+	const char *id)
+{
+	/*
+	 * A form reset has nothing to lose, so it goes without the question about
+	 * changes; the new one's place is left for the server's.
+	 */
+	rf_form_show(rf_view_form(view), NULL);
+	rf_view_show_new(view);
+	rf_view_show(view, id);
+}
+
+/* Lets the form's steps answer what they can; from the last, as an answer may take one out of the list. */
+static void
+act_questions(
+	struct rf_act *act,
+	struct rf_view *view,
+	struct rf_client *client)
+{
+	const struct rf_client_question *questions;
+	struct rf_client_question question;
+	size_t count;
+	size_t index;
+	int known;
+	int handled;
+
+	(void)rf_client_questions(client, &count);
+	for (index = count; index > 0U; index--) {
+		questions = rf_client_questions(client, &count);
+		if (index > count)
+			continue;
+		question = questions[index - 1U];
+		known = act_answered(act, question.number);
+		if (known)
+			continue;
+		handled = rf_apply_question(act->apply, client, &question);
+		if (handled)
+			act_remember(act, view, question.number);
+	}
+}
+
+/* Tells whether a question was answered or given up already. */
+static int
+act_answered(
+	const struct rf_act *act,
+	uint32_t number)
+{
+	size_t index;
+
+	/* Numbers start at 1, so an empty place matches none. */
+	for (index = 0U; index < ACT_ANSWERED; index++) {
+		if (act->answered[index] == number)
+			return 1;
+	}
+
+	/* Succeeded: it still waits. */
+	return 0;
+}
+
+/* Keeps a question from being answered or shown again. */
+static void
+act_remember(
+	struct rf_act *act,
+	struct rf_view *view,
+	uint32_t number)
+{
+	act->answered[act->answered_next] = number;
+	act->answered_next = (act->answered_next + 1U) % ACT_ANSWERED;
+	rf_view_answered(view, number);
+}
+
+/*
+ * Ends the form's way once its connection is made, fails or is given up, so
+ * that its password is wiped.
+ */
+static void
+act_connecting(
+	struct rf_act *act,
+	struct rf_client *client)
+{
+	const struct rf_client_server *server;
+	const char *phase;
+	int64_t waited;
+	int done;
+	int under;
+	int failed;
+	int connected;
+	int same;
+
+	/* Nothing is watched. */
+	if (act->connecting_id[0] == '\0')
+		return;
+
+	/* Where the connection stands; a saved server may not be in the list yet. */
+	under = 0;
+	failed = 0;
+	connected = 0;
+	phase = "";
+	server = act_find(client, act->connecting_id);
+	if (server != NULL)
+		phase = server->now.phase;
+	same = strcmp(phase, "connecting");
+	if (same == 0)
+		under = 1;
+	same = strcmp(phase, "question");
+	if (same == 0)
+		under = 1;
+	same = strcmp(phase, "failed");
+	if (same == 0)
+		failed = 1;
+	same = strcmp(phase, "connected");
+	if (same == 0)
+		connected = 1;
+
+	/* Made, failed after it was tried, ended otherwise, or too long ago. */
+	done = 0;
+	if (connected)
+		done = 1;
+	if (under) {
+		act->connecting_seen = 1;
+	} else if (failed && (act->connecting_seen || !act->connecting_failed_before)) {
+		done = 1;
+	} else if (act->connecting_seen) {
+		done = 1;
+	}
+	waited = act_now_ms() - act->connecting_ms;
+	if (waited > ACT_CONNECTING_MS)
+		done = 1;
+	if (!done)
+		return;
+	act->connecting_id[0] = '\0';
+	rf_apply_stop(act->apply, client);
+}
+
+/* Gives the monotonic clock in milliseconds. */
+static int64_t
+act_now_ms(void)
+{
+	struct timespec now;
+	int64_t ms;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+
+	/* Succeeded: the time since a fixed point. */
+	return ms;
 }

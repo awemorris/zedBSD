@@ -203,6 +203,15 @@ struct subscripts {
 	int taken;
 };
 
+/* The structs the computed subscripts choose among. */
+#define CHOICE_LIGHT	"struct Light { sampler2D map; sampler2D maps[2]; float k; };\nuniform Light lights[2];\n"
+#define CHOICE_ROOMS	"struct Light { sampler2D map; float k; };\nstruct Room { Light lights[2]; };\nuniform Room rooms[2];\n"
+#define CHOICE_WEB	FRAGMENT_HEADER CHOICE_LIGHT "vec4 one(sampler2D s) { return texture2D(s, vec2(0.5)); }\n"
+#define CHOICE_LOOP	"void main() { vec4 c = vec4(0.0); for (int i = 0; i < 2; i++) "
+#define CHOICE_LOOPS	CHOICE_LOOP "for (int j = 0; j < 2; j++) "
+#define CHOICE_END	"; gl_FragColor = c; }\n"
+#define CHOICE_VERTEX	"#version 110\nvoid main() { gl_Position = vec4(0.0); }\n"
+
 /*
  * One program of samplers in structs: its WebGL version (0: not a web
  * page's), its shaders (a NULL vertex shader is a plain one), the stage
@@ -321,6 +330,9 @@ static void test_draw_buffers(void);
 static unsigned sampler_variables(const uint32_t *words, size_t count, const char *name, uint32_t *binding);
 static void check_struct_case(const struct struct_case *form);
 static void test_struct_samplers(void);
+static void test_struct_choices(void);
+static void test_deep_structs(void);
+static void deep_shader(struct source *source, unsigned depth, const char *function, const char *value, const char *members);
 
 int
 main(
@@ -4038,7 +4050,7 @@ test_struct_samplers(
 		   "#version 300 es\nprecision mediump float;\nstruct Material { sampler2D map; };\nuniform B { Material m; };\nvoid main() { }\n",
 		   0, "samplers cannot be block members");
 
-	/* A sampler chosen by a computed subscript of a struct array: refused at compile, or at link where the language lets it pass. */
+	/* A sampler chosen by a computed subscript of a struct array: refused at compile where the language says so, chosen at run time where it does not. */
 	expect_log("struct sampler: a computed subscript in ES 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U,
 		   "#version 300 es\nprecision mediump float;\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nout vec4 c;\nvoid main() { c = texture(lights[n].map, vec2(0.5)); }\n",
 		   0, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
@@ -4048,18 +4060,168 @@ test_struct_samplers(
 	expect_version("struct sampler: a computed subscript in GLSL 1.30", 130U,
 		       "#version 130\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nvoid main() { gl_FragColor = texture(lights[n].map, vec2(0.5)); }\n",
 		       "an array of samplers takes a constant index (GLSL 4.00");
-	expect_program("struct sampler: a loop's subscript in WebGL 1.0", 1U, "attribute vec4 p;\nvoid main() { gl_Position = p; }\n", 1U,
-		       FRAGMENT_HEADER "struct Light { sampler2D map; };\nuniform Light lights[2];\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2D(lights[i].map, vec2(0.5)); }\n",
-		       NULL, 0U, "a struct's sampler is reached through a computed subscript");
-	expect_program("struct sampler: a computed subscript in GLSL 1.10", 0U, "#version 110\nvoid main() { gl_Position = vec4(0.0); }\n", 0U,
-		       "#version 110\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nvoid main() { gl_FragColor = texture2D(lights[n].map, vec2(0.5)); }\n",
-		       NULL, 0U, "a struct's sampler is reached through a computed subscript");
-	expect_program("struct sampler: a computed subscript in GLSL 4.00", 0U, "#version 400\nvoid main() { gl_Position = vec4(0.0); }\n", 0U,
-		       "#version 400\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nout vec4 c;\nvoid main() { c = texture(lights[n].map, vec2(0.5)); }\n",
-		       NULL, 0U, "a struct's sampler is reached through a computed subscript");
+	test_struct_choices();
+	test_deep_structs();
 	expect_version("struct sampler: an image in a struct", 310U,
 		       "#version 310 es\nprecision highp float;\nstruct S { highp image2D img; };\nuniform S s;\nvoid main() { }\n",
 		       "images in structs are not supported");
+}
+
+/*
+ * A struct of an array at a computed subscript: the lookup chooses among
+ * the samplers the subscript can name, one selection for each.
+ */
+static void
+test_struct_choices(
+	void)
+{
+	static const struct struct_case choices[] = {
+		{ "a loop's subscript", 1U, NULL,
+		  CHOICE_WEB CHOICE_LOOP "c += texture2D(lights[i].map, vec2(0.5)) * lights[i].k" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 2U, "lights[0].map lights[1].map", "lights[0].maps lights[1].maps" },
+		{ "two loops' subscripts", 1U, NULL,
+		  FRAGMENT_HEADER CHOICE_ROOMS CHOICE_LOOPS "c += texture2D(rooms[i].lights[j].map, vec2(0.5)) * rooms[i].lights[j].k" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 4U, "rooms[0].lights[0].map rooms[0].lights[1].map rooms[1].lights[0].map rooms[1].lights[1].map", "" },
+		{ "an inner loop's subscript", 1U, NULL,
+		  FRAGMENT_HEADER CHOICE_ROOMS CHOICE_LOOP "c += texture2D(rooms[1].lights[i].map, vec2(0.5))" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 2U, "rooms[1].lights[0].map rooms[1].lights[1].map", "rooms[0].lights[0].map rooms[0].lights[1].map" },
+		{ "an outer loop's subscript", 1U, NULL,
+		  FRAGMENT_HEADER CHOICE_ROOMS CHOICE_LOOP "c += texture2D(rooms[i].lights[1].map, vec2(0.5))" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 2U, "rooms[0].lights[1].map rooms[1].lights[1].map", "rooms[0].lights[0].map rooms[1].lights[0].map" },
+		{ "a member array's element", 1U, NULL,
+		  CHOICE_WEB CHOICE_LOOP "c += texture2D(lights[i].maps[1], vec2(0.5))" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 2U, "lights[0].maps lights[1].maps", "lights[0].map lights[1].map" },
+		{ "a member array's computed element", 1U, NULL,
+		  CHOICE_WEB CHOICE_LOOPS "c += texture2D(lights[i].maps[j], vec2(0.5))" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 4U, "lights[0].maps lights[1].maps", "" },
+		{ "a constant struct's computed element", 1U, NULL,
+		  CHOICE_WEB CHOICE_LOOP "c += texture2D(lights[1].maps[i], vec2(0.5))" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 2U, "lights[1].maps", "lights[0].maps" },
+		{ "a struct given to a function", 1U, NULL,
+		  CHOICE_WEB "vec4 f(Light l) { return texture2D(l.map, vec2(0.5)) * l.k; }\n" CHOICE_LOOP "c += f(lights[i])" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 2U, "lights[0].map lights[1].map", "" },
+		{ "a sampler given to a function", 1U, NULL,
+		  CHOICE_WEB CHOICE_LOOP "c += one(lights[i].map)" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 2U, "lights[0].map lights[1].map", "" },
+		{ "a member array given to a function", 1U, NULL,
+		  CHOICE_WEB "vec4 each(sampler2D s[2]) { vec4 r = vec4(0.0); for (int j = 0; j < 2; j++) r += texture2D(s[j], vec2(0.5)); return r; }\n"
+		  CHOICE_LOOP "c += each(lights[i].maps)" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 4U, "lights[0].maps lights[1].maps", "" },
+		{ "a member array's element given to a function", 1U, NULL,
+		  CHOICE_WEB CHOICE_LOOPS "c += one(lights[i].maps[j])" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 4U, "lights[0].maps lights[1].maps", "" },
+		{ "a struct passed on through two functions", 1U, NULL,
+		  CHOICE_WEB "vec4 again(sampler2D s) { return one(s); }\n"
+		  "vec4 f(Light l) { return texture2D(l.map, vec2(0.5)) + again(l.maps[1]); }\n"
+		  "vec4 g(Light l) { return f(l); }\n"
+		  CHOICE_LOOP "c += g(lights[i])" CHOICE_END,
+		  GLSL_STAGE_FRAGMENT, 4U, "lights[0].map lights[1].map lights[0].maps lights[1].maps", "" },
+		{ "a GLSL 4.00 subscript", 0U, "#version 400\nvoid main() { gl_Position = vec4(0.0); }\n",
+		  "#version 400\n" CHOICE_LIGHT "uniform int n;\nout vec4 c;\nvoid main() { c = texture(lights[n].map, vec2(0.5)); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, "lights[0].map lights[1].map", "" },
+		{ "GLSL 4.00's subscripts of a struct and its array", 0U, "#version 400\nvoid main() { gl_Position = vec4(0.0); }\n",
+		  "#version 400\n" CHOICE_LIGHT "uniform int n;\nuniform int m;\nout vec4 c;\nvoid main() { c = texture(lights[n].maps[m], vec2(0.5)); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, "lights[0].maps lights[1].maps", "" },
+		{ "GLSL 4.00's subscripts of two structs", 0U, "#version 400\nvoid main() { gl_Position = vec4(0.0); }\n",
+		  "#version 400\n" CHOICE_ROOMS "uniform int a;\nuniform uint b;\nout vec4 c;\nvoid main() { c = texture(rooms[a].lights[b].map, vec2(0.5)); }\n",
+		  GLSL_STAGE_FRAGMENT, 4U, "rooms[0].lights[0].map rooms[1].lights[1].map", "" },
+		{ "a GLSL 1.10 subscript with a side effect", 0U, CHOICE_VERTEX,
+		  "#version 110\n" CHOICE_LIGHT "uniform int n;\nvoid main() { int i = n; gl_FragColor = texture2D(lights[i++].map, vec2(0.5)) * float(i); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, "lights[0].map lights[1].map", "" },
+		{ "a constant struct given to a function in ES 3.00", 2U, NULL,
+		  "#version 300 es\nprecision mediump float;\n" CHOICE_LIGHT "vec4 f(Light l) { return texture(l.map, vec2(0.5)); }\n"
+		  "out vec4 c;\nvoid main() { c = f(lights[1]); }\n",
+		  GLSL_STAGE_FRAGMENT, 1U, "lights[1].map", "lights[0].map" },
+	};
+	size_t index;
+
+	/* Each choice's lookups and variables. */
+	for (index = 0U; index < sizeof(choices) / sizeof(choices[0]); index++)
+		check_struct_case(&choices[index]);
+
+	/* A struct given by a computed subscript is refused where its sampler would be. */
+	expect_log("struct sampler: a computed struct given to a function in ES 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision mediump float;\n" CHOICE_LIGHT "vec4 f(Light l) { return texture(l.map, vec2(0.5)); }\n"
+		   "uniform int n;\nout vec4 c;\nvoid main() { c = f(lights[n]); }\n",
+		   0, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
+	expect_log("struct sampler: a computed struct array given to a function in ES 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision mediump float;\n" CHOICE_ROOMS "vec4 f(Light l[2]) { return texture(l[0].map, vec2(0.5)); }\n"
+		   "uniform int n;\nout vec4 c;\nvoid main() { c = f(rooms[n].lights); }\n",
+		   0, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
+	expect_version("struct sampler: a computed struct given to a function in GLSL 1.30", 130U,
+		       "#version 130\n" CHOICE_LIGHT "vec4 f(Light l) { return texture(l.map, vec2(0.5)); }\n"
+		       "uniform int n;\nvoid main() { gl_FragColor = f(lights[n]); }\n",
+		       "an array of samplers takes a constant index (GLSL 4.00");
+}
+
+/*
+ * Structs nested past the 16 levels a member can be reached through (a web
+ * page's stop at 4), each with a sampler before its data: the link refuses
+ * them rather than read another member.
+ */
+static void
+test_deep_structs(
+	void)
+{
+	static const struct {
+		const char *name;
+		unsigned depth;
+		const char *function;
+		const char *value;
+		const char *members;
+		const char *message;
+	} cases[] = {
+		{ "a data member 16 levels down", 14U, "", "vec4(u", ".a)", NULL },
+		{ "a data member past 16 levels", 18U, "", "vec4(u", ".a)", "more than 16 levels" },
+		{ "a sampler past 16 levels", 18U, "", "texture2D(u", ".s, vec2(0.5))", "more than 16 levels" },
+		{ "a sampler argument past 16 levels", 18U, "vec4 g(sampler2D s) { return texture2D(s, vec2(0.5)); }\n", "g(u.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.s", ")", "more than 16 levels" },
+		{ "a parameter's data member past 16 levels", 18U, "vec4 f(S18 p) { return vec4(p.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.a); }\n", "f(u", ")", "more than 16 levels" },
+	};
+	struct source source;
+	size_t index;
+	char label[128];
+
+	/* Each case's program. */
+	memset(&source, 0, sizeof(source));
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.length = 0U;
+		deep_shader(&source, cases[index].depth, cases[index].function, cases[index].value, cases[index].members);
+		snprintf(label, sizeof(label), "struct sampler: %s", cases[index].name);
+		expect_program(label, 0U, CHOICE_VERTEX, 0U, source.text, NULL, 0U, cases[index].message);
+	}
+	free(source.text);
+}
+
+/* Writes a fragment shader whose uniform u is depth structs deep, reading value, u's members down, and members. */
+static void
+deep_shader(
+	struct source *source,
+	unsigned depth,
+	const char *function,
+	const char *value,
+	const char *members)
+{
+	char line[128];
+	unsigned level;
+
+	/* The structs, each holding the one before it. */
+	append(source, "#version 110\nstruct S0 { sampler2D s; float a; };\n");
+	for (level = 1U; level <= depth; level++) {
+		/* Samplers in the deepest three only, so that the stage's limit of 16 is not passed. */
+		snprintf(line, sizeof(line), "struct S%u { %sfloat a; S%u m; };\n", level, level < 3U ? "sampler2D s; " : "", level - 1U);
+		append(source, line);
+	}
+
+	/* The uniform, the function and main. */
+	snprintf(line, sizeof(line), "uniform S%u u;\n", depth);
+	append(source, line);
+	append(source, function);
+	append(source, "void main() { gl_FragColor = ");
+	append(source, value);
+	if (function[0] == '\0')
+		append_times(source, ".m", depth);
+	append(source, members);
+	append(source, "; }\n");
 }
 
 #endif

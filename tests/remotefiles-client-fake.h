@@ -23,6 +23,7 @@
 #define FAKE_SHARES		256U
 #define FAKE_RESULTS		16U
 #define FAKE_REQUESTS		64U
+#define FAKE_ANSWERS		16U
 
 /* What the client tells, and what it was asked. */
 struct fake_client {
@@ -48,6 +49,12 @@ struct fake_client {
 	size_t request_count;
 	struct rf_registration saved;
 	uint32_t next_ticket;
+
+	/* The secrets answered, apart from the requests so that none is printed; no_secret for a NULL one. */
+	uint32_t answer_numbers[FAKE_ANSWERS];
+	char answer_secrets[FAKE_ANSWERS][64];
+	int answer_no_secret[FAKE_ANSWERS];
+	size_t answer_count;
 };
 
 extern struct fake_client fake_client;
@@ -57,5 +64,6 @@ struct rf_client *fake_rf_client(void);				/* the one client, for the view's cal
 struct rf_client_server *fake_server(const char *id, const char *name, const char *phase, const char *error);	/* adds one; SFTP at host "host" */
 void fake_server_drop(const char *id);
 int fake_asked(const char *request);				/* how many requests are this line */
+int fake_answered(uint32_t number, const char *secret);		/* how many answers gave this; NULL: no secret */
 
 #endif

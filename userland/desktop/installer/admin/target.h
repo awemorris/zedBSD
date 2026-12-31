@@ -8,10 +8,11 @@
 /*
  * The installed system's settings, written into its root after the units
  * are unpacked: the base unit's default user (uid 1000) replaced by the
- * plan's, the user's password set, root's password locked (or the user's
- * when the system has no sudo), /etc/passkey
- * holding the user's PIN alone, the automatic login, the hostname and sshd
- * kept from root logins.  The edits of the files' texts touch no file, so
+ * plan's, the user's password set (or "*passkey" for a user without one),
+ * root's password locked (or the user's when the system has no sudo and the
+ * user has a password), /etc/passkey holding the user's lines alone (the PIN
+ * or a Secure PIN, and a recovery code's hash), the automatic login, the
+ * hostname and sshd kept from root logins.  The edits of the files' texts touch no file, so
  * the host tests run them alone; the rest open each path one component at a
  * time under the root, never through a symbolic link, and replace a file by
  * a rename.
@@ -35,6 +36,7 @@
 #define TARGET_SHADOW		"etc/shadow"
 #define TARGET_GROUP		"etc/group"
 #define TARGET_PASSKEY		"etc/passkey"
+#define TARGET_PASSKEY_TPM	"usr/libexec/passkey-tpm"
 #define TARGET_SUDO		"usr/bin/sudo"
 #define TARGET_RC_CONF		"etc/rc.conf"
 #define TARGET_SSHD_CONFIG	"etc/ssh/sshd_config"
