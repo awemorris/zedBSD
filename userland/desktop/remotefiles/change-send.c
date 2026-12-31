@@ -463,8 +463,18 @@ change_grown(
 	error = change_look(changes, change, &info);
 	if (error != 0)
 		return error;
-	if (info.kind != RF_KIND_FILE || (change->server_size != CHANGE_UNKNOWN && info.size < change->server_size))
+	if (info.kind != RF_KIND_FILE)
 		return EIO;
+
+	/*
+	 * Only the size the writes made is the change's own: another writer's
+	 * file is left, and its version is not taken for the change's, neither
+	 * here nor by the close.
+	 */
+	if (change->server_size != CHANGE_UNKNOWN && info.size != change->server_size) {
+		change->written = 0;
+		return ESTALE;
+	}
 
 	/* A name that leads to another file is another's. */
 	rf_version_of(&info, &version);

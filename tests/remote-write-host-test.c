@@ -136,6 +136,7 @@ static void test_sync(void);
 static void test_refused(void);
 static void test_other_writer(void);
 static void test_growing(void);
+static void test_growing_other(void);
 static void test_left(void);
 static void test_left_open(void);
 static void test_no_room(void);
@@ -188,6 +189,7 @@ main(
 	run_case("refused", test_refused);
 	run_case("other writer", test_other_writer);
 	run_case("growing", test_growing);
+	run_case("growing, another writer", test_growing_other);
 	run_case("left", test_left);
 	run_case("left open", test_left_open);
 	run_case("no room", test_no_room);
@@ -1419,6 +1421,57 @@ test_growing(void)
 	expect("grow: nothing left", wait_records(&rig, 0U));
 	rig_close(&rig);
 	free_bytes(&want);
+}
+
+/*
+ * Another writer appends after a unit of a growing file was written and before
+ * the server is looked at: the bytes there are theirs and stay.
+ */
+static void
+test_growing_other(void)
+{
+	struct rf_fake_plan plan;
+	struct rig rig;
+	struct fake_file *file;
+	struct bytes want;
+	struct bytes head;
+	struct bytes theirs;
+	int64_t until;
+
+	rf_fake_reset("gmore");
+	fill_bytes(&want, 0U, 20U);
+	put("gmore", "log", &want);
+	free_bytes(&want);
+	fill_bytes(&want, 2U * UNIT + 10U, 20U);
+	rig_start(&rig, "gmore", "gmore", 1);
+
+	file = open_file(&rig, "log", 0U);
+	expect_number("gmore: write", write_range(file, 0, want.data, want.size), 0);
+	fake_flush(file);
+
+	/* Each call is slow, so the other writer comes between the write and the look. */
+	rf_fake_plain(&plan);
+	plan.delay_ms = 300;
+	rf_fake_set(rig.host, &plan);
+	head.data = want.data;
+	head.size = 2U * UNIT;
+	until = now_ms() + 5000;
+	while (server_has("gmore", "log", &head) == 0 && now_ms() < until)
+		sleep_ms(5);
+	expect("gmore: whole units arrive", server_has("gmore", "log", &head));
+	fill_bytes(&theirs, 2U * UNIT + 100U, 21U);
+	memcpy(theirs.data, want.data, 2U * UNIT);
+	put("gmore", "log", &theirs);
+	sleep_ms(500);
+	plan_plain(&rig);
+
+	fake_close(file);
+	expect("gmore: blocked", wait_unsent(&rig, 0U, 1U));
+	expect("gmore: theirs stays", server_has("gmore", "log", &theirs));
+	expect("gmore: mine is kept", edit_has(&rig, "log", &want));
+	rig_close(&rig);
+	free_bytes(&want);
+	free_bytes(&theirs);
 }
 
 /* A mount closed with a change not sent keeps it; the next one counts it and does not send it. */
