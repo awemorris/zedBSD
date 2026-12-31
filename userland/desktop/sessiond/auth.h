@@ -59,6 +59,7 @@
 #define SESSIOND_STYLE_PASSWORD		0
 #define SESSIOND_STYLE_PIN		1
 #define SESSIOND_STYLE_FIDO2		2
+#define SESSIOND_STYLE_RECOVERY		3	/* a change's confirmation alone; no line of the greeter or the session names it */
 
 /* The requests of the greeter and the session that are about credentials. */
 enum sessiond_command {
@@ -74,8 +75,14 @@ enum sessiond_command {
 	SESSIOND_COMMAND_SETOPTIONS,
 	SESSIOND_COMMAND_KEYOWNER,
 	SESSIOND_COMMAND_SETMETHODS,
+	/* What sessiond itself asks (confirm.c), no line's words. */
+	SESSIOND_COMMAND_PROVE,
+	SESSIOND_COMMAND_SET_PIN,
 	SESSIOND_COMMAND_COUNT
 };
+
+/* The commands that have a line's words. */
+#define SESSIOND_COMMAND_LINES		SESSIOND_COMMAND_PROVE
 
 /*
  * The file that keeps the PIN's wrong tries in a row across restarts (root's
@@ -158,6 +165,11 @@ struct sessiond_exchange {
 	/* A login that passkey granted (the greeter's): the account, in the greeter's login. */
 	int logged_in;
 	struct sessiond_account *login;
+	/* 1 for an exchange that answers its owner and not the socket; told is its answer, until it is taken. */
+	int asked;
+	char told[SESSIOND_LINE_MAX];
+	/* How long passkey may take for this request, 0 for the request's own time. */
+	long long timeout_ms;
 };
 
 void sessiond_exchange_init(struct sessiond_exchange *exchange, int socket, const struct sessiond_account *owner, struct sessiond_account *login);
@@ -166,6 +178,15 @@ void sessiond_exchange_tick(struct sessiond_exchange *exchange);
 int sessiond_exchange_fd(const struct sessiond_exchange *exchange);
 int sessiond_exchange_busy(const struct sessiond_exchange *exchange);
 void sessiond_exchange_stop(struct sessiond_exchange *exchange);
+
+/*
+ * For an exchange of sessiond's own (confirm.c): starts a request, takes its
+ * answer once, whether a PIN may be tried now, and stops passkey.
+ */
+int sessiond_exchange_ask(struct sessiond_exchange *exchange, enum sessiond_command command, int style, char *first, char *second, long long timeout_ms);
+int sessiond_exchange_told(struct sessiond_exchange *exchange, char *answer, size_t size);
+int sessiond_exchange_pin_allowed(struct sessiond_exchange *exchange);
+void sessiond_exchange_cancel(struct sessiond_exchange *exchange);
 
 /*
  * When the person last signed in or unlocked the screen by typing a secret
