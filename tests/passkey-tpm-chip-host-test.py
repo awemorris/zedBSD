@@ -308,7 +308,7 @@ def enrol_waits(test):
         run = test.run(chip, enrol=word)
         test.expect(word, chip, run, [(PARENT, 0)], never=(START, CREATE, LOAD, SIGN), answered=False)
     chip = test.chip()
-    run = test.run(chip, close=True, enrol="go")
+    run = test.run(chip, enrol="close")
     test.expect("closed", chip, run, [], never=(START, CREATE, LOAD, SIGN))
     test.row("enrolment without the go: no further record, no session, Create or Sign, nothing left")
 
