@@ -705,8 +705,10 @@ A change keeps the whole file on the disk until the server has it:
    change.
 3. **Release**: the bytes are flushed, the record says `CLOSED`, and one of two
    sender threads sends the file.  It writes into the server's file only while
-   that file is the version the change began from, and only the units whose
-   hash differs, then the size and the flush, sets the time on the open file,
+   that file is the version the change began from: first what the file grew by
+   past the server's end, then only the units whose hash differs, then the size
+   (cut only after another look at the open file) and the flush, sets the time
+   on the open file,
    and closes it.  The version becomes the change's own only from what the open
    file tells, when the size is one the change's writing can have left; a look
    at the name then checks that it shows that version.  A version that is not
@@ -728,8 +730,8 @@ A change keeps the whole file on the disk until the server has it:
    flush, then answers.  After 45 seconds it answers 0 when the sending went on
    in the last 15 seconds (the bytes are durable here and are still sent), else
    `ETIMEDOUT`; while the server is away, `ENETUNREACH`; a refusal, its errno.
-5. **A file that stays open and grows** is sent every 10 seconds: only the
-   whole 64 KiB units past what the server has.
+5. **A file that stays open and grows** is sent every 10 seconds: only what it
+   has past the server's end, up to its last whole 64 KiB unit.
 6. **When the server has it**, the record says `SENT`, the file moves back to
    the copies, and the name keeps the times the programs saw for as long as the
    server's version stays the same.

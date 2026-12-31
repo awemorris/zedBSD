@@ -290,6 +290,7 @@ rf_change_mark_sending(
 	error = rf_change_save_record(changes, change);
 	if (error != 0) {
 		change->edit->sending = 0;
+		change->restore_size = CHANGE_UNKNOWN;
 		return error;
 	}
 

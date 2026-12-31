@@ -5685,45 +5685,73 @@ test_no_room_overwriting(void)
 	printf("no room over what was there: the grown file is left as it is\n");
 }
 
-/* A cut connection while the growth is sent: it goes on from what the server has. */
+/*
+ * The sending of the growth stopped goes on from what the server has: after a
+ * cut before anything arrived, and after giving way to a write.  A cut after
+ * bytes arrived loses the version told, and the change stops.
+ */
 static void
 test_grown_resumed(void)
 {
-	static const struct {
-		int mode;
-		uint64_t third;
-	} cases[] = {
-		{ SPY_CUT_BEFORE, 56U },
-		{ SPY_CUT_AFTER, 72U },
-	};
 	struct world world;
 	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
 	unsigned char *mine;
 	size_t size;
-	unsigned which;
+	int descriptor;
+	int which;
 
-	for (which = 0; which < sizeof(cases) / sizeof(cases[0]); which++) {
+	for (which = 0; which < 3; which++) {
 		world_open(&world, 2, 20);
 		server_put(&world, "a.txt", 40U * UNIT, 1);
 		content_open(&world, "a.txt", &content);
 		content_begin(&world, &content);
 		content_write(&content, 0, 80U * UNIT, 2);
-		mine = content_bytes(&content, &size);
-		spy_plan(SPY_WRITE, 2, cases[which].mode, 0, 0);
+		CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+		spy_plan(0, 0, SPY_PASS, 0, 0);
+		if (which == 0) {
+			spy_plan(SPY_WRITE, 1, SPY_CUT_BEFORE, 0, 0);
+		} else if (which == 1) {
+			(void)pthread_mutex_lock(&spy.lock);
+			spy.write_delay_ms = 300;
+			(void)pthread_mutex_unlock(&spy.lock);
+		} else {
+			spy_plan(SPY_WRITE, 2, SPY_CUT_AFTER, 0, 0);
+		}
 		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
-		CHECK(wait_ended(&world, 1, LONG_MS));
-		CHECK(server_is(&world, "a.txt", mine, size));
-		(void)pthread_mutex_lock(&spy.lock);
-		CHECK(spy.writes >= 3U);
-		CHECK(spy.write_offset[0] == 40U * UNIT);
-		CHECK(spy.write_offset[1] == 56U * UNIT);
-		CHECK(spy.write_offset[2] == cases[which].third * UNIT);
-		(void)pthread_mutex_unlock(&spy.lock);
+		if (which == 1) {
+			wait_calls(SPY_WRITE, 2);
+			CHECK(rf_changes_modify(world.changes, joined) == 0);
+			(void)pthread_mutex_lock(&spy.lock);
+			spy.write_delay_ms = 0;
+			(void)pthread_mutex_unlock(&spy.lock);
+		} else {
+			CHECK(rf_changes_modify(world.changes, joined) == 0);
+		}
+		content_write(&content, 10, 100, 3);
+		mine = content_bytes(&content, &size);
+		rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+		if (which == 2) {
+			CHECK(wait_stopped(&world));
+			CHECK(stopped_with(&world, ESTALE));
+			CHECK(spy_calls(SPY_RESIZE) == 0U);
+			CHECK(local_holds(&world, mine, size));
+		} else {
+			CHECK(wait_ended(&world, 1, LONG_MS));
+			CHECK(server_is(&world, "a.txt", mine, size));
+			(void)pthread_mutex_lock(&spy.lock);
+			CHECK(spy.write_offset[0] == 40U * UNIT);
+			CHECK(spy.write_offset[1] == (which == 0 ? 40U * UNIT : 56U * UNIT));
+			CHECK(which == 0 || spy.write_offset[2] == 56U * UNIT);
+			(void)pthread_mutex_unlock(&spy.lock);
+		}
+		(void)close(descriptor);
 		free(mine);
 		content_close(&content);
 		world_close(&world);
 	}
-	printf("cut while the growth is sent: from the server's end on\n");
+	printf("the growth stopped: sent on from the server's end; a lost handle stops the change\n");
 }
 
 /*

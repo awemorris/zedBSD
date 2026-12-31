@@ -11,8 +11,10 @@
  * server's file and its version are change-file.c's; a handle left to be
  * closed is closed before anything else is sent through the server's file.
  *
- * A file that stays open and grows is sent every grow_ms, only the whole units
- * past what the server has; it is never blocked by that.
+ * What a file grew by past the server's end is sent before anything is written
+ * over what was there, so that a server without room for it keeps what it had.
+ * A file that stays open and grows is sent every grow_ms, only what it has past
+ * the server's end in whole units; it is never blocked by that.
  *
  * A change whose bytes the disk here may have lost is never sent again.  The
  * bytes are flushed before they are sent, the units of a growing file too.
@@ -421,8 +423,8 @@ change_run(
 }
 
 /*
- * Sends the whole units that a file still being written has grown past what
- * the server has, without a flush, a close or a time.  A server's file that is
+ * Sends what a file still being written has grown past what the server has, up
+ * to its last whole unit, without a flush, a close or a time.  A server's file that is
  * not the one known is left for the release to find.  The caller has the
  * change.
  */
@@ -434,7 +436,7 @@ change_grow(
 	struct rf_changes *changes;
 	struct stat status;
 	uint64_t size;
-	uint64_t first;
+	uint64_t whole;
 	int looked;
 	int error;
 
@@ -451,7 +453,8 @@ change_grow(
 	size = (uint64_t)status.st_size;
 
 	/* Nothing past what the server has is asked about nothing. */
-	if (change->size_low == change->size_high && size / RF_UNIT <= (change->size_low + RF_UNIT - 1U) / RF_UNIT)
+	whole = size / RF_UNIT * RF_UNIT;
+	if (change->size_low == change->size_high && whole <= change->size_low)
 		return;
 
 	/*
@@ -477,10 +480,8 @@ change_grow(
 
 	rf_change_fit(change, size);
 	error = rf_change_open_file(changes, change);
-	if (error == 0) {
-		first = (change->size_low + RF_UNIT - 1U) / RF_UNIT;
-		error = rf_change_send_grown(sender, change, first, size / RF_UNIT);
-	}
+	if (error == 0 && change->size_low == change->size_high)
+		error = rf_change_send_grown(sender, change, change->size_low, whole, 1);
 
 	/* What was written whole is checked before the handle is kept; a partial sending closes it. */
 	if (error == 0 && change->written != 0)
@@ -686,8 +687,9 @@ rf_change_disk(
 }
 
 /*
- * One round: compares the server's file, writes what differs, sets the size,
- * and closes or flushes.  Returns 1 when the change was freed.
+ * One round: compares the server's file, writes what the file grew by and then
+ * what differs, sets the size, and closes or flushes.  Returns 1 when the
+ * change was freed.
  */
 static int
 change_send(
@@ -734,10 +736,20 @@ change_send(
 	closed = 0;
 	memset(&info, 0, sizeof(info));
 	error = rf_change_open_file(changes, change);
+
+	/* What the file grew by goes first; without room for it, what was there is still as it was. */
+	if (error == 0 && change->size_low == change->size_high && change->size_low < size)
+		error = rf_change_send_grown(sender, change, change->size_low, size, 0);
 	if (error == 0)
 		error = rf_change_send_units(sender, change, size);
-	if (error == 0 && (change->size_low != size || change->size_high != size))
-		error = rf_change_resize_file(changes, change, size);
+	if (error == 0 && (change->size_low != size || change->size_high != size)) {
+		/* The file is cut only after another look, so that what another appended meanwhile is not cut off. */
+		error = rf_change_look_handle(changes, change);
+		if (error == 0) {
+			change->restore_size = CHANGE_UNKNOWN;
+			error = rf_change_resize_file(changes, change, size);
+		}
+	}
 	if (error == 0)
 		error = change_finish(changes, change, size, epoch, &info, &closed);
 	if (error != 0) {
@@ -802,6 +814,7 @@ change_finish(
 		if (error != 0)
 			return error;
 		change->edit->sending = 0;
+		change->restore_size = CHANGE_UNKNOWN;
 		error = rf_change_save_record(changes, change);
 		if (error != 0)
 			return error;
@@ -835,6 +848,7 @@ change_finish(
 
 	/* What the closed handle held is the change's own: kept before anything else can fail. */
 	change->edit->sending = 0;
+	change->restore_size = CHANGE_UNKNOWN;
 	error = rf_change_save_record(changes, change);
 	if (error != 0)
 		return error;

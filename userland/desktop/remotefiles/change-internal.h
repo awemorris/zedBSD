@@ -66,6 +66,9 @@
 #define CHANGE_FLUSH_MOST_MS	600000
 #define CHANGE_FLUSH_RATE	(1024U * 1024U)
 
+/* A size that is not known. */
+#define CHANGE_UNKNOWN		UINT64_MAX
+
 /* What a sender does with a change. */
 enum change_job {
 	CHANGE_JOB_ROUND,	/* the disk's part, then a round of sending */
@@ -148,6 +151,7 @@ struct rf_change {
 	int known;			/* the hashes hold although sending is set: the handle was closed and told its version */
 	uint64_t size_low;		/* the server's file is at least this long, if only the change wrote it */
 	uint64_t size_high;		/* and at most this; the same as size_low: known */
+	uint64_t restore_size;		/* the server's file up to here is as it was before anything was sent, which was all of it; CHANGE_UNKNOWN */
 	uint64_t loose;			/* bytes written since a flush last went well */
 	int touched;			/* a call that changes the server's file was about to be made */
 	struct change_unit *units;
@@ -230,6 +234,6 @@ void rf_change_fit(struct rf_change *change, uint64_t size);
 void rf_change_forget(struct rf_change *change);
 void rf_change_forget_beyond(struct rf_change *change, uint64_t size);
 int rf_change_send_units(struct change_sender *sender, struct rf_change *change, uint64_t size);
-int rf_change_send_grown(struct change_sender *sender, struct rf_change *change, uint64_t first, uint64_t end);
+int rf_change_send_grown(struct change_sender *sender, struct rf_change *change, uint64_t from, uint64_t end, int growing);	/* bytes; growing: whole units only, and stops for an fsync and a release too */
 
 #endif
