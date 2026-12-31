@@ -23,7 +23,6 @@
 static int transition_collect(const struct layout_tree *tree, const struct layout_box *box, struct layout_transition *transition, int old_state, int depth);
 static struct layout_transition_name *transition_add(struct layout_transition *transition, struct vm_string *name);
 static void transition_rect(const struct layout_box *box, struct layout_rect *rect);
-static float transition_ease(float progress, const struct vm_string *timing);
 static void transition_sort(const struct layout_tree *tree, struct layout_transition *transition);
 
 /* Tells whether a box may be captured by a name of its own: a block, a replaced box or an inline one of an element or of a pseudo-element. */
@@ -128,9 +127,13 @@ layout_transition_release(
 {
 	size_t index;
 
-	for (index = 0; index < transition->count; index++)
+	for (index = 0; index < transition->count; index++) {
 		paint_snapshot_release(transition->names[index].old_image);
+		free(transition->names[index].look);
+		free(transition->names[index].old_backdrop);
+	}
 	free(transition->names);
+	free(transition->rules);
 	memset(transition, 0, sizeof(*transition));
 }
 
@@ -482,87 +485,4 @@ transition_sort(
 	}
 	free(keys);
 	wb_vector_release(&order);
-}
-
-/* Applies a timing function (the style's text, its computed form; NULL is ease) to a progress from 0 to 1. */
-static float
-transition_ease(
-	float progress,
-	const struct vm_string *timing)
-{
-	return css_timing_apply(css_timing_item(timing, 0), progress);
-}
-
-/* The seconds the pseudo-elements that have no clock of an animation have moved for (none for a paused one of a style that is known). */
-float
-layout_transition_elapsed(
-	const struct layout_transition *transition,
-	const struct css_style *style)
-{
-	if (style != NULL && style->animation_paused)
-		return 0.0f;
-	return transition->elapsed;
-}
-
-/*
- * How far an animation of a pseudo-element has run, 0 to 1 and eased, once the transition has run for elapsed
- * seconds: it fills both ways, so before its start it is at 0 and after its end at 1.  The time runs by the page's clock; a script
- * that sets it holds it there (every animation of the tree is at it, paused or not).
- */
-float
-layout_transition_progress(
-	const struct css_style *style,
-	float elapsed)
-{
-	float seconds;
-	float progress;
-
-	seconds = elapsed;
-	seconds -= style->animation_delay;
-	if (style->animation_duration <= 0.0f)
-		progress = seconds >= 0.0f ? 1.0f : 0.0f;
-	else
-		progress = seconds / style->animation_duration;
-	if (progress < 0.0f)
-		progress = 0.0f;
-	if (progress > 1.0f)
-		progress = 1.0f;
-	return transition_ease(progress, style->animation_timing);
-}
-
-/*
- * Finds the border box of a group at the time the animation of its pseudo-element has reached: the new state's
- * when it has no animation, between the old and the new by the ease timing function otherwise.  A name with one
- * state only keeps its place.  Returns whether a rectangle was found.
- */
-int
-layout_transition_group_rect(
-	const struct layout_transition_name *name,
-	const struct css_style *style,
-	float elapsed,
-	struct layout_rect *rect)
-{
-	float progress;
-
-	if (!name->has_old && !name->has_new)
-		return 0;
-	if (!name->has_old) {
-		*rect = name->new_rect;
-		return 1;
-	}
-	if (!name->has_new) {
-		*rect = name->old_rect;
-		return 1;
-	}
-	if (style->animation_name == NULL) {
-		*rect = name->new_rect;
-		return 1;
-	}
-
-	progress = layout_transition_progress(style, elapsed);
-	rect->x = name->old_rect.x + (layout_unit)((float)(name->new_rect.x - name->old_rect.x) * progress);
-	rect->y = name->old_rect.y + (layout_unit)((float)(name->new_rect.y - name->old_rect.y) * progress);
-	rect->width = name->old_rect.width + (layout_unit)((float)(name->new_rect.width - name->old_rect.width) * progress);
-	rect->height = name->old_rect.height + (layout_unit)((float)(name->new_rect.height - name->old_rect.height) * progress);
-	return 1;
 }

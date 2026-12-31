@@ -11103,6 +11103,8 @@ values_single(
 			} else if (css_ident_equal(&tokens[at], "light")) {
 				bits |= CSS_COLOR_SCHEME_LIGHT;
 			} else if (css_ident_equal(&tokens[at], "dark")) {
+				if ((bits & (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK)) == 0)
+					bits |= CSS_COLOR_SCHEME_DARK_FIRST;
 				bits |= CSS_COLOR_SCHEME_DARK;
 			}
 			words_seen++;

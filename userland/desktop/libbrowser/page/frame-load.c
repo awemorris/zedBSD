@@ -9725,6 +9725,7 @@ frame_view_transition_held(
 	const struct layout_box *box;
 	uint64_t epoch0;
 	size_t index;
+	int changed;
 	int error;
 
 	entry = frame_cache_current(page, element);
@@ -9782,6 +9783,10 @@ frame_view_transition_held(
 			}
 			error = paint_transition_capture(tree, &entry->transition, box, &name->old_image);
 		}
+
+		/* What the rules take of the old state, read while its boxes are held. */
+		if (error == 0)
+			error = page_view_transition_look(window->document, &entry->transition, tree->root, 1, &changed);
 		page_child_tree_unref(record);
 		if (error != 0) {
 			layout_transition_release(&entry->transition);
@@ -9805,6 +9810,13 @@ frame_view_transition_held(
 		return 0;
 	}
 	error = layout_transition_measure(&record->tree, &entry->transition, 0);
+
+	/* The rules of the names, from the new state's styles. */
+	window = bind_frame_child(&element->node);
+	if (error == 0 && window != NULL)
+		error = page_view_transition_look(window->document, &entry->transition, record->tree.root, 0, &changed);
+	if (error == 0)
+		error = page_view_transition_rules(&entry->transition, &changed);
 	page_child_tree_unref(record);
 	if (error != 0) {
 		layout_transition_release(&entry->transition);
@@ -9812,7 +9824,6 @@ frame_view_transition_held(
 		return 0;
 	}
 	entry->transition.show = 1;
-	entry->transition.elapsed = 0.0f;
 	entry->generation++;
 	return 1;
 }

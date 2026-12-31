@@ -356,9 +356,11 @@ geometry_pseudo_child(
 	if (first == NULL)
 		return NULL;
 
-	/* The children made for it. */
+	/* The children made for it, or the view transition tree's root box under the root element's. */
 	for (child = first->first_child; child != NULL; child = child->next) {
 		if (child->pseudo == pseudo && child->kind == LAYOUT_BLOCK)
+			return child;
+		if (child->vt_tree && pseudo == CSS_PSEUDO_ELEMENT_VT_ROOT && CSS_PSEUDO_KIND(child->vt_pseudo) == pseudo)
 			return child;
 	}
 

@@ -6434,37 +6434,6 @@ css_motions_transition_framed(
 	motions->transition_framed = 1;
 }
 
-/*
- * Gives the time the first animation of an element's pseudo-element has run by its clock, in seconds; 0 when it has none.
- */
-int
-css_motions_pseudo_elapsed(
-	const struct css_motions *motions,
-	const struct dom_element *element,
-	int pseudo,
-	float *seconds)
-{
-	const struct motion_record *record;
-	const struct motion_clock *clock;
-	int index;
-
-	if (motions == NULL)
-		return 0;
-	record = motion_find_pseudo(motions, element, pseudo);
-	if (record == NULL)
-		return 0;
-
-	/* The first name of its animation-name that has a clock. */
-	for (index = 0; index < record->anim_count; index++) {
-		clock = &record->anim[index];
-		if (clock->name == NULL || clock->cancelled)
-			continue;
-		*seconds = (float)motion_clock_elapsed(clock, motion_now(motions));
-		return 1;
-	}
-	return 0;
-}
-
 /* A layout begins: the records made from now on are of its epoch. */
 void
 css_motions_layout_begin(

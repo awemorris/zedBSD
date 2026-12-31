@@ -8,6 +8,8 @@
   if (typeof document !== 'undefined' && typeof g.Document === 'function' && !g.Document.prototype.startViewTransition) (function () {
     var VT = {};
     var current = null;
+    // The skipped transitions whose update callbacks wait for their tasks: the next capture runs after them.
+    var skippedWaiting = 0;
     // The update callback of each transition: { f: the function, t: native.incumbent() of the script that started the
     // transition }, the realm of that script being the incumbent while f runs (HTML's callback context).
     var UPDATES = new SAFE_WEAK_MAP();
@@ -79,7 +81,10 @@
         native.viewTransition(0);
         native.viewTransitionActive(0, []);
       }
-      if (wasPending) SET_TIMEOUT(function () { callUpdate(t); }, 0);
+      if (wasPending) {
+        skippedWaiting++;
+        SET_TIMEOUT(function () { skippedWaiting--; callUpdate(t); }, 0);
+      }
       t._ready.reject(reason);
       PROMISE_THEN(t._done.promise, function () { t._finished.resolve(undefined); }, function (e) { t._finished.reject(e); });
       if (!wasPending && !t._updated) callUpdate(t);
@@ -105,10 +110,10 @@
       }
       t._ready.resolve(undefined);
       // The animations of the pseudo-elements run by the page's clock from now, a frame each; the transition ends at the frame they all have
-      // finished (one paused, or infinite, does not).
-      var frame = function () {
+      // finished (one paused, or infinite, does not), and not in the first one, so that a script sees the tree once even with no animation.
+      var frames = 0, frame = function () {
         if (t._phase === 'done') return;
-        if (vtUnfinishedHook !== null && vtUnfinishedHook()) {
+        if (frames++ === 0 || (vtUnfinishedHook !== null && vtUnfinishedHook())) {
           REQUEST_ANIMATION_FRAME(frame);
           return;
         }
@@ -143,8 +148,13 @@
       native.frameHold(1);
       PROMISE_THEN(t._done.promise, function () { native.frameHold(0); }, function () { native.frameHold(0); });
       // The end of the rendering update that runs or comes next: the old state is captured, then the callback runs and the new state is made.
-      native.renderingEnd(function () {
+      // The callbacks of the transitions skipped before their capture run first, in their tasks, so the capture waits for the next update.
+      var capture = function () {
         if (t._phase === 'done') return;
+        if (skippedWaiting > 0) {
+          native.renderingEnd(capture);
+          return;
+        }
         if (!native.viewTransition(1)) {
           skip(t, new DOMException('Skipped view transition due to an invalid state.', 'InvalidStateError'));
           return;
@@ -160,7 +170,8 @@
           // The new state is made as soon as the callback has settled, before the frame callbacks it asked for run.
           PROMISE_THEN(t._done.promise, function () { activate(t); }, function (e) { skip(t, e); });
         }, 0);
-      });
+      };
+      native.renderingEnd(capture);
       return t;
     };
     OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'activeViewTransition', { get: function () { return current; }, configurable: true, enumerable: true });

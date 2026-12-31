@@ -69,6 +69,9 @@
 #define CASCADE_DEFAULT_VIEWPORT_WIDTH	1024.0f
 #define CASCADE_DEFAULT_VIEWPORT_HEIGHT	768.0f
 
+/* How many of a view transition's earlier rules are kept while styles computed with them may still be in a tree. */
+#define CASCADE_TRANSITION_RETIRED	8U
+
 /*
  * How deep var(), attr() and if() are followed into one another (one deeper is invalid), and the most tokens one value is replaced
  * by (more is invalid: a value that doubles itself would not end).
@@ -954,6 +957,14 @@ struct css_engine {
 	css_base_url_resolver base_url_resolve;
 	void *base_url_context;
 	struct wb_vector sheets;
+	/*
+	 * The user agent's rules for the view transition that is shown (css_engine_set_transition_rules), the text they were read from,
+	 * and the ones read before them, which styles computed with them may still point into until the next transition shows.
+	 */
+	struct css_sheet *transition_sheet;
+	uint16_t *transition_text;
+	size_t transition_length;
+	struct wb_vector transition_retired;
 	/* The sheets the engine holds, a table of open addressing by their addresses (held_capacity places, a power of two; held_count taken). */
 	struct cascade_held *held;
 	size_t held_capacity;
@@ -1845,7 +1856,6 @@ static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_motion_key(const struct css_engine *engine, int pseudo);
-static int cascade_translate_pending(const struct css_style *style);
 static void cascade_highlight_filter(struct css_engine *engine, struct wb_vector *list);
 static void cascade_letter_filter(struct wb_vector *list);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
@@ -1926,6 +1936,8 @@ static int cascade_decoration_stops(const struct dom_element *element, const str
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
 static void cascade_sheet_leave(struct css_engine *engine);
+static int cascade_collect_transition(struct css_engine *engine, struct dom_element *element, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
+static void cascade_transition_release(struct css_engine *engine);
 static int cascade_share_hint_named(const struct dom_element *element, const struct dom_attribute *attribute);
 static int cascade_share_inline(struct css_engine *engine, const struct dom_element *element, const struct css_declaration **declarations, size_t *count);
 static void cascade_share_begin(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share);
@@ -2670,6 +2682,8 @@ css_engine_create(
 		return ENOMEM;
 	}
 
+	wb_vector_init(&created->transition_retired, sizeof(struct css_sheet *));
+
 	/* Makes the table of the shared values the computed styles point at. */
 	error = css_intern_create(&created->intern);
 	if (error != 0) {
@@ -2740,6 +2754,7 @@ css_engine_destroy(
 	/* Frees the lists, the buffers and the engine. */
 	cascade_query_cache_release(engine->query_cache);
 	engine->query_cache = NULL;
+	cascade_transition_release(engine);
 	wb_vector_release(&engine->sheets);
 	wb_vector_release(&engine->sheets_before);
 	wb_vector_release(&engine->media_texts);
@@ -7453,16 +7468,6 @@ cascade_pseudo_moves(
 	return pseudo == CSS_PSEUDO_ELEMENT_BEFORE || pseudo == CSS_PSEUDO_ELEMENT_AFTER || pseudo == CSS_PSEUDO_ELEMENT_BACKDROP;
 }
 
-/* Whether a style's transform is the translation a view transition group's starts with, which the layout places. */
-static int
-cascade_translate_pending(
-	const struct css_style *style)
-{
-	return style->transform_op_count == 1 && style->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
-	    (style->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING ||
-	    style->transform_ops[0].length[1].value == CSS_VT_TRANSLATE_PENDING);
-}
-
 /* The number the motions keep a pseudo-element's records under: a view transition's has its name's number (CSS_PSEUDO_NAMED). */
 static int
 cascade_motion_key(
@@ -8248,6 +8253,98 @@ css_engine_set_view_transition(
 }
 
 /*
+ * Gives the engine the user agent's rules for the pseudo-elements of the view transition that is shown, as text (length 0: none),
+ * read as they are only when they change.  Only the styles of those pseudo-elements and the look-up of their @keyframes read them, so
+ * no element's style is computed again.
+ */
+int
+css_engine_set_transition_rules(
+	struct css_engine *engine,
+	const uint16_t *units,
+	size_t length)
+{
+	struct css_sheet *made;
+	struct css_sheet **retired;
+	uint16_t *text;
+	size_t index;
+	int error;
+
+	/* The same text as before: the rules stand. */
+	engine = engine->home;
+	if (length == engine->transition_length &&
+	    (length == 0U || memcmp(units, engine->transition_text, length * sizeof(*units)) == 0))
+		return 0;
+
+	/* The rules of an earlier transition are let go as a new one's come: its tree and what was styled with it are long gone. */
+	if (engine->transition_sheet == NULL) {
+		for (index = 0; index < engine->transition_retired.count; index++) {
+			retired = wb_vector_at(&engine->transition_retired, index);
+			css_sheet_destroy(*retired);
+		}
+		wb_vector_clear(&engine->transition_retired);
+	}
+
+	/* The new rules are read before the old are set aside, so that a failure keeps what stands. */
+	made = NULL;
+	text = NULL;
+	if (length != 0U) {
+		text = malloc(length * sizeof(*text));
+		made = calloc(1, sizeof(*made));
+		if (text == NULL || made == NULL) {
+			free(text);
+			free(made);
+			return ENOMEM;
+		}
+		memcpy(text, units, length * sizeof(*text));
+		error = css_parse_sheet(engine->heap, text, length, CSS_ORIGIN_USER_AGENT, 0, made);
+		if (error != 0) {
+			css_sheet_release(made);
+			free(made);
+			free(text);
+			return error;
+		}
+	}
+
+	/*
+	 * The ones that stood are kept aside (with no memory for that they stay in memory for good, as styles may point into them).  A
+	 * moving element can change the rules at each frame, and a tree is laid out again from the new ones at once, so only a few are kept.
+	 */
+	if (engine->transition_sheet != NULL)
+		(void)wb_vector_push(&engine->transition_retired, &engine->transition_sheet);
+	if (engine->transition_retired.count > CASCADE_TRANSITION_RETIRED) {
+		retired = wb_vector_at(&engine->transition_retired, 0);
+		css_sheet_destroy(*retired);
+		memmove(retired, retired + 1, (engine->transition_retired.count - 1U) * sizeof(*retired));
+		engine->transition_retired.count--;
+	}
+	free(engine->transition_text);
+	engine->transition_sheet = made;
+	engine->transition_text = text;
+	engine->transition_length = length;
+	return 0;
+}
+
+/* Lets the view transition's rules go, the ones set aside too. */
+static void
+cascade_transition_release(
+	struct css_engine *engine)
+{
+	struct css_sheet **retired;
+	size_t index;
+
+	for (index = 0; index < engine->transition_retired.count; index++) {
+		retired = wb_vector_at(&engine->transition_retired, index);
+		css_sheet_destroy(*retired);
+	}
+	wb_vector_release(&engine->transition_retired);
+	css_sheet_destroy(engine->transition_sheet);
+	free(engine->transition_text);
+	engine->transition_sheet = NULL;
+	engine->transition_text = NULL;
+	engine->transition_length = 0;
+}
+
+/*
  * Computes the style of a view transition pseudo-element of an element (the root): the rules for the pseudo-element
  * of that name (NULL for ::view-transition) whose classes the group has, and the style it inherits from.
  */
@@ -8298,20 +8395,6 @@ css_engine_compute_vt_pseudo(
 	error = css_engine_compute_pseudo(engine, element, pseudo, parent, style);
 	engine->work.vt_names = 0;
 	return error;
-}
-
-/* The time the first animation of a view transition's pseudo-element has run (css_motions_pseudo_elapsed, of the engine's motions). */
-int
-css_engine_pseudo_elapsed(
-	const struct css_engine *engine,
-	const struct dom_element *element,
-	int pseudo,
-	float *seconds)
-{
-	int found;
-
-	found = css_motions_pseudo_elapsed(engine->motions, element, pseudo, seconds);
-	return found;
 }
 
 /*
@@ -8950,7 +9033,6 @@ cascade_compute(
 	struct css_style *style,
 	int pseudo)
 {
-	struct css_transform_op pending;
 	struct cascade_match *matches;
 	const struct cascade_match *applied;
 	struct wb_vector list;
@@ -9015,19 +9097,6 @@ cascade_compute(
 	engine->work.bg_pending = 0;
 	engine->work.mask_pending = 0;
 	engine->work.anim_pending = 0;
-
-	/* A view transition group begins with the UA's transform, which the author's rules may replace. */
-	if (pseudo == CSS_PSEUDO_ELEMENT_VT_GROUP && engine->work.vt_names) {
-		memset(&pending, 0, sizeof(pending));
-		pending.kind = CSS_TRANSFORM_TRANSLATE;
-		pending.length[0].unit = CSS_UNIT_PX;
-		pending.length[0].value = CSS_VT_TRANSLATE_PENDING;
-		pending.length[1] = pending.length[0];
-		if (cascade_intern_transforms(engine, &pending, 1, &style->transform_ops) == 0) {
-			style->transform_op_count = 1;
-			style->transform_set = 1;
-		}
-	}
 
 	/* Notes whether the element is a box inside a progress bar or a meter. */
 	inside = 0;
@@ -11460,6 +11529,13 @@ cascade_collect(
 		ordered = 1;
 	}
 
+	/* The rules of the view transition's names, for its pseudo-elements alone. */
+	if (engine->work.vt_names && engine->home->transition_sheet != NULL) {
+		error = cascade_collect_transition(engine, element, id, type, matches);
+		if (error != 0)
+			return error;
+	}
+
 	/* The style attribute, more specific than any selector (the element's own, not its pseudo-elements'). */
 	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE)
 		return 0;
@@ -11512,6 +11588,31 @@ cascade_collect(
 
 	/* Succeeded: every applying declaration is gathered. */
 	return 0;
+}
+
+/*
+ * Gathers the declarations of the view transition's rules that apply to the pseudo-element being styled.  They are the user agent's,
+ * weighed as its sheets after them: an author's rule of the same specificity is stronger, and they are stronger than the static ones.
+ */
+static int
+cascade_collect_transition(
+	struct css_engine *engine,
+	struct dom_element *element,
+	struct vm_string *id,
+	struct vm_string *type,
+	struct wb_vector *matches)
+{
+	struct cascade_sheet entry;
+	int error;
+
+	memset(&entry, 0, sizeof(entry));
+	entry.sheet = engine->home->transition_sheet;
+	engine->work.sheet_context = 1U;
+	engine->work.sheet_ordinal = 0U;
+	cascade_sheet_enter(engine, &entry);
+	error = cascade_collect_sheet(engine, element, entry.sheet, NULL, (uint64_t)engine->sheets.count, id, type, matches);
+	cascade_sheet_leave(engine);
+	return error;
 }
 
 /* Gathers the declarations of one of the engine's sheets that apply to an element, if its media hold. */
@@ -32668,9 +32769,6 @@ cascade_animation_clocked(
 	moves |= cascade_animation_paints(rule);
 	memset(&mask, 0, sizeof(mask));
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
-		/* A view transition group's transform that is the user agent's is placed by the layout, so no animation changes it until then. */
-		if (channel == CSS_MOTION_TRANSFORM && cascade_translate_pending(style))
-			continue;
 		if (cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, *got, *progress, &more) && *got)
 			css_motion_mask_add(&mask, channel);
 		moves |= more;
@@ -32744,6 +32842,16 @@ cascade_keyframes_rule(
 			if (holds && rule->media != NULL)
 				holds = css_media_matches(rule->media, &env);
 			if (holds)
+				return rule;
+		}
+	}
+
+	/* A view transition's rules name keyframes of their own, one group's each, which no sheet has. */
+	if (engine->home->transition_sheet != NULL) {
+		for (at = engine->home->transition_sheet->keyframe_count; at > 0; at--) {
+			rule = &engine->home->transition_sheet->keyframes[at - 1U];
+			same = vm_string_equal(rule->name, name);
+			if (same)
 				return rule;
 		}
 	}
