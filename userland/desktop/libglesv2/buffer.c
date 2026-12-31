@@ -35,6 +35,9 @@
 /* How long an upload may take, in nanoseconds. */
 #define GLES_UPLOAD_TIMEOUT	10000000000ULL
 
+/* The largest copy into an image staged in the frame's stream; a larger one has a buffer of its own. */
+#define GLES_STAGING_STREAM	(4U * 1024U * 1024U)
+
 static struct gles_buffer **buffer_slot(struct gles_state *state, GLenum target);
 static void timed_delete_buffers(GLsizei n, const GLuint *buffers);
 static int buffer_device_copy(struct gles_state *state, size_t size, VkBuffer *device_buffer, VkDeviceMemory *memory, void **mapped);
@@ -250,6 +253,42 @@ buffer_stream(
 	*buffer = chunk->buffer;
 	*offset = start;
 	return chunk->mapped + start;
+}
+
+/*
+ * Hands out memory that a copy into an image recorded in the frame reads:
+ * the frame's stream for up to GLES_STAGING_STREAM bytes, else a buffer of
+ * its own, whose memory (in *memory, VK_NULL_HANDLE for the stream's) the
+ * caller puts aside once the copy is recorded.  Returns as gles_stream()
+ * does.
+ */
+void *
+gles_staging(
+	struct gles_state *state,
+	size_t size,
+	size_t alignment,
+	VkBuffer *buffer,
+	VkDeviceSize *offset,
+	VkDeviceMemory *memory)
+{
+	void *mapped;
+	int status;
+
+	/* A small copy's bytes in the stream. */
+	*memory = VK_NULL_HANDLE;
+	if (size <= GLES_STAGING_STREAM) {
+		mapped = gles_stream(state, size, alignment, buffer, offset);
+		return mapped;
+	}
+
+	/* A large one's in a buffer of its own. */
+	status = gles_device_buffer(state, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, buffer, memory, &mapped);
+	if (status != 0)
+		return NULL;
+
+	/* Succeeded: the buffer from its start. */
+	*offset = 0U;
+	return mapped;
 }
 
 /*

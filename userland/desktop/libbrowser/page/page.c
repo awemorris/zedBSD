@@ -480,6 +480,8 @@ static int page_script_has_source(const struct dom_element *script);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
 static int page_load_chosen(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_set_base(struct page *page, const char *location);
+static int page_give_text_arrival(struct page *page, const struct page_document_choice *choice);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_media_url(const struct page *page, struct wb_buffer *url);
@@ -1118,6 +1120,7 @@ page_destroy(
 	free(page->base);
 	free(page->base_url);
 	free(page->base_url_location);
+	free(page->text_directive);
 	free(page);
 }
 
@@ -1238,7 +1241,7 @@ page_load_pdf(
 	/* The viewer's styles are the browser's own, so no policy is asked about them. */
 	page->document->style_admitted = NULL;
 	page->document->style_elem_governed = 0;
-	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
+	error = pdf_view_attach(page->window, page->document, body, page->base, &page->pdfs, page, page_pdf_wake, page);
 	page->origin = *bind_window_origin(page->window);
 	if (error != 0)
 		return error;
@@ -2508,8 +2511,11 @@ page_load_start(
 	if (choice.kind == PAGE_DOCUMENT_XML || choice.kind == PAGE_DOCUMENT_IMAGE || choice.kind == PAGE_DOCUMENT_MEDIA)
 		return EINVAL;
 
-	/* The location. */
+	/* The location, and its directive for the window. */
 	error = page_note_location(page, location);
+	if (error != 0)
+		return error;
+	error = page_give_text_arrival(page, &choice);
 	if (error != 0)
 		return error;
 
@@ -2770,10 +2776,11 @@ page_note_location(
 	struct page *page,
 	const char *location)
 {
-	free(page->base);
-	page->base = strdup(location);
-	if (page->base == NULL)
-		return ENOMEM;
+	int error;
+
+	error = page_set_base(page, location);
+	if (error != 0)
+		return error;
 	return page_origin_note(page);
 }
 
@@ -2793,11 +2800,7 @@ page_load_bytes(
 	int error;
 
 	/* The location. */
-	free(page->base);
-	page->base = strdup(location);
-	if (page->base == NULL)
-		return ENOMEM;
-	error = page_origin_note(page);
+	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
 
@@ -2878,6 +2881,9 @@ page_load_begin(
 
 	/* An XML document is read and its scripts run at once; the rest of its end is the caller's to finish. */
 	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
+	error = page_give_text_arrival(page, &choice);
+	if (error != 0)
+		return error;
 	if (choice.kind == PAGE_DOCUMENT_XML) {
 		error = page_load_xml(page, bytes, length, &choice, finish);
 		if (error != 0)
@@ -3044,11 +3050,8 @@ page_load_location(
 		error = page_resolve_document(wb_buffer_string(&response.url), wb_buffer_string(&response.url), &where);
 	free(page->base);
 	page->base = NULL;
-	if (error == 0) {
-		page->base = strdup(wb_buffer_string(&where));
-		if (page->base == NULL)
-			error = ENOMEM;
-	}
+	if (error == 0)
+		error = page_set_base(page, wb_buffer_string(&where));
 	if (error == 0)
 		error = page_origin_note(page);
 
@@ -6723,6 +6726,13 @@ page_animations_walk(
 				page_animations_name(scope, element, child->style, CSS_PSEUDO_ELEMENT_NONE);
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 				page_animations_svg(scope, element, depth + 1, found);
+		}
+
+		/* A view transition's box is the root element's, under the number of its pseudo-element. */
+		if (child->vt_tree && child->vt_pseudo != 0 && css_style_animates(child->style)) {
+			*found = 1;
+			if (scope->layout->root->node != NULL && scope->layout->root->node->type == DOM_ELEMENT)
+				page_animations_name(scope, (struct dom_element *)scope->layout->root->node, child->style, child->vt_pseudo);
 		}
 
 		/* A ::before or ::after box has no node: its animations and transitions are its element's. */
@@ -14583,6 +14593,11 @@ page_load_chosen(
 {
 	int error;
 
+	/* The window learns the directive before a script of the document runs. */
+	error = page_give_text_arrival(page, choice);
+	if (error != 0)
+		return error;
+
 	/* An XML document is loaded whole; HTML and a text go through the HTML parser. */
 	if (choice->kind == PAGE_DOCUMENT_XML)
 		error = page_load_xml(page, bytes, length, choice, NULL);
@@ -14592,6 +14607,87 @@ page_load_chosen(
 		return error;
 
 	/* Succeeded: the document is loaded. */
+	return 0;
+}
+
+/*
+ * Takes a location as the page's URL, without its fragment directive, which is
+ * kept for the window the document is given to.  A file's path is left as it
+ * is: its '#' is a character of the name.
+ */
+static int
+page_set_base(
+	struct page *page,
+	const char *location)
+{
+	char *base;
+	char *directive;
+	int path;
+	int error;
+
+	/* A copy of the location (which may be the URL held now), and the directive of the last one let go. */
+	base = strdup(location);
+	free(page->base);
+	page->base = base;
+	free(page->text_directive);
+	page->text_directive = NULL;
+	if (base == NULL)
+		return ENOMEM;
+
+	/* A path has no directive. */
+	path = wb_os_path_is_absolute(base);
+	if (path)
+		return 0;
+
+	/* The directive comes off the URL. */
+	error = net_url_take_directive(page->base, &directive);
+	if (error != 0)
+		return error;
+	page->text_directive = directive;
+
+	/* Succeeded: the page is at the location. */
+	return 0;
+}
+
+/*
+ * Gives the window the fragment directive the document came with, and how the
+ * load that makes it was started; before any script of it runs.
+ */
+static int
+page_give_text_arrival(
+	struct page *page,
+	const struct page_document_choice *choice)
+{
+	struct bind_text_arrival arrival;
+	int html;
+	int plain;
+	int error;
+
+	/* A document whose URL had no directive has nothing to say. */
+	if (page->text_directive == NULL)
+		return 0;
+
+	/* How the load was started (view.c noted it). */
+	memset(&arrival, 0, sizeof(arrival));
+	arrival.directive = page->text_directive;
+	if (page->text_arrival.has_initiator)
+		arrival.initiator = page->text_arrival.initiator;
+	arrival.user = page->text_arrival.user;
+	arrival.program = page->text_arrival.program;
+	arrival.history = page->text_arrival.history;
+	arrival.alone = page->text_arrival.alone;
+
+	/* Only text can be looked through: HTML and plain text. */
+	html = strcmp(choice->type, "text/html");
+	plain = strcmp(choice->type, "text/plain");
+	arrival.scrollable_type = html == 0 || plain == 0;
+
+	/* The window keeps it. */
+	error = bind_window_set_text_arrival(page->window, &arrival);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window holds the directive. */
 	return 0;
 }
 
@@ -14673,8 +14769,12 @@ page_gather_styles(
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {
-		if (css_motions_create(&page->motions) == 0)
+		if (css_motions_create(&page->motions) == 0) {
 			css_motions_set_clock(page->motions, page_motion_clock, page);
+
+			/* A view transition's tree is laid out at every frame by page_view_transition_tick. */
+			css_motions_transition_framed(page->motions);
+		}
 	}
 	css_engine_set_motions(page->css, page->motions);
 

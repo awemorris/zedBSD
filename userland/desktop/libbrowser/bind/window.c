@@ -5810,6 +5810,7 @@ window_release(
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->declared_policy);
+	bind_window_release_text_target(window);
 	free(window->worker_url);
 	free(window->top_navigation);
 	free(window->top_navigation_post);

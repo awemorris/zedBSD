@@ -453,6 +453,12 @@ int net_url_includes_credentials(const struct net_url *url);
 int net_url_rewritable(const struct net_url *document, const struct net_url *target);
 int net_url_file_path(const struct net_url *url, struct wb_buffer *out);
 int net_url_from_file_path(const char *path, struct wb_buffer *out);
+/*
+ * Takes the fragment directive (from the first ":~:" of the fragment) off a
+ * serialized URL, in place, and gives a copy of what followed the mark (NULL
+ * when there was none or it was empty).
+ */
+int net_url_take_directive(char *url, char **directive);
 const char *net_user_agent(void);
 
 /* The user's language (url.c): the longest tag net_language gives, in bytes, and the most tags of the list. */

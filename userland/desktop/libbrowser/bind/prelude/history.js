@@ -16,6 +16,18 @@
     function docURL() { return REFLECT_APPLY(hrefGetter, g.location, []); }
     function noFrag(u) { var i = u.indexOf('#'); return i < 0 ? u : u.slice(0, i); }
     function frag(u) { var i = u.indexOf('#'); return i < 0 ? null : u.slice(i + 1); }
+    // A fragment directive is what follows the first ":~:" of a URL's fragment (https://wicg.github.io/scroll-to-text-fragment/).  It
+    // is no part of the URL a script or a document sees: it goes with the history entry.  Gives [the URL without it, the directive, or
+    // null when there is none or it is empty].
+    function takeDirective(url) {
+      var hash = STRING_INDEX_OF(url, '#'), mark;
+      if (hash < 0) return [url, null];
+      mark = STRING_INDEX_OF(url, ':~:', hash + 1);
+      if (mark < 0) return [url, null];
+      return [STRING_SLICE(url, 0, mark), mark + 3 < url.length ? STRING_SLICE(url, mark + 3) : null];
+    }
+    // The URL with a directive put back, for the request that leaves this document.
+    function withDirective(url, directive) { return url + (STRING_INDEX_OF(url, '#') < 0 ? '#' : '') + ':~:' + directive; }
     // The errors the browser makes (not a script's) are told apart for navigateerror's filename.
     var browserErrors = new WeakSet();
     function domError(name, message) { var e = new DOMException(message, name); browserErrors.add(e); return e; }
@@ -123,7 +135,29 @@
     function makeEntry(url, navState, classic, from) {
       return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,
         scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false,
-        rewritten: false };
+        rewritten: false, dir: null };
+    }
+    // The directive state of an entry is { value: string or null }, which entries share while a fragment navigation gives no directive
+    // of its own.  An entry with none (dir null) has the state the document came with, read when first asked for (the window is given
+    // it after this prelude runs); a kept entry of the document's brings the one it was saved with.  shownDir is the state the
+    // document last took a directive from (null: the one it came with).
+    var arrivedDir = null, keptDirective = null, shownDir = null;
+    function arrivedState() {
+      var value;
+      if (arrivedDir === null) {
+        value = native.takeTextDirective();
+        arrivedDir = { __proto__: null, value: value !== null ? value : keptDirective };
+      }
+      return arrivedDir;
+    }
+    function dirOf(e) { if (e.dir === null) e.dir = arrivedState(); return e.dir; }
+    // An entry of another state than the one the document shows puts its directive to the document (null takes the marks away).
+    function applyDirective(entry, allowed) {
+      var state = dirOf(entry);
+      if (shownDir === null) shownDir = arrivedState();
+      if (state === shownDir) return;
+      shownDir = state;
+      native.setTextDirective(state.value, allowed);
     }
     // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
     // of another document keeps the origin of that document, which wrote it in the entries it handed over.
@@ -353,6 +387,7 @@
         u = resolveURL(url);
         if (u === null) throw domError('SyntaxError', "Failed to execute 'redirect' on 'NavigationPrecommitController': Invalid URL '" + String(url) + "'.");
         if (!canRewrite(u)) throw domError('SecurityError', "Failed to execute 'redirect' on 'NavigationPrecommitController': The document cannot be given the URL '" + u + "'.");
+        u = takeDirective(u);
         // A state that cannot be copied is refused before anything changes.
         if (state !== undefined) state = serialize(state);
         if (history !== 'auto') n.type = history;
@@ -362,8 +397,9 @@
           n.destination.navState = state;
           if (n.tracker) n.tracker.navState = state;
         }
-        n.url = u;
-        n.destination.url = u;
+        n.url = u[0];
+        n.directive = u[1];
+        n.destination.url = u[0];
       }
       // Adds a handler to run once the navigation has committed, after those intercept() was given.
       addHandler(handler) {
@@ -593,27 +629,34 @@
     }
     // The URL and history update steps: pushState(), replaceState() and intercepted navigations.  navState is the state a
     // redirect gave the new entry (null or absent: none).
-    function updateURLAndHistory(url, classic, handling, navState) {
-      var old = entries[current], from = nhe(old), entry, disposed;
+    function updateURLAndHistory(url, classic, handling, navState, directive) {
+      var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;
       leave(old);
       entry = makeEntry(url, navState || null, classic !== null ? classic : old.classic, old);
       entry.rewritten = true;
+      // A URL that differs in more than its fragment, or one with a directive, has a state of its own.
+      entry.dir = directive === null && noFrag(url) === noFrag(oldURL) ? dirOf(old) : { __proto__: null, value: directive };
       disposed = putEntry(entry, handling);
       nhe(entry);
       if (classic !== null) classicState = deserialize(classic);
       native.setURL(url);
+      applyDirective(entry, false);
       entriesChanged(from, handling, disposed);
     }
     // A navigation to a fragment of this document.
-    function navigateToFragment(url, handling, navState) {
+    // directive is the one the URL came with (null: none, and the entry shares the state of the last); allowed says whether it may
+    // scroll: the window that started the navigation is of the document's origin.
+    function navigateToFragment(url, handling, navState, directive, allowed) {
       var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;
       leave(old);
       entry = makeEntry(url, navState !== null ? navState : old.navState, null, old);
       entry.rewritten = old.rewritten;
+      entry.dir = directive === null ? dirOf(old) : { __proto__: null, value: directive };
       disposed = putEntry(entry, handling);
       nhe(entry);
       classicState = null;
       native.setURL(url);
+      applyDirective(entry, allowed);
       entriesChanged(from, handling, disposed);
       fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');
       scrollToFragment(url, false);
@@ -627,6 +670,7 @@
       jointSync();
       noteHistory(false);
       native.setURL(entry.url);
+      applyDirective(entry, false);
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
       fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');
@@ -658,7 +702,7 @@
     // any other (the frame keeps those).
     function writeEntry(e) {
       if (e.hidden || e.docId !== docId) return e.h;
-      return [e.h, urlOf(e), e.key, e.id, e.scrollMode === 'manual', e.noRef, e.classic, e.navState, !e.rewritten];
+      return [e.h, urlOf(e), e.key, e.id, e.scrollMode === 'manual', e.noRef, e.classic, e.navState, !e.rewritten, dirOf(e).value];
     }
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
@@ -687,7 +731,9 @@
     }
     var SANDBOX_SAVING = 0x100;
     function leaveForDocument(o) {
-      var old, made, started, state = null, post, formData;
+      var old, made, started, state = null, post, formData, to;
+      // The request that loads the other document has the directive back on its URL.
+      to = OBJECT_HAS_OWN(o, 'directive') && o.directive !== null ? withDirective(o.url, o.directive) : o.url;
       // Read as the navigation's own members: a page's Object.prototype has no part in it.
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : null;
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : null;
@@ -702,7 +748,7 @@
       // A refresh waiting to run does not outlive a navigation that leaves the document, even one that then brings nothing.
       native.dropRefresh(refreshAccepted);
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
-      if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
+      if (!framed) return o.type !== 'traverse' && native.navigateTop(to, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
           post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates || o.type === 'reload', o.type === 'reload');
       old = entries[current];
       leave(old);
@@ -718,7 +764,7 @@
       pendingJoint = made && o.type === 'push' && !remoteFrame ? [old.h, made] : null;
       // The frame's element sets the source: the document loads from the attribute.
       if (o.attribute) return true;
-      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url, linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
+      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(to, linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
           o.type === 'reload', post ? post.body : undefined, post ? post.type : undefined);
       if (started) return true;
       native.handoverClear();
@@ -763,10 +809,11 @@
     function viewEntry(r) {
       if (typeof r === 'number') {
         return { url: '', key: null, id: null, navState: null, classic: null, scroll: null, scrollMode: 'auto', nhe: null, docId: -r, noRef: false,
-          origin: 'null', h: r, hidden: true, rewritten: false };
+          origin: 'null', h: r, hidden: true, rewritten: false, dir: { __proto__: null, value: null } };
       }
       return { url: r[1], key: r[2], id: r[3], navState: r[8], classic: r[7], scroll: null, scrollMode: r[5] ? 'manual' : 'auto', nhe: null,
-        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false, rewritten: r[10] };
+        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false, rewritten: r[10],
+        dir: { __proto__: null, value: typeof r[11] === 'string' ? r[11] : null } };
     }
     // The activation of the pageswap of the navigation of a type that goes to the document whose current entry is record
     // (viewEntry's form; another document's); null where this document has none to tell.
@@ -801,6 +848,9 @@
         if (i !== current && !e.hidden && e.docId === docId && !rewritable(e.url, url)) e.docId = uuid();
       }
       entries[current].url = null;
+      // The current entry has the state the document came with (the window is given it after this runs).
+      keptDirective = entries[current].dir.value;
+      entries[current].dir = null;
       classicState = entries[current].classic ? deserialize(entries[current].classic) : null;
       if (typeof h[3] === 'number') {
         for (i = 0; i < entries.length; i++) if (entries[i].h === h[3] && !entries[i].hidden) fromEntry = entries[i];
@@ -827,7 +877,7 @@
       if (!active() || n.controller.signal.aborted) return;
       n.state = 'committed';
       pendingHandlers = function () { runHandlers(event); };
-      if (n.type === 'push' || n.type === 'replace') updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState);
+      if (n.type === 'push' || n.type === 'replace') updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState, n.directive);
       else if (n.type === 'reload') entriesChanged(nhe(entries[current]), 'reload', []);
       else o.commit();
       // A commit that did not reach the change of the current entry has not run them.
@@ -932,7 +982,8 @@
       });
       // url, type and navState are what the navigation commits with; leaving says it was left under way for another document.
       n = { state: 'none', precommit: [], handlers: [], focusReset: null, scroll: null, controller: controller, dispatching: true, canceled: false,
-        cancelable: cancelable, type: o.type, url: o.url, navState: null, destination: destination, tracker: t, transition: null, leaving: false };
+        cancelable: cancelable, type: o.type, url: o.url, directive: OBJECT_HAS_OWN(o, 'directive') ? o.directive : null, navState: null,
+        destination: destination, tracker: t, transition: null, leaving: false };
       setNav(event, n);
       ongoingEvent = event;
       focusChanged = false;
@@ -1034,7 +1085,7 @@
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
-      var handling = o.history, now = docURL(), f, given, source, formData, post, reload;
+      var handling = o.history, now = docURL(), f, given, source, formData, post, reload, taken, directive, allowed;
       // What a link or a form of another window sends here is kept by the native for the one navigation it makes (no page
       // reads or makes it); the caller's own members are read as its own, never through a prototype.
       given = native.takeNavigation();
@@ -1050,19 +1101,24 @@
       // about:blank document is not one, though its parent may be.
       if (/^file:/i.test(url) && !native.navigatorLocal()) return;
       if (handling === 'auto') handling = url === now && !post ? 'replace' : 'push';
+      // Push or replace is told from the URL as it came; what follows compares and shows it without its directive.
+      taken = takeDirective(url);
+      url = taken[0];
+      directive = taken[1];
       if (handling === 'reload') {
-        reload = { type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: source };
+        reload = { type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: source, directive: directive };
         if (OBJECT_HAS_OWN(o, 'refresh')) reload.refresh = true;
         fireNavigate(reload);
         return;
       }
       f = frag(url);
       if (f !== null && !post && noFrag(url) === noFrag(now)) {
-        fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now),
-          sourceElement: source, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState); } });
+        allowed = directive !== null && native.sameOriginNavigator();
+        fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now), directive: directive,
+          sourceElement: source, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState, directive, allowed); } });
         return;
       }
-      fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: source,
+      fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: source, directive: directive,
         formData: formData, post: post, downloadRequest: OBJECT_HAS_OWN(o, 'downloadRequest') ? o.downloadRequest : undefined, user: o.user });
     }
     // Why a sandboxed window whose script set this window's location may not navigate it (bind/internal.h's BIND_NAVIGATION_REFUSED_*).
@@ -1275,21 +1331,25 @@
     // cancelled the navigation; a fragment of the document shown is gone to in place, and 2 says so.
     // how, for a fragment a frame outside asks for: 1 a new entry, 2 the entry replaced; without it as for the document's own.
     function attributeNavigate(url, how) {
-      var frame, fragment = frag(url), now = docURL(), handling, hashChange, moved = 3;
+      var frame, full = url, taken = takeDirective(url), directive = taken[1], fragment, now = docURL(), handling, hashChange, allowed, moved = 3;
+      url = taken[0];
+      fragment = frag(url);
       if (native.fullyActive() && !initialBlank() && fragment !== null && noFrag(url) === noFrag(now)) {
-        handling = url === now || !native.loadEnded() ? 'replace' : 'push';
+        handling = full === now || !native.loadEnded() ? 'replace' : 'push';
         if (how === 1) handling = 'push';
         if (how === 2) handling = 'replace';
         hashChange = fragment !== frag(now);
-        fireNavigate({ type: handling, url: url, navState: null, sameDocument: true, hashChange: hashChange,
-          commit: function () { moved = 2; navigateToFragment(url, handling, null); } });
+        // The parent that set the source reaches this window (without how, or how 0); another origin's does not.
+        allowed = how === undefined || how === 0;
+        fireNavigate({ type: handling, url: url, navState: null, sameDocument: true, hashChange: hashChange, directive: directive,
+          commit: function () { moved = 2; navigateToFragment(url, handling, null, directive, allowed); } });
         return moved;
       }
       frame = native.frameElement();
       if (!frame || !native.fullyActive()) return true;
       native.handoverClear();
       pendingJoint = null;
-      fireNavigate({ type: url === now ? 'replace' : 'push', url: url, navState: null, sameDocument: false, attribute: true });
+      fireNavigate({ type: full === now ? 'replace' : 'push', url: url, navState: null, sameDocument: false, attribute: true });
       return native.handoverPending() || initialBlank();
     }
     class Navigation extends EventTarget {
@@ -1657,7 +1717,7 @@
     // those after it, for a step of their own (their current one is then the one nearest the entry left, and null is none).
     // At most LENGTH_MAX entries are handed, the current one (or the one nearest it) among them; states false leaves
     // their states out.
-    // An entry is [url, key, id, classic state, navigation state, manual, noRef, rewritten, scroll, atTarget].
+    // An entry is [url, key, id, classic state, navigation state, manual, noRef, rewritten, scroll, atTarget, directive].
     function giveHistory(states, side) {
       var from = 0, to = entries.length, list = [], i, e;
       if (framed) return null;
@@ -1672,7 +1732,7 @@
       for (i = from; i < to; i++) {
         e = entries[i];
         listAdd(list, [urlOf(e), e.key, e.id, states ? e.classic : null, states ? e.navState : null, e.scrollMode === 'manual', e.noRef,
-          e.rewritten, e.scroll, e.atTarget === true]);
+          e.rewritten, e.scroll, e.atTarget === true, dirOf(e).value]);
       }
       if (side) return [side < 0 ? list.length - 1 : 0, list, 0];
       return [current - from, list, from];
@@ -1702,6 +1762,7 @@
           e.rewritten = r[7];
           e.scroll = r[8];
           e.atTarget = r[9];
+          e.dir = { __proto__: null, value: typeof r[10] === 'string' ? r[10] : null };
           listAdd(made, e);
         }
         // All are made before any takes the place of the document's own, whose current one follows its URL.
@@ -1709,6 +1770,8 @@
         current = k;
         e = entries[current];
         e.url = null;
+        keptDirective = e.dir.value;
+        e.dir = null;
         classicState = e.classic ? deserialize(e.classic) : null;
         noteHistory(false);
       }
@@ -1853,7 +1916,7 @@
     }
     tag(History, 'History');
     function pushOrReplace(data, url, handling) {
-      var classic = serialize(data), target = docURL();
+      var classic = serialize(data), target = docURL(), taken, directive;
       if (url !== undefined && url !== null) {
         target = resolveURL(url);
         if (target === null) throw domError('SyntaxError', "Failed to execute '" + handling + "State' on 'History': Invalid URL '" + String(url) + "'.");
@@ -1862,8 +1925,11 @@
             "' cannot be given the URL '" + target + "'.");
         }
       }
-      fireNavigate({ type: handling, url: target, navState: null, classic: classic, sameDocument: true, hashChange: false,
-        commit: function () { updateURLAndHistory(target, classic, handling); } });
+      taken = takeDirective(target);
+      target = taken[0];
+      directive = taken[1];
+      fireNavigate({ type: handling, url: target, navState: null, classic: classic, sameDocument: true, hashChange: false, directive: directive,
+        commit: function () { updateURLAndHistory(target, classic, handling, null, directive); } });
     }
 
     // Location's setters and methods navigate (the getters read the document's URL), as entries that know which window's script called them.
@@ -2154,8 +2220,13 @@
     tag(AnimationEvent, 'AnimationEvent');
     def(g, 'AnimationEvent', AnimationEvent);
   }
-  // The name of the pseudo-element a number of the page's stands for (css.h's: ::before and ::after), '' for the element itself.
-  function motionPseudoName(pseudo) { return pseudo === 1 ? '::before' : (pseudo === 2 ? '::after' : ''); }
+  // The name of the pseudo-element a number of the page's stands for (css.h's: ::before, ::after and the view transition's of a name), ''
+  // for the element itself.
+  function motionPseudoName(element, pseudo) {
+    if (pseudo === 1) return '::before';
+    if (pseudo === 2) return '::after';
+    return (pseudo & 255) >= 4 && (pseudo & 255) <= 8 ? native.viewTransitionPseudoName(element, pseudo) : '';
+  }
   (function () {
     var SAFE_ANIMATION_EVENT = g.AnimationEvent;
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), FLOOR = Math.floor;
@@ -2165,6 +2236,11 @@
     var active = new SAFE_MAP(), pass = 0, waits = 0;
     // An animation of an element's ::before or ::after has its events sent to the element, naming the pseudo-element (the state's).
     function fire(element, type, state, seconds) {
+      // While the rendering waits for a view transition's new state so do the events: a frame callback runs at the first update after.
+      if (renderingHeld) {
+        REQUEST_ANIMATION_FRAME(function () { fire(element, type, state, seconds); });
+        return;
+      }
       native.animationCatchUp();
       native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: state.name, elapsedTime: seconds,
         pseudoElement: state.pseudo }), type);
@@ -2383,7 +2459,7 @@
     native.setAnimationHook(function (op, element, name, delay, duration, iterations, serial) {
       var state, holder, key, prefix, n, flag, pseudo, paused;
       // The pseudo-element the animation is of stands above the op.
-      pseudo = motionPseudoName(op >> 4);
+      pseudo = element ? motionPseudoName(element, op >> 4) : '';
       op &= 15;
       paused = op >= 8;
       if (paused) op -= 8;
@@ -2903,7 +2979,7 @@
       download = !svg && LINK_HAS_ATTRIBUTE(link, 'download') && !/^javascript:/i.test(u) ? LINK_GET_ATTRIBUTE(link, 'download') : null;
       if (download !== null && !savable(u)) download = null;
       if (download !== null) {
-        fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
+        fireNavigate({ type: 'push', url: takeDirective(u)[0], navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
         return;
       }
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
