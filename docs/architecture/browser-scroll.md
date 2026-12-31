@@ -50,9 +50,10 @@ It is looked for:
 The scroll makes the element around the first place the target, opens what hides it, puts the text in the middle (at
 the top when it is taller than the view) and moves Tab's starting point there without focusing anything. The places are kept as live Ranges, which
 no script sees, painted over the custom highlights and under the selection as `::target-text` gives them (black on a
-pale purple by default). They go when another
-directive is put to the document (a new directive, or `pushState()`/`replaceState()` to another URL), when the document
-is left, or when their text is removed; not by a click, a scroll, a key, time, or a navigation to a plain `#id`.
+pale purple by default). They stay while the reader is at the place: they go when the document is left, at a navigation
+to a place within it (a fragment navigation, to the same `#id` again too, and a traversal to such an entry), when
+another directive is put to it, at `pushState()`/`replaceState()` to a URL that differs in more than its fragment, or
+when their text is removed; not by a click, a scroll, a key or time.
 
 ## Where this browser differs from Chromium
 

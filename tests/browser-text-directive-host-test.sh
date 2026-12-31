@@ -115,6 +115,7 @@ var made = {
 	two: '<p id="a">alpha words</p><div style="height:1500px"></div><p id="c">charlie words</p>',
 	script: '<p id="n">needle here</p>', landed: '<p id="n">needle here</p>', removed: '<p id="n">needle here</p>',
 	collect: '<p id="n">needle here</p>', same: '<p id="n">needle here</p>', pushed: '<p id="n">needle here</p>',
+	again: '<p id="n">needle here</p>', hashed: '<p id="n">needle here</p>', caught: '<p id="n">needle here</p>',
 	plain: '<p id="n">needle here</p>', link: '<p><a id="n" href="#x">needle</a> here</p>'
 };
 box.innerHTML = made[which];
@@ -143,6 +144,20 @@ onload = function () {
 			location.hash = 'n';
 			setTimeout(function () { say('after ' + state()); }, 50);
 		}, 50);
+	}, 50);
+	// A navigation to the fragment the document is at already, one a script intercepts, and pushState() of a fragment alone.
+	if (which === 'again') setTimeout(function () {
+		var link = document.createElement('a');
+		link.href = location.href;
+		document.body.appendChild(link);
+		link.click();
+		setTimeout(function () { say('again ' + state()); }, 50);
+	}, 50);
+	if (which === 'hashed') setTimeout(function () { history.pushState(0, '', '#n'); say('hashed'); }, 50);
+	if (which === 'caught') setTimeout(function () {
+		navigation.addEventListener('navigate', function (e) { e.intercept(); });
+		location.hash = 'n';
+		setTimeout(function () { say('caught ' + state()); }, 50);
 	}, 50);
 	if (which === 'pushed') setTimeout(function () { history.pushState(0, '', '/find?case=other'); say('pushed'); }, 50);
 };
@@ -233,8 +248,11 @@ find_check find-two 'two#:~:text=charlie&text=alpha' "" 'two c scrolled true|mar
 find_check find-script 'script' --follow=1 'script - top|landed - top|unmarked'
 find_check find-removed 'removed#:~:text=needle' "" 'removed -|unmarked'
 find_check find-collect 'collect#:~:text=needle' "" 'collected n scrolled true|marked'
-find_check find-same 'same' "" 'before - top|same n scrolled true|after n scrolled|marked'
+find_check find-same 'same' "" 'before - top|same n scrolled true|after n scrolled|unmarked'
 find_check find-pushed 'pushed#:~:text=needle' "" 'pushed|unmarked'
+find_check find-again 'again#:~:text=needle' "" 'again - top|unmarked'
+find_check find-hashed 'hashed#:~:text=needle' "" 'hashed|marked'
+find_check find-caught 'caught#:~:text=needle' "" 'caught n scrolled|unmarked'
 find_check find-plain 'plain#n' "" 'plain n scrolled|unmarked'
 # Text inside a link: the link is not focused.
 find_check find-link 'link#:~:text=needle' "" 'link true n scrolled true|marked'

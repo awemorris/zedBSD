@@ -4320,8 +4320,8 @@ static const char prelude_source_15[] =
 	"        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false,\n"
 	"        rewritten: false, dir: null };\n"
 	"    }\n"
-	"    // The directive state of an entry is { value: string or null }, which entries share while a fragment navigation gives no directive\n"
-	"    // of its own.  An entry with none (dir null) has the state the document came with, read when first asked for (the window is given\n"
+	"    // The directive state of an entry is { value: string or null }, which entries share while pushState() and replaceState() change\n"
+	"    // no more than the fragment; a fragment navigation goes to another place of the document and has a state of its own.  An entry with none (dir null) has the state the document came with, read when first asked for (the window is given\n"
 	"    // it after this prelude runs); a kept entry of the document's brings the one it was saved with.  shownDir is the state the\n"
 	"    // document last took a directive from (null: the one it came with).\n"
 	"    var arrivedDir = null, keptDirective = null, shownDir = null;\n"
@@ -4812,14 +4812,14 @@ static const char prelude_source_16[] =
 	"      SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { __proto__: null, oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);\n"
 	"    }\n"
 	"    // The URL and history update steps: pushState(), replaceState() and intercepted navigations.  navState is the state a\n"
-	"    // redirect gave the new entry (null or absent: none).\n"
-	"    function updateURLAndHistory(url, classic, handling, navState, directive) {\n"
+	"    // redirect gave the new entry (null or absent: none); moved says an intercepted navigation goes to a fragment.\n"
+	"    function updateURLAndHistory(url, classic, handling, navState, directive, moved) {\n"
 	"      var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;\n"
 	"      leave(old);\n"
 	"      entry = makeEntry(url, navState || null, classic !== null ? classic : old.classic, old);\n"
 	"      entry.rewritten = true;\n"
-	"      // A URL that differs in more than its fragment, or one with a directive, has a state of its own.\n"
-	"      entry.dir = directive === null && noFrag(url) === noFrag(oldURL) ? dirOf(old) : { __proto__: null, value: directive };\n"
+	"      // A URL that differs in more than its fragment, one with a directive, or a navigation to a fragment has a state of its own.\n"
+	"      entry.dir = directive === null && !moved && noFrag(url) === noFrag(oldURL) ? dirOf(old) : { __proto__: null, value: directive };\n"
 	"      disposed = putEntry(entry, handling);\n"
 	"      nhe(entry);\n"
 	"      if (classic !== null) classicState = deserialize(classic);\n"
@@ -4828,14 +4828,14 @@ static const char prelude_source_16[] =
 	"      entriesChanged(from, handling, disposed);\n"
 	"    }\n"
 	"    // A navigation to a fragment of this document.\n"
-	"    // directive is the one the URL came with (null: none, and the entry shares the state of the last); allowed says whether it may\n"
+	"    // directive is the one the URL came with (null: none, and the marks of the last one go); allowed says whether it may\n"
 	"    // scroll: the window that started the navigation is of the document's origin.\n"
 	"    function navigateToFragment(url, handling, navState, directive, allowed) {\n"
 	"      var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;\n"
 	"      leave(old);\n"
 	"      entry = makeEntry(url, navState !== null ? navState : old.navState, null, old);\n"
 	"      entry.rewritten = old.rewritten;\n"
-	"      entry.dir = directive === null ? dirOf(old) : { __proto__: null, value: directive };\n"
+	"      entry.dir = { __proto__: null, value: directive };\n"
 	"      disposed = putEntry(entry, handling);\n"
 	"      nhe(entry);\n"
 	"      classicState = null;\n"
@@ -4860,11 +4860,11 @@ static const char prelude_source_16[] =
 	"      fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');\n"
 	"      // The element the entry's fragment names is the target, and none is when it has no fragment, wherever the page is scrolled.\n"
 	"      native.scrollToFragment(frag(entry.url) || '', true);\n"
-	"      if (entry.scrollMode === 'auto' && !suppressScroll) restoreScroll(entry);\n"
+	"      if (entry.scrollMode === 'auto' && !suppressScroll) restoreScroll(entry);\n";
+static const char prelude_source_17[] =
 	"      if (frag(oldURL) !== frag(entry.url)) queueHashChange(oldURL, entry.url);\n"
 	"    }\n"
-	"\n";
-static const char prelude_source_17[] =
+	"\n"
 	"    function waitForAll(list, success, failure) {\n"
 	"      var left = list.length, rejected = false, i;\n"
 	"      for (i = 0; i < list.length; i++) {\n"
@@ -5062,7 +5062,8 @@ static const char prelude_source_17[] =
 	"      if (!active() || n.controller.signal.aborted) return;\n"
 	"      n.state = 'committed';\n"
 	"      pendingHandlers = function () { runHandlers(event); };\n"
-	"      if (n.type === 'push' || n.type === 'replace') updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState, n.directive);\n"
+	"      if (n.type === 'push' || n.type === 'replace')\n"
+	"        updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState, n.directive, !o.classic && frag(n.url) !== null);\n"
 	"      else if (n.type === 'reload') entriesChanged(nhe(entries[current]), 'reload', []);\n"
 	"      else o.commit();\n"
 	"      // A commit that did not reach the change of the current entry has not run them.\n"
@@ -5120,12 +5121,12 @@ static const char prelude_source_17[] =
 	"      if (refusingNavigations) return;\n"
 	"      // A document with an opaque origin has no navigate events: a navigation is only carried out.\n"
 	"      if (native.isOpaque()) {\n"
-	"        upcomingTracker = null;\n"
+	"        upcomingTracker = null;\n";
+static const char prelude_source_18[] =
 	"        if (o.sameDocument) { if (o.commit) o.commit(); } else leaveForDocument(o);\n"
 	"        return;\n"
 	"      }\n"
-	"      if (initialBlank() && !o.sameDocument) {\n";
-static const char prelude_source_18[] =
+	"      if (initialBlank() && !o.sameDocument) {\n"
 	"        // The initial about:blank document is replaced by what it navigates to: no navigate event, and nothing settles.\n"
 	"        upcomingTracker = null;\n"
 	"        if (o.type !== 'reload' && o.type !== 'traverse') leaveForDocument(o);\n"
@@ -5401,9 +5402,9 @@ static const char prelude_source_18[] =
 	"          if (native.refreshDropped()) return;\n"
 	"          refreshRevalidates = target === docURL() && STRING_INDEX_OF(target, '#') < 0;\n"
 	"          try {\n"
-	"            // A refresh of the URL shown is a reload to the navigate event, as in other browsers.\n"
-	"            if (refreshRevalidates && !initialBlank()) navigateTo(target, { history: 'reload', navState: entries[current].navState, refresh: true });\n";
+	"            // A refresh of the URL shown is a reload to the navigate event, as in other browsers.\n";
 static const char prelude_source_19[] =
+	"            if (refreshRevalidates && !initialBlank()) navigateTo(target, { history: 'reload', navState: entries[current].navState, refresh: true });\n"
 	"            else locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh');\n"
 	"          } finally { refreshRevalidates = false; }\n"
 	"        }, delay);\n"
@@ -5657,10 +5658,10 @@ static const char prelude_source_19[] =
 	"\n"
 	"    // history.go() of the top-level page when its frames pushed entries: the steps are undone (or done again) in their frames, and\n"
 	"    // in the page itself for the steps of its own pushes.  The steps are kept here, where no page's script reaches them: steps 0 to\n"
-	"    // jointLength - 1 of a null-prototype object (nothing of the page's built-ins is called on them), jointPos of them done, in\n"
-	"    // the order they were made.  Like a browser's session history it keeps the latest JOINT_MAX; jointBase is the number of the\n"
-	"    // page's own entries before the first step kept, so that the page's own steps done are always the entries it is at.\n";
+	"    // jointLength - 1 of a null-prototype object (nothing of the page's built-ins is called on them), jointPos of them done, in\n";
 static const char prelude_source_20[] =
+	"    // the order they were made.  Like a browser's session history it keeps the latest JOINT_MAX; jointBase is the number of the\n"
+	"    // page's own entries before the first step kept, so that the page's own steps done are always the entries it is at.\n"
 	"    var JOINT_MAX = 50;\n"
 	"    var jointSteps = OBJECT_CREATE(null), jointLength = 0, jointPos = 0, jointBase = 0;\n"
 	"    // Whether older steps were dropped (the first one kept is then not where the history began), and how many were pushed.\n"
@@ -5943,14 +5944,14 @@ static const char prelude_source_20[] =
 	"        for (i = 0; i < h[1].length; i++) {\n"
 	"          r = h[1][i];\n"
 	"          e = makeEntry(r[0], r[4], r[3], null);\n"
-	"          e.key = r[1];\n"
+	"          e.key = r[1];\n";
+static const char prelude_source_21[] =
 	"          e.id = r[2];\n"
 	"          e.scrollMode = r[5] ? 'manual' : 'auto';\n"
 	"          e.noRef = r[6];\n"
 	"          e.rewritten = r[7];\n"
 	"          e.scroll = r[8];\n"
-	"          e.atTarget = r[9];\n";
-static const char prelude_source_21[] =
+	"          e.atTarget = r[9];\n"
 	"          e.dir = { __proto__: null, value: typeof r[10] === 'string' ? r[10] : null };\n"
 	"          listAdd(made, e);\n"
 	"        }\n"
@@ -6239,10 +6240,10 @@ static const char prelude_source_21[] =
 	"      if (native.canOpenWindow())\n"
 	"        return native.openWindow(u, name, false, extra.rel, extra.policy, null,\n"
 	"            post ? post.body : undefined, post ? post.type : undefined,\n"
-	"            OBJECT_HAS_OWN(extra, 'background') && extra.background === true) === true;\n"
-	"      // A program that opens no windows: in place of the top-level page (a user's click), as before.\n"
-	"      if (!user) return false;\n";
+	"            OBJECT_HAS_OWN(extra, 'background') && extra.background === true) === true;\n";
 static const char prelude_source_22[] =
+	"      // A program that opens no windows: in place of the top-level page (a user's click), as before.\n"
+	"      if (!user) return false;\n"
 	"      if (!topAllowed(true)) return popupRefused(\"this browser has no new window to give it, and the sandboxed frame may not put it in place of the top-level page, having neither 'allow-top-navigation' nor 'allow-top-navigation-by-user-activation'\", u);\n"
 	"      // The new window it stands for uses the user's activation up.\n"
 	"      native.takeActivation(true);\n"
@@ -6486,11 +6487,11 @@ static const char prelude_source_22[] =
 	"      if (stands(state) || state.ask || state.off || !state.started || state.ended || !(state.duration > 0))\n"
 	"        return;\n"
 	"      at = elapsed(state);\n"
-	"      next = iteration(state, at);\n"
+	"      next = iteration(state, at);\n";
+static const char prelude_source_23[] =
 	"      if (next <= state.iter) next = state.iter + 1;\n"
 	"      if (state.iterations >= 0 && next >= state.iterations)\n"
-	"        return;\n";
-static const char prelude_source_23[] =
+	"        return;\n"
 	"      at = state.delay + state.duration * next - at;\n"
 	"      state.iteration = SET_PAGE_TIMEOUT(function () {\n"
 	"        state.iter = next;\n"
@@ -6790,11 +6791,11 @@ static const char prelude_source_23[] =
 	"      remove(element, number);\n"
 	"      motionForget(element, state);\n"
 	"      state.gone = true;\n"
-	"      if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');\n"
+	"      if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');\n";
+static const char prelude_source_24[] =
 	"      // One a script cancelled has its cancel event from the control.\n"
 	"      if (state.off) return;\n"
-	"      state.phase = 0;\n";
-static const char prelude_source_24[] =
+	"      state.phase = 0;\n"
 	"      motionSend(state, function () { fire(element, 'transitioncancel', state, seconds); });\n"
 	"    }\n"
 	"    // Drops the timers of one a script controls, until its step; the run, and a start with no delay, still come.\n"
@@ -7055,10 +7056,10 @@ static const char prelude_source_24[] =
 	"          if (k === 'postMessage') return post;\n"
 	"          if (k === 'window' || k === 'self' || k === 'frames') return me;\n"
 	"          if (k === 'length') return 0;\n"
-	"          if (k === 'parent' || k === 'top' || k === 'opener') return null;\n"
-	"          if (k === 'location') return location(null);\n"
-	"          if (k === 'focus' || k === 'blur' || k === 'close') return viewNoop;\n";
+	"          if (k === 'parent' || k === 'top' || k === 'opener') return null;\n";
 static const char prelude_source_25[] =
+	"          if (k === 'location') return location(null);\n"
+	"          if (k === 'focus' || k === 'blur' || k === 'close') return viewNoop;\n"
 	"          if (k === 'then') return undefined;\n"
 	"          if (k === SYMBOL_TO_STRING_TAG) return 'Window';\n"
 	"          throw viewBlocked();\n"
@@ -7310,11 +7311,11 @@ static const char prelude_source_25[] =
 	"        }, 0);\n"
 	"        return;\n"
 	"      }\n"
-	"      source = submitter || form;\n"
+	"      source = submitter || form;\n";
+static const char prelude_source_26[] =
 	"      handling = native.loadEnded() ? 'auto' : 'replace';\n"
 	"      SUBMIT_SET_TIMEOUT(function () {\n"
-	"        if (plan && !native.planTake(planWindow, plan)) return;\n";
-static const char prelude_source_26[] =
+	"        if (plan && !native.planTake(planWindow, plan)) return;\n"
 	"        if (WEAK_MAP_GET(FORM_TURNS, form) !== turn) return;\n"
 	"        native.sendForm(form, rules, u, function () {\n"
 	"          navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true });\n"
@@ -7586,12 +7587,12 @@ static const char prelude_source_26[] =
 	"        getOwnPropertyDescriptor: function (t, k) {\n"
 	"          var i = index(k);\n"
 	"          if (i >= 0 && i < s.length) return { __proto__: null, value: s.item(i), writable: false, enumerable: true, configurable: true };\n"
-	"          if (i < 0 && (i = named(k)) >= 0) return { __proto__: null, value: s.item(i), writable: false, enumerable: false, configurable: true };\n"
+	"          if (i < 0 && (i = named(k)) >= 0) return { __proto__: null, value: s.item(i), writable: false, enumerable: false, configurable: true };\n";
+static const char prelude_source_27[] =
 	"          return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k);\n"
 	"        },\n"
 	"        set: function (t, k, v, r) {\n"
-	"          var i = index(k);\n";
-static const char prelude_source_27[] =
+	"          var i = index(k);\n"
 	"          // No item can be assigned: an index of this object never is, a name it shows is read-only.\n"
 	"          if (i >= 0 ? r === proxy || i < s.length : named(k) >= 0) return false;\n"
 	"          return REFLECT_SET(t, k, v, r);\n"

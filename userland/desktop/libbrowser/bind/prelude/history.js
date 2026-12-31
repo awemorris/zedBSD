@@ -137,8 +137,8 @@
         scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false,
         rewritten: false, dir: null };
     }
-    // The directive state of an entry is { value: string or null }, which entries share while a fragment navigation gives no directive
-    // of its own.  An entry with none (dir null) has the state the document came with, read when first asked for (the window is given
+    // The directive state of an entry is { value: string or null }, which entries share while pushState() and replaceState() change
+    // no more than the fragment; a fragment navigation goes to another place of the document and has a state of its own.  An entry with none (dir null) has the state the document came with, read when first asked for (the window is given
     // it after this prelude runs); a kept entry of the document's brings the one it was saved with.  shownDir is the state the
     // document last took a directive from (null: the one it came with).
     var arrivedDir = null, keptDirective = null, shownDir = null;
@@ -628,14 +628,14 @@
       SET_TIMEOUT(function () { fire(g, new EVENT_INTERFACES.HashChangeEvent('hashchange', { __proto__: null, oldURL: oldURL, newURL: newURL }), 'hashchange'); }, 0);
     }
     // The URL and history update steps: pushState(), replaceState() and intercepted navigations.  navState is the state a
-    // redirect gave the new entry (null or absent: none).
-    function updateURLAndHistory(url, classic, handling, navState, directive) {
+    // redirect gave the new entry (null or absent: none); moved says an intercepted navigation goes to a fragment.
+    function updateURLAndHistory(url, classic, handling, navState, directive, moved) {
       var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;
       leave(old);
       entry = makeEntry(url, navState || null, classic !== null ? classic : old.classic, old);
       entry.rewritten = true;
-      // A URL that differs in more than its fragment, or one with a directive, has a state of its own.
-      entry.dir = directive === null && noFrag(url) === noFrag(oldURL) ? dirOf(old) : { __proto__: null, value: directive };
+      // A URL that differs in more than its fragment, one with a directive, or a navigation to a fragment has a state of its own.
+      entry.dir = directive === null && !moved && noFrag(url) === noFrag(oldURL) ? dirOf(old) : { __proto__: null, value: directive };
       disposed = putEntry(entry, handling);
       nhe(entry);
       if (classic !== null) classicState = deserialize(classic);
@@ -644,14 +644,14 @@
       entriesChanged(from, handling, disposed);
     }
     // A navigation to a fragment of this document.
-    // directive is the one the URL came with (null: none, and the entry shares the state of the last); allowed says whether it may
+    // directive is the one the URL came with (null: none, and the marks of the last one go); allowed says whether it may
     // scroll: the window that started the navigation is of the document's origin.
     function navigateToFragment(url, handling, navState, directive, allowed) {
       var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;
       leave(old);
       entry = makeEntry(url, navState !== null ? navState : old.navState, null, old);
       entry.rewritten = old.rewritten;
-      entry.dir = directive === null ? dirOf(old) : { __proto__: null, value: directive };
+      entry.dir = { __proto__: null, value: directive };
       disposed = putEntry(entry, handling);
       nhe(entry);
       classicState = null;
@@ -877,7 +877,8 @@
       if (!active() || n.controller.signal.aborted) return;
       n.state = 'committed';
       pendingHandlers = function () { runHandlers(event); };
-      if (n.type === 'push' || n.type === 'replace') updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState, n.directive);
+      if (n.type === 'push' || n.type === 'replace')
+        updateURLAndHistory(n.url, o.classic || serialize(null), n.type, n.navState, n.directive, !o.classic && frag(n.url) !== null);
       else if (n.type === 'reload') entriesChanged(nhe(entries[current]), 'reload', []);
       else o.commit();
       // A commit that did not reach the change of the current entry has not run them.
