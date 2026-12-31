@@ -1597,7 +1597,7 @@ test_lost(
 	(void)program_tint(page.context);
 	(void)triangle_make(page.context);
 	(void)elements_make(page.context, shorts, sizeof(shorts));
-	webgl_context_lose(page.context);
+	webgl_session_lose(page.context->session);
 	page.context->drawn = 0;
 	page.calls = gles_draws;
 	webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);

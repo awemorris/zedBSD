@@ -162,12 +162,14 @@ webgl_context_present(
 {
 	struct webgl_image *target;
 	int index;
+	int lost;
 	int error;
 
 	*image = NULL;
 
 	/* A lost context makes no call of OpenGL ES. */
-	if (context->session->lost)
+	lost = webgl_context_lost(context);
+	if (lost)
 		return EIO;
 
 	/* Nothing was drawn: the page keeps showing what it has. */
