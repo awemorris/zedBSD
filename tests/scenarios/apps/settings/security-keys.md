@@ -45,10 +45,13 @@ user で `/usr/bin/settings security-keys` を開く（session の socket で、
    確認事項: 強い方へは警告無し。正解: 最初の step が password（「Step 1 of 1」、警告無し）、保存の後 `user:1000:options:` の行が無くなる（既定）。確認方法: 撮影、`/etc/passkey`。
 9. 操作: 「Touch only (no PIN)」で Continue の後、password に `wrong` → Change。
    確認事項: password の誤り。正解: password の step に戻り「The password is wrong.」、`/etc/passkey` は変わらない。確認方法: 撮影、`/etc/passkey`。Cancel で閉じる。
-10. 操作: 控えた `/etc/passkey` を戻す（root）。
+10. 操作: セキュリティチップの在る機械（5330 など）で頁を開いて撮り、Secure PIN の行の Set Up を押して compositor の card の手順を終える。
+   確認事項: Secure PIN の行。正解: PIN の card は「Secure PIN」と「PIN」の 2 行。通ると Secure PIN の行が「In use.」と Change Secure PIN、PIN の行が「Not used, since you have a Secure PIN.」と Use This。
+   断られた時は題が「Secure PIN」の 1 文の窓（チップが前と違う時は窓は出ず、行に出て Set Up）。log `ZSETTINGS KEYS pin request=`・`KEYS pin result … errno=0`。確認方法: log、撮影。チップの無い機械では 1 行の card のまま。
+11. 操作: 控えた `/etc/passkey` を戻す（root）。
 
 ## 合格
-1〜9 の正解（文と配置の見えは needs-person）。
+1〜10 の正解（10 はチップの在る機械だけ。文と配置の見えは needs-person）。
 
 ## 注記
 Settings の log は `ZSETTINGS` で始まる。flow の番号は 1 Add Key、5 Change PIN、6 Reset Key、7 サインインの方法。

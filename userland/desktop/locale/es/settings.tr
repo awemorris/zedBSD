@@ -1989,6 +1989,21 @@ msg	The PIN is not accepted: use four to six digits.	El PIN no se acepta: use de
 msg	This desktop cannot set a PIN.	Este escritorio no puede configurar un PIN.
 msg	Another check is under way. Try again in a moment.	Hay otra comprobación en curso. Vuelva a intentarlo en un momento.
 msg	The PIN could not be changed.	No se pudo cambiar el PIN.
+# The Secure PIN's rows and refusals (page-users-pin.c).
+msg	The digits that sign in and unlock on this computer's screen. One of the two is used.	Cifras para iniciar sesión y desbloquear en la pantalla de este equipo. Se usa uno de los dos.
+msg	Kept by this computer's security chip.	Protegido por el chip de seguridad de este equipo.
+msg	Kept in a file on this computer.	Guardado en un archivo de este equipo.
+msg	In use.	En uso.
+msg	Not used, since you have a Secure PIN.	No se usa, porque tiene un Secure PIN.
+msg	The security chip is not the one used before. Setting it up again replaces the old Secure PIN.	El chip de seguridad es otro. Configurarlo de nuevo sustituye el Secure PIN anterior.
+msg	Set Up	Configurar
+msg	Use This	Usar este
+msg	Change Secure PIN	Cambiar Secure PIN
+msg	Secure PIN	Secure PIN
+msg	The security chip did not answer. Nothing was changed.	El chip de seguridad no respondió. No se ha cambiado nada.
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	Otro sistema ha bloqueado el chip de seguridad, así que no se puede usar el Secure PIN.
+msg	This security chip cannot hold a Secure PIN.	Este chip de seguridad no puede guardar un Secure PIN.
+msg	The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later.	Tras demasiados intentos erróneos, el chip de seguridad no admite un PIN nuevo por ahora. Deje el equipo encendido y vuelva a intentarlo más tarde.
 msg	Set PIN	Establecer PIN
 msg	New PIN	PIN nuevo
 msg	Four to six digits	De cuatro a seis dígitos
