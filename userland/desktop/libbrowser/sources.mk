@@ -270,6 +270,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/client.c \
 	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/compute-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-query.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-texture.c \
@@ -278,6 +279,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/encoder.c \
 	$(LIBBROWSER_DIR)/webgpu/error.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
+	$(LIBBROWSER_DIR)/webgpu/layout-default.c \
 	$(LIBBROWSER_DIR)/webgpu/layout-object.c \
 	$(LIBBROWSER_DIR)/webgpu/layout-shape.c \
 	$(LIBBROWSER_DIR)/webgpu/group.c \
@@ -288,6 +290,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webgpu/object.c \
 	$(LIBBROWSER_DIR)/webgpu/sampler.c \
 	$(LIBBROWSER_DIR)/webgpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/stage.c \
 	$(LIBBROWSER_DIR)/webgpu/stream.c \
 	$(LIBBROWSER_DIR)/webgpu/submit.c \
 	$(LIBBROWSER_DIR)/webgpu/texture.c \
@@ -486,6 +489,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
+	$(LIBBROWSER_DIR)/storage/indexed-io.c \
 	$(LIBBROWSER_DIR)/storage/indexed-catalogue.c \
 	$(LIBBROWSER_DIR)/storage/indexed-manifest.c \
 	$(LIBBROWSER_DIR)/storage/indexed-log.c \
