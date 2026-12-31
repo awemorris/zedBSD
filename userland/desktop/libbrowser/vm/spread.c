@@ -1007,7 +1007,7 @@ spread_call(
 	list = vm_object_of(array);
 	count = list->length;
 	if (count > SPREAD_ARGUMENTS_MAX) {
-		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+		status = vm_throw_stack_overflow(realm);
 		return status;
 	}
 
