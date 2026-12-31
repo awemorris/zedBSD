@@ -124,7 +124,8 @@ fm_task_stop(
 
 /*
  * Waits, without a limit, until the task's job has ended, and lets the job
- * go.  Without a job it returns at once.
+ * go.  Without a job it returns once a cancelled task has deleted the old
+ * item it still had to, else at once.
  */
 void
 fm_task_wait(
@@ -132,9 +133,12 @@ fm_task_wait(
 {
 	int done;
 
-	/* No job to wait for. */
-	if (task->work == NULL)
+	/* No job to wait for; a cancelled task still deleting an old item does so here. */
+	if (task->work == NULL) {
+		while (task->clearing != 0 && fm_task_step(task, TASK_RUN_SLICE_MS) != 0)
+			continue;
 		return;
+	}
 
 	/* Until it ends: a call a file system does not answer ends when the system gives it up. */
 	do {
@@ -196,7 +200,10 @@ task_run_job(
 
 		if (stop != 0) {
 			fm_task_cancel(task);
-			break;
+
+			/* An old item still to be deleted keeps the task running. */
+			if (task->state == FM_TASK_CANCELLED)
+				break;
 		}
 
 		/* A slice of the work. */

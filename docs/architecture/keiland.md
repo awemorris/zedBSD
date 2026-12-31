@@ -2814,6 +2814,10 @@ name at every step (`task.c`):
 6. The old item is deleted.
 7. A move only: the source, unchanged since its copy began, is removed.
 
+A cancel once the new item has the name (from step 5 on) still finishes step 6,
+so no old item stays under a hidden name; it removes no source. The thread of
+the operation does this, and the window does not wait for it.
+
 A step that fails stops the ones after it. A move within one file system needs
 no copy: the source is renamed to the name at step 4 and is never under a hidden
 name. A copy that never takes the name is removed, only what the task itself

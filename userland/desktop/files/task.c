@@ -129,6 +129,7 @@ static int task_push_walk(struct fm_task *task, const char *source, const char *
 static struct fm_step *task_add(struct fm_task *task, unsigned kind, const char *source, const char *target);
 static int task_run(struct fm_task *task, uint64_t deadline);
 static int task_run_step(struct fm_task *task, struct fm_step *step, uint64_t deadline);
+static int task_aside_step(const struct fm_task *task, const struct fm_step *step);
 static void task_drop_record(const struct fm_task *task, const struct fm_step *step);
 static int task_copy_follows(const struct fm_task *task, const struct fm_step *step);
 static int task_copy_chunk(struct fm_task *task, struct fm_step *step, uint64_t deadline);
@@ -441,14 +442,16 @@ fm_task_step(
 	task_drop_empty_records(task);
 	task_note_trashless(task);
 
-	/* Succeeded: every step was carried out. */
-	task->state = FM_TASK_DONE;
+	/* Succeeded: every step was carried out, or a cancelled task's old item is deleted. */
+	task->state = task->clearing != 0 ? FM_TASK_CANCELLED : FM_TASK_DONE;
 	return 0;
 }
 
 /*
  * Stops a task: a file being copied is removed, the steps not yet carried
- * out are not.
+ * out are not.  The exception is the old item of a permanent replacement
+ * whose new item has the name: the task stays running, and fm_task_step
+ * deletes it and then ends the task as cancelled.
  */
 void
 fm_task_cancel(
@@ -458,8 +461,15 @@ fm_task_cancel(
 	if (task->state == FM_TASK_DONE || task->state == FM_TASK_CANCELLED)
 		return;
 
-	/* The half-copied file goes, what it was replacing goes back, and the task ends. */
+	/* The half-copied file goes. */
 	task_copy_close(task, 0);
+
+	/* The next step deletes an old item moved aside: the task goes on with such steps only. */
+	task->clearing = task->step_index < task->step_count && task_aside_step(task, &task->steps[task->step_index]);
+	if (task->clearing != 0)
+		return;
+
+	/* What the task was replacing goes back, and the task ends. */
 	task_put_back(task);
 	task_drop_empty_records(task);
 	task_note_trashless(task);
@@ -2730,6 +2740,10 @@ task_run(
 	while (task->step_index < task->step_count) {
 		step = &task->steps[task->step_index];
 
+		/* A cancelled task ends at the first step that does not delete the old item. */
+		if (task->clearing != 0 && task_aside_step(task, step) == 0)
+			return 0;
+
 		/* A step not finished in this slice goes on in the next. */
 		more = task_run_step(task, step, deadline);
 		if (more != 0)
@@ -2748,6 +2762,35 @@ task_run(
 
 	/* Every step is done. */
 	return 0;
+}
+
+/*
+ * Tells whether a step deletes an old item a permanent replacement moved
+ * aside, or puts the new item's name on the disk before that.  These steps
+ * come only after the renames, and are skipped when one of those failed.
+ */
+static int
+task_aside_step(
+	const struct fm_task *task,
+	const struct fm_step *step)
+{
+	const char *backup;
+	size_t length;
+	int differs;
+
+	/* Only a source that moved an old item aside has them. */
+	if (step->owner >= task->source_count || task->backups == NULL || task->backups[step->owner] == NULL)
+		return 0;
+	if (step->kind == FM_STEP_SYNC)
+		return step->guarded;
+	if (step->kind != FM_STEP_UNLINK && step->kind != FM_STEP_RMDIR)
+		return 0;
+
+	/* A removal of the item aside or of something in it. */
+	backup = task->backups[step->owner];
+	length = strlen(backup);
+	differs = strncmp(step->source, backup, length);
+	return differs == 0 && (step->source[length] == '\0' || step->source[length] == '/');
 }
 
 /* Carries out one step; returns 1 when a copy goes on in the next slice. */
