@@ -179,6 +179,9 @@ struct loader_context {
 	struct zbl_uefi_menu_keys menu_keys;
 	unsigned wait_seconds;
 
+	/* A plain key was typed as the loader started, before it read the settings. */
+	int typed_early;
+
 	/*
 	 * How the first screen's wait ended, and whether the menu has looked for
 	 * the disk's partitions.
@@ -660,11 +663,11 @@ efi_main(
 
 	/*
 	 * Asks the firmware for the boot keys as early as possible and reads
-	 * what is queued already.
+	 * what is queued already, keeping that a plain key was among it.
 	 */
 	zbl_uefi_boot_keys_open(&context.keys, system);
-	(void)zbl_uefi_boot_keys_sample(&context.keys);
 	zbl_uefi_menu_keys_open(&context.menu_keys, &context.keys, system);
+	context.typed_early = read_typed_keys(&context);
 
 	/*
 	 * A warm reset can leave the mark of a trial boot behind; this boot
@@ -1612,6 +1615,8 @@ start_kernel(
 	if (kind == START_OK) {
 		configured = 1;
 		typed = read_typed_keys(context);
+		if (context->typed_early)
+			typed = 1;
 		held = context->keys.held;
 		byte_copy(&unchanged_configuration, configuration, sizeof(unchanged_configuration));
 		byte_copy(&unchanged_root_files, &discovered->root_files, sizeof(unchanged_root_files));
@@ -1906,7 +1911,7 @@ failure_text(
 	/* Each kind has its own sentence. */
 	switch (kind) {
 	case START_NO_CONFIGURATION:
-		text_append(text, size, &at, "There is no zedbsd.cfg on the EFI partition.");
+		text_append(text, size, &at, "There is no zedbsd.cfg on the boot disk.");
 		break;
 	case START_BAD_CONFIGURATION:
 		/* The reason and line of a rejected zedbsd.cfg are told. */
