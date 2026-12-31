@@ -7,23 +7,28 @@
 
 /*
  * Host test of the pure parts under the IndexedDB engine: the ordered table
- * (storage/indexed-table) and the names of the records (storage/indexed-name).
+ * (storage/indexed-table), the names of the records (storage/indexed-name),
+ * the lists of index keys (storage/indexed-back) and the varints
+ * (storage/indexed-bytes).
  *
  * Built twice by tests/browser-indexed-table-host-test.sh: with ASan and UBSan
  * (random operations against a plain sorted array), and with
  * INDEXED_TEST_ALLOC_HOOK and a wrapped allocator (time, moves without
  * allocation, every N-th allocation failing).
  *
- * The expected order and the expected names are written here from the
- * description of the format, not taken from the code under test.
+ * The expected order, names and bytes are written here from the description
+ * of the format, not taken from the code under test.
  */
 
 #define _POSIX_C_SOURCE 200809L
 
 #include "base/base.h"
+#include "storage/indexed-back.h"
+#include "storage/indexed-bytes.h"
 #include "storage/indexed-key.h"
 #include "storage/indexed-name.h"
 #include "storage/indexed-table.h"
+#include "storage/indexed-value.h"
 #include "storage/records.h"
 
 #include <errno.h>
@@ -43,6 +48,10 @@
 /* The random operations on a table and the entries of a timed run. */
 #define TEST_OPERATIONS		200000U
 #define TEST_TIMED_ENTRIES	200000U
+
+/* The most indexes and keys of one index of a random list. */
+#define TEST_RUNS_MAX		6U
+#define TEST_RUN_KEYS_MAX	20U
 
 /* Counts of executed checks and failures. */
 static unsigned test_checks;
@@ -66,6 +75,13 @@ struct model {
 	struct model_key keys[TEST_MODEL_MAX];
 	size_t count;
 	size_t bytes;
+};
+
+/* The keys a record put into one index, in ascending order, owned here. */
+struct test_run {
+	uint32_t index;
+	struct wb_idb_key_writer keys[TEST_RUN_KEYS_MAX];
+	size_t count;
 };
 #endif
 
@@ -113,12 +129,22 @@ static void random_name(struct wb_idb_name *name);
 static void test_names(void);
 static void test_names_refused(void);
 static void test_names_walk(void);
+static size_t expected_varint(unsigned char *out, uint64_t value);
+static void test_varints(void);
+static void random_index_key(struct wb_idb_key_writer *writer);
+static void random_run(struct test_run *run, uint32_t index);
+static void release_run(struct test_run *run);
+static int bytes_refused(const unsigned char *bytes, size_t length);
+static void test_back_random(void);
+static void test_back_sample(void);
+static void test_back_refused(void);
 #else
 static double seconds_now(void);
 static void timed_key(unsigned char *out, size_t *length, unsigned kind, unsigned index);
 static void test_table_time(void);
 static void test_table_moves(void);
 static void test_table_memory(void);
+static void test_back_memory(void);
 #endif
 
 /* Records one check and names the failing line. */
@@ -136,11 +162,18 @@ main(void)
 	test_names();
 	test_names_refused();
 	test_names_walk();
+
+	/* The varints and the lists of index keys. */
+	test_varints();
+	test_back_sample();
+	test_back_random();
+	test_back_refused();
 #else
 	/* What needs the allocator counted. */
 	test_table_time();
 	test_table_moves();
 	test_table_memory();
+	test_back_memory();
 #endif
 
 	/* Reports the counts; the last line says whether all passed. */
@@ -754,6 +787,421 @@ test_names_walk(void)
 	CHECK(found == 10U);
 	wb_idb_table_release(&table);
 }
+
+/* Writes a varint as the description says: seven bits a byte, lowest first. */
+static size_t
+expected_varint(
+	unsigned char *out,
+	uint64_t value)
+{
+	size_t size;
+
+	/* A byte with its top bit set while more follow. */
+	size = 0;
+	for (;;) {
+		out[size] = (unsigned char)(value % 128U);
+		value /= 128U;
+		if (value == 0)
+			break;
+		out[size] = (unsigned char)(out[size] + 128U);
+		size++;
+	}
+
+	/* Succeeded: the number of bytes. */
+	return size + 1U;
+}
+
+/* Writes and reads varints at their edges, and refuses cut and long ones. */
+static void
+test_varints(void)
+{
+	static const uint64_t values[] = {
+		0, 1, 127, 128, 255, 16383, 16384, 2097151, 2097152,
+		UINT32_MAX, UINT64_C(0x7fffffffffffffff), UINT64_C(0x8000000000000000), UINT64_MAX
+	};
+	static const unsigned char long_zero[] = { 0x80, 0x00 };
+	static const unsigned char long_one[] = { 0x81, 0x80, 0x00 };
+	static const unsigned char tenth_two[] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02 };
+	static const unsigned char tenth_more[] = { 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x81, 0x00 };
+	static const unsigned char eleven[] = { 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01 };
+	static const struct {
+		const unsigned char *bytes;
+		size_t length;
+	} refused[] = {
+		{ long_zero, sizeof(long_zero) },
+		{ long_one, sizeof(long_one) },
+		{ tenth_two, sizeof(tenth_two) },
+		{ tenth_more, sizeof(tenth_more) },
+		{ eleven, sizeof(eleven) }
+	};
+	unsigned char wanted[16];
+	unsigned char written[WB_IDB_VARINT_MAX];
+	unsigned char *copy;
+	struct wb_buffer out;
+	uint64_t value;
+	size_t wanted_length;
+	size_t length;
+	size_t cut;
+	size_t at;
+	size_t index;
+
+	wb_buffer_init(&out);
+	for (index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+		wanted_length = expected_varint(wanted, values[index]);
+		length = wb_idb_varint_write(written, values[index]);
+		CHECK(length == wanted_length && length <= WB_IDB_VARINT_MAX);
+		CHECK(memcmp(written, wanted, length) == 0);
+
+		/* Appended after what is there. */
+		wb_buffer_clear(&out);
+		CHECK(wb_buffer_append_byte(&out, 0x5a) == 0);
+		CHECK(wb_idb_varint_append(&out, values[index]) == 0);
+		CHECK(out.length == 1U + wanted_length);
+		CHECK(memcmp(out.data + 1, wanted, wanted_length) == 0);
+
+		/* Read back from a block of its exact size. */
+		copy = malloc(wanted_length);
+		if (copy == NULL)
+			break;
+		memcpy(copy, wanted, wanted_length);
+		at = 0;
+		value = 0;
+		CHECK(wb_idb_varint_read(copy, wanted_length, &at, &value) == 0);
+		CHECK(at == wanted_length && value == values[index]);
+
+		/* Every cut is refused. */
+		for (cut = 0; cut < wanted_length; cut++) {
+			at = 0;
+			CHECK(wb_idb_varint_read(copy, cut, &at, &value) == EINVAL);
+		}
+
+		free(copy);
+	}
+
+	/* Longer forms than needed and numbers past 64 bits. */
+	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++) {
+		at = 0;
+		CHECK(wb_idb_varint_read(refused[index].bytes, refused[index].length, &at, &value) == EINVAL);
+	}
+
+	wb_buffer_release(&out);
+}
+
+/* Makes a random index key: a number, a string, bytes or an array of them. */
+static void
+random_index_key(
+	struct wb_idb_key_writer *writer)
+{
+	uint16_t units[4];
+	unsigned char bytes[4];
+	unsigned kind;
+	unsigned length;
+	unsigned index;
+
+	/* A small alphabet, so that equal keys come up often enough. */
+	length = (unsigned)(test_random() % 4U);
+	for (index = 0; index < 4U; index++) {
+		units[index] = (uint16_t)(test_random() % 3U == 0 ? 0x4000U : 'a' + test_random() % 3U);
+		bytes[index] = (unsigned char)(test_random() % 3U * 100U);
+	}
+
+	wb_idb_key_writer_begin(writer);
+	kind = (unsigned)(test_random() % 4U);
+	if (kind == 0) {
+		CHECK(wb_idb_key_writer_number(writer, (double)(test_random() % 1000U) - 500.0) == 0);
+	} else if (kind == 1U) {
+		CHECK(wb_idb_key_writer_string(writer, units, length) == 0);
+	} else if (kind == 2U) {
+		CHECK(wb_idb_key_writer_binary(writer, bytes, length) == 0);
+	} else {
+		CHECK(wb_idb_key_writer_array_open(writer) == 0);
+		CHECK(wb_idb_key_writer_string(writer, units, length) == 0);
+		CHECK(wb_idb_key_writer_number(writer, (double)length) == 0);
+		CHECK(wb_idb_key_writer_array_close(writer) == 0);
+	}
+
+	CHECK(wb_idb_key_writer_end(writer) == 0);
+}
+
+/* Makes the keys of one index, ascending and each once. */
+static void
+random_run(
+	struct test_run *run,
+	uint32_t index)
+{
+	struct wb_idb_key_writer made;
+	unsigned wanted;
+	unsigned count;
+	size_t place;
+	int order;
+
+	run->index = index;
+	run->count = 0;
+	wanted = 1U + (unsigned)(test_random() % TEST_RUN_KEYS_MAX);
+	for (count = 0; count < wanted; count++) {
+		random_index_key(&made);
+
+		/* Its place among the keys gathered; an equal one is left out. */
+		order = 1;
+		for (place = 0; place < run->count; place++) {
+			order = model_compare(run->keys[place].key.data, run->keys[place].key.length, made.key.data, made.key.length);
+			if (order >= 0)
+				break;
+		}
+
+		if (place < run->count && order == 0) {
+			wb_idb_key_writer_release(&made);
+			continue;
+		}
+
+		memmove(&run->keys[place + 1U], &run->keys[place], (run->count - place) * sizeof(run->keys[0]));
+		run->keys[place] = made;
+		run->count++;
+	}
+}
+
+/* Frees the keys of a run. */
+static void
+release_run(
+	struct test_run *run)
+{
+	size_t index;
+
+	for (index = 0; index < run->count; index++)
+		wb_idb_key_writer_release(&run->keys[index]);
+	run->count = 0;
+}
+
+/* Reports whether a list is refused, checked from a block of its exact size. */
+static int
+bytes_refused(
+	const unsigned char *bytes,
+	size_t length)
+{
+	unsigned char *copy;
+	int error;
+
+	copy = malloc(length + 1U);
+	if (copy == NULL)
+		return 0;
+	if (length != 0)
+		memcpy(copy + 1, bytes, length);
+	error = wb_idb_back_check(copy + 1, length);
+	free(copy);
+
+	/* Succeeded: whether it was refused. */
+	return error == EINVAL;
+}
+
+/* The bytes of the sample record: index 2 with "t", index 5 with "a" and "b". */
+static void
+test_back_sample(void)
+{
+	static const unsigned char wanted[] = {
+		0x02, 0x01, 0x30, 0x75, 0x00,
+		0x05, 0x02, 0x30, 0x62, 0x00, 0x30, 0x63, 0x00
+	};
+	static const uint16_t texts[3] = { 't', 'a', 'b' };
+	struct wb_idb_key_writer keys[3];
+	struct wb_idb_key_writer twice[2];
+	struct wb_idb_key_list list;
+	struct wb_buffer out;
+	size_t index;
+
+	for (index = 0; index < 3U; index++) {
+		wb_idb_key_writer_begin(&keys[index]);
+		CHECK(wb_idb_key_writer_string(&keys[index], &texts[index], 1) == 0);
+		CHECK(wb_idb_key_writer_end(&keys[index]) == 0);
+	}
+
+	/* The bytes, one run after another. */
+	wb_buffer_init(&out);
+	list.items = &keys[0];
+	list.count = 1;
+	list.capacity = 1;
+	CHECK(wb_idb_back_append(&out, 2, &list) == 0);
+	list.items = &keys[1];
+	list.count = 2;
+	CHECK(wb_idb_back_append(&out, 5, &list) == 0);
+	CHECK(out.length == sizeof(wanted));
+	CHECK(memcmp(out.data, wanted, sizeof(wanted)) == 0);
+	CHECK(wb_idb_back_check(out.data, out.length) == 0);
+
+	/* An empty list adds nothing; index 0 is none. */
+	list.count = 0;
+	CHECK(wb_idb_back_append(&out, 9, &list) == 0);
+	CHECK(out.length == sizeof(wanted));
+	list.count = 1;
+	CHECK(wb_idb_back_append(&out, 0, &list) == EINVAL);
+
+	/* Keys out of order, the same key twice, and a key not ended. */
+	list.items = &keys[0];
+	list.count = 2;
+	CHECK(wb_idb_back_append(&out, 9, &list) == EINVAL);
+	list.items = &keys[2];
+	list.count = 1;
+	CHECK(wb_idb_back_append(&out, 9, &list) == 0);
+	CHECK(wb_idb_back_check(out.data, out.length) == 0);
+	out.length = sizeof(wanted);
+	twice[0] = keys[1];
+	twice[1] = keys[1];
+	list.items = twice;
+	list.count = 2;
+	CHECK(wb_idb_back_append(&out, 9, &list) == EINVAL);
+	CHECK(out.length == sizeof(wanted));
+
+	for (index = 0; index < 3U; index++)
+		wb_idb_key_writer_release(&keys[index]);
+	wb_buffer_release(&out);
+}
+
+/* Random lists written, read, compared with the test's own bytes and damaged. */
+static void
+test_back_random(void)
+{
+	static struct test_run runs[TEST_RUNS_MAX];
+	static unsigned char wanted[64U * 1024U];
+	struct wb_idb_key_list list;
+	struct wb_idb_back_run run;
+	struct wb_buffer out;
+	const unsigned char *key;
+	unsigned char *copy;
+	size_t boundaries[TEST_RUNS_MAX];
+	size_t key_length;
+	size_t wanted_length;
+	size_t run_count;
+	size_t at;
+	size_t key_at;
+	size_t cut;
+	size_t bit;
+	size_t which;
+	size_t number;
+	uint32_t index;
+	unsigned turn;
+	int present;
+	int allowed;
+	int error;
+
+	wb_buffer_init(&out);
+	for (turn = 0; turn < 300U; turn++) {
+		/* Runs of ascending index numbers, the last sometimes the largest. */
+		run_count = 1U + (size_t)(test_random() % TEST_RUNS_MAX);
+		index = 0;
+		wanted_length = 0;
+		wb_buffer_clear(&out);
+		for (which = 0; which < run_count; which++) {
+			index += 1U + (uint32_t)(test_random() % 300U);
+			if (which + 1U == run_count && turn % 5U == 0)
+				index = UINT32_MAX;
+			random_run(&runs[which], index);
+			list.items = runs[which].keys;
+			list.count = runs[which].count;
+			list.capacity = runs[which].count;
+			CHECK(wb_idb_back_append(&out, index, &list) == 0);
+
+			wanted_length += expected_varint(wanted + wanted_length, index);
+			wanted_length += expected_varint(wanted + wanted_length, runs[which].count);
+			for (number = 0; number < runs[which].count; number++) {
+				memcpy(wanted + wanted_length, runs[which].keys[number].key.data, runs[which].keys[number].key.length);
+				wanted_length += runs[which].keys[number].key.length;
+			}
+
+			boundaries[which] = wanted_length;
+		}
+
+		CHECK(out.length == wanted_length);
+		CHECK(memcmp(out.data, wanted, wanted_length) == 0);
+		CHECK(wb_idb_back_check(out.data, out.length) == 0);
+
+		/* Walking gives the same indexes and keys. */
+		at = 0;
+		for (which = 0; which < run_count; which++) {
+			CHECK(wb_idb_back_next(out.data, out.length, &at, &run, &present) == 0);
+			CHECK(present && run.index == runs[which].index && run.count == runs[which].count);
+			key_at = 0;
+			for (number = 0; number < runs[which].count; number++) {
+				CHECK(wb_idb_back_key(&run, &key_at, &key, &key_length, &present) == 0);
+				CHECK(present && key_length == runs[which].keys[number].key.length);
+				CHECK(memcmp(key, runs[which].keys[number].key.data, key_length) == 0);
+			}
+
+			CHECK(wb_idb_back_key(&run, &key_at, &key, &key_length, &present) == 0);
+			CHECK(!present);
+		}
+
+		CHECK(wb_idb_back_next(out.data, out.length, &at, &run, &present) == 0);
+		CHECK(!present);
+
+		/* Cut anywhere but after a run, it is refused. */
+		for (cut = 0; cut < wanted_length; cut++) {
+			allowed = 0;
+			for (which = 0; which + 1U < run_count; which++) {
+				if (cut == boundaries[which])
+					allowed = 1;
+			}
+
+			CHECK(bytes_refused(wanted, cut) == !allowed);
+		}
+
+		/* A byte after the end is refused. */
+		for (number = 0; number < 4U; number++) {
+			wanted[wanted_length] = (unsigned char)(number * 0x55U);
+			CHECK(bytes_refused(wanted, wanted_length + 1U));
+		}
+
+		/* Every changed bit is read without going outside; only some are refused. */
+		copy = malloc(wanted_length);
+		for (bit = 0; copy != NULL && bit < wanted_length * 8U; bit++) {
+			memcpy(copy, wanted, wanted_length);
+			copy[bit / 8U] ^= (unsigned char)(1U << (bit % 8U));
+			error = wb_idb_back_check(copy, wanted_length);
+			CHECK(error == 0 || error == EINVAL);
+		}
+
+		free(copy);
+		for (which = 0; which < run_count; which++)
+			release_run(&runs[which]);
+	}
+
+	wb_buffer_release(&out);
+}
+
+/* Lists put together by hand that break one rule each. */
+static void
+test_back_refused(void)
+{
+	static const unsigned char descending_keys[] = { 0x01, 0x02, 0x30, 0x63, 0x00, 0x30, 0x62, 0x00 };
+	static const unsigned char same_key[] = { 0x01, 0x02, 0x30, 0x62, 0x00, 0x30, 0x62, 0x00 };
+	static const unsigned char same_index[] = { 0x01, 0x01, 0x30, 0x62, 0x00, 0x01, 0x01, 0x30, 0x63, 0x00 };
+	static const unsigned char index_down[] = { 0x02, 0x01, 0x30, 0x62, 0x00, 0x01, 0x01, 0x30, 0x63, 0x00 };
+	static const unsigned char no_keys[] = { 0x01, 0x00 };
+	static const unsigned char index_zero[] = { 0x00, 0x01, 0x30, 0x62, 0x00 };
+	static const unsigned char index_too_large[] = { 0x80, 0x80, 0x80, 0x80, 0x10, 0x01, 0x30, 0x62, 0x00 };
+	static const unsigned char count_past[] = { 0x01, 0x7f, 0x30, 0x62, 0x00 };
+	static const unsigned char minus_zero[] = { 0x01, 0x01, 0x10, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	static const unsigned char good[] = { 0x01, 0x01, 0x30, 0x62, 0x00, 0x02, 0x01, 0x30, 0x62, 0x00 };
+	struct wb_idb_back_run run;
+	size_t at;
+	int present;
+
+	CHECK(bytes_refused(descending_keys, sizeof(descending_keys)));
+	CHECK(bytes_refused(same_key, sizeof(same_key)));
+	CHECK(bytes_refused(same_index, sizeof(same_index)));
+	CHECK(bytes_refused(index_down, sizeof(index_down)));
+	CHECK(bytes_refused(no_keys, sizeof(no_keys)));
+	CHECK(bytes_refused(index_zero, sizeof(index_zero)));
+	CHECK(bytes_refused(index_too_large, sizeof(index_too_large)));
+	CHECK(bytes_refused(count_past, sizeof(count_past)));
+	CHECK(bytes_refused(minus_zero, sizeof(minus_zero)));
+	CHECK(wb_idb_back_check(good, sizeof(good)) == 0);
+	CHECK(bytes_refused(good, 0));
+	CHECK(wb_idb_back_check(NULL, 0) == EINVAL);
+
+	/* A place past the end is refused. */
+	at = sizeof(good) + 1U;
+	CHECK(wb_idb_back_next(good, sizeof(good), &at, &run, &present) == EINVAL);
+	CHECK(!present);
+}
 #endif
 
 #ifdef INDEXED_TEST_ALLOC_HOOK
@@ -902,6 +1350,55 @@ test_table_memory(void)
 	CHECK(error == ENOMEM);
 	CHECK(entry == NULL);
 	CHECK(alloc_live_count == live);
+}
+
+/* Fails each allocation of an append in turn; the list is left as it was. */
+static void
+test_back_memory(void)
+{
+	static struct wb_idb_key_writer keys[64];
+	struct wb_idb_key_list list;
+	struct wb_buffer out;
+	uint16_t units[8];
+	size_t live;
+	size_t index;
+	unsigned fail;
+	int error;
+
+	for (index = 0; index < 64U; index++) {
+		for (fail = 0; fail < 8U; fail++)
+			units[fail] = (uint16_t)('a' + index / (1U << fail) % 2U);
+		units[0] = (uint16_t)index;
+		wb_idb_key_writer_begin(&keys[index]);
+		CHECK(wb_idb_key_writer_string(&keys[index], units, 8) == 0);
+		CHECK(wb_idb_key_writer_end(&keys[index]) == 0);
+	}
+
+	list.items = keys;
+	list.count = 64;
+	list.capacity = 64;
+	live = alloc_live_count;
+	for (fail = 1; fail < 32U; fail++) {
+		wb_buffer_init(&out);
+		CHECK(wb_buffer_append_byte(&out, 0x5a) == 0);
+		alloc_reset(fail);
+		error = wb_idb_back_append(&out, 3, &list);
+		alloc_stop();
+		if (error == 0) {
+			CHECK(wb_idb_back_check(out.data + 1, out.length - 1U) == 0);
+			wb_buffer_release(&out);
+			break;
+		}
+
+		CHECK(error == ENOMEM);
+		CHECK(out.length == 1U && out.data[0] == 0x5a && out.data[1] == '\0');
+		wb_buffer_release(&out);
+	}
+
+	CHECK(fail > 1U && fail < 32U);
+	CHECK(alloc_live_count == live);
+	for (index = 0; index < 64U; index++)
+		wb_idb_key_writer_release(&keys[index]);
 }
 
 /* Allocates, or fails at the chosen call. */

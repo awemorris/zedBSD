@@ -25,6 +25,8 @@ name=browser-indexed-table-host-test
 LB=userland/desktop/libbrowser
 srcs="$LB/storage/indexed-table.c \
 	$LB/storage/indexed-name.c \
+	$LB/storage/indexed-back.c \
+	$LB/storage/indexed-bytes.c \
 	$LB/storage/indexed-key.c \
 	$LB/storage/records.c \
 	$LB/base/buffer.c \
