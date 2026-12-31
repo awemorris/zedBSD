@@ -2684,6 +2684,8 @@ video_run_control(
 		state->slot_valid[slot] = false;
 	state->h264_previous = false;
 	state->serial = 0U;
+	if (state->operation == VIDEO_OP_DECODE_VP9)
+		video_vp9_forget(state);
 
 	/* The firmware's session made anew; a failure is told by the next decode. */
 	error = video_create(state);
@@ -2736,6 +2738,12 @@ video_run_decode(
 	state->pictures++;
 	state->wait_us += wait_us;
 	*status = VIDEO_STATUS_ERROR;
+
+	/* VP9 keeps its slots and numbers its own way, and empties the setup slot only once a picture is taken. */
+	if (state->operation == VIDEO_OP_DECODE_VP9) {
+		error = video_vp9_run_decode(video, state, status);
+		return error;
+	}
 
 	/* The setup slot's picture goes now: it is the picture's once it is decoded. */
 	if (video->has_setup && video->setup.index >= 0 && video->setup.index < (int32_t)AMDRDNA_VCN_H264_SLOTS)
@@ -3376,6 +3384,12 @@ video_create(
 	stream = AMDRDNA_VCN_STREAM_H264;
 	if (state->operation == VIDEO_OP_DECODE_H265)
 		stream = AMDRDNA_VCN_STREAM_H265;
+	if (state->operation == VIDEO_OP_DECODE_VP9)
+		stream = AMDRDNA_VCN_STREAM_VP9;
+
+	/* A VP9 context starts with the default probabilities, written before the engine takes the stream. */
+	if (state->operation == VIDEO_OP_DECODE_VP9)
+		amdrdna_vcn_vp9_default_probabilities(state->vp9.context_cpu);
 
 	/* The creation message and the indirect buffer that hands it over. */
 	generation = amdrdna_vk_vcn_generation(state->owner);
