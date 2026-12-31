@@ -133,9 +133,9 @@ static int passkey_pin_needed(int key_pin);
 static int passkey_terminal(void);
 static int passkey_fall_back(const char *reason);
 static void passkey_log(struct sudo_record *record, const char *word);
-static int passkey_by_pin(const char *name, uid_t uid, struct sudo_record *record, int has_key);
-static int passkey_by_key(const char *name, uid_t uid, struct sudo_record *record, int terminal, int key_pin, char *request);
-static int passkey_pin(const char *name, struct sudo_record *record, char *pin, size_t size, int *outcome);
+static int passkey_by_pin(const struct passkey_who *who, struct sudo_record *record, int has_key);
+static int passkey_by_key(const struct passkey_who *who, struct sudo_record *record, int terminal, int key_pin, char *request);
+static int passkey_pin(const struct passkey_who *who, struct sudo_record *record, char *pin, size_t size, int *outcome);
 static int passkey_ask(const char *prompt, struct sudo_record *record, char *secret, size_t size);
 static int passkey_run(char *request, size_t length, int milliseconds, int terminal, struct passkey_answer *answer);
 static void passkey_child(int input, int output);
@@ -152,8 +152,7 @@ static uint64_t passkey_now_ms(void);
  */
 int
 passkey_authenticate(
-	const char *name,
-	uid_t uid,
+	const struct passkey_who *who,
 	struct sudo_record *record)
 {
 	char request[PASSKEY_REQUEST_ROOM];
@@ -172,7 +171,7 @@ passkey_authenticate(
 	int good;
 
 	/* A person's account, and the program that checks keys. */
-	if (uid < PASSKEY_UID_FIRST) {
+	if (who->uid < PASSKEY_UID_FIRST) {
 		outcome = passkey_fall_back("--passkey is not available here");
 		return outcome;
 	}
@@ -191,7 +190,7 @@ passkey_authenticate(
 
 	/* Whether the account has a PIN or a key, and whether it asks for the key's PIN. */
 	outcome = PASSKEY_USE_PASSWORD;
-	length = snprintf(request, sizeof(request), "enrolled\n%s\n", name);
+	length = snprintf(request, sizeof(request), "enrolled\n%s\n", who->name);
 	if (length < 0 || (size_t)length >= sizeof(request)) {
 		(void)close(terminal);
 		outcome = passkey_fall_back("the security key could not be used");
@@ -229,10 +228,10 @@ passkey_authenticate(
 	 * here: the PIN's and the key's own runs write over it.
 	 */
 	key_pin = 0;
-	has_pin = passkey_reply_pin(passkey_answer.line, uid);
-	has_key = passkey_reply_enrolled(passkey_answer.line, uid, &key_pin);
+	has_pin = passkey_reply_pin(passkey_answer.line, who->uid);
+	has_key = passkey_reply_enrolled(passkey_answer.line, who->uid, &key_pin);
 	if (!has_pin && !has_key) {
-		(void)text_escape(name, shown, sizeof(shown));
+		(void)text_escape(who->name, shown, sizeof(shown));
 		(void)snprintf(reason, sizeof(reason), "no PIN or security key is set up for %s", shown);
 		(void)close(terminal);
 		outcome = passkey_fall_back(reason);
@@ -242,11 +241,11 @@ passkey_authenticate(
 	/* The PIN first; the key when the PIN leaves the next way. */
 	outcome = PASSKEY_USE_PASSWORD;
 	if (has_pin)
-		outcome = passkey_by_pin(name, uid, record, has_key);
+		outcome = passkey_by_pin(who, record, has_key);
 
 	/* The PIN left the next way, and there is a key to ask. */
 	if (outcome == PASSKEY_USE_PASSWORD && has_key)
-		outcome = passkey_by_key(name, uid, record, terminal, key_pin, request);
+		outcome = passkey_by_key(who, record, terminal, key_pin, request);
 	(void)close(terminal);
 
 	/* Succeeded: what the PIN or the key came to. */
@@ -260,8 +259,7 @@ passkey_authenticate(
  */
 static int
 passkey_by_pin(
-	const char *name,
-	uid_t uid,
+	const struct passkey_who *who,
 	struct sudo_record *record,
 	int has_key)
 {
@@ -282,7 +280,7 @@ passkey_by_pin(
 	next = "the password";
 	if (has_key)
 		next = "the security key";
-	(void)text_escape(name, shown, sizeof(shown));
+	(void)text_escape(who->name, shown, sizeof(shown));
 	(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN for %s (empty for %s): ", shown, next);
 
 	/* Three tries. */
@@ -306,7 +304,7 @@ passkey_by_pin(
 		}
 
 		/* The request that checks the PIN; the PIN's copy is gone with it. */
-		length = snprintf(request, sizeof(request), "auth\n%s\npin\n%s\n", name, pin);
+		length = snprintf(request, sizeof(request), "auth\n%s\npin\n%s\n", who->name, pin);
 		explicit_bzero(pin, sizeof(pin));
 		if (length < 0 || (size_t)length >= sizeof(request)) {
 			explicit_bzero(request, sizeof(request));
@@ -326,7 +324,7 @@ passkey_by_pin(
 
 		/* Signed in: the whole answer, of the caller, and passkey's success. */
 		if (passkey_answer.result == PASSKEY_ANSWER_OK && passkey_answer.status == 0) {
-			good = passkey_reply_signed(passkey_answer.line, uid);
+			good = passkey_reply_signed(passkey_answer.line, who->uid);
 			if (good)
 				return PASSKEY_SIGNED_PIN;
 		}
@@ -377,8 +375,7 @@ passkey_by_pin(
  */
 static int
 passkey_by_key(
-	const char *name,
-	uid_t uid,
+	const struct passkey_who *who,
 	struct sudo_record *record,
 	int terminal,
 	int key_pin,
@@ -397,7 +394,7 @@ passkey_by_key(
 	pin[0] = '\0';
 	asked = passkey_pin_needed(key_pin);
 	if (asked) {
-		good = passkey_pin(name, record, pin, sizeof(pin), &outcome);
+		good = passkey_pin(who, record, pin, sizeof(pin), &outcome);
 		if (!good) {
 			explicit_bzero(pin, sizeof(pin));
 			return outcome;
@@ -405,7 +402,7 @@ passkey_by_key(
 	}
 
 	/* The request that asks for the key; the PIN's copy is gone with it. */
-	length = snprintf(request, PASSKEY_REQUEST_ROOM, "auth-fido2\n%s\nsudo\n%s\n", name, pin);
+	length = snprintf(request, PASSKEY_REQUEST_ROOM, "auth-fido2\n%s\nsudo\n%s\n", who->name, pin);
 	explicit_bzero(pin, sizeof(pin));
 	if (length < 0 || (size_t)length >= PASSKEY_REQUEST_ROOM) {
 		explicit_bzero(request, PASSKEY_REQUEST_ROOM);
@@ -429,7 +426,7 @@ passkey_by_key(
 
 	/* Signed in: the whole answer, of the caller, and passkey's success. */
 	if (passkey_answer.result == PASSKEY_ANSWER_OK && passkey_answer.status == 0) {
-		good = passkey_reply_signed(passkey_answer.line, uid);
+		good = passkey_reply_signed(passkey_answer.line, who->uid);
 		if (good)
 			return PASSKEY_SIGNED;
 	}
@@ -526,7 +523,7 @@ passkey_log(
  */
 static int
 passkey_pin(
-	const char *name,
+	const struct passkey_who *who,
 	struct sudo_record *record,
 	char *pin,
 	size_t size,
@@ -541,7 +538,7 @@ passkey_pin(
 	int bad;
 
 	/* The prompt names whose key is asked for. */
-	(void)text_escape(name, shown, sizeof(shown));
+	(void)text_escape(who->name, shown, sizeof(shown));
 	(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN of the security key for %s (empty for the password): ", shown);
 	asked = passkey_ask(prompt, record, pin, size);
 	if (asked == PASSKEY_ASK_GIVEN_UP) {

@@ -1051,6 +1051,7 @@ identity_check(
 	struct sudo_run *run)
 {
 	struct sudo_record failure;
+	struct passkey_who who;
 	struct remember_key key;
 	struct sudo_names names;
 	char host[SUDO_HOST_MAX];
@@ -1114,8 +1115,12 @@ identity_check(
 
 	/* With --passkey the PIN and the security key first; whatever keeps them from being used, the password is next. */
 	if (run->options.passkey) {
+		who.name = run->caller_entry.pw_name;
+		who.uid = run->caller.uid;
+		who.password = 1;
+		who.from_stdin = run->options.from_stdin;
 		refusal_record(run, &failure);
-		signed_in = passkey_authenticate(run->caller_entry.pw_name, run->caller.uid, &failure);
+		signed_in = passkey_authenticate(&who, &failure);
 		if (signed_in == PASSKEY_SIGNED || signed_in == PASSKEY_SIGNED_PIN) {
 			/* The log says which one knew the caller. */
 			run->record.method = "security-key";
