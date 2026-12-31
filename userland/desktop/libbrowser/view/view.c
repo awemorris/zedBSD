@@ -1265,6 +1265,9 @@ browser_view_create(
 	if (made->fetch == BROWSER_FETCH_AT_ONCE) {
 		instance->view_count++;
 		*view = made;
+
+		/* A view of the caller's thread has no place in the window registry, so the number is given back. */
+		browser_open_drop(instance, options->window_number);
 		return 0;
 	}
 
@@ -1281,6 +1284,9 @@ browser_view_create(
 	/* Succeeded: the view has no page yet, and its instance cannot be destroyed while it lives. */
 	instance->view_count++;
 	*view = made;
+
+	/* A view of the caller's thread has no place in the window registry, so the number is given back. */
+	browser_open_drop(instance, options->window_number);
 	return 0;
 }
 
@@ -15398,7 +15404,12 @@ view_script_open(
 	request.width = asked.width;
 	request.height = asked.height;
 	request.background = asked.background;
+	request.window_number = asked.ticket.number;
 	error = view->callbacks.open_window(view->callbacks.context, view, &request);
+
+	/* The number is the program's when it took the request, and goes back with the request otherwise. */
+	if (error == 0)
+		asked.ticket.number = 0U;
 	if (error != 0 && serial != 0)
 		wb_instance_blob_drop(view->instance, serial);
 	wb_buffer_release(&referrer);

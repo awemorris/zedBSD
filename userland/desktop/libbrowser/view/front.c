@@ -259,6 +259,8 @@ struct front_note {
 	struct browser_file_request *files;
 	struct browser_clipboard_request *clipboard;
 	struct browser_open_request *open;
+	/* The number of a request for a new window, until the program takes it. */
+	struct bind_open_ticket ticket;
 	float caret[4];
 	/* The number of a resubmit question (0: the one asked before no longer holds). */
 	uint64_t id;
@@ -476,6 +478,7 @@ static int front_clipboard(void *context, struct browser_view *view, const struc
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
 static struct browser_open_request *front_open_copy(const struct browser_open_request *request);
+static void front_open_drop(void *context, uint64_t number);
 static void front_tell(struct view_front *front, struct front_note *note);
 static int front_call(struct browser_view *view, int kind, struct front_call *call);
 static void front_answer(struct view_front *front, struct front_call *call, int error);
@@ -2621,6 +2624,7 @@ front_run(
 	struct browser_view *view;
 	struct browser_instance *instance;
 	int error;
+	int entered;
 
 	/* This thread knows itself as the front's. */
 	front = argument;
@@ -2636,6 +2640,9 @@ front_run(
 	/* The view, of this thread. */
 	options = front->options;
 	options.threading = BROWSER_THREADING_CALLER;
+
+	/* The number is taken by the registry entry below, which only a view of its own threads has. */
+	options.window_number = 0U;
 	options.stack_base = PORTABLE_FRAME_ADDRESS();
 	options.callbacks = &front->inner;
 	options.wake = front_ring;
@@ -2658,9 +2665,11 @@ front_run(
 			}
 			view_frames_set_view(front->frames, view);
 
-			/* Joins the instance's window registry; failure leaves the view running without a row. */
+			/* Joins the instance's window registry; failure leaves the view running without a row, and gives back the number of a request. */
 			instance = view_instance_of(view);
-			(void)opener_enter(instance->openers, 0U, front_opener_ring, front->frames);
+			entered = opener_enter(instance->openers, front->options.window_number, front_opener_ring, front->frames);
+			if (entered != 0)
+				browser_open_drop(instance, front->options.window_number);
 			front_publish(front);
 		}
 
@@ -4515,6 +4524,7 @@ front_note_free(
 	note->clipboard = NULL;
 	free(note->open);
 	note->open = NULL;
+	bind_open_ticket_drop(&note->ticket);
 	if (note->image != NULL) {
 		browser_view_image_release(note->image);
 		free(note->image);
@@ -5037,6 +5047,15 @@ front_resubmit(
 	return 0;
 }
 
+/* Gives back the number of a request's ticket to the instance it came from. */
+static void
+front_open_drop(
+	void *context,
+	uint64_t number)
+{
+	browser_open_drop(context, number);
+}
+
 /* Copies a request for a new window, with its strings and body, in one block (freed with free). */
 static struct browser_open_request *
 front_open_copy(
@@ -5095,6 +5114,7 @@ front_open_copy(
 	copy->background = request->background;
 	copy->width = request->width;
 	copy->height = request->height;
+	copy->window_number = request->window_number;
 	return copy;
 }
 
@@ -5108,8 +5128,6 @@ front_open_window(
 	struct front_note note;
 	struct browser_open_request *copy;
 
-	UNUSED_PARAMETER(view);
-
 	/* The copy, and the notification. */
 	copy = front_open_copy(request);
 	if (copy == NULL)
@@ -5117,6 +5135,11 @@ front_open_window(
 	memset(&note, 0, sizeof(note));
 	note.kind = FRONT_NOTE_OPEN;
 	note.open = copy;
+
+	/* The number goes back with a notification not told or not taken. */
+	note.ticket.number = copy->window_number;
+	note.ticket.drop = front_open_drop;
+	note.ticket.context = view_instance_of(view);
 	return front_note(context, &note);
 }
 
@@ -5539,8 +5562,13 @@ front_tell(
 			calls->choose_file(calls->context, view, note->files);
 		break;
 	case FRONT_NOTE_OPEN:
-		if (calls->open_window != NULL)
-			(void)calls->open_window(calls->context, view, note->open);
+		if (calls->open_window == NULL)
+			break;
+
+		/* A program that takes the request has its number too. */
+		error = calls->open_window(calls->context, view, note->open);
+		if (error == 0)
+			note->ticket.number = 0U;
 		break;
 	case FRONT_NOTE_FULLSCREEN:
 		if (calls->fullscreen == NULL)
