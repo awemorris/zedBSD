@@ -63,6 +63,9 @@ struct smb_writing {
 };
 
 static int smb_time_check(const struct timespec *time);
+static int smb_write_remove(struct rf_smb_server *server, struct rf_call *call, const char *path, int folder);
+static int smb_write_reached(struct rf_smb_server *server, struct rf_call *call, const char *path);
+static int smb_write_is_link(const struct smb_info *info);
 static int smb_write_look(struct rf_smb_server *server, struct rf_call *call, const char *full, struct smb_info *info);
 static int smb_write_fill(struct smb_writing *writing, struct rf_call *call);
 static int smb_write_rest(struct smb_writing *writing, struct rf_call *call, uint64_t offset, uint32_t length);
@@ -333,6 +336,7 @@ rf_smb_set(
 	struct smb_change change;
 	struct smb_info looked;
 	char full[RF_SMB_PATH_ROOM];
+	int linked;
 	int error;
 
 	/* A connection that ended gets nothing, and nothing to set asks nothing. */
@@ -376,8 +380,8 @@ rf_smb_set(
 	error = smb_write_look(place, call, full, &looked);
 	if (error != 0)
 		return error;
-	if (looked.kind == SMB_KIND_OTHER && (looked.have & SMB_INFO_TAG) != 0 &&
-	    (looked.reparse_tag == RF_SMB_TAG_SYMLINK || looked.reparse_tag == RF_SMB_TAG_JUNCTION)) {
+	linked = smb_write_is_link(&looked);
+	if (linked != 0) {
 		(void)snprintf(call->detail, sizeof(call->detail), "%s", "link: its target keeps its times");
 		return EOPNOTSUPP;
 	}
@@ -465,6 +469,50 @@ rf_smb_make_folder(
 	return 0;
 }
 
+/*
+ * Removes a file or a link; a folder is EISDIR.  A link is removed itself,
+ * and nothing is removed through a link on the way.  0 says that the server
+ * took the mark to remove it: a name another client holds open stays until it
+ * lets go, which a new list of the folder shows.
+ */
+int
+rf_smb_remove_file(
+	void *server,
+	struct rf_call *call,
+	const char *path)
+{
+	int error;
+
+	/* The server refuses a folder. */
+	error = smb_write_remove(server, call, path, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the server took the mark. */
+	return 0;
+}
+
+/*
+ * Removes an empty folder, as rf_smb_remove_file removes a file; a file or a
+ * link is ENOTDIR and a folder with names in it ENOTEMPTY.
+ */
+int
+rf_smb_remove_folder(
+	void *server,
+	struct rf_call *call,
+	const char *path)
+{
+	int error;
+
+	/* The server refuses what is not a folder. */
+	error = smb_write_remove(server, call, path, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the server took the mark. */
+	return 0;
+}
+
 /* Refuses a time the server cannot say. */
 static int
 smb_time_check(
@@ -476,6 +524,117 @@ smb_time_check(
 
 	/* Succeeded: it can be said. */
 	return 0;
+}
+
+/* Removes a name of a kind, once, after the folders on the way to it were looked at. */
+static int
+smb_write_remove(
+	struct rf_smb_server *server,
+	struct rf_call *call,
+	const char *path,
+	int folder)
+{
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	char full[RF_SMB_PATH_ROOM];
+	int error;
+
+	/* A connection that ended gets nothing. */
+	error = rf_smb_dead(server);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+
+	/* The top stays. */
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* A removal through a link would take what the link leads to. */
+	error = smb_write_reached(server, call, path);
+	if (error != 0)
+		return error;
+
+	/* Asks once; a removal that was not answered may still be done. */
+	error = rf_smb_path(server, call, path, full, sizeof(full));
+	if (error != 0)
+		return error;
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_REMOVE;
+	request.path = full;
+	request.folder = folder;
+	request.changes = 1;
+	error = rf_smb_request(server, call, &request, &reply, NULL);
+	if (error == 0)
+		error = rf_smb_status(call, reply.status, reply.error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the server took the mark. */
+	return 0;
+}
+
+/*
+ * Refuses a path that goes through a link or a junction, looking at each folder
+ * on the way from the top down.  The registration's own folder is above the
+ * path and is not looked at.
+ */
+static int
+smb_write_reached(
+	struct rf_smb_server *server,
+	struct rf_call *call,
+	const char *path)
+{
+	struct smb_info looked;
+	char parent[RF_SMB_PATH_ROOM];
+	char full[RF_SMB_PATH_ROOM];
+	size_t length;
+	size_t at;
+	int linked;
+	int error;
+
+	length = strlen(path);
+	if (length >= sizeof(parent))
+		return ENAMETOOLONG;
+	memcpy(parent, path, length + 1U);
+
+	/* Each "/" ends one folder on the way. */
+	for (at = 1; at < length; at++) {
+		if (parent[at] != '/')
+			continue;
+		parent[at] = '\0';
+		error = rf_smb_path(server, call, parent, full, sizeof(full));
+		if (error != 0)
+			return error;
+		error = smb_write_look(server, call, full, &looked);
+		if (error != 0)
+			return error;
+		linked = smb_write_is_link(&looked);
+		if (linked != 0) {
+			(void)snprintf(call->detail, sizeof(call->detail), "%s", "link: the folder is reached through a link");
+			return EACCES;
+		}
+
+		parent[at] = '/';
+	}
+
+	/* Succeeded: no folder on the way is a link. */
+	return 0;
+}
+
+/* Tells whether a name is a symbolic link or a junction. */
+static int
+smb_write_is_link(
+	const struct smb_info *info)
+{
+	/* Only a reparse point of one of those two kinds is. */
+	if (info->kind != SMB_KIND_OTHER || (info->have & SMB_INFO_TAG) == 0)
+		return 0;
+	if (info->reparse_tag != RF_SMB_TAG_SYMLINK && info->reparse_tag != RF_SMB_TAG_JUNCTION)
+		return 0;
+
+	/* Succeeded: it is a link. */
+	return 1;
 }
 
 /* Looks at a name itself, once more when the server says it is not there. */

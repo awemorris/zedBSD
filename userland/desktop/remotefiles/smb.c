@@ -57,8 +57,6 @@ static int smb_look(void *server, struct rf_call *call, const char *path, int fo
 static int smb_read_link(void *server, struct rf_call *call, const char *path, char *target, size_t size);
 static int smb_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
 static int smb_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
-static int smb_remove_file(void *server, struct rf_call *call, const char *path);
-static int smb_remove_folder(void *server, struct rf_call *call, const char *path);
 static int smb_rename(void *server, struct rf_call *call, const char *from, const char *to, unsigned flags);
 static int smb_space(void *server, struct rf_call *call, uint64_t *total, uint64_t *left);
 
@@ -85,8 +83,8 @@ const struct rf_backend rf_smb_backend = {
 	smb_close_file,
 	rf_smb_set,
 	rf_smb_make_folder,
-	smb_remove_file,
-	smb_remove_folder,
+	rf_smb_remove_file,
+	rf_smb_remove_folder,
 	smb_rename,
 	smb_space
 };
@@ -708,38 +706,6 @@ smb_close_file(
 	return 0;
 }
 
-/* Removes no file. */
-static int
-smb_remove_file(
-	void *server,
-	struct rf_call *call,
-	const char *path)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)path;
-
-	/* Reports that nothing may be removed. */
-	return EROFS;
-}
-
-/* Removes no folder. */
-static int
-smb_remove_folder(
-	void *server,
-	struct rf_call *call,
-	const char *path)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)path;
-
-	/* Reports that nothing may be removed. */
-	return EROFS;
-}
-
 /* Renames nothing. */
 static int
 smb_rename(
@@ -835,6 +801,9 @@ smb_queue(
 		break;
 	case RF_SMB_LOOK:
 		error = smb_client_look(client, tree, request->path, id);
+		break;
+	case RF_SMB_REMOVE:
+		error = smb_client_remove(client, tree, request->path, request->folder, id);
 		break;
 	default:
 		error = EINVAL;
