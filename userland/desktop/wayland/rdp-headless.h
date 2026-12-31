@@ -27,9 +27,14 @@ extern "C" {
 #define KWL_RDP_MSG_FORCE_KEY	3U
 #define KWL_RDP_MSG_POINTER	4U
 #define KWL_RDP_MSG_KEY		5U
+#define KWL_RDP_MSG_CLIP	6U	/* arg1: the bytes of UTF-8 text that follow the message */
 
 /* Frame flags in KWL_RDP_MSG_FRAME header. */
 #define KWL_RDP_FRAME_KEY	1U
+#define KWL_RDP_FRAME_CLIP	2U	/* the payload is the clipboard's UTF-8 text, not a picture */
+
+/* The longest clipboard text either side carries (bytes). */
+#define KWL_RDP_CLIP_MAX	(64U * 1024U)
 
 /* Maximum headless output dimensions (4K UHD). */
 #define KWL_RDP_MAX_WIDTH	3840U
@@ -87,6 +92,13 @@ int kwl_rdp_encode_and_send(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, co
 
 /* Polls rdp_fd for RESIZE / FORCE_KEY control messages from rdpd. */
 void kwl_rdp_poll(struct kwl_server *server);
+
+/*
+ * Sends the desktop's new clipboard text to rdpd (the main thread only).
+ * Without a channel to rdpd, while the text is the one rdpd gave, or for an
+ * empty or too long text, nothing is sent.
+ */
+void kwl_rdp_clip_changed(struct kwl_server *server, const char *text, size_t length);
 
 /* Drops the sent frames' counts without saying them (a secret's typing, input-secret.c). */
 void kwl_rdp_forget(struct kwl_server *server);
