@@ -212,6 +212,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/emit-call.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-flow.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-path.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-memory.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-resource.c \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c

@@ -150,6 +150,7 @@ static void flow_begin(void);
 static void flow_append(const char *format, ...);
 static void flow_loops(void);
 static void flow_loop_expected(uint32_t n, uint32_t *words);
+static void flow_loop_whole(void);
 static void flow_forms(void);
 static void flow_switches(void);
 static void flow_switch_large(void);
@@ -183,6 +184,7 @@ emit_flow_cases(void)
 {
 	/* Each kind of loop with each way out, and the unusual forms. */
 	flow_loops();
+	flow_loop_whole();
 	flow_forms();
 
 	/* The switches. */
@@ -440,6 +442,62 @@ flow_loop_expected(
 		}
 	}
 	words[10] = s;
+}
+
+/*
+ * Structures of a storage buffer, with a matrix and an array in them, read and
+ * written whole inside each kind of loop.
+ */
+static void
+flow_loop_whole(void)
+{
+	static const char *source =
+		"struct S { a: u32, m: mat2x2f, b: array<u32, 3> }\n"
+		"@group(0) @binding(0) var<storage> i: array<u32>;\n"
+		"@group(0) @binding(1) var<storage, read_write> o: array<S>;\n"
+		"@compute @workgroup_size(1) fn main() {\n"
+		"  let n = i[0];\n"
+		"  for (var k = 0u; k < n; k++) {\n"
+		"    o[k] = S(k, mat2x2f(f32(k), 0.0, 0.0, f32(k) + 1.0), array<u32, 3>(k, k, k));\n"
+		"  }\n"
+		"  var k = 0u;\n"
+		"  loop {\n"
+		"    if k >= n { break; }\n"
+		"    var s = o[k];\n"
+		"    s.a += s.b[2] * 10u;\n"
+		"    s.m = s.m + s.m;\n"
+		"    s.b[1] = s.a + 1u;\n"
+		"    o[k] = s;\n"
+		"    continuing { k++; }\n"
+		"  }\n"
+		"  var j = n - 1u;\n"
+		"  while j > 0u { o[j].b = o[j - 1u].b; j--; }\n"
+		"}\n";
+	static const uint32_t input[1] = { 4U };
+	uint32_t expected[40];
+	uint32_t *element;
+	float entries[4];
+	uint32_t index;
+	uint32_t from;
+
+	/* Ten words an element: a, a gap, the matrix, the array, a gap; the arrays move up by one element. */
+	memset(expected, 0, sizeof(expected));
+	for (index = 0U; index < 4U; index++) {
+		element = &expected[index * 10U];
+		element[0] = 11U * index;
+		entries[0] = 2.0f * (float)index;
+		entries[1] = 0.0f;
+		entries[2] = 0.0f;
+		entries[3] = 2.0f * (float)index + 2.0f;
+		memcpy(&element[2], entries, sizeof(entries));
+		from = 0U;
+		if (index != 0U)
+			from = index - 1U;
+		element[6] = from;
+		element[7] = 11U * from + 1U;
+		element[8] = from;
+	}
+	emit_run("flow-loop-whole", source, input, 1U, expected, 40U);
 }
 
 /*
@@ -867,8 +925,28 @@ flow_discard(void)
 		"  switch u32(p.y) % 2u { case 0u: { if r == 2u { r += 1u; } w[at] += 2u; w[at]++; } default: { w[at] = 2u; } }\n"
 		"  return vec4f(1.0, 0.0, 0.0, 1.0);\n"
 		"}\n";
+	static const char *whole =
+		"struct V { @builtin(position) position: vec4f }\n"
+		"struct S { a: u32, m: mat2x2f, b: array<u32, 2> }\n"
+		"@group(0) @binding(0) var<storage, read_write> w: array<S, 64>;\n"
+		"@vertex fn vs(@location(0) p: vec4f) -> V { return V(p); }\n"
+		"@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+		"  let cell = vec2u(u32(p.x) / 2u, u32(p.y) / 2u);\n"
+		"  let k = cell.y * 8u + cell.x;\n"
+		"  if (cell.x + cell.y) % 2u == 0u { discard; }\n"
+		"  for (var turn = 0u; turn < 2u; turn++) {\n"
+		"    w[k] = S(k + 1u, mat2x2f(2.0, 4.0, 6.0, 8.0), array<u32, 2>(9u, k));\n"
+		"    w[k].m = mat2x2f(2.0, 4.0, 6.0, 8.0);\n"
+		"    w[k].b = array<u32, 2>(9u, k);\n"
+		"    let held = w[k];\n"
+		"    w[k] = held;\n"
+		"  }\n"
+		"  return vec4f(1.0, 0.0, 0.0, 1.0);\n"
+		"}\n";
+	static const float entries[4] = { 2.0f, 4.0f, 6.0f, 8.0f };
 	uint32_t seen[FLOW_SIDE * FLOW_SIDE];
 	uint32_t written[512];
+	uint32_t *element;
 	uint32_t row;
 	uint32_t column;
 	uint32_t at;
@@ -904,6 +982,24 @@ flow_discard(void)
 		}
 	}
 	flow_discard_picture("flow-discard-called", called, seen, written);
+
+	/* Whole structures, matrices and arrays: a square of four pixels writes one element, or none of it. */
+	for (row = 0U; row < FLOW_SIDE; row++) {
+		for (column = 0U; column < FLOW_SIDE; column++) {
+			at = row / 2U * 8U + column / 2U;
+			element = &written[at * 8U];
+			memset(element, 0, 8U * sizeof(*element));
+			seen[row * FLOW_SIDE + column] = 0U;
+			if ((row / 2U + column / 2U) % 2U == 0U)
+				continue;
+			seen[row * FLOW_SIDE + column] = 0xff0000ffU;
+			element[0] = at + 1U;
+			memcpy(&element[2], entries, sizeof(entries));
+			element[6] = 9U;
+			element[7] = at;
+		}
+	}
+	flow_discard_picture("flow-discard-whole", whole, seen, written);
 }
 
 /* Draws the full picture with a buffer the fragments write, and compares both. */
