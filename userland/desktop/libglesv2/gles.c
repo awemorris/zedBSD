@@ -48,8 +48,9 @@
 #define GLES_EXTENSION_HALF_FLOAT_LINEAR	9U
 #define GLES_EXTENSION_COLOR_HALF_FLOAT		10U
 #define GLES_EXTENSION_FLOAT_BLEND		11U
-#define GLES_EXTENSION_MEMORY	12U
-#define GLES_EXTENSION_WEB	14U
+#define GLES_EXTENSION_INDEPENDENT_BLEND	12U
+#define GLES_EXTENSION_MEMORY	13U
+#define GLES_EXTENSION_WEB	15U
 
 /* The largest uniform block a program may read, in bytes (OpenGL ES 3's minimum). */
 #define GLES_UNIFORM_BLOCK_SIZE	16384
@@ -74,6 +75,7 @@ static const char *const gles_extension_names[] = {
 	"GL_OES_texture_half_float_linear",
 	"GL_EXT_color_buffer_half_float",
 	"GL_EXT_float_blend",
+	"GL_ZEDBSD_independent_blend",
 	"GL_EXT_memory_object",
 	"GL_EXT_memory_object_fd",
 	"GL_ZEDBSD_web_shader"
@@ -3185,6 +3187,13 @@ gles_extension_offered(
 	/* Anisotropic filtering's. */
 	if (index == GLES_EXTENSION_ANISOTROPY)
 		return state->anisotropy;
+
+	/*
+	 * The promise of this name: each colour attachment of a draw may blend and
+	 * write its channels on its own (a draw buffer of NONE among others).
+	 */
+	if (index == GLES_EXTENSION_INDEPENDENT_BLEND)
+		return state->display->features.independentBlend != VK_FALSE;
 
 	/* Shared memory's. */
 	if (index >= GLES_EXTENSION_MEMORY)
