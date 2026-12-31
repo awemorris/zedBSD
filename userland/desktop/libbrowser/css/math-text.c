@@ -37,6 +37,13 @@
 #define MATH_PI 3.14159265358979323846
 #define MATH_E 2.71828182845904523536
 
+/*
+ * The most terms of one sum or factors of one product that are read: a sum
+ * that keeps its two-by-two tree is as deep as it is long, and the tree is
+ * walked by recursion.
+ */
+#define MATH_TERMS_MAX 256U
+
 /* The longest unit name that is read, with its terminating zero. */
 #define MATH_UNIT_LENGTH 8
 
@@ -302,6 +309,8 @@ math_read_sum(
 		taken = math_delim_next(reader, '-');
 		if (!added && !taken)
 			break;
+		if (terms->count == MATH_TERMS_MAX)
+			return EINVAL;
 		reader->at++;
 		error = math_read_product(reader, &term);
 		if (error != 0)
@@ -328,6 +337,7 @@ math_read_product(
 {
 	struct math_node *product;
 	struct math_node *next;
+	size_t factors;
 	int times;
 	int over;
 	int error;
@@ -338,11 +348,13 @@ math_read_product(
 		return error;
 
 	/* Each further one, taken into the product as it comes. */
-	for (;;) {
+	for (factors = 1U;; factors++) {
 		times = math_delim_next(reader, '*');
 		over = math_delim_next(reader, '/');
 		if (!times && !over)
 			break;
+		if (factors == MATH_TERMS_MAX)
+			return EINVAL;
 		reader->at++;
 		error = math_read_value(reader, &next);
 		if (error != 0)
