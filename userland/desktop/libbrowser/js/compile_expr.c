@@ -1269,9 +1269,10 @@ expr_super_call(
 /*
  * Compiles super(...) where the constructor's this is kept in the hidden
  * binding: in an arrow function inside a derived class's constructor, in a
- * direct eval's code there, and in that constructor itself.  The parent constructs with the constructor's
- * function and new.target; then, unless this is bound already, the object
- * becomes this and the instance fields are defined on it.
+ * direct eval's code there, and in that constructor itself.  The parent
+ * constructs with the constructor's function and new.target; then, unless
+ * this is bound already, the object becomes this and the instance fields
+ * are defined on it.
  */
 static void
 expr_super_call_shared(
