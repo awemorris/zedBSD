@@ -88,6 +88,21 @@ bind_webgl_shown_picture(
 }
 
 /*
+ * Gives no picture of a drawing buffer.
+ */
+const struct img_bitmap *
+bind_webgl_picture(
+	struct vm_realm *realm,
+	struct bind_webgl *webgl)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(webgl);
+
+	/* Succeeded: none. */
+	return NULL;
+}
+
+/*
  * There is no context to start again.
  */
 void

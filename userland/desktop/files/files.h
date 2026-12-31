@@ -1525,7 +1525,7 @@ struct fm_app {
 	uint32_t drop_action;
 	int drop_answer;
 	char drop_folder[FM_PATH_MAX];
-	unsigned drop_operation;
+	unsigned drop_operation;	/* FM_TASK_DROP when nobody chose */
 
 	/*
 	 * What a drag over the window carries that it takes

@@ -183,7 +183,7 @@ static void titlebar_path(struct fm_app *app, unsigned kind, uint32_t detail, co
 static void settle_suggestions(struct fm_app *app);
 static void test_drops(struct fm_app *app);
 static void test_replace_server(void);
-static void drop_one(struct fm_app *app, const char *source, const char *folder);
+static void drop_one(struct fm_app *app, unsigned operation, const char *source, const char *folder);
 static void test_start_paths(struct kl_text *text);
 static void gate_pass_window(int pass);
 static void test_drop_silent(struct fm_app *app);
@@ -1739,10 +1739,11 @@ test_suggestions(
 	fm_mounts_set(NULL, 0U);
 }
 
-/* Drops one item on a folder as a move and waits for the operation. */
+/* Drops one item on a folder (FM_TASK_DROP when nobody chose) and waits for the operation. */
 static void
 drop_one(
 	struct fm_app *app,
+	unsigned operation,
 	const char *source,
 	const char *folder)
 {
@@ -1752,7 +1753,7 @@ drop_one(
 
 	snprintf(path, sizeof(path), "%s", source);
 	paths[0] = path;
-	app->drop_operation = FM_TASK_MOVE;
+	app->drop_operation = operation;
 	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", folder);
 	fm_drop_perform(app, paths, 1U);
 	for (turn = 0; turn < 200 && (app->task_count > 0 || app->collision_task != NULL); turn++) {
@@ -1762,7 +1763,7 @@ drop_one(
 	check("drop: the operation finished", app->task_count == 0 && app->collision_task == NULL);
 }
 
-/* A drop between a server's mount and this computer copies; inside one mount it moves. */
+/* A drop nobody chose copies between a server's mount and this computer and moves inside one mount; a chosen move moves. */
 static void
 test_drops(
 	struct fm_app *app)
@@ -1787,28 +1788,28 @@ test_drops(
 	/* From the server to this computer. */
 	snprintf(source, sizeof(source), "%s/drop-a", gate_slow);
 	make_file(source);
-	drop_one(app, source, here);
+	drop_one(app, FM_TASK_DROP, source, here);
 	snprintf(made, sizeof(made), "%s/drop-a", here);
 	check("drop: from a server copies", access(source, F_OK) == 0 && access(made, F_OK) == 0);
 
 	/* Inside the server's mount. */
 	snprintf(source, sizeof(source), "%s/drop-b", gate_slow);
 	make_file(source);
-	drop_one(app, source, folder);
+	drop_one(app, FM_TASK_DROP, source, folder);
 	snprintf(made, sizeof(made), "%s/drop-b", folder);
 	check("drop: inside one mount moves", access(source, F_OK) != 0 && access(made, F_OK) == 0);
 
 	/* From this computer to the server. */
 	snprintf(source, sizeof(source), "%s/drop-c", test_fast);
 	make_file(source);
-	drop_one(app, source, folder);
+	drop_one(app, FM_TASK_DROP, source, folder);
 	snprintf(made, sizeof(made), "%s/drop-c", folder);
 	check("drop: to a server copies", access(source, F_OK) == 0 && access(made, F_OK) == 0);
 
 	/* Both on this computer: as before, a move on one disk. */
 	snprintf(source, sizeof(source), "%s/drop-d", test_fast);
 	make_file(source);
-	drop_one(app, source, here);
+	drop_one(app, FM_TASK_DROP, source, here);
 	snprintf(made, sizeof(made), "%s/drop-d", here);
 	check("drop: on this computer's disk moves", access(source, F_OK) != 0 && access(made, F_OK) == 0);
 
@@ -1820,11 +1821,23 @@ test_drops(
 	check("drop: the mounts take the link for the server's", fm_mounts_same(gate_slow, test_far) == 1);
 	snprintf(source, sizeof(source), "%s/drop-e", gate_slow);
 	make_file(source);
-	drop_one(app, source, test_far);
+	drop_one(app, FM_TASK_DROP, source, test_far);
 	snprintf(made, sizeof(made), "%s/drop-far/drop-e", test_fast);
 	check("drop: through a link to another file system arrives", access(made, F_OK) == 0);
 	check("drop: through a link to another file system copies", access(source, F_OK) == 0);
 	test_far[0] = '\0';
+
+	/* "Move Here" chosen from a server to this computer, and back: the item moves. */
+	snprintf(source, sizeof(source), "%s/drop-m", gate_slow);
+	make_file(source);
+	drop_one(app, FM_TASK_MOVE, source, here);
+	snprintf(made, sizeof(made), "%s/drop-m", here);
+	check("drop: a chosen move from a server moves", access(source, F_OK) != 0 && access(made, F_OK) == 0);
+	snprintf(source, sizeof(source), "%s/drop-n", test_fast);
+	make_file(source);
+	drop_one(app, FM_TASK_MOVE, source, folder);
+	snprintf(made, sizeof(made), "%s/drop-n", folder);
+	check("drop: a chosen move to a server moves", access(source, F_OK) != 0 && access(made, F_OK) == 0);
 
 	go_folder(app, test_fast);
 	settle(app);
@@ -1951,7 +1964,7 @@ test_drop_silent(
 	gate_close();
 	gate_pass_window(1);
 	paths[0] = source;
-	app->drop_operation = FM_TASK_MOVE;
+	app->drop_operation = FM_TASK_DROP;
 	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", here);
 	fm_drop_perform(app, paths, 1U);
 
@@ -2054,7 +2067,7 @@ drop_start(
 
 	snprintf(path, sizeof(path), "%s", source);
 	paths[0] = path;
-	app->drop_operation = FM_TASK_MOVE;
+	app->drop_operation = FM_TASK_DROP;
 	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", folder);
 	fm_drop_perform(app, paths, 1U);
 }

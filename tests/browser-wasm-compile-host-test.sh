@@ -24,7 +24,7 @@ heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; e
 
 link=$(make -s -f apps/browser/linux/Makefile MIKUSCAPE_LINUX_BUILD="$build" -n \
     -W "$build/obj/userland/desktop/libbrowser/vm/object.o" "$library" 2>/dev/null |
-    grep -- ' -shared ')
+    grep -- '-soname,libbrowser.so ')
 [ -n "$link" ] || { echo "$name: FAIL (no link command for $library)"; exit 1; }
 objects=
 libraries=

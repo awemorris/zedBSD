@@ -43,6 +43,17 @@ int bind_webgl_make(struct vm_realm *realm, struct dom_element *element, vm_valu
 /* The picture as the page shows it, of the natural size width by height; NULL for none. */
 const struct img_bitmap *bind_webgl_shown_picture(struct bind_webgl *webgl, int width, int height);
 
+/*
+ * The picture of the drawing buffer as it is now, with its colours not
+ * multiplied by alpha and at the canvas's size, read back from the GPU; NULL
+ * when there is none (a lost context, one the page left, or no memory), which
+ * is transparent.  It is the canvas's own and stays until the next call, the
+ * next picture the page is given or a change of the canvas.  The canvas's
+ * context is left current: a caller with a context of its own begins it
+ * again.
+ */
+const struct img_bitmap *bind_webgl_picture(struct vm_realm *realm, struct bind_webgl *webgl);
+
 /* The canvas's width or height was set: the context starts again at the new size, its picture transparent. */
 void bind_webgl_reset(struct vm_realm *realm, struct bind_webgl *webgl);
 

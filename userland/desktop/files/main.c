@@ -1386,7 +1386,7 @@ main_drop(void)
 
 	/* Succeeded or not, the drop is done, with the operation chosen (an "ask" says it now). */
 	action = FM_DND_MOVE;
-	if (main_app.drop_operation != FM_TASK_MOVE && main_app.drop_operation != FM_TASK_TRASH)
+	if (main_app.drop_operation != FM_TASK_MOVE && main_app.drop_operation != FM_TASK_DROP && main_app.drop_operation != FM_TASK_TRASH)
 		action = FM_DND_COPY;
 	fm_dnd_finish(&main_window, action);
 }
