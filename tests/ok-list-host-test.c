@@ -311,7 +311,7 @@ test_partition(void)
 		"size        222 GB (238370684928 bytes)",
 		"start       17717788672 bytes",
 		"type        zedBSD UFS",
-		"partuuid    " UUID_ROOT,
+		("partuuid    " UUID_ROOT),
 		"label       zedBSD"
 	};
 	static const char *const bare[] = {
