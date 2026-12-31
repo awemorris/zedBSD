@@ -1027,13 +1027,12 @@ test_room(void)
 }
 
 /*
- * A full disk: the commit fails for the quota and what no page sees goes,
+ * A full disk: the commit fails for the quota and the database set aside goes,
  * the next commit works; a second full disk removes nothing more.
  */
 static void
 test_disk_full(void)
 {
-	static const char garbage[] = "not a manifest";
 	struct engine_window window;
 	struct engine_rig rig;
 	struct wb_idb_store *store;
@@ -1042,13 +1041,13 @@ test_disk_full(void)
 	struct wb_units name;
 	static struct names plain;
 	static struct names with_bad;
-	char orphan[NAME_LENGTH];
 	int present;
 	unsigned i;
 	unsigned gone;
 
-	/* "x", and then "bad" which is set aside. */
+	/* "z" with a leaf, "x", and then "bad" which is set aside. */
 	CHECK(engine_rig_open(&rig, 0, 0) == 0);
+	build_leaf(&rig, "z", 0);
 	CHECK(engine_window_open(&rig, &window, KEY, 0) == 0);
 	make_database(&window, "x", 0);
 	send_plain(&window, WB_IDB_REQUEST_CLOSE, 1, 0);
@@ -1112,16 +1111,18 @@ test_disk_full(void)
 	CHECK(expect(&window, WB_IDB_ANSWER_ENDED, 12, WB_IDB_FAILURE_NONE));
 	quiet(&window);
 
-	/* The records of a database no catalogue lists, its M damaged. */
+	/* "z" is found damaged and set aside. */
+	damage(&rig, "d-");
+	send_open(&window, 3, 3, 4, "z", 0);
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 3, WB_IDB_FAILURE_NONE));
+	send_begin(&window, 20, 3, STORE, 0);
+	send_get(&window, 21, 3, 20, STORE, 5);
+	CHECK(expect(&window, WB_IDB_ANSWER_RESULT, 21, WB_IDB_FAILURE_UNKNOWN));
+	CHECK(expect(&window, WB_IDB_ANSWER_ENDED, 20, WB_IDB_FAILURE_UNKNOWN));
+	CHECK(expect_closed(&window, 3));
+	wb_crash_store_read_faults_clear(rig.store);
+	quiet(&window);
 	snapshot(&rig, &names_before);
-	orphan[0] = '\0';
-	for (i = 0; i < names_before.count; i++) {
-		if (strncmp(names_before.text[i], "b-", 2) == 0)
-			snprintf(orphan, sizeof(orphan), "%s", names_before.text[i]);
-	}
-	CHECK(strlen(orphan) > 36U);
-	orphan[19] = orphan[19] == '0' ? '1' : '0';
-	CHECK(wb_crash_store_put(rig.store, BROWSER_STORAGE_INDEXED, orphan, garbage, sizeof(garbage)) == 0);
 
 	/* The second full disk removes nothing. */
 	send_begin(&window, 14, 1, STORE, 1);
@@ -1133,7 +1134,8 @@ test_disk_full(void)
 	quiet(&window);
 	wb_crash_store_fail_writes(rig.store, 0);
 	snapshot(&rig, &names_after);
-	CHECK(holds(&names_after, orphan));
+	for (i = 0; i < names_before.count; i++)
+		CHECK(holds(&names_after, names_before.text[i]));
 	engine_window_leave(&window);
 	engine_window_destroy(&window);
 	engine_rig_close(&rig);
