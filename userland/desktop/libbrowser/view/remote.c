@@ -105,6 +105,9 @@
 /* The most bridges to other views' message ports one view has at once. */
 #define REMOTE_BRIDGES_MAX	1024U
 
+/* The console line of a message port whose bridge to another view was cut by a message that could not go. */
+#define REMOTE_PORT_CUT		"A port to another window was closed: a message posted on it could not be sent."
+
 /* How long an animation frame of a page with nothing new to draw waits for its chance, in nanoseconds (no present comes for it). */
 #define REMOTE_FRAME_NS		16000000ULL
 
@@ -5192,9 +5195,11 @@ remote_bridge_tape(
 /*
  * Makes this view's side of each bridge a message from the window of another
  * view carries, and puts in its place in the tape's head the end of a new
- * pair, which the message's port is to stand for (0 for one that cannot be
- * made: that port is silent).  peer is the window the message came from.  The
- * frames' lock not held.
+ * pair, which the message's port is to stand for.  A bridge that cannot be
+ * made (the view has its most) leaves the port's other end closed, so the
+ * port is silent and the message arrives; 0, for which no port can be made,
+ * only when there is no number or no pair.  peer is the window the message
+ * came from.  The frames' lock not held.
  */
 static void
 remote_bridge_adopt(
@@ -5228,11 +5233,8 @@ remote_bridge_adopt(
 			error = view_ports_open(remotes->ports, 0U, &mine, &theirs);
 		if (error == 0) {
 			error = remote_bridge_add(remotes, number, mine, peer);
-			if (error != 0) {
+			if (error != 0)
 				view_ports_close(remotes->ports, mine);
-				view_ports_close(remotes->ports, theirs);
-				theirs = 0U;
-			}
 		}
 		item->number = (double)theirs;
 	}
@@ -5314,8 +5316,12 @@ remote_bridge_send(
 	free(made);
 	free(up);
 	remote_bridge_drop(remotes, number);
-	if (tape != NULL)
+	if (tape != NULL) {
+		/* The sender hears that its port was cut; a window that has gone is not news. */
+		if (error != ENOENT)
+			view_report(remotes->view, REMOTE_PORT_CUT);
 		remote_bridge_send(remotes, openers, number, peer, NULL);
+	}
 }
 
 /* Takes out of a bridge's held messages the one numbered seq (0: the lowest numbered); reports 1 with it (the frames' lock held). */
@@ -5414,8 +5420,10 @@ remote_bridge_forward(
 		}
 
 		wb_mutex_unlock(&remotes->lock);
-		if (error != 0)
+		if (error != 0) {
+			view_report(remotes->view, REMOTE_PORT_CUT);
 			remote_bridge_send(remotes, openers, number, peer, NULL);
+		}
 		return 1;
 	}
 

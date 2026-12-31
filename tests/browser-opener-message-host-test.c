@@ -106,6 +106,7 @@ struct probe {
 	unsigned closes;
 	unsigned dropped;
 	unsigned refused;
+	unsigned cut;
 	unsigned told;
 	unsigned told_at_close;
 	uint64_t number;
@@ -194,6 +195,16 @@ static void test_port_limit(void);
 static void test_port_queue_full(void);
 static void test_port_many(void);
 static void test_port_canvas(void);
+static void test_port_wrong_origin(void);
+static void test_port_receiver_full(void);
+static void test_port_bounced(void);
+static void test_port_unload_sends(void);
+static void test_port_listener_closes(void);
+static void test_port_closed_alone(void);
+static void test_port_kept_moved(void);
+static void test_port_kept_parted(void);
+static void test_port_hide_sends(void);
+static void test_kept_without_bridge(void);
 static void test_frame_sender(void);
 static void test_receiver_gone(void);
 static void test_queue_full(void);
@@ -279,6 +290,16 @@ main(
 	test_port_queue_full();
 	test_port_many();
 	test_port_canvas();
+	test_port_wrong_origin();
+	test_port_receiver_full();
+	test_port_bounced();
+	test_port_unload_sends();
+	test_port_listener_closes();
+	test_port_closed_alone();
+	test_port_kept_moved();
+	test_port_kept_parted();
+	test_port_hide_sends();
+	test_kept_without_bridge();
 	test_frame_sender();
 	test_receiver_gone();
 	test_queue_full();
@@ -766,6 +787,9 @@ console(
 	if (length >= strlen("A message to another window was dropped") &&
 	    strncmp(text, "A message to another window was dropped", strlen("A message to another window was dropped")) == 0)
 		probe->dropped++;
+	if (length >= strlen("A port to another window was closed") &&
+	    strncmp(text, "A port to another window was closed", strlen("A port to another window was closed")) == 0)
+		probe->cut++;
 	if (length >= strlen("Scripts may close only") && strncmp(text, "Scripts may close only", strlen("Scripts may close only")) == 0)
 		probe->refused++;
 	if (length >= strlen("told:") && strncmp(text, "told:", strlen("told:")) == 0)
@@ -1016,6 +1040,7 @@ server_answer(
 	const char *type;
 	const char *body;
 	const char *policy;
+	const char *cache;
 	ssize_t got;
 	size_t length;
 	size_t sent;
@@ -1064,9 +1089,14 @@ server_answer(
 		type = "text/css";
 		body = "p { color: black; }";
 	}
+
+	/* A page whose path begins /keep may be kept for Back and Forward; the others may not. */
+	cache = "Cache-Control: no-store\r\n";
+	if (strncmp(path, "/keep", 5) == 0)
+		cache = "";
 	written = snprintf(reply, sizeof(reply),
-	    "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%sContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n%s",
-	    type, policy, strlen(body), body);
+	    "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%sContent-Length: %zu\r\n%sConnection: close\r\n\r\n%s",
+	    type, policy, strlen(body), cache, body);
 	for (sent = 0; written > 0 && sent < (size_t)written; sent += (size_t)got) {
 		got = write(client, reply + sent, (size_t)written - sent);
 		if (got <= 0)
@@ -1647,6 +1677,7 @@ test_port_queue_full(void)
 	run(a, "y.port1.postMessage('other'); peer.postMessage('window', '*'); x.port1.postMessage('after');");
 	await(b, "qgot.join() === 'other' && got[got.length - 1] === 'window'", "the other bridge and the window's messages go on");
 	await_bridges(a, 1U, "the full bridge ends in the sender");
+	check(a->cut == 1U, "the sender's console says a port was closed", "count");
 	run(b, "p.postMessage('z');");
 	await_bridges(b, 1U, "and in the receiver once it sends");
 	expect(b, "pgot.indexOf('after')", "-1", "the full bridge is silent");
@@ -1683,6 +1714,273 @@ test_port_canvas(void)
 	expect(a, "peer.postMessage(1, '*', [canvas, c.port2])", "throws DataCloneError", "a port with such a canvas cannot be sent");
 	run(a, "c.port1.postMessage('here');");
 	await(a, "here.join() === 'here'", "the port works here still");
+	port_end(a, b);
+}
+
+/* A port sent for an origin the receiver's page is not of never reaches it, with what was posted on it, and the bridge ends. */
+static void
+test_port_wrong_origin(void)
+{
+	static char script[512];
+	struct probe *a;
+	struct probe *b;
+
+	a = port_pair(&b);
+	snprintf(script, sizeof(script),
+	    "window.ch = new MessageChannel(); ch.port1.postMessage('first');"
+	    "peer.postMessage('c', 'http://127.0.0.1:%u', [ch.port2]); ch.port1.postMessage('second'); peer.postMessage('end', '*');",
+	    (unsigned)ports[1]);
+	run(a, script);
+	await(b, "got.join() === 'end'", "only the message for any origin arrives");
+	expect(b, "events.length + ':' + events[0].ports.length", "1:0", "and no port");
+	await_bridges(a, 0U, "the sender's bridge ends");
+	await_bridges(b, 0U, "the receiver's bridge ends");
+	port_end(a, b);
+}
+
+/* A receiver that has its most bridges still gets the message of a port past them, and that port is silent. */
+static void
+test_port_receiver_full(void)
+{
+	struct probe *a;
+	struct probe *b;
+	struct probe *c;
+
+	a = port_pair(&b);
+	run(a, "window.list = []; for (var i = 0; i < 1024; i++) { var c = new MessageChannel(); list.push(c); peer.postMessage(i, '*', [c.port2]); }");
+	await(b, "events.length === 1024", "the receiver is full");
+
+	/* Another window, which the receiver opened, sends it messages with and without a port. */
+	c = view_opened_by(b, 1U, "/c.html");
+	run(c, "window.m = new MessageChannel(); window.back = []; m.port1.onmessage = function (e) { back.push(e.data); };"
+	    "opener.postMessage('plain', '*'); opener.postMessage('withport', '*', [m.port2]); opener.postMessage('plain2', '*');");
+	await(b, "got.length === 1027", "every message arrives");
+	expect(b, "got.slice(1024).join()", "plain,withport,plain2", "in order");
+	expect(b, "events[1025].ports.length", "1", "the message has its port");
+	expect(b, "(events[1025].ports[0].postMessage('k'), 'none')", "none", "which throws nothing");
+
+	/* What the other side posts on it ends its bridge. */
+	run(c, "m.port1.postMessage('y');");
+	await_bridges(c, 0U, "the silent port's bridge ends at its other side");
+	await_bridges(b, 1024U, "the receiver keeps its bridges");
+
+	view_gone(c);
+	port_end(a, b);
+}
+
+/* A port that goes back and forth between the two views while messages are posted on its other end keeps their order. */
+static void
+test_port_bounced(void)
+{
+	static const char setup[] =
+	    "window.hop = 0; window.res = [];"
+	    "addEventListener('message', function (e) { if (e.data !== 'hop' && e.data !== 'fin') return; var p = e.ports[0];"
+	    "function take(m) { res.push(m.data); }"
+	    "if (e.data === 'fin') { p.onmessage = take; return; }"
+	    "if (hop % 2) p.onmessage = take;"
+	    "hop++; setTimeout(function () { (window.peer || opener).postMessage(hop < 8 ? 'hop' : 'fin', '*', [p]); }, hop % 3 * 2); });";
+	static char first[LINE];
+	static char second[LINE];
+	struct probe *a;
+	struct probe *b;
+	int64_t end;
+	unsigned long total;
+
+	a = port_pair(&b);
+	run(a, setup);
+	run(b, setup);
+	run(a, "window.ch = new MessageChannel(); window.sent = 0;"
+	    "var t = setInterval(function () { for (var i = 0; i < 20; i++) ch.port1.postMessage(sent++); if (sent >= 2000) clearInterval(t); }, 1);"
+	    "peer.postMessage('hop', '*', [ch.port2]);");
+
+	/* Every message comes to one side or the other once, however far the port had gone. */
+	total = 0UL;
+	end = now_ms() + STEP_MS;
+	while (total != 2000UL && now_ms() < end) {
+		pump_all(100);
+		eval(a, "res.length", first, sizeof(first));
+		eval(b, "res.length", second, sizeof(second));
+		total = strtoul(first, NULL, 10) + strtoul(second, NULL, 10);
+	}
+	check(total == 2000UL, "every message arrives", "count");
+	expect(a, "res.every(function (v, i) { return i === 0 || v > res[i - 1]; })", "true", "in order on the first side");
+	expect(b, "res.every(function (v, i) { return i === 0 || v > res[i - 1]; })", "true", "and on the second");
+	port_end(a, b);
+}
+
+/* What the unload of a window that goes posts on a port arrives. */
+static void
+test_port_unload_sends(void)
+{
+	struct probe *a;
+	struct probe *b;
+
+	a = port_pair(&b);
+	run(a, "window.ch = new MessageChannel(); window.back = []; ch.port1.onmessage = function (e) { back.push(e.data);"
+	    "if (e.ports[0]) e.ports[0].onmessage = function (f) { back.push(f.data); }; }; peer.postMessage('c', '*', [ch.port2]);");
+	await(b, "events.length === 1", "the port arrives");
+	run(b, "addEventListener('unload', function () { var p = events[0].ports[0]; var q = new MessageChannel();"
+	    "p.postMessage('u', [q.port2]); q.port1.postMessage('v'); opener.postMessage('w', '*'); });");
+	view_gone(b);
+	await(a, "back.join() + '|' + got.join() === 'u,v|w'", "what the unload posted arrives");
+	await_bridges(a, 0U, "and the bridges end");
+	view_gone(a);
+}
+
+/* A listener that answers on a port it just got and closes it: the answer arrives. */
+static void
+test_port_listener_closes(void)
+{
+	struct probe *a;
+	struct probe *b;
+
+	a = port_pair(&b);
+	run(b, "addEventListener('message', function (e) { if (e.data !== 'answer') return; e.ports[0].postMessage('now'); e.ports[0].close(); });");
+	run(a, "window.ch = new MessageChannel(); window.back = []; ch.port1.onmessage = function (e) { back.push(e.data); };"
+	    "peer.postMessage('answer', '*', [ch.port2]);");
+	await(a, "back.join() === 'now'", "the answer arrives");
+	await_bridges(a, 0U, "the sender's bridge ends");
+	await_bridges(b, 0U, "the receiver's bridge ends");
+	port_end(a, b);
+}
+
+/* A port closed by a timer of its page ends the bridge with nothing else happening in either view. */
+static void
+test_port_closed_alone(void)
+{
+	struct probe *a;
+	struct probe *b;
+
+	a = port_pair(&b);
+	run(b, "addEventListener('message', function (e) { if (e.data !== 'later') return; var p = e.ports[0];"
+	    "setTimeout(function () { p.close(); }, 500); });");
+	run(a, "window.ch = new MessageChannel(); peer.postMessage('later', '*', [ch.port2]);");
+	await_bridges(b, 1U, "the port arrives");
+	await_bridges(b, 0U, "the receiver's bridge ends");
+	await_bridges(a, 0U, "the sender's bridge ends");
+	port_end(a, b);
+}
+
+/* A page with a bridge is not kept for Back: the bridges end, and the page gone back to is a new one that gets nothing. */
+static void
+test_port_kept_moved(void)
+{
+	struct probe *a;
+	struct probe *b;
+	int error;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/keep1.html");
+	give(a, "peer", b->number);
+	run(a, "window.ch = new MessageChannel(); peer.postMessage('c', '*', [ch.port2]);");
+	await(b, "events.length === 1", "the port arrives");
+	run(b, "window.me = 'one'; events[0].ports[0].onmessage = function () {};"
+	    "addEventListener('pagehide', function (e) { opener.postMessage('persisted ' + e.persisted, '*'); });");
+
+	view_shows(b, 0U, "/keep2.html");
+	await(a, "got.join() === 'persisted false'", "the page left is not put away");
+	await_bridges(a, 0U, "the sender's bridge ends");
+	await_bridges(b, 0U, "the receiver's bridge ends");
+	expect(a, "(ch.port1.postMessage(1), 'none')", "none", "the port of a page gone throws nothing");
+	pump_all(200);
+
+	error = browser_view_go(b->view, -1);
+	check(error == 0, "the view goes back", strerror(error));
+	view_arrives(b, 0U, "/keep1.html");
+	expect(b, "typeof window.me + got.length + events.length", "undefined00", "a new page, which gets nothing sent before");
+	port_end(a, b);
+}
+
+/* The same when the next page parts its window from the others. */
+static void
+test_port_kept_parted(void)
+{
+	struct probe *a;
+	struct probe *b;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/keep3.html");
+	give(a, "peer", b->number);
+	run(a, "window.ch = new MessageChannel(); peer.postMessage('c', '*', [ch.port2]);");
+	await(b, "events.length === 1", "the port arrives");
+	run(b, "events[0].ports[0].onmessage = function () {};");
+
+	view_shows(b, 0U, "/coop.html");
+	await_bridges(b, 0U, "the parted window's bridge ends");
+	run(a, "ch.port1.postMessage(1);");
+	await_bridges(a, 0U, "the sender's bridge ends");
+	port_end(a, b);
+}
+
+/* A port sent while the page is put away keeps the page from being kept: its bridge ends. */
+static void
+test_port_hide_sends(void)
+{
+	struct probe *a;
+	struct probe *b;
+	int error;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+	b = view_opened_by(a, 0U, "/keep4.html");
+	give(a, "peer", b->number);
+	run(b, "window.me = 'one'; addEventListener('pagehide', function () { window.c = new MessageChannel();"
+	    "opener.postMessage('hide', '*', [c.port2]); });");
+
+	view_shows(b, 0U, "/keep5.html");
+	await(a, "got.join() === 'hide' && events[0].ports.length === 1", "the port arrives");
+	await_bridges(b, 0U, "the page is not kept: its bridge ends");
+	await_bridges(a, 0U, "and the other side's");
+
+	error = browser_view_go(b->view, -1);
+	check(error == 0, "the view goes back", strerror(error));
+	view_arrives(b, 0U, "/keep4.html");
+	expect(b, "typeof window.me", "undefined", "the page gone back to is a new one");
+	port_end(a, b);
+}
+
+/* A page with no bridge is kept for Back as before, one whose port closes as it is left too. */
+static void
+test_kept_without_bridge(void)
+{
+	struct probe *a;
+	struct probe *b;
+	int error;
+
+	a = view_make(0U);
+	view_shows(a, 0U, "/a.html");
+
+	/* No port at all. */
+	b = view_opened_by(a, 0U, "/keep6.html");
+	run(b, "window.me = 'one';");
+	view_shows(b, 0U, "/keep7.html");
+	run(b, "window.me = 'two';");
+	error = browser_view_go(b->view, -1);
+	check(error == 0, "the view goes back", strerror(error));
+	view_arrives(b, 0U, "/keep6.html");
+	expect(b, "window.me", "one", "a page without a bridge is kept");
+	error = browser_view_go(b->view, 1);
+	check(error == 0, "the view goes forward", strerror(error));
+	view_arrives(b, 0U, "/keep7.html");
+	expect(b, "window.me", "two", "and the one gone back from");
+	error = browser_view_go(b->view, -1);
+	check(error == 0, "the view goes back again", strerror(error));
+	view_arrives(b, 0U, "/keep6.html");
+
+	/* A port that the page closes as it is left, before the round that would end its bridge. */
+	give(a, "peer", b->number);
+	run(a, "window.ch = new MessageChannel(); peer.postMessage('c', '*', [ch.port2]);");
+	await(b, "events.length === 1", "the port arrives");
+	run(b, "var p = events[0].ports[0]; addEventListener('pageswap', function () { p.close(); });");
+	view_shows(b, 0U, "/keep8.html");
+	await_bridges(a, 0U, "the sender's bridge ends");
+	await_bridges(b, 0U, "the receiver's bridge ends");
+	error = browser_view_go(b->view, -1);
+	check(error == 0, "the view goes back", strerror(error));
+	view_arrives(b, 0U, "/keep6.html");
+	expect(b, "window.me", "one", "a page whose port closed is kept");
 	port_end(a, b);
 }
 
