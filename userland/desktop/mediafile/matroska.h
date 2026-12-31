@@ -65,6 +65,9 @@
 #define MKV_BLOCK		0xa1U
 #define MKV_REFERENCEBLOCK	0xfbU
 #define MKV_BLOCKDURATION	0x9bU
+#define MKV_CHAPTERS		0x1043a770U
+#define MKV_TAGS		0x1254c367U
+#define MKV_ATTACHMENTS		0x1941a469U
 
 /* A size whose bits are all ones: unknown (a live stream's cluster). */
 #define MKV_UNKNOWN_SIZE	UINT64_MAX

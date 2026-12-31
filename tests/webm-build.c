@@ -11,11 +11,12 @@
 
 #include "tests/webm-build.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static void webm_size(struct test_webm *webm);
+static void webm_open_cluster(struct test_webm *webm, uint64_t time, int unknown);
+static void webm_put_block(struct test_webm *webm, unsigned track, int relative, unsigned flags, const unsigned char *payload, size_t size);
 static void webm_entry(const struct test_track *track, struct test_buffer *tracks);
 
 /* Appends bytes. */
@@ -153,20 +154,45 @@ webm_cluster(
 	struct test_webm *webm,
 	uint64_t time)
 {
+	/* One of a known size. */
+	webm_open_cluster(webm, time, 0);
+}
+
+/* Starts a cluster of unknown size at a time (in ticks). */
+void
+webm_cluster_unknown(
+	struct test_webm *webm,
+	uint64_t time)
+{
+	/* One whose size is all ones. */
+	webm_open_cluster(webm, time, 1);
+}
+
+/* Starts a cluster, of a known size (filled as the blocks come) or unknown. */
+static void
+webm_open_cluster(
+	struct test_webm *webm,
+	uint64_t time,
+	int unknown)
+{
 	/* Where it starts, for its size and the cues. */
 	webm->cluster_offset[webm->cluster_count] = webm->clusters.length;
 	webm->cluster_time[webm->cluster_count] = time;
 	webm->cluster_count++;
+	webm->unknown_cluster = unknown;
 
-	/* The ID and an eight-byte size, filled as the blocks come, then the time. */
+	/* The ID and an eight-byte size, all ones for unknown, then the time. */
 	put_number(&webm->clusters, ID_CLUSTER, 4U);
 	put_byte(&webm->clusters, 0x01U);
-	put_number(&webm->clusters, 0U, 7U);
+	if (unknown)
+		put_number(&webm->clusters, 0x00ffffffffffffffULL, 7U);
+	else
+		put_number(&webm->clusters, 0U, 7U);
 	put_uint(&webm->clusters, ID_TIMECODE, time);
 	webm_size(webm);
 }
 
-/* Writes the size of the cluster being built. */
+/* Writes the size of the cluster being built, when it has one. */
 static void
 webm_size(
 	struct test_webm *webm)
@@ -175,6 +201,10 @@ webm_size(
 	size_t start;
 	unsigned i;
 
+	/* A cluster of unknown size keeps its ones. */
+	if (webm->unknown_cluster)
+		return;
+
 	/* What follows the ID's four bytes and the size's eight. */
 	start = (size_t)webm->cluster_offset[webm->cluster_count - 1U];
 	size = webm->clusters.length - start - 12U;
@@ -182,7 +212,20 @@ webm_size(
 		webm->clusters.data[start + 5U + i] = (unsigned char)(size >> (8U * (6U - i)));
 }
 
-/* Appends a SimpleBlock of a track. */
+/* Appends any element to the cluster being built. */
+void
+webm_child(
+	struct test_webm *webm,
+	uint32_t id,
+	const void *data,
+	size_t size)
+{
+	/* The element, and the cluster's size. */
+	put_element(&webm->clusters, id, data, size);
+	webm_size(webm);
+}
+
+/* Appends a SimpleBlock of a track, a keyframe. */
 void
 webm_block(
 	struct test_webm *webm,
@@ -192,17 +235,79 @@ webm_block(
 	const unsigned char *payload,
 	size_t size)
 {
+	/* With the keyframe flag. */
+	webm_put_block(webm, track, relative, 0x80U | flags, payload, size);
+}
+
+/* Appends a SimpleBlock of a track that is not a keyframe. */
+void
+webm_delta(
+	struct test_webm *webm,
+	unsigned track,
+	int relative,
+	const unsigned char *payload,
+	size_t size)
+{
+	/* Without a flag. */
+	webm_put_block(webm, track, relative, 0U, payload, size);
+}
+
+/* Appends a SimpleBlock with the flags as given. */
+static void
+webm_put_block(
+	struct test_webm *webm,
+	unsigned track,
+	int relative,
+	unsigned flags,
+	const unsigned char *payload,
+	size_t size)
+{
 	struct test_buffer body;
 
-	/* The track number, the time, the keyframe flag and lacing, and the frames. */
+	/* The track number, the time, the flags and the frames. */
 	memset(&body, 0, sizeof(body));
 	put_byte(&body, 0x80U | track);
 	put_number(&body, (uint64_t)(uint16_t)relative, 2U);
-	put_byte(&body, 0x80U | flags);
+	put_byte(&body, flags);
 	put_bytes(&body, payload, size);
-	put_element(&webm->clusters, ID_SIMPLE, body.data, body.length);
+	webm_child(webm, ID_SIMPLE, body.data, body.length);
 	buffer_free(&body);
-	webm_size(webm);
+}
+
+/*
+ * Appends a BlockGroup of one Block: its BlockDuration in ticks (none when
+ * negative) and a ReferenceBlock when the block is not a keyframe.
+ */
+void
+webm_group(
+	struct test_webm *webm,
+	unsigned track,
+	int relative,
+	const unsigned char *payload,
+	size_t size,
+	int64_t duration,
+	int referenced)
+{
+	struct test_buffer body;
+	struct test_buffer group;
+
+	/* The Block: the track, the time, no flags and the frame. */
+	memset(&body, 0, sizeof(body));
+	memset(&group, 0, sizeof(group));
+	put_byte(&body, 0x80U | track);
+	put_number(&body, (uint64_t)(uint16_t)relative, 2U);
+	put_byte(&body, 0U);
+	put_bytes(&body, payload, size);
+	put_element(&group, ID_BLOCK, body.data, body.length);
+
+	/* Its duration and reference. */
+	if (duration >= 0)
+		put_uint(&group, ID_BLOCKDURATION, (uint64_t)duration);
+	if (referenced)
+		put_uint(&group, ID_REFERENCE, 1U);
+	webm_child(webm, ID_BLOCKGROUP, group.data, group.length);
+	buffer_free(&body);
+	buffer_free(&group);
 }
 
 /* Appends a block of one Opus packet: its TOC byte and one byte. */
@@ -270,6 +375,7 @@ webm_entry(
 	struct test_buffer video;
 	struct test_buffer colour;
 	struct test_buffer encoding;
+	uint64_t bits;
 
 	/* The number, kind and codec. */
 	memset(&body, 0, sizeof(body));
@@ -293,6 +399,16 @@ webm_entry(
 		put_element(&encoding, ID_ENCODING, "", 0U);
 		put_element(&body, ID_ENCODINGS, encoding.data, encoding.length);
 		buffer_free(&encoding);
+	}
+
+	/* A sound track's rate and channels. */
+	if (track->channels != 0U) {
+		memset(&video, 0, sizeof(video));
+		memcpy(&bits, &track->rate, sizeof(bits));
+		put_uint(&video, ID_RATE, bits);
+		put_uint(&video, ID_CHANNELS, track->channels);
+		put_element(&body, ID_AUDIO, video.data, video.length);
+		buffer_free(&video);
 	}
 
 	/* A video track's size and colour. */
@@ -384,7 +500,14 @@ webm_build(
 	if (webm->cues)
 		put_element(&segment, ID_CUES, cues.data, cues.length);
 	put_bytes(&segment, webm->clusters.data, webm->clusters.length);
-	put_element(file, ID_SEGMENT, segment.data, segment.length);
+	if (webm->unknown_segment) {
+		put_number(file, ID_SEGMENT, 4U);
+		put_byte(file, 0x01U);
+		put_number(file, 0x00ffffffffffffffULL, 7U);
+		put_bytes(file, segment.data, segment.length);
+	} else {
+		put_element(file, ID_SEGMENT, segment.data, segment.length);
+	}
 
 	/* The pieces. */
 	buffer_free(&header);

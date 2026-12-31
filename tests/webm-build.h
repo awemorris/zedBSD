@@ -52,6 +52,18 @@
 #define ID_CLUSTER		0x1f43b675U
 #define ID_TIMECODE		0xe7U
 #define ID_SIMPLE		0xa3U
+#define ID_BLOCKGROUP		0xa0U
+#define ID_BLOCK		0xa1U
+#define ID_BLOCKDURATION	0x9bU
+#define ID_REFERENCE		0xfbU
+#define ID_AUDIO		0xe1U
+#define ID_RATE			0xb5U
+#define ID_CHANNELS		0x9fU
+#define ID_SEEKHEAD		0x114d9b74U
+#define ID_CHAPTERS		0x1043a770U
+#define ID_TAGS			0x1254c367U
+#define ID_ATTACHMENTS		0x1941a469U
+#define ID_VOID			0xecU
 
 /* The lacings of a block's flags. */
 #define LACE_NONE		0x00U
@@ -78,11 +90,13 @@ struct test_track {
 	unsigned matrix;
 	int has_range;
 	unsigned range;
+	unsigned channels;	/* 0 for no Audio element */
+	double rate;		/* the SamplingFrequency, written when channels is set */
 };
 
 /* What a built WebM is made of. */
 struct test_webm {
-	struct test_track tracks[2];
+	struct test_track tracks[6];
 	unsigned track_count;
 	uint64_t scale;
 	double duration;
@@ -91,6 +105,8 @@ struct test_webm {
 	uint64_t cluster_offset[TEST_PACKETS];
 	uint64_t cluster_time[TEST_PACKETS];
 	size_t cluster_count;
+	int unknown_cluster;	/* the cluster being built has no size */
+	int unknown_segment;	/* the Segment is written without a size */
 };
 
 void put_bytes(struct test_buffer *buffer, const void *data, size_t size);
@@ -104,6 +120,10 @@ void webm_start(struct test_webm *webm);
 void webm_cluster(struct test_webm *webm, uint64_t time);
 void webm_block(struct test_webm *webm, unsigned track, int relative, unsigned flags, const unsigned char *payload, size_t size);
 void webm_frame(struct test_webm *webm, unsigned track, int relative, unsigned toc);
+void webm_cluster_unknown(struct test_webm *webm, uint64_t time);
+void webm_delta(struct test_webm *webm, unsigned track, int relative, const unsigned char *payload, size_t size);
+void webm_group(struct test_webm *webm, unsigned track, int relative, const unsigned char *payload, size_t size, int64_t duration, int referenced);
+void webm_child(struct test_webm *webm, uint32_t id, const void *data, size_t size);
 void webm_laced(struct test_webm *webm, int relative, unsigned lacing, const unsigned char *tocs, size_t count);
 void webm_build(const struct test_webm *webm, struct test_buffer *file);
 void webm_free(struct test_webm *webm);
