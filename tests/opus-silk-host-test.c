@@ -38,14 +38,10 @@
 
 /*
  * The least quality of the sound against each of the vectors of SILK alone, 02,
- * 03 and 04.  The format passes a decoder at 0 and recommends 90 at 48 kHz.
- * The reference decodes in fixed point and this decoder in floating point, and
- * the differences seen, below one step of 16 bits at low frequencies, appear
- * to be that rounding; these vectors are held to 85.
+ * 03 and 04.  The format passes a decoder at 0; this decoder's integer
+ * arithmetic also gives every sample of their decoded sound.
  */
-#define TEST_QUALITY_LEAST_02	85.0
-#define TEST_QUALITY_LEAST_03	85.0
-#define TEST_QUALITY_LEAST_04	85.0
+#define TEST_QUALITY_LEAST	99.9
 
 /* The samples of time shift tried on each side when the sound is aligned. */
 #define TEST_SHIFT		4
@@ -62,6 +58,7 @@ static uint32_t test_random(void);
 static void test_synthesis_unvoiced(void);
 static void test_synthesis_filter(void);
 static void test_synthesis_voiced(void);
+static void test_synthesis_extreme(void);
 static void test_resampler(void);
 static void test_states(void);
 static void test_decode_random(struct media_opus_silk *silk, unsigned rate, unsigned channels, unsigned milliseconds, float *stereo);
@@ -83,6 +80,7 @@ main(
 	test_synthesis_unvoiced();
 	test_synthesis_filter();
 	test_synthesis_voiced();
+	test_synthesis_extreme();
 	test_resampler();
 	test_states();
 
@@ -91,9 +89,9 @@ main(
 	if (directory == NULL) {
 		printf("vectors: skipped\n");
 	} else {
-		test_vector(directory, 2, TEST_QUALITY_LEAST_02);
-		test_vector(directory, 3, TEST_QUALITY_LEAST_03);
-		test_vector(directory, 4, TEST_QUALITY_LEAST_04);
+		test_vector(directory, 2, TEST_QUALITY_LEAST);
+		test_vector(directory, 3, TEST_QUALITY_LEAST);
+		test_vector(directory, 4, TEST_QUALITY_LEAST);
 	}
 	test_damage(directory);
 
@@ -258,6 +256,55 @@ test_synthesis_voiced(
 	/* The second subframe goes on with this frame's residual, unscaled. */
 	want = pow(0.5, 15.0) * 32768.0;
 	test_check(fabs(output[48] - want) <= 1.0, "unscaled subframe", output[48], want);
+}
+
+/*
+ * Frames of the largest values there are, voiced and unvoiced, with a gain
+ * that jumps between the least and the most from subframe to subframe: no
+ * sum may overflow (the sanitizer stops the test at one that does).
+ */
+static void
+test_synthesis_extreme(
+	void)
+{
+	static struct media_opus_silk_synthesis past;
+	static struct media_opus_silk_frame frame;
+	static const unsigned rates[TEST_RATES] = { 8000, 12000, 16000 };
+	int16_t output[MEDIA_OPUS_SILK_SAMPLES];
+	unsigned which;
+	unsigned round;
+	unsigned k;
+	unsigned n;
+
+	memset(&past, 0, sizeof(past));
+	memset(&frame, 0, sizeof(frame));
+	frame.coded = 1;
+	frame.subframes = 4;
+	frame.ltp_scale = 15565;
+	for (k = 0; k < MEDIA_OPUS_SILK_SAMPLES; k++)
+		frame.excitation[k] = (k % 3U == 0U) ? INT32_MIN : INT32_MAX;
+	for (k = 0; k < MEDIA_OPUS_SILK_ORDER_WIDE; k++) {
+		frame.lpc[0][k] = 32767;
+		frame.lpc[1][k] = (k % 2U == 0U) ? -32767 : 32767;
+	}
+	for (k = 0; k < MEDIA_OPUS_SILK_SUBFRAMES; k++) {
+		frame.gain[k] = media_opus_silk_gain((k % 2U == 0U) ? 0U : 63U);
+		for (n = 0; n < MEDIA_OPUS_SILK_TAPS; n++)
+			frame.ltp[k][n] = 127;
+	}
+
+	/* Each rate, a few frames with its shortest and longest lag, voiced or not. */
+	for (which = 0; which < TEST_RATES; which++) {
+		memset(&past, 0, sizeof(past));
+		for (round = 0; round < 8U; round++) {
+			frame.voiced = (round % 4U != 3U);
+			frame.interpolated = (round % 2U != 0U);
+			for (k = 0; k < MEDIA_OPUS_SILK_SUBFRAMES; k++)
+				frame.lag[k] = (int)((round % 3U == 0U) ? rates[which] / 500U : rates[which] * 18U / 1000U);
+			media_opus_silk_synthesize(&past, rates[which], &frame, output);
+		}
+		test_check(past.gain == frame.gain[3], "extreme frames", past.gain, frame.gain[3]);
+	}
 }
 
 /*
@@ -470,6 +517,7 @@ test_vector(
 	int read;
 	int last_redundant;
 	int shift;
+	size_t different;
 
 	opened = opus_vector_open(&vector, directory, number);
 	test_check(opened == 0, "vector opens", number, 0);
@@ -524,11 +572,17 @@ test_vector(
 	}
 
 	quality = opus_vector_quality(vector.reference, mine, vector.frames);
-	printf("vector %02u: quality %.2f, %lu packets, %lu frames with redundancy\n", number, quality, packets, redundant);
+	different = 0;
+	for (index = 0; index < vector.frames * 2U; index++) {
+		if (mine[index] != vector.reference[index])
+			different++;
+	}
+	printf("vector %02u: quality %.2f, %zu samples differ, %lu packets, %lu frames with redundancy\n", number, quality, different, packets, redundant);
 	test_check(other == 0, "packets of SILK alone", (double)other, 0);
 	test_check(frames == vector.frames, "samples", (double)frames, (double)vector.frames);
 	test_check(ranges == 0, "final ranges", (double)ranges, 0);
 	test_check(quality >= least, "quality", quality, least);
+	test_check(different == 0, "samples of the decoded sound", (double)different, 0);
 	shift = test_shift(vector.reference, mine, vector.frames);
 	test_check(shift == 0, "time shift", shift, 0);
 

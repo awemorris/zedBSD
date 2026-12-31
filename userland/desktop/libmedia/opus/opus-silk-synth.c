@@ -22,7 +22,7 @@
 
 #include <string.h>
 
-/* The Q14 value of one, which a second half of an interpolated frame rebuilds with. */
+/* A ratio of one, Q16: the gain has not changed. */
 #define OPUS_SILK_ONE_Q16	65536
 
 /*

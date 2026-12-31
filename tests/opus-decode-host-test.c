@@ -24,9 +24,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The least value of the comparison, and of the three vectors whose float SILK synthesis the reference differs from. */
-#define TEST_QUALITY		90.0
-#define TEST_QUALITY_SILK	85.0
+/*
+ * The least value of the comparison.  Vectors 02 to 04, SILK alone, must also
+ * give every sample of their decoded sound.
+ */
+#define TEST_QUALITY		99.0
 
 /* The packets of a span whose signal to noise ratio is shown. */
 #define TEST_SPAN		50U
@@ -152,7 +154,7 @@ test_vector(
 	unsigned before_toc;
 	unsigned toc;
 	double quality;
-	double least;
+	size_t different;
 	int status;
 	int more;
 
@@ -204,12 +206,16 @@ test_vector(
 	test_check(at == vector.frames, "vector length", number);
 	test_check(mismatches == 0UL, "vector range", number);
 	quality = opus_vector_quality(vector.reference, mine, at);
-	least = TEST_QUALITY;
+	different = 0;
+	for (index = 0; index < 2U * at; index++) {
+		if (mine[index] != vector.reference[index])
+			different++;
+	}
+	printf("vector %02u: %lu packets, %lu range mismatches, %zu of %zu samples, quality %.2f, %zu differ\n", number, packets, mismatches, at, vector.frames, quality, different);
+	test_check(quality >= TEST_QUALITY, "vector quality", number);
 	if (number >= 2U && number <= 4U)
-		least = TEST_QUALITY_SILK;
-	printf("vector %02u: %lu packets, %lu range mismatches, %zu of %zu samples, quality %.2f\n", number, packets, mismatches, at, vector.frames, quality);
-	test_check(quality >= least, "vector quality", number);
-	if (number == 5U || number == 6U || quality < least)
+		test_check(different == 0, "vector samples", number);
+	if (quality < TEST_QUALITY)
 		test_spans(vector.reference, mine, at);
 
 	free(mine);
