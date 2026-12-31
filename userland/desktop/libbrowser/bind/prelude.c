@@ -16718,6 +16718,8 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_abort_install(realm, vm_object_of(natives));
 	if (status == 0)
+		status = bind_custom_registry_install(realm, vm_object_of(natives));
+	if (status == 0)
 		status = js_builtin_function(realm, "keepCss", 2, prelude_keep_css, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "keepCss", vm_value_cell(function), JS_BUILTIN_METHOD);

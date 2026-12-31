@@ -94,6 +94,8 @@ webgpu_client_put(
 	const struct webgpu_command_info *info;
 	struct webgpu_chunk *chunk;
 	struct webgpu_block block;
+	const struct webgpu_chunk *queued;
+	uint64_t weight;
 	int error;
 
 	/* The payload of the operation is the one its row says. */
@@ -120,8 +122,13 @@ webgpu_client_put(
 		chunk->weight += block.size;
 	}
 
+	/* The bytes waiting in the chunks, of which there are few. */
+	weight = 0;
+	for (queued = client->stream.first; queued != NULL; queued = queued->next)
+		weight += queued->weight;
+
 	/* A page that waits for an answer, or has queued a lot, has its commands run now. */
-	if (info->flush != 0 || client->stream.count >= WEBGPU_CLIENT_CHUNKS)
+	if (info->flush != 0 || client->stream.count >= WEBGPU_CLIENT_CHUNKS || weight >= WEBGPU_CLIENT_WEIGHT)
 		webgpu_client_flush(client);
 
 	/* Succeeded: the command is queued or handed on. */

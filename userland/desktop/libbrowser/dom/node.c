@@ -289,6 +289,10 @@ dom_element_create(
 	/* An element that waits for a custom element definition is counted. */
 	dom_custom_count(element, document, 1);
 
+	/* A document with a registry of its own gives it to the elements it makes. */
+	if ((document->node.flags & DOM_NODE_REGISTRY_OWN) != 0U)
+		dom_registry_set(&element->node, document->registry, 0);
+
 	/* Succeeded: the element is detached and has no attributes. */
 	return element;
 }
@@ -2320,6 +2324,9 @@ node_trace(
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->font_set);
 		vm_heap_visit(visitor->heap, &node->document->font_ready);
 		vm_heap_visit(visitor->heap, &node->document->font_started);
+
+		/* The document's custom element registry lives as long as it does. */
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->registry);
 	}
 
 	/* Connected relatives retain the live tree around a saved node. */
@@ -2385,6 +2392,10 @@ element_trace(
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_source);
 	if (element->inline_style_cache != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_cache);
+
+	/* A registry of the element's own lives as long as the element. */
+	if (element->registry != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->registry);
 
 	/* A reachable native style element retains its current binding-owned source model. */
 	if (element->style_sheet != NULL)
@@ -2702,6 +2713,8 @@ shadow_trace(
 		vm_visit_fixed(visitor, &root->host->node.cell);
 	if (root->style_sheets != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, root->style_sheets);
+	if (root->registry != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, root->registry);
 	if (root->adopted != NULL)
 		vm_visit_fixed(visitor, &root->adopted->cell);
 }
