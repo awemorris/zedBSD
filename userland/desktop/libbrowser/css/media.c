@@ -2427,6 +2427,10 @@ media_test_holds(
 		return holds;
 	}
 
+	/* Nor is a size of a container without one. */
+	if (env->sizeless)
+		return -1;
+
 	/* A discrete feature was decided when it was read. */
 	feature = media_names[test->name].feature;
 	if (feature == MEDIA_FEATURE_DISCRETE)

@@ -20168,8 +20168,9 @@ cascade_container_note(
 
 /*
  * Tells whether size containment applies to an element's box, whose size its
- * content then does not make: not to a table, nor to an inline box or a part
- * of a table that nothing made a block.
+ * content then does not make: not to one that makes no box, to a table, to an
+ * inline box or a part of a table that nothing made a block, nor to an element
+ * inside an svg's picture.
  */
 static int
 cascade_container_sized(
@@ -20180,9 +20181,14 @@ cascade_container_sized(
 	const struct cascade_cached *above;
 	int display;
 
+	/* An element inside an svg has no box of CSS; the svg itself has. */
+	if (((struct dom_element *)node)->ns == DOM_NS_SVG && node->parent != NULL && node->parent->type == DOM_ELEMENT &&
+	    ((struct dom_element *)node->parent)->ns == DOM_NS_SVG)
+		return 0;
+
 	/* The displays that decide by themselves. */
 	display = style->display;
-	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_CONTENTS)
+	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_CONTENTS || display == CSS_DISPLAY_NONE)
 		return 0;
 	if (display != CSS_DISPLAY_INLINE && display != CSS_DISPLAY_TABLE_ROW && display != CSS_DISPLAY_TABLE_CELL &&
 	    display != CSS_DISPLAY_TABLE_ROW_GROUP && display != CSS_DISPLAY_TABLE_COLUMN)
@@ -20348,6 +20354,7 @@ cascade_container_layer_holds(
 	float zoom;
 	size_t index;
 	int known;
+	int sized;
 	int holds;
 
 	/* The queries in order, the first that holds is enough. */
@@ -20363,13 +20370,12 @@ cascade_container_layer_holds(
 		/* A name alone is true of the container that has it; a size is unknown of one that has none of its own. */
 		if (query->condition == NULL)
 			return 1;
-		if (query->axes != 0U && !cascade_container_sized(engine, &container->node, cached->style))
-			continue;
+		sized = cascade_container_sized(engine, &container->node, cached->style);
 
 		/* A condition on styles alone needs no size. */
 		width = -1.0f;
 		height = -1.0f;
-		if (query->axes != 0U) {
+		if (query->axes != 0U && sized) {
 			known = cascade_container_size(engine, cached, container, &width, &height);
 			if (!known)
 				return 0;
@@ -20380,6 +20386,7 @@ cascade_container_layer_holds(
 		if (cached->style->zoom_eff > 0.0f)
 			zoom = cached->style->zoom_eff;
 		memset(&env, 0, sizeof(env));
+		env.sizeless = !sized;
 
 		/* An axis the container does not have stays -1. */
 		env.width = width;
@@ -27213,8 +27220,12 @@ cascade_part_host(
 		if (host == NULL)
 			return NULL;
 
-		/* The host is in the sheet's tree: the names must all be among the visible ones. */
-		if (engine->work.scope_any || cascade_tree_scope(host) == engine->work.sheet_scope) {
+		/*
+		 * The host is in the sheet's tree, or the sheet is of the element's own tree (whose host only :host matches): the
+		 * names must all be among the visible ones.
+		 */
+		if (engine->work.scope_any || cascade_tree_scope(host) == engine->work.sheet_scope ||
+		    (depth == 0 && cascade_tree_scope(element) == engine->work.sheet_scope)) {
 			for (index = 0; index < wanted_count; index++) {
 				found = 0;
 				for (other = 0; other < visible_count; other++) {
@@ -27344,6 +27355,10 @@ cascade_shadow_matches(
 	/* The host the part belongs to, or the slot the element is assigned to. */
 	if (simple->kind == CSS_SIMPLE_PART) {
 		host = cascade_part_host(engine, element, simple->value);
+
+		/* Nothing written before it is any element, which the host of the sheet's own tree is not. */
+		if (part == 0U && !engine->work.scope_any && cascade_tree_scope(element) == engine->work.sheet_scope)
+			host = NULL;
 	} else {
 		/* A slot of a shadow tree gives its place to the nodes assigned to it, which go on to the slot it is assigned to. */
 		host = NULL;
@@ -31973,6 +31988,7 @@ cascade_animation_group(
 	case CSS_PROP_VIEW_TRANSITION_NAME:
 	case CSS_PROP_VIEW_TRANSITION_CLASS:
 	case CSS_PROP_CONTAINER_NAME:
+	case CSS_PROP_CONTAINER_TYPE:
 	case CSS_PROP_ANIMATION_NAME:
 	case CSS_PROP_ANIMATION_DURATION:
 	case CSS_PROP_ANIMATION_DELAY:
