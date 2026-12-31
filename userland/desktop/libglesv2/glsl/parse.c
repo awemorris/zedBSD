@@ -154,7 +154,7 @@ static const struct parse_keyword parse_keywords[] = {
 	{ "cast", GLSL_K_RESERVED, GLSL_IN_ALL },
 	{ "namespace", GLSL_K_RESERVED, GLSL_IN_ALL },
 	{ "using", GLSL_K_RESERVED, GLSL_IN_ALL },
-	{ "layout", GLSL_K_RESERVED, GLSL_IN_ES100 | GLSL_IN_110 | GLSL_IN_120 | GLSL_IN_130 }
+	{ "layout", GLSL_K_RESERVED, GLSL_IN_110 | GLSL_IN_120 | GLSL_IN_130 }
 };
 
 /*
