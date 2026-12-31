@@ -58,6 +58,11 @@ media_create(
 	memset(&track, 0, sizeof(track));
 	track.kind = MEDIA_TRACK_VIDEO;
 	track.codec = MEDIA_CODEC_H264;
+
+	/* A stream that does not mark its colour is BT.709 in full range. */
+	track.colour_present = 1;
+	track.colour_matrix = 1U;
+	track.full_range = 1;
 	error = media_decoder_open(&track, &m->dec);
 	if (error != 0) {
 		mikuterm_log("rdp-media: media_decoder_open failed error=%d", error);
