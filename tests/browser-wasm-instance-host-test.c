@@ -53,6 +53,13 @@
 /* The cycles of instances made and let go. */
 #define TEST_CYCLES		1000U
 
+/* The registers of an exception instruction of the test's: the numbers first, then from here on the references. */
+#define TEST_TAG_REGISTERS	2048U
+#define TEST_TAG_REFERENCES	1024U
+
+/* The parameters of each kind of the widest tag, written out here. */
+#define TEST_TAG_WIDE		500U
+
 /* The most numbers and references a call of the test passes or gets. */
 #define TEST_VALUES		8U
 
@@ -85,6 +92,7 @@ static vm_value test_slots[TEST_SLOTS];
 static vm_value test_imports[TEST_IMPORTS];
 static vm_value test_arguments[TEST_VALUES];
 static vm_value test_results[TEST_VALUES];
+static uint64_t test_tag_registers[TEST_TAG_REGISTERS];
 
 /* The shared module of the instance in each slot, which names its exports. */
 static struct wasm_shared_module *test_shared[TEST_SLOTS];
@@ -140,6 +148,14 @@ static void test_functions(void);
 static void test_hosts(void);
 static void test_types(void);
 static void test_large(void);
+static void test_tags(void);
+static void test_tag_links(void);
+static void test_tag_instructions(void);
+static void test_tag_script(void);
+static void test_tag_wide(void);
+static int tag_operation(uint32_t slot, uint32_t operation, uint32_t a, uint32_t second, uint32_t third, uint32_t fourth);
+static vm_value *tag_reference(uint32_t index);
+static void tag_take_exception(uint32_t slot);
 static void test_sharing(void);
 static void test_expressions(void);
 static void test_lifetime(void);
@@ -222,6 +238,7 @@ main(
 	test_large();
 	test_sharing();
 	test_expressions();
+	test_tags();
 	test_lifetime();
 	test_failing();
 #ifdef TEST_GUEST
@@ -1660,6 +1677,336 @@ test_cycle(
 	test_slots[SLOT_FUNCTION] = VM_VALUE_EMPTY;
 }
 
+/*
+ * Tags and exceptions: what a module defines, imports and exports, the
+ * instructions the host runs on them (given words by hand), and what a
+ * script's tag takes.
+ */
+static void
+test_tags(
+	void)
+{
+	size_t mark;
+
+	/* The references of the registers are followed while objects are made. */
+	mark = vm_pin_enter(test_heap);
+	vm_pin_local_values(test_heap, (vm_value *)(void *)&test_tag_registers[TEST_TAG_REFERENCES],
+	    TEST_TAG_REGISTERS - TEST_TAG_REFERENCES);
+
+	test_tag_links();
+	test_tag_instructions();
+	test_tag_script();
+	test_tag_wide();
+
+	memset(test_tag_registers, 0, sizeof(test_tag_registers));
+	vm_pin_leave(test_heap, mark);
+}
+
+/* Imports and exports: one tag is the same value wherever it goes, and each instance's own are others. */
+static void
+test_tag_links(
+	void)
+{
+	struct wasm_shared_module *tags;
+	struct wasm_shared_module *need;
+	struct wasm_shared_module *funcref;
+	struct wasm_tag_body *body;
+	vm_value a;
+	vm_value again;
+	int status;
+
+	/* Two instances of the module of tags. */
+	tags = LOAD(tags);
+	clear_imports();
+	status = make(SLOT_A, tags);
+	check(status == 0, "tags", "made");
+	status = make(SLOT_B, tags);
+	check(status == 0, "tags", "a second instance");
+	status = export_value(SLOT_A, "a", &test_slots[SLOT_MEMORY]);
+	check(status == 0, "tags", "a tag is exported");
+	a = test_slots[SLOT_MEMORY];
+	body = wasm_tag_of(a);
+	check(body != NULL && body->numbers == 2U && body->references == 1U && body->script == 0U, "tags", "it is a tag");
+	status = export_value(SLOT_A, "a2", &test_slots[SLOT_TABLE]);
+	check(status == 0 && test_slots[SLOT_TABLE] == a, "tags", "one tag exported twice is one");
+	status = export_value(SLOT_A, "b", &test_slots[SLOT_TABLE]);
+	check(status == 0 && test_slots[SLOT_TABLE] != a, "tags", "two tags of one type are two");
+	status = export_value(SLOT_B, "a", &test_slots[SLOT_TABLE]);
+	check(status == 0 && test_slots[SLOT_TABLE] != a, "tags", "each instance has its own");
+
+	/* Imported, it is the same value again. */
+	need = LOAD(need_tag);
+	clear_imports();
+	test_imports[0] = test_slots[SLOT_MEMORY];
+	status = make(SLOT_C, need);
+	check(status == 0, "tags", "a tag is imported");
+	status = export_value(SLOT_C, "t", &test_slots[SLOT_TABLE]);
+	again = test_slots[SLOT_TABLE];
+	check(status == 0 && again == test_slots[SLOT_MEMORY], "tags", "and exported as the same");
+
+	/* What is no tag, and a tag of another type. */
+	clear_imports();
+	test_imports[0] = VM_VALUE_NULL;
+	test_link(need, "WebAssembly.Instance(): Import #0 \"m\" \"t\": tag import requires a WebAssembly.Tag", "tags");
+	test_imports[0] = vm_value_int32(1);
+	test_link(need, "WebAssembly.Instance(): Import #0 \"m\" \"t\": tag import requires a WebAssembly.Tag", "tags");
+	new_global(WASM_TYPE_I32, 0U, 1U, SLOT_GLOBAL);
+	test_imports[0] = test_slots[SLOT_GLOBAL];
+	test_link(need, "WebAssembly.Instance(): Import #0 \"m\" \"t\": tag import requires a WebAssembly.Tag", "tags");
+	status = export_value(SLOT_A, "e", &test_slots[SLOT_TABLE]);
+	check(status == 0, "tags", "a tag of nothing");
+	test_imports[0] = test_slots[SLOT_TABLE];
+	test_link(need, "WebAssembly.Instance(): Import #0 \"m\" \"t\": imported tag does not match the expected type", "tags");
+	wasm_shared_module_release(need);
+
+	/* A tag of funcref is not one of externref. */
+	funcref = LOAD(need_tag_funcref);
+	clear_imports();
+	test_imports[0] = test_slots[SLOT_MEMORY];
+	test_link(funcref, "WebAssembly.Instance(): Import #0 \"m\" \"t\": imported tag does not match the expected type", "tags");
+	wasm_shared_module_release(funcref);
+	wasm_shared_module_release(tags);
+}
+
+/* The instructions on the tags of the instances in SLOT_A, SLOT_B and SLOT_C, which imports A's first. */
+static void
+test_tag_instructions(
+	void)
+{
+	struct wasm_exception *exception;
+	const vm_value *carried;
+	int status;
+	int same;
+
+	/* The payload: an i32, an object and an f64. */
+	status = vm_object_new(test_heap, test_realm->object_prototype, tag_reference(0U));
+	check(status == 0, "throw", "a payload");
+	test_tag_registers[0] = 0xfffffffbU;
+	test_tag_registers[1] = 0x3ff8000000000000ULL;
+
+	/* Thrown by C, which imports A's tag: the object is an exception of that tag. */
+	status = tag_operation(SLOT_C, VM_RAW_THROW, 0U, VM_RAW_WORD(2, 1), TEST_TAG_REFERENCES, 0U);
+	check(status == VM_THROWN, "throw", "it throws");
+	tag_take_exception(SLOT_OBJECT);
+	exception = wasm_exception_of_object(test_slots[SLOT_OBJECT]);
+	check(exception != NULL && exception->numbers == 2U && exception->references == 1U, "throw", "an exception");
+	if (exception == NULL)
+		return;
+	check(wasm_exception_numbers(exception)[0] == 0xfffffffbU &&
+	    wasm_exception_numbers(exception)[1] == 0x3ff8000000000000ULL, "throw", "its numbers");
+	carried = wasm_exception_references(exception);
+	same = vm_same_object(carried[0], *tag_reference(0U));
+	check(same != 0, "throw", "its reference");
+	check(vm_object_of(test_slots[SLOT_OBJECT])->link.prototype == vm_value_cell(test_realm->object_prototype), "throw",
+	    "the prototype of a realm with none of its own");
+
+	/* Tested by each instance: the tag it imports or defines is the one, the others are not. */
+	*tag_reference(1U) = test_slots[SLOT_OBJECT];
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES + 1U, 0), 0U, 0U);
+	check(status == 0 && test_tag_registers[5] == 1U, "test", "caught by the tag's instance");
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES + 1U, 0), 1U, 0U);
+	check(status == 0 && test_tag_registers[5] == 0U, "test", "not by another tag of the same type");
+	status = tag_operation(SLOT_B, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES + 1U, 0), 0U, 0U);
+	check(status == 0 && test_tag_registers[5] == 0U, "test", "not by another instance's");
+	test_tag_registers[5] = 9U;
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES, 0), 0U, 0U);
+	check(status == 0 && test_tag_registers[5] == 0U, "test", "a plain object is no exception");
+
+	/* Taken apart into the register the exception was in and two numbers. */
+	test_tag_registers[10] = 0U;
+	test_tag_registers[11] = 0U;
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TAKE, 10U, VM_RAW_WORD(2, 1),
+	    VM_RAW_WORD(TEST_TAG_REFERENCES + 1U, TEST_TAG_REFERENCES + 1U), 0U);
+	check(status == 0 && test_tag_registers[10] == 0xfffffffbU && test_tag_registers[11] == 0x3ff8000000000000ULL, "take",
+	    "the numbers");
+	same = vm_same_object(*tag_reference(1U), *tag_reference(0U));
+	check(same != 0, "take", "the reference");
+
+	/* What does not agree with the tag is refused. */
+	*tag_reference(1U) = test_slots[SLOT_OBJECT];
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TAKE, 10U, VM_RAW_WORD(2, 1),
+	    VM_RAW_WORD(TEST_TAG_REFERENCES + 2U, TEST_TAG_REFERENCES + 1U), 1U);
+	check(status == EINVAL, "take", "by another tag");
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TAKE, 10U, VM_RAW_WORD(1, 1),
+	    VM_RAW_WORD(TEST_TAG_REFERENCES + 2U, TEST_TAG_REFERENCES + 1U), 0U);
+	check(status == EINVAL, "take", "of other counts");
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TAKE, 10U, VM_RAW_WORD(2, 1),
+	    VM_RAW_WORD(TEST_TAG_REFERENCES + 2U, TEST_TAG_REFERENCES), 0U);
+	check(status == EINVAL, "take", "from what is no exception");
+	status = tag_operation(SLOT_A, VM_RAW_THROW, 0U, VM_RAW_WORD(1, 1), TEST_TAG_REFERENCES, 0U);
+	check(status == EINVAL, "throw", "of other counts than the tag's");
+
+	/* Thrown again: the exception itself, a caught null as null, and null is a trap. */
+	status = tag_operation(SLOT_A, VM_RAW_THROW_REF, TEST_TAG_REFERENCES + 1U, 0U, 0U, 0U);
+	same = vm_same_object(test_realm->exception, test_slots[SLOT_OBJECT]);
+	check(status == VM_THROWN && same != 0, "rethrow", "the exception again");
+	*tag_reference(2U) = VM_VALUE_EMPTY;
+	status = tag_operation(SLOT_A, VM_RAW_THROW_REF, TEST_TAG_REFERENCES + 2U, 0U, 0U, 0U);
+	check(status == VM_THROWN && test_realm->exception == VM_VALUE_NULL, "rethrow", "a caught null");
+	*tag_reference(2U) = VM_VALUE_NULL;
+	status = tag_operation(SLOT_A, VM_RAW_THROW_REF, TEST_TAG_REFERENCES + 2U, 0U, 0U, 0U);
+	check(status == VM_THROWN && vm_value_is_object(test_realm->exception) &&
+	    (vm_object_of(test_realm->exception)->flags & VM_OBJECT_WASM_UNCATCHABLE) != 0U, "rethrow", "null traps for good");
+	expect_error(status, "RuntimeError", "rethrowing null value", "rethrow");
+
+	/* A tag of nothing. */
+	status = tag_operation(SLOT_A, VM_RAW_THROW, 0U, VM_RAW_WORD(0, 0), 0U, 2U);
+	check(status == VM_THROWN, "nothing", "it throws");
+	tag_take_exception(SLOT_OBJECT);
+	*tag_reference(1U) = test_slots[SLOT_OBJECT];
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES + 1U, 0), 2U, 0U);
+	check(status == 0 && test_tag_registers[5] == 1U, "nothing", "it is of its tag");
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TAKE, 10U, VM_RAW_WORD(0, 0),
+	    VM_RAW_WORD(0, TEST_TAG_REFERENCES + 1U), 2U);
+	check(status == 0, "nothing", "nothing is taken");
+}
+
+/* A script's tag (WebAssembly.JSTag), imported: it throws and takes the value itself. */
+static void
+test_tag_script(
+	void)
+{
+	static const uint8_t externref[] = {WASM_TYPE_EXTERNREF};
+	struct wasm_shared_module *shared;
+	vm_value values[5];
+	uint32_t number;
+	uint32_t index;
+	int status;
+	int same;
+
+	/* The tag, and the instance that imports it. */
+	status = wasm_type_number(externref, 1U, 0U, &number);
+	if (status == 0)
+		status = wasm_tag_new(test_heap, number, 1, &test_slots[SLOT_GIVEN]);
+	check(status == 0, "script", "a script's tag");
+	shared = LOAD(need_tag_extern);
+	clear_imports();
+	test_imports[0] = test_slots[SLOT_GIVEN];
+	status = make(SLOT_SECOND, shared);
+	check(status == 0, "script", "imported as a tag of externref");
+
+	/* It throws the value itself: an object, and null. */
+	status = vm_object_new(test_heap, test_realm->object_prototype, tag_reference(0U));
+	check(status == 0, "script", "a value");
+	status = tag_operation(SLOT_SECOND, VM_RAW_THROW, 0U, VM_RAW_WORD(0, 1), TEST_TAG_REFERENCES, 0U);
+	same = vm_same_object(test_realm->exception, *tag_reference(0U));
+	check(status == VM_THROWN && same != 0, "script", "an object is thrown as it is");
+	*tag_reference(1U) = VM_VALUE_NULL;
+	status = tag_operation(SLOT_SECOND, VM_RAW_THROW, 0U, VM_RAW_WORD(0, 1), TEST_TAG_REFERENCES + 1U, 0U);
+	check(status == VM_THROWN && test_realm->exception == VM_VALUE_NULL, "script", "null is thrown as null");
+	test_realm->exception = VM_VALUE_UNDEFINED;
+
+	/* Every value that is not an exception of a tag is its own, and an exception is not. */
+	values[0] = VM_VALUE_NULL;
+	values[1] = VM_VALUE_UNDEFINED;
+	values[2] = vm_value_int32(5);
+	values[3] = VM_VALUE_EMPTY;
+	values[4] = test_slots[SLOT_OBJECT];
+	for (index = 0U; index < 5U; index++) {
+		*tag_reference(2U) = values[index];
+		test_tag_registers[5] = 9U;
+		status = tag_operation(SLOT_SECOND, VM_RAW_TAG_TEST, 5U, VM_RAW_WORD(TEST_TAG_REFERENCES + 2U, 0), 0U, 0U);
+		if (index < 4U)
+			check(status == 0 && test_tag_registers[5] == 1U, "script", "a value that is no exception");
+		else
+			check(status == 0 && test_tag_registers[5] == 0U, "script", "an exception of a tag");
+	}
+
+	/* What it takes is the value, a caught null as null. */
+	*tag_reference(2U) = VM_VALUE_EMPTY;
+	status = tag_operation(SLOT_SECOND, VM_RAW_TAG_TAKE, 0U, VM_RAW_WORD(0, 1),
+	    VM_RAW_WORD(TEST_TAG_REFERENCES + 3U, TEST_TAG_REFERENCES + 2U), 0U);
+	check(status == 0 && *tag_reference(3U) == VM_VALUE_NULL, "script", "a caught null is taken as null");
+	*tag_reference(2U) = *tag_reference(0U);
+	status = tag_operation(SLOT_SECOND, VM_RAW_TAG_TAKE, 0U, VM_RAW_WORD(0, 1),
+	    VM_RAW_WORD(TEST_TAG_REFERENCES + 3U, TEST_TAG_REFERENCES + 2U), 0U);
+	same = vm_same_object(*tag_reference(3U), *tag_reference(0U));
+	check(status == 0 && same != 0, "script", "an object is taken as it is");
+	wasm_shared_module_release(shared);
+}
+
+/* A tag of a thousand parameters, numbers and references: each comes back in its place. */
+static void
+test_tag_wide(
+	void)
+{
+	uint32_t index;
+	uint32_t first;
+	uint32_t taken;
+	int status;
+	int same;
+	int whole;
+
+	/* Numbers, and an object of its own for each reference. */
+	status = 0;
+	for (index = 0U; index < TEST_TAG_WIDE && status == 0; index++) {
+		test_tag_registers[index] = 3U * index + 1U;
+		status = vm_object_new(test_heap, test_realm->object_prototype, tag_reference(index));
+	}
+	check(status == 0, "wide", "the payload");
+
+	/* Thrown by the instance of the module of tags, whose fourth is the widest. */
+	status = tag_operation(SLOT_A, VM_RAW_THROW, 0U, VM_RAW_WORD(TEST_TAG_WIDE, TEST_TAG_WIDE), TEST_TAG_REFERENCES, 3U);
+	check(status == VM_THROWN, "wide", "it throws");
+	tag_take_exception(SLOT_OBJECT);
+
+	/* Taken into other registers. */
+	first = TEST_TAG_WIDE + 8U;
+	taken = TEST_TAG_WIDE;
+	*tag_reference(1010U) = test_slots[SLOT_OBJECT];
+	status = tag_operation(SLOT_A, VM_RAW_TAG_TAKE, first, VM_RAW_WORD(TEST_TAG_WIDE, TEST_TAG_WIDE),
+	    VM_RAW_WORD(TEST_TAG_REFERENCES + taken, TEST_TAG_REFERENCES + 1010U), 3U);
+	check(status == 0, "wide", "taken");
+	whole = 1;
+	for (index = 0U; index < TEST_TAG_WIDE; index++) {
+		same = vm_same_object(*tag_reference(taken + index), *tag_reference(index));
+		if (test_tag_registers[first + index] != 3U * index + 1U || same == 0)
+			whole = 0;
+	}
+	check(whole == 1, "wide", "every number and reference");
+}
+
+/* Runs an instruction of the host's, given its words, on the test's registers, of the instance in a slot. */
+static int
+tag_operation(
+	uint32_t slot,
+	uint32_t operation,
+	uint32_t a,
+	uint32_t second,
+	uint32_t third,
+	uint32_t fourth)
+{
+	struct wasm_instance *instance;
+	uint32_t words[4];
+	int status;
+
+	/* The words as a unit would hold them. */
+	words[0] = operation | (a << 16);
+	words[1] = second;
+	words[2] = third;
+	words[3] = fourth;
+	instance = (struct wasm_instance *)(void *)vm_value_as_cell(test_slots[slot]);
+	status = wasm_instance_host.operation(test_realm, &instance->raw, NULL, words, test_tag_registers);
+	return status;
+}
+
+/* The reference register of an index of the test's registers. */
+static vm_value *
+tag_reference(
+	uint32_t index)
+{
+	return (vm_value *)(void *)&test_tag_registers[TEST_TAG_REFERENCES + index];
+}
+
+/* Moves the realm's exception to a slot. */
+static void
+tag_take_exception(
+	uint32_t slot)
+{
+	test_slots[slot] = test_realm->exception;
+	test_realm->exception = VM_VALUE_UNDEFINED;
+}
+
 /* Reads, shares, makes, exports and calls the module of everything: 0, VM_THROWN or ENOMEM. */
 static int
 test_everything(
@@ -1703,6 +2050,13 @@ test_everything(
 		if (status != 0)
 			return status;
 	}
+
+	/* An exception of the module's tag, whose object is made in the heap. */
+	test_tag_registers[0] = 5U;
+	status = tag_operation(SLOT_A, VM_RAW_THROW, 0U, VM_RAW_WORD(1, 0), TEST_TAG_REFERENCES, 0U);
+	if (status != VM_THROWN)
+		return status;
+	test_realm->exception = VM_VALUE_UNDEFINED;
 
 	/* A call of the function that calls the embedder. */
 	status = invoke(SLOT_A, "h", values);
