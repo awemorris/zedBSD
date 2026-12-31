@@ -143,6 +143,9 @@ struct job {
 	unsigned limit;
 	unsigned entries;
 	int eof;
+	/* For a stat job. */
+	struct inode *inode;
+	struct stat status;
 };
 
 /* One name the program read. */
@@ -179,6 +182,19 @@ static char backing_names[BACKING_COUNT][4];
 static struct userfs_reply last_reply;
 static unsigned char read_buffer[BACKING_ROOM];
 
+/*
+ * The open of an inner file that the next case makes fail: the one asking
+ * for the access of fail_open_access (-1 for none), once.  While
+ * fail_open_held it waits before it fails, and fail_open_reached says it is
+ * there.
+ */
+static int fail_open_access = -1;
+static int fail_open_held;
+static int fail_open_reached;
+
+int __real_file_open_resolved_class(const struct path *resolved, int flags, struct file **result, int privileged);
+int __wrap_file_open_resolved_class(const struct path *resolved, int flags, struct file **result, int privileged);
+
 /* Required by file_pool_init() in host builds. */
 void
 kern_memstat(
@@ -192,6 +208,8 @@ kern_memstat(
 }
 
 static void check_cond(int cond, const char *expr, int line);
+static int ord_truncate(struct inode *inode, off_t size);
+static int ord_setattr(struct inode *inode, const struct stat *status, unsigned mask);
 static void check_eq_u64(uint64_t actual, uint64_t expected, const char *expr, int line);
 static int ord_mount(struct mount *mountp);
 static void ord_unmount(struct mount *mountp);
@@ -205,6 +223,8 @@ static ssize_t ord_reg_pread(struct file *file, void *buffer, size_t length, off
 
 static const struct inode_ops ord_inode_ops = {
 	.lookup = ord_lookup,
+	.truncate = ord_truncate,
+	.setattr = ord_setattr,
 };
 
 /* getcwd walks the parents by reading them, to name the mount point. */
@@ -438,6 +458,38 @@ ord_reg_pread(
 		left = length;
 	kern_memcpy(buffer, &backing_data[node->backing][offset], left);
 	return (ssize_t)left;
+}
+
+/* Cuts or grows a backing; what comes back after a cut is zero. */
+static int
+ord_truncate(
+	struct inode *inode,
+	off_t size)
+{
+	struct ord_node *node;
+	off_t old;
+
+	node = (struct ord_node *)inode->i_data;
+	if (node->backing < 0 || size < 0 || (uint64_t)size > BACKING_ROOM)
+		return EFBIG;
+	old = inode->i_size;
+	if (size < old)
+		kern_memset(&backing_data[node->backing][size], 0, (size_t)(old - size));
+	backing_size[node->backing] = size;
+	return 0;
+}
+
+/* A backing keeps the times it is given; the generic code holds them. */
+static int
+ord_setattr(
+	struct inode *inode,
+	const struct stat *status,
+	unsigned mask)
+{
+	(void)inode;
+	(void)status;
+	(void)mask;
+	return 0;
 }
 
 /* Gives a backing a new size, in the inode that is already open too. */
@@ -837,6 +889,13 @@ job_join(
 }
 
 static int
+run_stat(
+	struct job *job)
+{
+	return inode_getattr(job->inode, &job->status);
+}
+
+static int
 run_open(
 	struct job *job)
 {
@@ -1098,6 +1157,28 @@ daemon_dies(
 	userfs_stub_free_file(daemon->devf);
 	daemon->devf = NULL;
 	as_app();
+}
+
+/* Opens a file for the kernel as file.c does, or fails the one a case names. */
+int
+__wrap_file_open_resolved_class(
+	const struct path *resolved,
+	int flags,
+	struct file **result,
+	int privileged)
+{
+	int wanted;
+
+	wanted = __atomic_load_n(&fail_open_access, __ATOMIC_SEQ_CST);
+	if (wanted != (flags & O_ACCMODE))
+		return __real_file_open_resolved_class(resolved, flags, result, privileged);
+
+	/* Only this one open fails; it waits while the case says so. */
+	__atomic_store_n(&fail_open_access, -1, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&fail_open_reached, 1, __ATOMIC_SEQ_CST);
+	while (__atomic_load_n(&fail_open_held, __ATOMIC_SEQ_CST) != 0)
+		pause_briefly();
+	return ENOMEM;
 }
 
 /* Reads through the file whose bytes a transfer of an open moves. */
@@ -1861,6 +1942,160 @@ test_limits(void)
 	env_stop();
 }
 
+/* Makes the next open asking for access fail, after waiting while held. */
+static void
+fail_next_open(
+	int access,
+	int held)
+{
+	__atomic_store_n(&fail_open_reached, 0, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&fail_open_held, held, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&fail_open_access, access, __ATOMIC_SEQ_CST);
+}
+
+/* Answers an OPEN that asked for an empty local file with one. */
+static void
+answer_empty(
+	struct daemon_state *daemon,
+	const struct taken *request)
+{
+	struct userfs_reply reply;
+
+	CHECK_EQ(request->request.flags, USERFS_OPEN_TRUNCATE);
+	open_reply(request, &reply);
+	reply.attr.size = 0U;
+	reply.attr.blocks = 0U;
+	CHECK_EQ(send_reply(daemon, &reply), 0);
+}
+
+/*
+ * A truncating open that fails after its content was made changes nothing:
+ * the RELEASE says the content was never used, and the node's size and time
+ * are asked of the daemon again, which kept the old ones.
+ */
+static void
+test_failed_truncating_open(void)
+{
+	static struct job job;
+	static struct job stat_job;
+	struct taken request;
+	struct taken opened;
+	struct file *file;
+	struct path held;
+	unsigned getattrs;
+	unsigned mark;
+
+	env_start();
+	file = open_good(&g_daemon, "/work/mp/a", &opened);
+	path_init(&held);
+	path_set(&held, file->f_path.p_mount, file->f_inode);
+	mark = g_daemon.release_count;
+	CHECK_EQ(file_close(file), 0);
+	expect_release(&g_daemon, mark, opened.request.content, 0U);
+
+	mark = g_daemon.release_count;
+	resize_backing(BACKING_A, 0);
+	fail_next_open(O_WRONLY, 0);
+	open_start(&job, "/work/mp/a", O_WRONLY | O_TRUNC);
+	expect_request(&g_daemon, USERFS_OPEN, &request);
+	answer_empty(&g_daemon, &request);
+	CHECK_EQ(job_join(&g_daemon, &job), ENOMEM);
+	CHECK(job.file == NULL);
+	expect_release(&g_daemon, mark, request.request.content, USERFS_RELEASE_UNUSED);
+	CHECK_EQ(g_daemon.releases[mark].attr.size, 0U);
+	CHECK_EQ(g_daemon.releases[mark].attr.mtime, 0U);
+	CHECK_EQ(g_daemon.releases[mark].attr.ctime, 0U);
+
+	getattrs = g_daemon.getattrs;
+	stat_job.run = run_stat;
+	stat_job.inode = held.p_inode;
+	job_start(&stat_job);
+	CHECK_EQ(job_join(&g_daemon, &stat_job), 0);
+	CHECK_EQ(stat_job.status.st_size, 100);
+	CHECK_EQ(stat_job.status.st_mtime, 2222);
+	CHECK_EQ(g_daemon.getattrs, getattrs + 1U);
+	path_release(&held);
+
+	env_stop();
+}
+
+/*
+ * A failed truncating open whose content another open joined, and left
+ * again, keeps the RELEASE that says it was modified: what that one wrote is
+ * not lost.
+ */
+static void
+test_failed_truncating_open_joined(void)
+{
+	static struct job first;
+	static struct job second;
+	struct taken request;
+	unsigned steps;
+	unsigned mark;
+
+	env_start();
+	mark = g_daemon.release_count;
+	resize_backing(BACKING_A, 0);
+	fail_next_open(O_WRONLY, 1);
+	open_start(&first, "/work/mp/a", O_WRONLY | O_TRUNC);
+	expect_request(&g_daemon, USERFS_OPEN, &request);
+	answer_empty(&g_daemon, &request);
+	for (steps = 0U; steps < PUMP_STEPS &&
+	     __atomic_load_n(&fail_open_reached, __ATOMIC_SEQ_CST) == 0; steps++)
+		pause_briefly();
+	if (__atomic_load_n(&fail_open_reached, __ATOMIC_SEQ_CST) == 0)
+		give_up("the open did not reach the inner file");
+
+	open_start(&second, "/work/mp/a", O_RDONLY);
+	CHECK_EQ(job_join(&g_daemon, &second), 0);
+	CHECK_EQ(file_close(second.file), 0);
+	settle(&g_daemon, 0U);
+	CHECK_EQ(g_daemon.release_count, mark);
+
+	__atomic_store_n(&fail_open_held, 0, __ATOMIC_SEQ_CST);
+	CHECK_EQ(job_join(&g_daemon, &first), ENOMEM);
+	expect_release(&g_daemon, mark, request.request.content, USERFS_RELEASE_MODIFIED);
+
+	env_stop();
+}
+
+/* A failed open of a content that was there, or without O_TRUNC, releases as before. */
+static void
+test_failed_open_keeps(void)
+{
+	static struct job job;
+	struct taken request;
+	struct taken modify;
+	struct file *file;
+	unsigned mark;
+
+	env_start();
+
+	/* Alone and not truncating: nothing was modified. */
+	mark = g_daemon.release_count;
+	fail_next_open(O_WRONLY, 0);
+	open_start(&job, "/work/mp/a", O_WRONLY);
+	expect_request(&g_daemon, USERFS_OPEN, &request);
+	answer_open(&g_daemon, &request);
+	CHECK_EQ(job_join(&g_daemon, &job), ENOMEM);
+	expect_release(&g_daemon, mark, request.request.content, 0U);
+
+	/* A truncating open of a content in use cuts it, and the last close tells so. */
+	mark = g_daemon.release_count;
+	file = open_good(&g_daemon, "/work/mp/a", &request);
+	fail_next_open(O_WRONLY, 0);
+	open_start(&job, "/work/mp/a", O_WRONLY | O_TRUNC);
+	expect_request(&g_daemon, USERFS_MODIFY, &modify);
+	reply_error(&g_daemon, &modify, 0);
+	CHECK_EQ(job_join(&g_daemon, &job), ENOMEM);
+	settle(&g_daemon, 0U);
+	CHECK_EQ(g_daemon.release_count, mark);
+	CHECK_EQ(file_close(file), 0);
+	expect_release(&g_daemon, mark, request.request.content, USERFS_RELEASE_MODIFIED);
+
+	env_stop();
+}
+
 static void
 test_attributes_after_change(void)
 {
@@ -2503,6 +2738,9 @@ main(void)
 	test_abandon_then_daemon_dies();
 	test_bad_descriptors();
 	test_limits();
+	test_failed_truncating_open();
+	test_failed_truncating_open_joined();
+	test_failed_open_keeps();
 	test_attributes_after_change();
 	test_daemon_death();
 	test_two_mounts();
