@@ -635,8 +635,9 @@ read-only) and `ROOT_IMAGE_LOOP_READ_ONLY` (8). A normal read-only root image
 reports all four (15); a native root reports zero flags and zero identities.
 Writes are refused (`EPERM`). To recognise the live root image, compare
 device, inode and size with this record; the existence of a file with the
-expected name proves nothing. The [installer](installer.md) uses a non-empty
-`firmware_partition` as the sign of a UEFI start.
+expected name proves nothing. The [installer](installer.md) uses a non-zero
+`config_matches` as the sign of a UEFI start: `firmware_partition` is
+`unavailable` after a BIOS start and also after a UEFI start from an MBR disk.
 
 ## 11. Driver parameters
 

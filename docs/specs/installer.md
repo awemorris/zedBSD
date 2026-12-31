@@ -314,7 +314,8 @@ fat      DISK SLOT FREE-BYTES CFG BOOT-LOADER ZEDBSD-LOADER
 end
 ```
 
-`firmware` is `uefi` when `kern.boot.firmware_partition` names a partition
+`firmware` is `uefi` when `kern.boot.config_matches` is not zero, which only the
+UEFI loader makes it
 ([kernel boot parameters](kernel-boot-parameters.md#10-retained-boot-source-identity)).
 KIND is `nvme`, `removable` or `fixed`; LIVE is 1 for a disk the running
 system uses; TABLE is `gpt`, `mbr`, `damaged` or `none`; DIGEST is the SHA-256
