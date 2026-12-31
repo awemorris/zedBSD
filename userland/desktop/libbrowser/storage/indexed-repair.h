@@ -90,6 +90,17 @@ uint64_t wb_idb_repair_manifest_used(const struct wb_idb_manifest *manifest);
 uint64_t wb_idb_repair_database_used(struct wb_idb_io *io, uint64_t h, uint64_t k, uint64_t database, const struct wb_idb_manifest *manifest);
 
 /*
+ * Gives in ks (of uint64_t) the K's of the hash h no one owns and nothing can
+ * bring back: every catalogue of h reads right, none lists the K as its own
+ * or as set aside, one of its M records reads but is damaged, and none of them
+ * cannot be read or known.  With a catalogue of h that does not read right
+ * there are none.  The caller leaves out the K's of sites in memory, whose
+ * catalogue may not be on the disk yet.  Returns WB_IDB_OK,
+ * WB_IDB_NO_MEMORY or WB_IDB_STOPPED (the names are not known).
+ */
+enum wb_idb_result wb_idb_repair_ownerless(struct wb_idb_io *io, uint64_t h, struct wb_vector *ks);
+
+/*
  * Takes care of the records of the hash h no catalogue lists; day is today.
  * Nothing is removed, and nothing written, unless every catalogue of h reads
  * right.  A catalogue that cannot be written is left as it is, and the removes

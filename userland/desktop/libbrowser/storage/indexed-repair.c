@@ -36,6 +36,7 @@ struct repair_manifest {
 	uint64_t k;
 	uint64_t database;
 	enum wb_idb_repair_read read;
+	int given_up;				/* damaged because it could not be read, not because of its bytes */
 	uint64_t made;
 	uint64_t used;				/* of its leaves and values */
 	struct wb_buffer site;
@@ -58,6 +59,7 @@ static void repair_hash_release(struct repair_hash *hash);
 static enum wb_idb_result repair_read_catalogues(struct wb_idb_io *io, uint64_t h, struct repair_hash *hash);
 static enum wb_idb_result repair_read_manifests(struct wb_idb_io *io, uint64_t h, struct repair_hash *hash);
 static enum wb_idb_result repair_read_one(struct wb_idb_io *io, const char *text, const struct wb_idb_name *name, struct repair_hash *hash);
+static enum wb_idb_repair_read repair_manifest_record(struct wb_idb_io *io, const char *name, struct wb_idb_manifest *manifest, int *given_up);
 static int repair_listed(const struct repair_hash *hash, uint64_t k);
 static enum wb_idb_result repair_sweep_decide(struct wb_idb_io *io, uint64_t h, uint32_t day, struct repair_hash *hash, struct wb_vector *dead);
 static enum wb_idb_result repair_sweep_keys(struct wb_idb_io *io, uint64_t h, const struct repair_hash *hash, struct wb_vector *keys);
@@ -274,14 +276,35 @@ wb_idb_repair_read_manifest(
 	const char *name,
 	struct wb_idb_manifest *manifest)
 {
+	enum wb_idb_repair_read read;
+	int given_up;
+
+	/* Given up is told apart only for those who remove by it. */
+	read = repair_manifest_record(io, name, manifest, &given_up);
+
+	/* Succeeded or failed, as the read said. */
+	return read;
+}
+
+/* Reads and decodes an M record; *given_up says that it is damaged only because it could not be read. */
+static enum wb_idb_repair_read
+repair_manifest_record(
+	struct wb_idb_io *io,
+	const char *name,
+	struct wb_idb_manifest *manifest,
+	int *given_up)
+{
 	struct wb_buffer record;
 	enum wb_idb_read read;
 	int error;
 
 	/* Reads the record. */
+	*given_up = 0;
 	wb_buffer_init(&record);
 	read = wb_idb_io_read(io, name, WB_IDB_RECORD_MANIFEST, &record);
 	if (read != WB_IDB_FOUND) {
+		if (read == WB_IDB_GIVEN_UP)
+			*given_up = 1;
 		wb_buffer_release(&record);
 		if (read == WB_IDB_ABSENT)
 			return WB_IDB_REPAIR_ABSENT;
@@ -426,6 +449,65 @@ wb_idb_repair_database_used(
 
 	/* Succeeded: the bytes it takes, as far as they can be read. */
 	return used;
+}
+
+/*
+ * Gives the K's of a hash no one owns and nothing can bring back.
+ */
+enum wb_idb_result
+wb_idb_repair_ownerless(
+	struct wb_idb_io *io,
+	uint64_t h,
+	struct wb_vector *ks)
+{
+	struct repair_hash hash;
+	const struct repair_manifest *manifest;
+	const struct repair_manifest *other;
+	const uint64_t *seen;
+	enum wb_idb_result result;
+	int kept;
+	int ready;
+	int error;
+	size_t i;
+	size_t j;
+
+	/* Without the names nothing is known. */
+	ready = wb_idb_io_ready(io);
+	if (ready != WB_IDB_OK)
+		return ready;
+
+	/* A catalogue that does not read right may own any K of the hash. */
+	repair_hash_init(&hash);
+	result = repair_read_catalogues(io, h, &hash);
+	if (result == WB_IDB_OK && hash.untrusted == 0)
+		result = repair_read_manifests(io, h, &hash);
+
+	/* Each K with a damaged M and no M that cannot be read or known, once. */
+	for (i = 0; result == WB_IDB_OK && i < hash.manifests.count; i++) {
+		manifest = wb_vector_at(&hash.manifests, i);
+		if (manifest->read != WB_IDB_REPAIR_DAMAGED || manifest->given_up != 0)
+			continue;
+		kept = 0;
+		for (j = 0; j < hash.manifests.count; j++) {
+			other = wb_vector_at(&hash.manifests, j);
+			if (other->k == manifest->k && (other->read == WB_IDB_REPAIR_UNKNOWN || other->given_up != 0))
+				kept = 1;
+		}
+		for (j = 0; kept == 0 && j < ks->count; j++) {
+			seen = wb_vector_at(ks, j);
+			if (*seen == manifest->k)
+				kept = 1;
+		}
+		if (kept != 0)
+			continue;
+		error = wb_vector_push(ks, &manifest->k);
+		if (error != 0)
+			result = WB_IDB_NO_MEMORY;
+	}
+	repair_hash_release(&hash);
+
+	/* Succeeded or failed, as the reads said. */
+	return result;
 }
 
 /*
@@ -718,11 +800,12 @@ repair_read_one(
 	struct wb_idb_manifest manifest;
 	struct repair_manifest one;
 	enum wb_idb_repair_read read;
+	int given_up;
 	int error;
 
 	/* Reads it. */
 	wb_idb_manifest_init(&manifest);
-	read = wb_idb_repair_read_manifest(io, text, &manifest);
+	read = repair_manifest_record(io, text, &manifest, &given_up);
 	if (read == WB_IDB_REPAIR_NO_MEMORY || read == WB_IDB_REPAIR_ABSENT) {
 		wb_idb_manifest_release(&manifest);
 		return read == WB_IDB_REPAIR_ABSENT ? WB_IDB_OK : WB_IDB_NO_MEMORY;
@@ -737,6 +820,7 @@ repair_read_one(
 	one.k = name->k;
 	one.database = name->database;
 	one.read = read;
+	one.given_up = given_up;
 	wb_buffer_init(&one.site);
 	wb_units_init(&one.name);
 	if (read == WB_IDB_REPAIR_GOOD) {

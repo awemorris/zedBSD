@@ -144,6 +144,8 @@ static enum wb_idb_result site_room_asides(struct wb_idb_store *store, uint64_t 
 static enum wb_idb_result site_room_gather(struct wb_idb_store *store, struct wb_vector *asides, int used_known);
 static enum wb_idb_result site_room_gather_one(struct wb_idb_store *store, struct wb_vector *asides, struct wb_idb_site *site, size_t row, uint64_t h, const struct wb_idb_catalogue *catalogue, int used_known);
 static enum wb_idb_result site_room_drop_aside(struct wb_idb_store *store, const struct site_room_aside *aside);
+static enum wb_idb_result site_room_ownerless(struct wb_idb_store *store);
+static enum wb_idb_result site_room_ownerless_hash(struct wb_idb_store *store, uint64_t h);
 static enum wb_idb_result site_room_leave_memory(struct wb_idb_store *store, const struct wb_idb_site *keep);
 static enum wb_idb_result site_room_sites(struct wb_idb_store *store, const struct wb_idb_site *keep, uint64_t before, uint64_t bytes);
 static enum wb_idb_result site_room_evict(struct wb_idb_store *store, size_t index);
@@ -841,12 +843,15 @@ wb_idb_store_make_room(
 		before = store->budget.used;
 
 	/*
-	 * A full disk first loses what no count holds: set-asides of unknown
-	 * bytes, whatever their number.
+	 * A full disk first loses all that no count holds: set-asides of unknown
+	 * bytes, then the records of damaged K's no one owns.
 	 */
 	result = WB_IDB_OK;
-	if (bytes == WB_IDB_SITE_ALL_ROOM)
+	if (bytes == WB_IDB_SITE_ALL_ROOM) {
 		result = site_room_asides(store, before, bytes, 0);
+		if (result == WB_IDB_OK)
+			result = site_room_ownerless(store);
+	}
 
 	/* The set-asides of known bytes, the oldest first. */
 	if (result == WB_IDB_OK)
@@ -1150,6 +1155,117 @@ site_room_drop_aside(
 
 	/* Succeeded: it is gone. */
 	return WB_IDB_OK;
+}
+
+/*
+ * Removes the records of the damaged K's no one owns, hash by hash of the M
+ * records on the disk.
+ */
+static enum wb_idb_result
+site_room_ownerless(
+	struct wb_idb_store *store)
+{
+	struct wb_vector names;
+	struct wb_vector hashes;
+	const struct wb_idb_repair_name *entry;
+	const uint64_t *seen;
+	struct wb_idb_name name;
+	enum wb_idb_result result;
+	size_t i;
+	size_t j;
+	int error;
+
+	/* The hashes of the M records, each once, gathered before anything goes. */
+	wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
+	wb_vector_init(&hashes, sizeof(uint64_t));
+	result = WB_IDB_OK;
+	error = wb_idb_repair_names(store->io, "b-", &names);
+	if (error != 0)
+		result = WB_IDB_NO_MEMORY;
+	for (i = 0; result == WB_IDB_OK && i < names.count; i++) {
+		entry = wb_vector_at(&names, i);
+		error = wb_idb_name_read(entry->text, &name);
+		if (error != 0)
+			continue;
+		for (j = 0; j < hashes.count; j++) {
+			seen = wb_vector_at(&hashes, j);
+			if (*seen == name.h)
+				break;
+		}
+		if (j < hashes.count)
+			continue;
+		error = wb_vector_push(&hashes, &name.h);
+		if (error != 0)
+			result = WB_IDB_NO_MEMORY;
+	}
+	wb_vector_release(&names);
+
+	/* Each hash. */
+	for (i = 0; result == WB_IDB_OK && i < hashes.count; i++) {
+		seen = wb_vector_at(&hashes, i);
+		result = site_room_ownerless_hash(store, *seen);
+		if (result == WB_IDB_STOPPED)
+			result = WB_IDB_OK;
+	}
+	wb_vector_release(&hashes);
+
+	/* Succeeded, or without memory. */
+	return result;
+}
+
+/*
+ * Removes the records of the damaged K's of one hash no one owns, the M
+ * records first; a K a site in memory holds is not one of them.
+ */
+static enum wb_idb_result
+site_room_ownerless_hash(
+	struct wb_idb_store *store,
+	uint64_t h)
+{
+	struct wb_vector ks;
+	struct wb_vector names;
+	const struct wb_idb_site *site;
+	const struct wb_idb_catalogue_aside *aside;
+	const uint64_t *k;
+	enum wb_idb_result result;
+	size_t i;
+	size_t j;
+	int held;
+	int error;
+
+	/* The K's the disk says no one owns. */
+	wb_vector_init(&ks, sizeof(uint64_t));
+	result = wb_idb_repair_ownerless(store->io, h, &ks);
+
+	/* Each K that no site in memory has, whose C may not be written yet. */
+	for (i = 0; result == WB_IDB_OK && i < ks.count; i++) {
+		k = wb_vector_at(&ks, i);
+		held = 0;
+		for (site = store->sites; site != NULL; site = site->next) {
+			if (site->catalogue.k == *k)
+				held = 1;
+			for (j = 0; j < site->catalogue.aside.count; j++) {
+				aside = wb_vector_at(&site->catalogue.aside, j);
+				if (aside->k == *k)
+					held = 1;
+			}
+		}
+		if (held != 0)
+			continue;
+
+		/* All its names, the M first, then the removes. */
+		wb_vector_init(&names, sizeof(struct wb_idb_repair_name));
+		error = wb_idb_repair_record_names(store->io, h, *k, 0, "bdae", &names);
+		if (error != 0)
+			result = WB_IDB_NO_MEMORY;
+		else
+			site_room_remove(store->io, &names, 0);
+		wb_vector_release(&names);
+	}
+	wb_vector_release(&ks);
+
+	/* Succeeded, or failed as the reads said. */
+	return result;
 }
 
 /*

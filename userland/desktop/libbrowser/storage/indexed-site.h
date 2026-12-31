@@ -149,11 +149,12 @@ enum wb_idb_result wb_idb_site_set_aside(struct wb_idb_site *site, struct wb_idb
 
 /*
  * Removes what may go from a store on disk until bytes of its limit are free,
- * and gives the bytes freed.  In this order:
+ * and gives the bytes freed, of those the limit counts.  In this order:
  *
  *  1. With bytes UINT64_MAX (the disk is full), first all that no count holds:
- *     databases set aside whose bytes are not known, and records of a K no
- *     catalogue lists whose M is damaged.
+ *     databases set aside whose bytes are not known, and the records of a K no
+ *     catalogue lists whose M reads damaged (never one whose M cannot be
+ *     read).
  *  2. Databases set aside whose bytes are known, the oldest day first.
  *  3. With sites set and the whole limit not held down, whole sites that are
  *     not in memory (sites with no database open leave memory first), the
