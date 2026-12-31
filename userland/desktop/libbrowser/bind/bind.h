@@ -1661,6 +1661,9 @@ struct bind_mouse {
 	double delta_x;
 	double delta_y;
 	int detail;
+	/* How far the pointer went since the move before, in the units of client_x and client_y; 0 for an event that is no move. */
+	double movement_x;
+	double movement_y;
 	/* A mousedown whose press made the user's activation at its pointerdown already makes none of its own. */
 	int press_activated;
 };
