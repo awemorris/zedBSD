@@ -87,15 +87,14 @@
 /* The number of bits in one word of an evdev capability bitmap. */
 #define BITMAP_WORD_BITS	(8U * sizeof(unsigned long))
 
-/* What a tap may open, a bit each: the status panel, the arrangement menu, and a client's popup with a grab. */
-#define PAD_OPEN_STATUS		0x01U
-#define PAD_OPEN_ARRANGE	0x02U
-#define PAD_OPEN_POPUP		0x04U
+/* The bit of a client's popup with a grab beside the bar's popups' own (1 << enum kwl_bar_popup). */
+#define PAD_OPEN_POPUP		(1U << 31)
 
 /*
  * What was open when a touch pad's last press began that was no tap drag's
- * (PAD_OPEN_ bits), so that the tap drag after it knows what the tap opened.
- * Only the main thread touches it; it lives as long as the compositor.
+ * (pad_open_popups' bits), so that the tap drag after it knows what the tap
+ * opened.  Only the main thread touches it; it lives as long as the
+ * compositor.
  */
 static unsigned pad_open_before;
 
@@ -1094,27 +1093,18 @@ pad_drag_taken(
 }
 
 /*
- * Tells which of the popups a tap opens are open (PAD_OPEN_ bits).  A press
- * where the tap was would close each of them again.
+ * Tells which of the popups a tap opens are open: the bar's
+ * (kwl_bar_popups_open) and a client's (PAD_OPEN_POPUP).  A press where the
+ * tap was would close each of them again, or act on what is there now.
  */
 static unsigned
 pad_open_popups(
 	const struct kwl_server *server)
 {
 	unsigned open;
-	unsigned output;
-	int panel;
 
-	/* The status panel. */
-	open = 0U;
-	panel = kwl_status_panel_is_open();
-	if (panel)
-		open |= PAD_OPEN_STATUS;
-
-	/* The arrangement menu, on any output. */
-	output = kwl_arrange_menu_open_output();
-	if (output != KWL_PLANE_SLOTS)
-		open |= PAD_OPEN_ARRANGE;
+	/* The bar's: the status panel, its rows' menus, the arrangement menu. */
+	open = kwl_bar_popups_open();
 
 	/* A client's popup that holds the grab. */
 	if (server->popup_grab != NULL)

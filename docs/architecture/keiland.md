@@ -2388,9 +2388,9 @@ and lifting it chooses nothing (`pad_drag_taken`, `input.c`). A mouse's button,
 or the pad itself, pressed over an open menu and let go on a row chooses that
 row.
 
-The status panel, the arrangement menu and a client's popup with a grab are kept
-open in the same way after the tap that opened them. In one that was open before
-the tap, a tap drag holds the button as elsewhere, so the panel's volume slider
+The status panel, the menus its rows open, the arrangement menu and a client's
+popup with a grab are kept open in the same way after the tap that opened them
+(`kwl_bar_popups_open`, `status-panel.c`). In one that was open before the tap, a tap drag holds the button as elsewhere, so the panel's volume slider
 follows it. A press or a tap outside closes them, and one on what opened them
 does too.
 
