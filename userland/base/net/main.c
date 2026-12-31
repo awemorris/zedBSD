@@ -24,6 +24,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -2433,8 +2434,8 @@ wait_requested(
 	void)
 {
 	struct rcconf_model *snapshot;
-	char value[32];
 	int wanted;
+	int error;
 
 	snapshot = malloc(sizeof(*snapshot));
 
@@ -2444,12 +2445,9 @@ wait_requested(
 	wanted = 0;
 
 	/* Handles a configuration that cannot be read, which asks for nothing. */
-	if (rcconf_load_system(snapshot) == 0 &&
-	    rcconf_setting_get(snapshot, "networking", "wait", value,
-			       sizeof(value)) == 0)
-		wanted = strcmp(value, "true") == 0 ||
-			 strcmp(value, "yes") == 0 ||
-			 strcmp(value, "1") == 0;
+	error = rcconf_load_system(snapshot);
+	if (error == 0)
+		wanted = rcconf_setting_on(snapshot, "networking", "wait", 0);
 	free(snapshot);
 
 	/* Returns the computed result. */
@@ -2772,6 +2770,8 @@ start_detached(
 {
 	pid_t child;
 	int status;
+	int descriptor;
+	int failed;
 
 	child = fork();
 
@@ -2786,7 +2786,21 @@ start_detached(
 		if (fork() != 0)
 			_exit(0);
 		(void)setsid();
-		_exit(startup_wifi_send(opcode) == 0 ? 0 : 1);
+
+		/* The answer comes after the start, when the console may show the login prompt. */
+		descriptor = open("/dev/null", O_WRONLY);
+		if (descriptor >= 0) {
+			(void)dup2(descriptor, STDOUT_FILENO);
+			(void)dup2(descriptor, STDERR_FILENO);
+		}
+
+		/* networkd logs why it refused; that nothing came of it is logged here. */
+		failed = startup_wifi_send(opcode);
+		if (failed != 0) {
+			syslog(LOG_WARNING, "net: Wi-Fi could not be started");
+			_exit(1);
+		}
+		_exit(0);
 	}
 	status = 0;
 

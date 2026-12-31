@@ -118,6 +118,9 @@ static struct volumed_client volumed_clients[VOLUMED_CLIENTS_MAX];
 /* The login screen's uid (none: the largest uid). */
 static uid_t volumed_greeter = (uid_t)-1;
 
+/* Set once volumed, started by init, is up: its lines go to the system's log alone. */
+static int volumed_quiet;
+
 /*
  * Serves the volumes until killed.
  */
@@ -163,6 +166,10 @@ main(
 		volumed_log("volumed: %s: %s\n", VOLUMED_SOCKET, strerror(errno));
 		return 1;
 	}
+
+	/* Up: from here on init's console is left alone. */
+	if (getppid() == 1)
+		volumed_quiet = 1;
 
 	/* The volumes there are now. */
 	volumed_scan();
@@ -1145,7 +1152,8 @@ volumed_remove_folder(
 
 /*
  * Writes one line of what volumed does to the system's log (/var/log/messages)
- * and to its standard error.
+ * and, unless init started it and it came up, to its standard error: init's is
+ * the console, where a line would run into the login prompt.
  */
 static void
 volumed_log(
@@ -1164,9 +1172,10 @@ volumed_log(
 	if (length > 0U && line[length - 1U] == '\n')
 		line[length - 1U] = '\0';
 
-	/* Both places. */
+	/* The log, and whoever started it by hand. */
 	syslog(LOG_NOTICE, "%s", line);
-	fprintf(stderr, "%s\n", line);
+	if (!volumed_quiet)
+		fprintf(stderr, "%s\n", line);
 }
 
 /* Finds a known volume by its ID. */

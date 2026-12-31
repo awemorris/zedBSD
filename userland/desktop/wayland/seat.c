@@ -136,7 +136,7 @@ kwl_seat_bind(
 	int error;
 
 	/* The capability bits describe the devices open right now. */
-	word = seat->client->server->capabilities;
+	word = seat->client->server->seat_capabilities;
 	error = kwl_emit(seat->client, seat->id, SEAT_CAPABILITIES, &word, sizeof(word));
 	if (error != 0)
 		return error;
@@ -479,7 +479,7 @@ kwl_seat_capabilities(
 	uint32_t word;
 
 	/* Every client with a seat binding learns the new capability bits. */
-	word = server->capabilities;
+	word = server->seat_capabilities;
 	for (client = server->clients; client != NULL; client = client->next) {
 		/* Each live seat object of this client gets the same event. */
 		for (object = client->objects; object != NULL; object = object->next) {
@@ -1287,6 +1287,19 @@ kwl_seat_key(
 	}
 
 	/*
+	 * The light keys are the desktop's too, under a dialog and on the lock
+	 * and login screens, and reach no client (displays-shell.c).
+	 */
+	taken = kwl_displays_key(server, key, state);
+	if (taken) {
+		/* A key of the person's: the screen's idle time starts over. */
+		server->lock_input_ms = kwl_milliseconds();
+		if (state == 1U)
+			kwl_super_tap_cancel(&server->super_tap);
+		return;
+	}
+
+	/*
 	 * The admin dialog takes every key while it shows (admin-ask.c), before
 	 * the input method and the desktop's own keys; Super+L still locks the
 	 * screen, and the lock cancels the dialog.
@@ -1453,11 +1466,6 @@ kwl_seat_key(
 
 	/* The recording's panel takes the keys while open, and Esc gives its count up (record-panel.c). */
 	taken = kwl_record_panel_key(server, key, state);
-	if (taken)
-		return;
-
-	/* The light keys move the built-in panel's light (displays-shell.c, ws113-p005). */
-	taken = kwl_displays_key(server, key, state);
 	if (taken)
 		return;
 

@@ -406,6 +406,9 @@ static int btd_system = -1;
 
 /* The btsnoop record given with -s (ws143-p005 section 9.11): its path (NULL: none) and the child's open file (-1). */
 static const char *btd_snoop_path;
+
+/* Set once bluetoothd, started by init, is up: its lines go to the system's log alone. */
+static int btd_quiet;
 static int btd_snoop = -1;
 
 /*
@@ -501,6 +504,7 @@ main(
 	unsigned index;
 	uint64_t now;
 	int listener;
+	int by_init;
 	int timeout;
 	int expired;
 	int ready;
@@ -516,6 +520,11 @@ main(
 	/* A client that goes away must not end the daemon; what it does goes to the system's log. */
 	(void)signal(SIGPIPE, SIG_IGN);
 	openlog("bluetoothd", LOG_PID, LOG_DAEMON);
+
+	/* Asked before the separation, after which the parent is bluetoothd's own. */
+	by_init = 0;
+	if (getppid() == 1)
+		by_init = 1;
 
 	/* No client yet. */
 	for (index = 0U; index < BTD_CLIENTS_MAX; index++)
@@ -534,6 +543,9 @@ main(
 		btd_log("bluetoothd: privilege separation: %s\n", strerror(error));
 		return 1;
 	}
+
+	/* Up: from here on init's console is left alone. */
+	btd_quiet = by_init;
 
 	/* The record of the HCI traffic, opened by the child (a failure leaves the daemon without it). */
 	if (btd_snoop_path != NULL) {
@@ -871,7 +883,7 @@ main(
 	}
 }
 
-/* Writes a line to the system's log and to standard error. */
+/* Writes a line to the system's log and, unless init started bluetoothd and it is up, to standard error. */
 static void
 btd_log(
 	const char *format,
@@ -884,7 +896,11 @@ btd_log(
 	vsyslog(LOG_INFO, format, arguments);
 	va_end(arguments);
 
-	/* Standard error, which the service's log keeps. */
+	/* Init's standard error is the console, where a line would run into the login prompt. */
+	if (btd_quiet)
+		return;
+
+	/* Standard error, for whoever started it by hand. */
 	va_start(arguments, format);
 	(void)vfprintf(stderr, format, arguments);
 	va_end(arguments);

@@ -67,7 +67,6 @@ static size_t bounded_length(const char *text, size_t capacity);
 static int plain_string(const char *text);
 static int decimal_string(const char *text);
 static int plain_character(int character);
-static int setting_allowed(const char *service, const char *setting);
 static int parse_stream(FILE *stream, struct rcconf_model *destination, const struct rcconf_model *base, int final);
 static int load_layer(const char *path, struct rcconf_model *destination, const struct rcconf_model *base, int final);
 static int read_yaml_line(FILE *stream, char *line, size_t capacity);
@@ -148,7 +147,6 @@ rcconf_model_validate(
 
 			/* Handles a failed service name valid operation. */
 			if (!service_name_valid(setting->name) ||
-			    !setting_allowed(service->name, setting->name) ||
 			    !string_representable(setting->value,
 						  sizeof(setting->value)))
 				goto invalid;
@@ -446,6 +444,68 @@ rcconf_setting_get(
 }
 
 /*
+ * Reads a word that switches something on or off, as every setting of that
+ * kind is written.
+ */
+int
+rcconf_switch_parse(
+	const char *text,
+	int *on)
+{
+	static const struct {
+		const char *word;
+		int on;
+	} words[] = {
+		{ "on", 1 }, { "yes", 1 }, { "true", 1 }, { "1", 1 },
+		{ "off", 0 }, { "no", 0 }, { "false", 0 }, { "0", 0 }
+	};
+	size_t index;
+	int difference;
+
+	/* Finds the word among the ways to write on and off. */
+	for (index = 0; index < sizeof(words) / sizeof(words[0]); index++) {
+		difference = strcmp(text, words[index].word);
+		if (difference == 0) {
+			*on = words[index].on;
+			return 0;
+		}
+	}
+
+	/* The text is neither. */
+	errno = EINVAL;
+	return -1;
+}
+
+/*
+ * Reports whether a setting of a service is on.  One that is not set, or
+ * that is written neither on nor off, is as the caller's default says.
+ */
+int
+rcconf_setting_on(
+	const struct rcconf_model *model,
+	const char *service_name,
+	const char *setting_name,
+	int otherwise)
+{
+	char value[RCCONF_SETTING_VALUE_CAPACITY];
+	int error;
+	int on;
+
+	/* The value as the configuration has it. */
+	error = rcconf_setting_get(model, service_name, setting_name, value, sizeof(value));
+	if (error != 0)
+		return otherwise;
+
+	/* What the value says. */
+	error = rcconf_switch_parse(value, &on);
+	if (error != 0)
+		return otherwise;
+
+	/* Reports what the configuration says. */
+	return on;
+}
+
+/*
  * Implements the rcconf model set enabled operation.
  */
 int
@@ -501,7 +561,6 @@ rcconf_model_set_setting(
 	/* Handles a failed service name valid operation. */
 	if (model == NULL || !service_name_valid(service_name) ||
 	    !service_name_valid(setting_name) ||
-	    !setting_allowed(service_name, setting_name) ||
 	    !string_representable(value, RCCONF_SETTING_VALUE_CAPACITY)) {
 		errno = EINVAL;
 
@@ -805,42 +864,6 @@ plain_character(
 	return function_result;
 }
 
-/* Supports the setting allowed operation. */
-static int
-setting_allowed(
-	const char *service,
-	const char *setting)
-{
-	/*
-	 * Every setting a service may carry is named here.  A file naming
-	 * one that is not is refused rather than passed over, so that a
-	 * setting spelled wrongly is found when the file is read and not
-	 * when whatever needed it quietly does without.
-	 */
-	static const struct {
-		const char *service;
-		const char *setting;
-	} allowed[] = {
-		{ "ntpdate", "servers" },
-
-		/* Whether the boot waits for an interface to be reachable. */
-		{ "networking", "wait" }
-	};
-	size_t index;
-
-	/* Process each remaining element. */
-	for (index = 0; index < sizeof(allowed) / sizeof(allowed[0]);
-	     index++) {
-		/* Selects the matching value. */
-		if (strcmp(service, allowed[index].service) == 0 &&
-		    strcmp(setting, allowed[index].setting) == 0)
-			return 1;
-	}
-
-	/* Reports that the setting belongs to no service. */
-	return 0;
-}
-
 /*
  * Supports the load layer operation: parses one file over base (NULL for none)
  * into destination.  A final layer must be a complete configuration; a
@@ -1108,10 +1131,12 @@ parse_stream(
 			continue;
 		}
 
-		/* A setting line needs a string value under a name the service allows. */
-		if (!in_settings || mapping || scalar.kind != SCALAR_STRING ||
-		    !service_name_valid(content) ||
-		    !setting_allowed(service->name, content)) {
+		/*
+		 * A setting line needs a name and a value.  A name nobody here
+		 * knows is kept all the same: it may be of another release, and
+		 * the logins and the network must not go down for it.
+		 */
+		if (!in_settings || mapping || !service_name_valid(content)) {
 			errno = EINVAL;
 			failed = 1;
 			break;
@@ -1328,6 +1353,9 @@ parse_scalar(
 			goto invalid;
 	}
 
+	/* The text itself, which is the value of a setting whatever it looks like. */
+	scalar->string = text;
+
 	/* Selects the matching value. */
 	if (strcmp(text, "true") == 0 || strcmp(text, "false") == 0) {
 		scalar->kind = SCALAR_BOOLEAN;
@@ -1355,7 +1383,6 @@ parse_scalar(
 		return 0;
 	}
 	scalar->kind = SCALAR_STRING;
-	scalar->string = text;
 
 	/* Reports successful completion. */
 	return 0;
