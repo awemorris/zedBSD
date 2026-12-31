@@ -16,7 +16,9 @@
  * sub-surfaces, its sheets (and theirs) and popups where they lie inside it,
  * and the cursor while the pointer is over it.  The frame's blit into the
  * recorder's grab then takes that image as it takes the desktop's picture.  A
- * window hidden, minimized or on another desktop is drawn the same way.
+ * window hidden, minimized or on another desktop is drawn the same way.  One
+ * that became smaller (docked beside the on-screen keyboard) keeps its scale at
+ * the picture's top left, over the plain background.
  *
  * The pointer's place may tell what is typed with it (the keys of a dialog's
  * keypad or of the on-screen keyboard), and none of those are in this
@@ -70,6 +72,7 @@ static struct {
 	VkRenderPass pass;
 	VkExtent2D extent;		/* the picture's pixels */
 	VkExtent2D size;		/* the window's units when it was made */
+	unsigned scale;			/* and its display's scale, in 120ths */
 } record_window;
 
 static int window_selectable(const struct kwl_server *server, const struct kwl_object *surface);
@@ -374,6 +377,7 @@ kwl_record_window_open(
 	record_window.window = window;
 	record_window.extent = extent;
 	record_window.size = rect.extent;
+	record_window.scale = window_scale(server, window);
 	return 0;
 }
 
@@ -454,8 +458,8 @@ kwl_record_window_draw(
 	struct kwl_list *command)
 {
 	struct kwl_object *window;
-	VkExtent2D extent;
 	VkRect2D rect;
+	unsigned scale;
 	int error;
 	int changed;
 
@@ -469,25 +473,19 @@ kwl_record_window_draw(
 	if (error != 0)
 		return VK_NULL_HANDLE;
 
-	/* A window of another size, or one now too small, ends the recording; a size that cannot be read is told as none. */
+	/* A display of another scale. */
 	changed = 0;
-	extent.width = 0;
-	extent.height = 0;
-	error = kwl_record_window_ready(server, window, &extent);
-	if (error != 0)
+	scale = window_scale(server, window);
+	if (scale != record_window.scale)
 		changed = 1;
 
-	/* Another size of picture. */
-	if (extent.width != record_window.extent.width || extent.height != record_window.extent.height)
+	/* A window larger than the picture, of which a part would be missing. */
+	if (rect.extent.width > record_window.size.width || rect.extent.height > record_window.size.height)
 		changed = 1;
 
-	/* Another size of window. */
-	if (rect.extent.width != record_window.size.width || rect.extent.height != record_window.size.height)
-		changed = 1;
-
-	/* A change of size ends the recording. */
+	/* Either ends the recording. */
 	if (changed) {
-		printf("KWL RECORD window resized width=%u height=%u\n", extent.width, extent.height);
+		printf("KWL RECORD window resized width=%u height=%u scale=%u\n", rect.extent.width, rect.extent.height, scale);
 		kwl_record_stop(server, KWL_RECORD_RESIZED);
 		return VK_NULL_HANDLE;
 	}
@@ -1054,7 +1052,8 @@ window_draw_parts(
 
 /*
  * Records the pass on the window's picture, before the frame's own.  The
- * view is the window's body on the plane, shown at its pixels; every state
+ * view is the plane from the window's body's corner, as large as the body was
+ * at the start, shown at its pixels; every state
  * the drawing reads is set for the pass and given back.
  */
 static void
@@ -1149,8 +1148,8 @@ window_pass(
 	server->view_output = kwl_window_output(window);
 	server->view_x = rect->offset.x;
 	server->view_y = rect->offset.y;
-	server->view_width = rect->extent.width;
-	server->view_height = rect->extent.height;
+	server->view_width = record_window.size.width;
+	server->view_height = record_window.size.height;
 	server->view_pixels_width = record_window.extent.width;
 	server->view_pixels_height = record_window.extent.height;
 	server->view_pixels_scale120 = window_scale(server, window);
