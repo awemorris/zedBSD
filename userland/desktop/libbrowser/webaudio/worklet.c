@@ -71,7 +71,8 @@ const struct webaudio_kind webaudio_kind_worklet = {
 
 /*
  * Names the runner of a graph, or nobody.  With nobody, no node of the graph
- * waits for its processor any more.
+ * waits for its processor any more, and none made after until a runner is
+ * named again.
  */
 void
 webaudio_graph_set_runner(
@@ -136,6 +137,7 @@ worklet_open(
 	uint32_t outputs;
 	uint32_t params;
 	uint32_t index;
+	int gone;
 	int error;
 
 	/* A node is made with a setting. */
@@ -199,9 +201,12 @@ worklet_open(
 			worklet->counts[index] = setting->counts[index];
 	}
 
-	/* An offline computing waits for the processor. */
-	worklet->holds = 1;
-	webaudio_graph_script_holds(node->graph, 1);
+	/* An offline computing waits for the processor, unless the runner was taken away and nobody comes to make it. */
+	gone = webaudio_graph_runner_gone(node->graph);
+	if (!gone) {
+		worklet->holds = 1;
+		webaudio_graph_script_holds(node->graph, 1);
+	}
 
 	/* Succeeded: the node waits for its processor. */
 	return 0;

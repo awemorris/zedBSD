@@ -93,6 +93,10 @@ static float gain_of[TAGS];
 static float bias_of[TAGS];
 static int result_of[TAGS];
 
+/* The parameter a run writes or reads, and what it read. */
+static struct webaudio_param *during_param;
+static float during_value;
+
 /* What a run does with the graph, once, while it runs; NULL for nothing. */
 static void (*during)(void);
 static struct webaudio_graph *during_graph;
@@ -163,6 +167,13 @@ static void check_late(void);
 static void check_muted(void);
 static void check_errors(void);
 static void check_memory(void);
+static void during_start_zero(void);
+static void during_start_current(void);
+static void check_start_during(void);
+static void during_write(void);
+static void during_read(void);
+static void during_ramp(void);
+static void check_param_during(void);
 static uint32_t random_next(uint32_t *seed);
 static void pause_us(uint32_t microseconds);
 static int many_run(void *owner, const struct webaudio_worklet_call *call);
@@ -228,6 +239,8 @@ main(
 		check_muted();
 		check_errors();
 		check_memory();
+		check_start_during();
+		check_param_during();
 	}
 
 	/* Reports the outcome. */
@@ -1195,6 +1208,15 @@ check_made(
 	webaudio_worklet_made(graph, 4);
 	check(!webaudio_graph_blocked(graph), "row 16: and a report then changes nothing");
 	webaudio_node_release(first);
+
+	/* Nobody comes to make the processor of a node made after the runner went, until one is named. */
+	first = worklet_new(graph, 1, 1, NULL, NULL, 0, 5);
+	check(!webaudio_graph_blocked(graph), "row 16: a node made after the runner went holds up nothing");
+	webaudio_graph_set_runner(graph, &probe_runner);
+	second = worklet_new(graph, 1, 1, NULL, NULL, 0, 6);
+	check(webaudio_graph_blocked(graph), "row 16: with a runner named again a new one holds it up");
+	webaudio_node_release(first);
+	webaudio_node_release(second);
 	webaudio_graph_destroy(graph);
 }
 
@@ -1671,4 +1693,173 @@ check_threads(
 	check(made > 10U && wrong == 0, "row 15: each node that went was told of once");
 	check(many_runs_after_gone == 0, "rows 13, 14: no node is run after it went");
 	check(many_bad_calls == 0 && !run_locked, "rows 13, 14: every run is given its node's sides, without the lock");
+}
+
+/* Starts the source at time 0, which is past. */
+static void
+during_start_zero(
+	void)
+{
+	(void)webaudio_source_start(during_other, 0.0);
+}
+
+/* Starts the source at the current time as the graph tells it. */
+static void
+during_start_current(
+	void)
+{
+	double time;
+
+	time = (double)webaudio_graph_frame(during_graph) / RATE;
+	(void)webaudio_source_start(during_other, time);
+}
+
+/* A source started while a quantum is computed for now or earlier gives its whole beginning. */
+static void
+check_start_during(
+	void)
+{
+	static void (*const acts[2])(void) = { during_start_zero, during_start_current };
+	static const char *const names[2] = {
+		"row 13: started for time 0 during a run, a buffer is heard from its first sample",
+		"row 13: started for the current time during a run, a buffer is heard from its first sample"
+	};
+	struct webaudio_graph *graph;
+	struct webaudio_buffer *buffer;
+	struct webaudio_node *source;
+	struct webaudio_node *worklet;
+	float out[2][WEBAUDIO_QUANTUM];
+	uint32_t act;
+	uint32_t frame;
+	int error;
+
+	for (act = 0; act < 2U; act++) {
+		forget();
+		graph = graph_new(1);
+		worklet = worklet_new(graph, 1, 1, NULL, NULL, 0, 1);
+		webaudio_worklet_start(worklet);
+		into_destination(graph, worklet);
+
+		/* A ramp of 1, 2, 3 and on. */
+		error = webaudio_buffer_create(RATE, 1, 8U * WEBAUDIO_QUANTUM, &buffer);
+		if (error != 0) {
+			printf("FAIL buffer %d\n", error);
+			exit(1);
+		}
+		for (frame = 0; frame < buffer->length; frame++)
+			buffer->samples[0][frame] = (float)(frame + 1U);
+		source = node_new(graph, &webaudio_kind_buffer_source);
+		webaudio_source_set_buffer(source, buffer);
+		webaudio_buffer_release(buffer);
+		into_destination(graph, source);
+		render(graph, out);
+
+		during_other = source;
+		during = acts[act];
+		render(graph, out);
+		check(all_are(out[0], 0.0f), "row 13: a source started during a run is silent in that quantum");
+		render(graph, out);
+		check(out[0][0] == 1.0f && out[0][WEBAUDIO_QUANTUM - 1U] == (float)WEBAUDIO_QUANTUM, names[act]);
+		webaudio_node_release(worklet);
+		webaudio_node_release(source);
+		webaudio_graph_destroy(graph);
+	}
+}
+
+/* Writes a parameter's value and reads it back. */
+static void
+during_write(
+	void)
+{
+	(void)webaudio_param_write(during_param, 9.0f);
+	during_value = webaudio_param_read(during_param);
+}
+
+/* Reads a parameter. */
+static void
+during_read(
+	void)
+{
+	during_value = webaudio_param_read(during_param);
+}
+
+/* Ramps a parameter with nothing before the ramp. */
+static void
+during_ramp(
+	void)
+{
+	(void)webaudio_param_linear(during_param, 129.0f, 384.0 / RATE);
+}
+
+/* A change to a parameter made while a quantum is computed is heard from the next one. */
+static void
+check_param_during(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *worklet;
+	float out[2][WEBAUDIO_QUANTUM];
+
+	/* A value written beats a change scheduled inside the quantum being computed. */
+	forget();
+	graph = graph_new(1);
+	worklet = worklet_new(graph, 1, 1, NULL, NULL, 0, 1);
+	webaudio_worklet_start(worklet);
+	into_destination(graph, worklet);
+	source = constant_new(graph, 1.0f);
+	into_destination(graph, source);
+	render(graph, out);
+	during_param = webaudio_node_param(source, 0);
+	(void)webaudio_param_set(during_param, 2.0f, (double)(WEBAUDIO_QUANTUM + 64U) / RATE);
+	during = during_write;
+	during_value = 0.0f;
+	render(graph, out);
+	check(during_value == 9.0f, "row 13: a value written during a run is read back at once");
+	check(webaudio_param_read(during_param) == 9.0f, "row 13: and after the quantum");
+	render(graph, out);
+	check(all_are(out[0], 9.0f), "row 13: and is heard in the next quantum over a change of the one computed");
+	webaudio_node_release(worklet);
+	webaudio_node_release(source);
+	webaudio_graph_destroy(graph);
+
+	/* A parameter the quantum being computed has read reads its start. */
+	forget();
+	graph = graph_new(1);
+	worklet = worklet_new(graph, 1, 1, NULL, NULL, 0, 1);
+	webaudio_worklet_start(worklet);
+	into_destination(graph, worklet);
+	source = constant_new(graph, 0.0f);
+	join(source, worklet);
+	during_param = webaudio_node_param(source, 0);
+	(void)webaudio_param_set(during_param, 0.0f, 0.0);
+	(void)webaudio_param_linear(during_param, 4096.0f, 4096.0 / RATE);
+	render(graph, out);
+	render(graph, out);
+	during = during_read;
+	during_value = 0.0f;
+	render(graph, out);
+	check(during_value == 2.0f * (float)WEBAUDIO_QUANTUM, "row 13: read during a run, a ramp computed for the quantum gives its start");
+	webaudio_node_release(worklet);
+	webaudio_node_release(source);
+	webaudio_graph_destroy(graph);
+
+	/* A ramp with nothing before it starts where the next quantum does. */
+	forget();
+	graph = graph_new(1);
+	worklet = worklet_new(graph, 1, 1, NULL, NULL, 0, 1);
+	webaudio_worklet_start(worklet);
+	into_destination(graph, worklet);
+	source = node_new(graph, &webaudio_kind_constant);
+	(void)webaudio_source_start(source, 0.0);
+	into_destination(graph, source);
+	render(graph, out);
+	during_param = webaudio_node_param(source, 0);
+	during = during_ramp;
+	render(graph, out);
+	render(graph, out);
+	check(out[0][0] == 1.0f && out[0][64] == 65.0f, "row 13: a ramp begun during a run runs from the next quantum");
+	webaudio_node_release(worklet);
+	webaudio_node_release(source);
+	webaudio_graph_destroy(graph);
 }

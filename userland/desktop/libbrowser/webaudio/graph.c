@@ -130,6 +130,7 @@ struct webaudio_graph {
 	int standing;			/* a quantum is being computed: nodes taken out are kept and no collection runs */
 	struct webaudio_node *gone_first;	/* the nodes taken out in it, linked by next */
 	struct webaudio_runner runner;	/* who runs the worklet nodes; all NULL for nobody */
+	int runner_gone;		/* the runner was taken away: no new node waits to be made */
 	int ran;			/* a worklet node was run in the quantum being computed */
 };
 
@@ -690,7 +691,8 @@ webaudio_graph_runner(
 
 /*
  * Names who runs the worklet nodes, keeping a copy, or nobody for NULL; the
- * lock is held.
+ * lock is held.  Nobody named is told apart from nobody yet: a runner taken
+ * away does not come to make the processors of the nodes made after.
  */
 void
 webaudio_graph_keep_runner(
@@ -700,9 +702,23 @@ webaudio_graph_keep_runner(
 	/* Nobody is a runner with no call. */
 	if (runner != NULL) {
 		graph->runner = *runner;
+		graph->runner_gone = 0;
 	} else {
 		memset(&graph->runner, 0, sizeof(graph->runner));
+		graph->runner_gone = 1;
 	}
+}
+
+/*
+ * Tells whether the runner was taken away and none named since; the lock is
+ * held.
+ */
+int
+webaudio_graph_runner_gone(
+	const struct webaudio_graph *graph)
+{
+	/* A graph that never had one still waits for its first. */
+	return graph->runner_gone;
 }
 
 /*
@@ -1095,6 +1111,22 @@ uint64_t
 webaudio_graph_position(
 	const struct webaudio_graph *graph)
 {
+	/* Reports the frames. */
+	return graph->frame;
+}
+
+/*
+ * Reports the first frame of the next quantum to be computed, past the one
+ * being computed; the lock is held.
+ */
+uint64_t
+webaudio_graph_next(
+	const struct webaudio_graph *graph)
+{
+	/* A change made while a quantum is computed is heard from the one after. */
+	if (graph->standing)
+		return graph->frame + WEBAUDIO_QUANTUM;
+
 	/* Reports the frames. */
 	return graph->frame;
 }
