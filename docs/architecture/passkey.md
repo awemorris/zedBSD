@@ -422,4 +422,3 @@ account that Settings adds and the removal of an account's lines. The format is 
   removal of records at a reset, look at no more than 32 registered keys across
   all accounts.
 - A registration is for this machine: it is in this machine's `/etc/passkey`.
-- No screen can set up a Secure PIN yet; `passkey` takes `enroll-tpm` for it.
