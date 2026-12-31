@@ -10005,7 +10005,10 @@ inline_cell_unaligned(
 	    cell->style->vertical_align == CSS_VALIGN_BOTTOM;
 }
 
-/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box, or the row's top edge without a cell. */
+/*
+ * A row without baseline-aligned cells that have lines: the baseline is the lowest of its cells' content boxes' bottoms
+ * (CSS 2.2 section 17.5.3), no lower than the row for a cell that spans others, or the row's top edge without a cell.
+ */
 static int
 inline_row_synthesized(
 	const struct layout_box *row,
@@ -10013,14 +10016,20 @@ inline_row_synthesized(
 	int placed)
 {
 	const struct layout_box *cell;
+	layout_unit bottom;
+	layout_unit lowest;
 
+	*baseline = 0;
 	for (cell = row->first_child; cell != NULL; cell = cell->next) {
 		if (cell->out_of_flow || (cell->kind != LAYOUT_BLOCK && cell->kind != LAYOUT_ANONYMOUS_BLOCK))
 			continue;
-		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
-		return 1;
+		bottom = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
+		lowest = row->height - cell->padding[CSS_BOTTOM] - cell->border[CSS_BOTTOM];
+		if (row->height > 0 && bottom > lowest)
+			bottom = lowest;
+		if (bottom > *baseline)
+			*baseline = bottom;
 	}
-	*baseline = 0;
 	return 1;
 }
 
