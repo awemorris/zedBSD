@@ -70,6 +70,7 @@ int rcconf_model_validate(const struct rcconf_model *);
 int rcconf_load(const char *, struct rcconf_model *);
 int rcconf_load_merged(const char *, const char *, struct rcconf_model *);
 int rcconf_load_system(struct rcconf_model *);
+void rcconf_load_fallback(const char *, const char *, struct rcconf_model *);
 
 int rcconf_service_enabled(const struct rcconf_model *, const char *, int *);
 int rcconf_service_optional(const struct rcconf_model *, const char *, int *);

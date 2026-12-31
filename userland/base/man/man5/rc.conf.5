@@ -204,9 +204,19 @@ They do not change the settings of the desktop.
 See
 .BR console (4).
 .SS When the file cannot be read
+At boot
 .BR init (8)
-reports it and goes on.
-The host name is left unset and every service is taken as disabled.
+reports why, and then reads
+.I /etc/defaults/rc.conf
+alone, or nothing when that cannot be read either, with
+.B getty_console
+enabled, and says that the file is to be corrected.
+The host name is left unset, and only the services of the defaults and the
+login of the console are started, so that the file can be corrected there;
+start the system again after that.
+A
+.B "service reload"
+of a file that cannot be read is refused and changes nothing.
 .SH FILES
 .TP
 .I /etc/defaults/rc.conf

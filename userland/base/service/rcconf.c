@@ -332,6 +332,35 @@ rcconf_load_system(
 }
 
 /*
+ * Makes the policy of a boot whose configuration cannot be read: what the
+ * release's defaults say, or nothing when they cannot be read either, with
+ * this one service enabled.  The model names no host and is not validated.
+ */
+void
+rcconf_load_fallback(
+	const char *defaults_path,
+	const char *service,
+	struct rcconf_model *model)
+{
+	struct rcconf_service *found;
+
+	/* The defaults alone; a file that cannot be used leaves the model empty. */
+	rcconf_model_init(model);
+	(void)load_layer(defaults_path, model, NULL, 0);
+
+	/* The service is added when the defaults do not name it, in an emptied model if they fill it. */
+	found = find_service(model, service);
+	if (found == NULL) {
+		if (model->service_count == RCCONF_SERVICE_MAX)
+			rcconf_model_init(model);
+		found = &model->services[model->service_count++];
+		memset(found, 0, sizeof(*found));
+		(void)snprintf(found->name, sizeof(found->name), "%s", service);
+	}
+	found->enabled = 1;
+}
+
+/*
  * Implements the rcconf service enabled operation.
  */
 int

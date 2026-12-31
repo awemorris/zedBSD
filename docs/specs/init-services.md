@@ -24,8 +24,12 @@ ZSV1 control protocol.
    enabled services (see [Boot order](#boot-order)) and prints
    `init: system running`.
 
-An invalid startup `rc.conf` is never used in part: init continues with no
-enabled policy from that file and reports the failure. Network addresses,
+An invalid startup `rc.conf` is never used in part: init reports the failure,
+reads `/etc/defaults/rc.conf` alone (or nothing when that cannot be read
+either), enables `getty_console` over it, and writes
+`init: starting only the defaults and the console login; correct /etc/rc.conf and restart`
+before the login, so the file can be corrected on the console. A reload of an
+invalid file is refused and changes nothing. Network addresses,
 routes, DNS and DHCP are not `rc.conf` options. They live in `/etc/net.conf`
 and are applied by the `net` oneshot after `networkd` is ready
 ([network administration](network-administration.md)).
