@@ -6842,44 +6842,29 @@ css_value_canonical(
 		return error;
 	}
 	if (vm_string_equal_ascii(name, "perspective-origin") || vm_string_equal_ascii(name, "-webkit-perspective-origin")) {
-		size_t comps;
-		size_t p_starts[4];
-		size_t p_lengths[4];
-
 		wb_units_init(&units);
 		wb_arena_init(&arena, 0);
 		error = vm_string_append_units(value, &units);
 		if (error == 0)
 			error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
 		if (error == 0) {
+			int known;
+
 			if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
 				count--;
-			comps = values_components(tokens, count, p_starts, p_lengths, 4U);
-			if (comps == 1U) {
-				int skip;
 
-				skip = 0;
-				for (index = 0; index < count; index++) {
-					if (tokens[index].type == CSS_TOKEN_FUNCTION &&
-					    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
-					     css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if"))) {
-						skip = 1;
-						break;
-					}
-				}
-				if (!skip && p_lengths[0] == 1U && tokens[p_starts[0]].type == CSS_TOKEN_IDENT &&
-				    (css_ident_equal(&tokens[p_starts[0]], "inherit") || css_ident_equal(&tokens[p_starts[0]], "initial") ||
-				     css_ident_equal(&tokens[p_starts[0]], "unset") || css_ident_equal(&tokens[p_starts[0]], "revert") ||
-				     css_ident_equal(&tokens[p_starts[0]], "revert-layer")))
-					skip = 1;
-				if (!skip) {
-					error = wb_units_append(out, units.data, units.length);
-					if (error == 0)
-						error = shape_put(out, " center");
-					if (error == 0)
-						*handled = 1;
-				}
+			/* A substitution function anywhere leaves the value as written; else it is a position, both its parts. */
+			known = 1;
+			for (index = 0; index < count; index++) {
+				if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+				    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+				     css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if")))
+					known = 0;
 			}
+			if (known)
+				error = css_position_canonical(units.data, tokens, 0, count, CSS_POSITION_PLAIN, out, &known);
+			if (error == 0 && known)
+				*handled = 1;
 		}
 		wb_arena_release(&arena);
 		wb_units_release(&units);
@@ -22620,12 +22605,7 @@ values_filters(
 			error = values_one_shadow(parse, tokens + index + 1U, used - 2U, &filter->shadow);
 			if (error != 0)
 				return error;
-			if (filter->shadow.inset || filter->shadow.written > 3 || filter->shadow.lengths[0].unit == CSS_DUNIT_PERCENT ||
-			    filter->shadow.lengths[1].unit == CSS_DUNIT_PERCENT || filter->shadow.lengths[2].unit == CSS_DUNIT_PERCENT ||
-			    (filter->shadow.lengths[0].unit == CSS_DUNIT_CALC && values_calc_has_percent(filter->shadow.lengths[0].calc)) ||
-			    (filter->shadow.lengths[1].unit == CSS_DUNIT_CALC && values_calc_has_percent(filter->shadow.lengths[1].calc)) ||
-			    (filter->shadow.lengths[2].unit == CSS_DUNIT_CALC && values_calc_has_percent(filter->shadow.lengths[2].calc)) ||
-			    (filter->shadow.lengths[2].unit != CSS_DUNIT_CALC && filter->shadow.lengths[2].number < 0))
+			if (filter->shadow.inset || filter->shadow.written > 3)
 				return EINVAL;
 			list->count++;
 			index += used;
@@ -22814,6 +22794,10 @@ values_one_shadow(
 			error = values_calc(parse, CSS_PROP_TEXT_SHADOW, tokens + starts[index], lengths[index], &candidate);
 		}
 		if (error == 0) {
+			/* A shadow's lengths take no percentage, not even in a calculation. */
+			if (candidate.unit == CSS_DUNIT_PERCENT || (candidate.unit == CSS_DUNIT_CALC && values_calc_has_percent(candidate.calc)))
+				return EINVAL;
+
 			/* The lengths run together: none after an inset or a color that follows them. */
 			if (lengths_closed)
 				return EINVAL;
