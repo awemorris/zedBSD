@@ -2175,9 +2175,9 @@ test_console_screen(void)
 	      "console", "wrapped");
 
 	/*
-	 * Forty more lines from row 11 on: 41 lines from there, the last at the
-	 * bottom row, 33, so the screen moved up 18 rows and its top row is what
-	 * stood in row 18, the seventh line.
+	 * Forty more lines from row 12 on, after the kept one in row 11: the last
+	 * belongs 51 rows down, 18 below the bottom row, 33, so the screen moved
+	 * up 18 rows and its top row is what stood in row 18, the seventh line.
 	 */
 	kmsg_start(&framebuffer);
 	for (index = 0; index < 40U; index++) {
@@ -2188,9 +2188,14 @@ test_console_screen(void)
 	      row_shows(screen, 1U, "line 07", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
 	      row_shows(screen, 33U, "line 39", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
 	      "console", "scrolled, without the mark");
+	/* The record is made of a screen with its bottom row free for the kernel. */
 	write_record(&framebuffer);
+	check(row_shows(screen, 0U, "line 07", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, 32U, "line 39", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK) &&
+	      row_shows(screen, 33U, "", ZBL_TEXT_NO_CURSOR, ZBL_TEXT_NO_MARK),
+	      "console scrolled", "a free row for the kernel");
 	check(record_taken(&framebuffer) && record_drawn_is_screen(&framebuffer), "console scrolled", "the kernel draws the same screen");
-	check(record->cursor_row == 33U && record->cursor_column == 7U, "console scrolled", "the record's cursor");
+	check(record->cursor_row == 33U && record->cursor_column == 0U, "console scrolled", "the record's cursor");
 
 	/* A failure clears the screen and writes its rows again on the firmware's console, before the reason. */
 	kmsg_start(&framebuffer);

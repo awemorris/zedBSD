@@ -33,6 +33,7 @@ static struct zbl_uefi_text_screen shown;
 static int shown_known;
 
 static int text_view_attach(struct zbl_uefi_text_view *view, EFI_BOOT_SERVICES *boot, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop);
+static int text_view_draw(struct zbl_uefi_text_view *view, const uint8_t *changed);
 static void text_view_newline(struct zbl_uefi_text_view *view, uint8_t *changed);
 static void text_view_scroll(struct zbl_uefi_text_view *view, uint8_t *changed);
 static void text_view_start(uint32_t width, uint32_t height, const struct zbl_text_layout *layout);
@@ -286,20 +287,35 @@ zbl_uefi_text_view_write(
 		view->write_column++;
 	}
 
-	/* The rows that changed, without a cursor. */
-	for (row = 0U; row < view->layout.rows; row++) {
-		if (changed[row] == 0U)
-			continue;
-		zbl_uefi_text_view_row(view,
-				       row,
-				       (const char *)shown.text[row],
-				       view->layout.columns,
-				       ZBL_TEXT_NO_CURSOR,
-				       shown.mark_rows[row]);
-	}
+	/* The rows that changed. */
+	return text_view_draw(view, changed);
+}
 
-	/* A row the firmware did not take leaves the display unknown. */
-	return shown_known;
+/*
+ * Ends a line still open, and where the writing then stands below the grid
+ * moves every row up, leaving the bottom row empty.  Returns 0 when the
+ * display is not the text screen's or a row cannot be drawn.
+ */
+int
+zbl_uefi_text_view_line_end(
+	struct zbl_uefi_text_view *view)
+{
+	uint8_t changed[ZBL_TEXT_ROWS];
+	unsigned row;
+
+	/* A screen that was not opened, or that something else drew on. */
+	if (view->strip == 0 || !shown_known)
+		return 0;
+
+	for (row = 0U; row < ZBL_TEXT_ROWS; row++)
+		changed[row] = 0U;
+	if (view->write_column != 0U)
+		text_view_newline(view, changed);
+	if (view->write_row >= view->layout.rows)
+		text_view_scroll(view, changed);
+
+	/* The rows that changed. */
+	return text_view_draw(view, changed);
 }
 
 /* Takes the storage of one row on the grid the screen was drawn with; 0 when it cannot. */
@@ -333,6 +349,29 @@ text_view_attach(
 
 	/* Succeeded: rows can be drawn. */
 	return 1;
+}
+
+/* Draws the rows marked as changed, without a cursor; 0 when one cannot be drawn. */
+static int
+text_view_draw(
+	struct zbl_uefi_text_view *view,
+	const uint8_t *changed)
+{
+	unsigned row;
+
+	for (row = 0U; row < view->layout.rows; row++) {
+		if (changed[row] == 0U)
+			continue;
+		zbl_uefi_text_view_row(view,
+				       row,
+				       (const char *)shown.text[row],
+				       view->layout.columns,
+				       ZBL_TEXT_NO_CURSOR,
+				       shown.mark_rows[row]);
+	}
+
+	/* A row the firmware did not take leaves the display unknown. */
+	return shown_known;
 }
 
 /* Ends the row being written; a second end below the grid keeps an empty row. */

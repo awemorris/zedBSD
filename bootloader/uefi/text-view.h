@@ -58,6 +58,13 @@ int zbl_uefi_text_view_console(struct zbl_uefi_text_view *view, EFI_BOOT_SERVICE
 /* Writes text there, scrolling at the bottom; returns 0 when the display is not the text screen's. */
 int zbl_uefi_text_view_write(struct zbl_uefi_text_view *view, const char *string);
 
+/*
+ * Ends a line still open and moves the rows up when the next character would
+ * stand below the grid, so that a row is free for whoever writes next; returns
+ * 0 when the display is not the text screen's.
+ */
+int zbl_uefi_text_view_line_end(struct zbl_uefi_text_view *view);
+
 /* Gives the storage back; the screen stays as it is. */
 void zbl_uefi_text_view_close(struct zbl_uefi_text_view *view);
 

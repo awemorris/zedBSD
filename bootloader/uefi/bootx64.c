@@ -2137,6 +2137,13 @@ text_screen_record(
 	uint32_t sum;
 	UINTN index;
 
+	/*
+	 * Text that filled the screen leaves its bottom row free, as the
+	 * kernel's first message does not begin a line of its own.
+	 */
+	if (context->console_screen)
+		(void)zbl_uefi_text_view_line_end(&context->console_view);
+
 	/* Only a text screen that stays on the display is described. */
 	screen = zbl_uefi_text_view_screen();
 	if (!context->text_kept || screen == 0 || framebuffer == 0)
@@ -2206,8 +2213,7 @@ text_screen_cells(
 /*
  * Puts the cursor into the record: at the start of the row under the last one
  * that holds a character or a part of the mark, or after that row's last
- * character when it is the screen's last.  The kernel's first message begins
- * with a new line, which leaves an empty row between.
+ * character when it is the screen's last.
  */
 static void
 text_screen_cursor(
