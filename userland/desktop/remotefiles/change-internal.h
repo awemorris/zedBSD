@@ -14,8 +14,10 @@
  * is the last lock taken, and nothing of the disk, the backend or a callback
  * is called with it held (but fstat, which reads the inode in memory).  The
  * record, the hashes and the server's file of a change belong to the thread
- * that set its busy flag.  A change is freed only by the thread that set
- * ending, when no content uses it and nobody waits for it.
+ * that set its busy flag; only the open file of a change that a truncating
+ * open holds back is moved, under the lock, to the newer one.  A change is
+ * freed only by the thread that set ending, when no content uses it and
+ * nobody waits for it.
  */
 
 #ifndef REMOTEFILES_CHANGE_INTERNAL_H
@@ -64,7 +66,8 @@
 enum change_job {
 	CHANGE_JOB_ROUND,	/* the disk's part, then a round of sending */
 	CHANGE_JOB_PUT_AWAY,	/* ends it */
-	CHANGE_JOB_GROW		/* what a file still written grew by */
+	CHANGE_JOB_GROW,	/* what a file still written grew by */
+	CHANGE_JOB_CLOSE	/* closes an open file left to be closed */
 };
 
 /* What the server is known to have of one unit: length bytes of this hash; a length of 0 is not known. */
@@ -130,6 +133,9 @@ struct rf_change {
 	int64_t moved_ms;		/* when a call of the backend last went well */
 	struct rf_file *file;		/* open on the server for writing; NULL: none */
 	uint64_t generation;		/* of the connection file is open on */
+	int leaving;			/* the open file is only to be closed, for its version */
+	int trusted;			/* what the server said it took through it did arrive: the hashes hold once it is closed */
+	int64_t leave_due_ms;		/* when the close is tried again */
 	int written;			/* something was sent through file since seen was taken from it */
 	int known;			/* the hashes hold although sending is set: the handle was closed and told its version */
 	uint64_t size_low;		/* the server's file is at least this long, if only the change wrote it */
@@ -204,7 +210,9 @@ int rf_change_check_name(struct rf_changes *changes, struct rf_change *change, u
 int rf_change_look_handle(struct rf_changes *changes, struct rf_change *change);	/* asks the open file and takes its version when it is the change's own */
 int rf_change_close_file(struct rf_changes *changes, struct rf_change *change);	/* closes it and takes the version told, when it is the change's own */
 int rf_change_save_record(struct rf_changes *changes, struct rf_change *change);
-void rf_change_drop_file(struct rf_changes *changes, struct rf_change *change, int keep);
+void rf_change_leave_file(struct rf_changes *changes, struct rf_change *change, int trusted);	/* no more is written through it; closed now when that needs no waiting */
+int rf_change_close_left(struct rf_changes *changes, struct rf_change *change);	/* 0: nothing is left open; CHANGE_LATER: not yet */
+void rf_change_inherit(struct rf_change *change);	/* takes over the open file of an older change it holds; the lock is held */
 
 /* change-units.c: the hashes of the units, and the sending of those that differ. */
 void rf_change_hash_base(struct rf_changes *changes, struct rf_change *change);

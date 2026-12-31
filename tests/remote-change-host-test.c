@@ -182,6 +182,7 @@ static int test_failures;
 static const char *test_top;
 static int test_small;
 static unsigned world_count;
+static int world_silence_ms;	/* the silence of the next world's server; 0: the server's own */
 
 /* The kinds of server: SFTP version 3 tells no change time, no identity and no count; SMB no count. */
 static const struct server_kind server_kinds[] = {
@@ -1249,6 +1250,8 @@ world_start(
 	server_options.grace_ms = 300;
 	server_options.probe_ms = 1000;
 	server_options.wake_ms = 500;
+	if (world_silence_ms != 0)
+		server_options.silence_ms = world_silence_ms;
 	server_options.changed = on_phase;
 	server_options.context = world;
 	error = rf_server_open(&server_options, &world->server);

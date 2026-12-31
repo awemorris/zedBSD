@@ -21,10 +21,15 @@
  *
  * A handle is kept from one round to the next only after such a check (after a
  * flush, or after the units a growing file got), and the name is looked at
- * again before the handle is used; a round that stops for any reason closes
- * it.  A handle that is lost, or whose close tells nothing, leaves the record
- * saying that the server may hold a part: all of it is sent again, but only
- * while the file is still seen.
+ * again before the handle is used.  A round that stops for any reason leaves
+ * the handle to be closed: nothing more is written through it, and it is
+ * closed at once, or as soon as the server takes the close, for the version
+ * it tells.  It is let go of unclosed only when its connection is gone, or
+ * the changes are halted.  Such a lost handle, or a close that tells nothing,
+ * leaves the record saying that the server may hold a part: all of it is sent
+ * again, but only while the file is still seen.  A truncating open that holds
+ * a change back takes over its handle, so that the newer one knows the
+ * server's file as the older one left it.
  */
 
 #include "userland/desktop/remotefiles/change-internal.h"
@@ -89,6 +94,8 @@ rf_change_enter(
 		change->file = NULL;
 		change->written = 0;
 		change->known = 0;
+		change->leaving = 0;
+		change->trusted = 0;
 		rf_server_leave(changes->options.server, turn, ECANCELED);
 		return ENOTCONN;
 	}
@@ -395,50 +402,108 @@ rf_change_save_record(
 }
 
 /*
- * Lets go of the server's file of a change, closing it when its connection
- * still stands and taking the version the close tells.  keep: nothing went
- * wrong with what was sent, and the hashes stay good when the close does.
+ * Leaves the server's file of a change to be closed: nothing more is written
+ * through it.  trusted: what the server said it took did arrive, and the
+ * hashes are good once the close tells the change's own version.  It is
+ * closed at once, unless a taker or a halt presses; else by a sender.
  */
 void
-rf_change_drop_file(
+rf_change_leave_file(
 	struct rf_changes *changes,
 	struct rf_change *change,
-	int keep)
+	int trusted)
 {
-	struct rf_turn turn;
-	int64_t until_ms;
-	int taken;
-	int error;
+	int pressed;
 
 	if (change->file == NULL)
 		return;
 
-	/* A connection that is only being checked is waited for, so that the handle is not lost on it. */
-	until_ms = rf_change_now_ms() + CHANGE_TAKE_MS;
-	for (;;) {
-		error = rf_change_enter(changes, change, &turn, 1);
-		if (error != CHANGE_LATER || rf_change_now_ms() >= until_ms ||
-		    rf_server_phase(changes->options.server) != RF_PHASE_CONNECTED)
-			break;
-		(void)pthread_mutex_lock(&changes->lock);
-
-		rf_change_wait(changes, rf_change_now_ms() + CHANGE_STANDING_MS);
-
-		(void)pthread_mutex_unlock(&changes->lock);
+	/* One already left is closed when it can be, and what lost trust stays lost. */
+	if (change->leaving != 0) {
+		if (trusted == 0)
+			change->trusted = 0;
+		return;
 	}
-	if (error == 0) {
-		error = change_close_entered(changes, change, &turn, &taken);
-		if (taken != 0)
-			(void)rf_change_save_record(changes, change);
-	}
+	change->leaving = 1;
+	change->trusted = trusted;
+	change->leave_due_ms = 0;
 
-	/* A file that could not be closed goes with its connection. */
-	change->file = NULL;
-	change->written = 0;
-	if (error == 0 && keep != 0)
+	(void)pthread_mutex_lock(&changes->lock);
+
+	pressed = changes->halting != 0 || change->wanted != 0;
+
+	(void)pthread_mutex_unlock(&changes->lock);
+
+	/* One try, with no waiting; a connection being checked refuses it for now. */
+	if (pressed == 0)
+		(void)rf_change_close_left(changes, change);
+}
+
+/*
+ * Closes a handle left to be closed and takes the version it tells, when it can
+ * be the change's own.  0: nothing is left open; CHANGE_LATER: the call could
+ * not be made, and is tried again in a while.
+ */
+int
+rf_change_close_left(
+	struct rf_changes *changes,
+	struct rf_change *change)
+{
+	int error;
+
+	if (change->file == NULL) {
+		change->leaving = 0;
+		return 0;
+	}
+	error = rf_change_close_file(changes, change);
+	if (change->file != NULL) {
+		change->leave_due_ms = rf_change_now_ms() + CHANGE_STANDING_MS;
+		return CHANGE_LATER;
+	}
+	change->leaving = 0;
+
+	/* The version is kept; after a close that told nothing of the change's own, all is sent again. */
+	if (error == 0 && change->trusted != 0)
 		change->known = 1;
 	else
 		rf_change_forget(change);
+	if (error == 0)
+		(void)rf_change_save_record(changes, change);
+	return 0;
+}
+
+/*
+ * Takes over the open file of an older change that this one holds back, with
+ * what is known of it; it is closed before anything else is done with the
+ * server's file.  The lock is held.
+ */
+void
+rf_change_inherit(
+	struct rf_change *change)
+{
+	struct rf_change *older;
+
+	if (change->file != NULL)
+		return;
+	for (older = change->over; older != NULL; older = older->over) {
+		if (older->file != NULL)
+			break;
+	}
+	if (older == NULL)
+		return;
+
+	/* The hashes of the older one say nothing of the newer one's bytes. */
+	change->file = older->file;
+	change->generation = older->generation;
+	change->written = older->written;
+	change->size_low = older->size_low;
+	change->size_high = older->size_high;
+	change->leaving = 1;
+	change->trusted = 0;
+	change->leave_due_ms = 0;
+	older->file = NULL;
+	older->written = 0;
+	older->leaving = 0;
 }
 
 /*
