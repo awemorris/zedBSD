@@ -19,6 +19,7 @@
 
 #include "desktop.h"
 #include "compose.h"
+#include "confirm-ask.h"
 #include "shaders.h"
 #include "popup.h"
 #include "subsurface.h"
@@ -5441,6 +5442,9 @@ compose_record(
 		/* The admin action's dialog over everything drawn, the candidates included (admin-ask.c). */
 		kwl_admin_ask_draw(server, command);
 		kwl_key_ask_draw(server, command);
+
+		/* The dialog that confirms the person (confirm-ask.c). */
+		kwl_confirm_ask_draw(server, command);
 	}
 
 	/* Captures scene pixels before the cursor can contaminate the reusable background. */

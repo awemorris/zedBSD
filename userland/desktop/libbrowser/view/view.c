@@ -1069,7 +1069,8 @@ static void view_follow_link(struct browser_view *view, const char *href, const 
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
-static int view_key_default(struct browser_view *view, const char *key, const char *text, uint32_t modifiers);
+static int view_key_default(struct browser_view *view, const char *key, const char *text, int repeat, uint32_t modifiers);
+static int view_key_action(const char *key, int repeat, uint32_t modifiers);
 static void view_key_down_note(struct browser_view *view, uint64_t frame, const char *code);
 static int view_key_down_is(const struct browser_view *view, const char *code);
 static int view_key_release(struct browser_view *view, const char *key, const char *code, const char *text, int repeat, uint32_t modifiers);
@@ -4737,6 +4738,7 @@ browser_view_key(
 	uint64_t before;
 	struct bind_origin origin;
 	const char *type;
+	int action;
 	int canceled;
 	int handled;
 	int typing;
@@ -4821,8 +4823,9 @@ browser_view_key(
 		type = "keyup";
 		if (pressed)
 			type = "keydown";
+		action = view_key_action(key != NULL ? key : "", repeat, modifiers);
 		error = view_remotes_key(view_frames_remotes(view_front_frames(view->front)), frame, type, key, code, text, repeat,
-		    view_bind_modifiers(modifiers), view_history_of_key(key != NULL ? key : "", modifiers));
+		    view_bind_modifiers(modifiers), action);
 		if (error == 0 && pressed)
 			view_key_down_note(view, frame, code);
 		if (error != ENOENT)
@@ -4921,7 +4924,7 @@ browser_view_key(
 	(void)view_focus_settle(view);
 	before = view->owner_frame;
 	origin = view->owner_origin;
-	error = view_key_default(view, event.key, text, modifiers);
+	error = view_key_default(view, event.key, text, repeat, modifiers);
 	if (error != 0)
 		return error;
 
@@ -16267,6 +16270,7 @@ view_key_default(
 	struct browser_view *view,
 	const char *key,
 	const char *text,
+	int repeat,
 	uint32_t modifiers)
 {
 	int named;
@@ -16357,7 +16361,7 @@ view_key_default(
 	}
 
 	/* A PDF's viewer at the focus takes its own zoom keys before the page is made larger or smaller. */
-	action = view_history_of_key(key, modifiers);
+	action = view_key_action(key, repeat, modifiers);
 	if (view->page != NULL && (action == VIEW_ZOOM_IN || action == VIEW_ZOOM_OUT || action == VIEW_ZOOM_NONE)) {
 		handled = page_pdf_key(view->page, key, view_bind_modifiers(modifiers));
 		if (handled) {
@@ -16454,6 +16458,30 @@ view_key_default(
 
 	/* Succeeded: the key's default action is done (most keys have none). */
 	return 0;
+}
+
+/*
+ * Finds the view's own action of a key pressed or repeating (VIEW_HISTORY_NONE
+ * for none).  The program's history and bookmarks are asked for once for one
+ * press: a held key would show and hide the bar over and over.
+ */
+static int
+view_key_action(
+	const char *key,
+	int repeat,
+	uint32_t modifiers)
+{
+	int action;
+
+	/* The action the key asks for. */
+	action = view_history_of_key(key, modifiers);
+
+	/* A repeat of the library's keys asks for nothing more. */
+	if (repeat && action >= VIEW_LIBRARY_HISTORY && action <= VIEW_LIBRARY_BAR)
+		return VIEW_HISTORY_NONE;
+
+	/* Reports what is to be done. */
+	return action;
 }
 
 /* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading, stopping, the zoom and the search (VIEW_HISTORY_NONE for every other). */

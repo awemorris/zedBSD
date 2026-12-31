@@ -91,6 +91,14 @@ int js_typed_detached(vm_value value);
 int js_typed_view_detached(vm_value value);
 /* A typed array's own length, after which it returns 1 (0 for any other value). */
 int js_typed_view_length(vm_value value, uint32_t *length);
+/* The element types of typed arrays the host's own users ask for. */
+enum js_typed_element { JS_TYPED_INT32, JS_TYPED_UINT32, JS_TYPED_FLOAT32 };
+
+/* Gives the elements a typed array of the type reaches now (none once it is detached; *elements is never NULL then either), good until the next script or detach: 1; 0 for any other value. */
+int js_typed_elements(vm_value value, enum js_typed_element type, const void **elements, size_t *count);
+
+/* Makes a typed array of the type with a copy of count elements.  0, ENOMEM or VM_THROWN. */
+int js_typed_from_elements(struct vm_realm *realm, enum js_typed_element type, const void *elements, size_t count, vm_value *result);
 int js_builtin_install_iterator(struct vm_realm *realm);
 int js_builtin_install_collection(struct vm_realm *realm);
 int js_builtin_install_uri(struct vm_realm *realm);

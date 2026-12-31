@@ -1720,9 +1720,9 @@ msg	PIN and security keys	PIN 和安全密钥
 # userland/desktop/settings/page-users.c:188
 msg	Sign in and unlock with a PIN or a FIDO2 security key.	使用 PIN 或 FIDO2 安全密钥登录和解锁。
 # userland/desktop/settings/page-users.c:189
-msg	They are set on the Security Keys page.	它们在“安全密钥”页面中设置。
+msg	They are set on the Sign-in page.	它们在“登录”页面中设置。
 # userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
-msg	Security Keys	安全密钥
+msg	Sign-in	登录
 # userland/desktop/settings/page-users.c:359
 msg	Users on this computer	此计算机上的用户
 # userland/desktop/settings/page-users.c:361
@@ -1758,8 +1758,6 @@ msg	Sign-in Methods	登录方式
 # userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	登录和锁屏界面接受的方式。控制台、su、sudo 和 SSH 始终使用密码。
 # userland/desktop/settings/page-users-pin.c:90
-msg	Software Security Key	软件安全密钥
-# userland/desktop/settings/page-users-pin.c:90
 msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	用于在此计算机屏幕上登录和解锁的 4 到 6 位数字 PIN。
 # userland/desktop/settings/page-users-pin.c:92
 msg	This desktop cannot set a PIN here.	此桌面无法在此设置 PIN。
@@ -1791,6 +1789,26 @@ msg	Static address	静态地址
 msg	Not known	未知
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	没有与“{1}”匹配的结果。
+plural	{1} result for "{2}".	{1} results for "{2}".	“{2}”的搜索结果：{1} 项
+# The names of the settings the search lists (search.c search_settings).
+msg	Wi-Fi radio	Wi-Fi 无线功能
+msg	Networks around	附近的网络
+msg	Network key	网络密码
+msg	Netmask	子网掩码
+msg	MAC address	MAC 地址
+msg	Bytes received and sent	收发的字节数
+msg	Connection status	连接状态
+msg	DNS servers	DNS 服务器
+msg	Network activity	网络活动
+msg	Solid look	纯色外观
+msg	Desktop picture	桌面图片
+msg	Disk usage	磁盘使用情况
+msg	Touchpad speed	触控板速度
+msg	Touchpad acceleration	触控板加速度
+msg	Touchpad scrolling	触控板滚动
+msg	Key repeat rate	按键重复速率
+msg	System version	系统版本
+msg	Uptime	运行时间
 # userland/desktop/settings/search.c:534
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	没有可分析的主文件夹。
@@ -1844,7 +1862,7 @@ msg	{1} d {2} h {3} min	{1} 天 {2} 小时 {3} 分钟
 msg	{1} h {2} min	{1} 小时 {2} 分钟
 msg	{1} min	{1} 分钟
 msg	{1} GB ({2} GB free)	{1} GB（可用 {2} GB）
-msg	The PIN and the security keys you sign in with.	用于登录的 PIN 和安全密钥。
+msg	How you sign in to this computer and unlock it.	登录和解锁这台计算机的方式。
 msg	The device is paired.	设备已配对。
 msg	The phone is paired.	手机已配对。
 msg	The device is removed.	设备已移除。
@@ -1927,10 +1945,10 @@ msg	Standard	标准
 msg	You	您
 # The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
 msg	Step {1} of {2}	第 {1} 步，共 {2} 步
-msg	PIN (Software Security Key)	PIN（软件安全密钥）
+msg	PIN	PIN 码
 msg	Security Key	安全密钥
-msg	Not set up: set a PIN on the Security Keys page.	未设置：请在“安全密钥”页面设置 PIN。
-msg	No key registered: add one on the Security Keys page.	未注册密钥：请在“安全密钥”页面添加。
+msg	Not set up: set a PIN on the Sign-in page.	未设置：请在“登录”页面设置 PIN。
+msg	No key registered: add one on the Sign-in page.	未注册密钥：请在“登录”页面添加。
 msg	The password or a security key must stay on.	密码或安全密钥必须保持开启。
 msg	Your password is changed. Use the new one from now on.	密码已更改。从现在起请使用新密码。
 msg	Sign-in methods	登录方式
@@ -1966,17 +1984,11 @@ msg	Looking for your PIN...	正在查找您的 PIN...
 msg	No PIN is set. The login and locked screens take your password.	未设置 PIN。登录界面和锁定界面使用您的密码。
 msg	A PIN is set. The login and locked screens ask for it first.	已设置 PIN。登录界面和锁定界面会先要求输入它。
 msg	Set Up PIN	设置 PIN
-msg	The PIN is set. The login and locked screens take it from now on.	PIN 已设置。从现在起登录界面和锁定界面可使用它。
-msg	The PIN is removed. The login and locked screens take your password.	PIN 已移除。登录界面和锁定界面使用您的密码。
 msg	Your account is locked: it cannot have a PIN.	您的账户已锁定，无法设置 PIN。
 msg	The PIN is not accepted: use four to six digits.	PIN 不被接受：请使用 4 到 6 位数字。
 msg	This desktop cannot set a PIN.	此桌面无法设置 PIN。
 msg	Another check is under way. Try again in a moment.	另一项验证正在进行。请稍后再试。
 msg	The PIN could not be changed.	无法更改 PIN。
-msg	Remove the PIN	移除 PIN
-msg	Type your password to remove the PIN. The login and locked screens will take your password.	请输入密码以移除 PIN。登录界面和锁定界面将使用您的密码。
-msg	Type your password to set the PIN.	请输入密码以设置 PIN。
-msg	Choose four to six digits.	请选择 4 到 6 位数字。
 msg	Set PIN	设置 PIN
 msg	New PIN	新 PIN
 msg	Four to six digits	4 到 6 位数字

@@ -1770,12 +1770,13 @@ greeter_draw_card(
 	const float *color;
 	const char *link;
 	unsigned next;
-	char letter[2];
+	char letter[5];
 	char line[GREETER_MESSAGE_BYTES];
 	struct greeter_lines lines;
 	int32_t middle;
 	int32_t baseline;
 	int32_t limit;
+	size_t length;
 	unsigned index;
 	unsigned kept;
 	int inside;
@@ -1808,14 +1809,19 @@ greeter_draw_card(
 	shape.edge = 0.70f;
 	glass_shape_draw(server, command, &shape);
 
-	/* The selected user's avatar: a circle with the first letter of the name. */
+	/* The selected user's avatar: a circle with the first character of the name. */
 	user = &greeter_users[greeter_selected];
 	if (layout->avatar[2] != 0)
 		glass_draw_solid(server, command, (float)layout->avatar[0], (float)layout->avatar[1], (float)GREETER_AVATAR, (float)GREETER_AVATAR, (float)GREETER_AVATAR / 2.0f, avatar);
-	letter[0] = user->shown[0];
+
+	/* The first character of the name, all of its bytes, a small letter made capital. */
+	length = 1U;
+	while (length < sizeof(letter) - 1U && ((unsigned char)user->shown[length] & 0xc0U) == 0x80U)
+		length++;
+	memcpy(letter, user->shown, length);
+	letter[length] = '\0';
 	if (letter[0] >= 'a' && letter[0] <= 'z')
 		letter[0] = (char)(letter[0] - 'a' + 'A');
-	letter[1] = '\0';
 	middle = layout->avatar[0] + GREETER_AVATAR / 2;
 	limit = layout->column[1] + 16;
 	if (layout->avatar[2] != 0) {

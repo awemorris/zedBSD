@@ -5040,3 +5040,23 @@ S	WebGLRenderingContext	UNPACK_COLORSPACE_CONVERSION_WEBGL	const	37443	-
 S	WebGLRenderingContext	BROWSER_DEFAULT_WEBGL	const	37444	-
 S	WebGLRenderingContext	RGB8	const	32849	-
 S	WebGLRenderingContext	RGBA8	const	32856	-
+I	WebGLObject	Object	0	illegal
+P	WebGLObject	constructor	op	0	-
+I	WebGLBuffer	WebGLObject	0	illegal
+P	WebGLBuffer	constructor	op	0	-
+I	WebGLShader	WebGLObject	0	illegal
+P	WebGLShader	constructor	op	0	-
+I	WebGLProgram	WebGLObject	0	illegal
+P	WebGLProgram	constructor	op	0	-
+I	WebGLUniformLocation	Object	0	illegal
+P	WebGLUniformLocation	constructor	op	0	-
+I	WebGLActiveInfo	Object	0	illegal
+P	WebGLActiveInfo	size	attr	-	GLint
+P	WebGLActiveInfo	type	attr	-	GLenum
+P	WebGLActiveInfo	name	attr	-	DOMString
+P	WebGLActiveInfo	constructor	op	0	-
+I	WebGLShaderPrecisionFormat	Object	0	illegal
+P	WebGLShaderPrecisionFormat	rangeMin	attr	-	GLint
+P	WebGLShaderPrecisionFormat	rangeMax	attr	-	GLint
+P	WebGLShaderPrecisionFormat	precision	attr	-	GLint
+P	WebGLShaderPrecisionFormat	constructor	op	0	-

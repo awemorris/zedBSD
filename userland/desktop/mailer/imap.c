@@ -172,7 +172,7 @@ ml_imap_open(
 	/* A greeting that is not OK (BYE, or PREAUTH, which this client does not take). */
 	same = strncmp(greeting, "* OK", 4U);
 	if (same != 0) {
-		(void)snprintf(imap->error, sizeof(imap->error), "the server turned the connection away: %.200s", greeting);
+		(void)snprintf(imap->error, sizeof(imap->error), "%s%.200s", ML_SAID_TURNED_AWAY, greeting);
 		ml_imap_close(imap);
 		return EPROTO;
 	}
@@ -814,7 +814,7 @@ imap_wait(
 		/* A goodbye's words, kept for the failure that follows (the server closes after it). */
 		same = strncmp(line, "* BYE", 5U);
 		if (same == 0)
-			(void)snprintf(imap->error, sizeof(imap->error), "the server ended the session: %.200s", line + 5);
+			(void)snprintf(imap->error, sizeof(imap->error), "%s%.200s", ML_SAID_ENDED, line + 5);
 
 		/* An untagged line to the reader. */
 		took = 0;

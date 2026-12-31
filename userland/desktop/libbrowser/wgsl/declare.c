@@ -424,10 +424,7 @@ declare_function(
 	}
 }
 
-/*
- * Types a const, let or override by the type written for it and by its value;
- * a type that is not known yet is 0.
- */
+/* Types a const, let or override by the type written for it and by its value. */
 static int
 declare_value(
 	struct wgsl_checker *checker,
@@ -527,13 +524,11 @@ declare_constant(
 	uint32_t type;
 	int status;
 
-	/* The value is loaded; one this stage does not type leaves the const without a value. */
+	/* The value is loaded. */
 	expression = checker->checked->module->nodes[node].c;
 	status = wgsl_expression_value(checker, expression, &type);
 	if (status != 0)
 		return status;
-	if (type == 0)
-		return 0;
 	status = wgsl_expression_need(checker, expression, WGSL_STAGE_CONST, "this must be a constant expression");
 	if (status != 0)
 		return status;
@@ -575,13 +570,11 @@ declare_let(
 	uint32_t type;
 	int status;
 
-	/* The value is loaded; one that is not known leaves the let as written. */
+	/* The value is loaded. */
 	expression = checker->checked->module->nodes[node].c;
 	status = wgsl_expression_value(checker, expression, &type);
 	if (status != 0)
 		return status;
-	if (type == 0)
-		return 0;
 
 	/* Without a written type the let has the value's concrete one. */
 	written = checker->checked->node_types[node];
@@ -617,13 +610,11 @@ declare_override(
 	uint32_t type;
 	int status;
 
-	/* The value is loaded; one this stage does not type leaves the override as written. */
+	/* The value is loaded. */
 	expression = checker->checked->module->nodes[node].c;
 	status = wgsl_expression_value(checker, expression, &type);
 	if (status != 0)
 		return status;
-	if (type == 0)
-		return 0;
 	status = wgsl_expression_need(checker, expression, WGSL_STAGE_OVERRIDE, "this must be a constant or an override expression");
 	if (status != 0)
 		return status;
@@ -662,13 +653,11 @@ declare_assert(
 	uint32_t type;
 	int status;
 
-	/* The expression is loaded; one this stage does not type is not judged. */
+	/* The expression is loaded. */
 	expression = checker->checked->module->nodes[node].a;
 	status = wgsl_expression_value(checker, expression, &type);
 	if (status != 0)
 		return status;
-	if (type == 0)
-		return 0;
 
 	/* It must be a bool that is known now. */
 	if (type != WGSL_TYPE_BOOL) {
@@ -805,13 +794,11 @@ declare_initial(
 	uint32_t made;
 	int status;
 
-	/* The value is loaded; one that is not known leaves the variable as written. */
+	/* The value is loaded. */
 	expression = checker->checked->module->nodes[node].c;
 	status = wgsl_expression_value(checker, expression, &type);
 	if (status != 0)
 		return status;
-	if (type == 0)
-		return 0;
 
 	/* Without a written type it holds the value's concrete type, if the space takes it. */
 	made = checker->checked->node_types[node];
@@ -1004,14 +991,8 @@ declare_attribute(
 	int64_t integer;
 	int status;
 
-	/* A value this stage does not work out cannot set a layout, so it is refused. */
-	argument = checker->checked->module->nodes[node].a;
-	if (checker->checked->node_stages[argument] == WGSL_STAGE_UNKNOWN) {
-		status = wgsl_check_refuse(checker, argument, "this must be a constant expression");
-		return status;
-	}
-
 	/* The one argument must be a constant i32 or u32. */
+	argument = checker->checked->module->nodes[node].a;
 	status = wgsl_constant_required(checker, argument, &integer);
 	if (status != 0)
 		return status;

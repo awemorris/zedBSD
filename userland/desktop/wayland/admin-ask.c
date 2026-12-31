@@ -61,6 +61,7 @@
  */
 
 #include "kwl.h"
+#include "confirm-ask.h"
 #include "glass.h"
 #include "data.h"
 #include "extras.h"
@@ -415,6 +416,10 @@ kwl_admin_request(
 	/* The security key dialog counts as a dialog too. */
 	if (!showing)
 		showing = kwl_key_ask_showing();
+
+	/* So does the one that confirms the person (confirm-ask.c). */
+	if (!showing)
+		showing = kwl_confirm_ask_showing();
 
 	/* One dialog at a time. */
 	if (showing) {
@@ -1382,6 +1387,10 @@ admin_show(
 	/* The security key dialog counts as a dialog too. */
 	if (!showing)
 		showing = kwl_key_ask_showing();
+
+	/* So does the one that confirms the person (confirm-ask.c). */
+	if (!showing)
+		showing = kwl_confirm_ask_showing();
 
 	/* Another dialog showing ends the question. */
 	if (showing) {

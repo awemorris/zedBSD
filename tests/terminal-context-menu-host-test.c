@@ -86,7 +86,8 @@ enum step_kind {
  * A step: its event, the text fed to the shell, the time that passes in
  * microseconds, a pointer's or finger's place in pixels, or a check.  A
  * button press with soon follows the last input at once, so it makes a
- * double click with it.
+ * double click with it; a release with soon has its press's own time, as a
+ * touch pad's tap gives them.
  */
 struct step {
 	enum step_kind kind;
@@ -339,7 +340,8 @@ kl_app_take(
 		return 0;
 	case STEP_POINTER:
 		if (step->event.kind == KL_WINDOW_BUTTON) {
-			pointer_time += 100000ULL;
+			if (step->event.pressed || !step->soon)
+				pointer_time += 100000ULL;
 			if (step->event.pressed && !step->soon)
 				pointer_time += 1000000ULL;
 		}
@@ -767,11 +769,26 @@ held_word(void)
 	CHECK(strcmp(selected_text(), "beta") == 0);
 }
 
-/* The drag after a hold selects characters from the held cell to the finger's. */
+/* The drag after a hold grows the held word by whole words, as a double click's drag does. */
 static void
 extended_no_popup(void)
 {
 	CHECK(popups == 0U);
+	CHECK(strcmp(selected_text(), "beta gamma") == 0);
+}
+
+/* The other way the held word stays whole. */
+static void
+extended_back(void)
+{
+	CHECK(popups == 0U);
+	CHECK(strcmp(selected_text(), "alpha beta") == 0);
+}
+
+/* A touch pad's tap and drag still selects the characters from the tapped cell. */
+static void
+characters_chosen(void)
+{
 	CHECK(strcmp(selected_text(), "eta ga") == 0);
 }
 
@@ -896,12 +913,40 @@ build(
 		hold();
 		check(no_popup);
 		break;
+	case 11:
+		/* A finger held, then moved back past the word before: both words, whole. */
+		touch(KL_WINDOW_TOUCH_DOWN, 7U, 0U);
+		hold();
+		touch(KL_WINDOW_TOUCH_MOTION, 2U, 0U);
+		check(extended_back);
+		touch(KL_WINDOW_TOUCH_MOTION, 12U, 0U);
+		touch(KL_WINDOW_TOUCH_UP, 12U, 0U);
+		check(extended_no_popup);
+		break;
+	case 12:
+		/* A double click held, then moved: by whole words. */
+		left(1, 7U, 0U);
+		left(0, 7U, 0U);
+		pointer(KL_WINDOW_BUTTON, 0x110U, 1, 7U, 0U)->soon = 1;
+		motion(12U, 0U);
+		left(0, 12U, 0U);
+		check(extended_no_popup);
+		break;
+	case 13:
+		/* A touch pad's tap (its press and release at one time), then a held press moved: by characters. */
+		left(1, 7U, 0U);
+		pointer(KL_WINDOW_BUTTON, 0x110U, 0, 7U, 0U)->soon = 1;
+		pointer(KL_WINDOW_BUTTON, 0x110U, 1, 7U, 0U)->soon = 1;
+		motion(12U, 0U);
+		left(0, 12U, 0U);
+		check(characters_chosen);
+		break;
 	default:
 		break;
 	}
 }
 
-#define SCENARIOS	11U
+#define SCENARIOS	14U
 
 /* Runs one scenario over its steps. */
 static void
