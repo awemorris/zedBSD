@@ -761,13 +761,16 @@ struct cascade_work {
 	uint32_t pseudo_reach;
 	/* While an element is styled: the sum over the selectors of its pseudo-elements that match it (css_style.pseudo_rules). */
 	uint32_t pseudo_rules_seen;
-	/* The part of that sum of ::selection selectors (css_style.selection_rules). */
+	/* The part of that sum of ::selection selectors (css_style.selection_rules), and of ::target-text ones (target_rules). */
 	uint32_t selection_rules_seen;
+	uint32_t target_rules_seen;
 	/* The view transition pseudo-element being styled: its name, its classes, and whether selectors' names count. */
 	const struct vm_string *vt_name;
 	/* The highlight being styled, and what its rules gave it (CSS_HIGHLIGHT_*). */
 	const struct vm_string *highlight_name;
 	uint32_t highlight_declared;
+	/* Whether the highlight's color last applied was currentcolor. */
+	int highlight_current;
 	const struct vm_string *vt_classes[4];
 	int vt_class_count;
 	int vt_names;
@@ -1266,6 +1269,8 @@ struct css_engine {
 	uint64_t share_hit_count;
 	/* Set once a ::selection rule matched an element (the home engine's, css_engine_selection_seen). */
 	int selection_matched;
+	/* Set while a painting shows the text a URL names (the home engine's, css_engine_target_marked). */
+	int target_marked;
 	/* The chunks of the table of kept calculations the styles may hold (the home engine's: a lane adds to it through home, under the table's lock). */
 	struct css_calc_holder calc_holder;
 	/*
@@ -1853,6 +1858,7 @@ static uint64_t cascade_container_key(struct css_engine *engine, struct dom_node
 static uint64_t cascade_container_mix(uint64_t hash, uint64_t value);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
 static int cascade_style_same_but_custom(const struct css_style *kept, const struct css_style *style);
+static int cascade_style_same_but_target(const struct css_style *kept, const struct css_style *style);
 static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
@@ -5383,6 +5389,15 @@ css_engine_selection_seen(
 	return engine->home->selection_matched;
 }
 
+/* Takes whether a painting shows any text a URL names (css.h). */
+void
+css_engine_target_marked(
+	struct css_engine *engine,
+	int marked)
+{
+	engine->home->target_marked = marked;
+}
+
 /* Tells how many styles the engine keeps now. */
 uint64_t
 css_engine_kept_styles(
@@ -6334,6 +6349,10 @@ css_engine_commit(
 				    !cascade_svg_use(element)) {
 					same = 1;
 					outcome = CASCADE_LOG_CUSTOM;
+				} else if (engine->home->target_marked == 0 && cascade_style_same_but_target(cached->style, style)) {
+					/* Only the ::target-text rules changed, and no painting shows any named text. */
+					same = 1;
+					outcome = CASCADE_LOG_SAME;
 				} else if (cascade_style_boxless(element, cached->style, style)) {
 					same = 1;
 					outcome = CASCADE_LOG_BOXLESS;
@@ -7069,6 +7088,30 @@ css_engine_compute_copy(
 	return error;
 }
 
+/* Tells whether two styles are the same in everything but the ::target-text rules that match their element. */
+static int
+cascade_style_same_but_target(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	struct css_style mixed;
+	int target;
+	int differs;
+
+	/* One without such rules before and after differs elsewhere. */
+	target = 1 << CSS_PSEUDO_ELEMENT_TARGET_TEXT;
+	if ((kept->pseudo_elements & target) == 0 && (style->pseudo_elements & target) == 0)
+		return 0;
+
+	/* The new style with the kept one's part for them is the kept one (copied whole, so that the padding is compared as it is). */
+	memcpy(&mixed, style, sizeof(mixed));
+	mixed.pseudo_elements = (style->pseudo_elements & ~target) | (kept->pseudo_elements & target);
+	mixed.pseudo_rules = style->pseudo_rules - style->target_rules + kept->target_rules;
+	mixed.target_rules = kept->target_rules;
+	differs = memcmp(kept, &mixed, sizeof(mixed));
+	return differs == 0;
+}
+
 /* Tells whether two styles are the same in everything but the custom properties (the field is the last one, and is told apart by its offset). */
 static int
 cascade_style_same_but_custom(
@@ -7206,6 +7249,7 @@ css_style_paint_only(
 	int pseudo_takes)
 {
 	struct css_style mixed;
+	int painted;
 	int boxes;
 	int passes;
 
@@ -7239,11 +7283,12 @@ css_style_paint_only(
 	 */
 	memcpy(&mixed, style, sizeof(mixed));
 
-	/* The ::selection rules are read by the painting of the selection alone. */
-	mixed.pseudo_elements = (style->pseudo_elements & ~(1 << CSS_PSEUDO_ELEMENT_SELECTION)) |
-	    (kept->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_SELECTION));
-	mixed.pseudo_rules = style->pseudo_rules - style->selection_rules + kept->selection_rules;
+	/* The ::selection and ::target-text rules are read by the painting of those highlights alone. */
+	painted = (1 << CSS_PSEUDO_ELEMENT_SELECTION) | (1 << CSS_PSEUDO_ELEMENT_TARGET_TEXT);
+	mixed.pseudo_elements = (style->pseudo_elements & ~painted) | (kept->pseudo_elements & painted);
+	mixed.pseudo_rules = style->pseudo_rules - style->selection_rules - style->target_rules + kept->selection_rules + kept->target_rules;
 	mixed.selection_rules = kept->selection_rules;
+	mixed.target_rules = kept->target_rules;
 	mixed.background_color = kept->background_color;
 	memcpy(mixed.background_position, kept->background_position, sizeof(mixed.background_position));
 	memcpy(mixed.background_size, kept->background_size, sizeof(mixed.background_size));
@@ -7733,7 +7778,7 @@ cascade_pseudo_boxes(
 
 	transition = (1 << CSS_PSEUDO_ELEMENT_VT_ROOT) | (1 << CSS_PSEUDO_ELEMENT_VT_GROUP) | (1 << CSS_PSEUDO_ELEMENT_VT_PAIR) |
 	    (1 << CSS_PSEUDO_ELEMENT_VT_OLD) | (1 << CSS_PSEUDO_ELEMENT_VT_NEW);
-	boxed = style->pseudo_elements & ~(1 << CSS_PSEUDO_ELEMENT_SELECTION);
+	boxed = style->pseudo_elements & ~((1 << CSS_PSEUDO_ELEMENT_SELECTION) | (1 << CSS_PSEUDO_ELEMENT_TARGET_TEXT));
 	if (root)
 		return boxed;
 	return boxed & ~transition;
@@ -8348,11 +8393,21 @@ cascade_letter_filter(
 	list->count = kept;
 }
 
-/* Computes the style of an element's ::highlight() of a name (css.h). */
+/* Tells whether a pseudo-element is one of the highlights (css.h). */
+int
+css_pseudo_is_highlight(
+	int pseudo)
+{
+	/* The custom highlight's, the selection's and the named text's paint over the text and make no box. */
+	return pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION || pseudo == CSS_PSEUDO_ELEMENT_TARGET_TEXT;
+}
+
+/* Computes the style of an element's highlight pseudo-element (css.h). */
 int
 css_engine_compute_highlight(
 	struct css_engine *engine,
 	struct dom_element *element,
+	int pseudo,
 	const struct vm_string *name,
 	const struct css_style *element_style,
 	const struct css_style *parent_highlight,
@@ -8360,7 +8415,7 @@ css_engine_compute_highlight(
 {
 	struct css_style *from;
 	uint32_t above;
-	int pseudo;
+	uint32_t own;
 	int slot;
 	int error;
 
@@ -8397,12 +8452,10 @@ css_engine_compute_highlight(
 		from->text_fill_set = parent_highlight->text_fill_set;
 	}
 
-	/* The cascade of the highlight of the name, or of the selection. */
-	pseudo = CSS_PSEUDO_ELEMENT_SELECTION;
-	if (name != NULL)
-		pseudo = CSS_PSEUDO_ELEMENT_HIGHLIGHT;
+	/* The cascade of the highlight. */
 	engine->work.highlight_name = name;
 	engine->work.highlight_declared = 0;
+	engine->work.highlight_current = 0;
 	error = css_engine_compute_pseudo(engine, element, pseudo, from, style);
 	engine->work.highlight_name = NULL;
 	free(from);
@@ -8425,7 +8478,17 @@ css_engine_compute_highlight(
 			cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_TEXT_DECORATION, parent_highlight);
 		}
 	}
-	style->highlight_declared = engine->work.highlight_declared | above;
+	/*
+	 * A color of the highlight's own takes the place of the mark that the one above had a currentcolor; its own currentcolor
+	 * sets the mark unless a highlight above gave a color to take.
+	 */
+	own = engine->work.highlight_declared;
+	if ((own & CSS_HIGHLIGHT_COLOR) != 0) {
+		if (engine->work.highlight_current && ((above & CSS_HIGHLIGHT_COLOR) == 0 || (above & CSS_HIGHLIGHT_COLOR_CURRENT) != 0))
+			own |= CSS_HIGHLIGHT_COLOR_CURRENT;
+		above &= ~CSS_HIGHLIGHT_COLOR_CURRENT;
+	}
+	style->highlight_declared = own | above;
 	return 0;
 }
 
@@ -9299,6 +9362,7 @@ cascade_compute(
 	size_t index;
 	int is_root;
 	int has_pending;
+	int highlight;
 	int error;
 	int side;
 	int kind;
@@ -9528,6 +9592,7 @@ cascade_compute(
 	engine->work.pseudo_seen = 0;
 	engine->work.pseudo_rules_seen = 0U;
 	engine->work.selection_rules_seen = 0U;
+	engine->work.target_rules_seen = 0U;
 	/* The order of the layers comes first: the matching rules are weighed by it.  The sheets by tree tell which are tried, and the registrations that hold are found for the custom properties. */
 	error = cascade_layers_order(engine);
 	if (error == 0)
@@ -9548,6 +9613,7 @@ cascade_compute(
 		style->pseudo_elements = engine->work.pseudo_seen;
 		style->pseudo_rules = engine->work.pseudo_rules_seen;
 		style->selection_rules = engine->work.selection_rules_seen;
+		style->target_rules = engine->work.target_rules_seen;
 	}
 	if (error != 0) {
 		wb_vector_release(&list);
@@ -9556,7 +9622,8 @@ cascade_compute(
 	}
 
 	/* A highlight takes only the properties that paint over the text, and a first letter those of a letter. */
-	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
+	highlight = css_pseudo_is_highlight(pseudo);
+	if (highlight)
 		cascade_highlight_filter(engine, &list);
 	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER)
 		cascade_letter_filter(&list);
@@ -9619,7 +9686,8 @@ cascade_compute(
 	}
 
 	/* A highlight's shorthand that waited for var() has made longhands it does not take: they are dropped now. */
-	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
+	highlight = css_pseudo_is_highlight(pseudo);
+	if (highlight)
 		cascade_highlight_filter(engine, &list);
 	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER)
 		cascade_letter_filter(&list);
@@ -9838,7 +9906,8 @@ cascade_compute(
 		wb_arena_release(&scratch);
 		return error;
 	}
-	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
+	highlight = css_pseudo_is_highlight(pseudo);
+	if (highlight)
 		cascade_highlight_filter(engine, &list);
 	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER)
 		cascade_letter_filter(&list);
@@ -22053,6 +22122,8 @@ cascade_candidate_matches(
 			engine->work.selection_rules_seen += rule_sum;
 			engine->home->selection_matched = 1;
 		}
+		if (pseudo == CSS_PSEUDO_ELEMENT_TARGET_TEXT)
+			engine->work.target_rules_seen += rule_sum;
 	}
 
 	/* Its declarations are not the element's. */
@@ -27740,6 +27811,7 @@ cascade_share_replayed(
 	struct dom_element *saved_root;
 	uint32_t saved_rules;
 	uint32_t saved_selection;
+	uint32_t saved_target;
 	uint32_t before;
 	uint32_t answer;
 	uint32_t sheet;
@@ -27755,6 +27827,7 @@ cascade_share_replayed(
 	saved_seen = engine->work.pseudo_seen;
 	saved_rules = engine->work.pseudo_rules_seen;
 	saved_selection = engine->work.selection_rules_seen;
+	saved_target = engine->work.target_rules_seen;
 	saved_looked = engine->work.visited_looked;
 	saved_taint = engine->work.share_taint;
 	engine->work.scope_root = NULL;
@@ -27797,6 +27870,7 @@ cascade_share_replayed(
 	engine->work.pseudo_seen = saved_seen;
 	engine->work.pseudo_rules_seen = saved_rules;
 	engine->work.selection_rules_seen = saved_selection;
+	engine->work.target_rules_seen = saved_target;
 	engine->work.visited_looked = saved_looked;
 	engine->work.share_taint = saved_taint;
 	return holds;
@@ -29384,6 +29458,7 @@ cascade_apply(
 	case CSS_PROP_COLOR:
 		style->color = value->color;
 		style->color_target = value->color;
+		engine->work.highlight_current = value->color == CSS_CURRENT_COLOR;
 		if (value->color == CSS_CURRENT_COLOR) {
 			/* currentcolor in color itself is the parent's color. */
 			style->color = 0xff000000U;
