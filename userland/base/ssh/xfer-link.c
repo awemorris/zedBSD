@@ -393,6 +393,8 @@ xfer_link_status_text(
 {
 	/* The text is not a string: it has its size. */
 	*size = link->status_size;
+
+	/* Succeeded: the bytes kept. */
 	return link->status_text;
 }
 

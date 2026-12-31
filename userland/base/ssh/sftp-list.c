@@ -602,6 +602,8 @@ list_by_name(
 	one = first;
 	other = second;
 	order = strcmp(one->shown, other->shown);
+
+	/* Succeeded: their order. */
 	return order;
 }
 
@@ -627,6 +629,8 @@ list_by_size(
 
 	/* Equal ones are ordered by name. */
 	result = list_by_name(first, second);
+
+	/* Succeeded: their order. */
 	return result;
 }
 
@@ -652,6 +656,8 @@ list_by_time(
 
 	/* Equal ones are ordered by name. */
 	result = list_by_name(first, second);
+
+	/* Succeeded: their order. */
 	return result;
 }
 

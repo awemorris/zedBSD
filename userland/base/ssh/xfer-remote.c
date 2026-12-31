@@ -589,7 +589,11 @@ xfer_remote_match(
 
 	/* The name itself wins (scp). */
 	error = remote_match(link, pattern, list, 0);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the paths are in the list. */
+	return 0;
 }
 
 /*
@@ -605,7 +609,11 @@ xfer_remote_glob(
 
 	/* A wildcard is matched even when a name is written the same (sftp). */
 	error = remote_match(link, pattern, list, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the paths are in the list. */
+	return 0;
 }
 
 /*
@@ -798,6 +806,8 @@ xfer_remote_detail(
 
 	/* The words of the status kept. */
 	text = xfer_link_status_text(link, size);
+
+	/* Succeeded: the server's words, and their size. */
 	return text;
 }
 
@@ -1147,5 +1157,7 @@ remote_compare(
 	left = first;
 	right = second;
 	order = strcmp(left->name, right->name);
+
+	/* Succeeded: their order. */
 	return order;
 }
