@@ -53,6 +53,9 @@ static int typed_om_inline_set(struct vm_realm *realm, vm_value this_value, cons
 static int typed_om_inline_remove(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int typed_om_inline_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int typed_om_rule_style_map(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int typed_om_computed_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int typed_om_computed_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int typed_om_animated(struct vm_realm *realm, struct dom_element *element, vm_value wrapper, struct vm_string *name, vm_value *result);
 static int typed_om_element(vm_value value, struct dom_element **element);
 static int typed_om_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
 static int typed_om_write_url(const struct css_token *tokens, size_t count, struct wb_units *out, int *found);
@@ -90,6 +93,8 @@ const struct bind_group_native bind_typed_om_map_natives[] = {
 	{ "inlineSet", 3, typed_om_inline_set },
 	{ "inlineRemove", 2, typed_om_inline_remove },
 	{ "inlineNames", 1, typed_om_inline_names },
+	{ "computedGet", 2, typed_om_computed_get },
+	{ "computedNames", 1, typed_om_computed_names },
 	{ NULL, 0, NULL }
 };
 
@@ -124,6 +129,41 @@ bind_typed_om_attribute_map(
 	held = this_value;
 	vm_pin_argument(realm->heap, &held);
 	status = bind_surface_group_call(realm, "StylePropertyMap", "attributeMap", &held, 1U, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the element's map. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Element.computedStyleMap(): the map the group "typed-om-map" keeps of the element's computed values, not to be written. */
+int
+bind_typed_om_computed_map(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	vm_value held;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an element has computed values. */
+	if (!typed_om_element(this_value, &element)) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The element is read after the group is made. */
+	mark = vm_pin_enter(realm->heap);
+	held = this_value;
+	vm_pin_argument(realm->heap, &held);
+	status = bind_surface_group_call(realm, "StylePropertyMap", "computedMap", &held, 1U, result);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -693,6 +733,150 @@ typed_om_inline_names(
 
 	/* Succeeded: the names. */
 	return 0;
+}
+
+/*
+ * computedGet(element, name): a property's computed value, or its animated one while an animation or a transition
+ * gives it, or undefined.
+ */
+static int
+typed_om_computed_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+	vm_value wrapper;
+	vm_value held_name;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The script passes an element and a name. */
+	wrapper = js_argument(args, count, 0);
+	if (!typed_om_element(wrapper, &element))
+		return EINVAL;
+
+	/* The element's object and the name are read after calls that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &wrapper);
+	vm_pin_local(realm->heap, &held_name);
+	status = typed_om_name(realm, js_argument(args, count, 1), &name);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	held_name = vm_value_cell(&name->cell);
+	status = bind_computed_declared(realm, element, name, 1, result);
+	if (status != 0 || *result == VM_VALUE_UNDEFINED)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* A value the page's scripts animate is seen only by the prelude. */
+	name = (struct vm_string *)(void *)vm_value_as_cell(held_name);
+	status = typed_om_animated(realm, element, wrapper, name, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the value. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* computedNames(element): the names the element's computed style lists. */
+static int
+typed_om_computed_names(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The script passes an element. */
+	if (!typed_om_element(js_argument(args, count, 0), &element))
+		return EINVAL;
+	status = bind_computed_names(realm, element, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the names. */
+	return 0;
+}
+
+/*
+ * Puts into *result the value the prelude gives a property that an animation or a transition changes, when it
+ * differs from the resolved value without it; *result keeps the computed value else.
+ */
+static int
+typed_om_animated(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	vm_value wrapper,
+	struct vm_string *name,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value arguments[4];
+	vm_value held_name;
+	vm_value function;
+	vm_value known;
+	vm_value animated;
+	vm_value resolved;
+	size_t mark;
+	int status;
+
+	/* The window of the element's document, whose prelude knows the animations. */
+	window = element->node.document->view;
+	if (window == NULL || window->css_animated_value == NULL)
+		return 0;
+
+	/* What is read after calls that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = wrapper;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	arguments[2] = VM_VALUE_UNDEFINED;
+	arguments[3] = VM_VALUE_UNDEFINED;
+	vm_pin_argument(realm->heap, &arguments[0]);
+	vm_pin_local(realm->heap, &arguments[1]);
+	vm_pin_local(realm->heap, &arguments[3]);
+	vm_pin_local(realm->heap, &held_name);
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &animated);
+	vm_pin_local(realm->heap, &resolved);
+	held_name = vm_value_cell(&name->cell);
+	arguments[1] = held_name;
+
+	/* Only the names the prelude animates. */
+	known = VM_VALUE_UNDEFINED;
+	status = vm_object_get(realm->heap, vm_object_of(vm_value_cell(window->css_animated_keys)), held_name, &known);
+	if (status != 0 || known == VM_VALUE_UNDEFINED)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The declaration the prelude's function reads the unanimated values from. */
+	status = bind_get_computed_style(realm, VM_VALUE_UNDEFINED, arguments, 1U, &arguments[3]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	function = vm_value_cell(window->css_animated_value);
+	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 4U, &animated);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The same text as the resolved value is no animation. */
+	name = (struct vm_string *)(void *)vm_value_as_cell(held_name);
+	status = bind_computed_declared(realm, element, name, 0, &resolved);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	if (vm_value_is_string(animated) && vm_value_is_string(resolved) &&
+	    !vm_string_equal((const struct vm_string *)vm_value_as_cell(animated), (const struct vm_string *)vm_value_as_cell(resolved)))
+		*result = animated;
+
+	/* Succeeded: the value to report. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* ruleStyleMap(rule, scratchOf): the map the group "typed-om-map" keeps for a style rule. */

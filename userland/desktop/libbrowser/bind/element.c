@@ -166,6 +166,7 @@ static const struct bind_attribute element_attributes[] = {
  */
 static const struct bind_operation element_operations[] = {
 	{ "attachShadow", 1, bind_attach_shadow },
+	{ "computedStyleMap", 0, bind_typed_om_computed_map },
 	{ "getAttribute", 1, element_get_attribute },
 	{ "setAttribute", 2, element_set_attribute },
 	{ "removeAttribute", 1, element_remove_attribute },

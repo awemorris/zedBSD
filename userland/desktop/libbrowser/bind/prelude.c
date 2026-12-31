@@ -149,6 +149,7 @@ static void prelude_open_tokens(const char *rel, const char *features, struct pr
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_css(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_keep_animated_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_sources(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -751,6 +752,37 @@ prelude_keep_css(
 		return EINVAL;
 
 	/* Succeeded: the window keeps it. */
+	return 0;
+}
+
+/* keepAnimatedValue(function, names): keeps the function that gives a property's animated value, and the names it knows. */
+static int
+prelude_keep_animated_value(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value function;
+	vm_value names;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The prelude passes its function and its object of names. */
+	function = js_argument(args, count, 0);
+	names = js_argument(args, count, 1);
+	if (!vm_value_is_callable(function) || !vm_value_is_object(names))
+		return EINVAL;
+
+	/* The window keeps both, which its trace marks. */
+	window = bind_window_of(realm);
+	window->css_animated_value = vm_value_as_cell(function);
+	window->css_animated_keys = vm_value_as_cell(names);
+
+	/* Succeeded: computedStyleMap reads animated values with them. */
 	return 0;
 }
 
@@ -16259,6 +16291,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "keepCss", 2, prelude_keep_css, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "keepCss", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "keepAnimatedValue", 2, prelude_keep_animated_value, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "keepAnimatedValue", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cssSupports", 2, bind_css_supports, NULL, &function);
 	if (status == 0)

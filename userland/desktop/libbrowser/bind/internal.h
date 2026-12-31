@@ -956,6 +956,9 @@ struct bind_window {
 	/* The prelude's CSS.registerProperty and the getter of CSS.highlights, which the CSS namespace calls (NULL until the prelude keeps them). */
 	struct vm_cell *css_register_property;
 	struct vm_cell *css_highlights;
+	/* The prelude's function that gives a property's animated value and the object of the names it knows (NULL until it keeps them). */
+	struct vm_cell *css_animated_value;
+	struct vm_cell *css_animated_keys;
 	/* The prelude's function that hands the custom highlights over, and the engine's copy of them (highlight.c; NULL until one changes). */
 	struct vm_cell *highlight_hook;
 	struct bind_highlights *highlights;
@@ -2183,6 +2186,7 @@ extern const struct bind_group_native bind_typed_om_reify_natives[];
 extern const struct bind_group_native bind_typed_om_map_natives[];
 int bind_typed_om_attribute_map(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_typed_om_install(struct vm_realm *realm, struct vm_object *natives);
+int bind_typed_om_computed_map(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The natives of the group "url-pattern" (url-pattern.c). */
 extern const struct bind_group_native bind_url_pattern_natives[];
@@ -2283,6 +2287,9 @@ int bind_computed_element(vm_value value, struct dom_element **element);
 int bind_computed_font_size(struct bind_window *window, struct dom_element *element, double *size);
 int bind_computed_rendered(struct bind_window *window, struct dom_element *element, int *rendered);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
+/* For computedStyleMap: a value of the element's own style (computed with plain, resolved else), and the listed names. */
+int bind_computed_declared(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, int plain, vm_value *result);
+int bind_computed_names(struct vm_realm *realm, struct dom_element *element, vm_value *result);
 int bind_check_visibility(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
 void bind_computed_exact(int exact);

@@ -2696,6 +2696,8 @@
       }
       return shownText(prop, value);
     }
+    // computedStyleMap reads the values the page's scripts animate with it, over the computed ones.
+    native.keepAnimatedValue(animatedValue, ANIMATED_KEY);
     // ---- registered custom properties (CSS.registerProperty): the engine keeps the registrations; the names are noted to refuse a second one.
     var registered = {};
     function domError(message, name) { return new DOMException(message, name); }

@@ -4,7 +4,7 @@
 
 (function (host) {
   // StylePropertyMap and StylePropertyMapReadOnly of CSS Typed OM: the declarations of an element's style attribute
-  // or of a style rule, read and written as values.  A map is a record of the group "typed-om" that keeps its source,
+  // or of a style rule, read and written as values, and an element's computed values, only read.  A map is a record of the group "typed-om" that keeps its source,
   // the functions that read and write the declarations; the values it reads are made by the group "typed-om-reify"
   // from the declarations' text.  The maps of elements and rules, and the iterators, are kept in this group's own
   // WeakMap, which the frames that share a heap share.  Like the other groups, it names no global and calls no method
@@ -28,6 +28,8 @@
   var inlineSet = host.inlineSet;
   var inlineRemove = host.inlineRemove;
   var inlineNames = host.inlineNames;
+  var computedGet = host.computedGet;
+  var computedNames = host.computedNames;
   var reify = reading.reify;
   var parseProperty = reading.parseProperty;
   var takesNumber = reading.takesNumber;
@@ -76,11 +78,33 @@
       done: function () { rule._commit(); }
     };
   }
-  // A new map with the source, kept for its element or rule.
-  function newMap(key, source) {
-    var map = make('StylePropertyMap', { __proto__: null, kind: MAP, source: source, writable: true });
-    call(weakMapSet, kept, key, map);
-    return map;
+  // The source of an element's computed values, which is only read.
+  function computedSource(element) {
+    return {
+      __proto__: null,
+      get: function (name) { return computedGet(element, name); },
+      names: function () { return known(computedNames(element)); }
+    };
+  }
+  // The names a map takes: the computed style lists a few names (of the old mask positions) that no map reads.
+  function known(names) {
+    var out = [], i;
+    for (i = 0; i < names.length; i++)
+      if (typeof parseProperty(names[i], 'initial') === 'object') out[out.length] = names[i];
+    return out;
+  }
+  // A new map with the source.
+  function newMap(interfaceName, source, writable) {
+    return make(interfaceName, { __proto__: null, kind: MAP, source: source, writable: writable });
+  }
+  // The maps kept for an element: the one of its style attribute and the one of its computed values.
+  function mapsOf(element) {
+    var maps = call(weakMapGet, kept, element);
+    if (maps === undefined) {
+      maps = { __proto__: null, inline: undefined, computed: undefined };
+      call(weakMapSet, kept, element, maps);
+    }
+    return maps;
   }
 
   // ---- The receivers and the names.
@@ -220,15 +244,27 @@
     __proto__: null,
     // The map of an element's style attribute, which the accessor attributeStyleMap gives.
     attributeMap: function (element) {
-      var map = call(weakMapGet, kept, element);
-      return map === undefined ? newMap(element, inlineSource(element)) : map;
+      var maps = mapsOf(element);
+      if (maps.inline === undefined) maps.inline = newMap('StylePropertyMap', inlineSource(element), true);
+      return maps.inline;
+    },
+    // The map of an element's computed values, which computedStyleMap() gives.
+    computedMap: function (element) {
+      var maps = mapsOf(element);
+      if (maps.computed === undefined)
+        maps.computed = newMap('StylePropertyMapReadOnly', computedSource(element), false);
+      return maps.computed;
     },
     // The map of a style rule, which its attribute styleMap gives.  Only a rule that writes back to its sheet has
     // one, which is seen before anything is asked of the rule.
     ruleMap: function (rule, scratchOf) {
       if (getOwn(rule, '_commit') === undefined) throw new TypeError('Illegal invocation');
       var map = call(weakMapGet, kept, rule);
-      return map === undefined ? newMap(rule, ruleSource(rule, scratchOf)) : map;
+      if (map === undefined) {
+        map = newMap('StylePropertyMap', ruleSource(rule, scratchOf), true);
+        call(weakMapSet, kept, rule, map);
+      }
+      return map;
     },
     StylePropertyMapReadOnly: {
       __proto__: null,
