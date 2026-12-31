@@ -118,6 +118,8 @@ static float gradient_number(const struct css_token *token);
 static int gradient_points_stop(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_points_line(const struct css_gradient_length *from, const struct css_gradient_length *to, struct css_gradient *made);
 static void gradient_method_write(int space, int hue, int usual, char *text, size_t size);
+static int gradient_default_space(const struct css_gradient *gradient);
+static void gradient_stop_channels(const struct css_gradient_stop *stop, double channels[4]);
 static int gradient_stops_legacy(const struct css_token *tokens, size_t count);
 static int gradient_values_dynamic(const struct css_token *tokens, size_t count);
 static size_t gradient_first_comma(const struct css_token *tokens, size_t count);
@@ -307,7 +309,6 @@ css_gradient_ramp(
 	struct wb_arena *arena,
 	const uint32_t **ramp)
 {
-	struct css_color ends[2];
 	struct css_color mixed;
 	double from[4];
 	double to[4];
@@ -315,10 +316,12 @@ css_gradient_ramp(
 	uint32_t *colors;
 	unsigned pair;
 	unsigned step;
+	int space;
 
 	/* sRGB mixes the 8-bit channels as they are drawn, and one stop has nothing between. */
 	*ramp = NULL;
-	if (gradient->space == CSS_COLOR_SPACE_SRGB || gradient->count < 2U)
+	space = css_gradient_space(gradient);
+	if (space == CSS_COLOR_SPACE_SRGB || gradient->count < 2U)
 		return 0;
 	colors = wb_arena_alloc(arena, (size_t)(gradient->count - 1U) * CSS_GRADIENT_RAMP * sizeof(uint32_t));
 	if (colors == NULL)
@@ -327,14 +330,10 @@ css_gradient_ramp(
 	/* Each pair of stops: the colors from the first to the second. */
 	memset(&mixed, 0, sizeof(mixed));
 	for (pair = 0; pair + 1U < gradient->count; pair++) {
-		css_color_unpack(gradient->stops[pair].color, &ends[0]);
-		css_color_unpack(gradient->stops[pair + 1U].color, &ends[1]);
-		memcpy(from, ends[0].c, sizeof(ends[0].c));
-		from[3] = ends[0].alpha;
-		memcpy(to, ends[1].c, sizeof(ends[1].c));
-		to[3] = ends[1].alpha;
+		gradient_stop_channels(&gradient->stops[pair], from);
+		gradient_stop_channels(&gradient->stops[pair + 1U], to);
 		for (step = 0; step < CSS_GRADIENT_RAMP; step++) {
-			css_color_interpolate(gradient->space, gradient->hue, from, to, (double)step / (double)(CSS_GRADIENT_RAMP - 1U), out);
+			css_color_interpolate(space, gradient->hue, from, to, (double)step / (double)(CSS_GRADIENT_RAMP - 1U), out);
 			memcpy(mixed.c, out, sizeof(mixed.c));
 			mixed.alpha = out[3];
 			colors[(size_t)pair * CSS_GRADIENT_RAMP + step] = css_color_pack(&mixed);
@@ -346,15 +345,38 @@ css_gradient_ramp(
 	return 0;
 }
 
-/* Writes a gradient's color interpolation method; empty when it is sRGB and shorter, the defaults. */
+/*
+ * Gives the space a gradient's colors mix in: the written one, or the default its stops give it.
+ */
+int
+css_gradient_space(
+	const struct css_gradient *gradient)
+{
+	int usual;
+
+	/* A written space is the one. */
+	if (gradient->method != 0)
+		return gradient->space;
+	usual = gradient_default_space(gradient);
+
+	/* Succeeded: the default of the stops. */
+	return usual;
+}
+
+/* Writes a gradient's color interpolation method; empty when it is the default of its stops. */
 void
 css_gradient_method_text(
 	const struct css_gradient *gradient,
 	char *text,
 	size_t size)
 {
-	/* The default space is the one that is left out. */
-	gradient_method_write(gradient->space, gradient->hue, CSS_COLOR_SPACE_SRGB, text, size);
+	int space;
+	int usual;
+
+	/* The default of the stops is left out, written or not. */
+	space = css_gradient_space(gradient);
+	usual = gradient_default_space(gradient);
+	gradient_method_write(space, gradient->hue, usual, text, size);
 }
 
 /*
@@ -665,6 +687,7 @@ gradient_geometry(
 	size_t to;
 	int space;
 	int hue;
+	int method;
 	int depth;
 	int error;
 
@@ -673,6 +696,7 @@ gradient_geometry(
 	last = count;
 	space = CSS_COLOR_SPACE_SRGB;
 	hue = CSS_HUE_SHORTER;
+	method = 0;
 	from = first;
 	to = last;
 	depth = 0;
@@ -688,6 +712,7 @@ gradient_geometry(
 		error = css_color_method(tokens, last, &after, &space, &hue);
 		if (error != 0)
 			return error;
+		method = 1;
 		if (index == first) {
 			from = after;
 		} else {
@@ -717,9 +742,10 @@ gradient_geometry(
 		return EINVAL;
 	}
 
-	/* Succeeded: the method, sRGB when it is not given. */
+	/* Succeeded: the method, when one is given. */
 	made->space = space;
 	made->hue = hue;
+	made->method = method;
 	return 0;
 }
 
@@ -2199,6 +2225,7 @@ gradient_entry(
 {
 	struct css_gradient_stop stop;
 	struct css_gradient_stop second;
+	const struct css_spaced_color *spaced;
 	size_t index;
 	size_t span;
 	unsigned positions;
@@ -2215,7 +2242,7 @@ gradient_entry(
 	memset(&stop, 0, sizeof(stop));
 	memset(&second, 0, sizeof(second));
 	span = gradient_component(tokens + index, count - index);
-	error = css_parse_color(tokens + index, span, &stop.color);
+	error = css_parse_color_spaced(parse, tokens + index, span, &stop.color, &spaced);
 	if (error != 0) {
 		/* A hint is one position, a token or a math function, and it comes after a color stop. */
 		math = gradient_math(&tokens[index]);
@@ -2234,6 +2261,10 @@ gradient_entry(
 		return 0;
 	}
 	index += span;
+
+	/* The space of its own the color is written in; a -webkit- gradient mixes the 8-bit colors as before. */
+	if (made->legacy == 0)
+		stop.spaced = spaced;
 
 	/* Up to two positions. */
 	positions = 0;
@@ -2263,6 +2294,7 @@ gradient_entry(
 	made->count++;
 	if (positions == 2U) {
 		second.color = stop.color;
+		second.spaced = stop.spaced;
 		made->stops[made->count] = second;
 		made->count++;
 	}
@@ -2661,6 +2693,54 @@ gradient_method_write(
 		snprintf(text, size, "in %s", css_color_space_name(space));
 	else
 		snprintf(text, size, "in %s %s hue", css_color_space_name(space), css_hue_method_name(hue));
+}
+
+/* Gives the default space of a gradient's stops: Oklab when one of them has a space of its own, sRGB when all are legacy. */
+static int
+gradient_default_space(
+	const struct css_gradient *gradient)
+{
+	unsigned index;
+
+	/* Each color stop. */
+	for (index = 0; index < gradient->count; index++) {
+		if (gradient->stops[index].hint == 0 && gradient->stops[index].spaced != NULL)
+			return CSS_COLOR_SPACE_OKLAB;
+	}
+
+	/* Succeeded: legacy colors alone. */
+	return CSS_COLOR_SPACE_SRGB;
+}
+
+/* Gives a color stop as encoded sRGB channels and an alpha: from the space it was written in when it keeps one, not clipped. */
+static void
+gradient_stop_channels(
+	const struct css_gradient_stop *stop,
+	double channels[4])
+{
+	const struct css_spaced_color *spaced;
+	struct css_color color;
+	int index;
+
+	/* The 8-bit color is all there is of a legacy one. */
+	spaced = stop->spaced;
+	if (spaced == NULL || spaced->space < 0) {
+		css_color_unpack(stop->color, &color);
+		memcpy(channels, color.c, sizeof(color.c));
+		channels[3] = color.alpha;
+		return;
+	}
+
+	/* The components in their space, a missing one zero and the percentages of hsl() and hwb() as fractions. */
+	for (index = 0; index < 3; index++) {
+		channels[index] = spaced->c[index];
+		if (!isfinite(channels[index]))
+			channels[index] = 0.0;
+		if (index > 0 && (spaced->space == CSS_COLOR_SPACE_HSL || spaced->space == CSS_COLOR_SPACE_HWB))
+			channels[index] /= 100.0;
+	}
+	css_color_to_srgb(spaced->space, channels);
+	channels[3] = spaced->alpha;
 }
 
 /*
