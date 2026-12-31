@@ -12,6 +12,9 @@
  * against the fake server or against a Samba of our own.  The results are read
  * from the share's directory.
  *
+ * The contract of every backend (remote-backend-check.h) runs through a relay
+ * of this test, which can cut the connection and stop the answers.
+ *
  *   remote-smb-write-host-test fake SERVER DIRECTORY SHARE PEER
  *   remote-smb-write-host-test samba PORT PASSWORD_FILE DIRECTORY SHARE PEER SMALL
  *
@@ -20,12 +23,16 @@
  * the server shares.  SMALL is 1 when the Samba has the share "small".
  */
 
+#include "tests/remote-backend-check.h"
 #include "tests/smb-client-link.h"
 #include "userland/desktop/remotefiles/smb.h"
 
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
@@ -33,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -42,6 +50,8 @@
 #define PATH_SIZE	1024
 #define MIB		(1024U * 1024U)
 #define THREADS		4
+#define RELAY_PAIRS	8
+#define RELAY_BUFFER	65536
 #define JAPANESE_FILE	"\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e.txt"
 
 /* A child that holds a file of the server with a share access of its own. */
@@ -71,6 +81,38 @@ static atomic_uint ask_failed;
 
 int __real_rf_smb_ask_new(struct rf_smb *smb, size_t size, int (*reply)(struct rf_smb_ask *, const struct smb_client_reply *), struct rf_smb_ask **ask);
 int __wrap_rf_smb_ask_new(struct rf_smb *smb, size_t size, int (*reply)(struct rf_smb_ask *, const struct smb_client_reply *), struct rf_smb_ask **ask);
+
+/* What one end of a relayed connection sent and the other has not taken yet. */
+struct relay_way {
+	uint8_t bytes[RELAY_BUFFER];
+	size_t have;
+	size_t sent;
+};
+
+/* One relayed connection: ends[0] the backend's, ends[1] the server's; ways[n] goes from ends[n]. */
+struct relay_pair {
+	int used;
+	int ends[2];
+	struct relay_way ways[2];
+};
+
+/*
+ * A relay between the backend and the server, on a thread of its own.  An order
+ * of the test is counted, and done follows once the thread acts by it.
+ */
+struct relay {
+	pthread_t thread;
+	int listener;
+	int wake[2];
+	unsigned port;
+	unsigned server_port;
+	atomic_int stalled;
+	atomic_int cut;
+	atomic_int ending;
+	atomic_uint ordered;
+	atomic_uint done;
+	struct relay_pair pairs[RELAY_PAIRS];
+};
 
 /* The configuration of the run; set once by main. */
 static const char *share_root;
@@ -472,6 +514,281 @@ stop_peer(
 	(void)fclose(peer->to);
 	(void)fclose(peer->from);
 	(void)waitpid(peer->pid, &status, 0);
+}
+
+/* Ends both ends of a relayed connection. */
+static void
+relay_drop(
+	struct relay_pair *pair)
+{
+	(void)close(pair->ends[0]);
+	(void)close(pair->ends[1]);
+	pair->used = 0;
+}
+
+/* Takes a new connection of the backend and makes the one to the server for it. */
+static void
+relay_accept(
+	struct relay *relay)
+{
+	struct sockaddr_in address;
+	struct relay_pair *pair;
+	int from;
+	int to;
+	int index;
+
+	from = accept(relay->listener, NULL, NULL);
+	if (from < 0)
+		return;
+	to = socket(AF_INET, SOCK_STREAM, 0);
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_port = htons((uint16_t)relay->server_port);
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (to < 0 || connect(to, (struct sockaddr *)&address, sizeof(address)) != 0) {
+		(void)close(from);
+		(void)close(to);
+		return;
+	}
+	(void)fcntl(from, F_SETFL, O_NONBLOCK);
+	(void)fcntl(to, F_SETFL, O_NONBLOCK);
+	for (index = 0; index < RELAY_PAIRS; index++) {
+		pair = &relay->pairs[index];
+		if (pair->used != 0)
+			continue;
+		pair->used = 1;
+		pair->ends[0] = from;
+		pair->ends[1] = to;
+		pair->ways[0].have = 0;
+		pair->ways[1].have = 0;
+		return;
+	}
+	(void)close(from);
+	(void)close(to);
+}
+
+/* Moves what one end sent towards the other; the connection ends when an end does. */
+static void
+relay_move(
+	struct relay_pair *pair,
+	int side)
+{
+	struct relay_way *way;
+	ssize_t got;
+
+	way = &pair->ways[side];
+	if (way->have == 0) {
+		got = recv(pair->ends[side], way->bytes, sizeof(way->bytes), 0);
+		if (got == 0 || (got < 0 && errno != EAGAIN && errno != EINTR)) {
+			relay_drop(pair);
+			return;
+		}
+		if (got < 0)
+			return;
+		way->have = (size_t)got;
+		way->sent = 0;
+	}
+	got = send(pair->ends[1 - side], way->bytes + way->sent, way->have - way->sent, MSG_NOSIGNAL);
+	if (got < 0 && errno != EAGAIN && errno != EINTR) {
+		relay_drop(pair);
+		return;
+	}
+	if (got > 0)
+		way->sent += (size_t)got;
+	if (way->sent == way->have)
+		way->have = 0;
+}
+
+/* The relay's thread: copies while it is not stalled, and obeys the test's orders. */
+static void *
+relay_run(
+	void *context_of)
+{
+	struct relay *relay;
+	struct relay_pair *pair;
+	struct pollfd polled[2 + 2 * RELAY_PAIRS];
+	unsigned ordered;
+	uint8_t byte[16];
+	nfds_t count;
+	int stalled;
+	int index;
+	int side;
+
+	relay = context_of;
+	for (;;) {
+		/* The orders given until now count from here on. */
+		ordered = atomic_load(&relay->ordered);
+		if (atomic_exchange(&relay->cut, 0) != 0) {
+			for (index = 0; index < RELAY_PAIRS; index++) {
+				if (relay->pairs[index].used != 0)
+					relay_drop(&relay->pairs[index]);
+			}
+		}
+		stalled = atomic_load(&relay->stalled);
+		atomic_store(&relay->done, ordered);
+		if (atomic_load(&relay->ending) != 0)
+			break;
+
+		/* Waits for something to move, or an order. */
+		count = 0;
+		polled[count].fd = relay->wake[0];
+		polled[count++].events = POLLIN;
+		polled[count].fd = relay->listener;
+		polled[count++].events = POLLIN;
+		for (index = 0; stalled == 0 && index < RELAY_PAIRS; index++) {
+			pair = &relay->pairs[index];
+			for (side = 0; pair->used != 0 && side < 2; side++) {
+				polled[count].fd = pair->ends[side];
+				polled[count].events = 0;
+				if (pair->ways[side].have == 0)
+					polled[count].events |= POLLIN;
+				if (pair->ways[1 - side].have != 0)
+					polled[count].events |= POLLOUT;
+				count++;
+			}
+		}
+		if (poll(polled, count, 100) < 0)
+			continue;
+		if ((polled[0].revents & POLLIN) != 0)
+			(void)!read(relay->wake[0], byte, sizeof(byte));
+		if ((polled[1].revents & POLLIN) != 0)
+			relay_accept(relay);
+		if (stalled != 0 || atomic_load(&relay->ordered) != ordered)
+			continue;
+		for (index = 0; index < RELAY_PAIRS; index++) {
+			pair = &relay->pairs[index];
+			for (side = 0; pair->used != 0 && side < 2; side++)
+				relay_move(pair, side);
+		}
+	}
+	for (index = 0; index < RELAY_PAIRS; index++) {
+		if (relay->pairs[index].used != 0)
+			relay_drop(&relay->pairs[index]);
+	}
+	return NULL;
+}
+
+/* Gives an order and waits until the relay acts by it. */
+static int
+relay_order(
+	struct relay *relay)
+{
+	struct timespec pause;
+	unsigned order;
+	int tries;
+
+	order = atomic_fetch_add(&relay->ordered, 1U) + 1U;
+	(void)!write(relay->wake[1], "o", 1);
+	pause.tv_sec = 0;
+	pause.tv_nsec = 1000000;
+	for (tries = 0; tries < 5000; tries++) {
+		if (atomic_load(&relay->done) >= order)
+			return 0;
+		(void)nanosleep(&pause, NULL);
+	}
+	return ETIMEDOUT;
+}
+
+/* The check's cut: ends every connection through the relay. */
+static int
+relay_cut(
+	void *context_of)
+{
+	struct relay *relay;
+
+	relay = context_of;
+	atomic_store(&relay->cut, 1);
+	return relay_order(relay);
+}
+
+/* The check's stall: the answers stop, and go on. */
+static int
+relay_stall(
+	void *context_of,
+	int on)
+{
+	struct relay *relay;
+
+	relay = context_of;
+	atomic_store(&relay->stalled, on);
+	return relay_order(relay);
+}
+
+static struct relay *
+relay_start(
+	unsigned server_port)
+{
+	struct sockaddr_in address;
+	struct relay *relay;
+	socklen_t size;
+
+	relay = calloc(1, sizeof(*relay));
+	if (relay == NULL || pipe(relay->wake) != 0)
+		exit(2);
+	relay->server_port = server_port;
+	relay->listener = socket(AF_INET, SOCK_STREAM, 0);
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	size = sizeof(address);
+	if (relay->listener < 0 || bind(relay->listener, (struct sockaddr *)&address, size) != 0 ||
+	    listen(relay->listener, RELAY_PAIRS) != 0 ||
+	    getsockname(relay->listener, (struct sockaddr *)&address, &size) != 0)
+		exit(2);
+	relay->port = ntohs(address.sin_port);
+	if (pthread_create(&relay->thread, NULL, relay_run, relay) != 0)
+		exit(2);
+	return relay;
+}
+
+static void
+relay_end(
+	struct relay *relay)
+{
+	atomic_store(&relay->ending, 1);
+	(void)relay_order(relay);
+	(void)pthread_join(relay->thread, NULL);
+	(void)close(relay->listener);
+	(void)close(relay->wake[0]);
+	(void)close(relay->wake[1]);
+	free(relay);
+}
+
+/* The contract of every backend, in an empty folder of the share. */
+static void
+row_contract(
+	unsigned port)
+{
+	static unsigned rounds;
+	struct rf_check contract;
+	struct rf_asker asker;
+	struct relay *relay;
+	char folder[64];
+	int found;
+
+	relay = relay_start(port);
+	(void)snprintf(folder, sizeof(folder), "contract-%ld-%u", (long)getpid(), rounds++);
+	make_disk_folder(folder, 0755);
+	memset(&contract, 0, sizeof(contract));
+	contract.backend = &rf_smb_backend;
+	contract.target.host = "127.0.0.1";
+	contract.target.port = relay->port;
+	contract.target.user = account;
+	contract.target.domain = "";
+	contract.target.place = "files";
+	contract.target.folder = folder;
+	contract.target.key_file = "";
+	asker.ask = ask_password;
+	asker.context = NULL;
+	contract.asker = &asker;
+	contract.cut = relay_cut;
+	contract.stall = relay_stall;
+	contract.context = relay;
+	found = rf_backend_check(&contract);
+	printf("remote-smb-write: contract %s: %d failures\n", side(), found);
+	checks++;
+	failures += (unsigned long)found;
+	relay_end(relay);
 }
 
 /* Making: the names are made once, and a name that is there is left as it is. */
@@ -1512,6 +1829,9 @@ run_fake(void)
 	fake_configuration("small writes", small, 0);
 	fake_configuration("one credit", one, 0);
 	fake_configuration("three credits", three, 0);
+	server_start(&fake, plain);
+	row_contract((unsigned)fake.port);
+	server_stop(&fake);
 	row_rest();
 	row_rest_memory();
 	row_full_fake();
@@ -1537,6 +1857,7 @@ run_samba(void)
 	row_dead(samba_port, NULL);
 	row_close(samba_port);
 	row_full_samba(samba_port);
+	row_contract(samba_port);
 }
 
 int

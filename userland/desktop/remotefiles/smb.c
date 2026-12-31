@@ -391,7 +391,7 @@ smb_server_abilities(
 	abilities->read_best = facts.read_max;
 	abilities->write_best = facts.write_max;
 	abilities->name_max = SMB_NAME_MOST;
-	abilities->read_only = 1;
+	abilities->read_only = 0;
 }
 
 /* Tells each name of a folder. */
