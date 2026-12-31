@@ -37,12 +37,14 @@ kl_app_post(
 	return 0;
 }
 
+/* The clock stands still. */
 uint64_t
 kl_clock_us(void)
 {
 	return 0U;
 }
 
+/* The terminal's log lines are not shown. */
 void
 mikuterm_log(
 	const char *format,
@@ -50,11 +52,13 @@ mikuterm_log(
 {
 	va_list ap;
 
+	/* Takes the arguments and writes nothing. */
 	va_start(ap, format);
 	va_end(ap);
 	(void)format;
 }
 
+/* There is no cursor to hide. */
 void
 terminal_window_set_cursor_hidden(
 	struct terminal_window *window,
@@ -73,6 +77,8 @@ main(void)
 	test_tab_dimensions();
 	test_decoder_dimensions();
 	printf("rdp-tab-size-host-test: PASS\n");
+
+	/* Succeeded: both checks passed. */
 	return 0;
 }
 
@@ -101,6 +107,8 @@ test_tab_dimensions(void)
 	assert(rdp_tab_create("127.0.0.1", 4U, 4U, 1, NULL, 1U, &tab) == 0);
 	for (i = 0U; i < 16U; i++)
 		frame[i] = 0xFF112233U;
+
+	/* A frame of the tab's size is kept; an empty or too large one is refused. */
 	assert(rdp_tab_put_frame(tab, frame, 4U, 4U) == 0);
 	assert(rdp_tab_put_frame(tab, frame, 0U, 4U) == EINVAL);
 	assert(rdp_tab_put_frame(tab, frame, 4U, 0U) == EINVAL);
@@ -135,6 +143,7 @@ test_decoder_dimensions(void)
 	uint32_t dw;
 	uint32_t dh;
 
+	/* The software decoder starts, and refuses a picture of an unusable size. */
 	ctx = NULL;
 	assert(rdp_h264sw_decoder_ops.create(&ctx) == 0);
 	assert(ctx != NULL);
