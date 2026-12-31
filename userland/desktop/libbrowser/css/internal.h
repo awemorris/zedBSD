@@ -1824,6 +1824,8 @@ int css_wide_keyword(const struct css_token *token, struct css_value *value);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
+/* Parses a color as css_parse_color() does, and gives the space of its own it was written in (NULL: none), in the parse's arena. */
+int css_parse_color_spaced(struct css_parse *parse, const struct css_token *tokens, size_t count, uint32_t *color, const struct css_spaced_color **spaced);
 /*
  * Puts a color (0xAARRGGBB) in the place of each currentcolor inside the color functions of a value that compute with
  * it (color-mix(), contrast-color() and the relative colors): the token becomes #rrggbbaa, its text taken from the
