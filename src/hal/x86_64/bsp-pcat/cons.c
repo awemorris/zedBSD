@@ -18,7 +18,10 @@
  *
  * The screen looks as the loader's text screen does: the characters of
  * drivers/generic/text-draw.c in the middle of a white framebuffer, or 25
- * rows of the VGA text memory when there is no framebuffer to draw on.
+ * rows of the VGA text memory when there is no framebuffer to draw on.  When
+ * the loader left a record of its own text screen that matches the
+ * framebuffer and the grid, the console goes on from it without painting the
+ * screen.
  */
 
 #include <hal/hal.h>
@@ -34,6 +37,7 @@
 #include "drivers/platform/pcat/graphics/early-screen.h"
 #include "drivers/platform/pcat/graphics/splash.h"
 #include "early-log.h"
+#include "handoff-validation.h"
 
 #define VGA_MEMORY vga_memory
 #define VGA_INDEX	0x3d4U
@@ -90,6 +94,9 @@ static volatile uint32_t *framebuffer_pixels;
 _Static_assert(DRV_TEXT_COLUMNS == PCAT_EARLY_SCREEN_COLUMNS &&
     DRV_TEXT_ROWS <= PCAT_EARLY_SCREEN_ROWS,
     "the record holds every cell of the grid");
+_Static_assert(DRV_TEXT_COLUMNS == ZBL6_TEXT_SCREEN_COLUMNS &&
+    DRV_TEXT_ROWS == ZBL6_TEXT_SCREEN_ROWS,
+    "the loader's record holds the grid");
 
 /*
  * What the early console drew: the cells (the shadow of the screen), the
@@ -177,6 +184,8 @@ static void write_cell_locked(unsigned row, unsigned column, int character, uint
 static void update_cursor_locked(void);
 static void clear_row_locked(unsigned row);
 static void reset_locked(void);
+static int adopt_screen_locked(const struct zbl6_text_screen *record);
+static void erase_marks_locked(void);
 static void place_console_locked(void);
 static unsigned scroll_locked(void);
 static void newline_locked(void);
@@ -491,16 +500,19 @@ pcat_console_output_test_raw_state(
 }
 
 /*
- * Installs a simulated framebuffer of the given size and resets the console
- * over it, placed the way prekern_pcat_cons_init() places it.
+ * Installs a simulated framebuffer of the given size and starts the console
+ * over it, placed and started the way prekern_pcat_cons_init() does with a
+ * loud boot and the loader's record, or NULL.
  */
 static void
 console_test_install(
 	uint32_t *pixels,
 	unsigned width,
-	unsigned height)
+	unsigned height,
+	const struct zbl6_text_screen *record)
 {
 	struct console_output_token token;
+	int adopted;
 
 	/* Resets the simulated ownership and interrupt state. */
 	__atomic_store_n(&console_output_state, 0, __ATOMIC_RELAXED);
@@ -531,7 +543,9 @@ console_test_install(
 	framebuffer_cursor_drawn = 0;
 	console_fatal_painted = 0;
 	console_suspended = 0;
-	reset_locked();
+	adopted = adopt_screen_locked(record);
+	if (!adopted)
+		reset_locked();
 	console_output_unlock(token);
 }
 
@@ -548,7 +562,8 @@ pcat_console_output_test_reset(
 	console_test_install(
 	    pixels,
 	    PCAT_CONS_LEAST_WIDTH,
-	    PCAT_CONS_LEAST_HEIGHT);
+	    PCAT_CONS_LEAST_HEIGHT,
+	    NULL);
 }
 
 /*
@@ -561,7 +576,23 @@ pcat_console_output_test_reset_screen(
 	unsigned height)
 {
 	/* The text area is placed on the larger screen. */
-	console_test_install(pixels, width, height);
+	console_test_install(pixels, width, height, NULL);
+}
+
+/*
+ * Starts the fixture over a simulated framebuffer that holds the loader's
+ * screen, with the loader's text screen record or NULL.  The framebuffer's
+ * physical base is 0.
+ */
+void
+pcat_console_output_test_start(
+	uint32_t *pixels,
+	unsigned width,
+	unsigned height,
+	const struct zbl6_text_screen *record)
+{
+	/* Starts the console the way a loud boot does. */
+	console_test_install(pixels, width, height, record);
 }
 
 /*
@@ -746,9 +777,11 @@ prekern_pcat_cons_init(
 	uint64_t offset;
 	uint64_t pixel;
 	uint64_t pixel_count;
+	const struct zbl6_text_screen *record;
 	int logo;
 	int quiet;
 	int rgbx;
+	int adopted;
 
 	/* Acquires output ownership before selecting the rendering backend. */
 	token = console_output_lock();
@@ -807,8 +840,15 @@ prekern_pcat_cons_init(
 		}
 	}
 
-	/* Paints the screen and homes the cursor before releasing output ownership. */
-	reset_locked();
+	/*
+	 * Goes on from the loader's text screen when its record matches, else
+	 * paints the screen and homes the cursor, before releasing output
+	 * ownership.
+	 */
+	record = bsp_boot_text_screen();
+	adopted = adopt_screen_locked(record);
+	if (!adopted)
+		reset_locked();
 	console_output_unlock(token);
 
 }
@@ -876,6 +916,102 @@ framebuffer_usable(
 		return 0;
 
 	return 1;
+}
+
+/*
+ * Takes the loader's text screen as the console's own: the cells, the cursor
+ * and the pixels stay as the loader left them, but for the progress marks at
+ * the top right and the cursor's block.  Returns 0, having changed nothing,
+ * when there is no record, no framebuffer, or the record does not match what
+ * the console draws.  The caller holds the output ownership and has placed
+ * the grid.
+ */
+static int
+adopt_screen_locked(
+	const struct zbl6_text_screen *record)
+{
+	struct zbl6_text_grid grid;
+	unsigned row;
+	unsigned column;
+	unsigned index;
+	int valid;
+
+	/* Only a framebuffer drawn with the loader's characters can go on from its screen. */
+	if (record == NULL || framebuffer == NULL || framebuffer_pixels == NULL)
+		return 0;
+	if (!console_layout.gallant)
+		return 0;
+
+	/* Checks every field of the record against the grid the console would draw. */
+	grid.scale = console_layout.scale;
+	grid.columns = console_layout.columns;
+	grid.rows = console_layout.rows;
+	grid.left = console_layout.left;
+	grid.top = console_layout.top;
+	valid = zbl6_text_screen_valid(record, framebuffer, &grid);
+	if (!valid)
+		return 0;
+
+	/* The default presentation, with the cursor where the loader left it. */
+	current_attribute = 0x07U;
+	cursor_visible = 1;
+	cursor_row = record->cursor_row;
+	cursor_column = record->cursor_column;
+
+	/* The cells are the loader's characters; those past the grid are blank. */
+	for (index = 0; index < PCAT_EARLY_SCREEN_CELLS; index++)
+		early_screen.cells[index] = PCAT_EARLY_SCREEN_BLANK;
+	for (row = 0; row < console_rows; row++) {
+		for (column = 0; column < PCAT_CONS_COLUMNS; column++) {
+			early_screen.cells[row * PCAT_CONS_COLUMNS + column] =
+			    (uint16_t)(record->text[row][column] | ((uint16_t)current_attribute << 8));
+		}
+	}
+
+	/* Removes the progress marks, then shows the cursor. */
+	erase_marks_locked();
+	framebuffer_cursor_drawn = 0;
+	update_cursor_locked();
+
+	/* Succeeded: the screen goes on without being painted. */
+	return 1;
+}
+
+/*
+ * Paints over the progress marks of the loader and the kernel's entry at the
+ * top right and draws again the characters of the rows the painting reached;
+ * a cell under the loader's picture stays as painted.  The screen is at least
+ * 640x480.
+ */
+static void
+erase_marks_locked(
+	void)
+{
+	uint32_t letter;
+	uint32_t paper;
+	unsigned left;
+	unsigned row;
+	unsigned column;
+	unsigned cell_top;
+
+	/* Paints the corner the marks reach with the paper. */
+	left = console_surface.width - ZBL6_PROGRESS_MARKS_WIDTH;
+	drv_text_colors(0x07U, 0, &letter, &paper);
+	drv_text_fill(&console_surface, left, 0U, ZBL6_PROGRESS_MARKS_WIDTH, ZBL6_PROGRESS_MARKS_HEIGHT, paper);
+
+	/* Draws the characters of the rows that start above the painting's end. */
+	for (row = 0; row < console_rows; row++) {
+		cell_top = console_layout.top + row * console_layout.cell_height;
+		if (cell_top >= ZBL6_PROGRESS_MARKS_HEIGHT)
+			break;
+		for (column = 0; column < PCAT_CONS_COLUMNS; column++) {
+			/* A cell under the picture stays as painted. */
+			if ((early_screen.cells[row * PCAT_CONS_COLUMNS + column] & 0xffU) == DRV_TEXT_PICTURE)
+				continue;
+
+			cell_draw_locked(row, column, 0);
+		}
+	}
 }
 
 /*

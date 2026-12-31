@@ -12,7 +12,7 @@
  * -DKERN_CONSOLE_OUTPUT_TEST, and drives it from two threads that stand for
  * two CPUs (pcat_console_output_test_set_cpu).  One case per process:
  *
- *   pcat-cons-ownership-host-test T1 .. T23
+ *   pcat-cons-ownership-host-test T1 .. T26
  *
  * tests/pcat-cons-ownership-host-test.sh builds it, runs every case in a
  * process of its own under timeout, and runs the static checks of the call
@@ -79,6 +79,18 @@
  *   T23 a fatal report after a stop in the middle of a scroll keeps its first
  *       line, which starts without a newline
  *
+ * The loader's text screen record (T24..T26):
+ *
+ *   T24 a matching record is taken: the loader's pixels stay but for the
+ *       progress marks at the top right and the cursor, the cells and the
+ *       cursor are the loader's, printing goes on there, and a scroll leaves
+ *       the screen as the cells, the picture gone
+ *   T25 a record with any one field wrong is not taken: the screen is painted
+ *       white and the console starts at the top
+ *   T26 no record, a record of zeros (an older loader) and a framebuffer too
+ *       small for the console (with a matching record, where nothing is
+ *       written to it) start as before
+ *
  * The functions the fix adds are weak references, so the same test source
  * builds against a cons.c without them (the unfixed one): T1 and T2 then
  * report FAIL because the second CPU never gets the console.
@@ -91,6 +103,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "bootloader/include/amd64-handoff.h"
 #include "drivers/generic/text-draw.h"
 #include "drivers/platform/pcat/graphics/early-screen.h"
 
@@ -107,6 +120,7 @@ extern uint64_t pcat_console_output_test_raw_state(uint32_t *, uint32_t *) __att
 
 extern void pcat_console_output_test_reset(uint32_t *, size_t) __attribute__((weak));
 extern void pcat_console_output_test_reset_screen(uint32_t *, unsigned, unsigned) __attribute__((weak));
+extern void pcat_console_output_test_start(uint32_t *, unsigned, unsigned, const struct zbl6_text_screen *) __attribute__((weak));
 extern void pcat_console_output_test_suspend(void) __attribute__((weak));
 extern void pcat_console_output_test_debug_shown(int) __attribute__((weak));
 void pcat_cons_early_debug(const char *text, unsigned length);
@@ -131,6 +145,7 @@ static unsigned splash_stops;
 void drv_pcat_splash_stop(void) { splash_stops++; }
 void *kernel_putc;
 const void *bsp_boot_framebuffer(void) { return 0; }
+const struct zbl6_text_screen *bsp_boot_text_screen(void) { return 0; }
 void *hal_get_arch_handoff(void) { return 0; }
 void hal_irq_mask(unsigned i) { (void)i; }
 void hal_atomic_relax(void) { __builtin_ia32_pause(); }
@@ -1294,13 +1309,409 @@ t23(const char *name)
 	CHECK(differ == 0U, "%u pixels differ from the cells", differ);
 }
 
+/* The colour of the loader's picture, its mark beside the grid, and its runtime step's dim blocks. */
+#define PICTURE		0x00336699U
+#define KEEPSAKE	0x00123456U
+#define MARK_DIM	0x00404040U
+
+/* The physical base the fixture gives its framebuffer. */
+#define FIXTURE_BASE	0ULL
+
+/* The screen the loader would have left, without its progress marks. */
+static uint32_t loader_pixels[BIG_WIDTH * BIG_HEIGHT];
+
+/* Gives the record the checksum that makes its bytes add up to zero. */
+static void
+seal_record(struct zbl6_text_screen *screen)
+{
+	const uint8_t *bytes;
+	uint8_t sum;
+	size_t index;
+
+	screen->checksum = 0U;
+	bytes = (const uint8_t *)screen;
+	sum = 0U;
+	for (index = 0; index < sizeof(*screen); index++)
+		sum = (uint8_t)(sum + bytes[index]);
+	screen->checksum = (uint8_t)(0U - sum);
+}
+
+/* Puts a line of text into the record. */
+static void
+record_text(struct zbl6_text_screen *screen, unsigned row, unsigned column, const char *text)
+{
+	for (; *text != '\0'; text++)
+		screen->text[row][column++] = (uint8_t)*text;
+}
+
+/*
+ * Makes the record the loader would write for a screen of this size: two
+ * lines of text, a few characters under the progress marks' corner, a picture
+ * in the middle and the cursor on the fourth row.
+ */
+static void
+make_record(struct zbl6_text_screen *screen, unsigned width, unsigned height)
+{
+	struct drv_text_layout layout;
+	unsigned row;
+	unsigned column;
+
+	drv_text_layout_make(&layout, width, height);
+	memset(screen, 0, sizeof(*screen));
+	screen->magic = ZBL6_TEXT_SCREEN_MAGIC;
+	screen->version = ZBL6_TEXT_SCREEN_VERSION;
+	screen->size = sizeof(*screen);
+	screen->scale = layout.scale;
+	screen->columns = layout.columns;
+	screen->rows = layout.rows;
+	screen->left = layout.left;
+	screen->top = layout.top;
+	screen->cursor_row = 3U;
+	screen->cursor_column = 0U;
+	screen->framebuffer_base = FIXTURE_BASE;
+	screen->width = width;
+	screen->height = height;
+	screen->stride = width;
+	screen->format = ZBL6_FRAMEBUFFER_BGRX8888;
+	memset(screen->text, ' ', sizeof(screen->text));
+	record_text(screen, 0U, 0U, "zedBSD loader");
+	record_text(screen, 0U, 74U, "XY~");
+	record_text(screen, 1U, 0U, "Loading the kernel");
+	record_text(screen, 2U, 78U, "Z!");
+	for (row = 10U; row < 14U; row++)
+		for (column = 30U; column < 50U; column++)
+			screen->text[row][column] = 0U;
+	seal_record(screen);
+}
+
+/* Draws what the loader leaves on the screen; marks adds its progress marks at the top right. */
+static void
+draw_loader_screen(uint32_t *pixels, unsigned width, unsigned height, const struct zbl6_text_screen *screen, int marks)
+{
+	struct drv_text_layout layout;
+	struct drv_text_surface surface;
+	uint16_t cells[80];
+	unsigned row;
+	unsigned column;
+
+	drv_text_layout_make(&layout, width, height);
+	surface.pixels = pixels;
+	surface.width = width;
+	surface.height = height;
+	surface.stride = width;
+	surface.count = (uint64_t)width * height;
+	surface.rgbx = 0;
+	drv_text_fill(&surface, 0U, 0U, width, height, PAPER);
+	for (row = 0; row < layout.rows; row++) {
+		for (column = 0; column < 80U; column++)
+			cells[column] = (uint16_t)(0x0700U | screen->text[row][column]);
+		drv_text_draw(&surface, &layout, row, 0U, cells, 80U, 0);
+		for (column = 0; column < 80U; column++) {
+			if (screen->text[row][column] == 0U)
+				drv_text_fill(&surface, layout.left + column * layout.cell_width, layout.top + row * layout.cell_height,
+				    layout.cell_width, layout.cell_height, PICTURE);
+		}
+	}
+	drv_text_fill(&surface, 0U, height - 1U, 1U, 1U, KEEPSAKE);
+	if (marks) {
+		drv_text_fill(&surface, width - 136U, 0U, 136U, 40U, 0x000000U);
+		drv_text_fill(&surface, width - 128U, 8U, 24U, 16U, PAPER);
+		drv_text_fill(&surface, width - 128U, 50U, 8U, 6U, MARK_DIM);
+	}
+}
+
+/* Reports how many pixels differ from the loader's screen of the record with the cursor on it. */
+static unsigned
+loader_differs(const uint32_t *screen, unsigned width, unsigned height, const struct zbl6_text_screen *expected)
+{
+	struct drv_text_layout layout;
+	struct drv_text_surface surface;
+	uint16_t cell;
+	unsigned index;
+	unsigned differ;
+
+	draw_loader_screen(loader_pixels, width, height, expected, 0);
+	drv_text_layout_make(&layout, width, height);
+	surface.pixels = loader_pixels;
+	surface.width = width;
+	surface.height = height;
+	surface.stride = width;
+	surface.count = (uint64_t)width * height;
+	surface.rgbx = 0;
+	cell = (uint16_t)(0x0700U | expected->text[expected->cursor_row][expected->cursor_column]);
+	drv_text_draw(&surface, &layout, expected->cursor_row, expected->cursor_column, &cell, 1U, 1);
+	differ = 0;
+	for (index = 0; index < width * height; index++) {
+		if (screen[index] != loader_pixels[index])
+			differ++;
+	}
+	return differ;
+}
+
+/* Reports whether every cell of the record holds the loader's character, or a blank past the grid. */
+static unsigned
+cells_differ(const struct pcat_early_screen *record, const struct zbl6_text_screen *screen)
+{
+	unsigned row;
+	unsigned column;
+	unsigned differ;
+	uint16_t expected;
+
+	differ = 0;
+	for (row = 0; row < PCAT_EARLY_SCREEN_ROWS; row++) {
+		for (column = 0; column < PCAT_EARLY_SCREEN_COLUMNS; column++) {
+			expected = 0x0720U;
+			if (row < screen->rows)
+				expected = (uint16_t)(0x0700U | screen->text[row][column]);
+			if (record_cell(record, row, column) != expected)
+				differ++;
+		}
+	}
+	return differ;
+}
+
+/* Takes a matching record on a screen of the given size and prints on. */
+static void
+record_taken(const char *name, unsigned width, unsigned height)
+{
+	static struct zbl6_text_screen screen;
+	const struct pcat_early_screen *record;
+	unsigned differ;
+	unsigned index;
+	unsigned picture;
+
+	make_record(&screen, width, height);
+	draw_loader_screen(big_pixels, width, height, &screen, 1);
+	pcat_console_output_test_start(big_pixels, width, height, &screen);
+	record = pcat_console_output_test_early_screen();
+
+	/* Nothing is painted but the marks' corner and the cursor. */
+	differ = loader_differs(big_pixels, width, height, &screen);
+	CHECK(differ == 0U, "%ux%u: %u pixels differ from the loader's screen", width, height, differ);
+	differ = cells_differ(record, &screen);
+	CHECK(differ == 0U, "%ux%u: %u cells differ from the record", width, height, differ);
+	CHECK(record->cursor_row == 3U && record->cursor_column == 0U, "%ux%u: cursor %u,%u", width, height,
+	    record->cursor_row, record->cursor_column);
+	CHECK(record->drawn == 1U, "%ux%u: drawn %u", width, height, record->drawn);
+	CHECK((record_sequence(record) & 1U) == 0U, "%ux%u: sequence %u is odd", width, height, record_sequence(record));
+
+	/* The console's own output goes on from the loader's cursor, the picture kept. */
+	put_text("after\n");
+	record_text(&screen, 3U, 0U, "after");
+	screen.cursor_row = 4U;
+	differ = loader_differs(big_pixels, width, height, &screen);
+	CHECK(differ == 0U, "%ux%u: %u pixels differ after a line", width, height, differ);
+	differ = cells_differ(record, &screen);
+	CHECK(differ == 0U, "%ux%u: %u cells differ after a line", width, height, differ);
+
+	/* A scroll moves the loader's lines up and leaves no part of the picture. */
+	put_lines(40U);
+	big_pixels[(uint64_t)(height - 1U) * width] = PAPER;
+	differ = screen_differs(big_pixels, width, height, record, 1);
+	CHECK(differ == 0U, "%ux%u: %u pixels differ after a scroll", width, height, differ);
+	picture = 0;
+	for (index = 0; index < width * height; index++) {
+		if (big_pixels[index] == PICTURE)
+			picture++;
+	}
+	CHECK(picture == 0U, "%ux%u: %u pixels of the picture are left", width, height, picture);
+}
+
+static void
+t24(const char *name)
+{
+	if (pcat_console_output_test_start == NULL ||
+	    pcat_console_output_test_early_screen == NULL) {
+		printf("FAIL %s: cons.c has no record fixture\n", name);
+		failures++;
+		return;
+	}
+	pcat_console_output_test_set_cpu(0);
+
+	/* A large screen, and one where the marks reach the grid's first rows. */
+	record_taken(name, BIG_WIDTH, BIG_HEIGHT);
+	record_taken(name, 1024U, 768U);
+}
+
+/* Starts over a screen of the given record that must not be taken, and checks it starts from the top. */
+static void
+check_started_from_top(const char *name, const char *what, const struct zbl6_text_screen *screen)
+{
+	const struct pcat_early_screen *record;
+	unsigned index;
+	unsigned differ;
+	unsigned left;
+	unsigned cells;
+
+	for (index = 0; index < BIG_WIDTH * BIG_HEIGHT; index++)
+		big_pixels[index] = TEST_FILL;
+	pcat_console_output_test_start(big_pixels, BIG_WIDTH, BIG_HEIGHT, screen);
+	record = pcat_console_output_test_early_screen();
+
+	left = 0;
+	for (index = 0; index < BIG_WIDTH * BIG_HEIGHT; index++) {
+		if (big_pixels[index] == TEST_FILL)
+			left++;
+	}
+	CHECK(left == 0U, "%s: %u pixels were not painted", what, left);
+	cells = 0;
+	for (index = 0; index < PCAT_EARLY_SCREEN_CELLS; index++) {
+		if (record->cells[index] != 0x0720U)
+			cells++;
+	}
+	CHECK(cells == 0U, "%s: %u cells are not blank", what, cells);
+	CHECK(record->cursor_row == 0U && record->cursor_column == 0U, "%s: cursor %u,%u", what,
+	    record->cursor_row, record->cursor_column);
+	differ = screen_differs(big_pixels, BIG_WIDTH, BIG_HEIGHT, record, 1);
+	CHECK(differ == 0U, "%s: %u pixels differ from a blank screen", what, differ);
+}
+
+static void
+t25(const char *name)
+{
+	static const char *const cases[] = {
+		"magic", "version", "size", "checksum", "scale", "columns", "rows", "left", "top",
+		"cursor row", "huge cursor row", "cursor column", "huge cursor column", "framebuffer base",
+		"width", "height", "stride", "format", "control character", "delete character",
+		"high character", "last unused character"
+	};
+	static struct zbl6_text_screen screen;
+	unsigned index;
+
+	if (pcat_console_output_test_start == NULL ||
+	    pcat_console_output_test_early_screen == NULL) {
+		printf("FAIL %s: cons.c has no record fixture\n", name);
+		failures++;
+		return;
+	}
+	pcat_console_output_test_set_cpu(0);
+
+	/* The record the cases start from is taken, so each refusal is the case's own. */
+	make_record(&screen, BIG_WIDTH, BIG_HEIGHT);
+	draw_loader_screen(big_pixels, BIG_WIDTH, BIG_HEIGHT, &screen, 0);
+	pcat_console_output_test_start(big_pixels, BIG_WIDTH, BIG_HEIGHT, &screen);
+	CHECK((pcat_console_output_test_cell(0, 0) & 0xffU) == 'z', "the unchanged record was not taken");
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		make_record(&screen, BIG_WIDTH, BIG_HEIGHT);
+		switch (index) {
+		case 0:
+			screen.magic ^= 1U;
+			break;
+		case 1:
+			screen.version++;
+			break;
+		case 2:
+			screen.size--;
+			break;
+		case 3:
+			break;
+		case 4:
+			screen.scale = 2U;
+			break;
+		case 5:
+			screen.columns = 79U;
+			break;
+		case 6:
+			screen.rows = 33U;
+			break;
+		case 7:
+			screen.left++;
+			break;
+		case 8:
+			screen.top++;
+			break;
+		case 9:
+			screen.cursor_row = screen.rows;
+			break;
+		case 10:
+			screen.cursor_row = 0xffffffffU;
+			break;
+		case 11:
+			screen.cursor_column = 80U;
+			break;
+		case 12:
+			screen.cursor_column = 0xffffffffU;
+			break;
+		case 13:
+			screen.framebuffer_base += 0x1000U;
+			break;
+		case 14:
+			screen.width--;
+			break;
+		case 15:
+			screen.height--;
+			break;
+		case 16:
+			screen.stride++;
+			break;
+		case 17:
+			screen.format = ZBL6_FRAMEBUFFER_RGBX8888;
+			break;
+		case 18:
+			screen.text[0][0] = 0x1fU;
+			break;
+		case 19:
+			screen.text[1][2] = 0x7fU;
+			break;
+		case 20:
+			screen.text[0][79] = 0x80U;
+			break;
+		default:
+			screen.text[33][79] = 0xffU;
+			break;
+		}
+		seal_record(&screen);
+		if (index == 3)
+			screen.checksum++;
+		check_started_from_top(name, cases[index], &screen);
+	}
+}
+
+/* A framebuffer smaller than the marks' corner, in the middle of pixels that must stay. */
+static uint32_t small_pixels[120U * 48U + 2U * 4096U];
+
+static void
+t26(const char *name)
+{
+	static struct zbl6_text_screen screen;
+	unsigned index;
+	unsigned written;
+
+	if (pcat_console_output_test_start == NULL ||
+	    pcat_console_output_test_early_screen == NULL ||
+	    pcat_console_output_test_vga_cell == NULL) {
+		printf("FAIL %s: cons.c has no record fixture\n", name);
+		failures++;
+		return;
+	}
+	pcat_console_output_test_set_cpu(0);
+	check_started_from_top(name, "no record", NULL);
+	memset(&screen, 0, sizeof(screen));
+	check_started_from_top(name, "a record of zeros", &screen);
+
+	/* A screen the console does not draw on keeps every pixel, record or not. */
+	make_record(&screen, BIG_WIDTH, BIG_HEIGHT);
+	for (index = 0; index < sizeof(small_pixels) / sizeof(small_pixels[0]); index++)
+		small_pixels[index] = TEST_FILL;
+	pcat_console_output_test_start(small_pixels + 4096U, 120U, 48U, &screen);
+	hal_putc('Q');
+	written = 0;
+	for (index = 0; index < sizeof(small_pixels) / sizeof(small_pixels[0]); index++) {
+		if (small_pixels[index] != TEST_FILL)
+			written++;
+	}
+	CHECK(written == 0U, "%u pixels of a small screen were written", written);
+	CHECK(pcat_console_output_test_vga_cell(0, 0) == cell_of('Q'), "the character is not in the text memory");
+}
+
 int
 main(int argc, char **argv)
 {
 	const char *name;
 
 	if (argc < 2) {
-		printf("usage: %s T1..T23\n", argv[0]);
+		printf("usage: %s T1..T26\n", argv[0]);
 		return 2;
 	}
 	name = argv[1];
@@ -1350,6 +1761,12 @@ main(int argc, char **argv)
 		t22(name);
 	else if (strcmp(name, "T23") == 0)
 		t23(name);
+	else if (strcmp(name, "T24") == 0)
+		t24(name);
+	else if (strcmp(name, "T25") == 0)
+		t25(name);
+	else if (strcmp(name, "T26") == 0)
+		t26(name);
 	else {
 		printf("unknown case %s\n", name);
 		return 2;
