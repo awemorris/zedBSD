@@ -113,6 +113,8 @@ struct frame_load {
 	int referrer_policy;
 	/* A form's POST brought the response. */
 	int posted;
+	/* What followed ":~:" in the response's URL, which the document's URL is without (allocated; NULL: none). */
+	char *text_directive;
 	/* How the document is reached, for its navigation entry ("navigate", "reload" or "back_forward"). */
 	const char *navigation_type;
 	/* The policies a data:, blob: or navigated blank document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
@@ -1858,6 +1860,7 @@ frame_load_release(
 	free(load->referrer);
 	free(load->made_base);
 	free(load->made_referrer);
+	free(load->text_directive);
 	free(load);
 
 	/* Succeeded: neither loader nor heap retains this task record. */
@@ -4612,7 +4615,9 @@ frame_load_activate(
 	int picture;
 	enum dom_document_content content;
 	struct page_document_choice choice;
+	struct bind_text_arrival arrival;
 	const char *decided;
+	char *directive;
 	struct wb_buffer held;
 	const char *kept;
 	int differs;
@@ -4863,6 +4868,19 @@ frame_load_activate(
 		}
 	}
 
+	/* The document's URL is the response's without its fragment directive, which its window is given. */
+	directive = NULL;
+	if (load->response.url.data != NULL && !load->blank && !load->srcdoc && !load->made) {
+		error = net_url_take_directive((char *)load->response.url.data, &directive);
+		if (error != 0)
+			return error;
+		load->response.url.length = strlen((const char *)load->response.url.data);
+	}
+	if (directive != NULL) {
+		free(load->text_directive);
+		load->text_directive = directive;
+	}
+
 	/* Protect a not-yet-published Document, the executing realm, and its parent realm across every VM allocation. */
 	roots[0] = NULL;
 	roots[1] = NULL;
@@ -5061,6 +5079,15 @@ frame_load_activate(
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
+
+		/* The directive of its URL, before its scripts run (a framed document is never scrolled by it). */
+		if (load->text_directive != NULL) {
+			memset(&arrival, 0, sizeof(arrival));
+			arrival.directive = load->text_directive;
+			error = bind_window_set_text_arrival(window, &arrival);
+			if (error != 0)
+				goto release_roots;
+		}
 
 		/* The history entry the document took keeps whether a form's POST brought it. */
 		bind_session_set_posted(window, load->posted);
@@ -6654,7 +6681,7 @@ frame_load_finish(
 		return 0;
 
 	/* Its URL's fragment becomes its target (a frame of the page's thread does not scroll). */
-	error = bind_scroll_to_url_fragment(window, &present);
+	error = bind_scroll_to_url_fragment(window, 1, &present);
 	if (error != 0)
 		return error;
 	current = frame_load_current(load);
@@ -7854,7 +7881,7 @@ frame_highlight_styles(
 	int found;
 	int status;
 
-	/* A frame without highlights, selection and places find found takes no engine. */
+	/* A frame without highlights, selection, places find found and text a directive named takes no engine. */
 	*engine = NULL;
 	if (window == NULL)
 		return NULL;
@@ -7863,6 +7890,8 @@ frame_highlight_styles(
 		found = page_highlights_selection(page, window, &range);
 	if (found == 0)
 		found = page_find_marked(page, window->document);
+	if (found == 0)
+		found = bind_text_target_count(window) != 0U;
 	if (found == 0)
 		return NULL;
 

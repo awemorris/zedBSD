@@ -705,8 +705,10 @@ A change keeps the whole file on the disk until the server has it:
    change.
 3. **Release**: the bytes are flushed, the record says `CLOSED`, and one of two
    sender threads sends the file.  It writes into the server's file only while
-   that file is the version the change began from, and only the units whose
-   hash differs, then the size and the flush, sets the time on the open file,
+   that file is the version the change began from: first what the file grew by
+   past the server's end, then only the units whose hash differs, then the size
+   (cut only after another look at the open file) and the flush, sets the time
+   on the open file,
    and closes it.  The version becomes the change's own only from what the open
    file tells, when the size is one the change's writing can have left; a look
    at the name then checks that it shows that version.  A version that is not
@@ -715,6 +717,12 @@ A change keeps the whole file on the disk until the server has it:
    lost connection is tried again, after 1 second and then less often, at most
    every 30 seconds.  A blocked change is tried again once when it is synced or
    changed and released again.
+   A flush is given 20 seconds without progress, and one second more for each
+   MiB written since a flush last went well, at most ten minutes, as is a close
+   while something is unflushed.  A flush that is only late keeps the hashes,
+   so the next round asks for a flush again without sending the bytes again.
+   A change that stops blocked with only what the file grew by sent has the
+   server's file cut back, and its record says that nothing of it is there.
    A MODIFY does not wait for a slow call of the server: the call of the sender
    is given up and the open file is kept, to be closed later, for the version
    its close tells.  Only a close is waited for (at most 25 seconds).  A
@@ -724,8 +732,8 @@ A change keeps the whole file on the disk until the server has it:
    flush, then answers.  After 45 seconds it answers 0 when the sending went on
    in the last 15 seconds (the bytes are durable here and are still sent), else
    `ETIMEDOUT`; while the server is away, `ENETUNREACH`; a refusal, its errno.
-5. **A file that stays open and grows** is sent every 10 seconds: only the
-   whole 64 KiB units past what the server has.
+5. **A file that stays open and grows** is sent every 10 seconds: only what it
+   has past the server's end, up to its last whole 64 KiB unit.
 6. **When the server has it**, the record says `SENT`, the file moves back to
    the copies, and the name keeps the times the programs saw for as long as the
    server's version stays the same.
@@ -741,7 +749,15 @@ it:
 
 - A write into the server's file that stops in the middle (the connection
   lost, the daemon ending, the power lost, no room) leaves the server's file
-  partly old and partly new; the whole new bytes stay on this machine.
+  partly old and partly new; the whole new bytes stay on this machine.  But a
+  change that stops while only what the file grew by was sent, such as for
+  want of room, cuts the server's file back to its former size, so that it has
+  what it had.  That is not done once something was written over what was
+  there, without a connection, or by a later daemon; nor for a server that
+  says that it has no room only at the close.
+- What another appends to the server's file within the part being sent when
+  such a change stops, or between the look at the open file and the cut, is
+  cut off with it; an append past that part is found, and nothing is cut.
 - Another writer between the look at the version and the close may be mixed
   with the change; it is noticed only when the size differs.  So a rewrite of
   the same size by another while this machine writes is not seen.

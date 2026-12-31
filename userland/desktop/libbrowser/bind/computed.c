@@ -416,7 +416,21 @@ enum computed_property {
 	COMPUTED_MARKER_START,
 	COMPUTED_MARKER_MID,
 	COMPUTED_MARKER_END,
-	COMPUTED_LINE_BREAK
+	COMPUTED_LINE_BREAK,
+
+	/* The scroll timelines, hidden while they are not known (computed_timeline_shown()). */
+	COMPUTED_ANIMATION_TIMELINE,
+	COMPUTED_ANIMATION_RANGE_START,
+	COMPUTED_ANIMATION_RANGE_END,
+	COMPUTED_SCROLL_TIMELINE_NAME,
+	COMPUTED_SCROLL_TIMELINE_AXIS,
+	COMPUTED_VIEW_TIMELINE_NAME,
+	COMPUTED_VIEW_TIMELINE_AXIS,
+	COMPUTED_VIEW_TIMELINE_INSET,
+	COMPUTED_TIMELINE_SCOPE,
+	COMPUTED_ANIMATION_RANGE,
+	COMPUTED_SCROLL_TIMELINE,
+	COMPUTED_VIEW_TIMELINE
 };
 
 /* The parts of font-variant stand in the order css.h gives them. */
@@ -608,6 +622,10 @@ static int computed_scroll_snap_type(const struct css_style *style, struct wb_un
 static int computed_scroll_snap_align(const struct css_style *style, struct wb_units *out);
 static int computed_color_scheme(int bits, struct wb_units *out);
 static int computed_animation(const struct css_style *style, struct wb_units *out);
+static int computed_timeline_shown(int property);
+static int computed_timeline(const struct css_style *style, int property, struct wb_units *out);
+static int computed_timeline_name(const struct vm_string *name, struct wb_units *out);
+static int computed_timeline_shorthand(struct vm_heap *heap, const struct css_style *style, int property, struct wb_units *out);
 static int computed_transition(const struct css_style *style, struct wb_units *out);
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_box_shadow(const struct css_style *style, struct wb_units *out);
@@ -965,6 +983,15 @@ static const struct computed_entry computed_entries[] = {
 	{ "transition-behavior", COMPUTED_TRANSITION_BEHAVIOR },
 	{ "animation-fill-mode", COMPUTED_ANIMATION_FILL_MODE },
 	{ "animation-composition", COMPUTED_ANIMATION_COMPOSITION },
+	{ "animation-timeline", COMPUTED_ANIMATION_TIMELINE },
+	{ "animation-range-start", COMPUTED_ANIMATION_RANGE_START },
+	{ "animation-range-end", COMPUTED_ANIMATION_RANGE_END },
+	{ "scroll-timeline-name", COMPUTED_SCROLL_TIMELINE_NAME },
+	{ "scroll-timeline-axis", COMPUTED_SCROLL_TIMELINE_AXIS },
+	{ "view-timeline-name", COMPUTED_VIEW_TIMELINE_NAME },
+	{ "view-timeline-axis", COMPUTED_VIEW_TIMELINE_AXIS },
+	{ "view-timeline-inset", COMPUTED_VIEW_TIMELINE_INSET },
+	{ "timeline-scope", COMPUTED_TIMELINE_SCOPE },
 	{ "mix-blend-mode", COMPUTED_MIX_BLEND_MODE },
 	{ "zoom", COMPUTED_ZOOM },
 	{ "text-decoration", COMPUTED_TEXT_DECORATION },
@@ -1863,6 +1890,28 @@ computed_shown(
 	return 0;
 }
 
+/*
+ * Computes an element's style by the cascade alone where the host can, as
+ * the text a directive is looked for in is judged.  ENOENT when the element
+ * has none.
+ */
+int
+bind_element_style(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	int error;
+
+	/* The same style the engine's own questions read. */
+	error = computed_cascaded_style(window, element, style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style. */
+	return 0;
+}
+
 /* skipsContent(element): whether content-visibility skips the content of an element now (the prelude's innerText asks). */
 int
 bind_skips_content(
@@ -2317,8 +2366,10 @@ computed_order_make(
 
 	UNUSED_PARAMETER(argument);
 	computed_order_count = 0;
-	for (index = 0; index < COMPUTED_ENTRY_COUNT && computed_order_count < COMPUTED_ORDER_MAX; index++)
-		computed_order[computed_order_count++] = (uint16_t)index;
+	for (index = 0; index < COMPUTED_ENTRY_COUNT && computed_order_count < COMPUTED_ORDER_MAX; index++) {
+		if (computed_timeline_shown(computed_entries[index].property))
+			computed_order[computed_order_count++] = (uint16_t)index;
+	}
 	for (index = 0; index < COMPUTED_FALLBACK_COUNT && computed_order_count < COMPUTED_ORDER_MAX; index++)
 		computed_order[computed_order_count++] = (uint16_t)(COMPUTED_ORDER_FALLBACK | index);
 	qsort(computed_order, computed_order_count, sizeof(computed_order[0]), computed_order_compare);
@@ -2761,6 +2812,9 @@ static const struct computed_entry computed_specials[] = {
 	{ "-webkit-print-color-adjust", COMPUTED_PRINT_COLOR_ADJUST },
 	{ "-webkit-text-size-adjust", COMPUTED_TEXT_SIZE_ADJUST },
 	{ "animation", COMPUTED_ANIMATION },
+	{ "animation-range", COMPUTED_ANIMATION_RANGE },
+	{ "scroll-timeline", COMPUTED_SCROLL_TIMELINE },
+	{ "view-timeline", COMPUTED_VIEW_TIMELINE },
 	{ "transition", COMPUTED_TRANSITION },
 	{ "border-spacing", COMPUTED_BORDER_SPACING },
 	{ "overflow", COMPUTED_OVERFLOW },
@@ -3187,12 +3241,12 @@ computed_find(
 		index = computed_index_get(computed_special_slots, COMPUTED_SPECIAL_SLOTS, name, hash, computed_specials, sizeof(computed_specials[0]), 0);
 		if (index != COMPUTED_NO_ENTRY) {
 			*property = computed_specials[index].property;
-			return 1;
+			return computed_timeline_shown(*property);
 		}
 		index = computed_index_get(computed_find_slots, COMPUTED_FIND_SLOTS, name, hash, computed_entries, sizeof(computed_entries[0]), 0);
 		if (index != COMPUTED_NO_ENTRY) {
 			*property = computed_entries[index].property;
-			return 1;
+			return computed_timeline_shown(*property);
 		}
 		return 0;
 	}
@@ -3201,14 +3255,14 @@ computed_find(
 	for (index = 0; computed_specials[index].name != NULL; index++) {
 		if (vm_string_equal_ascii(name, computed_specials[index].name)) {
 			*property = computed_specials[index].property;
-			return 1;
+			return computed_timeline_shown(*property);
 		}
 	}
 	for (index = 0; computed_entries[index].name != NULL; index++) {
 		same = vm_string_equal_ascii(name, computed_entries[index].name);
 		if (same) {
 			*property = computed_entries[index].property;
-			return 1;
+			return computed_timeline_shown(*property);
 		}
 	}
 
@@ -3707,6 +3761,13 @@ computed_write(
 			if (error == 0)
 				error = computed_write(window, element, grid_parts[gi], out);
 		}
+		free(style);
+		return error;
+	}
+
+	/* A scroll timeline shorthand is its longhands put together. */
+	if (property == COMPUTED_ANIMATION_RANGE || property == COMPUTED_SCROLL_TIMELINE || property == COMPUTED_VIEW_TIMELINE) {
+		error = computed_timeline_shorthand(window->realm->heap, style, property, out);
 		free(style);
 		return error;
 	}
@@ -6844,8 +6905,23 @@ computed_write_keyword(
 			error = vm_string_append_units(style->animation_composition, out);
 		break;
 	case COMPUTED_ANIMATION:
-		error = computed_animation(style, out);
+		/* The shorthand cannot write a timeline or a range that is not initial. */
+		error = 0;
+		if (style->timelines == NULL)
+			error = computed_animation(style, out);
 		break;
+	case COMPUTED_ANIMATION_TIMELINE:
+	case COMPUTED_ANIMATION_RANGE_START:
+	case COMPUTED_ANIMATION_RANGE_END:
+	case COMPUTED_SCROLL_TIMELINE_NAME:
+	case COMPUTED_SCROLL_TIMELINE_AXIS:
+	case COMPUTED_VIEW_TIMELINE_NAME:
+	case COMPUTED_VIEW_TIMELINE_AXIS:
+	case COMPUTED_VIEW_TIMELINE_INSET:
+	case COMPUTED_TIMELINE_SCOPE:
+		error = computed_timeline(style, property, out);
+		break;
+
 	case COMPUTED_TRANSITION:
 		error = computed_transition(style, out);
 		break;
@@ -7271,6 +7347,203 @@ computed_anchor_names(
 			return error;
 	}
 	return 0;
+}
+
+/* Tells whether a property is one scripts may see: the scroll timelines' only while they are known. */
+static int
+computed_timeline_shown(
+	int property)
+{
+	/* Every other property is. */
+	if (property < COMPUTED_ANIMATION_TIMELINE || property > COMPUTED_VIEW_TIMELINE)
+		return 1;
+	return css_timelines_enabled();
+}
+
+/* Writes a longhand of the scroll timelines. */
+static int
+computed_timeline(
+	const struct css_style *style,
+	int property,
+	struct wb_units *out)
+{
+	const struct css_timeline_uses *uses;
+	const struct css_timeline_names *names;
+	const struct css_timeline_use *use;
+	const struct css_range_edge *edge;
+	const struct vm_string *const *list;
+	const unsigned char *axes;
+	struct css_timeline_text texts[2];
+	struct wb_units insets[2];
+	unsigned count;
+	unsigned at;
+	int slot;
+	int error;
+
+	/* The lists, and how many entries the property's has (0 for the initial value). */
+	uses = style->timelines;
+	names = style->timeline_names;
+	count = 0;
+	list = NULL;
+	axes = NULL;
+	edge = NULL;
+	switch (property) {
+	case COMPUTED_ANIMATION_TIMELINE:
+		count = uses != NULL ? uses->timeline_count : 0U;
+		break;
+	case COMPUTED_ANIMATION_RANGE_START:
+		count = uses != NULL ? uses->start_count : 0U;
+		edge = count != 0U ? uses->start : NULL;
+		break;
+	case COMPUTED_ANIMATION_RANGE_END:
+		count = uses != NULL ? uses->end_count : 0U;
+		edge = count != 0U ? uses->end : NULL;
+		break;
+	case COMPUTED_SCROLL_TIMELINE_NAME:
+		count = names != NULL ? names->scroll_count : 0U;
+		list = count != 0U ? names->scroll : NULL;
+		break;
+	case COMPUTED_VIEW_TIMELINE_NAME:
+		count = names != NULL ? names->view_count : 0U;
+		list = count != 0U ? names->view : NULL;
+		break;
+	case COMPUTED_TIMELINE_SCOPE:
+		if (names != NULL && names->scope_all != 0U)
+			return computed_ascii("all", out);
+		count = names != NULL ? names->scope_count : 0U;
+		list = count != 0U ? names->scope : NULL;
+		break;
+	case COMPUTED_SCROLL_TIMELINE_AXIS:
+		count = names != NULL ? names->scroll_axes : 0U;
+		axes = count != 0U ? names->scroll_axis : NULL;
+		break;
+	case COMPUTED_VIEW_TIMELINE_AXIS:
+		count = names != NULL ? names->view_axes : 0U;
+		axes = count != 0U ? names->view_axis : NULL;
+		break;
+	default:
+		count = names != NULL ? names->insets : 0U;
+		break;
+	}
+
+	/* The initial value. */
+	if (count == 0U) {
+		if (property == COMPUTED_ANIMATION_TIMELINE || property == COMPUTED_VIEW_TIMELINE_INSET)
+			return computed_ascii("auto", out);
+		if (property == COMPUTED_ANIMATION_RANGE_START || property == COMPUTED_ANIMATION_RANGE_END)
+			return computed_ascii("normal", out);
+		if (property == COMPUTED_SCROLL_TIMELINE_AXIS || property == COMPUTED_VIEW_TIMELINE_AXIS)
+			return computed_ascii("block", out);
+		return computed_ascii("none", out);
+	}
+
+	/* Each entry. */
+	wb_units_init(&insets[0]);
+	wb_units_init(&insets[1]);
+	error = 0;
+	for (at = 0; at < count && error == 0; at++) {
+		if (at > 0U)
+			error = computed_ascii(", ", out);
+		if (error != 0)
+			break;
+		insets[0].length = 0;
+		insets[1].length = 0;
+		if (property == COMPUTED_ANIMATION_TIMELINE) {
+			use = &uses->timelines[at];
+			for (slot = 0; slot < 2 && error == 0 && use->kind == CSS_TIMELINE_VIEW; slot++)
+				error = computed_length(&use->inset[slot], &insets[slot]);
+		} else if (property == COMPUTED_VIEW_TIMELINE_INSET) {
+			for (slot = 0; slot < 2 && error == 0; slot++)
+				error = computed_length(&names->inset[at][slot], &insets[slot]);
+		} else if (edge != NULL && edge[at].name != CSS_RANGE_NORMAL) {
+			error = computed_length(&edge[at].offset, &insets[0]);
+		}
+		if (error != 0)
+			break;
+		for (slot = 0; slot < 2; slot++) {
+			texts[slot].units = insets[slot].data;
+			texts[slot].length = insets[slot].length;
+		}
+		if (property == COMPUTED_ANIMATION_TIMELINE) {
+			use = &uses->timelines[at];
+			error = css_timeline_write_use(use->kind, use->scroller, use->axis, use->name, texts, out);
+		} else if (property == COMPUTED_VIEW_TIMELINE_INSET) {
+			error = css_timeline_write_inset(texts, out);
+		} else if (edge != NULL) {
+			error = css_timeline_write_edge(edge[at].name, &texts[0], property == COMPUTED_ANIMATION_RANGE_START, out);
+		} else if (axes != NULL) {
+			error = css_timeline_write_axis(axes[at], out);
+		} else {
+			error = computed_timeline_name(list[at], out);
+		}
+	}
+	wb_units_release(&insets[0]);
+	wb_units_release(&insets[1]);
+	return error;
+}
+
+/* Writes a timeline's name, none for no name. */
+static int
+computed_timeline_name(
+	const struct vm_string *name,
+	struct wb_units *out)
+{
+	/* none or the identifier. */
+	if (name == NULL)
+		return computed_ascii("none", out);
+	return css_serialize_ident(name, out);
+}
+
+/* Writes a shorthand of the scroll timelines from its longhands' values; empty when they cannot be one value. */
+static int
+computed_timeline_shorthand(
+	struct vm_heap *heap,
+	const struct css_style *style,
+	int property,
+	struct wb_units *out)
+{
+	static const int scroll[] = { COMPUTED_SCROLL_TIMELINE_NAME, COMPUTED_SCROLL_TIMELINE_AXIS };
+	static const int view[] = { COMPUTED_VIEW_TIMELINE_NAME, COMPUTED_VIEW_TIMELINE_AXIS, COMPUTED_VIEW_TIMELINE_INSET };
+	static const int range[] = { COMPUTED_ANIMATION_RANGE_START, COMPUTED_ANIMATION_RANGE_END };
+	const int *longhands;
+	const char *name;
+	struct css_timeline_text texts[3];
+	struct wb_units values[3];
+	unsigned count;
+	unsigned at;
+	int found;
+	int error;
+
+	/* The longhands of the shorthand. */
+	longhands = range;
+	name = "animation-range";
+	count = 2U;
+	if (property == COMPUTED_SCROLL_TIMELINE) {
+		longhands = scroll;
+		name = "scroll-timeline";
+	} else if (property == COMPUTED_VIEW_TIMELINE) {
+		longhands = view;
+		name = "view-timeline";
+		count = 3U;
+	}
+
+	/* Their values. */
+	error = 0;
+	for (at = 0; at < 3U; at++)
+		wb_units_init(&values[at]);
+	for (at = 0; at < count && error == 0; at++) {
+		error = computed_timeline(style, longhands[at], &values[at]);
+		texts[at].units = values[at].data;
+		texts[at].length = values[at].length;
+	}
+
+	/* Put together. */
+	found = 0;
+	if (error == 0)
+		error = css_timeline_join(heap, name, texts, count, out, &found);
+	for (at = 0; at < 3U; at++)
+		wb_units_release(&values[at]);
+	return error;
 }
 
 /*

@@ -991,6 +991,8 @@ static int list_vt_left_out(const struct list_walk *walk, const struct layout_bo
 static int list_vt_inline_left_out(const struct list_walk *walk, const struct layout_box *node, const struct layout_box *block);
 static void list_vt_image(struct list_walk *walk, const struct layout_box *box);
 static int list_vt_paint(struct list_walk *walk, const struct layout_box *capture);
+static void list_vt_group_open(struct list_walk *walk, const struct layout_stack_entry *turn);
+static void list_vt_group_close(struct list_walk *walk);
 static void list_background_image(struct list_walk *walk, const struct layout_box *box, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, const struct layout_box *origin_box);
 static void list_background_origin(const struct layout_box *box, int origin, const struct list_area *area, struct list_area *placed);
 static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, uint32_t tint);
@@ -20798,6 +20800,47 @@ list_vt_blocked(
 }
 
 /*
+ * Opens the group of an inline box's turn (a filter's and the like) in the
+ * walk that paints what is captured: it opens no groups for the layers, and
+ * the lines of an inline box make none for the box whose turn they paint.
+ */
+static void
+list_vt_group_open(
+	struct list_walk *walk,
+	const struct layout_stack_entry *turn)
+{
+	const struct layout_box *box;
+	int grouped;
+
+	/* Only an inline box's turn that paints, of a box with a group of its own. */
+	box = turn->box;
+	if (box->kind != LAYOUT_INLINE || turn->part == LAYOUT_STACK_BACKGROUND)
+		return;
+	grouped = list_effect_grouped(walk, box);
+	if (!grouped || walk->error != 0)
+		return;
+
+	/* The group, held so that the lines leave the box's opacity to it. */
+	walk->group_items[walk->group_depth] = walk->list->items.count;
+	list_group_begin(walk, box);
+	walk->groups[walk->group_depth++] = box;
+}
+
+/* Ends the group list_vt_group_open opened, if it opened one. */
+static void
+list_vt_group_close(
+	struct list_walk *walk)
+{
+	const struct layout_box *box;
+
+	if (walk->group_depth == 0)
+		return;
+	walk->group_depth--;
+	box = walk->groups[walk->group_depth];
+	list_group_end(walk, walk->group_items[walk->group_depth], box, NULL, 1, box->style->opacity);
+}
+
+/*
  * Paints the page's live content (capture NULL: all of it but the named boxes, over its canvas) or one named box
  * with what is inside it, into the walk's list in the document's coordinates.
  */
@@ -20855,11 +20898,13 @@ list_vt_paint(
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
 			clips = list_layer_clips(&sub, layer, NULL, NULL);
+			list_vt_group_open(&sub, turn);
 			first = sub.list->items.count;
 			list_layer_turn(&sub, turn);
 			list_layer_scale(&sub, first, layer, NULL);
 			if (fade < 1.0f)
 				list_fade(&sub, first, fade);
+			list_vt_group_close(&sub);
 			while (clips > 0) {
 				list_unclip(&sub);
 				clips--;
@@ -20905,6 +20950,7 @@ list_vt_paint(
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
 			clips = list_layer_clips(&sub, layer, capture, NULL);
+			list_vt_group_open(&sub, turn);
 			first = sub.list->items.count;
 			if (layer->kind == LAYOUT_INLINE || layer->kind == LAYOUT_REPLACED)
 				list_layer_turn(&sub, turn);
@@ -20913,6 +20959,7 @@ list_vt_paint(
 			list_layer_scale(&sub, first, layer, capture);
 			if (fade < 1.0f)
 				list_fade(&sub, first, fade);
+			list_vt_group_close(&sub);
 			while (clips > 0) {
 				list_unclip(&sub);
 				clips--;

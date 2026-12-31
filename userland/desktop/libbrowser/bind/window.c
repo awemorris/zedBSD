@@ -5810,6 +5810,7 @@ window_release(
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->declared_policy);
+	bind_window_release_text_target(window);
 	free(window->worker_url);
 	free(window->top_navigation);
 	free(window->top_navigation_post);
@@ -5917,6 +5918,7 @@ window_trace(
 	vm_heap_visit(heap, &window->selection_hook);
 	vm_heap_visit(heap, &window->highlight_hook);
 	bind_highlights_trace(heap, window);
+	bind_text_target_trace(heap, window);
 	vm_heap_visit(heap, &window->window_wrapper);
 	vm_heap_visit(heap, &window->frame_proxy_maker);
 	vm_heap_visit(heap, &window->attribute_navigator);

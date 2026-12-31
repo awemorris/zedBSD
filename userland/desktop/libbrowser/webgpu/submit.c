@@ -13,13 +13,14 @@
  * Either way every command buffer it lists is used up.
  */
 
+#include "webgpu/draw.h"
 #include "webgpu/encoder.h"
 
 #include "webgpu/backend.h"
 #include "webgpu/session.h"
 
 static int webgpu_submit_allowed(struct webgpu_device *device, struct webgpu_commands *const *commands, uint32_t count);
-static int webgpu_submit_resources_allowed(struct webgpu_device *device, const struct webgpu_commands *commands);
+static int webgpu_submit_resources_allowed(struct webgpu_device *device, const struct webgpu_steps *steps);
 
 /*
  * Runs command buffers on the queue, as submit does.  A lost device runs
@@ -93,7 +94,7 @@ webgpu_submit_allowed(
 			return 0;
 		}
 
-		allowed = webgpu_submit_resources_allowed(device, commands[index]);
+		allowed = webgpu_submit_resources_allowed(device, &commands[index]->steps);
 		if (allowed == 0)
 			return 0;
 	}
@@ -102,21 +103,23 @@ webgpu_submit_allowed(
 	return 1;
 }
 
-/* Tells whether everything a command buffer uses is free for the queue, raising the first that is not. */
+/* Tells whether everything a list of commands uses is free for the queue, raising the first that is not. */
 static int
 webgpu_submit_resources_allowed(
 	struct webgpu_device *device,
-	const struct webgpu_commands *commands)
+	const struct webgpu_steps *steps)
 {
+	const struct webgpu_bundle *bundle;
 	struct webgpu_object **held;
 	struct webgpu_object *object;
 	char name[WEBGPU_NAME_ROOM];
 	size_t index;
 	int free_to_use;
+	int allowed;
 
-	/* The list names each buffer, texture and query set its commands use. */
-	for (index = 0; index < commands->steps.used.count; index++) {
-		held = wb_vector_at(&commands->steps.used, index);
+	/* The list names each buffer, texture, query set and bundle its commands use. */
+	for (index = 0; index < steps->used.count; index++) {
+		held = wb_vector_at(&steps->used, index);
 		object = *held;
 		switch (object->kind) {
 		case WEBGPU_KIND_BUFFER:
@@ -137,6 +140,14 @@ webgpu_submit_resources_allowed(
 				webgpu_report(device, WEBGPU_ERROR_VALIDATION, "submit: %s is destroyed", name);
 				return 0;
 			}
+
+			break;
+		case WEBGPU_KIND_BUNDLE:
+			/* What a bundle names is used by the pass that executes it; its list names no bundle. */
+			bundle = (const struct webgpu_bundle *)object;
+			allowed = webgpu_submit_resources_allowed(device, &bundle->steps);
+			if (allowed == 0)
+				return 0;
 
 			break;
 		default:

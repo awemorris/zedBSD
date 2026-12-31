@@ -606,6 +606,8 @@ KERN_SOURCES += \
 	src/drivers/gpu/compiler/spirv.c \
 	src/drivers/gpu/compiler/optimize.c \
 	src/drivers/gpu/i915/vk/vk-codec.c \
+	src/drivers/gpu/video/vp9-picture.c \
+	src/drivers/gpu/video/vp9-tables.c \
 	src/drivers/generic/backlight.c
 KERN_CPPFLAGS += \
 	-DCONFIG_GPU_JOB_RESERVATION_MS=$(CONFIG_GPU_JOB_RESERVATION_MS) \

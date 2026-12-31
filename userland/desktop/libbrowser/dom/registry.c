@@ -19,53 +19,6 @@
  */
 
 #include "dom/dom.h"
-#include "userland/desktop/portable.h"
-
-#include <stdlib.h>
-#include <string.h>
-
-/*
- * Whether the environment asks for the scoped registries: -1 until it is
- * first asked, then 0 or 1 for the life of the program.  Any thread may be
- * the first to ask, so it is read and written through portable_atomic.
- */
-static int registry_wanted = -1;
-
-/*
- * Tells whether the environment variable BROWSER_SCOPED_REGISTRY is 1,
- * which alone shows scripts the members of scoped custom element
- * registries: they stay hidden until all of them are there.  The
- * environment is read at the first call.
- */
-int
-dom_registry_wanted(
-	void)
-{
-	const char *text;
-	int wanted;
-	int differs;
-
-	/* Read once. */
-	wanted = portable_atomic_load(&registry_wanted, PORTABLE_RELAXED);
-	if (wanted >= 0)
-		return wanted;
-
-	/* Only the value 1 asks for it. */
-	wanted = 0;
-	text = getenv("BROWSER_SCOPED_REGISTRY");
-	if (text != NULL) {
-		/* Compares the value with the one that shows the members. */
-		differs = strcmp(text, "1");
-		if (differs == 0)
-			wanted = 1;
-	}
-
-	/* Keeps the answer. */
-	portable_atomic_store(&registry_wanted, wanted, PORTABLE_RELAXED);
-
-	/* Reports whether the members are shown. */
-	return wanted;
-}
 
 /*
  * Gives the custom element registry of a document, an element or a shadow
@@ -223,4 +176,62 @@ dom_registry_adopt(
 	/* Everywhere else it holds none, which gives it the new document's global one, or null without a window. */
 	node->flags &= ~(DOM_NODE_REGISTRY_OWN | DOM_NODE_REGISTRY_KEEP);
 	*field = NULL;
+}
+
+/*
+ * Gives an element or a shadow root the registry of the node it is built
+ * under: a scoped or the null one of parent's own, else none of its own,
+ * which gives it its document's global one.  The null registry it takes is
+ * not kept.  Nothing is done, and nothing allocated, when neither holds one.
+ */
+void
+dom_registry_inherit(
+	struct dom_node *node,
+	const struct dom_node *parent)
+{
+	struct dom_element *element;
+	struct dom_shadow_root *root;
+	struct vm_object *own;
+
+	/* Most nodes have none of their own, and nothing to take. */
+	if (((node->flags | parent->flags) & DOM_NODE_REGISTRY_OWN) == 0U)
+		return;
+
+	/* A parent with a registry of its own gives it, the null one too. */
+	if ((parent->flags & DOM_NODE_REGISTRY_OWN) != 0U) {
+		own = dom_registry_of(parent);
+		dom_registry_set(node, own, 0);
+		return;
+	}
+
+	/* The node gives up its own, which the parent does not have. */
+	if (node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)node;
+		element->registry = NULL;
+	} else {
+		root = dom_shadow_of(node);
+		if (root == NULL)
+			return;
+		root->registry = NULL;
+	}
+	node->flags &= ~(DOM_NODE_REGISTRY_OWN | DOM_NODE_REGISTRY_KEEP);
+}
+
+/*
+ * Gives an element a parser made the registry of the node it is built under.
+ * One whose tag named the customelementregistry attribute (named) has the
+ * null registry instead, and keeps it wherever it moves.
+ */
+void
+dom_registry_parsed(
+	struct dom_element *element,
+	const struct dom_node *parent,
+	int named)
+{
+	/* The registry of the place it is built. */
+	dom_registry_inherit(&element->node, parent);
+
+	/* The attribute takes it away again. */
+	if (named)
+		dom_registry_set(&element->node, NULL, 1);
 }

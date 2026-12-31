@@ -537,12 +537,15 @@ clone_shadow(
 	made->declarative = root->declarative;
 
 	/*
-	 * A scoped or null registry of the source's root goes with it.  A template's declarative root holds none: by the
-	 * standard its copy would have the null registry, but it is left with its document's global one here, so that the
-	 * parts in it work.
+	 * A scoped or null registry of the source's root goes with it.  A global one is the copy's document's global one,
+	 * never that document's scoped one, which the new root was given: it is null there.  A template's declarative root
+	 * holds none: by the standard its copy would have the null registry, but it is left with its document's global one
+	 * here, so that the parts in it work.
 	 */
 	if ((root->node.flags & DOM_NODE_REGISTRY_OWN) != 0U)
 		dom_registry_set(&made->node, root->registry, (root->node.flags & DOM_NODE_REGISTRY_KEEP) != 0U);
+	else if ((made->node.document->node.flags & DOM_NODE_REGISTRY_OWN) != 0U)
+		dom_registry_set(&made->node, NULL, 0);
 
 	/* Succeeded: the children of the source's root are to be copied into it. */
 	*destination = &made->node;
