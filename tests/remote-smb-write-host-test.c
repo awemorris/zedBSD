@@ -67,6 +67,7 @@ static const char *peer_script;
 static const char *password_path;
 static const char *password_text;
 static const char *account;
+static const char *local_account;
 static char fake_password_path[PATH_SIZE];
 static unsigned samba_port;
 static int samba;
@@ -1380,7 +1381,7 @@ run_fake(void)
 	void *server;
 
 	/* The peer signs in as the local account. */
-	(void)snprintf(peer_user, sizeof(peer_user), "%s:%s", account, PASSWORD);
+	(void)snprintf(peer_user, sizeof(peer_user), "%s:%s", local_account, PASSWORD);
 	peered[0] = "--user";
 	peered[1] = peer_user;
 	peered[2] = NULL;
@@ -1448,13 +1449,15 @@ main(
 	entry = getpwuid(getuid());
 	if (entry == NULL)
 		return 2;
-	account = strdup(entry->pw_name);
+	local_account = strdup(entry->pw_name);
+	account = local_account;
 	if (argc == 6 && strcmp(argv[1], "fake") == 0) {
 		server_script = argv[2];
 		directory = argv[3];
 		share_root = argv[4];
 		peer_script = argv[5];
 		(void)snprintf(share_option, sizeof(share_option), "files=%s", share_root);
+		account = "kei";
 		password_text = PASSWORD;
 
 		/* The peer reads the password from a file of its own. */
