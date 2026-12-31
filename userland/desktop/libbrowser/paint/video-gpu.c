@@ -345,6 +345,10 @@ video_gpu_draw(
 	push[22] = kept->opacity;
 	memcpy(&push[24], video->chroma, sizeof(video->chroma));
 
+	/* Whether the picture's rows are read down the target's columns (the luma row's spare value). */
+	if (kept->swapped)
+		push[23] = 1.0f;
+
 	/* Draws the unit square's six corners, which the shader places. */
 	offset = 0U;
 	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, videos->pipelines[kept->round]);

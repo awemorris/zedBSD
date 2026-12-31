@@ -87,6 +87,31 @@ rdp_clip_init(
 }
 
 /*
+ * Starts the server's side: sends its capabilities and the monitor ready
+ * message.  The clipboard is ready once the client's first format list comes.
+ */
+int
+rdp_clip_start(
+	struct rdp_clip *clip)
+{
+	int error;
+
+	/* From here on this state is the server's. */
+	clip->server = 1;
+	error = send_caps(clip);
+	if (error != RDP_OK)
+		return error;
+
+	/* Asks the client to answer with its formats. */
+	error = send_message(clip, CLIP_MSG_MONITOR_READY, 0U, NULL, 0U);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the start is out. */
+	return RDP_OK;
+}
+
+/*
  * Takes one whole message of the channel.
  *
  * A message that does not add up is dropped, except that a format list is
@@ -135,7 +160,8 @@ rdp_clip_feed(
 	error = RDP_OK;
 	switch (type) {
 	case CLIP_MSG_MONITOR_READY:
-		if (bad == 0)
+		/* Only a server sends it, so the server's side does not take it. */
+		if (bad == 0 && clip->server == 0)
 			error = take_monitor_ready(clip);
 		break;
 	case CLIP_MSG_CAPS:
@@ -478,6 +504,17 @@ take_format_list(
 	error = send_message(clip, CLIP_MSG_FORMAT_LIST_RESPONSE, response, NULL, 0U);
 	if (error != RDP_OK)
 		return error;
+
+	/* The client's first list ends the server's initialization: what the server holds is listed now. */
+	if (clip->server != 0 && clip->ready == 0) {
+		clip->ready = 1;
+		if (clip->local_text != 0) {
+			error = send_format_list(clip);
+			if (error != RDP_OK)
+				return error;
+		}
+		clip->ops->ready(clip->ctx);
+	}
 	clip->ops->offer(clip->ctx, has_text);
 
 	/* Succeeded: the offer is taken. */

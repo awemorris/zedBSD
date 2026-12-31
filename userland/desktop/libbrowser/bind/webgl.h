@@ -54,7 +54,7 @@ const struct img_bitmap *bind_webgl_shown_picture(struct bind_webgl *webgl, int 
  */
 const struct img_bitmap *bind_webgl_picture(struct vm_realm *realm, struct bind_webgl *webgl);
 
-/* The canvas's width or height was set: the context starts again at the new size, its picture transparent. */
+/* The canvas's width or height was set: at a new size the context starts again, its picture transparent. */
 void bind_webgl_reset(struct vm_realm *realm, struct bind_webgl *webgl);
 
 /* The rendering update: gives the page what the window's contexts drew.  0, or ENOMEM. */

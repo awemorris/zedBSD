@@ -892,12 +892,6 @@ memory_refused(void)
 		"@compute @workgroup_size(1) fn main() { s[0] = s[1]; }\n",
 		ENOTSUP, WGSL_EMIT_LATER);
 
-	/* The compound assignments come with the operators' writes. */
-	emit_refused("compound",
-		"@group(0) @binding(0) var<storage, read_write> s: array<u32>;\n"
-		"@compute @workgroup_size(1) fn main() { s[0] += 1u; }\n",
-		ENOTSUP, WGSL_EMIT_LATER);
-
 	/* Workgroup memory comes later. */
 	emit_refused("workgroup",
 		"var<workgroup> w: u32;\n"

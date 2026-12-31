@@ -331,8 +331,9 @@ bind_webgl_picture(
 }
 
 /*
- * The canvas's width or height was set: the drawing buffer is made again at
- * that size, even when it is the same, and the picture is transparent.
+ * The canvas's width or height was set: at a new size the drawing buffer is
+ * made again at that size and the picture is transparent; at the same size
+ * nothing changes, neither the picture nor the context's state.
  */
 void
 bind_webgl_reset(
@@ -343,9 +344,11 @@ bind_webgl_reset(
 	int width;
 	int height;
 
-	/* The buffer of a context still open. */
+	/* The buffer of a context still open, when the size is another one. */
 	if (webgl->record != NULL) {
 		bind_canvas_size(webgl->element, &width, &height);
+		if ((uint32_t)width == webgl->record->width && (uint32_t)height == webgl->record->height)
+			return;
 		webgl_size_apply(webgl, (uint32_t)width, (uint32_t)height);
 	}
 
@@ -357,7 +360,9 @@ bind_webgl_reset(
 
 /*
  * The rendering update: each context of the window that drew gives the page
- * its picture.  0, or ENOMEM.
+ * its picture.  A canvas outside the document is not composited: it keeps
+ * what it drew, and stays noted until an update finds it inside.  0, or
+ * ENOMEM.
  */
 int
 bind_webgl_deliver(
@@ -365,6 +370,8 @@ bind_webgl_deliver(
 {
 	struct webgl_record *record;
 	uint32_t round;
+	int connected;
+	int waiting;
 	int status;
 	int error;
 	int result;
@@ -379,6 +386,7 @@ bind_webgl_deliver(
 
 	/* One noted record after another; the lock is let go while the layer works. */
 	result = 0;
+	waiting = 0;
 	for (;;) {
 		for (record = webgl_records; record != NULL; record = record->next) {
 			if (record->window != window || !record->noted)
@@ -389,8 +397,15 @@ bind_webgl_deliver(
 		}
 		if (record == NULL)
 			break;
-		record->noted = 0;
 		record->round = round;
+
+		/* A canvas outside the document keeps its note and its drawing. */
+		connected = dom_is_connected(&record->body->element->node);
+		if (!connected) {
+			waiting = 1;
+			continue;
+		}
+		record->noted = 0;
 		wb_static_mutex_unlock(&webgl_lock);
 
 		status = webgl_present(record);
@@ -400,6 +415,10 @@ bind_webgl_deliver(
 		(void)wb_static_mutex_lock(&webgl_lock);
 	}
 	wb_static_mutex_unlock(&webgl_lock);
+
+	/* What waits is looked at again by a later update, and asks for none of its own. */
+	if (waiting)
+		window->webgl_noted = 1;
 
 	/* Succeeded: every picture that could be given was. */
 	return result;

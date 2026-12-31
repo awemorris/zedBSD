@@ -363,6 +363,7 @@ emit_tables(
 	emitter->values = glsl_alloc(&emitter->arena, nodes * sizeof(*emitter->values));
 	emitter->paths = glsl_alloc(&emitter->arena, nodes * sizeof(*emitter->paths));
 	emitter->handles = glsl_alloc(&emitter->arena, nodes * sizeof(*emitter->handles));
+	emitter->arguments = glsl_alloc(&emitter->arena, nodes * sizeof(*emitter->arguments));
 	emitter->effects = glsl_alloc(&emitter->arena, nodes * sizeof(*emitter->effects));
 }
 
@@ -371,11 +372,11 @@ static void
 emit_main(
 	struct wgsl_emitter *emitter)
 {
-	const struct wgsl_node *function;
 	uint32_t operands[3];
 	uint32_t void_type;
 	uint32_t function_type;
 	uint32_t label;
+	uint32_t result;
 
 	/* The type of a function of nothing that gives nothing. */
 	operands[0] = 0U;
@@ -391,15 +392,15 @@ emit_main(
 	label = glsl_module_id(&emitter->module);
 	wgsl_emit_block(emitter, label);
 
-	/* The values the entry point's parameters have. */
+	/* The values the entry point's parameters have, and the private variables' first values. */
 	wgsl_emit_inputs(emitter);
+	wgsl_emit_privates(emitter);
 
-	/* The statements of the function's body. */
-	function = &emitter->tree->nodes[emitter->request->entry->function];
-	wgsl_emit_statements(emitter, emitter->tree->nodes[function->c].a);
+	/* The entry point's body, written as a call's is. */
+	result = wgsl_emit_body(emitter, emitter->request->entry->function);
 
 	/* The outputs are written once, at the end. */
-	wgsl_emit_outputs(emitter, emitter->result);
+	wgsl_emit_outputs(emitter, result);
 	wgsl_emit_void(emitter, SPV_OP_RETURN, NULL, 0U);
 	wgsl_emit_void(emitter, SPV_OP_FUNCTION_END, NULL, 0U);
 }

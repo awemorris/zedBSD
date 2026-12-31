@@ -1316,11 +1316,16 @@ test_stencil(
 	struct gpu_share *share)
 {
 	static const char *const what[3] = { "write masks", "value masks", "references" };
+	struct webgl_object *framebuffer;
+	struct webgl_object *colour;
+	struct webgl_object *held;
 	struct page page;
+	GLenum recorded;
 	char name[128];
 	unsigned which;
 	int stencil;
 	int error;
+	int passed;
 
 	/* With a stencil buffer and without one. */
 	for (stencil = 1; stencil >= 0; stencil--) {
@@ -1366,6 +1371,44 @@ test_stencil(
 		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
 		(void)snprintf(name, sizeof(name), "the same low bits and references held to 255 (buffer %d)", stencil);
 		check(drew_green(&page), name);
+		page_close(&page);
+	}
+
+	/* A framebuffer of the page's: the stencil in it decides, not the drawing buffer's. */
+	for (stencil = 1; stencil >= 0; stencil--) {
+		error = page_open(share, 1U, stencil, &page);
+		if (error != 0)
+			return;
+		(void)program_tint(page.context);
+		(void)triangle_make(page.context);
+		framebuffer = keep(webgl_create_framebuffer(page.context));
+		colour = keep(webgl_create_renderbuffer(page.context));
+		held = keep(webgl_create_renderbuffer(page.context));
+		webgl_bind_renderbuffer(page.context, GL_RENDERBUFFER, colour);
+		webgl_renderbuffer_storage(page.context, GL_RENDERBUFFER, GL_RGBA4, SIDE, SIDE);
+		webgl_bind_framebuffer(page.context, GL_FRAMEBUFFER, framebuffer);
+		webgl_framebuffer_renderbuffer(page.context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colour);
+		webgl_stencil_func_separate(page.context, GL_BACK, GL_ALWAYS, 1, 0xffU);
+		webgl_enable(page.context, GL_STENCIL_TEST);
+
+		/* Without a stencil in it, faces that differ draw. */
+		begin(&page);
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+		(void)snprintf(name, sizeof(name), "the page's framebuffer without stencil draws (buffer %d)", stencil);
+		recorded = webgl_get_error(page.context);
+		passed = 0;
+		if (recorded == GL_NO_ERROR && gles_draws == page.calls + 1U)
+			passed = pixel_is(0, 255, 0, 255);
+		check(passed, name);
+
+		/* With a depth and stencil renderbuffer in it, they are refused. */
+		webgl_bind_renderbuffer(page.context, GL_RENDERBUFFER, held);
+		webgl_renderbuffer_storage(page.context, GL_RENDERBUFFER, GL_DEPTH_STENCIL, SIDE, SIDE);
+		webgl_framebuffer_renderbuffer(page.context, GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, held);
+		begin(&page);
+		webgl_draw_arrays(page.context, GL_TRIANGLES, 0, 3);
+		(void)snprintf(name, sizeof(name), "the page's framebuffer with a stencil refuses (buffer %d)", stencil);
+		check(refused(&page, GL_INVALID_OPERATION), name);
 		page_close(&page);
 	}
 }

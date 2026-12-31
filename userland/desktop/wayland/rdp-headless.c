@@ -14,6 +14,7 @@
 #include "rdp-headless-out.h"
 #include "host-read-rules.h"
 #include "kwl.h"
+#include "data.h"
 #include "remote-encoder.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 
@@ -94,6 +95,15 @@ struct kwl_rdp {
 	int closed_logged;
 	uint8_t ctrl_buf[KWL_RDP_CTRL_HDR_SIZE];
 	size_t ctrl_used;
+	/* The clipboard, the main thread's alone: the desktop's text waiting for the send buffer (NULL for none). */
+	char *clip_text;
+	size_t clip_text_length;
+	/* The text rdpd is sending: clip_in_length bytes are due, 0 between messages. */
+	size_t clip_in_length;
+	size_t clip_in_used;
+	/* Set while rdpd's text is put on the desktop's clipboard, so that it is not sent back. */
+	unsigned clip_quiet;
+	char clip_in[KWL_RDP_CLIP_MAX];
 };
 
 static uint32_t find_mem_type(VkPhysicalDevice physical, uint32_t filter, VkMemoryPropertyFlags props);
@@ -112,6 +122,10 @@ static int rdp_read_back_map(struct kwl_rdp *rdp, pthread_mutex_t *queue_lock, u
 static void rdp_mark_closed(struct kwl_rdp *rdp, const char *site, int error);
 static int rdp_flush_locked(struct kwl_rdp *rdp, const char *site);
 static int rdp_report_closed(struct kwl_server *server, struct kwl_rdp *rdp);
+static void rdp_clip_flush(struct kwl_rdp *rdp);
+static void rdp_clip_take(struct kwl_server *server, struct kwl_rdp *rdp);
+static void rdp_clip_drop(struct kwl_rdp *rdp);
+static void rdp_erase(char *bytes, size_t length);
 
 static uint32_t
 find_mem_type(
@@ -1278,6 +1292,13 @@ kwl_rdp_encode_and_send(
 		/* The encoder's reference includes a frame that is not sent, so the next one starts over. */
 		pthread_mutex_unlock(&rdp->out_lock);
 		__atomic_store_n(&rdp->force_key, 1U, __ATOMIC_RELEASE);
+
+		/* The clipboard's text took the buffer after it was found free: the picture is drawn again once it went. */
+		if (err == EBUSY) {
+			__atomic_store_n(&rdp->pending_frame, 1U, __ATOMIC_RELEASE);
+			if (rdp->wake_fd >= 0)
+				kwl_thread_wake(rdp->wake_fd);
+		}
 		return err;
 	}
 	rdp->stat_sent++;
@@ -1317,6 +1338,8 @@ kwl_rdp_poll(
 	int busy;
 	int err;
 	int secret;
+	void *into;
+	size_t room;
 	rdp = server->rdp;
 	if (rdp == NULL || rdp->fd < 0)
 		return;
@@ -1325,8 +1348,15 @@ kwl_rdp_poll(
 	if (rdp_report_closed(server, rdp))
 		return;
 	for (;;) {
-		n = read(rdp->fd, rdp->ctrl_buf + rdp->ctrl_used,
-			 sizeof(rdp->ctrl_buf) - rdp->ctrl_used);
+		/* The text of a clipboard message follows its 12 bytes, in as many reads as it takes. */
+		if (rdp->clip_in_length != 0U) {
+			into = rdp->clip_in + rdp->clip_in_used;
+			room = rdp->clip_in_length - rdp->clip_in_used;
+		} else {
+			into = rdp->ctrl_buf + rdp->ctrl_used;
+			room = sizeof(rdp->ctrl_buf) - rdp->ctrl_used;
+		}
+		n = read(rdp->fd, into, room);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
@@ -1347,6 +1377,14 @@ kwl_rdp_poll(
 			break;
 		}
 
+		/* Gathers a clipboard's text; the whole of it goes on the desktop's clipboard. */
+		if (rdp->clip_in_length != 0U) {
+			rdp->clip_in_used += (size_t)n;
+			if (rdp->clip_in_used == rdp->clip_in_length)
+				rdp_clip_take(server, rdp);
+			continue;
+		}
+
 		/* Accumulates and dispatches complete 12-byte control messages. */
 		rdp->ctrl_used += (size_t)n;
 		if (rdp->ctrl_used == sizeof(rdp->ctrl_buf)) {
@@ -1356,6 +1394,17 @@ kwl_rdp_poll(
 				kwl_compose_headless_resize(server, arg1, arg2);
 			else if (type == KWL_RDP_MSG_FORCE_KEY)
 				__atomic_store_n(&rdp->force_key, 1U, __ATOMIC_RELEASE);
+			else if (type == KWL_RDP_MSG_CLIP) {
+				/* A length no side sends means the stream is broken. */
+				if (arg1 == 0U || arg1 > KWL_RDP_CLIP_MAX) {
+					pthread_mutex_lock(&rdp->out_lock);
+					rdp_mark_closed(rdp, "clip", EMSGSIZE);
+					pthread_mutex_unlock(&rdp->out_lock);
+					break;
+				}
+				rdp->clip_in_length = arg1;
+				rdp->clip_in_used = 0U;
+			}
 		}
 	}
 
@@ -1377,6 +1426,9 @@ kwl_rdp_poll(
 			server->dirty = 1U;
 		}
 	}
+
+	/* A clipboard text that waited for the frame before it goes now. */
+	rdp_clip_flush(rdp);
 
 	if (rdp_report_closed(server, rdp))
 		return;
@@ -1407,6 +1459,46 @@ kwl_rdp_poll(
 			server->dirty = 1U;
 		}
 	}
+}
+
+/*
+ * Sends the desktop's new clipboard text to rdpd, after any frame that is on
+ * its way.  Without a channel to rdpd, while the text is rdpd's own, or for an
+ * empty or too long text, nothing is sent.
+ */
+void
+kwl_rdp_clip_changed(
+	struct kwl_server *server,
+	const char *text,
+	size_t length)
+{
+	struct kwl_rdp *rdp;
+	char *copy;
+
+	/* Only a headless target with a channel to rdpd sends. */
+	rdp = server->rdp;
+	if (rdp == NULL || rdp->fd < 0)
+		return;
+
+	/* The text rdpd gave is not told back. */
+	if (rdp->clip_quiet != 0U)
+		return;
+
+	/* A text neither side carries is left: rdpd keeps the one before. */
+	if (length == 0U || length > KWL_RDP_CLIP_MAX)
+		return;
+
+	/* A copy of its own, in place of one still waiting. */
+	copy = malloc(length);
+	if (copy == NULL)
+		return;
+	memcpy(copy, text, length);
+	rdp_clip_drop(rdp);
+	rdp->clip_text = copy;
+	rdp->clip_text_length = length;
+
+	/* Sends it now if the send buffer is free. */
+	rdp_clip_flush(rdp);
 }
 
 /*
@@ -1470,6 +1562,8 @@ kwl_rdp_close(
 	if (rdp == NULL)
 		return;
 	rdp_destroy_targets(rdp);
+	rdp_clip_drop(rdp);
+	rdp_erase(rdp->clip_in, sizeof(rdp->clip_in));
 	kwl_rdp_out_free(&rdp->out);
 	pthread_mutex_destroy(&rdp->out_lock);
 	if (rdp->copy_fence != VK_NULL_HANDLE)
@@ -1478,4 +1572,90 @@ kwl_rdp_close(
 		vkDestroyCommandPool(rdp->device, rdp->cmd_pool, NULL);
 	free(rdp);
 	server->rdp = NULL;
+}
+
+/*
+ * Puts the waiting clipboard text in the send buffer and sends what the socket
+ * takes; while a frame is on its way, the text stays waiting.
+ */
+static void
+rdp_clip_flush(
+	struct kwl_rdp *rdp)
+{
+	int busy;
+	int put;
+	int sent;
+
+	/* Nothing waits, or the channel is lost. */
+	if (rdp->clip_text == NULL)
+		return;
+	if (__atomic_load_n(&rdp->closed, __ATOMIC_ACQUIRE) != 0)
+		return;
+
+	/* The text is a frame of its own, so it never breaks into a picture. */
+	put = EBUSY;
+	sent = 0;
+	pthread_mutex_lock(&rdp->out_lock);
+	busy = kwl_rdp_out_busy(&rdp->out);
+	if (busy == 0)
+		put = kwl_rdp_out_put(&rdp->out, KWL_RDP_FRAME_CLIP, 0U, (const uint8_t *)rdp->clip_text, rdp->clip_text_length);
+	if (put == 0)
+		sent = rdp_flush_locked(rdp, "clip");
+	pthread_mutex_unlock(&rdp->out_lock);
+	if (put != 0)
+		return;
+
+	/* The buffer holds the text now; the rest of it goes as the socket takes it. */
+	rdp_clip_drop(rdp);
+	if (sent == EAGAIN)
+		__atomic_store_n(&rdp->pending_frame, 1U, __ATOMIC_RELEASE);
+}
+
+/* Puts rdpd's whole text on the desktop's clipboard, without sending it back. */
+static void
+rdp_clip_take(
+	struct kwl_server *server,
+	struct kwl_rdp *rdp)
+{
+	/* A desktop text still waiting is older than this one. */
+	rdp_clip_drop(rdp);
+
+	/* A text the clipboard cannot take leaves the one there was. */
+	rdp->clip_quiet = 1U;
+	(void)kwl_clipboard_offer_text(server, rdp->clip_in, rdp->clip_in_length);
+	rdp->clip_quiet = 0U;
+
+	/* The text may be a password, so it does not stay here. */
+	rdp_erase(rdp->clip_in, rdp->clip_in_length);
+	rdp->clip_in_length = 0U;
+	rdp->clip_in_used = 0U;
+}
+
+/* Erases and frees the waiting clipboard text, if any. */
+static void
+rdp_clip_drop(
+	struct kwl_rdp *rdp)
+{
+	/* Nothing waits. */
+	if (rdp->clip_text == NULL)
+		return;
+
+	rdp_erase(rdp->clip_text, rdp->clip_text_length);
+	free(rdp->clip_text);
+	rdp->clip_text = NULL;
+	rdp->clip_text_length = 0U;
+}
+
+/* Writes zeros through a volatile pointer, so that the compiler keeps them. */
+static void
+rdp_erase(
+	char *bytes,
+	size_t length)
+{
+	volatile char *byte;
+	size_t index;
+
+	byte = bytes;
+	for (index = 0U; index < length; index++)
+		byte[index] = 0;
 }

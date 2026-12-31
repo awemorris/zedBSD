@@ -7421,6 +7421,45 @@ page_element_bitmap(
 	return &image->bitmap;
 }
 
+/*
+ * Draws an <img>'s vector picture at exactly a size in pixels into a new
+ * bitmap that the caller releases (bind_host.element_vector_draw; its
+ * context is the page).  Returns 0, ENOTSUP when the element has no vector
+ * picture to draw, or an errno value.
+ */
+int
+page_element_vector_draw(
+	void *context,
+	struct dom_element *element,
+	int width,
+	int height,
+	struct img_bitmap *drawn)
+{
+	struct page *page;
+	struct page_image *image;
+	int error;
+
+	/* The picture the element shows, as page_element_bitmap finds it. */
+	page = page_of_document(context, element->node.document);
+	image = images_of_element(page, element);
+	if (image == NULL)
+		return ENOTSUP;
+
+	/* Only a picture kept as its vector markup is drawn again. */
+	if (image->failed || !image->bitmap.vector)
+		return ENOTSUP;
+	if (image->markup == NULL)
+		return ENOTSUP;
+
+	/* Draws the markup at the size. */
+	error = page_svg_decode_exact(page, image->markup, image->markup_length, drawn, width, height);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drawing is the caller's. */
+	return 0;
+}
+
 /* The most numbers of an area's coords the hit test reads (a polygon's points two by two). */
 #define IMAGES_MAP_COORDS	512
 

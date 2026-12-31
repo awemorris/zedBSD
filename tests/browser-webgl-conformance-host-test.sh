@@ -128,13 +128,13 @@ before = snapshot("real")
 status, output, rows = run("real", "out-real", "--timeout", "5", program=browser)
 check(status == 0, "the browser's run ends with 0", output)
 wanted = {"pass": ("pass", 1, 0, ""), "fail": ("fail", 1, 2, "bad one x"), "skip": ("skip", 0, 0, ""),
-	  "noend": ("empty", 1, 0, ""), "loop": ("timeout", 0, 0, ""), "cross": ("pass", 1, 0, "")}
+	  "noend": ("timeout", 1, 0, ""), "loop": ("timeout", 0, 0, ""), "cross": ("pass", 1, 0, "")}
 check(list(rows) == ["pages/%s.html" % page for page in pages], "the rows are in the lists' order", list(rows))
 for page, want in wanted.items():
 	row = rows.get("pages/%s.html" % page)
 	got = None if row is None else (row.result, row.passed, row.failed, row.message)
 	check(got == want, "page " + page, got)
-check(sorted(os.listdir(os.path.join(work, "out-real", "log"))) == ["pages_fail.html.log", "pages_loop.html.log"],
+check(sorted(os.listdir(os.path.join(work, "out-real", "log"))) == ["pages_fail.html.log", "pages_loop.html.log", "pages_noend.html.log"],
       "logs of the failed pages only", os.listdir(os.path.join(work, "out-real", "log")))
 check("pass rate (skips left out): 40.0% (2 of 5)" in output, "the table's pass rate", output)
 check(snapshot("real") == before, "the suite is not written to")

@@ -658,9 +658,11 @@ test_setters(
 		return;
 	}
 
-	/* Colours are kept as they are, depth is held to 0..1. */
+	/* The blend colour and depth are held to 0..1, the clear colour is kept as it is. */
 	webgl_blend_color(context, 2.0f, -1.0f, 0.5f, 3.0f);
-	check(parameter_four(context, GL_BLEND_COLOR, 2.0, -1.0, 0.5, 3.0), "blendColor is not held");
+	check(parameter_four(context, GL_BLEND_COLOR, 1.0, 0.0, 0.5, 1.0), "blendColor is held to 0..1");
+	webgl_blend_color(context, NAN, 0.25f, NAN, 1.0f);
+	check(parameter_four(context, GL_BLEND_COLOR, 0.0, 0.25, 0.0, 1.0), "blendColor takes what is no number as 0");
 	webgl_clear_color(context, 0.25f, 0.5f, 0.75f, 1.0f);
 	check(parameter_four(context, GL_COLOR_CLEAR_VALUE, 0.25, 0.5, 0.75, 1.0), "clearColor");
 	webgl_clear_depth(context, 2.0f);

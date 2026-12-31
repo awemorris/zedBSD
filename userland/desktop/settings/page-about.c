@@ -137,19 +137,21 @@ se_about_draw(
 
 /*
  * Carries out a press of the About page's control: "Show Welcome again"
- * starts the Welcome in the window, "Licenses" opens the
- * licenses, and the licenses' own controls are theirs.
+ * starts the Welcome in the window, "Licenses" opens the licenses, and
+ * the licenses' own controls are theirs.
  */
 void
 se_about_press(
 	struct se_app *app,
 	int index)
 {
-	/* The licenses' button, and the controls of the view. */
+	/* The licenses' button. */
 	if (index == SE_LICENSES_OPEN) {
 		se_licenses_open(app);
 		return;
 	}
+
+	/* A control of the view while it is shown. */
 	if (app->licenses.view != SE_LICENSES_ABOUT) {
 		se_licenses_press(app, index);
 		return;

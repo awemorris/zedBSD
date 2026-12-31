@@ -27,6 +27,7 @@
 #define USERLAND_DESKTOP_INSTALLER_INSTALLER_H
 
 #include "userland/desktop/paths.h"
+#include "userland/base/passkey/recovery.h"
 
 #include <keiland/keiland.h>
 
@@ -48,6 +49,16 @@
 #endif
 #define INST_KLSUDO		KEILAND_BINDIR "/klsudo"
 #define INST_ACTION		"installer"
+
+/* The running system's passkey, which makes the line of a Secure PIN, and the node of its security chip. */
+#define INST_PASSKEY		"/usr/sbin/passkey"
+#ifndef INST_SECURITY_NODE
+#define INST_SECURITY_NODE	"/dev/security0"
+#endif
+
+/* The most bytes of a Secure PIN's line of /etc/passkey (admin/plan.h's), with its NUL, and of passkey's word. */
+#define INST_SECURE_LINE_SIZE	1101U
+#define INST_WORD_MAX		32U
 
 /* The most releases offered, and the longest tag and date of one (with its NUL). */
 #define INST_RELEASES_MAX	32U
@@ -109,7 +120,7 @@
 #define INST_PACKAGES_MAX	256U
 #define INST_PACKAGES_BYTES	(512ULL * INST_MIB)
 
-/* The screens, in the order of the wizard (S1a between S1 and S2, S7a, S7b and S7c between S7 and S8). */
+/* The screens, in the order of the wizard (S1a between S1 and S2, S7a, S7b, S7c and S7d between S7 and S8). */
 enum inst_screen {
 	INST_S1 = 0,
 	INST_S1A,
@@ -120,6 +131,7 @@ enum inst_screen {
 	INST_S7A,
 	INST_S7B,	/* the PIN */
 	INST_S7C,	/* the password */
+	INST_S7D,	/* the recovery code of a user without a password */
 	INST_S8,
 	INST_S9,
 	INST_S10,
@@ -138,12 +150,14 @@ enum inst_dialog {
 	INST_DIALOG_STOP
 };
 
-/* What the PIN's page says under its field. */
+/* What the PIN's page says: under its field, or (the last two) above its card. */
 enum inst_pin_note {
 	INST_PIN_QUIET = 0,
 	INST_PIN_AGAIN,
 	INST_PIN_SHAPE,
-	INST_PIN_DIFFER
+	INST_PIN_DIFFER,
+	INST_PIN_MAKING,	/* the security chip works on the line of a Secure PIN */
+	INST_PIN_CHIP		/* it could not; pin_word says why */
 };
 
 /* What the helper says of a file a FAT may hold: no, yes, or unknown (taken as yes). */
@@ -160,7 +174,8 @@ enum inst_job {
 	INST_JOB_INSTALL,
 	INST_JOB_CANCEL,
 	INST_JOB_RELEASES,
-	INST_JOB_DOWNLOAD
+	INST_JOB_DOWNLOAD,
+	INST_JOB_SECURE_PIN	/* passkey makes the line of a Secure PIN */
 };
 
 /* A release offered: its tag, its publication date and the size of its system. */
@@ -466,6 +481,19 @@ struct inst_app {
 	enum inst_pin_note pin_note;
 	int pin_focus;
 
+	/*
+	 * A Secure PIN: whether the PIN chosen on S7b is one (the disk and the
+	 * computer allow it), whether S7c goes without a password (only then),
+	 * passkey's word when it made no line, the line it made and the
+	 * recovery code S7d shows.  The last two are secrets, forgotten with
+	 * the PIN and once the installation is sent.
+	 */
+	int secure;
+	int no_password;
+	char pin_word[INST_WORD_MAX];
+	char secure_pin[INST_SECURE_LINE_SIZE];
+	char recovery[PASSKEY_RECOVERY_SIZE];
+
 	/* S8: the erasure of the whole disk, or of the partitions deleted, agreed. */
 	int erase_agreed;
 
@@ -521,6 +549,7 @@ int inst_helper_releases(struct inst_app *app);
 int inst_helper_download(struct inst_app *app, const char *tag);
 void inst_helper_stop(struct inst_app *app);
 int inst_helper_request(struct inst_app *app, uint32_t disk, enum inst_job job, const char *request);
+int inst_helper_passkey(struct inst_app *app, const char *request);	/* runs passkey with one request; EBUSY while another is answered */
 void inst_helper_end_session(struct inst_app *app);
 void inst_helper_ready(struct inst_app *app, struct kl_process *process, unsigned ready);
 int inst_helper_busy(const struct inst_app *app);
@@ -589,6 +618,7 @@ void inst_reboot(struct inst_app *app);
 const char *inst_screen_word(enum inst_screen screen);
 int inst_user_refusal(const struct inst_app *app, const char **reason);
 void inst_pin_submit(struct inst_app *app);	/* ends a typing of S7b: the second one, or the page after */
+void inst_pin_plain(struct inst_app *app);	/* "Use a PIN Instead" of a Secure PIN */
 
 /* screens.c */
 void inst_draw(struct inst_app *app, uint64_t now_us);

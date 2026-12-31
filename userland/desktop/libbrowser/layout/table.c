@@ -2030,6 +2030,7 @@ table_lay_rows(
 		height = heights[number];
 
 		/* The row's box, in the table's content box inside the spacing, with no margins, borders or paddings of its own. */
+		row->cover_known = 0;
 		memset(row->margin, 0, sizeof(row->margin));
 		memset(row->border, 0, sizeof(row->border));
 		memset(row->padding, 0, sizeof(row->padding));
@@ -2132,6 +2133,7 @@ table_place_groups(
 		}
 
 		/* The group's box, with no margins, borders or paddings of its own. */
+		group->cover_known = 0;
 		memset(group->margin, 0, sizeof(group->margin));
 		memset(group->border, 0, sizeof(group->border));
 		memset(group->padding, 0, sizeof(group->padding));
@@ -2698,6 +2700,9 @@ table_settle_across(
 	/* A line's place down its block is across the cell here, from the left as a box's. */
 	if (leftward)
 		slack = -slack;
+
+	/* What the cell covered is not what its moved content covers. */
+	cell->cover_known = 0;
 	for (index = 0; cell->children_inline && index < cell->line_count; index++)
 		cell->lines[index].y += slack;
 	table_shift_across(cell, slack, !cell->children_inline);
@@ -2733,6 +2738,9 @@ table_shift(
 {
 	struct layout_box *child;
 	size_t index;
+
+	/* What the cell covered is not what its moved content covers. */
+	cell->cover_known = 0;
 
 	/* The lines of a cell of inline content. */
 	if (cell->children_inline) {
