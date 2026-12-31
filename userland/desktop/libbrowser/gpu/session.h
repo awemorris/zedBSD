@@ -48,6 +48,9 @@ void gpu_session_blame(const char *origin);
 void gpu_session_forgive(const char *origin);
 int gpu_session_refused(const char *origin);
 
+/* Whether a site lost a session twice, and so is refused for the rest of the process (1), or not (0). */
+int gpu_session_banned(const char *origin);
+
 /*
  * The GPU memory the sessions hold together.  limit is told the bytes of a
  * device's largest heap: the most they may hold is a quarter of it, between

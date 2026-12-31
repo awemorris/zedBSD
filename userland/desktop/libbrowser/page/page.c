@@ -2750,6 +2750,10 @@ page_origin_note(
 	page->origin = origin;
 	if (page->window != NULL)
 		bind_window_set_origin(page->window, &origin);
+
+	/* A view's top-level document being loaded lifts its site's first refusal of WebGL (before its first script). */
+	if (page->view_top && page->window != NULL)
+		bind_webgl_page_loaded(page->window);
 	return 0;
 }
 

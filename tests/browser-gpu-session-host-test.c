@@ -161,6 +161,7 @@ test_refusals(
 	gpu_session_blame("https://site.example");
 	refused = gpu_session_refused("https://site.example");
 	check(refused == 1, "one loss refuses");
+	check(gpu_session_banned("https://site.example") == 0, "one loss is not for the process's life");
 	error = gpu_session_take("https://site.example", &place);
 	check(error == EPERM, "a refused site gets no place");
 	refused = gpu_session_refused("https://other.example");
@@ -177,6 +178,8 @@ test_refusals(
 	gpu_session_forgive("https://site.example");
 	refused = gpu_session_refused("https://site.example");
 	check(refused == 1, "a second loss is not forgiven");
+	check(gpu_session_banned("https://site.example") == 1, "two losses are for the process's life");
+	check(gpu_session_banned("https://other.example") == 0, "a site that lost nothing is not banned");
 
 	/* A refused site is told so also when no place is free. */
 	for (index = 0U; index < GPU_SESSIONS; index++) {
