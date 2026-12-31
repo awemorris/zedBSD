@@ -1,0 +1,336 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webgpu errors</title>
+<body>
+<script>
+// Each line is "WEBGPU PASS group name" or "WEBGPU FAIL group name why"; the last one is "WEBGPU DONE".
+//
+// Errors: GPUError and its interfaces, GPUPipelineError, GPUUncapturedErrorEvent, a device's error scopes, the
+// uncapturederror event with its handler, and the console.  The shell also counts the console's lines: one for the
+// error of the buffer 'warned', 32 for the buffers named 'flood' with one line that says no more are shown, one for
+// the device whose object is let go of, one for the device of the frame that is removed with its error on the way,
+// and no other line of an uncaptured error.
+
+function check(name, value, why) {
+	console.log(value ? 'WEBGPU PASS errors ' + name : 'WEBGPU FAIL errors ' + name + ' ' + (why || ''));
+}
+
+function thrown(run) {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+async function rejected(promise) {
+	try {
+		await promise;
+	} catch (error) {
+		return error;
+	}
+	return null;
+}
+
+const named = (error, name) => error !== null && error !== undefined && error.name === name;
+const said = error => error ? String(error.name) + ': ' + String(error.message) : String(error);
+
+function wait(milliseconds) {
+	return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+// Allocates and drops enough for the collector to run over what was let go.
+function churn() {
+	let kept = [];
+	for (let index = 0; index < 20000; index++)
+		kept.push({ index: index, text: 'x' + index, list: [index, index + 1] });
+	kept = null;
+}
+
+async function deviceMade(gpu) {
+	const adapter = await (gpu || navigator.gpu).requestAdapter();
+	return adapter.requestDevice();
+}
+
+let device;
+
+// A validation error of a device, whose message names the label.
+function invalid(of, label) {
+	of.createBuffer({ size: 4, usage: 0, label: label });
+}
+
+// The errors the device's thread raised before this have their tasks run.
+async function settled(of) {
+	await of.queue.onSubmittedWorkDone();
+	await wait(0);
+}
+
+// The next uncapturederror event of a device.  The work of its queue is waited for before the event is: a page run
+// headless is waited for only while a promise of WebGPU is pending.
+function caught(of) {
+	return new Promise(resolve => of.addEventListener('uncapturederror', event => {
+		event.preventDefault();
+		resolve(event);
+	}, { once: true }));
+}
+
+function classes() {
+	const names = ['GPUValidationError', 'GPUOutOfMemoryError', 'GPUInternalError'];
+	for (const name of names) {
+		const made = new self[name]('m');
+		check(name + '-made', made instanceof self[name] && made instanceof GPUError && made.message === 'm',
+		      String(made.message));
+		check(name + '-missing', named(thrown(() => new self[name]()), 'TypeError'));
+		check(name + '-string', new self[name](5).message === '5');
+	}
+	check('GPUError-illegal', named(thrown(() => new GPUError('m')), 'TypeError'));
+	class Mine extends GPUValidationError {}
+	const mine = new Mine('q');
+	check('extends', Object.getPrototypeOf(mine) === Mine.prototype && mine instanceof GPUValidationError &&
+	      mine.message === 'q');
+	const message = Object.getOwnPropertyDescriptor(GPUError.prototype, 'message').get;
+	check('brand', named(thrown(() => message.call(Object.create(GPUError.prototype))), 'TypeError'));
+}
+
+function pipeline() {
+	const made = new GPUPipelineError('m', { reason: 'validation' });
+	check('pipeline-made', made instanceof GPUPipelineError && made instanceof DOMException &&
+	      made.name === 'GPUPipelineError' && made.code === 0 && made.message === 'm' && made.reason === 'validation',
+	      said(made));
+	const internal = new GPUPipelineError(undefined, { reason: 'internal' });
+	check('pipeline-internal', internal.message === '' && internal.reason === 'internal', said(internal));
+	check('pipeline-none', named(thrown(() => new GPUPipelineError()), 'TypeError'));
+	check('pipeline-no-options', named(thrown(() => new GPUPipelineError('m')), 'TypeError'));
+	check('pipeline-no-reason', named(thrown(() => new GPUPipelineError('m', {})), 'TypeError'));
+	check('pipeline-bad-reason', named(thrown(() => new GPUPipelineError('m', { reason: 'other' })), 'TypeError'));
+	const reason = Object.getOwnPropertyDescriptor(GPUPipelineError.prototype, 'reason').get;
+	check('pipeline-brand', named(thrown(() => reason.call(new DOMException('m'))), 'TypeError'));
+}
+
+function events() {
+	const error = new GPUValidationError('m');
+	const event = new GPUUncapturedErrorEvent('x', { error: error });
+	check('event-made', event instanceof GPUUncapturedErrorEvent && event instanceof Event && event.type === 'x' &&
+	      event.error === error && !event.isTrusted && !event.cancelable);
+	check('event-cancelable', new GPUUncapturedErrorEvent('x', { error: error, cancelable: true }).cancelable);
+	check('event-no-init', named(thrown(() => new GPUUncapturedErrorEvent('x')), 'TypeError'));
+	check('event-no-error', named(thrown(() => new GPUUncapturedErrorEvent('x', {})), 'TypeError'));
+	check('event-wrong-error', named(thrown(() => new GPUUncapturedErrorEvent('x', { error: {} })), 'TypeError'));
+}
+
+async function scopes() {
+	check('pop-nothing', named(await rejected(device.popErrorScope()), 'OperationError'));
+	check('push-bad', named(thrown(() => device.pushErrorScope('other')), 'TypeError'));
+	check('push-none', named(thrown(() => device.pushErrorScope()), 'TypeError'));
+	const pop = GPUDevice.prototype.popErrorScope;
+	check('pop-brand', named(await rejected(pop.call({})), 'TypeError'));
+
+	device.pushErrorScope('validation');
+	check('pop-clean', (await device.popErrorScope()) === null);
+
+	device.pushErrorScope('validation');
+	invalid(device, 'scoped-first');
+	invalid(device, 'scoped-second');
+	const first = await device.popErrorScope();
+	check('pop-first', first instanceof GPUValidationError && first instanceof GPUError &&
+	      first.message.includes('scoped-first') && !first.message.includes('scoped-second'), first && first.message);
+
+	// An error goes to the innermost scope of its kind, and past the others.
+	device.pushErrorScope('validation');
+	device.pushErrorScope('out-of-memory');
+	device.pushErrorScope('internal');
+	invalid(device, 'nested');
+	check('nested-internal', (await device.popErrorScope()) === null);
+	check('nested-memory', (await device.popErrorScope()) === null);
+	const outer = await device.popErrorScope();
+	check('nested-outer', outer instanceof GPUValidationError && outer.message.includes('nested'));
+	check('nested-empty', named(await rejected(device.popErrorScope()), 'OperationError'));
+
+	// A scope that caught the error keeps the event away.
+	let heard = 0;
+	const hear = event => { heard++; event.preventDefault(); };
+	device.addEventListener('uncapturederror', hear);
+	device.pushErrorScope('validation');
+	invalid(device, 'kept');
+	await device.popErrorScope();
+	await settled(device);
+	check('scoped-no-event', heard === 0, String(heard));
+	device.removeEventListener('uncapturederror', hear);
+}
+
+async function uncaptured() {
+	const next = caught(device);
+	invalid(device, 'seen');
+	await settled(device);
+	const event = await next;
+	check('uncaptured-event', event instanceof GPUUncapturedErrorEvent && event instanceof Event &&
+	      event.type === 'uncapturederror' && event.isTrusted && event.cancelable && !event.bubbles &&
+	      event.target === device && event.defaultPrevented);
+	check('uncaptured-error', event.error instanceof GPUValidationError && event.error.message.includes('seen') &&
+	      event.error === event.error, event.error && event.error.message);
+
+	// One event for each error, in their order, with microtasks between them.
+	const order = [];
+	const record = event => {
+		event.preventDefault();
+		order.push(event.error.message.includes('one') ? 'one' : 'two');
+		Promise.resolve().then(() => order.push('microtask'));
+	};
+	device.addEventListener('uncapturederror', record);
+	invalid(device, 'one');
+	invalid(device, 'two');
+	await settled(device);
+	check('uncaptured-order', order.join(' ') === 'one microtask two microtask', order.join(' '));
+	device.removeEventListener('uncapturederror', record);
+}
+
+async function handlers() {
+	const other = await deviceMade();
+	check('handler-none', other.onuncapturederror === null);
+	const order = [];
+	const one = event => { event.preventDefault(); order.push('one'); };
+	const two = () => order.push('two');
+	const listener = () => order.push('listener');
+	other.onuncapturederror = one;
+	check('handler-read', other.onuncapturederror === one);
+	other.onuncapturederror = 5;
+	check('handler-number', other.onuncapturederror === null);
+	other.onuncapturederror = 'x';
+	check('handler-string', other.onuncapturederror === null);
+
+	// The handler keeps the place it first had while it is set.
+	other.onuncapturederror = one;
+	other.addEventListener('uncapturederror', listener);
+	other.addEventListener('uncapturederror', event => event.preventDefault());
+	invalid(other, 'handled');
+	await settled(other);
+	check('handler-first', order.join(' ') === 'one listener', order.join(' '));
+	other.onuncapturederror = two;
+	order.length = 0;
+	invalid(other, 'handled');
+	await settled(other);
+	check('handler-replaced', order.join(' ') === 'two listener', order.join(' '));
+
+	// Set to null it loses its place.
+	other.onuncapturederror = null;
+	check('handler-removed', other.onuncapturederror === null);
+	other.onuncapturederror = two;
+	order.length = 0;
+	invalid(other, 'handled');
+	await settled(other);
+	check('handler-again', order.join(' ') === 'listener two', order.join(' '));
+
+	const get = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'onuncapturederror');
+	check('handler-brand', named(thrown(() => get.get.call(document)), 'TypeError') &&
+	      named(thrown(() => get.set.call(document, one)), 'TypeError'));
+}
+
+async function console_() {
+	const warned = await deviceMade();
+	invalid(warned, 'warned');
+	await settled(warned);
+	const flood = await deviceMade();
+	for (let index = 0; index < 40; index++)
+		invalid(flood, 'flood');
+	await settled(flood);
+	check('console', true);
+}
+
+// A device whose object is let go of still has its error written, once.
+async function lost() {
+	await (async () => {
+		const gone = await deviceMade();
+		invalid(gone, 'letgo');
+	})();
+	churn();
+	await settled(device);
+	await wait(50);
+	check('letgo', true);
+}
+
+async function ended() {
+	// Nothing observes the errors of a destroyed device, those raised just before its destroy() among them.
+	const other = await deviceMade();
+	let heard = 0;
+	other.onuncapturederror = () => heard++;
+	invalid(other, 'before-destroy');
+	other.pushErrorScope('validation');
+	other.destroy();
+	invalid(other, 'after-destroy');
+	check('destroyed-pop', (await other.popErrorScope()) === null);
+	other.pushErrorScope('validation');
+	check('destroyed-pop-again', (await other.popErrorScope()) === null);
+	await settled(device);
+	check('destroyed-no-event', heard === 0, String(heard));
+
+	// The filter's conversion may end the device.
+	const converted = await deviceMade();
+	converted.pushErrorScope({ toString() { converted.destroy(); return 'validation'; } });
+	check('converted', (await converted.popErrorScope()) === null);
+}
+
+// A frame that goes, with a pop waiting, an error on its way and a listener that removes another frame.
+async function gone() {
+	const framed = async () => {
+		const frame = document.createElement('iframe');
+		frame.srcdoc = '<p>frame</p>';
+		const loaded = new Promise(resolve => { frame.onload = resolve; });
+		document.body.appendChild(frame);
+		await loaded;
+		return frame;
+	};
+
+	const frame = await framed();
+	const own = await deviceMade(frame.contentWindow.navigator.gpu);
+	own.pushErrorScope('validation');
+	let popped = false;
+	own.popErrorScope().then(() => { popped = true; }, () => { popped = true; });
+	let heard = 0;
+	own.onuncapturederror = () => heard++;
+	invalid(own, 'frame');
+	frame.remove();
+	churn();
+	await wait(50);
+	check('frame-pending', !popped && heard === 0, popped + ' ' + heard);
+	const after = await rejected(own.popErrorScope());
+	check('frame-pop', after !== null && after.name === 'OperationError', said(after));
+	own.pushErrorScope('validation');
+	own.onuncapturederror = null;
+	check('frame-handler', own.onuncapturederror === null);
+
+	// A listener that removes its device's frame.
+	const second = await framed();
+	const inside = await deviceMade(second.contentWindow.navigator.gpu);
+	let removed = 0;
+	inside.addEventListener('uncapturederror', event => {
+		event.preventDefault();
+		second.remove();
+		churn();
+		removed++;
+	});
+	invalid(inside, 'removing');
+	invalid(inside, 'removing-again');
+	await settled(device);
+	await wait(50);
+	check('frame-removing', removed === 1, String(removed));
+}
+
+(async () => {
+	classes();
+	pipeline();
+	events();
+	device = await deviceMade();
+	const steps = [scopes, uncaptured, handlers, console_, lost, ended, gone];
+	for (const step of steps) {
+		try {
+			await step();
+		} catch (error) {
+			check(step.name, false, String(error));
+		}
+	}
+	console.log('WEBGPU DONE');
+})();
+</script>
+</body>
+</html>

@@ -37,7 +37,11 @@ SHOWN_BY_ENVIRONMENT = {"BROWSER_WEBAUDIO": ["OfflineAudioCompletionEvent", "Aud
                                           "WebGLUniformLocation", "WebGLActiveInfo", "WebGLShaderPrecisionFormat",
                                           "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer",
                                           "WebGLContextEvent"],
-                        "BROWSER_WEBGPU": ["GPU", "GPUAdapter"]}
+                        "BROWSER_WEBGPU": ["GPU", "GPUAdapter", "GPUAdapterInfo", "GPUSupportedFeatures",
+                                           "GPUSupportedLimits", "GPUDevice", "GPUQueue", "GPUDeviceLostInfo",
+                                           "GPUBuffer", "GPUBufferUsage", "GPUMapMode", "GPUError",
+                                           "GPUValidationError", "GPUOutOfMemoryError", "GPUInternalError",
+                                           "GPUPipelineError", "GPUUncapturedErrorEvent"]}
 
 
 def rows(path):
