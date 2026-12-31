@@ -1958,6 +1958,8 @@ mse_tracks_equal(
 		return 0;
 	if (a->full_range != b->full_range || a->decode_order_times != b->decode_order_times)
 		return 0;
+	if (a->turn != b->turn)
+		return 0;
 
 	/* The tracks are the same. */
 	return 1;
