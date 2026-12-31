@@ -79,6 +79,7 @@ struct actions_look {
 
 static int actions_start(struct fm_app *app, unsigned kind, char *const *sources, size_t count, const char *destination, int undoing);
 static void actions_queue(struct fm_app *app, struct fm_task *task);
+static int actions_cut_pending(const struct fm_app *app);
 static int actions_collision_target(const struct fm_task *task, size_t index, char *target, size_t size);
 static size_t actions_collision_next(const struct fm_task *task, size_t from);
 static void actions_collision_ask(struct fm_app *app);
@@ -174,6 +175,7 @@ fm_action_paste(
 	char **paths;
 	unsigned mode;
 	size_t count;
+	int pending;
 	int error;
 
 	/* Only into a folder. */
@@ -192,13 +194,24 @@ fm_action_paste(
 	/*
 	 * A cut moves (once): the clipboard is emptied when the move is
 	 * queued, which waits for the answers when names are taken (Esc on
-	 * that question keeps the clipboard).  A copy copies.
+	 * that question keeps the clipboard).  Until then the same cut is not
+	 * pasted again: it would move the same items twice.  A copy copies.
 	 */
 	if (mode == FM_CLIP_CUT) {
+		pending = actions_cut_pending(app);
+		if (pending != 0) {
+			fm_paths_free(paths, count);
+			fm_ui_message(app, "These items are already being moved");
+			return;
+		}
+
+		/* The task keeps the clipboard's paths, to know its cut by. */
 		error = actions_make(app, FM_TASK_MOVE, paths, count, folder, 0, &task);
 		if (error == 0) {
-			task->cut = 1;
+			task->cut_paths = paths;
+			task->cut_count = count;
 			actions_send(app, task);
+			return;
 		}
 	} else {
 		(void)actions_start(app, FM_TASK_COPY, paths, count, folder, 0);
@@ -1086,6 +1099,7 @@ actions_queue(
 	struct fm_task *task)
 {
 	const char *destination;
+	int same;
 
 	/* Behind the others. */
 	app->tasks[app->task_count] = task;
@@ -1098,9 +1112,47 @@ actions_queue(
 		destination = "-";
 	fm_log("TASK start id=%u kind=%s items=%lu destination=%s", task->id, fm_task_verb(task->kind), (unsigned long)task->source_count, destination);
 
-	/* A cut's paste is under way now, so the clipboard is emptied. */
-	if (task->cut != 0)
-		fm_clip_clear();
+	/* A cut's paste is under way now, so the clipboard is emptied, unless something else was put on it meanwhile. */
+	if (task->cut_paths != NULL) {
+		same = fm_clip_is_cut(task->cut_paths, task->cut_count);
+		if (same != 0)
+			fm_clip_clear();
+	}
+}
+
+/*
+ * Tells whether a move of the cut now on the clipboard is still on its way
+ * to the queue: held for its names (a look or a card) or waiting its turn
+ * to be looked at.
+ */
+static int
+actions_cut_pending(
+	const struct fm_app *app)
+{
+	const struct fm_task *task;
+	int same;
+	int index;
+
+	/* The one held for its names. */
+	task = app->collision_task;
+	if (task != NULL && task->cut_paths != NULL) {
+		same = fm_clip_is_cut(task->cut_paths, task->cut_count);
+		if (same != 0)
+			return 1;
+	}
+
+	/* One waiting for its turn to be looked at. */
+	for (index = 0; index < app->task_count; index++) {
+		task = app->tasks[index];
+		if (task->unlooked == 0 || task->cut_paths == NULL)
+			continue;
+		same = fm_clip_is_cut(task->cut_paths, task->cut_count);
+		if (same != 0)
+			return 1;
+	}
+
+	/* No move of this cut is on its way. */
+	return 0;
 }
 
 /* Finds the next source, from an index on, whose name the destination has; the source count when none. */
@@ -2263,7 +2315,7 @@ fm_action_collision_cancel(
 
 	/* The task goes, never started; a cut stays on the clipboard to be pasted again. */
 	clipboard = "-";
-	if (app->collision_task->cut != 0)
+	if (app->collision_task->cut_paths != NULL)
 		clipboard = "kept";
 	fm_log("COLLISION cancel index=%lu clipboard=%s", (unsigned long)app->collision_index, clipboard);
 	fm_task_free(app->collision_task);
