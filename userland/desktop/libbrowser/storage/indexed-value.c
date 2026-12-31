@@ -27,6 +27,15 @@
 /* Largest exact integer representable in an IEEE 754 double (2^53 - 1). */
 #define VAL_SAFE_INT_MAX	UINT64_C(9007199254740991)
 
+/* The most bytes an ArrayBuffer of the engine may hold, which no resizable buffer's limit passes. */
+#define VAL_BUFFER_BYTES_MAX	UINT64_C(1073741824)
+
+/* The farthest a Date's time may be from the epoch, in milliseconds. */
+#define VAL_DATE_TIME_MAX	8.64e15
+
+/* Every double from 2^52 up is a whole number. */
+#define VAL_DBL_WHOLE_FROM	4503599627370496.0
+
 /* Initial allocation capacity for validator stacks and object tables. */
 #define VAL_INIT_CAPACITY	16U
 
@@ -64,6 +73,16 @@ struct val_open_frame {
 	uint32_t object_id;
 	uint32_t remaining;
 	unsigned char kind;
+};
+
+/*
+ * One property name of an object, as its bytes in the value.  A value's strings
+ * have one spelling each, so two names are one name only when all three agree.
+ */
+struct val_name {
+	const unsigned char *bytes;
+	size_t length;
+	unsigned width;
 };
 
 /*
@@ -169,11 +188,12 @@ static const struct val_geometry_entry val_geometries[] = {
 
 static int val_double_is_nan(uint64_t bits);
 static int val_double_is_finite(uint64_t bits);
+static int val_double_is_whole(double number);
+static int val_valid_date(double number);
 static int val_double_is_small_int(uint64_t bits, double number, unsigned *small_out);
 static size_t val_leb128_encode(uint32_t value, unsigned char *out);
 static int val_leb128_decode(const unsigned char *bytes, size_t length, size_t *at, uint32_t *out);
 static int val_read_item_at(const unsigned char *bytes, size_t length, size_t *at, struct wb_idb_value_item *item);
-static int val_item_is_bytes(const struct wb_idb_value_item *item);
 static void val_read_buffer_bytes(const unsigned char *bytes, size_t length, size_t pos, struct wb_idb_value_item *item);
 static int val_open_read_buffer_body(struct wb_idb_value_reader *reader, unsigned char tag, size_t *buf_length);
 static int val_item_equals_ascii(const struct wb_idb_value_item *item, const char *ascii);
@@ -187,6 +207,8 @@ static size_t val_view_elem_size(const struct wb_idb_value_item *item);
 static int val_geometry_valid(const struct wb_idb_value_item *item, uint64_t count);
 static int val_open_add_object(struct wb_idb_object_span **objects, size_t *count, size_t *capacity, uint32_t start, uint32_t *id_out);
 static int val_open_push_frame(struct val_open_frame **stack, size_t *count, size_t *capacity, uint32_t object_id, uint32_t remaining, unsigned char kind);
+static int val_name_compare(const void *left, const void *right);
+static int val_open_check_names(const struct wb_idb_value *value);
 static int val_open_read_buffer_ref(struct wb_idb_value_reader *reader, struct wb_idb_object_span **objects, size_t *object_count, size_t *object_cap, size_t *buf_length);
 static int val_find_object_id(const struct wb_idb_value *value, size_t pos, uint32_t *id_out);
 static int val_tag_is_object(unsigned char tag);
@@ -455,7 +477,7 @@ wb_idb_value_reader_init(
 	if (length > WB_IDB_VALUE_BYTES_MAX)
 		return E2BIG;
 	if (bytes[0] != WB_IDB_VALUE_VERSION)
-		return EINVAL;
+		return ENOTSUP;
 
 	/* Starts immediately after the version byte. */
 	reader->bytes = bytes;
@@ -531,10 +553,11 @@ wb_idb_value_item_unit(
  * Validates an entire serialized value in one iterative pass and builds its
  * pre-order object span table.
  *
- * A value accepted here conforms to the structured-clone tape grammar and
- * guarantees every object reference and buffer view is well-formed.  The one
- * thing not checked is the grammar of a regular expression's source: a reader
- * refuses such a value with an exception.
+ * A value accepted here conforms to the structured-clone tape grammar, is in
+ * the one form the writer makes of it, and nests no deeper than a reader can
+ * follow; every object reference and buffer view is well-formed.  A regular
+ * expression's source is not looked into, so a reader may still refuse, with
+ * an exception, a value accepted here.
  */
 int
 wb_idb_value_open(
@@ -775,6 +798,15 @@ wb_idb_value_open(
 			if (item.type != WB_IDB_ITEM_NUMBER) {
 				error = EINVAL;
 				goto fail;
+			}
+
+			/* A Date holds a time it can be made with, a Number object anything. */
+			if (tag == 'D') {
+				valid = val_valid_date(item.number);
+				if (!valid) {
+					error = EINVAL;
+					goto fail;
+				}
 			}
 
 			objects[obj_id].end = (uint32_t)reader.at;
@@ -1098,8 +1130,7 @@ wb_idb_value_open(
 			error = wb_idb_value_reader_next(&reader, &second);
 			if (error != 0)
 				goto fail;
-			valid = val_item_is_bytes(&second);
-			if (item.type != WB_IDB_ITEM_STRING || !valid) {
+			if (item.type != WB_IDB_ITEM_STRING || second.type != WB_IDB_ITEM_BYTES) {
 				error = EINVAL;
 				goto fail;
 			}
@@ -1123,17 +1154,19 @@ wb_idb_value_open(
 			error = wb_idb_value_reader_next(&reader, &fourth);
 			if (error != 0)
 				goto fail;
-			valid = val_item_is_bytes(&fourth);
 			if (item.type != WB_IDB_ITEM_STRING ||
 			    second.type != WB_IDB_ITEM_NUMBER ||
 			    third.type != WB_IDB_ITEM_STRING ||
-			    !valid) {
+			    fourth.type != WB_IDB_ITEM_BYTES) {
 				error = EINVAL;
 				goto fail;
 			}
 
+			/* The time is a whole number of milliseconds. */
 			memcpy(&bits, &second.number, sizeof(bits));
 			valid = val_double_is_finite(bits);
+			if (valid)
+				valid = val_double_is_whole(second.number);
 			if (!valid) {
 				error = EINVAL;
 				goto fail;
@@ -1175,8 +1208,7 @@ wb_idb_value_open(
 				goto fail;
 			}
 
-			valid = val_item_is_bytes(&fourth);
-			if (!valid || (fourth.length % 4U) != 0U) {
+			if (fourth.type != WB_IDB_ITEM_BYTES || (fourth.length % 4U) != 0U) {
 				error = EINVAL;
 				goto fail;
 			}
@@ -1221,12 +1253,19 @@ wb_idb_value_open(
 		goto fail;
 	}
 
-	/* Publishes the validated value and frees only the temporary frame stack. */
-	free(stack);
+	/* Publishes the validated value. */
 	value->bytes = bytes;
 	value->length = length;
 	value->objects = objects;
 	value->object_count = object_count;
+
+	/* Refuses an object that has one name twice, which takes the whole table to see. */
+	error = val_open_check_names(value);
+	if (error != 0)
+		goto fail;
+
+	/* Frees only the temporary frame stack. */
+	free(stack);
 
 	/* Succeeded: value is open and validated. */
 	return 0;
@@ -1575,6 +1614,56 @@ val_double_is_finite(
 	return 0;
 }
 
+/* Reports whether a finite number has no fraction. */
+static int
+val_double_is_whole(
+	double number)
+{
+	int64_t whole;
+
+	/* A large number has no bits left for a fraction. */
+	if (number >= VAL_DBL_WHOLE_FROM || number <= -VAL_DBL_WHOLE_FROM)
+		return 1;
+
+	/* A smaller one converts exactly when it is whole. */
+	whole = (int64_t)number;
+	if ((double)whole != number)
+		return 0;
+
+	/* Succeeded: the number is whole. */
+	return 1;
+}
+
+/* Reports whether a number is the time of a Date: NaN, or whole milliseconds in the range of one, never -0. */
+static int
+val_valid_date(
+	double number)
+{
+	uint64_t bits;
+	int is_nan;
+	int is_whole;
+
+	/* An invalid Date holds NaN. */
+	memcpy(&bits, &number, sizeof(bits));
+	is_nan = val_double_is_nan(bits);
+	if (is_nan)
+		return 1;
+
+	/* A Date never holds -0, nor a time out of its range. */
+	if (bits == VAL_DBL_SIGN_MASK)
+		return 0;
+	if (number < -VAL_DATE_TIME_MAX || number > VAL_DATE_TIME_MAX)
+		return 0;
+
+	/* Nor a part of a millisecond. */
+	is_whole = val_double_is_whole(number);
+	if (!is_whole)
+		return 0;
+
+	/* Succeeded: the number is a Date's. */
+	return 1;
+}
+
 /* Reports whether bits represent an integer +0..+127 (excluding -0.0) that uses the 1-byte tag. */
 static int
 val_double_is_small_int(
@@ -1816,23 +1905,6 @@ val_read_item_at(
 	}
 }
 
-/* Reports whether an item may stand where bytes go: bytes, or a string of one byte a unit as the earlier form wrote them. */
-static int
-val_item_is_bytes(
-	const struct wb_idb_value_item *item)
-{
-	/* The bytes item itself. */
-	if (item->type == WB_IDB_ITEM_BYTES)
-		return 1;
-
-	/* A string whose units are bytes. */
-	if (item->type == WB_IDB_ITEM_STRING && item->width == 1U)
-		return 1;
-
-	/* Succeeded: it is neither. */
-	return 0;
-}
-
 /* Reads the bytes of the validated ArrayBuffer ('X' or 'Z') object that starts at pos. */
 static void
 val_read_buffer_bytes(
@@ -1861,7 +1933,6 @@ val_open_read_buffer_body(
 {
 	struct wb_idb_value_item item;
 	uint64_t most;
-	int is_bytes;
 	int error;
 
 	/* The most a resizable buffer may grow to. */
@@ -1870,7 +1941,7 @@ val_open_read_buffer_body(
 		error = wb_idb_value_reader_next(reader, &item);
 		if (error != 0)
 			return error;
-		error = val_item_as_uint(&item, VAL_SAFE_INT_MAX, &most);
+		error = val_item_as_uint(&item, VAL_BUFFER_BYTES_MAX, &most);
 		if (error != 0)
 			return error;
 	}
@@ -1879,8 +1950,7 @@ val_open_read_buffer_body(
 	error = wb_idb_value_reader_next(reader, &item);
 	if (error != 0)
 		return error;
-	is_bytes = val_item_is_bytes(&item);
-	if (!is_bytes)
+	if (item.type != WB_IDB_ITEM_BYTES)
 		return EINVAL;
 	if ((uint64_t)item.length > most)
 		return EINVAL;
@@ -2019,7 +2089,7 @@ val_item_as_uint(
 	return 0;
 }
 
-/* Reports whether an item is a valid BigInt decimal string matching -?[0-9]+. */
+/* Reports whether an item is a BigInt as its decimal string: 0, or -?[1-9][0-9]*. */
 static int
 val_valid_bigint_string(
 	const struct wb_idb_value_item *item)
@@ -2040,6 +2110,10 @@ val_valid_bigint_string(
 			return 0;
 		index = 1U;
 	}
+
+	/* A number has one spelling: no leading zero, and no minus before zero. */
+	if (item->bytes[index] == '0' && (item->length > index + 1U || index != 0U))
+		return 0;
 
 	for (; index < item->length; index++) {
 		ch = item->bytes[index];
@@ -2200,6 +2274,10 @@ val_open_push_frame(
 	struct val_open_frame *grown;
 	size_t next_cap;
 
+	/* A reader follows the containers by recursion, so only so many may be open. */
+	if (*count >= WB_IDB_VALUE_DEPTH_MAX)
+		return E2BIG;
+
 	/* Grows the frame stack geometrically when full. */
 	if (*count == *capacity) {
 		next_cap = *capacity * 2U;
@@ -2222,6 +2300,102 @@ val_open_push_frame(
 
 	/* Succeeded: the frame is pushed. */
 	return 0;
+}
+
+/* Orders property names by width, length and bytes. */
+static int
+val_name_compare(
+	const void *left,
+	const void *right)
+{
+	const struct val_name *a;
+	const struct val_name *b;
+	int cmp;
+
+	/* The cheap differences come first. */
+	a = (const struct val_name *)left;
+	b = (const struct val_name *)right;
+	if (a->width != b->width)
+		return a->width < b->width ? -1 : 1;
+	if (a->length != b->length)
+		return a->length < b->length ? -1 : 1;
+
+	/* Then the units themselves. */
+	cmp = 0;
+	if (a->length != 0U)
+		cmp = memcmp(a->bytes, b->bytes, a->length * a->width);
+
+	/* Succeeded: zero means one name. */
+	return cmp;
+}
+
+/* Refuses a value in which an object holds two properties of one name. */
+static int
+val_open_check_names(
+	const struct wb_idb_value *value)
+{
+	struct wb_idb_value_item item;
+	struct val_name *names;
+	struct val_name *grown;
+	size_t capacity;
+	size_t count;
+	size_t object;
+	size_t index;
+	size_t at;
+	int cmp;
+	int error;
+
+	names = NULL;
+	capacity = 0;
+	error = 0;
+	for (object = 0; error == 0 && object < value->object_count; object++) {
+		at = (size_t)value->objects[object].start;
+		if (value->bytes[at] != 'o')
+			continue;
+
+		/* One property cannot repeat a name. */
+		at++;
+		(void)val_read_item_at(value->bytes, value->length, &at, &item);
+		count = (size_t)item.number;
+		if (count < 2U)
+			continue;
+
+		/* Grows the table to the largest object met. */
+		if (count > capacity) {
+			grown = realloc(names, count * sizeof(*names));
+			if (grown == NULL) {
+				error = ENOMEM;
+				break;
+			}
+
+			names = grown;
+			capacity = count;
+		}
+
+		/* Collects the names, passing over each value. */
+		for (index = 0; index < count; index++) {
+			(void)val_read_item_at(value->bytes, value->length, &at, &item);
+			names[index].bytes = item.bytes;
+			names[index].length = item.length;
+			names[index].width = item.width;
+			at = val_skip_node(value, at);
+		}
+
+		/* Sorted, two names that are one stand together. */
+		qsort(names, count, sizeof(*names), val_name_compare);
+		for (index = 1U; index < count; index++) {
+			cmp = val_name_compare(&names[index - 1U], &names[index]);
+			if (cmp == 0) {
+				error = EINVAL;
+				break;
+			}
+		}
+	}
+
+	free(names);
+
+	/* Succeeded or not: error says which. */
+	return error;
 }
 
 /* Reads and validates the ArrayBuffer value ('X', 'Z' or 'r' to one of them) inside a 'V' or 'W' view. */
