@@ -54,7 +54,10 @@ struct engine_rig {
 	unsigned long clock_reads;		/* reads by other threads */
 };
 
-/* One false window: a client and what its ring saw.  The lock guards all but client. */
+/*
+ * One false window: a client and what its ring saw.  The lock guards all but
+ * client and the notes, which only the thread that takes the answers touches.
+ */
 struct engine_window {
 	struct wb_idb_client *client;		/* NULL once it left */
 	pthread_mutex_t lock;
@@ -64,6 +67,9 @@ struct engine_window {
 	int left;				/* leave returned */
 	unsigned long late;			/* rings after that */
 	uint64_t ring_ns[ENGINE_WINDOW_TIMES];	/* when the first ones came */
+	unsigned long notes;			/* NOTE answers passed over */
+	int note;				/* of the last one (WB_IDB_NOTE_*) */
+	char note_site[64];			/* its storage key, cut off when longer */
 };
 
 /*
@@ -103,7 +109,11 @@ void engine_window_destroy(struct engine_window *window);
 /* Sends a request of a kind with a number (connection 1, transaction 1); returns what send returned. */
 int engine_window_send(struct engine_window *window, int kind, uint64_t number);
 
-/* Takes the next answer, waiting for a ring when there is none; NULL when none came in time. */
+/*
+ * Takes the next answer that is not a NOTE, waiting for a ring when there is
+ * none; NULL when none came in time.  The NOTEs passed over are counted in the
+ * window.
+ */
 struct wb_idb_answer *engine_window_next(struct engine_window *window);
 
 /* Takes the next answer and tells whether it is this one (1) or not (0). */

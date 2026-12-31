@@ -26,6 +26,7 @@ static __thread int rig_engine_thread;
 static uint64_t rig_now(void *context);
 static int rig_random(void *context, void *bytes, size_t length);
 static int window_ring(void *context);
+static void window_note(struct engine_window *window, struct wb_idb_answer *answer);
 static uint64_t real_ns(void);
 static void deadline_after(struct timespec *deadline, int seconds);
 
@@ -274,8 +275,14 @@ engine_window_next(
 	for (;;) {
 		seen = engine_window_rings(window);
 		answer = wb_idb_client_take(window->client);
-		if (answer != NULL)
+		if (answer != NULL && answer->kind != WB_IDB_ANSWER_NOTE)
 			return answer;
+
+		/* A note is counted and passed over. */
+		if (answer != NULL) {
+			window_note(window, answer);
+			continue;
+		}
 
 		/* A ring that came between the count and the take is not waited for again. */
 		pthread_mutex_lock(&window->lock);
@@ -452,6 +459,24 @@ rig_random(
 
 	/* Succeeded: the bytes are filled. */
 	return 0;
+}
+
+/* Keeps what a note said, and frees it. */
+static void
+window_note(
+	struct engine_window *window,
+	struct wb_idb_answer *answer)
+{
+	size_t length;
+
+	window->notes++;
+	window->note = answer->note;
+	length = answer->site.length;
+	if (length >= sizeof(window->note_site))
+		length = sizeof(window->note_site) - 1U;
+	memcpy(window->note_site, answer->site.data, length);
+	window->note_site[length] = '\0';
+	wb_idb_answer_free(answer);
 }
 
 /* The ring of a window: counts, notes the time and fails as often as told. */
