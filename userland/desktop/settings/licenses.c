@@ -215,8 +215,12 @@ se_license_item_same(
 	for (i = 0; i < item->file_count; i++) {
 		if (texts[i].bytes == NULL || other_texts[i].bytes == NULL)
 			return 0;
+
+		/* Texts of different lengths differ. */
 		if (texts[i].length != other_texts[i].length)
 			return 0;
+
+		/* Compares the bytes of the two texts. */
 		compared = memcmp(texts[i].bytes, other_texts[i].bytes, texts[i].length);
 		if (compared != 0)
 			return 0;
@@ -297,12 +301,16 @@ license_utf8_valid(
 			follow = 2;
 			if (lead == 0xe0)
 				low = 0xa0;
+
+			/* After 0xed, a second byte above 0x9f would name a surrogate. */
 			if (lead == 0xed)
 				high = 0x9f;
 		} else if (lead >= 0xf0 && lead <= 0xf4) {
 			follow = 3;
 			if (lead == 0xf0)
 				low = 0x90;
+
+			/* After 0xf4, a second byte above 0x8f would pass U+10FFFF. */
 			if (lead == 0xf4)
 				high = 0x8f;
 		} else {
@@ -316,12 +324,16 @@ license_utf8_valid(
 		/* The second byte keeps to the narrowed range. */
 		if (*next < low || *next > high)
 			return 0;
+
+		/* Goes past the second byte. */
 		next++;
 
 		/* The bytes after it are plain continuation bytes. */
 		for (i = 1; i < follow; i++) {
 			if ((*next & 0xc0) != 0x80)
 				return 0;
+
+			/* Goes past the continuation byte. */
 			next++;
 		}
 	}
@@ -350,6 +362,8 @@ license_read_table(
 	usable = 1;
 	if (index == NULL)
 		usable = 0;
+
+	/* Finds what the directory says the index is. */
 	own = license_find(reader, SE_LICENSE_INDEX_NAME);
 	if (own != NULL && own->entry->kind != SE_LICENSE_FILE)
 		usable = 0;
@@ -363,6 +377,8 @@ license_read_table(
 		table->text = malloc(length + 1);
 		if (table->text == NULL)
 			return ENOMEM;
+
+		/* Copies the index and ends the copy as a string. */
 		memcpy(table->text, index, length);
 		table->text[length] = '\0';
 	}
@@ -391,6 +407,8 @@ license_read_table(
 	given = 0;
 	if (index != NULL)
 		given = 1;
+
+	/* Collects the names of no item into the table. */
 	error = license_collect_others(reader, given);
 	if (error != 0)
 		return error;
@@ -420,6 +438,8 @@ license_sort_entries(
 	/* Takes every name, not yet named by any block. */
 	for (i = 0; i < entry_count; i++)
 		reader->seen[i].entry = &entries[i];
+
+	/* Keeps the number of names listed. */
 	reader->seen_count = entry_count;
 
 	/* Orders them, so that a name of the index is found quickly. */
@@ -510,6 +530,8 @@ license_read_lines(
 		} else {
 			next = stop + 1;
 		}
+
+		/* Ends the line as a string. */
 		*stop = '\0';
 
 		/* An empty line ends an item, a comment says nothing, the rest is the item's. */
@@ -519,6 +541,8 @@ license_read_lines(
 		} else if (line[0] != '#') {
 			error = license_read_line(reader, line, (size_t)(stop - line));
 		}
+
+		/* Stops the reading at a failure of the line. */
 		if (error != 0)
 			return error;
 
@@ -616,6 +640,8 @@ license_add_key(
 		keys = realloc(block->keys, room * sizeof(*keys));
 		if (keys == NULL)
 			return ENOMEM;
+
+		/* Takes the longer list into the block. */
 		block->keys = keys;
 		block->key_room = room;
 	}
@@ -673,6 +699,8 @@ license_end_block(
 	/* Empties the block for the next item. */
 	for (key = 0; key < LICENSE_KEYS; key++)
 		block->values[key] = NULL;
+
+	/* Forgets the keys and the state of the block. */
 	block->key_count = 0;
 	block->started = 0;
 	block->faulty = 0;
@@ -775,9 +803,13 @@ license_take_item(
 	item.version = "";
 	if (block->values[LICENSE_KEY_VERSION] != NULL)
 		item.version = block->values[LICENSE_KEY_VERSION];
+
+	/* The page of the origin, when one is given. */
 	item.www = "";
 	if (block->values[LICENSE_KEY_WWW] != NULL)
 		item.www = block->values[LICENSE_KEY_WWW];
+
+	/* The sentence the license requires, when one is given. */
 	item.note = "";
 	if (block->values[LICENSE_KEY_NOTE] != NULL)
 		item.note = block->values[LICENSE_KEY_NOTE];
@@ -803,6 +835,8 @@ license_take_item(
 		free(item.extras);
 		return ENOMEM;
 	}
+
+	/* Takes the longer array into the table. */
 	table->items = items;
 
 	/* Adds the item; the files it names are no longer files of no item. */
@@ -876,9 +910,13 @@ license_take_names(
 	for (i = 0; i < count; i++) {
 		while (*next == ' ')
 			next++;
+
+		/* The name begins here. */
 		name = next;
 		while (*next != ' ' && *next != '\0')
 			next++;
+
+		/* Ends the name at the space after it. */
 		if (*next == ' ') {
 			*next = '\0';
 			next++;
@@ -897,6 +935,8 @@ license_take_names(
 		/* Refuses a name that the item has given already. */
 		if (found->block == reader->block.number)
 			return EINVAL;
+
+		/* Remembers that this item has given the name. */
 		found->block = reader->block.number;
 
 		/* Adds the name with what the directory says it is. */

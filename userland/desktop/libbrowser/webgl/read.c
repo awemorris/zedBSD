@@ -45,6 +45,7 @@ static void read_clip(const struct webgl_context *context, GLint x, GLint y, GLs
 static int read_source_begin(struct webgl_context *context);
 static void read_source_end(struct webgl_context *context, int layered);
 static int read_area_pixels(struct webgl_context *context, const struct read_area *area, unsigned char *pixels);
+static void read_failed(struct webgl_context *context);
 static void read_opaque(unsigned char *pixels, size_t texels);
 static int read_copy_check(struct webgl_context *context, const char *function, const struct webgl_texture *texture, GLenum target, GLint level, GLenum format, GLenum colour);
 
@@ -233,6 +234,7 @@ webgl_copy_tex_image_2d(
 		read_source_end(context, layered);
 	}
 	if (failed) {
+		read_failed(context);
 		webgl_error(context, "copyTexImage2D", GL_OUT_OF_MEMORY, "no memory for the level");
 		return;
 	}
@@ -334,6 +336,7 @@ webgl_copy_tex_sub_image_2d(
 	failed = webgl_gl_failed();
 	read_source_end(context, layered);
 	if (failed) {
+		read_failed(context);
 		webgl_error(context, "copyTexSubImage2D", GL_OUT_OF_MEMORY, "no memory for the pixels");
 		return;
 	}
@@ -385,8 +388,10 @@ webgl_read_picture(
 	failed = webgl_gl_failed();
 	glPixelStorei(GL_PACK_ALIGNMENT, context->state.pack_alignment);
 	webgl_state_layer_end(context);
-	if (failed)
+	if (failed) {
+		read_failed(context);
 		return EIO;
+	}
 
 	/* A drawing buffer without alpha reads 1. */
 	if (!context->attributes.alpha)
@@ -572,9 +577,27 @@ read_area_pixels(
 	failed = webgl_gl_failed();
 	glPixelStorei(GL_PACK_ALIGNMENT, context->state.pack_alignment);
 	read_source_end(context, layered);
+	if (failed) {
+		read_failed(context);
+		return 1;
+	}
 
-	/* Succeeded: whether it failed. */
-	return failed;
+	/* Succeeded: the pixels are read. */
+	return 0;
+}
+
+/*
+ * Finds out whether a reading failed because the device is gone.  OpenGL ES
+ * submits and waits for a reading, and reports a wait that ran out as it
+ * reports a want of memory; a flush tells the two apart, so that the page
+ * learns of a loss from the call that met it and not from the next picture.
+ */
+static void
+read_failed(
+	struct webgl_context *context)
+{
+	/* The flush marks the session lost when the device takes nothing more. */
+	(void)webgl_session_flush(context->session);
 }
 
 /* Writes alpha 1 into each pixel of RGBA bytes. */

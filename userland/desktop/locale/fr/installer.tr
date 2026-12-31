@@ -169,6 +169,14 @@ msg	Operation not supported	Opération non prise en charge
 msg	File exists	Le fichier existe déjà
 # userland/desktop/locale/installer.keys:95
 msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.	L'une des deux copies de la table de partitions du disque est endommagée. « diskpart repair » dans un terminal peut la réparer.
+# userland/desktop/locale/installer.keys:97
+msg	The security chip did not answer. Choose a PIN instead.	La puce de sécurité n'a pas répondu. Choisissez plutôt un PIN.
+# userland/desktop/locale/installer.keys:98
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	Un autre système a verrouillé la puce de sécurité, le Secure PIN ne peut donc pas être utilisé.
+# userland/desktop/locale/installer.keys:99
+msg	This security chip cannot hold a Secure PIN.	Cette puce de sécurité ne peut pas conserver de Secure PIN.
+# userland/desktop/locale/installer.keys:100
+msg	The security chip takes no new PIN for now. Choose a PIN instead.	La puce de sécurité n'accepte pas de nouveau PIN pour le moment. Choisissez plutôt un PIN.
 # userland/desktop/installer/flow.c:164, userland/desktop/installer/flow.c:179, userland/desktop/installer/flow.c:1262
 msg	The installer's helper did not answer.	L'assistant d'installation n'a pas répondu.
 # userland/desktop/installer/flow.c:195
@@ -251,6 +259,8 @@ msg	Restart	Redémarrer
 msg	Back	Retour
 # userland/desktop/installer/screens.c:334
 msg	Next	Suivant
+# userland/desktop/installer/screens.c:444
+msg	I Wrote It Down	Je l'ai noté
 # userland/desktop/installer/screens.c:478
 msg	Cancel the installation?	Annuler l'installation ?
 # userland/desktop/installer/screens.c:479
@@ -413,6 +423,8 @@ msg	Computer's name	Nom de l'ordinateur
 msg	Log in automatically	Connexion automatique
 # userland/desktop/installer/screens.c:1887
 msg	The user is an administrator of the installed system (the wheel group).	L'utilisateur est administrateur du système installé (groupe wheel).
+# userland/desktop/installer/screens.c:2057
+msg	Setting up the security chip. This can take a few seconds...	Configuration de la puce de sécurité. Cela peut prendre quelques secondes...
 # userland/desktop/installer/screens.c:1949
 msg	New PIN	Nouveau PIN
 # userland/desktop/installer/screens.c:1952
@@ -423,6 +435,16 @@ msg	Type it once more.	Saisissez-le encore une fois.
 msg	Use four to six digits.	Utilisez de quatre à six chiffres.
 # userland/desktop/installer/screens.c:1991
 msg	The two do not match. Choose again.	Les deux saisies diffèrent. Recommencez.
+# userland/desktop/installer/screens.c:2178, userland/desktop/installer/screens.c:2179
+msg	Use a PIN Instead	Utiliser un PIN
+# userland/desktop/installer/screens.c:2266
+msg	A recovery code comes next. SSH and the text screen take no password.	Un code de secours suit. SSH et l'écran texte n'acceptent aucun mot de passe.
+# userland/desktop/installer/screens.c:2271
+msg	Go without a password	Sans mot de passe
+# userland/desktop/installer/screens.c:2278
+msg	It also works for SSH and the text screen.	Il sert aussi pour SSH et l'écran texte.
+# userland/desktop/installer/screens.c:2281
+msg	Choose a password	Choisir un mot de passe
 # userland/desktop/installer/screens.c:2095, userland/desktop/installer/screens.c:2637
 msg	Password	Mot de passe
 # userland/desktop/installer/screens.c:2095
@@ -445,12 +467,18 @@ msg	Loader	Chargeur
 msg	logs in automatically	connexion automatique
 # userland/desktop/installer/screens.c:2234, userland/desktop/installer/screens.c:2629
 msg	User	Utilisateur
+# userland/desktop/installer/screens.c:2531
+msg	Secure PIN and a password	Secure PIN et mot de passe
+# userland/desktop/installer/screens.c:2533
+msg	Secure PIN, no password	Secure PIN, sans mot de passe
 # userland/desktop/installer/screens.c:2235
 msg	Sign-in	Connexion
 # userland/desktop/installer/screens.c:2235
 msg	PIN and a password	PIN et mot de passe
 # userland/desktop/installer/screens.c:2236
 msg	Root	root
+# userland/desktop/installer/screens.c:2539
+msg	Locked.	Verrouillé.
 # userland/desktop/installer/screens.c:2236
 msg	Locked. Use sudo.	Verrouillé. Utilisez sudo.
 # userland/desktop/installer/screens.c:2243
@@ -500,7 +528,7 @@ msg	Restart and choose the disk in the firmware's boot menu; the firmware's sett
 # userland/desktop/installer/screens.c:2567
 msg	Start the installed system	Démarrer le système installé
 # userland/desktop/installer/screens.c:2570
-msg	Log in as {1} with the PIN or the password you chose.	Connectez-vous en tant que {1} avec le PIN ou le mot de passe choisi.
+msg	Log in as {1} the way you chose.	Connectez-vous en tant que {1} de la manière choisie.
 # userland/desktop/installer/screens.c:2574
 msg	Remove the drive this system started from	Retirez le support sur lequel ce système a démarré
 # userland/desktop/installer/screens.c:2575
@@ -535,8 +563,18 @@ msg	The user and the computer's name	L'utilisateur et le nom de l'ordinateur
 msg	Choose a PIN	Choisissez un PIN
 # userland/desktop/installer/screens.c:2634
 msg	Four to six digits to sign in with.	Quatre à six chiffres pour se connecter.
+# userland/desktop/installer/screens.c:2943
+msg	Choose a Secure PIN	Choisissez un Secure PIN
+# userland/desktop/installer/screens.c:2944
+msg	Four to six digits to sign in with. This computer's security chip protects them.	Quatre à six chiffres pour se connecter. La puce de sécurité de cet ordinateur les protège.
 # userland/desktop/installer/screens.c:2638
 msg	For SSH, the text screen, and when the PIN cannot be used.	Pour SSH, l'écran texte et quand le PIN est inutilisable.
+# userland/desktop/installer/screens.c:2951
+msg	With the Secure PIN, a password is not required.	Avec le Secure PIN, un mot de passe n'est pas nécessaire.
+# userland/desktop/installer/screens.c:2954
+msg	Your recovery code	Votre code de secours
+# userland/desktop/installer/screens.c:2955
+msg	Write this code down. It is the only way in when the security chip stops working, and it is not shown again.	Notez ce code. C'est le seul moyen d'entrer si la puce de sécurité cesse de fonctionner, et il ne sera plus affiché.
 # userland/desktop/installer/screens.c:2641
 msg	Confirm	Confirmer
 # userland/desktop/installer/screens.c:2642

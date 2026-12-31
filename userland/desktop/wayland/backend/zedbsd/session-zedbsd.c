@@ -123,6 +123,9 @@
 /* The room for a change's reason word, with its NUL: a longer word is cut to fit. */
 #define SESSION_CHANGE_REASON_MAX 32U
 
+/* The node of the first security chip. */
+#define SESSION_CHIP_NODE "/dev/security0"
+
 /* What a line of sessiond's answers (but QUIT and TOUCH). */
 enum session_answer {
 	SESSION_ANSWER_UNKNOWN,
@@ -608,17 +611,24 @@ kl_backend_session_enrolled_get(
 }
 
 /*
- * Tells whether the machine has a security chip that may keep a Secure PIN.
- * No screen offers to make one yet, so the machine is told to have none.
+ * Tells whether the machine has a security chip that may keep a Secure PIN:
+ * the kernel gives the chip a node when it has taken it.
  */
 int
 kl_backend_session_chip(
 	const struct kl_backend *backend)
 {
+	int status;
+
 	(void)backend;
 
-	/* None, as far as a screen is told. */
-	return 0;
+	/* The node of the chip; only root opens it, its being there is enough. */
+	status = access(SESSION_CHIP_NODE, F_OK);
+	if (status != 0)
+		return 0;
+
+	/* Reports the chip. */
+	return 1;
 }
 
 /*
