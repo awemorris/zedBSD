@@ -676,7 +676,7 @@ static int list_region_inside(const struct layout_box *box, const struct layout_
 static int list_region_run_compare(const void *first, const void *second);
 static int list_region_paint(const struct paint_list *list, const struct layout_tree *tree, const struct layout_stack_entry *order,
     const struct list_region_run *run, struct paint_region **out);
-static int list_region_check(const struct paint_list *list, const struct paint_list *painted, const struct list_region_run *run);
+static int list_region_check(const struct paint_list *list, const struct paint_list *painted, const struct layout_tree *tree, const struct list_region_run *run);
 static int list_region_fill(struct paint_list *painted, const struct list_region_run *run);
 static int list_region_images(struct paint_region *region, struct paint_list *painted);
 static void list_region_free(struct paint_region *region);
@@ -20360,8 +20360,8 @@ list_pins_apart(
 	int moving;
 	int layers;
 
-	/* Without a pin nothing moves. */
-	if (tree->pin_count <= 1U)
+	/* Only a list that may be kept over scrolls is looked through, and without a pin nothing moves. */
+	if (!tree->check_pins || tree->pin_count <= 1U)
 		return 0;
 	scaled = layout_sticky_scaled(tree);
 	if (scaled)
@@ -21568,7 +21568,7 @@ list_region_paint(
 
 	/* It may stand in for the list's items, filled up to as many, its pictures' records its own. */
 	if (error == 0)
-		error = list_region_check(list, &painted, run);
+		error = list_region_check(list, &painted, tree, run);
 	if (error == 0)
 		error = list_region_fill(&painted, run);
 	if (error == 0)
@@ -21612,6 +21612,7 @@ static int
 list_region_check(
 	const struct paint_list *list,
 	const struct paint_list *painted,
+	const struct layout_tree *tree,
 	const struct list_region_run *run)
 {
 	const struct paint_frame_slot *slot;
@@ -21622,8 +21623,17 @@ list_region_check(
 	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it, and so is text a list draws enlarged). */
 	if (painted->url_clips || painted->slots.count != 0)
 		return EAGAIN;
+
+	/* Its pins may move it only as the list's may. */
+	if (painted->pins_apart && !list->pins_apart)
+		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);
+
+		/* An item whose pin moved its box since the list was painted would not stand where the list's items do. */
+		if (item->pin != 0 && item->pin < tree->pin_count &&
+		    (item->pin >= list->pin_count || list->pins[item->pin].baked != tree->pins[item->pin].baked))
+			return EAGAIN;
 		if (item->kind == PAINT_FRAME || item->kind == PAINT_VIDEO || item->live)
 			return EAGAIN;
 		large = list_text_large(item);

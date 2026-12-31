@@ -880,6 +880,7 @@ static struct view_workers *view_page_workers(struct browser_view *view);
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
 static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
+static int view_paint_follow_asked(void);
 static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
 static const char *view_navigation_type(int step, int revalidate);
 static int view_load_blob(struct browser_view *view, struct page *page, const char *location, int step);
@@ -954,6 +955,7 @@ static void view_commit_document(struct browser_view *view, const unsigned char 
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
 static int view_update_content(struct browser_view *view);
+static int view_verify_followed(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
 static void view_over_settle(struct browser_view *view);
@@ -7014,6 +7016,16 @@ view_render_place(
 	scroll->scroll_y = commit->scroll_y;
 	scroll->pin_scroll = commit->layout_scroll;
 
+	/*
+	 * The boxes that stay with the viewport are moved from where the list painted them to where the frame's scroll has
+	 * them (a list kept over scrolls was painted at an earlier one).
+	 */
+	list = &commit->scene->list;
+	if (list->pin_flags == 0) {
+		scroll->pins = list->pins;
+		scroll->pin_count = list->pin_count;
+	}
+
 	/* Nothing placed since the frame. */
 	placed_y = draw->y_place > commit->place_done && !commit->user_fixed;
 	placed_over = draw->over_place > commit->place_done;
@@ -7021,7 +7033,6 @@ view_render_place(
 		return 0;
 
 	/* A list whose items cannot be moved so is drawn as it was committed. */
-	list = &commit->scene->list;
 	if (list->pin_flags != 0)
 		return -1;
 
@@ -7042,10 +7053,6 @@ view_render_place(
 		over = view_overscroll_shift(draw->over, commit->height);
 	scroll->scroll_y = layout - over;
 	scroll->pin_scroll = layout;
-
-	/* The boxes that stay with the viewport are moved as the view would move them. */
-	scroll->pins = list->pins;
-	scroll->pin_count = list->pin_count;
 	return 1;
 }
 
@@ -8830,6 +8837,7 @@ view_make_page(
 	const struct bind_worker_calls *calls;
 	struct view_workers *workers;
 	struct page *made;
+	int follow;
 	int error;
 
 	/* The page, whose tasks are the view's agent's in a view of its own threads. */
@@ -8861,6 +8869,9 @@ view_make_page(
 	if (view->front != NULL) {
 		page_set_frames_presented(made, 1);
 		page_set_images_defer(made, 1);
+		follow = view_paint_follow_asked();
+		if (follow)
+			page_set_paint_follow(made, 1);
 		page_set_yield(made, view_page_yield, view);
 		page_set_frame_calls(made, view_frames_calls(), view_front_frames(view->front));
 	}
@@ -8918,6 +8929,31 @@ view_make_page(
 	/* Succeeded: the page is empty. */
 	*page = made;
 	return 0;
+}
+
+/*
+ * Tells whether a view with a window is to keep the display list over the
+ * scrolls that only move the boxes staying with the viewport:
+ * BROWSER_PAINT_FOLLOW=on, read once; any other value, and none, is off.
+ */
+static int
+view_paint_follow_asked(
+	void)
+{
+	static int asked = -1;
+	const char *value;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&asked, PORTABLE_RELAXED);
+	if (made >= 0)
+		return made;
+	made = 0;
+	value = getenv("BROWSER_PAINT_FOLLOW");
+	if (value != NULL && strcmp(value, "on") == 0)
+		made = 1;
+	portable_atomic_store(&asked, made, PORTABLE_RELAXED);
+	return made;
 }
 
 /*
@@ -12567,7 +12603,7 @@ view_update_content(
 {
 	int changed;
 	int repaint;
-	int sticky;
+	int moved;
 	int kept;
 	int judged;
 	int error;
@@ -12589,19 +12625,23 @@ view_update_content(
 	if (!changed)
 		changed = page_view_transition_follow(view->page);
 	if (!changed && !view->resized) {
+		/* The boxes that stay with the viewport sit for the scroll first: that keeps the list or drops it. */
+		(void)page_sticky_sync(view->page, view->scroll_y);
 		repaint = page_needs_paint(view->page);
-		sticky = page_sticky_sync(view->page, view->scroll_y);
-		if (!repaint && !sticky)
-			return 0;
+		if (!repaint) {
+			error = view_verify_followed(view);
+			return error;
+		}
+
 		/* A list not taken into a scene yet points at the records the pixels went into (the videos' pictures did not move: this leaves them). */
-		if (!sticky && page_paint_pixels_follow(view->page)) {
+		if (page_paint_pixels_follow(view->page)) {
 			page_paint_pixels_same(view->page);
 			page_paint_timing_record(view->page, &view->page->paint);
 			return 0;
 		}
-		if (!sticky && view_renew_scene(view))
+		if (view_renew_scene(view))
 			return 0;
-		if (!sticky && view_reframe_scene(view))
+		if (view_reframe_scene(view))
 			return 0;
 		error = page_paint(view->page);
 		if (error != 0)
@@ -12661,15 +12701,55 @@ view_update_content(
 	view->resized = 0;
 	view_clamp_scroll(view, 0);
 
-	/* The sticky boxes sit for the scroll the page has now. */
-	if (page_sticky_sync(view->page, view->scroll_y)) {
+	/* The sticky boxes sit for the scroll the page has now, and the list is painted again when they dropped it. */
+	moved = page_sticky_sync(view->page, view->scroll_y);
+	repaint = !view->page->painted;
+	if (moved)
+		repaint = page_needs_paint(view->page);
+	if (repaint) {
 		error = page_paint(view->page);
+		if (error != 0)
+			return error;
+	} else {
+		error = view_verify_followed(view);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the page is ready to draw. */
 	return 0;
+}
+
+/*
+ * With the cache being verified, compares the scene of a list kept over a
+ * scroll with the page painted whole, and paints the page again when they
+ * differ.
+ */
+static int
+view_verify_followed(
+	struct browser_view *view)
+{
+	struct page *page;
+	enum page_cache_mode mode;
+	int error;
+
+	/* Only a verify, of a list painted at another scroll and drawn from the view's scene. */
+	mode = page_cache_mode();
+	if (mode != PAGE_CACHE_VERIFY)
+		return 0;
+	page = view->page;
+	if (!page->painted || page->painted_scroll_y == page->layout.sticky_scroll)
+		return 0;
+	if (view->scene == NULL || view->scene_generation != page->paint_generation)
+		return 0;
+
+	/* The two compared; one that differs gives way to a list painted now. */
+	error = page_paint_verify_kept(page, view->scene);
+	if (error == 0)
+		return 0;
+	page_paint_drop(page);
+	error = page_paint(page);
+	return error;
 }
 
 /*

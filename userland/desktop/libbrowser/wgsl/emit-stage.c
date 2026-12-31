@@ -8,8 +8,9 @@
 /*
  * What a translated entry point takes and gives, and how it runs: the Input
  * and Output variables of its parameters and result with their decorations,
- * the values of its parameters at the start of main, the writes of its result
- * at the end, and the entry point with its execution modes.
+ * the values of its parameters at the start of main, the zeroing of the
+ * workgroup's memory after them, the writes of its result at the end, and the
+ * entry point with its execution modes.
  *
  * A vertex shader's position is written with its y turned over, for the y of
  * WebGPU goes up and Vulkan's goes down.
@@ -65,7 +66,8 @@ static void stage_mode(struct wgsl_emitter *emitter, uint32_t mode, const uint32
 
 /*
  * Declares the variables of what the entry point takes and writes, at the
- * start of main, the value of each of its parameters.
+ * start of main, the value of each of its parameters; a compute shader's
+ * workgroup memory is then made zero.
  */
 void
 wgsl_emit_inputs(
@@ -114,6 +116,46 @@ wgsl_emit_inputs(
 		first += count;
 		place++;
 	}
+
+	/* A compute shader has the size of its workgroup, and its shared memory starts at zero. */
+	if (entry->shader == WGSL_SHADER_COMPUTE) {
+		stage_workgroup_size(emitter);
+		wgsl_emit_clear(emitter);
+	}
+}
+
+/*
+ * Gives the value of the invocation's index within its workgroup, from the
+ * input the entry point takes it in, or from an input made for it.
+ */
+uint32_t
+wgsl_emit_local_index(
+	struct wgsl_emitter *emitter)
+{
+	const struct wgsl_io *value;
+	uint32_t type_id;
+	uint32_t variable;
+	uint32_t id;
+	size_t index;
+
+	/* The entry point's own input, when it takes the index. */
+	variable = 0U;
+	for (index = 0U; index < emitter->inputs.count; index++) {
+		value = wb_vector_at(&emitter->inputs, index);
+		if (value->builtin == WGSL_IO_LOCAL_INVOCATION_INDEX)
+			variable = emitter->input_variables[index];
+	}
+
+	/* Else one of its own, one built-in value having one variable. */
+	type_id = wgsl_emit_type(emitter, WGSL_TYPE_U32, WGSL_FORM_VALUE);
+	if (variable == 0U) {
+		variable = stage_variable(emitter, SPV_STORAGE_INPUT, type_id);
+		stage_builtin_decoration(emitter, variable, SPV_BUILT_IN_LOCAL_INVOCATION_INDEX);
+	}
+	id = wgsl_emit_op(emitter, SPV_OP_LOAD, type_id, &variable, 1U);
+
+	/* Succeeded: the index. */
+	return id;
 }
 
 /*
@@ -207,9 +249,8 @@ wgsl_emit_entry(
 		}
 	}
 
-	/* A compute shader has the size of its workgroup. */
+	/* A compute shader's mode says the size of its workgroup, worked out before its statements. */
 	if (entry->shader == WGSL_SHADER_COMPUTE) {
-		stage_workgroup_size(emitter);
 		mode[0] = emitter->size[0];
 		mode[1] = emitter->size[1];
 		mode[2] = emitter->size[2];
