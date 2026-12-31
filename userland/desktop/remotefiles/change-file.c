@@ -61,7 +61,7 @@ rf_change_enter(
 	struct rf_changes *changes,
 	struct rf_change *change,
 	struct rf_turn *turn,
-	int writing)
+	int closing)
 {
 	int connected;
 	int halting;
@@ -93,12 +93,16 @@ rf_change_enter(
 		return ENOTCONN;
 	}
 
-	/* From here a halt, or a taker of the change for a write, gives the call up. */
+	/*
+	 * From here a halt gives the call up, and so does a taker of the change,
+	 * but not of a close: without what it tells, the change's own writing
+	 * would look another's.
+	 */
 	(void)pthread_mutex_lock(&changes->lock);
 
 	change->turn = turn;
-	change->writing = writing;
-	if (changes->halting != 0 || (writing != 0 && change->wanted != 0))
+	change->closing = closing;
+	if (changes->halting != 0 || (closing == 0 && change->wanted != 0))
 		rf_server_give_up(changes->options.server, turn);
 
 	(void)pthread_mutex_unlock(&changes->lock);
@@ -118,7 +122,7 @@ rf_change_leave_call(
 	(void)pthread_mutex_lock(&changes->lock);
 
 	change->turn = NULL;
-	change->writing = 0;
+	change->closing = 0;
 	if (error == 0)
 		change->moved_ms = rf_change_now_ms();
 
@@ -355,7 +359,7 @@ rf_change_close_file(
 	int taken;
 	int error;
 
-	error = rf_change_enter(changes, change, &turn, 0);
+	error = rf_change_enter(changes, change, &turn, 1);
 	if (error != 0)
 		return error;
 	error = change_close_entered(changes, change, &turn, &taken);
@@ -412,7 +416,7 @@ rf_change_drop_file(
 	/* A connection that is only being checked is waited for, so that the handle is not lost on it. */
 	until_ms = rf_change_now_ms() + CHANGE_TAKE_MS;
 	for (;;) {
-		error = rf_change_enter(changes, change, &turn, 0);
+		error = rf_change_enter(changes, change, &turn, 1);
 		if (error != CHANGE_LATER || rf_change_now_ms() >= until_ms ||
 		    rf_server_phase(changes->options.server) != RF_PHASE_CONNECTED)
 			break;

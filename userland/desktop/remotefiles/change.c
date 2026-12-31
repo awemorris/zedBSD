@@ -39,7 +39,7 @@ static struct rf_change *change_lookup(struct rf_changes *changes, uint64_t node
 static int change_path_taken(struct rf_changes *changes, uint64_t node, const char *path);
 static void change_link(struct rf_changes *changes, struct rf_change *change);
 static int change_take(struct rf_changes *changes, struct rf_change *change, int64_t timeout_ms);
-static void change_give_up_write(struct rf_changes *changes, struct rf_change *change);
+static void change_give_up_call(struct rf_changes *changes, struct rf_change *change);
 static void change_release(struct rf_change *change);
 static void change_discard(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 static int change_record_open(struct rf_changes *changes, struct rf_change *change);
@@ -1083,8 +1083,8 @@ rf_change_unlink(
 }
 
 /*
- * Waits for a change a sender has and takes it, having its write given up so
- * that it lets go soon.  The lock is held.  The caller checked that the
+ * Waits for a change a sender has and takes it, having its call of the server
+ * given up, unless it is a close, so that it lets go soon.  The lock is held.  The caller checked that the
  * change is not ending, and a wanted change does not start to.
  */
 static int
@@ -1097,7 +1097,7 @@ change_take(
 
 	until_ms = rf_change_now_ms() + timeout_ms;
 	change->wanted++;
-	change_give_up_write(changes, change);
+	change_give_up_call(changes, change);
 	(void)pthread_cond_broadcast(&changes->wake);
 
 	/* Sleeps while somebody else has it. */
@@ -1125,13 +1125,13 @@ rf_change_give_back(
 	(void)pthread_cond_broadcast(&changes->wake);
 }
 
-/* Makes the write a sender is in end soon; the lock is held. */
+/* Makes the call a sender is in end soon, but not a close; the lock is held. */
 static void
-change_give_up_write(
+change_give_up_call(
 	struct rf_changes *changes,
 	struct rf_change *change)
 {
-	if (change->turn != NULL && change->writing != 0)
+	if (change->turn != NULL && change->closing == 0)
 		rf_server_give_up(changes->options.server, change->turn);
 }
 

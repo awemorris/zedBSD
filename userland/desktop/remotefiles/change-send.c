@@ -28,9 +28,9 @@
 static void change_back_off(struct rf_change *change, int64_t first_ms, int64_t most_ms);
 static int change_wants_send(const struct rf_change *change);
 static void change_drop_over(struct rf_change *change);
-static struct rf_change *change_pick(struct rf_changes *changes, int connected, int64_t now_ms, int64_t *wake_ms, int *put_away, int *grow);
+static struct rf_change *change_pick(struct rf_changes *changes, int connected, int64_t now_ms, int64_t *wake_ms, enum change_job *job);
 static int change_grows(const struct rf_changes *changes, const struct rf_change *change, int connected);
-static int change_run(struct change_sender *sender, struct rf_change *change, int put_away, int grow, int connected);
+static int change_run(struct change_sender *sender, struct rf_change *change, enum change_job job, int connected);
 static void change_grow(struct change_sender *sender, struct rf_change *change);
 static int change_flush(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 static int change_grown(struct rf_changes *changes, struct rf_change *change);
@@ -104,8 +104,7 @@ rf_change_sender_main(
 	int64_t wake_ms;
 	int64_t poll_ms;
 	int connected;
-	int put_away;
-	int grow;
+	enum change_job job;
 	int freed;
 
 	sender = argument;
@@ -128,7 +127,7 @@ rf_change_sender_main(
 		/* Nothing to do: sleeps until a change does or a time comes. */
 		now_ms = rf_change_now_ms();
 		wake_ms = now_ms + poll_ms;
-		change = change_pick(changes, connected, now_ms, &wake_ms, &put_away, &grow);
+		change = change_pick(changes, connected, now_ms, &wake_ms, &job);
 		if (change == NULL) {
 			changes->idle++;
 			if (changes->list == NULL)
@@ -140,12 +139,12 @@ rf_change_sender_main(
 			continue;
 		}
 		change->busy = 1;
-		if (put_away != 0)
+		if (job == CHANGE_JOB_PUT_AWAY)
 			change->ending = 1;
 
 		(void)pthread_mutex_unlock(&changes->lock);
 
-		freed = change_run(sender, change, put_away, grow, connected);
+		freed = change_run(sender, change, job, connected);
 		if (freed == 0) {
 			(void)pthread_mutex_lock(&changes->lock);
 
@@ -164,9 +163,10 @@ rf_change_sender_main(
 }
 
 /*
- * Chooses the change a sender takes next, an fsync's first and then the one
- * that waited longest, and last a growing file (*grow); NULL when there is
- * none, with *wake_ms made earlier when one becomes due.  The lock is held.
+ * Chooses the change a sender takes next and what to do with it, an fsync's
+ * first and then the one that waited longest, and last a growing file; NULL
+ * when there is none, with *wake_ms made earlier when one becomes due.  The
+ * lock is held.
  */
 static struct rf_change *
 change_pick(
@@ -174,8 +174,7 @@ change_pick(
 	int connected,
 	int64_t now_ms,
 	int64_t *wake_ms,
-	int *put_away,
-	int *grow)
+	enum change_job *job)
 {
 	struct rf_change *change;
 	struct rf_change *grower;
@@ -256,11 +255,10 @@ change_pick(
 		best_waiting = waiting;
 		best_put_away = end;
 	}
-	*put_away = best_put_away;
-	*grow = 0;
+	*job = best_put_away != 0 ? CHANGE_JOB_PUT_AWAY : CHANGE_JOB_ROUND;
 	if (best == NULL && grower != NULL) {
 		best = grower;
-		*grow = 1;
+		*job = CHANGE_JOB_GROW;
 	}
 
 	/* Succeeded: the change, or NULL. */
@@ -321,8 +319,7 @@ static int
 change_run(
 	struct change_sender *sender,
 	struct rf_change *change,
-	int put_away,
-	int grow,
+	enum change_job job,
 	int connected)
 {
 	struct rf_changes *changes;
@@ -331,11 +328,11 @@ change_run(
 	int freed;
 
 	changes = sender->changes;
-	if (put_away != 0) {
+	if (job == CHANGE_JOB_PUT_AWAY) {
 		freed = rf_change_put_away(changes, change, &sender->answers);
 		return freed;
 	}
-	if (grow != 0) {
+	if (job == CHANGE_JOB_GROW) {
 		change_grow(sender, change);
 		return 0;
 	}

@@ -44,8 +44,8 @@
 #define CHANGE_HELD_FIRST	5
 #define CHANGE_HELD_MOST	300
 
-/* How long a MODIFY or a truncating open waits for a change a sender has. */
-#define CHANGE_TAKE_MS		10000
+/* How long a MODIFY or a truncating open waits for a change a sender has, within the 30 s the kernel gives them. */
+#define CHANGE_TAKE_MS		25000
 
 /* How often a sleeping sender or watcher looks at the connection at the least. */
 #define CHANGE_POLL_MS		1000
@@ -59,6 +59,13 @@
 
 /* A record could not be saved, for want of room on this disk or for a failure that passes; the server's being full is ENOSPC. */
 #define CHANGE_DISK_FULL	(-3)
+
+/* What a sender does with a change. */
+enum change_job {
+	CHANGE_JOB_ROUND,	/* the disk's part, then a round of sending */
+	CHANGE_JOB_PUT_AWAY,	/* ends it */
+	CHANGE_JOB_GROW		/* what a file still written grew by */
+};
 
 /* What the server is known to have of one unit: length bytes of this hash; a length of 0 is not known. */
 struct change_unit {
@@ -111,7 +118,7 @@ struct rf_change {
 	int ending;			/* the busy thread frees it */
 	unsigned wanted;		/* threads that wait for it */
 	struct rf_turn *turn;		/* the backend call under way; NULL: none */
-	int writing;			/* that call is a write */
+	int closing;			/* that call is a close, which is not given up for a taker */
 	struct timespec modified;	/* the times of the last RELEASE */
 	struct timespec changed;
 	int64_t since_ms;		/* when it began to wait to be sent */
@@ -186,7 +193,7 @@ int rf_change_put_away(struct rf_changes *changes, struct rf_change *change, str
 int rf_change_more_urgent(struct rf_changes *changes, struct rf_change *change);
 
 /* change-file.c: the server's file of a change: its handle, and the version that is the change's own. */
-int rf_change_enter(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int writing);
+int rf_change_enter(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int closing);
 void rf_change_leave_call(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int error);
 int rf_change_mark_sending(struct rf_changes *changes, struct rf_change *change);
 unsigned rf_change_can(struct rf_changes *changes);
