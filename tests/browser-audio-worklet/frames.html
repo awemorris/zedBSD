@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: a removed iframe's scopes end.  Seventy of them are more than a view may have. -->
+<html><head><meta charset="utf-8"></head><body>
+<script src="helpers.js"></script>
+<script>
+run(async function () {
+  var removed = 0;
+  for (var i = 0; i < 70; i++) {
+    var frame = document.createElement('iframe');
+    var loaded = new Promise(function (r) { frame.onload = r; });
+    frame.srcdoc = '<p>frame</p>';
+    document.body.appendChild(frame);
+    await loaded;
+    var live = new frame.contentWindow.AudioContext(), next = inbox(live);
+    live.audioWorklet.addModule('loop.js');
+    if (await next() !== 'looping') break;
+    frame.remove();
+    removed++;
+  }
+  is('row17 iframes removed', removed, 70);
+  is('row17 the page still makes one', await outcome(offline().audioWorklet.addModule('ok.js')), 'resolved');
+});
+</script>
+</body></html>

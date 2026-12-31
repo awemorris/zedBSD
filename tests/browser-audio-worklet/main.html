@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: the object, its port, addModule and what a module sees.  The server's two ports are in the search. -->
+<html><head><meta charset="utf-8"></head><body>
+<script src="helpers.js"></script>
+<script>
+var other = 'http://localhost:' + location.search.slice(1);
+document.cookie = 'ck=1';
+
+// One object for a context, with no thread made by touching it.
+async function row1() {
+  var c = offline(), w = c.audioWorklet;
+  check('row1 same object', typeof w === 'object' && w === c.audioWorklet, w);
+  check('row1 an AudioWorklet and a Worklet', w instanceof AudioWorklet && w instanceof Worklet,
+    Object.prototype.toString.call(w));
+  check('row1 one for each context', offline().audioWorklet !== w, 'shared');
+  for (var name of ['Worklet', 'AudioWorklet']) {
+    var thrown = 'nothing';
+    try { new window[name](); } catch (e) { thrown = e.name; }
+    is('row1 new ' + name, thrown, 'TypeError');
+  }
+  // Seventy contexts touched and held are more than the scopes a page may have.
+  var held = [];
+  for (var i = 0; i < 70; i++) { held.push(offline()); held[i].audioWorklet.port; }
+  is('row1 touching makes no thread', await outcome(offline().audioWorklet.addModule('ok.js')), 'resolved');
+}
+
+async function row2() {
+  var c = offline(), next = inbox(c);
+  check('row2 a MessagePort', c.audioWorklet.port instanceof MessagePort, c.audioWorklet.port);
+  c.audioWorklet.port.postMessage('early');
+  is('row2 addModule', await outcome(c.audioWorklet.addModule('echo.js')), 'resolved');
+  is('row2 sent before the scope', JSON.stringify(await next()), '["echo","early"]');
+}
+
+async function row3() {
+  var c = offline(), next = inbox(c);
+  is('row3 first', await outcome(c.audioWorklet.addModule('mark.js')), 'resolved');
+  is('row3 second', await outcome(c.audioWorklet.addModule('mark2.js')), 'resolved');
+  is('row3 the same scope', await next(), 'one');
+}
+
+async function row4() {
+  var w = offline().audioWorklet;
+  is('row4 a bad URL', await outcome(w.addModule('http://[')), 'SyntaxError DOMException');
+  is('row4 no argument', await outcome(w.addModule()), 'TypeError');
+}
+
+// Which of the cookie and the module's own headers the server saw, for each credentials.
+async function row5() {
+  is('row5 another word', await outcome(offline().audioWorklet.addModule('ok.js', { credentials: 'x' })), 'TypeError');
+  var want = { 'omit': [false, false, false], 'same-origin': [true, true, false], 'include': [true, true, true] };
+  for (var kind in want) {
+    var files = ['hdr.js', 'same.js', 'cross.js'];
+    for (var i = 0; i < 3; i++) {
+      var c = offline(), next = inbox(c);
+      is('row5 ' + kind + ' ' + files[i], await outcome(c.audioWorklet.addModule(files[i], { credentials: kind })),
+        'resolved');
+      var told = String(await next());
+      is('row5 ' + kind + ' ' + files[i] + ' cookie', told.indexOf('cookie:') >= 0, want[kind][i]);
+    }
+  }
+  var c2 = offline(), next2 = inbox(c2);
+  await c2.audioWorklet.addModule('hdr.js');
+  check('row5 the default is same-origin', String(await next2()).indexOf('cookie:') >= 0, 'no cookie');
+}
+
+async function row6() {
+  var urls = ['404.js', '500.js', 'text.js', other + '/nocors.js', 'redir404.js', 'redirnocors.js', 'imp404.js',
+    'file:///etc/hostname', 'about:blank'];
+  for (var url of urls) {
+    var w = offline().audioWorklet;
+    is('row6 ' + url.replace(other, 'other'), await outcome(w.addModule(url)), 'AbortError DOMException');
+  }
+  var c = offline(), next = inbox(c);
+  is('row6 allowed by CORS', await outcome(c.audioWorklet.addModule(other + '/cors.js')), 'resolved');
+  is('row6 allowed by CORS ran', await next(), 'cors');
+}
+
+async function row7() {
+  var want = { 'syn.js': 'SyntaxError', 'depsyn.js': 'SyntaxError', 'noexp.js': 'SyntaxError', 'bare.js': 'TypeError' };
+  var c = offline();
+  for (var url in want)
+    is('row7 ' + url, await outcome(c.audioWorklet.addModule(url)), want[url]);
+}
+
+async function row8() {
+  var c = offline(), next = inbox(c);
+  is('row8 a throw resolves', await outcome(c.audioWorklet.addModule('boom.js')), 'resolved');
+  is('row8 what ran before', await next(), 'before8');
+  is('row8 a throw in an import resolves', await outcome(c.audioWorklet.addModule('depboom.js')), 'resolved');
+  is('row8 a top-level await that stays', await outcome(c.audioWorklet.addModule('tla.js')), 'resolved');
+}
+
+async function row9() {
+  var c = offline(), next = inbox(c);
+  is('row9 first', await outcome(c.audioWorklet.addModule('count.js')), 'resolved');
+  is('row9 again', await outcome(c.audioWorklet.addModule('count.js')), 'resolved');
+  is('row9 last', await outcome(c.audioWorklet.addModule('end.js')), 'resolved');
+  is('row9 ran', await next(), 'ran9');
+  is('row9 once', await next(), 'end');
+}
+
+async function row10() {
+  var c = offline(), next = inbox(c);
+  var url = URL.createObjectURL(new Blob(['port.postMessage("blob")'], { type: 'text/javascript' }));
+  var added = outcome(c.audioWorklet.addModule(url));
+  URL.revokeObjectURL(url);
+  is('row10 blob', await added, 'resolved');
+  is('row10 blob ran', await next(), 'blob');
+  is('row10 data', await outcome(c.audioWorklet.addModule('data:text/javascript,port.postMessage("data")')),
+    'resolved');
+  is('row10 data ran', await next(), 'data');
+}
+
+async function row12() {
+  var c = offline(), next = inbox(c), order = [];
+  var slow = c.audioWorklet.addModule('slow.js').then(function () { order.push('slow'); });
+  var quick = c.audioWorklet.addModule('quick.js').then(function () { order.push('quick'); });
+  await Promise.all([slow, quick]);
+  is('row12 neither waits for the other', order.join(), 'quick,slow');
+}
+
+async function row13() {
+  var c = offline(44100), next = inbox(c);
+  is('row13 addModule', await outcome(c.audioWorklet.addModule('names.js')), 'resolved');
+  is('row13 the global', JSON.stringify(await next()),
+    '[[],[],44100,128,true,true,"[object AudioWorkletGlobalScope]","function",true]');
+}
+
+async function row14() {
+  var c = new OfflineAudioContext(1, 48000, 48000), next = inbox(c);
+  is('row14 addModule', await outcome(c.audioWorklet.addModule('time.js')), 'resolved');
+  c.audioWorklet.port.postMessage(0);
+  is('row14 before the rendering', JSON.stringify(await next()), '[0,0]');
+  await c.startRendering();
+  c.audioWorklet.port.postMessage(0);
+  is('row14 after the rendering', JSON.stringify(await next()), '[48000,' + c.currentTime + ']');
+
+  var live = new AudioContext(), heard = inbox(live);
+  is('row14 live addModule', await outcome(live.audioWorklet.addModule('time.js')), 'resolved');
+  await live.resume();
+  await wait(700);
+  live.audioWorklet.port.postMessage(0);
+  var at = await heard(), now = live.currentTime;
+  check('row14 a running context', at[0] > 0 && Math.abs(at[0] / live.sampleRate - at[1]) < 1e-9 &&
+    Math.abs(at[1] - now) < 0.5, at + ' ' + now);
+  await live.close();
+}
+
+// The page's base is what a module's URL is read against.
+async function row4base() {
+  var base = document.createElement('base');
+  base.href = '/sub/';
+  document.head.appendChild(base);
+  var c = offline(), next = inbox(c);
+  is('row4 against the base', await outcome(c.audioWorklet.addModule('rel.js')), 'resolved');
+  check('row4 the URL', String(await next()).slice(-11) === '/sub/rel.js', 'not under sub');
+}
+
+run(async function () {
+  await row1(); await row2(); await row3(); await row4(); await row5(); await row6(); await row7(); await row8();
+  await row9(); await row10(); await row12(); await row13(); await row14(); await row4base();
+});
+</script>
+</body></html>

@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: a page left while its scope never ends its script goes. -->
+<html><head><meta charset="utf-8"></head><body>
+<script src="helpers.js"></script>
+<script>
+var live = new AudioContext(), next = inbox(live);
+live.audioWorklet.addModule('loop.js').then(function () { console.log('RES FAIL away resolved'); });
+next().then(function (got) {
+  is('row17 the looping scope is up', got, 'looping');
+  location.href = 'next.html';
+});
+</script>
+</body></html>
