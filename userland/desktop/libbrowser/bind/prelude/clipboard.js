@@ -21,7 +21,7 @@
     var SEPARATOR = 16;
     var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
     var CLIPS = new SAFE_WEAK_MAP(), DRAGS = new SAFE_WEAK_MAP(), FILES = new SAFE_WEAK_MAP();
-    var MOUSE_EVENT = g.MouseEvent;
+    var MOUSE_EVENT = g.MouseEvent, SAFE_EVENT_TARGET = EventTarget;
     // The operations of a drag as effectAllowed and dropEffect name them, and their bits: 1 copy, 2 move, 4 link.
     var EFFECT_BITS = { __proto__: null, none: 0, copy: 1, move: 2, link: 4, copyLink: 5, copyMove: 3, linkMove: 6, all: 7, uninitialized: 7 };
     var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);
@@ -739,6 +739,7 @@
     var clipboard = null;
     function Clipboard() { throw illegalConstructor('Clipboard', new.target); }
     OBJECT_SET_PROTOTYPE_OF(Clipboard.prototype, EventTarget.prototype);
+    OBJECT_SET_PROTOTYPE_OF(Clipboard, EventTarget);
     function checked(self) { if (clipboard === null || self !== clipboard) throw new SAFE_TYPE_ERROR('Illegal invocation'); }
     function refusal(name, why) { return new SAFE_DOM_EXCEPTION("Failed to execute '" + name + "' on 'Clipboard': " + why, 'NotAllowedError'); }
     def(Clipboard.prototype, 'read', function read(options = undefined) {
@@ -867,7 +868,8 @@
       get: function clipboard_() {
         navigatorState(this);
         if (!secureContext()) return undefined;
-        if (clipboard === null) clipboard = OBJECT_CREATE(Clipboard.prototype);
+        // Made by EventTarget's constructor, so that it takes listeners.
+        if (clipboard === null) clipboard = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], Clipboard);
         return clipboard;
       },
       configurable: true, enumerable: true

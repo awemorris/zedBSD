@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks the shape Web IDL gives the interfaces: an operation (a method, a
 # static method or a function of the window) cannot be constructed and has no
-# prototype property, and an interface object's prototype is read-only.
+# prototype property, an interface object's prototype is read-only, and an
+# interface object inherits from the interface it extends as its prototype does.
 # Last line: browser-interface-shape-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-interface-shape-host-test.sh [WORK_DIR]
 # Copyright (C) 2027 Awe Morris; SPDX-License-Identifier: Zlib
@@ -61,9 +62,46 @@ var kept = {}, weak = new WeakRef(kept);
 check('WeakRef keeps no property', Reflect.ownKeys(weak).length === 0 && weak.deref() === kept);
 try { WeakRef.prototype.deref.call({}); constructed = 'made'; } catch (error) { constructed = error.name; }
 check('deref of no WeakRef: ' + constructed, constructed === 'TypeError');
+// An interface and the one it extends (null: none).
+[['Clipboard', 'EventTarget'], ['StaticRange', 'AbstractRange'], ['LargestContentfulPaint', 'PerformanceEntry'],
+ ['CSSStyleSheet', 'StyleSheet'], ['CSSPositionTryDescriptors', 'CSSStyleDeclaration'], ['PerformanceObserver', null],
+ ['ViewTransitionTypeSet', null]].forEach(function (pair) {
+	var own = window[pair[0]], parent = pair[1] === null ? null : window[pair[1]];
+	check(pair[0] + ' inherits', Object.getPrototypeOf(own) === (parent === null ? Function.prototype : parent));
+	check(pair[0] + '.prototype inherits', Object.getPrototypeOf(own.prototype) === (parent === null ? Object.prototype : parent.prototype));
+});
+var heard = 0;
+navigator.clipboard.addEventListener('probe', function () { heard++; });
+navigator.clipboard.dispatchEvent(new Event('probe'));
+check('the clipboard takes listeners', heard === 1 && navigator.clipboard instanceof Clipboard);
+var types = document.startViewTransition({ types: ['one'] }).types, seen = [];
+check('types.add returns the set', types.add('two') === types);
+types.forEach(function (value, key, set) { seen.push(value + key + (set === types)); });
+check('types holds its strings: ' + seen + ' ' + Array.from(types), types.size === 2 && types.has('one') && String(Array.from(types)) === 'one,two' && String(seen) === 'oneonetrue,twotwotrue');
+check('types.delete', types.delete('one') === true && types.delete('one') === false && String(Array.from(types.keys())) === 'two');
+try { types.add(); constructed = 'made'; } catch (error) { constructed = error.name; }
+check('types.add without a string: ' + constructed, constructed === 'TypeError');
+try { PerformanceObserver.prototype.observe.call({}, { type: 'mark' }); constructed = 'made'; } catch (error) { constructed = error.name; }
+check('observe of no observer: ' + constructed, constructed === 'TypeError');
+try { new PerformanceObserver(1); constructed = 'made'; } catch (error) { constructed = error.name; }
+check('observer of no function: ' + constructed, constructed === 'TypeError');
+var delivered = [], observer = new PerformanceObserver(function (list, given) {
+	delivered.push(list.getEntries().map(function (e) { return e.name; }).join() + (given === observer) + (this === observer));
+});
+observer.observe({ type: 'mark' });
+performance.mark('first');
+var quiet = new PerformanceObserver(function () { delivered.push('disconnected'); });
+quiet.observe({ entryTypes: ['mark'] });
+performance.mark('second');
+check('takeRecords', quiet.takeRecords().map(function (e) { return e.name; }).join() === 'second');
+quiet.disconnect();
+check('supportedEntryTypes', PerformanceObserver.supportedEntryTypes.indexOf('mark') >= 0);
 check('few operations: ' + operations, operations > 1200);
 check('few interfaces: ' + interfaces, interfaces > 300);
-console.log('DONE ' + operations + ' ' + interfaces);
+setTimeout(function () {
+	check('observer delivery: ' + delivered.join(';'), delivered.join(';') === 'first,secondtruetrue');
+	console.log('DONE ' + operations + ' ' + interfaces);
+}, 30);
 </script>
 HTML
 

@@ -84,6 +84,7 @@
       WEAK_MAP_SET(ENDS, this, [init.startContainer, init.startOffset >>> 0, init.endContainer, init.endOffset >>> 0]);
     }
     OBJECT_SET_PROTOTYPE_OF(StaticRange.prototype, AR);
+    OBJECT_SET_PROTOTYPE_OF(StaticRange, g.AbstractRange);
     function end(self) {
       var e = WEAK_MAP_GET(ENDS, self);
       if (!e) throw new SAFE_TYPE_ERROR('Illegal invocation');

@@ -19,15 +19,41 @@
       return d;
     }
     function markHandled(p) { PROMISE_THEN(p, undefined, function () {}); return p; }
-    class ViewTransitionTypeSet extends Set {
+    // The types of a transition are a setlike of strings, not a Set: the strings of each are kept apart.
+    var SET_CLEAR = UNCURRY(Set.prototype.clear), SET_VALUES = UNCURRY(Set.prototype.values), SET_ENTRIES = UNCURRY(Set.prototype.entries);
+    var TYPE_SETS = new SAFE_WEAK_MAP();
+    function typesOf(set) {
+      var strings = WEAK_MAP_GET(TYPE_SETS, set);
+      if (strings === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return strings;
+    }
+    function typesArgument(set, given, name) {
+      var strings = typesOf(set);
+      if (given < 1) throw new SAFE_TYPE_ERROR("Failed to execute '" + name + "' on 'ViewTransitionTypeSet': 1 argument required, but only 0 present.");
+      return strings;
+    }
+    class ViewTransitionTypeSet {
       constructor(key = undefined) {
         if (key !== VT) throw new TypeError('Illegal constructor');
-        super();
+        WEAK_MAP_SET(TYPE_SETS, this, new SAFE_SET());
       }
-      add(value) { var r = super.add(String(value)); typesChanged(this); return r; }
-      delete(value) { var r = super.delete(String(value)); typesChanged(this); return r; }
-      clear() { super.clear(); typesChanged(this); }
+      add(value) { SET_ADD(typesArgument(this, arguments.length, 'add'), `${value}`); typesChanged(this); return this; }
+      delete(value) { var removed = SET_DELETE(typesArgument(this, arguments.length, 'delete'), `${value}`); typesChanged(this); return removed; }
+      has(value) { return SET_HAS(typesArgument(this, arguments.length, 'has'), `${value}`); }
+      clear() { SET_CLEAR(typesOf(this)); typesChanged(this); }
+      get size() { return SET_SIZE(typesOf(this)); }
+      entries() { return SET_ENTRIES(typesOf(this)); }
+      values() { return SET_VALUES(typesOf(this)); }
+      forEach(callbackFn, thisArg = undefined) {
+        var strings = typesArgument(this, arguments.length, 'forEach'), self = this;
+        if (typeof callbackFn !== 'function')
+          throw new SAFE_TYPE_ERROR("Failed to execute 'forEach' on 'ViewTransitionTypeSet': The callback provided as parameter 1 is not a function.");
+        SET_FOR_EACH(strings, function (v) { REFLECT_APPLY(callbackFn, thisArg, [v, v, self]); });
+      }
     }
+    // keys and the iterator of a setlike are its values.
+    def(ViewTransitionTypeSet.prototype, 'keys', ViewTransitionTypeSet.prototype.values);
+    def(ViewTransitionTypeSet.prototype, Symbol.iterator, ViewTransitionTypeSet.prototype.values);
     // The style engine matches :active-view-transition-type() against the active transition's types.
     function typesChanged(set) { if (current && current._types === set) native.viewTransitionActive(1, Array.from(set)); }
     tag(ViewTransitionTypeSet, 'ViewTransitionTypeSet');
