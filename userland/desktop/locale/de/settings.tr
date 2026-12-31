@@ -1848,6 +1848,24 @@ msg	Try the key again, or press Next and connect later in Settings.	Schlüssel e
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Weder WLAN noch Kabelverbindung gefunden. Weiter drücken; Einstellungen > Ethernet oder WLAN verbindet später.
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	Willkommensbildschirm konnte nicht als erledigt markiert werden; erscheint beim nächsten Login erneut. Erneut drücken zum Fortfahren.
+# userland/desktop/settings/wired.c:112
+msg	Type an IPv4 address such as 192.168.1.20.	Geben Sie eine IPv4-Adresse wie 192.168.1.20 ein.
+# userland/desktop/settings/wired.c:120
+msg	Type a subnet mask such as 255.255.255.0.	Geben Sie eine Subnetzmaske wie 255.255.255.0 ein.
+# userland/desktop/settings/wired.c:126
+msg	The address is the subnet's own or its broadcast; choose another.	Dies ist die Adresse des Subnetzes selbst oder sein Broadcast; wählen Sie eine andere.
+# userland/desktop/settings/wired.c:136
+msg	The router must be another address of the same subnet.	Der Router muss eine andere Adresse im selben Subnetz sein.
+# userland/desktop/settings/wired.c:149
+msg	The first DNS server is not an IPv4 address that can be reached.	DNS-Server 1 ist keine erreichbare IPv4-Adresse.
+# userland/desktop/settings/wired.c:151
+msg	The second DNS server is not an IPv4 address that can be reached.	DNS-Server 2 ist keine erreichbare IPv4-Adresse.
+# userland/desktop/settings/wired.c:161
+msg	Type the first DNS server before the second.	Geben Sie zuerst DNS-Server 1 ein.
+# userland/desktop/settings/wired.c:219
+msg	Applying the settings of {1}...	Die Einstellungen von {1} werden angewendet...
+# userland/desktop/settings/wired.c:247
+msg	The settings of {1} are applied and kept.	Die Einstellungen von {1} wurden angewendet und gespeichert.
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	Nur ein Mitglied der Gruppe network darf die Kabel-Einstellungen ändern.
 # userland/desktop/settings/wired.c:255

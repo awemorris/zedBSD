@@ -63,6 +63,8 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     userland/desktop/libkeiland/translate.c \
     userland/desktop/files/undo.c \
     userland/desktop/files/task.c \
+    userland/desktop/files/task-run.c \
+    userland/desktop/files/work.c -pthread \
     userland/desktop/files/trash.c \
     userland/desktop/files/mounts.c \
     userland/desktop/files/clip.c -o "$out/test" ||

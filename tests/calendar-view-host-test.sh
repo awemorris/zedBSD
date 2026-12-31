@@ -40,7 +40,7 @@ timeout 600 $CC -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-u
 	$L/gesture.c $L/motion.c $L/scroll.c $L/scroll-pad.c \
 	$U/libtruetype/*.c $U/picture/color-glyph.c \
 	$L/translate.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
-	$U/libpng/read.c -Wl,--wrap=kl_text_draw_fit,--wrap=kl_text_fit -pthread -lm -o "$WORK/calendar-view-host-test" || exit 2
+	$U/libpng/read.c -Wl,--wrap=kl_text_draw,--wrap=kl_text_draw_fit,--wrap=kl_text_fit -pthread -lm -o "$WORK/calendar-view-host-test" || exit 2
 
 folder=$(mktemp -d "$WORK/data.XXXXXX") || exit 2
 F=$U/fonts

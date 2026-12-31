@@ -42,6 +42,7 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/ui-widgets.c \
 	userland/desktop/files/select.c \
 	userland/desktop/files/task.c \
+	userland/desktop/files/task-run.c \
 	userland/desktop/files/trash.c \
 	userland/desktop/files/undo.c \
 	userland/desktop/files/clip.c \
