@@ -143,6 +143,18 @@ With
 .BR MNT_FORCE ,
 the mount is not one that can be discarded.
 .TP
+.B EIO
+.RB ( unmount )
+The file system had stopped taking writes, and changes may be lost.
+The first unmount after that fails so, even when a
+.BR sync (2)
+was told of the loss before, and the file system stays mounted.
+The next one succeeds, unless something still uses the file system.
+See
+.BR ufs (4)
+and
+.BR fat (4).
+.TP
 .B ELOOP
 More than 40 symbolic links were met while resolving
 .IR dir .

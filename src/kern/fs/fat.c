@@ -512,6 +512,7 @@ static int fat_engine_flush_as(struct fat_mount_state *filesystem, uint64_t owne
 static int fat_disk_sync(struct fat_mount_state *state);
 static void fat_sync_judge(struct fat_mount_state *state, uint64_t started);
 static void fat_stop_locked(struct fat_mount_state *state, const char *reason, int error);
+static int fat_stopped(struct mount *mountp);
 static void fat_stop_writing(struct mount *mountp, const char *reason, int error);
 static int fat_sectors_write(struct fat_mount_state *state, uint32_t lba, uint32_t count, const void *buffer, uint64_t owner);
 static int fat_engine_forget_range(struct fat_mount_state *filesystem, uint32_t lba, uint32_t count);
@@ -981,6 +982,7 @@ const struct filesystem_type fat_filesystem_type = {
 	.mount = fat_mount_impl,
 	.sync = fat_sync_mount,
 	.stop = fat_stop_writing,
+	.stopped = fat_stopped,
 	.statvfs = fat_statvfs,
 	.prepare_unmount_revoked = fat_prepare_unmount_revoked,
 	.commit_unmount_revoked = fat_commit_unmount_revoked,
@@ -1626,6 +1628,34 @@ fat_stop_locked(
 		  reason,
 		  error);
 	state->read_only = 1;
+}
+
+/* Tells whether a volume mounted to be written has stopped taking writes. */
+static int
+fat_stopped(
+	struct mount *mountp)
+{
+	struct fat_mount_state *state;
+	int stopped;
+
+	/* Takes the mount state this call runs against. */
+	state = fat_mount_state(mountp);
+	if (state == NULL)
+		return 0;
+
+	/* A read-only mount never took writes. */
+	if ((mountp->m_flags & MOUNT_READ_ONLY) != 0)
+		return 0;
+
+	/* Reads the state under its lock. */
+	stopped = 0;
+	mutex_lock(&state->lock);
+	if (state->read_only)
+		stopped = 1;
+	mutex_unlock(&state->lock);
+
+	/* Reports what was read. */
+	return stopped;
 }
 
 /* Stops the volume for a caller that holds none of its locks. */
