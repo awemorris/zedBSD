@@ -1,11 +1,13 @@
 #!/bin/sh
 # Checks that font-size-adjust, contain-intrinsic-width and -height and the
-# layers of mask-position move in CSS transitions and in element.animate: the
+# layers of mask-position move in CSS transitions and in element.animate, and
+# that mask-image changes at the half when its transition allows it: the
 # values at a quarter of the time, the pairs that only change at once (none, two
 # metrics, auto with a length, more layers than are kept), the sum of an
 # additive animation, and a child that follows its parent's animated
 # font-size-adjust without a transition of its own.  The values wanted are those
-# css-fonts-5, css-sizing-4 and css-values-4 give.
+# css-fonts-5, css-sizing-4, css-values-4 and css-transitions-2 give; a list of
+# images with a gradient changes at once.
 # Last line: browser-motion-lists-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-motion-lists-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -70,6 +72,24 @@ TT 1 add 0.4
 TT 2 contain 15px
 WANT
 
+# mask-image in a transition that allows the discrete values, at 40% and 60% of
+# the time, its position kept; without allow-discrete, and towards a gradient,
+# it changes at once.
+cat > "$work/images.html" <<'HTML'
+<!doctype html><meta charset=utf-8><body><script>
+const R=[['url(a.png)','url(b.png)',40,'allow-discrete'],['url(a.png)','url(b.png)',60,'allow-discrete'],['url(a.png), none','url(b.png), url(c.png)',40,'allow-discrete'],['url(a.png)','url(b.png)',40,'normal'],['url(a.png)','linear-gradient(red, blue)',40,'allow-discrete']];
+R.forEach(([a,b,t,behavior],i)=>{const e=document.createElement('div');e.style.cssText='mask-position:10px 20px;transition:mask-image 100s linear -'+t+'s '+behavior;e.style.maskImage=a;document.body.append(e);getComputedStyle(e).maskImage;e.style.maskImage=b;
+const s=getComputedStyle(e);console.log('TT '+i+' '+s.maskImage.replace(/url\("[^"]*\//g,'url("')+' / '+s.maskPosition.split(',')[0]+' ['+e.getAnimations().map(x=>x.transitionProperty).join()+']')});
+</script>
+HTML
+cat > "$work/images.want" <<'WANT'
+TT 0 url("a.png") / 10px 20px [mask-image]
+TT 1 url("b.png") / 10px 20px [mask-image]
+TT 2 url("a.png"), none / 10px 20px [mask-image]
+TT 3 url("b.png") / 10px 20px []
+TT 4 linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) / 10px 20px []
+WANT
+
 # Runs a page and compares what it logged with what is wanted of it.
 page() {
 	label=$1
@@ -87,6 +107,7 @@ page() {
 
 page transition --settle-ms=600
 page animation --settle-ms=600
+page images --settle-ms=600
 
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"
