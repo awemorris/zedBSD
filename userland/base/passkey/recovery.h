@@ -9,8 +9,9 @@
  * The recovery code of an account without a password: twenty characters of
  * 32 (the digits, and the letters without I, L, O and U), 100 random bits.
  * It is shown once, when it is made; the account's "recovery" line of
- * /etc/passkey keeps only its hash.  It is not used up: a password set for
- * the account takes the line away.
+ * /etc/passkey keeps only its hash.  It is not used up: a PIN set for the
+ * account by set-pin takes the line away, and the line signs in nobody once
+ * the account has a password.
  */
 
 #ifndef USERLAND_BASE_PASSKEY_RECOVERY_H
