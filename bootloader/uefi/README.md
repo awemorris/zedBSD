@@ -40,7 +40,13 @@ File and args: /PATH PARAMETERS`, or the partition's `PARTUUID=` when the root
 cannot be opened), the keys, and a row of dots that grows by one every 0.2 s.
 It waits `menu.wait=` seconds (0 to 30, 5 without the line; the line is not
 passed to the kernel), then blacks the screen, draws the logo and reads the
-kernel.  Return ends the wait at once and starts, with or without a modifier,
+kernel.  A boot that shows the kernel's messages (no `kmsg=quiet`) with no
+`logo=` and no `kmsg=console`, on a screen that holds at least 80 columns and
+24 rows of the characters, keeps the screen instead: only the cursor goes, and
+the loader leaves the characters in the bootstrap block, under which the
+kernel goes on writing.  The command line's rows stay the same way when what
+boots was typed there; a start from the menu's picture blacks the screen.
+Return ends the wait at once and starts, with or without a modifier,
 whose effect on the boot (below) stays.  Control-C opens the command line, from
 which `menu` shows the boot menu.  Every other key does nothing, and the wait is
 as long.  Return counts from the moment the loader begins to draw the screen,
@@ -194,8 +200,8 @@ input reports with an empty queue.  Ctrl held removes every
 `kmsg=` and `logo=` token from the record and appends `panic.action=halt`
 (unless the record has a `panic.action=`, which is kept, so that a panic leaves
 its report on the screen instead of resetting the machine) and `kmsg=console`,
-and the loader wishes for a 640x480 GOP mode when `video=` names none, so the early
-console's 80 columns fill the screen.  Shift held removes every `login=` token
+while the video mode is chosen as on any boot (below): Ctrl asks for no size of
+its own.  Shift held removes every `login=` token
 and appends `login=console`.  Alt held appends `.old` to the path of the
 `kernel=` line, unless it ends so already, and leaves the record as it is: the
 kernel before is booted (`/boot/vmunix.old` for `/boot/vmunix`, which
@@ -214,8 +220,8 @@ that reports the held state or honours exposed modifiers.  See
 The GOP mode is chosen once, after the boot keys, in this order.  A
 `video=WIDTHxHEIGHT` token names a mode that must exist.  When it does not,
 the current mode stays and the failure screen says so (a start chosen in the
-boot menu is refused, and the menu stays).  Without it, a boot with Ctrl held
-wishes for 640x480.  Any other boot asks for the monitor's size: the loader reads the monitor's EDID from
+boot menu is refused, and the menu stays).  Without it, the boot asks for the
+monitor's size: the loader reads the monitor's EDID from
 `EFI_EDID_ACTIVE_PROTOCOL`, or `EFI_EDID_DISCOVERED_PROTOCOL` when there is no
 active one, on the GOP's handle (or the only EDID in the system, when the GOP
 is the console's and carries none), and takes the active size of its preferred

@@ -13,8 +13,8 @@ include both the expected success observation and a diagnostic path.
   with the graphical installer.
 
 - [Build zedBSD from source](build-from-source.md): host prerequisites,
-  toolchain bootstrap, target selection, parallel image builds, QEMU launch,
-  and common failures.
+  platform selection, the toolchain, firmware licenses, the disk image and
+  common failures.
 
 - [Booting a PowerPC Mac from a USB stick](powermac-boot.md): writing the
   `macppc32` image, the Option-key picker and the Open Firmware prompt, the
