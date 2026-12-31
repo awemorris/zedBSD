@@ -188,6 +188,7 @@ static void test_paths(void);
 static void test_longest_record(void);
 static void test_basics(void);
 static void test_sync_failure(int error);
+static void test_new_directory(void);
 static void test_two_of_one_path(void);
 static void test_threads(void);
 
@@ -234,6 +235,7 @@ main(
 	test_longest_record();
 	test_basics();
 	test_sync_failure(EIO);
+	test_new_directory();
 	test_two_of_one_path();
 	test_threads();
 
@@ -772,8 +774,8 @@ edit_written(
 	edit = edit_taken(world, path);
 	CHECK(rf_edits_descriptor(world->edits, edit, &descriptor) == 0);
 	pattern_write(descriptor, SIZE, SEED_B);
+	CHECK(rf_edits_sync(descriptor) == 0);
 	close(descriptor);
-	CHECK(rf_edits_sync(world->edits, edit) == 0);
 	edit->phase = RF_EDIT_CLOSED;
 	CHECK(rf_edits_save(world->edits, edit) == 0);
 	return edit;
@@ -1905,18 +1907,50 @@ test_sync_failure(
 	struct world world;
 	struct rf_edit *edit;
 	struct rf_edit *left;
+	int descriptor;
 	int result;
 
 	world_new(&world, "sync");
 	edit = edit_taken(&world, "a");
+	CHECK(rf_edits_descriptor(world.edits, edit, &descriptor) == 0);
 	fault_arm(FAULT_FAIL, CALL_FSYNC, 1, error);
-	result = rf_edits_sync(world.edits, edit);
+	result = rf_edits_sync(descriptor);
 	CHECK(fault_hit == 1 && result == error);
 	fault_disarm();
+	close(descriptor);
 	CHECK(record_says(world.edit, edit->number, "open"));
 	world_again(&world, BOOT_ONE);
 	left = rf_edits_left(world.edits);
 	CHECK(left != NULL && left->phase == RF_EDIT_OPEN && edit_has(&world, left, SIZE, SEED_A));
+	world_close(&world);
+}
+
+/* A directory of the changes made now is flushed into its parent, and a failure of that is the open's failure. */
+static void
+test_new_directory(void)
+{
+	struct world world;
+	struct rf_edits_options options;
+	struct rf_edits *edits;
+	char path[1200];
+
+	world_new(&world, "parent");
+	snprintf(path, sizeof(path), "%s/srv/fresh", world.root);
+	memset(&options, 0, sizeof(options));
+	options.directory = path;
+	options.boot = BOOT_ONE;
+	options.cache = world.store;
+	fault_arm(FAULT_FAIL, CALL_FSYNC, 1, EIO);
+	CHECK(rf_edits_open(&options, &edits) == EIO);
+	CHECK(fault_hit == 1 && fault_directory == 1);
+	fault_disarm();
+
+	/* The directory is there now: nothing is flushed for it. */
+	fault_arm(FAULT_FAIL, CALL_FSYNC, 1, EIO);
+	CHECK(rf_edits_open(&options, &edits) == 0);
+	CHECK(fault_hit == 0);
+	fault_disarm();
+	rf_edits_close(edits);
 	world_close(&world);
 }
 
