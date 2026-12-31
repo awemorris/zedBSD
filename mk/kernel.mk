@@ -1413,7 +1413,9 @@ KERN_SOURCES += \
 	src/drivers/platform/pcat/graphics/font.c \
 	src/drivers/platform/pcat/graphics/text.c \
 	src/drivers/platform/pcat/graphics/early-screen.c \
-	src/drivers/platform/pcat/graphics/splash.c
+	src/drivers/platform/pcat/graphics/splash.c \
+	bootloader/common/gallant-font.c \
+	src/drivers/generic/text-draw.c
 KERN_MANPAGES += graphics-pcat
 endif
 

@@ -121,12 +121,12 @@ mutate M2 's/\tif \(before != after\)\n\t\treturn 0;\n/\t(void)after;\n/'
 mutate M3 's/\tscratch->cursor_row = screen->cursor_row;\n\tscratch->cursor_column = screen->cursor_column;\n//; s/(\tcopied = 0;\n)/\tscratch->cursor_row = screen->cursor_row;\n\tscratch->cursor_column = screen->cursor_column;\n$1/'
 # M4: the target is written before the copy is known good (E4, E8).
 mutate M4 's/(\t\/\* Tries for one consistent copy)/\ttarget->cells[0] = 0U;\n\n$1/'
-# M5: the rows are laid out with the target's width in the scratch (E1).
-mutate M5 's/scratch->cells\[row \* PCAT_EARLY_SCREEN_COLUMNS \+ column\]/scratch->cells[row * target->columns + column]/'
+# M5: every row the record can hold is written to the target, not only its rows (E1).
+mutate M5 's/row < rows;/row < PCAT_EARLY_SCREEN_ROWS;/'
 # M6: the pixel format is not compared (E5).
 mutate M6 's/if \(value != 1U\)/if (0)/; s/if \(value != 0U\)/if (0)/'
-# M7: the font is not looked at (E13).
-mutate M7 's/\tif \(target->builtin_font != 1\)\n\t\treturn PCAT_EARLY_SCREEN_OTHER;\n//'
+# M7: the size of a cell is not looked at (E13).
+mutate M7 's/\tif \(value != target->cell_width\)\n\t\treturn PCAT_EARLY_SCREEN_OTHER;\n//; s/\tif \(value != target->cell_height\)\n\t\treturn PCAT_EARLY_SCREEN_OTHER;\n//'
 
 echo "mutations: $n run, $survived survived"
 [ "$survived" = 0 ]

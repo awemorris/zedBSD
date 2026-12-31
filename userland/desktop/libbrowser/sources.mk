@@ -744,6 +744,7 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/read.c \
 	$(LIBBROWSER_DIR)/webgl/samplers.c \
 	$(LIBBROWSER_DIR)/webgl/memory.c \
+	$(LIBBROWSER_DIR)/bind/webgpu-dictionary.c \
 	$(LIBBROWSER_DIR)/bind/webgl.c \
 	$(LIBBROWSER_DIR)/bind/webgl-call.c \
 	$(LIBBROWSER_DIR)/bind/webgl-object.c \
