@@ -1524,17 +1524,21 @@ join_words(
 	size_t capacity)
 {
 	size_t length;
+	size_t space;
 	size_t used;
 	int index;
 
-	/* Appends word after word. */
+	/* Appends word after word, with the space before every one but the first. */
 	used = 0;
 	value[0] = '\0';
 	for (index = 0; index < count; index++) {
 		length = strlen(words[index]);
-		if (used + (index != 0) + length >= capacity)
-			return -1;
+		space = 0;
 		if (index != 0)
+			space = 1;
+		if (used + space + length >= capacity)
+			return -1;
+		if (space != 0)
 			value[used++] = ' ';
 		memcpy(value + used, words[index], length + 1U);
 		used += length;
