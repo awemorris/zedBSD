@@ -501,12 +501,14 @@ encode_planar_rle_plane(
 							if (step > 47U)
 								step = 47U;
 
+							/* Codes a long run in the two-byte form. */
 							control = (uint8_t)(((step - 32U) << 4) | 2U);
 						} else if (run_count >= 16U) {
 							step = run_count;
 							if (step > 31U)
 								step = 31U;
 
+							/* Codes a middle run in the two-byte form. */
 							control = (uint8_t)(((step - 16U) << 4) | 1U);
 						} else {
 							step = run_count;
@@ -590,12 +592,14 @@ encode_planar_rle_plane(
 					if (step > 47U)
 						step = 47U;
 
+					/* Codes a long run in the two-byte form. */
 					control = (uint8_t)(((step - 32U) << 4) | 2U);
 				} else if (run_count >= 16U) {
 					step = run_count;
 					if (step > 31U)
 						step = 31U;
 
+					/* Codes a middle run in the two-byte form. */
 					control = (uint8_t)(((step - 16U) << 4) | 1U);
 				} else if (run_count >= 3U) {
 					step = run_count;
@@ -659,6 +663,7 @@ subsample_plane_planar(
 					if (sample >= 128)
 						sample -= 256;
 
+					/* Adds the sample to the average. */
 					sum += sample;
 					count++;
 				}
@@ -722,6 +727,7 @@ encode_planar_bitmap(
 		chroma_h = height;
 	}
 
+	/* The size of a subsampled chroma plane. */
 	chroma_size = (size_t)chroma_w * (size_t)chroma_h;
 
 	/* Allocates staging planes one by one. */
@@ -729,12 +735,14 @@ encode_planar_bitmap(
 	if (alpha == NULL)
 		return -1;
 
+	/* Allocates the first full plane. */
 	p1 = (uint8_t *)malloc(full_size);
 	if (p1 == NULL) {
 		free(alpha);
 		return -1;
 	}
 
+	/* The second. */
 	p2_full = (uint8_t *)malloc(full_size);
 	if (p2_full == NULL) {
 		free(p1);
@@ -742,6 +750,7 @@ encode_planar_bitmap(
 		return -1;
 	}
 
+	/* The third. */
 	p3_full = (uint8_t *)malloc(full_size);
 	if (p3_full == NULL) {
 		free(p2_full);
@@ -750,6 +759,7 @@ encode_planar_bitmap(
 		return -1;
 	}
 
+	/* Allocates the first chroma plane. */
 	p2 = (uint8_t *)malloc(chroma_size);
 	if (p2 == NULL) {
 		free(p3_full);
@@ -759,6 +769,7 @@ encode_planar_bitmap(
 		return -1;
 	}
 
+	/* The second. */
 	p3 = (uint8_t *)malloc(chroma_size);
 	if (p3 == NULL) {
 		free(p2);
@@ -778,6 +789,7 @@ encode_planar_bitmap(
 			g_in = (int)((src[idx] >> 8) & 0xFFU);
 			b_in = (int)(src[idx] & 0xFFU);
 
+			/* Without color loss the planes hold the channels as they are. */
 			if (cll == 0U) {
 				p1[idx] = (uint8_t)r_in;
 				p2_full[idx] = (uint8_t)g_in;
@@ -813,10 +825,12 @@ encode_planar_bitmap(
 			if (co_val >= 128)
 				co_val -= 256;
 
+			/* Takes the sign of the other difference. */
 			cg_val = (int)p3[idx];
 			if (cg_val >= 128)
 				cg_val -= 256;
 
+			/* Drops the color loss bits. */
 			p2[idx] = (uint8_t)(((unsigned int)arith_rshift(co_val, cll - 1U)) & ((1U << (9U - cll)) - 1U));
 			p3[idx] = (uint8_t)(((unsigned int)arith_rshift(cg_val, cll - 1U)) & ((1U << (9U - cll)) - 1U));
 		}
@@ -840,6 +854,7 @@ encode_planar_bitmap(
 						cx = x;
 					}
 
+					/* Recovers the pixel as the decoder will. */
 					y_val = (int)p1[idx];
 					co_val = recover_chroma_ref(p2[(size_t)cy * (size_t)chroma_w + (size_t)cx], cll - 1U);
 					cg_val = recover_chroma_ref(p3[(size_t)cy * (size_t)chroma_w + (size_t)cx], cll - 1U);
@@ -851,6 +866,7 @@ encode_planar_bitmap(
 					b_out = swap_tmp;
 				}
 
+				/* Keeps what the decoder should give. */
 				expected_out[idx] = 0xFF000000U |
 					((uint32_t)r_out << 16) |
 					((uint32_t)g_out << 8) |
@@ -864,15 +880,19 @@ encode_planar_bitmap(
 	if (cs != 0)
 		header |= 0x08U;
 
+	/* Says that the planes are run-length coded. */
 	if (rle != 0)
 		header |= 0x10U;
 
+	/* Says that there is no alpha plane. */
 	if (na != 0)
 		header |= 0x20U;
 
+	/* Says that the chroma is subsampled. */
 	if ((cll & 1U) != 0U)
 		header |= 0xC0U;
 
+	/* Writes the format header. */
 	err = enc_buf_push(out, header);
 
 	/* Emits the optional alpha plane when NA is clear. */
@@ -965,43 +985,52 @@ encode_nsc_rle_plane(
 		while (pos + run < limit && plane[pos + run] == val)
 			run++;
 
+		/* A single byte is written as it is. */
 		if (run == 1U) {
 			err = enc_buf_push(out, val);
 			if (err != 0)
 				return -1;
 
+			/* Moves past it. */
 			pos++;
 		} else if (run < 256U) {
 			err = enc_buf_push(out, val);
 			if (err != 0)
 				return -1;
 
+			/* A short run repeats the byte and gives the rest of its length. */
 			err = enc_buf_push(out, val);
 			if (err != 0)
 				return -1;
 
+			/* Writes the remaining length. */
 			err = enc_buf_push(out, (uint8_t)(run - 2U));
 			if (err != 0)
 				return -1;
 
+			/* Moves past the run. */
 			pos += run;
 		} else {
 			err = enc_buf_push(out, val);
 			if (err != 0)
 				return -1;
 
+			/* A long run uses the four-byte length. */
 			err = enc_buf_push(out, val);
 			if (err != 0)
 				return -1;
 
+			/* Marks the long form. */
 			err = enc_buf_push(out, 0xFFU);
 			if (err != 0)
 				return -1;
 
+			/* Writes its length. */
 			err = enc_buf_push_u32_le(out, (uint32_t)run);
 			if (err != 0)
 				return -1;
 
+			/* Moves past the run. */
 			pos += run;
 		}
 	}
@@ -1081,6 +1110,7 @@ encode_nsc_bitmap(
 		c_h = height;
 	}
 
+	/* The sizes of the planes. */
 	y_raw = (size_t)y_w * (size_t)y_h;
 	c_raw = (size_t)c_w * (size_t)c_h;
 	a_raw = (size_t)width * (size_t)height;
@@ -1090,12 +1120,14 @@ encode_nsc_bitmap(
 	if (y_plane == NULL)
 		return -1;
 
+	/* Allocates the full chroma planes, one by one. */
 	co_full = (uint8_t *)calloc(y_raw, 1U);
 	if (co_full == NULL) {
 		free(y_plane);
 		return -1;
 	}
 
+	/* The second difference. */
 	cg_full = (uint8_t *)calloc(y_raw, 1U);
 	if (cg_full == NULL) {
 		free(co_full);
@@ -1103,6 +1135,7 @@ encode_nsc_bitmap(
 		return -1;
 	}
 
+	/* The subsampled planes. */
 	co_plane = (uint8_t *)calloc(c_raw, 1U);
 	if (co_plane == NULL) {
 		free(cg_full);
@@ -1111,6 +1144,7 @@ encode_nsc_bitmap(
 		return -1;
 	}
 
+	/* The second of them. */
 	cg_plane = (uint8_t *)calloc(c_raw, 1U);
 	if (cg_plane == NULL) {
 		free(co_plane);
@@ -1120,6 +1154,7 @@ encode_nsc_bitmap(
 		return -1;
 	}
 
+	/* The alpha plane. */
 	a_plane = (uint8_t *)calloc(a_raw, 1U);
 	if (a_plane == NULL) {
 		free(cg_plane);
@@ -1139,6 +1174,7 @@ encode_nsc_bitmap(
 			g_in = (int)((src[idx] >> 8) & 0xFFU);
 			b_in = (int)(src[idx] & 0xFFU);
 
+			/* Splits the pixel into luma and two differences. */
 			y_val = (r_in + 2 * g_in + b_in) / 4;
 			co_val = r_in - b_in;
 			cg_val = (-r_in + 2 * g_in - b_in) / 2;
@@ -1168,16 +1204,19 @@ encode_nsc_bitmap(
 						if (s_co >= 128)
 							s_co -= 256;
 
+						/* Takes the sign of the other difference. */
 						s_cg = (int)cg_full[(size_t)sy * (size_t)y_w + (size_t)sx];
 						if (s_cg >= 128)
 							s_cg -= 256;
 
+						/* Adds it to the average. */
 						sum_co += s_co;
 						sum_cg += s_cg;
 						cnt++;
 					}
 				}
 
+				/* Stores the average of the block. */
 				co_plane[(size_t)cy * (size_t)c_w + (size_t)cx] = (uint8_t)((sum_co / cnt) & 0xFF);
 				cg_plane[(size_t)cy * (size_t)c_w + (size_t)cx] = (uint8_t)((sum_cg / cnt) & 0xFF);
 			}
@@ -1193,10 +1232,12 @@ encode_nsc_bitmap(
 		if (co_val >= 128)
 			co_val -= 256;
 
+		/* Takes the sign of the other difference. */
 		cg_val = (int)cg_plane[idx];
 		if (cg_val >= 128)
 			cg_val -= 256;
 
+		/* Drops the color loss bits. */
 		co_plane[idx] = (uint8_t)(((unsigned int)arith_rshift(co_val, cll - 1U)) & ((1U << (9U - cll)) - 1U));
 		cg_plane[idx] = (uint8_t)(((unsigned int)arith_rshift(cg_val, cll - 1U)) & ((1U << (9U - cll)) - 1U));
 	}
@@ -1213,6 +1254,7 @@ encode_nsc_bitmap(
 					cx = x;
 				}
 
+				/* Recovers the pixel as the decoder will. */
 				y_val = (int)y_plane[(size_t)y * (size_t)y_w + (size_t)x];
 				co_val = recover_chroma_ref(co_plane[(size_t)cy * (size_t)c_w + (size_t)cx], cll - 1U);
 				cg_val = recover_chroma_ref(cg_plane[(size_t)cy * (size_t)c_w + (size_t)cx], cll - 1U);
@@ -1288,24 +1330,31 @@ encode_nsc_bitmap(
 	if (err == 0)
 		err = enc_buf_push_u32_le(out, (uint32_t)y_enc.len);
 
+	/* Writes the Cb length. */
 	if (err == 0)
 		err = enc_buf_push_u32_le(out, (uint32_t)co_enc.len);
 
+	/* Writes the Cr length. */
 	if (err == 0)
 		err = enc_buf_push_u32_le(out, (uint32_t)cg_enc.len);
 
+	/* Writes the alpha length. */
 	if (err == 0)
 		err = enc_buf_push_u32_le(out, (uint32_t)a_enc.len);
 
+	/* Writes the color loss level. */
 	if (err == 0)
 		err = enc_buf_push(out, (uint8_t)cll);
 
+	/* Writes the subsampling level. */
 	if (err == 0)
 		err = enc_buf_push(out, (uint8_t)cs);
 
+	/* Writes a reserved byte. */
 	if (err == 0)
 		err = enc_buf_push(out, 0xA5U);
 
+	/* Writes a reserved byte. */
 	if (err == 0)
 		err = enc_buf_push(out, 0x5AU);
 
@@ -1313,12 +1362,15 @@ encode_nsc_bitmap(
 	if (err == 0)
 		err = enc_buf_append(out, y_enc.data, y_enc.len);
 
+	/* Appends the Cb plane. */
 	if (err == 0)
 		err = enc_buf_append(out, co_enc.data, co_enc.len);
 
+	/* Appends the Cr plane. */
 	if (err == 0)
 		err = enc_buf_append(out, cg_enc.data, cg_enc.len);
 
+	/* Appends the alpha plane, if there is one. */
 	if (err == 0 && a_enc.len > 0U)
 		err = enc_buf_append(out, a_enc.data, a_enc.len);
 
@@ -1371,6 +1423,7 @@ fill_test_image(
 				by = y;
 			}
 
+			/* Colors some blocks differently from the rest. */
 			if (((bx / 4U) + by + salt) % 3U == 0U) {
 				r = (40U + by * 17U + salt * 13U) & 0xFFU;
 				g = (120U + (bx / 4U) * 29U) & 0xFFU;
@@ -1381,12 +1434,14 @@ fill_test_image(
 				b = (bx * 71U + by * 7U + salt * 31U) & 0xFFU;
 			}
 
+			/* Every other pixel is transparent. */
 			if (((x + y) & 1U) == 0U) {
 				a = 0x00U;
 			} else {
 				a = 0x7FU;
 			}
 
+			/* Stores the pixel. */
 			img[(size_t)y * (size_t)width + (size_t)x] =
 				(a << 24) | (r << 16) | (g << 8) | b;
 		}
@@ -1434,10 +1489,12 @@ channel_diff(
 	if (dr < 0)
 		dr = -dr;
 
+	/* Compares the green components. */
 	dg = (int)((a >> 8) & 0xFFU) - (int)((b >> 8) & 0xFFU);
 	if (dg < 0)
 		dg = -dg;
 
+	/* Compares the blue components. */
 	db = (int)(a & 0xFFU) - (int)(b & 0xFFU);
 	if (db < 0)
 		db = -db;
@@ -1447,6 +1504,7 @@ channel_diff(
 	if (dg > max_d)
 		max_d = dg;
 
+	/* Keeps the largest difference. */
 	if (db > max_d)
 		max_d = db;
 
@@ -1588,6 +1646,7 @@ test_planar_swap_behavior(
 		failures++;
 	}
 
+	/* The guards must be untouched. */
 	(void)canvas_check_guards(&c, "planar-swap-rgb");
 
 	/* Decodes CLL=1 AYCoCg and verifies R and B are swapped per MS-RDPEGDI 3.1.9.1.2. */
@@ -1598,6 +1657,7 @@ test_planar_swap_behavior(
 		failures++;
 	}
 
+	/* The guards must be untouched. */
 	(void)canvas_check_guards(&c, "planar-swap-ycocg");
 	canvas_free(&c);
 }
@@ -1652,6 +1712,7 @@ test_planar_roundtrips(
 			return;
 		}
 
+		/* Allocates the reference picture. */
 		expected = (uint32_t *)malloc(count * sizeof(uint32_t));
 		if (expected == NULL) {
 			free(src);
@@ -1683,6 +1744,7 @@ test_planar_roundtrips(
 						if (rle == 0 && ((cll + (uint32_t)na) & 1U) != 0U)
 							add_pad = 1;
 
+						/* Encodes the picture in this form. */
 						enc_buf_init(&enc);
 						enc_err = encode_planar_bitmap(&enc, src, w, h, cll, cs, rle, na, add_pad, expected);
 						if (enc_err != 0) {
@@ -1701,6 +1763,7 @@ test_planar_roundtrips(
 							continue;
 						}
 
+						/* The guards must be untouched. */
 						(void)canvas_check_guards(&c, "planar-rt");
 
 						/* Sets exact zero tolerance for CLL=0 and quantization tolerance for CLL>0. */
@@ -1724,6 +1787,7 @@ test_planar_roundtrips(
 									break;
 								}
 
+								/* Compares the pixel with the source. */
 								diff = channel_diff(got, src_px);
 								if ((got >> 24) != 0xFFU || diff > tol) {
 									fprintf(stderr, "FAIL planar rt tol %ux%u cll=%u cs=%d (%u,%u): diff=%d tol=%d\n",
@@ -1735,6 +1799,7 @@ test_planar_roundtrips(
 							}
 						}
 
+						/* Releases the stream. */
 						enc_buf_free(&enc);
 					}
 				}
@@ -1770,6 +1835,7 @@ test_planar_roundtrips(
 			failures++;
 		}
 
+		/* Releases the stream before the next case. */
 		enc_buf_free(&enc);
 
 		/* Tests non-blocky patterned image with cs=1 to verify odd-edge chroma mapping. */
@@ -1801,6 +1867,7 @@ test_planar_roundtrips(
 			failures++;
 		}
 
+		/* Releases everything. */
 		enc_buf_free(&enc);
 		canvas_free(&c);
 		free(expected);
@@ -1928,6 +1995,7 @@ test_nsc_handwritten_vectors(
 			failures++;
 		}
 
+		/* The guards must be untouched. */
 		(void)canvas_check_guards(&c, "nsc-seq-raw");
 		canvas_free(&c);
 	} else {
@@ -1944,6 +2012,7 @@ test_nsc_handwritten_vectors(
 			failures++;
 		}
 
+		/* The guards must be untouched. */
 		(void)canvas_check_guards(&c, "nsc-seq-run");
 		canvas_free(&c);
 	} else {
@@ -1966,6 +2035,7 @@ test_nsc_handwritten_vectors(
 				}
 			}
 
+			/* Checks the pixels on both sides of the run. */
 			if (c.pixels[255] != 0xFF414141U ||
 			    c.pixels[256] != 0xFF424242U ||
 			    c.pixels[257] != 0xFF434343U ||
@@ -1975,6 +2045,7 @@ test_nsc_handwritten_vectors(
 			}
 		}
 
+		/* The guards must be untouched. */
 		(void)canvas_check_guards(&c, "nsc-seq-b255");
 		canvas_free(&c);
 	} else {
@@ -1993,8 +2064,10 @@ test_nsc_handwritten_vectors(
 			failures++;
 		}
 
+		/* A stream one byte short is checked for the guards only. */
 		(void)canvas_check_guards(&c, "nsc-seq-b256-short");
 
+		/* The longer run decodes. */
 		err = rdp_nsc_decode(seq_b256_long, sizeof(seq_b256_long), 260U, 1U, c.pixels, c.stride);
 		if (err != RDP_OK ||
 		    c.pixels[0] != 0xFF404040U ||
@@ -2005,6 +2078,7 @@ test_nsc_handwritten_vectors(
 			failures++;
 		}
 
+		/* The guards must be untouched. */
 		(void)canvas_check_guards(&c, "nsc-seq-b256-long");
 		canvas_free(&c);
 	} else {
@@ -2024,6 +2098,7 @@ test_nsc_handwritten_vectors(
 			failures++;
 		}
 
+		/* The guards must be untouched. */
 		(void)canvas_check_guards(&c, "nsc-seq-b257");
 		canvas_free(&c);
 	} else {
@@ -2040,6 +2115,7 @@ test_nsc_handwritten_vectors(
 			failures++;
 		}
 
+		/* The guards must be untouched. */
 		(void)canvas_check_guards(&c, "nsc-seq-end4");
 		canvas_free(&c);
 	} else {
@@ -2131,6 +2207,7 @@ test_nsc_spec_example(
 		return;
 	}
 
+	/* Decodes the example of the specification. */
 	err = rdp_nsc_decode(compressed, sizeof(compressed), 15U, 10U, c.pixels, c.stride);
 	if (err != RDP_OK) {
 		fprintf(stderr, "FAIL nsc spec section 4: err=%d\n", err);
@@ -2151,6 +2228,7 @@ test_nsc_spec_example(
 		}
 	}
 
+	/* The guards must be untouched. */
 	(void)canvas_check_guards(&c, "nsc-spec-sec4");
 	canvas_free(&c);
 }
@@ -2204,6 +2282,7 @@ test_nsc_roundtrips(
 			return;
 		}
 
+		/* Allocates the reference picture. */
 		expected = (uint32_t *)malloc(count * sizeof(uint32_t));
 		if (expected == NULL) {
 			free(src);
@@ -2220,6 +2299,7 @@ test_nsc_roundtrips(
 			return;
 		}
 
+		/* Runs every color loss level and subsampling. */
 		for (cll = 1U; cll <= 7U; cll++) {
 			for (cs = 0; cs <= 1; cs++) {
 				fill_test_image(src, w, h, cs, 17U + cll + (uint32_t)di);
@@ -2233,6 +2313,7 @@ test_nsc_roundtrips(
 							continue;
 						}
 
+						/* Decodes what was encoded. */
 						err = rdp_nsc_decode(enc.data, enc.len, w, h, c.pixels, c.stride);
 						if (err != RDP_OK) {
 							fprintf(stderr, "FAIL nsc rt %ux%u cll=%u cs=%d rle=%d alpha=%d: err=%d\n",
@@ -2242,6 +2323,7 @@ test_nsc_roundtrips(
 							continue;
 						}
 
+						/* The guards must be untouched. */
 						(void)canvas_check_guards(&c, "nsc-rt");
 
 						/* Checks exact match against reference and RGB tolerance against source. */
@@ -2259,6 +2341,7 @@ test_nsc_roundtrips(
 									break;
 								}
 
+								/* Compares the pixel with the source. */
 								diff = channel_diff(got, src_px);
 								if ((got >> 24) != 0xFFU || diff > tol) {
 									fprintf(stderr, "FAIL nsc rt tol %ux%u cll=%u cs=%d (%u,%u): diff=%d tol=%d\n",
@@ -2270,6 +2353,7 @@ test_nsc_roundtrips(
 							}
 						}
 
+						/* Releases the stream. */
 						enc_buf_free(&enc);
 					}
 				}
@@ -2305,6 +2389,7 @@ test_nsc_roundtrips(
 			failures++;
 		}
 
+		/* Releases the stream before the next case. */
 		enc_buf_free(&enc);
 
 		/* Tests non-blocky pattern with cs=1 to verify padded stride and odd-edge chroma. */
@@ -2336,6 +2421,7 @@ test_nsc_roundtrips(
 			failures++;
 		}
 
+		/* Releases everything. */
 		enc_buf_free(&enc);
 		canvas_free(&c);
 		free(expected);
@@ -2373,6 +2459,7 @@ test_truncations_planar(
 		return;
 	}
 
+	/* Cuts every form of the stream at every length. */
 	for (mode = 0; mode < 5; mode++) {
 		if (mode == 0) {
 			cll = 0U;
@@ -2380,30 +2467,35 @@ test_truncations_planar(
 			cll = 3U;
 		}
 
+		/* The later modes subsample. */
 		if (mode >= 3) {
 			cs = 1;
 		} else {
 			cs = 0;
 		}
 
+		/* Two modes use run-length coding. */
 		if (mode == 2 || mode == 4) {
 			rle = 1;
 		} else {
 			rle = 0;
 		}
 
+		/* Two modes leave out the alpha plane. */
 		if (mode == 1 || mode == 4) {
 			na = 1;
 		} else {
 			na = 0;
 		}
 
+		/* One mode adds the padding byte. */
 		if (mode == 1) {
 			add_pad = 1;
 		} else {
 			add_pad = 0;
 		}
 
+		/* Encodes the picture in this form. */
 		enc_buf_init(&enc);
 		enc_err = encode_planar_bitmap(&enc, src, 17U, 9U, cll, cs, rle, na, add_pad, NULL);
 		if (enc_err != 0) {
@@ -2418,15 +2510,18 @@ test_truncations_planar(
 			if (alloc_len == 0U)
 				alloc_len = 1U;
 
+			/* Copies the cut stream into an allocation of its exact size. */
 			exact = (uint8_t *)malloc(alloc_len);
 			if (exact == NULL) {
 				failures++;
 				break;
 			}
 
+			/* Fills the copy. */
 			if (trunc_len > 0U)
 				memcpy(exact, enc.data, trunc_len);
 
+			/* Decodes the cut stream. */
 			err = rdp_planar_decode(exact, trunc_len, 17U, 9U, c.pixels, c.stride);
 			if (add_pad != 0 && trunc_len == enc.len - 1U) {
 				if (err != RDP_OK) {
@@ -2443,6 +2538,7 @@ test_truncations_planar(
 				}
 			}
 
+			/* The guards must be untouched. */
 			(void)canvas_check_guards(&c, "planar-trunc");
 			free(exact);
 		}
@@ -2458,6 +2554,7 @@ test_truncations_planar(
 				}
 			}
 
+			/* A stream with one byte too many is also decoded. */
 			push_err = enc_buf_push(&enc, 0x00U);
 			if (push_err == 0) {
 				err = rdp_planar_decode(enc.data, enc.len, 17U, 9U, c.pixels, c.stride);
@@ -2477,9 +2574,11 @@ test_truncations_planar(
 			}
 		}
 
+		/* Releases the stream. */
 		enc_buf_free(&enc);
 	}
 
+	/* Releases the canvas. */
 	canvas_free(&c);
 }
 
@@ -2510,6 +2609,7 @@ test_truncations_nsc(
 		return;
 	}
 
+	/* Cuts every form of the stream at every length. */
 	for (mode = 0; mode < 4; mode++) {
 		if (mode >= 2) {
 			cs = 1;
@@ -2517,6 +2617,7 @@ test_truncations_nsc(
 			cs = 0;
 		}
 
+		/* Takes the mode's run-length and alpha choices. */
 		use_rle = mode & 1;
 		if (mode == 1 || mode == 3) {
 			with_alpha = 1;
@@ -2524,6 +2625,7 @@ test_truncations_nsc(
 			with_alpha = 0;
 		}
 
+		/* Encodes the picture in this form. */
 		enc_buf_init(&enc);
 		enc_err = encode_nsc_bitmap(&enc, src, 17U, 9U, 2U, cs, use_rle, with_alpha, NULL);
 		if (enc_err != 0) {
@@ -2538,15 +2640,18 @@ test_truncations_nsc(
 			if (alloc_len == 0U)
 				alloc_len = 1U;
 
+			/* Copies the cut stream into an allocation of its exact size. */
 			exact = (uint8_t *)malloc(alloc_len);
 			if (exact == NULL) {
 				failures++;
 				break;
 			}
 
+			/* Fills the copy. */
 			if (trunc_len > 0U)
 				memcpy(exact, enc.data, trunc_len);
 
+			/* A cut stream is refused. */
 			err = rdp_nsc_decode(exact, trunc_len, 17U, 9U, c.pixels, c.stride);
 			if (err != RDP_ERR_PROTO) {
 				fprintf(stderr, "FAIL nsc trunc mode=%d len=%lu/%lu: err=%d\n",
@@ -2556,13 +2661,16 @@ test_truncations_nsc(
 				break;
 			}
 
+			/* The guards must be untouched. */
 			(void)canvas_check_guards(&c, "nsc-trunc");
 			free(exact);
 		}
 
+		/* Releases the stream. */
 		enc_buf_free(&enc);
 	}
 
+	/* Releases the canvas. */
 	canvas_free(&c);
 }
 
@@ -2667,48 +2775,56 @@ test_invalid_inputs(
 		failures++;
 	}
 
+	/* A missing destination is refused. */
 	err = rdp_planar_decode(pl_bad_cs, sizeof(pl_bad_cs), 1U, 1U, NULL, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid planar NULL pixels: err=%d\n", err);
 		failures++;
 	}
 
+	/* A width of zero is refused. */
 	err = rdp_planar_decode(pl_bad_cs, sizeof(pl_bad_cs), 0U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid planar w=0: err=%d\n", err);
 		failures++;
 	}
 
+	/* A width over the limit is refused. */
 	err = rdp_planar_decode(pl_bad_cs, sizeof(pl_bad_cs), 8193U, 1U, px, 8193U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid planar w=8193: err=%d\n", err);
 		failures++;
 	}
 
+	/* A stride below the width is refused. */
 	err = rdp_planar_decode(pl_bad_cs, sizeof(pl_bad_cs), 4U, 1U, px, 3U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid planar stride<w: err=%d\n", err);
 		failures++;
 	}
 
+	/* Subsampling without color loss is refused. */
 	err = rdp_planar_decode(pl_bad_cs, sizeof(pl_bad_cs), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid planar cll=0 cs=1: err=%d\n", err);
 		failures++;
 	}
 
+	/* A zero control byte is refused. */
 	err = rdp_planar_decode(pl_ctrl0, sizeof(pl_ctrl0), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid planar ctrl=0: err=%d\n", err);
 		failures++;
 	}
 
+	/* A run past the end of the row is refused. */
 	err = rdp_planar_decode(pl_row_ovf, sizeof(pl_row_ovf), 2U, 1U, px, 2U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid planar row overflow: err=%d\n", err);
 		failures++;
 	}
 
+	/* A picture too large for its data is refused. */
 	err = rdp_planar_decode(pl_huge, sizeof(pl_huge), 8192U, 8192U, px, 8192U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid planar huge dims: err=%d\n", err);
@@ -2722,108 +2838,126 @@ test_invalid_inputs(
 		failures++;
 	}
 
+	/* A missing destination is refused. */
 	err = rdp_nsc_decode(nsc_cll0, sizeof(nsc_cll0), 1U, 1U, NULL, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc NULL pixels: err=%d\n", err);
 		failures++;
 	}
 
+	/* A width of zero is refused. */
 	err = rdp_nsc_decode(nsc_cll0, sizeof(nsc_cll0), 0U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc w=0: err=%d\n", err);
 		failures++;
 	}
 
+	/* A height over the limit is refused. */
 	err = rdp_nsc_decode(nsc_cll0, sizeof(nsc_cll0), 1U, 8193U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc h=8193: err=%d\n", err);
 		failures++;
 	}
 
+	/* A stride below the width is refused. */
 	err = rdp_nsc_decode(nsc_cll0, sizeof(nsc_cll0), 4U, 1U, px, 3U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc stride<w: err=%d\n", err);
 		failures++;
 	}
 
+	/* A color loss level of zero is refused. */
 	err = rdp_nsc_decode(nsc_cll0, sizeof(nsc_cll0), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc cll=0: err=%d\n", err);
 		failures++;
 	}
 
+	/* A color loss level of eight is refused. */
 	err = rdp_nsc_decode(nsc_cll8, sizeof(nsc_cll8), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc cll=8: err=%d\n", err);
 		failures++;
 	}
 
+	/* A subsampling level of two is refused. */
 	err = rdp_nsc_decode(nsc_cs2, sizeof(nsc_cs2), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc cs=2: err=%d\n", err);
 		failures++;
 	}
 
+	/* An empty luma plane is refused. */
 	err = rdp_nsc_decode(nsc_y0, sizeof(nsc_y0), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc y_len=0: err=%d\n", err);
 		failures++;
 	}
 
+	/* An empty Cb plane is refused. */
 	err = rdp_nsc_decode(nsc_co0, sizeof(nsc_co0), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc co_len=0: err=%d\n", err);
 		failures++;
 	}
 
+	/* An empty Cr plane is refused. */
 	err = rdp_nsc_decode(nsc_cg0, sizeof(nsc_cg0), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc cg_len=0: err=%d\n", err);
 		failures++;
 	}
 
+	/* Plane lengths that wrap are refused. */
 	err = rdp_nsc_decode(nsc_len_wrap, sizeof(nsc_len_wrap), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc len_wrap: err=%d\n", err);
 		failures++;
 	}
 
+	/* A luma length past the data is refused. */
 	err = rdp_nsc_decode(nsc_y_big, sizeof(nsc_y_big), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc y_big: err=%d\n", err);
 		failures++;
 	}
 
+	/* An alpha length past the data is refused. */
 	err = rdp_nsc_decode(nsc_a_big, sizeof(nsc_a_big), 1U, 1U, px, 1U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc a_big: err=%d\n", err);
 		failures++;
 	}
 
+	/* A run past the end of the plane is refused. */
 	err = rdp_nsc_decode(nsc_run_ovf, sizeof(nsc_run_ovf), 8U, 1U, px, 8U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc run_ovf: err=%d\n", err);
 		failures++;
 	}
 
+	/* Bytes left over are refused. */
 	err = rdp_nsc_decode(nsc_leftover, sizeof(nsc_leftover), 9U, 1U, px, 9U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc leftover: err=%d\n", err);
 		failures++;
 	}
 
+	/* A cut run length is refused. */
 	err = rdp_nsc_decode(nsc_short_u32, sizeof(nsc_short_u32), 16U, 1U, px, 16U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc short_u32: err=%d\n", err);
 		failures++;
 	}
 
+	/* A run of length zero is refused. */
 	err = rdp_nsc_decode(nsc_run0, sizeof(nsc_run0), 16U, 1U, px, 16U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc run0: err=%d\n", err);
 		failures++;
 	}
 
+	/* A run-length plane that is too small is refused. */
 	err = rdp_nsc_decode(nsc_small_rle, sizeof(nsc_small_rle), 4U, 1U, px, 4U);
 	if (err != RDP_ERR_PROTO) {
 		fprintf(stderr, "FAIL invalid nsc small_rle: err=%d\n", err);
@@ -2873,42 +3007,49 @@ test_fuzz_planar(
 			return;
 		}
 
+		/* Makes the picture of this seed. */
 		img = (uint32_t *)malloc((size_t)dims[i].width * (size_t)dims[i].height * sizeof(uint32_t));
 		if (img == NULL) {
 			failures++;
 			return;
 		}
 
+		/* The first seed has no color loss. */
 		if (i == 0U) {
 			cll = 0U;
 		} else {
 			cll = (uint32_t)(i + 1U);
 		}
 
+		/* The later seeds subsample. */
 		if (i >= 3U) {
 			cs = 1;
 		} else {
 			cs = 0;
 		}
 
+		/* Every other seed is run-length coded. */
 		if (i % 2U == 1U) {
 			rle = 1;
 		} else {
 			rle = 0;
 		}
 
+		/* Every third seed changes the alpha plane. */
 		if (i % 3U == 0U) {
 			na = 1;
 		} else {
 			na = 0;
 		}
 
+		/* One seed adds the padding byte. */
 		if (i == 2U) {
 			add_pad = 1;
 		} else {
 			add_pad = 0;
 		}
 
+		/* Encodes the seed. */
 		fill_test_image(img, dims[i].width, dims[i].height, 0, (uint32_t)i + 50U);
 		err = encode_planar_bitmap(&seeds[i], img, dims[i].width, dims[i].height,
 					   cll, cs, rle, na, add_pad, NULL);
@@ -2926,12 +3067,14 @@ test_fuzz_planar(
 		if ((iter & 7U) == 7U && mut_len > 1U)
 			mut_len = (size_t)prng_below((uint32_t)mut_len) + 1U;
 
+		/* Allocates the changed copy. */
 		mut = (uint8_t *)malloc(mut_len);
 		if (mut == NULL) {
 			failures++;
 			break;
 		}
 
+		/* Copies the seed and flips bytes. */
 		memcpy(mut, seeds[idx].data, mut_len);
 		flips = prng_below(8U) + 1U;
 		for (f = 0U; f < flips; f++) {
@@ -2939,6 +3082,7 @@ test_fuzz_planar(
 			mut[pos] = (uint8_t)prng_below(256U);
 		}
 
+		/* Decodes the changed copy. */
 		err = rdp_planar_decode(mut, mut_len, dims[idx].width, dims[idx].height,
 					canvases[idx].pixels, canvases[idx].stride);
 		if (err != RDP_OK && err != RDP_ERR_PROTO) {
@@ -2949,12 +3093,14 @@ test_fuzz_planar(
 			break;
 		}
 
+		/* The guards must be untouched. */
 		guard_err = canvas_check_guards(&canvases[idx], "planar-fuzz");
 		if (guard_err != 0) {
 			free(mut);
 			break;
 		}
 
+		/* Releases the copy. */
 		free(mut);
 	}
 
@@ -3005,30 +3151,35 @@ test_fuzz_nsc(
 			return;
 		}
 
+		/* Makes the picture of this seed. */
 		img = (uint32_t *)malloc((size_t)dims[i].width * (size_t)dims[i].height * sizeof(uint32_t));
 		if (img == NULL) {
 			failures++;
 			return;
 		}
 
+		/* The later seeds subsample. */
 		if (i >= 3U) {
 			cs = 1;
 		} else {
 			cs = 0;
 		}
 
+		/* Every other seed is run-length coded. */
 		if (i % 2U == 1U) {
 			use_rle = 1;
 		} else {
 			use_rle = 0;
 		}
 
+		/* Every third seed changes the alpha plane. */
 		if (i % 3U == 0U) {
 			with_alpha = 1;
 		} else {
 			with_alpha = 0;
 		}
 
+		/* Encodes the seed. */
 		fill_test_image(img, dims[i].width, dims[i].height, 0, (uint32_t)i + 80U);
 		err = encode_nsc_bitmap(&seeds[i], img, dims[i].width, dims[i].height,
 					(uint32_t)(i + 1U), cs, use_rle, with_alpha, NULL);
@@ -3046,12 +3197,14 @@ test_fuzz_nsc(
 		if ((iter & 7U) == 7U && mut_len > 1U)
 			mut_len = (size_t)prng_below((uint32_t)mut_len) + 1U;
 
+		/* Allocates the changed copy. */
 		mut = (uint8_t *)malloc(mut_len);
 		if (mut == NULL) {
 			failures++;
 			break;
 		}
 
+		/* Copies the seed and flips bytes. */
 		memcpy(mut, seeds[idx].data, mut_len);
 		flips = prng_below(8U) + 1U;
 		for (f = 0U; f < flips; f++) {
@@ -3059,6 +3212,7 @@ test_fuzz_nsc(
 			mut[pos] = (uint8_t)prng_below(256U);
 		}
 
+		/* Decodes the changed copy. */
 		err = rdp_nsc_decode(mut, mut_len, dims[idx].width, dims[idx].height,
 				     canvases[idx].pixels, canvases[idx].stride);
 		if (err != RDP_OK && err != RDP_ERR_PROTO) {
@@ -3069,12 +3223,14 @@ test_fuzz_nsc(
 			break;
 		}
 
+		/* The guards must be untouched. */
 		guard_err = canvas_check_guards(&canvases[idx], "nsc-fuzz");
 		if (guard_err != 0) {
 			free(mut);
 			break;
 		}
 
+		/* Releases the copy. */
 		free(mut);
 	}
 

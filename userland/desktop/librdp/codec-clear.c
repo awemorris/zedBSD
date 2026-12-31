@@ -262,6 +262,7 @@ rdp_clear_decode(
 		    reader.at != reader.len)
 			return RDP_ERR_PROTO;
 
+		/* Copies the stored pixels. */
 		error = clear_glyph_draw(clear, index, &target);
 		if (error != RDP_OK)
 			return error;
@@ -416,6 +417,7 @@ clear_read_run(
 	if (error != RDP_OK)
 		return error;
 
+	/* Takes a longer form when the byte is 255. */
 	if (factor == 255U) {
 		/* The 16-bit form holds lengths below 65535. */
 		error = clear_read_u16(reader, &factor);
@@ -466,6 +468,7 @@ clear_spend(
 	if (count > clear->budget)
 		return RDP_ERR_PROTO;
 
+	/* Spends the pixels. */
 	clear->budget -= count;
 
 	/* Succeeded: the pixels may be written. */
@@ -495,6 +498,7 @@ clear_fill(
 		if (length > count)
 			length = count;
 
+		/* Paints this row's part of the run. */
 		row = target->pixels + (size_t)y * target->stride;
 		for (i = 0U; i < length; i++)
 			row[x + i] = color;
@@ -527,10 +531,12 @@ clear_payload(
 	if (error != RDP_OK)
 		return error;
 
+	/* Reads the bands' byte count. */
 	error = clear_read_u32(reader, &bands_len);
 	if (error != RDP_OK)
 		return error;
 
+	/* Reads the subcodecs' byte count. */
 	error = clear_read_u32(reader, &subcodecs_len);
 	if (error != RDP_OK)
 		return error;
@@ -540,10 +546,12 @@ clear_payload(
 	if (rest < (size_t)residual_len)
 		return RDP_ERR_PROTO;
 
+	/* Takes the residual layer's bytes from the rest. */
 	rest -= (size_t)residual_len;
 	if (rest < (size_t)bands_len)
 		return RDP_ERR_PROTO;
 
+	/* Takes the bands' bytes too; what is left must be the subcodecs'. */
 	rest -= (size_t)bands_len;
 	if (rest != (size_t)subcodecs_len)
 		return RDP_ERR_PROTO;
@@ -553,10 +561,12 @@ clear_payload(
 	if (error != RDP_OK)
 		return error;
 
+	/* Splits off the bands layer. */
 	error = clear_take(reader, (size_t)bands_len, &bands);
 	if (error != RDP_OK)
 		return error;
 
+	/* Splits off the subcodec layer. */
 	error = clear_take(reader, (size_t)subcodecs_len, &subcodecs);
 	if (error != RDP_OK)
 		return error;
@@ -604,6 +614,7 @@ clear_residual(
 		if (error != RDP_OK)
 			return error;
 
+		/* Reads the run's length. */
 		error = clear_read_run(reader, &run);
 		if (error != RDP_OK)
 			return error;
@@ -617,6 +628,7 @@ clear_residual(
 		if (error != RDP_OK)
 			return error;
 
+		/* Paints the run. */
 		clear_fill(target, placed, run, color);
 		placed += run;
 	}
@@ -667,6 +679,7 @@ clear_read_band(
 	if (error != RDP_OK)
 		return error;
 
+	/* Reads the right column. */
 	error = clear_read_u16(reader, &band->x_end);
 	if (error != RDP_OK)
 		return error;
@@ -676,6 +689,7 @@ clear_read_band(
 	if (error != RDP_OK)
 		return error;
 
+	/* Reads the bottom row. */
 	error = clear_read_u16(reader, &y_end);
 	if (error != RDP_OK)
 		return error;
@@ -723,6 +737,7 @@ clear_bands(
 		if (error != RDP_OK)
 			return error;
 
+		/* Makes the storages the columns are kept in. */
 		error = clear_storage(clear);
 		if (error != RDP_OK)
 			return error;
@@ -738,6 +753,7 @@ clear_bands(
 			if (error != RDP_OK)
 				return error;
 
+			/* Paints the column into the bitmap. */
 			top = target->pixels + (size_t)band.y_start * target->stride + x;
 			for (y = 0U; y < band.height; y++)
 				top[(size_t)y * target->stride] = column[y];
@@ -810,6 +826,7 @@ clear_vbar(
 		if (y_on > y_off || y_off > band->height)
 			return RDP_ERR_PROTO;
 
+		/* Reads the short column's colors. */
 		memset(&fresh, 0, sizeof(fresh));
 		fresh.len = (uint8_t)(y_off - y_on);
 		for (y = 0U; y < fresh.len; y++) {
@@ -829,6 +846,7 @@ clear_vbar(
 	for (y = 0U; y < band->height; y++)
 		column[y] = band->background;
 
+	/* Lays the short column over it from row yOn. */
 	for (y = 0U; y < short_column->len; y++)
 		column[y_on + y] = short_column->pixels[y];
 
@@ -864,14 +882,17 @@ clear_subcodecs(
 		if (error != RDP_OK)
 			return error;
 
+		/* Reads the top edge. */
 		error = clear_read_u16(reader, &y);
 		if (error != RDP_OK)
 			return error;
 
+		/* Reads the width. */
 		error = clear_read_u16(reader, &rect.width);
 		if (error != RDP_OK)
 			return error;
 
+		/* Reads the height. */
 		error = clear_read_u16(reader, &rect.height);
 		if (error != RDP_OK)
 			return error;
@@ -881,10 +902,12 @@ clear_subcodecs(
 		if (error != RDP_OK)
 			return error;
 
+		/* Reads the codec. */
 		error = clear_read_u8(reader, &codec);
 		if (error != RDP_OK)
 			return error;
 
+		/* Splits off the rectangle's data. */
 		error = clear_take(reader, (size_t)length, &part);
 		if (error != RDP_OK)
 			return error;
@@ -1020,6 +1043,7 @@ clear_rlex(
 		if (error != RDP_OK)
 			return error;
 
+		/* Reads the run length. */
 		error = clear_read_run(reader, &run);
 		if (error != RDP_OK)
 			return error;
@@ -1030,6 +1054,7 @@ clear_rlex(
 		if (depth > stop || stop >= colors)
 			return RDP_ERR_PROTO;
 
+		/* Finds the suite's first entry. */
 		start = stop - depth;
 
 		/* Refuses a run that reaches past the rectangle. */
@@ -1077,6 +1102,7 @@ clear_glyph_store(
 		if (pixels == NULL)
 			return RDP_ERR_NOMEM;
 
+		/* Replaces the slot's pixels. */
 		free(glyph->pixels);
 		glyph->pixels = pixels;
 		glyph->count = count;
