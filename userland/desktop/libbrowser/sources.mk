@@ -267,9 +267,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webaudio/tap.c \
+	$(LIBBROWSER_DIR)/webgpu/binder.c \
 	$(LIBBROWSER_DIR)/webgpu/buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/client.c \
 	$(LIBBROWSER_DIR)/webgpu/client-buffer.c \
+	$(LIBBROWSER_DIR)/webgpu/compute-pass.c \
 	$(LIBBROWSER_DIR)/webgpu/compute-pipeline.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/copy-query.c \

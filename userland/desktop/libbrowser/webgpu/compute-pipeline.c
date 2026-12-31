@@ -27,6 +27,7 @@
 static int webgpu_compute_pipeline_make(struct webgpu_device *device, struct webgpu_compute_pipeline *pipeline, struct webgpu_pipeline_layout *layout, const struct webgpu_stage_descriptor *descriptor, char *text, size_t room, const char **why);
 static int webgpu_compute_pipeline_check(struct webgpu_device *device, struct webgpu_compute_pipeline *pipeline, struct webgpu_pipeline_layout *layout, const struct webgpu_stage_descriptor *descriptor, char *text, size_t room);
 static int webgpu_compute_limits_check(const struct webgpu_device *device, const struct wgsl_emitted *emitted, char *text, size_t room);
+static int webgpu_compute_requirements(struct webgpu_compute_pipeline *pipeline);
 static void webgpu_compute_pipeline_finish(struct webgpu_compute_pipeline *pipeline, int error, const char *text, const char *why, uint64_t promise);
 
 /*
@@ -78,6 +79,7 @@ webgpu_compute_pipeline_free(
 
 	/* The object is the first member of its pipeline. */
 	pipeline = (struct webgpu_compute_pipeline *)object;
+	free(pipeline->requirements);
 	webgpu_stage_release(&pipeline->stage);
 	if (pipeline->layout != NULL)
 		webgpu_object_release(&pipeline->layout->object);
@@ -178,6 +180,11 @@ webgpu_compute_pipeline_make(
 	if (error != 0)
 		return error;
 
+	/* What a dispatch must check of its buffer bindings. */
+	error = webgpu_compute_requirements(pipeline);
+	if (error != 0)
+		return error;
+
 	/* What the GPU needs of it. */
 	error = session->backend->make(session->native, &pipeline->object, why);
 	if (error != 0)
@@ -243,6 +250,50 @@ webgpu_compute_pipeline_check(
 		return error;
 
 	/* Succeeded: the layout serves the stage. */
+	return 0;
+}
+
+/* Lists the buffer bindings the shader uses whose layout sets no minimum size: 0, or ENOMEM. */
+static int
+webgpu_compute_requirements(
+	struct webgpu_compute_pipeline *pipeline)
+{
+	const struct webgpu_group_layout *group;
+	const struct webgpu_layout_entry *entry;
+	const struct webgpu_need *need;
+	struct webgpu_requirement *requirements;
+	uint32_t count;
+	size_t index;
+
+	/* The needs are never more than the list could hold. */
+	if (pipeline->stage.needs.count == 0)
+		return 0;
+
+	requirements = calloc(pipeline->stage.needs.count, sizeof(*requirements));
+	if (requirements == NULL)
+		return ENOMEM;
+
+	/* The needs are by group and binding, as the entries of a layout are. */
+	count = 0;
+	for (index = 0; index < pipeline->stage.needs.count; index++) {
+		need = wb_vector_at(&pipeline->stage.needs, index);
+		group = pipeline->layout->groups[need->group];
+		entry = webgpu_layout_find(group, need->binding);
+		if ((entry->kind != WEBGPU_BINDING_UNIFORM &&
+		     entry->kind != WEBGPU_BINDING_STORAGE &&
+		     entry->kind != WEBGPU_BINDING_STORAGE_READ) || entry->least != 0)
+			continue;
+
+		requirements[count].group = need->group;
+		requirements[count].place = (uint32_t)(entry - group->entries);
+		requirements[count].least = need->least;
+		count++;
+	}
+
+	pipeline->requirements = requirements;
+	pipeline->requirement_count = count;
+
+	/* Succeeded: the list is the pipeline's. */
 	return 0;
 }
 
