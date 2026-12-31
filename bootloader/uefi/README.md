@@ -6,8 +6,23 @@ root `/zedbsd.cfg`; the loaded filesystem is considered first and remaining
 handles retain firmware order.  Multiple matches produce a warning and use the
 first match.  Filesystems on other disks are ignored.  When there is no match
 (no `zedbsd.cfg`, and no confirmed trial or `zedbsd.bak` in its place), the
-filesystem the loader was loaded from is taken and the failure screen says
-that there is no `zedbsd.cfg`.
+filesystem the loader was loaded from is taken, and unless a copy of the
+settings is found on a zedBSD partition (below), the failure screen says that
+there is no `zedbsd.cfg`.
+
+**The copy on the zedBSD partition.** When no file of that volume can be booted
+(no valid `zedbsd.cfg`, no confirmed `zedtry.cfg` and no valid `zedbsd.bak`),
+the loader looks on the zedBSD (UFS) partitions of its own disk for the copy of
+the usual settings that `bootconfirm(8)` keeps there as `/boot/zedbsd.cfg`.  A
+copy counts when it passes the checks of a `zedbsd.cfg` and its
+`rootpart=PARTUUID=` names the partition it is on, so a copy brought over from
+another system is not taken.  When exactly one counts and every partition could
+be read, it is booted: the first screen says `zedbsd.cfg cannot be used. Its
+copy on the zedBSD partition is used.` and waits at least 10 s, and the boot
+menu says it too.  Otherwise the failure screen is shown.  The partitions are
+read for this only in that case, nothing is written, and the files on the boot
+volume are not repaired; saving settings in the boot menu makes a new
+`zedbsd.cfg` once they reach the login.
 
 The selected file uses the common bounded configuration grammar.  Its single
 `kernel=` value is a safe relative path on that same FAT; remaining lines form
@@ -75,7 +90,10 @@ configuration, a missing `video=` mode, a missing or unusable kernel or zedBSD
 partition) shows the failure screen: the boot menu with the reason at its top,
 from which another kernel or other settings can be started, or the machine
 restarted.  It waits for a choice, starts nothing by itself and writes
-nothing.  A start from it that fails shows it again.  Escape on it goes to the
+nothing.  Recovery can be chosen there and from the boot menu at any start: it
+boots a system image of the boot volume (`rootfs-VERSION.img`, with its
+`vmunix-VERSION` and a data image) with a text console and a shell, from an
+empty configuration.  The loader never chooses it by itself.  A start from it that fails shows it again.  Escape on it goes to the
 menu's main screen, and Escape there leaves the menu: without a usable
 configuration the failure screen comes back, and otherwise (a missing `video=`
 mode, kernel or zedBSD partition) the command line opens.  Where the screen

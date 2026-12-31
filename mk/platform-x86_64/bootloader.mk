@@ -83,6 +83,7 @@ ZEFI_SOURCES := \
 	$(UEFI_LOADER)/zedbsd-config.c \
 	$(UEFI_LOADER)/root-config.c \
 	$(UEFI_LOADER)/boot-settings.c \
+	$(UEFI_LOADER)/root-copy.c \
 	$(UEFI_LOADER)/menu-files.c \
 	$(UEFI_LOADER)/menu-firmware.c \
 	$(UEFI_LOADER)/menu-keys.c \
@@ -184,6 +185,7 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/zedbsd-config.o \
 			   $(BUILD)/uefi/root-config.o \
 			   $(BUILD)/uefi/boot-settings.o \
+			   $(BUILD)/uefi/root-copy.o \
 			   $(BUILD)/uefi/menu-files.o \
 			   $(BUILD)/uefi/menu-firmware.o \
 			   $(BUILD)/uefi/common-boot-choice.o \
@@ -284,6 +286,10 @@ $(BUILD)/uefi/root-config.o: $(UEFI_LOADER)/root-config.c
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
 
 $(BUILD)/uefi/boot-settings.o: $(UEFI_LOADER)/boot-settings.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/root-copy.o: $(UEFI_LOADER)/root-copy.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
 

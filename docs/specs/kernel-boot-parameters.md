@@ -449,7 +449,13 @@ parameter or fixed-kernel fallback. i386 PC/AT and amd64 BIOS read
 `/zedbsd.cfg`; PC-98 reads `/BOOTZBSD.CFG`; amd64 UEFI searches the FAT16/FAT32
 filesystems of its own physical disk for `/zedbsd.cfg`, considering its own
 filesystem first (several candidates warn and the first is used; none is
-fatal). UEFI `LoadOptions` is ignored.
+fatal). When the amd64 UEFI loader can use no file of that volume, it boots the
+copy of the settings on a zedBSD partition of its disk
+(`/boot/zedbsd.cfg`, kept by bootconfirm(8)) when exactly one names its own
+partition as the root, and says so on the screen; the boot menu also offers a
+recovery start, which a person chooses. Both are described in
+[`bootloader/uefi/README.md`](../../bootloader/uefi/README.md). UEFI
+`LoadOptions` is ignored.
 
 The configuration is one directive per line. Exactly one `kernel=PATH` line
 names the kernel (a safe path on the configuration FAT) and is consumed by the
