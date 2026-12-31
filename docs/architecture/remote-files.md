@@ -348,6 +348,13 @@ are as a rule, so the framework takes a name from the list of its folder.
   was written before it; nothing is taken back.
 - A resize sends the size alone, never together with times, so a refused size
   leaves the times as they were.
+- `look_file` asks the server about the handle (a `QUERY_INFO` alone), so it
+  answers also when the name is gone; the kind is the one the open told.
+  `set_file` sets the times on the handle, never with a size: a link the open
+  followed keeps its own times and the file takes them.  The permission bits
+  are `EOPNOTSUPP` here too, and a file opened only to read may be refused.
+  On Windows, a write after a time was set would leave the time as set, which
+  is why the caller writes nothing after `set_file`.
 - Times are kept to 100 ns, and one not given is left as it is.  A time before
   the year 1601 or after 9999 is `EINVAL`, and the permission bits are
   `EOPNOTSUPP`.  A time asked of a link or a junction is `EOPNOTSUPP`: the link

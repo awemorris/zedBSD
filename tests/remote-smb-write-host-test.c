@@ -1426,6 +1426,10 @@ row_dead(
 	error = rf_smb_backend.look(server, &call, "dead-file", 0, &info);
 	check_dead(error, &call, "look");
 	call_new(&call);
+	check_dead(rf_smb_backend.look_file(server, &call, file, &info), &call, "look at an open file");
+	call_new(&call);
+	check_dead(rf_smb_backend.set_file(server, &call, file, RF_SET_MODIFIED, &info), &call, "set an open file");
+	call_new(&call);
 	error = rf_smb_backend.close_file(server, &call, file, &info);
 	check_dead(error, &call, "close a written file");
 	check(info.kind == RF_KIND_NONE, "and its facts are not told");
@@ -1991,6 +1995,159 @@ remove_tree(
 	}
 }
 
+/* The facts and the times of an open file, asked through its handle. */
+static int
+look_handle(
+	void *server,
+	struct rf_file *file,
+	struct rf_info *info)
+{
+	struct rf_call call;
+
+	call_new(&call);
+	return rf_smb_backend.look_file(server, &call, file, info);
+}
+
+static int
+set_handle(
+	void *server,
+	struct rf_file *file,
+	unsigned which,
+	const struct rf_info *info)
+{
+	struct rf_call call;
+
+	call_new(&call);
+	return rf_smb_backend.set_file(server, &call, file, which, info);
+}
+
+/* Whether the handle and the name tell the same file of the same version. */
+static void
+check_handle_name(
+	void *server,
+	struct rf_file *file,
+	const char *path)
+{
+	struct rf_info handled;
+	struct rf_info named;
+
+	check(look_handle(server, file, &handled) == 0, "looked at the handle");
+	check(look_name(server, path, &named) == 0, "looked at the name");
+	check(handled.kind == RF_KIND_FILE && handled.size == named.size, "the size of the handle");
+	check(same_time(&handled.modified, &named.modified), "the modification time of the handle");
+	check(same_time(&handled.changed, &named.changed), "the change time of the handle");
+	check((handled.known & named.known & RF_INFO_ID) != 0 && handled.id == named.id, "the same file");
+}
+
+/* An open file tells its facts through its handle, also once its name is gone. */
+static void
+row_look_file(
+	void *server)
+{
+	struct rf_call call;
+	struct rf_file *file;
+	struct rf_info handled;
+	struct rf_info gone;
+	int error;
+
+	row_begin("look-file");
+	make_text("lf", "one");
+	check(open_as(server, &call, "lf", RF_OPEN_READ | RF_OPEN_WRITE, &file) == 0, "opened");
+	if (file != NULL) {
+		check(write_at(server, &call, file, 3, (const uint8_t *)"two", 3) == 0, "written");
+		call_new(&call);
+		check(rf_smb_backend.flush(server, &call, file) == 0, "flushed");
+		check_handle_name(server, file, "lf");
+		check(look_handle(server, file, &handled) == 0 && handled.size == 6, "the written size");
+		check(remove_at(server, &call, "lf", 0) == 0, "removed while open");
+		error = look_handle(server, file, &gone);
+		check(error == 0, "told when the name is gone");
+		check(error == 0 && gone.size == 6 && gone.id == handled.id, "still the same file");
+		check(close_file(server, file, NULL) == 0, "closed");
+		check(disk_missing("lf") != 0, "the name is gone");
+	}
+
+	make_text("lf-read", "read");
+	check(open_as(server, &call, "lf-read", RF_OPEN_READ, &file) == 0, "opened to read");
+	if (file != NULL) {
+		check_handle_name(server, file, "lf-read");
+		check(close_file(server, file, NULL) == 0, "closed");
+	}
+	row_end();
+}
+
+/* A time set through the handle is the one the close and the name tell, at once and later. */
+static void
+row_set_file(
+	void *server,
+	const struct server *fake)
+{
+	struct rf_call call;
+	struct rf_file *file;
+	struct rf_info info;
+	struct rf_info told;
+	struct rf_info looked;
+	struct stat target;
+	struct stat link_before;
+	struct stat link_after;
+	struct timespec pause;
+	char full[PATH_SIZE];
+	unsigned requests;
+
+	row_begin("set-file");
+	make_text("sf", "abc");
+	check(open_as(server, &call, "sf", RF_OPEN_WRITE, &file) == 0, "opened");
+	if (file != NULL) {
+		check(write_at(server, &call, file, 3, (const uint8_t *)"x", 1) == 0, "written");
+
+		/* Nothing to set, a mode and a time no server can say send nothing. */
+		requests = 0;
+		if (fake != NULL)
+			requests = log_count(fake, "request 1 SET_INFO");
+		memset(&info, 0, sizeof(info));
+		info.modified.tv_sec = 1000000000;
+		info.modified.tv_nsec = 123456700;
+		check(set_handle(server, file, 0, &info) == 0, "nothing to set");
+		check(set_handle(server, file, RF_SET_MODE | RF_SET_MODIFIED, &info) == EOPNOTSUPP, "a mode");
+		info.modified.tv_sec = 253402300800LL;
+		check(set_handle(server, file, RF_SET_MODIFIED, &info) == EINVAL, "a time after the server's last");
+		if (fake != NULL)
+			check(log_count(fake, "request 1 SET_INFO") == requests, "and nothing is sent");
+
+		info.modified.tv_sec = 1000000000;
+		check(set_handle(server, file, RF_SET_MODIFIED, &info) == 0, "set through the handle");
+		memset(&told, 0, sizeof(told));
+		check(close_file(server, file, &told) == 0, "closed");
+		check(same_time(&told.modified, &info.modified), "the time the close told");
+		check_told(server, "sf", &told);
+		pause.tv_sec = 3;
+		pause.tv_nsec = 0;
+		(void)nanosleep(&pause, NULL);
+		check_told(server, "sf", &told);
+	}
+
+	/* Through a link followed by the open, the file takes the time and the link keeps its own. */
+	if (fake == NULL) {
+		make_text("sf-target", "t");
+		make_disk_link("sf-target", "sf-link");
+		path_in(full, "sf-link");
+		(void)lstat(full, &link_before);
+		check(open_as(server, &call, "sf-link", RF_OPEN_WRITE, &file) == 0, "opened through a link");
+		if (file != NULL) {
+			info.modified.tv_sec = 1400000000;
+			info.modified.tv_nsec = 0;
+			check(set_handle(server, file, RF_SET_MODIFIED, &info) == 0, "set through a followed link");
+			check(close_file(server, file, NULL) == 0, "closed");
+		}
+		(void)lstat(full, &link_after);
+		check(link_after.st_mtim.tv_sec == link_before.st_mtim.tv_sec && link_after.st_mtim.tv_nsec == link_before.st_mtim.tv_nsec, "the link keeps its time");
+		path_in(full, "sf-target");
+		check(stat(full, &target) == 0 && target.st_mtim.tv_sec == 1400000000, "the target took it");
+		check(look_name(server, "sf-target", &looked) == 0 && looked.modified.tv_sec == 1400000000, "and tells it");
+	}
+	row_end();
+}
+
 /* Files and folders go, and only the ones asked for. */
 static void
 row_remove(
@@ -2040,7 +2197,6 @@ row_remove_link(
 	void *server)
 {
 	struct rf_call call;
-	int error;
 
 	row_begin("remove-link");
 	make_disk_folder("rl", 0755);
@@ -2056,10 +2212,8 @@ row_remove_link(
 	check(disk_missing("rl/broken") != 0, "that link went");
 	check_answer(remove_at(server, &call, "rl/dirlink", 1), &call, ENOTDIR, "a link to a folder");
 	check(disk_kind("rl/dirlink", S_IFLNK) != 0 && is_text("rl/dir/inside", "i") != 0, "the link and its folder stay");
-	error = remove_at(server, &call, "rl/dirlink", 0);
-	printf("  a link to a folder removed as a file: %d (%s), the link %s\n", error, strerror(error),
-	       disk_missing("rl/dirlink") != 0 ? "is gone" : "stays");
-	check(is_text("rl/dir/inside", "i") != 0, "what the link leads to stays");
+	check_answer(remove_at(server, &call, "rl/dirlink", 0), &call, 0, "a link to a folder removed as a file");
+	check(disk_missing("rl/dirlink") != 0 && is_text("rl/dir/inside", "i") != 0, "only the link went, what it leads to stays");
 	row_end();
 }
 
@@ -2666,6 +2820,8 @@ run_fake(void)
 	row_resize(server);
 	row_version(server, (unsigned)fake.port);
 	row_time(server, &fake);
+	row_look_file(server);
+	row_set_file(server, &fake);
 	row_folder(server, &fake);
 	row_refused(server, (unsigned)fake.port);
 	row_remove(server);
@@ -2714,6 +2870,8 @@ run_samba(void)
 	row_resize(server);
 	row_version(server, samba_port);
 	row_time(server, NULL);
+	row_look_file(server);
+	row_set_file(server, NULL);
 	row_folder(server, NULL);
 	row_refused(server, samba_port);
 	row_remove(server);
