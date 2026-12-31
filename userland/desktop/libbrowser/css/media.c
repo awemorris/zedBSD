@@ -273,6 +273,7 @@ static void media_alone_value(struct css_media_test *test);
 static int media_name_find(const struct css_token *token, unsigned features);
 static int media_kind_of(int feature);
 static int media_font_unit(const struct css_token *token);
+static int media_measured_unit(const struct css_token *token);
 static int media_varies(const struct css_token *tokens, size_t count, unsigned features, int *varies);
 static int media_value(const struct css_token *tokens, size_t count, int kind, const struct css_media_env *env, float *value);
 static int media_ratio(const struct css_token *tokens, size_t count, const struct css_media_env *env, float *value);
@@ -2078,9 +2079,30 @@ media_font_unit(
 	return 0;
 }
 
+/* Tells whether a token's unit is one a font measures (ex, ch, cap, ic and their root forms). */
+static int
+media_measured_unit(
+	const struct css_token *token)
+{
+	static const char *const units[] = {"ex", "ch", "rex", "rch", "cap", "rcap", "ic", "ric"};
+	size_t index;
+	int same;
+
+	/* Compares with each of them. */
+	for (index = 0; index < sizeof(units) / sizeof(units[0]); index++) {
+		same = css_ident_equal(token, units[index]);
+		if (same)
+			return 1;
+	}
+
+	/* Not one of them. */
+	return 0;
+}
+
 /*
  * Tells whether a value must be measured at each test: it has a viewport
- * unit, or, in a container's query, a unit of its font.
+ * unit or a unit a font measures, or, in a container's query, any unit of its
+ * font.
  */
 static int
 media_varies(
@@ -2095,6 +2117,7 @@ media_varies(
 	int fixed;
 	int measured;
 	int font;
+	int measured_unit;
 
 	/* A stand-in environment tells a viewport unit from an unknown one. */
 	memset(&probe, 0, sizeof(probe));
@@ -2113,13 +2136,14 @@ media_varies(
 		fixed = media_length_unit(&tokens[index], NULL, &ignored);
 		measured = media_length_unit(&tokens[index], &probe, &ignored);
 		font = media_font_unit(&tokens[index]);
+		measured_unit = media_measured_unit(&tokens[index]);
 
 		/* A viewport unit is one that only the environment gives. */
 		if (fixed != 0 && measured == 0)
 			*varies = 1;
 
-		/* A container's font is known only when it is measured. */
-		if (font && (features & CSS_MEDIA_FEATURES_CONTAINER) != 0U)
+		/* A font is known only when it is measured: the initial one for the units that are not ratios of its size, a container's for all. */
+		if (measured_unit || (font && (features & CSS_MEDIA_FEATURES_CONTAINER) != 0U))
 			*varies = 1;
 	}
 
@@ -2629,10 +2653,11 @@ media_font_measure(
 	float size;
 	float ratio;
 
-	/* The environment's own measure, where it has a font to ask. */
+	/* The environment's own measure, where it has a font to ask; a negative one leaves the ratio. */
 	if (env != NULL && env->measure != NULL) {
 		measured = env->measure(env->measure_context, measure, root);
-		return measured;
+		if (measured >= 0.0f)
+			return measured;
 	}
 
 	/* The size the unit is a ratio of. */
