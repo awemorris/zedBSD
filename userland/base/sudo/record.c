@@ -85,6 +85,8 @@ record_text(
 	/* No room for even the end. */
 	if (size == 0U)
 		return;
+
+	/* An empty line in the room given. */
 	record_start(&line, text, size);
 
 	/* Who, and why not when refused. */
@@ -179,6 +181,8 @@ command_text(
 	/* No room for even the end. */
 	if (size == 0U)
 		return;
+
+	/* An empty text in the room given. */
 	record_start(&line, text, size);
 
 	/* The path, then each argument. */
@@ -283,6 +287,8 @@ record_add_capped(
 		length = record_escape_byte((unsigned char)*cursor, escape, bytes);
 		if (used + length > room - 3U)
 			break;
+
+		/* The token that still fits. */
 		record_token(line, bytes, length);
 		used += length;
 	}
@@ -301,6 +307,8 @@ record_token(
 	/* After a cut nothing more is taken, so that the text stays a prefix. */
 	if (line->overflow)
 		return;
+
+	/* A token that does not fit cuts the line. */
 	if (length > line->size - 1U - line->used) {
 		line->overflow = 1;
 		return;
@@ -406,9 +414,17 @@ record_escape_byte(
 	int itself;
 
 	/* A printing byte, and any byte of a longer character, stands for itself. */
-	itself = byte >= 0x20U && byte != 0x7fU && byte != '\\';
+	itself = 0;
+	if (byte >= 0x20U &&
+	    byte != 0x7fU &&
+	    byte != '\\')
+		itself = 1;
+
+	/* A space splits words where one is wanted. */
 	if (byte == ' ' && escape == RECORD_ONE_WORD)
 		itself = 0;
+
+	/* Plain text keeps every byte. */
 	if (escape == RECORD_PLAIN)
 		itself = 1;
 

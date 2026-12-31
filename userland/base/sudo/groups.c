@@ -66,6 +66,8 @@ groups_collect(
 	*count = 0;
 	if (capacity == 0U)
 		return E2BIG;
+
+	/* The primary group comes first. */
 	groups[0] = primary;
 	used = 1U;
 
@@ -92,6 +94,8 @@ groups_collect(
 			if (!known) {
 				if (used == capacity)
 					return E2BIG;
+
+				/* The group joins the list. */
 				groups[used] = gid;
 				used++;
 			}
@@ -165,6 +169,8 @@ groups_line_names(
 	nul = memchr(line, '\0', length);
 	if (nul != NULL)
 		length = (size_t)(nul - line);
+
+	/* The line's end. */
 	end = line + length;
 
 	/* Three colons split four fields, and there is no fifth. */
@@ -198,6 +204,8 @@ groups_line_names(
 	carriage = memchr(members, '\r', members_length);
 	if (carriage != NULL)
 		members_length = (size_t)(carriage - members);
+
+	/* Whether the caller is one of its members. */
 	listed = groups_members_name(members, members_length, name);
 	if (!listed)
 		return 0;
@@ -274,6 +282,8 @@ groups_number(
 		digit = (unsigned long)(field[index] - '0');
 		if (value > (GROUPS_ID_MAX - digit) / 10UL)
 			return 0;
+
+		/* The digit joins the number. */
 		value = value * 10UL + digit;
 	}
 

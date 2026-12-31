@@ -167,6 +167,8 @@ main(
 		option = getopt(argc, argv, "cf:qs");
 		if (option == -1)
 			break;
+
+		/* Each option. */
 		if (option == 'c') {
 			check = 1;
 		} else if (option == 'q') {
@@ -181,10 +183,14 @@ main(
 			return 1;
 		}
 	}
+
+	/* One file at most, named one way. */
 	if (argc - optind > 1 || (given && optind != argc)) {
 		usage();
 		return 1;
 	}
+
+	/* The file named alone. */
 	if (optind != argc) {
 		name = argv[optind];
 		given = 1;
@@ -195,7 +201,13 @@ main(
 		status = check_file(name, given, quiet);
 	else
 		status = edit_file(name);
-	return status;
+
+	/* A failure, as it was said. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the file is as the caller asked, or holds no error. */
+	return 0;
 }
 
 /* The usage, on standard error. */
@@ -222,6 +234,7 @@ check_file(
 	int descriptor;
 	int reason;
 	int result;
+	int regular;
 
 	/* As sudo would take it. */
 	if (!given) {
@@ -230,13 +243,21 @@ check_file(
 			fprintf(stderr, "visudo: unable to open %s: %s\n", name, strerror(ENOENT));
 			return 1;
 		}
+
+		/* A file sudo would not take; a mistake in it is said unless quiet. */
 		if (result != SUDOERS_GOOD) {
 			if (!quiet || result == SUDOERS_UNREADABLE)
 				error_print(name, &error);
+
+			/* The check has failed. */
 			return 1;
 		}
+
+		/* Nothing more to say when quiet. */
 		if (!quiet)
 			printf("%s: parsed OK\n", name);
+
+		/* Succeeded: sudo takes the file. */
 		return 0;
 	}
 
@@ -246,12 +267,21 @@ check_file(
 		fprintf(stderr, "visudo: unable to open %s: %s\n", name, strerror(errno));
 		return 1;
 	}
+
+	/* A regular file, as far as it can be seen. */
 	reason = fstat(descriptor, &status);
-	if (reason != 0 || !S_ISREG(status.st_mode)) {
+	regular = 0;
+	if (reason == 0)
+		regular = S_ISREG(status.st_mode);
+
+	/* Only a regular file is read. */
+	if (!regular) {
 		(void)close(descriptor);
 		fprintf(stderr, "visudo: %s: not a regular file\n", name);
 		return 1;
 	}
+
+	/* All of its text. */
 	reason = text_read(descriptor, &text);
 	(void)close(descriptor);
 	if (reason != 0) {
@@ -268,6 +298,8 @@ check_file(
 	/* Succeeded: the text holds. */
 	if (!quiet)
 		printf("%s: parsed OK\n", name);
+
+	/* Succeeded: the text holds, and was said unless quiet. */
 	return 0;
 }
 
@@ -297,6 +329,8 @@ edit_file(
 	error = link_follow(name, file.target, sizeof(file.target));
 	if (error == 0)
 		error = directory_open(&file);
+
+	/* A link or a directory that cannot be reached. */
 	if (error != 0) {
 		fprintf(stderr, "visudo: %s: %s\n", name, strerror(error));
 		return 1;
@@ -306,6 +340,8 @@ edit_file(
 	error = original_lock(&file, &original);
 	if (error != 0)
 		return 1;
+
+	/* /etc/sudoers is held to its own form. */
 	file.system = file_is_system(&file);
 	error = original_read(&file, original);
 	if (error != 0)
@@ -335,6 +371,8 @@ edit_file(
 				return 0;
 			}
 		}
+
+		/* What the editor left. */
 		error = copy_read(&file, &text);
 		if (error != 0) {
 			copy_remove(&file);
@@ -347,6 +385,8 @@ edit_file(
 			copy_remove(&file);
 			return 1;
 		}
+
+		/* Its grammar. */
 		result = text_check(name, &text, 0);
 		if (result == 0)
 			break;
@@ -357,6 +397,8 @@ edit_file(
 			saved_wrong = 1;
 			break;
 		}
+
+		/* The wrong text is not needed for the next round. */
 		free(text.bytes);
 		if (answer == 'x') {
 			copy_remove(&file);
@@ -365,14 +407,26 @@ edit_file(
 	}
 
 	/* The same text in a file that is already as it should be stays as it is. */
-	unchanged = text.length == file.original.length;
+	unchanged = 0;
+	if (text.length == file.original.length)
+		unchanged = 1;
+
+	/* Of the same length, the bytes say. */
 	if (unchanged && text.length != 0U) {
 		result = memcmp(text.bytes, file.original.bytes, text.length);
-		unchanged = result == 0;
+		if (result != 0)
+			unchanged = 0;
 	}
+
+	/* A file that is there is as it should be; /etc/sudoers only in visudo's form. */
 	formed = 0;
-	if (file.exists)
-		formed = !file.system || good_form(&file.status);
+	if (file.exists) {
+		formed = 1;
+		if (file.system)
+			formed = good_form(&file.status);
+	}
+
+	/* Nothing to change. */
 	if (unchanged && formed) {
 		printf("visudo: %s unchanged\n", name);
 		copy_remove(&file);
@@ -383,13 +437,18 @@ edit_file(
 	error = file_install(&file, &text);
 	if (error != 0) {
 		visudo_held_entry = NULL;
-		if (error == EBUSY)
+		if (error == EBUSY) {
 			fprintf(stderr, "visudo: %s busy, try again later; the edited text is in %s\n", name, file.copy);
-		else
+		} else {
 			fprintf(stderr, "visudo: cannot write %s: %s; the edited text is in %s\n",
 			    name, strerror(error), file.copy);
+		}
+
+		/* The work is in the copy. */
 		return 1;
 	}
+
+	/* The copy has done its work. */
 	copy_remove(&file);
 
 	/* The name on the disk too; some file systems have nothing to do for it. */
@@ -432,10 +491,15 @@ link_follow(
 	int failed;
 	int written;
 	int hops;
+	int linked;
 
 	/* A name without a "/" is in the current directory. */
 	slash = strchr(path, '/');
-	before = slash == NULL ? "./" : "";
+	before = "";
+	if (slash == NULL)
+		before = "./";
+
+	/* The name in full, in target. */
 	written = snprintf(target, size, "%s%s", before, path);
 	if (written < 0 || (size_t)written >= size)
 		return ENAMETOOLONG;
@@ -446,25 +510,42 @@ link_follow(
 		if (failed != 0) {
 			if (errno == ENOENT)
 				break;
+
+			/* A file that is not there ends the links; any other failure is said. */
 			return errno;
 		}
-		if (!S_ISLNK(status.st_mode))
+
+		/* Only a link is followed. */
+		linked = S_ISLNK(status.st_mode);
+		if (!linked)
 			break;
+
+		/* Not round for ever. */
 		if (hops == VISUDO_LINKS_MAX)
 			return ELOOP;
+
+		/* The link's text. */
 		length = readlink(target, next, sizeof(next) - 1U);
 		if (length < 0)
 			return errno;
+
+		/* A link that may have been cut. */
 		if ((size_t)length >= sizeof(next) - 1U)
 			return ENAMETOOLONG;
+
+		/* The text ends where the link ends. */
 		next[length] = '\0';
 		slash = strrchr(target, '/');
 		if (next[0] == '/')
 			written = snprintf(joined, sizeof(joined), "%s", next);
 		else
 			written = snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - target), target, next);
+
+		/* A name too long for the room. */
 		if (written < 0 || (size_t)written >= sizeof(joined) || (size_t)written >= size)
 			return ENAMETOOLONG;
+
+		/* The next file in the chain. */
 		memcpy(target, joined, (size_t)written + 1U);
 	}
 
@@ -489,9 +570,13 @@ directory_open(
 	file->base = slash + 1;
 	if (file->base[0] == '\0')
 		return EISDIR;
+
+	/* A file in "/" keeps the slash. */
 	length = (size_t)(slash - file->target);
 	if (length == 0U)
 		length = 1;
+
+	/* The directory's own path. */
 	memcpy(path, file->target, length);
 	path[length] = '\0';
 	file->directory = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -516,6 +601,8 @@ file_is_system(
 	differs = strcmp(file->name, SUDOERS_PATH);
 	if (differs == 0)
 		return 1;
+
+	/* What /etc/sudoers names. */
 	error = link_follow(SUDOERS_PATH, target, sizeof(target));
 	if (error == 0) {
 		differs = strcmp(file->target, target);
@@ -528,8 +615,16 @@ file_is_system(
 	if (error != 0 || !file->exists)
 		return 0;
 
+	/* A file of another device is another file. */
+	if (status.st_dev != file->status.st_dev)
+		return 0;
+
+	/* So is one of another number. */
+	if (status.st_ino != file->status.st_ino)
+		return 0;
+
 	/* Succeeded: the same file is /etc/sudoers. */
-	return status.st_dev == file->status.st_dev && status.st_ino == file->status.st_ino;
+	return 1;
 }
 
 /*
@@ -544,12 +639,15 @@ original_lock(
 {
 	int unmoved;
 	int failed;
+	int regular;
 
 	/* Never waiting on a FIFO; a file that is not there has nothing to lock. */
 	file->exists = 0;
 	*descriptor = openat(file->directory, file->base, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
 	if (*descriptor < 0 && errno == ENOENT)
 		return 0;
+
+	/* A file that is there must open. */
 	if (*descriptor < 0) {
 		fprintf(stderr, "visudo: unable to open %s: %s\n", file->name, strerror(errno));
 		return -1;
@@ -557,7 +655,12 @@ original_lock(
 
 	/* A file, and nothing else. */
 	failed = fstat(*descriptor, &file->status);
-	if (failed != 0 || !S_ISREG(file->status.st_mode)) {
+	regular = 0;
+	if (failed == 0)
+		regular = S_ISREG(file->status.st_mode);
+
+	/* Anything else is refused. */
+	if (!regular) {
 		fprintf(stderr, "visudo: %s: not a regular file\n", file->name);
 		return -1;
 	}
@@ -576,12 +679,18 @@ original_lock(
 	unmoved = 0;
 	if (failed == 0)
 		failed = fstat(*descriptor, &file->status);
+
+	/* The file as it is now, under the lock. */
 	if (failed == 0)
 		unmoved = name_unmoved(file);
+
+	/* Another may have taken its place. */
 	if (!unmoved) {
 		fprintf(stderr, "visudo: %s busy, try again later\n", file->name);
 		return -1;
 	}
+
+	/* The file is there and locked. */
 	file->exists = 1;
 
 	/* Succeeded: no other visudo edits it now. */
@@ -601,8 +710,16 @@ name_unmoved(
 	if (failed != 0)
 		return 0;
 
-	/* Succeeded or not: the same file is the same pair. */
-	return named.st_dev == file->status.st_dev && named.st_ino == file->status.st_ino;
+	/* A file of another device is another file. */
+	if (named.st_dev != file->status.st_dev)
+		return 0;
+
+	/* So is one of another number. */
+	if (named.st_ino != file->status.st_ino)
+		return 0;
+
+	/* Succeeded: the name is still the locked file's. */
+	return 1;
 }
 
 /*
@@ -619,12 +736,18 @@ original_read(
 
 	/* The beginning of a new file. */
 	if (!file->exists) {
-		first = file->system ? VISUDO_TEMPLATE : "";
+		first = "";
+		if (file->system)
+			first = VISUDO_TEMPLATE;
+
+		/* A copy of it is kept as the original. */
 		file->original.bytes = strdup(first);
 		if (file->original.bytes == NULL) {
 			fprintf(stderr, "visudo: %s\n", strerror(ENOMEM));
 			return -1;
 		}
+
+		/* Its length. */
 		file->original.length = strlen(first);
 		return 0;
 	}
@@ -651,6 +774,8 @@ signal_end(
 	entry = visudo_held_entry;
 	if (entry != NULL)
 		(void)unlinkat((int)visudo_held_directory, entry, 0);
+
+	/* The signal then ends visudo as it would have. */
 	(void)signal(number, SIG_DFL);
 	(void)raise(number);
 }
@@ -707,7 +832,11 @@ entry_make(
 			break;
 	}
 
-	/* Succeeded or not: the descriptor says. */
+	/* No name could be made; errno says why. */
+	if (descriptor < 0)
+		return descriptor;
+
+	/* Succeeded: the new file. */
 	return descriptor;
 }
 
@@ -728,12 +857,16 @@ copy_make(
 	int written;
 	int failed;
 	int error;
+	uid_t effective;
 
 	/* Where the copy goes. */
 	directory = remember_open_directory(1, 1);
-	if (directory < 0 && geteuid() == 0) {
-		fprintf(stderr, "visudo: cannot use %s: %s\n", REMEMBER_DIRECTORY, strerror(errno));
-		return -1;
+	if (directory < 0) {
+		effective = geteuid();
+		if (effective == 0) {
+			fprintf(stderr, "visudo: cannot use %s: %s\n", REMEMBER_DIRECTORY, strerror(errno));
+			return -1;
+		}
 	}
 
 	/* A new file, the caller's alone: in root's directory, or in the file's. */
@@ -744,6 +877,8 @@ copy_make(
 			fprintf(stderr, "visudo: %s: %s\n", file->name, strerror(ENAMETOOLONG));
 			return -1;
 		}
+
+		/* The caller's own copy, in root's directory. */
 		descriptor = mkstemp(file->copy);
 		error = errno;
 		file->copy_directory = AT_FDCWD;
@@ -762,10 +897,14 @@ copy_make(
 			return -1;
 		}
 	}
+
+	/* No copy could be made. */
 	if (descriptor < 0) {
 		fprintf(stderr, "visudo: cannot make a copy of %s: %s\n", file->name, strerror(error));
 		return -1;
 	}
+
+	/* A signal from here on removes it. */
 	visudo_held_directory = file->copy_directory;
 	visudo_held_entry = file->copy_entry;
 
@@ -775,9 +914,13 @@ copy_make(
 		failed = futimens(descriptor, long_ago);
 		if (failed == 0)
 			failed = fstat(descriptor, &file->copy_status);
+
+		/* Its place and time as they are now. */
 		if (failed != 0)
 			error = errno;
 	}
+
+	/* The copy is written. */
 	(void)close(descriptor);
 	if (error != 0) {
 		fprintf(stderr, "visudo: cannot write %s: %s\n", file->copy, strerror(error));
@@ -811,12 +954,22 @@ copy_written(
 	if (failed != 0)
 		return 1;
 
-	/* Succeeded or not: anything that differs from before the editor. */
+	/* Another file at the name was written. */
 	before = &file->copy_status;
-	return status.st_ino != before->st_ino ||
-	    status.st_size != before->st_size ||
-	    status.st_mtim.tv_sec != before->st_mtim.tv_sec ||
-	    status.st_mtim.tv_nsec != before->st_mtim.tv_nsec;
+	if (status.st_ino != before->st_ino)
+		return 1;
+
+	/* So was one of another size. */
+	if (status.st_size != before->st_size)
+		return 1;
+
+	/* Or of another time. */
+	if (status.st_mtim.tv_sec != before->st_mtim.tv_sec ||
+	    status.st_mtim.tv_nsec != before->st_mtim.tv_nsec)
+		return 1;
+
+	/* Succeeded: the editor did not write it. */
+	return 0;
 }
 
 /*
@@ -847,6 +1000,7 @@ editor_run(
 	int failure;
 	int status;
 	int error;
+	int signaled;
 
 	/* The first of the variables that says something. */
 	value = "";
@@ -854,6 +1008,8 @@ editor_run(
 		value = getenv(names[index]);
 		if (value != NULL && value[0] != '\0')
 			break;
+
+		/* No value, so the next variable is read. */
 		value = "";
 	}
 
@@ -865,11 +1021,17 @@ editor_run(
 		fprintf(stderr, "visudo: %s\n", strerror(ENOMEM));
 		return -1;
 	}
+
+	/* Each word of the variable, split at the blanks. */
 	count = 0;
 	for (word = strtok(copy, " \t"); word != NULL; word = strtok(NULL, " \t"))
 		words[count++] = word;
+
+	/* No word names the default editor. */
 	if (count == 0U)
 		words[count++] = VISUDO_DEFAULT_EDITOR;
+
+	/* The file comes last. */
 	words[count] = argument;
 	words[count + 1U] = NULL;
 
@@ -879,6 +1041,8 @@ editor_run(
 		fprintf(stderr, "visudo: cannot run the editor: %s\n", strerror(errno));
 		return -1;
 	}
+
+	/* A good exec closes the pipe without a word. */
 	(void)fcntl(report[1], F_SETFD, FD_CLOEXEC);
 
 	/* An interrupt at the keyboard is the editor's while it runs. */
@@ -898,13 +1062,21 @@ editor_run(
 		signals_give_back();
 		editor_child(words, argument, report[1]);
 	}
-	failure = child < 0 ? errno : 0;
+
+	/* A process that could not be made says why at once. */
+	failure = 0;
+	if (child < 0)
+		failure = errno;
+
+	/* Only the child writes to the pipe. */
 	(void)close(report[1]);
 
 	/* Why it could not start, then its end. */
 	got = 0;
 	if (child > 0)
 		got = read(report[0], &failure, sizeof(failure));
+
+	/* Its end of the pipe is read. */
 	(void)close(report[0]);
 	status = 0;
 	if (child > 0) {
@@ -914,6 +1086,8 @@ editor_run(
 		if (waited < 0)
 			failure = errno;
 	}
+
+	/* The interrupts are visudo's again. */
 	(void)sigaction(SIGINT, &interrupt, NULL);
 	(void)sigaction(SIGQUIT, &quit, NULL);
 	free(copy);
@@ -927,7 +1101,8 @@ editor_run(
 	}
 
 	/* Ended by a signal. */
-	if (WIFSIGNALED(status)) {
+	signaled = WIFSIGNALED(status);
+	if (signaled) {
 		fprintf(stderr, "visudo: the editor was ended by signal %d\n", WTERMSIG(status));
 		return -1;
 	}
@@ -981,6 +1156,8 @@ text_read(
 	bytes = malloc(capacity);
 	if (bytes == NULL)
 		return ENOMEM;
+
+	/* Each piece until the end of the file. */
 	for (;;) {
 		if (length == capacity) {
 			larger = realloc(bytes, capacity * 2U);
@@ -988,18 +1165,28 @@ text_read(
 				free(bytes);
 				return ENOMEM;
 			}
+
+			/* The text moves to the larger room. */
 			bytes = larger;
 			capacity *= 2U;
 		}
+
+		/* The next piece. */
 		got = read(descriptor, bytes + length, capacity - length);
 		if (got < 0 && errno == EINTR)
 			continue;
+
+		/* A failed read leaves nothing. */
 		if (got < 0) {
 			free(bytes);
 			return errno;
 		}
+
+		/* The end of the file. */
 		if (got == 0)
 			break;
+
+		/* The piece is kept. */
 		length += (size_t)got;
 	}
 
@@ -1019,6 +1206,7 @@ copy_read(
 	int descriptor;
 	int failed;
 	int error;
+	int regular;
 
 	/* The file at the name, which the editor may have made anew; never waiting on a FIFO. */
 	descriptor = openat(file->copy_directory, file->copy_entry, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -1026,12 +1214,21 @@ copy_read(
 		fprintf(stderr, "visudo: cannot read %s: %s\n", file->copy, strerror(errno));
 		return -1;
 	}
+
+	/* A regular file, as far as it can be seen. */
 	failed = fstat(descriptor, &status);
-	if (failed != 0 || !S_ISREG(status.st_mode)) {
+	regular = 0;
+	if (failed == 0)
+		regular = S_ISREG(status.st_mode);
+
+	/* Only a regular file is read. */
+	if (!regular) {
 		(void)close(descriptor);
 		fprintf(stderr, "visudo: %s: not a regular file\n", file->copy);
 		return -1;
 	}
+
+	/* All of its text. */
 	error = text_read(descriptor, text);
 	(void)close(descriptor);
 	if (error != 0) {
@@ -1057,6 +1254,8 @@ text_check(
 	if (text->length > SUDOERS_FILE_MAX) {
 		if (!quiet)
 			fprintf(stderr, "visudo: %s: the file is larger than 64 KiB\n", name);
+
+		/* sudo reads no more than this. */
 		return -1;
 	}
 
@@ -1068,6 +1267,8 @@ text_check(
 	if (failed != 0) {
 		if (!quiet)
 			error_print(name, &error);
+
+		/* The mistake is said unless quiet. */
 		return -1;
 	}
 
@@ -1090,6 +1291,8 @@ question_ask(void)
 		first = getchar();
 		if (first == EOF)
 			return 'x';
+
+		/* The first byte of the answer. */
 		second = first;
 		byte = first;
 		while (byte != '\n' && byte != EOF) {
@@ -1097,6 +1300,8 @@ question_ask(void)
 			if (byte != '\n' && byte != EOF)
 				second = 0;
 		}
+
+		/* One letter alone, one of the three. */
 		if (second == first && (first == 'e' || first == 'x' || first == 'Q'))
 			break;
 
@@ -1116,14 +1321,23 @@ static int
 good_form(
 	const struct stat *status)
 {
+	int regular;
+
 	/* Each of them. */
-	if (!S_ISREG(status->st_mode) || status->st_nlink != 1)
+	regular = S_ISREG(status->st_mode);
+	if (!regular || status->st_nlink != 1)
 		return 0;
+
+	/* Root's own, and root's group. */
 	if (status->st_uid != (uid_t)SUDOERS_OWNER || status->st_gid != (gid_t)SUDOERS_GROUP)
 		return 0;
 
-	/* Succeeded or not: the mode says. */
-	return (status->st_mode & 07777) == 0440;
+	/* The mode visudo gives it. */
+	if ((status->st_mode & 07777) != 0440)
+		return 0;
+
+	/* Succeeded: it is as visudo leaves it. */
+	return 1;
 }
 
 /*
@@ -1148,6 +1362,7 @@ file_install(
 	int owned;
 	int failed;
 	int error;
+	uid_t effective;
 
 	/* Whose the file is to be, and its mode. */
 	owned = 1;
@@ -1159,7 +1374,9 @@ file_install(
 		owner = file->status.st_uid;
 		group = file->status.st_gid;
 	} else if (!file->system) {
-		owned = geteuid() == 0;
+		effective = geteuid();
+		if (effective != 0)
+			owned = 0;
 	}
 
 	/* The new file, in the directory of the file it takes the place of. */
@@ -1174,16 +1391,22 @@ file_install(
 		if (failed != 0)
 			error = errno;
 	}
+
+	/* Its mode, once the owner holds. */
 	if (error == 0) {
 		failed = fchmod(descriptor, mode);
 		if (failed != 0)
 			error = errno;
 	}
+
+	/* Then to the disk. */
 	if (error == 0) {
 		failed = fsync(descriptor);
 		if (failed != 0)
 			error = errno;
 	}
+
+	/* Closed whatever came of it. */
 	(void)close(descriptor);
 
 	/* Over the locked file, or at a name that is still free. */
@@ -1198,8 +1421,11 @@ file_install(
 		}
 	} else if (error == 0) {
 		failed = linkat(file->directory, entry, file->directory, file->base, 0);
-		if (failed != 0)
-			error = errno == EEXIST ? EBUSY : errno;
+		if (failed != 0) {
+			error = errno;
+			if (error == EEXIST)
+				error = EBUSY;
+		}
 	}
 
 	/* A failure leaves the old file and removes the new one. */
@@ -1232,8 +1458,12 @@ write_all(
 		put = write(descriptor, bytes + done, length - done);
 		if (put < 0 && errno == EINTR)
 			continue;
+
+		/* A failed write is said by its errno value. */
 		if (put < 0)
 			return errno;
+
+		/* The bytes written so far. */
 		done += (size_t)put;
 	}
 
