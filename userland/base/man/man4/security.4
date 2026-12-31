@@ -25,8 +25,9 @@ The chip is found through the firmware's
 table, and the device
 .B MSFT0101
 of the namespace says whether it is there.
-Only a chip with the FIFO interface (start method 6 of the table) is attached.
-A chip whose commands go through a command buffer (start methods 2, 7 and 8)
+A chip with the FIFO interface (start method 6 of the table) or with the
+command and response buffer interface (start method 7) is attached.
+One whose commands are started through a firmware method (start methods 2 and 8)
 is named in the log and left alone.
 .PP
 Any number of opens may ask what the chip is.
@@ -134,7 +135,13 @@ The firmware describes a chip.
 A machine without the table says nothing.
 .TP
 .BI "tpm: start method " N " (command buffer) is not usable yet"
-The chip has a command buffer interface and is left alone.
+The chip is started through a firmware method and is left alone.
+.TP
+.BI "tpm: command buffer " 0x... + N ", response buffer " 0x... + N
+Where a chip with a command buffer interface says its two buffers are.
+.TP
+.BI "tpm: the control area at " 0x... " is not where a chip with a command buffer has it"
+The table's address cannot be the control area of such a chip.
 .TP
 .BI "tpm: start method " N " is not supported"
 The table names another way of starting commands.
@@ -148,6 +155,10 @@ The table's address is not among the device's resources.
 .BI "tpm: no chip with the FIFO interface at " 0x... " (error " N )
 Nothing answers there, or the chip has another interface.
 .TP
+.BI "tpm: no chip with the command buffer interface at " 0x... " (error " N )
+Nothing answers there, the chip has another interface, or its buffers cannot
+be used.
+.TP
 .BI "tpm: the chip did not answer as it should (state " N )
 The node was published with the chip stuck (3) or failed (4).
 A later claim tries to free a stuck chip; nothing frees a failed one before a
@@ -156,10 +167,10 @@ restart.
 .BI "security: /dev/security" N
 The node was published.
 .SH BUGS
-Only the FIFO interface is driven.
-The chip is not told when the system sleeps or shuts down.
+A chip that is started through a firmware method (start methods 2 and 8) is
+not driven.
 The attachment of a chip that answers neither a command nor its cancelling
-takes about 4 seconds.
+takes about 5 seconds.
 .SH SEE ALSO
 .BR acpi (4),
 .BR devfs (4),
