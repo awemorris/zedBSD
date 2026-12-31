@@ -259,6 +259,7 @@ static void test_long_chains(void);
 static void expect_program(const char *name, unsigned vertex_webgl, const char *vertex, unsigned fragment_webgl, const char *fragment, const struct glsl_binding *bindings, unsigned binding_count, const char *message);
 static void test_program_rules(void);
 static void test_early_returns(void);
+static void test_switch_continue(void);
 static void test_give_up(void);
 static void check_tables(const char *name, const char *vertex, const char *fragment);
 static void expect_interface(const char *name, const char *vertex, const char *fragment, unsigned count);
@@ -323,6 +324,7 @@ main(
 	test_long_chains();
 	test_program_rules();
 	test_early_returns();
+	test_switch_continue();
 	test_give_up();
 	test_tables();
 	test_paths();
@@ -2060,6 +2062,38 @@ test_early_returns(
 	}
 }
 
+/* A continue inside a switch: one and two switches deep, in each kind of loop, and with no loop around it. */
+static void
+test_switch_continue(
+	void)
+{
+	static const char *head = "#version 300 es\nprecision highp float;\nuniform int n;\nout vec4 color;\n";
+	static const char *bodies[] = {
+		"void main() { float s = 0.0; for (int i = 0; i < 4; i++) { switch (n) { case 1: continue; default: s += 1.0; } s += 2.0; } color = vec4(s); }\n",
+		"void main() { float s = 0.0; int i = 0; do { i++; switch (n) { case 1: switch (i) { case 2: continue; } s += 1.0; } s += 2.0; } while (i < 4); color = vec4(s); }\n",
+		"float f() { int i = 0; while (i < 4) { i++; switch (n) { case 1: continue; case 2: return 1.0; } } return 0.0; }\nvoid main() { color = vec4(f() + f()); }\n"
+	};
+	struct source source;
+	char label[128];
+	unsigned index;
+
+	/* Each is a valid module the GPU drivers' parser takes. */
+	memset(&source, 0, sizeof(source));
+	for (index = 0U; index < sizeof(bodies) / sizeof(bodies[0]); index++) {
+		source.length = 0U;
+		append(&source, head);
+		append(&source, bodies[index]);
+		snprintf(label, sizeof(label), "continue in a switch: %u", index);
+		check_module(label, 2U, source.text);
+	}
+	free(source.text);
+
+	/* A switch is no loop. */
+	expect_log("continue in a switch outside a loop", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision highp float;\nuniform int n;\nvoid main() { switch (n) { case 1: continue; } }\n",
+		   0, "continue outside a loop");
+}
+
 /*
  * A link that gives up for a reason says it: an instruction longer than
  * SPIR-V's word count holds (a constant array of 70000 elements).
@@ -2730,6 +2764,14 @@ test_sampler_arrays(
 		  "#version 120\nuniform sampler2D t[2];\nuniform int n;\nvec4 f(sampler2D s) { return texture2D(s, vec2(0.5)); }\n"
 		  "vec4 g(sampler2D s) { return f(s) + f(s); }\nvoid main() { gl_FragColor = g(t[n]); }\n",
 		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "choice in a function given the array", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[3];\nvec4 f(sampler2D s[3]) { vec4 c = vec4(0.0); for (int i = 0; i < 3; i++) c = texture2D(s[i], vec2(u)); return c; }\n"
+		  "void main() { gl_FragColor = f(t); }\n",
+		  GLSL_STAGE_FRAGMENT, 3U, 0U },
+		{ "an element of an array through two functions", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvec4 f(sampler2D s) { return texture2D(s, vec2(u)); }\n"
+		  "vec4 g(sampler2D s[2]) { return f(s[1]); }\nvoid main() { gl_FragColor = g(t); }\n",
+		  GLSL_STAGE_FRAGMENT, 1U, 0U },
 		{ "constant element", 1U, NULL,
 		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvoid main() { gl_FragColor = texture2D(t[1], vec2(u)); }\n",
 		  GLSL_STAGE_FRAGMENT, 1U, 0U },
@@ -2780,6 +2822,14 @@ test_sampler_arrays(
 		report(label, refused == NULL, refused);
 		glsl_program_free(&program);
 	}
+
+	/* A sampler is named by itself, never by the value of an operator or a call. */
+	expect_log("sampler: a comma's operand", 1U, GLSL_STAGE_FRAGMENT, 0U,
+		   FRAGMENT_HEADER "uniform sampler2D s;\nvec4 f(sampler2D q) { return texture2D(q, vec2(0.0)); }\nvoid main() { gl_FragColor = f((1, s)); }\n",
+		   0, "samplers cannot be the operands of a comma");
+	expect_log("sampler: a function's value", 1U, GLSL_STAGE_FRAGMENT, 0U,
+		   FRAGMENT_HEADER "uniform sampler2D s;\nsampler2D f() { return s; }\nvoid main() { gl_FragColor = texture2D(f(), vec2(0.0)); }\n",
+		   0, "a function cannot return a sampler");
 }
 
 /*
