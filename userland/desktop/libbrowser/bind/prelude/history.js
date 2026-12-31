@@ -2127,8 +2127,13 @@
     tag(AnimationEvent, 'AnimationEvent');
     def(g, 'AnimationEvent', AnimationEvent);
   }
-  // The name of the pseudo-element a number of the page's stands for (css.h's: ::before and ::after), '' for the element itself.
-  function motionPseudoName(pseudo) { return pseudo === 1 ? '::before' : (pseudo === 2 ? '::after' : ''); }
+  // The name of the pseudo-element a number of the page's stands for (css.h's: ::before, ::after and the view transition's of a name), ''
+  // for the element itself.
+  function motionPseudoName(element, pseudo) {
+    if (pseudo === 1) return '::before';
+    if (pseudo === 2) return '::after';
+    return (pseudo & 255) >= 4 && (pseudo & 255) <= 8 ? native.viewTransitionPseudoName(element, pseudo) : '';
+  }
   (function () {
     var SAFE_ANIMATION_EVENT = g.AnimationEvent;
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), FLOOR = Math.floor;
@@ -2138,6 +2143,11 @@
     var active = new SAFE_MAP(), pass = 0, waits = 0;
     // An animation of an element's ::before or ::after has its events sent to the element, naming the pseudo-element (the state's).
     function fire(element, type, state, seconds) {
+      // While the rendering waits for a view transition's new state so do the events: a frame callback runs at the first update after.
+      if (renderingHeld) {
+        REQUEST_ANIMATION_FRAME(function () { fire(element, type, state, seconds); });
+        return;
+      }
       native.animationCatchUp();
       native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: state.name, elapsedTime: seconds,
         pseudoElement: state.pseudo }), type);
@@ -2356,7 +2366,7 @@
     native.setAnimationHook(function (op, element, name, delay, duration, iterations, serial) {
       var state, holder, key, prefix, n, flag, pseudo, paused;
       // The pseudo-element the animation is of stands above the op.
-      pseudo = motionPseudoName(op >> 4);
+      pseudo = element ? motionPseudoName(element, op >> 4) : '';
       op &= 15;
       paused = op >= 8;
       if (paused) op -= 8;

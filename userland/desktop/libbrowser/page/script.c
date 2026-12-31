@@ -2123,7 +2123,6 @@ page_start_scripts(
 	host.frame_view_transition = page_frame_view_transition;
 	host.frame_removed = page_frame_removed;
 	host.object_url_leaves = page_object_url_leaves;
-	host.frame_view_transition_duration = page_frame_view_transition_duration;
 	host.node_rects = page_node_rects;
 	host.paint_candidates = page_paint_candidates;
 	host.layout_waiting = page_layout_waiting;
@@ -2222,7 +2221,6 @@ page_start_scripts(
 	host.vt_pseudo_style = page_vt_pseudo_style;
 	host.view_transition_active = page_view_transition_active;
 	host.view_transition = page_view_transition;
-	host.view_transition_duration = page_view_transition_duration;
 	host.view_transition_style = page_view_transition_style;
 	host.fonts_load = page_fonts_load;
 	host.fonts_declare = page_fonts_declare;
@@ -2232,7 +2230,6 @@ page_start_scripts(
 	host.fonts_describe = page_fonts_describe;
 	host.fonts_matching = page_fonts_matching;
 	host.fonts_watch = page_fonts_watch;
-	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.animation_catch_up = page_animation_catch_up;
 	host.animation_time = page_animation_time;
@@ -2243,10 +2240,9 @@ page_start_scripts(
 	host.css_transition_endpoints = page_css_transition_endpoints;
 	host.script_animation = page_script_animation;
 	host.transition_change = page_transition_change;
-	host.view_transition_time_of = page_view_transition_time_of;
 	host.import_module = page_import_module;
 	host.textarea_wrapped_value = page_textarea_wrapped_value;
-	host.view_transition_names = page_view_transition_names;
+	host.view_transition_pseudo_name = page_view_transition_pseudo_name;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
 	host.import_sheet_state = page_sheets_import_state;

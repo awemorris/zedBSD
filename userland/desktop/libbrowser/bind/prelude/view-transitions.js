@@ -67,6 +67,7 @@
     function hold(t, on) {
       if (t._held === on) return;
       t._held = on;
+      renderingHeld = on;
       native.renderingHold(on ? 1 : 0);
     }
     function skip(t, reason) {
@@ -103,14 +104,11 @@
         return;
       }
       t._ready.resolve(undefined);
-      // The animations run by the page's clock from now, a frame each; the transition ends at the frame they all have
-      // (one a script paused does not end; the engine tells their length once a layout has the tree).
-      var shown = null, length = -1;
-      var frame = function (now) {
+      // The animations of the pseudo-elements run by the page's clock from now, a frame each; the transition ends at the frame they all have
+      // finished (one paused, or infinite, does not).
+      var frame = function () {
         if (t._phase === 'done') return;
-        if (shown === null) shown = now;
-        if (length < 0) length = native.viewTransitionDuration();
-        if (length < 0 || now - shown < length || (vtAnimationsHook !== null && vtAnimationsHook() > 0) || (vtPausedHook !== null && vtPausedHook())) {
+        if (vtUnfinishedHook !== null && vtUnfinishedHook()) {
           REQUEST_ANIMATION_FRAME(frame);
           return;
         }
