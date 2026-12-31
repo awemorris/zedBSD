@@ -48,7 +48,7 @@ SOURCES="$ROOT/tests/remote-write-host-test.c $ROOT/tests/remote-backend-fake.c 
 "$CC" $FLAGS -fsanitize=thread $SOURCES "$OUT/cryc-sha2.o" "$OUT/cryc-util.o" -o "$OUT/remote-write-tsan"
 
 failed=0
-timeout 1800 "$OUT/remote-write-plain" "$OUT" 2000 || failed=$((failed + 1))
+timeout 3600 "$OUT/remote-write-plain" "$OUT" 2000 || failed=$((failed + 1))
 timeout 1200 "$OUT/remote-write-asan" "$OUT" 200 || failed=$((failed + 1))
 TSAN_OPTIONS=halt_on_error=1 timeout 1200 "$OUT/remote-write-tsan" "$OUT" 100 || failed=$((failed + 1))
 

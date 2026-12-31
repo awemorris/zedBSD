@@ -1480,6 +1480,7 @@ test_left_open(void)
 	rf_server_close(rig.server);
 	fake_close(file);
 	expect("open: the bytes are in the change", edit_has(&rig, "f", &want));
+	free_bytes(&want);
 }
 
 /* A MODIFY the disk has no room for fails the write and changes nothing. */
