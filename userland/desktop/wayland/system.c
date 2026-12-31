@@ -1465,6 +1465,7 @@ kwl_backend_session_change(
 	struct kwl_server *server;
 	struct kwl_object *object;
 	unsigned char payload[128];
+	const char *title;
 	size_t offset;
 	uint32_t number;
 	int error;
@@ -1501,9 +1502,13 @@ kwl_backend_session_change(
 		system_result(object, KL_SYSTEM_ACCOUNT_EVENT_RESULT, number, system_result_of(error));
 	}
 
-	/* A changed PIN is told the person at the screen, and stays in the list of notices. */
-	if (answer->kind == KL_BACKEND_CHANGE_DONE)
-		(void)kwl_notify_system_post(server, kl_tr("The PIN was set"), kl_tr("If this was not you, look at Sign-in in Settings."), 0U, SYSTEM_SIGN_IN_PAGE);
+	/* A changed PIN is told the person at the screen, and stays in the list of notices; a Secure PIN by its own name. */
+	if (answer->kind == KL_BACKEND_CHANGE_DONE) {
+		title = kl_tr("The PIN was set");
+		if (system_state.change_what == KL_SYSTEM_CHANGE_SET_SECURE_PIN || system_state.change_what == KL_SYSTEM_CHANGE_RENEW_SECURE_PIN)
+			title = kl_tr("The Secure PIN was set");
+		(void)kwl_notify_system_post(server, title, kl_tr("If this was not you, look at Sign-in in Settings."), 0U, SYSTEM_SIGN_IN_PAGE);
+	}
 }
 
 /* Finds the object that asked the change of the PIN that waits; NULL when it or its client went. */
@@ -2405,8 +2410,10 @@ system_account_change(
 
 	/* The PIN there now, for the dialog's words. */
 	have = KWL_CONFIRM_HAVE_NONE;
-	if (system_state.enrolled_pin != 0U)
+	if (system_state.enrolled_pin == KL_BACKEND_PIN_SET)
 		have = KWL_CONFIRM_HAVE_PIN;
+	else if (system_state.enrolled_pin == KL_BACKEND_PIN_SECURE)
+		have = KWL_CONFIRM_HAVE_SECURE_PIN;
 
 	/* The dialog is readied; it opens with the manager's first question. */
 	origin = system_change_origin(object->client, surface);
@@ -3148,6 +3155,7 @@ system_account_enrolled(
 	size_t offset;
 	size_t index;
 	int confirms;
+	int chip;
 
 	/* Only known state, to an object of version 11 or later. */
 	if (!system_state.enrolled_known)
@@ -3181,15 +3189,22 @@ system_account_enrolled(
 	confirms = kwl_confirm_ask_available(object->client->server);
 	if (object->version >= KL_SYSTEM_SINCE_SIGN_IN && confirms) {
 		sign_in[0] = KL_SYSTEM_PIN_NONE;
-		if (system_state.enrolled_pin != 0U)
+		if (system_state.enrolled_pin == KL_BACKEND_PIN_SET)
 			sign_in[0] = KL_SYSTEM_PIN_SET;
+		else if (system_state.enrolled_pin == KL_BACKEND_PIN_SECURE)
+			sign_in[0] = KL_SYSTEM_PIN_SECURE;
+		chip = kl_backend_session_chip(object->client->server->backend);
 		sign_in[1] = 0U;
+		if (chip != 0)
+			sign_in[1] = 1U;
 		sign_in[2] = 1U;
 		(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_SIGN_IN, sign_in, sizeof(sign_in));
 	}
 
 	/* Whether a PIN is set, and the security keys. */
-	words[0] = system_state.enrolled_pin;
+	words[0] = 0U;
+	if (system_state.enrolled_pin != KL_BACKEND_PIN_NONE)
+		words[0] = 1U;
 	words[1] = system_state.enrolled_keys;
 	(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_ENROLLED, words, sizeof(words));
 }
