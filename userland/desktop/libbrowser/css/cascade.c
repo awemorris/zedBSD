@@ -17381,7 +17381,7 @@ cascade_style_declared(
 		return -1;
 	}
 
-	/* A ring (or references nested too far), and revert, are false. */
+	/* A ring (or references nested too far), a reference an if() cannot replace, and revert, are false. */
 	if (status != 0 || reverts)
 		return 0;
 	if (!own.present || !wanted.present)
@@ -17536,7 +17536,8 @@ cascade_style_parent(
  * asked: references replaced, the CSS-wide keywords taken, and for a
  * registered property the value checked against its syntax.  *reverts is set
  * for revert, revert-layer and revert-rule, which match nothing.  EINVAL when
- * the value refers back into a ring.
+ * the query is false for its references: a ring, or in an if() one that cannot
+ * be replaced.
  */
 static int
 cascade_style_wanted(
@@ -17575,7 +17576,10 @@ cascade_style_wanted(
 		}
 	}
 
-	/* The references replaced; a value that cannot be is guaranteed-invalid, one in a ring makes the query false. */
+	/*
+	 * The references replaced.  A value that cannot be is guaranteed-invalid in a container condition, while an if(), whose
+	 * condition is replaced as a whole, takes it as false; one in a ring is false in both.
+	 */
 	wb_vector_init(&replaced, sizeof(struct css_token));
 	error = cascade_substitute(engine, list, shared, tokens, count, depth + 1, texts, ctx, &replaced);
 	if (error == ENOMEM) {
@@ -17588,6 +17592,8 @@ cascade_style_wanted(
 	}
 	if (error != 0) {
 		wb_vector_release(&replaced);
+		if (ctx->asked == NULL)
+			return EINVAL;
 		return 0;
 	}
 	count = replaced.count;
