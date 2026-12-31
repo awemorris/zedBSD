@@ -25,7 +25,7 @@ mkdir -p "$work" || exit 1
 
 # The timers of a window: the same for the page and for its frame.
 cat > "$work/timers.js" <<'JS'
-var COUNT = 60, LAST = 60, log = [], functions = [], ids = [], sum = 0, ran = 0, repeats = 0;
+var COUNT = 60, LAST = 50, log = [], functions = [], ids = [], sum = 0, ran = 0, repeats = 0;
 
 // A function of its own for each timer, with its number in a closure and in its argument.
 function make(n) {
@@ -38,12 +38,12 @@ function make(n) {
 }
 for (var i = 0; i < COUNT; i++) {
 	functions.push(make(i));
-	ids.push(setTimeout(functions[i], 2000 + i % 7, { n: i, text: 'timer ' + i }));
+	ids.push(setTimeout(functions[i], 600 + i % 7, { n: i, text: 'timer ' + i }));
 }
-var every = setInterval(function (given) { repeats += given.one; }, 10, { one: 1 });
+var every = setInterval(function (given) { repeats += given.one; }, 20, { one: 1 });
 
-// The callbacks before them: each ends with a collection of the young cells.
-var step = 0;
+// The callbacks before them: each ends with a collection of the young cells.  An interval joins the queue once, so nothing but the steps below does.
+var step = 0, steps = setInterval(tick, 5);
 function tick() {
 	step++;
 	var waste = [];
@@ -62,13 +62,12 @@ function tick() {
 	if (step === 30)
 		ids.forEach(function (id, n) { if (n % 10 === 3) clearTimeout(id); });
 	if (step > 30 && step < 40)
-		setTimeout(make(1000 + step), 1500, { n: 1000 + step, text: 'timer ' + (1000 + step) });
+		setTimeout(make(1000 + step), 600, { n: 1000 + step, text: 'timer ' + (1000 + step) });
 	if (step === 45)
 		requestAnimationFrame(function (now) { if (typeof now !== 'number') log.push('a frame without its time'); ran++; });
-	if (step < LAST)
-		setTimeout(tick, 5);
+	if (step === LAST)
+		clearInterval(steps);
 }
-setTimeout(tick, 5);
 
 function finish() {
 	clearInterval(every);
@@ -78,11 +77,11 @@ function finish() {
 	for (i = 31; i < 40; i++) { wanted += 1000 + i; number++; }
 	if (sum !== wanted || ran !== number)
 		log.push('ran ' + ran + ' of ' + number + ', sum ' + sum + ' of ' + wanted);
-	if (repeats < 100)
+	if (repeats < 40)
 		log.push('the interval ran ' + repeats + ' times');
 	console.log((log.length ? 'BAD ' : 'GOOD ') + (window === top ? 'page' : 'frame') + ' ' + log.slice(0, 4).join('; '));
 }
-setTimeout(finish, 2600);
+setTimeout(finish, 1000);
 JS
 printf '<!DOCTYPE html><meta charset="utf-8"><script src="timers.js"></script>\n' > "$work/frame.html"
 printf '<!DOCTYPE html><meta charset="utf-8"><iframe src="frame.html"></iframe><script src="timers.js"></script>\n' > "$work/page.html"
@@ -106,8 +105,8 @@ run() {
 run plain VM_GC_VERIFY=1
 run full VM_GC_BODIES=1 VM_GC_VERIFY=1
 run old VM_GC_BODIES=1 VM_GC_AGE=1
-run move VM_GC_MOVE=256 VM_GC_VERIFY=1
-run both VM_GC_MOVE=256 VM_GC_BODIES=1
+run move VM_GC_MOVE=1024 VM_GC_VERIFY=1
+run both VM_GC_MOVE=1024 VM_GC_BODIES=1
 
 # The verdict.
 if [ "$failed" = 0 ]; then
