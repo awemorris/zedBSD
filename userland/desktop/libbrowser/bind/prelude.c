@@ -346,6 +346,7 @@ static void prelude_fullscreen_tell_tree(struct bind_window *window, int state);
 static int prelude_fullscreen_leave_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fullscreen_call(struct vm_cover cover, struct bind_window *window, int op, int state);
 static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_dialog_open(const struct bind_window *window);
 static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_activation_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_is_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -10011,8 +10012,47 @@ bind_close_needs(
 	if (window->detached || window->close_hook == NULL)
 		return 0U;
 
+	/* A dialog shown by its open attribute alone is one the prelude learns of when it is asked. */
+	if ((window->close_needs & BIND_CLOSE_PRESS) == 0U && prelude_dialog_open(window))
+		return window->close_needs | BIND_CLOSE_REQUEST | BIND_CLOSE_PRESS;
+
 	/* Succeeded: what the prelude said it has. */
 	return window->close_needs;
+}
+
+/* Tells whether the window's document has a dialog with both an open and a closedby attribute (asked once a press or an Escape). */
+static int
+prelude_dialog_open(
+	const struct bind_window *window)
+{
+	const struct dom_element *element;
+	const struct dom_node *root;
+	const struct dom_node *node;
+
+	/* Every element, in tree order. */
+	root = &window->document->node;
+	node = root->first_child;
+	while (node != NULL) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_DIALOG)) {
+			element = (const struct dom_element *)node;
+			if (dom_attribute_ascii(element, "open") != NULL && dom_attribute_ascii(element, "closedby") != NULL)
+				return 1;
+		}
+
+		/* The next one: a child, else the next sibling of the nearest ancestor that has one. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /*
