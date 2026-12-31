@@ -603,6 +603,11 @@ static int video_run_decode_h265(struct nvrtx_vk_session *session, const struct 
 static const char *video_check_h265(const struct video_record *video, const struct video_session *state, const struct video_parameters *parameters, const struct nvrtx_video_h265_sps **sps_out, const struct nvrtx_video_h265_pps **pps_out);
 static const char *video_check_resources(const struct video_record *video, const struct video_session *state, uint32_t width, uint32_t height, uint32_t granularity, uint32_t slots);
 static const char *video_check_range(const struct video_record *video);
+static int video_run_decode_vp9(struct nvrtx_vk_session *session, const struct video_record *video);
+static const char *video_check_vp9(struct nvrtx_vk_session *session, const struct video_record *video, const struct video_session *state, struct nvrtx_video_vp9_input *input);
+static const char *video_vp9_bitstream(struct nvrtx_vk_session *session, const struct video_record *video, struct nvrtx_video_vp9_input *input);
+static const struct video_slot *video_find_slot(const struct video_record *video, int32_t index);
+static void video_vp9_lost(const struct video_record *video, const struct video_session *state);
 static int video_decoded(struct nvrtx_vk_session *session, const struct video_record *video, uint64_t push_va, size_t length);
 static void video_isolate(const struct video_record *video);
 static void video_hold_for_boot(struct nvrtx_vk_object *object, uint64_t bytes);
@@ -3348,10 +3353,12 @@ video_run_decode(
 	size_t length;
 	int error;
 
-	/* Takes the session's state; an H.265 session's decodes are the H.265 run's. */
+	/* Takes the session's state; an H.265 or VP9 session's decodes are its own run's. */
 	state = video->session->payload;
 	if (state->codec == VIDEO_CODEC_H265)
 		return video_run_decode_h265(session, video);
+	if (state->codec == VIDEO_CODEC_VP9)
+		return video_run_decode_vp9(session, video);
 	parameters = NULL;
 	if (video->parameters != NULL)
 		parameters = video->parameters->payload;
@@ -4839,6 +4846,320 @@ video_check_h265(
 	*sps_out = sps;
 	*pps_out = pps;
 	return NULL;
+}
+
+/*
+ * Runs one VP9 decode: checks it, writes what the decoder reads, has the
+ * decoder run it and moves the session on.  A picture that is skipped or in
+ * error resets the probabilities, so that the pictures after it wait for a
+ * key frame.
+ */
+static int
+video_run_decode_vp9(
+	struct nvrtx_vk_session *session,
+	const struct video_record *video)
+{
+	struct video_session *state;
+	struct nvrtx_video_vp9 *vp9;
+	struct nvrtx_video_vp9_input input;
+	struct nvrtx_nvdec_frame frame;
+	struct nvrtx_nvdec_vp9_frame tables;
+	const char *reason;
+	size_t length;
+	uint32_t blocks;
+	uint32_t errors;
+	uint32_t header;
+	bool trace;
+	int error;
+
+	/* Takes the session's state. */
+	state = video->session->payload;
+	vp9 = state->vp9;
+
+	/* Checks what the decoder needs and writes what it reads; a picture it cannot take is skipped. */
+	kern_memset(&frame, 0, sizeof(frame));
+	kern_memset(&tables, 0, sizeof(tables));
+	reason = video->skip;
+	if (reason == NULL)
+		reason = video_check_vp9(session, video, state, &input);
+	if (reason == NULL)
+		reason = nvrtx_video_vp9_prepare(vp9, &input, &frame, &tables);
+	if (reason != NULL) {
+		video_skip(reason);
+		video_status(session, VIDEO_STATUS_ERROR);
+		video_vp9_lost(video, state);
+		return 0;
+	}
+
+	/* The status and the picture's number, then the push buffer. */
+	kern_memset(state->run_cpu + VIDEO_RUN_STATUS_AT, 0, VIDEO_RUN_STATUS_BYTES);
+	frame.status = state->run_va + VIDEO_RUN_STATUS_AT;
+	frame.serial = state->serial;
+	length = nvrtx_nvdec_push_vp9(state->run_cpu + VIDEO_RUN_PUSH_AT, &frame, &tables);
+
+	/* Logs what the first pictures give the decoder, when asked. */
+	trace = nvrtx_vk_video_hevc_trace(session->owner) && state->serial < VIDEO_TRACE_PICTURES;
+	if (trace) {
+		kern_logf("nvrtx: vk: video: trace %u: vp9 %ux%u flags %08x offset %llu range %llu pitch %u\n",
+			  (unsigned)state->serial,
+			  (unsigned)vp9->picture.width,
+			  (unsigned)vp9->picture.height,
+			  (unsigned)vp9->picture.flags,
+			  (unsigned long long)video->offset,
+			  (unsigned long long)video->range,
+			  (unsigned)input.pitch[DRV_GPU_VP9_REFERENCES]);
+		video_trace("pic", state->serial, vp9->cpu + NVRTX_VIDEO_VP9_PIC_AT, NVRTX_NVDEC_VP9_PIC_BYTES);
+		video_trace("tiles", state->serial, vp9->cpu + NVRTX_VIDEO_VP9_TILES_AT, 32U);
+		video_trace("push", state->serial, state->run_cpu + VIDEO_RUN_PUSH_AT, length);
+		video_trace("stream", state->serial, vp9->stream_cpu, 64U);
+		video_trace("prob", state->serial, vp9->cpu + NVRTX_VIDEO_VP9_PROBABILITIES_AT, 64U);
+	}
+
+	/* Runs it on the decoder and waits. */
+	error = video_decoded(session, video, state->run_va + VIDEO_RUN_PUSH_AT, length);
+	if (error != 0) {
+		video_vp9_lost(video, state);
+		return error;
+	}
+
+	if (trace) {
+		video_trace("status", state->serial - 1U, state->run_cpu + VIDEO_RUN_STATUS_AT, 56U);
+		video_trace("counts", state->serial - 1U, vp9->cpu + NVRTX_VIDEO_VP9_COUNTS_AT, 64U);
+	}
+
+	/* The decoder's status: blocks in error, a decode error or a header error make the result an error. */
+	blocks = nvrtx_get32(state->run_cpu + VIDEO_RUN_STATUS_AT, NVRTX_NVDEC_STATUS_ERRORS_AT);
+	errors = nvrtx_get32(state->run_cpu + VIDEO_RUN_STATUS_AT, NVRTX_NVDEC_STATUS_ERROR_AT);
+	header = nvrtx_get32(state->run_cpu + VIDEO_RUN_STATUS_AT, NVRTX_NVDEC_STATUS_HEADER_AT);
+	if (blocks != 0U || errors != 0U || header != 0U) {
+		/* The first few of them are logged with what the decoder reported and what it was told. */
+		if (video_skip_lines < VIDEO_SKIP_LINES) {
+			video_skip_lines++;
+			kern_logf("nvrtx: vk: video: a VP9 picture in error: %u blocks, error %08x, header %08x (%ux%u, flags %08x, tiles %u by %u)\n",
+				  (unsigned)blocks,
+				  (unsigned)errors,
+				  (unsigned)header,
+				  (unsigned)vp9->picture.width,
+				  (unsigned)vp9->picture.height,
+				  (unsigned)vp9->picture.flags,
+				  (unsigned)vp9->picture.tile_columns_log2,
+				  (unsigned)vp9->picture.tile_rows_log2);
+		}
+		video_status(session, VIDEO_STATUS_ERROR);
+		video_vp9_lost(video, state);
+		return 0;
+	}
+
+	/* Succeeded: the picture is in its image and the session moves on. */
+	nvrtx_video_vp9_finish(vp9);
+	video_status(session, VIDEO_STATUS_COMPLETE);
+	return 0;
+}
+
+/*
+ * Checks a VP9 decode and resolves what it names into the session's picture
+ * and input; nothing else is changed.  Returns NULL when it can run, else
+ * why the picture is skipped.
+ */
+static const char *
+video_check_vp9(
+	struct nvrtx_vk_session *session,
+	const struct video_record *video,
+	const struct video_session *state,
+	struct nvrtx_video_vp9_input *input)
+{
+	struct nvrtx_video_vp9 *vp9;
+	struct drv_gpu_vp9_picture *picture;
+	struct drv_gpu_vp9_reference *reference;
+	struct drv_gpu_vp9_limits limits;
+	const struct nvrtx_vk_image *image;
+	const struct nvrtx_vk_image *output;
+	const struct video_slot *slot;
+	const char *reason;
+	uint32_t intra;
+	uint32_t index;
+	int error;
+
+	/* The picture's information, copied: the check corrects it, and the record may be run again. */
+	vp9 = state->vp9;
+	if (!video->has_vp9_picture)
+		return "no VP9 picture information";
+	picture = &vp9->picture;
+	*picture = video->vp9_picture;
+
+	/* The bitstream range. */
+	reason = video_check_range(video);
+	if (reason != NULL)
+		return reason;
+
+	/* The output: a video image from its start, the setup slot's picture too. */
+	if (video->destination.x != 0 || video->destination.y != 0 || video->destination.layer != 0U)
+		return "an output that does not start at its image";
+	reason = video_check_picture(video->view, state, &output);
+	if (reason != NULL)
+		return reason;
+	if (video->has_setup &&
+	    (!video->setup.has_picture || video->setup.resource.view != video->destination.view))
+		return "a setup slot of another picture";
+
+	/* The picture's extents, its slot and its range. */
+	picture->width = video->destination.width;
+	picture->height = video->destination.height;
+	picture->image_width = output->width;
+	picture->image_height = output->height;
+	picture->setup = -1;
+	if (video->has_setup)
+		picture->setup = video->setup.index;
+	picture->range_bytes = (uint32_t)video->range;
+
+	/* The references of an inter picture, from the slots the decode names. */
+	intra = picture->flags & (DRV_GPU_VP9_KEY | DRV_GPU_VP9_INTRA_ONLY);
+	for (index = 0U; index < DRV_GPU_VP9_REFERENCES; index++) {
+		reference = &picture->reference[index];
+		if (intra != 0U) {
+			reference->slot = -1;
+			reference->width = 0U;
+			reference->height = 0U;
+			continue;
+		}
+
+		slot = video_find_slot(video, reference->slot);
+		if (slot == NULL)
+			return "a VP9 reference the decode does not name";
+		if (slot->resource.x != 0 || slot->resource.y != 0 || slot->resource.layer != 0U)
+			return "a VP9 reference that does not start at its image";
+		reason = video_check_picture(slot->view, state, &image);
+		if (reason != NULL)
+			return reason;
+		reference->width = slot->resource.width;
+		reference->height = slot->resource.height;
+		reference->image_width = image->width;
+		reference->image_height = image->height;
+	}
+
+	/* Every value against the session and its slots. */
+	limits.min_width = VIDEO_VP9_MIN_SIDE;
+	limits.min_height = VIDEO_VP9_MIN_SIDE;
+	limits.session_width = state->width;
+	limits.session_height = state->height;
+	limits.slots = state->slots;
+	reason = drv_gpu_vp9_picture_check(picture, &limits, vp9->state.slots);
+	if (reason != NULL)
+		return reason;
+
+	/* The output's planes, the fourth of the decoder's surfaces. */
+	kern_memset(input, 0, sizeof(*input));
+	error = video_plane_addresses(output, &input->luma[DRV_GPU_VP9_REFERENCES], &input->chroma[DRV_GPU_VP9_REFERENCES]);
+	if (error != 0)
+		return "the output has no memory";
+	input->pitch[DRV_GPU_VP9_REFERENCES] = output->pitch;
+
+	/* The references the check left (it may replace one); an intra picture reads none. */
+	for (index = 0U; index < DRV_GPU_VP9_REFERENCES; index++) {
+		if (intra != 0U) {
+			input->luma[index] = input->luma[DRV_GPU_VP9_REFERENCES];
+			input->chroma[index] = input->chroma[DRV_GPU_VP9_REFERENCES];
+			continue;
+		}
+
+		slot = video_find_slot(video, picture->reference[index].slot);
+		if (slot == NULL)
+			return "a VP9 reference the decode does not name";
+		reason = video_check_picture(slot->view, state, &image);
+		if (reason != NULL)
+			return reason;
+		error = video_plane_addresses(image, &input->luma[index], &input->chroma[index]);
+		if (error != 0)
+			return "a reference has no memory";
+		input->pitch[index] = image->pitch;
+		if (input->luma[index] == input->luma[DRV_GPU_VP9_REFERENCES])
+			return "a VP9 reference that is the output";
+	}
+
+	/* The picture structure holds rows of 16 bits. */
+	for (index = 0U; index < NVRTX_NVDEC_VP9_SURFACES; index++) {
+		if (input->pitch[index] > 0xffffU)
+			return "rows longer than the decoder takes";
+	}
+
+	/* The session's two bindings. */
+	error = video_binding_address(state, 0U, &input->motion);
+	if (error == 0)
+		error = video_binding_address(state, 1U, &input->filter);
+	if (error != 0)
+		return "the session's memory is not bound";
+
+	/* The bitstream in the CPU's view. */
+	reason = video_vp9_bitstream(session, video, input);
+	if (reason != NULL)
+		return reason;
+
+	/* Succeeded: the decode can run. */
+	return NULL;
+}
+
+/* Puts the CPU's view of a VP9 decode's bitstream range in input; NULL when it has one, else why not. */
+static const char *
+video_vp9_bitstream(
+	struct nvrtx_vk_session *session,
+	const struct video_record *video,
+	struct nvrtx_video_vp9_input *input)
+{
+	const struct nvrtx_vk_buffer *buffer;
+	uint64_t va;
+	uint8_t *cpu;
+	int error;
+
+	/* The buffer's storage. */
+	buffer = video->buffer->payload;
+	error = nvrtx_vk_buffer_address(buffer, &va, &cpu);
+	if (error != 0)
+		return "the bitstream has no memory";
+
+	/* Put in the CPU's window when it has no place there yet. */
+	if (cpu == NULL) {
+		error = nvrtx_vk_buffer_cpu(session, buffer, &cpu);
+		if (error != 0)
+			return "the bitstream cannot be put in the CPU's view";
+	}
+
+	/* Succeeded: the range starts at its offset. */
+	input->stream = cpu + video->offset;
+	return NULL;
+}
+
+/* Finds the slot of an index among those a decode names; NULL when it names none. */
+static const struct video_slot *
+video_find_slot(
+	const struct video_record *video,
+	int32_t index)
+{
+	uint32_t at;
+
+	/* The first one with the index. */
+	for (at = 0U; at < video->slot_count; at++) {
+		if (video->slots[at].index == index)
+			return &video->slots[at];
+	}
+
+	/* Succeeded: the decode names no such slot. */
+	return NULL;
+}
+
+/* Records a VP9 picture that was skipped or failed: the slot it was to fill holds nothing. */
+static void
+video_vp9_lost(
+	const struct video_record *video,
+	const struct video_session *state)
+{
+	int32_t setup;
+
+	/* The setup slot, when the decode names one. */
+	setup = -1;
+	if (video->has_setup)
+		setup = video->setup.index;
+
+	nvrtx_nvdec_vp9_lost(&state->vp9->state, setup);
 }
 
 /*

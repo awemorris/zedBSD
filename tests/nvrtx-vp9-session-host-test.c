@@ -53,6 +53,45 @@ struct vector {
 /* The identities the tests publish. */
 #define ID_SESSION	100U
 #define ID_PARAMETERS	101U
+#define ID_MEMORY	200U	/* the session's bindings */
+#define ID_BUFFER	201U	/* the bitstream */
+#define ID_STORAGE	202U	/* the buffer's memory */
+#define ID_IMAGES	300U	/* one for each slot, and one smaller */
+#define ID_VIEWS	400U
+#define ID_PICTURES	500U	/* the images' memories */
+
+/* The images: one for each slot (the output of a decode into it), then a small one. */
+#define IMAGES		18U
+#define SMALL_IMAGE	17U
+
+/* Where the fake node puts the objects' memory; each image's after the last. */
+#define BINDING_VA	0x5000000000ULL
+#define BUFFER_VA	0x6000000000ULL
+#define IMAGE_VA	0x7000000000ULL
+#define IMAGE_STEP	0x10000000ULL
+
+/* The bitstream buffer, and the bytes of the uncompressed header the tests put first. */
+#define BUFFER_BYTES	(16U * 1024U * 1024U)
+#define UNCOMPRESSED	16U
+
+/* The decoder's methods in a VP9 push buffer. */
+#define METHOD_PIC		0x8101U
+#define METHOD_BITSTREAM	0x8102U
+#define METHOD_STATUS		0x8109U
+#define METHOD_PROBABILITIES	0x8170U
+#define METHOD_COUNTS		0x8171U
+#define METHOD_MAP_READ		0x8172U
+#define METHOD_MAP_WRITE	0x8173U
+#define METHOD_TILES		0x8174U
+#define METHOD_MOTION_WRITE	0x8175U
+#define METHOD_MOTION_READ	0x8176U
+#define METHOD_FILTER		0x8177U
+#define METHOD_LUMA		0x810cU
+#define METHOD_CHROMA		0x811dU
+#define METHODS			0x200U
+
+/* The picture's flags the wire carries (bits 0 to 7 of the standard's). */
+#define STD_PREVIOUS_MOTION	(1U << 7)
 
 /* A wire stream being written. */
 struct stream {
@@ -84,6 +123,49 @@ static unsigned g_decodes;
 static int g_decode_error;
 static int g_open_error;
 
+/* What the fake decoder does with a picture, and what the last one named. */
+static uint32_t g_status_at = 0xffffffffU;	/* the status word it sets */
+static int g_rewrite;				/* it rewrites the application's buffer */
+static uint32_t g_count_seed;			/* the counts of the next picture */
+static uint32_t g_method[METHODS];		/* by method - 0x8100 */
+static uint32_t g_luma[NVRTX_NVDEC_VP9_SURFACES];
+static uint32_t g_chroma[NVRTX_NVDEC_VP9_SURFACES];
+
+/* The objects' memory: the images', the bindings' and the bitstream's. */
+static struct nvrtx_vk_memory g_binding_memory;
+static struct nvrtx_vk_memory g_buffer_memory;
+static struct nvrtx_vk_memory g_image_memory[IMAGES];
+static struct nvrtx_vk_image g_images[IMAGES];
+static struct nvrtx_vk_view g_views[IMAGES];
+static struct nvrtx_vk_buffer g_buffer;
+static struct video_pool g_pool;
+
+/* A decode command, and the bytes of its bitstream. */
+struct decode {
+	uint32_t flags;				/* the standard's one-bit values */
+	uint32_t key;
+	uint32_t context, reset, refresh, sign_bias, filter, quantizer;
+	int32_t refs[3];			/* the picture's last, golden and altref */
+	uint32_t listed;			/* the slots the command names */
+	int32_t list[4];
+	uint32_t list_image[4];
+	uint32_t list_width[4];
+	uint32_t width, height;			/* the output's */
+	int32_t x, y;
+	uint32_t layer;
+	int32_t setup;				/* -1 without */
+	uint32_t output;			/* the image */
+	uint32_t setup_image;			/* the setup slot's */
+	const uint8_t *header;
+	uint32_t header_bytes;
+	uint32_t tile_bytes;
+	uint32_t offset;
+	int32_t range_delta;			/* added to the range */
+	int32_t offset_delta;			/* added to the compressed header's offset */
+	int picture;				/* 0: the decode carries no VP9 picture */
+	int reset_session;			/* a RESET before the decode */
+};
+
 /* The executor's session and its owner word. */
 static struct nvrtx_vk_session g_session;
 static int g_owner;
@@ -103,11 +185,42 @@ static void expected_capabilities(struct stream *stream, uint32_t record, uint32
 static void test_capabilities(void);
 static void test_session(void);
 static void test_parameters(void);
+static uint8_t *address_of(uint64_t va);
+static uint32_t crc32_of(const void *data, size_t length);
+static void fill_counts(uint8_t *table, uint32_t seed);
+static void push_parse(const uint8_t *push, uint32_t bytes);
+static uint64_t method_address(uint32_t method);
+static void rig_open(uint32_t width, uint32_t height, int bind);
+static void rig_close(void);
+static struct video_session *rig_session(void);
+static void publish(enum i915_vk_object_kind kind, uint64_t identity, void *payload);
+static int drop_nothing(struct nvrtx_vk_session *session, void *payload);
+static void decode_init(struct decode *decode, const struct vector *vector, int32_t setup);
+static void decode_list(struct decode *decode, int32_t first, int32_t second, int32_t third);
+static void encode_resource(struct stream *stream, uint32_t image, int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t layer);
+static void encode_picture(struct stream *stream, const struct decode *decode);
+static void record_command(struct nvrtx_vk_command_buffer *command, uint32_t opcode, const struct stream *stream);
+static void record_decode(struct nvrtx_vk_command_buffer *command, struct nvrtx_vk_record *records, const struct decode *decode);
+static int run_records(struct nvrtx_vk_command_buffer *command);
+static void drop_records(struct nvrtx_vk_command_buffer *command);
+static int run_decode(const struct decode *decode, int *status);
+static void expect_ran(const char *name, unsigned number, const struct decode *decode);
+static void expect_skipped(const char *name, unsigned number, const struct decode *decode);
+static void test_pictures(void);
+static void test_picture(unsigned number, const struct decode *decode, const struct vector *vector, struct drv_gpu_vp9_entropy *mirror, uint32_t flags, uint32_t motion_write, uint32_t map_write, int cleared);
+static void test_copies(void);
+static void test_copy(unsigned number, const struct decode *decode, uint32_t allocation_bytes);
+static void test_skips(void);
+static void test_failures(void);
+static void test_again(void);
 
 /* Runs every case and reports the counts. */
 int
 main(void)
 {
+	/* A line at a time, so that a failed check is seen before a sanitizer stops the run. */
+	(void)setvbuf(stdout, NULL, _IOLBF, 0U);
+
 	/* The session starts empty. */
 	memset(&g_session, 0, sizeof(g_session));
 	g_session.owner = &g_owner;
@@ -115,6 +228,13 @@ main(void)
 	test_capabilities();
 	test_session();
 	test_parameters();
+	test_pictures();
+	test_copies();
+	test_skips();
+	test_again();
+
+	/* Last: what a decoder that did not finish holds stays held. */
+	test_failures();
 
 	printf("nvrtx-vp9-session-host-test: %u checks, %u failures: %s\n", g_checks, g_failures,
 	    g_failures == 0U ? "PASS" : "FAIL");
@@ -168,6 +288,52 @@ kern_logf(
 }
 
 int
+nvrtx_vk_buffer_address(
+	const struct nvrtx_vk_buffer *buffer,
+	uint64_t *va,
+	uint8_t **cpu)
+{
+	const struct nvrtx_vk_memory *memory;
+
+	memory = buffer->memory->payload;
+	*va = memory->va + buffer->offset;
+	*cpu = memory->cpu + buffer->offset;
+
+	return 0;
+}
+
+int
+nvrtx_vk_buffer_cpu(
+	struct nvrtx_vk_session *session,
+	const struct nvrtx_vk_buffer *buffer,
+	uint8_t **cpu)
+{
+	return EINVAL;
+}
+
+int
+nvrtx_vk_image_address(
+	const struct nvrtx_vk_image *image,
+	uint64_t *va,
+	uint8_t **cpu)
+{
+	const struct nvrtx_vk_memory *memory;
+
+	memory = image->memory->payload;
+	*va = memory->va;
+	*cpu = NULL;
+
+	return 0;
+}
+
+void
+nvrtx_vk_gpu_copied(
+	void *owner,
+	uint64_t bytes)
+{
+}
+
+int
 nvrtx_vk_gpu_alloc_system(
 	void *owner,
 	uint64_t bytes,
@@ -176,6 +342,7 @@ nvrtx_vk_gpu_alloc_system(
 	uint64_t *va)
 {
 	struct allocation *allocation;
+	unsigned index;
 
 	/* The failure the case asked for. */
 	if (g_alloc_fail != 0U) {
@@ -184,17 +351,22 @@ nvrtx_vk_gpu_alloc_system(
 			return ENOSPC;
 	}
 
-	/* A new zeroed allocation at its own address. */
-	if (g_allocation_count >= ALLOCATIONS_MAX)
+	/* A new zeroed allocation in the first free place, each place with its own address. */
+	for (index = 0U; index < g_allocation_count; index++) {
+		if (!g_allocations[index].live)
+			break;
+	}
+	if (index >= ALLOCATIONS_MAX)
 		return ENOSPC;
-	allocation = &g_allocations[g_allocation_count];
+	allocation = &g_allocations[index];
 	allocation->cpu = calloc(1U, (size_t)bytes);
 	if (allocation->cpu == NULL)
 		return ENOSPC;
-	allocation->va = ADDRESS_STEP * (uint64_t)(g_allocation_count + 1U);
+	allocation->va = ADDRESS_STEP * (uint64_t)(index + 1U);
 	allocation->bytes = bytes;
 	allocation->live = 1U;
-	g_allocation_count++;
+	if (index == g_allocation_count)
+		g_allocation_count++;
 
 	*token = allocation;
 	*cpu = allocation->cpu;
@@ -237,7 +409,23 @@ nvrtx_vk_video_decode(
 	uint64_t va,
 	uint32_t bytes)
 {
+	uint8_t *status;
+	uint8_t *counts;
+
 	g_decodes++;
+	push_parse(address_of(va), bytes);
+	if (g_rewrite)
+		memset(g_buffer_memory.cpu, 0xee, BUFFER_BYTES);
+
+	/* The counts and the status the picture's decode left. */
+	counts = address_of(method_address(METHOD_COUNTS));
+	fill_counts(counts, g_count_seed);
+	status = address_of(method_address(METHOD_STATUS));
+	if (g_status_at != 0xffffffffU) {
+		status[g_status_at] = 1U;
+		g_status_at = 0xffffffffU;
+	}
+
 	return g_decode_error;
 }
 
@@ -685,4 +873,978 @@ test_parameters(void)
 	check("a VP9 picture outside a decode", (unsigned)error, error == EINVAL && reader.error != 0);
 	nvrtx_vk_video_drop(&record);
 	destroy_session(ID_SESSION);
+}
+
+/* The fake node's memory, the counts and the push buffer. */
+
+/* The CPU's view of a GPU address of a live allocation. */
+static uint8_t *
+address_of(
+	uint64_t va)
+{
+	unsigned index;
+
+	for (index = 0U; index < g_allocation_count; index++) {
+		if (g_allocations[index].live &&
+		    va >= g_allocations[index].va &&
+		    va < g_allocations[index].va + g_allocations[index].bytes)
+			return g_allocations[index].cpu + (va - g_allocations[index].va);
+	}
+
+	printf("FAIL an address outside the allocations\n");
+	exit(1);
+}
+
+static uint32_t
+crc32_of(
+	const void *data,
+	size_t length)
+{
+	const uint8_t *bytes;
+	uint32_t crc;
+	size_t index;
+	unsigned bit;
+
+	bytes = data;
+	crc = 0xffffffffU;
+	for (index = 0U; index < length; index++) {
+		crc ^= bytes[index];
+		for (bit = 0U; bit < 8U; bit++)
+			crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
+	}
+
+	return ~crc;
+}
+
+/* A count table of small words. */
+static void
+fill_counts(
+	uint8_t *table,
+	uint32_t seed)
+{
+	uint32_t state;
+	uint32_t value;
+	uint32_t index;
+
+	state = seed;
+	for (index = 0U; index < NVRTX_NVDEC_VP9_COUNT_BYTES / 4U; index++) {
+		state = state * 1103515245U + 12345U;
+		value = (state >> 16) % 40U;
+		memcpy(table + index * 4U, &value, 4U);
+	}
+}
+
+/* Keeps the value of each method of a push buffer, and the planes' four values. */
+static void
+push_parse(
+	const uint8_t *push,
+	uint32_t bytes)
+{
+	uint32_t at;
+	uint32_t header;
+	uint32_t method;
+	uint32_t count;
+	uint32_t index;
+	uint32_t value;
+
+	memset(g_method, 0, sizeof(g_method));
+	for (at = 0U; at + 4U <= bytes; at += count * 4U) {
+		header = get32(push, at);
+		at += 4U;
+		method = header & 0xffffU;
+		count = (header >> 16) & 0x1fffU;
+		for (index = 0U; index < count; index++) {
+			value = get32(push, at + index * 4U);
+			if (method == METHOD_LUMA && index < NVRTX_NVDEC_VP9_SURFACES)
+				g_luma[index] = value;
+			else if (method == METHOD_CHROMA && index < NVRTX_NVDEC_VP9_SURFACES)
+				g_chroma[index] = value;
+			else if (method >= 0x8100U && method - 0x8100U + index < METHODS)
+				g_method[method - 0x8100U + index] = value;
+		}
+	}
+}
+
+/* The address a method carries in 256-byte units. */
+static uint64_t
+method_address(
+	uint32_t method)
+{
+	return (uint64_t)g_method[method - 0x8100U] << 8;
+}
+
+/* A session of width by height with its images, buffer and, when bind, bindings. */
+static void
+rig_open(
+	uint32_t width,
+	uint32_t height,
+	int bind)
+{
+	struct stream stream;
+	struct video_session *state;
+	uint8_t reply[REPLY_MAX];
+	uint64_t at;
+	unsigned index;
+	uint32_t result;
+	int error;
+
+	memset(&g_session, 0, sizeof(g_session));
+	g_session.owner = &g_owner;
+	result = create_session(width, height, 16U, 3U, "VK_STD_vulkan_video_codec_vp9_decode", 1U << 22, ID_SESSION);
+	check("the rig's session", result, result == 0U);
+	state = rig_session();
+
+	/* The bitstream's buffer. */
+	memset(&g_buffer_memory, 0, sizeof(g_buffer_memory));
+	g_buffer_memory.bytes = BUFFER_BYTES;
+	g_buffer_memory.cpu = calloc(1U, BUFFER_BYTES);
+	g_buffer_memory.va = BUFFER_VA;
+	g_buffer_memory.attached = true;
+	publish(I915_VK_OBJ_MEMORY, ID_STORAGE, &g_buffer_memory);
+	memset(&g_buffer, 0, sizeof(g_buffer));
+	g_buffer.size = BUFFER_BYTES;
+	g_buffer.memory = nvrtx_vk_object_find(&g_session, I915_VK_OBJ_MEMORY, ID_STORAGE);
+	publish(I915_VK_OBJ_BUFFER, ID_BUFFER, &g_buffer);
+
+	/* The images, all as large as the tests' pictures but one, and their views. */
+	for (index = 0U; index < IMAGES; index++) {
+		memset(&g_image_memory[index], 0, sizeof(g_image_memory[index]));
+		g_image_memory[index].va = IMAGE_VA + (uint64_t)index * IMAGE_STEP;
+		g_image_memory[index].attached = true;
+		publish(I915_VK_OBJ_MEMORY, ID_PICTURES + index, &g_image_memory[index]);
+		memset(&g_images[index], 0, sizeof(g_images[index]));
+		g_images[index].video = true;
+		g_images[index].width = PICTURE_WIDTH;
+		g_images[index].height = PICTURE_HEIGHT;
+		if (index == SMALL_IMAGE)
+			g_images[index].width = PICTURE_WIDTH - 32U;
+		g_images[index].pitch = 384U;
+		g_images[index].plane_offset[1] = 384U * 320U;
+		g_images[index].memory = nvrtx_vk_object_find(&g_session, I915_VK_OBJ_MEMORY, ID_PICTURES + index);
+		publish(I915_VK_OBJ_IMAGE, ID_IMAGES + index, &g_images[index]);
+		memset(&g_views[index], 0, sizeof(g_views[index]));
+		g_views[index].image = nvrtx_vk_object_find(&g_session, I915_VK_OBJ_IMAGE, ID_IMAGES + index);
+		publish(I915_VK_OBJ_IMAGE_VIEW, ID_VIEWS + index, &g_views[index]);
+	}
+
+	if (!bind)
+		return;
+
+	/* One memory for both bindings, the filter buffer after the motion data. */
+	memset(&g_binding_memory, 0, sizeof(g_binding_memory));
+	at = (state->sizes[0] + 255U) & ~255ULL;
+	g_binding_memory.bytes = at + state->sizes[1] + 256U;
+	g_binding_memory.va = BINDING_VA;
+	g_binding_memory.attached = true;
+	publish(I915_VK_OBJ_MEMORY, ID_MEMORY, &g_binding_memory);
+	memset(&stream, 0, sizeof(stream));
+	put64(&stream, 1U);
+	put64(&stream, ID_SESSION);
+	put32(&stream, 2U);
+	put64(&stream, 2U);
+	for (index = 0U; index < 2U; index++) {
+		put32(&stream, VIDEO_TYPE_BIND_MEMORY);
+		put64(&stream, 0U);
+		put32(&stream, index);
+		put64(&stream, ID_MEMORY);
+		put64(&stream, index == 0U ? 0U : at);
+		put64(&stream, ((uint64_t)state->sizes[index] + 255U) & ~255ULL);
+	}
+
+	(void)route(GPU_OP_BIND_VIDEO_SESSION_MEMORY, &stream, reply, &error);
+	check("the rig's bindings", 0U, error == 0 && get32(reply, 0U) == 0U);
+}
+
+/* Lets go of the rig's objects, which gives the session's memory back. */
+static void
+rig_close(void)
+{
+	int error;
+
+	error = nvrtx_vk_objects_close(&g_session);
+	check("the rig's objects close", (unsigned)error, error == 0);
+	check("a closed rig keeps nothing", live_allocations(), live_allocations() == 0U && g_calloc_live == 0);
+	free(g_buffer_memory.cpu);
+}
+
+static struct video_session *
+rig_session(void)
+{
+	return nvrtx_vk_payload(&g_session, I915_VK_OBJ_VIDEO_SESSION, ID_SESSION);
+}
+
+static void
+publish(
+	enum i915_vk_object_kind kind,
+	uint64_t identity,
+	void *payload)
+{
+	struct nvrtx_vk_object *object;
+	int error;
+
+	error = nvrtx_vk_object_publish(&g_session, kind, identity, payload, drop_nothing, &object);
+	check("an object published", (unsigned)identity, error == 0);
+}
+
+static int
+drop_nothing(
+	struct nvrtx_vk_session *session,
+	void *payload)
+{
+	return 0;
+}
+
+/* A decode of a vector's picture into slot setup, naming no reference. */
+static void
+decode_init(
+	struct decode *decode,
+	const struct vector *vector,
+	int32_t setup)
+{
+	memset(decode, 0, sizeof(*decode));
+	decode->flags = vector->flags & 0xffU;
+	decode->key = (vector->flags & DRV_GPU_VP9_KEY) != 0U;
+	decode->context = vector->context;
+	decode->reset = vector->reset;
+	decode->sign_bias = vector->sign_bias;
+	decode->filter = vector->filter;
+	decode->quantizer = vector->quantizer;
+	decode->refresh = 1U;
+	if (decode->key)
+		decode->refresh = 0xffU;
+	decode->width = PICTURE_WIDTH;
+	decode->height = PICTURE_HEIGHT;
+	decode->setup = setup;
+	decode->output = (uint32_t)setup;
+	decode->setup_image = (uint32_t)setup;
+	decode->header = vector->header;
+	decode->header_bytes = (uint32_t)vector->bytes;
+	decode->tile_bytes = 1000U;
+	decode->picture = 1;
+}
+
+/* The picture's references, and the command's list of the slots they name, each once. */
+static void
+decode_list(
+	struct decode *decode,
+	int32_t first,
+	int32_t second,
+	int32_t third)
+{
+	unsigned reference;
+	unsigned at;
+
+	decode->refs[0] = first;
+	decode->refs[1] = second;
+	decode->refs[2] = third;
+	decode->listed = 0U;
+	for (reference = 0U; reference < 3U; reference++) {
+		for (at = 0U; at < decode->listed; at++) {
+			if (decode->list[at] == decode->refs[reference])
+				break;
+		}
+		if (at < decode->listed)
+			continue;
+		decode->list[at] = decode->refs[reference];
+		decode->list_image[at] = (uint32_t)decode->refs[reference] % IMAGES;
+		decode->list_width[at] = PICTURE_WIDTH;
+		decode->listed++;
+	}
+}
+
+static void
+encode_resource(
+	struct stream *stream,
+	uint32_t image,
+	int32_t x,
+	int32_t y,
+	uint32_t width,
+	uint32_t height,
+	uint32_t layer)
+{
+	put32(stream, VIDEO_TYPE_PICTURE_RESOURCE);
+	put64(stream, 0U);
+	put32(stream, (uint32_t)x);
+	put32(stream, (uint32_t)y);
+	put32(stream, width);
+	put32(stream, height);
+	put32(stream, layer);
+	put64(stream, ID_VIEWS + image);
+}
+
+/* The VP9 picture information as libvulkan writes it: the standard's picture, its records, the slots and the offsets. */
+static void
+encode_picture(
+	struct stream *stream,
+	const struct decode *decode)
+{
+	unsigned index;
+	uint32_t compressed;
+	int segmentation;
+
+	put64(stream, 1U);
+	put32(stream, decode->flags);
+	put32(stream, 0U);				/* profile */
+	put32(stream, decode->key ? 0U : 1U);
+	put32(stream, decode->context);
+	put32(stream, decode->reset);
+	put32(stream, decode->refresh);
+	put32(stream, decode->sign_bias);
+	put32(stream, decode->filter);
+	put32(stream, decode->quantizer);
+	put32(stream, 0U);				/* the three deltas */
+	put32(stream, 0U);
+	put32(stream, 0U);
+	put32(stream, 0U);				/* tiles: 1 by 1 */
+	put32(stream, 0U);
+
+	/* The colour: 8 bits, 4:2:0. */
+	put64(stream, 1U);
+	put32(stream, 0U);
+	put32(stream, 8U);
+	put32(stream, 1U);
+	put32(stream, 1U);
+	put32(stream, 1U);
+
+	/* The loop filter: level 20, sharpness 2, no deltas. */
+	put64(stream, 1U);
+	put32(stream, 0U);
+	put32(stream, 20U);
+	put32(stream, 2U);
+	for (index = 0U; index < 8U; index++)
+		put32(stream, 0U);
+
+	/* The segments, when the picture uses them: the map updated, no features. */
+	segmentation = (decode->flags & DRV_GPU_VP9_SEGMENTATION) != 0U;
+	put64(stream, segmentation ? 1U : 0U);
+	if (segmentation) {
+		put32(stream, 1U);
+		for (index = 0U; index < 10U; index++)
+			put32(stream, 128U);
+		for (index = 0U; index < 8U + 32U; index++)
+			put32(stream, 0U);
+	}
+
+	for (index = 0U; index < 3U; index++)
+		put32(stream, (uint32_t)decode->refs[index]);
+
+	/* The headers and the tiles in the range. */
+	compressed = (uint32_t)((int32_t)UNCOMPRESSED + decode->offset_delta);
+	put32(stream, 0U);
+	put32(stream, compressed);
+	put32(stream, UNCOMPRESSED + decode->header_bytes);
+}
+
+/* Records one command into a command buffer. */
+static void
+record_command(
+	struct nvrtx_vk_command_buffer *command,
+	uint32_t opcode,
+	const struct stream *stream)
+{
+	struct nvrtx_vk_record *record;
+	struct i915_wire_reader reader;
+	int error;
+
+	record = &command->records[command->record_count];
+	memset(record, 0, sizeof(*record));
+	record->opcode = opcode;
+	memset(&reader, 0, sizeof(reader));
+	reader.base = stream->data;
+	reader.size = stream->length;
+	error = nvrtx_vk_video_record(&g_session, command, opcode, &reader, record);
+	check("a command recorded", opcode, error == 0 && reader.offset == stream->length);
+	command->record_count++;
+}
+
+/* Writes a decode's bitstream and records it: begin, an optional RESET, decode, end. */
+static void
+record_decode(
+	struct nvrtx_vk_command_buffer *command,
+	struct nvrtx_vk_record *records,
+	const struct decode *decode)
+{
+	struct stream stream;
+	uint8_t *bytes;
+	uint32_t range;
+	uint32_t index;
+
+	/* The application's bytes: an uncompressed header, the compressed header, the tiles. */
+	range = UNCOMPRESSED + decode->header_bytes + decode->tile_bytes;
+	bytes = g_buffer_memory.cpu + decode->offset;
+	memset(bytes, 0x5a, UNCOMPRESSED);
+	memcpy(bytes + UNCOMPRESSED, decode->header, decode->header_bytes);
+	for (index = 0U; index < decode->tile_bytes; index++)
+		bytes[UNCOMPRESSED + decode->header_bytes + index] = (uint8_t)(index * 7U + 3U);
+
+	memset(command, 0, sizeof(*command));
+	command->records = records;
+
+	memset(&stream, 0, sizeof(stream));
+	put64(&stream, 1U);
+	put32(&stream, VIDEO_TYPE_BEGIN);
+	put64(&stream, 0U);
+	put32(&stream, 0U);
+	put64(&stream, ID_SESSION);
+	put64(&stream, 0U);
+	put32(&stream, 0U);
+	put64(&stream, 0U);
+	record_command(command, GPU_OP_CMD_BEGIN_VIDEO_CODING, &stream);
+
+	if (decode->reset_session) {
+		memset(&stream, 0, sizeof(stream));
+		put64(&stream, 1U);
+		put32(&stream, VIDEO_TYPE_CONTROL);
+		put64(&stream, 0U);
+		put32(&stream, VIDEO_CONTROL_RESET);
+		record_command(command, GPU_OP_CMD_CONTROL_VIDEO_CODING, &stream);
+	}
+
+	memset(&stream, 0, sizeof(stream));
+	put64(&stream, 1U);
+	put32(&stream, VIDEO_TYPE_DECODE);
+	if (decode->picture) {
+		put64(&stream, 1U);
+		put32(&stream, VIDEO_TYPE_VP9_PICTURE);
+		put64(&stream, 0U);
+		encode_picture(&stream, decode);
+	} else {
+		put64(&stream, 0U);
+	}
+	put32(&stream, 0U);
+	put64(&stream, ID_BUFFER);
+	put64(&stream, decode->offset);
+	put64(&stream, (uint64_t)(uint32_t)((int32_t)range + decode->range_delta));
+	encode_resource(&stream, decode->output, decode->x, decode->y, decode->width, decode->height, decode->layer);
+	if (decode->setup >= 0) {
+		put64(&stream, 1U);
+		put32(&stream, VIDEO_TYPE_REFERENCE_SLOT);
+		put64(&stream, 0U);
+		put32(&stream, (uint32_t)decode->setup);
+		put64(&stream, 1U);
+		encode_resource(&stream, decode->setup_image, 0, 0, decode->width, decode->height, 0U);
+	} else {
+		put64(&stream, 0U);
+	}
+	put32(&stream, 0U);
+	put64(&stream, decode->listed);
+	for (index = 0U; index < decode->listed; index++) {
+		put32(&stream, VIDEO_TYPE_REFERENCE_SLOT);
+		put64(&stream, 0U);
+		put32(&stream, (uint32_t)decode->list[index]);
+		put64(&stream, 1U);
+		encode_resource(&stream, decode->list_image[index], 0, 0, decode->list_width[index], PICTURE_HEIGHT, 0U);
+	}
+	record_command(command, GPU_OP_CMD_DECODE_VIDEO, &stream);
+
+	memset(&stream, 0, sizeof(stream));
+	put64(&stream, 1U);
+	put32(&stream, VIDEO_TYPE_END);
+	put64(&stream, 0U);
+	put32(&stream, 0U);
+	record_command(command, GPU_OP_CMD_END_VIDEO_CODING, &stream);
+}
+
+/* Runs the records, with a status query open for the decode. */
+static int
+run_records(
+	struct nvrtx_vk_command_buffer *command)
+{
+	uint32_t index;
+	int error;
+	int run;
+
+	error = 0;
+	g_pool.status[0] = 77;
+	for (index = 0U; index < command->record_count; index++) {
+		run = nvrtx_vk_video_run(&g_session, &command->records[index]);
+		if (run != 0)
+			error = run;
+		if (command->records[index].opcode == GPU_OP_CMD_BEGIN_VIDEO_CODING) {
+			g_session.video_open_pool = &g_pool;
+			g_session.video_open_query = 0U;
+		}
+	}
+	g_session.video_open_pool = NULL;
+
+	return error;
+}
+
+static void
+drop_records(
+	struct nvrtx_vk_command_buffer *command)
+{
+	uint32_t index;
+
+	for (index = 0U; index < command->record_count; index++)
+		nvrtx_vk_video_drop(&command->records[index]);
+}
+
+/* Records, runs and drops one decode; returns the run's error and the query's status. */
+static int
+run_decode(
+	const struct decode *decode,
+	int *status)
+{
+	struct nvrtx_vk_command_buffer command;
+	struct nvrtx_vk_record records[4];
+	int error;
+
+	record_decode(&command, records, decode);
+	error = run_records(&command);
+	*status = g_pool.status[0];
+	drop_records(&command);
+
+	return error;
+}
+
+/* A decode the decoder runs and finishes. */
+static void
+expect_ran(
+	const char *name,
+	unsigned number,
+	const struct decode *decode)
+{
+	unsigned before;
+	int status;
+	int error;
+
+	before = g_decodes;
+	error = run_decode(decode, &status);
+	check(name, number, error == 0 && status == VIDEO_STATUS_COMPLETE && g_decodes == before + 1U);
+}
+
+/* A decode that is skipped: the decoder is not called and the query is in error. */
+static void
+expect_skipped(
+	const char *name,
+	unsigned number,
+	const struct decode *decode)
+{
+	unsigned before;
+	int status;
+	int error;
+
+	before = g_decodes;
+	error = run_decode(decode, &status);
+	check(name, number, error == 0 && status == VIDEO_STATUS_ERROR && g_decodes == before);
+}
+
+/* Test 4: the vectors' pictures in order, then a segmented one and one after it. */
+
+static void
+test_pictures(void)
+{
+	static const uint32_t refs[10][3] = {
+		{ 0U, 0U, 0U }, { 0U, 0U, 0U }, { 1U, 0U, 0U }, { 0U, 0U, 0U }, { 2U, 0U, 3U },
+		{ 4U, 0U, 3U }, { 5U, 0U, 3U }, { 6U, 0U, 3U }, { 7U, 0U, 3U }, { 8U, 0U, 3U },
+	};
+	/* The picture table's flags: key, previous key, error resilient, previous motion, intra only. */
+	static const uint32_t flags[10] = { 0x01U, 0x12U, 0x10U, 0x20U, 0x10U, 0x10U, 0x08U, 0x10U, 0x10U, 0x10U };
+	static struct drv_gpu_vp9_entropy mirror;
+	const struct vector *vector;
+	struct decode decode;
+	uint32_t number;
+
+	rig_open(PICTURE_WIDTH, PICTURE_HEIGHT, 1);
+	drv_gpu_vp9_entropy_reset(&mirror);
+	for (number = 0U; number < 10U; number++) {
+		vector = &vectors[number < 8U ? number : 1U];
+		decode_init(&decode, vector, (int32_t)number);
+		decode_list(&decode, (int32_t)refs[number][0], (int32_t)refs[number][1], (int32_t)refs[number][2]);
+		if (number == 3U)
+			decode.refresh = 4U;
+		if (decode.key || (decode.flags & DRV_GPU_VP9_INTRA_ONLY) != 0U)
+			decode.listed = 0U;
+		else
+			decode.flags |= STD_PREVIOUS_MOTION;
+		if (number == 8U)
+			decode.flags |= DRV_GPU_VP9_SEGMENTATION;
+
+		/* The motion data alternate with every picture; the maps only after the segmented one. */
+		test_picture(number, &decode, vector, &mirror, flags[number], number & 1U, number == 9U,
+		    number == 0U || number == 3U || number == 6U);
+	}
+
+	rig_close();
+}
+
+/* Runs one picture and checks its tables and addresses against the mirror of the probabilities. */
+static void
+test_picture(
+	unsigned number,
+	const struct decode *decode,
+	const struct vector *vector,
+	struct drv_gpu_vp9_entropy *mirror,
+	uint32_t flags,
+	uint32_t motion_write,
+	uint32_t map_write,
+	int cleared)
+{
+	static struct drv_gpu_vp9_entropy_frame frame;
+	static struct drv_gpu_vp9_counts counts;
+	static uint8_t table[NVRTX_NVDEC_VP9_PROBABILITY_BYTES];
+	static uint8_t raw[NVRTX_NVDEC_VP9_COUNT_BYTES];
+	struct drv_gpu_vp9_picture picture;
+	struct nvrtx_video_vp9 *vp9;
+	const uint8_t *pic;
+	uint32_t motion;
+	uint32_t map;
+	uint32_t intra;
+	uint32_t index;
+	uint32_t image;
+	uint16_t half;
+	int error;
+
+	vp9 = rig_session()->vp9;
+	motion = vp9->buffers.motion;
+	map = vp9->buffers.map;
+	intra = decode->key || (decode->flags & DRV_GPU_VP9_INTRA_ONLY) != 0U;
+
+	/* The map read is marked before the picture, to see whether it is cleared. */
+	memset(vp9->cpu + NVRTX_VIDEO_VP9_MAPS_AT + (map_write ^ 1U) * map, 0xaa, map);
+
+	g_count_seed = vector->seed;
+	expect_ran("a picture decodes", number, decode);
+
+	/* The mirror decodes the same picture with the counts the decoder gave. */
+	memset(&picture, 0, sizeof(picture));
+	picture.flags = vector->flags;
+	picture.context = vector->context;
+	picture.reset_context = vector->reset;
+	picture.filter = vector->filter;
+	picture.quantizer = vector->quantizer;
+	picture.sign_bias = vector->sign_bias;
+	error = drv_gpu_vp9_entropy_begin(mirror, &picture, vector->header, (uint32_t)vector->bytes, &frame);
+	check("the mirror reads the header", number, error == 0);
+	if (number == 0U)
+		check("the model's probabilities", number,
+		    crc32_of(&vp9->entropy.probabilities, sizeof(vp9->entropy.probabilities)) == vector->frame_crc);
+	check("the probabilities", number,
+	    memcmp(&vp9->entropy.probabilities, &frame.probabilities, sizeof(frame.probabilities)) == 0);
+	nvrtx_nvdec_vp9_probabilities(table, &vp9->picture, &frame.probabilities);
+	check("the probability table", number,
+	    memcmp(address_of(method_address(METHOD_PROBABILITIES)), table, sizeof(table)) == 0);
+	if (drv_gpu_vp9_entropy_adapts(&picture)) {
+		fill_counts(raw, vector->seed);
+		nvrtx_nvdec_vp9_counts(raw, &counts);
+		drv_gpu_vp9_entropy_end(mirror, &picture, &frame, &counts);
+	} else {
+		drv_gpu_vp9_entropy_end(mirror, &picture, &frame, NULL);
+	}
+	check("the contexts after it", number,
+	    memcmp(vp9->state.entropy.contexts, mirror->contexts, sizeof(mirror->contexts)) == 0);
+
+	/* The picture table: the extent, rows, flags and references. */
+	pic = address_of(method_address(METHOD_PIC));
+	check("the picture's flags", number, pic[104] == flags);
+	check("the tiles' bytes", number, get32(pic, 48U) == 1000U);
+	memcpy(&half, pic + 96U, 2U);
+	check("the width", number, half == PICTURE_WIDTH);
+	memcpy(&half, pic + 98U, 2U);
+	check("the height", number, half == PICTURE_HEIGHT);
+	memcpy(&half, pic + 100U, 2U);
+	check("the rows", number, half == 384U);
+	for (index = 0U; index < 3U; index++) {
+		memcpy(&half, pic + 72U + index * 8U, 2U);
+		check("a reference's width", number, half == (intra ? 0U : PICTURE_WIDTH));
+		memcpy(&half, pic + 72U + index * 8U + 4U, 2U);
+		check("a reference's rows", number, half == (intra ? 0U : 384U));
+	}
+
+	/* The four pictures: the references and the output, or the output four times. */
+	for (index = 0U; index < 4U; index++) {
+		image = decode->output;
+		if (index < 3U && !intra)
+			image = (uint32_t)decode->refs[index];
+		check("a luma address", number, g_luma[index] == (IMAGE_VA + image * IMAGE_STEP) >> 8);
+		check("a chroma address", number, g_chroma[index] == (IMAGE_VA + image * IMAGE_STEP + 384U * 320U) >> 8);
+	}
+
+	/* The two sides of the motion data and of the map. */
+	check("the motion written", number, method_address(METHOD_MOTION_WRITE) == BINDING_VA + motion_write * motion);
+	check("the motion read", number, method_address(METHOD_MOTION_READ) == BINDING_VA + (motion_write ^ 1U) * motion);
+	check("the filter buffer", number, method_address(METHOD_FILTER) == BINDING_VA + ((2ULL * motion + 255U) & ~255ULL));
+	check("the map written", number, method_address(METHOD_MAP_WRITE) == vp9->va + NVRTX_VIDEO_VP9_MAPS_AT + map_write * map);
+	check("the map read", number,
+	    method_address(METHOD_MAP_READ) == vp9->va + NVRTX_VIDEO_VP9_MAPS_AT + (map_write ^ 1U) * map);
+	check("the map read cleared or kept", number,
+	    vp9->cpu[NVRTX_VIDEO_VP9_MAPS_AT + (map_write ^ 1U) * map] == (cleared ? 0U : 0xaaU));
+}
+
+/* Test 5: the copies of the bitstream. */
+
+static void
+test_copies(void)
+{
+	struct decode key;
+	struct decode inter;
+
+	rig_open(4096U, 2304U, 1);
+	decode_init(&key, &vectors[0], 0);
+	test_copy(0U, &key, NVRTX_VIDEO_VP9_STREAM_BYTES);
+
+	/* The application's buffer rewritten while the decoder runs changes nothing used. */
+	g_rewrite = 1;
+	test_copy(1U, &key, NVRTX_VIDEO_VP9_STREAM_BYTES);
+	g_rewrite = 0;
+
+	/* Larger frames take larger copies; the earlier ones stay until the session ends. */
+	key.tile_bytes = 2U * 1024U * 1024U;
+	test_copy(2U, &key, 4U * NVRTX_VIDEO_VP9_STREAM_BYTES);
+	key.tile_bytes = 5U * 1024U * 1024U;
+	test_copy(3U, &key, 8U * NVRTX_VIDEO_VP9_STREAM_BYTES);
+	check("the earlier copies are kept", live_allocations(), live_allocations() == 5U);
+
+	/* No memory for a larger one: the picture is skipped, the next small key decodes. */
+	key.tile_bytes = 9U * 1024U * 1024U;
+	g_alloc_fail = 1U;
+	expect_skipped("no memory for a copy", 0U, &key);
+	g_alloc_fail = 0U;
+	key.tile_bytes = 1000U;
+	test_copy(4U, &key, 8U * NVRTX_VIDEO_VP9_STREAM_BYTES);
+
+	/* The key left slot 0 for an inter picture. */
+	decode_init(&inter, &vectors[1], 1);
+	decode_list(&inter, 0, 0, 0);
+	expect_ran("an inter after the key", 0U, &inter);
+	rig_close();
+}
+
+/* Decodes and checks the copy: aligned, the tiles first, zeros after them, the compressed header after those. */
+static void
+test_copy(
+	unsigned number,
+	const struct decode *decode,
+	uint32_t allocation_bytes)
+{
+	const uint8_t *copy;
+	uint64_t va;
+	uint32_t at;
+	uint32_t index;
+	int good;
+
+	g_count_seed = 1U;
+	expect_ran("a picture to copy", number, decode);
+	va = method_address(METHOD_BITSTREAM);
+	copy = address_of(va);
+	check("the copy's boundary", number, (va & 255U) == 0U);
+	check("the copy's size", number, rig_session()->vp9->stream_bytes == allocation_bytes);
+
+	good = 1;
+	for (index = 0U; index < decode->tile_bytes; index++) {
+		if (copy[index] != (uint8_t)(index * 7U + 3U))
+			good = 0;
+	}
+	check("the tiles first", number, good);
+
+	at = ((decode->tile_bytes + 255U) & ~255U) + 256U;
+	for (index = decode->tile_bytes; index < at; index++) {
+		if (copy[index] != 0U)
+			good = 0;
+	}
+	check("zeros after the tiles", number, good);
+	check("the compressed header", number, memcmp(copy + at, decode->header, decode->header_bytes) == 0);
+}
+
+/*
+ * Test 6: what is skipped.  Before each, a key in slot 0 and an inter into
+ * slot 1; each bad picture would fill slot 1, so that after it an inter
+ * that predicts from slot 1 is skipped until a key.
+ */
+
+static void
+test_skips(void)
+{
+	static uint8_t unreadable[64];
+	struct decode key;
+	struct decode inter;
+	struct decode follow;
+	struct decode bad;
+	unsigned number;
+
+	memset(unreadable, 0xff, sizeof(unreadable));
+	for (number = 0U; number < 23U; number++) {
+		rig_open(PICTURE_WIDTH, PICTURE_HEIGHT, number != 17U);
+		decode_init(&key, &vectors[0], 0);
+		decode_init(&inter, &vectors[1], 1);
+		decode_list(&inter, 0, 0, 0);
+		decode_init(&follow, &vectors[1], 2);
+		decode_list(&follow, 1, 0, 0);
+		if (number != 17U) {
+			g_count_seed = 1U;
+			expect_ran("the key before", number, &key);
+			expect_ran("the inter before", number, &inter);
+		}
+
+		bad = inter;
+		switch (number) {
+		case 0U:
+			bad.picture = 0;
+			break;
+		case 1U:
+			bad.range_delta = (int32_t)BUFFER_BYTES;
+			break;
+		case 2U:
+			bad.offset = 128U;
+			break;
+		case 3U:
+			bad.offset_delta = (int32_t)bad.header_bytes;
+			break;
+		case 4U:
+			decode_list(&bad, -1, 0, 0);
+			break;
+		case 5U:
+			decode_list(&bad, 16, 0, 0);
+			break;
+		case 6U:
+			decode_list(&bad, 9, 0, 0);
+			break;
+		case 7U:
+			bad.listed = 0U;
+			break;
+		case 8U:
+			bad.list_width[0] = 320U;
+			break;
+		case 9U:
+			bad.width = 416U;
+			break;
+		case 10U:
+			bad.output = SMALL_IMAGE;
+			bad.setup_image = SMALL_IMAGE;
+			break;
+		case 11U:
+			bad.width = 96U;
+			break;
+		case 12U:
+			bad.setup = -1;
+			break;
+		case 13U:
+			bad.setup_image = 2U;
+			break;
+		case 14U:
+			bad.list_image[0] = 1U;		/* another slot of the output's image */
+			break;
+		case 15U:
+			g_images[1].pitch = 65536U;
+			break;
+		case 16U:
+			bad.x = 16;
+			break;
+		case 17U:
+			bad = key;			/* the session's memory not bound */
+			break;
+		case 18U:
+			bad.header = unreadable;
+			bad.header_bytes = sizeof(unreadable);
+			break;
+		case 19U:
+			bad.tile_bytes = 300000U;
+			break;
+		case 20U:
+			bad.y = 16;
+			break;
+		case 21U:
+			bad.layer = 1U;
+			break;
+		default:
+			decode_list(&bad, 1, 0, 0);	/* the output's own slot */
+			break;
+		}
+
+		expect_skipped("a picture that cannot be decoded", number, &bad);
+		g_images[1].pitch = 384U;
+
+		if (number != 17U) {
+			/* A skipped picture without a setup slot spoils no slot. */
+			if (number == 12U)
+				expect_ran("the inter after it", number, &follow);
+			else
+				expect_skipped("the inter after it", number, &follow);
+			g_count_seed = 1U;
+			expect_ran("the next key", number, &key);
+			expect_ran("an inter after that", number, &inter);
+		}
+
+		rig_close();
+	}
+}
+
+/* Test 7: a decoder that fails. */
+
+static void
+test_failures(void)
+{
+	static const uint32_t words[3] = {
+		NVRTX_NVDEC_STATUS_ERRORS_AT, NVRTX_NVDEC_STATUS_ERROR_AT, NVRTX_NVDEC_STATUS_HEADER_AT,
+	};
+	struct decode key;
+	struct decode inter;
+	struct decode follow;
+	unsigned number;
+	int status;
+	int error;
+
+	rig_open(PICTURE_WIDTH, PICTURE_HEIGHT, 1);
+	decode_init(&key, &vectors[0], 0);
+	decode_init(&inter, &vectors[1], 1);
+	decode_list(&inter, 0, 0, 0);
+	decode_init(&follow, &vectors[1], 2);
+	decode_list(&follow, 1, 0, 0);
+	g_count_seed = 1U;
+
+	/* Each of the status words makes the result an error and waits for a key. */
+	for (number = 0U; number < 3U; number++) {
+		expect_ran("the key before an error", number, &key);
+		g_status_at = words[number];
+		error = run_decode(&inter, &status);
+		check("a status word set", number, error == 0 && status == VIDEO_STATUS_ERROR);
+		check("the probabilities lost", number, rig_session()->vp9->state.entropy.needs_reset != 0U);
+		expect_skipped("the inter after an error", number, &follow);
+	}
+
+	/* A decoder that did not finish: the session's work is lost and its objects are held for the boot. */
+	expect_ran("the key before a timeout", 0U, &key);
+	g_decode_error = ETIMEDOUT;
+	error = run_decode(&inter, &status);
+	check("a timeout", (unsigned)error, error == EIO && status == VIDEO_STATUS_ERROR);
+	check("the objects held", video_isolated_objects, video_isolated_objects != 0U);
+	check("the probabilities lost", 0U, rig_session()->vp9->state.entropy.needs_reset != 0U);
+	g_decode_error = 0;
+}
+
+/* Test 8: a command buffer run again, and a RESET. */
+
+static void
+test_again(void)
+{
+	struct nvrtx_vk_command_buffer command;
+	struct nvrtx_vk_record records[4];
+	struct drv_gpu_vp9_picture before;
+	const struct video_record *video;
+	struct decode key;
+	struct decode inter;
+
+	rig_open(PICTURE_WIDTH, PICTURE_HEIGHT, 1);
+	decode_init(&key, &vectors[0], 0);
+	decode_init(&inter, &vectors[1], 1);
+	decode_list(&inter, 0, 0, 0);
+	g_count_seed = 1U;
+	expect_ran("the key", 0U, &key);
+
+	record_decode(&command, records, &inter);
+	video = records[1].regions;
+	before = video->vp9_picture;
+	check("the first run", 0U, run_records(&command) == 0 && g_pool.status[0] == VIDEO_STATUS_COMPLETE);
+	check("the second run", 0U, run_records(&command) == 0 && g_pool.status[0] == VIDEO_STATUS_COMPLETE);
+	check("the record's picture is its own", 0U, memcmp(&before, &video->vp9_picture, sizeof(before)) == 0);
+	drop_records(&command);
+
+	/* A RESET forgets the references and the probabilities: an inter waits for a key. */
+	inter.reset_session = 1;
+	expect_skipped("an inter after a RESET", 0U, &inter);
+	inter.reset_session = 0;
+	expect_ran("a key after it", 0U, &key);
+	expect_ran("an inter after the key", 0U, &inter);
+	rig_close();
 }
