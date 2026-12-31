@@ -344,6 +344,7 @@ static const struct bind_origin *media_document_origin(const struct page_media *
 static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
 static const struct img_bitmap *media_still_board(struct page_media *media);
 static int media_cors_send(const struct page_media *media, struct net_send *send, char *lines, size_t size);
+static int media_cors_refused(const struct page_media *media, const struct net_response *response, int error);
 static void media_note_origin(struct page_media *media, const struct net_response *response);
 static int media_policy_hops(const struct page_media *media, struct net_send *send, struct wb_buffer *rules);
 static int media_policy_answered(struct page_media *media, const struct net_request *request, int error);
@@ -2565,6 +2566,13 @@ media_fetch_start(
 			return 0;
 		}
 	}
+	/* An answer the crossorigin attribute does not let the document read is not played. */
+	refused = media_cors_refused(media, &response, error);
+	if (refused) {
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		net_response_release(&response);
+		return 0;
+	}
 	if (error == 0) {
 		media_note_origin(media, &response);
 		media_start(media, response.body.data, response.body.length);
@@ -3384,15 +3392,85 @@ media_policy_answered(
 }
 
 /*
+ * Judges an answer of a media element asked with a crossorigin attribute,
+ * before its body goes anywhere: an answer of the document's own origin is
+ * taken, and another origin's only when its headers let the document's origin
+ * read it (with credentials for use-credentials; "null" once a redirect made
+ * the request's origin opaque).  error is the request's: a redirect the loader
+ * would not follow (EACCES) is a refusal, and any other failure is left to be
+ * handled as one.  Returns 1 when the answer is refused.  A media without the
+ * attribute refuses nothing: another origin's answer makes it foreign instead
+ * (media_note_origin_url).
+ */
+static int
+media_cors_refused(
+	const struct page_media *media,
+	const struct net_response *response,
+	int error)
+{
+	const struct bind_origin *origin;
+	const char *url;
+	const char *requester;
+	int credentials;
+	int own;
+	int allowed;
+
+	/* Without the attribute nothing is refused. */
+	if (media->cors == PAGE_CORS_NONE)
+		return 0;
+
+	/* A redirect without leave, and any other failure. */
+	if (error == EACCES)
+		return 1;
+	if (error != 0)
+		return 0;
+
+	/* An answer of the document's own origin is read as it is. */
+	origin = media_document_origin(media);
+	url = media->location;
+	if (response->url.length != 0U)
+		url = wb_buffer_string(&response->url);
+	own = bind_origin_owns_response(origin, url, response->origin_changes);
+	if (own)
+		return 0;
+
+	/* Another's only with its leave. */
+	requester = origin->text;
+	if (response->origin_tainted)
+		requester = "null";
+	credentials = media->cors == PAGE_CORS_CREDENTIALS;
+	allowed = page_cors_allows_origin(requester, (const char *)response->headers.data, response->headers.length, credentials);
+	if (!allowed)
+		return 1;
+
+	/* Succeeded: the document may read the answer. */
+	return 0;
+}
+
+/*
  * Notes the origin a response of the media came from (the final URL, after
  * the redirects): the media is of the page's origin only while every answer
- * so far was.  What a canvas needs to know of a video it draws.
+ * so far was, or was one the crossorigin attribute let the document read.
+ * What a canvas needs to know of a video it draws.
  */
 static void
 media_note_origin(
 	struct page_media *media,
 	const struct net_response *response)
 {
+	int refused;
+
+	/* An answer the attribute lets the document read does not make the media foreign. */
+	if (media->cors != PAGE_CORS_NONE) {
+		refused = media_cors_refused(media, response, 0);
+		if (!refused) {
+			media->answered = 1;
+			media_tap_follow(media);
+			return;
+		}
+	}
+
+	/* Any other counts by its origin. */
 	media_note_origin_url(media, response->url.length != 0U ? wb_buffer_string(&response->url) : NULL, response->origin_changes);
 }
 
@@ -3452,6 +3530,13 @@ media_arrived_answer(
 	error = net_request_error(request);
 	response = net_request_response(request);
 	refused = media_policy_answered(media, request, error);
+	if (refused) {
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
+	/* Nor is one the crossorigin attribute does not let the document read. */
+	refused = media_cors_refused(media, response, error);
 	if (refused) {
 		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 		return;
@@ -3731,6 +3816,17 @@ media_range_answer(
 	if (refused) {
 		media_range_give_up(media);
 		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
+	/*
+	 * Every block is judged against the crossorigin attribute before it reaches the cache the engine reads: one the
+	 * document may not read ends the media (before the metadata as an unsupported source, after it as a network error).
+	 */
+	refused = media_cors_refused(media, response, error);
+	if (refused) {
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
 		return;
 	}
 	if (error == 0)
