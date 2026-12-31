@@ -539,12 +539,6 @@ admin_apply(
 		return reason;
 	}
 
-	/* Nor does the system's time zone. */
-	if (request->operation == ADMIN_SYSTEM_TIMEZONE) {
-		reason = admin_system_timezone(request);
-		return reason;
-	}
-
 	/* Nothing to do after the lock yet. */
 	memset(&after, 0, sizeof(after));
 	after.uid = -1;
@@ -556,6 +550,17 @@ admin_apply(
 		message = strerror(error);
 		syslog(LOG_ERR, "the account files could not be locked: %s", message);
 		return ADMIN_FAILED;
+	}
+
+	/*
+	 * The system's time zone changes no account file but is under the lock
+	 * too: the file it writes beside /etc/timezone is named as the accounts'
+	 * new files are, which a change of the accounts sweeps away.
+	 */
+	if (request->operation == ADMIN_SYSTEM_TIMEZONE) {
+		reason = admin_system_timezone(request);
+		account_files_unlock();
+		return reason;
 	}
 
 	/* The three files. */
@@ -2700,8 +2705,8 @@ admin_system_language(
 /*
  * Sets the system's time zone: the one line of ADMIN_TIMEZONE_FILE,
  * replaced atomically, readable by everyone.  The name was checked when
- * the request was read.  Returns ADMIN_OK or ADMIN_FAILED (said in the
- * log).
+ * the request was read, and the caller holds the lock of the account
+ * files.  Returns ADMIN_OK or ADMIN_FAILED (said in the log).
  */
 static int
 admin_system_timezone(
