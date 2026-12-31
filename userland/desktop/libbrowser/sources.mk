@@ -170,6 +170,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/constant.c \
 	$(LIBBROWSER_DIR)/wgsl/expression.c \
 	$(LIBBROWSER_DIR)/wgsl/operator.c \
+	$(LIBBROWSER_DIR)/wgsl/call.c \
+	$(LIBBROWSER_DIR)/wgsl/construct.c \
 	$(LIBBROWSER_DIR)/wgsl/access.c \
 	$(LIBBROWSER_DIR)/wgsl/statement.c \
 	$(LIBBROWSER_DIR)/wgsl/value.c \

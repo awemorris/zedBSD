@@ -13,9 +13,10 @@
  *
  * The nodes are taken one at a time, each after its parts.  A node gets its
  * own type, and the type its parent takes it as is written when the parent is
- * reached.  The parts of values and of memory are in access.c.  An expression
- * the checking does not work out yet (a call, and what has one in it) gets the
- * unknown stage and no type, and makes no error.
+ * reached.  The parts of values and of memory are in access.c, and the calls
+ * in call.c.  An expression the checking does not work out yet (a call of a
+ * built-in function, and what has one in it) gets the unknown stage and no
+ * type, and makes no error.
  */
 
 #include "wgsl/check-internal.h"
@@ -151,6 +152,9 @@ wgsl_expression_node(
 		break;
 	case WGSL_NODE_ACCESS:
 		status = wgsl_access_member(checker, node);
+		break;
+	case WGSL_NODE_CALL:
+		status = wgsl_call_node(checker, node);
 		break;
 	default:
 		expression_unknown(checker, node);
