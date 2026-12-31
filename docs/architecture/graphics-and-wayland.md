@@ -377,6 +377,20 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      video, draws the whole output with the shown buffer composed, and puts
      the video on the overlay again once it is stable.
 
+### Pictures turned by their container
+
+An MP4's track header can say that the stored picture is shown turned by 90,
+180 or 270 degrees (a phone held upright records this way). mediafile reads it
+as `media_track.turn`, quarter turns clockwise; any other matrix is not turned.
+libmedia's pictures carry it: their size and sample aspect are the shown ones,
+and `media_frame_scale` writes the turned picture, so a program that asks for
+pixels does nothing. A program that draws the samples itself turns them with
+its coordinates: Video Player gives its quad's corners the places of
+`media_frame_corners`, and the browser's shader reads the planes down their
+columns. A turned video in the browser is drawn into the window, never in a
+video layer below it, since neither the compositor nor a hardware plane turns
+the samples.
+
 ### Software video decoding that falls behind
 
 Where no GPU decodes a video, `libmedia` decodes it on the CPU. Pictures that

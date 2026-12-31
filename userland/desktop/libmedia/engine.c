@@ -354,6 +354,7 @@ struct media_engine {
 	int problem;
 	int width;
 	int height;
+	unsigned turn;
 	double duration;
 	int has_video;
 	int has_audio;
@@ -790,6 +791,7 @@ media_engine_status(
 	status->gpu_hold = engine->gpu_hold;
 	status->gpu_readback = engine->gpu_readback;
 	status->gpu_waits = engine->gpu_waits;
+	status->turn = engine->turn;
 
 	media_os_mutex_unlock(&engine->lock);
 }
@@ -1433,6 +1435,8 @@ engine_open_file(
 	const struct media_track *track;
 	const char *sound_name;
 	int64_t length_us;
+	uint32_t shown_width;
+	uint32_t shown_height;
 	int video_status;
 	int sound_status;
 	int status;
@@ -1484,8 +1488,10 @@ engine_open_file(
 	media_os_mutex_lock(&engine->lock);
 	if (engine->video != NULL) {
 		track = media_file_track(engine->file, engine->video_track);
-		engine->width = (int)track->width;
-		engine->height = (int)track->height;
+		media_track_shown_size(track, &shown_width, &shown_height);
+		engine->width = (int)shown_width;
+		engine->height = (int)shown_height;
+		engine->turn = track->turn;
 		if (engine->width > ENGINE_SIDE_MAX || engine->height > ENGINE_SIDE_MAX) {
 			media_os_mutex_unlock(&engine->lock);
 			return EFBIG;
@@ -1838,6 +1844,8 @@ engine_feed_open(
 	struct media_track sound_track;
 	const char *sound_name;
 	uint64_t actual;
+	uint32_t shown_width;
+	uint32_t shown_height;
 	int video_status;
 	int sound_status;
 	int stopped;
@@ -1910,8 +1918,10 @@ engine_feed_open(
 	/* What is known of the stream: the video track's size, whether it has pictures and whether it sounds. */
 	media_os_mutex_lock(&engine->lock);
 	if (engine->video != NULL) {
-		engine->width = (int)video_track.width;
-		engine->height = (int)video_track.height;
+		media_track_shown_size(&video_track, &shown_width, &shown_height);
+		engine->width = (int)shown_width;
+		engine->height = (int)shown_height;
+		engine->turn = video_track.turn;
 		if (engine->width > ENGINE_SIDE_MAX || engine->height > ENGINE_SIDE_MAX) {
 			media_os_mutex_unlock(&engine->lock);
 			return EFBIG;
@@ -2558,6 +2568,11 @@ engine_feed_switch(
 			engine->deblock_fixed = 1;
 	}
 	engine->video_generation = actual;
+
+	/* The new track's pictures may be turned otherwise. */
+	media_os_mutex_lock(&engine->lock);
+	engine->turn = track.turn;
+	media_os_mutex_unlock(&engine->lock);
 	media_log("MEDIA generation kind=%u generation=%llu width=%d height=%d", MEDIA_TRACK_VIDEO, (unsigned long long)actual,
 	    (int)track.width, (int)track.height);
 
