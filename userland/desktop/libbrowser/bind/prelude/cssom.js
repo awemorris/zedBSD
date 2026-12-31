@@ -1365,6 +1365,16 @@
       var el = DOC_CREATE_ELEMENT ? DOC_CREATE_ELEMENT(document, 'div') : document.createElement('div');
       return EL_STYLE_GET ? EL_STYLE_GET(el) : el.style;
     }
+    // Takes the declarations of text that a position-try rule may have (a function of its own: a script sees no member for it).
+    function fillTryDescriptors(descriptors, text) {
+      var decls = rawDecls(text), i, d;
+      for (i = 0; i < decls.length; i++) {
+        d = decls[i];
+        if (!TRY_PROPS_MAP[d[0]] || d[2]) continue;
+        if (NATIVE_DECL_SET_PROP) NATIVE_DECL_SET_PROP(descriptors._st, d[0], d[1]);
+        else descriptors._st.setProperty(d[0], d[1]);
+      }
+    }
     class CSSPositionTryDescriptors {
       constructor(k = undefined, rule) {
         throwIllegal(k);
@@ -1407,17 +1417,8 @@
       set cssText(text) {
         if (NATIVE_DECL_CSSTEXT_SET) NATIVE_DECL_CSSTEXT_SET(this._st, '');
         else this._st.cssText = '';
-        this._fill(SAFE_STRING(text));
+        fillTryDescriptors(this, SAFE_STRING(text));
         this._rule._commit();
-      }
-      _fill(text) {
-        var decls = rawDecls(text), i, d;
-        for (i = 0; i < decls.length; i++) {
-          d = decls[i];
-          if (!TRY_PROPS_MAP[d[0]] || d[2]) continue;
-          if (NATIVE_DECL_SET_PROP) NATIVE_DECL_SET_PROP(this._st, d[0], d[1]);
-          else this._st.setProperty(d[0], d[1]);
-        }
       }
     }
     if (CSS_DECL_PROTO) {
@@ -2118,7 +2119,7 @@
       } else if (C === CSSPositionTryRule) {
         var d = new CSSPositionTryDescriptors(RK, rule);
         hidden(rule, '_tryDecls', d);
-        if (r.body !== null) d._fill(parseItems(r.body, true).filter(function (x) { return x.decls !== undefined; }).map(function (x) { return x.decls; }).join(';'));
+        if (r.body !== null) fillTryDescriptors(d, parseItems(r.body, true).filter(function (x) { return x.decls !== undefined; }).map(function (x) { return x.decls; }).join(';'));
       } else if (C === CSSKeyframesRule) {
         hidden(rule, '_prelude', keyframesName(r.prelude));
         hidden(rule, '_children', []);

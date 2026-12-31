@@ -412,6 +412,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/idb-value.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
 	$(LIBBROWSER_DIR)/bind/web-audio.c \
+	$(LIBBROWSER_DIR)/bind/audio-worklet.c \
 	$(LIBBROWSER_DIR)/bind/wasm-compile.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
@@ -547,6 +548,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/importmap.c \
 	$(LIBBROWSER_DIR)/page/geometry.c \
 	$(LIBBROWSER_DIR)/page/storage.c \
+	$(LIBBROWSER_DIR)/page/indexed-key.c \
 	$(LIBBROWSER_DIR)/page/images.c \
 	$(LIBBROWSER_DIR)/page/svg.c \
 	$(LIBBROWSER_DIR)/page/svg-filter-read.c \

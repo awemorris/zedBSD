@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 //
-// WebAssembly.Tag and WebAssembly.JSTag, run by "browser --js" with
-// BROWSER_WASM=1.  Each check prints "ok GROUP name" or "not ok GROUP name
-// why"; the last line is "DONE".  The groups are 1 the names, 2 the class,
-// 3 JSTag, 4 what the constructor refuses, 5 what it reads and makes, 6 a tag
-// across a module's imports and exports and 7 a class that extends Tag.
+// WebAssembly.Tag and WebAssembly.JSTag, run by "browser --js".
+// Each check prints "ok GROUP name" or "not ok GROUP name why"; the last line
+// is "DONE".  The groups are 1 the names, 2 the class, 3 JSTag, 4 what the
+// constructor refuses, 5 what it reads and makes, 6 a tag across a module's
+// imports and exports and 7 a class that extends Tag.
 
 function report(group, name, passed, why) {
 	print((passed ? 'ok ' : 'not ok ') + group + ' ' + name + (passed ? '' : ' -- ' + why));

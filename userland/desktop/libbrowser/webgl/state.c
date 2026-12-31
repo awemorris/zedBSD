@@ -383,11 +383,20 @@ webgl_blend_color(
 	if (lost)
 		return;
 
-	/* Each part is held to 0..1 and kept that way, as getParameter gives it back. */
-	context->state.blend_color[0] = state_clamp(red);
-	context->state.blend_color[1] = state_clamp(green);
-	context->state.blend_color[2] = state_clamp(blue);
-	context->state.blend_color[3] = state_clamp(alpha);
+	/*
+	 * Each part is held to 0..1 and kept that way, as getParameter gives it back; with an extension of drawing into
+	 * floats it is kept as given, and OpenGL ES holds it for a target that is not of floats.
+	 */
+	if (!context->color_float && !context->color_half_float) {
+		red = state_clamp(red);
+		green = state_clamp(green);
+		blue = state_clamp(blue);
+		alpha = state_clamp(alpha);
+	}
+	context->state.blend_color[0] = red;
+	context->state.blend_color[1] = green;
+	context->state.blend_color[2] = blue;
+	context->state.blend_color[3] = alpha;
 
 	/* OpenGL ES gets the same colour. */
 	ready = state_ready(context);

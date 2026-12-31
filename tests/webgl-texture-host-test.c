@@ -1814,16 +1814,22 @@ test_float_checks(
 	check(near, "a half luminance level of nothing reads alpha 1");
 	expect(context, GL_NO_ERROR, "the levels of nothing record nothing");
 
-	/* A float or half float texture is not drawn into. */
+	/* RGBA floats and halves are drawn into, which their texture extensions bring; other formats are not. */
 	framebuffer = keep(webgl_create_framebuffer(context));
 	webgl_bind_framebuffer(context, GL_FRAMEBUFFER, framebuffer);
 	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_FLOAT, &none);
 	webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
-	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "a float texture is not drawn into");
+	check(status == GL_FRAMEBUFFER_COMPLETE, "a float texture is drawn into");
 	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_HALF_FLOAT_OES, &none);
 	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
-	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "nor is a half float one");
+	check(status == GL_FRAMEBUFFER_COMPLETE, "and a half float one");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGB, GL_FLOAT, &none);
+	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "a float RGB one is not");
+	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_LUMINANCE, GL_HALF_FLOAT_OES, &none);
+	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
+	check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "nor a half float luminance one");
 	upload(context, GL_TEXTURE_2D, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, &none);
 	status = webgl_check_framebuffer_status(context, GL_FRAMEBUFFER);
 	check(status == GL_FRAMEBUFFER_COMPLETE, "a byte one is");
