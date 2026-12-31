@@ -1207,10 +1207,10 @@ struct css_condition {
 
 /*
  * Reads a whole group (parentheses or a function) into a leaf in the arena:
- * 0, CSS_CONDITION_PARTLY, EINVAL for one it does not understand, or ENOMEM.  A leaf may not point
- * at the tokens, which do not outlive the reading.  A token copied into a leaf
- * keeps its text in the tokenizer's arena, so the leaf's arena must be that one
- * or one that lives no longer.
+ * 0, CSS_CONDITION_PARTLY, EINVAL for one it does not understand, or ENOMEM.
+ * A leaf may not point at the tokens, which do not outlive the reading.  A
+ * token copied into a leaf keeps its text in the tokenizer's arena, so the
+ * leaf's arena must be that one or one that lives no longer.
  */
 typedef int (*css_condition_reader)(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
 

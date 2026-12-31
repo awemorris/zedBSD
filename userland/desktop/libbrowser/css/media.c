@@ -1642,8 +1642,9 @@ media_style_keep(
 		return ENOMEM;
 	*kept = *query;
 
-	/* Each side that has tokens. */
+	/* Each side's tokens; an empty one has none. */
 	for (side = 0; side < 3; side++) {
+		kept->sides[side] = NULL;
 		if (query->counts[side] == 0)
 			continue;
 		copy = wb_arena_alloc(arena, query->counts[side] * sizeof(*copy));
