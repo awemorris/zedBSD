@@ -1303,7 +1303,9 @@ struct paint_snapshot;
 struct layout_transition_name {
 	struct vm_string *name;
 	struct vm_string *classes;
+	/* Whether the old state's box and the new one's are the root's (another element may take the root's name between them). */
 	int is_root;
+	int new_is_root;
 	int has_old;
 	int has_new;
 	struct layout_rect old_rect;
@@ -2342,6 +2344,8 @@ int layout_style_clone(struct layout_tree *tree, struct layout_box *clone, const
 struct layout_transition_name *layout_transition_find(const struct layout_transition *transition, const struct vm_string *name);
 int layout_transition_measure(const struct layout_tree *tree, struct layout_transition *transition, int old_state);
 const struct layout_box *layout_transition_box(const struct layout_transition *transition, const struct layout_box *box, const struct vm_string *name, int depth);
+int layout_transition_named(const struct layout_box *box);
+int layout_transition_covers(const struct layout_transition *transition);
 struct vm_string *layout_transition_name_of(const struct layout_transition *transition, const struct layout_box *box);
 void layout_transition_release(struct layout_transition *transition);
 float layout_transition_progress(const struct css_style *style, float elapsed);

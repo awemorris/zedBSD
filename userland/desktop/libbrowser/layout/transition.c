@@ -26,6 +26,36 @@ static void transition_rect(const struct layout_box *box, struct layout_rect *re
 static float transition_ease(float progress, const struct vm_string *timing);
 static void transition_sort(const struct layout_tree *tree, struct layout_transition *transition);
 
+/* Tells whether a box may be captured by a name of its own: a block, a replaced box or an inline one of an element or of a pseudo-element. */
+int
+layout_transition_named(
+	const struct layout_box *box)
+{
+	/* A box of a pseudo-element has no node, for a name to be made from. */
+	if (box->style->view_transition_name == NULL)
+		return 0;
+	if (box->node == NULL && (box->pseudo == CSS_PSEUDO_ELEMENT_NONE || vm_string_equal_ascii(box->style->view_transition_name, "match-element")))
+		return 0;
+	return box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE;
+}
+
+/* Tells whether the shown tree has the page's own new picture, so that the page is not painted under it. */
+int
+layout_transition_covers(
+	const struct layout_transition *transition)
+{
+	size_t index;
+
+	/* The root's new state is one of the names. */
+	for (index = 0; index < transition->count; index++) {
+		if (transition->names[index].has_new && transition->names[index].new_is_root)
+			return 1;
+	}
+
+	/* None: the page is live. */
+	return 0;
+}
+
 /*
  * The name a box has in a transition: its view-transition-name, or for match-element a name made from its
  * element (the same one in both states), or NULL.
@@ -80,8 +110,7 @@ layout_transition_box(
 
 	if (depth > LAYOUT_DEPTH_MAX || box->vt_tree)
 		return NULL;
-	if (box->node != NULL && box->parent != NULL && box->style->view_transition_name != NULL &&
-	    (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE) &&
+	if (box->parent != NULL && layout_transition_named(box) &&
 	    vm_string_equal(layout_transition_name_of(transition, box), name))
 		return box;
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -304,8 +333,7 @@ transition_collect(
 		return 0;
 	if (box->vt_tree)
 		return 0;
-	if ((box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE) && box->node != NULL &&
-	    box->style->view_transition_name != NULL && box->style->display != CSS_DISPLAY_NONE && !box->fragmented &&
+	if (layout_transition_named(box) && box->style->display != CSS_DISPLAY_NONE && !box->fragmented &&
 	    layout_transition_view_rect(tree, box, &rect)) {
 		name = layout_transition_name_of(transition, box);
 		entry = layout_transition_find(transition, name);
@@ -335,6 +363,7 @@ transition_collect(
 					return ENOMEM;
 			}
 			entry->has_new = 1;
+			entry->new_is_root = box->parent == NULL;
 			entry->new_rect = rect;
 			entry->classes = box->style->view_transition_class;
 		}

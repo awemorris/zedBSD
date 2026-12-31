@@ -1137,7 +1137,7 @@ paint_build_items(
 		walk.vt_hide = 1;
 		walk.loop_groups = 1;
 	}
-	if (tree->transition != NULL && tree->transition->show && tree->transition->count != 0 && tree->transition->names[0].is_root) {
+	if (tree->transition != NULL && tree->transition->show && layout_transition_covers(tree->transition)) {
 		list->canvas_color = list_canvas_default(tree);
 		walk.canvas_box = NULL;
 		error = layout_stacking_order(tree, &order_vt, &flow_index);
@@ -4528,7 +4528,12 @@ list_box_own(
 
 	/* The old or new image of a view transition name. */
 	if (own && (box->vt_old != NULL || box->vt_new != NULL)) {
+		clips = layout_clip_axes(box) != 0U;
+		if (clips)
+			list_clip(walk, box);
 		list_vt_image(walk, box);
+		if (clips)
+			list_unclip(walk);
 		return;
 	}
 
@@ -20526,11 +20531,7 @@ list_vt_named(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	if (walk->transition == NULL || box->node == NULL || box->parent == NULL)
-		return 0;
-	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED && box->kind != LAYOUT_INLINE)
-		return 0;
-	if (box->style->view_transition_name == NULL)
+	if (walk->transition == NULL || box->parent == NULL || !layout_transition_named(box))
 		return 0;
 	return layout_transition_find(walk->transition, layout_transition_name_of(walk->transition, box)) != NULL;
 }
@@ -20859,6 +20860,7 @@ list_vt_image(
 	const struct paint_shadow *shadow_from;
 	struct paint_shadow *shadow_to;
 	struct layout_rect from;
+	struct list_area area;
 	layout_unit dx;
 	layout_unit dy;
 	layout_unit left;
@@ -20867,6 +20869,7 @@ list_vt_image(
 	layout_unit height;
 	size_t first;
 	size_t index;
+	int whole;
 	int error;
 
 	if (walk->error != 0 || walk->tree == NULL)
@@ -20886,7 +20889,7 @@ list_vt_image(
 		from.y = snapshot->y;
 		from.width = snapshot->width;
 		from.height = snapshot->height;
-	} else if (entry->is_root) {
+	} else if (entry->new_is_root) {
 		from.x = walk->tree->scroll_x;
 		from.y = walk->tree->scroll_y;
 		from.width = walk->tree->viewport_width;
@@ -20899,6 +20902,16 @@ list_vt_image(
 			return;
 	}
 	list_vt_fit(box, &from, &left, &top, &width, &height);
+
+	/* The page's own picture is the viewport's, whatever lies past it. */
+	whole = snapshot != NULL ? entry->is_root : entry->new_is_root;
+	if (whole) {
+		area.x = dx + left;
+		area.y = dy + top;
+		area.width = width;
+		area.height = height;
+		list_clip_rect(walk, &area);
+	}
 
 	first = walk->list->items.count;
 	shadow_from = NULL;
@@ -20961,6 +20974,8 @@ list_vt_image(
 	error = list_vt_remap(walk->list, first, &from, dx + left, dy + top, width, height);
 	if (error != 0)
 		walk->error = error;
+	if (whole)
+		list_unclip(walk);
 }
 
 /* The room a filter's program takes in a snapshot's block, each on a boundary its fields may stand on. */

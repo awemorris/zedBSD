@@ -102,11 +102,14 @@ page_view_transition(
 
 		/* The layout as it is now; nothing of the transition is in it yet. */
 		error = transition_layout(page);
-		if (error != 0 || page->layout.root == NULL)
+		if (error != 0)
 			return 0;
 		page->transition_on = 1;
 		page->transition.heap = page->heap;
-		error = layout_transition_measure(&page->layout, &page->transition, 1);
+
+		/* A page that shows nothing has no old state to capture. */
+		if (page->layout.root != NULL)
+			error = layout_transition_measure(&page->layout, &page->transition, 1);
 		for (index = 0; error == 0 && index < page->transition.count; index++) {
 			entry = &page->transition.names[index];
 			box = NULL;
@@ -372,7 +375,7 @@ page_view_transition_follow(
 	moved = 0;
 	for (index = 0; index < page->transition.count; index++) {
 		entry = &page->transition.names[index];
-		if (!entry->has_new || entry->is_root)
+		if (!entry->has_new || entry->new_is_root)
 			continue;
 		box = layout_transition_box(&page->transition, page->layout.root, entry->name, 0);
 		if (box == NULL || box->fragmented || !layout_transition_view_rect(&page->layout, box, &rect))
