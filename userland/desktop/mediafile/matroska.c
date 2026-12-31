@@ -754,7 +754,8 @@ codec_of(
 /*
  * Reads a block's lacing: the frames' count and sizes (Xiph, fixed or EBML
  * lacing), or one frame of the rest of the block.  Returns 0, or EINVAL for
- * sizes that do not fit.
+ * sizes that do not fit: a frame or a sum of frames longer than the block
+ * (so the sum never wraps), or a size difference without a value.
  */
 static int
 read_laces(
@@ -766,6 +767,7 @@ read_laces(
 {
 	uint64_t value;
 	int64_t difference;
+	int64_t next;
 	size_t total;
 	size_t before;
 	unsigned lacing;
@@ -804,6 +806,10 @@ read_laces(
 				byte = data[*offset];
 				(*offset)++;
 				block->sizes[i] += byte;
+
+				/* A frame longer than the block, which also keeps the sum from wrapping. */
+				if (block->sizes[i] > size - total)
+					return EINVAL;
 			} while (byte == 255U);
 
 			/* The size so far is counted. */
@@ -824,16 +830,17 @@ read_laces(
 			/* The difference, stored biased by half of its range. */
 			before = *offset;
 			error = mf_mkv_vint(data, size, offset, &value, 0);
-			if (error != 0)
+			if (error != 0 || value == MKV_UNKNOWN_SIZE)
 				return EINVAL;
 
 			/* The difference, biased by half the range of a number of that length. */
 			difference = (int64_t)value - (((int64_t)1 << (7U * (unsigned)(*offset - before) - 1U)) - 1);
-			if ((int64_t)block->sizes[i - 1U] + difference < 0)
+			next = (int64_t)block->sizes[i - 1U] + difference;
+			if (next < 0 || (uint64_t)next > size - total)
 				return EINVAL;
 
 			/* The size: the previous one and the difference. */
-			block->sizes[i] = (size_t)((int64_t)block->sizes[i - 1U] + difference);
+			block->sizes[i] = (size_t)next;
 			total += block->sizes[i];
 		}
 	}

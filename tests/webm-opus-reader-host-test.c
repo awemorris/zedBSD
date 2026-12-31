@@ -153,6 +153,7 @@ static void test_delay(void);
 static void test_preroll(void);
 static void test_preroll_file(int cues, int video, uint64_t preroll_ns, int64_t seek_us, int64_t want_us);
 static void test_laces(void);
+static void test_lace_unknown(void);
 static void test_samples(void);
 static void test_colour(void);
 static void test_colour_case(int has_matrix, unsigned matrix, int has_range, unsigned range, int want_present, unsigned want_matrix, int want_full);
@@ -190,6 +191,7 @@ main(
 	test_delay();
 	test_preroll();
 	test_laces();
+	test_lace_unknown();
 	test_samples();
 	test_colour();
 	test_encoded();
@@ -970,6 +972,35 @@ test_laces(void)
 	memset(&built, 0, sizeof(built));
 	webm_build(&webm, &built);
 	check_times("laced, another codec", &built, others, 4U);
+	buffer_free(&built);
+	webm_free(&webm);
+}
+
+/*
+ * An EBML-laced block whose size difference is all ones (no value) is not
+ * handed out: the block after it is the first packet.
+ */
+static void
+test_lace_unknown(void)
+{
+	static const int64_t want[1] = { 200000 };
+	struct test_webm webm;
+	struct test_buffer built;
+	unsigned char payload[143];
+
+	/* Three frames: the first of 100 bytes, then a difference of 0xff (read as -64 it would make 36), and the rest. */
+	memset(payload, 0xf8, sizeof(payload));
+	payload[0] = 2;
+	payload[1] = 0x80U | 100U;
+	payload[2] = 0xffU;
+	webm_start(&webm);
+	opus_track(&webm, 0U, 0U, 0U);
+	webm_cluster(&webm, 0U);
+	webm_block(&webm, 1U, 100, LACE_EBML, payload, sizeof(payload));
+	webm_frame(&webm, 1U, 200, 0xf8U);
+	memset(&built, 0, sizeof(built));
+	webm_build(&webm, &built);
+	check_times("lace with an unknown difference", &built, want, 1U);
 	buffer_free(&built);
 	webm_free(&webm);
 }
