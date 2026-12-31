@@ -13,7 +13,10 @@
  */
 
 #include "opus-vector.h"
+#include "userland/desktop/libmedia/opus/opus-packet.h"
 #include "userland/desktop/libmedia/opus/opus-range.h"
+
+#include <errno.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +37,13 @@
 /* The most symbols of a table made here. */
 #define TEST_TABLE		16U
 
+/* The room of a packet built here, and the damaged copies tried. */
+#define TEST_PACKET		4000U
+#define TEST_DAMAGED		2000U
+
+/* The most packets kept to damage. */
+#define TEST_KEPT		64U
+
 /* One read to make, and the encoder's state after writing it. */
 struct test_operation {
 	unsigned kind;
@@ -49,12 +59,44 @@ struct test_operation {
 	int32_t tell8;
 };
 
+/* What a configuration number means. */
+struct test_configuration {
+	unsigned mode;
+	unsigned bandwidth;
+	unsigned samples;
+};
+
+/* The configurations of RFC 6716 Table 2, at 48 kHz: 10, 20, 40, 60 ms, or 10, 20, or 2.5, 5, 10, 20 ms. */
+static const struct test_configuration test_configurations[32] = {
+	{ MEDIA_OPUS_SILK, MEDIA_OPUS_NARROW, 480 }, { MEDIA_OPUS_SILK, MEDIA_OPUS_NARROW, 960 },
+	{ MEDIA_OPUS_SILK, MEDIA_OPUS_NARROW, 1920 }, { MEDIA_OPUS_SILK, MEDIA_OPUS_NARROW, 2880 },
+	{ MEDIA_OPUS_SILK, MEDIA_OPUS_MEDIUM, 480 }, { MEDIA_OPUS_SILK, MEDIA_OPUS_MEDIUM, 960 },
+	{ MEDIA_OPUS_SILK, MEDIA_OPUS_MEDIUM, 1920 }, { MEDIA_OPUS_SILK, MEDIA_OPUS_MEDIUM, 2880 },
+	{ MEDIA_OPUS_SILK, MEDIA_OPUS_WIDE, 480 }, { MEDIA_OPUS_SILK, MEDIA_OPUS_WIDE, 960 },
+	{ MEDIA_OPUS_SILK, MEDIA_OPUS_WIDE, 1920 }, { MEDIA_OPUS_SILK, MEDIA_OPUS_WIDE, 2880 },
+	{ MEDIA_OPUS_HYBRID, MEDIA_OPUS_SUPERWIDE, 480 }, { MEDIA_OPUS_HYBRID, MEDIA_OPUS_SUPERWIDE, 960 },
+	{ MEDIA_OPUS_HYBRID, MEDIA_OPUS_FULL, 480 }, { MEDIA_OPUS_HYBRID, MEDIA_OPUS_FULL, 960 },
+	{ MEDIA_OPUS_CELT, MEDIA_OPUS_NARROW, 120 }, { MEDIA_OPUS_CELT, MEDIA_OPUS_NARROW, 240 },
+	{ MEDIA_OPUS_CELT, MEDIA_OPUS_NARROW, 480 }, { MEDIA_OPUS_CELT, MEDIA_OPUS_NARROW, 960 },
+	{ MEDIA_OPUS_CELT, MEDIA_OPUS_WIDE, 120 }, { MEDIA_OPUS_CELT, MEDIA_OPUS_WIDE, 240 },
+	{ MEDIA_OPUS_CELT, MEDIA_OPUS_WIDE, 480 }, { MEDIA_OPUS_CELT, MEDIA_OPUS_WIDE, 960 },
+	{ MEDIA_OPUS_CELT, MEDIA_OPUS_SUPERWIDE, 120 }, { MEDIA_OPUS_CELT, MEDIA_OPUS_SUPERWIDE, 240 },
+	{ MEDIA_OPUS_CELT, MEDIA_OPUS_SUPERWIDE, 480 }, { MEDIA_OPUS_CELT, MEDIA_OPUS_SUPERWIDE, 960 },
+	{ MEDIA_OPUS_CELT, MEDIA_OPUS_FULL, 120 }, { MEDIA_OPUS_CELT, MEDIA_OPUS_FULL, 240 },
+	{ MEDIA_OPUS_CELT, MEDIA_OPUS_FULL, 480 }, { MEDIA_OPUS_CELT, MEDIA_OPUS_FULL, 960 }
+};
+
 /* The checks made and the ones that failed. */
 static unsigned long test_checks;
 static unsigned long test_failures;
 
 /* The state of the random numbers, the same on every run. */
 static uint32_t test_seed = 20261231U;
+
+/* Good packets kept as the originals of the damaged copies. */
+static unsigned char test_kept[TEST_KEPT][TEST_PACKET];
+static size_t test_kept_size[TEST_KEPT];
+static unsigned test_kept_count;
 
 static void test_check(int ok, const char *what, long long got, long long want);
 static uint32_t test_random(void);
@@ -65,6 +107,13 @@ static void test_streams(void);
 static void test_edges(void);
 static void test_short_input(void);
 static void test_shorten(void);
+static void test_keep(const unsigned char *data, size_t size);
+static void test_split(const char *what, const unsigned char *data, size_t size, unsigned count, const size_t *offsets, const size_t *lengths, unsigned samples);
+static void test_broken(const char *what, const unsigned char *data, size_t size, unsigned samples_total);
+static void test_packets(void);
+static void test_refused(void);
+static void test_damage(void);
+static void test_vector_packets(const char *directory);
 
 /*
  * Runs every case.
@@ -73,10 +122,23 @@ int
 main(
 	void)
 {
+	const char *directory;
+
 	test_edges();
 	test_streams();
 	test_short_input();
 	test_shorten();
+	test_packets();
+	test_refused();
+
+	/* The vectors, when they are given. */
+	directory = getenv("OPUS_VECTORS");
+	if (directory == NULL) {
+		printf("vectors: skipped\n");
+	} else {
+		test_vector_packets(directory);
+	}
+	test_damage();
 
 	/* The verdict. */
 	if (test_failures != 0) {
@@ -472,4 +534,350 @@ test_shorten(
 	media_opus_range_shorten(&coder, 0);
 	number = media_opus_range_raw(&coder, 25);
 	test_check(number == 0, "shortened to nothing", number, 0);
+}
+
+/* Keeps a packet as an original of the damaged copies, while there is room. */
+static void
+test_keep(
+	const unsigned char *data,
+	size_t size)
+{
+	if (test_kept_count >= TEST_KEPT || size > TEST_PACKET || size == 0U)
+		return;
+	memcpy(test_kept[test_kept_count], data, size);
+	test_kept_size[test_kept_count] = size;
+	test_kept_count++;
+}
+
+/* Checks that a packet splits into the frames that section 3 gives. */
+static void
+test_split(
+	const char *what,
+	const unsigned char *data,
+	size_t size,
+	unsigned count,
+	const size_t *offsets,
+	const size_t *lengths,
+	unsigned samples)
+{
+	struct media_opus_packet packet;
+	unsigned index;
+	int error;
+
+	error = media_opus_packet_read(data, size, &packet);
+	test_check(error == 0, what, error, 0);
+	test_check(packet.count == count, what, packet.count, count);
+	test_check(packet.samples == samples, what, packet.samples, samples);
+	test_check(packet.samples_total == samples * count, what, packet.samples_total, samples * count);
+	if (error != 0 || packet.count != count)
+		return;
+	for (index = 0; index < count; index++) {
+		test_check(packet.offset[index] == offsets[index], what, (long long)packet.offset[index], (long long)offsets[index]);
+		test_check(packet.length[index] == lengths[index], what, (long long)packet.length[index], (long long)lengths[index]);
+	}
+	test_keep(data, size);
+}
+
+/* Checks that a packet is refused, and how long its sound was to be. */
+static void
+test_broken(
+	const char *what,
+	const unsigned char *data,
+	size_t size,
+	unsigned samples_total)
+{
+	struct media_opus_packet packet;
+	int error;
+
+	error = media_opus_packet_read(data, size, &packet);
+	test_check(error == EINVAL, what, error, EINVAL);
+	test_check(packet.count == 0, what, packet.count, 0);
+	test_check(packet.samples_total == samples_total, what, packet.samples_total, samples_total);
+}
+
+/* The packings of section 3.2, each with the frames worked out by hand. */
+static void
+test_packets(
+	void)
+{
+	static unsigned char data[TEST_PACKET];
+	struct media_opus_packet packet;
+	size_t offsets[MEDIA_OPUS_FRAMES];
+	size_t lengths[MEDIA_OPUS_FRAMES];
+	unsigned configuration;
+	unsigned index;
+	int error;
+
+	/* Every configuration's mode, bandwidth and frame length, mono and stereo. */
+	for (configuration = 0; configuration < 32U; configuration++) {
+		memset(data, 0, 8);
+		data[0] = (unsigned char)((configuration << 3) | ((configuration & 1U) << 2));
+		error = media_opus_packet_read(data, 8, &packet);
+		test_check(error == 0, "configuration", error, 0);
+		test_check(packet.mode == test_configurations[configuration].mode, "mode", packet.mode, test_configurations[configuration].mode);
+		test_check(packet.bandwidth == test_configurations[configuration].bandwidth, "bandwidth", packet.bandwidth, test_configurations[configuration].bandwidth);
+		test_check(packet.samples == test_configurations[configuration].samples, "samples", packet.samples, test_configurations[configuration].samples);
+		test_check(packet.channels == 1U + (configuration & 1U), "channels", packet.channels, 1U + (configuration & 1U));
+	}
+
+	memset(data, 0x55, sizeof(data));
+
+	/* Code 0: the rest is the frame, which may be empty. */
+	data[0] = 9 << 3;
+	offsets[0] = 1;
+	lengths[0] = 4;
+	test_split("code 0", data, 5, 1, offsets, lengths, 960);
+	lengths[0] = 0;
+	test_split("code 0 empty", data, 1, 1, offsets, lengths, 960);
+	lengths[0] = 1275;
+	test_split("code 0 largest", data, 1276, 1, offsets, lengths, 960);
+
+	/* Code 1: two halves (Figure 9's configuration, FB 5 ms). */
+	data[0] = (29 << 3) | 1;
+	offsets[0] = 1;
+	offsets[1] = 5;
+	lengths[0] = 4;
+	lengths[1] = 4;
+	test_split("code 1", data, 9, 2, offsets, lengths, 240);
+
+	/* Code 2: one length, the rest the second frame (FB hybrid 20 ms stereo). */
+	data[0] = (15 << 3) | 4 | 2;
+	data[1] = 3;
+	offsets[0] = 2;
+	offsets[1] = 5;
+	lengths[0] = 3;
+	lengths[1] = 2;
+	test_split("code 2", data, 7, 2, offsets, lengths, 960);
+
+	/* A two-byte length: 252 and 1 are 1 * 4 + 252 = 256. */
+	data[1] = 252;
+	data[2] = 1;
+	offsets[0] = 3;
+	offsets[1] = 259;
+	lengths[0] = 256;
+	lengths[1] = 10;
+	test_split("code 2 two bytes", data, 269, 2, offsets, lengths, 960);
+
+	/* The longest length: 255 * 4 + 255 = 1275. */
+	data[1] = 255;
+	data[2] = 255;
+	offsets[0] = 3;
+	offsets[1] = 1278;
+	lengths[0] = 1275;
+	lengths[1] = 0;
+	test_split("code 2 longest", data, 1278, 2, offsets, lengths, 960);
+
+	/* The only valid packet of two bytes: two empty frames. */
+	data[1] = 0;
+	offsets[0] = 2;
+	offsets[1] = 2;
+	lengths[0] = 0;
+	lengths[1] = 0;
+	test_split("code 2 of two empty", data, 2, 2, offsets, lengths, 960);
+
+	/* Code 3, one length for all: four FB stereo 20 ms frames. */
+	data[0] = (31 << 3) | 4 | 3;
+	data[1] = 4;
+	for (index = 0; index < 4U; index++) {
+		offsets[index] = 2 + 5 * index;
+		lengths[index] = 5;
+	}
+	test_split("code 3 one length", data, 22, 4, offsets, lengths, 960);
+
+	/* Code 3, different lengths and 254 + 2 = 256 bytes of padding; 2 frames of 60 ms are 120 ms. */
+	data[0] = (3 << 3) | 3;
+	data[1] = 0x80 | 0x40 | 2;
+	data[2] = 255;
+	data[3] = 2;
+	data[4] = 3;
+	offsets[0] = 5;
+	offsets[1] = 8;
+	lengths[0] = 3;
+	lengths[1] = 4;
+	test_split("code 3 padding", data, 268, 2, offsets, lengths, 2880);
+
+	/* Padding of no bytes, and padding that takes all that is left. */
+	data[0] = (9 << 3) | 3;
+	data[1] = 0x40 | 1;
+	data[2] = 0;
+	offsets[0] = 3;
+	lengths[0] = 3;
+	test_split("code 3 padding of 0", data, 6, 1, offsets, lengths, 960);
+	data[2] = 2;
+	lengths[0] = 0;
+	test_split("code 3 all padding", data, 5, 1, offsets, lengths, 960);
+
+	/* The most frames: 48 of 2.5 ms. */
+	data[0] = (16 << 3) | 3;
+	data[1] = 48;
+	for (index = 0; index < 48U; index++) {
+		offsets[index] = 2 + index;
+		lengths[index] = 1;
+	}
+	test_split("code 3 of 48", data, 50, 48, offsets, lengths, 120);
+}
+
+/* The packets section 3.4 and the decoder refuse. */
+static void
+test_refused(
+	void)
+{
+	static unsigned char data[TEST_PACKET];
+
+	memset(data, 0, sizeof(data));
+
+	/* No first byte. */
+	test_broken("empty", data, 0, 0);
+
+	/* A frame longer than 1275, and code 1 with an odd remainder or long halves. */
+	data[0] = 9 << 3;
+	test_broken("code 0 long", data, 1277, 960);
+	data[0] = (9 << 3) | 1;
+	test_broken("code 1 odd", data, 4, 1920);
+	test_broken("code 1 long", data, 1 + 2 * 1276, 1920);
+
+	/* Code 2 without a length, with a cut one, or with one longer than what is left. */
+	data[0] = (9 << 3) | 2;
+	test_broken("code 2 of one byte", data, 1, 1920);
+	data[1] = 252;
+	test_broken("code 2 cut length", data, 2, 1920);
+	data[1] = 1;
+	test_broken("code 2 past the end", data, 2, 1920);
+	data[1] = 3;
+	test_broken("code 2 past the end by one", data, 4, 1920);
+	data[1] = 0;
+	test_broken("code 2 long second", data, 2 + 1276, 1920);
+
+	/* Code 3 without its count byte, with no frames or more than 120 ms. */
+	data[0] = (9 << 3) | 3;
+	test_broken("code 3 of one byte", data, 1, 0);
+	data[1] = 0;
+	test_broken("code 3 of no frames", data, 2, 0);
+	data[1] = 7;
+	test_broken("code 3 of 140 ms", data, 9, 0);
+	data[0] = (3 << 3) | 3;
+	data[1] = 3;
+	test_broken("code 3 of 180 ms", data, 5, 0);
+	data[0] = (16 << 3) | 3;
+	data[1] = 49;
+	test_broken("code 3 of 49", data, 51, 0);
+
+	/* One length that does not divide, or that is too long. */
+	data[0] = (9 << 3) | 3;
+	data[1] = 2;
+	test_broken("code 3 undivided", data, 5, 1920);
+	data[1] = 1;
+	test_broken("code 3 long", data, 2 + 1276, 960);
+
+	/* Padding past the end, cut in its 255 chain, or with too few bytes after 255. */
+	data[1] = 0x41;
+	data[2] = 10;
+	test_broken("padding past the end", data, 5, 960);
+	test_broken("no padding byte", data, 2, 960);
+	data[2] = 255;
+	test_broken("padding of 255 cut", data, 3, 960);
+	data[3] = 0;
+	test_broken("padding of 254 too long", data, 4 + 253, 960);
+
+	/* Padding that leaves no room for the first length, and lengths past what is left. */
+	data[1] = 0xc2;
+	data[2] = 2;
+	data[3] = 5;
+	test_broken("padding over the lengths", data, 5, 1920);
+	data[1] = 0x82;
+	data[2] = 5;
+	test_broken("length past the end", data, 5, 1920);
+	data[2] = 1;
+	test_broken("last frame long", data, 3 + 1 + 1276, 1920);
+}
+
+/*
+ * Changes one byte of a good packet, or cuts it, TEST_DAMAGED times, in a
+ * buffer of the packet's size; whatever is read, the frames stay inside it.
+ */
+static void
+test_damage(
+	void)
+{
+	struct media_opus_packet packet;
+	unsigned char *copy;
+	unsigned round;
+	unsigned original;
+	unsigned index;
+	size_t size;
+	int error;
+	int inside;
+
+	test_check(test_kept_count > 0, "packets to damage", test_kept_count, 1);
+	if (test_kept_count == 0)
+		return;
+	for (round = 0; round < TEST_DAMAGED; round++) {
+		original = test_random() % test_kept_count;
+		size = test_kept_size[original];
+		if (round % 2U == 1U)
+			size = test_random() % (size + 1U);
+		copy = malloc(size + 1U);
+		memcpy(copy, test_kept[original], size);
+		if (round % 2U == 0U && size > 0U) {
+			index = test_random() % (size < 8U ? (unsigned)size : 8U);
+			copy[index] = (unsigned char)test_random();
+		}
+
+		/* The frames are inside the packet, or the packet is refused. */
+		error = media_opus_packet_read(copy, size, &packet);
+		inside = 1;
+		if (error != 0 && packet.count != 0U)
+			inside = 0;
+		if (error == 0 && (packet.count == 0U || packet.count > MEDIA_OPUS_FRAMES))
+			inside = 0;
+		if (error == 0 && (packet.samples_total != packet.count * packet.samples || packet.samples_total > 5760U))
+			inside = 0;
+		for (index = 0; error == 0 && inside != 0 && index < packet.count; index++) {
+			if (packet.offset[index] > size || packet.length[index] > size - packet.offset[index] || packet.length[index] > 1275U)
+				inside = 0;
+		}
+		test_check(inside, "damaged packet", round, 0);
+		free(copy);
+	}
+}
+
+/* Reads every packet of the vectors; their lengths add up to the reference's. */
+static void
+test_vector_packets(
+	const char *directory)
+{
+	struct opus_vector vector;
+	struct media_opus_packet packet;
+	const unsigned char *data;
+	size_t size;
+	uint32_t range;
+	unsigned long long samples;
+	unsigned long packets;
+	unsigned number;
+	int error;
+	int more;
+
+	for (number = 1; number <= 12U; number++) {
+		error = opus_vector_open(&vector, directory, number);
+		test_check(error == 0, "vector opens", number, 0);
+		if (error != 0)
+			continue;
+		samples = 0;
+		packets = 0;
+		for (;;) {
+			more = opus_vector_next(&vector, &data, &size, &range);
+			if (more == 0)
+				break;
+			error = media_opus_packet_read(data, size, &packet);
+			test_check(error == 0, "vector packet", number, 0);
+			samples += packet.samples_total;
+			packets++;
+			if (packets % 512U == 1U)
+				test_keep(data, size);
+		}
+		test_check(vector.at == vector.stream_size, "vector read whole", number, 0);
+		test_check(samples == vector.frames, "vector length", (long long)samples, (long long)vector.frames);
+		printf("vector %02u: %lu packets, %llu samples\n", number, packets, samples);
+		opus_vector_close(&vector);
+	}
 }

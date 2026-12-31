@@ -69,5 +69,5 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/mp3/mp3-header.c userland/desktop/libmedia/mp3/mp3-tables.c \
 	userland/desktop/libmedia/mp3/mp3-frame.c userland/desktop/libmedia/mp3/mp3-lines.c \
 	userland/desktop/libmedia/mp3/mp3-synth.c userland/desktop/libmedia/mp3/mp3-decoder.c \
-	userland/desktop/libmedia/opus/opus-range.c \
+	userland/desktop/libmedia/opus/opus-range.c userland/desktop/libmedia/opus/opus-packet.c \
 	userland/desktop/libmedia/vp9/vp9-header.c userland/desktop/libmedia/vp9/vp9-references.c
