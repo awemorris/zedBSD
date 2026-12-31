@@ -1070,10 +1070,15 @@ i915_instance_format_features(
 	case VK_FORMAT_R8G8B8A8_SNORM:
 	case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
 	case VK_FORMAT_R32G32_SFLOAT:
+	case VK_FORMAT_R32G32B32A32_SFLOAT:
 		/*
-		 * The 16-bit, signed normalized and packed colours: targets that
-		 * blend, sampled images read nearest or linear, copied bit for bit
-		 * and blitted.
+		 * The 16-bit, 32-bit float, signed normalized and packed colours:
+		 * targets that blend, sampled images read nearest or linear, copied
+		 * bit for bit and blitted.
+		 *
+		 * Values referenced: Mesa 25.0.7 src/intel/isl/isl_format.c
+		 * (format_info: R32G32B32A32_FLOAT and R32G32_FLOAT filter from
+		 * the fifth generation on).
 		 */
 		properties->optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
 			VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
@@ -1117,21 +1122,6 @@ i915_instance_format_features(
 			VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
 			VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
 			VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-		properties->linearTilingFeatures = properties->optimalTilingFeatures;
-		break;
-	case VK_FORMAT_R32G32B32A32_SFLOAT:
-		/*
-		 * A float colour target that blends, and a sampled image read
-		 * nearest (as OpenGL ES reads it: not filterable), copied and
-		 * blitted nearest.
-		 */
-		properties->optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-			VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-			VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
-			VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
-			VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
-			VK_FORMAT_FEATURE_BLIT_SRC_BIT |
-			VK_FORMAT_FEATURE_BLIT_DST_BIT;
 		properties->linearTilingFeatures = properties->optimalTilingFeatures;
 		break;
 	case VK_FORMAT_D32_SFLOAT_S8_UINT:

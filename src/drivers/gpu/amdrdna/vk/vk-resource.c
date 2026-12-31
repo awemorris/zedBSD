@@ -19,8 +19,8 @@
  * A four-byte colour image serves the display, the texture header and the
  * colour target in that one layout, so it is never converted.  An image of
  * one or two bytes a texel is sampled and copied only; an image of a
- * storage format (amdrdna_vk_format_storage()) is a storage image, copied
- * by the command processor's moves.  A two-plane 4:2:0
+ * storage format (amdrdna_vk_format_storage()) is a storage image, sampled
+ * and copied by the command processor's moves.  A two-plane 4:2:0
  * image (NV12) of one level holds its luma plane (one byte a texel) and
  * after it, on AMDRDNA_VK_PLANE_ALIGN, its chroma plane (two bytes a texel,
  * half as wide and half as tall), both at the same row pitch, which is
@@ -72,9 +72,10 @@
 /* The usages an image of one or two bytes a texel may have: copied from and to, and sampled. */
 #define RESOURCE_NARROW_USAGES		(VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
 
-/* The usages of an image of a storage format: a storage image, a colour attachment of one sample, copied. */
+/* The usages of an image of a storage format: a storage image, sampled (also as an input attachment), a colour attachment of one sample, copied. */
 #define RESOURCE_STORAGE_USAGES		(VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT | \
-					 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+					 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | \
+					 VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)
 
 /*
  * The usages a depth image is made with: a depth attachment, sampled
@@ -328,10 +329,11 @@ amdrdna_vk_format_narrow(
 }
 
 /*
- * Reports whether a format is one of the formats only a storage image (or
- * a texel buffer) has, and its bytes a texel: the formats of four or
- * eight bytes or of sixteen Vulkan requires for storage images, but the
- * colour format R8G8B8A8_UNORM, which is a colour image's.
+ * Reports whether a format is a storage format, whose images are storage
+ * images and sampled, and are copied only by moves, and its bytes a texel:
+ * the formats of four or eight bytes or of sixteen Vulkan requires for
+ * storage images, but the colour format R8G8B8A8_UNORM, which is a colour
+ * image's; and the 16-bit floats of one and two channels.
  *
  * Values referenced: the Vulkan 1.3 specification (Required Format
  * Support: the formats with VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, which
@@ -342,8 +344,12 @@ amdrdna_vk_format_storage(
 	uint32_t format,
 	uint32_t *texel_bytes)
 {
-	/* Four bytes, eight, or sixteen a texel. */
+	/* Two bytes, four, eight, or sixteen a texel. */
 	switch (format) {
+	case VK_FORMAT_R16_SFLOAT:
+		*texel_bytes = 2U;
+		return true;
+	case VK_FORMAT_R16G16_SFLOAT:
 	case VK_FORMAT_R8G8B8A8_SNORM:
 	case VK_FORMAT_R8G8B8A8_UINT:
 	case VK_FORMAT_R8G8B8A8_SINT:
@@ -836,8 +842,8 @@ resource_create_image(
  * four bytes or a depth format, drawn into, sampled and resolved),
  * within the largest side, with at least one level and levels down to one
  * pixel at most; a colour format, a format of one or two bytes a texel
- * sampled and copied only, or a storage format a storage image copied
- * only, 2D of up to AMDRDNA_VK_LAYERS_MAX layers (six
+ * sampled and copied only, or a storage format a storage image, sampled
+ * and copied, 2D of up to AMDRDNA_VK_LAYERS_MAX layers (six
  * or more square ones for a cube) or 3D up to AMDRDNA_VK_DEPTH_MAX a
  * side; a depth format 2D of one level and one layer, drawn into,
  * sampled, copied and blitted; or the two-plane format as
@@ -928,7 +934,7 @@ resource_image_supported(
 		return 1;
 	}
 
-	/* A storage format: only a storage image, and copied. */
+	/* A storage format: a storage image, sampled, a colour attachment and copied. */
 	if (amdrdna_vk_format_storage(info->format, &texel_bytes)) {
 		if ((info->usage & ~(uint32_t)RESOURCE_STORAGE_USAGES) != 0U)
 			return 0;
@@ -1563,6 +1569,8 @@ resource_create_sampler(
 		sampler->unnormalized = info.unnormalizedCoordinates;
 		sampler->compare_enable = info.compareEnable;
 		sampler->compare_op = info.compareOp;
+		sampler->anisotropy_enable = info.anisotropyEnable;
+		kern_memcpy(&sampler->max_anisotropy, &info.maxAnisotropy, sizeof(sampler->max_anisotropy));
 	}
 
 	/* Publishes the sampler and answers. */

@@ -594,6 +594,7 @@ static const struct exec_vertex_format exec_vertex_formats[] = {
 #define TSC_MAG_LINEAR				2U
 #define TSC_MIN_POINT				1U
 #define TSC_MIN_LINEAR				2U
+#define TSC_MIN_ANISO				3U
 #define TSC_MIP_POINT				2U
 #define TSC_CUBE_AUTO_SPAN_SEAM			2U
 #define TSC_FORCE_UNNORMALIZED			1U
@@ -639,6 +640,24 @@ static const struct exec_vertex_format exec_vertex_formats[] = {
 #define TIC_BLOCK_HEIGHT_TWO_GOBS		1U
 #define TSC_MIP_LINEAR				3U
 #define TSC_LOD_MAX				0xfffU
+
+/*
+ * The anisotropic filter's fields of a sampler: word 0's maximum
+ * anisotropy (22:20; half the whole samples, then 6 from 12 and 7 from 16)
+ * and word 1's trilinear optimization (30:26), by the maximum.  The float
+ * bits of infinity stand above every positive float's; a negative one's or
+ * a NaN's lie above them.
+ *
+ * Values referenced: Mesa 25.0.7 src/nouveau/vulkan/nvk_sampler.c
+ * (vk_to_9097_max_anisotropy, vk_to_9097_trilin_opt, nvk_sampler_get_header).
+ */
+#define TSC_ANISO_6_FROM			12U
+#define TSC_ANISO_7_FROM			16U
+#define TSC_ANISO_6				6U
+#define TSC_ANISO_7				7U
+#define TSC_TRILIN_FROM_2			4U
+#define TSC_TRILIN_FROM_4			6U
+#define TSC_FLOAT_INFINITY			0x7f800000U
 
 /*
  * The words of a texture header and of a sampler.
@@ -694,6 +713,7 @@ static void exec_field(uint32_t *words, unsigned low, unsigned bits, uint32_t va
 static uint32_t exec_swizzle_source(uint32_t swizzle, const uint32_t *identity, uint32_t one);
 static uint32_t exec_texel_bytes(uint32_t format);
 static uint32_t exec_lod(uint32_t bits);
+static uint32_t exec_whole_anisotropy(const struct nvrtx_exec_sampler *sampler);
 static uint32_t exec_unorm_bits(uint32_t format, uint32_t component);
 static uint32_t exec_snorm_bits(uint32_t format);
 static uint32_t exec_unorm_quantize(uint32_t bits, uint32_t width);
@@ -2874,8 +2894,8 @@ nvrtx_exec_texture_header_plane(
 /*
  * Writes a sampler: the address modes, the depth compare, the font filter
  * and sRGB border fields, the filters (nearest or linear, the mipmap mode),
- * the seamless cube setting, the coordinates' normalization and the
- * levels' range.
+ * the seamless cube setting, the coordinates' normalization, the levels'
+ * range and the anisotropic filter.
  *
  * Values referenced: Mesa 25.3.6 src/nouveau/vulkan/nvk_sampler.c
  * (nvk_sampler_get_header).
@@ -2888,6 +2908,9 @@ nvrtx_exec_sampler_words(
 	uint32_t mag;
 	uint32_t min;
 	uint32_t mip;
+	uint32_t samples;
+	uint32_t ratio;
+	uint32_t trilin;
 
 	/* Starts empty. */
 	kern_memset(words, 0, EXEC_TSC_WORDS * sizeof(uint32_t));
@@ -2934,6 +2957,31 @@ nvrtx_exec_sampler_words(
 	/* Word 2: the levels' range in 4.8 fixed point, within 0 and the largest. */
 	exec_field(words, 64U + 0U, 12U, exec_lod(sampler->min_lod));
 	exec_field(words, 64U + 12U, 12U, exec_lod(sampler->max_lod));
+
+	/* Without the anisotropic filter the words are done. */
+	if (sampler->anisotropy_enable == 0U)
+		return;
+
+	/* The maximum anisotropy's field: half the samples, with steps of its own from 12 and from 16. */
+	samples = exec_whole_anisotropy(sampler);
+	ratio = samples >> 1;
+	if (samples >= TSC_ANISO_6_FROM)
+		ratio = TSC_ANISO_6;
+	if (samples >= TSC_ANISO_7_FROM)
+		ratio = TSC_ANISO_7;
+	exec_field(words, 20U, 3U, ratio);
+
+	/* The trilinear optimization of 2 to 11 samples; none below 2 or from 12. */
+	trilin = 0U;
+	if (samples >= 2U && samples < 4U)
+		trilin = TSC_TRILIN_FROM_2;
+	if (samples >= 4U && samples < TSC_ANISO_6_FROM)
+		trilin = TSC_TRILIN_FROM_4;
+	exec_field(words, 32U + 26U, 5U, trilin);
+
+	/* A linear minifying filter is the anisotropic one. */
+	if (sampler->min_filter == VK_FILTER_LINEAR)
+		exec_field(words, 32U + 4U, 2U, TSC_MIN_ANISO);
 }
 
 /* Reports a level of detail (a float's bits) in 4.8 fixed point, within 0 and the largest. */
@@ -2952,6 +3000,31 @@ exec_lod(
 
 	/* Succeeded: the level in fixed point. */
 	return (uint32_t)value;
+}
+
+/*
+ * Reports the whole samples of a sampler's maximum anisotropy, at most 16;
+ * a negative maximum or a NaN is 0.
+ */
+static uint32_t
+exec_whole_anisotropy(
+	const struct nvrtx_exec_sampler *sampler)
+{
+	int64_t whole;
+
+	/* A negative one or a NaN. */
+	if (sampler->max_anisotropy > TSC_FLOAT_INFINITY)
+		return 0U;
+
+	/* The whole part, to 16. */
+	whole = nvrtx_exec_fixed(sampler->max_anisotropy, 0U);
+	if (whole < 0)
+		return 0U;
+	if (whole > (int64_t)TSC_ANISO_7_FROM)
+		whole = (int64_t)TSC_ANISO_7_FROM;
+
+	/* Succeeded: the samples. */
+	return (uint32_t)whole;
 }
 
 /*

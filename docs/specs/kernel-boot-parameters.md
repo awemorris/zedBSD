@@ -405,7 +405,7 @@ loaders do not read these keys.
 
 | Key held | Change to the record | Screen |
 | --- | --- | --- |
-| Ctrl (either) | every `kmsg=` and `logo=` token removed, `panic.action=halt` appended unless the record has a `panic.action=`, then `kmsg=console` appended | no logo; 640x480 is requested when `video=` names no mode |
+| Ctrl (either) | every `kmsg=` and `logo=` token removed, `panic.action=halt` appended unless the record has a `panic.action=`, then `kmsg=console` appended | no logo; the video mode is chosen as on any boot |
 | Shift (either) | every `login=` token removed, `login=console` appended | logo as configured |
 | Alt (either) | `.old` appended to the path of the `kernel=` line: the kernel before is started | unchanged |
 | several | each key's change | no logo when Ctrl is among them |
@@ -635,8 +635,9 @@ read-only) and `ROOT_IMAGE_LOOP_READ_ONLY` (8). A normal read-only root image
 reports all four (15); a native root reports zero flags and zero identities.
 Writes are refused (`EPERM`). To recognise the live root image, compare
 device, inode and size with this record; the existence of a file with the
-expected name proves nothing. The [installer](installer.md) uses a non-empty
-`firmware_partition` as the sign of a UEFI start.
+expected name proves nothing. The [installer](installer.md) uses a non-zero
+`config_matches` as the sign of a UEFI start: `firmware_partition` is
+`unavailable` after a BIOS start and also after a UEFI start from an MBR disk.
 
 ## 11. Driver parameters
 

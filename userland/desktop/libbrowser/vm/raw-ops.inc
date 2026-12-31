@@ -29,6 +29,7 @@
  *	T	the number of a table
  *	L	the number of an element segment
  *	D	the number of a data segment
+ *	X	the number of a tag
  *	C	the check is the operation's own
  *
  * The number registers are the first raw_numbers of a frame, the reference
@@ -342,3 +343,21 @@ VM_RAW_OPERATION(TABLE_INIT, 4, "r rr T L")
 VM_RAW_OPERATION(ELEM_DROP, 2, "- L")
 VM_RAW_OPERATION(GLOBAL_GET_REF, 2, "e H")
 VM_RAW_OPERATION(GLOBAL_SET_REF, 2, "s H")
+
+/*
+ * Exceptions, the host's.  A caught exception is a reference: any value a
+ * script threw, or the object of what THROW threw; VM_VALUE_EMPTY stands for
+ * a caught null, for VM_VALUE_NULL is no exception.
+ *
+ * THROW: the first number register (a), the numbers and the references it
+ * takes (halves of the second word, the numbers first), the first reference
+ * register (the third word), the tag.  THROW_REF throws the exception in a
+ * reference register again.  TAG_TEST gives 1 when the exception is of the
+ * tag, else 0.  TAG_TAKE writes what an exception of the tag carries: the
+ * first number register (a), the counts, then the first reference register
+ * and the exception's, then the tag.
+ */
+VM_RAW_OPERATION(THROW, 4, "C")
+VM_RAW_OPERATION(THROW_REF, 1, "s")
+VM_RAW_OPERATION(TAG_TEST, 3, "d s- X")
+VM_RAW_OPERATION(TAG_TAKE, 4, "C")
