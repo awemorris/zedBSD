@@ -155,6 +155,8 @@ void webgpu_client_release_object(struct webgpu_client *client, struct webgpu_ob
 struct webgpu_object *webgpu_client_orphans(struct webgpu_client *client);
 int webgpu_client_request_device(struct webgpu_client *client, struct webgpu_device *device, uint64_t token, const struct webgpu_device_descriptor *descriptor, uint64_t *promise);
 void webgpu_client_device_destroy(struct webgpu_client *client, struct webgpu_device *device, uint64_t token, const struct webgpu_client_unmapping *unmapping);
+int webgpu_client_module_create(struct webgpu_client *client, struct webgpu_module *module, struct webgpu_device *device, char *source, size_t length, const char *label);
+int webgpu_client_module_info(struct webgpu_client *client, struct webgpu_module *module, uint64_t *promise);
 
 /* Promises and replies (client.c). */
 uint64_t webgpu_client_promise(struct webgpu_client *client, enum webgpu_reply_kind kind);

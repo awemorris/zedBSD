@@ -279,15 +279,20 @@ condition_group(
 	if (error != EINVAL)
 		return error;
 
-	/* Otherwise the reader takes the whole group, a feature or a function it knows. */
+	/*
+	 * Otherwise the reader takes the whole group, a feature or a function it knows; one with something inside it cannot read is a
+	 * leaf that is unknown all the same.
+	 */
 	leaf = NULL;
 	if (depth < CONDITION_DEPTH_MAX)
 		error = reading->read(reading->context, reading->arena, tokens + start, end - start, &leaf);
-	if (error == 0) {
+	if (error == 0 || error == CSS_CONDITION_PARTLY) {
 		node = condition_node(reading, CSS_CONDITION_LEAF);
 		if (node == NULL)
 			return ENOMEM;
 		node->leaf = leaf;
+		if (error == CSS_CONDITION_PARTLY)
+			node->unknown = 1;
 		*out = node;
 		return 0;
 	}
