@@ -254,7 +254,8 @@ Rules the screens apply (the helper checks them again, section 4.3):
   characters in five groups of four, made when the screen is first shown, shown
   again unchanged while the Secure PIN stands, and made anew with a new one. It
   is the way in when the security chip stops working; it is put in no file and
-  not in the clipboard. No password is asked for root: the
+  not in the clipboard. When no code can be made, the screen stays and turns
+  to **Choose a password**. No password is asked for root: the
   installed system's root has no usable password, so the system is administered
   with `sudo`. A system configured without `sudo` needs another means of
   administration, and the installer then gives root the user's password (4.4).

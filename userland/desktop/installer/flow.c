@@ -2292,7 +2292,10 @@ flow_secure_failed(
 	inst_log("PIN secure failed word=%s", app->pin_word);
 }
 
-/* Shows S7d with the recovery code, making one when none was made for this PIN. */
+/*
+ * Shows S7d with the recovery code, making one when none was made for this
+ * PIN.  When none can be made, S7c stays and asks for a password instead.
+ */
 static void
 flow_code_show(
 	struct inst_app *app)
@@ -2304,6 +2307,8 @@ flow_code_show(
 		error = passkey_recovery_make(app->recovery);
 		if (error != 0) {
 			inst_log("RECOVERY make errno=%d", error);
+			app->no_password = 0;
+			app->dirty = 1;
 			return;
 		}
 	}
