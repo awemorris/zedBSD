@@ -139,6 +139,12 @@ mutate M18 'old_offset, emptied);
 # M19: an old name whose file could not be given back is not tried again.
 mutate M19 '	if (error != 0)
 		error = fat_raw_restore_entry_payload(filesystem, lba, offset, source);' ''
+# M20: a replaced record may reach the disk before the bytes of the new file.
+mutate M20 '		} else {
+			/*
+			 * A program that does not sync before it renames still' '		} else if (0) {
+			/*
+			 * A program that does not sync before it renames still'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]
