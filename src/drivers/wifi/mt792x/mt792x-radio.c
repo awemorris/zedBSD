@@ -360,8 +360,9 @@ drv_mt792x_radio_async_done(
 
 		if (result == 0) {
 			connection->rx_ba_state[tid] = MT792X_RADIO_RX_OPEN;
-			kern_logf("mt792x: %s block-ack rx tid %u open\n",
-				  radio_interface(controller), (unsigned)tid);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"mt792x: %s block-ack rx tid %u open\n",
+				radio_interface(controller), (unsigned)tid);
 		} else {
 			connection->rx_ba_state[tid] = MT792X_RADIO_BA_NONE;
 			kern_logf("mt792x: %s block-ack rx tid %u start failed error=%d status=%d\n",
@@ -380,8 +381,9 @@ drv_mt792x_radio_async_done(
 
 		if (result == 0) {
 			connection->tx_ba_state[tid] = MT792X_RADIO_TX_OPERATIONAL;
-			kern_logf("mt792x: %s block-ack tx tid %u operational\n",
-				  radio_interface(controller), (unsigned)tid);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"mt792x: %s block-ack tx tid %u operational\n",
+				radio_interface(controller), (unsigned)tid);
 			(void)wlan_station_report_tx_ba(controller->station, connection->generation,
 							tid, WLAN_BA_OPERATIONAL, 0U, 0);
 		} else {
@@ -400,8 +402,15 @@ drv_mt792x_radio_async_done(
 			return;
 
 		connection->tx_ba_state[tid] = MT792X_RADIO_BA_NONE;
-		kern_logf("mt792x: %s block-ack tx tid %u stopped error=%d status=%d\n",
-			  radio_interface(controller), (unsigned)tid, result, (int)status);
+		/* A close the firmware refused is told on the console. */
+		if (result != 0 || status != 0) {
+			kern_logf("mt792x: %s block-ack tx tid %u stopped error=%d status=%d\n",
+				  radio_interface(controller), (unsigned)tid, result, (int)status);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"mt792x: %s block-ack tx tid %u stopped error=%d status=%d\n",
+				radio_interface(controller), (unsigned)tid, result, (int)status);
+		}
 		(void)wlan_station_report_tx_ba(controller->station, connection->generation,
 						tid, WLAN_BA_STOPPED, 0U, 0);
 	}
@@ -438,9 +447,10 @@ drv_mt792x_radio_tid_drained(
 	connection->tx_ba_deadline[tid] = 0U;
 	connection->tx_ba_state[tid] = MT792X_RADIO_TX_PREPARED;
 
-	kern_logf("mt792x: %s block-ack tx tid %u prepared sequence=%u\n",
-		  radio_interface(controller), (unsigned)tid,
-		  (unsigned)connection->tx_ba_start[tid]);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s block-ack tx tid %u prepared sequence=%u\n",
+		radio_interface(controller), (unsigned)tid,
+		(unsigned)connection->tx_ba_start[tid]);
 	(void)wlan_station_report_tx_ba(controller->station, connection->generation, tid,
 					WLAN_BA_PREPARED, connection->tx_ba_start[tid], 0);
 }
@@ -1080,8 +1090,15 @@ radio_rx_ba_stop(
 	error = radio_ba_send(controller, tid, 0, 0, 0U, 0U, MT792X_MCU_PURPOSE_IGNORE, deadline);
 	mutex_unlock(&controller->lifecycle_lock);
 
-	kern_logf("mt792x: %s block-ack rx tid %u stopped error=%d\n",
-		  radio_interface(controller), (unsigned)tid, error);
+	/* A close that could not be queued is told on the console. */
+	if (error != 0) {
+		kern_logf("mt792x: %s block-ack rx tid %u stopped error=%d\n",
+			  radio_interface(controller), (unsigned)tid, error);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"mt792x: %s block-ack rx tid %u stopped error=%d\n",
+			radio_interface(controller), (unsigned)tid, error);
+	}
 
 	/* Reports a command that could not be queued. */
 	if (error != 0)
@@ -1140,9 +1157,10 @@ radio_tx_ba_prepare(
 	/* A TID with no token out is ready now. */
 	if (drv_mt792x_token_count_tid(&controller->tokens, tid) == 0U) {
 		connection->tx_ba_state[tid] = MT792X_RADIO_TX_PREPARED;
-		kern_logf("mt792x: %s block-ack tx tid %u prepared sequence=%u\n",
-			  radio_interface(controller), (unsigned)tid,
-			  (unsigned)connection->tx_ba_start[tid]);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"mt792x: %s block-ack tx tid %u prepared sequence=%u\n",
+			radio_interface(controller), (unsigned)tid,
+			(unsigned)connection->tx_ba_start[tid]);
 		(void)wlan_station_report_tx_ba(controller->station, generation, tid,
 						WLAN_BA_PREPARED, connection->tx_ba_start[tid], 0);
 		mutex_unlock(&controller->lifecycle_lock);
@@ -1487,10 +1505,11 @@ radio_key_install(
 
 	if (staged != 0) {
 		/* Says which key waits, never its bytes. */
-		kern_logf("mt792x: %s key staged kind %s index %u generation %llu\n",
-			  radio_interface(controller), radio_key_name(request->kind),
-			  (unsigned)request->key_index,
-			  (unsigned long long)request->key_generation);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"mt792x: %s key staged kind %s index %u generation %llu\n",
+			radio_interface(controller), radio_key_name(request->kind),
+			(unsigned)request->key_index,
+			(unsigned long long)request->key_generation);
 		mutex_unlock(&controller->lifecycle_lock);
 
 		/* Succeeded: the key is kept for the activation. */
@@ -1518,10 +1537,11 @@ radio_key_install(
 	}
 
 	/* Says which key the chip holds now, never its bytes. */
-	kern_logf("mt792x: %s key installed kind %s index %u wcid %u generation %llu\n",
-		  radio_interface(controller), radio_key_name(request->kind),
-		  (unsigned)request->key_index, (unsigned)wcid,
-		  (unsigned long long)request->key_generation);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s key installed kind %s index %u wcid %u generation %llu\n",
+		radio_interface(controller), radio_key_name(request->kind),
+		(unsigned)request->key_index, (unsigned)wcid,
+		(unsigned long long)request->key_generation);
 	mutex_unlock(&controller->lifecycle_lock);
 
 	/* Succeeded: the chip holds the key. */
@@ -1628,10 +1648,11 @@ radio_key_delete(
 	radio_key_forget(connection, kind);
 	if (verdict == 0) {
 		/* Says which key was removed, never its bytes. */
-		kern_logf("mt792x: %s key removed kind %s index %u wcid %u generation %llu\n",
-			  radio_interface(controller), radio_key_name(kind),
-			  (unsigned)key_index, (unsigned)wcid,
-			  (unsigned long long)key_generation);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"mt792x: %s key removed kind %s index %u wcid %u generation %llu\n",
+			radio_interface(controller), radio_key_name(kind),
+			(unsigned)key_index, (unsigned)wcid,
+			(unsigned long long)key_generation);
 	}
 
 	mutex_unlock(&controller->lifecycle_lock);
@@ -1717,9 +1738,10 @@ radio_keys_activate(
 	}
 
 	/* Says which generations are in use now. */
-	kern_logf("mt792x: %s keys activated pairwise generation %llu group generation %llu\n",
-		  radio_interface(controller), (unsigned long long)pairwise_key_generation,
-		  (unsigned long long)group_key_generation);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s keys activated pairwise generation %llu group generation %llu\n",
+		radio_interface(controller), (unsigned long long)pairwise_key_generation,
+		(unsigned long long)group_key_generation);
 	mutex_unlock(&controller->lifecycle_lock);
 
 	/* Succeeded: the keys are in use. */
@@ -2293,14 +2315,15 @@ radio_scan_done(
 	/* Logs the first events, so the numbering can be read off the log. */
 	if (controller->scan_done_logged < MT792X_RADIO_SCAN_DONE_LOG_MAX) {
 		controller->scan_done_logged++;
-		kern_logf("mt792x: %s scan done %u raw 0x%02x number %u expected %u outstanding %u payload bytes %u late %u unmatched %u band1_frames %u\n",
-			  radio_interface(controller), (unsigned)controller->scan_done_logged,
-			  (unsigned)event->payload[0], (unsigned)number,
-			  (unsigned)controller->scan_hw_seq,
-			  (unsigned)controller->scan_outstanding,
-			  (unsigned)event->payload_length,
-			  controller->scan_done_stale, controller->scan_done_loose,
-			  controller->txrx_counts.rx_band1_frames);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"mt792x: %s scan done %u raw 0x%02x number %u expected %u outstanding %u payload bytes %u late %u unmatched %u band1_frames %u\n",
+			radio_interface(controller), (unsigned)controller->scan_done_logged,
+			(unsigned)event->payload[0], (unsigned)number,
+			(unsigned)controller->scan_hw_seq,
+			(unsigned)controller->scan_outstanding,
+			(unsigned)event->payload_length,
+			controller->scan_done_stale, controller->scan_done_loose,
+			controller->txrx_counts.rx_band1_frames);
 	}
 
 	/* A late event of a cancelled scan completes nothing. */
@@ -2429,9 +2452,10 @@ radio_beacon_lost(
 		return;
 	}
 
-	kern_logf("mt792x: %s beacon loss, link loss queued, payload %02x %02x %02x %02x\n",
-		  radio_interface(controller), (unsigned)event->payload[0], (unsigned)event->payload[1],
-		  (unsigned)event->payload[2], (unsigned)event->payload[3]);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s beacon loss, link loss queued, payload %02x %02x %02x %02x\n",
+		radio_interface(controller), (unsigned)event->payload[0], (unsigned)event->payload[1],
+		(unsigned)event->payload[2], (unsigned)event->payload[3]);
 }
 
 /* Logs the first events nobody handles, so a new kind of event shows up. */
@@ -2840,9 +2864,10 @@ radio_roc_acquire(
 	/* Notes the grant and the hardware band it names. */
 	connection->roc_granted = 1U;
 	radio_roc_band_note(controller, payload, length);
-	kern_logf("mt792x: %s channel granted token %u duration %u ms after %u ms\n",
-		  radio_interface(controller), (unsigned)token, (unsigned)duration,
-		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s channel granted token %u duration %u ms after %u ms\n",
+		radio_interface(controller), (unsigned)token, (unsigned)duration,
+		(unsigned)kern_ticks_to_ms(clock_ticks() - started));
 
 	/* Succeeded: the channel is held for the join. */
 	return 0;
@@ -3264,15 +3289,16 @@ radio_association_join(
 	connection->basic_rates = basic_rates;
 
 	/* Logs the link, so the values given to the firmware can be read off. */
-	kern_logf("mt792x: %s link bssid %02x:%02x:%02x:%02x:%02x:%02x aid %u band %u primary %u center %u width %u mode %u qos %u rcpi %u basic 0x%04x mode=%s agreed_width=%u\n",
-		  radio_interface(controller), (unsigned)connection->bssid[0],
-		  (unsigned)connection->bssid[1], (unsigned)connection->bssid[2],
-		  (unsigned)connection->bssid[3], (unsigned)connection->bssid[4],
-		  (unsigned)connection->bssid[5], (unsigned)aid, (unsigned)bss_info.band,
-		  (unsigned)bss_info.primary, (unsigned)bss_info.center,
-		  (unsigned)bss_info.width_code, (unsigned)connection->link.mode,
-		  (unsigned)bss_info.qos, (unsigned)rcpi, (unsigned)basic_rates,
-		  radio_mode_name(connection->link.mode), (unsigned)connection->link.width_code);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s link bssid %02x:%02x:%02x:%02x:%02x:%02x aid %u band %u primary %u center %u width %u mode %u qos %u rcpi %u basic 0x%04x mode=%s agreed_width=%u\n",
+		radio_interface(controller), (unsigned)connection->bssid[0],
+		(unsigned)connection->bssid[1], (unsigned)connection->bssid[2],
+		(unsigned)connection->bssid[3], (unsigned)connection->bssid[4],
+		(unsigned)connection->bssid[5], (unsigned)aid, (unsigned)bss_info.band,
+		(unsigned)bss_info.primary, (unsigned)bss_info.center,
+		(unsigned)bss_info.width_code, (unsigned)connection->link.mode,
+		(unsigned)bss_info.qos, (unsigned)rcpi, (unsigned)basic_rates,
+		radio_mode_name(connection->link.mode), (unsigned)connection->link.width_code);
 
 	/* Succeeded: the firmware holds the association. */
 	return 0;
@@ -3647,8 +3673,9 @@ radio_roc_band_note(
 
 	connection = &controller->connection;
 	connection->band_index = band_index;
-	kern_logf("mt792x: %s channel grant names hardware band %u\n",
-		  radio_interface(controller), (unsigned)band_index);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s channel grant names hardware band %u\n",
+		radio_interface(controller), (unsigned)band_index);
 }
 
 /*
@@ -3687,8 +3714,9 @@ radio_security_set(
 
 	/* From now on every BSS information of the connection says CCMP. */
 	connection->security = MT792X_BSS_SECURITY_CCMP;
-	kern_logf("mt792x: %s bss security ccmp sent before the first key\n",
-		  radio_interface(controller));
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s bss security ccmp sent before the first key\n",
+		radio_interface(controller));
 
 	/* Succeeded: the firmware knows the connection is encrypted. */
 	return 0;

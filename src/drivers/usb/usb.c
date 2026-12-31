@@ -5813,7 +5813,7 @@ drv_usb_hub_attach_ports(
 		}
 	}
 	hub->hub = state;
-	kern_logf("usb%u: hub %u, %u ports\n", bus->number, hub->address, port_count);
+	kern_logf_debug(KERN_LOG_CLASS_USB, "usb%u: hub %u, %u ports\n", bus->number, hub->address, port_count);
 
 	hub_scan_locked(bus, hub);
 	usb_topology_unlock();
@@ -6365,8 +6365,9 @@ device_finalize(
 
 	/* Handles the report disconnect condition. */
 	if (report_disconnect) {
-		kern_logf("usb%u: device %u port %u disconnected\n",
-			   bus->number, address, port);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb%u: device %u port %u disconnected\n",
+			bus->number, address, port);
 		post_device_event(bus->number, address, port, &descriptor, KERN_SYSTEM_EVENT_REMOVE);
 	}
 }
@@ -6784,15 +6785,23 @@ enumerate_port(
 	if (error != 0)
 		goto fail;
 	device_link(bus, device);
-	kern_logf("usb%u: device %u port %u %04x:%04x class %02x "
-		   "configuration=%u configured%s\n",
-		   bus->number, device->address, port,
-		   device->descriptor.vendor, device->descriptor.product,
-		   device->descriptor.device_class,
-		   preferred->descriptor.configuration_value,
-		   preferred_score == 0
-			   ? " (no supported configuration; first selected)"
-			   : "");
+	/* A device with no supported configuration is a warning; any other is a diagnostic. */
+	if (preferred_score == 0) {
+		kern_logf("usb%u: device %u port %u %04x:%04x class %02x "
+			   "configuration=%u configured (no supported configuration; first selected)\n",
+			   bus->number, device->address, port,
+			   device->descriptor.vendor, device->descriptor.product,
+			   device->descriptor.device_class,
+			   preferred->descriptor.configuration_value);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb%u: device %u port %u %04x:%04x class %02x "
+			"configuration=%u configured\n",
+			bus->number, device->address, port,
+			device->descriptor.vendor, device->descriptor.product,
+			device->descriptor.device_class,
+			preferred->descriptor.configuration_value);
+	}
 	post_device_event(bus->number, device->address, port, &device->descriptor, KERN_SYSTEM_EVENT_ADD);
 	/* Process each linked entry. */
 	for (interface = device->interfaces; interface != NULL;
@@ -7863,12 +7872,13 @@ interface_report_probe(
 					: 0,
 				driver != NULL ? driver->name : "unknown");
 	} else if (error == ENODEV && matched_driver == NULL) {
-		kern_logf("usb%u: device %u interface %u class %02x/%02x/%02x "
-			   "no-driver\n",
-			   bus, address, descriptor->interface_number,
-			   descriptor->interface_class,
-			   descriptor->interface_subclass,
-			   descriptor->interface_protocol);
+		kern_logf_debug(KERN_LOG_CLASS_USB,
+			"usb%u: device %u interface %u class %02x/%02x/%02x "
+			"no-driver\n",
+			bus, address, descriptor->interface_number,
+			descriptor->interface_class,
+			descriptor->interface_subclass,
+			descriptor->interface_protocol);
 	} else if (matched_driver != NULL) {
 		kern_logf("usb%u: device %u interface %u class %02x/%02x/%02x "
 			   "driver=%s attach-failed error=%d\n",

@@ -676,10 +676,11 @@ txrx_packet(
 		/* Logs the first events' ring descriptor lengths of the epoch. */
 		if (controller->txrx_counts.event_lengths_logged < MT792X_TXRX_EVENT_LOG_MAX) {
 			controller->txrx_counts.event_lengths_logged++;
-			kern_logf("mt792x: %s event packet %u ring descriptor length %u\n",
-				  txrx_interface(controller),
-				  controller->txrx_counts.event_lengths_logged,
-				  (unsigned)length);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"mt792x: %s event packet %u ring descriptor length %u\n",
+				txrx_interface(controller),
+				controller->txrx_counts.event_lengths_logged,
+				(unsigned)length);
 		}
 
 		/* An MCU event goes whole, descriptor included, to the transport. */
@@ -778,13 +779,14 @@ txrx_txfree_log(
 		word[index] = 0U;
 
 	controller->txrx_counts.txfree_raw_logged++;
-	kern_logf("mt792x: %s tx-free notice %u bytes %u words %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		  txrx_interface(controller), controller->txrx_counts.txfree_raw_logged,
-		  (unsigned)length, (unsigned)word[0], (unsigned)word[1], (unsigned)word[2],
-		  (unsigned)word[3], (unsigned)word[4], (unsigned)word[5], (unsigned)word[6],
-		  (unsigned)word[7], (unsigned)word[8], (unsigned)word[9], (unsigned)word[10],
-		  (unsigned)word[11], (unsigned)word[12], (unsigned)word[13], (unsigned)word[14],
-		  (unsigned)word[15]);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"mt792x: %s tx-free notice %u bytes %u words %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+		txrx_interface(controller), controller->txrx_counts.txfree_raw_logged,
+		(unsigned)length, (unsigned)word[0], (unsigned)word[1], (unsigned)word[2],
+		(unsigned)word[3], (unsigned)word[4], (unsigned)word[5], (unsigned)word[6],
+		(unsigned)word[7], (unsigned)word[8], (unsigned)word[9], (unsigned)word[10],
+		(unsigned)word[11], (unsigned)word[12], (unsigned)word[13], (unsigned)word[14],
+		(unsigned)word[15]);
 }
 
 /* Frees one token a notice named and finishes what waited for it. */

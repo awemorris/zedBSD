@@ -481,8 +481,9 @@ ace_setup_wait_ready(
 
 	/* A caller that had to wait tells how long it took, for the log. */
 	if (waited != 0U)
-		kern_logf("ace: wait ready %u ms\n",
-			  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+		kern_logf_debug(KERN_LOG_CLASS_AUDIO,
+			"ace: wait ready %u ms\n",
+			(unsigned)kern_ticks_to_ms(clock_ticks() - started));
 
 	/* Checks the stream of the direction against what the operation needs. */
 	direction = capture != 0 ? 1U : 0U;
@@ -2161,8 +2162,9 @@ setup_rebuild(
 
 	setup_report_interrupts(ctl, &sdw);
 
-	kern_logf("ace: rebuild done in %u ms\n",
-		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+	kern_logf_debug(KERN_LOG_CLASS_AUDIO,
+		"ace: rebuild done in %u ms\n",
+		(unsigned)kern_ticks_to_ms(clock_ticks() - started));
 
 	/* Succeeded: the controller is as it was before it slept. */
 	return job;
@@ -2299,8 +2301,9 @@ setup_recover(
 
 			spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
 
-			kern_logf("ace: recover done in %u ms\n",
-				  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
+			kern_logf_debug(KERN_LOG_CLASS_AUDIO,
+				"ace: recover done in %u ms\n",
+				(unsigned)kern_ticks_to_ms(clock_ticks() - started));
 
 			return;
 		}

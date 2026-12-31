@@ -230,19 +230,16 @@ fake_kern_finish(void)
 /*
  * The log.
  */
-void
-kern_logf(
+static void
+log_keep(
 	const char *format,
-	...)
+	va_list ap)
 {
-	va_list ap;
 	char text[512];
 	size_t length;
 	int dropped;
 
-	va_start(ap, format);
 	vsnprintf(text, sizeof(text), format, ap);
-	va_end(ap);
 	length = strlen(text);
 	pthread_mutex_lock(&state_mutex);
 	dropped = 0;
@@ -259,6 +256,33 @@ kern_logf(
 		fake_fail(__FILE__, __LINE__, "the log is full: dropped %s", text);
 	if (strncmp(text, "ace: assert", 11) == 0)
 		fake_fail(__FILE__, __LINE__, "%s", text);
+}
+
+void
+kern_logf(
+	const char *format,
+	...)
+{
+	va_list ap;
+
+	va_start(ap, format);
+	log_keep(format, ap);
+	va_end(ap);
+}
+
+/* A diagnostic line is kept as every line is, so a test still counts it. */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	va_list ap;
+
+	(void)log_class;
+	va_start(ap, format);
+	log_keep(format, ap);
+	va_end(ap);
 }
 
 const char *

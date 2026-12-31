@@ -1618,9 +1618,10 @@ ecm_notification_take(
 
 	/* Logs a speed that changed, for a look at the link without the desktop. */
 	if (adapter->net_device->link_mbps != mbps) {
-		kern_logf("usb-cdc-ecm: %s link %u Mb/s\n",
-			  adapter->net_device->name,
-			  (unsigned)mbps);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-cdc-ecm: %s link %u Mb/s\n",
+			adapter->net_device->name,
+			(unsigned)mbps);
 	}
 
 	/* The speed ifconfig and Settings read (SIOCGIFSTATS). */
@@ -1740,8 +1741,9 @@ ecm_rearm(
 				  adapter->net_device->name, kind, error);
 		}
 		if (fed) {
-			kern_logf("usb-cdc-ecm: %s %s transfer back on\n",
-				  adapter->net_device->name, kind);
+			kern_logf_debug(KERN_LOG_CLASS_NET,
+				"usb-cdc-ecm: %s %s transfer back on\n",
+				adapter->net_device->name, kind);
 		}
 	}
 
@@ -1933,8 +1935,9 @@ ecm_recover(
 	/* Tells the first attempt and every tenth after it. */
 	tell = drv_usb_net_recovery_tell(tries);
 	if (tell && adapter->net_device != NULL) {
-		kern_logf("usb-cdc-ecm: %s recovering the transfers (try %u)\n",
-			  adapter->net_device->name, tries);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-cdc-ecm: %s recovering the transfers (try %u)\n",
+			adapter->net_device->name, tries);
 	}
 
 	/* Stops the adapter and starts it again. */
@@ -1952,8 +1955,9 @@ ecm_recover(
 
 	/* Tells that the transfers are back. */
 	if (error == 0 && adapter->net_device != NULL) {
-		kern_logf("usb-cdc-ecm: %s recovered\n",
-			  adapter->net_device->name);
+		kern_logf_debug(KERN_LOG_CLASS_NET,
+			"usb-cdc-ecm: %s recovered\n",
+			adapter->net_device->name);
 	}
 }
 
@@ -2782,12 +2786,13 @@ ecm_attach(
 	if (error != 0)
 		return error;
 	ecm_set_ready(adapter, 1);
-	kern_logf("usb-cdc-ecm: %s mac=%02x:%02x:%02x:%02x:%02x:%02x "
-		   "segment=%u mtu_max=%u rx_urb=%zu reserved=%u\n",
-		   adapter->net_device->name, mac[0], mac[1], mac[2], mac[3],
-		   mac[4], mac[5], binding.max_segment_size,
-		   adapter->net_device->mtu_max, adapter->rx_length,
-		   adapter->buffers_reserved);
+	kern_logf_debug(KERN_LOG_CLASS_NET,
+		"usb-cdc-ecm: %s mac=%02x:%02x:%02x:%02x:%02x:%02x "
+		"segment=%u mtu_max=%u rx_urb=%zu reserved=%u\n",
+		adapter->net_device->name, mac[0], mac[1], mac[2], mac[3],
+		mac[4], mac[5], binding.max_segment_size,
+		adapter->net_device->mtu_max, adapter->rx_length,
+		adapter->buffers_reserved);
 
 	/* Succeeded. */
 	return 0;

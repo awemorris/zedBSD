@@ -275,7 +275,7 @@ usb_ftdi_attach(
 	/* Leaves a JTAG port of a board alone. */
 	excluded = usb_ftdi_excluded(device, descriptor, interface_number);
 	if (excluded != 0) {
-		kern_logf("usb-ftdi: JTAG port, not a serial port\n");
+		kern_logf_debug(KERN_LOG_CLASS_USB, "usb-ftdi: JTAG port, not a serial port\n");
 		return ENODEV;
 	}
 

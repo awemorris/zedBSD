@@ -214,8 +214,9 @@ drv_hidraw_register(
 
 	/* The registration's reference, given back at the withdrawal. */
 	hidraw->node = node;
-	kern_logf("hidraw: /dev/input/%s: %s usage=%04x:%04x\n", node_name, hidraw->name,
-		  (unsigned)hidraw->info.usage_page, (unsigned)hidraw->info.usage);
+	kern_logf_debug(KERN_LOG_CLASS_INPUT,
+		"hidraw: /dev/input/%s: %s usage=%04x:%04x\n", node_name, hidraw->name,
+		(unsigned)hidraw->info.usage_page, (unsigned)hidraw->info.usage);
 
 	/* The desktop hears the new device. */
 	hidraw_post(hidraw, KERN_SYSTEM_EVENT_ADD);
