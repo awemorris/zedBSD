@@ -181,7 +181,7 @@ alias_source(
 	declaration[0] = '\0';
 	caller_var = "";
 	if (space->function != 0)
-		caller_var = use->atomic != 0 ? "" : "var v: i32; ";
+		caller_var = "var v: i32; ";
 	else
 		snprintf(declaration, sizeof(declaration), "%s%s; ", space->declaration, store);
 

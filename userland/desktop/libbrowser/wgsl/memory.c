@@ -169,6 +169,7 @@ memory_roots(
 	roots = validator->validated->roots;
 	wholes = validator->validated->wholes;
 	for (node = 1U; node < validator->module->node_count; node++) {
+		/* A name, & and *, a part and a let take their root from what they name or take it from. */
 		switch (nodes[node].kind) {
 		case WGSL_NODE_NAME:
 			memory_name(validator, node);
