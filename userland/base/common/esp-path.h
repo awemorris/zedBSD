@@ -8,10 +8,10 @@
 /*
  * Finds a file in an EFI system partition whatever the case of its names.
  *
- * The names of a FAT have no case, but the file system finds a name of FAT32
- * only as it was written, and refuses to make one that differs from another in
- * case alone.  So a path that another system may have written has to be looked
- * for, and used as it is found.
+ * The names of a FAT have no case, but a kernel older than the program may find
+ * a name of FAT32 only as it was written, and no kernel makes one that differs
+ * from another in case alone.  So a path that another system may have written
+ * has to be looked for, and used as it is found.
  */
 
 #ifndef USERLAND_BASE_COMMON_ESP_PATH_H
