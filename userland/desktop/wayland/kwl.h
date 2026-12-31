@@ -63,6 +63,7 @@
 #include "scale.h"
 #include "title-tap.h"
 #include "overlay-state.h"
+#include "frame-pace.h"
 #include "cursor-box.h"
 #include "secret-log.h"
 #include "lane.h"
@@ -838,6 +839,14 @@ struct kwl_object {
 	/* A window told its frame is done whose next commit the next frame waits for a moment. */
 	unsigned awaited;
 	/*
+	 * For KWL PERF pace (frame-pace.h), microseconds: the last commit's arrival,
+	 * the job of the newest frame that took the callbacks and has not told them,
+	 * and when they were told while the answer is awaited (0 for none).
+	 */
+	uint64_t commit_us;
+	uint64_t pace_number;
+	uint64_t pace_told_us;
+	/*
 	 * Acquire fences (kl_gpu_buffer_v1 revision two): those for the next
 	 * commit, and the committed ones the queued image waits for.
 	 */
@@ -1257,6 +1266,8 @@ struct kwl_perf {
 	/* The glass's backdrops drawn, and those kept as they were (backdrop.c). */
 	uint32_t backdrop_drawn;
 	uint32_t backdrop_kept;
+	/* The windows' answers to the frame callbacks (KWL PERF pace, frame-pace.h). */
+	struct kwl_frame_pace_counts pace;
 	uint64_t compose_cycles;
 	uint64_t compose_draw_cycles;
 	uint64_t compose_acquire_cycles;
@@ -3026,6 +3037,7 @@ int kwl_compose_output_prepare(struct kwl_server *server);
 int kwl_compose_output_open(struct kwl_server *server);
 void kwl_compose_output_close(struct kwl_server *server);
 int kwl_compose_draw(struct kwl_server *server);
+void kwl_compose_answered(struct kwl_server *server, struct kwl_object *surface);
 int kwl_compose_complete(struct kwl_server *server);
 
 /* The test images' screen capture (shot.c, or shot-none.c elsewhere; ws173-p002). */

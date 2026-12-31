@@ -1,0 +1,359 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The host check of which telling a window's commit answers (compose_tell,
+ * compose_completed, compose_shown and kwl_compose_answered in
+ * userland/desktop/wayland/compose.c), with made-up times and two windows.
+ *
+ * At 60 Hz the interval is 16666 us, and every frame takes 5800 us.  A window
+ * whose image still waits when a frame takes its callbacks keeps its earlier
+ * telling: its answer is measured from there, once.  A telling that no answer
+ * can be measured against is counted as lost.  An answer of 14000 us shown
+ * two blanks after its telling is slow (14000 + 5800 + 3000 need two blanks,
+ * the frame alone one), and one of 5000 us shown after one is on time.
+ */
+
+#include "userland/desktop/wayland/compose.c"
+
+#include <stdio.h>
+#include <string.h>
+
+/* The interval at 60 Hz and the frames' time, in microseconds. */
+#define INTERVAL	16666U
+#define COST		5800U
+
+/* The callback objects the commits of a case take, one each. */
+#define CALLBACKS	32U
+
+/* The server, the compositor's state and the client with its two windows, the slow one and the fast one. */
+static struct kwl_server test_server;
+static struct kwl_compose test_compose;
+static struct kwl_client test_client;
+static struct kwl_object test_slow;
+static struct kwl_object test_fast;
+
+/* The callback objects given out, and how many. */
+static struct kwl_object test_callbacks[CALLBACKS];
+static unsigned test_used;
+
+/* The time the faked clock says. */
+static uint64_t test_now;
+
+/* The checks that failed, and the checks made. */
+static unsigned failures;
+static unsigned checks;
+
+static void check(unsigned long long got, unsigned long long want, const char *name);
+static void start(void);
+static void commit(struct kwl_object *surface);
+static void adopt(struct kwl_object *surface);
+static void draw(uint64_t number);
+static void done(uint64_t number);
+static void shown(uint64_t number);
+static uint64_t both_told(void);
+static void case_pending(void);
+static void case_still_pending(void);
+static void case_taken_before_telling(void);
+static void case_replaced_before_telling(void);
+
+/* The functions compose.c calls on these paths, faked. */
+uint64_t kwl_microseconds(void) { return test_now; }
+uint64_t kwl_milliseconds(void) { return test_now / 1000U; }
+uint64_t kwl_cycles(void) { return test_now; }
+struct kwl_object *kwl_desktop_surface(struct kwl_server *server) { (void)server; return NULL; }
+int kwl_log_frames(struct kwl_server *server) { (void)server; return 0; }
+void kwl_overlay_frame_shown(struct kwl_server *server, uint64_t number, unsigned judged) { (void)server; (void)number; (void)judged; }
+void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *slot, int result) { (void)server; (void)slot; (void)result; }
+void kwl_buffers_returned(struct kwl_server *server) { (void)server; }
+void kwl_layers_complete(struct kwl_server *server, uint64_t generation) { (void)server; (void)generation; }
+void kwl_shot_complete(struct kwl_server *server) { (void)server; }
+void kwl_screenshot_complete(struct kwl_server *server) { (void)server; }
+void kwl_heads_presented(struct kwl_server *server, const struct kwl_render_outcome *outcome) { (void)server; (void)outcome; }
+
+/* Sends the callbacks: the list is emptied. */
+void
+kwl_callbacks_done(
+	struct kwl_object **list)
+{
+	struct kwl_object *next;
+
+	while (*list != NULL) {
+		next = (*list)->callback_next;
+		(*list)->callback_next = NULL;
+		*list = next;
+	}
+}
+
+/* Runs every case and reports. */
+int
+main(void)
+{
+	case_pending();
+	case_still_pending();
+	case_taken_before_telling();
+	case_replaced_before_telling();
+
+	if (failures != 0U) {
+		printf("wayland-frame-pace-told-host-test: FAIL (%u of %u)\n", failures, checks);
+		return 1;
+	}
+
+	printf("wayland-frame-pace-told-host-test: PASS (%u checks)\n", checks);
+	return 0;
+}
+
+/* One check of a value. */
+static void
+check(
+	unsigned long long got,
+	unsigned long long want,
+	const char *name)
+{
+	checks++;
+	if (got != want) {
+		failures++;
+		printf("FAIL %s: got %llu, want %llu\n", name, got, want);
+	}
+}
+
+/* Starts a case: a 60 Hz output with present fences, and two windows never told. */
+static void
+start(void)
+{
+	memset(&test_server, 0, sizeof(test_server));
+	memset(&test_compose, 0, sizeof(test_compose));
+	memset(&test_client, 0, sizeof(test_client));
+	memset(&test_slow, 0, sizeof(test_slow));
+	memset(&test_fast, 0, sizeof(test_fast));
+	memset(test_callbacks, 0, sizeof(test_callbacks));
+	test_used = 0U;
+	test_now = 1000000U;
+	test_server.compose = &test_compose;
+	test_server.refresh = 60000U;
+	test_server.clients = &test_client;
+	test_client.objects = &test_slow;
+	test_slow.next = &test_fast;
+	test_slow.kind = KWL_SURFACE;
+	test_fast.kind = KWL_SURFACE;
+	test_compose.shown_started = 1U;
+}
+
+/* A window commits with a frame callback; its image waits to be taken. */
+static void
+commit(
+	struct kwl_object *surface)
+{
+	surface->commit_us = test_now;
+	surface->ready = 1U;
+	surface->committed_callbacks = &test_callbacks[test_used];
+	test_used++;
+}
+
+/* A window's committed image is taken, as adopt_commit does. */
+static void
+adopt(
+	struct kwl_object *surface)
+{
+	surface->ready = 0U;
+	kwl_compose_answered(&test_server, surface);
+}
+
+/* A frame of both windows is given. */
+static void
+draw(
+	uint64_t number)
+{
+	struct kwl_render_job job;
+	struct kwl_object *windows[2];
+
+	memset(&job, 0, sizeof(job));
+	job.number = number;
+	windows[0] = &test_slow;
+	windows[1] = &test_fast;
+	test_compose.slots[0].start_us = test_now;
+	test_compose.slots[0].start_ms = test_now / 1000U;
+	test_compose.in_flight = 1U;
+	compose_tell(&test_server, windows, 2U, &job);
+}
+
+/* A frame's drawing completes. */
+static void
+done(
+	uint64_t number)
+{
+	struct kwl_render_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.number = number;
+	message.job.number = number;
+	message.want_kind = KWL_RENDER_FRAME;
+	compose_completed(&test_server, &message);
+}
+
+/* A frame is shown on the output. */
+static void
+shown(
+	uint64_t number)
+{
+	struct kwl_render_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.number = number;
+	message.shown_key = KWL_RENDER_SHOWN_OUTPUT;
+	compose_shown(&test_server, &message);
+}
+
+/* The first frame, with both windows: both are told when it is shown; returns that time. */
+static uint64_t
+both_told(void)
+{
+	start();
+	commit(&test_slow);
+	commit(&test_fast);
+	adopt(&test_slow);
+	adopt(&test_fast);
+	draw(1U);
+	test_now += COST;
+	done(1U);
+	test_now = 1000000U + INTERVAL;
+	shown(1U);
+
+	check(test_slow.pace_told_us, test_now, "slow told");
+	check(test_fast.pace_told_us, test_now, "fast told");
+	return test_now;
+}
+
+/*
+ * A frame drawn for the fast window while the slow one's image waits keeps the
+ * slow one's telling, and its answer is counted as slow.
+ */
+static void
+case_pending(void)
+{
+	uint64_t told;
+
+	told = both_told();
+	test_now = told + 3000U;
+	commit(&test_fast);
+	test_now = told + 4000U;
+	commit(&test_slow);
+	test_now = told + 5000U;
+	adopt(&test_fast);
+
+	/* The fast window's frame takes the slow one's callbacks too. */
+	test_now = told + 6000U;
+	draw(2U);
+	check(test_slow.pace_told_us, told, "pending keeps the telling");
+	test_now += COST;
+	done(2U);
+
+	/* The slow window's image is taken: its answer is from its first telling. */
+	test_now = told + 14000U;
+	adopt(&test_slow);
+	check(test_compose.pace.answer.told_us, told, "pending answer from");
+	check(test_slow.pace_told_us, 0U, "pending answered");
+
+	/* Told again when the frame is shown, the answer counted once. */
+	test_now = told + INTERVAL;
+	shown(2U);
+	check(test_slow.pace_told_us, told + INTERVAL, "pending told again");
+	test_now = told + 18000U;
+	draw(3U);
+	test_now += COST;
+	done(3U);
+	test_now = told + 2U * INTERVAL;
+	shown(3U);
+
+	check(test_server.perf.pace.samples, 2U, "pending samples");
+	check(test_server.perf.pace.slow, 1U, "pending slow");
+	check(test_server.perf.pace.queued, 0U, "pending queued");
+	check(test_server.perf.pace.lost, 0U, "pending lost");
+}
+
+/* The frame that took the callbacks is shown before the image is taken: the new telling is lost. */
+static void
+case_still_pending(void)
+{
+	uint64_t told;
+
+	told = both_told();
+	test_now = told + 3000U;
+	commit(&test_fast);
+	test_now = told + 4000U;
+	commit(&test_slow);
+	test_now = told + 5000U;
+	adopt(&test_fast);
+	test_now = told + 6000U;
+	draw(2U);
+	test_now += COST;
+	done(2U);
+	test_now = told + INTERVAL;
+	shown(2U);
+	check(test_server.perf.pace.lost, 1U, "still pending lost");
+	check(test_slow.pace_told_us, told, "still pending keeps the telling");
+
+	/* Taken after: measured from the first telling, and only once. */
+	test_now = told + 20000U;
+	adopt(&test_slow);
+	check(test_compose.pace.answer.told_us, told, "still pending answer from");
+	check(test_compose.pace.answer.ready_us, told + 20000U, "still pending answer ready");
+	test_now = told + 22000U;
+	adopt(&test_slow);
+	check(test_compose.pace.answer.ready_us, told + 20000U, "answered once");
+	draw(3U);
+	test_now += COST;
+	done(3U);
+	test_now = told + 2U * INTERVAL;
+	shown(3U);
+
+	check(test_server.perf.pace.samples, 2U, "still pending samples");
+	check(test_server.perf.pace.slow, 1U, "still pending slow");
+	check(test_server.perf.pace.lost, 1U, "still pending lost after");
+}
+
+/* Callbacks of a commit taken before the telling go with a later frame: the telling is lost. */
+static void
+case_taken_before_telling(void)
+{
+	start();
+	commit(&test_slow);
+	adopt(&test_slow);
+	draw(1U);
+	commit(&test_slow);
+	adopt(&test_slow);
+	test_now += COST;
+	done(1U);
+	test_now = 1000000U + INTERVAL;
+	shown(1U);
+	check(test_slow.pace_told_us, test_now, "before: told");
+
+	draw(2U);
+	check(test_server.perf.pace.lost, 1U, "before: lost");
+	check(test_slow.pace_told_us, 0U, "before: forgotten");
+	check(test_slow.pace_number, 2U, "before: told by the later frame");
+}
+
+/* Newer callbacks taken before the telling was made: the older frame's telling is lost. */
+static void
+case_replaced_before_telling(void)
+{
+	start();
+	commit(&test_slow);
+	adopt(&test_slow);
+	draw(1U);
+	commit(&test_slow);
+	adopt(&test_slow);
+	draw(2U);
+	check(test_server.perf.pace.lost, 1U, "replaced: lost");
+	test_now = 1000000U + INTERVAL;
+	shown(1U);
+	check(test_slow.pace_told_us, 0U, "replaced: not told by the older");
+	test_now += INTERVAL;
+	shown(2U);
+	check(test_slow.pace_told_us, test_now, "replaced: told by the newer");
+}
