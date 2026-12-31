@@ -75,7 +75,7 @@
 #define RANDOM_COMMANDS		2000U
 #define LOSS_SEEDS		12U
 #define THREADS			8U
-#define THREAD_SEEDS		4U
+#define THREAD_SEEDS		20U
 #define THREAD_COMMANDS		300U
 
 /* The kinds of a random page: right, wrong, and wrong with a failure put in. */
@@ -1706,7 +1706,9 @@ command_upload(
 	webgpu_client_buffer_release(page->client, &staging);
 
 	/* The copy happens after the encoder's earlier commands, so they are submitted and it follows them. */
-	kept = play->model.poisoned == 0 && play->model.refused == 0;
+	kept = 0;
+	if (play->model.poisoned == 0 && play->model.refused == 0)
+		kept = 1;
 	play_flush(play, 1U, 1U);
 	if (kept) {
 		memset(&op, 0, sizeof(op));
@@ -2215,6 +2217,7 @@ command_dispatch(
 	uint32_t index;
 	uint32_t choice;
 	uint32_t first;
+	uint32_t ends;
 	unsigned at;
 	int current;
 	int sound;
@@ -2232,7 +2235,9 @@ command_dispatch(
 		if (play->groups[index].handle == NULL)
 			continue;
 		current = group_current(play, &play->groups[index]);
-		sound = current != 0 && play->groups[index].invalid == 0 && play->groups[index].conflict == 0;
+		sound = 0;
+		if (current != 0 && play->groups[index].invalid == 0 && play->groups[index].conflict == 0)
+			sound = 1;
 		if (choice <= 2U && sound)
 			group = &play->groups[index];
 		if (choice == 3U && current == 0 && play->groups[index].invalid == 0 && play->groups[index].conflict == 0)
@@ -2299,7 +2304,9 @@ command_dispatch(
 		whole_model_record(&play->model, &op);
 	}
 
-	if (roll(play, 3U) == 0U)
+	/* One dispatch in three is the last of its pass. */
+	ends = roll(play, 3U);
+	if (ends == 0U)
 		play_end_pass(play);
 }
 
@@ -2401,11 +2408,15 @@ command_map(
 	const struct whole_texture *texture;
 	uint32_t level;
 	uint32_t layer;
+	uint32_t pick;
 	unsigned slot;
 	int found;
+	int done;
 
 	play_flush(play, 1U, 1U);
-	if (roll(play, 2U) == 0U) {
+	found = 0;
+	pick = roll(play, 2U);
+	if (pick == 0U) {
 		found = play_pick_buffer(play, &slot);
 		if (found)
 			compare_buffer(play, slot);
@@ -2417,6 +2428,13 @@ command_map(
 			layer = roll(play, texture->layers);
 			compare_texture(play, slot, level, layer);
 		}
+	}
+
+	/* With nothing to read back, the errors raised so far are waited for. */
+	if (!found) {
+		done = page_done(&play->page);
+		if (done == 0)
+			play_fail(play, "the work is not done");
 	}
 
 	compare_errors(play);
@@ -2472,9 +2490,13 @@ play_command(
 	uint32_t pick;
 	int wrong;
 
+	/* One command in ten of a wrong page is given a wrong argument. */
 	wrong = 0;
-	if (play->mode != MODE_RIGHT && roll(play, 10U) == 0U)
-		wrong = 1;
+	if (play->mode != MODE_RIGHT) {
+		pick = roll(play, 10U);
+		if (pick == 0U)
+			wrong = 1;
+	}
 
 	/* The weights of the kinds of command, out of 100. */
 	pick = roll(play, 100U);
@@ -2510,10 +2532,13 @@ play_command(
 		/* A submit, wrong by listing the command buffer twice or submitting it twice. */
 		if (wrong == 0) {
 			play_flush(play, 1U, 1U);
-		} else if (roll(play, 2U) == 0U) {
-			play_flush(play, 2U, 1U);
 		} else {
-			play_flush(play, 1U, 2U);
+			pick = roll(play, 2U);
+			if (pick == 0U) {
+				play_flush(play, 2U, 1U);
+			} else {
+				play_flush(play, 1U, 2U);
+			}
 		}
 	} else {
 		command_map(play);
@@ -2679,6 +2704,7 @@ test_threads(void)
 	unsigned index;
 	unsigned at;
 	int error;
+	int opened;
 
 	started = seconds();
 	for (index = 0U; index < THREADS; index++) {
@@ -2694,7 +2720,8 @@ test_threads(void)
 	memset(words, 0, sizeof(words));
 	for (index = 0U; index < THREADS; index++) {
 		(void)snprintf(origin, sizeof(origin), "https://closing-%u.example", index);
-		if (!page_open(&pages[index], origin))
+		opened = page_open(&pages[index], origin);
+		if (!opened)
 			return;
 		page_buffer(&pages[index], &buffer, pages[index].device, 7U, sizeof(words), WEBGPU_BUFFER_COPY_DST | WEBGPU_BUFFER_COPY_SRC, 0);
 		page_write(&pages[index], buffer.handle, 0U, words, sizeof(words));
