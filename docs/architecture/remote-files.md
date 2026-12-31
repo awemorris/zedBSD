@@ -954,7 +954,9 @@ The parent (`daemon.c`) is one for each user, held by a lock in
 `~/.local/share/keiland/remote/`; a second one ends with 75.  It starts every
 registration that connects at login, listens on `control.sock` there, and tells
 all children when the network comes back or the wall clock jumped (the machine
-slept).  It keeps the file `held` while a registration is there.  With no
+slept).  Login here is the start of a desktop session, whose compositor starts
+the parent while `held` is there; a login through ssh or on a console starts
+nothing.  It keeps the file `held` while a registration is there.  With no
 registration, no child and nobody on the socket for 30 seconds it removes
 `held`, goes on answering for 2 seconds (a client or a new `held` takes the
 ending back) and ends with 0.  On SIGTERM it tells the children, waits up to 9
