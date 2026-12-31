@@ -25,6 +25,7 @@ static __thread int rig_engine_thread;
 
 static int rig_engine_open(struct engine_rig *rig);
 static uint64_t rig_now(void *context);
+static void rig_note(void *context, int what, const struct wb_buffer *site, const struct wb_units *name);
 static int rig_random(void *context, void *bytes, size_t length);
 static int window_ring(void *context);
 static void window_note(struct engine_window *window, struct wb_idb_answer *answer);
@@ -109,6 +110,24 @@ engine_rig_close(
 	rig->store = NULL;
 	pthread_cond_destroy(&rig->changed);
 	pthread_mutex_destroy(&rig->lock);
+}
+
+/*
+ * Gives how often the program was told a note.
+ */
+unsigned long
+engine_rig_told(
+	struct engine_rig *rig)
+{
+	unsigned long told;
+
+	pthread_mutex_lock(&rig->lock);
+
+	told = rig->told;
+
+	pthread_mutex_unlock(&rig->lock);
+
+	return told;
 }
 
 /*
@@ -434,10 +453,39 @@ rig_engine_open(
 	memset(&calls, 0, sizeof(calls));
 	calls.context = rig;
 	calls.random = rig_random;
+	calls.note = rig_note;
 	if (rig->real_clock == 0)
 		calls.now_ms = rig_now;
 	error = wb_idb_engine_open(rig->queue, &calls, &rig->engine);
 	return error;
+}
+
+/* The program's note of the engine: keeps the last one. */
+static void
+rig_note(
+	void *context,
+	int what,
+	const struct wb_buffer *site,
+	const struct wb_units *name)
+{
+	struct engine_rig *rig;
+	size_t length;
+
+	(void)what;
+	rig = context;
+	pthread_mutex_lock(&rig->lock);
+
+	rig->told++;
+	length = site->length;
+	if (length >= sizeof(rig->told_site))
+		length = sizeof(rig->told_site) - 1U;
+	memcpy(rig->told_site, site->data, length);
+	rig->told_site[length] = '\0';
+	rig->told_name = 0;
+	if (name != NULL)
+		rig->told_name = name->length;
+
+	pthread_mutex_unlock(&rig->lock);
 }
 
 /* The bench's clock; a thread other than the owner is counted, and held while the gate is closed. */
@@ -512,8 +560,10 @@ window_note(
 	length = answer->site.length;
 	if (length >= sizeof(window->note_site))
 		length = sizeof(window->note_site) - 1U;
-	memcpy(window->note_site, answer->site.data, length);
+	if (length != 0)
+		memcpy(window->note_site, answer->site.data, length);
 	window->note_site[length] = '\0';
+	window->note_name = answer->name.length;
 	wb_idb_answer_free(answer);
 }
 

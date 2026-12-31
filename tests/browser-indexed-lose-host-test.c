@@ -757,7 +757,11 @@ test_lost_get(void)
 	quiet(&first);
 	quiet(&second);
 	CHECK(first.notes + second.notes == 1U);
-	CHECK(first.note == WB_IDB_NOTE_SET_ASIDE || second.note == WB_IDB_NOTE_SET_ASIDE);
+
+	/* The window of the get is told, and of its own site, by name. */
+	CHECK(first.note == WB_IDB_NOTE_SET_ASIDE);
+	CHECK(strcmp(first.note_site, KEY) == 0 && first.note_name == 1U);
+	CHECK(engine_rig_told(&rig) == 1U);
 
 	/* Empty, with every record kept. */
 	wb_crash_store_read_faults_clear(rig.store);
@@ -1009,7 +1013,10 @@ test_room(void)
 	send_put(&window, 13, 1, 12, STORE, 0, LONG_UNITS);
 	CHECK(expect_key(&window, 13, 2));
 	CHECK(window.notes == 1U && window.note == WB_IDB_NOTE_EVICTED);
-	CHECK(strcmp(window.note_site, KEY_OLD) == 0);
+
+	/* The window is of another site: only the program is told which one went. */
+	CHECK(window.note_site[0] == '\0' && window.note_name == 0U);
+	CHECK(engine_rig_told(&rig) == 1U && strcmp(rig.told_site, KEY_OLD) == 0);
 	send_put(&window, 14, 1, 12, STORE, 0, 10);
 	CHECK(expect_key(&window, 14, 3));
 	send_plain(&window, WB_IDB_REQUEST_COMMIT, 1, 12);

@@ -53,6 +53,9 @@ struct engine_rig {
 	int gated;				/* other threads stop at their next read of the clock */
 	int held;				/* one is stopped there */
 	unsigned long clock_reads;		/* reads by other threads */
+	unsigned long told;			/* notes the program was told */
+	char told_site[64];			/* the storage key of the last one, cut off when longer */
+	size_t told_name;			/* the units of its database name */
 };
 
 /*
@@ -71,6 +74,7 @@ struct engine_window {
 	unsigned long notes;			/* NOTE answers passed over */
 	int note;				/* of the last one (WB_IDB_NOTE_*) */
 	char note_site[64];			/* its storage key, cut off when longer */
+	size_t note_name;			/* the units of its database name */
 };
 
 /*
@@ -101,6 +105,12 @@ void engine_rig_gate(struct engine_rig *rig, int gated);
 
 /* Waits until a thread is held at the gate; returns 1, or 0 when none came in time. */
 int engine_rig_wait_held(struct engine_rig *rig);
+
+/*
+ * Gives how often the engine told the program a note; the last one is in
+ * told_site and told_name, read while the engine does nothing.
+ */
+unsigned long engine_rig_told(struct engine_rig *rig);
 
 /* Gives how often threads other than the owner read the clock. */
 unsigned long engine_rig_clock_reads(struct engine_rig *rig);

@@ -166,7 +166,9 @@ ends as quota exceeded, and the first time in a run of the engine all that no
 page can see is removed, so that later transactions can go through. A closing
 engine does neither. What the store tells of (a database set aside, a storage
 key removed) is a `NOTE` answer to the window whose request is carried out,
-otherwise to one of the storage key it names.
+otherwise to one of the storage key it names; a window of another storage key
+is told neither that key nor the database's name, so that no page learns of
+another site. The program's own note gets both.
 
 One process writes a storage directory: the files backend takes a lock on it
 (`storage/files.c`, the file `lock` beside the records' directories), so a
