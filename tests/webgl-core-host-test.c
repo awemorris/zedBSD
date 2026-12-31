@@ -17,6 +17,7 @@
 
 #include "gpu/share.h"
 #include "paint/shared-image.h"
+#include "userland/tests/browser-threads/threads-posix.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -136,6 +137,13 @@ main(
 	struct reader reader;
 	struct gpu_share *share;
 	int error;
+
+	/* The program's threads, with which the process's table of GPU sessions is locked. */
+	error = browser_threads_set(browser_threads_posix());
+	if (error != 0) {
+		printf("browser_threads_set: %s\n", strerror(error));
+		return 1;
+	}
 
 	/* The page's device and the maker on it. */
 	error = reader_open(&reader);
@@ -327,6 +335,7 @@ test_sessions(
 	struct webgl_session *other;
 	struct webgl_session *ninth;
 	struct webgl_session *stranger;
+	struct gpu_session_place places[GPU_SESSIONS];
 	struct opened opened;
 	struct made made;
 	pthread_t thread;
@@ -399,6 +408,26 @@ test_sessions(
 	sessions[3] = ninth;
 	for (index = 0U; index < WEBGL_SESSIONS; index++)
 		webgl_session_close(sessions[index]);
+
+	/* The places are the process's: those another layer holds leave none for WebGL, and a site that lost one is refused. */
+	opens = 0U;
+	for (index = 0U; index < GPU_SESSIONS; index++) {
+		error = gpu_session_take("https://other.example", &places[index]);
+		if (error == 0)
+			opens++;
+	}
+	check(opens == GPU_SESSIONS, "the places of the process are taken");
+	error = webgl_session_open(share, share, "https://a.example", &first);
+	check(error == EBUSY && first == NULL, "no place is left for a WebGL session");
+	for (index = 0U; index < GPU_SESSIONS; index++)
+		gpu_session_give(&places[index]);
+	gpu_session_blame("https://lost.example");
+	error = webgl_session_open(share, share, "https://lost.example", &first);
+	check(error == EPERM && first == NULL, "a site that lost a session is refused");
+	gpu_session_forgive("https://lost.example");
+	error = webgl_session_open(share, share, "https://lost.example", &first);
+	check(error == 0, "a reload of its page lets it open again");
+	webgl_session_close(first);
 }
 
 /* Contexts of both versions with each attribute, which are really given. */
