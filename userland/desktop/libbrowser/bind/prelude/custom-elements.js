@@ -14,22 +14,24 @@
     var MAP_GET_METHOD = SAFE_MAP.prototype.get;
     // What one registry keeps: its definitions by name (a table without a prototype, read at every createElement, and their
     // number) and by class, the promises of whenDefined, whether it is one a page made (scoped) and whether a define() of it
-    // is reading its class.
+    // is reading its class, and, for a scoped one, the documents its nodes were connected in, in the order they came (by weak
+    // references, so that a registry does not keep a frame's document alive).
     function registryState(scoped) {
       var byCtor = new SAFE_MAP();
       // Read at every construction, by a method of the map's own, which a page cannot replace and which costs no bound call.
       OBJECT_DEFINE_PROPERTY(byCtor, 'get', { __proto__: null, value: MAP_GET_METHOD });
-      return { __proto__: null, byName: OBJECT_CREATE(null), count: 0, byCtor: byCtor, waiting: new SAFE_MAP(), scoped: scoped, running: false, object: null, operations: null };
+      return { __proto__: null, byName: OBJECT_CREATE(null), count: 0, byCtor: byCtor, waiting: new SAFE_MAP(), scoped: scoped, running: false, object: null, operations: null, documents: [] };
     }
     // The states of the registries this window's prelude made, by their objects.
     var STATES = new SAFE_WEAK_MAP();
-    // What the windows of one tree share: whether a scoped registry has a definition (then an element's registry is looked at
-    // even for a name the window's global one does not define), and the registries that are running a class's constructor
+    // What the windows of one tree share: whether a scoped registry was made (then where its nodes are connected is noted),
+    // whether one has a definition (then an element's registry is looked at even for a name the window's global one does not
+    // define), and the registries that are running a class's constructor
     // (HTML's active custom element constructor map, kept as a stack of depth entries: the last one of a class is its value,
     // and putting one on and taking it off costs little for each element made).
     var AGENT = WEAK_MAP_GET(REGISTRY, REGISTRY);
     if (AGENT === undefined) {
-      AGENT = { __proto__: null, scoped: false, depth: 0, classes: OBJECT_CREATE(null), operations: OBJECT_CREATE(null) };
+      AGENT = { __proto__: null, made: false, scoped: false, depth: 0, classes: OBJECT_CREATE(null), operations: OBJECT_CREATE(null) };
       WEAK_MAP_SET(REGISTRY, REGISTRY, AGENT);
     }
     var globalState = registryState(false);
@@ -299,14 +301,36 @@
     // shadow-including tree order, closed shadow trees too.  With sweep, each shadow root met is watched first.
     function concerned(root, name, sweep) {
       var roots = sweep ? [] : undefined, list = native.customTree(root, name, roots), i;
-      for (i = 0; sweep && i < roots.length; i++) watch(roots[i]);
+      for (i = 0; sweep && i < roots.length; i++) {
+        watch(roots[i]);
+        if (AGENT.made && isConnectedGet(roots[i])) place(roots[i]);
+      }
       return list;
     }
     function walk(root, visit) {
       var list, i;
-      if (globalState.count === 0 && !AGENT.scoped) return;
+      if (globalState.count === 0 && !AGENT.made) return;
       list = concerned(root, null, true);
       for (i = 0; i < list.length; i++) visit(list[i]);
+    }
+    // The operations of the registry an element or a shadow root has when that is a scoped one (of this window or another);
+    // null otherwise.
+    function scopedOf(node) {
+      var chosen = native.customRegistry(node), operations;
+      if (chosen === null || chosen === globalState.object) return null;
+      operations = operationsOf(chosen);
+      return operations === null || !operations.scoped ? null : operations;
+    }
+    // Notes the document a node of a scoped registry is connected in, where a later define() of the registry upgrades.
+    function place(node) {
+      var operations = scopedOf(node);
+      if (operations !== null) operations.placed(ownerDocumentGet(node));
+      return operations;
+    }
+    // Watches the document of a node that was given a scoped registry, when it is not this window's own.
+    function join(node) {
+      var operations = scopedOf(node), owner = ownerDocumentGet(node);
+      if (operations !== null && owner !== document) operations.join(owner);
     }
     // The state of the registry an element has, when this window's prelude made that registry; undefined otherwise.
     function stateOf(element) {
@@ -341,7 +365,30 @@
     function ours(e) { return !!e._ce && !!WEAK_MAP_GET(CE_PRIVATE, e._ce); }
     // Only the elements of this window's registries are upgraded: one with no browsing context (createHTMLDocument, DOMParser)
     // has the null registry and another window's has its own, though a built element moved into it still hears of its connection.
-    function connectedTree(root) { walk(root, function (e) { upgradeOwn(e); if (ours(e)) { append(touched, e); if (isConnectedGet(e)) connect(e); } }); }
+    function connectedTree(root) {
+      walk(root, function (e) {
+        var operations;
+        // An element of a scoped registry notes where it is connected and is upgraded by that registry, of any window.
+        if (AGENT.made && isConnectedGet(e)) {
+          operations = place(e);
+          if (operations !== null) operations.tryUpgrade(e);
+        }
+        upgradeOwn(e);
+        if (ours(e)) { append(touched, e); if (isConnectedGet(e)) connect(e); }
+      });
+    }
+    // A tree that a call moved to a document this observer did not watch when its nodes were put in: each scoped one there notes
+    // that document, which is watched from now on.
+    function movedAway(root) {
+      walk(root, function (e) {
+        var operations;
+        if (!isConnectedGet(e)) return;
+        operations = place(e);
+        if (operations === null) return;
+        watchDocument(ownerDocumentGet(e));
+        operations.tryUpgrade(e);
+      });
+    }
     function disconnectedTree(root) { walk(root, function (e) { if (ours(e)) { append(touched, e); disconnect(e); } }); }
     // A tree that moved inside its document: each built element hears of the move, or, without a callback for it, that it left and came back.
     function movedTree(root) {
@@ -380,6 +427,11 @@
         if (type === 'adopted') {
           n = target;
           if (ours(n)) { watchDocument(recordNext(r)); callback(n, 'adoptedCallback', [recordPrevious(r), recordNext(r)]); append(touched, n); }
+          // One of a scoped registry went to a document that may not be watched: where it is connected there is noted.
+          if (AGENT.made && scopedOf(n) !== null) {
+            watchDocument(recordNext(r));
+            if (isConnectedGet(n)) place(n).tryUpgrade(n);
+          }
           continue;
         }
         if (type === 'moved') { movedTree(target); continue; }
@@ -389,7 +441,11 @@
         // A copy or a parsed fragment a call made: its elements are built before the call returns.
         if (type === 'made') { upgradeTree(target); continue; }
         removed = recordRemoved(r);
-        for (j = 0; j < listLength(removed); j++) if (nodeTypeGet(removed[j]) === 1) disconnectedTree(removed[j]);
+        for (j = 0; j < listLength(removed); j++) {
+          if (nodeTypeGet(removed[j]) !== 1) continue;
+          disconnectedTree(removed[j]);
+          if (AGENT.made && ownerDocumentGet(removed[j]) !== (nodeTypeGet(target) === 9 ? target : ownerDocumentGet(target))) movedAway(removed[j]);
+        }
         added = recordAdded(r);
         for (j = 0; j < listLength(added); j++) if (nodeTypeGet(added[j]) === 1 && isConnectedGet(added[j])) connectedTree(added[j]);
       }
@@ -422,6 +478,13 @@
       if (watching) return;
       watching = true;
       watch(document);
+    }
+    // For the nodes of a scoped registry, which may be connected before any definition: the observer becomes the window's custom
+    // elements' one (its records are delivered where the change's call ends) and watches the document.
+    function watchForScoped() {
+      if (watching) return;
+      native.customAttributes(observer, filterNames);
+      startWatching();
     }
     // observedAttributes as strings: an array by its elements (as Chromium reads one, not through an iterator a page may replace),
     // anything else by Array.from.
@@ -508,13 +571,60 @@
       // A definition with form callbacks has the changes of its elements' forms recorded.
       if (form && (typeof callbacks.formAssociatedCallback === 'function' || typeof callbacks.formResetCallback === 'function' || typeof callbacks.formDisabledCallback === 'function')) native.customForms();
       startWatching();
-      // The candidates are the elements of the name only; the shadow roots are met (and watched) by the first definition's walk and by the ones that add a name.
-      found = concerned(document, name, !swept || grown);
-      swept = true;
-      for (i = 0; i < found.length; i++) {
-        if (!found[i]._ce && stateOf(found[i]) === state) upgrade(state, found[i]);
+      if (state.scoped) upgradePlaced(state, name);
+      else {
+        // The candidates are the elements of the name only; the shadow roots are met (and watched) by the first definition's walk and by the ones that add a name.
+        found = concerned(document, name, !swept || grown);
+        swept = true;
+        for (i = 0; i < found.length; i++) {
+          if (!found[i]._ce && stateOf(found[i]) === state) upgrade(state, found[i]);
+        }
       }
       if (MAP_HAS(state.waiting, name)) { MAP_GET(state.waiting, name).resolve(ctor); MAP_DELETE(state.waiting, name); }
+    }
+    // The documents a scoped registry's nodes were connected in that are still alive, oldest first; the others are forgotten.
+    function placedDocuments(state) {
+      var list = state.documents, kept = [], documents = [], i, held;
+      for (i = 0; i < list.length; i++) {
+        held = WEAK_REF_DEREF(list[i]);
+        if (held === undefined) continue;
+        append(kept, list[i]);
+        append(documents, held);
+      }
+      state.documents = kept;
+      return documents;
+    }
+    // Adds a document to the end of a scoped registry's documents, unless it is one of them.
+    function placed(state, owner) {
+      var list = state.documents, i;
+      for (i = 0; i < list.length; i++) if (WEAK_REF_DEREF(list[i]) === owner) return;
+      append(list, new SAFE_WEAK_REF(owner));
+    }
+    // A scoped definition upgrades the elements of its registry in its documents, one document after another, each in
+    // shadow-including tree order.
+    function upgradePlaced(state, name) {
+      var documents = placedDocuments(state), i, j, found;
+      for (i = 0; i < documents.length; i++) {
+        watchDocument(documents[i]);
+        found = concerned(documents[i], name, true);
+        for (j = 0; j < found.length; j++) {
+          if (!found[j]._ce && stateOf(found[j]) === state) upgrade(state, found[j]);
+        }
+      }
+    }
+    // initialize(root): gives root and the elements of its tree with the null registry this registry, and upgrades those of them
+    // that have it, connected or not.  The global registry takes only trees of the documents that have it.
+    function initialize(state, root) {
+      var type = nodeTypeGet(root), owner = type === 9 ? root : ownerDocumentGet(root), found, i;
+      if (!state.scoped && (type === 9 || native.customRegistry(owner) !== state.object))
+        throw new SAFE_DOM_EXCEPTION("Failed to execute 'initialize' on 'CustomElementRegistry': the global registry initializes only its document's trees", 'NotSupportedError');
+      // All are found before the first is upgraded, whose constructor may change the tree.
+      found = native.registryInitialize(root, state.object);
+      if (state.scoped) {
+        if (isConnectedGet(root)) placed(state, owner);
+        if (owner !== document) watchDocument(owner);
+      }
+      for (i = 0; i < found.length; i++) if (!found[i]._ce) upgrade(state, found[i]);
     }
     // The window has one global registry, and a page may make scoped ones.  An operation works on the registry it is called on,
     // of this window or of another, and refuses another value.
@@ -523,6 +633,8 @@
         // Scoped registries are shown only where every one of their members is.
         if (!SCOPED) throw illegalConstructor('CustomElementRegistry', new.target);
         publishRegistry(registryState(true), this);
+        AGENT.made = true;
+        watchForScoped();
       }
     }
     function operationsOf(value) {
@@ -573,7 +685,10 @@
           if (element._ce || namespaceGet(element) !== NS || state.byName[localNameGet(element)] === undefined) return element;
           return make(state, element, sync, REFLECT_APPLY(documentOf, element, []));
         },
-        tryUpgrade: function (e) { upgrade(state, e); }
+        tryUpgrade: function (e) { upgrade(state, e); },
+        initialize: function (root) { initialize(state, root); },
+        join: function (owner) { watchDocument(owner); },
+        placed: function (owner) { placed(state, owner); }
       };
     }
     // Makes object the registry of state: its methods find the state, and the DOM's nodes name it.
@@ -594,6 +709,7 @@
       try { needs(1, arguments.length, 'whenDefined'); } catch (e) { return PROMISE_REJECT(e); }
       return operations.whenDefined(name);
     } }.whenDefined);
+    if (SCOPED) def(CustomElementRegistry.prototype, 'initialize', { initialize(root) { var operations = registryOf(this); needs(1, arguments.length, 'initialize'); operations.initialize(root); } }.initialize);
     tag(CustomElementRegistry, 'CustomElementRegistry');
     def(g, 'CustomElementRegistry', CustomElementRegistry);
     var registry = OBJECT_CREATE(CustomElementRegistry.prototype);
@@ -636,6 +752,7 @@
       element = REFLECT_APPLY(original, doc, args);
       chosen = value === undefined ? documentRegistry : value;
       if (chosen !== documentRegistry) native.setCustomRegistry(element, chosen);
+      if (AGENT.made) join(element);
       operations = chosen === null ? null : operationsOf(chosen);
       if (operations === null || (value === undefined && doc !== document && !operations.scoped)) return element;
       return operations.make(element, method);
@@ -647,7 +764,9 @@
     // scoped registry of that document builds it.
     function builtElsewhere(doc, element, method) {
       var chosen = native.customRegistry(doc), operations = chosen === null ? null : operationsOf(chosen);
-      return operations === null || !operations.scoped ? element : operations.make(element, method);
+      if (operations === null || !operations.scoped) return element;
+      operations.join(doc);
+      return operations.make(element, method);
     }
     def(g.Document.prototype, 'createElement', function createElement(localName) {
       var element, options;
@@ -684,8 +803,19 @@
     if (importDescriptor && typeof importDescriptor.value === 'function') {
       var importNodeOriginal = importDescriptor.value;
       importDescriptor.value = { importNode: function importNode(node) {
-        var imported = REFLECT_APPLY(importNodeOriginal, this, arguments);
-        if (this === document && (globalState.count !== 0 || AGENT.scoped) && imported) upgradeTree(imported);
+        var options, value, selfOnly, imported;
+        // Where scoped registries are shown, an options object's members are read here; a boolean goes to the native as it is.
+        if (SCOPED && arguments.length >= 2 && arguments[1] !== null && (typeof arguments[1] === 'object' || typeof arguments[1] === 'function')) {
+          options = arguments[1];
+          selfOnly = !!options.selfOnly;
+          value = registryOption(options, 'importNode', 'Document', 'ImportNodeOptions');
+          if (value === null)
+            throw new SAFE_TYPE_ERROR("Failed to execute 'importNode' on 'Document': Failed to read the 'customElementRegistry' property from 'ImportNodeOptions': Failed to convert value to 'CustomElementRegistry'.");
+          if (value !== undefined) refuseForeign(value, native.customRegistry(this), 'importNode', 'Document');
+          imported = native.importNode(this, node, !selfOnly, value);
+        } else imported = REFLECT_APPLY(importNodeOriginal, this, arguments);
+        // The copy's elements are built in this document, and in another one when a scoped registry may build them.
+        if (imported && (globalState.count !== 0 || AGENT.scoped) && (this === document || AGENT.scoped)) upgradeTree(imported);
         return imported;
       } }.importNode;
       OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'importNode', importDescriptor);
@@ -765,6 +895,10 @@
       root = REFLECT_APPLY(attach, this, arguments);
       if (SCOPED && value !== undefined && !had && value !== documentRegistry) native.setCustomRegistry(root, value);
       watch(root);
+      if (AGENT.made) {
+        join(root);
+        if (isConnectedGet(root)) place(root);
+      }
       return root;
     });
     // The parser builds the elements of the definitions it has when it reads them; the rest are upgraded once it is done, which

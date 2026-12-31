@@ -3754,6 +3754,13 @@ loader_finish(
 		return EPERM;
 	}
 
+	/* The fragment of this URL goes on when the next has none. */
+	error = net_http_redirect_fragment(&request->url, &next);
+	if (error != 0) {
+		net_url_release(&next);
+		return error;
+	}
+
 	/* A 303, or a 301 or 302 of a POST, is asked again with GET and no body; the others keep their method. */
 	post = 0;
 	if (request->method != NULL)

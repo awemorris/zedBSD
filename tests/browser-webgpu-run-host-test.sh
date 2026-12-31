@@ -49,14 +49,15 @@ sources="
 tests/browser-webgpu-run-host-test.c
 tests/browser-webgpu-run-submit-cases.c
 tests/browser-webgpu-run-thread-cases.c
+$directory/webgpu/binder.c
 tests/browser-webgpu-run-sets-cases.c
 tests/browser-webgpu-run-compute-cases.c
-$directory/webgpu/binder.c
 $directory/webgpu/buffer.c
 $directory/webgpu/client.c
 $directory/webgpu/client-buffer.c
 $directory/webgpu/compute-pass.c
 $directory/webgpu/compute-pipeline.c
+$directory/webgpu/render-pipeline.c
 $directory/webgpu/layout-default.c
 $directory/webgpu/stage.c
 $directory/webgpu/device.c
@@ -87,6 +88,8 @@ $directory/webgpu/copy-texture.c
 $directory/webgpu/write-texture.c
 $directory/webgpu/submit.c
 $directory/webgpu/set-form.c
+$directory/webgpu/target.c
+$directory/webgpu/vertex.c
 $directory/wgsl/lexer.c
 $directory/wgsl/number.c
 $directory/wgsl/template.c

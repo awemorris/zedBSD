@@ -12,10 +12,12 @@
  * drawing points.  Each override gets a value picked from the source's bytes,
  * or none.  The translation must answer 0, EINVAL, ENOTSUP or ENOMEM,
  * and each module it gives must be valid SPIR-V for Vulkan 1.0 with every
- * index into memory held below a bound.
+ * index into memory held below a bound.  The drivers' front ends read each
+ * module too; they may refuse it, but must not fault.
  */
 
 #include "browser-wgsl-emit-chain.h"
+#include "browser-wgsl-emit-front.h"
 
 #include "wgsl/emit.h"
 
@@ -100,6 +102,9 @@ fuzz_entry(
 	spv_diagnostic diagnostic;
 	spv_result_t result;
 	const char *why;
+	const char *driver;
+	const char *reason;
+	int stage;
 	int status;
 
 	/* Each resource and each pair of a texture and a sampler at its own place. */
@@ -145,6 +150,16 @@ fuzz_entry(
 		fprintf(stderr, "unheld index: %s\n", why);
 		abort();
 	}
+
+	/* The drivers' front ends, which may refuse it. */
+	stage = EMIT_STAGE_COMPUTE;
+	if (entry->shader == WGSL_SHADER_VERTEX)
+		stage = EMIT_STAGE_VERTEX;
+	if (entry->shader == WGSL_SHADER_FRAGMENT)
+		stage = EMIT_STAGE_FRAGMENT;
+	driver = NULL;
+	reason = NULL;
+	(void)emit_front_read(emitted.words, emitted.count, stage, &driver, &reason);
 	wgsl_emitted_release(&emitted);
 }
 

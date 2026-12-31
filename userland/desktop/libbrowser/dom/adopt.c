@@ -211,6 +211,7 @@ adopt_tree(
 	int related;
 	struct dom_document *target;
 	struct dom_element *host;
+	uint32_t flags;
 
 	for (walk = node; walk != NULL; walk = adopt_next(node, walk)) {
 		/* A node goes where its parent went (the walk visits a parent first); a template's contents go to its template's owner document. */
@@ -267,6 +268,13 @@ adopt_tree(
 					}
 				}
 			}
+
+			/* A registry of the node's or its parent's own decides which one the node has in the new Document. */
+			flags = walk->flags;
+			if (walk->parent != NULL)
+				flags |= walk->parent->flags;
+			if ((flags & DOM_NODE_REGISTRY_OWN) != 0U)
+				dom_registry_adopt(walk);
 
 			/* Publish the owner only after all subscriptions follow the destination. */
 			walk->document = target;

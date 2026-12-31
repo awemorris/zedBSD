@@ -87,8 +87,18 @@ if [ -n "$fuzz" ]; then
 		'workgroupBarrier();' 'storageBarrier();' 'workgroupUniformLoad(&' 'arrayLength(&' '@builtin(workgroup_id)'; do
 		printf '"%s"\n' "$word" >> "$out/dict"
 	done
+	# The drivers' front ends, to find faults in what they read.
+	mkdir -p "$out/fuzz-objects" || fail "mkdir"
+	covered="-O1 -g -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all"
+	${CC:-clang} -std=c11 -D_GNU_SOURCE $covered -Isrc -Iinclude -I. -c -o "$out/fuzz-objects/front.o" \
+		tests/browser-wgsl-emit-front.c > "$out/fuzz-build.log" 2>&1 || { cat "$out/fuzz-build.log"; fail "build"; }
+	for source in $powervr/*.c; do
+		object=$out/fuzz-objects/$(basename "$source" .c).o
+		${CC:-clang} -std=c11 -D_GNU_SOURCE $covered -Isrc -Iinclude -c -o "$object" "$source" \
+			>> "$out/fuzz-build.log" 2>&1 || { cat "$out/fuzz-build.log"; fail "build"; }
+	done
 	${CC:-clang} $language -O1 -g -Wall -Wextra -Werror -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
-		tests/browser-wgsl-emit-fuzz.c tests/browser-wgsl-emit-chain.c $sources "$tools" -lstdc++ -lm -o "$out/fuzz" > "$out/fuzz-build.log" 2>&1 ||
+		tests/browser-wgsl-emit-fuzz.c tests/browser-wgsl-emit-chain.c $sources "$out"/fuzz-objects/*.o "$tools" -lstdc++ -lm -o "$out/fuzz" >> "$out/fuzz-build.log" 2>&1 ||
 		{ cat "$out/fuzz-build.log"; fail "libFuzzer does not link here"; }
 	ASAN_OPTIONS=detect_leaks=1 timeout $((fuzz + 120)) "$out/fuzz" -max_total_time="$fuzz" -max_len=4096 -dict="$out/dict" \
 		-artifact_prefix="$out/" "$out/corpus" > "$out/fuzz.log" 2>&1
@@ -230,9 +240,56 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -DVM_HEAP_NEW=1 $sanitize -Wall -Wextra -Werr
 	tests/browser-wgsl-emit-sample-cases.c \
 	tests/browser-wgsl-emit-texel-cases.c \
 	tests/browser-wgsl-emit-override-cases.c \
+	tests/browser-wgsl-emit-whole-cases.c \
 	tests/browser-wgsl-emit-chain.c \
 	tests/browser-wgsl-emit-device.c \
 	$objects "$out"/objects/*.o -lvulkan -lm -pthread >> "$out/test-build.log" 2>&1 ||
+	{ cat "$out/test-build.log"; fail "build"; }
+
+# Every correct module of the tests of the check and the validation: those tests, linked with a reader that keeps each
+# source, run once (their own checks are not this test's, and fail where the allocator is not theirs).
+mkdir -p "$out/collect" || fail "mkdir"
+collect="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -O1 -I. -I$directory -Itests -pthread"
+kept=
+for source in $plain $wrapped; do
+	case $source in
+	wgsl/emit*|wgsl/override.c|wgsl/entry.c) continue ;;
+	esac
+	object=$out/collect/$(echo "${source%.c}" | tr / -).o
+	${CC:-cc} $collect -c "$directory/$source" -o "$object" >> "$out/test-build.log" 2>&1 ||
+		{ cat "$out/test-build.log"; fail "build"; }
+	kept="$kept $object"
+done
+${CC:-cc} $collect -c "$directory/wgsl/entry.c" -o "$out/collect/wgsl-entry.o" >> "$out/test-build.log" 2>&1 ||
+	{ cat "$out/test-build.log"; fail "build"; }
+kept="$kept $out/collect/wgsl-entry.o tests/browser-wgsl-emit-whole-collect.c -Wl,--wrap=wgsl_module_read -lm"
+for program in declare expression; do
+	${CC:-cc} $collect tests/browser-wgsl-$program-host-test.c tests/browser-wgsl-$program-fuzz.c $kept \
+		-o "$out/collect/$program" >> "$out/test-build.log" 2>&1 || { cat "$out/test-build.log"; fail "build"; }
+done
+cases=
+for case in flow attribute uses entry alias uniform uniform-flow; do
+	cases="$cases tests/browser-wgsl-validate-$case-cases.c"
+done
+${CC:-cc} $collect tests/browser-wgsl-validate-host-test.c tests/browser-wgsl-validate-fuzz.c $cases \
+	tests/browser-wgsl-validate-uniform-run.c $kept -o "$out/collect/validate" >> "$out/test-build.log" 2>&1 ||
+	{ cat "$out/test-build.log"; fail "build"; }
+sources=$(mktemp -d "$out/sources.XXXXXX") || exit 1
+for program in declare expression validate; do
+	WGSL_COLLECT_DIR=$sources timeout 600 "$out/collect/$program" > "$out/collect/$program.log" 2>&1
+done
+export WGSL_COLLECT_DIR=$sources
+
+# The time and memory of large modules, without the sanitizers.
+mkdir -p "$out/time" || fail "mkdir"
+timed="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -O2 -I. -I$directory"
+${CC:-cc} $timed -Wall -Wextra -Werror -c tests/browser-wgsl-emit-time.c -o "$out/time/main.o" >> "$out/test-build.log" 2>&1 ||
+	{ cat "$out/test-build.log"; fail "build"; }
+timed_sources="$glsl/module.c $glsl/arena.c"
+for source in $plain $wrapped $effects; do
+	timed_sources="$timed_sources $directory/$source"
+done
+${CC:-cc} $timed -w "$out/time/main.o" $timed_sources -o "$out/time/time" -lm >> "$out/test-build.log" 2>&1 ||
 	{ cat "$out/test-build.log"; fail "build"; }
 
 # The run, on lavapipe.
@@ -243,6 +300,7 @@ directory=$(mktemp -d "$out/modules.XXXXXX") || exit 1
 ASAN_OPTIONS=detect_leaks=1 timeout 600 "$out/test" "$directory" "$shaders" > "$out/test.log" 2>&1
 status=$?
 cat "$out/test.log"
+timeout 600 "$out/time/time" "$directory" || { echo "FAIL the large modules"; status=1; }
 grep -qE 'ERROR: (Address|Leak)Sanitizer|runtime error:' "$out/test.log" && status=1
 
 # Every module is valid SPIR-V for Vulkan 1.0.
