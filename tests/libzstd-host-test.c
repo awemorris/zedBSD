@@ -11,10 +11,15 @@
  *
  *   libzstd-host-test                                        the tests
  *   libzstd-host-test --stream IN OUT IN_STEP OUT_STEP LOG   decodes a file
+ *   libzstd-host-test --pairs LIST                           decodes many files
  *   libzstd-host-test --cut IN EXPECTED                      every truncation
+ *   libzstd-host-test --flip IN EXPECTED PART PARTS          every flipped bit
+ *   libzstd-host-test --time IN                              the decoding speed
  *
  * In --stream a step of 0 is everything at once and a LOG of 0 is the default
- * window limit; the peak of the memory the library held goes to stderr.
+ * window limit, OUT may be - for standard output, and the peak of the memory
+ * the library held goes to stderr.  Each line of --pairs is FRAME EXPECTED
+ * IN_STEP.  --flip flips the bits whose number is PART modulo PARTS.
  *
  * The program is linked with --wrap of the allocator so that an allocation
  * can be made to fail and what the library holds can be counted.
@@ -25,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <zstd/zstd.h>
 
@@ -126,8 +132,94 @@ static const unsigned char bad_size_blocks[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x80, 0
 static const unsigned char bad_size_large[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x80, 0x00, 0x06, 0x00, 0x00, 0x00, 0x29, 0x00, 0x00, 'h', 'e', 'l', 'l', 'o' };
 static const unsigned char bad_checksum[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x24, 0x03, 0x19, 0x00, 0x00, 'a', 'b', 'c', 0x98, 0x09, 0x77, 0xad };
 
-/* A compressed block of no literals and no sequences, which this decoder does not read yet. */
+/* A compressed block of no literals and no sequences: nothing. */
 static const unsigned char packed_empty[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x00, 0x15, 0x00, 0x00, 0x00, 0x00 };
+
+/* Raw literals "abc" and no sequences, the count 0 written in 1 and in 2 bytes. */
+static const unsigned char no_sequences_one[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x03, 0x2d, 0x00, 0x00, 0x18, 'a', 'b', 'c', 0x00 };
+static const unsigned char no_sequences_two[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x03, 0x35, 0x00, 0x00, 0x18, 'a', 'b', 'c', 0x80, 0x00 };
+
+/*
+ * One sequence with the three codes each one symbol (modes 0x54): 3 literals
+ * "abc", offset code 2 whose two bits 10 make the value 6, so the distance 3,
+ * and a match of 3.
+ */
+static const unsigned char one_sequence[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x06, 0x55, 0x00, 0x00, 0x18, 'a', 'b', 'c', 0x01, 0x54, 0x03, 0x02, 0x00, 0x06 };
+
+/* The same with the bits 00 (distance 1) and the match code 7 (length 10): the match overlaps itself. */
+static const unsigned char overlapping[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x0d, 0x55, 0x00, 0x00, 0x18, 'a', 'b', 'c', 0x01, 0x54, 0x03, 0x02, 0x07, 0x04 };
+
+/*
+ * Repeat offsets over three blocks; the history of offsets starts as 1, 4, 8.
+ * Block 1: 8 literals, offset value 7 (distance 4), match 3.  Block 2: no
+ * literals, three matches of 3 with offset values 2, 3, 2, which with no
+ * literals mean the third offset (4), the first minus 1 (3) and the third
+ * again (4).  Block 3: two sequences of 1 literal and a match of 3 with the
+ * values 2 (the second offset, 3) and 3 (the third offset, 4).
+ */
+static const unsigned char repeats[] = {
+	0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x1c,
+	0x7c, 0x00, 0x00, 0x40, 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 0x01, 0x54, 0x08, 0x02, 0x00, 0x07,
+	0x3c, 0x00, 0x00, 0x00, 0x03, 0x54, 0x00, 0x01, 0x00, 0x0a,
+	0x4d, 0x00, 0x00, 0x10, 'x', 'y', 0x02, 0x54, 0x01, 0x01, 0x00, 0x05
+};
+
+/*
+ * Huffman literals: the tree of the weights 4, 3, 2, 0, 1 and the deduced 1,
+ * written directly; the codes are 0:1, 1:01, 2:001, 4:0000, 5:0001, so the
+ * stream 10 0d is the symbols 0, 1, 5, 4.
+ */
+static const unsigned char huffman_one[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x04, 0x55, 0x00, 0x00, 0x42, 0x80, 0x01, 0x84, 0x43, 0x20, 0x10, 0x10, 0x0d, 0x00 };
+
+/*
+ * Four streams of two symbols each with the same tree, a stored block, and a
+ * block that uses the tree again (the symbols 0, 0).
+ */
+static const unsigned char huffman_four[] = {
+	0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x0b,
+	0x9c, 0x00, 0x00, 0x86, 0xc0, 0x03, 0x84, 0x43, 0x20, 0x10, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x07, 0x15, 0x49, 0x01, 0x01, 0x00,
+	0x08, 0x00, 0x00, 'Z',
+	0x2d, 0x00, 0x00, 0x23, 0x40, 0x00, 0x07, 0x00
+};
+
+static const unsigned char content_abcabc[] = { 'a', 'b', 'c', 'a', 'b', 'c' };
+static const unsigned char content_overlap[] = { 'a', 'b', 'c', 'c', 'c', 'c', 'c', 'c', 'c', 'c', 'c', 'c', 'c' };
+static const unsigned char content_repeats[] = "ABCDEFGHEFGHEFHEFFHExHExyHEx";
+static const unsigned char content_huffman_one[] = { 0, 1, 5, 4 };
+static const unsigned char content_huffman_four[] = { 0, 0, 1, 1, 2, 2, 4, 5, 'Z', 0, 0 };
+
+/* A frame of one compressed block with a window of 1 KB, the block's bytes after it. */
+#define PACKED(size_low)	0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00, (unsigned char)((size_low) << 3 | 5), 0x00, 0x00
+
+/* A tree used again before any tree, tables used again before any tables, and a reserved bit of the modes. */
+static const unsigned char bad_no_tree[] = { PACKED(5), 0x13, 0x40, 0x00, 0x01, 0x00 };
+static const unsigned char bad_no_tables[] = { PACKED(4), 0x00, 0x01, 0xfc, 0x01 };
+static const unsigned char bad_modes_bit[] = { PACKED(10), 0x18, 'a', 'b', 'c', 0x01, 0x55, 0x03, 0x02, 0x00, 0x06 };
+
+/* Sequences that reach before the output, that make distance 0, and whose bits do not end at the end. */
+static const unsigned char bad_far[] = { PACKED(10), 0x18, 'a', 'b', 'c', 0x01, 0x54, 0x03, 0x02, 0x00, 0x07 };
+static const unsigned char bad_zero[] = { PACKED(7), 0x00, 0x01, 0x54, 0x00, 0x01, 0x00, 0x03 };
+static const unsigned char bad_bits_left[] = { PACKED(10), 0x18, 'a', 'b', 'c', 0x01, 0x54, 0x03, 0x02, 0x00, 0x0d };
+static const unsigned char bad_bits_short[] = { PACKED(10), 0x18, 'a', 'b', 'c', 0x01, 0x54, 0x03, 0x02, 0x00, 0x02 };
+static const unsigned char bad_bits_zero[] = { PACKED(10), 0x18, 'a', 'b', 'c', 0x01, 0x54, 0x03, 0x02, 0x00, 0x00 };
+
+/* More literals than there are, more output than the window of 5, and a code out of range. */
+static const unsigned char bad_literals_short[] = { PACKED(10), 0x18, 'a', 'b', 'c', 0x01, 0x54, 0x04, 0x02, 0x00, 0x06 };
+static const unsigned char bad_output_long[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x05, 0x55, 0x00, 0x00, 0x18, 'a', 'b', 'c', 0x01, 0x54, 0x03, 0x02, 0x00, 0x06 };
+static const unsigned char bad_code[] = { PACKED(10), 0x18, 'a', 'b', 'c', 0x01, 0x54, 0x24, 0x02, 0x00, 0x06 };
+
+/* Trees whose weights do not reach a power of 2, have no pair of weight 1, are all 0, or need 12 bits. */
+static const unsigned char bad_weights_sum[] = { PACKED(7), 0x12, 0xc0, 0x00, 0x81, 0x31, 0x07, 0x00 };
+static const unsigned char bad_weights_pair[] = { PACKED(7), 0x12, 0xc0, 0x00, 0x81, 0x22, 0x07, 0x00 };
+static const unsigned char bad_weights_none[] = { PACKED(7), 0x12, 0xc0, 0x00, 0x81, 0x00, 0x07, 0x00 };
+static const unsigned char bad_weights_deep[] = { PACKED(7), 0x12, 0xc0, 0x00, 0x81, 0xc1, 0x07, 0x00 };
+
+/* A Huffman stream with bits left over, and one that ends too soon. */
+static const unsigned char bad_huffman_left[] = { PACKED(10), 0x32, 0x80, 0x01, 0x84, 0x43, 0x20, 0x10, 0x10, 0x0d, 0x00 };
+static const unsigned char bad_huffman_short[] = { PACKED(10), 0x52, 0x80, 0x01, 0x84, 0x43, 0x20, 0x10, 0x10, 0x0d, 0x00 };
+
+/* Literals of 131073 bytes in a window of 256 KB. */
+static const unsigned char bad_literals_long[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x40, 0x2d, 0x00, 0x00, 0x1d, 0x00, 0x20, 'z', 0x00 };
 
 static const unsigned char content_hello[] = { 'h', 'e', 'l', 'l', 'o' };
 static const unsigned char content_abc[] = { 'a', 'b', 'c' };
@@ -143,10 +235,15 @@ static void test_refusals(void);
 static void test_parameters(void);
 static void test_one_shot(void);
 static void test_cuts(void);
+static void test_full_blocks(void);
+static void test_random_blocks(void);
 static void test_memory(void);
 static unsigned char *read_file(const char *path, size_t *length);
 static int mode_stream(char **argv);
+static int mode_pairs(char **argv);
 static int mode_cut(char **argv);
+static int mode_flip(char **argv);
+static int mode_time(char **argv);
 static void live_add(void *pointer, size_t size);
 static void live_remove(void *pointer);
 
@@ -166,9 +263,27 @@ main(
 		return status;
 	}
 
+	/* Decodes many files. */
+	if (argc == 3 && strcmp(argv[1], "--pairs") == 0) {
+		status = mode_pairs(argv);
+		return status;
+	}
+
 	/* Truncates a file at every length. */
 	if (argc == 4 && strcmp(argv[1], "--cut") == 0) {
 		status = mode_cut(argv);
+		return status;
+	}
+
+	/* Flips each bit of a file. */
+	if (argc == 6 && strcmp(argv[1], "--flip") == 0) {
+		status = mode_flip(argv);
+		return status;
+	}
+
+	/* Times the decoding of a file. */
+	if (argc == 3 && strcmp(argv[1], "--time") == 0) {
+		status = mode_time(argv);
 		return status;
 	}
 
@@ -183,6 +298,8 @@ main(
 	test_one_shot();
 	test_cuts();
 	test_memory();
+	test_full_blocks();
+	test_random_blocks();
 
 	/* Reports how they went. */
 	if (failures != 0) {
@@ -490,7 +607,15 @@ test_vectors(void)
 		{ "unused bit", unused_bit, sizeof(unused_bit), content_hello, 5 },
 		{ "skippable 3", skip_three, sizeof(skip_three), content_hello, 0 },
 		{ "skippable 0", skip_none, sizeof(skip_none), content_hello, 0 },
-		{ "window 2^27", window_limit, sizeof(window_limit), content_hello, 0 }
+		{ "window 2^27", window_limit, sizeof(window_limit), content_hello, 0 },
+		{ "empty packed", packed_empty, sizeof(packed_empty), content_hello, 0 },
+		{ "no sequences 1", no_sequences_one, sizeof(no_sequences_one), content_abc, 3 },
+		{ "no sequences 2", no_sequences_two, sizeof(no_sequences_two), content_abc, 3 },
+		{ "one sequence", one_sequence, sizeof(one_sequence), content_abcabc, 6 },
+		{ "overlapping match", overlapping, sizeof(overlapping), content_overlap, sizeof(content_overlap) },
+		{ "repeat offsets", repeats, sizeof(repeats), content_repeats, 28 },
+		{ "huffman one stream", huffman_one, sizeof(huffman_one), content_huffman_one, sizeof(content_huffman_one) },
+		{ "huffman four streams", huffman_four, sizeof(huffman_four), content_huffman_four, sizeof(content_huffman_four) }
 	};
 	static const size_t in_steps[] = { 1, 3, 0 };
 	static const size_t out_steps[] = { 1, 1000, 0 };
@@ -578,7 +703,24 @@ test_refusals(void)
 		{ "second block over the content size", bad_size_blocks, sizeof(bad_size_blocks), ZSTD_error_corruption_detected, 2 },
 		{ "less than the content size", bad_size_large, sizeof(bad_size_large), ZSTD_error_corruption_detected, 5 },
 		{ "checksum", bad_checksum, sizeof(bad_checksum), ZSTD_error_checksum_wrong, 3 },
-		{ "compressed block", packed_empty, sizeof(packed_empty), ZSTD_error_parameter_unsupported, 0 }
+		{ "tree used again before one", bad_no_tree, sizeof(bad_no_tree), ZSTD_error_corruption_detected, 0 },
+		{ "tables used again before any", bad_no_tables, sizeof(bad_no_tables), ZSTD_error_corruption_detected, 0 },
+		{ "reserved bit of the modes", bad_modes_bit, sizeof(bad_modes_bit), ZSTD_error_corruption_detected, 0 },
+		{ "match before the output", bad_far, sizeof(bad_far), ZSTD_error_corruption_detected, 0 },
+		{ "distance 0", bad_zero, sizeof(bad_zero), ZSTD_error_corruption_detected, 0 },
+		{ "sequence bits left", bad_bits_left, sizeof(bad_bits_left), ZSTD_error_corruption_detected, 0 },
+		{ "sequence bits short", bad_bits_short, sizeof(bad_bits_short), ZSTD_error_corruption_detected, 0 },
+		{ "sequence stream of 0", bad_bits_zero, sizeof(bad_bits_zero), ZSTD_error_corruption_detected, 0 },
+		{ "literals short", bad_literals_short, sizeof(bad_literals_short), ZSTD_error_corruption_detected, 0 },
+		{ "output past the window", bad_output_long, sizeof(bad_output_long), ZSTD_error_corruption_detected, 0 },
+		{ "code out of range", bad_code, sizeof(bad_code), ZSTD_error_corruption_detected, 0 },
+		{ "weights not a power of 2", bad_weights_sum, sizeof(bad_weights_sum), ZSTD_error_corruption_detected, 0 },
+		{ "no pair of weight 1", bad_weights_pair, sizeof(bad_weights_pair), ZSTD_error_corruption_detected, 0 },
+		{ "weights all 0", bad_weights_none, sizeof(bad_weights_none), ZSTD_error_corruption_detected, 0 },
+		{ "tree of 12 bits", bad_weights_deep, sizeof(bad_weights_deep), ZSTD_error_corruption_detected, 0 },
+		{ "huffman bits left", bad_huffman_left, sizeof(bad_huffman_left), ZSTD_error_corruption_detected, 0 },
+		{ "huffman bits short", bad_huffman_short, sizeof(bad_huffman_short), ZSTD_error_corruption_detected, 0 },
+		{ "literals over 128 KB", bad_literals_long, sizeof(bad_literals_long), ZSTD_error_corruption_detected, 0 }
 	};
 	static const size_t steps[] = { 1, 0 };
 	unsigned char out[64];
@@ -822,6 +964,290 @@ test_memory(void)
 	}
 }
 
+/*
+ * A block that is exactly 128 KB packed (raw literals of 131068 bytes) and one
+ * that makes exactly 128 KB (131072 repeated literals), in a window of 256 KB.
+ */
+static void
+test_full_blocks(void)
+{
+	static unsigned char frame[131072 + 16];
+	static unsigned char out[140000];
+	static unsigned char expected[131072];
+	static const unsigned char repeated[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x40, 0x2d, 0x00, 0x00, 0x0d, 0x00, 0x20, 'z', 0x00 };
+	static const unsigned char start[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x40, 0x05, 0x00, 0x10, 0xcc, 0xff, 0x1f };
+	ZSTD_DStream *stream;
+	struct run run;
+	size_t at;
+	int same;
+
+	/* The literals are a counting pattern, so that a misplaced byte shows. */
+	for (at = 0; at < 131068; at++)
+		expected[at] = (unsigned char)(at * 7 + (at >> 8));
+	memcpy(frame, start, sizeof(start));
+	memcpy(frame + sizeof(start), expected, 131068);
+	frame[sizeof(start) + 131068] = 0x00;
+	stream = ZSTD_createDStream();
+	run_stream(stream, frame, sizeof(start) + 131068 + 1, 4096, out, sizeof(out), 0, &run);
+	same = run.code == 0 && run.made == 131068 && memcmp(out, expected, 131068) == 0;
+	check(same, "T3 block of 128 KB", "raw literals");
+	ZSTD_freeDStream(stream);
+
+	/* A block of exactly 128 KB of output. */
+	memset(expected, 'z', sizeof(expected));
+	stream = ZSTD_createDStream();
+	run_stream(stream, repeated, sizeof(repeated), 1, out, sizeof(out), 0, &run);
+	same = run.code == 0 && run.made == 131072 && memcmp(out, expected, 131072) == 0;
+	check(same, "T3 block of 128 KB", "repeated literals");
+	ZSTD_freeDStream(stream);
+}
+
+/* Random bytes as the content of a compressed block: no crash, no endless run. */
+static void
+test_random_blocks(void)
+{
+	static unsigned char frame[1100];
+	static unsigned char out[4096];
+	ZSTD_DStream *stream;
+	ZSTD_inBuffer input;
+	ZSTD_outBuffer output;
+	uint32_t seed;
+	uint32_t header;
+	size_t size;
+	size_t at;
+	size_t code;
+	unsigned turn;
+
+	/* A fixed seed: the same blocks every time. */
+	seed = 2463534242U;
+	for (turn = 0; turn < 20000U; turn++) {
+		seed ^= seed << 13;
+		seed ^= seed >> 17;
+		seed ^= seed << 5;
+		size = 1U + seed % 64U;
+		if (turn % 7U == 0)
+			size = 1U + seed % 900U;
+
+		/* A window of 1 KB and one last compressed block of that size. */
+		header = (uint32_t)size << 3 | 5U;
+		memcpy(frame, "\x28\xb5\x2f\xfd\x00\x00", 6);
+		frame[6] = (unsigned char)header;
+		frame[7] = (unsigned char)(header >> 8);
+		frame[8] = (unsigned char)(header >> 16);
+		for (at = 0; at < size; at++) {
+			seed ^= seed << 13;
+			seed ^= seed >> 17;
+			seed ^= seed << 5;
+			frame[9 + at] = (unsigned char)(seed >> 11);
+		}
+
+		/* Every other one starts as a Huffman or sequence block would. */
+		if (turn % 2U == 0)
+			frame[9] = (unsigned char)((frame[9] & 0xfcU) | 2U);
+		if (turn % 4U == 1U) {
+			frame[9] = 0x00;
+			frame[10] = (unsigned char)(1U + (turn % 5U));
+			frame[11] &= 0xfcU;
+		}
+
+		/* One call reads the whole frame: the room is larger than the window. */
+		stream = ZSTD_createDStream();
+		input.src = frame;
+		input.size = 9 + size;
+		input.pos = 0;
+		output.dst = out;
+		output.size = sizeof(out);
+		output.pos = 0;
+		code = ZSTD_decompressStream(stream, &output, &input);
+		ZSTD_freeDStream(stream);
+		check(code != 0 || output.pos <= 1024, "T6 result", "random block");
+		check(output.pos <= 1024, "T6 output within the window", "random block");
+	}
+}
+
+/* Decodes each frame of a list and compares. */
+static int
+mode_pairs(
+	char **argv)
+{
+	static char frame_name[4096];
+	static char expected_name[4096];
+	ZSTD_DStream *stream;
+	struct run run;
+	unsigned char *frame;
+	unsigned char *expected;
+	unsigned char *out;
+	FILE *list;
+	size_t frame_length;
+	size_t expected_length;
+	unsigned long step;
+	unsigned long count;
+	int same;
+	int fields;
+
+	/* Reads a line at a time. */
+	list = fopen(argv[2], "r");
+	if (list == NULL) {
+		perror(argv[2]);
+		return 2;
+	}
+	count = 0;
+	for (;;) {
+		fields = fscanf(list, "%4095s %4095s %lu", frame_name, expected_name, &step);
+		if (fields != 3)
+			break;
+		frame = read_file(frame_name, &frame_length);
+		expected = read_file(expected_name, &expected_length);
+		out = malloc(expected_length + 1);
+		stream = ZSTD_createDStream();
+		run_stream(stream, frame, frame_length, (size_t)step, out, expected_length, 0, &run);
+		same = run.code == 0 && run.used == frame_length && run.made == expected_length;
+		if (same && expected_length != 0)
+			same = memcmp(out, expected, expected_length) == 0;
+		check(same, "T2 decoded", frame_name);
+		ZSTD_freeDStream(stream);
+		free(out);
+		free(expected);
+		free(frame);
+		count++;
+		if (failures > 10)
+			break;
+	}
+	fclose(list);
+
+	/* Reports how it went. */
+	if (failures != 0 || count == 0)
+		return 1;
+
+	/* Succeeded: every frame matched. */
+	printf("%lu frames: PASS\n", count);
+	return 0;
+}
+
+/* Flips each bit of a frame in turn: no crash, and no success with other content. */
+static int
+mode_flip(
+	char **argv)
+{
+	ZSTD_DStream *stream;
+	struct run run;
+	unsigned char *bytes;
+	unsigned char *expected;
+	unsigned char *out;
+	unsigned char *piece;
+	size_t length;
+	size_t expected_length;
+	size_t bit;
+	size_t parts;
+	clock_t started;
+	double seconds;
+	double worst;
+	unsigned long taken;
+	unsigned long succeeded;
+
+	/* Reads the frame and what it gives unflipped. */
+	bytes = read_file(argv[2], &length);
+	expected = read_file(argv[3], &expected_length);
+	out = malloc(expected_length + 1024);
+	parts = (size_t)strtoul(argv[5], NULL, 10);
+	worst = 0;
+	taken = 0;
+	succeeded = 0;
+
+	/* Each bit of this part in a block of exactly the frame's size. */
+	for (bit = (size_t)strtoul(argv[4], NULL, 10); bit < length * 8; bit += parts) {
+		piece = malloc(length);
+		memcpy(piece, bytes, length);
+		piece[bit / 8] ^= (unsigned char)(1U << (bit % 8));
+		stream = ZSTD_createDStream();
+		started = clock();
+		run_stream(stream, piece, length, 3, out, expected_length + 1024, 0, &run);
+		seconds = (double)(clock() - started) / CLOCKS_PER_SEC;
+		if (seconds > worst)
+			worst = seconds;
+		check(!run.stuck, "T4 moves", argv[2]);
+
+		/* A frame that ended with success must have made what the unflipped one does. */
+		if (run.frames >= 1) {
+			succeeded++;
+			check(run.made >= expected_length && memcmp(out, expected, expected_length) == 0, "T4 changed content accepted", argv[2]);
+		}
+		ZSTD_freeDStream(stream);
+		free(piece);
+		taken++;
+		if (failures > 10)
+			break;
+	}
+
+	free(bytes);
+	free(expected);
+	free(out);
+	check(worst < 2.0, "T4 time", argv[2]);
+
+	/* Reports how it went. */
+	if (failures != 0)
+		return 1;
+
+	/* Succeeded: every flip behaved. */
+	printf("%lu flips, %lu still whole, worst %.3f s: PASS\n", taken, succeeded, worst);
+	return 0;
+}
+
+/* Times ten decodings of a frame held in memory and reports the median speed. */
+static int
+mode_time(
+	char **argv)
+{
+	unsigned char *bytes;
+	unsigned char *out;
+	size_t length;
+	size_t capacity;
+	size_t made;
+	double times[10];
+	double middle;
+	double swap;
+	clock_t started;
+	int turn;
+	int at;
+	unsigned error;
+
+	/* Room for a few tens of megabytes. */
+	bytes = read_file(argv[2], &length);
+	capacity = (size_t)64 << 20;
+	out = malloc(capacity);
+	made = 0;
+
+	/* Ten runs. */
+	for (turn = 0; turn < 10; turn++) {
+		started = clock();
+		made = ZSTD_decompress(out, capacity, bytes, length);
+		times[turn] = (double)(clock() - started) / CLOCKS_PER_SEC;
+		error = ZSTD_isError(made);
+		if (error != 0) {
+			printf("failed\n");
+			return 1;
+		}
+	}
+
+	/* The median is the mean of the fifth and sixth of the sorted times. */
+	for (turn = 0; turn < 10; turn++) {
+		for (at = turn + 1; at < 10; at++) {
+			if (times[at] < times[turn]) {
+				swap = times[at];
+				times[at] = times[turn];
+				times[turn] = swap;
+			}
+		}
+	}
+	middle = (times[4] + times[5]) / 2;
+	printf("decoded %lu bytes from %lu: %.1f MB/s\n", (unsigned long)made, (unsigned long)length, (double)made / 1e6 / middle);
+	free(out);
+	free(bytes);
+
+	/* Succeeded: the speed is reported. */
+	return 0;
+}
+
 /* Reads a whole file. */
 static unsigned char *
 read_file(
@@ -883,7 +1309,10 @@ mode_stream(
 	if (out_step == 0 || out_step > sizeof(chunk))
 		out_step = sizeof(chunk);
 	bytes = read_file(argv[2], &length);
-	file = fopen(argv[3], "wb");
+	if (strcmp(argv[3], "-") == 0)
+		file = stdout;
+	else
+		file = fopen(argv[3], "wb");
 	if (file == NULL) {
 		perror(argv[3]);
 		return 2;
@@ -926,7 +1355,10 @@ mode_stream(
 			break;
 	}
 
-	fclose(file);
+	if (file == stdout)
+		fflush(file);
+	else
+		fclose(file);
 	ZSTD_freeDStream(stream);
 	free(bytes);
 	fprintf(stderr, "peak %lu\n", (unsigned long)live_peak);
