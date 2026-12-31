@@ -289,8 +289,12 @@ model_advance(void)
 			model_finish(0);
 	}
 
-	/* START reads 0 once the command has ended, some chips a little later. */
+	/*
+	 * START reads 0 once the command has ended, some chips a little later; a
+	 * command that waits for the firmware has not begun yet.
+	 */
 	if (chip_model.start != 0U && chip_model.state != MODEL_EXECUTION &&
+	    !(chip_model.firmware_method && chip_model.state == MODEL_RECEPTION) &&
 	    model_ticks - chip_model.completed_at >= chip_model.start_lingers)
 		chip_model.start = 0;
 }
@@ -920,7 +924,7 @@ run_command(
 	CHECK(memcmp(response, chip_model.response, response_bytes) == 0);
 	chip->interface->idle(chip);
 	CHECK(locality_free());
-	CHECK(chip_model.state == MODEL_IDLE);
+	CHECK(chip_model.alone || chip_model.state == MODEL_IDLE);
 	CHECK(chip_model.violations == 0U);
 	free(command);
 	free(response);
@@ -1681,6 +1685,12 @@ probe_firmware(
 	}
 	chip->deadline = UINT64_MAX;
 	chip->wait = TPM_WAIT_USER;
+	chip_model.ready_writes = 0;
+	chip_model.idle_writes = 0;
+	chip_model.cancel_writes = 0;
+	chip_model.cancel_clears = 0;
+	chip_model.start_writes = 0;
+	chip_model.writes = 0;
 }
 
 /* Commands run through the firmware method, which is asked once for each; start method 7 never asks it. */

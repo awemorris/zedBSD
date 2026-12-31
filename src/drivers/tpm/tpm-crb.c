@@ -12,6 +12,10 @@
  *
  * The registers are locality 0's page with the control area inside it; the two
  * buffers are where the control area says, inside that page or apart from it.
+ * A chip started through a firmware method is asked to run or cancel a command
+ * by the firmware after its registers are written (tpm_acpi_start()); one of
+ * TPM_START_ACPI shows the control area alone, with no locality and no
+ * CONTROL_REQUEST, so it takes a command whenever START reads 0.
  * Every wait looks at a register until its bits are there (tpm_pause()
  * between two looks).  It ends with ETIMEDOUT when its own time or the
  * command's deadline has passed, or when tpm_interrupted() says to give the
@@ -82,6 +86,7 @@ static int tpm_crb_done(struct tpm_chip *chip, int *finished);
 static int tpm_crb_receive(struct tpm_chip *chip, uint8_t *response, size_t capacity, size_t *size);
 static int tpm_crb_cancel(struct tpm_chip *chip);
 static void tpm_crb_idle(struct tpm_chip *chip);
+static int tpm_crb_uses_firmware(const struct tpm_chip *chip);
 static int tpm_crb_take_locality(struct tpm_chip *chip);
 static void tpm_crb_give_locality(struct tpm_chip *chip);
 static int tpm_crb_wait(struct tpm_chip *chip, const volatile uint8_t *at, uint32_t mask, uint32_t wanted, uint32_t timeout_ms);
@@ -126,6 +131,11 @@ tpm_crb_probe(
 		type = kern_mmio_read32(chip->registers + CRB_INTERFACE_ID) & CRB_INTERFACE_TYPE_MASK;
 		if (type != CRB_INTERFACE_TYPE_CRB)
 			return EOPNOTSUPP;
+	} else {
+		/* A control area alone shows only that it answers. */
+		identity = kern_mmio_read32(chip->control + CRB_CONTROL_STATUS);
+		if (identity == CRB_NOTHING)
+			return ENODEV;
 	}
 
 	/* Gives the waits a time: the record's is 0, which would end every one at once. */
@@ -194,7 +204,8 @@ tpm_crb_request(
 }
 
 /*
- * Copies the command into its buffer and starts it.
+ * Copies the command into its buffer and starts it, asking the firmware too
+ * where the chip needs it; EIO when the firmware says no.
  */
 static int
 tpm_crb_send(
@@ -203,6 +214,7 @@ tpm_crb_send(
 	size_t size)
 {
 	size_t offset;
+	int error;
 
 	/* Refuses a command the buffer has no room for. */
 	if (size > chip->command_window_size)
@@ -214,6 +226,15 @@ tpm_crb_send(
 
 	/* Starts it. */
 	kern_mmio_write32(chip->control + CRB_START, 1U);
+
+	/* Some chips run it only once the firmware was asked; a refusal takes START back. */
+	if (tpm_crb_uses_firmware(chip)) {
+		error = tpm_acpi_start(chip);
+		if (error != 0) {
+			kern_mmio_write32(chip->control + CRB_START, 0U);
+			return error;
+		}
+	}
 
 	/* Succeeded: the command runs. */
 	return 0;
@@ -303,6 +324,10 @@ tpm_crb_cancel(
 	/* Sets CANCEL; idle() takes it back once the command has ended. */
 	kern_mmio_write32(chip->control + CRB_CANCEL, 1U);
 
+	/* Where the firmware starts commands it cancels them too; the wait shows whether it did. */
+	if (tpm_crb_uses_firmware(chip))
+		(void)tpm_acpi_start(chip);
+
 	/* Succeeded: the chip was asked. */
 	return 0;
 }
@@ -333,6 +358,19 @@ tpm_crb_idle(
 
 	/* Gives locality 0 back, whatever became of the command. */
 	tpm_crb_give_locality(chip);
+}
+
+/* Tells whether the chip's commands are started through a firmware method. */
+static int
+tpm_crb_uses_firmware(
+	const struct tpm_chip *chip)
+{
+	if (chip->start_method == TPM_START_ACPI)
+		return 1;
+	if (chip->start_method == TPM_START_CRB_ACPI)
+		return 1;
+
+	return 0;
 }
 
 /* Asks for locality 0 and waits until it is the active one (TPM_TIMEOUT_A_MS); a chip without the registers has none. */
@@ -480,6 +518,10 @@ tpm_crb_make_ready(
 	cancel = kern_mmio_read32(chip->control + CRB_CANCEL);
 	if (cancel != 0U)
 		kern_mmio_write32(chip->control + CRB_CANCEL, 0U);
+
+	/* A control area alone has no CONTROL_REQUEST: with START 0 it takes a command. */
+	if (chip->registers == NULL)
+		return 0;
 
 	/* A chip that holds a response ignores cmdReady, so it goes idle first. */
 	if ((status & CRB_STATUS_IDLE) == 0U) {
