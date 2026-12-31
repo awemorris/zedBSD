@@ -923,6 +923,8 @@ plan_read_free(
 	error = plan_number(reader, &plan->free_esp_bytes);
 	if (error != 0)
 		return error;
+
+	/* The swap partition's size. */
 	error = plan_number(reader, &plan->free_swap_bytes);
 	if (error != 0)
 		return error;
@@ -931,9 +933,13 @@ plan_read_free(
 	error = plan_word(reader, "delete");
 	if (error != 0)
 		return error;
+
+	/* How many partitions are deleted. */
 	error = plan_number(reader, &count);
 	if (error != 0)
 		return error;
+
+	/* No more than a table holds. */
 	if (count > PLAN_DELETES_MAX)
 		return EINVAL;
 
@@ -1318,13 +1324,19 @@ plan_free_check(
 	/* The range in bytes, which the disk's size bounds. */
 	if (disk->sectors > UINT64_MAX / disk->sector_bytes)
 		return EINVAL;
+
+	/* The range's bytes. */
 	range_bytes = plan->free.sectors * disk->sector_bytes;
 
 	/* The ESP, the swap partition and 1 MiB of root at least, subtracted so that no sum wraps. */
 	if (plan->free_esp_bytes > range_bytes)
 		return EINVAL;
+
+	/* The swap partition fits after the ESP. */
 	if (plan->free_swap_bytes > range_bytes - plan->free_esp_bytes)
 		return EINVAL;
+
+	/* And 1 MiB of root after both. */
 	if (range_bytes - plan->free_esp_bytes - plan->free_swap_bytes < PLAN_ALIGN_BYTES)
 		return EINVAL;
 
