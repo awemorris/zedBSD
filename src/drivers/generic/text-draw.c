@@ -54,6 +54,7 @@ static const uint32_t text_grounds[8] = {
 };
 
 static uint32_t text_color_convert(uint32_t color, int rgbx);
+static void text_run_draw(const struct drv_text_surface *surface, const struct drv_text_layout *layout, unsigned row, unsigned column, const uint16_t *cells, unsigned count);
 
 /*
  * Lays the grid of cells on a screen: the Gallant characters when 80 columns
@@ -343,6 +344,12 @@ drv_text_draw(
 	}
 }
 
+/*
+ * Moves the grid up by one row and fills the last row with blank, drawing only
+ * the runs of cells that changed; the screen must show the cells as they are.
+ * A cell of the loader's picture becomes a space, so no part of the picture
+ * moves or stays.
+ */
 void
 drv_text_scroll(
 	const struct drv_text_surface *surface,
@@ -350,10 +357,57 @@ drv_text_scroll(
 	uint16_t *cells,
 	uint16_t blank)
 {
-	(void)surface;
-	(void)layout;
-	(void)cells;
-	(void)blank;
+	uint16_t *line;
+	uint16_t cell;
+	unsigned row;
+	unsigned column;
+	unsigned first;
+	unsigned run;
+
+	/* Each row takes the one below, the last one the blank. */
+	for (row = 0U; row < layout->rows; row++) {
+		line = cells + (size_t)row * layout->columns;
+		first = 0U;
+		run = 0U;
+		for (column = 0U; column < layout->columns; column++) {
+			cell = blank;
+			if (row + 1U < layout->rows)
+				cell = line[layout->columns + column];
+			if ((cell & 0xffU) == DRV_TEXT_PICTURE)
+				cell = (uint16_t)((cell & 0xff00U) | ' ');
+
+			/* A cell that stays ends the run of changed ones before it. */
+			if (cell == line[column]) {
+				text_run_draw(surface, layout, row, first, line + first, run);
+				run = 0U;
+				continue;
+			}
+
+			line[column] = cell;
+			if (run == 0U)
+				first = column;
+			run++;
+		}
+
+		/* The run that reaches the end of the row. */
+		text_run_draw(surface, layout, row, first, line + first, run);
+	}
+}
+
+/* Draws the changed cells of a scroll, if there is a screen and any cell. */
+static void
+text_run_draw(
+	const struct drv_text_surface *surface,
+	const struct drv_text_layout *layout,
+	unsigned row,
+	unsigned column,
+	const uint16_t *cells,
+	unsigned count)
+{
+	/* With no screen only the cells move. */
+	if (surface == NULL || count == 0U)
+		return;
+	drv_text_draw(surface, layout, row, column, cells, count, 0);
 }
 
 /* Gives the pixel of a colour 0xRRGGBB in the screen's byte order. */
