@@ -783,13 +783,14 @@ struct vulkan_context {
 	/* The paired renderer maps native scanout memory for its display. */
 	VkBool32 host_scanout;
 	/*
-	 * The native renderer's promises of an H.264 and of an H.265 decode
-	 * queue family.  Only a session whose capability record carries the
+	 * The native renderer's promises of an H.264, of an H.265 and of a
+	 * VP9 decode queue family.  Only a session whose capability record carries the
 	 * native word can set them, and one of them is what lets the video
 	 * extensions be named at all.
 	 */
 	VkBool32 video_h264;
 	VkBool32 video_h265;
+	VkBool32 video_vp9;
 	VkBool32 video_encode_h264;
 	/*
 	 * The native renderer's promise that it takes kernels already built

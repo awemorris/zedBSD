@@ -1,8 +1,9 @@
 #!/bin/sh
-# Builds and runs tests/vulkan-video-vp9-host-test.c, the host test of
-# libvulkan's VP9 decode wire: the records libvulkan writes are read back by
-# the reader the GPU drivers share (tests/vulkan-video-vp9-host-read.c with
-# src/drivers/gpu/video/vp9-picture.c).
+# Builds and runs the host tests of libvulkan's VP9 decode: the wire
+# (tests/vulkan-video-vp9-host-test.c, whose records are read back by the
+# reader the GPU drivers share, tests/vulkan-video-vp9-host-read.c with
+# src/drivers/gpu/video/vp9-picture.c), and what a device offers and takes
+# (tests/vulkan-video-vp9-host-device.c).
 #
 #   sh tests/vulkan-video-vp9-host-test.sh [WORKDIR]
 #
@@ -40,5 +41,18 @@ if ! "$CC" -std=gnu11 -D_GNU_SOURCE $CFLAGS $SANITIZE -Wl,--gc-sections \
 	exit 1
 fi
 
-# Reports the test's own verdict.
-timeout 300 "$WORK/test"
+# The offer and the device check include instance.c, device.c and
+# external-properties.c.
+if ! "$CC" -std=gnu11 -D_GNU_SOURCE $CFLAGS $SANITIZE -Wl,--gc-sections \
+    -I"$WORK/vulkan-include" -I"$ROOT/include" -I"$ROOT" -I"$LIB" \
+    "$ROOT/tests/vulkan-video-vp9-host-device.c" "$LIB/wire.c" "$LIB/objects.c" "$LIB/codec.c" \
+    -pthread -o "$WORK/test-device"; then
+	echo "the test DID NOT BUILD"
+	exit 1
+fi
+
+# Reports the tests' own verdicts.
+status=0
+timeout 300 "$WORK/test" || status=1
+timeout 300 "$WORK/test-device" || status=1
+exit $status
