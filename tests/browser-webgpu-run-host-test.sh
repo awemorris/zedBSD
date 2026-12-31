@@ -83,6 +83,8 @@ $directory/webgpu/copy-query.c
 $directory/webgpu/copy-texture.c
 $directory/webgpu/write-texture.c
 $directory/webgpu/submit.c
+$directory/webgpu/target.c
+$directory/webgpu/vertex.c
 $directory/wgsl/lexer.c
 $directory/wgsl/number.c
 $directory/wgsl/template.c

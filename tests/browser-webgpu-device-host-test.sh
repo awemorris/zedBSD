@@ -65,6 +65,8 @@ $directory/webgpu/copy-query.c
 $directory/webgpu/copy-texture.c
 $directory/webgpu/write-texture.c
 $directory/webgpu/submit.c
+$directory/webgpu/target.c
+$directory/webgpu/vertex.c
 $directory/base/vector.c
 $directory/base/hash.c
 $directory/wgsl/lexer.c
@@ -153,6 +155,7 @@ tests/browser-webgpu-encoder-cases.c
 tests/browser-webgpu-module-cases.c
 tests/browser-webgpu-pipeline-cases.c
 tests/browser-webgpu-compute-cases.c
+tests/browser-webgpu-vertex-cases.c
 userland/tests/browser-threads/threads-posix.c
 tests/browser-webgpu-copy-cases.c
 tests/browser-webgpu-group-cases.c

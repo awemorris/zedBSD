@@ -62,5 +62,6 @@ void test_copy_cases(void);
 void test_group_cases(void);
 void test_pipeline_cases(void);
 void test_compute_cases(void);
+void test_vertex_cases(void);
 
 #endif
