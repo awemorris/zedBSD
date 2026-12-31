@@ -20,12 +20,18 @@
  * a commit is handed to the store once the requests before it are done.  Every
  * end of a session goes through session_end, which sends its one ENDED.
  *
+ * A change of version is a session too, made started by
+ * storage/indexed-door-change.c: it takes the same requests, commit and abort,
+ * may use the stores it makes, and its end goes through the door, which tells
+ * the result of the open after the ENDED.
+ *
  * Every function is called from the one thread of the engine; there is no
  * lock here.
  */
 
 #include "storage/indexed-engine-internal.h"
 #include "storage/indexed-read.h"
+#include "storage/indexed-upgrade.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +45,7 @@ static struct idb_session *sessions_next(struct wb_idb_engine *engine);
 static int session_blocked(const struct idb_session *session);
 static int session_meets(const struct idb_session *one, const struct idb_session *other);
 static int session_in_scope(const struct idb_session *session, uint32_t store);
+static int session_has_store(const struct idb_session *session, uint32_t store);
 static void session_start(struct idb_session *session);
 static void session_step(struct idb_session *session);
 static struct idb_mail *session_shift(struct idb_session *session);
@@ -224,10 +231,13 @@ session_begin(
 	struct wb_idb_request *request;
 	struct idb_door *door;
 
-	/* A transaction of a connection that is closed, or closing, is over at once. */
+	/*
+	 * A transaction of a connection that is closed, closing or changing its
+	 * version is over at once.
+	 */
 	request = mail->request;
 	connection = idb_connection_find(mail->client, request->connection);
-	if (connection == NULL || connection->closing != 0) {
+	if (connection == NULL || connection->closing != 0 || connection->door->state == IDB_DOOR_CHANGING) {
 		idb_engine_fail(mail, WB_IDB_FAILURE_ABORTED);
 		return;
 	}
@@ -482,6 +492,31 @@ session_in_scope(
 	return 0;
 }
 
+/*
+ * Tells whether a session may use a store (1) or not (0): one of its scope, or,
+ * for a change of version, any store of the shape it works on.
+ */
+static int
+session_has_store(
+	const struct idb_session *session,
+	uint32_t store)
+{
+	const struct wb_idb_manifest_store *found;
+	const struct wb_idb_manifest *shape;
+	int inside;
+
+	/* The stores of a change of version are made and removed as it goes. */
+	if (session->open != NULL && session->transaction != NULL) {
+		shape = wb_idb_transaction_shape(session->transaction);
+		found = wb_idb_manifest_find_store(shape, store);
+		return found != NULL;
+	}
+
+	/* Any other one has the scope it was begun with. */
+	inside = session_in_scope(session, store);
+	return inside;
+}
+
 /* Opens the transaction of a session whose turn has come, or ends the session. */
 static void
 session_start(
@@ -553,7 +588,7 @@ session_step(
 	shapes = request_shapes(request->kind);
 	inside = 1;
 	if (shapes == 0)
-		inside = session_in_scope(session, request->store);
+		inside = session_has_store(session, request->store);
 
 	/*
 	 * A store outside the scope, or a change in a transaction that only
@@ -635,12 +670,8 @@ session_end(
 	}
 	wb_idb_answer_free(session->answer);
 
-	/* The one ENDED of the transaction. */
-	connection = session->connection;
-	session->ended->failure = failure;
-	idb_engine_post(connection->client, session->ended);
-
 	/* Out of its door. */
+	connection = session->connection;
 	door = connection->door;
 	before = NULL;
 	for (link = &door->sessions_head; *link != session; link = &(*link)->next)
@@ -648,6 +679,14 @@ session_end(
 	*link = session->next;
 	if (door->sessions_tail == session)
 		door->sessions_tail = before;
+
+	/* The one ENDED of the transaction; a change of version also answers its open. */
+	if (session->open != NULL) {
+		idb_door_upgraded(door, session, failure);
+	} else {
+		session->ended->failure = failure;
+		idb_engine_post(connection->client, session->ended);
+	}
 
 	/* The session itself. */
 	wb_vector_release(&session->scope);
