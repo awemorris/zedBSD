@@ -262,6 +262,47 @@ rf_smb_resize(
 }
 
 /*
+ * Asks the server to put what was written to a file on its disk.  A server set
+ * up not to wait for its disk answers success anyway.
+ */
+int
+rf_smb_flush(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file)
+{
+	struct rf_smb_server *place;
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	int error;
+
+	/* A connection that ended holds nothing it can put on the disk. */
+	place = server;
+	error = rf_smb_dead(place);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+
+	/* A file only read has nothing to flush. */
+	if (file->writing == 0)
+		return 0;
+
+	/* Waits for the server to have it. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_FLUSH;
+	request.handle = &file->handle;
+	error = rf_smb_request(place, call, &request, &reply, NULL);
+	if (error == 0)
+		error = rf_smb_status(call, reply.status, reply.error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the server says it is on its disk. */
+	return 0;
+}
+
+/*
  * Queues the WRITEs of a range while the ring has a place.  A write with none
  * under way waits for room; one with some waits for its own answers.
  */
