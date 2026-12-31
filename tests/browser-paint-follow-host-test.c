@@ -13,7 +13,11 @@
  * writing what it draws, then with it, comparing each picture with the one of
  * the first run, pixel by pixel.  Pages: a fixed header, a sticky header, a
  * sticky header inside a body drawn with opacity (whose list is not kept),
- * and a page whose script scrolls it on its own.
+ * a sticky header with a box whose color the scroll sets (painted apart into
+ * the kept list), a page whose script scrolls it on its own, and a fixed
+ * header with a text area, whose pixels stay as at its first scroll (the run
+ * without the switch draws it elsewhere at a fraction of a pixel, so it is
+ * not compared).
  *
  *   browser-paint-follow-host-test BUILD_DIR off|on
  *
@@ -40,29 +44,39 @@
 #define SHOWN_LIMIT_MS	15000.0
 #define DONE_LIMIT_MS	15000.0
 #define PIXELS		(WIDTH * HEIGHT)
+/* The rows at the top a header's pixels are looked at in. */
+#define TOP_ROWS	40U
 #define HEADER		0xffdd88U
 
 /* What a page's scrolls are to do with the list. */
 enum expect {
 	EXPECT_KEPT,
 	EXPECT_PAINTED,
-	EXPECT_SCRIPT
+	EXPECT_SCRIPT,
+	EXPECT_REGION,
+	EXPECT_STILL
 };
 
-/* A page: its name, the style of its head, and what its scrolls are to do. */
+/* A page: its name, the style of its head, what is in the head, its script and what its scrolls are to do. */
 struct page_case {
 	const char *name;
 	const char *style;
+	const char *head;
 	const char *script;
 	enum expect expect;
 };
 
 static const struct page_case cases[] = {
-	{ "fixed", "#h{position:fixed;top:0;left:0;right:0;background:#fd8;height:40px}", "", EXPECT_KEPT },
-	{ "sticky", "#h{position:sticky;top:0;background:#fd8;height:40px}", "", EXPECT_KEPT },
-	{ "opacity", "body{opacity:.9}#h{position:sticky;top:0;background:#fd8;height:40px}", "", EXPECT_PAINTED },
-	{ "script", "#h{position:fixed;top:0;left:0;right:0;background:#fd8;height:40px}",
-	    "setTimeout(function(){window.scrollTo(0,301)},200);", EXPECT_SCRIPT }
+	{ "fixed", "#h{position:fixed;top:0;left:0;right:0;background:#fd8;height:40px}", "head", "", EXPECT_KEPT },
+	{ "sticky", "#h{position:sticky;top:0;background:#fd8;height:40px}", "head", "", EXPECT_KEPT },
+	{ "opacity", "body{opacity:.9}#h{position:sticky;top:0;background:#fd8;height:40px}", "head", "", EXPECT_PAINTED },
+	{ "script", "#h{position:fixed;top:0;left:0;right:0;background:#fd8;height:40px}", "head",
+	    "setTimeout(function(){window.scrollTo(0,301)},200);", EXPECT_SCRIPT },
+	{ "change", "#h{position:sticky;top:0;background:#fd8;height:40px}#b{position:relative;z-index:1;width:20px;height:20px;background:#36c}",
+	    "head<div id=b></div>",
+	    "window.onscroll=function(){document.getElementById('b').style.background='rgb('+(Math.floor(scrollY)%256)+',0,0)'};", EXPECT_REGION },
+	{ "control", "#h{position:fixed;top:0;left:0;right:0;background:#fd8;height:40px}", "<textarea rows=1 cols=8>a</textarea>", "",
+	    EXPECT_STILL }
 };
 
 /* The scrolls a page is put to, in order: up and down, a whole step and a fraction. */
@@ -201,7 +215,7 @@ write_page(const char *path, const struct page_case *page)
 		return -1;
 	fprintf(file, "<!DOCTYPE html><html><head><meta charset=utf-8><style>body{margin:8px;font:14px sans-serif}"
 	    ".r{display:flex;gap:6px;padding:3px;border-bottom:1px solid #ddd}.r span{flex:1}%s</style></head>"
-	    "<body><div id=h>head</div><div>", page->style);
+	    "<body><div id=h>%s</div><div>", page->style, page->head);
 	for (row = 0; row < ROWS; row++) {
 		fprintf(file, "<div class=r><span>row %d</span>", row);
 		for (cell = 0; cell < CELLS; cell++)
@@ -246,6 +260,31 @@ header_pixels(const uint32_t *picture)
 			count++;
 	}
 	return count;
+}
+
+/* Draws the view and compares the top rows with the first picture's, which the caller takes as the one at step 0. */
+static void
+still_picture(struct browser_view *view, const char *page, unsigned step, uint32_t *picture, uint32_t *first)
+{
+	char text[256];
+	unsigned differ;
+	unsigned index;
+	int error;
+
+	error = browser_view_render_pixels(view, picture, WIDTH, HEIGHT, (size_t)WIDTH * sizeof(uint32_t));
+	snprintf(text, sizeof(text), "step %u: the frame is drawn", step);
+	check(error == 0, page, text);
+	if (step == 0) {
+		memcpy(first, picture, (size_t)PIXELS * sizeof(uint32_t));
+		return;
+	}
+	differ = 0;
+	for (index = 0; index < WIDTH * TOP_ROWS; index++) {
+		if (picture[index] != first[index])
+			differ++;
+	}
+	snprintf(text, sizeof(text), "step %u: the head is as at the first step (%u pixels differ)", step, differ);
+	check(differ == 0, page, text);
 }
 
 /* Draws the view; the first run writes the picture, the second compares it with the first run's. */
@@ -307,6 +346,8 @@ test_case(const struct browser_fonts *fonts, const char *directory, const struct
 	char text[256];
 	long long follow;
 	long long before;
+	long long regions;
+	long long refused;
 	unsigned step;
 	unsigned header;
 	int error;
@@ -337,13 +378,20 @@ test_case(const struct browser_fonts *fonts, const char *directory, const struct
 
 	/* The scrolls, one after another. */
 	before = followed(view);
+	regions = stat_of(view, "paint.region.count");
+	refused = stat_of(view, "paint.region.refused.count");
 	for (step = 0; step < sizeof(scrolls) / sizeof(scrolls[0]); step++) {
 		(void)browser_view_scroll_to(view, 0.0, scrolls[step]);
 		held = wait_for(view, scroll_done, DONE_LIMIT_MS);
 		snprintf(text, sizeof(text), "step %u: the scroll is run", step);
 		check(held, page->name, text);
 		quiesce(view);
-		picture_of(view, directory, page->name, step, on, picture, expected);
+		if (page->expect != EXPECT_STILL)
+			picture_of(view, directory, page->name, step, on, picture, expected);
+		else if (on)
+			still_picture(view, page->name, step, picture, expected);
+		else
+			(void)browser_view_render_pixels(view, picture, WIDTH, HEIGHT, (size_t)WIDTH * sizeof(uint32_t));
 		header = header_pixels(picture);
 		snprintf(text, sizeof(text), "step %u: the header is at the top (%u pixels)", step, header);
 		check(header >= 1000U || page->expect == EXPECT_PAINTED, page->name, text);
@@ -351,7 +399,13 @@ test_case(const struct browser_fonts *fonts, const char *directory, const struct
 
 	/* What the scrolls did with the list. */
 	follow = followed(view) - before;
-	if (on && page->expect == EXPECT_KEPT) {
+	if (on && page->expect == EXPECT_REGION) {
+		regions = stat_of(view, "paint.region.count") - regions;
+		refused = stat_of(view, "paint.region.refused.count") - refused;
+		snprintf(text, sizeof(text), "the box is painted apart into the kept list (paint.region.count %lld, refused %lld)", regions, refused);
+		check(regions >= 1 && refused == 0, page->name, text);
+	}
+	if (on && (page->expect == EXPECT_KEPT || page->expect == EXPECT_REGION || page->expect == EXPECT_STILL)) {
 		snprintf(text, sizeof(text), "the list is kept across a scroll (paint.follow.count %lld)", follow);
 		check(follow >= 1, page->name, text);
 	} else {
