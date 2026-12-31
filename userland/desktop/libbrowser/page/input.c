@@ -884,7 +884,7 @@ page_focus_move(
 	size_t next;
 	long order;
 	int connected;
-	int from_negative;
+	int from_outside;
 	int has_mark;
 	int mark_before;
 	int mark_end;
@@ -1024,9 +1024,12 @@ page_focus_move(
 			place = index;
 	}
 
-	/* A focused element with a negative tabindex is no stop: the order again, with it in its place in the tree. */
-	from_negative = current != NULL && index == count && input_focusable(page, current, &order) && order < 0;
-	if (from_negative) {
+	/*
+	 * A focused element with a negative tabindex is no stop, nor is one under a
+	 * host or a slot with one: the order again, with it in its place in the tree.
+	 */
+	from_outside = current != NULL && index == count && input_focusable(page, current, &order);
+	if (from_outside) {
 		page->tab_start = current;
 		count = 0;
 		error = input_order(page, page->document, stops, &count, 0);
@@ -1082,7 +1085,7 @@ page_focus_move(
 	wrap = 0;
 	if (!backward &&
 	    count > 0 &&
-	    (from_negative || (has_mark && mark_wrap)))
+	    (from_outside || (has_mark && mark_wrap)))
 		wrap = 1;
 	chosen = NULL;
 	memset(&groups, 0, sizeof(groups));
@@ -1198,6 +1201,26 @@ input_scope_owner(
 	if (element->shadow_root != NULL)
 		return 1;
 	return dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT);
+}
+
+/* Tells whether the element that Tab's order is gathered again for is in the scope an element owns, or in one inside it. */
+static int
+input_scope_holds_start(
+	const struct page *page,
+	const struct dom_element *owner)
+{
+	const struct dom_node *node;
+
+	/* Up from the element, by the slots and the hosts it is shown in. */
+	if (page->tab_start == NULL)
+		return 0;
+	node = dom_event_parent(&page->tab_start->node, &page->tab_start->node, 1);
+	while (node != NULL) {
+		if (node == &owner->node)
+			return 1;
+		node = dom_event_parent(node, node, 1);
+	}
+	return 0;
 }
 
 /* Finds the node after another in a scope's tree order, within a root: the subtrees of the scopes it owns are left out. */
@@ -1331,11 +1354,17 @@ input_scope_gather(
 			stop = 1;
 		owner = input_scope_owner(element);
 
-		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too. */
+		/*
+		 * An owner of a scope takes its tabindex's place, or the first when it has none.  A negative one leaves its scope
+		 * out too, unless the order starts in it: the move goes on from there.
+		 */
 		if (owner) {
 			set = input_tabindex(page, element, &value);
-			if (set == INPUT_TABINDEX_SET && value < 0)
-				continue;
+			if (set == INPUT_TABINDEX_SET && value < 0) {
+				owner = input_scope_holds_start(page, element);
+				if (!owner && !stop)
+					continue;
+			}
 			if (!focusable)
 				order = set == INPUT_TABINDEX_SET ? value : 0;
 		}

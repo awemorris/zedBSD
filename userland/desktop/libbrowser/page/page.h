@@ -1887,7 +1887,7 @@ struct page {
 	uint32_t painted_focus;
 	/* The last number given to a radio button that got the focus (struct dom_control radio_entered). */
 	uint64_t radio_entered;
-	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element with a negative tabindex (NULL otherwise). */
+	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element, no stop of the order itself (NULL otherwise). */
 	const struct dom_element *tab_start;
 	/*
 	 * While Tab's order is gathered for a starting point (input.c): the node
