@@ -92,6 +92,8 @@ static size_t home_read(const struct home *home, const char *below, char *text, 
 static void home_make(struct home *home, const char *base, const char *name);
 static void child_environment(const struct home *home);
 static void tend(struct home *home);
+static void show_stacks(const char *what, pid_t pid);
+static void show_one_stack(const char *what, pid_t pid);
 static void stop(struct home *home);
 static pid_t start_command(const struct home *home, char *const *arguments, const char *password);
 static void collect(const struct home *home, struct outcome *outcome, int wait_status);
@@ -380,6 +382,61 @@ tend(
 	home->started++;
 }
 
+/* Says where the threads of a process stand, when a debugger is on this system. */
+static void
+show_one_stack(
+	const char *what,
+	pid_t pid)
+{
+	char number[32];
+	int64_t end;
+	int status;
+	pid_t debugger;
+
+	fprintf(stderr, "-- stacks of %s, process %ld --\n", what, (long)pid);
+	(void)fflush(stderr);
+	snprintf(number, sizeof(number), "%ld", (long)pid);
+	debugger = fork();
+	if (debugger == 0) {
+		dup2(2, 1);
+		execlp("gdb", "gdb", "-batch", "-nx", "-p", number, "-ex", "thread apply all backtrace 24", (char *)NULL);
+		_exit(127);
+	}
+	if (debugger < 0)
+		return;
+	end = now_ms() + 60000;
+	while (waitpid(debugger, &status, WNOHANG) != debugger) {
+		if (now_ms() > end) {
+			kill(debugger, SIGKILL);
+			waitpid(debugger, &status, 0);
+			break;
+		}
+		pause_ms(20);
+	}
+}
+
+/* A process that did not end in time, and those it started. */
+static void
+show_stacks(
+	const char *what,
+	pid_t pid)
+{
+	char path[PATH_MAX];
+	FILE *file;
+	long child;
+
+	if (pid == 0)
+		return;
+	show_one_stack(what, pid);
+	snprintf(path, sizeof(path), "/proc/%ld/task/%ld/children", (long)pid, (long)pid);
+	file = fopen(path, "r");
+	if (file == NULL)
+		return;
+	while (fscanf(file, "%ld", &child) == 1)
+		show_one_stack("a child of it", (pid_t)child);
+	(void)fclose(file);
+}
+
 /* Ends the parent as a logout does. */
 static void
 stop(
@@ -514,6 +571,8 @@ run(
 			break;
 		if (now_ms() > end) {
 			expect("the command ends", 0);
+			show_stacks("the command", pid);
+			show_stacks("the parent", home->daemon);
 			kill(pid, SIGKILL);
 			waitpid(pid, &status, 0);
 			break;
@@ -642,6 +701,8 @@ run_terminal(
 		}
 		if (now_ms() > end) {
 			expect("the command on a terminal ends", 0);
+			show_stacks("the command", pid);
+			show_stacks("the parent", home->daemon);
 			kill(pid, SIGKILL);
 			waitpid(pid, &status, 0);
 			break;
