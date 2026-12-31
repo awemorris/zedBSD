@@ -346,6 +346,69 @@ webgpu_client_device_destroy(
 }
 
 /*
+ * Queues createShaderModule for a handle the page made, taking over the source
+ * (from malloc, in UTF-8; NULL when the length is 0).  0, or ENOMEM when the
+ * client has failed, in which case the source is freed.
+ */
+int
+webgpu_client_module_create(
+	struct webgpu_client *client,
+	struct webgpu_module *module,
+	struct webgpu_device *device,
+	char *source,
+	size_t length,
+	const char *label)
+{
+	struct webgpu_command_module command;
+	struct webgpu_tail tail;
+	char copy[WEBGPU_CLIENT_LABEL_ROOM];
+	int error;
+
+	/* The source goes with the command as its block; the label as a tail. */
+	memset(&command, 0, sizeof(command));
+	command.device = device;
+	command.module = module;
+	command.source.bytes = source;
+	command.source.size = length;
+	webgpu_client_label_tail(&tail, label, copy, (uint32_t)offsetof(struct webgpu_command_module, label));
+	error = webgpu_client_put(client, WEBGPU_OP_MODULE, &command, sizeof(command), &tail, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the module is made on the device's thread. */
+	return 0;
+}
+
+/*
+ * Queues getCompilationInfo: 0 with *promise the number of the promise, or
+ * ENOMEM.  The answer is an INFORMATION event (see struct webgpu_message).
+ */
+int
+webgpu_client_module_info(
+	struct webgpu_client *client,
+	struct webgpu_module *module,
+	uint64_t *promise)
+{
+	struct webgpu_command_module_info command;
+	uint64_t number;
+
+	/* The promise of the INFORMATION reply. */
+	number = webgpu_client_promise(client, WEBGPU_REPLY_INFORMATION);
+	if (number == 0)
+		return ENOMEM;
+
+	/* A command that is dropped leaves the promise for webgpu_client_take to settle. */
+	memset(&command, 0, sizeof(command));
+	command.module = module;
+	command.promise = number;
+	webgpu_client_put(client, WEBGPU_OP_MODULE_INFO, &command, sizeof(command), NULL, 0);
+	*promise = number;
+
+	/* Succeeded: the promise waits. */
+	return 0;
+}
+
+/*
  * Makes the number of a new promise that waits for a reply of a kind; 0 without
  * memory, when the client fails too.
  */
