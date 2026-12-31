@@ -193,7 +193,7 @@ async function at(id, scroll) {
 	var timed = $('timed').getAnimations()[0];
 	check('document range', timed.rangeStart, 'normal');
 	timed.rangeStart = '50%';
-	edge('document range written', timed.rangeStart, 'null', 50, 'percent');
+	edge('document range written', timed.rangeStart, 'none', 50, 'percent');
 	check('document duration', timed.effect.getComputedTiming().duration, 200);
 	$('timed').classList.remove('timed');
 	await frame();
