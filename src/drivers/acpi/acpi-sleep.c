@@ -270,7 +270,7 @@ drv_acpi_lps0_attach(void)
 
 	/* Refuses a platform without the device. */
 	if (device == NULL) {
-		drv_acpi_os_log("ACPI: no LPS0 device; S0 idle has no platform notifications\n");
+		drv_acpi_os_log_debug("ACPI: no LPS0 device; S0 idle has no platform notifications\n");
 		return ENODEV;
 	}
 
@@ -287,7 +287,7 @@ drv_acpi_lps0_attach(void)
 
 	/* Keeps the device for the entry and the exit, and logs the functions each family has. */
 	lps0.device = device;
-	drv_acpi_os_log("ACPI: LPS0 %s, Intel functions 0x%x, Microsoft functions 0x%x\n", path, (unsigned)lps0.functions[LPS0_INTEL], (unsigned)lps0.functions[LPS0_MICROSOFT]);
+	drv_acpi_os_log_debug("ACPI: LPS0 %s, Intel functions 0x%x, Microsoft functions 0x%x\n", path, (unsigned)lps0.functions[LPS0_INTEL], (unsigned)lps0.functions[LPS0_MICROSOFT]);
 
 	/* Succeeded: the entry and the exit can tell the platform. */
 	return 0;

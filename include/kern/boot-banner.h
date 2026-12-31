@@ -25,6 +25,15 @@
 const char *
 kern_boot_banner(void);
 
+/* The most bytes of the banner's line of the system's name, with its NUL. */
+#define KERN_BOOT_BANNER_LINE_MAX 128U
+
+/* Copies the banner's line of the system's name and release; returns its length. */
+size_t
+kern_boot_banner_line(
+	char *line,
+	size_t size);
+
 /* Reports the text for the hardware layer that is about to draw it. */
 const char *
 kern_boot_banner_for_hal(void);

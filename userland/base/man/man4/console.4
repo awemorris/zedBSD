@@ -53,6 +53,9 @@ Page Down give the sequences
 and
 .BR ESC\ [\ 6\ ~ .
 In canonical mode these keys give nothing.
+Backspace gives the delete byte (127), which is the default erase character of
+.BR tty (4),
+and Ctrl together with Backspace gives a backspace (8).
 .SS Output
 The console draws on the text display of the platform.
 On a board that has a serial line for its console, the bytes written are also
@@ -60,6 +63,10 @@ sent to it.
 A printable character is written at the cursor.
 At the end of a row the cursor moves to the next row, and at the last row the
 screen scrolls.
+Backspace, tab, line feed and carriage return move the cursor, and a vertical
+tab or a form feed does the same as a line feed.
+Any other control character, the bell included, shows nothing and leaves the
+cursor where it is.
 .PP
 The console understands the following control sequences.
 Parameters are decimal numbers separated by semicolons;
@@ -78,9 +85,9 @@ edge of the screen.
 \fBESC [\fP \fIn\fP \fBG\fP
 Move to column \fIn\fP of the same row, counted from 1.
 .TP
-\fBESC [ 2 J\fP
-Clear the whole screen and put the cursor at the top left.
-Other values of the parameter do nothing.
+\fBESC [ J\fP
+Erase from the cursor to the end of the screen.
+\fBESC [ 2 J\fP clears the whole screen and puts the cursor at the top left.
 .TP
 \fBESC [ K\fP
 Erase from the cursor to the end of the row.
@@ -186,7 +193,7 @@ Terminal 0 is the one a program reaches through it even while terminal 2 is
 shown.
 .PP
 Only the sequences listed above are understood.
-Erase in display other than 2 and erase in row other than 0 and 2 do nothing.
+Erase in display and erase in row other than 0 and 2 do nothing.
 .SH SEE ALSO
 .BR tty (4),
 .BR pty (4),

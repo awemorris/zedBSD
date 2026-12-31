@@ -292,7 +292,7 @@ drv_acpi_convert_integer(
 		break;
 	default:
 		/* Refuses a source that has no integer value. */
-		drv_acpi_os_log("ACPI: an object of type %u used as an integer\n", (unsigned)object->type);
+		drv_acpi_os_log_debug("ACPI: an object of type %u used as an integer\n", (unsigned)object->type);
 		error = EINVAL;
 		break;
 	}
@@ -347,7 +347,7 @@ drv_acpi_convert_buffer(
 		break;
 	default:
 		/* Refuses a source that has no buffer form. */
-		drv_acpi_os_log("ACPI: an object of type %u used as a buffer\n", (unsigned)object->type);
+		drv_acpi_os_log_debug("ACPI: an object of type %u used as a buffer\n", (unsigned)object->type);
 		return EINVAL;
 	}
 
@@ -398,7 +398,7 @@ drv_acpi_convert_string(
 		break;
 	default:
 		/* Refuses a source that has no string value. */
-		drv_acpi_os_log("ACPI: an object of type %u used as a string\n", (unsigned)object->type);
+		drv_acpi_os_log_debug("ACPI: an object of type %u used as a string\n", (unsigned)object->type);
 		error = EINVAL;
 		break;
 	}
@@ -478,7 +478,7 @@ op_binary(
 	default:
 		/* Mod refuses a zero divisor. */
 		if (right == 0) {
-			drv_acpi_os_log("ACPI: Mod by zero\n");
+			drv_acpi_os_log_debug("ACPI: Mod by zero\n");
 			return EDOM;
 		}
 
@@ -520,7 +520,7 @@ op_divide(
 
 	/* Refuses a zero divisor. */
 	if (divisor == 0) {
-		drv_acpi_os_log("ACPI: Divide by zero\n");
+		drv_acpi_os_log_debug("ACPI: Divide by zero\n");
 		return EDOM;
 	}
 
@@ -939,7 +939,7 @@ op_concat(
 		error = concat_buffers(left, right, &joined);
 		break;
 	default:
-		drv_acpi_os_log("ACPI: Concatenate of an object of type %u\n", (unsigned)left->type);
+		drv_acpi_os_log_debug("ACPI: Concatenate of an object of type %u\n", (unsigned)left->type);
 		error = EINVAL;
 		break;
 	}
@@ -1194,7 +1194,7 @@ op_size_of(
 		value = object->value.package.count;
 		break;
 	default:
-		drv_acpi_os_log("ACPI: SizeOf an object of type %u\n", (unsigned)object->type);
+		drv_acpi_os_log_debug("ACPI: SizeOf an object of type %u\n", (unsigned)object->type);
 		drv_acpi_object_release(object);
 		return EINVAL;
 	}
@@ -1247,14 +1247,14 @@ op_index(
 		count = source->value.string.length;
 		break;
 	default:
-		drv_acpi_os_log("ACPI: Index into an object of type %u\n", (unsigned)source->type);
+		drv_acpi_os_log_debug("ACPI: Index into an object of type %u\n", (unsigned)source->type);
 		drv_acpi_object_release(source);
 		return EINVAL;
 	}
 
 	/* Refuses an index past the end. */
 	if (index >= count) {
-		drv_acpi_os_log("ACPI: Index %llu past the end (%llu)\n",
+		drv_acpi_os_log_debug("ACPI: Index %llu past the end (%llu)\n",
 				(unsigned long long)index,
 				(unsigned long long)count);
 		drv_acpi_object_release(source);
@@ -1491,7 +1491,7 @@ op_deref_of(
 	} else if (operand->type == DRV_ACPI_TYPE_REFERENCE) {
 		error = reference_object(eval, operand, result);
 	} else {
-		drv_acpi_os_log("ACPI: DerefOf an object of type %u\n", (unsigned)operand->type);
+		drv_acpi_os_log_debug("ACPI: DerefOf an object of type %u\n", (unsigned)operand->type);
 		error = EINVAL;
 	}
 
@@ -2098,7 +2098,7 @@ op_fatal(
 		return error;
 
 	/* Logs it; the system carries on as other operating systems do. */
-	drv_acpi_os_log(
+	drv_acpi_os_log_debug(
 		"ACPI: Fatal type 0x%llx code 0x%llx argument 0x%llx\n",
 		(unsigned long long)type,
 		(unsigned long long)code,
@@ -2444,7 +2444,7 @@ compare_objects(
 		right_bytes = converted->value.buffer.bytes;
 		right_length = converted->value.buffer.length;
 	} else {
-		drv_acpi_os_log("ACPI: comparison of an object of type %u\n", (unsigned)left->type);
+		drv_acpi_os_log_debug("ACPI: comparison of an object of type %u\n", (unsigned)left->type);
 		return EINVAL;
 	}
 

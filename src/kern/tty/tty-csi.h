@@ -52,16 +52,14 @@ enum tty_csi_state {
 /*
  * What one byte meant to the reader, and so what the console does with it.
  *
- * PLAIN is text to show.  PENDING was taken into an unfinished sequence.
- * LITERAL is an escape that does not start a control sequence: the
- * console shows the escape byte and then this byte as text.  COMMAND
- * finished a sequence the console carries out, and DISCARDED finished
- * one the console does not know.
+ * PLAIN belongs to no sequence: it is text to show or a control byte.
+ * PENDING was taken into an unfinished sequence.  COMMAND finished a
+ * sequence the console carries out, and DISCARDED finished one the
+ * console does not know.
  */
 enum tty_csi_result {
 	TTY_CSI_PLAIN,
 	TTY_CSI_PENDING,
-	TTY_CSI_LITERAL,
 	TTY_CSI_COMMAND,
 	TTY_CSI_DISCARDED
 };

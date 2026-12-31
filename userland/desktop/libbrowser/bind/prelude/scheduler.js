@@ -88,7 +88,7 @@
     later: function (f, ms) { SET_PAGE_TIMEOUT(f, ms); },
     // The signals and controllers of the prelude, for TaskSignal and TaskController.
     makeSignal: function (prototype) { return OBJECT_SET_PROTOTYPE_OF(new AbortSignal(KEY), prototype); },
-    makeController: function (object, signal) { hidden(object, '_s', signal); },
+    makeController: function (object, signal) { CONTROLLER_SLOT.put(object, { __proto__: null, signal: signal }); },
     // AbortSignal.any over a list the group made, so no member of the page's is looked up.
     any: function (list, prototype) {
       var s = OBJECT_SET_PROTOTYPE_OF(new AbortSignal(KEY), prototype), i;

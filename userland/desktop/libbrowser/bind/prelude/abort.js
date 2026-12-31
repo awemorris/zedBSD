@@ -50,10 +50,17 @@
   }
   tag(AbortSignal, 'AbortSignal');
   ownHandler(AbortSignal.prototype, 'abort');
+  // The state of a controller (an AbortController or a TaskController) is { signal }.
+  var CONTROLLER_SLOT = PRIVATE_SLOT('AbortController');
+  function controllerOf(self) {
+    var controller = CONTROLLER_SLOT.get(self);
+    if (controller === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return controller;
+  }
   class AbortController {
-    constructor() { BRAND_PLATFORM(this, 'AbortController'); hidden(this, '_s', new AbortSignal(KEY)); }
-    get signal() { return this._s; }
-    abort(reason = undefined) { abort(this._s, reason); }
+    constructor() { BRAND_PLATFORM(this, 'AbortController'); CONTROLLER_SLOT.put(this, { __proto__: null, signal: new AbortSignal(KEY) }); }
+    get signal() { return controllerOf(this).signal; }
+    abort(reason = undefined) { abort(controllerOf(this).signal, reason); }
   }
   tag(AbortController, 'AbortController');
   def(g, 'AbortSignal', AbortSignal);

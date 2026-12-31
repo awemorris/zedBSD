@@ -95,7 +95,6 @@
  */
 #define NETWORKD_PREFERENCE_CHECK_US	2000000ULL
 
-#define NETWORKD_AUTH_LOG_MAX 512U
 #define NETWORKD_GROUP_DATABASE_MAX 8192U
 #define NETWORKD_GROUP_BUFFER_MAX 2048U
 
@@ -487,14 +486,12 @@ static uint64_t wlan_cycle_not_before;
 static unsigned wlan_cycle_pause_seconds = NETWORKD_WLAN_CYCLE_PAUSE_FIRST;
 
 /*
- * The standard error networkd was started with.
+ * The end networkd reads what its children write from, or -1.
  *
- * networkd's diagnostics go to syslog through the stream that replaces
- * stderr at the start, so they are kept in /var/log/messages with their
- * time.  The record of each client's admission stays on this stream: one
- * is written for every connection and would crowd the system log.
+ * The children inherit the other end as their standard output and standard
+ * error, unless run_command_status keeps those for its caller.
  */
-static FILE *auth_record_stream;
+static int child_output = -1;
 
 /* The part of a diagnostic line not yet passed to syslog, and its length. */
 static char syslog_line[NETWORKD_SYSLOG_LINE_MAX];
@@ -582,7 +579,9 @@ static void wifi_work_end(void);
 static void recover_managed_connection(void);
 static void retry_managed_retirement(void);
 static void schedule_retirement_retry(void);
-static void stderr_to_syslog(void);
+static void output_to_syslog(void);
+static void child_output_open(void);
+static void child_output_pass(void);
 static int syslog_stream_write(void *, const char *, int);
 static int cycle_down_wlan_radio(struct networkd_wlan_radio *, char *, size_t, size_t *);
 
@@ -669,8 +668,7 @@ static int retire_removed_connection(enum networkd_managed_wlan_state);
 static int retire_managed_policy(void);
 static void notify_init(const char *record);
 static int write_all(int descriptor, const char *buffer, size_t length);
-static void write_auth_log(const struct kern_peercred *peer,
-			   enum networkd_client_role role, int error);
+static void write_auth_log(int error);
 static int authenticate_client(int client, struct kern_peercred *peer,
 			       enum networkd_client_role *role);
 static int operation_allowed(enum networkd_client_role role,
@@ -825,7 +823,7 @@ main(
 	int poll_timeout;
 	int normalize_result;
 	size_t index;
-	struct pollfd descriptors[3U + NETWORKD_SUBSCRIBER_MAX];
+	struct pollfd descriptors[4U + NETWORKD_SUBSCRIBER_MAX];
 	unsigned ipv6_slot;
 	nfds_t descriptor_count;
 	size_t slot;
@@ -839,8 +837,9 @@ main(
 	(void)signal(SIGINT, handle_signal);
 	status = 0;
 
-	/* Keeps the diagnostics in the system log. */
-	stderr_to_syslog();
+	/* Keeps what networkd and its children say in the system log. */
+	output_to_syslog();
+	child_output_open();
 	networkd_managed_wlan_init(&managed_wlan);
 	networkd_sleep_init(&sleep_state);
 	networkd_confirmed_init(&confirmed);
@@ -950,6 +949,12 @@ main(
 		descriptors[descriptor_count].events = POLLIN;
 		descriptors[descriptor_count].revents = 0;
 		descriptor_count++;
+
+		/* What the children write, last. */
+		descriptors[descriptor_count].fd = child_output;
+		descriptors[descriptor_count].events = POLLIN;
+		descriptors[descriptor_count].revents = 0;
+		descriptor_count++;
 		poll_result = poll(descriptors, descriptor_count, poll_timeout);
 		if (poll_result < 0) {
 			if (errno == EINTR)
@@ -980,6 +985,8 @@ main(
 				continue;
 			subscriber_drop(slot);
 		}
+		if ((descriptors[descriptor_count - 1U].revents & POLLIN) != 0)
+			child_output_pass();
 		if ((descriptors[ipv6_slot].revents & (POLLIN | POLLERR | POLLHUP)) != 0 &&
 		    networkd_ipv6_events(ipv6_events) != 0) {
 			(void)close(ipv6_events);
@@ -5238,41 +5245,15 @@ write_all(
 	return 0;
 }
 
-/* Records the peer credential decision without exposing request contents. */
+/* Records a client whose credentials could not be had, and why. */
 static void
 write_auth_log(
-	const struct kern_peercred *peer,
-	enum networkd_client_role role,
 	int error)
 {
-	const char fallback[] =
-	    "networkd: auth result=denied reason=record-overflow\n";
-	char record[NETWORKD_AUTH_LOG_MAX];
-	int length;
-
-	/* Handles an operation failure. */
-	if (error != 0 || peer == NULL) {
-		length = snprintf(record, sizeof(record),
-		    "networkd: auth result=denied reason=peercred error=%d",
-		    error != 0 ? error : EACCES);
-	} else {
-		length = snprintf(record, sizeof(record),
-		    "networkd: auth result=admitted role=%s pid=%ld euid=%lu egid=%lu",
-		    role == NETWORKD_CLIENT_ROOT ? "root-all" : "network-member",
-		    (long)peer->pid, (unsigned long)peer->euid,
-		    (unsigned long)peer->egid);
-	}
-
-	/* Checks the current data length. */
-	if (length < 0 || (size_t)length > sizeof(record) - 2U) {
-		(void)fputs(fallback, auth_record_stream);
-
-		/* Returns the computed result. */
-		return;
-	}
-	record[length++] = '\n';
-	record[length] = '\0';
-	(void)fputs(record, auth_record_stream);
+	/* The reason, EACCES when none was given. */
+	if (error == 0)
+		error = EACCES;
+	fprintf(stderr, "networkd: auth result=denied reason=peercred error=%d\n", error);
 }
 
 /* Obtains immutable credentials for the connected Unix-domain peer. */
@@ -5298,7 +5279,7 @@ authenticate_client(
 	/* Handles a failed getsockopt operation. */
 	if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, peer, &length) != 0) {
 		error = errno != 0 ? errno : EACCES;
-		write_auth_log(NULL, NETWORKD_CLIENT_MEMBER, error);
+		write_auth_log(error);
 		errno = error;
 
 		/* Reports operation failure. */
@@ -5308,7 +5289,7 @@ authenticate_client(
 	/* Checks the current data length. */
 	if (length != sizeof(*peer) || peer->pid < 0) {
 		error = EINVAL;
-		write_auth_log(NULL, NETWORKD_CLIENT_MEMBER, error);
+		write_auth_log(error);
 		errno = error;
 
 		/* Reports operation failure. */
@@ -5316,7 +5297,6 @@ authenticate_client(
 	}
 	*role = peer->euid == 0 ? NETWORKD_CLIENT_ROOT
 				 : NETWORKD_CLIENT_MEMBER;
-	write_auth_log(peer, *role, 0);
 
 	/* Reports successful completion. */
 	return 0;
@@ -7829,6 +7809,9 @@ service_wifi_wait(
 	int supersedes;
 	int retained;
 	uint64_t cleanup_deadline;
+
+	/* A child that runs beside the work is not held up by a full pipe. */
+	child_output_pass();
 
 	/*
 	 * The watchers hear a state the running work reached (connecting, while
@@ -11427,10 +11410,15 @@ run_command_status(
 
 	/* Checks the child process state. */
 	if (child == 0) {
-		/* Close every inherited or duplicated descriptor on failure. */
-		standard_output = dup2(output, STDOUT_FILENO);
+		/*
+		 * dhcpc tells its progress on the standard output, which goes to
+		 * the system log; the caller gets only why it failed.
+		 */
+		standard_output = STDOUT_FILENO;
+		if (strcmp(arguments[0], "/sbin/dhcpc") != 0)
+			standard_output = dup2(output, STDOUT_FILENO);
 
-		/* Handles the standard output condition. */
+		/* Close every inherited or duplicated descriptor on failure. */
 		if (standard_output < 0) {
 			close(STDOUT_FILENO);
 			close(STDERR_FILENO);
@@ -11464,6 +11452,8 @@ run_command_status(
 		return -1;
 	}
 	while (!child_done) {
+		/* The child may write more than the pipe holds before it ends. */
+		child_output_pass();
 		if (wifi_wait_pump != NULL)
 			child_error = wifi_wait_pump();
 		if (child_error == 0 && netutil_monotonic_us() >= deadline)
@@ -12167,32 +12157,87 @@ lan_configure_apply(
 }
 
 /*
- * Replaces stderr with a stream that passes each line to syslog.
+ * Replaces stdout and stderr with a stream that passes each line to syslog.
  *
- * networkd is started by init with the console, or nothing, as its
- * standard error, where its diagnostics were lost.  The original stream is
- * kept for the admission records.  Without the new stream, everything stays
- * on the original one.
+ * networkd is started by init with the console, or nothing, as its standard
+ * output and standard error.  Its lines come at any time, and on the console
+ * they would run into the login prompt.  Without the new stream, everything
+ * stays on the original ones.
  */
 static void
-stderr_to_syslog(
+output_to_syslog(
 	void)
 {
 	FILE *stream;
-
-	/* Keeps the original stream for the admission records. */
-	auth_record_stream = stderr;
 
 	/* Opens the stream that writes to syslog, a line at a time. */
 	stream = funopen(NULL, NULL, syslog_stream_write, NULL, NULL);
 	if (stream == NULL)
 		return;
 	(void)setvbuf(stream, NULL, _IOLBF, 0);
+	stdout = stream;
 	stderr = stream;
 }
 
 /*
- * Passes the bytes written to the replaced stderr to syslog, a line at a
+ * Puts a pipe in the place of the standard output and standard error the
+ * children inherit, so that what they write reaches the system log and not
+ * the console.  Without the pipe they keep the original ones.
+ */
+static void
+child_output_open(
+	void)
+{
+	int ends[2];
+	int flags;
+	int error;
+
+	/* The pipe; neither end itself is the children's. */
+	error = pipe2(ends, O_CLOEXEC);
+	if (error != 0)
+		return;
+
+	/* networkd never waits for the children to write.  A daemon started without the standard streams stays so. */
+	flags = fcntl(ends[0], F_GETFL);
+	if (flags < 0 ||
+	    fcntl(ends[0], F_SETFL, flags | O_NONBLOCK) != 0 ||
+	    ends[0] <= STDERR_FILENO ||
+	    ends[1] <= STDERR_FILENO) {
+		(void)close(ends[0]);
+		(void)close(ends[1]);
+		return;
+	}
+
+	/* The end written to becomes both of the standard ones. */
+	(void)dup2(ends[1], STDOUT_FILENO);
+	(void)dup2(ends[1], STDERR_FILENO);
+	(void)close(ends[1]);
+	child_output = ends[0];
+}
+
+/* Passes to syslog what the children have written since the last time. */
+static void
+child_output_pass(
+	void)
+{
+	char bytes[512];
+	ssize_t count;
+
+	/* The children kept the streams networkd was started with. */
+	if (child_output < 0)
+		return;
+
+	/* Until the pipe is empty. */
+	for (;;) {
+		count = read(child_output, bytes, sizeof(bytes));
+		if (count <= 0)
+			break;
+		(void)syslog_stream_write(NULL, bytes, (int)count);
+	}
+}
+
+/*
+ * Passes the bytes written to the replaced streams to syslog, a line at a
  * time; a line longer than the buffer is passed in pieces.
  */
 static int

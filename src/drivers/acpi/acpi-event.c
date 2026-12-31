@@ -129,8 +129,8 @@
 #define GPE_MAX			256U
 
 /*
- * How many times each GPE's handling is logged (BUG-255: which GPEs a lid,
- * a button or the EC raise on a machine, from the boot log).
+ * How many times each GPE's handling is logged, which tells the GPEs a lid,
+ * a button or the EC raise on a machine.
  */
 #define GPE_LOGGED		8U
 
@@ -324,7 +324,7 @@ drv_acpi_events_init(
 
 	/* A hardware-reduced platform has no fixed hardware and no GPE blocks. */
 	if ((flags & FADT_FLAG_HW_REDUCED) != 0) {
-		drv_acpi_os_log("ACPI: hardware-reduced platform; no fixed events\n");
+		drv_acpi_os_log_debug("ACPI: hardware-reduced platform; no fixed events\n");
 		return ENOTSUP;
 	}
 
@@ -424,7 +424,7 @@ drv_acpi_events_init(
 	/*
 	 * Names the GPEs with a method that run, and the ones a _PRW keeps for
 	 * waking only (masked while the machine runs): a boot that counts other
-	 * runtime GPEs than another shows which one changed (BUG-255).
+	 * runtime GPEs than another shows which one changed.
 	 */
 	log_gpe_list("runtime GPEs", false);
 	log_gpe_list("wake-only GPEs with a method", true);
@@ -736,7 +736,7 @@ drv_acpi_events_sleep_begin(void)
 	drv_acpi_os_event_unlock(state);
 
 	/* Logs how many GPEs can wake the system, so that a sleep's log shows the wake sources armed. */
-	drv_acpi_os_log("ACPI: sleeping with %u wake GPEs\n", armed);
+	drv_acpi_os_log_debug("ACPI: sleeping with %u wake GPEs\n", armed);
 
 	/* Succeeded: only the armed GPEs raise SCIs until the sleep ends. */
 	return 0;
@@ -1150,7 +1150,7 @@ read_soft_off(
 	soft_off.type_a = types[0];
 	soft_off.type_b = types[1];
 	soft_off.known = 1;
-	drv_acpi_os_log("ACPI: S5 is SLP_TYP %u/%u\n", types[0], types[1]);
+	drv_acpi_os_log_debug("ACPI: S5 is SLP_TYP %u/%u\n", types[0], types[1]);
 }
 
 /*
@@ -1169,21 +1169,21 @@ read_reset_register(
 
 	/* A FADT too short to have the register, or one whose flags say it has none. */
 	if (length < FADT_RESET_VALUE + 1U || (flags & FADT_FLAG_RESET_REG) == 0) {
-		drv_acpi_os_log("ACPI: no reset register\n");
+		drv_acpi_os_log_debug("ACPI: no reset register\n");
 		return;
 	}
 
 	/* Only a register in I/O space, which is how the PC platforms name it. */
 	gas = fadt + FADT_RESET_REG;
 	if (gas[0] != GAS_SPACE_SYSTEM_IO) {
-		drv_acpi_os_log("ACPI: reset register in address space %u is not used\n", (unsigned)gas[0]);
+		drv_acpi_os_log_debug("ACPI: reset register in address space %u is not used\n", (unsigned)gas[0]);
 		return;
 	}
 
 	/* A register at port zero, or past the 64 KiB of I/O space, is none. */
 	port = load_u32(gas + GAS_ADDRESS);
 	if (port == 0U || port > 0xffffU) {
-		drv_acpi_os_log("ACPI: no reset register\n");
+		drv_acpi_os_log_debug("ACPI: no reset register\n");
 		return;
 	}
 
@@ -1195,7 +1195,7 @@ read_reset_register(
 	reset_register.port = port;
 	reset_register.value = fadt[FADT_RESET_VALUE];
 	reset_register.known = 1;
-	drv_acpi_os_log("ACPI: reset register port 0x%x value 0x%x width %u\n", (unsigned)port, (unsigned)reset_register.value, (unsigned)gas[GAS_WIDTH]);
+	drv_acpi_os_log_debug("ACPI: reset register port 0x%x value 0x%x width %u\n", (unsigned)port, (unsigned)reset_register.value, (unsigned)gas[GAS_WIDTH]);
 }
 
 /*
@@ -1635,7 +1635,7 @@ wake_visitor(
 	if (node->name != wake_name)
 		return 0;
 
-	/* Evaluates it: a package whose first element is the GPE number; a failure is logged with the object's path (BUG-255). */
+	/* Evaluates it: a package whose first element is the GPE number; a failure is logged with the object's path. */
 	error = drv_acpi_evaluate(node, NULL, NULL, 0, &result);
 	if (error != 0 || result == NULL) {
 		path_error = drv_acpi_node_path(node, path, sizeof(path));
@@ -1692,14 +1692,14 @@ process_gpe(
 	bool wanted;
 	int error;
 
-	/* Logs the GPE's first few handlings, with how it triggers (BUG-255). */
+	/* Logs the GPE's first few handlings, with how it triggers. */
 	entry = &events.gpes[gpe];
 	if (events.gpe_logged[gpe] < GPE_LOGGED) {
 		events.gpe_logged[gpe]++;
 		trigger = "level";
 		if (entry->edge)
 			trigger = "edge";
-		drv_acpi_os_log("ACPI: GPE 0x%x (%s) #%u\n", gpe, trigger, (unsigned)events.gpe_logged[gpe]);
+		drv_acpi_os_log_debug("ACPI: GPE 0x%x (%s) #%u\n", gpe, trigger, (unsigned)events.gpe_logged[gpe]);
 	}
 
 	/* An edge event is cleared first, so that a new edge is not lost. */
@@ -1810,9 +1810,9 @@ log_gpe_list(
 
 	/* Writes the line; an empty list says so. */
 	if (used == 0) {
-		drv_acpi_os_log("ACPI: %s: none\n", what);
+		drv_acpi_os_log_debug("ACPI: %s: none\n", what);
 	} else {
-		drv_acpi_os_log("ACPI: %s:%s\n", what, line);
+		drv_acpi_os_log_debug("ACPI: %s:%s\n", what, line);
 	}
 }
 
@@ -1835,7 +1835,7 @@ log_event_state(
 	enable = pm1_read(events.pm1a_event.length / 2U);
 
 	/* Writes the line. */
-	drv_acpi_os_log("ACPI: SCI_EN %u, PM1_EN 0x%x, %u runtime GPEs\n", (unsigned)(control & PM1_CNT_SCI_EN), (unsigned)enable, runtime);
+	drv_acpi_os_log_debug("ACPI: SCI_EN %u, PM1_EN 0x%x, %u runtime GPEs\n", (unsigned)(control & PM1_CNT_SCI_EN), (unsigned)enable, runtime);
 }
 
 /*

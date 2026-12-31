@@ -163,10 +163,42 @@ media_codec_reason(
 }
 
 /*
+ * Answers what each codec of codecs can be decoded with: the hardware of
+ * Vulkan Video (H.264, H.265, VP9) and libmedia's software decoders.
+ * Returns 0 with every row answered, or EINVAL.
+ */
+int
+media_codec_ask(
+	struct media_codec_support *codecs,
+	size_t count)
+{
+	size_t index;
+
+	/* There are rows to answer. */
+	if (codecs == NULL || count == 0U)
+		return EINVAL;
+
+	/* Each row before the devices are asked: a codec they are not asked about has no hardware, and only H.264 has a software decoder. */
+	for (index = 0U; index < count; index++) {
+		codecs[index].problem = ENOTSUP;
+		codecs[index].width = 0U;
+		codecs[index].height = 0U;
+		codecs[index].software = 0;
+		if (codecs[index].codec == MEDIA_CODEC_H264)
+			codecs[index].software = 1;
+	}
+
+	/* What the devices of Vulkan Video say of the video codecs. */
+	media_vkvideo_limits(codecs, count);
+
+	/* Succeeded: every row is answered. */
+	return 0;
+}
+
+/*
  * Asks whether the hardware decodes a codec and the largest coded size it
  * takes: 0 with the size, or a problem (MEDIA_PROBLEM_*) or errno value with
- * both sizes 0.  Only MEDIA_CODEC_VP9 can be asked about (ENOTSUP for the
- * others).
+ * both sizes 0 (ENOTSUP for a codec the hardware is not asked about).
  */
 int
 media_codec_hardware(
@@ -174,6 +206,7 @@ media_codec_hardware(
 	uint32_t *width,
 	uint32_t *height)
 {
+	struct media_codec_support support;
 	int error;
 
 	/* Both answers have somewhere to go. */
@@ -182,16 +215,20 @@ media_codec_hardware(
 	*width = 0U;
 	*height = 0U;
 
-	/* Only VP9 is asked about: the other codecs have a software decoder or are refused at open. */
-	if (codec != MEDIA_CODEC_VP9)
-		return ENOTSUP;
-
-	/* What the device of Vulkan Video says. */
-	error = media_vkvideo_vp9_limits(width, height);
+	/* The one row of the codec. */
+	memset(&support, 0, sizeof(support));
+	support.codec = codec;
+	error = media_codec_ask(&support, 1U);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the hardware decodes VP9. */
+	/* No hardware for it. */
+	if (support.problem != 0)
+		return support.problem;
+
+	/* Succeeded: the hardware decodes the codec up to that size. */
+	*width = support.width;
+	*height = support.height;
 	return 0;
 }
 

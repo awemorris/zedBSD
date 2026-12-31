@@ -497,6 +497,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/net/cache.c \
 	$(LIBBROWSER_DIR)/net/loader.c \
 	$(LIBBROWSER_DIR)/net/loader-h2.c \
+	$(LIBBROWSER_DIR)/net/coding.c \
 	$(LIBBROWSER_DIR)/net/loader-progress.c \
 	$(LIBBROWSER_DIR)/net/loader-ws.c \
 	$(LIBBROWSER_DIR)/net/ws.c \
@@ -517,6 +518,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/indexed-repair.c \
 	$(LIBBROWSER_DIR)/storage/indexed-session.c \
 	$(LIBBROWSER_DIR)/storage/indexed-door.c \
+	$(LIBBROWSER_DIR)/storage/indexed-door-change.c \
 	$(LIBBROWSER_DIR)/storage/indexed-read.c \
 	$(LIBBROWSER_DIR)/storage/indexed-message.c \
 	$(LIBBROWSER_DIR)/storage/indexed-engine.c \

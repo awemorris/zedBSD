@@ -25,6 +25,7 @@ static void framebuffer_apply(const struct webgl_framebuffer *framebuffer, unsig
 static void framebuffer_give(const struct webgl_attachment *attachment, GLenum point);
 static GLenum framebuffer_status(const struct webgl_context *context, const struct webgl_framebuffer *framebuffer);
 static int framebuffer_image(const struct webgl_context *context, const struct webgl_attachment *attachment, unsigned place, GLsizei *width, GLsizei *height);
+static int framebuffer_texture_fits(const struct webgl_context *context, const struct webgl_texture_level *level, unsigned place);
 static GLenum framebuffer_type(const struct webgl_attachment *attachment);
 static int framebuffer_cube_complete(const struct webgl_texture *texture);
 
@@ -893,20 +894,14 @@ framebuffer_image(
 	int cube;
 	int fits;
 
-	/*
-	 * A texture is colour of RGB or RGBA, of bytes or packed shorts, or of RGBA floats once the page asked to draw into
-	 * them; a face of a cube map needs all six alike.
-	 */
+	/* A texture of a format of the place; a face of a cube map needs all six alike. */
 	if (attachment->object->kind == WEBGL_TEXTURE) {
-		if (place != WEBGL_PLACE_COLOR)
-			return 0;
 		texture = (const struct webgl_texture *)attachment->object;
 		level = webgl_texture_level_find(texture, attachment->face, attachment->level);
-		if (level == NULL || (level->format != GL_RGB && level->format != GL_RGBA))
+		if (level == NULL)
 			return 0;
-		if (level->type == GL_FLOAT && (!context->color_float || level->format != GL_RGBA))
-			return 0;
-		if (level->type == GL_HALF_FLOAT_OES && (!context->color_half_float || level->format != GL_RGBA))
+		fits = framebuffer_texture_fits(context, level, place);
+		if (!fits)
 			return 0;
 		if (attachment->face != GL_TEXTURE_2D) {
 			cube = framebuffer_cube_complete(texture);
@@ -944,6 +939,45 @@ framebuffer_image(
 		return 0;
 
 	/* Succeeded: it may be drawn into. */
+	return 1;
+}
+
+/*
+ * Whether a texture's level has a format its place takes: colour of RGB or
+ * RGBA, of bytes or packed shorts, or of RGBA floats once the page asked to
+ * draw into them; depth for the depth place and depth with stencil for the
+ * depth and stencil place (WEBGL_depth_texture).  The stencil place takes no
+ * texture.
+ */
+static int
+framebuffer_texture_fits(
+	const struct webgl_context *context,
+	const struct webgl_texture_level *level,
+	unsigned place)
+{
+	/* The depth places take their own format alone. */
+	if (place == WEBGL_PLACE_DEPTH) {
+		if (level->format != GL_DEPTH_COMPONENT)
+			return 0;
+		return 1;
+	}
+	if (place == WEBGL_PLACE_DEPTH_STENCIL) {
+		if (level->format != GL_DEPTH_STENCIL)
+			return 0;
+		return 1;
+	}
+	if (place != WEBGL_PLACE_COLOR)
+		return 0;
+
+	/* Colour, and floats or half floats only once drawing into them is on. */
+	if (level->format != GL_RGB && level->format != GL_RGBA)
+		return 0;
+	if (level->type == GL_FLOAT && (!context->color_float || level->format != GL_RGBA))
+		return 0;
+	if (level->type == GL_HALF_FLOAT_OES && (!context->color_half_float || level->format != GL_RGBA))
+		return 0;
+
+	/* Succeeded: a colour the place takes. */
 	return 1;
 }
 

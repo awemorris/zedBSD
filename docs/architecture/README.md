@@ -70,6 +70,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [The browser's JavaScript JIT](browser-jit.md): How a function of the browser
   engine comes to run as machine code, the contract between that code and the
   interpreter, the files, and the rules a change to the compiler must keep.
+- [The browser's content codings](browser-content-coding.md): Which codings of a
+  response body are offered to whom, the two places a body is decoded, the
+  limits, and what happens to a damaged or cut one.
 - [The browser's IndexedDB storage](browser-indexeddb.md): What the storage
   layer keeps through failures and power cuts, its records and the order they
   are written in, what it does with a record it cannot read, and its tests.
@@ -112,6 +115,9 @@ the target design; the implementation follows ([rules](../style.md)).
   ring buffers (without socket PCM streaming), cache-line isolation, and how
   applications reach it through `libkeiland` and the Keiland compositor (a
   `libpulse` compatibility library is planned, not in the tree).
+- [Media decoding](media-decoding.md):
+  The order of `libmedia`'s hardware and software decoders, how a program asks
+  what the hardware decodes, and which video codecs the browser takes.
 - [Security design](security.md):
   Privilege boundaries, account administration through the set-user-ID
   `account-admin`, and the shared account core.

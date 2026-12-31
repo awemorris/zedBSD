@@ -675,7 +675,11 @@ scroll_within(
 	return at;
 }
 
-/* Tells whether a distance is past the end it is held at by as much as a pixel, more than the two measures of a range differ. */
+/*
+ * Tells whether a distance is past the end it is held at by more than the two measures of a range differ.  What is less
+ * stays in the element, so it is no more than rounding: a box that grows a little in each frame of a transition until it
+ * needs no scrolling would else keep its last part of a pixel.
+ */
 static int
 scroll_beyond(
 	layout_unit at,
@@ -690,10 +694,14 @@ scroll_beyond(
 	if (past < 0)
 		past = -past;
 
-	/* A pixel, or the step of a float as large as the range when that is more. */
+	/* An eighth of a pixel, or the step of a float as large as the range when that is more. */
 	allowed = range >> 22;
-	if (allowed < LAYOUT_UNIT)
-		allowed = LAYOUT_UNIT;
+	if (allowed < LAYOUT_UNIT / 8)
+		allowed = LAYOUT_UNIT / 8;
+
+	/* Nothing scrolls without a range, which both measures agree on. */
+	if (range == 0)
+		allowed = 1;
 
 	/* Succeeded: whether the distance is that far past. */
 	return past >= allowed;

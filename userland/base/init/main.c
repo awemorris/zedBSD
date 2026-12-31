@@ -182,6 +182,14 @@ struct service {
 	 */
 	int desktop;
 	/*
+	 * Set by last=yes for the console's login.  The boot starts it when
+	 * every other service has been started, so that what they say on the
+	 * console stands over the prompt and not after it.
+	 */
+	int last;
+	/* Set when the service that stood in for this one ended: a round no longer holds it back for that one. */
+	int given_back;
+	/*
 	 * Set once init has started the service in this boot.  The rounds of
 	 * the boot start a service only once: one that ended while init
 	 * waited for the desktop (a graphical login that gave the screen to
@@ -259,22 +267,27 @@ enum dependency_result {
 /*
  * Which services one round of starting takes.  A boot that puts the login
  * first starts the services that are not late, then all that are left; a
- * debug boot starts all of them in one round.
+ * debug boot starts all of them in one round.  The ones marked last have
+ * the last round of every boot to themselves.
  */
 enum start_round {
 	START_ROUND_LOGIN,
-	START_ROUND_ALL
+	START_ROUND_ALL,
+	START_ROUND_LAST
 };
 
 /*
- * Nonzero when this boot puts the login first: the graphical login or the
- * console's getty, whichever the boot shows, starts before the late services
- * and does not wait for them.  Set once before the services start.  The debug
+ * Nonzero when this boot puts the login first: the graphical login starts
+ * before the late services and does not wait for them.  Set once before the
+ * services start.  The debug
  * boot (kmsg=console, Ctrl at the loader) leaves it 0 and starts the services
  * in the order their dependencies alone give, so the network is up before the
  * login.
  */
 static int login_first;
+
+/* Set when the round of the services marked last begins; until then none of them is started. */
+static int last_round_begun;
 
 /*
  * The descriptor of the boot's timeline (TIMELINE_PATH), or -1 before the
@@ -425,6 +438,10 @@ main(
 
 	printf("init: system running\n");
 	timeline_record("system", "running");
+
+	/* The console's login comes under everything the start has written. */
+	last_round_begun = 1;
+	start_round(START_ROUND_LAST);
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -766,6 +783,10 @@ load_one_service(
 	if (assignment_get(path, "late", value, sizeof(value)) == 0)
 		service->late = yes(value);
 
+	/* The console's login, which every boot starts after the other services. */
+	if (assignment_get(path, "last", value, sizeof(value)) == 0)
+		service->last = yes(value);
+
 	/* The service that shows the desktop, which the late ones wait for in a boot that puts the login first. */
 	if (assignment_get(path, "desktop", value, sizeof(value)) == 0)
 		service->desktop = yes(value);
@@ -952,6 +973,10 @@ start_enabled_services(
 		if (services[index].started_once)
 			continue;
 
+		/* One marked last has its round after this. */
+		if (services[index].last)
+			continue;
+
 		/* Marks it failed, which is what a service that can never start is. */
 		services[index].state = SERVICE_FAILED;
 		fprintf(stderr, "init: dependency cycle: %s\n", services[index].name);
@@ -1003,13 +1028,19 @@ start_round(
 				continue;
 
 			/* A service another enabled one stands in for waits until that one gives up (replaces=). */
-			replacer = replacer_of(service);
+			replacer = NULL;
+			if (!service->given_back)
+				replacer = replacer_of(service);
 			if (replacer != NULL) {
 				service->state = SERVICE_SKIPPED;
 				fprintf(stderr, "init: %s replaced by %s\n", service->name, replacer->name);
 				timeline_record("replaced", service->name);
 				continue;
 			}
+
+			/* A service marked last is left for its round. */
+			if (round != START_ROUND_LAST && service->last)
+				continue;
 
 			/* The dependencies decide whether it starts now, later, or not at all. */
 			dependencies = dependencies_state(service, round);
@@ -1253,8 +1284,8 @@ serve_one_request(
 }
 
 /*
- * Reports whether this boot puts the login first: the graphical login, or the
- * console's getty when the boot shows that one, before the late services.
+ * Reports whether this boot puts the graphical login first, before the late
+ * services.  The console's getty is started last in every boot.
  *
  * Only the debug boot does not: the one that asks for the kernel's messages on
  * the console (kmsg=console, which the loader hands over when Ctrl is held).
@@ -1440,10 +1471,12 @@ release_replaced(
 	if (replaced == NULL || !replaced->enabled || replaced->state != SERVICE_SKIPPED)
 		return;
 
-	/* Starts it. */
+	/* Starts it, at once or, for one marked last while the boot is still starting services, in its round. */
 	fprintf(stderr, "init: %s ended; starting %s\n", service->name, replaced->name);
 	replaced->state = SERVICE_STOPPED;
-	(void)spawn_service(replaced);
+	replaced->given_back = 1;
+	if (!replaced->last || last_round_begun)
+		(void)spawn_service(replaced);
 }
 
 /* Supports the terminal state operation. */
@@ -1609,8 +1642,10 @@ spawn_service(
 		service->state = SERVICE_RUNNING;
 		service->starts++;
 		service->up_since = monotonic_milliseconds();
-		printf("init: started %s pid %ld\n", service->name,
-		       (long)child);
+
+		/* The console's login says so itself; the line could come after its prompt. */
+		if (!service->last)
+			printf("init: started %s pid %ld\n", service->name, (long)child);
 		timeline_record("running", service->name);
 
 		/* Reports successful completion. */

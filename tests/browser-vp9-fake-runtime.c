@@ -8,9 +8,11 @@
 /*
  * The entry points of libmedia's Vulkan Video runtime (video/vkvideo-runtime.h)
  * for host tests, linked in its place.  Only VP9 contexts are made; a decode
- * paints its picture a plain grey.  H.264 and H.265 find no device.  The
- * objects that call it must be compiled with the tree's Vulkan headers, as
- * this file is, so that they agree on the job's layout.
+ * paints its picture a plain grey.  Opening H.264 or H.265 finds no device.
+ * What the limits' question finds is chosen by FAKE_HARDWARE, a list of
+ * "h264", "h265" and "vp9" (VP9 alone when it is not set).  The objects that
+ * call it must be compiled with the tree's Vulkan headers, as this file is,
+ * so that they agree on the job's layout.
  */
 
 #include "tests/browser-vp9-fake-runtime.h"
@@ -29,21 +31,55 @@ struct vkvideo_runtime {
 
 struct vp9_fake vp9_fake;
 
-/* The fake device's largest VP9 picture, or the problem the test chose. */
-int
-media_vkvideo_vp9_limits(
-	uint32_t *width,
-	uint32_t *height)
+/* The fake device's largest pictures of the codecs FAKE_HARDWARE names, or the problem the test chose for VP9. */
+void
+media_vkvideo_limits(
+	struct media_codec_support *codecs,
+	size_t count)
 {
-	*width = 0U;
-	*height = 0U;
-	if (vp9_fake.limits_problem != 0)
-		return vp9_fake.limits_problem;
-	*width = 4096U;
-	*height = 2304U;
+	const char *present;
+	const char *name;
+	const char *found;
+	uint32_t height;
+	size_t index;
 
-	/* Succeeded: the fake device's limits. */
-	return 0;
+	/* The codecs the fake device decodes. */
+	present = getenv("FAKE_HARDWARE");
+	if (present == NULL)
+		present = "vp9";
+
+	/* Each video codec's row; the others are left as they are. */
+	for (index = 0U; index < count; index++) {
+		name = NULL;
+		height = 2304U;
+		if (codecs[index].codec == MEDIA_CODEC_H264) {
+			name = "h264";
+			height = 4096U;
+		} else if (codecs[index].codec == MEDIA_CODEC_HEVC) {
+			name = "h265";
+		} else if (codecs[index].codec == MEDIA_CODEC_VP9) {
+			name = "vp9";
+		}
+		if (name == NULL)
+			continue;
+
+		/* No hardware for it. */
+		codecs[index].problem = MEDIA_PROBLEM_DEVICE;
+		codecs[index].width = 0U;
+		codecs[index].height = 0U;
+		if (codecs[index].codec == MEDIA_CODEC_VP9 && vp9_fake.limits_problem != 0) {
+			codecs[index].problem = vp9_fake.limits_problem;
+			continue;
+		}
+		found = strstr(present, name);
+		if (found == NULL)
+			continue;
+
+		/* The fake device's limits. */
+		codecs[index].problem = 0;
+		codecs[index].width = 4096U;
+		codecs[index].height = height;
+	}
 }
 
 int

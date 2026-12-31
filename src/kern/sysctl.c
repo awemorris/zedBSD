@@ -15,6 +15,7 @@
 
 #include "kern/sysctl.h"
 #include "kern/boot.h"
+#include "kern/boot-banner.h"
 #include "kern/vfs.h"
 #include "kern/buf.h"
 #include "kern/io-stats.h"
@@ -124,6 +125,7 @@ static const struct sysctl_leaf leaves[] = {
 	{{ CTL_KERN, KERN_OSRELEASE, 0 }, 2, "kern.osrelease"},
 	{{ CTL_KERN, KERN_OSVERSION, 0 }, 2, "kern.osversion"},
 	{{ CTL_KERN, KERN_ABIVERSION, 0 }, 2, "kern.abiversion"},
+	{{ CTL_KERN, KERN_BANNER, 0 }, 2, "kern.banner"},
 	{{ CTL_KERN, KERN_BOOT_FIRMWARE, 0 }, 2, "kern.boot.firmware_partition"},
 	{{ CTL_KERN, KERN_BOOT_CONFIGURATION, 0 }, 2, "kern.boot.config_partition"},
 	{{ CTL_KERN, KERN_BOOT_CONFIG_MATCHES, 0 }, 2, "kern.boot.config_matches"},
@@ -274,6 +276,7 @@ static int sysctl_writeback(const int *name, void *oldp, size_t *oldlenp, const 
 static int oid_compare(const int *a, unsigned alen, const int *b, unsigned blen);
 static const struct sysctl_leaf *find_oid(const int *oid, unsigned oidlen);
 static int sysctl_output(void *oldp, size_t *oldlenp, const void *value, size_t size);
+static int sysctl_banner(void *oldp, size_t *oldlenp);
 static int sysctl_process_path(struct process *caller, pid_t pid, void *oldp, size_t *oldlenp);
 static int sysctl_gpu_stages(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 static int sysctl_gpu_pool(void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
@@ -307,6 +310,22 @@ sysctl_kernel_version(
 {
 	/* The constant string of this build. */
 	return kern_osversion;
+}
+
+/* Gives kern.banner, the line of the banner that names the system. */
+static int
+sysctl_banner(
+	void *oldp,
+	size_t *oldlenp)
+{
+	char banner[KERN_BOOT_BANNER_LINE_MAX];
+	size_t length;
+	int error;
+
+	/* The line with its NUL. */
+	length = kern_boot_banner_line(banner, sizeof(banner));
+	error = sysctl_output(oldp, oldlenp, banner, length + 1U);
+	return error;
 }
 
 /*
@@ -830,6 +849,12 @@ kern_sysctl(
 		if (name[1] == KERN_ABIVERSION) {
 			abi_version = KERN_ABI_VERSION;
 			return sysctl_output(oldp, oldlenp, &abi_version, sizeof(abi_version));
+		}
+
+		/* Reports the line the kernel started with. */
+		if (name[1] == KERN_BANNER) {
+			error = sysctl_banner(oldp, oldlenp);
+			return error;
 		}
 
 		/* Reports the message buffer capacity. */
