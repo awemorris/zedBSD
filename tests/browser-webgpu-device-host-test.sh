@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks WebGPU's device layer (libbrowser/webgpu: objects, devices, errors,
 # the session, buffers, textures, views, samplers, query sets, the waits for the
-# GPU, command encoders and submit, the command stream and the page's side of
+# GPU, command encoders, the copies and submit, the command stream and the page's side of
 # it) on a backend without a GPU, under ASan and UBSan, with each allocation
 # made to fail in turn.
 # Last line: browser-webgpu-device-host-test: PASS or FAIL.
@@ -51,6 +51,9 @@ $directory/webgpu/texture-object.c
 $directory/webgpu/sampler.c
 $directory/webgpu/encoder.c
 $directory/webgpu/copy-buffer.c
+$directory/webgpu/copy-query.c
+$directory/webgpu/copy-texture.c
+$directory/webgpu/write-texture.c
 $directory/webgpu/submit.c
 $directory/base/vector.c
 $directory/base/hash.c
@@ -65,6 +68,7 @@ tests/browser-webgpu-buffer-cases.c
 tests/browser-webgpu-client-cases.c
 tests/browser-webgpu-texture-cases.c
 tests/browser-webgpu-encoder-cases.c
+tests/browser-webgpu-copy-cases.c
 "
 
 objects=""
