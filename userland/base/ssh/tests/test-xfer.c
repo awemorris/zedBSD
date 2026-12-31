@@ -417,6 +417,7 @@ test_unit(void)
 	test_print("\346\227\245\346\234\254", 6U, "\346\227\245\346\234\254");
 	test_print("\377\346\227", 3U, "\\377\\346\\227");
 
+	/* The columns a printed name takes, as the terminal counts them. */
 	test_width("width ascii", "abc", 3U, 3U);
 	test_width("width two wide", "\346\227\245\346\234\254", 6U, 4U);
 	test_width("width fullwidth letter", "\357\274\241", 3U, 2U);
