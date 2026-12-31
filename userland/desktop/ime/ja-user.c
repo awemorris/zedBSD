@@ -272,6 +272,7 @@ ja_user_learn(
 	if (change != NULL)
 		*change = before;
 
+	/* The caller has what to take back. */
 	return 0;
 }
 
@@ -320,6 +321,7 @@ ja_user_unlearn(
 		if (position > entry->candidate_count)
 			position = entry->candidate_count;
 
+		/* Opens its old place again. */
 		memmove(&entry->candidates[position + 1U], &entry->candidates[position],
 			(entry->candidate_count - position) * sizeof(entry->candidates[0]));
 		entry->candidates[position] = first;
