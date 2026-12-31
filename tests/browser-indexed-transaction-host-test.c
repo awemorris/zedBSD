@@ -190,6 +190,8 @@ static void do_put(struct wb_idb_transaction *transaction, struct model *model, 
 static void do_delete(struct wb_idb_transaction *transaction, struct model *model, int store);
 static void test_random_operations(int disk, unsigned operations);
 static void test_full(void);
+static void test_long_index_keys(void);
+static void make_keys_value(uint32_t count, struct wb_buffer *out);
 
 /*
  * Runs the tests of the build.
@@ -213,9 +215,12 @@ main(void)
 
 #ifdef INDEXED_TEST_ALLOC_HOOK
 	test_alloc_failures(0);
+	test_alloc_failures(1);
 #else
 	test_random_operations(0, 50000U);
 	test_full();
+	test_random_operations(1, 50000U);
+	test_long_index_keys();
 #endif
 
 	wb_buffer_release(&test_site);
@@ -458,7 +463,7 @@ random_record(
 	record->present = 1;
 	record->pad = pick(40U);
 	if (pick(20U) == 0)
-		record->pad = pick(50000U);
+		record->pad = pick(100U * 1024U);
 	if (store != 0)
 		return;
 	record->a_kind = pick(8U) == 0 ? 0 : (pick(10U) == 0 ? 2 : 1);
@@ -1295,6 +1300,93 @@ test_full(void)
 	bench_stop(&bench);
 }
 
+/* The serialized object { m: [0, 1, ..., count - 1] }. */
+static void
+make_keys_value(
+	uint32_t count,
+	struct wb_buffer *out)
+{
+	struct wb_idb_value_writer writer;
+	uint32_t i;
+
+	out->length = 0;
+	CHECK(wb_idb_value_begin(&writer, out) == 0);
+	put_ascii(out, "o");
+	put_number(out, 1.0);
+	put_ascii(out, "m");
+	put_ascii(out, "a");
+	put_number(out, (double)count);
+	for (i = 0; i < count; i++) {
+		put_ascii(out, "d");
+		put_number(out, (double)i);
+	}
+}
+
+/*
+ * A record whose index keys take over 1 MiB: its back item goes to V records,
+ * and after a reopen deleting it takes every index item with it.
+ */
+static void
+test_long_index_keys(void)
+{
+	struct wb_idb_transaction *transaction;
+	struct wb_idb_range range;
+	struct wb_idb_tree tree;
+	struct wb_idb_seen seen;
+	struct wb_idb_put put;
+	struct wb_buffer value;
+	struct test_key key;
+	struct bench bench;
+	uint32_t count;
+	int present;
+
+	count = 120000U;
+	bench_start(&bench, 1);
+	wb_buffer_init(&value);
+	make_keys_value(count, &value);
+	primary_key(&key, 1, 0);
+	memset(&put, 0, sizeof(put));
+	put.store = 1;
+	put.key = key.key.data;
+	put.key_length = key.key.length;
+	put.value = value.data;
+	put.length = value.length;
+	CHECK(wb_idb_transaction_open(bench.database, 1, &transaction) == WB_IDB_OK);
+	CHECK(wb_idb_transaction_put(transaction, &put) == WB_IDB_OK);
+	CHECK(commit_wait(&bench, transaction) == WB_IDB_OK);
+	bench_reopen(&bench);
+
+	/* The back item lies in V records and is over 1 MiB; the index holds every key. */
+	wb_idb_database_tree(bench.database, NULL, 1, WB_IDB_TREE_BACK, 0, &tree);
+	memset(&seen, 0, sizeof(seen));
+	present = 0;
+	CHECK(wb_idb_tree_find(&tree, key.key.data, key.key.length, &seen, &present) == WB_IDB_OK);
+	CHECK(present == 1 && seen.outside == 1 && seen.value_length > 1024U * 1024U);
+	wb_idb_database_tree(bench.database, NULL, 1, WB_IDB_TREE_INDEX, 2, &tree);
+	CHECK(wb_idb_tree_count(&tree) == count);
+
+	/* Deleting the record takes all of it away, also after another reopen. */
+	memset(&range, 0, sizeof(range));
+	range.lower = key.key.data;
+	range.lower_length = key.key.length;
+	range.lower_including = 1;
+	range.upper = key.key.data;
+	range.upper_length = key.key.length;
+	range.upper_including = 1;
+	CHECK(wb_idb_transaction_open(bench.database, 1, &transaction) == WB_IDB_OK);
+	CHECK(wb_idb_transaction_delete(transaction, 1, &range) == WB_IDB_OK);
+	CHECK(commit_wait(&bench, transaction) == WB_IDB_OK);
+	bench_reopen(&bench);
+	for (present = 0; present <= 2; present++) {
+		wb_idb_database_tree(bench.database, NULL, 1, present, present == 2 ? 2U : 0U, &tree);
+		CHECK(wb_idb_tree_count(&tree) == 0);
+	}
+	wb_idb_seen_release(&seen);
+	key_release(&key);
+	wb_buffer_release(&value);
+	bench_stop(&bench);
+}
+
 #ifdef INDEXED_TEST_ALLOC_HOOK
 /*
  * One request after a committed start, with its N-th allocation failing: the
@@ -1384,12 +1476,15 @@ test_alloc_failures(
 			key_release(&bound);
 			wb_buffer_release(&value);
 
-			/* Either the request happened (the failure never came) or nothing changed. */
-			if (calls >= fail_at) {
+			/*
+			 * Either the request happened (the failure never came, or
+			 * what failed is tried again) or nothing changed.
+			 */
+			if (result != WB_IDB_OK) {
+				CHECK(calls >= fail_at);
 				CHECK(result == WB_IDB_NO_MEMORY || result == WB_IDB_FAILED);
 				check_content(&bench, transaction, &before);
 			} else {
-				CHECK(result == WB_IDB_OK);
 				if (kind == 0) {
 					before.store[0][2] = other;
 				} else {
