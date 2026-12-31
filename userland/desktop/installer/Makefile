@@ -34,6 +34,7 @@ INSTALLER_HELPER_SOURCES := \
 	userland/base/common/account.c \
 	userland/base/common/sha256.c \
 	userland/base/passkey/request.c \
+	userland/base/passkey/recovery.c \
 	userland/base/diskpart/table.c \
 	userland/base/libz/inflate.c \
 	userland/base/libz/inflate-huffman.c \
