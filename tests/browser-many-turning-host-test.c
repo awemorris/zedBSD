@@ -54,7 +54,7 @@ static const struct page_case cases[] = {
 	{ "turn64", 64, 0, "relative", 1 },
 	{ "turn65", 65, 0, "relative", 1 },
 	{ "turn300", 300, 0, "relative", 1 },
-	{ "turn100fixed", 100, 0, "fixed", 0 },
+	{ "turn100fixed", 100, 0, "fixed", 1 },
 	{ "turn100fade64", 100, 64, "relative", 1 },
 	{ "turn100fade65", 100, 65, "relative", 1 },
 	{ "turn100fade256", 100, 256, "relative", 1 },
