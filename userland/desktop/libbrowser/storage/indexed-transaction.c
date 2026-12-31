@@ -861,11 +861,13 @@ transaction_write_value(
 		}
 		name.part = at;
 		wb_idb_name_write(&name, text);
-		if (at == 0)
-			request->handed = wb_idb_room_add(request->handed, value->length);
 		result = wb_idb_batch_write(request->transaction->batch, text, &record);
 		if (result != WB_IDB_OK)
 			return result;
+
+		/* Once its first record is handed over, the value may reach the disk. */
+		if (at == 0)
+			request->handed = wb_idb_room_add(request->handed, value->length);
 	}
 
 	/* Succeeded: every part is on its way. */
