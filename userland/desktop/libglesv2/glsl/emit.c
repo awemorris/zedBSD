@@ -3457,6 +3457,8 @@ emit_path(
 			/* A struct of samplers only is no member of the block: the path has no chain into it. */
 			if (state->members[symbol->uniform] < 0)
 				return 0;
+
+			/* The chain to its member of the block. */
 			path->indices[0] = glsl_emit_int(state, state->members[symbol->uniform]);
 			path->index_count = 1U;
 			return 0;
@@ -3538,7 +3540,6 @@ emit_path(
 			path->index_count++;
 		}
 
-
 		/* A sampler the language cannot index at run time is looked up element by element. */
 		path->samplers = emit_sampler_count(state, node);
 		path->type = node->type;
@@ -3590,6 +3591,8 @@ emit_path_member(
 	if (has_data) {
 		if (path->index_count == EMIT_PATH_LEVELS)
 			return -1;
+
+		/* One level further. */
 		member = glsl_type_member(type, node->field);
 		path->indices[path->index_count] = glsl_emit_int(state, (int32_t)member);
 		path->index_count++;
@@ -3598,13 +3601,15 @@ emit_path_member(
 	/* The member reached. */
 	path->type = node->type;
 
-	/* A sampler (or an array of them) is its own variable. */
+	/* Whether the member is a sampler or an array of them. */
 	sampler = 0;
 	if (node->type->kind == GLSL_KIND_SAMPLER) {
 		sampler = 1;
 	} else if (node->type->kind == GLSL_KIND_ARRAY && node->type->element->kind == GLSL_KIND_SAMPLER) {
 		sampler = 1;
 	}
+
+	/* A struct's sampler is its own variable. */
 	if (sampler && path->leaf != 0U)
 		emit_path_leaf(state, path);
 
@@ -3875,6 +3880,8 @@ emit_load_block(
 			has_data = glsl_type_has_data(type->fields[index].type);
 		if (!has_data)
 			continue;
+
+		/* The part's path, by its number among the parts kept. */
 		part = *path;
 		if (part.index_count == EMIT_PATH_LEVELS)
 			glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);

@@ -893,6 +893,8 @@ glsl_type_leaves(
 		leaves = glsl_type_leaves(type->element);
 		if (leaves != 0U && type->length > TYPES_MOST_LEAVES / leaves)
 			return TYPES_MOST_LEAVES;
+
+		/* Succeeded: every element's. */
 		return leaves * type->length;
 	}
 
@@ -903,6 +905,8 @@ glsl_type_leaves(
 			member = glsl_type_leaves(type->fields[index].type);
 			if (member > TYPES_MOST_LEAVES - leaves)
 				return TYPES_MOST_LEAVES;
+
+			/* The member's after the ones before it. */
 			leaves += member;
 		}
 

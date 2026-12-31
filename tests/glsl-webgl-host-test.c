@@ -4049,6 +4049,9 @@ test_struct_samplers(
 	expect_program("struct sampler: a computed subscript in GLSL 1.10", 0U, "#version 110\nvoid main() { gl_Position = vec4(0.0); }\n", 0U,
 		       "#version 110\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nvoid main() { gl_FragColor = texture2D(lights[n].map, vec2(0.5)); }\n",
 		       NULL, 0U, "a struct's sampler is reached through a computed subscript");
+	expect_program("struct sampler: a computed subscript in GLSL 4.00", 0U, "#version 400\nvoid main() { gl_Position = vec4(0.0); }\n", 0U,
+		       "#version 400\nstruct Light { sampler2D map; };\nuniform Light lights[2];\nuniform int n;\nout vec4 c;\nvoid main() { c = texture(lights[n].map, vec2(0.5)); }\n",
+		       NULL, 0U, "a struct's sampler is reached through a computed subscript");
 	expect_version("struct sampler: an image in a struct", 310U,
 		       "#version 310 es\nprecision highp float;\nstruct S { highp image2D img; };\nuniform S s;\nvoid main() { }\n",
 		       "images in structs are not supported");

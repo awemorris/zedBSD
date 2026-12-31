@@ -4832,6 +4832,8 @@ check_sampler_member(
 		glsl_error(shader, node->line, "an array of samplers takes a constant index (GLSL 4.00 or GL_ARB_gpu_shader5 takes others)");
 		return -1;
 	}
+
+	/* OpenGL ES 3.00 and 3.10 refuse it too. */
 	if ((mask & GLSL_IN_ES300) != 0U) {
 		glsl_error(shader, node->line, "an array of samplers takes a constant index in OpenGL ES 3.00 and 3.10");
 		return -1;
