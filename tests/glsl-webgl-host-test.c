@@ -347,6 +347,8 @@ static void expect_rule(const char *name, unsigned webgl, unsigned stage, const 
 static void test_rules_types(void);
 static void test_rules_declarations(void);
 static void test_rules_qualifiers(void);
+static void expect_value(const char *name, const char *condition, const char *message);
+static void test_constants(void);
 
 int
 main(
@@ -404,6 +406,7 @@ main(
 	test_rules_types();
 	test_rules_declarations();
 	test_rules_qualifiers();
+	test_constants();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -4915,6 +4918,98 @@ test_rules_qualifiers(
 	/* 3.00 takes the qualifiers in any order, and keeps its attributes from invariance. */
 	expect_rule("order: any in 3.00", 2U, GLSL_STAGE_FRAGMENT, order300, NULL);
 	expect_rule("invariant: a 3.00 vertex input", 2U, GLSL_STAGE_VERTEX, invariant300, "attributes and uniforms cannot be invariant");
+}
+
+/*
+ * A constant condition of a 1.00 web fragment shader: the array it sizes is
+ * refused unless the condition folds to true.
+ */
+static void
+expect_value(
+	const char *name,
+	const char *condition,
+	const char *message)
+{
+	struct source source;
+
+	/* The condition sizes an array of 1, or of -1 when it is false. */
+	source.text = NULL;
+	source.length = 0U;
+	append(&source, FRAGMENT_HEADER "void main() { const bool right = (");
+	append(&source, condition);
+	append(&source, "); float probe[right ? 1 : -1]; probe[0] = 1.0; gl_FragColor = vec4(probe[0]); }\n");
+	expect_rule(name, 1U, GLSL_STAGE_FRAGMENT, source.text, message);
+	free(source.text);
+}
+
+/*
+ * The built-ins and the comma that constant expressions may use.  The
+ * expected values are the GLSL specification's definitions worked by hand.
+ */
+static void
+test_constants(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *condition;
+	} cases[] = {
+		{ "constant: reflect", "reflect(vec2(1.0, -1.0), vec2(0.0, 1.0)) == vec2(1.0, 1.0)" },
+		{ "constant: reflect of floats", "reflect(2.0, 1.0) == -2.0" },
+		{ "constant: refract along the normal", "refract(vec2(0.0, -1.0), vec2(0.0, 1.0), 0.5) == vec2(0.0, -1.0)" },
+		{ "constant: refract at a right angle", "refract(vec2(1.0, 0.0), vec2(0.0, 1.0), 0.5).x == 0.5" },
+		{ "constant: refract sends nothing through", "refract(vec2(1.0, 0.0), vec2(0.0, 1.0), 2.0) == vec2(0.0)" },
+		{ "constant: faceforward facing", "faceforward(vec2(1.0, 2.0), vec2(-1.0, 0.0), vec2(1.0, 0.0)) == vec2(1.0, 2.0)" },
+		{ "constant: faceforward turned", "faceforward(vec2(1.0, 2.0), vec2(1.0, 0.0), vec2(1.0, 0.0)) == vec2(-1.0, -2.0)" },
+		{ "constant: matrixCompMult",
+		  "matrixCompMult(mat2(1.0, 2.0, 3.0, 4.0), mat2(5.0, 6.0, 7.0, 8.0)) == mat2(5.0, 12.0, 21.0, 32.0)" },
+		{ "constant: lessThan", "lessThan(vec2(1.0, 3.0), vec2(2.0, 2.0)) == bvec2(true, false)" },
+		{ "constant: lessThanEqual of ints", "lessThanEqual(ivec2(-1, 2), ivec2(-1, 1)) == bvec2(true, false)" },
+		{ "constant: greaterThan", "greaterThan(vec3(1.0, 2.0, 3.0), vec3(2.0)) == bvec3(false, false, true)" },
+		{ "constant: greaterThanEqual", "greaterThanEqual(ivec3(1, 2, 3), ivec3(2)) == bvec3(false, true, true)" },
+		{ "constant: equal of bools", "equal(bvec2(true, false), bvec2(true, true)) == bvec2(true, false)" },
+		{ "constant: equal of floats", "equal(vec2(0.5), vec2(0.5, 1.0)) == bvec2(true, false)" },
+		{ "constant: notEqual", "notEqual(ivec2(1, 2), ivec2(1, 3)) == bvec2(false, true)" },
+		{ "constant: a comma's right operand", "(vec4(1.0), vec4(5.0)) == vec4(5.0)" }
+	};
+	static const char *comma_struct = FRAGMENT_HEADER "struct s { float f; };\n"
+		"void main() { const s v = (s(1.0), s(2.0)); float probe[v.f == 2.0 ? 1 : -1]; probe[0] = v.f; gl_FragColor = vec4(probe[0]); }\n";
+	static const char *comma_size = FRAGMENT_HEADER
+		"void main() { float a[(2, 3)]; a[2] = 1.0; gl_FragColor = vec4(a[2]); }\n";
+	static const char *comma_300 = "#version 300 es\nprecision mediump float;\nout vec4 color;\n"
+		"void main() { const float a = (0.0, 1.0); color = vec4(a); }\n";
+	static const char *comma_desktop = "#version 330\nout vec4 color;\n"
+		"void main() { const float a = (0.0, 1.0); color = vec4(a); }\n";
+	static const char *double_values = "#version 400\nout vec4 color;\n"
+		"void main() {\n"
+		"	const dvec2 r = reflect(dvec2(1.0lf, -1.0lf), dvec2(0.0lf, 1.0lf));\n"
+		"	const dvec2 t = refract(dvec2(0.0lf, -1.0lf), dvec2(0.0lf, 1.0lf), 0.5lf);\n"
+		"	const dvec2 f = faceforward(dvec2(1.0lf, 2.0lf), dvec2(1.0lf, 0.0lf), dvec2(1.0lf, 0.0lf));\n"
+		"	const dmat2 m = matrixCompMult(dmat2(2.0lf), dmat2(3.0lf));\n"
+		"	const bvec2 b = lessThan(dvec2(1.0lf, 3.0lf), dvec2(2.0lf));\n"
+		"	const bool right = r == dvec2(1.0lf) && t == dvec2(0.0lf, -1.0lf) && f == dvec2(-1.0lf, -2.0lf) &&\n"
+		"		m == dmat2(6.0lf) && b == bvec2(true, false);\n"
+		"	float probe[right ? 1 : -1];\n"
+		"	probe[0] = 1.0;\n"
+		"	color = vec4(probe[0]);\n"
+		"}\n";
+	size_t index;
+
+	/* A false condition is refused, so the checks below can fail. */
+	expect_value("constant: a false condition is refused", "reflect(2.0, 1.0) == 2.0", "an array size must be greater than 0");
+
+	/* Each built-in of constants. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++)
+		expect_value(cases[index].name, cases[index].condition, NULL);
+
+	/* A comma of a struct, and as an array's size; not constant in 3.00 or desktop GLSL. */
+	expect_rule("constant: a comma of structs", 1U, GLSL_STAGE_FRAGMENT, comma_struct, NULL);
+	expect_rule("constant: a comma sizes an array", 1U, GLSL_STAGE_FRAGMENT, comma_size, NULL);
+	expect_rule("constant: no comma in 3.00", 2U, GLSL_STAGE_FRAGMENT, comma_300, "must be a constant expression");
+	expect_rule("constant: no comma in desktop GLSL", 0U, GLSL_STAGE_FRAGMENT, comma_desktop, "must be a constant expression");
+
+	/* The doubles' built-ins. */
+	expect_rule("constant: built-ins of doubles", 0U, GLSL_STAGE_FRAGMENT, double_values, NULL);
 }
 
 #endif
