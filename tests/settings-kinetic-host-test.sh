@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds and runs tests/settings-kinetic-host-test.c (a touch pad's scrolling
-# of Settings' panes and its flight past their ends), from the top of the
-# tree.  Last line: PASS or FAIL.  TRACE=1 prints where the page shows in
+# Builds and runs tests/settings-kinetic-host-test.c (a touch pad's and a
+# finger's scrolling of Settings' panes and its flight past their ends), from
+# the top of the tree.  Last line: PASS or FAIL.  TRACE=1 prints where the page shows in
 # every frame.
 #   sh tests/settings-kinetic-host-test.sh [BUILD_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib

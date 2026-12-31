@@ -354,7 +354,10 @@ compositor's work, done before libkeiland sees them, because only the
 compositor knows the pad's millimetres. The inertia is the program's side's,
 because only it knows the ends of its content and the times of its frames; a
 compositor that made a momentum of its own would double the one of a program
-that has its own, and could not rebound at an end.
+that has its own, and could not rebound at an end. A program that takes the
+window's fingers as its pointer itself also hands their throw to the scroller
+(`kl_scroller_press`, `_drag`, `_release`), so that a swipe glides as
+everywhere else.
 
 The two kinds of finger move differently:
 
