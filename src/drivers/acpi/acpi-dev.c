@@ -15,7 +15,9 @@
  * namespace read in a guest compares with the host's line for line.
  * Writing "table NAME" instead, with the four characters of a table's
  * signature, makes the reads give the bytes of that firmware table, and
- * "table NAME N" those of the Nth table of the signature.
+ * "table NAME N" those of the Nth table of the signature.  The text of a
+ * table is made a piece at a time as it is read: a table may be hundreds of
+ * kilobytes, and its text is three times that.
  */
 
 #include <drivers/kapi/kcrt.h>
@@ -56,15 +58,25 @@
 #define TABLE_NUMBER_MAX	999U
 
 /*
+ * How many bytes of a table one piece of its text holds: whole lines, so
+ * that the pieces join as one text.
+ */
+#define TABLE_PIECE_BYTES	1024U
+
+/*
  * What one open of /dev/acpi reads: the text, how far it has been read,
- * and whether it was made yet.  The lock keeps two reads of the same file
- * from making it twice.
+ * and whether it was made yet; and the bytes of the table asked for that
+ * are still to be made into text, which are the kernel's copy and are
+ * never freed (table_left is zero when there are none).  The lock keeps two
+ * reads of the same file from making the text twice.
  */
 struct acpi_open {
 	struct mutex lock;
 	struct drv_acpi_text text;
 	size_t position;
 	bool made;
+	const uint8_t *table;
+	size_t table_left;
 };
 
 static int acpi_open(struct file *file);
@@ -72,6 +84,7 @@ static int acpi_close(struct file *file);
 static ssize_t acpi_read(struct file *file, void *buffer, size_t size);
 static ssize_t acpi_write(struct file *file, const void *buffer, size_t size);
 static int write_table(struct acpi_open *state, const char *name);
+static int table_piece(struct acpi_open *state);
 static bool signature_valid(const char *name);
 static unsigned table_number(const char *text);
 
@@ -185,6 +198,15 @@ acpi_read(
 		state->position = 0;
 	}
 
+	/* Makes the next piece of a table once the text before it was read. */
+	if (state->position == state->text.length && state->table_left != 0) {
+		error = table_piece(state);
+		if (error != 0) {
+			mutex_unlock(&state->lock);
+			return -error;
+		}
+	}
+
 	/* Takes what is left of the text, up to the caller's buffer. */
 	count = state->text.length - state->position;
 	if (count > size)
@@ -259,6 +281,7 @@ acpi_write(
 	(void)drv_acpi_text_evaluate(&state->text, NULL, path, path);
 	state->made = true;
 	state->position = 0;
+	state->table_left = 0;
 
 	mutex_unlock(&state->lock);
 
@@ -271,9 +294,8 @@ acpi_write(
  * signature, and after a blank the number of the table among those of the
  * signature.
  *
- * A table that cannot be had is the text "table NAME = error N", as a
- * failed evaluation is.  A text that cannot hold the whole table is left
- * empty, and the error is returned for the write to report.
+ * The reads make the bytes into text.  A table that cannot be had is the
+ * text "table NAME = error N", as a failed evaluation is.
  */
 static int
 write_table(
@@ -285,7 +307,6 @@ write_table(
 	unsigned number;
 	bool valid;
 	int lookup;
-	int error;
 
 	/* Refuses a name that cannot be a signature, keeping the text there was. */
 	valid = signature_valid(name);
@@ -307,30 +328,57 @@ write_table(
 
 	drv_acpi_text_release(&state->text);
 	drv_acpi_text_init(&state->text);
-
-	error = 0;
-	if (lookup != 0) {
-		drv_acpi_text_printf(&state->text, "table %s = error %d\n", name, lookup);
-	} else {
-		error = drv_acpi_text_bytes(&state->text, data, length);
-	}
-
-	/* Forgets the failure with the empty text, so that the open reads as ended. */
-	if (error != 0) {
-		drv_acpi_text_release(&state->text);
-		drv_acpi_text_init(&state->text);
-	}
-
 	state->made = true;
 	state->position = 0;
 
+	/* The reads take the bytes from here; a failed lookup has none, and is itself the text. */
+	state->table = data;
+	state->table_left = length;
+	if (lookup != 0) {
+		state->table_left = 0;
+		drv_acpi_text_printf(&state->text, "table %s = error %d\n", name, lookup);
+	}
+
 	mutex_unlock(&state->lock);
 
-	/* Reports a text that could not hold the table. */
-	if (error != 0)
-		return error;
+	/* Succeeded: the reads give the table or the lookup's error. */
+	return 0;
+}
 
-	/* Succeeded: the text holds the table or the lookup's error. */
+/*
+ * Replaces the open's text, which was read to its end, with the next piece
+ * of its table; the caller holds the open's lock.  A piece that finds no
+ * memory leaves the table where it was, so that a later read goes on.
+ */
+static int
+table_piece(
+	struct acpi_open *state)
+{
+	size_t count;
+	int error;
+
+	/* Takes whole lines, or what is left of the table. */
+	count = state->table_left;
+	if (count > TABLE_PIECE_BYTES)
+		count = TABLE_PIECE_BYTES;
+
+	/* Drops the text that was read. */
+	drv_acpi_text_release(&state->text);
+	drv_acpi_text_init(&state->text);
+	state->position = 0;
+
+	/* Makes the bytes the text; one that ran out of memory forgets it, still empty. */
+	error = drv_acpi_text_bytes(&state->text, state->table, count);
+	if (error != 0) {
+		drv_acpi_text_init(&state->text);
+		return error;
+	}
+
+	/* Moves past the bytes. */
+	state->table += count;
+	state->table_left -= count;
+
+	/* Succeeded: the text holds the piece. */
 	return 0;
 }
 
