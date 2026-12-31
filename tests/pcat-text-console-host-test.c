@@ -425,7 +425,8 @@ scene_messy(
 	screen_make(width, height, SPARE);
 	drv_pcat_text_init();
 	put_messy(300U);
-	screen_is_cells(fb, 0, "messy: 300 lines");
+	put_text("\n");
+	screen_is_cells(fb, 1, "messy: 300 lines, and the cursor after the last");
 	put_text("tail");
 	drv_pcat_text_update_cursor();
 	screen_is_cells(fb, 1, "messy: the cursor");

@@ -829,9 +829,13 @@ drv_pcat_text_putc(
 	irq = spin_lock_irqsave(&text_lock);
 	putc_locked(character);
 
-	/* A finished line is pushed out of the write-combining buffers. */
-	if (character == '\n')
+	/* A finished line shows the cursor again and is pushed out of the write-combining buffers. */
+	if (character == '\n') {
+		draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
+		vga_cursor_locked();
 		kern_io_write_barrier();
+	}
+
 	spin_unlock_irqrestore(&text_lock, irq);
 }
 
