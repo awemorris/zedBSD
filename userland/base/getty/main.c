@@ -16,10 +16,16 @@
 #include <pty.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <termios.h>
 #include <unistd.h>
 #include <utmpx.h>
 
+/* The most bytes of the kernel's line, with its NUL. */
+#define GETTY_BANNER_MAX 160U
+
+static int login_failed_before(const char *device);
+static void show_banner(void);
 static void record_login_process(const char *device);
 
 /*
@@ -33,6 +39,7 @@ main(
 	char path[96], hostname[256];
 	struct termios attributes;
 	int descriptor;
+	int failed_before;
 	char *login_arguments[] = {"login", NULL};
 
 	/* Validates the command-line arguments. */
@@ -92,6 +99,8 @@ main(
 		return 1;
 	}
 
+	/* The accounting record left on the line tells whether this is a new login or another try. */
+	failed_before = login_failed_before(argv[1]);
 	record_login_process(path);
 
 	/* Handles a failed gethostname operation. */
@@ -100,7 +109,10 @@ main(
 
 	hostname[sizeof(hostname) - 1] = '\0';
 
-//	printf("\n%s console\n\n", hostname);
+	/* The system's name stands over a new login, and not again over each try after a wrong password. */
+	if (!failed_before)
+		show_banner();
+
 	printf("\n");
 
 	execv("/bin/login", login_arguments);
@@ -109,6 +121,56 @@ main(
 
 	/* Reports operation failure. */
 	return 1;
+}
+
+/*
+ * Reports whether the last login on the line ended without a session.
+ *
+ * getty leaves a LOGIN_PROCESS record on the line, and login turns it into a
+ * session's and then into an ended one's.  The records do not outlive the
+ * start of the system, so the first getty of a line finds none.
+ */
+static int
+login_failed_before(
+	const char *line)
+{
+	struct utmpx key;
+	struct utmpx *found;
+	int failed;
+
+	/* Looks for a login or a session on the line. */
+	memset(&key, 0, sizeof(key));
+	strncpy(key.ut_line, line, sizeof(key.ut_line) - 1);
+	setutxent();
+	found = getutxline(&key);
+
+	/* A login that never became a session. */
+	failed = 0;
+	if (found != NULL && found->ut_type == LOGIN_PROCESS)
+		failed = 1;
+	endutxent();
+
+	/* Whether this getty follows such a login. */
+	return failed;
+}
+
+/* Shows the line the kernel names the system with when it starts. */
+static void
+show_banner(
+	void)
+{
+	char banner[GETTY_BANNER_MAX];
+	size_t size;
+	int error;
+
+	/* A kernel that does not give the line leaves the prompt alone. */
+	size = sizeof(banner);
+	error = sysctlbyname("kern.banner", banner, &size, NULL, 0);
+	if (error != 0)
+		return;
+
+	/* The line, under an empty one. */
+	printf("\n%s\n", banner);
 }
 
 /* Supports the record login process operation. */
