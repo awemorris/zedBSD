@@ -1857,6 +1857,7 @@ static struct vm_string *cascade_language_declared(struct dom_element *element);
 static int cascade_language_matches(const struct vm_string *language, const struct vm_string *range);
 static int cascade_places_free(const struct css_selector *selectors, size_t count);
 static int cascade_pseudo_class(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
+static int cascade_vt_type_reserved(const uint16_t *word, size_t length);
 static int cascade_vt_type_matches(const struct css_engine *engine, const struct vm_string *list);
 static int cascade_any_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_has(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -8115,6 +8116,17 @@ css_engine_apply_text(
 	return error == ENOMEM ? error : 0;
 }
 
+/* Tells whether a word is not a type a selector can ask for: none, and the names of the user agent's own (-ua-...). */
+static int
+cascade_vt_type_reserved(
+	const uint16_t *word,
+	size_t length)
+{
+	if (css_units_equal_ascii(word, length, "none"))
+		return 1;
+	return length >= 4U && css_units_equal_ascii(word, 4U, "-ua-");
+}
+
 /* Tells whether a space-separated list of types has one the active view transition has. */
 static int
 cascade_vt_type_matches(
@@ -8135,7 +8147,7 @@ cascade_vt_type_matches(
 				word[used++] = vm_string_at(list, index);
 			continue;
 		}
-		if (used > 0) {
+		if (used > 0 && !cascade_vt_type_reserved(word, used)) {
 			for (at = 0; at < engine->vt_type_count; at++) {
 				if (vm_string_equal_units(engine->vt_types[at], word, used))
 					return 1;
