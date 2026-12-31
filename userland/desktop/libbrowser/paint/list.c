@@ -1716,7 +1716,8 @@ paint_add_unclip(
  * Opens what a box's drawing over a list after everything painted so far
  * (box NULL: nothing) is drawn in, as the box's content is in the walk: the
  * box and each ancestor, the outermost first, turn it in a group or scale
- * it (paint_around_end), and cut it when it is a clipping box around the box
+ * it (paint_around_end), and cut it by their clip-path or clip: rect() (the
+ * rectangle around a polygon) and when it is a clipping box around the box
  * that the box does not get out of, or the box itself when own and it clips.
  */
 int
@@ -1730,15 +1731,19 @@ paint_around_begin(
 	const struct layout_box *clips[LAYOUT_CLIP_DEPTH];
 	const struct layout_box *chain[PAINT_AROUND_DEPTH];
 	unsigned char cuts[PAINT_AROUND_DEPTH];
+	unsigned char shapes[PAINT_AROUND_DEPTH];
 	struct paint_around_box *level;
 	struct layout_paint_map map;
 	const struct layout_box *up;
+	struct list_walk walk;
 	struct paint_item item;
+	size_t at;
 	int count;
 	int clip;
 	int maps;
 	int cut;
 	int mapped;
+	int shaped;
 	int error;
 
 	/* The box and its ancestors that cut or map it, the nearest first. */
@@ -1753,14 +1758,21 @@ paint_around_begin(
 		if (up != box && cut)
 			clip++;
 		mapped = maps < 16 && layout_paint_map(up, &map);
-		if (!cut && !mapped)
+
+		/* A text's box has the style of the element it is in, whose clip-path is the element's box's. */
+		shaped = up->kind != LAYOUT_TEXT && (up->style->clip_url != NULL || up->style->clip_shape != NULL || up->style->clip_rect);
+		if (!cut && !mapped && !shaped)
 			continue;
 		maps += mapped;
 		chain[around->count] = up;
+		shapes[around->count] = (unsigned char)shaped;
 		cuts[around->count++] = (unsigned char)cut;
 	}
 
-	/* Each, the outermost first: its group or its scale, then its clip inside. */
+	/* Each, the outermost first: its group or its scale, then its clips inside. */
+	memset(&walk, 0, sizeof(walk));
+	walk.list = list;
+	walk.source = tree;
 	for (count = 0; count < around->count; count++) {
 		up = chain[around->count - 1 - count];
 		level = &around->boxes[count];
@@ -1788,11 +1800,18 @@ paint_around_begin(
 				level->grouped = 1;
 			}
 		}
+		at = list->items.count;
+		if (shapes[around->count - 1 - count])
+			level->clipped = (unsigned char)list_clip_path(&walk, up);
+		if (walk.error != 0)
+			return walk.error;
+		if (level->clipped)
+			paint_pin_items(list, at, layout_pin_of(tree, up));
 		if (cuts[around->count - 1 - count]) {
 			error = paint_add_box_clip(list, tree, up);
 			if (error != 0)
 				return error;
-			level->clipped = 1;
+			level->clipped++;
 		}
 	}
 
@@ -1820,7 +1839,7 @@ paint_around_end(
 	walk.list = list;
 	while (around->count > 0) {
 		level = &around->boxes[--around->count];
-		if (level->clipped) {
+		for (; level->clipped > 0; level->clipped--) {
 			error = paint_add_unclip(list, pin);
 			if (error != 0)
 				return error;
