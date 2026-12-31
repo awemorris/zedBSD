@@ -2235,6 +2235,7 @@ page_start_scripts(
 	host.fonts_matching = page_fonts_matching;
 	host.fonts_watch = page_fonts_watch;
 	host.animation_tick = page_animation_tick;
+	host.timeline_tick = page_timeline_tick;
 	host.animation_catch_up = page_animation_catch_up;
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;

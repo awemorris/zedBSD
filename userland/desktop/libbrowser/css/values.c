@@ -16113,6 +16113,7 @@ values_animation_single(
 		}
 		if (values_time(tokens, count, &seconds) != count)
 			return EINVAL;
+		value->keyword = 1;
 		/* A calculated duration below zero is zero; a written one is wrong. */
 		if (property == CSS_PROP_ANIMATION_DURATION && seconds < 0 && count == 1)
 			return EINVAL;
@@ -16503,6 +16504,7 @@ values_animation_one(
 	int times;
 	int have_name;
 	int have_state;
+	int written;
 	float duration;
 	float delay;
 	int state;
@@ -16532,6 +16534,7 @@ values_animation_one(
 	have_name = 0;
 	have_state = 0;
 	duration = 0.0f;
+	written = 0;
 	delay = 0.0f;
 	state = 0;
 	memset(&value, 0, sizeof(value));
@@ -16550,8 +16553,10 @@ values_animation_one(
 		}
 		used = values_time(tokens + index, count - index, &seconds);
 		if (used != 0) {
-			if (times == 0)
+			if (times == 0) {
 				duration = seconds;
+				written = 1;
+			}
 			else if (times == 1)
 				delay = seconds;
 			else
@@ -16670,7 +16675,9 @@ values_animation_one(
 	memset(&value, 0, sizeof(value));
 	value.kind = CSS_VALUE_NUMBER;
 	value.number = duration;
+	value.keyword = written;
 	values_add(out, made, CSS_PROP_ANIMATION_DURATION, &value);
+	value.keyword = 0;
 	value.number = delay;
 	values_add(out, made, CSS_PROP_ANIMATION_DELAY, &value);
 	memset(&value, 0, sizeof(value));

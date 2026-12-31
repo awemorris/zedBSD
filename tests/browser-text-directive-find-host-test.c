@@ -191,6 +191,9 @@ check_match(void)
 	match_case("start x end y end z", "text=start,end", "0-11;");
 	match_case("aa bb aa", "text=bb,aa", "3-8;");
 	match_case("see foo-bar now", "text=foo-bar", "4-11;");
+	match_case("PASS\302\240|x", "text=PASS%20", "0-5;");
+	match_case("PASS\302\240y", "text=PASS%20", "0-5;");
+	match_case("PASS y", "text=PASS%20", "0-5;");
 	match_case("x aa aa aa y", "text=aa%20aa-,y", "11-12;");
 	match_case("Cr\303\250me Br\303\273l\303\251e", "text=creme%20brulee", "0-12;");
 	match_case("information", "text=form", "");

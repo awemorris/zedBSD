@@ -396,8 +396,8 @@ directive_keys(
 	int done;
 	int error;
 
-	/* The text is folded as find in the page folds it, cases and accents alike. */
-	find_text_begin(&folding, text->data, (uint32_t)text->length, 0U);
+	/* The text is folded as find in the page folds it, cases and accents alike; a no-break space stays where it is drawn. */
+	find_text_begin(&folding, text->data, (uint32_t)text->length, FIND_TEXT_HARD_SPACES);
 	done = 0;
 	while (!done) {
 		error = find_text_fold(&folding, keys, UINT32_MAX, &done);

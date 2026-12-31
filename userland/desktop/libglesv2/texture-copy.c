@@ -8,8 +8,9 @@
 /*
  * The copies between images OpenGL ES makes on the device, without the CPU
  * and without waiting for it: a texture's levels newer there, from the image
- * before into the one made again, and a framebuffer's pixels into a level of
- * a texture (glCopyTexImage2D, glCopyTexSubImage2D).
+ * before into the one made again, a framebuffer's pixels into a level of a
+ * texture (glCopyTexImage2D, glCopyTexSubImage2D), and the mipmaps, each
+ * level blitted from the one above it (glGenerateMipmap).
  */
 
 #include <string.h>
@@ -68,6 +69,69 @@ gles_record_copy(
 		     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, source->layout);
 	copy_barrier(command, to, VK_IMAGE_ASPECT_COLOR_BIT, into->mipLevel, 1U, into->baseArrayLayer, 1U,
 		     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+/*
+ * Records the mipmaps of an image at rest to be sampled: every level below
+ * the first (of levels, of a size, in every layer) blitted from the one above
+ * it with a linear filter, and every level at rest again.
+ */
+void
+gles_record_mipmaps(
+	VkCommandBuffer command,
+	VkImage image,
+	uint32_t levels,
+	uint32_t layers,
+	int width,
+	int height,
+	int depth)
+{
+	VkImageLayout written;
+	VkImageBlit blit;
+	uint32_t level;
+
+	/* The first level holds what the others are made of. */
+	written = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	/* Each level from the one above it, which is read once it is written. */
+	for (level = 1U; level < levels; level++) {
+		copy_barrier(command, image, VK_IMAGE_ASPECT_COLOR_BIT, level - 1U, 1U, 0U, layers,
+			     written, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		copy_barrier(command, image, VK_IMAGE_ASPECT_COLOR_BIT, level, 1U, 0U, layers,
+			     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+		/* The whole of the level above into the whole of this one, halved. */
+		memset(&blit, 0, sizeof(blit));
+		blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		blit.srcSubresource.mipLevel = level - 1U;
+		blit.srcSubresource.layerCount = layers;
+		blit.srcOffsets[1].x = width;
+		blit.srcOffsets[1].y = height;
+		blit.srcOffsets[1].z = depth;
+		if (width > 1)
+			width /= 2;
+		if (height > 1)
+			height /= 2;
+		if (depth > 1)
+			depth /= 2;
+		blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		blit.dstSubresource.mipLevel = level;
+		blit.dstSubresource.layerCount = layers;
+		blit.dstOffsets[1].x = width;
+		blit.dstOffsets[1].y = height;
+		blit.dstOffsets[1].z = depth;
+		vkCmdBlitImage(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			       1U, &blit, VK_FILTER_LINEAR);
+
+		/* The level above at rest again. */
+		copy_barrier(command, image, VK_IMAGE_ASPECT_COLOR_BIT, level - 1U, 1U, 0U, layers,
+			     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		written = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	}
+
+	/* The last level at rest too. */
+	copy_barrier(command, image, VK_IMAGE_ASPECT_COLOR_BIT, levels - 1U, 1U, 0U, layers,
+		     written, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 /* Records a change of the layout of levels and layers of an image, after everything recorded before and ahead of everything after. */

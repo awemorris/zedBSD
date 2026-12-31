@@ -1329,7 +1329,7 @@ computed_pseudo_of(
 {
 	static const char *const other_pseudos[] = {
 		"placeholder", "file-selector-button", "details-content",
-		"grammar-error", "spelling-error", "target-text", "cue",
+		"grammar-error", "spelling-error", "cue",
 		"picker-icon", "checkmark", "scroll-marker", "scroll-marker-group",
 		"column", "search-text", "interest-button", "permission-icon",
 		NULL
@@ -1410,6 +1410,8 @@ computed_pseudo_of(
 			return CSS_PSEUDO_ELEMENT_MARKER;
 		if (strcmp(word, "selection") == 0)
 			return CSS_PSEUDO_ELEMENT_SELECTION;
+		if (strcmp(word, "target-text") == 0)
+			return CSS_PSEUDO_ELEMENT_TARGET_TEXT;
 		if (strcmp(word, "backdrop") == 0)
 			return CSS_PSEUDO_ELEMENT_BACKDROP;
 		if (strcmp(word, "view-transition") == 0)
@@ -3795,6 +3797,7 @@ computed_write(
 			found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
 	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
 	    computed_pseudo != CSS_PSEUDO_ELEMENT_HIGHLIGHT && computed_pseudo != CSS_PSEUDO_ELEMENT_SELECTION &&
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_TARGET_TEXT &&
 	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER &&
 	    (computed_pseudo < CSS_PSEUDO_ELEMENT_VT_GROUP || computed_pseudo > CSS_PSEUDO_ELEMENT_VT_NEW) && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
