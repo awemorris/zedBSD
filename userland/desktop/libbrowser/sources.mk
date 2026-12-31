@@ -607,7 +607,10 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/uniform.c \
 	$(LIBBROWSER_DIR)/webgl/draw.c \
 	$(LIBBROWSER_DIR)/bind/webgl.c \
-	$(LIBBROWSER_DIR)/bind/webgl-call.c
+	$(LIBBROWSER_DIR)/bind/webgl-call.c \
+	$(LIBBROWSER_DIR)/bind/webgl-object.c \
+	$(LIBBROWSER_DIR)/bind/webgl-state.c \
+	$(LIBBROWSER_DIR)/bind/webgl-buffer.c
 
 # The bindings of a build without WebGL, which answer that it has none: the Windows build takes it in place of the list above.
 LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c
