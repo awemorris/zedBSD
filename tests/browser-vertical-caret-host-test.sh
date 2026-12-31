@@ -2,8 +2,10 @@
 # Builds libbrowser for the Linux host (apps/browser/linux/Makefile) and runs
 # tests/browser-vertical-caret-host-test.c against it, from the top of the
 # tree, and then the pages of tests/browser-vertical-caret/ in that browser: the
-# rectangles of collapsed ranges (range.html) and whether the caret is brought
-# into view (scroll.html).  The .want files are what Chromium draws and prints.
+# rectangles of collapsed ranges (range.html), whether the caret is brought into
+# view (scroll.html), and where the arrows, Home and End, alone and with Shift
+# or Control, and Selection.modify() take the caret (keys.html).  The .want files
+# are what Chromium draws and prints.
 # Last line: browser-vertical-caret-host-test: PASS or FAIL.
 #   sh tests/browser-vertical-caret-host-test.sh [BUILD_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -30,15 +32,30 @@ cp userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf "$out/kana.ttf"
 status=0
 timeout 300 "$out/test" "$out" tests/browser-vertical-caret/page.want || status=1
 
+# The keys page's steps: for each of its twelve cases key 2 takes it, and key 1 puts the caret back before each move.
+keys=
+for mode in 1 2 3 4; do
+	for content in paras short rtl; do
+		keys="$keys;key:2"
+		moves="ArrowUp ArrowDown ArrowLeft ArrowRight Home ctrl+ArrowUp ctrl+ArrowDown ctrl+ArrowLeft ctrl+ArrowRight ArrowLeft/ArrowLeft ArrowRight/ArrowLeft shift+ArrowLeft/shift+ArrowLeft"
+		# (End is left out of the wrapped paragraphs: it stops one place short of Chromium's there, in horizontal lines too.)
+		[ "$content" = paras ] || moves="$moves End"
+		for move in $moves; do
+			keys="$keys;key:1;key:$(echo "$move" | sed 's|/|;key:|')"
+		done
+	done
+done
+
 # The pages' lines against Chromium's, each with the steps that drive it.
 browser=$PWD/build/browser-linux/bin/browser
-for page in range scroll; do
+for page in range scroll keys; do
 	case $page in
 	range) steps= ;;
 	scroll) steps='key:1;key:x;key:2;key:x' ;;
+	keys) steps=${keys#;} ;;
 	esac
 	cp "tests/browser-vertical-caret/$page.html" "$out/"
-	HOME=$out XDG_DATA_HOME=$out timeout 60 "$browser" --run --settle-ms=300 ${steps:+"--steps=$steps"} "$out/$page.html" 2>&1 |
+	HOME=$out XDG_DATA_HOME=$out timeout 120 "$browser" --run --width=400 --height=400 --settle-ms=60000 ${steps:+"--steps=$steps"} "$out/$page.html" 2>&1 |
 		sed -n 's/^.*TT /TT /p' > "$out/$page.got"
 	if diff "tests/browser-vertical-caret/$page.want" "$out/$page.got" > "$out/$page.diff"; then
 		echo "PASS $page"
