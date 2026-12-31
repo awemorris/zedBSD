@@ -53,6 +53,7 @@
  *                      it, once
  *   fat-too-long       a write past what FAT records is refused and told to no fsync
  *   fat-told           the first unmount of a stopped volume fails, and no other
+ *   fat-left           the second gives up the sectors the disk did not take
  *   fat-stopped-fsync  on a stopped volume of a broken disk, an fsync tells the loss
  *                      once and then answers EROFS without asking the disk; a
  *                      volume mounted read-only answers 0
@@ -120,6 +121,7 @@ static void scenario_fat_fsync_told(void);
 static void scenario_fat_too_long(void);
 static void scenario_fat_stopped_fsync(void);
 static void scenario_fat_told(void);
+static void scenario_fat_left(void);
 static void scenario_fat_flush_lost(void);
 static void fsync_stopped_files(void);
 static void volume_mount_flags(int flags);
@@ -159,6 +161,9 @@ static struct file *stopped_files[TEST_STOPPED_FILES];
 /* Whether the pass over the pages fsynced those files. */
 static unsigned stopped_fsyncs_run;
 
+/* What the page phase of a stopped volume answers, once. */
+static int pages_answer;
+
 /* The files of fat-files-thrice and whether each still has its page to write. */
 static struct file *page_files[TEST_PAGE_FILES];
 static unsigned char page_dirty[TEST_PAGE_FILES];
@@ -191,7 +196,8 @@ static const struct scenario scenarios[] = {
 	{ "fat-too-long", scenario_fat_too_long },
 	{ "fat-flush-lost", scenario_fat_flush_lost },
 	{ "fat-stopped-fsync", scenario_fat_stopped_fsync },
-	{ "fat-told", scenario_fat_told }
+	{ "fat-told", scenario_fat_told },
+	{ "fat-left", scenario_fat_left }
 };
 
 /*
@@ -1744,4 +1750,51 @@ scenario_fat_told(void)
 	ANSWER(unmount("/vol", 0), 0);
 	volume_mount_flags(MOUNT_READ_ONLY);
 	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A page the stopped volume refuses tells of the stop, and a sector the disk does not take is given up. */
+static void
+scenario_fat_left(void)
+{
+	struct bufcache_stats before;
+	struct bufcache_stats after;
+	struct file *a;
+	uint64_t at;
+
+	buf_get_stats(&before);
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 3000, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = fat_find(0xa1);
+	bad(at, 1);
+	CHECK(fat_put(a, 3000, 0xa2) != 0);
+	fat_done(a);
+	volume->m_type->stop(volume, "a test", EIO);
+	pages_answer = EROFS;
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(image[at * TEST_SECTOR] == 0xa1);
+	CHECK(image[(at + 1U) * TEST_SECTOR] == 0xa2);
+	buf_get_stats(&after);
+	CHECK(after.dirty_bytes == before.dirty_bytes);
+	bad(at, 0);
+	ANSWER(buf_invalidate_disk(volume_disk, 0), 0);
+}
+
+/* The page cache of a stopped volume, which answers what a scenario asked for, once. */
+int
+vm_object_writeback_mount(
+	struct mount *mountp,
+	void *buffer,
+	size_t bytes)
+{
+	int error;
+
+	(void)mountp;
+	(void)buffer;
+	(void)bytes;
+	error = pages_answer;
+	pages_answer = 0;
+	return error;
 }
