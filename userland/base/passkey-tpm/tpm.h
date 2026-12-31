@@ -10,11 +10,16 @@
  * authentication", "The Secure PIN"): the PIN that a key in the machine's
  * TPM 2.0 checks, started by /usr/sbin/passkey with the same request.
  *
- *   main.c    the request, the account, /etc/passkey, the challenge and the
- *             check of the signature (root)
- *   helper.c  the chip's helper: as _passkey in an empty root, with the
- *             chip's node and its pipes only, it speaks to the chip through
- *             libsecurity and sends back fields of fixed length
+ *   main.c    the request, the start of a piece of work with the chip, and
+ *             auth: the challenge and the check of the signature (root)
+ *   enroll.c  enroll-tpm and make-line: a new key and its line (root)
+ *   state.c   chip-state (root)
+ *   store.c   the account, its line of /etc/passkey and the file (root)
+ *   helper.c  the helper's process: its start, its empty root and the root
+ *             side's end of its pipes
+ *   chip.c    what the helper does: as _passkey, with the chip's node and its
+ *             pipes only, it speaks to the chip through libsecurity and sends
+ *             back records of fixed length
  *   wire.c    the pure parts: the value made from a PIN, the account's line,
  *             the helper's records (the host test runs them alone)
  *
@@ -76,13 +81,24 @@
  * The enrolment and make-line may take ENROLL, the claim's wait included.
  * chip-state gives the chip back STATE after the claim, with key=unknown when
  * the parent key was not made by then.
+ *
+ * SPARE is what the helper wants to have left before it asks for a signature:
+ * a command given up after it was sent may have shown the chip a wrong PIN, so
+ * it is not sent when it could not be answered in time.  It also is the time
+ * main.c has for reading that the signature was asked for.  CLOSE is the
+ * helper's time for unloading what it loaded, after its last record.  FILE is
+ * what an enrolment keeps for the change of /etc/passkey, whose lock may be
+ * waited for.
  */
 #define TPM_CLAIM_MS		3000U
 #define TPM_SIGN_MS		4000U
 #define TPM_ANSWER_MS		7500U
+#define TPM_SIGN_SPARE_MS	500U
+#define TPM_CLOSE_MS		1000U
 #define TPM_CLEANUP_MS		4000U
 #define TPM_ENROLL_CLAIM_MS	6000U
 #define TPM_ENROLL_MS		35000U
+#define TPM_ENROLL_FILE_MS	6000U
 #define TPM_STATE_MS		2000U
 
 /* What the helper is asked to do. */
@@ -112,6 +128,10 @@
  *   CHANGED       changed-meanwhile   the account changed during the enrolment
  *   DEVICE        device              the chip does not answer as it should
  *   BUSY          busy                another program holds the chip
+ *   AGAIN         device              the machine went to sleep or came back
+ *                                     before the signature was asked for: a
+ *                                     sign-in starts once more from the
+ *                                     beginning, and then it is DEVICE
  *
  * At a sign-in TPM2_RESULT_UNFIT is DEVICE, since the same chip made the key.
  */
@@ -127,22 +147,43 @@
 #define TPM_REASON_CHANGED	9
 #define TPM_REASON_DEVICE	10
 #define TPM_REASON_BUSY		11
-#define TPM_REASON_MAX		11
+#define TPM_REASON_AGAIN	12
+#define TPM_REASON_MAX		12
 
 /*
- * The records between the two processes: always TPM_RECORD_SIZE bytes, so
- * that neither side reads a length the other chose.  The first four bytes are
- * the version, the kind, the reason and zero; then the fields of the kind,
- * each with a 2-byte length and its largest room; the rest is zeros.
+ * The records between the two processes: always TPM_RECORD_SIZE bytes with
+ * every field at its own place, so that neither side reads a length the other
+ * chose.  Numbers are big endian; a field the kind does not use is zero.
  *
- *   PARENT  helper to main  the parent key's name; an enrolment waits here
- *   GO      main to helper  go on; without it (or at the end of the pipe) the
- *                           helper stops, having sent the chip nothing that
- *                           comes from the PIN
- *   MADE    helper to main  the key's two parts and the signature
- *   SIGNED  helper to main  the signature
- *   STATE   helper to main  the count of tries, and the parent's name or none
- *   FAIL    helper to main  the reason
+ *	offset	size
+ *	0	1	the version
+ *	1	1	the kind
+ *	2	1	the reason, 0 unless the kind is FAIL
+ *	3	1	zero
+ *	4	32	the parent's digest
+ *	36	32	the signature's r
+ *	68	32	the signature's s
+ *	100	24	tries, max, interval, owner_auth, lockout_auth and
+ *			owner_enabled, 4 bytes each
+ *	124	2	the public part's size
+ *	126	2	the private part's size
+ *	128	128	the public part
+ *	256	512	the private part
+ *	768	256	zeros
+ *
+ *   PARENT   helper to main  the parent key's digest; an enrolment waits here
+ *   GO       main to helper  go on; without it (or at the end of the pipe) the
+ *                            helper stops, having sent the chip nothing that
+ *                            comes from the PIN
+ *   MADE     helper to main  the key's two parts and the signature
+ *   SIGNED   helper to main  the signature
+ *   STATE    helper to main  the count of tries and the settings; PARENT or
+ *                            FAIL follows when the job has a line
+ *   FAIL     helper to main  the reason; the last record
+ *   SIGNING  helper to main  at a sign-in, right before the signature is
+ *                            asked for: when no answer comes after it, the
+ *                            try counts (INTERNAL), and before it, it does
+ *                            not (DEVICE)
  */
 #define TPM_RECORD_SIZE		1024U
 #define TPM_RECORD_VERSION	1U
@@ -152,6 +193,7 @@
 #define TPM_RECORD_SIGNED	4U
 #define TPM_RECORD_STATE	5U
 #define TPM_RECORD_FAIL		6U
+#define TPM_RECORD_SIGNING	7U
 
 /*
  * An account's line of /etc/passkey:
@@ -177,7 +219,9 @@ struct tpm_line {
  * What the helper gets, by the fork: secret is the value made from the PIN,
  * which leads back to the PIN in no time and is handled like it; challenge is
  * main.c's; line is the account's for TPM_JOB_SIGN, NULL for an enrolment, and
- * NULL or the account's for TPM_JOB_STATE.
+ * for TPM_JOB_STATE the account's, or NULL when no parent key is to be made.
+ *
+ * device's context points into the job, so a job is never copied.
  */
 struct tpm_job {
 	int kind;
@@ -192,7 +236,6 @@ struct tpm_job {
 struct tpm_record {
 	unsigned kind;
 	int reason;
-	int has_parent;
 	uint8_t parent[TPM_PARENT_SIZE];
 	uint8_t public_part[TPM2_PUBLIC_MAX];
 	size_t public_size;
@@ -210,6 +253,31 @@ struct tpm_helper {
 	pid_t process;
 	int from_helper;
 	int to_helper;
+};
+
+/*
+ * A piece of work with the chip, from the claim to the last record (main.c's
+ * tpm_work_start()).  The caller fills job.kind, job.secret and job.line, and
+ * deadline_ms (CLOCK_MONOTONIC), by which it stops waiting for the chip.  The
+ * one object lies in locked memory, and main.c wipes it before the program
+ * ends.
+ */
+struct tpm_work {
+	struct tpm_job job;
+	struct tpm_helper helper;
+	uint64_t deadline_ms;
+};
+
+/*
+ * An account as the system's files have it (store.c): its user ID, whether it
+ * may sign in (a person's, neither locked nor expired, with a password or
+ * with "*passkey", which stands for none), and the SHA-256 of its shadow
+ * field.
+ */
+struct tpm_account {
+	uid_t uid;
+	int usable;
+	uint8_t shadow[PK_SHA256_SIZE];
 };
 
 /*
@@ -236,14 +304,17 @@ int tpm_record_read(const uint8_t *bytes, struct tpm_record *record);
 /* Gives a reason's word (wire.c); "internal" for a number that is none. */
 const char *tpm_reason_word(int reason);
 
+/* Gives CLOCK_MONOTONIC in milliseconds, which every deadline here is measured by (wire.c). */
+uint64_t tpm_now_ms(void);
+
 /*
- * Starts the helper with a job and closes the caller's descriptor of the node
- * (helper.c).  The child has no standard input or output, so that passkey's
- * caller never waits for it; it becomes _passkey in /var/empty with
- * passkey-fido2's sandbox, does the job, and ends by itself after
- * TPM_CLEANUP_MS at the latest.  Both processes keep their secrets in one
- * locked place, dump no core, and wipe the secret as soon as it was used: main
- * right after the start, the helper when the key's command was made.
+ * Starts the helper with a job and closes the caller's descriptor of the node,
+ * on every way out (helper.c).  The child has no standard input or output, so
+ * that passkey's caller never waits for it; it becomes _passkey in /var/empty
+ * with passkey-fido2's sandbox, does the job (tpm_chip_run()), and ends by
+ * itself TPM_CLEANUP_MS after the job's time at the latest.  The job's secret
+ * stays with the caller, who may have to start once more.  Returns 0 or an
+ * errno value; ENOENT when there is no account _passkey.
  */
 int tpm_helper_start(struct tpm_helper *helper, struct tpm_job *job);
 
@@ -253,7 +324,71 @@ int tpm_helper_read(struct tpm_helper *helper, struct tpm_record *record, uint64
 /* Lets an enrolment that waits after TPM_RECORD_PARENT go on. */
 int tpm_helper_go(struct tpm_helper *helper);
 
-/* Closes the pipes, which stops a helper that waits, and does not wait for its end. */
+/* Closes the pipes, which stops a helper that waits, and does not wait for its end; may be called twice. */
 void tpm_helper_finish(struct tpm_helper *helper);
+
+/*
+ * Does the helper's job on the claimed chip and sends its records on to_main
+ * (chip.c).  The answer is sent before anything is unloaded, and the secret is
+ * wiped as soon as the last command that needs it was made.  Leaves nothing
+ * loaded in the chip and changes nothing in it.
+ */
+void tpm_chip_run(struct tpm_job *job, int from_main, int to_main);
+
+/*
+ * Claims the chip, waiting for it claim_ms at most, makes a new challenge and
+ * starts the helper, which has work_ms from the claim, and not longer than the
+ * work's deadline (main.c).  The files' text is wiped before the helper is
+ * made.  Returns TPM_REASON_NONE, or the reason with nothing left open:
+ * CHIP_GONE without a chip, BUSY, AGAIN or DEVICE.
+ */
+int tpm_work_start(struct tpm_work *work, unsigned claim_ms, unsigned work_ms);
+
+/* Writes "ok FIELDS" or "fail WORD" at once and returns the exit status for it, 0 or 1 (main.c). */
+int tpm_answer_ok(const char *fields);
+int tpm_answer_fail(const char *word);
+
+/*
+ * The other requests, each to its answer; the exit status is returned
+ * (enroll.c, state.c).  started_ms is the program's start.  pin is wiped as
+ * soon as the value was made from it.
+ */
+int tpm_enroll(struct tpm_work *work, const char *name, char *pin, const char *chip, uint64_t started_ms);
+int tpm_make_line(struct tpm_work *work, const char *name, const char *uid, char *pin, uint64_t started_ms);
+int tpm_state(struct tpm_work *work, const char *name, uint64_t started_ms);
+
+/* Looks an account up (store.c): 0, or ENOENT when there is none of the name. */
+int tpm_account_find(const char *name, struct tpm_account *account);
+
+/*
+ * /etc/passkey (store.c), read whole into store.c's own memory by
+ * tpm_store_load(), which the others then look at; no file is an empty one.
+ * It gives EPERM for a file that is not root's alone.
+ *
+ * tpm_store_line() gives the account's line of kind tpm: ENOENT when it has
+ * none, or when it also has one of kind pin, which then is the PIN (it was
+ * set later, by a system that did not know the kind tpm); EINVAL for one that
+ * does not read.
+ *
+ * tpm_store_parent() compares a parent's digest with the lines of kind tpm of
+ * all accounts but name: 0 when one has it, ENOENT when there is no such
+ * line, EACCES when there are and none has it.
+ *
+ * tpm_store_mark() makes one hash of all that must not change while a key is
+ * being made: the account's shadow field and its lines of kind pin and tpm.
+ *
+ * tpm_store_replace() writes the file once, with line in the place of the
+ * account's lines of kind tpm and pin; EROFS for a file of a later version.
+ * tpm_store_sweep() removes what a change cut off by a lost power left beside
+ * the file, which may hold an old hash.  Both are called with the accounts'
+ * lock held, after a tpm_store_load() under the same lock.
+ */
+int tpm_store_load(void);
+int tpm_store_line(const char *name, uid_t uid, struct tpm_line *line);
+int tpm_store_parent(const char *name, const uint8_t *parent);
+int tpm_store_mark(const char *name, const struct tpm_account *account, uint8_t *mark);
+int tpm_store_replace(const char *name, const char *line);
+void tpm_store_sweep(void);
+void tpm_store_wipe(void);
 
 #endif
