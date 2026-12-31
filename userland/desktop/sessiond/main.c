@@ -894,7 +894,7 @@ main_autologin(
  * the greeter: its shadow entry is there, not locked ('!' or '*' before
  * the hash; usermod -L, or an account made without a password and not
  * given a PIN or a key), and not expired.  An empty hash is not a lock, nor
- * is "*passkey" (an account that signs in with a PIN or a key).  A refusal
+ * is *passkey (an account that signs in with a PIN or a key).  A refusal
  * is said in the log.
  */
 static int

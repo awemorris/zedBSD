@@ -452,7 +452,7 @@ tpm_store_wipe(
 	store_length = 0U;
 }
 
-/* Tells whether an account with this shadow line may sign in: a person's, neither locked nor expired, with a password or with "*passkey". */
+/* Tells whether an account with this shadow line may sign in: a person's, neither locked nor expired, with a password or with *passkey. */
 static int
 store_usable(
 	const struct spwd *shadow,
@@ -470,7 +470,7 @@ store_usable(
 	if (expired != 0)
 		return 0;
 
-	/* A password, or "*passkey" in its place; not locked, and not without a password at all. */
+	/* A password, or *passkey in its place; not locked, and not without a password at all. */
 	kind = account_password_kind(shadow->sp_pwdp, strlen(shadow->sp_pwdp));
 	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return 0;

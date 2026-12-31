@@ -208,7 +208,7 @@ account_password_kind(
 	if (length == 0U)
 		return ACCOUNT_KIND_EMPTY;
 
-	/* Just "*passkey": no password; a longer or a shorter field is not it. */
+	/* Just *passkey: no password; a longer or a shorter field is not it. */
 	passkey_length = sizeof(ACCOUNT_SHADOW_PASSKEY) - 1U;
 	if (length == passkey_length) {
 		differs = memcmp(field, ACCOUNT_SHADOW_PASSKEY, passkey_length);

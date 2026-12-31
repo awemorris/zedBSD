@@ -97,7 +97,7 @@ struct passkey_options {
  * options line that the account has set up; when none of them is the
  * password or a key, the password is taken too (the PIN alone cannot be
  * the first sign-in after a start).  An account without a password
- * ("*passkey") is never given the password, and is given all it has when it
+ * (*passkey) is never given the password, and is given all it has when it
  * has nothing of what it chose.  The console, su and SSH always take the
  * password; sudo does too, and asks passkey for a security key only with
  * --passkey.

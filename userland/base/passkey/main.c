@@ -408,7 +408,7 @@ passkey_shadow_kind(
 
 /*
  * Tells whether an account may use a PIN or a key: a person's (user ID 1000
- * and up), not expired, with a password or with "*passkey" in its place.
+ * and up), not expired, with a password or with *passkey in its place.
  */
 static int
 passkey_usable(
@@ -417,7 +417,7 @@ passkey_usable(
 {
 	enum account_kind kind;
 
-	/* A password, or "*passkey" in its place; not locked, and not without a password at all. */
+	/* A password, or *passkey in its place; not locked, and not without a password at all. */
 	kind = passkey_shadow_kind(name, uid);
 	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return 0;

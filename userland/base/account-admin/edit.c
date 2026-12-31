@@ -715,7 +715,7 @@ admin_field_set(
  * Copies a shadow file's text with a user's password locked (a '!' put
  * before its hash, unless one is there) or unlocked (one '!' taken off).
  * An unlock that would leave no password that can be typed -- nothing
- * after the '!', or another '!' or a '*' other than "*passkey" (no password,
+ * after the '!', or another '!' or a '*' other than *passkey (no password,
  * signing in with a PIN or a key) -- is refused, since an empty hash takes
  * an empty password at login.  Returns 0 (the copy, changed or
  * not), ENOENT when the shadow has no line of the user, EACCES for the
@@ -768,7 +768,7 @@ admin_lock_hash(
 		rest = hash + 1;
 		rest_length = hash_length - 1U;
 
-		/* Only a hash or "*passkey" behind the '!': nothing, or another lock, is no password to unlock. */
+		/* Only a hash or *passkey behind the '!': nothing, or another lock, is no password to unlock. */
 		kind = account_password_kind(rest, rest_length);
 		if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY) {
 			edit_wipe(changed, sizeof(changed));
@@ -1960,7 +1960,7 @@ edit_login_usable(
 	if (error != 0)
 		return 0;
 
-	/* A password, or "*passkey" in its place: not an empty field, nor a locked one. */
+	/* A password, or *passkey in its place: not an empty field, nor a locked one. */
 	kind = account_password_kind(hash, hash_length);
 	if (kind != ACCOUNT_KIND_HASH && kind != ACCOUNT_KIND_PASSKEY)
 		return 0;
