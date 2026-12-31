@@ -14,14 +14,17 @@
  * GPU's own is filled before the first command that uses it without writing all
  * of it (run-barrier.c).
  *
- * Of the other objects, only compute pipelines (run-pipeline.c) and the sets of
- * bind groups (run-sets.c) run on the GPU yet; the rest are refused.
+ * Of the other objects, compute pipelines (run-pipeline.c), textures and their
+ * views (run-texture.c), samplers (run-sampler.c) and the sets of bind groups
+ * (run-sets.c) run on the GPU yet; the rest are refused.
  */
 
 #include "webgpu/run-internal.h"
 
 #include "webgpu/buffer.h"
 #include "webgpu/pipeline.h"
+#include "webgpu/sampler.h"
+#include "webgpu/texture-object.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -87,6 +90,7 @@ webgpu_run_buffers_close(
 	run->zero_scope = NULL;
 	wb_vector_release(&run->barriers);
 	wb_vector_release(&run->buffer_barriers);
+	wb_vector_release(&run->image_barriers);
 }
 
 /* The VkBuffer of a buffer object made on the run. */
@@ -103,7 +107,7 @@ webgpu_run_buffer_of(
 	return kept->buffer;
 }
 
-/* Makes what an object needs on the GPU: a buffer's VkBuffer and memory, or a compute pipeline. */
+/* Makes what an object needs on the GPU: a buffer, a texture, a view, a sampler or a compute pipeline. */
 static int
 run_make(
 	void *native,
@@ -115,15 +119,24 @@ run_make(
 	struct webgpu_run_buffer *kept;
 	int error;
 
-	/* A compute pipeline has its own making. */
+	/* All but buffers have their own makings. */
 	run = native;
-	if (object->kind == WEBGPU_KIND_COMPUTE_PIPELINE) {
+	switch (object->kind) {
+	case WEBGPU_KIND_BUFFER:
+		break;
+	case WEBGPU_KIND_TEXTURE:
+		error = webgpu_run_texture_make(run, (struct webgpu_texture *)object, why);
+		return error;
+	case WEBGPU_KIND_VIEW:
+		error = webgpu_run_view_make(run, (struct webgpu_view *)object, why);
+		return error;
+	case WEBGPU_KIND_SAMPLER:
+		error = webgpu_run_sampler_make(run, (struct webgpu_sampler *)object, why);
+		return error;
+	case WEBGPU_KIND_COMPUTE_PIPELINE:
 		error = webgpu_run_pipeline_make(run, (struct webgpu_compute_pipeline *)object, why);
 		return error;
-	}
-
-	/* Of the rest, only buffers run on the GPU yet. */
-	if (object->kind != WEBGPU_KIND_BUFFER) {
+	default:
 		*why = "this kind of object does not run on the GPU";
 		return ENOTSUP;
 	}
@@ -178,6 +191,16 @@ run_release(
 	/* A compute pipeline's VkPipeline too. */
 	if (object->kind == WEBGPU_KIND_COMPUTE_PIPELINE) {
 		webgpu_run_pipeline_release(native, object);
+		return;
+	}
+
+	/* A texture's image, and a view's or a sampler's handle. */
+	if (object->kind == WEBGPU_KIND_TEXTURE) {
+		webgpu_run_texture_release(native, object);
+		return;
+	}
+	if (object->kind == WEBGPU_KIND_VIEW || object->kind == WEBGPU_KIND_SAMPLER) {
+		webgpu_run_handle_release(native, object);
 		return;
 	}
 

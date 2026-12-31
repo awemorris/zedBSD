@@ -97,6 +97,7 @@ int webgpu_scope_add(struct webgpu_scope *scope, void *resource, const struct we
 int webgpu_scope_failed(const struct webgpu_scope *scope);
 uint32_t webgpu_scope_count(const struct webgpu_scope *scope);
 void *webgpu_scope_resource(const struct webgpu_scope *scope, uint32_t index);
+uint16_t webgpu_scope_use(const struct webgpu_scope *scope, uint32_t index, uint32_t level, uint32_t layer, uint32_t aspect);
 
 /* A resource's own record of how it was last used (usage.c). */
 void webgpu_track_init(struct webgpu_track *track, const struct webgpu_shape *shape);
