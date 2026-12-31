@@ -8984,6 +8984,7 @@ cascade_compute(
 		style->writing_sideways = parent->writing_sideways;
 		engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		style->text_orientation = parent->text_orientation;
+		style->text_combine = parent->text_combine;
 		style->border_spacing[0] = parent->border_spacing[0];
 		style->border_spacing[1] = parent->border_spacing[1];
 		style->border_collapse = parent->border_collapse;
@@ -27755,6 +27756,7 @@ cascade_apply(
 		    property == CSS_PROP_DIRECTION ||
 		    property == CSS_PROP_WRITING_MODE ||
 		    property == CSS_PROP_TEXT_ORIENTATION ||
+		    property == CSS_PROP_TEXT_COMBINE ||
 		    property == CSS_PROP_BORDER_SPACING_X ||
 		    property == CSS_PROP_BORDER_SPACING_Y ||
 		    property == CSS_PROP_BORDER_COLLAPSE ||
@@ -28340,6 +28342,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_ORIENTATION:
 		style->text_orientation = value->keyword;
+		break;
+	case CSS_PROP_TEXT_COMBINE:
+		style->text_combine = value->keyword;
 		break;
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = value->keyword;
@@ -29898,6 +29903,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_ORIENTATION:
 		style->text_orientation = parent->text_orientation;
+		break;
+	case CSS_PROP_TEXT_COMBINE:
+		style->text_combine = parent->text_combine;
 		break;
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = parent->container_type;
@@ -31957,6 +31965,7 @@ cascade_animation_group(
 	case CSS_PROP_COUNTER_INCREMENT:
 	case CSS_PROP_COUNTER_SET:
 	case CSS_PROP_TEXT_ORIENTATION:
+	case CSS_PROP_TEXT_COMBINE:
 	case CSS_PROP_UNICODE_BIDI:
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:

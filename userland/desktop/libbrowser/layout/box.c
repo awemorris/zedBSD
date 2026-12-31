@@ -9895,6 +9895,7 @@ box_anonymous_style(
 	style->writing_mode = parent->writing_mode;
 	style->writing_sideways = parent->writing_sideways;
 	style->text_orientation = parent->text_orientation;
+	style->text_combine = parent->text_combine;
 	style->border_spacing[0] = parent->border_spacing[0];
 	style->border_spacing[1] = parent->border_spacing[1];
 	style->border_collapse = parent->border_collapse;
