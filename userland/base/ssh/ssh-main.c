@@ -316,7 +316,8 @@ client_run(
 
 	/* A connection with a session runs RemoteCommand when no command was given; one without has no use for it. */
 	session = 1;
-	if (args->no_command || (client->config.session_type_none && !args->subsystem))
+	if (args->no_command ||
+	    (client->config.session_type_none && !args->subsystem))
 		session = 0;
 
 	/* Expands RemoteCommand into the command. */

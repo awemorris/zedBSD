@@ -350,7 +350,8 @@ client_session_setup(
 	/* -N and SessionType none open no session and read no input, but -s always opens one. */
 	session->subsystem = args->subsystem;
 	session->want_session = 1;
-	if (args->no_command || (client->config.session_type_none && !args->subsystem)) {
+	if (args->no_command ||
+	    (client->config.session_type_none && !args->subsystem)) {
 		session->want_session = 0;
 		session->input_end = 1;
 	}
@@ -805,6 +806,7 @@ client_take_event(
 		/* Shows the banner (made safe for the terminal) unless the user asked for quiet. */
 		if (client->log_level >= SSH_CLIENT_LOG_INFO)
 			ssh_client_write_stderr(event->bytes, event->size);
+
 		break;
 	case SSH_ENGINE_PASSWORD:
 		error = client_take_password(session, event);
@@ -1180,6 +1182,8 @@ client_signals_start(void)
 		status = sigaction(ending[index], NULL, &old);
 		if (status == 0 && old.sa_handler == SIG_IGN)
 			continue;
+
+		/* Catches it. */
 		(void)sigaction(ending[index], &action, NULL);
 	}
 
