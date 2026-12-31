@@ -88,7 +88,9 @@ kwl_nv12_fit(
 	/* The size as it is, unless a limit shrinks it. */
 	seen_width = width;
 	seen_height = height;
-	if (longest != 0U && (width > longest || height > longest)) {
+	if (longest != 0U &&
+	    (width > longest ||
+	     height > longest)) {
 		if (width >= height) {
 			seen_width = longest;
 			seen_height = ((uint64_t)height * longest) / width;
@@ -130,8 +132,12 @@ kwl_nv12_open(
 	/* A size that does not give whole packed texels cannot be drawn. */
 	if (size->width < 2U || size->height < 2U)
 		return VK_ERROR_INITIALIZATION_FAILED;
+
+	/* The coded size holds the visible one. */
 	if (size->coded_width < size->width || size->coded_height < size->height)
 		return VK_ERROR_INITIALIZATION_FAILED;
+
+	/* The packed texels and the chroma rows need even counts. */
 	if ((size->coded_width % NV12_TEXEL_BYTES) != 0U || (size->coded_height % 2U) != 0U)
 		return VK_ERROR_INITIALIZATION_FAILED;
 
@@ -139,6 +145,8 @@ kwl_nv12_open(
 	nv12 = calloc(1, sizeof(*nv12));
 	if (nv12 == NULL)
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+	/* What the pass works on, and the sizes of the two pictures. */
 	nv12->physical = physical;
 	nv12->device = device;
 	nv12->family = family;
@@ -150,12 +158,20 @@ kwl_nv12_open(
 	result = nv12_packed_create(nv12);
 	if (result == VK_SUCCESS)
 		result = nv12_pass_create(nv12);
+
+	/* The framebuffer of the packed picture. */
 	if (result == VK_SUCCESS)
 		result = nv12_framebuffer_create(nv12);
+
+	/* The layouts of what the draw reads. */
 	if (result == VK_SUCCESS)
 		result = nv12_layouts_create(nv12);
+
+	/* The pipeline of the two shaders. */
 	if (result == VK_SUCCESS)
 		result = nv12_pipeline_create(nv12);
+
+	/* The triangle it draws. */
 	if (result == VK_SUCCESS)
 		result = nv12_vertices_create(nv12);
 
@@ -293,6 +309,8 @@ kwl_nv12_record(
 		regions[plane].imageExtent.width = nv12->packed_width;
 		regions[plane].imageExtent.depth = 1U;
 	}
+
+	/* The luma region is the coded height, the CbCr region half of it below. */
 	regions[0].imageExtent.height = nv12->size.coded_height;
 	regions[1].imageOffset.y = (int32_t)nv12->size.coded_height;
 	regions[1].imageExtent.height = nv12->size.coded_height / 2U;
@@ -315,6 +333,8 @@ kwl_nv12_record(
 				    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
 		return;
 	}
+
+	/* A buffer the host reads is made visible to it. */
 	nv12_record_barrier(command,
 			    target->buffer,
 			    VK_QUEUE_FAMILY_IGNORED,
@@ -437,30 +457,48 @@ kwl_nv12_close(
 	/* The vertex buffer. */
 	if (nv12->vertices != VK_NULL_HANDLE)
 		vkDestroyBuffer(nv12->device, nv12->vertices, NULL);
+
+	/* The memory of the vertices. */
 	if (nv12->vertex_memory != VK_NULL_HANDLE)
 		vkFreeMemory(nv12->device, nv12->vertex_memory, NULL);
 
 	/* The pipeline and what it reads through; the sets go with their pool. */
 	if (nv12->pipeline != VK_NULL_HANDLE)
 		vkDestroyPipeline(nv12->device, nv12->pipeline, NULL);
+
+	/* The layout of the pipeline. */
 	if (nv12->layout != VK_NULL_HANDLE)
 		vkDestroyPipelineLayout(nv12->device, nv12->layout, NULL);
+
+	/* The sets go with the pool. */
 	if (nv12->pool != VK_NULL_HANDLE)
 		vkDestroyDescriptorPool(nv12->device, nv12->pool, NULL);
+
+	/* The layout of the sets. */
 	if (nv12->set_layout != VK_NULL_HANDLE)
 		vkDestroyDescriptorSetLayout(nv12->device, nv12->set_layout, NULL);
+
+	/* The sampler. */
 	if (nv12->sampler != VK_NULL_HANDLE)
 		vkDestroySampler(nv12->device, nv12->sampler, NULL);
 
 	/* The packed picture and the pass into it. */
 	if (nv12->framebuffer != VK_NULL_HANDLE)
 		vkDestroyFramebuffer(nv12->device, nv12->framebuffer, NULL);
+
+	/* The render pass. */
 	if (nv12->pass != VK_NULL_HANDLE)
 		vkDestroyRenderPass(nv12->device, nv12->pass, NULL);
+
+	/* The view of the packed picture. */
 	if (nv12->packed_view != VK_NULL_HANDLE)
 		vkDestroyImageView(nv12->device, nv12->packed_view, NULL);
+
+	/* The packed picture. */
 	if (nv12->packed != VK_NULL_HANDLE)
 		vkDestroyImage(nv12->device, nv12->packed, NULL);
+
+	/* The memory of it. */
 	if (nv12->packed_memory != VK_NULL_HANDLE)
 		vkFreeMemory(nv12->device, nv12->packed_memory, NULL);
 
@@ -484,8 +522,12 @@ nv12_memory_type(
 	for (index = 0U; index < properties.memoryTypeCount; index++) {
 		if ((bits & (1U << index)) == 0U)
 			continue;
+
+		/* A type without the wanted properties is passed over. */
 		if ((properties.memoryTypes[index].propertyFlags & wanted) != wanted)
 			continue;
+
+		/* The first type that serves. */
 		*type = index;
 		return 1;
 	}
@@ -559,6 +601,8 @@ nv12_packed_create(
 	result = nv12_allocate(nv12, &requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &nv12->packed_memory);
 	if (result != VK_SUCCESS)
 		return result;
+
+	/* Gives the image its memory. */
 	result = vkBindImageMemory(nv12->device, nv12->packed, nv12->packed_memory, 0);
 	if (result != VK_SUCCESS)
 		return result;
@@ -769,6 +813,8 @@ nv12_pipeline_create(
 	result = vkCreateShaderModule(nv12->device, &module, NULL, &vertex);
 	if (result != VK_SUCCESS)
 		return result;
+
+	/* The fragment shader, from the same description. */
 	module.codeSize = sizeof(kwl_nv12_out_frag);
 	module.pCode = kwl_nv12_out_frag;
 	result = vkCreateShaderModule(nv12->device, &module, NULL, &fragment);
@@ -898,6 +944,8 @@ nv12_vertices_create(
 			       &nv12->vertex_memory);
 	if (result != VK_SUCCESS)
 		return result;
+
+	/* Gives the buffer its memory. */
 	result = vkBindBufferMemory(nv12->device, nv12->vertices, nv12->vertex_memory, 0);
 	if (result != VK_SUCCESS)
 		return result;
@@ -906,6 +954,8 @@ nv12_vertices_create(
 	result = vkMapMemory(nv12->device, nv12->vertex_memory, 0, VK_WHOLE_SIZE, 0, &mapped);
 	if (result != VK_SUCCESS)
 		return result;
+
+	/* Writes the three corners into it. */
 	memcpy(mapped, corners, sizeof(corners));
 	vkUnmapMemory(nv12->device, nv12->vertex_memory);
 

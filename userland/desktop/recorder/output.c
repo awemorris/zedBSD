@@ -74,6 +74,8 @@ record_output_open(
 	length = snprintf(output->directory, sizeof(output->directory), "%s/Videos", home);
 	if (length < 0 || (size_t)length >= sizeof(output->directory))
 		return ENAMETOOLONG;
+
+	/* Makes the directory; one already there is kept. */
 	made = mkdir(output->directory, 0755);
 	if (made != 0 && errno != EEXIST)
 		return errno;
@@ -102,6 +104,8 @@ record_output_open(
 		output_remove(output);
 		return error;
 	}
+
+	/* The size of the file before its first picture. */
 	output->head_size = media_writer_size(output->writer);
 
 	/* The thread that makes the file durable. */
@@ -141,9 +145,13 @@ record_output_picture(
 	if (!output->timed) {
 		if (!key)
 			return 0;
+
+		/* This picture is the file's first. */
 		output->timed = 1;
 		output->base_us = time_us;
 	}
+
+	/* The picture's time on the file's clock. */
 	relative = time_us - output->base_us;
 
 	/* Hands the picture to the writer, which may write a fragment of the earlier ones. */
@@ -207,6 +215,8 @@ record_output_end(
 	end = -1;
 	if (end_us >= 0)
 		end = end_us - output->base_us;
+
+	/* The end never falls before the last picture's own end. */
 	if (end <= output->last_us)
 		end = output->last_us + OUTPUT_LAST_US;
 
@@ -234,7 +244,12 @@ record_output_error(
 
 	pthread_mutex_unlock(&output->lock);
 
-	return sync_error;
+	/* A sync that failed is answered. */
+	if (sync_error != 0)
+		return sync_error;
+
+	/* Succeeded: every write and sync went well. */
+	return 0;
 }
 
 /*
@@ -288,8 +303,12 @@ record_output_finish(
 	if (output->pictures == 0U) {
 		if (error == 0)
 			error = reason;
+
+		/* Ended as asked, with nothing to keep. */
 		if (error == 0)
 			error = ENODATA;
+
+		/* The result says why no file was kept. */
 		result->error = error;
 		output_remove(output);
 		return;
@@ -321,6 +340,8 @@ record_output_finish(
 		result->duration_us = output->written_us;
 		if (size > before)
 			result->duration_us = end;
+
+		/* Keeps what is whole of it. */
 		output_keep(output, result);
 		return;
 	}
@@ -351,6 +372,8 @@ output_room(
 	(void)close(descriptor);
 	if (status != 0)
 		return 0;
+
+	/* The free bytes of the disk. */
 	room = (uint64_t)disk.f_bavail * (uint64_t)disk.f_frsize;
 	if (room < RECORD_DISK_STOP_BYTES)
 		return ENOSPC;
@@ -379,7 +402,7 @@ output_create(
 		descriptor = open(output->path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 		if (descriptor >= 0) {
 			output->descriptor = descriptor;
-			return 0;
+			break;
 		}
 
 		/* Another name helps only against a taken one. */
@@ -388,7 +411,11 @@ output_create(
 	}
 
 	/* Every name is taken. */
-	return EEXIST;
+	if (number > RECORD_NAMES_MAX)
+		return EEXIST;
+
+	/* Succeeded: the file is made and open. */
+	return 0;
 }
 
 /* Makes the number-th name of the recording's time. */
@@ -418,6 +445,8 @@ output_name(
 	} else {
 		length = snprintf(output->path, sizeof(output->path), "%s/%s-%u.mp4", output->directory, stem, number);
 	}
+
+	/* A path cut short is not used. */
 	if (length < 0 || (size_t)length >= sizeof(output->path))
 		return ENAMETOOLONG;
 
@@ -438,6 +467,7 @@ output_write_at(
 	size_t done;
 	ssize_t count;
 
+	/* The sink's context is the recording's output. */
 	output = context;
 	bytes = data;
 
@@ -447,10 +477,16 @@ output_write_at(
 		count = pwrite(output->descriptor, bytes + done, size - done, (off_t)(offset + done));
 		if (count < 0 && errno == EINTR)
 			continue;
+
+		/* Any other failure is the writer's to report. */
 		if (count < 0)
 			return errno;
+
+		/* A write that takes nothing would never end. */
 		if (count == 0)
 			return EIO;
+
+		/* The bytes that went. */
 		done += (size_t)count;
 	}
 
@@ -466,6 +502,7 @@ output_sync(
 	struct record_output *output;
 	int status;
 
+	/* The sink's context is the recording's output. */
 	output = context;
 
 	/* The file's data and size reach the disk. */
@@ -489,11 +526,17 @@ output_thread_start(
 	error = pthread_mutex_init(&output->lock, NULL);
 	if (error != 0)
 		return error;
+
+	/* The condition waits on the monotonic clock. */
 	error = pthread_condattr_init(&attributes);
 	if (error == 0)
 		error = pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+
+	/* Makes the condition with that clock. */
 	if (error == 0)
 		error = pthread_cond_init(&output->wake, &attributes);
+
+	/* The attributes are not needed after it. */
 	(void)pthread_condattr_destroy(&attributes);
 	if (error != 0) {
 		(void)pthread_mutex_destroy(&output->lock);
@@ -541,8 +584,10 @@ output_thread(
 	int error;
 	int waited;
 
+	/* The thread's argument is the recording's output. */
 	output = argument;
 
+	/* Holds the lock but while the disk answers. */
 	pthread_mutex_lock(&output->lock);
 
 	/* Sleeps for a period, then syncs without the lock, so the end is not held up by the disk's answer to it. */
@@ -552,21 +597,27 @@ output_thread(
 		waited = 0;
 		while (!output->ending && waited == 0)
 			waited = pthread_cond_timedwait(&output->wake, &output->lock, &deadline);
+
+		/* The end has come while it slept. */
 		if (output->ending)
 			break;
 
 		pthread_mutex_unlock(&output->lock);
 
+		/* Syncs what the file holds. */
 		error = output_sync(output);
 
+		/* Takes the lock again to keep what the sync said. */
 		pthread_mutex_lock(&output->lock);
 
+		/* The first failed sync is kept. */
 		if (error != 0 && output->sync_error == 0)
 			output->sync_error = error;
 	}
 
 	pthread_mutex_unlock(&output->lock);
 
+	/* The thread has nothing to answer. */
 	return NULL;
 }
 
@@ -597,6 +648,8 @@ output_keep(
 	result->flags = output_name_flags(output);
 	if (result->flags == 0U)
 		(void)snprintf(result->path, sizeof(result->path), "%s", output->path);
+
+	/* The writer and the file are closed. */
 	media_writer_close(output->writer);
 	output->writer = NULL;
 	(void)close(output->descriptor);
@@ -625,6 +678,8 @@ output_name_flags(
 	status = stat(output->path, &named);
 	if (status != 0)
 		return RECORD_DONE_MOVED;
+
+	/* The name is another file's now. */
 	if (named.st_dev != held.st_dev || named.st_ino != held.st_ino)
 		return RECORD_DONE_MOVED;
 
@@ -649,9 +704,14 @@ output_remove(
 	status = fstat(output->descriptor, &held);
 	if (status == 0)
 		status = lstat(output->path, &named);
-	if (status == 0 && held.st_dev == named.st_dev && held.st_ino == named.st_ino)
+
+	/* The name still leads to this file. */
+	if (status == 0 &&
+	    held.st_dev == named.st_dev &&
+	    held.st_ino == named.st_ino)
 		(void)unlink(output->path);
 
+	/* Closes the file. */
 	(void)close(output->descriptor);
 	output->descriptor = -1;
 }

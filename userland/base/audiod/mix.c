@@ -131,10 +131,14 @@ audiod_stream_rates(
 		from = device->capture_rate;
 		to = stream->rate;
 	}
+
+	/* A monitor's frames come at the device's playback rate. */
 	if (stream->direction == AUDIOD_MONITOR) {
 		from = device->rate;
 		to = stream->rate;
 	}
+
+	/* Source frames a device frame, in 32.32. */
 	stream->step = (from << 32) / to;
 
 	/* A recording starts at the first real frame; index 0 is the carry. */
@@ -551,6 +555,8 @@ record_stream(
 		stream->broken = 1;
 		return;
 	}
+
+	/* A fault from here ends the stream. */
 	audiod_bus_armed = 1;
 
 	/* The reader's position is checked, not trusted. */
@@ -574,23 +580,35 @@ record_stream(
 			fraction = stream->phase & 0xffffffffULL;
 			if (index + (fraction != 0) > count)
 				break;
+
+			/* Each channel, between the two source frames. */
 			for (channel = 0; channel < 2; channel++) {
-				a[channel] = index == 0 ? stream->carry[channel] :
-				    frames[(index - 1) * 2 + channel];
+				if (index == 0)
+					a[channel] = stream->carry[channel];
+				else
+					a[channel] = frames[(index - 1) * 2 + channel];
+
+				/* Between them, by the phase's fraction. */
 				if (fraction != 0) {
 					b[channel] = frames[index * 2 + channel];
 					a[channel] += ((b[channel] - a[channel]) *
 					    (int64_t)(fraction >> 16)) >> 16;
 				}
 			}
+
+			/* Stored where there is room, else the reader is behind. */
 			if (write_position - read_position < stream->capacity_frames) {
 				store(stream, write_position, a);
 				write_position++;
 			} else {
 				overran = 1;
 			}
+
+			/* The next output frame's place. */
 			stream->phase += stream->step;
 		}
+
+		/* The phase counts from the next period, its last frame kept. */
 		stream->phase -= (uint64_t)count << 32;
 		stream->carry[0] = frames[(count - 1) * 2];
 		stream->carry[1] = frames[(count - 1) * 2 + 1];
@@ -602,6 +620,7 @@ record_stream(
 	    write_position);
 	audiod_bus_armed = 0;
 
+	/* An overrun is counted and told once. */
 	if (overran) {
 		shm->overruns++;
 		if (shm->overruns != stream->overruns_reported) {
@@ -637,10 +656,14 @@ monitor_take(
 	wanted = 0U;
 	for (client = audiod_clients; client != NULL; client = client->next) {
 		for (stream = client->streams; stream != NULL; stream = stream->next) {
-			if (stream->direction == AUDIOD_MONITOR && stream->running && !stream->broken)
+			if (stream->direction == AUDIOD_MONITOR &&
+			    stream->running &&
+			    !stream->broken)
 				wanted = 1U;
 		}
 	}
+
+	/* Nobody records the mix. */
 	if (wanted == 0U)
 		return;
 
@@ -652,8 +675,12 @@ monitor_take(
 	end_ns = monitor_end_ns(device);
 	for (client = audiod_clients; client != NULL; client = client->next) {
 		for (stream = client->streams; stream != NULL; stream = stream->next) {
-			if (stream->direction != AUDIOD_MONITOR || !stream->running || stream->broken)
+			if (stream->direction != AUDIOD_MONITOR ||
+			    !stream->running ||
+			    stream->broken)
 				continue;
+
+			/* The period into its ring. */
 			record_stream(stream, device->monitor, frames, end_ns);
 		}
 	}

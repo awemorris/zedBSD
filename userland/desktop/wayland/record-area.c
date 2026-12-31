@@ -77,8 +77,10 @@ record_area_begin(
 
 	/* The rectangle chosen before, while it still fits. */
 	fits = 0;
-	if (area->width >= least_width && area->height >= least_height &&
-	    area->x >= 0 && area->y >= 0 &&
+	if (area->width >= least_width &&
+	    area->height >= least_height &&
+	    area->x >= 0 &&
+	    area->y >= 0 &&
 	    (uint32_t)area->x + area->width <= usable_width &&
 	    (uint32_t)area->y + area->height <= usable_height)
 		fits = 1;
@@ -89,14 +91,21 @@ record_area_begin(
 	area->width = (uint32_t)(((uint64_t)usable_width * 3U / 5U) & ~(uint64_t)1U);
 	if (area->width < least_width)
 		area->width = least_width;
+
+	/* The same for the height. */
 	area->height = (uint32_t)(((uint64_t)usable_height * 3U / 5U) & ~(uint64_t)1U);
 	if (area->height < least_height)
 		area->height = least_height;
+
+	/* Centred, on even pixels. */
 	area->x = area_even((int64_t)(usable_width - area->width) / 2, usable_width);
 	area->y = area_even((int64_t)(usable_height - area->height) / 2, usable_height);
 }
 
-/* Tells what a point is on: the nearest mark within reach of it, else the inside of the rectangle, else neither. */
+/*
+ * Tells what a point is on: the nearest mark within reach of it, else the
+ * inside of the rectangle, else neither.
+ */
 enum record_area_part
 record_area_at(
 	const struct record_area *area,
@@ -134,39 +143,57 @@ record_area_at(
 		mark_x = (left + right) / 2;
 		if (mark->horizontal < 0)
 			mark_x = left;
+
+		/* The right side's marks are on it. */
 		if (mark->horizontal > 0)
 			mark_x = right;
+
+		/* Halfway down, unless the mark is on the top or the bottom. */
 		mark_y = (top + bottom) / 2;
 		if (mark->vertical < 0)
 			mark_y = top;
+
+		/* The bottom side's marks are on it. */
 		if (mark->vertical > 0)
 			mark_y = bottom;
 
 		/* Only within reach of it both ways. */
 		dx = x - mark_x;
 		dy = y - mark_y;
-		if (dx > reach || dx < -(int64_t)reach || dy > reach || dy < -(int64_t)reach)
+		if (dx > reach ||
+		    dx < -(int64_t)reach ||
+		    dy > reach ||
+		    dy < -(int64_t)reach)
 			continue;
 
 		/* The nearer one, the first of two as near. */
 		distance = dx * dx + dy * dy;
 		if (part != RECORD_AREA_OUTSIDE && distance >= nearest)
 			continue;
+
+		/* The nearest mark so far. */
 		part = mark->part;
 		nearest = distance;
 	}
+
+	/* A mark within reach wins over the inside. */
 	if (part != RECORD_AREA_OUTSIDE)
 		return part;
 
 	/* The inside of the rectangle. */
-	if (x >= left && x < right && y >= top && y < bottom)
+	if (x >= left &&
+	    x < right &&
+	    y >= top &&
+	    y < bottom)
 		return RECORD_AREA_INSIDE;
 
 	/* Succeeded: neither. */
 	return RECORD_AREA_OUTSIDE;
 }
 
-/* Starts a press at a point; what it is on decides what the movement does. */
+/*
+ * Starts a press at a point; what it is on decides what the movement does.
+ */
 void
 record_area_press(
 	struct record_area *area,
@@ -186,7 +213,10 @@ record_area_press(
 	area->holding = 1U;
 }
 
-/* Follows the press to a point: the rectangle moved, a mark's sides dragged, or a new rectangle drawn. */
+/*
+ * Follows the press to a point: the rectangle moved, a mark's sides dragged,
+ * or a new rectangle drawn.
+ */
 void
 record_area_move(
 	struct record_area *area,
@@ -235,6 +265,8 @@ record_area_move(
 		area->x = start;
 		area->width = length;
 	}
+
+	/* The side along the other axis. */
 	if (mark->vertical != 0) {
 		area_axis(area->old[1], (uint32_t)area->old[3], mark->vertical, dy, area->display_height, &start, &length, &vertical);
 		area->y = start;
@@ -245,7 +277,10 @@ record_area_move(
 	area->grabbed = area_part_of(horizontal, vertical);
 }
 
-/* Ends the press; a new rectangle that stayed below the least side gives way to the old one. */
+/*
+ * Ends the press; a new rectangle that stayed below the least side gives way
+ * to the old one.
+ */
 void
 record_area_release(
 	struct record_area *area)
@@ -271,7 +306,9 @@ record_area_release(
 	area->grabbed = RECORD_AREA_OUTSIDE;
 }
 
-/* Moves the rectangle by (dx, dy), kept inside the display and on even pixels. */
+/*
+ * Moves the rectangle by (dx, dy), kept inside the display and on even pixels.
+ */
 void
 record_area_nudge(
 	struct record_area *area,
@@ -292,7 +329,10 @@ record_area_nudge(
 	area->y = area_even((int64_t)area->y + dy, usable_height - area->height);
 }
 
-/* Gives the pixels of a distance in units of the screen, of which ui_size cover pixels. */
+/*
+ * Gives the pixels of a distance in units of the screen, of which ui_size
+ * cover pixels.
+ */
 int32_t
 record_area_pixels(
 	int32_t ui,
@@ -312,6 +352,7 @@ static uint32_t
 area_usable(
 	uint32_t side)
 {
+	/* Succeeded: an odd last row or column is left out. */
 	return side & ~1U;
 }
 
@@ -340,6 +381,8 @@ area_even(
 	/* Inside first, then down to the even pixel. */
 	if (place < 0)
 		place = 0;
+
+	/* No further than the limit. */
 	if (place > (int64_t)limit)
 		place = (int64_t)limit;
 
@@ -418,23 +461,37 @@ area_axis(
 	}
 
 	/* Which side of the anchor the dragged side is on: it crosses only where the least side fits. */
-	low = direction < 0;
-	if (direction < 0 && place > anchor && usable - (uint32_t)anchor >= least)
+	low = 0;
+	if (direction < 0)
+		low = 1;
+
+	/* The dragged side on the right or the bottom crosses to the left or top. */
+	if (direction < 0 &&
+	    place > anchor &&
+	    usable - (uint32_t)anchor >= least)
 		low = 0;
-	if (direction > 0 && place < anchor && (uint32_t)anchor >= least)
+	if (direction > 0 &&
+	    place < anchor &&
+	    (uint32_t)anchor >= least)
 		low = 1;
 
 	/* The least side from the anchor, or as far as the pointer took it. */
 	if (low) {
 		if (place > anchor - (int32_t)least)
 			place = anchor - (int32_t)least;
+
+		/* The dragged side is the left or top one now. */
 		*start = place;
 		*length = (uint32_t)(anchor - place);
 		*now = -1;
 		return;
 	}
+
+	/* The least side, at least, from the anchor. */
 	if (place < anchor + (int32_t)least)
 		place = anchor + (int32_t)least;
+
+	/* The anchor is the left or top side. */
 	*start = anchor;
 	*length = (uint32_t)(place - anchor);
 
@@ -457,7 +514,9 @@ area_draw(
 	int32_t to_y;
 
 	/* A press that has not moved keeps the old rectangle. */
-	if (area->holding == 1U && x == area->from_x && y == area->from_y)
+	if (area->holding == 1U &&
+	    x == area->from_x &&
+	    y == area->from_y)
 		return;
 	area->holding = 2U;
 
@@ -473,12 +532,18 @@ area_draw(
 	area->x = from_x;
 	if (to_x < from_x)
 		area->x = to_x;
+
+	/* The top is the higher of the two. */
 	area->y = from_y;
 	if (to_y < from_y)
 		area->y = to_y;
+
+	/* The width between them. */
 	area->width = (uint32_t)(from_x - to_x);
 	if (to_x > from_x)
 		area->width = (uint32_t)(to_x - from_x);
+
+	/* The height between them. */
 	area->height = (uint32_t)(from_y - to_y);
 	if (to_y > from_y)
 		area->height = (uint32_t)(to_y - from_y);

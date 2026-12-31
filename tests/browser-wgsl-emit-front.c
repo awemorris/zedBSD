@@ -79,8 +79,9 @@ static const struct front_driver front_drivers[] = {
 	  0U }
 };
 
-/* The reasons the next module may be refused with; emptied by each read. */
+/* The reasons the next module may be refused with, and by which driver (NULL: any); emptied by each read. */
 static const char *front_allowed[FRONT_ALLOWED];
+static const char *front_allowed_driver[FRONT_ALLOWED];
 
 /* How many reasons front_allowed holds. */
 static unsigned front_allowed_count;
@@ -92,7 +93,7 @@ void *kern_malloc(size_t size);
 void *kern_calloc(size_t count, size_t size);
 void kern_free(void *pointer);
 
-static int front_is_allowed(const char *reason);
+static int front_is_allowed(const char *driver, const char *reason);
 static int front_powervr(const uint32_t *words, size_t count, int stage);
 
 /* The kernel's allocator, which the parser uses, is the host's. */
@@ -140,9 +141,22 @@ void
 emit_front_allow(
 	const char *reason)
 {
+	/* Any driver may refuse with it. */
+	emit_front_allow_driver(NULL, reason);
+}
+
+/*
+ * Lets the next module read be refused with this reason by this driver.
+ */
+void
+emit_front_allow_driver(
+	const char *driver,
+	const char *reason)
+{
 	/* More than the room is left out. */
 	if (front_allowed_count < FRONT_ALLOWED) {
 		front_allowed[front_allowed_count] = reason;
+		front_allowed_driver[front_allowed_count] = driver;
 		front_allowed_count++;
 	}
 }
@@ -195,7 +209,7 @@ emit_front_read(
 		why = diagnostic.reason;
 		if (why == NULL)
 			why = "no reason given";
-		allowed = front_is_allowed(why);
+		allowed = front_is_allowed(front_drivers[index].name, why);
 		if (!allowed && status == 0) {
 			*driver = front_drivers[index].name;
 			*reason = why;
@@ -206,7 +220,7 @@ emit_front_read(
 	/* PowerVR's compiler. */
 	error = front_powervr(words, count, stage);
 	if (error != 0) {
-		allowed = front_is_allowed(EMIT_POWERVR_REFUSED);
+		allowed = front_is_allowed("PowerVR", EMIT_POWERVR_REFUSED);
 		if (!allowed && status == 0) {
 			*driver = "PowerVR";
 			*reason = EMIT_POWERVR_REFUSED;
@@ -225,18 +239,31 @@ emit_front_read(
 	return 0;
 }
 
-/* Whether a reason was allowed for this module. */
+/* Whether a driver's reason was allowed for this module: the same text, for that driver. */
 static int
 front_is_allowed(
+	const char *driver,
 	const char *reason)
 {
+	const char *allowed;
 	unsigned index;
 	int differs;
+	int common;
 
-	/* The same text as one that was given. */
+	/* A reason that was given, for any driver, this one, or the shared parser's drivers. */
 	for (index = 0U; index < front_allowed_count; index++) {
 		differs = strcmp(front_allowed[index], reason);
+		if (differs != 0)
+			continue;
+		allowed = front_allowed_driver[index];
+		if (allowed == NULL)
+			return 1;
+		differs = strcmp(allowed, driver);
 		if (differs == 0)
+			return 1;
+		common = strcmp(allowed, EMIT_DRIVER_COMMON);
+		differs = strcmp(driver, "PowerVR");
+		if (common == 0 && differs != 0)
 			return 1;
 	}
 

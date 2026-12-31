@@ -1065,7 +1065,9 @@ allocate_buffers(
 	device->scratch = malloc(device->fragment_bytes);
 	device->mix = malloc((size_t)device->period_frames * 2U * sizeof(*device->mix));
 	device->monitor = malloc((size_t)device->period_frames * 2U * sizeof(*device->monitor));
-	if (device->scratch == NULL || device->mix == NULL || device->monitor == NULL)
+	if (device->scratch == NULL ||
+	    device->mix == NULL ||
+	    device->monitor == NULL)
 		return -1;
 	memset(device->scratch, 0, device->fragment_bytes);
 
