@@ -129,6 +129,8 @@ static void test_marks(void);
 static void test_unreadable(void);
 static void test_races(void);
 static void hook_race_messages(const char *point);
+static void hook_race_unreadable(const char *point);
+static void incoming_damage(const char *uuid);
 static void hook_race_bodies(const char *point);
 static void hook_stop(const char *point);
 static void stop_world(struct world *world);
@@ -1448,6 +1450,66 @@ hook_race_messages(
 	draft_add(test_world, key, NULL, NULL);
 }
 
+/* A change nobody can read appears after the messages to go are chosen. */
+static void
+hook_race_unreadable(
+	const char *point)
+{
+	struct ol_change change;
+	char key[MB_KEY_ROOM];
+	char uuid[37];
+	int differs;
+	int error;
+
+	differs = strcmp(point, "chosen");
+	if (differs != 0 || test_done_once != 0)
+		return;
+	test_done_once = 1;
+	age_key(F_A, "a", 1, key);
+	error = mb_change_read(key, 1, &change);
+	CHECK(error == 0);
+	error = ol_incoming_put(test_world->directory, &change, -1, uuid);
+	CHECK(error == 0);
+	ol_change_clear(&change);
+	incoming_damage(uuid);
+}
+
+/* Spoils the file of a change that waits in incoming/. */
+static void
+incoming_damage(
+	const char *uuid)
+{
+	struct dirent *entry;
+	DIR *stream;
+	char path[TEST_PATH + 512];
+	const char *json;
+	const char *named;
+	int descriptor;
+
+	(void)snprintf(path, sizeof(path), "%s/incoming", test_world->directory);
+	stream = opendir(path);
+	CHECK(stream != NULL);
+	if (stream == NULL)
+		return;
+	for (;;) {
+		entry = readdir(stream);
+		CHECK(entry != NULL);
+		if (entry == NULL)
+			break;
+		named = strstr(entry->d_name, uuid);
+		json = strstr(entry->d_name, ".json");
+		if (named == NULL || json == NULL)
+			continue;
+		(void)snprintf(path, sizeof(path), "%s/incoming/%s", test_world->directory, entry->d_name);
+		descriptor = open(path, O_WRONLY | O_TRUNC);
+		CHECK(descriptor >= 0);
+		CHECK(write(descriptor, "{{", 2U) == 2);
+		(void)close(descriptor);
+		break;
+	}
+	(void)closedir(stream);
+}
+
 /* The thread of bodies asks for one after the bodies to go are chosen. */
 static void
 hook_race_bodies(
@@ -1490,6 +1552,21 @@ test_races(void)
 	CHECK(age_there(&world, F_A, "a", 401));
 	CHECK(age_there(&world, F_A, "a", 402));
 	CHECK(!age_there(&world, F_A, "a", 403));
+	world_close(&world);
+
+	world_new(&world, "race-unreadable");
+	world_items(&world, F_A, "a", 1, 50);
+	world_items(&world, F_A, "a", 401, 403);
+	test_world = &world;
+	test_done_once = 0;
+	test_hook = hook_race_unreadable;
+	error = world_tidy(&world, NOW);
+	test_hook = NULL;
+	CHECK(error == 0);
+	CHECK(test_done_once == 1);
+	CHECK(age_there(&world, F_A, "a", 401));
+	CHECK(age_there(&world, F_A, "a", 402));
+	CHECK(age_there(&world, F_A, "a", 403));
 	world_close(&world);
 
 	world_new(&world, "race-bodies");
