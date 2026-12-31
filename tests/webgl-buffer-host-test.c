@@ -1461,6 +1461,11 @@ test_vertex_arrays(
 	(void)webgl_context_begin(context);
 	webgl_bind_vertex_array(context, foreign);
 	check(error_is(context, GL_INVALID_OPERATION), "another context's vertex array is not bound");
+	(void)webgl_context_begin(other);
+	webgl_delete_vertex_array(other, foreign);
+	(void)webgl_context_begin(context);
+	webgl_delete_vertex_array(context, foreign);
+	check(error_is(context, GL_INVALID_OPERATION), "another context's deleted vertex array is still refused");
 	webgl_bind_vertex_array(context, array);
 	webgl_delete_vertex_array(context, array);
 	webgl_get_parameter(context, GL_VERTEX_ARRAY_BINDING, &value);

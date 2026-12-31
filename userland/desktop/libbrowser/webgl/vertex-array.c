@@ -98,13 +98,13 @@ webgl_delete_vertex_array(
 	int usable;
 	int begun;
 
-	/* A lost context, null and one deleted already are nothing to do. */
+	/* A lost context, null and one deleted already are nothing to do; but another context's is refused, deleted or not. */
 	lost = webgl_context_lost(context);
 	if (lost)
 		return;
 	if (array == NULL)
 		return;
-	if (array->deleted)
+	if (array->deleted && (array->context == context || array->context == NULL))
 		return;
 	usable = webgl_object_check(context, array, WEBGL_VERTEX_ARRAY, "deleteVertexArrayOES");
 	if (!usable)
