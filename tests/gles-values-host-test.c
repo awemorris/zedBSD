@@ -12,8 +12,9 @@
  * to leave samples out, a destination alpha of a buffer that has none
  * (4.1.7), what a blit writes for that alpha (4.3.3), a clear depth
  * outside [0, 1], the channels a copy of the framebuffer gives a texture
- * of OpenGL ES 2's formats (3.8.5), and the list of extensions, which
- * glGetString, glGetStringi and GL_NUM_EXTENSIONS give alike.  It draws into framebuffer
+ * of OpenGL ES 2's formats (3.8.5), the list of extensions, which
+ * glGetString, glGetStringi and GL_NUM_EXTENSIONS give alike, and
+ * GL_EXT_texture_filter_anisotropic's parameter and filtering.  It draws into framebuffer
  * objects and pbuffers over the host's Vulkan (lavapipe) and prints one
  * line a case.
  */
@@ -23,6 +24,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
 
 #include <limits.h>
 #include <math.h>
@@ -38,6 +40,13 @@ extern void GL_APIENTRY glSampleMaski(GLuint maskNumber, GLbitfield mask);
 
 /* The side of every buffer. */
 #define SIDE	16
+
+/* The side of the striped texture, and how many of its texels one stripe is wide. */
+#define STRIPED		64
+#define STRIPE		4
+
+/* How many times a stripe's texture repeats up the screen, so a pixel's footprint is long and thin. */
+#define STEEP		"16.0"
 
 /* The scissor box's near corner, both ways. */
 #define CORNER	4
@@ -87,6 +96,15 @@ static const char *const sampled_fragment_source =
 	"in highp vec2 place;\n"
 	"layout(location = 0) out vec4 written;\n"
 	"void main() { written = texture(picture, place); }\n";
+
+/* A texture repeated far more often up than across. */
+static const char *const steep_fragment_source =
+	"#version 300 es\n"
+	"precision highp float;\n"
+	"uniform sampler2D picture;\n"
+	"in highp vec2 place;\n"
+	"layout(location = 0) out vec4 written;\n"
+	"void main() { written = texture(picture, place * vec2(1.0, " STEEP ")); }\n";
 
 /* One format of a copy: what a copy of the cleared framebuffer reads as, and a prefilled texel's bytes and what they read as. */
 struct copied {
@@ -141,6 +159,11 @@ static void test_blit_alpha(void);
 static void test_surface_alpha(EGLDisplay display, EGLSurface surface);
 static void test_copy_channels(void);
 static void test_extension_list(void);
+static void test_anisotropy_values(void);
+static int anisotropy_is(GLuint sampler, GLfloat wanted);
+static int refused(GLenum wanted);
+static void test_anisotropy_picture(void);
+static void striped_draw(GLfloat anisotropy, unsigned char row[SIDE * 4]);
 static int texel_is(const struct buffers *target, GLuint texture, int column, int row, const unsigned wanted[4]);
 
 /*
@@ -183,6 +206,10 @@ main(void)
 
 	/* The three ways to ask for the extensions. */
 	test_extension_list();
+
+	/* Anisotropic filtering: its values, then what it draws. */
+	test_anisotropy_values();
+	test_anisotropy_picture();
 
 	/* No case left an error. */
 	error = glGetError();
@@ -1148,7 +1175,7 @@ test_extension_list(void)
 {
 	static const char first[] =
 		"GL_OES_element_index_uint GL_OES_texture_npot GL_EXT_texture_format_BGRA8888 GL_EXT_blend_minmax "
-		"GL_EXT_color_buffer_float";
+		"GL_EXT_color_buffer_float GL_EXT_texture_filter_anisotropic";
 	static const char last[] = " GL_ZEDBSD_web_shader";
 	const char *listed;
 	const char *name;
@@ -1195,7 +1222,7 @@ test_extension_list(void)
 	differs = strcmp(joined, listed);
 	check("the indexed names are the string's", same && differs == 0);
 
-	/* The names every device has come first (lavapipe draws into float formats), a web page's shaders last. */
+	/* The names every device has come first (lavapipe draws into float formats and filters anisotropically), a web page's shaders last. */
 	whole = strlen(listed);
 	differs = strncmp(listed, first, sizeof(first) - 1U);
 	check("the list begins with every device's names", differs == 0);
@@ -1208,6 +1235,207 @@ test_extension_list(void)
 	name = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)count);
 	error = glGetError();
 	check("no name past the count", name == NULL && error == GL_INVALID_VALUE);
+}
+
+/* The anisotropy of a texture and of a sampler object: 1 at first, kept as given from 1 up, refused below. */
+static void
+test_anisotropy_values(void)
+{
+	GLuint texture;
+	GLuint sampler;
+	GLfloat largest;
+	GLfloat number;
+	GLint whole;
+	GLint integer;
+	int right;
+	int none;
+
+	/* The device's most, 16 on lavapipe, as a float and as an integer. */
+	largest = 0.0f;
+	whole = 0;
+	glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &largest);
+	glGetIntegerv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &whole);
+	check("the largest anisotropy", largest == 16.0f && whole == 16);
+
+	/* A texture: 1 at first. */
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	number = 0.0f;
+	glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &number);
+	check("a texture's anisotropy is 1 at first", number == 1.0f);
+
+	/* Each of the four calls gives it a value, a fraction kept and one past the device's most kept as well. */
+	number = 1.5f;
+	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, number);
+	number = 0.0f;
+	glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &number);
+	right = number == 1.5f;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 4);
+	integer = 0;
+	glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &integer);
+	right &= integer == 4;
+	number = 8.0f;
+	glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &number);
+	number = 0.0f;
+	glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &number);
+	right &= number == 8.0f;
+	integer = 64;
+	glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &integer);
+	number = 0.0f;
+	glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &number);
+	right &= number == 64.0f;
+	none = refused(GL_NO_ERROR);
+	check("a texture takes and gives its anisotropy", right && none);
+
+	/* Below one, and not a number, is refused and leaves the value. */
+	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 0.5f);
+	right = refused(GL_INVALID_VALUE);
+	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, NAN);
+	right &= refused(GL_INVALID_VALUE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 0);
+	right &= refused(GL_INVALID_VALUE);
+	number = 0.0f;
+	glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &number);
+	right &= number == 64.0f;
+	check("a texture refuses an anisotropy below one", right);
+	glDeleteTextures(1, &texture);
+
+	/* A sampler object: the same four calls. */
+	glGenSamplers(1, &sampler);
+	right = anisotropy_is(sampler, 1.0f);
+	glSamplerParameterf(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, 2.5f);
+	right &= anisotropy_is(sampler, 2.5f);
+	glSamplerParameteri(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, 3);
+	right &= anisotropy_is(sampler, 3.0f);
+	number = 32.0f;
+	glSamplerParameterfv(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, &number);
+	right &= anisotropy_is(sampler, 32.0f);
+	integer = 5;
+	glSamplerParameteriv(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, &integer);
+	integer = 0;
+	glGetSamplerParameteriv(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, &integer);
+	right &= integer == 5;
+	none = refused(GL_NO_ERROR);
+	check("a sampler object takes and gives its anisotropy", right && none);
+	glSamplerParameterf(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, 0.0f);
+	right = refused(GL_INVALID_VALUE);
+	right &= anisotropy_is(sampler, 5.0f);
+	check("a sampler object refuses an anisotropy below one", right);
+	glDeleteSamplers(1, &sampler);
+}
+
+/* Whether a sampler object's anisotropy reads as a value. */
+static int
+anisotropy_is(
+	GLuint sampler,
+	GLfloat wanted)
+{
+	GLfloat number;
+
+	/* The value read back. */
+	number = 0.0f;
+	glGetSamplerParameterfv(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, &number);
+
+	/* Succeeded: whether it is the one. */
+	return number == wanted;
+}
+
+/* Whether the error since the last asking is a given one. */
+static int
+refused(
+	GLenum wanted)
+{
+	GLenum error;
+
+	/* The first error, cleared by the asking. */
+	error = glGetError();
+
+	/* Succeeded: whether it is the one. */
+	return error == wanted;
+}
+
+/* A striped texture seen along a long, thin footprint reads differently with anisotropic filtering. */
+static void
+test_anisotropy_picture(void)
+{
+	static const GLenum format = GL_RGBA8;
+	static unsigned char pixels[STRIPED * STRIPED * 4];
+	unsigned char plain[SIDE * 4];
+	unsigned char filtered[SIDE * 4];
+	struct buffers target;
+	GLuint texture;
+	GLuint steep;
+	GLuint vertex;
+	GLuint fragment;
+	unsigned column;
+	unsigned line;
+	unsigned texel;
+	unsigned char shade;
+	int plain_step;
+	int filtered_step;
+	int differs;
+
+	/* Upright stripes, black and white, with their mipmaps. */
+	for (line = 0U; line < STRIPED; line++) {
+		for (column = 0U; column < STRIPED; column++) {
+			texel = (line * STRIPED + column) * 4U;
+			shade = 0U;
+			if (column / STRIPE % 2U != 0U)
+				shade = 255U;
+			pixels[texel] = shade;
+			pixels[texel + 1U] = shade;
+			pixels[texel + 2U] = shade;
+			pixels[texel + 3U] = 255U;
+		}
+	}
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, STRIPED, STRIPED, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	glGenerateMipmap(GL_TEXTURE_2D);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+
+	/* The program that repeats it steeply, into a target. */
+	vertex = shader_compile(GL_VERTEX_SHADER, sampled_vertex_source);
+	fragment = shader_compile(GL_FRAGMENT_SHADER, steep_fragment_source);
+	steep = glCreateProgram();
+	glAttachShader(steep, vertex);
+	glAttachShader(steep, fragment);
+	glLinkProgram(steep);
+	glDeleteShader(vertex);
+	glDeleteShader(fragment);
+	buffers_open(&target, 1U, &format, 0U, 0);
+	state_reset();
+	glUseProgram(steep);
+
+	/* Drawn isotropically, then with sixteen samples along the footprint. */
+	striped_draw(1.0f, plain);
+	striped_draw(16.0f, filtered);
+	differs = memcmp(plain, filtered, sizeof(plain));
+	check("anisotropic filtering changes the picture", differs != 0);
+
+	/* Isotropic filtering blurs the stripes away; the long footprint keeps neighbouring pixels apart. */
+	plain_step = abs((int)plain[4 * 4] - (int)plain[5 * 4]);
+	filtered_step = abs((int)filtered[4 * 4] - (int)filtered[5 * 4]);
+	printf("a stripe's step: %d isotropic, %d anisotropic\n", plain_step, filtered_step);
+	check("anisotropic filtering keeps the stripes", filtered_step > plain_step + 64);
+
+	/* The program of the quads back. */
+	glUseProgram(program);
+	glDeleteProgram(steep);
+	glDeleteTextures(1, &texture);
+	buffers_close(&target);
+}
+
+/* Draws the bound texture with an anisotropy and reads a row of the target. */
+static void
+striped_draw(
+	GLfloat anisotropy,
+	unsigned char row[SIDE * 4])
+{
+	/* The parameter, the draw, and the row half way up. */
+	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, anisotropy);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glReadPixels(0, SIDE / 2, SIDE, 1, GL_RGBA, GL_UNSIGNED_BYTE, row);
 }
 
 /* Whether a texel of a 4 by 4 texture, drawn into the target, is a colour. */

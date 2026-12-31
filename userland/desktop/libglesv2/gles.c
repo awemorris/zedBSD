@@ -41,8 +41,9 @@
 
 /* Where the names that depend on the device are in gles_extension_names. */
 #define GLES_EXTENSION_FLOAT	4U
-#define GLES_EXTENSION_MEMORY	5U
-#define GLES_EXTENSION_WEB	7U
+#define GLES_EXTENSION_ANISOTROPY	5U
+#define GLES_EXTENSION_MEMORY	6U
+#define GLES_EXTENSION_WEB	8U
 
 /* The largest uniform block a program may read, in bytes (OpenGL ES 3's minimum). */
 #define GLES_UNIFORM_BLOCK_SIZE	16384
@@ -60,6 +61,7 @@ static const char *const gles_extension_names[] = {
 	"GL_EXT_texture_format_BGRA8888",
 	"GL_EXT_blend_minmax",
 	"GL_EXT_color_buffer_float",
+	"GL_EXT_texture_filter_anisotropic",
 	"GL_EXT_memory_object",
 	"GL_EXT_memory_object_fd",
 	"GL_ZEDBSD_web_shader"
@@ -236,6 +238,9 @@ gles_state(
 	state->texel_rgb32 = 0;
 	if (state->texel_buffers)
 		state->texel_rgb32 = gles_texel_buffers(state->display, 1);
+
+	/* Anisotropic filtering, when libEGL found it and enabled it. */
+	state->anisotropy = (int)state->display->features.samplerAnisotropy;
 
 	/* glGetString's list of what was just decided. */
 	state->extensions = gles_extensions_join(state);
@@ -3120,6 +3125,10 @@ gles_extension_offered(
 	if (index == GLES_EXTENSION_FLOAT)
 		return state->color_buffer_float;
 
+	/* Anisotropic filtering's. */
+	if (index == GLES_EXTENSION_ANISOTROPY)
+		return state->anisotropy;
+
 	/* Shared memory's. */
 	if (index >= GLES_EXTENSION_MEMORY)
 		return state->display->external;
@@ -3979,6 +3988,12 @@ gles_floats(
 		values[0] = 1.0f;
 		values[1] = state->limits.pointSizeRange[1];
 		return 2U;
+	case GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT:
+		/* GL_EXT_texture_filter_anisotropic's, on a device that filters so. */
+		if (!state->anisotropy)
+			return 0U;
+		values[0] = state->limits.maxSamplerAnisotropy;
+		return 1U;
 	default:
 		break;
 	}
