@@ -1236,16 +1236,18 @@ auth_granted(
 	int match;
 
 	/*
-	 * The counts start again, in the file too.  A change (a PIN or a key
-	 * set or removed) is checked by the account's password, so it proves
-	 * the password as a login does.
+	 * The counts start again, in the file too.  A change (a key set or
+	 * removed, an option set) is checked by the account's password, so it
+	 * proves the password as a login does.  A new PIN set after sessiond's
+	 * own confirmation is no check: what the person confirmed by, if
+	 * anything, cleared the counts when it was proved.
 	 */
 	style = auth_styles[exchange->style];
 	tries = exchange->count->pin_wrong;
 	if (exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK ||
 	    exchange->command == SESSIOND_COMMAND_PROVE) {
 		sessiond_policy_success(exchange->count, exchange->style);
-	} else {
+	} else if (exchange->command != SESSIOND_COMMAND_SET_PIN) {
 		sessiond_policy_success(exchange->count, SESSIOND_STYLE_PASSWORD);
 	}
 	auth_tries_keep(exchange, tries);

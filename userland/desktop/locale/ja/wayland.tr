@@ -108,7 +108,7 @@ msg	This key is already registered with this site.	このキーは、このサ�
 # userland/desktop/locale/wayland.keys:60
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	PIN の間違いが多すぎて、このキーはロックされました。リセットが必要で、登録は全て消えます。
 # userland/desktop/locale/wayland.keys:61
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。設定の「セキュリティキー」で設定してください。
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。設定の「サインイン」で設定してください。
 # userland/desktop/locale/wayland.keys:62
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。「fidoctl set-pin」で設定してください。
 # userland/desktop/locale/wayland.keys:63
@@ -864,3 +864,31 @@ msg	Output	出力
 
 # Not asked for by the source any more (kept for a text that comes back):
 # msg	Record the Screen	画面を録画
+# The dialog that confirms who the person is (confirm-form.c, confirm-draw.c, system.c).
+msg	Confirm it is you	本人の確認
+msg	To change the PIN	PIN を変更します。
+msg	To set the PIN	PIN を設定します。
+msg	To change the Secure PIN	Secure PIN を変更します。
+msg	To set up the Secure PIN	Secure PIN を設定します。
+msg	Choose four to six digits.	4〜6 桁の数字を決めてください。
+msg	Choose four to six digits.\nThey take the place of the PIN you have now.	4〜6 桁の数字を決めてください。\n今の PIN の代わりになります。
+msg	New PIN	新しい PIN
+msg	Type it once more.	もう一度入力してください。
+msg	The same again	もう一度
+msg	Choose a password. It is for SSH, the text screen, and when the PIN cannot be used.	パスワードを決めてください。SSH と文字の画面、PIN が使えない時に使います。
+msg	New password	新しいパスワード
+msg	Setting up the security chip. This can take a few seconds...	セキュリティチップを設定しています。数秒かかることがあります...
+msg	Setting the PIN...	PIN を設定しています...
+msg	Recovery code	復旧コード
+msg	Secure PIN	Secure PIN
+msg	Set up the PIN	PIN を設定
+msg	Set up the Secure PIN	Secure PIN を設定
+msg	Too many wrong PINs. Use your password.	PIN を続けて間違えました。パスワードを使ってください。
+msg	Too many wrong PINs. Try again in 5 minutes.	PIN を続けて間違えました。5 分後にもう一度お試しください。
+msg	That did not work. Try again.	確認できませんでした。もう一度お試しください。
+msg	That recovery code is wrong. Try again.	復旧コードが違います。もう一度お試しください。
+msg	Use four to six digits.	4〜6 桁の数字にしてください。
+msg	The two do not match. Choose again.	2 つの入力が一致しません。もう一度決めてください。
+msg	Use at least 8 characters.	8 文字以上にしてください。
+msg	The PIN was set	PIN を設定しました
+msg	If this was not you, look at Sign-in in Settings.	心当たりが無ければ、設定の「サインイン」で確かめてください。
