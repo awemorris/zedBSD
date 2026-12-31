@@ -854,7 +854,9 @@ static void list_text_ink(struct list_walk *walk, struct paint_item *item, int f
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_combined(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit y);
-static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
+static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden, int vertical);
+static int list_mark_vertical(const struct layout_mark *mark, const struct paint_item *item, int vertical, struct list_area *area);
+static void list_mark_draw(struct list_walk *walk, const struct layout_mark *mark, const struct paint_item *item, const struct list_area *area, float opacity, int hidden);
 static uint32_t list_glyphs_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, const struct paint_item *marks, int hidden, float opacity);
 static uint32_t list_faded_color(uint32_t color, float opacity);
 static size_t list_highlight_spans(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span **spans);
@@ -8732,8 +8734,7 @@ list_fragment(
 		return;
 
 	/* What an input method composes in it, on its grounds (the grounds alone while its font is waited for). */
-	if (!vertical)
-		list_fragment_marks(walk, fragment, &item, opacity, hidden);
+	list_fragment_marks(walk, fragment, &item, opacity, hidden, vertical);
 
 	/* The lines of its text decoration, and those of its highlights. */
 	if (highlighted != 0)
@@ -8816,7 +8817,8 @@ list_glyphs_draw(
  * Draws a fragment's glyphs again where its text node's marks lie on it: each
  * mark's ground over the part of the fragment it covers, then the glyphs in
  * the mark's ink, cut to that part, both faded as the fragment is; a hidden
- * fragment gets the grounds alone.
+ * fragment gets the grounds alone.  vertical says how the fragment's line runs
+ * (list_fragment).
  */
 static void
 list_fragment_marks(
@@ -8824,17 +8826,17 @@ list_fragment_marks(
 	const struct layout_fragment *fragment,
 	const struct paint_item *item,
 	float opacity,
-	int hidden)
+	int hidden,
+	int vertical)
 {
 	const struct layout_tree *tree;
 	const struct layout_mark *mark;
-	struct paint_item marked;
 	struct list_area area;
 	layout_unit middle;
 	layout_unit right;
 	uint32_t ground;
 	size_t index;
-	int error;
+	int within;
 
 	/* The tree the walk paints keeps the marks. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
@@ -8843,6 +8845,14 @@ list_fragment_marks(
 		mark = &tree->marks[index];
 		if (mark->node != fragment->box->node)
 			continue;
+
+		/* A vertical line's marks lie down its band, and none of them is a caret. */
+		if (vertical) {
+			within = list_mark_vertical(mark, item, vertical, &area);
+			if (within)
+				list_mark_draw(walk, mark, item, &area, opacity, hidden);
+			continue;
+		}
 
 		/* Nor one of a line the fragment's baseline is not in. */
 		if (item->y < mark->rect.y || item->y > mark->rect.y + mark->rect.height)
@@ -8881,21 +8891,86 @@ list_fragment_marks(
 		     (!hidden && (item->color >> 24) == 0U)))
 			continue;
 
-		/* The ground, and the glyphs over it unless the fragment's do not show yet; a kana input's caret drawn so needs no line. */
-		list_rect(walk, area.x, area.y, area.width, area.height, ground);
+		/* The part, marked; a kana input's caret drawn so needs no line. */
+		list_mark_draw(walk, mark, item, &area, opacity, hidden);
 		if (mark->caret)
 			walk->list->caret_blocked = 1;
-		if (hidden)
-			continue;
-		list_clip_rect(walk, &area);
-		marked = *item;
-		marked.image = NULL;
-		marked.color = list_faded_color(mark->ink, opacity);
-		error = list_push_text(walk, &marked);
-		if (error != 0)
-			walk->error = error;
-		list_unclip(walk);
 	}
+}
+
+/*
+ * Finds the part of a vertical line's text item that a mark covers: the mark's
+ * width, and of its height what the item runs along, down from its place, or
+ * up from it (vertical is 2).  Returns 0 when the mark is of another line, or
+ * lies beside the item.
+ */
+static int
+list_mark_vertical(
+	const struct layout_mark *mark,
+	const struct paint_item *item,
+	int vertical,
+	struct list_area *area)
+{
+	layout_unit top;
+	layout_unit bottom;
+
+	/* The line's baseline runs through its marks. */
+	if (item->x < mark->rect.x || item->x > mark->rect.x + mark->rect.width)
+		return 0;
+
+	/* Where the item runs. */
+	top = item->y;
+	if (vertical == 2)
+		top = item->y - item->width;
+	bottom = top + item->width;
+
+	/* No more of it than the mark covers. */
+	if (mark->rect.y > top)
+		top = mark->rect.y;
+	if (mark->rect.y + mark->rect.height < bottom)
+		bottom = mark->rect.y + mark->rect.height;
+	if (bottom <= top)
+		return 0;
+
+	/* Succeeded: the part they share. */
+	area->x = mark->rect.x;
+	area->y = top;
+	area->width = mark->rect.width;
+	area->height = bottom - top;
+	return 1;
+}
+
+/* Draws a mark's ground over a part of a text item, and the glyphs in the mark's ink cut to that part unless they are hidden. */
+static void
+list_mark_draw(
+	struct list_walk *walk,
+	const struct layout_mark *mark,
+	const struct paint_item *item,
+	const struct list_area *area,
+	float opacity,
+	int hidden)
+{
+	struct paint_item marked;
+	uint32_t ground;
+	int error;
+
+	/* The ground. */
+	ground = list_faded_color(mark->ground, opacity);
+	list_rect(walk, area->x, area->y, area->width, area->height, ground);
+
+	/* A fragment whose glyphs do not show yet has the ground alone. */
+	if (hidden)
+		return;
+
+	/* The glyphs over it. */
+	list_clip_rect(walk, area);
+	marked = *item;
+	marked.image = NULL;
+	marked.color = list_faded_color(mark->ink, opacity);
+	error = list_push_text(walk, &marked);
+	if (error != 0)
+		walk->error = error;
+	list_unclip(walk);
 }
 
 /* Fades a color's alpha by an opacity. */

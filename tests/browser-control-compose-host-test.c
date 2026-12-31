@@ -1076,12 +1076,12 @@ test_script(void)
 	commit("H");
 	events("password-commit", "kd|bix:T[H](abkncd)4,4|ti[H](abkncd)4,4|in:T[H](abknHcd)5,5|ku");
 
-	/* A field taken out of the document keeps the text and hears no more. */
+	/* A field taken out of the document hears change and blur first, but no end of the composition, keeps the text and hears no more. */
 	load("<input class=h value=abcd>", "h.setSelectionRange(2,2);steps=[function(){h.remove();console.log('rm'+st())}];");
 	ime("kn");
 	clear();
 	named("F2");
-	events("remove", "rm(abkncd)4,4");
+	events("remove", "ch(abkncd)4,4|bl(abkncd)4,4|rm(abkncd)4,4");
 	ime("knj");
 	commit("H");
 	events("remove-after", "");
@@ -1243,13 +1243,26 @@ test_undo(void)
 	undo();
 	state("blur-undo", "()0,0");
 
-	/* A field taken out and put back keeps its value, whatever the undo finds. */
+	/* A field taken out and put back keeps its value: its edits before are not undone, composed or typed, whatever of the page left. */
 	load("<input class=h>", "steps=[function(){var p=h.parentNode;h.remove();p.appendChild(h);h.focus()}];");
 	type("ab");
 	ime("k");
 	named("F2");
 	undo();
 	state("remove-undo", "(abk)3,3");
+	load("<input class=h>", "steps=[function(){var p=h.parentNode;h.remove();p.appendChild(h);h.focus()}];");
+	type("ab");
+	named("F2");
+	undo();
+	state("remove-typed-undo", "(ab)2,2");
+	type("c");
+	undo();
+	state("remove-typed-again-undo", "(ab)2,2");
+	load("<p><input class=h></p>", "steps=[function(){var p=h.parentNode;p.remove();document.body.appendChild(p);h.focus()}];");
+	type("ab");
+	named("F2");
+	undo();
+	state("remove-around-undo", "(ab)2,2");
 }
 
 /* Tests what the input method reads and the session of the text input. */
