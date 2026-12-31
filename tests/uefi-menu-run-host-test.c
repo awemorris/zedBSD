@@ -2064,6 +2064,73 @@ test_first_screen(void)
 	check(pictures_allocated == 0 && stall_calls == 50U, "no menu");
 }
 
+/* The settings of the keys typed ahead, with and without the wait of the first screen. */
+#define NO_WAIT_SETTINGS "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=0\nvideo=800x600\n"
+
+/* The keys typed as the loader starts, before and after its first look at the keyboard. */
+static void
+test_typed_ahead(void)
+{
+	static const char *const settings[2] = { NO_WAIT_SETTINGS, USUAL };
+	static const unsigned waited[2] = { 0U, 50U };
+	static const char *const names[2] = { "menu.wait=0", "menu.wait=1" };
+	char name[96];
+	unsigned wait;
+	unsigned later;
+
+	for (wait = 0; wait < 2U; wait++) {
+		for (later = 0; later < 2U; later++) {
+			/* A plain key opens the menu without the first screen. */
+			(void)snprintf(name, sizeof(name), "%s, a plain key typed %s", names[wait], later ? "while loading" : "at the start");
+			case_name = name;
+			world_reset();
+			set_text("zedbsd.cfg", settings[wait]);
+			if (later)
+				key_later(0, 'x');
+			else
+				KEY_PLAIN(0);
+			run(1);
+			check(ran == RUN_GAVE_UP && boot_menu.machine != 0 && boot_menu.screen == ZBL_MENU_MAIN, "the menu is up at once");
+			check(pictures_held() == 2, "the menu holds its pictures");
+
+			/* A Return counts for nothing: the usual start goes on. */
+			(void)snprintf(name, sizeof(name), "%s, Return typed %s", names[wait], later ? "while loading" : "at the start");
+			case_name = name;
+			world_reset();
+			set_text("zedbsd.cfg", settings[wait]);
+			if (later)
+				key_later(0, '\r');
+			else
+				KEY_ENTER(0);
+			run(5000);
+			check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+			check(pictures_allocated == 0 && stall_calls == waited[wait], "no menu");
+		}
+
+		/* Ctrl changes the boot and opens nothing, with a key typed or without. */
+		(void)snprintf(name, sizeof(name), "%s, Ctrl held", names[wait]);
+		case_name = name;
+		world_reset();
+		set_text("zedbsd.cfg", settings[wait]);
+		modifiers_held = EFI_LEFT_CONTROL_PRESSED;
+		modifiers_until = 100;
+		run(5000);
+		check_booted(1, "kmsg=console");
+		check(pictures_allocated == 0 && stall_calls == waited[wait], "no menu");
+
+		(void)snprintf(name, sizeof(name), "%s, Ctrl with a key at the start", names[wait]);
+		case_name = name;
+		world_reset();
+		set_text("zedbsd.cfg", settings[wait]);
+		modifiers_held = EFI_LEFT_CONTROL_PRESSED;
+		modifiers_until = 100;
+		KEY_PLAIN(0);
+		run(5000);
+		check_booted(1, "kmsg=console");
+		check(pictures_allocated == 0 && stall_calls == waited[wait], "no menu");
+	}
+}
+
 static void
 test_pictures(void)
 {
@@ -2573,7 +2640,7 @@ test_list(void)
 #define TAIL_A "rootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n"
 #define ROOT_USUAL "kernel=rootpart:/boot/vmunix\n" TAIL_A
 #define NOTHING_A "kernel=nothing\n" TAIL_A
-#define NO_CONFIGURATION_TEXT "There is no zedbsd.cfg on the EFI partition."
+#define NO_CONFIGURATION_TEXT "There is no zedbsd.cfg on the boot disk."
 
 static void
 remove_entry(const char *name)
@@ -3879,6 +3946,7 @@ main(int argc, char **argv)
 	test_time();
 	test_leave();
 	test_first_screen();
+	test_typed_ahead();
 	test_firmware_logo();
 	test_pictures();
 	test_refusals();

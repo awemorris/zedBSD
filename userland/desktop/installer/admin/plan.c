@@ -13,6 +13,7 @@
  */
 
 #include "plan.h"
+#include "target.h"
 
 #include "userland/base/common/account.h"
 #include "userland/base/passkey/passkey.h"
@@ -38,6 +39,7 @@ struct plan_reader {
 
 static int plan_token(struct plan_reader *reader, char *token, size_t capacity);
 static int plan_word(struct plan_reader *reader, const char *word);
+static int plan_choice(struct plan_reader *reader, const char *first, const char *second, int *second_chosen);
 static int plan_field(struct plan_reader *reader, char *field, size_t capacity);
 static int plan_decimal(const char *text, uint64_t *value);
 static int plan_number(struct plan_reader *reader, uint64_t *value);
@@ -51,6 +53,9 @@ static int plan_read_people(struct plan_reader *reader, struct install_plan *pla
 static int plan_read_install(struct plan_reader *reader, struct plan_request *request);
 static int plan_end(const struct plan_reader *reader);
 static int plan_token_valid(const char *token);
+static int plan_secrets_check(const struct install_plan *plan);
+static int plan_secure_pin_valid(const char *line, const char *user);
+static int plan_recovery_valid(const char *code);
 static int plan_extent_inside(const struct plan_disk *disk, uint64_t start, uint64_t sectors);
 static int plan_extent_aligned(const struct plan_disk *disk, const struct plan_extent *extent);
 static int plan_tuple_check(const struct plan_disk *disk, const struct plan_tuple *tuple);
@@ -121,7 +126,7 @@ plan_request_read(
 	if (error == EAGAIN && length >= PLAN_REQUEST_MAX)
 		error = EMSGSIZE;
 
-	/* A request not read leaves nothing of it behind, its password and PIN least of all. */
+	/* A request not read leaves nothing of it behind, its secrets least of all. */
 	if (error != 0) {
 		plan_request_forget(request);
 		return error;
@@ -190,15 +195,10 @@ plan_install_check(
 	if (!valid)
 		return EINVAL;
 
-	/* The user's password, set. */
-	valid = plan_password_valid(plan->password);
-	if (!valid)
-		return EINVAL;
-
-	/* The PIN, four to six digits. */
-	valid = passkey_is_pin(plan->pin);
-	if (!valid)
-		return EINVAL;
+	/* The password or the recovery code, and the PIN or the Secure PIN. */
+	error = plan_secrets_check(plan);
+	if (error != 0)
+		return error;
 
 	/* The hostname. */
 	valid = plan_hostname_valid(plan->hostname);
@@ -475,25 +475,20 @@ plan_cfg_text(
 	return 0;
 }
 
-/* Clears a request's password and PIN from memory. */
+/* Clears a request's secrets from memory. */
 void
 plan_request_forget(
 	struct plan_request *request)
 {
-	volatile char *byte;
-	size_t i;
-
 	/* A missing request. */
 	if (request == NULL)
 		return;
 
-	/* Each byte of both, through a volatile pointer so the clearing is not left out. */
-	byte = request->install.password;
-	for (i = 0; i < sizeof(request->install.password); i++)
-		byte[i] = '\0';
-	byte = request->install.pin;
-	for (i = 0; i < sizeof(request->install.pin); i++)
-		byte[i] = '\0';
+	/* Every byte of each secret, so that the clearing is not left out. */
+	passkey_wipe(request->install.password, sizeof(request->install.password));
+	passkey_wipe(request->install.pin, sizeof(request->install.pin));
+	passkey_wipe(request->install.secure_pin, sizeof(request->install.secure_pin));
+	passkey_wipe(request->install.recovery, sizeof(request->install.recovery));
 }
 
 /*
@@ -566,6 +561,39 @@ plan_word(
 		return EINVAL;
 
 	/* Succeeded: the word was there. */
+	return 0;
+}
+
+/* Reads one token that must be one of two words, and tells whether it is the second. */
+static int
+plan_choice(
+	struct plan_reader *reader,
+	const char *first,
+	const char *second,
+	int *second_chosen)
+{
+	char token[PLAN_TOKEN_MAX];
+	int first_diff;
+	int second_diff;
+	int error;
+
+	/* The token. */
+	error = plan_token(reader, token, sizeof(token));
+	if (error != 0)
+		return error;
+
+	/* One of the two words, and no other. */
+	first_diff = strcmp(token, first);
+	second_diff = strcmp(token, second);
+	if (first_diff != 0 && second_diff != 0)
+		return EINVAL;
+
+	/* Which of the two it is. */
+	*second_chosen = 0;
+	if (second_diff == 0)
+		*second_chosen = 1;
+
+	/* Succeeded: one of the words was there. */
 	return 0;
 }
 
@@ -967,13 +995,15 @@ plan_read_units(
 	return 0;
 }
 
-/* Reads the user, the password, the PIN, the automatic login and the hostname. */
+/* Reads the user, the password or recovery code, the PIN or Secure PIN, the automatic login and the hostname. */
 static int
 plan_read_people(
 	struct plan_reader *reader,
 	struct install_plan *plan)
 {
 	char answer[PLAN_TOKEN_MAX];
+	int recovery;
+	int secure;
 	int yes_diff;
 	int no_diff;
 	int error;
@@ -992,17 +1022,31 @@ plan_read_people(
 	if (error != 0)
 		return error;
 
-	/* The user's password and PIN. */
-	error = plan_word(reader, "password");
+	/* The user's password, or the recovery code of an account without one. */
+	error = plan_choice(reader, "password", "recovery", &recovery);
 	if (error != 0)
 		return error;
-	error = plan_field(reader, plan->password, sizeof(plan->password));
+	if (recovery)
+		error = plan_field(reader, plan->recovery, sizeof(plan->recovery));
+	else
+		error = plan_field(reader, plan->password, sizeof(plan->password));
 	if (error != 0)
 		return error;
-	error = plan_word(reader, "pin");
+
+	/* The PIN, or the line of a Secure PIN. */
+	error = plan_choice(reader, "pin", "secure-pin", &secure);
 	if (error != 0)
 		return error;
-	error = plan_field(reader, plan->pin, sizeof(plan->pin));
+
+	/* An account without a password signs in only with a Secure PIN. */
+	if (recovery && !secure)
+		return EINVAL;
+
+	/* The PIN's digits or the line. */
+	if (secure)
+		error = plan_field(reader, plan->secure_pin, sizeof(plan->secure_pin));
+	else
+		error = plan_field(reader, plan->pin, sizeof(plan->pin));
 	if (error != 0)
 		return error;
 
@@ -1327,4 +1371,106 @@ plan_append(
 	/* Succeeded: the line is added. */
 	*used += (size_t)written;
 	return 0;
+}
+
+/*
+ * Checks the account's secrets: a password or the recovery code of an
+ * account without one, and a PIN or a Secure PIN's line, never both of a
+ * pair, and a recovery code only with a Secure PIN.  Returns 0 or EINVAL.
+ */
+static int
+plan_secrets_check(
+	const struct install_plan *plan)
+{
+	int valid;
+
+	/* One of each pair only. */
+	if (plan->password[0] != '\0' && plan->recovery[0] != '\0')
+		return EINVAL;
+	if (plan->pin[0] != '\0' && plan->secure_pin[0] != '\0')
+		return EINVAL;
+
+	/* An account without a password signs in only with a Secure PIN. */
+	if (plan->recovery[0] != '\0' && plan->secure_pin[0] == '\0')
+		return EINVAL;
+
+	/* The recovery code in its kept form, or the user's password, set. */
+	if (plan->recovery[0] != '\0')
+		valid = plan_recovery_valid(plan->recovery);
+	else
+		valid = plan_password_valid(plan->password);
+	if (!valid)
+		return EINVAL;
+
+	/* The Secure PIN's line of this user, or the PIN, four to six digits. */
+	if (plan->secure_pin[0] != '\0')
+		valid = plan_secure_pin_valid(plan->secure_pin, plan->user);
+	else
+		valid = passkey_is_pin(plan->pin);
+	if (!valid)
+		return EINVAL;
+
+	/* Succeeded: the secrets hold together. */
+	return 0;
+}
+
+/*
+ * Reports whether a text has the form of a Secure PIN's line of the user:
+ * it starts with "user:1000:tpm:" and has no control character, so that it
+ * stays one line of /etc/passkey.  The rest is passkey-tpm's to read.
+ */
+static int
+plan_secure_pin_valid(
+	const char *line,
+	const char *user)
+{
+	char prefix[PLAN_USER_MAX + 24U];
+	size_t prefix_length;
+	size_t i;
+	unsigned char c;
+	int written;
+	int differs;
+
+	/* The start a line of the installed user's Secure PIN has. */
+	written = snprintf(prefix, sizeof(prefix), "%s:%u:tpm:", user, TARGET_USER_ID);
+	if (written < 0 || (size_t)written >= sizeof(prefix))
+		return 0;
+
+	/* The line starts with it, the name ending where the colon is. */
+	prefix_length = (size_t)written;
+	differs = strncmp(line, prefix, prefix_length);
+	if (differs != 0)
+		return 0;
+
+	/* No control character, a newline least of all. */
+	for (i = 0; line[i] != '\0'; i++) {
+		c = (unsigned char)line[i];
+		if (c < 0x20U || c == 0x7fU)
+			return 0;
+	}
+
+	/* Allowed. */
+	return 1;
+}
+
+/* Reports whether a recovery code is in the form that is hashed (recovery.h). */
+static int
+plan_recovery_valid(
+	const char *code)
+{
+	char kept[PASSKEY_RECOVERY_SIZE];
+	int differs;
+	int error;
+
+	/* The code as it would be read: a text with anything to leave out or turn is not one. */
+	error = passkey_recovery_normalize(code, kept);
+	if (error != 0)
+		return 0;
+	differs = strcmp(kept, code);
+	passkey_wipe(kept, sizeof(kept));
+	if (differs != 0)
+		return 0;
+
+	/* Allowed. */
+	return 1;
 }

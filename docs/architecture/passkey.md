@@ -70,13 +70,16 @@ secret from the application: the compositor asks for them in a card of its own
 
 `passkey` also checks the
 [recovery code](security.md#the-recovery-code) of an account without a password
-(`auth NAME recovery CODE`). `sudo` and `login` do not take it, and no screen
-asks for it at sign-in yet.
+(`auth NAME recovery CODE`). The console `login` and `passwd` ask an account
+without a password for its PIN or recovery code; `sudo` does not take the code,
+and no screen asks for it at sign-in yet.
 
 The console login, `su`, `sudo` and SSH are checks of the first row too.
 `sudo` asks `passkey` for the PIN or a security key of the account when it is
 given `--passkey`, or when the account has no password
-([Security](security.md#sudo)). Otherwise, and the other
+([Security](security.md#sudo)). `login` asks `passkey` about the PIN or the
+recovery code of an account without a password, and `passwd` likewise in place
+of its current password. Otherwise, and the other
 programs always, they check the password against `/etc/shadow` themselves (SSH also has
 its own public keys), and take no PIN and no security key of the account. That
 is what these programs do now, not a limit of `passkey`.
@@ -403,9 +406,10 @@ account that Settings adds and the removal of an account's lines. The format is 
   key's request answers `fail no-key`. It is not tied to one architecture: the
   default configurations of x86_64, the Raspberry Pi 4 and 5 and the VisionFive 2
   name it.
-- The console login, `su`, `passwd` and SSH take no PIN and no security key of
-  an account now. `sudo` takes the PIN or a security key only with
-  `--passkey`, except for an account without a password.
+- `su` and SSH take no PIN and no security key of an account now. The console
+  login and `passwd` take the PIN or the recovery code of an account without a
+  password only, and no security key. `sudo` takes the PIN or a security key
+  only with `--passkey`, except for an account without a password.
 - `sudo --passkey` over SSH asks the PIN and the keys of the machine it runs on,
   not a key at the side of the person who logged in.
 - SSH with a key held on a security key, and unlocking an encrypted home with a

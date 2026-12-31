@@ -891,4 +891,8 @@ msg	Use four to six digits.	请使用 4 到 6 位数字。
 msg	The two do not match. Choose again.	两次输入不一致，请重新设置。
 msg	Use at least 8 characters.	请至少使用 8 个字符。
 msg	The PIN was set	已设置 PIN 码
+msg	The Secure PIN cannot be used now. Use your password.	目前无法使用 Secure PIN。请使用密码。
+msg	The Secure PIN cannot be used now. Use your recovery code.	目前无法使用 Secure PIN。请使用恢复代码。
+msg	The Secure PIN cannot be used now. Use another way to sign in.	目前无法使用 Secure PIN。请使用其他方式登录。
+msg	The Secure PIN was set	已设置 Secure PIN
 msg	If this was not you, look at Sign-in in Settings.	如果不是您本人操作，请在“设置”的“登录方式”中查看。

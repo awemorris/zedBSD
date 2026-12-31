@@ -37,6 +37,14 @@
 #define TEST_STYLES_PATH	TEST_DIRECTORY "/styles"
 #define TEST_SETPIN_PATH	TEST_DIRECTORY "/setpin"
 #define TEST_STARTED_PATH	TEST_DIRECTORY "/started"
+#define TEST_CALLS_PATH		TEST_DIRECTORY "/calls"
+
+/* A chip's word at a PIN's unlock, what the screen is told, and whether the PIN goes away. */
+struct test_chip_case {
+	const char *word;
+	const char *told;
+	int marked;
+};
 
 /* One end of a socket pair as the compositor holds it, and the bytes read but not yet taken. */
 struct test_channel {
@@ -102,6 +110,22 @@ static void test_recent_unchanged(void);
 static void test_no_password(void);
 static void test_refusals(void);
 static void test_tries_kept(void);
+static void wait_ms(struct test_stage *stage, long long length_ms);
+static void unlock_pin(struct test_stage *stage, const char *text, const char *wanted);
+static void session_styles(struct test_stage *stage, const char *wanted);
+static void tries_seed(void);
+static void check_counts(struct test_stage *stage, unsigned wrong, unsigned pin_wrong, const char *what);
+static void chip_unjudged(const struct test_chip_case *chip);
+static void test_chip_unjudged(void);
+static void test_chip_judged(void);
+static void test_chip_back(void);
+static void test_chip_accounts(void);
+static void test_secure_styles(void);
+static void test_secure_change(void);
+static void test_enroll_fails(void);
+static void test_confirm_chip(void);
+static void test_confirm_chip_meanwhile(void);
+static void test_reasons(void);
 
 /* sessiond's own (main.c), for the test. */
 long long
@@ -168,6 +192,8 @@ main(void)
 		test_change, test_recent, test_origins, test_again, test_pin_off, test_bad_lines, test_secret_lines,
 		test_busy_and_locked, test_cancel, test_running, test_cancel_collecting, test_delay_busy, test_expiry,
 		test_unlock_alongside, test_recent_unchanged, test_no_password, test_refusals, test_tries_kept,
+		test_chip_unjudged, test_chip_judged, test_chip_back, test_chip_accounts, test_secure_styles, test_secure_change,
+		test_enroll_fails, test_confirm_chip, test_confirm_chip_meanwhile, test_reasons,
 	};
 	struct passwd *found;
 	unsigned index;
@@ -191,6 +217,7 @@ main(void)
 		file_put(TEST_STYLES_PATH, "password,pin");
 		file_put(TEST_SETPIN_PATH, "");
 		file_put(TEST_STARTED_PATH, "");
+		file_put(TEST_CALLS_PATH, "");
 		fflush(stdout);
 		child = fork();
 		if (child == 0) {
@@ -554,7 +581,7 @@ expect_clean(
 	struct test_stage *stage)
 {
 	static const char *const secrets[] = {
-		"right-", "wrong-", "918273", "pw-secret", "term-ok", "term-silent", "refused-pin",
+		"right-", "wrong-", "918273", "pw-secret", "term-ok", "term-silent", "refused-pin", "say-",
 	};
 	static const char zero[sizeof(stage->confirm.lines) + sizeof(stage->confirm.exchange.told)];
 	unsigned index;
@@ -773,6 +800,8 @@ test_secret_lines(void)
 	check(sessiond_exchange_line(&stage.session, line) == 0, "PROVE is no request");
 	snprintf(line, sizeof(line), "SETPIN pin");
 	check(sessiond_exchange_line(&stage.session, line) == 0, "SETPIN is no request");
+	snprintf(line, sizeof(line), "SETSECUREPIN pin");
+	check(sessiond_exchange_line(&stage.session, line) == 0, "SETSECUREPIN is no request");
 	snprintf(line, sizeof(line), "UNLOCK recovery");
 	check(sessiond_exchange_line(&stage.session, line) == 1, "UNLOCK recovery read");
 	got = channel_line(&stage, &stage.unlocks, line, sizeof(line), TEST_WAIT_MS);
@@ -1073,17 +1102,26 @@ test_no_password(void)
 	expect_clean(&stage);
 }
 
-/* 17: without passkey's word a change fails, and there is no chip for a Secure PIN. */
+/* 17: without passkey's word a change fails, and a system without a chip says so at the enrolment. */
 static void
 test_refusals(void)
 {
+	static const char *const whats[] = { "secure-pin", "secure-pin-changed" };
 	static struct test_stage stage;
+	char line[SESSIOND_LINE_MAX];
+	unsigned index;
 
 	stage_open(&stage);
-	say(&stage, "CHANGE - secure-pin", 0, 1);
-	expect_line(&stage, "CHANGE FAIL chip-none");
-	say(&stage, "CHANGE - secure-pin-changed", 0, 1);
-	expect_line(&stage, "CHANGE FAIL chip-none");
+	for (index = 0U; index < 2U; index++) {
+		snprintf(line, sizeof(line), "CHANGE - %s", whats[index]);
+		say(&stage, line, 0, 1);
+		expect_ask(&stage, "pin password");
+		confirm_with(&stage, "password", "right-password");
+		expect_need(&stage, "pin");
+		give_pin(&stage, "say-chip-none");
+		expect_line(&stage, "CHANGE FAIL chip-none");
+		settle(&stage);
+	}
 
 	check(chmod(SESSIOND_PASSKEY, 0600) == 0, "passkey taken away");
 	say(&stage, "CHANGE - pin", 0, 1);
@@ -1124,4 +1162,434 @@ test_tries_kept(void)
 	expect_line(&stage, "CHANGE OK");
 	check(stage.session.count != NULL && stage.session.count->pin_wrong == 1U, "the new PIN clears no count");
 	expect_clean(&stage);
+}
+
+/* Runs the loop for a while. */
+static void
+wait_ms(
+	struct test_stage *stage,
+	long long length_ms)
+{
+	long long deadline;
+
+	deadline = sessiond_milliseconds() + length_ms;
+	while (sessiond_milliseconds() < deadline)
+		pump(stage);
+}
+
+/* The screen's PIN and its answer. */
+static void
+unlock_pin(
+	struct test_stage *stage,
+	const char *text,
+	const char *wanted)
+{
+	char line[SESSIOND_LINE_MAX];
+	int got;
+
+	snprintf(line, sizeof(line), "UNLOCK pin");
+	check(sessiond_exchange_line(&stage->session, line) == 1, "UNLOCK taken");
+	snprintf(line, sizeof(line), "%s", text);
+	check(sessiond_exchange_line(&stage->session, line) == 1, "UNLOCK's secret taken");
+	got = channel_line(stage, &stage->unlocks, line, sizeof(line), TEST_WAIT_MS);
+	if (got && strcmp(line, wanted) == 0)
+		return;
+	printf("FAIL unlock answer \"%s\", wanted \"%s\"\n", got ? line : "(none)", wanted);
+	failures++;
+}
+
+/* The styles the screen is told. */
+static void
+session_styles(
+	struct test_stage *stage,
+	const char *wanted)
+{
+	char line[SESSIOND_LINE_MAX];
+	int got;
+
+	snprintf(line, sizeof(line), "STYLES");
+	check(sessiond_exchange_line(&stage->session, line) == 1, "STYLES taken");
+	got = channel_line(stage, &stage->unlocks, line, sizeof(line), TEST_WAIT_MS);
+	if (got && strcmp(line, wanted) == 0)
+		return;
+	printf("FAIL styles \"%s\", wanted \"%s\"\n", got ? line : "(none)", wanted);
+	failures++;
+}
+
+/* Two wrong PINs of the account already on record. */
+static void
+tries_seed(void)
+{
+	char text[128];
+
+	snprintf(text, sizeof(text), "# sessiond pin-tries 1\n%u 2\n", (unsigned)test_owner.passwd.pw_uid);
+	file_put(SESSIOND_PIN_TRIES_PATH, text);
+}
+
+/* The account's counts, and the PIN's in the file. */
+static void
+check_counts(
+	struct test_stage *stage,
+	unsigned wrong,
+	unsigned pin_wrong,
+	const char *what)
+{
+	char text[128];
+
+	check(stage->session.count != NULL && stage->session.count->wrong == wrong, what);
+	check(stage->session.count != NULL && stage->session.count->pin_wrong == pin_wrong, what);
+	snprintf(text, sizeof(text), "# sessiond pin-tries 1\n%u %u\n", (unsigned)test_owner.passwd.pw_uid, pin_wrong);
+	check(file_says(SESSIOND_PIN_TRIES_PATH, text), what);
+}
+
+/* One chip's word: the try is given back without a wait, and the PIN goes away or stays. */
+static void
+chip_unjudged(
+	const struct test_chip_case *chip)
+{
+	static struct test_stage stage;
+	char secret_text[64];
+	char wanted[64];
+	char logged[128];
+	long long started;
+
+	tries_seed();
+	stage_open(&stage);
+	snprintf(secret_text, sizeof(secret_text), "say-%s", chip->word);
+	snprintf(wanted, sizeof(wanted), "FAIL %s", chip->told);
+	started = sessiond_milliseconds();
+	unlock_pin(&stage, secret_text, wanted);
+	check(sessiond_milliseconds() - started < 1500LL, "an unjudged PIN does not wait");
+	check_counts(&stage, 0U, 2U, "the try is given back");
+	snprintf(logged, sizeof(logged), "could not check the PIN for unlock of %s on the graphical seat (%s)",
+	    test_owner.passwd.pw_name, chip->word);
+	check(strstr(test_log, logged) != NULL, "the chip's word on record");
+	check(strstr(test_log, "in a row") == NULL, "no failure in a row");
+
+	file_put(TEST_CALLS_PATH, "");
+	if (!chip->marked) {
+		session_styles(&stage, "STYLES password pin");
+		unlock_pin(&stage, "right-pin", "OK");
+		return;
+	}
+	session_styles(&stage, "STYLES password");
+	unlock_pin(&stage, "right-pin", "FAIL chip-gone");
+	check(file_says(TEST_CALLS_PATH, ""), "passkey is not asked while the PIN is away");
+	check_counts(&stage, 0U, 2U, "a refused PIN is not counted");
+}
+
+/* 19: the chip's words, each in a process of its own. */
+static void
+test_chip_unjudged(void)
+{
+	static const struct test_chip_case cases[] = {
+		{ "chip-gone", "chip-gone", 1 },
+		{ "chip-changed", "chip-gone", 1 },
+		{ "chip-locked", "chip-gone", 1 },
+		{ "chip-owned", "chip-gone", 1 },
+		{ "device", "device", 1 },
+		{ "busy", "busy", 0 },
+	};
+	unsigned index;
+	pid_t child;
+	int status;
+
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		fflush(stdout);
+		child = fork();
+		if (child == 0) {
+			chip_unjudged(&cases[index]);
+			fflush(stdout);
+			_exit(failures != 0);
+		}
+		status = 1;
+		if (child > 0)
+			(void)waitpid(child, &status, 0);
+		check(child > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0, cases[index].word);
+	}
+}
+
+/* 20: a word the chip did not give counts and waits as ever. */
+static void
+test_chip_judged(void)
+{
+	static struct test_stage stage;
+	long long started;
+
+	tries_seed();
+	stage_open(&stage);
+	started = sessiond_milliseconds();
+	unlock_pin(&stage, "say-internal", "FAIL internal");
+	check(sessiond_milliseconds() - started >= 2000LL, "a judged PIN waits");
+	check_counts(&stage, 1U, 3U, "the try counts");
+	session_styles(&stage, "STYLES password pin");
+}
+
+/* 21: when the PIN comes back. */
+static void
+test_chip_back(void)
+{
+	static struct test_stage stage;
+	static const char *const away[] = { "say-chip-locked", "say-device" };
+	static const char *const told[] = { "FAIL chip-gone", "FAIL device" };
+	static const char *const changes[] = { "ENROLL pin", "REMOVE pin" };
+	char line[SESSIOND_LINE_MAX];
+	unsigned index;
+	int got;
+
+	stage_open(&stage);
+
+	/* A locked or unanswering chip is tried again after a while. */
+	for (index = 0U; index < 2U; index++) {
+		unlock_pin(&stage, away[index], told[index]);
+		session_styles(&stage, "STYLES password");
+		wait_ms(&stage, SESSIOND_CHIP_WAIT_MS + 100LL);
+		session_styles(&stage, "STYLES password pin");
+		unlock_pin(&stage, "right-pin", "OK");
+	}
+
+	/* A chip that cannot check the key is not, until a new PIN is set or removed. */
+	for (index = 0U; index < 2U; index++) {
+		unlock_pin(&stage, "say-chip-changed", "FAIL chip-gone");
+		wait_ms(&stage, SESSIOND_CHIP_WAIT_MS + 100LL);
+		session_styles(&stage, "STYLES password");
+		snprintf(line, sizeof(line), "%s", changes[index]);
+		check(sessiond_exchange_line(&stage.session, line) == 1, "the change taken");
+		snprintf(line, sizeof(line), "right-password");
+		check(sessiond_exchange_line(&stage.session, line) == 1, "the password taken");
+		if (index == 0U) {
+			snprintf(line, sizeof(line), "918273");
+			check(sessiond_exchange_line(&stage.session, line) == 1, "the PIN taken");
+		}
+		got = channel_line(&stage, &stage.unlocks, line, sizeof(line), TEST_WAIT_MS);
+		check(got && strcmp(line, "OK") == 0, "the change made");
+		session_styles(&stage, "STYLES password pin");
+	}
+
+	/* A change of sessiond's own gives the PIN back too. */
+	unlock_pin(&stage, "say-chip-gone", "FAIL chip-gone");
+	say(&stage, "CHANGE stale pin", 0, 1);
+	expect_ask(&stage, "password");
+	confirm_with(&stage, "password", "right-password");
+	expect_need(&stage, "pin");
+	give_pin(&stage, "918273");
+	expect_line(&stage, "CHANGE OK");
+	session_styles(&stage, "STYLES password pin");
+}
+
+/* 22: the mark is the account's, and the rules alone. */
+static void
+test_chip_accounts(void)
+{
+	static struct sessiond_policy policy;
+	struct sessiond_count *first;
+	struct sessiond_count *second;
+	const char *refusal;
+
+	first = sessiond_policy_count(&policy, 1, 1000);
+	second = sessiond_policy_count(&policy, 1, 1001);
+	first->pin_back_ms = -1LL;
+	refusal = sessiond_policy_pin_refusal(first, 5000LL);
+	check(refusal != NULL && strcmp(refusal, "chip-gone") == 0, "a lost chip");
+	check(sessiond_policy_pin_refusal(second, 5000LL) == NULL, "another account's PIN stays");
+
+	first->pin_back_ms = 5000LL;
+	check(sessiond_policy_pin_refusal(first, 4999LL) != NULL, "away until then");
+	check(sessiond_policy_pin_refusal(first, 5000LL) == NULL, "back then");
+
+	first->pin_wrong = SESSIOND_PIN_TRIES;
+	refusal = sessiond_policy_pin_refusal(first, 0LL);
+	check(refusal != NULL && strcmp(refusal, "pin-off") == 0, "five wrong");
+
+	sessiond_policy_forgive(second, SESSIOND_STYLE_PIN);
+	check(second->wrong == 0U && second->pin_wrong == 0U, "nothing to give back below none");
+}
+
+/* 23: a Secure PIN is told as one to the screens, not to a change of sessiond's own */
+static void
+test_secure_styles(void)
+{
+	static struct test_stage stage;
+	struct sessiond_exchange greeter;
+	struct test_channel channel;
+	char line[SESSIOND_LINE_MAX];
+	char wanted[SESSIOND_LINE_MAX];
+	int pair[2];
+	int got;
+
+	file_put(TEST_STYLES_PATH, "secure:password,pin,fido2");
+	stage_open(&stage);
+	session_styles(&stage, "STYLES password secure-pin fido2");
+
+	/* The greeter's, by name. */
+	memset(&channel, 0, sizeof(channel));
+	check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "socketpair");
+	(void)fcntl(pair[1], F_SETFL, O_NONBLOCK);
+	channel.peer = pair[1];
+	sessiond_exchange_init(&greeter, pair[0], NULL, NULL);
+	snprintf(line, sizeof(line), "STYLES %s", test_owner.passwd.pw_name);
+	check(sessiond_exchange_line(&greeter, line) == 1, "STYLES taken");
+	while (sessiond_exchange_busy(&greeter)) {
+		sessiond_exchange_tick(&greeter);
+		pump(&stage);
+	}
+	got = channel_line(&stage, &channel, line, sizeof(line), TEST_WAIT_MS);
+	snprintf(wanted, sizeof(wanted), "STYLES password secure-pin fido2");
+	check(got && strcmp(line, wanted) == 0, "the greeter's styles");
+
+	say(&stage, "CHANGE - pin", 0, 1);
+	expect_ask(&stage, "pin password");
+	say(&stage, "CHANGE CANCEL", 0, 1);
+	expect_line(&stage, "CHANGE FAIL canceled");
+	settle(&stage);
+
+	unlock_pin(&stage, "right-pin", "OK");
+	unlock_pin(&stage, "say-chip-gone", "FAIL chip-gone");
+	session_styles(&stage, "STYLES password fido2");
+}
+
+/* 24: a Secure PIN is made by enroll-tpm after the same confirmation */
+static void
+test_secure_change(void)
+{
+	static struct test_stage stage;
+	char line[SESSIOND_LINE_MAX];
+	char wanted[256];
+
+	file_put(TEST_STYLES_PATH, "secure:password,pin");
+	stage_open(&stage);
+	unlock(&stage);
+	unlock_pin(&stage, "wrong-1", "FAIL bad-secret");
+	unlock_pin(&stage, "say-chip-gone", "FAIL chip-gone");
+	say(&stage, "CHANGE - secure-pin", 0, 1);
+	expect_need(&stage, "pin");
+	give_pin(&stage, "918273");
+	expect_line(&stage, "CHANGE OK");
+	snprintf(wanted, sizeof(wanted), "enroll-tpm\n%s\n918273\nsame\n", test_owner.passwd.pw_name);
+	check(file_says(TEST_SETPIN_PATH, wanted), "enroll-tpm's fields");
+	snprintf(wanted, sizeof(wanted), "change of the Secure PIN of %s, confirmed by recent sign-in: changed",
+	    test_owner.passwd.pw_name);
+	check(strstr(test_log, wanted) != NULL, "the change on record");
+	check(stage.session.count != NULL && stage.session.count->pin_wrong == 1U, "the new key clears no count");
+	session_styles(&stage, "STYLES password secure-pin");
+	expect_clean(&stage);
+
+	/* An account without a password is asked for the PIN alone. */
+	test_shadow = "*passkey";
+	say(&stage, "CHANGE stale secure-pin-changed", 0, 1);
+	expect_ask(&stage, "pin");
+	confirm_with(&stage, "pin", "right-pin");
+	expect_need(&stage, "pin");
+	snprintf(line, sizeof(line), "GIVE %u account", stage.id);
+	say(&stage, line, 0, 1);
+	secret(&stage, "918273");
+	secret(&stage, "pw-secret-new");
+	expect_line(&stage, "CHANGE ERROR");
+	give_pin(&stage, "918273");
+	expect_line(&stage, "CHANGE OK");
+	snprintf(wanted, sizeof(wanted), "enroll-tpm\n%s\n918273\nchanged\n", test_owner.passwd.pw_name);
+	check(file_says(TEST_SETPIN_PATH, wanted), "enroll-tpm's fields of a changed chip");
+	expect_clean(&stage);
+}
+
+/* 25: a failed enrolment is told as passkey said it, and changes no count or mark */
+static void
+test_enroll_fails(void)
+{
+	static const char *const words[] = {
+		"chip-changed", "chip-unfit", "chip-owned", "chip-locked", "device", "busy", "changed-meanwhile",
+	};
+	static struct test_stage stage;
+	char text[64];
+	char wanted[256];
+	long long started;
+	unsigned index;
+
+	file_put(TEST_STYLES_PATH, "secure:password,pin");
+	stage_open(&stage);
+	unlock(&stage);
+	for (index = 0U; index < sizeof(words) / sizeof(words[0]); index++) {
+		say(&stage, "CHANGE - secure-pin", 0, 1);
+		expect_need(&stage, "pin");
+		started = sessiond_milliseconds();
+		snprintf(text, sizeof(text), "say-%s", words[index]);
+		give_pin(&stage, text);
+		snprintf(wanted, sizeof(wanted), "CHANGE FAIL %s", words[index]);
+		expect_line(&stage, wanted);
+		check(sessiond_milliseconds() - started < 1900LL, "a failed enrolment does not wait");
+		settle(&stage);
+		snprintf(wanted, sizeof(wanted), "change of the Secure PIN of %s, confirmed by recent sign-in: not changed (%s)",
+		    test_owner.passwd.pw_name, words[index]);
+		check(strstr(test_log, wanted) != NULL, "the failure on record");
+	}
+	session_styles(&stage, "STYLES password secure-pin");
+	check(stage.session.count != NULL && stage.session.count->wrong == 0U && stage.session.count->pin_wrong == 0U,
+	    "a failed enrolment counts nothing");
+	expect_clean(&stage);
+}
+
+/* 26: a PIN the chip cannot check goes from the confirmation at once */
+static void
+test_confirm_chip(void)
+{
+	static struct test_stage stage;
+
+	stage_open(&stage);
+	say(&stage, "CHANGE - pin", 0, 1);
+	expect_ask(&stage, "pin password");
+	confirm_with(&stage, "pin", "say-busy");
+	expect_again(&stage, "busy", "pin password");
+	confirm_with(&stage, "pin", "say-chip-gone");
+	expect_again(&stage, "chip-gone", "password");
+	confirm_with(&stage, "pin", "right-pin");
+	expect_line(&stage, "CHANGE ERROR");
+	say(&stage, "CHANGE CANCEL", 0, 1);
+	expect_line(&stage, "CHANGE FAIL canceled");
+	settle(&stage);
+	say(&stage, "CHANGE - pin", 0, 1);
+	expect_ask(&stage, "password");
+	say(&stage, "CHANGE CANCEL", 0, 1);
+	expect_line(&stage, "CHANGE FAIL canceled");
+	expect_clean(&stage);
+}
+
+/* 27: a PIN that went away while the person was asked is refused without passkey */
+static void
+test_confirm_chip_meanwhile(void)
+{
+	static struct test_stage stage;
+
+	test_shadow = "*passkey";
+	stage_open(&stage);
+	say(&stage, "CHANGE - pin", 0, 1);
+	expect_ask(&stage, "pin");
+	unlock_pin(&stage, "say-device", "FAIL device");
+	file_put(TEST_CALLS_PATH, "");
+	confirm_with(&stage, "pin", "right-pin");
+	expect_again(&stage, "chip-gone", "recovery");
+	check(file_says(TEST_CALLS_PATH, ""), "passkey is not asked");
+	say(&stage, "CHANGE CANCEL", 0, 1);
+	expect_line(&stage, "CHANGE FAIL canceled");
+	expect_clean(&stage);
+}
+
+/* 28: every word passkey may answer a sign-in or a change with is told as itself or as what it means. */
+static void
+test_reasons(void)
+{
+	static const char *const words[] = {
+		"bad-request", "busy", "chip-changed", "chip-gone", "chip-locked", "chip-none", "chip-owned", "chip-unfit",
+		"changed-meanwhile", "internal", "locked-account", "no-key", "many-keys", "pin-off", "style-off", "key-locked",
+		"key-replug", "canceled", "no-pin", "not-allowed", "pin-set", "timeout", "device", "cloned", "pin-required",
+	};
+	const char *told;
+	unsigned index;
+
+	/* Only the words that mean a wrong or unknown secret are told as one. */
+	for (index = 0U; index < sizeof(words) / sizeof(words[0]); index++) {
+		told = sessiond_policy_reason(words[index]);
+		check(strcmp(told, "bad-secret") != 0, words[index]);
+	}
+	check(strcmp(sessiond_policy_reason("chip-owned"), "chip-gone") == 0, "a chip's word");
+	check(strcmp(sessiond_policy_reason("chip-none"), "chip-none") == 0, "an enrolment's word");
 }
