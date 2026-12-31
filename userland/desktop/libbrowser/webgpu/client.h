@@ -36,8 +36,9 @@
 /* The most items of one array of a command, and the most bytes of a text (the source of a shader apart). */
 #define WEBGPU_CLIENT_ITEMS_MOST	65536U
 
-/* The chunks that may wait before they are handed on. */
+/* The chunks, and the bytes with the blocks they own, that may wait before they are handed on. */
 #define WEBGPU_CLIENT_CHUNKS		4U
+#define WEBGPU_CLIENT_WEIGHT		((uint64_t)1024U * 1024U)
 
 /* The room of the copy of a label that goes with a command; the device keeps less. */
 #define WEBGPU_CLIENT_LABEL_ROOM	(WEBGPU_LABEL_MOST + 8U)

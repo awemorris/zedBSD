@@ -167,6 +167,7 @@ enum motion_field_kind {
 	MOTION_FIELD_LAYER_POS,
 	MOTION_FIELD_LAYER_SIZE,
 	MOTION_FIELD_MASK_REPEAT,
+	MOTION_FIELD_MASK_IMAGE,
 	MOTION_FIELD_ORIGIN,
 	MOTION_FIELD_OFFSET_ROTATE,
 	MOTION_FIELD_OFFSET_PATH,
@@ -291,6 +292,7 @@ static const struct motion_field motion_fields[] = {
 	{ "-webkit-mask-position-y", "mask mask-position -webkit-mask -webkit-mask-position mask-position-y", MOTION_FIELD_LAYER_POS, 1 },
 	{ "mask-size", "mask -webkit-mask -webkit-mask-size", MOTION_FIELD_LAYER_SIZE, 0 },
 	{ "mask-repeat", "mask -webkit-mask -webkit-mask-repeat", MOTION_FIELD_MASK_REPEAT, 0 },
+	{ "mask-image", "mask -webkit-mask -webkit-mask-image", MOTION_FIELD_MASK_IMAGE, 0 },
 	{ "background-position-x", "background background-position", MOTION_FIELD_LAYER_POS, 2 },
 	{ "background-position-y", "background background-position", MOTION_FIELD_LAYER_POS, 3 },
 	{ "background-size", "background", MOTION_FIELD_LAYER_SIZE, 1 },
@@ -818,6 +820,8 @@ static int motion_positions_alike(const struct motion_value *a, const struct mot
 static void motion_positions_mix(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static int motion_positions_put(struct css_intern *intern, struct css_style *style, int axis, const struct motion_value *value);
 static int motion_mask_store(struct css_intern *intern, struct css_style *style, const struct css_mask_more *more);
+static void motion_images_get(const struct css_style *style, struct motion_value *value);
+static int motion_images_put(struct css_intern *intern, struct css_style *style, const struct motion_value *value);
 static int motion_names_same(const struct css_name_lines *a, const struct css_name_lines *b);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
@@ -1615,6 +1619,9 @@ motion_get(
 					value->keyword = 1;
 				}
 				break;
+			case MOTION_FIELD_MASK_IMAGE:
+				motion_images_get(style, value);
+				break;
 			case MOTION_FIELD_ORIGIN:
 				/* Two-axis position/origin, plus the z offset for transform-origin or keyword for offset-anchor/position. */
 				if (field->side == 0) {
@@ -2217,6 +2224,11 @@ motion_put(
 				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
 				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
 				break;
+			case MOTION_FIELD_MASK_IMAGE:
+				error = motion_images_put(intern, style, value);
+				if (error != 0)
+					return error;
+				break;
 			case MOTION_FIELD_ORIGIN:
 				if (field->side == 0) {
 					style->object_position[0] = value->edges[0];
@@ -2469,6 +2481,12 @@ motion_equal(
 			if (motion_field_kind(channel) == MOTION_FIELD_FILTERS)
 				return motion_filters_same(a->items, b->items, a->item_count, a->item_current);
 			return motion_shadows_same(a->items, b->items, a->item_count, a->item_current);
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_MASK_IMAGE) {
+			/* The URLs are atoms: the same address is the same pointer. */
+			if (a->keyword != b->keyword || a->item_count != b->item_count)
+				return 0;
+			return a->item_count == 0 || memcmp(a->items, b->items, (size_t)a->item_count * a->item_size) == 0;
 		}
 		if (motion_field_edges(channel) > 0) {
 			if (a->keyword != b->keyword)
@@ -2943,6 +2961,91 @@ motion_mask_store(
 	style->mask_size[0] = more->size[0][0];
 	style->mask_size[1] = more->size[1][0];
 	return 0;
+}
+
+/*
+ * Takes the images of every layer of a style's mask as a value: their URLs (atoms, which live as long as the heap) or
+ * none.  A gradient or an image-set() is the engine's and does not outlive it, so a list with one is not held (keyword
+ * -1) and changes at once.
+ */
+static void
+motion_images_get(
+	const struct css_style *style,
+	struct motion_value *value)
+{
+	const struct css_mask_more *more;
+	int index;
+
+	/* A style without lists has one layer, in its own fields. */
+	value->keyword = -1;
+	more = style->mask_more;
+	if (more == NULL) {
+		if (style->mask_gradient != NULL || style->mask_image_set != NULL || style->mask_density != 1.0f)
+			return;
+		value->items = &style->mask_image;
+		value->item_count = 1;
+	} else {
+		for (index = 0; index < more->count[CSS_MASK_LIST_IMAGE]; index++) {
+			if (more->gradient[index] != NULL || more->image_set[index] != NULL || more->density[index] != 1.0f)
+				return;
+		}
+		value->items = more->image;
+		value->item_count = more->count[CSS_MASK_LIST_IMAGE];
+	}
+
+	/* Succeeded: every layer's image is held. */
+	value->item_size = sizeof(style->mask_image);
+	value->keyword = 1;
+}
+
+/*
+ * Writes the images of the layers of a value into a style's mask, leaving its other lists.  Returns 0, or ENOMEM,
+ * leaving the style as it was.
+ */
+static int
+motion_images_put(
+	struct css_intern *intern,
+	struct css_style *style,
+	const struct motion_value *value)
+{
+	struct vm_string *const *images;
+	struct css_mask_more more;
+	int index;
+	int error;
+
+	/* A list that was not held is the cascade's. */
+	if (value->keyword < 0 || value->item_count <= 0)
+		return 0;
+
+	/* One layer of a style without lists is its own field. */
+	images = value->items;
+	if (style->mask_more == NULL && value->item_count == 1) {
+		style->mask_image = images[0];
+		style->mask_gradient = NULL;
+		style->mask_image_set = NULL;
+		style->mask_density = 1.0f;
+		return 0;
+	}
+	if (intern == NULL)
+		return 0;
+
+	/* The image list is replaced; the slots past it are zero, as the cascade's lists are. */
+	css_mask_lists(style, &more);
+	for (index = 0; index < CSS_BACKGROUND_LAYERS; index++) {
+		more.image[index] = NULL;
+		more.density[index] = 0.0f;
+		more.gradient[index] = NULL;
+		more.image_set[index] = NULL;
+		if (index < value->item_count) {
+			more.image[index] = images[index];
+			more.density[index] = 1.0f;
+		}
+	}
+	more.count[CSS_MASK_LIST_IMAGE] = value->item_count;
+	error = motion_mask_store(intern, style, &more);
+
+	/* What the store reported. */
+	return error;
 }
 
 /* Whether a length of a track moves: one of pixels or a percentage (the pixels it adds too). */
@@ -4847,6 +4950,7 @@ motion_channel_apply(
 		    (smooth || (item->discrete && motion_field_kind(kind) != MOTION_FIELD_LAYER_SIZE &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_LAYER_POS && !motion_mask_axis(kind)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)) &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_IMAGE && (from.keyword < 0 || base.keyword < 0)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)) &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_SHAPE && (from.keyword < 0 || base.keyword < 0)))) &&
 		    (active_run == NULL || !motion_equal(kind, &from, &base))) {

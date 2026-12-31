@@ -170,8 +170,10 @@ void sessiond_fds_close(struct sessiond_fds *fds);
 
 long long sessiond_milliseconds(void);
 int sessiond_session_run(struct sessiond *daemon, struct sessiond_account *account);
+void sessiond_session_left(void);
 void sessiond_seat_give(uid_t uid, gid_t gid, int keys);
 void sessiond_seat_restore(void);
+void sessiond_seat_keep_closed(void);
 
 /* The system's events of the seat's devices: a device that comes is given at once (seat.c). */
 void sessiond_seat_events_open(void);
@@ -180,7 +182,8 @@ int sessiond_seat_events_collect(void);
 
 /* The compositors' seat sockets: the input devices opened for the one that holds the seat (seat.c). */
 int sessiond_seat_socket(int *own, int *child);
-void sessiond_seat_hold(int own);
+void sessiond_seat_hold(int own, int alone);
+void sessiond_seat_wait(int waiting);
 nfds_t sessiond_seat_poll_fill(struct pollfd *entries, nfds_t room);
 void sessiond_seat_poll_done(const struct pollfd *entries, nfds_t count);
 

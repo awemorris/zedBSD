@@ -17,6 +17,8 @@
  * the draws (draw.c) translate into Vulkan; see gles.h.
  */
 
+#define GL_GLEXT_PROTOTYPES	1
+
 #include "gles.h"
 #include "glsl/glsl.h"
 
@@ -1891,9 +1893,35 @@ glGetError(void)
 }
 
 /*
+ * Tells whether the context was lost: GL_UNKNOWN_CONTEXT_RESET_EXT once
+ * its display's device was (a submission failed or never ended),
+ * GL_NO_ERROR otherwise (GL_EXT_robustness's call; the extension is not
+ * named, for the rest of it is not there).
+ */
+GL_APICALL GLenum GL_APIENTRY
+glGetGraphicsResetStatusEXT(void)
+{
+	struct zegl_context *context;
+
+	/* Without a context nothing was lost. */
+	context = zegl_current_context();
+	if (context == NULL)
+		return GL_NO_ERROR;
+
+	/* A lost device resets the context. */
+	if (context->display->lost)
+		return GL_UNKNOWN_CONTEXT_RESET_EXT;
+
+	/* Succeeded: the context works. */
+	return GL_NO_ERROR;
+}
+
+/*
  * Sends the recorded commands on: eglSwapBuffers sends each frame, so
  * there is nothing to send unless they draw into a memory object's image,
- * which another device reads once they are done (as glFinish).
+ * which another device reads once they are done (as glFinish).  A surface
+ * of unwaited swaps (EGL_UNWAITED_SWAP_ZEDBSD) submits what is recorded
+ * without waiting, a memory object's image too.
  */
 GL_APICALL void GL_APIENTRY
 glFlush(void)
@@ -1908,8 +1936,15 @@ glFlush(void)
 		return;
 	state = context->gles.state;
 
-	/* The recording that writes another device's image is submitted and waited for. */
+	/* A surface of unwaited swaps submits what is recorded and goes on. */
 	surface = context->draw;
+	if (surface != NULL && surface->unwaited) {
+		if (surface->frame_open && surface->recorded)
+			(void)gles_frame_cut(context, state, 0);
+		return;
+	}
+
+	/* The recording that writes another device's image is submitted and waited for. */
 	if (state->external_written == state->frame && surface != NULL && surface->frame_open)
 		(void)gles_frame_wait(context, state, state->frame);
 }
