@@ -10,7 +10,11 @@
  * without swapping, over the host's Vulkan (lavapipe): what the surface
  * left recorded (its descriptor sets, uniforms, textures deleted since and
  * a framebuffer object's texture) still stands when the frame ends on the
- * other surface by a readback, a glFinish or a swap.
+ * other surface by a readback, a glFinish or a swap, and when the other
+ * surface is read while the first one is drawn to.  The context goes from
+ * one to the other at once, released in between, or with another context
+ * current in between; and a surface left is destroyed, or the context that
+ * recorded into it is.
  *
  * The program's own vkQueueSubmit and vkWaitForFences stand before the
  * library's and count, so that a context that keeps to one surface is seen
@@ -38,6 +42,11 @@
 #define END_FINISH	1
 #define END_SWAP	2
 
+/* What comes between the two surfaces: nothing, a release, or another context on a surface of its own. */
+#define BETWEEN_NOTHING	0
+#define BETWEEN_RELEASE	1
+#define BETWEEN_OTHER	2
+
 /* The display and its config. */
 static EGLDisplay display;
 static EGLConfig config;
@@ -45,6 +54,11 @@ static EGLConfig config;
 /* The context, the program it draws with and the program's tint. */
 static EGLContext context;
 static GLint tint;
+
+/* What use_surface puts between, and the other context with its surface (made for BETWEEN_OTHER). */
+static int between;
+static EGLContext other_context;
+static EGLSurface other_surface;
 
 /* The cases that failed. */
 static int failures;
@@ -65,8 +79,12 @@ static GLuint texture_of(unsigned char red);
 static void draw_columns(GLuint texture, unsigned char green, int left, int width);
 static int pixel_is(int x, unsigned char red, unsigned char green);
 static void test_turn(const char *name, int end, int unwaited);
+static void test_between(void);
+static void test_surface_destroyed(void);
+static void test_context_destroyed(int current);
 static void test_drawn_into(void);
 static void test_many_turns(void);
+static void test_read_apart(void);
 static void test_released(void);
 
 /*
@@ -83,9 +101,18 @@ main(
 	test_turn("a swap", END_SWAP, 0);
 	test_turn("an unwaited second surface", END_READ, 1);
 
+	/* The surfaces changed with something between, and what is left destroyed. */
+	test_between();
+	test_surface_destroyed();
+	test_context_destroyed(0);
+	test_context_destroyed(1);
+
 	/* A framebuffer object's texture, and many turns. */
 	test_drawn_into();
 	test_many_turns();
+
+	/* A surface read that is not the one drawn to. */
+	test_read_apart();
 
 	/* A context of one surface. */
 	test_released();
@@ -214,6 +241,10 @@ close_display(
 	(void)eglDestroySurface(display, first);
 	if (second != EGL_NO_SURFACE)
 		(void)eglDestroySurface(display, second);
+	if (between == BETWEEN_OTHER) {
+		(void)eglDestroyContext(display, other_context);
+		(void)eglDestroySurface(display, other_surface);
+	}
 	(void)eglTerminate(display);
 }
 
@@ -255,6 +286,14 @@ use_surface(
 {
 	EGLBoolean made;
 
+	/* A release, or the other context, first. */
+	if (between == BETWEEN_RELEASE)
+		(void)eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	if (between == BETWEEN_OTHER) {
+		(void)eglMakeCurrent(display, other_surface, other_surface, other_context);
+		glClear(GL_COLOR_BUFFER_BIT);
+	}
+
 	/* Drawn to and read from. */
 	made = eglMakeCurrent(display, surface, surface, context);
 	if (made != EGL_TRUE) {
@@ -287,6 +326,12 @@ open_context(
 	GLuint program;
 	GLuint part;
 	GLint linked;
+
+	/* The other context and its surface, when they come between. */
+	if (between == BETWEEN_OTHER) {
+		other_surface = make_surface(0);
+		other_context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attributes);
+	}
 
 	/* The context, current. */
 	context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attributes);
@@ -452,6 +497,114 @@ test_turn(
 	close_display(first, second);
 }
 
+/* The turns with a release, then with another context, between the surfaces. */
+static void
+test_between(
+	void)
+{
+	/* Released in between. */
+	between = BETWEEN_RELEASE;
+	test_turn("a release between, a readback", END_READ, 0);
+	test_turn("a release between, a swap", END_SWAP, 0);
+	test_turn("a release between, an unwaited second surface", END_SWAP, 1);
+	test_many_turns();
+
+	/* Another context, which records into its own surface. */
+	between = BETWEEN_OTHER;
+	test_turn("another context between, a readback", END_READ, 0);
+	test_turn("another context between, a swap", END_SWAP, 0);
+	between = BETWEEN_NOTHING;
+}
+
+/* The surface left with a recording is destroyed before the context goes on. */
+static void
+test_surface_destroyed(
+	void)
+{
+	EGLSurface first;
+	EGLSurface second;
+	GLuint texture;
+	int turn;
+	int held;
+
+	/* The texture's image stands. */
+	open_display();
+	second = make_surface(0);
+	open_context(second);
+	texture = texture_of(40U);
+	draw_columns(texture, 1U, 0, SIDE);
+	(void)eglSwapBuffers(display, second);
+
+	/* Each round leaves a surface with a draw by a release and destroys it. */
+	held = 1;
+	for (turn = 0; turn < 4; turn++) {
+		first = make_surface(0);
+		use_surface(first);
+		draw_columns(texture, 7U, 0, SIDE);
+		(void)eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+		(void)eglDestroySurface(display, first);
+
+		/* The context goes on with the other one. */
+		use_surface(second);
+		draw_columns(texture, (unsigned char)(50 + turn), 0, SIDE);
+		if (!pixel_is(3, 40U, (unsigned char)(50 + turn)))
+			held = 0;
+	}
+	check("a surface left is destroyed", held);
+
+	/* The context of a surface destroyed is destroyed after it. */
+	first = make_surface(0);
+	use_surface(first);
+	draw_columns(texture, 7U, 0, SIDE);
+	(void)eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	(void)eglDestroySurface(display, first);
+	close_display(second, EGL_NO_SURFACE);
+	check("a context whose surface was destroyed is destroyed", 1);
+}
+
+/* A context is destroyed with its draws recorded in a surface another context goes on with (current there already, when asked). */
+static void
+test_context_destroyed(
+	int current)
+{
+	EGLSurface surface;
+	EGLContext gone;
+	GLuint texture;
+	int held;
+
+	/* The first context's draws. */
+	open_display();
+	surface = make_surface(0);
+	open_context(surface);
+	gone = context;
+	texture = texture_of(60U);
+	draw_columns(texture, 1U, 0, SIDE);
+	(void)eglSwapBuffers(display, surface);
+	draw_columns(texture, 61U, 0, SIDE);
+
+	/* The context goes while the second one draws into the same frame, or before that one is current. */
+	if (current) {
+		open_context(surface);
+		texture = texture_of(70U);
+		draw_columns(texture, 71U, 0, 2);
+		(void)eglDestroyContext(display, gone);
+	} else {
+		(void)eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+		(void)eglDestroyContext(display, gone);
+		open_context(surface);
+		texture = texture_of(70U);
+		draw_columns(texture, 71U, 0, 2);
+	}
+
+	/* The draws of both, and the second one's after. */
+	draw_columns(texture, 72U, 6, 2);
+	held = 0;
+	if (pixel_is(1, 70U, 71U) && pixel_is(4, 60U, 61U) && pixel_is(7, 70U, 72U))
+		held = 1;
+	check("a context destroyed leaves its draws", held);
+	close_display(surface, EGL_NO_SURFACE);
+}
+
 /* A framebuffer object's texture, drawn into on the first surface, is read on the second and again on the first. */
 static void
 test_drawn_into(
@@ -528,6 +681,50 @@ test_many_turns(
 			held = 0;
 	}
 	check("many turns", held);
+	close_display(first, second);
+}
+
+/* The second surface is read back while the first one records. */
+static void
+test_read_apart(
+	void)
+{
+	EGLSurface first;
+	EGLSurface second;
+	GLuint texture;
+	EGLBoolean made;
+	int turn;
+	int held;
+
+	/* The second surface has a picture. */
+	open_display();
+	first = make_surface(0);
+	second = make_surface(0);
+	open_context(second);
+	texture = texture_of(90U);
+	draw_columns(texture, 5U, 0, SIDE);
+	(void)eglSwapBuffers(display, second);
+
+	/* Drawn to the first, read from the second, in turn. */
+	made = eglMakeCurrent(display, first, second, context);
+	held = 0;
+	if (made == EGL_TRUE)
+		held = 1;
+	for (turn = 0; turn < SIDE; turn++) {
+		draw_columns(texture, (unsigned char)(100 + turn), turn, 1);
+		if (!pixel_is(2, 90U, 5U))
+			held = 0;
+	}
+	check("read apart: the surface read", held);
+
+	/* The first has every draw. */
+	use_surface(first);
+	held = 1;
+	for (turn = 0; turn < SIDE; turn++) {
+		if (!pixel_is(turn, 90U, (unsigned char)(100 + turn)))
+			held = 0;
+	}
+	check("read apart: the surface drawn to", held);
 	close_display(first, second);
 }
 
