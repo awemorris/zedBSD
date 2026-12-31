@@ -2030,6 +2030,7 @@ test_remove_busy(void)
 			if (mode == 1)
 				CHECK(hold_manifest_write(&bench) == 1);
 			wb_idb_site_leave(site, database);
+			log_mark(&bench);
 			if (mode == 1)
 				CHECK(pthread_create(&thread, NULL, release_gate, bench.disk) == 0);
 			result = remove_database(&bench, site, "x");
@@ -2040,6 +2041,11 @@ test_remove_busy(void)
 			advance(&bench, 120000);
 			attempts = wb_crash_store_attempts(bench.disk);
 			runs++;
+
+			/* No M of the deleted database is written after its remove. */
+			log_since(&bench, log, sizeof(log));
+			m = strstr(log, "Xb");
+			CHECK(m != NULL && strstr(m, "Wb") == NULL);
 			bench_restart(&bench, 0);
 			site = open_site(&bench, SITE_A);
 			database = open_database(&bench, site, "x", &result);
