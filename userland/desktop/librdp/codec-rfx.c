@@ -267,6 +267,8 @@ rdp_rfx_decode(
 	/* Rejects a zero or oversized picture. */
 	if (width < RDP_MIN_DIMENSION || width > RDP_MAX_DIMENSION)
 		return RDP_ERR_PROTO;
+
+	/* Rejects a zero or oversized height. */
 	if (height < RDP_MIN_DIMENSION || height > RDP_MAX_DIMENSION)
 		return RDP_ERR_PROTO;
 
@@ -342,6 +344,7 @@ rfx_blocks(
 		if (len - at < RFX_BLOCK_HEAD)
 			return RDP_ERR_PROTO;
 
+		/* Reads the block's type and length. */
 		block = data + at;
 		type = rfx_u16(block);
 		block_len = (size_t)rfx_u32(block + 2U);
@@ -494,6 +497,8 @@ rfx_tileset(
 	mode = (rfx_u16(block + 12U) >> 10) & 0x0FU;
 	if (subtype != RFX_TILESET_SUBTYPE || block[15] != RFX_TILE_SIZE_FIELD)
 		return RDP_ERR_PROTO;
+
+	/* Refuses another entropy algorithm. */
 	if (mode != RFX_ENTROPY_RLGR1 && mode != RFX_ENTROPY_RLGR3)
 		return RDP_ERR_PROTO;
 
@@ -504,6 +509,8 @@ rfx_tileset(
 	quant_len = (size_t)quant_count * RFX_QUANT_LEN;
 	if (quant_len > len - RFX_TILESET_HEAD)
 		return RDP_ERR_PROTO;
+
+	/* Refuses tiles that do not fill the rest of the block. */
 	if ((size_t)data_size != len - RFX_TILESET_HEAD - quant_len)
 		return RDP_ERR_PROTO;
 
@@ -511,6 +518,7 @@ rfx_tileset(
 	if (tile_count > rfx->tiles_left)
 		return RDP_ERR_PROTO;
 
+	/* Takes the tiles from the message's allowance. */
 	rfx->tiles_left -= tile_count;
 
 	/* Takes the quantization sets. */
@@ -709,6 +717,7 @@ rfx_run_step(
 		if (state->at >= RFX_VALUES)
 			return;
 
+		/* Takes the next bit of the unary part. */
 		bit = rfx_bits_take(&state->bits, 1U);
 	}
 
@@ -751,6 +760,7 @@ rfx_value_step(
 			state->k = rfx_adapt(&state->kp, -RFX_DQ_GR);
 		}
 
+		/* Succeeded: one value is written. */
 		return;
 	}
 
@@ -841,6 +851,8 @@ rfx_adapt(
 	moved = *parameter + delta;
 	if (moved > RFX_KP_MAX)
 		moved = RFX_KP_MAX;
+
+	/* Keeps it from going below 0. */
 	if (moved < 0)
 		moved = 0;
 
@@ -1022,6 +1034,7 @@ rfx_row(
 	for (i = 0U; i + 1U < n; i++)
 		out[2U * i + 1U] = 2 * high[i] + ((out[2U * i] + out[2U * i + 2U]) >> 1);
 
+	/* The last odd sample repeats its left neighbor. */
 	out[2U * n - 1U] = 2 * high[n - 1U] + ((out[2U * n - 2U] + out[2U * n - 2U]) >> 1);
 }
 
@@ -1051,6 +1064,7 @@ rfx_columns(
 		if (m != 0U)
 			previous = m - 1U;
 
+		/* Takes the low row, the high rows around it and the output row. */
 		low = work + (size_t)m * width;
 		before = work + (size_t)(n + previous) * width;
 		high = work + (size_t)(n + m) * width;
@@ -1065,6 +1079,7 @@ rfx_columns(
 		if (m + 1U < n)
 			next = m + 1U;
 
+		/* Takes the high row and the even rows around the output row. */
 		high = work + (size_t)(n + m) * width;
 		above = out + (size_t)m * 2U * width;
 		below = out + (size_t)next * 2U * width;
@@ -1095,6 +1110,7 @@ rfx_put(
 	if (whole.right > picture->width)
 		whole.right = picture->width;
 
+	/* Cuts the tile at the bottom edge. */
 	whole.bottom = tile_top + RFX_TILE;
 	if (whole.bottom > picture->height)
 		whole.bottom = picture->height;
@@ -1115,10 +1131,16 @@ rfx_put(
 		area = whole;
 		if (rect->left > area.left)
 			area.left = rect->left;
+
+		/* Cuts at the rectangle's top edge. */
 		if (rect->top > area.top)
 			area.top = rect->top;
+
+		/* Cuts at the rectangle's right edge. */
 		if (rect->right < area.right)
 			area.right = rect->right;
+
+		/* Cuts at the rectangle's bottom edge. */
 		if (rect->bottom < area.bottom)
 			area.bottom = rect->bottom;
 
@@ -1126,6 +1148,7 @@ rfx_put(
 		if (area.left >= area.right || area.top >= area.bottom)
 			continue;
 
+		/* Writes the part of the tile inside the rectangle. */
 		error = rfx_put_area(rfx, picture, tile_left, tile_top, &area);
 		if (error != RDP_OK)
 			return error;
@@ -1165,6 +1188,7 @@ rfx_put_area(
 	if (count > rfx->budget)
 		return RDP_ERR_PROTO;
 
+	/* Spends the pixels. */
 	rfx->budget -= count;
 
 	/* Takes the three components of the decoded tile. */
