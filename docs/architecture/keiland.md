@@ -2924,6 +2924,17 @@ says `writable`); a path it cannot judge, one with `.` or `..`, one inside a
 deeper mount, or any path before the desktop's first answer, is not a
 server's.
 
+A row asks through `app->server_act`, which only `servers.c` sets. Pressing a
+server that is not mounted sends `CONNECT` when it is off, and opens its folder
+once it is mounted only while the same tab still shows the same place; a
+failure, a question or an offline one starts `remotefiles`, whose window
+answers them. A mounted server has an eject button and `Disconnect` in its
+menu. `DISCONNECT` asks (`how: "ask"`), so a server with files open stays
+connected and Files says so. A server with changes not on the server yet
+(`pending` or `blocked` in the status, or `pending` in the answer) is not
+disconnected: `remotefiles` is started, where the user decides what becomes of
+them.
+
 ## Related documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
