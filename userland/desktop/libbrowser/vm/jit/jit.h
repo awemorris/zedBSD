@@ -41,6 +41,7 @@ struct vm_masm_site;
 struct vm_jit_feedback;
 struct vm_jit_versions;
 struct vm_jit_ir_dead;
+struct vm_raw_instance;
 
 /* The modes of BROWSER_JIT. */
 #define VM_JIT_MODE_OFF		0U	/* the interpreter only */
@@ -154,6 +155,7 @@ struct vm_jit_config {
 	uint32_t verify_ir;		/* BROWSER_JIT_VERIFY_IR */
 	uint32_t opt_assume;		/* BROWSER_JIT_OPT_ASSUME: VM_JIT_IR_ASSUME_* for an instruction with no record */
 	uint32_t ir_only;		/* BROWSER_JIT_IR_ONLY: 1 the intermediate code alone, 2 dead registers written over */
+	uint32_t wasm;			/* BROWSER_JIT_WASM */
 	uint32_t measure;		/* BROWSER_JIT_MEASURE */
 	uint32_t seal_bytes;		/* BROWSER_JIT_SEAL_BYTES */
 	uint32_t seal_ms;		/* BROWSER_JIT_SEAL_MS */
@@ -307,6 +309,8 @@ struct vm_jit_heap {
 	vm_jit_function op_call;	/* CALL's and RETURN's own functions (vm_jit_op), for the short functions' cold ways */
 	vm_jit_function op_return;
 	uint32_t mode;			/* the mode in effect: config.mode, 0 when unsupported, measuring or disabled */
+	uint32_t wasm;			/* whether WebAssembly's units count and are compiled (the mode in effect, config.wasm, no ir_only) */
+	const struct vm_raw_instance *raw_instance;	/* the instance of the unit being compiled; NULL outside vm_jit_raw_hot */
 	int32_t call_weight;		/* what a function's entry takes from a budget (= config.loop_weight) */
 	int32_t initial_budget;		/* a new code unit's budget */
 	struct vm_jit_code *codes;	/* every code state of the heap's units, the newest first */
@@ -374,6 +378,8 @@ void vm_jit_code_init(struct vm_heap *heap, struct vm_code *code);
 void vm_jit_code_free(struct vm_heap *heap, struct vm_code *code);
 struct vm_jit_code *vm_jit_code_get(struct vm_heap *heap, struct vm_code *code);
 int vm_jit_hot(struct vm_realm *realm, struct vm_code *code, unsigned why, uint32_t pc);
+/* The budget of a unit of WebAssembly's ran out, with the run in a frame of it: vm_jit_hot, and what it returns (jit.c). */
+int vm_jit_raw_hot(struct interpreter *run, unsigned why, uint32_t pc);
 void vm_jit_measure_segment(struct vm_heap *heap, struct vm_code *code, uint64_t count);
 void vm_jit_flush_stats(struct vm_heap *heap);
 void vm_jit_observe_release(struct vm_heap *heap);

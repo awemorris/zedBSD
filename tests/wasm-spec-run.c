@@ -23,6 +23,7 @@
 #include "vm/raw.h"
 #include "js/builtin.h"
 #include "base/base.h"
+#include "base/stats.h"
 #include "wasm/compile.h"
 #include "wasm/instance.h"
 #include "wasm/store.h"
@@ -203,6 +204,8 @@ main(
 	uint32_t count;
 	uint32_t index;
 	int status;
+	int64_t units;
+	int64_t enters;
 
 	/* The commands' file. */
 	if (argc != 2)
@@ -275,6 +278,11 @@ main(
 	vm_realm_destroy(run_realm);
 	vm_heap_destroy(run_heap);
 	printf("total pass %lu fail %lu unread %lu\n", run_passes, run_fails, run_unreads);
+
+	/* How many units were given machine code and how often it was entered, which the heap's end counted: for the test of the machine code. */
+	units = wb_stats_get(WB_STAT_JS_JIT_BASELINE_COUNT);
+	enters = wb_stats_get(WB_STAT_JS_JIT_ENTER_COUNT);
+	fprintf(stderr, "units %lld enters %lld\n", (long long)units, (long long)enters);
 	return 0;
 }
 
