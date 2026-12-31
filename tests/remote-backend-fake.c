@@ -49,6 +49,8 @@ enum fake_operation {
 	FAKE_RESIZE,
 	FAKE_FLUSH,
 	FAKE_CLOSE_FILE,
+	FAKE_LOOK_FILE,
+	FAKE_SET_FILE,
 	FAKE_SET,
 	FAKE_MAKE_FOLDER,
 	FAKE_REMOVE_FILE,
@@ -120,7 +122,7 @@ struct fake_store {
 /* The names of the operations, as plans and rf_fake_calls write them. */
 static const char *const fake_operation_names[FAKE_OPERATIONS] = {
 	"open", "browse", "list", "look", "read_link", "open_file", "read", "write", "resize",
-	"flush", "close_file", "set", "make_folder", "remove_file", "remove_folder", "rename", "space"
+	"flush", "close_file", "look_file", "set_file", "set", "make_folder", "remove_file", "remove_folder", "rename", "space"
 };
 
 /* Every server rf_fake_reset made; guarded by fake_stores_lock. */
@@ -144,6 +146,8 @@ static int fake_write(void *server, struct rf_call *call, struct rf_file *file, 
 static int fake_resize(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
 static int fake_flush(void *server, struct rf_call *call, struct rf_file *file);
 static int fake_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
+static int fake_look_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
+static int fake_set_file(void *server, struct rf_call *call, struct rf_file *file, unsigned which, const struct rf_info *info);
 static int fake_set(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
 static int fake_make_folder(void *server, struct rf_call *call, const char *path, unsigned mode);
 static int fake_remove_file(void *server, struct rf_call *call, const char *path);
@@ -166,6 +170,7 @@ static void fake_remove_tree(struct fake_store *store, struct fake_entry *entry)
 static struct fake_entry *fake_child(struct fake_store *store, struct fake_entry *folder, const char *name);
 static int fake_walk(struct fake_store *store, struct fake_entry *from, const char *path, int follow_last, struct fake_entry **found);
 static int fake_walk_parent(struct fake_store *store, struct fake_entry *from, const char *path, struct fake_entry **folder, char *name);
+static void fake_apply(struct fake_store *store, struct fake_entry *entry, unsigned which, const struct rf_info *info);
 static void fake_info(struct fake_store *store, const struct fake_entry *entry, struct rf_info *info);
 static struct timespec fake_now(const struct fake_store *store);
 static struct timespec fake_round(const struct fake_store *store, struct timespec time);
@@ -194,6 +199,8 @@ const struct rf_backend rf_fake_backend = {
 	fake_resize,
 	fake_flush,
 	fake_close_file,
+	fake_look_file,
+	fake_set_file,
 	fake_set,
 	fake_make_folder,
 	fake_remove_file,
@@ -1121,6 +1128,7 @@ fake_write(
 {
 	struct fake_server *fake;
 	struct fake_entry *entry;
+	size_t head;
 	int after;
 	int error;
 
@@ -1137,8 +1145,18 @@ fake_write(
 		error = EROFS;
 	if (error == 0 && (offset > FAKE_FILE_MOST || size > FAKE_FILE_MOST - offset))
 		error = EFBIG;
-	if (error == 0 && offset + size > entry->size)
+	if (error == 0 && offset + size > entry->size) {
 		error = fake_resize_entry(fake->store, entry, offset + size);
+
+		/* With partial, the head of it that fits is written and the rest is refused. */
+		if (error == ENOSPC && fake->store->plan.partial != 0 && offset < entry->size + fake->store->plan.room) {
+			head = (size_t)(entry->size + fake->store->plan.room - offset);
+			if (fake_resize_entry(fake->store, entry, offset + head) == 0) {
+				memcpy(entry->bytes + offset, bytes, head);
+				fake_changed(fake->store, entry);
+			}
+		}
+	}
 
 	if (error == 0 && size != 0) {
 		memcpy(entry->bytes + offset, bytes, size);
@@ -1253,6 +1271,67 @@ fake_close_file(
 	return 0;
 }
 
+/* Tells about an open file, which lives on when its name is gone. */
+static int
+fake_look_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	struct rf_info *info)
+{
+	struct fake_server *fake;
+	int after;
+	int error;
+
+	fake = server;
+
+	error = fake_enter(fake, call, FAKE_LOOK_FILE, &after);
+	if (error != 0)
+		return error;
+
+	fake_info(fake->store, file->entry, info);
+
+	error = fake_leave(fake, call, 0, after, 0);
+	if (error != 0)
+		return error;
+
+	return 0;
+}
+
+/* Sets mode and times of an open file; nothing to set asks nothing. */
+static int
+fake_set_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	unsigned which,
+	const struct rf_info *info)
+{
+	struct fake_server *fake;
+	int after;
+	int error;
+
+	fake = server;
+
+	if (which == 0)
+		return 0;
+
+	error = fake_enter(fake, call, FAKE_SET_FILE, &after);
+	if (error != 0)
+		return error;
+
+	if (fake->store->plan.read_only != 0)
+		error = EROFS;
+	if (error == 0)
+		fake_apply(fake->store, file->entry, which, info);
+
+	error = fake_leave(fake, call, error, after, 1);
+	if (error != 0)
+		return error;
+
+	return 0;
+}
+
 /* Sets mode and times. */
 static int
 fake_set(
@@ -1278,16 +1357,8 @@ fake_set(
 	if (error == 0)
 		error = fake_walk(fake->store, fake->top, path, 1, &entry);
 
-	/* What the server cannot keep, it takes without keeping. */
-	if (error == 0) {
-		if ((which & RF_SET_MODE) != 0 && (fake->store->plan.can & RF_CAN_MODE) != 0)
-			entry->mode = info->mode & 07777U;
-		if ((which & RF_SET_MODIFIED) != 0 && (fake->store->plan.can & RF_CAN_TIME) != 0)
-			entry->modified = fake_round(fake->store, info->modified);
-		if ((which & RF_SET_ACCESSED) != 0 && (fake->store->plan.can & RF_CAN_TIME) != 0)
-			entry->accessed = fake_round(fake->store, info->accessed);
-		entry->changed = fake_now(fake->store);
-	}
+	if (error == 0)
+		fake_apply(fake->store, entry, which, info);
 
 	error = fake_leave(fake, call, error, after, 1);
 	if (error != 0)
@@ -2016,6 +2087,24 @@ fake_info(
 	info->accessed = entry->accessed;
 	info->id = entry->id;
 	info->change = entry->change;
+	info->known &= ~store->plan.hide;
+}
+
+/* Keeps the mode and the times asked for; what the server cannot keep, it takes without keeping. */
+static void
+fake_apply(
+	struct fake_store *store,
+	struct fake_entry *entry,
+	unsigned which,
+	const struct rf_info *info)
+{
+	if ((which & RF_SET_MODE) != 0 && (store->plan.can & RF_CAN_MODE) != 0)
+		entry->mode = info->mode & 07777U;
+	if ((which & RF_SET_MODIFIED) != 0 && (store->plan.can & RF_CAN_TIME) != 0)
+		entry->modified = fake_round(store, info->modified);
+	if ((which & RF_SET_ACCESSED) != 0 && (store->plan.can & RF_CAN_TIME) != 0)
+		entry->accessed = fake_round(store, info->accessed);
+	entry->changed = fake_now(store);
 }
 
 /* Gives the time now, as the server keeps times. */

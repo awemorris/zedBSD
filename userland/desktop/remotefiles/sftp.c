@@ -120,6 +120,8 @@ const struct rf_backend rf_sftp_backend = {
 	rf_sftp_resize,
 	rf_sftp_flush,
 	sftp_close_file,
+	rf_sftp_look_file,
+	rf_sftp_set_file,
 	rf_sftp_set,
 	rf_sftp_make_folder,
 	rf_sftp_remove_file,

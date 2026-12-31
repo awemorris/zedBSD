@@ -2428,6 +2428,7 @@ main(
 	test_changes(&servers[1], 0);
 	test_contract(&servers[0]);
 	test_contract(&servers[1]);
+	test_contract(&servers[2]);
 	test_write_cut(&servers[0]);
 	test_close_full(&servers[0]);
 	test_left_open(&servers[0]);

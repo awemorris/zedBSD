@@ -462,6 +462,44 @@ rf_sftp_set(
 }
 
 /*
+ * Tells what an open file is now.
+ */
+int
+rf_sftp_look_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	struct rf_info *info)
+{
+	(void)server;
+	(void)call;
+	(void)file;
+	(void)info;
+
+	return EOPNOTSUPP;
+}
+
+/*
+ * Sets the attributes of an open file.
+ */
+int
+rf_sftp_set_file(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	unsigned which,
+	const struct rf_info *info)
+{
+	(void)server;
+	(void)call;
+	(void)file;
+	(void)which;
+	(void)info;
+
+	return EOPNOTSUPP;
+}
+
+/*
  * Makes a folder.
  */
 int
