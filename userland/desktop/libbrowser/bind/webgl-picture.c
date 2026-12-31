@@ -34,6 +34,7 @@ static int webgl_picture_member(struct vm_realm *realm, const vm_value *record, 
 static int webgl_picture_side(struct vm_realm *realm, const vm_value *record, const char *name, vm_value *value, GLsizei *side);
 static int webgl_picture_data(struct webgl_call *call, size_t at, struct webgl_picture *picture, uint32_t **copy);
 static void webgl_picture_give(const struct webgl_call *call, const struct webgl_picture *picture, int sub);
+static void webgl_picture_none(const struct webgl_call *call, int sub);
 
 /*
  * Tells in *found whether an argument is a picture that texImage2D takes: one
@@ -83,6 +84,7 @@ bind_webgl_picture_upload(
 {
 	struct bind_image_bitmap *image;
 	const struct img_bitmap *bitmap;
+	struct img_bitmap drawn;
 	struct webgl_picture picture;
 	uint32_t *copy;
 	unsigned flags;
@@ -148,22 +150,40 @@ bind_webgl_picture_upload(
 	}
 
 	/* An element's or an OffscreenCanvas's picture; its origin is judged before whether it is there. */
-	status = bind_canvas_upload_picture(call->realm, value, &bitmap, &flags, &width, &height, &ready);
-	if (status != 0)
+	memset(&drawn, 0, sizeof(drawn));
+	status = bind_canvas_upload_picture(call->realm, value, &drawn, &bitmap, &flags, &width, &height, &ready);
+	if (status != 0) {
+		img_bitmap_release(&drawn);
 		return status;
+	}
 	if ((flags & BIND_PICTURE_TAINTED) != 0U) {
+		img_bitmap_release(&drawn);
 		status = bind_throw_dom(call->realm, "SecurityError", "The image source is of another origin.");
 		return status;
 	}
+	if ((flags & BIND_PICTURE_TOO_LARGE) != 0U) {
+		img_bitmap_release(&drawn);
+		webgl_refuse_picture_size(call->context, call->name);
+		return 0;
+	}
+	if ((flags & BIND_PICTURE_SIZELESS) != 0U) {
+		img_bitmap_release(&drawn);
+		webgl_picture_none(call, sub);
+		return 0;
+	}
 	if (!ready) {
+		img_bitmap_release(&drawn);
 		webgl_refuse_picture(call->context, call->name);
 		return 0;
 	}
+
+	/* Gives the layer the pixels, then lets go of a picture drawn for this upload. */
 	if (bitmap != NULL)
 		picture.pixels = bitmap->pixels;
 	picture.width = width;
 	picture.height = height;
 	webgl_picture_give(call, &picture, sub);
+	img_bitmap_release(&drawn);
 
 	/* Succeeded: the picture was given to the layer. */
 	return 0;
@@ -346,4 +366,21 @@ webgl_picture_give(
 		return;
 	}
 	webgl_tex_image_picture(call->context, argument[0].number, argument[1].integer, argument[2].integer, argument[3].number, argument[4].number, picture);
+}
+
+/* Tells the layer the source of the form the page called has no size at all. */
+static void
+webgl_picture_none(
+	const struct webgl_call *call,
+	int sub)
+{
+	const union webgl_argument *argument;
+
+	/* The same arguments as webgl_picture_give takes. */
+	argument = call->arguments;
+	if (sub) {
+		webgl_tex_sub_image_sizeless(call->context, argument[0].number, argument[1].integer);
+		return;
+	}
+	webgl_tex_image_sizeless(call->context, argument[0].number, argument[1].integer, argument[2].integer, argument[3].number, argument[4].number);
 }

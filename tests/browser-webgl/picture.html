@@ -203,6 +203,68 @@ function typeError(value) {
   return 'no throw';
 }
 
+// An SVG image of the given attributes: its left half red, its right half blue, in a 2 by 2 user space.
+function vector(attributes) {
+  return load('data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" ' + attributes + '>' +
+    '<rect width="1" height="2" fill="#f00"/><rect x="1" width="1" height="2" fill="#00f"/></svg>'));
+}
+
+// The pixel of the bound texture at x, y, read through a framebuffer.
+function texel(x, y) {
+  var made = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, made);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0);
+  var out = new Uint8Array(4);
+  gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(made);
+  return out.join(',');
+}
+
+// The texture a source gives has exactly width by height texels, red at the left of row y and blue at x = blue,
+// its right end when blue is not given.
+function sized(source, width, height, row, blue) {
+  unpack(false, false);
+  texture();
+  gl.getError();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  var error = gl.getError();
+  if (error !== 0) return 'texImage2D error ' + error;
+  var one = new Uint8Array(4);
+  var places = [[width, row, gl.INVALID_VALUE], [0, height, gl.INVALID_VALUE], [width - 1, height - 1, 0]];
+  var left = texel(0, row), right = texel(blue === undefined ? width - 1 : blue, row);
+  if (left !== '255,0,0,255' || right !== '0,0,255,255') return 'read ' + left + ' and ' + right;
+  for (var i = 0; i < places.length; i++) {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, places[i][0], places[i][1], 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one);
+    error = gl.getError();
+    if (error !== places[i][2]) return 'the size is not ' + width + 'x' + height + ': place ' + i + ' error ' + error;
+  }
+  return true;
+}
+
+// The error of the source given to a level of 4 by 4 (by texImage2D, or by texSubImage2D when sub), then that of
+// one texel written into the level afterwards: 1281,0 keeps the level, 1281,1281 has left it 0 by 0.
+function left(source, sub) {
+  var one = new Uint8Array(4);
+  texture();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.getError();
+  if (sub) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  var first = gl.getError();
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one);
+  return first + ',' + gl.getError();
+}
+
+// A source too large to be drawn records OUT_OF_MEMORY.
+function tooLarge(source) {
+  texture();
+  gl.getError();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  var error = gl.getError();
+  return error === gl.OUT_OF_MEMORY || 'error ' + error;
+}
+
 function load(src, crossOrigin) {
   return new Promise(function (resolve) {
     var image = new Image();
@@ -261,6 +323,45 @@ async function run() {
     small.removeAttribute('width');
     return same;
   });
+
+  group = 'svg';
+  var own = await vector('width="2" height="2"');
+  check('its own size', function () { return sized(own, 2, 2, 0); });
+  check('both attributes', function () { own.width = 4; own.height = 4; return sized(own, 4, 4, 0); });
+  check('one attribute', function () { own.removeAttribute('height'); own.width = 8; return sized(own, 8, 2, 0); });
+  check('a large size', function () { own.width = 2048; own.height = 2048; return sized(own, 2048, 2048, 2047); });
+  check('more pixels than are drawn', function () { own.width = 4097; own.height = 4097; return tooLarge(own); });
+  check('a side past any texture', function () { own.width = 20000; own.height = 1; return empty(own); });
+  check('a side of zero', function () { own.width = 0; own.height = 4; return empty(own); });
+  check('into a level', function () {
+    own.width = 4;
+    own.height = 4;
+    texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, own);
+    var error = gl.getError();
+    return (error === 0 && texel(3, 3) === '0,0,255,255' && texel(0, 3) === '255,0,0,255') || 'error ' + error + ' ' + texel(3, 3);
+  });
+  var boxed = await vector('viewBox="0 0 2 2"');
+  check('a view box alone', function () { return empty(boxed); });
+  check('a view box and a width', function () { boxed.width = 40; return sized(boxed, 40, 150, 75); });
+  check('a view box and both', function () { boxed.width = 4; boxed.height = 4; return sized(boxed, 4, 4, 0); });
+  check('a side of zero keeps the level', function () { own.width = 0; var kept = left(own, false); return kept === '1281,0' || kept; });
+  var sizeless = await vector('');
+  check('no size', function () { return empty(sizeless); });
+  check('no size leaves the level empty', function () { var kept = left(sizeless, false); return kept === '1281,1281' || kept; });
+  check('no size empties the level of texSubImage2D', function () { var kept = left(sizeless, true); return kept === '1281,1281' || kept; });
+  check('no size into a level never made', function () {
+    texture();
+    gl.getError();
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sizeless);
+    var first = gl.getError();
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    var then = first + ',' + gl.getError();
+    return then === '1281,1282' || then;
+  });
+  check('an image not loaded keeps the level', function () { var kept = left(new Image(), false); return kept === '1281,0' || kept; });
+  check('no size and a height', function () { sizeless.height = 2; return sized(sizeless, 300, 2, 0, 1); });
 
   group = 'data';
   var data = dataOfPixels();
