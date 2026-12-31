@@ -1127,6 +1127,13 @@ fake_reset_system(int type, EFI_STATUS status, UINTN size, void *data)
 	resets++;
 	reset_type = type;
 
+	/* A machine that shows no menu has its words on the console. */
+	if (boot_menu.machine == 0) {
+		if (reset_returns)
+			return;
+		siglongjmp(stopped, RUN_RESET);
+	}
+
 	/* The words must be on the screen already: nothing draws after this call. */
 	(void)snprintf(reset_words, sizeof(reset_words), "%s", boot_menu.refused ? boot_menu.refusal : "");
 	memset(expected_screen, 0, sizeof(expected_screen));
@@ -2379,7 +2386,7 @@ test_failure_screen(void)
 	set_text("zedbsd.cfg", NOTHING_A);
 	run(30000);
 	check_failed("The kernel /nothing was not found on the EFI partition.", NOTHING_A);
-	check(stall_calls >= 30000U, "six hundred seconds passed");
+	check(stall_calls >= 30000U && resets == 0, "six hundred seconds passed");
 
 	case_name = "leave and fail again";
 	world_reset();
@@ -2419,6 +2426,311 @@ test_failure_screen(void)
 	check(pictures_allocated == 4, "the failure screen came back");
 }
 
+/* The usual settings boot the first FAT kernel and those of one start the second. */
+#define ONCE_TEXT "kernel=vmunix-2\n" TAIL_A "panic.wait=7\n"
+
+/* A world whose next start has settings of its own. */
+static void
+once_world(const char *name, const char *usual, const char *once)
+{
+	case_name = name;
+	world_reset();
+	if (usual == 0)
+		remove_entry("zedbsd.cfg");
+	else
+		set_text("zedbsd.cfg", usual);
+	set_text("zedonce.cfg", once);
+}
+
+/* The file of one start was used up, and the usual one is as it was. */
+static void
+check_once_taken(const char *usual)
+{
+	struct fake_entry *entry;
+
+	check(find_entry("zedonce.cfg") == 0, "the settings of one start are used up");
+	entry = find_entry("zedbsd.cfg");
+	check(entry != 0 && entry->length == strlen(usual) && memcmp(entry->bytes, usual, entry->length) == 0,
+	      "zedbsd.cfg is as it was");
+}
+
+/* The settings of one start are what an unchanged menu starts; the choices are made from the usual ones. */
+static void
+test_once(void)
+{
+	static const char twice[] = "kernel=vmunix\nkernel=vmunix\n" TAIL_A;
+	static const char once_nothing[] = "kernel=nothing\n" TAIL_A "panic.wait=7\n";
+	static const char notice[] = "zedonce.cfg is used this time. Start zedBSD uses it.";
+	struct zbl_menu_page page;
+	struct zbl_menu_row row;
+	unsigned in_use;
+	size_t index;
+
+	once_world("settings of one start, no key", USUAL, ONCE_TEXT);
+	run(5000);
+	check_booted(2, "panic.wait=7");
+	check_once_taken(USUAL);
+
+	once_world("settings of one start, Start zedBSD", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	run(5000);
+	check_booted(2, "panic.wait=7");
+	check_once_taken(USUAL);
+
+	once_world("settings of one start, sixty seconds", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	run(10000);
+	check_booted(2, "panic.wait=7");
+	check(stall_calls >= 3010U && stall_calls < 3100U, "sixty seconds passed in the menu");
+	check_once_taken(USUAL);
+
+	once_world("settings of one start, Esc and the menu again", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_ESC(20);
+	KEY_PLAIN(30);
+	KEY_ENTER(40);
+	run(5000);
+	check(pictures_allocated == 4, "the menu was opened twice");
+	check_booted(2, "panic.wait=7");
+
+	once_world("settings of one start, the notice", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	key(20, 'z', 0);
+	run(500);
+	check(ran == RUN_GAVE_UP, "the menu waits");
+	zbl_menu_page(&boot_menu, &page);
+	check(strcmp(page.warning, notice) == 0, "the menu says which settings start");
+
+	/* What is chosen and shown is made from the usual settings. */
+	once_world("settings of one start, Start once with nothing changed", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+	check(zbl_menu_result(&boot_menu)->size == strlen(USUAL) &&
+	      memcmp(zbl_menu_result(&boot_menu)->text, USUAL, strlen(USUAL)) == 0, "the usual text byte for byte");
+
+	once_world("settings of one start, the kernel in use", USUAL, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_ENTER(40);
+	run(500);
+	check(boot_menu.screen == ZBL_MENU_KERNEL && boot_menu.listed, "the kernels are listed");
+	zbl_menu_page(&boot_menu, &page);
+	in_use = 0;
+	for (index = 0; index < page.rows; index++) {
+		zbl_menu_row(&boot_menu, index, &row);
+		if (strncmp(row.detail, "in use", 6) != 0)
+			continue;
+		in_use++;
+		check(strcmp(row.name, "vmunix") == 0, "the usual kernel is in use");
+	}
+	check(in_use == 1, "one kernel is in use");
+
+	/* Settings of one start that cannot be used leave the usual ones, and no word on the menu. */
+	once_world("broken settings of one start", USUAL, "kernel=vmunix-2\njunk line\n");
+	KEY_PLAIN(30);
+	KEY_ENTER(60);
+	run(5000);
+	check(pictures_allocated == 2, "the menu was opened");
+	check(boot_menu.machine->notice == 0, "no notice");
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check_once_taken(USUAL);
+
+	/* A refused zedbsd.cfg keeps neither the row nor the countdown from the settings of one start. */
+	once_world("a refused zedbsd.cfg, Start zedBSD", twice, ONCE_TEXT);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	run(5000);
+	check_booted(2, "panic.wait=7");
+	check_once_taken(twice);
+
+	once_world("a refused zedbsd.cfg, sixty seconds", twice, ONCE_TEXT);
+	KEY_PLAIN(10);
+	run(10000);
+	check_booted(2, "panic.wait=7");
+
+	/* A start that fails tells what was tried, and is not tried again: Start zedBSD and leaving start the usual one. */
+	once_world("settings of one start that fail", USUAL, once_nothing);
+	key(300, 'z', 0);
+	run(2000);
+	check_failed("The kernel /nothing was not found on the EFI partition.", once_nothing);
+	check_once_taken(USUAL);
+
+	once_world("settings of one start that fail, Start zedBSD", USUAL, once_nothing);
+	KEY_ESC(200);
+	KEY_ENTER(210);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+	check(boot_menu.machine->notice == 0, "no notice after the failure");
+	check(pictures_allocated == 2, "the menu was opened once");
+
+	once_world("settings of one start that fail, then leaving", USUAL, once_nothing);
+	KEY_ESC(200);
+	KEY_ESC(210);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+
+	/* The menu opened before the failure gives way to a new one. */
+	once_world("Start zedBSD that fails, then Start zedBSD", USUAL, once_nothing);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	KEY_ESC(200);
+	KEY_ENTER(210);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 4, "the menu was opened twice");
+
+	/* Another choice that fails leaves the settings of one start to be started. */
+	once_world("another choice that fails, then Start zedBSD", USUAL, ONCE_TEXT);
+	remove_entry("vmunix");
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	KEY_ESC(300);
+	KEY_ENTER(310);
+	run(5000);
+	check_booted(2, "panic.wait=7");
+
+	/* Without usual settings there is nothing left for Start zedBSD, and leaving comes back. */
+	once_world("settings of one start that fail, a refused zedbsd.cfg", twice, once_nothing);
+	KEY_ESC(200);
+	KEY_ENTER(210);
+	KEY_ESC(220);
+	run(2000);
+	check_failed("The kernel /nothing was not found on the EFI partition.", once_nothing);
+	check(pictures_allocated == 4, "the failure screen came back");
+
+	once_world("settings of one start that fail, Start once", USUAL, once_nothing);
+	KEY_DOWN(200);
+	KEY_ENTER(210);
+	for (index = 220; index <= 250; index += 10)
+		KEY_DOWN((unsigned)index);
+	KEY_ENTER(260);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+}
+
+/* Runs the machine again after its restart, as the firmware would, and it starts the usual settings. */
+static void
+check_restarted(void)
+{
+	unsigned index;
+
+	check(ran == RUN_RESET && resets == 1 && reset_type == EfiResetCold, "the machine restarts once");
+	check(find_entry("zedonce.cfg") == 0, "the settings of one start are used up");
+	check_clean();
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (page_records[index].used) {
+			(void)munmap(page_records[index].address, page_records[index].amount * PAGE_SIZE);
+			page_records[index].used = 0;
+		}
+	}
+	memset(&root_partition, 0, sizeof(root_partition));
+	memset(&boot_menu, 0, sizeof(boot_menu));
+	open_files = 0;
+	picture_budget = 1000;
+	gop.Blt = fake_blt;
+	gop_absent = 0;
+	script_count = 0;
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(strstr(boot_parameters, "panic.wait") == 0, "no line of the one start's");
+}
+
+/* A failed start of settings of one start restarts an untouched machine, and only that. */
+static void
+test_once_restart(void)
+{
+	static const char once_nothing[] = "kernel=nothing\n" TAIL_A "panic.wait=7\n";
+	static const char once_video[] = "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1600x900\n";
+	static const char nothing_text[] = "The kernel /nothing was not found on the EFI partition.";
+	unsigned way;
+	unsigned at;
+
+	once_world("an untouched failure restarts", USUAL, once_nothing);
+	run(30000);
+	check(stall_calls >= 3000U && stall_calls < 3200U, "sixty seconds passed");
+	check(strcmp(reset_words, "Restarting...") == 0 && reset_words_shown, "the screen says so");
+	check_restarted();
+
+	once_world("an untouched video mode failure restarts", USUAL, once_video);
+	run(30000);
+	check_restarted();
+
+	/* The key that opened the menu was before the failure: nobody may be there now. */
+	once_world("Start zedBSD that fails restarts", USUAL, once_nothing);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	run(30000);
+	check_restarted();
+
+	once_world("a key ends the countdown", USUAL, once_nothing);
+	key(3000, 'z', 0);
+	run(30000);
+	check_failed(nothing_text, once_nothing);
+	check(resets == 0 && boot_menu.note[0] == '\0', "no restart, and no word of one");
+
+	once_world("a chosen start that fails waits", USUAL, once_nothing);
+	kernel_read_failures = 1;
+	KEY_ESC(200);
+	KEY_ENTER(210);
+	run(30000);
+	check_failed("The kernel /vmunix cannot be used: Read ELF segment.", USUAL);
+	check(resets == 0, "no restart");
+
+	once_world("a firmware that does not restart", USUAL, once_nothing);
+	reset_returns = 1;
+	run(30000);
+	check(ran == RUN_GAVE_UP && resets == 1, "one try, then the menu waits");
+	check(strcmp(boot_menu.refusal, "The firmware did not do it. Use the power button.") == 0, "the menu says so");
+
+	/* Without a screen for the menu the words are on the console. */
+	for (way = 0; way < 4; way++) {
+		for (at = 0; at < 2; at++) {
+			once_world(at == 0 ? "no menu: a restart" : "no menu: a firmware that does not restart", USUAL, once_nothing);
+			reset_returns = (int)at;
+			if (way == 0)
+				picture_budget = 0;
+			else if (way == 1)
+				gop.Blt = 0;
+			else if (way == 2)
+				gop_absent = 1;
+			else {
+				/* A stop after the kernel was loaded. */
+				set_text("zedonce.cfg", ONCE_TEXT);
+				system_table.NumberOfTableEntries = 0;
+			}
+			run(30000);
+			system_table.NumberOfTableEntries = 1;
+			check(strstr(console_text, way == 3 ? "Locate ACPI RSDP: 0x" : "Open configured kernel: 0x") != 0, "the words of the stop");
+			check(strstr(console_text, "loader: restarting with the usual settings in 60 seconds\r\n") != 0, "the words of the restart");
+			check(stall_calls >= 60U && stall_calls < 200U, "sixty stalls of a second");
+			if (at == 0)
+				check_restarted();
+			else
+				check(ran == RUN_HALTED && resets == 1, "the machine stops when it cannot restart");
+		}
+	}
+}
+
 /* A machine that cannot show the menu stops with the words it stopped with before. */
 static void
 stopped_case(const char *name, int way, int what, const char *line)
@@ -2440,7 +2752,7 @@ stopped_case(const char *name, int way, int what, const char *line)
 	else
 		set_text("zedbsd.cfg", "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1600x900\n");
 	run(5000);
-	check(ran == RUN_HALTED, "the machine stops");
+	check(ran == RUN_HALTED && resets == 0, "the machine stops");
 	check(strstr(console_text, line) != 0, "the words of the stop");
 	if (strstr(console_text, line) == 0)
 		printf("  got \"%s\"\n", console_text);
@@ -2599,6 +2911,8 @@ main(int argc, char **argv)
 	test_failure_starts();
 	test_failures_again();
 	test_failure_screen();
+	test_once();
+	test_once_restart();
 	test_no_menu();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);

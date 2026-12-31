@@ -175,6 +175,18 @@ struct loader_context {
 	int partitions_found;
 
 	/*
+	 * This start is of the one-time configuration, whose text once_settings
+	 * holds; 0 again once that failed.
+	 */
+	int once_used;
+
+	/*
+	 * The one-time configuration failed and nobody has touched a key since:
+	 * the machine restarts by itself, into the usual settings.
+	 */
+	int once_failed;
+
+	/*
 	 * The boot menu is made and keeps its choices; leaving it makes the
 	 * next one anew.
 	 */
@@ -307,7 +319,7 @@ static uint8_t boot_sector[BOOT_SECTOR_BUFFER] __attribute__((aligned(BOOT_SECTO
  */
 static uint8_t once_buffer[CONFIG_READ_BUFFER];
 
-/* The one-time configuration's text, to take its menu.wait=. */
+/* The one-time configuration's text, for its menu.wait= and for the boot menu to start. */
 static struct zbl_config once_settings;
 
 /* The configuration as parsed, before any boot key rewrote it. */
@@ -404,6 +416,7 @@ static void console_hex64(struct loader_context *context, const char *label, uin
 static void start_kernel(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, enum start_failure kind, struct loader_failure *failure, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, int framebuffer_present, struct zbl_elf64_plan *plan, EFI_PHYSICAL_ADDRESS *kernel_address, UINTN *kernel_pages);
 static enum start_failure usual_start(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, int framebuffer_present, unsigned *held, int typed, int again, struct loader_failure *failure);
 static void show_chosen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const struct zbl6_framebuffer *framebuffer, int framebuffer_present);
+static int once_tried(const struct loader_context *context);
 static enum start_failure configuration_failure(void);
 static void failure_text(enum start_failure kind, const struct loader_failure *failure, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, char *text, UINTN size);
 static void kernel_failure_text(const struct loader_failure *failure, const struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, char *text, UINTN size, UINTN *at);
@@ -564,6 +577,8 @@ efi_main(
 	context.menu_asked = 0;
 	context.partitions_found = 0;
 	context.menu_ready = 0;
+	context.once_used = 0;
+	context.once_failed = 0;
 	tried_known = 0;
 	boot = context.boot;
 	console_ascii(&context, "loader: starting the UEFI loader\n");
@@ -1387,9 +1402,31 @@ start_kernel(
 		tried = 0;
 		if (tried_known)
 			tried = &tried_configuration;
+
+		/*
+		 * A one-time configuration that failed is not tried again: the menu
+		 * and leaving it go on from the usual settings, when they can be used.
+		 */
+		context->once_failed = once_tried(context);
+		if (context->once_failed) {
+			tried = &once_settings;
+			context->once_used = 0;
+			context->menu_ready = 0;
+			status = use_chosen_configuration(context, discovered, configuration);
+			configured = 0;
+			if (!EFI_ERROR(status)) {
+				configured = 1;
+				byte_copy(&unchanged_configuration, configuration, sizeof(unchanged_configuration));
+				byte_copy(&unchanged_root_files, &discovered->root_files, sizeof(unchanged_root_files));
+				byte_copy(&unchanged_tried, &tried_configuration, sizeof(unchanged_tried));
+			}
+		}
 		action = run_menu(context, discovered, configuration, gop, framebuffer, mapping, reason, tried);
 		if (action == ZBL_MENU_NONE)
 			fail_discovered(context, discovered, failure->operation, failure->status);
+
+		/* Somebody is there: the menu ends only by a key. */
+		context->once_failed = 0;
 
 		/* What was chosen starts as a menu's choice does. */
 		if (action == ZBL_MENU_BOOT) {
@@ -1531,6 +1568,28 @@ show_chosen(
 					      "kmsg=console");
 	if (console_asked && !logo_shown)
 		console_flush(context);
+}
+
+/* Reports whether what was tried is the one-time configuration this start is of. */
+static int
+once_tried(
+	const struct loader_context *context)
+{
+	uint64_t tried;
+	uint64_t once;
+
+	/* Any other start has none. */
+	if (!context->once_used)
+		return 0;
+
+	/* Compares the texts by their hashes; the menu may have started another one. */
+	tried = zbl_boot_hash(tried_configuration.text, tried_configuration.size);
+	once = zbl_boot_hash(once_settings.text, once_settings.size);
+	if (tried != once)
+		return 0;
+
+	/* It is the one-time configuration. */
+	return 1;
 }
 
 /* Tells which failure the configuration files left the start in, by what zedbsd.cfg was found to be. */
@@ -1793,6 +1852,8 @@ run_menu(
 	action = ZBL_MENU_DRAW;
 	if (reason != 0)
 		action = zbl_menu_fail(&boot_menu, reason, tried);
+	if (context->once_failed)
+		zbl_menu_restart_count(&boot_menu);
 
 	/* Shows it until what it chose can be started, or it is left. */
 	for (;;) {
@@ -1828,10 +1889,11 @@ machine_fill(
 	const struct discovered_volume *discovered)
 {
 	const struct zbl_config *saved;
+	const struct zbl_config *started;
 	const struct zbl_config *before;
 	const char *notice;
 
-	/* The settings the start would use; else the usual file's text when it was refused. */
+	/* The usual settings of the start; else the usual file's text when it was refused. */
 	saved = zbl_uefi_settings_chosen(&boot_settings);
 	if (saved == 0 && boot_settings.files.zedbsd == ZBL_BOOT_FILE_REJECTED)
 		saved = &boot_settings.zedbsd;
@@ -1850,6 +1912,17 @@ machine_fill(
 	else if (boot_settings.choice.trial_unused)
 		notice = "The settings saved before did not start zedBSD. The usual ones are used.";
 
+	/*
+	 * A one-time configuration, whose file is gone already, is what this
+	 * start is of.  The choices are still made from the usual settings, so
+	 * that it is never saved as them.
+	 */
+	started = 0;
+	if (context->once_used) {
+		started = &once_settings;
+		notice = "zedonce.cfg is used this time. Start zedBSD uses it.";
+	}
+
 	/* The boot partition's own PARTUUID, when it has one. */
 	boot_machine.partuuid = 0;
 	if (discovered->path.style == ZBL_UEFI_PARTITION_GPT) {
@@ -1862,6 +1935,7 @@ machine_fill(
 	boot_machine.uuid = discovered->uuid;
 	boot_machine.notice = notice;
 	boot_machine.saved = saved;
+	boot_machine.started = started;
 	boot_machine.before = before;
 	boot_machine.usual = boot_settings.files.zedbsd;
 	boot_machine.list = &boot_menu_list;
@@ -2426,7 +2500,11 @@ console_status(
 	console_ascii(context, message);
 }
 
-/* Reports the operation that failed and stops the machine. */
+/*
+ * Reports the operation that failed and stops the machine.  A start of the
+ * one-time configuration restarts it after a time to read the words, since
+ * its next start is a usual one.
+ */
 static void __attribute__((noreturn))
 fail_status(
 	struct loader_context *context,
@@ -2436,6 +2514,13 @@ fail_status(
 	/* What was kept back is shown before the error that stops the boot, over the logo too. */
 	console_flush(context);
 	console_status(context, operation, status);
+	if (context->once_used || context->once_failed) {
+		console_ascii(context, "loader: restarting with the usual settings in 60 seconds\n");
+		hold_screen(context, ZBL_MENU_SECONDS);
+		zbl_uefi_reset_system(context->system, ZBL_UEFI_RESET_RESTART);
+	}
+
+	/* Nothing else can be done. */
 	halt();
 }
 
@@ -3896,9 +3981,11 @@ load_selected_configuration(
 			/* Holds the reason on the screen before the next screen replaces it. */
 			hold_screen(context, hold_seconds);
 		} else {
-			/* The wait the one-time file asks for. */
-			if (zbl_config_load(&once_settings, once_buffer, once_size) == ZBL_CONFIG_OK)
+			/* The wait the one-time file asks for, and its text for the boot menu. */
+			if (zbl_config_load(&once_settings, once_buffer, once_size) == ZBL_CONFIG_OK) {
 				context->wait_seconds = zbl_config_wait(&once_settings);
+				context->once_used = 1;
+			}
 
 			console_ascii(context, "loader: zedonce.cfg is booted this time\n");
 		}
