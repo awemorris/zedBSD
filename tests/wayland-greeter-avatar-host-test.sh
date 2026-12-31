@@ -16,7 +16,7 @@ cd "$ROOT" || exit 1
 
 # The parts of the compositor the drawing of the card does not reach are left unresolved.
 $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
-    tests/wayland-greeter-avatar-host-test.c userland/desktop/wayland/text-wrap.c \
+    tests/wayland-greeter-avatar-host-test.c userland/desktop/wayland/text-wrap.c userland/desktop/wayland/pin-words.c \
     -o "$WORK/test" -lm ||
 	{ echo "build: FAIL"; echo FAIL; exit 1; }
 

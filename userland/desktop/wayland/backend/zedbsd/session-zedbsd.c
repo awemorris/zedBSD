@@ -13,13 +13,13 @@
  * options.session_descriptor).  Every message is a line:
  *
  *   READY                   GO: the display may be taken
- *   STYLES name             STYLES password[ pin][ fido2] (login screen; a
- *                           session's STYLES has no name)
+ *   STYLES name             STYLES password[ pin|secure-pin][ fido2] (login
+ *                           screen; a session's STYLES has no name)
  *   AUTH name style         then the secret's line: OK, the user is in;
  *                           FAIL reason; ERROR (login screen)
  *   UNLOCK style            then the secret's line: OK; FAIL reason (a
  *                           session's lock screen)
- *   ENROLLED                ENROLLED pin=0|1 fido2=N[ key=REF/LABEL...]
+ *   ENROLLED                ENROLLED pin=0|1|3 fido2=N[ key=REF/LABEL...]
  *                           (a session; the label's bytes in hexadecimal)
  *   ENROLL pin / REMOVE pin then the password's line (and the PIN's for
  *                           ENROLL): OK; FAIL reason (a session)
@@ -605,6 +605,20 @@ kl_backend_session_enrolled_get(
 	/* The last answer. */
 	*pin = backend->session_pin;
 	*keys = backend->session_keys;
+}
+
+/*
+ * Tells whether the machine has a security chip that may keep a Secure PIN.
+ * No screen offers to make one yet, so the machine is told to have none.
+ */
+int
+kl_backend_session_chip(
+	const struct kl_backend *backend)
+{
+	(void)backend;
+
+	/* None, as far as a screen is told. */
+	return 0;
 }
 
 /*
@@ -2101,13 +2115,16 @@ session_take_styles(
 			rest++;
 		}
 
-		/* The password, the PIN, or a security key. */
+		/* The password, the PIN, the Secure PIN (a PIN of its own kind), or a security key. */
 		same = strcmp(word, "password");
 		if (same == 0)
 			styles |= KL_BACKEND_STYLE_PASSWORD;
 		same = strcmp(word, "pin");
 		if (same == 0)
 			styles |= KL_BACKEND_STYLE_PIN;
+		same = strcmp(word, "secure-pin");
+		if (same == 0)
+			styles |= KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN;
 		same = strcmp(word, "fido2");
 		if (same == 0)
 			styles |= KL_BACKEND_STYLE_KEY;
@@ -2120,7 +2137,7 @@ session_take_styles(
 	backend->session_styles = styles;
 }
 
-/* Takes ENROLLED's list ("pin=1 fido2=2 key=REF/LABEL ..."): whether a PIN is set, the number of keys and the keys. */
+/* Takes ENROLLED's list ("pin=1 fido2=2 key=REF/LABEL ..."): the PIN there is, the number of keys and the keys. */
 static void
 session_take_enrolled(
 	struct kl_backend *backend,
@@ -2143,10 +2160,12 @@ session_take_enrolled(
 		keys = 0U;
 	}
 
-	/* What is enrolled, kept. */
-	backend->session_pin = 0U;
-	if (pin != 0U)
-		backend->session_pin = 1U;
+	/* What is enrolled, kept: 3 is the Secure PIN, any other number but 0 a PIN. */
+	backend->session_pin = KL_BACKEND_PIN_NONE;
+	if (pin == 3U)
+		backend->session_pin = KL_BACKEND_PIN_SECURE;
+	else if (pin != 0U)
+		backend->session_pin = KL_BACKEND_PIN_SET;
 	backend->session_keys = keys;
 
 	/* The key's options: asked unless said otherwise. */

@@ -14,6 +14,11 @@
  * that leads to the same file: the same partition and file, or the whole disk
  * the loader was loaded from when the loader is the default file.
  *
+ * Entries of one partition and file, as a firmware makes beside an entry of
+ * the system's own, are offered once: the first of them that has a name, else
+ * the first.  Two that both carry data of their own, and not the same, are two
+ * starts and both offered.
+ *
  * Variables are data from outside: every length is checked before the bytes
  * it covers are read, and an entry that is not sound is passed over.
  *
@@ -25,6 +30,8 @@
 
 #include "partitions.h"
 #include "volume-discovery.h"
+
+#include "bootloader/common/boot-choice.h"
 
 /* The sizes of a load option's parts before the description. */
 #define LOAD_OPTION_HEADER		6U
@@ -51,7 +58,7 @@
 #define MESSAGING_URI			0x18U
 
 /* The HD() node: its size and where its fields lie. */
-#define HARD_DRIVE_SIZE			42U
+#define HARD_DRIVE_SIZE			ZBL_UEFI_HARD_DRIVE_NODE_SIZE
 #define HARD_DRIVE_NUMBER		4U
 #define HARD_DRIVE_SIGNATURE		24U
 #define HARD_DRIVE_SIGNATURE_TYPE	41U
@@ -69,13 +76,18 @@ static CHAR16 order_name[] = { 'B', 'o', 'o', 't', 'O', 'r', 'd', 'e', 'r', 0 };
 static CHAR16 current_name[] = { 'B', 'o', 'o', 't', 'C', 'u', 'r', 'r', 'e', 'n', 't', 0 };
 static CHAR16 next_name[] = { 'B', 'o', 'o', 't', 'N', 'e', 'x', 't', 0 };
 
-/* A load option: its attributes, the units of its name and its first device path instance. */
+/*
+ * A load option: its attributes, the units of its name, its first device path
+ * instance, and the size and hash of the data after its paths.
+ */
 struct load_option {
 	uint32_t attributes;
 	const uint8_t *description;
 	size_t description_units;
 	const uint8_t *path;
 	size_t path_size;
+	size_t data_size;
+	uint64_t data_hash;
 };
 
 /*
@@ -102,7 +114,10 @@ static const uint8_t *hard_drive_node(const uint8_t *path, size_t size);
 static int partition_same(const uint8_t *left, const uint8_t *right);
 static int load_option_parse(const uint8_t *value, size_t size, struct load_option *option);
 static int number_listed(const struct zbl_uefi_entries *entries, size_t before, uint16_t number);
-static void entry_name(const struct load_option *option, uint16_t number, char *name);
+static const uint8_t *entry_start(const struct load_option *option, CHAR16 *file);
+static unsigned entry_listed(const struct zbl_uefi_entries *entries, const uint8_t *partition, const struct load_option *option);
+static void target_keep(struct zbl_uefi_entry_target *target, const uint8_t *partition, const CHAR16 *file, const struct load_option *option, int named);
+static int entry_name(const struct load_option *option, uint16_t number, char *name);
 static const char *entry_kind(const uint8_t *path, size_t size);
 static void number_name(uint16_t number, CHAR16 *name);
 
@@ -121,6 +136,8 @@ zbl_uefi_entries_find(
 	struct own_image own;
 	struct load_option option;
 	struct zbl_menu_other *other;
+	const uint8_t *partition;
+	char shown[ZBL_MENU_ROW_NAME_SIZE];
 	EFI_GET_VARIABLE get;
 	EFI_STATUS status;
 	UINT32 attributes;
@@ -128,9 +145,12 @@ zbl_uefi_entries_find(
 	size_t index;
 	size_t listed;
 	uint16_t number;
+	unsigned place;
+	unsigned at;
 	int sound;
 	int is_own;
 	int repeated;
+	int named;
 
 	/* Nothing is offered yet. */
 	entries->count = 0U;
@@ -181,18 +201,30 @@ zbl_uefi_entries_find(
 		if (is_own)
 			continue;
 
-		/* One more than the room marks the list as cut. */
-		if (entries->count == ZBL_MENU_OTHER_MAX) {
+		/* Looks for an entry kept before that starts the same thing. */
+		named = entry_name(&option, number, shown);
+		partition = entry_start(&option, entries->file);
+		place = entry_listed(entries, partition, &option);
+
+		/* Such an entry gives way only to a name it lacks; a new one needs room. */
+		if (place != entries->count) {
+			if (entries->targets[place].named || !named)
+				continue;
+		} else if (place == ZBL_MENU_OTHER_MAX) {
+			/* One more than the room marks the list as cut. */
 			entries->cut = 1;
 			break;
 		}
 
-		/* Keeps the entry's number, name and kind. */
-		other = &entries->table[entries->count];
+		/* Keeps the entry's number, name and kind, and what it starts. */
+		other = &entries->table[place];
 		other->number = number;
-		entry_name(&option, number, other->name);
+		for (at = 0U; at < ZBL_MENU_ROW_NAME_SIZE; at++)
+			other->name[at] = shown[at];
 		other->kind = entry_kind(option.path, option.path_size);
-		entries->count++;
+		target_keep(&entries->targets[place], partition, entries->file, &option, named);
+		if (place == entries->count)
+			entries->count++;
 	}
 }
 
@@ -639,6 +671,10 @@ load_option_parse(
 	if (option->path_size == 0U)
 		return 0;
 
+	/* What follows all the paths is the data the started program is given. */
+	option->data_size = size - position - path_length;
+	option->data_hash = zbl_boot_hash(option->path + path_length, option->data_size);
+
 	/* Succeeded: the parts are sound. */
 	return 1;
 }
@@ -665,11 +701,117 @@ number_listed(
 }
 
 /*
+ * Finds what an entry starts: its HD() node, or 0 when it names no partition
+ * or too long a file, and in file the file, the default one when it names none.
+ */
+static const uint8_t *
+entry_start(
+	const struct load_option *option,
+	CHAR16 *file)
+{
+	const uint8_t *partition;
+	size_t index;
+	int found;
+
+	/* Only an entry of a partition can start what another one starts. */
+	partition = hard_drive_node(option->path, option->path_size);
+	if (partition == 0)
+		return 0;
+	found = path_file(option->path, option->path_size, file);
+	if (found < 0)
+		return 0;
+
+	/* A path without a file starts the default one. */
+	if (found == 0) {
+		for (index = 0U; index < sizeof(default_file); index++)
+			file[index] = (CHAR16)default_file[index];
+	}
+
+	/* Reports the partition. */
+	return partition;
+}
+
+/*
+ * Finds the kept entry of the partition, the file of entries->file and data
+ * that do not tell the two apart, or gives entries->count.
+ */
+static unsigned
+entry_listed(
+	const struct zbl_uefi_entries *entries,
+	const uint8_t *partition,
+	const struct load_option *option)
+{
+	const struct zbl_uefi_entry_target *target;
+	unsigned place;
+	int same;
+
+	/* An entry without a partition is like no other. */
+	if (partition == 0)
+		return entries->count;
+
+	/* Compares each kept entry's partition, then its file, then the data. */
+	for (place = 0U; place < entries->count; place++) {
+		target = &entries->targets[place];
+		if (!target->known)
+			continue;
+		same = partition_same(partition, target->partition);
+		if (!same)
+			continue;
+		same = file_same(entries->file, target->file);
+		if (!same)
+			continue;
+
+		/* Data of both that differ make two starts, as of one kernel with two command lines. */
+		if (option->data_size != 0U && target->data_size != 0U) {
+			if (option->data_size != target->data_size)
+				continue;
+			if (option->data_hash != target->data_hash)
+				continue;
+		}
+
+		/* Reports the one that starts the same. */
+		return place;
+	}
+
+	/* None starts it. */
+	return entries->count;
+}
+
+/* Keeps what an entry starts; partition is 0 when it is not to be compared. */
+static void
+target_keep(
+	struct zbl_uefi_entry_target *target,
+	const uint8_t *partition,
+	const CHAR16 *file,
+	const struct load_option *option,
+	int named)
+{
+	size_t index;
+
+	/* What the name is worth counts for every entry. */
+	target->named = named;
+	target->data_size = option->data_size;
+	target->data_hash = option->data_hash;
+	target->known = 0;
+	if (partition == 0)
+		return;
+
+	/* Copies the node and the file, which the next entry's reading overwrites. */
+	for (index = 0U; index < sizeof(target->partition); index++)
+		target->partition[index] = partition[index];
+	for (index = 0U; index < ZBL_UEFI_ENTRY_FILE_MAX - 1U && file[index] != 0U; index++)
+		target->file[index] = file[index];
+	target->file[index] = 0U;
+	target->known = 1;
+}
+
+/*
  * Writes the name an entry is shown with: its printable ASCII as it is, one
  * '?' for each run of anything else, without blanks at the ends.  A name with
- * no letter or digit gives way to the entry's number.
+ * no letter or digit gives way to the entry's number; returns whether the
+ * description gave the name.
  */
-static void
+static int
 entry_name(
 	const struct load_option *option,
 	uint16_t number,
@@ -723,7 +865,7 @@ entry_name(
 			meaning = 1;
 	}
 	if (meaning)
-		return;
+		return 1;
 
 	/* Otherwise the number says which entry it is, as its variable is named. */
 	for (at = 0U; numbered[at] != '\0'; at++)
@@ -731,6 +873,9 @@ entry_name(
 	for (index = 0U; index < 4U; index++)
 		name[at + index] = digits[(number >> (12U - index * 4U)) & 0xfU];
 	name[at + 4U] = '\0';
+
+	/* The number names it. */
+	return 0;
 }
 
 /* Names what kind of thing an entry starts, or gives an empty text. */

@@ -1105,10 +1105,21 @@ expr_this(
 	struct js_function_compiler *fc,
 	uint32_t target)
 {
+	uint16_t flags;
+
 	/* An arrow function reads the this of the function around it. */
 	if ((fc->info->node->flags & JS_FLAG_ARROW) != 0U && !fc->info->program) {
 		js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, target);
 		return;
+	}
+
+	/* So does a direct eval's code that may call super(), which binds it. */
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
+		flags = vm_string_at(fc->compiler->eval_record, 0);
+		if ((flags & VM_EVAL_RECORD_SUPER_CALL) != 0U) {
+			js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, target);
+			return;
+		}
 	}
 
 	/* Any other function its own (which its arrow functions' super(...) may have bound). */
@@ -1220,6 +1231,12 @@ expr_super_call(
 		return;
 	}
 
+	/* So does a direct eval's code, for the constructor around its call. */
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
+		expr_super_call_shared(fc, node, target);
+		return;
+	}
+
 	/* Else only a derived class's constructor itself. */
 	if (fc->info->class_node == NULL || fc->info->class_node->first == NULL)
 		js_compile_unsupported(fc->compiler, node, "super outside a derived class's constructor");
@@ -1251,10 +1268,11 @@ expr_super_call(
 
 /*
  * Compiles super(...) where the constructor's this is kept in the hidden
- * binding: in an arrow function inside a derived class's constructor, and in
- * that constructor itself.  The parent constructs with the constructor's
- * function and new.target; then, unless this is bound already, the object
- * becomes this and the instance fields are defined on it.
+ * binding: in an arrow function inside a derived class's constructor, in a
+ * direct eval's code there, and in that constructor itself.  The parent
+ * constructs with the constructor's function and new.target; then, unless
+ * this is bound already, the object becomes this and the instance fields
+ * are defined on it.
  */
 static void
 expr_super_call_shared(

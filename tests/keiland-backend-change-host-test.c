@@ -56,6 +56,7 @@ static unsigned test_session_count;
 static unsigned test_write_short;
 
 static void check(int condition, const char *what, ...) __attribute__((format(printf, 2, 3)));
+static void test_secure_pin(void);
 
 ssize_t __real_write(int descriptor, const void *bytes, size_t size);
 
@@ -568,6 +569,58 @@ test_flow(
 	check(status == EINVAL, "cancel NULL: %d", status);
 }
 
+/* The styles and what is enrolled, with a Secure PIN. */
+static void
+test_secure_pin(
+	void)
+{
+	static const struct {
+		const char *line;
+		unsigned pin;
+	} enrolled[] = {
+		{ "ENROLLED pin=0 fido2=0 key-pin=1 key-touch=1 methods=7\n", KL_BACKEND_PIN_NONE },
+		{ "ENROLLED pin=1 fido2=0 key-pin=1 key-touch=1 methods=7\n", KL_BACKEND_PIN_SET },
+		{ "ENROLLED pin=3 fido2=0 key-pin=1 key-touch=1 methods=7\n", KL_BACKEND_PIN_SECURE },
+		{ "ENROLLED pin=7 fido2=0 key-pin=1 key-touch=1 methods=7\n", KL_BACKEND_PIN_SET }
+	};
+	static const struct {
+		const char *line;
+		unsigned styles;
+	} styles[] = {
+		{ "STYLES password secure-pin fido2\n",
+		  KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN | KL_BACKEND_STYLE_KEY },
+		{ "STYLES secure-pin\n", KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_SECURE_PIN },
+		{ "STYLES password pin\n", KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN }
+	};
+	unsigned got;
+	unsigned pin;
+	unsigned keys;
+	size_t index;
+	int status;
+
+	/* A secure-pin is a PIN that is the Secure PIN. */
+	for (index = 0U; index < sizeof(styles) / sizeof(styles[0]); index++) {
+		fresh();
+		status = kl_backend_session_styles(&test_backend, NULL);
+		check(status == 0, "styles %zu: %d", index, status);
+		(void)peer_read();
+		say(styles[index].line);
+		got = kl_backend_session_styles_get(&test_backend);
+		check(got == styles[index].styles, "styles %zu: %u", index, got);
+	}
+
+	/* pin=3 is the Secure PIN; any other number but 0 is a PIN. */
+	for (index = 0U; index < sizeof(enrolled) / sizeof(enrolled[0]); index++) {
+		fresh();
+		status = kl_backend_session_enrolled(&test_backend);
+		check(status == 0, "enrolled %zu: %d", index, status);
+		(void)peer_read();
+		say(enrolled[index].line);
+		kl_backend_session_enrolled_get(&test_backend, &pin, &keys);
+		check(pin == enrolled[index].pin, "enrolled %zu: pin %u", index, pin);
+	}
+}
+
 int
 main(
 	void)
@@ -575,6 +628,7 @@ main(
 	test_requests();
 	test_answers_read();
 	test_flow();
+	test_secure_pin();
 	printf("keiland-backend-change-host-test: %u checks, %u failed\n", test_passed + test_failed, test_failed);
 	return test_failed != 0;
 }

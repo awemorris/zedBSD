@@ -901,6 +901,7 @@ test_keys(void)
 		{ 0, 0x0d, ZBL_MENU_KEY_ENTER, 0 },
 		{ 0, 0x0a, ZBL_MENU_KEY_ENTER, 0 },
 		{ 0, 0x08, ZBL_MENU_KEY_BACKSPACE, 0 },
+		{ 0, 0x09, ZBL_MENU_KEY_OTHER, 0 },
 		{ 0, 0x7f, ZBL_MENU_KEY_BACKSPACE, 0 },
 		{ 0, 0x1b, ZBL_MENU_KEY_ESCAPE, 0 },
 		{ 0, 0x20, ZBL_MENU_KEY_CHARACTER, ' ' },
@@ -946,7 +947,7 @@ test_keys(void)
 			uint16_t character;
 			char letter;
 		} controls[] = {
-			{ 0x01, 'a' }, { 0x03, 'c' }, { 0x09, 'i' }, { 0x15, 'u' }, { 0x19, 'y' }, { 0x1a, 'z' }
+			{ 0x01, 'a' }, { 0x03, 'c' }, { 0x15, 'u' }, { 0x19, 'y' }, { 0x1a, 'z' }
 		};
 
 		for (row = 0; row < sizeof(controls) / sizeof(controls[0]); row++) {

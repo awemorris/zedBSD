@@ -64,6 +64,30 @@ login_verify(
 	return -1;
 }
 
+/* Every name here has a password: the Secure PIN's path is login-passkey-host-test's. */
+int
+login_without_password(
+	const char *name)
+{
+	(void)name;
+	return 0;
+}
+
+/* Never asked for such a name; refuses. */
+int
+login_passkey_check(
+	const char *name,
+	uid_t uid,
+	char *secret,
+	const char **said)
+{
+	(void)name;
+	(void)uid;
+	(void)secret;
+	*said = NULL;
+	return 1;
+}
+
 /* Runs login on what was typed, and compares what reached the password check. */
 static void
 run_case(

@@ -9,7 +9,9 @@
  * passwd: changes a password (ws160-p001).
  *
  *   passwd [user]       asks on the terminal: the current password (unless
- *                       root runs it), the new one twice
+ *                       root runs it), the new one twice; an account
+ *                       without a password gives its Secure PIN or recovery
+ *                       code instead of the current password
  *   passwd -s [user]    reads the passwords from standard input, one a line,
  *                       without prompts: the current and the new one for
  *                       the caller's own password (root's current one is
@@ -21,15 +23,17 @@
  * Only root names another user.  The program is set-user-ID root; it uses
  * its privilege only to read and replace /etc/shadow (account.c), and the
  * account it changes is the caller's own (by the real user ID) unless the
- * caller is root.  A wrong current password costs two seconds.  Every
- * change and every refusal goes to the system log (auth).
+ * caller is root.  A wrong current password, Secure PIN or recovery code
+ * costs two seconds.  Every change and every refusal goes to the system log
+ * (auth).
  *
  * The exit status: 0 changed, 1 failed, 2 usage, 3 the current password
- * is wrong, 4 the new password is refused (too short, and so on), 5 the
- * two new passwords differ.
+ * (or the Secure PIN or recovery code) is wrong, 4 the new password is
+ * refused (too short, and so on), 5 the two new passwords differ.
  */
 
 #include "userland/base/common/account.h"
+#include "userland/base/login/passkey-check.h"
 #include "userland/base/login/verify.h"
 
 #include <errno.h>
@@ -72,6 +76,9 @@ main(
 	struct passwd *caller;
 	struct passwd *target;
 	const char *name;
+	const char *prompt;
+	const char *wrong;
+	const char *said;
 	uid_t real;
 	uid_t effective;
 	int status;
@@ -82,6 +89,7 @@ main(
 	int option;
 	int error;
 	int same;
+	int passwordless;
 
 	/* Descriptors 0 to 2 open, the log, the options. */
 	standard_descriptors();
@@ -152,18 +160,29 @@ main(
 	if (!batch)
 		printf("Changing the password of %s.\n", name);
 
-	/* The current password, unless root sets it. */
+	/* An account without a password gives its Secure PIN or recovery code; root sets it without either. */
+	passwordless = 0;
+	if (!by_root)
+		passwordless = login_without_password(name);
+	prompt = "Current password: ";
+	if (passwordless)
+		prompt = "Secure PIN or recovery code: ";
+
+	/* The current password (or what stands for it), unless root sets it. */
 	current[0] = '\0';
+	said = NULL;
 	if (!by_root || (batch && own)) {
-		error = read_secret(batch, "Current password: ", current, sizeof(current));
+		error = read_secret(batch, prompt, current, sizeof(current));
 		if (error != 0) {
 			fprintf(stderr, "passwd: no current password\n");
 			return PASSWD_FAILED;
 		}
 
-		/* login_verify erases what it is given: a copy is checked, the original kept for the rules (root's own is not checked). */
+		/* passkey judges a PIN or a code; login_verify erases what it is given, so a copy of a password is checked, the original kept for the rules (root's own is not checked). */
 		error = 0;
-		if (!by_root) {
+		if (passwordless) {
+			error = login_passkey_check(name, target->pw_uid, current, &said);
+		} else if (!by_root) {
 			memcpy(again, current, sizeof(again));
 			error = login_verify(name, again, &account, buffer, sizeof(buffer));
 			wipe(again, sizeof(again));
@@ -171,10 +190,21 @@ main(
 
 		/* A wrong one costs two seconds. */
 		if (error != 0) {
-			syslog(LOG_NOTICE, "refused: a wrong current password for %s", name);
+			wrong = "a wrong current password";
+			if (passwordless)
+				wrong = "a wrong Secure PIN or recovery code";
+			syslog(LOG_NOTICE, "refused: %s for %s", wrong, name);
 			wipe(current, sizeof(current));
 			sleep(PASSWD_WRONG_PAUSE);
-			fprintf(stderr, "passwd: the current password is wrong\n");
+
+			/* Says why it cannot be checked, when passkey says more than "wrong". */
+			if (said != NULL) {
+				fprintf(stderr, "passwd: %s\n", said);
+			} else if (passwordless) {
+				fprintf(stderr, "passwd: the Secure PIN or the recovery code is wrong\n");
+			} else {
+				fprintf(stderr, "passwd: the current password is wrong\n");
+			}
 			return PASSWD_WRONG;
 		}
 	}
@@ -202,9 +232,11 @@ main(
 		return PASSWD_MISMATCH;
 	}
 
-	/* The rules. */
+	/* The rules; an account without a password has no old one the new one could repeat. */
 	if (by_root) {
 		reason = account_password_check(fresh, NULL, 1);
+	} else if (passwordless) {
+		reason = account_password_check(fresh, NULL, 0);
 	} else {
 		reason = account_password_check(fresh, current, 0);
 	}
