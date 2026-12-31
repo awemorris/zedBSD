@@ -1842,6 +1842,8 @@ struct page {
 	int focus_ring_off;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
 	int space_armed;
+	/* Whether the last keydown the page heard was a repeat of a key held down (its default action may ask). */
+	int key_repeated;
 	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
 	int press_fixed;
 	/* The editing host a press with shift is moving the focus to, while it moves (NULL otherwise; only compared with, never followed). */

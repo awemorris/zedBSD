@@ -1969,8 +1969,9 @@ page_media_click(
 /*
  * Handles keyboard shortcuts for a focused <audio controls> or <video controls>
  * element: Space toggles playback and ArrowLeft/ArrowRight seek backward or
- * forward by MEDIA_AUDIO_KEY_SEEK_S seconds.  Keys held with Ctrl, Alt or Meta
- * are ignored.  Sets *handled to 1 when the media element consumes the key.
+ * forward by MEDIA_AUDIO_KEY_SEEK_S seconds.  A key held down repeats the seek,
+ * not the toggle.  Keys held with Ctrl, Alt or Meta are ignored.  Sets *handled
+ * to 1 when the media element consumes the key.
  */
 int
 page_media_key(
@@ -2029,6 +2030,10 @@ page_media_key(
 	media = media_find(page, element);
 	usable = media_audio_usable(media);
 	if (!usable)
+		return 0;
+
+	/* A Space held down toggled at its first press: its repeats do nothing more. */
+	if (is_space && page->key_repeated)
 		return 0;
 
 	/* Toggles play/pause on Space, or seeks on Left/Right when duration is finite. */
