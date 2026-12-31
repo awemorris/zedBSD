@@ -98,6 +98,7 @@ static void emit_returned_check(struct emit_state *state);
 static int emit_path(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
 static int emit_path_member(struct emit_state *state, const struct glsl_node *node, struct emit_path *path);
 static void emit_path_leaf(struct emit_state *state, struct emit_path *path);
+static int emit_holds_samplers(const struct glsl_type *type);
 static void emit_path_component(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
 static unsigned emit_sampler_count(struct emit_state *state, const struct glsl_node *node);
 static void emit_write_path(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
@@ -3641,6 +3642,26 @@ emit_path_leaf(
 	path->leaf = 0U;
 }
 
+/* Reports whether a type is a struct, or an array of structs, that holds samplers. */
+static int
+emit_holds_samplers(
+	const struct glsl_type *type)
+{
+	const struct glsl_type *element;
+	int contains;
+
+	/* An array is judged by its elements. */
+	element = type;
+	if (element->kind == GLSL_KIND_ARRAY)
+		element = element->element;
+	if (element->kind != GLSL_KIND_STRUCT)
+		return 0;
+
+	/* Succeeded: whether a member holds a sampler. */
+	contains = glsl_type_contains_sampler(element);
+	return contains;
+}
+
 /*
  * Adds a subscript of a path's swizzle (v.zyx[i]): a constant one leaves a
  * swizzle of that one component, a computed one is picked from the swizzle
@@ -5233,6 +5254,8 @@ emit_inline(
 	unsigned count;
 	unsigned units;
 	int status;
+	int holds;
+	int has_data;
 
 	/* A place for each argument, from the arena: inlined calls nest, and the stack is a thread's. */
 	function = node->function;
@@ -5248,13 +5271,20 @@ emit_inline(
 		values[count].id = 0U;
 		values[count].type = parameter->type;
 		units = glsl_type_sampler_units(parameter->type);
-		if (units == 0U && parameter->type->kind == GLSL_KIND_STRUCT && glsl_type_contains_sampler(parameter->type))
-			glsl_give_up(state->module->arena, "a struct with samplers is not passed to a function yet");
+		holds = emit_holds_samplers(parameter->type);
 		if (units != 0U || parameter->type->kind == GLSL_KIND_SAMPLER) {
 			/* A sampler, or an array of them, is passed as the variable itself. */
 			status = emit_path(state, argument, &paths[count]);
 			if (status != 0)
 				paths[count].base = 0U;
+		} else if (holds) {
+			/* A struct with samplers: its data is copied, its samplers stay the argument's uniforms. */
+			status = emit_path(state, argument, &paths[count]);
+			if (status != 0)
+				glsl_give_up(state->module->arena, GLSL_TOO_DEEP_PATH);
+			has_data = glsl_type_has_data(parameter->type);
+			if (has_data)
+				values[count] = emit_load(state, &paths[count]);
 		} else if (parameter->storage == GLSL_STORAGE_IN) {
 			values[count] = glsl_emit_expression(state, argument);
 		} else {
@@ -5295,6 +5325,18 @@ emit_inline(
 				parameter->image_unit = emit_image_unit(argument_nodes[index]);
 			}
 			continue;
+		}
+
+		/* A struct with samplers names the argument's; one of samplers only has no variable. */
+		holds = emit_holds_samplers(parameter->type);
+		if (holds) {
+			parameter->leaf = paths[index].leaf;
+			parameter->leaf_computed = paths[index].leaf_computed;
+			has_data = glsl_type_has_data(parameter->type);
+			if (!has_data) {
+				parameter->id = 0U;
+				continue;
+			}
 		}
 
 		/* Any other parameter is a variable of its own. */
