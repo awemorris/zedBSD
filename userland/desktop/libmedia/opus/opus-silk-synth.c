@@ -76,6 +76,8 @@ media_opus_silk_synthesize(
 	work.order = MEDIA_OPUS_SILK_ORDER_NARROW;
 	if (rate == 16000U)
 		work.order = MEDIA_OPUS_SILK_ORDER_WIDE;
+
+	/* Counts the samples of the frame. */
 	length = work.samples * frame->subframes;
 
 	/* The past goes in front of the frame's own samples; the residual starts empty. */
@@ -118,6 +120,7 @@ media_opus_silk_multiply(
 	int32_t a,
 	int32_t b)
 {
+	/* Reports the product without its lowest 16 bits. */
 	return (int32_t)(uint32_t)((uint64_t)((int64_t)a * b) >> 16);
 }
 
@@ -133,6 +136,7 @@ media_opus_silk_floor(
 	if (value >= 0)
 		return value >> places;
 
+	/* Reports the quotient of a negative value, rounded down. */
 	return -((-(value + 1)) >> places) - 1;
 }
 
@@ -146,9 +150,12 @@ media_opus_silk_sample(
 	/* The two ends of the range. */
 	if (value > INT16_MAX)
 		return INT16_MAX;
+
+	/* The lower end. */
 	if (value < INT16_MIN)
 		return INT16_MIN;
 
+	/* Reports the value, which fits. */
 	return (int16_t)value;
 }
 
@@ -182,6 +189,8 @@ opus_silk_gain_change(
 		for (place = start - (int)MEDIA_OPUS_SILK_ORDER_WIDE; place < start; place++)
 			work->filtered[place] = media_opus_silk_multiply(work->filtered[place], ratio);
 	}
+
+	/* Keeps the gain for the next subframe. */
 	past->gain = gain;
 
 	/* Only a voiced frame's LTP filter needs the residual of the past. */
@@ -235,6 +244,8 @@ opus_silk_rewhiten(
 		sum = (int64_t)work->output[place] * 4096;
 		for (k = 0; k < work->order; k++)
 			sum -= (int64_t)work->lpc[k] * work->output[place - (int)k - 1];
+
+		/* Takes what the filter did not predict, as a sample. */
 		whitened = media_opus_silk_sample(media_opus_silk_floor(sum + 2048, 12));
 		work->residual[place] = media_opus_silk_multiply(factor, whitened);
 	}
@@ -269,8 +280,12 @@ opus_silk_long_term(
 			predicted = 2;
 			for (k = 0; k < MEDIA_OPUS_SILK_TAPS; k++)
 				predicted += media_opus_silk_multiply(work->residual[back - (int)k], 128 * (int32_t)frame->ltp[subframe][k]);
+
+			/* Adds the prediction of the LTP filter. */
 			value += 2 * (int64_t)opus_silk_low(predicted);
 		}
+
+		/* Gives the LPC filter the subframe's sample. */
 		work->input[place] = opus_silk_low(value);
 		if (frame->voiced != 0)
 			work->residual[place] = opus_silk_low((int64_t)work->input[place] * 2);
@@ -300,11 +315,14 @@ opus_silk_short_term(
 	start = (int)(subframe * work->samples);
 	gain = frame->gain[subframe] / 64;
 
+	/* Filters each sample and applies the gain. */
 	for (place = start; place < start + (int)work->samples; place++) {
 		/* The prediction in Q10 from the values before, then this value in Q14. */
 		predicted = (int64_t)(work->order / 2U);
 		for (k = 0; k < work->order; k++)
 			predicted += media_opus_silk_multiply(work->filtered[place - (int)k - 1], work->lpc[k]);
+
+		/* Keeps the filter's new value. */
 		work->filtered[place] = opus_silk_low((int64_t)work->input[place] + 16 * (int64_t)opus_silk_low(predicted));
 
 		/* The sample: the value times the gain, rounded and limited. */
@@ -331,7 +349,11 @@ opus_silk_inverse(
 	error = opus_silk_low(((int64_t)536870912 - media_opus_silk_multiply(normal, quotient)) * 8);
 	value = (int64_t)quotient * 65536 + media_opus_silk_floor((int64_t)error * quotient, 16);
 
-	return opus_silk_scaled(value, 14 - (int)headroom);
+	/* The quotient takes the places the gain was moved up by. */
+	quotient = opus_silk_scaled(value, 14 - (int)headroom);
+
+	/* Reports the inverse, Q31. */
+	return quotient;
 }
 
 /* Gives the ratio of the previous Q16 gain to a new one, Q16. */
@@ -365,7 +387,11 @@ opus_silk_ratio(
 	if (places >= 32)
 		return 0;
 
-	return opus_silk_scaled(value, places);
+	/* The quotient takes the places the two gains were moved up by. */
+	quotient = opus_silk_scaled(value, places);
+
+	/* Reports the ratio, Q16. */
+	return quotient;
 }
 
 /* Gives the free bits below the sign bit of a positive value. */
@@ -382,6 +408,7 @@ opus_silk_headroom(
 		places++;
 	}
 
+	/* Reports the free bits. */
 	return places;
 }
 
@@ -397,11 +424,15 @@ opus_silk_scaled(
 	else
 		value *= (int64_t)1 << -places;
 
+	/* The upper end. */
 	if (value > INT32_MAX)
 		return INT32_MAX;
+
+	/* The lower end. */
 	if (value < INT32_MIN)
 		return INT32_MIN;
 
+	/* Reports the value, which fits. */
 	return (int32_t)value;
 }
 
@@ -410,5 +441,6 @@ static int32_t
 opus_silk_low(
 	int64_t value)
 {
+	/* Reports the low 32 bits. */
 	return (int32_t)(uint32_t)(uint64_t)value;
 }
