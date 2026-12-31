@@ -169,8 +169,6 @@ static int gpu_features_of(struct vm_realm *realm, vm_value this_value, enum gpu
 static int gpu_limits_of(struct vm_realm *realm, vm_value this_value, enum gpu_object_kind kind, vm_value *result);
 static int gpu_info_of(struct vm_realm *realm, vm_value this_value, enum gpu_object_kind kind, vm_value *result);
 static const struct webgpu_capabilities *gpu_capabilities_of(const struct gpu_body *body);
-static int gpu_label_of(struct vm_realm *realm, vm_value this_value, enum gpu_object_kind kind, vm_value *result);
-static int gpu_label_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum gpu_object_kind kind);
 static int gpu_setlike_of(vm_value value, const struct gpu_name **names, uint32_t *mask);
 static int gpu_setlike_list(struct vm_realm *realm, const struct gpu_name *names, uint32_t mask, int pairs, vm_value *result);
 
@@ -1286,6 +1284,97 @@ gpu_language_install(
 }
 
 /*
+ * The label of an object of a kind, empty until one is set.
+ */
+int
+gpu_label_of(
+	struct vm_realm *realm,
+	vm_value this_value,
+	enum gpu_object_kind kind,
+	vm_value *result)
+{
+	const struct gpu_body *body;
+	int status;
+
+	/* Only an object of the kind has it. */
+	body = gpu_body_of(this_value, kind);
+	if (body == NULL)
+		return bind_throw_illegal(realm);
+	if (body->label != VM_VALUE_UNDEFINED) {
+		*result = body->label;
+		return 0;
+	}
+	status = bind_string(realm, "", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the empty label. */
+	return 0;
+}
+
+/*
+ * Sets the label of an object of a kind to the USVString of a value; the
+ * layer is told of the label of everything but a queue.
+ */
+int
+gpu_label_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	enum gpu_object_kind kind)
+{
+	struct gpu_body *body;
+	struct vm_string *string;
+	struct wb_buffer bytes;
+	vm_value value;
+	vm_value self;
+	vm_value label;
+	size_t mark;
+	int status;
+
+	/* Only an object of the kind has it. */
+	body = gpu_body_of(this_value, kind);
+	if (body == NULL)
+		return bind_throw_illegal(realm);
+	value = VM_VALUE_UNDEFINED;
+	if (count != 0U)
+		value = args[0];
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	self = this_value;
+	vm_pin_argument(realm->heap, &self);
+	vm_pin_local(realm->heap, &label);
+
+	/* The string, whose lone surrogates become U+FFFD through UTF-8. */
+	status = bind_to_string(realm, value, &string);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	wb_buffer_init(&bytes);
+	status = vm_string_to_utf8(string, &bytes);
+	if (status == 0)
+		status = gpu_text_string(realm, (const char *)bytes.data, bytes.length, &label);
+	if (status == 0)
+		status = wb_buffer_append_byte(&bytes, 0U);
+	if (status != 0) {
+		wb_buffer_release(&bytes);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	vm_write(realm->heap, &body->cell, &body->label, label);
+
+	/* The label of a live object goes to the layer; a queue has no object of its own there. */
+	if (kind != GPU_OBJECT_QUEUE && body->record != NULL && body->handle != NULL) {
+		webgpu_client_label(body->record->client, body->handle, (const char *)bytes.data);
+		gpu_queued(body->record);
+	}
+	wb_buffer_release(&bytes);
+
+	/* Succeeded: the label is set. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
  * Reads GPURequestAdapterOptions, its members in the order WebIDL converts
  * them.  0, ENOMEM or VM_THROWN.
  */
@@ -2127,92 +2216,6 @@ gpu_capabilities_of(
 
 	/* Succeeded: the device's. */
 	return &device->capabilities;
-}
-
-/* The label of a device, a queue or a buffer, empty until one is set. */
-static int
-gpu_label_of(
-	struct vm_realm *realm,
-	vm_value this_value,
-	enum gpu_object_kind kind,
-	vm_value *result)
-{
-	const struct gpu_body *body;
-	int status;
-
-	/* Only an object of the kind has it. */
-	body = gpu_body_of(this_value, kind);
-	if (body == NULL)
-		return bind_throw_illegal(realm);
-	if (body->label != VM_VALUE_UNDEFINED) {
-		*result = body->label;
-		return 0;
-	}
-	status = bind_string(realm, "", result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the empty label. */
-	return 0;
-}
-
-/* Sets the label of a device, a queue or a buffer to the USVString of a value; the layer is told of the first and last. */
-static int
-gpu_label_set(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	enum gpu_object_kind kind)
-{
-	struct gpu_body *body;
-	struct vm_string *string;
-	struct wb_buffer bytes;
-	vm_value value;
-	vm_value self;
-	vm_value label;
-	size_t mark;
-	int status;
-
-	/* Only an object of the kind has it. */
-	body = gpu_body_of(this_value, kind);
-	if (body == NULL)
-		return bind_throw_illegal(realm);
-	value = VM_VALUE_UNDEFINED;
-	if (count != 0U)
-		value = args[0];
-
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	self = this_value;
-	vm_pin_argument(realm->heap, &self);
-	vm_pin_local(realm->heap, &label);
-
-	/* The string, whose lone surrogates become U+FFFD through UTF-8. */
-	status = bind_to_string(realm, value, &string);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
-	wb_buffer_init(&bytes);
-	status = vm_string_to_utf8(string, &bytes);
-	if (status == 0)
-		status = gpu_text_string(realm, (const char *)bytes.data, bytes.length, &label);
-	if (status == 0)
-		status = wb_buffer_append_byte(&bytes, 0U);
-	if (status != 0) {
-		wb_buffer_release(&bytes);
-		return vm_pin_return(realm->heap, mark, status);
-	}
-	vm_write(realm->heap, &body->cell, &body->label, label);
-
-	/* A live device's or buffer's label goes to the layer; a queue has no object of its own there. */
-	if (kind != GPU_OBJECT_QUEUE && body->record != NULL && body->handle != NULL) {
-		webgpu_client_label(body->record->client, body->handle, (const char *)bytes.data);
-		gpu_queued(body->record);
-	}
-	wb_buffer_release(&bytes);
-
-	/* Succeeded: the label is set. */
-	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

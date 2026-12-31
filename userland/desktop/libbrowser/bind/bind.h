@@ -827,6 +827,8 @@ struct bind_lock_calls {
 int bind_lock_note(struct bind_tape *tape, uint64_t serial, int kind);
 void bind_lock_list_free(struct bind_lock_info *list, size_t count);
 
+struct bind_open_ticket;
+
 /*
  * How a window reaches windows of other agents, the embedder's: a frame
  * of an iframe of its document (BIND_REMOTE_CHILD, by the frame's number,
@@ -908,6 +910,11 @@ struct bind_remote_calls {
 	 * such window for it), EACCES or ENOMEM.  NULL: it reaches none.
 	 */
 	int (*opener)(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
+	/*
+	 * Reserves a number for a new window from, a top-level window, opens and reaches; *ticket has it, with how to give it back.
+	 * 0, ENOENT (from has no such windows), EAGAIN (too many wait to open) or ENOMEM.  NULL: ENOENT.
+	 */
+	int (*reserve)(void *context, struct bind_window *from, struct bind_open_ticket *ticket);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */

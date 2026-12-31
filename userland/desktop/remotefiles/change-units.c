@@ -469,38 +469,63 @@ rf_change_read_head(
 
 /*
  * Writes to the marks every unit that is known as what the server had, with
- * nothing sent yet.  A failure closes the marks, and the sending goes on
- * without them.
+ * nothing sent yet, up to RF_MARKS_BATCH entries at a time.  A failure closes
+ * the marks, for the caller to take away.
  */
 void
 rf_change_keep_known(
 	struct rf_change *change)
 {
-	struct rf_unit_marks marked;
+	struct rf_unit_marks *batch;
 	uint64_t unit;
+	uint64_t first;
+	unsigned count;
 	int error;
 
-	for (unit = 0; unit < change->unit_count && change->marks != NULL; unit++) {
-		if (change->units[unit].length == 0)
+	if (change->marks == NULL)
+		return;
+
+	/* The entries of one write. */
+	batch = malloc(RF_MARKS_BATCH * sizeof(*batch));
+	if (batch == NULL) {
+		rf_marks_close(change->marks);
+		change->marks = NULL;
+		return;
+	}
+
+	/* One run of known units after another. */
+	unit = 0;
+	while (unit < change->unit_count && change->marks != NULL) {
+		if (change->units[unit].length == 0) {
+			unit++;
 			continue;
-		memset(&marked, 0, sizeof(marked));
-		marked.before = change->units[unit];
-		marked.after.length = RF_HASH_UNKNOWN;
-		error = rf_marks_write(change->marks, unit, 1U, &marked);
+		}
+		first = unit;
+		for (count = 0; count < RF_MARKS_BATCH && unit < change->unit_count; count++) {
+			if (change->units[unit].length == 0)
+				break;
+			memset(&batch[count], 0, sizeof(batch[count]));
+			batch[count].before = change->units[unit];
+			batch[count].after.length = RF_HASH_UNKNOWN;
+			unit++;
+		}
+		error = rf_marks_write(change->marks, first, count, batch);
 		if (error != 0) {
 			rf_marks_close(change->marks);
 			change->marks = NULL;
 		}
 	}
+	free(batch);
 }
 
 /*
  * Writes to the marks, before a write or a cut of the units from first, what
  * each held before and what it holds after.  Before is what the table knows,
- * else what the entry already says.  A failure closes the marks, and the
- * sending goes on without them.
+ * else what the entry already says.  A failure takes the marks away, and the
+ * sending goes on without them; when they cannot be taken away,
+ * CHANGE_DISK_FULL, and the write is not made.
  */
-void
+int
 rf_change_keep_after(
 	struct rf_change *change,
 	uint64_t first,
@@ -524,10 +549,15 @@ rf_change_keep_after(
 			error = rf_marks_write(change->marks, unit, 1U, &marked);
 		}
 		if (error != 0) {
-			rf_marks_close(change->marks);
+			error = rf_marks_drop(change->marks);
 			change->marks = NULL;
+			if (error != 0)
+				return CHANGE_DISK_FULL;
 		}
 	}
+
+	/* Succeeded: the marks say what the write does, or there are none. */
+	return 0;
 }
 
 /* Takes a piece of what a read of the server's file gives into its place in the buffer. */
@@ -802,6 +832,7 @@ change_write_bytes(
 	const struct rf_backend *backend;
 	struct rf_turn turn;
 	int give_way;
+	int connection;
 	int error;
 
 	changes = sender->changes;
@@ -828,7 +859,9 @@ change_write_bytes(
 	error = rf_change_begin_write(changes, change, target);
 	if (error != 0)
 		return error;
-	rf_change_keep_after(change, first, count, batch);
+	error = rf_change_keep_after(change, first, count, batch);
+	if (error != 0)
+		return error;
 
 	backend = rf_server_backend(changes->options.server);
 	error = rf_change_enter(changes, change, &turn, changes->options.patience_ms, 0);
@@ -840,6 +873,11 @@ change_write_bytes(
 	if (error != 0) {
 		if (change->size_high < offset + length)
 			change->size_high = offset + length;
+
+		/* The server's own answer may speak for an earlier write too: nothing is read back until a flush goes well. */
+		connection = rf_change_of_connection(error);
+		if (connection == 0)
+			change->resend = 1;
 		return error;
 	}
 	if (change->size_low < offset + length)

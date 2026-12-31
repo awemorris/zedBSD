@@ -845,6 +845,8 @@ static const char *remote_opener_origin(const struct bind_window *from);
 static int remote_opener_arrive(struct page *page, const struct remote_up *up);
 static size_t remote_tape_weight(const struct bind_tape *tape);
 static int remote_opener_ask(void *context, struct bind_window *from, int op, uint64_t number, struct wb_buffer *text, uint64_t *answer);
+static int remote_opener_reserve(void *context, struct bind_window *from, struct bind_open_ticket *ticket);
+static void remote_opener_unreserve(void *context, uint64_t number);
 static int remote_authenticator_available(void *context);
 static int remote_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void remote_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
@@ -917,7 +919,8 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_locks,
 	remote_fullscreen_state,
 	remote_activation,
-	remote_opener_ask
+	remote_opener_ask,
+	remote_opener_reserve
 };
 
 /* How the window of a frame's page reaches its parent and its top. */
@@ -941,7 +944,9 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_history,
 	child_locks,
 	remote_fullscreen_state,
-	child_activation
+	child_activation,
+	NULL,
+	NULL
 };
 
 /* Where the messages of the message ports that cross agents go once their end is at home (ports.h). */
@@ -9955,6 +9960,9 @@ remote_opener_post(
 	parcel.payload = up;
 	parcel.release = remote_opener_free;
 
+	/* The address the window's scripts left the page at, before whoever takes the message reads it. */
+	view_opener_place_sent(remotes->view, from);
+
 	/* The registry owns the payload now, whether it takes it or not. */
 	error = opener_post(openers, remotes->frames, number, &parcel);
 	if (error != 0)
@@ -10165,6 +10173,46 @@ remote_opener_ask(
 
 	/* Succeeded: answered. */
 	return 0;
+}
+
+/* Reserves the number of a new window a top-level window of the view opens and reaches (NULL registry: ENOENT). */
+static int
+remote_opener_reserve(
+	void *context,
+	struct bind_window *from,
+	struct bind_open_ticket *ticket)
+{
+	struct view_remotes *remotes;
+	struct view_openers *openers;
+	uint64_t number;
+	int error;
+
+	/* Only the view's own top-level window reaches the windows of other views. */
+	remotes = view_frames_remotes(context);
+	openers = view_openers_for(remotes->view, from);
+	if (openers == NULL)
+		return ENOENT;
+
+	/* A number in the window's group, given back to the instance when no window takes it. */
+	number = 0U;
+	error = opener_reserve(openers, remotes->frames, &number);
+	if (error != 0)
+		return error;
+	ticket->number = number;
+	ticket->drop = remote_opener_unreserve;
+	ticket->context = view_instance_of(remotes->view);
+
+	/* Succeeded: the number is the ticket's. */
+	return 0;
+}
+
+/* Gives a reserved number back to its instance (any thread). */
+static void
+remote_opener_unreserve(
+	void *context,
+	uint64_t number)
+{
+	browser_open_drop(context, number);
 }
 
 /* Runs one parcel of the registry as a task of the page. */
