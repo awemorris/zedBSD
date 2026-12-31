@@ -55,6 +55,21 @@ VM_RAW_OPERATION(RETURN, 2, "C")
 VM_RAW_OPERATION(UNREACHABLE, 1, "-")
 
 /*
+ * A comparison of two i32s and the branch on it in one instruction: taken when
+ * the comparison of a and the second word's register holds.
+ */
+VM_RAW_OPERATION(BR_I32_EQ, 3, "r r- J")
+VM_RAW_OPERATION(BR_I32_NE, 3, "r r- J")
+VM_RAW_OPERATION(BR_I32_LT_S, 3, "r r- J")
+VM_RAW_OPERATION(BR_I32_LT_U, 3, "r r- J")
+VM_RAW_OPERATION(BR_I32_GT_S, 3, "r r- J")
+VM_RAW_OPERATION(BR_I32_GT_U, 3, "r r- J")
+VM_RAW_OPERATION(BR_I32_LE_S, 3, "r r- J")
+VM_RAW_OPERATION(BR_I32_LE_U, 3, "r r- J")
+VM_RAW_OPERATION(BR_I32_GE_S, 3, "r r- J")
+VM_RAW_OPERATION(BR_I32_GE_U, 3, "r r- J")
+
+/*
  * Calls, of a function of the instance's.  CALL takes and gives numbers only:
  * a is the first register of the arguments and of the results, the second
  * word the number of each (arguments, then results), the third the function.
@@ -117,6 +132,30 @@ VM_RAW_OPERATION(I32_CTZ, 2, "d r-")
 VM_RAW_OPERATION(I32_POPCNT, 2, "d r-")
 VM_RAW_OPERATION(I32_EXTEND8_S, 2, "d r-")
 VM_RAW_OPERATION(I32_EXTEND16_S, 2, "d r-")
+
+/*
+ * i32 with an immediate on the right: the third word.  A subtraction of a
+ * constant is an addition of its negation (modulo 2 to the 32nd power).
+ */
+VM_RAW_OPERATION(I32_ADD_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_MUL_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_AND_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_OR_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_XOR_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_SHL_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_SHR_S_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_SHR_U_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_ROTL_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_EQ_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_NE_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_LT_S_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_LT_U_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_GT_S_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_GT_U_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_LE_S_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_LE_U_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_GE_S_IMM, 3, "d r- I")
+VM_RAW_OPERATION(I32_GE_U_IMM, 3, "d r- I")
 
 /* i64; a comparison's and eqz's result is an i32. */
 VM_RAW_OPERATION(I64_ADD, 2, "d rr")

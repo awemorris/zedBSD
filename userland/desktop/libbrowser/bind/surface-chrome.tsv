@@ -1610,6 +1610,7 @@ I	AudioBuffer	Object	1	new
 I	AudioBufferSourceNode	AudioScheduledSourceNode	1	new
 I	AudioContext	BaseAudioContext	0	new
 I	AudioDestinationNode	AudioNode	0	illegal
+I	AudioListener	Object	0	illegal
 I	AudioNode	EventTarget	0	illegal
 I	AudioParam	Object	0	illegal
 I	AudioScheduledSourceNode	AudioNode	0	illegal
@@ -1618,11 +1619,15 @@ I	BiquadFilterNode	AudioNode	1	new
 I	ChannelMergerNode	AudioNode	1	new
 I	ChannelSplitterNode	AudioNode	1	new
 I	ConstantSourceNode	AudioScheduledSourceNode	1	new
+I	ConvolverNode	AudioNode	1	new
 I	DelayNode	AudioNode	1	new
+I	DynamicsCompressorNode	AudioNode	1	new
 I	GainNode	AudioNode	1	new
+I	IIRFilterNode	AudioNode	2	new
 I	OfflineAudioCompletionEvent	Event	2	new
 I	OfflineAudioContext	BaseAudioContext	1	new
 I	OscillatorNode	AudioScheduledSourceNode	1	new
+I	PannerNode	AudioNode	1	new
 I	PeriodicWave	Object	1	new
 I	StereoPannerNode	AudioNode	1	new
 I	WaveShaperNode	AudioNode	1	new
@@ -3924,6 +3929,18 @@ P	AudioContext	onsinkchange	attr-rw	-	EventHandler
 P	AudioContext	setSinkId	op	1	-
 P	AudioDestinationNode	maxChannelCount	attr	-	unsigned long
 P	AudioDestinationNode	constructor	op	0	-
+P	AudioListener	positionX	attr	-	AudioParam
+P	AudioListener	positionY	attr	-	AudioParam
+P	AudioListener	positionZ	attr	-	AudioParam
+P	AudioListener	forwardX	attr	-	AudioParam
+P	AudioListener	forwardY	attr	-	AudioParam
+P	AudioListener	forwardZ	attr	-	AudioParam
+P	AudioListener	upX	attr	-	AudioParam
+P	AudioListener	upY	attr	-	AudioParam
+P	AudioListener	upZ	attr	-	AudioParam
+P	AudioListener	setOrientation	op	6	-
+P	AudioListener	setPosition	op	3	-
+P	AudioListener	constructor	op	0	-
 P	AudioNode	context	attr	-	BaseAudioContext
 P	AudioNode	numberOfInputs	attr	-	unsigned long
 P	AudioNode	numberOfOutputs	attr	-	unsigned long
@@ -3989,10 +4006,22 @@ P	ChannelMergerNode	constructor	op	1	-
 P	ChannelSplitterNode	constructor	op	1	-
 P	ConstantSourceNode	offset	attr	-	AudioParam
 P	ConstantSourceNode	constructor	op	1	-
+P	ConvolverNode	buffer	attr-rw	-	AudioBuffer?
+P	ConvolverNode	normalize	attr-rw	-	boolean
+P	ConvolverNode	constructor	op	1	-
 P	DelayNode	delayTime	attr	-	AudioParam
 P	DelayNode	constructor	op	1	-
+P	DynamicsCompressorNode	threshold	attr	-	AudioParam
+P	DynamicsCompressorNode	knee	attr	-	AudioParam
+P	DynamicsCompressorNode	ratio	attr	-	AudioParam
+P	DynamicsCompressorNode	reduction	attr	-	float
+P	DynamicsCompressorNode	attack	attr	-	AudioParam
+P	DynamicsCompressorNode	release	attr	-	AudioParam
+P	DynamicsCompressorNode	constructor	op	1	-
 P	GainNode	gain	attr	-	AudioParam
 P	GainNode	constructor	op	1	-
+P	IIRFilterNode	getFrequencyResponse	op	3	-
+P	IIRFilterNode	constructor	op	2	-
 P	OfflineAudioCompletionEvent	renderedBuffer	attr	-	AudioBuffer
 P	OfflineAudioCompletionEvent	constructor	op	2	-
 P	OfflineAudioContext	oncomplete	attr-rw	-	EventHandler
@@ -4006,6 +4035,23 @@ P	OscillatorNode	frequency	attr	-	AudioParam
 P	OscillatorNode	detune	attr	-	AudioParam
 P	OscillatorNode	setPeriodicWave	op	1	-
 P	OscillatorNode	constructor	op	1	-
+P	PannerNode	panningModel	attr-rw	-	PanningModelType
+P	PannerNode	positionX	attr	-	AudioParam
+P	PannerNode	positionY	attr	-	AudioParam
+P	PannerNode	positionZ	attr	-	AudioParam
+P	PannerNode	orientationX	attr	-	AudioParam
+P	PannerNode	orientationY	attr	-	AudioParam
+P	PannerNode	orientationZ	attr	-	AudioParam
+P	PannerNode	distanceModel	attr-rw	-	DistanceModelType
+P	PannerNode	refDistance	attr-rw	-	double
+P	PannerNode	maxDistance	attr-rw	-	double
+P	PannerNode	rolloffFactor	attr-rw	-	double
+P	PannerNode	coneInnerAngle	attr-rw	-	double
+P	PannerNode	coneOuterAngle	attr-rw	-	double
+P	PannerNode	coneOuterGain	attr-rw	-	double
+P	PannerNode	setOrientation	op	3	-
+P	PannerNode	setPosition	op	3	-
+P	PannerNode	constructor	op	1	-
 P	PeriodicWave	constructor	op	1	-
 P	StereoPannerNode	pan	attr	-	AudioParam
 P	StereoPannerNode	constructor	op	1	-

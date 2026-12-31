@@ -10,8 +10,9 @@
  * literals, names, the load of a reference, every unary and binary operator
  * over every pair of types, the errors of constant evaluation, short
  * circuiting, the declarations that take a value, the types expressions are
- * taken as, large sources on a 1 MiB stack, the failure of each allocation
- * and mutated sources.
+ * taken as, the parts of values and of memory, what the statements ask of
+ * their expressions, large sources on a 1 MiB stack, the failure of each
+ * allocation and mutated sources.
  *
  * Every expected type, value, place and text below is written by hand from the
  * language's rules, not taken from a run of the code.
@@ -62,6 +63,24 @@
 #define LEAST			"an array needs at least one element"
 #define POSITIVE		"the value must be positive"
 #define SCALAR			"an override must be a scalar"
+#define NOT_COMPONENT		"this is not a component of the vector"
+#define NO_MEMBER		"the structure has no such member"
+#define NOT_INDEX		"an index must be an i32 or a u32"
+#define OUT_OF_RANGE		"the index is out of range"
+#define NOT_POINTER		"this is not a pointer"
+#define NO_ADDRESS		"this has no address"
+#define NO_PART_ADDRESS		"a component of a vector has no address"
+#define NO_NAMED_PARTS		"this type has no parts with names"
+#define NOT_INDEXED		"this type cannot be indexed"
+#define LET_TYPE		"a let needs a constructible type or a pointer"
+#define NOT_ASSIGNABLE		"this cannot be assigned to"
+#define NOT_COUNTER		"this must be an i32 or a u32 that can be read and written"
+#define NOT_BOOL		"a condition must be a bool"
+#define NOT_SWITCH		"a switch takes an i32 or a u32"
+#define IN_SWITCH		"the value is already in this switch"
+#define RETURNS_NOTHING		"this function returns no value"
+#define MUST_RETURN		"this function must return a value"
+#define CONSTRUCTIBLE_SPACE	"this address space holds only constructible types"
 
 /* A text being written. */
 struct text {
@@ -116,6 +135,21 @@ static const char every_expression[] =
 	"}\n"
 	"const_assert n == 8 && m == 8u;\n";
 
+/* A source with every kind of part and of statement, which is accepted. */
+static const char every_statement[] =
+	"struct S { a: vec3f, b: array<i32, 4> } var<storage, read_write> s: S; var<private> m: mat2x3f;\n"
+	"var<private> y: vec3f; var<workgroup> w: array<i32, 8>; var<storage> r: array<i32>;\n"
+	"fn g(p: ptr<function, i32>, i: u32) -> i32 {\n"
+	"\tlet a = s.a.zyx; let q = &s.b; var x = m[1][2] + s.a.y; var v: vec3f = y; let t: f32 = v.x;\n"
+	"\ts.a = a; (*q)[i] = 1; q[1] = *p; _ = r[i]; _ = &w[0]; _ = 2.0;\n"
+	"\t*p += 3; x *= 2.0; v *= m[0].x; w[i]++; (*p)--; y.x = t;\n"
+	"\tif x > 0.0 { return 1; } else if t < 1.0 { return 2; }\n"
+	"\tfor (var j = 0; j < 4; j++) { while x > 1.0 { break; } }\n"
+	"\tloop { continuing { break if i == 0u; } }\n"
+	"\tswitch i { case 0u, 1u: {} case 2u, default: { return *p; } }\n"
+	"\treturn s.b[0];\n"
+	"}\n";
+
 static void check(int condition, const char *what, const char *detail);
 static void text_add(struct text *text, const char *bytes, size_t length);
 static void text_put(struct text *text, const char *string);
@@ -124,6 +158,7 @@ static struct wgsl_checked *check_source(const char *label, const char *source, 
 static void write_type(struct text *text, const struct wgsl_checked *checked, uint32_t type);
 static void write_value(struct text *text, const struct wgsl_checked *checked, uint32_t type, uint32_t number, uint32_t *index);
 static void write_answer(struct text *text, const struct wgsl_checked *checked, uint32_t node);
+static void check_place(const char *label, const char *before, const char *expression, const char *after, const char *wanted);
 static uint32_t find_expression(const struct wgsl_module *module, size_t start, size_t end);
 static void check_value(const char *label, const char *before, const char *expression, const char *after, const char *wanted);
 static void check_taken(const char *label, const char *before, const char *expression, const char *after, const char *own, const char *taken);
@@ -144,6 +179,22 @@ static void check_assertions(void);
 static void check_counts(void);
 static void check_attributes(void);
 static void check_uses(void);
+static void check_part_table(void);
+static void check_components(void);
+static void check_members(void);
+static void check_indexes(void);
+static void check_addresses(void);
+static void check_lets(void);
+static void check_variables(void);
+static void check_assignments(void);
+static void check_compounds(void);
+static void check_steps(void);
+static void check_conditions(void);
+static void check_switches(void);
+static void check_returns(void);
+static void check_memory_matrix(void);
+static void check_large_parts(void);
+static void check_allocations(const char *label, const char *source);
 static void check_operators(void);
 static void check_flat(void);
 static uint32_t make_value(struct wgsl_checker *checker, uint32_t node, const double *numbers, uint32_t count);
@@ -189,9 +240,24 @@ main(
 	check_uses();
 	check_operators();
 	check_flat();
+	check_part_table();
+	check_components();
+	check_members();
+	check_indexes();
+	check_addresses();
+	check_lets();
+	check_variables();
+	check_assignments();
+	check_compounds();
+	check_steps();
+	check_conditions();
+	check_switches();
+	check_returns();
+	check_memory_matrix();
 
 	/* The large sources, the failures and the mutations. */
 	check_large();
+	check_large_parts();
 	check_memory_failure();
 	check_mutations(MUTATIONS * times);
 
@@ -391,10 +457,26 @@ write_type(
 		text_put(text, "array<");
 		write_type(text, checked, found->element);
 		snprintf(number, sizeof(number), ",%u>", found->count);
+		if (found->detail == WGSL_COUNT_OVERRIDE)
+			snprintf(number, sizeof(number), ",override>");
+		if (found->detail == WGSL_COUNT_RUNTIME)
+			snprintf(number, sizeof(number), ">");
 		text_put(text, number);
 		return;
+	case WGSL_TYPE_ATOMIC:
+		text_put(text, "atomic<");
+		write_type(text, checked, found->element);
+		text_put(text, ">");
+		return;
+	case WGSL_TYPE_STRUCT:
+		text_put(text, "struct");
+		return;
 	case WGSL_TYPE_REFERENCE:
-		text_put(text, "ref<");
+	case WGSL_TYPE_POINTER:
+		if (found->kind == WGSL_TYPE_REFERENCE)
+			text_put(text, "ref<");
+		else
+			text_put(text, "ptr<");
 		text_put(text, spaces[found->count]);
 		text_put(text, ",");
 		write_type(text, checked, found->element);
@@ -618,6 +700,50 @@ check_taken(
 	wgsl_module_free(module);
 }
 
+/* Checks an expression's own type, before any load, and its stage. */
+static void
+check_place(
+	const char *label,
+	const char *before,
+	const char *expression,
+	const char *after,
+	const char *wanted)
+{
+	struct wgsl_module *module;
+	struct wgsl_checked *checked;
+	static char source[TEXT_SIZE];
+	static struct text written;
+	const char *stage;
+	uint32_t node;
+
+	snprintf(source, sizeof(source), "%s%s%s", before, expression, after);
+	checked = check_source(label, source, &module);
+	if (checked == NULL)
+		return;
+	node = find_expression(module, strlen(before), strlen(before) + strlen(expression));
+	check(node != 0U, label, "the expression is there");
+	written.length = 0;
+	written.bytes[0] = '\0';
+	if (node != 0U) {
+		write_type(&written, checked, checked->node_types[node]);
+		stage = " none";
+		if (checked->node_stages[node] == WGSL_STAGE_CONST)
+			stage = " const";
+		if (checked->node_stages[node] == WGSL_STAGE_OVERRIDE)
+			stage = " override";
+		if (checked->node_stages[node] == WGSL_STAGE_RUNTIME)
+			stage = " runtime";
+		if (checked->node_stages[node] == WGSL_STAGE_UNKNOWN)
+			stage = " unknown";
+		text_put(&written, stage);
+	}
+	check(strcmp(written.bytes, wanted) == 0, label, source);
+	if (strcmp(written.bytes, wanted) != 0)
+		printf("  wanted '%s'\n  got    '%s'\n", wanted, written.bytes);
+	wgsl_checked_free(checked);
+	wgsl_module_free(module);
+}
+
 /* Checks that a source is accepted. */
 static void
 check_accepted(
@@ -711,11 +837,12 @@ check_names(void)
 	check_value("2 override", "override o = 1; override p = ", "o", ";", "i32 override");
 	check_value("2 let", "fn f() { let x: f32 = 1.0; _ = ", "x", "; }", "f32 runtime");
 	check_value("2 parameter", "fn f(p: i32) { _ = ", "p", "; }", "i32 runtime");
-	check_value("2 variable", "var<private> v: i32; fn f() { _ = ", "v", "; }", "ref<private,i32,read_write> runtime");
-	check_value("2 function variable", "fn f() { var v: u32; _ = ", "v", "; }", "ref<function,u32,read_write> runtime");
+	check_value("2 variable", "var<private> v: i32; fn f() { _ = ", "v", "; }", "i32 runtime");
+	check_value("2 function variable", "fn f() { var v: u32; _ = ", "v", "; }", "u32 runtime");
+	check_place("2 variable itself", "var<private> v: i32; fn f() { _ = ", "v", "; }", "ref<private,i32,read_write> runtime");
 	check_value("2 type name", "alias a = ", "i32", ";", "i32 none");
-	check_value("2 untyped let", "fn f() { let x = 1; _ = ", "x", "; }", "unknown");
-	check_value("2 untyped var", "fn f() { var x = 1; _ = ", "x", "; }", "unknown");
+	check_value("2 untyped let", "fn f() { let x = 1; _ = ", "x", "; }", "i32 runtime");
+	check_place("2 untyped var", "fn f() { var x = 1; _ = ", "x", "; }", "ref<function,i32,read_write> runtime");
 	check_value("2 call", "const c = ", "abs(1)", ";", "unknown");
 	check_value("2 unknown const", "const a = abs(1); const c = ", "a", ";", "unknown");
 	check_value("2 unknown operand", "const c = ", "1 + abs(1)", ";", "unknown");
@@ -756,7 +883,7 @@ check_unary(void)
 	check_value("4 override", "override o = 1; override p = ", "-o", ";", "i32 override");
 	check_value("4 vector", "fn f(a: vec3f) { _ = ", "-a", "; }", "vec3<f32> runtime");
 	check_value("4 vector not", "fn f(a: vec2<bool>) { _ = ", "!a", "; }", "vec2<bool> runtime");
-	check_value("4 pointer", "fn f(p: ptr<function, i32>) { _ = ", "*p", "; }", "unknown");
+	check_value("4 pointer", "fn f(p: ptr<function, i32>) { _ = ", "*p", "; }", "i32 runtime");
 	check_split("4 minus u32", "const c = ", "-1u", ";", NOT_OPERATOR);
 	check_split("4 minus bool", "const c = ", "-true", ";", NOT_OPERATOR);
 	check_split("4 minus matrix", "fn f(m: mat2x2f) { _ = ", "-m", "; }", NOT_OPERATOR);
@@ -969,7 +1096,7 @@ check_uses(void)
 	check_taken("13 matrix scalar", "fn f(m: mat2x2f) { _ = m * ", "2", "; }", "AbstractInt", "f32");
 	check_taken("13 matrix", "fn f(m: mat2x3f, v: vec2f) { _ = ", "m", " * v; }", "mat2x3<f32>", "mat2x3<f32>");
 	check_taken("13 comparison", "fn f(x: u32) { _ = x < ", "2", "; }", "AbstractInt", "u32");
-	check_taken("13 not taken", "fn f(x: u32) { _ = ", "x + 1u", "; }", "u32", "-");
+	check_taken("13 discarded", "fn f(x: u32) { _ = ", "x + 1u", "; }", "u32", "u32");
 	check_taken("13 const", "const a: f32 = ", "1 + 1", ";", "AbstractInt", "f32");
 	check_taken("13 decides", "const c = false && ", "(1 == 2)", ";", "bool", "bool");
 }
@@ -1334,6 +1461,550 @@ check_flat(void)
 	check_flat_operator("flat negation", "fn f(a: vec3<i32>) { _ = -a; }", "-a", v, 3, NULL, 0, negated, 3, NULL);
 }
 
+/* The parts of memory, as the table of their types writes them. */
+static void
+check_part_table(void)
+{
+#define TABLE_BEFORE "struct S { a: vec3f, b: array<i32, 4> } @group(0) @binding(0) var<storage, read_write> s: S; " \
+	"var<private> m: mat2x3f; fn f() { let i = 1u; "
+
+	check_place("t s.a", TABLE_BEFORE "_ = ", "s.a", "; }", "ref<storage,vec3<f32>,read_write> runtime");
+	check_place("t s.a.y", TABLE_BEFORE "_ = ", "s.a.y", "; }", "ref<storage,f32,read_write> runtime");
+	check_value("t zyx", TABLE_BEFORE "_ = ", "s.a.zyx", "; }", "vec3<f32> runtime");
+	check_taken("t zyx base", TABLE_BEFORE "_ = ", "s.a", ".zyx; }", "ref<storage,vec3<f32>,read_write>", "vec3<f32>");
+	check_place("t s.b[1]", TABLE_BEFORE "_ = ", "s.b[1]", "; }", "ref<storage,i32,read_write> runtime");
+	check_place("t m[1]", TABLE_BEFORE "_ = ", "m[1]", "; }", "ref<private,vec3<f32>,read_write> runtime");
+	check_place("t m[1][2]", TABLE_BEFORE "_ = ", "m[1][2]", "; }", "ref<private,f32,read_write> runtime");
+	check_place("t &s.b", TABLE_BEFORE "_ = ", "&s.b", "; }", "ptr<storage,array<i32,4>,read_write> runtime");
+	check_place("t (&s.b)[i]", TABLE_BEFORE "_ = ", "(&s.b)[i]", "; }", "ref<storage,i32,read_write> runtime");
+	check_place("t *(&m)", TABLE_BEFORE "_ = ", "*(&m)", "; }", "ref<private,mat2x3<f32>,read_write> runtime");
+
+	check_split("e w", TABLE_BEFORE "_ = s.a.", "w", "; }", NOT_COMPONENT);
+	check_split("e xg", TABLE_BEFORE "_ = s.a.", "xg", "; }", NOT_COMPONENT);
+	check_split("e c", TABLE_BEFORE "_ = s.", "c", "; }", NO_MEMBER);
+	check_split("e 4", TABLE_BEFORE "_ = s.b[", "4", "]; }", OUT_OF_RANGE);
+	check_split("e -1", TABLE_BEFORE "_ = s.b[", "-1", "]; }", OUT_OF_RANGE);
+	check_split("e 1.0", TABLE_BEFORE "_ = s.b[", "1.0", "]; }", NOT_INDEX);
+	check_split("e &x", TABLE_BEFORE "_ = &", "s.a.x", "; }", NO_PART_ADDRESS);
+	check_split("e let", TABLE_BEFORE "let k = 1; ", "k", " = 2; }", NOT_ASSIGNABLE);
+	check_split("e float", TABLE_BEFORE "s.a = ", "1.0", "; }", NOT_TYPE);
+	check_split("e if", TABLE_BEFORE "if ", "1", " {} }", NOT_BOOL);
+	check_split("e twice", TABLE_BEFORE "switch 1u { case 1: {} case ", "1u", ": {} default: {} } }", IN_SWITCH);
+	check_split("e switch kind", TABLE_BEFORE "switch 1i { case ", "1u", ": {} default: {} } }", NOT_TYPE);
+	check_split("e return type", "fn g() -> i32 { return ", "1.5", "; }", NOT_TYPE);
+	check_split("e return value", "fn g() { return ", "1", "; }", RETURNS_NOTHING);
+	check_split("e return none", "fn g() -> i32 { ", "return", "; }", MUST_RETURN);
+#undef TABLE_BEFORE
+}
+
+/* 1 to 3: the components of a vector, of a value and of a reference. */
+static void
+check_components(void)
+{
+	check_value("p1 x", "fn f(v: vec3f) { _ = ", "v.x", "; }", "f32 runtime");
+	check_value("p1 xyz", "fn f(v: vec3f) { _ = ", "v.xyz", "; }", "vec3<f32> runtime");
+	check_value("p1 b", "fn f(v: vec3<u32>) { _ = ", "v.b", "; }", "u32 runtime");
+	check_value("p1 wwww", "fn f(v: vec4i) { _ = ", "v.wwww", "; }", "vec4<i32> runtime");
+	check_value("p1 rg", "fn f(v: vec2<bool>) { _ = ", "v.rg", "; }", "vec2<bool> runtime");
+	check_value("p1 of swizzle", "fn f(v: vec3f) { _ = ", "v.zy.x", "; }", "f32 runtime");
+	check_split("p1 past", "fn f(v: vec2f) { _ = v.", "z", "; }", NOT_COMPONENT);
+	check_split("p1 past a", "fn f(v: vec3f) { _ = v.", "a", "; }", NOT_COMPONENT);
+	check_split("p1 mixed", "fn f(v: vec4f) { _ = v.", "xr", "; }", NOT_COMPONENT);
+	check_split("p1 five", "fn f(v: vec4f) { _ = v.", "xxxxx", "; }", NOT_COMPONENT);
+	check_split("p1 letter", "fn f(v: vec4f) { _ = v.", "q", "; }", NOT_COMPONENT);
+	check_place("p2 reference", "var<private> v: vec3f; fn f() { _ = ", "v.y", "; }", "ref<private,f32,read_write> runtime");
+	check_place("p2 storage", "var<storage> v: vec4i; fn f() { _ = ", "v.a", "; }", "ref<storage,i32,read> runtime");
+	check_value("p3 load", "var<private> v: vec3f; fn f() { _ = ", "v.xy", "; }", "vec2<f32> runtime");
+	check_taken("p3 base", "var<private> v: vec3f; fn f() { _ = ", "v", ".xy; }", "ref<private,vec3<f32>,read_write>", "vec3<f32>");
+	check_taken("p3 base one", "var<private> v: vec3f; fn f() { _ = ", "v", ".x; }", "ref<private,vec3<f32>,read_write>", "-");
+	check_accepted("p3 write one", "fn f() { var a: vec3f; a.x = 1; a[2] = 2.0; }");
+}
+
+/* 4 and 12: the members of a structure, and what has no parts. */
+static void
+check_members(void)
+{
+#define MEMBER_BEFORE "struct T { n: u32 } struct S { a: vec3f, t: T, b: array<i32, 4> } "
+
+	check_value("p4 value", MEMBER_BEFORE "fn f(s: S) { _ = ", "s.t.n", "; }", "u32 runtime");
+	check_value("p4 value array", MEMBER_BEFORE "fn f(s: S) { _ = ", "s.b[0]", "; }", "i32 runtime");
+	check_place("p4 reference", MEMBER_BEFORE "var<private> s: S; fn f() { _ = ", "s.t.n", "; }",
+		    "ref<private,u32,read_write> runtime");
+	check_place("p4 uniform", MEMBER_BEFORE "var<uniform> s: T; fn f() { _ = ", "s.n", "; }", "ref<uniform,u32,read> runtime");
+	check_taken("p4 base", MEMBER_BEFORE "fn f(s: S) { _ = ", "s", ".a; }", "struct", "struct");
+	check_split("p4 missing", MEMBER_BEFORE "fn f(s: S) { _ = s.", "n", "; }", NO_MEMBER);
+	check_split("p12 scalar", "fn f(x: i32) { _ = ", "x", ".y; }", NO_NAMED_PARTS);
+	check_split("p12 array", "fn f(x: ptr<function, array<i32, 2>>) { _ = ", "x", ".y; }", NO_NAMED_PARTS);
+	check_split("p12 matrix", "fn f(x: mat2x2f) { _ = ", "x", ".x; }", NO_NAMED_PARTS);
+	check_split("p12 index", "fn f(x: i32) { _ = ", "x", "[0]; }", NOT_INDEXED);
+	check_split("p12 index struct", MEMBER_BEFORE "fn f(x: S) { _ = ", "x", "[0]; }", NOT_INDEXED);
+	check_split("p12 type", "fn f() { _ = ", "i32", ".x; }", NOT_VALUE);
+	check_split("p12 type index", "fn f() { _ = ", "i32", "[0]; }", NOT_VALUE);
+#undef MEMBER_BEFORE
+}
+
+/* 5, 6 and 9: indexing, the range of a constant index and parts through a pointer. */
+static void
+check_indexes(void)
+{
+	check_value("p5 vector", "fn f(v: vec3f, i: i32) { _ = ", "v[i]", "; }", "f32 runtime");
+	check_value("p5 matrix", "fn f(m: mat2x3f, i: u32) { _ = ", "m[i]", "; }", "vec3<f32> runtime");
+	check_value("p5 array", "fn f(a: array<vec2u, 3>) { _ = ", "a[1u]", "; }", "vec2<u32> runtime");
+	check_place("p5 override array", "override n = 4; var<workgroup> w: array<i32, n>; fn f(i: i32) { _ = ", "w[i]", "; }",
+		    "ref<workgroup,i32,read_write> runtime");
+	check_place("p5 runtime array", "var<storage> r: array<u32>; fn f(i: i32) { _ = ", "r[i]", "; }", "ref<storage,u32,read> runtime");
+	check_taken("p5 abstract index", "fn f(a: array<i32, 3>) { _ = a[", "1", "]; }", "AbstractInt", "i32");
+	check_taken("p5 typed index", "fn f(a: array<i32, 3>) { _ = a[", "1u", "]; }", "u32", "u32");
+	check_taken("p5 index load", "var<private> k: i32; fn f(a: array<i32, 3>) { _ = a[", "k", "]; }",
+		    "ref<private,i32,read_write>", "i32");
+	check_taken("p5 base", "fn f(a: array<i32, 3>) { _ = ", "a", "[0]; }", "array<i32,3>", "array<i32,3>");
+	check_split("p5 float", "fn f(a: vec3f, x: f32) { _ = a[", "x", "]; }", NOT_INDEX);
+	check_split("p5 bool", "fn f(a: vec3f) { _ = a[", "true", "]; }", NOT_INDEX);
+	check_split("p5 vector index", "fn f(a: vec3f, i: vec2<i32>) { _ = a[", "i", "]; }", NOT_INDEX);
+	check_split("p6 vector", "fn f(v: vec3f) { _ = v[", "3", "]; }", OUT_OF_RANGE);
+	check_split("p6 matrix", "fn f(m: mat2x3f) { _ = m[", "2", "]; }", OUT_OF_RANGE);
+	check_split("p6 column", "fn f(m: mat2x3f) { _ = m[1][", "3", "]; }", OUT_OF_RANGE);
+	check_split("p6 array", "fn f(a: array<i32, 4>) { _ = a[", "4u", "]; }", OUT_OF_RANGE);
+	check_split("p6 negative", "fn f(a: array<i32, 4>) { _ = a[", "-1i", "]; }", OUT_OF_RANGE);
+	check_split("p6 const", "const k = 7; var<private> a: array<i32, 4>; fn f() { _ = a[", "k", "]; }", OUT_OF_RANGE);
+	check_split("p6 runtime negative", "var<storage> r: array<i32>; fn f() { _ = r[", "-1", "]; }", OUT_OF_RANGE);
+	check_split("p6 override negative", "override n = 4; var<workgroup> w: array<i32, n>; fn f() { _ = w[", "-1", "]; }", OUT_OF_RANGE);
+	check_split("p6 large", "fn f(v: vec3f) { _ = v[", "2147483648", "]; }", NOT_I32);
+	check_accepted("p6 runtime large", "var<storage> r: array<i32>; fn f() { _ = r[1000000]; }");
+	check_accepted("p6 override large", "override n = 4; var<workgroup> w: array<i32, n>; fn f() { _ = w[100]; }");
+	check_accepted("p6 last", "fn f(a: array<i32, 4>, v: vec2f) { _ = a[3]; _ = v[1]; }");
+	check_accepted("p6 quiet", "fn f(a: array<i32, 4>) { _ = false && a[5] == 1; }");
+
+	check_place("p9 member", "struct S { a: vec3f } fn f(p: ptr<function, S>) { _ = ", "p.a", "; }",
+		    "ref<function,vec3<f32>,read_write> runtime");
+	check_place("p9 component", "fn f(p: ptr<function, vec3f>) { _ = ", "p.x", "; }", "ref<function,f32,read_write> runtime");
+	check_value("p9 swizzle", "fn f(p: ptr<function, vec3f>) { _ = ", "p.xy", "; }", "vec2<f32> runtime");
+	check_taken("p9 swizzle base", "fn f(p: ptr<function, vec3f>) { _ = ", "p", ".xy; }", "ptr<function,vec3<f32>,read_write>",
+		    "ptr<function,vec3<f32>,read_write>");
+	check_place("p9 index", "fn f(p: ptr<function, array<i32, 2>>) { _ = ", "p[1]", "; }", "ref<function,i32,read_write> runtime");
+	check_split("p9 range", "fn f(p: ptr<function, array<i32, 2>>) { _ = p[", "2", "]; }", OUT_OF_RANGE);
+	check_split("p9 pointer to scalar", "fn f(p: ptr<function, i32>) { _ = ", "p", "[0]; }", NOT_INDEXED);
+}
+
+/* 10 and 11: the reference of a pointer and the pointer of a reference. */
+static void
+check_addresses(void)
+{
+	check_place("p10 indirection", "fn f(p: ptr<function, i32>) { _ = ", "*p", "; }", "ref<function,i32,read_write> runtime");
+	check_value("p10 load", "fn f(p: ptr<function, u32>) { _ = ", "*p", " + 1u; }", "u32 runtime");
+	check_taken("p10 pointer", "fn f(p: ptr<function, i32>) { _ = *", "p", "; }", "ptr<function,i32,read_write>",
+		    "ptr<function,i32,read_write>");
+	check_split("p10 value", "fn f(x: i32) { _ = *", "x", "; }", NOT_POINTER);
+	check_split("p10 variable", "var<private> v: i32; fn f() { _ = *", "v", "; }", NOT_POINTER);
+	check_split("p10 atomic", "var<workgroup> a: atomic<u32>; fn f() { _ = *", "a", "; }", NOT_POINTER);
+	check_split("p10 type", "fn f() { _ = *", "i32", "; }", NOT_VALUE);
+
+	check_place("p11 address", "var<private> v: i32; fn f() { _ = ", "&v", "; }", "ptr<private,i32,read_write> runtime");
+	check_place("p11 column", "fn f() { var m: mat2x3f; _ = ", "&m[1]", "; }", "ptr<function,vec3<f32>,read_write> runtime");
+	check_place("p11 atomic", "var<storage, read_write> a: array<atomic<u32>>; fn f() { _ = ", "&a[0]", "; }",
+		    "ptr<storage,atomic<u32>,read_write> runtime");
+	check_place("p11 round", "var<storage> r: array<i32>; fn f() { _ = ", "&*&r", "; }", "ptr<storage,array<i32>,read> runtime");
+	check_taken("p11 operand", "var<private> v: i32; fn f() { _ = &", "v", "; }", "ref<private,i32,read_write>", "-");
+	check_split("p11 let", "fn f() { let x = 1; _ = &", "x", "; }", NO_ADDRESS);
+	check_split("p11 parameter", "fn f(x: i32) { _ = &", "x", "; }", NO_ADDRESS);
+	check_split("p11 literal", "fn f() { _ = &", "1", "; }", NO_ADDRESS);
+	check_split("p11 pointer", "fn f(p: ptr<function, i32>) { _ = &", "p", "; }", NO_ADDRESS);
+	check_split("p11 swizzle", "fn f() { var v: vec3f; _ = &", "v.xy", "; }", NO_ADDRESS);
+	check_split("p11 texture", "var t: texture_2d<f32>; fn f() { _ = &", "t", "; }", NO_ADDRESS);
+	check_split("p11 sampler", "var s: sampler; fn f() { _ = &", "s", "; }", NO_ADDRESS);
+	check_split("p11 component", "fn f() { var v: vec3f; _ = &", "v.x", "; }", NO_PART_ADDRESS);
+	check_split("p11 component index", "fn f() { var v: vec3f; _ = &", "v[0]", "; }", NO_PART_ADDRESS);
+	check_split("p11 matrix component", "fn f() { var m: mat2x3f; _ = &", "m[0][1]", "; }", NO_PART_ADDRESS);
+	check_split("p11 pointer component", "fn f(p: ptr<function, vec3f>) { _ = &", "p.y", "; }", NO_PART_ADDRESS);
+	check_split("p11 type", "fn f() { _ = &", "i32", "; }", NOT_VALUE);
+	check_accepted("p11 whole", "var<private> a: vec3f; fn f() { _ = &a; }");
+}
+
+/* 13 and 16: what a let holds and what _ discards. */
+static void
+check_lets(void)
+{
+	check_value("s13 integer", "fn f() { let x = 1; _ = ", "x", "; }", "i32 runtime");
+	check_value("s13 float", "fn f() { let x = 1.5; _ = ", "x", "; }", "f32 runtime");
+	check_value("s13 typed", "fn f() { let x: u32 = 1; _ = ", "x", "; }", "u32 runtime");
+	check_taken("s13 converted", "fn f() { let x: f32 = ", "1", "; }", "AbstractInt", "f32");
+	check_value("s13 load", "var<private> v: i32; fn f() { let x = v; _ = ", "x", "; }", "i32 runtime");
+	check_taken("s13 load value", "var<private> v: i32; fn f() { let x = ", "v", "; }", "ref<private,i32,read_write>", "i32");
+	check_value("s13 pointer", "var<private> v: i32; fn f() { let p = &v; _ = ", "p", "; }", "ptr<private,i32,read_write> runtime");
+	check_accepted("s13 through", "var<private> v: i32; fn f() { let p: ptr<private, i32> = &v; _ = *p + 1; *p = 2; }");
+	check_accepted("s13 read only", "var<storage> s: array<i32>; fn f() { let p = &s; _ = p[0]; }");
+	check_split("s13 read only write", "var<storage> s: array<i32>; fn f() { let p = &s; ", "p[0]", " = 1; }", NOT_ASSIGNABLE);
+	check_split("s13 texture", "var tex: texture_2d<f32>; fn f() { let t = ", "tex", "; }", LET_TYPE);
+	check_split("s13 sampler", "var s: sampler; fn f() { let t = ", "s", "; }", LET_TYPE);
+	check_split("s13 value type", "fn f() { let x: i32 = ", "1.5", "; }", NOT_TYPE);
+	check_split("s13 pointer type", "var<private> v: i32; fn f() { let p: ptr<private, u32> = ", "&v", "; }", NOT_TYPE);
+	check_split("s13 type", "fn f() { let x = ", "i32", "; }", NOT_VALUE);
+	check_split("s13 too large", "fn f() { let x = ", "2147483648", "; }", NOT_I32);
+	check_split("s13 runtime array", "var<storage> r: array<i32>; fn f() { let x = ", "r", "; }", NOT_READ);
+	check_accepted("s13 index", "fn f() { let n = 3; var a: array<i32, 4>; _ = a[n]; }");
+
+	check_taken("s16 integer", "fn f() { _ = ", "1", "; }", "AbstractInt", "i32");
+	check_taken("s16 float", "fn f() { _ = ", "1.5", "; }", "AbstractFloat", "f32");
+	check_accepted("s16 pointer", "var<private> v: i32; fn f() { _ = &v; }");
+	check_accepted("s16 texture", "var t: texture_2d<f32>; var s: sampler; fn f() { _ = t; _ = s; }");
+	check_split("s16 runtime array", "var<storage> s: array<i32>; fn f() { _ = ", "s", "; }", NOT_READ);
+	check_split("s16 type", "fn f() { _ = ", "i32", "; }", NOT_VALUE);
+	check_split("s16 too large", "fn f() { _ = ", "4294967296", "; }", NOT_I32);
+}
+
+/* 14: what a variable without a written type holds, and the value of a private one. */
+static void
+check_variables(void)
+{
+	check_place("s14 integer", "fn f() { var x = 1; _ = ", "x", "; }", "ref<function,i32,read_write> runtime");
+	check_place("s14 float", "fn f() { var x = 2.5; _ = ", "x", "; }", "ref<function,f32,read_write> runtime");
+	check_place("s14 module", "var<private> q = 1u; fn f() { _ = ", "q", "; }", "ref<private,u32,read_write> runtime");
+	check_place("s14 load", "var<private> v: vec3f; fn f() { var x = v; _ = ", "x", "; }", "ref<function,vec3<f32>,read_write> runtime");
+	check_taken("s14 converted", "fn f() { var x: f32 = ", "1", "; }", "AbstractInt", "f32");
+	check_taken("s14 module converted", "var<private> x: u32 = ", "2", ";", "AbstractInt", "u32");
+	check_accepted("s14 override", "override o = 1; var<private> q = o * 2;");
+	check_accepted("s14 runtime", "fn f(a: i32) { var x = a; var y: i32 = a + 1; }");
+	check_split("s14 private runtime", "var<private> v: i32; var<private> q = ", "v", ";", NOT_OVERRIDE);
+	check_split("s14 private runtime typed", "var<private> v: i32; var<private> q: i32 = ", "v + 1", ";", NOT_OVERRIDE);
+	check_split("s14 pointer", "var<private> v: i32; fn f() { var x = ", "&v", "; }", CONSTRUCTIBLE_SPACE);
+	check_split("s14 texture", "var t: texture_2d<f32>; fn f() { var x = ", "t", "; }", CONSTRUCTIBLE_SPACE);
+	check_split("s14 module texture", "var t: texture_2d<f32>; var<private> x = ", "t", ";", CONSTRUCTIBLE_SPACE);
+	check_split("s14 value type", "fn f() { var x: i32 = ", "1.5", "; }", NOT_TYPE);
+	check_split("s14 module value type", "var<private> x: i32 = ", "true", ";", NOT_TYPE);
+	check_split("s14 type", "fn f() { var x = ", "i32", "; }", NOT_VALUE);
+}
+
+/* 15 and 22: assignment. */
+static void
+check_assignments(void)
+{
+	check_accepted("s15 plain", "fn f() { var x: i32; x = 2; }");
+	check_taken("s15 converted", "fn f() { var x: f32; x = ", "2", "; }", "AbstractInt", "f32");
+	check_taken("s15 left", "fn f() { var x: f32; ", "x", " = 2; }", "ref<function,f32,read_write>", "-");
+	check_accepted("s15 storage", "var<storage, read_write> s: array<i32>; fn f() { s[0] = 1; }");
+	check_accepted("s15 whole", "struct S { a: i32 } var<private> s: S; fn f(p: S) { s = p; }");
+	check_split("s15 value", "fn f(x: i32) { ", "x", " = 1; }", NOT_ASSIGNABLE);
+	check_split("s15 constant", "const k = 1; fn f() { ", "k", " = 2; }", NOT_ASSIGNABLE);
+	check_split("s15 read", "var<storage> s: array<i32>; fn f() { ", "s[0]", " = 1; }", NOT_ASSIGNABLE);
+	check_split("s15 uniform", "var<uniform> u: i32; fn f() { ", "u", " = 1; }", NOT_ASSIGNABLE);
+	check_split("s15 atomic", "var<workgroup> a: atomic<u32>; fn f() { ", "a", " = 1u; }", NOT_ASSIGNABLE);
+	check_split("s15 swizzle", "fn f() { var a: vec3f; ", "a.xy", " = a.yz; }", NOT_ASSIGNABLE);
+	check_split("s15 type", "fn f() { var x: i32; x = ", "1.5", "; }", NOT_TYPE);
+	check_split("s15 concrete", "fn f() { var x: i32; x = ", "1u", "; }", NOT_TYPE);
+	check_split("s15 runtime array", "var<storage, read_write> s: array<i32>; var<private> v: i32; fn f() { v = ", "s", "; }", NOT_READ);
+	check_split("s22 right", "fn f() { var x: i32; x = ", "i32", "; }", NOT_VALUE);
+}
+
+/* 17: the compound assignments. */
+static void
+check_compounds(void)
+{
+	static const char *const operators[] = { "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=" };
+	static char source[512];
+	size_t index;
+
+	/* Every operator on an i32 and on a u32, with a right side that fits; a shift's right side is a u32. */
+	for (index = 0; index < sizeof(operators) / sizeof(operators[0]); index++) {
+		if (index >= 8U)
+			snprintf(source, sizeof(source), "fn f() { var x: i32; var u: u32; x %s 1u; u %s 1; }", operators[index], operators[index]);
+		else
+			snprintf(source, sizeof(source), "fn f() { var x: i32; var u: u32; x %s 1; u %s 1; }", operators[index], operators[index]);
+		check_accepted("s17 integers", source);
+	}
+	check_accepted("s17 vector matrix", "fn f() { var v: vec3f; var m: mat3x3f; v *= m; v *= 2.0; v += 1; v += v; m *= m; m += m; m -= m; m *= 2; }");
+	check_accepted("s17 bool", "fn f() { var b: bool; b &= true; b |= false; }");
+	check_accepted("s17 memory", "var<storage, read_write> s: array<vec2i>; fn f() { s[0] += 1; s[1].x >>= 2u; }");
+	check_taken("s17 right", "fn f() { var x: f32; x += ", "1", "; }", "AbstractInt", "f32");
+	check_taken("s17 shift right", "fn f() { var x: i32; x <<= ", "1", "; }", "AbstractInt", "u32");
+	check_taken("s17 left", "fn f() { var x: i32; ", "x", " += 1; }", "ref<function,i32,read_write>", "-");
+	check_split("s17 kind", "fn f() { var x: i32; ", "x += 1.5", "; }", NOT_OPERATOR);
+	check_split("s17 scalar vector", "fn f() { var x: f32; var v: vec2f; ", "x *= v", "; }", NOT_OPERATOR);
+	check_split("s17 bool xor", "fn f() { var b: bool; ", "b ^= true", "; }", NOT_OPERATOR);
+	check_split("s17 structure", "struct S { a: i32 } fn f(p: S) { var s: S; ", "s += p", "; }", NOT_OPERATOR);
+	check_split("s17 atomic", "var<workgroup> a: atomic<u32>; fn f() { ", "a += 1", "; }", NOT_OPERATOR);
+	check_split("s17 divide", "fn f() { var x: i32; ", "x /= 0", "; }", ZERO_DIVIDE);
+	check_split("s17 remainder", "fn f() { var v: vec2u; ", "v %= 0u", "; }", ZERO_DIVIDE);
+	check_split("s17 shift", "fn f() { var x: i32; ", "x <<= 32u", "; }", SHIFT_WIDE);
+	check_split("s17 matrix divide", "fn f() { var m: mat2x2f; ", "m /= m", "; }", NOT_OPERATOR);
+	check_accepted("s17 float zero", "fn f() { var x: f32; x /= 0.0; }");
+	check_split("s17 value", "fn f(x: i32) { ", "x", " += 1; }", NOT_ASSIGNABLE);
+	check_split("s17 read only", "var<storage> r: i32; fn f() { ", "r", " += 1; }", NOT_ASSIGNABLE);
+	check_split("s17 right type", "fn f() { var x: i32; x += ", "i32", "; }", NOT_VALUE);
+}
+
+/* 18: increment and decrement. */
+static void
+check_steps(void)
+{
+	check_accepted("s18 integers", "fn f() { var x: i32; var u: u32; x++; u--; }");
+	check_accepted("s18 memory", "var<storage, read_write> s: array<u32>; var<private> v: vec3i; fn f() { s[0]++; v.x--; v[1]++; }");
+	check_split("s18 float", "fn f() { var x: f32; ", "x", "++; }", NOT_COUNTER);
+	check_split("s18 vector", "fn f() { var v: vec2i; ", "v", "--; }", NOT_COUNTER);
+	check_split("s18 bool", "fn f() { var b: bool; ", "b", "++; }", NOT_COUNTER);
+	check_split("s18 let", "fn f() { let x = 1; ", "x", "++; }", NOT_COUNTER);
+	check_split("s18 read only", "var<uniform> u: i32; fn f() { ", "u", "++; }", NOT_COUNTER);
+	check_split("s18 atomic", "var<workgroup> a: atomic<i32>; fn f() { ", "a", "++; }", NOT_COUNTER);
+	check_split("s18 swizzle", "fn f() { var v: vec3i; ", "v.xy", "++; }", NOT_COUNTER);
+}
+
+/* 19: the conditions. */
+static void
+check_conditions(void)
+{
+	check_accepted("s19 all", "fn f(b: bool) { if b {} else if !b {} else {} while b {} for (; b;) {} for (;;) {} loop { continuing { break if b; } } }");
+	check_taken("s19 load", "var<private> b: bool; fn f() { if ", "b", " {} }", "ref<private,bool,read_write>", "bool");
+	check_split("s19 if", "fn f() { if ", "1", " {} }", NOT_BOOL);
+	check_split("s19 else if", "fn f() { if false {} else if ", "1u", " {} }", NOT_BOOL);
+	check_split("s19 while", "fn f(x: i32) { while ", "x", " {} }", NOT_BOOL);
+	check_split("s19 for", "fn f() { for (var i = 0; ", "i", "; i++) {} }", NOT_BOOL);
+	check_split("s19 break if", "fn f() { loop { continuing { break if ", "1.5", "; } } }", NOT_BOOL);
+	check_split("s19 vector", "fn f(v: vec2<bool>) { if ", "v", " {} }", NOT_BOOL);
+	check_split("s19 type", "fn f() { if ", "i32", " {} }", NOT_VALUE);
+}
+
+/* 20: switch. */
+static void
+check_switches(void)
+{
+	check_accepted("s20 i32", "fn f(x: i32) { switch x { case 1, 2: {} case -1, default: {} } }");
+	check_accepted("s20 u32", "fn f(x: u32) { switch x { case 1u, 2: {} default: {} } }");
+	check_accepted("s20 abstract selector", "const k = 3u; fn f() { switch 1 { case k: {} default: {} } }");
+	check_taken("s20 selector", "fn f() { switch ", "1", " { case 2u: {} default: {} } }", "AbstractInt", "u32");
+	check_taken("s20 case", "fn f(x: u32) { switch x { case ", "7", ": {} default: {} } }", "AbstractInt", "u32");
+	check_taken("s20 all abstract", "fn f() { switch 1 { case ", "2", ": {} default: {} } }", "AbstractInt", "i32");
+	check_taken("s20 load", "var<private> v: i32; fn f() { switch ", "v", " { default: {} } }", "ref<private,i32,read_write>", "i32");
+	check_split("s20 float", "fn f() { switch ", "1.5", " { default: {} } }", NOT_SWITCH);
+	check_split("s20 bool", "fn f() { switch ", "true", " { default: {} } }", NOT_SWITCH);
+	check_split("s20 vector", "fn f(v: vec2i) { switch ", "v", " { default: {} } }", NOT_SWITCH);
+	check_split("s20 case float", "fn f(x: i32) { switch x { case ", "1.0", ": {} default: {} } }", NOT_TYPE);
+	check_split("s20 case bool", "fn f() { switch 1 { case ", "true", ": {} default: {} } }", NOT_TYPE);
+	check_split("s20 case runtime", "fn f(x: i32) { switch x { case ", "x", ": {} default: {} } }", NOT_CONST);
+	check_split("s20 case override", "override o = 1; fn f(x: i32) { switch x { case ", "o", ": {} default: {} } }", NOT_CONST);
+	check_split("s20 case type", "fn f(x: i32) { switch x { case ", "i32", ": {} default: {} } }", NOT_VALUE);
+	check_split("s20 case large", "fn f() { switch 1 { case ", "4294967295", ": {} default: {} } }", NOT_I32);
+	check_split("s20 same list", "fn f(x: i32) { switch x { case 1, ", "1", ": {} default: {} } }", IN_SWITCH);
+	check_split("s20 same const", "const k = 2; fn f(x: u32) { switch x { case 2: {} case ", "k", ": {} default: {} } }", IN_SWITCH);
+	check_split("s20 first second", "fn f(x: i32) { switch x { case 5, 3, ", "3", ": {} case 5: {} default: {} } }", IN_SWITCH);
+	check_split("s20 the earlier repeat", "fn f(x: i32) { switch x { case 5, 3, ", "5", ": {} case 3: {} default: {} } }", IN_SWITCH);
+	check_split("s20 third", "fn f(x: i32) { switch x { case 9, ", "9", ", 9: {} default: {} } }", IN_SWITCH);
+}
+
+/* 21: return. */
+static void
+check_returns(void)
+{
+	check_accepted("s21 nothing", "fn g() { return; }");
+	check_accepted("s21 each", "fn a() -> i32 { return 1; } fn b() { return; } fn c() -> f32 { return 1; }");
+	check_taken("s21 converted", "fn g() -> f32 { return ", "1", "; }", "AbstractInt", "f32");
+	check_taken("s21 load", "var<private> v: i32; fn g() -> i32 { return ", "v", "; }", "ref<private,i32,read_write>", "i32");
+	check_split("s21 after another", "fn a() -> i32 { return 1; } fn b() { return ", "1", "; }", RETURNS_NOTHING);
+	check_split("s21 deep", "fn g() -> u32 { if true { loop { return ", "1i", "; } } return 0; }", NOT_TYPE);
+	check_split("s21 value type", "fn g() -> i32 { return ", "i32", "; }", NOT_VALUE);
+}
+
+/* Assignment, compound assignment, ++ and load over every address space and type. */
+static void
+check_memory_matrix(void)
+{
+	static const struct {
+		const char *name;
+		int valid[6];		/* whether a variable of each space below may hold it */
+	} types[] = {
+		{ "i32", { 1, 1, 1, 1, 1, 1 } },
+		{ "vec2f", { 1, 1, 1, 1, 1, 1 } },
+		{ "S", { 1, 1, 1, 1, 1, 1 } },
+		{ "array<i32, 4>", { 1, 1, 1, 0, 1, 1 } },
+		{ "array<i32>", { 0, 0, 0, 0, 1, 1 } },
+		{ "atomic<u32>", { 0, 0, 1, 0, 0, 1 } }
+	};
+	static const struct {
+		const char *declaration;
+		int function;
+		int writable;
+	} spaces[] = {
+		{ "var<function>", 1, 1 },
+		{ "var<private>", 0, 1 },
+		{ "var<workgroup>", 0, 1 },
+		{ "var<uniform>", 0, 0 },
+		{ "var<storage, read>", 0, 0 },
+		{ "var<storage, read_write>", 0, 1 }
+	};
+	static char before[TEXT_SIZE];
+	static char source[TEXT_SIZE];
+	char parameter[64];
+	char module_part[128];
+	char body_part[128];
+	char at[64];
+	const char *wanted;
+	const char *right;
+	const char *after;
+	size_t type;
+	size_t space;
+	size_t statement;
+	int constructible;
+	long cases;
+
+	cases = 0;
+	for (type = 0; type < sizeof(types) / sizeof(types[0]); type++) {
+		for (space = 0; space < sizeof(spaces) / sizeof(spaces[0]); space++) {
+			if (types[type].valid[space] == 0)
+				continue;
+
+			/* The first four types can be passed to a function, and so give the values stored. */
+			constructible = 0;
+			if (type < 4U)
+				constructible = 1;
+			parameter[0] = '\0';
+			right = "1";
+			if (constructible != 0) {
+				snprintf(parameter, sizeof(parameter), "p: %s", types[type].name);
+				right = "p";
+			}
+			module_part[0] = '\0';
+			body_part[0] = '\0';
+			if (spaces[space].function != 0)
+				snprintf(body_part, sizeof(body_part), "%s v: %s; ", spaces[space].declaration, types[type].name);
+			else
+				snprintf(module_part, sizeof(module_part), "%s v: %s; ", spaces[space].declaration, types[type].name);
+
+			/* a = e, a += e, a++ and _ = a. */
+			for (statement = 0; statement < 4U; statement++) {
+				wanted = NULL;
+				snprintf(before, sizeof(before), "struct S { a: i32 } %sfn f(%s) { %s", module_part, parameter, body_part);
+				snprintf(at, sizeof(at), "v");
+				switch (statement) {
+				case 0:
+					/* A store needs a writable reference of a constructible type. */
+					snprintf(source, sizeof(source), "%sv = %s; }", before, right);
+					if (spaces[space].writable == 0 || constructible == 0)
+						wanted = NOT_ASSIGNABLE;
+					break;
+				case 1:
+					/* A compound needs read and write, and an operator for the store. */
+					snprintf(source, sizeof(source), "%sv += %s; }", before, right);
+					if (spaces[space].writable == 0) {
+						wanted = NOT_ASSIGNABLE;
+					} else if (type >= 2U) {
+						snprintf(at, sizeof(at), "v += %s", right);
+						wanted = NOT_OPERATOR;
+					}
+					break;
+				case 2:
+					/* A step takes an i32 or a u32 that can be read and written. */
+					snprintf(source, sizeof(source), "%sv++; }", before);
+					if (spaces[space].writable == 0 || type != 0U)
+						wanted = NOT_COUNTER;
+					break;
+				default:
+					/* A load needs a constructible store. */
+					after = "_ = ";
+					snprintf(before + strlen(before), sizeof(before) - strlen(before), "%s", after);
+					snprintf(source, sizeof(source), "%sv; }", before);
+					if (constructible == 0)
+						wanted = NOT_READ;
+					break;
+				}
+
+				cases++;
+				if (wanted == NULL)
+					check_accepted("matrix", source);
+				else
+					check_error("matrix", source, (uint32_t)strlen(before), (uint32_t)strlen(at), wanted);
+			}
+		}
+	}
+	printf("memory matrix: %ld statements\n", cases);
+}
+
+/* Large sources of parts and statements, each on the small stack. */
+static void
+check_large_parts(void)
+{
+	static char buffer[LARGE_SIZE];
+	struct builder builder;
+	uint32_t count;
+	uint32_t index;
+	uint32_t value;
+	uint32_t round;
+
+	builder.bytes = buffer;
+
+	/* A chain of members as deep as types may nest. */
+	builder.length = 0;
+	build(&builder, "struct S0 { a: i32 }");
+	for (index = 1; index < 15U; index++)
+		build(&builder, "struct S%u { a: S%u }", index, index - 1U);
+	build(&builder, "var<private> v: S14; fn f() {");
+	for (count = 0; count < 25000U && build_room(&builder, 64U); count++)
+		build(&builder, "_=v.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a;");
+	build(&builder, "}");
+	check_large_source("member chains", &builder, 0, NULL);
+
+	/* Components, one at a time and one swizzle of another. */
+	builder.length = 0;
+	build(&builder, "var<private> v: vec4f; fn f() {");
+	for (count = 0; count < 100000U && build_room(&builder, 64U); count++)
+		build(&builder, "_=v.x;");
+	for (count = 0; count < 100U && build_room(&builder, 3000U); count++) {
+		build(&builder, "_=v");
+		for (index = 0; index < 400U; index++)
+			build(&builder, ".xyzw");
+		build(&builder, ";");
+	}
+	build(&builder, "}");
+	check_large_source("component chains", &builder, 0, NULL);
+
+	/* The last member of a structure of the most members. */
+	builder.length = 0;
+	build(&builder, "struct S {");
+	for (index = 0; index < 1023U; index++)
+		build(&builder, "m%u:i32,", index);
+	build(&builder, "}var<private> v: S; fn f() {");
+	for (count = 0; count < 100000U && build_room(&builder, 64U); count++)
+		build(&builder, "_=v.m1022;");
+	build(&builder, "}");
+	check_large_source("wide members", &builder, 0, NULL);
+
+	builder.length = 0;
+	build(&builder, "fn f() { var x: i32;");
+	for (count = 0; count < 150000U && build_room(&builder, 64U); count++)
+		build(&builder, "x+=1;");
+	build(&builder, "}");
+	check_large_source("compound chain", &builder, 0, NULL);
+
+	builder.length = 0;
+	build(&builder, "fn f(p: ptr<function, array<i32, 4>>) {");
+	for (count = 0; count < 100000U && build_room(&builder, 64U); count++)
+		build(&builder, "_=p[0];");
+	build(&builder, "}");
+	check_large_source("index chain", &builder, 0, NULL);
+
+	/*
+	 * A hundred switches of the most values one may have (the default one of
+	 * them), then the same with the last value of the last one a repeat.
+	 */
+	for (round = 0; round < 2U; round++) {
+		builder.length = 0;
+		build(&builder, "fn f(x: u32) {");
+		for (count = 0; count < 100U && build_room(&builder, 7000U); count++) {
+			build(&builder, "switch x {case 0u");
+			for (value = 1; value < 1021U; value++)
+				build(&builder, ",%uu", value);
+			if (round == 1U && count == 99U)
+				build(&builder, ",0u");
+			else
+				build(&builder, ",1021u");
+			build(&builder, ",default:{}}");
+		}
+		build(&builder, "}");
+		check(count == 100U, "switches", "a hundred switches fit");
+		if (round == 0U)
+			check_large_source("switches", &builder, 0, NULL);
+		else
+			check_large_source("switches last twice", &builder, EINVAL, IN_SWITCH);
+	}
+}
+
 /* Whether a large source has room for so many more bytes. */
 static int
 build_room(
@@ -1498,6 +2169,16 @@ check_large(void)
 static void
 check_memory_failure(void)
 {
+	check_allocations("memory expressions", every_expression);
+	check_allocations("memory statements", every_statement);
+}
+
+/* Fails each allocation of the check of one source in turn. */
+static void
+check_allocations(
+	const char *label,
+	const char *source)
+{
 	static struct wgsl_checked *const untouched = (struct wgsl_checked *)&untouched;
 	struct wgsl_module *module;
 	struct wgsl_checked *checked;
@@ -1505,7 +2186,7 @@ check_memory_failure(void)
 	long which;
 	int status;
 
-	module = read_source("memory", every_expression);
+	module = read_source(label, source);
 	if (module == NULL)
 		return;
 	for (which = 1; which < 10000; which++) {
@@ -1517,11 +2198,11 @@ check_memory_failure(void)
 			wgsl_checked_free(checked);
 			break;
 		}
-		check(status == ENOMEM, "memory", "a failed allocation gives ENOMEM");
-		check(checked == untouched, "memory", "a failure leaves the result alone");
+		check(status == ENOMEM, label, "a failed allocation gives ENOMEM");
+		check(checked == untouched, label, "a failure leaves the result alone");
 	}
-	printf("memory: %ld allocations failed one by one\n", which - 1);
-	check(which > 8 && which < 10000, "memory", "the source is accepted once no allocation fails");
+	printf("%s: %ld allocations failed one by one\n", label, which - 1);
+	check(which > 8 && which < 10000, label, "the source is accepted once no allocation fails");
 	wgsl_module_free(module);
 }
 
@@ -1642,6 +2323,7 @@ check_mutations(
 {
 	static const char *const seeds[] = {
 		every_expression,
+		every_statement,
 		"const n = (3 + 1) * 2; alias A = array<vec3f, n / 2>; const b = 1 < 2 && 3.0 == 3; const_assert b;",
 		"override o = 1; override p = o * 3 - 1; var<workgroup> w: array<i32, p>; const c = false && (1 / 1 == 1);",
 		"const u = ~0u >> 28; const i = -2147483647i - 1i; const f = 0.1f + 0.2f; const x = 1 << 2u;",

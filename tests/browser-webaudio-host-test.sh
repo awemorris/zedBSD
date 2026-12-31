@@ -14,7 +14,9 @@
 # AudioContext, computed in real time, tests/browser-webaudio/live.html checks the states, the time, the promises and the
 # leaving of documents, hidden, with BROWSER_AUTOPLAY=1 (which counts as the user's activation) as the collector usually
 # runs and as it moves, and as a page that ends with contexts still playing; tests/browser-webaudio/effect.html checks
-# the nodes that shape sound, as the collector usually runs and as it moves; and tests/browser-webaudio/live-gesture.html,
+# the nodes that shape sound, as the collector usually runs and as it moves, as tests/browser-webaudio/reverb.html
+# does the convolver, the compressor and the IIR filter and tests/browser-webaudio/panner.html the listener and the
+# panner; and tests/browser-webaudio/live-gesture.html,
 # with a click from --click and without BROWSER_AUTOPLAY, what the user's first click changes.  A page prints WEBAUDIO
 # PASS name or WEBAUDIO FAIL name why on the console and WEBAUDIO DONE when it ran to the end.  The files in WORK_DIR are written
 # over, and none is removed.
@@ -93,6 +95,30 @@ judge effect $? "e1" "e2" "e3" "e4" "e5" "e6" "e7" "e8" "e9" "e10"
 (cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render --settle-ms=20000 \
 	--output=effect-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>effect-moving.log)
 judge effect-moving $? "e1" "e2" "e3" "e4" "e5" "e6" "e7" "e8" "e9" "e10"
+
+# The convolver, the compressor and the IIR filter: hidden, as the collector usually runs, and as it moves.
+page=$root/tests/browser-webaudio/reverb.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=reverb-hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>reverb-hidden.log)
+judge reverb-hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=10000 --output=reverb.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>reverb.log)
+judge reverb $? "r1" "r2" "r3" "r4" "r5" "r6" "r7" "r8" "r9" "r10" "r11" "r12"
+(cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render --settle-ms=20000 \
+	--output=reverb-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>reverb-moving.log)
+judge reverb-moving $? "r1" "r2" "r3" "r4" "r5" "r6" "r7" "r8" "r9" "r10" "r11" "r12"
+
+# The listener and the panner: hidden, as the collector usually runs, and as it moves.
+page=$root/tests/browser-webaudio/panner.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=panner-hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>panner-hidden.log)
+judge panner-hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=10000 --output=panner.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>panner.log)
+judge panner $? "pn1" "pn2" "pn3" "pn4" "pn5" "pn6" "pn7" "pn8" "pn9" "pn10"
+(cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render --settle-ms=20000 \
+	--output=panner-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>panner-moving.log)
+judge panner-moving $? "pn1" "pn2" "pn3" "pn4" "pn5" "pn6" "pn7" "pn8" "pn9" "pn10"
 
 # The offline renderings: as the collector usually runs, and as it moves.
 page=$root/tests/browser-webaudio/offline.html

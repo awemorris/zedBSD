@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Zlib
 
 (function (host) {
-  // Web Audio: BaseAudioContext, OfflineAudioContext, AudioContext, AudioNode and its nodes, AudioParam, AudioBuffer
-  // and PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page sees is this
-  // group's object; its values are in a record in a WeakMap, which the page never sees, and the record holds the handle
+  // Web Audio: BaseAudioContext, OfflineAudioContext, AudioContext, AudioNode and its nodes, AudioParam, AudioListener,
+  // AudioBuffer and PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page
+  // sees is this group's object; its values are in a record in a WeakMap, which the page never sees, and the record
+  // holds the handle
   // of the engine's context, node, buffer or wave.  A node's record holds its context's record and its parameters'
   // objects, whose records hold the node's back, and a context's holds its destination and the sources that were
   // started: a node the page lets go goes with its wrapper, as far as nothing in the graph keeps it, but a started
@@ -18,9 +19,13 @@
   // that end its sources, stop it, settle the promises and fire the events.
   // decodeAudioData takes the ArrayBuffer's bytes and has them decoded on a parse thread (webaudio/decode.h); the
   // engine's news (__decoded) becomes a task that makes the AudioBuffer and settles the promise and the callbacks.
-  // The nodes that shape sound (delay, channel splitter and merger, stereo panner, biquad filter, wave shaper and
-  // analyser) are made with host.nodeMake.  A node whose channel settings are held has them in its record's limits;
-  // a node's options are checked before its node is made.
+  // The nodes that shape sound (delay, channel splitter and merger, stereo panner, biquad filter, wave shaper,
+  // analyser, convolver, dynamics compressor and panner) are made with host.nodeMake, an IIR filter with host.iirMake,
+  // which takes its coefficients as doubles.  A node whose channel settings are held has them in its record's limits; a
+  // node's options are checked before its node is made.
+  // A context's listener is the graph's, made a page's object when it is first read; its record is like a node's where
+  // its parameters need it.  A panner's settings are kept in its record and given to the engine all at once
+  // (host.pannerSet).
   // An AudioContext plays in real time (webaudio/live.h).  It is 'suspended' until it may run: not closed, asked to
   // play (suspend() and resume() say so) and touched by the user, which only the constructor, resume() and a
   // source's start() look at.  Its state, the promises of the call and statechange come together in one task, the event
@@ -66,6 +71,15 @@
   var BIQUAD = 8;
   var SHAPER = 9;
   var ANALYSER = 10;
+  var CONVOLVER = 11;
+  var COMPRESSOR = 12;
+  var PANNER = 14;
+
+  // The number of a panner's parameters, its position and the direction it faces.
+  var PANNER_PARAMS = 6;
+
+  // The number of the listener's parameters: its position, the direction it looks and the direction up.
+  var LISTENER_PARAMS = 9;
 
   // The values of BiquadFilterType, with the numbers the graph has for them, and of OverSampleType, with how many
   // times the rate each is.
@@ -74,6 +88,11 @@
     'allpass': 7
   };
   var OVERSAMPLES = { __proto__: null, 'none': 1, '2x': 2, '4x': 4 };
+
+  // The values of DistanceModelType, with the numbers the graph has for them, and of PanningModelType.  A panner of
+  // 'HRTF' sounds as one of 'equalpower' here.
+  var DISTANCES = { __proto__: null, 'linear': 0, 'inverse': 1, 'exponential': 2 };
+  var PANNINGS = { __proto__: null, 'equalpower': true, 'HRTF': true };
 
   // The channel settings a kind of node holds to: a fixed count, mode or interpretation, another of which is an
   // InvalidStateError, or a most of the count and a mode it never has, which are a NotSupportedError.
@@ -382,6 +401,7 @@
       handle: handle,
       object: object,
       destination: null,
+      listener: null,
       offline: offline,
       rate: asked.rate,
       channels: asked.channels,
@@ -417,6 +437,26 @@
     node.mode = 'explicit';
     context.destination = destination;
     return context;
+  }
+
+  // The listener's object of a context, made when it is first read: its record holds its handle and parameters.
+  function listenerOf(context) {
+    var object, listener, index;
+    if (context.listener !== null) return context.listener;
+    object = create(host.prototype('AudioListener'));
+    listener = {
+      __proto__: null,
+      kind: 'listener',
+      handle: host.contextListener(context.handle),
+      object: object,
+      context: context,
+      params: []
+    };
+    call(weakMapSet, records, object, listener);
+    host.brand(object, 'AudioListener');
+    for (index = 0; index < LISTENER_PARAMS; index++) addParam(listener);
+    context.listener = object;
+    return object;
   }
 
   // new OfflineAudioContext(channels, length, rate) or (options).
@@ -746,15 +786,25 @@
     return change(param, TARGET, number, when, decay, told);
   }
 
-  // A sequence of floats, taken with the value's own iterator.
-  function floatList(value, told) {
+  // A sequence of numbers, taken with the value's own iterator, each made one by convert.
+  function numberList(value, convert, told) {
     var list = [];
     var method, item;
     if (!isObject(value)) throw new TypeError(`${told}The provided value cannot be converted to a sequence.`);
     method = value[symbolIterator];
     if (method === undefined || method === null) throw new TypeError(`${told}The provided value cannot be converted to a sequence.`);
-    for (item of value) append(list, floatOf(item, told));
+    for (item of value) append(list, convert(item, told));
     return list;
+  }
+
+  // A sequence of floats.
+  function floatList(value, told) {
+    return numberList(value, floatOf, told);
+  }
+
+  // A sequence of doubles.
+  function doubleList(value, told) {
+    return numberList(value, timeOf, told);
   }
 
   // setValueCurveAtTime(values, startTime, duration).
@@ -785,12 +835,40 @@
     return change(param, kind, 0, when, 0, told);
   }
 
+  // Gives the engine the rate of a parameter as its record has it.
+  function giveRate(param) {
+    host.paramRate(param.node.handle, param.index, param.rate === 'a-rate' ? 1 : 0);
+  }
+
   // The value a parameter's info gives: 0 the default, 1 the least, 2 the most.
   function info(receiver, what) {
     var param = need(receiver, 'param');
     if (what === 1 && param.least !== undefined) return param.least;
     if (what === 2 && param.most !== undefined) return param.most;
     return host.paramInfo(param.node.handle, param.index, what);
+  }
+
+  // Puts the values into a node's parameters from a place on, or leaves them all as they were when a curve holds one
+  // of them now.
+  function writeValues(node, first, values, told) {
+    var before = [];
+    var index, undone, answer;
+    for (index = 0; index < values.length; index++) {
+      append(before, host.paramRead(node.handle, first + index));
+      answer = host.paramWrite(node.handle, first + index, values[index]);
+      if (answer === 0) continue;
+      for (undone = 0; undone < index; undone++) host.paramWrite(node.handle, first + undone, before[undone]);
+      answered(answer, told);
+    }
+  }
+
+  // setPosition and setOrientation of a panner or of the listener: every argument is made a float before any is put.
+  function setVector(node, first, given, values, told) {
+    var floats = [];
+    var index;
+    needArguments(given, values.length, told);
+    for (index = 0; index < values.length; index++) append(floats, floatOf(values[index], told));
+    writeValues(node, first, floats, told);
   }
 
   // ---- AudioBuffer.
@@ -1388,8 +1466,8 @@
   }
 
   // Makes a stereo panner's object.
-  function openPanner(object, context) {
-    var node = openNode(object, context, 'StereoPannerNode', 'panner', STEREO_PANNER, 1, 1, 0);
+  function openStereoPanner(object, context) {
+    var node = openNode(object, context, 'StereoPannerNode', 'stereoPanner', STEREO_PANNER, 1, 1, 0);
     node.mode = 'clamped-max';
     node.limits = PANNER_LIMITS;
     addParam(node);
@@ -1397,16 +1475,150 @@
   }
 
   // new StereoPannerNode(context, options).
-  function newPanner(object, given, context, options) {
+  function newStereoPanner(object, given, context, options) {
     var told = "Failed to construct 'StereoPannerNode': ";
     var record = constructorArguments(given, context, options, told);
     var settings = nodeOptions(options, told);
     var pan = floatMember(options, 'pan', told);
     var node;
     checkNodeOptions(PANNER_LIMITS, 2, 'clamped-max', 'speakers', settings, told);
-    node = openPanner(object, record);
+    node = openStereoPanner(object, record);
     applyOptions(node, settings, told);
     if (pan !== undefined) host.paramWrite(node.handle, 0, pan);
+  }
+
+  // The settings of a new panner, in the form the checks and the engine take them.
+  function pannerSettings() {
+    return {
+      __proto__: null,
+      distanceModel: 'inverse',
+      refDistance: 1,
+      maxDistance: 10000,
+      rolloffFactor: 1,
+      coneInnerAngle: 360,
+      coneOuterAngle: 360,
+      coneOuterGain: 0
+    };
+  }
+
+  // Throws unless a panner may have these settings.
+  function checkPanner(settings, told) {
+    if (settings.refDistance < 0)
+      throw new RangeError(`${told}The reference distance provided (${settings.refDistance}) is negative.`);
+    if (!(settings.maxDistance > 0))
+      throw new RangeError(`${told}The maximum distance provided (${settings.maxDistance}) is not positive.`);
+    if (settings.rolloffFactor < 0)
+      throw new RangeError(`${told}The rolloff factor provided (${settings.rolloffFactor}) is negative.`);
+    if (!(settings.coneOuterGain >= 0 && settings.coneOuterGain <= 1))
+      throw host.domException('InvalidStateError',
+        `${told}The outer cone gain provided (${settings.coneOuterGain}) is outside the range [0, 1].`);
+  }
+
+  // Gives a panner checked settings: to the engine at once, then to its record.
+  function givePanner(node, settings) {
+    host.pannerSet(node.handle, DISTANCES[settings.distanceModel], settings.refDistance, settings.maxDistance,
+      settings.rolloffFactor, settings.coneInnerAngle, settings.coneOuterAngle, settings.coneOuterGain);
+    node.distanceModel = settings.distanceModel;
+    node.refDistance = settings.refDistance;
+    node.maxDistance = settings.maxDistance;
+    node.rolloffFactor = settings.rolloffFactor;
+    node.coneInnerAngle = settings.coneInnerAngle;
+    node.coneOuterAngle = settings.coneOuterAngle;
+    node.coneOuterGain = settings.coneOuterGain;
+  }
+
+  // Changes one setting of a panner, if the panner may have the settings with it.
+  function changePanner(node, name, value, told) {
+    var settings = {
+      __proto__: null,
+      distanceModel: node.distanceModel,
+      refDistance: node.refDistance,
+      maxDistance: node.maxDistance,
+      rolloffFactor: node.rolloffFactor,
+      coneInnerAngle: node.coneInnerAngle,
+      coneOuterAngle: node.coneOuterAngle,
+      coneOuterGain: node.coneOuterGain
+    };
+    settings[name] = value;
+    checkPanner(settings, told);
+    givePanner(node, settings);
+  }
+
+  // Sets the panning model of a panner.  While it is 'HRTF' the engine computes its parameters once a quantum, and
+  // their automationRate stays what the page set.
+  function setPanning(node, model) {
+    var index;
+    node.panningModel = model;
+    for (index = 0; index < PANNER_PARAMS; index++) {
+      if (model === 'HRTF') host.paramRate(node.handle, index, 0);
+      else giveRate(node.params[index]);
+    }
+  }
+
+  // Makes a panner's object: its position and orientation, and the settings of a new one.
+  function openPanner(object, context) {
+    var node = openNode(object, context, 'PannerNode', 'panner', PANNER, 1, 1, 0);
+    var settings = pannerSettings();
+    var index;
+    node.mode = 'clamped-max';
+    node.limits = PANNER_LIMITS;
+    for (index = 0; index < PANNER_PARAMS; index++) addParam(node);
+    node.panningModel = 'equalpower';
+    node.distanceModel = settings.distanceModel;
+    node.refDistance = settings.refDistance;
+    node.maxDistance = settings.maxDistance;
+    node.rolloffFactor = settings.rolloffFactor;
+    node.coneInnerAngle = settings.coneInnerAngle;
+    node.coneOuterAngle = settings.coneOuterAngle;
+    node.coneOuterGain = settings.coneOuterGain;
+    return node;
+  }
+
+  // A member of a node's options of one of the enumerations, or undefined when the options do not give it.
+  function enumMember(options, name, table, type, told) {
+    var member = memberOf(options, name);
+    if (member === undefined) return undefined;
+    return enumOf(member, table, type, told);
+  }
+
+  // new PannerNode(context, options), whose own members are read after AudioNodeOptions' in the order of their names,
+  // and checked together.
+  function newPanner(object, given, context, options) {
+    var told = "Failed to construct 'PannerNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var inner = doubleMember(options, 'coneInnerAngle', told);
+    var outer = doubleMember(options, 'coneOuterAngle', told);
+    var outerGain = doubleMember(options, 'coneOuterGain', told);
+    var distance = enumMember(options, 'distanceModel', DISTANCES, 'DistanceModelType', told);
+    var most = doubleMember(options, 'maxDistance', told);
+    var facingX = floatMember(options, 'orientationX', told);
+    var facingY = floatMember(options, 'orientationY', told);
+    var facingZ = floatMember(options, 'orientationZ', told);
+    var panning = enumMember(options, 'panningModel', PANNINGS, 'PanningModelType', told);
+    var atX = floatMember(options, 'positionX', told);
+    var atY = floatMember(options, 'positionY', told);
+    var atZ = floatMember(options, 'positionZ', told);
+    var reference = doubleMember(options, 'refDistance', told);
+    var rolloff = doubleMember(options, 'rolloffFactor', told);
+    var places = [atX, atY, atZ, facingX, facingY, facingZ];
+    var asked = pannerSettings();
+    var node, index;
+    if (inner !== undefined) asked.coneInnerAngle = inner;
+    if (outer !== undefined) asked.coneOuterAngle = outer;
+    if (outerGain !== undefined) asked.coneOuterGain = outerGain;
+    if (distance !== undefined) asked.distanceModel = distance;
+    if (most !== undefined) asked.maxDistance = most;
+    if (reference !== undefined) asked.refDistance = reference;
+    if (rolloff !== undefined) asked.rolloffFactor = rolloff;
+    checkPanner(asked, told);
+    checkNodeOptions(PANNER_LIMITS, 2, 'clamped-max', 'speakers', settings, told);
+    node = openPanner(object, record);
+    applyOptions(node, settings, told);
+    givePanner(node, asked);
+    for (index = 0; index < PANNER_PARAMS; index++)
+      if (places[index] !== undefined) host.paramWrite(node.handle, index, places[index]);
+    if (panning !== undefined) setPanning(node, panning);
   }
 
   // Makes a biquad filter's object: a lowpass whose frequency is up to half the rate.
@@ -1448,10 +1660,11 @@
     if (type !== undefined) setFilter(node, type);
   }
 
-  // biquad.getFrequencyResponse(frequencyHz, magResponse, phaseResponse), of three Float32Arrays of one length.
-  function frequencyResponse(receiver, given, frequency, magnitude, phase) {
-    var told = "Failed to execute 'getFrequencyResponse' on 'BiquadFilterNode': ";
-    var node = needType(receiver, 'biquad');
+  // getFrequencyResponse(frequencyHz, magResponse, phaseResponse) of a filter of one type, with the native that
+  // computes it, of three Float32Arrays of one length.
+  function frequencyResponse(receiver, given, type, name, respond, frequency, magnitude, phase) {
+    var told = `Failed to execute 'getFrequencyResponse' on '${name}': `;
+    var node = needType(receiver, type);
     var count;
     needArguments(given, 3, told);
     count = host.floatsLength(frequency);
@@ -1460,7 +1673,7 @@
     if (host.floatsLength(phase) < 0) throw new TypeError(`${told}parameter 3 is not of type 'Float32Array'.`);
     if (host.floatsLength(magnitude) !== count || host.floatsLength(phase) !== count)
       throw host.domException('InvalidAccessError', `${told}The three arrays are not of one length.`);
-    host.biquadResponse(node.handle, frequency, magnitude, phase);
+    respond(node.handle, frequency, magnitude, phase);
   }
 
   // Makes a wave shaper's object, with no curve.
@@ -1564,6 +1777,151 @@
     host.analyserRead(node.handle, array, spectrum, bytes);
   }
 
+  // Makes a convolver's object, with no response and the normalization on.
+  function openConvolver(object, context) {
+    var node = openNode(object, context, 'ConvolverNode', 'convolver', CONVOLVER, 1, 1, 0);
+    node.mode = 'clamped-max';
+    node.limits = PANNER_LIMITS;
+    node.buffer = null;
+    node.normalize = true;
+    return node;
+  }
+
+  // Throws unless a buffer's record may be a response of a convolver of the context: 1, 2 or 4 channels, at the rate.
+  function checkResponse(buffer, context, told) {
+    if (buffer === null) return;
+    if (buffer.channels !== 1 && buffer.channels !== 2 && buffer.channels !== 4)
+      throw host.domException('NotSupportedError', `${told}The buffer must have 1, 2 or 4 channels, not ${buffer.channels}.`);
+    if (buffer.rate !== context.rate)
+      throw host.domException('NotSupportedError', `${told}The buffer's sample rate (${buffer.rate}) is not the context's (${context.rate}).`);
+  }
+
+  // Whether the page transferred the bytes of a channel of a buffer away.
+  function transferredAway(buffer) {
+    var channel, held;
+    for (channel = 0; channel < buffer.channels; channel++) {
+      held = buffer.data[channel];
+      if (held !== undefined && host.floatsLength(held) === 0) return true;
+    }
+    return false;
+  }
+
+  // Gives a convolver its response, which the engine copies with the node's normalization as it is now, or takes it
+  // away for null.  A buffer whose bytes were transferred away gives no sound.
+  function setResponse(node, value, told) {
+    var buffer = bufferOf(value, told);
+    var handle = null;
+    checkResponse(buffer, node.context, told);
+    if (buffer !== null && !transferredAway(buffer)) handle = buffer.handle;
+    if (host.convolverBuffer(node.handle, handle, node.normalize) !== 0)
+      throw host.domException('NotSupportedError', `${told}The buffer cannot be a response.`);
+    node.buffer = buffer === null ? null : value;
+  }
+
+  // new ConvolverNode(context, options), whose own members are read after AudioNodeOptions' in the order of their names.
+  function newConvolver(object, given, context, options) {
+    var told = "Failed to construct 'ConvolverNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var value = memberOf(options, 'buffer');
+    var buffer = null;
+    var disable, node;
+    if (value !== undefined) buffer = bufferOf(value, `${told}Failed to read the 'buffer' property: `);
+    disable = !!memberOf(options, 'disableNormalization');
+    checkNodeOptions(PANNER_LIMITS, 2, 'clamped-max', 'speakers', settings, told);
+    checkResponse(buffer, record, told);
+    node = openConvolver(object, record);
+    applyOptions(node, settings, told);
+    node.normalize = !disable;
+    if (value !== undefined) setResponse(node, value, told);
+  }
+
+  // Makes a dynamics compressor's object, whose threshold, knee, ratio, attack and release are one value a quantum.
+  function openCompressor(object, context) {
+    var node = openNode(object, context, 'DynamicsCompressorNode', 'compressor', COMPRESSOR, 1, 1, 0);
+    var index;
+    node.mode = 'clamped-max';
+    node.limits = PANNER_LIMITS;
+    for (index = 0; index < 5; index++) addParam(node).fixedRate = true;
+    return node;
+  }
+
+  // new DynamicsCompressorNode(context, options), whose own members are read in the order of their names.
+  function newCompressor(object, given, context, options) {
+    var told = "Failed to construct 'DynamicsCompressorNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var attack = floatMember(options, 'attack', told);
+    var knee = floatMember(options, 'knee', told);
+    var ratio = floatMember(options, 'ratio', told);
+    var release = floatMember(options, 'release', told);
+    var threshold = floatMember(options, 'threshold', told);
+    var node;
+    checkNodeOptions(PANNER_LIMITS, 2, 'clamped-max', 'speakers', settings, told);
+    node = openCompressor(object, record);
+    applyOptions(node, settings, told);
+    if (threshold !== undefined) host.paramWrite(node.handle, 0, threshold);
+    if (knee !== undefined) host.paramWrite(node.handle, 1, knee);
+    if (ratio !== undefined) host.paramWrite(node.handle, 2, ratio);
+    if (attack !== undefined) host.paramWrite(node.handle, 3, attack);
+    if (release !== undefined) host.paramWrite(node.handle, 4, release);
+  }
+
+  // Throws unless the lists can be an IIR filter's coefficients: 1 to 20 of each, some feedforward and the first
+  // feedback not 0.
+  function checkCoefficients(forward, back, told) {
+    var index;
+    if (forward.length < 1 || forward.length > 20)
+      throw host.domException('NotSupportedError', `${told}The number of feedforward coefficients (${forward.length}) is outside the range [1, 20].`);
+    if (back.length < 1 || back.length > 20)
+      throw host.domException('NotSupportedError', `${told}The number of feedback coefficients (${back.length}) is outside the range [1, 20].`);
+    for (index = 0; index < forward.length && forward[index] === 0; index++);
+    if (index === forward.length) throw host.domException('InvalidStateError', `${told}All the feedforward coefficients are zero.`);
+    if (back[0] === 0) throw host.domException('InvalidStateError', `${told}The first feedback coefficient is zero.`);
+  }
+
+  // Makes an IIR filter's object with checked lists of coefficients.
+  function openFilter(object, context, forward, back) {
+    var handle = host.iirMake(context.handle, forward, back);
+    return keepNode(object, 'IIRFilterNode', context, handle, 'iir', 1, 1);
+  }
+
+  // A member of IIRFilterOptions, which is required: a sequence of doubles.
+  function coefficientsMember(options, name, told) {
+    var member = memberOf(options, name);
+    if (member === undefined)
+      throw new TypeError(`${told}Failed to read the '${name}' property from 'IIRFilterOptions': Required member is undefined.`);
+    return doubleList(member, told);
+  }
+
+  // new IIRFilterNode(context, options), whose own members are read after AudioNodeOptions' in the order of their names.
+  function newFilter(object, given, context, options) {
+    var told = "Failed to construct 'IIRFilterNode': ";
+    var record, settings, back, forward;
+    if (given < 2) throw new TypeError(`${told}2 arguments required, but only ${given} present.`);
+    record = constructorArguments(given, context, options, told);
+    settings = nodeOptions(options, told);
+    back = coefficientsMember(options, 'feedback', told);
+    forward = coefficientsMember(options, 'feedforward', told);
+    checkCoefficients(forward, back, told);
+    checkNodeOptions(null, 2, 'max', 'speakers', settings, told);
+    applyOptions(openFilter(object, record, forward, back), settings, told);
+  }
+
+  // context.createIIRFilter(feedforward, feedback).
+  function createFilter(receiver, given, feedforward, feedback) {
+    var told = "Failed to execute 'createIIRFilter' on 'BaseAudioContext': ";
+    var context = need(receiver, 'context');
+    var forward, back, object;
+    needArguments(given, 2, told);
+    forward = doubleList(feedforward, told);
+    back = doubleList(feedback, told);
+    checkCoefficients(forward, back, told);
+    object = create(host.prototype('IIRFilterNode'));
+    openFilter(object, context, forward, back);
+    return object;
+  }
+
   return {
     // The engine's news of the context of a number, told on the page's thread; a task acts on them.
     __news: function (number, bits) {
@@ -1593,8 +1951,8 @@
         if (param.fixedRate && text !== param.rate)
           throw host.domException('InvalidStateError',
             "Failed to set the 'automationRate' property on 'AudioParam': The rate of this AudioParam cannot be changed.");
-        host.paramRate(param.node.handle, param.index, text === 'a-rate' ? 1 : 0);
         param.rate = text;
+        if (param.node.panningModel !== 'HRTF') giveRate(param);
       },
       get_defaultValue: function (receiver) { return info(receiver, 0); },
       get_minValue: function (receiver) { return info(receiver, 1); },
@@ -1623,6 +1981,7 @@
     },
     BaseAudioContext: {
       get_destination: function (receiver) { return need(receiver, 'context').destination; },
+      get_listener: function (receiver) { return listenerOf(need(receiver, 'context')); },
       get_sampleRate: function (receiver) { return need(receiver, 'context').rate; },
       get_currentTime: function (receiver) { return timeNow(need(receiver, 'context')); },
       get_state: function (receiver) {
@@ -1696,10 +2055,16 @@
         openMerger(object, context, count);
         return object;
       },
+      createPanner: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('PannerNode'));
+        openPanner(object, context);
+        return object;
+      },
       createStereoPanner: function (receiver) {
         var context = need(receiver, 'context');
         var object = create(host.prototype('StereoPannerNode'));
-        openPanner(object, context);
+        openStereoPanner(object, context);
         return object;
       },
       createBiquadFilter: function (receiver) {
@@ -1719,6 +2084,21 @@
         var object = create(host.prototype('AnalyserNode'));
         openAnalyser(object, context);
         return object;
+      },
+      createConvolver: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('ConvolverNode'));
+        openConvolver(object, context);
+        return object;
+      },
+      createDynamicsCompressor: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('DynamicsCompressorNode'));
+        openCompressor(object, context);
+        return object;
+      },
+      createIIRFilter: function (receiver, feedforward, feedback) {
+        return createFilter(receiver, arguments.length - 1, feedforward, feedback);
       },
       get_renderQuantumSize: function (receiver) {
         need(receiver, 'context');
@@ -1790,6 +2170,25 @@
       },
       disconnect: function (receiver, first, second, third) {
         disconnect(receiver, arguments.length - 1, first, second, third);
+      }
+    },
+    AudioListener: {
+      get_positionX: function (receiver) { return need(receiver, 'listener').params[0].object; },
+      get_positionY: function (receiver) { return need(receiver, 'listener').params[1].object; },
+      get_positionZ: function (receiver) { return need(receiver, 'listener').params[2].object; },
+      get_forwardX: function (receiver) { return need(receiver, 'listener').params[3].object; },
+      get_forwardY: function (receiver) { return need(receiver, 'listener').params[4].object; },
+      get_forwardZ: function (receiver) { return need(receiver, 'listener').params[5].object; },
+      get_upX: function (receiver) { return need(receiver, 'listener').params[6].object; },
+      get_upY: function (receiver) { return need(receiver, 'listener').params[7].object; },
+      get_upZ: function (receiver) { return need(receiver, 'listener').params[8].object; },
+      setPosition: function (receiver, x, y, z) {
+        setVector(need(receiver, 'listener'), 0, arguments.length - 1, [x, y, z],
+          "Failed to execute 'setPosition' on 'AudioListener': ");
+      },
+      setOrientation: function (receiver, x, y, z, xUp, yUp, zUp) {
+        setVector(need(receiver, 'listener'), 3, arguments.length - 1, [x, y, z, xUp, yUp, zUp],
+          "Failed to execute 'setOrientation' on 'AudioListener': ");
       }
     },
     AudioDestinationNode: {
@@ -1912,8 +2311,74 @@
       construct: function (object, context, options) { newMerger(object, arguments.length - 1, context, options); }
     },
     StereoPannerNode: {
+      construct: function (object, context, options) { newStereoPanner(object, arguments.length - 1, context, options); },
+      get_pan: function (receiver) { return needType(receiver, 'stereoPanner').params[0].object; }
+    },
+    PannerNode: {
       construct: function (object, context, options) { newPanner(object, arguments.length - 1, context, options); },
-      get_pan: function (receiver) { return needType(receiver, 'panner').params[0].object; }
+      get_panningModel: function (receiver) { return needType(receiver, 'panner').panningModel; },
+      set_panningModel: function (receiver, value) {
+        var node = needType(receiver, 'panner');
+        var text = `${value}`;
+        if (PANNINGS[text] !== undefined) setPanning(node, text);
+      },
+      get_positionX: function (receiver) { return needType(receiver, 'panner').params[0].object; },
+      get_positionY: function (receiver) { return needType(receiver, 'panner').params[1].object; },
+      get_positionZ: function (receiver) { return needType(receiver, 'panner').params[2].object; },
+      get_orientationX: function (receiver) { return needType(receiver, 'panner').params[3].object; },
+      get_orientationY: function (receiver) { return needType(receiver, 'panner').params[4].object; },
+      get_orientationZ: function (receiver) { return needType(receiver, 'panner').params[5].object; },
+      get_distanceModel: function (receiver) { return needType(receiver, 'panner').distanceModel; },
+      set_distanceModel: function (receiver, value) {
+        var told = "Failed to set the 'distanceModel' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        var text = `${value}`;
+        if (DISTANCES[text] !== undefined) changePanner(node, 'distanceModel', text, told);
+      },
+      get_refDistance: function (receiver) { return needType(receiver, 'panner').refDistance; },
+      set_refDistance: function (receiver, value) {
+        var told = "Failed to set the 'refDistance' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'refDistance', timeOf(value, told), told);
+      },
+      get_maxDistance: function (receiver) { return needType(receiver, 'panner').maxDistance; },
+      set_maxDistance: function (receiver, value) {
+        var told = "Failed to set the 'maxDistance' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'maxDistance', timeOf(value, told), told);
+      },
+      get_rolloffFactor: function (receiver) { return needType(receiver, 'panner').rolloffFactor; },
+      set_rolloffFactor: function (receiver, value) {
+        var told = "Failed to set the 'rolloffFactor' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'rolloffFactor', timeOf(value, told), told);
+      },
+      get_coneInnerAngle: function (receiver) { return needType(receiver, 'panner').coneInnerAngle; },
+      set_coneInnerAngle: function (receiver, value) {
+        var told = "Failed to set the 'coneInnerAngle' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'coneInnerAngle', timeOf(value, told), told);
+      },
+      get_coneOuterAngle: function (receiver) { return needType(receiver, 'panner').coneOuterAngle; },
+      set_coneOuterAngle: function (receiver, value) {
+        var told = "Failed to set the 'coneOuterAngle' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'coneOuterAngle', timeOf(value, told), told);
+      },
+      get_coneOuterGain: function (receiver) { return needType(receiver, 'panner').coneOuterGain; },
+      set_coneOuterGain: function (receiver, value) {
+        var told = "Failed to set the 'coneOuterGain' property on 'PannerNode': ";
+        var node = needType(receiver, 'panner');
+        changePanner(node, 'coneOuterGain', timeOf(value, told), told);
+      },
+      setPosition: function (receiver, x, y, z) {
+        setVector(needType(receiver, 'panner'), 0, arguments.length - 1, [x, y, z],
+          "Failed to execute 'setPosition' on 'PannerNode': ");
+      },
+      setOrientation: function (receiver, x, y, z) {
+        setVector(needType(receiver, 'panner'), 3, arguments.length - 1, [x, y, z],
+          "Failed to execute 'setOrientation' on 'PannerNode': ");
+      }
     },
     BiquadFilterNode: {
       construct: function (object, context, options) { newBiquad(object, arguments.length - 1, context, options); },
@@ -1928,7 +2393,8 @@
       get_Q: function (receiver) { return needType(receiver, 'biquad').params[2].object; },
       get_gain: function (receiver) { return needType(receiver, 'biquad').params[3].object; },
       getFrequencyResponse: function (receiver, frequency, magnitude, phase) {
-        frequencyResponse(receiver, arguments.length - 1, frequency, magnitude, phase);
+        frequencyResponse(receiver, arguments.length - 1, 'biquad', 'BiquadFilterNode', host.biquadResponse,
+          frequency, magnitude, phase);
       }
     },
     WaveShaperNode: {
@@ -1947,6 +2413,31 @@
         var node = needType(receiver, 'shaper');
         var text = `${value}`;
         if (OVERSAMPLES[text] !== undefined) setOversample(node, text);
+      }
+    },
+    ConvolverNode: {
+      construct: function (object, context, options) { newConvolver(object, arguments.length - 1, context, options); },
+      get_buffer: function (receiver) { return needType(receiver, 'convolver').buffer; },
+      set_buffer: function (receiver, value) {
+        setResponse(needType(receiver, 'convolver'), value, "Failed to set the 'buffer' property on 'ConvolverNode': ");
+      },
+      get_normalize: function (receiver) { return needType(receiver, 'convolver').normalize; },
+      set_normalize: function (receiver, value) { needType(receiver, 'convolver').normalize = !!value; }
+    },
+    DynamicsCompressorNode: {
+      construct: function (object, context, options) { newCompressor(object, arguments.length - 1, context, options); },
+      get_threshold: function (receiver) { return needType(receiver, 'compressor').params[0].object; },
+      get_knee: function (receiver) { return needType(receiver, 'compressor').params[1].object; },
+      get_ratio: function (receiver) { return needType(receiver, 'compressor').params[2].object; },
+      get_reduction: function (receiver) { return host.compressorReduction(needType(receiver, 'compressor').handle); },
+      get_attack: function (receiver) { return needType(receiver, 'compressor').params[3].object; },
+      get_release: function (receiver) { return needType(receiver, 'compressor').params[4].object; }
+    },
+    IIRFilterNode: {
+      construct: function (object, context, options) { newFilter(object, arguments.length - 1, context, options); },
+      getFrequencyResponse: function (receiver, frequency, magnitude, phase) {
+        frequencyResponse(receiver, arguments.length - 1, 'iir', 'IIRFilterNode', host.iirResponse,
+          frequency, magnitude, phase);
       }
     },
     AnalyserNode: {

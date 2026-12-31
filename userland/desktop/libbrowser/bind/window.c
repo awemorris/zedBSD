@@ -487,8 +487,9 @@ bind_window_create(
 		}
 	}
 
-	/* A string made into code is checked against the document's Content-Security-Policies. */
+	/* A string made into code, and bytes compiled as a WebAssembly module, are checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
+	realm->compile_wasm = bind_csp_compile_wasm;
 	realm->code_like = bind_trusted_code;
 	realm->host_clock = window_date_clock;
 	made->next_timer_id = 1;

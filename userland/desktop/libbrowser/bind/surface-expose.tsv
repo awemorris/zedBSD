@@ -1117,7 +1117,7 @@ R	BaseAudioContext	bind:BIND_EVENT_TARGET
 M	BaseAudioContext	destination	script:web-audio
 M	BaseAudioContext	sampleRate	script:web-audio
 M	BaseAudioContext	currentTime	script:web-audio
-M	BaseAudioContext	listener	absent
+M	BaseAudioContext	listener	script:web-audio
 M	BaseAudioContext	state	script:web-audio
 M	BaseAudioContext	onstatechange	script:web-audio
 M	BaseAudioContext	createAnalyser	script:web-audio
@@ -1127,13 +1127,13 @@ M	BaseAudioContext	createBufferSource	script:web-audio
 M	BaseAudioContext	createChannelMerger	script:web-audio
 M	BaseAudioContext	createChannelSplitter	script:web-audio
 M	BaseAudioContext	createConstantSource	script:web-audio
-M	BaseAudioContext	createConvolver	absent
+M	BaseAudioContext	createConvolver	script:web-audio
 M	BaseAudioContext	createDelay	script:web-audio
-M	BaseAudioContext	createDynamicsCompressor	absent
+M	BaseAudioContext	createDynamicsCompressor	script:web-audio
 M	BaseAudioContext	createGain	script:web-audio
-M	BaseAudioContext	createIIRFilter	absent
+M	BaseAudioContext	createIIRFilter	script:web-audio
 M	BaseAudioContext	createOscillator	script:web-audio
-M	BaseAudioContext	createPanner	absent
+M	BaseAudioContext	createPanner	script:web-audio
 M	BaseAudioContext	createPeriodicWave	script:web-audio
 M	BaseAudioContext	createScriptProcessor	absent
 M	BaseAudioContext	createStereoPanner	script:web-audio
@@ -1191,6 +1191,19 @@ M	AudioParam	linearRampToValueAtTime	script:web-audio
 M	AudioParam	setTargetAtTime	script:web-audio
 M	AudioParam	setValueAtTime	script:web-audio
 M	AudioParam	setValueCurveAtTime	script:web-audio
+X	AudioListener	lazy	illegal	wrap
+R	AudioListener	object
+M	AudioListener	positionX	script:web-audio
+M	AudioListener	positionY	script:web-audio
+M	AudioListener	positionZ	script:web-audio
+M	AudioListener	forwardX	script:web-audio
+M	AudioListener	forwardY	script:web-audio
+M	AudioListener	forwardZ	script:web-audio
+M	AudioListener	upX	script:web-audio
+M	AudioListener	upY	script:web-audio
+M	AudioListener	upZ	script:web-audio
+M	AudioListener	setOrientation	script:web-audio
+M	AudioListener	setPosition	script:web-audio
 X	AudioDestinationNode	lazy	illegal	wrap
 R	AudioDestinationNode	surface:AudioNode
 M	AudioDestinationNode	maxChannelCount	script:web-audio
@@ -1257,6 +1270,24 @@ R	ChannelSplitterNode	surface:AudioNode
 X	DelayNode	lazy	script:web-audio	wrap
 R	DelayNode	surface:AudioNode
 M	DelayNode	delayTime	script:web-audio
+X	PannerNode	lazy	script:web-audio	wrap
+R	PannerNode	surface:AudioNode
+M	PannerNode	panningModel	script:web-audio
+M	PannerNode	positionX	script:web-audio
+M	PannerNode	positionY	script:web-audio
+M	PannerNode	positionZ	script:web-audio
+M	PannerNode	orientationX	script:web-audio
+M	PannerNode	orientationY	script:web-audio
+M	PannerNode	orientationZ	script:web-audio
+M	PannerNode	distanceModel	script:web-audio
+M	PannerNode	refDistance	script:web-audio
+M	PannerNode	maxDistance	script:web-audio
+M	PannerNode	rolloffFactor	script:web-audio
+M	PannerNode	coneInnerAngle	script:web-audio
+M	PannerNode	coneOuterAngle	script:web-audio
+M	PannerNode	coneOuterGain	script:web-audio
+M	PannerNode	setOrientation	script:web-audio
+M	PannerNode	setPosition	script:web-audio
 X	StereoPannerNode	lazy	script:web-audio	wrap
 R	StereoPannerNode	surface:AudioNode
 M	StereoPannerNode	pan	script:web-audio
@@ -1264,6 +1295,21 @@ X	WaveShaperNode	lazy	script:web-audio	wrap
 R	WaveShaperNode	surface:AudioNode
 M	WaveShaperNode	curve	script:web-audio
 M	WaveShaperNode	oversample	script:web-audio
+X	ConvolverNode	lazy	script:web-audio	wrap
+R	ConvolverNode	surface:AudioNode
+M	ConvolverNode	buffer	script:web-audio
+M	ConvolverNode	normalize	script:web-audio
+X	DynamicsCompressorNode	lazy	script:web-audio	wrap
+R	DynamicsCompressorNode	surface:AudioNode
+M	DynamicsCompressorNode	threshold	script:web-audio
+M	DynamicsCompressorNode	knee	script:web-audio
+M	DynamicsCompressorNode	ratio	script:web-audio
+M	DynamicsCompressorNode	reduction	script:web-audio
+M	DynamicsCompressorNode	attack	script:web-audio
+M	DynamicsCompressorNode	release	script:web-audio
+X	IIRFilterNode	lazy	script:web-audio	wrap
+R	IIRFilterNode	surface:AudioNode
+M	IIRFilterNode	getFrequencyResponse	script:web-audio
 
 # WebGL (bind/webgl.c, bind/webgl-call.c): the context a canvas gives.  The members not made yet are left out.
 X	WebGLRenderingContext	lazy	illegal	wrap

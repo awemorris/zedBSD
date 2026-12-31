@@ -6,9 +6,9 @@
  */
 
 /*
- * The unary and binary operators of WGSL: the shapes and scalar kinds each
- * takes, the type of the result, the type each side is taken as, and the value
- * of the operator on constants.
+ * The unary and binary operators of WGSL and those of the compound
+ * assignments: the shapes and scalar kinds each takes, the type of the result,
+ * the type each side is taken as, and the value of the operator on constants.
  *
  * The sides take one scalar kind (expression.c chooses it), a matrix product
  * is computed column by column and each multiplication and addition of it is
@@ -65,11 +65,13 @@ static void operator_shape_of(const struct wgsl_checker *checker, uint32_t type,
 static int operator_type(struct wgsl_checker *checker, uint32_t node, const struct operator_shape *shape, uint32_t *type);
 static int operator_refuse(struct wgsl_checker *checker, uint32_t node);
 static uint32_t operator_kind(uint32_t allowed, uint32_t left, uint32_t right, int constant);
+static int operator_plan(uint32_t operator, const struct operator_shape *left, const struct operator_shape *right, int constant, struct operator_plan *plan);
+static uint32_t operator_of_assignment(uint32_t sign);
 static int operator_plan_shift(const struct operator_shape *left, const struct operator_shape *right, int constant, struct operator_plan *plan);
 static int operator_plan_arithmetic(uint32_t operator, const struct operator_shape *left, const struct operator_shape *right, int constant, struct operator_plan *plan);
 static int operator_plan_product(const struct operator_shape *left, const struct operator_shape *right, int constant, struct operator_plan *plan);
 static int operator_plan_same(uint32_t operator, const struct operator_shape *left, const struct operator_shape *right, int constant, struct operator_plan *plan);
-static int operator_one_side(struct wgsl_checker *checker, uint32_t node, const struct operator_plan *plan);
+static int operator_one_side(struct wgsl_checker *checker, uint32_t node, uint32_t operator, uint32_t right, const struct operator_plan *plan);
 static uint32_t operator_width(const struct operator_shape *shape);
 static int operator_compute(struct wgsl_checker *checker, uint32_t node, const struct operator_plan *plan, uint32_t type, uint32_t *number);
 static int operator_product(struct wgsl_checker *checker, const struct operator_plan *plan, uint32_t left, uint32_t right, union wgsl_slot *slots, const char **why);
@@ -203,23 +205,7 @@ wgsl_operator_binary(
 	operator_shape_of(checker, right_type, &right_shape);
 	if (left_shape.form == OPERATOR_OTHER || right_shape.form == OPERATOR_OTHER)
 		return operator_refuse(checker, node);
-	memset(&plan, 0, sizeof(plan));
-	switch (expression->detail) {
-	case WGSL_TOKEN_SHIFT_LEFT:
-	case WGSL_TOKEN_SHIFT_RIGHT:
-		fits = operator_plan_shift(&left_shape, &right_shape, constant, &plan);
-		break;
-	case WGSL_TOKEN_PLUS:
-	case WGSL_TOKEN_MINUS:
-	case WGSL_TOKEN_STAR:
-	case WGSL_TOKEN_SLASH:
-	case WGSL_TOKEN_PERCENT:
-		fits = operator_plan_arithmetic(expression->detail, &left_shape, &right_shape, constant, &plan);
-		break;
-	default:
-		fits = operator_plan_same(expression->detail, &left_shape, &right_shape, constant, &plan);
-		break;
-	}
+	fits = operator_plan(expression->detail, &left_shape, &right_shape, constant, &plan);
 	if (fits == 0)
 		return operator_refuse(checker, node);
 
@@ -249,7 +235,7 @@ wgsl_operator_binary(
 			if (status != 0)
 				return status;
 		} else {
-			status = operator_one_side(checker, node, &plan);
+			status = operator_one_side(checker, node, expression->detail, right, &plan);
 			if (status != 0)
 				return status;
 		}
@@ -257,6 +243,73 @@ wgsl_operator_binary(
 	wgsl_expression_give(checker, node, type, (enum wgsl_stage)stage, made);
 
 	/* Succeeded: the result of the operator. */
+	return 0;
+}
+
+/*
+ * Checks the operator of a compound assignment, whose left side is what the
+ * place holds: the result must be of that type, and the right side is taken as
+ * the operator takes it.
+ */
+int
+wgsl_operator_compound(
+	struct wgsl_checker *checker,
+	uint32_t node,
+	uint32_t store)
+{
+	const struct wgsl_node *statement;
+	struct operator_shape left_shape;
+	struct operator_shape right_shape;
+	struct operator_plan plan;
+	uint32_t operator;
+	uint32_t right;
+	uint32_t right_type;
+	uint32_t type;
+	int fits;
+	int quiet;
+	int status;
+
+	/* A right side that is not known leaves the operator unjudged. */
+	statement = &checker->checked->module->nodes[node];
+	right = statement->b;
+	status = wgsl_expression_value(checker, right, &right_type);
+	if (status != 0)
+		return status;
+	if (right_type == 0U)
+		return 0;
+
+	/* The sides fit as those of the operator alone would, the left one being no constant. */
+	operator = operator_of_assignment(statement->detail);
+	operator_shape_of(checker, store, &left_shape);
+	operator_shape_of(checker, right_type, &right_shape);
+	if (left_shape.form == OPERATOR_OTHER || right_shape.form == OPERATOR_OTHER)
+		return operator_refuse(checker, node);
+	fits = operator_plan(operator, &left_shape, &right_shape, 0, &plan);
+	if (fits == 0)
+		return operator_refuse(checker, node);
+
+	/* What comes out is what goes back into the place. */
+	status = operator_type(checker, node, &plan.result, &type);
+	if (status != 0)
+		return status;
+	if (type != store)
+		return operator_refuse(checker, node);
+
+	/* The right side is taken as the operator takes it, and a constant one can already be wrong. */
+	status = operator_type(checker, node, &plan.right, &right_type);
+	if (status != 0)
+		return status;
+	status = wgsl_expression_use(checker, right, right_type);
+	if (status != 0)
+		return status;
+	quiet = wgsl_expression_quiet(checker, node);
+	if (quiet == 0) {
+		status = operator_one_side(checker, node, operator, right, &plan);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the operator fits the place. */
 	return 0;
 }
 
@@ -356,6 +409,70 @@ operator_kind(
 	wgsl_share_add(&share, right);
 	kind = wgsl_share_choose(&share, constant);
 	return kind;
+}
+
+/* Finds what a binary operator does with two sides; 0 when they do not fit it. */
+static int
+operator_plan(
+	uint32_t operator,
+	const struct operator_shape *left,
+	const struct operator_shape *right,
+	int constant,
+	struct operator_plan *plan)
+{
+	int fits;
+
+	/* Each group of operators takes its own shapes and kinds. */
+	memset(plan, 0, sizeof(*plan));
+	switch (operator) {
+	case WGSL_TOKEN_SHIFT_LEFT:
+	case WGSL_TOKEN_SHIFT_RIGHT:
+		fits = operator_plan_shift(left, right, constant, plan);
+		break;
+	case WGSL_TOKEN_PLUS:
+	case WGSL_TOKEN_MINUS:
+	case WGSL_TOKEN_STAR:
+	case WGSL_TOKEN_SLASH:
+	case WGSL_TOKEN_PERCENT:
+		fits = operator_plan_arithmetic(operator, left, right, constant, plan);
+		break;
+	default:
+		fits = operator_plan_same(operator, left, right, constant, plan);
+		break;
+	}
+
+	/* Succeeded: whether the sides fit. */
+	return fits;
+}
+
+/* The operator a compound assignment's sign applies. */
+static uint32_t
+operator_of_assignment(
+	uint32_t sign)
+{
+	/* Each sign applies the operator it is named after. */
+	switch (sign) {
+	case WGSL_TOKEN_PLUS_ASSIGN:
+		return WGSL_TOKEN_PLUS;
+	case WGSL_TOKEN_MINUS_ASSIGN:
+		return WGSL_TOKEN_MINUS;
+	case WGSL_TOKEN_STAR_ASSIGN:
+		return WGSL_TOKEN_STAR;
+	case WGSL_TOKEN_SLASH_ASSIGN:
+		return WGSL_TOKEN_SLASH;
+	case WGSL_TOKEN_PERCENT_ASSIGN:
+		return WGSL_TOKEN_PERCENT;
+	case WGSL_TOKEN_AND_ASSIGN:
+		return WGSL_TOKEN_AND;
+	case WGSL_TOKEN_OR_ASSIGN:
+		return WGSL_TOKEN_OR;
+	case WGSL_TOKEN_CARET_ASSIGN:
+		return WGSL_TOKEN_CARET;
+	case WGSL_TOKEN_SHIFT_LEFT_ASSIGN:
+		return WGSL_TOKEN_SHIFT_LEFT;
+	default:
+		return WGSL_TOKEN_SHIFT_RIGHT;
+	}
 }
 
 /*
@@ -576,9 +693,10 @@ static int
 operator_one_side(
 	struct wgsl_checker *checker,
 	uint32_t node,
+	uint32_t operator,
+	uint32_t right,
 	const struct operator_plan *plan)
 {
-	const struct wgsl_node *expression;
 	union wgsl_slot slot;
 	uint32_t number;
 	uint32_t index;
@@ -587,18 +705,17 @@ operator_one_side(
 	int shifts;
 	int status;
 
-	expression = &checker->checked->module->nodes[node];
-	number = checker->checked->node_constants[expression->b];
+	number = checker->checked->node_constants[right];
 	if (number == 0U)
 		return 0;
 
 	divides = 0;
-	if (expression->detail == WGSL_TOKEN_SLASH || expression->detail == WGSL_TOKEN_PERCENT)
+	if (operator == WGSL_TOKEN_SLASH || operator == WGSL_TOKEN_PERCENT)
 		divides = 1;
 	if ((OPERATOR_INTEGERS & (1U << plan->right.kind)) == 0U)
 		divides = 0;
 	shifts = 0;
-	if (expression->detail == WGSL_TOKEN_SHIFT_LEFT || expression->detail == WGSL_TOKEN_SHIFT_RIGHT)
+	if (operator == WGSL_TOKEN_SHIFT_LEFT || operator == WGSL_TOKEN_SHIFT_RIGHT)
 		shifts = 1;
 
 	width = operator_width(&plan->right);

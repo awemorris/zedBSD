@@ -81,24 +81,31 @@ ROOTFS_DYNAMIC_FILES := \
 	--mode /lib/libutil.so=0755
 
 # The licenses of what every image holds without any package choosing it: the
-# project's own, and the Unicode data in the kernel's FAT file system, each
-# directory with its index (+LICENSE, licenses(5)).  A package installs the
-# licenses and the indexes of what it brings itself.
+# project's own, the Unicode data in the kernel's FAT file system, and the
+# console font of the UEFI loader, each directory with its index (+LICENSE,
+# licenses(5)).  A package installs the licenses and the indexes of what it
+# brings itself.
 ROOTFS_LICENSE_INPUTS := \
 	LICENSE \
 	userland/base/licenses/browser/Unicode-License-V3 \
 	userland/base/licenses/zedbsd/+LICENSE \
-	userland/base/licenses/unicode/+LICENSE
+	userland/base/licenses/unicode/+LICENSE \
+	userland/base/licenses/gallant/LICENSE \
+	userland/base/licenses/gallant/+LICENSE
 
 ROOTFS_LICENSE_FILES := \
 	--file /usr/share/licenses/zedbsd/LICENSE=LICENSE \
 	--file /usr/share/licenses/unicode/Unicode-License-V3=userland/base/licenses/browser/Unicode-License-V3 \
 	--file /usr/share/licenses/zedbsd/+LICENSE=userland/base/licenses/zedbsd/+LICENSE \
 	--file /usr/share/licenses/unicode/+LICENSE=userland/base/licenses/unicode/+LICENSE \
+	--file /usr/share/licenses/gallant/LICENSE=userland/base/licenses/gallant/LICENSE \
+	--file /usr/share/licenses/gallant/+LICENSE=userland/base/licenses/gallant/+LICENSE \
 	--mode /usr/share/licenses/zedbsd/LICENSE=0644 \
 	--mode /usr/share/licenses/unicode/Unicode-License-V3=0644 \
 	--mode /usr/share/licenses/zedbsd/+LICENSE=0644 \
-	--mode /usr/share/licenses/unicode/+LICENSE=0644
+	--mode /usr/share/licenses/unicode/+LICENSE=0644 \
+	--mode /usr/share/licenses/gallant/LICENSE=0644 \
+	--mode /usr/share/licenses/gallant/+LICENSE=0644
 
 ROOTFS_PACKAGE_LINKS ?= \
 	/usr/bin/env=/bin/env \
