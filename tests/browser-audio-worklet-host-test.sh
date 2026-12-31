@@ -5,7 +5,8 @@
 # port, how a module is fetched, run and refused, what its global holds, the frames it reads, a page's Content Security
 # Policy, how a scope ends (close, a removed iframe, a page left, a context let go), the limit of scopes, a page that is
 # gone back to, a page that is not secure, and a page without the variable that shows the names; then the registration of
-# processors, their construction, the node's options, parameters and port, and processorerror (node.html).  A loopback
+# processors, their construction, the node's options, parameters and port, and processorerror (node.html); and that nodes
+# let go are collected (leak.html).  A loopback
 # server (python3) answers on two ports.  Each row of the behaviour is named in a line "rowN: ok" or "rowN: FAIL", and
 # "nodeN: ok" or "nodeN: FAIL" for the rows of the node.
 # VM_GC_MOVE=64 VM_GC_BODIES=1 runs it with a collector that moves every young cell.
@@ -273,6 +274,7 @@ run many "$A/many.html"
 run limit "$A/limit.html"
 run away "$A/away.html"
 run node "$A/node.html"
+run leak "$A/leak.html"
 # A failed processor is told on the console.
 if grep -v '^RES ' "$work/node.out" | grep -q 'boom7'; then
 	echo "RES PASS node18 the failure is on the console" >> "$work/all"
