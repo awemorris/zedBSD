@@ -554,9 +554,10 @@ kwl_confirm_ask_tick(
 		return;
 	}
 
-	/* The darkening opens frame by frame, and new places are drawn whole. */
+	/* The darkening opens frame by frame, new places are drawn whole, and a step that waits turns its mark. */
 	if (!server->screen_off &&
-	    (confirm_state.refit ||
+	    (!takes ||
+	     confirm_state.refit ||
 	     confirm_state.first_ms == 0U ||
 	     now < confirm_state.opened_ms + CONFIRM_OPEN_MS))
 		server->dirty = 1;

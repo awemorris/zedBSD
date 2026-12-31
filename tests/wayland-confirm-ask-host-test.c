@@ -1088,6 +1088,10 @@ test_unanswered(void)
 	(void)test_key(TEST_KEY_ENTER);
 	test_frame();
 	test_check(test_form()->step == KWL_CONFIRM_CHECKING, "14: the dialog waits");
+	test_advance(1000U);
+	test_server.dirty = 0;
+	test_advance(16U);
+	test_check(test_server.dirty != 0, "14: a waiting step is drawn anew, so its mark turns");
 	test_advance(3600000U);
 	test_frame();
 	if (test_view != NULL)
