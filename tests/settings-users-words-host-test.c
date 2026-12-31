@@ -13,10 +13,12 @@
  * into.
  *
  * It also checks the PIN card of the Sign-in page: what it shows for each
- * state the desktop tells, that its button asks the desktop for the change
- * without any window or secret of Settings' own, and what each answer of
- * the desktop says.  The card's drawing calls are caught at the link
- * (--wrap), so that no font or canvas is needed.
+ * state the desktop tells (one row, or a row each for the Secure PIN and
+ * the PIN), that its buttons ask the desktop for the change without any
+ * window or secret of Settings' own, what each answer of the desktop says,
+ * and that the two rows' words and buttons do not overlap in any language.
+ * The card's drawing calls are caught at the link (--wrap), so that no
+ * canvas is needed; the last check alone measures with the tree's fonts.
  *
  * Run by tests/settings-users-words-host-test.sh from the top of the tree.
  */
@@ -33,13 +35,25 @@
 /* Control indices from page-users-password.c and page-users-pin.c. */
 #define TEST_PASSWORD_CHANGE	400
 #define TEST_PIN_APPLY		210
+#define TEST_SECURE_APPLY	211
 
-/* The lines and the buttons of one drawing of a card that are kept. */
-#define TEST_LINES		8U
+/* The lines and the buttons of one drawing of a card that are kept, and the bytes of a line. */
+#define TEST_LINES		16U
 #define TEST_DRAWN_BUTTONS	4U
+#define TEST_LINE_BYTES		512U
 
-/* The card's width the drawing is asked at. */
+/* The card's width the drawing is asked at, and the one of a small window. */
 #define TEST_CARD_WIDTH		600
+#define TEST_NARROW_WIDTH	396
+
+/* The room a card keeps at each side, the edge its content starts at under a title, and a button's height (libkeiland's). */
+#define TEST_CARD_SIDE		18
+#define TEST_CARD_CONTENT	46
+#define TEST_BUTTON_HEIGHT	32
+
+/* The fonts the layout is measured with. */
+#define TEST_FONT		"userland/desktop/fonts/mahora/Mahora-Regular.ttf"
+#define TEST_FALLBACK		"userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf"
 
 /* The bytes each kind of text may take, its end included. */
 #define TEST_MESSAGE		SE_MESSAGE
@@ -65,6 +79,11 @@ static const char *test_refusal = "";
 static unsigned test_capabilities = KL_SYSTEM_HAS_ACCOUNT | KL_SYSTEM_HAS_PIN | KL_SYSTEM_HAS_SIGN_IN;
 static int test_pin_error;
 static unsigned test_pin_state;
+static int test_pin_secure;
+
+/* The font the layout is measured with, and whether a button takes the library's width (else 100). */
+static struct kl_text test_font;
+static int test_real_width;
 
 /* The changes asked of the fake desktop, the last one's window and kind, and what it answers when asked. */
 static unsigned test_changes;
@@ -79,17 +98,77 @@ static unsigned test_set_pins;
 /* The window the person uses. */
 static char test_window;
 
-/* What the last drawing of a card showed: its title, its lines and its buttons. */
+/*
+ * What the last drawing of a card showed: its title, its frame, its lines
+ * (each with the width it was cut to, or -1 for none) and its buttons.
+ */
 struct test_button {
 	char label[SE_DIALOG_BUTTON_BYTES];
 	int enabled;
 	int index;
+	int x;
+	int y;
+	int width;
+};
+struct test_line {
+	char text[TEST_LINE_BYTES];
+	int x;
+	int baseline;
+	int width;
+	unsigned pixels;
 };
 static char test_card_title[SE_DIALOG_TITLE_BYTES];
-static char test_lines[TEST_LINES][SE_MESSAGE];
+static int test_card_x;
+static int test_card_top;
+static int test_card_width;
+static int test_card_height;
+static struct test_line test_lines[TEST_LINES];
 static unsigned test_line_count;
 static struct test_button test_drawn[TEST_DRAWN_BUTTONS];
 static unsigned test_drawn_count;
+
+/*
+ * The card with a row each for the Secure PIN and the PIN: the state the
+ * desktop tells, and what each row says and its button asks.
+ */
+struct test_form {
+	unsigned state;
+	int secure;
+	const char *secure_text;
+	const char *secure_button;
+	uint32_t secure_what;
+	const char *pin_text;
+	const char *pin_button;
+};
+
+/* The two rows' words. */
+#define TEST_SUBTITLE		"The digits that sign in and unlock on this computer's screen. One of the two is used."
+#define TEST_CHIP_KEPT		"Kept by this computer's security chip."
+#define TEST_FILE_KEPT		"Kept in a file on this computer."
+#define TEST_IN_USE		"In use."
+#define TEST_NOT_USED		"Not used, since you have a Secure PIN."
+#define TEST_CHIP_CHANGED	"The security chip is not the one used before. Setting it up again replaces the old Secure PIN."
+#define TEST_CHIP_SILENT	"The security chip did not answer. Nothing was changed."
+#define TEST_CHIP_OWNED		"Another system has locked the security chip, so the Secure PIN cannot be used."
+#define TEST_CHIP_UNFIT		"This security chip cannot hold a Secure PIN."
+#define TEST_CHIP_LOCKED	"The security chip takes no new PIN for now, after too many wrong tries. Leave the computer on and try again later."
+
+/* The states that show two rows. */
+static const struct test_form test_forms[] = {
+	{ KL_ACCOUNT_PIN_NONE, 1, TEST_CHIP_KEPT, "Set Up", KL_ACCOUNT_CHANGE_SET_SECURE_PIN, TEST_FILE_KEPT, "Set Up" },
+	{ KL_ACCOUNT_PIN_SET, 1, TEST_CHIP_KEPT, "Use This", KL_ACCOUNT_CHANGE_SET_SECURE_PIN, TEST_IN_USE, "Change PIN" },
+	{ KL_ACCOUNT_PIN_SECURE, 1, TEST_IN_USE, "Change Secure PIN", KL_ACCOUNT_CHANGE_SET_SECURE_PIN, TEST_NOT_USED, "Use This" },
+	{ KL_ACCOUNT_PIN_AGAIN, 1, TEST_CHIP_CHANGED, "Set Up", KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN, TEST_NOT_USED, "Use This" },
+	{ KL_ACCOUNT_PIN_SECURE, 0, TEST_IN_USE, "Change Secure PIN", KL_ACCOUNT_CHANGE_SET_SECURE_PIN, TEST_NOT_USED, "Use This" },
+	{ KL_ACCOUNT_PIN_AGAIN, 0, TEST_CHIP_CHANGED, "Set Up", KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN, TEST_NOT_USED, "Use This" }
+};
+
+/* The words the two rows add to a popup's body, and the buttons' words that are new. */
+static const char *const test_chip_words[] = {
+	TEST_SUBTITLE, TEST_CHIP_KEPT, TEST_FILE_KEPT, TEST_IN_USE, TEST_NOT_USED, TEST_CHIP_CHANGED,
+	TEST_CHIP_SILENT, TEST_CHIP_OWNED, TEST_CHIP_UNFIT, TEST_CHIP_LOCKED
+};
+static const char *const test_row_buttons[] = { "Set Up", "Use This", "Change Secure PIN" };
 
 /* The security keys' refusal words. */
 static const char *const test_refusals[] = {
@@ -164,11 +243,20 @@ static void case_password_dialog(void);
 static void open_pin_app(void);
 static void draw_pin_card(void);
 static int drawn_line(const char *english);
+static int drawn_text(const char *shown);
 static void check_button(const char *english, int enabled, const char *what);
+static void check_row_button(int index, const char *english, int enabled, const char *what);
 static void check_message(const char *english, const char *what);
+static void check_message_titled(const char *title, const char *english, const char *what);
 static void case_pin_card(void);
 static void case_pin_asked(void);
 static void case_pin_answers(void);
+static void case_pin_rows(void);
+static void case_pin_words(void);
+static void case_pin_chip_changed(void);
+static void check_no_overlap(const struct kl_rect *rects, unsigned count, const char *what);
+static void check_layout(const char *what);
+static void case_pin_layout(void);
 static void case_sign_in_page(void);
 static void case_key_refusals(void);
 static int english_left(const char *text);
@@ -196,12 +284,16 @@ main(void)
 	case_pin_card();
 	case_pin_asked();
 	case_pin_answers();
+	case_pin_rows();
+	case_pin_words();
+	case_pin_chip_changed();
 	case_sign_in_page();
 	case_key_refusals();
 	kl_tr_close();
 
-	/* Every language's words fit. */
+	/* Every language's words fit, and the two rows of the PIN card. */
 	case_fit();
+	case_pin_layout();
 
 	/* Releases the shared widget input. */
 	se_fields_close();
@@ -236,7 +328,7 @@ kl_system_account_pin_state(
 	if ((test_capabilities & KL_SYSTEM_HAS_SIGN_IN) == 0U)
 		return ENOTSUP;
 	*state = test_pin_state;
-	*secure = 0;
+	*secure = test_pin_secure;
 	*password = 1;
 	return test_pin_error;
 }
@@ -275,7 +367,7 @@ kl_system_account_set_pin(
 	return 0;
 }
 
-/* The card's frame, caught at the link: its title kept; returns the edge its content starts at. */
+/* The card's frame, caught at the link: its title and place kept; returns the edge its content starts at. */
 int __wrap_se_card_begin(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int height, const char *title, const char *subtitle);
 
 int
@@ -291,15 +383,16 @@ __wrap_se_card_begin(
 {
 	(void)app;
 	(void)canvas;
-	(void)x;
-	(void)width;
-	(void)height;
 	(void)subtitle;
 	(void)snprintf(test_card_title, sizeof(test_card_title), "%s", title);
-	return top + 64;
+	test_card_x = x;
+	test_card_top = top;
+	test_card_width = width;
+	test_card_height = height;
+	return top + TEST_CARD_CONTENT;
 }
 
-/* A line of text, caught at the link and kept. */
+/* A line of text cut to a width, caught at the link and kept. */
 int __wrap_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
 
 int
@@ -314,16 +407,19 @@ __wrap_kl_text_draw_fit(
 	int width,
 	kl_color color)
 {
+	struct test_line *line;
+
 	(void)text;
 	(void)canvas;
-	(void)x;
-	(void)baseline;
-	(void)pixels;
 	(void)bold;
-	(void)width;
 	(void)color;
 	if (test_line_count < TEST_LINES) {
-		(void)snprintf(test_lines[test_line_count], sizeof(test_lines[0]), "%s", string);
+		line = &test_lines[test_line_count];
+		(void)snprintf(line->text, sizeof(line->text), "%s", string);
+		line->x = x;
+		line->baseline = baseline;
+		line->width = width;
+		line->pixels = pixels;
 		test_line_count++;
 	}
 
@@ -331,17 +427,93 @@ __wrap_kl_text_draw_fit(
 	return 0;
 }
 
-/* A button's width, caught at the link: any width does. */
+/* The first line of a sentence broken in two, caught at the link and kept. */
+int __wrap_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
+
+int
+__wrap_kl_text_draw(
+	struct kl_text *text,
+	struct kl_canvas *canvas,
+	int x,
+	int baseline,
+	const char *string,
+	size_t length,
+	unsigned pixels,
+	int bold,
+	kl_color color)
+{
+	struct test_line *line;
+
+	(void)text;
+	(void)canvas;
+	(void)bold;
+	(void)color;
+	if (test_line_count < TEST_LINES) {
+		line = &test_lines[test_line_count];
+		(void)snprintf(line->text, sizeof(line->text), "%.*s", (int)length, string);
+		line->x = x;
+		line->baseline = baseline;
+		line->width = -1;
+		line->pixels = pixels;
+		test_line_count++;
+	}
+
+	/* No width is asked of it. */
+	return 0;
+}
+
+/* A row's dot and the line between rows, caught at the link: nothing is drawn. */
+void __wrap_se_dot_draw(struct kl_canvas *canvas, float cx, float cy, kl_color color);
+void __wrap_kl_canvas_line(struct kl_canvas *canvas, float x0, float y0, float x1, float y1, float thickness, kl_color color);
+
+void
+__wrap_se_dot_draw(
+	struct kl_canvas *canvas,
+	float cx,
+	float cy,
+	kl_color color)
+{
+	(void)canvas;
+	(void)cx;
+	(void)cy;
+	(void)color;
+}
+
+void
+__wrap_kl_canvas_line(
+	struct kl_canvas *canvas,
+	float x0,
+	float y0,
+	float x1,
+	float y1,
+	float thickness,
+	kl_color color)
+{
+	(void)canvas;
+	(void)x0;
+	(void)y0;
+	(void)x1;
+	(void)y1;
+	(void)thickness;
+	(void)color;
+}
+
+/* A button's width, caught at the link: any width does, the library's when the layout is measured. */
 int __wrap_se_button_width(struct se_app *app, const char *label);
+int __real_se_button_width(struct se_app *app, const char *label);
 
 int
 __wrap_se_button_width(
 	struct se_app *app,
 	const char *label)
 {
-	(void)app;
-	(void)label;
-	return 100;
+	int width;
+
+	/* The library's measure, or any width. */
+	width = 100;
+	if (test_real_width)
+		width = __real_se_button_width(app, label);
+	return width;
 }
 
 /* A button, caught at the link and kept. */
@@ -359,22 +531,24 @@ __wrap_se_button_draw(
 	int index)
 {
 	struct test_button *button;
+	int width;
 
-	(void)app;
 	(void)canvas;
-	(void)x;
-	(void)y;
 	(void)primary;
+	width = __wrap_se_button_width(app, label);
 	if (test_drawn_count < TEST_DRAWN_BUTTONS) {
 		button = &test_drawn[test_drawn_count];
 		(void)snprintf(button->label, sizeof(button->label), "%s", label);
 		button->enabled = enabled;
 		button->index = index;
+		button->x = x;
+		button->y = y;
+		button->width = width;
 		test_drawn_count++;
 	}
 
 	/* The width drawn. */
-	return 100;
+	return width;
 }
 
 /* The fake desktop: it has told that no PIN is set. */
@@ -482,9 +656,11 @@ open_pin_app(void)
 	memset(&test_app, 0, sizeof(test_app));
 	test_app.system = (struct kl_system *)&test_system;
 	test_app.kl_window = (struct kl_window *)&test_window;
+	test_app.text = &test_text;
 	test_capabilities = KL_SYSTEM_HAS_ACCOUNT | KL_SYSTEM_HAS_PIN | KL_SYSTEM_HAS_SIGN_IN;
 	test_pin_error = 0;
 	test_pin_state = KL_ACCOUNT_PIN_NONE;
+	test_pin_secure = 0;
 	test_change_error = 0;
 	test_changes = 0U;
 }
@@ -515,8 +691,25 @@ drawn_line(
 		return 0;
 
 	/* One of the lines. */
+	index = (unsigned)drawn_text(shown);
+	if (index != 0U)
+		return 1;
+
+	/* Not shown. */
+	return 0;
+}
+
+/* Tells whether the card showed a line of exactly these words. */
+static int
+drawn_text(
+	const char *shown)
+{
+	unsigned index;
+	int same;
+
+	/* One of the lines. */
 	for (index = 0U; index < test_line_count; index++) {
-		same = strcmp(test_lines[index], shown);
+		same = strcmp(test_lines[index].text, shown);
 		if (same == 0)
 			return 1;
 	}
@@ -543,9 +736,47 @@ check_button(
 	check(test_drawn[0].index == TEST_PIN_APPLY, what);
 }
 
-/* Checks that the popup says a text, with Done alone to close it; Done and Cancel both close it. */
+/* Checks that the card drew a row's button by its control, with its words and whether it may be pressed. */
+static void
+check_row_button(
+	int index,
+	const char *english,
+	int enabled,
+	const char *what)
+{
+	const struct test_button *button;
+	unsigned at;
+	int same;
+
+	/* The button of the control. */
+	button = NULL;
+	for (at = 0U; at < test_drawn_count; at++) {
+		if (test_drawn[at].index == index)
+			button = &test_drawn[at];
+	}
+
+	/* Drawn, with its words and state. */
+	check(button != NULL, what);
+	if (button == NULL)
+		return;
+	same = strcmp(button->label, kl_tr(english));
+	check(same == 0, what);
+	check((button->enabled != 0) == enabled, what);
+}
+
+/* Checks that the popup of the PIN says a text, with Done alone to close it; Done and Cancel both close it. */
 static void
 check_message(
+	const char *english,
+	const char *what)
+{
+	check_message_titled("PIN", english, what);
+}
+
+/* Checks the popup's title and text, with Done alone to close it; Done closes it. */
+static void
+check_message_titled(
+	const char *title,
 	const char *english,
 	const char *what)
 {
@@ -554,7 +785,7 @@ check_message(
 	check(test_app.dialog.open == 1, what);
 	if (test_app.dialog.open != 1)
 		return;
-	same = strcmp(test_app.dialog.title, kl_tr("PIN"));
+	same = strcmp(test_app.dialog.title, kl_tr(title));
 	check(same == 0, what);
 	same = strcmp(test_app.dialog.body, kl_tr(english));
 	check(same == 0, what);
@@ -604,18 +835,16 @@ case_pin_card(void)
 	check(drawn_line("No PIN is set. The login and locked screens take your password."), "no PIN is said");
 	check_button("Set Up PIN", 1, "no PIN offers Set Up PIN");
 
-	/* A PIN, a Secure PIN and one whose chip was reset all count as set. */
+	/* A PIN on a computer that cannot hold a Secure PIN. */
 	open_pin_app();
 	test_pin_state = KL_ACCOUNT_PIN_SET;
 	draw_pin_card();
 	check(drawn_line("A PIN is set. The login and locked screens ask for it first."), "a PIN is said");
 	check_button("Change PIN", 1, "a PIN offers Change PIN alone");
-	test_pin_state = KL_ACCOUNT_PIN_SECURE;
-	draw_pin_card();
-	check_button("Change PIN", 1, "a Secure PIN is set");
-	test_pin_state = KL_ACCOUNT_PIN_AGAIN;
-	draw_pin_card();
-	check_button("Change PIN", 1, "a Secure PIN to make again is set");
+
+	/* Without a chip, the one row has no Secure PIN to press. */
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	check(test_changes == 0U, "one row asks no Secure PIN");
 
 	/* A popup open: the button waits. */
 	open_pin_app();
@@ -741,6 +970,193 @@ case_pin_answers(void)
 	check(test_set_pins == 0U, "Settings sends no PIN of its own");
 }
 
+/* The two rows: what each says, its button, and the change each asks. */
+static void
+case_pin_rows(void)
+{
+	const struct test_form *form;
+	size_t index;
+	char what[128];
+	int used;
+
+	/* Each state that shows two rows. */
+	for (index = 0U; index < sizeof(test_forms) / sizeof(test_forms[0]); index++) {
+		form = &test_forms[index];
+		(void)snprintf(what, sizeof(what), "two rows: state %u secure %d", form->state, form->secure);
+		open_pin_app();
+		test_pin_state = form->state;
+		test_pin_secure = form->secure;
+		draw_pin_card();
+		check(drawn_line(TEST_SUBTITLE), what);
+		check(drawn_text("Secure PIN"), what);
+		check(drawn_text(kl_tr("PIN")), what);
+		check(drawn_line(form->secure_text), what);
+		check(drawn_line(form->pin_text), what);
+		check(test_drawn_count == 2U, what);
+		check_row_button(TEST_SECURE_APPLY, form->secure_button, 1, what);
+		check_row_button(TEST_PIN_APPLY, form->pin_button, 1, what);
+
+		/* The Secure PIN's button: its kind asked, with no popup, and both wait. */
+		used = se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+		check(used == 1, what);
+		check(test_changes == 1U, what);
+		check(test_change_what == form->secure_what, what);
+		check(test_change_window == (const struct kl_window *)&test_window, what);
+		check(test_app.dialog.open == 0, what);
+		check(test_app.keys.asked == 1, what);
+		check(test_app.keys.flow == SE_KEYS_FLOW_PIN_SET, what);
+		draw_pin_card();
+		check_row_button(TEST_SECURE_APPLY, form->secure_button, 0, what);
+		check_row_button(TEST_PIN_APPLY, form->pin_button, 0, what);
+		(void)se_keys_soft_press(&test_app, TEST_PIN_APPLY);
+		check(test_changes == 1U, what);
+		(void)se_keys_result(&test_app, test_change_request, ECANCELED);
+		check(test_app.dialog.open == 0, what);
+
+		/* The PIN's button asks for a PIN. */
+		(void)se_keys_soft_press(&test_app, TEST_PIN_APPLY);
+		check(test_changes == 2U, what);
+		check(test_change_what == KL_ACCOUNT_CHANGE_SET_PIN, what);
+		(void)se_keys_result(&test_app, test_change_request, 0);
+
+		/* A popup open: both wait. */
+		se_dialog_open(&test_app, NULL, NULL);
+		draw_pin_card();
+		check_row_button(TEST_SECURE_APPLY, form->secure_button, 0, what);
+		check_row_button(TEST_PIN_APPLY, form->pin_button, 0, what);
+		(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+		check(test_changes == 2U, what);
+		se_dialog_close(&test_app);
+	}
+
+	/* A state not told yet: one row looked for, and no Secure PIN asked. */
+	open_pin_app();
+	test_pin_error = EAGAIN;
+	test_pin_secure = 1;
+	draw_pin_card();
+	check(drawn_line("Looking for your PIN..."), "an untold state of a computer with a chip is looked for");
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	check(test_changes == 0U, "an untold state asks no Secure PIN");
+}
+
+/* What each refusal's word says, under the name of what was being changed. */
+static void
+case_pin_words(void)
+{
+	static const struct {
+		const char *word;
+		const char *english;
+	} answers[] = {
+		{ "device", TEST_CHIP_SILENT },
+		{ "chip-gone", TEST_CHIP_SILENT },
+		{ "chip-owned", TEST_CHIP_OWNED },
+		{ "chip-unfit", TEST_CHIP_UNFIT },
+		{ "chip-none", TEST_CHIP_UNFIT },
+		{ "chip-locked", TEST_CHIP_LOCKED },
+		{ "busy", "Another check is under way. Try again in a moment." },
+		{ "locked-account", "Your account is locked: it cannot have a PIN." },
+		{ "changed-meanwhile", "The PIN could not be changed." },
+		{ "failed", "The PIN could not be changed." }
+	};
+	static const struct {
+		int control;
+		const char *title;
+	} changes[] = {
+		{ TEST_PIN_APPLY, "PIN" },
+		{ TEST_SECURE_APPLY, "Secure PIN" }
+	};
+	size_t index;
+	size_t change;
+	char what[128];
+
+	/* Each word, for each of the two changes. */
+	for (index = 0U; index < sizeof(answers) / sizeof(answers[0]); index++) {
+		for (change = 0U; change < sizeof(changes) / sizeof(changes[0]); change++) {
+			open_pin_app();
+			test_pin_state = KL_ACCOUNT_PIN_SECURE;
+			test_pin_secure = 1;
+			test_refusal = answers[index].word;
+			(void)se_keys_soft_press(&test_app, changes[change].control);
+			(void)se_keys_result(&test_app, test_change_request, EPERM);
+			(void)snprintf(what, sizeof(what), "%s: \"%s\" says \"%.60s\"", changes[change].title, answers[index].word, answers[index].english);
+			check(test_app.keys.asked == 0, what);
+			check_message_titled(changes[change].title, answers[index].english, what);
+		}
+	}
+
+	/* A change of the Secure PIN the desktop could not be asked. */
+	open_pin_app();
+	test_pin_state = KL_ACCOUNT_PIN_SECURE;
+	test_pin_secure = 1;
+	test_change_error = ENOTSUP;
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	check_message_titled("Secure PIN", "This desktop cannot set a PIN.", "a Secure PIN not asked is said");
+}
+
+/* A chip that is not the one before: said in the row, the next press renews, and a change that goes through forgets it. */
+static void
+case_pin_chip_changed(void)
+{
+	/* The Secure PIN's change refused for the chip. */
+	open_pin_app();
+	test_pin_state = KL_ACCOUNT_PIN_SECURE;
+	test_pin_secure = 1;
+	test_refusal = "chip-changed";
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	check(test_change_what == KL_ACCOUNT_CHANGE_SET_SECURE_PIN, "a Secure PIN in use is changed");
+	(void)se_keys_result(&test_app, test_change_request, EPERM);
+	check(test_app.dialog.open == 0, "a changed chip opens no popup");
+	check(test_app.keys.asked == 0, "a changed chip ends the wait");
+
+	/* The row says it, and Set Up makes the Secure PIN anew. */
+	draw_pin_card();
+	check(drawn_line(TEST_CHIP_CHANGED), "a changed chip is said in the row");
+	check(drawn_line(TEST_NOT_USED), "the PIN's row stays beside a changed chip");
+	check_row_button(TEST_SECURE_APPLY, "Set Up", 1, "a changed chip offers Set Up");
+	check_row_button(TEST_PIN_APPLY, "Use This", 1, "the PIN's row offers Use This");
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	check(test_change_what == KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN, "a changed chip is renewed");
+
+	/* Not gone on with: still remembered. */
+	(void)se_keys_result(&test_app, test_change_request, ECANCELED);
+	draw_pin_card();
+	check(drawn_line(TEST_CHIP_CHANGED), "a change left keeps the word of the chip");
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	check(test_change_what == KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN, "it is still renewed");
+
+	/* Gone through: forgotten. */
+	(void)se_keys_result(&test_app, test_change_request, 0);
+	draw_pin_card();
+	check(drawn_line(TEST_IN_USE), "a change that went through forgets the chip");
+	check_row_button(TEST_SECURE_APPLY, "Change Secure PIN", 1, "Change Secure PIN is back");
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	check(test_change_what == KL_ACCOUNT_CHANGE_SET_SECURE_PIN, "a forgotten chip is not renewed");
+	(void)se_keys_result(&test_app, test_change_request, ECANCELED);
+
+	/* A PIN's change that goes through forgets it too. */
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	(void)se_keys_result(&test_app, test_change_request, EPERM);
+	(void)se_keys_soft_press(&test_app, TEST_PIN_APPLY);
+	(void)se_keys_result(&test_app, test_change_request, 0);
+	draw_pin_card();
+	check(drawn_line(TEST_IN_USE), "a PIN's change forgets the chip");
+
+	/* Refused when the PIN was in use: the Secure PIN's row says it, the PIN's row stays. */
+	open_pin_app();
+	test_pin_state = KL_ACCOUNT_PIN_SET;
+	test_pin_secure = 1;
+	test_refusal = "chip-changed";
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	(void)se_keys_result(&test_app, test_change_request, EPERM);
+	draw_pin_card();
+	check(drawn_line(TEST_CHIP_CHANGED), "with a PIN in use, the chip's word is in the Secure PIN's row");
+	check(drawn_line(TEST_IN_USE), "with a PIN in use, the PIN's row says so");
+	check_row_button(TEST_SECURE_APPLY, "Set Up", 1, "with a PIN in use, Set Up");
+	check_row_button(TEST_PIN_APPLY, "Change PIN", 1, "with a PIN in use, Change PIN");
+	(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+	check(test_change_what == KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN, "with a PIN in use, renewed");
+}
+
 /* The page's name, summary and words, and the word that opens it unchanged. */
 static void
 case_sign_in_page(void)
@@ -839,6 +1255,149 @@ case_fit(void)
 		check_fit(languages[index], test_buttons, sizeof(test_buttons) / sizeof(test_buttons[0]), TEST_BUTTON);
 		check_fit(languages[index], test_titles, sizeof(test_titles) / sizeof(test_titles[0]), TEST_TITLE);
 		check_fit(languages[index], test_sign_in, sizeof(test_sign_in) / sizeof(test_sign_in[0]), TEST_MESSAGE);
+		check_fit(languages[index], test_chip_words, sizeof(test_chip_words) / sizeof(test_chip_words[0]), TEST_LINE_BYTES);
+		check_fit(languages[index], test_row_buttons, sizeof(test_row_buttons) / sizeof(test_row_buttons[0]), TEST_BUTTON);
 		kl_tr_close();
 	}
+}
+
+/* Checks that no two of the boxes overlap. */
+static void
+check_no_overlap(
+	const struct kl_rect *rects,
+	unsigned count,
+	const char *what)
+{
+	unsigned first;
+	unsigned second;
+	int apart;
+
+	/* Each pair. */
+	for (first = 0U; first < count; first++) {
+		for (second = first + 1U; second < count; second++) {
+			apart = 0;
+			if (rects[first].x + rects[first].width <= rects[second].x)
+				apart = 1;
+			else if (rects[second].x + rects[second].width <= rects[first].x)
+				apart = 1;
+			else if (rects[first].y + rects[first].height <= rects[second].y)
+				apart = 1;
+			else if (rects[second].y + rects[second].height <= rects[first].y)
+				apart = 1;
+			check(apart, what);
+		}
+	}
+}
+
+/* Checks the card drawn: no line cut, every line and button inside it, and none over another. */
+static void
+check_layout(
+	const char *what)
+{
+	struct kl_rect rects[TEST_LINES + TEST_DRAWN_BUTTONS];
+	struct kl_text_line metrics;
+	const struct test_line *line;
+	const struct test_button *button;
+	char place[384];
+	unsigned count;
+	unsigned index;
+	int width;
+	int inside;
+
+	/* The lines: whole, between the card's sides, above its foot. */
+	count = 0U;
+	for (index = 0U; index < test_line_count; index++) {
+		line = &test_lines[index];
+		width = kl_text_width(&test_font, line->text, strlen(line->text), line->pixels, 0);
+		kl_text_metrics(&test_font, line->pixels, &metrics);
+		rects[count].x = line->x;
+		rects[count].y = line->baseline - metrics.ascent;
+		rects[count].width = width;
+		rects[count].height = metrics.ascent + metrics.descent;
+		(void)snprintf(place, sizeof(place), "%s: the line \"%.100s\" (%d of %d)", what, line->text, width, line->width);
+		check(line->width < 0 || width <= line->width, place);
+		inside = line->x >= test_card_x + TEST_CARD_SIDE && line->x + width <= test_card_x + test_card_width - TEST_CARD_SIDE;
+		check(inside, place);
+		check(rects[count].y + rects[count].height <= test_card_top + test_card_height, place);
+		count++;
+	}
+
+	/* The buttons, inside the card. */
+	for (index = 0U; index < test_drawn_count; index++) {
+		button = &test_drawn[index];
+		rects[count].x = button->x;
+		rects[count].y = button->y;
+		rects[count].width = button->width;
+		rects[count].height = TEST_BUTTON_HEIGHT;
+		(void)snprintf(place, sizeof(place), "%s: the button \"%s\"", what, button->label);
+		inside = button->x >= test_card_x + TEST_CARD_SIDE && button->x + button->width <= test_card_x + test_card_width - TEST_CARD_SIDE;
+		check(inside, place);
+		check(button->y + TEST_BUTTON_HEIGHT <= test_card_top + test_card_height, place);
+		count++;
+	}
+
+	/* None over another. */
+	(void)snprintf(place, sizeof(place), "%s: nothing overlaps", what);
+	check_no_overlap(rects, count, place);
+}
+
+/* The two rows in each language, in each state and after a changed chip, at the card's widths. */
+static void
+case_pin_layout(void)
+{
+	static const char *const languages[] = { "ja", "de", "es", "fr", "zh" };
+	static const int widths[] = { TEST_CARD_WIDTH, TEST_NARROW_WIDTH };
+	const struct test_form *form;
+	char what[160];
+	size_t language;
+	size_t width;
+	size_t index;
+	int changed;
+	int error;
+
+	/* The fonts Settings shows with. */
+	error = kl_text_open(&test_font, TEST_FONT, TEST_FALLBACK);
+	check(error == 0, "the fonts open");
+	if (error != 0)
+		return;
+	test_real_width = 1;
+
+	/* Each language, width and state; the last one a chip refused as changed. */
+	for (language = 0U; language < sizeof(languages) / sizeof(languages[0]); language++) {
+		error = kl_tr_open_directory(TEST_CATALOGS, "settings", languages[language]);
+		check(error == 0, "a catalog opens");
+		for (width = 0U; width < sizeof(widths) / sizeof(widths[0]); width++) {
+			for (index = 0U; index <= sizeof(test_forms) / sizeof(test_forms[0]); index++) {
+				open_pin_app();
+				test_app.text = &test_font;
+				form = &test_forms[0];
+				if (index < sizeof(test_forms) / sizeof(test_forms[0]))
+					form = &test_forms[index];
+				test_pin_state = form->state;
+				test_pin_secure = form->secure;
+				changed = index == sizeof(test_forms) / sizeof(test_forms[0]);
+				if (changed) {
+					test_pin_state = KL_ACCOUNT_PIN_SECURE;
+					test_refusal = "chip-changed";
+					(void)se_keys_soft_press(&test_app, TEST_SECURE_APPLY);
+					(void)se_keys_result(&test_app, test_change_request, EPERM);
+				}
+
+				/* The card drawn and checked. */
+				(void)snprintf(what, sizeof(what), "%s: card %d state %u secure %d changed %d", languages[language], widths[width], test_pin_state, form->secure, changed);
+				test_line_count = 0U;
+				test_drawn_count = 0U;
+				(void)se_keys_soft_draw(&test_app, NULL, 0, 0, widths[width]);
+				check(test_drawn_count == 2U, what);
+				check_layout(what);
+			}
+		}
+
+		/* The next language. */
+		kl_tr_close();
+	}
+
+	/* Back to the fake drawing. */
+	test_real_width = 0;
+	kl_text_close(&test_font);
 }
