@@ -165,6 +165,16 @@ static const struct webgl_extension_constant webgl_minmax_constants[] = {
 	{ "MAX_EXT", 0x8008U },
 	{ NULL, 0U }
 };
+static const struct webgl_extension_constant webgl_anisotropic_constants[] = {
+	{ "TEXTURE_MAX_ANISOTROPY_EXT", 0x84feU },
+	{ "MAX_TEXTURE_MAX_ANISOTROPY_EXT", 0x84ffU },
+	{ NULL, 0U }
+};
+static const struct webgl_extension_constant webgl_renderer_info_constants[] = {
+	{ "UNMASKED_VENDOR_WEBGL", 0x9245U },
+	{ "UNMASKED_RENDERER_WEBGL", 0x9246U },
+	{ NULL, 0U }
+};
 
 /*
  * The extensions a context may have, in the order of enum webgl_extension.
@@ -176,7 +186,9 @@ static const struct webgl_extension_entry webgl_extensions[WEBGL_EXTENSIONS] = {
 	[WEBGL_EXT_INDEX_UINT] = { "OES_element_index_uint", "OESElementIndexUint", webgl_no_constants, webgl_no_methods },
 	[WEBGL_EXT_INSTANCED] = { "ANGLE_instanced_arrays", "ANGLEInstancedArrays", webgl_instanced_constants, webgl_instanced_methods },
 	[WEBGL_EXT_DERIVATIVES] = { "OES_standard_derivatives", "OESStandardDerivatives", webgl_derivatives_constants, webgl_no_methods },
-	[WEBGL_EXT_MINMAX] = { "EXT_blend_minmax", "EXTBlendMinMax", webgl_minmax_constants, webgl_no_methods }
+	[WEBGL_EXT_MINMAX] = { "EXT_blend_minmax", "EXTBlendMinMax", webgl_minmax_constants, webgl_no_methods },
+	[WEBGL_EXT_ANISOTROPIC] = { "EXT_texture_filter_anisotropic", "EXTTextureFilterAnisotropic", webgl_anisotropic_constants, webgl_no_methods },
+	[WEBGL_EXT_RENDERER_INFO] = { "WEBGL_debug_renderer_info", "WEBGLDebugRendererInfo", webgl_renderer_info_constants, webgl_no_methods }
 };
 
 /*
