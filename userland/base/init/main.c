@@ -15,6 +15,7 @@
 #include "root-check.h"
 #include "userland/base/service/service-config.h"
 #include "userland/base/service/rcconf.h"
+#include "userland/base/service/service-option.h"
 #include "userland/base/service/zsv1-server.h"
 
 #include <dirent.h>
@@ -307,6 +308,7 @@ static pid_t fork_child(void);
 static int load_services(const struct rcconf_model *snapshot);
 static int load_one_service(const char *name, const struct rcconf_model *snapshot);
 static void report_unknown_services(const struct rcconf_model *snapshot);
+static void report_unknown_settings(const struct rcconf_service *configured);
 static int yes(const char *value);
 static int on_off(const char *value, int *result);
 static int parse_seconds(const char *value, unsigned minimum, unsigned maximum, unsigned *result);
@@ -667,6 +669,7 @@ load_services(
  * written wrongly, and saying so is more use than silence.  One written
  * down as optional is expected to be absent whenever the package that
  * carries it was left out, so that one is passed over without a word.
+ * A setting that a loaded service does not declare is said the same way.
  */
 static void
 report_unknown_services(
@@ -695,12 +698,39 @@ report_unknown_services(
 			}
 		}
 
-		/* Says nothing about one that is there, or one that may not be. */
-		if (found || configured->optional)
+		/* The settings of a service that is there are checked against its options. */
+		if (found) {
+			report_unknown_settings(configured);
+			continue;
+		}
+
+		/* Says nothing about one that may not be there. */
+		if (configured->optional)
 			continue;
 		fprintf(stderr,
 			"init: %s: no definition in /etc/service.d\n",
 			configured->name);
+	}
+}
+
+/* Says which settings of a service its definition does not declare: a misspelt name, or another release's. */
+static void
+report_unknown_settings(
+	const struct rcconf_service *configured)
+{
+	struct service_option option;
+	char path[320];
+	size_t index;
+	int status;
+
+	/* The definition, as load_one_service names it. */
+	(void)snprintf(path, sizeof(path), "/etc/service.d/%s", configured->name);
+
+	/* Looks each setting up among the declared options. */
+	for (index = 0; index < configured->setting_count; index++) {
+		status = service_option_find(path, configured->settings[index].name, &option);
+		if (status != 0 && errno == ENOENT)
+			fprintf(stderr, "init: %s: %s is not an option of this service\n", configured->name, configured->settings[index].name);
 	}
 }
 
