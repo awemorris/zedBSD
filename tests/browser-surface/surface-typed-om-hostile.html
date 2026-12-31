@@ -74,6 +74,15 @@ try {
   Object.defineProperty(unparsed, '0', { __proto__: null, value: 'd' });
   got.unparsed = '' + unparsed;
   got.items = unparsed.length + unparsed[0] + unparsed[1];
+  // A transform: a component is assigned to, an index is appended to and the matrix is made.
+  var moved = new CSSTranslate(new CSSUnitValue(9, 'px'), new CSSUnitValue(2, 'px'));
+  moved.x = new CSSUnitValue(1, 'px');
+  var components = [moved];
+  components[Symbol.iterator] = originals.iterator;
+  var transform = new CSSTransformValue(components);
+  transform[1] = new CSSRotate(new CSSUnitValue(90, 'deg'));
+  got.transform = '' + transform;
+  got.matrix = '' + transform.toMatrix();
 } catch (e) {
   error = e;
 }
@@ -116,6 +125,8 @@ if (error === null) {
   check('to', got.to === '96px', got.to);
   check('unparsed-text', got.unparsed === 'd/**/c', got.unparsed);
   check('unparsed-items', got.items === '2dc', got.items);
+  check('transform-text', got.transform === 'translate(1px, 2px) rotate(90deg)', got.transform);
+  check('transform-matrix', got.matrix === 'matrix(0, 1, -1, 0, 1, 2)', got.matrix);
 }
 console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
 </script>

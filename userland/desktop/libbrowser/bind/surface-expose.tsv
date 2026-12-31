@@ -1089,8 +1089,8 @@ M	TrustedHTML	toJSON	script:trusted-types
 M	TrustedHTML	toString	script:trusted-types
 
 # CSS Typed OM: the numeric values are made by the script group "typed-om", CSSNumericValue.parse by "typed-om-parse",
-# the conversions by "typed-om-convert", and the keyword, variable reference and unparsed values by "typed-om-style"
-# (parse and parseAll of CSSStyleValue are absent for now).
+# the conversions by "typed-om-convert", the keyword, variable reference and unparsed values by "typed-om-style", and
+# the transforms and the position by "typed-om-transform" (parse and parseAll of CSSStyleValue are absent for now).
 X	CSSStyleValue	lazy	illegal	wrap
 X	CSSNumericValue	lazy	illegal	wrap
 X	CSSUnitValue	lazy	script:typed-om	wrap
@@ -1107,6 +1107,17 @@ X	CSSKeywordValue	lazy	script:typed-om-style	wrap
 X	CSSUnparsedValue	lazy	script:typed-om-style	wrap
 X	CSSVariableReferenceValue	lazy	script:typed-om-style	wrap
 X	CSSImageValue	lazy	illegal	wrap
+X	CSSTransformComponent	lazy	illegal	wrap
+X	CSSTranslate	lazy	script:typed-om-transform	wrap
+X	CSSRotate	lazy	script:typed-om-transform	wrap
+X	CSSScale	lazy	script:typed-om-transform	wrap
+X	CSSSkew	lazy	script:typed-om-transform	wrap
+X	CSSSkewX	lazy	script:typed-om-transform	wrap
+X	CSSSkewY	lazy	script:typed-om-transform	wrap
+X	CSSPerspective	lazy	script:typed-om-transform	wrap
+X	CSSMatrixComponent	lazy	script:typed-om-transform	wrap
+X	CSSTransformValue	lazy	script:typed-om-transform	wrap
+X	CSSPositionValue	lazy	script:typed-om-transform	wrap
 R	CSSStyleValue	object
 R	CSSNumericValue	surface:CSSStyleValue
 R	CSSUnitValue	surface:CSSNumericValue
@@ -1123,6 +1134,17 @@ R	CSSKeywordValue	surface:CSSStyleValue
 R	CSSUnparsedValue	surface:CSSStyleValue
 R	CSSVariableReferenceValue	object
 R	CSSImageValue	surface:CSSStyleValue
+R	CSSTransformComponent	object
+R	CSSTranslate	surface:CSSTransformComponent
+R	CSSRotate	surface:CSSTransformComponent
+R	CSSScale	surface:CSSTransformComponent
+R	CSSSkew	surface:CSSTransformComponent
+R	CSSSkewX	surface:CSSTransformComponent
+R	CSSSkewY	surface:CSSTransformComponent
+R	CSSPerspective	surface:CSSTransformComponent
+R	CSSMatrixComponent	surface:CSSTransformComponent
+R	CSSTransformValue	surface:CSSStyleValue
+R	CSSPositionValue	surface:CSSStyleValue
 M	CSSStyleValue	toString	script:typed-om
 M	CSSStyleValue	parse	absent
 M	CSSStyleValue	parseAll	absent
@@ -1164,6 +1186,35 @@ M	CSSUnparsedValue	values	array
 M	CSSUnparsedValue	forEach	array
 M	CSSUnparsedValue	length	script:typed-om-style
 M	CSSUnparsedValue	@@iterator	array
+M	CSSTransformComponent	is2D	script:typed-om-transform
+M	CSSTransformComponent	toMatrix	script:typed-om-transform
+M	CSSTransformComponent	toString	script:typed-om-transform
+M	CSSTranslate	x	script:typed-om-transform
+M	CSSTranslate	y	script:typed-om-transform
+M	CSSTranslate	z	script:typed-om-transform
+M	CSSRotate	angle	script:typed-om-transform
+M	CSSRotate	x	script:typed-om-transform
+M	CSSRotate	y	script:typed-om-transform
+M	CSSRotate	z	script:typed-om-transform
+M	CSSScale	x	script:typed-om-transform
+M	CSSScale	y	script:typed-om-transform
+M	CSSScale	z	script:typed-om-transform
+M	CSSSkew	ax	script:typed-om-transform
+M	CSSSkew	ay	script:typed-om-transform
+M	CSSSkewX	ax	script:typed-om-transform
+M	CSSSkewY	ay	script:typed-om-transform
+M	CSSPerspective	length	script:typed-om-transform
+M	CSSMatrixComponent	matrix	script:typed-om-transform
+M	CSSTransformValue	entries	array
+M	CSSTransformValue	keys	array
+M	CSSTransformValue	values	array
+M	CSSTransformValue	forEach	array
+M	CSSTransformValue	length	script:typed-om-transform
+M	CSSTransformValue	is2D	script:typed-om-transform
+M	CSSTransformValue	toMatrix	script:typed-om-transform
+M	CSSTransformValue	@@iterator	array
+M	CSSPositionValue	x	script:typed-om-transform
+M	CSSPositionValue	y	script:typed-om-transform
 
 # URLPattern: the script group "url-pattern" (bind/surface-js/url-pattern.js).
 X	URLPattern	lazy	script:url-pattern	wrap
