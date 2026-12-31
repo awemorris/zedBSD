@@ -546,6 +546,7 @@ test_memory(
 {
 	static struct webgpu_memory held[PIECES];
 	static uint8_t marks[PIECES];
+	static enum webgpu_memory_kind kinds[PIECES];
 	VkMemoryRequirements requirements;
 	enum webgpu_memory_kind kind;
 	struct webgpu_memory *piece;
@@ -559,6 +560,7 @@ test_memory(
 	VkDeviceSize atom;
 	size_t byte;
 	int overlaps;
+	int mixed;
 	int wrong;
 	int error;
 
@@ -568,6 +570,7 @@ test_memory(
 		types |= 1U << index;
 	atom = run->limits.nonCoherentAtomSize;
 	overlaps = 0;
+	mixed = 0;
 	wrong = 0;
 
 	for (round = 0U; round < ROUNDS; round++) {
@@ -607,15 +610,19 @@ test_memory(
 			other = &held[index];
 			if (index == slot || other->block == NULL || other->memory != piece->memory)
 				continue;
+			if (kinds[index] != kind)
+				mixed++;
 			if (piece->offset < other->offset + other->size && other->offset < piece->offset + piece->size)
 				overlaps++;
 		}
+		kinds[slot] = kind;
 		marks[slot] = (uint8_t)(1U + (round % 251U));
 		if (piece->mapped != NULL)
 			memset(piece->mapped, marks[slot], (size_t)piece->size);
 	}
 
 	run_check(overlaps == 0, "no two pieces overlap");
+	run_check(mixed == 0, "a VkDeviceMemory holds one kind");
 	run_check(wrong == 0, "no piece is written over");
 
 	/* All back: nothing is in use, and only the empty blocks kept (one of each kind) live. */
