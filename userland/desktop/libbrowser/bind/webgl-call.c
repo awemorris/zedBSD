@@ -452,11 +452,11 @@ webgl_call_again(
 	int refused;
 	int error;
 
-	/* The collection, unless a failed one rests it, then the contexts it let go. */
+	/* The collection, unless a failed one rests it, then what it let go. */
 	record = call->webgl->record;
 	reclaim = record->window->host.canvas_reclaim;
 	retry = bind_reclaim_retry(reclaim, ENOMEM);
-	bind_webgl_process(record->heap);
+	webgl_reclaimed(record->heap);
 
 	/* A collection may move the typed arrays' bytes, so their addresses are taken again. */
 	for (at = 0; at < needed; at++)

@@ -126,6 +126,15 @@ int webgl_context_short(struct webgl_context *context);
 void webgl_context_defer_short(struct webgl_context *context, int defer);
 size_t webgl_context_bytes(const struct webgl_context *context);
 
+/*
+ * Gives back the memory of the objects that went since the context was last
+ * used, which does not count as a use; for a context that lives.
+ */
+void webgl_context_collect(struct webgl_context *context);
+
+/* When a context was last drawn with, read or set: a number larger than that of one used before it. */
+uint64_t webgl_context_used(const struct webgl_context *context);
+
 /* The errors WebGL has and OpenGL ES has not. */
 #define WEBGL_CONTEXT_LOST_WEBGL	0x9242U
 

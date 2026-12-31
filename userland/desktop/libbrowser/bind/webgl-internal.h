@@ -312,6 +312,9 @@ struct webgl_record *webgl_record_restore_take(const struct bind_window *window)
 /* Makes the record's context anew, its state and drawing buffer at their start; 0 or why not (webgl.c). */
 int webgl_record_restore(struct webgl_record *record, char *line, size_t capacity);
 
+/* After a collection for memory: closes the contexts it let go and gives back its objects' memory in the others (webgl.c). */
+void webgl_reclaimed(struct vm_heap *heap);
+
 /* Tells the heap the bytes of the drawing buffer and its images, 0 for a closed context (webgl.c). */
 void webgl_drawing_weigh(struct bind_webgl *webgl);
 

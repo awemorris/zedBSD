@@ -49,6 +49,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The most contexts of one heap that draw at once; one more loses the one used longest ago. */
+#define WEBGL_CONTEXTS_MOST	16U
+
 /*
  * Every context's record of the process, from its making until it is closed,
  * and the count of the calls of bind_webgl_deliver, both under this lock.  No
@@ -80,6 +83,8 @@ static int webgl_context_make(struct vm_realm *realm, struct dom_element *elemen
 static void webgl_owner_size(const struct dom_element *element, const struct canvas_offscreen *offscreen, int *width, int *height);
 static int webgl_record_make(struct bind_window *window, int width, int height, const struct webgl_asked *asked, struct webgl_record **made);
 static int webgl_context_open(struct bind_window *window, struct gpu_share *share, const struct webgl_attributes *asked, uint32_t width, uint32_t height, struct webgl_context **context);
+static void webgl_room_make(struct bind_window *window);
+static size_t webgl_drawing_list(const struct vm_heap *heap, struct webgl_record **list, size_t capacity, struct webgl_record **oldest);
 static int webgl_refusal_tell(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const char *line);
 static void webgl_refusal_line(char *line, size_t capacity, const char *refused, int error);
 static int webgl_object_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, const struct webgl_asked *asked, struct webgl_record *record, struct vm_object **made);
@@ -495,6 +500,25 @@ bind_webgl_process(
 {
 	/* Every one of the heap's, of whichever page or frame. */
 	webgl_close_dead(heap);
+}
+
+/*
+ * After a collection made for memory: closes the heap's contexts it let go and
+ * gives back the memory of the objects it let go in the contexts that live.
+ */
+void
+webgl_reclaimed(
+	struct vm_heap *heap)
+{
+	struct webgl_record *list[WEBGL_CONTEXTS_MOST];
+	struct webgl_record *oldest;
+	size_t count;
+	size_t index;
+
+	webgl_close_dead(heap);
+	count = webgl_drawing_list(heap, list, WEBGL_CONTEXTS_MOST, &oldest);
+	for (index = 0U; index < count; index++)
+		webgl_context_collect(list[index]->context);
 }
 
 /*
@@ -922,7 +946,8 @@ webgl_record_make(
 /*
  * Makes a context in a session of the window's origin, which the context then
  * keeps; memory short is tried once more after a collection, once the contexts
- * it let go are closed.
+ * it let go are closed.  Before one more than a heap may have is made, the one
+ * used longest ago is lost.
  */
 static int
 webgl_context_open(
@@ -937,24 +962,34 @@ webgl_context_open(
 	char origin[WEBGL_ORIGIN_TEXT];
 	int error;
 	int retry;
+	int shortage;
 
-	/* The session of the origin for the agent, which its heap stands for. */
+	/* The session of the origin for the agent, which its heap stands for; sessions taken are freed by a collection too. */
 	webgl_origin_write(window, origin, sizeof(origin));
 	error = webgl_session_open(share, window->realm->heap, origin, &session);
-	retry = bind_reclaim_retry(window->host.canvas_reclaim, error);
+	shortage = error;
+	if (error == EBUSY)
+		shortage = ENOMEM;
+	retry = bind_reclaim_retry(window->host.canvas_reclaim, shortage);
 	if (retry) {
-		webgl_close_dead(window->realm->heap);
+		webgl_reclaimed(window->realm->heap);
 		error = webgl_session_open(share, window->realm->heap, origin, &session);
-		bind_reclaim_retried(window->host.canvas_reclaim, error);
+		shortage = error;
+		if (error == EBUSY)
+			shortage = ENOMEM;
+		bind_reclaim_retried(window->host.canvas_reclaim, shortage);
 	}
 	if (error != 0)
 		return error;
+
+	/* Room among the heap's contexts, made only once the session is there. */
+	webgl_room_make(window);
 
 	/* A context of WebGL 1. */
 	error = webgl_context_create(session, 1U, asked, width, height, context);
 	retry = bind_reclaim_retry(window->host.canvas_reclaim, error);
 	if (retry) {
-		webgl_close_dead(window->realm->heap);
+		webgl_reclaimed(window->realm->heap);
 		error = webgl_context_create(session, 1U, asked, width, height, context);
 		bind_reclaim_retried(window->host.canvas_reclaim, error);
 	}
@@ -962,6 +997,84 @@ webgl_context_open(
 	/* The context keeps the session; without one it ends here. */
 	webgl_session_close(session);
 	return error;
+}
+
+/*
+ * Loses the context of a heap used longest ago when the heap already has as
+ * many drawing as it may: the contexts it let go are closed first, so that
+ * none of them counts.  The one lost is not given back to the page.
+ */
+static void
+webgl_room_make(
+	struct bind_window *window)
+{
+	struct webgl_record *list[WEBGL_CONTEXTS_MOST];
+	struct webgl_record *oldest;
+	size_t count;
+
+	webgl_close_dead(window->realm->heap);
+
+	/* The contexts of the heap that draw, and the one used longest ago. */
+	count = webgl_drawing_list(window->realm->heap, list, WEBGL_CONTEXTS_MOST, &oldest);
+	if (count < WEBGL_CONTEXTS_MOST)
+		return;
+
+	/* A loss of the browser's own, which the page cannot ask back. */
+	webgl_context_lose(oldest->context);
+	oldest->by_page = 0;
+	oldest->restorable = 0;
+	oldest->restore_due = 0;
+	if (oldest->body != NULL)
+		webgl_drawing_weigh(oldest->body);
+	bind_console(oldest->window, BIND_CONSOLE_WARN, "WebGL: too many contexts, the oldest one was lost.");
+	bind_webgl_loss_look(oldest->window);
+}
+
+/*
+ * Lists the records of a heap whose contexts draw (at most capacity, which is
+ * the most there are) and gives the one used longest ago; only this heap's
+ * thread closes or changes them after.
+ */
+static size_t
+webgl_drawing_list(
+	const struct vm_heap *heap,
+	struct webgl_record **list,
+	size_t capacity,
+	struct webgl_record **oldest)
+{
+	struct webgl_record *record;
+	uint64_t used;
+	uint64_t oldest_used;
+	size_t count;
+	int lost;
+	int error;
+
+	*oldest = NULL;
+	error = wb_static_mutex_lock(&webgl_lock);
+	if (error != 0)
+		return 0U;
+
+	count = 0U;
+	oldest_used = 0U;
+	for (record = webgl_records; record != NULL && count < capacity; record = record->next) {
+		if (record->heap != heap)
+			continue;
+		lost = webgl_context_lost(record->context);
+		if (lost)
+			continue;
+		list[count] = record;
+		count++;
+		used = webgl_context_used(record->context);
+		if (*oldest == NULL || used < oldest_used) {
+			*oldest = record;
+			oldest_used = used;
+		}
+	}
+
+	wb_static_mutex_unlock(&webgl_lock);
+
+	/* Succeeded: how many there are. */
+	return count;
 }
 
 /* Says why getContext gives no context: on the console and by webglcontextcreationerror.  0, ENOMEM or VM_THROWN. */
@@ -993,6 +1106,12 @@ webgl_refusal_line(
 	int error)
 {
 	const char *reason;
+
+	/* Sessions taken by other sites (or agents) are told as such. */
+	if (error == EBUSY) {
+		(void)snprintf(line, capacity, "Too many sites use WebGL.");
+		return;
+	}
 
 	/* One line. */
 	reason = wb_os_error_text(error);
@@ -1503,7 +1622,7 @@ webgl_size_apply(
 	error = webgl_context_resize(record->context, width, height);
 	retry = bind_reclaim_retry(record->window->host.canvas_reclaim, error);
 	if (retry) {
-		webgl_close_dead(record->heap);
+		webgl_reclaimed(record->heap);
 		error = webgl_context_resize(record->context, width, height);
 		bind_reclaim_retried(record->window->host.canvas_reclaim, error);
 	}

@@ -13,6 +13,7 @@
 #include "webgl/internal.h"
 
 #include "gpu/share.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -24,6 +25,10 @@
 /* About the most bytes left in the recording before it is submitted. */
 #define CONTEXT_MOST_SPENT	(UINT64_C(256) << 20)
 
+/* The uses of the process's contexts, which order them (webgl_context_used). */
+static uint64_t context_uses;
+
+static void context_used_mark(struct webgl_context *context);
 static void context_release(struct webgl_context *context);
 static void context_egl_end(struct webgl_context *context);
 static int context_egl_make(struct webgl_context *context);
@@ -67,6 +72,7 @@ webgl_context_create(
 	made->session = session;
 	made->version = version;
 	made->egl = EGL_NO_CONTEXT;
+	context_used_mark(made);
 	webgl_arrays_init(made);
 	error = webgl_present_init(made);
 	if (error != 0) {
@@ -234,6 +240,7 @@ webgl_context_begin(
 	error = webgl_session_current(context);
 	if (error != 0)
 		return error;
+	context_used_mark(context);
 
 	/* The names of the objects that went since the last use. */
 	webgl_object_collect(context);
@@ -248,6 +255,39 @@ webgl_context_begin(
 
 	/* Succeeded: ready to draw. */
 	return 0;
+}
+
+/*
+ * Makes the context current and deletes the names of the objects that went.
+ */
+void
+webgl_context_collect(
+	struct webgl_context *context)
+{
+	int lost;
+	int error;
+
+	/* A lost context holds nothing. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return;
+
+	/* Current on this thread. */
+	error = webgl_session_current(context);
+	if (error != 0)
+		return;
+
+	webgl_object_collect(context);
+}
+
+/*
+ * When the context was last used.
+ */
+uint64_t
+webgl_context_used(
+	const struct webgl_context *context)
+{
+	return context->used;
 }
 
 /*
@@ -398,6 +438,14 @@ webgl_context_lost_object(
 
 	/* Succeeded: the object. */
 	return object;
+}
+
+/* Marks a context used now. */
+static void
+context_used_mark(
+	struct webgl_context *context)
+{
+	context->used = portable_atomic_add_fetch(&context_uses, 1U, PORTABLE_RELAXED);
 }
 
 /*

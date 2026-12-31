@@ -275,20 +275,19 @@ pixels_image(
 		source = copy;
 	}
 
+	/* The level is given to OpenGL ES, whose errors are kept apart from this call's.  A copy has its rows one after another. */
+	begun = webgl_context_begin(context);
+	if (begun != 0) {
+		free(copy);
+		return;
+	}
+
 	/* The level's memory, counted before OpenGL ES lets the old level go. */
 	wanted = webgl_texture_bytes_with(texture, target, level, width, height);
 	error = webgl_texture_reserve(context, texture, wanted);
 	if (error != 0) {
 		free(copy);
 		webgl_memory_refused(context, "texImage2D", "no memory for the level");
-		return;
-	}
-
-	/* The level is given to OpenGL ES, whose errors are kept apart from this call's.  A copy has its rows one after another. */
-	begun = webgl_context_begin(context);
-	if (begun != 0) {
-		webgl_texture_settle(context, texture);
-		free(copy);
 		return;
 	}
 	webgl_error_gather(context);

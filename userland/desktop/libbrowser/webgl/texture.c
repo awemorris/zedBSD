@@ -398,6 +398,10 @@ webgl_generate_mipmap(
 	if (!ready)
 		return;
 
+	begun = webgl_context_begin(context);
+	if (begun != 0)
+		return;
+
 	/* The levels the chain will have are counted first, on a copy of the table. */
 	planned = *texture;
 	(void)texture_chain(&planned, faces);
@@ -408,11 +412,6 @@ webgl_generate_mipmap(
 	}
 
 	/* OpenGL ES makes the levels, its errors kept apart from this call's. */
-	begun = webgl_context_begin(context);
-	if (begun != 0) {
-		webgl_texture_settle(context, texture);
-		return;
-	}
 	webgl_error_gather(context);
 	glGenerateMipmap(target);
 	failed = webgl_gl_failed();

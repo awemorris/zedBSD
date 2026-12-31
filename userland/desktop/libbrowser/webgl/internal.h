@@ -406,6 +406,9 @@ struct webgl_context {
 	int memory_short;
 	int defer_short;
 
+	/* When it was last used: a count over the process, which orders its contexts. */
+	uint64_t used;
+
 	/* The errors not yet asked for (one bit a kind), the reports made, and whether the loss was told. */
 	unsigned errors;
 	unsigned reports;

@@ -22,7 +22,7 @@
 #include <stdint.h>
 
 /* The most GPU sessions a process has open at once. */
-#define GPU_SESSIONS		8U
+#define GPU_SESSIONS		16U
 
 /* One place among the process's sessions, as gpu_session_take gave it and gpu_session_give takes it back. */
 struct gpu_session_place {
