@@ -25090,12 +25090,17 @@ ufs_prepare_unmount(
 	return 0;
 }
 
-/* Checks local ownership without marking a lost medium clean. */
+/*
+ * Checks local ownership without marking a lost medium clean, and takes the
+ * snapshot's device away.  The device goes last: nothing refuses the unmount
+ * after it, so a refused one leaves the volume with its device.
+ */
 static int
 ufs_prepare_unmount_revoked(
 	struct mount *mountp)
 {
 	struct ufs_mount_state *ms;
+	int error;
 
 	/* Only an initialized mount on an irrevocably lost medium is eligible. */
 	if (mountp == NULL)
@@ -25108,11 +25113,19 @@ ufs_prepare_unmount_revoked(
 	if (ms == NULL)
 		return EINVAL;
 
-	/* A published snapshot retains independent ownership of this volume. */
-	if (ms->snapshot_disk != NULL)
-		return EBUSY;
+	/* A reader of the journal's image keeps the volume. */
 	if (ufs_journal_views_busy(&ms->journal))
 		return EBUSY;
+
+	/*
+	 * A snapshot on a lost medium cannot be deleted, so its device goes with
+	 * the mount, unless it is in use.  It is read-only and so has nothing to
+	 * write back: the medium gets no request.  The commit, which checks once
+	 * more, finds it gone.
+	 */
+	error = snapshot_disk_remove(ms);
+	if (error != 0)
+		return error;
 
 	/* The caller still owns all namespace, inode and cache preparation. */
 	return 0;

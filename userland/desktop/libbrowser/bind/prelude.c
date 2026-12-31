@@ -1021,6 +1021,11 @@ prelude_navigate_top(
 	activation = window->navigation_depth != 0U ? window->navigator_activation : (window->navigation_activation || bind_window_activation_take(window, 0));
 	window->top_navigation_scripted = !activation;
 
+	/* And whether it may use a text directive: that, or the activation the starting window's load still has, which it gives up. */
+	window->top_navigation_token = activation || (source != NULL && source->text_token);
+	if (source != NULL)
+		source->text_token = 0;
+
 	/* The hyperlink's referrer policy, if it named a known one. */
 	window->top_navigation_policy = 0;
 	wb_buffer_init(&policy);
@@ -1136,6 +1141,7 @@ bind_take_navigation(
 	window->top_navigation_reload = 0;
 	window->top_navigation_policy = 0;
 	window->top_navigation_scripted = 0;
+	window->top_navigation_token = 0;
 	free(window->top_navigation_referrer);
 	window->top_navigation_referrer = NULL;
 	return location;
@@ -5248,7 +5254,7 @@ prelude_set_attribute_navigator(
 	return 0;
 }
 
-/* takeTextDirective(): the fragment directive the window's document was loaded with, or null. */
+/* takeTextDirective(): the fragment directive the window's document was loaded with, when it may be marked, or null. */
 static int
 prelude_take_text_directive(
 	struct vm_realm *realm,
@@ -5268,7 +5274,7 @@ prelude_take_text_directive(
 
 	/* A document that came with none. */
 	window = bind_window_of(realm);
-	if (window->text_target == NULL || window->text_target->arrived == NULL)
+	if (window->text_target == NULL || window->text_target->arrived == NULL || !window->text_target->arrived_allowed)
 		return 0;
 
 	/* The directive as a string. */
@@ -5280,7 +5286,7 @@ prelude_take_text_directive(
 	return 0;
 }
 
-/* setTextDirective(value, allowed): the directive to be put to the window's document (null takes the marks away). */
+/* setTextDirective(value, scroll): the directive to be put to the window's document (null takes the marks away); with scroll false, marks alone. */
 static int
 prelude_set_text_directive(
 	struct vm_realm *realm,
@@ -5290,8 +5296,10 @@ prelude_set_text_directive(
 	vm_value *result)
 {
 	struct wb_buffer directive;
+	struct bind_window *window;
 	int present;
 	int allowed;
+	int waiting;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -5301,10 +5309,14 @@ prelude_set_text_directive(
 	wb_buffer_init(&directive);
 	status = prelude_utf8_argument(args, count, 0, &directive, &present);
 
-	/* Whether it may scroll. */
-	allowed = js_argument(args, count, 1) == vm_value_boolean(1);
-	if (status == 0)
-		status = bind_window_set_text_directive(bind_window_of(realm), present ? wb_buffer_string(&directive) : NULL, allowed);
+	/* Whether it may scroll: the prelude gives only a directive that may at least be marked. */
+	allowed = js_argument(args, count, 1) == vm_value_boolean(1) ? BIND_TEXT_SCROLL : BIND_TEXT_MARK;
+	/* A directive still to be put to the document is not taken away by a call that says to leave it. */
+	window = bind_window_of(realm);
+	waiting = js_argument(args, count, 2) == vm_value_boolean(1) && !present && window->text_target != NULL &&
+	    window->text_target->pending && window->text_target->directive != NULL;
+	if (status == 0 && !waiting)
+		status = bind_window_set_text_directive(window, present ? wb_buffer_string(&directive) : NULL, allowed);
 	wb_buffer_release(&directive);
 	return status;
 }
@@ -17884,7 +17896,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "takeTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "setTextDirective", 2, prelude_set_text_directive, NULL, &function);
+		status = js_builtin_function(realm, "setTextDirective", 3, prelude_set_text_directive, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

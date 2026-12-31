@@ -6,8 +6,8 @@
  */
 
 /*
- * The executor's Vulkan Video H.264 and H.265 decode on the video decoder
- * (NVDEC).
+ * The executor's Vulkan Video H.264, H.265 and VP9 decode on the video
+ * decoder (NVDEC).
  *
  * The wire is libvulkan's (userland/desktop/libvulkan/video.c), the same
  * the i915 and bcm2711 executors read: a structure is its type, its chain
@@ -28,7 +28,9 @@
  * around it read and write is in order.  The decoder is stateless: each
  * decode is resolved here into the decoder's picture structure, slice
  * table and push buffer, in a run of the executor's memory the session
- * keeps, and the decoder's status says whether it went well.
+ * keeps, and the decoder's status says whether it went well.  A VP9
+ * session keeps the decoder's probabilities, segment maps and motion data
+ * between pictures (vk-video-vp9.c).
  *
  * A use that breaks the API's rules (a decode outside a coding scope, too
  * many references) fails the recording.  A bitstream value the decoder
@@ -87,10 +89,14 @@
 #define VIDEO_TYPE_H265_PROFILE			1000187003U
 #define VIDEO_TYPE_H265_PICTURE			1000187004U
 #define VIDEO_TYPE_H265_DPB_SLOT		1000187005U
+#define VIDEO_TYPE_VP9_CAPABILITIES		1000514001U
+#define VIDEO_TYPE_VP9_PICTURE			1000514002U
+#define VIDEO_TYPE_VP9_PROFILE			1000514003U
 
 /* The flags and enumerants of the video API answered or checked. */
 #define VIDEO_OP_DECODE_H264			0x1U
 #define VIDEO_OP_DECODE_H265			0x2U
+#define VIDEO_OP_DECODE_VP9			0x8U
 #define VIDEO_CHROMA_420			0x2U
 #define VIDEO_DEPTH_8				0x1U
 #define VIDEO_LAYOUT_PROGRESSIVE		0U
@@ -106,9 +112,13 @@
 /* The H.265 profile taken: Main. */
 #define VIDEO_PROFILE_H265_MAIN			1U
 
-/* The codec of a session: H.264 or H.265 decode. */
+/* The VP9 profile taken: profile 0 (STD_VIDEO_VP9_PROFILE_0). */
+#define VIDEO_PROFILE_VP9_0			0U
+
+/* The codec of a session: H.264, H.265 or VP9 decode. */
 #define VIDEO_CODEC_H264			1U
 #define VIDEO_CODEC_H265			2U
+#define VIDEO_CODEC_VP9				3U
 
 /* The video results the executor replies (the pinned header's values). */
 #define VIDEO_ERROR_IMAGE_USAGE			(-1000023000)
@@ -178,6 +188,19 @@
 #define VIDEO_H265_STD_NAME			"VK_STD_vulkan_video_codec_h265_decode"
 #define VIDEO_H265_STD_VERSION			((1U << 22) | (0U << 12) | 0U)
 
+/*
+ * The VP9 decode's limits: whole 64-sample superblocks as the access
+ * granularity, the smallest picture, level 5.1 (STD_VIDEO_VP9_LEVEL_5_1),
+ * the header it was written against (VK_STD_vulkan_video_codec_vp9_decode
+ * 1.0.0), and its session's two bindings.
+ */
+#define VIDEO_VP9_GRANULARITY			64U
+#define VIDEO_VP9_MIN_SIDE			128U
+#define VIDEO_VP9_LEVEL_5_1			9U
+#define VIDEO_VP9_STD_NAME			"VK_STD_vulkan_video_codec_vp9_decode"
+#define VIDEO_VP9_STD_VERSION			((1U << 22) | (0U << 12) | 0U)
+#define VIDEO_VP9_BINDINGS			2U	/* the motion data of two pictures, the filter buffer */
+
 /* The parameter set id ranges, and the deepest chain a structure may carry. */
 #define VIDEO_SPS_IDS				32U
 #define VIDEO_PPS_IDS				256U
@@ -217,7 +240,8 @@
 /*
  * A session's memory bindings at most: an H.264 session's three (the
  * co-located data, the macroblock history, the history), an H.265
- * session's two (the co-located data, the filter buffer).
+ * session's two (the co-located data, the filter buffer), a VP9 session's
+ * two (the motion data, the filter buffer).
  */
 #define VIDEO_BINDINGS				3U
 #define VIDEO_H264_BINDINGS			3U
@@ -255,6 +279,23 @@
 /* The first pictures of a session whose decode is logged with nvrtx.hevc.trace=1, and the bytes of a line of it. */
 #define VIDEO_TRACE_PICTURES		3U
 #define VIDEO_TRACE_LINE		32U
+
+/*
+ * What one codec lets a session ask for: the picture access granularity,
+ * the smallest picture, the DPB slots and the references at most, and the
+ * header (name and version) a session is checked against.  The
+ * capabilities reply and the session's create read the same record.
+ */
+struct video_limits {
+	uint32_t granularity;
+	uint32_t min_width;
+	uint32_t min_height;
+	uint32_t slots;
+	uint32_t references;
+	const char *std_name;
+	size_t std_name_bytes;
+	uint32_t std_version;
+};
 
 /* One picture parameter set a parameters object holds; the object's sets are a list. */
 struct video_pps_node {
@@ -307,7 +348,8 @@ struct video_binding {
  *
  * It keeps its codec and the limits it was made with, the sizes and
  * bindings of its work buffers (and an H.265 session where its filter
- * buffer's parts are), the decoder's reference entries of its DPB slots
+ * buffer's parts are, a VP9 session its own part), the decoder's reference
+ * entries of its DPB slots
  * (H.264) and the number of the next picture, its run of the executor's
  * memory, and the scratch an H.265 decode resolves its scaling lists and
  * copies its slice header into.  The
@@ -330,6 +372,7 @@ struct video_session {
 	uint32_t serial;
 	struct nvrtx_nvdec_hevc_scaling scaling;
 	uint8_t header[VIDEO_H265_HEADER_BYTES];
+	struct nvrtx_video_vp9 *vp9;		/* a VP9 session's part; NULL for another codec */
 	void *run_token;
 	uint8_t *run_cpu;
 	uint64_t run_va;
@@ -410,6 +453,8 @@ struct video_record {
 	struct nvrtx_video_picture picture;
 	bool has_h265_picture;
 	struct nvrtx_video_h265_picture h265_picture;
+	bool has_vp9_picture;
+	struct drv_gpu_vp9_picture vp9_picture;
 	uint32_t slice_count;
 	uint32_t slices[NVRTX_NVDEC_SLICES_MAX];
 	uint32_t query;
@@ -457,6 +502,28 @@ struct video_chain {
 	struct nvrtx_video_h265_picture h265_picture;
 	bool has_h265_reference;
 	struct nvrtx_video_h265_reference h265_reference;
+	bool has_vp9_profile;
+	bool has_vp9_picture;
+	/* Where a decode's VP9 picture is read, in its record; NULL where none may be chained. */
+	struct drv_gpu_vp9_picture *vp9_picture;
+};
+
+/* The H.264 decode's limits; a codec none was taken for is answered with them too, and refused before they are checked. */
+static const struct video_limits video_h264_limits = {
+	VIDEO_GRANULARITY, VIDEO_MIN_WIDTH, VIDEO_MIN_HEIGHT, NVRTX_VIDEO_SLOTS, NVRTX_VIDEO_REFERENCES,
+	VIDEO_STD_NAME, sizeof(VIDEO_STD_NAME), VIDEO_STD_VERSION,
+};
+
+/* The H.265 decode's limits. */
+static const struct video_limits video_h265_limits = {
+	VIDEO_H265_GRANULARITY, VIDEO_H265_MIN_SIDE, VIDEO_H265_MIN_SIDE, NVRTX_VIDEO_H265_SLOTS, NVRTX_VIDEO_H265_REFERENCES,
+	VIDEO_H265_STD_NAME, sizeof(VIDEO_H265_STD_NAME), VIDEO_H265_STD_VERSION,
+};
+
+/* The VP9 decode's limits. */
+static const struct video_limits video_vp9_limits = {
+	VIDEO_VP9_GRANULARITY, VIDEO_VP9_MIN_SIDE, VIDEO_VP9_MIN_SIDE, DRV_GPU_VP9_SLOTS, DRV_GPU_VP9_REFERENCES,
+	VIDEO_VP9_STD_NAME, sizeof(VIDEO_VP9_STD_NAME), VIDEO_VP9_STD_VERSION,
 };
 
 /* The skipped pictures logged so far (guarded by the node's lock). */
@@ -472,6 +539,7 @@ static uint64_t video_isolated_bytes;
 
 static int video_capabilities(struct nvrtx_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static void video_reply_capabilities(struct i915_wire_writer *reply, const uint32_t *types, uint32_t count, uint32_t codec);
+static const struct video_limits *video_limits_of(uint32_t codec);
 static int video_format_properties(struct nvrtx_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int video_family_properties(struct nvrtx_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int video_session_create(struct nvrtx_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -534,6 +602,12 @@ static int video_run_decode(struct nvrtx_vk_session *session, const struct video
 static int video_run_decode_h265(struct nvrtx_vk_session *session, const struct video_record *video);
 static const char *video_check_h265(const struct video_record *video, const struct video_session *state, const struct video_parameters *parameters, const struct nvrtx_video_h265_sps **sps_out, const struct nvrtx_video_h265_pps **pps_out);
 static const char *video_check_resources(const struct video_record *video, const struct video_session *state, uint32_t width, uint32_t height, uint32_t granularity, uint32_t slots);
+static const char *video_check_range(const struct video_record *video);
+static int video_run_decode_vp9(struct nvrtx_vk_session *session, const struct video_record *video);
+static const char *video_check_vp9(struct nvrtx_vk_session *session, const struct video_record *video, const struct video_session *state, struct nvrtx_video_vp9_input *input);
+static const char *video_vp9_bitstream(struct nvrtx_vk_session *session, const struct video_record *video, struct nvrtx_video_vp9_input *input);
+static const struct video_slot *video_find_slot(const struct video_record *video, int32_t index);
+static void video_vp9_lost(const struct video_record *video, const struct video_session *state);
 static int video_decoded(struct nvrtx_vk_session *session, const struct video_record *video, uint64_t push_va, size_t length);
 static void video_isolate(const struct video_record *video);
 static void video_hold_for_boot(struct nvrtx_vk_object *object, uint64_t bytes);
@@ -885,6 +959,7 @@ video_reply_capabilities(
 	uint32_t count,
 	uint32_t codec)
 {
+	const struct video_limits *limits;
 	char name[VK_MAX_EXTENSION_NAME_SIZE];
 
 	/* The record's type, then the link to the rest of the shape. */
@@ -904,37 +979,21 @@ video_reply_capabilities(
 		drv_i915_wire_reply_u64(reply, VIDEO_BITSTREAM_ALIGN);
 		drv_i915_wire_reply_u64(reply, VIDEO_BITSTREAM_ALIGN);
 
-		/* H.265: the CTB granularity, its sizes and slot limits, and its header's name. */
+		/* The codec's granularity, sizes and slot limits, and its header's name and version. */
+		limits = video_limits_of(codec);
 		kern_memset(name, 0, sizeof(name));
-		if (codec == VIDEO_CODEC_H265) {
-			drv_i915_wire_reply_u32(reply, VIDEO_H265_GRANULARITY);
-			drv_i915_wire_reply_u32(reply, VIDEO_H265_GRANULARITY);
-			drv_i915_wire_reply_u32(reply, VIDEO_H265_MIN_SIDE);
-			drv_i915_wire_reply_u32(reply, VIDEO_H265_MIN_SIDE);
-			drv_i915_wire_reply_u32(reply, VIDEO_MAX_SIDE);
-			drv_i915_wire_reply_u32(reply, VIDEO_MAX_SIDE);
-			drv_i915_wire_reply_u32(reply, NVRTX_VIDEO_H265_SLOTS);
-			drv_i915_wire_reply_u32(reply, NVRTX_VIDEO_H265_REFERENCES);
-			kern_memcpy(name, VIDEO_H265_STD_NAME, sizeof(VIDEO_H265_STD_NAME));
-			drv_i915_wire_reply_u64(reply, VK_MAX_EXTENSION_NAME_SIZE);
-			drv_i915_wire_reply_bytes(reply, name, sizeof(name));
-			drv_i915_wire_reply_u32(reply, VIDEO_H265_STD_VERSION);
-			break;
-		}
-
-		/* H.264: 16x16, its sizes and slot limits, and its header's name. */
-		drv_i915_wire_reply_u32(reply, VIDEO_GRANULARITY);
-		drv_i915_wire_reply_u32(reply, VIDEO_GRANULARITY);
-		drv_i915_wire_reply_u32(reply, VIDEO_MIN_WIDTH);
-		drv_i915_wire_reply_u32(reply, VIDEO_MIN_HEIGHT);
+		drv_i915_wire_reply_u32(reply, limits->granularity);
+		drv_i915_wire_reply_u32(reply, limits->granularity);
+		drv_i915_wire_reply_u32(reply, limits->min_width);
+		drv_i915_wire_reply_u32(reply, limits->min_height);
 		drv_i915_wire_reply_u32(reply, VIDEO_MAX_SIDE);
 		drv_i915_wire_reply_u32(reply, VIDEO_MAX_SIDE);
-		drv_i915_wire_reply_u32(reply, NVRTX_VIDEO_SLOTS);
-		drv_i915_wire_reply_u32(reply, NVRTX_VIDEO_REFERENCES);
-		kern_memcpy(name, VIDEO_STD_NAME, sizeof(VIDEO_STD_NAME));
+		drv_i915_wire_reply_u32(reply, limits->slots);
+		drv_i915_wire_reply_u32(reply, limits->references);
+		kern_memcpy(name, limits->std_name, limits->std_name_bytes);
 		drv_i915_wire_reply_u64(reply, VK_MAX_EXTENSION_NAME_SIZE);
 		drv_i915_wire_reply_bytes(reply, name, sizeof(name));
-		drv_i915_wire_reply_u32(reply, VIDEO_STD_VERSION);
+		drv_i915_wire_reply_u32(reply, limits->std_version);
 		break;
 	case VIDEO_TYPE_DECODE_CAPABILITIES:
 		/* The output picture is the reference picture. */
@@ -950,11 +1009,32 @@ video_reply_capabilities(
 		/* Level 5.1. */
 		drv_i915_wire_reply_u32(reply, VIDEO_H265_LEVEL_5_1);
 		break;
+	case VIDEO_TYPE_VP9_CAPABILITIES:
+		/* Level 5.1. */
+		drv_i915_wire_reply_u32(reply, VIDEO_VP9_LEVEL_5_1);
+		break;
 	default:
 		/* A record the executor does not know cannot be answered. */
 		reply->error = 1;
 		break;
 	}
+}
+
+/* Reports the limits of a session's codec. */
+static const struct video_limits *
+video_limits_of(
+	uint32_t codec)
+{
+	/* H.265's own. */
+	if (codec == VIDEO_CODEC_H265)
+		return &video_h265_limits;
+
+	/* VP9's own. */
+	if (codec == VIDEO_CODEC_VP9)
+		return &video_vp9_limits;
+
+	/* Succeeded: H.264's, which also stand for no codec. */
+	return &video_h264_limits;
 }
 
 /*
@@ -1107,12 +1187,7 @@ video_session_create(
 	uint32_t version;
 	uint32_t profile_idc;
 	uint32_t codec;
-	uint32_t min_width;
-	uint32_t min_height;
-	uint32_t max_slots;
-	uint32_t max_references;
-	uint32_t std_version;
-	const char *std_name;
+	const struct video_limits *limits;
 	int32_t result;
 	bool available;
 	int different;
@@ -1151,23 +1226,10 @@ video_session_create(
 		return EINVAL;
 
 	/* The codec's limits and header. */
-	min_width = VIDEO_MIN_WIDTH;
-	min_height = VIDEO_MIN_HEIGHT;
-	max_slots = NVRTX_VIDEO_SLOTS;
-	max_references = NVRTX_VIDEO_REFERENCES;
-	std_name = VIDEO_STD_NAME;
-	std_version = VIDEO_STD_VERSION;
-	if (codec == VIDEO_CODEC_H265) {
-		min_width = VIDEO_H265_MIN_SIDE;
-		min_height = VIDEO_H265_MIN_SIDE;
-		max_slots = NVRTX_VIDEO_H265_SLOTS;
-		max_references = NVRTX_VIDEO_H265_REFERENCES;
-		std_name = VIDEO_H265_STD_NAME;
-		std_version = VIDEO_H265_STD_VERSION;
-	}
+	limits = video_limits_of(codec);
 
 	/* Checks the session against what the decoder takes; the first reason is the result. */
-	different = kern_strcmp(name, std_name);
+	different = kern_strcmp(name, limits->std_name);
 	available = nvrtx_vk_video_available(session->owner);
 	if (result != 0) {
 		/* The profile's own reason. */
@@ -1180,14 +1242,14 @@ video_session_create(
 		result = VK_ERROR_FEATURE_NOT_PRESENT;
 	} else if (picture_format != NVRTX_VK_FORMAT_NV12 || reference_format != NVRTX_VK_FORMAT_NV12) {
 		result = VIDEO_ERROR_FORMAT;
-	} else if (width < min_width ||
-	    height < min_height ||
+	} else if (width < limits->min_width ||
+	    height < limits->min_height ||
 	    width > VIDEO_MAX_SIDE ||
 	    height > VIDEO_MAX_SIDE) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
-	} else if (slots > max_slots || references > max_references) {
+	} else if (slots > limits->slots || references > limits->references) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
-	} else if (different != 0 || version > std_version) {
+	} else if (different != 0 || version > limits->std_version) {
 		result = VIDEO_ERROR_STD_VERSION;
 	}
 
@@ -1260,6 +1322,22 @@ video_session_create(
 		return 0;
 	}
 
+	/* A VP9 session's own part, whose two bindings are the motion data and the filter buffer. */
+	if (codec == VIDEO_CODEC_VP9) {
+		error = nvrtx_video_vp9_open(session->owner, width, height, &state->vp9);
+		if (error != 0) {
+			nvrtx_vk_gpu_free(session->owner, state->run_token);
+			kern_free(state);
+			kern_logf("nvrtx: vk: video: no memory for a VP9 session's tables (%d)\n", error);
+			drv_i915_wire_reply_u32(reply, nvrtx_vk_result(error));
+			return 0;
+		}
+		state->binding_count = VIDEO_VP9_BINDINGS;
+		state->sizes[0] = state->vp9->buffers.motion * 2U;
+		state->sizes[1] = state->vp9->buffers.filter;
+		state->sizes[2] = 0U;
+	}
+
 	/* Publishes the session and answers. */
 	nvrtx_vk_create_reply(session, reply, I915_VK_OBJ_VIDEO_SESSION, identity, state, video_session_destroy, 0);
 
@@ -1270,8 +1348,8 @@ video_session_create(
 /*
  * vkGetVideoSessionMemoryRequirementsKHR: [device][session][present][capacity]
  * [array] -> [result][present][count][array]{binding}.  The session's
- * work buffers (three for H.264, two for H.265), each on 256 bytes, of
- * the one memory type.
+ * work buffers (three for H.264, two for H.265 and VP9), each on 256
+ * bytes, of the one memory type.
  */
 static int
 video_requirements(
@@ -1419,7 +1497,8 @@ video_bind(
  * vkCreateVideoSessionParametersKHR: [device][present]{create info: chain
  * (the H.264 or H.265 create and add), flags, template, session}
  * [allocator][present][identity] -> [result][present][identity].  The
- * create record must be of the session's codec.
+ * create record must be of the session's codec; a VP9 session takes no
+ * parameters object.
  */
 static int
 video_parameters_create(
@@ -1471,6 +1550,8 @@ video_parameters_create(
 	created = chain.has_h264_create;
 	if (codec == VIDEO_CODEC_H265)
 		created = chain.has_h265_create;
+	if (codec == VIDEO_CODEC_VP9)
+		created = false;	/* VP9 has no parameter sets */
 	template_object = NULL;
 	if (template_identity != 0U)
 		template_object = nvrtx_vk_object_find(session, I915_VK_OBJ_VIDEO_SESSION_PARAMETERS, template_identity);
@@ -1980,7 +2061,9 @@ video_session_destroy(
 			error = released;
 	}
 
-	/* The run goes back once the session's runs have ended. */
+	/* A VP9 session's part, and the run, go back once the session's runs have ended. */
+	if (state->vp9 != NULL)
+		nvrtx_video_vp9_close(state->vp9);
 	if (state->run_token != NULL)
 		nvrtx_vk_gpu_free(state->owner, state->run_token);
 
@@ -2064,6 +2147,7 @@ video_read_fields(
 	uint32_t value;
 	uint32_t codec;
 	int32_t result;
+	int error;
 
 	/* Reads each chained type the library writes; any other fails the stream. */
 	switch (type) {
@@ -2081,6 +2165,24 @@ video_read_fields(
 		/* The H.265 profile. */
 		chain->has_h265_profile = true;
 		chain->profile_idc = drv_i915_wire_read_u32(reader);
+		break;
+	case VIDEO_TYPE_VP9_PROFILE:
+		/* The VP9 profile. */
+		chain->has_vp9_profile = true;
+		chain->profile_idc = drv_i915_wire_read_u32(reader);
+		break;
+	case VIDEO_TYPE_VP9_PICTURE:
+		/* The picture information, which only a decode may carry, read into its record. */
+		if (chain->vp9_picture == NULL) {
+			reader->error = 1;
+			break;
+		}
+		error = drv_gpu_vp9_picture_read(reader, chain->vp9_picture);
+		if (error != 0) {
+			reader->error = 1;
+			break;
+		}
+		chain->has_vp9_picture = true;
 		break;
 	case VIDEO_TYPE_PROFILE_LIST:
 		/* [count][array]{profile}: every profile must be one the decoder takes; the first refusal is kept. */
@@ -2211,8 +2313,8 @@ video_read_fields(
 /*
  * Reads a profile structure: its type, its chain and its four fields.
  * Returns 0 for a profile the decoder takes, or the standard reason another
- * is refused; its codec (0 for none taken) goes to codec, the H.264 or
- * H.265 profile it names to profile_idc.
+ * is refused; its codec (0 for none taken) goes to codec, the H.264,
+ * H.265 or VP9 profile it names to profile_idc.
  */
 static int32_t
 video_read_profile(
@@ -2251,6 +2353,8 @@ video_read_profile(
 		*codec = VIDEO_CODEC_H264;
 	if (result == 0 && operation == VIDEO_OP_DECODE_H265)
 		*codec = VIDEO_CODEC_H265;
+	if (result == 0 && operation == VIDEO_OP_DECODE_VP9)
+		*codec = VIDEO_CODEC_VP9;
 
 	/* Succeeded: reports the profile's result. */
 	return result;
@@ -2265,8 +2369,10 @@ video_profile_result(
 	uint32_t chroma_depth,
 	const struct video_chain *chain)
 {
-	/* H.264 and H.265 decode are the operations. */
-	if (operation != VIDEO_OP_DECODE_H264 && operation != VIDEO_OP_DECODE_H265)
+	/* H.264, H.265 and VP9 decode are the operations. */
+	if (operation != VIDEO_OP_DECODE_H264 &&
+	    operation != VIDEO_OP_DECODE_H265 &&
+	    operation != VIDEO_OP_DECODE_VP9)
 		return VIDEO_ERROR_OPERATION;
 
 	/* 8-bit 4:2:0 is the one format. */
@@ -2274,6 +2380,15 @@ video_profile_result(
 	    luma != VIDEO_DEPTH_8 ||
 	    chroma_depth != VIDEO_DEPTH_8)
 		return VIDEO_ERROR_FORMAT;
+
+	/* The VP9 record must be there and name profile 0. */
+	if (operation == VIDEO_OP_DECODE_VP9) {
+		if (!chain->has_vp9_profile)
+			return VIDEO_ERROR_CODEC;
+		if (chain->profile_idc != VIDEO_PROFILE_VP9_0)
+			return VIDEO_ERROR_CODEC;
+		return 0;
+	}
 
 	/* The H.265 record must be there and name Main. */
 	if (operation == VIDEO_OP_DECODE_H265) {
@@ -2790,6 +2905,8 @@ video_record_coding(
 	/* Reads the structure's presence, its type and its chain (a decode's carries its picture and slices). */
 	kern_memset(&chain, 0, sizeof(chain));
 	chain.slices = video->slices;
+	if (opcode == GPU_OP_CMD_DECODE_VIDEO)
+		chain.vp9_picture = &video->vp9_picture;
 	present = drv_i915_wire_read_u64(reader);
 	type = drv_i915_wire_read_u32(reader);
 	if (present != 1U)
@@ -2844,6 +2961,7 @@ video_record_coding(
 		video->picture = chain.picture;
 		video->has_h265_picture = chain.has_h265_picture;
 		video->h265_picture = chain.h265_picture;
+		video->has_vp9_picture = chain.has_vp9_picture;
 		video->slice_count = chain.slice_count;
 
 		/*
@@ -3192,6 +3310,8 @@ video_run_control(
 
 	/* No slot holds a reference, and the pictures are numbered from 0. */
 	nvrtx_video_dpb_reset(&state->dpb);
+	if (state->vp9 != NULL)
+		nvrtx_nvdec_vp9_reset(&state->vp9->state);
 	state->serial = 0U;
 }
 
@@ -3233,10 +3353,12 @@ video_run_decode(
 	size_t length;
 	int error;
 
-	/* Takes the session's state; an H.265 session's decodes are the H.265 run's. */
+	/* Takes the session's state; an H.265 or VP9 session's decodes are its own run's. */
 	state = video->session->payload;
 	if (state->codec == VIDEO_CODEC_H265)
 		return video_run_decode_h265(session, video);
+	if (state->codec == VIDEO_CODEC_VP9)
+		return video_run_decode_vp9(session, video);
 	parameters = NULL;
 	if (video->parameters != NULL)
 		parameters = video->parameters->payload;
@@ -3430,8 +3552,8 @@ video_check(
 }
 
 /*
- * Checks what every decode names: one to the table's slices, rising,
- * inside the range; the range inside its buffer, on its boundary; an
+ * Checks what an H.264 or H.265 decode names: one to the table's slices,
+ * rising, inside the range; the range inside its buffer, on its boundary; an
  * output video image of at least width by height once its sides are on
  * granularity (a power of two: the planes' rows are laid out on it);
  * references and a setup slot within slots, of video images.  Returns
@@ -3446,7 +3568,6 @@ video_check_resources(
 	uint32_t granularity,
 	uint32_t slots)
 {
-	const struct nvrtx_vk_buffer *buffer;
 	const struct nvrtx_vk_image *image;
 	const char *reason;
 	uint32_t index;
@@ -3464,13 +3585,9 @@ video_check_resources(
 	}
 
 	/* Checks the bitstream range against the buffer. */
-	buffer = video->buffer->payload;
-	if (video->range == 0U || video->range > 0xffffffffU - 16U)
-		return "a bitstream range the decoder cannot take";
-	if (video->offset > buffer->size || video->range > buffer->size - video->offset)
-		return "a bitstream past its buffer";
-	if ((video->offset & (VIDEO_BITSTREAM_ALIGN - 1U)) != 0U)
-		return "a bitstream off its boundary";
+	reason = video_check_range(video);
+	if (reason != NULL)
+		return reason;
 
 	/* The output and the references: video images that hold the picture. */
 	reason = video_check_picture(video->view, state, &image);
@@ -3493,6 +3610,34 @@ video_check_resources(
 		return "a setup slot outside the slots";
 
 	/* Succeeded: the resources can be decoded with. */
+	return NULL;
+}
+
+/*
+ * Checks a decode's bitstream range: one the decoder can count, inside its
+ * buffer and on the boundary.  Returns NULL when it is, else why the
+ * picture is skipped.
+ */
+static const char *
+video_check_range(
+	const struct video_record *video)
+{
+	const struct nvrtx_vk_buffer *buffer;
+
+	/* A range the decoder's 32-bit counts hold. */
+	if (video->range == 0U || video->range > 0xffffffffU - 16U)
+		return "a bitstream range the decoder cannot take";
+
+	/* Inside the buffer. */
+	buffer = video->buffer->payload;
+	if (video->offset > buffer->size || video->range > buffer->size - video->offset)
+		return "a bitstream past its buffer";
+
+	/* On the boundary. */
+	if ((video->offset & (VIDEO_BITSTREAM_ALIGN - 1U)) != 0U)
+		return "a bitstream off its boundary";
+
+	/* Succeeded: the range can be read. */
 	return NULL;
 }
 
@@ -4701,6 +4846,320 @@ video_check_h265(
 	*sps_out = sps;
 	*pps_out = pps;
 	return NULL;
+}
+
+/*
+ * Runs one VP9 decode: checks it, writes what the decoder reads, has the
+ * decoder run it and moves the session on.  A picture that is skipped or in
+ * error resets the probabilities, so that the pictures after it wait for a
+ * key frame.
+ */
+static int
+video_run_decode_vp9(
+	struct nvrtx_vk_session *session,
+	const struct video_record *video)
+{
+	struct video_session *state;
+	struct nvrtx_video_vp9 *vp9;
+	struct nvrtx_video_vp9_input input;
+	struct nvrtx_nvdec_frame frame;
+	struct nvrtx_nvdec_vp9_frame tables;
+	const char *reason;
+	size_t length;
+	uint32_t blocks;
+	uint32_t errors;
+	uint32_t header;
+	bool trace;
+	int error;
+
+	/* Takes the session's state. */
+	state = video->session->payload;
+	vp9 = state->vp9;
+
+	/* Checks what the decoder needs and writes what it reads; a picture it cannot take is skipped. */
+	kern_memset(&frame, 0, sizeof(frame));
+	kern_memset(&tables, 0, sizeof(tables));
+	reason = video->skip;
+	if (reason == NULL)
+		reason = video_check_vp9(session, video, state, &input);
+	if (reason == NULL)
+		reason = nvrtx_video_vp9_prepare(vp9, &input, &frame, &tables);
+	if (reason != NULL) {
+		video_skip(reason);
+		video_status(session, VIDEO_STATUS_ERROR);
+		video_vp9_lost(video, state);
+		return 0;
+	}
+
+	/* The status and the picture's number, then the push buffer. */
+	kern_memset(state->run_cpu + VIDEO_RUN_STATUS_AT, 0, VIDEO_RUN_STATUS_BYTES);
+	frame.status = state->run_va + VIDEO_RUN_STATUS_AT;
+	frame.serial = state->serial;
+	length = nvrtx_nvdec_push_vp9(state->run_cpu + VIDEO_RUN_PUSH_AT, &frame, &tables);
+
+	/* Logs what the first pictures give the decoder, when asked. */
+	trace = nvrtx_vk_video_hevc_trace(session->owner) && state->serial < VIDEO_TRACE_PICTURES;
+	if (trace) {
+		kern_logf("nvrtx: vk: video: trace %u: vp9 %ux%u flags %08x offset %llu range %llu pitch %u\n",
+			  (unsigned)state->serial,
+			  (unsigned)vp9->picture.width,
+			  (unsigned)vp9->picture.height,
+			  (unsigned)vp9->picture.flags,
+			  (unsigned long long)video->offset,
+			  (unsigned long long)video->range,
+			  (unsigned)input.pitch[DRV_GPU_VP9_REFERENCES]);
+		video_trace("pic", state->serial, vp9->cpu + NVRTX_VIDEO_VP9_PIC_AT, NVRTX_NVDEC_VP9_PIC_BYTES);
+		video_trace("tiles", state->serial, vp9->cpu + NVRTX_VIDEO_VP9_TILES_AT, 32U);
+		video_trace("push", state->serial, state->run_cpu + VIDEO_RUN_PUSH_AT, length);
+		video_trace("stream", state->serial, vp9->stream_cpu, 64U);
+		video_trace("prob", state->serial, vp9->cpu + NVRTX_VIDEO_VP9_PROBABILITIES_AT, 64U);
+	}
+
+	/* Runs it on the decoder and waits. */
+	error = video_decoded(session, video, state->run_va + VIDEO_RUN_PUSH_AT, length);
+	if (error != 0) {
+		video_vp9_lost(video, state);
+		return error;
+	}
+
+	if (trace) {
+		video_trace("status", state->serial - 1U, state->run_cpu + VIDEO_RUN_STATUS_AT, 56U);
+		video_trace("counts", state->serial - 1U, vp9->cpu + NVRTX_VIDEO_VP9_COUNTS_AT, 64U);
+	}
+
+	/* The decoder's status: blocks in error, a decode error or a header error make the result an error. */
+	blocks = nvrtx_get32(state->run_cpu + VIDEO_RUN_STATUS_AT, NVRTX_NVDEC_STATUS_ERRORS_AT);
+	errors = nvrtx_get32(state->run_cpu + VIDEO_RUN_STATUS_AT, NVRTX_NVDEC_STATUS_ERROR_AT);
+	header = nvrtx_get32(state->run_cpu + VIDEO_RUN_STATUS_AT, NVRTX_NVDEC_STATUS_HEADER_AT);
+	if (blocks != 0U || errors != 0U || header != 0U) {
+		/* The first few of them are logged with what the decoder reported and what it was told. */
+		if (video_skip_lines < VIDEO_SKIP_LINES) {
+			video_skip_lines++;
+			kern_logf("nvrtx: vk: video: a VP9 picture in error: %u blocks, error %08x, header %08x (%ux%u, flags %08x, tiles %u by %u)\n",
+				  (unsigned)blocks,
+				  (unsigned)errors,
+				  (unsigned)header,
+				  (unsigned)vp9->picture.width,
+				  (unsigned)vp9->picture.height,
+				  (unsigned)vp9->picture.flags,
+				  (unsigned)vp9->picture.tile_columns_log2,
+				  (unsigned)vp9->picture.tile_rows_log2);
+		}
+		video_status(session, VIDEO_STATUS_ERROR);
+		video_vp9_lost(video, state);
+		return 0;
+	}
+
+	/* Succeeded: the picture is in its image and the session moves on. */
+	nvrtx_video_vp9_finish(vp9);
+	video_status(session, VIDEO_STATUS_COMPLETE);
+	return 0;
+}
+
+/*
+ * Checks a VP9 decode and resolves what it names into the session's picture
+ * and input; nothing else is changed.  Returns NULL when it can run, else
+ * why the picture is skipped.
+ */
+static const char *
+video_check_vp9(
+	struct nvrtx_vk_session *session,
+	const struct video_record *video,
+	const struct video_session *state,
+	struct nvrtx_video_vp9_input *input)
+{
+	struct nvrtx_video_vp9 *vp9;
+	struct drv_gpu_vp9_picture *picture;
+	struct drv_gpu_vp9_reference *reference;
+	struct drv_gpu_vp9_limits limits;
+	const struct nvrtx_vk_image *image;
+	const struct nvrtx_vk_image *output;
+	const struct video_slot *slot;
+	const char *reason;
+	uint32_t intra;
+	uint32_t index;
+	int error;
+
+	/* The picture's information, copied: the check corrects it, and the record may be run again. */
+	vp9 = state->vp9;
+	if (!video->has_vp9_picture)
+		return "no VP9 picture information";
+	picture = &vp9->picture;
+	*picture = video->vp9_picture;
+
+	/* The bitstream range. */
+	reason = video_check_range(video);
+	if (reason != NULL)
+		return reason;
+
+	/* The output: a video image from its start, the setup slot's picture too. */
+	if (video->destination.x != 0 || video->destination.y != 0 || video->destination.layer != 0U)
+		return "an output that does not start at its image";
+	reason = video_check_picture(video->view, state, &output);
+	if (reason != NULL)
+		return reason;
+	if (video->has_setup &&
+	    (!video->setup.has_picture || video->setup.resource.view != video->destination.view))
+		return "a setup slot of another picture";
+
+	/* The picture's extents, its slot and its range. */
+	picture->width = video->destination.width;
+	picture->height = video->destination.height;
+	picture->image_width = output->width;
+	picture->image_height = output->height;
+	picture->setup = -1;
+	if (video->has_setup)
+		picture->setup = video->setup.index;
+	picture->range_bytes = (uint32_t)video->range;
+
+	/* The references of an inter picture, from the slots the decode names. */
+	intra = picture->flags & (DRV_GPU_VP9_KEY | DRV_GPU_VP9_INTRA_ONLY);
+	for (index = 0U; index < DRV_GPU_VP9_REFERENCES; index++) {
+		reference = &picture->reference[index];
+		if (intra != 0U) {
+			reference->slot = -1;
+			reference->width = 0U;
+			reference->height = 0U;
+			continue;
+		}
+
+		slot = video_find_slot(video, reference->slot);
+		if (slot == NULL)
+			return "a VP9 reference the decode does not name";
+		if (slot->resource.x != 0 || slot->resource.y != 0 || slot->resource.layer != 0U)
+			return "a VP9 reference that does not start at its image";
+		reason = video_check_picture(slot->view, state, &image);
+		if (reason != NULL)
+			return reason;
+		reference->width = slot->resource.width;
+		reference->height = slot->resource.height;
+		reference->image_width = image->width;
+		reference->image_height = image->height;
+	}
+
+	/* Every value against the session and its slots. */
+	limits.min_width = VIDEO_VP9_MIN_SIDE;
+	limits.min_height = VIDEO_VP9_MIN_SIDE;
+	limits.session_width = state->width;
+	limits.session_height = state->height;
+	limits.slots = state->slots;
+	reason = drv_gpu_vp9_picture_check(picture, &limits, vp9->state.slots);
+	if (reason != NULL)
+		return reason;
+
+	/* The output's planes, the fourth of the decoder's surfaces. */
+	kern_memset(input, 0, sizeof(*input));
+	error = video_plane_addresses(output, &input->luma[DRV_GPU_VP9_REFERENCES], &input->chroma[DRV_GPU_VP9_REFERENCES]);
+	if (error != 0)
+		return "the output has no memory";
+	input->pitch[DRV_GPU_VP9_REFERENCES] = output->pitch;
+
+	/* The references the check left (it may replace one); an intra picture reads none. */
+	for (index = 0U; index < DRV_GPU_VP9_REFERENCES; index++) {
+		if (intra != 0U) {
+			input->luma[index] = input->luma[DRV_GPU_VP9_REFERENCES];
+			input->chroma[index] = input->chroma[DRV_GPU_VP9_REFERENCES];
+			continue;
+		}
+
+		slot = video_find_slot(video, picture->reference[index].slot);
+		if (slot == NULL)
+			return "a VP9 reference the decode does not name";
+		reason = video_check_picture(slot->view, state, &image);
+		if (reason != NULL)
+			return reason;
+		error = video_plane_addresses(image, &input->luma[index], &input->chroma[index]);
+		if (error != 0)
+			return "a reference has no memory";
+		input->pitch[index] = image->pitch;
+		if (input->luma[index] == input->luma[DRV_GPU_VP9_REFERENCES])
+			return "a VP9 reference that is the output";
+	}
+
+	/* The picture structure holds rows of 16 bits. */
+	for (index = 0U; index < NVRTX_NVDEC_VP9_SURFACES; index++) {
+		if (input->pitch[index] > 0xffffU)
+			return "rows longer than the decoder takes";
+	}
+
+	/* The session's two bindings. */
+	error = video_binding_address(state, 0U, &input->motion);
+	if (error == 0)
+		error = video_binding_address(state, 1U, &input->filter);
+	if (error != 0)
+		return "the session's memory is not bound";
+
+	/* The bitstream in the CPU's view. */
+	reason = video_vp9_bitstream(session, video, input);
+	if (reason != NULL)
+		return reason;
+
+	/* Succeeded: the decode can run. */
+	return NULL;
+}
+
+/* Puts the CPU's view of a VP9 decode's bitstream range in input; NULL when it has one, else why not. */
+static const char *
+video_vp9_bitstream(
+	struct nvrtx_vk_session *session,
+	const struct video_record *video,
+	struct nvrtx_video_vp9_input *input)
+{
+	const struct nvrtx_vk_buffer *buffer;
+	uint64_t va;
+	uint8_t *cpu;
+	int error;
+
+	/* The buffer's storage. */
+	buffer = video->buffer->payload;
+	error = nvrtx_vk_buffer_address(buffer, &va, &cpu);
+	if (error != 0)
+		return "the bitstream has no memory";
+
+	/* Put in the CPU's window when it has no place there yet. */
+	if (cpu == NULL) {
+		error = nvrtx_vk_buffer_cpu(session, buffer, &cpu);
+		if (error != 0)
+			return "the bitstream cannot be put in the CPU's view";
+	}
+
+	/* Succeeded: the range starts at its offset. */
+	input->stream = cpu + video->offset;
+	return NULL;
+}
+
+/* Finds the slot of an index among those a decode names; NULL when it names none. */
+static const struct video_slot *
+video_find_slot(
+	const struct video_record *video,
+	int32_t index)
+{
+	uint32_t at;
+
+	/* The first one with the index. */
+	for (at = 0U; at < video->slot_count; at++) {
+		if (video->slots[at].index == index)
+			return &video->slots[at];
+	}
+
+	/* Succeeded: the decode names no such slot. */
+	return NULL;
+}
+
+/* Records a VP9 picture that was skipped or failed: the slot it was to fill holds nothing. */
+static void
+video_vp9_lost(
+	const struct video_record *video,
+	const struct video_session *state)
+{
+	int32_t setup;
+
+	/* The setup slot, when the decode names one. */
+	setup = -1;
+	if (video->has_setup)
+		setup = video->setup.index;
+
+	nvrtx_nvdec_vp9_lost(&state->vp9->state, setup);
 }
 
 /*

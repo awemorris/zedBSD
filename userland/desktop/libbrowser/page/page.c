@@ -14785,8 +14785,9 @@ page_set_base(
 }
 
 /*
- * Gives the window the fragment directive the document came with, and how the
- * load that makes it was started; before any script of it runs.
+ * Gives the window the fragment directive the document came with (none, most
+ * often), and how the load that makes it was started; before any script of it
+ * runs.
  */
 static int
 page_give_text_arrival(
@@ -14797,10 +14798,6 @@ page_give_text_arrival(
 	int html;
 	int plain;
 	int error;
-
-	/* A document whose URL had no directive has nothing to say. */
-	if (page->text_directive == NULL)
-		return 0;
 
 	/* How the load was started (view.c noted it). */
 	memset(&arrival, 0, sizeof(arrival));

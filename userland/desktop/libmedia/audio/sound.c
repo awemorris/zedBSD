@@ -31,13 +31,19 @@ media_pcm_init(
 	uint32_t rate,
 	int64_t end_us)
 {
-	/* AAC's rates reach 96 kHz; uncompressed sound (a WAVE file) reaches 192 kHz. */
+	/* A caller's converter must be there. */
 	if (sound == NULL)
 		return EINVAL;
+
+	/* AAC's lowest rate; below it nothing is converted. */
 	if (rate < 7350U)
 		return ENOTSUP;
+
+	/* AAC's rates reach 96 kHz; uncompressed sound (a WAVE file) reaches 192 kHz. */
 	if (rate > 192000U)
 		return ENOTSUP;
+
+	/* Starts empty at the input's rate. */
 	memset(sound, 0, sizeof(*sound));
 	sound->input_rate = rate;
 	sound->end_us = end_us;
@@ -336,6 +342,8 @@ pcm_compact(
 	radius = sound->radius;
 	if (radius < 768U)
 		radius = 768U;
+
+	/* Keeps that many frames behind the cursor. */
 	retained = 0U;
 	if (sound->cursor > radius)
 		retained = sound->cursor - radius;

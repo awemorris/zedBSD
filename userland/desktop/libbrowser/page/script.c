@@ -9224,13 +9224,13 @@ page_fire_load_events(
 			error = bind_scroll_to_url_fragment(page->window, 1, &present);
 			if (error != 0)
 				return error;
-		} else {
-			/* The text a directive names is still marked, though the reader keeps the place. */
-			error = bind_text_target_apply(page->window, 1, &scroll);
-			if (error != 0)
-				return error;
 		}
 	}
+
+	/* The text a directive names is marked though nothing is scrolled to: the reader keeps the place, or the history put it back. */
+	error = bind_text_target_apply(page->window, 1, &scroll);
+	if (error != 0)
+		return error;
 
 	/* The document is complete, and the window's load fires. */
 	task = vm_cover_task_begin(page->heap);

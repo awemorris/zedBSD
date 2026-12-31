@@ -434,9 +434,10 @@ struct bind_scroll_pending {
 /* The fragment directive of a window's document (text-target.c). */
 struct bind_text_target {
 	char *arrived;			/* what the document was loaded with (NULL: it came with none) */
+	int arrived_allowed;		/* whether that may be marked (a BIND_TEXT_* but refused), which its history entry keeps */
 	char *directive;		/* what is to be put to the document (NULL: the marks are taken away) */
 	int pending;			/* it has not been put to the document yet */
-	int allowed;			/* it may scroll to what it names */
+	int allowed;			/* what may be done with it (a BIND_TEXT_*) */
 	int seek;			/* the load's next search scrolls to the first range again */
 	struct vm_cell **ranges;	/* live Ranges of the text it named, in its order (the window traces them) */
 	size_t range_count;
@@ -921,6 +922,14 @@ struct bind_window {
 	int top_navigation_foreign;
 	/* Whether a script asked for it without a user's activation (the request then carries no Sec-Fetch-User). */
 	int top_navigation_scripted;
+	/*
+	 * Whether the load of the window's document had a user's activation that no navigation of it has handed on yet
+	 * (the next one may use a text directive with it), and whether the pending navigation has it.
+	 */
+	int text_token;
+	int top_navigation_token;
+	/* Whether the document's response asked for it to load at its top, with no scroll to a fragment or a place. */
+	int load_at_top;
 	/* Whether window.stop() was called and the program has not given up the load it may have started (bind_take_stop). */
 	int top_stop;
 	/* The fragment directive of the window's document (NULL: it never had one). */

@@ -332,7 +332,9 @@ addin_open(
 
 	/* Vorbis and Theora read their headers, and FLAC its STREAMINFO, from the extradata, which the stream does not repeat. */
 	needs_extradata = 0;
-	if (track->codec == MEDIA_CODEC_VORBIS || track->codec == MEDIA_CODEC_THEORA || track->codec == MEDIA_CODEC_FLAC)
+	if (track->codec == MEDIA_CODEC_VORBIS ||
+	    track->codec == MEDIA_CODEC_THEORA ||
+	    track->codec == MEDIA_CODEC_FLAC)
 		needs_extradata = 1;
 	if (needs_extradata && track->private_size != 0) {
 		status = addin_extradata(decoder, found, track);

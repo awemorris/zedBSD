@@ -120,9 +120,13 @@ mp3_reader_frame(
 	/* The header. */
 	if (size < MP3_HEADER_SIZE)
 		return EBADMSG;
+
+	/* Reads the frame's header. */
 	error = mp3_header_read(data, &header);
 	if (error == ENOTSUP)
 		return ENOTSUP;
+
+	/* Anything else that is no header is damage. */
 	if (error != 0)
 		return EBADMSG;
 
@@ -130,6 +134,8 @@ mp3_reader_frame(
 	offset = MP3_HEADER_SIZE;
 	if (header.crc)
 		offset += 2U;
+
+	/* The header's size and side information must fit in the bytes given. */
 	if (size < header.size || header.size < offset + header.side_size)
 		return EBADMSG;
 
@@ -139,6 +145,8 @@ mp3_reader_frame(
 	frame->granules = 2U;
 	if (header.low_rate)
 		frame->granules = 1U;
+
+	/* Reads the side information, which says where the main data starts. */
 	side_error = mp3_side_read(&header, data + offset, &frame_side, frame);
 
 	/* The frame's main data joins the reservoir, even when the frame cannot be decoded. */
@@ -147,9 +155,13 @@ mp3_reader_frame(
 	have = 0;
 	if (side_error == 0 && frame_side.begin <= reader->kept)
 		have = 1;
+
+	/* The main data starts that far back in the reservoir. */
 	start = 0U;
 	if (have)
 		start = reader->kept - frame_side.begin;
+
+	/* The frame's body is put after the bytes kept. */
 	used = reader->kept + body;
 	memcpy(reader->data + reader->kept, data + offset, body);
 
@@ -164,12 +176,16 @@ mp3_reader_frame(
 	keep = used;
 	if (keep > MP3_RESERVOIR_MAX)
 		keep = MP3_RESERVOIR_MAX;
+
+	/* Moves those bytes to the front of the reservoir. */
 	memmove(reader->data, reader->data + used - keep, keep);
 	reader->kept = keep;
 
 	/* A damaged frame, or one whose start is in frames not seen. */
 	if (error != 0)
 		return error;
+
+	/* The main data began before what was kept. */
 	if (!have)
 		return EAGAIN;
 
@@ -203,6 +219,8 @@ mp3_side_read(
 		if (header->channels == 1U)
 			private_bits = 5U;
 	}
+
+	/* Passes over the private bits. */
 	media_bits_skip(&bits, private_bits);
 
 	/* MPEG-1 says which scalefactor groups the second granule shares with the first. */
@@ -248,6 +266,8 @@ mp3_side_channel(
 	code_bits = 4U;
 	if (header->low_rate)
 		code_bits = 9U;
+
+	/* The scalefactor code, and whether the window is switched. */
 	side->scalefactor_code = media_bits_read(bits, code_bits);
 	side->window_switching = (int)media_bits_read1(bits);
 
@@ -264,30 +284,44 @@ mp3_side_channel(
 		/* A switched window must be of another type than the normal one. */
 		if (side->block_type == 0U)
 			return EBADMSG;
+
+		/* The first region ends at band 8, or for short blocks at short band 3 of each window. */
 		first = long_ends[8];
 		if (side->block_type == 2U)
 			first = 3U * mp3_band_short[header->row][3];
+
+		/* The second region runs to the last line; there is no third. */
 		second = MP3_LINES;
 	} else {
 		for (i = 0U; i < 3U; i++)
 			side->table[i] = media_bits_read(bits, 5U);
+
+		/* The bands of the first two regions, each held within the table. */
 		region0 = media_bits_read(bits, 4U);
 		region1 = media_bits_read(bits, 3U);
 		first = region0 + 1U;
 		if (first > 22U)
 			first = 22U;
+
+		/* The second region ends the given number of bands later. */
 		second = region0 + region1 + 2U;
 		if (second > 22U)
 			second = 22U;
+
+		/* The lines where those bands end. */
 		first = long_ends[first];
 		second = long_ends[second];
 	}
+
+	/* The line where each of the first two regions ends. */
 	side->region_end[0] = first;
 	side->region_end[1] = second;
 
 	/* The preemphasis (the low rates say it through the scalefactor code), the step and the count1 table. */
 	if (!header->low_rate)
 		side->preflag = (int)media_bits_read1(bits);
+
+	/* The scalefactor step and the count1 table. */
 	side->coarse = (int)media_bits_read1(bits);
 	side->count1_table = media_bits_read1(bits);
 
@@ -332,6 +366,8 @@ mp3_decode(
 			scfsi = 0U;
 			if (granule != 0U)
 				scfsi = frame_side->scfsi[channel];
+
+			/* MPEG-1 and the low rates code the scalefactors in different ways. */
 			if (header->low_rate)
 				mp3_scalefactors_low(bits, header, channel, channel_data);
 			else
@@ -341,8 +377,12 @@ mp3_decode(
 			error = mp3_lines_huffman(&reader->math, bits, end, &channel_data->side, reader->values[channel], &channel_data->filled);
 			if (error != 0)
 				return error;
+
+			/* The Huffman data must not have run past the reservoir. */
 			if (bits->error != 0)
 				return EBADMSG;
+
+			/* Turns the coded values into the channel's lines. */
 			mp3_lines_requantize(&reader->math, header, channel_data, reader->values[channel]);
 		}
 
@@ -383,16 +423,24 @@ mp3_scalefactors(
 		first_count = 18U;
 		if (out->side.mixed)
 			first_count = 17U;
+
+		/* Short blocks have no groups to share: the values are read in order. */
 		at = 0U;
 		memset(out->scalefactor, 0, sizeof(out->scalefactor));
 		for (i = 0U; i < first_count + 18U; i++) {
 			length = second_bits;
 			if (i < first_count)
 				length = first_bits;
+
+			/* A length of zero leaves the scalefactor zero. */
 			if (length != 0U)
 				out->scalefactor[at] = (uint8_t)media_bits_read(bits, length);
+
+			/* The next scalefactor. */
 			at++;
 		}
+
+		/* Succeeded: the short or mixed block's scalefactors are read. */
 		return;
 	}
 
@@ -403,12 +451,16 @@ mp3_scalefactors(
 		length = second_bits;
 		if (group < 2U)
 			length = first_bits;
+
+		/* Whether the first granule's group is used again. */
 		shared = (int)((scfsi >> (3U - group)) & 1U);
 		for (i = 0U; i < group_sizes[group]; i++) {
 			if (shared)
 				out->scalefactor[at] = previous->scalefactor[at];
 			else if (length != 0U)
 				out->scalefactor[at] = (uint8_t)media_bits_read(bits, length);
+
+			/* The next scalefactor. */
 			at++;
 		}
 	}
@@ -499,6 +551,8 @@ mp3_scalefactors_low(
 		for (i = 0U; i < count && at < MP3_SCALEFACTORS; i++) {
 			if (lengths[part] != 0U)
 				out->scalefactor[at] = (uint8_t)media_bits_read(bits, lengths[part]);
+
+			/* The largest value of that length is the one not allowed. */
 			out->refused[at] = (uint8_t)((1U << lengths[part]) - 1U);
 			at++;
 		}

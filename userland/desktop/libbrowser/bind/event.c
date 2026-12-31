@@ -1843,6 +1843,23 @@ bind_window_activate_untouched(
 	event_window_mark(window, 1, 0);
 }
 
+/* Tells whether the document's response asked for it to load at its top. */
+int
+bind_window_loads_at_top(
+	const struct bind_window *window)
+{
+	return window != NULL && window->load_at_top;
+}
+
+/* Says whether the document's response asked for it to load at its top. */
+void
+bind_window_set_load_at_top(
+	struct bind_window *window,
+	int load_at_top)
+{
+	window->load_at_top = load_at_top != 0;
+}
+
 /*
  * Records that the user touched a window's document: it and each ancestor of this agent have now been touched.
  */

@@ -338,6 +338,8 @@ session_install(
 		session_install_cleanup(installation);
 		if (installation->unwritten)
 			session_say(session, "STATE disk unchanged\n");
+
+		/* The step's own words, when it has them. */
 		if (installation->fail_text[0] != '\0')
 			session_fail(session, step, error, installation->fail_text);
 		else
@@ -1147,11 +1149,17 @@ session_clear_partition(
 		error = session_partition_ready(tuple, info);
 		if (error != 0)
 			return error;
+
+		/* Clears both ends. */
 		error = session_clear_ends(info);
 		if (error == 0)
 			break;
+
+		/* Only a busy partition is tried again. */
 		if (error != EBUSY || tries + 1U >= SESSION_TRIES)
 			return error;
+
+		/* A moment for the other program to let it go. */
 		(void)nanosleep(&pause, NULL);
 	}
 
@@ -1253,6 +1261,8 @@ session_disk_busy(
 	if (fd < 0) {
 		if (errno == EBUSY)
 			busy = 1;
+
+		/* Another failure to open is not a busy disk. */
 		return busy;
 	}
 
@@ -1295,9 +1305,13 @@ session_disk_ends(
 	/* A disk smaller than an end has no ends to compare. */
 	if (disk->sectors * disk->sector_bytes < SESSION_ENDS_BYTES)
 		return EINVAL;
+
+	/* The buffer one piece is read into. */
 	piece = malloc(SESSION_ENDS_PIECE);
 	if (piece == NULL)
 		return ENOMEM;
+
+	/* The disk, only read. */
 	snprintf(path, sizeof(path), "/dev/%s", disk->name);
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
@@ -1313,6 +1327,8 @@ session_disk_ends(
 		first = 0;
 		if (end == 1U)
 			first = disk->sectors * disk->sector_bytes - SESSION_ENDS_BYTES;
+
+		/* The end, a piece at a time. */
 		for (done = 0; done < SESSION_ENDS_BYTES && error == 0; done += SESSION_ENDS_PIECE) {
 			count = pread(fd, piece, SESSION_ENDS_PIECE, (off_t)(first + done));
 			if (count < 0)
@@ -1327,9 +1343,17 @@ session_disk_ends(
 	/* The digest of what was read. */
 	if (error == 0)
 		command_sha256_final(&context, digest);
+
+	/* Done with the disk and the buffer. */
 	close(fd);
 	free(piece);
-	return error;
+
+	/* A disk that could not be read through. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the digest is of both ends. */
+	return 0;
 }
 
 /*
@@ -1440,6 +1464,8 @@ session_diskpart(
 		/* The disk's ends before the first run; from here on diskpart may write. */
 		if (tries == 0U)
 			ends_error = session_disk_ends(disk, ends_before);
+
+		/* From here on the disk may have been written. */
 		*unwritten = 0;
 
 		/* diskpart, and how it ended. */
@@ -1462,6 +1488,8 @@ session_diskpart(
 		differs = memcmp(before, found.digest, sizeof(before));
 		if (differs != 0)
 			changed = 1;
+
+		/* Releases what was read again. */
 		session_disk_free(&found);
 
 		/* A run that wrote nothing is tried again a second later. */
@@ -1487,6 +1515,8 @@ session_diskpart(
 		/* Reports any other end of the tries. */
 		if (error != 0)
 			return error;
+
+		/* A moment before the next try. */
 		(void)nanosleep(&pause, NULL);
 	}
 
@@ -1849,6 +1879,8 @@ session_install_check(
 		error = session_install_whole_layout(installation);
 	else
 		error = session_install_free_layout(installation, &found);
+
+	/* Releases the disk looked at. */
 	session_disk_free(&found);
 	if (error != 0)
 		return error;
@@ -1912,8 +1944,12 @@ session_install_whole_layout(
 		error = session_random_guid(installation->esp.partuuid);
 	if (error == 0)
 		error = session_random_guid(installation->root.partuuid);
+
+	/* The swap partition's. */
 	if (error == 0)
 		error = session_random_guid(installation->swap.partuuid);
+
+	/* A source of random bytes that failed. */
 	if (error != 0)
 		return error;
 
@@ -1944,6 +1980,8 @@ session_install_free_layout(
 		marked = probe_table_marked(found->device);
 		if (marked)
 			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "the partition table is damaged");
+
+		/* Nothing can be planned on it. */
 		return EOPNOTSUPP;
 	}
 
@@ -1952,8 +1990,12 @@ session_install_free_layout(
 	error = session_random_guid(layout->esp.partuuid);
 	if (error == 0)
 		error = session_random_guid(layout->swap.partuuid);
+
+	/* The root's. */
 	if (error == 0)
 		error = session_random_guid(layout->root.partuuid);
+
+	/* A source of random bytes that failed. */
 	if (error != 0)
 		return error;
 
@@ -2098,6 +2140,8 @@ session_install_table(
 	session_install_note_busy(installation, error);
 	if (partly)
 		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
+
+	/* A table not written ends the installation. */
 	if (error != 0)
 		return error;
 	if (reload_failed) {
@@ -2197,6 +2241,8 @@ session_install_free_table(
 	session_install_note_busy(installation, error);
 	if (partly)
 		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
+
+	/* A table not written ends the installation. */
 	if (error != 0)
 		return error;
 
@@ -2211,6 +2257,8 @@ session_install_free_table(
 	planned = EIO;
 	if (found.loaded)
 		planned = layout_free_check(&found.table, layout);
+
+	/* Releases the table read. */
 	session_disk_free(&found);
 
 	/* Refuses to format anything on a table other than the planned one. */
