@@ -232,7 +232,11 @@ opus_celt_finish(
 	opus_celt_remember(celt);
 }
 
-/* A silent frame: no coefficients, no energy, no post-filter of its own. */
+/*
+ * A silent frame: no coefficients, no energy, no post-filter of its own.
+ *
+ * Procedure referenced: RFC 6716 section 4.3 and Appendix A
+ */
 static void
 opus_celt_mute(
 	struct media_opus_celt *celt,
@@ -359,7 +363,11 @@ opus_celt_collapse_band(
 		vector[index] *= scale;
 }
 
-/* Gives a band's energy of an earlier frame; a mono frame takes the louder of the two channels'. */
+/*
+ * Gives a band's energy of an earlier frame; a mono frame takes the louder of the two channels'.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.5 and Appendix A
+ */
 static float
 opus_celt_past_energy(
 	float past[2][MEDIA_OPUS_BANDS],
@@ -429,7 +437,11 @@ opus_celt_denormalize(
 		memcpy(celt->bands.shape[1], celt->bands.shape[0], length * sizeof(celt->bands.shape[0][0]));
 }
 
-/* Keeps the frame's energies for the next frames. */
+/*
+ * Keeps the frame's energies for the next frames.
+ *
+ * Procedure referenced: RFC 6716 section 4.3 and Appendix A
+ */
 static void
 opus_celt_remember(
 	struct media_opus_celt *celt)

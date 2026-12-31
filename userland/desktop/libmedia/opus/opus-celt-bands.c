@@ -259,7 +259,11 @@ media_opus_celt_decode_bands(
 	}
 }
 
-/* Builds the codebooks' tables. */
+/*
+ * Builds the codebooks' tables.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.4.1 and Appendix A
+ */
 static void
 opus_celt_bands_initialize(
 	void)
@@ -405,7 +409,11 @@ opus_celt_square(
 	memcpy(number, product, sizeof(product));
 }
 
-/* Gives the pulses of a code: each step up to 7, then eight codes an octave. */
+/*
+ * Gives the pulses of a code: each step up to 7, then eight codes an octave.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.4.1 and Appendix A
+ */
 static unsigned
 opus_celt_pulse_count(
 	unsigned code)
@@ -580,7 +588,11 @@ opus_celt_square_root(
 	return root;
 }
 
-/* Steps the noise generator. */
+/*
+ * Steps the noise generator.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.4 and Appendix A
+ */
 static uint32_t
 opus_celt_noise(
 	struct media_opus_celt_bands *bands)
@@ -617,7 +629,11 @@ opus_celt_load(
 	}
 }
 
-/* Gives the blocks that have pulses in the decoded bands that the bins from a place overlap. */
+/*
+ * Gives the blocks that have pulses in the decoded bands that the bins from a place overlap.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.4 and Appendix A
+ */
 static unsigned
 opus_celt_fill_mask(
 	const struct media_opus_celt_bands *bands,
@@ -894,7 +910,11 @@ opus_celt_read_angle_step(
 	angle->angle = (int32_t)(step * (uint32_t)OPUS_CELT_ANGLE_FULL / count);
 }
 
-/* Shares the bits left after an angle between the two halves, by the angle's log ratio. */
+/*
+ * Shares the bits left after an angle between the two halves, by the angle's log ratio.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.4.4 and Appendix A
+ */
 static void
 opus_celt_shares(
 	int32_t bits,
@@ -1513,7 +1533,11 @@ opus_celt_decode_mono(
 	return mask;
 }
 
-/* Replaces each pair of rows of each column by their sum and difference over the root of 2. */
+/*
+ * Replaces each pair of rows of each column by their sum and difference over the root of 2.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.4.5 and Appendix A
+ */
 static void
 opus_celt_haar(
 	float *vector,
@@ -1539,6 +1563,8 @@ opus_celt_haar(
 /*
  * Puts each column of the interleaved vector in a run of its own, the runs in
  * sequency order when sequency is set.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.4.5 and Appendix A
  */
 static void
 opus_celt_to_blocks(
@@ -1597,7 +1623,11 @@ opus_celt_from_blocks(
 	memcpy(vector, scratch, bins * sizeof(vector[0]));
 }
 
-/* Gives the blocks to fill in the inner shape, from those of the entry. */
+/*
+ * Gives the blocks to fill in the inner shape, from those of the entry.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.4.5 and Appendix A
+ */
 static unsigned
 opus_celt_inner_fill(
 	unsigned fill,
@@ -1629,7 +1659,11 @@ opus_celt_inner_fill(
 	return result;
 }
 
-/* Gives the entry's blocks that have pulses, from those of the inner shape. */
+/*
+ * Gives the entry's blocks that have pulses, from those of the inner shape.
+ *
+ * Procedure referenced: RFC 6716 section 4.3.4.5 and Appendix A
+ */
 static unsigned
 opus_celt_entry_mask(
 	unsigned mask,
