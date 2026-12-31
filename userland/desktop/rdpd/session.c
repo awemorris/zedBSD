@@ -31,6 +31,7 @@
 static int write_str_fd(int fd, const char *s, size_t len);
 static int rdp_sock_connect(void);
 static int hex_val(char c);
+static int session_place_fds(int *rdp_fd, int control_fd, int seat_fd);
 static int drop_privileges(uid_t uid, gid_t gid, const char *user);
 static void session_environment(const char *user, const char *home, const char *shell, const char *runtime_dir);
 static void session_claim_seat(uint32_t event_dev, int *out_owner_fd, int *out_seat_fd);
@@ -370,7 +371,6 @@ rdpd_session_start(
 	char opt_ctrl[24];
 	char *comp_argv[16];
 	int argc;
-	int moved;
 	int readable;
 	pid_t comp_pid;
 	pid_t parent;
@@ -462,50 +462,16 @@ rdpd_session_start(
 		if (sess->sessiond_fd >= 0)
 			close(sess->sessiond_fd);
 
-		/* Moves the channel out of the way of 3 and 4. */
-		if (sv[1] == 3 || sv[1] == 4) {
-			moved = fcntl(sv[1], F_DUPFD, 5);
-			if (moved >= 0) {
-				close(sv[1]);
-				sv[1] = moved;
-				(void)snprintf(opt_fd, sizeof(opt_fd), "--rdp-fd=%d", sv[1]);
-			}
+		/* Puts the control socket at 3, the seat socket at 4 and the channel past them. */
+		err = session_place_fds(&sv[1], control_fd, seat_fd);
+		if (err != 0) {
+			syslog(LOG_ERR, "no session for %s: cannot pass its descriptors: %s",
+			       user, strerror(err));
+			_exit(126);
 		}
 
-		/* The channel stays open across exec. */
-		(void)fcntl(sv[1], F_SETFD, 0);
-
-		/* Puts the control socket at descriptor 3. */
-		if (control_fd >= 0) {
-			/* Descriptor 4 is kept for the seat socket. */
-			if (control_fd == 4 && seat_fd >= 0) {
-				moved = fcntl(control_fd, F_DUPFD, 5);
-				if (moved >= 0) {
-					close(control_fd);
-					control_fd = moved;
-				}
-			}
-
-			/* Moves it to 3 unless it is there already. */
-			if (control_fd != 3) {
-				(void)dup2(control_fd, 3);
-				close(control_fd);
-			}
-
-			/* The control socket stays open across exec. */
-			(void)fcntl(3, F_SETFD, 0);
-		}
-
-		/* Puts the seat socket at descriptor 4. */
-		if (seat_fd >= 0) {
-			if (seat_fd != 4) {
-				(void)dup2(seat_fd, 4);
-				close(seat_fd);
-			}
-
-			/* The seat socket stays open across exec. */
-			(void)fcntl(4, F_SETFD, 0);
-		}
+		/* The channel's number may have changed. */
+		(void)snprintf(opt_fd, sizeof(opt_fd), "--rdp-fd=%d", sv[1]);
 
 		/* Becomes the user, or ends without starting anything. */
 		err = drop_privileges(uid, gid, user);
@@ -793,6 +759,70 @@ hex_val(
 
 	/* Not a hexadecimal digit. */
 	return -1;
+}
+
+/*
+ * Gives the descriptors the numbers the compositor finds them at: the control
+ * socket 3, the seat socket 4 (either may be -1 for none), and the channel
+ * any number above, returned in *rdp_fd.  All of them stay open across exec.
+ *
+ * Returns 0, or an errno value; the caller must then end.
+ */
+static int
+session_place_fds(
+	int *rdp_fd,
+	int control_fd,
+	int seat_fd)
+{
+	int *given[3];
+	int index;
+	int moved;
+	int placed;
+
+	/* Moves all three past 4 first, so that placing one closes no other. */
+	given[0] = rdp_fd;
+	given[1] = &control_fd;
+	given[2] = &seat_fd;
+	for (index = 0; index < 3; index++) {
+		/* One that is past 4 already, or was not given, stays as it is. */
+		if (*given[index] < 0 || *given[index] > 4)
+			continue;
+
+		/* Copies it to the first free number from 5. */
+		moved = fcntl(*given[index], F_DUPFD, 5);
+		if (moved < 0)
+			return errno;
+
+		/* Leaves the old number free. */
+		close(*given[index]);
+		*given[index] = moved;
+	}
+
+	/* The channel stays open across exec. */
+	(void)fcntl(*rdp_fd, F_SETFD, 0);
+
+	/* Puts the control socket at descriptor 3; the copy stays open across exec. */
+	if (control_fd >= 0) {
+		placed = dup2(control_fd, 3);
+		if (placed < 0)
+			return errno;
+
+		/* Only the copy goes to the compositor. */
+		close(control_fd);
+	}
+
+	/* Puts the seat socket at descriptor 4 in the same way. */
+	if (seat_fd >= 0) {
+		placed = dup2(seat_fd, 4);
+		if (placed < 0)
+			return errno;
+
+		/* Only the copy goes to the compositor. */
+		close(seat_fd);
+	}
+
+	/* Succeeded: every descriptor is where the compositor looks for it. */
+	return 0;
 }
 
 /*
