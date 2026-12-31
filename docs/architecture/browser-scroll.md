@@ -49,7 +49,8 @@ It is looked for:
 
 The scroll makes the element around the first place the target, opens what hides it, puts the text in the middle (at
 the top when it is taller than the view) and moves Tab's starting point there without focusing anything. The places are kept as live Ranges, which
-no script sees, painted over the custom highlights and under the selection in a pale purple. They go when another
+no script sees, painted over the custom highlights and under the selection as `::target-text` gives them (black on a
+pale purple by default). They go when another
 directive is put to the document (a new directive, or `pushState()`/`replaceState()` to another URL), when the document
 is left, or when their text is removed; not by a click, a scroll, a key, time, or a navigation to a plain `#id`.
 
