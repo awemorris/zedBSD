@@ -5285,8 +5285,10 @@ prelude_set_text_directive(
 	vm_value *result)
 {
 	struct wb_buffer directive;
+	struct bind_window *window;
 	int present;
 	int allowed;
+	int waiting;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -5298,8 +5300,12 @@ prelude_set_text_directive(
 
 	/* Whether it may scroll: the prelude gives only a directive that may at least be marked. */
 	allowed = js_argument(args, count, 1) == vm_value_boolean(1) ? BIND_TEXT_SCROLL : BIND_TEXT_MARK;
-	if (status == 0)
-		status = bind_window_set_text_directive(bind_window_of(realm), present ? wb_buffer_string(&directive) : NULL, allowed);
+	/* A directive still to be put to the document is not taken away by a call that says to leave it. */
+	window = bind_window_of(realm);
+	waiting = js_argument(args, count, 2) == vm_value_boolean(1) && !present && window->text_target != NULL &&
+	    window->text_target->pending && window->text_target->directive != NULL;
+	if (status == 0 && !waiting)
+		status = bind_window_set_text_directive(window, present ? wb_buffer_string(&directive) : NULL, allowed);
 	wb_buffer_release(&directive);
 	return status;
 }
@@ -17475,7 +17481,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "takeTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "setTextDirective", 2, prelude_set_text_directive, NULL, &function);
+		status = js_builtin_function(realm, "setTextDirective", 3, prelude_set_text_directive, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setTextDirective", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

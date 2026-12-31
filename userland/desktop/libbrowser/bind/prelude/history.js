@@ -153,13 +153,14 @@
       return arrivedDir;
     }
     function dirOf(e) { if (e.dir === null) e.dir = arrivedState(); return e.dir; }
-    // An entry of another state than the one the document shows puts its directive to the document (null takes the marks away).
-    function applyDirective(entry, allowed) {
+    // An entry of another state than the one the document shows puts its directive to the document (null takes the marks away;
+    // waiting says to leave a directive the document has still to be given).
+    function applyDirective(entry, allowed, waiting) {
       var state = dirOf(entry);
       if (shownDir === null) shownDir = arrivedState();
       if (state === shownDir) return;
       shownDir = state;
-      native.setTextDirective(state.value, allowed);
+      native.setTextDirective(state.value, allowed, waiting === true);
     }
     // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
     // of another document keeps the origin of that document, which wrote it in the entries it handed over.
@@ -642,7 +643,9 @@
       nhe(entry);
       if (classic !== null) classicState = deserialize(classic);
       native.setURL(url);
-      applyDirective(entry, false);
+      // pushState() and replaceState() take away marks already shown, but a page that tidies its URL while it loads keeps
+      // the directive it has not been given yet; a navigation to a fragment does not.
+      applyDirective(entry, false, !moved);
       entriesChanged(from, handling, disposed);
     }
     // A navigation to a fragment of this document.

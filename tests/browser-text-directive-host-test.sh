@@ -133,13 +133,19 @@ var made = {
 	plain: '<p id="n">needle here</p>', link: '<p><a id="n" href="#x">needle</a> here</p>',
 	mid: '<p id="n">needle here</p>', refresh: '', stay: '<p id="n">needle here</p>', stayed: '<p id="n">needle here</p>',
 	away: '', again3: '<p id="n">needle here</p>', top: '<p id="n">needle here</p>', topid: '<p id="n">needle here</p>',
-	toptext: '<p id="n">needle here</p>', twice: '', relay: '', refused: '<p id="n">needle here</p>'
+	toptext: '<p id="n">needle here</p>', twice: '', relay: '', refused: '<p id="n">needle here</p>', cleaned: '<p id="n">needle here</p>'
 };
 box.innerHTML = made[which];
+// A page that tidies its URL while it loads still has its directive put to it.
+if (which === 'cleaned') {
+	history.replaceState(null, '', '/find?case=other&tidy=1');
+	addEventListener('DOMContentLoaded', function () { history.pushState(null, '', '/find?case=other&tidy=2'); });
+}
 if (which === 'dcl') addEventListener('DOMContentLoaded', function () { box.innerHTML = '<p id="n">needle here</p>'; });
 document.addEventListener('beforematch', function (e) { say('beforematch ' + e.target.id); });
 onload = function () {
 	if (which === 'dcl') say('dcl ' + state('n'));
+	if (which === 'cleaned') say('cleaned ' + state('n') + ' ' + location.search);
 	if (which === 'landed' || which === 'plain') say(which + ' ' + state());
 	if (which === 'details') say('details ' + document.getElementById('d').open + ' ' + state('n'));
 	if (which === 'link') say('link ' + (document.activeElement === document.body) + ' ' + state('n'));
@@ -305,6 +311,7 @@ find_check() {
 find_check find-dcl 'dcl#:~:text=needle' "" 'dcl n scrolled true|marked'
 find_check find-details 'details#:~:text=needle' "" 'details true n scrolled true|marked'
 find_check find-until 'until#:~:text=needle' "" 'beforematch u|until false n scrolled true|marked'
+find_check find-cleaned 'cleaned#:~:text=needle' "" 'cleaned n scrolled true ?case=other&tidy=2|marked'
 find_check find-none 'none#b:~:text=needle' "" 'none b scrolled|unmarked'
 find_check find-two 'two#:~:text=charlie&text=alpha' "" 'two c scrolled true|marked'
 find_check find-script 'script' --follow=1 'script - top|landed n scrolled|marked'
