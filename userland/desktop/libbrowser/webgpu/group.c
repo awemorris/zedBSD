@@ -27,6 +27,7 @@
 #include <string.h>
 
 static int webgpu_group_make(struct webgpu_device *device, struct webgpu_group *group, struct webgpu_group_layout *layout, const struct webgpu_binding_value *values, uint32_t count, char *text, size_t room);
+static int webgpu_group_take(struct webgpu_device *device, const struct webgpu_group_layout *layout, const struct webgpu_binding_value *values, struct webgpu_bound *bound, char *text, size_t room);
 static int webgpu_group_bind(struct webgpu_device *device, const struct webgpu_binding_value *value, const struct webgpu_layout_entry *entry, struct webgpu_bound *bound, char *text, size_t room);
 static int webgpu_group_bind_buffer(const struct webgpu_device *device, const struct webgpu_binding_value *value, const struct webgpu_layout_entry *entry, struct webgpu_bound *bound, char *text, size_t room);
 static int webgpu_group_buffer_check(const struct webgpu_device *device, const struct webgpu_buffer *buffer, const struct webgpu_layout_entry *entry, uint64_t offset, uint64_t size, char *text, size_t room);
@@ -112,9 +113,10 @@ webgpu_group_free(
 }
 
 /*
- * Checks the entries against the layout and takes each resource.  EINVAL with
- * a sentence in text for a broken rule, ENOMEM without memory, ECANCELED
- * when an error has been raised already; the group then holds nothing.
+ * Checks the layout and the count of the entries, takes each resource and
+ * publishes the group.  EINVAL with a sentence in text for a broken rule,
+ * ENOMEM without memory, ECANCELED when an error has been raised already; the
+ * group then holds nothing.
  */
 static int
 webgpu_group_make(
@@ -126,11 +128,9 @@ webgpu_group_make(
 	char *text,
 	size_t room)
 {
-	const struct webgpu_layout_entry *entry;
 	struct webgpu_bound *bound;
 	uint32_t dynamic;
 	uint32_t place;
-	uint32_t index;
 	int usable;
 	int error;
 
@@ -155,26 +155,12 @@ webgpu_group_make(
 			return ENOMEM;
 	}
 
-	/* Takes each entry given into the place of its binding. */
-	for (index = 0; index < count; index++) {
-		entry = webgpu_layout_find(layout, values[index].binding);
-		if (entry == NULL) {
-			snprintf(text, room, "the layout has no binding %u", (unsigned int)values[index].binding);
-			error = EINVAL;
-			goto refused;
-		}
-
-		/* With as many entries as the layout, one given twice leaves another out. */
-		place = (uint32_t)(entry - layout->entries);
-		if (bound[place].resource != NULL) {
-			snprintf(text, room, "binding %u is given twice", (unsigned int)entry->binding);
-			error = EINVAL;
-			goto refused;
-		}
-
-		error = webgpu_group_bind(device, &values[index], entry, &bound[place], text, room);
-		if (error != 0)
-			goto refused;
+	/* The resources taken before one that is refused are let go. */
+	error = webgpu_group_take(device, layout, values, bound, text, room);
+	if (error != 0) {
+		webgpu_group_drop(bound, count);
+		free(bound);
+		return error;
 	}
 
 	/* The dynamic offsets come in the order of the bindings. */
@@ -195,12 +181,45 @@ webgpu_group_make(
 
 	/* Succeeded: the group can be bound. */
 	return 0;
+}
 
-refused:
-	/* The resources taken so far are let go. */
-	webgpu_group_drop(bound, count);
-	free(bound);
-	return error;
+/* Takes each of the layout's number of entries into the place of its binding. */
+static int
+webgpu_group_take(
+	struct webgpu_device *device,
+	const struct webgpu_group_layout *layout,
+	const struct webgpu_binding_value *values,
+	struct webgpu_bound *bound,
+	char *text,
+	size_t room)
+{
+	const struct webgpu_layout_entry *entry;
+	uint32_t place;
+	uint32_t index;
+	int error;
+
+	/* Each entry the page gave. */
+	for (index = 0; index < layout->count; index++) {
+		entry = webgpu_layout_find(layout, values[index].binding);
+		if (entry == NULL) {
+			snprintf(text, room, "the layout has no binding %u", (unsigned int)values[index].binding);
+			return EINVAL;
+		}
+
+		/* With as many entries as the layout, one given twice leaves another out. */
+		place = (uint32_t)(entry - layout->entries);
+		if (bound[place].resource != NULL) {
+			snprintf(text, room, "binding %u is given twice", (unsigned int)entry->binding);
+			return EINVAL;
+		}
+
+		error = webgpu_group_bind(device, &values[index], entry, &bound[place], text, room);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every binding has its resource. */
+	return 0;
 }
 
 /* Checks one resource against its entry and takes it into its place. */
@@ -230,11 +249,12 @@ webgpu_group_bind(
 		break;
 	}
 
-	/* The place names its entry once it holds the resource. */
-	if (error == 0)
-		bound->entry = entry;
+	if (error != 0)
+		return error;
 
-	return error;
+	/* Succeeded: the place names its entry once it holds the resource. */
+	bound->entry = entry;
+	return 0;
 }
 
 /* Takes a buffer and the range of it a binding sees. */
