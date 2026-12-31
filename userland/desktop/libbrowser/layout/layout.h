@@ -2522,7 +2522,10 @@ void layout_pin_sticky(struct layout_pin *pin, layout_unit start, layout_unit en
     int has_lead, layout_unit lead_inset, int has_trail, layout_unit trail_inset, layout_unit limit_start, layout_unit limit_end);
 uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *box);
 
-/* Centers a button's content in the height it has beyond content_height (block.c). */
+/* Reports a block container's align-content (a cell's vertical-align too) as a vertical-align, or -1 for none (block.c). */
+int layout_content_valign(const struct layout_box *box);
+
+/* Centers a button's content, or places a block container's by its align-content, in the height it has beyond content_height (block.c). */
 void layout_center_button(struct layout_box *box, layout_unit content_height);
 
 /* Moves down the floats and the inline blocks inside an inline box, with the lines of the block they are placed from (block.c). */
