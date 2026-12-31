@@ -304,13 +304,27 @@ rf_changes_begin(
 	made->modifiers = 1U;
 	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
 
-	/* Joins the list. */
+	/* Joins the list, unless another of the node or the path joined it meanwhile. */
 	(void)pthread_mutex_lock(&changes->lock);
 
-	change_link(changes, made);
-	(void)pthread_cond_broadcast(&changes->wake);
+	there = change_lookup(changes, node);
+	taken = change_path_taken(changes, node, made->edit->path);
+	if (there == NULL && taken == 0) {
+		change_link(changes, made);
+		(void)pthread_cond_broadcast(&changes->wake);
+	}
 
 	(void)pthread_mutex_unlock(&changes->lock);
+
+	/* Nothing was written: the bytes become the copy of the version again. */
+	if (there != NULL || taken != 0) {
+		(void)rf_edits_end(changes->options.edits, made->edit, &made->edit->seen);
+		made->edit = NULL;
+		rf_change_free(made);
+		if (there != NULL)
+			return EIO;
+		return EBUSY;
+	}
 
 	/* Succeeded: the caller uses the change. */
 	*change = made;
@@ -333,6 +347,7 @@ rf_changes_begin_empty(
 {
 	struct rf_change *made;
 	struct rf_change *before;
+	struct rf_change *there;
 	struct rf_version version;
 	int opened;
 	int read_only;
@@ -453,18 +468,37 @@ rf_changes_begin_empty(
 	made->modifiers = 1U;
 	made->grow_due_ms = rf_change_now_ms() + changes->options.grow_ms;
 
-	/* The new one holds the older one. */
+	/*
+	 * Joins the list and holds the older one, unless another change of the
+	 * path, or of the node, joined it meanwhile.
+	 */
 	(void)pthread_mutex_lock(&changes->lock);
 
-	if (before != NULL) {
-		made->over = before;
-		before->held_by = made;
-		rf_change_give_back(changes, before);
+	taken = change_path_taken(changes, node, path);
+	there = change_lookup(changes, node);
+	if (there != before)
+		taken = 1;
+	if (taken == 0) {
+		if (before != NULL) {
+			made->over = before;
+			before->held_by = made;
+		}
+		change_link(changes, made);
 	}
-	change_link(changes, made);
+	if (before != NULL)
+		rf_change_give_back(changes, before);
 	(void)pthread_cond_broadcast(&changes->wake);
 
 	(void)pthread_mutex_unlock(&changes->lock);
+
+	/* The empty file nobody was given goes. */
+	if (taken != 0) {
+		(void)rf_edits_end(changes->options.edits, made->edit, NULL);
+		made->edit = NULL;
+		(void)close(opened);
+		rf_change_free(made);
+		return EBUSY;
+	}
 
 	/* Succeeded: the caller uses the change and owns the descriptor. */
 	*change = made;

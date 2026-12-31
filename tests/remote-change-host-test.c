@@ -182,6 +182,25 @@ static const struct server_kind server_kinds[] = {
 static const struct server_kind *kind = &server_kinds[0];
 static size_t theirs_size;	/* the bytes of the other client's file in the actions */
 
+/* The first flush of each of wanted threads waits until all of them are there, or two seconds. */
+static struct {
+	pthread_mutex_t lock;
+	pthread_cond_t wake;
+	int wanted;		/* 0: nobody waits */
+	int arrived;
+} meet = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0 };
+
+/* One thread that begins a change for another node of the same path. */
+struct starter {
+	struct world *world;
+	struct rf_copy *copy;			/* NULL: a truncating open */
+	const struct rf_version *seen;
+	uint64_t node;
+	struct rf_change *change;
+	int descriptor;
+	int error;
+};
+
 /* A call of the backend held by the test. */
 static struct {
 	pthread_mutex_t lock;
@@ -325,6 +344,10 @@ static void hold_call(void *server);
 static void test_emptying_unused(void);
 static void test_same_path(void);
 static void test_disk_full(void);
+static void meet_fsync(void);
+static void meet_arm(int threads);
+static void *starter_main(void *argument);
+static void test_begin_together(void);
 static void grow_as_theirs(void *server);
 static void shrink_as_theirs(void *server);
 static void test_judged_handle(void);
@@ -375,6 +398,7 @@ main(
 	test_closed_unsure();
 	test_emptying_unused();
 	test_same_path();
+	test_begin_together();
 	test_long_compare();
 	test_disk_full();
 
@@ -420,6 +444,7 @@ __wrap_fsync(
 	int fail;
 	int error;
 
+	meet_fsync();
 	fail = 0;
 	error = 0;
 	(void)pthread_mutex_lock(&fault_lock);
@@ -4288,6 +4313,116 @@ test_sweep(void)
 	fsync_quick = 0;
 	(void)pthread_mutex_unlock(&fault_lock);
 	printf("sweep (%s): %u points\n", kind->name, points);
+}
+
+/* Waits, if threads are to meet at their first flush. */
+static void
+meet_fsync(void)
+{
+	struct timespec until;
+	int waited;
+
+	(void)pthread_mutex_lock(&meet.lock);
+	if (meet.wanted > 0) {
+		meet.arrived++;
+		if (meet.arrived >= meet.wanted) {
+			meet.wanted = 0;
+			(void)pthread_cond_broadcast(&meet.wake);
+		}
+		(void)clock_gettime(CLOCK_REALTIME, &until);
+		until.tv_sec += 2;
+		waited = 0;
+		while (meet.wanted > 0 && waited != ETIMEDOUT)
+			waited = pthread_cond_timedwait(&meet.wake, &meet.lock, &until);
+		meet.wanted = 0;
+	}
+	(void)pthread_mutex_unlock(&meet.lock);
+}
+
+static void
+meet_arm(
+	int threads)
+{
+	(void)pthread_mutex_lock(&meet.lock);
+	meet.wanted = threads;
+	meet.arrived = 0;
+	(void)pthread_mutex_unlock(&meet.lock);
+}
+
+static void *
+starter_main(
+	void *argument)
+{
+	struct starter *starter;
+
+	starter = argument;
+	if (starter->copy != NULL)
+		starter->error = rf_changes_begin(starter->world->changes, starter->node, starter->copy, &starter->change);
+	else
+		starter->error = rf_changes_begin_empty(starter->world->changes, starter->node, "a.txt", starter->seen, &starter->change, &starter->descriptor);
+	return NULL;
+}
+
+/* Two nodes of one path begin at once: one of them gets the change, the other EBUSY. */
+static void
+test_begin_together(void)
+{
+	struct world world;
+	struct content content[2];
+	struct starter starter[2];
+	struct rf_version version;
+	struct rf_info info;
+	pthread_t threads[2];
+	unsigned char *old;
+	int empty;
+	int index;
+	int winner;
+
+	for (empty = 0; empty < 2; empty++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", 100000, 1);
+		old = malloc(100000);
+		pattern(old, 100000, 1);
+		content_open(&world, "a.txt", &content[0]);
+		content_open(&world, "a.txt", &content[1]);
+		server_look(&world, "a.txt", &info);
+		rf_version_of(&info, &version);
+		memset(starter, 0, sizeof(starter));
+		meet_arm(2);
+		for (index = 0; index < 2; index++) {
+			starter[index].world = &world;
+			starter[index].node = NODE + (uint64_t)index;
+			starter[index].copy = empty != 0 ? NULL : content[index].copy;
+			starter[index].seen = &version;
+			starter[index].descriptor = -1;
+			CHECK(pthread_create(&threads[index], NULL, starter_main, &starter[index]) == 0);
+		}
+		for (index = 0; index < 2; index++)
+			(void)pthread_join(threads[index], NULL);
+		winner = starter[0].error == 0 ? 0 : 1;
+		CHECK(starter[winner].error == 0);
+		CHECK(starter[1 - winner].error == EBUSY);
+		CHECK(starter[1 - winner].change == NULL && starter[1 - winner].descriptor == -1);
+
+		/* Nothing of the refused one is left: the record and the bytes of the other. */
+		CHECK(edit_files(&world) == 2U);
+		if (starter[0].error == 0 && starter[1].error == 0) {
+			rf_changes_leave(world.changes, starter[1].change, RF_CHANGE_SAME, NULL, NULL);
+			if (starter[1].descriptor >= 0)
+				(void)close(starter[1].descriptor);
+		}
+		if (starter[winner].error == 0)
+			rf_changes_leave(world.changes, starter[winner].change, empty != 0 ? RF_CHANGE_UNUSED : RF_CHANGE_SAME, NULL, NULL);
+		if (starter[winner].descriptor >= 0)
+			(void)close(starter[winner].descriptor);
+		CHECK(wait_ended(&world, 1, LONG_MS));
+		CHECK(server_is(&world, "a.txt", old, 100000));
+		free(old);
+		content_close(&content[0]);
+		content_close(&content[1]);
+		world_close(&world);
+	}
+	printf("two nodes of a path at once: one change, the other EBUSY\n");
 }
 
 /* Another client appends, so that what the open file tells is not the change's own... */
