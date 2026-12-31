@@ -2725,7 +2725,7 @@ view_process_round(
 	phase = view_front_unit_begin(view, 1);
 	page_media_process(view->page);
 	bind_web_audio_process(view->page);
-	bind_webgl_process(view->page);
+	bind_webgl_process(view->page->heap);
 	view_front_unit_end(phase);
 
 	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window or a full screen they asked for goes to the program. */

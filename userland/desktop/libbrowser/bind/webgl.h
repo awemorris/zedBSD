@@ -88,8 +88,8 @@ void bind_webgl_reset(struct vm_realm *realm, struct bind_webgl *webgl);
 /* The rendering update: gives the page what the window's contexts drew.  0, or ENOMEM. */
 int bind_webgl_deliver(struct bind_window *window);
 
-/* Closes, on the page's thread, the contexts the collector let go. */
-void bind_webgl_process(void *host);
+/* Closes the contexts of a heap the collector let go; the caller runs the heap's scripts. */
+void bind_webgl_process(struct vm_heap *heap);
 
 /* Closes the contexts of a window that is detached. */
 void bind_webgl_forget(struct bind_window *window);
