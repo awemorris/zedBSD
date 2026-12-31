@@ -36,6 +36,7 @@ void run_compute_checks(void);
 
 /* The checks of textures, views and samplers from compute (browser-webgpu-run-texture-cases.c). */
 void run_texture_checks(void);
+void run_copy_checks(void);
 
 /*
  * The page's side of a run (browser-webgpu-run-thread-cases.c): opening it,

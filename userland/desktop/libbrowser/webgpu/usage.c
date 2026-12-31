@@ -379,6 +379,28 @@ webgpu_track_release(
 }
 
 /*
+ * The uses a part of a resource was last put to, as entering a scope left
+ * them: WEBGPU_USE_NONE for a part never used.  A buffer's part is 0 of each.
+ */
+uint16_t
+webgpu_track_use(
+	const struct webgpu_track *track,
+	uint32_t level,
+	uint32_t layer,
+	uint32_t aspect)
+{
+	size_t part;
+
+	/* One set of uses for every part. */
+	if (track->parts == NULL)
+		return track->whole;
+
+	/* The part's own. */
+	part = part_index(&track->shape, aspect, level, layer);
+	return track->parts[part];
+}
+
+/*
  * Lists the barriers a scope needs before it starts, after those already in
  * barriers, and records the new uses in each resource's track.
  *

@@ -229,6 +229,8 @@ enum css_value_kind {
 	CSS_VALUE_AREAS,
 	CSS_VALUE_ANCHOR,
 	CSS_VALUE_ANCHOR_NAMES,
+	/* A list of a scroll timeline longhand (struct css_timeline_list; NULL for the initial value). */
+	CSS_VALUE_TIMELINE,
 	CSS_VALUE_GRADIENT,
 	CSS_VALUE_TRY,
 	/* A counter-reset, counter-increment or counter-set list. */
@@ -719,6 +721,16 @@ enum css_property {
 	CSS_PROP_TEXT_ALIGN_LAST,
 	CSS_PROP_TEXT_SPACING_TRIM,
 	CSS_PROP_MATH_SHIFT,
+	/* The scroll timelines (css/timeline.c; known only while css_timelines_enabled()). */
+	CSS_PROP_ANIMATION_TIMELINE,
+	CSS_PROP_ANIMATION_RANGE_START,
+	CSS_PROP_ANIMATION_RANGE_END,
+	CSS_PROP_SCROLL_TIMELINE_NAME,
+	CSS_PROP_SCROLL_TIMELINE_AXIS,
+	CSS_PROP_VIEW_TIMELINE_NAME,
+	CSS_PROP_VIEW_TIMELINE_AXIS,
+	CSS_PROP_VIEW_TIMELINE_INSET,
+	CSS_PROP_TIMELINE_SCOPE,
 	/* The keyword properties of css_style.hints, in the order of enum css_hint: all but the first are inherited. */
 	CSS_PROP_RESIZE,
 	CSS_PROP_TEXT_RENDERING,
@@ -940,6 +952,8 @@ struct css_value {
 		const struct css_anchor_expr *anchor;
 		/* CSS_VALUE_ANCHOR_NAMES: the names of anchor-name or anchor-scope. */
 		const struct css_anchor_names *anchor_names;
+		/* CSS_VALUE_TIMELINE. */
+		const struct css_timeline_list *timeline;
 		/* CSS_VALUE_TRY: position-try-fallbacks' entries. */
 		const struct css_try_list *try_list;
 		/* CSS_VALUE_LAYERS: the entries of a multiple background (the sheet's relative URLs are resolved in place). */
@@ -951,6 +965,34 @@ struct css_value {
 		/* CSS_VALUE_COLOR: the color as written in a space of its own, or NULL. */
 		const struct css_spaced_color *spaced;
 	};
+};
+
+/*
+ * One entry of a declared scroll timeline list: its kind (a css_timeline_kind, a css_range_name or a
+ * css_timeline_axis, as the property says), the axis and scroller of scroll() and view(), its name (NULL for none),
+ * and its lengths.  A length keeps its unit (CSS_VALUE_KEYWORD for auto) and the extent of its text in the text
+ * that was read; a length not written has an empty extent.
+ */
+struct css_timeline_item {
+	unsigned char kind;
+	unsigned char axis;
+	unsigned char scroller;
+	const struct vm_string *name;
+	struct css_value length[2];
+	size_t from[2];
+	size_t to[2];
+};
+
+/*
+ * A declared list of a scroll timeline longhand as parsed (css/timeline.c): the first count entries of the total
+ * written (at most CSS_ANIMATIONS are kept).
+ */
+struct css_timeline_list {
+	size_t total;
+	uint8_t count;
+	/* timeline-scope: all. */
+	uint8_t all;
+	struct css_timeline_item items[CSS_ANIMATIONS];
 };
 
 /*
@@ -1837,6 +1879,15 @@ int css_position_area_parse(const struct css_token *tokens, size_t count, int *p
 int css_try_fallbacks_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_try_list **list);
 int css_try_order_parse(const struct css_token *tokens, size_t count, int *order);
 int css_position_visibility_parse(const struct css_token *tokens, size_t count, int *bits);
+int css_timeline_parse(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
+/* The scroll timelines' shorthands, and the most longhands one has (timeline.c). */
+enum css_timeline_shorthand {
+	CSS_TIMELINE_SHORT_SCROLL,
+	CSS_TIMELINE_SHORT_VIEW,
+	CSS_TIMELINE_SHORT_RANGE
+};
+#define CSS_TIMELINE_SHORT_MOST	CSS_TIMELINE_LONGHANDS
+int css_timeline_shorthand_parse(struct css_parse *parse, int shorthand, const struct css_token *tokens, size_t count, int *properties, struct css_value *values, size_t *made);
 int css_anchor_names_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_anchor_names **names);
 int css_units_equal_ascii(const uint16_t *units, size_t length, const char *ascii);
 

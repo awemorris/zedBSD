@@ -51,7 +51,6 @@ static const struct run_usage run_usages[] = {
 static int run_make(void *native, struct webgpu_object *object, const char **why);
 static void run_release(void *native, struct webgpu_object *object);
 static int run_write(void *native, struct webgpu_buffer *buffer, uint64_t offset, const void *bytes, uint64_t size);
-static int run_write_texture(void *native, const struct webgpu_texture_write *write, const void *bytes);
 static uint64_t run_serial(void *native);
 static int run_read(void *native, struct webgpu_buffer *buffer, uint64_t offset, uint64_t size, void *bytes);
 static int run_store(void *native, struct webgpu_buffer *buffer, uint64_t offset, uint64_t size, const void *bytes);
@@ -64,7 +63,7 @@ const struct webgpu_backend webgpu_run_backend = {
 	run_make,
 	run_release,
 	run_write,
-	run_write_texture,
+	webgpu_run_write_texture,
 	webgpu_run_submit,
 	run_serial,
 	run_read,
@@ -257,7 +256,7 @@ run_write(
 	/* The zeros and barriers, without zeros for a buffer written whole. */
 	if (offset == 0 && size >= buffer->size)
 		run->overwritten = &buffer->object;
-	error = webgpu_run_enter(run, run->scope);
+	error = webgpu_run_enter(run, run->scope, NULL);
 	run->overwritten = NULL;
 	if (error != 0)
 		return error;
@@ -271,21 +270,6 @@ run_write(
 
 	/* Succeeded: the write is in the batch. */
 	return 0;
-}
-
-/* Textures are not written yet. */
-static int
-run_write_texture(
-	void *native,
-	const struct webgpu_texture_write *write,
-	const void *bytes)
-{
-	UNUSED_PARAMETER(native);
-	UNUSED_PARAMETER(write);
-	UNUSED_PARAMETER(bytes);
-
-	/* Not run on the GPU yet. */
-	return ENOTSUP;
 }
 
 /* The number the work recorded so far finishes with; the batch being recorded is sent. */
