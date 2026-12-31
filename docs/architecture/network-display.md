@@ -103,6 +103,8 @@ After the user confirms the connection in Settings → Display:
    dedicated encoder thread to run BGRA-to-NV12 conversion, H.264 encoding, and
    `KWL_RDP_MSG_FRAME` transmission. The hardware encoder is used when the
    machine has one, and the software encoder takes over when it fails.
+   A picture whose NV12 samples, luma and chroma, are all the same as the last
+   one's is not sent; any change, however small, is.
 3. **Direct Seat Input & Safe Disconnect**:
    `rdpd` forwards pointer and keyboard events as `KWL_RDP_MSG_POINTER` and
    `KWL_RDP_MSG_KEY` control messages over `rdp_fd`. `wayland` maps pointer

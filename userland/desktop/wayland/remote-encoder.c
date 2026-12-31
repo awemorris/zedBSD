@@ -117,6 +117,42 @@ kwl_remote_encoder_load(
 }
 
 /*
+ * Hashes the whole picture.
+ *
+ * This is FNV-1a over 8 byte words.  Its product carries a change only
+ * upward, so changes in the top bits of several words (a line of one pixel)
+ * could cancel each other; the shift brings them down after each word.
+ */
+uint64_t
+kwl_remote_encoder_hash(
+	const struct kwl_remote_encoder *remote)
+{
+	uint64_t hash;
+	uint64_t word;
+	size_t offset;
+	size_t rest;
+
+	/* The words, the last of which may be part of one and is filled with zeros. */
+	hash = 14695981039346656037ULL;
+	for (offset = 0U; offset < remote->picture_bytes; offset += sizeof(word)) {
+		rest = remote->picture_bytes - offset;
+		word = 0U;
+		if (rest >= sizeof(word))
+			memcpy(&word, remote->picture + offset, sizeof(word));
+		else
+			memcpy(&word, remote->picture + offset, rest);
+
+		/* Every step gives different hashes for different words. */
+		hash ^= word;
+		hash *= 1099511628211ULL;
+		hash ^= hash >> 32;
+	}
+
+	/* The picture's hash. */
+	return hash;
+}
+
+/*
  * Encodes the picture, changing to the software encoder when the hardware
  * one fails.
  */
