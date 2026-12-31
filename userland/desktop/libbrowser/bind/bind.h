@@ -134,6 +134,8 @@ struct bind_font_file {
 #define BIND_PICTURE_TAINTED	0x2U
 /* What bind_canvas_upload_picture adds: a picture larger than an upload takes, or than there is memory for. */
 #define BIND_PICTURE_TOO_LARGE	0x4U
+/* Or a picture that has no size of its own and whose element gives it none. */
+#define BIND_PICTURE_SIZELESS	0x8U
 
 /*
  * Where a node is on the laid out page, for the geometry scripts ask for

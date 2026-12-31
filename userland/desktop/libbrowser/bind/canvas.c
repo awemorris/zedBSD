@@ -3106,7 +3106,8 @@ canvas_computed_style(
  * width and height attributes ask, else at the picture's own, drawn again in
  * *drawn when that is not the size it was drawn at.  A picture with no size
  * that the element gives none, an empty one, one too large and one that
- * cannot be drawn leave *ready 0.  0, or an errno value.
+ * cannot be drawn leave *ready 0; *flags says when it was the size that was
+ * missing or too large.  0, or an errno value.
  */
 static int
 canvas_upload_vector(
@@ -3139,8 +3140,10 @@ canvas_upload_vector(
 	    picture->no_ratio ||
 	    picture->missing_sides != 0)
 		sizeless = 1;
-	if (sizeless && attribute_width < 0 && attribute_height < 0)
+	if (sizeless && attribute_width < 0 && attribute_height < 0) {
+		*flags |= BIND_PICTURE_SIZELESS;
 		return 0;
+	}
 
 	/* The picture's own size; what it lacks is the default object size, a canvas's default too. */
 	target_width = picture->width;

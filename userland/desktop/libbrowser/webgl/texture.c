@@ -478,6 +478,64 @@ webgl_refuse_picture_size(
 }
 
 /*
+ * texImage2D of a source that has no size at all: records INVALID_VALUE and
+ * leaves the level 0 by 0.  A call in error otherwise changes nothing, but
+ * the conformance tests ask for the empty level here.  A call that is wrong
+ * besides records its own error and leaves the level.
+ */
+void
+webgl_tex_image_sizeless(
+	struct webgl_context *context,
+	GLenum target,
+	GLint level,
+	GLint internal_format,
+	GLenum format,
+	GLenum type)
+{
+	struct webgl_bytes none;
+
+	/* An image of no texels, with the checks every one has. */
+	memset(&none, 0, sizeof(none));
+	webgl_tex_image_2d(context, target, level, internal_format, 0, 0, 0, format, type, &none);
+	webgl_refuse_picture(context, "texImage2D");
+}
+
+/*
+ * texSubImage2D of a source that has no size at all: records INVALID_VALUE
+ * and, as the conformance tests ask, leaves a level that was made 0 by 0 in
+ * its own format and type.
+ */
+void
+webgl_tex_sub_image_sizeless(
+	struct webgl_context *context,
+	GLenum target,
+	GLint level)
+{
+	const struct webgl_texture_level *made;
+	struct webgl_object **place;
+	struct webgl_bytes none;
+	GLenum kind;
+	int image;
+
+	/* The texture the target names, if there is one; a face stands for its cube map. */
+	image = webgl_texture_image_target(target);
+	kind = GL_TEXTURE_CUBE_MAP;
+	if (target == GL_TEXTURE_2D)
+		kind = GL_TEXTURE_2D;
+	place = texture_binding(context, kind);
+
+	/* A level that was made is made again with no texels. */
+	made = NULL;
+	if (image && place != NULL && *place != NULL)
+		made = webgl_texture_level_find((const struct webgl_texture *)*place, target, level);
+	if (made != NULL) {
+		memset(&none, 0, sizeof(none));
+		webgl_tex_image_2d(context, target, level, (GLint)made->format, 0, 0, 0, made->format, made->type, &none);
+	}
+	webgl_refuse_picture(context, "texSubImage2D");
+}
+
+/*
  * Tells whether a target names one image of a texture: the 2D target or one
  * face of a cube map.
  */

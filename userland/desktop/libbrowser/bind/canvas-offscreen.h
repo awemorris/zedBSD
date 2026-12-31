@@ -79,7 +79,8 @@ int bind_canvas_picture(struct vm_realm *realm, vm_value value, const char *call
  * broken, without area, without a frame) gives *ready 0 and throws nothing
  * (canvas.c).  An <img>'s vector picture drawn again at another size is put
  * in *drawn, which the caller starts empty and releases when done with
- * *bitmap; one too large to draw adds BIND_PICTURE_TOO_LARGE to *flags.
+ * *bitmap; one too large to draw adds BIND_PICTURE_TOO_LARGE to *flags, and
+ * one with no size at all BIND_PICTURE_SIZELESS.
  */
 int bind_canvas_upload_picture(struct vm_realm *realm, vm_value value, struct img_bitmap *drawn, const struct img_bitmap **bitmap, unsigned *flags, int *width, int *height, int *ready);
 

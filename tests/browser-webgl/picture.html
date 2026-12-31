@@ -242,6 +242,20 @@ function sized(source, width, height, row, blue) {
   return true;
 }
 
+// The error of the source given to a level of 4 by 4 (by texImage2D, or by texSubImage2D when sub), then that of
+// one texel written into the level afterwards: 1281,0 keeps the level, 1281,1281 has left it 0 by 0.
+function left(source, sub) {
+  var one = new Uint8Array(4);
+  texture();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.getError();
+  if (sub) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  var first = gl.getError();
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one);
+  return first + ',' + gl.getError();
+}
+
 // A source too large to be drawn records OUT_OF_MEMORY.
 function tooLarge(source) {
   texture();
@@ -332,8 +346,21 @@ async function run() {
   check('a view box alone', function () { return empty(boxed); });
   check('a view box and a width', function () { boxed.width = 40; return sized(boxed, 40, 150, 75); });
   check('a view box and both', function () { boxed.width = 4; boxed.height = 4; return sized(boxed, 4, 4, 0); });
+  check('a side of zero keeps the level', function () { own.width = 0; var kept = left(own, false); return kept === '1281,0' || kept; });
   var sizeless = await vector('');
   check('no size', function () { return empty(sizeless); });
+  check('no size leaves the level empty', function () { var kept = left(sizeless, false); return kept === '1281,1281' || kept; });
+  check('no size empties the level of texSubImage2D', function () { var kept = left(sizeless, true); return kept === '1281,1281' || kept; });
+  check('no size into a level never made', function () {
+    texture();
+    gl.getError();
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sizeless);
+    var first = gl.getError();
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    var then = first + ',' + gl.getError();
+    return then === '1281,1282' || then;
+  });
+  check('an image not loaded keeps the level', function () { var kept = left(new Image(), false); return kept === '1281,0' || kept; });
   check('no size and a height', function () { sizeless.height = 2; return sized(sizeless, 300, 2, 0, 1); });
 
   group = 'data';
