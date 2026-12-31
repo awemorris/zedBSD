@@ -2000,6 +2000,10 @@ site_expire(
 	size_t i;
 	int expired;
 
+	/* A clock that was not believed removes nothing for the rest of the run. */
+	if (site->store->ledger.clock_doubted != 0)
+		return;
+
 	/* The C is read again only when something may be old. */
 	day = site_day(site);
 	for (i = 0; i < site->catalogue.aside.count; i++) {
