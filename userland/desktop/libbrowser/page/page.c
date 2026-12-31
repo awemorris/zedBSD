@@ -1035,6 +1035,9 @@ page_destroy(
 	bind_webgl_leave(page);
 	bind_webgpu_leave(page);
 
+	/* Modules that compile for its scripts would wake a page that is going: they are let go. */
+	bind_wasm_leave(page);
+
 	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
 	page_files_abandon(page);
 

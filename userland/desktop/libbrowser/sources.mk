@@ -236,7 +236,8 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-table.c \
 	$(LIBBROWSER_DIR)/wasm/api-global.c \
-	$(LIBBROWSER_DIR)/wasm/api-async.c
+	$(LIBBROWSER_DIR)/wasm/api-async.c \
+	$(LIBBROWSER_DIR)/wasm/compile-job.c
 endif
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
@@ -406,6 +407,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/idb-value.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
 	$(LIBBROWSER_DIR)/bind/web-audio.c \
+	$(LIBBROWSER_DIR)/bind/wasm-compile.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \

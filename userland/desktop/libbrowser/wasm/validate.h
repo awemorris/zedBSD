@@ -91,4 +91,8 @@ int wasm_body_locals(struct wasm_reader *reader, const struct wasm_module *modul
 int wasm_function_check(const struct wasm_module *module, uint32_t function, const uint8_t *declared, struct wasm_error *error);
 int wasm_module_check(const struct wasm_module *module, struct wasm_error *error);
 
+/* Asked before each function; anything but 0 ends the check with ECANCELED. */
+typedef int (*wasm_check_stop)(void *context);
+int wasm_module_check_until(const struct wasm_module *module, wasm_check_stop stop, void *context, struct wasm_error *error);
+
 #endif

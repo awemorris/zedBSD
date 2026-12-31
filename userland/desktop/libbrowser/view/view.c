@@ -2800,6 +2800,7 @@ view_process_round(
 	page_media_process(view->page);
 	bind_web_audio_process(view->page);
 	bind_webgl_process(view->page->heap);
+	bind_wasm_process(view->page);
 	bind_webgpu_process(view->page->heap);
 	view_front_unit_end(phase);
 
@@ -8101,6 +8102,7 @@ view_settle_state(
 	uint64_t by_ns;
 	int frames_busy;
 	int fetching;
+	int compiling;
 	int busy;
 	int images;
 	int navigation;
@@ -8129,6 +8131,11 @@ view_settle_state(
 	if (view->loader != NULL)
 		requests = page_net_pending(view->loader);
 	if (requests != 0 || page_fonts_decoding(view->page) || page_images_decoding(view->page) || page_scripts_preparing(view->page))
+		busy = 1;
+
+	/* A module compiling for a script is work under way too. */
+	compiling = bind_wasm_busy(view->page);
+	if (compiling)
 		busy = 1;
 
 	/* A promise of WebGPU waits for the GPU's answer. */
