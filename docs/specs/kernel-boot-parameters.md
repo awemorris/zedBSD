@@ -449,17 +449,19 @@ loaders do not read these keys.
   a key is held from power-on; tapping Space after POST avoids both.
 
 **The first screen.** Before it reads the kernel the amd64 UEFI loader shows
-what it is about to start and waits for a key. Return opens the boot menu's
-command line, and any other plain key the menu; a modifier, or a key with one,
-opens nothing and only changes the boot as above. Return and the other keys
-count from the moment the loader begins to draw the screen. A key typed while
-the loader runs, before that, opens the menu without the screen, except Return,
-which is dropped. The wait is `menu.wait=N` seconds in the configuration, 0 to
-30 and 1 when the line is absent. With 0 there is no first screen and the
-loader does not stop to wait for a key: it boots, and the menu opens only when
-a key was typed while the loader ran. A `menu.` line is read by the loader
-alone and is not passed to the kernel. A notice on the screen (`zedbsd.bak` is
-booted, or `zedonce.cfg` is rejected) makes the wait at least 10 s. The screen
+what it is about to start and waits for a key. Return starts at once, with or
+without a modifier, whose effect stays. Control-C opens the loader's command
+line, where `menu` shows the boot menu; its Ctrl is not the Ctrl boot key, and
+what it changed is taken back. Every other key does nothing. Return counts from
+the moment the loader begins to draw the screen; one typed earlier is dropped.
+Control-C counts whenever it is typed while the loader runs, and typed before
+the screen it opens the command line without it. The wait is `menu.wait=N`
+seconds in the configuration, 0 to 30 and 5 when the line is absent. With 0
+there is no first screen and the loader does not stop to wait for a key: it
+boots, and the command line opens only when Control-C was typed while the loader
+ran. A `menu.` line is read by the loader alone and is not passed to the kernel.
+A notice on the screen (`zedbsd.bak` is booted, or `zedonce.cfg` is rejected)
+makes the wait at least 10 s. The screen
 is described in [`bootloader/uefi/README.md`](../../bootloader/uefi/README.md).
 
 ## 9. Loader configuration and handoff
@@ -525,7 +527,7 @@ loader and are taken out before the kernel gets the parameters:
 
 | Line | Meaning |
 | --- | --- |
-| `menu.wait=N` | seconds the first screen waits for a key, 0 to 30; 1 when absent |
+| `menu.wait=N` | seconds the first screen waits for a key, 0 to 30; 5 when absent |
 | `menu.option=NAME=VALUE` | an option offered in the boot menu; repeatable |
 | `menu.kernel=`, `menu.logo=`, `menu.rootpart=`, `menu.swap0=` to `menu.swap3=` | lines the boot menu sets aside while a system image is booted |
 
