@@ -662,6 +662,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/gpu/share.c \
 	$(LIBBROWSER_DIR)/gpu/share-process.c \
 	$(LIBBROWSER_DIR)/gpu/session.c \
+	$(LIBBROWSER_DIR)/webgpu/run.c \
+	$(LIBBROWSER_DIR)/webgpu/run-barrier.c \
+	$(LIBBROWSER_DIR)/webgpu/run-buffer.c \
 	$(LIBBROWSER_DIR)/webgpu/run-device.c \
 	$(LIBBROWSER_DIR)/webgpu/run-format.c \
 	$(LIBBROWSER_DIR)/webgpu/run-memory.c \
