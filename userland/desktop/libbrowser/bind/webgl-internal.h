@@ -93,6 +93,7 @@ struct bind_webgl {
 	struct vm_heap *heap;		/* the heap the body is of */
 	struct img_bitmap picture;	/* the drawing buffer as read back for a script, until the next reading or change */
 	size_t told;			/* the bytes of picture the heap was told of (bind_external_tell) */
+	size_t drawing_told;		/* the bytes of the drawing buffer and its images the heap was told of */
 	int desynchronized;		/* the attributes asked that the layer does not give back */
 	int fail_if_major_performance_caveat;
 	enum webgl_power power_preference;
@@ -310,6 +311,9 @@ struct webgl_record *webgl_record_restore_take(const struct bind_window *window)
 
 /* Makes the record's context anew, its state and drawing buffer at their start; 0 or why not (webgl.c). */
 int webgl_record_restore(struct webgl_record *record, char *line, size_t capacity);
+
+/* Tells the heap the bytes of the drawing buffer and its images, 0 for a closed context (webgl.c). */
+void webgl_drawing_weigh(struct bind_webgl *webgl);
 
 /* Makes the drawing buffer the canvas's size, when its attributes changed it since (webgl.c). */
 void webgl_size_fit(struct bind_webgl *webgl);

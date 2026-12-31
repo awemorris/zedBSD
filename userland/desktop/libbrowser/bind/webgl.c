@@ -557,6 +557,23 @@ webgl_size_fit(
 }
 
 /*
+ * Tells the heap the bytes of the drawing buffer and of the images that show
+ * it, which are outside it; a closed context has none.
+ */
+void
+webgl_drawing_weigh(
+	struct bind_webgl *webgl)
+{
+	size_t bytes;
+
+	/* What the context has now. */
+	bytes = 0U;
+	if (webgl->record != NULL)
+		bytes = webgl_context_bytes(webgl->record->context);
+	bind_external_tell(webgl->heap, &webgl->drawing_told, bytes);
+}
+
+/*
  * Notes that the context drew: the next rendering update gives the page its
  * picture.
  */
@@ -904,7 +921,8 @@ webgl_record_make(
 
 /*
  * Makes a context in a session of the window's origin, which the context then
- * keeps; memory short is tried once more after a collection.
+ * keeps; memory short is tried once more after a collection, once the contexts
+ * it let go are closed.
  */
 static int
 webgl_context_open(
@@ -925,6 +943,7 @@ webgl_context_open(
 	error = webgl_session_open(share, window->realm->heap, origin, &session);
 	retry = bind_reclaim_retry(window->host.canvas_reclaim, error);
 	if (retry) {
+		webgl_close_dead(window->realm->heap);
 		error = webgl_session_open(share, window->realm->heap, origin, &session);
 		bind_reclaim_retried(window->host.canvas_reclaim, error);
 	}
@@ -935,6 +954,7 @@ webgl_context_open(
 	error = webgl_context_create(session, 1U, asked, width, height, context);
 	retry = bind_reclaim_retry(window->host.canvas_reclaim, error);
 	if (retry) {
+		webgl_close_dead(window->realm->heap);
 		error = webgl_context_create(session, 1U, asked, width, height, context);
 		bind_reclaim_retried(window->host.canvas_reclaim, error);
 	}
@@ -1036,6 +1056,7 @@ webgl_object_make(
 	webgl->heap = realm->heap;
 	memset(&webgl->picture, 0, sizeof(webgl->picture));
 	webgl->told = 0;
+	webgl->drawing_told = 0;
 	webgl->desynchronized = asked->desynchronized;
 	webgl->fail_if_major_performance_caveat = asked->fail_if_major_performance_caveat;
 	webgl->power_preference = asked->power_preference;
@@ -1067,6 +1088,9 @@ webgl_object_make(
 	webgl_records = record;
 	webgl->record = record;
 	wb_static_mutex_unlock(&webgl_lock);
+
+	/* The heap weighs the drawing buffer and its images. */
+	webgl_drawing_weigh(webgl);
 
 	/* The canvas keeps the object. */
 	if (element != NULL) {
@@ -1123,11 +1147,11 @@ webgl_external(
 {
 	const struct bind_webgl *webgl;
 
-	/* The picture read back, as the heap was told. */
+	/* The picture read back and the drawing buffer, as the heap was told. */
 	webgl = (const struct bind_webgl *)(const void *)native;
 
 	/* Succeeded: its bytes. */
-	return webgl->told;
+	return webgl->told + webgl->drawing_told;
 }
 #else
 /* Lets go of a collected context's body. */
@@ -1158,6 +1182,7 @@ webgl_part(
 		wb_static_mutex_unlock(&webgl_lock);
 	}
 	webgl->record = NULL;
+	webgl_drawing_weigh(webgl);
 	webgl_picture_drop(webgl);
 }
 
@@ -1326,6 +1351,9 @@ webgl_record_restore(
 		vm_write(webgl->heap, &webgl->cell, &webgl->extensions[at], VM_VALUE_UNDEFINED);
 	}
 
+	/* The heap weighs the new buffer. */
+	webgl_drawing_weigh(webgl);
+
 	/* The pictures of the lost context go, and the page lays the canvas out again. */
 	webgl_picture_drop(webgl);
 	webgl_changed(record->window, webgl, 1);
@@ -1398,9 +1426,11 @@ webgl_close_matching(
 		if (record == NULL)
 			return;
 
-		/* A context that ends keeps no picture read back. */
-		if (body != NULL)
+		/* A context that ends keeps no picture read back, and its buffer weighs nothing. */
+		if (body != NULL) {
+			webgl_drawing_weigh(body);
 			webgl_readback_drop(body);
+		}
 		webgl_record_close(record);
 	}
 }
@@ -1473,9 +1503,13 @@ webgl_size_apply(
 	error = webgl_context_resize(record->context, width, height);
 	retry = bind_reclaim_retry(record->window->host.canvas_reclaim, error);
 	if (retry) {
+		webgl_close_dead(record->heap);
 		error = webgl_context_resize(record->context, width, height);
 		bind_reclaim_retried(record->window->host.canvas_reclaim, error);
 	}
+
+	/* The heap weighs the buffer the context has now. */
+	webgl_drawing_weigh(webgl);
 
 	/* A buffer refused because the context went is a loss to tell. */
 	if (error == EIO)

@@ -448,6 +448,7 @@ webgl_lose_run(
 
 	/* Succeeded: it is lost; the call's end tells the page. */
 	webgl_context_lose(call->context);
+	webgl_drawing_weigh(call->webgl);
 	return 0;
 }
 
