@@ -1327,6 +1327,8 @@ struct layout_transition {
 	size_t count;
 	size_t capacity;
 	int show;
+	/* Whether the document is a frame's (its canvas is transparent where it has no background). */
+	int framed;
 	/* The heap the generated names (match-element's) are atoms of. */
 	struct vm_heap *heap;
 	/* The seconds the animations of the pseudo-elements have run (they start when the tree is shown), and whether a script set them (a paused one is at them too then). */

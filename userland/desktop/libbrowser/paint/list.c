@@ -1139,6 +1139,8 @@ paint_build_items(
 	}
 	if (tree->transition != NULL && tree->transition->show && layout_transition_covers(tree->transition)) {
 		list->canvas_color = list_canvas_default(tree);
+		if (tree->transition->framed)
+			list->canvas_set = 0;
 		walk.canvas_box = NULL;
 		error = layout_stacking_order(tree, &order_vt, &flow_index);
 		if (error != 0) {
@@ -20628,7 +20630,10 @@ list_vt_paint(
 	}
 	if (capture == NULL) {
 		sub.canvas_box = list_canvas(walk->tree, &color);
-		list_rect(&sub, walk->tree->scroll_x, walk->tree->scroll_y, walk->tree->viewport_width, walk->tree->viewport_height, color);
+
+		/* What is around a frame shows through a document with no background, as when no transition is shown. */
+		if (sub.canvas_box != NULL || !walk->transition->framed)
+			list_rect(&sub, walk->tree->scroll_x, walk->tree->scroll_y, walk->tree->viewport_width, walk->tree->viewport_height, color);
 		list_canvas_background(&sub, walk->tree);
 		for (index = 0; index < order.count; index++) {
 			if (index == flow_index)
@@ -21173,14 +21178,13 @@ paint_transition_capture(
 	size_t index;
 	int error;
 
-	memset(&list, 0, sizeof(list));
-	wb_arena_init(&list.arena, 0);
-	wb_vector_init(&list.items, sizeof(struct paint_item));
+	paint_list_init(&list);
 	memset(&walk, 0, sizeof(walk));
 	walk.list = &list;
 	walk.text = tree->text;
 	walk.viewport_width = tree->viewport_width;
 	walk.viewport_height = tree->viewport_height;
+	walk.source = tree;
 	walk.tree = tree;
 	walk.transition = transition;
 	error = list_vt_paint(&walk, box);
