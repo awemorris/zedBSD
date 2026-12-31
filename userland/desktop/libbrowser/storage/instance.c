@@ -24,6 +24,7 @@
  */
 
 #include "storage/instance.h"
+#include "bind/webgpu.h"
 #include "storage/download.h"
 #include "storage/queue.h"
 #include "base/thread.h"
@@ -135,9 +136,13 @@ browser_instance_destroy(
 	if (instance->view_count != 0)
 		return EBUSY;
 
-	/* Succeeded: the instance is gone, and the PDF readers let go by its views have had a moment to end. */
+	/*
+	 * Succeeded: the instance is gone, the PDF readers let go by its views
+	 * have had a moment to end, and the GPU threads of its closed pages ended.
+	 */
 	instance_free(instance);
 	pdf_view_wait_all();
+	bind_webgpu_join();
 	return 0;
 }
 

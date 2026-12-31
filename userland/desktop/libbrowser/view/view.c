@@ -45,6 +45,7 @@
 #include "base/thread.h"
 #include "bind/internal.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "canvas/canvas-log.h"
 #include "gpu/share.h"
 #include "net/net.h"
@@ -2756,6 +2757,7 @@ view_process_round(
 	page_media_process(view->page);
 	bind_web_audio_process(view->page);
 	bind_webgl_process(view->page->heap);
+	bind_webgpu_process(view->page->heap);
 	view_front_unit_end(phase);
 
 	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window or a full screen they asked for goes to the program. */
@@ -8053,6 +8055,7 @@ view_settle_state(
 	int navigation;
 	int waiting;
 	int found;
+	int webgpu_waiting;
 
 	/* Not yet, until news. */
 	*done = 0;
@@ -8075,6 +8078,11 @@ view_settle_state(
 	if (view->loader != NULL)
 		requests = page_net_pending(view->loader);
 	if (requests != 0 || page_fonts_decoding(view->page) || page_images_decoding(view->page) || page_scripts_preparing(view->page))
+		busy = 1;
+
+	/* A promise of WebGPU waits for the GPU's answer. */
+	webgpu_waiting = bind_webgpu_busy(view->page);
+	if (webgpu_waiting)
 		busy = 1;
 
 	/* Past the bound, work under way did not end. */

@@ -28,6 +28,7 @@
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
@@ -1029,9 +1030,10 @@ page_destroy(
 	/* A change of the cookies would wake a page that is going: its watch ends first. */
 	page_cookie_unwatch(page);
 
-	/* Nor do its audio contexts and its WebGL contexts, which end. */
+	/* Nor do its audio contexts, its WebGL contexts and its WebGPU runs, which end. */
 	bind_web_audio_leave(page);
 	bind_webgl_leave(page);
+	bind_webgpu_leave(page);
 
 	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
 	page_files_abandon(page);
@@ -2873,6 +2875,11 @@ page_load_worker(
 
 	/* An empty document: a worker has none its script could see. */
 	error = page_load_document(page, (const unsigned char *)"", 0, "text/html", 9);
+	if (error != 0)
+		return error;
+
+	/* A worker is given no WebGPU yet (bind/webgpu.c). */
+	error = bind_webgpu_hide(page->window);
 	if (error != 0)
 		return error;
 
