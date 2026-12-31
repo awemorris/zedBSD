@@ -8487,6 +8487,9 @@ fat_raw_rename(
 	uint32_t source_cluster;
 	int replacing = 0;
 	int emptying = 0;
+	int respelling = 0;
+	int same_spelling;
+	char stored_name[FAT_PATH_MAX];
 	int result, target_result;
 
 	/* A volume mounted read-only is never written to. */
@@ -8552,10 +8555,15 @@ fat_raw_rename(
 					   &new_offset,
 					   &new_free_lba,
 					   &new_free_offset,
-					   0);
-	if (target_result == 0) {
-		/* A rename onto the very same record changes nothing. */
-		if (old_lba == new_lba && old_offset == new_offset) {
+					   stored_name);
+	if (target_result == 0 &&
+	    old_lba == new_lba &&
+	    old_offset == new_offset) {
+		/* A FAT32 name given in other letters of the same record is written anew. */
+		same_spelling = text_equal(stored_name, new_component.text);
+		if (filesystem->type == KERN_FAT32 && !same_spelling) {
+			respelling = 1;
+		} else {
 			/* Reports the record, which has not moved. */
 			if (renamed != NULL) {
 				renamed->lba = old_lba;
@@ -8563,10 +8571,10 @@ fat_raw_rename(
 				renamed->attributes = source[11];
 			}
 
-			/* Succeeded. */
+			/* Succeeded: the rename changes nothing. */
 			return 0;
 		}
-
+	} else if (target_result == 0) {
 		/* Reads the sector the record being replaced sits in. */
 		result = fat_engine_read_sector_result(filesystem, new_lba,
 			&sector);
@@ -8685,7 +8693,25 @@ fat_raw_rename(
 	/* The cluster the name being moved points at. */
 	source_cluster = fat_raw_dir_cluster(filesystem, source);
 
-	if (!replacing) {
+	if (respelling) {
+		/*
+		 * Writes the new spelling beside the old name, which still
+		 * holds it.  The lookup found no other name the new one could
+		 * mean, so no check for a taken name is made.  A loss of power
+		 * before the old name goes leaves both on one chain.
+		 */
+		result = fat32_create_entry(filesystem,
+					    &new_parent,
+					    &new_component,
+					    source[11],
+					    source_cluster,
+					    fat_engine_get32(source + 28),
+					    source,
+					    &new_lba,
+					    &new_offset);
+		if (result != 0)
+			return result;
+	} else if (!replacing) {
 		/* Writes the records of the new name into its directory. */
 		result = fat_raw_insert_entry(filesystem,
 					      &new_parent,
@@ -12543,6 +12569,8 @@ fat_rename_unlocked(
 	int error, target_error;
 	const char *target_path;
 	const char *source_path;
+	int same_path;
+	int same_letters;
 
 	*orphaned = NULL;
 
@@ -12581,11 +12609,28 @@ fat_rename_unlocked(
 	/* Resolves whatever the new name already refers to, if anything. */
 	target_error = fat_lookup_unlocked(new_directory, new_name, &target);
 	if (target_error == 0 && target == source) {
+		/* Gives back the reference the new name took. */
 		inode_release(target);
-		inode_release(source);
+		target = NULL;
 
-		/* Succeeded. */
-		return 0;
+		/*
+		 * Only a FAT32 name written in other letters changes anything:
+		 * the path is the same but for case.  ("d" to "d/." is the
+		 * same record under another path, and changes nothing.)
+		 */
+		same_path = text_equal(new_path, old_canonical);
+		same_letters = fat_utf8_casefold_equal(new_path, old_canonical);
+		if (state->type != KERN_FAT32 ||
+		    same_path ||
+		    !same_letters) {
+			inode_release(source);
+
+			/* Succeeded: the rename changes nothing. */
+			return 0;
+		}
+
+		/* The record is the source's own, so the new name is free. */
+		target_error = ENOENT;
 	}
 
 	/* An absent destination is fine; any other failure is not. */

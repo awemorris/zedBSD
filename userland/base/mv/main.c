@@ -39,6 +39,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libgen.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,8 +97,11 @@ static int read_letter(int letter, const char *value, struct mv_options *options
 static void apply_update(struct mv_options *options, const char *word);
 static void strip_trailing_slashes(char *name);
 static int destination_newer(const struct stat *from, const struct stat *existing);
+static int is_respelled_directory(const char *source, const char *target);
 static int move_into(const struct mv_options *options, const char *source, const char *directory);
 static int move_operand(const struct mv_options *options, const char *source, const char *destination);
+static int is_new_spelling(const char *source, const char *destination, const struct stat *from);
+static int stat_parent(const char *path, struct stat *parent);
 static int confirm_replace(const struct mv_options *options, const char *destination);
 static int rename_source(const struct mv_options *options, const char *source, const char *destination);
 static int check_link_source(const char *source);
@@ -124,6 +128,7 @@ main(
 	int directory;
 	int failed;
 	int status;
+	int respelled;
 
 	/*
 	 * Reads the options; the operands are left from argv[1] on: the
@@ -155,6 +160,13 @@ main(
 	if ((count > 1 || options.directory != NULL) && !directory) {
 		fprintf(stderr, "mv: target '%s' is not a directory\n", target);
 		return 1;
+	}
+
+	/* A directory given a new spelling of its own name is renamed, not moved into itself. */
+	if (directory && count == 1 && options.directory == NULL) {
+		respelled = is_respelled_directory(argv[1], target);
+		if (respelled)
+			directory = 0;
 	}
 
 	/* Moves each source; a failure is remembered and the rest go on. */
@@ -340,6 +352,34 @@ destination_newer(
 	return 1;
 }
 
+/* Tells whether the target is the source directory itself, spelled anew. */
+static int
+is_respelled_directory(
+	const char *source,
+	const char *target)
+{
+	struct stat from;
+	struct stat existing;
+	int status;
+	int respelled;
+
+	/* The source is a directory, and a link to one is not. */
+	status = lstat(source, &from);
+	if (status != 0 || !S_ISDIR(from.st_mode))
+		return 0;
+
+	/* The target is that directory. */
+	status = lstat(target, &existing);
+	if (status != 0)
+		return 0;
+	if (existing.st_dev != from.st_dev || existing.st_ino != from.st_ino)
+		return 0;
+
+	/* Reports whether only the spelling of its name differs. */
+	respelled = is_new_spelling(source, target, &from);
+	return respelled;
+}
+
 /* Moves one source into a target directory under its last component. */
 static int
 move_into(
@@ -391,6 +431,8 @@ move_operand(
 	int status;
 	int answer;
 	int newer;
+	int same;
+	int respelled;
 
 	/* The source must exist; a link is moved, not followed. */
 	status = lstat(source, &from);
@@ -399,15 +441,23 @@ move_operand(
 		return -1;
 	}
 
-	/* Deals with an existing destination before touching anything. */
+	/* Looks whether the destination is there, and whether it is the source. */
 	status = lstat(destination, &existing);
-	if (status == 0) {
-		/* Moving a file onto another name of itself is refused. */
-		if (existing.st_dev == from.st_dev && existing.st_ino == from.st_ino) {
+	same = 0;
+	if (status == 0 && existing.st_dev == from.st_dev && existing.st_ino == from.st_ino)
+		same = 1;
+
+	/* Moving a file onto another name of itself is refused, but for a new spelling. */
+	if (same) {
+		respelled = is_new_spelling(source, destination, &from);
+		if (!respelled) {
 			fprintf(stderr, "mv: '%s' and '%s' are the same file\n", source, destination);
 			return -1;
 		}
+	}
 
+	/* Deals with another file at the destination before touching anything. */
+	if (status == 0 && !same) {
 		/* -u keeps a destination that is not older. */
 		newer = 0;
 		if (options->keep_newer)
@@ -459,6 +509,82 @@ move_operand(
 		printf("copied '%s' -> '%s'\n", source, destination);
 
 	/* Succeeded: the source was moved. */
+	return 0;
+}
+
+/*
+ * Tells whether two pathnames of one object are one entry of one directory
+ * written in other letters, as a file system that takes a name in any case
+ * finds it: the rename then only gives the entry its new spelling.  A file
+ * with other links can have two real names in a directory, so it is not one.
+ */
+static int
+is_new_spelling(
+	const char *source,
+	const char *destination,
+	const struct stat *from)
+{
+	char source_name[PATH_MAX + 1];
+	char destination_name[PATH_MAX + 1];
+	const char *source_leaf;
+	const char *destination_leaf;
+	struct stat source_parent;
+	struct stat destination_parent;
+	int status;
+
+	/* A directory has one entry; a file has one when it has one link. */
+	if (!S_ISDIR(from->st_mode) && from->st_nlink != 1)
+		return 0;
+
+	/* The last components must be written differently. */
+	source_leaf = copy_leaf(source, source_name, sizeof(source_name));
+	destination_leaf = copy_leaf(destination, destination_name, sizeof(destination_name));
+	if (source_leaf == NULL || destination_leaf == NULL)
+		return 0;
+	status = strcmp(source_leaf, destination_leaf);
+	if (status == 0)
+		return 0;
+
+	/* Both names must be in one directory. */
+	status = stat_parent(source, &source_parent);
+	if (status != 0)
+		return 0;
+	status = stat_parent(destination, &destination_parent);
+	if (status != 0)
+		return 0;
+	if (source_parent.st_dev != destination_parent.st_dev)
+		return 0;
+	if (source_parent.st_ino != destination_parent.st_ino)
+		return 0;
+
+	/* Succeeded: one entry, spelled anew. */
+	return 1;
+}
+
+/* Reports the directory a pathname's last component is in. */
+static int
+stat_parent(
+	const char *path,
+	struct stat *parent)
+{
+	char copy[PATH_MAX + 1];
+	const char *directory;
+	size_t length;
+	int status;
+
+	/* dirname may change what it is given, so it gets a copy. */
+	length = strlen(path);
+	if (length >= sizeof(copy))
+		return -1;
+	memcpy(copy, path, length + 1);
+	directory = dirname(copy);
+
+	/* Looks at the directory, through a link as a pathname is walked. */
+	status = stat(directory, parent);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the directory is described. */
 	return 0;
 }
 
