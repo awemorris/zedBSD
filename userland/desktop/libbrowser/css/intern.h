@@ -67,6 +67,9 @@ int css_intern_offset_path(struct css_intern *table, const struct css_offset_pat
 /* Finds or adds a NUL-terminated path() data string of length bytes (excluding NUL). */
 int css_intern_offset_data(struct css_intern *table, const char *data, size_t length, const char **kept);
 
+/* Finds or adds the lists of a mask's layers (their images stay the caller's pointers). */
+int css_intern_mask_layers(struct css_intern *table, const struct css_mask_more *more, const struct css_mask_more **kept);
+
 /* Finds or adds the line names of a template's tracks. */
 int css_intern_name_lines(struct css_intern *table, const struct css_name_lines *names, const struct css_name_lines **kept);
 

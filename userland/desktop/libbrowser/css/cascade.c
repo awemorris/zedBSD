@@ -37771,6 +37771,24 @@ css_mask_layer_count(
 }
 
 /*
+ * Gives the lists of the layers of a style's mask: of a style without lists, one entry of each, of its own fields.
+ */
+void
+css_mask_lists(
+	const struct css_style *style,
+	struct css_mask_more *out)
+{
+	/* The lists the style keeps. */
+	if (style->mask_more != NULL) {
+		memcpy(out, style->mask_more, sizeof(*out));
+		return;
+	}
+
+	/* One layer of the style's own fields. */
+	cascade_mask_fields(style, out);
+}
+
+/*
  * Resolves the entries of the lists for one layer of a mask: a list shorter
  * than the image list repeats from its start, and a longer one is cut off.
  */

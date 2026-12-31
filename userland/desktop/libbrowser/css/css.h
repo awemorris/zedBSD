@@ -4316,6 +4316,7 @@ void css_background_layer(const struct css_style *style, int index, struct css_b
 int css_mask_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's mask lists that belong to a layer (a list shorter than the layers repeats). */
 void css_mask_layer(const struct css_style *style, int index, struct css_mask_layer *layer);
+void css_mask_lists(const struct css_style *style, struct css_mask_more *out);
 /* Whether some layer of a style's mask has an image or a gradient. */
 int css_style_masked(const struct css_style *style);
 /* How many animations a style has: the entries of its animation-name list (at least one), cut at CSS_ANIMATIONS. */
