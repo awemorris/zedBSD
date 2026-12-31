@@ -64,6 +64,9 @@
 #ifndef RDP_REACTIVATE_TIMEOUT_MS
 #define RDP_REACTIVATE_TIMEOUT_MS	30000
 #endif
+#ifndef RDP_GRAPHICS_TIMEOUT_MS
+#define RDP_GRAPHICS_TIMEOUT_MS	20000
+#endif
 
 /* The surfaces that keep an H.264 decoder at once; the one used longest ago gives way. */
 #define RDP_SURFACE_DECODERS	4U
@@ -160,6 +163,7 @@ struct rdp_app_session {
 	int64_t deadline;		/* The thread's: when this step is too late, or 0. */
 	int logon_sent;			/* The thread's: the logon's time limit runs. */
 	int reactivating;		/* The thread's: the reactivation's time limit runs. */
+	int graphics_waiting;		/* The thread's: the server has not agreed to the graphics. */
 };
 
 static void rdp_thread_entry(void *arg);
@@ -167,6 +171,8 @@ static void session_run(struct rdp_app_session *s);
 static void session_receive(struct rdp_app_session *s);
 static void session_feed_failed(struct rdp_app_session *s, int feed_error);
 static void session_watch_reactivation(struct rdp_app_session *s);
+static void session_watch_graphics(struct rdp_app_session *s);
+static void session_timed_out(struct rdp_app_session *s);
 static void session_closed(struct rdp_app_session *s, uint32_t error_info);
 static void session_end(struct rdp_app_session *s, enum rdp_end_reason reason, uint32_t error_info, const char *fingerprint);
 static int session_stopped(struct rdp_app_session *s);
@@ -614,7 +620,7 @@ session_run(
 		if (s->deadline != 0) {
 			left = s->deadline - session_now();
 			if (left <= 0) {
-				session_end(s, RDP_END_TIMEOUT, 0U, NULL);
+				session_timed_out(s);
 				break;
 			}
 			if (left < timeout)
@@ -667,7 +673,7 @@ session_receive(
 			return;
 		now = session_now();
 		if (s->deadline != 0 && now >= s->deadline) {
-			session_end(s, RDP_END_TIMEOUT, 0U, NULL);
+			session_timed_out(s);
 			s->disconnected = 1;
 			return;
 		}
@@ -704,6 +710,7 @@ session_receive(
 		}
 
 		session_watch_reactivation(s);
+		session_watch_graphics(s);
 
 		/* Records once credentials have been handed to the transport. */
 		sent = rdp_client_credentials_sent(s->client);
@@ -714,7 +721,8 @@ session_receive(
 
 /*
  * Gives a server that deactivated the session a time limit to activate it
- * again, and takes the limit away once it has.
+ * again, and takes the limit away once it has.  A server that still has to
+ * agree to the graphics gets that time limit again after it.
  */
 static void
 session_watch_reactivation(
@@ -731,6 +739,8 @@ session_watch_reactivation(
 		if (s->reactivating != 0) {
 			s->reactivating = 0;
 			s->deadline = 0;
+			if (s->graphics_waiting != 0)
+				s->deadline = session_now() + RDP_GRAPHICS_TIMEOUT_MS;
 		}
 		return;
 	}
@@ -738,6 +748,41 @@ session_watch_reactivation(
 		s->reactivating = 1;
 		s->deadline = session_now() + RDP_REACTIVATE_TIMEOUT_MS;
 	}
+}
+
+/* Takes the graphics' time limit away once the server has agreed to them. */
+static void
+session_watch_graphics(
+	struct rdp_app_session *s)
+{
+	int agreed;
+
+	if (s->graphics_waiting == 0)
+		return;
+	agreed = rdp_client_has_graphics(s->client);
+	if (agreed == 0)
+		return;
+	s->graphics_waiting = 0;
+
+	/* A reactivation's time limit still runs when one is under way. */
+	if (s->reactivating == 0)
+		s->deadline = 0;
+}
+
+/*
+ * Ends a session whose step took too long: a server that never agreed to the
+ * graphics sends its screen in a form this client does not show.
+ */
+static void
+session_timed_out(
+	struct rdp_app_session *s)
+{
+	enum rdp_end_reason reason;
+
+	reason = RDP_END_TIMEOUT;
+	if (s->graphics_waiting != 0 && s->reactivating == 0)
+		reason = RDP_END_GRAPHICS;
+	session_end(s, reason, 0U, NULL);
 }
 
 /* Names the cause when the protocol turns down what the server sent. */
@@ -1226,8 +1271,15 @@ session_on_connected(
 	s->connected = 1;
 	kl_mutex_unlock(&s->lock);
 
-	/* The desktop is here: no step's limit runs any more. */
+	/*
+	 * The desktop is here: no step's limit runs any more, except for the
+	 * graphics that a connection the user chose still needs.
+	 */
 	s->deadline = 0;
+	if (s->target.verify == RDP_VERIFY_PIN) {
+		s->graphics_waiting = 1;
+		s->deadline = session_now() + RDP_GRAPHICS_TIMEOUT_MS;
+	}
 }
 
 /* Takes every picture the decoder has ready, keeping the last one in *last. */

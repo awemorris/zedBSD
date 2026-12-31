@@ -275,6 +275,7 @@ static void test_screen_resize(void);
 static void test_screen_refused_codec(void);
 static void test_screen_one_stream(void);
 static void test_screen_memory(void);
+static void test_screen_time_limit(void);
 static void reset_decoder_records(void);
 static struct rdp_app_session *start_script(struct server *server, int verify, const char *pin);
 static uint32_t *copy_screen(struct rdp_app_session *session, uint32_t width, uint32_t height);
@@ -322,6 +323,7 @@ main(
 		test_screen_refused_codec();
 		test_screen_one_stream();
 		test_screen_memory();
+		test_screen_time_limit();
 		test_server_password_wipe();
 		test_cancel();
 	}
@@ -1505,6 +1507,8 @@ server_on_connected(
 	if (server->after == AFTER_DEACTIVATE || server->after == AFTER_REACTIVATE ||
 	    server->after == AFTER_DEACTIVATE_LATE)
 		server_deactivate(server);
+	if (server->after == AFTER_DEACTIVATE_LATE)
+		server->step_time = now_ms();
 }
 
 static int64_t
@@ -3174,6 +3178,102 @@ test_screen_memory(void)
 	run_case("screen that cannot grow", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_MEMORY, 0U);
 	atomic_store(&realloc_fail_above, 0U);
 	assert(atomic_load(&decoder_opens) == atomic_load(&decoder_closes));
+}
+
+/* Activates the session again a second after the deactivation. */
+static void
+script_late_activation(
+	struct server *server)
+{
+	struct rdp_buf io;
+
+	if (server->step != 0 || server->connected == 0 ||
+	    now_ms() - server->step_time < 1000)
+		return;
+	server->step = 1;
+	rdp_buf_init(&io);
+	assert(rdp_sec_encode_demand_active(&io, 0x000103EAU, 640U, 480U, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	server_send_io_raw(server, &io);
+	rdp_buf_clear(&io);
+	assert(rdp_sec_encode_share_data_fontmap(&io, 0x000103EAU, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	server_send_io_raw(server, &io);
+	rdp_buf_free(&io);
+}
+
+/* Runs a session against a server that never opens a graphics channel. */
+static int64_t
+run_without_graphics(
+	struct server *server,
+	enum rdp_end_reason reason)
+{
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	int64_t began;
+	int64_t took;
+
+	server->mode = SERVER_SESSION;
+	server->mute = 1;
+	began = now_ms();
+	session = start_script(server, RDP_VERIFY_PIN, certificate_fingerprint);
+	assert(wait_end(session, 10000, &end) == 1);
+	took = now_ms() - began;
+	if (end.reason != reason)
+		printf("no graphics: reason %d, expected %d\n", (int)end.reason, (int)reason);
+	assert(end.reason == reason);
+	assert(end.error_info == 0U);
+	rdp_app_session_stop(session);
+	server_stop(server);
+	forget_posts();
+	assert(atomic_load(&password_left) == 0);
+	return took;
+}
+
+/*
+ * E: a server that does not agree to the graphics within the time limit ends
+ * the session; one that agrees keeps it, and a reactivation has its own limit.
+ */
+static void
+test_screen_time_limit(void)
+{
+	static struct server server;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	int64_t took;
+
+	memset(&server, 0, sizeof(server));
+	took = run_without_graphics(&server, RDP_END_GRAPHICS);
+	assert(took >= 1400 && took < 8000);
+	printf("screen graphics time limit: ok\n");
+
+	/* The reactivation's limit wins while it runs. */
+	memset(&server, 0, sizeof(server));
+	server.after = AFTER_DEACTIVATE;
+	(void)run_without_graphics(&server, RDP_END_TIMEOUT);
+	printf("screen reactivation limit first: ok\n");
+
+	/* After it the graphics have their whole limit again: 1 s, then 1.5 s more. */
+	memset(&server, 0, sizeof(server));
+	server.after = AFTER_DEACTIVATE_LATE;
+	server.script = script_late_activation;
+	took = run_without_graphics(&server, RDP_END_GRAPHICS);
+	assert(took >= 2300 && took < 8000);
+	printf("screen graphics limit after reactivation: ok\n");
+
+	/* A server that agrees keeps the session past the limit. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	session = start_script(&server, RDP_VERIFY_PIN, certificate_fingerprint);
+	assert(wait_connected(session, 10000) == 1);
+	usleep(2500000);
+	assert(rdp_app_session_end(session, &end) == 0);
+	rdp_app_session_cancel(session);
+	assert(wait_end(session, 2000, &end) == 1);
+	assert(end.reason == RDP_END_CANCELLED);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	forget_posts();
+	assert(atomic_load(&password_left) == 0);
+	printf("screen agreed graphics keep the session: ok\n");
 }
 
 /* A hundred sessions started and stopped at once, against a silent port. */
