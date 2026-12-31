@@ -349,6 +349,8 @@ static void test_rules_declarations(void);
 static void test_rules_qualifiers(void);
 static void expect_value(const char *name, const char *condition, const char *message);
 static void test_constants(void);
+static void test_initializers(void);
+static void expect_active(const char *name, const struct glsl_program *program, const char *uniform, int active);
 
 int
 main(
@@ -407,6 +409,7 @@ main(
 	test_rules_declarations();
 	test_rules_qualifiers();
 	test_constants();
+	test_initializers();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -5010,6 +5013,172 @@ test_constants(
 
 	/* The doubles' built-ins. */
 	expect_rule("constant: built-ins of doubles", 0U, GLSL_STAGE_FRAGMENT, double_values, NULL);
+}
+
+/* Reports whether a uniform is among a program's active ones, as expected. */
+static void
+expect_active(
+	const char *name,
+	const struct glsl_program *program,
+	const char *uniform,
+	int active)
+{
+	unsigned index;
+	int found;
+	int differs;
+
+	/* The active uniforms by name. */
+	found = 0;
+	for (index = 0U; index < program->uniform_count; index++) {
+		differs = strcmp(program->uniforms[index].name, uniform);
+		if (differs == 0)
+			found = 1;
+	}
+	report(name, found == active, uniform);
+}
+
+/*
+ * A web page's 1.00 global may start from other globals and uniforms and
+ * from built-in functions, computed where main starts; not from inputs,
+ * outputs, texture lookups or the shader's functions, and it writes nothing.
+ */
+static void
+test_initializers(
+	void)
+{
+	static const char *refusal = "can read globals, uniforms and built-in functions other than texture lookups only";
+	static const struct {
+		const char *name;
+		unsigned stage;
+		const char *head;
+		int refused;
+	} cases[] = {
+		{ "initializer: a uniform", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "uniform float u;\nfloat f = u;\n", 0 },
+		{ "initializer: two steps", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "uniform float u;\nfloat a = u;\nfloat f = a + 1.0;\n", 0 },
+		{ "initializer: another global", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = c;\n", 0 },
+		{ "initializer: a built-in function", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = sin(c);\n", 0 },
+		{ "initializer: a ternary", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "uniform float u;\nfloat g = 1.0;\nfloat f = (u < 0.1) ? g : 0.0;\n", 0 },
+		{ "initializer: a constructor", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "uniform float u;\nvec4 v = vec4(u);\nfloat f = v.x;\n", 0 },
+		{ "initializer: a uniform struct", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "struct s { float z; int one; };\nuniform s u;\ns g = u;\nfloat f = g.z;\n", 0 },
+		{ "initializer: a comma of a global", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = (c, 2.0);\n", 0 },
+		{ "initializer: an attribute", GLSL_STAGE_VERTEX, "attribute vec4 p;\nfloat f = p.x;\n", 1 },
+		{ "initializer: a varying", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "varying float v;\nfloat f = v;\n", 1 },
+		{ "initializer: an output", GLSL_STAGE_VERTEX, "float f = gl_Position.x;\n", 1 },
+		{ "initializer: gl_FragCoord", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "vec4 v = gl_FragCoord;\nfloat f = v.x;\n", 1 },
+		{ "initializer: gl_FrontFacing", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "bool b = gl_FrontFacing;\nfloat f = float(b);\n", 1 },
+		{ "initializer: a texture lookup", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "uniform sampler2D t;\nfloat f = texture2D(t, vec2(0.5)).x;\n", 1 },
+		{ "initializer: a vertex texture lookup", GLSL_STAGE_VERTEX,
+		  "uniform sampler2D t;\nfloat f = texture2DLod(t, vec2(0.5), 0.0).x;\n", 1 },
+		{ "initializer: the shader's function", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float g() { return 1.0; }\nfloat f = g();\n", 1 },
+		{ "initializer: a function inside a built-in", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "float g() { return 1.0; }\nfloat f = sin(g());\n", 1 },
+		{ "initializer: a function inside a constructor", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "float g() { return 1.0; }\nvec2 v = vec2(g());\nfloat f = v.x;\n", 1 },
+		{ "initializer: an assignment", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = (c = 0.0);\n", 1 },
+		{ "initializer: a compound assignment", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = (c += 1.0);\n", 1 },
+		{ "initializer: an increment", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = (c++);\n", 1 },
+		{ "initializer: a decrement", GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "float c = 1.0;\nfloat f = --c;\n", 1 }
+	};
+	static const char *vertex_use = "void main() { gl_Position = vec4(f); }\n";
+	static const char *fragment_use = "void main() { gl_FragColor = vec4(f); }\n";
+	static const char *plain = "#version 100\nprecision mediump float;\nuniform float u;\nfloat f = u;\n"
+		"void main() { gl_FragColor = vec4(f); }\n";
+	static const char *es300 = "#version 300 es\nprecision mediump float;\nuniform float u;\nfloat f = u;\nout vec4 color;\n"
+		"void main() { color = vec4(f); }\n";
+	static const char *desktop = "#version 330\nuniform float u;\nfloat f = u;\nout vec4 color;\n"
+		"void main() { color = vec4(f); }\n";
+	static const char *constant = FRAGMENT_HEADER "uniform float u;\nconst float c = u;\nvoid main() { gl_FragColor = vec4(c); }\n";
+	static const char *draw_vertex =
+		"attribute vec4 p;\n"
+		"uniform float scale;\n"
+		"uniform float shift;\n"
+		"float s = scale * 2.0;\n"
+		"float t = s + shift;\n"
+		"void main() { gl_Position = p * t; }\n";
+	static const char *draw_fragment =
+		FRAGMENT_HEADER
+		"struct s { float zero; int one; };\n"
+		"uniform s us;\n"
+		"uniform float u_zero;\n"
+		"uniform float only_unused;\n"
+		"float green = 1.0 + u_zero;\n"
+		"float chosen = (u_zero < 0.1) ? green : 0.0;\n"
+		"s copy = us;\n"
+		"float unused = only_unused;\n"
+		"float sine = sin(chosen);\n"
+		"int most = gl_MaxFragmentUniformVectors;\n"
+		"void main() {\n"
+		"	float g = (copy.one == 1 && most > 0) ? chosen : 0.0;\n"
+		"	chosen = 0.0;\n"
+		"	gl_FragColor = vec4(chosen, g, copy.zero, sine);\n"
+		"}\n";
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	const uint32_t *words;
+	const char *refused;
+	const char *message;
+	unsigned stage;
+	size_t count;
+	size_t index;
+	int linked;
+
+	/* Each initializer in a web page's 1.00 shader. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		source.length = 0U;
+		append(&source, cases[index].head);
+		if (cases[index].stage == GLSL_STAGE_VERTEX)
+			append(&source, vertex_use);
+		else
+			append(&source, fragment_use);
+		message = NULL;
+		if (cases[index].refused)
+			message = refusal;
+		expect_rule(cases[index].name, 1U, cases[index].stage, source.text, message);
+		free(source.text);
+	}
+
+	/* A WebGL 2 context takes a 1.00 shader's too; anything else refuses it as before. */
+	expect_rule("initializer: a 1.00 shader of WebGL 2", 2U, GLSL_STAGE_FRAGMENT,
+		    FRAGMENT_HEADER "uniform float u;\nfloat f = u;\nvoid main() { gl_FragColor = vec4(f); }\n", NULL);
+	expect_rule("initializer: not a web page's", 0U, GLSL_STAGE_FRAGMENT, plain, "must be a constant expression");
+	expect_rule("initializer: a 3.00 shader", 2U, GLSL_STAGE_FRAGMENT, es300, "must be a constant expression");
+	expect_rule("initializer: desktop GLSL", 0U, GLSL_STAGE_FRAGMENT, desktop, "must be a constant expression");
+	expect_rule("initializer: a const global", 1U, GLSL_STAGE_FRAGMENT, constant, "must be a constant expression");
+
+	/* Its subscripts are held as a function's are: a vertex shader's uniforms take any integer, a fragment's constants. */
+	expect_rule("initializer: a vertex uniform at a computed subscript", 1U, GLSL_STAGE_VERTEX,
+		    "uniform float a[4];\nuniform int i;\nfloat f = a[i];\nvoid main() { gl_Position = vec4(f); }\n", NULL);
+	expect_rule("initializer: a fragment uniform at a computed subscript", 1U, GLSL_STAGE_FRAGMENT,
+		    FRAGMENT_HEADER "uniform float a[4];\nuniform int i;\nfloat f = a[i];\nvoid main() { gl_FragColor = vec4(f); }\n",
+		    "a subscript is built of constants and loop indices only");
+
+	/* A program of them, both modules as spirv-val and a driver read them. */
+	memset(&check, 0, sizeof(check));
+	check.name = "initializer program";
+	check.webgl = 1U;
+	check.vertex = draw_vertex;
+	check.fragment = draw_fragment;
+	linked = link_case(&check, &program);
+	if (!linked)
+		return;
+	for (stage = GLSL_STAGE_VERTEX; stage <= GLSL_STAGE_FRAGMENT; stage += GLSL_STAGE_FRAGMENT - GLSL_STAGE_VERTEX) {
+		words = program.code[stage];
+		count = program.words[stage];
+		write_module(check.name, stage, words, count);
+		refused = webgl_front_end(words, count, stage == GLSL_STAGE_FRAGMENT, 0);
+		report("initializer program: the drivers' parser takes the module", refused == NULL, refused);
+	}
+
+	/* What only a used global's initializer reads is active; what only an unused one reads is not. */
+	expect_active("initializer: a uniform only an initializer reads is active", &program, "scale", 1);
+	expect_active("initializer: the second of two steps is active", &program, "shift", 1);
+	expect_active("initializer: a uniform struct's member is active", &program, "us.one", 1);
+	expect_active("initializer: an unused global reads nothing", &program, "only_unused", 0);
+	glsl_program_free(&program);
 }
 
 #endif
