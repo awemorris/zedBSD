@@ -433,6 +433,8 @@ static int video_run_decode(struct amdrdna_vk_session *session, const struct vid
 static const char *video_check(const struct video_record *video, const struct video_session *state, const struct video_parameters *parameters, struct amdrdna_vcn_h264_decode *h264);
 static const char *video_check_output(const struct video_record *video, const struct video_session *state, uint32_t width, uint32_t height);
 static const char *video_check_bitstream(const struct video_record *video);
+static const char *video_check_range(const struct video_record *video);
+static int video_run_engine(struct video_session *state, unsigned count, uint32_t serial);
 static int video_create(struct video_session *state);
 static uint32_t video_h264_gap(const struct video_session *state, const struct amdrdna_vcn_h264_decode *h264, uint32_t *first, int32_t *poc);
 static int video_h264_fill_gap(struct video_session *state, const struct amdrdna_vcn_h264_decode *h264, const struct amdrdna_vcn_frame *base, const struct amdrdna_vcn_buffers *buffers, uint32_t frames, uint32_t first, int32_t poc);
@@ -2590,7 +2592,6 @@ video_run_decode(
 	struct amdrdna_vcn_h265_decode h265;
 	struct amdrdna_vcn_frame frame;
 	struct amdrdna_vcn_buffers buffers;
-	uint64_t elapsed_us;
 	uint64_t target;
 	uint64_t bitstream;
 	uint8_t *cpu;
@@ -2598,7 +2599,6 @@ video_run_decode(
 	uint32_t gap_frames;
 	uint32_t gap_first;
 	int32_t gap_poc;
-	uint32_t feedback;
 	uint32_t width;
 	uint32_t height;
 	unsigned count;
@@ -2728,31 +2728,8 @@ video_run_decode(
 	count = amdrdna_vcn_decode_run((uint32_t *)(void *)(state->run_cpu + VIDEO_RUN_DECODE_AT), &buffers);
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 
-	/* The engine runs it in the session's address space, waited for at most VIDEO_RUN_MS. */
-	error = amdrdna_vk_vcn_run(state->owner, state->run_va + VIDEO_RUN_DECODE_AT, count, VIDEO_RUN_MS, &elapsed_us);
-	state->run_us += elapsed_us;
-	if (elapsed_us > state->run_us_max)
-		state->run_us_max = elapsed_us;
-
-	/* The first pictures' feedback, for the log, and the pictures whose feedback carries a status, counted. */
-	feedback = amdrdna_vcn_feedback_status(state->run_cpu + VIDEO_RUN_FEEDBACK_AT);
-	if (video_trace_lines < VIDEO_TRACE_PICTURES) {
-		video_trace_lines++;
-		kern_logf("amdrdna: vk: video: picture %u of session %u: %d in %llu us, feedback status 0x%x\n",
-		    (unsigned)frame.serial,
-		    (unsigned)state->handle,
-		    error,
-		    (unsigned long long)elapsed_us,
-		    (unsigned)feedback);
-	}
-	if (error == 0 && feedback != 0U) {
-		state->feedback_marked++;
-		state->feedback_last = feedback;
-	}
-
-	/* A run that did not end or faulted loses the stream's state until a reset. */
-	if (error == ETIMEDOUT || error == EFAULT)
-		state->lost = true;
+	/* The engine runs it; a run that does not end or faults loses the stream. */
+	error = video_run_engine(state, count, frame.serial);
 	if (error != 0) {
 		state->errors++;
 		video_skip("the engine did not decode the picture");
@@ -2767,6 +2744,57 @@ video_run_decode(
 
 	/* Succeeded: the picture is in its image. */
 	*status = VIDEO_STATUS_COMPLETE;
+	return 0;
+}
+
+/*
+ * Has the engine run the decode's indirect buffer (count words, at the
+ * run's start) in the session's address space, waited for at most
+ * VIDEO_RUN_MS; counts its time and the status in its feedback, logs the
+ * first pictures, and marks the session lost when the run does not end or
+ * faults.  serial numbers the picture in the log.  Returns the run's error.
+ */
+static int
+video_run_engine(
+	struct video_session *state,
+	unsigned count,
+	uint32_t serial)
+{
+	uint64_t elapsed_us;
+	uint32_t feedback;
+	int error;
+
+	/* The engine runs it in the session's address space. */
+	error = amdrdna_vk_vcn_run(state->owner, state->run_va + VIDEO_RUN_DECODE_AT, count, VIDEO_RUN_MS, &elapsed_us);
+	state->run_us += elapsed_us;
+	if (elapsed_us > state->run_us_max)
+		state->run_us_max = elapsed_us;
+
+	/* The first pictures' feedback, for the log, and the pictures whose feedback carries a status, counted. */
+	feedback = amdrdna_vcn_feedback_status(state->run_cpu + VIDEO_RUN_FEEDBACK_AT);
+	if (video_trace_lines < VIDEO_TRACE_PICTURES) {
+		video_trace_lines++;
+		kern_logf("amdrdna: vk: video: picture %u of session %u: %d in %llu us, feedback status 0x%x\n",
+		    (unsigned)serial,
+		    (unsigned)state->handle,
+		    error,
+		    (unsigned long long)elapsed_us,
+		    (unsigned)feedback);
+	}
+	if (error == 0 && feedback != 0U) {
+		state->feedback_marked++;
+		state->feedback_last = feedback;
+	}
+
+	/* A run that did not end or faulted loses the stream's state until a reset. */
+	if (error == ETIMEDOUT || error == EFAULT)
+		state->lost = true;
+
+	/* Reports why the run failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the engine ran the buffer. */
 	return 0;
 }
 
@@ -3146,12 +3174,36 @@ video_check_output(
 }
 
 /*
- * Checks a decode's bitstream: a bound buffer, a range inside it from an
- * offset on its boundary, at least one slice, the first one inside the
- * range.  Returns NULL when it can be read, else why not.
+ * Checks a decode's bitstream: its buffer and range (video_check_range),
+ * at least one slice, the first one inside the range.  Returns NULL when
+ * it can be read, else why not.
  */
 static const char *
 video_check_bitstream(
+	const struct video_record *video)
+{
+	const char *reason;
+
+	/* The buffer and the range in it. */
+	reason = video_check_range(video);
+	if (reason != NULL)
+		return reason;
+
+	/* At least one slice, the first inside the range. */
+	if (video->slice_count == 0U || video->first_slice >= video->range)
+		return "no slice inside the bitstream's range";
+
+	/* Succeeded: the bitstream can be read. */
+	return NULL;
+}
+
+/*
+ * Checks the buffer and the range of a decode's bitstream: a bound
+ * buffer, and a range inside it from an offset on its boundary.  Returns
+ * NULL when the range can be read, else why not.
+ */
+static const char *
+video_check_range(
 	const struct video_record *video)
 {
 	const struct amdrdna_vk_buffer *buffer;
@@ -3173,11 +3225,7 @@ video_check_bitstream(
 	if ((video->offset & (VIDEO_BITSTREAM_ALIGN - 1U)) != 0U)
 		return "a bitstream off its boundary";
 
-	/* At least one slice, the first inside the range. */
-	if (video->slice_count == 0U || video->first_slice >= video->range)
-		return "no slice inside the bitstream's range";
-
-	/* Succeeded: the bitstream can be read. */
+	/* Succeeded: the range can be read. */
 	return NULL;
 }
 
